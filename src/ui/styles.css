@@ -526,6 +526,20 @@
   color: var(--nc-text-primary);
 }
 
+.nc-battle-action-btn--has-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.nc-skill-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nc-battle-action-btn[data-cross-element="metal"] {
   border-left: 2px solid var(--nc-el-metal);
 }
@@ -579,7 +593,7 @@
 }
 
 .nc-skill-el-tag {
-  display: inline;
+  display: inline-block;
   flex-shrink: 0;
   margin-left: 2px;
   padding: 0 3px;
@@ -593,6 +607,10 @@
 .nc-skill-el-tag + .nc-skill-blocked-mark {
   margin-left: 6px;
   padding: 0 5px;
+}
+
+.nc-battle-action-btn--has-badge .nc-skill-el-tag {
+  margin-left: 0;
 }
 
 .nc-skill-el-tag--metal {
@@ -615,11 +633,34 @@
   color: var(--nc-el-earth);
 }
 
+.nc-skill-interrupt-badge {
+  display: inline-block;
+  flex-shrink: 0;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  vertical-align: baseline;
+}
+
+.nc-skill-blocked-mark {
+  flex-shrink: 0;
+}
+
 .nc-battle-actions--dense .nc-battle-action-btn {
   padding: 3px 3px;
   letter-spacing: -0.015em;
   font-family: var(--nc-font-sans);
   font-variant-numeric: tabular-nums;
+}
+
+.nc-battle-actions--dense .nc-skill-interrupt-badge {
+  margin-left: 2px;
+  padding: 0 3px;
 }
 
 .nc-battle-actions--dense .nc-skill-slot > .nc-battle-action-btn--structured {
@@ -1306,6 +1347,26 @@
   box-shadow: inset 0 0 0 1px rgba(242, 197, 124, 0.35);
 }
 
+.nc-skill-slot--interrupt > .nc-battle-action-btn:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background: rgba(54, 36, 16, 0.94);
+  color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px rgba(242, 197, 124, 0.42),
+    0 0 8px rgba(226, 164, 79, 0.24);
+}
+
+.nc-skill-slot--interrupt > .nc-battle-action-btn:not(:disabled):hover {
+  border-color: var(--nc-text-primary);
+  background: rgba(68, 45, 20, 0.96);
+}
+
+.nc-skill-slot--interrupt > .nc-battle-action-btn:disabled .nc-skill-interrupt-badge {
+  background: rgba(40, 29, 18, 0.96);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
 /* R69-B7W [R106 P2-3]: Preserve 2px solid WuXing element left stripe when a cross-element skill slot is inspected (enabled & disabled) */
 .nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="metal"],
 .nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="metal"]:disabled {
@@ -1413,6 +1474,21 @@
   border-color: var(--nc-amber-primary);
   color: var(--nc-amber-bright);
   background: rgba(226, 164, 79, 0.14);
+}
+
+.nc-skill-pop-badge--interrupt {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-skill-popover--blocked .nc-skill-pop-badge--interrupt {
+  border-color: var(--nc-amber-primary);
+  background: rgba(40, 29, 18, 0.96);
+  color: var(--nc-amber-bright);
 }
 
 .nc-skill-pop-badge--el {
@@ -1649,6 +1725,556 @@
   background: var(--nc-amber-bright);
   border-color: var(--nc-amber-bright);
   color: var(--nc-text-on-amber);
+}
+
+.nc-target-inspect-btn {
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-btn.nc-target-inspect-btn:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
+.nc-btn.nc-target-inspect-btn.nc-btn--active {
+  background: var(--nc-amber-primary);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-btn.nc-target-inspect-btn.nc-btn--active:hover:not(:disabled) {
+  background: var(--nc-amber-bright);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
+.nc-target-popover {
+  position: absolute;
+  left: calc(100% + 12px);
+  bottom: 0;
+  z-index: 48;
+  width: min(458px, calc(100vw - 822px));
+  max-height: 164px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: auto;
+  background: rgba(14, 20, 34, 0.98);
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-target-popover:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+.nc-target-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nc-border-strong);
+}
+
+.nc-target-pop-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.nc-target-pop-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 3px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+}
+
+.nc-target-pop-stat--shield {
+  color: var(--nc-jade-bright);
+}
+
+.nc-target-pop-stat--weakness {
+  color: var(--nc-weakness-violet);
+}
+
+.nc-target-pop-intent {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  border-left: 3px solid var(--nc-amber-primary);
+  background: var(--nc-bg-panel);
+}
+
+.nc-target-pop-intent-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.nc-target-pop-section-label {
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-intent-text {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-intent-text--empty {
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-statuses {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-target-pop-status-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nc-target-pop-empty {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-clan {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+}
+
+.nc-target-pop-clan-line {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-affixes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-target-pop-boss {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-amber-primary);
+  background: var(--nc-bg-indigo);
+}
+
+.nc-target-pop-boss-phase {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-boss-threshold {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-boss-charge {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-boss-interrupt {
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-jade-bright);
+}
+
+.nc-battle-log-btn {
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-btn.nc-battle-log-btn:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
+.nc-btn.nc-battle-log-btn.nc-btn--active {
+  background: var(--nc-amber-primary);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-btn.nc-battle-log-btn.nc-btn--active:hover:not(:disabled) {
+  background: var(--nc-amber-bright);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
+.nc-battle-log-drawer {
+  position: absolute;
+  left: calc(100% + 12px);
+  bottom: 0;
+  z-index: 48;
+  width: min(458px, calc(100vw - 822px));
+  max-height: 164px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: auto;
+  background: rgba(14, 20, 34, 0.98);
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-battle-log-drawer:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+/* [M5-C C5]: [P] Pact Binding Breakdown Popover docked in right battle bay */
+.nc-pact-popover {
+  position: absolute;
+  left: calc(100% + 12px);
+  bottom: 0;
+  z-index: 48;
+  width: min(458px, calc(100vw - 822px));
+  max-height: 164px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: auto;
+  background: rgba(14, 20, 34, 0.98);
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-pact-popover:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+.nc-pact-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nc-border-strong);
+}
+
+.nc-pact-pop-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-pact-pop-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.nc-pact-pop-chance {
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+}
+
+.nc-pact-pop-attempts {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-pact-pop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nc-pact-pop-status {
+  padding: 3px 7px;
+  border-radius: 2px;
+  background: var(--nc-bg-panel);
+  border-left: 3px solid var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+}
+
+.nc-pact-pop-status--locked {
+  border-left-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.76);
+  color: var(--nc-danger-coral);
+}
+
+.nc-pact-pop-factors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nc-pact-pop-chip {
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+}
+
+.nc-pact-pop-chip--pos {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-pact-pop-chip--neg {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+}
+
+.nc-pact-pop-detail {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-pact-pop-hint {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-amber-bright);
+}
+
+.nc-battle-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nc-border-strong);
+}
+
+.nc-battle-log-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-battle-log-count {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-battle-log-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nc-battle-log-empty {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  padding: 4px 2px;
+}
+
+.nc-battle-log-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-battle-log-turn {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  padding: 1px 6px;
+  border-left: 2px solid var(--nc-amber-primary);
+  background: var(--nc-bg-panel);
+}
+
+.nc-battle-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-battle-log-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-indigo);
+}
+
+.nc-battle-log-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nc-battle-log-badge--damage {
+  border-color: var(--nc-foe-ochre);
+  color: var(--nc-foe-ochre);
+}
+
+.nc-battle-log-badge--advantage {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-ally-teal);
+}
+
+.nc-battle-log-badge--disadvantage {
+  border-color: var(--nc-text-muted);
+  color: var(--nc-text-secondary);
+}
+
+.nc-battle-log-badge--break {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-battle-log-badge--echo {
+  border-color: var(--nc-clan-echo);
+  color: var(--nc-clan-echo);
+}
+
+.nc-battle-log-badge--status {
+  border-color: var(--nc-weakness-violet);
+  color: var(--nc-weakness-violet);
+}
+
+.nc-battle-log-badge--interrupt {
+  background: var(--nc-amber-primary);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
+.nc-battle-log-badge--phase {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+}
+
+.nc-battle-log-badge--heal {
+  border-color: var(--nc-el-wood);
+  color: var(--nc-el-wood);
+}
+
+.nc-battle-log-badge--pact {
+  border-color: var(--nc-jade-bright);
+  color: var(--nc-jade-bright);
+}
+
+.nc-battle-log-badge--neutral {
+  border-color: var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+.nc-battle-log-text {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+  word-break: break-word;
 }
 
 .nc-binding-chance {
@@ -2057,7 +2683,26 @@
   background: var(--nc-bg-elevated);
 }
 
+@keyframes nc-party-slot-hit-shake {
+  0% {
+    transform: translate3d(0, var(--nc-slot-lift-y, 0px), 0);
+  }
+  20% {
+    transform: translate3d(-3px, var(--nc-slot-lift-y, 0px), 0);
+  }
+  45% {
+    transform: translate3d(3px, var(--nc-slot-lift-y, 0px), 0);
+  }
+  70% {
+    transform: translate3d(-2px, var(--nc-slot-lift-y, 0px), 0);
+  }
+  100% {
+    transform: translate3d(0, var(--nc-slot-lift-y, 0px), 0);
+  }
+}
+
 .nc-party-slot--active {
+  --nc-slot-lift-y: -2px;
   transform: translateY(-2px);
   padding-top: 20px;
   border-color: var(--nc-amber-primary);
@@ -2082,10 +2727,21 @@
 }
 
 .nc-party-slot-wrap > .nc-party-slot--active {
+  --nc-slot-lift-y: 0px;
   transform: none;
   box-shadow:
     inset 0 2px 0 var(--nc-amber-bright),
     inset 0 0 0 1px var(--nc-amber-primary);
+}
+
+.nc-party-slot--hit,
+.nc-party-slot--active.nc-party-slot--hit {
+  border-color: var(--nc-text-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-text-primary),
+    0 0 0 1px rgba(237, 230, 214, 0.45),
+    0 0 10px rgba(237, 230, 214, 0.28);
+  animation: nc-party-slot-hit-shake 280ms var(--nc-ease-snappy);
 }
 
 .nc-party-slot:disabled {
@@ -2387,6 +3043,23 @@
   overflow: hidden;
 }
 
+.nc-bar-hp-trail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--nc-text-primary);
+  transform-origin: left center;
+  transition: transform 320ms var(--nc-ease-ink);
+  pointer-events: none;
+}
+
+.nc-bar-hp-trail--instant {
+  transition: none;
+}
+
 .nc-bar-hp {
   position: absolute;
   top: 0;
@@ -2572,6 +3245,24 @@
 
 .nc-switch-badge--lethal {
   border-style: solid;
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-ink-deep);
+  background: var(--nc-danger-coral);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-switch-badge--interrupt {
+  border-style: solid;
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px rgba(242, 197, 124, 0.32);
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-switch-badge--lethal.nc-switch-badge--interrupt {
+  border-style: dashed;
   border-color: var(--nc-amber-bright);
   box-shadow: inset 0 0 0 1px var(--nc-ink-deep);
   background: var(--nc-danger-coral);
@@ -4296,6 +4987,16 @@
     padding: 1px 6px;
   }
 
+  .nc-target-inspect-btn {
+    min-height: 22px;
+    padding: 1px 6px;
+  }
+
+  .nc-battle-log-btn {
+    min-height: 22px;
+    padding: 1px 6px;
+  }
+
   .nc-binding-target-meta {
     padding: 1px 5px;
   }
@@ -4652,6 +5353,27 @@
   pointer-events: none;
 }
 
+/* [M5-C C2]: Hide battle coach strip when current target inspector popover docks in the right battle bay */
+.nc-hud--target-open .nc-coach-strip--battle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* [M5-C C3]: Hide battle coach strip when battle combat log drawer docks in the right battle bay */
+.nc-hud--log-open .nc-coach-strip--battle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* [M5-C C5]: Hide battle coach strip when pact binding breakdown popover docks in the right battle bay */
+.nc-hud--pact-open .nc-coach-strip--battle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .nc-coach-tag {
   display: inline-flex;
   align-items: center;
@@ -4747,6 +5469,21 @@
   box-shadow: 0 0 0 2px var(--nc-amber-bright);
 }
 
+[data-nc-motion="reduced"] .nc-party-slot--hit,
+.nc-hud--reduced-motion .nc-party-slot--hit,
+.nc-motion--reduced .nc-party-slot--hit {
+  animation: none;
+  border-color: var(--nc-border-strong);
+  box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
+}
+
+[data-nc-motion="reduced"] .nc-party-slot--active.nc-party-slot--hit,
+.nc-hud--reduced-motion .nc-party-slot--active.nc-party-slot--hit,
+.nc-motion--reduced .nc-party-slot--active.nc-party-slot--hit {
+  border-color: var(--nc-amber-primary);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+}
+
 [data-nc-motion="reduced"] .nc-codex-modal,
 [data-nc-motion="reduced"] .nc-settlement-card,
 [data-nc-motion="reduced"] .nc-shrine-modal,
@@ -4786,12 +5523,14 @@
 [data-nc-motion="reduced"] .nc-codex-progress-fill,
 [data-nc-motion="reduced"] .nc-binding-meter-fill,
 [data-nc-motion="reduced"] .nc-bar-hp,
+[data-nc-motion="reduced"] .nc-bar-hp-trail,
 [data-nc-motion="reduced"] .nc-bar-shield,
 .nc-hud--reduced-motion .nc-btn,
 .nc-hud--reduced-motion .nc-party-slot,
 .nc-hud--reduced-motion .nc-relic-slot,
 .nc-hud--reduced-motion .nc-binding-meter-fill,
 .nc-hud--reduced-motion .nc-bar-hp,
+.nc-hud--reduced-motion .nc-bar-hp-trail,
 .nc-hud--reduced-motion .nc-bar-shield,
 .nc-motion--reduced .nc-btn,
 .nc-motion--reduced .nc-filter-chip,
@@ -4811,6 +5550,7 @@
 .nc-motion--reduced .nc-codex-progress-fill,
 .nc-motion--reduced .nc-binding-meter-fill,
 .nc-motion--reduced .nc-bar-hp,
+.nc-motion--reduced .nc-bar-hp-trail,
 .nc-motion--reduced .nc-bar-shield {
   transition-duration: 0.01ms !important;
 }
@@ -4876,6 +5616,17 @@
     box-shadow: 0 0 0 2px var(--nc-amber-bright);
   }
 
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-party-slot--hit {
+    animation: none;
+    border-color: var(--nc-border-strong);
+    box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
+  }
+
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-party-slot--active.nc-party-slot--hit {
+    border-color: var(--nc-amber-primary);
+    box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+  }
+
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-modal,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-modal,
@@ -4915,6 +5666,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-progress-fill,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-binding-meter-fill,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-bar-hp,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-bar-hp-trail,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-bar-shield {
     transition-duration: 0.01ms !important;
   }
@@ -8309,6 +9061,7 @@
   }
 
   .nc-party-slot--active {
+    --nc-slot-lift-y: 0px;
     transform: none;
     padding-top: 18px;
     padding-bottom: 4px;
@@ -8454,6 +9207,24 @@
     max-height: 122px;
     padding: 5px 9px;
     gap: 2px;
+  }
+
+  .nc-target-popover {
+    max-height: 164px;
+    padding: 6px 9px;
+    gap: 4px;
+  }
+
+  .nc-battle-log-drawer {
+    max-height: 164px;
+    padding: 6px 9px;
+    gap: 4px;
+  }
+
+  .nc-pact-popover {
+    max-height: 164px;
+    padding: 6px 9px;
+    gap: 4px;
   }
 
   .nc-skill-popover--has-impact .nc-skill-pop-head {
@@ -9658,6 +10429,51 @@
   overflow: hidden;
 }
 
+.nc-pact-replace-diff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--nc-border-subtle);
+}
+
+.nc-pact-replace-diff-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.25;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-pact-replace-diff-chip--positive {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-pact-replace-diff-chip--tradeoff {
+  border-style: dotted;
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-pact-replace-diff-chip--warn {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+}
+
+.nc-pact-replace-diff-chip--neutral {
+  border-color: var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
 .nc-pact-replace-footer {
   display: flex;
   flex-wrap: wrap;
@@ -10432,6 +11248,21 @@
 
   .nc-skill-popover {
     width: min(500px, calc(100vw - 900px));
+  }
+
+  .nc-target-popover {
+    width: min(500px, calc(100vw - 900px));
+    max-height: 220px;
+  }
+
+  .nc-battle-log-drawer {
+    width: min(500px, calc(100vw - 900px));
+    max-height: 220px;
+  }
+
+  .nc-pact-popover {
+    width: min(500px, calc(100vw - 900px));
+    max-height: 220px;
   }
 
   .nc-coach-strip--battle {
@@ -12862,6 +13693,29 @@
     right: 0;
     max-width: min(380px, 56vw);
   }
+
+  /* M5-C 1121-1220px right-bay dock: sit beside 778px .nc-binding-bar (bottom: 0)
+     so 1200x720 clears foeFront completely instead of stacking above .nc-binding-bar */
+  .nc-target-popover {
+    left: calc(100% + 12px);
+    right: auto;
+    bottom: 0;
+    width: min(380px, calc(100vw - 822px));
+  }
+
+  .nc-battle-log-drawer {
+    left: calc(100% + 12px);
+    right: auto;
+    bottom: 0;
+    width: min(380px, calc(100vw - 822px));
+  }
+
+  .nc-pact-popover {
+    left: calc(100% + 12px);
+    right: auto;
+    bottom: 0;
+    width: min(380px, calc(100vw - 822px));
+  }
 }
 
 @media (max-width: 1200px) {
@@ -13002,6 +13856,7 @@
   }
 
   .nc-party-slot--active {
+    --nc-slot-lift-y: 0px;
     transform: none;
     padding-top: 17px;
     padding-bottom: 3px;
@@ -13207,6 +14062,22 @@
   }
 }
 
+/* M5-C live 1200x720 fix: dock .nc-binding-bar > .nc-skill-popover in the open 299-380px right bay
+   beside 778px .nc-binding-bar (bottom: 0) so [I] 详解 clears both foeFront and allyFront (0px overlap) */
+@media (min-width: 1121px) and (max-width: 1220px) {
+  .nc-binding-bar > .nc-skill-popover {
+    left: calc(100% + 12px);
+    right: auto;
+    bottom: 0;
+    width: min(380px, calc(100vw - 822px));
+    max-width: min(380px, calc(100vw - 822px));
+  }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
+    max-height: 164px;
+  }
+}
+
 /* R49 P1-3: at 1024x640 (961-1120px), dock .nc-skill-popover in the open 324px right bay beside 668px .nc-binding-bar, 100% clear of allyFront (X=275..585, Y=230..365) */
 @media (min-width: 961px) and (max-width: 1120px) {
   .nc-binding-bar > .nc-skill-popover {
@@ -13230,6 +14101,30 @@
     right: auto;
     bottom: calc(100% + 14px);
     width: min(324px, calc(100vw - 700px));
+  }
+
+  .nc-binding-bar > .nc-target-popover {
+    left: calc(100% + 8px);
+    right: auto;
+    bottom: 0;
+    width: min(324px, calc(100vw - 700px));
+    max-width: min(380px, 56vw);
+  }
+
+  .nc-binding-bar > .nc-battle-log-drawer {
+    left: calc(100% + 8px);
+    right: auto;
+    bottom: 0;
+    width: min(324px, calc(100vw - 700px));
+    max-width: min(380px, 56vw);
+  }
+
+  .nc-binding-bar > .nc-pact-popover {
+    left: calc(100% + 8px);
+    right: auto;
+    bottom: 0;
+    width: min(324px, calc(100vw - 700px));
+    max-width: min(380px, 56vw);
   }
 }
 
@@ -13258,6 +14153,22 @@
 
   /* [R64-REAUD-2][P1]: Match (0,4,0) battle selector specificity to override <=780px rule and clear scaled 3-row FOE_BACK_SLOTS[0] y=387.2 (640-6-110-14-118=392>=387.2) */
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    max-height: 118px;
+  }
+
+  .nc-target-popover {
+    max-height: 118px;
+  }
+
+  .nc-battle-log-drawer {
+    max-height: 118px;
+  }
+
+  .nc-pact-popover {
+    max-height: 118px;
+  }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
     max-height: 118px;
   }
 
@@ -13427,6 +14338,30 @@
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
     left: 0;
     bottom: calc(100% + 168px);
+    width: min(368px, 100%);
+  }
+
+  .nc-target-popover,
+  .nc-binding-bar > .nc-target-popover {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 8px);
+    width: min(368px, 100%);
+  }
+
+  .nc-battle-log-drawer,
+  .nc-binding-bar > .nc-battle-log-drawer {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 8px);
+    width: min(368px, 100%);
+  }
+
+  .nc-pact-popover,
+  .nc-binding-bar > .nc-pact-popover {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 8px);
     width: min(368px, 100%);
   }
 

@@ -18,6 +18,7 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
+import { isVisibleConnectedEditable } from './dialogLayering';
 import type { UnitView } from './viewModel';
 
 export interface PactReplaceTargetBaseStats {
@@ -824,6 +825,7 @@ const CLAN_TACTICAL_ROLE_SHORT: Readonly<Record<ClanId, string>> = {
 
 interface SpeciesPreviewMeta {
   readonly clan: ClanId;
+  readonly element: ElementId;
   readonly maxHp: number;
   readonly atk: number;
   readonly def: number;
@@ -835,6 +837,7 @@ const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
     sp.id,
     {
       clan: sp.clan,
+      element: sp.element,
       maxHp: sp.baseStats.maxHp,
       atk: sp.baseStats.atk,
       def: sp.baseStats.def,
@@ -842,6 +845,118 @@ const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
     },
   ]),
 );
+
+const CLAN_DIFF_SHORT_NAMES: Readonly<Record<ClanId, string>> = {
+  corrode: '蚀渊',
+  seal: '刻印',
+  echo: '幽鸣',
+  ember: '残薪',
+};
+
+type PactReplaceDiffTone = 'positive' | 'tradeoff' | 'warn' | 'neutral';
+
+interface PactReplaceDiffChip {
+  readonly tone: PactReplaceDiffTone;
+  readonly label: string;
+  readonly title: string;
+}
+
+function buildReplacementTacticalDiffChips(
+  unitEl: ElementId | null,
+  unitClan: ClanId | null,
+  targetEl: ElementId | null,
+  targetClan: ClanId | null,
+  beforeElCounts: ReadonlyMap<ElementId, number>,
+  beforeClanCounts: ReadonlyMap<ClanId, number>,
+  isFainted = false,
+): readonly PactReplaceDiffChip[] {
+  const chips: PactReplaceDiffChip[] = [];
+  const faintedNote = isFainted
+    ? '（该席位当前已力竭，本战暂无法出战或提供同族结契加成，仅影响休整后全队配置）'
+    : '';
+
+  if (targetEl !== null && unitEl !== null) {
+    const unitElLabel = ELEMENT_LABELS[unitEl];
+    const targetElLabel = ELEMENT_LABELS[targetEl];
+    if (unitEl === targetEl) {
+      chips.push({
+        tone: 'neutral',
+        label: `◇ 保持${unitElLabel}行`,
+        title: `目标同为${unitElLabel}行，替换后五行覆盖不变`,
+      });
+    } else {
+      const addsNewElement = (beforeElCounts.get(targetEl) ?? 0) === 0;
+      const losesUniqueElement = (beforeElCounts.get(unitEl) ?? 0) === 1;
+      if (addsNewElement) {
+        chips.push({
+          tone: 'positive',
+          label: `▲ 补${targetElLabel}行`,
+          title: `替换后新增${targetElLabel}行覆盖，扩展五行克制与破招手段`,
+        });
+      }
+      if (losesUniqueElement) {
+        chips.push({
+          tone: 'warn',
+          label: `▼ 失唯一${unitElLabel}行`,
+          title: `该席位是队内唯一${unitElLabel}行，替换后将失去${unitElLabel}行克制与破招覆盖${faintedNote}`,
+        });
+      }
+      if (!addsNewElement && !losesUniqueElement) {
+        chips.push({
+          tone: 'neutral',
+          label: `◇ 换${targetElLabel}行（不失覆盖）`,
+          title: `队内已有其他${unitElLabel}行成员，换入${targetElLabel}行不会丢失五行覆盖`,
+        });
+      }
+    }
+  }
+
+  if (targetClan !== null && unitClan !== null) {
+    const targetShort = CLAN_DIFF_SHORT_NAMES[targetClan];
+    const targetFull = CLAN_LABELS[targetClan].name;
+    const unitShort = CLAN_DIFF_SHORT_NAMES[unitClan];
+    const unitFull = CLAN_LABELS[unitClan].name;
+    const beforeTarget = beforeClanCounts.get(targetClan) ?? 0;
+    const beforeSlot = beforeClanCounts.get(unitClan) ?? 0;
+
+    if (unitClan === targetClan) {
+      if (beforeSlot >= 2) {
+        chips.push({
+          tone: 'neutral',
+          label: `◇ 保${targetShort}×${beforeSlot}`,
+          title: `替换后队内仍保持 ${beforeSlot} 只${targetFull}，同族配对不变`,
+        });
+      }
+    } else {
+      const afterTarget = beforeTarget + 1;
+      const afterSlot = beforeSlot - 1;
+      if (afterTarget >= 2) {
+        chips.push({
+          tone: 'positive',
+          label: `▲ 凑${targetShort}×${afterTarget}`,
+          title: `替换后队内${targetFull}达 ${afterTarget} 只，便于打同族连携并提升后续同族结契率`,
+        });
+      }
+      if (beforeSlot >= 2) {
+        if (afterSlot < 2) {
+          chips.push({
+            tone: 'warn',
+            label: `▼ 断${unitShort}×${beforeSlot}`,
+            title: `替换后队内${unitFull}将由 ${beforeSlot} 只降至 1 只，失去同族配对连携${faintedNote}`,
+          });
+        } else {
+          chips.push({
+            tone: 'tradeoff',
+            label: `◆ 降${unitShort}×${beforeSlot}→${afterSlot}`,
+            title: `替换后队内${unitFull}由 ${beforeSlot} 只降至 ${afterSlot} 只${faintedNote}`,
+          });
+        }
+      }
+    }
+  }
+
+  return chips;
+}
 
 const SUBTITLE_PRIMARY_PREFIX = '结契成功后将替换所选席位（失败不替换）';
 const SUBTITLE_DEFAULT_PRIMARY_LINE = `${SUBTITLE_PRIMARY_PREFIX}· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消`;
@@ -1446,6 +1561,34 @@ export function mountPactReplaceModal(
     }
   };
 
+  function isEditableEventTarget(target: EventTarget | null): boolean {
+    if (target === null || target === undefined || typeof target !== 'object') {
+      return false;
+    }
+    const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+    try {
+      if (el.isContentEditable === true) {
+        return true;
+      }
+    } catch {
+      // Ignore throwing isContentEditable getter on hostile stubs; still inspect tagName.
+    }
+    try {
+      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    } catch {
+      return false;
+    }
+  }
+
+  function isVisibleConnectedEditableSafe(target: unknown): boolean {
+    try {
+      return isVisibleConnectedEditable(target);
+    } catch {
+      return false;
+    }
+  }
+
   function getComputedStyleSafe(el: unknown): CSSStyleDeclaration | null {
     if (typeof window === 'undefined' || window === null) {
       return null;
@@ -1967,7 +2110,6 @@ export function mountPactReplaceModal(
           : scanDialogList(container, container, activeDialog);
 
       if (scan !== null && scan.foundSelf) {
-        let activeDialogRelation: DialogRelation | null = null;
         for (let i = 0; i < scan.snapshot.length; i += 1) {
           const dlg = scan.snapshot[i];
           if (!dlg || dlg === card) {
@@ -1976,9 +2118,6 @@ export function mountPactReplaceModal(
           const rel = compareVisibleDialog(dlg, scan.boundary);
           if (rel === null) {
             continue;
-          }
-          if (i === scan.activeDialogIdx) {
-            activeDialogRelation = rel;
           }
           if (rel.kind === 'nested') {
             if (rel.otherAbove) {
@@ -1991,24 +2130,15 @@ export function mountPactReplaceModal(
             return true;
           }
         }
-        if (activeDialog !== null && activeDialog !== card) {
-          if (scan.activeDialogIdx < 0) {
-            const rel = compareVisibleDialog(activeDialog, null);
-            if (rel !== null) {
-              if (rel.kind === 'nested') {
-                return rel.otherAbove;
-              }
-              return allowSameZEarlierActive
-                ? rel.otherZ >= rel.selfZ
-                : rel.otherZ > rel.selfZ;
+        if (activeDialog !== null && activeDialog !== card && scan.activeDialogIdx < 0) {
+          const rel = compareVisibleDialog(activeDialog, null);
+          if (rel !== null) {
+            if (rel.kind === 'nested') {
+              return rel.otherAbove;
             }
-          } else if (allowSameZEarlierActive && activeDialogRelation !== null) {
-            if (activeDialogRelation.kind === 'nested') {
-              return activeDialogRelation.otherAbove;
-            }
-            if (activeDialogRelation.otherZ >= activeDialogRelation.selfZ) {
-              return true;
-            }
+            return allowSameZEarlierActive
+              ? rel.otherZ >= rel.selfZ
+              : rel.otherZ > rel.selfZ;
           }
         }
         return false;
@@ -2153,7 +2283,12 @@ export function mountPactReplaceModal(
     if (!isHandledModalKey(code, key)) {
       return;
     }
-    if (isEditableEventTarget(event.target) || hasHigherOpenDialog(true)) {
+    const activeElement = getActiveElement();
+    if (
+      isEditableEventTarget(event.target) ||
+      isVisibleConnectedEditableSafe(activeElement) ||
+      hasHigherOpenDialog(true)
+    ) {
       return;
     }
 
@@ -2368,32 +2503,37 @@ export function mountPactReplaceModal(
 
     const safeTargetClan = resolveSafeClan(request.targetClan);
     const safeTargetElement = resolveSafeElement(request.targetElement);
+    const normalizedTargetSpeciesId =
+      typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
+    const speciesPreview =
+      normalizedTargetSpeciesId.length > 0
+        ? SPECIES_PREVIEW_BY_ID.get(normalizedTargetSpeciesId)
+        : undefined;
+    const resolvedClan: ClanId | null = safeTargetClan ?? speciesPreview?.clan ?? null;
+    const resolvedElement: ElementId | null = safeTargetElement ?? speciesPreview?.element ?? null;
 
-    if (safeTargetClan !== null && safeTargetElement !== null) {
+    if (resolvedClan !== null && resolvedElement !== null) {
       targetMetaBadge.hidden = false;
-      targetMetaBadge.textContent = `${CLAN_LABELS[safeTargetClan].name} · ${ELEMENT_LABELS[safeTargetElement]}行`;
-    } else if (safeTargetClan !== null || safeTargetElement !== null) {
+      targetMetaBadge.textContent = `${CLAN_LABELS[resolvedClan].name} · ${ELEMENT_LABELS[resolvedElement]}行`;
+    } else if (resolvedClan !== null || resolvedElement !== null) {
       targetMetaBadge.hidden = false;
-      targetMetaBadge.textContent = formatClanElementLabel(safeTargetClan, safeTargetElement);
+      targetMetaBadge.textContent = formatClanElementLabel(resolvedClan, resolvedElement);
     } else {
       targetMetaBadge.hidden = true;
       targetMetaBadge.textContent = '';
     }
 
-    const normalizedTargetSpeciesId =
-      typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
-
     if (
       normalizedTargetSpeciesId.length > 0 &&
-      safeTargetClan !== null &&
-      safeTargetElement !== null
+      resolvedClan !== null &&
+      resolvedElement !== null
     ) {
       targetSpriteCanvas.hidden = false;
       drawMiniSprite(
         targetSpriteCanvas,
         normalizedTargetSpeciesId,
-        safeTargetClan,
-        safeTargetElement,
+        resolvedClan,
+        resolvedElement,
         'left',
       );
     } else {
@@ -2401,18 +2541,12 @@ export function mountPactReplaceModal(
       targetSpriteCanvas.width = 0;
       targetSpriteCanvas.height = 0;
     }
-
-    const speciesPreview =
-      normalizedTargetSpeciesId.length > 0
-        ? SPECIES_PREVIEW_BY_ID.get(normalizedTargetSpeciesId)
-        : undefined;
-    const resolvedClan = safeTargetClan ?? speciesPreview?.clan;
     const customRole =
       typeof request.targetRoleLabel === 'string' ? request.targetRoleLabel.trim() : '';
     const roleShort =
       customRole.length > 0
         ? customRole
-        : resolvedClan !== undefined &&
+        : resolvedClan !== null &&
             Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
           ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
           : '';
@@ -2528,6 +2662,21 @@ export function mountPactReplaceModal(
     }
     renderedSlotCanvases = [];
     const nextSlotButtons: HTMLButtonElement[] = [];
+
+    const beforeElCounts = new Map<ElementId, number>();
+    const beforeClanCounts = new Map<ClanId, number>();
+    for (let i = 0; i < safeSlots.length; i += 1) {
+      const s = safeSlots[i];
+      if (!isRenderableSlot(s)) continue;
+      const el = resolveSafeElement(s.unit.element);
+      if (el !== null) {
+        beforeElCounts.set(el, (beforeElCounts.get(el) ?? 0) + 1);
+      }
+      const cl = resolveSafeClan(s.unit.clan);
+      if (cl !== null) {
+        beforeClanCounts.set(cl, (beforeClanCounts.get(cl) ?? 0) + 1);
+      }
+    }
 
     for (let displayIdx = 0; displayIdx < safeSlots.length; displayIdx += 1) {
       const slot = safeSlots[displayIdx];
@@ -2748,6 +2897,33 @@ export function mountPactReplaceModal(
         btn.appendChild(summaryEl);
       }
 
+      const diffChips: readonly PactReplaceDiffChip[] = !isLivingActive
+        ? buildReplacementTacticalDiffChips(
+            safeUnitElement,
+            safeUnitClan,
+            resolvedElement,
+            resolvedClan,
+            beforeElCounts,
+            beforeClanCounts,
+            isFainted,
+          )
+        : [];
+      if (diffChips.length > 0) {
+        const diffRow = createEl('div', 'nc-pact-replace-diff');
+        diffRow.dataset.section = 'tactical-diff';
+        for (let i = 0; i < diffChips.length; i += 1) {
+          const chip = diffChips[i]!;
+          const chipEl = createEl(
+            'span',
+            `nc-pact-replace-diff-chip nc-pact-replace-diff-chip--${chip.tone}`,
+            chip.label,
+          );
+          chipEl.title = chip.title;
+          diffRow.appendChild(chipEl);
+        }
+        btn.appendChild(diffRow);
+      }
+
       // Primary action footer CTA pinned to card bottom baseline for immediate first-glance discoverability
       const ctaTone = isLivingActive
         ? 'locked'
@@ -2804,11 +2980,15 @@ export function mountPactReplaceModal(
       btn.appendChild(ctaEl);
 
       const statsAriaSuffix = slotStatDisplay !== null ? `，${slotStatDisplay.text}` : '';
+      const diffAriaSuffix =
+        diffChips.length > 0
+          ? `，阵容变化：${diffChips.map((chip) => chip.label).join('、')}`
+          : '';
       btn.setAttribute(
         'aria-label',
         isLivingActive
           ? `席位 ${displaySlotNumber} ${safeUnitName}，当前主战不可替换${statsAriaSuffix}`
-          : `替换席位 ${displaySlotNumber} ${safeUnitName}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${statsAriaSuffix}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}`,
+          : `替换席位 ${displaySlotNumber} ${safeUnitName}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${statsAriaSuffix}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}${diffAriaSuffix}`,
       );
 
       renderedSlotButtons.push({

@@ -151,7 +151,12 @@ function getSafeCodexEntries(codex: CodexView | null | undefined): readonly Code
   }
   return Array.isArray(codex.entries)
     ? codex.entries.filter(
-        (e): e is CodexEntryView => e != null && typeof e === 'object' && !Array.isArray(e),
+        (e): e is CodexEntryView =>
+          e != null &&
+          typeof e === 'object' &&
+          !Array.isArray(e) &&
+          typeof e.speciesId === 'string' &&
+          e.speciesId.length > 0,
       )
     : [];
 }
@@ -3092,26 +3097,42 @@ export function mountCodexModal(
   };
 
   const isEditableElement = (target: unknown): boolean => {
-    if (target === searchInput) {
-      return true;
-    }
     if (target === null || target === undefined || typeof target !== 'object') {
       return false;
     }
-    const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
-    try {
-      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-        return true;
+    let isEditable = target === searchInput;
+    const el = target as {
+      readonly tagName?: unknown;
+      readonly isContentEditable?: unknown;
+      readonly isConnected?: unknown;
+    };
+    if (!isEditable) {
+      try {
+        const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+          isEditable = true;
+        }
+      } catch {
+        // Continue checking isContentEditable independently.
       }
-    } catch {
-      // Continue checking isContentEditable independently.
     }
-    try {
-      return el.isContentEditable === true;
-    } catch {
+    if (!isEditable) {
+      try {
+        isEditable = el.isContentEditable === true;
+      } catch {
+        isEditable = false;
+      }
+    }
+    if (!isEditable) {
       return false;
     }
+    if (isHiddenFlag(el)) {
+      return false;
+    }
+    if (safeClosest(el, '[hidden]') != null) {
+      return false;
+    }
+    return true;
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
@@ -3850,13 +3871,42 @@ export function mountCodexModal(
     );
   }
 
-  function restoreFocus(shouldRestore: boolean): void {
+  function blurInternalFocus(capturedInternalActive?: unknown): void {
+    const activeAfter = getActiveElement();
+    if (
+      activeAfter !== null &&
+      ((capturedInternalActive !== undefined && activeAfter === capturedInternalActive) ||
+        isNodeInside(backdrop, activeAfter))
+    ) {
+      try {
+        (activeAfter as { readonly blur?: () => void }).blur?.();
+      } catch {
+        // Ignore restricted/detached DOM blur errors.
+      }
+    }
+  }
+
+  function restoreFocus(shouldRestore: boolean, capturedInternalActive?: unknown): void {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (!shouldRestore || !isFocusableLike(target) || isDocumentRootElement(target, ownerDoc)) {
+    if (shouldRestore && isFocusableLike(target) && !isDocumentRootElement(target, ownerDoc)) {
+      focusElementSafely(target);
+    }
+    blurInternalFocus(capturedInternalActive);
+  }
+
+  function hideSilently(): void {
+    if (!openState) {
       return;
     }
-    focusElementSafely(target);
+    const shouldRestore = captureShouldRestoreFocusBeforeClose();
+    openState = false;
+    invalidateCardGeometryCache();
+    cancelPortraitBatchRaf();
+    cancelDetailScrollRaf();
+    backdrop.hidden = true;
+    restoreFocus(shouldRestore);
+    scheduleClosedRelease();
   }
 
   function open(codex: CodexView): void {
@@ -3896,7 +3946,13 @@ export function mountCodexModal(
   }
 
   function update(codex: CodexView): void {
-    if (destroyed || codex == null || typeof codex !== 'object') {
+    if (destroyed) {
+      return;
+    }
+    if (codex == null || typeof codex !== 'object') {
+      currentCodex = null;
+      lastCodexSignature = '';
+      hideSilently();
       return;
     }
     const pruned = pruneBoundFromSkipped(codex);
@@ -3918,14 +3974,7 @@ export function mountCodexModal(
     if (destroyed || !openState) {
       return;
     }
-    const shouldRestore = captureShouldRestoreFocusBeforeClose();
-    openState = false;
-    invalidateCardGeometryCache();
-    cancelPortraitBatchRaf();
-    cancelDetailScrollRaf();
-    backdrop.hidden = true;
-    restoreFocus(shouldRestore);
-    scheduleClosedRelease();
+    hideSilently();
     onClose?.();
   }
 
@@ -3939,8 +3988,13 @@ export function mountCodexModal(
     }
     const wasOpen = openState;
     let shouldRestore = false;
+    let activeInsideBeforeDetach: unknown = null;
     try {
       shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
+      const curActive = getActiveElement();
+      if (curActive !== null && isNodeInside(backdrop, curActive)) {
+        activeInsideBeforeDetach = curActive;
+      }
     } catch {
       shouldRestore = false;
     }
@@ -4034,15 +4088,23 @@ export function mountCodexModal(
       invalidateCardGeometryCache();
       lastSkillCardEl = null;
       lastDetailRenderSignature = '';
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore restricted DOM hidden setter errors.
+      }
       clearChildrenSafe(detailPane);
       clearChildrenSafe(gridContainer);
       removeElementSafe(backdrop);
     } finally {
       try {
         if (wasOpen) {
-          restoreFocus(shouldRestore);
+          restoreFocus(shouldRestore, activeInsideBeforeDetach);
         } else {
           previouslyFocused = null;
+          blurInternalFocus(activeInsideBeforeDetach);
         }
       } catch {
         previouslyFocused = null;

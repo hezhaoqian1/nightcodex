@@ -368,6 +368,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   let pauseEpoch = 0;
   let activeResumeWaitEpoch = -1;
   let activeResumeWaitPromise = null;
+  let cancelActiveResumeWait = null;
   let activePerfPauseStart = null;
   let activePerfResumeTs = null;
   let skipGameplayRafRemaining = 0;
@@ -1972,6 +1973,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     pausePerfRecording() {
       pauseDepth += 1;
       if (pauseDepth === 1) {
+        if (cancelActiveResumeWait !== null) {
+          const cancel = cancelActiveResumeWait;
+          cancelActiveResumeWait = null;
+          cancel();
+        }
         pauseEpoch += 1;
         activeResumeWaitEpoch = -1;
         activeResumeWaitPromise = null;
@@ -2050,6 +2056,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         return activeResumeWaitPromise;
       }
       let settled = false;
+      let finishRef = null;
       const waitPromise = new Promise((resolve) => {
         let timerId = null;
         let pollRafId = null;
@@ -2059,6 +2066,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (activeResumeWaitEpoch === myEpoch) {
             activeResumeWaitEpoch = -1;
             activeResumeWaitPromise = null;
+          }
+          if (cancelActiveResumeWait === cancelThisWait) {
+            cancelActiveResumeWait = null;
           }
           if (timerId !== null) {
             clearTimeout(timerId);
@@ -2084,6 +2094,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           }
           resolve(pauseEpoch !== myEpoch ? true : drainedByRaf);
         };
+        const cancelThisWait = () => finish(true);
+        finishRef = cancelThisWait;
         if (typeof setTimeout === 'function') {
           timerId = setTimeout(() => finish(false), limitMs);
         }
@@ -2110,6 +2122,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       if (!settled) {
         activeResumeWaitEpoch = myEpoch;
         activeResumeWaitPromise = waitPromise;
+        cancelActiveResumeWait = finishRef;
       }
       return waitPromise;
     },
@@ -2387,6 +2400,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       recentKeys.length = 0;
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
+      if (cancelActiveResumeWait !== null) {
+        const cancel = cancelActiveResumeWait;
+        cancelActiveResumeWait = null;
+        cancel();
+      }
       pauseDepth = 0;
       pauseEpoch += 1;
       activeResumeWaitEpoch = -1;
@@ -3099,6 +3117,7 @@ export function aggregateProbeTelemetry(
         : undefined;
     const soleResolvedHz = resolveEffectiveMeasuredHz(sole.framePacing);
     const soleUnmeasured =
+      !Number.isFinite(sole.framePacing.totalFrames) ||
       sole.framePacing.totalFrames <= 0 ||
       segMedianMs === undefined ||
       segEffectiveHz === undefined ||
@@ -3193,8 +3212,12 @@ export function aggregateProbeTelemetry(
     const segmentIndex = segIdx + 1;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
-    gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
-    bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+    for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
+      gameplayFrameDeltas.push(seg.rawFrames.gameplayFrameDeltas[i]!);
+    }
+    for (let i = 0; i < seg.rawFrames.bootFrameDeltas.length; i += 1) {
+      bootFrameDeltas.push(seg.rawFrames.bootFrameDeltas[i]!);
+    }
     perSegmentSlowFrames.push(
       Array.isArray(seg.framePacing.slowFramesOver50ms) &&
         seg.framePacing.slowFramesOver50ms.length > 0
@@ -3207,6 +3230,7 @@ export function aggregateProbeTelemetry(
       Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0;
     const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
     if (
+      Number.isFinite(seg.framePacing.totalFrames) &&
       seg.framePacing.totalFrames > 0 &&
       segMedianValid &&
       segEffectiveValid &&

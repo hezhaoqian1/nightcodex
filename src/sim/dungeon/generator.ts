@@ -9867,7 +9867,6 @@ export function generateDungeonFloor(
             return a.pos.x - b.pos.x;
           });
         }
-
         const rescueSelection = selectGuardedCompactVaultInteriorMove({
           tiles,
           width,

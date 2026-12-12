@@ -24,6 +24,7 @@ import type {
   BaseCampUnlockNoticeView,
   BaseCampView,
 } from './baseCampView';
+import { hasHigherVisibleDialog as hasHigherVisibleDialogInStack } from './dialogLayering';
 import type { NewlyBoundBeastView } from './viewModel';
 
 export interface BaseCampOverlayHandlers {
@@ -3297,27 +3298,7 @@ export function mountBaseCampOverlay(
   // Keyboard & Focus Trap
   // =========================================================================
   function hasHigherVisibleDialog(): boolean {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== shell) {
-        return true;
-      }
-    }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
-        if (!dlg || dlg === shell) {
-          continue;
-        }
-        const hiddenAncestor = typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return hasHigherVisibleDialogInStack(shell, container);
   }
 
   function collectFocusableButtons(): HTMLElement[] {

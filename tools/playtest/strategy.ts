@@ -689,6 +689,9 @@ function getStatusStacks(unit: CreatureInstance | undefined, statusId: string): 
   if (statusId === 'weakness') {
     return unit.weakness;
   }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
+  }
   let total = 0;
   const statuses = Array.isArray(unit.statuses) ? unit.statuses : [];
   for (const st of statuses) {
@@ -4551,7 +4554,10 @@ export function verifyDomMatchesShadow(
   }
 
   const safeShadowRelics = Array.isArray(shadow.relics)
-    ? shadow.relics.filter((r): r is RelicInstance => r != null)
+    ? shadow.relics.filter(
+        (r): r is RelicInstance =>
+          typeof r === 'object' && r !== null && !Array.isArray(r) && typeof r.id === 'string',
+      )
     : [];
   if (dom.relicCount !== safeShadowRelics.length) {
     errors.push(
@@ -4593,44 +4599,50 @@ export function verifyDomMatchesShadow(
     }
   }
 
-  // Party slots: species name (against CONTENT_PACK.species), HP & active index
+  // Party slots: species name (against CONTENT_PACK.species), HP & active index.
+  // Align with `src/ui/liveAdapter.ts:projectRunStateToViewModel`: skip null/non-object entries,
+  // compact valid members onto contiguous DOM slots `0..compactMembers.length-1`, and compare each
+  // member's original `rawIndex` against `shadow.party.activeIndex` to verify `isActive`.
   const shadowMembers = Array.isArray(shadow.party?.members) ? shadow.party.members : [];
   const domPartySlots = Array.isArray(dom.partySlots) ? dom.partySlots : [];
-  for (let i = 0; i < shadowMembers.length; i += 1) {
-    const member = shadowMembers[i];
-    const domSlot = domPartySlots[i];
-    if (member == null) {
-      if (domSlot != null && !domSlot.empty) {
-        errors.push(`${prefix}party slot ${i} unexpectedly occupied in DOM ("${domSlot.name}") for empty shadow slot`);
-      }
-      continue;
+  const activePartyIndex =
+    typeof shadow.party?.activeIndex === 'number' ? shadow.party.activeIndex : -1;
+  const compactMembers: Array<{ readonly member: CreatureInstance; readonly rawIndex: number }> = [];
+  for (let rawIndex = 0; rawIndex < shadowMembers.length; rawIndex += 1) {
+    const member = shadowMembers[rawIndex];
+    if (typeof member === 'object' && member !== null && !Array.isArray(member)) {
+      compactMembers.push({ member, rawIndex });
     }
+  }
+  for (let compactIdx = 0; compactIdx < compactMembers.length; compactIdx += 1) {
+    const { member, rawIndex } = compactMembers[compactIdx]!;
+    const domSlot = domPartySlots[compactIdx];
     if (domSlot == null || domSlot.empty) {
-      errors.push(`${prefix}party slot ${i} missing/empty in DOM (shadow species=${member.speciesId})`);
+      errors.push(`${prefix}party slot ${compactIdx} missing/empty in DOM (shadow species=${member.speciesId})`);
       continue;
     }
     const expectedName = SPECIES_NAME_BY_ID.get(member.speciesId);
     if (expectedName !== undefined && domSlot.name !== expectedName) {
       errors.push(
-        `${prefix}party slot ${i} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
+        `${prefix}party slot ${compactIdx} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
       );
     }
     if (domSlot.hp !== member.hp || domSlot.maxHp !== member.maxHp) {
       errors.push(
-        `${prefix}party slot ${i} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
+        `${prefix}party slot ${compactIdx} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
       );
     }
-    const expectedActive = i === shadow.party?.activeIndex;
+    const expectedActive = rawIndex === activePartyIndex;
     if (domSlot.active !== expectedActive) {
       errors.push(
-        `${prefix}party slot ${i} active flag mismatch: DOM=${String(domSlot.active)} vs shadow=${String(expectedActive)}`,
+        `${prefix}party slot ${compactIdx} active flag mismatch: DOM=${String(domSlot.active)} vs shadow=${String(expectedActive)}`,
       );
     }
   }
-  for (let i = shadowMembers.length; i < domPartySlots.length; i += 1) {
-    const extraSlot = domPartySlots[i];
+  for (let compactIdx = compactMembers.length; compactIdx < domPartySlots.length; compactIdx += 1) {
+    const extraSlot = domPartySlots[compactIdx];
     if (extraSlot != null && !extraSlot.empty) {
-      errors.push(`${prefix}party slot ${i} expected empty in DOM, got "${extraSlot.name}"`);
+      errors.push(`${prefix}party slot ${compactIdx} expected empty in DOM, got "${extraSlot.name}"`);
     }
   }
 

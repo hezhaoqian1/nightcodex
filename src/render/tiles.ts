@@ -7394,27 +7394,59 @@ export function traceCorrodeTideCornerTicks(
     const brY = clampCorrodeTickArm(tickY, dyB, dxR, halfLw, clearRadius);
 
     let emitted = false;
-    if (tlX > 0 || tlY > 0) {
+    if (tlX > 0 && tlY > 0) {
       ctx.moveTo(x0, y0 + tlY);
       ctx.lineTo(x0, y0);
       ctx.lineTo(x0 + tlX, y0);
       emitted = true;
+    } else if (tlY > 0) {
+      ctx.moveTo(x0, y0 + tlY);
+      ctx.lineTo(x0, y0);
+      emitted = true;
+    } else if (tlX > 0) {
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x0 + tlX, y0);
+      emitted = true;
     }
-    if (trX > 0 || trY > 0) {
+    if (trX > 0 && trY > 0) {
       ctx.moveTo(x1 - trX, y0);
       ctx.lineTo(x1, y0);
       ctx.lineTo(x1, y0 + trY);
       emitted = true;
+    } else if (trX > 0) {
+      ctx.moveTo(x1 - trX, y0);
+      ctx.lineTo(x1, y0);
+      emitted = true;
+    } else if (trY > 0) {
+      ctx.moveTo(x1, y0);
+      ctx.lineTo(x1, y0 + trY);
+      emitted = true;
     }
-    if (blX > 0 || blY > 0) {
+    if (blX > 0 && blY > 0) {
       ctx.moveTo(x0, y1 - blY);
       ctx.lineTo(x0, y1);
       ctx.lineTo(x0 + blX, y1);
       emitted = true;
+    } else if (blY > 0) {
+      ctx.moveTo(x0, y1 - blY);
+      ctx.lineTo(x0, y1);
+      emitted = true;
+    } else if (blX > 0) {
+      ctx.moveTo(x0, y1);
+      ctx.lineTo(x0 + blX, y1);
+      emitted = true;
     }
-    if (brX > 0 || brY > 0) {
+    if (brX > 0 && brY > 0) {
       ctx.moveTo(x1 - brX, y1);
       ctx.lineTo(x1, y1);
+      ctx.lineTo(x1, y1 - brY);
+      emitted = true;
+    } else if (brX > 0) {
+      ctx.moveTo(x1 - brX, y1);
+      ctx.lineTo(x1, y1);
+      emitted = true;
+    } else if (brY > 0) {
+      ctx.moveTo(x1, y1);
       ctx.lineTo(x1, y1 - brY);
       emitted = true;
     }

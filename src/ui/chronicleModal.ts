@@ -483,6 +483,31 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   }
 }
 
+function isVisibleEditableTarget(target: unknown): boolean {
+  if (!isEditableEventTarget(target as EventTarget | null)) {
+    return false;
+  }
+  const el = target as {
+    readonly hidden?: unknown;
+    readonly closest?: (selector: string) => unknown;
+  };
+  try {
+    if (el.hidden === true) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing hidden getter on stubs.
+  }
+  try {
+    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing closest() on stubs.
+  }
+  return true;
+}
+
 export function mountChronicleModal(
   container: HTMLElement,
   callbacks: ChronicleModalCallbacks,
@@ -650,9 +675,44 @@ export function mountChronicleModal(
     return false;
   };
 
+  const isNodeDetached = (el: unknown): boolean => {
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected !== false) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const seen = new Set<unknown>();
+    let cur: unknown = getNextParent(el);
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      if (typeof document !== 'undefined' && cur === document) {
+        return false;
+      }
+      try {
+        if ((cur as { readonly nodeType?: unknown }).nodeType === 9) {
+          return false;
+        }
+        if ((cur as { readonly isConnected?: unknown }).isConnected === true) {
+          return false;
+        }
+      } catch {
+        // Ignore throwing getters on restricted stubs.
+      }
+      cur = getNextParent(cur);
+      depth += 1;
+    }
+    return true;
+  };
+
   const isElementVisible = (el: unknown): boolean => {
     try {
-      if (isNonElementNode(el)) {
+      if (isNonElementNode(el) || isNodeDetached(el)) {
         return false;
       }
       const start = el as {
@@ -834,17 +894,28 @@ export function mountChronicleModal(
     }
   };
 
+  const blurIfInsideModal = (): void => {
+    const active = getActiveElementSafe();
+    if (active !== null && isNodeInside(backdrop, active)) {
+      try {
+        (active as { readonly blur?: () => void }).blur?.();
+      } catch {
+        // Ignore restricted/detached DOM blur errors.
+      }
+    }
+  };
+
   const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (!shouldRestore || target === null) {
-      return;
+    if (shouldRestore && target !== null) {
+      try {
+        focusElementSafely(target);
+      } catch {
+        // Ignore restricted/detached DOM focus errors.
+      }
     }
-    try {
-      focusElementSafely(target);
-    } catch {
-      // Ignore restricted/detached DOM focus errors.
-    }
+    blurIfInsideModal();
   };
 
   // =========================================================================
@@ -1572,7 +1643,10 @@ export function mountChronicleModal(
         }
         return;
       }
-      if (isEditableEventTarget(event.target) || isEditableEventTarget(active as EventTarget | null)) {
+      if (
+        isVisibleEditableTarget(event.target) ||
+        isVisibleEditableTarget(active)
+      ) {
         return;
       }
       event.preventDefault();
@@ -1685,7 +1759,7 @@ export function mountChronicleModal(
     if (destroyed) {
       return;
     }
-    if (summary === null) {
+    if (summary == null) {
       currentSummary = null;
       lastRenderSignature = null;
       hideSilently();
@@ -1784,6 +1858,13 @@ export function mountChronicleModal(
         // Ignore restricted window teardown errors.
       }
 
+      if (wasOpen) {
+        restoreFocus(shouldRestore);
+      } else {
+        previouslyFocused = null;
+        blurIfInsideModal();
+      }
+
       try {
         clearElementChildren(diffGridEl);
       } catch {
@@ -1808,11 +1889,6 @@ export function mountChronicleModal(
           // Ignore restricted DOM removal errors.
         }
       }
-    }
-    if (wasOpen) {
-      restoreFocus(shouldRestore);
-    } else {
-      previouslyFocused = null;
     }
   }
 

@@ -1126,6 +1126,7 @@ function projectUnitSkills(
   triggeredOnceKeys?: readonly string[],
   livingEnemies?: readonly CreatureInstance[],
   relicSynergyMode?: boolean,
+  bossState?: BossBattleState,
 ): readonly SkillSlotView[] {
   const keyHints = ['J', 'K', 'L'] as const;
   const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
@@ -1240,9 +1241,9 @@ function projectUnitSkills(
         ? def.description.trim()
         : fallbackDesc;
 
-    const impactPreview =
+    const skillSim =
       livingEnemies !== undefined && livingEnemies.length > 0
-        ? computeSkillImpactPreview(
+        ? simulateSkillImpact(
             unit,
             skillId,
             def,
@@ -1254,7 +1255,23 @@ function projectUnitSkills(
             relics,
             triggeredOnceKeys,
             relicSynergyMode,
+            bossState,
           )
+        : undefined;
+    const bossInterrupt =
+      castable && skillSim !== undefined && isRecord(bossState) && isRecord(bossState.charge)
+        ? evaluateSkillBossChargeInterrupt(skillSim, bossState)
+        : null;
+    const bossInterruptBacklash =
+      bossInterrupt !== null &&
+      skillSim !== undefined &&
+      isRecord(bossState) &&
+      isRecord(bossState.charge)
+        ? resolveBossInterruptBacklashPreview(skillSim, bossState)
+        : undefined;
+    const impactPreview =
+      skillSim !== undefined
+        ? formatSkillImpactPreview(skillSim, index, bossInterruptBacklash)
         : undefined;
 
     slots.push({
@@ -1269,6 +1286,12 @@ function projectUnitSkills(
       ...(description !== null ? { description } : {}),
       ...(def?.rowTarget !== undefined ? { rowTarget: def.rowTarget } : {}),
       ...(impactPreview !== undefined ? { impactPreview } : {}),
+      ...(bossInterrupt !== null
+        ? {
+            interruptsBossCharge: true,
+            interruptReason: bossInterrupt.interruptReason,
+          }
+        : {}),
     });
   }
   return slots;
@@ -1626,6 +1649,13 @@ interface PreviewStatusBonusEntry {
   readonly onceKey?: string;
 }
 
+interface PreviewOnHitStatusOp {
+  readonly statusId: string;
+  readonly stacks: number;
+  readonly target: 'self' | 'enemy';
+  readonly onceKey?: string;
+}
+
 interface PreviewDamageOnceEntry {
   readonly key: string;
   readonly deltaBp: number;
@@ -1650,6 +1680,7 @@ interface PreviewAttackerMods {
   readonly breakWeaknessEnemyStacks: number;
   readonly breakWeaknessSelfStacks: number;
   readonly statusBonusEntries: ReadonlyMap<string, readonly PreviewStatusBonusEntry[]>;
+  readonly onHitStatusOps: readonly PreviewOnHitStatusOp[];
 }
 
 function resolvePreviewLiveOffenseBp(
@@ -1679,33 +1710,58 @@ function resolvePreviewLiveOffenseBp(
   };
 }
 
+function isUnsafePreviewStatusKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
 function recordPreviewStatusBonus(
   trig: TriggeredEffect,
   entriesByKey: Map<string, PreviewStatusBonusEntry[]>,
+  onHitStatusOps: PreviewOnHitStatusOp[],
   onceKey?: string,
 ): void {
-  const rawTriggerStatus = trig.triggerStatusId?.trim() ?? '';
-  if (rawTriggerStatus.length === 0) {
-    return;
-  }
   const op = trig.op;
+  let statusId = '';
   let stacks = 0;
   let targetSide: 'self' | 'enemy' | null = null;
-  if (op.op === 'apply_status' && op.statusId.trim().length > 0) {
-    stacks = clampIntView(op.stacks, 0, MAX_STATUS_BONUS_VIEW, 0);
-    targetSide = op.target;
+  if (op.op === 'apply_status') {
+    const rawStatusId = typeof op.statusId === 'string' ? op.statusId.trim() : '';
+    if (rawStatusId.length > 0 && !isUnsafePreviewStatusKey(rawStatusId)) {
+      statusId = rawStatusId;
+      stacks = clampIntView(op.stacks, 0, MAX_STATUS_BONUS_VIEW, 0);
+      targetSide = op.target;
+    }
   } else if (op.op === 'apply_weakness') {
+    statusId = 'weakness';
     stacks = clampIntView(op.stacks, 0, MAX_STATUS_BONUS_VIEW, 0);
     targetSide = op.target;
   }
-  if (stacks <= 0 || targetSide === null) {
+  if (stacks <= 0 || targetSide === null || statusId.length === 0) {
     return;
   }
-  const scopedKey = `${targetSide}:${rawTriggerStatus}`;
-  const list = entriesByKey.get(scopedKey) ?? [];
   const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
-  list.push(activeOnceKey !== undefined ? { stacks, onceKey: activeOnceKey } : { stacks });
-  entriesByKey.set(scopedKey, list);
+  if (trig.triggerStatusId !== undefined) {
+    if (typeof trig.triggerStatusId !== 'string') {
+      return;
+    }
+    const rawTriggerStatus = trig.triggerStatusId.trim();
+    if (rawTriggerStatus.length > 0) {
+      if (isUnsafePreviewStatusKey(rawTriggerStatus)) {
+        return;
+      }
+      const scopedKey = `${targetSide}:${rawTriggerStatus}`;
+      const list = entriesByKey.get(scopedKey) ?? [];
+      list.push(activeOnceKey !== undefined ? { stacks, onceKey: activeOnceKey } : { stacks });
+      entriesByKey.set(scopedKey, list);
+      return;
+    }
+  }
+  onHitStatusOps.push({
+    statusId,
+    stacks,
+    target: targetSide,
+    ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
+  });
 }
 
 function resolvePreviewAttackerMods(
@@ -1732,6 +1788,7 @@ function resolvePreviewAttackerMods(
   let breakWeaknessEnemyStacks = 0;
   let breakWeaknessSelfStacks = 0;
   const statusBonusEntries = new Map<string, PreviewStatusBonusEntry[]>();
+  const onHitStatusOps: PreviewOnHitStatusOp[] = [];
   const consumedSet: ReadonlySet<string> | undefined =
     triggeredOnceKeys === undefined
       ? undefined
@@ -1812,7 +1869,7 @@ function resolvePreviewAttackerMods(
             echoRatioOnceKeys.push(onceKey);
           }
         } else if (op.op === 'apply_status' || op.op === 'apply_weakness') {
-          recordPreviewStatusBonus(trig, statusBonusEntries, onceKey);
+          recordPreviewStatusBonus(trig, statusBonusEntries, onHitStatusOps, onceKey);
         }
       }
     }
@@ -1840,7 +1897,7 @@ function resolvePreviewAttackerMods(
       if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
       if (trig.oncePerBattle === true && consumedSet?.has(onceKey) === true) continue;
       if (trig.op.op === 'apply_status' || trig.op.op === 'apply_weakness') {
-        recordPreviewStatusBonus(trig, statusBonusEntries, onceKey);
+        recordPreviewStatusBonus(trig, statusBonusEntries, onHitStatusOps, onceKey);
       }
     }
   }
@@ -1889,6 +1946,7 @@ function resolvePreviewAttackerMods(
     breakWeaknessEnemyStacks: clampIntView(breakWeaknessEnemyStacks, 0, 5, 0),
     breakWeaknessSelfStacks: clampIntView(breakWeaknessSelfStacks, 0, 5, 0),
     statusBonusEntries,
+    onHitStatusOps,
   };
 }
 
@@ -1942,12 +2000,14 @@ const PREVIEW_STATUS_ORDER: readonly string[] = [
 interface TargetPreviewSim {
   readonly unit: CreatureInstance;
   readonly initialShield: number;
+  readonly hpFloor: number;
   simShield: number;
   simHp: number;
   simCalmAmount: number;
   totalRawDamage: number;
   piercingDamage: number;
   strippedShield: number;
+  hitCount: number;
   shieldBroken: boolean;
   counterElementHit: boolean;
   readonly relation: WuXingRelation;
@@ -1996,7 +2056,7 @@ function simulateSkillImpact(
   const skillTarget: SkillTarget = def?.target ?? 'enemy_active';
   const rowTarget: 'front' | 'back' | undefined = def?.rowTarget;
   const effects: readonly SimSkillEffect[] | undefined =
-    def?.effects !== undefined && def.effects.length > 0 ? def.effects : undefined;
+    Array.isArray(def?.effects) && def.effects.length > 0 ? def.effects : undefined;
   const legacyEffect: SkillEffectKind = def?.effect ?? 'damage';
   const isNonDamageLegacy =
     legacyEffect === 'shield' ||
@@ -2032,7 +2092,7 @@ function simulateSkillImpact(
   let resolvedTargets: readonly CreatureInstance[];
   if (skillTarget === 'enemy_all') {
     resolvedTargets = livingEnemies;
-  } else if (skillTarget === 'enemy_active') {
+  } else if (skillTarget === 'enemy_active' || skillTarget === 'ally_active') {
     const chosen =
       hasExplicitTarget && primaryTarget !== undefined
         ? primaryTarget
@@ -2081,15 +2141,48 @@ function simulateSkillImpact(
     Array.isArray(triggeredOnceKeys) || triggeredOnceKeys instanceof Set ? triggeredOnceKeys : [],
   );
 
+  const resolveSimTargetHpFloor = (enemy: CreatureInstance): number => {
+    const nextPhase =
+      isRecord(bossState) && (bossState.phase === 1 || bossState.phase === 2)
+        ? (bossState.phase === 1 ? 2 : 3)
+        : null;
+    if (
+      !isRecord(bossState) ||
+      enemy.uid !== bossState.bossUid ||
+      nextPhase === null ||
+      bossState.phase >= bossState.maxPhases ||
+      getBossPhaseTransitionPreview(bossState.archetypeId, nextPhase) === undefined ||
+      !Array.isArray(bossState.phaseThresholdsBp)
+    ) {
+      return 0;
+    }
+    const safeMaxHp = safeNonNegInt(enemy.maxHp, 0);
+    if (safeMaxHp <= 1) {
+      return 0;
+    }
+    const thresholdBp = bossState.phaseThresholdsBp[bossState.phase - 1];
+    if (thresholdBp === undefined || !Number.isFinite(thresholdBp)) {
+      return 0;
+    }
+    const safeBp = Math.floor(thresholdBp);
+    if (safeBp <= 0 || safeBp >= BP_UNIT_VIEW) {
+      return 0;
+    }
+    const thresholdHp = Math.max(1, Math.floor((safeMaxHp * safeBp) / BP_UNIT_VIEW));
+    return Math.min(safeNonNegInt(enemy.hp, 0), thresholdHp);
+  };
+
   const allEnemySims: TargetPreviewSim[] = livingEnemies.map((enemy) => ({
     unit: enemy,
     initialShield: safeNonNegInt(enemy.shield, 0),
+    hpFloor: resolveSimTargetHpFloor(enemy),
     simShield: safeNonNegInt(enemy.shield, 0),
     simHp: safeNonNegInt(enemy.hp, 0),
     simCalmAmount: 0,
     totalRawDamage: 0,
     piercingDamage: 0,
     strippedShield: 0,
+    hitCount: 0,
     shieldBroken: false,
     counterElementHit: false,
     relation: resolveWuXingRelationView(skillElement, enemy.element),
@@ -2121,7 +2214,7 @@ function simulateSkillImpact(
     if (
       pDef !== undefined &&
       pDef.trigger === 'on_break' &&
-      pDef.effects !== undefined &&
+      Array.isArray(pDef.effects) &&
       pDef.effects.length > 0
     ) {
       onBreakPassives.push(pDef);
@@ -2158,7 +2251,7 @@ function simulateSkillImpact(
     if (passiveDef.target === 'enemy_all') {
       return allEnemySims.filter((e) => e.simHp > 0);
     }
-    if (passiveDef.target === 'enemy_active') {
+    if (passiveDef.target === 'enemy_active' || passiveDef.target === 'ally_active') {
       if (brokenTarget.simHp > 0) {
         return [brokenTarget];
       }
@@ -2247,6 +2340,63 @@ function simulateSkillImpact(
     }
   };
 
+  const primaryHitTargets = new Set<TargetPreviewSim>();
+
+  const applyOnHitStatusOpsToSim = (
+    hitTargets: readonly TargetPreviewSim[],
+    mods: PreviewAttackerMods,
+  ): void => {
+    if (hitTargets.length === 0 || mods.onHitStatusOps.length === 0) {
+      return;
+    }
+    const consumedEnemyOpKeys: string[] = [];
+    for (const t of hitTargets) {
+      if (t.simHp <= 0) {
+        continue;
+      }
+      for (const op of mods.onHitStatusOps) {
+        if (op.target !== 'enemy') {
+          continue;
+        }
+        if (op.onceKey !== undefined && simConsumedOnce.has(op.onceKey)) {
+          continue;
+        }
+        const cap = op.statusId === 'weakness' ? 5 : 99;
+        const prev = t.statuses.get(op.statusId) ?? 0;
+        const next = Math.min(cap, prev + op.stacks);
+        const added = next - prev;
+        if (added > 0 || (op.statusId === 'weakness' && op.stacks > 0)) {
+          applyEnemyStatusToSim(t, op.statusId, added > 0 ? added : op.stacks);
+          if (op.onceKey !== undefined) {
+            consumedEnemyOpKeys.push(op.onceKey);
+          }
+        }
+      }
+    }
+    for (const k of consumedEnemyOpKeys) {
+      simConsumedOnce.add(k);
+    }
+    for (const op of mods.onHitStatusOps) {
+      if (op.target !== 'self') {
+        continue;
+      }
+      if (op.onceKey !== undefined && simConsumedOnce.has(op.onceKey)) {
+        continue;
+      }
+      const cap = op.statusId === 'weakness' ? 5 : 99;
+      const prev = casterStatuses.get(op.statusId) ?? 0;
+      const next = Math.min(cap, prev + op.stacks);
+      const added = next - prev;
+      if (added > 0) {
+        casterStatuses.set(op.statusId, next);
+        selfStatusApplied.set(op.statusId, (selfStatusApplied.get(op.statusId) ?? 0) + added);
+        if (op.onceKey !== undefined) {
+          simConsumedOnce.add(op.onceKey);
+        }
+      }
+    }
+  };
+
   const executeSimStructuredEffects = (
     activeElement: Element,
     activeClan: Clan | undefined,
@@ -2322,6 +2472,10 @@ function simulateSkillImpact(
         offenseBp: activeOffenseBp,
       });
       t.totalRawDamage += calc.totalDamage;
+      if (depth === 0 && calc.totalDamage > 0) {
+        t.hitCount += 1;
+        primaryHitTargets.add(t);
+      }
       if (calc.relation === 'advantage') {
         t.counterElementHit = true;
       }
@@ -2345,6 +2499,9 @@ function simulateSkillImpact(
     };
 
     for (const eff of activeEffects) {
+      if (!isRecord(eff)) {
+        continue;
+      }
       switch (eff.kind) {
         case 'damage': {
           const hits = clampIntView(eff.hits ?? 1, 1, 10, 1);
@@ -2395,6 +2552,9 @@ function simulateSkillImpact(
             const actual = Math.min(t.simShield, stripAmt);
             t.strippedShield += actual;
             t.simShield -= actual;
+            if (depth === 0 && actual > 0) {
+              primaryHitTargets.add(t);
+            }
             if (t.simShield === 0) {
               t.shieldBroken = true;
               onSimShieldBreak(t, activeMods, depth);
@@ -2562,6 +2722,9 @@ function simulateSkillImpact(
       0,
       true,
     );
+    if ((def === undefined || def.trigger === 'active') && primaryHitTargets.size > 0) {
+      applyOnHitStatusOpsToSim(Array.from(primaryHitTargets), attackerMods);
+    }
   } else if (legacyEffect === 'shield') {
     selfShieldGain += Math.max(1, legacyPower);
     if (legacyWeakness > 0 && targetSims.length > 0) {
@@ -2615,6 +2778,9 @@ function simulateSkillImpact(
         offenseBp: attackerMods.offenseBp,
       });
       t.totalRawDamage += calc.totalDamage;
+      if (calc.totalDamage > 0) {
+        t.hitCount += 1;
+      }
       if (calc.relation === 'advantage') {
         t.counterElementHit = true;
       }
@@ -2659,8 +2825,12 @@ function simulateSkillImpact(
         applyEnemyStatusToSim(t, 'weakness', legacyWeakness + weakBonus);
       }
     }
+    const legacyHitTargets = targetSims.filter((t) => t.totalRawDamage > 0);
     for (const broken of legacyBrokenTargets) {
       onSimShieldBreak(broken, attackerMods, 0);
+    }
+    if ((def === undefined || def.trigger === 'active') && legacyHitTargets.length > 0) {
+      applyOnHitStatusOpsToSim(legacyHitTargets, attackerMods);
     }
   }
 
@@ -2692,37 +2862,100 @@ function simulateSkillImpact(
   };
 }
 
-function computeSkillImpactPreview(
-  unit: CreatureInstance,
-  skillId: string,
-  def: SkillDef | undefined,
-  livingEnemies: readonly CreatureInstance[],
-  primaryTarget: CreatureInstance | undefined,
-  backRowTarget: CreatureInstance | undefined,
-  hasExplicitTarget: boolean,
-  index: ContentIndex,
-  relics: RunState['relics'] | undefined,
-  triggeredOnceKeys: readonly string[] | undefined,
-  relicSynergyMode?: boolean,
-): SkillImpactPreviewView | undefined {
-  const sim = simulateSkillImpact(
-    unit,
-    skillId,
-    def,
-    livingEnemies,
-    primaryTarget,
-    backRowTarget,
-    hasExplicitTarget,
-    index,
-    relics,
-    triggeredOnceKeys,
-    relicSynergyMode,
-  );
-  if (sim === undefined) {
+function evaluateSkillBossChargeInterrupt(
+  sim: SimulatedSkillImpact,
+  bossState: BossBattleState,
+): { readonly interruptReason: string } | null {
+  const charge = bossState.charge;
+  const bossUid = resolveBossUid(bossState);
+  if (!isRecord(charge) || bossUid === null) {
+    return null;
+  }
+  const bossSim = sim.enemySimByUid.get(bossUid);
+  if (bossSim === undefined || bossSim.unit.hp <= 0 || bossSim.simHp <= 0) {
+    return null;
+  }
+  const safeInterruptKinds = Array.isArray(charge.interruptKinds) ? charge.interruptKinds : [];
+  const rawMinWeakness =
+    charge.interruptMinWeakness !== undefined && Number.isFinite(charge.interruptMinWeakness)
+      ? Math.floor(charge.interruptMinWeakness)
+      : 2;
+  const requiredWeakness = Math.max(1, Math.min(5, rawMinWeakness));
+  const bossWeaknessApplied = (bossSim.appliedStatuses.get('weakness') ?? 0) > 0;
+  const bossWeaknessAfter = bossSim.statuses.get('weakness') ?? 0;
+  const bossChargeLockApplied = (bossSim.appliedStatuses.get('charge_lock') ?? 0) > 0;
+  const bossChargeLockAfter = bossSim.statuses.get('charge_lock') ?? 0;
+
+  let livingAddsBefore = 0;
+  let livingAddsAfter = 0;
+  for (const enemySim of sim.allEnemySims) {
+    if (isNonEmptyUid(enemySim.unit.uid) && enemySim.unit.uid === bossUid) {
+      continue;
+    }
+    if (enemySim.unit.hp > 0) {
+      livingAddsBefore += 1;
+    }
+    if (enemySim.simHp > 0) {
+      livingAddsAfter += 1;
+    }
+  }
+  const clearedAllAdds = livingAddsBefore > 0 && livingAddsAfter === 0;
+
+  for (const kind of safeInterruptKinds) {
+    if (kind === 'shield_break' && bossSim.shieldBroken) {
+      return { interruptReason: '破盾打断' };
+    }
+    if (kind === 'counter_element' && bossSim.counterElementHit) {
+      return { interruptReason: '克制打断' };
+    }
+    if (kind === 'min_weakness' && bossWeaknessApplied && bossWeaknessAfter >= requiredWeakness) {
+      return { interruptReason: '叠弱打断' };
+    }
+    if (kind === 'charge_lock' && bossChargeLockApplied && bossChargeLockAfter > 0) {
+      return { interruptReason: '封能打断' };
+    }
+    if (kind === 'clear_adds' && clearedAllAdds) {
+      return { interruptReason: '清卫打断' };
+    }
+  }
+  return null;
+}
+
+interface BossInterruptBacklashPreview {
+  readonly bossUid: string;
+  readonly backlashDamage: number;
+}
+
+function resolveBossInterruptBacklashPreview(
+  sim: SimulatedSkillImpact,
+  bossState: BossBattleState,
+): BossInterruptBacklashPreview | undefined {
+  const charge = bossState.charge;
+  const bossUid = resolveBossUid(bossState);
+  if (!isRecord(charge) || bossUid === null) {
     return undefined;
   }
+  const bossSim = sim.allEnemySims.find((t) => isNonEmptyUid(t.unit.uid) && t.unit.uid === bossUid);
+  if (bossSim === undefined) {
+    return undefined;
+  }
+  const safeMaxHp = safeNonNegInt(bossSim.unit.maxHp, 0);
+  const safeBacklashBp = Math.min(10000, safeNonNegInt(charge.backlashDamageBp, 0));
+  if (safeBacklashBp <= 0 || safeMaxHp <= 0) {
+    return undefined;
+  }
+  const rawBacklash = Math.max(1, Math.floor((safeMaxHp * safeBacklashBp) / 10000));
+  return { bossUid, backlashDamage: rawBacklash };
+}
+
+function formatSkillImpactPreview(
+  sim: SimulatedSkillImpact,
+  index: ContentIndex,
+  bossInterruptBacklash?: BossInterruptBacklashPreview,
+): SkillImpactPreviewView {
   const {
     skillTarget,
+    allEnemySims,
     targetSims,
     selfShieldGain,
     allyHealAmount,
@@ -2740,6 +2973,8 @@ function computeSkillImpactPreview(
   let targetSummary: string;
   if (skillTarget === 'self') {
     targetSummary = '作用于 自身';
+  } else if (skillTarget === 'ally_active') {
+    targetSummary = '作用于 我方主战';
   } else if (skillTarget === 'ally_all') {
     targetSummary = '作用于 我方全队';
   } else if (skillTarget === 'enemy_all') {
@@ -2788,93 +3023,169 @@ function computeSkillImpactPreview(
     }
   }
 
+  const hitsPhaseFloor = (t: TargetPreviewSim): boolean => {
+    if (t.hpFloor <= 0) {
+      return false;
+    }
+    const startHp = safeNonNegInt(t.unit.hp, 0);
+    if (startHp <= t.hpFloor) {
+      return false;
+    }
+    const afterBacklashHp =
+      bossInterruptBacklash !== undefined && t.unit.uid === bossInterruptBacklash.bossUid
+        ? Math.max(t.hpFloor, t.simHp - bossInterruptBacklash.backlashDamage)
+        : t.simHp;
+    return afterBacklashHp <= t.hpFloor;
+  };
+
+  const anyHitsPhaseFloor = allEnemySims.some(hitsPhaseFloor);
+
   const parts: string[] = [];
   if (anyDamage) {
     if (targetSims.length === 1) {
       const t0 = targetSims[0]!;
-      let shieldNote = '';
+      const dmgNotes: string[] = [];
+      if (t0.hitCount >= 2) {
+        dmgNotes.push(`×${t0.hitCount}段`);
+      }
       if (t0.initialShield > 0) {
         if (t0.shieldBroken) {
-          shieldNote = `（破盾 ${t0.initialShield}→0）`;
+          dmgNotes.push(`破盾 ${t0.initialShield}→0`);
         } else if (t0.piercingDamage > 0 && t0.simShield === t0.initialShield) {
-          shieldNote = `（穿盾 ${t0.piercingDamage}）`;
+          dmgNotes.push(`穿盾 ${t0.piercingDamage}`);
         } else if (t0.piercingDamage > 0 && t0.simShield < t0.initialShield) {
-          shieldNote = `（穿盾 ${t0.piercingDamage} · 盾 ${t0.initialShield}→${t0.simShield}）`;
+          dmgNotes.push(`穿盾 ${t0.piercingDamage} · 盾 ${t0.initialShield}→${t0.simShield}`);
         } else if (t0.simShield < t0.initialShield) {
-          shieldNote = `（削盾 ${t0.initialShield}→${t0.simShield}）`;
+          dmgNotes.push(`削盾 ${t0.initialShield}→${t0.simShield}`);
         }
       }
-      parts.push(`约 ${t0.totalRawDamage} 伤${shieldNote}`);
+      if (hitsPhaseFloor(t0)) {
+        dmgNotes.push('触转阶线');
+      } else if (anyHitsPhaseFloor) {
+        dmgNotes.push('首领触转阶线');
+      }
+      const dmgNote = dmgNotes.length > 0 ? `（${dmgNotes.join(' · ')}）` : '';
+      parts.push(`约 ${t0.totalRawDamage} 伤${dmgNote}`);
     } else {
       const dmgList = targetSims.map((t) => String(t.totalRawDamage)).join('+');
-      const anyBroken = targetSims.some((t) => t.shieldBroken);
-      parts.push(`约 ${dmgList} 伤${anyBroken ? '（破盾）' : ''}`);
+      const dmgNotes: string[] = [];
+      const maxHits = targetSims.reduce((max, t) => (t.hitCount > max ? t.hitCount : max), 0);
+      if (maxHits >= 2) {
+        dmgNotes.push(`×${maxHits}段`);
+      }
+      if (targetSims.some((t) => t.shieldBroken)) {
+        dmgNotes.push('破盾');
+      }
+      if (anyHitsPhaseFloor) {
+        dmgNotes.push('触转阶线');
+      }
+      const dmgNote = dmgNotes.length > 0 ? `（${dmgNotes.join(' · ')}）` : '';
+      parts.push(`约 ${dmgList} 伤${dmgNote}`);
     }
   } else if (skillTarget === 'enemy_active' || skillTarget === 'enemy_all') {
+    const zeroNotes: string[] = [];
     if (detonateMissingStatusId !== null) {
       const stLabel = resolveStatusDisplay(detonateMissingStatusId).shortLabel;
-      parts.push(`零伤（无${stLabel}可爆）`);
-    } else {
-      parts.push('零伤');
+      zeroNotes.push(`无${stLabel}可爆`);
     }
+    if (anyHitsPhaseFloor) {
+      zeroNotes.push('首领触转阶线');
+    }
+    parts.push(zeroNotes.length > 0 ? `零伤（${zeroNotes.join(' · ')}）` : '零伤');
   }
 
   const weaknessStacks = enemyStatusApplied.get('weakness') ?? 0;
   const riders: string[] = [];
   if (anyDamage) {
+    const maxDamageRiders = 3;
+    const baseRiders: string[] = [];
     if (weaknessStacks > 0) {
-      riders.push(`+${weaknessStacks} 虚弱`);
+      baseRiders.push(`+${weaknessStacks} 虚弱`);
     }
     if (selfShieldGain > 0) {
-      riders.push(`护盾 +${selfShieldGain}`);
+      baseRiders.push(`护盾 +${selfShieldGain}`);
     }
     if (allyHealAmount > 0) {
-      riders.push(`回血 +${allyHealAmount}`);
+      baseRiders.push(`回血 +${allyHealAmount}`);
     }
     if (calmHostilityAmount > 0) {
-      riders.push(`敌意 -${calmHostilityAmount}`);
+      baseRiders.push(`敌意 -${calmHostilityAmount}`);
     }
-    if (riders.length < 2) {
+    const priorityStatusRiders: string[] = [];
+    for (const stId of ['charge_lock', 'vulnerable'] as const) {
+      const stacks = enemyStatusApplied.get(stId) ?? 0;
+      if (stacks > 0) {
+        priorityStatusRiders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
+      }
+    }
+    const baseSlots = Math.max(0, maxDamageRiders - priorityStatusRiders.length);
+    riders.push(...baseRiders.slice(0, baseSlots));
+    riders.push(...priorityStatusRiders);
+    if (riders.length < maxDamageRiders) {
       for (const stId of PREVIEW_STATUS_ORDER) {
+        if (stId === 'charge_lock' || stId === 'vulnerable') continue;
         const stacks = enemyStatusApplied.get(stId) ?? 0;
         if (stacks > 0) {
           riders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
-          if (riders.length >= 2) break;
+          if (riders.length >= maxDamageRiders) break;
         }
       }
     }
-    if (riders.length < 2) {
+    if (riders.length < maxDamageRiders) {
       const emberGain = selfStatusApplied.get('ember') ?? 0;
       if (emberGain > 0) {
         riders.push(`+${emberGain} 烬`);
       }
     }
-    parts.push(...riders.slice(0, 2));
+    parts.push(...riders.slice(0, maxDamageRiders));
   } else {
-    if (skillTarget === 'self' || skillTarget === 'ally_all') {
-      if (selfShieldGain > 0) riders.push(`护盾 +${selfShieldGain}`);
-      if (allyHealAmount > 0) riders.push(`回血 +${allyHealAmount}`);
-      if (chargeGainAmount > 0) riders.push(`充能 +${chargeGainAmount}`);
-      if (weaknessStacks > 0) riders.push(`+${weaknessStacks} 虚弱`);
-      if (calmHostilityAmount > 0) riders.push(`敌意 -${calmHostilityAmount}`);
+    const isNonEnemyTarget =
+      skillTarget === 'self' || skillTarget === 'ally_active' || skillTarget === 'ally_all';
+    const maxNonDamageRiders = isNonEnemyTarget && anyHitsPhaseFloor ? 3 : 4;
+    const baseRiders: string[] = [];
+    if (isNonEnemyTarget) {
+      if (selfShieldGain > 0) baseRiders.push(`护盾 +${selfShieldGain}`);
+      if (allyHealAmount > 0) baseRiders.push(`回血 +${allyHealAmount}`);
+      if (chargeGainAmount > 0) baseRiders.push(`充能 +${chargeGainAmount}`);
+      if (weaknessStacks > 0) baseRiders.push(`+${weaknessStacks} 虚弱`);
+      if (calmHostilityAmount > 0) baseRiders.push(`敌意 -${calmHostilityAmount}`);
     } else {
-      if (weaknessStacks > 0) riders.push(`+${weaknessStacks} 虚弱`);
-      if (selfShieldGain > 0) riders.push(`护盾 +${selfShieldGain}`);
-      if (calmHostilityAmount > 0) riders.push(`敌意 -${calmHostilityAmount}`);
-      if (allyHealAmount > 0) riders.push(`回血 +${allyHealAmount}`);
-      if (chargeGainAmount > 0) riders.push(`充能 +${chargeGainAmount}`);
+      if (weaknessStacks > 0) baseRiders.push(`+${weaknessStacks} 虚弱`);
+      if (selfShieldGain > 0) baseRiders.push(`护盾 +${selfShieldGain}`);
+      if (calmHostilityAmount > 0) baseRiders.push(`敌意 -${calmHostilityAmount}`);
+      if (allyHealAmount > 0) baseRiders.push(`回血 +${allyHealAmount}`);
+      if (chargeGainAmount > 0) baseRiders.push(`充能 +${chargeGainAmount}`);
     }
-    for (const stId of PREVIEW_STATUS_ORDER) {
+    const priorityStatusRiders: string[] = [];
+    for (const stId of ['charge_lock', 'vulnerable'] as const) {
       const stacks = enemyStatusApplied.get(stId) ?? 0;
       if (stacks > 0) {
-        riders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
+        priorityStatusRiders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
       }
     }
-    const emberGain = selfStatusApplied.get('ember') ?? 0;
-    if (emberGain > 0) {
-      riders.push(`+${emberGain} 烬`);
+    const baseSlots = Math.max(0, maxNonDamageRiders - priorityStatusRiders.length);
+    riders.push(...baseRiders.slice(0, baseSlots));
+    riders.push(...priorityStatusRiders);
+    if (riders.length < maxNonDamageRiders) {
+      for (const stId of PREVIEW_STATUS_ORDER) {
+        if (stId === 'charge_lock' || stId === 'vulnerable') continue;
+        const stacks = enemyStatusApplied.get(stId) ?? 0;
+        if (stacks > 0) {
+          riders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
+          if (riders.length >= maxNonDamageRiders) break;
+        }
+      }
     }
-    parts.push(...riders.slice(0, 4));
+    if (riders.length < maxNonDamageRiders) {
+      const emberGain = selfStatusApplied.get('ember') ?? 0;
+      if (emberGain > 0) {
+        riders.push(`+${emberGain} 烬`);
+      }
+    }
+    parts.push(...riders.slice(0, maxNonDamageRiders));
+    if (isNonEnemyTarget && anyHitsPhaseFloor) {
+      parts.push('首领触转阶线');
+    }
   }
 
   if (parts.length === 0) {
@@ -2907,6 +3218,9 @@ function splitPiercingAndShieldableDamage(
   let piercingPower = 0;
   let shieldablePower = 0;
   for (const eff of effects) {
+    if (!isRecord(eff)) {
+      continue;
+    }
     if (eff.kind === 'damage') {
       const hits =
         eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
@@ -3099,6 +3413,9 @@ function estimateEnemyStructuredDamageView(
 
   let total = 0;
   for (const eff of effects) {
+    if (!isRecord(eff)) {
+      continue;
+    }
     if (eff.kind === 'apply_status' && options?.applyPreDamageStatuses === true) {
       const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
       const targetsOpponent =
@@ -3211,14 +3528,15 @@ function skillDefHasHostileCorrodeOrVuln(skillDef: SkillDef | undefined): boolea
   if (Array.isArray(skillDef.effects) && skillDef.effects.length > 0) {
     return skillDef.effects.some(
       (eff) =>
-        (eff.kind === 'apply_status' &&
+        isRecord(eff) &&
+        ((eff.kind === 'apply_status' &&
           (eff.statusId === 'corrode' ||
             eff.statusId === 'vulnerable' ||
             eff.statusId === 'seal' ||
             eff.statusId === 'echo') &&
           (eff.target === undefined || eff.target === 'target' || eff.target === 'enemy_all')) ||
-        (eff.kind === 'detonate_status' && eff.from === 'target') ||
-        eff.kind === 'strip_shield',
+          (eff.kind === 'detonate_status' && eff.from === 'target') ||
+          eff.kind === 'strip_shield'),
     );
   }
   return skillDef.statusId === 'corrode';
@@ -3372,6 +3690,13 @@ function computeUnitEotWarning(
   };
 }
 
+interface ForcedPostEnterSnapshot {
+  readonly benchUnit: CreatureInstance;
+  readonly livingEnemies: readonly CreatureInstance[];
+  readonly bossState: BossBattleState;
+  readonly consumedOnceKeys: readonly string[];
+}
+
 interface SwitchIncomingSimResult {
   readonly isForcedSwitch: boolean;
   readonly benchShield: number;
@@ -3385,6 +3710,8 @@ interface SwitchIncomingSimResult {
   readonly benchEotCorrodeDamage: number;
   readonly benchEotEchoDamage: number;
   readonly benchEotPassiveDamage: number;
+  readonly bossChargeInterruptedBySwitch: boolean;
+  readonly forcedPostEnterSnapshot?: ForcedPostEnterSnapshot;
 }
 
 interface BossPhaseTransitionPreview {
@@ -3718,6 +4045,32 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
   },
 };
 
+function getBossPhaseTransitionPreview(
+  archetypeId: BossArchetypeId,
+  phase: 2 | 3,
+): BossPhaseTransitionPreview | undefined {
+  if (
+    typeof archetypeId !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, archetypeId)
+  ) {
+    return undefined;
+  }
+  return BOSS_PHASE_TRANSITION_PREVIEWS[archetypeId]?.[phase];
+}
+
+function getBossCarriedChargePreview(
+  archetypeId: BossArchetypeId,
+  phase: 2 | 3,
+): BossCarriedChargePreview | undefined {
+  if (
+    typeof archetypeId !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(BOSS_CARRIED_CHARGE_PREVIEWS, archetypeId)
+  ) {
+    return undefined;
+  }
+  return BOSS_CARRIED_CHARGE_PREVIEWS[archetypeId]?.[phase];
+}
+
 function simulateUnitSwitchIncoming(
   benchUnit: CreatureInstance,
   benchHp: number,
@@ -3745,10 +4098,14 @@ function simulateUnitSwitchIncoming(
   let benchEotCorrodeDamage = 0;
   let benchEotEchoDamage = 0;
   let benchEotPassiveDamage = 0;
+  let bossChargeInterruptedBySwitch = false;
+  let forcedPostEnterSnapshot: ForcedPostEnterSnapshot | undefined;
 
   const benchShield = safeNonNegInt(benchUnit.shield, 0);
+  const hasActiveBossChargeForSim =
+    isRecord(battle.bossState) && isRecord(battle.bossState.charge);
 
-  if (!isForcedSwitch) {
+  if (!isForcedSwitch || hasActiveBossChargeForSim) {
     const livingByUid = new Map<
       string,
       { readonly actor: CreatureInstance; readonly slotIndex: number }
@@ -3767,7 +4124,7 @@ function simulateUnitSwitchIncoming(
       (m) => isRecord(m) && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'back',
     );
 
-    const activeEffSpd = Math.max(1, resolveEffectiveSpd(activeMember));
+    const activeEffSpd = isRecord(activeMember) ? Math.max(1, resolveEffectiveSpd(activeMember)) : 1;
     const defenseBp = computePlayerDefenseBpView(state.relics, index, state.relicSynergyMode);
 
     interface QualifiedEnemyIntent {
@@ -3875,6 +4232,7 @@ function simulateUnitSwitchIncoming(
       const foeIntent = intentByActorUid.get(foe.uid);
       const hasSkillIds = Array.isArray(foe.skillIds);
       const hasAnyLegalOwnedActive =
+        !isForcedSwitch &&
         hasSkillIds &&
         foe.skillIds.some((id) => {
           const def = index.skillsById.get(id);
@@ -3891,12 +4249,13 @@ function simulateUnitSwitchIncoming(
         isNonEmptyUid(foe.uid) &&
         foe.uid === simBossUid &&
         foeIntent.skillId === battle.bossState.charge.ultimateId;
-      const isLiveOwnedIntent =
-        foeIntent !== undefined &&
-        hasSkillIds &&
-        (foe.skillIds.includes(foeIntent.skillId) ||
-          isBossChargingOrReleasingIntent ||
-          (!hasAnyLegalOwnedActive && foeIntent.skillId === 'basic_strike'));
+      const isLiveOwnedIntent = isForcedSwitch
+        ? hasSkillIds
+        : foeIntent !== undefined &&
+          hasSkillIds &&
+          (foe.skillIds.includes(foeIntent.skillId) ||
+            isBossChargingOrReleasingIntent ||
+            (!hasAnyLegalOwnedActive && foeIntent.skillId === 'basic_strike'));
       const statuses = buildPreviewStatusMap(foe);
       statuses.delete('pending_echo');
       const simEnemy: SimEnemyState = {
@@ -3939,85 +4298,83 @@ function simulateUnitSwitchIncoming(
     let bossChargeLockAttemptedDuringTurn = false;
     let bossInterruptVulnProtected = 0;
     let simBossPhase: 1 | 2 | 3 = battle.bossState?.phase ?? 1;
-    let simSummonCount =
-      isRecord(battle.bossState) &&
-      typeof battle.bossState.summonCount === 'number' &&
-      Number.isFinite(battle.bossState.summonCount)
-        ? Math.max(0, Math.floor(battle.bossState.summonCount))
-        : 0;
+    let simBossSummonCount = isRecord(battle.bossState)
+      ? clampNonNegIntView(battle.bossState.summonCount, 16)
+      : 0;
 
-    for (const intent of battle.enemyIntents ?? []) {
-      if (!intent) {
-        continue;
-      }
-      const actorEntry = livingByUid.get(intent.actorUid);
-      if (actorEntry === undefined) {
-        continue;
-      }
-      const simEnemy = simEnemyByUid.get(intent.actorUid);
-      const isPlayerTargeted = intent.targetSide === 'player';
-      const hasDirectDamage =
-        isPlayerTargeted && Number.isFinite(intent.estimatedDamage) && intent.estimatedDamage > 0;
-      const skillDef = index.skillsById.get(intent.skillId);
-      const isActiveBossChargeIntent =
-        activeBossCharge !== null &&
-        intent.actorUid === activeBossCharge.bossUid &&
-        intent.skillId === activeBossCharge.charge.ultimateId;
-      const isChannelingBossUlt =
-        isActiveBossChargeIntent && activeBossCharge.charge.remainingTurns > 1;
-      if (isChannelingBossUlt) {
-        continue;
-      }
-      const isReleaseBossUlt =
-        releaseBossCharge !== null &&
-        intent.actorUid === releaseBossCharge.bossUid &&
-        intent.skillId === releaseBossCharge.charge.ultimateId;
-      const isZeroRemBossChargeIntent =
-        isActiveBossChargeIntent && activeBossCharge.charge.remainingTurns <= 0;
-      const hasHostileEffect = isPlayerTargeted && skillDefHasHostileCorrodeOrVuln(skillDef);
-      const isLiveOwned = simEnemy?.isLiveOwnedIntent === true;
-      if (
-        !hasDirectDamage &&
-        !hasHostileEffect &&
-        !isLiveOwned &&
-        !isReleaseBossUlt &&
-        !isZeroRemBossChargeIntent
-      ) {
-        continue;
-      }
-      if (hasDirectDamage || isReleaseBossUlt) {
-        hasAnyEnemyDirectDamage = true;
-      }
-      const rawDamage = hasDirectDamage ? Math.max(1, Math.round(intent.estimatedDamage)) : 0;
-      const actorEffSpd = Math.max(1, resolveEffectiveSpd(actorEntry.actor));
-      const qualified: QualifiedEnemyIntent = {
-        intent,
-        actor: actorEntry.actor,
-        slotIndex: actorEntry.slotIndex,
-        actorEffSpd,
-        rawDamage,
-        skillDef,
-      };
-      if (isReleaseBossUlt) {
-        deferredBossUltimateEntry = qualified;
-      } else if (isZeroRemBossChargeIntent) {
-        if (actorEffSpd <= activeEffSpd) {
-          deferredBossUltimateEntry = qualified;
-          deferredBossUltAfterSwitch = true;
+    if (!isForcedSwitch) {
+      for (const intent of battle.enemyIntents ?? []) {
+        if (!intent) {
+          continue;
         }
-      } else if (actorEffSpd > activeEffSpd) {
-        fasterIntents.push(qualified);
-      } else {
-        afterSwitchIntents.push(qualified);
+        const actorEntry = livingByUid.get(intent.actorUid);
+        if (actorEntry === undefined) {
+          continue;
+        }
+        const simEnemy = simEnemyByUid.get(intent.actorUid);
+        const isPlayerTargeted = intent.targetSide === 'player';
+        const hasDirectDamage =
+          isPlayerTargeted && Number.isFinite(intent.estimatedDamage) && intent.estimatedDamage > 0;
+        const skillDef = index.skillsById.get(intent.skillId);
+        const isActiveBossChargeIntent =
+          activeBossCharge !== null &&
+          intent.actorUid === activeBossCharge.bossUid &&
+          intent.skillId === activeBossCharge.charge.ultimateId;
+        const isChannelingBossUlt =
+          isActiveBossChargeIntent && activeBossCharge.charge.remainingTurns > 1;
+        if (isChannelingBossUlt) {
+          continue;
+        }
+        const isReleaseBossUlt =
+          releaseBossCharge !== null &&
+          intent.actorUid === releaseBossCharge.bossUid &&
+          intent.skillId === releaseBossCharge.charge.ultimateId;
+        const isZeroRemBossChargeIntent =
+          isActiveBossChargeIntent && activeBossCharge.charge.remainingTurns <= 0;
+        const hasHostileEffect = isPlayerTargeted && skillDefHasHostileCorrodeOrVuln(skillDef);
+        const isLiveOwned = simEnemy?.isLiveOwnedIntent === true;
+        if (
+          !hasDirectDamage &&
+          !hasHostileEffect &&
+          !isLiveOwned &&
+          !isReleaseBossUlt &&
+          !isZeroRemBossChargeIntent
+        ) {
+          continue;
+        }
+        if (hasDirectDamage || isReleaseBossUlt) {
+          hasAnyEnemyDirectDamage = true;
+        }
+        const rawDamage = hasDirectDamage ? Math.max(1, Math.round(intent.estimatedDamage)) : 0;
+        const actorEffSpd = Math.max(1, resolveEffectiveSpd(actorEntry.actor));
+        const qualified: QualifiedEnemyIntent = {
+          intent,
+          actor: actorEntry.actor,
+          slotIndex: actorEntry.slotIndex,
+          actorEffSpd,
+          rawDamage,
+          skillDef,
+        };
+        if (isReleaseBossUlt) {
+          deferredBossUltimateEntry = qualified;
+        } else if (isZeroRemBossChargeIntent) {
+          if (actorEffSpd <= activeEffSpd) {
+            deferredBossUltimateEntry = qualified;
+            deferredBossUltAfterSwitch = true;
+          }
+        } else if (actorEffSpd > activeEffSpd) {
+          fasterIntents.push(qualified);
+        } else {
+          afterSwitchIntents.push(qualified);
+        }
       }
+
+      // Mirror combat.ts:1938-1947 speed sort: spd desc, then ascending battle.enemies slot index.
+      const bySpeedOrder = (a: QualifiedEnemyIntent, b: QualifiedEnemyIntent): number =>
+        b.actorEffSpd - a.actorEffSpd || a.slotIndex - b.slotIndex;
+      fasterIntents.sort(bySpeedOrder);
+      afterSwitchIntents.sort(bySpeedOrder);
     }
-
-    // Mirror combat.ts:1938-1947 speed sort: speed desc, then ascending battle.enemies slot index.
-    const bySpeedOrder = (a: QualifiedEnemyIntent, b: QualifiedEnemyIntent): number =>
-      b.actorEffSpd - a.actorEffSpd || a.slotIndex - b.slotIndex;
-    fasterIntents.sort(bySpeedOrder);
-    afterSwitchIntents.sort(bySpeedOrder);
-
     let simFrontIdx = activeIndex;
     const simMemberHp: number[] = partyMembers.map((m) =>
       m !== undefined && m !== null ? safeNonNegInt(m.hp, 0) : 0,
@@ -4125,10 +4482,13 @@ function simulateUnitSwitchIncoming(
 
     const getSimBossHpFloor = (simEnemy: SimEnemyState): number => {
       const bs = battle.bossState;
+      const nextPhase = simBossPhase === 1 ? 2 : simBossPhase === 2 ? 3 : null;
       if (
         !isRecord(bs) ||
         simBossUid === null ||
+        nextPhase === null ||
         simBossPhase >= bs.maxPhases ||
+        getBossPhaseTransitionPreview(bs.archetypeId, nextPhase) === undefined ||
         !isNonEmptyUid(simEnemy.unit.uid) ||
         simEnemy.unit.uid !== simBossUid
       ) {
@@ -4254,13 +4614,15 @@ function simulateUnitSwitchIncoming(
       return true;
     };
 
+    let invokeSimBossPostAction: () => void = () => {};
+
     const promoteFrontIfFainted = (): void => {
-      if (
-        simFrontIdx >= 0 &&
-        (simMemberHp[simFrontIdx] ?? 0) <= 0 &&
-        partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)
-      ) {
-        resolveSimBossPostAction();
+      if (!partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+        simFrontIdx = -1;
+        return;
+      }
+      if (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0) {
+        invokeSimBossPostAction();
       }
       while (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0) {
         const nextIdx = partyMembers.findIndex(
@@ -4275,7 +4637,7 @@ function simulateUnitSwitchIncoming(
         if (simEnemies.some((e) => e.hp > 0)) {
           triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
           if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
-            resolveSimBossPostAction();
+            invokeSimBossPostAction();
           }
         }
       }
@@ -4289,6 +4651,12 @@ function simulateUnitSwitchIncoming(
       depth: number,
       recordAsEotPassive = false,
       allowImmediatePromote = true,
+      deferredCascade?: {
+        readonly broken: number[];
+        readonly damaged: number[];
+        readonly immediateBroken: Set<number>;
+        readonly deferAll?: boolean;
+      },
     ): void => {
       if (amount <= 0 || targetIdx < 0 || (simMemberHp[targetIdx] ?? 0) <= 0) {
         return;
@@ -4320,37 +4688,65 @@ function simulateUnitSwitchIncoming(
         }
       }
       const survivedWithHpDmg = hpDmg > 0 && (simMemberHp[targetIdx] ?? 0) > 0;
-      // Mirror effects.ts:525 & combat.ts:3024-3071: immediate break/hit cascade (and active-skill
-      // mid-cascade promotion) fires ONLY when shieldBroken || survivedWithHpDmg; an unshielded KO
-      // defers promotion until after the full skill/passive finishes.
+      const targetFainted = (simMemberHp[targetIdx] ?? 0) <= 0;
+      const frontFaintedNow = simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0;
+      // Mirror effects.ts:648 & combat.ts:3042-3185 (M2-D): active enemy casts defer post-faint
+      // cascades and dead-target breaks until the full skill completes and promotion runs once.
       if (sourceEnemy !== undefined && (shieldBroken || survivedWithHpDmg)) {
-        const prevFront = simFrontIdx;
-        if (allowImmediatePromote && simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0) {
-          promoteFrontIfFainted();
-        }
-        if (depth < 2) {
-          if (shieldBroken && sourceEnemy.hp > 0) {
-            const effectiveBrokenIdx =
-              allowImmediatePromote && targetIdx === prevFront && simFrontIdx !== prevFront
-                ? simFrontIdx
-                : targetIdx;
-            if (effectiveBrokenIdx >= 0) {
-              triggerEnemySimPassives(sourceEnemy, 'on_break', effectiveBrokenIdx, depth + 1);
+        if (deferredCascade !== undefined) {
+          if (
+            deferredCascade.deferAll === true ||
+            (shieldBroken && targetFainted) ||
+            frontFaintedNow
+          ) {
+            if (shieldBroken) {
+              deferredCascade.broken.push(targetIdx);
+            }
+            if (survivedWithHpDmg) {
+              deferredCascade.damaged.push(targetIdx);
+            }
+          } else if (depth < 2) {
+            if (shieldBroken && sourceEnemy.hp > 0 && !targetFainted) {
+              deferredCascade.immediateBroken.add(targetIdx);
+              triggerEnemySimPassives(sourceEnemy, 'on_break', targetIdx, depth + 1);
+            }
+            if (
+              survivedWithHpDmg &&
+              (simMemberHp[targetIdx] ?? 0) > 0 &&
+              simEnemies.some((e) => e.hp > 0)
+            ) {
+              triggerPlayerSimPassives(targetIdx, 'on_hit', sourceEnemy.slotIndex, depth + 1);
             }
           }
-          if (
-            survivedWithHpDmg &&
-            (simMemberHp[targetIdx] ?? 0) > 0 &&
-            simEnemies.some((e) => e.hp > 0)
-          ) {
-            triggerPlayerSimPassives(targetIdx, 'on_hit', sourceEnemy.slotIndex, depth + 1);
-          }
-          if (
-            allowImmediatePromote &&
-            simFrontIdx >= 0 &&
-            (simMemberHp[simFrontIdx] ?? 0) <= 0
-          ) {
+        } else {
+          const prevFront = simFrontIdx;
+          if (allowImmediatePromote && frontFaintedNow) {
             promoteFrontIfFainted();
+          }
+          if (depth < 2) {
+            if (shieldBroken && sourceEnemy.hp > 0) {
+              const effectiveBrokenIdx =
+                allowImmediatePromote && targetIdx === prevFront && simFrontIdx !== prevFront
+                  ? simFrontIdx
+                  : targetIdx;
+              if (effectiveBrokenIdx >= 0) {
+                triggerEnemySimPassives(sourceEnemy, 'on_break', effectiveBrokenIdx, depth + 1);
+              }
+            }
+            if (
+              survivedWithHpDmg &&
+              (simMemberHp[targetIdx] ?? 0) > 0 &&
+              simEnemies.some((e) => e.hp > 0)
+            ) {
+              triggerPlayerSimPassives(targetIdx, 'on_hit', sourceEnemy.slotIndex, depth + 1);
+            }
+            if (
+              allowImmediatePromote &&
+              simFrontIdx >= 0 &&
+              (simMemberHp[simFrontIdx] ?? 0) <= 0
+            ) {
+              promoteFrontIfFainted();
+            }
           }
         }
       }
@@ -4365,6 +4761,8 @@ function simulateUnitSwitchIncoming(
         readonly skipHpPctRecoil?: boolean;
         readonly recordAsEotPassive?: boolean;
         readonly allowImmediatePromote?: boolean;
+        readonly deferPostFaintCascade?: boolean;
+        readonly deferAllCascades?: boolean;
         readonly consumedByDetonate?: Array<{
           readonly from: 'self' | 'target';
           readonly targetIndex?: number;
@@ -4372,10 +4770,33 @@ function simulateUnitSwitchIncoming(
           readonly consumed: number;
         }>;
       },
-    ): void => {
+    ): {
+      readonly deferredBroken: readonly number[];
+      readonly deferredDamaged: readonly number[];
+      readonly immediateBroken: ReadonlySet<number>;
+    } => {
+      const deferredCascade =
+        opts?.deferAllCascades === true
+          ? {
+              broken: [] as number[],
+              damaged: [] as number[],
+              immediateBroken: new Set<number>(),
+              deferAll: true,
+            }
+          : opts?.deferPostFaintCascade === true
+            ? {
+                broken: [] as number[],
+                damaged: [] as number[],
+                immediateBroken: new Set<number>(),
+              }
+            : undefined;
       const effects = skillDef.effects;
       if (!Array.isArray(effects) || effects.length === 0 || simEnemy.hp <= 0) {
-        return;
+        return {
+          deferredBroken: deferredCascade?.broken ?? [],
+          deferredDamaged: deferredCascade?.damaged ?? [],
+          immediateBroken: deferredCascade?.immediateBroken ?? new Set<number>(),
+        };
       }
       if (opts?.skipHpPctRecoil !== true && skillDef.cost?.type === 'hp_pct' && simEnemy.maxHp > 0) {
         const clampedBp = clampIntView(skillDef.cost.amount, 0, BP_UNIT_VIEW, 0);
@@ -4390,12 +4811,23 @@ function simulateUnitSwitchIncoming(
       const initiallyLivingOpponents = new Set<number>(
         targetIndices.filter((idx) => (simMemberHp[idx] ?? 0) > 0),
       );
+      const castHasLivingFront = simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) > 0;
+      const castRows = new Map<number, BattleRow>();
+      for (let i = 0; i < partyMembers.length; i += 1) {
+        if ((simMemberHp[i] ?? 0) > 0) {
+          castRows.set(i, i === simFrontIdx ? 'front' : 'back');
+        }
+      }
       const skillElement: Element = skillDef.element ?? simEnemy.element;
       const skillClan: Clan | undefined = skillDef.clan;
       const recordAsEotPassive = opts?.recordAsEotPassive === true;
-      const allowImmediatePromote = opts?.allowImmediatePromote ?? depth === 0;
+      const allowImmediatePromote =
+        deferredCascade !== undefined ? false : (opts?.allowImmediatePromote ?? depth === 0);
 
       for (const eff of effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if (simEnemy.hp <= 0) {
           break;
         }
@@ -4409,13 +4841,22 @@ function simulateUnitSwitchIncoming(
                 eff.power !== undefined ? scaleSupportAmountView(simEnemy.unit, eff.power) : curShield;
               simMemberShield[tIdx] = Math.max(0, curShield - stripAmt);
               if (simMemberShield[tIdx] === 0 && depth < 2) {
-                triggerEnemySimPassives(simEnemy, 'on_break', tIdx, depth + 1);
                 if (
-                  allowImmediatePromote &&
-                  simFrontIdx >= 0 &&
-                  (simMemberHp[simFrontIdx] ?? 0) <= 0
+                  deferredCascade !== undefined &&
+                  (deferredCascade.deferAll === true ||
+                    (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0))
                 ) {
-                  promoteFrontIfFainted();
+                  deferredCascade.broken.push(tIdx);
+                } else {
+                  deferredCascade?.immediateBroken.add(tIdx);
+                  triggerEnemySimPassives(simEnemy, 'on_break', tIdx, depth + 1);
+                  if (
+                    allowImmediatePromote &&
+                    simFrontIdx >= 0 &&
+                    (simMemberHp[simFrontIdx] ?? 0) <= 0
+                  ) {
+                    promoteFrontIfFainted();
+                  }
                 }
               }
             }
@@ -4429,10 +4870,10 @@ function simulateUnitSwitchIncoming(
               eff.echoRatioBp !== undefined ? clampIntView(eff.echoRatioBp, 0, 100000, 0) : 0;
             const livingTargets = targetIndices.filter((idx) => (simMemberHp[idx] ?? 0) > 0);
             const targetDivisor = Math.max(1, livingTargets.length);
-            const waveHasLivingFront = simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) > 0;
+            const waveHasLivingFront = castHasLivingFront;
             const waveRows = new Map<number, BattleRow>();
             for (const idx of livingTargets) {
-              waveRows.set(idx, idx === simFrontIdx ? 'front' : 'back');
+              waveRows.set(idx, castRows.get(idx) ?? (idx === simFrontIdx ? 'front' : 'back'));
             }
             for (const tIdx of livingTargets) {
               if (simEnemy.hp <= 0) break;
@@ -4493,6 +4934,7 @@ function simulateUnitSwitchIncoming(
                   depth,
                   recordAsEotPassive,
                   allowImmediatePromote,
+                  deferredCascade,
                 );
               }
               if (echoRatioBp > 0 && totalDealt > 0 && simEnemy.hp > 0) {
@@ -4512,10 +4954,10 @@ function simulateUnitSwitchIncoming(
           case 'detonate_status': {
             const powerPerStack = clampIntView(eff.powerPerStack, 1, 10000, 1);
             const bonus = eff.bonusEffect ?? 'damage';
-            const waveHasLivingFront = simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) > 0;
+            const waveHasLivingFront = castHasLivingFront;
             const waveRows = new Map<number, BattleRow>();
             for (const idx of targetIndices) {
-              waveRows.set(idx, idx === simFrontIdx ? 'front' : 'back');
+              waveRows.set(idx, castRows.get(idx) ?? (idx === simFrontIdx ? 'front' : 'back'));
             }
             if (eff.from === 'self') {
               const stacks = simEnemy.statuses.get(eff.statusId) ?? 0;
@@ -4577,6 +5019,7 @@ function simulateUnitSwitchIncoming(
                     depth,
                     recordAsEotPassive,
                     allowImmediatePromote,
+                    deferredCascade,
                   );
                   if (detDmg > 0 && bonus === 'weakness' && (simMemberHp[tIdx] ?? 0) > 0) {
                     addStatusToMap(simMemberStatuses[tIdx]!, 'weakness', clampIntView(stacks, 1, 3, 1));
@@ -4646,6 +5089,7 @@ function simulateUnitSwitchIncoming(
                     depth,
                     recordAsEotPassive,
                     allowImmediatePromote,
+                    deferredCascade,
                   );
                   if (detDmg > 0 && bonus === 'weakness' && (simMemberHp[tIdx] ?? 0) > 0) {
                     addStatusToMap(simMemberStatuses[tIdx]!, 'weakness', clampIntView(stacks, 1, 3, 1));
@@ -4755,6 +5199,61 @@ function simulateUnitSwitchIncoming(
           }
         }
       }
+      return {
+        deferredBroken: deferredCascade?.broken ?? [],
+        deferredDamaged: deferredCascade?.damaged ?? [],
+        immediateBroken: deferredCascade?.immediateBroken ?? new Set<number>(),
+      };
+    };
+
+    const flushDeferredEnemyCastCascade = (
+      simEnemy: SimEnemyState,
+      cascadeRes: {
+        readonly deferredBroken: readonly number[];
+        readonly deferredDamaged: readonly number[];
+        readonly immediateBroken: ReadonlySet<number>;
+      },
+    ): void => {
+      promoteFrontIfFainted();
+      const seenBroken = new Set<number>(cascadeRes.immediateBroken);
+      const dedupedBroken: number[] = [];
+      for (const rawIdx of cascadeRes.deferredBroken) {
+        const resolvedIdx =
+          rawIdx >= 0 && rawIdx < partyMembers.length && (simMemberHp[rawIdx] ?? 0) > 0
+            ? rawIdx
+            : simFrontIdx;
+        if (
+          resolvedIdx < 0 ||
+          resolvedIdx >= partyMembers.length ||
+          (simMemberHp[resolvedIdx] ?? 0) <= 0 ||
+          seenBroken.has(resolvedIdx)
+        ) {
+          continue;
+        }
+        seenBroken.add(resolvedIdx);
+        dedupedBroken.push(resolvedIdx);
+      }
+      if (simEnemy.hp > 0) {
+        for (const bIdx of dedupedBroken) {
+          if (simEnemy.hp <= 0) break;
+          triggerEnemySimPassives(simEnemy, 'on_break', bIdx, 1);
+        }
+      }
+      const seenDamaged = new Set<number>();
+      for (const dIdx of cascadeRes.deferredDamaged) {
+        if (
+          seenDamaged.has(dIdx) ||
+          dIdx < 0 ||
+          dIdx >= partyMembers.length ||
+          (simMemberHp[dIdx] ?? 0) <= 0 ||
+          !simEnemies.some((e) => e.hp > 0)
+        ) {
+          continue;
+        }
+        seenDamaged.add(dIdx);
+        triggerPlayerSimPassives(dIdx, 'on_hit', simEnemy.slotIndex, 1);
+      }
+      promoteFrontIfFainted();
     };
 
     const triggerEnemySimPassives = (
@@ -4982,6 +5481,9 @@ function simulateUnitSwitchIncoming(
       };
 
       for (const eff of effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if ((simMemberHp[ownerIdx] ?? 0) <= 0) {
           break;
         }
@@ -5229,7 +5731,7 @@ function simulateUnitSwitchIncoming(
       trigger: 'on_enter' | 'on_break' | 'on_turn_end' | 'on_hit',
       primaryEnemySlot: number | undefined,
       depth: number,
-    ): void => {
+    ): boolean => {
       const owner = partyMembers[ownerIdx];
       if (
         depth > 2 ||
@@ -5237,11 +5739,12 @@ function simulateUnitSwitchIncoming(
         owner === null ||
         (simMemberHp[ownerIdx] ?? 0) <= 0
       ) {
-        return;
+        return false;
       }
       if (trigger === 'on_hit' && simMemberOnHitTriggered[ownerIdx] === true) {
-        return;
+        return false;
       }
+      let triggered = false;
       const ownerSkillIds = Array.isArray(owner.skillIds) ? owner.skillIds : [];
       for (const passiveId of ownerSkillIds) {
         if ((simMemberHp[ownerIdx] ?? 0) <= 0 || !simEnemies.some((e) => e.hp > 0)) {
@@ -5271,6 +5774,7 @@ function simulateUnitSwitchIncoming(
         ) {
           continue;
         }
+        triggered = true;
         if (trigger === 'on_hit') {
           simMemberOnHitTriggered[ownerIdx] = true;
         }
@@ -5293,6 +5797,7 @@ function simulateUnitSwitchIncoming(
           );
         }
       }
+      return triggered;
     };
 
     const dischargePlayerSimPendingEcho = (sourceIdx: number): boolean => {
@@ -5648,6 +6153,9 @@ function simulateUnitSwitchIncoming(
         let curShield = simMemberShield[benchIndex] ?? 0;
         if (Array.isArray(entry.skillDef?.effects)) {
           for (const eff of entry.skillDef.effects) {
+            if (!isRecord(eff)) {
+              continue;
+            }
             if (eff.kind === 'strip_shield' && curShield > 0) {
               const stripAmt =
                 eff.power !== undefined ? scaleSupportAmountView(entry.actor, eff.power) : curShield;
@@ -5676,6 +6184,9 @@ function simulateUnitSwitchIncoming(
       const effects = skillDef.effects;
       if (Array.isArray(effects) && effects.length > 0) {
         for (const eff of effects) {
+          if (!isRecord(eff)) {
+            continue;
+          }
           if (eff.kind === 'detonate_status' && eff.from === 'target') {
             for (const idx of hitIndices) {
               if ((simMemberHp[idx] ?? 0) <= 0 || simMemberStatuses[idx] === undefined) {
@@ -5750,7 +6261,11 @@ function simulateUnitSwitchIncoming(
         return;
       }
       const hasAnyEcho = skillDef.effects.some(
-        (eff) => eff.kind === 'damage' && eff.echoRatioBp !== undefined && eff.echoRatioBp > 0,
+        (eff) =>
+          isRecord(eff) &&
+          eff.kind === 'damage' &&
+          eff.echoRatioBp !== undefined &&
+          eff.echoRatioBp > 0,
       );
       if (!hasAnyEcho) {
         return;
@@ -5766,6 +6281,9 @@ function simulateUnitSwitchIncoming(
 
       let totalDamageEffectPower = 0;
       for (const eff of skillDef.effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if (eff.kind === 'damage') {
           const hits =
             eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
@@ -5777,6 +6295,9 @@ function simulateUnitSwitchIncoming(
 
       let totalAddedEcho = 0;
       for (const eff of skillDef.effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if (eff.kind === 'strip_shield') {
           for (const st of simTargets) {
             if (st.hp <= 0 || st.shield <= 0) continue;
@@ -5904,6 +6425,9 @@ function simulateUnitSwitchIncoming(
       let curShield = simMemberShield[memberIdx] ?? 0;
       if (Array.isArray(entry.skillDef?.effects)) {
         for (const eff of entry.skillDef.effects) {
+          if (!isRecord(eff)) {
+            continue;
+          }
           if (eff.kind === 'strip_shield' && curShield > 0) {
             const stripAmt =
               eff.power !== undefined ? scaleSupportAmountView(entry.actor, eff.power) : curShield;
@@ -6065,6 +6589,9 @@ function simulateUnitSwitchIncoming(
 
       let total = 0;
       for (const eff of skillDef.effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if (eff.kind === 'damage') {
           const hits =
             eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
@@ -6167,6 +6694,9 @@ function simulateUnitSwitchIncoming(
       if (skillDef !== undefined && Array.isArray(skillDef.effects) && skillDef.effects.length > 0) {
         const estDmg = estimateSimEnemyStructuredDamageForScore(simEnemy, skillDef, targetIdx);
         for (const eff of skillDef.effects) {
+          if (!isRecord(eff)) {
+            continue;
+          }
           if (eff.kind === 'damage') {
             score += estDmg * 10;
             if (skillDef.target === 'enemy_all' && livingPartyCount > 1) {
@@ -6612,6 +7142,7 @@ function simulateUnitSwitchIncoming(
         hasStructuredEffects &&
         skillDef!.effects!.some(
           (eff) =>
+            isRecord(eff) &&
             eff.kind === 'detonate_status' &&
             eff.statusId === cost!.statusId &&
             eff.from === cost!.from,
@@ -6649,9 +7180,9 @@ function simulateUnitSwitchIncoming(
           readonly statusId: string;
           readonly consumed: number;
         }> = [];
-        executeEnemyStructuredSkillOnSim(simEnemy, skillDef, targetIndices, 0, {
+        const cascadeRes = executeEnemyStructuredSkillOnSim(simEnemy, skillDef, targetIndices, 0, {
           skipHpPctRecoil,
-          allowImmediatePromote: true,
+          deferPostFaintCascade: true,
           consumedByDetonate,
         });
         applySimEnemyPostCastChargeGain(simEnemy, skillDef);
@@ -6688,7 +7219,7 @@ function simulateUnitSwitchIncoming(
             }
           }
         }
-        promoteFrontIfFainted();
+        flushDeferredEnemyCastCascade(simEnemy, cascadeRes);
         return;
       }
 
@@ -6818,11 +7349,11 @@ function simulateUnitSwitchIncoming(
                 : intent.targetRow === 'back'
                   ? resolveSimPartyTargetIndices('enemy_active', 'back', undefined, true)
                   : resolveSimPartyTargetIndices('enemy_active', 'front', undefined, true);
-          executeEnemyStructuredSkillOnSim(simEnemy, skillDef, targetIndices, 0, {
+          const synthCascadeRes = executeEnemyStructuredSkillOnSim(simEnemy, skillDef, targetIndices, 0, {
             skipHpPctRecoil,
-            allowImmediatePromote: true,
+            deferPostFaintCascade: true,
           });
-          promoteFrontIfFainted();
+          flushDeferredEnemyCastCascade(simEnemy, synthCascadeRes);
           return;
         }
       }
@@ -6952,9 +7483,11 @@ function simulateUnitSwitchIncoming(
           ).length
         : 0;
 
-    let bossChargeInterruptedBySwitch = false;
     let bossChargeConsumed = false;
     function resolveSimBossPostAction(): void {
+      if (!partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+        return;
+      }
       const bs = battle.bossState;
       if (!isRecord(bs) || simBossUid === null) {
         return;
@@ -7039,23 +7572,18 @@ function simulateUnitSwitchIncoming(
       let cleansedDebuffs = false;
       let preservedVulnOnCleanse = 0;
       // 同步战斗内核阶段转换口径：每次行动后至多推进一个阶段，并保留同回合打断反噬受保护的易伤层数
-      if (simBossPhase < bs.maxPhases) {
+      if ((simBossPhase === 1 || simBossPhase === 2) && simBossPhase < bs.maxPhases) {
         const thresholdHp = resolveSimBossThresholdHp(
           bossSimNow.maxHp,
           bs.phaseThresholdsBp,
           simBossPhase,
         );
         const nextPhase: 2 | 3 = simBossPhase === 1 ? 2 : 3;
-        const transPreviewMap =
-          typeof bs.archetypeId === 'string' &&
-          Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, bs.archetypeId)
-            ? BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]
-            : undefined;
-        const transPreview = transPreviewMap?.[nextPhase];
+        const transPreview = getBossPhaseTransitionPreview(bs.archetypeId, nextPhase);
         if (
           thresholdHp !== null &&
           bossSimNow.hp <= thresholdHp &&
-          (transPreview !== undefined || bs.maxPhases <= 2)
+          transPreview !== undefined
         ) {
           simBossPhase = nextPhase;
           const liveBossVulnBeforeTransition = bossSimNow.statuses.get('vulnerable') ?? 0;
@@ -7074,12 +7602,7 @@ function simulateUnitSwitchIncoming(
           if (preserveVuln > 0) {
             bossSimNow.statuses.set('vulnerable', preserveVuln);
           }
-          const carriedPreviewMap =
-            typeof bs.archetypeId === 'string' &&
-            Object.prototype.hasOwnProperty.call(BOSS_CARRIED_CHARGE_PREVIEWS, bs.archetypeId)
-              ? BOSS_CARRIED_CHARGE_PREVIEWS[bs.archetypeId]
-              : undefined;
-          const carriedPreview = carriedPreviewMap?.[nextPhase];
+          const carriedPreview = getBossCarriedChargePreview(bs.archetypeId, nextPhase);
           const hadExistingCharge = simBossCharge !== null && !bossChargeConsumed;
           let nextCarriedCharge: BossChargeState | null = null;
           if (hadExistingCharge && simBossCharge !== null && carriedPreview !== undefined) {
@@ -7120,10 +7643,8 @@ function simulateUnitSwitchIncoming(
                 : {}),
             };
           }
-          const phaseShieldGain =
-            transPreview?.shieldGain ??
-            (bs.archetypeId === 'f3_abyss' ? 84 : bs.archetypeId === 'f3_kiln' ? 22 : 58);
-          const phaseDefDelta = transPreview?.defDelta ?? 0;
+          const phaseShieldGain = transPreview.shieldGain;
+          const phaseDefDelta = transPreview.defDelta ?? 0;
           bossSimNow.shield =
             hadExistingCharge && nextCarriedCharge === null
               ? Math.min(MAX_SAFE_STAT_VIEW, phaseShieldGain)
@@ -7131,34 +7652,38 @@ function simulateUnitSwitchIncoming(
           if (phaseDefDelta > 0) {
             bossSimNow.def = Math.min(MAX_SAFE_STAT_VIEW, bossSimNow.def + phaseDefDelta);
           }
-          if (transPreview?.shiftElementTo !== undefined) {
+          if (transPreview.shiftElementTo !== undefined) {
             bossSimNow.element = transPreview.shiftElementTo;
           }
-          if (transPreview?.phaseSkillIds !== undefined && transPreview.phaseSkillIds.length > 0) {
+          if (transPreview.phaseSkillIds !== undefined && transPreview.phaseSkillIds.length > 0) {
             bossSimNow.skillIds = transPreview.phaseSkillIds;
           }
-          if (transPreview?.selfEmberGain !== undefined && transPreview.selfEmberGain > 0) {
+          if (transPreview.selfEmberGain !== undefined && transPreview.selfEmberGain > 0) {
             bossSimNow.statuses.set(
               'ember',
               Math.min(99, (bossSimNow.statuses.get('ember') ?? 0) + transPreview.selfEmberGain),
             );
           }
-          if (transPreview?.maxSelfEmber !== undefined) {
+          if (transPreview.maxSelfEmber !== undefined) {
             const curEmber = bossSimNow.statuses.get('ember') ?? 0;
             if (curEmber > transPreview.maxSelfEmber) {
               bossSimNow.statuses.set('ember', transPreview.maxSelfEmber);
             }
           }
-          if (transPreview?.summonSpeciesId !== undefined) {
+          if (
+            transPreview.summonSpeciesId !== undefined ||
+            (transPreview.fallbackAllShield !== undefined && transPreview.fallbackAllShield > 0)
+          ) {
             const livingEnemyCount = simEnemies.filter((e) => e.hp > 0).length;
             const summonSpecies =
+              typeof transPreview.summonSpeciesId === 'string' &&
               transPreview.summonSpeciesId.length > 0
                 ? index.speciesById.get(transPreview.summonSpeciesId)
                 : undefined;
             if (
               livingEnemyCount >= 3 ||
               simEnemies.length >= 16 ||
-              simSummonCount >= 16 ||
+              simBossSummonCount >= 16 ||
               summonSpecies === undefined
             ) {
               if (transPreview.fallbackAllShield !== undefined && transPreview.fallbackAllShield > 0) {
@@ -7172,45 +7697,45 @@ function simulateUnitSwitchIncoming(
                 }
               }
             } else {
-              simSummonCount += 1;
+              const nextSummonOrdinal = simBossSummonCount + 1;
               const flooredBossScale =
                 bossSimNow.unit.powerScaleBp !== undefined
-                  ? clampIntView(bossSimNow.unit.powerScaleBp, 0, 100000, 0)
+                  ? clampIntView(bossSimNow.unit.powerScaleBp, 0, MAX_SAFE_BP_VIEW, 0)
                   : 0;
               const bossScaleBp = flooredBossScale > 0 ? flooredBossScale : BP_UNIT_VIEW;
               const ratioBp = clampIntView(
                 transPreview.summonScaleRatioBp ?? 7200,
                 0,
-                100000,
+                MAX_SAFE_BP_VIEW,
                 7200,
               );
               const scaleBp = Math.max(
                 2500,
-                Math.min(100000, Math.floor((bossScaleBp * ratioBp + 5000) / BP_UNIT_VIEW)),
+                Math.min(MAX_SAFE_BP_VIEW, Math.floor((bossScaleBp * ratioBp + 5000) / BP_UNIT_VIEW)),
               );
               const sMaxHp = Math.max(
                 20,
                 Math.floor(
-                  (safeNonNegInt(summonSpecies.baseStats.maxHp, 20) * scaleBp + 5000) / BP_UNIT_VIEW,
+                  (safeNonNegInt(summonSpecies.baseStats?.maxHp, 20) * scaleBp + 5000) / BP_UNIT_VIEW,
                 ),
               );
               const sAtk = Math.max(
                 4,
                 Math.floor(
-                  (safeNonNegInt(summonSpecies.baseStats.atk, 4) * scaleBp + 5000) / BP_UNIT_VIEW,
+                  (safeNonNegInt(summonSpecies.baseStats?.atk, 4) * scaleBp + 5000) / BP_UNIT_VIEW,
                 ),
               );
               const sDef = Math.max(
                 2,
                 Math.floor(
-                  (safeNonNegInt(summonSpecies.baseStats.def, 2) * scaleBp + 5000) / BP_UNIT_VIEW,
+                  (safeNonNegInt(summonSpecies.baseStats?.def, 2) * scaleBp + 5000) / BP_UNIT_VIEW,
                 ),
               );
               const sSpdScaleBp = 9000 + Math.floor(scaleBp / 10);
               const sSpd = Math.max(
                 2,
                 Math.floor(
-                  (safeNonNegInt(summonSpecies.baseStats.spd, 2) * sSpdScaleBp + 5000) / BP_UNIT_VIEW,
+                  (safeNonNegInt(summonSpecies.baseStats?.spd, 2) * sSpdScaleBp + 5000) / BP_UNIT_VIEW,
                 ),
               );
               const sShield = Math.max(
@@ -7221,8 +7746,15 @@ function simulateUnitSwitchIncoming(
                 ),
               );
               const sSkills =
-                summonSpecies.skillIds.length > 0 ? [...summonSpecies.skillIds] : ['basic_strike'];
-              const sUid = `sim_summon_${simSummonCount}_${summonSpecies.id}`;
+                Array.isArray(summonSpecies.skillIds) && summonSpecies.skillIds.length > 0
+                  ? [...summonSpecies.skillIds]
+                  : ['basic_strike'];
+              let sUid = `sim_summon_${String(nextSummonOrdinal)}_${summonSpecies.id}`;
+              let suffix = 2;
+              while (simEnemyByUid.has(sUid)) {
+                sUid = `sim_summon_${String(nextSummonOrdinal)}_${summonSpecies.id}_${String(suffix)}`;
+                suffix += 1;
+              }
               const summonUnit: CreatureInstance = {
                 uid: sUid,
                 speciesId: summonSpecies.id,
@@ -7263,6 +7795,7 @@ function simulateUnitSwitchIncoming(
               };
               simEnemies.push(summonSim);
               simEnemyByUid.set(sUid, summonSim);
+              simBossSummonCount = nextSummonOrdinal;
             }
           }
           simBossCharge = nextCarriedCharge;
@@ -7285,15 +7818,119 @@ function simulateUnitSwitchIncoming(
           e.hp > 0,
       ).length;
     }
+    invokeSimBossPostAction = resolveSimBossPostAction;
 
-    // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
-    for (const entry of fasterIntents) {
-      if (!simEnemies.some((e) => e.hp > 0)) {
-        break;
+    if (isForcedSwitch) {
+      // Forced switch (combat.ts:4057-4214): no enemy actions or end-of-turn run, but entering benchUnit's
+      // `on_enter` passive chain (plus any break/counter cascades) still executes and resolves boss
+      // post-action interrupt checks before returning control to the player.
+      if (
+        simEnemies.some((e) => e.hp > 0) &&
+        benchIndex >= 0 &&
+        (simMemberHp[benchIndex] ?? 0) > 0
+      ) {
+        simFrontIdx = benchIndex;
+        triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
+        promoteFrontIfFainted();
+        if (partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+          resolveSimBossPostAction();
+        }
+        // If `on_enter` did not already interrupt the boss charge, snapshot the target-agnostic
+        // POST-`on_enter` battle state (updated boss phase/element/shield/statuses/charge/summons
+        // & benchUnit hp/charge/statuses) so `computeUnitSwitchForecast` can evaluate followup
+        // interrupt against the player's currently selected [Tab] target without invalidating cache.
+        if (
+          !bossChargeInterruptedBySwitch &&
+          simBossCharge !== null &&
+          isRecord(battle.bossState) &&
+          simFrontIdx === benchIndex &&
+          (simMemberHp[benchIndex] ?? 0) > 0 &&
+          simBossUid !== null &&
+          (simEnemyByUid.get(simBossUid)?.hp ?? 0) > 0
+        ) {
+          const postEnterLivingEnemies: CreatureInstance[] = [];
+          for (const simEnemy of simEnemies) {
+            if (simEnemy.hp <= 0) {
+              continue;
+            }
+            const nextStatuses: StatusEffectState[] = [];
+            for (const [stId, stStacks] of simEnemy.statuses) {
+              if (stId !== 'weakness' && stStacks > 0) {
+                nextStatuses.push({ id: stId, stacks: stStacks, duration: -1 });
+              }
+            }
+            if (simEnemy.pendingEcho > 0) {
+              nextStatuses.push({ id: 'pending_echo', stacks: simEnemy.pendingEcho, duration: 1 });
+            }
+            postEnterLivingEnemies.push({
+              ...simEnemy.unit,
+              hp: simEnemy.hp,
+              shield: simEnemy.shield,
+              def: simEnemy.def,
+              element: simEnemy.element,
+              row: simEnemy.row,
+              charge: simEnemy.charge,
+              skillIds: simEnemy.skillIds,
+              weakness: clampIntView(simEnemy.statuses.get('weakness') ?? 0, 0, 5, 0),
+              statuses: nextStatuses,
+            });
+          }
+          if (postEnterLivingEnemies.length > 0) {
+            const benchStatusesAfter: StatusEffectState[] = [];
+            const benchStatusMap = simMemberStatuses[benchIndex];
+            if (benchStatusMap !== undefined) {
+              for (const [stId, stStacks] of benchStatusMap) {
+                if (stId !== 'weakness' && stStacks > 0) {
+                  benchStatusesAfter.push({ id: stId, stacks: stStacks, duration: -1 });
+                }
+              }
+            }
+            if ((simMemberPendingEcho[benchIndex] ?? 0) > 0) {
+              benchStatusesAfter.push({
+                id: 'pending_echo',
+                stacks: simMemberPendingEcho[benchIndex]!,
+                duration: 1,
+              });
+            }
+            const postEnterBenchUnit: CreatureInstance = {
+              ...benchUnit,
+              row: 'front',
+              hp: simMemberHp[benchIndex] ?? 0,
+              shield: simMemberShield[benchIndex] ?? 0,
+              charge: simMemberCharge[benchIndex] ?? safeNonNegInt(benchUnit.charge, 0),
+              weakness: clampIntView(benchStatusMap?.get('weakness') ?? 0, 0, 5, 0),
+              statuses: benchStatusesAfter,
+            };
+            const postEnterBossState: BossBattleState = {
+              ...battle.bossState,
+              phase: simBossPhase,
+              summonCount: simBossSummonCount,
+              charge: simBossCharge,
+            };
+            forcedPostEnterSnapshot = {
+              benchUnit: postEnterBenchUnit,
+              livingEnemies: postEnterLivingEnemies,
+              bossState: postEnterBossState,
+              consumedOnceKeys: Array.from(simConsumedOnce),
+            };
+          }
+        }
       }
-      applyEnemyIntent(entry);
-      resolveSimBossPostAction();
-    }
+      shieldableDamage = 0;
+      piercingDamage = 0;
+      benchShieldAbsorbed = 0;
+      benchEotCorrodeDamage = 0;
+      benchEotEchoDamage = 0;
+      benchEotPassiveDamage = 0;
+    } else {
+      // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
+      for (const entry of fasterIntents) {
+        if (!simEnemies.some((e) => e.hp > 0)) {
+          break;
+        }
+        applyEnemyIntent(entry);
+        resolveSimBossPostAction();
+      }
 
     // Player's speed slot: if original activeMember is still alive in the front slot AND benchUnit
     // is still alive, mirror combat.ts:2127-2217 — outgoing active discharges pending_echo (with
@@ -7306,19 +7943,26 @@ function simulateUnitSwitchIncoming(
       (simMemberHp[benchIndex] ?? 0) > 0
     ) {
       const outgoingEchoDischarged = dischargePlayerSimPendingEcho(activeIndex);
+      let ranPostEchoBossCheck = false;
+      let onEnterTriggered = false;
       if ((simMemberHp[benchIndex] ?? 0) <= 0) {
         promoteFrontIfFainted();
-      } else if (partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+      } else if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
         if (outgoingEchoDischarged) {
           resolveSimBossPostAction();
+          ranPostEchoBossCheck = true;
         }
-        simFrontIdx = benchIndex;
-        if (simEnemies.some((e) => e.hp > 0)) {
-          triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
-          promoteFrontIfFainted();
+        if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+          simFrontIdx = benchIndex;
+          if (simEnemies.some((e) => e.hp > 0)) {
+            onEnterTriggered = triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
+            promoteFrontIfFainted();
+          }
         }
       }
-      resolveSimBossPostAction();
+      if (!ranPostEchoBossCheck || onEnterTriggered) {
+        resolveSimBossPostAction();
+      }
     }
 
     // 2. Post-switch phase: surviving enemies slower than or tied with activeMember act after switch_active.
@@ -7482,13 +8126,13 @@ function simulateUnitSwitchIncoming(
           );
         }
 
-        // Promote active replacement BEFORE on_break/on_hit passives & remap broken front index (combat.ts:3410-3428).
+        // Promote active replacement BEFORE on_break/on_hit passives & remap/dedup broken front index (combat.ts:3410-3428).
         let effectiveUltBroken = ultBrokenTargetIndices;
         const prevUltActiveIdx = simFrontIdx;
         if (ultActiveFainted || (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0)) {
           promoteFrontIfFainted();
-          effectiveUltBroken = ultBrokenTargetIndices.map((idx) =>
-            idx === prevUltActiveIdx ? simFrontIdx : idx,
+          effectiveUltBroken = Array.from(
+            new Set(ultBrokenTargetIndices.map((idx) => (idx === prevUltActiveIdx ? simFrontIdx : idx))),
           );
         }
 
@@ -7505,7 +8149,7 @@ function simulateUnitSwitchIncoming(
             ) {
               break;
             }
-            triggerEnemySimPassives(bossSim, 'on_break', brokenIdx, 0);
+            triggerEnemySimPassives(bossSim, 'on_break', brokenIdx, 1);
           }
           for (const damagedIdx of ultDamagedTargetIndices) {
             if (
@@ -7515,7 +8159,7 @@ function simulateUnitSwitchIncoming(
               break;
             }
             if ((simMemberHp[damagedIdx] ?? 0) > 0) {
-              triggerPlayerSimPassives(damagedIdx, 'on_hit', bossSim.slotIndex, 0);
+              triggerPlayerSimPassives(damagedIdx, 'on_hit', bossSim.slotIndex, 1);
             }
           }
           promoteFrontIfFainted();
@@ -7596,6 +8240,7 @@ function simulateUnitSwitchIncoming(
         ) {
           triggerPlayerSimPassives(initialEotFrontIdx, 'on_turn_end', undefined, 0);
           promoteFrontIfFainted();
+          resolveSimBossPostAction();
           if (
             simFrontIdx === initialEotFrontIdx &&
             (simMemberHp[initialEotFrontIdx] ?? 0) > 0 &&
@@ -7640,9 +8285,9 @@ function simulateUnitSwitchIncoming(
 
       if (benchIndex >= 0 && simEnemies.some((e) => e.hp > 0)) {
         const enemyEotCount = simEnemies.length;
-        for (let enemyIdx = 0; enemyIdx < enemyEotCount; enemyIdx += 1) {
-          const simEnemy = simEnemies[enemyIdx]!;
-          if (simEnemy.hp <= 0) {
+        for (let eIdx = 0; eIdx < enemyEotCount; eIdx += 1) {
+          const simEnemy = simEnemies[eIdx];
+          if (simEnemy === undefined || simEnemy.hp <= 0) {
             continue;
           }
           if (!partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
@@ -7677,12 +8322,9 @@ function simulateUnitSwitchIncoming(
             ) {
               resolveSimBossPostAction();
             }
-            if (simEnemy.hp <= 0) {
-              continue;
-            }
           }
           // (3b) 存活敌方回合末被动，结算后同步镇守行动后判定
-          if (simEnemy.hp > 0 && partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+          if (simEnemy.hp > 0 && partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
             if (simEnemy.isLiveOwnedIntent) {
               triggerEnemySimPassives(simEnemy, 'on_turn_end', undefined, 0);
               promoteFrontIfFainted();
@@ -7747,19 +8389,19 @@ function simulateUnitSwitchIncoming(
               resolveSimBossPostAction();
             }
           }
-          if (simEnemy.hp > 0) {
+          resolveSimBossPostAction();
+          if (simEnemy.hp > 0 && partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
             decaySimEnemyTransientStatuses(simEnemy);
           }
         }
         syncSimEnemyRows();
-        if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
-          resolveSimBossPostAction();
-        }
+        resolveSimBossPostAction();
       }
     }
-    shieldableDamage += benchEotCorrodeDamage + benchEotEchoDamage;
-    if (benchIndex >= 0) {
-      benchFinalSimHp = simMemberHp[benchIndex] ?? 0;
+      shieldableDamage += benchEotCorrodeDamage + benchEotEchoDamage;
+      if (benchIndex >= 0) {
+        benchFinalSimHp = simMemberHp[benchIndex] ?? 0;
+      }
     }
   }
 
@@ -7793,6 +8435,8 @@ function simulateUnitSwitchIncoming(
     benchEotCorrodeDamage,
     benchEotEchoDamage,
     benchEotPassiveDamage,
+    bossChargeInterruptedBySwitch,
+    ...(forcedPostEnterSnapshot !== undefined ? { forcedPostEnterSnapshot } : {}),
   };
 }
 
@@ -7956,7 +8600,45 @@ function computeUnitSwitchForecast(
     benchEotCorrodeDamage,
     benchEotEchoDamage,
     benchEotPassiveDamage,
+    bossChargeInterruptedBySwitch,
+    forcedPostEnterSnapshot,
   } = simResult;
+
+  let forcedEnterFollowupInterrupt = false;
+  if (
+    isForcedSwitch &&
+    !bossChargeInterruptedBySwitch &&
+    forcedPostEnterSnapshot !== undefined &&
+    forcedPostEnterSnapshot.livingEnemies.length > 0
+  ) {
+    const postEnterLivingEnemies = forcedPostEnterSnapshot.livingEnemies;
+    const matchedExplicitTarget =
+      explicitFocusEnemy !== null
+        ? postEnterLivingEnemies.find((e) => e.uid === explicitFocusEnemy.uid)
+        : undefined;
+    const postEnterHasExplicitTarget = matchedExplicitTarget !== undefined;
+    const postEnterPrimaryTarget = postEnterHasExplicitTarget
+      ? matchedExplicitTarget
+      : (postEnterLivingEnemies.find((e) => e.row === 'front') ?? postEnterLivingEnemies[0]);
+    const postEnterBackRowTarget =
+      postEnterLivingEnemies.find((e) => e.row === 'back') ?? postEnterPrimaryTarget;
+    const postEnterSkills = projectUnitSkills(
+      forcedPostEnterSnapshot.benchUnit,
+      index,
+      battle.skillCooldowns,
+      postEnterPrimaryTarget,
+      postEnterBackRowTarget,
+      postEnterHasExplicitTarget,
+      state.relics,
+      forcedPostEnterSnapshot.consumedOnceKeys,
+      postEnterLivingEnemies,
+      state.relicSynergyMode,
+      forcedPostEnterSnapshot.bossState,
+    );
+    forcedEnterFollowupInterrupt = postEnterSkills.some(
+      (sk) => sk.castable !== false && sk.interruptsBossCharge === true,
+    );
+  }
 
   let highRisk = false;
   let badgeLabel: string | null = null;
@@ -8130,6 +8812,16 @@ function computeUnitSwitchForecast(
         : `切入「${unitName}」：${matchupSummary} · ${damageClause}`;
   }
 
+  const interruptsBossCharge =
+    bossChargeInterruptedBySwitch === true ||
+    (isForcedSwitch && forcedEnterFollowupInterrupt === true);
+  const interruptReason =
+    bossChargeInterruptedBySwitch === true
+      ? '入场打断'
+      : isForcedSwitch && forcedEnterFollowupInterrupt === true
+        ? '上场可打断'
+        : undefined;
+
   return {
     matchup,
     counteredByEnemyElement,
@@ -8143,6 +8835,12 @@ function computeUnitSwitchForecast(
     badgeLabel,
     badgeTone,
     tooltip,
+    ...(interruptsBossCharge
+      ? {
+          interruptsBossCharge: true,
+          ...(interruptReason !== undefined ? { interruptReason } : {}),
+        }
+      : {}),
   };
 }
 
@@ -8178,6 +8876,7 @@ function projectUnit(
           triggeredOnceKeys,
           livingEnemies,
           relicSynergyMode ?? battleForecastState?.relicSynergyMode,
+          isRecord(battleForecastState?.battle) ? battleForecastState.battle.bossState : undefined,
         )
       : [];
   const statuses = Number.isFinite(unit.hp) && unit.hp > 0 ? projectStatuses(unit.statuses) : [];
@@ -10595,210 +11294,529 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   };
 }
 
-export function projectSimBattleEvents(
+const BOSS_MILESTONE_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'boss_charge_interrupted',
+  'boss_phase_changed',
+  'boss_charge_started',
+  'boss_summoned',
+  'boss_element_shifted',
+  'boss_ultimate_unleashed',
+]);
+
+function resolveBattleEventTurn(
   events: readonly SimEvent[],
-  tick: number,
+  battleTurn: number | undefined,
   partyMembers: readonly CreatureInstance[],
-): readonly BattleEventView[] {
-  if (!Array.isArray(events)) {
-    return [];
+): number | undefined {
+  if (typeof battleTurn !== 'number' || !Number.isFinite(battleTurn)) {
+    return undefined;
   }
-  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
-  const out: BattleEventView[] = [];
-  for (let i = 0; i < events.length; i++) {
+  const safeTurn = Math.max(1, Math.round(battleTurn));
+  if (safeTurn <= 1) {
+    return 1;
+  }
+  let hasBattleEntryEvent = false;
+  let hasTurnActionEvent = false;
+  for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     if (!isRecord(ev)) continue;
-    const id = `sim_${tick}_${i}`;
-    switch (ev.type) {
-      case 'attack_resolved': {
-        const totalImpact = ev.damage + ev.blockedByShield;
-        const isEchoDischarge = ev.skillId === 'echo_discharge';
-        if (isEchoDischarge) {
-          const label =
-            ev.damage === 0 && ev.blockedByShield > 0
-              ? `回声盾 -${ev.blockedByShield}`
-              : ev.blockedByShield > 0
-                ? `回声 ${ev.damage}（破盾 ${ev.blockedByShield}）`
-                : `回声 ${ev.damage}`;
-          out.push({
-            id,
-            kind: 'echo_discharge',
-            sourceId: ev.actorUid,
-            targetId: ev.targetUid,
-            value: totalImpact,
-            effectiveness: ev.relation,
-            label,
-          });
-          break;
-        }
-        const hitVerb = ev.isCrit ? '暴击' : '命中';
+    if (
+      ev.type === 'boss_appeared' ||
+      ev.type === 'encounter_triggered' ||
+      (ev.type === 'phase_changed' && ev.to === 'battle')
+    ) {
+      hasBattleEntryEvent = true;
+    } else if (
+      ev.type === 'attack_resolved' ||
+      ev.type === 'heal_resolved' ||
+      ev.type === 'attack_missed' ||
+      ev.type === 'shield_broken' ||
+      ev.type === 'weakness_applied' ||
+      ev.type === 'status_applied' ||
+      ev.type === 'status_damage' ||
+      ev.type === 'active_switched' ||
+      ev.type === 'pact_attempted' ||
+      ev.type === 'pact_resolved' ||
+      BOSS_MILESTONE_EVENT_TYPES.has(ev.type)
+    ) {
+      hasTurnActionEvent = true;
+    }
+  }
+  if (hasBattleEntryEvent || !hasTurnActionEvent) {
+    return safeTurn;
+  }
+  // Forced replacement switch (handleBattleSwitch when currentActive.hp <= 0) keeps battle.turn unchanged:
+  // events[0] is active_switched from a creature that was already fainted prior to this tick.
+  const firstEv = events[0];
+  if (isRecord(firstEv) && firstEv.type === 'active_switched') {
+    const fromMember =
+      typeof firstEv.fromIndex === 'number' && Number.isInteger(firstEv.fromIndex)
+        ? partyMembers[firstEv.fromIndex]
+        : undefined;
+    const fromIsDead =
+      fromMember == null || !Number.isFinite(fromMember.hp) || fromMember.hp <= 0;
+    if (fromIsDead) {
+      const fromUid =
+        isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
+      const faintedThisTick =
+        fromUid !== null &&
+        events.some(
+          (ev) =>
+            isRecord(ev) &&
+            ev.type === 'unit_fainted' &&
+            ev.side === 'player' &&
+            ev.uid === fromUid,
+        );
+      if (!faintedThisTick) {
+        return safeTurn;
+      }
+    }
+  }
+  return Math.max(1, safeTurn - 1);
+}
+
+function normalizeOptionalUnitId(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function formatBossInterruptReasonLabel(reason: unknown): string {
+  switch (reason) {
+    case 'shield_break':
+      return '破盾';
+    case 'counter_element':
+      return '克制';
+    case 'min_weakness':
+      return '施弱';
+    case 'charge_lock':
+      return '封能';
+    case 'clear_adds':
+      return '清卫';
+    default:
+      return '破招';
+  }
+}
+
+function projectSingleSimBattleEvent(
+  ev: SimEvent,
+  id: string,
+  safeParty: readonly CreatureInstance[],
+  turnField: { readonly turn?: number },
+): BattleEventView | null {
+  switch (ev.type) {
+    case 'attack_resolved': {
+      const totalImpact = ev.damage + ev.blockedByShield;
+      const isEchoDischarge = ev.skillId === 'echo_discharge';
+      if (isEchoDischarge) {
         const label =
           ev.damage === 0 && ev.blockedByShield > 0
-            ? `盾 -${ev.blockedByShield}`
+            ? `回声盾 -${ev.blockedByShield}`
             : ev.blockedByShield > 0
-              ? `${hitVerb} ${ev.damage}（破盾 ${ev.blockedByShield}）`
-              : `${hitVerb} ${ev.damage}`;
-        out.push({
+              ? `回声 ${ev.damage}（破盾 ${ev.blockedByShield}）`
+              : `回声 ${ev.damage}`;
+        return {
           id,
-          kind: ev.isCrit ? 'crit' : 'hit',
+          kind: 'echo_discharge',
           sourceId: ev.actorUid,
           targetId: ev.targetUid,
           value: totalImpact,
           effectiveness: ev.relation,
           label,
-        });
-        break;
+          ...turnField,
+        };
       }
-      case 'heal_resolved':
-        out.push({
-          id,
-          kind: 'heal',
-          sourceId: ev.actorUid,
-          targetId: ev.targetUid,
-          value: ev.amount,
-          effectiveness: null,
-          label: `+${ev.amount}`,
-        });
-        break;
-      case 'attack_missed':
-        out.push({
-          id,
-          kind: 'miss',
-          sourceId: ev.actorUid,
-          targetId: ev.targetUid,
-          value: null,
-          effectiveness: null,
-          label: '闪避',
-        });
-        break;
-      case 'shield_broken':
-        out.push({
-          id,
-          kind: 'shield_break',
-          sourceId: null,
-          targetId: ev.targetUid,
-          value: null,
-          effectiveness: null,
-          label: '破盾',
-        });
-        break;
-      case 'weakness_applied':
-        out.push({
-          id,
-          kind: 'weakness_add',
-          sourceId: null,
-          targetId: ev.targetUid,
-          value: ev.stacks,
-          effectiveness: null,
-          label: `虚弱 +${ev.stacks}`,
-        });
-        break;
-      case 'status_applied': {
-        if (ev.statusId === 'pending_echo') {
-          break;
+      const hitVerb = ev.isCrit ? '暴击' : '命中';
+      const label =
+        ev.damage === 0 && ev.blockedByShield > 0
+          ? `盾 -${ev.blockedByShield}`
+          : ev.blockedByShield > 0
+            ? `${hitVerb} ${ev.damage}（破盾 ${ev.blockedByShield}）`
+            : `${hitVerb} ${ev.damage}`;
+      return {
+        id,
+        kind: ev.isCrit ? 'crit' : 'hit',
+        sourceId: ev.actorUid,
+        targetId: ev.targetUid,
+        value: totalImpact,
+        effectiveness: ev.relation,
+        label,
+        ...turnField,
+      };
+    }
+    case 'heal_resolved':
+      return {
+        id,
+        kind: 'heal',
+        sourceId: ev.actorUid,
+        targetId: ev.targetUid,
+        value: ev.amount,
+        effectiveness: null,
+        label: `+${ev.amount}`,
+        ...turnField,
+      };
+    case 'attack_missed':
+      return {
+        id,
+        kind: 'miss',
+        sourceId: ev.actorUid,
+        targetId: ev.targetUid,
+        value: null,
+        effectiveness: null,
+        label: '闪避',
+        ...turnField,
+      };
+    case 'shield_broken':
+      return {
+        id,
+        kind: 'shield_break',
+        sourceId: null,
+        targetId: ev.targetUid,
+        value: null,
+        effectiveness: null,
+        label: '破盾',
+        ...turnField,
+      };
+    case 'weakness_applied':
+      return {
+        id,
+        kind: 'weakness_add',
+        sourceId: null,
+        targetId: ev.targetUid,
+        value: ev.stacks,
+        effectiveness: null,
+        label: `虚弱 +${ev.stacks}`,
+        ...turnField,
+      };
+    case 'status_applied': {
+      if (ev.statusId === 'pending_echo') {
+        return null;
+      }
+      const meta = resolveStatusDisplay(ev.statusId);
+      return {
+        id,
+        kind: 'weakness_add',
+        sourceId: null,
+        targetId: ev.targetUid,
+        value: ev.stacks,
+        effectiveness: null,
+        label: `${meta.shortLabel} +${ev.stacks}`,
+        ...turnField,
+      };
+    }
+    case 'status_damage': {
+      const safeDamage = safeNonNegInt(ev.damage, 0);
+      const safeBlocked = safeNonNegInt(ev.blockedByShield, 0);
+      const totalTick = safeDamage + safeBlocked;
+      if (ev.statusId === 'corrode') {
+        if (totalTick <= 0) {
+          return null;
         }
-        const meta = resolveStatusDisplay(ev.statusId);
-        out.push({
+        const label =
+          safeDamage === 0 && safeBlocked > 0
+            ? `蚀盾 -${safeBlocked}`
+            : safeBlocked > 0
+              ? `蚀 -${safeDamage}（盾-${safeBlocked}）`
+              : `蚀 -${safeDamage}`;
+        return {
           id,
-          kind: 'weakness_add',
+          kind: 'corrode_tick',
           sourceId: null,
           targetId: ev.targetUid,
-          value: ev.stacks,
+          value: totalTick,
           effectiveness: null,
-          label: `${meta.shortLabel} +${ev.stacks}`,
-        });
-        break;
+          label,
+          ...turnField,
+        };
       }
-      case 'status_damage': {
-        const safeDamage = safeNonNegInt(ev.damage, 0);
-        const safeBlocked = safeNonNegInt(ev.blockedByShield, 0);
-        const totalTick = safeDamage + safeBlocked;
-        if (ev.statusId === 'corrode') {
-          if (totalTick <= 0) {
-            break;
-          }
-          const label =
-            safeDamage === 0 && safeBlocked > 0
-              ? `蚀盾 -${safeBlocked}`
-              : safeBlocked > 0
-                ? `蚀 -${safeDamage}（盾-${safeBlocked}）`
-                : `蚀 -${safeDamage}`;
-          out.push({
-            id,
-            kind: 'corrode_tick',
-            sourceId: null,
-            targetId: ev.targetUid,
-            value: totalTick,
-            effectiveness: null,
-            label,
-          });
-        } else if (ev.statusId === 'ember_recoil') {
-          if (safeDamage <= 0) {
-            break;
-          }
-          out.push({
-            id,
-            kind: 'ember_recoil',
-            sourceId: ev.targetUid,
-            targetId: ev.targetUid,
-            value: safeDamage,
-            effectiveness: null,
-            label: `燃血 -${safeDamage}`,
-          });
+      if (ev.statusId === 'ember_recoil') {
+        if (safeDamage <= 0) {
+          return null;
         }
-        break;
-      }
-      case 'active_switched': {
-        const fromMember = safeParty[ev.fromIndex];
-        const toMember = safeParty[ev.toIndex];
-        const fromUid = isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
-        const toUid = isRecord(toMember) && typeof toMember.uid === 'string' ? toMember.uid : null;
-        out.push({
+        return {
           id,
-          kind: 'swap',
-          sourceId: fromUid,
-          targetId: toUid,
-          value: ev.toIndex,
-          effectiveness: null,
-          label: '换阵',
-        });
-        break;
-      }
-      case 'pact_attempted':
-        out.push({
-          id,
-          kind: 'bind_attempt',
-          sourceId: null,
+          kind: 'ember_recoil',
+          sourceId: ev.targetUid,
           targetId: ev.targetUid,
-          value: bpToDisplayPct(ev.chanceBp),
+          value: safeDamage,
           effectiveness: null,
-          label: '结契',
-        });
-        break;
-      case 'pact_resolved':
-        out.push({
-          id,
-          kind: ev.succeeded ? 'bind_success' : 'bind_fail_rage',
-          sourceId: null,
-          targetId: null,
-          value: bpToDisplayPct(ev.chanceBp),
-          effectiveness: null,
-          label: ev.succeeded ? '结契成功 · 入谱' : '结契失败 · 激怒',
-        });
-        break;
-      case 'boss_appeared':
-        out.push({
-          id,
-          kind: 'boss_intro',
-          sourceId: null,
-          targetId: null,
-          value: ev.floor,
-          effectiveness: null,
-          label: `第 ${ev.floor} 层 · 镇庭首领`,
-        });
-        break;
-      default:
-        break;
+          label: `燃血 -${safeDamage}`,
+          ...turnField,
+        };
+      }
+      return null;
+    }
+    case 'active_switched': {
+      const fromMember = safeParty[ev.fromIndex];
+      const toMember = safeParty[ev.toIndex];
+      const fromUid = isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
+      const toUid = isRecord(toMember) && typeof toMember.uid === 'string' ? toMember.uid : null;
+      return {
+        id,
+        kind: 'swap',
+        sourceId: fromUid,
+        targetId: toUid,
+        value: ev.toIndex,
+        effectiveness: null,
+        label: '换阵',
+        ...turnField,
+      };
+    }
+    case 'pact_attempted':
+      return {
+        id,
+        kind: 'bind_attempt',
+        sourceId: null,
+        targetId: ev.targetUid,
+        value: bpToDisplayPct(ev.chanceBp),
+        effectiveness: null,
+        label: '结契',
+        ...turnField,
+      };
+    case 'pact_resolved':
+      return {
+        id,
+        kind: ev.succeeded ? 'bind_success' : 'bind_fail_rage',
+        sourceId: null,
+        targetId: null,
+        value: bpToDisplayPct(ev.chanceBp),
+        effectiveness: null,
+        label: ev.succeeded ? '结契成功 · 入谱' : '结契失败 · 激怒',
+        ...turnField,
+      };
+    case 'boss_appeared':
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: null,
+        value: ev.floor,
+        effectiveness: null,
+        label: `第 ${ev.floor} 层 · 镇庭首领`,
+        ...turnField,
+      };
+    default:
+      return null;
+  }
+}
+
+function projectSingleBossMilestoneLogEvent(
+  ev: SimEvent,
+  id: string,
+  turnField: { readonly turn?: number },
+  index: ContentIndex,
+): BattleEventView | null {
+  switch (ev.type) {
+    case 'boss_charge_interrupted': {
+      const reasonLabel = formatBossInterruptReasonLabel(ev.reason);
+      const safeSelfDamage = safeNonNegInt(ev.selfDamage, 0);
+      const details: string[] = [reasonLabel];
+      if (safeSelfDamage > 0) {
+        details.push(`反噬 -${safeSelfDamage}`);
+      }
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: normalizeOptionalUnitId(ev.bossUid),
+        value: safeSelfDamage > 0 ? safeSelfDamage : null,
+        effectiveness: null,
+        label: `打断蓄力（${details.join(' · ')}）`,
+        ...turnField,
+      };
+    }
+    case 'boss_phase_changed': {
+      const safeToPhase = Math.max(2, safeNonNegInt(ev.toPhase, 2));
+      const phaseLabel =
+        safeToPhase === 3 ? '三阶' : safeToPhase === 2 ? '二阶' : `第 ${safeToPhase} 阶`;
+      const safeShield = safeNonNegInt(ev.shieldGained, 0);
+      const safeSpd =
+        typeof ev.spdDelta === 'number' && Number.isFinite(ev.spdDelta) && ev.spdDelta > 0
+          ? Math.floor(ev.spdDelta)
+          : 0;
+      const parts: string[] = ['转阶'];
+      if (safeShield > 0) {
+        parts.push(`护盾 +${safeShield}`);
+      }
+      if (safeSpd > 0) {
+        parts.push(`速度 +${safeSpd}`);
+      }
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: normalizeOptionalUnitId(ev.bossUid),
+        value: safeToPhase,
+        effectiveness: null,
+        label: `进入${phaseLabel}（${parts.join(' · ')}）`,
+        ...turnField,
+      };
+    }
+    case 'boss_charge_started': {
+      const rem = Math.max(1, safeNonNegInt(ev.remainingTurns, 1));
+      const safeShield = safeNonNegInt(ev.shieldGained, 0);
+      const shieldPart = safeShield > 0 ? ` · 护盾 +${safeShield}` : '';
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: normalizeOptionalUnitId(ev.bossUid),
+        value: rem,
+        effectiveness: null,
+        label: `首领蓄力（${rem} 回合后释放${shieldPart}）`,
+        ...turnField,
+      };
+    }
+    case 'boss_summoned': {
+      const speciesName = resolveNameWithIndex(ev.speciesId, index);
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: normalizeOptionalUnitId(ev.bossUid),
+        targetId: null,
+        value: null,
+        effectiveness: null,
+        label: `召唤护卫「${speciesName}」`,
+        ...turnField,
+      };
+    }
+    case 'boss_element_shifted': {
+      const elLabel = getElementLabelSafe(ev.toElement) ?? '未知';
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: normalizeOptionalUnitId(ev.bossUid),
+        value: null,
+        effectiveness: null,
+        label: `移相切换为「${elLabel}行」`,
+        ...turnField,
+      };
+    }
+    case 'boss_ultimate_unleashed': {
+      const safePhase: 1 | 2 | 3 | undefined =
+        ev.phase === 1 || ev.phase === 2 || ev.phase === 3 ? ev.phase : undefined;
+      const ultName =
+        (typeof ev.ultimateId === 'string'
+          ? resolveBossUltimateDisplayName(ev.ultimateId, safePhase)
+          : undefined) ?? '镇守绝技';
+      const safeTotalDamage = safeNonNegInt(ev.totalDamage, 0);
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: normalizeOptionalUnitId(ev.bossUid),
+        targetId: null,
+        value: safeTotalDamage > 0 ? safeTotalDamage : null,
+        effectiveness: null,
+        label: `释放首领绝技「${ultName}」`,
+        ...turnField,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+export function projectSimBattleEvents(
+  events: readonly SimEvent[],
+  tick: number,
+  partyMembers: readonly CreatureInstance[],
+  battleTurn?: number,
+): readonly BattleEventView[] {
+  if (!Array.isArray(events)) {
+    return [];
+  }
+  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
+  const turnField: { readonly turn?: number } =
+    eventTurn !== undefined ? { turn: eventTurn } : {};
+  const out: BattleEventView[] = [];
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!isRecord(ev)) continue;
+    const projected = projectSingleSimBattleEvent(ev, `sim_${tick}_${i}`, safeParty, turnField);
+    if (projected !== null) {
+      out.push(projected);
+    }
+  }
+  return out;
+}
+
+function projectSimBattleAndCombatLogEvents(
+  events: readonly SimEvent[],
+  tick: number,
+  partyMembers: readonly CreatureInstance[],
+  battleTurn: number | undefined,
+  index: ContentIndex,
+): {
+  readonly recentEvents: readonly BattleEventView[];
+  readonly combatLogEvents?: readonly BattleEventView[];
+} {
+  if (!Array.isArray(events)) {
+    return { recentEvents: [] };
+  }
+  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
+  const turnField: { readonly turn?: number } =
+    eventTurn !== undefined ? { turn: eventTurn } : {};
+  const recentEvents: BattleEventView[] = [];
+  let combatLogEvents: BattleEventView[] | undefined;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!isRecord(ev)) continue;
+    const id = `sim_${tick}_${i}`;
+    const standardEv = projectSingleSimBattleEvent(ev, id, safeParty, turnField);
+    if (standardEv !== null) {
+      recentEvents.push(standardEv);
+      if (combatLogEvents !== undefined) {
+        combatLogEvents.push(standardEv);
+      }
+      continue;
+    }
+    if (BOSS_MILESTONE_EVENT_TYPES.has(ev.type)) {
+      const bossMilestoneEv = projectSingleBossMilestoneLogEvent(ev, id, turnField, index);
+      if (bossMilestoneEv !== null) {
+        if (combatLogEvents === undefined) {
+          combatLogEvents = recentEvents.slice();
+        }
+        combatLogEvents.push(bossMilestoneEv);
+      }
+    }
+  }
+  return combatLogEvents !== undefined
+    ? { recentEvents, combatLogEvents }
+    : { recentEvents };
+}
+
+export function projectSimCombatLogEvents(
+  events: readonly SimEvent[],
+  tick: number,
+  partyMembers: readonly CreatureInstance[],
+  battleTurn: number | undefined,
+  index: ContentIndex,
+): readonly BattleEventView[] {
+  if (!Array.isArray(events)) {
+    return [];
+  }
+  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
+  const turnField: { readonly turn?: number } =
+    eventTurn !== undefined ? { turn: eventTurn } : {};
+  const out: BattleEventView[] = [];
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!isRecord(ev)) continue;
+    const id = `sim_${tick}_${i}`;
+    const standardEv = projectSingleSimBattleEvent(ev, id, safeParty, turnField);
+    if (standardEv !== null) {
+      out.push(standardEv);
+      continue;
+    }
+    const bossMilestoneEv = projectSingleBossMilestoneLogEvent(ev, id, turnField, index);
+    if (bossMilestoneEv !== null) {
+      out.push(bossMilestoneEv);
     }
   }
   return out;
@@ -12871,11 +13889,178 @@ function formatLatestWhisper(
   return null;
 }
 
+const ENEMY_INTENT_STATUS_TAGS: readonly {
+  readonly id: string;
+  readonly label: string;
+}[] = [
+  { id: 'charge_lock', label: '封能' },
+  { id: 'vulnerable', label: '易伤' },
+  { id: 'corrode', label: '蚀' },
+  { id: 'seal', label: '印' },
+  { id: 'weakness', label: '弱' },
+  { id: 'echo', label: '鸣' },
+];
+
+function collectEnemyIntentStatusTags(
+  def: SkillDef | undefined,
+  matchingBossCharge: BossChargeState | null,
+  intent?: EnemyIntent,
+  actor?: CreatureInstance,
+  partyMembers?: readonly CreatureInstance[],
+): readonly string[] {
+  const statusStacks = new Map<string, number>();
+  const addStacks = (id: string, amount: number | undefined): void => {
+    if (amount === undefined || !Number.isFinite(amount) || amount <= 0) {
+      return;
+    }
+    const floored = Math.floor(amount);
+    if (floored <= 0) {
+      return;
+    }
+    statusStacks.set(id, (statusStacks.get(id) ?? 0) + floored);
+  };
+
+  if (matchingBossCharge !== null) {
+    addStacks('corrode', matchingBossCharge.applyCorrode);
+    addStacks('seal', matchingBossCharge.applySeal);
+    addStacks('weakness', matchingBossCharge.applyWeakness);
+    addStacks('vulnerable', matchingBossCharge.applyVulnerable);
+  } else if (def !== undefined) {
+    if (Array.isArray(def.effects) && def.effects.length > 0) {
+      for (const eff of def.effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
+        if (
+          eff.kind === 'apply_status' &&
+          eff.target !== 'self' &&
+          eff.target !== 'ally_all'
+        ) {
+          addStacks(eff.statusId, eff.stacks);
+        } else if (eff.kind === 'detonate_status' && eff.bonusEffect === 'weakness') {
+          let detonateStacks = 0;
+          if (eff.from === 'self') {
+            if (isRecord(actor)) {
+              detonateStacks = readUnitStatusStacks(actor, eff.statusId);
+            }
+          } else if (Array.isArray(partyMembers)) {
+            const livingParty = partyMembers.filter(
+              (m) => isRecord(m) && Number.isFinite(m.hp) && m.hp > 0,
+            );
+            let targets: readonly CreatureInstance[];
+            if (intent?.targetRow === 'all') {
+              targets = livingParty;
+            } else if (intent?.targetRow === 'back') {
+              const backTarget =
+                livingParty.find((m) => m.row === 'back') ??
+                livingParty.find((m) => m.row === 'front') ??
+                livingParty[0];
+              targets = backTarget !== undefined ? [backTarget] : [];
+            } else {
+              const frontTarget =
+                livingParty.find((m) => m.row === 'front') ?? livingParty[0];
+              targets = frontTarget !== undefined ? [frontTarget] : [];
+            }
+            for (const t of targets) {
+              const stacks = readUnitStatusStacks(t, eff.statusId);
+              if (stacks > detonateStacks) {
+                detonateStacks = stacks;
+              }
+            }
+          }
+          if (detonateStacks > 0) {
+            addStacks('weakness', Math.min(3, detonateStacks));
+          }
+        }
+      }
+    } else {
+      if (
+        def.effect === 'apply_weakness' ||
+        (typeof def.weaknessStacks === 'number' && def.weaknessStacks > 0)
+      ) {
+        addStacks('weakness', def.weaknessStacks ?? 1);
+      }
+      if (typeof def.statusId === 'string' && def.statusId.trim().length > 0) {
+        addStacks(def.statusId.trim(), def.statusStacks);
+      }
+    }
+  }
+
+  const tags: string[] = [];
+  for (const entry of ENEMY_INTENT_STATUS_TAGS) {
+    const stacks = statusStacks.get(entry.id) ?? 0;
+    if (stacks > 0) {
+      tags.push(`+${stacks}${entry.label}`);
+    }
+  }
+  return tags;
+}
+
+function resolveEnemyIntentHitCount(
+  def: SkillDef | undefined,
+  matchingBossCharge: BossChargeState | null,
+): number {
+  if (matchingBossCharge !== null || def === undefined) {
+    return 1;
+  }
+  if (!Array.isArray(def.effects) || def.effects.length === 0) {
+    return 1;
+  }
+  let totalHits = 0;
+  for (const eff of def.effects) {
+    if (isRecord(eff) && eff.kind === 'damage' && Number.isFinite(eff.power) && eff.power > 0) {
+      totalHits += clampIntView(eff.hits ?? 1, 1, 10, 1);
+    }
+  }
+  return totalHits > 0 ? totalHits : 1;
+}
+
+function resolveEnemyIntentPiercing(
+  def: SkillDef | undefined,
+  matchingBossCharge: BossChargeState | null,
+): boolean {
+  if (matchingBossCharge !== null) {
+    return matchingBossCharge.pierceShield === true;
+  }
+  if (def === undefined || !Array.isArray(def.effects) || def.effects.length === 0) {
+    return false;
+  }
+  return def.effects.some(
+    (eff) => isRecord(eff) && eff.kind === 'damage' && eff.pierceShield === true,
+  );
+}
+
+function resolveEnemySupportAmount(
+  def: SkillDef | undefined,
+  kind: 'shield' | 'heal',
+  actor?: CreatureInstance,
+): number | null {
+  if (def === undefined || !isRecord(actor)) {
+    return null;
+  }
+  if (Array.isArray(def.effects) && def.effects.length > 0) {
+    let total = 0;
+    for (const eff of def.effects) {
+      if (isRecord(eff) && eff.kind === kind && Number.isFinite(eff.power) && eff.power > 0) {
+        total += scaleSupportAmountView(actor, eff.power);
+      }
+    }
+    return total > 0 && Number.isFinite(total) ? total : null;
+  }
+  if (def.effect === kind && Number.isFinite(def.power) && def.power > 0) {
+    const amount = Math.floor(def.power);
+    return amount > 0 ? amount : null;
+  }
+  return null;
+}
+
 function projectEnemyIntent(
   intent: EnemyIntent,
   index: ContentIndex,
   partyMembers?: readonly CreatureInstance[],
   bossState?: BossBattleState,
+  actor?: CreatureInstance,
+  actsFirst?: boolean,
 ): EnemyIntentView {
   const def = index.skillsById.get(intent.skillId);
   const bossUid = resolveBossUid(bossState);
@@ -12883,6 +14068,13 @@ function projectEnemyIntent(
     bossUid !== null && isNonEmptyUid(intent.actorUid) && intent.actorUid === bossUid;
   const bossPhase =
     isBossIntentActor && isRecord(bossState) ? sanitizeBossPhase(bossState.phase) : undefined;
+  const matchingBossCharge =
+    isBossIntentActor &&
+    isRecord(bossState) &&
+    isRecord(bossState.charge) &&
+    intent.skillId === bossState.charge.ultimateId
+      ? bossState.charge
+      : null;
   const skillName =
     def?.name ??
     resolveBossUltimateDisplayName(intent.skillId, bossPhase) ??
@@ -12890,57 +14082,265 @@ function projectEnemyIntent(
   const estDmg = Number.isFinite(intent.estimatedDamage)
     ? Math.max(0, Math.round(intent.estimatedDamage))
     : 0;
+  const isFirst = actsFirst === true;
+  const firstLabelPrefix = isFirst ? '先手 · ' : '';
+  const firstShortSuffix = isFirst ? ' · 先手' : '';
+  const actsFirstField = isFirst ? ({ actsFirst: true as const }) : {};
+  const statusTags = collectEnemyIntentStatusTags(
+    def,
+    matchingBossCharge,
+    intent,
+    actor,
+    partyMembers,
+  );
+  const statusShortTags = statusTags.slice(0, 2);
 
   if (estDmg === 0) {
-    if (resolveBossUltimateDisplayName(intent.skillId, bossPhase) !== undefined) {
+    if (
+      matchingBossCharge !== null ||
+      resolveBossUltimateDisplayName(intent.skillId, bossPhase) !== undefined
+    ) {
+      const rem =
+        matchingBossCharge !== null &&
+        Number.isFinite(matchingBossCharge.remainingTurns) &&
+        matchingBossCharge.remainingTurns > 0
+          ? Math.floor(matchingBossCharge.remainingTurns)
+          : undefined;
+      const timingText =
+        rem === undefined ? '下回合释放' : rem <= 1 ? '本回合释放' : `剩余 ${rem} 回合`;
       return {
         actorUid: intent.actorUid,
         targetRow: intent.targetRow,
         estimatedDamage: 0,
-        kind: 'shield',
+        kind: 'charge',
         skillName,
-        label: `蓄力中 · ${skillName}（下回合释放）`,
-        shortLabel: `▲ 蓄力 · ${skillName}`,
+        label: `${firstLabelPrefix}蓄力中 · ${skillName}（${timingText}）`,
+        shortLabel: `▲ 蓄力 · ${skillName}${firstShortSuffix}`,
+        ...actsFirstField,
+        ...(rem !== undefined ? { remainingTurns: rem } : {}),
       };
     }
-    if (def?.effect === 'heal') {
+    const hasStructuredEffects = Array.isArray(def?.effects) && def.effects.length > 0;
+    const hasPositiveStructuredShield =
+      hasStructuredEffects &&
+      def!.effects!.some(
+        (eff) =>
+          isRecord(eff) &&
+          eff.kind === 'shield' &&
+          Number.isFinite(eff.power) &&
+          eff.power > 0,
+      );
+    const hasPositiveStructuredHeal =
+      hasStructuredEffects &&
+      def!.effects!.some(
+        (eff) =>
+          isRecord(eff) &&
+          eff.kind === 'heal' &&
+          Number.isFinite(eff.power) &&
+          eff.power > 0,
+      );
+    const isFriendlySupportIntent =
+      intent.targetSide === 'enemy' ||
+      def?.target === 'self' ||
+      def?.target === 'ally_active' ||
+      def?.target === 'ally_all' ||
+      (def?.effect === 'shield' && (!hasStructuredEffects || hasPositiveStructuredShield)) ||
+      (def?.effect === 'heal' && (!hasStructuredEffects || hasPositiveStructuredHeal));
+    const shieldAmt = isFriendlySupportIntent
+      ? resolveEnemySupportAmount(def, 'shield', actor)
+      : null;
+    const healAmt = isFriendlySupportIntent ? resolveEnemySupportAmount(def, 'heal', actor) : null;
+    const isPureZeroShieldStub =
+      hasStructuredEffects &&
+      intent.targetSide !== 'player' &&
+      def!.effect === 'shield' &&
+      def!.effects!.every(
+        (eff) => isRecord(eff) && eff.kind === 'shield' && Object.is(eff.power, 0),
+      );
+    const defHasShieldEffect =
+      isFriendlySupportIntent &&
+      def !== undefined &&
+      (hasStructuredEffects
+        ? hasPositiveStructuredShield || isPureZeroShieldStub
+        : def.effect === 'shield');
+    const defHasHealEffect =
+      isFriendlySupportIntent &&
+      def !== undefined &&
+      (hasStructuredEffects ? hasPositiveStructuredHeal : def.effect === 'heal');
+    const hasShield = (shieldAmt !== null && shieldAmt > 0) || defHasShieldEffect;
+    const hasHeal = (healAmt !== null && healAmt > 0) || defHasHealEffect;
+    const supportScopeLabel =
+      def !== undefined
+        ? def.target === 'ally_all'
+          ? '全体'
+          : '自身'
+        : intent.targetRow === 'all'
+          ? '全体'
+          : '自身';
+    const shortStatusPart = statusShortTags.length > 0 ? ` ${statusShortTags.join('/')}` : '';
+
+    if (hasShield && hasHeal) {
+      const preferHeal =
+        healAmt !== null && shieldAmt !== null
+          ? healAmt > shieldAmt || (healAmt === shieldAmt && def?.effect === 'heal')
+          : def?.effect === 'heal';
+      const primaryKind: 'heal' | 'shield' = preferHeal ? 'heal' : 'shield';
+      const primaryVerb = preferHeal ? '回复叠盾' : '叠盾回复';
+      const glyph = preferHeal ? '+' : '■';
+      const dualValuePart =
+        shieldAmt !== null && healAmt !== null
+          ? preferHeal
+            ? `${supportScopeLabel} 回+${healAmt}/盾+${shieldAmt}`
+            : `${supportScopeLabel} 盾+${shieldAmt}/回+${healAmt}`
+          : preferHeal
+            ? `${supportScopeLabel} 回复/叠盾`
+            : `${supportScopeLabel} 叠盾/回复`;
+      const detailParts: string[] = [dualValuePart];
+      if (statusTags.length > 0) {
+        detailParts.push(statusTags.join('/'));
+      }
+      detailParts.push('本回合无直伤');
+      const shortDualPart =
+        shieldAmt !== null && healAmt !== null
+          ? preferHeal
+            ? `回${healAmt}/盾+${shieldAmt}`
+            : `盾+${shieldAmt}/回${healAmt}`
+          : preferHeal
+            ? '回/盾'
+            : '盾/回';
+      return {
+        actorUid: intent.actorUid,
+        targetRow: intent.targetRow,
+        estimatedDamage: 0,
+        kind: primaryKind,
+        skillName,
+        label: `${firstLabelPrefix}${primaryVerb} · ${skillName}（${detailParts.join('，')}）`,
+        shortLabel: `${glyph} ${supportScopeLabel}${shortDualPart} · ${skillName}${shortStatusPart}${firstShortSuffix}`,
+        ...actsFirstField,
+      };
+    }
+    if (hasHeal) {
+      const detailParts: string[] = [
+        healAmt !== null ? `${supportScopeLabel} +${healAmt}` : supportScopeLabel,
+      ];
+      if (statusTags.length > 0) {
+        detailParts.push(statusTags.join('/'));
+      }
+      detailParts.push('本回合无直伤');
+      const shortAmountPart = healAmt !== null ? `回${healAmt}` : '回复';
       return {
         actorUid: intent.actorUid,
         targetRow: intent.targetRow,
         estimatedDamage: 0,
         kind: 'heal',
         skillName,
-        label: `回复 · ${skillName}（本回合无直伤）`,
-        shortLabel: `+ 回复 · ${skillName}`,
+        label: `${firstLabelPrefix}回复 · ${skillName}（${detailParts.join('，')}）`,
+        shortLabel: `+ ${supportScopeLabel}${shortAmountPart} · ${skillName}${shortStatusPart}${firstShortSuffix}`,
+        ...actsFirstField,
       };
     }
-    if (def?.effect === 'shield' || intent.targetSide === 'enemy') {
+    if (hasShield || (def === undefined && intent.targetSide === 'enemy')) {
+      const detailParts: string[] = [
+        shieldAmt !== null ? `${supportScopeLabel} +${shieldAmt}` : supportScopeLabel,
+      ];
+      if (statusTags.length > 0) {
+        detailParts.push(statusTags.join('/'));
+      }
+      detailParts.push('本回合无直伤');
+      const shortAmountPart = shieldAmt !== null ? `盾+${shieldAmt}` : '叠盾';
       return {
         actorUid: intent.actorUid,
         targetRow: intent.targetRow,
         estimatedDamage: 0,
         kind: 'shield',
         skillName,
-        label: `叠盾 · ${skillName}（本回合无直伤）`,
-        shortLabel: `■ 叠盾 · ${skillName}`,
+        label: `${firstLabelPrefix}叠盾 · ${skillName}（${detailParts.join('，')}）`,
+        shortLabel: `■ ${supportScopeLabel}${shortAmountPart} · ${skillName}${shortStatusPart}${firstShortSuffix}`,
+        ...actsFirstField,
       };
     }
+    if (
+      intent.targetSide === 'enemy' ||
+      def?.target === 'self' ||
+      def?.target === 'ally_active' ||
+      def?.target === 'ally_all'
+    ) {
+      const buffParts: string[] = [`${supportScopeLabel}增益`];
+      if (statusTags.length > 0) {
+        buffParts.push(statusTags.join('/'));
+      }
+      buffParts.push('本回合无直伤');
+      return {
+        actorUid: intent.actorUid,
+        targetRow: intent.targetRow,
+        estimatedDamage: 0,
+        kind: 'debuff',
+        skillName,
+        label: `${firstLabelPrefix}蓄势 · ${skillName}（${buffParts.join('，')}）`,
+        shortLabel: `◆ ${supportScopeLabel}蓄势 · ${skillName}${shortStatusPart}${firstShortSuffix}`,
+        ...actsFirstField,
+      };
+    }
+    const riderShieldAmt = resolveEnemySupportAmount(def, 'shield', actor);
+    const riderHealAmt = resolveEnemySupportAmount(def, 'heal', actor);
+    const hasRiderShield =
+      (riderShieldAmt !== null && riderShieldAmt > 0) || hasPositiveStructuredShield;
+    const hasRiderHeal =
+      (riderHealAmt !== null && riderHealAmt > 0) || hasPositiveStructuredHeal;
+    const debuffParts: string[] = [];
+    if (statusTags.length > 0) {
+      debuffParts.push(statusTags.join('/'));
+    }
+    const shortRiderTags: string[] = [];
+    if (riderShieldAmt !== null && riderShieldAmt > 0) {
+      debuffParts.push(`自身盾+${riderShieldAmt}`);
+      shortRiderTags.push(`盾+${riderShieldAmt}`);
+    } else if (hasRiderShield) {
+      debuffParts.push('自身叠盾');
+      shortRiderTags.push('叠盾');
+    }
+    if (riderHealAmt !== null && riderHealAmt > 0) {
+      debuffParts.push(`自身回+${riderHealAmt}`);
+      shortRiderTags.push(`回${riderHealAmt}`);
+    } else if (hasRiderHeal) {
+      debuffParts.push('自身回复');
+      shortRiderTags.push('回复');
+    }
+    debuffParts.push('本回合无直伤');
+    const shortRiderPart = shortRiderTags.length > 0 ? ` ${shortRiderTags.join('/')}` : '';
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
       estimatedDamage: 0,
       kind: 'debuff',
       skillName,
-      label: `削弱 · ${skillName}（本回合无直伤）`,
-      shortLabel: `◆ 削弱 · ${skillName}`,
+      label: `${firstLabelPrefix}削弱 · ${skillName}（${debuffParts.join('，')}）`,
+      shortLabel: `◆ 削弱 · ${skillName}${shortStatusPart}${shortRiderPart}${firstShortSuffix}`,
+      ...actsFirstField,
     };
   }
-  const isPiercingBossUlt =
-    isBossIntentActor &&
-    isRecord(bossState) &&
-    isRecord(bossState.charge) &&
-    bossState.charge.pierceShield === true &&
-    intent.skillId === bossState.charge.ultimateId;
+  const releaseRem =
+    matchingBossCharge !== null &&
+    Number.isFinite(matchingBossCharge.remainingTurns) &&
+    matchingBossCharge.remainingTurns > 0
+      ? Math.floor(matchingBossCharge.remainingTurns)
+      : undefined;
+  const releaseClause =
+    matchingBossCharge !== null
+      ? releaseRem !== undefined && releaseRem > 1
+        ? ` · 剩余 ${releaseRem} 回合`
+        : ' · 本回合释放'
+      : '';
+  const totalHits = resolveEnemyIntentHitCount(def, matchingBossCharge);
+  const hitsLabelSuffix = totalHits > 1 ? `(×${totalHits})` : '';
+  const hitsShortSuffix = totalHits > 1 ? `×${totalHits}` : '';
+  const isPiercing = resolveEnemyIntentPiercing(def, matchingBossCharge);
+  const statusLabelSuffix = statusTags.length > 0 ? ` · ${statusTags.join('/')}` : '';
+  const statusShortSuffix = statusShortTags.length > 0 ? ` ${statusShortTags.join('/')}` : '';
+  const extraFields = {
+    ...actsFirstField,
+    ...(releaseRem !== undefined ? { remainingTurns: releaseRem } : {}),
+  };
   if (intent.targetRow === 'all') {
     // Player back-row allies hit by enemy AoE take BACK_ROW_DAMAGE_BP (60%), per src/sim/battle/effects.ts:292-295
     return {
@@ -12949,13 +14349,13 @@ function projectEnemyIntent(
       estimatedDamage: estDmg,
       kind: 'sweep',
       skillName,
-      label: isPiercingBossUlt
-        ? `群攻穿盾 · 预计 ${estDmg} 伤 (后排60%)`
-        : `群攻 · 预计 ${estDmg} 伤 (后排60%)`,
-      shortLabel: isPiercingBossUlt ? `▲ 穿盾群攻 ${estDmg}伤` : `▲ 群攻 ${estDmg}伤`,
+      label: `${firstLabelPrefix}${isPiercing ? '群攻穿盾' : '群攻'} · 预计 ${estDmg} 伤${hitsLabelSuffix} (后排60%)${statusLabelSuffix}${releaseClause}`,
+      shortLabel: `${isPiercing ? '▲ 穿盾群攻' : '▲ 群攻'} ${estDmg}伤${hitsShortSuffix}${statusShortSuffix}${firstShortSuffix}`,
+      ...extraFields,
     };
   }
   if (intent.targetRow === 'back') {
+    const pierceTag = isPiercing ? '穿盾' : '';
     let targetBackIdx = -1;
     if (partyMembers !== undefined) {
       for (let i = 0; i < partyMembers.length; i += 1) {
@@ -12974,8 +14374,9 @@ function projectEnemyIntent(
         estimatedDamage: estDmg,
         kind: 'snipe',
         skillName,
-        label: `袭后排[${slotNum}] · 预计 ${estDmg} 伤`,
-        shortLabel: `▲ 袭后[${slotNum}] ${estDmg}伤`,
+        label: `${firstLabelPrefix}袭后排[${slotNum}]${pierceTag} · 预计 ${estDmg} 伤${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
+        shortLabel: `▲ 袭后[${slotNum}] ${estDmg}伤${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
+        ...extraFields,
       };
     }
     if (partyMembers !== undefined) {
@@ -12985,8 +14386,9 @@ function projectEnemyIntent(
         estimatedDamage: estDmg,
         kind: 'snipe',
         skillName,
-        label: `袭后排(转前锋) · 预计 ${estDmg} 伤`,
-        shortLabel: `▲ 袭后→前锋 ${estDmg}伤`,
+        label: `${firstLabelPrefix}袭后排(转前锋)${pierceTag} · 预计 ${estDmg} 伤${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
+        shortLabel: `▲ 袭后→前锋 ${estDmg}伤${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
+        ...extraFields,
       };
     }
     return {
@@ -12995,19 +14397,22 @@ function projectEnemyIntent(
       estimatedDamage: estDmg,
       kind: 'snipe',
       skillName,
-      label: `袭后排 · 预计 ${estDmg} 伤`,
-      shortLabel: `▲ 袭后 ${estDmg}伤`,
+      label: `${firstLabelPrefix}袭后排${pierceTag} · 预计 ${estDmg} 伤${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
+      shortLabel: `▲ 袭后 ${estDmg}伤${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
+      ...extraFields,
     };
   }
   const strikeTag = def?.effect === 'strip_shield' ? '破盾' : '前锋';
+  const pierceTag = isPiercing ? '穿盾' : '';
   return {
     actorUid: intent.actorUid,
     targetRow: intent.targetRow,
     estimatedDamage: estDmg,
     kind: 'attack',
     skillName,
-    label: `${strikeTag} · 预计 ${estDmg} 伤`,
-    shortLabel: `▶ ${strikeTag} ${estDmg}伤`,
+    label: `${firstLabelPrefix}${strikeTag}${pierceTag} · 预计 ${estDmg} 伤${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
+    shortLabel: `▶ ${strikeTag}${pierceTag} ${estDmg}伤${hitsShortSuffix}${statusShortSuffix}${firstShortSuffix}`,
+    ...extraFields,
   };
 }
 
@@ -14303,7 +15708,7 @@ function simulateUnitPassivesForTrigger(
     if (
       def === undefined ||
       def.trigger !== trigger ||
-      def.effects === undefined ||
+      !Array.isArray(def.effects) ||
       def.effects.length === 0
     ) {
       continue;
@@ -14463,7 +15868,7 @@ function simulatePlayerPendingEchoDischarge(
       if (
         pDef === undefined ||
         pDef.trigger !== 'on_break' ||
-        pDef.effects === undefined ||
+        !Array.isArray(pDef.effects) ||
         pDef.effects.length === 0
       ) {
         continue;
@@ -15775,13 +17180,6 @@ function projectBattle(
         }
       : null;
 
-  const safePartyMembersForBattle =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-  const rawIntents = battle.enemyIntents;
-  const enemyIntents: EnemyIntentView[] = (Array.isArray(rawIntents) ? rawIntents : [])
-    .filter((intent): intent is EnemyIntent => isRecord(intent))
-    .map((intent) => projectEnemyIntent(intent, index, safePartyMembersForBattle, battle.bossState));
-
   // Speed-ordered turn queue mirroring sim execution order:
   // Speed descending -> ally wins speed ties -> ascending slot index.
   // Never promote a bench ally while activeIndex is fainted (sim rejects use_skill/attempt_pact with no_active_creature).
@@ -15867,6 +17265,40 @@ function projectBattle(
     };
   });
 
+  const firstAllyTurnIdx = turnOrder.findIndex((slot) => slot.side === 'ally');
+  const actsFirstUids = new Set<string>();
+  if (firstAllyTurnIdx > 0) {
+    for (let i = 0; i < firstAllyTurnIdx; i += 1) {
+      const slot = turnOrder[i];
+      if (slot !== undefined && slot.side === 'foe') {
+        actsFirstUids.add(slot.instanceId);
+      }
+    }
+  }
+
+  const rawEnemyByUid = new Map<string, CreatureInstance>();
+  for (const enemy of rawEnemies) {
+    if (typeof enemy.uid === 'string' && !rawEnemyByUid.has(enemy.uid)) {
+      rawEnemyByUid.set(enemy.uid, enemy);
+    }
+  }
+
+  const safePartyMembersForBattle =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawIntents = battle.enemyIntents;
+  const enemyIntents: EnemyIntentView[] = (Array.isArray(rawIntents) ? rawIntents : [])
+    .filter((intent): intent is EnemyIntent => isRecord(intent))
+    .map((intent) =>
+      projectEnemyIntent(
+        intent,
+        index,
+        safePartyMembersForBattle,
+        battle.bossState,
+        rawEnemyByUid.get(intent.actorUid),
+        actsFirstUids.has(intent.actorUid),
+      ),
+    );
+
   const safePartyActiveIndex =
     isRecord(state.party) &&
     typeof state.party.activeIndex === 'number' &&
@@ -15895,16 +17327,21 @@ function projectBattle(
   const isEliteTrial =
     typeof battle.eliteTrialId === 'string' && battle.eliteTrialId.trim().length > 0;
 
+  const { recentEvents, combatLogEvents } = projectSimBattleAndCombatLogEvents(
+    state.lastEvents,
+    state.tick,
+    safePartyMembersForBattle,
+    battle.turn,
+    index,
+  );
+
   return {
     turn: battle.turn,
     allies: partyViews,
     foes,
     binding,
-    recentEvents: projectSimBattleEvents(
-      state.lastEvents,
-      state.tick,
-      safePartyMembersForBattle,
-    ),
+    recentEvents,
+    ...(combatLogEvents !== undefined ? { combatLogEvents } : {}),
     canFlee: !battle.isBoss && !isEliteTrial && battle.allowEvade !== false,
     fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
     isBoss: battle.isBoss,

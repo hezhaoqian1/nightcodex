@@ -94,6 +94,7 @@ import {
   dispatchDirectDomClick,
   extractEnemySpeciesIds,
   playRunOnPage,
+  resolveBattleAutoScreenshotName,
   resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
   settlePreGameplayReady,
@@ -7740,5 +7741,43 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       'Valid file+chained symbols: `src/sim/index.ts` `hasPendingAltar` / `hasPendingEliteTrial`',
     ].join('\n');
     expect(auditPlaytestDocSyntax(goodDoc, [], { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Red-Team [P1] playthrough.ts: F5 first boss battle captures boss-battle-f5 immediately on entry without skipping or mislabeling', () => {
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle-f5');
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: true },
+      }),
+    ).toBeNull();
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: false,
+        floor: 1,
+        flags: { capturedBattleShot: false, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('battle-ready');
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 3,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle');
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: true, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle-f5');
   });
 });
