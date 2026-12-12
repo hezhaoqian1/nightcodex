@@ -1885,13 +1885,112 @@ export function drawElementProjectile(
         break;
       }
 
+      const metalBackRow =
+        backRow ||
+        isBackRowX(effect.sourceX) ||
+        isBackRowX(effect.x) ||
+        effect.sourceX >= 886 ||
+        effect.x >= 886 ||
+        effect.sourceX <= 324 ||
+        effect.x <= 324;
+      let metalS = metalBackRow ? Math.min(0.96, s) : s;
+      let metalFanScale = 1;
+      let metalStrokeScale = 1;
+      let corridorTrueHeadroom = Number.POSITIVE_INFINITY;
+      let crossesCorridorEdge = false;
+      if (metalBackRow && (effect.sourceX >= 886 || effect.x >= 886)) {
+        const yEdge =
+          Math.abs(dx) > 1e-6
+            ? effect.sourceY + dy * clamp((886 - effect.sourceX) / dx, 0, 1)
+            : effect.sourceX >= 886
+              ? effect.y
+              : effect.sourceY;
+        const yMinEnd = Math.min(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        const yMaxEnd = Math.max(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        if (yMaxEnd > 288 && yMinEnd < 384) {
+          const minHeadroom = Math.min(yMinEnd - 290, 382 - yMaxEnd);
+          corridorTrueHeadroom = Math.min(corridorTrueHeadroom, minHeadroom + 2);
+          crossesCorridorEdge =
+            crossesCorridorEdge || (effect.sourceX < 886) !== (effect.x < 886);
+        }
+      }
+      if (metalBackRow && (effect.sourceX <= 324 || effect.x <= 324)) {
+        const yEdgeAlly =
+          Math.abs(dx) > 1e-6
+            ? effect.sourceY + dy * clamp((324 - effect.sourceX) / dx, 0, 1)
+            : effect.sourceX <= 324
+              ? effect.y
+              : effect.sourceY;
+        const yMinAlly = Math.min(
+          effect.sourceX <= 324 ? effect.sourceY : yEdgeAlly,
+          effect.x <= 324 ? effect.y : yEdgeAlly,
+        );
+        const yMaxAlly = Math.max(
+          effect.sourceX <= 324 ? effect.sourceY : yEdgeAlly,
+          effect.x <= 324 ? effect.y : yEdgeAlly,
+        );
+        if (yMaxAlly > 270 && yMinAlly < 370) {
+          const allyHeadroom = Math.min(yMinAlly - 272, 368 - yMaxAlly);
+          corridorTrueHeadroom = Math.min(corridorTrueHeadroom, allyHeadroom + 2);
+          crossesCorridorEdge =
+            crossesCorridorEdge || (effect.sourceX > 324) !== (effect.x > 324);
+        }
+      }
+      if (Number.isFinite(corridorTrueHeadroom)) {
+        const minHeadroom = corridorTrueHeadroom - 2;
+        const safeCap =
+          corridorTrueHeadroom > 1.2
+            ? corridorTrueHeadroom - 0.6
+            : Math.max(1e-4, corridorTrueHeadroom * 0.5);
+        const allowedHalfY = Math.max(
+          1e-4,
+          Math.min(
+            safeCap,
+            Math.max(corridorTrueHeadroom * 0.65, minHeadroom - 1.5),
+          ),
+        );
+        const effectiveAllowedHalfY = crossesCorridorEdge
+          ? allowedHalfY * (Math.abs(dx) / dist)
+          : allowedHalfY;
+        const peakStrokePad = isUlt ? 1.2 : isHeavyTier ? 1.0 : 0.8;
+        if (effectiveAllowedHalfY < 2.4) {
+          metalStrokeScale = clamp((effectiveAllowedHalfY * 0.5) / 1.2, 1e-4, 1);
+        }
+        const maxStrokePad = peakStrokePad * metalStrokeScale;
+        const geomBudget = Math.max(1e-4, effectiveAllowedHalfY - maxStrokePad);
+        const absSinT = Math.abs(dy) / dist;
+        const maxAbsOffset = isUlt ? 13 : 6.5;
+        const maxAbsFanA = isUlt ? 0.07 : 0.025;
+        const outerDiamondBase = (isHeavyTier ? 4.8 : 4.0) * 1.16;
+        const tipBase = isUlt ? 4.6 : isHeavyTier ? 3.2 : 2.0;
+        const staticPerS = maxAbsOffset + Math.max(outerDiamondBase, tipBase * absSinT);
+        const baseStaticHalfY = staticPerS * metalS;
+        const baseTipExtend = Math.min(dist * 0.12, tipBase * metalS);
+        const maxTipReach = Math.max(1, dist + baseTipExtend);
+        const fanHalfY = maxTipReach * maxAbsFanA;
+        if (baseStaticHalfY + fanHalfY > geomBudget) {
+          if (baseStaticHalfY >= geomBudget) {
+            metalFanScale = 0;
+            metalS *= clamp(geomBudget / Math.max(1e-6, baseStaticHalfY), 1e-5, 1);
+          } else {
+            metalFanScale = clamp((geomBudget - baseStaticHalfY) / Math.max(1e-6, fanHalfY), 0, 1);
+          }
+        }
+      }
+
       for (let i = 0; i < offsets.length; i++) {
-        const oy = (offsets[i] ?? 0) * s;
-        const fanA = fanAngles[i] ?? 0;
+        const oy = (offsets[i] ?? 0) * metalS;
+        const fanA = (fanAngles[i] ?? 0) * metalFanScale;
         const beamHalfW =
-          (i === 1 && isUlt ? 5.8 : isHeavyTier ? 4.8 : 4.0) * s * (1 - geomT * 0.32);
+          (i === 1 && isUlt ? 5.8 : isHeavyTier ? 4.8 : 4.0) * metalS * (1 - geomT * 0.32);
         const shoulderX = tailX + segLen * 0.68;
-        const tipExtend = Math.min(dist * 0.12, (isUlt ? 4.6 : isHeavyTier ? 3.2 : 2.0) * s);
+        const tipExtend = Math.min(dist * 0.12, (isUlt ? 4.6 : isHeavyTier ? 3.2 : 2.0) * metalS);
         const diamondBackX = tailX + segLen * 0.56;
         const diamondW = beamHalfW * 1.16;
         ctx.save();
@@ -1910,7 +2009,7 @@ export function drawElementProjectile(
           );
           ctx.fill();
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
-          ctx.lineWidth = isUlt ? 2.0 : isHeavyTier ? 1.8 : 1.6;
+          ctx.lineWidth = (isUlt ? 2.0 : isHeavyTier ? 1.8 : 1.6) * metalStrokeScale;
           ctx.stroke();
 
           // Crisp dual-rail metallic bevel, shaft spine & beveled diamond spearhead collar
@@ -1923,7 +2022,7 @@ export function drawElementProjectile(
           ctx.lineTo(shoulderX, beamHalfW * 0.72);
           ctx.lineTo(headX, 0);
           ctx.moveTo(tailX + segLen * 0.06, 0);
-          ctx.lineTo(headX - Math.min(segLen * 0.1, 1.2 * s), 0);
+          ctx.lineTo(headX - Math.min(segLen * 0.1, 1.2 * metalS), 0);
           ctx.moveTo(diamondBackX, 0);
           ctx.lineTo(shoulderX, -diamondW);
           ctx.lineTo(headX + tipExtend, 0);
@@ -1936,7 +2035,9 @@ export function drawElementProjectile(
             i % 2 !== 0 ? PALETTE.amberBright : PALETTE.textPrimary,
             shaftHighlightAlpha,
           );
-          ctx.lineWidth = Math.max(1.05, (isUlt ? 1.8 : isHeavyTier ? 1.5 : 1.2) * (1 - geomT * 0.28));
+          ctx.lineWidth =
+            Math.max(1.05, (isUlt ? 1.8 : isHeavyTier ? 1.5 : 1.2) * (1 - geomT * 0.28)) *
+            metalStrokeScale;
           ctx.stroke();
 
           if (needleIvoryAlpha > 0.005) {
@@ -1944,7 +2045,9 @@ export function drawElementProjectile(
             ctx.moveTo(tailX, 0);
             ctx.lineTo(headX, 0);
             ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
-            ctx.lineWidth = Math.max(1.0, (isUlt ? 2.4 : isHeavyTier ? 2.0 : 1.6) * (1 - geomT * 0.35));
+            ctx.lineWidth =
+              Math.max(1.0, (isUlt ? 2.4 : isHeavyTier ? 2.0 : 1.6) * (1 - geomT * 0.35)) *
+              metalStrokeScale;
             ctx.stroke();
           }
         } finally {
