@@ -1072,7 +1072,7 @@ export function mountShrineOfferModal(
       eventTarget = null;
     }
     if (
-      isEditableEventTarget(eventTarget) ||
+      isVisibleConnectedEditableTarget(eventTarget) ||
       isVisibleConnectedEditableTarget(getActiveElementSafe()) ||
       hasHigherOpenDialog(true)
     ) {

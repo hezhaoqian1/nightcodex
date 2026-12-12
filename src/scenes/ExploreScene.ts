@@ -2011,14 +2011,23 @@ function detectReducedMotion(): boolean {
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
+  if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-    return true;
+  const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+  try {
+    if (el.isContentEditable === true) {
+      return true;
+    }
+  } catch {
+    // Continue checking tagName independently.
   }
-  return target.isContentEditable;
+  try {
+    const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  } catch {
+    return false;
+  }
 }
 
 function samePoint(a: Point, b: Point): boolean {
