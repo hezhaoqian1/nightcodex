@@ -1898,6 +1898,48 @@ export class BattleVfxDirector {
   ).fill(null);
   private executedMultiHitCritBurstCount = 0;
 
+  // Pre-allocated FIFO ledger (<= MAX_MULTIHIT_BURST_KEYS, zero per-hit allocations)
+  // tracking per-(source, target) multi-hit cast shield burst emission bitmasks
+  // (bit 0 = shield_absorb, bit 1 = shield_pierce) so calm-mode follow-up hits
+  // (>180ms stagger, 24-cap eviction, or post-expiry) never re-emit duplicate
+  // 4-particle shield bursts, while preserving first-shield emission on initially
+  // unshielded casts (e.g. uni_rubble_ward Hit #1) and tagging Full-mode follow-up
+  // shield particles for live setReducedStimulus(true) parity.
+  private readonly multiHitShieldBurstMask = new Uint8Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly multiHitShieldBurstSourceIds: (string | null)[] = new Array<string | null>(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  ).fill(null);
+  private readonly multiHitShieldBurstTargetIds: (string | null)[] = new Array<string | null>(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  ).fill(null);
+  private readonly multiHitShieldBurstSourceX = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly multiHitShieldBurstSourceY = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly multiHitShieldBurstTargetX = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly multiHitShieldBurstTargetY = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly multiHitShieldAbsorbDispatchMs = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly multiHitShieldAbsorbImpactMs = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly multiHitShieldPierceDispatchMs = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly multiHitShieldPierceImpactMs = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private multiHitShieldBurstCount = 0;
+
   private readonly calloutCacheX = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
   private readonly calloutCacheHalfWPop = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
   private readonly calloutCacheHalfHPop = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
@@ -3970,11 +4012,25 @@ export class BattleVfxDirector {
         ? Math.max(0, Math.floor(ctx.aoeTargetCount))
         : 0;
     const safeAoeSpanPos = isFinitePoint(ctx?.aoeSpanPos) ? ctx.aoeSpanPos : undefined;
+    const isMultiHitCast = safeMultiHitTotal > 1;
     const isMultiHitFollowUpTrigger = safeMultiHitIndex > 0;
+    const safeSourceId = typeof event.sourceId === 'string' ? event.sourceId : null;
+    const safeTargetId = typeof event.targetId === 'string' ? event.targetId : null;
     const dir = normalizeDirection(sourcePos.x, sourcePos.y, targetPos.x, targetPos.y);
 
     switch (kind) {
       case 'hit':
+        if (!isMultiHitFollowUpTrigger) {
+          this.resetMultiHitShieldCastForPair(
+            safeSourceId,
+            sourcePos.x,
+            sourcePos.y,
+            safeTargetId,
+            targetPos.x,
+            targetPos.y,
+            isMultiHitCast,
+          );
+        }
         this.triggerHit(
           event,
           sourcePos,
@@ -4003,9 +4059,21 @@ export class BattleVfxDirector {
           safeShieldAbsorbed,
           piercesShield,
           isMultiHitFollowUpTrigger,
+          isMultiHitCast,
         );
         break;
       case 'crit':
+        if (!isMultiHitFollowUpTrigger) {
+          this.resetMultiHitShieldCastForPair(
+            safeSourceId,
+            sourcePos.x,
+            sourcePos.y,
+            safeTargetId,
+            targetPos.x,
+            targetPos.y,
+            isMultiHitCast,
+          );
+        }
         this.triggerCrit(
           event,
           sourcePos,
@@ -4033,6 +4101,7 @@ export class BattleVfxDirector {
           safeShieldAbsorbed,
           piercesShield,
           isMultiHitFollowUpTrigger,
+          isMultiHitCast,
         );
         break;
       case 'miss':
@@ -4395,6 +4464,7 @@ export class BattleVfxDirector {
     this.clearPendingHitstops();
     this.multiHitCritHitstopBursts.clear();
     this.clearExecutedMultiHitCritBursts();
+    this.clearMultiHitShieldBursts();
     this.frameFreezeStarts.length = 0;
     this.frameFreezeEnds.length = 0;
     this.pendingBindClearTimers.length = 0;
@@ -5049,6 +5119,7 @@ export class BattleVfxDirector {
     this.clearPendingHitstops();
     this.multiHitCritHitstopBursts.clear();
     this.clearExecutedMultiHitCritBursts();
+    this.clearMultiHitShieldBursts();
     this.pendingBindClearTimers.length = 0;
     if (this.pendingExternalFlashClocksMs.length > 0) {
       let extWrite = 0;
@@ -5622,6 +5693,351 @@ export class BattleVfxDirector {
     existing.durationMs = clamp(mergedEnd + mergedAge, baseDuration, baseDuration + 160);
   }
 
+  private clearMultiHitShieldBursts(): void {
+    for (let i = 0; i < this.multiHitShieldBurstCount; i += 1) {
+      this.multiHitShieldBurstMask[i] = 0;
+      this.multiHitShieldBurstSourceIds[i] = null;
+      this.multiHitShieldBurstTargetIds[i] = null;
+      this.multiHitShieldBurstSourceX[i] = 0;
+      this.multiHitShieldBurstSourceY[i] = 0;
+      this.multiHitShieldBurstTargetX[i] = 0;
+      this.multiHitShieldBurstTargetY[i] = 0;
+      this.multiHitShieldAbsorbDispatchMs[i] = 0;
+      this.multiHitShieldAbsorbImpactMs[i] = 0;
+      this.multiHitShieldPierceDispatchMs[i] = 0;
+      this.multiHitShieldPierceImpactMs[i] = 0;
+    }
+    this.multiHitShieldBurstCount = 0;
+  }
+
+  private matchesMultiHitShieldBurstPair(
+    idx: number,
+    sourceId: string | null,
+    sourceX: number,
+    sourceY: number,
+    targetId: string | null,
+    targetX: number,
+    targetY: number,
+  ): boolean {
+    const existingTargetId = this.multiHitShieldBurstTargetIds[idx] ?? null;
+    const sameTarget =
+      targetId !== null && existingTargetId !== null
+        ? existingTargetId === targetId
+        : Math.abs(this.multiHitShieldBurstTargetX[idx]! - targetX) <= 24 &&
+          Math.abs(this.multiHitShieldBurstTargetY[idx]! - targetY) <= 24;
+    if (!sameTarget) {
+      return false;
+    }
+    const existingSourceId = this.multiHitShieldBurstSourceIds[idx] ?? null;
+    if (existingSourceId !== sourceId) {
+      return false;
+    }
+    const existingSourceX = this.multiHitShieldBurstSourceX[idx]!;
+    const existingSourceY = this.multiHitShieldBurstSourceY[idx]!;
+    if (
+      Number.isFinite(existingSourceX) &&
+      Number.isFinite(existingSourceY) &&
+      Number.isFinite(sourceX) &&
+      Number.isFinite(sourceY) &&
+      Math.hypot(existingSourceX - sourceX, existingSourceY - sourceY) > 2
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private findMultiHitShieldBurstPairIndex(
+    sourceId: string | null,
+    sourceX: number,
+    sourceY: number,
+    targetId: string | null,
+    targetX: number,
+    targetY: number,
+  ): number {
+    for (let i = this.multiHitShieldBurstCount - 1; i >= 0; i -= 1) {
+      if (
+        this.matchesMultiHitShieldBurstPair(
+          i,
+          sourceId,
+          sourceX,
+          sourceY,
+          targetId,
+          targetX,
+          targetY,
+        )
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private allocMultiHitShieldBurstSlot(
+    sourceId: string | null,
+    sourceX: number,
+    sourceY: number,
+    targetId: string | null,
+    targetX: number,
+    targetY: number,
+  ): number {
+    const cap = BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS;
+    if (this.multiHitShieldBurstCount >= cap) {
+      for (let i = 0; i < cap - 1; i += 1) {
+        this.multiHitShieldBurstMask[i] = this.multiHitShieldBurstMask[i + 1]!;
+        this.multiHitShieldBurstSourceIds[i] = this.multiHitShieldBurstSourceIds[i + 1] ?? null;
+        this.multiHitShieldBurstTargetIds[i] = this.multiHitShieldBurstTargetIds[i + 1] ?? null;
+        this.multiHitShieldBurstSourceX[i] = this.multiHitShieldBurstSourceX[i + 1]!;
+        this.multiHitShieldBurstSourceY[i] = this.multiHitShieldBurstSourceY[i + 1]!;
+        this.multiHitShieldBurstTargetX[i] = this.multiHitShieldBurstTargetX[i + 1]!;
+        this.multiHitShieldBurstTargetY[i] = this.multiHitShieldBurstTargetY[i + 1]!;
+        this.multiHitShieldAbsorbDispatchMs[i] = this.multiHitShieldAbsorbDispatchMs[i + 1]!;
+        this.multiHitShieldAbsorbImpactMs[i] = this.multiHitShieldAbsorbImpactMs[i + 1]!;
+        this.multiHitShieldPierceDispatchMs[i] = this.multiHitShieldPierceDispatchMs[i + 1]!;
+        this.multiHitShieldPierceImpactMs[i] = this.multiHitShieldPierceImpactMs[i + 1]!;
+      }
+      this.multiHitShieldBurstCount = cap - 1;
+    }
+    const idx = this.multiHitShieldBurstCount;
+    this.multiHitShieldBurstMask[idx] = 0;
+    this.multiHitShieldBurstSourceIds[idx] = sourceId;
+    this.multiHitShieldBurstTargetIds[idx] = targetId;
+    this.multiHitShieldBurstSourceX[idx] = sourceX;
+    this.multiHitShieldBurstSourceY[idx] = sourceY;
+    this.multiHitShieldBurstTargetX[idx] = targetX;
+    this.multiHitShieldBurstTargetY[idx] = targetY;
+    this.multiHitShieldAbsorbDispatchMs[idx] = 0;
+    this.multiHitShieldAbsorbImpactMs[idx] = 0;
+    this.multiHitShieldPierceDispatchMs[idx] = 0;
+    this.multiHitShieldPierceImpactMs[idx] = 0;
+    this.multiHitShieldBurstCount = idx + 1;
+    return idx;
+  }
+
+  private resetMultiHitShieldCastForPair(
+    sourceId: string | null,
+    sourceX: number,
+    sourceY: number,
+    targetId: string | null,
+    targetX: number,
+    targetY: number,
+    isMultiHitCast: boolean,
+  ): void {
+    const existingIdx = this.findMultiHitShieldBurstPairIndex(
+      sourceId,
+      sourceX,
+      sourceY,
+      targetId,
+      targetX,
+      targetY,
+    );
+    if (isMultiHitCast) {
+      const idx =
+        existingIdx >= 0
+          ? existingIdx
+          : this.allocMultiHitShieldBurstSlot(
+              sourceId,
+              sourceX,
+              sourceY,
+              targetId,
+              targetX,
+              targetY,
+            );
+      this.multiHitShieldBurstMask[idx] = 0;
+      this.multiHitShieldBurstSourceX[idx] = sourceX;
+      this.multiHitShieldBurstSourceY[idx] = sourceY;
+      this.multiHitShieldBurstTargetX[idx] = targetX;
+      this.multiHitShieldBurstTargetY[idx] = targetY;
+      this.multiHitShieldAbsorbDispatchMs[idx] = 0;
+      this.multiHitShieldAbsorbImpactMs[idx] = 0;
+      this.multiHitShieldPierceDispatchMs[idx] = 0;
+      this.multiHitShieldPierceImpactMs[idx] = 0;
+      return;
+    }
+    if (existingIdx < 0) {
+      return;
+    }
+    const last = this.multiHitShieldBurstCount - 1;
+    for (let j = existingIdx; j < last; j += 1) {
+      this.multiHitShieldBurstMask[j] = this.multiHitShieldBurstMask[j + 1]!;
+      this.multiHitShieldBurstSourceIds[j] = this.multiHitShieldBurstSourceIds[j + 1] ?? null;
+      this.multiHitShieldBurstTargetIds[j] = this.multiHitShieldBurstTargetIds[j + 1] ?? null;
+      this.multiHitShieldBurstSourceX[j] = this.multiHitShieldBurstSourceX[j + 1]!;
+      this.multiHitShieldBurstSourceY[j] = this.multiHitShieldBurstSourceY[j + 1]!;
+      this.multiHitShieldBurstTargetX[j] = this.multiHitShieldBurstTargetX[j + 1]!;
+      this.multiHitShieldBurstTargetY[j] = this.multiHitShieldBurstTargetY[j + 1]!;
+      this.multiHitShieldAbsorbDispatchMs[j] = this.multiHitShieldAbsorbDispatchMs[j + 1]!;
+      this.multiHitShieldAbsorbImpactMs[j] = this.multiHitShieldAbsorbImpactMs[j + 1]!;
+      this.multiHitShieldPierceDispatchMs[j] = this.multiHitShieldPierceDispatchMs[j + 1]!;
+      this.multiHitShieldPierceImpactMs[j] = this.multiHitShieldPierceImpactMs[j + 1]!;
+    }
+    this.multiHitShieldBurstMask[last] = 0;
+    this.multiHitShieldBurstSourceIds[last] = null;
+    this.multiHitShieldBurstTargetIds[last] = null;
+    this.multiHitShieldBurstSourceX[last] = 0;
+    this.multiHitShieldBurstSourceY[last] = 0;
+    this.multiHitShieldBurstTargetX[last] = 0;
+    this.multiHitShieldBurstTargetY[last] = 0;
+    this.multiHitShieldAbsorbDispatchMs[last] = 0;
+    this.multiHitShieldAbsorbImpactMs[last] = 0;
+    this.multiHitShieldPierceDispatchMs[last] = 0;
+    this.multiHitShieldPierceImpactMs[last] = 0;
+    this.multiHitShieldBurstCount = last;
+  }
+
+  private recordMultiHitShieldBurst(
+    isPierce: boolean,
+    sourceId: string | null,
+    sourceX: number,
+    sourceY: number,
+    targetId: string | null,
+    targetX: number,
+    targetY: number,
+    dispatchMs: number,
+    impactMs: number,
+  ): void {
+    const existingIdx = this.findMultiHitShieldBurstPairIndex(
+      sourceId,
+      sourceX,
+      sourceY,
+      targetId,
+      targetX,
+      targetY,
+    );
+    const idx =
+      existingIdx >= 0
+        ? existingIdx
+        : this.allocMultiHitShieldBurstSlot(
+            sourceId,
+            sourceX,
+            sourceY,
+            targetId,
+            targetX,
+            targetY,
+          );
+    this.multiHitShieldBurstSourceX[idx] = sourceX;
+    this.multiHitShieldBurstSourceY[idx] = sourceY;
+    this.multiHitShieldBurstTargetX[idx] = targetX;
+    this.multiHitShieldBurstTargetY[idx] = targetY;
+    if (isPierce) {
+      this.multiHitShieldBurstMask[idx] = (this.multiHitShieldBurstMask[idx]! | 2) & 3;
+      this.multiHitShieldPierceDispatchMs[idx] = dispatchMs;
+      this.multiHitShieldPierceImpactMs[idx] = impactMs;
+    } else {
+      this.multiHitShieldBurstMask[idx] = (this.multiHitShieldBurstMask[idx]! | 1) & 3;
+      this.multiHitShieldAbsorbDispatchMs[idx] = dispatchMs;
+      this.multiHitShieldAbsorbImpactMs[idx] = impactMs;
+    }
+  }
+
+  private hasDyingCrossTurnShieldOverlay(
+    kind: 'shield_absorb' | 'shield_pierce',
+    targetId: string | null,
+    x: number,
+    y: number,
+    sourceId: string | null,
+    sourceX: number,
+    sourceY: number,
+  ): boolean {
+    for (let i = this.stageEffects.length - 1; i >= 0; i -= 1) {
+      const existing = this.stageEffects[i];
+      if (
+        existing === undefined ||
+        existing.kind !== kind ||
+        !isStageEffectActive(existing) ||
+        existing.ageMs <= 180 ||
+        existing.ageMs < existing.durationMs * 0.75
+      ) {
+        continue;
+      }
+      const sameTarget =
+        targetId !== null && existing.targetId !== null
+          ? existing.targetId === targetId
+          : Math.abs(existing.x - x) <= 24 && Math.abs(existing.y - y) <= 24;
+      if (!sameTarget) {
+        continue;
+      }
+      const existingSourceId = typeof existing.sourceId === 'string' ? existing.sourceId : null;
+      if (existingSourceId !== sourceId) {
+        continue;
+      }
+      if (
+        Number.isFinite(existing.sourceX) &&
+        Number.isFinite(existing.sourceY) &&
+        Number.isFinite(sourceX) &&
+        Number.isFinite(sourceY) &&
+        Math.hypot(existing.sourceX - sourceX, existing.sourceY - sourceY) > 2
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Resolves prior multi-hit shield burst state for an incoming follow-up hit:
+   * - `-1`: current cast explicitly started (`multiHitIndex === 0`) and has NOT yet emitted this shield kind
+   *   (e.g. `uni_rubble_ward` Hit #1 or first pierce after absorb); must emit fresh overlay + 4 particles
+   *   without hijacking an older cast's active overlay.
+   * - `0`: no prior burst in this cast (or ledger entry is stale / cross-turn dying overlay).
+   * - `1`: this cast already emitted a shield burst of this kind (suppresses calm-mode duplicate particles
+   *   and tags Full-mode queued particles `isMultiHitFollowUp = true` even when >180ms / evicted / expired).
+   */
+  private inspectMultiHitShieldBurstState(
+    kind: 'shield_absorb' | 'shield_pierce',
+    isPierce: boolean,
+    safeSourceId: string | null,
+    sourcePos: Point2D,
+    safeTargetId: string | null,
+    targetPos: Point2D,
+    startAge: number,
+    impactClockMs: number,
+  ): -1 | 0 | 1 {
+    const pairIdx = this.findMultiHitShieldBurstPairIndex(
+      safeSourceId,
+      sourcePos.x,
+      sourcePos.y,
+      safeTargetId,
+      targetPos.x,
+      targetPos.y,
+    );
+    if (pairIdx < 0) {
+      return 0;
+    }
+    const kindBit = isPierce ? 2 : 1;
+    if ((this.multiHitShieldBurstMask[pairIdx]! & kindBit) === 0) {
+      return -1;
+    }
+    const recordedImpactMs = isPierce
+      ? this.multiHitShieldPierceImpactMs[pairIdx]!
+      : this.multiHitShieldAbsorbImpactMs[pairIdx]!;
+    const recordedDispatchMs = isPierce
+      ? this.multiHitShieldPierceDispatchMs[pairIdx]!
+      : this.multiHitShieldAbsorbDispatchMs[pairIdx]!;
+    if (
+      impactClockMs - recordedImpactMs > BattleVfxDirector.MULTIHIT_BURST_STALE_MS ||
+      impactClockMs < recordedImpactMs - UNIT_HIT_FLASH_SAME_BEAT_MS
+    ) {
+      return 0;
+    }
+    if (
+      startAge === 0 &&
+      this.elapsedClockMs - recordedDispatchMs > 180 &&
+      this.hasDyingCrossTurnShieldOverlay(
+        kind,
+        safeTargetId,
+        targetPos.x,
+        targetPos.y,
+        safeSourceId,
+        sourcePos.x,
+        sourcePos.y,
+      )
+    ) {
+      return 0;
+    }
+    return 1;
+  }
+
   private triggerShieldImpactOverlay(
     event: BattleEventView,
     sourcePos: Point2D,
@@ -5633,6 +6049,7 @@ export class BattleVfxDirector {
     shieldAbsorbed: number,
     piercesShield: boolean,
     isMultiHitFollowUp = false,
+    isMultiHit = false,
   ): void {
     if (!piercesShield && shieldAbsorbed <= 0) {
       return;
@@ -5640,32 +6057,61 @@ export class BattleVfxDirector {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const safeSourceId = typeof event.sourceId === 'string' ? event.sourceId : null;
+    const safeTargetId = typeof event.targetId === 'string' ? event.targetId : null;
     const targetBackRow = isBackRowX(targetPos.x);
     const suppressFollowUpParticles =
       isMultiHitFollowUp && (this.reducedMotion || this.isReducedStimulus());
+    const impactClockMs = this.elapsedClockMs - startAge;
 
     if (piercesShield) {
       const strikeAngle = Math.atan2(dir.y, dir.x);
       const lanceScale = targetBackRow ? 0.84 : 1.0;
-      const existingPierce = isMultiHitFollowUp
-        ? this.findActiveShieldOverlay(
+      const pierceBurstState = isMultiHitFollowUp
+        ? this.inspectMultiHitShieldBurstState(
             'shield_pierce',
-            event.targetId,
-            targetPos.x,
-            targetPos.y,
+            true,
             safeSourceId,
-            sourcePos.x,
-            sourcePos.y,
+            sourcePos,
+            safeTargetId,
+            targetPos,
             startAge,
-            360,
+            impactClockMs,
           )
-        : null;
+        : 0;
+      const existingPierce =
+        isMultiHitFollowUp && pierceBurstState !== -1
+          ? this.findActiveShieldOverlay(
+              'shield_pierce',
+              safeTargetId,
+              targetPos.x,
+              targetPos.y,
+              safeSourceId,
+              sourcePos.x,
+              sourcePos.y,
+              startAge,
+              360,
+            )
+          : null;
       if (suppressFollowUpParticles && existingPierce !== null) {
         this.mergeCalmShieldOverlay(existingPierce, startAge, 360, lanceScale, strikeAngle);
         return;
       }
+      const hasPriorPierceBurst = existingPierce !== null || pierceBurstState === 1;
+      if ((isMultiHit || isMultiHitFollowUp) && !hasPriorPierceBurst) {
+        this.recordMultiHitShieldBurst(
+          true,
+          safeSourceId,
+          sourcePos.x,
+          sourcePos.y,
+          safeTargetId,
+          targetPos.x,
+          targetPos.y,
+          this.elapsedClockMs,
+          impactClockMs,
+        );
+      }
       const isDuplicateFollowUpPierce =
-        isMultiHitFollowUp && !suppressFollowUpParticles && existingPierce !== null;
+        isMultiHitFollowUp && !suppressFollowUpParticles && hasPriorPierceBurst;
       const elemColor = isValidElementId(element) ? ELEMENT_COLORS[element] : PALETTE.amberBright;
       const pierceEffect: StageEffect = {
         kind: 'shield_pierce',
@@ -5684,7 +6130,7 @@ export class BattleVfxDirector {
         scale: lanceScale,
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
-        targetId: event.targetId,
+        targetId: safeTargetId,
         sourceId: safeSourceId,
         label: '',
         isHeavy: true,
@@ -5697,7 +6143,8 @@ export class BattleVfxDirector {
       }
       this.pushStageEffect(pierceEffect);
 
-      const sparkCount = this.resolveParticleBurstCount(4);
+      const sparkCount =
+        suppressFollowUpParticles && hasPriorPierceBurst ? 0 : this.resolveParticleBurstCount(4);
       for (let i = 0; i < sparkCount; i += 1) {
         const slot = this.acquireParticleSlot();
         if (!slot) break;
@@ -5734,25 +6181,52 @@ export class BattleVfxDirector {
         : Math.atan2(-dir.y, -dir.x);
     const absorbScale =
       (targetBackRow ? 0.82 : 1.0) * clamp(0.88 + shieldAbsorbed * 0.012, 0.88, 1.18);
-    const existingAbsorb = isMultiHitFollowUp
-      ? this.findActiveShieldOverlay(
+    const absorbBurstState = isMultiHitFollowUp
+      ? this.inspectMultiHitShieldBurstState(
           'shield_absorb',
-          event.targetId,
-          targetPos.x,
-          targetPos.y,
+          false,
           safeSourceId,
-          sourcePos.x,
-          sourcePos.y,
+          sourcePos,
+          safeTargetId,
+          targetPos,
           startAge,
-          320,
+          impactClockMs,
         )
-      : null;
+      : 0;
+    const existingAbsorb =
+      isMultiHitFollowUp && absorbBurstState !== -1
+        ? this.findActiveShieldOverlay(
+            'shield_absorb',
+            safeTargetId,
+            targetPos.x,
+            targetPos.y,
+            safeSourceId,
+            sourcePos.x,
+            sourcePos.y,
+            startAge,
+            320,
+          )
+        : null;
     if (suppressFollowUpParticles && existingAbsorb !== null) {
       this.mergeCalmShieldOverlay(existingAbsorb, startAge, 320, absorbScale, deflectAngle);
       return;
     }
+    const hasPriorAbsorbBurst = existingAbsorb !== null || absorbBurstState === 1;
+    if ((isMultiHit || isMultiHitFollowUp) && !hasPriorAbsorbBurst) {
+      this.recordMultiHitShieldBurst(
+        false,
+        safeSourceId,
+        sourcePos.x,
+        sourcePos.y,
+        safeTargetId,
+        targetPos.x,
+        targetPos.y,
+        this.elapsedClockMs,
+        impactClockMs,
+      );
+    }
     const isDuplicateFollowUpAbsorb =
-      isMultiHitFollowUp && !suppressFollowUpParticles && existingAbsorb !== null;
+      isMultiHitFollowUp && !suppressFollowUpParticles && hasPriorAbsorbBurst;
     const absorbEffect: StageEffect = {
       kind: 'shield_absorb',
       ageMs: startAge,
@@ -5770,7 +6244,7 @@ export class BattleVfxDirector {
       scale: absorbScale,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
-      targetId: event.targetId,
+      targetId: safeTargetId,
       sourceId: safeSourceId,
       label: '',
       isHeavy: false,
@@ -5783,7 +6257,8 @@ export class BattleVfxDirector {
     }
     this.pushStageEffect(absorbEffect);
 
-    const reboundCount = this.resolveParticleBurstCount(4);
+    const reboundCount =
+      suppressFollowUpParticles && hasPriorAbsorbBurst ? 0 : this.resolveParticleBurstCount(4);
     const faceR = (targetBackRow ? 22 : 30) * absorbScale;
     const faceCos = Math.cos(deflectAngle);
     const faceSin = Math.sin(deflectAngle);
