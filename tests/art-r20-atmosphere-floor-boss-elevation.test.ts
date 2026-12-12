@@ -1400,3 +1400,384 @@ describe('Stage 7 R20A #4: Hard Redlines, Zero Churn & Hostile Canvas2D Resilien
     expect(src.slice(drawEntryIdx)).not.toContain('withAlpha(');
   });
 });
+
+// =============================================================================
+// 4. [M3-2][P1] Small-Dais Quadrant Non-Inversion, Edge Separation & N/S Bounds
+// =============================================================================
+
+describe('Stage 7 R20A #5: [M3-2][P1] Small-Dais Corner Non-Inversion, Edge-Hugging Separation & N/S Finial Vertical Bounds', () => {
+  it('[M3-2] keeps 1F–5F Boss corner brackets (64x48, outerRx=8, outerRy=5) and 3F Normal seal frames (outerRx=10, outerRy=5) strictly inside their quadrant without crossing (daisCx, daisCy)', () => {
+    const tinyBossLayout: LayoutSpec = {
+      label: '64x48-tiny-boss',
+      width: 64,
+      height: 48,
+      daisCx: 32,
+      daisCy: 24,
+      outerRx: 8,
+      outerRy: 5,
+      innerRx: 6,
+      innerRy: 3.5,
+    };
+
+    for (const floor of ALL_FLOORS) {
+      const { bossRec, cornerStroke } = captureBossDelta(floor, tinyBossLayout);
+      expect(bossRec.getSaveDepth(), `64x48 F${floor} saveDepth`).toBe(0);
+      expect(bossRec.getNonFiniteArgs(), `64x48 F${floor} finite`).toEqual([]);
+
+      const polySubpaths = cornerStroke.subpaths.filter(
+        (sp): sp is Extract<RecordedSubpath, { kind: 'poly' }> => sp.kind === 'poly',
+      );
+      expect(polySubpaths.length, `64x48 F${floor} must emit 4-quadrant poly subpaths`).toBeGreaterThanOrEqual(8);
+
+      const seenQuadrants = new Set<string>();
+      for (let spIdx = 0; spIdx < polySubpaths.length; spIdx += 1) {
+        const sp = polySubpaths[spIdx]!;
+        expect(sp.pts.length).toBeGreaterThanOrEqual(2);
+        const sx0 = Math.sign(sp.pts[0]!.x - tinyBossLayout.daisCx);
+        const sy0 = Math.sign(sp.pts[0]!.y - tinyBossLayout.daisCy);
+        expect(sx0, `64x48 F${floor} sp#${spIdx} must not start on cx`).not.toBe(0);
+        expect(sy0, `64x48 F${floor} sp#${spIdx} must not start on cy`).not.toBe(0);
+        seenQuadrants.add(`${sx0},${sy0}`);
+
+        for (const pt of sp.pts) {
+          const dx = pt.x - tinyBossLayout.daisCx;
+          const dy = pt.y - tinyBossLayout.daisCy;
+          expect(
+            Math.sign(dx),
+            `64x48 F${floor} sp#${spIdx} vertex (${pt.x.toFixed(2)},${pt.y.toFixed(2)}) crossed daisCx=${tinyBossLayout.daisCx}`,
+          ).toBe(sx0);
+          expect(
+            Math.sign(dy),
+            `64x48 F${floor} sp#${spIdx} vertex (${pt.x.toFixed(2)},${pt.y.toFixed(2)}) crossed daisCy=${tinyBossLayout.daisCy}`,
+          ).toBe(sy0);
+          expect(Math.abs(dx), `64x48 F${floor} sp#${spIdx} |dx| > 0`).toBeGreaterThan(0.5);
+          expect(Math.abs(dy), `64x48 F${floor} sp#${spIdx} |dy| > 0`).toBeGreaterThan(0.5);
+        }
+      }
+      expect(seenQuadrants.size, `64x48 F${floor} must occupy all 4 quadrants`).toBe(4);
+
+      // 1F inner bracket & lantern tick must stay strictly inside outer corner (no offsetX > legX inversion)
+      if (floor === 1) {
+        // Subpaths per corner: 0=outer eave, 1=inner bracket, 2=lantern tick (in quadrant 0: sx=-1, sy=-1)
+        const outerSp = polySubpaths[0]!;
+        const innerSp = polySubpaths[1]!;
+        const tickSp = polySubpaths[2]!;
+        const outerMaxDx = Math.max(...outerSp.pts.map((pt) => Math.abs(pt.x - tinyBossLayout.daisCx)));
+        const innerDxs = innerSp.pts.map((pt) => Math.abs(pt.x - tinyBossLayout.daisCx));
+        const innerMaxDx = Math.max(...innerDxs);
+        const innerMinDx = Math.min(...innerDxs);
+        expect(innerMaxDx, '64x48 F1 inner bracket must stay inside outer corner').toBeLessThan(outerMaxDx);
+        expect(innerMinDx, '64x48 F1 inner bracket must not invert past outer arm').toBeLessThan(innerMaxDx);
+        const tickDys = tickSp.pts.map((pt) => Math.abs(pt.y - tinyBossLayout.daisCy));
+        expect(tickDys[0]!, '64x48 F1 lantern tick start must stay closer to corner than end').toBeGreaterThan(
+          tickDys[1]!,
+        );
+      }
+    }
+
+    // 3F Normal (64x48, outerRx=10, outerRy=5): bronze corner seal frame & inner stepped notches must not flip across center
+    const f3TinyLayout: LayoutSpec = {
+      label: '64x48-3f-normal',
+      width: 64,
+      height: 48,
+      daisCx: 32,
+      daisCy: 24,
+      outerRx: 10,
+      outerRy: 5,
+      innerRx: 7,
+      innerRy: 3.5,
+    };
+    const f3Rec = createRecordingCtx();
+    const pal3 = getFloorBattleAtmospherePalette(3);
+    expect(drawFloorBattleDaisAtmosphere(f3Rec.ctx, makeParams(f3TinyLayout, { floor: 3, isBoss: false }))).toBe(true);
+    expect(f3Rec.getSaveDepth()).toBe(0);
+    expect(f3Rec.getNonFiniteArgs()).toEqual([]);
+
+    const cornerFrameStroke = f3Rec.paints.find(
+      (p) => p.kind === 'stroke' && p.style === pal3.secondaryStroke && p.subpaths.length === 8,
+    );
+    expect(cornerFrameStroke, '3F Normal must emit 8-subpath bronze corner seal frames').toBeDefined();
+    for (let i = 0; i < 4; i += 1) {
+      const outerSp = cornerFrameStroke!.subpaths[i * 2]!;
+      const innerSp = cornerFrameStroke!.subpaths[i * 2 + 1]!;
+      expect(outerSp.kind).toBe('poly');
+      expect(innerSp.kind).toBe('poly');
+      if (outerSp.kind !== 'poly' || innerSp.kind !== 'poly') continue;
+
+      const sx0 = Math.sign(outerSp.pts[1]!.x - f3TinyLayout.daisCx);
+      const sy0 = Math.sign(outerSp.pts[1]!.y - f3TinyLayout.daisCy);
+      expect(sx0).not.toBe(0);
+      expect(sy0).not.toBe(0);
+
+      for (const pt of [...outerSp.pts, ...innerSp.pts]) {
+        expect(
+          Math.sign(pt.x - f3TinyLayout.daisCx),
+          `3F corner#${i} vertex (${pt.x.toFixed(2)},${pt.y.toFixed(2)}) crossed daisCx`,
+        ).toBe(sx0);
+        expect(
+          Math.sign(pt.y - f3TinyLayout.daisCy),
+          `3F corner#${i} vertex (${pt.x.toFixed(2)},${pt.y.toFixed(2)}) crossed daisCy`,
+        ).toBe(sy0);
+      }
+
+      // Monotonic non-inverted geometry: outer corner > inner step > inner arm end > outer arm end > 0
+      const outerCornerDx = Math.abs(outerSp.pts[1]!.x - f3TinyLayout.daisCx);
+      const outerArmEndDx = Math.abs(outerSp.pts[0]!.x - f3TinyLayout.daisCx);
+      const innerCornerDx = Math.abs(innerSp.pts[1]!.x - f3TinyLayout.daisCx);
+      const innerArmEndDx = Math.abs(innerSp.pts[0]!.x - f3TinyLayout.daisCx);
+      expect(outerCornerDx).toBeGreaterThan(innerCornerDx);
+      expect(innerCornerDx).toBeGreaterThan(innerArmEndDx);
+      expect(innerArmEndDx).toBeGreaterThan(outerArmEndDx);
+      expect(outerArmEndDx).toBeGreaterThan(0);
+
+      const outerCornerDy = Math.abs(outerSp.pts[1]!.y - f3TinyLayout.daisCy);
+      const outerArmEndDy = Math.abs(outerSp.pts[2]!.y - f3TinyLayout.daisCy);
+      const innerCornerDy = Math.abs(innerSp.pts[1]!.y - f3TinyLayout.daisCy);
+      const innerArmEndDy = Math.abs(innerSp.pts[2]!.y - f3TinyLayout.daisCy);
+      expect(outerCornerDy).toBeGreaterThan(innerCornerDy);
+      expect(innerCornerDy).toBeGreaterThan(innerArmEndDy);
+      expect(innerArmEndDy).toBeGreaterThan(outerArmEndDy);
+      expect(outerArmEndDy).toBeGreaterThan(0);
+    }
+
+    // Recessed square bronze seal pins must also stay strictly inside their quadrant
+    const sealPins = f3Rec.paints.filter(
+      (p) => p.kind === 'fill' && p.style === pal3.accentGlintFill && p.pathClosed && p.pathPoints.length === 4,
+    );
+    expect(sealPins.length).toBe(4);
+    for (let i = 0; i < sealPins.length; i += 1) {
+      const pin = sealPins[i]!;
+      const sx0 = Math.sign(pin.pathPoints[0]!.x - f3TinyLayout.daisCx);
+      const sy0 = Math.sign(pin.pathPoints[0]!.y - f3TinyLayout.daisCy);
+      expect(sx0).not.toBe(0);
+      expect(sy0).not.toBe(0);
+      for (const pt of pin.pathPoints) {
+        expect(Math.sign(pt.x - f3TinyLayout.daisCx)).toBe(sx0);
+        expect(Math.sign(pt.y - f3TinyLayout.daisCy)).toBe(sy0);
+      }
+    }
+  });
+
+  it('[M3-2] keeps outer eave/bracket and inner bracket x-coordinates cleanly separated without collapsing onto width - 1 on edge-hugging 360x640 (outerRx=178, outerRy=50) across 1F–5F Boss', () => {
+    const edgeHugLayout: LayoutSpec = {
+      label: '360x640-edge-hugging',
+      width: 360,
+      height: 640,
+      daisCx: 180,
+      daisCy: 335,
+      outerRx: 178,
+      outerRy: 50,
+      innerRx: 140,
+      innerRy: 38,
+    };
+    const rightBound = edgeHugLayout.width - 1;
+    const cornerSigByFloor = new Map<FloorNumber, string>();
+
+    for (const floor of ALL_FLOORS) {
+      const { bossRec, cornerStroke } = captureBossDelta(floor, edgeHugLayout);
+      expect(bossRec.getSaveDepth()).toBe(0);
+      expect(bossRec.getNonFiniteArgs()).toEqual([]);
+
+      // All vertices strictly inside [1, width - 1] x [1, height - 1]
+      for (const pt of cornerStroke.pathPoints) {
+        expect(pt.x, `360x640-hug F${floor} x >= 1`).toBeGreaterThanOrEqual(1);
+        expect(pt.x, `360x640-hug F${floor} x <= width-1`).toBeLessThanOrEqual(rightBound);
+        expect(pt.y, `360x640-hug F${floor} y >= 1`).toBeGreaterThanOrEqual(1);
+        expect(pt.y, `360x640-hug F${floor} y <= height-1`).toBeLessThanOrEqual(edgeHugLayout.height - 1);
+      }
+
+      // Inspect the top-right quadrant (QUAD index 1: sx=+1, sy=-1) subpaths
+      const polySubpaths = cornerStroke.subpaths.filter(
+        (sp): sp is Extract<RecordedSubpath, { kind: 'poly' }> => sp.kind === 'poly',
+      );
+      const perCorner = polySubpaths.length / 4;
+      expect(Number.isInteger(perCorner)).toBe(true);
+      const q1Subpaths = polySubpaths.slice(perCorner, perCorner * 2);
+
+      switch (floor) {
+        case 1: {
+          // q1Subpaths: [0]=outer eave (pts[2]=corner vertex, pts[4]=eave flare tip), [1]=inner bracket, [2]=lantern tick
+          const outerEave = q1Subpaths[0]!;
+          const innerBracket = q1Subpaths[1]!;
+          const eaveFlareX = outerEave.pts[4]!.x;
+          const outerCornerX = outerEave.pts[2]!.x;
+          const innerMaxX = Math.max(...innerBracket.pts.map((pt) => pt.x));
+          expect(eaveFlareX, '1F eave flare tip stays <= width - 1').toBeLessThanOrEqual(rightBound);
+          expect(outerCornerX, '1F outer corner stays strictly left of eave flare tip').toBeLessThan(eaveFlareX - 1.0);
+          expect(innerMaxX, '1F inner bracket stays cleanly separated from outer corner').toBeLessThan(outerCornerX - 2.0);
+          expect(innerMaxX, '1F inner bracket must not collapse onto width - 1').toBeLessThan(rightBound - 2.0);
+          break;
+        }
+        case 2: {
+          // q1Subpaths: [0]=detached shard, [1]=main corner plinth, [2]=inner stele bar
+          const outerPlinth = q1Subpaths[1]!;
+          const innerBar = q1Subpaths[2]!;
+          const outerMaxX = Math.max(...outerPlinth.pts.map((pt) => pt.x));
+          const innerMaxX = Math.max(...innerBar.pts.map((pt) => pt.x));
+          expect(innerMaxX, '2F inner stele bar must stay cleanly separated from outer plinth').toBeLessThan(
+            outerMaxX - 2.0,
+          );
+          expect(innerMaxX, '2F inner stele bar must not collapse onto width - 1').toBeLessThan(rightBound - 2.0);
+          break;
+        }
+        case 3: {
+          // q1Subpaths: [0]=outer hui-wen meander (pts[5],pts[6]=return hook), [1]=inner bronze core
+          const outerHuiWen = q1Subpaths[0]!;
+          const innerCore = q1Subpaths[1]!;
+          const outerMaxX = Math.max(...outerHuiWen.pts.map((pt) => pt.x));
+          const returnHookX = outerHuiWen.pts[5]!.x;
+          const innerMaxX = Math.max(...innerCore.pts.map((pt) => pt.x));
+          expect(returnHookX, '3F hui-wen return hook must not collapse onto outer vertical leg').toBeLessThan(
+            outerMaxX - 1.5,
+          );
+          expect(innerMaxX, '3F inner bronze core must stay cleanly separated from outer hui-wen').toBeLessThan(
+            outerMaxX - 2.0,
+          );
+          expect(innerMaxX, '3F inner bronze core must not collapse onto width - 1').toBeLessThan(rightBound - 2.0);
+          break;
+        }
+        case 4: {
+          // q1Subpaths: [0]=outer rail, [1]=inner channel, [2..5]=drainage ticks
+          const outerRail = q1Subpaths[0]!;
+          const innerChannel = q1Subpaths[1]!;
+          const outerMaxX = Math.max(...outerRail.pts.map((pt) => pt.x));
+          const innerMaxX = Math.max(...innerChannel.pts.map((pt) => pt.x));
+          expect(innerMaxX, '4F inner sluice channel must stay cleanly separated from outer rail').toBeLessThan(
+            outerMaxX - 2.0,
+          );
+          expect(innerMaxX, '4F inner sluice channel must not collapse onto width - 1').toBeLessThan(rightBound - 2.0);
+          break;
+        }
+        case 5: {
+          // q1Subpaths: [0]=7-point curved outer bell arc, [1]=outer resonance bar, [2]=inner resonance bar
+          const outerArc = q1Subpaths[0]!;
+          const outerResBar = q1Subpaths[1]!;
+          const outerArcXs = outerArc.pts.map((pt) => pt.x);
+          const collapsedAtEdge = outerArcXs.filter((x) => Math.abs(x - rightBound) < 1e-4).length;
+          expect(collapsedAtEdge, '5F bell arc must not collapse multiple chords onto width - 1').toBeLessThanOrEqual(1);
+          const outerMaxX = Math.max(...outerArcXs);
+          const resMaxX = Math.max(...outerResBar.pts.map((pt) => pt.x));
+          expect(resMaxX, '5F inner resonance bar must stay cleanly separated from outer bell arc').toBeLessThan(
+            outerMaxX - 2.0,
+          );
+          expect(resMaxX, '5F inner resonance bar must not collapse onto width - 1').toBeLessThan(rightBound - 2.0);
+          break;
+        }
+      }
+
+      cornerSigByFloor.set(floor, serializeMonochromeGeometry([cornerStroke]));
+    }
+
+    // All 10/10 floor pairs remain distinct without color even on edge-hugging 360x640
+    for (let i = 0; i < ALL_FLOORS.length; i += 1) {
+      for (let j = i + 1; j < ALL_FLOORS.length; j += 1) {
+        expect(cornerSigByFloor.get(ALL_FLOORS[i]!)).not.toBe(cornerSigByFloor.get(ALL_FLOORS[j]!));
+      }
+    }
+  });
+
+  it('[M3-2] guards Boss N/S finials against vertical [1, height - 1] overflow on short 360x160 viewports (daisCy=80, outerRy=66) across 1F–5F Boss', () => {
+    const shortLayout: LayoutSpec = {
+      label: '360x160-short-boss',
+      width: 360,
+      height: 160,
+      daisCx: 180,
+      daisCy: 80,
+      outerRx: 140,
+      outerRy: 66,
+      innerRx: 110,
+      innerRy: 50,
+    };
+
+    for (const floor of ALL_FLOORS) {
+      const normalRec = createRecordingCtx();
+      const bossRec = createRecordingCtx();
+      expect(drawFloorBattleDaisAtmosphere(normalRec.ctx, makeParams(shortLayout, { floor, isBoss: false }))).toBe(true);
+      expect(drawFloorBattleDaisAtmosphere(bossRec.ctx, makeParams(shortLayout, { floor, isBoss: true }))).toBe(true);
+      expect(bossRec.getSaveDepth()).toBe(0);
+      expect(bossRec.getNonFiniteArgs()).toEqual([]);
+
+      // Every drawn vertex across ALL paint ops must strictly stay inside [0, width] x [0, height]
+      for (const paint of bossRec.paints) {
+        for (const pt of paint.pathPoints) {
+          expect(pt.x, `360x160 F${floor} vertex x=${pt.x.toFixed(2)} >= 0`).toBeGreaterThanOrEqual(0);
+          expect(pt.x, `360x160 F${floor} vertex x=${pt.x.toFixed(2)} <= width`).toBeLessThanOrEqual(shortLayout.width);
+          expect(pt.y, `360x160 F${floor} vertex y=${pt.y.toFixed(2)} >= 0`).toBeGreaterThanOrEqual(0);
+          expect(pt.y, `360x160 F${floor} vertex y=${pt.y.toFixed(2)} <= height`).toBeLessThanOrEqual(shortLayout.height);
+        }
+      }
+
+      // Every Boss-delta vertex (corners & finials) must strictly obey [1, width - 1] x [1, height - 1]
+      const deltaPaints = bossRec.paints.slice(normalRec.paints.length);
+      for (const paint of deltaPaints) {
+        for (const pt of paint.pathPoints) {
+          expect(pt.x, `360x160 F${floor} boss vertex x=${pt.x.toFixed(2)} >= 1`).toBeGreaterThanOrEqual(1);
+          expect(pt.x, `360x160 F${floor} boss vertex x=${pt.x.toFixed(2)} <= width-1`).toBeLessThanOrEqual(
+            shortLayout.width - 1,
+          );
+          expect(pt.y, `360x160 F${floor} boss vertex y=${pt.y.toFixed(2)} >= 1`).toBeGreaterThanOrEqual(1);
+          expect(pt.y, `360x160 F${floor} boss vertex y=${pt.y.toFixed(2)} <= height-1`).toBeLessThanOrEqual(
+            shortLayout.height - 1,
+          );
+        }
+      }
+    }
+
+    // Intermediate vertical headroom: compact/pulled-in N/S finials fit cleanly inside [1, height - 1] & clear auraRy + 1.5
+    const compactNsCases: ReadonlyArray<{ readonly label: string; readonly layout: LayoutSpec }> = [
+      {
+        label: '360x160-compact-ns-outerRy63',
+        layout: {
+          label: '360x160-outerRy63',
+          width: 360,
+          height: 160,
+          daisCx: 180,
+          daisCy: 80,
+          outerRx: 140,
+          outerRy: 63,
+          innerRx: 110,
+          innerRy: 48,
+        },
+      },
+      {
+        label: '1280x720-top-edge-daisCy80',
+        layout: {
+          label: '1280x720-daisCy80',
+          width: 1280,
+          height: 720,
+          daisCx: 605,
+          daisCy: 80,
+          outerRx: 330,
+          outerRy: 62,
+          innerRx: 278,
+          innerRy: 49,
+        },
+      },
+    ];
+    for (const cc of compactNsCases) {
+      const pal = getFloorBattleAtmospherePalette(3);
+      const rec = createRecordingCtx();
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams(cc.layout, { floor: 3, isBoss: true }))).toBe(true);
+      const nsFinials = rec.paints.filter(
+        (p) =>
+          p.kind === 'fill' &&
+          p.style === pal.bossFinialFill &&
+          p.pathClosed &&
+          p.pathPoints.length === 4 &&
+          Math.abs(p.pathPoints[0]!.x - cc.layout.daisCx) < 1e-6,
+      );
+      expect(nsFinials.length, `${cc.label} must draw 2 clamped/compact N/S finials`).toBe(2);
+      const auraRy = cc.layout.outerRy * 1.185;
+      for (const finial of nsFinials) {
+        const dys = finial.pathPoints.map((pt) => Math.abs(pt.y - cc.layout.daisCy));
+        expect(Math.min(...dys), `${cc.label} inner tip clears auraRy + 1.5`).toBeGreaterThanOrEqual(
+          auraRy + 1.5 - 1e-6,
+        );
+        for (const pt of finial.pathPoints) {
+          expect(pt.y, `${cc.label} y >= 1`).toBeGreaterThanOrEqual(1 - 1e-6);
+          expect(pt.y, `${cc.label} y <= height - 1`).toBeLessThanOrEqual(cc.layout.height - 1 + 1e-6);
+        }
+      }
+    }
+  });
+});

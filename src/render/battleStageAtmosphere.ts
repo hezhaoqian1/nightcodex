@@ -925,13 +925,23 @@ function drawFloor3SealCourtAtmosphere(
   // 1. Ceremonial bronze double-border corner seal notches (回字纹 corner frames)
   const frameX = outerRx * 0.92;
   const frameY = outerRy * 1.15;
-  const armX = Math.max(12, outerRx * 0.095);
-  const armY = Math.max(7, outerRy * 0.24);
-  const stepX = Math.max(4, armX * 0.34);
-  const stepY = Math.max(3, armY * 0.36);
-  const pinHalf = Math.max(1.8, Math.min(2.5, outerRy * 0.04));
-  const pinClearX = stepX + pinHalf + Math.min(2.4, outerRx * 0.01);
-  const pinClearY = stepY + pinHalf + Math.min(2.2, outerRy * 0.04);
+  const armX = Math.min(Math.max(12, outerRx * 0.095), frameX * 0.45);
+  const armY = Math.min(Math.max(7, outerRy * 0.24), frameY * 0.45);
+  const stepX = Math.min(Math.max(4, armX * 0.34), armX * 0.44);
+  const stepY = Math.min(Math.max(3, armY * 0.36), armY * 0.44);
+  const pinHalf = Math.min(
+    Math.max(1.8, Math.min(2.5, outerRy * 0.04)),
+    frameX * 0.18,
+    frameY * 0.18,
+  );
+  const pinClearX = Math.min(
+    stepX + pinHalf + Math.min(2.4, outerRx * 0.01),
+    (frameX - pinHalf) * 0.85,
+  );
+  const pinClearY = Math.min(
+    stepY + pinHalf + Math.min(2.2, outerRy * 0.04),
+    (frameY - pinHalf) * 0.85,
+  );
 
   ctx.strokeStyle = palette.secondaryStroke;
   ctx.lineWidth = 1.3;
@@ -1313,17 +1323,46 @@ function traceFloorBossCornerBrackets(
   width: number,
   height: number,
 ): void {
-  const cornerX = outerRx * 1.03;
-  const cornerY = outerRy * 1.08;
-  const legX = Math.max(10, outerRx * 0.065);
-  const legY = Math.max(6, outerRy * 0.19);
-  const offsetX = Math.max(4, legX * 0.35);
-  const offsetY = Math.max(3, legY * 0.35);
-  const innerOffY = Math.min(offsetY, legY * 0.36);
   const minX = width > 2 ? 1 : 0;
   const maxX = width > 2 ? width - 1 : width;
   const minY = height > 2 ? 1 : 0;
   const maxY = height > 2 ? height - 1 : height;
+  const maxHalfX = Math.min(cx - minX, maxX - cx);
+  const maxHalfY = Math.min(cy - minY, maxY - cy);
+
+  let cornerX = outerRx * 1.03;
+  let cornerY = outerRy * 1.08;
+  // Shrink corner anchor inward (reserving outward eave/step protrusion) so outer & inner
+  // brackets stay cleanly separated instead of collapsing onto the canvas border.
+  if (maxHalfX > 0) {
+    const provCornerX = Math.min(cornerX, maxHalfX);
+    const provLegX = Math.min(Math.max(10, outerRx * 0.065), provCornerX * 0.35);
+    const outPadX = floor === 1 ? Math.min(provLegX * 0.16, outerRx * 0.011) : 0;
+    const safeMaxCornerX = maxHalfX - outPadX;
+    if (cornerX > safeMaxCornerX) {
+      cornerX = safeMaxCornerX;
+    }
+  }
+  if (maxHalfY > 0) {
+    const provCornerY = Math.min(cornerY, maxHalfY);
+    const provLegY = Math.min(Math.max(6, outerRy * 0.19), provCornerY * 0.45);
+    const outPadY =
+      floor === 1
+        ? Math.min(provLegY * 0.24, outerRy * 0.042)
+        : floor === 2
+          ? Math.min(provLegY * 0.24, Math.max(1.8, provLegY * 0.2)) * 0.45
+          : 0;
+    const safeMaxCornerY = maxHalfY - outPadY;
+    if (cornerY > safeMaxCornerY) {
+      cornerY = safeMaxCornerY;
+    }
+  }
+
+  const legX = Math.min(Math.max(10, outerRx * 0.065), cornerX * 0.35);
+  const legY = Math.min(Math.max(6, outerRy * 0.19), cornerY * 0.45);
+  const offsetX = Math.min(Math.max(4, legX * 0.35), legX * 0.42);
+  const offsetY = Math.min(Math.max(3, legY * 0.35), legY * 0.5);
+  const innerOffY = Math.min(offsetY, legY * 0.36);
 
   ctx.strokeStyle = bossInnerAccent;
   ctx.lineWidth = 1.25;
@@ -1337,8 +1376,11 @@ function traceFloorBossCornerBrackets(
       const eaveBevelX = legX * 0.22;
       const eaveBevelY = legY * 0.28;
       const tickXOff = offsetX + Math.min(legX * 0.22, Math.max(2.6, legX * 0.18));
-      const tickYStart = innerOffY + Math.max(2.2, legY * 0.22);
-      const tickYEnd = Math.min(legY, tickYStart + Math.max(2.0, legY * 0.18));
+      const tickYStart = innerOffY + Math.min(Math.max(2.2, legY * 0.22), legY * 0.38);
+      const tickYEnd = Math.min(
+        legY,
+        tickYStart + Math.min(Math.max(2.0, legY * 0.18), legY * 0.34),
+      );
       for (let i = 0; i < 4; i += 1) {
         const sx = QUAD_SIGN_X[i]!;
         const sy = QUAD_SIGN_Y[i]!;
@@ -1577,32 +1619,55 @@ function drawBossCeremonialElevation(
   if (finOffsetY > maxSafeFinOffsetY) {
     finOffsetY = maxSafeFinOffsetY;
   }
+  const maxCanvasHalfX = Math.min(cx - 1, width - cx - 1);
+  const maxCanvasHalfY = Math.min(cy - 1, height - cy - 1);
+  const maxCanvasFinOffsetY = maxCanvasHalfY - finRy;
   const targetEwFinRx = Math.max(3.5, Math.min(5.2, outerRx * 0.0155));
   const ewFinRy = Math.max(1.5, Math.min(1.85, outerRy * 0.03));
   const targetFinOffsetX = Math.max(outerRx * 1.155, auraRx + targetEwFinRx + 1.5);
   ctx.fillStyle = palette.bossFinialFill;
-  fillDiamond(ctx, cx, cy - finOffsetY, finRx, finRy);
-  fillDiamond(ctx, cx, cy + finOffsetY, finRx, finRy);
+  // Guard N/S finials against canvas vertical [1, height - 1] & horizontal [1, width - 1] bounds,
+  // pulling inward or compacting cleanly clear of Boss aura (auraRy + 1.5), or omitting when headroom < 2.0px.
+  if (maxCanvasHalfX >= finRx) {
+    if (finOffsetY <= maxCanvasFinOffsetY) {
+      fillDiamond(ctx, cx, cy - finOffsetY, finRx, finRy);
+      fillDiamond(ctx, cx, cy + finOffsetY, finRx, finRy);
+    } else if (maxCanvasFinOffsetY >= minFinOffsetY) {
+      fillDiamond(ctx, cx, cy - maxCanvasFinOffsetY, finRx, finRy);
+      fillDiamond(ctx, cx, cy + maxCanvasFinOffsetY, finRx, finRy);
+    } else {
+      const minNsEdge = auraRy + 1.5;
+      const availH = maxCanvasHalfY - minNsEdge;
+      if (availH >= 2.0) {
+        const compactFinRy = Math.min(finRy, availH * 0.5);
+        const compactFinOffsetY = minNsEdge + availH * 0.5;
+        fillDiamond(ctx, cx, cy - compactFinOffsetY, finRx, compactFinRy);
+        fillDiamond(ctx, cx, cy + compactFinOffsetY, finRx, compactFinRy);
+      }
+    }
+  }
 
   // Guard E/W finials against Boss aura outer raster edge (auraRx + 1.40),
-  // 5F tier3Rx inner raster edge (outerRx * 1.18 - 1.175), and canvas horizontal bounds [1, width - 1],
+  // 5F tier3Rx inner raster edge (outerRx * 1.18 - 1.175), and canvas bounds [1, width - 1] x [1, height - 1],
   // while keeping 1280x720 and 1024x640 desktop geometry bit-identical.
   const ewSafePad = 1.0;
   const minEwEdge = auraRx + 1.4 + ewSafePad;
-  const maxEwEdge = Math.min(outerRx * 1.18 - 1.175 - ewSafePad, cx - 1, width - cx - 1);
-  if (
-    targetFinOffsetX - targetEwFinRx >= minEwEdge &&
-    targetFinOffsetX + targetEwFinRx <= maxEwEdge
-  ) {
-    fillDiamond(ctx, cx - targetFinOffsetX, cy, targetEwFinRx, ewFinRy);
-    fillDiamond(ctx, cx + targetFinOffsetX, cy, targetEwFinRx, ewFinRy);
-  } else {
-    const availW = maxEwEdge - minEwEdge;
-    if (availW >= 2.4) {
-      const compactEwFinRx = Math.min(targetEwFinRx, availW * 0.5);
-      const compactFinOffsetX = minEwEdge + availW * 0.5;
-      fillDiamond(ctx, cx - compactFinOffsetX, cy, compactEwFinRx, ewFinRy);
-      fillDiamond(ctx, cx + compactFinOffsetX, cy, compactEwFinRx, ewFinRy);
+  const maxEwEdge = Math.min(outerRx * 1.18 - 1.175 - ewSafePad, maxCanvasHalfX);
+  if (maxCanvasHalfY >= ewFinRy) {
+    if (
+      targetFinOffsetX - targetEwFinRx >= minEwEdge &&
+      targetFinOffsetX + targetEwFinRx <= maxEwEdge
+    ) {
+      fillDiamond(ctx, cx - targetFinOffsetX, cy, targetEwFinRx, ewFinRy);
+      fillDiamond(ctx, cx + targetFinOffsetX, cy, targetEwFinRx, ewFinRy);
+    } else {
+      const availW = maxEwEdge - minEwEdge;
+      if (availW >= 2.4) {
+        const compactEwFinRx = Math.min(targetEwFinRx, availW * 0.5);
+        const compactFinOffsetX = minEwEdge + availW * 0.5;
+        fillDiamond(ctx, cx - compactFinOffsetX, cy, compactEwFinRx, ewFinRy);
+        fillDiamond(ctx, cx + compactFinOffsetX, cy, compactEwFinRx, ewFinRy);
+      }
     }
   }
 }
