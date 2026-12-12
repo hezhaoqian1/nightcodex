@@ -27,8 +27,10 @@ import {
   disposeCreatureCaches,
   drawCreature,
   getCreatureCacheStats,
+  prewarmCreatureRenderer,
   type CreatureRenderSpec,
 } from '../src/render/creatures';
+import { disposeEmblemCaches, getEmblemCacheStats } from '../src/render/emblems';
 import {
   CLAN_COLORS,
   ELEMENT_COLORS,
@@ -2496,6 +2498,533 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
         expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.44, 3);
         expect((brightEv.maxY - brightEv.minY) * 0.5).toBeCloseTo(s96 * 0.5, 3);
       }
+    }
+  });
+
+  it('[D4-2] enforces same-source quantized coordinates & [A,B] vs [B,A] warm-order independence across makeInkGradient, makeJadeGradient, makeFlashGradient, and drawFloatingRune', () => {
+    interface CapturedGrad {
+      readonly kind: 'linear' | 'radial';
+      readonly coords: readonly number[];
+      readonly stops: Array<{ readonly offset: number; readonly color: string }>;
+      addColorStop(offset: number, color: string): void;
+    }
+
+    const createGradCaptureCtx = () => {
+      let fillStyle: unknown = PALETTE.inkDeep;
+      let strokeStyle: unknown = PALETTE.inkDeep;
+      const linearFills: CapturedGrad[] = [];
+      const radialFills: Array<{ readonly arcR: number | null; readonly grad: CapturedGrad }> = [];
+      let linearCreateCalls = 0;
+      let radialCreateCalls = 0;
+      let lastArcR: number | null = null;
+      const noop = (): void => {};
+
+      const ctx = {
+        get fillStyle() {
+          return fillStyle;
+        },
+        set fillStyle(v: unknown) {
+          fillStyle = v;
+        },
+        get strokeStyle() {
+          return strokeStyle;
+        },
+        set strokeStyle(v: unknown) {
+          strokeStyle = v;
+        },
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save: noop,
+        restore: noop,
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath(): void {
+          lastArcR = null;
+        },
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc(_x: number, _y: number, r: number): void {
+          lastArcR = r;
+        },
+        ellipse: noop,
+        rect: noop,
+        fill(): void {
+          if (typeof fillStyle === 'object' && fillStyle !== null) {
+            const grad = fillStyle as CapturedGrad;
+            if (grad.kind === 'linear') {
+              linearFills.push(grad);
+            } else if (grad.kind === 'radial') {
+              radialFills.push({ arcR: lastArcR, grad });
+            }
+          }
+        },
+        stroke: noop,
+        createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient {
+          linearCreateCalls += 1;
+          const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+          const grad: CapturedGrad = {
+            kind: 'linear',
+            coords: [x0, y0, x1, y1],
+            stops,
+            addColorStop(offset: number, color: string) {
+              stops.push({ offset, color });
+            },
+          };
+          return grad as unknown as CanvasGradient;
+        },
+        createRadialGradient(
+          x0: number,
+          y0: number,
+          r0: number,
+          x1: number,
+          y1: number,
+          r1: number,
+        ): CanvasGradient {
+          radialCreateCalls += 1;
+          const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+          const grad: CapturedGrad = {
+            kind: 'radial',
+            coords: [x0, y0, r0, x1, y1, r1],
+            stops,
+            addColorStop(offset: number, color: string) {
+              stops.push({ offset, color });
+            },
+          };
+          return grad as unknown as CanvasGradient;
+        },
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+
+      return {
+        ctx,
+        linearFills,
+        radialFills,
+        getCreateCounts: () => ({ linear: linearCreateCalls, radial: radialCreateCalls }),
+        clear(): void {
+          linearFills.length = 0;
+          radialFills.length = 0;
+          linearCreateCalls = 0;
+          radialCreateCalls = 0;
+          lastArcR = null;
+        },
+      };
+    };
+
+    // Sizes 64 and 64.05 land inside the exact SAME 0.5px quantization bucket for ink/jade/flash
+    // and the exact SAME 0.25px floor quantization bucket for drawFloatingRune on corrode_moss.
+    const sizeA = 64;
+    const sizeB = 64.05;
+    const corrodeSpec: CreatureRenderSpec = {
+      speciesId: 'corrode_moss',
+      clan: 'corrode',
+      element: 'wood',
+    };
+
+    const runOrder = (spec: CreatureRenderSpec, first: number, second: number) => {
+      disposeCreatureCaches();
+      const probe = createGradCaptureCtx();
+      drawCreature(probe.ctx, spec, first * 0.5, first * 0.5, first, 0);
+      probe.clear();
+      drawCreature(probe.ctx, spec, second * 0.5, second * 0.5, second, 0);
+      return {
+        linearFills: [...probe.linearFills],
+        radialFills: [...probe.radialFills],
+        secondDrawCreates: probe.getCreateCounts(),
+      };
+    };
+
+    // 1) makeInkGradient, makeJadeGradient, and drawFloatingRune (full pass)
+    const fullAB = runOrder(corrodeSpec, sizeA, sizeB);
+    const fullBA = runOrder(corrodeSpec, sizeB, sizeA);
+    // Confirm the 2nd draw actually HIT the shared quantization bucket (0 new gradients created)
+    expect(fullAB.secondDrawCreates).toEqual({ linear: 0, radial: 0 });
+    expect(fullBA.secondDrawCreates).toEqual({ linear: 0, radial: 0 });
+
+    const inkAB = fullAB.linearFills.find((g) => g.stops.some((s) => s.color === PALETTE.inkMid));
+    const inkBA = fullBA.linearFills.find((g) => g.stops.some((s) => s.color === PALETTE.inkMid));
+    expect(inkAB, 'makeInkGradient must emit inkMid linear gradient').toBeDefined();
+    expect(inkBA, 'makeInkGradient must emit inkMid linear gradient in reverse order').toBeDefined();
+    expect(
+      inkAB!.coords,
+      'makeInkGradient coords must be identical for [A, B] vs [B, A] warm order',
+    ).toEqual(inkBA!.coords);
+
+    const jadeAB = fullAB.linearFills.find((g) => g.stops.some((s) => s.color === PALETTE.jadeBright));
+    const jadeBA = fullBA.linearFills.find((g) => g.stops.some((s) => s.color === PALETTE.jadeBright));
+    expect(jadeAB, 'makeJadeGradient must emit jadeBright linear gradient').toBeDefined();
+    expect(jadeBA, 'makeJadeGradient must emit jadeBright linear gradient in reverse order').toBeDefined();
+    expect(
+      jadeAB!.coords,
+      'makeJadeGradient coords must be identical for [A, B] vs [B, A] warm order',
+    ).toEqual(jadeBA!.coords);
+
+    expect(fullAB.radialFills.length, 'drawFloatingRune must emit radial glow fills').toBeGreaterThanOrEqual(2);
+    expect(fullBA.radialFills.length).toBe(fullAB.radialFills.length);
+    for (let i = 0; i < fullAB.radialFills.length; i += 1) {
+      const rAB = fullAB.radialFills[i]!;
+      const rBA = fullBA.radialFills[i]!;
+      expect(
+        rAB.grad.coords,
+        `drawFloatingRune[${i}] radial gradient coords must be order-independent ([A, B] vs [B, A])`,
+      ).toEqual(rBA.grad.coords);
+      expect(
+        rAB.arcR,
+        `drawFloatingRune[${i}] arc radius must match quantized gradient outer radius r1`,
+      ).toBeCloseTo(rAB.grad.coords[5]!, 6);
+      expect(rBA.arcR).toBeCloseTo(rBA.grad.coords[5]!, 6);
+    }
+    // Verify floor-quantization never exceeds unquantized effectiveRad * 1.52
+    const bead1RadB = sizeB * SPRITE_NORMALIZED.radiusFactor * 0.16;
+    expect(
+      fullAB.radialFills[0]!.arcR!,
+      'drawFloatingRune floor-quantized glow radius must never exceed effectiveRad * 1.52',
+    ).toBeLessThanOrEqual(bead1RadB * 1.52 + 1e-9);
+
+    // 2) makeFlashGradient (vector flash pass)
+    const flashSpec: CreatureRenderSpec = { ...corrodeSpec, hitFlash: 0.85 };
+    const flashAB = runOrder(flashSpec, sizeA, sizeB);
+    const flashBA = runOrder(flashSpec, sizeB, sizeA);
+    expect(flashAB.secondDrawCreates).toEqual({ linear: 0, radial: 0 });
+    expect(flashBA.secondDrawCreates).toEqual({ linear: 0, radial: 0 });
+    const fGradAB = flashAB.radialFills.find((r) =>
+      r.grad.stops.some((s) => s.color.includes('255, 246, 223')),
+    );
+    const fGradBA = flashBA.radialFills.find((r) =>
+      r.grad.stops.some((s) => s.color.includes('255, 246, 223')),
+    );
+    expect(fGradAB, 'makeFlashGradient must emit warm ivory radial gradient').toBeDefined();
+    expect(fGradBA, 'makeFlashGradient must emit warm ivory radial gradient in reverse order').toBeDefined();
+    expect(
+      fGradAB!.grad.coords,
+      'makeFlashGradient coords must be identical for [A, B] vs [B, A] warm order',
+    ).toEqual(fGradBA!.grad.coords);
+
+    // 3) Degenerate ultra-tiny size must guard qTopY === qBotY so ink/jade gradients never collapse to zero length
+    disposeCreatureCaches();
+    const tinyProbe = createGradCaptureCtx();
+    drawCreature(tinyProbe.ctx, corrodeSpec, 1, 1, 0.05, 0);
+    for (const lg of tinyProbe.linearFills) {
+      expect(
+        lg.coords[1],
+        'makeInkGradient/makeJadeGradient must guard against degenerate qTopY === qBotY',
+      ).not.toBe(lg.coords[3]);
+    }
+  });
+
+  it('[D4-3] guards prewarmCreatureRenderer targetCtx against throwing save/rect/clip/draw/restore (saveDepth=0, bypassCache restored) and preserves cross-LOD dedup keys ([40, 40.4], [95.6, 96])', () => {
+    disposeCreatureCaches();
+    disposeEmblemCaches();
+    const prevOffscreen = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+
+    const createTrackableCtx = (
+      overrides?: Partial<Record<'save' | 'restore' | 'rect' | 'clip' | 'fill', () => void>>,
+    ) => {
+      let saveDepth = 0;
+      let minSaveDepth = 0;
+      let restoreCalls = 0;
+      const noop = (): void => {};
+      const ctx = {
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save(): void {
+          if (overrides?.save) {
+            overrides.save();
+          }
+          saveDepth += 1;
+        },
+        restore(): void {
+          restoreCalls += 1;
+          if (overrides?.restore) {
+            overrides.restore();
+          }
+          saveDepth -= 1;
+          if (saveDepth < minSaveDepth) {
+            minSaveDepth = saveDepth;
+          }
+        },
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        clearRect: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc: noop,
+        ellipse: noop,
+        rect(): void {
+          if (overrides?.rect) {
+            overrides.rect();
+          }
+        },
+        clip(): void {
+          if (overrides?.clip) {
+            overrides.clip();
+          }
+        },
+        fill(): void {
+          if (overrides?.fill) {
+            overrides.fill();
+          }
+        },
+        stroke: noop,
+        fillRect: noop,
+        strokeRect: noop,
+        drawImage: noop,
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+
+      return {
+        ctx,
+        getSaveDepth: () => saveDepth,
+        getMinSaveDepth: () => minSaveDepth,
+        getRestoreCalls: () => restoreCalls,
+      };
+    };
+
+    const specs: readonly CreatureRenderSpec[] = [
+      { speciesId: 'seal_stele', clan: 'seal', element: 'earth', isBoss: true },
+      { speciesId: 'ember_kiln', clan: 'ember', element: 'fire', isBoss: true },
+    ];
+
+    try {
+      // 1) Hostile targetCtx.save() throws -> 0 throws, returns 0, saveDepth === 0, restore NOT called
+      const throwingSave = createTrackableCtx({
+        save() {
+          throw new Error('hostile targetCtx.save');
+        },
+      });
+      let warmedSave = -1;
+      expect(() => {
+        warmedSave = prewarmCreatureRenderer(specs, [64], throwingSave.ctx);
+      }).not.toThrow();
+      expect(warmedSave).toBe(0);
+      expect(throwingSave.getSaveDepth()).toBe(0);
+      expect(throwingSave.getMinSaveDepth()).toBe(0);
+      expect(throwingSave.getRestoreCalls()).toBe(0);
+
+      // 2) Hostile targetCtx.rect() throws -> 0 throws, returns 0, saveDepth === 0 (restore called once)
+      const throwingRect = createTrackableCtx({
+        rect() {
+          throw new Error('hostile targetCtx.rect');
+        },
+      });
+      let warmedRect = -1;
+      expect(() => {
+        warmedRect = prewarmCreatureRenderer(specs, [64], throwingRect.ctx);
+      }).not.toThrow();
+      expect(warmedRect).toBe(0);
+      expect(throwingRect.getSaveDepth()).toBe(0);
+      expect(throwingRect.getMinSaveDepth()).toBe(0);
+      expect(throwingRect.getRestoreCalls()).toBe(1);
+
+      // 3) Hostile targetCtx.clip() throws -> 0 throws, returns 0, saveDepth === 0 (restore called once)
+      const throwingClip = createTrackableCtx({
+        clip() {
+          throw new Error('hostile targetCtx.clip');
+        },
+      });
+      let warmedClip = -1;
+      expect(() => {
+        warmedClip = prewarmCreatureRenderer(specs, [64], throwingClip.ctx);
+      }).not.toThrow();
+      expect(warmedClip).toBe(0);
+      expect(throwingClip.getSaveDepth()).toBe(0);
+      expect(throwingClip.getMinSaveDepth()).toBe(0);
+      expect(throwingClip.getRestoreCalls()).toBe(1);
+
+      // 4) Hostile targetCtx.restore() throws after clip() throws -> still zero uncaught exceptions
+      const throwingClipAndRestore = createTrackableCtx({
+        clip() {
+          throw new Error('hostile targetCtx.clip');
+        },
+        restore() {
+          throw new Error('hostile targetCtx.restore');
+        },
+      });
+      expect(() => {
+        expect(prewarmCreatureRenderer(specs, [64], throwingClipAndRestore.ctx)).toBe(0);
+      }).not.toThrow();
+
+      // 4b) Hostile drawCreatureDirect throws on 2nd spec -> returns partial warmed === 1, saveDepth === 0
+      let fillCount = 0;
+      const throwingSecondDraw = createTrackableCtx({
+        fill() {
+          fillCount += 1;
+          if (fillCount > 25) {
+            throw new Error('hostile fill during 2nd spec draw');
+          }
+        },
+      });
+      let warmedPartial = -1;
+      expect(() => {
+        warmedPartial = prewarmCreatureRenderer(specs, [64], throwingSecondDraw.ctx);
+      }).not.toThrow();
+      expect(warmedPartial).toBe(1);
+      expect(throwingSecondDraw.getSaveDepth()).toBe(0);
+      expect(throwingSecondDraw.getMinSaveDepth()).toBe(0);
+
+      // 5) Verify SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache was unconditionally restored to false
+      class MinimalOffscreenCanvas {
+        width: number;
+        height: number;
+        private readonly rec = createTrackableCtx();
+        constructor(w: number, h: number) {
+          this.width = w;
+          this.height = h;
+        }
+        getContext(kind: string): CanvasRenderingContext2D | null {
+          return kind === '2d' ? this.rec.ctx : null;
+        }
+      }
+      Object.defineProperty(globalThis, 'OffscreenCanvas', {
+        configurable: true,
+        writable: true,
+        value: MinimalOffscreenCanvas,
+      });
+      disposeEmblemCaches();
+      const stageRec = createTrackableCtx();
+      drawCreature(stageRec.ctx, specs[0]!, 64, 64, 128, 0);
+      expect(
+        getEmblemCacheStats().size,
+        'SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache must be restored to false after targetCtx errors',
+      ).toBeGreaterThan(0);
+
+      // 6) Cross-LOD dedup keys: [40, 40.4] (cross isTiny), [63.8, 64] (cross 64px detail), [95.6, 96] (cross isLarge)
+      const dedupCtx = createTrackableCtx();
+      expect(
+        prewarmCreatureRenderer([specs[0]!], [40, 40.4], dedupCtx.ctx),
+        'sizes [40, 40.4] cross isTiny LOD boundary and must both be warmed',
+      ).toBe(2);
+      expect(
+        prewarmCreatureRenderer([specs[0]!], [63.8, 64], dedupCtx.ctx),
+        'sizes [63.8, 64] cross 64px detail LOD boundary and must both be warmed',
+      ).toBe(2);
+      expect(
+        prewarmCreatureRenderer([specs[0]!], [95.6, 96], dedupCtx.ctx),
+        'sizes [95.6, 96] cross isLarge LOD boundary and must both be warmed',
+      ).toBe(2);
+      expect(
+        prewarmCreatureRenderer([specs[0]!], [64, 64.1], dedupCtx.ctx),
+        'sizes [64, 64.1] share same 0.5px bucket & LOD tier and must deduplicate to 1',
+      ).toBe(1);
+      expect(dedupCtx.getSaveDepth()).toBe(0);
+    } finally {
+      disposeEmblemCaches();
+      disposeCreatureCaches();
+      if (prevOffscreen === undefined) {
+        Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffscreen);
+      }
+    }
+  });
+
+  it('[D4-5] tightens isTiny (22/28/40px) Boss crown flash & undiscovered stroke width to 0.72px so all 4 Boss clans align with full envelope (minStrokeY >= 1.0 even under conservative miter bound on seal@22px flash tNeg) while leaving >40px bit-identical', () => {
+    const fourClanBosses: readonly CreatureRenderSpec[] = [
+      { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true },
+      { speciesId: 'seal_stele', clan: 'seal', element: 'earth', isBoss: true },
+      { speciesId: 'echo_knell', clan: 'echo', element: 'metal', isBoss: true },
+      { speciesId: 'ember_kiln', clan: 'ember', element: 'fire', isBoss: true },
+    ];
+    const twoPi = Math.PI * 2;
+    const sealMiterFactor = 1 / Math.cos(Math.PI / 8); // 135-deg chamfer miter ratio (~1.082392)
+
+    for (const boss of fourClanBosses) {
+      const phase = createVisualRng(hashVisualSeed(boss.speciesId))() * twoPi;
+      const tPos = ((((Math.PI * 0.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
+      const tNeg = ((((Math.PI * 1.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
+
+      for (const t of [tNeg, tPos] as const) {
+        const fullCap = captureDetailedDraw(boss, 11, 11, 22, t);
+        for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+          const spec: CreatureRenderSpec =
+            pass === 'undiscovered'
+              ? { ...boss, undiscovered: true }
+              : pass === 'flash'
+                ? { ...boss, hitFlash: 0.85 }
+                : boss;
+          const cap = captureDetailedDraw(spec, 11, 11, 22, t);
+          expect(cap.saveDepth).toBe(0);
+          expect(cap.nonFiniteCalls).toEqual([]);
+          expect(
+            cap.minStrokeY,
+            `${boss.clan}@22px(${pass}) t=${t.toFixed(3)} minStrokeY >= 1.0`,
+          ).toBeGreaterThanOrEqual(1.0);
+          expect(
+            cap.minStrokeY,
+            `${boss.clan}@22px(${pass}) t=${t.toFixed(3)} top envelope must match full pass (${fullCap.minStrokeY.toFixed(4)})`,
+          ).toBeCloseTo(fullCap.minStrokeY, 4);
+
+          // Check the actual top-most crown stroke event for THIS pass (not the underlying full pass on flash!)
+          const passStrokes = cap.events.filter(
+            (ev) => ev.kind === 'stroke' && (pass !== 'flash' || isFlashOverlayEvent(ev)),
+          );
+          expect(passStrokes.length, `${boss.clan}@22px(${pass}) must emit stroke ops`).toBeGreaterThan(0);
+          const topStrokeEv = passStrokes.reduce((best, ev) => (ev.minY < best.minY ? ev : best));
+          const conservativeMiterTopY =
+            topStrokeEv.minY - topStrokeEv.lineWidth * 0.5 * (boss.clan === 'seal' ? sealMiterFactor : 1);
+          expect(
+            conservativeMiterTopY,
+            `${boss.clan}@22px(${pass}) t=${t.toFixed(3)} conservative miter topY (${conservativeMiterTopY.toFixed(4)}) must be >= 1.0`,
+          ).toBeGreaterThanOrEqual(1.0);
+          expect(
+            topStrokeEv.lineWidth,
+            `${boss.clan}@22px(${pass}) crown stroke lineWidth must be tightened to 0.72px`,
+          ).toBeCloseTo(0.72, 6);
+
+          if (pass === 'undiscovered') {
+            for (const color of cap.paintColors) {
+              const rgb = parseColorRgbKey(color);
+              expect(rgb).not.toBeNull();
+              expect(
+                ALLOWED_UNDISCOVERED_RGB.has(rgb!),
+                `${boss.clan}@22px undiscovered leaked non-neutral color "${color}"`,
+              ).toBe(true);
+            }
+          }
+          if (pass === 'flash') {
+            expect(
+              isFlashOverlayEvent(topStrokeEv),
+              `${boss.clan}@22px flash crown stroke must preserve warm ivory flash tint`,
+            ).toBe(true);
+          }
+        }
+      }
+    }
+
+    // Verify > 40px (96px) flash & undiscovered crown strokes remain 100% untouched
+    const expectedRim96 = Math.max(1.5, 96 * 0.025);
+    for (const clan of CLANS) {
+      const { crownEvents: flash96 } = captureBossOnlyLayers(clan, 96, 'flash', 0);
+      const flashStroke96 = flash96.find((ev) => ev.kind === 'stroke');
+      expect(flashStroke96, `${clan}@96px flash crown stroke`).toBeDefined();
+      expect(flashStroke96!.lineWidth).toBeCloseTo(Math.max(1.5, expectedRim96), 4);
+
+      const { crownEvents: undisc96 } = captureBossOnlyLayers(clan, 96, 'undiscovered', 0);
+      const undiscStroke96 = undisc96.find((ev) => ev.kind === 'stroke');
+      expect(undiscStroke96, `${clan}@96px undiscovered crown stroke`).toBeDefined();
+      expect(undiscStroke96!.lineWidth).toBeCloseTo(Math.max(1.4, expectedRim96 * 0.92), 4);
     }
   });
 });
