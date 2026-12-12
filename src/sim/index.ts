@@ -46,6 +46,7 @@ import {
   resolveBossArchetype,
 } from './boss';
 import {
+  FLEE_DISENGAGE_GRACE_STEPS,
   STELE_BRAZIER_DURATION_TURNS,
   STELE_BRAZIER_LIGHT_RADIUS,
   advanceCorrodeTide,
@@ -1367,8 +1368,10 @@ function disperseFinalFloorNonBossEncounters(state: RunState): RunState {
     ) {
       changed = true;
       dispersedIds.push(enc.id);
+      const { disengageGraceSteps: _omittedGrace, ...restEnc } = enc;
+      void _omittedGrace;
       return {
-        ...enc,
+        ...restEnc,
         resolved: true,
         aiState: 'idle' as const,
       };
@@ -3999,9 +4002,27 @@ function advancePartyOnDescend(
 function calmFledEncounter(floor: DungeonFloor, encounterId: string): DungeonFloor {
   let changed = false;
   const encounters = floor.encounters.map((enc) => {
-    if (enc != null && enc.id === encounterId && !enc.resolved && enc.aiState === 'chasing') {
+    if (enc != null && enc.id === encounterId && !enc.resolved && enc.tier !== 'boss') {
       changed = true;
-      return { ...enc, aiState: 'idle' as const };
+      return {
+        ...enc,
+        aiState: 'idle' as const,
+        disengageGraceSteps: FLEE_DISENGAGE_GRACE_STEPS,
+      };
+    }
+    return enc;
+  });
+  return changed ? { ...floor, encounters } : floor;
+}
+
+function clearEncounterDisengageGrace(floor: DungeonFloor, encounterId: string): DungeonFloor {
+  let changed = false;
+  const encounters = floor.encounters.map((enc) => {
+    if (enc != null && enc.id === encounterId && enc.disengageGraceSteps !== undefined) {
+      changed = true;
+      const { disengageGraceSteps: _omittedGrace, ...restEnc } = enc;
+      void _omittedGrace;
+      return restEnc;
     }
     return enc;
   });
@@ -5626,10 +5647,14 @@ function enterBattle(
     encounter.speciesId !== enemies[0].speciesId
       ? enemies[0].speciesId
       : undefined;
-  const effectiveDungeon: DungeonFloor =
+  const baseEffectiveDungeon: DungeonFloor =
     canonicalBossSpeciesId !== undefined
       ? canonicalizeBossEncounterNodeSpecies(dungeon, encounter.id, canonicalBossSpeciesId)
       : dungeon;
+  const effectiveDungeon: DungeonFloor =
+    encounter.disengageGraceSteps !== undefined
+      ? clearEncounterDisengageGrace(baseEffectiveDungeon, encounter.id)
+      : baseEffectiveDungeon;
   const effectiveEncounterSpeciesId = canonicalBossSpeciesId ?? encounter.speciesId;
 
   let nextCodex = state.codex;
@@ -5749,11 +5774,40 @@ function enterBattle(
       ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
 
+    const runEnterBossPhaseCheck = (): void => {
+      if (bossState === undefined || !passiveState.partyMembers.some((m) => isLivingMember(m))) {
+        return;
+      }
+      const enterTransition = applyBossPhaseTransitionIfNeeded({
+        bossState,
+        enemies: passiveState.enemies,
+        floor: state.floor,
+        content,
+        nextUidSeed: () => cursor.nextUint32(),
+      });
+      if (enterTransition.transitioned) {
+        bossState = enterTransition.bossState;
+        const nextEnemies = syncEnemyRows(enterTransition.enemies);
+        events.push(...enterTransition.events);
+        if (enterTransition.summonedSpeciesId !== null) {
+          nextCodex = recordSpeciesSeen(nextCodex, enterTransition.summonedSpeciesId);
+        }
+        const nextBossHpFloor = getBossHpFloor(bossState, nextEnemies);
+        const { bossHpFloor: _staleBossHpFloor, ...restPassiveState } = passiveState;
+        passiveState = {
+          ...restPassiveState,
+          enemies: nextEnemies,
+          ...(nextBossHpFloor !== undefined ? { bossHpFloor: nextBossHpFloor } : {}),
+        };
+      }
+    };
+
     const promoteEnterReplacement = (): void => {
       while (
         !((passiveState.partyMembers[passiveState.activeIndex]?.hp ?? 0) > 0) &&
         passiveState.partyMembers.some((m) => isLivingMember(m))
       ) {
+        runEnterBossPhaseCheck();
         const replacementIdx = passiveState.partyMembers.findIndex((m) => isLivingMember(m));
         if (replacementIdx === -1) {
           break;
@@ -5790,6 +5844,8 @@ function enterBattle(
       }
     };
 
+    const initialEnemyUids = passiveState.enemies.map((e) => e.uid);
+
     passiveState = triggerUnitPassives({
       state: passiveState,
       ownerSide: 'player',
@@ -5804,12 +5860,17 @@ function enterBattle(
     };
     promoteEnterReplacement();
 
-    for (let i = 0; i < passiveState.enemies.length; i += 1) {
-      if ((passiveState.enemies[i]?.hp ?? 0) > 0 && passiveState.partyMembers.some((m) => m.hp > 0)) {
+    for (const enemyUid of initialEnemyUids) {
+      const enemyIdx = passiveState.enemies.findIndex((e) => e.uid === enemyUid);
+      if (
+        enemyIdx !== -1 &&
+        (passiveState.enemies[enemyIdx]?.hp ?? 0) > 0 &&
+        passiveState.partyMembers.some((m) => isLivingMember(m))
+      ) {
         passiveState = triggerUnitPassives({
           state: passiveState,
           ownerSide: 'enemy',
-          ownerIndex: i,
+          ownerIndex: enemyIdx,
           trigger: 'on_enter',
           depth: 0,
           content,
@@ -5835,7 +5896,7 @@ function enterBattle(
     enterCreaturesLost = passiveState.creaturesLost;
   }
 
-  if (bossState !== undefined && nextParty.members.some((m) => m.hp > 0)) {
+  if (bossState !== undefined && nextParty.members.some((m) => isLivingMember(m))) {
     const enterTransition = applyBossPhaseTransitionIfNeeded({
       bossState,
       enemies,

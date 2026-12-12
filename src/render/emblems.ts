@@ -47,6 +47,8 @@ export const MAX_EMBLEM_CACHE_BYTES = Math.floor(1.2 * 1024 * 1024);
 
 const MAX_EMBLEM_LOGICAL_BOX = 256;
 const MAX_EMBLEM_PIXEL_SIZE = 512;
+const MAX_HALF_PHASE_RENDER_SIZE = 18;
+const HALF_PIXEL_PHASE_EPSILON = 0.125;
 
 type ActiveRoomMarker = Exclude<RoomMarker, 'none'>;
 type EmblemCacheKind = 'clan' | 'elem' | 'room' | 'status' | 'relic';
@@ -56,8 +58,10 @@ type EmblemDrawContext = CanvasRenderingContext2D | OffscreenCanvasRenderingCont
 interface CachedEmblemEntry {
   readonly canvas: EmblemCacheSurface;
   readonly ctor: typeof OffscreenCanvas;
-  readonly logicalBox: number;
-  readonly halfBox: number;
+  readonly logicalBoxW: number;
+  readonly logicalBoxH: number;
+  readonly halfBoxX: number;
+  readonly halfBoxY: number;
   readonly byteSize: number;
   lastUsed: number;
 }
@@ -203,6 +207,13 @@ const RELIC_PALETTE_HALO_STYLES: Readonly<Record<string, string>> = (() => {
   return Object.freeze(table);
 })();
 
+// Precomputed layered ink-and-jade carved seal tokens for size >= 24 (zero runtime withAlpha() churn).
+const INK_BACKING_FILL = withAlpha(PALETTE.inkDeep, 0.78);
+const INK_INNER_WASH_FILL = withAlpha(PALETTE.inkWash, 0.42);
+const SPECULAR_JADE_GLINT = withAlpha(PALETTE.jadeBright, 0.62);
+const SPECULAR_IVORY_GLINT = withAlpha(PALETTE.textPrimary, 0.68);
+const SPECULAR_AMBER_GLINT = withAlpha(PALETTE.amberBright, 0.72);
+
 const ROOM_MARKER_COLORS: Readonly<Record<ActiveRoomMarker, string>> = {
   entrance: PALETTE.textPrimary,
   encounter: PALETTE.foeOchre,
@@ -246,6 +257,30 @@ function writeGlobalAlphaSafe(ctx: EmblemDrawContext, alpha: number): void {
   const safeAlpha = Number.isFinite(alpha) ? (alpha < 0 ? 0 : alpha > 1 ? 1 : alpha) : 1;
   try {
     ctx.globalAlpha = safeAlpha;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks without leaking ctx.save().
+  }
+}
+
+function writeLineCapSafe(ctx: EmblemDrawContext, cap: CanvasLineCap): void {
+  try {
+    ctx.lineCap = cap;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks without leaking ctx.save().
+  }
+}
+
+function writeLineJoinSafe(ctx: EmblemDrawContext, join: CanvasLineJoin): void {
+  try {
+    ctx.lineJoin = join;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks without leaking ctx.save().
+  }
+}
+
+function writeMiterLimitSafe(ctx: EmblemDrawContext, limit: number): void {
+  try {
+    ctx.miterLimit = limit;
   } catch {
     // Degrade cleanly on getter-only or throwing Canvas2D mocks without leaking ctx.save().
   }
@@ -486,9 +521,9 @@ function setupEmblemContext(
   ctx.strokeStyle = primary;
   ctx.fillStyle = primary;
   ctx.lineWidth = lw;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'miter';
-  ctx.miterLimit = 2.6;
+  writeLineCapSafe(ctx, 'round');
+  writeLineJoinSafe(ctx, 'miter');
+  writeMiterLimitSafe(ctx, 2.6);
   try {
     const setLineDash = ctx.setLineDash;
     if (typeof setLineDash === 'function') {
@@ -513,10 +548,54 @@ function traceDiamond(
   ctx.closePath();
 }
 
-function resolveCacheScaleFactor(
+function traceChamferedSealPlate(
+  ctx: EmblemDrawContext,
+  halfSpan: number,
+  chamfer: number,
+): void {
+  const inner = halfSpan - chamfer;
+  ctx.moveTo(-inner, -halfSpan);
+  ctx.lineTo(inner, -halfSpan);
+  ctx.lineTo(halfSpan, -inner);
+  ctx.lineTo(halfSpan, inner);
+  ctx.lineTo(inner, halfSpan);
+  ctx.lineTo(-inner, halfSpan);
+  ctx.lineTo(-halfSpan, inner);
+  ctx.lineTo(-halfSpan, -inner);
+  ctx.closePath();
+}
+
+interface CacheTransformInfo {
+  scaleFactor: number;
+  allowHalfPhase: boolean;
+  tx: number;
+  ty: number;
+}
+
+const CACHE_TRANSFORM_SCRATCH: CacheTransformInfo = {
+  scaleFactor: 0,
+  allowHalfPhase: false,
+  tx: 0,
+  ty: 0,
+};
+
+function setCacheTransformScratch(
+  scaleFactor: number,
+  allowHalfPhase: boolean,
+  tx: number,
+  ty: number,
+): CacheTransformInfo {
+  CACHE_TRANSFORM_SCRATCH.scaleFactor = scaleFactor;
+  CACHE_TRANSFORM_SCRATCH.allowHalfPhase = allowHalfPhase;
+  CACHE_TRANSFORM_SCRATCH.tx = tx;
+  CACHE_TRANSFORM_SCRATCH.ty = ty;
+  return CACHE_TRANSFORM_SCRATCH;
+}
+
+function resolveCacheTransformInfo(
   ctx: CanvasRenderingContext2D,
   offscreenCtor: typeof OffscreenCanvas,
-): number {
+): CacheTransformInfo {
   const totalGlobalFailures =
     (emblemOffscreenInitFailures.get(offscreenCtor) ?? 0) +
     (emblemGlobalDrawImageFailures.get(offscreenCtor) ?? 0);
@@ -524,15 +603,15 @@ function resolveCacheScaleFactor(
     totalGlobalFailures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
     (emblemCtxDrawImageFailures.get(ctx) ?? 0) >= MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES
   ) {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
   try {
     const drawImage = ctx.drawImage;
     if (typeof drawImage !== 'function') {
-      return 0;
+      return setCacheTransformScratch(0, false, 0, 0);
     }
   } catch {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
   let m: DOMMatrix | null | undefined = null;
   try {
@@ -541,10 +620,10 @@ function resolveCacheScaleFactor(
       m = getTransform.call(ctx);
     }
   } catch {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
   if (m === null || m === undefined) {
-    return 1;
+    return setCacheTransformScratch(1, true, 0, 0);
   }
   let a: number;
   let b: number;
@@ -556,7 +635,7 @@ function resolveCacheScaleFactor(
     c = m.c;
     d = m.d;
   } catch {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
   if (
     !Number.isFinite(a) ||
@@ -569,9 +648,37 @@ function resolveCacheScaleFactor(
     d <= 1e-3 ||
     Math.abs(a - d) >= 1e-3
   ) {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
-  return Math.min(4, Math.max(1, Math.ceil(a - 1e-4)));
+  const scaleFactor = Math.min(4, Math.max(1, Math.ceil(a - 1e-4)));
+  const unitScale = scaleFactor === 1 && Math.abs(a - 1) <= 1e-3 && Math.abs(d - 1) <= 1e-3;
+  if (!unitScale) {
+    return setCacheTransformScratch(scaleFactor, false, 0, 0);
+  }
+  let tx = 0;
+  let ty = 0;
+  let allowHalfPhase = false;
+  try {
+    const rawE: unknown = (m as { e?: unknown }).e;
+    const rawF: unknown = (m as { f?: unknown }).f;
+    const e = rawE === undefined ? 0 : rawE;
+    const f = rawF === undefined ? 0 : rawF;
+    if (typeof e === 'number' && typeof f === 'number' && Number.isFinite(e) && Number.isFinite(f)) {
+      tx = e;
+      ty = f;
+      allowHalfPhase = true;
+    }
+  } catch {
+    allowHalfPhase = false;
+    tx = 0;
+    ty = 0;
+  }
+  return setCacheTransformScratch(scaleFactor, allowHalfPhase, tx, ty);
+}
+
+function isNearHalfPixelSum(coord: number, offset: number): boolean {
+  const frac = ((((coord % 1) + (offset % 1)) % 1) + 1) % 1;
+  return Math.abs(frac - 0.5) <= HALF_PIXEL_PHASE_EPSILON;
 }
 
 function drawCachedEmblem<T extends string>(
@@ -594,40 +701,67 @@ function drawCachedEmblem<T extends string>(
   }
   const offscreenCtor = OffscreenCanvas;
   const epoch = emblemCacheEpoch;
-  const scaleFactor = resolveCacheScaleFactor(ctx, offscreenCtor);
+  const transformInfo = resolveCacheTransformInfo(ctx, offscreenCtor);
+  const scaleFactor = transformInfo.scaleFactor;
+  const allowHalfPhaseTransform = transformInfo.allowHalfPhase;
+  const tx = transformInfo.tx;
+  const ty = transformInfo.ty;
   if (scaleFactor === 0 || epoch !== emblemCacheEpoch) {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
 
   const sizeBucket = Math.round(size * 2);
-  const lodTier = size < 8 ? 0 : size < 12 ? 1 : size * 0.42 < 7.8 ? 2 : 3;
+  const lodTier =
+    size < 8 ? 0 : size < 12 ? 1 : size <= 16 ? 2 : size * 0.42 < 7.8 ? 3 : size < 24 ? 4 : 5;
   const rawBucketSize = Math.max(0.5, sizeBucket * 0.5);
+  // Clamp boundary-crossing buckets to exact binary quarter-pixel values inside their lodTier so
+  // |renderSize - size| <= 0.25 for all size >= 0.25 while keeping all half/integer sizes exact.
   const renderSize =
     lodTier === 0
-      ? Math.min(7.5, rawBucketSize)
+      ? Math.min(7.75, rawBucketSize)
       : lodTier === 1
-        ? Math.min(11.5, Math.max(8, rawBucketSize))
+        ? Math.min(11.75, Math.max(8, rawBucketSize))
         : lodTier === 2
-          ? Math.min(18.5, Math.max(12, rawBucketSize))
-          : Math.max(19, rawBucketSize);
-  const lwBucket = Math.round(lw * 10);
-  const renderLw = Math.max(0.1, lwBucket / 10);
+          ? Math.min(16, Math.max(12, rawBucketSize))
+          : lodTier === 3
+            ? Math.min(18.5, Math.max(16.25, rawBucketSize))
+            : lodTier === 4
+              ? Math.min(23.75, Math.max(18.75, rawBucketSize))
+              : Math.max(24, rawBucketSize);
+  const renderSizeKey = Math.round(renderSize * 4);
+  const renderLwKey = Math.max(1, Math.round(lw * 10));
+  const renderLw = renderLwKey / 10;
 
   const pad = Math.ceil(renderLw * 1.35 + Math.max(2, renderSize * 0.16));
   const halfBox = Math.ceil(renderSize * 0.5) + pad;
-  const logicalBox = halfBox * 2;
-  const pxSize = Math.ceil(logicalBox * scaleFactor);
-  const entryBytes = pxSize * pxSize * 4;
+  const allowHalfPhase =
+    allowHalfPhaseTransform && scaleFactor === 1 && renderSize <= MAX_HALF_PHASE_RENDER_SIZE;
+  const halfPhaseX = allowHalfPhase && isNearHalfPixelSum(cx, tx);
+  const halfPhaseY = allowHalfPhase && isNearHalfPixelSum(cy, ty);
+  const subpixelMask = (halfPhaseX ? 1 : 0) | (halfPhaseY ? 2 : 0);
+  const halfBoxX = halfPhaseX ? halfBox + 0.5 : halfBox;
+  const halfBoxY = halfPhaseY ? halfBox + 0.5 : halfBox;
+  const logicalBoxW = halfBoxX * 2;
+  const logicalBoxH = halfBoxY * 2;
+  const pxW = Math.ceil(logicalBoxW * scaleFactor);
+  const pxH = Math.ceil(logicalBoxH * scaleFactor);
+  const entryBytes = pxW * pxH * 4;
   if (
-    !Number.isFinite(logicalBox) ||
-    !Number.isFinite(pxSize) ||
+    !Number.isFinite(logicalBoxW) ||
+    !Number.isFinite(logicalBoxH) ||
+    !Number.isFinite(pxW) ||
+    !Number.isFinite(pxH) ||
     !Number.isFinite(entryBytes) ||
-    logicalBox <= 0 ||
-    pxSize <= 0 ||
+    logicalBoxW <= 0 ||
+    logicalBoxH <= 0 ||
+    pxW <= 0 ||
+    pxH <= 0 ||
     entryBytes <= 0 ||
-    logicalBox > MAX_EMBLEM_LOGICAL_BOX ||
-    pxSize > MAX_EMBLEM_PIXEL_SIZE ||
+    logicalBoxW > MAX_EMBLEM_LOGICAL_BOX ||
+    logicalBoxH > MAX_EMBLEM_LOGICAL_BOX ||
+    pxW > MAX_EMBLEM_PIXEL_SIZE ||
+    pxH > MAX_EMBLEM_PIXEL_SIZE ||
     entryBytes > MAX_EMBLEM_CACHE_BYTES
   ) {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
@@ -635,17 +769,20 @@ function drawCachedEmblem<T extends string>(
   }
 
   const styleMode = monochrome ? 1 : hasCustomColor ? 2 : 0;
-  const key = `${kind}|${id}|${sizeBucket}|${lodTier}|${primary}|${styleMode}|${lwBucket}|${scaleFactor}`;
+  const key =
+    subpixelMask === 0
+      ? `${kind}|${id}|${renderSizeKey}|${lodTier}|${primary}|${styleMode}|${renderLwKey}|${scaleFactor}`
+      : `${kind}|${id}|${renderSizeKey}|${lodTier}|${primary}|${styleMode}|${renderLwKey}|${scaleFactor}|sp${subpixelMask}`;
 
   const cached = EMBLEM_BITMAP_CACHE.get(key);
   if (cached !== undefined) {
     try {
       ctx.drawImage(
         cached.canvas,
-        cx - cached.halfBox,
-        cy - cached.halfBox,
-        cached.logicalBox,
-        cached.logicalBox,
+        cx - cached.halfBoxX,
+        cy - cached.halfBoxY,
+        cached.logicalBoxW,
+        cached.logicalBoxH,
       );
     } catch {
       // Target ctx failed to blit an already-validated cached bitmap: isolate failure to this ctx only.
@@ -669,7 +806,7 @@ function drawCachedEmblem<T extends string>(
   let offCanvas: EmblemCacheSurface | null = null;
   let offCtx: EmblemDrawContext | null = null;
   try {
-    offCanvas = new offscreenCtor(pxSize, pxSize);
+    offCanvas = new offscreenCtor(pxW, pxH);
     if (offCanvas) {
       const getContext = offCanvas.getContext;
       if (typeof getContext === 'function') {
@@ -720,8 +857,8 @@ function drawCachedEmblem<T extends string>(
       renderVector(
         offCtx,
         id,
-        halfBox,
-        halfBox,
+        halfBoxX,
+        halfBoxY,
         renderSize,
         primary,
         renderLw,
@@ -752,10 +889,10 @@ function drawCachedEmblem<T extends string>(
   try {
     ctx.drawImage(
       offCanvas,
-      cx - halfBox,
-      cy - halfBox,
-      logicalBox,
-      logicalBox,
+      cx - halfBoxX,
+      cy - halfBoxY,
+      logicalBoxW,
+      logicalBoxH,
     );
   } catch {
     // Isolate target-ctx drawImage failures in emblemCtxDrawImageFailures so one broken/flaky
@@ -820,8 +957,10 @@ function drawCachedEmblem<T extends string>(
   const entry: CachedEmblemEntry = {
     canvas: offCanvas,
     ctor: offscreenCtor,
-    logicalBox,
-    halfBox,
+    logicalBoxW,
+    logicalBoxH,
+    halfBoxX,
+    halfBoxY,
     byteSize: entryBytes,
     lastUsed: ++emblemCacheAccessTick,
   };
@@ -838,10 +977,11 @@ function renderClanEmblemVector(
   size: number,
   primary: string,
   lw: number,
-  _monochrome: boolean,
-  _hasCustomColor: boolean,
+  monochrome: boolean,
+  hasCustomColor: boolean,
 ): void {
   const r = size * 0.42;
+  const useLayeredDepth = !monochrome && !hasCustomColor && size >= 24;
 
   ctx.save();
   try {
@@ -852,8 +992,21 @@ function renderClanEmblemVector(
         // and 2 offset erosion beads floating outside the breach.
         const ox = -0.16 * r;
         const arcR = 0.78 * r;
-        ctx.lineCap = 'butt';
+        writeLineCapSafe(ctx, 'butt');
         ctx.lineWidth = lw * 1.12;
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.08 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.arc(ox, 0, arcR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
 
         // Upper opposing crescent arc (left split at ~198 deg, right cleft at ~-40 deg)
         ctx.beginPath();
@@ -876,17 +1029,42 @@ function renderClanEmblemVector(
         ctx.beginPath();
         ctx.arc(ox + 0.72 * r, 0.30 * r, beadSmallR, 0, Math.PI * 2);
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_JADE_GLINT;
+          ctx.beginPath();
+          ctx.arc(ox + 0.90 * r, -0.30 * r, Math.max(0.75, 0.08 * r), 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          traceDiamond(ctx, ox - 0.34 * r, -0.44 * r, 0.11 * r, 0.08 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'seal': {
         // Outer mitered square seal frame + inner concentric square stamp +
         // two vertical hanging jade tablet marks flanking left and right.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
         const isSmall = r < 7.8;
 
         const outerHalf = (isSmall ? 0.48 : 0.56) * r;
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, 1.08 * r, 0.22 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, outerHalf, 0.08 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
         strokeRectSafe(ctx, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
         // Inner concentric square stamp
@@ -919,15 +1097,39 @@ function renderClanEmblemVector(
             ctx.stroke();
           }
         }
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(-0.18 * r, -0.18 * r);
+          ctx.lineTo(0.14 * r, -0.18 * r);
+          ctx.lineTo(-0.18 * r, 0.14 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'echo': {
         // Twin offset crescent resonance rings cradling a small centered diamond core
         // + 2 symmetrical horizontal chime ticks at top and bottom.
-        ctx.lineCap = 'round';
+        writeLineCapSafe(ctx, 'round');
         const ringR = 0.86 * r;
         const offsetX = 0.14 * r;
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.08 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0, 0.52 * r, 0.64 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
 
         // Left crescent resonance arc (center offset right)
         ctx.beginPath();
@@ -953,15 +1155,43 @@ function renderClanEmblemVector(
         ctx.moveTo(-tickW, tickY);
         ctx.lineTo(tickW, tickY);
         ctx.stroke();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_IVORY_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.26 * r);
+          ctx.lineTo(0.12 * r, -0.04 * r);
+          ctx.lineTo(0, 0.04 * r);
+          ctx.lineTo(-0.18 * r, -0.02 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'ember': {
         // Crisp three-pointed upward triangular brazier/flame crown over a horizontal
         // ember bar + 1 floating diamond spark above.
-        ctx.lineCap = 'butt';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'butt');
+        writeLineJoinSafe(ctx, 'miter');
         const isSmall = r < 7.8;
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, 1.08 * r, 0.28 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.58 * r);
+          ctx.lineTo(0.86 * r, 0.62 * r);
+          ctx.lineTo(-0.86 * r, 0.62 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
 
         // Floating diamond spark above center peak (scaled up at <= 18px for crisp 1-bit weight)
         ctx.beginPath();
@@ -999,6 +1229,22 @@ function renderClanEmblemVector(
         ctx.moveTo(-0.88 * r, barY);
         ctx.lineTo(0.88 * r, barY);
         ctx.stroke();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(-0.34 * r, 0.36 * r);
+          ctx.lineTo(0, -0.16 * r);
+          ctx.lineTo(0.34 * r, 0.36 * r);
+          ctx.lineTo(0, 0.24 * r);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.beginPath();
+          traceDiamond(ctx, 0, -0.84 * r, 0.08 * r, 0.10 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
@@ -1032,6 +1278,7 @@ export function drawClanEmblem(
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(CLAN_COLORS[clan], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
+  const hasCustomColor = customColor !== undefined;
   drawCachedEmblem(
     ctx,
     'clan',
@@ -1042,7 +1289,7 @@ export function drawClanEmblem(
     primary,
     lw,
     monochrome,
-    false,
+    hasCustomColor,
     readBooleanOptionSafe(options, 'bypassCache'),
     renderClanEmblemVector,
   );
@@ -1056,10 +1303,12 @@ function renderElementEmblemVector(
   size: number,
   primary: string,
   lw: number,
-  _monochrome: boolean,
-  _hasCustomColor: boolean,
+  monochrome: boolean,
+  hasCustomColor: boolean,
 ): void {
   const r = size * 0.42;
+  const useLayeredDepth = !monochrome && !hasCustomColor && size >= 24;
+  const isMicro = size <= 16;
 
   ctx.save();
   try {
@@ -1067,32 +1316,76 @@ function renderElementEmblemVector(
     switch (element) {
       case 'metal': {
         // Sharp faceted vertical blade-diamond with crisp cross-guard notch.
-        // Vertical tips clamped to +/-0.86r with +/-0.46r shoulders so symmetric
-        // miter joins stay strictly inside [-size/2, +size/2] without beveling.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        // Vertical tips clamped to +/-0.84r (<=16px) or +/-0.86r so symmetric
+        // miter joins stay strictly inside [-size/2, +size/2] with crisp cavity clearance.
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
+        const tipY = (isMicro ? 0.84 : 0.86) * r;
+        const shoulderX = (isMicro ? 0.50 : 0.46) * r;
+        const guardHalfW = (isMicro ? 0.78 : 0.74) * r;
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, 1.06 * r, 0.34 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.82 * r);
+          ctx.lineTo(0.42 * r, -0.04 * r);
+          ctx.lineTo(0, 0.82 * r);
+          ctx.lineTo(-0.42 * r, -0.04 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
 
         ctx.beginPath();
-        ctx.moveTo(0, -0.86 * r);
-        ctx.lineTo(0.46 * r, -0.04 * r);
-        ctx.lineTo(0, 0.86 * r);
-        ctx.lineTo(-0.46 * r, -0.04 * r);
+        ctx.moveTo(0, -tipY);
+        ctx.lineTo(shoulderX, -0.04 * r);
+        ctx.lineTo(0, tipY);
+        ctx.lineTo(-shoulderX, -0.04 * r);
         ctx.closePath();
         ctx.stroke();
 
         // Crisp horizontal cross-guard notch across the lower blade
         const guardY = 0.34 * r;
         ctx.beginPath();
-        ctx.moveTo(-0.74 * r, guardY);
-        ctx.lineTo(0.74 * r, guardY);
+        ctx.moveTo(-guardHalfW, guardY);
+        ctx.lineTo(guardHalfW, guardY);
         ctx.stroke();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_IVORY_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.64 * r);
+          ctx.lineTo(0, 0.22 * r);
+          ctx.lineTo(-0.28 * r, -0.04 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'wood': {
         // Central vertical bamboo/sprout spine with two symmetrical upward angled leaf-chevrons.
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'round');
+        writeLineJoinSafe(ctx, 'miter');
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.06 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0.04 * r, 0.56 * r, 0.72 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
 
         // Vertical spine
         ctx.beginPath();
@@ -1113,16 +1406,39 @@ function renderElementEmblemVector(
         ctx.lineTo(0, 0.56 * r);
         ctx.lineTo(0.82 * r, 0.04 * r);
         ctx.stroke();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_JADE_GLINT;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, -0.64 * r, 0.12 * r, 0.16 * r);
+          traceDiamond(ctx, 0, 0.18 * r, 0.10 * r, 0.12 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'water': {
         // Graceful tear/drop core above wavy crest arc(s).
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
+        writeLineCapSafe(ctx, 'round');
+        writeLineJoinSafe(ctx, 'round');
         const isSmall = r < 7.8;
         const bezierCurveTo = readBezierCurveToSafe(ctx);
         const quadraticCurveTo = readQuadraticCurveToSafe(ctx);
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.06 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0.12 * r, 0.84 * r, Math.PI * 0.12, Math.PI * 0.88, false);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
 
         // Solid teardrop core at top
         const dropBottomY = (isSmall ? -0.08 : -0.14) * r;
@@ -1222,6 +1538,14 @@ function renderElementEmblemVector(
             0.84 * r,
           );
         }
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_JADE_GLINT;
+          ctx.beginPath();
+          ctx.arc(-0.08 * r, -0.46 * r, Math.max(0.8, 0.11 * r), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
@@ -1229,6 +1553,20 @@ function renderElementEmblemVector(
         // Layered double-tongue lantern flame (outer pointed silhouette +
         // genuinely transparent inner hollow cutout flame via evenodd fill).
         const bezierCurveTo = readBezierCurveToSafe(ctx);
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.06 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0.12 * r, 0.78 * r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
         ctx.beginPath();
 
         let drewBezier = false;
@@ -1348,33 +1686,63 @@ function renderElementEmblemVector(
         }
 
         ctx.fill('evenodd');
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          traceDiamond(ctx, 0.02 * r, 0.34 * r, 0.14 * r, 0.19 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'earth': {
         // Stepped trapezoidal ritual altar: wide base slab, middle stone block, flat capstone.
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, 1.06 * r, 0.24 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(-0.90 * r, 0.90 * r);
+          ctx.lineTo(0.90 * r, 0.90 * r);
+          ctx.lineTo(0.50 * r, -0.78 * r);
+          ctx.lineTo(-0.50 * r, -0.78 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        const t1TopY = (isMicro ? 0.52 : 0.44) * r;
+        const t1BotY = (isMicro ? 0.94 : 0.86) * r;
+        const t2TopY = (isMicro ? -0.18 : -0.20) * r;
+        const t2BotY = (isMicro ? 0.26 : 0.22) * r;
+        const capBottomY = (isMicro ? -0.44 : -0.42) * r;
+        const capH = Math.max(lw, (isMicro ? 0.40 : 0.36) * r);
+        const capTopY = Math.max((isMicro ? -0.92 : -0.88) * r, capBottomY - capH);
+
         // Tier 1: wide base slab
         ctx.beginPath();
-        ctx.moveTo(-0.84 * r, 0.44 * r);
-        ctx.lineTo(0.84 * r, 0.44 * r);
-        ctx.lineTo(0.96 * r, 0.86 * r);
-        ctx.lineTo(-0.96 * r, 0.86 * r);
+        ctx.moveTo(-0.84 * r, t1TopY);
+        ctx.lineTo(0.84 * r, t1TopY);
+        ctx.lineTo(0.96 * r, t1BotY);
+        ctx.lineTo(-0.96 * r, t1BotY);
         ctx.closePath();
         ctx.fill();
 
         // Tier 2: middle stone block
         ctx.beginPath();
-        ctx.moveTo(-0.56 * r, -0.20 * r);
-        ctx.lineTo(0.56 * r, -0.20 * r);
-        ctx.lineTo(0.68 * r, 0.22 * r);
-        ctx.lineTo(-0.68 * r, 0.22 * r);
+        ctx.moveTo(-0.56 * r, t2TopY);
+        ctx.lineTo(0.56 * r, t2TopY);
+        ctx.lineTo(0.68 * r, t2BotY);
+        ctx.lineTo(-0.68 * r, t2BotY);
         ctx.closePath();
         ctx.fill();
 
         // Tier 3: flat capstone
-        const capH = Math.max(lw, 0.36 * r);
-        const capBottomY = -0.42 * r;
-        const capTopY = Math.max(-0.88 * r, capBottomY - capH);
         ctx.beginPath();
         ctx.moveTo(-0.36 * r, capTopY);
         ctx.lineTo(0.36 * r, capTopY);
@@ -1382,6 +1750,26 @@ function renderElementEmblemVector(
         ctx.lineTo(-0.42 * r, capBottomY);
         ctx.closePath();
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(-0.30 * r, capTopY + 0.04 * r);
+          ctx.lineTo(0.30 * r, capTopY + 0.04 * r);
+          ctx.lineTo(0.26 * r, capTopY + 0.12 * r);
+          ctx.lineTo(-0.26 * r, capTopY + 0.12 * r);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.moveTo(-0.48 * r, t2TopY + 0.04 * r);
+          ctx.lineTo(0.48 * r, t2TopY + 0.04 * r);
+          ctx.lineTo(0.44 * r, t2TopY + 0.12 * r);
+          ctx.lineTo(-0.44 * r, t2TopY + 0.12 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
@@ -1415,6 +1803,7 @@ export function drawElementEmblem(
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(ELEMENT_COLORS[element], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
+  const hasCustomColor = customColor !== undefined;
   drawCachedEmblem(
     ctx,
     'elem',
@@ -1425,7 +1814,7 @@ export function drawElementEmblem(
     primary,
     lw,
     monochrome,
-    false,
+    hasCustomColor,
     readBooleanOptionSafe(options, 'bypassCache'),
     renderElementEmblemVector,
   );
@@ -1450,8 +1839,8 @@ function renderRoomMarkerVector(
     switch (marker) {
       case 'entrance': {
         // Square-lintel Eastern stone gate (distinct from curved exit stair arch even at 12px).
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
 
         const topY = size < 8 ? -0.90 * r : size < 12 ? -0.78 * r : -0.66 * r;
         const lintelY = size < 8 ? -0.08 * r : size < 12 ? -0.24 * r : -0.34 * r;
@@ -1475,8 +1864,8 @@ function renderRoomMarkerVector(
 
       case 'encounter': {
         // Sharp notched downward chevron cradling crossed blades.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
         const isCompact = size < 12;
 
         // Sharp downward outer chevron
@@ -1496,7 +1885,7 @@ function renderRoomMarkerVector(
         ctx.lineWidth =
           isCompact ? Math.max(0.9, lw * 0.9) : Math.max(1.3, lw * 0.9);
         if (isCompact) {
-          ctx.lineCap = 'butt';
+          writeLineCapSafe(ctx, 'butt');
         }
         ctx.beginPath();
         if (isCompact) {
@@ -1516,7 +1905,7 @@ function renderRoomMarkerVector(
 
       case 'relic': {
         // Hollow rotated diamond with glowing inner dot.
-        ctx.lineJoin = 'miter';
+        writeLineJoinSafe(ctx, 'miter');
 
         ctx.beginPath();
         traceDiamond(ctx, 0, 0, 0.90 * r, 0.90 * r);
@@ -1575,8 +1964,8 @@ function renderRoomMarkerVector(
 
       case 'exit': {
         // Stepped descending stair glyph framed by an arch.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
 
         const isCompact = size < 12;
         const archR = 0.84 * r;
@@ -1593,7 +1982,7 @@ function renderRoomMarkerVector(
         ctx.lineWidth =
           isCompact ? Math.max(0.86, lw * 0.86) : Math.max(1.3, lw * 0.86);
         if (isCompact) {
-          ctx.lineCap = 'butt';
+          writeLineCapSafe(ctx, 'butt');
         }
         ctx.beginPath();
         if (isCompact) {
@@ -1617,8 +2006,8 @@ function renderRoomMarkerVector(
 
       case 'boss': {
         // Horned hexagonal ritual seal with inner eye/diamond core.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
         const isCompact = size < 12;
 
         const hexTopX = (isCompact ? 0.56 : 0.44) * r;
@@ -1642,7 +2031,7 @@ function renderRoomMarkerVector(
         const hornX = (isCompact ? 0.84 : 0.76) * r;
         const hornY = (isCompact ? -0.99 : -0.94) * r;
         if (isCompact) {
-          ctx.lineCap = 'round';
+          writeLineCapSafe(ctx, 'round');
         }
         ctx.beginPath();
         ctx.moveTo(-hexTopX, topY);
@@ -1669,8 +2058,8 @@ function renderRoomMarkerVector(
 
       case 'vault': {
         // Double-chamber coffer frame with horizontal clasp bar and solid inverted-trapezoid keyhole lock.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
         const isCompact = size < 12;
 
         const outerHalf = (isCompact ? 1.01 : 0.78) * r;
@@ -1678,7 +2067,7 @@ function renderRoomMarkerVector(
 
         // Inner horizontal lid clasp bar flush against the outer frame (leaves crisp open upper chamber at 9..11px)
         const claspY = (isCompact ? -0.22 : -0.14) * r;
-        ctx.lineCap = 'butt';
+        writeLineCapSafe(ctx, 'butt');
         ctx.lineWidth = isCompact ? Math.max(0.9, lw * 0.78) : Math.max(1.0, lw * 0.68);
         ctx.beginPath();
         ctx.moveTo(-outerHalf, claspY);
@@ -1705,8 +2094,8 @@ function renderRoomMarkerVector(
 
       case 'trap': {
         // Opposing inward-pointing triangular snare jaws over a crisp horizontal pressure-plate baseline.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
         const isCompact = size < 12;
 
         // Left & right inward-pointing triangular snare jaws (vertically balanced with clean gap above plate)
@@ -1737,8 +2126,8 @@ function renderRoomMarkerVector(
 
       case 'altar': {
         // Flared trapezoid stone plinth supporting an upward-facing crescent chalice and offering diamond.
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'round');
+        writeLineJoinSafe(ctx, 'miter');
         const isCompact = size < 12;
 
         // Bottom flared trapezoid stone plinth (visibly wider than the chalice waist even at 9..11px)
@@ -1782,8 +2171,8 @@ function renderRoomMarkerVector(
 
       case 'elite': {
         // Heavy 3-prong trial crown crest over tall crossed Eastern halberd shafts.
-        ctx.lineCap = 'butt';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'butt');
+        writeLineJoinSafe(ctx, 'miter');
         const isCompact = size < 12;
 
         // Solid 3-prong trial crown crest in the upper third
@@ -1851,8 +2240,8 @@ function renderRoomMarkerVector(
 
       case 'secret': {
         // Explicit 3-segment broken/gapped archway doorframe (zero setLineDash reliance) + centered diamond spark.
-        ctx.lineCap = 'butt';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'butt');
+        writeLineJoinSafe(ctx, 'miter');
         const isCompact = size < 12;
 
         ctx.beginPath();
@@ -1951,10 +2340,12 @@ function renderStatusGlyphVector(
   size: number,
   primary: string,
   lw: number,
-  _monochrome: boolean,
-  _hasCustomColor: boolean,
+  monochrome: boolean,
+  hasCustomColor: boolean,
 ): void {
   const r = size * 0.42;
+  const isMicro = size <= 16;
+  const useLayeredDepth = !monochrome && !hasCustomColor && size >= 24;
 
   ctx.save();
   try {
@@ -1962,35 +2353,98 @@ function renderStatusGlyphVector(
     switch (kind) {
       case 'shield': {
         // Hexagonal jade ward buckler with vertical central rib.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.moveTo(0, -1.08 * r);
+          ctx.lineTo(0.90 * r, -0.54 * r);
+          ctx.lineTo(0.84 * r, 0.40 * r);
+          ctx.lineTo(0, 1.08 * r);
+          ctx.lineTo(-0.84 * r, 0.40 * r);
+          ctx.lineTo(-0.90 * r, -0.54 * r);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.82 * r);
+          ctx.lineTo(0.64 * r, -0.38 * r);
+          ctx.lineTo(0.58 * r, 0.28 * r);
+          ctx.lineTo(0, 0.80 * r);
+          ctx.lineTo(-0.58 * r, 0.28 * r);
+          ctx.lineTo(-0.64 * r, -0.38 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        const upperShoulderX = (isMicro ? 0.84 : 0.76) * r;
+        const upperShoulderY = (isMicro ? -0.48 : -0.46) * r;
+        const lowerWaistX = (isMicro ? 0.78 : 0.70) * r;
+        const lowerWaistY = (isMicro ? 0.36 : 0.34) * r;
 
         ctx.beginPath();
         ctx.moveTo(0, -0.94 * r);
-        ctx.lineTo(0.76 * r, -0.46 * r);
-        ctx.lineTo(0.70 * r, 0.34 * r);
+        ctx.lineTo(upperShoulderX, upperShoulderY);
+        ctx.lineTo(lowerWaistX, lowerWaistY);
         ctx.lineTo(0, 0.94 * r);
-        ctx.lineTo(-0.70 * r, 0.34 * r);
-        ctx.lineTo(-0.76 * r, -0.46 * r);
+        ctx.lineTo(-lowerWaistX, lowerWaistY);
+        ctx.lineTo(-upperShoulderX, upperShoulderY);
         ctx.closePath();
         ctx.stroke();
 
-        // Central ward ridge
+        // Central ward ridge (butt cap & crisp negative-space clearance at <= 16px)
         ctx.lineWidth =
           size < 12 ? Math.max(0.88, lw * 0.88) : Math.max(1.3, lw * 0.88);
-        ctx.beginPath();
-        ctx.moveTo(0, -0.42 * r);
-        ctx.lineTo(0, 0.44 * r);
-        ctx.stroke();
+        if (isMicro) {
+          writeLineCapSafe(ctx, 'butt');
+          ctx.beginPath();
+          ctx.moveTo(0, -0.35 * r);
+          ctx.lineTo(0, 0.35 * r);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(0, -0.42 * r);
+          ctx.lineTo(0, 0.44 * r);
+          ctx.stroke();
+        }
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_JADE_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.40 * r);
+          ctx.lineTo(0.11 * r, -0.06 * r);
+          ctx.lineTo(0, 0.36 * r);
+          ctx.lineTo(-0.11 * r, -0.06 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'weakness': {
         // Fractured hollow circle with downward crack chevron.
-        ctx.lineCap = 'butt';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'butt');
+        writeLineJoinSafe(ctx, 'miter');
 
-        const ringR = 0.86 * r;
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.08 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 0.68 * r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        const ringR = (isMicro ? 0.90 : 0.86) * r;
         // Left fractured arc
         ctx.beginPath();
         ctx.arc(0, 0, ringR, Math.PI * 0.70, Math.PI * 1.36, false);
@@ -2001,75 +2455,257 @@ function renderStatusGlyphVector(
         ctx.arc(0, 0, ringR, -Math.PI * 0.36, Math.PI * 0.30, false);
         ctx.stroke();
 
-        // Downward crack chevron in the center
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-0.40 * r, -0.14 * r);
-        ctx.lineTo(0, 0.46 * r);
-        ctx.lineTo(0.40 * r, -0.14 * r);
-        ctx.stroke();
+        // Downward crack chevron in the center (opened clearance & round join at <= 16px)
+        writeLineCapSafe(ctx, 'round');
+        if (isMicro) {
+          writeLineJoinSafe(ctx, 'round');
+          ctx.lineWidth =
+            size < 12 ? Math.max(0.85, lw * 0.85) : Math.max(1.15, lw * 0.82);
+          ctx.beginPath();
+          ctx.moveTo(-0.34 * r, -0.14 * r);
+          ctx.lineTo(0, 0.34 * r);
+          ctx.lineTo(0.34 * r, -0.14 * r);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(-0.40 * r, -0.14 * r);
+          ctx.lineTo(0, 0.46 * r);
+          ctx.lineTo(0.40 * r, -0.14 * r);
+          ctx.stroke();
+        }
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_IVORY_GLINT;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, -0.30 * r, 0.14 * r, 0.16 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'hostility': {
-        // Sharp upward dual-fang / spiked crest.
+        // Sharp upward dual-fang / spiked crest (wide open V-cleft at <= 16px so fangs never blur shut).
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, 1.08 * r, 0.26 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(-0.78 * r, 0.30 * r);
+          ctx.lineTo(-0.54 * r, -0.78 * r);
+          ctx.lineTo(0, -0.10 * r);
+          ctx.lineTo(0.54 * r, -0.78 * r);
+          ctx.lineTo(0.78 * r, 0.30 * r);
+          ctx.lineTo(0, 0.78 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
         ctx.beginPath();
-        ctx.moveTo(-0.56 * r, -0.94 * r);
-        ctx.lineTo(-0.16 * r, 0.08 * r);
-        ctx.lineTo(0, -0.24 * r);
-        ctx.lineTo(0.16 * r, 0.08 * r);
-        ctx.lineTo(0.56 * r, -0.94 * r);
-        ctx.lineTo(0.84 * r, 0.30 * r);
-        ctx.lineTo(0.36 * r, 0.82 * r);
-        ctx.lineTo(0, 0.48 * r);
-        ctx.lineTo(-0.36 * r, 0.82 * r);
-        ctx.lineTo(-0.84 * r, 0.30 * r);
+        if (isMicro) {
+          ctx.moveTo(-0.68 * r, -0.94 * r);
+          ctx.lineTo(-0.20 * r, 0.10 * r);
+          ctx.lineTo(0, 0.18 * r);
+          ctx.lineTo(0.20 * r, 0.10 * r);
+          ctx.lineTo(0.68 * r, -0.94 * r);
+          ctx.lineTo(0.90 * r, 0.30 * r);
+          ctx.lineTo(0.38 * r, 0.84 * r);
+          ctx.lineTo(0, 0.50 * r);
+          ctx.lineTo(-0.38 * r, 0.84 * r);
+          ctx.lineTo(-0.90 * r, 0.30 * r);
+        } else {
+          ctx.moveTo(-0.56 * r, -0.94 * r);
+          ctx.lineTo(-0.16 * r, 0.08 * r);
+          ctx.lineTo(0, -0.24 * r);
+          ctx.lineTo(0.16 * r, 0.08 * r);
+          ctx.lineTo(0.56 * r, -0.94 * r);
+          ctx.lineTo(0.84 * r, 0.30 * r);
+          ctx.lineTo(0.36 * r, 0.82 * r);
+          ctx.lineTo(0, 0.48 * r);
+          ctx.lineTo(-0.36 * r, 0.82 * r);
+          ctx.lineTo(-0.84 * r, 0.30 * r);
+        }
         ctx.closePath();
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          for (const dir of SIGN_PAIR) {
+            ctx.moveTo(dir * 0.50 * r, -0.62 * r);
+            ctx.lineTo(dir * 0.62 * r, 0.16 * r);
+            ctx.lineTo(dir * 0.36 * r, 0.42 * r);
+            ctx.lineTo(dir * 0.38 * r, 0.06 * r);
+            ctx.closePath();
+          }
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'charge': {
-        // Geometric vertical lantern bolt / stacked twin diamonds.
+        // Geometric vertical lantern bolt / stacked twin diamonds (wider waist separation at <= 16px).
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0, 0.96 * r, 1.08 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0, 0.68 * r, 0.88 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        const offsetY = (isMicro ? 0.56 : 0.52) * r;
+        const halfH = (isMicro ? 0.41 : 0.44) * r;
         ctx.beginPath();
-        traceDiamond(ctx, 0, -0.52 * r, 0.48 * r, 0.44 * r);
-        traceDiamond(ctx, 0, 0.52 * r, 0.48 * r, 0.44 * r);
+        traceDiamond(ctx, 0, -offsetY, 0.48 * r, halfH);
+        traceDiamond(ctx, 0, offsetY, 0.48 * r, halfH);
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_IVORY_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -offsetY - 0.28 * r);
+          ctx.lineTo(0.18 * r, -offsetY - 0.02 * r);
+          ctx.lineTo(0, -offsetY + 0.18 * r);
+          ctx.lineTo(-0.22 * r, -offsetY - 0.02 * r);
+          ctx.closePath();
+          ctx.moveTo(0, offsetY - 0.28 * r);
+          ctx.lineTo(0.18 * r, offsetY - 0.02 * r);
+          ctx.lineTo(0, offsetY + 0.18 * r);
+          ctx.lineTo(-0.22 * r, offsetY - 0.02 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'ally': {
         // Upward solid jade chevron inside a complete ring.
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.08 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 0.72 * r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        const ringR = (isMicro ? 0.95 : 0.90) * r;
         ctx.beginPath();
-        ctx.arc(0, 0, 0.90 * r, 0, Math.PI * 2);
+        ctx.arc(0, 0, ringR, 0, Math.PI * 2);
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.moveTo(0, -0.52 * r);
-        ctx.lineTo(0.52 * r, 0.24 * r);
-        ctx.lineTo(0.34 * r, 0.44 * r);
-        ctx.lineTo(0, 0.02 * r);
-        ctx.lineTo(-0.34 * r, 0.44 * r);
-        ctx.lineTo(-0.52 * r, 0.24 * r);
+        if (isMicro) {
+          ctx.moveTo(0, -0.48 * r);
+          ctx.lineTo(0.47 * r, 0.20 * r);
+          ctx.lineTo(0.30 * r, 0.38 * r);
+          ctx.lineTo(0, 0);
+          ctx.lineTo(-0.30 * r, 0.38 * r);
+          ctx.lineTo(-0.47 * r, 0.20 * r);
+        } else {
+          ctx.moveTo(0, -0.52 * r);
+          ctx.lineTo(0.52 * r, 0.24 * r);
+          ctx.lineTo(0.34 * r, 0.44 * r);
+          ctx.lineTo(0, 0.02 * r);
+          ctx.lineTo(-0.34 * r, 0.44 * r);
+          ctx.lineTo(-0.52 * r, 0.24 * r);
+        }
         ctx.closePath();
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_JADE_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.40 * r);
+          ctx.lineTo(0.36 * r, 0.14 * r);
+          ctx.lineTo(0.28 * r, 0.24 * r);
+          ctx.lineTo(0, -0.14 * r);
+          ctx.lineTo(-0.28 * r, 0.24 * r);
+          ctx.lineTo(-0.36 * r, 0.14 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'foe': {
-        // Downward hollow notched triangle.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        // Downward hollow notched triangle (opened V-notch & round join at <= 16px so notch never blurs shut).
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.moveTo(-1.04 * r, -0.82 * r);
+          ctx.lineTo(-0.24 * r, -0.82 * r);
+          ctx.lineTo(0, -0.44 * r);
+          ctx.lineTo(0.24 * r, -0.82 * r);
+          ctx.lineTo(1.04 * r, -0.82 * r);
+          ctx.lineTo(0, 1.08 * r);
+          ctx.closePath();
+          ctx.fill();
 
-        ctx.beginPath();
-        ctx.moveTo(-0.86 * r, -0.66 * r);
-        ctx.lineTo(-0.28 * r, -0.66 * r);
-        ctx.lineTo(0, -0.24 * r);
-        ctx.lineTo(0.28 * r, -0.66 * r);
-        ctx.lineTo(0.86 * r, -0.66 * r);
-        ctx.lineTo(0, 0.88 * r);
-        ctx.closePath();
-        ctx.stroke();
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(-0.74 * r, -0.56 * r);
+          ctx.lineTo(-0.26 * r, -0.56 * r);
+          ctx.lineTo(0, -0.16 * r);
+          ctx.lineTo(0.26 * r, -0.56 * r);
+          ctx.lineTo(0.74 * r, -0.56 * r);
+          ctx.lineTo(0, 0.76 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        if (isMicro) {
+          writeLineCapSafe(ctx, 'round');
+          writeLineJoinSafe(ctx, 'round');
+          ctx.lineWidth =
+            size < 12 ? Math.max(0.90, lw * 0.86) : Math.max(1.25, lw * 0.86);
+          ctx.beginPath();
+          ctx.moveTo(-0.94 * r, -0.74 * r);
+          ctx.lineTo(-0.38 * r, -0.74 * r);
+          ctx.lineTo(0, -0.34 * r);
+          ctx.lineTo(0.38 * r, -0.74 * r);
+          ctx.lineTo(0.94 * r, -0.74 * r);
+          ctx.lineTo(0, 0.92 * r);
+          ctx.closePath();
+          ctx.stroke();
+        } else {
+          writeLineCapSafe(ctx, 'square');
+          writeLineJoinSafe(ctx, 'miter');
+          ctx.beginPath();
+          ctx.moveTo(-0.86 * r, -0.66 * r);
+          ctx.lineTo(-0.28 * r, -0.66 * r);
+          ctx.lineTo(0, -0.24 * r);
+          ctx.lineTo(0.28 * r, -0.66 * r);
+          ctx.lineTo(0.86 * r, -0.66 * r);
+          ctx.lineTo(0, 0.88 * r);
+          ctx.closePath();
+          ctx.stroke();
+        }
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          ctx.arc(0, -0.70 * r, Math.max(0.95, 0.12 * r), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
@@ -2104,6 +2740,7 @@ export function drawStatusGlyph(
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(STATUS_GLYPH_COLORS[kind], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
+  const hasCustomColor = customColor !== undefined;
   drawCachedEmblem(
     ctx,
     'status',
@@ -2114,7 +2751,7 @@ export function drawStatusGlyph(
     primary,
     lw,
     monochrome,
-    false,
+    hasCustomColor,
     readBooleanOptionSafe(options, 'bypassCache'),
     renderStatusGlyphVector,
   );
@@ -2134,10 +2771,11 @@ function renderRelicCategoryEmblemVector(
   size: number,
   primary: string,
   lw: number,
-  _monochrome: boolean,
-  _hasCustomColor: boolean,
+  monochrome: boolean,
+  hasCustomColor: boolean,
 ): void {
   const r = size * 0.42;
+  const useLayeredDepth = !monochrome && !hasCustomColor && size >= 24;
 
   ctx.save();
   try {
@@ -2145,8 +2783,22 @@ function renderRelicCategoryEmblemVector(
     switch (category) {
       case 'combat': {
         // Upright carved ritual blade with crossguard (1-bit clear weapon silhouette, never mistaken for "×")
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, 1.08 * r, 0.28 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, -0.06 * r, 0.62 * r, 0.92 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
         ctx.beginPath();
         ctx.moveTo(0, -0.94 * r);
         ctx.lineTo(0.34 * r, -0.22 * r);
@@ -2162,12 +2814,42 @@ function renderRelicCategoryEmblemVector(
         ctx.moveTo(0, 0.38 * r);
         ctx.lineTo(0, 0.90 * r);
         ctx.stroke();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.76 * r);
+          ctx.lineTo(0.12 * r, -0.20 * r);
+          ctx.lineTo(0, 0.24 * r);
+          ctx.lineTo(-0.12 * r, -0.20 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'dungeon': {
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
+        writeLineCapSafe(ctx, 'square');
+        writeLineJoinSafe(ctx, 'miter');
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, 1.08 * r, 0.24 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(-0.44 * r, -0.38 * r);
+          ctx.lineTo(0.44 * r, -0.38 * r);
+          ctx.lineTo(0.44 * r, 0.46 * r);
+          ctx.lineTo(-0.44 * r, 0.46 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
         // Stone lantern eaves + rectangular lantern body + base plinth
         ctx.beginPath();
         ctx.moveTo(-0.82 * r, -0.44 * r);
@@ -2187,10 +2869,31 @@ function renderRelicCategoryEmblemVector(
         ctx.moveTo(-0.72 * r, 0.80 * r);
         ctx.lineTo(0.72 * r, 0.80 * r);
         ctx.stroke();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_JADE_GLINT;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0.02 * r, 0.11 * r, 0.13 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'pact': {
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.08 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 0.64 * r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
         ctx.beginPath();
         ctx.arc(0, 0, 0.86 * r, 0, Math.PI * 2);
         ctx.stroke();
@@ -2204,6 +2907,18 @@ function renderRelicCategoryEmblemVector(
         ctx.beginPath();
         traceDiamond(ctx, 0, 0, 0.18 * r, 0.18 * r);
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_IVORY_GLINT;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0, 0.09 * r, 0.09 * r);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(0.30 * r, -0.30 * r, Math.max(0.75, 0.08 * r), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
@@ -2238,6 +2953,7 @@ export function drawRelicCategoryEmblem(
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(RELIC_CATEGORY_COLORS[category], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
+  const hasCustomColor = customColor !== undefined;
   drawCachedEmblem(
     ctx,
     'relic',
@@ -2248,7 +2964,7 @@ export function drawRelicCategoryEmblem(
     primary,
     lw,
     monochrome,
-    false,
+    hasCustomColor,
     readBooleanOptionSafe(options, 'bypassCache'),
     renderRelicCategoryEmblemVector,
   );

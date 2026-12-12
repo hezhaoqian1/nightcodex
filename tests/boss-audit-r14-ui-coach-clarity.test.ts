@@ -800,11 +800,14 @@ describe('R14 Track B #5: Switch-forecast boss parity (single-transition per ste
       shield: 0,
       powerScaleBp: 10000,
     });
+    // Single-action switch_active (no outgoing pending_echo): combat.ts:2197 executes AT MOST ONE
+    // phase transition per runBossPostAction call -> P1->P2 (Water, non-pierce 480, absorbed by 60 shield),
+    // and P2->P3 only triggers AFTER the ultimate fires (combat.ts:3429).
     const leadUnit = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
       hp: 100,
       maxHp: 100,
       spd: 20,
-      statuses: [{ id: 'pending_echo', stacks: 2, duration: 1 }],
+      statuses: [],
     });
     const earthBench = makeCreature('seal_stele', base.party.members[1]!.uid, 'back', {
       element: 'earth',
@@ -880,6 +883,29 @@ describe('R14 Track B #5: Switch-forecast boss parity (single-transition per ste
     // Exact parity against live step(): P2 Water non-pierce (shield absorbs 60), NOT P3 Wood pierceShield!
     expect(skipForecast!.estimatedNetDamage).toBe(liveBenchHpLoss);
     expect(skipForecast!.estimatedNetDamage).toBeLessThan(skipForecast!.estimatedIncomingDamage);
+
+    // [R24-1] Two-step parity when outgoing lead DOES hold pending_echo=2:
+    // outgoing discharge resolves P1->P2 BEFORE incoming on_enter (combat.ts:2176 & liveAdapter.ts:7294),
+    // then incoming on_enter post-action resolves P2->P3 -> both live step() and switchForecast match P3 Wood pierceShield!
+    const twoStepBench = { ...earthBench, hp: 600, maxHp: 600 };
+    const twoStepEchoState: RunState = {
+      ...p1DoubleSkipState,
+      party: {
+        ...p1DoubleSkipState.party,
+        members: [
+          { ...leadUnit, statuses: [{ id: 'pending_echo', stacks: 2, duration: 1 }] },
+          twoStepBench,
+        ],
+      },
+    };
+    const liveTwoStep = step(twoStepEchoState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const liveTwoStepLoss = twoStepBench.hp - liveTwoStep.party.members.find((m) => m.uid === earthBench.uid)!.hp;
+    const vmTwoStep = projectRunStateToViewModel(twoStepEchoState, { content: CONTENT_PACK });
+    const twoStepForecast = vmTwoStep.party[1]?.switchForecast;
+    expect(twoStepForecast).toBeDefined();
+    expect(twoStepForecast!.estimatedNetDamage).toBe(liveTwoStepLoss);
+    expect(twoStepForecast!.estimatedIncomingDamage - twoStepForecast!.estimatedNetDamage).toBeLessThan(earthBench.shield);
+    expect(twoStepForecast!.estimatedNetDamage).toBeGreaterThan(skipForecast!.estimatedNetDamage);
 
     // Malformed NaN phaseThresholdsBp must NOT falsely trigger a P1->P2 transition
     const nanThreshState: RunState = {

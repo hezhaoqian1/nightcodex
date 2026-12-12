@@ -4343,16 +4343,27 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
       pactOpener.focus();
       expect(doc.activeElement).toBe(pactOpener);
 
+      const onPactSelect = vi.fn();
+      const onPactCancel = vi.fn();
+      const onPactSound = vi.fn();
       const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
-        onSelectSlot: vi.fn(),
-        onCancel: vi.fn(),
-        onUiSound: vi.fn(),
+        onSelectSlot: onPactSelect,
+        onCancel: onPactCancel,
+        onUiSound: onPactSound,
       });
       pact.open(createPactReplaceFixture(false));
       const pactBackdrop = host.findByClass('nc-pact-replace-backdrop')!;
       const slotsGrid = host.findByClass('nc-pact-replace-slots')!;
+      const codexOnlyBtn = host.findByClass('nc-pact-replace-codex-btn')!;
+      const cancelBtn = pactBackdrop
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.textContent.includes('取消'))!;
+      const selectableSlotBtn = slotsGrid.findAll((el) => el.tagName === 'BUTTON')[1]!;
       const targetCanvas = host.findAll((el) => el.tagName === 'CANVAS')[0]!;
       expect(host.children).toContain(pactBackdrop);
+      expect(codexOnlyBtn).toBeDefined();
+      expect(cancelBtn).toBeDefined();
+      expect(selectableSlotBtn).toBeDefined();
 
       // Sabotage canvas width setter (runs early in old destroy!), child removeEventListener, and backdrop.remove
       Object.defineProperty(targetCanvas, 'width', {
@@ -4364,9 +4375,11 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
           throw new Error('targetSpriteCanvas.width boom');
         },
       });
-      slotsGrid.removeEventListener = () => {
-        throw new Error('slotsGrid.removeEventListener boom');
-      };
+      for (const el of [slotsGrid, codexOnlyBtn, cancelBtn, pactBackdrop]) {
+        el.removeEventListener = () => {
+          throw new Error('pact removeEventListener boom');
+        };
+      }
       pactBackdrop.remove = () => {
         throw new Error('pactBackdrop.remove boom');
       };
@@ -4380,6 +4393,18 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
       expect(host.children).not.toContain(pactBackdrop);
       // restoreFocus guaranteed in finally
       expect(doc.activeElement).toBe(pactOpener);
+
+      // R23-6: sabotaged PactReplaceModal click listeners must be strict no-ops after destroy()
+      onPactSelect.mockClear();
+      onPactCancel.mockClear();
+      onPactSound.mockClear();
+      slotsGrid.dispatchEvent({ type: 'click', target: selectableSlotBtn });
+      codexOnlyBtn.dispatchEvent({ type: 'click', target: codexOnlyBtn });
+      cancelBtn.dispatchEvent({ type: 'click', target: cancelBtn });
+      pactBackdrop.dispatchEvent({ type: 'click', target: pactBackdrop });
+      expect(onPactSelect).not.toHaveBeenCalled();
+      expect(onPactCancel).not.toHaveBeenCalled();
+      expect(onPactSound).not.toHaveBeenCalled();
 
       // Also verify missing backdrop.remove (undefined) falls back to parentNode.removeChild
       const pact2 = mountPactReplaceModal(host as unknown as HTMLElement, {
@@ -4697,6 +4722,79 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
         parentReads,
         'R22-4: onGridClick must walk up from event.target once, not 3 sequential times',
       ).toBe(1);
+    } finally {
+      codex.destroy();
+      pact.destroy();
+      dom.restore();
+    }
+  });
+
+  it('R23-3 (P2) & R23-4 (P2): non-card grid/slot clicks hitting boundary skip O(N) fallback contains() scan, and releaseClosedCache() survives throwing/absent replaceChildren', () => {
+    const dom = installFakeDom();
+    const { host } = dom;
+    const codex = mountCodexModal(host as unknown as HTMLElement, vi.fn(), {
+      onUiSound: vi.fn(),
+      persistSkipState: false,
+    });
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+
+    try {
+      // 1. R23-3 CodexModal: clicking empty spacer inside gridContainer hits boundary -> 0 card.contains() calls
+      codex.open(createCodexFixture());
+      const gridContainer = host.findByClass('nc-codex-grid-pane')!.children[0]!;
+      const detailPane = host.findByClass('nc-codex-detail-pane')!;
+      const cardBtns = gridContainer.findAll((el) => el.tagName === 'BUTTON');
+      expect(cardBtns.length).toBeGreaterThan(0);
+      let cardContainsCalls = 0;
+      for (const btn of cardBtns) {
+        const origContains = btn.contains.bind(btn);
+        btn.contains = (node: FakeElement | null) => {
+          cardContainsCalls += 1;
+          return origContains(node);
+        };
+      }
+      const gridMissDiv = new FakeElement('div');
+      gridContainer.appendChild(gridMissDiv);
+      gridContainer.dispatchEvent({ type: 'click', target: gridMissDiv });
+      expect(
+        cardContainsCalls,
+        'R23-3: non-card click inside gridContainer hitting boundary must skip O(N) renderedCardButtons scan',
+      ).toBe(0);
+
+      // 2. R23-3 PactReplaceModal: clicking empty spacer inside slotsGrid hits boundary -> 0 slotBtn.contains() calls
+      pact.open(createPactReplaceFixture(false));
+      const slotsGrid = host.findByClass('nc-pact-replace-slots')!;
+      const slotBtns = slotsGrid.findAll((el) => el.tagName === 'BUTTON');
+      expect(slotBtns.length).toBeGreaterThan(0);
+      let slotContainsCalls = 0;
+      for (const btn of slotBtns) {
+        const origContains = btn.contains.bind(btn);
+        btn.contains = (node: FakeElement | null) => {
+          slotContainsCalls += 1;
+          return origContains(node);
+        };
+      }
+      const slotMissDiv = new FakeElement('div');
+      slotsGrid.appendChild(slotMissDiv);
+      slotsGrid.dispatchEvent({ type: 'click', target: slotMissDiv });
+      expect(
+        slotContainsCalls,
+        'R23-3: non-slot click inside slotsGrid hitting boundary must skip renderedSlotButtons scan',
+      ).toBe(0);
+      pact.close();
+
+      // 3. R23-4 CodexModal.releaseClosedCache() uses clearChildrenSafe when replaceChildren throws or is absent
+      detailPane.replaceChildren = () => {
+        throw new Error('detailPane.replaceChildren boom');
+      };
+      (gridContainer as unknown as { replaceChildren?: unknown }).replaceChildren = undefined;
+      codex.close();
+      expect(() => codex.releaseClosedCache?.()).not.toThrow();
+      expect(gridContainer.children).toHaveLength(0);
     } finally {
       codex.destroy();
       pact.destroy();

@@ -2173,28 +2173,28 @@ function resolveSpeedOrderedBattleTurn(
             continue;
           }
         }
-
-        if (echoOut.discharged && partyMembers.some((member) => member.hp > 0)) { runBossPostAction(bossSnap); } const fromIndex = activeIndex;
+        if (bossState != null && echoOut.discharged && partyMembers.some((member) => member.hp > 0)) { runBossPostAction(bossSnap); }
+        const fromIndex = activeIndex;
         activeIndex = compactedTurn.targetIndex;
         partyMembers = syncPartyRows(partyMembers, activeIndex);
         if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
-        let enterPassiveRan = false; if (enemies.some((enemy) => enemy.hp > 0)) {
-          const enterInput = buildPassiveState(); const enterState = triggerUnitPassives({
-            state: enterInput,
+        if (enemies.some((enemy) => enemy.hp > 0)) {
+          const enterState = triggerUnitPassives({
+            state: buildPassiveState(),
             ownerSide: 'player',
             ownerIndex: activeIndex,
             trigger: 'on_enter',
             depth: 0,
             content,
           });
-          enterPassiveRan = enterState !== enterInput; if (applyPassiveState(enterState)) {
+          if (applyPassiveState(enterState)) {
             const over = promoteReplacementOrGameover('passive_counter');
             if (over !== null) {
               return over;
             }
           }
         }
-        if (!echoOut.discharged || enterPassiveRan) runBossPostAction(bossSnap);
+        runBossPostAction(bossSnap);
         if (!enemies.some((enemy) => enemy.hp > 0)) {
           break;
         }

@@ -5583,7 +5583,10 @@ function alertEncountersForSteleBrazier(
       typeof enc.id !== 'string' ||
       enc.resolved !== false ||
       enc.aiState !== 'idle' ||
-      enc.tier === 'boss'
+      enc.tier === 'boss' ||
+      (typeof enc.disengageGraceSteps === 'number' &&
+        Number.isInteger(enc.disengageGraceSteps) &&
+        enc.disengageGraceSteps > 0)
     ) {
       continue;
     }

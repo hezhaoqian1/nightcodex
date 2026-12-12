@@ -65,9 +65,144 @@ const WUXING_ADVANTAGE: Readonly<Record<Element, Element>> = {
   fire: 'metal',
 };
 
+const MAX_PLAYER_ACTIVE_SKILL_SLOTS = 3;
 const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((sk) => [sk.id, sk]),
 );
+const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.skills
+    .filter(
+      (sk) =>
+        sk.trigger === 'active' &&
+        sk.target === 'enemy_active' &&
+        sk.rowTarget === 'back',
+    )
+    .map((sk) => sk.id),
+);
+
+interface BackSnipeUnitCastCheckLike {
+  readonly uid?: string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly charge?: number;
+  readonly weakness?: number;
+  readonly statuses?: ReadonlyArray<
+    { readonly id?: string; readonly stacks?: number } | null | undefined
+  >;
+}
+
+function readStatusStacksForBackSnipeCastCheck(
+  unit: BackSnipeUnitCastCheckLike | null | undefined,
+  statusId: string,
+): number {
+  if (unit == null) {
+    return 0;
+  }
+  if (statusId === 'weakness') {
+    return typeof unit.weakness === 'number' && Number.isFinite(unit.weakness) && unit.weakness > 0
+      ? Math.min(5, Math.floor(unit.weakness))
+      : 0;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    const st = unit.statuses[i];
+    if (
+      st != null &&
+      st.id === statusId &&
+      typeof st.stacks === 'number' &&
+      Number.isFinite(st.stacks) &&
+      st.stacks > 0
+    ) {
+      total = Math.min(99, total + Math.floor(st.stacks));
+    }
+  }
+  return total;
+}
+
+function isActiveBackSnipeSkillCastableNow(
+  activeMember: BackSnipeUnitCastCheckLike,
+  def: SkillDef,
+  skillCooldowns: Readonly<Record<string, number>> | null | undefined,
+  firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null,
+): boolean {
+  if (def.trigger !== 'active') {
+    return false;
+  }
+  if (
+    skillCooldowns != null &&
+    typeof skillCooldowns === 'object' &&
+    !Array.isArray(skillCooldowns) &&
+    typeof activeMember.uid === 'string' &&
+    activeMember.uid.length > 0
+  ) {
+    const cdKey = `${activeMember.uid}:${def.id}`;
+    if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+      const rawCd = skillCooldowns[cdKey];
+      if (
+        rawCd !== undefined &&
+        rawCd !== null &&
+        (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
+  if (cost === undefined || cost.type === 'none') {
+    return true;
+  }
+  if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
+    return false;
+  }
+  if (cost.type === 'cooldown') {
+    return true;
+  }
+  const costAmount = cost.amount > 0 ? Math.floor(cost.amount) : 0;
+  if (costAmount <= 0) {
+    return true;
+  }
+  switch (cost.type) {
+    case 'charge':
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    case 'stacks': {
+      const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+      if (statusId.length > 0 && cost.from !== undefined) {
+        const holder = cost.from === 'self' ? activeMember : firstLivingBackEnemy;
+        return readStatusStacksForBackSnipeCastCheck(holder, statusId) >= costAmount;
+      }
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    }
+    case 'hp_pct': {
+      if (
+        typeof activeMember.maxHp !== 'number' ||
+        !Number.isFinite(activeMember.maxHp) ||
+        activeMember.maxHp <= 0 ||
+        typeof activeMember.hp !== 'number' ||
+        !Number.isFinite(activeMember.hp) ||
+        activeMember.hp <= 0
+      ) {
+        return false;
+      }
+      const clampedBp = Math.min(10000, costAmount);
+      const hpCost = Math.max(1, Math.floor((activeMember.maxHp * clampedBp) / 10000));
+      return activeMember.hp > hpCost;
+    }
+    default:
+      return true;
+  }
+}
 const RELIC_BY_ID: ReadonlyMap<string, RelicDef> = new Map(
   CONTENT_PACK.relics.map((rel) => [rel.id, rel]),
 );
@@ -497,6 +632,159 @@ export function resolveRecommendedPactReplaceSlot(
   }
 
   return resolveEngineExpectedPactReplaceSlot(members, activeIndex, targetSpeciesId);
+}
+
+/**
+ * Mirrors `src/scenes/ExploreScene.ts:hasAutoBackRowSnipeDivergence` (`[R105-Play-1]` + `[R110-5]` `b5401963`):
+ * returns true when an unlocked front-row foe is highlighted alongside a living back-row foe while
+ * at least one of the active party unit's first 3 active slots (`[J]/[K]/[L]`) holds an
+ * `ACTIVE_BACK_SNIPE_SKILL_IDS` skill that is currently castable (`cooldown`, `charge`, `stacks`,
+ * `hp_pct`), causing the 1st `[Tab]` keypress to lock the highlighted front-row foe in place.
+ */
+export function hasAutoBackRowSnipeDivergence(
+  state:
+    | Readonly<
+        Pick<RunState, 'party'> & {
+          readonly battle?: Pick<NonNullable<RunState['battle']>, 'skillCooldowns'> | null;
+        }
+      >
+    | null
+    | undefined,
+  enemies: ReadonlyArray<
+    (BackSnipeUnitCastCheckLike & { readonly row?: 'front' | 'back' }) | null | undefined
+  >,
+  selectedIndex: number,
+  hasManualTargetSelection: boolean,
+): boolean {
+  if (hasManualTargetSelection) {
+    return false;
+  }
+  const currentTarget = enemies[selectedIndex];
+  if (
+    currentTarget == null ||
+    typeof currentTarget.hp !== 'number' ||
+    !Number.isFinite(currentTarget.hp) ||
+    currentTarget.hp <= 0 ||
+    currentTarget.row !== 'front'
+  ) {
+    return false;
+  }
+  let firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null = null;
+  for (let i = 0; i < enemies.length; i += 1) {
+    if (i === selectedIndex) {
+      continue;
+    }
+    const foe = enemies[i];
+    if (
+      foe != null &&
+      typeof foe.hp === 'number' &&
+      Number.isFinite(foe.hp) &&
+      foe.hp > 0 &&
+      foe.row === 'back'
+    ) {
+      firstLivingBackEnemy = foe;
+      break;
+    }
+  }
+  if (firstLivingBackEnemy === null) {
+    return false;
+  }
+  const members = state?.party?.members;
+  const activeIdx = state?.party?.activeIndex;
+  if (
+    !Array.isArray(members) ||
+    typeof activeIdx !== 'number' ||
+    !Number.isInteger(activeIdx) ||
+    activeIdx < 0 ||
+    activeIdx >= members.length
+  ) {
+    return false;
+  }
+  const activeMember = members[activeIdx];
+  if (
+    activeMember == null ||
+    typeof activeMember.hp !== 'number' ||
+    !Number.isFinite(activeMember.hp) ||
+    activeMember.hp <= 0 ||
+    !Array.isArray(activeMember.skillIds)
+  ) {
+    return false;
+  }
+  const skillCooldowns = state?.battle?.skillCooldowns;
+  let activeSlotIdx = 0;
+  for (let i = 0; i < activeMember.skillIds.length; i += 1) {
+    const skillId = activeMember.skillIds[i];
+    if (typeof skillId !== 'string' || skillId.trim().length === 0) {
+      continue;
+    }
+    const def = SKILL_BY_ID.get(skillId);
+    if (def !== undefined && def.trigger !== 'active') {
+      continue;
+    }
+    if (activeSlotIdx >= MAX_PLAYER_ACTIVE_SKILL_SLOTS) {
+      break;
+    }
+    activeSlotIdx += 1;
+    if (
+      def !== undefined &&
+      ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId) &&
+      isActiveBackSnipeSkillCastableNow(activeMember, def, skillCooldowns, firstLivingBackEnemy)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes exact `[Tab]` keypresses required by live `ExploreScene.cycleBattleTarget()` (`[R105-Play-1]` + `[R110-5]`)
+ * to lock `desiredIdx` with `hasManualTargetSelection = true` starting from `(currentIdx, hasManualTargetSelection)`.
+ */
+export function computeBattleTabPresses(
+  state:
+    | Readonly<
+        Pick<RunState, 'party'> & {
+          readonly battle?: Pick<NonNullable<RunState['battle']>, 'skillCooldowns'> | null;
+        }
+      >
+    | null
+    | undefined,
+  enemies: ReadonlyArray<
+    (BackSnipeUnitCastCheckLike & { readonly row?: 'front' | 'back' }) | null | undefined
+  >,
+  currentIdx: number,
+  desiredIdx: number,
+  hasManualTargetSelection: boolean,
+): number {
+  const livingIndices: number[] = [];
+  for (let i = 0; i < enemies.length; i += 1) {
+    const foe = enemies[i];
+    if (foe != null && typeof foe.hp === 'number' && Number.isFinite(foe.hp) && foe.hp > 0) {
+      livingIndices.push(i);
+    }
+  }
+  if (livingIndices.length === 0) {
+    return 0;
+  }
+  const curPos = livingIndices.indexOf(currentIdx);
+  const dstPos = livingIndices.indexOf(desiredIdx);
+  if (curPos < 0 || dstPos < 0) {
+    return 0;
+  }
+  const firstTabLocksCurrent = hasAutoBackRowSnipeDivergence(
+    state,
+    enemies,
+    currentIdx,
+    hasManualTargetSelection,
+  );
+  if (desiredIdx === currentIdx) {
+    if (hasManualTargetSelection || livingIndices.length < 2) {
+      return 0;
+    }
+    return firstTabLocksCurrent ? 1 : livingIndices.length;
+  }
+  const cycleSteps = (dstPos - curPos + livingIndices.length) % livingIndices.length;
+  return cycleSteps + (firstTabLocksCurrent ? 1 : 0);
 }
 
 /**
@@ -1397,18 +1685,20 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     }
   }
   const emitTabsToTarget = (desiredIdx: number): void => {
-    if (selectedTargetIndex === desiredIdx) return;
-    const curPos = livingIndices.indexOf(selectedTargetIndex);
-    const dstPos = livingIndices.indexOf(desiredIdx);
-    if (curPos >= 0 && dstPos >= 0 && dstPos !== curPos) {
-      const tabCount = (dstPos - curPos + livingIndices.length) % livingIndices.length;
-      for (let t = 0; t < tabCount; t += 1) {
-        prefixKeys.push('Tab');
-      }
-      mirror.selectedTargetIndex = desiredIdx;
-      mirror.hasManualTargetSelection = true;
-      selectedTargetIndex = desiredIdx;
+    const tabCount = computeBattleTabPresses(
+      state,
+      enemies,
+      selectedTargetIndex,
+      desiredIdx,
+      mirror.hasManualTargetSelection,
+    );
+    if (tabCount <= 0) return;
+    for (let t = 0; t < tabCount; t += 1) {
+      prefixKeys.push('Tab');
     }
+    mirror.selectedTargetIndex = desiredIdx;
+    mirror.hasManualTargetSelection = true;
+    selectedTargetIndex = desiredIdx;
   };
 
   // Snapshot target focus before Section 2 boss-charge Tab cycling so Section 4c bench switches
@@ -1533,7 +1823,17 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     if (keepAutoBackClearAdds) {
       // Auto back-row skill already interrupts via `clear_adds` with 0 Tabs; do NOT wrap-Tab onto boss!
     } else if (clearAddsTargetIdx !== null) {
-      emitTabsToTarget(clearAddsTargetIdx);
+      if (
+        clearAddsTargetIdx !== selectedTargetIndex ||
+        hasAutoBackRowSnipeDivergence(
+          state,
+          enemies,
+          selectedTargetIndex,
+          mirror.hasManualTargetSelection,
+        )
+      ) {
+        emitTabsToTarget(clearAddsTargetIdx);
+      }
     } else if (lockTargetOnChargingBoss) {
       if (selectedTargetIndex !== activeBossCharge.bossIndex) {
         emitTabsToTarget(activeBossCharge.bossIndex);
@@ -1541,7 +1841,8 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         // When a front charging boss is already at index 0 alongside a living back add,
         // `hasManualTargetSelection=false` lets `rowTarget: 'back'` skills (e.g. `ember_wisp`)
         // auto-snipe the back add instead of hitting/interrupting the charging boss.
-        // Cycle Tab around all living foes (`livingIndices.length` presses) ONLY if doing so
+        // Lock the front boss via `emitTabsToTarget` (1 Tab under `[R105-Play-1]` back-snipe
+        // divergence, or `livingIndices.length` wrap-Tabs otherwise) ONLY if doing so
         // never sacrifices an auto back-snipe interrupt or boss KO.
         let anyAutoInterruptWithoutManual = false;
         let anyManualAdvantage = false;
@@ -1615,12 +1916,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
           }
         }
         if (anyManualAdvantage && !anyAutoInterruptWithoutManual) {
-          for (let t = 0; t < livingIndices.length; t += 1) {
-            prefixKeys.push('Tab');
-          }
-          mirror.selectedTargetIndex = activeBossCharge.bossIndex;
-          mirror.hasManualTargetSelection = true;
-          selectedTargetIndex = activeBossCharge.bossIndex;
+          emitTabsToTarget(activeBossCharge.bossIndex);
         }
       }
     }
@@ -1652,17 +1948,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         return isEnemyPactConditionAchievable(state, foe, foeFactors);
       });
       if (unboundIdx !== undefined) {
-        const curPos = livingIndices.indexOf(selectedTargetIndex);
-        const desiredPos = livingIndices.indexOf(unboundIdx);
-        if (curPos >= 0 && desiredPos >= 0 && desiredPos !== curPos) {
-          const tabCount = (desiredPos - curPos + livingIndices.length) % livingIndices.length;
-          for (let t = 0; t < tabCount; t += 1) {
-            prefixKeys.push('Tab');
-          }
-          mirror.selectedTargetIndex = unboundIdx;
-          mirror.hasManualTargetSelection = true;
-          selectedTargetIndex = unboundIdx;
-        }
+        emitTabsToTarget(unboundIdx);
       }
     }
   }

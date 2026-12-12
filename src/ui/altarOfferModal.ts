@@ -877,30 +877,58 @@ export function mountAltarOfferModal(
         }
       }
 
+      type DialogRelation =
+        | { readonly kind: 'nested'; readonly otherAbove: boolean }
+        | { readonly kind: 'sibling'; readonly selfZ: number; readonly otherZ: number };
+
       const compareAgainstDialog = (
         other: unknown,
         fallbackBoundary: unknown,
-      ): { readonly selfZ: number; readonly otherZ: number } => {
-        const stopBoundary = findLowestCommonAncestor(dialog, other) ?? fallbackBoundary;
+      ): DialogRelation => {
+        const lca = findLowestCommonAncestor(dialog, other);
+        if (lca === other) {
+          const selfRelZ = getEffectiveZIndex(dialog, lca) ?? 0;
+          return { kind: 'nested', otherAbove: selfRelZ < 0 };
+        }
+        if (lca === dialog) {
+          const otherRelZ = getEffectiveZIndex(other, lca) ?? 0;
+          return { kind: 'nested', otherAbove: otherRelZ >= 0 };
+        }
+        const stopBoundary = lca ?? fallbackBoundary;
         return {
+          kind: 'sibling',
           selfZ: getEffectiveZIndex(dialog, stopBoundary) ?? 0,
           otherZ: getEffectiveZIndex(other, stopBoundary) ?? 0,
         };
       };
 
-      let dialogs: ArrayLike<Element> | null = null;
-      try {
-        const qsa = (
-          container as { readonly querySelectorAll?: (selector: string) => ArrayLike<Element> }
-        ).querySelectorAll;
-        if (typeof qsa === 'function') {
-          dialogs = qsa.call(container, '[role="dialog"]');
+      const scanDialogList = (
+        root: unknown,
+        fallbackBoundary: unknown,
+      ): {
+        readonly foundSelf: boolean;
+        readonly selfIdx: number;
+        readonly activeDialogIdx: number;
+        readonly snapshot: readonly (HTMLElement | undefined)[];
+        readonly boundary: unknown;
+      } | null => {
+        if (root === null || root === undefined || typeof root !== 'object') {
+          return null;
         }
-      } catch {
-        dialogs = null;
-      }
-
-      if (dialogs !== null && dialogs !== undefined) {
+        let dialogs: ArrayLike<Element> | null | undefined = null;
+        try {
+          const qsa = (
+            root as { readonly querySelectorAll?: (selector: string) => ArrayLike<Element> }
+          ).querySelectorAll;
+          if (typeof qsa === 'function') {
+            dialogs = qsa.call(root, '[role="dialog"]');
+          }
+        } catch {
+          dialogs = null;
+        }
+        if (dialogs === null || dialogs === undefined) {
+          return null;
+        }
         let dialogCount = 0;
         try {
           const rawLen = dialogs.length;
@@ -931,44 +959,70 @@ export function mountAltarOfferModal(
             activeDialogIdx = i;
           }
         }
-        if (selfIdx >= 0) {
-          let activeDialogCompared: { readonly selfZ: number; readonly otherZ: number } | null =
-            null;
-          for (let i = 0; i < snapshot.length; i += 1) {
-            const dlg = snapshot[i];
-            if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
-              continue;
+        return {
+          foundSelf: selfIdx >= 0,
+          selfIdx,
+          activeDialogIdx,
+          snapshot,
+          boundary: fallbackBoundary,
+        };
+      };
+
+      const docScan =
+        typeof document !== 'undefined' && document !== null
+          ? scanDialogList(document, null)
+          : null;
+      const scan =
+        docScan !== null && docScan.foundSelf
+          ? docScan
+          : scanDialogList(container, container);
+
+      if (scan !== null && scan.foundSelf) {
+        let activeDialogRel: DialogRelation | null = null;
+        for (let i = 0; i < scan.snapshot.length; i += 1) {
+          const dlg = scan.snapshot[i];
+          if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
+            continue;
+          }
+          const rel = compareAgainstDialog(dlg, scan.boundary);
+          if (i === scan.activeDialogIdx) {
+            activeDialogRel = rel;
+          }
+          if (rel.kind === 'nested') {
+            if (rel.otherAbove) {
+              return true;
             }
-            const compared = compareAgainstDialog(dlg, container);
-            if (i === activeDialogIdx) {
-              activeDialogCompared = compared;
+          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
+            return true;
+          }
+        }
+        if (activeDialog !== null && activeDialog !== dialog) {
+          if (scan.activeDialogIdx < 0) {
+            if (isElementVisible(activeDialog)) {
+              const rel = compareAgainstDialog(activeDialog, null);
+              if (rel.kind === 'nested') {
+                return rel.otherAbove;
+              }
+              return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
             }
-            if (
-              compared.otherZ > compared.selfZ ||
-              (compared.otherZ === compared.selfZ && i > selfIdx)
-            ) {
+          } else if (allowSameZEarlierActive && activeDialogRel !== null) {
+            if (activeDialogRel.kind === 'nested') {
+              return activeDialogRel.otherAbove;
+            }
+            if (activeDialogRel.otherZ >= activeDialogRel.selfZ) {
               return true;
             }
           }
-          if (activeDialog !== null && activeDialog !== dialog) {
-            if (activeDialogIdx < 0) {
-              if (isElementVisible(activeDialog)) {
-                const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
-                return otherZ >= selfZ;
-              }
-            } else if (allowSameZEarlierActive && activeDialogCompared !== null) {
-              if (activeDialogCompared.otherZ >= activeDialogCompared.selfZ) {
-                return true;
-              }
-            }
-          }
-          return false;
         }
+        return false;
       }
 
       if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
-        const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
-        return otherZ >= selfZ;
+        const rel = compareAgainstDialog(activeDialog, null);
+        if (rel.kind === 'nested') {
+          return rel.otherAbove;
+        }
+        return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
       }
       return false;
     } catch {
@@ -1212,20 +1266,35 @@ export function mountAltarOfferModal(
       createEl('span', 'nc-altar-section-label nc-altar-section-label--downside', '▼ 血祭代价'),
     );
     const clampSuffix = offer.anyClampedToOneHp ? '；已有夜兽触发 1 气血保底。' : '。';
-    downsideBox.appendChild(
-      createEl(
-        'p',
-        'nc-altar-cost-summary',
-        `全队存活 ${safeLiving} 兽各献最大气血 ${safePct}%（共损 ${safeTotalSacrificed} 气血，保底留 1 气血不致死）${clampSuffix}`,
-      ),
-    );
+    const costSummaryText = `全队存活 ${safeLiving} 兽各献最大气血 ${safePct}%（共损 ${safeTotalSacrificed} 气血，保底留 1 气血不致死）${clampSuffix}`;
+    const costSummaryEl = createEl('p', 'nc-altar-cost-summary');
+    const altarCostTokenRe = /(最大气血\s*\d+%|共损\s*\d+\s*气血|\d+\s*气血)/g;
+    let costLastIdx = 0;
+    let costMatch: RegExpExecArray | null;
+    while ((costMatch = altarCostTokenRe.exec(costSummaryText)) !== null) {
+      if (costMatch.index > costLastIdx) {
+        costSummaryEl.appendChild(
+          createEl('span', 'nc-altar-text-seg', costSummaryText.slice(costLastIdx, costMatch.index)),
+        );
+      }
+      costSummaryEl.appendChild(createEl('span', 'nc-nowrap-token', costMatch[0]));
+      costLastIdx = costMatch.index + costMatch[0].length;
+    }
+    if (costLastIdx === 0) {
+      costSummaryEl.textContent = costSummaryText;
+    } else if (costLastIdx < costSummaryText.length) {
+      costSummaryEl.appendChild(
+        createEl('span', 'nc-altar-text-seg', costSummaryText.slice(costLastIdx)),
+      );
+    }
+    downsideBox.appendChild(costSummaryEl);
 
     const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
     const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
     const hasVitalityHeal =
       resolvedVitalityHeal !== null && resolvedVitalityHeal > 0 && safeLiving > 0;
     if (previews.length > 0) {
-      const stripParts: string[] = [];
+      const stripEntries: Array<{ readonly name: string; readonly hpDelta: string }> = [];
       const tooltipParts: string[] = [];
       for (let i = 0; i < previews.length; i += 1) {
         const member = previews[i];
@@ -1239,10 +1308,10 @@ export function mountAltarOfferModal(
         const desiredLoss = Math.max(1, Math.floor((maxHp * safePct) / 100));
         const clampTag =
           afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp) ? '(保底)' : '';
-        stripParts.push(`${member.name} ${curHp}→${afterHp}${clampTag}`);
+        stripEntries.push({ name: member.name, hpDelta: `${curHp}→${afterHp}${clampTag}` });
         tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
       }
-      if (stripParts.length > 0) {
+      if (stripEntries.length > 0) {
         const stripPrefix = hasVitalityHeal ? '血祭先损：' : '血祭后：';
         const stripRowEl = createEl('div', 'nc-altar-member-strip-row');
         const stripRowStyle = getWritableStyle(stripRowEl);
@@ -1269,7 +1338,17 @@ export function mountAltarOfferModal(
             // Ignore read-only/frozen inline style stubs.
           }
         }
-        const stripEl = createEl('p', 'nc-altar-member-strip nc-num', stripParts.join(' · '));
+        const stripEl = createEl('p', 'nc-altar-member-strip nc-num');
+        for (let i = 0; i < stripEntries.length; i += 1) {
+          const entry = stripEntries[i]!;
+          if (i > 0) {
+            stripEl.appendChild(createEl('span', 'nc-altar-member-sep', ' · '));
+          }
+          const tokenEl = createEl('span', 'nc-altar-member-token');
+          tokenEl.appendChild(createEl('span', 'nc-altar-member-name', `${entry.name} `));
+          tokenEl.appendChild(createEl('span', 'nc-nowrap-token', entry.hpDelta));
+          stripEl.appendChild(tokenEl);
+        }
         const stripStyle = getWritableStyle(stripEl);
         if (stripStyle !== null) {
           try {

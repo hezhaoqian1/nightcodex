@@ -862,22 +862,51 @@ describe('[R47-4b] Standalone drawCorrodeTideOverlay clears all scratch buffers 
       ).toThrow();
       expect(sealThrowRec.getSaveDepth()).toBe(0);
 
-      // Case 3: Throw inside Pass 2c patrol lantern beacon (disable Pass 2b sconce so Pass 2c executes
-      // collectVisiblePatrolLanterns -> drawPatrolLanternBeacon aura fill before throwing on beacon stroke)
+      // Case 3a: Throw inside Pass 2a-seal (3F drawSealCourtAmbientOverlay Pass A stroke)
       disposeTileCaches();
       const patrolView = buildCorridorRoomView({
         floor: 3,
         patrolLantern: true,
         disableSconce: true,
       });
-      const patrolThrowRec = createRecordingCtx({ throwOnStroke: true });
+      const sealAmbientThrowRec = createRecordingCtx({ throwOnStroke: true });
+      expect(() =>
+        drawDungeonViewport(sealAmbientThrowRec.ctx, patrolView, VIEWPORT.width, VIEWPORT.height, 0.5),
+      ).toThrow();
+      expect(sealAmbientThrowRec.getSaveDepth()).toBe(0);
+
+      // Case 3b: Throw inside Pass 2c patrol lantern beacon (disable Pass 2b sconce and skip exact
+      // Pass 2a-seal stroke count so Pass 2c executes collectVisiblePatrolLanterns ->
+      // drawPatrolLanternBeacon circular aura fill before throwing on beacon stroke)
+      disposeTileCaches();
+      const patrolRefRec = createRecordingCtx();
+      drawDungeonViewport(patrolRefRec.ctx, patrolView, VIEWPORT.width, VIEWPORT.height, 0.5);
+      expect(patrolRefRec.getSaveDepth()).toBe(0);
+      const beaconAuraIdx = patrolRefRec.ops.findIndex(
+        (o) =>
+          o.op === 'fill' &&
+          o.style === PALETTE.amberPrimary &&
+          o.geometry.startsWith('A'),
+      );
+      expect(beaconAuraIdx).toBeGreaterThanOrEqual(0);
+      const prePass2cStrokeCount = patrolRefRec.ops
+        .slice(0, beaconAuraIdx)
+        .filter((o) => o.op === 'stroke').length;
+
+      disposeTileCaches();
+      const patrolThrowRec = createRecordingCtx({ throwOnStrokeAfter: prePass2cStrokeCount });
       expect(() =>
         drawDungeonViewport(patrolThrowRec.ctx, patrolView, VIEWPORT.width, VIEWPORT.height, 0.5),
       ).toThrow();
       expect(patrolThrowRec.getSaveDepth()).toBe(0);
       expect(
-        patrolThrowRec.ops.some((o) => o.op === 'fill' && o.style === PALETTE.amberPrimary),
-        'Case 3 must enter Pass 2c drawPatrolLanternBeacon aura fill before throwing on stroke',
+        patrolThrowRec.ops.some(
+          (o) =>
+            o.op === 'fill' &&
+            o.style === PALETTE.amberPrimary &&
+            o.geometry.startsWith('A'),
+        ),
+        'Case 3 must enter Pass 2c drawPatrolLanternBeacon circular aura fill before throwing on stroke',
       ).toBe(true);
 
       // Case 4: Throw inside Pass 3 drawLightPoolsForClip (disable Pass 2b sconce so drawImage #1 is static blit,
@@ -905,8 +934,13 @@ describe('[R47-4b] Standalone drawCorrodeTideOverlay clears all scratch buffers 
       expect(lightThrowRec.getSaveDepth()).toBe(0);
       expect(lightThrowRec.ctx.globalCompositeOperation).toBe('source-over');
       expect(
-        lightThrowRec.ops.some((o) => o.op === 'fill' && o.style === PALETTE.amberPrimary),
-        'Case 4 must complete Pass 2c drawPatrolLanternBeacon aura fill before Pass 3 throws',
+        lightThrowRec.ops.some(
+          (o) =>
+            o.op === 'fill' &&
+            o.style === PALETTE.amberPrimary &&
+            o.geometry.startsWith('A'),
+        ),
+        'Case 4 must complete Pass 2c drawPatrolLanternBeacon circular aura fill before Pass 3 throws',
       ).toBe(true);
       expect(
         lightThrowRec.ops.some((o) => o.op === 'stroke' && o.style === FLOOR_THEMES[3].palette.wallTrimStrong),

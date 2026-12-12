@@ -2171,6 +2171,290 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       expect(g.connections.size, 'R22-5: all mid-build gains must be disconnected').toBe(0);
     }
   });
+
+  it('R23-2 (P1): re-entrant audio.dispose() triggered by victim eviction inside trackVoice() never leaks the 25th activeVoice', () => {
+    const ctxEvict = new TestAudioContext(48000, 1.0);
+    const audioEvict = new NightcodexAudio({ createContext: () => ctxEvict.asAudioContext() });
+    expect(audioEvict.unlock()).toBe(true);
+    const evictInternals = viewInternals(audioEvict);
+
+    // Fill activeVoices to exact MAX_ACTIVE_VOICES (24) without ending any voice
+    for (let i = 0; i < 24; i += 1) {
+      ctxEvict.advanceTime(0.45);
+      expect(audioEvict.playCue('unit-defeat')).toBe(true);
+    }
+    expect(evictInternals.activeVoices.size).toBe(24);
+
+    // Sabotage oldest active voice's first oscillator stop() to invoke audioEvict.dispose() re-entrantly
+    const oldestOsc = ctxEvict.oscillators[0]!;
+    let triggeredDispose = false;
+    oldestOsc.stop = () => {
+      if (!triggeredDispose) {
+        triggeredDispose = true;
+        audioEvict.dispose();
+      }
+    };
+
+    // 25th voice triggers trackVoice() eviction of oldest voice -> re-entrant dispose()
+    ctxEvict.advanceTime(0.45);
+    expect(
+      audioEvict.playCue('unit-defeat'),
+      'R23-2: 25th voice must return false when victim eviction triggers re-entrant audio.dispose()',
+    ).toBe(false);
+    expect(triggeredDispose).toBe(true);
+    expect(
+      evictInternals.activeVoices.size,
+      'R23-2: disposed engine must never add the 25th voice into activeVoices',
+    ).toBe(0);
+    expect(evictInternals.staticSfxFilterInUse!.size).toBe(0);
+    for (const s of ctxEvict.sources) {
+      expect(s.connections.size, 'R23-2: every source must be disconnected after re-entrant dispose').toBe(0);
+    }
+    for (const f of ctxEvict.filters) {
+      expect(f.connections.size, 'R23-2: every filter must be disconnected after re-entrant dispose').toBe(0);
+    }
+    for (const g of ctxEvict.gains) {
+      expect(g.connections.size, 'R23-2: every gain must be disconnected after re-entrant dispose').toBe(0);
+    }
+  });
+
+  it('R108-Play-2: pools static post-envelope eventVoices (blocked-thud, wait-settle) and secret-reveal (slabLp) filters into staticSfxFilters with zero direct-source wiring or param automation', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewInternals(audio);
+
+    const flushEnded = (srcStart: number): void => {
+      for (const s of ctx.sources.slice(srcStart)) {
+        s.triggerEnded();
+      }
+    };
+
+    const warmAndMeasureSteady = (
+      label: string,
+      play: () => boolean,
+      expectedFirstCallFilters: number,
+      expectedSteadyFilters: number,
+    ): void => {
+      let firstDelta = -1;
+      for (let i = 0; i < 2; i += 1) {
+        ctx.advanceTime(0.45);
+        const f0 = ctx.filters.length;
+        const s0 = ctx.sources.length;
+        expect(play(), `${label} warm #${i + 1}`).toBe(true);
+        if (i === 0) {
+          firstDelta = ctx.filters.length - f0;
+        }
+        flushEnded(s0);
+      }
+      expect(firstDelta, `${label} uncached 1st-call filter count`).toBe(expectedFirstCallFilters);
+
+      ctx.advanceTime(0.45);
+      const fSteady = ctx.filters.length;
+      const sSteady = ctx.sources.length;
+      expect(play(), `${label} steady #3`).toBe(true);
+      expect(
+        ctx.filters.length - fSteady,
+        `${label} steady-state new BiquadFilterNode count (1 pooled static filter saved)`,
+      ).toBe(expectedSteadyFilters);
+      flushEnded(sSteady);
+    };
+
+    // Blocked thud (wall): thudLp static -> drops from 2 filters (thudLp + bp) to 1!
+    warmAndMeasureSteady(
+      'blocked-thud(wall)',
+      () => audio.playBlockedThudSfx({ kind: 'wall' }),
+      2,
+      1,
+    );
+    // Blocked thud (rejected): thudLp static -> drops from 3 filters (thudLp + 2x bp) to 2!
+    warmAndMeasureSteady(
+      'blocked-thud(rejected)',
+      () => audio.playBlockedThudSfx({ kind: 'rejected' }),
+      3,
+      2,
+    );
+    // Wait settle: settleLp static -> drops from 2 filters (settleLp + bp) to 1!
+    warmAndMeasureSteady('wait-settle', () => audio.playWaitSettleSfx(), 2, 1);
+    // Secret reveal: slabLp static -> drops from 3 filters (crunchBp + slabLp + shimmerLp) to 2!
+    warmAndMeasureSteady('secret-reveal', () => audio.playSecretRevealSfx(), 3, 2);
+
+    // Swept eventVoices (e.g. shield-gain) MUST keep swept master LP outside staticSfxFilters
+    ctx.advanceTime(0.45);
+    const cachedBeforeShield = internals.staticSfxFilters!.size;
+    for (let i = 0; i < 3; i += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playShieldGainSfx({ element: 'wood' })).toBe(true);
+      flushEnded(s0);
+    }
+    expect(internals.staticSfxFilters!.size).toBe(cachedBeforeShield);
+
+    // Core invariants across all promoted cached filters:
+    // 0 AudioParam automation events, 0 disconnects while live, bounded <= 32, 0 direct source connections
+    const cachedFilters = [
+      ...(internals.staticSfxFilters?.values() ?? []),
+    ] as unknown as TestBiquadFilterNode[];
+    expect(cachedFilters.length).toBeGreaterThanOrEqual(4);
+    expect(cachedFilters.length).toBeLessThanOrEqual(32);
+    const cachedSet = new Set<unknown>(cachedFilters);
+    for (const f of cachedFilters) {
+      expect(f.frequency.events).toHaveLength(0);
+      expect(f.Q.events).toHaveLength(0);
+      expect(f.disconnectCount).toBe(0);
+    }
+    for (const src of ctx.sources) {
+      for (const dst of src.everConnectedTo) {
+        expect(
+          cachedSet.has(dst),
+          `AudioScheduledSourceNode (${src.kind}) must never connect directly to a cached static filter`,
+        ).toBe(false);
+      }
+    }
+
+    // Aggregate allocation savings across 20x each cue (baseline: 20*(2+3+2+3)=200 -> pooled: 20*(1+2+1+2)=120, -40%)
+    const fltBeforeRun = ctx.filters.length;
+    for (let i = 0; i < 20; i += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playBlockedThudSfx({ kind: 'wall' })).toBe(true);
+      flushEnded(s0);
+      ctx.advanceTime(0.45);
+      const s1 = ctx.sources.length;
+      expect(audio.playBlockedThudSfx({ kind: 'rejected' })).toBe(true);
+      flushEnded(s1);
+      ctx.advanceTime(0.45);
+      const s2 = ctx.sources.length;
+      expect(audio.playWaitSettleSfx()).toBe(true);
+      flushEnded(s2);
+      ctx.advanceTime(0.45);
+      const s3 = ctx.sources.length;
+      expect(audio.playSecretRevealSfx()).toBe(true);
+      flushEnded(s3);
+    }
+    expect(ctx.filters.length - fltBeforeRun).toBe(120);
+
+    audio.dispose();
+    expect(internals.staticSfxFilters!.size).toBe(0);
+    for (const f of cachedFilters) {
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+    }
+  });
+
+  it('R24-2 (P1): re-entrant stopAllSfx() or dispose() during trackVoice() source.onended binding never binds onended onto subsequent disposed sources', () => {
+    // Case A: s0.onended setter triggers stopAllSfx() (this.disposed stays false, voice.disposed flips true)
+    const ctxStop = new TestAudioContext(48000, 1.0);
+    const audioStop = new NightcodexAudio({ createContext: () => ctxStop.asAudioContext() });
+    expect(audioStop.unlock()).toBe(true);
+    const stopInternals = viewInternals(audioStop);
+
+    const origCreateOsc = ctxStop.createOscillator.bind(ctxStop);
+    let createdOscIdx = 0;
+    let s1OnendedSets = 0;
+    let triggeredStopAll = false;
+    ctxStop.createOscillator = () => {
+      const osc = origCreateOsc();
+      const idx = createdOscIdx;
+      createdOscIdx += 1;
+      if (idx === 0) {
+        let backing: (() => void) | null = null;
+        Object.defineProperty(osc, 'onended', {
+          get: () => backing,
+          set: (fn: (() => void) | null) => {
+            backing = fn;
+            if (fn !== null && !triggeredStopAll) {
+              triggeredStopAll = true;
+              audioStop.stopAllSfx();
+            }
+          },
+          configurable: true,
+        });
+      } else if (idx === 1) {
+        let backing: (() => void) | null = null;
+        Object.defineProperty(osc, 'onended', {
+          get: () => backing,
+          set: (fn: (() => void) | null) => {
+            if (fn !== null) {
+              s1OnendedSets += 1;
+            }
+            backing = fn;
+          },
+          configurable: true,
+        });
+      }
+      return osc;
+    };
+
+    expect(audioStop.playCue('unit-defeat')).toBe(true);
+    expect(triggeredStopAll).toBe(true);
+    expect(stopInternals.activeVoices.size).toBe(0);
+    expect(
+      s1OnendedSets,
+      'R24-2 Case A: trackVoice must stop binding onended to s1 after re-entrant stopAllSfx() disposed voice',
+    ).toBe(0);
+    for (const s of ctxStop.sources) {
+      expect(s.onended, 'R24-2 Case A: zero leaked onended closures after re-entrant stopAllSfx()').toBeNull();
+      expect(s.connections.size).toBe(0);
+    }
+    audioStop.dispose();
+
+    // Case B: s0.onended setter triggers audio.dispose() (both this.disposed and voice.disposed flip true)
+    const ctxDisp = new TestAudioContext(48000, 1.0);
+    const audioDisp = new NightcodexAudio({ createContext: () => ctxDisp.asAudioContext() });
+    expect(audioDisp.unlock()).toBe(true);
+    const dispInternals = viewInternals(audioDisp);
+
+    const origCreateOsc2 = ctxDisp.createOscillator.bind(ctxDisp);
+    let createdOscIdx2 = 0;
+    let s1OnendedSets2 = 0;
+    let triggeredDispose = false;
+    ctxDisp.createOscillator = () => {
+      const osc = origCreateOsc2();
+      const idx = createdOscIdx2;
+      createdOscIdx2 += 1;
+      if (idx === 0) {
+        let backing: (() => void) | null = null;
+        Object.defineProperty(osc, 'onended', {
+          get: () => backing,
+          set: (fn: (() => void) | null) => {
+            backing = fn;
+            if (fn !== null && !triggeredDispose) {
+              triggeredDispose = true;
+              audioDisp.dispose();
+            }
+          },
+          configurable: true,
+        });
+      } else if (idx === 1) {
+        let backing: (() => void) | null = null;
+        Object.defineProperty(osc, 'onended', {
+          get: () => backing,
+          set: (fn: (() => void) | null) => {
+            if (fn !== null) {
+              s1OnendedSets2 += 1;
+            }
+            backing = fn;
+          },
+          configurable: true,
+        });
+      }
+      return osc;
+    };
+
+    expect(audioDisp.playCue('unit-defeat')).toBe(false);
+    expect(triggeredDispose).toBe(true);
+    expect(dispInternals.activeVoices.size).toBe(0);
+    expect(dispInternals.staticSfxFilterInUse!.size).toBe(0);
+    expect(
+      s1OnendedSets2,
+      'R24-2 Case B: trackVoice must not mutate s1.onended after re-entrant audio.dispose()',
+    ).toBe(0);
+    for (const s of ctxDisp.sources) {
+      expect(s.onended, 'R24-2 Case B: zero leaked onended closures after re-entrant dispose()').toBeNull();
+      expect(s.connections.size).toBe(0);
+    }
+  });
 });
 
 // =============================================================================

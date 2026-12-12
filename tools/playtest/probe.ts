@@ -152,6 +152,7 @@ export interface UiLayoutOverflowSample {
     | 'whisper_overflow'
     | 'synergy_strip_overflow'
     | 'synergy_pill_clipped'
+    | 'synergy_overflow_cue_missing'
     | 'coach_strip_overflow'
     | 'pact_replace_affix_clipped'
     | 'floor_chip_overflow'
@@ -1379,15 +1380,27 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (typeof synergyStripEl.getBoundingClientRect === 'function') {
           try {
             const stripRect = synergyStripEl.getBoundingClientRect();
-            const viewportRight =
+            const hasMeasuredStripRect = Boolean(
+              stripRect &&
+                Number.isFinite(stripRect.right) &&
+                Number.isFinite(stripRect.width) &&
+                stripRect.width > 0,
+            );
+            const windowViewportRight =
               typeof window !== 'undefined' &&
               Number.isFinite(window.innerWidth) &&
               window.innerWidth > 0
                 ? window.innerWidth
-                : stripRect.right;
+                : 0;
             const visibleRight =
-              stripRect.right > 0 ? Math.min(stripRect.right, viewportRight) : viewportRight;
-            if (visibleRight > 0) {
+              hasMeasuredStripRect && stripRect.right > 0
+                ? windowViewportRight > 0
+                  ? Math.min(stripRect.right, windowViewportRight)
+                  : stripRect.right
+                : windowViewportRight;
+            if (visibleRight > 0 || hasMeasuredStripRect) {
+              let stripClippedPillCount = 0;
+              let maxStripClippedPillRight = -Infinity;
               for (let i = 0; i < activePillEls.length; i += 1) {
                 const pEl = activePillEls[i];
                 if (
@@ -1399,7 +1412,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                   continue;
                 }
                 const pr = pEl.getBoundingClientRect();
-                if (pr.width > 0 && pr.right > visibleRight + 2) {
+                if (!pr || !Number.isFinite(pr.width) || pr.width <= 0 || !Number.isFinite(pr.right)) {
+                  continue;
+                }
+                if (visibleRight > 0 && pr.right > visibleRight + 2) {
                   uiLayoutOverflows.push({
                     kind: 'synergy_pill_clipped',
                     selector: '.nc-synergy-strip .nc-synergy-pill',
@@ -1408,6 +1424,93 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     clientPx: Math.round(visibleRight),
                     sampleText: String(pEl.textContent || '').trim().slice(0, 48),
                   });
+                }
+                if (hasMeasuredStripRect && pr.right > stripRect.right + 2) {
+                  stripClippedPillCount += 1;
+                  if (pr.right > maxStripClippedPillRight) {
+                    maxStripClippedPillRight = pr.right;
+                  }
+                }
+              }
+              // @mon-ui R69-B7W (113ac1e9) [R107-Play-1] + @mon-core [R115-6] overflow cue contract:
+              // whenever >=1 synergy pill overflows the strip itself (pr.right > stripRect.right + 2,
+              // matching src/ui/hud.ts syncSynergyStripOverflow), .nc-synergy-strip--overflow AND a
+              // visible, non-empty, unclipped .nc-relic-header .nc-synergy-overflow-cue MUST be active!
+              if (stripClippedPillCount > 0) {
+                const hasOverflowClass =
+                  synergyStripEl.classList &&
+                  typeof synergyStripEl.classList.contains === 'function'
+                    ? Boolean(synergyStripEl.classList.contains('nc-synergy-strip--overflow'))
+                    : typeof synergyStripEl.className === 'string' &&
+                      /(?:^|\\s)nc-synergy-strip--overflow(?:\\s|$)/.test(synergyStripEl.className);
+                const relicHeaderEl = document.querySelector('.nc-relic-header');
+                const cueEl =
+                  (relicHeaderEl && typeof relicHeaderEl.querySelector === 'function'
+                    ? relicHeaderEl.querySelector('.nc-synergy-overflow-cue')
+                    : null) || document.querySelector('.nc-relic-header .nc-synergy-overflow-cue');
+                const cueVisible = Boolean(
+                  cueEl &&
+                    !cueEl.hidden &&
+                    !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+                );
+                const cueText = cueVisible ? String(cueEl.textContent || '').trim() : '';
+                if (!hasOverflowClass) {
+                  uiLayoutOverflows.push({
+                    kind: 'synergy_overflow_cue_missing',
+                    selector: '.nc-synergy-strip',
+                    axis: 'x',
+                    scrollPx: Math.round(maxStripClippedPillRight),
+                    clientPx: Math.round(stripRect.right),
+                    sampleText: 'missing nc-synergy-strip--overflow class',
+                  });
+                } else if (!cueVisible || cueText.length === 0) {
+                  uiLayoutOverflows.push({
+                    kind: 'synergy_overflow_cue_missing',
+                    selector: '.nc-relic-header .nc-synergy-overflow-cue',
+                    axis: 'x',
+                    scrollPx: Math.round(maxStripClippedPillRight),
+                    clientPx: Math.round(stripRect.right),
+                    sampleText: !cueEl
+                      ? 'missing .nc-synergy-overflow-cue'
+                      : !cueVisible
+                        ? 'hidden .nc-synergy-overflow-cue'
+                        : 'blank .nc-synergy-overflow-cue',
+                  });
+                } else if (typeof cueEl.getBoundingClientRect === 'function') {
+                  const cueRect = cueEl.getBoundingClientRect();
+                  const headerRect =
+                    relicHeaderEl && typeof relicHeaderEl.getBoundingClientRect === 'function'
+                      ? relicHeaderEl.getBoundingClientRect()
+                      : null;
+                  const headerVisibleRight =
+                    headerRect && Number.isFinite(headerRect.right) && headerRect.right > 0
+                      ? windowViewportRight > 0
+                        ? Math.min(headerRect.right, windowViewportRight)
+                        : headerRect.right
+                      : windowViewportRight;
+                  if (!cueRect || !Number.isFinite(cueRect.width) || cueRect.width <= 0) {
+                    uiLayoutOverflows.push({
+                      kind: 'synergy_overflow_cue_missing',
+                      selector: '.nc-relic-header .nc-synergy-overflow-cue',
+                      axis: 'x',
+                      scrollPx: Math.round(maxStripClippedPillRight),
+                      clientPx: Math.round(headerVisibleRight),
+                      sampleText: 'zero-width cue: ' + cueText.slice(0, 32),
+                    });
+                  } else if (
+                    Number.isFinite(cueRect.right) &&
+                    headerVisibleRight > 0 &&
+                    cueRect.right > headerVisibleRight + 2
+                  ) {
+                    uiLayoutOverflows.push({
+                      kind: 'synergy_overflow_cue_missing',
+                      selector: '.nc-relic-header .nc-synergy-overflow-cue',
+                      axis: 'x',
+                      scrollPx: Math.round(cueRect.right),
+                      clientPx: Math.round(headerVisibleRight),
+                      sampleText: 'clipped cue: ' + cueText.slice(0, 36),
+                    });
+                  }
                 }
               }
             }

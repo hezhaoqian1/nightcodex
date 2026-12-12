@@ -86,6 +86,7 @@ import {
   drawBossHudBar,
   getBossPresentationMeta,
   prewarmBossStageGraphics,
+  releaseBossStageContextCaches,
   resolveBossHudLayout,
   type BossHudHpTrail,
 } from '../render/bossStage';
@@ -205,6 +206,7 @@ import {
   type SecretRoomNode,
   type ShrineNode,
   type SimEvent,
+  type SkillDef,
   type SpeciesDef,
   type StarterCreatureSpec,
   type TileKind,
@@ -1336,6 +1338,10 @@ interface StageHudRect {
 }
 
 const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
+const MAX_PLAYER_ACTIVE_SKILL_SLOTS = 3;
+const SKILL_DEF_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
+  CONTENT_PACK.skills.map((sk) => [sk.id, sk]),
+);
 interface SkillDetonateHighlightMeta {
   readonly isAoe: boolean;
   readonly baseDamageHitsBeforeDetonate: number;
@@ -1428,6 +1434,130 @@ const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
     )
     .map((sk) => sk.id),
 );
+
+interface BackSnipeUnitCastCheckLike {
+  readonly uid?: string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly charge?: number;
+  readonly weakness?: number;
+  readonly statuses?: ReadonlyArray<
+    { readonly id?: string; readonly stacks?: number } | null | undefined
+  >;
+}
+
+function readStatusStacksForBackSnipeCastCheck(
+  unit: BackSnipeUnitCastCheckLike | null | undefined,
+  statusId: string,
+): number {
+  if (unit == null) {
+    return 0;
+  }
+  if (statusId === 'weakness') {
+    return typeof unit.weakness === 'number' && Number.isFinite(unit.weakness) && unit.weakness > 0
+      ? Math.min(5, Math.floor(unit.weakness))
+      : 0;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    const st = unit.statuses[i];
+    if (
+      st != null &&
+      st.id === statusId &&
+      typeof st.stacks === 'number' &&
+      Number.isFinite(st.stacks) &&
+      st.stacks > 0
+    ) {
+      total = Math.min(99, total + Math.floor(st.stacks));
+    }
+  }
+  return total;
+}
+
+function isActiveBackSnipeSkillCastableNow(
+  activeMember: BackSnipeUnitCastCheckLike,
+  def: SkillDef,
+  skillCooldowns: Readonly<Record<string, number>> | null | undefined,
+  firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null,
+): boolean {
+  if (def.trigger !== 'active') {
+    return false;
+  }
+  if (
+    skillCooldowns != null &&
+    typeof skillCooldowns === 'object' &&
+    !Array.isArray(skillCooldowns) &&
+    typeof activeMember.uid === 'string' &&
+    activeMember.uid.length > 0
+  ) {
+    const cdKey = `${activeMember.uid}:${def.id}`;
+    if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+      const rawCd = skillCooldowns[cdKey];
+      if (
+        rawCd !== undefined &&
+        rawCd !== null &&
+        (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
+  if (cost === undefined || cost.type === 'none') {
+    return true;
+  }
+  if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
+    return false;
+  }
+  if (cost.type === 'cooldown') {
+    return true;
+  }
+  const costAmount = cost.amount > 0 ? Math.floor(cost.amount) : 0;
+  if (costAmount <= 0) {
+    return true;
+  }
+  switch (cost.type) {
+    case 'charge':
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    case 'stacks': {
+      const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+      if (statusId.length > 0 && cost.from !== undefined) {
+        const holder = cost.from === 'self' ? activeMember : firstLivingBackEnemy;
+        return readStatusStacksForBackSnipeCastCheck(holder, statusId) >= costAmount;
+      }
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    }
+    case 'hp_pct': {
+      if (
+        typeof activeMember.maxHp !== 'number' ||
+        !Number.isFinite(activeMember.maxHp) ||
+        activeMember.maxHp <= 0 ||
+        typeof activeMember.hp !== 'number' ||
+        !Number.isFinite(activeMember.hp) ||
+        activeMember.hp <= 0
+      ) {
+        return false;
+      }
+      const clampedBp = Math.min(10000, costAmount);
+      const hpCost = Math.max(1, Math.floor((activeMember.maxHp * clampedBp) / 10000));
+      return activeMember.hp > hpCost;
+    }
+    default:
+      return true;
+  }
+}
 const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
   CONTENT_PACK.skills
     .filter(
@@ -1499,6 +1629,26 @@ const PIERCE_HIT_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
   return map;
 })();
 const RELIC_DEF_BY_ID = new Map(CONTENT_PACK.relics.map((relic) => [relic.id, relic] as const));
+const RELIC_SYNERGY_TAG_ORDER = [
+  'corrode',
+  'ember',
+  'echo',
+  'seal',
+  'bond',
+  'breaker',
+  'sustain',
+  'burst',
+] as const;
+const RELIC_SYNERGY_TAG_INDEX_BY_NAME: Readonly<Record<string, number>> = Object.freeze({
+  corrode: 0,
+  ember: 1,
+  echo: 2,
+  seal: 3,
+  bond: 4,
+  breaker: 5,
+  sustain: 6,
+  burst: 7,
+});
 const MAX_TRAIL_POINTS = 6;
 const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
 const MAX_DELTA_SEC = 0.05;
@@ -2777,6 +2927,71 @@ function findLastValidRelicId(relics: unknown): string | undefined {
   return undefined;
 }
 
+function isCodexChangeSeenOnly(prev: CodexSnapshot, next: CodexSnapshot): boolean {
+  if (prev === next || prev == null || next == null || typeof prev !== 'object' || typeof next !== 'object') {
+    return false;
+  }
+  if (
+    prev.pactedSpeciesCount !== next.pactedSpeciesCount ||
+    prev.totalSpeciesCount !== next.totalSpeciesCount ||
+    prev.globalBonusBp !== next.globalBonusBp
+  ) {
+    return false;
+  }
+  const prevEntries = prev.entries;
+  const nextEntries = next.entries;
+  if (
+    prevEntries == null ||
+    nextEntries == null ||
+    typeof prevEntries !== 'object' ||
+    typeof nextEntries !== 'object'
+  ) {
+    return false;
+  }
+  const prevKeys = Object.keys(prevEntries);
+  for (let i = 0; i < prevKeys.length; i += 1) {
+    const key = prevKeys[i]!;
+    if (!Object.prototype.hasOwnProperty.call(nextEntries, key)) {
+      return false;
+    }
+  }
+  const nextKeys = Object.keys(nextEntries);
+  let anySeenDiff = false;
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i]!;
+    const p = Object.prototype.hasOwnProperty.call(prevEntries, key) ? prevEntries[key] : undefined;
+    const n = nextEntries[key];
+    if (p === n) {
+      continue;
+    }
+    if (n == null || typeof n !== 'object') {
+      return false;
+    }
+    if (p != null && typeof p !== 'object') {
+      return false;
+    }
+    const pPacted = p != null ? p.pactedCount : 0;
+    if (pPacted !== n.pactedCount) {
+      return false;
+    }
+    const pAff = p != null && Array.isArray(p.discoveredAffixes) ? p.discoveredAffixes : EMPTY_STRING_ARRAY;
+    const nAff = Array.isArray(n.discoveredAffixes) ? n.discoveredAffixes : null;
+    if (nAff === null || pAff.length !== nAff.length) {
+      return false;
+    }
+    for (let j = 0; j < nAff.length; j += 1) {
+      if (pAff[j] !== nAff[j]) {
+        return false;
+      }
+    }
+    const pSeen = p != null ? p.seenCount : 0;
+    if (pSeen !== n.seenCount) {
+      anySeenDiff = true;
+    }
+  }
+  return anySeenDiff;
+}
+
 function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): boolean {
   const rawRelics = state?.relics;
   if (!Array.isArray(rawRelics) || rawRelics.length === 0) {
@@ -2864,8 +3079,26 @@ function willCorrodeTideSurgeAfterSteps(
 
 // Pre-allocated zero-GC BFS scratch buffers (resized atomically up to MAX_EXPLORE_AUTOWALK_GRID_CELLS).
 let autoWalkBfsCapacity = 4096;
+const MAX_EXPLORE_DISENGAGE_GRACE_STEPS = 3;
+
+function getExploreEncounterDisengageGraceSteps(enc: EncounterNode): number {
+  const raw = enc.disengageGraceSteps;
+  if (
+    enc.resolved === false &&
+    enc.tier !== 'boss' &&
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw > 0
+  ) {
+    return raw > MAX_EXPLORE_DISENGAGE_GRACE_STEPS ? MAX_EXPLORE_DISENGAGE_GRACE_STEPS : raw;
+  }
+  return 0;
+}
+
 let autoWalkBfsVisitedStamp = new Uint32Array(autoWalkBfsCapacity);
 let autoWalkBfsHazardStamp = new Uint32Array(autoWalkBfsCapacity);
+let autoWalkBfsGraceStamp = new Uint32Array(autoWalkBfsCapacity);
+let autoWalkBfsGraceMaxStep = new Uint8Array(autoWalkBfsCapacity);
 let autoWalkBfsQueue = new Int32Array(autoWalkBfsCapacity);
 let autoWalkBfsParentIdx = new Int32Array(autoWalkBfsCapacity);
 let autoWalkBfsParentDir = new Uint8Array(autoWalkBfsCapacity);
@@ -2892,15 +3125,19 @@ function ensureAutoWalkBfsCapacity(requiredCells: number): boolean {
     nextCap = MAX_EXPLORE_AUTOWALK_GRID_CELLS;
   }
   try {
-    // Allocate all 6 buffers into locals first so a thrown RangeError never corrupts static state.
+    // Allocate all 8 buffers into locals first so a thrown RangeError never corrupts static state.
     const nextVisitedStamp = new Uint32Array(nextCap);
     const nextHazardStamp = new Uint32Array(nextCap);
+    const nextGraceStamp = new Uint32Array(nextCap);
+    const nextGraceMaxStep = new Uint8Array(nextCap);
     const nextQueue = new Int32Array(nextCap);
     const nextParentIdx = new Int32Array(nextCap);
     const nextParentDir = new Uint8Array(nextCap);
     const nextDist = new Uint16Array(nextCap);
     autoWalkBfsVisitedStamp = nextVisitedStamp;
     autoWalkBfsHazardStamp = nextHazardStamp;
+    autoWalkBfsGraceStamp = nextGraceStamp;
+    autoWalkBfsGraceMaxStep = nextGraceMaxStep;
     autoWalkBfsQueue = nextQueue;
     autoWalkBfsParentIdx = nextParentIdx;
     autoWalkBfsParentDir = nextParentDir;
@@ -3052,6 +3289,7 @@ export function computeExploreAutoWalkPath(
   autoWalkBfsHazardToken += 1;
   if (autoWalkBfsHazardToken >= 0xfffffff0) {
     autoWalkBfsHazardStamp.fill(0);
+    autoWalkBfsGraceStamp.fill(0);
     autoWalkBfsHazardToken = 1;
   }
   const hazardToken = autoWalkBfsHazardToken;
@@ -3108,17 +3346,30 @@ export function computeExploreAutoWalkPath(
           idx !== targetIdx &&
           (visible !== null ? visible[idx] === true : !requireVisibleMask)
         ) {
-          autoWalkBfsHazardStamp[idx] = hazardToken;
-          if (enc.aiState === 'chasing') {
-            for (let dirCode = 0; dirCode < 4; dirCode += 1) {
-              const nx = enc.pos.x + EXPLORE_AUTOWALK_DX[dirCode]!;
-              const ny = enc.pos.y + EXPLORE_AUTOWALK_DY[dirCode]!;
-              if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-                continue;
+          const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
+          if (graceSteps >= 2) {
+            if (autoWalkBfsHazardStamp[idx] !== hazardToken) {
+              const maxStep = graceSteps - 1;
+              if (autoWalkBfsGraceStamp[idx] !== hazardToken) {
+                autoWalkBfsGraceStamp[idx] = hazardToken;
+                autoWalkBfsGraceMaxStep[idx] = maxStep;
+              } else if (maxStep < autoWalkBfsGraceMaxStep[idx]!) {
+                autoWalkBfsGraceMaxStep[idx] = maxStep;
               }
-              const nIdx = ny * width + nx;
-              if (nIdx !== startIdx && nIdx !== targetIdx) {
-                autoWalkBfsHazardStamp[nIdx] = hazardToken;
+            }
+          } else {
+            autoWalkBfsHazardStamp[idx] = hazardToken;
+            if (enc.aiState === 'chasing') {
+              for (let dirCode = 0; dirCode < 4; dirCode += 1) {
+                const nx = enc.pos.x + EXPLORE_AUTOWALK_DX[dirCode]!;
+                const ny = enc.pos.y + EXPLORE_AUTOWALK_DY[dirCode]!;
+                if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                  continue;
+                }
+                const nIdx = ny * width + nx;
+                if (nIdx !== startIdx && nIdx !== targetIdx) {
+                  autoWalkBfsHazardStamp[nIdx] = hazardToken;
+                }
               }
             }
           }
@@ -3174,6 +3425,12 @@ export function computeExploreAutoWalkPath(
         continue;
       }
       if (autoWalkBfsHazardStamp[nIdx] === hazardToken) {
+        continue;
+      }
+      if (
+        autoWalkBfsGraceStamp[nIdx] === hazardToken &&
+        nextDist > autoWalkBfsGraceMaxStep[nIdx]!
+      ) {
         continue;
       }
       if (
@@ -3537,14 +3794,20 @@ export function classifyExploreHoverTileKind(
       if (visibleMask[encIdx] !== true) {
         continue;
       }
+      const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
       if (enc.pos.x === tileX && enc.pos.y === tileY) {
-        return 'hazard';
+        if (graceSteps < 2 || effectiveSteps > graceSteps - 1) {
+          return 'hazard';
+        }
+        continue;
       }
       if (
         enc.aiState === 'chasing' &&
         Math.abs(enc.pos.x - tileX) + Math.abs(enc.pos.y - tileY) <= 1
       ) {
-        return 'hazard';
+        if (graceSteps < 2 || effectiveSteps > graceSteps - 1) {
+          return 'hazard';
+        }
       }
     }
   }
@@ -6289,6 +6552,12 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly chasingTrails = new Map<string, Point[]>();
   private readonly knownChasingEncounterIds = new Set<string>();
+  private readonly knownRelicSynergyThresholds = new Map<string, number>();
+  private lastSyncedRelicSynergyRelics: RunState['relics'] | null = null;
+  private lastSyncedRelicSynergyCount = -1;
+  private readonly nextRelicSynergyTagsScratch = new Set<string>();
+  private readonly seenRelicSynergyIdsScratch = new Set<string>();
+  private readonly relicSynergyTagCountsScratch = new Int32Array(RELIC_SYNERGY_TAG_ORDER.length);
   private pendingNewChaseAlert = false;
   private readonly pactedEncounterIds = new Set<string>();
   private activeBattleEncounterId: string | null = null;
@@ -6492,6 +6761,7 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
   private exploreLeadSwapWhisper: string | null = null;
+  private battleTargetLockWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private readonly foeTrailHoldRemainingSecByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
@@ -6525,6 +6795,8 @@ export class ExploreScene extends Phaser.Scene {
   private saveWriteFailed = false;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private metaSaveDirty = false;
+  private pendingMetaSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private audioPrefsDirty = false;
   private pendingAudioPrefsTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -7710,6 +7982,9 @@ export class ExploreScene extends Phaser.Scene {
         if (visibleMask[encIdx] !== true) {
           continue;
         }
+        if (getExploreEncounterDisengageGraceSteps(enc) >= 2) {
+          continue;
+        }
         const sameTile = enc.pos.x === nextX && enc.pos.y === nextY;
         if (sameTile) {
           if (
@@ -8539,6 +8814,7 @@ export class ExploreScene extends Phaser.Scene {
       safeRun(() => releaseCreatureContextCache(restoredCtx));
       safeRun(() => releaseTileContextCaches(restoredCtx));
       safeRun(() => disposeBattleStageAtmosphereCaches(restoredCtx));
+      safeRun(() => releaseBossStageContextCaches(restoredCtx));
       safeRun(() => releaseVfxContextCaches(restoredCtx));
     }
     safeRun(() => releaseTileFloorCache());
@@ -9130,6 +9406,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.seedKnownChasingEncountersFromState(this.runState);
+    this.seedKnownRelicSynergyThresholdsFromState(this.runState);
     this.currentVm = this.readSnapshot();
     this.lastDungeonSource = this.currentVm.dungeon;
     const initialFloorTheme =
@@ -9173,6 +9450,7 @@ export class ExploreScene extends Phaser.Scene {
     this.cleanedUp = false;
     this.sceneCreated = true;
     this.seedKnownChasingEncountersFromState(this.runState);
+    this.seedKnownRelicSynergyThresholdsFromState(this.runState);
     if (this.audioDisposed) {
       const recreatedAudioPrefs = this.readCurrentAudioPreferences();
       this.audio = new NightcodexAudio({
@@ -11977,6 +12255,22 @@ export class ExploreScene extends Phaser.Scene {
       this.redrawStage();
       didRedraw = true;
     }
+    if (this.pendingBattleBackdropPrebake) {
+      if (this.currentVm?.phase !== 'battle' || this.battleBackdropCanvas === null) {
+        this.pendingBattleBackdropPrebake = false;
+      } else {
+        const curEntSnap =
+          typeof this.battleEntrance?.getSnapshot === 'function'
+            ? this.battleEntrance.getSnapshot()
+            : null;
+        const stillInExploreEntrance =
+          curEntSnap != null && curEntSnap.active && curEntSnap.renderScene === 'explore';
+        if (!stillInExploreEntrance || !wasStageDirty) {
+          this.pendingBattleBackdropPrebake = false;
+          this.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+        }
+      }
+    }
     if (this.gpuWarmupReleaseFrames > 0) {
       if (this.gpuWarmupBlitCompleted || !this.canBlitToStage()) {
         // Only count down & release gpuWarmupCanvas after at least one real 1x1 GPU upload blit
@@ -12171,6 +12465,7 @@ export class ExploreScene extends Phaser.Scene {
     if (battle == null || !Array.isArray(battle.foes) || battle.foes.length === 0) {
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
+      this.battleTargetLockWhisper = null;
       return 0;
     }
     let livingFoeCount = 0;
@@ -12182,6 +12477,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (livingFoeCount < 2) {
       this.hasManualTargetSelection = false;
+      this.battleTargetLockWhisper = null;
     }
     const current = battle.foes[this.selectedTargetIndex];
     if (isBattleUnitObject(current) && Number.isFinite(current.hp) && current.hp > 0) {
@@ -12196,12 +12492,13 @@ export class ExploreScene extends Phaser.Scene {
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
     this.hasManualTargetSelection = false;
+    this.battleTargetLockWhisper = null;
     return nextIdx;
   }
 
   private hasAutoBackRowSnipeDivergence(
     enemies: ReadonlyArray<
-      { readonly hp?: number; readonly row?: 'front' | 'back' } | null | undefined
+      (BackSnipeUnitCastCheckLike & { readonly row?: 'front' | 'back' }) | null | undefined
     >,
     selectedIndex: number,
   ): boolean {
@@ -12218,7 +12515,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return false;
     }
-    let hasLivingBackEnemy = false;
+    let firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null = null;
     for (let i = 0; i < enemies.length; i += 1) {
       if (i === selectedIndex) {
         continue;
@@ -12231,11 +12528,11 @@ export class ExploreScene extends Phaser.Scene {
         foe.hp > 0 &&
         foe.row === 'back'
       ) {
-        hasLivingBackEnemy = true;
+        firstLivingBackEnemy = foe;
         break;
       }
     }
-    if (!hasLivingBackEnemy) {
+    if (firstLivingBackEnemy === null) {
       return false;
     }
     const members = this.runState?.party?.members;
@@ -12259,9 +12556,26 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return false;
     }
+    const skillCooldowns = this.runState?.battle?.skillCooldowns;
+    let activeSlotIdx = 0;
     for (let i = 0; i < activeMember.skillIds.length; i += 1) {
       const skillId = activeMember.skillIds[i];
-      if (typeof skillId === 'string' && ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId)) {
+      if (typeof skillId !== 'string' || skillId.trim().length === 0) {
+        continue;
+      }
+      const def = SKILL_DEF_BY_ID.get(skillId);
+      if (def !== undefined && def.trigger !== 'active') {
+        continue;
+      }
+      if (activeSlotIdx >= MAX_PLAYER_ACTIVE_SKILL_SLOTS) {
+        break;
+      }
+      activeSlotIdx += 1;
+      if (
+        def !== undefined &&
+        ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId) &&
+        isActiveBackSnipeSkillCastableNow(activeMember, def, skillCooldowns, firstLivingBackEnemy)
+      ) {
         return true;
       }
     }
@@ -12282,6 +12596,7 @@ export class ExploreScene extends Phaser.Scene {
     if (!Array.isArray(enemies)) {
       this.hasManualTargetSelection = false;
       this.selectedTargetIndex = 0;
+      this.battleTargetLockWhisper = null;
       return;
     }
     const livingIndices: number[] = [];
@@ -12293,6 +12608,7 @@ export class ExploreScene extends Phaser.Scene {
     if (livingIndices.length < 2) {
       this.hasManualTargetSelection = false;
       this.selectedTargetIndex = livingIndices[0] ?? 0;
+      this.battleTargetLockWhisper = null;
       return;
     }
     const curPos = livingIndices.indexOf(this.selectedTargetIndex);
@@ -12301,10 +12617,14 @@ export class ExploreScene extends Phaser.Scene {
       curPos >= 0 &&
       this.hasAutoBackRowSnipeDivergence(enemies, this.selectedTargetIndex)
     ) {
-      // [R105-Play-1]: When an unlocked front-row foe is implicitly highlighted while the active
-      // unit's `rowTarget === 'back'` skill would auto-snipe a living back-row enemy, first [Tab]
-      // locks the highlighted front-row foe in 1 keypress instead of cycling away from it.
-      this.selectBattleTarget(this.selectedTargetIndex);
+      // [R105-Play-1] / [R110-Play-2]: When an unlocked front-row foe is implicitly highlighted while
+      // an active castable [J]/[K]/[L] `rowTarget === 'back'` skill would auto-snipe a living back-row
+      // enemy, first [Tab] locks the highlighted front-row foe in 1 keypress with concise feedback.
+      const lockWhisper =
+        this.runState.battle.isBoss === true
+          ? '已锁定前排目标（再按 [Tab] 切换护卫）'
+          : '已锁定前排目标（再按 [Tab] 切换后排）';
+      this.selectBattleTarget(this.selectedTargetIndex, lockWhisper);
       return;
     }
     const nextPos = curPos >= 0 ? (curPos + 1) % livingIndices.length : 0;
@@ -12315,7 +12635,7 @@ export class ExploreScene extends Phaser.Scene {
     this.selectBattleTarget(nextTargetIdx);
   }
 
-  private selectBattleTarget(targetIndex: number): void {
+  private selectBattleTarget(targetIndex: number, targetLockWhisper: string | null = null): void {
     if (this.isPreview || this.runState?.phase !== 'battle' || this.runState.battle === null) {
       return;
     }
@@ -12366,6 +12686,7 @@ export class ExploreScene extends Phaser.Scene {
     const targetChanged = this.selectedTargetIndex !== targetIndex || wasBackSnipeRetarget;
     this.selectedTargetIndex = targetIndex;
     this.hasManualTargetSelection = true;
+    this.battleTargetLockWhisper = targetLockWhisper;
     if (targetChanged) {
       this.lastDispatchedBattleTurnAction = null;
       this.lastDispatchedBattleActorUid = null;
@@ -12494,6 +12815,12 @@ export class ExploreScene extends Phaser.Scene {
     let latestEventLine: string | null | undefined;
     if (this.exploreLeadSwapWhisper !== null) {
       latestEventLine = this.exploreLeadSwapWhisper;
+    } else if (
+      snapshot.phase === 'battle' &&
+      typeof this.battleTargetLockWhisper === 'string' &&
+      this.battleTargetLockWhisper.length > 0
+    ) {
+      latestEventLine = this.battleTargetLockWhisper;
     } else if (
       typeof sanitizedSnapshotWhisper === 'string' &&
       sanitizedSnapshotWhisper.includes('尚未满足稀有结契条件') &&
@@ -12666,6 +12993,44 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private cancelPendingMetaSave(): void {
+    if (this.pendingMetaSaveTimer != null) {
+      clearTimeout(this.pendingMetaSaveTimer);
+      this.pendingMetaSaveTimer = null;
+    }
+  }
+
+  private scheduleDebouncedMetaSave(): void {
+    this.metaSaveDirty = true;
+    this.cancelPendingMetaSave();
+    this.pendingMetaSaveTimer = setTimeout(() => {
+      this.pendingMetaSaveTimer = null;
+      if (!this.metaSaveDirty || this.cleanedUp || !this.persistMeta || this.metaProgress === null) {
+        return;
+      }
+      this.metaSaveDirty = false;
+      const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+        content: CONTENT_PACK,
+      });
+      if (metaWrite.ok) {
+        const wasFailed = this.saveWriteFailed;
+        this.hasSavedProgress = true;
+        this.saveWriteFailed = false;
+        if (wasFailed) {
+          this.saveNotice = null;
+          this.refreshViewModel();
+        }
+      } else {
+        this.saveWriteFailed = true;
+        this.saveNotice = {
+          tone: 'warn',
+          text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+        };
+        this.refreshViewModel();
+      }
+    }, 350);
+  }
+
   private scheduleDebouncedRunSave(): void {
     this.runSaveDirty = true;
     // True debounce: reset the timer on every explore step and defer synchronous
@@ -12723,6 +13088,8 @@ export class ExploreScene extends Phaser.Scene {
   private flushSaveSilently(): void {
     this.cancelPendingRunSave();
     this.runSaveDirty = false;
+    this.cancelPendingMetaSave();
+    this.metaSaveDirty = false;
     if (this.isPreview || this.runState === null || (!this.persistRun && !this.persistMeta)) {
       return;
     }
@@ -12776,6 +13143,8 @@ export class ExploreScene extends Phaser.Scene {
   private flushSaveManually(): void {
     this.cancelPendingRunSave();
     this.runSaveDirty = false;
+    this.cancelPendingMetaSave();
+    this.metaSaveDirty = false;
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -12927,7 +13296,7 @@ export class ExploreScene extends Phaser.Scene {
     );
     if (
       (layoutChanged || this.battleSynergyHudBoundsDirty) &&
-      this.hasResolvedBattleSynergyHudBounds &&
+      (this.hasResolvedBattleSynergyHudBounds || this.isLiveRafLoopRunning()) &&
       (hudVm.phase === 'battle' || this.battleOutroView != null || this.cachedSynergyHudInBattle)
     ) {
       this.scheduleBattleRelicSynergyHudBoundsRefresh();
@@ -12988,6 +13357,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pactConditionBlockedBinding = null;
       this.pactConditionBlockedTargetUid = null;
       this.pactFailedWhisperMode = 'none';
+      this.battleTargetLockWhisper = null;
     }
     const nextFloorTheme =
       this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
@@ -13009,9 +13379,21 @@ export class ExploreScene extends Phaser.Scene {
       this.clearExploreHoverPreview();
     }
     if (this.pendingBattleBackdropPrebake) {
-      this.pendingBattleBackdropPrebake = false;
-      if (this.battleBackdropCanvas !== null) {
-        this.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      const entSnap =
+        typeof this.battleEntrance?.getSnapshot === 'function'
+          ? this.battleEntrance.getSnapshot()
+          : null;
+      const deferDuringExploreEntrance =
+        this.isLiveRafLoopRunning() &&
+        this.currentVm?.phase === 'battle' &&
+        entSnap != null &&
+        entSnap.active &&
+        entSnap.renderScene === 'explore';
+      if (!deferDuringExploreEntrance) {
+        this.pendingBattleBackdropPrebake = false;
+        if (this.battleBackdropCanvas !== null) {
+          this.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+        }
       }
     }
     this.syncHudPresentation();
@@ -13308,6 +13690,136 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private fillRelicSynergyCountsIntoScratch(relics: RunState['relics']): Int32Array {
+    const counts =
+      this.relicSynergyTagCountsScratch ?? new Int32Array(RELIC_SYNERGY_TAG_ORDER.length);
+    counts.fill(0);
+    const seenRelicIds = this.seenRelicSynergyIdsScratch ?? new Set<string>();
+    seenRelicIds.clear();
+    try {
+      for (let i = 0; i < relics.length; i += 1) {
+        const relic = relics[i];
+        if (
+          relic == null ||
+          typeof relic !== 'object' ||
+          relic.active !== true ||
+          typeof relic.id !== 'string' ||
+          relic.id.length === 0 ||
+          seenRelicIds.has(relic.id)
+        ) {
+          continue;
+        }
+        seenRelicIds.add(relic.id);
+        const def = RELIC_DEF_BY_ID.get(relic.id);
+        if (def === undefined || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
+          continue;
+        }
+        let seenTagMask = 0;
+        for (let j = 0; j < def.synergyTags.length; j += 1) {
+          const rawTag: unknown = def.synergyTags[j];
+          if (
+            typeof rawTag !== 'string' ||
+            !Object.prototype.hasOwnProperty.call(RELIC_SYNERGY_TAG_INDEX_BY_NAME, rawTag)
+          ) {
+            continue;
+          }
+          const tagIdx = RELIC_SYNERGY_TAG_INDEX_BY_NAME[rawTag]!;
+          const bit = 1 << tagIdx;
+          if ((seenTagMask & bit) !== 0) {
+            continue;
+          }
+          seenTagMask |= bit;
+          counts[tagIdx] = (counts[tagIdx] ?? 0) + 1;
+        }
+      }
+    } finally {
+      seenRelicIds.clear();
+    }
+    return counts;
+  }
+
+  private seedKnownRelicSynergyThresholdsFromState(state: RunState | null): void {
+    this.knownRelicSynergyThresholds?.clear?.();
+    this.lastSyncedRelicSynergyRelics = null;
+    this.lastSyncedRelicSynergyCount = -1;
+    if (
+      this.knownRelicSynergyThresholds == null ||
+      state == null ||
+      state.relicSynergyMode !== true ||
+      !Array.isArray(state.relics) ||
+      state.relics.length < 2
+    ) {
+      return;
+    }
+    const counts = this.fillRelicSynergyCountsIntoScratch(state.relics);
+    for (let i = 0; i < RELIC_SYNERGY_TAG_ORDER.length; i += 1) {
+      const count = counts[i] ?? 0;
+      if (count < 2) {
+        continue;
+      }
+      const tag = RELIC_SYNERGY_TAG_ORDER[i]!;
+      const threshold: 2 | 3 = count >= 3 ? 3 : 2;
+      this.knownRelicSynergyThresholds.set(tag, threshold);
+    }
+    this.lastSyncedRelicSynergyRelics = state.relics;
+    this.lastSyncedRelicSynergyCount = state.relics.length;
+  }
+
+  private syncAndDetectRelicSynergyUpgrade(state: RunState | null): 2 | 3 | null {
+    if (this.knownRelicSynergyThresholds == null) {
+      return null;
+    }
+    if (
+      state == null ||
+      state.relicSynergyMode !== true ||
+      !Array.isArray(state.relics) ||
+      state.relics.length < 2
+    ) {
+      this.knownRelicSynergyThresholds.clear();
+      this.lastSyncedRelicSynergyRelics = null;
+      this.lastSyncedRelicSynergyCount = -1;
+      return null;
+    }
+    if (
+      state.relics === this.lastSyncedRelicSynergyRelics &&
+      state.relics.length === this.lastSyncedRelicSynergyCount
+    ) {
+      return null;
+    }
+    const counts = this.fillRelicSynergyCountsIntoScratch(state.relics);
+    let highestNewThreshold: 2 | 3 | null = null;
+    const nextActiveTags = this.nextRelicSynergyTagsScratch ?? new Set<string>();
+    nextActiveTags.clear();
+    try {
+      for (let i = 0; i < RELIC_SYNERGY_TAG_ORDER.length; i += 1) {
+        const count = counts[i] ?? 0;
+        if (count < 2) {
+          continue;
+        }
+        const tag = RELIC_SYNERGY_TAG_ORDER[i]!;
+        const nextThreshold: 2 | 3 = count >= 3 ? 3 : 2;
+        nextActiveTags.add(tag);
+        const prevThreshold = this.knownRelicSynergyThresholds.get(tag) ?? 0;
+        if (prevThreshold < 3 && nextThreshold >= 3) {
+          highestNewThreshold = 3;
+        } else if (prevThreshold < 2 && nextThreshold >= 2 && highestNewThreshold === null) {
+          highestNewThreshold = 2;
+        }
+        this.knownRelicSynergyThresholds.set(tag, nextThreshold);
+      }
+      for (const knownTag of this.knownRelicSynergyThresholds.keys()) {
+        if (!nextActiveTags.has(knownTag)) {
+          this.knownRelicSynergyThresholds.delete(knownTag);
+        }
+      }
+    } finally {
+      nextActiveTags.clear();
+    }
+    this.lastSyncedRelicSynergyRelics = state.relics;
+    this.lastSyncedRelicSynergyCount = state.relics.length;
+    return highestNewThreshold;
+  }
+
   private openChronicle(): void {
     if (this.chronicleModal === null) {
       return;
@@ -13404,7 +13916,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (
       this.battleSynergyHudBoundsDirty &&
-      this.hasResolvedBattleSynergyHudBounds &&
+      (this.hasResolvedBattleSynergyHudBounds || this.isLiveRafLoopRunning()) &&
       (this.currentVm?.phase === 'battle' ||
         this.battleOutroView != null ||
         this.cachedSynergyHudInBattle)
@@ -13571,9 +14083,16 @@ export class ExploreScene extends Phaser.Scene {
     this.cancelDeferredFloorPrewarm();
     this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
+    this.cancelPendingMetaSave();
+    this.metaSaveDirty = false;
     this.releaseSettlementBackdropCanvas();
     this.chasingTrails?.clear();
     this.knownChasingEncounterIds?.clear?.();
+    this.knownRelicSynergyThresholds?.clear?.();
+    this.lastSyncedRelicSynergyRelics = null;
+    this.lastSyncedRelicSynergyCount = -1;
+    this.nextRelicSynergyTagsScratch?.clear?.();
+    this.seenRelicSynergyIdsScratch?.clear?.();
     this.pendingNewChaseAlert = false;
     this.pactedEncounterIds?.clear();
     this.encounterGlides?.clear();
@@ -13764,6 +14283,8 @@ export class ExploreScene extends Phaser.Scene {
       this.persistMeta &&
       this.metaProgress !== null
     ) {
+      this.cancelPendingMetaSave();
+      this.metaSaveDirty = false;
       this.metaProgress = mergeMetaFromRun(this.metaProgress, prevState, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
@@ -13841,10 +14362,12 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.battleTargetLockWhisper = null;
     this.activeBattleEncounterId = null;
     this.lastEncounterInitiatedBy = null;
     this.chasingTrails.clear();
     this.knownChasingEncounterIds?.clear?.();
+    this.seedKnownRelicSynergyThresholdsFromState(freshRun);
     this.pendingNewChaseAlert = false;
     this.pactedEncounterIds.clear();
     this.selectedTargetIndex = 0;
@@ -13874,6 +14397,8 @@ export class ExploreScene extends Phaser.Scene {
     this.relicToastRemainingSec = 0;
     this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
+    this.cancelPendingMetaSave();
+    this.metaSaveDirty = false;
     this.releaseSettlementBackdropCanvas();
     this.invalidateSynergyHudBoundsCache(true);
     this.cancelDeferredFloorPrewarm();
@@ -13933,6 +14458,7 @@ export class ExploreScene extends Phaser.Scene {
     this.observeFunnelRunStart(freshRun, effectiveMetaRuns);
 
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+    this.audio?.playRunRelightSfx?.();
     this.refreshViewModel();
     this.syncAmbience();
     this.requestStageRedraw(false);
@@ -15686,6 +16212,8 @@ export class ExploreScene extends Phaser.Scene {
 
     if (this.persistMeta) {
       if (justTerminated) {
+        this.cancelPendingMetaSave();
+        this.metaSaveDirty = false;
         const committed = commitSettledRunToStorage(settlementBaseline, nextState, CONTENT_PACK);
         this.metaProgress = committed.meta;
         this.lastRunPrevCodexCount =
@@ -15701,23 +16229,34 @@ export class ExploreScene extends Phaser.Scene {
           anyWriteFailed = true;
         }
       } else {
-        const shouldPersistMeta =
+        const hasCriticalMetaChange =
           input.type === 'restart' ||
-          hasCodexChanged(prevState.codex, nextState.codex) ||
           hasNewRelicsSafe(this.metaProgress, nextState) ||
           nextState.floor > (this.metaProgress?.bestFloor ?? 0);
+        const codexChanged = hasCodexChanged(prevState.codex, nextState.codex);
+        const shouldPersistMeta = hasCriticalMetaChange || codexChanged;
         if (shouldPersistMeta) {
           this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
             authoritativeTotalSpecies: CONTENT_PACK.species.length,
           });
-          const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
-            content: CONTENT_PACK,
-          });
-          if (metaWrite.ok) {
-            this.hasSavedProgress = true;
-            anyWriteSucceeded = true;
+          const deferSeenOnlyMetaWrite =
+            !hasCriticalMetaChange &&
+            this.isLiveRafLoopRunning() &&
+            isCodexChangeSeenOnly(prevState.codex, nextState.codex);
+          if (deferSeenOnlyMetaWrite) {
+            this.scheduleDebouncedMetaSave();
           } else {
-            anyWriteFailed = true;
+            this.cancelPendingMetaSave();
+            this.metaSaveDirty = false;
+            const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+              content: CONTENT_PACK,
+            });
+            if (metaWrite.ok) {
+              this.hasSavedProgress = true;
+              anyWriteSucceeded = true;
+            } else {
+              anyWriteFailed = true;
+            }
           }
         }
         if (input.type === 'restart') {
@@ -15764,6 +16303,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.battleTargetLockWhisper = null;
     this.pendingNewChaseAlert = false;
     const nextEvents: readonly SimEvent[] = Array.isArray(nextState.lastEvents)
       ? nextState.lastEvents
@@ -15937,6 +16477,7 @@ export class ExploreScene extends Phaser.Scene {
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
+        this.seedKnownRelicSynergyThresholdsFromState(nextState);
       }
       this.audio?.stopAllSfx?.();
       this.battleEntrance.reset();
@@ -20188,6 +20729,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingNewChaseAlert = false;
       let playedVaultAlarmInStep = false;
       let directFirstChase = false;
+      let hadRunRestartedInStep = false;
 
       for (let i = 0; i < lastEvents.length; i += 1) {
         const ev = lastEvents[i];
@@ -20345,6 +20887,7 @@ export class ExploreScene extends Phaser.Scene {
           case 'elite_trial_entered':
             if (state.eliteTrialMode === true) {
               this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+              this.audio?.playEliteTrialSfx?.({ kind: 'enter' });
             }
             break;
           case 'elite_trial_resolved':
@@ -20355,6 +20898,7 @@ export class ExploreScene extends Phaser.Scene {
               if (!this.suppressNextEliteTrialLeaveClick) {
                 this.audio?.playCue?.('ui-click', { variant: 'focus' });
               }
+              this.audio?.playEliteTrialSfx?.({ kind: 'decline' });
             } else if (
               ev.choice === 'accept' &&
               !lastEvents.some(
@@ -20554,6 +21098,10 @@ export class ExploreScene extends Phaser.Scene {
               this.audio?.playCue?.('boss-gong');
             }
             this.audio?.playLevelUpCue?.(ev.isBossFloor ? 0.42 : 0);
+            this.audio?.playFloorDescendSfx?.({
+              floor: ev.floor,
+              isBossFloor: ev.isBossFloor,
+            });
             break;
           }
           case 'fled':
@@ -20603,10 +21151,29 @@ export class ExploreScene extends Phaser.Scene {
             if (startTier !== 'boss' || !playedBossGong) {
               this.audio?.playEncounterStartSfx?.({ tier: startTier, initiatedBy });
             }
+            if (state.eliteTrialMode === true) {
+              const hasAcceptedTrialBattle =
+                typeof state.battle?.eliteTrialId === 'string' &&
+                state.battle.eliteTrialId.trim().length > 0;
+              const hasInstantResolvedTrialAccept =
+                state.battle == null &&
+                (lastEvents.some(
+                  (e) => e != null && e.type === 'elite_trial_resolved' && e.choice === 'accept',
+                ) ||
+                  (typeof ev.encounterId === 'string' &&
+                    ev.encounterId.trim().length > 0 &&
+                    Array.isArray(state.dungeon?.eliteTrials) &&
+                    state.dungeon.eliteTrials.some((t) => t != null && t.id === ev.encounterId)));
+              if (hasAcceptedTrialBattle || hasInstantResolvedTrialAccept) {
+                this.audio?.playEliteTrialSfx?.({ kind: 'accept' });
+              }
+            }
             break;
           }
           case 'run_restarted':
+            hadRunRestartedInStep = true;
             this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+            this.audio?.playRunRelightSfx?.();
             break;
           case 'action_ignored': {
             const reason = ev.reason;
@@ -20681,6 +21248,23 @@ export class ExploreScene extends Phaser.Scene {
         !lastEvents.some((e) => e != null && e.type === 'encounter_triggered')
       ) {
         this.audio?.playVaultAlarmSfx?.({ kind: 'chase' });
+      }
+
+      if (hadRunRestartedInStep) {
+        this.seedKnownRelicSynergyThresholdsFromState(state);
+      } else {
+        const highestNewRelicSynergyThreshold = this.syncAndDetectRelicSynergyUpgrade(state);
+        if (highestNewRelicSynergyThreshold !== null) {
+          const synergyDelayMs = Math.max(maxDefeatDelayMs, bindSuccessDelayMs);
+          if (synergyDelayMs > 0) {
+            this.audio?.playRelicSynergySfx?.(
+              { tier: highestNewRelicSynergyThreshold },
+              Math.min(0.85, synergyDelayMs / 1000),
+            );
+          } else {
+            this.audio?.playRelicSynergySfx?.({ tier: highestNewRelicSynergyThreshold });
+          }
+        }
       }
     } finally {
       this.clearFeedbackScratch();
@@ -24283,6 +24867,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSecretRoomsRef === secretRooms &&
       this.battleBackdropSecretBits === secretBits
     ) {
+      this.pendingBattleBackdropPrebake = false;
       return true;
     }
     const key = this.getBackdropDungeonKey(width, height);
@@ -24300,6 +24885,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropHeight = height;
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
+      this.pendingBattleBackdropPrebake = false;
       return true;
     }
     if (
@@ -24380,6 +24966,7 @@ export class ExploreScene extends Phaser.Scene {
       if (resetBreakerOnSuccess) {
         recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
       }
+      this.pendingBattleBackdropPrebake = false;
       baked = true;
       return true;
     } catch {
@@ -25485,7 +26072,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.battleSynergyHudBoundsDirty) {
       if (
-        this.hasResolvedBattleSynergyHudBounds &&
+        (this.hasResolvedBattleSynergyHudBounds || this.isLiveRafLoopRunning()) &&
         this.scheduleBattleRelicSynergyHudBoundsRefresh()
       ) {
         return this.hasCachedBattleSynergyHudRect && this.scratchSynergyHudRect != null
@@ -26344,6 +26931,7 @@ export class ExploreScene extends Phaser.Scene {
       safeRun(() => releaseTileContextCaches(ctxToRelease));
       safeRun(() => disposeBattleEntranceCaches(ctxToRelease));
       safeRun(() => disposeBattleStageAtmosphereCaches(ctxToRelease));
+      safeRun(() => releaseBossStageContextCaches(ctxToRelease));
       safeRun(() => releaseVfxContextCaches(ctxToRelease));
     }
     zeroCanvasSafe(canvas);
@@ -27727,12 +28315,62 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const key = this.getBackdropDungeonKey(width, height);
+    const hasValidSettlementCache =
+      this.settlementBackdropCanvas != null &&
+      this.settlementBackdropCanvas.width === width &&
+      this.settlementBackdropCanvas.height === height &&
+      this.settlementBackdropKey === key;
+
+    let blittedBackdrop = false;
+    if (hasValidSettlementCache && typeof ctx.drawImage === 'function') {
+      try {
+        ctx.drawImage(this.settlementBackdropCanvas!, 0, 0);
+        blittedBackdrop = true;
+      } catch {
+        // Fall back to direct viewport + veil render when drawImage throws
+      }
+    }
+
+    const liveRaf = this.isLiveRafLoopRunning();
+    const bossBannerAnimating = this.bossStageDirector?.isActive?.() === true;
+    if (!blittedBackdrop && liveRaf) {
+      if (
+        key !== '' &&
+        this.battleBackdropCanvas != null &&
+        typeof this.battleBackdropCanvas === 'object' &&
+        this.battleBackdropCanvas.width === width &&
+        this.battleBackdropCanvas.height === height &&
+        this.battleBackdropKey === key &&
+        typeof ctx.drawImage === 'function'
+      ) {
+        if (this.settlementBackdropCanvas != null) {
+          this.releaseSettlementBackdropCanvas();
+        }
+        try {
+          ctx.drawImage(this.battleBackdropCanvas, 0, 0);
+          ctx.fillStyle = SETTLEMENT_VEIL_FILL;
+          ctx.fillRect(0, 0, width, height);
+          blittedBackdrop = true;
+        } catch {
+          // Fall through to direct viewport + veil render below without offscreen allocation
+        }
+      } else if (!bossBannerAnimating) {
+        if (this.settlementBackdropCanvas != null) {
+          this.releaseSettlementBackdropCanvas();
+        }
+        drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
+        ctx.fillStyle = SETTLEMENT_VEIL_FILL;
+        ctx.fillRect(0, 0, width, height);
+        blittedBackdrop = true;
+      }
+    }
+
+    const allowOffscreenSettlementBake = !liveRaf || bossBannerAnimating;
     if (
+      !blittedBackdrop &&
+      allowOffscreenSettlementBake &&
       typeof ctx.drawImage === 'function' &&
-      (this.settlementBackdropCanvas === null ||
-        this.settlementBackdropCanvas.width !== width ||
-        this.settlementBackdropCanvas.height !== height ||
-        this.settlementBackdropKey !== key)
+      !hasValidSettlementCache
     ) {
       if (
         typeof document === 'undefined' ||
@@ -27787,21 +28425,18 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
-    }
-
-    let blittedBackdrop = false;
-    if (
-      this.settlementBackdropCanvas !== null &&
-      this.settlementBackdropCanvas.width === width &&
-      this.settlementBackdropCanvas.height === height &&
-      this.settlementBackdropKey === key &&
-      typeof ctx.drawImage === 'function'
-    ) {
-      try {
-        ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
-        blittedBackdrop = true;
-      } catch {
-        // Fall back to direct viewport + veil render when drawImage throws
+      if (
+        this.settlementBackdropCanvas != null &&
+        this.settlementBackdropCanvas.width === width &&
+        this.settlementBackdropCanvas.height === height &&
+        this.settlementBackdropKey === key
+      ) {
+        try {
+          ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
+          blittedBackdrop = true;
+        } catch {
+          // Fall back to direct viewport + veil render when drawImage throws
+        }
       }
     }
     if (!blittedBackdrop) {
@@ -27983,10 +28618,11 @@ export class ExploreScene extends Phaser.Scene {
       safeRun(() => this.events?.off?.(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy));
     }
     safeRun(() => this.flushPendingAudioPreferences());
-    if (this.runSaveDirty) {
+    if (this.runSaveDirty || this.metaSaveDirty) {
       safeRun(() => this.flushSaveSilently());
     } else {
       safeRun(() => this.cancelPendingRunSave());
+      safeRun(() => this.cancelPendingMetaSave());
     }
     this.onboardingFunnel = null;
 
@@ -28002,6 +28638,7 @@ export class ExploreScene extends Phaser.Scene {
         safeRun(() => disposeEmblemCaches());
         safeRun(() => disposeBattleEntranceCaches());
         safeRun(() => disposeBattleStageAtmosphereCaches());
+        safeRun(() => releaseBossStageContextCaches());
         safeRun(() => releaseVfxContextCaches());
         safeRun(() => this.haloTextAtlas?.dispose());
         safeRun(() => {
@@ -28051,6 +28688,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.battleTargetLockWhisper = null;
     const mql = this.reducedMotionMql;
     this.reducedMotionMql = null;
     if (mql != null) {
@@ -28212,6 +28850,11 @@ export class ExploreScene extends Phaser.Scene {
     this.relicToastRemainingSec = 0;
     safeRun(() => this.chasingTrails?.clear?.());
     safeRun(() => this.knownChasingEncounterIds?.clear?.());
+    safeRun(() => this.knownRelicSynergyThresholds?.clear?.());
+    this.lastSyncedRelicSynergyRelics = null;
+    this.lastSyncedRelicSynergyCount = -1;
+    safeRun(() => this.nextRelicSynergyTagsScratch?.clear?.());
+    safeRun(() => this.seenRelicSynergyIdsScratch?.clear?.());
     this.pendingNewChaseAlert = false;
     safeRun(() => this.pactedEncounterIds?.clear?.());
     if (this.railSpriteCache != null) {
@@ -28281,6 +28924,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => disposeEmblemCaches());
     safeRun(() => disposeBattleEntranceCaches());
     safeRun(() => disposeBattleStageAtmosphereCaches());
+    safeRun(() => releaseBossStageContextCaches());
     safeRun(() => releaseVfxContextCaches());
     safeRun(() => this.haloTextAtlas?.dispose());
     safeRun(() => {

@@ -7502,10 +7502,11 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         },
       });
 
-      // Finding #1 [P0]: Charging front boss at bossIndex===0 + living back add + active holding
-      // `rowTarget: 'back'` skill (`ember_wisp`, water) starting at `hasManualTargetSelection=false`:
-      // MUST emit `['Tab', 'Tab', 'KeyJ']` and dispatch `{ type: 'use_skill', skillIndex: 0, targetIndex: 0 }`
-      // so `ember_wisp` hits & interrupts/KOs `f3_kiln` instead of auto-sniping the back add!
+      // Finding #1 [P0] + [R105-Play-1] (`ed948057`): Charging front boss at bossIndex===0 + living back
+      // add + active holding `rowTarget: 'back'` skill (`ember_wisp`, water) starting at
+      // `hasManualTargetSelection=false`: 1st `'Tab'` now locks the highlighted front boss directly,
+      // so bot MUST emit `['Tab', 'KeyJ']` (NOT 2 wrap-Tabs which would overshoot onto back add!)
+      // and dispatch `{ type: 'use_skill', skillIndex: 0, targetIndex: 0 }`!
       const kilnP2Front = makeEnemy('ember_kiln', 'boss-f3-kiln-p2', 'front', {
         element: 'fire',
         hp: 28,
@@ -7553,7 +7554,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(autoSnipeRes.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
       const mirrorF1 = new BattleUiMirror();
       const planF1 = decideBattleAction(f1State, mirrorF1);
-      expect(planF1.keys).toEqual(['Tab', 'Tab', 'KeyJ']);
+      expect(planF1.keys).toEqual(['Tab', 'KeyJ']);
       expect(planF1.simInput).toEqual({ type: 'use_skill', skillIndex: 0, targetIndex: 0 });
       expect(mirrorF1.hasManualTargetSelection).toBe(true);
       const afterF1 = stepShadow(f1State, planF1.simInput);

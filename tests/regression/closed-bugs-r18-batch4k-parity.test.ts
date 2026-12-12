@@ -87,8 +87,14 @@ import {
 } from '../../tools/playtest/campaign';
 import type { CdpPage } from '../../tools/playtest/cdp';
 import {
+  BATTLE_ENTRANCE_FAST_NON_BOSS_MS,
+  BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS,
+  BATTLE_ENTRANCE_MS,
+} from '../../src/render/battleEntrance';
+import {
   canTriggerMidRunReload,
   captureTaggedScreenshot,
+  resolveBattleEntranceTimings,
   validateBattleEntries,
   type BattleEntryValidationTarget,
 } from '../../tools/playtest/playthrough';
@@ -4537,7 +4543,7 @@ describe('[Guard #6][WORLD-AUD-7.1] Vault plunder alert preserves 1-turn blind-c
 // Guard #7 — Batch 7L (8bf71856 5F Final-Boss Dispersal & 50768b54 Boss Synergy Rewards)
 // =============================================================================
 
-describe('[Guard #7][8ebf28a8] 5F final-boss victory disperses remaining wild encounters & respects relicSynergyMode', () => {
+describe('[Guard #7][8ebf28a8] 5F final-boss victory disperses remaining wild encounters & post-boss bot walks straight to exit stairs', () => {
   it('disperses unresolved non-boss wild encounters on 5F final-boss defeat via stepShadow and emits encounters_dispersed', () => {
     const f5Battle = enterFloor5Boss(20029, 'corrode_fume', [
       'seal_stele',
@@ -4611,5 +4617,191 @@ describe('[Guard #7][8ebf28a8] 5F final-boss victory disperses remaining wild en
     expect(
       decideExploreAction(afterVictory, { stepsOnFloor: 15, battlesOnFloor: 3 }).reason,
     ).toBe('seek_stairs');
+  });
+});
+
+describe('[Guard #8][09c678c0] R108 fastNonBoss entrance timings & R109 flee disengageGraceSteps 2F brazier alert skip', () => {
+  it('resolveBattleEntranceTimings mirrors BattleEntranceDirector across all (preset, isBoss, fastNonBoss) modes incl. exact unlockMs/hudThresholdMs & os-reduced parity', () => {
+    const normalStd = resolveBattleEntranceTimings('normal', false, false);
+    const normalFast = resolveBattleEntranceTimings('normal', false, true);
+    const normalBossStd = resolveBattleEntranceTimings('normal', true, false);
+    const normalBossFast = resolveBattleEntranceTimings('normal', true, true);
+    const osReducedStd = resolveBattleEntranceTimings('os-reduced', false, false);
+    const osReducedFast = resolveBattleEntranceTimings('os-reduced', false, true);
+    const osReducedBoss = resolveBattleEntranceTimings('os-reduced', true, true);
+    const reducedStd = resolveBattleEntranceTimings('ui-reduced', false, false);
+    const reducedFast = resolveBattleEntranceTimings('ui-reduced', false, true);
+    const reducedBossStd = resolveBattleEntranceTimings('ui-reduced', true, false);
+    const reducedBossFast = resolveBattleEntranceTimings('ui-reduced', true, true);
+
+    expect(normalStd.expectedTotalMs).toBe(BATTLE_ENTRANCE_MS.normalTotal);
+    expect(normalFast.expectedTotalMs).toBe(BATTLE_ENTRANCE_FAST_NON_BOSS_MS.totalMs);
+    expect(reducedStd.expectedTotalMs).toBe(BATTLE_ENTRANCE_MS.reducedTotal);
+    expect(reducedFast.expectedTotalMs).toBe(BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS.totalMs);
+
+    // Pin exact fastNonBoss unlockMs & exactHudThresholdMs so regressing early unlock back to totalMs fails loudly!
+    expect(normalFast.expectedInputUnlockMs).toBe(BATTLE_ENTRANCE_FAST_NON_BOSS_MS.unlockMs);
+    expect(reducedFast.expectedInputUnlockMs).toBe(BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS.unlockMs);
+    expect(normalFast.exactHudThresholdMs).toBeLessThanOrEqual(normalFast.expectedInputUnlockMs);
+    expect(reducedFast.exactHudThresholdMs).toBeLessThanOrEqual(reducedFast.expectedInputUnlockMs);
+    expect(normalFast.expectedInputUnlockMs).toBeLessThan(normalFast.expectedTotalMs);
+    expect(reducedFast.expectedInputUnlockMs).toBeLessThan(reducedFast.expectedTotalMs);
+
+    // Snappy repeat non-boss entrance MUST be strictly faster than first battle,
+    // AND reduced motion MUST remain strictly faster than normal across both standard & fastNonBoss!
+    expect(normalFast.expectedTotalMs).toBeLessThan(normalStd.expectedTotalMs);
+    expect(reducedFast.expectedTotalMs).toBeLessThan(reducedStd.expectedTotalMs);
+    expect(reducedFast.expectedTotalMs).toBeLessThan(normalFast.expectedTotalMs);
+    expect(reducedFast.expectedInputUnlockMs).toBeLessThan(normalFast.expectedInputUnlockMs);
+
+    // `os-reduced` does NOT shorten battleEntrance animation (only `ui-reduced` sets `reducedMotion=true`),
+    // so `os-reduced` MUST stay strictly identical to `normal` across std/fast/boss.
+    expect(osReducedStd).toEqual(normalStd);
+    expect(osReducedFast).toEqual(normalFast);
+    expect(osReducedBoss).toEqual(normalBossStd);
+
+    // Boss entrances MUST ignore fastNonBoss=true in both normal and reduced presets!
+    expect(normalBossFast).toEqual(normalBossStd);
+    expect(reducedBossFast).toEqual(reducedBossStd);
+    expect(normalBossStd.expectedTotalMs).toBe(BATTLE_ENTRANCE_MS.bossTotal);
+    expect(reducedBossStd.expectedTotalMs).toBe(BATTLE_ENTRANCE_MS.reducedTotal);
+  });
+
+  it('79834737 [R108-Play-1]: igniting a 2F stele brazier skips idle encounters with active disengageGraceSteps > 0 while still alerting eligible encounters', () => {
+    // Find a deterministic Floor 2 stele_mist floor with >= 1 unlit brazier, adjacent walkable entry,
+    // and two walkable tiles at manhattan === 2 from the brazier (outside the manhattan <= 1 telegraph guard).
+    let f2Run: RunState | null = null;
+    let brazierPos: Point | null = null;
+    let brazierId = '';
+    let startPos: Point | null = null;
+    let approachDir: Direction | null = null;
+    let dist2Tiles: Point[] = [];
+
+    for (let seed = 100; seed <= 160; seed += 1) {
+      const run = createShadowRun(seed, 5);
+      const descended = stepShadow(
+        {
+          ...run,
+          dungeon: {
+            ...run.dungeon,
+            playerPos: { ...run.dungeon.stairsPos },
+            stairsUnlocked: true,
+          },
+        },
+        { type: 'descend' },
+      );
+      if (
+        descended.floor !== 2 ||
+        descended.floorTheme?.ruleId !== 'stele_mist' ||
+        !Array.isArray(descended.floorTheme.steleBraziers)
+      ) {
+        continue;
+      }
+      const isWalkable = (x: number, y: number): boolean => {
+        if (x < 0 || y < 0 || x >= descended.dungeon.width || y >= descended.dungeon.height) {
+          return false;
+        }
+        const t = descended.dungeon.tiles[y * descended.dungeon.width + x];
+        return t === 'floor' || t === 'corridor' || t === 'stairs_down';
+      };
+      for (const b of descended.floorTheme.steleBraziers) {
+        if (b.state !== 'unlit') continue;
+        let foundStart: Point | null = null;
+        let foundDir: Direction | null = null;
+        for (const d of DIRS) {
+          const px = b.pos.x - d.dx;
+          const py = b.pos.y - d.dy;
+          if (isWalkable(px, py)) {
+            foundStart = { x: px, y: py };
+            foundDir = d.dir;
+            break;
+          }
+        }
+        if (foundStart === null || foundDir === null) continue;
+        // Collect walkable tiles reachable in 2 orthogonal steps from `b.pos` (manhattan === 2)
+        const candidates: Point[] = [];
+        const seen = new Set<string>();
+        for (const d1 of DIRS) {
+          const mx = b.pos.x + d1.dx;
+          const my = b.pos.y + d1.dy;
+          if (!isWalkable(mx, my)) continue;
+          for (const d2 of DIRS) {
+            const tx = mx + d2.dx;
+            const ty = my + d2.dy;
+            const manh = Math.abs(tx - b.pos.x) + Math.abs(ty - b.pos.y);
+            const key = `${tx},${ty}`;
+            if (manh === 2 && isWalkable(tx, ty) && !seen.has(key)) {
+              seen.add(key);
+              candidates.push({ x: tx, y: ty });
+            }
+          }
+        }
+        if (candidates.length >= 2) {
+          f2Run = descended;
+          brazierPos = b.pos;
+          brazierId = b.id;
+          startPos = foundStart;
+          approachDir = foundDir;
+          dist2Tiles = candidates;
+          break;
+        }
+      }
+      if (f2Run !== null) break;
+    }
+
+    expect(f2Run).not.toBeNull();
+    expect(brazierPos).not.toBeNull();
+    expect(startPos).not.toBeNull();
+    expect(approachDir).not.toBeNull();
+    expect(dist2Tiles.length).toBeGreaterThanOrEqual(2);
+
+    // aggroRadius=1 (< manhattan=2) ensures normal sightline aggro CANNOT wake either encounter;
+    // ONLY the brazier's `alertEncountersForSteleBrazier` can alert them!
+    const disengagedEnc: EncounterNode = {
+      id: 'enc_r109_disengaged_grace',
+      pos: dist2Tiles[0]!,
+      speciesId: 'seal_ink',
+      tier: 'common',
+      resolved: false,
+      aiState: 'idle',
+      aggroRadius: 1,
+      disengageGraceSteps: 3,
+    };
+    const normalEnc: EncounterNode = {
+      id: 'enc_r109_normal_idle',
+      pos: dist2Tiles[1]!,
+      speciesId: 'echo_eave',
+      tier: 'common',
+      resolved: false,
+      aiState: 'idle',
+      aggroRadius: 1,
+    };
+    const beforeIgnite: RunState = {
+      ...f2Run!,
+      dungeon: {
+        ...f2Run!.dungeon,
+        playerPos: startPos!,
+        encounters: [disengagedEnc, normalEnc],
+      },
+    };
+    const afterIgnite = stepShadow(beforeIgnite, { type: 'move', dir: approachDir! });
+    expect(afterIgnite.phase).toBe('explore');
+    expect(afterIgnite.floorTheme?.steleBraziers?.some((b) => b.id === brazierId && b.state === 'lit')).toBe(
+      true,
+    );
+    // Assert directly on the `stele_brazier_ignited` event so same-tick `advanceEncounters`
+    // Pass 2 grace reset cannot mask a regression in `alertEncountersForSteleBrazier`!
+    const ignitedEvent = afterIgnite.lastEvents.find((ev) => ev.type === 'stele_brazier_ignited');
+    expect(ignitedEvent).toBeDefined();
+    if (ignitedEvent && ignitedEvent.type === 'stele_brazier_ignited') {
+      expect(ignitedEvent.alertedEncounterIds).toEqual([normalEnc.id]);
+    }
+    // Non-vacuous bilateral proof: eligible idle encounter at manhattan=2 IS alerted to 'chasing',
+    // while disengaged encounter at identical manhattan=2 stays 'idle' with grace decremented 3 -> 2!
+    const postDisengaged = afterIgnite.dungeon.encounters.find((e) => e.id === disengagedEnc.id);
+    const postNormal = afterIgnite.dungeon.encounters.find((e) => e.id === normalEnc.id);
+    expect(postNormal?.aiState).toBe('chasing');
+    expect(postDisengaged?.aiState).toBe('idle');
+    expect(postDisengaged?.disengageGraceSteps).toBe(2);
   });
 });

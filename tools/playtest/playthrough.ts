@@ -2729,6 +2729,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         }
         if (!capturedBossChargeShot && shouldCaptureBossChargeShot(shadow, stepSync.dom)) {
           capturedBossChargeShot = true;
+          await sampleVisualCheckpointLayout('boss-charge');
           await maybeShot('boss-charge', 60);
         }
       }

@@ -3527,4 +3527,78 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
     drawCreature(normalRec.ctx, spec, 64, 64, 128, 0);
     expect(getEmblemCacheStats().size).toBeGreaterThan(0);
   });
+
+  it('20. [ce2d837b C-6] compacts buildCreatureAffixKey to visual (role, hash%17) metadata, deduplicating >128-char visually identical affixes', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    disposeCreatureCaches();
+
+    const rec = createMockCanvas2D();
+    const prefix = 'x'.repeat(20_000);
+    const baseSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+    };
+
+    drawCreature(rec.ctx, { ...baseSpec, affixes: [`${prefix}a`] }, 32, 32, 64, 0);
+    drawCreature(rec.ctx, { ...baseSpec, affixes: [`${prefix}b`] }, 32, 32, 64, 0);
+
+    const stats = getCreatureCacheStats();
+    expect(stats.size).toBe(1);
+    expect(stats.hits).toBe(1);
+    expect(stats.misses).toBe(1);
+    expect(rec.drawImages.length).toBe(2);
+    expect(rec.drawImages[1]!.image).toBe(rec.drawImages[0]!.image);
+  });
+
+  it('21. [107fdd92 P2] keys bitmap cache by clamped renderSize so clamped boundary pairs (0.1/0.4, 40.1/40.4, 63.6/63.9) share one OffscreenCanvas without duplicate allocation', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const spec: CreatureRenderSpec = {
+      speciesId: 'p2_clamped_render_size_key',
+      clan: 'corrode',
+      element: 'water',
+    };
+
+    const clampedPairs: ReadonlyArray<{
+      readonly label: string;
+      readonly sizeA: number;
+      readonly sizeB: number;
+    }> = [
+      { label: '0.1 vs 0.4 -> renderSize=0.5', sizeA: 0.1, sizeB: 0.4 },
+      { label: '40.1 vs 40.4 -> renderSize=40.5', sizeA: 40.1, sizeB: 40.4 },
+      { label: '63.6 vs 63.9 -> renderSize=63.5', sizeA: 63.6, sizeB: 63.9 },
+    ];
+
+    for (const { label, sizeA, sizeB } of clampedPairs) {
+      disposeCreatureCaches();
+      const rec = createMockCanvas2D();
+      drawCreature(rec.ctx, spec, 64, 64, sizeA, 0);
+      drawCreature(rec.ctx, spec, 64, 64, sizeB, 0);
+
+      const stats = getCreatureCacheStats();
+      expect(stats.misses, `${label}: misses must be 1`).toBe(1);
+      expect(stats.hits, `${label}: hits must be 1`).toBe(1);
+      expect(stats.size, `${label}: cache size must be 1`).toBe(1);
+      expect(rec.drawImages.length, `${label}: both draws must blit cached bitmap`).toBe(2);
+      expect(rec.drawImages[1]!.image, `${label}: both draws must share identical OffscreenCanvas`).toBe(
+        rec.drawImages[0]!.image,
+      );
+    }
+
+    // Distinct LOD boundary pairs (40.0 vs 40.1, 63.9 vs 64.0) MUST remain strictly distinct cache entries
+    for (const [sLo, sHi] of [
+      [40.0, 40.1],
+      [63.9, 64.0],
+    ] as const) {
+      disposeCreatureCaches();
+      const rec = createMockCanvas2D();
+      drawCreature(rec.ctx, spec, 64, 64, sLo, 0);
+      drawCreature(rec.ctx, spec, 64, 64, sHi, 0);
+      const stats = getCreatureCacheStats();
+      expect(stats.misses, `${sLo} vs ${sHi}: distinct LOD tiers must miss twice`).toBe(2);
+      expect(stats.hits, `${sLo} vs ${sHi}: distinct LOD tiers must have 0 hits`).toBe(0);
+      expect(stats.size, `${sLo} vs ${sHi}: cache size must be 2`).toBe(2);
+      expect(rec.drawImages[1]!.image).not.toBe(rec.drawImages[0]!.image);
+    }
+  });
 });
