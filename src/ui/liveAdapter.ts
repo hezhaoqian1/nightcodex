@@ -10916,7 +10916,7 @@ function condenseRelicClauseForWhisper(clause: string, maxLen: number): string {
     [/^(?:全队)?(?:每场战斗)?开场额外获得\+?(\d+)点充能/, '开场充能+$1'],
     [/^(?:[^，,；;。]{0,6})?(?:全队)?最大气血上限提高/, '气血上限+'],
     [/^(?:全队)?最大气血上限降低/, '气血上限-'],
-    [/^(?:全队)?直接伤害降低/, '直伤-'],
+    [/^(?:全队)?(?:常规技能)?(?:直接伤害|直伤)降低/, '直伤-'],
     [/^(?:全队)?结契成功率(?:额外|稳定)?提高/, '结契率+'],
     [/^(?:全队)?结契成功率(?:骤降|降低)/, '结契率-'],
     [/^(?:每场战斗)?(?:开场令)?敌方(?:全阵)?(?:开场)?初始敌意(?:骤降|降低)/, '开场敌意-'],
@@ -10990,7 +10990,7 @@ export function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24
       ? parenStripped
       : trimmed;
   const clauses = source
-    .split(/[，,；;。！？]/)
+    .split(/[，,；;。！？：:]/)
     .map((part) => part.replace(/[（）()]/g, '').trim())
     .filter((part) => part.length > 0);
   if (clauses.length === 0) {

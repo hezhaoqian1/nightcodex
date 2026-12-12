@@ -1263,4 +1263,74 @@ describe('[R115-RedTeam-R2] ReDoS, orphan parens, tight budget / NaN maxLen, and
       modal.destroy();
     }
   });
+
+  it('[R3][dev-content parity] splits explanatory colon clauses (： / :) and condenses 常规技能直伤降低 without ellipsis across ticks 0, 15, 120', () => {
+    const base = createExploreBase(16780);
+    const wellChimeDaA9 = {
+      ...CONTENT_PACK.relics.find((r) => r.id === 'relic_well_chime')!,
+      upsideSummary:
+        '井铃清颤牵引破绽，全队任意夜兽施加「虚弱」时额外 +1 层（受 5 层上限约束）且保留满额火力，加速叠弱压攻（每层削敌伤 7%、5 层封顶 -35%）并凑齐「结契」2/3 件共鸣（+7%/+14% 结契率，3 件另降开场敌意 8）',
+      downsideSummary:
+        '铜铃入廊惊扰兽性，敌方开场初始敌意提高 15 点（折合 -7.5% 结契率）：未叠弱（0 层）或目标已满 5 层虚弱遭上限截断时净 -7.5%；单次额外 +1 层虚弱仅净 +0.5%，连续低层叠弱未触顶累计额外 +2 层时单件可达净 +8.5%，须凭多次低层叠弱、配安抚消敌意或激活「结契」共鸣方显稳定结契收益',
+    };
+    const kilnBellowsDaA9 = {
+      ...CONTENT_PACK.relics.find((r) => r.id === 'relic_kiln_bellows')!,
+      downsideSummary:
+        '风箱急鼓散焰耗势，全队常规技能直伤降低 5%（引爆不受减成；多件直伤减成叠加至多 -75% / ×0.25），与余烬灯芯结契代价及残炭火折回血代价正交分轨，更宜走叠薪引爆推进',
+    };
+    const asciiColonRelic = {
+      ...CONTENT_PACK.relics[0]!,
+      id: 'relic_ascii_colon_probe',
+      name: '青铜小钟',
+      upsideSummary: '探索视野 +1: 照亮暗廊转角并提前识破巡兽动向',
+      downsideSummary: '开场敌意+15点: 未叠弱或目标已满5层时净结契率 -7.5%，每次额外叠弱 +0.5%',
+    };
+    const customPack = {
+      ...CONTENT_PACK,
+      relics: [
+        ...CONTENT_PACK.relics.filter(
+          (r) => r.id !== 'relic_well_chime' && r.id !== 'relic_kiln_bellows',
+        ),
+        wellChimeDaA9,
+        kilnBellowsDaA9,
+        asciiColonRelic,
+      ],
+    };
+
+    const cases: ReadonlyArray<{
+      readonly id: string;
+      readonly expectedUpToken: string;
+      readonly expectedDownToken: string;
+    }> = [
+      { id: 'relic_well_chime', expectedUpToken: '1', expectedDownToken: '15' },
+      { id: 'relic_kiln_bellows', expectedUpToken: '2', expectedDownToken: '5%' },
+      { id: 'relic_ascii_colon_probe', expectedUpToken: '+1', expectedDownToken: '15' },
+    ];
+
+    for (const tick of [0, 15, 120]) {
+      for (const tc of cases) {
+        const vm = projectRunStateToViewModel(
+          {
+            ...base,
+            tick,
+            relics: [{ id: tc.id, charges: 0, maxCharges: null, active: true, triggeredCount: 0 }],
+            lastEvents: [{ type: 'shrine_claimed', shrineId: 's_colon', pos: { x: 4, y: 4 } }],
+          },
+          { content: customPack },
+        );
+        const line = vm.latestEventLine ?? '';
+        assertCleanCopy(line, `${tc.id} @ tick ${tick}`);
+        expect(line.length, `${tc.id} @ tick ${tick}: "${line}"`).toBeLessThanOrEqual(42);
+        expect(line, `${tc.id} @ tick ${tick}: zero ellipsis in "${line}"`).not.toContain('…');
+        expect(line, `${tc.id} @ tick ${tick}: no trailing colon prose in "${line}"`).not.toMatch(
+          /[：:]/,
+        );
+        expect(countOpenParens(line)).toBe(countCloseParens(line));
+        const cueMatch = line.match(/（▲([^；）]+)；▼([^）]+)）/);
+        expect(cueMatch, `${tc.id} @ tick ${tick}: expected ▲/▼ cue in "${line}"`).not.toBeNull();
+        expect(cueMatch![1]).toContain(tc.expectedUpToken);
+        expect(cueMatch![2]).toContain(tc.expectedDownToken);
+      }
+    }
+  });
 });
