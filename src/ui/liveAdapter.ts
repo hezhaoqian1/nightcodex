@@ -14191,6 +14191,7 @@ export function createLiveViewModelSource(
 
   let lastBattleRunSeed: number | null = null;
   let lastBattleFloor = -1;
+  let lastBattleEnemiesSourceRef: readonly CreatureInstance[] | undefined = undefined;
   let lastBattleEnemies: readonly CreatureInstance[] | undefined = undefined;
   let lastBattleWasBoss: boolean | undefined = undefined;
 
@@ -14223,15 +14224,25 @@ export function createLiveViewModelSource(
       if (state.phase === 'battle' && isRecord(state.battle)) {
         lastBattleRunSeed = state.seed;
         lastBattleFloor = state.floor;
-        lastBattleEnemies = Array.isArray(state.battle.enemies)
-          ? copyBoundedOwnArray<CreatureInstance>(state.battle.enemies, MAX_BATTLE_ENEMIES_SCAN)
-          : undefined;
+        if (Array.isArray(state.battle.enemies)) {
+          if (state.battle.enemies !== lastBattleEnemiesSourceRef) {
+            lastBattleEnemiesSourceRef = state.battle.enemies;
+            lastBattleEnemies = copyBoundedOwnArray<CreatureInstance>(
+              state.battle.enemies,
+              MAX_BATTLE_ENEMIES_SCAN,
+            );
+          }
+        } else {
+          lastBattleEnemiesSourceRef = undefined;
+          lastBattleEnemies = undefined;
+        }
         lastBattleWasBoss = Boolean(state.battle.isBoss || isRecord(state.battle.bossState));
       } else if (
         state.phase === 'explore' ||
         state.seed !== lastBattleRunSeed ||
         state.floor !== lastBattleFloor
       ) {
+        lastBattleEnemiesSourceRef = undefined;
         lastBattleEnemies = undefined;
         lastBattleWasBoss = undefined;
       }

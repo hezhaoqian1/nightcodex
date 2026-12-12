@@ -794,6 +794,48 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
     }
   });
 
+  it('[a63ecdd9 Part 1 P2-1] survives minimal mock DOM where chasingPill.title starts as undefined and cleans tooltip on 0 -> 2 -> 0 transitions', () => {
+    const activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseVm = createPreviewViewModelSource().getSnapshot();
+      const chasingPill = activeDom.host.findByClass('nc-chasing-pill')!;
+      expect(chasingPill).not.toBeNull();
+      Object.defineProperty(chasingPill, 'title', {
+        value: undefined,
+        writable: true,
+        configurable: true,
+      });
+
+      expect(() =>
+        hud.update(
+          { ...baseVm, phase: 'explore', dungeon: { ...baseVm.dungeon, chasingCount: 0 } },
+          { isPreview: false },
+        ),
+      ).not.toThrow();
+      expect(chasingPill.hidden).toBe(true);
+
+      hud.update(
+        { ...baseVm, phase: 'explore', dungeon: { ...baseVm.dungeon, chasingCount: 2 } },
+        { isPreview: false },
+      );
+      expect(chasingPill.hidden).toBe(false);
+      expect(chasingPill.textContent).toBe('▲ 追击 2 只');
+      expect(chasingPill.title).toContain('2 处');
+      expect(chasingPill.getAttribute('aria-label')).toBe(chasingPill.title);
+
+      hud.update(
+        { ...baseVm, phase: 'explore', dungeon: { ...baseVm.dungeon, chasingCount: 0 } },
+        { isPreview: false },
+      );
+      expect(chasingPill.hidden).toBe(true);
+      expect(chasingPill.title).toBe('');
+      expect(chasingPill.getAttribute('aria-label')).toBeNull();
+    } finally {
+      hud.destroy();
+    }
+  });
+
   it('enforces static redlines and hashMinimapCells/dungeonHasVault adjacency on src/ui/hud.ts', () => {
     const src = fs.readFileSync(path.join(WORKTREE_ROOT, 'src/ui/hud.ts'), 'utf8');
     expect(src).not.toContain('Math.' + 'random');
@@ -801,6 +843,7 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
     expect(src).not.toContain('inner' + 'HTML');
     expect(findForbiddenTerm(src)).toBeNull();
     expect(src).not.toContain('三选一');
+    expect(src).not.toContain('地牢');
     expect(src).not.toMatch(SLANG_RE);
     for (const phrase of FALSE_HP_PACT_CLAIMS) {
       expect(src).not.toContain(phrase);

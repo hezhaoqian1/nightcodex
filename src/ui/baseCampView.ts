@@ -1568,7 +1568,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
 
   const rawStartingRelicOptions =
     safeInput !== null ? getOwnProp(safeInput, 'startingRelicOptions') : undefined;
-  const startingRelicOptions =
+  const sanitizedStartingRelicOptions =
     rawStartingRelicOptions !== undefined
       ? sanitizeStartingRelicOptions(rawStartingRelicOptions)
       : undefined;
@@ -1579,16 +1579,25 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       ? sanitizeControlChars(rawSelectedStartingRelicId).trim()
       : '';
   const selectedStartingRelicId =
-    startingRelicOptions !== undefined &&
+    sanitizedStartingRelicOptions !== undefined &&
     sanitizedSelectedStartingRelicId.length > 0 &&
     !isUnsafeKey(sanitizedSelectedStartingRelicId) &&
-    startingRelicOptions.some((o) => o.unlocked && o.id === sanitizedSelectedStartingRelicId)
+    sanitizedStartingRelicOptions.some(
+      (o) => o.unlocked && o.id === sanitizedSelectedStartingRelicId,
+    )
       ? sanitizedSelectedStartingRelicId
       : null;
+  const startingRelicOptions =
+    sanitizedStartingRelicOptions !== undefined
+      ? sanitizedStartingRelicOptions.map((o) => {
+          const nextSelected = o.unlocked && o.id === selectedStartingRelicId;
+          return o.selected === nextSelected ? o : { ...o, selected: nextSelected };
+        })
+      : undefined;
 
   const rawDifficultyOptions =
     safeInput !== null ? getOwnProp(safeInput, 'difficultyOptions') : undefined;
-  const difficultyOptions =
+  const sanitizedDifficultyOptions =
     rawDifficultyOptions !== undefined
       ? sanitizeDifficultyOptions(rawDifficultyOptions)
       : undefined;
@@ -1600,8 +1609,8 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       : '';
   const unlockedDiffIds = new Set<string>();
   let firstUnlockedDiffId: string | null = null;
-  if (difficultyOptions !== undefined) {
-    for (const opt of difficultyOptions) {
+  if (sanitizedDifficultyOptions !== undefined) {
+    for (const opt of sanitizedDifficultyOptions) {
       if (opt.unlocked) {
         unlockedDiffIds.add(opt.id);
         if (firstUnlockedDiffId === null) {
@@ -1620,6 +1629,13 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
         : firstUnlockedDiffId !== null
           ? firstUnlockedDiffId
           : 'standard';
+  const difficultyOptions =
+    sanitizedDifficultyOptions !== undefined
+      ? sanitizedDifficultyOptions.map((o) => {
+          const nextSelected = o.unlocked && o.id === selectedDifficultyId;
+          return o.selected === nextSelected ? o : { ...o, selected: nextSelected };
+        })
+      : undefined;
 
   const rawChronicle = safeInput !== null ? getOwnProp(safeInput, 'chronicle') : undefined;
 

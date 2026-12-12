@@ -2195,8 +2195,89 @@ describe('[W13-5] Full CONTENT_PACK end-to-end parity & static source redline au
     expect(directMismatchView.startingRelicOptions?.[0]?.unlocked).toBe(false);
     expect(directMismatchView.startingRelicOptions?.[0]?.selected).toBe(false);
     expect(directMismatchView.selectedDifficultyId).toBe('standard');
+    expect(directMismatchView.difficultyOptions?.find((d) => d.id === 'standard')?.selected).toBe(true);
     expect(directMismatchView.difficultyOptions?.find((d) => d.id === 'ashen')?.selected).toBe(false);
+    expect(directMismatchView.difficultyOptions?.filter((d) => d.selected).length).toBe(1);
     assertViewSanitized(directMismatchView, '6bb7cc13 P1-4 direct buildBaseCampView alignment');
+
+    // 4. [a63ecdd9 Part 2 #2 P1] Sync option `.selected` flags strictly with resolved selectedStartingRelicId & selectedDifficultyId
+    const unlockedRelicA = {
+      id: 'relic_night_lantern',
+      name: '夜巡竹灯',
+      upside: '探索视野 +1',
+      downside: '入战敌意 +5',
+      unlocked: true,
+      selected: true,
+      conditionLabel: '兽谱累计入谱 6 种夜兽',
+      progressLabel: null,
+    };
+    const unlockedRelicB = {
+      id: 'relic_vermilion_cord',
+      name: '朱砂契绳',
+      upside: '结契率 +5%',
+      downside: '初始气血 -4',
+      unlocked: true,
+      selected: true,
+      conditionLabel: '兽谱累计入谱 12 种夜兽',
+      progressLabel: null,
+    };
+
+    // 4a. Clearing relic (`null`) or passing orphan ID clears `.selected` on all unlocked relics
+    for (const clearedId of [null, 'relic_removed_from_pack'] as const) {
+      const clearedRelicView = buildBaseCampView({
+        content: CONTENT_PACK,
+        meta: freshMeta,
+        startingRelicOptions: [unlockedRelicA, unlockedRelicB],
+        selectedStartingRelicId: clearedId,
+      });
+      expect(clearedRelicView.selectedStartingRelicId).toBeNull();
+      expect(clearedRelicView.startingRelicOptions?.every((o) => o.selected === false)).toBe(true);
+    }
+
+    // 4b. Multi-selected unlocked input reconciles to strictly the single resolved selectedStartingRelicId
+    const switchedRelicView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: freshMeta,
+      startingRelicOptions: [unlockedRelicA, unlockedRelicB],
+      selectedStartingRelicId: 'relic_vermilion_cord',
+    });
+    expect(switchedRelicView.selectedStartingRelicId).toBe('relic_vermilion_cord');
+    expect(switchedRelicView.startingRelicOptions?.find((o) => o.id === 'relic_night_lantern')?.selected).toBe(false);
+    expect(switchedRelicView.startingRelicOptions?.find((o) => o.id === 'relic_vermilion_cord')?.selected).toBe(true);
+
+    // 4c. Locked first difficulty + absent 'standard' falls back to first unlocked difficulty AND marks it selected: true
+    const fallbackFirstUnlockedDiffView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: freshMeta,
+      difficultyOptions: [
+        {
+          id: 'ashen',
+          name: '余烬难行',
+          description: '进阶难度',
+          badgeLabel: '进阶',
+          unlocked: false,
+          selected: true,
+          conditionLabel: '通关 1 次后解锁',
+          progressLabel: '0/1',
+        },
+        {
+          id: 'abyssal',
+          name: '深渊夜行',
+          description: '高阶难度',
+          badgeLabel: '高阶',
+          unlocked: true,
+          selected: false,
+          conditionLabel: '已解锁',
+          progressLabel: null,
+        },
+      ],
+      selectedDifficultyId: 'ashen',
+    });
+    expect(fallbackFirstUnlockedDiffView.selectedDifficultyId).toBe('abyssal');
+    expect(fallbackFirstUnlockedDiffView.difficultyOptions?.find((d) => d.id === 'ashen')?.selected).toBe(false);
+    expect(fallbackFirstUnlockedDiffView.difficultyOptions?.find((d) => d.id === 'abyssal')?.selected).toBe(true);
+    expect(fallbackFirstUnlockedDiffView.difficultyOptions?.filter((d) => d.selected).length).toBe(1);
+    assertViewSanitized(fallbackFirstUnlockedDiffView, 'a63ecdd9 Part 2 #2 difficulty fallback sync');
   });
 
   it('passes all static source redlines and exports bounded scan constants in src/ui/baseCampView.ts', () => {

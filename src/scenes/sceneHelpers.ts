@@ -4692,36 +4692,38 @@ export function resolveNearbyRoamerScout(
       ? (activeMemberElement as ElementId)
       : null;
 
-  let counterSlotNumber: number | null = null;
-  const hotkeyScanLimit = Math.min(members.length, MAX_ROAMER_SCOUT_HOTKEY_SLOTS);
-  for (let i = 0; i < hotkeyScanLimit; i += 1) {
-    if (i === validActiveIndex) {
-      continue;
-    }
-    if (!Object.prototype.hasOwnProperty.call(members, i)) {
-      continue;
-    }
-    const bench = members[i];
-    if (!isRoamerScoutRecord(bench)) {
-      continue;
-    }
-    const benchHp = readRoamerScoutOwnProp(bench, 'hp');
-    if (typeof benchHp !== 'number' || !Number.isFinite(benchHp) || benchHp <= 0) {
-      continue;
-    }
-    const benchElement = readRoamerScoutOwnProp(bench, 'element');
-    if (getWuXingAdvantageTarget(benchElement) === roamerElement) {
-      counterSlotNumber = i + 1;
-      break;
-    }
-  }
-
   const leadCountersRoamer =
     activeLivingElement !== null &&
     getWuXingAdvantageTarget(activeLivingElement) === roamerElement;
   const roamerCountersLead =
     activeLivingElement !== null &&
     getWuXingAdvantageTarget(roamerElement) === activeLivingElement;
+
+  let counterSlotNumber: number | null = null;
+  if (!leadCountersRoamer) {
+    const hotkeyScanLimit = Math.min(members.length, MAX_ROAMER_SCOUT_HOTKEY_SLOTS);
+    for (let i = 0; i < hotkeyScanLimit; i += 1) {
+      if (i === validActiveIndex) {
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(members, i)) {
+        continue;
+      }
+      const bench = members[i];
+      if (!isRoamerScoutRecord(bench)) {
+        continue;
+      }
+      const benchHp = readRoamerScoutOwnProp(bench, 'hp');
+      if (typeof benchHp !== 'number' || !Number.isFinite(benchHp) || benchHp <= 0) {
+        continue;
+      }
+      const benchElement = readRoamerScoutOwnProp(bench, 'element');
+      if (getWuXingAdvantageTarget(benchElement) === roamerElement) {
+        counterSlotNumber = i + 1;
+        break;
+      }
+    }
+  }
 
   let matchup: WuXingRelation;
   let tone: RoamerScoutTone;
@@ -4914,7 +4916,10 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
     ) {
       const promptSafeMinY =
         hasRelicToast && x < vw * 0.5 + 226 && x + pillW > vw * 0.5 - 226 ? 210 : minY;
-      y = Math.max(promptSafeMinY, promptTop - pillH - 6);
+      y = Math.min(maxY, Math.max(promptSafeMinY, promptTop - pillH - 6));
+      rightSafeLimit = y < 410 ? vw - 236 : vw - VIEWPORT.safePadding;
+      maxX = Math.max(minX, rightSafeLimit - pillW);
+      x = Math.max(minX, Math.min(maxX, Math.round(roamerCenterX - pillW * 0.5)));
     }
   }
 

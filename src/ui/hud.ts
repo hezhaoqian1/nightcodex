@@ -1619,8 +1619,11 @@ function formatBindingTurnTooltip(battleTurn: number): string {
   return `当前战斗第 ${battleTurn} 回合（速度高者先手，同速我方先动；按 [J/K/L] 施技、[I] 查招式详解、[1/2/3] 换阵）`;
 }
 
-function formatBindingEnrageTooltip(enrageStacks: number): string {
-  return `本战已触发激怒 ×${enrageStacks}：每次结契失败会激怒受契敌兽，使其攻击 +25%（至少 +2）、防御 +15%（至少 +1）、自身敌意 +15、本层敌意 +5；建议先叠虚弱再按 [P]。`;
+function formatBindingEnrageTooltip(enrageStacks: number, attemptsExhausted: boolean): string {
+  const tail = attemptsExhausted
+    ? '本战结契次数已耗尽，请优先应对激怒攻势并击败敌兽。'
+    : '建议先叠虚弱再按 [P]。';
+  return `本战已触发激怒 ×${enrageStacks}：每次结契失败会激怒受契敌兽，使其攻击 +25%（至少 +2）、防御 +15%（至少 +1）、自身敌意 +15、本层敌意 +5；${tail}`;
 }
 
 function formatBindingChanceTooltip(
@@ -5004,17 +5007,15 @@ export function mountHud(
     const rawAttemptsRem = getOwnHudProp(bindingRec, 'attemptsRemaining');
     const rawMaxAttempts = getOwnHudProp(bindingRec, 'maxAttempts');
     const safeAttemptsRem =
-      rawAttemptsRem !== undefined && rawAttemptsRem !== null
+      typeof rawAttemptsRem === 'number' && Number.isFinite(rawAttemptsRem)
         ? safeBoundedHudInt(rawAttemptsRem, 0, MAX_HUD_PCT, 0)
         : undefined;
     const safeMaxAttempts =
-      rawMaxAttempts !== undefined && rawMaxAttempts !== null
+      typeof rawMaxAttempts === 'number' && Number.isFinite(rawMaxAttempts)
         ? safeBoundedHudInt(rawMaxAttempts, 1, MAX_HUD_PCT, 1)
         : undefined;
-    const attemptsHeaderKey =
-      safeAttemptsRem !== undefined && safeMaxAttempts !== undefined
-        ? `${safeAttemptsRem}/${safeMaxAttempts}`
-        : 'none';
+    const attemptsExhausted = safeAttemptsRem !== undefined && safeAttemptsRem <= 0;
+    const attemptsHeaderKey = `${safeAttemptsRem ?? 'n'}/${safeMaxAttempts ?? 'n'}`;
     const nextBindingHeaderKey =
       `${safeTargetName}${HUD_SIG_FIELD}${safeBattleTurn}${HUD_SIG_FIELD}${enrageStacks}${HUD_SIG_FIELD}${chance}${HUD_SIG_FIELD}${attemptsHeaderKey}`;
     if (nextBindingHeaderKey !== lastBindingHeaderKey) {
@@ -5026,7 +5027,7 @@ export function mountHud(
       bindingTurnTag.title = battleTurnTip;
       bindingTurnTag.setAttribute('aria-label', battleTurnTip);
       if (enrageStacks > 0) {
-        const enrageTip = formatBindingEnrageTooltip(enrageStacks);
+        const enrageTip = formatBindingEnrageTooltip(enrageStacks, attemptsExhausted);
         bindingEnragePill.hidden = false;
         bindingEnragePill.textContent = `▲ 激怒×${enrageStacks}`;
         bindingEnragePill.title = enrageTip;
@@ -5084,7 +5085,6 @@ export function mountHud(
         ? safeBoundedHudInt(getOwnHudProp(activeAllyRec, 'hp'), 0, 999999, 0)
         : 1;
     const activeAllyAlive = validAllyCount === 0 ? false : activeAllyHp > 0;
-    const attemptsExhausted = safeAttemptsRem !== undefined && safeAttemptsRem <= 0;
 
     const conditionMet = getOwnHudProp(bindingRec, 'conditionMet') === true;
     const rawBondConditionLabel = readOwnHudString(bindingRec, 'bondConditionLabel');

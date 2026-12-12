@@ -1105,6 +1105,61 @@ describe('[W15-5] displayName control-char sanitization & dangerous-key fallback
       assertValidScoutView(res!, `badName ${String(badName)}`);
     }
   });
+
+  it('[a63ecdd9 Part 2 #4a P2] re-clamps X outside top-right minimap when hasBottomPromptPill lifts Y < 410, and keeps counterSlotNumber null when lead already counters roamer', () => {
+    // 1. Geometry repro: hasBottomPromptPill pushes y from >410 into y=395 (<410); x + width MUST clear vw - 236 (1044)
+    const liftedRect = computeRoamerScoutPillRect({
+      roamerPos: { x: 10, y: 10 },
+      playerPos: { x: 10, y: 8 },
+      roamerCenterX: 950,
+      roamerCenterY: 540,
+      tileSize: 48,
+      hasStatusPill: false,
+      pillWidth: 320,
+      pillHeight: 70,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      hasBottomPromptPill: true,
+    });
+    expect(liftedRect.y).toBeLessThan(410);
+    expect(liftedRect.x + liftedRect.width).toBeLessThanOrEqual(1280 - 236);
+
+    // 1b. Ultra-short viewport: lifted y stays within [minY, maxY] and finite
+    const shortViewportRect = computeRoamerScoutPillRect({
+      roamerPos: { x: 10, y: 10 },
+      playerPos: { x: 10, y: 8 },
+      roamerCenterX: 950,
+      roamerCenterY: 540,
+      tileSize: 48,
+      hasStatusPill: false,
+      pillWidth: 320,
+      pillHeight: 70,
+      viewportWidth: 1280,
+      viewportHeight: 320,
+      hasRelicToast: true,
+      hasBottomPromptPill: true,
+    });
+    expect(shortViewportRect.y).toBeLessThanOrEqual(Math.max(96, 320 - 166 - 70));
+    expect(shortViewportRect.x + shortViewportRect.width).toBeLessThanOrEqual(1280 - 236);
+
+    // 2. Semantic consistency: when lead ALREADY counters roamer, counterSlotNumber must be null even if bench [2]/[3] also counters
+    const leadAdvantageWithBenchCounter = resolveNearbyRoamerScout(
+      makeBaseScoutInput({
+        party: {
+          activeIndex: 0, // fire counters metal roamer
+          members: [
+            { speciesId: 'ember_candle', element: 'fire', hp: 50 },
+            { speciesId: 'ember_wick', element: 'fire', hp: 50 },
+            { speciesId: 'ember_candle', element: 'fire', hp: 50 },
+          ],
+        },
+      }),
+    );
+    expect(leadAdvantageWithBenchCounter).not.toBeNull();
+    expect(leadAdvantageWithBenchCounter!.matchup).toBe('advantage');
+    expect(leadAdvantageWithBenchCounter!.matchupTag).toBe('领队克敌 ▲');
+    expect(leadAdvantageWithBenchCounter!.counterSlotNumber).toBeNull();
+  });
 });
 
 // =============================================================================

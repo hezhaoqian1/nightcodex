@@ -2858,4 +2858,108 @@ describe('RedTeam a6527b8e Part B + A-P2-1 regressions (liveAdapter)', () => {
       }
     }
   });
+
+  it('[a63ecdd9 Part 2 #1 P1] createLiveViewModelSource memoizes lastBattleEnemies copy so steady-state battle frames do 0 scans/allocations while refreshing on new enemies ref or post-explore re-entry', () => {
+    const battleState = createTwoEnemyBattleState(20260428);
+    let enemyReads = 0;
+    const makeTrackedEnemies = (enemies: NonNullable<RunState['battle']>['enemies']) =>
+      new Proxy(enemies, {
+        get(target, prop, receiver) {
+          if (prop === '0' || prop === 'length') {
+            enemyReads += 1;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+        getOwnPropertyDescriptor(target, prop) {
+          if (prop === '0') {
+            enemyReads += 1;
+          }
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+      });
+
+    const trackedEnemies1 = makeTrackedEnemies(battleState.battle!.enemies);
+    const trackedBattle1: RunState = {
+      ...battleState,
+      battle: {
+        ...battleState.battle!,
+        enemies: trackedEnemies1,
+      },
+    };
+
+    let currentState: RunState = trackedBattle1;
+    const src = createLiveViewModelSource(() => currentState, { content: CONTENT_PACK });
+
+    // 1. Warmup snapshot reads enemies once
+    const vm1 = src.getSnapshot();
+    expect(enemyReads).toBeGreaterThan(0);
+
+    // 2. Steady-state 60fps battle frames with same state & enemies ref: strictly 0 reads on battle.enemies
+    enemyReads = 0;
+    for (let i = 0; i < 10; i += 1) {
+      const steadyVm = src.getSnapshot();
+      expect(steadyVm).toBe(vm1);
+    }
+    expect(enemyReads).toBe(0);
+
+    // 3. New enemies array ref triggers a single refresh, then steady-state returns to 0 reads
+    let enemyReads2 = 0;
+    const trackedEnemies2 = new Proxy([...battleState.battle!.enemies], {
+      get(target, prop, receiver) {
+        if (prop === '0') {
+          enemyReads2 += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (prop === '0') {
+          enemyReads2 += 1;
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    currentState = {
+      ...battleState,
+      battle: {
+        ...battleState.battle!,
+        enemies: trackedEnemies2,
+      },
+    };
+    const vm2 = src.getSnapshot();
+    expect(vm2).not.toBe(vm1);
+    expect(enemyReads2).toBeGreaterThan(0);
+
+    enemyReads2 = 0;
+    expect(src.getSnapshot()).toBe(vm2);
+    expect(enemyReads2).toBe(0);
+
+    // 4. Explore resets lastBattleEnemiesSourceRef; re-entering battle with trackedEnemies1 re-snapshots cleanly for terminal settlement
+    currentState = {
+      ...battleState,
+      phase: 'explore',
+      battle: null,
+    };
+    src.getSnapshot();
+
+    enemyReads = 0;
+    currentState = trackedBattle1;
+    src.getSnapshot();
+    expect(enemyReads).toBeGreaterThan(0);
+
+    const expectedFoeName = resolveSpeciesDisplayName(
+      battleState.battle!.enemies[0]!.speciesId,
+      CONTENT_PACK,
+    );
+    currentState = {
+      ...battleState,
+      phase: 'gameover',
+      battle: null,
+      stats: {
+        ...battleState.stats,
+        deathCause: 'corrode',
+      },
+    };
+    const gameoverVm = src.getSnapshot();
+    expect(gameoverVm.settlement?.deathCauseName).toContain(expectedFoeName);
+  });
 });

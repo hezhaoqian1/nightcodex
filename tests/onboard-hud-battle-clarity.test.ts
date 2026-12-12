@@ -1822,11 +1822,12 @@ describe('W16: Battle binding header beginner tooltips (enrage, pact attempts, b
       delete protoBinding.maxAttempts;
       delete protoBinding.chancePct;
 
-      const protoBattle = Object.assign(Object.create({ turn: 99 }), {
+      const protoBattle = Object.assign(Object.create({ turn: 99, enemyEnrageStacks: 7 }), {
         ...baseVm.battle!,
         binding: protoBinding,
       }) as Record<string, unknown>;
       delete protoBattle.turn;
+      delete protoBattle.enemyEnrageStacks;
 
       hud.update(
         { ...baseVm, battle: protoBattle as unknown as BattleView },
@@ -1840,8 +1841,9 @@ describe('W16: Battle binding header beginner tooltips (enrage, pact attempts, b
       expect(chanceWrap.title).not.toContain('88%');
       expect(chanceWrap.title).not.toContain('1/5');
 
-      // 2. Object.create(null) + actual -0 + Symbol + NaN + 1e25 extremes must not throw or leak
+      // 2. Object.create(null) + actual -0 + Symbol + NaN + 1e25 extremes must not throw, leak, or fabricate 0/1 exhaustion
       const sym = Symbol('hostile');
+      const chanceLabel = chanceWrap.children[0]!;
       const extremeBinding = Object.create(null) as Record<string, unknown>;
       Object.assign(extremeBinding, baseVm.battle!.binding!, {
         chancePct: 1e25,
@@ -1865,10 +1867,109 @@ describe('W16: Battle binding header beginner tooltips (enrage, pact attempts, b
       expect(enragePill.hidden).toBe(false);
       expect(enragePill.title).not.toContain('-0');
       assertCleanPlayerCopy(enragePill.title, 'W16 extreme enragePill');
+      expect(chanceLabel.textContent).toBe('结契成功率');
       expect(chanceWrap.title).not.toContain('-0');
+      expect(chanceWrap.title).not.toContain('0/1');
+      expect(chanceWrap.title).not.toContain('已耗尽');
       assertCleanPlayerCopy(chanceWrap.title, 'W16 extreme chanceWrap');
       expect(turnTag.title).toContain('第 1 回合');
       assertCleanPlayerCopy(turnTag.title, 'W16 extreme turnTag');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[a63ecdd9 Part 2 #3 P1, #4b P2 & Part 1 P2-1] rejects NaN/Symbol attempts without disabling [P], aligns exhausted enrage tooltip, and survives minimal mock DOM with undefined title', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onAttemptPact: vi.fn(),
+    });
+    try {
+      const enragePill = activeDom.host.findByClass('nc-enrage-pill')!;
+      const chanceWrap = activeDom.host.findByClass('nc-binding-chance')!;
+      const chanceLabel = chanceWrap.children[0]!;
+      const pactBtn = activeDom.host.findByClass('nc-battle-action-btn--pact')!;
+      expect(pactBtn).not.toBeNull();
+
+      // 1. [Part 1 P2-1] Simulate minimal mock DOM where el.title starts as `undefined` (no own/proto string)
+      Object.defineProperty(enragePill, 'title', {
+        value: undefined,
+        writable: true,
+        configurable: true,
+      });
+      const exploreVm = { ...makeBattleVm({}), phase: 'explore' as const, battle: null };
+      expect(() => hud.update(exploreVm, { isPreview: false, battleHudAlpha: 0 })).not.toThrow();
+      expect(() =>
+        hud.update(
+          makeBattleVm({ binding: { enrageStacks: 0, attemptsRemaining: 2, maxAttempts: 2 } }),
+          { isPreview: false, battleHudAlpha: 1 },
+        ),
+      ).not.toThrow();
+      // Rising enrage sets tooltip; dropping to 0 & leaving battle clears it cleanly
+      hud.update(
+        makeBattleVm({ binding: { enrageStacks: 2, attemptsRemaining: 1, maxAttempts: 3 } }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(enragePill.hidden).toBe(false);
+      expect(enragePill.title).toContain('×2');
+      expect(enragePill.title).toContain('按 [P]');
+      hud.update(
+        makeBattleVm({ binding: { enrageStacks: 0, attemptsRemaining: 1, maxAttempts: 3 } }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(enragePill.hidden).toBe(true);
+      expect(enragePill.title).toBe('');
+      expect(enragePill.getAttribute('aria-label')).toBeNull();
+
+      // 2. [Part 2 #3 P1] NaN / Infinity / Symbol attemptsRemaining or maxAttempts must NOT fabricate 0/3 or disable [P]
+      for (const badRem of [Number.NaN, Number.POSITIVE_INFINITY, Symbol('bad') as unknown as number]) {
+        const vmBadRem = makeBattleVm({
+          binding: {
+            chancePct: 50,
+            enrageStacks: 1,
+            attemptsRemaining: badRem,
+            maxAttempts: 3,
+          },
+        });
+        expect(() => hud.update(vmBadRem, { isPreview: false, battleHudAlpha: 1 })).not.toThrow();
+        expect(chanceLabel.textContent).toBe('结契成功率');
+        expect(chanceWrap.title).not.toContain('已耗尽');
+        expect(chanceWrap.title).not.toContain('0/3');
+        expect(pactBtn.disabled).toBe(false);
+      }
+
+      // 3. [Part 2 #4b P2] When attempts are genuinely exhausted (0/3) and enrageStacks > 0,
+      //    bindingEnragePill.title must NOT instruct player to press disabled [P]
+      hud.update(
+        makeBattleVm({
+          binding: {
+            chancePct: 30,
+            enrageStacks: 2,
+            attemptsRemaining: 1,
+            maxAttempts: 3,
+          },
+        }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(enragePill.title).toContain('按 [P]');
+      expect(pactBtn.disabled).toBe(false);
+
+      hud.update(
+        makeBattleVm({
+          binding: {
+            chancePct: 25,
+            enrageStacks: 2,
+            attemptsRemaining: 0,
+            maxAttempts: 3,
+          },
+        }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(pactBtn.disabled).toBe(true);
+      expect(enragePill.title).toContain('×2');
+      expect(enragePill.title).toContain('已耗尽');
+      expect(enragePill.title).not.toContain('[P]');
+      assertCleanPlayerCopy(enragePill.title, 'W16 exhausted enragePill');
     } finally {
       hud.destroy();
     }
