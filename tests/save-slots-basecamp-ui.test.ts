@@ -63,6 +63,7 @@ import {
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
+  commitSettledRunToStorage,
   createDefaultMetaProgress,
   mergeMetaFromRun,
   saveMetaProgress,
@@ -1587,6 +1588,128 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     expect(section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))).toBeNull();
 
     ctrl.destroy();
+  });
+
+  it('[Stage 10.2] surfaces explicit Base Camp recovery confirmation when switching into a pending-WAL slot or shadow-backup-repaired slot, without leaking to normal switches', () => {
+    const env = installHeadlessEnv('');
+    activeEnv = env;
+    const slot0 = createSlotScopedStorage(env.storage, 0);
+    const slot1 = createSlotScopedStorage(env.storage, 1);
+    const slot2 = createSlotScopedStorage(env.storage, 2);
+    const slot1Keys = getSlotStorageKeys(1);
+    const slot2Keys = getSlotStorageKeys(2);
+
+    // Slot 0: healthy Base Camp slot
+    const healthyBaseMeta = {
+      ...makeTestMeta(),
+      runsAttempted: 2,
+      runsCompleted: 1,
+      bestFloor: 3,
+      lastRunSummary: {
+        outcome: 'victory' as const,
+        floorReached: 3,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: [],
+        battlesWon: 6,
+        difficultyId: 'standard',
+        deathCause: null,
+      },
+    };
+    expect(saveMetaProgress(healthyBaseMeta, slot0, () => 1798000001000, { content: CONTENT_PACK }).ok).toBe(true);
+
+    // Slot 1: healthy .bak shadow backup + torn/corrupted primary meta
+    expect(saveMetaProgress(healthyBaseMeta, slot1, () => 1798000002000, { content: CONTENT_PACK }).ok).toBe(true);
+    expect(saveMetaProgress(healthyBaseMeta, slot1, () => 1798000003000, { content: CONTENT_PACK }).ok).toBe(true); // rotates .bak
+    expect(env.storage.store.has(slot1Keys.metaBackupKey)).toBe(true);
+    env.storage.store.set(slot1Keys.metaKey, '{"schemaVersion":2, corrupted_primary');
+
+    // Slot 2: torn-write WAL settlement crash (prepared txn + torn meta + residual run)
+    const run2 = createRun(10202, {
+      starterParty: TEST_STARTER_PARTY,
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const meta2 = mergeMetaFromRun(createDefaultMetaProgress(CONTENT_PACK), run2, {
+      authoritativeTotalSpecies: CONTENT_PACK.species.length,
+    });
+    const terminalRun2 = {
+      ...run2,
+      phase: 'victory' as const,
+      floor: 5,
+      maxFloors: 5,
+      stats: { ...run2.stats, battlesWon: 8, maxFloorReached: 5 },
+    };
+    expect(saveMetaProgress(meta2, slot2, () => 1798000004000, { content: CONTENT_PACK }).ok).toBe(true);
+    expect(saveRunState(run2, slot2, () => 1798000005000).ok).toBe(true);
+    const origSetItem = env.storage.setItem.bind(env.storage);
+    let toreOnce = false;
+    env.storage.setItem = (k: string, v: string): void => {
+      if (!toreOnce && k === slot2Keys.metaKey) {
+        toreOnce = true;
+        env.storage.store.set(k, v.slice(0, Math.max(1, Math.floor(v.length / 2))));
+        throw new Error('SimulatedTornWrite');
+      }
+      origSetItem(k, v);
+    };
+    const crashed = commitSettledRunToStorage(
+      meta2,
+      terminalRun2,
+      CONTENT_PACK,
+      slot2,
+      () => 1798000006000,
+      { useTransactionLog: true },
+    );
+    env.storage.setItem = origSetItem;
+    expect(crashed.metaWrite.ok).toBe(false);
+    expect(env.storage.store.has(slot2Keys.txnKey)).toBe(true);
+
+    const scene = makeSceneHarness(env);
+    try {
+      const priv = scene as unknown as {
+        activeSaveSlotId: SaveSlotId;
+        persistRun: boolean;
+        persistMeta: boolean;
+        isPreview: boolean;
+        isIsolatedBootMode: boolean;
+        baseCampOpen: boolean;
+        reloadActiveSaveSlotFromStorage: (opts?: { stayInBaseCampWhenFresh?: boolean }) => void;
+        refreshViewModel: () => void;
+        handleBaseCampSwitchSaveSlot: (slotId: SaveSlotId) => void;
+      };
+      priv.activeSaveSlotId = 0;
+      priv.persistRun = true;
+      priv.persistMeta = true;
+      priv.isPreview = false;
+      priv.isIsolatedBootMode = false;
+      priv.reloadActiveSaveSlotFromStorage({ stayInBaseCampWhenFresh: true });
+      priv.refreshViewModel();
+      expect(priv.baseCampOpen).toBe(true);
+
+      const section = env.root.findOne((el) => el.hasClass('nc-basecamp-saveslots'))!;
+
+      // 1. Switch into Slot 2 (pending WAL) -> rolls forward AND confirms WAL recovery in notice!
+      priv.handleBaseCampSwitchSaveSlot(2);
+      expect(priv.baseCampOpen).toBe(true);
+      expect(env.storage.store.has(slot2Keys.txnKey)).toBe(false);
+      const walNotice = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))!;
+      expect(walNotice.textContent).toContain('已切换至档位 3');
+      expect(walNotice.textContent).toContain('已自动前滚恢复未完成结算');
+
+      // 2. Switch into Slot 1 (torn primary + healthy .bak) -> rolls back from .bak AND confirms shadow recovery!
+      priv.handleBaseCampSwitchSaveSlot(1);
+      expect(priv.baseCampOpen).toBe(true);
+      const bakNotice = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))!;
+      expect(bakNotice.textContent).toContain('已切换至档位 2');
+      expect(bakNotice.textContent).toContain('已由影备自动回滚恢复');
+
+      // 3. Switch back into healthy Slot 0 -> plain notice with ZERO leaked recovery suffix!
+      priv.handleBaseCampSwitchSaveSlot(0);
+      expect(priv.baseCampOpen).toBe(true);
+      const normalNotice = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))!;
+      expect(normalNotice.textContent).toBe('已切换至档位 1');
+    } finally {
+      scene.dispose();
+    }
   });
 
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {

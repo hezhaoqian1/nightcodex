@@ -4917,6 +4917,7 @@ export class ExploreScene extends Phaser.Scene {
   private baseCampOpen = false;
   private openBaseCampOnCreate = false;
   private baseCampSaveSlotNotice: BaseCampSaveSlotNotice | null = null;
+  private lastSlotReloadRecovery: 'none' | 'wal_settlement' | 'shadow_backup' = 'none';
   private cachedBaseCampSaveSlots: readonly SaveSlotSummary[] | null = null;
   private cachedBaseCampStorageUsage: SaveStorageUsageReport | null = null;
   private lastRunPrevCodexCount: number | null = null;
@@ -9497,6 +9498,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hasSavedProgress = false;
     this.saveNotice = null;
     this.baseCampSaveSlotNotice = null;
+    this.lastSlotReloadRecovery = 'none';
     this.invalidateBaseCampSaveSlotsCache();
     this.lastRunPrevCodexCount = null;
     this.lastRunRelicsCollected = null;
@@ -9534,6 +9536,11 @@ export class ExploreScene extends Phaser.Scene {
       : loadRunSave(slotStorage);
     const metaRecoveredFromBackup = metaRes.status === 'ok' && metaRes.recoveredFromBackup === true;
     const runRecoveredFromBackup = runRes.status === 'ok' && runRes.recoveredFromBackup === true;
+    this.lastSlotReloadRecovery = settlementRecovered
+      ? 'wal_settlement'
+      : metaRecoveredFromBackup || runRecoveredFromBackup
+        ? 'shadow_backup'
+        : 'none';
     const bootPlan = resolveBootPlan(
       parseBootQuery(''),
       metaRes,
@@ -10857,9 +10864,17 @@ export class ExploreScene extends Phaser.Scene {
         } else if (this.metaProtected || this.runProtected) {
           this.baseCampSaveSlotNotice = null;
         } else {
+          const recoveryKind = this.lastSlotReloadRecovery;
+          this.lastSlotReloadRecovery = 'none';
+          const noticeText =
+            recoveryKind === 'wal_settlement'
+              ? `✓ 已切换至档位 ${slotId + 1}（已自动前滚恢复未完成结算）`
+              : recoveryKind === 'shadow_backup'
+                ? `✓ 已切换至档位 ${slotId + 1}（已由影备自动回滚恢复）`
+                : `已切换至档位 ${slotId + 1}`;
           this.baseCampSaveSlotNotice = {
             tone: 'info',
-            text: `已切换至档位 ${slotId + 1}`,
+            text: noticeText,
           };
         }
         this.refreshViewModel();
@@ -21497,6 +21512,7 @@ export class ExploreScene extends Phaser.Scene {
     this.baseCampOverlay = null;
     this.baseCampOpen = false;
     this.baseCampSaveSlotNotice = null;
+    this.lastSlotReloadRecovery = 'none';
     this.invalidateBaseCampSaveSlotsCache();
     this.replayRecorder = null;
     this.replayUnavailableReason = 'disposed';
