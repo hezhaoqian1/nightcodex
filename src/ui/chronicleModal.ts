@@ -185,6 +185,10 @@ function formatStorageSizeLabel(chars: number): string {
   return `${(safe / 1024).toFixed(1)} KiB`;
 }
 
+function formatActiveSlotLabel(slotId: 0 | 1 | 2 | undefined): string | null {
+  return slotId === 0 || slotId === 1 || slotId === 2 ? `档位 ${slotId + 1}` : null;
+}
+
 export function formatDifficultyLabel(difficultyId: string): string {
   if (difficultyId === 'standard') return DIFFICULTY_LABELS.standard;
   if (difficultyId === 'ashen') return DIFFICULTY_LABELS.ashen;
@@ -388,6 +392,7 @@ export function mountChronicleModal(
   let lastBackupControlsPreview: boolean | null = null;
   let lastReplayCanExport: boolean | null = null;
   let lastReplayControlsKey: string | null = null;
+  let lastStartSeedKey: string | null = null;
   let previouslyFocused: FocusableLike | null = null;
   let backupAsyncSeq = 0;
   let currentBackupStatusTone: BackupStatusTone = 'idle';
@@ -621,19 +626,32 @@ export function mountChronicleModal(
     } else if (importReplaceBtn.dataset !== undefined) {
       delete importReplaceBtn.dataset.confirmArmed;
     }
-    importReplaceBtn.title = '使用上方 NC1 备份码覆盖当前档位档案';
-    importReplaceBtn.setAttribute('aria-label', '使用上方 NC1 备份码覆盖当前档位档案');
+    const targetSlotLabel = !currentIsPreview
+      ? (formatActiveSlotLabel(currentActiveSaveSlotId) ?? '当前档位')
+      : '当前档位';
+    const replaceTitle = currentIsPreview
+      ? '预览模式已锁定备份码覆盖导入。'
+      : `使用上方 NC1 备份码覆盖${targetSlotLabel}档案`;
+    importReplaceBtn.title = replaceTitle;
+    importReplaceBtn.setAttribute('aria-label', replaceTitle);
   };
 
   const syncStartSeedRunButton = (): void => {
-    const wasFocused =
-      openState &&
-      typeof document !== 'undefined' &&
-      document.activeElement === startSeedRunBtn;
     const visible =
       !currentIsPreview &&
       callbacks.onStartRunWithSeed !== undefined &&
       lastVerifiedReplaySeed !== null;
+    const nextStartSeedKey = visible
+      ? `1:${lastVerifiedReplaySeed}:${currentCanStartSeedRun ? 1 : 0}`
+      : '0';
+    if (lastStartSeedKey === nextStartSeedKey) {
+      return;
+    }
+    lastStartSeedKey = nextStartSeedKey;
+    const wasFocused =
+      openState &&
+      typeof document !== 'undefined' &&
+      document.activeElement === startSeedRunBtn;
     startSeedRunBtn.hidden = !visible;
     if (!visible || lastVerifiedReplaySeed === null) {
       startSeedRunBtn.disabled = true;
@@ -721,6 +739,25 @@ export function mountChronicleModal(
     exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
     importMergeBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
     importReplaceBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
+    const slotLabel = !isPreview ? formatActiveSlotLabel(validSlot ?? undefined) : null;
+    const targetSlotLabel = slotLabel ?? '当前档位';
+    const exportTitle = isPreview
+      ? '预览模式已锁定备份码导出。'
+      : `生成并复制${targetSlotLabel}的 NC1 跨设备备份码`;
+    exportBtn.title = exportTitle;
+    exportBtn.setAttribute('aria-label', exportTitle);
+    const mergeTitle = isPreview
+      ? '预览模式已锁定备份码导入。'
+      : `将上方 NC1 备份码合并导入至${targetSlotLabel}（保留更高进度）`;
+    importMergeBtn.title = mergeTitle;
+    importMergeBtn.setAttribute('aria-label', mergeTitle);
+    if (armedReplaceCode === null) {
+      const replaceTitle = isPreview
+        ? '预览模式已锁定备份码覆盖导入。'
+        : `使用上方 NC1 备份码覆盖${targetSlotLabel}档案`;
+      importReplaceBtn.title = replaceTitle;
+      importReplaceBtn.setAttribute('aria-label', replaceTitle);
+    }
     exportReplayBtn.disabled =
       isPreview || !canExportReplay || callbacks.onExportReplay === undefined;
     verifyReplayBtn.disabled = isPreview || callbacks.onVerifyReplay === undefined;
@@ -772,6 +809,7 @@ export function mountChronicleModal(
     syncStartSeedRunButton();
     backupAsyncSeq += 1;
     const seq = backupAsyncSeq;
+    const exportSlotLabel = formatActiveSlotLabel(currentActiveSaveSlotId);
     const res = callbacks.onExportBackup();
     if (!res.ok) {
       setBackupStatus(formatBackupExportError(res.reason), 'error');
@@ -779,6 +817,16 @@ export function mountChronicleModal(
     }
     backupInput.value = res.code;
     backupInput.select?.();
+
+    const codeLen = res.code.length;
+    const copiedStatus =
+      exportSlotLabel !== null
+        ? `已生成 ${exportSlotLabel} NC1 备份码（${codeLen} 字符，已复制至剪贴板）`
+        : '已生成 NC1 备份码（已复制至剪贴板）';
+    const manualStatus =
+      exportSlotLabel !== null
+        ? `已生成 ${exportSlotLabel} NC1 备份码（${codeLen} 字符），请手动全选复制`
+        : '已生成 NC1 备份码，请手动全选复制';
 
     const nav =
       typeof navigator !== 'undefined'
@@ -793,29 +841,29 @@ export function mountChronicleModal(
           typeof maybePromise === 'object' &&
           typeof (maybePromise as PromiseLike<unknown>).then === 'function'
         ) {
-          setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+          setBackupStatus(manualStatus, 'ok');
           (maybePromise as PromiseLike<unknown>).then(
             () => {
               if (!destroyed && openState && seq === backupAsyncSeq) {
-                setBackupStatus('已生成 NC1 备份码（已复制至剪贴板）', 'ok');
+                setBackupStatus(copiedStatus, 'ok');
               }
             },
             () => {
               if (!destroyed && openState && seq === backupAsyncSeq) {
-                setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+                setBackupStatus(manualStatus, 'ok');
               }
             },
           );
           return;
         }
-        setBackupStatus('已生成 NC1 备份码（已复制至剪贴板）', 'ok');
+        setBackupStatus(copiedStatus, 'ok');
         return;
       } catch {
-        setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+        setBackupStatus(manualStatus, 'ok');
         return;
       }
     }
-    setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+    setBackupStatus(manualStatus, 'ok');
   };
 
   const handleImport = (mode: MetaBackupImportMode): void => {
@@ -844,6 +892,8 @@ export function mountChronicleModal(
       );
       return;
     }
+    const slotLabel = formatActiveSlotLabel(currentActiveSaveSlotId);
+    const targetSlotLabel = slotLabel ?? '当前档位';
     if (mode === 'replace' && callbacks.onInspectBackup !== undefined) {
       if (armedReplaceCode !== rawCode) {
         const inspected = callbacks.onInspectBackup(rawCode);
@@ -855,19 +905,19 @@ export function mountChronicleModal(
         armedReplaceCode = rawCode;
         importReplaceBtn.textContent = '确认覆盖导入';
         importReplaceBtn.setAttribute('data-confirm-armed', 'true');
-        const confirmTitle = '再次点击将用上方 NC1 备份码覆盖当前档位（按 Esc 或修改文本取消）';
+        const confirmTitle = `再次点击将用上方 NC1 备份码覆盖${targetSlotLabel}（按 Esc 或修改文本取消）`;
         importReplaceBtn.title = confirmTitle;
         importReplaceBtn.setAttribute('aria-label', confirmTitle);
         const inc = inspected.incoming;
         if (inspected.isDowngradeVsCurrent && inspected.current !== null) {
           const cur = inspected.current;
           setBackupStatus(
-            `⚠ 检测到该备份进度低于当前档案（备份：兽谱 ${inc.boundSpeciesCount}/${inc.totalSpeciesCount} · 已潜 ${inc.runsAttempted} 局 · 最高第 ${inc.bestFloor} 层｜当前：兽谱 ${cur.boundSpeciesCount}/${cur.totalSpeciesCount} · 已潜 ${cur.runsAttempted} 局 · 最高第 ${cur.bestFloor} 层）。再次点击「确认覆盖导入」将覆盖当前档位，或改点「合并导入」。`,
+            `⚠ 检测到该备份进度低于当前档案（备份：兽谱 ${inc.boundSpeciesCount}/${inc.totalSpeciesCount} · 已潜 ${inc.runsAttempted} 局 · 最高第 ${inc.bestFloor} 层｜当前：兽谱 ${cur.boundSpeciesCount}/${cur.totalSpeciesCount} · 已潜 ${cur.runsAttempted} 局 · 最高第 ${cur.bestFloor} 层）。再次点击「确认覆盖导入」将覆盖${targetSlotLabel}，或改点「合并导入」。`,
             'error',
           );
         } else {
           setBackupStatus(
-            `已校验 NC1 备份码（兽谱 ${inc.boundSpeciesCount}/${inc.totalSpeciesCount} · 已潜 ${inc.runsAttempted} 局 · 通关 ${inc.runsCompleted} 局 · 最高第 ${inc.bestFloor} 层）。再次点击「确认覆盖导入」将覆盖当前档位（按 Esc 或修改文本取消）。`,
+            `已校验 NC1 备份码（兽谱 ${inc.boundSpeciesCount}/${inc.totalSpeciesCount} · 已潜 ${inc.runsAttempted} 局 · 通关 ${inc.runsCompleted} 局 · 最高第 ${inc.bestFloor} 层）。再次点击「确认覆盖导入」将覆盖${targetSlotLabel}（按 Esc 或修改文本取消）。`,
             'ok',
           );
         }
@@ -883,9 +933,19 @@ export function mountChronicleModal(
       return;
     }
     if (res.mode === 'merge') {
-      setBackupStatus('已合并导入备份码，更高进度与夜行记录已保留。', 'ok');
+      setBackupStatus(
+        slotLabel !== null
+          ? `已合并导入备份码至${slotLabel}，更高进度与夜行记录已保留。`
+          : '已合并导入备份码，更高进度与夜行记录已保留。',
+        'ok',
+      );
     } else {
-      setBackupStatus('已覆盖导入备份码，当前档案已同步完成。', 'ok');
+      setBackupStatus(
+        slotLabel !== null
+          ? `已覆盖导入备份码至${slotLabel}，${slotLabel} 档案已同步完成。`
+          : '已覆盖导入备份码，当前档案已同步完成。',
+        'ok',
+      );
     }
   };
 
@@ -1526,6 +1586,7 @@ export function mountChronicleModal(
     }
     const wasOpen = openState;
     const prevIsPreview = currentIsPreview;
+    const prevActiveSaveSlotId = currentActiveSaveSlotId;
     currentSummary = summary;
     currentIsPreview = Boolean(options?.isPreview);
     currentCanExportReplay = Boolean(options?.canExportReplay);
@@ -1557,6 +1618,14 @@ export function mountChronicleModal(
       disarmReplaceImport();
       lastVerifiedReplaySeed = null;
       backupInput.value = '';
+    } else if (prevActiveSaveSlotId !== currentActiveSaveSlotId) {
+      backupAsyncSeq += 1;
+      const wasArmed = armedReplaceCode !== null;
+      disarmReplaceImport();
+      lastVerifiedReplaySeed = null;
+      if (wasArmed) {
+        setBackupStatus(idleBackupStatus, 'idle');
+      }
     }
 
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
@@ -1599,14 +1668,26 @@ export function mountChronicleModal(
     if (options?.canCopySaveDiagnostic !== undefined) {
       currentCanCopySaveDiagnostic = Boolean(options.canCopySaveDiagnostic);
     }
+    const prevActiveSaveSlotId = currentActiveSaveSlotId;
     if (options?.activeSaveSlotId !== undefined) {
       currentActiveSaveSlotId = options.activeSaveSlotId;
       currentActiveSlotStorageChars = options.activeSlotStorageChars;
     } else if (options?.activeSlotStorageChars !== undefined) {
       currentActiveSlotStorageChars = options.activeSlotStorageChars;
     }
+    const slotChanged = currentActiveSaveSlotId !== prevActiveSaveSlotId;
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
+    }
+    if (slotChanged) {
+      backupAsyncSeq += 1;
+      const wasArmed = armedReplaceCode !== null;
+      disarmReplaceImport();
+      lastVerifiedReplaySeed = null;
+      syncStartSeedRunButton();
+      if (openState && wasArmed) {
+        setBackupStatus(idleBackupStatus, 'idle');
+      }
     }
     if (prevIsPreview !== currentIsPreview) {
       if (openState && !prevIsPreview && currentIsPreview) {
@@ -1657,6 +1738,7 @@ export function mountChronicleModal(
     lastBackupControlsPreview = null;
     lastReplayCanExport = null;
     lastReplayControlsKey = null;
+    lastStartSeedKey = null;
 
     closeBtn.removeEventListener('click', onCloseBtnClick);
     backdrop.removeEventListener('click', onBackdropClick);

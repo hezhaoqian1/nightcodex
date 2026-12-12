@@ -1439,6 +1439,338 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(diagBtn.listenerCount()).toBe(0);
   });
 
+  it('[Stage 11.1] enforces Chronicle NC1 target-slot labeling, legacy byte parity when activeSaveSlotId is omitted, async clipboard slot-change safety, and slot-change disarm guard', async () => {
+    const env = installEnv('');
+    const summary = summarizeMetaChronicle(null);
+    const sampleCode = 'NC1-1234567890abcdef-eyJ2IjoxfQ';
+    const sampleCodeLen = sampleCode.length;
+
+    const inspectMap = (code: string) => {
+      if (code === 'NC1-DOWNGRADE') {
+        return {
+          ok: true as const,
+          incoming: {
+            runsAttempted: 1,
+            runsCompleted: 0,
+            bestFloor: 2,
+            boundSpeciesCount: 3,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 0,
+          },
+          current: {
+            runsAttempted: 8,
+            runsCompleted: 5,
+            bestFloor: 5,
+            boundSpeciesCount: 18,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 2,
+          },
+          isDowngradeVsCurrent: true,
+        };
+      }
+      return {
+        ok: true as const,
+        incoming: {
+          runsAttempted: 12,
+          runsCompleted: 9,
+          bestFloor: 5,
+          boundSpeciesCount: 24,
+          totalSpeciesCount: 84,
+          clearedDifficultyCount: 3,
+        },
+        current: {
+          runsAttempted: 8,
+          runsCompleted: 5,
+          bestFloor: 5,
+          boundSpeciesCount: 18,
+          totalSpeciesCount: 84,
+          clearedDifficultyCount: 2,
+        },
+        isDowngradeVsCurrent: false,
+      };
+    };
+
+    // -------------------------------------------------------------------------
+    // (a) Legacy mode (activeSaveSlotId === undefined) stays 100% byte-identical
+    // -------------------------------------------------------------------------
+    const legacyImportSpy = vi.fn((_code: string, mode: 'merge' | 'replace') => ({
+      ok: true as const,
+      mode,
+    }));
+    const legacyModal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true as const, code: sampleCode }),
+      onInspectBackup: inspectMap,
+      onImportBackup: legacyImportSpy,
+    });
+    legacyModal.open(summary, { isPreview: false });
+
+    const legacyExportBtn = env.root.findOne((el) => el.dataset.action === 'export-backup')!;
+    const legacyMergeBtn = env.root.findOne((el) => el.dataset.action === 'import-merge')!;
+    const legacyReplaceBtn = env.root.findOne((el) => el.dataset.action === 'import-replace')!;
+    const legacyInput = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+    const legacyStatus = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+
+    env.setClipboardMode('resolve');
+    legacyExportBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(legacyStatus.textContent).toBe('已生成 NC1 备份码（已复制至剪贴板）');
+
+    env.setClipboardMode('reject');
+    legacyExportBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(legacyStatus.textContent).toBe('已生成 NC1 备份码，请手动全选复制');
+
+    env.setClipboardMode('missing');
+    legacyExportBtn.click();
+    expect(legacyStatus.textContent).toBe('已生成 NC1 备份码，请手动全选复制');
+    env.setClipboardMode('resolve');
+
+    legacyInput.value = 'NC1-DOWNGRADE';
+    legacyReplaceBtn.click();
+    expect(legacyReplaceBtn.textContent).toBe('确认覆盖导入');
+    expect(legacyReplaceBtn.title).toBe(
+      '再次点击将用上方 NC1 备份码覆盖当前档位（按 Esc 或修改文本取消）',
+    );
+    expect(legacyReplaceBtn.getAttribute('aria-label')).toBe(
+      '再次点击将用上方 NC1 备份码覆盖当前档位（按 Esc 或修改文本取消）',
+    );
+    expect(legacyStatus.textContent).toContain('将覆盖当前档位');
+
+    legacyMergeBtn.click();
+    expect(legacyStatus.textContent).toBe('已合并导入备份码，更高进度与夜行记录已保留。');
+
+    legacyInput.value = 'NC1-UPGRADE';
+    legacyReplaceBtn.click();
+    expect(legacyStatus.textContent).toContain('将覆盖当前档位');
+    legacyReplaceBtn.click();
+    expect(legacyStatus.textContent).toBe('已覆盖导入备份码，当前档案已同步完成。');
+
+    legacyModal.destroy();
+
+    // -------------------------------------------------------------------------
+    // (b)-(d) Live 3-slot mode: target-slot export, async race safety, 2-step
+    // replace confirmation, slot-change disarm + seed reset, and import status
+    // -------------------------------------------------------------------------
+    const liveImportSpy = vi.fn((_code: string, mode: 'merge' | 'replace') => ({
+      ok: true as const,
+      mode,
+    }));
+    const onVerifyReplay = vi.fn(() => ({
+      ok: true as const,
+      seed: 20261212,
+      frameCount: 6,
+      peakFloor: 2,
+      finalPhase: 'explore',
+      finalStateHash: '1122334455667788',
+    }));
+    const onStartRunWithSeed = vi.fn();
+    let exportCode = sampleCode;
+
+    const modal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true as const, code: exportCode }),
+      onInspectBackup: inspectMap,
+      onImportBackup: liveImportSpy,
+      onVerifyReplay,
+      onStartRunWithSeed,
+    });
+    modal.open(summary, {
+      isPreview: false,
+      activeSaveSlotId: 1,
+      activeSlotStorageChars: 1024,
+      canStartSeedRun: true,
+    });
+
+    const exportBtn = env.root.findOne((el) => el.dataset.action === 'export-backup')!;
+    const mergeBtn = env.root.findOne((el) => el.dataset.action === 'import-merge')!;
+    const replaceBtn = env.root.findOne((el) => el.dataset.action === 'import-replace')!;
+    const verifyBtn = env.root.findOne((el) => el.dataset.action === 'verify-replay')!;
+    const seedBtn = env.root.findOne((el) => el.dataset.action === 'start-seed-run')!;
+    const inputEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+    const statusEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+
+    // (b1) Live activeSaveSlotId = 1 (档位 2) export with clipboard resolve & manual fallback
+    env.setClipboardMode('resolve');
+    exportBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(statusEl.textContent).toBe(
+      `已生成 档位 2 NC1 备份码（${sampleCodeLen} 字符，已复制至剪贴板）`,
+    );
+
+    env.setClipboardMode('reject');
+    exportBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(statusEl.textContent).toBe(
+      `已生成 档位 2 NC1 备份码（${sampleCodeLen} 字符），请手动全选复制`,
+    );
+
+    env.setClipboardMode('missing');
+    exportBtn.click();
+    expect(statusEl.textContent).toBe(
+      `已生成 档位 2 NC1 备份码（${sampleCodeLen} 字符），请手动全选复制`,
+    );
+
+    // (b2) Deferred async clipboard race: slot changes via update() before clipboard promise settles
+    // Stale async sequence / slot label must NEVER corrupt status with wrong slot or stale overwrite!
+    const deferred: {
+      resolve: (() => void) | null;
+      reject: ((err: Error) => void) | null;
+    } = { resolve: null, reject: null };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {
+        clipboard: {
+          writeText: () =>
+            new Promise<void>((resolve, reject) => {
+              deferred.resolve = resolve;
+              deferred.reject = reject;
+            }),
+        },
+      },
+    });
+    exportCode = 'NC1-SLOT2-EXPORT-12345678';
+    const slot2Len = exportCode.length;
+    exportBtn.click();
+    expect(statusEl.textContent).toBe(
+      `已生成 档位 2 NC1 备份码（${slot2Len} 字符），请手动全选复制`,
+    );
+
+    // Switch live slot from 1 (档位 2) -> 2 (档位 3) while clipboard promise is still pending
+    modal.update(summary, {
+      isPreview: false,
+      activeSaveSlotId: 2,
+      activeSlotStorageChars: 512,
+      canStartSeedRun: true,
+    });
+    expect(exportBtn.title).toContain('档位 3');
+    expect(mergeBtn.title).toContain('档位 3');
+    expect(replaceBtn.title).toContain('档位 3');
+    deferred.resolve?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(statusEl.textContent).not.toContain('档位 3');
+    expect(statusEl.textContent).not.toContain('已复制至剪贴板');
+
+    // Also test stale rejection after slot change never overwrites fresh status
+    exportBtn.click();
+    expect(statusEl.textContent).toBe(
+      `已生成 档位 3 NC1 备份码（${slot2Len} 字符），请手动全选复制`,
+    );
+    modal.update(summary, {
+      isPreview: false,
+      activeSaveSlotId: 1,
+      activeSlotStorageChars: 1024,
+      canStartSeedRun: true,
+    });
+    const statusAfterSlotSwitch = statusEl.textContent;
+    deferred.reject?.(new Error('StaleSlotReject'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(statusEl.textContent).toBe(statusAfterSlotSwitch);
+    env.setClipboardMode('resolve');
+
+    // (c1) Replace 2-step confirmation shows 将覆盖档位 2 for BOTH downgrade & non-downgrade + title/aria-label
+    inputEl.value = 'NC1-DOWNGRADE';
+    replaceBtn.click();
+    expect(liveImportSpy).not.toHaveBeenCalled();
+    expect(replaceBtn.textContent).toBe('确认覆盖导入');
+    expect(replaceBtn.getAttribute('data-confirm-armed')).toBe('true');
+    expect(replaceBtn.title).toBe(
+      '再次点击将用上方 NC1 备份码覆盖档位 2（按 Esc 或修改文本取消）',
+    );
+    expect(replaceBtn.getAttribute('aria-label')).toBe(
+      '再次点击将用上方 NC1 备份码覆盖档位 2（按 Esc 或修改文本取消）',
+    );
+    expect(statusEl.textContent).toContain('低于当前档案');
+    expect(statusEl.textContent).toContain('将覆盖档位 2');
+
+    // Disarm via input edit, then check non-downgrade confirmation on 档位 2
+    inputEl.value = 'NC1-UPGRADE';
+    inputEl.dispatch('input');
+    expect(replaceBtn.textContent).toBe('覆盖导入');
+    replaceBtn.click();
+    expect(replaceBtn.textContent).toBe('确认覆盖导入');
+    expect(replaceBtn.getAttribute('data-confirm-armed')).toBe('true');
+    expect(replaceBtn.title).toBe(
+      '再次点击将用上方 NC1 备份码覆盖档位 2（按 Esc 或修改文本取消）',
+    );
+    expect(replaceBtn.getAttribute('aria-label')).toBe(
+      '再次点击将用上方 NC1 备份码覆盖档位 2（按 Esc 或修改文本取消）',
+    );
+    expect(statusEl.textContent).toContain('将覆盖档位 2');
+
+    // (c2) Slot-change disarm guard: switching activeSaveSlotId 1 -> 2 immediately disarms replace
+    // AND prevents an accidental 2nd click from overwriting the newly active slot!
+    modal.update(summary, {
+      isPreview: false,
+      activeSaveSlotId: 2,
+      activeSlotStorageChars: 512,
+      canStartSeedRun: true,
+    });
+    expect(replaceBtn.textContent).toBe('覆盖导入');
+    expect(replaceBtn.getAttribute('data-confirm-armed')).toBeNull();
+    expect(statusEl.textContent).not.toContain('将覆盖档位 2');
+
+    // Clicking replace now only arms for 档位 3 without committing overwrite
+    replaceBtn.click();
+    expect(liveImportSpy).not.toHaveBeenCalled();
+    expect(replaceBtn.textContent).toBe('确认覆盖导入');
+    expect(replaceBtn.title).toBe(
+      '再次点击将用上方 NC1 备份码覆盖档位 3（按 Esc 或修改文本取消）',
+    );
+    expect(statusEl.textContent).toContain('将覆盖档位 3');
+
+    // (c3) Slot-change guard also clears lastVerifiedReplaySeed & hides startSeedRunBtn
+    inputEl.value = 'NCR1-VALID-SEED';
+    verifyBtn.click();
+    expect(seedBtn.hidden).toBe(false);
+    expect(seedBtn.disabled).toBe(false);
+    seedBtn.focus();
+    modal.update(summary, {
+      isPreview: false,
+      activeSaveSlotId: 1,
+      activeSlotStorageChars: 1024,
+      canStartSeedRun: true,
+    });
+    expect(seedBtn.hidden).toBe(true);
+    expect(seedBtn.disabled).toBe(true);
+    seedBtn.click();
+    expect(onStartRunWithSeed).not.toHaveBeenCalled();
+
+    // (d) Merge & Replace completion messages explicitly label target slot (档位 2 & 档位 3)
+    inputEl.value = 'NC1-UPGRADE';
+    mergeBtn.click();
+    expect(statusEl.textContent).toBe('已合并导入备份码至档位 2，更高进度与夜行记录已保留。');
+
+    replaceBtn.click();
+    expect(replaceBtn.textContent).toBe('确认覆盖导入');
+    replaceBtn.click();
+    expect(statusEl.textContent).toBe('已覆盖导入备份码至档位 2，档位 2 档案已同步完成。');
+    expect(statusEl.textContent).toContain('已覆盖导入备份码');
+
+    // Switch to 档位 3 and verify merge & replace completion messages label 档位 3
+    modal.update(summary, {
+      isPreview: false,
+      activeSaveSlotId: 2,
+      activeSlotStorageChars: 512,
+      canStartSeedRun: true,
+    });
+    mergeBtn.click();
+    expect(statusEl.textContent).toBe('已合并导入备份码至档位 3，更高进度与夜行记录已保留。');
+
+    replaceBtn.click();
+    expect(replaceBtn.textContent).toBe('确认覆盖导入');
+    replaceBtn.click();
+    expect(statusEl.textContent).toBe('已覆盖导入备份码至档位 3，档位 3 档案已同步完成。');
+    expect(statusEl.textContent).toContain('已覆盖导入备份码');
+
+    modal.destroy();
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.3B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),
