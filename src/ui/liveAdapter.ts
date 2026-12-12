@@ -1985,6 +1985,7 @@ function simulateSkillImpact(
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: ReadonlySet<string> | readonly string[] | undefined,
   relicSynergyMode?: boolean,
+  bossState?: BossBattleState,
 ): SimulatedSkillImpact | undefined {
   if (livingEnemies.length === 0 || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return undefined;
@@ -2098,6 +2099,17 @@ function simulateSkillImpact(
   const enemySimByUid = new Map<string, TargetPreviewSim>(
     allEnemySims.map((sim) => [sim.unit.uid, sim]),
   );
+  const bossFloorUid = isRecord(bossState) ? bossState.bossUid : undefined;
+  let bossMinHp = 0;
+  if (bossFloorUid !== undefined && bossState !== undefined) {
+    const bossSimUnit = enemySimByUid.get(bossFloorUid)?.unit;
+    if (bossSimUnit !== undefined && Number.isFinite(bossSimUnit.hp) && bossSimUnit.hp > 0) {
+      const bossThresholdHp = resolveBossNextPhaseThresholdHpView(bossSimUnit, bossState);
+      if (bossThresholdHp !== null) {
+        bossMinHp = Math.min(safeNonNegInt(bossSimUnit.hp, 0), bossThresholdHp);
+      }
+    }
+  }
   const targetSims: TargetPreviewSim[] = resolvedTargets
     .map((target) => enemySimByUid.get(target.uid))
     .filter((sim): sim is TargetPreviewSim => sim !== undefined);
@@ -2313,14 +2325,16 @@ function simulateSkillImpact(
       if (calc.relation === 'advantage') {
         t.counterElementHit = true;
       }
+      const minTargetHp =
+        bossFloorUid !== undefined && t.unit.uid === bossFloorUid ? bossMinHp : 0;
       if (pierceShield) {
         t.piercingDamage += calc.totalDamage;
-        t.simHp = Math.max(0, t.simHp - calc.totalDamage);
+        t.simHp = Math.max(minTargetHp, t.simHp - calc.totalDamage);
       } else {
         const prevShield = t.simShield;
         const blocked = Math.min(prevShield, calc.totalDamage);
         t.simShield = prevShield - blocked;
-        const hpDmg = Math.min(t.simHp, calc.totalDamage - blocked);
+        const hpDmg = Math.min(Math.max(0, t.simHp - minTargetHp), calc.totalDamage - blocked);
         t.simHp -= hpDmg;
         if (prevShield > 0 && t.simShield === 0) {
           t.shieldBroken = true;
@@ -2604,6 +2618,8 @@ function simulateSkillImpact(
       if (calc.relation === 'advantage') {
         t.counterElementHit = true;
       }
+      const minTargetHp =
+        bossFloorUid !== undefined && t.unit.uid === bossFloorUid ? bossMinHp : 0;
       if (isStripShield && t.simShield > 0) {
         const shieldBreakPower = Math.max(
           1,
@@ -2616,14 +2632,14 @@ function simulateSkillImpact(
           const remaining = shieldBreakPower - t.simShield;
           const overflow = Math.floor((remaining * BP_UNIT_VIEW) / STRIP_SHIELD_MULT_BP_VIEW);
           t.simShield = 0;
-          t.simHp = Math.max(0, t.simHp - Math.max(0, overflow));
+          t.simHp = Math.max(minTargetHp, t.simHp - Math.max(0, overflow));
           t.shieldBroken = true;
         }
       } else {
         const prevShield = t.simShield;
         const blocked = Math.min(prevShield, calc.totalDamage);
         t.simShield = prevShield - blocked;
-        t.simHp = Math.max(0, t.simHp - (calc.totalDamage - blocked));
+        t.simHp = Math.max(minTargetHp, t.simHp - (calc.totalDamage - blocked));
         if (prevShield > 0 && t.simShield === 0) {
           t.shieldBroken = true;
         }
@@ -3382,6 +3398,7 @@ interface BossPhaseTransitionPreview {
   readonly summonSpeciesId?: string;
   readonly summonScaleRatioBp?: number;
   readonly fallbackAllShield?: number;
+  readonly chargeOnEnter?: boolean;
 }
 
 interface BossCarriedChargePreview {
@@ -3474,6 +3491,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       defDelta: 18,
       shiftElementTo: 'wood',
       phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
+      chargeOnEnter: true,
     },
   },
 };
@@ -13088,172 +13106,155 @@ function resolveBossNextPhaseThresholdHpView(
   return Math.max(1, Math.floor((safeMaxHp * safeBp) / BP_UNIT_VIEW));
 }
 
-interface PactHintBossInterruptResult {
-  readonly livingEnemies: CreatureInstance[];
-  readonly charge: BossChargeState | null;
-  readonly interrupted: boolean;
-  readonly bossFainted: boolean;
-  readonly addedWeakness: number;
-  readonly addedVulnerable: number;
-  readonly cleansedDebuffs: boolean;
+function buildBossChargeFromPreview(
+  chargeSpec: BossCarriedChargePreview,
+  remainingTurns: number,
+): BossChargeState {
+  const safeTotalTurns = clampIntView(chargeSpec.chargeTurns, 1, 20, 1);
+  const safeRemainingTurns = clampIntView(remainingTurns, 1, safeTotalTurns, safeTotalTurns);
+  return {
+    ultimateId: chargeSpec.ultimateId,
+    element: chargeSpec.element,
+    targetRow: chargeSpec.targetRow,
+    basePower: chargeSpec.basePower,
+    pierceShield: chargeSpec.pierceShield,
+    remainingTurns: safeRemainingTurns,
+    totalTurns: safeTotalTurns,
+    interruptKinds: [...chargeSpec.interruptKinds],
+    ...(chargeSpec.interruptKinds.includes('min_weakness') &&
+    chargeSpec.interruptMinWeakness !== undefined &&
+    chargeSpec.interruptMinWeakness > 0
+      ? { interruptMinWeakness: chargeSpec.interruptMinWeakness }
+      : {}),
+    backlashDamageBp: chargeSpec.backlashDamageBp,
+    backlashWeakness: chargeSpec.backlashWeakness,
+    backlashVulnerable: chargeSpec.backlashVulnerable,
+    ...(chargeSpec.applyCorrode !== undefined && chargeSpec.applyCorrode > 0
+      ? { applyCorrode: chargeSpec.applyCorrode }
+      : {}),
+    ...(chargeSpec.applySeal !== undefined && chargeSpec.applySeal > 0
+      ? { applySeal: chargeSpec.applySeal }
+      : {}),
+    ...(chargeSpec.applyWeakness !== undefined && chargeSpec.applyWeakness > 0
+      ? { applyWeakness: chargeSpec.applyWeakness }
+      : {}),
+    ...(chargeSpec.applyVulnerable !== undefined && chargeSpec.applyVulnerable > 0
+      ? { applyVulnerable: chargeSpec.applyVulnerable }
+      : {}),
+    ...(chargeSpec.applySelfEmber !== undefined && chargeSpec.applySelfEmber > 0
+      ? { applySelfEmber: chargeSpec.applySelfEmber }
+      : {}),
+  };
 }
 
-// 依据镇守蓄力打断口径推演反噬致死与反噬叠弱（只读镜像，不改动原状态）
-function simulatePactHintBossChargeInterrupt(
+interface PactHintBossPhaseTransitionResult {
+  readonly bossState: BossBattleState | undefined;
+  readonly livingEnemies: CreatureInstance[];
+  readonly charge: BossChargeState | null;
+  readonly turnsSinceCharge: number;
+  readonly transitioned: boolean;
+  readonly cleansedDebuffs: boolean;
+  readonly preservedVulnerable: number;
+}
+
+// 依据镇守换阶口径推演气血越阈后的净化、护盾、防御、五行切换、增援或全体补盾及续蓄（只读镜像）
+function simulatePactHintBossPhaseTransitionIfNeeded(
   bossState: BossBattleState | undefined,
   charge: BossChargeState | null,
-  prevLivingEnemies: readonly CreatureInstance[],
-  nextLivingEnemies: readonly CreatureInstance[],
-  signals: BossInterruptActionSignals,
-  priorProtectedVuln = 0,
-): PactHintBossInterruptResult {
-  if (!isRecord(bossState) || charge === null || !Array.isArray(charge.interruptKinds)) {
+  turnsSinceCharge: number,
+  livingEnemies: readonly CreatureInstance[],
+  protectedVuln: number,
+  index: ContentIndex,
+  floor: number,
+  initialBattleEnemyCount?: number,
+  initialBossSummonCount = 0,
+): PactHintBossPhaseTransitionResult {
+  const safeTurnsSinceCharge = clampIntView(turnsSinceCharge, 0, 100000, 0);
+  let curProtectedVuln = clampIntView(protectedVuln, 0, 99, 0);
+  if (!isRecord(bossState)) {
     return {
-      livingEnemies: [...nextLivingEnemies],
+      bossState,
+      livingEnemies: [...livingEnemies],
       charge,
-      interrupted: false,
-      bossFainted: false,
-      addedWeakness: 0,
-      addedVulnerable: 0,
+      turnsSinceCharge: safeTurnsSinceCharge,
+      transitioned: false,
       cleansedDebuffs: false,
+      preservedVulnerable: curProtectedVuln,
     };
   }
-  const bossIdx = nextLivingEnemies.findIndex((e) => e.uid === bossState.bossUid);
-  const bossNow = bossIdx >= 0 ? nextLivingEnemies[bossIdx] : undefined;
+
+  let curEnemies: CreatureInstance[] = [...livingEnemies];
+  let curCharge: BossChargeState | null = charge;
+  let curBossState: BossBattleState = {
+    ...bossState,
+    turnsSinceCharge: safeTurnsSinceCharge,
+    charge: curCharge,
+  };
+  const initialBossIdx = curEnemies.findIndex((e) => e.uid === curBossState.bossUid);
+  const initialBoss = initialBossIdx >= 0 ? curEnemies[initialBossIdx] : undefined;
+  if (initialBoss === undefined || !Number.isFinite(initialBoss.hp) || initialBoss.hp <= 0) {
+    return {
+      bossState: {
+        ...curBossState,
+        turnsSinceCharge: 0,
+        charge: null,
+      },
+      livingEnemies: curEnemies,
+      charge: null,
+      turnsSinceCharge: 0,
+      transitioned: false,
+      cleansedDebuffs: false,
+      preservedVulnerable: curProtectedVuln,
+    };
+  }
+
+  const safeInitialSummonCount = clampIntView(initialBossSummonCount, 0, 16, 0);
+  const safeFloor = Math.max(1, clampIntView(floor, 1, MAX_SAFE_STAT_VIEW, 1));
+  let transitioned = false;
+  let cleansedDebuffs = false;
+
+  // 对齐战斗内核单次后置至多推进一阶规约（mechanics.ts:579-874）
+  const noTransition = (): PactHintBossPhaseTransitionResult => ({
+    bossState: curBossState,
+    livingEnemies: curEnemies,
+    charge: curCharge,
+    turnsSinceCharge: clampIntView(curBossState.turnsSinceCharge, 0, 100000, 0),
+    transitioned,
+    cleansedDebuffs,
+    preservedVulnerable: curProtectedVuln,
+  });
+
+  if (curBossState.phase >= curBossState.maxPhases) {
+    return noTransition();
+  }
+  const bossIdx = curEnemies.findIndex((e) => e.uid === curBossState.bossUid);
+  const bossNow = bossIdx >= 0 ? curEnemies[bossIdx] : undefined;
   if (bossNow === undefined || !Number.isFinite(bossNow.hp) || bossNow.hp <= 0) {
-    return {
-      livingEnemies: [...nextLivingEnemies],
-      charge: null,
-      interrupted: false,
-      bossFainted: false,
-      addedWeakness: 0,
-      addedVulnerable: 0,
-      cleansedDebuffs: false,
-    };
+    return noTransition();
   }
-  const bossPrev = prevLivingEnemies.find((e) => e.uid === bossState.bossUid);
-  const prevShield = bossPrev !== undefined ? safeNonNegInt(bossPrev.shield, 0) : 0;
-  const nowShield = safeNonNegInt(bossNow.shield, 0);
-  const bossShieldBrokenThisAction =
-    signals.bossShieldBroken || (prevShield > 0 && nowShield === 0);
-  const prevWeak = bossPrev !== undefined ? clampIntView(bossPrev.weakness, 0, 5, 0) : 0;
-  const nowWeak = clampIntView(bossNow.weakness, 0, 5, 0);
-  const weaknessAppliedThisAction =
-    nowWeak > prevWeak || (nowWeak >= 5 && signals.weaknessAttempted);
-  const prevChargeLock =
-    bossPrev !== undefined ? readUnitStatusStacks(bossPrev, 'charge_lock') : 0;
-  const nowChargeLock = readUnitStatusStacks(bossNow, 'charge_lock');
-  const chargeLockAppliedThisAction = nowChargeLock > prevChargeLock;
-  const prevLivingAdds = prevLivingEnemies.filter(
-    (e) => e.uid !== bossState.bossUid && Number.isFinite(e.hp) && e.hp > 0,
-  ).length;
-  const nowLivingAdds = nextLivingEnemies.filter(
-    (e) => e.uid !== bossState.bossUid && Number.isFinite(e.hp) && e.hp > 0,
-  ).length;
-  const addDefeatedThisAction = prevLivingAdds > 0 && nowLivingAdds === 0;
-
-  let triggered = false;
-  for (const kind of charge.interruptKinds) {
-    if (kind === 'shield_break') {
-      if (bossShieldBrokenThisAction) {
-        triggered = true;
-        break;
-      }
-    } else if (kind === 'counter_element') {
-      if (signals.counterElementHit) {
-        triggered = true;
-        break;
-      }
-    } else if (kind === 'min_weakness') {
-      const rawMinWeak =
-        charge.interruptMinWeakness !== undefined && Number.isFinite(charge.interruptMinWeakness)
-          ? Math.floor(charge.interruptMinWeakness)
-          : 2;
-      const requiredWeakness = Math.max(1, Math.min(5, rawMinWeak));
-      if (weaknessAppliedThisAction && nowWeak >= requiredWeakness) {
-        triggered = true;
-        break;
-      }
-    } else if (kind === 'charge_lock') {
-      if (chargeLockAppliedThisAction && nowChargeLock > 0) {
-        triggered = true;
-        break;
-      }
-    } else if (kind === 'clear_adds') {
-      if (addDefeatedThisAction && nowLivingAdds === 0) {
-        triggered = true;
-        break;
-      }
-    }
-  }
-
-  if (!triggered) {
-    return {
-      livingEnemies: [...nextLivingEnemies],
-      charge,
-      interrupted: false,
-      bossFainted: false,
-      addedWeakness: 0,
-      addedVulnerable: 0,
-      cleansedDebuffs: false,
-    };
-  }
-
+  const thresholdHp = resolveBossNextPhaseThresholdHpView(bossNow, curBossState);
   const safeBossHp = clampIntView(bossNow.hp, 0, MAX_SAFE_STAT_VIEW, 0);
-  const safeMaxHp = clampIntView(bossNow.maxHp, 0, MAX_SAFE_STAT_VIEW, 0);
-  const safeBacklashBp = clampIntView(charge.backlashDamageBp, 0, BP_UNIT_VIEW, 0);
-  const rawSelfDamage =
-    safeBacklashBp > 0
-      ? Math.max(1, Math.floor((safeMaxHp * safeBacklashBp) / BP_UNIT_VIEW))
-      : 0;
-  const thresholdHp = resolveBossNextPhaseThresholdHpView(bossNow, bossState);
-  const minBacklashHp = thresholdHp !== null ? 1 : 0;
-  let nextHp = Math.max(minBacklashHp, safeBossHp - rawSelfDamage);
-  if (thresholdHp !== null) {
-    if (safeBossHp > thresholdHp && nextHp <= thresholdHp) {
-      nextHp = thresholdHp;
-    } else if (safeBossHp <= thresholdHp && nextHp < safeBossHp) {
-      nextHp = safeBossHp;
-    }
+  if (thresholdHp === null || safeBossHp > thresholdHp) {
+    return noTransition();
+  }
+  if (curBossState.phase !== 1 && curBossState.phase !== 2) {
+    return noTransition();
+  }
+  const toPhase: 2 | 3 = curBossState.phase === 1 ? 2 : 3;
+  const transPreviewMap =
+    typeof curBossState.archetypeId === 'string' &&
+    Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, curBossState.archetypeId)
+      ? BOSS_PHASE_TRANSITION_PREVIEWS[curBossState.archetypeId]
+      : undefined;
+  const transPreview = transPreviewMap?.[toPhase];
+  if (transPreview === undefined) {
+    return noTransition();
   }
 
-  if (nextHp <= 0) {
-    const remaining = nextLivingEnemies.filter((_, idx) => idx !== bossIdx);
-    return {
-      livingEnemies: syncSimEnemyRows(remaining),
-      charge: null,
-      interrupted: true,
-      bossFainted: true,
-      addedWeakness: 0,
-      addedVulnerable: 0,
-      cleansedDebuffs: false,
-    };
-  }
-
-  const backlashWeak =
-    Number.isFinite(charge.backlashWeakness) && charge.backlashWeakness > 0
-      ? Math.floor(charge.backlashWeakness)
-      : 0;
-  const nextWeak = clampIntView(nowWeak + backlashWeak, 0, 5, nowWeak);
-  const addedWeakness = Math.max(0, nextWeak - nowWeak);
-  const backlashVuln =
-    Number.isFinite(charge.backlashVulnerable) && charge.backlashVulnerable > 0
-      ? Math.floor(charge.backlashVulnerable)
-      : 0;
-  const safePriorProtected = clampIntView(priorProtectedVuln, 0, 99, 0);
-  let addedVulnerable = 0;
-  const statusMap = buildPreviewStatusMap(bossNow);
-  if (backlashVuln > 0) {
-    const prevVuln = statusMap.get('vulnerable') ?? 0;
-    const nextVuln = Math.min(99, prevVuln + backlashVuln);
-    addedVulnerable = Math.max(0, nextVuln - prevVuln);
-    statusMap.set('vulnerable', nextVuln);
-  }
-  const cleansedDebuffs = thresholdHp !== null && nextHp <= thresholdHp;
-  let protectedVulnResult = addedVulnerable;
-  if (cleansedDebuffs) {
+  {
+    const statusMap = buildPreviewStatusMap(bossNow);
     const liveBossVuln = statusMap.get('vulnerable') ?? 0;
-    const preserveVuln = Math.min(liveBossVuln, safePriorProtected + addedVulnerable);
+    const preserveVuln = Math.min(liveBossVuln, curProtectedVuln);
     statusMap.delete('corrode');
     statusMap.delete('echo');
     statusMap.delete('seal');
@@ -13263,26 +13264,450 @@ function simulatePactHintBossChargeInterrupt(
     if (preserveVuln > 0) {
       statusMap.set('vulnerable', preserveVuln);
     }
-    protectedVulnResult = preserveVuln;
+    cleansedDebuffs = true;
+    curProtectedVuln = preserveVuln;
+
+    const existingCharge = curCharge;
+    const carriedPreviewMap =
+      typeof curBossState.archetypeId === 'string' &&
+      Object.prototype.hasOwnProperty.call(BOSS_CARRIED_CHARGE_PREVIEWS, curBossState.archetypeId)
+        ? BOSS_CARRIED_CHARGE_PREVIEWS[curBossState.archetypeId]
+        : undefined;
+    const nextPhaseChargeSpec = carriedPreviewMap?.[toPhase];
+    const carriedCharge: BossChargeState | null =
+      existingCharge !== null && nextPhaseChargeSpec !== undefined
+        ? buildBossChargeFromPreview(
+            nextPhaseChargeSpec,
+            Math.max(
+              1,
+              Math.min(
+                clampIntView(existingCharge.remainingTurns, 0, 20, 0),
+                nextPhaseChargeSpec.chargeTurns,
+              ),
+            ),
+          )
+        : null;
+
+    const safePrevBossShield = clampIntView(bossNow.shield, 0, MAX_SAFE_STAT_VIEW, 0);
+    const safePrevBossSpd = clampIntView(bossNow.spd, 0, MAX_SAFE_STAT_VIEW, 0);
+    const safePrevBossDef = clampIntView(bossNow.def, 0, MAX_SAFE_STAT_VIEW, 0);
+    const targetShield = clampIntView(transPreview.shieldGain, 0, MAX_SAFE_STAT_VIEW, 0);
+    const spdDelta = clampIntView(transPreview.spdDelta, 0, MAX_SAFE_STAT_VIEW, 0);
+    const defDelta = clampIntView(transPreview.defDelta ?? 0, 0, MAX_SAFE_STAT_VIEW, 0);
+    const nextBossShield =
+      existingCharge !== null && carriedCharge === null
+        ? Math.min(MAX_SAFE_STAT_VIEW, targetShield)
+        : Math.min(MAX_SAFE_STAT_VIEW, Math.max(safePrevBossShield, targetShield));
+    const nextBossSpd = Math.min(MAX_SAFE_STAT_VIEW, safePrevBossSpd + spdDelta);
+    const nextBossDef = Math.min(MAX_SAFE_STAT_VIEW, safePrevBossDef + defDelta);
+    const nextElement = transPreview.shiftElementTo ?? bossNow.element;
+    const nextSkillIds =
+      transPreview.phaseSkillIds !== undefined && transPreview.phaseSkillIds.length > 0
+        ? [...transPreview.phaseSkillIds]
+        : bossNow.skillIds;
+
+    if (transPreview.selfEmberGain !== undefined && transPreview.selfEmberGain > 0) {
+      const emberGain = clampIntView(transPreview.selfEmberGain, 0, 99, 0);
+      if (emberGain > 0) {
+        statusMap.set('ember', Math.min(99, (statusMap.get('ember') ?? 0) + emberGain));
+      }
+    }
+    if (transPreview.maxSelfEmber !== undefined) {
+      const emberCap = clampIntView(transPreview.maxSelfEmber, 0, 99, 0);
+      if ((statusMap.get('ember') ?? 0) > emberCap) {
+        statusMap.set('ember', emberCap);
+      }
+    }
+
+    const updatedBoss: CreatureInstance = {
+      ...bossNow,
+      shield: nextBossShield,
+      spd: nextBossSpd,
+      def: nextBossDef,
+      element: nextElement,
+      skillIds: nextSkillIds,
+      statuses: materializeUnitStatusesFromMap(bossNow, statusMap).statuses,
+    };
+    curEnemies = curEnemies.map((enemy, idx) => (idx === bossIdx ? updatedBoss : enemy));
+
+    const currentSummonCount = clampIntView(curBossState.summonCount, 0, 16, 0);
+    let nextSummonCount = currentSummonCount;
+    if (transPreview.summonSpeciesId !== undefined) {
+      const livingCount = curEnemies.filter((e) => Number.isFinite(e.hp) && e.hp > 0).length;
+      const simulatedTotalEnemies =
+        initialBattleEnemyCount !== undefined
+          ? Math.max(
+              curEnemies.length,
+              clampIntView(initialBattleEnemyCount, 0, 16, 0) +
+                Math.max(0, currentSummonCount - safeInitialSummonCount),
+            )
+          : curEnemies.length;
+      const summonSpecies =
+        transPreview.summonSpeciesId.length > 0
+          ? index.speciesById.get(transPreview.summonSpeciesId)
+          : undefined;
+      if (
+        livingCount < 3 &&
+        simulatedTotalEnemies < 16 &&
+        currentSummonCount < 16 &&
+        summonSpecies !== undefined
+      ) {
+        const nextOrdinal = currentSummonCount + 1;
+        const flooredBossScale =
+          updatedBoss.powerScaleBp !== undefined
+            ? clampIntView(updatedBoss.powerScaleBp, 0, 100000, 0)
+            : 0;
+        const bossScaleBp = flooredBossScale > 0 ? flooredBossScale : BP_UNIT_VIEW;
+        const ratioBp = clampIntView(transPreview.summonScaleRatioBp ?? 7200, 0, 100000, 7200);
+        const scaleBp = Math.max(
+          2500,
+          Math.min(100000, Math.floor((bossScaleBp * ratioBp + 5000) / BP_UNIT_VIEW)),
+        );
+        const sMaxHp = Math.max(
+          20,
+          Math.floor(
+            (safeNonNegInt(summonSpecies.baseStats.maxHp, 20) * scaleBp + 5000) / BP_UNIT_VIEW,
+          ),
+        );
+        const sAtk = Math.max(
+          4,
+          Math.floor(
+            (safeNonNegInt(summonSpecies.baseStats.atk, 4) * scaleBp + 5000) / BP_UNIT_VIEW,
+          ),
+        );
+        const sDef = Math.max(
+          2,
+          Math.floor(
+            (safeNonNegInt(summonSpecies.baseStats.def, 2) * scaleBp + 5000) / BP_UNIT_VIEW,
+          ),
+        );
+        const sSpdScaleBp = 9000 + Math.floor(scaleBp / 10);
+        const sSpd = Math.max(
+          2,
+          Math.floor(
+            (safeNonNegInt(summonSpecies.baseStats.spd, 2) * sSpdScaleBp + 5000) / BP_UNIT_VIEW,
+          ),
+        );
+        const sShield = Math.max(
+          0,
+          Math.floor(
+            (safeNonNegInt(summonSpecies.startingShield ?? 0, 0) * scaleBp + 5000) / BP_UNIT_VIEW,
+          ),
+        );
+        const sSkills =
+          summonSpecies.skillIds.length > 0 ? [...summonSpecies.skillIds] : ['basic_strike'];
+        const summonUnit: CreatureInstance = {
+          uid: `sim_pact_summon_${nextOrdinal}_${summonSpecies.id}`,
+          speciesId: summonSpecies.id,
+          element: summonSpecies.element,
+          clan: summonSpecies.clan,
+          row: 'back',
+          level: safeFloor,
+          hp: sMaxHp,
+          maxHp: sMaxHp,
+          shield: sShield,
+          atk: sAtk,
+          def: sDef,
+          spd: sSpd,
+          charge: 1,
+          maxCharge: 4,
+          weakness: 0,
+          hostility: safeNonNegInt(summonSpecies.baseHostility, 0),
+          skillIds: sSkills,
+          affixes: [],
+          statuses: [],
+          powerScaleBp: scaleBp,
+        };
+        curEnemies = [...curEnemies, summonUnit];
+        nextSummonCount = nextOrdinal;
+      } else {
+        const fallbackShield = clampIntView(
+          transPreview.fallbackAllShield ?? 0,
+          0,
+          MAX_SAFE_STAT_VIEW,
+          0,
+        );
+        if (fallbackShield > 0) {
+          curEnemies = curEnemies.map((enemy) =>
+            Number.isFinite(enemy.hp) && enemy.hp > 0
+              ? {
+                  ...enemy,
+                  shield: Math.min(
+                    MAX_SAFE_STAT_VIEW,
+                    clampIntView(enemy.shield, 0, MAX_SAFE_STAT_VIEW, 0) + fallbackShield,
+                  ),
+                }
+              : enemy,
+          );
+        }
+      }
+    }
+
+    const entryTurnsSinceCharge =
+      carriedCharge !== null
+        ? clampIntView(curBossState.turnsSinceCharge, 0, 100000, 0)
+        : transPreview.chargeOnEnter === true && nextPhaseChargeSpec !== undefined
+          ? Math.max(0, clampIntView(nextPhaseChargeSpec.chargeCadenceTurns, 0, 100000, 0) - 1)
+          : 0;
+    curBossState = {
+      ...curBossState,
+      phase: toPhase,
+      turnsSinceCharge: entryTurnsSinceCharge,
+      summonCount: nextSummonCount,
+      charge: carriedCharge,
+    };
+    curCharge = carriedCharge;
+    curEnemies = syncSimEnemyRows(curEnemies);
+    transitioned = true;
   }
-  const updatedStatuses =
-    backlashVuln > 0 || cleansedDebuffs
-      ? materializeUnitStatusesFromMap(bossNow, statusMap).statuses
-      : bossNow.statuses;
-  const updatedBoss: CreatureInstance = {
-    ...bossNow,
-    hp: nextHp,
-    weakness: nextWeak,
-    statuses: updatedStatuses,
-  };
+
   return {
-    livingEnemies: nextLivingEnemies.map((enemy, idx) => (idx === bossIdx ? updatedBoss : enemy)),
-    charge: null,
-    interrupted: true,
-    bossFainted: false,
-    addedWeakness,
-    addedVulnerable: protectedVulnResult,
+    bossState: curBossState,
+    livingEnemies: curEnemies,
+    charge: curCharge,
+    turnsSinceCharge: clampIntView(curBossState.turnsSinceCharge, 0, 100000, 0),
+    transitioned,
     cleansedDebuffs,
+    preservedVulnerable: curProtectedVuln,
+  };
+}
+
+interface PactHintBossInterruptResult {
+  readonly bossState: BossBattleState | undefined;
+  readonly livingEnemies: CreatureInstance[];
+  readonly charge: BossChargeState | null;
+  readonly turnsSinceCharge: number;
+  readonly interrupted: boolean;
+  readonly bossFainted: boolean;
+  readonly transitioned: boolean;
+  readonly addedWeakness: number;
+  readonly addedVulnerable: number;
+  readonly cleansedDebuffs: boolean;
+  readonly protectedVulnerable: number;
+}
+
+// 依据镇守行动后口径推演蓄力打断反噬与换阶转化（含未打断越阈换阶；只读镜像，不改动原状态）
+function simulatePactHintBossChargeInterrupt(
+  bossState: BossBattleState | undefined,
+  charge: BossChargeState | null,
+  turnsSinceCharge: number,
+  prevLivingEnemies: readonly CreatureInstance[],
+  nextLivingEnemies: readonly CreatureInstance[],
+  signals: BossInterruptActionSignals,
+  index: ContentIndex,
+  floor: number,
+  priorProtectedVuln = 0,
+  initialBattleEnemyCount?: number,
+  initialBossSummonCount = 0,
+): PactHintBossInterruptResult {
+  const safeTurnsSinceCharge = clampIntView(turnsSinceCharge, 0, 100000, 0);
+  const safePriorProtected = clampIntView(priorProtectedVuln, 0, 99, 0);
+  if (!isRecord(bossState)) {
+    return {
+      bossState,
+      livingEnemies: [...nextLivingEnemies],
+      charge,
+      turnsSinceCharge: safeTurnsSinceCharge,
+      interrupted: false,
+      bossFainted: false,
+      transitioned: false,
+      addedWeakness: 0,
+      addedVulnerable: 0,
+      cleansedDebuffs: false,
+      protectedVulnerable: safePriorProtected,
+    };
+  }
+  const bossIdx = nextLivingEnemies.findIndex((e) => e.uid === bossState.bossUid);
+  const bossNow = bossIdx >= 0 ? nextLivingEnemies[bossIdx] : undefined;
+  if (bossNow === undefined || !Number.isFinite(bossNow.hp) || bossNow.hp <= 0) {
+    return {
+      bossState: {
+        ...bossState,
+        turnsSinceCharge: 0,
+        charge: null,
+      },
+      livingEnemies: [...nextLivingEnemies],
+      charge: null,
+      turnsSinceCharge: 0,
+      interrupted: false,
+      bossFainted: false,
+      transitioned: false,
+      addedWeakness: 0,
+      addedVulnerable: 0,
+      cleansedDebuffs: false,
+      protectedVulnerable: safePriorProtected,
+    };
+  }
+
+  let curBossState: BossBattleState = {
+    ...bossState,
+    turnsSinceCharge: safeTurnsSinceCharge,
+    charge,
+  };
+  let curEnemies: CreatureInstance[] = [...nextLivingEnemies];
+  let curCharge: BossChargeState | null = charge;
+  let curTurnsSinceCharge = safeTurnsSinceCharge;
+  let interrupted = false;
+  let addedWeakness = 0;
+  let addedVulnerable = 0;
+
+  if (curCharge !== null && Array.isArray(curCharge.interruptKinds)) {
+    const bossPrev = prevLivingEnemies.find((e) => e.uid === curBossState.bossUid);
+    const prevShield = bossPrev !== undefined ? safeNonNegInt(bossPrev.shield, 0) : 0;
+    const nowShield = safeNonNegInt(bossNow.shield, 0);
+    const bossShieldBrokenThisAction =
+      signals.bossShieldBroken || (prevShield > 0 && nowShield === 0);
+    const prevWeak = bossPrev !== undefined ? clampIntView(bossPrev.weakness, 0, 5, 0) : 0;
+    const nowWeak = clampIntView(bossNow.weakness, 0, 5, 0);
+    const weaknessAppliedThisAction =
+      nowWeak > prevWeak || (nowWeak >= 5 && signals.weaknessAttempted);
+    const prevChargeLock =
+      bossPrev !== undefined ? readUnitStatusStacks(bossPrev, 'charge_lock') : 0;
+    const nowChargeLock = readUnitStatusStacks(bossNow, 'charge_lock');
+    const chargeLockAppliedThisAction = nowChargeLock > prevChargeLock;
+    const prevLivingAdds = prevLivingEnemies.filter(
+      (e) => e.uid !== curBossState.bossUid && Number.isFinite(e.hp) && e.hp > 0,
+    ).length;
+    const nowLivingAdds = nextLivingEnemies.filter(
+      (e) => e.uid !== curBossState.bossUid && Number.isFinite(e.hp) && e.hp > 0,
+    ).length;
+    const addDefeatedThisAction = prevLivingAdds > 0 && nowLivingAdds === 0;
+
+    let triggered = false;
+    for (const kind of curCharge.interruptKinds) {
+      if (kind === 'shield_break') {
+        if (bossShieldBrokenThisAction) {
+          triggered = true;
+          break;
+        }
+      } else if (kind === 'counter_element') {
+        if (signals.counterElementHit) {
+          triggered = true;
+          break;
+        }
+      } else if (kind === 'min_weakness') {
+        const rawMinWeak =
+          curCharge.interruptMinWeakness !== undefined &&
+          Number.isFinite(curCharge.interruptMinWeakness)
+            ? Math.floor(curCharge.interruptMinWeakness)
+            : 2;
+        const requiredWeakness = Math.max(1, Math.min(5, rawMinWeak));
+        if (weaknessAppliedThisAction && nowWeak >= requiredWeakness) {
+          triggered = true;
+          break;
+        }
+      } else if (kind === 'charge_lock') {
+        if (chargeLockAppliedThisAction && nowChargeLock > 0) {
+          triggered = true;
+          break;
+        }
+      } else if (kind === 'clear_adds') {
+        if (addDefeatedThisAction && nowLivingAdds === 0) {
+          triggered = true;
+          break;
+        }
+      }
+    }
+
+    if (triggered) {
+      interrupted = true;
+      const safeBossHp = clampIntView(bossNow.hp, 0, MAX_SAFE_STAT_VIEW, 0);
+      const safeMaxHp = clampIntView(bossNow.maxHp, 0, MAX_SAFE_STAT_VIEW, 0);
+      const safeBacklashBp = clampIntView(curCharge.backlashDamageBp, 0, BP_UNIT_VIEW, 0);
+      const rawSelfDamage =
+        safeBacklashBp > 0
+          ? Math.max(1, Math.floor((safeMaxHp * safeBacklashBp) / BP_UNIT_VIEW))
+          : 0;
+      const thresholdHp = resolveBossNextPhaseThresholdHpView(bossNow, curBossState);
+      const minBacklashHp = thresholdHp !== null ? 1 : 0;
+      let nextHp = Math.max(minBacklashHp, safeBossHp - rawSelfDamage);
+      if (thresholdHp !== null) {
+        if (safeBossHp > thresholdHp && nextHp <= thresholdHp) {
+          nextHp = thresholdHp;
+        } else if (safeBossHp <= thresholdHp && nextHp < safeBossHp) {
+          nextHp = safeBossHp;
+        }
+      }
+
+      const backlashWeak =
+        Number.isFinite(curCharge.backlashWeakness) && curCharge.backlashWeakness > 0
+          ? Math.floor(curCharge.backlashWeakness)
+          : 0;
+      const backlashVuln =
+        Number.isFinite(curCharge.backlashVulnerable) && curCharge.backlashVulnerable > 0
+          ? Math.floor(curCharge.backlashVulnerable)
+          : 0;
+
+      curCharge = null;
+      curTurnsSinceCharge = 0;
+      curBossState = {
+        ...curBossState,
+        turnsSinceCharge: 0,
+        charge: null,
+      };
+
+      if (nextHp <= 0) {
+        const remaining = nextLivingEnemies.filter((_, idx) => idx !== bossIdx);
+        return {
+          bossState: curBossState,
+          livingEnemies: syncSimEnemyRows(remaining),
+          charge: null,
+          turnsSinceCharge: 0,
+          interrupted: true,
+          bossFainted: true,
+          transitioned: false,
+          addedWeakness: 0,
+          addedVulnerable: 0,
+          cleansedDebuffs: false,
+          protectedVulnerable: safePriorProtected,
+        };
+      }
+
+      const nextWeak = clampIntView(nowWeak + backlashWeak, 0, 5, nowWeak);
+      addedWeakness = Math.max(0, nextWeak - nowWeak);
+      let updatedStatuses = bossNow.statuses;
+      if (backlashVuln > 0) {
+        const statusMap = buildPreviewStatusMap(bossNow);
+        const prevVuln = statusMap.get('vulnerable') ?? 0;
+        const nextVuln = Math.min(99, prevVuln + backlashVuln);
+        addedVulnerable = Math.max(0, nextVuln - prevVuln);
+        statusMap.set('vulnerable', nextVuln);
+        updatedStatuses = materializeUnitStatusesFromMap(bossNow, statusMap).statuses;
+      }
+      const updatedBoss: CreatureInstance = {
+        ...bossNow,
+        hp: nextHp,
+        weakness: nextWeak,
+        statuses: updatedStatuses,
+      };
+      curEnemies = nextLivingEnemies.map((enemy, idx) => (idx === bossIdx ? updatedBoss : enemy));
+    }
+  }
+
+  const combinedProtectedVuln = Math.min(99, safePriorProtected + addedVulnerable);
+  const transitionRes = simulatePactHintBossPhaseTransitionIfNeeded(
+    curBossState,
+    curCharge,
+    curTurnsSinceCharge,
+    curEnemies,
+    combinedProtectedVuln,
+    index,
+    floor,
+    initialBattleEnemyCount,
+    initialBossSummonCount,
+  );
+  return {
+    bossState: transitionRes.bossState,
+    livingEnemies: transitionRes.livingEnemies,
+    charge: transitionRes.charge,
+    turnsSinceCharge: transitionRes.turnsSinceCharge,
+    interrupted,
+    bossFainted: false,
+    transitioned: transitionRes.transitioned,
+    addedWeakness,
+    addedVulnerable,
+    cleansedDebuffs: transitionRes.cleansedDebuffs,
+    protectedVulnerable: transitionRes.preservedVulnerable,
   };
 }
 
@@ -13345,11 +13770,38 @@ function simulateAdvanceBossTurnEndForPactHint(
       turnsSinceCharge: 0,
     };
   }
+  let cappedBoss = boss;
+  let workingEnemies: CreatureInstance[] = [...livingEnemies];
+  const activePhaseKey: 2 | 3 | undefined =
+    bossState.phase === 2 || bossState.phase === 3 ? bossState.phase : undefined;
+  const activeTransPreview =
+    activePhaseKey !== undefined &&
+    typeof bossState.archetypeId === 'string' &&
+    Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, bossState.archetypeId)
+      ? BOSS_PHASE_TRANSITION_PREVIEWS[bossState.archetypeId]?.[activePhaseKey]
+      : undefined;
+  if (activeTransPreview?.maxSelfEmber !== undefined) {
+    const emberCap = clampIntView(activeTransPreview.maxSelfEmber, 0, 99, 0);
+    if (readClampedStatusStacks(cappedBoss, 'ember', 99) > emberCap) {
+      const statusMap = buildPreviewStatusMap(cappedBoss);
+      if (emberCap > 0) {
+        statusMap.set('ember', emberCap);
+      } else {
+        statusMap.delete('ember');
+      }
+      cappedBoss = {
+        ...cappedBoss,
+        statuses: materializeUnitStatusesFromMap(cappedBoss, statusMap).statuses,
+      };
+      workingEnemies = workingEnemies.map((enemy, idx) => (idx === bossIdx ? cappedBoss : enemy));
+    }
+  }
+
   if (currentCharge !== null) {
     const currentRemaining = clampIntView(currentCharge.remainingTurns, 0, 20, 0);
     if (currentRemaining > 1) {
       return {
-        livingEnemies: [...livingEnemies],
+        livingEnemies: workingEnemies,
         charge: {
           ...currentCharge,
           remainingTurns: currentRemaining - 1,
@@ -13358,7 +13810,7 @@ function simulateAdvanceBossTurnEndForPactHint(
       };
     }
     return {
-      livingEnemies: [...livingEnemies],
+      livingEnemies: workingEnemies,
       charge: null,
       turnsSinceCharge: 0,
     };
@@ -13378,7 +13830,7 @@ function simulateAdvanceBossTurnEndForPactHint(
   const chargeSpec = phaseKey !== undefined ? archetypeChargeMap?.[phaseKey] : undefined;
   if (chargeSpec === undefined) {
     return {
-      livingEnemies: [...livingEnemies],
+      livingEnemies: workingEnemies,
       charge: null,
       turnsSinceCharge: nextTurnsSinceCharge,
     };
@@ -13391,55 +13843,23 @@ function simulateAdvanceBossTurnEndForPactHint(
         nextTurnsSinceCharge >= chargeSpec.chargeCadenceTurns;
   if (!shouldStartCharge) {
     return {
-      livingEnemies: [...livingEnemies],
+      livingEnemies: workingEnemies,
       charge: null,
       turnsSinceCharge: nextTurnsSinceCharge,
     };
   }
 
-  const safeBossShield = clampIntView(boss.shield, 0, MAX_SAFE_STAT_VIEW, 0);
+  const safeBossShield = clampIntView(cappedBoss.shield, 0, MAX_SAFE_STAT_VIEW, 0);
   const targetShield = clampIntView(chargeSpec.chargeShieldGain, 0, MAX_SAFE_STAT_VIEW, 0);
   const nextShield = Math.min(MAX_SAFE_STAT_VIEW, Math.max(safeBossShield, targetShield));
   const nextEnemies =
-    nextShield !== safeBossShield || !Number.isFinite(boss.shield)
-      ? livingEnemies.map((enemy, idx) =>
-          idx === bossIdx ? { ...boss, shield: nextShield } : enemy,
+    nextShield !== safeBossShield || !Number.isFinite(cappedBoss.shield)
+      ? workingEnemies.map((enemy, idx) =>
+          idx === bossIdx ? { ...cappedBoss, shield: nextShield } : enemy,
         )
-      : [...livingEnemies];
+      : workingEnemies;
 
-  const nextCharge: BossChargeState = {
-    ultimateId: chargeSpec.ultimateId,
-    element: chargeSpec.element,
-    targetRow: chargeSpec.targetRow,
-    basePower: chargeSpec.basePower,
-    pierceShield: chargeSpec.pierceShield,
-    remainingTurns: chargeSpec.chargeTurns,
-    totalTurns: chargeSpec.chargeTurns,
-    interruptKinds: [...chargeSpec.interruptKinds],
-    ...(chargeSpec.interruptKinds.includes('min_weakness') &&
-    chargeSpec.interruptMinWeakness !== undefined &&
-    chargeSpec.interruptMinWeakness > 0
-      ? { interruptMinWeakness: chargeSpec.interruptMinWeakness }
-      : {}),
-    backlashDamageBp: chargeSpec.backlashDamageBp,
-    backlashWeakness: chargeSpec.backlashWeakness,
-    backlashVulnerable: chargeSpec.backlashVulnerable,
-    ...(chargeSpec.applyCorrode !== undefined && chargeSpec.applyCorrode > 0
-      ? { applyCorrode: chargeSpec.applyCorrode }
-      : {}),
-    ...(chargeSpec.applySeal !== undefined && chargeSpec.applySeal > 0
-      ? { applySeal: chargeSpec.applySeal }
-      : {}),
-    ...(chargeSpec.applyWeakness !== undefined && chargeSpec.applyWeakness > 0
-      ? { applyWeakness: chargeSpec.applyWeakness }
-      : {}),
-    ...(chargeSpec.applyVulnerable !== undefined && chargeSpec.applyVulnerable > 0
-      ? { applyVulnerable: chargeSpec.applyVulnerable }
-      : {}),
-    ...(chargeSpec.applySelfEmber !== undefined && chargeSpec.applySelfEmber > 0
-      ? { applySelfEmber: chargeSpec.applySelfEmber }
-      : {}),
-  };
+  const nextCharge = buildBossChargeFromPreview(chargeSpec, chargeSpec.chargeTurns);
 
   return {
     livingEnemies: nextEnemies,
@@ -13470,6 +13890,7 @@ function simulateUnitPassivesForTrigger(
   index: ContentIndex,
   relicSynergyMode?: boolean,
   bossUid?: string,
+  bossState?: BossBattleState,
 ): PassiveTriggerSimResult {
   let curCaster = caster;
   let curEnemies: CreatureInstance[] = [...livingEnemies];
@@ -13509,6 +13930,7 @@ function simulateUnitPassivesForTrigger(
       relics,
       curOnceKeys,
       relicSynergyMode,
+      bossState,
     );
     if (sim === undefined) {
       continue;
@@ -13676,6 +14098,7 @@ function simulatePlayerPendingEchoDischarge(
         relics,
         curOnceKeys,
         relicSynergyMode,
+        bossState,
       );
       if (breakSim === undefined) continue;
       bossSignals = mergeBossInterruptSignals(
@@ -13696,7 +14119,7 @@ function simulatePlayerPendingEchoDischarge(
   };
 }
 
-// 推演回合末完整结算顺序（含主战腐蚀、回合末被动、余响释放、敌方腐蚀与镇守蓄力打断反噬）
+// 推演回合末完整结算顺序（含主战腐蚀、回合末被动、余响释放、敌方腐蚀、镇守蓄力打断反噬与换阶转化）
 function simulateEndOfTurnOnEnemies(
   caster: CreatureInstance,
   livingEnemies: readonly CreatureInstance[],
@@ -13708,21 +14131,35 @@ function simulateEndOfTurnOnEnemies(
   bossState?: BossBattleState,
   bossCharge?: BossChargeState | null,
   initialProtectedBossVuln?: number,
+  bossTurnsSinceCharge?: number,
+  floor = 1,
+  initialBattleEnemyCount?: number,
+  initialBossSummonCount = 0,
 ): {
   readonly caster: CreatureInstance;
   readonly livingEnemies: CreatureInstance[];
   readonly triggeredOnceKeys: Set<string>;
+  readonly bossState: BossBattleState | undefined;
   readonly charge: BossChargeState | null;
+  readonly turnsSinceCharge: number;
+  readonly protectedBossVuln: number;
   readonly bossInterruptAddedWeakness: number;
 } {
   let curCaster = caster;
   let curEnemies: CreatureInstance[] = [...livingEnemies];
   let curPendingEcho = pendingEcho;
   let curOnceKeys = new Set<string>(triggeredOnceKeys);
+  let curBossState: BossBattleState | undefined = bossState;
   let curCharge: BossChargeState | null = bossCharge ?? null;
+  let curTurnsSinceCharge = clampIntView(
+    bossTurnsSinceCharge ?? (isRecord(bossState) ? bossState.turnsSinceCharge : 0),
+    0,
+    100000,
+    0,
+  );
   let bossInterruptAddedWeakness = 0;
   let curProtectedBossVuln = clampIntView(initialProtectedBossVuln ?? 0, 0, 99, 0);
-  const bossUid = isRecord(bossState) ? bossState.bossUid : undefined;
+  const bossUid = isRecord(curBossState) ? curBossState.bossUid : undefined;
 
   // 1. 主战腐蚀先结算并衰减 1 层
   let casterCorrodeFainted = false;
@@ -13761,6 +14198,7 @@ function simulateEndOfTurnOnEnemies(
       index,
       relicSynergyMode,
       bossUid,
+      curBossState,
     );
     curCaster = eotPassives.caster;
     curEnemies = eotPassives.livingEnemies;
@@ -13780,7 +14218,7 @@ function simulateEndOfTurnOnEnemies(
       index,
       relicSynergyMode,
       bossUid,
-      bossState,
+      curBossState,
     );
     curCaster = echoRes.caster;
     curEnemies = echoRes.livingEnemies;
@@ -13788,22 +14226,27 @@ function simulateEndOfTurnOnEnemies(
     playerEotSignals = mergeBossInterruptSignals(playerEotSignals, echoRes.bossSignals);
   }
 
-  // 3.5 主战回合末结算后检查镇守蓄力打断与反噬
-  if (curCharge !== null && isRecord(bossState)) {
+  // 3.5 主战回合末结算后检查镇守蓄力打断、反噬与换阶转化
+  if (isRecord(curBossState)) {
     const playerEotInterrupt = simulatePactHintBossChargeInterrupt(
-      bossState,
+      curBossState,
       curCharge,
+      curTurnsSinceCharge,
       enemiesBeforePlayerEot,
       curEnemies,
       playerEotSignals,
+      index,
+      floor,
       curProtectedBossVuln,
+      initialBattleEnemyCount,
+      initialBossSummonCount,
     );
+    curBossState = playerEotInterrupt.bossState;
     curEnemies = playerEotInterrupt.livingEnemies;
     curCharge = playerEotInterrupt.charge;
+    curTurnsSinceCharge = playerEotInterrupt.turnsSinceCharge;
     bossInterruptAddedWeakness += playerEotInterrupt.addedWeakness;
-    curProtectedBossVuln = playerEotInterrupt.cleansedDebuffs
-      ? playerEotInterrupt.addedVulnerable
-      : Math.min(99, curProtectedBossVuln + playerEotInterrupt.addedVulnerable);
+    curProtectedBossVuln = playerEotInterrupt.protectedVulnerable;
   }
 
   // 4. 主战临时状态衰减
@@ -13811,28 +14254,35 @@ function simulateEndOfTurnOnEnemies(
     curCaster = decaySimTransientStatuses(curCaster);
   }
 
-  // 5. 存活敌兽腐蚀伤害；非镇守单位立即衰减临时状态，镇守单位延后至 5.5 蓄力打断判定后再衰减（对齐战斗内核）
-  const enemiesBeforeEnemyCorrode = [...curEnemies];
-  let bossCorrodeBrokeShield = false;
+  // 5. 存活敌兽腐蚀伤害；非镇守单位立即衰减临时状态，镇守单位延后至 5.6 再衰减；
+  // 对齐战斗内核（combat.ts:3649-3655）：任一敌兽腐蚀倒地或镇守腐蚀受伤后立即在循环内执行蓄力打断/换阶，
+  // 确保满场兜底护盾与增援在后续护卫结算腐蚀之前落地
+  const enemyOrderUids = curEnemies.map((enemy) => enemy.uid);
   let bossSurvivedEnemyCorrode = false;
-  const survivedEnemies: CreatureInstance[] = [];
-  for (const enemy of curEnemies) {
+  for (const enemyUid of enemyOrderUids) {
+    const enemyIdx = curEnemies.findIndex((enemy) => enemy.uid === enemyUid);
+    if (enemyIdx < 0) continue;
+    const enemy = curEnemies[enemyIdx]!;
     let hp = safeNonNegInt(enemy.hp, 0);
     let shield = safeNonNegInt(enemy.shield, 0);
     if (hp <= 0) continue;
+    const enemiesBeforeEnemyStep = [...curEnemies];
+    let thisEnemyBrokeBossShield = false;
     const rawCorrode = readClampedStatusStacks(enemy, 'corrode', MAX_CORRODE_STACKS_VIEW);
     let nextCorrode = rawCorrode;
+    let corrodeDamageTotal = 0;
     if (rawCorrode > 0) {
       const prevShield = shield;
       const dot = rawCorrode * 3;
+      corrodeDamageTotal = dot;
       const dotBlocked = Math.min(shield, dot);
       shield -= dotBlocked;
       if (prevShield > 0 && shield === 0 && bossUid !== undefined && enemy.uid === bossUid) {
-        bossCorrodeBrokeShield = true;
+        thisEnemyBrokeBossShield = true;
       }
       let nextHp = Math.max(0, hp - (dot - dotBlocked));
-      if (bossUid !== undefined && enemy.uid === bossUid && isRecord(bossState)) {
-        const thresholdHp = resolveBossNextPhaseThresholdHpView(enemy, bossState);
+      if (bossUid !== undefined && enemy.uid === bossUid && isRecord(curBossState)) {
+        const thresholdHp = resolveBossNextPhaseThresholdHpView(enemy, curBossState);
         if (thresholdHp !== null) {
           if (hp > thresholdHp && nextHp <= thresholdHp) {
             nextHp = thresholdHp;
@@ -13844,38 +14294,44 @@ function simulateEndOfTurnOnEnemies(
       hp = nextHp;
       nextCorrode = Math.max(0, rawCorrode - 1);
     }
+    const isBossEnemy = bossUid !== undefined && enemy.uid === bossUid;
     if (hp > 0) {
       const afterCorrode = cloneUnitWithPostSwitchState(enemy, hp, shield, nextCorrode);
-      if (bossUid !== undefined && afterCorrode.uid === bossUid) {
+      const nextUnit = isBossEnemy ? afterCorrode : decaySimTransientStatuses(afterCorrode);
+      if (isBossEnemy) {
         bossSurvivedEnemyCorrode = true;
-        survivedEnemies.push(afterCorrode);
-      } else {
-        survivedEnemies.push(decaySimTransientStatuses(afterCorrode));
       }
+      curEnemies = syncSimEnemyRows(
+        curEnemies.map((unit, idx) => (idx === enemyIdx ? nextUnit : unit)),
+      );
+    } else {
+      curEnemies = syncSimEnemyRows(curEnemies.filter((_, idx) => idx !== enemyIdx));
     }
-  }
-  curEnemies = syncSimEnemyRows(survivedEnemies);
-
-  // 5.5 敌方腐蚀破盾或清完护卫后检查镇守蓄力打断与反噬（此时镇守尚未衰减锁定与易伤）
-  if (curCharge !== null && isRecord(bossState)) {
-    const enemyEotInterrupt = simulatePactHintBossChargeInterrupt(
-      bossState,
-      curCharge,
-      enemiesBeforeEnemyCorrode,
-      curEnemies,
-      {
-        bossShieldBroken: bossCorrodeBrokeShield,
-        counterElementHit: false,
-        weaknessAttempted: false,
-      },
-      curProtectedBossVuln,
-    );
-    curEnemies = enemyEotInterrupt.livingEnemies;
-    curCharge = enemyEotInterrupt.charge;
-    bossInterruptAddedWeakness += enemyEotInterrupt.addedWeakness;
-    curProtectedBossVuln = enemyEotInterrupt.cleansedDebuffs
-      ? enemyEotInterrupt.addedVulnerable
-      : Math.min(99, curProtectedBossVuln + enemyEotInterrupt.addedVulnerable);
+    if (isRecord(curBossState) && (hp <= 0 || (isBossEnemy && corrodeDamageTotal > 0))) {
+      const enemyEotInterrupt = simulatePactHintBossChargeInterrupt(
+        curBossState,
+        curCharge,
+        curTurnsSinceCharge,
+        enemiesBeforeEnemyStep,
+        curEnemies,
+        {
+          bossShieldBroken: thisEnemyBrokeBossShield,
+          counterElementHit: false,
+          weaknessAttempted: false,
+        },
+        index,
+        floor,
+        curProtectedBossVuln,
+        initialBattleEnemyCount,
+        initialBossSummonCount,
+      );
+      curBossState = enemyEotInterrupt.bossState;
+      curEnemies = enemyEotInterrupt.livingEnemies;
+      curCharge = enemyEotInterrupt.charge;
+      curTurnsSinceCharge = enemyEotInterrupt.turnsSinceCharge;
+      bossInterruptAddedWeakness += enemyEotInterrupt.addedWeakness;
+      curProtectedBossVuln = enemyEotInterrupt.protectedVulnerable;
+    }
   }
 
   // 5.6 镇守临时状态延后衰减（保留本回合打断反噬受保护的易伤层数）
@@ -13906,7 +14362,10 @@ function simulateEndOfTurnOnEnemies(
     caster: curCaster,
     livingEnemies: curEnemies,
     triggeredOnceKeys: curOnceKeys,
+    bossState: curBossState,
     charge: curCharge,
+    turnsSinceCharge: curTurnsSinceCharge,
+    protectedBossVuln: curProtectedBossVuln,
     bossInterruptAddedWeakness,
   };
 }
@@ -14123,15 +14582,25 @@ function computePactSetupHint(
     battleBossState !== undefined && isRecord(battleBossState.charge)
       ? battleBossState.charge
       : null;
+  const initialTurnsSinceCharge =
+    battleBossState !== undefined
+      ? clampIntView(battleBossState.turnsSinceCharge, 0, 100000, 0)
+      : 0;
+  const initialBossSummonCount =
+    battleBossState !== undefined ? clampIntView(battleBossState.summonCount, 0, 16, 0) : 0;
+  const initialBattleEnemyCount = rawEnemies.length;
   const targetIsBoss =
     bossUidForHint !== undefined &&
     bossUidForHint.length > 0 &&
     rawPactTarget.uid === bossUidForHint;
 
-  // 预推演主战离场余响结算，入场被动、换阵打断与换阵回合末结算在备战循环内按只推演
+  // 预推演主战离场余响及离场后的镇守打断/换阶结算（先于入场被动执行），入场被动与回合末结算在备战循环内按只推演
   let afterOutgoingSwitchEchoEnemies: CreatureInstance[] = [...livingEnemies];
   let afterOutgoingSwitchOnceKeys: Set<string> = new Set<string>(baseTriggeredOnceKeys);
-  let outgoingSwitchBossSignals: BossInterruptActionSignals = EMPTY_BOSS_INTERRUPT_SIGNALS;
+  let afterOutgoingSwitchBossState: BossBattleState | undefined = battleBossState;
+  let afterOutgoingSwitchBossCharge: BossChargeState | null = initialBossCharge;
+  let afterOutgoingSwitchTurnsSinceCharge = initialTurnsSinceCharge;
+  let afterOutgoingSwitchProtectedBossVuln = 0;
   let outgoingSwitchKillsTarget = false;
   if (activeAllyLiving) {
     const activePendingEcho = readClampedStatusStacks(
@@ -14153,7 +14622,26 @@ function computePactSetupHint(
       );
       afterOutgoingSwitchEchoEnemies = switchOutEchoRes.livingEnemies;
       afterOutgoingSwitchOnceKeys = switchOutEchoRes.triggeredOnceKeys;
-      outgoingSwitchBossSignals = switchOutEchoRes.bossSignals;
+      if (battleBossState !== undefined) {
+        const outgoingBossPostRes = simulatePactHintBossChargeInterrupt(
+          battleBossState,
+          initialBossCharge,
+          initialTurnsSinceCharge,
+          livingEnemies,
+          afterOutgoingSwitchEchoEnemies,
+          switchOutEchoRes.bossSignals,
+          index,
+          state.floor,
+          0,
+          initialBattleEnemyCount,
+          initialBossSummonCount,
+        );
+        afterOutgoingSwitchBossState = outgoingBossPostRes.bossState;
+        afterOutgoingSwitchEchoEnemies = outgoingBossPostRes.livingEnemies;
+        afterOutgoingSwitchBossCharge = outgoingBossPostRes.charge;
+        afterOutgoingSwitchTurnsSinceCharge = outgoingBossPostRes.turnsSinceCharge;
+        afterOutgoingSwitchProtectedBossVuln = outgoingBossPostRes.protectedVulnerable;
+      }
       outgoingSwitchKillsTarget = !afterOutgoingSwitchEchoEnemies.some(
         (e) => e.uid === rawPactTarget.uid,
       );
@@ -14232,11 +14720,16 @@ function computePactSetupHint(
       ? new Set<string>(afterOutgoingSwitchOnceKeys)
       : new Set<string>(baseTriggeredOnceKeys);
     let simCaster: CreatureInstance = effectiveMember;
-    let simBossCharge: BossChargeState | null = initialBossCharge;
-    let simTurnsSinceCharge =
-      battleBossState !== undefined
-        ? clampIntView(battleBossState.turnsSinceCharge, 0, 100000, 0)
-        : 0;
+    let simBossState: BossBattleState | undefined = turnAdvance
+      ? afterOutgoingSwitchBossState
+      : battleBossState;
+    let simBossCharge: BossChargeState | null = turnAdvance
+      ? afterOutgoingSwitchBossCharge
+      : initialBossCharge;
+    let simTurnsSinceCharge = turnAdvance
+      ? afterOutgoingSwitchTurnsSinceCharge
+      : initialTurnsSinceCharge;
+    let switchProtectedBossVuln = turnAdvance ? afterOutgoingSwitchProtectedBossVuln : 0;
     let pendingEchoBeforeCast = readClampedStatusStacks(
       effectiveMember,
       'pending_echo',
@@ -14244,7 +14737,8 @@ function computePactSetupHint(
     );
 
     if (isBench) {
-      // 推演入场被动与换阵后镇守蓄力打断反噬
+      // 推演入场被动与换阵后镇守蓄力打断反噬及换阶转化
+      const enemiesBeforeEnter = [...simLivingEnemies];
       const enterRes = simulateUnitPassivesForTrigger(
         simCaster,
         'on_enter',
@@ -14255,6 +14749,7 @@ function computePactSetupHint(
         index,
         state.relicSynergyMode,
         bossUidForHint,
+        simBossState,
       );
       simCaster = enterRes.caster;
       simLivingEnemies = enterRes.livingEnemies;
@@ -14265,27 +14760,25 @@ function computePactSetupHint(
         continue;
       }
 
-      let switchProtectedBossVuln = 0;
-      if (simBossCharge !== null && battleBossState !== undefined) {
-        const switchSignals = turnAdvance
-          ? mergeBossInterruptSignals(outgoingSwitchBossSignals, enterRes.bossSignals)
-          : enterRes.bossSignals;
+      if (simBossState !== undefined) {
         const switchInterruptRes = simulatePactHintBossChargeInterrupt(
-          battleBossState,
+          simBossState,
           simBossCharge,
-          livingEnemies,
+          simTurnsSinceCharge,
+          enemiesBeforeEnter,
           simLivingEnemies,
-          switchSignals,
+          enterRes.bossSignals,
+          index,
+          state.floor,
           switchProtectedBossVuln,
+          initialBattleEnemyCount,
+          initialBossSummonCount,
         );
+        simBossState = switchInterruptRes.bossState;
         simLivingEnemies = switchInterruptRes.livingEnemies;
         simBossCharge = switchInterruptRes.charge;
-        switchProtectedBossVuln = switchInterruptRes.cleansedDebuffs
-          ? switchInterruptRes.addedVulnerable
-          : Math.min(99, switchProtectedBossVuln + switchInterruptRes.addedVulnerable);
-        if (switchInterruptRes.interrupted) {
-          simTurnsSinceCharge = 0;
-        }
+        simTurnsSinceCharge = switchInterruptRes.turnsSinceCharge;
+        switchProtectedBossVuln = switchInterruptRes.protectedVulnerable;
         if (!simLivingEnemies.some((e) => e.uid === rawPactTarget.uid)) {
           continue;
         }
@@ -14298,6 +14791,14 @@ function computePactSetupHint(
         if (switchBossUnleashes) {
           simTurnsSinceCharge = 0;
         }
+        const switchEotBossState: BossBattleState | undefined =
+          simBossState !== undefined
+            ? {
+                ...simBossState,
+                charge: switchEotCharge,
+                turnsSinceCharge: simTurnsSinceCharge,
+              }
+            : undefined;
         const switchEotRes = simulateEndOfTurnOnEnemies(
           simCaster,
           simLivingEnemies,
@@ -14306,17 +14807,21 @@ function computePactSetupHint(
           simTriggeredOnceKeys,
           index,
           state.relicSynergyMode,
-          battleBossState,
+          switchEotBossState,
           switchEotCharge,
           switchProtectedBossVuln,
+          simTurnsSinceCharge,
+          state.floor,
+          initialBattleEnemyCount,
+          initialBossSummonCount,
         );
         simCaster = switchEotRes.caster;
         simLivingEnemies = switchEotRes.livingEnemies;
         simTriggeredOnceKeys = switchEotRes.triggeredOnceKeys;
+        simBossState = switchEotRes.bossState;
+        simBossCharge = switchEotRes.charge;
+        simTurnsSinceCharge = switchEotRes.turnsSinceCharge;
         pendingEchoBeforeCast = 0;
-        if (switchEotCharge !== null && switchEotRes.charge === null) {
-          simTurnsSinceCharge = 0;
-        }
 
         if (simCaster.hp <= 0 || !simLivingEnemies.some((e) => e.uid === rawPactTarget.uid)) {
           continue;
@@ -14330,8 +14835,8 @@ function computePactSetupHint(
             (e) => e.uid === bossUidForHint && Number.isFinite(e.hp) && e.hp > 0,
           );
         const turnEndBossRes = simulateAdvanceBossTurnEndForPactHint(
-          battleBossState,
-          switchEotRes.charge,
+          simBossState,
+          simBossCharge,
           simTurnsSinceCharge,
           simLivingEnemies,
           battle.turn,
@@ -14340,6 +14845,13 @@ function computePactSetupHint(
         simLivingEnemies = turnEndBossRes.livingEnemies;
         simBossCharge = turnEndBossRes.charge;
         simTurnsSinceCharge = turnEndBossRes.turnsSinceCharge;
+        if (simBossState !== undefined) {
+          simBossState = {
+            ...simBossState,
+            charge: simBossCharge,
+            turnsSinceCharge: simTurnsSinceCharge,
+          };
+        }
       }
     }
 
@@ -14411,6 +14923,7 @@ function computePactSetupHint(
         safeRelics,
         simTriggeredOnceKeys,
         state.relicSynergyMode,
+        simBossState,
       );
       if (sim === undefined) {
         continue;
@@ -14421,9 +14934,12 @@ function computePactSetupHint(
       }
       const preCastTargetHp = safeNonNegInt(simPactTarget.hp, 0);
       const preCastTargetShield = safeNonNegInt(simPactTarget.shield, 0);
+      const targetHasBossPhaseFloor =
+        targetIsBoss && resolveBossNextPhaseThresholdHpView(simPactTarget, simBossState) !== null;
       if (
         pactTargetSim.simHp <= 0 ||
-        pactTargetSim.totalRawDamage >= preCastTargetHp + preCastTargetShield
+        (!targetHasBossPhaseFloor &&
+          pactTargetSim.totalRawDamage >= preCastTargetHp + preCastTargetShield)
       ) {
         continue;
       }
@@ -14439,20 +14955,33 @@ function computePactSetupHint(
       );
       const skillCalmAmount = safeNonNegInt(pactTargetSim.simCalmAmount, 0);
 
-      // 施法后立即推演镇守蓄力打断反噬（先判定反噬致死，再计入反噬虚弱）
+      // 施法后立即推演镇守蓄力打断反噬与换阶转化（先判定反噬致死，再计入反噬虚弱与受保护易伤）
+      let postCastBossState: BossBattleState | undefined = simBossState;
       let postCastEnemies = materializeSimEnemies(sim.allEnemySims);
       let postCastCharge: BossChargeState | null = simBossCharge;
+      let postCastTurnsSinceCharge = simTurnsSinceCharge;
+      // 阵亡被迫替补由独立换阵步结算且不落盘受保护易伤，后续施法步始终从 0 起算（对齐 combat.ts:2025）
+      let postCastProtectedBossVuln = 0;
       let directTargetInterruptWeakGain = 0;
-      if (postCastCharge !== null && battleBossState !== undefined) {
+      if (postCastBossState !== undefined) {
         const postCastInterruptRes = simulatePactHintBossChargeInterrupt(
-          battleBossState,
+          postCastBossState,
           postCastCharge,
+          postCastTurnsSinceCharge,
           simLivingEnemies,
           postCastEnemies,
           extractBossInterruptSignalsFromSim(sim, bossUidForHint),
+          index,
+          state.floor,
+          postCastProtectedBossVuln,
+          initialBattleEnemyCount,
+          initialBossSummonCount,
         );
+        postCastBossState = postCastInterruptRes.bossState;
         postCastEnemies = postCastInterruptRes.livingEnemies;
         postCastCharge = postCastInterruptRes.charge;
+        postCastTurnsSinceCharge = postCastInterruptRes.turnsSinceCharge;
+        postCastProtectedBossVuln = postCastInterruptRes.protectedVulnerable;
         if (!postCastEnemies.some((e) => e.uid === rawPactTarget.uid)) {
           continue;
         }
@@ -14477,14 +15006,23 @@ function computePactSetupHint(
         continue;
       }
 
-      // 施法回合末结算（含镇守未被打断且剩余 1 回合的绝技倾泻与回合末打断反噬）
+      // 施法回合末结算（含镇守未被打断且剩余 1 回合的绝技倾泻、回合末打断反噬与换阶转化）
       const postCastCaster = updateSimCasterAfterSkill(simCaster, def, sim);
       const totalCasterPendingEcho = Math.min(
         MAX_PENDING_ECHO_STACKS_VIEW,
         pendingEchoBeforeCast + sim.generatedPendingEcho,
       );
-      const castEotCharge: BossChargeState | null =
-        postCastCharge !== null && postCastCharge.remainingTurns === 1 ? null : postCastCharge;
+      const castBossUnleashes = postCastCharge !== null && postCastCharge.remainingTurns === 1;
+      const castEotCharge: BossChargeState | null = castBossUnleashes ? null : postCastCharge;
+      const castEotTurnsSinceCharge = castBossUnleashes ? 0 : postCastTurnsSinceCharge;
+      const castEotBossState: BossBattleState | undefined =
+        postCastBossState !== undefined
+          ? {
+              ...postCastBossState,
+              charge: castEotCharge,
+              turnsSinceCharge: castEotTurnsSinceCharge,
+            }
+          : undefined;
       const castEotRes = simulateEndOfTurnOnEnemies(
         postCastCaster,
         postCastEnemies,
@@ -14493,8 +15031,13 @@ function computePactSetupHint(
         sim.consumedOnceKeys,
         index,
         state.relicSynergyMode,
-        battleBossState,
+        castEotBossState,
         castEotCharge,
+        postCastProtectedBossVuln,
+        castEotTurnsSinceCharge,
+        state.floor,
+        initialBattleEnemyCount,
+        initialBossSummonCount,
       );
       const postEotTarget = castEotRes.livingEnemies.find((e) => e.uid === rawPactTarget.uid);
       if (postEotTarget === undefined || postEotTarget.hp <= 0) {
