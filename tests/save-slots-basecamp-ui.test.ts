@@ -1712,6 +1712,61 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     }
   });
 
+  it('[Audit #1 & #2] resolves corrupted+pending-txn tooltip contradiction and survives null/malformed elements inside view.saveSlots', () => {
+    activeEnv = installHeadlessEnv();
+    const ctrl = mountBaseCampOverlay(activeEnv.root as unknown as HTMLElement, {
+      onSwitchSaveSlot: vi.fn(),
+    });
+    const slots: readonly SaveSlotSummary[] = [
+      makeSlotSummary(0, { isActive: true, status: 'ok', hasMeta: true, metaStatus: 'ok' }),
+      makeSlotSummary(1, { isActive: false, status: 'corrupted', metaStatus: 'corrupted' }),
+      makeSlotSummary(2, { isActive: false, status: 'empty' }),
+    ];
+    const corruptedWithTxnUsage: SaveStorageUsageReport = {
+      available: true,
+      activeSlotId: 0,
+      activeSlotKeyChars: 1,
+      totalChars: 2400,
+      totalKeyCount: 3,
+      slots: [
+        { slotId: 0, metaChars: 1500, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 1500, keyCount: 1 },
+        { slotId: 1, metaChars: 500, runChars: 0, backupChars: 0, txnChars: 400, replayChars: 0, totalChars: 900, keyCount: 2 },
+        { slotId: 2, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 0, keyCount: 0 },
+      ],
+    };
+
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: slots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: corruptedWithTxnUsage,
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+
+    const section = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots'))!;
+    const switchBtns = section.findAll((el) => el.dataset.saveSlotAction === 'switch');
+    // Coherent non-contradictory tooltip for corrupted + pending txn inactive slot
+    expect(switchBtns[1]!.title).toContain('主档损坏且含未完成结算日志');
+    expect(switchBtns[1]!.title).not.toContain('可切换后清空槽位重新开始');
+
+    // Malformed null/non-object entries inside view.saveSlots MUST NOT throw TypeError
+    expect(() =>
+      ctrl.update(
+        makeBaseCampView({
+          saveSlots: [
+            null as unknown as SaveSlotSummary,
+            slots[0]!,
+            { slotId: 99 } as unknown as SaveSlotSummary,
+          ],
+          activeSaveSlotId: 0,
+        }),
+      ),
+    ).not.toThrow();
+
+    ctrl.destroy();
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

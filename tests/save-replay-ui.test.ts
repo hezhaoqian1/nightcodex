@@ -1174,6 +1174,31 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
       const opsBeforeIsolatedDiag = env.storage.ops.length;
       isolatedDiagBtn!.click();
       expect(env.storage.ops.length).toBe(opsBeforeIsolatedDiag);
+
+      // [Audit #3 BLOCKER] Unsaved pending terminal settlement or blocked WAL cleanup MUST block
+      // Chronicle same-seed embark so launchHubRun can never silently discard an unsaved victory!
+      const privTermGuard = scene as unknown as {
+        runState: RunState | null;
+        baseCampOpen: boolean;
+        pendingTerminalSettlementBaseline: unknown;
+        settlementCleanupBlocked: boolean;
+        canStartSeedRunFromChronicle(): boolean;
+        handleChronicleStartSeedRun(seed: number): void;
+      };
+      const terminalVictory: RunState = { ...priv.runState!, phase: 'victory' };
+      privTermGuard.runState = terminalVictory;
+      privTermGuard.baseCampOpen = false;
+      privTermGuard.pendingTerminalSettlementBaseline = { runsCompleted: 0 };
+      expect(privTermGuard.canStartSeedRunFromChronicle()).toBe(false);
+      privTermGuard.handleChronicleStartSeedRun(20261212);
+      expect(privTermGuard.runState).toBe(terminalVictory);
+      expect(privTermGuard.pendingTerminalSettlementBaseline).not.toBeNull();
+
+      privTermGuard.pendingTerminalSettlementBaseline = null;
+      privTermGuard.settlementCleanupBlocked = true;
+      expect(privTermGuard.canStartSeedRunFromChronicle()).toBe(false);
+      privTermGuard.handleChronicleStartSeedRun(20261212);
+      expect(privTermGuard.runState).toBe(terminalVictory);
     } finally {
       scene.dispose();
     }

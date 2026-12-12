@@ -10982,7 +10982,13 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private canStartSeedRunFromChronicle(): boolean {
-    if (this.isPreview || this.cleanedUp) {
+    if (
+      this.isPreview ||
+      this.cleanedUp ||
+      this.pendingTerminalSettlementBaseline !== null ||
+      this.settlementCleanupBlocked ||
+      this.settlementMetaBlocked
+    ) {
       return false;
     }
     return (

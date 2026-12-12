@@ -2097,7 +2097,10 @@ export function mountBaseCampOverlay(
       return `${slotTitle}：检测到更高版本存档，已自动保护以免覆写。${savedAtSuffix}${usageSuffix}`;
     }
     if (slot.status === 'corrupted') {
-      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。${savedAtSuffix}${usageSuffix}${pendingTxnHint}`;
+      if (!isActive && hasSlotPendingTxn(slot, slotUsage)) {
+        return `${slotTitle}：检测到主档损坏且含未完成结算日志，切入将优先尝试自动前滚恢复；若仍异常可清空槽位重置。${savedAtSuffix}${usageSuffix}`;
+      }
+      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。${savedAtSuffix}${usageSuffix}`;
     }
     if (slot.status === 'storage_unavailable') {
       return `${slotTitle}：本地存储不可用。`;
@@ -2119,7 +2122,15 @@ export function mountBaseCampOverlay(
     const hasCopy = handlers?.onCopySaveSlot !== undefined;
     const hasDelete = handlers?.onDeleteSaveSlot !== undefined;
     const rawSlots = view.saveSlots;
-    if ((!hasSwitch && !hasCopy && !hasDelete) || !Array.isArray(rawSlots) || rawSlots.length === 0) {
+    const validRawSlots = Array.isArray(rawSlots)
+      ? rawSlots.filter(
+          (s): s is SaveSlotSummary =>
+            s != null &&
+            typeof s === 'object' &&
+            (s.slotId === 0 || s.slotId === 1 || s.slotId === 2),
+        )
+      : [];
+    if ((!hasSwitch && !hasCopy && !hasDelete) || validRawSlots.length === 0) {
       pendingSaveSlotConfirm = null;
       if (lastSaveSlotsSignature !== '') {
         lastSaveSlotsSignature = '';
@@ -2130,7 +2141,7 @@ export function mountBaseCampOverlay(
       return false;
     }
 
-    const slots = [...rawSlots].sort((a, b) => a.slotId - b.slotId);
+    const slots = [...validRawSlots].sort((a, b) => a.slotId - b.slotId);
     const activeSlotId: SaveSlotId =
       view.activeSaveSlotId === 0 || view.activeSaveSlotId === 1 || view.activeSaveSlotId === 2
         ? view.activeSaveSlotId

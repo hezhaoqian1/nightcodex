@@ -2710,6 +2710,23 @@ describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
         content: hostileContent as ContentPack,
       });
       expect(hostileSnapshot.slots).toHaveLength(3);
+
+      // [Audit #2] Buggy custom StorageLike returning undefined/number/object instead of string | null
+      const buggyStorage: StorageLike = {
+        getItem(key: string): string | null {
+          if (key === ACTIVE_SAVE_SLOT_KEY) return undefined as unknown as string | null;
+          if (key.includes('meta')) return 12345 as unknown as string | null;
+          return {} as unknown as string | null;
+        },
+        setItem(): void {},
+        removeItem(): void {},
+      };
+      const buggyDiag = buildSaveHealthDiagnosticReport(buggyStorage, { content: CONTENT_PACK });
+      expect(buggyDiag.available).toBe(true);
+      expect(buggyDiag.totalChars).toBe(0);
+      const buggyUnified = inspectSaveSlotsWithUsage(buggyStorage, { content: CONTENT_PACK });
+      expect(buggyUnified.usage.available).toBe(true);
+      expect(buggyUnified.usage.totalChars).toBe(0);
     });
   });
 });

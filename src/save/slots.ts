@@ -1341,7 +1341,8 @@ function createSinglePassReadOnlyStorageProxy(target: StorageLike): StorageLike 
         throw cached.error;
       }
       try {
-        const value = target.getItem(key);
+        const raw: unknown = target.getItem(key);
+        const value = typeof raw === 'string' ? raw : null;
         cache.set(key, { ok: true, value });
         return value;
       } catch (err) {
