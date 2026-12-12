@@ -1006,9 +1006,34 @@ export interface BootSaveNoticeOptions {
   readonly metaRecoveredFromBackup?: boolean;
   readonly runRecoveredFromBackup?: boolean;
   readonly settlementRecovered?: boolean;
+  readonly saveSlotId?: SaveSlotId;
 }
 
-export function resolveBootSaveNotice(
+export function withSlotNoticePrefix(
+  notice: SaveNoticeView | null,
+  saveSlotId?: SaveSlotId,
+): SaveNoticeView | null {
+  if (notice === null || (saveSlotId !== 1 && saveSlotId !== 2)) {
+    return notice;
+  }
+  const slotTag = `档位 ${saveSlotId + 1} · `;
+  if (
+    notice.text.startsWith(slotTag) ||
+    notice.text.startsWith(`✓ ${slotTag}`) ||
+    notice.text.startsWith(`▲ ${slotTag}`)
+  ) {
+    return notice;
+  }
+  if (notice.text.startsWith('✓ ')) {
+    return { tone: notice.tone, text: `✓ ${slotTag}${notice.text.slice(2)}` };
+  }
+  if (notice.text.startsWith('▲ ')) {
+    return { tone: notice.tone, text: `▲ ${slotTag}${notice.text.slice(2)}` };
+  }
+  return { tone: notice.tone, text: `${slotTag}${notice.text}` };
+}
+
+function resolveBootSaveNoticeCore(
   notice: BootSaveNotice,
   metaDegraded: boolean,
   runDegraded: boolean,
@@ -1146,6 +1171,25 @@ export function resolveBootSaveNotice(
     };
   }
   return null;
+}
+
+export function resolveBootSaveNotice(
+  notice: BootSaveNotice,
+  metaDegraded: boolean,
+  runDegraded: boolean,
+  state: RunState,
+  persistRun = true,
+  options?: BootSaveNoticeOptions,
+): SaveNoticeView | null {
+  const core = resolveBootSaveNoticeCore(
+    notice,
+    metaDegraded,
+    runDegraded,
+    state,
+    persistRun,
+    options,
+  );
+  return withSlotNoticePrefix(core, options?.saveSlotId);
 }
 
 function resolvePreviewScenario(): PreviewScenario | null {
@@ -6937,11 +6981,16 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
 
+      const activeNoticeSlotId: SaveSlotId | undefined =
+        !this.isIsolatedBootMode && (this.activeSaveSlotId === 1 || this.activeSaveSlotId === 2)
+          ? this.activeSaveSlotId
+          : undefined;
       const bootNoticeOptions: BootSaveNoticeOptions | undefined =
         metaMigratedFromVersion !== undefined ||
         metaRecoveredFromBackup ||
         runRecoveredFromBackup ||
-        settlementRecovered
+        settlementRecovered ||
+        activeNoticeSlotId !== undefined
           ? {
               ...(metaMigratedFromVersion !== undefined ? { metaMigratedFromVersion } : {}),
               metaBoundCount: this.metaProgress?.codex.pactedSpeciesCount,
@@ -6949,6 +6998,7 @@ export class ExploreScene extends Phaser.Scene {
               ...(metaRecoveredFromBackup ? { metaRecoveredFromBackup: true } : {}),
               ...(runRecoveredFromBackup ? { runRecoveredFromBackup: true } : {}),
               ...(settlementRecovered ? { settlementRecovered: true } : {}),
+              ...(activeNoticeSlotId !== undefined ? { saveSlotId: activeNoticeSlotId } : {}),
             }
           : undefined;
 
@@ -9756,11 +9806,16 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    const activeNoticeSlotId: SaveSlotId | undefined =
+      !this.isIsolatedBootMode && (this.activeSaveSlotId === 1 || this.activeSaveSlotId === 2)
+        ? this.activeSaveSlotId
+        : undefined;
     const bootNoticeOptions: BootSaveNoticeOptions | undefined =
       metaMigratedFromVersion !== undefined ||
       metaRecoveredFromBackup ||
       runRecoveredFromBackup ||
-      settlementRecovered
+      settlementRecovered ||
+      activeNoticeSlotId !== undefined
         ? {
             ...(metaMigratedFromVersion !== undefined ? { metaMigratedFromVersion } : {}),
             metaBoundCount: this.metaProgress?.codex.pactedSpeciesCount,
@@ -9768,6 +9823,7 @@ export class ExploreScene extends Phaser.Scene {
             ...(metaRecoveredFromBackup ? { metaRecoveredFromBackup: true } : {}),
             ...(runRecoveredFromBackup ? { runRecoveredFromBackup: true } : {}),
             ...(settlementRecovered ? { settlementRecovered: true } : {}),
+            ...(activeNoticeSlotId !== undefined ? { saveSlotId: activeNoticeSlotId } : {}),
           }
         : undefined;
 
@@ -10281,12 +10337,15 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (!this.persistRun && !this.persistMeta) {
       if (this.metaProtected || this.runProtected) {
-        this.saveNotice = {
-          tone: 'warn',
-          text: this.metaProtected
-            ? '▲ 原兽谱与局内原槽已保护 · 临时记录无法覆写本地存档'
-            : '▲ 无法读取兽谱（局内原槽已保护）· 临时记录无法覆写',
-        };
+        this.saveNotice = withSlotNoticePrefix(
+          {
+            tone: 'warn',
+            text: this.metaProtected
+              ? '▲ 原兽谱与局内原槽已保护 · 临时记录无法覆写本地存档'
+              : '▲ 无法读取兽谱（局内原槽已保护）· 临时记录无法覆写',
+          },
+          !this.isIsolatedBootMode ? this.activeSaveSlotId : undefined,
+        );
       } else {
         this.saveNotice = {
           tone: 'saved',
@@ -10444,7 +10503,10 @@ export class ExploreScene extends Phaser.Scene {
       this.saveWriteFailed = false;
       const boundCount = state.codex.pactedSpeciesCount;
       const totalCount = state.codex.totalSpeciesCount;
-      this.saveNotice = this.metaProtected
+      const activeNoticeSlotId: SaveSlotId | undefined = !this.isIsolatedBootMode
+        ? this.activeSaveSlotId
+        : undefined;
+      const rawNotice: SaveNoticeView = this.metaProtected
         ? {
             tone: 'warn',
             text: `✓ 局内已保存 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步（原兽谱槽已保护）`,
@@ -10458,6 +10520,7 @@ export class ExploreScene extends Phaser.Scene {
               tone: 'saved',
               text: `✓ 进度已保存 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
             };
+      this.saveNotice = withSlotNoticePrefix(rawNotice, activeNoticeSlotId);
       this.audio.playCue('ui-click', { variant: 'confirm' });
     } else if (
       !anyWriteAttempted &&
@@ -10467,7 +10530,10 @@ export class ExploreScene extends Phaser.Scene {
       (this.metaProtected || !this.persistMeta || (this.persistRun && this.metaProgress === null))
     ) {
       this.saveWriteFailed = false;
-      this.saveNotice = this.metaProtected
+      const activeNoticeSlotId: SaveSlotId | undefined = !this.isIsolatedBootMode
+        ? this.activeSaveSlotId
+        : undefined;
+      const rawNotice: SaveNoticeView = this.metaProtected
         ? {
             tone: 'warn',
             text: '本局已结算（原兽谱槽已保护）',
@@ -10481,6 +10547,7 @@ export class ExploreScene extends Phaser.Scene {
               tone: 'saved',
               text: '本局已结算（局内存档已清理）',
             };
+      this.saveNotice = withSlotNoticePrefix(rawNotice, activeNoticeSlotId);
     } else {
       this.saveWriteFailed = true;
       this.saveNotice = {

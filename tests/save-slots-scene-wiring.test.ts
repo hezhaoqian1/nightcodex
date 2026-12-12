@@ -56,8 +56,13 @@ import {
   type MetaProgress,
   type StorageLike,
 } from '../src/save/storage';
-import { ExploreScene } from '../src/scenes/ExploreScene';
 import {
+  ExploreScene,
+  resolveBootSaveNotice,
+  withSlotNoticePrefix,
+} from '../src/scenes/ExploreScene';
+import {
+  createRun,
   stateHash,
   step,
   type Direction,
@@ -301,6 +306,7 @@ interface ExploreSceneSlotPriv {
   persistRun: boolean;
   persistMeta: boolean;
   baseCampOpen: boolean;
+  saveNotice: { tone: 'saved' | 'warn'; text: string } | null;
   saveWriteFailed: boolean;
   settlementCleanupBlocked: boolean;
   persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void;
@@ -799,6 +805,155 @@ describe('Stage 5.2A — 3-Slot Save Manager Wiring into ExploreScene', () => {
       expect(text).toContain('档位 1');
     } finally {
       scene.dispose();
+    }
+  });
+
+  it('[Stage 10.3] withSlotNoticePrefix and resolveBootSaveNotice tag non-default slots 2/3 while keeping slot 1 byte-identical', () => {
+    const sampleState = createRun(10301, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+
+    expect(withSlotNoticePrefix(null, 1)).toBeNull();
+    const baseSaved = { tone: 'saved' as const, text: '✓ 已续接存档 · 第1/5层 0步 · 兽谱 1/84' };
+    expect(withSlotNoticePrefix(baseSaved)).toBe(baseSaved);
+    expect(withSlotNoticePrefix(baseSaved, 0)).toBe(baseSaved);
+    expect(withSlotNoticePrefix(baseSaved, 1)).toEqual({
+      tone: 'saved',
+      text: '✓ 档位 2 · 已续接存档 · 第1/5层 0步 · 兽谱 1/84',
+    });
+
+    const baseWarn = { tone: 'warn' as const, text: '▲ 兽谱异常（原槽已保护）· 续接第1/5层 0步' };
+    const slot3Warn = withSlotNoticePrefix(baseWarn, 2);
+    expect(slot3Warn).toEqual({
+      tone: 'warn',
+      text: '▲ 档位 3 · 兽谱异常（原槽已保护）· 续接第1/5层 0步',
+    });
+    // Idempotency guard: applying twice must never double-tag.
+    expect(withSlotNoticePrefix(slot3Warn, 2)).toEqual(slot3Warn);
+
+    const plainTerminal = { tone: 'saved' as const, text: '本局已结算（局内存档已清理）' };
+    expect(withSlotNoticePrefix(plainTerminal, 1)).toEqual({
+      tone: 'saved',
+      text: '档位 2 · 本局已结算（局内存档已清理）',
+    });
+
+    const legacyNotice = resolveBootSaveNotice('resumed', false, false, sampleState, true);
+    const slot0Notice = resolveBootSaveNotice('resumed', false, false, sampleState, true, {
+      saveSlotId: 0,
+    });
+    expect(slot0Notice).toEqual(legacyNotice);
+    expect(slot0Notice?.text).not.toContain('档位 1');
+
+    const slot1Resume = resolveBootSaveNotice('resumed', false, false, sampleState, true, {
+      saveSlotId: 1,
+    });
+    expect(slot1Resume?.tone).toBe('saved');
+    expect(slot1Resume?.text).toContain('✓ 档位 2 · 已续接存档 · ');
+
+    const slot2Degraded = resolveBootSaveNotice('resumed', true, false, sampleState, true, {
+      saveSlotId: 2,
+      runRecoveredFromBackup: true,
+    });
+    expect(slot2Degraded?.tone).toBe('warn');
+    expect(slot2Degraded?.text).toContain('▲ 档位 3 · 兽谱异常（原槽已保护）· 局内主档已由影备自动回滚');
+
+    // Preserve settlementRecovered fallback branch on none notice.
+    const slot1Wal = resolveBootSaveNotice('none', false, false, sampleState, true, {
+      saveSlotId: 1,
+      settlementRecovered: true,
+      metaBoundCount: 3,
+      metaTotalCount: 84,
+    });
+    expect(slot1Wal).toEqual({
+      tone: 'saved',
+      text: '✓ 档位 2 · 已自动恢复中断的结算记录 · 兽谱 3/84 · 提灯启程',
+    });
+  });
+
+  it('[Stage 10.3] ExploreScene tags live boot resume and manual [S] save notices for slots 2/3, preserves slot 1 copy, and suppresses slot tag in ?seed= isolated mode', () => {
+    // Sub-case A: Slot 2 live boot resume + manual [S] save, then switch to Slot 1 and verify byte-identical legacy copy.
+    {
+      const env = installBrowserEnv('');
+      const slot1Storage = createSlotScopedStorage(env.storage, 1);
+      const run0 = createRun(10302, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const stepped = makeOneExploreStep(run0).next;
+      const meta1 = mergeMetaFromRun(createDefaultMetaProgress(CONTENT_PACK), stepped, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      });
+      expect(saveMetaProgress(meta1, slot1Storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+      expect(saveRunState(stepped, slot1Storage).ok).toBe(true);
+      env.storage.setItem(ACTIVE_SAVE_SLOT_KEY, '1');
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        expect(priv.baseCampOpen).toBe(false);
+        expect(priv.saveNotice?.tone).toBe('saved');
+        expect(priv.saveNotice?.text).toContain('✓ 档位 2 · 已续接存档 · ');
+
+        priv.flushSaveManually();
+        expect(priv.saveNotice?.tone).toBe('saved');
+        expect(priv.saveNotice?.text).toContain('✓ 档位 2 · 进度已保存 · ');
+
+        expect(scene.handleSwitchSaveSlot(0).ok).toBe(true);
+        priv.launchHubRun();
+        priv.flushSaveManually();
+        expect(priv.saveNotice?.tone).toBe('saved');
+        expect(priv.saveNotice?.text).toMatch(/^✓ 进度已保存 · /);
+        expect(priv.saveNotice?.text).not.toContain('档位 1');
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // Sub-case B: Slot 3 live boot with corrupted meta surfaces warn notice prefixed with 档位 3.
+    {
+      const env = installBrowserEnv('');
+      const slot2Keys = getSlotStorageKeys(2);
+      env.storage.store.set(slot2Keys.metaKey, '{{corrupt-slot3-meta');
+      env.storage.setItem(ACTIVE_SAVE_SLOT_KEY, '2');
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        expect(priv.saveNotice?.tone).toBe('warn');
+        expect(priv.saveNotice?.text).toMatch(/^▲ 档位 3 · /);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // Sub-case C: ?seed= isolated mode NEVER injects slot prefix even when ACTIVE_SAVE_SLOT_KEY points to Slot 3.
+    {
+      const env = installBrowserEnv('?seed=20260915');
+      env.storage.setItem(ACTIVE_SAVE_SLOT_KEY, '2');
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        priv.flushSaveManually();
+        expect(priv.saveNotice).toEqual({
+          tone: 'saved',
+          text: '隔离试玩模式（?seed=/?fresh=1，不写本地存档）',
+        });
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
     }
   });
 
