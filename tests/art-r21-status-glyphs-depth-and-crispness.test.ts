@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   disposeEmblemCaches,
+  drawElementEmblem,
+  drawRoomMarker,
   drawStatusGlyph,
   getEmblemCacheStats,
   type EmblemOptions,
@@ -1143,6 +1145,232 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       } else {
         Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffDesc);
       }
+    }
+  });
+
+  it('6. [M3-1] keys OffscreenCanvas cache by post-clamp renderSize and renderLw so clamped calls across different raw buckets share one OffscreenCanvas (misses===1, hits===1)', () => {
+    activeStub = installOffscreenStub();
+
+    const extractShieldRenderSize = (img: StubOffscreenCanvas): number => {
+      const hexStroke = img.rec.paints.find((p) => p.kind === 'stroke');
+      expect(hexStroke, 'shield must emit outer hex stroke').toBeDefined();
+      const pts = hexStroke!.subpaths[0]!.pts;
+      expect(pts.length).toBe(6);
+      // Outer hex spans [-0.94 * r, +0.94 * r] where r = renderSize * 0.42
+      return (pts[3]!.y - pts[0]!.y) / (2 * 0.94 * 0.42);
+    };
+
+    // 6a. Cross-raw-bucket clamped cache deduplication (must share the exact same OffscreenCanvas: misses===1, hits===1)
+    const crossBucketCases: ReadonlyArray<{
+      readonly label: string;
+      readonly s1: number;
+      readonly s2: number;
+      readonly o1?: EmblemOptions;
+      readonly o2?: EmblemOptions;
+      readonly expectedRenderSize: number;
+    }> = [
+      { label: 'size 0.1 vs 0.4 (clamped to 0.5)', s1: 0.1, s2: 0.4, expectedRenderSize: 0.5 },
+      {
+        label: 'lineWidth 0.01 vs 0.1 at 24px (clamped to 0.1)',
+        s1: 24,
+        s2: 24,
+        o1: { lineWidth: 0.01 },
+        o2: { lineWidth: 0.1 },
+        expectedRenderSize: 24,
+      },
+      {
+        label: 'lineWidth 0.04 vs 0.14 at 16px (clamped to 0.1)',
+        s1: 16,
+        s2: 16,
+        o1: { lineWidth: 0.04 },
+        o2: { lineWidth: 0.14 },
+        expectedRenderSize: 16,
+      },
+    ];
+
+    for (const tc of crossBucketCases) {
+      disposeEmblemCaches();
+      const dest = createGeometricRecorder();
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, tc.s1, tc.o1);
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, tc.s2, tc.o2);
+      const stats = getEmblemCacheStats();
+      expect(stats.misses, `${tc.label}: misses`).toBe(1);
+      expect(stats.hits, `${tc.label}: hits`).toBe(1);
+      expect(dest.drawImages.length, `${tc.label}: drawImages`).toBe(2);
+      expect(dest.drawImages[0]!.image, `${tc.label}: shared OffscreenCanvas`).toBe(dest.drawImages[1]!.image);
+      expect(extractShieldRenderSize(dest.drawImages[0]!.image), `${tc.label}: renderSize`).toBeCloseTo(
+        tc.expectedRenderSize,
+        6,
+      );
+    }
+  });
+
+  it('7. [M3-1] enforces <= 0.25px quarter-pixel LOD boundary clamping (7.75/11.75/16.25/18.75/23.75) across 1..32px (step 0.05) with intra-bucket hits, exact half/integer preservation, and 100% LOD branch consistency', () => {
+    activeStub = installOffscreenStub();
+
+    const extractShieldRenderSize = (img: StubOffscreenCanvas): number => {
+      const hexStroke = img.rec.paints.find((p) => p.kind === 'stroke');
+      expect(hexStroke, 'shield must emit outer hex stroke').toBeDefined();
+      const pts = hexStroke!.subpaths[0]!.pts;
+      expect(pts.length).toBe(6);
+      return (pts[3]!.y - pts[0]!.y) / (2 * 0.94 * 0.42);
+    };
+
+    const extractEntranceTopRatio = (img: StubOffscreenCanvas): number => {
+      const stroke = img.rec.paints.find((p) => p.kind === 'stroke');
+      expect(stroke, 'entrance must emit stroke').toBeDefined();
+      const cy = img.height * 0.5;
+      const topY = stroke!.subpaths[0]!.pts[0]!.y - cy;
+      const baseY = stroke!.subpaths[2]!.pts[1]!.y - cy;
+      return topY / baseY;
+    };
+
+    // 7a. All 5 quarter-pixel LOD boundary clamp buckets share cache within bucket and hit exact clamped renderSize
+    const boundaryBucketCases: ReadonlyArray<{
+      readonly label: string;
+      readonly s1: number;
+      readonly s2: number;
+      readonly opts?: EmblemOptions;
+      readonly expectedRenderSize: number;
+    }> = [
+      { label: 'lodTier=0 upper clamp (7.8 vs 7.95 -> 7.75)', s1: 7.8, s2: 7.95, expectedRenderSize: 7.75 },
+      { label: 'lodTier=1 upper clamp (11.8 vs 11.95 -> 11.75)', s1: 11.8, s2: 11.95, expectedRenderSize: 11.75 },
+      { label: 'lodTier=3 lower clamp (16.05 vs 16.2 -> 16.25)', s1: 16.05, s2: 16.2, expectedRenderSize: 16.25 },
+      { label: 'lodTier=4 lower clamp (18.58 vs 18.7 -> 18.75)', s1: 18.58, s2: 18.7, expectedRenderSize: 18.75 },
+      {
+        label: 'lodTier=4 upper clamp default lw (23.8 vs 23.95 -> 23.75)',
+        s1: 23.8,
+        s2: 23.95,
+        expectedRenderSize: 23.75,
+      },
+      {
+        label: 'lodTier=4 upper clamp fixed lw=2 (23.8 vs 23.95 -> 23.75)',
+        s1: 23.8,
+        s2: 23.95,
+        opts: { lineWidth: 2 },
+        expectedRenderSize: 23.75,
+      },
+    ];
+
+    for (const tc of boundaryBucketCases) {
+      disposeEmblemCaches();
+      const dest = createGeometricRecorder();
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, tc.s1, tc.opts);
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, tc.s2, tc.opts);
+      const stats = getEmblemCacheStats();
+      expect(stats.misses, `${tc.label}: misses`).toBe(1);
+      expect(stats.hits, `${tc.label}: hits`).toBe(1);
+      expect(dest.drawImages[0]!.image, `${tc.label}: shared OffscreenCanvas`).toBe(dest.drawImages[1]!.image);
+      const actualRenderSize = extractShieldRenderSize(dest.drawImages[0]!.image);
+      expect(actualRenderSize, `${tc.label}: exact clamped renderSize`).toBeCloseTo(tc.expectedRenderSize, 6);
+      expect(Math.abs(actualRenderSize - tc.s1), `${tc.label}: s1 offset <= 0.25px`).toBeLessThanOrEqual(0.25 + 1e-9);
+      expect(Math.abs(actualRenderSize - tc.s2), `${tc.label}: s2 offset <= 0.25px`).toBeLessThanOrEqual(0.25 + 1e-9);
+    }
+
+    // 6c. Strict LOD boundary isolation across all 5 thresholds
+    const thresholdIsolationPairs: ReadonlyArray<readonly [number, number]> = [
+      [7.95, 8.0],
+      [11.95, 12.0],
+      [16.0, 16.05],
+      [18.55, 18.58],
+      [23.95, 24.0],
+    ];
+    for (const [below, above] of thresholdIsolationPairs) {
+      disposeEmblemCaches();
+      const dest = createGeometricRecorder();
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, below);
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, above);
+      expect(dest.drawImages[0]!.image, `isolation ${below} vs ${above}`).not.toBe(dest.drawImages[1]!.image);
+    }
+
+    // 6d. Full sweep 1..32 step 0.05 + critical edge sizes:
+    //     |renderSize - size| <= 0.25px, exact preservation of integer/half-integer sizes, and 100% LOD visual branch consistency
+    const sweepSizes: number[] = [0.25, 0.5, 7.99, 11.99, 16.01, 16.05, 18.57, 18.58, 23.99];
+    for (let i = 20; i <= 640; i += 1) {
+      sweepSizes.push(i / 20); // 1.00, 1.05, ..., 32.00
+    }
+
+    const isDarkBacking = (style: string): boolean => matchesRgb(style, PALETTE.inkDeep);
+
+    for (const size of sweepSizes) {
+      const expectedLodTier =
+        size < 8 ? 0 : size < 12 ? 1 : size <= 16 ? 2 : size * 0.42 < 7.8 ? 3 : size < 24 ? 4 : 5;
+
+      const shieldDest = createGeometricRecorder();
+      drawStatusGlyph(shieldDest.ctx, 'shield', 32, 32, size);
+      const shieldImg = shieldDest.drawImages[0]!.image;
+      const measuredRenderSize = extractShieldRenderSize(shieldImg);
+      const snappedQuarterPx = Math.round(measuredRenderSize * 4) / 4;
+      expect(
+        Math.abs(measuredRenderSize - snappedQuarterPx),
+        `size=${size}: renderSize(${measuredRenderSize}) must be an exact quarter-pixel value`,
+      ).toBeLessThan(1e-12);
+      const renderSize = snappedQuarterPx;
+
+      expect(
+        Math.abs(measuredRenderSize - size),
+        `size=${size}: |renderSize(${measuredRenderSize}) - size| <= 0.25px`,
+      ).toBeLessThanOrEqual(0.25 + 1e-9);
+
+      // Every integer and half-integer size >= 0.5 MUST stay bit-exact
+      if (Math.abs(size * 2 - Math.round(size * 2)) < 1e-9) {
+        expect(renderSize, `half/integer size=${size} unchanged`).toBeCloseTo(size, 6);
+      }
+
+      // renderSize must strictly belong to the exact same lodTier interval
+      const renderLodTier =
+        renderSize < 8
+          ? 0
+          : renderSize < 12
+            ? 1
+            : renderSize <= 16
+              ? 2
+              : renderSize * 0.42 < 7.8
+                ? 3
+                : renderSize < 24
+                  ? 4
+                  : 5;
+      expect(renderLodTier, `size=${size} -> renderSize=${renderSize} lodTier match`).toBe(expectedLodTier);
+
+      // Verify actual visual branch rendered onto OffscreenCanvas for shield (isMicro <=16 & useLayeredDepth >=24)
+      const shieldStrokes = shieldImg.rec.paints.filter((p) => p.kind === 'stroke');
+      expect(shieldStrokes[1]!.lineCap, `shield@${size} isMicro ridge lineCap`).toBe(
+        size <= 16 ? 'butt' : 'square',
+      );
+      expect(
+        shieldImg.rec.paints.some((p) => isDarkBacking(p.style)),
+        `shield@${size} layered depth backing`,
+      ).toBe(size >= 24);
+    }
+
+    // Verify visual branch consistency for room marker (<8 / 8..12 / >=12) & water element (r < 7.8 vs >= 7.8) at all critical points
+    const criticalLodSizes = [
+      { size: 7.75, entranceRatio: -0.90 / 0.82, waterStrokes: 1 },
+      { size: 7.99, entranceRatio: -0.90 / 0.82, waterStrokes: 1 },
+      { size: 8.0, entranceRatio: -0.78 / 0.82, waterStrokes: 1 },
+      { size: 11.99, entranceRatio: -0.78 / 0.82, waterStrokes: 1 },
+      { size: 12.0, entranceRatio: -0.66 / 0.82, waterStrokes: 1 },
+      { size: 16.0, entranceRatio: -0.66 / 0.82, waterStrokes: 1 },
+      { size: 16.05, entranceRatio: -0.66 / 0.82, waterStrokes: 1 },
+      { size: 18.55, entranceRatio: -0.66 / 0.82, waterStrokes: 1 },
+      { size: 18.58, entranceRatio: -0.66 / 0.82, waterStrokes: 2 },
+      { size: 23.99, entranceRatio: -0.66 / 0.82, waterStrokes: 2 },
+      { size: 24.0, entranceRatio: -0.66 / 0.82, waterStrokes: 2 },
+    ] as const;
+
+    disposeEmblemCaches();
+    for (const c of criticalLodSizes) {
+      const roomDest = createGeometricRecorder();
+      drawRoomMarker(roomDest.ctx, 'entrance', 32, 32, c.size);
+      expect(
+        extractEntranceTopRatio(roomDest.drawImages[0]!.image),
+        `entrance@${c.size} topY/baseY branch`,
+      ).toBeCloseTo(c.entranceRatio, 4);
+
+      const waterDest = createGeometricRecorder();
+      drawElementEmblem(waterDest.ctx, 'water', 32, 32, c.size);
+      const waterStrokes = waterDest.drawImages[0]!.image.rec.paints.filter((p) => p.kind === 'stroke').length;
+      expect(waterStrokes, `water@${c.size} r<7.8 stroke branch`).toBe(c.waterStrokes);
     }
   });
 });
