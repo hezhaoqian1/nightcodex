@@ -1096,6 +1096,16 @@ describe('R118 [QA-Perf-F3ShrinePostBoss-54ms][P2] & [R118-5][P2] — BossExit F
         width: 400,
         height: 170,
       });
+
+      // [P2-1] Non-function shrineOfferModal.isOpen (e.g. { isOpen: 'yes' }) with rectChanged === true must NOT throw
+      redrawSpy.mockClear();
+      access.shrineOfferModal = { isOpen: 'yes' } as unknown as ExploreSceneR118Access['shrineOfferModal'];
+      currentHudRect = makeDomRect(780, 84, 420, 176);
+      access.battleSynergyHudBoundsDirty = true;
+      access.stageDirty = false;
+      expect(() => access.flushBattleRelicSynergyHudBoundsRefresh(true)).not.toThrow();
+      expect(redrawSpy).toHaveBeenCalledTimes(1);
+      expect(access.battleSynergyHudBoundsDirty).toBe(false);
     } finally {
       scene.dispose();
     }
@@ -1141,17 +1151,119 @@ describe('R118 [QA-Perf-F3ShrinePostBoss-54ms][P2] & [R118-5][P2] — BossExit F
       expect(() => access.requestAttemptPact()).not.toThrow();
       expect(() => access.requestAttemptPact({ codexOnly: true })).not.toThrow();
       expect(dispatchSpy).toHaveBeenCalled();
+
+      // [P2-2] party.maxSize <= 0 (0, -1, 0.5) must fall back to 3 and NEVER treat an empty / 1-member party as full
+      const pactBattleReady = {
+        ...battleState.battle!,
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: battleState.battle!.enemies[0]!.uid,
+        pactFactors: {
+          ...battleState.battle!.pactFactors,
+          conditionMet: true,
+        },
+      };
+      const oneMember = battleState.party.members.slice(0, 1);
+      for (const badMaxSize of [0, -1, 0.5]) {
+        // (a) Empty party with codexOnly -> must NOT attach replaceSlotIndex: -1
+        dispatchSpy.mockClear();
+        access.runState = {
+          ...battleState,
+          battle: pactBattleReady,
+          party: {
+            ...battleState.party,
+            members: [],
+            activeIndex: 0,
+            maxSize: badMaxSize as unknown as 3,
+          },
+        };
+        access.requestAttemptPact({ codexOnly: true });
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+        expect(dispatchSpy.mock.calls[0]?.[0]).toEqual({ type: 'attempt_pact', targetIndex: 0 });
+
+        // (b) 1-member party with codexOnly -> must NOT attach replaceSlotIndex: -1
+        dispatchSpy.mockClear();
+        access.runState = {
+          ...battleState,
+          battle: pactBattleReady,
+          party: {
+            ...battleState.party,
+            members: oneMember,
+            activeIndex: 0,
+            maxSize: badMaxSize as unknown as 3,
+          },
+        };
+        access.requestAttemptPact({ codexOnly: true });
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+        expect(dispatchSpy.mock.calls[0]?.[0]).toEqual({ type: 'attempt_pact', targetIndex: 0 });
+
+        // (c) 1-member party normal pact -> must NOT open full-party replace modal, must dispatch directly
+        dispatchSpy.mockClear();
+        access.requestAttemptPact();
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+        expect(dispatchSpy.mock.calls[0]?.[0]).toEqual({ type: 'attempt_pact', targetIndex: 0 });
+      }
     } finally {
       scene.dispose();
     }
   });
 
   it('maintains bare-prototype-stub safety across all modified methods and preserves all 14 protected ExploreScene anchors + zero forbidden terms', () => {
+    // [P2-3] Completely bare Object.create(ExploreScene.prototype) with runState === undefined must NOT throw!
+    const freshBareStub = Object.create(ExploreScene.prototype) as unknown as ExploreSceneR118Access;
+    expect(() => freshBareStub.requestAttemptPact()).not.toThrow();
+    expect(() => freshBareStub.flushBattleRelicSynergyHudBoundsRefresh(true)).not.toThrow();
+
+    // [P2-3] Bare prototype stub in battle with full 3-member party & undefined / non-function pactReplaceModal.open
+    const { preState, triggerDir } = findEncounterApproach(3);
+    const fullBattleState = step(preState, { type: 'move', dir: triggerDir }, CONTENT_PACK);
+    const readyFullBattleState: RunState = {
+      ...fullBattleState,
+      battle: {
+        ...fullBattleState.battle!,
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: fullBattleState.battle!.enemies[0]!.uid,
+        pactFactors: {
+          ...fullBattleState.battle!.pactFactors,
+          conditionMet: true,
+        },
+      },
+    };
+
+    const stubNoModal = Object.create(ExploreScene.prototype) as unknown as ExploreSceneR118Access & {
+      pactReplaceModal?: unknown;
+    };
+    const stubDispatch = vi.fn();
+    stubNoModal.isPreview = false;
+    stubNoModal.runState = readyFullBattleState;
+    stubNoModal.dispatch = stubDispatch;
+    // pactReplaceModal is undefined on bare stub -> must NOT enter picker or throw
+    expect(() => stubNoModal.requestAttemptPact()).not.toThrow();
+    expect(stubDispatch).toHaveBeenCalledTimes(1);
+
+    // Non-function pactReplaceModal.open -> must NOT throw
+    stubDispatch.mockClear();
+    stubNoModal.pactReplaceModal = { open: 'not-a-fn' };
+    expect(() => stubNoModal.requestAttemptPact()).not.toThrow();
+    expect(stubDispatch).toHaveBeenCalledTimes(1);
+
+    // Callable pactReplaceModal.open with partial currentVm (missing foes, non-array party, missing codex) -> must NOT throw
+    const modalOpenSpy = vi.fn();
+    const stubPartialVm = Object.create(ExploreScene.prototype) as unknown as ExploreSceneR118Access & {
+      pactReplaceModal?: unknown;
+    };
+    stubPartialVm.isPreview = false;
+    stubPartialVm.runState = readyFullBattleState;
+    stubPartialVm.dispatch = vi.fn();
+    stubPartialVm.pactReplaceModal = { open: modalOpenSpy };
+    stubPartialVm.currentVm = { battle: {}, party: null } as unknown as UiViewModel;
+    expect(() => stubPartialVm.requestAttemptPact()).not.toThrow();
+    expect(modalOpenSpy).toHaveBeenCalledTimes(1);
+
     const stub = Object.create(ExploreScene.prototype) as unknown as ExploreSceneR118Access;
 
-    // 1. Bare prototype stub safety on all modified methods
-    expect(() => stub.flushBattleRelicSynergyHudBoundsRefresh(true)).not.toThrow();
-
+    // 1. Bare prototype stub safety on remaining modified methods
     stub.sceneCreated = true;
     stub.cleanedUp = false;
     stub.battleSynergyHudBoundsDirty = true;
@@ -1167,7 +1279,7 @@ describe('R118 [QA-Perf-F3ShrinePostBoss-54ms][P2] & [R118-5][P2] — BossExit F
     expect(stub.mapKeyToInput('Digit1', false)).toBeNull();
     expect(() => stub.requestAttemptPact()).not.toThrow();
 
-    // 2. Protected ExploreScene anchors & zero forbidden terms
+    // 2. Protected ExploreScene anchors, P2-1 typeof shrineOfferModal.isOpen guards & zero forbidden terms
     const sceneSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
       'utf8',
@@ -1178,6 +1290,19 @@ describe('R118 [QA-Perf-F3ShrinePostBoss-54ms][P2] & [R118-5][P2] — BossExit F
     );
     expect(findForbiddenTerm(sceneSrc)).toBeNull();
     expect(findForbiddenTerm(testSrc)).toBeNull();
+
+    // [P2-1] Both R118 shrineOfferModal.isOpen guards must verify typeof === 'function' before calling
+    const flushDeferredIdx = sceneSrc.indexOf('this.flushDeferredBattleTurnAction();');
+    expect(flushDeferredIdx).toBeGreaterThan(0);
+    const flushDeferredSlice = sceneSrc.slice(flushDeferredIdx, flushDeferredIdx + 700);
+    expect(flushDeferredSlice).toContain("typeof this.shrineOfferModal?.isOpen === 'function'");
+    expect(flushDeferredSlice).not.toContain('shrineOfferModal?.isOpen?.()');
+
+    const flushBoundsIdx = sceneSrc.indexOf('private flushBattleRelicSynergyHudBoundsRefresh(');
+    expect(flushBoundsIdx).toBeGreaterThan(0);
+    const flushBoundsSlice = sceneSrc.slice(flushBoundsIdx, flushBoundsIdx + 2400);
+    expect(flushBoundsSlice).toContain("typeof this.shrineOfferModal?.isOpen === 'function'");
+    expect(flushBoundsSlice).not.toContain('shrineOfferModal?.isOpen?.()');
 
     expect(sceneSrc.match(/(?<!\bslot)\.width\s*=\s*0\b/g) ?? []).toHaveLength(1);
     expect(sceneSrc.match(/(?<!\bslot)\.height\s*=\s*0\b/g) ?? []).toHaveLength(1);

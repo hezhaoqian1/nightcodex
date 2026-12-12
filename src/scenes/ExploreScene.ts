@@ -12166,7 +12166,9 @@ export class ExploreScene extends Phaser.Scene {
                   (postFlushState?.battleRewardMode === true &&
                     postFlushState.pendingBattleReward != null);
             const openedRewardModal =
-              hasPendingReward || this.shrineOfferModal?.isOpen?.() === true;
+              hasPendingReward ||
+              (typeof this.shrineOfferModal?.isOpen === 'function' &&
+                this.shrineOfferModal.isOpen() === true);
             if ((prevPhase === 'battle' && nextPhase !== 'battle') || openedRewardModal) {
               splitDeferredBattleExitRedraw = true;
             }
@@ -14611,7 +14613,7 @@ export class ExploreScene extends Phaser.Scene {
   private requestAttemptPact(options?: { readonly codexOnly?: boolean }): void {
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
-    if (this.isPreview || this.runState === null) {
+    if (this.isPreview || this.runState == null) {
       return;
     }
     const state = this.runState;
@@ -14620,7 +14622,9 @@ export class ExploreScene extends Phaser.Scene {
     const partyMembers = Array.isArray(party?.members) ? party.members : EMPTY_PARTY_MEMBERS;
     const partyActiveIndex = party?.activeIndex ?? -1;
     const partyMaxSize =
-      typeof party?.maxSize === 'number' && Number.isFinite(party.maxSize) ? party.maxSize : 3;
+      typeof party?.maxSize === 'number' && Number.isFinite(party.maxSize) && party.maxSize >= 1
+        ? Math.floor(party.maxSize)
+        : 3;
     const activeMember = partyMembers[partyActiveIndex];
     const validPartyCount = partyMembers.filter((m) => m != null).length;
     const livingTargetIdx =
@@ -14680,9 +14684,10 @@ export class ExploreScene extends Phaser.Scene {
             ? foeView.bondStatusBadge == null || foeView.bondStatusBadge.met === true
             : false;
 
+    const pactReplaceModal = this.pactReplaceModal;
     const openPicker =
       battle !== null &&
-      this.pactReplaceModal !== null &&
+      typeof pactReplaceModal?.open === 'function' &&
       shouldOpenPactReplaceModal({
         isPreview: this.isPreview,
         phase: state.phase,
@@ -14695,7 +14700,12 @@ export class ExploreScene extends Phaser.Scene {
         maxPactAttempts: battle.maxPactAttempts,
       });
 
-    if (!openPicker || battle === null || this.pactReplaceModal === null) {
+    if (
+      !openPicker ||
+      battle === null ||
+      pactReplaceModal == null ||
+      typeof pactReplaceModal.open !== 'function'
+    ) {
       this.dispatch(
         livingTargetIdx >= 0
           ? { type: 'attempt_pact', targetIndex: livingTargetIdx }
@@ -14704,8 +14714,10 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    const targetView = foeView ?? this.currentVm?.battle?.foes[livingTargetIdx] ?? null;
-    const partyViews = this.currentVm?.party ?? EMPTY_PARTY_MEMBERS;
+    const targetView = foeView ?? this.currentVm?.battle?.foes?.[livingTargetIdx] ?? null;
+    const partyViews = Array.isArray(this.currentVm?.party)
+      ? this.currentVm.party
+      : EMPTY_PARTY_MEMBERS;
     const activeIdx = partyActiveIndex;
     const rawTargetSpeciesId =
       typeof targetEnemy?.speciesId === 'string' && targetEnemy.speciesId.trim().length > 0
@@ -14778,9 +14790,10 @@ export class ExploreScene extends Phaser.Scene {
 
     const resolvedTargetSpeciesId =
       targetView?.speciesId ?? rawTargetSpeciesId ?? '';
+    const codexEntries = this.currentVm?.codex?.entries;
     const codexTargetEntry =
-      resolvedTargetSpeciesId.length > 0
-        ? this.currentVm.codex.entries.find((e) => e.speciesId === resolvedTargetSpeciesId)
+      resolvedTargetSpeciesId.length > 0 && Array.isArray(codexEntries)
+        ? codexEntries.find((e) => e != null && e.speciesId === resolvedTargetSpeciesId)
         : undefined;
     const targetAlreadyInCodex =
       codexTargetEntry !== undefined ? codexTargetEntry.boundCount > 0 : undefined;
@@ -14790,7 +14803,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearHeldMovement();
     this.clearBattleStageHover();
     this.stageSwitchLockRemainingSec = 0;
-    this.pactReplaceModal.open({
+    pactReplaceModal.open({
       targetIndex: livingTargetIdx,
       targetName,
       ...(targetView !== null
@@ -26129,7 +26142,9 @@ export class ExploreScene extends Phaser.Scene {
 
     if (rectChanged) {
       this.stageDirty = true;
-      const shrineOfferCovered = this.shrineOfferModal?.isOpen?.() === true;
+      const shrineOfferCovered =
+        typeof this.shrineOfferModal?.isOpen === 'function' &&
+        this.shrineOfferModal.isOpen() === true;
       if (allowImmediateRedraw && inBattleOrOutro && !shrineOfferCovered) {
         this.redrawStage();
       }
