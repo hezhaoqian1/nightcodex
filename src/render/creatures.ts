@@ -6320,8 +6320,7 @@ export function prewarmCreatureRenderer(
         const warmSpec =
           spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
         for (const size of validSizes) {
-          const lodTier = size <= 40 ? 0 : size < 64 ? 1 : size < 96 ? 2 : 3;
-          const key = `${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}|${Math.round(size * 2)}|${lodTier}`;
+          const key = `${safeId.length}:${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}|${size}`;
           if (seen.has(key)) {
             continue;
           }
@@ -6408,7 +6407,7 @@ export function prewarmCreatureRenderer(
       const safeId = typeof spec.speciesId === 'string' ? spec.speciesId : '';
       const safeClan = resolveSafeClan(spec.clan);
       const safeElement = resolveSafeElement(spec.element);
-      const key = `${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}`;
+      const key = `${safeId.length}:${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}`;
       if (seen.has(key)) {
         continue;
       }
