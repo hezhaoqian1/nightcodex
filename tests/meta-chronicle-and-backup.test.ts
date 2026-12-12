@@ -1051,6 +1051,45 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
         expect(inspectedSuperset.isDowngradeVsCurrent).toBe(false);
       }
     }
+
+    // 5e. [Stage 9.2] Dropping a discovered codex affix on an otherwise identical bound species -> downgrade!
+    const affixId = CONTENT_PACK.affixes[0]!.id;
+    const spAffixEntry = metaSpeciesA.codex.entries[sp0]!;
+    const metaWithAffix: MetaProgress = {
+      ...metaSpeciesA,
+      codex: {
+        ...metaSpeciesA.codex,
+        entries: {
+          ...metaSpeciesA.codex.entries,
+          [sp0]: {
+            ...spAffixEntry,
+            discoveredAffixes: [affixId],
+          },
+        },
+      },
+    };
+    const codeWithoutAffix = exportMetaBackupCode(metaSpeciesA, { content: CONTENT_PACK });
+    expect(codeWithoutAffix.ok).toBe(true);
+    if (codeWithoutAffix.ok) {
+      const inspectedAffixDrop = inspectMetaBackupCode(codeWithoutAffix.code, metaWithAffix, {
+        content: CONTENT_PACK,
+      });
+      expect(inspectedAffixDrop.ok).toBe(true);
+      if (inspectedAffixDrop.ok) {
+        expect(inspectedAffixDrop.isDowngradeVsCurrent).toBe(true);
+      }
+    }
+    const codeWithAffix = exportMetaBackupCode(metaWithAffix, { content: CONTENT_PACK });
+    expect(codeWithAffix.ok).toBe(true);
+    if (codeWithAffix.ok) {
+      const inspectedAffixUpgrade = inspectMetaBackupCode(codeWithAffix.code, metaSpeciesA, {
+        content: CONTENT_PACK,
+      });
+      expect(inspectedAffixUpgrade.ok).toBe(true);
+      if (inspectedAffixUpgrade.ok) {
+        expect(inspectedAffixUpgrade.isDowngradeVsCurrent).toBe(false);
+      }
+    }
   });
 });
 

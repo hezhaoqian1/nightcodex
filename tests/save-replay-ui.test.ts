@@ -1298,9 +1298,15 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
       ok: true as const,
       mode,
     }));
+    const onVerifyReplay = vi.fn(() => ({
+      ok: false as const,
+      stage: 'decode' as const,
+      reason: 'invalid_format',
+    }));
     const modal = mountChronicleModal(env.root as unknown as HTMLElement, {
       onInspectBackup,
       onImportBackup,
+      onVerifyReplay,
       onCopySaveDiagnostic,
     });
     modal.open(summary, { isPreview: false, canCopySaveDiagnostic: true });
@@ -1308,7 +1314,9 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     const diagBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-diag-btn'))!;
     const textarea = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
     const statusEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+    const mergeBtn = env.root.findOne((el) => el.dataset.action === 'import-merge')!;
     const replaceBtn = env.root.findOne((el) => el.dataset.action === 'import-replace')!;
+    const verifyBtn = env.root.findOne((el) => el.dataset.action === 'verify-replay')!;
     const closeBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-close-btn'))!;
     expect(diagBtn.hidden).toBe(false);
     expect(diagBtn.disabled).toBe(false);
@@ -1328,6 +1336,27 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(env.clipboardWrites).toEqual([diagReturn]);
     expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
     expect(statusEl.textContent).toContain('已复制至剪贴板');
+
+    // [Stage 9.2] Clicking import-merge / import-replace / verify-replay while diagnostic text is in
+    // textarea shows explicit Chinese guidance without calling callbacks or arming replace!
+    const inspectCallsBeforeDiagMisclick = onInspectBackup.mock.calls.length;
+    mergeBtn.click();
+    expect(onImportBackup).not.toHaveBeenCalled();
+    expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+    expect(statusEl.textContent).toContain('存档诊断文本');
+    expect(statusEl.textContent).toContain('NC1-');
+
+    replaceBtn.click();
+    expect(onInspectBackup).toHaveBeenCalledTimes(inspectCallsBeforeDiagMisclick);
+    expect(onImportBackup).not.toHaveBeenCalled();
+    expect(replaceBtn.getAttribute('data-confirm-armed')).toBeNull();
+    expect(statusEl.textContent).toContain('存档诊断文本');
+
+    verifyBtn.click();
+    expect(onVerifyReplay).not.toHaveBeenCalled();
+    expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+    expect(statusEl.textContent).toContain('存档诊断文本');
+    expect(statusEl.textContent).toContain('NCR1-');
 
     // Clipboard reject & missing degrade cleanly to manual select-copy status
     env.setClipboardMode('reject');

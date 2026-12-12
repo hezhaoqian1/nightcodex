@@ -821,6 +821,11 @@ export function mountChronicleModal(
       setBackupStatus(formatBackupImportError('empty'), 'error');
       return;
     }
+    if (/^Nightcodex\s+存档诊断(?:\s|\||$)/.test(rawCode)) {
+      disarmReplaceImport();
+      setBackupStatus('检测到输入框中是存档诊断文本，请先粘贴 NC1-... 跨设备备份码再导入。', 'error');
+      return;
+    }
     if (callbacks.onVerifyReplay !== undefined && /^NCR\d+-/i.test(rawCode)) {
       disarmReplaceImport();
       setBackupStatus(
@@ -1000,6 +1005,10 @@ export function mountChronicleModal(
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
       setBackupStatus('请先在上方输入框粘贴 NCR1-... 回放码。', 'error');
+      return;
+    }
+    if (/^Nightcodex\s+存档诊断(?:\s|\||$)/.test(rawCode)) {
+      setBackupStatus('检测到输入框中是存档诊断文本，请先粘贴 NCR1-... 回放码再核验。', 'error');
       return;
     }
     if (callbacks.onImportBackup !== undefined && /^NC\d+-/i.test(rawCode)) {
