@@ -2394,4 +2394,108 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       expect(count, `Ember isTiny spire crown path built redundantly (${count}x): ${sig}`).toBe(1);
     }
   });
+
+  it('R22C: uses stroke-under-fill (inkDeep 0.72px -> amberPrimary -> amberBright) on isTiny (22/28/40px) Boss crowns across all 4 clans while preserving 96px fill-before-stroke order & geometry', () => {
+    // 1) isTiny (22/28/40px): stroke(inkDeep, lw=0.72) MUST precede fill(amberPrimary) which MUST precede fill(amberBright)
+    for (const size of [22, 28, 40] as const) {
+      const r = size * SPRITE_NORMALIZED.radiusFactor;
+      const s = r * 0.12;
+      for (const clan of CLANS) {
+        const { crownEvents, fullCapture } = captureBossOnlyLayers(clan, size, 'full', 0);
+        expect(fullCapture.saveDepth, `${clan}@${size}px saveDepth`).toBe(0);
+        expect(fullCapture.nonFiniteCalls, `${clan}@${size}px nonFinite`).toEqual([]);
+
+        const strokeIdx = crownEvents.findIndex(
+          (ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep,
+        );
+        const primaryFillIdx = crownEvents.findIndex(
+          (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberPrimary,
+        );
+        const brightFillIdx = crownEvents.findIndex(
+          (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberBright,
+        );
+
+        expect(strokeIdx, `${clan}@${size}px must emit inkDeep crown stroke`).toBeGreaterThanOrEqual(0);
+        expect(primaryFillIdx, `${clan}@${size}px must emit amberPrimary crown fill`).toBeGreaterThanOrEqual(0);
+        expect(brightFillIdx, `${clan}@${size}px must emit amberBright crown heart fill`).toBeGreaterThanOrEqual(0);
+
+        expect(
+          strokeIdx,
+          `${clan}@${size}px isTiny Boss crown must stroke(inkDeep) BEFORE fill(amberPrimary) so 1x Skia dark outline never eats crown core`,
+        ).toBeLessThan(primaryFillIdx);
+        expect(
+          primaryFillIdx,
+          `${clan}@${size}px isTiny Boss crown must fill(amberPrimary) BEFORE fill(amberBright)`,
+        ).toBeLessThan(brightFillIdx);
+
+        const strokeEv = crownEvents[strokeIdx]!;
+        const primaryEv = crownEvents[primaryFillIdx]!;
+        const brightEv = crownEvents[brightFillIdx]!;
+
+        expect(strokeEv.lineWidth, `${clan}@${size}px isTiny crown outline width`).toBeCloseTo(0.72, 6);
+        expect(
+          strokeEv.pathSignature,
+          `${clan}@${size}px isTiny stroke & amberPrimary fill must share exact crown silhouette path`,
+        ).toBe(primaryEv.pathSignature);
+
+        // Inner amberBright core stays strictly contained inside outer crown silhouette
+        expect(brightEv.minY, `${clan}@${size}px inner core below crown top`).toBeGreaterThan(strokeEv.minY);
+        expect(brightEv.maxY, `${clan}@${size}px inner core above crown bottom`).toBeLessThan(strokeEv.maxY);
+
+        if (clan === 'corrode') {
+          const rx = (brightEv.maxX - brightEv.minX) * 0.5;
+          const ry = (brightEv.maxY - brightEv.minY) * 0.5;
+          expect(rx, `corrode@${size}px tiny inner diamond rx >= 0.48s`).toBeGreaterThanOrEqual(s * 0.48 - 1e-3);
+          expect(ry, `corrode@${size}px tiny inner diamond ry >= 0.34s`).toBeGreaterThanOrEqual(s * 0.34 - 1e-3);
+        }
+        if (clan === 'seal') {
+          const halfW = (brightEv.maxX - brightEv.minX) * 0.5;
+          const halfH = (brightEv.maxY - brightEv.minY) * 0.5;
+          expect(halfW, `seal@${size}px tiny inner stamp halfW >= 0.46s`).toBeGreaterThanOrEqual(s * 0.46 - 1e-3);
+          expect(halfH, `seal@${size}px tiny inner stamp halfH >= 0.36s`).toBeGreaterThanOrEqual(s * 0.36 - 1e-3);
+        }
+        if (size === 22) {
+          expect(fullCapture.minStrokeY, `${clan}@22px R22C preserves minStrokeY >= 1.0`).toBeGreaterThanOrEqual(1.0);
+        }
+      }
+    }
+
+    // 2) Non-tiny (96px): strictly preserves original fill(amberPrimary) -> stroke(inkDeep) -> fill(amberBright) order & exact inner core geometry
+    const r96 = 96 * SPRITE_NORMALIZED.radiusFactor;
+    const s96 = r96 * 0.12;
+    for (const clan of CLANS) {
+      const { crownEvents } = captureBossOnlyLayers(clan, 96, 'full', 0);
+      const primaryFillIdx = crownEvents.findIndex(
+        (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberPrimary,
+      );
+      const strokeIdx = crownEvents.findIndex(
+        (ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep,
+      );
+      const brightFillIdx = crownEvents.findIndex(
+        (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberBright,
+      );
+
+      expect(primaryFillIdx, `${clan}@96px primary fill`).toBeGreaterThanOrEqual(0);
+      expect(strokeIdx, `${clan}@96px ink outline`).toBeGreaterThanOrEqual(0);
+      expect(brightFillIdx, `${clan}@96px bright core`).toBeGreaterThanOrEqual(0);
+      expect(primaryFillIdx, `${clan}@96px keeps fill(amberPrimary) before stroke(inkDeep)`).toBeLessThan(strokeIdx);
+      expect(strokeIdx, `${clan}@96px keeps stroke(inkDeep) before fill(amberBright)`).toBeLessThan(brightFillIdx);
+
+      const strokeEv = crownEvents[strokeIdx]!;
+      const brightEv = crownEvents[brightFillIdx]!;
+      expect(strokeEv.lineWidth).toBeCloseTo(Math.max(1.0, 96 * 0.015), 4);
+      if (clan === 'corrode') {
+        expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.34, 3);
+        expect((brightEv.maxY - brightEv.minY) * 0.5).toBeCloseTo(s96 * 0.28, 3);
+      } else if (clan === 'seal') {
+        expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.42, 3);
+        expect((brightEv.maxY - brightEv.minY) * 0.5).toBeCloseTo(s96 * 0.34, 3);
+      } else if (clan === 'echo') {
+        expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.32, 3);
+      } else {
+        expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.44, 3);
+        expect((brightEv.maxY - brightEv.minY) * 0.5).toBeCloseTo(s96 * 0.5, 3);
+      }
+    }
+  });
 });

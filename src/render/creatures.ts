@@ -2289,23 +2289,23 @@ function traceBossCrownShape(
   if (clan === 'corrode') {
     // Twin-Fang Split-Crescent Crown (双牙裂月冠): central crescent cleft + inward-hooked twin fangs
     if (isTiny) {
-      // Slightly fuller central bridge & twin-fang base at <= 40px so bright amber core stays legible inside ink outline
+      // Slightly fuller central bridge & twin-fang base at <= 40px so bright amber core stays legible at 22px
       ctx.beginPath();
       ctx.moveTo(0, -s * 0.16);
-      safeQuadTo(ctx, s * 0.3, -s * 0.22, s * 0.44, -s * 0.62);
+      safeQuadTo(ctx, s * 0.26, -s * 0.26, s * 0.42, -s * 0.64);
       ctx.lineTo(s * 0.82, -s * 0.88);
-      ctx.lineTo(s * 1.1, -s * 0.22);
+      ctx.lineTo(s * 1.12, -s * 0.24);
       ctx.lineTo(s * 1.5, -s * 0.44);
-      ctx.lineTo(s * 1.18, s * 0.46);
-      ctx.lineTo(s * 0.54, s * 0.46);
+      ctx.lineTo(s * 1.22, s * 0.56);
+      ctx.lineTo(s * 0.62, s * 0.62);
       ctx.lineTo(0, s * 0.78);
-      ctx.lineTo(-s * 0.54, s * 0.46);
-      ctx.lineTo(-s * 1.18, s * 0.46);
+      ctx.lineTo(-s * 0.62, s * 0.62);
+      ctx.lineTo(-s * 1.22, s * 0.56);
       ctx.lineTo(-s * 1.5, -s * 0.44);
-      ctx.lineTo(-s * 1.1, -s * 0.22);
+      ctx.lineTo(-s * 1.12, -s * 0.24);
       ctx.lineTo(-s * 0.82, -s * 0.88);
-      ctx.lineTo(-s * 0.44, -s * 0.62);
-      safeQuadTo(ctx, -s * 0.3, -s * 0.22, 0, -s * 0.16);
+      ctx.lineTo(-s * 0.42, -s * 0.64);
+      safeQuadTo(ctx, -s * 0.26, -s * 0.26, 0, -s * 0.16);
       ctx.closePath();
       return;
     }
@@ -2404,15 +2404,15 @@ function traceBossCrownShape(
     // Slightly fuller central spire & brazier basin at <= 40px so golden crown heart stays gleaming at 22px
     ctx.beginPath();
     ctx.moveTo(0, -s * 0.9);
-    ctx.lineTo(s * 0.66, -s * 0.24);
+    ctx.lineTo(s * 0.68, -s * 0.28);
     ctx.lineTo(s * 1.5, -s * 0.46);
-    ctx.lineTo(s * 1.2, s * 0.44);
-    ctx.lineTo(s * 0.58, s * 0.44);
+    ctx.lineTo(s * 1.24, s * 0.56);
+    ctx.lineTo(s * 0.66, s * 0.62);
     ctx.lineTo(0, s * 0.78);
-    ctx.lineTo(-s * 0.58, s * 0.44);
-    ctx.lineTo(-s * 1.2, s * 0.44);
+    ctx.lineTo(-s * 0.66, s * 0.62);
+    ctx.lineTo(-s * 1.24, s * 0.56);
     ctx.lineTo(-s * 1.5, -s * 0.46);
-    ctx.lineTo(-s * 0.66, -s * 0.24);
+    ctx.lineTo(-s * 0.68, -s * 0.28);
     ctx.closePath();
     return;
   }
@@ -2486,20 +2486,35 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
     }
 
     traceBossCrownShape(ctx, m.clan, s, m.isTiny);
-    ctx.fillStyle = PALETTE.amberPrimary;
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.inkDeep;
-    ctx.lineWidth = m.isTiny ? 0.72 : Math.max(1.0, m.fineStroke);
-    ctx.stroke();
+    if (m.isTiny) {
+      // Stroke-under-fill at <= 40px: outer half of 0.72px inkDeep frames the crown
+      // cleanly with zero extra outer expansion while amberPrimary overwrites the inner
+      // half-stroke so 1x Skia rasterization preserves luminous warm-amber crown hearts.
+      ctx.strokeStyle = PALETTE.inkDeep;
+      ctx.lineWidth = 0.72;
+      ctx.stroke();
+      ctx.fillStyle = PALETTE.amberPrimary;
+      ctx.fill();
+    } else {
+      ctx.fillStyle = PALETTE.amberPrimary;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.inkDeep;
+      ctx.lineWidth = Math.max(1.0, m.fineStroke);
+      ctx.stroke();
+    }
 
     if (m.clan === 'corrode') {
       if (m.isTiny) {
-        traceDiamond(ctx, 0, s * 0.26, s * 0.44, s * 0.3);
+        traceDiamond(ctx, 0, s * 0.28, s * 0.56, s * 0.4);
       } else {
         traceDiamond(ctx, 0, s * 0.26, s * 0.34, s * 0.28);
       }
     } else if (m.clan === 'seal') {
-      traceChamferedRect(ctx, 0, -s * 0.06, s * 0.42, s * 0.34, s * 0.12);
+      if (m.isTiny) {
+        traceChamferedRect(ctx, 0, -s * 0.04, s * 0.48, s * 0.38, s * 0.12);
+      } else {
+        traceChamferedRect(ctx, 0, -s * 0.06, s * 0.42, s * 0.34, s * 0.12);
+      }
     } else if (m.clan === 'echo') {
       ctx.beginPath();
       if (m.isTiny) {
@@ -2508,7 +2523,7 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
         ctx.arc(0, -s * 0.14, s * 0.32, 0, TWO_PI);
       }
     } else if (m.isTiny) {
-      traceDiamond(ctx, 0, s * 0.04, s * 0.54, s * 0.52);
+      traceDiamond(ctx, 0, s * 0.08, s * 0.64, s * 0.58);
     } else {
       traceDiamond(ctx, 0, 0, s * 0.44, s * 0.5);
     }
@@ -5986,8 +6001,9 @@ export function drawCreature(
   const isBoss = spec.isBoss ? 1 : 0;
   const isLeft = spec.facing === 'left' ? 1 : 0;
   const undiscovered = Boolean(spec.undiscovered);
+  const renderSizeKey = Math.round(renderSize * 2);
   const affixKey = buildCreatureAffixKey(spec.affixes, undiscovered, renderSize);
-  const key = `${safeSpeciesId.length}:${safeSpeciesId}|${safeClan}|${safeElement}|${isBoss}|${isLeft}|${undiscovered ? 1 : 0}|${sizeBucket}|${lodTier}|${animBucket}|${scaleFactor}|${affixKey}`;
+  const key = `${safeSpeciesId.length}:${safeSpeciesId}|${safeClan}|${safeElement}|${isBoss}|${isLeft}|${undiscovered ? 1 : 0}|${renderSizeKey}|${lodTier}|${animBucket}|${scaleFactor}|${affixKey}`;
 
   const cached = CREATURE_BITMAP_CACHE.get(key);
   if (cached !== undefined) {
