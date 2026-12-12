@@ -1583,6 +1583,94 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   };
 }
 
+const MAX_FLOOR_TITLE_TOOLTIP_LEN = 24;
+const MAX_SEED_LABEL_TOOLTIP_LEN = 32;
+const DEFAULT_SAVE_BTN_ARIA_LABEL = '立即确认保存本地进度';
+const PREVIEW_BADGE_TOOLTIP =
+  '当前为只读预览态：仅用于展示界面与演出效果，不改写正式本地存档与兽谱进度。';
+const TARGET_BTN_TOOLTIP =
+  '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
+
+function boundHudTooltipSegment(raw: unknown, maxCodePoints: number): string {
+  const cleaned = typeof raw === 'string' ? sanitizeHudControlChars(raw).trim() : '';
+  if (cleaned.length <= maxCodePoints) {
+    return cleaned;
+  }
+  const chars = Array.from(cleaned.slice(0, maxCodePoints * 2 + 2));
+  return chars.length > maxCodePoints ? `${chars.slice(0, maxCodePoints).join('')}…` : cleaned;
+}
+
+export function formatFloorProgressTooltip(
+  floor: number,
+  maxFloor: number,
+  floorTitle: string,
+): string {
+  const safeFloor = safeInt(floor, 1);
+  const safeMaxFloor = safeInt(maxFloor, 1);
+  const boundedTitle = boundHudTooltipSegment(floorTitle, MAX_FLOOR_TITLE_TOOLTIP_LEN);
+  const header =
+    boundedTitle.length > 0
+      ? `当前进度：第 ${safeFloor}/${safeMaxFloor} 层 · ${boundedTitle}`
+      : `当前进度：第 ${safeFloor}/${safeMaxFloor} 层`;
+  const isFinalFloor = safeFloor >= safeMaxFloor;
+  const isBossFloor =
+    safeFloor <= safeMaxFloor &&
+    (safeFloor % 3 === 0 || (safeMaxFloor >= 5 && safeFloor === safeMaxFloor));
+
+  if (isBossFloor) {
+    const goal = isFinalFloor ? '开启终层石阶并站上按 [E] 通关' : '开启石阶并站上按 [E] 深入下层';
+    return `${header}（本层为镇守层，需先击败或结契镇守方可${goal}）。`;
+  }
+
+  const stairsAction = isFinalFloor
+    ? '寻得终层石阶站上按 [E] 即可通关'
+    : '寻得石阶站上按 [E] 即可直接下潜并获全队休整成长';
+
+  if (safeMaxFloor < 3) {
+    return `${header}（普通层：${stairsAction}，本局无镇守封阶）。`;
+  }
+  const bossSchedule =
+    safeMaxFloor < 5
+      ? '第 3 层为镇守层，需先击败或结契镇守方启石阶'
+      : safeMaxFloor === 5
+        ? '第 3、5 层为镇守层，需先击败或结契镇守方启石阶'
+        : safeMaxFloor % 3 === 0
+          ? '每 3 层为镇守层，需先击败或结契镇守方启石阶'
+          : `每 3 层及第 ${safeMaxFloor} 层为镇守层，需先击败或结契镇守方启石阶`;
+  return `${header}（普通层：${stairsAction}；${bossSchedule}）。`;
+}
+
+function formatSeedPillTooltip(seedLabel: string): string {
+  const bounded = boundHudTooltipSegment(seedLabel, MAX_SEED_LABEL_TOOLTIP_LEN);
+  const prefix = bounded.length > 0 ? `当前局内标识：${bounded}。` : '';
+  return `${prefix}同种子对应的夜墟地形、遗物与遭遇完全一致；可在网址末尾附加 ?seed=数字 隔离复盘或对照同一局，且不改写正式本地存档。`;
+}
+
+function formatSaveButtonTooltip(isSaveWarn: boolean): string {
+  if (isSaveWarn) {
+    return '本地存储写入或校验异常，当前进度可能未落盘；点击可重试保存，或前往据点按 [H] 打开夜行志导出备份码。';
+  }
+  return '局内进度与兽谱会自动保存至本地浏览器；点击可立即确认并刷新本地存档。';
+}
+
+function formatMuteButtonTooltip(audioMuted: boolean): string {
+  return audioMuted
+    ? '当前已静音；点击或按 [M] 恢复音效'
+    : '当前已开启音效；点击或按 [M] 静音';
+}
+
+function formatMinimapCoordTooltip(
+  playerX: number,
+  playerY: number,
+  exploredPct: number | null,
+): string {
+  const safeX = safeInt(playerX, 0);
+  const safeY = safeInt(playerY, 0);
+  const pctPart =
+    exploredPct !== null ? `（已探索 ${clampPct(safeInt(exploredPct, 0))}%）` : '';
+  return `当前方格坐标 (${safeX}, ${safeY})${pctPart}：方向键或 WASD 探索迷雾并定位遗物与石阶；靠近视野内游荡夜兽可自动侦察其五行克制，便于战前按 [1/2/3] 换领队。`;
+}
+
 function formatFloorHostilityTooltip(floorHostility: number): string {
   return `本层敌意 ${floorHostility}（全局警戒）：撤退脱战、破印宝库、燃灯疗伤或结契失败会抬高此值，直接叠加入战中每只夜兽的综合敌意（不等同于单只目标自身敌意；约每 2 点压低 1% 结契率，可在憩息火盆敛息降低）`;
 }
@@ -2757,6 +2845,8 @@ export function mountHud(
   let lastRenderedRelicPopoverContentKey = '';
   let lastTopBarKey = '';
   let chasingPillHasTooltip = false;
+  let seedPillHasTooltip = false;
+  let saveBtnHasTooltip = false;
   let bindingEnrageHasTooltip = false;
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
@@ -2781,6 +2871,11 @@ export function mountHud(
   const topLeft = createEl('div', 'nc-topbar-left');
   const floorBadge = createEl('span', 'nc-floor-badge nc-num', '第 1/5 层');
   const floorTitle = createEl('span', 'nc-floor-title', '');
+  const initialFloorTip = formatFloorProgressTooltip(1, 5, '');
+  floorBadge.title = initialFloorTip;
+  floorBadge.setAttribute('aria-label', initialFloorTip);
+  floorTitle.title = initialFloorTip;
+  floorTitle.setAttribute('aria-label', initialFloorTip);
   const turnPill = createEl('span', 'nc-meta-pill');
   const turnLabel = createEl('span', undefined, '步数');
   const turnValue = createEl('strong', 'nc-num', '0');
@@ -2814,11 +2909,13 @@ export function mountHud(
   const topRight = createEl('div', 'nc-topbar-right');
   const previewBadge = createEl('span', 'nc-preview-badge', '预览态');
   previewBadge.hidden = true;
+  previewBadge.title = PREVIEW_BADGE_TOOLTIP;
+  previewBadge.setAttribute('aria-label', PREVIEW_BADGE_TOOLTIP);
 
   const saveBtn = createEl('button', 'nc-btn nc-save-pill', '✓ 进度已保存');
   saveBtn.type = 'button';
   saveBtn.hidden = true;
-  saveBtn.setAttribute('aria-label', '立即确认保存本地进度');
+  saveBtn.setAttribute('aria-label', DEFAULT_SAVE_BTN_ARIA_LABEL);
 
   const codexBtn = createEl('button', 'nc-btn nc-btn--amber nc-codex-btn');
   codexBtn.type = 'button';
@@ -2839,6 +2936,9 @@ export function mountHud(
   muteBtn.type = 'button';
   muteBtn.setAttribute('aria-pressed', 'false');
   muteBtn.textContent = '♪ 音效 [M]';
+  const initialMuteTip = formatMuteButtonTooltip(false);
+  muteBtn.title = initialMuteTip;
+  muteBtn.setAttribute('aria-label', initialMuteTip);
 
   topRight.appendChild(previewBadge);
   topRight.appendChild(saveBtn);
@@ -2878,6 +2978,9 @@ export function mountHud(
   const minimapHeader = createEl('div', 'nc-minimap-header');
   const minimapTitle = createEl('span', 'nc-minimap-title', '小地图');
   const minimapCoord = createEl('span', 'nc-minimap-coord nc-num', '(0, 0)');
+  const initialCoordTip = formatMinimapCoordTooltip(0, 0, null);
+  minimapCoord.title = initialCoordTip;
+  minimapCoord.setAttribute('aria-label', initialCoordTip);
   minimapHeader.appendChild(minimapTitle);
   minimapHeader.appendChild(minimapCoord);
 
@@ -5537,7 +5640,8 @@ export function mountHud(
           lastTargetBtnKey = nextTargetBtnKey;
           targetBtn.hidden = false;
           targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-          targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
+          targetBtn.title = TARGET_BTN_TOOLTIP;
+          targetBtn.setAttribute('aria-label', TARGET_BTN_TOOLTIP);
         }
       } else if (lastTargetBtnKey !== 'hidden') {
         lastTargetBtnKey = 'hidden';
@@ -6392,6 +6496,11 @@ export function mountHud(
       lastTopBarKey = nextTopBarKey;
       floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
       floorTitle.textContent = safeFloorTitle;
+      const floorTip = formatFloorProgressTooltip(safeFloor, safeMaxFloor, safeFloorTitle);
+      floorBadge.title = floorTip;
+      floorBadge.setAttribute('aria-label', floorTip);
+      floorTitle.title = floorTip;
+      floorTitle.setAttribute('aria-label', floorTip);
       turnValue.textContent = String(safeTurn);
       const turnTip = formatTurnPillTooltip(safeTurn, turnPhaseKind);
       turnPill.title = turnTip;
@@ -6418,22 +6527,43 @@ export function mountHud(
         chasingPillHasTooltip = false;
       }
 
+      const showSeedPill = safeTrim(safeSeedLabel).length > 0;
       seedPill.textContent = safeSeedLabel;
-      seedPill.hidden = safeTrim(safeSeedLabel).length === 0;
+      seedPill.hidden = !showSeedPill;
+      if (showSeedPill) {
+        const seedTip = formatSeedPillTooltip(safeSeedLabel);
+        seedPill.title = seedTip;
+        seedPill.setAttribute('aria-label', seedTip);
+        seedPillHasTooltip = true;
+      } else if (seedPillHasTooltip) {
+        seedPill.title = '';
+        seedPill.removeAttribute('aria-label');
+        seedPillHasTooltip = false;
+      }
 
       previewBadge.hidden = !isPreviewMode;
       if (!isPreviewMode && safeTrim(rawSaveLabel).length > 0) {
         const normalizedSaveLabel = rawSaveLabel.replace(/^⚠[\uFE0E\uFE0F]?\s*/, '▲ ');
-        saveBtn.hidden = false;
-        saveBtn.textContent = normalizedSaveLabel;
-        saveBtn.className =
+        const isSaveWarn =
           saveTone === 'warn' ||
           rawSaveLabel.startsWith('⚠') ||
-          normalizedSaveLabel.startsWith('▲')
-            ? 'nc-btn nc-save-pill nc-save-pill--warn'
-            : 'nc-btn nc-save-pill';
+          normalizedSaveLabel.startsWith('▲');
+        const saveTip = formatSaveButtonTooltip(isSaveWarn);
+        saveBtn.hidden = false;
+        saveBtn.textContent = normalizedSaveLabel;
+        saveBtn.className = isSaveWarn
+          ? 'nc-btn nc-save-pill nc-save-pill--warn'
+          : 'nc-btn nc-save-pill';
+        saveBtn.title = saveTip;
+        saveBtn.setAttribute('aria-label', saveTip);
+        saveBtnHasTooltip = true;
       } else {
         saveBtn.hidden = true;
+        if (saveBtnHasTooltip) {
+          saveBtn.title = '';
+          saveBtn.setAttribute('aria-label', DEFAULT_SAVE_BTN_ARIA_LABEL);
+          saveBtnHasTooltip = false;
+        }
       }
 
       codexBtnText.textContent = `兽谱 (${safeBoundCount}/${safeTotalSpecies})`;
@@ -6461,6 +6591,9 @@ export function mountHud(
       muteBtn.textContent = safeAudioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
       muteBtn.setAttribute('aria-pressed', String(safeAudioMuted));
       muteBtn.className = safeAudioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
+      const muteTip = formatMuteButtonTooltip(safeAudioMuted);
+      muteBtn.title = muteTip;
+      muteBtn.setAttribute('aria-label', muteTip);
     }
 
     const hasExploreBlockingModal =
@@ -6540,15 +6673,20 @@ export function mountHud(
       const rawFloorTelemetry = getOwnHudProp(safeDungeonRec, 'floorTelemetry');
       const rawFloorTheme = getOwnHudProp(safeDungeonRec, 'floorTheme');
       const rawExploredPctVal = getOwnHudProp(safeDungeonRec, 'exploredPct');
+      const coordExploredPct =
+        rawFloorTelemetry === undefined && rawExploredPctVal !== undefined
+          ? clampPct(safeInt(rawExploredPctVal, 0))
+          : null;
       const nextCoordText =
-        rawFloorTelemetry !== undefined
-          ? `(${safePlayerX}, ${safePlayerY})`
-          : rawExploredPctVal !== undefined
-            ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(rawExploredPctVal, 0))}%`
-            : `(${safePlayerX}, ${safePlayerY})`;
+        coordExploredPct !== null
+          ? `(${safePlayerX}, ${safePlayerY}) · ${coordExploredPct}%`
+          : `(${safePlayerX}, ${safePlayerY})`;
       if (lastMinimapCoordText !== nextCoordText) {
         lastMinimapCoordText = nextCoordText;
         minimapCoord.textContent = nextCoordText;
+        const coordTip = formatMinimapCoordTooltip(safePlayerX, safePlayerY, coordExploredPct);
+        minimapCoord.title = coordTip;
+        minimapCoord.setAttribute('aria-label', coordTip);
       }
       renderFloorTelemetry(
         rawFloorTelemetry as FloorTelemetryView | undefined,
@@ -6841,6 +6979,8 @@ export function mountHud(
     lastSynergyStripOverflow = false;
     lastTopBarKey = '';
     chasingPillHasTooltip = false;
+    seedPillHasTooltip = false;
+    saveBtnHasTooltip = false;
     bindingEnrageHasTooltip = false;
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
