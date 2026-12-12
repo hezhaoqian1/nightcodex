@@ -1982,18 +1982,38 @@ export function mountBaseCampOverlay(
     return true;
   }
 
-  function formatSaveSlotMetaLabel(slot: SaveSlotSummary): string {
-    if (slot.status === 'empty') {
-      return '空槽';
-    }
+  function hasSlotPendingTxn(
+    slot: SaveSlotSummary,
+    slotUsage?: SaveSlotStorageUsage,
+  ): boolean {
+    return (
+      slot.status !== 'version_mismatch' &&
+      slot.status !== 'storage_unavailable' &&
+      slotUsage !== undefined &&
+      Number.isFinite(slotUsage.txnChars) &&
+      slotUsage.txnChars > 0
+    );
+  }
+
+  function formatSaveSlotMetaLabel(
+    slot: SaveSlotSummary,
+    isActive = false,
+    slotUsage?: SaveSlotStorageUsage,
+  ): string {
     if (slot.status === 'version_mismatch') {
       return '高版本锁';
     }
-    if (slot.status === 'corrupted') {
-      return '主档异常';
-    }
     if (slot.status === 'storage_unavailable') {
       return '存储不可用';
+    }
+    if (!isActive && hasSlotPendingTxn(slot, slotUsage)) {
+      return '待前滚结算';
+    }
+    if (slot.status === 'empty') {
+      return '空槽';
+    }
+    if (slot.status === 'corrupted') {
+      return '主档异常';
     }
     if (slot.hasActiveRun && slot.activeRunFloor !== null) {
       return `第${safeInt(slot.activeRunFloor, 1)}层局内`;
@@ -2066,14 +2086,18 @@ export function mountBaseCampOverlay(
     const slotTitle = `档位 ${slot.slotId + 1}${isActive ? '（当前）' : ''}`;
     const usageSuffix = formatSaveSlotUsageSuffix(slotUsage);
     const savedAtSuffix = formatSaveSavedAtSuffix(slot.lastSavedAt);
+    const pendingTxnHint =
+      !isActive && hasSlotPendingTxn(slot, slotUsage)
+        ? '（切入将自动前滚恢复未完成结算）'
+        : '';
     if (slot.status === 'empty') {
-      return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。${usageSuffix}`;
+      return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。${usageSuffix}${pendingTxnHint}`;
     }
     if (slot.status === 'version_mismatch') {
       return `${slotTitle}：检测到更高版本存档，已自动保护以免覆写。${savedAtSuffix}${usageSuffix}`;
     }
     if (slot.status === 'corrupted') {
-      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。${savedAtSuffix}${usageSuffix}`;
+      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。${savedAtSuffix}${usageSuffix}${pendingTxnHint}`;
     }
     if (slot.status === 'storage_unavailable') {
       return `${slotTitle}：本地存储不可用。`;
@@ -2087,7 +2111,7 @@ export function mountBaseCampOverlay(
       slot.hasActiveRun && slot.activeRunFloor !== null
         ? `局内第 ${safeInt(slot.activeRunFloor, 1)} 层（切换将续玩）· `
         : '';
-    return `${slotTitle}：${runPart}兽谱 ${pacted}/${total} · 已潜 ${attempted} 局 · 通关 ${completed} 局 · 最高第 ${best} 层${savedAtSuffix}${usageSuffix}`;
+    return `${slotTitle}：${runPart}兽谱 ${pacted}/${total} · 已潜 ${attempted} 局 · 通关 ${completed} 局 · 最高第 ${best} 层${savedAtSuffix}${usageSuffix}${pendingTxnHint}`;
   }
 
   function renderSaveSlots(view: BaseCampView, isPreview: boolean): boolean {
@@ -2188,10 +2212,30 @@ export function mountBaseCampOverlay(
             text: `▲ 本地三槽总占用已达 ${formatSaveStorageChars(safeTotalUsageChars)}，建议导出 NC1 备份码或清理闲置槽位以免触达存储上限。`,
           }
         : null;
+    const pendingTxnSlotNumbers: number[] = [];
+    if (!isPreview && storageUsage !== null) {
+      for (let i = 0; i < slots.length; i += 1) {
+        const s = slots[i]!;
+        if (s.slotId !== activeSlotId && hasSlotPendingTxn(s, usageBySlotId.get(s.slotId))) {
+          pendingTxnSlotNumbers.push(s.slotId + 1);
+        }
+      }
+    }
+    const fallbackPendingTxnNotice =
+      !isPreview &&
+      fallbackHealthNotice === null &&
+      fallbackQuotaNotice === null &&
+      (rawNotice === null || rawNotice.text.trim().length === 0) &&
+      pendingTxnSlotNumbers.length > 0
+        ? {
+            tone: 'info' as const,
+            text: `✦ 检测到档位 ${pendingTxnSlotNumbers.join('、')} 存在未完成结算日志：切换至该档位将自动前滚恢复进度。`,
+          }
+        : null;
     const notice =
       rawNotice !== null && rawNotice.text.trim().length > 0
         ? rawNotice
-        : (fallbackHealthNotice ?? fallbackQuotaNotice);
+        : (fallbackHealthNotice ?? fallbackQuotaNotice ?? fallbackPendingTxnNotice);
     const confirmSig =
       pendingSaveSlotConfirm === null
         ? ''
@@ -2278,7 +2322,7 @@ export function mountBaseCampOverlay(
       const metaSpan = createEl(
         'span',
         'nc-basecamp-saveslot-meta nc-num',
-        formatSaveSlotMetaLabel(slot),
+        formatSaveSlotMetaLabel(slot, isActive, usageBySlotId.get(slot.slotId)),
       );
       btn.appendChild(titleSpan);
       btn.appendChild(metaSpan);

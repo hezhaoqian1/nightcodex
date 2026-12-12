@@ -1499,6 +1499,96 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     }
   });
 
+  it('[Stage 10.1] highlights inactive slots with pending WAL txn as 待前滚结算, shows auto-recovery guidance under strict notice precedence, and suppresses in preview', () => {
+    activeEnv = installHeadlessEnv();
+    const ctrl = mountBaseCampOverlay(activeEnv.root as unknown as HTMLElement, {
+      onSwitchSaveSlot: vi.fn(),
+    });
+    const slots: readonly SaveSlotSummary[] = [
+      makeSlotSummary(0, { isActive: true, status: 'ok', hasMeta: true, metaStatus: 'ok', pactedSpeciesCount: 6 }),
+      makeSlotSummary(1, { isActive: false, status: 'empty' }),
+      makeSlotSummary(2, { isActive: false, status: 'ok', hasMeta: true, metaStatus: 'ok', pactedSpeciesCount: 3 }),
+    ];
+    const pendingTxnUsage: SaveStorageUsageReport = {
+      available: true,
+      activeSlotId: 0,
+      activeSlotKeyChars: 1,
+      totalChars: 4200,
+      totalKeyCount: 5,
+      slots: [
+        { slotId: 0, metaChars: 1800, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 1800, keyCount: 1 },
+        { slotId: 1, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 0, keyCount: 0 },
+        { slotId: 2, metaChars: 1600, runChars: 400, backupChars: 0, txnChars: 399, replayChars: 0, totalChars: 2399, keyCount: 3 },
+      ],
+    };
+
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: slots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: pendingTxnUsage,
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+
+    const section = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots'))!;
+    const switchBtns = section.findAll((el) => el.dataset.saveSlotAction === 'switch');
+    expect(switchBtns[2]!.getAllText()).toContain('待前滚结算');
+    expect(switchBtns[2]!.title).toContain('切入将自动前滚恢复未完成结算');
+    const noticeEl = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'));
+    expect(noticeEl).not.toBeNull();
+    expect(noticeEl!.textContent).toContain('档位 3');
+    expect(noticeEl!.textContent).toContain('自动前滚恢复');
+
+    // Precedence: near-quota warn overrides pending-txn info notice
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: slots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: { ...pendingTxnUsage, totalChars: SAVE_STORAGE_SOFT_WARN_CHARS },
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const quotaNotice = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))!;
+    expect(quotaNotice.textContent).toContain('本地三槽总占用已达');
+
+    // Preview mode suppresses both pending-txn label and recovery notice
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: slots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: pendingTxnUsage,
+      }),
+      { isPreview: true, reducedMotion: true },
+    );
+    const previewSwitchBtns = section.findAll((el) => el.dataset.saveSlotAction === 'switch');
+    expect(previewSwitchBtns[2]!.getAllText()).not.toContain('待前滚结算');
+    expect(section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))).toBeNull();
+
+    // Once txn clears (txnChars === 0), slot returns to normal meta label and notice disappears
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: slots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: {
+          ...pendingTxnUsage,
+          slots: [
+            pendingTxnUsage.slots[0]!,
+            pendingTxnUsage.slots[1]!,
+            { ...pendingTxnUsage.slots[2]!, txnChars: 0, totalChars: 2000 },
+          ],
+        },
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const recoveredSwitchBtns = section.findAll((el) => el.dataset.saveSlotAction === 'switch');
+    expect(recoveredSwitchBtns[2]!.getAllText()).not.toContain('待前滚结算');
+    expect(recoveredSwitchBtns[2]!.getAllText()).toContain('兽谱 3/');
+    expect(section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))).toBeNull();
+
+    ctrl.destroy();
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),
