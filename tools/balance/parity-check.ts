@@ -703,6 +703,8 @@ export function projectRealBattleFrame(
   state: RunState,
   frameIndex: number,
   lastBattle: BattleState,
+  executedAction?: LockstepBattleAction,
+  preTurnParty?: RunState['party'],
 ): CanonicalBattleFrame {
   const phase: 'battle' | 'explore' | 'gameover' =
     state.phase === 'battle'
@@ -742,9 +744,9 @@ export function projectRealBattleFrame(
     enemyAdvantageHits = lastBattle.enemyAdvantageHits + advantageHitsOnFinish;
     pactChanceBp = null;
     pactConditionMet = null;
-    // Replay enemy damage/heal/shield/status/faint/pact/enrage/detonate events from state.lastEvents on both
-    // victory ('explore') and defeat ('gameover'), where src/sim clears state.battle to null,
-    // so enemies accurately reflect post-turn HP/shield/atk/def/spd/weakness/hostility/row/enrageStacks.
+    // Replay enemy damage/heal/shield/charge/status/faint/pact/enrage/detonate/calm_hostility/row-promotion
+    // events from state.lastEvents on both victory ('explore') and defeat ('gameover'), where src/sim clears
+    // state.battle to null, so terminal snapshots match post-turn HP/shield/charge/atk/def/spd/weakness/hostility/row/enrageStacks.
     const projectedByUid = new Map<
       string,
       {
@@ -754,12 +756,18 @@ export function projectRealBattleFrame(
         maxHp: number;
         atk: number;
         shield: number;
+        charge: number;
+        powerScaleBp: number;
         weakness: number;
         hostility: number;
         rawDef: number;
         rawSpd: number;
+        skillIds: readonly string[];
         corrodeStacks: number;
         sealStacks: number;
+        chargeLockStacks: number;
+        emberStacks: number;
+        echoStacks: number;
       }
     >();
     for (const e of lastBattle.enemies) {
@@ -770,16 +778,61 @@ export function projectRealBattleFrame(
         maxHp: e.maxHp,
         atk: e.atk,
         shield: e.shield,
+        charge: e.charge,
+        powerScaleBp: e.powerScaleBp ?? 10000,
         weakness: e.weakness,
         hostility: e.hostility,
         rawDef: e.def,
         rawSpd: e.spd,
+        skillIds: e.skillIds,
         corrodeStacks: getCreatureStatusStacks(e, 'corrode'),
         sealStacks: getCreatureStatusStacks(e, 'seal'),
+        chargeLockStacks: getCreatureStatusStacks(e, 'charge_lock'),
+        emberStacks: getCreatureStatusStacks(e, 'ember'),
+        echoStacks: getCreatureStatusStacks(e, 'echo'),
       });
     }
+    const preParty = preTurnParty ?? state.party;
+    const livingPlayerUids = new Set<string>(
+      preParty.members.filter((m) => m.hp > 0).map((m) => m.uid),
+    );
+    const playerStatusesByUid = new Map<
+      string,
+      { corrode: number; seal: number; ember: number; echo: number }
+    >();
+    for (const m of preParty.members) {
+      playerStatusesByUid.set(m.uid, {
+        corrode: getCreatureStatusStacks(m, 'corrode'),
+        seal: getCreatureStatusStacks(m, 'seal'),
+        ember: getCreatureStatusStacks(m, 'ember'),
+        echo: getCreatureStatusStacks(m, 'echo'),
+      });
+    }
+    const scaleEnemySupport = (power: number, powerScaleBp: number): number => {
+      const safePower = Math.max(1, Math.floor(power));
+      if (powerScaleBp === 10000) return safePower;
+      return Math.max(1, Math.floor((safePower * powerScaleBp + 5000) / 10000));
+    };
+    const promoteSurvivingEnemyFront = (): void => {
+      const surviving = [...projectedByUid.values()].filter((entry) => entry.hp > 0);
+      if (surviving.length > 0 && !surviving.some((entry) => entry.row === 'front')) {
+        surviving[0]!.row = 'front';
+      }
+    };
     let projectedEnrageStacks = lastBattle.enemyEnrageStacks;
     let lastPactTargetUid: string | null = null;
+    let pendingActionFrontSync = false;
+    let lastDamageSourceWasEot = false;
+    let activeCastKey: string | null = null;
+    let lastEnemyActorUid: string | null = null;
+    let onHitJustGrantedShieldUid: string | null = null;
+    let sawPlayerAttackResolved = false;
+    let sawActionIgnored = false;
+    const enemyCostsPaid = new Set<string>();
+    const enemyCastsReplayed = new Set<string>();
+    const enemyOnHitTriggered = new Set<string>();
+    const calmReplayed = new Set<string>();
+    const killedByNonEotUids = new Set<string>();
     const castTrackers = new Map<
       string,
       {
@@ -790,13 +843,155 @@ export function projectRealBattleFrame(
         consumedSeal: number;
       }
     >();
-    for (const ev of state.lastEvents) {
-      if (ev.type === 'attack_resolved') {
+    const ensureEnemyCostPaid = (actorUid: string, skillId: string): void => {
+      const castActorSkill = `${actorUid}:${skillId}`;
+      if (enemyCostsPaid.has(castActorSkill)) {
+        return;
+      }
+      enemyCostsPaid.add(castActorSkill);
+      const actorEntry = projectedByUid.get(actorUid);
+      const enemySkill = CONTENT_SKILL_BY_ID.get(skillId);
+      if (actorEntry !== undefined && enemySkill !== undefined && enemySkill.cost.type === 'charge' && enemySkill.cost.amount > 0) {
+        actorEntry.charge = Math.max(0, actorEntry.charge - enemySkill.cost.amount);
+      }
+    };
+    const flushPendingCalmHostility = (): void => {
+      for (const [castKey, tracker] of castTrackers.entries()) {
+        if (calmReplayed.has(castKey)) {
+          continue;
+        }
+        calmReplayed.add(castKey);
+        if (tracker.entry.hp <= 0 || tracker.skillDef.effects === undefined) {
+          continue;
+        }
+        for (const eff of tracker.skillDef.effects) {
+          if (eff.kind === 'calm_hostility') {
+            tracker.entry.hostility = Math.max(0, tracker.entry.hostility - Math.abs(eff.delta));
+          }
+        }
+      }
+    };
+    for (let evIdx = 0; evIdx < state.lastEvents.length; evIdx += 1) {
+      const ev = state.lastEvents[evIdx]!;
+      const prevOnHitShieldUid = onHitJustGrantedShieldUid;
+      onHitJustGrantedShieldUid = null;
+      if (ev.type === 'action_ignored') {
+        sawActionIgnored = true;
+      } else if (ev.type === 'attack_resolved') {
+        const castActorSkill = `${ev.actorUid}:${ev.skillId}`;
+        const resolvedSkill = CONTENT_SKILL_BY_ID.get(ev.skillId);
+        const isSameContiguousCast = activeCastKey === castActorSkill;
+        if (
+          ev.skillId === 'echo_discharge' ||
+          (projectedByUid.has(ev.actorUid) && resolvedSkill?.trigger === 'active') ||
+          (activeCastKey !== null &&
+            !isSameContiguousCast &&
+            resolvedSkill?.trigger !== 'on_break' &&
+            resolvedSkill?.trigger !== 'on_hit')
+        ) {
+          flushPendingCalmHostility();
+        }
+        if (pendingActionFrontSync && !isSameContiguousCast) {
+          promoteSurvivingEnemyFront();
+          pendingActionFrontSync = false;
+        }
+        activeCastKey = castActorSkill;
+        lastDamageSourceWasEot = false;
+
+        // 1. Replay enemy caster charge cost/gain, self/ally shield, and detonate_status(shield) once per enemy cast
+        const actorEntry = projectedByUid.get(ev.actorUid);
+        if (actorEntry !== undefined) {
+          lastEnemyActorUid = ev.actorUid;
+        }
+        const shouldReplayEnemyCast =
+          actorEntry !== undefined &&
+          (resolvedSkill?.trigger === 'on_break'
+            ? !isSameContiguousCast
+            : !enemyCastsReplayed.has(castActorSkill));
+        if (shouldReplayEnemyCast) {
+          enemyCastsReplayed.add(castActorSkill);
+          ensureEnemyCostPaid(ev.actorUid, ev.skillId);
+          const enemySkill = resolvedSkill;
+          if (enemySkill !== undefined) {
+            if (enemySkill.effects !== undefined) {
+              for (const eff of enemySkill.effects) {
+                if (eff.kind === 'shield' && eff.power > 0) {
+                  const amt = scaleEnemySupport(eff.power, actorEntry.powerScaleBp);
+                  if (enemySkill.target === 'ally_all') {
+                    for (const ally of projectedByUid.values()) {
+                      if (ally.hp > 0) ally.shield += amt;
+                    }
+                  } else if (actorEntry.hp > 0) {
+                    actorEntry.shield += amt;
+                  }
+                } else if (eff.kind === 'detonate_status' && eff.bonusEffect === 'shield' && actorEntry.hp > 0) {
+                  if (eff.from === 'self') {
+                    const selfStacks =
+                      eff.statusId === 'ember'
+                        ? actorEntry.emberStacks
+                        : eff.statusId === 'corrode'
+                          ? actorEntry.corrodeStacks
+                          : eff.statusId === 'seal'
+                            ? actorEntry.sealStacks
+                            : eff.statusId === 'echo'
+                              ? actorEntry.echoStacks
+                              : 0;
+                    if (selfStacks > 0) {
+                      const nextStacks = eff.consumeAll ? 0 : Math.max(0, selfStacks - 1);
+                      if (eff.statusId === 'ember') actorEntry.emberStacks = nextStacks;
+                      else if (eff.statusId === 'corrode') actorEntry.corrodeStacks = nextStacks;
+                      else if (eff.statusId === 'seal') actorEntry.sealStacks = nextStacks;
+                      else if (eff.statusId === 'echo') actorEntry.echoStacks = nextStacks;
+                      actorEntry.shield += scaleEnemySupport(
+                        selfStacks * eff.powerPerStack,
+                        actorEntry.powerScaleBp,
+                      );
+                    }
+                  } else if (eff.from === 'target') {
+                    const targetUids =
+                      enemySkill.target === 'enemy_all'
+                        ? [...playerStatusesByUid.keys()]
+                        : [ev.targetUid];
+                    for (const pUid of targetUids) {
+                      if (!livingPlayerUids.has(pUid)) continue;
+                      const pSt = playerStatusesByUid.get(pUid);
+                      if (pSt === undefined) continue;
+                      const stKey =
+                        eff.statusId === 'corrode' ||
+                        eff.statusId === 'seal' ||
+                        eff.statusId === 'ember' ||
+                        eff.statusId === 'echo'
+                          ? eff.statusId
+                          : null;
+                      if (stKey === null || pSt[stKey] <= 0) continue;
+                      const consumedBase = pSt[stKey];
+                      pSt[stKey] = eff.consumeAll ? 0 : Math.max(0, consumedBase - 1);
+                      actorEntry.shield += scaleEnemySupport(
+                        consumedBase * eff.powerPerStack,
+                        actorEntry.powerScaleBp,
+                      );
+                    }
+                  }
+                } else if (eff.kind === 'gain_charge' && eff.amount > 0 && actorEntry.chargeLockStacks === 0) {
+                  actorEntry.charge = Math.min(4, actorEntry.charge + eff.amount);
+                }
+              }
+            }
+            const topChargeGain = enemySkill.chargeGain ?? 0;
+            if (topChargeGain > 0 && actorEntry.chargeLockStacks === 0) {
+              actorEntry.charge = Math.min(4, actorEntry.charge + topChargeGain);
+            }
+          }
+        } else if (actorEntry === undefined) {
+          sawPlayerAttackResolved = true;
+        }
+
+        // 2. Replay attack damage & detonate_status against targeted enemy (calm_hostility flushed after cast completes)
         const entry = projectedByUid.get(ev.targetUid);
         if (entry !== undefined) {
           entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
           entry.hp = Math.max(0, entry.hp - ev.damage);
-          const skillDef = CONTENT_SKILL_BY_ID.get(ev.skillId);
+          const skillDef = resolvedSkill;
           if (skillDef?.effects !== undefined) {
             const castKey = `${ev.actorUid}:${ev.targetUid}:${ev.skillId}`;
             let tracker = castTrackers.get(castKey);
@@ -835,11 +1030,155 @@ export function projectRealBattleFrame(
               }
             }
           }
+          // Replay non-damage enemy on_hit passives (e.g. seal_arch_seal +3 shield/+1 charge, uni_rubble_ward +7 shield,
+          // seal_glare +1 charge) once per enemy per turn when surviving HP damage while at least one player lives.
+          if (
+            ev.damage > 0 &&
+            entry.hp > 0 &&
+            livingPlayerUids.size > 0 &&
+            !enemyOnHitTriggered.has(ev.targetUid)
+          ) {
+            let killedByImmediateBreak = false;
+            const afterEv = state.lastEvents[evIdx + 1];
+            if (afterEv?.type === 'shield_broken' && afterEv.targetUid === ev.targetUid) {
+              let simHp = entry.hp;
+              for (let j = evIdx + 2; j < state.lastEvents.length; j += 1) {
+                const jEv = state.lastEvents[j]!;
+                if (jEv.type === 'unit_fainted' && jEv.side === 'enemy' && jEv.uid === ev.targetUid) {
+                  killedByImmediateBreak = true;
+                  break;
+                }
+                if (jEv.type === 'attack_resolved') {
+                  const jSk = CONTENT_SKILL_BY_ID.get(jEv.skillId);
+                  if (jSk?.trigger !== 'on_break') break;
+                  if (jEv.targetUid === ev.targetUid) {
+                    simHp -= jEv.damage;
+                    if (simHp <= 0) {
+                      killedByImmediateBreak = true;
+                      break;
+                    }
+                  }
+                } else if (jEv.type === 'status_damage' || jEv.type === 'pact_attempted') {
+                  break;
+                }
+              }
+            }
+            if (!killedByImmediateBreak) {
+              enemyOnHitTriggered.add(ev.targetUid);
+              for (const pid of entry.skillIds) {
+                const passive = CONTENT_SKILL_BY_ID.get(pid);
+                if (passive === undefined || passive.trigger !== 'on_hit' || passive.effects === undefined) {
+                  continue;
+                }
+                if (passive.effects.some((e) => e.kind === 'damage')) {
+                  continue;
+                }
+                for (const pEff of passive.effects) {
+                  if (pEff.kind === 'shield' && pEff.power > 0) {
+                    const amt = scaleEnemySupport(pEff.power, entry.powerScaleBp);
+                    if (passive.target === 'ally_all') {
+                      for (const ally of projectedByUid.values()) {
+                        if (ally.hp > 0) ally.shield += amt;
+                      }
+                    } else {
+                      entry.shield += amt;
+                    }
+                    onHitJustGrantedShieldUid = ev.targetUid;
+                  } else if (
+                    pEff.kind === 'gain_charge' &&
+                    pEff.amount > 0 &&
+                    entry.chargeLockStacks === 0
+                  ) {
+                    entry.charge = Math.min(4, entry.charge + pEff.amount);
+                  }
+                }
+                const pChargeGain = passive.chargeGain ?? 0;
+                if (pChargeGain > 0 && entry.chargeLockStacks === 0) {
+                  entry.charge = Math.min(4, entry.charge + pChargeGain);
+                }
+              }
+            }
+          }
         }
       } else if (ev.type === 'shield_broken') {
         const entry = projectedByUid.get(ev.targetUid);
         if (entry !== undefined) {
-          entry.shield = 0;
+          if (prevOnHitShieldUid !== ev.targetUid) {
+            entry.shield = 0;
+          }
+        } else {
+          // Player shield broken: replay non-damage enemy on_break passives (e.g. uni_iron_break gain_charge,
+          // seal_shatter_mark shield) unless the hit simultaneously wiped the last living player.
+          const nextEv = state.lastEvents[evIdx + 1];
+          const isSolePlayerLethalWipe =
+            nextEv !== undefined &&
+            nextEv.type === 'unit_fainted' &&
+            nextEv.side === 'player' &&
+            nextEv.uid === ev.targetUid &&
+            livingPlayerUids.size <= 1;
+          if (!isSolePlayerLethalWipe) {
+            let breakerUid: string | undefined;
+            const prevEv = evIdx > 0 ? state.lastEvents[evIdx - 1] : undefined;
+            if (
+              prevEv !== undefined &&
+              prevEv.type === 'attack_resolved' &&
+              prevEv.targetUid === ev.targetUid &&
+              projectedByUid.has(prevEv.actorUid)
+            ) {
+              breakerUid = prevEv.actorUid;
+            } else {
+              // strip_shield breaks player shield BEFORE the skill's damage emits attack_resolved:
+              // look ahead to pay the breaking enemy's skill cost first so charge clamping matches src/sim.
+              for (let j = evIdx + 1; j < state.lastEvents.length; j += 1) {
+                const fwd = state.lastEvents[j]!;
+                if (fwd.type === 'attack_resolved' && projectedByUid.has(fwd.actorUid)) {
+                  const fwdSkill = CONTENT_SKILL_BY_ID.get(fwd.skillId);
+                  if (fwdSkill?.effects?.some((e) => e.kind === 'strip_shield')) {
+                    breakerUid = fwd.actorUid;
+                    ensureEnemyCostPaid(fwd.actorUid, fwd.skillId);
+                    break;
+                  }
+                }
+              }
+              if (breakerUid === undefined && lastEnemyActorUid !== null) {
+                breakerUid = lastEnemyActorUid;
+              }
+            }
+            const breakerEntry = breakerUid !== undefined ? projectedByUid.get(breakerUid) : undefined;
+            if (breakerEntry !== undefined && breakerEntry.hp > 0) {
+              for (const pid of breakerEntry.skillIds) {
+                const passive = CONTENT_SKILL_BY_ID.get(pid);
+                if (passive === undefined || passive.trigger !== 'on_break' || passive.effects === undefined) {
+                  continue;
+                }
+                if (passive.effects.some((e) => e.kind === 'damage')) {
+                  continue;
+                }
+                for (const pEff of passive.effects) {
+                  if (pEff.kind === 'shield' && pEff.power > 0) {
+                    const amt = scaleEnemySupport(pEff.power, breakerEntry.powerScaleBp);
+                    if (passive.target === 'ally_all') {
+                      for (const ally of projectedByUid.values()) {
+                        if (ally.hp > 0) ally.shield += amt;
+                      }
+                    } else {
+                      breakerEntry.shield += amt;
+                    }
+                  } else if (
+                    pEff.kind === 'gain_charge' &&
+                    pEff.amount > 0 &&
+                    breakerEntry.chargeLockStacks === 0
+                  ) {
+                    breakerEntry.charge = Math.min(4, breakerEntry.charge + pEff.amount);
+                  }
+                }
+                const pChargeGain = passive.chargeGain ?? 0;
+                if (pChargeGain > 0 && breakerEntry.chargeLockStacks === 0) {
+                  breakerEntry.charge = Math.min(4, breakerEntry.charge + pChargeGain);
+                }
+              }
+            }
+          }
         }
       } else if (ev.type === 'heal_resolved') {
         const entry = projectedByUid.get(ev.targetUid);
@@ -847,6 +1186,12 @@ export function projectRealBattleFrame(
           entry.hp = Math.max(0, Math.min(entry.maxHp, ev.resultingHp));
         }
       } else if (ev.type === 'status_damage') {
+        flushPendingCalmHostility();
+        if (pendingActionFrontSync) {
+          promoteSurvivingEnemyFront();
+          pendingActionFrontSync = false;
+        }
+        lastDamageSourceWasEot = ev.statusId === 'corrode';
         const entry = projectedByUid.get(ev.targetUid);
         if (entry !== undefined) {
           entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
@@ -861,16 +1206,31 @@ export function projectRealBattleFrame(
           entry.weakness = ev.totalWeakness;
         }
       } else if (ev.type === 'status_applied') {
+        const added = Math.max(0, Math.floor(ev.stacks));
         const entry = projectedByUid.get(ev.targetUid);
         if (entry !== undefined) {
-          const added = Math.max(0, Math.floor(ev.stacks));
           if (ev.statusId === 'corrode') {
             entry.corrodeStacks = Math.min(99, entry.corrodeStacks + added);
           } else if (ev.statusId === 'seal') {
             entry.sealStacks = Math.min(99, entry.sealStacks + added);
+          } else if (ev.statusId === 'charge_lock') {
+            entry.chargeLockStacks = Math.min(99, entry.chargeLockStacks + added);
+          } else if (ev.statusId === 'ember') {
+            entry.emberStacks = Math.min(99, entry.emberStacks + added);
+          } else if (ev.statusId === 'echo') {
+            entry.echoStacks = Math.min(99, entry.echoStacks + added);
+          }
+        } else {
+          const pSt = playerStatusesByUid.get(ev.targetUid);
+          if (pSt !== undefined) {
+            if (ev.statusId === 'corrode') pSt.corrode = Math.min(99, pSt.corrode + added);
+            else if (ev.statusId === 'seal') pSt.seal = Math.min(99, pSt.seal + added);
+            else if (ev.statusId === 'ember') pSt.ember = Math.min(99, pSt.ember + added);
+            else if (ev.statusId === 'echo') pSt.echo = Math.min(99, pSt.echo + added);
           }
         }
       } else if (ev.type === 'pact_attempted') {
+        flushPendingCalmHostility();
         lastPactTargetUid = ev.targetUid;
       } else if (ev.type === 'pact_resolved') {
         const targetEntry =
@@ -880,6 +1240,7 @@ export function projectRealBattleFrame(
           if (targetEntry !== undefined) {
             targetEntry.hp = 0;
             targetEntry.shield = 0;
+            pendingActionFrontSync = true;
           }
         } else if (ev.enraged) {
           if (targetEntry !== undefined) {
@@ -896,12 +1257,124 @@ export function projectRealBattleFrame(
           projectedEnrageStacks += 1;
         }
         lastPactTargetUid = null;
-      } else if (ev.type === 'unit_fainted' && ev.side === 'enemy') {
-        const entry = projectedByUid.get(ev.uid);
-        if (entry !== undefined) {
-          // Preserve unpierced shield on pierceShield KOs (matching src/sim & tools/balance/sim.ts);
-          // non-piercing KOs already zeroed shield via attack_resolved/shield_broken/status_damage.
-          entry.hp = 0;
+      } else if (ev.type === 'unit_fainted') {
+        if (ev.side === 'player') {
+          livingPlayerUids.delete(ev.uid);
+        } else if (ev.side === 'enemy') {
+          const entry = projectedByUid.get(ev.uid);
+          if (entry !== undefined) {
+            // Preserve unpierced shield on pierceShield KOs (matching src/sim & tools/balance/sim.ts);
+            // non-piercing KOs already zeroed shield via attack_resolved/shield_broken/status_damage.
+            entry.hp = 0;
+            if (!lastDamageSourceWasEot) {
+              killedByNonEotUids.add(ev.uid);
+              pendingActionFrontSync = true;
+            }
+          }
+        }
+      }
+    }
+    flushPendingCalmHostility();
+    // Replay non-damage player active skills (e.g. corrode_siphon detonate_status(shield), uni_moss_dew & echo_lullaby calm_hostility)
+    // that emit no attack_resolved event before a terminal gameover/explore transition.
+    if (!sawActionIgnored && !sawPlayerAttackResolved && executedAction?.type === 'use_skill') {
+      const preActive = preParty.members[preParty.activeIndex];
+      const postActive =
+        state.party.members.find((m) => preActive !== undefined && m.uid === preActive.uid) ??
+        state.party.members[state.party.activeIndex];
+      const skillId = preActive?.skillIds?.[executedAction.skillIndex];
+      const playerSkill = typeof skillId === 'string' ? CONTENT_SKILL_BY_ID.get(skillId) : undefined;
+      if (preActive !== undefined && playerSkill?.effects !== undefined) {
+        const hasDirectDamageEff = playerSkill.effects.some((e) => e.kind === 'damage');
+        // Confirm preActive actually acted before dying: emitted a non-attack event, survived, OR acted before its killer by SPD (ties favor player).
+        const playerEmittedNonAttackEvent = state.lastEvents.some(
+          (ev) =>
+            (ev.type === 'weakness_applied' && projectedByUid.has(ev.targetUid)) ||
+            (ev.type === 'status_applied' && projectedByUid.has(ev.targetUid)) ||
+            (ev.type === 'heal_resolved' && !projectedByUid.has(ev.targetUid)),
+        );
+        const postActiveAlive = postActive !== undefined && postActive.hp > 0;
+        let killerDetermined = false;
+        let playerActedBeforeKiller = false;
+        if (!postActiveAlive && preActive.hp > 0) {
+          const preActiveEffSpd = projectEffectiveSpd(
+            preActive.spd,
+            getCreatureStatusStacks(preActive, 'seal'),
+          );
+          const faintIdx = state.lastEvents.findIndex(
+            (ev) => ev.type === 'unit_fainted' && ev.side === 'player' && ev.uid === preActive.uid,
+          );
+          if (faintIdx > 0) {
+            for (let k = faintIdx - 1; k >= 0; k -= 1) {
+              const kEv = state.lastEvents[k]!;
+              if (kEv.type === 'status_damage' && kEv.targetUid === preActive.uid) {
+                killerDetermined = true;
+                playerActedBeforeKiller = true;
+                break;
+              }
+              if (kEv.type === 'attack_resolved' && kEv.targetUid === preActive.uid) {
+                const kSk = CONTENT_SKILL_BY_ID.get(kEv.skillId);
+                if (kEv.skillId === 'echo_discharge' || kSk?.trigger === 'on_turn_end') {
+                  killerDetermined = true;
+                  playerActedBeforeKiller = true;
+                } else {
+                  const killer = lastBattle.enemies.find((e) => e.uid === kEv.actorUid);
+                  if (killer !== undefined) {
+                    const killerEffSpd = projectEffectiveSpd(
+                      killer.spd,
+                      getCreatureStatusStacks(killer, 'seal'),
+                    );
+                    killerDetermined = true;
+                    playerActedBeforeKiller = preActiveEffSpd >= killerEffSpd;
+                  }
+                }
+                break;
+              }
+            }
+          }
+        }
+        const playerDidAct =
+          postActiveAlive ||
+          (killerDetermined ? playerActedBeforeKiller : playerEmittedNonAttackEvent);
+        if (!hasDirectDamageEff && playerDidAct) {
+          const preLivingEnemies = lastBattle.enemies
+            .filter((e) => e.hp > 0)
+            .map((e) => ({ uid: e.uid, entry: projectedByUid.get(e.uid) }))
+            .filter(
+              (item): item is { uid: string; entry: NonNullable<ReturnType<typeof projectedByUid.get>> } =>
+                item.entry !== undefined,
+            );
+          const primaryEnemy =
+            (playerSkill.rowTarget === 'back'
+              ? preLivingEnemies.find((e) => e.entry.row === 'back')
+              : preLivingEnemies.find((e) => e.entry.row === 'front')) ?? preLivingEnemies[0];
+          const targetEntries =
+            playerSkill.target === 'enemy_all'
+              ? preLivingEnemies
+              : primaryEnemy !== undefined
+                ? [primaryEnemy]
+                : [];
+          for (const eff of playerSkill.effects) {
+            if (eff.kind === 'detonate_status' && eff.from === 'target' && eff.bonusEffect === 'shield') {
+              for (const t of targetEntries) {
+                if (eff.statusId === 'corrode' && t.entry.corrodeStacks > 0) {
+                  t.entry.corrodeStacks = eff.consumeAll ? 0 : Math.max(0, t.entry.corrodeStacks - 1);
+                } else if (eff.statusId === 'seal' && t.entry.sealStacks > 0) {
+                  t.entry.sealStacks = eff.consumeAll ? 0 : Math.max(0, t.entry.sealStacks - 1);
+                }
+              }
+            } else if (eff.kind === 'calm_hostility') {
+              const calmTargets =
+                playerSkill.target === 'self' || playerSkill.target === 'ally_all'
+                  ? preLivingEnemies
+                  : targetEntries;
+              for (const t of calmTargets) {
+                if (!killedByNonEotUids.has(t.uid)) {
+                  t.entry.hostility = Math.max(0, t.entry.hostility - Math.abs(eff.delta));
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -931,10 +1404,7 @@ export function projectRealBattleFrame(
       }
     }
     if (phase === 'gameover') {
-      const surviving = [...projectedByUid.values()].filter((entry) => entry.hp > 0);
-      if (surviving.length > 0 && !surviving.some((entry) => entry.row === 'front')) {
-        surviving[0]!.row = 'front';
-      }
+      promoteSurvivingEnemyFront();
     }
     enemies = lastBattle.enemies.map((e) => {
       const base = projectRealUnit(e, projectedEnrageStacks);
@@ -946,6 +1416,7 @@ export function projectRealBattleFrame(
             hp: phase === 'explore' ? 0 : live.hp,
             atk: live.atk,
             shield: live.shield,
+            charge: live.charge,
             weakness: live.weakness,
             hostility: live.hostility,
             def: projectEffectiveDef(live.rawDef, live.corrodeStacks),
@@ -1240,6 +1711,7 @@ function runSingleLegacyScenario(spec: LegacyParityScenarioSpec): LegacyScenario
       break;
     }
     lastRealBattle = realState.battle;
+    const preTurnParty = realState.party;
     realState = step(realState, mapLockstepActionToSimInput(action), entry.contentPack);
 
     let rejectedReason: string | null = null;
@@ -1250,7 +1722,9 @@ function runSingleLegacyScenario(spec: LegacyParityScenarioSpec): LegacyScenario
       }
     }
     realRejections.push(rejectedReason);
-    realFrames.push(projectRealBattleFrame(realState, realFrames.length, lastRealBattle));
+    realFrames.push(
+      projectRealBattleFrame(realState, realFrames.length, lastRealBattle, action, preTurnParty),
+    );
   }
 
   const standaloneTrace: StandaloneBattleTrace = runStandaloneBattleTrace(CODEX_DATASET, {

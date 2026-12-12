@@ -1128,9 +1128,15 @@ function triggerPassiveSkills(
   if (depth > 2 || !isAlive(unit)) {
     return;
   }
+  if (ctx.strictLiveParity && (!ctx.playerSquad.some(isAlive) || !ctx.enemies.some(isAlive))) {
+    return;
+  }
   const selfHpCostMult = unit.side === 'player' ? ctx.relicAgg.selfHpCostMult : 1;
   for (const skill of unit.skills) {
     if (!isAlive(unit)) {
+      break;
+    }
+    if (ctx.strictLiveParity && (!ctx.playerSquad.some(isAlive) || !ctx.enemies.some(isAlive))) {
       break;
     }
     if (skill.trigger !== trigger) {
@@ -1208,7 +1214,9 @@ function applyDamageHit(
           : 6000
         : skill.target === 'enemy_all'
           ? 8500
-          : 10000
+          : ctx.strictLiveParity && skill.target !== 'enemy_back'
+            ? 6000
+            : 10000
       : 10000;
 
   scaled = Math.floor((scaled * wuxingBp) / 10000);
@@ -1299,11 +1307,46 @@ function applyDamageHit(
     }
   }
 
+  const survivedWithHpDamage = hpLost > 0 && isAlive(defender);
+  if (ctx.strictLiveParity && (shieldBrokenNow || survivedWithHpDamage)) {
+    // Mirror src/sim/battle/effects.ts:620 + combat.ts:3053-3100 (onImmediateBreakOrHit):
+    // whenever a hit breaks shield OR deals non-lethal HP damage, promote a fainted active player
+    // before on_break/on_hit (or bail early on full party wipe, skipping on_break/on_hit),
+    // and re-check active liveness after passives resolve.
+    let breakTarget = defender;
+    if (defender.side === 'player') {
+      const prevActive = ctx.playerSquad[ctx.activePlayerIndex];
+      if (prevActive === undefined || !isAlive(prevActive)) {
+        const promoted = getActivePlayer(ctx);
+        if (promoted === undefined) {
+          return finalDamage;
+        }
+        if (defender === prevActive) {
+          breakTarget = promoted;
+        }
+      }
+    }
+    if (shieldBrokenNow) {
+      triggerPassiveSkills(ctx, attacker, 'on_break', breakTarget, depth + 1);
+    }
+    if (survivedWithHpDamage && isAlive(defender) && !defender.onHitTriggeredThisTurn) {
+      defender.onHitTriggeredThisTurn = true;
+      triggerPassiveSkills(ctx, defender, 'on_hit', attacker, depth + 1);
+    }
+    if (defender.side === 'player') {
+      const curActive = ctx.playerSquad[ctx.activePlayerIndex];
+      if (curActive === undefined || !isAlive(curActive)) {
+        getActivePlayer(ctx);
+      }
+    }
+    return finalDamage;
+  }
+
   if (shieldBrokenNow) {
     triggerPassiveSkills(ctx, attacker, 'on_break', defender, depth + 1);
   }
 
-  if (hpLost > 0 && isAlive(defender) && !defender.onHitTriggeredThisTurn) {
+  if (survivedWithHpDamage && !defender.onHitTriggeredThisTurn) {
     defender.onHitTriggeredThisTurn = true;
     triggerPassiveSkills(ctx, defender, 'on_hit', attacker, depth + 1);
   }
@@ -1846,7 +1889,21 @@ function resolveEffect(
               t.statuses.weakness + ctx.relicAgg.weaknessOnBreak,
             );
           }
+          if (ctx.strictLiveParity && t.side === 'player') {
+            const prevActive = ctx.playerSquad[ctx.activePlayerIndex];
+            if (prevActive === undefined || !isAlive(prevActive)) {
+              if (getActivePlayer(ctx) === undefined) {
+                continue;
+              }
+            }
+          }
           triggerPassiveSkills(ctx, caster, 'on_break', t, depth + 1);
+          if (ctx.strictLiveParity && t.side === 'player') {
+            const curActive = ctx.playerSquad[ctx.activePlayerIndex];
+            if (curActive === undefined || !isAlive(curActive)) {
+              getActivePlayer(ctx);
+            }
+          }
         }
       }
       break;
@@ -1864,6 +1921,232 @@ function resolveEffect(
       break;
     }
   }
+}
+
+function computeStrictPreviewHitDamage(
+  attacker: CombatUnit,
+  defender: CombatUnit,
+  skill: SkillDef,
+  basePower: number,
+  defenderCorrode: number,
+  attackerHp: number,
+  attackerEmber: number,
+  rowBp: number,
+): number {
+  const safeAtk = Math.max(0, Math.floor(effectiveAtk(attacker)));
+  const safeBasePower = Math.max(0, Math.floor(basePower));
+  const powerScaleBp = Math.max(1, Math.round(attacker.powerScale * 10000));
+  const atkCoeffBp =
+    safeBasePower >= 16 ? 6500 : Math.floor((safeBasePower * 6500) / 16);
+  const rawSkillBp = safeBasePower * powerScaleBp + safeAtk * atkCoeffBp;
+
+  const rawDef = Math.max(0, Math.floor(defender.baseDef * defender.rageMult));
+  const safeCorrode = Math.max(0, Math.floor(defenderCorrode));
+  const effDef10 = Math.max(10, rawDef * 10 - Math.min(rawDef * 6, safeCorrode * 15));
+  let scaled = Math.floor((rawSkillBp * 400) / (400 + effDef10));
+
+  const wuxingBp = getElementMultiplierBp(skill.element, defender.species.element);
+  scaled = Math.floor((scaled * wuxingBp) / 10000);
+  scaled = Math.floor((scaled * rowBp) / 10000);
+
+  const vulnStacks = Math.max(0, Math.floor(defender.statuses.vulnerable));
+  if (vulnStacks > 0) {
+    scaled = Math.floor((scaled * (10000 + Math.min(4800, vulnStacks * 1200))) / 10000);
+  }
+  const weakStacks = Math.max(0, Math.floor(attacker.statuses.weakness));
+  if (weakStacks > 0) {
+    scaled = Math.floor((scaled * (10000 - Math.min(3500, weakStacks * 700))) / 10000);
+  }
+  if (attacker.species.clan === 'ember' || skill.clan === 'ember') {
+    const maxHp = Math.max(0, Math.floor(attacker.maxHp));
+    const hp = Math.max(0, Math.min(maxHp, Math.floor(attackerHp)));
+    const missingHpBp = maxHp > 0 ? Math.floor(((maxHp - hp) * 10000) / maxHp) : 0;
+    const emberStacks = Math.min(5, Math.max(0, Math.floor(attackerEmber)));
+    const emberBp = 10000 + Math.floor((missingHpBp * 2500) / 10000) + emberStacks * 600;
+    if (emberBp !== 10000) {
+      scaled = Math.floor((scaled * emberBp) / 10000);
+    }
+  }
+  return Math.max(1, Math.floor((scaled + 5000) / 10000));
+}
+
+function estimateStrictEnemySkillDamage(
+  enemy: CombatUnit,
+  skill: SkillDef,
+  defender: CombatUnit | undefined,
+): number {
+  const hpCost =
+    skill.cost.type === 'hp_pct' ? computeIntegerHpPctCost(enemy.maxHp, skill.cost.value, 1) : 0;
+  const simAttackerHp = hpCost > 0 && enemy.hp > hpCost ? enemy.hp - hpCost : enemy.hp;
+  let simDefenderCorrode = defender !== undefined ? defender.statuses.corrode : 0;
+  let simAttackerEmber = enemy.statuses.ember;
+  const rowBp =
+    defender !== undefined && (defender.row === 'front' || skill.target === 'enemy_back')
+      ? 10000
+      : 6000;
+  let total = 0;
+  for (const eff of skill.effects) {
+    if (eff.kind === 'damage') {
+      const hits = eff.hits !== undefined && eff.hits > 0 ? Math.floor(eff.hits) : 1;
+      const single =
+        defender !== undefined
+          ? computeStrictPreviewHitDamage(
+              enemy,
+              defender,
+              skill,
+              eff.power ?? 10,
+              simDefenderCorrode,
+              simAttackerHp,
+              simAttackerEmber,
+              rowBp,
+            )
+          : Math.max(1, eff.power ?? 10);
+      total += single * hits;
+    } else if (eff.kind === 'detonate_status' && eff.detonate !== undefined) {
+      const det = eff.detonate;
+      const holder = det.from === 'self' ? enemy : defender;
+      const stacks =
+        det.from === 'self' && det.statusId === 'ember'
+          ? simAttackerEmber
+          : det.from === 'target' && det.statusId === 'corrode'
+            ? simDefenderCorrode
+            : holder !== undefined
+              ? holder.statuses[det.statusId]
+              : 0;
+      if (stacks > 0) {
+        const remaining = det.consumeAll ? 0 : Math.max(0, stacks - 1);
+        if (det.from === 'target' && det.statusId === 'corrode') {
+          simDefenderCorrode = remaining;
+        }
+        if (det.from === 'self' && det.statusId === 'ember') {
+          simAttackerEmber = remaining;
+        }
+        if (det.bonusEffect !== 'shield') {
+          const detPower = stacks * Math.max(1, Math.floor(det.powerPerStack));
+          total +=
+            defender !== undefined
+              ? computeStrictPreviewHitDamage(
+                  enemy,
+                  defender,
+                  skill,
+                  detPower,
+                  simDefenderCorrode,
+                  simAttackerHp,
+                  simAttackerEmber,
+                  rowBp,
+                )
+              : detPower;
+        }
+      }
+    }
+  }
+  return total;
+}
+
+function resolveStrictEnemyPrimaryTarget(
+  ctx: BattleContext,
+  activePlayer: CombatUnit | undefined,
+  skill: SkillDef,
+): CombatUnit | undefined {
+  if (skill.target === 'enemy_back') {
+    const firstBack = ctx.playerSquad.find((u) => isAlive(u) && u.row === 'back');
+    if (firstBack !== undefined) {
+      return firstBack;
+    }
+  }
+  return activePlayer;
+}
+
+// Mirror src/sim/battle/combat.ts:644-862 (selectEnemySkill / scoreEnemySkillSpec) bit-for-bit without RNG tie-breaking.
+function selectStrictEnemySkill(
+  ctx: BattleContext,
+  enemy: CombatUnit,
+  activePlayer: CombatUnit | undefined,
+): SkillDef | undefined {
+  const livingPartyCount = ctx.playerSquad.filter(isAlive).length;
+  const needsChargeForFinisher = enemy.skills.some(
+    (sk) =>
+      sk.trigger === 'active' &&
+      sk.cost.type === 'charge' &&
+      sk.cost.value >= 2 &&
+      enemy.charge < sk.cost.value,
+  );
+
+  let bestSkill: SkillDef | undefined;
+  let bestScore = Number.NEGATIVE_INFINITY;
+
+  for (const sk of enemy.skills) {
+    if (sk.trigger !== 'active') {
+      continue;
+    }
+    const primaryTarget = resolveStrictEnemyPrimaryTarget(ctx, activePlayer, sk);
+    if (!isSkillAffordable(enemy, sk, primaryTarget, 1)) {
+      continue;
+    }
+    let score = 0;
+    const estDmg = estimateStrictEnemySkillDamage(enemy, sk, primaryTarget);
+    for (const eff of sk.effects) {
+      if (eff.kind === 'damage') {
+        score += estDmg * 10;
+        if (sk.target === 'enemy_all' && livingPartyCount > 1) {
+          score += Math.floor((estDmg * 6 * (livingPartyCount - 1)) / 10);
+        }
+        if (eff.echoRatio !== undefined && eff.echoRatio > 0) {
+          score += Math.floor(Math.round(eff.echoRatio * 10000) / 100);
+        }
+      } else if (eff.kind === 'detonate_status' && eff.detonate !== undefined) {
+        const holder = eff.detonate.from === 'self' ? enemy : primaryTarget;
+        const stacks = holder !== undefined ? holder.statuses[eff.detonate.statusId] : 0;
+        score += stacks > 0 ? stacks * eff.detonate.powerPerStack * 35 : -100;
+      } else if (eff.kind === 'strip_shield') {
+        score += primaryTarget !== undefined && primaryTarget.shield > 0 ? 220 : -40;
+      } else if (eff.kind === 'heal') {
+        const healTargets = sk.target === 'ally_all' ? ctx.enemies.filter(isAlive) : [enemy];
+        const needsHeal = healTargets.some(
+          (u) => u.maxHp > 0 && u.hp * 100 < u.maxHp * 72,
+        );
+        score += needsHeal ? Math.max(1, eff.power ?? 14) * 14 + 120 : 20;
+      } else if (eff.kind === 'shield') {
+        score +=
+          enemy.shield < 18
+            ? Math.max(1, eff.power ?? 12) * 11
+            : Math.max(1, eff.power ?? 12) * 4;
+      } else if (eff.kind === 'apply_status' && eff.status !== undefined) {
+        const targetCount = eff.status.target === 'enemy_all' ? Math.max(1, livingPartyCount) : 1;
+        const current = primaryTarget !== undefined ? primaryTarget.statuses[eff.status.statusId] : 0;
+        if (eff.status.statusId === 'charge_lock') {
+          score += eff.status.stacks * targetCount * (current === 0 ? 140 : 30);
+        } else {
+          score += eff.status.stacks * targetCount * (current < 3 ? 75 : 30);
+        }
+      } else if (eff.kind === 'gain_charge') {
+        score +=
+          enemy.statuses.charge_lock === 0 && enemy.charge < STRICT_MAX_CHARGE ? 110 : 10;
+      } else if (eff.kind === 'calm_hostility') {
+        score += primaryTarget !== undefined && primaryTarget.hostility > 20 ? 100 : 10;
+      }
+    }
+    if (primaryTarget !== undefined && estDmg >= primaryTarget.hp + primaryTarget.shield) {
+      score += 250;
+    }
+    if (sk.cost.type === 'hp_pct' && enemy.maxHp > 0 && enemy.hp * 100 < enemy.maxHp * 35) {
+      score -= 120;
+    }
+    const chargeGain = sk.chargeGain ?? 0;
+    if (
+      chargeGain > 0 &&
+      enemy.statuses.charge_lock === 0 &&
+      enemy.charge < STRICT_MAX_CHARGE
+    ) {
+      score += chargeGain * (needsChargeForFinisher ? 40 : 10);
+    }
+    if (bestSkill === undefined || score > bestScore) {
+      bestScore = score;
+      bestSkill = sk;
+    }
+  }
+
+  return bestSkill;
 }
 
 function chooseBestActiveSkill(
@@ -3941,6 +4224,8 @@ export function runStandaloneBattleTrace(
     let actionRejectedReason: string | null = null;
     const useSpdOrder = turnOrder === 'spd';
 
+    let switchTurnIntents: Map<CombatUnit, SkillDef> | undefined;
+
     const runEnemyList = (enemiesToAct: readonly CombatUnit[]): void => {
       for (const enemy of enemiesToAct) {
         if (!isAlive(enemy) || resolvePhase() !== 'battle') {
@@ -3950,11 +4235,17 @@ export function runStandaloneBattleTrace(
         if (currentActive === undefined) {
           break;
         }
-        const livingPlayers = [
-          currentActive,
-          ...ctx.playerSquad.filter((u) => u !== currentActive && isAlive(u)),
-        ];
-        const chosenSkill = chooseBestActiveSkill(ctx, enemy, livingPlayers);
+        let chosenSkill: SkillDef | undefined;
+        const telegraphed = switchTurnIntents?.get(enemy);
+        if (telegraphed !== undefined) {
+          const telegraphedTarget = resolveStrictEnemyPrimaryTarget(ctx, currentActive, telegraphed);
+          if (isSkillAffordable(enemy, telegraphed, telegraphedTarget, 1)) {
+            chosenSkill = telegraphed;
+          }
+        }
+        if (chosenSkill === undefined) {
+          chosenSkill = selectStrictEnemySkill(ctx, enemy, currentActive);
+        }
         if (chosenSkill !== undefined) {
           executeSkill(ctx, enemy, chosenSkill, 0);
         }
@@ -4070,6 +4361,17 @@ export function runStandaloneBattleTrace(
         if (incoming === undefined || !isAlive(incoming)) {
           actionRejectedReason = 'member_fainted';
           break;
+        }
+        // Mirror src/sim/battle/combat.ts:2913-2936: honor turn-start telegraphed enemy intents during switch_active
+        switchTurnIntents = new Map<CombatUnit, SkillDef>();
+        for (const enemy of ctx.enemies) {
+          if (!isAlive(enemy)) {
+            continue;
+          }
+          const intentSkill = selectStrictEnemySkill(ctx, enemy, outgoing);
+          if (intentSkill !== undefined) {
+            switchTurnIntents.set(enemy, intentSkill);
+          }
         }
         const { faster, slower } = splitEnemiesBySpd(effectiveSpd(outgoing));
         slowerEnemies = slower;
