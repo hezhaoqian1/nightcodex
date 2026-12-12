@@ -4069,6 +4069,7 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(muteBtn3).toBeDefined();
       expect(saveBtn3).toBeDefined();
       expect(skillBtn3).toBeDefined();
+      expect(relicBtn3, 'R24-5: fixture must include a rendered relic button').not.toBeNull();
       window.removeEventListener = () => {
         throw new Error('window.removeEventListener boom');
       };
@@ -4097,9 +4098,7 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       muteBtn3.dispatch('click');
       saveBtn3.dispatch('click');
       skillBtn3.dispatch('click');
-      if (relicBtn3 !== null) {
-        relicList3.dispatch('click', { target: relicBtn3 });
-      }
+      relicList3.dispatch('click', { target: relicBtn3! });
       expect(onOpenCodex3).not.toHaveBeenCalled();
       expect(onToggleMute3).not.toHaveBeenCalled();
       expect(onManualSave3).not.toHaveBeenCalled();
@@ -4362,6 +4361,95 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
         partyAffixPopover.hidden,
         'mouseout to parentElement-only stub inside partyStrip must stay open via isTargetContainedIn',
       ).toBe(false);
+
+      // 3f. R24-1: detached non-badge DOM child whose closest() returns a detached badge, external throwing-parent
+      //     stub, and closest() returning a non-badge DOM element inside partyStrip must ALL stay rejected!
+      const detachedChildIcon = new FakeElement('i');
+      (detachedChildIcon as unknown as { closest: (sel: string) => unknown }).closest = (sel) =>
+        sel === '.nc-eot-badge' ? detachedBadge : null;
+      partyStrip.dispatch('mouseover', { target: detachedChildIcon });
+      expect(
+        partyAffixPopover.hidden,
+        'R24-1 Repro A: detached DOM child with closest()->detachedBadge must NOT close partyAffixPopover',
+      ).toBe(false);
+
+      const throwingParentMatch = {
+        get parentElement(): never {
+          throw new Error('hostile parentElement');
+        },
+        get parentNode(): never {
+          throw new Error('hostile parentNode');
+        },
+      };
+      const throwingParentTarget = {
+        get parentElement(): never {
+          throw new Error('hostile parentElement');
+        },
+        get parentNode(): never {
+          throw new Error('hostile parentNode');
+        },
+        closest: (sel: string) => (sel === '.nc-eot-badge' ? throwingParentMatch : null),
+      };
+      partyStrip.dispatch('mouseover', { target: throwingParentTarget });
+      expect(
+        partyAffixPopover.hidden,
+        'R24-1 Repro B: throwing parentElement/parentNode stub must NOT bypass partyStrip containment',
+      ).toBe(false);
+
+      partyStrip.dispatch('mouseover', {
+        target: { closest: (sel: string) => (sel === '.nc-eot-badge' ? partySlotBtn : null) },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R24-1 Repro C: closest(.nc-eot-badge) returning non-badge DOM element inside partyStrip must NOT close popover',
+      ).toBe(false);
+
+      // 3g. R24-4: no duplicate ancestor re-walk on detached targets & single classList read per hasElementClass check
+      let detachedParentReads = 0;
+      const countedDetachedBtn = new FakeElement('button');
+      countedDetachedBtn.dataset.relicId = 'detached_counted';
+      countedDetachedBtn.setAttribute('data-relic-id', 'detached_counted');
+      Object.defineProperty(countedDetachedBtn, 'parentElement', {
+        get: () => {
+          detachedParentReads += 1;
+          return null;
+        },
+        configurable: true,
+      });
+      Object.defineProperty(countedDetachedBtn, 'parentNode', {
+        get: () => {
+          detachedParentReads += 1;
+          return null;
+        },
+        configurable: true,
+      });
+      onSelectRelic.mockClear();
+      relicList.dispatch('click', { target: countedDetachedBtn });
+      expect(onSelectRelic).not.toHaveBeenCalled();
+      expect(
+        detachedParentReads,
+        'R24-4: naturally terminated walk on detached button must not re-walk via isTargetContainedIn (at most 2 reads: parentElement + parentNode once)',
+      ).toBeLessThanOrEqual(2);
+
+      let classListReads = 0;
+      const origBadgeEl = new FakeElement('span');
+      origBadgeEl.className = 'nc-eot-badge';
+      partySlotBtn.appendChild(origBadgeEl);
+      const savedClassList = origBadgeEl.classList;
+      Object.defineProperty(origBadgeEl, 'classList', {
+        get: () => {
+          classListReads += 1;
+          return savedClassList;
+        },
+        configurable: true,
+      });
+      partyStrip.dispatch('mouseover', { target: origBadgeEl });
+      expect(partyAffixPopover.hidden).toBe(true);
+      expect(
+        classListReads,
+        'R24-4: hasElementClass must read el.classList once (not twice via hasFullClassList + el.classList.contains)',
+      ).toBe(1);
+      partySlotBtn.children.pop();
 
       // 4. R23-5: cycleSkillInspect() after destroy() must return null WITHOUT calling closeSkillPopover / mutating DOM
       hud.destroy();

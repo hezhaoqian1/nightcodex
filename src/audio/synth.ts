@@ -6541,6 +6541,9 @@ export class NightcodexAudio {
 
     try {
       for (const source of voice.sources) {
+        if (this.disposed || voice.disposed) {
+          break;
+        }
         let handled = false;
         source.onended = () => {
           if (handled) {
@@ -6557,6 +6560,10 @@ export class NightcodexAudio {
             this.cleanupVoiceNodes(voice);
           }
         };
+        if (this.disposed || voice.disposed) {
+          safeClearOnEnded(source);
+          break;
+        }
       }
     } catch (error) {
       this.disposeVoice(voice);
