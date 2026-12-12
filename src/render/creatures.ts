@@ -2259,9 +2259,35 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
   }
 }
 
-function traceBossCrownShape(ctx: CanvasRenderingContext2D, clan: ClanId, s: number): void {
+function traceBossCrownShape(
+  ctx: CanvasRenderingContext2D,
+  clan: ClanId,
+  s: number,
+  isTiny = false,
+): void {
   if (clan === 'corrode') {
     // Twin-Fang Split-Crescent Crown (双牙裂月冠): central crescent cleft + inward-hooked twin fangs
+    if (isTiny) {
+      // Slightly fuller central bridge & twin-fang base at <= 40px so bright amber core stays legible inside ink outline
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.16);
+      safeQuadTo(ctx, s * 0.3, -s * 0.22, s * 0.44, -s * 0.62);
+      ctx.lineTo(s * 0.82, -s * 0.88);
+      ctx.lineTo(s * 1.1, -s * 0.22);
+      ctx.lineTo(s * 1.5, -s * 0.44);
+      ctx.lineTo(s * 1.18, s * 0.46);
+      ctx.lineTo(s * 0.54, s * 0.46);
+      ctx.lineTo(0, s * 0.78);
+      ctx.lineTo(-s * 0.54, s * 0.46);
+      ctx.lineTo(-s * 1.18, s * 0.46);
+      ctx.lineTo(-s * 1.5, -s * 0.44);
+      ctx.lineTo(-s * 1.1, -s * 0.22);
+      ctx.lineTo(-s * 0.82, -s * 0.88);
+      ctx.lineTo(-s * 0.44, -s * 0.62);
+      safeQuadTo(ctx, -s * 0.3, -s * 0.22, 0, -s * 0.16);
+      ctx.closePath();
+      return;
+    }
     ctx.beginPath();
     ctx.moveTo(0, -s * 0.06);
     safeQuadTo(ctx, s * 0.32, -s * 0.14, s * 0.48, -s * 0.58);
@@ -2363,13 +2389,13 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
   }
   try {
     if (pass === 'flash') {
-      traceBossCrownShape(ctx, m.clan, s);
+      traceBossCrownShape(ctx, m.clan, s, m.isTiny);
       fillAndStrokeFlash(ctx, m);
       return;
     }
 
     if (pass === 'undiscovered') {
-      traceBossCrownShape(ctx, m.clan, s);
+      traceBossCrownShape(ctx, m.clan, s, m.isTiny);
       strokeUndiscoveredHull(ctx, m);
       return;
     }
@@ -2400,15 +2426,19 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
       ctx.fill();
     }
 
-    traceBossCrownShape(ctx, m.clan, s);
+    traceBossCrownShape(ctx, m.clan, s, m.isTiny);
     ctx.fillStyle = PALETTE.amberPrimary;
     ctx.fill();
     ctx.strokeStyle = PALETTE.inkDeep;
-    ctx.lineWidth = Math.max(1.0, m.fineStroke);
+    ctx.lineWidth = m.isTiny && m.clan === 'corrode' ? 0.72 : Math.max(1.0, m.fineStroke);
     ctx.stroke();
 
     if (m.clan === 'corrode') {
-      traceDiamond(ctx, 0, s * 0.26, s * 0.34, s * 0.28);
+      if (m.isTiny) {
+        traceDiamond(ctx, 0, s * 0.26, s * 0.44, s * 0.3);
+      } else {
+        traceDiamond(ctx, 0, s * 0.26, s * 0.34, s * 0.28);
+      }
     } else if (m.clan === 'seal') {
       traceChamferedRect(ctx, 0, -s * 0.06, s * 0.42, s * 0.34, s * 0.12);
     } else if (m.clan === 'echo') {
@@ -2739,7 +2769,10 @@ function drawCorrodeClan(
     bodyForm === 1 ? 0.9 : bodyForm === 2 ? 1.06 : bodyForm === 3 ? 0.94 : 0.98;
   const formScaleY =
     bodyForm === 1 ? 1.05 : bodyForm === 2 ? 0.87 : bodyForm === 3 ? 0.95 : 1.0;
-  const ax = Math.min(m.isTiny && bodyForm === 2 ? 1.0 : 1.04, g.aspectX * formScaleX);
+  const ax = Math.min(
+    m.isTiny ? (bodyForm === 2 ? 0.95 : bodyForm === 0 ? 0.97 : 1.04) : 1.04,
+    g.aspectX * formScaleX,
+  );
   const ay = Math.min(
     m.isTiny ? (bodyForm === 1 ? 0.94 : bodyForm === 0 ? 0.96 : 1.04) : 1.04,
     g.aspectY * formScaleY,
@@ -4444,6 +4477,7 @@ function traceEmberSpireCrown(
     // Wide curved tri-flame crown with sweeping flared flame wings (阔翼三峰焰)
     const sideX = Math.min(0.88 * r, 0.8 * ax * r);
     const sideY = -0.34 * ay * r + crownLift;
+    const wingCap = isTiny ? 0.02 * r : 0;
     ctx.beginPath();
     if (isTiny) {
       ctx.moveTo(-apexCap, apexY);
@@ -4452,11 +4486,21 @@ function traceEmberSpireCrown(
       ctx.moveTo(0, apexY);
     }
     safeQuadTo(ctx, 0.18 * ax * r, -0.34 * ay * r + crownLift, 0.28 * ax * r, -0.14 * ay * r + crownLift);
-    safeQuadTo(ctx, 0.56 * ax * r, -0.26 * ay * r + crownLift, sideX, sideY);
+    if (isTiny) {
+      safeQuadTo(ctx, 0.56 * ax * r, -0.26 * ay * r + crownLift, sideX - wingCap, sideY - wingCap);
+      ctx.lineTo(sideX, sideY + wingCap);
+    } else {
+      safeQuadTo(ctx, 0.56 * ax * r, -0.26 * ay * r + crownLift, sideX, sideY);
+    }
     safeQuadTo(ctx, 0.68 * ax * r, 0.08 * ay * r + crownLift, 0.44 * ax * r, 0.2 * ay * r + crownLift);
     ctx.lineTo(0, 0.26 * ay * r + crownLift);
     ctx.lineTo(-0.44 * ax * r, 0.2 * ay * r + crownLift);
-    safeQuadTo(ctx, -0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY);
+    if (isTiny) {
+      safeQuadTo(ctx, -0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY + wingCap);
+      ctx.lineTo(-sideX + wingCap, sideY - wingCap);
+    } else {
+      safeQuadTo(ctx, -0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY);
+    }
     safeQuadTo(ctx, -0.56 * ax * r, -0.26 * ay * r + crownLift, -0.28 * ax * r, -0.14 * ay * r + crownLift);
     safeQuadTo(ctx, -0.18 * ax * r, -0.34 * ay * r + crownLift, isTiny ? -apexCap : 0, apexY);
     ctx.closePath();
@@ -4688,24 +4732,36 @@ function drawEmberClan(
   // Flanking ember appendages per flankVariant (enabled at compact & medium/large, rendered in all passes)
   if (g.flankVariant === 1) {
     // Outward-pointing angular bronze brazier ear-spurs (鼎耳侧突)
-    for (const side of SIGN_PAIR) {
-      const earBaseX = side * Math.min(0.7 * r, 0.66 * ax * r);
-      const earTipX = side * Math.min(m.isTiny ? 0.9 * r : 0.92 * r, 0.86 * ax * r);
-      ctx.beginPath();
-      ctx.moveTo(earBaseX, brazierTopY - 0.04 * r);
-      ctx.lineTo(earTipX, brazierTopY - 0.14 * r);
-      ctx.lineTo(earBaseX * 0.96, Math.min(0.84 * r, brazierTopY + 0.12 * r));
-      ctx.closePath();
-      if (pass === 'flash') {
-        fillAndStrokeFlash(ctx, m);
-      } else if (pass === 'undiscovered') {
-        strokeUndiscoveredHull(ctx, m);
-      } else {
-        ctx.fillStyle = PALETTE.inkMid;
-        ctx.fill();
-        ctx.strokeStyle = m.isTiny ? m.elementColor : PALETTE.amberBright;
-        ctx.lineWidth = Math.max(1.1, m.fineStroke);
-        ctx.stroke();
+    // Cap acute ear-tip miter spikes on compact portraits while preserving angular miter lineJoin.
+    const clampEarMiter = m.isTiny && pass !== 'undiscovered';
+    const prevEarMiter = clampEarMiter ? safeReadMiterLimit(ctx) : null;
+    if (clampEarMiter) {
+      safeSetMiterLimit(ctx, 2.5);
+    }
+    try {
+      for (const side of SIGN_PAIR) {
+        const earBaseX = side * Math.min(0.7 * r, 0.66 * ax * r);
+        const earTipX = side * Math.min(m.isTiny ? 0.9 * r : 0.92 * r, 0.86 * ax * r);
+        ctx.beginPath();
+        ctx.moveTo(earBaseX, brazierTopY - 0.04 * r);
+        ctx.lineTo(earTipX, brazierTopY - 0.14 * r);
+        ctx.lineTo(earBaseX * 0.96, Math.min(0.84 * r, brazierTopY + 0.12 * r));
+        ctx.closePath();
+        if (pass === 'flash') {
+          fillAndStrokeFlash(ctx, m);
+        } else if (pass === 'undiscovered') {
+          strokeUndiscoveredHull(ctx, m);
+        } else {
+          ctx.fillStyle = PALETTE.inkMid;
+          ctx.fill();
+          ctx.strokeStyle = m.isTiny ? m.elementColor : PALETTE.amberBright;
+          ctx.lineWidth = Math.max(1.1, m.fineStroke);
+          ctx.stroke();
+        }
+      }
+    } finally {
+      if (prevEarMiter !== null) {
+        safeSetMiterLimit(ctx, prevEarMiter);
       }
     }
   } else if (g.flankVariant === 2) {
