@@ -5951,7 +5951,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(CODEX_DATASET.species).toHaveLength(84);
       expect(CODEX_DATASET.skills).toHaveLength(180);
       expect(CODEX_DATASET.relics).toHaveLength(120);
-      expect(CODEX_DATASET.encounters).toHaveLength(150);
+      expect(CODEX_DATASET.encounters).toHaveLength(168);
 
       const batch8bSpecies = CODEX_DATASET.species.slice(72, 84);
       const batch8bIds = new Set(batch8bSpecies.map((s) => s.id));
@@ -6981,5 +6981,44 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) > base (${String(erBase)})`).toBeGreaterThan(erBase);
     expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) <= amber_chime (${String(erAmb)})`).toBeLessThanOrEqual(erAmb);
     expect(erBell, `[R65 F4] echo_bell (${String(erBell)}) > threshold_buckler (${String(erBuck)})`).toBeGreaterThan(erBuck);
+  }, 60_000);
+
+  it('[Ship #7] validates Batch 8C 150->168 encounter balance (macro curve, zero Batch 8B/relic alerts on N=8000, <= 2.5% 30-turn timeout & < 9.0 avgTurns across all 18 new encounters on OOS N=40000)', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(168);
+    const rep4k = getCanonicalBatchReport(10001, 4000);
+    expect(rep4k.floor3MortalityRate).toBeGreaterThanOrEqual(0.28);
+    expect(rep4k.floor3MortalityRate).toBeLessThanOrEqual(0.45);
+    expect(rep4k.clearRate).toBeGreaterThanOrEqual(0.12);
+    expect(rep4k.clearRate).toBeLessThanOrEqual(0.21);
+
+    const rep8k = getCanonicalBatchReport(10001, 8000);
+    const batch8bIds = new Set(CODEX_DATASET.species.slice(72, 84).map((s) => s.id));
+    expect(rep8k.flags.filter((f) => f.kind === 'dominant_species')).toEqual([]);
+    expect(rep8k.flags.filter((f) => f.kind === 'dominant_relic' || f.kind === 'weak_relic')).toEqual([]);
+    expect(rep8k.flags.filter((f) => batch8bIds.has(f.targetId))).toEqual([]);
+
+    const encStats = getSeed90001PrefixEncounterStats(40_000);
+    for (const enc of CODEX_DATASET.encounters.slice(150, 168)) {
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        const st = encStats.get(`F${String(f)}:${enc.id}`);
+        expect(st, `Batch 8C ${enc.id} must be fought on F${String(f)} across N=40000`).toBeDefined();
+        const rate = st!.losses / st!.fights;
+        const avgTurns = st!.sumTurns / st!.fights;
+        expect(avgTurns, `Batch 8C F${String(f)}:${enc.id} avgTurns (${avgTurns.toFixed(2)}) must stay < 9.0`).toBeLessThan(9.0);
+        expect(
+          st!.to30 / st!.fights,
+          `Batch 8C F${String(f)}:${enc.id} 30-turn timeout rate (${((st!.to30 / st!.fights) * 100).toFixed(2)}%) must stay <= 2.5%`,
+        ).toBeLessThanOrEqual(0.025);
+        if (enc.kind === 'elite') {
+          expect(rate, `Batch 8C F${String(f)} elite ${enc.id} loss rate must stay <= 35.0%`).toBeLessThanOrEqual(0.35);
+        } else if (f === 2 || f === 3) {
+          expect(rate, `Batch 8C F${String(f)} normal ${enc.id} must stay <= 9.0%`).toBeLessThanOrEqual(0.09);
+        } else if (f === 4) {
+          expect(rate, `Batch 8C F4 normal ${enc.id} must stay <= 25.0%`).toBeLessThanOrEqual(0.25);
+        } else if (f === 5) {
+          expect(rate, `Batch 8C F5 normal ${enc.id} must stay <= 40.0%`).toBeLessThanOrEqual(0.4);
+        }
+      }
+    }
   }, 60_000);
 });

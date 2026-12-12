@@ -90,7 +90,7 @@ describe('CodexDataset static validation', () => {
     expect(result.summary.skillCount).toBe(180);
     expect(result.summary.relicCount).toBe(120);
     expect(result.summary.affixCount).toBe(96);
-    expect(result.summary.encounterCount).toBe(150);
+    expect(result.summary.encounterCount).toBe(168);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -3390,7 +3390,7 @@ describe('CodexDataset static validation', () => {
     expect(CODEX_DATASET.skills).toHaveLength(180);
     expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
-    expect(CODEX_DATASET.encounters).toHaveLength(150);
+    expect(CODEX_DATASET.encounters).toHaveLength(168);
 
     const batch8bSpecies = CODEX_DATASET.species.slice(72, 84);
     const batch8bSkills = CODEX_DATASET.skills.slice(156, 180);
@@ -3625,7 +3625,7 @@ describe('CodexDataset static validation', () => {
       const pairKey = [...enc.enemies.map((s) => s.speciesId)].sort().join('+');
       allPairKeys.add(pairKey);
     }
-    expect(allPairKeys.size, '150/150 unique enemy pairs across CODEX_DATASET.encounters').toBe(150);
+    expect(allPairKeys.size, '168/168 unique enemy pairs across CODEX_DATASET.encounters').toBe(168);
     for (const enc of batch8bEncounters) {
       expect(enc.floorMin).toBeGreaterThanOrEqual(2);
       expect(enc.weight).toBeGreaterThanOrEqual(8);
@@ -5696,7 +5696,7 @@ describe('CodexDataset static validation', () => {
     const missingAffixes = CODEX_DATASET.affixes.filter((a) => !codexDoc.includes(`\`${a.id}\``)).map((a) => a.id);
     const missingEncounters = CODEX_DATASET.encounters.filter((e) => !codexDoc.includes(`\`${e.id}\``)).map((e) => e.id);
     expect(missingAffixes, '[R65 F6] docs/CODEX.md must cover 96/96 affix IDs').toEqual([]);
-    expect(missingEncounters, '[R65 F6] docs/CODEX.md must cover 150/150 encounter IDs').toEqual([]);
+    expect(missingEncounters, '[R65 F6] docs/CODEX.md must cover 168/168 encounter IDs').toEqual([]);
     expect(codexDoc, '[R65-R2] docs/CODEX.md must contain zero undefined or NaN template artifacts').not.toMatch(/\b(?:undefined|NaN)\b/);
     const sec96Start = codexDoc.indexOf('### 9.6 ');
     const sec97Start = codexDoc.indexOf('### 9.7 ');
@@ -7370,5 +7370,66 @@ describe('CodexDataset static validation', () => {
       ),
       'Second encounter is NOT dropped from CONTENT_PACK because first-wins duplicate has non-rare rarity',
     ).toBe(false);
+  });
+
+  it('[Ship #7] enforces Batch 8C 150->168 encounter invariants (+18 F2-F5 encounters, exact +3 per Batch 8B species, 168/168 unique names/pairs, 0 F1/boss/F5-elite additions, and live effHp < same-floor elite)', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(168);
+    const batch8c = CODEX_DATASET.encounters.slice(150, 168);
+    expect(batch8c).toHaveLength(18);
+    expect(batch8c.filter((e) => e.floorMin === 1)).toEqual([]);
+    expect(batch8c.filter((e) => e.kind === 'boss')).toEqual([]);
+    expect(batch8c.filter((e) => e.kind === 'elite' && e.floorMax >= 5)).toEqual([]);
+
+    const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const batch8bSpeciesIds = new Set(CODEX_DATASET.species.slice(72, 84).map((s) => s.id));
+    const speciesFreq8c = new Map<string, number>();
+    for (const enc of batch8c) {
+      expect(enc.weight, `${enc.id} weight must be >= 8`).toBeGreaterThanOrEqual(8);
+      expect(enc.name, `${enc.id} name must be 4-char Chinese`).toMatch(fourCharRe);
+      expect(findForbiddenTerm(enc.name), `${enc.id} forbidden term`).toBeNull();
+      expect(enc.enemies).toHaveLength(2);
+      for (const slot of enc.enemies) {
+        expect(batch8bSpeciesIds.has(slot.speciesId), `${enc.id} must spotlight Batch 8B species`).toBe(true);
+        speciesFreq8c.set(slot.speciesId, (speciesFreq8c.get(slot.speciesId) ?? 0) + 1);
+      }
+    }
+    for (const id of batch8bSpeciesIds) {
+      expect(speciesFreq8c.get(id), `Batch 8B ${id} must receive exact +3 encounters in Batch 8C`).toBe(3);
+      const totalEncs = CODEX_DATASET.encounters.filter((e) => e.enemies.some((s) => s.speciesId === id)).length;
+      expect(totalEncs, `Batch 8B ${id} must appear in 4 total encounters`).toBe(4);
+    }
+
+    const seenNames = new Set(CODEX_DATASET.encounters.map((e) => e.name));
+    expect(seenNames.size, '168/168 globally unique encounter names').toBe(168);
+
+    const liveEncounterEffHp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, slot, idx) => {
+        const c = createEnemyCreatureFromSlot(
+          {
+            speciesId: slot.speciesId,
+            row: slot.row,
+            levelScaleBp: Math.round(slot.levelScale * 10000),
+            extraShield: slot.extraShield ?? 0,
+          },
+          enc.floorMin,
+          900 + idx,
+          CONTENT_PACK,
+        );
+        return sum + c.maxHp + c.shield;
+      }, 0);
+    for (const enc of batch8c) {
+      if (enc.kind !== 'normal') continue;
+      expect(enc.enemies[0]?.extraShield ?? 0, `${enc.id} front extraShield <= 4`).toBeLessThanOrEqual(4);
+      expect(enc.enemies[1]?.extraShield ?? 0, `${enc.id} back extraShield === 0`).toBe(0);
+      const eh = liveEncounterEffHp(enc);
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        const minEl = Math.min(
+          ...CODEX_DATASET.encounters
+            .filter((e) => e.kind === 'elite' && e.floorMin <= f && e.floorMax >= f)
+            .map(liveEncounterEffHp),
+        );
+        expect(eh, `Batch 8C F${String(f)} normal ${enc.id} effHp (${String(eh)}) < minElite (${String(minEl)})`).toBeLessThan(minEl);
+      }
+    }
   });
 });

@@ -1,6 +1,6 @@
 # 夜谱（Nightcodex）—— 兽谱内容设定集（CODEX）
 
-> 本文档为《夜谱》内容与机制设定总纲，与 [src/data/species.ts](../src/data/species.ts)、[src/data/skills.ts](../src/data/skills.ts)、[src/data/relics.ts](../src/data/relics.ts)、[src/data/affixes.ts](../src/data/affixes.ts) 及 [src/data/encounters.ts](../src/data/encounters.ts) 的 **Batch 5A+5B+5C+5D+6A+6B+7A+6C+7C+7B-Part2+8B+8A-Part1 84 兽 / 180 技能（每族 21 兽 = 7 普 / 7 罕 / 7 稀，五行 16~17 均齐；每族 42 技 + 12 通用技）/ 120 遗物 / 96 词条 / 150 遭遇**保持 100% 数值与 ID 同步。
+> 本文档为《夜谱》内容与机制设定总纲，与 [src/data/species.ts](../src/data/species.ts)、[src/data/skills.ts](../src/data/skills.ts)、[src/data/relics.ts](../src/data/relics.ts)、[src/data/affixes.ts](../src/data/affixes.ts) 及 [src/data/encounters.ts](../src/data/encounters.ts) 的 **Batch 5A+5B+5C+5D+6A+6B+7A+6C+7C+7B-Part2+8B+8A-Part1+8C 84 兽 / 180 技能（每族 21 兽 = 7 普 / 7 罕 / 7 稀，五行 16~17 均齐；每族 42 技 + 12 通用技）/ 120 遗物 / 96 词条 / 168 遭遇**保持 100% 数值与 ID 同步。
 
 ---
 
@@ -201,7 +201,7 @@ finalChance = clamp(rawChance, 5%, 95%)
 
 ## 六、全谱 84 兽名录总表（基础 24 兽 + Batch 4A 12 兽 + Batch 4B 12 兽 + Batch 6A 12 兽 + Batch 7A 12 兽 + Batch 8B 12 兽，每族 21 兽）
 
-> 以下字段与 [src/data/species.ts](../src/data/species.ts) 逐项一致，共收录 84 兽（每族 21 兽 = 7 普 / 7 罕 / 7 稀，五行 16~17 均齐；全部 84/84 均可于第 1~5 层 150 组遭遇中实遇结契）。注：下表「站位」列对应 `SpeciesDef.preferredRow`，仅为设计/遭遇编排与图鉴参考元数据，不覆写运行时站位（见 §2.2）。
+> 以下字段与 [src/data/species.ts](../src/data/species.ts) 逐项一致，共收录 84 兽（每族 21 兽 = 7 普 / 7 罕 / 7 稀，五行 16~17 均齐；全部 84/84 均可于第 1~5 层 168 组遭遇中实遇结契）。注：下表「站位」列对应 `SpeciesDef.preferredRow`，仅为设计/遭遇编排与图鉴参考元数据，不覆写运行时站位（见 §2.2）。
 
 | ID | 名称 | 族系 | 五行（弱点） | 稀有度 | 定位 | 站位 | 气血 | 攻击 | 防御 | 速度 | 预算 | 初始盾 | 基础结契 | 初始敌意 | 技能组（ID） | 固有弱点与稀有结契条件 |
 |---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
@@ -712,9 +712,9 @@ finalChance = clamp(rawChance, 5%, 95%)
 | `affix_vermilion_seal` | 丹印 | 稀有 | 血 +4、攻 +4、攻 +10%、防 -3、速 +3 | `bond`（在场结契 +5%） / `seal`（首挂 +1） | 丹砂古印疾落威赫，最大气血 +4、攻击 +4 且 +10%、速度 +3，防御 -3；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「印记」额外 +1 层。 |
 | `affix_bronze_echo` | 铜鸣 | 稀有 | 血 +10、血 +8%、攻 +4、攻 +10%、防 +2、速 -3 | `echo`（首挂 +1） | 古铜沉鸣厚积蓄震，最大气血 +10 且 +8%、攻击 +4 且 +10%、防御 +2，速度 -3；每战首次施加「回声」额外 +1 层。 |
 
-### 9.7 基础 80 组遭遇总览（1–80 号遭遇，全池 150 组完整收录）
+### 9.7 基础 80 组遭遇总览（1–80 号遭遇，全池 168 组完整收录）
 
-> 以下 80 组基础与 Batch 4–5C-2 遭遇（与下文 §11、§13、§15、§16、§17、§19 的 70 组扩编遭遇合为全池 150 组）与 [src/data/encounters.ts](../src/data/encounters.ts) 100% 同步。
+> 以下 80 组基础与 Batch 4–5C-2 遭遇（与下文 §11、§13、§15、§16、§17、§19、§21 的 88 组扩编遭遇合为全池 168 组）与 [src/data/encounters.ts](../src/data/encounters.ts) 100% 同步。
 
 | ID | 名称 | 层级 | 类型 | 权重 | 敌方编队（物种 / 缩放 / 额外盾） | 撤退 / 遗物选数（sim.ts 口径；实机普通房不掉落） |
 |---|---|---|---|---|---|---|
@@ -1127,3 +1127,30 @@ finalChance = clamp(rawChance, 5%, 95%)
 | `relic_pulse_bracelet` | 锁脉铜钏 | 战斗 | 罕见 | 任意族施加「封能」额外 `+2` 层 | 敌方开场敌意 `+10` | `[R69 F3][R70 P1-1]` 正名归类为战斗控场（去除矛盾 `bond` 标签与 `lore` 订契文案）并将开场敌意抬至 `+10`（`-5%` 严于普通 `哑铜短簪 -4%`）：跨族封能罕见档（`> 普通 哑铜短簪 +1`，`< 罕见 静澜玉坠 +4`），长时封锁强敌蓄势 |
 | `relic_seal_cord` | 篆石契绶 | 结契 | 稀有 | 刻印族施加「虚弱」额外 `+4` 层（5 层上限） | 敌方开场敌意 `+6` | 补齐刻印族叠弱结契稀有档（`> 罕见 青篆契印 +3 > 普通 碑纹契扣 +2`），四族稀有契绶代价全正交且单发逼近 5 层上限 |
 | `relic_soothe_chime` | 安魂玉磬 | 结契 | 稀有 | 敌方开场初始敌意 `-48` 点（最低降至 0，溢出转存缓冲） | 全队承受敌方攻击与回声伤害 `+6%`（叠加至多 +200% / ×3.00，含首领绝技与回声，不含腐蚀） | 补齐开场降敌意稀有档（`> 罕见 钝锋破凿 -24 > 普通 蚀露契带 -18`），大幅抹平常规夜兽敌意阻力拓宽结契窗口 |
+
+---
+
+## 二十一、Batch 8C 遭遇扩编名录（`150 → 168` 遭遇，`slice(150, 168)`，+18 组 F2–F5 跨族遭遇）
+
+> 以下 18 组新遭遇（F2 普通 +4 / F2–F3 跨层普通 +1 / F3 普通 +3 / F3 精锐 +1 / F3–F4 跨层普通 +4 / F4 普通 +2 / F4 精锐 +1 / F4–F5 跨层普通 +1 / F5 普通 +1；为全部 12 只 Batch 8B 新兽每只精确增补 3 场遭遇，单兽总遭遇由 1 场升至 4 场；纯追加于既有 `slice(0, 150)` 之后零改动既有遭遇；零新增 F1 遭遇、零新增 F3 首领、零新增 F5 精锐、既有 72 兽零跨层栖息漂移）与 [src/data/encounters.ts](../src/data/encounters.ts) 100% 同步，全部通过 168/168 全局唯一双敌配对、独立主槽与实机 `CONTENT_PACK.encounters` 100% 可达（`r21-encounter-reachability` 5/5 全绿）、R10 单调缩放、实机 `live-sim-bench N=1000` **`83/84` 实遇（含全部 12/12 Batch 8B 新兽）**、`N=2000` **`84/84` 全夜兽实遇**以及 OOS `N=40,000` 零白给房/零断崖门禁。
+
+| ID | 名称 | 层段 | 定位 | 权重 | 前排敌兽（缩放 / 额外盾） | 后排敌兽（缩放 / 额外盾） | 撤退 / 遗物选数（sim.ts 口径；实机普通房不掉落） |
+|---|---|---|---|---:|---|---|---|
+| `enc_f2_key_rill` | 铜钥暗涧 | F2 | 普通 | 8 | `seal_key` (`0.51` / +4) | `corrode_rill` (`0.47` / +0) | 可撤退 / 1 |
+| `enc_f2_mound_xiao` | 烽墩竹箫 | F2 | 普通 | 8 | `ember_mound` (`0.51` / +4) | `echo_xiao` (`0.47` / +0) | 可撤退 / 1 |
+| `enc_f2_niter_xiao` | 赤硝幽箫 | F2 | 普通 | 8 | `corrode_niter` (`0.51` / +4) | `echo_xiao` (`0.47` / +0) | 可撤退 / 1 |
+| `enc_f2_anvil_niter` | 寒砧赤硝 | F2 | 普通 | 8 | `corrode_niter` (`0.51` / +4) | `echo_anvil` (`0.47` / +0) | 可撤退 / 1 |
+| `enc_f23_hook_rill` | 炽钩寒涧 | F2–F3 | 普通 | 8 | `corrode_rill` (`0.51` / +4) | `ember_hook` (`0.47` / +0) | 可撤退 / 1 |
+| `enc_f3_key_mound` | 锈钥夯墩 | F3 | 普通 | 9 | `seal_key` (`0.52` / +4) | `ember_mound` (`0.49` / +0) | 可撤退 / 1 |
+| `enc_f34_anvil_rill` | 石砧暗涧 | F3–F4 | 普通 | 8 | `echo_anvil` (`0.52` / +2) | `corrode_rill` (`0.49` / +0) | 可撤退 / 1 |
+| `enc_f3_xiao_inkstone` | 寒箫石砚 | F3 | 普通 | 8 | `seal_inkstone` (`0.52` / +4) | `echo_xiao` (`0.49` / +0) | 可撤退 / 1 |
+| `enc_f4_hook_inkstone` | 铁钩墨砚 | F4 | 普通 | 8 | `seal_inkstone` (`0.54` / +4) | `ember_hook` (`0.49` / +0) | 可撤退 / 0 |
+| `enc_f3_fungus_mound` | 朽菌烽墩 | F3 | 普通 | 8 | `corrode_fungus` (`0.52` / +4) | `ember_mound` (`0.49` / +0) | 可撤退 / 1 |
+| `enc_f3_elite_fungus_cresset` | 幽菌火燎 | F3 | 精锐 | 14 | `corrode_fungus` (`0.58` / +18) | `echo_cresset` (`0.50` / +0) | 可撤退 / 2 |
+| `enc_f4_billow_inkstone` | 沧澜墨砚 | F4 | 普通 | 8 | `seal_inkstone` (`0.54` / +0) | `ember_billow` (`0.49` / +0) | 可撤退 / 0 |
+| `enc_f34_key_cresset` | 铜钥炽燎 | F3–F4 | 普通 | 8 | `seal_key` (`0.52` / +4) | `echo_cresset` (`0.49` / +0) | 可撤退 / 1 |
+| `enc_f34_billow_fungus` | 沧澜幽菌 | F3–F4 | 普通 | 8 | `ember_billow` (`0.52` / +0) | `corrode_fungus` (`0.46` / +0) | 可撤退 / 1 |
+| `enc_f34_hook_gate` | 炽钩古阙 | F3–F4 | 普通 | 8 | `seal_gate` (`0.52` / +0) | `ember_hook` (`0.48` / +0) | 可撤退 / 1 |
+| `enc_f4_elite_gate_anvil` | 古阙冷砧 | F4 | 精锐 | 18 | `seal_gate` (`0.58` / +2) | `echo_anvil` (`0.50` / +0) | 可撤退 / 2 |
+| `enc_f45_billow_niter` | 沸澜白硝 | F4–F5 | 普通 | 8 | `corrode_niter` (`0.54` / +2) | `ember_billow` (`0.46` / +0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f5_gate_cresset` | 断阙庭燎 | F5 | 普通 | 9 | `seal_gate` (`0.54` / +2) | `echo_cresset` (`0.46` / +0) | 不可撤退 / 0 |
