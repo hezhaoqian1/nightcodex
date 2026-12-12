@@ -17,6 +17,11 @@ interface Bounds2D {
   readonly maxY: number;
 }
 
+interface RecordedSubpath {
+  readonly pts: Array<readonly [number, number]>;
+  closed: boolean;
+}
+
 interface RecordedPathOp {
   readonly op: 'fill' | 'stroke';
   readonly geom: string;
@@ -26,6 +31,9 @@ interface RecordedPathOp {
   readonly strokeStyle: unknown;
   readonly globalAlpha: number;
   readonly lineWidth: number;
+  readonly lineCap: string;
+  readonly lineJoin: string;
+  readonly miterLimit: number;
   readonly bounds: Bounds2D;
   readonly strokeBounds: Bounds2D;
 }
@@ -117,6 +125,8 @@ function createWipeRecorder(opts: WipeRecorderOptions = {}): WipeGeometryRecorde
 
   let pathCmds: string[] = [];
   let pathVertices: Array<readonly [number, number]> = [];
+  let pathSubpaths: RecordedSubpath[] = [];
+  let activeSubpath: RecordedSubpath | null = null;
   let pathMinX = Number.POSITIVE_INFINITY;
   let pathMaxX = Number.NEGATIVE_INFINITY;
   let pathMinY = Number.POSITIVE_INFINITY;
@@ -163,6 +173,118 @@ function createWipeRecorder(opts: WipeRecorderOptions = {}): WipeGeometryRecorde
       pathVertices.push(pt);
     }
     return pt;
+  };
+
+  const computeExactStrokeBounds = (
+    subpaths: readonly RecordedSubpath[],
+    effLineWidth: number,
+    cap: string,
+    join: string,
+    ml: number,
+  ): Bounds2D => {
+    const half = effLineWidth * 0.5;
+    let sMinX = Number.POSITIVE_INFINITY;
+    let sMaxX = Number.NEGATIVE_INFINITY;
+    let sMinY = Number.POSITIVE_INFINITY;
+    let sMaxY = Number.NEGATIVE_INFINITY;
+    const expand = (x: number, y: number): void => {
+      if (x < sMinX) sMinX = x;
+      if (x > sMaxX) sMaxX = x;
+      if (y < sMinY) sMinY = y;
+      if (y > sMaxY) sMaxY = y;
+    };
+
+    for (const sp of subpaths) {
+      const pts: Array<readonly [number, number]> = [];
+      for (const pt of sp.pts) {
+        const prev = pts[pts.length - 1];
+        if (prev === undefined || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= 1e-6) {
+          pts.push(pt);
+        }
+      }
+      if (sp.closed && pts.length > 1) {
+        const first = pts[0]!;
+        const last = pts[pts.length - 1]!;
+        if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6) {
+          pts.pop();
+        }
+      }
+      const n = pts.length;
+      if (n === 0) continue;
+      if (n === 1) {
+        const [px, py] = pts[0]!;
+        expand(px - half, py - half);
+        expand(px + half, py + half);
+        continue;
+      }
+
+      for (let i = 0; i < n; i += 1) {
+        const [px, py] = pts[i]!;
+        if (!sp.closed && (i === 0 || i === n - 1)) {
+          const nb = i === 0 ? pts[1]! : pts[n - 2]!;
+          const dx = px - nb[0];
+          const dy = py - nb[1];
+          const len = Math.hypot(dx, dy);
+          if (len > 1e-6) {
+            const ux = dx / len;
+            const uy = dy / len;
+            const nx = -uy;
+            const ny = ux;
+            if (cap === 'square') {
+              expand(px + (ux + nx) * half, py + (uy + ny) * half);
+              expand(px + (ux - nx) * half, py + (uy - ny) * half);
+            } else if (cap === 'butt') {
+              expand(px + nx * half, py + ny * half);
+              expand(px - nx * half, py - ny * half);
+            } else {
+              expand(px - half, py - half);
+              expand(px + half, py + half);
+            }
+          } else {
+            expand(px - half, py - half);
+            expand(px + half, py + half);
+          }
+        } else {
+          const prev = pts[(i - 1 + n) % n]!;
+          const next = pts[(i + 1) % n]!;
+          const v1x = px - prev[0];
+          const v1y = py - prev[1];
+          const v2x = next[0] - px;
+          const v2y = next[1] - py;
+          const l1 = Math.hypot(v1x, v1y);
+          const l2 = Math.hypot(v2x, v2y);
+          if (l1 > 1e-6 && l2 > 1e-6) {
+            const u1x = v1x / l1;
+            const u1y = v1y / l1;
+            const u2x = v2x / l2;
+            const u2y = v2y / l2;
+            const dot = Math.max(-1, Math.min(1, -u1x * u2x + -u1y * u2y));
+            const sinHalf = Math.sqrt(Math.max(0, (1 - dot) * 0.5));
+            if (join === 'miter' && sinHalf > 1e-4 && 1 / sinHalf <= ml) {
+              const miterLen = half / sinHalf;
+              const bx = u1x - u2x;
+              const by = u1y - u2y;
+              const bl = Math.hypot(bx, by);
+              if (bl > 1e-6) {
+                expand(px + (bx / bl) * miterLen, py + (by / bl) * miterLen);
+              }
+            }
+          }
+          expand(px - half, py - half);
+          expand(px + half, py + half);
+        }
+      }
+    }
+
+    if (!Number.isFinite(sMinX)) {
+      return {
+        minX: pathMinX - half,
+        maxX: pathMaxX + half,
+        minY: pathMinY - half,
+        maxY: pathMaxY + half,
+      };
+    }
+    return { minX: sMinX, maxX: sMaxX, minY: sMinY, maxY: sMaxY };
   };
 
   const defaultGrad = {
@@ -298,26 +420,41 @@ function createWipeRecorder(opts: WipeRecorderOptions = {}): WipeGeometryRecorde
     beginPath() {
       pathCmds = [];
       pathVertices = [];
+      pathSubpaths = [];
+      activeSubpath = null;
       pathMinX = Number.POSITIVE_INFINITY;
       pathMaxX = Number.NEGATIVE_INFINITY;
       pathMinY = Number.POSITIVE_INFINITY;
       pathMaxY = Number.NEGATIVE_INFINITY;
     },
     closePath() {
+      if (activeSubpath !== null) {
+        activeSubpath.closed = true;
+      }
       if (recordGeom) {
         pathCmds.push('Z');
       }
     },
     moveTo(x: number, y: number) {
       checkFinite('moveTo', [x, y]);
-      const [wx, wy] = recordPoint(x, y, true);
+      const pt = recordPoint(x, y, true);
+      const [wx, wy] = pt;
+      activeSubpath = { pts: [pt], closed: false };
+      pathSubpaths.push(activeSubpath);
       if (recordGeom) {
         pathCmds.push(`M(${q(wx)},${q(wy)})`);
       }
     },
     lineTo(x: number, y: number) {
       checkFinite('lineTo', [x, y]);
-      const [wx, wy] = recordPoint(x, y, true);
+      const pt = recordPoint(x, y, true);
+      const [wx, wy] = pt;
+      if (activeSubpath === null) {
+        activeSubpath = { pts: [pt], closed: false };
+        pathSubpaths.push(activeSubpath);
+      } else {
+        activeSubpath.pts.push(pt);
+      }
       if (recordGeom) {
         pathCmds.push(`L(${q(wx)},${q(wy)})`);
       }
@@ -343,6 +480,9 @@ function createWipeRecorder(opts: WipeRecorderOptions = {}): WipeGeometryRecorde
           strokeStyle,
           globalAlpha,
           lineWidth,
+          lineCap,
+          lineJoin,
+          miterLimit,
           bounds,
           strokeBounds: bounds,
         });
@@ -354,8 +494,7 @@ function createWipeRecorder(opts: WipeRecorderOptions = {}): WipeGeometryRecorde
       const geom = recordGeom ? `STROKE:${pathCmds.join('|')}` : '';
       if (recordGeom) {
         geomOps.push(geom);
-        const padX = lineWidth * 0.5 * Math.abs(sx);
-        const padY = lineWidth * 0.5 * Math.abs(sy);
+        const effLineWidth = lineWidth * Math.max(Math.abs(sx), Math.abs(sy));
         pathOps.push({
           op: 'stroke',
           geom,
@@ -365,18 +504,22 @@ function createWipeRecorder(opts: WipeRecorderOptions = {}): WipeGeometryRecorde
           strokeStyle,
           globalAlpha,
           lineWidth,
+          lineCap,
+          lineJoin,
+          miterLimit,
           bounds: {
             minX: pathMinX,
             maxX: pathMaxX,
             minY: pathMinY,
             maxY: pathMaxY,
           },
-          strokeBounds: {
-            minX: pathMinX - padX,
-            maxX: pathMaxX + padX,
-            minY: pathMinY - padY,
-            maxY: pathMaxY + padY,
-          },
+          strokeBounds: computeExactStrokeBounds(
+            pathSubpaths,
+            effLineWidth,
+            lineCap,
+            lineJoin,
+            miterLimit,
+          ),
         });
       }
     },
@@ -425,10 +568,18 @@ function createWipeRecorder(opts: WipeRecorderOptions = {}): WipeGeometryRecorde
       } else if (delta <= 0) {
         delta += Math.PI * 2;
       }
-      const samples = 16;
+      const samples = 24;
+      if (activeSubpath === null) {
+        activeSubpath = { pts: [], closed: false };
+        pathSubpaths.push(activeSubpath);
+      }
       for (let i = 0; i <= samples; i += 1) {
         const a = startAngle + (delta * i) / samples;
-        recordPoint(x + Math.cos(a) * radius, y + Math.sin(a) * radius, false);
+        const pt = recordPoint(x + Math.cos(a) * radius, y + Math.sin(a) * radius, false);
+        activeSubpath.pts.push(pt);
+      }
+      if (Math.abs(delta) >= Math.PI * 2 - 1e-4) {
+        activeSubpath.closed = true;
       }
       if (recordGeom) {
         const [wx, wy] = toWorld(x, y);
@@ -778,22 +929,29 @@ describe('Stage 7 R21A — 1F–5F Calligraphic Wipe Curtain Floor Motifs, Atmos
       }
     }
 
-    // 3. Extreme tiny viewports: 60x60 stays strictly inside safePad, 32x32 skips crest cleanly with 0 errors
+    // 3. Extreme tiny viewports: minimum guaranteed-draw viewport (60x60 when safePadding <= 18)
+    //    must emit non-vacuous crest strokes strictly inside safePad; 32x32 skips crest cleanly with 0 errors
+    const minCrestDim = Math.max(60, 2 * (VIEWPORT.safePadding + 12));
     for (const floor of floors) {
       for (const isBoss of [false, true]) {
         const tiny60Dir = new BattleEntranceDirector();
         tiny60Dir.start(makeStartOptions({ isBoss, floor, seed: 20261221 }));
         advanceToWipePeak(tiny60Dir, isBoss);
         const rec60 = createWipeRecorder();
-        tiny60Dir.drawOverlay(rec60.ctx, 60, 60);
+        tiny60Dir.drawOverlay(rec60.ctx, minCrestDim, minCrestDim);
         expect(rec60.getSaveDepth()).toBe(0);
         expect(rec60.nonFinite).toEqual([]);
         expect(rec60.domainErrors).toEqual([]);
-        for (const cs of rec60.pathOps.filter((op) => op.op === 'stroke').slice(2)) {
+        const crest60 = rec60.pathOps.filter((op) => op.op === 'stroke').slice(2);
+        expect(
+          crest60.length,
+          `${minCrestDim}x${minCrestDim} B=${isBoss} F${floor} must draw non-vacuous crest strokes`,
+        ).toBeGreaterThanOrEqual(isBoss ? 4 : 2);
+        for (const cs of crest60) {
           expect(cs.strokeBounds.minX).toBeGreaterThanOrEqual(VIEWPORT.safePadding);
-          expect(cs.strokeBounds.maxX).toBeLessThanOrEqual(60 - VIEWPORT.safePadding);
+          expect(cs.strokeBounds.maxX).toBeLessThanOrEqual(minCrestDim - VIEWPORT.safePadding);
           expect(cs.strokeBounds.minY).toBeGreaterThanOrEqual(VIEWPORT.safePadding);
-          expect(cs.strokeBounds.maxY).toBeLessThanOrEqual(60 - VIEWPORT.safePadding);
+          expect(cs.strokeBounds.maxY).toBeLessThanOrEqual(minCrestDim - VIEWPORT.safePadding);
         }
 
         const tiny32Dir = new BattleEntranceDirector();
@@ -807,6 +965,23 @@ describe('Stage 7 R21A — 1F–5F Calligraphic Wipe Curtain Floor Motifs, Atmos
         expect(rec32.pathOps.filter((op) => op.op === 'stroke')).toHaveLength(2);
       }
     }
+
+    // 4. Verify recorder strokeBounds accounts for miterLimit & square lineCap (non-naive bounds check)
+    const probeRec = createWipeRecorder();
+    probeRec.ctx.lineWidth = 4;
+    probeRec.ctx.lineJoin = 'miter';
+    probeRec.ctx.miterLimit = 2.5;
+    probeRec.ctx.lineCap = 'square';
+    probeRec.ctx.beginPath();
+    probeRec.ctx.moveTo(0, 10);
+    probeRec.ctx.lineTo(10, 0);
+    probeRec.ctx.lineTo(20, 10);
+    probeRec.ctx.stroke();
+    const miterOp = probeRec.pathOps[0]!;
+    // 90-degree apex at (10, 0) projects miter tip to y = -2 * sqrt(2) ~= -2.828 (strictly past naive -2.0)
+    expect(miterOp.strokeBounds.minY).toBeCloseTo(-2 * Math.SQRT2, 4);
+    // Square caps at 45-degree endpoints (0, 10) and (20, 10) project maxY to 10 + 2 * sqrt(2) (strictly past naive 12.0)
+    expect(miterOp.strokeBounds.maxY).toBeCloseTo(10 + 2 * Math.SQRT2, 4);
   });
 
   it('executes non-vacuous polyline L(...) fallback on 5F wipe peak seam under BOTH omitArc and throwOnArcCall (distinct from floor: undefined and 1F..4F)', () => {

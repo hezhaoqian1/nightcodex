@@ -35,6 +35,7 @@ export const SANCTUARY_DIFFICULTIES: readonly DifficultyDef[] = [
     enemyScaleBp: 10000,
     enemyExtraShield: 0,
     floorHostilityStart: 0,
+    maxFloors: 5,
   },
   {
     id: 'ashen',
@@ -44,6 +45,7 @@ export const SANCTUARY_DIFFICULTIES: readonly DifficultyDef[] = [
     enemyScaleBp: 11200,
     enemyExtraShield: 3,
     floorHostilityStart: 5,
+    maxFloors: 5,
     badgeLabel: '敌强 +12%',
   },
   {
@@ -54,6 +56,7 @@ export const SANCTUARY_DIFFICULTIES: readonly DifficultyDef[] = [
     enemyScaleBp: 12500,
     enemyExtraShield: 6,
     floorHostilityStart: 10,
+    maxFloors: 5,
     badgeLabel: '敌强 +25%',
   },
 ];
@@ -172,7 +175,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 12 },
     title: '灰烬深夜',
     conditionLabel: '兽谱累计入谱 12 种夜兽',
-    detail: '深夜试炼档：敌强 +12%、敌方初始护盾 +3、每层起始敌意 +5。',
+    detail: '解锁深夜试炼「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。',
   },
 
   // =========================================================================
@@ -279,7 +282,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 30 },
     title: '夜渡油灯',
     conditionLabel: '兽谱累计入谱 30 种夜兽（中阶入谱里程碑）',
-    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点，多件开场充能叠加至多 4/4），过层休整回血削减 7%（基础 20%，叠加下限 0% 不扣血）。',
+    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点，多件开场充能叠加至多 4/4），过层休整回血削减 7%（存活基础 20%、下限 0% 不扣血；倒地复苏同受影响，基础 25%、钳制 5%–75%）。',
   },
   {
     id: 'starter_echo_flint',
@@ -310,7 +313,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 36 },
     title: '止息玉符',
     conditionLabel: '兽谱累计入谱 36 种夜兽（进阶入谱里程碑）',
-    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层（受 5 层上限约束），过层休整回血削减 9%（基础 20%，叠加下限 0% 不扣血）。',
+    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层（受 5 层上限约束），过层休整回血削减 9%（存活基础 20%、下限 0% 不扣血；倒地复苏同受影响，基础 25%、钳制 5%–75%）。',
   },
   {
     id: 'starter_corrode_mire',

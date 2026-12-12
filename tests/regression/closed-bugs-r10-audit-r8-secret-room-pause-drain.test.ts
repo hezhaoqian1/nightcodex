@@ -64,6 +64,7 @@ import {
 import { validateSettlementUnlockContracts } from '../../tools/playtest/campaign';
 import {
   PASSIVE_PROBE_SCRIPT,
+  aggregateProbeTelemetry,
   pausePerfRecording,
   resumePerfRecording,
   resumePerfRecordingWithStatus,
@@ -71,9 +72,14 @@ import {
   type DomSnapshot,
   type FramePacingSummary,
   type LongTaskSummary,
+  type ProbeTelemetrySegment,
   type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
-import { parseCliArgs, resolveModeSummary } from '../../tools/playtest/run';
+import {
+  formatCampaignSuiteHeaderLines,
+  parseCliArgs,
+  resolveModeSummary,
+} from '../../tools/playtest/run';
 import {
   BattleUiMirror,
   chooseBestShrineOptionIndex,
@@ -4373,5 +4379,184 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     } finally {
       pactModal.destroy();
     }
+  });
+
+  it('Red-Team b49fd67 [P2]: waitResumeSettled settles immediately and clears its timeout when pausePerfRecording (depth=1) or resetPerfBuffers switches epoch', async () => {
+    vi.useFakeTimers();
+    const h = createProbeRuntimeHarness({ stallRaf: true, autoTickRafOnScreenshot: false });
+    const probe = h.getProbe();
+
+    // (1) Epoch switch via pausePerfRecording() at pauseDepth === 1
+    await pausePerfRecording(h.page);
+    h.advanceNow(50);
+    let pauseSettled = false;
+    const waitAcrossPause = resumePerfRecordingWithStatus(h.page, 5000).then((res) => {
+      pauseSettled = true;
+      return res;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pauseSettled).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await pausePerfRecording(h.page);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pauseSettled).toBe(true);
+    await expect(waitAcrossPause).resolves.toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(probe.getPerfPauseState!().resumeTimeoutCount).toBe(0);
+
+    // (2) Epoch switch via resetPerfBuffers()
+    h.advanceNow(30);
+    let resetSettled = false;
+    const waitAcrossReset = resumePerfRecordingWithStatus(h.page, 5000).then((res) => {
+      resetSettled = true;
+      return res;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resetSettled).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
+
+    probe.resetPerfBuffers();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resetSettled).toBe(true);
+    await expect(waitAcrossReset).resolves.toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(probe.getPerfPauseState!().resumeTimeoutCount).toBe(0);
+  });
+
+  it('Red-Team b49fd67 [P2]: aggregateProbeTelemetry enforces identical single/multi-segment sanitization (resumeTimeoutCount, totalFrames, medianMs) and avoids argument stack overflow on large rawFrames', () => {
+    const mkSeg = (overrides?: {
+      readonly framePacing?: Partial<FramePacingSummary>;
+      readonly resumeTimeoutCount?: number;
+      readonly gameplayFrameDeltas?: number[];
+      readonly bootFrameDeltas?: number[];
+    }): ProbeTelemetrySegment => ({
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 60,
+        medianMs: 16.67,
+        effectiveHz: 60,
+        maxFrameMs: 18,
+        p95Ms: 17.5,
+        p99Ms: 17.8,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 1.33,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+        ...overrides?.framePacing,
+      },
+      longTasks: {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
+      battleEntries: [],
+      resumeTimeoutCount: overrides?.resumeTimeoutCount ?? 0,
+      rawFrames: {
+        gameplayFrameDeltas: overrides?.gameplayFrameDeltas ?? [16.67, 16.67, 16.67],
+        bootFrameDeltas: overrides?.bootFrameDeltas ?? [],
+      },
+    });
+
+    // Single-segment NaN / negative / Infinity resumeTimeoutCount MUST sanitize to 0 (matching multi-segment)
+    expect(aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: Number.NaN })]).resumeTimeoutCount).toBe(0);
+    expect(aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: -4 })]).resumeTimeoutCount).toBe(0);
+    expect(
+      aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: Number.POSITIVE_INFINITY })]).resumeTimeoutCount,
+    ).toBe(0);
+
+    // Single-segment NaN / non-finite / negative totalFrames & invalid medianMs MUST emit segmentHzDriftWarning
+    expect(
+      aggregateProbeTelemetry([mkSeg({ framePacing: { totalFrames: Number.NaN } })]).segmentHzDriftWarning,
+    ).toBeDefined();
+    expect(
+      aggregateProbeTelemetry([mkSeg({ framePacing: { totalFrames: Number.POSITIVE_INFINITY } })])
+        .segmentHzDriftWarning,
+    ).toBeDefined();
+    expect(
+      aggregateProbeTelemetry([mkSeg({ framePacing: { medianMs: Number.NaN } })]).segmentHzDriftWarning,
+    ).toBeDefined();
+    expect(
+      aggregateProbeTelemetry([mkSeg({ framePacing: { medianMs: -1 } })]).segmentHzDriftWarning,
+    ).toBeDefined();
+    expect(
+      aggregateProbeTelemetry([mkSeg({ framePacing: { medianMs: 0 } })]).segmentHzDriftWarning,
+    ).toBeDefined();
+
+    // Multi-segment invalid medianMs / NaN totalFrames MUST match single-segment & emit segmentHzDriftWarning
+    expect(
+      aggregateProbeTelemetry([
+        mkSeg({ framePacing: { medianMs: Number.NaN } }),
+        mkSeg(),
+      ]).segmentHzDriftWarning,
+    ).toBeDefined();
+    expect(
+      aggregateProbeTelemetry([
+        mkSeg({ framePacing: { medianMs: -5 } }),
+        mkSeg(),
+      ]).segmentHzDriftWarning,
+    ).toBeDefined();
+    expect(
+      aggregateProbeTelemetry([
+        mkSeg({ framePacing: { totalFrames: Number.POSITIVE_INFINITY } }),
+        mkSeg(),
+      ]).segmentHzDriftWarning,
+    ).toBeDefined();
+
+    // Large rawFrames (160,000 frames) MUST NOT throw RangeError: Maximum call stack size exceeded
+    const largeDeltas = new Array<number>(160_000).fill(16.67);
+    const largeAgg = aggregateProbeTelemetry([
+      mkSeg({ framePacing: { totalFrames: largeDeltas.length }, gameplayFrameDeltas: largeDeltas }),
+      mkSeg({ framePacing: { totalFrames: 3 }, gameplayFrameDeltas: [16.67, 16.67, 16.67] }),
+    ]);
+    expect(largeAgg.framePacing.totalFrames).toBe(160_003);
+    expect(largeAgg.segmentHzDriftWarning).toBeUndefined();
+  });
+
+  it('Red-Team b49fd67 [P2]: --campaign --motion=both human-readable suite header emits suite-level PerfNote lines', () => {
+    const env = {
+      gitSha: 'b49fd67',
+      chromeVersion: 'Chrome/134.0',
+      gpuDisabled: true,
+      rendererMode: 'software-60hz' as const,
+      viewport: '1280x720',
+      devicePixelRatio: 1,
+      measuredHz: 60,
+    };
+    const notes = [
+      'campaign-suite (cross-motion): screenshotsEnabled=true [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] — run without --screenshots for canonical perf comparisons',
+      'campaign-suite (cross-motion): mixed screenshotsEnabled across runs',
+    ];
+    const lines = formatCampaignSuiteHeaderLines(env, notes);
+    expect(lines[0]).toContain('Environment: git=b49fd67');
+    expect(lines.slice(1)).toEqual([
+      `PerfNote: ${notes[0]}`,
+      `PerfNote: ${notes[1]}`,
+    ]);
+    expect(formatCampaignSuiteHeaderLines(env, [])).toHaveLength(1);
+
+    // Verify run.ts's `campaigns.length > 1` human-readable branch actually wires campaignPerfComparabilityNotes
+    const runSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'tools/playtest/run.ts'),
+      'utf8',
+    );
+    expect(runSrc).toMatch(
+      /if\s*\(\s*campaigns\.length\s*>\s*1\s*\)\s*\{\s*for\s*\(\s*const\s+line\s+of\s+formatCampaignSuiteHeaderLines\(\s*campaignEnv,\s*campaignPerfComparabilityNotes,\s*\)\s*\)/,
+    );
   });
 });

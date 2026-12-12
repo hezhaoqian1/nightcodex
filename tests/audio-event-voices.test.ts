@@ -1400,11 +1400,20 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
         });
         const twoMsResult = entry.invoke(twoMsHarness.resources);
         assertVoiceSpecCompliance(twoMsHarness, twoMsResult, entry.maxPeakGain);
+        if (shortHarness.ctx.createdBufferSources.length > 0) {
+          expect(
+            twoMsHarness.ctx.createdBufferSources.length,
+            `${entry.name} R25-7: 2ms buffer must actually allocate noise sources when 15ms buffer does`,
+          ).toBeGreaterThan(0);
+        }
+        let checkedGainEvents = 0;
+        let checkedFilterEvents = 0;
         for (const bufSrc of twoMsHarness.ctx.createdBufferSources) {
           const bufEnd = (bufSrc.startTime ?? 0.25) + (bufSrc.startDuration ?? 0.002) + 1e-6;
           for (const target of bufSrc.connections) {
             if (target instanceof MockBiquadFilterNode) {
               for (const ev of target.frequency.events) {
+                checkedFilterEvents += 1;
                 expect(
                   ev.time,
                   `${entry.name} R24-3: 2ms buffer filter sweep must not exceed buffer end`,
@@ -1413,6 +1422,7 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
               for (const gainTarget of target.connections) {
                 if (gainTarget instanceof MockGainNode) {
                   for (const ev of gainTarget.gain.events) {
+                    checkedGainEvents += 1;
                     expect(
                       ev.time,
                       `${entry.name} R24-3: 2ms buffer gain ramp must not exceed buffer end`,
@@ -1420,8 +1430,37 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
                   }
                 }
               }
+            } else if (target instanceof MockGainNode) {
+              for (const ev of target.gain.events) {
+                checkedGainEvents += 1;
+                expect(
+                  ev.time,
+                  `${entry.name} R24-3: 2ms buffer direct gain ramp must not exceed buffer end`,
+                ).toBeLessThanOrEqual(bufEnd);
+              }
+              for (const filterTarget of target.connections) {
+                if (filterTarget instanceof MockBiquadFilterNode) {
+                  for (const ev of filterTarget.frequency.events) {
+                    checkedFilterEvents += 1;
+                    expect(
+                      ev.time,
+                      `${entry.name} R24-3: 2ms buffer post-gain filter sweep must not exceed buffer end`,
+                    ).toBeLessThanOrEqual(bufEnd);
+                  }
+                }
+              }
             }
           }
+        }
+        if (twoMsHarness.ctx.createdBufferSources.length > 0) {
+          expect(
+            checkedGainEvents,
+            `${entry.name} R25-7: 2ms buffer verification must inspect >= 1 gain envelope event (no vacuous pass)`,
+          ).toBeGreaterThan(0);
+          expect(
+            checkedFilterEvents,
+            `${entry.name} R25-7: 2ms buffer verification must inspect >= 1 filter frequency event (no vacuous pass)`,
+          ).toBeGreaterThan(0);
         }
       });
 

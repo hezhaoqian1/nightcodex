@@ -583,12 +583,47 @@ export function mountSettlementOverlay(
     return computed;
   };
 
+  const isNodeDetached = (el: unknown): boolean => {
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected !== false) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const seen = new Set<unknown>();
+    let cur: unknown = getNextParent(el);
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      if (typeof document !== 'undefined' && cur === document) {
+        return false;
+      }
+      try {
+        if ((cur as { readonly nodeType?: unknown }).nodeType === 9) {
+          return false;
+        }
+        if ((cur as { readonly isConnected?: unknown }).isConnected === true) {
+          return false;
+        }
+      } catch {
+        // Ignore throwing getters on restricted stubs.
+      }
+      cur = getNextParent(cur);
+      depth += 1;
+    }
+    return true;
+  };
+
   const isElementVisible = (
     el: unknown,
     styleCache?: Map<unknown, CSSStyleDeclaration | null>,
   ): boolean => {
     try {
-      if (isNonElementNode(el)) {
+      if (isNonElementNode(el) || isNodeDetached(el)) {
         return false;
       }
       try {
@@ -880,18 +915,11 @@ export function mountSettlementOverlay(
         if (
           activeDialog !== null &&
           activeDialog !== card &&
+          scan.activeDialogIdx < 0 &&
           isElementVisible(activeDialog, styleCache)
         ) {
-          if (scan.activeDialogIdx < 0) {
-            const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
-            return allowSameZEarlierActive ? otherZ >= selfZ : otherZ > selfZ;
-          }
-          if (allowSameZEarlierActive) {
-            const { selfZ, otherZ } = compareAgainstDialog(activeDialog, scan.boundary);
-            if (otherZ >= selfZ) {
-              return true;
-            }
-          }
+          const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
+          return allowSameZEarlierActive ? otherZ >= selfZ : otherZ > selfZ;
         }
         return false;
       }

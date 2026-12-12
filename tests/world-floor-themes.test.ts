@@ -2889,7 +2889,9 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
           op.op === 'fill' &&
           op.style === PALETTE.amberPrimary &&
           op.alpha !== undefined &&
-          op.alpha < 1
+          op.alpha < 1 &&
+          idx > 0 &&
+          rec.ops[idx - 1]!.op === 'arc'
         ) {
           auraAlphas.push(op.alpha);
         }

@@ -962,10 +962,14 @@ function readOwnOptionValue<T>(options: unknown, key: string): T | undefined {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     return undefined;
   }
-  if (!Object.prototype.hasOwnProperty.call(options, key)) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(options, key)) {
+      return undefined;
+    }
+    return (options as Record<string, unknown>)[key] as T;
+  } catch {
     return undefined;
   }
-  return (options as Record<string, unknown>)[key] as T;
 }
 /** WuXing-tinted jade-bell lowpass base cutoff and hard ceiling for `heal` (Hz). */
 const HEAL_BASE_LP_HZ = 1800;
@@ -2769,6 +2773,9 @@ export class NightcodexAudio {
 
   /** Plays the nocturnal flagstone staircase descent & deeper-chamber arrival cue (throttled 65ms + anti-stacked + gentle duck). */
   public playFloorDescendSfx(options?: FloorDescendVoiceOptions, delaySec?: number): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
     const ownFloor = readOwnOptionValue<FloorDescendVoiceOptions['floor']>(options, 'floor');
     const ownIsBossFloor = readOwnOptionValue<FloorDescendVoiceOptions['isBossFloor']>(
       options,
@@ -2802,6 +2809,9 @@ export class NightcodexAudio {
 
   /** Plays the nocturnal bronze gauntlet ritual bell for Elite Trial enter/accept/decline cues (throttled 65ms + anti-stacked + gentle duck). */
   public playEliteTrialSfx(options?: EliteTrialVoiceOptions, delaySec?: number): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
     const ownKind = readOwnOptionValue<EliteTrialVoiceOptions['kind']>(options, 'kind');
     const ownGainScale = readOwnOptionValue<EliteTrialVoiceOptions['gainScale']>(
       options,
@@ -2830,6 +2840,9 @@ export class NightcodexAudio {
 
   /** Plays the jade/bronze Relic Synergy resonance (2-piece) or peak (3-piece) harmonic chime with static filter cache reuse. */
   public playRelicSynergySfx(options?: RelicSynergyVoiceOptions, delaySec?: number): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
     const ownTier = readOwnOptionValue<RelicSynergyVoiceOptions['tier']>(options, 'tier');
     const ownGainScale = readOwnOptionValue<RelicSynergyVoiceOptions['gainScale']>(
       options,
@@ -2891,6 +2904,9 @@ export class NightcodexAudio {
 
   /** Plays the tactile flint-ignition & warm amber lantern bloom on run restart/relight with static filter cache reuse. */
   public playRunRelightSfx(options?: RunRelightVoiceOptions, delaySec?: number): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
     const ownGainScale = readOwnOptionValue<RunRelightVoiceOptions['gainScale']>(
       options,
       'gainScale',

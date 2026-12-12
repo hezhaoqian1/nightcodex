@@ -17,7 +17,7 @@ import {
 } from './cdp';
 import { resolveBattleEntranceTimings, waitForAppReady, waitForDomSync } from './playthrough';
 import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReadyAndAnchor, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank, type FramePacingSummary, type LongTaskSummary } from './probe';
-import { BattleUiMirror, DIR_TO_KEY, bfsPath, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
+import { BattleUiMirror, DIR_TO_KEY, bfsPath, computeBattleTabPresses, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
 
 type CaptureBossId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_warden_brazier' | 'f5_abyss_fume';
 interface CaptureBossProfile {
@@ -218,9 +218,9 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     battle.enemies.some((e, i) => i > 0 && e.hp > 0);
   const livingIndices: number[] = [];
   for (let i = 0; i < battle.enemies.length; i += 1) {
-    if ((battle.enemies[i]?.hp ?? 0) > 0) livingIndices.push(i);
+    const foe = battle.enemies[i];
+    if (foe != null && Number.isFinite(foe.hp) && foe.hp > 0) livingIndices.push(i);
   }
-  const curLivingPos = Math.max(0, livingIndices.indexOf(selectedIdx));
 
   let bestPlan: BotActionPlan | null = null;
   let bestNextSelectedIdx = selectedIdx;
@@ -234,43 +234,115 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
       slot.def?.target === 'self' ||
       slot.def?.target === 'ally_all' ||
       slot.def?.target === 'ally_active';
-    const candidateTargets = isTargetIndependent || livingIndices.length <= 1
-      ? [selectedIdx]
-      : livingIndices;
+    const candidateTargets =
+      isTargetIndependent || livingIndices.length <= 1 ? [selectedIdx] : livingIndices;
 
     for (const desiredTargetIdx of candidateTargets) {
-      const desiredPos = livingIndices.indexOf(desiredTargetIdx);
-      const tabCount =
-        desiredTargetIdx === selectedIdx || desiredPos < 0 || livingIndices.length < 2
-          ? 0
-          : (desiredPos - curLivingPos + livingIndices.length) % livingIndices.length;
-      const nextManualTarget = tabCount > 0 ? true : mirror.hasManualTargetSelection;
-      const targetIndex = resolveSkillDispatchTargetIndex({
-        ...(slot.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-        selectedTargetIndex: desiredTargetIdx,
-        hasManualTargetSelection: nextManualTarget,
-      });
-      const simInput: SimInput = {
-        type: 'use_skill',
-        skillIndex: slot.skillIndex,
-        ...(targetIndex !== undefined ? { targetIndex } : {}),
-      };
-      const preview = step(state, simInput, CONTENT_PACK);
-      if (preview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+      const targetAttempts: Array<{
+        readonly tabCount: number;
+        readonly nextManualTarget: boolean;
+      }> = [];
 
-      const { score: rawScore, interruptedNow } = scoreBossBattlePreview(state, preview, wantsClearAddsNow);
-      const score = rawScore - tabCount * 2;
-      if (score > bestScore) {
-        bestScore = score;
-        bestNextSelectedIdx = desiredTargetIdx;
-        bestNextManualTarget = nextManualTarget;
-        bestActiveInterruptsNow = interruptedNow;
-        const keys = tabCount > 0 ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode] : [slot.keyCode];
-        bestPlan = {
-          keys,
-          simInput,
-          reason: tabCount > 0 ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}` : `cast_${slot.skillId}_${slot.keyCode}`,
+      if (isTargetIndependent || livingIndices.length < 2) {
+        targetAttempts.push({
+          tabCount: 0,
+          nextManualTarget: mirror.hasManualTargetSelection,
+        });
+      } else if (desiredTargetIdx === selectedIdx) {
+        targetAttempts.push({
+          tabCount: 0,
+          nextManualTarget: mirror.hasManualTargetSelection,
+        });
+        // Mirror `[R105-Play-1]`: when unlocked with `rowTarget === 'back'` and >=2 living foes,
+        // evaluate BOTH 0-Tab auto-back-snipe (`nextManualTarget = false`) AND manual-lock via
+        // `computeBattleTabPresses` (`1` Tab under front-vs-back divergence, else `livingIndices.length`).
+        if (slot.rowTarget === 'back' && !mirror.hasManualTargetSelection) {
+          const lockTabCount = computeBattleTabPresses(
+            state,
+            battle.enemies,
+            selectedIdx,
+            selectedIdx,
+            false,
+          );
+          if (lockTabCount > 0) {
+            targetAttempts.push({
+              tabCount: lockTabCount,
+              nextManualTarget: true,
+            });
+          }
+        }
+      } else {
+        const cycleTabCount = computeBattleTabPresses(
+          state,
+          battle.enemies,
+          selectedIdx,
+          desiredTargetIdx,
+          mirror.hasManualTargetSelection,
+        );
+        if (cycleTabCount > 0) {
+          targetAttempts.push({
+            tabCount: cycleTabCount,
+            nextManualTarget: true,
+          });
+        }
+      }
+
+      for (const { tabCount, nextManualTarget } of targetAttempts) {
+        const isSameTargetBackLock =
+          desiredTargetIdx === selectedIdx &&
+          slot.rowTarget === 'back' &&
+          nextManualTarget &&
+          !mirror.hasManualTargetSelection;
+        const targetIndex = resolveSkillDispatchTargetIndex({
+          ...(slot.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+          selectedTargetIndex: desiredTargetIdx,
+          hasManualTargetSelection: nextManualTarget,
+        });
+        const simInput: SimInput = {
+          type: 'use_skill',
+          skillIndex: slot.skillIndex,
+          ...(targetIndex !== undefined ? { targetIndex } : {}),
         };
+        const preview = step(state, simInput, CONTENT_PACK);
+        if (preview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+
+        const { score: rawScore, interruptedNow } = scoreBossBattlePreview(
+          state,
+          preview,
+          wantsClearAddsNow,
+        );
+        // Only spend a manual front-lock on a `rowTarget === 'back'` skill when it is tactically
+        // decisive (charging boss, interrupts charge, or KOs the locked target) so normal turns do not
+        // permanently forfeit auto-back-snipe over minor front-shield chip damage.
+        if (
+          isSameTargetBackLock &&
+          charging === null &&
+          !interruptedNow &&
+          (preview.battle?.enemies[selectedIdx]?.hp ?? 0) > 0
+        ) {
+          continue;
+        }
+        // Pressing [Tab] costs 0 turns/HP; keep a small tiebreaker favoring 0-Tab (and fewer Tabs on equal score)
+        // without artificially penalizing `[R105-Play-1]` 2-Tab divergence cycles relative to 1-Tab cycles.
+        const score = rawScore - (tabCount > 0 ? 2 : 0) - tabCount * 0.01;
+        if (score > bestScore) {
+          bestScore = score;
+          bestNextSelectedIdx = desiredTargetIdx;
+          bestNextManualTarget = nextManualTarget;
+          bestActiveInterruptsNow = interruptedNow;
+          const keys =
+            tabCount > 0
+              ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode]
+              : [slot.keyCode];
+          bestPlan = {
+            keys,
+            simInput,
+            reason:
+              tabCount > 0
+                ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}`
+                : `cast_${slot.skillId}_${slot.keyCode}`,
+          };
+        }
       }
     }
   }
@@ -381,8 +453,21 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     if (benchIdx >= 0) return makeSwitch(benchIdx, 'switch_fallback');
     const fallbackSlot = getActiveSkillSlots(active)[0];
     if (fallbackSlot !== undefined) {
+      const fallbackTargetIndex = resolveSkillDispatchTargetIndex({
+        ...(fallbackSlot.rowTarget !== undefined ? { skillRowTarget: fallbackSlot.rowTarget } : {}),
+        selectedTargetIndex: selectedIdx,
+        hasManualTargetSelection: mirror.hasManualTargetSelection,
+      });
       mirror.lastActionWasSwitch = false;
-      return { keys: [fallbackSlot.keyCode], simInput: { type: 'use_skill', skillIndex: fallbackSlot.skillIndex }, reason: `cast_fallback_${fallbackSlot.skillId}` };
+      return {
+        keys: [fallbackSlot.keyCode],
+        simInput: {
+          type: 'use_skill',
+          skillIndex: fallbackSlot.skillIndex,
+          ...(fallbackTargetIndex !== undefined ? { targetIndex: fallbackTargetIndex } : {}),
+        },
+        reason: `cast_fallback_${fallbackSlot.skillId}`,
+      };
     }
     throw new Error('decideBossBattleAction: no legal skill or living bench member available');
   }

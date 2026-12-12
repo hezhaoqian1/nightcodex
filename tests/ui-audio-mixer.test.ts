@@ -4451,6 +4451,63 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       ).toBe(1);
       partySlotBtn.children.pop();
 
+      // 3h. R25-5: Text nodes (nodeType: 3) and classList-only stubs must be treated as DOM-like and require badge class
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      partyStrip.dispatch('mouseover', {
+        target: { closest: (sel: string) => (sel === '.nc-eot-badge' ? { nodeType: 3, parentElement: partySlotBtn } : null) },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R25-5: closest() returning contained Text node (nodeType: 3) must NOT bypass badge class check',
+      ).toBe(false);
+
+      partyStrip.dispatch('mouseover', {
+        target: {
+          closest: (sel: string) =>
+            sel === '.nc-eot-badge'
+              ? { parentElement: partySlotBtn, classList: { contains: () => false, add: () => {}, remove: () => {} } }
+              : null,
+        },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R25-5: closest() returning contained classList-only non-badge stub must NOT close popover',
+      ).toBe(false);
+
+      partyStrip.dispatch('mouseover', {
+        target: {
+          closest: (sel: string) =>
+            sel === '.nc-eot-badge'
+              ? { classList: { contains: () => false, add: () => {}, remove: () => {} } }
+              : null,
+        },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R25-5: closest() returning detached classList-only stub must NOT close popover',
+      ).toBe(false);
+
+      // 3i. R25-6: hasCssClassToken must NOT treat non-whitespace ASCII control chars (\x00, \x0b, \x1f) as delimiters
+      const ctrlClassEl = new FakeElement('span');
+      (ctrlClassEl as unknown as { classList: unknown }).classList = undefined;
+      partySlotBtn.appendChild(ctrlClassEl);
+      for (const badClassName of ['foo\x00nc-eot-badge', 'foo\x0bnc-eot-badge', 'foo\x1fnc-eot-badge']) {
+        ctrlClassEl.className = badClassName;
+        partyStrip.dispatch('mouseover', { target: ctrlClassEl });
+        expect(
+          partyAffixPopover.hidden,
+          `R25-6: control-char separated className ${JSON.stringify(badClassName)} must NOT match nc-eot-badge`,
+        ).toBe(false);
+      }
+      ctrlClassEl.className = 'foo\tnc-eot-badge\n';
+      partyStrip.dispatch('mouseover', { target: ctrlClassEl });
+      expect(
+        partyAffixPopover.hidden,
+        'R25-6: genuine ASCII whitespace (\\t, \\n) delimited className MUST match nc-eot-badge',
+      ).toBe(true);
+      partySlotBtn.children.pop();
+
       // 4. R23-5: cycleSkillInspect() after destroy() must return null WITHOUT calling closeSkillPopover / mutating DOM
       hud.destroy();
       let postDestroyAttrWrites = 0;

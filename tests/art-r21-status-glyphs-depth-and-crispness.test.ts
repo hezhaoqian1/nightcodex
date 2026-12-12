@@ -2,13 +2,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   disposeEmblemCaches,
+  drawClanEmblem,
+  drawElementEmblem,
+  drawRoomMarker,
   drawStatusGlyph,
   getEmblemCacheStats,
   type EmblemOptions,
   type StatusGlyphKind,
 } from '../src/render/emblems';
 import * as paletteModule from '../src/render/palette';
-import { PALETTE, hexToRgb } from '../src/render/palette';
+import { PALETTE, hexToRgb, type ClanId, type ElementId } from '../src/render/palette';
 
 interface Pt {
   readonly x: number;
@@ -44,6 +47,7 @@ interface GeometricRecorder {
   readonly ctx: CanvasRenderingContext2D;
   readonly paints: RecordedPaint[];
   readonly ops: string[];
+  readonly translates: Pt[];
   readonly drawImages: Array<{ image: StubOffscreenCanvas; dx: number; dy: number; dw: number; dh: number }>;
   readonly nonFiniteArgs: string[];
   readonly negativeArcRadii: number[];
@@ -65,10 +69,12 @@ function matchesRgb(style: string, hex: string): boolean {
 }
 
 function createGeometricRecorder(): GeometricRecorder {
-  let tx = 0;
-  let ty = 0;
-  let sx = 1;
-  let sy = 1;
+  let mA = 1;
+  let mB = 0;
+  let mC = 0;
+  let mD = 1;
+  let mE = 0;
+  let mF = 0;
   let globalAlpha = 1;
   let fillStyle = '';
   let strokeStyle = '';
@@ -80,10 +86,12 @@ function createGeometricRecorder(): GeometricRecorder {
   let firstPaintAlpha: number | null = null;
 
   const stack: Array<{
-    tx: number;
-    ty: number;
-    sx: number;
-    sy: number;
+    mA: number;
+    mB: number;
+    mC: number;
+    mD: number;
+    mE: number;
+    mF: number;
     globalAlpha: number;
     fillStyle: string;
     strokeStyle: string;
@@ -93,12 +101,19 @@ function createGeometricRecorder(): GeometricRecorder {
     miterLimit: number;
   }> = [];
 
+  const toWorld = (x: number, y: number): Pt => ({
+    x: mA * x + mC * y + mE,
+    y: mB * x + mD * y + mF,
+  });
+  const scaleMag = (): number => Math.hypot(mA, mB);
+
   let subpaths: RecordedSubpath[] = [];
   let active: RecordedSubpath | null = null;
   let arcs: RecordedArc[] = [];
 
   const paints: RecordedPaint[] = [];
   const ops: string[] = [];
+  const translates: Pt[] = [];
   const drawImages: Array<{ image: StubOffscreenCanvas; dx: number; dy: number; dw: number; dh: number }> = [];
   const nonFiniteArgs: string[] = [];
   const negativeArcRadii: number[] = [];
@@ -249,17 +264,33 @@ function createGeometricRecorder(): GeometricRecorder {
     },
     save() {
       saveDepth += 1;
-      stack.push({ tx, ty, sx, sy, globalAlpha, fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, miterLimit });
+      stack.push({
+        mA,
+        mB,
+        mC,
+        mD,
+        mE,
+        mF,
+        globalAlpha,
+        fillStyle,
+        strokeStyle,
+        lineWidth,
+        lineCap,
+        lineJoin,
+        miterLimit,
+      });
       ops.push('save');
     },
     restore() {
       saveDepth -= 1;
       const top = stack.pop();
       if (top) {
-        tx = top.tx;
-        ty = top.ty;
-        sx = top.sx;
-        sy = top.sy;
+        mA = top.mA;
+        mB = top.mB;
+        mC = top.mC;
+        mD = top.mD;
+        mE = top.mE;
+        mF = top.mF;
         globalAlpha = top.globalAlpha;
         fillStyle = top.fillStyle;
         strokeStyle = top.strokeStyle;
@@ -272,21 +303,38 @@ function createGeometricRecorder(): GeometricRecorder {
     },
     translate(x: number, y: number) {
       checkFinite('translate', x, y);
-      tx += x * sx;
-      ty += y * sy;
+      mE += mA * x + mC * y;
+      mF += mB * x + mD * y;
+      translates.push({ x, y });
       ops.push('translate');
     },
     scale(x: number, y: number) {
       checkFinite('scale', x, y);
-      sx *= x;
-      sy *= y;
+      mA *= x;
+      mB *= x;
+      mC *= y;
+      mD *= y;
       ops.push('scale');
+    },
+    rotate(angle: number) {
+      checkFinite('rotate', angle);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const na = mA * cos + mC * sin;
+      const nb = mB * cos + mD * sin;
+      const nc = mC * cos - mA * sin;
+      const nd = mD * cos - mB * sin;
+      mA = na;
+      mB = nb;
+      mC = nc;
+      mD = nd;
+      ops.push('rotate');
     },
     setLineDash() {
       ops.push('setLineDash');
     },
     getTransform() {
-      return { a: sx, b: 0, c: 0, d: sy, e: tx, f: ty };
+      return { a: mA, b: mB, c: mC, d: mD, e: mE, f: mF };
     },
     beginPath() {
       subpaths = [];
@@ -301,7 +349,7 @@ function createGeometricRecorder(): GeometricRecorder {
     moveTo(x: number, y: number) {
       checkFinite('moveTo', x, y);
       recordRawLocal(x, y);
-      active = { pts: [{ x: tx + x * sx, y: ty + y * sy }], closed: false };
+      active = { pts: [toWorld(x, y)], closed: false };
       subpaths.push(active);
       ops.push('moveTo');
     },
@@ -312,17 +360,16 @@ function createGeometricRecorder(): GeometricRecorder {
         active = { pts: [], closed: false };
         subpaths.push(active);
       }
-      active.pts.push({ x: tx + x * sx, y: ty + y * sy });
+      active.pts.push(toWorld(x, y));
       ops.push('lineTo');
     },
     arc(x: number, y: number, r: number, sa: number, ea: number, ccw = false) {
       checkFinite('arc', x, y, r, sa, ea);
       if (r <= 0) negativeArcRadii.push(r);
       recordRawLocal(Math.abs(x) + r, Math.abs(y) + r);
-      const wx = tx + x * sx;
-      const wy = ty + y * sy;
-      const wr = r * sx;
-      arcs.push({ cx: wx, cy: wy, r: wr, startAngle: sa, endAngle: ea });
+      const center = toWorld(x, y);
+      const wr = r * scaleMag();
+      arcs.push({ cx: center.x, cy: center.y, r: wr, startAngle: sa, endAngle: ea });
       let start = sa;
       let end = ea;
       if (!ccw) {
@@ -336,7 +383,7 @@ function createGeometricRecorder(): GeometricRecorder {
       }
       for (let i = 0; i <= 48; i += 1) {
         const a = start + (end - start) * (i / 48);
-        active.pts.push({ x: wx + Math.cos(a) * wr, y: wy + Math.sin(a) * wr });
+        active.pts.push(toWorld(x + Math.cos(a) * r, y + Math.sin(a) * r));
       }
       if (Math.abs(end - start) >= Math.PI * 2 - 1e-4) {
         active.closed = true;
@@ -363,7 +410,7 @@ function createGeometricRecorder(): GeometricRecorder {
     },
     stroke() {
       if (firstPaintAlpha === null) firstPaintAlpha = globalAlpha;
-      expandStroke(subpaths, lineWidth * sx, lineCap, lineJoin, miterLimit);
+      expandStroke(subpaths, lineWidth * scaleMag(), lineCap, lineJoin, miterLimit);
       paints.push({
         kind: 'stroke',
         style: strokeStyle,
@@ -382,12 +429,14 @@ function createGeometricRecorder(): GeometricRecorder {
       recordRawLocal(x, y);
       recordRawLocal(x + w, y + h);
       if (firstPaintAlpha === null) firstPaintAlpha = globalAlpha;
-      const x0 = tx + x * sx;
-      const y0 = ty + y * sy;
-      const x1 = x0 + w * sx;
-      const y1 = y0 + h * sy;
-      expand(x0, y0);
-      expand(x1, y1);
+      const p0 = toWorld(x, y);
+      const p1 = toWorld(x + w, y);
+      const p2 = toWorld(x + w, y + h);
+      const p3 = toWorld(x, y + h);
+      expand(p0.x, p0.y);
+      expand(p1.x, p1.y);
+      expand(p2.x, p2.y);
+      expand(p3.x, p3.y);
       paints.push({
         kind: 'fill',
         style: fillStyle,
@@ -396,7 +445,7 @@ function createGeometricRecorder(): GeometricRecorder {
         lineCap,
         lineJoin,
         miterLimit,
-        subpaths: [{ pts: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }], closed: true }],
+        subpaths: [{ pts: [p0, p1, p2, p3], closed: true }],
         arcs: [],
       });
       ops.push('fillRect');
@@ -406,14 +455,12 @@ function createGeometricRecorder(): GeometricRecorder {
       recordRawLocal(x, y);
       recordRawLocal(x + w, y + h);
       if (firstPaintAlpha === null) firstPaintAlpha = globalAlpha;
-      const x0 = tx + x * sx;
-      const y0 = ty + y * sy;
-      const x1 = x0 + w * sx;
-      const y1 = y0 + h * sy;
-      const sp: RecordedSubpath[] = [
-        { pts: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }], closed: true },
-      ];
-      expandStroke(sp, lineWidth * sx, lineCap, lineJoin, miterLimit);
+      const p0 = toWorld(x, y);
+      const p1 = toWorld(x + w, y);
+      const p2 = toWorld(x + w, y + h);
+      const p3 = toWorld(x, y + h);
+      const sp: RecordedSubpath[] = [{ pts: [p0, p1, p2, p3], closed: true }];
+      expandStroke(sp, lineWidth * scaleMag(), lineCap, lineJoin, miterLimit);
       paints.push({
         kind: 'stroke',
         style: strokeStyle,
@@ -437,6 +484,7 @@ function createGeometricRecorder(): GeometricRecorder {
     ctx: raw as unknown as CanvasRenderingContext2D,
     paints,
     ops,
+    translates,
     drawImages,
     nonFiniteArgs,
     negativeArcRadii,
@@ -448,6 +496,7 @@ function createGeometricRecorder(): GeometricRecorder {
     reset: () => {
       paints.length = 0;
       ops.length = 0;
+      translates.length = 0;
       drawImages.length = 0;
       nonFiniteArgs.length = 0;
       negativeArcRadii.length = 0;
@@ -1144,5 +1193,639 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
         Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffDesc);
       }
     }
+  });
+
+  it('6. [M3-1] keys OffscreenCanvas cache by post-clamp renderSize and renderLw so clamped calls across different raw buckets share one OffscreenCanvas (misses===1, hits===1)', () => {
+    activeStub = installOffscreenStub();
+
+    const extractShieldRenderSize = (img: StubOffscreenCanvas): number => {
+      const hexStroke = img.rec.paints.find((p) => p.kind === 'stroke');
+      expect(hexStroke, 'shield must emit outer hex stroke').toBeDefined();
+      const pts = hexStroke!.subpaths[0]!.pts;
+      expect(pts.length).toBe(6);
+      // Outer hex spans [-0.94 * r, +0.94 * r] where r = renderSize * 0.42
+      return (pts[3]!.y - pts[0]!.y) / (2 * 0.94 * 0.42);
+    };
+
+    // 6a. Cross-raw-bucket clamped cache deduplication (must share the exact same OffscreenCanvas: misses===1, hits===1)
+    const crossBucketCases: ReadonlyArray<{
+      readonly label: string;
+      readonly s1: number;
+      readonly s2: number;
+      readonly o1?: EmblemOptions;
+      readonly o2?: EmblemOptions;
+      readonly expectedRenderSize: number;
+    }> = [
+      { label: 'size 0.1 vs 0.4 (clamped to 0.5)', s1: 0.1, s2: 0.4, expectedRenderSize: 0.5 },
+      {
+        label: 'lineWidth 0.01 vs 0.1 at 24px (clamped to 0.1)',
+        s1: 24,
+        s2: 24,
+        o1: { lineWidth: 0.01 },
+        o2: { lineWidth: 0.1 },
+        expectedRenderSize: 24,
+      },
+      {
+        label: 'lineWidth 0.04 vs 0.14 at 16px (clamped to 0.1)',
+        s1: 16,
+        s2: 16,
+        o1: { lineWidth: 0.04 },
+        o2: { lineWidth: 0.14 },
+        expectedRenderSize: 16,
+      },
+    ];
+
+    for (const tc of crossBucketCases) {
+      disposeEmblemCaches();
+      const dest = createGeometricRecorder();
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, tc.s1, tc.o1);
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, tc.s2, tc.o2);
+      const stats = getEmblemCacheStats();
+      expect(stats.misses, `${tc.label}: misses`).toBe(1);
+      expect(stats.hits, `${tc.label}: hits`).toBe(1);
+      expect(dest.drawImages.length, `${tc.label}: drawImages`).toBe(2);
+      expect(dest.drawImages[0]!.image, `${tc.label}: shared OffscreenCanvas`).toBe(dest.drawImages[1]!.image);
+      expect(extractShieldRenderSize(dest.drawImages[0]!.image), `${tc.label}: renderSize`).toBeCloseTo(
+        tc.expectedRenderSize,
+        6,
+      );
+    }
+  });
+
+  it('7. [M3-1] enforces <= 0.25px quarter-pixel LOD boundary clamping (7.75/11.75/16.25/18.75/23.75) across 1..32px (step 0.05) with intra-bucket hits, exact half/integer preservation, and 100% LOD branch consistency', () => {
+    activeStub = installOffscreenStub();
+
+    const extractShieldRenderSize = (img: StubOffscreenCanvas): number => {
+      const hexStroke = img.rec.paints.find((p) => p.kind === 'stroke');
+      expect(hexStroke, 'shield must emit outer hex stroke').toBeDefined();
+      const pts = hexStroke!.subpaths[0]!.pts;
+      expect(pts.length).toBe(6);
+      return (pts[3]!.y - pts[0]!.y) / (2 * 0.94 * 0.42);
+    };
+
+    const extractEntranceTopRatio = (img: StubOffscreenCanvas): number => {
+      const stroke = img.rec.paints.find((p) => p.kind === 'stroke');
+      expect(stroke, 'entrance must emit stroke').toBeDefined();
+      const cy = img.height * 0.5;
+      const topY = stroke!.subpaths[0]!.pts[0]!.y - cy;
+      const baseY = stroke!.subpaths[2]!.pts[1]!.y - cy;
+      return topY / baseY;
+    };
+
+    // 7a. All 5 quarter-pixel LOD boundary clamp buckets share cache within bucket and hit exact clamped renderSize
+    const boundaryBucketCases: ReadonlyArray<{
+      readonly label: string;
+      readonly s1: number;
+      readonly s2: number;
+      readonly opts?: EmblemOptions;
+      readonly expectedRenderSize: number;
+    }> = [
+      { label: 'lodTier=0 upper clamp (7.8 vs 7.95 -> 7.75)', s1: 7.8, s2: 7.95, expectedRenderSize: 7.75 },
+      { label: 'lodTier=1 upper clamp (11.8 vs 11.95 -> 11.75)', s1: 11.8, s2: 11.95, expectedRenderSize: 11.75 },
+      { label: 'lodTier=3 lower clamp (16.05 vs 16.2 -> 16.25)', s1: 16.05, s2: 16.2, expectedRenderSize: 16.25 },
+      { label: 'lodTier=4 lower clamp (18.58 vs 18.7 -> 18.75)', s1: 18.58, s2: 18.7, expectedRenderSize: 18.75 },
+      {
+        label: 'lodTier=4 upper clamp default lw (23.8 vs 23.95 -> 23.75)',
+        s1: 23.8,
+        s2: 23.95,
+        expectedRenderSize: 23.75,
+      },
+      {
+        label: 'lodTier=4 upper clamp fixed lw=2 (23.8 vs 23.95 -> 23.75)',
+        s1: 23.8,
+        s2: 23.95,
+        opts: { lineWidth: 2 },
+        expectedRenderSize: 23.75,
+      },
+    ];
+
+    for (const tc of boundaryBucketCases) {
+      disposeEmblemCaches();
+      const dest = createGeometricRecorder();
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, tc.s1, tc.opts);
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, tc.s2, tc.opts);
+      const stats = getEmblemCacheStats();
+      expect(stats.misses, `${tc.label}: misses`).toBe(1);
+      expect(stats.hits, `${tc.label}: hits`).toBe(1);
+      expect(dest.drawImages[0]!.image, `${tc.label}: shared OffscreenCanvas`).toBe(dest.drawImages[1]!.image);
+      const actualRenderSize = extractShieldRenderSize(dest.drawImages[0]!.image);
+      expect(actualRenderSize, `${tc.label}: exact clamped renderSize`).toBeCloseTo(tc.expectedRenderSize, 6);
+      expect(Math.abs(actualRenderSize - tc.s1), `${tc.label}: s1 offset <= 0.25px`).toBeLessThanOrEqual(0.25 + 1e-9);
+      expect(Math.abs(actualRenderSize - tc.s2), `${tc.label}: s2 offset <= 0.25px`).toBeLessThanOrEqual(0.25 + 1e-9);
+    }
+
+    // 6c. Strict LOD boundary isolation across all 5 thresholds
+    const thresholdIsolationPairs: ReadonlyArray<readonly [number, number]> = [
+      [7.95, 8.0],
+      [11.95, 12.0],
+      [16.0, 16.05],
+      [18.55, 18.58],
+      [23.95, 24.0],
+    ];
+    for (const [below, above] of thresholdIsolationPairs) {
+      disposeEmblemCaches();
+      const dest = createGeometricRecorder();
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, below);
+      drawStatusGlyph(dest.ctx, 'shield', 32, 32, above);
+      expect(dest.drawImages[0]!.image, `isolation ${below} vs ${above}`).not.toBe(dest.drawImages[1]!.image);
+    }
+
+    // 6d. Full sweep 1..32 step 0.05 + critical edge sizes:
+    //     |renderSize - size| <= 0.25px, exact preservation of integer/half-integer sizes, and 100% LOD visual branch consistency
+    const sweepSizes: number[] = [0.25, 0.5, 7.99, 11.99, 16.01, 16.05, 18.57, 18.58, 23.99];
+    for (let i = 20; i <= 640; i += 1) {
+      sweepSizes.push(i / 20); // 1.00, 1.05, ..., 32.00
+    }
+
+    const isDarkBacking = (style: string): boolean => matchesRgb(style, PALETTE.inkDeep);
+
+    for (const size of sweepSizes) {
+      const expectedLodTier =
+        size < 8 ? 0 : size < 12 ? 1 : size <= 16 ? 2 : size * 0.42 < 7.8 ? 3 : size < 24 ? 4 : 5;
+
+      const shieldDest = createGeometricRecorder();
+      drawStatusGlyph(shieldDest.ctx, 'shield', 32, 32, size);
+      const shieldImg = shieldDest.drawImages[0]!.image;
+      const measuredRenderSize = extractShieldRenderSize(shieldImg);
+      const snappedQuarterPx = Math.round(measuredRenderSize * 4) / 4;
+      expect(
+        Math.abs(measuredRenderSize - snappedQuarterPx),
+        `size=${size}: renderSize(${measuredRenderSize}) must be an exact quarter-pixel value`,
+      ).toBeLessThan(1e-12);
+      const renderSize = snappedQuarterPx;
+
+      expect(
+        Math.abs(measuredRenderSize - size),
+        `size=${size}: |renderSize(${measuredRenderSize}) - size| <= 0.25px`,
+      ).toBeLessThanOrEqual(0.25 + 1e-9);
+
+      // Every integer and half-integer size >= 0.5 MUST stay bit-exact
+      if (Math.abs(size * 2 - Math.round(size * 2)) < 1e-9) {
+        expect(renderSize, `half/integer size=${size} unchanged`).toBeCloseTo(size, 6);
+      }
+
+      // renderSize must strictly belong to the exact same lodTier interval
+      const renderLodTier =
+        renderSize < 8
+          ? 0
+          : renderSize < 12
+            ? 1
+            : renderSize <= 16
+              ? 2
+              : renderSize * 0.42 < 7.8
+                ? 3
+                : renderSize < 24
+                  ? 4
+                  : 5;
+      expect(renderLodTier, `size=${size} -> renderSize=${renderSize} lodTier match`).toBe(expectedLodTier);
+
+      // Verify actual visual branch rendered onto OffscreenCanvas for shield (isMicro <=16 & useLayeredDepth >=24)
+      const shieldStrokes = shieldImg.rec.paints.filter((p) => p.kind === 'stroke');
+      expect(shieldStrokes[1]!.lineCap, `shield@${size} isMicro ridge lineCap`).toBe(
+        size <= 16 ? 'butt' : 'square',
+      );
+      expect(
+        shieldImg.rec.paints.some((p) => isDarkBacking(p.style)),
+        `shield@${size} layered depth backing`,
+      ).toBe(size >= 24);
+    }
+
+    // Verify visual branch consistency for room marker (<8 / 8..12 / >=12) & water element (r < 7.8 vs >= 7.8) at all critical points
+    const criticalLodSizes = [
+      { size: 7.75, entranceRatio: -0.90 / 0.82, waterStrokes: 1 },
+      { size: 7.99, entranceRatio: -0.90 / 0.82, waterStrokes: 1 },
+      { size: 8.0, entranceRatio: -0.78 / 0.82, waterStrokes: 1 },
+      { size: 11.99, entranceRatio: -0.78 / 0.82, waterStrokes: 1 },
+      { size: 12.0, entranceRatio: -0.66 / 0.82, waterStrokes: 1 },
+      { size: 16.0, entranceRatio: -0.66 / 0.82, waterStrokes: 1 },
+      { size: 16.05, entranceRatio: -0.66 / 0.82, waterStrokes: 1 },
+      { size: 18.55, entranceRatio: -0.66 / 0.82, waterStrokes: 1 },
+      { size: 18.58, entranceRatio: -0.66 / 0.82, waterStrokes: 2 },
+      { size: 23.99, entranceRatio: -0.66 / 0.82, waterStrokes: 2 },
+      { size: 24.0, entranceRatio: -0.66 / 0.82, waterStrokes: 2 },
+    ] as const;
+
+    disposeEmblemCaches();
+    for (const c of criticalLodSizes) {
+      const roomDest = createGeometricRecorder();
+      drawRoomMarker(roomDest.ctx, 'entrance', 32, 32, c.size);
+      expect(
+        extractEntranceTopRatio(roomDest.drawImages[0]!.image),
+        `entrance@${c.size} topY/baseY branch`,
+      ).toBeCloseTo(c.entranceRatio, 4);
+
+      const waterDest = createGeometricRecorder();
+      drawElementEmblem(waterDest.ctx, 'water', 32, 32, c.size);
+      const waterStrokes = waterDest.drawImages[0]!.image.rec.paints.filter((p) => p.kind === 'stroke').length;
+      expect(waterStrokes, `water@${c.size} r<7.8 stroke branch`).toBe(c.waterStrokes);
+    }
+  });
+
+  it('8. [R22B] aligns 1x micro-HUD (<= 18px) half-pixel centers (e.g. 13x13 @ 6.5,6.5) onto odd OffscreenCanvas dimensions for exact integer drawImage blits with zero visual drift and zero extra splits at dpr=2 or size > 18', () => {
+    activeStub = installOffscreenStub();
+
+    // 8a. 13x13 @ (6.5, 6.5) across ALL 6 status glyphs + representative element & clan emblems:
+    //     integer dx/dy blit, odd OffscreenCanvas width/height, exact visual center preservation (dx + offCx === cx, dy + offCy === cy)
+    const sampleElements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+    const sampleClans: readonly ClanId[] = ['corrode', 'seal', 'echo', 'ember'];
+
+    const assertHalfPixelMicroBlit = (
+      label: string,
+      drawFn: (ctx: CanvasRenderingContext2D, cx: number, cy: number) => void,
+      cx: number,
+      cy: number,
+    ): StubOffscreenCanvas => {
+      const dest = createGeometricRecorder();
+      drawFn(dest.ctx, cx, cy);
+      expect(dest.drawImages.length, `${label}: 1 drawImage`).toBe(1);
+      const blit = dest.drawImages[0]!;
+      const img = blit.image;
+      expect(Number.isInteger(blit.dx), `${label}: dx(${blit.dx}) must be exact integer`).toBe(true);
+      expect(Number.isInteger(blit.dy), `${label}: dy(${blit.dy}) must be exact integer`).toBe(true);
+      expect(img.width % 2, `${label}: offscreen width(${img.width}) must be odd`).toBe(1);
+      expect(img.height % 2, `${label}: offscreen height(${img.height}) must be odd`).toBe(1);
+      expect(blit.dw, `${label}: 1:1 logical width === pixel width`).toBe(img.width);
+      expect(blit.dh, `${label}: 1:1 logical height === pixel height`).toBe(img.height);
+      expect(img.rec.translates.length, `${label}: offscreen translate recorded`).toBeGreaterThanOrEqual(1);
+      const offCenter = img.rec.translates[0]!;
+      expect(offCenter.x, `${label}: offCx === img.width * 0.5`).toBe(img.width * 0.5);
+      expect(offCenter.y, `${label}: offCy === img.height * 0.5`).toBe(img.height * 0.5);
+      expect(blit.dx + offCenter.x, `${label}: dx + offCx === cx`).toBe(cx);
+      expect(blit.dy + offCenter.y, `${label}: dy + offCy === cy`).toBe(cy);
+      expect(img.rec.getMaxExtent(offCenter.x, offCenter.y), `${label}: zero offscreen clipping`).toBeLessThanOrEqual(
+        Math.min(offCenter.x, offCenter.y),
+      );
+      return img;
+    };
+
+    for (const kind of ALL_STATUSES) {
+      assertHalfPixelMicroBlit(
+        `status:${kind}@13@(6.5,6.5)`,
+        (ctx, x, y) => drawStatusGlyph(ctx, kind, x, y, 13),
+        6.5,
+        6.5,
+      );
+    }
+    for (const el of sampleElements) {
+      assertHalfPixelMicroBlit(
+        `elem:${el}@13@(6.5,6.5)`,
+        (ctx, x, y) => drawElementEmblem(ctx, el, x, y, 13),
+        6.5,
+        6.5,
+      );
+    }
+    for (const clan of sampleClans) {
+      assertHalfPixelMicroBlit(
+        `clan:${clan}@13@(6.5,6.5)`,
+        (ctx, x, y) => drawClanEmblem(ctx, clan, x, y, 13),
+        6.5,
+        6.5,
+      );
+    }
+
+    // 8b. Independent cache hits for half-pixel (6.5, 6.5) vs integer (12, 12):
+    //     both produce integer blit coords, misses === 2, second pass hits += 1 each with 0 Map.prototype.set & 0 withAlpha
+    disposeEmblemCaches();
+    const pairDest = createGeometricRecorder();
+    drawStatusGlyph(pairDest.ctx, 'shield', 6.5, 6.5, 13);
+    drawStatusGlyph(pairDest.ctx, 'shield', 12, 12, 13);
+    expect(getEmblemCacheStats().misses, '(6.5,6.5) + (12,12) initial misses').toBe(2);
+    expect(getEmblemCacheStats().hits, '(6.5,6.5) + (12,12) initial hits').toBe(0);
+    expect(getEmblemCacheStats().size, '(6.5,6.5) + (12,12) cache size').toBe(2);
+
+    const halfBlit = pairDest.drawImages[0]!;
+    const intBlit = pairDest.drawImages[1]!;
+    expect(halfBlit.image).not.toBe(intBlit.image);
+    expect(Number.isInteger(halfBlit.dx) && Number.isInteger(halfBlit.dy)).toBe(true);
+    expect(Number.isInteger(intBlit.dx) && Number.isInteger(intBlit.dy)).toBe(true);
+    expect(halfBlit.image.width % 2).toBe(1);
+    expect(halfBlit.image.height % 2).toBe(1);
+    expect(intBlit.image.width % 2).toBe(0);
+    expect(intBlit.image.height % 2).toBe(0);
+    expect(halfBlit.image.width).toBe(intBlit.image.width + 1);
+    expect(halfBlit.image.height).toBe(intBlit.image.height + 1);
+    expect(getEmblemCacheStats().bytes).toBe(
+      halfBlit.image.width * halfBlit.image.height * 4 + intBlit.image.width * intBlit.image.height * 4,
+    );
+
+    const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+    pairDest.reset();
+    drawStatusGlyph(pairDest.ctx, 'shield', 6.5, 6.5, 13);
+    expect(getEmblemCacheStats().hits, 'hit #1 on (6.5,6.5)').toBe(1);
+    drawStatusGlyph(pairDest.ctx, 'shield', 12, 12, 13);
+    expect(getEmblemCacheStats().hits, 'hit #2 on (12,12)').toBe(2);
+    expect(getEmblemCacheStats().misses, 'no additional misses on steady-state replay').toBe(2);
+    expect(pairDest.drawImages[0]!.image).toBe(halfBlit.image);
+    expect(pairDest.drawImages[1]!.image).toBe(intBlit.image);
+    expect(Number.isInteger(pairDest.drawImages[0]!.dx) && Number.isInteger(pairDest.drawImages[0]!.dy)).toBe(true);
+    expect(Number.isInteger(pairDest.drawImages[1]!.dx) && Number.isInteger(pairDest.drawImages[1]!.dy)).toBe(true);
+    expect(mapSetSpy, 'zero steady-state Map.prototype.set').toHaveBeenCalledTimes(0);
+    expect(withAlphaSpy, 'zero steady-state withAlpha').toHaveBeenCalledTimes(0);
+
+    // 8c. Negative half-pixel (-6.5, -6.5) shares the exact (6.5, 6.5) half-phase bitmap & blits on exact integers
+    pairDest.reset();
+    drawStatusGlyph(pairDest.ctx, 'shield', -6.5, -6.5, 13);
+    const negBlit = pairDest.drawImages[0]!;
+    expect(negBlit.image, '(-6.5,-6.5) reuses (6.5,6.5) subpixel cache entry').toBe(halfBlit.image);
+    expect(getEmblemCacheStats().hits, '(-6.5,-6.5) increments hit counter').toBe(3);
+    expect(getEmblemCacheStats().misses, '(-6.5,-6.5) causes 0 misses').toBe(2);
+    expect(Number.isInteger(negBlit.dx), `neg dx(${negBlit.dx}) integer`).toBe(true);
+    expect(Number.isInteger(negBlit.dy), `neg dy(${negBlit.dy}) integer`).toBe(true);
+    expect(negBlit.dx + negBlit.image.rec.translates[0]!.x).toBe(-6.5);
+    expect(negBlit.dy + negBlit.image.rec.translates[0]!.y).toBe(-6.5);
+
+    // 8d. Asymmetric half-pixel centers (6.5, 12) and (12, 6.5):
+    //     odd×even and even×odd offscreen dimensions, integer dx/dy, exact byte accounting, exact center offset
+    disposeEmblemCaches();
+    const asymDest = createGeometricRecorder();
+    drawStatusGlyph(asymDest.ctx, 'foe', 6.5, 12, 13);
+    drawStatusGlyph(asymDest.ctx, 'foe', 12, 6.5, 13);
+    expect(getEmblemCacheStats().misses).toBe(2);
+    expect(getEmblemCacheStats().size).toBe(2);
+
+    const xHalfBlit = asymDest.drawImages[0]!;
+    const yHalfBlit = asymDest.drawImages[1]!;
+    expect(xHalfBlit.image).not.toBe(yHalfBlit.image);
+    expect(xHalfBlit.image.width % 2, '(6.5,12) width odd').toBe(1);
+    expect(xHalfBlit.image.height % 2, '(6.5,12) height even').toBe(0);
+    expect(Number.isInteger(xHalfBlit.dx) && Number.isInteger(xHalfBlit.dy), '(6.5,12) integer blit').toBe(true);
+    expect(xHalfBlit.dx + xHalfBlit.image.rec.translates[0]!.x).toBe(6.5);
+    expect(xHalfBlit.dy + xHalfBlit.image.rec.translates[0]!.y).toBe(12);
+
+    expect(yHalfBlit.image.width % 2, '(12,6.5) width even').toBe(0);
+    expect(yHalfBlit.image.height % 2, '(12,6.5) height odd').toBe(1);
+    expect(Number.isInteger(yHalfBlit.dx) && Number.isInteger(yHalfBlit.dy), '(12,6.5) integer blit').toBe(true);
+    expect(yHalfBlit.dx + yHalfBlit.image.rec.translates[0]!.x).toBe(12);
+    expect(yHalfBlit.dy + yHalfBlit.image.rec.translates[0]!.y).toBe(6.5);
+
+    expect(getEmblemCacheStats().bytes).toBe(
+      xHalfBlit.image.width * xHalfBlit.image.height * 4 + yHalfBlit.image.width * yHalfBlit.image.height * 4,
+    );
+
+    // 8e. dpr=2 (scaleFactor=2) MUST NOT split extra subpixel cache keys between (6.5, 6.5) and (12, 12)
+    disposeEmblemCaches();
+    const dpr2Dest = createGeometricRecorder();
+    dpr2Dest.ctx.scale(2, 2);
+    drawStatusGlyph(dpr2Dest.ctx, 'ally', 6.5, 6.5, 13);
+    drawStatusGlyph(dpr2Dest.ctx, 'ally', 12, 12, 13);
+    expect(getEmblemCacheStats().misses, 'dpr=2 shares single cache entry').toBe(1);
+    expect(getEmblemCacheStats().hits, 'dpr=2 second draw is cache hit').toBe(1);
+    expect(getEmblemCacheStats().size, 'dpr=2 cache size === 1').toBe(1);
+    expect(dpr2Dest.drawImages[0]!.image).toBe(dpr2Dest.drawImages[1]!.image);
+    // In 2x device space, 2 * dx is already an exact integer even for cx=6.5
+    expect(Number.isInteger(dpr2Dest.drawImages[0]!.dx * 2)).toBe(true);
+    expect(Number.isInteger(dpr2Dest.drawImages[0]!.dy * 2)).toBe(true);
+
+    // 8f. size > 18 (e.g. 32px at 16.5, 16.5 vs 12, 12) MUST NOT split micro subpixel keys
+    disposeEmblemCaches();
+    const largeDest = createGeometricRecorder();
+    drawStatusGlyph(largeDest.ctx, 'shield', 16.5, 16.5, 32);
+    drawStatusGlyph(largeDest.ctx, 'shield', 12, 12, 32);
+    expect(getEmblemCacheStats().misses, '32px shares single cache entry').toBe(1);
+    expect(getEmblemCacheStats().hits, '32px second draw is cache hit').toBe(1);
+    expect(getEmblemCacheStats().size, '32px cache size === 1').toBe(1);
+    expect(largeDest.drawImages[0]!.image).toBe(largeDest.drawImages[1]!.image);
+    expect(largeDest.drawImages[0]!.image.width % 2, '32px remains standard even box').toBe(0);
+    expect(largeDest.drawImages[0]!.image.height % 2, '32px remains standard even box').toBe(0);
+
+    // 8g. Tolerance window (|frac - 0.5| <= 0.125), NaN/Infinity upstream guard, and MAX_EMBLEM_LOGICAL_BOX (256) boundary guard
+    disposeEmblemCaches();
+    const edgeDest = createGeometricRecorder();
+    drawStatusGlyph(edgeDest.ctx, 'shield', 6.5, 6.5, 13);
+    drawStatusGlyph(edgeDest.ctx, 'shield', 6.4, -6.6, 13); // within 0.125 of half-pixel -> reuses sp3 entry
+    drawStatusGlyph(edgeDest.ctx, 'shield', 6.2, 6.2, 13); // outside 0.125 -> uses standard even entry
+    expect(edgeDest.drawImages[1]!.image, 'near-half (6.4,-6.6) reuses (6.5,6.5) entry').toBe(
+      edgeDest.drawImages[0]!.image,
+    );
+    expect(edgeDest.drawImages[2]!.image, '(6.2,6.2) uses standard integer-phase entry').not.toBe(
+      edgeDest.drawImages[0]!.image,
+    );
+    expect(edgeDest.drawImages[1]!.dx + edgeDest.drawImages[1]!.image.rec.translates[0]!.x).toBeCloseTo(6.4, 9);
+    expect(edgeDest.drawImages[1]!.dy + edgeDest.drawImages[1]!.image.rec.translates[0]!.y).toBeCloseTo(-6.6, 9);
+    expect(edgeDest.drawImages[2]!.dx + edgeDest.drawImages[2]!.image.rec.translates[0]!.x).toBeCloseTo(6.2, 9);
+    expect(edgeDest.drawImages[2]!.dy + edgeDest.drawImages[2]!.image.rec.translates[0]!.y).toBeCloseTo(6.2, 9);
+
+    // Non-finite coords are cleanly rejected upstream without throwing or polluting cache
+    const statsBeforeNonFinite = getEmblemCacheStats();
+    drawStatusGlyph(edgeDest.ctx, 'shield', Number.NaN, 6.5, 13);
+    drawStatusGlyph(edgeDest.ctx, 'shield', 6.5, Number.POSITIVE_INFINITY, 13);
+    expect(getEmblemCacheStats().size).toBe(statsBeforeNonFinite.size);
+    expect(getEmblemCacheStats().misses).toBe(statsBeforeNonFinite.misses);
+
+    // At size=13, lineWidth=88 -> even logicalBox=256 (<= 256), while half-phase logicalBoxW=257 (> 256) must fall back directly
+    disposeEmblemCaches();
+    const limitDest = createGeometricRecorder();
+    drawStatusGlyph(limitDest.ctx, 'shield', 6.5, 6.5, 13, { lineWidth: 88 });
+    expect(limitDest.drawImages.length, 'logicalBoxW=257 exceeds MAX_EMBLEM_LOGICAL_BOX and falls back to vector').toBe(0);
+    expect(limitDest.paints.length, 'fallback vector still paints cleanly').toBeGreaterThan(0);
+    expect(getEmblemCacheStats().size, 'oversized half-phase emblem is not cached').toBe(0);
+
+    // 8h. [R22B R2 P1-A] translate(100.5, 50.5) + (6.5, 6.5) -> device center is integer (107, 57):
+    //     MUST hit the standard even cache (shared with identity (12, 12), no sp3 split) and blit on exact integer device pixels
+    disposeEmblemCaches();
+    const refEvenDest = createGeometricRecorder();
+    drawStatusGlyph(refEvenDest.ctx, 'shield', 12, 12, 13);
+    const refEvenImg = refEvenDest.drawImages[0]!.image;
+    expect(refEvenImg.width % 2, 'reference even cache width').toBe(0);
+    expect(refEvenImg.height % 2, 'reference even cache height').toBe(0);
+
+    const transEvenDest = createGeometricRecorder();
+    transEvenDest.ctx.translate(100.5, 50.5);
+    const transEvenMatrix = transEvenDest.ctx.getTransform();
+    expect(transEvenMatrix).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 100.5, f: 50.5 });
+    drawStatusGlyph(transEvenDest.ctx, 'shield', 6.5, 6.5, 13);
+    expect(transEvenDest.drawImages.length, 'translate(100.5,50.5)+(6.5,6.5) uses cached blit').toBe(1);
+    const transEvenBlit = transEvenDest.drawImages[0]!;
+    expect(transEvenBlit.image, 'translate(100.5,50.5)+(6.5,6.5) shares standard even cache with (12,12)').toBe(
+      refEvenImg,
+    );
+    expect(getEmblemCacheStats().size, 'no sp3 cache split for integer device center').toBe(1);
+    expect(getEmblemCacheStats().misses, '0 extra misses').toBe(1);
+    expect(getEmblemCacheStats().hits, 'reused standard even cache entry').toBe(1);
+    expect(
+      Number.isInteger(transEvenBlit.dx + transEvenMatrix.e),
+      `device dx(${transEvenBlit.dx + transEvenMatrix.e}) must be exact integer`,
+    ).toBe(true);
+    expect(
+      Number.isInteger(transEvenBlit.dy + transEvenMatrix.f),
+      `device dy(${transEvenBlit.dy + transEvenMatrix.f}) must be exact integer`,
+    ).toBe(true);
+    expect(
+      transEvenBlit.dx + transEvenMatrix.e + transEvenBlit.image.rec.translates[0]!.x,
+      'device visual center X === 107',
+    ).toBe(107);
+    expect(
+      transEvenBlit.dy + transEvenMatrix.f + transEvenBlit.image.rec.translates[0]!.y,
+      'device visual center Y === 57',
+    ).toBe(57);
+
+    // 8i. [R22B R2 P1-B] translate(106.5, 206.5) + (0, 0) -> device center is half-pixel (106.5, 206.5):
+    //     MUST hit the sp3 odd cache (shared with identity (6.5, 6.5)), blit on exact integer device pixels, zero visual drift
+    disposeEmblemCaches();
+    const refHalfDest = createGeometricRecorder();
+    drawStatusGlyph(refHalfDest.ctx, 'shield', 6.5, 6.5, 13);
+    const refSp3Img = refHalfDest.drawImages[0]!.image;
+    expect(refSp3Img.width % 2, 'reference sp3 cache width odd').toBe(1);
+    expect(refSp3Img.height % 2, 'reference sp3 cache height odd').toBe(1);
+
+    const transHalfDest = createGeometricRecorder();
+    transHalfDest.ctx.translate(106.5, 206.5);
+    const transHalfMatrix = transHalfDest.ctx.getTransform();
+    expect(transHalfMatrix).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 106.5, f: 206.5 });
+    drawStatusGlyph(transHalfDest.ctx, 'shield', 0, 0, 13);
+    expect(transHalfDest.drawImages.length, 'translate(106.5,206.5)+(0,0) uses cached blit').toBe(1);
+    const transHalfBlit = transHalfDest.drawImages[0]!;
+    expect(transHalfBlit.image, 'translate(106.5,206.5)+(0,0) shares sp3 odd cache with identity (6.5,6.5)').toBe(
+      refSp3Img,
+    );
+    expect(getEmblemCacheStats().size, 'single shared sp3 cache entry').toBe(1);
+    expect(getEmblemCacheStats().misses, '0 extra misses on translated half-pixel').toBe(1);
+    expect(getEmblemCacheStats().hits, 'reused sp3 odd cache entry').toBe(1);
+    expect(
+      Number.isInteger(transHalfBlit.dx + transHalfMatrix.e) &&
+        Number.isInteger(transHalfBlit.dy + transHalfMatrix.f),
+      `device blit (${transHalfBlit.dx + transHalfMatrix.e}, ${transHalfBlit.dy + transHalfMatrix.f}) must be exact integers`,
+    ).toBe(true);
+    expect(
+      transHalfBlit.dx + transHalfMatrix.e + transHalfBlit.image.rec.translates[0]!.x,
+      'zero visual device center X drift (=== 106.5)',
+    ).toBe(106.5);
+    expect(
+      transHalfBlit.dy + transHalfMatrix.f + transHalfBlit.image.rec.translates[0]!.y,
+      'zero visual device center Y drift (=== 206.5)',
+    ).toBe(206.5);
+
+    // 8j. [R22B R2 P2-1] scale(0.5, 0.5) + (6.5, 6.5) MUST use standard even cache and MUST NOT split sp3
+    disposeEmblemCaches();
+    const downscaleDest = createGeometricRecorder();
+    downscaleDest.ctx.scale(0.5, 0.5);
+    expect(downscaleDest.ctx.getTransform()).toEqual({ a: 0.5, b: 0, c: 0, d: 0.5, e: 0, f: 0 });
+    drawStatusGlyph(downscaleDest.ctx, 'shield', 6.5, 6.5, 13);
+    drawStatusGlyph(downscaleDest.ctx, 'shield', 12, 12, 13);
+    expect(downscaleDest.drawImages.length, 'downscale uses cached blits').toBe(2);
+    expect(
+      downscaleDest.drawImages[0]!.image,
+      'scale(0.5,0.5) shares single standard even cache between (6.5,6.5) and (12,12)',
+    ).toBe(downscaleDest.drawImages[1]!.image);
+    expect(downscaleDest.drawImages[0]!.image.width % 2, 'scale(0.5,0.5) uses standard even width').toBe(0);
+    expect(downscaleDest.drawImages[0]!.image.height % 2, 'scale(0.5,0.5) uses standard even height').toBe(0);
+    expect(getEmblemCacheStats().size, 'scale(0.5,0.5) does not split sp3').toBe(1);
+    expect(getEmblemCacheStats().misses, 'scale(0.5,0.5) misses === 1').toBe(1);
+    expect(getEmblemCacheStats().hits, 'scale(0.5,0.5) hits === 1').toBe(1);
+
+    // 8k. [R22B R2 P2-2] Flip scale(-1, 1) & rotation (b !== 0) fall back to vector with 0 throws;
+    //     hostile m.e/m.f throwing getter or NaN/Infinity disable half-pixel bucketing cleanly with 0 throws & 0 cache pollution
+    disposeEmblemCaches();
+    const flipDest = createGeometricRecorder();
+    flipDest.ctx.scale(-1, 1);
+    expect(() => drawStatusGlyph(flipDest.ctx, 'shield', 6.5, 6.5, 13)).not.toThrow();
+    expect(flipDest.drawImages.length, 'flip scale(-1,1) falls back to vector').toBe(0);
+    expect(flipDest.paints.length, 'flip vector paints cleanly').toBeGreaterThan(0);
+    expect(flipDest.nonFiniteArgs.length, 'flip vector emits only finite args').toBe(0);
+    expect(flipDest.getSaveDepth(), 'flip vector balances save/restore').toBe(0);
+    expect(getEmblemCacheStats().size, 'flip does not populate cache').toBe(0);
+
+    const rotDest = createGeometricRecorder();
+    rotDest.ctx.rotate(Math.PI / 6);
+    expect(Math.abs(rotDest.ctx.getTransform().b), 'rotation matrix has non-zero b').toBeGreaterThan(0.1);
+    expect(() => drawStatusGlyph(rotDest.ctx, 'shield', 6.5, 6.5, 13)).not.toThrow();
+    expect(rotDest.drawImages.length, 'rotation (b !== 0) falls back to vector').toBe(0);
+    expect(rotDest.paints.length, 'rotation vector paints cleanly').toBeGreaterThan(0);
+    expect(rotDest.nonFiniteArgs.length, 'rotation vector emits only finite args').toBe(0);
+    expect(rotDest.getSaveDepth(), 'rotation vector balances save/restore').toBe(0);
+    expect(getEmblemCacheStats().size, 'rotation does not populate cache').toBe(0);
+
+    // Hostile m.e / m.f getters (throwing / NaN / Infinity) on 1x transform:
+    // zero throws, disables half-pixel bucketing (reuses standard even cache), zero sp* cache pollution
+    disposeEmblemCaches();
+    const cleanSeedDest = createGeometricRecorder();
+    drawStatusGlyph(cleanSeedDest.ctx, 'shield', 12, 12, 13);
+    const cleanEvenImg = cleanSeedDest.drawImages[0]!.image;
+    expect(cleanEvenImg.width % 2).toBe(0);
+    expect(cleanEvenImg.height % 2).toBe(0);
+
+    const hostileMatrixCases: Array<{ label: string; makeMatrix: () => Record<string, unknown> }> = [
+      {
+        label: 'throwing m.e getter',
+        makeMatrix: () => ({
+          a: 1,
+          b: 0,
+          c: 0,
+          d: 1,
+          get e() {
+            throw new Error('hostile-e-getter');
+          },
+          f: 0,
+        }),
+      },
+      {
+        label: 'throwing m.f getter',
+        makeMatrix: () => ({
+          a: 1,
+          b: 0,
+          c: 0,
+          d: 1,
+          e: 0,
+          get f() {
+            throw new Error('hostile-f-getter');
+          },
+        }),
+      },
+      {
+        label: 'NaN m.e',
+        makeMatrix: () => ({ a: 1, b: 0, c: 0, d: 1, e: Number.NaN, f: 0 }),
+      },
+      {
+        label: 'Infinity m.f',
+        makeMatrix: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: Number.POSITIVE_INFINITY }),
+      },
+      {
+        label: '-Infinity m.e & NaN m.f',
+        makeMatrix: () => ({ a: 1, b: 0, c: 0, d: 1, e: Number.NEGATIVE_INFINITY, f: Number.NaN }),
+      },
+    ];
+
+    for (const hc of hostileMatrixCases) {
+      const hostileDest = createGeometricRecorder();
+      (hostileDest.ctx as unknown as Record<string, unknown>).getTransform = hc.makeMatrix;
+      expect(() => drawStatusGlyph(hostileDest.ctx, 'shield', 6.5, 6.5, 13), hc.label).not.toThrow();
+      expect(hostileDest.drawImages.length, `${hc.label}: still uses standard cached blit`).toBe(1);
+      expect(hostileDest.drawImages[0]!.image, `${hc.label}: disables half-phase and hits standard even cache`).toBe(
+        cleanEvenImg,
+      );
+      expect(hostileDest.getSaveDepth(), `${hc.label}: balances save/restore`).toBe(0);
+    }
+    expect(getEmblemCacheStats().size, 'hostile m.e/m.f causes zero sp* cache pollution').toBe(1);
+    expect(getEmblemCacheStats().misses, 'hostile m.e/m.f causes zero extra misses').toBe(1);
+    expect(getEmblemCacheStats().hits, 'all 5 hostile m.e/m.f draws hit standard even cache').toBe(
+      hostileMatrixCases.length,
+    );
+
+    // Cold-cache hostile m.e check: creates only standard even entry (never sp3) and shares it with clean (12, 12)
+    disposeEmblemCaches();
+    const coldHostileDest = createGeometricRecorder();
+    (coldHostileDest.ctx as unknown as Record<string, unknown>).getTransform = () => ({
+      a: 1,
+      b: 0,
+      c: 0,
+      d: 1,
+      get e() {
+        throw new Error('cold-hostile-e');
+      },
+      f: 0.5,
+    });
+    expect(() => drawStatusGlyph(coldHostileDest.ctx, 'shield', 6.5, 6.5, 13)).not.toThrow();
+    const coldCleanDest = createGeometricRecorder();
+    drawStatusGlyph(coldCleanDest.ctx, 'shield', 12, 12, 13);
+    expect(coldHostileDest.drawImages.length).toBe(1);
+    expect(coldHostileDest.drawImages[0]!.image.width % 2, 'cold hostile creates even width').toBe(0);
+    expect(coldHostileDest.drawImages[0]!.image.height % 2, 'cold hostile creates even height').toBe(0);
+    expect(coldCleanDest.drawImages[0]!.image, 'clean (12,12) hits same standard even entry').toBe(
+      coldHostileDest.drawImages[0]!.image,
+    );
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().misses).toBe(1);
+    expect(getEmblemCacheStats().hits).toBe(1);
   });
 });

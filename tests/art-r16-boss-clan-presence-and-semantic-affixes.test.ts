@@ -705,7 +705,7 @@ function captureBossOnlyLayers(
   const fullCapture = captureDetailedDraw(spec, cx, cy, size, timeSec);
 
   const r = size * SPRITE_NORMALIZED.radiusFactor;
-  const crownY = cy - r * (size <= 40 ? 0.88 : 0.9);
+  const crownY = cy - r * (size <= 40 ? 0.83 : 0.9);
   const s = r * 0.12;
 
   const rawCrownEvents: CapturedPaintEvent[] = [];
@@ -966,7 +966,7 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       const cy = size * 0.5;
       const r = size * SPRITE_NORMALIZED.radiusFactor;
       const s = r * 0.12;
-      const crownBaseY = cy - r * (size <= 40 ? 0.88 : 0.9);
+      const crownBaseY = cy - r * (size <= 40 ? 0.83 : 0.9);
       for (const clan of CLANS) {
         const probePhase = createVisualRng(hashVisualSeed(`boss_clan_probe_${clan}`))() * Math.PI * 2;
         const crownY = crownBaseY + Math.sin(probePhase) * 0.03 * r * 0.35;
@@ -1015,7 +1015,7 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       const cy = size * 0.5;
       const r = size * SPRITE_NORMALIZED.radiusFactor;
       const s = r * 0.12;
-      const crownBaseY = cy - r * 0.88;
+      const crownBaseY = cy - r * 0.83;
       const phase = createVisualRng(hashVisualSeed('corrode_abyss'))() * Math.PI * 2;
       const twoPi = Math.PI * 2;
       const tPos = ((((Math.PI * 0.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
@@ -1164,6 +1164,236 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
     const outline96 = crown96.find((ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep);
     expect(outline96).toBeDefined();
     expect(outline96!.lineWidth).toBeCloseTo(Math.max(1.0, 96 * 0.015), 4);
+  });
+
+  it('R22A-1: unifies <= 0.78px dark crown ink outline & opens echo/ember tiny (22/28/40px) crown core radiance across ALL 4 Boss clans (96px untouched) while preserving 100% mirror symmetry & 4/4 silhouette distinction', () => {
+    const fourClanBosses: readonly CreatureRenderSpec[] = [
+      { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true },
+      { speciesId: 'seal_edict', clan: 'seal', element: 'metal', isBoss: true },
+      { speciesId: 'echo_chime', clan: 'echo', element: 'earth', isBoss: true },
+      { speciesId: 'ember_kiln', clan: 'ember', element: 'earth', isBoss: true },
+    ];
+
+    const extractTailCrownEvents = (
+      cap: DetailedDrawCapture,
+      cx: number,
+      cy: number,
+      r: number,
+    ): readonly CapturedPaintEvent[] => {
+      const s = r * 0.12;
+      const out: CapturedPaintEvent[] = [];
+      for (let i = cap.events.length - 1; i >= 0; i -= 1) {
+        const ev = cap.events[i]!;
+        if (
+          ev.points.length > 0 &&
+          ev.minY >= cy - r * 1.15 &&
+          ev.maxY <= cy - r * 0.55 &&
+          ev.minX >= cx - s * 2.4 &&
+          ev.maxX <= cx + s * 2.4
+        ) {
+          out.unshift(ev);
+        } else if (out.length > 0) {
+          break;
+        }
+      }
+      return out;
+    };
+
+    // 1) ALL 4 Boss clans at isTiny (22/28/40px): dark ink outline <= 0.78px (>= 0.60px), open core & inner amberBright containment
+    for (const size of [22, 28, 40] as const) {
+      const cx = size * 0.5;
+      const cy = size * 0.5;
+      const r = size * SPRITE_NORMALIZED.radiusFactor;
+      const s = r * 0.12;
+
+      for (const boss of fourClanBosses) {
+        const cap = captureDetailedDraw(boss, cx, cy, size, 0);
+        expect(cap.saveDepth, `${boss.speciesId}@${size}px saveDepth`).toBe(0);
+        expect(cap.nonFiniteCalls, `${boss.speciesId}@${size}px nonFinite`).toEqual([]);
+
+        const crownEvents = extractTailCrownEvents(cap, cx, cy, r);
+        const outlineStroke = crownEvents.find(
+          (ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep,
+        );
+        expect(outlineStroke, `${boss.speciesId}@${size}px must stroke Boss crown ink outline`).toBeDefined();
+        expect(
+          outlineStroke!.lineWidth,
+          `${boss.speciesId}@${size}px tiny Boss crown dark outline must be <= 0.78px`,
+        ).toBeLessThanOrEqual(0.78);
+        expect(
+          outlineStroke!.lineWidth,
+          `${boss.speciesId}@${size}px tiny Boss crown dark outline must stay >= 0.60px`,
+        ).toBeGreaterThanOrEqual(0.6);
+
+        const innerBright = crownEvents.find(
+          (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberBright,
+        );
+        expect(innerBright, `${boss.speciesId}@${size}px must render inner amberBright crown core`).toBeDefined();
+        expect(innerBright!.minY, `${boss.speciesId}@${size}px inner core below crown top`).toBeGreaterThan(
+          outlineStroke!.minY,
+        );
+        expect(innerBright!.maxY, `${boss.speciesId}@${size}px inner core above crown bottom`).toBeLessThan(
+          outlineStroke!.maxY,
+        );
+
+        if (boss.clan === 'echo') {
+          // Echo tiny bell crown opens skirt depth & inner golden pearl radius for bright core readability
+          const pearlR = (innerBright!.maxX - innerBright!.minX) * 0.5;
+          expect(pearlR, `echo_chime@${size}px tiny inner pearl radius >= 0.42s`).toBeGreaterThanOrEqual(
+            s * 0.42 - 1e-3,
+          );
+          const skirtLowerPts = outlineStroke!.points
+            .filter(([wx, wy]) => Math.abs(wx - cx) >= s * 0.4 && wy > (outlineStroke!.minY + outlineStroke!.maxY) * 0.5)
+            .map(([, wy]) => wy);
+          expect(skirtLowerPts.length).toBeGreaterThanOrEqual(2);
+          const skirtDepth = Math.max(...skirtLowerPts) - outlineStroke!.minY;
+          expect(skirtDepth, `echo_chime@${size}px tiny bell dome-to-skirt depth >= 1.28s`).toBeGreaterThanOrEqual(
+            s * 1.28 - 1e-3,
+          );
+        }
+
+        if (boss.clan === 'ember') {
+          // Ember tiny brazier crown opens mid-waist thickness & inner diamond span so 22px core stays radiant
+          const waistPts = outlineStroke!.points.filter(
+            ([wx]) => Math.abs(wx - cx) >= s * 0.45 && Math.abs(wx - cx) <= s * 0.75,
+          );
+          expect(waistPts.length).toBeGreaterThanOrEqual(4);
+          const waistYs = waistPts.map(([, wy]) => wy);
+          const waistHeight = Math.max(...waistYs) - Math.min(...waistYs);
+          expect(waistHeight, `ember_kiln@${size}px tiny crown waist height >= 0.62s`).toBeGreaterThanOrEqual(
+            s * 0.62 - 1e-3,
+          );
+          const diamondRx = (innerBright!.maxX - innerBright!.minX) * 0.5;
+          const diamondRy = (innerBright!.maxY - innerBright!.minY) * 0.5;
+          expect(diamondRx, `ember_kiln@${size}px tiny inner diamond rx >= 0.50s`).toBeGreaterThanOrEqual(
+            s * 0.5 - 1e-3,
+          );
+          expect(diamondRy, `ember_kiln@${size}px tiny inner diamond ry >= 0.50s`).toBeGreaterThanOrEqual(
+            s * 0.5 - 1e-3,
+          );
+        }
+      }
+    }
+
+    // 2) Non-tiny (96px) Boss crowns stay 100% untouched across ALL 4 clans
+    for (const clan of CLANS) {
+      const r96 = 96 * SPRITE_NORMALIZED.radiusFactor;
+      const s96 = r96 * 0.12;
+      const { crownEvents: crown96 } = captureBossOnlyLayers(clan, 96, 'full', 0);
+      const outline96 = crown96.find((ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep);
+      expect(outline96, `${clan}@96px crown outline`).toBeDefined();
+      expect(outline96!.lineWidth, `${clan}@96px crown outline untouched`).toBeCloseTo(
+        Math.max(1.0, 96 * 0.015),
+        4,
+      );
+      const inner96 = crown96.find((ev) => ev.kind === 'fill' && ev.style === PALETTE.amberBright);
+      expect(inner96, `${clan}@96px inner core`).toBeDefined();
+      if (clan === 'echo') {
+        expect((inner96!.maxX - inner96!.minX) * 0.5, 'echo@96px pearl radius untouched').toBeCloseTo(
+          s96 * 0.32,
+          3,
+        );
+      }
+      if (clan === 'ember') {
+        expect((inner96!.maxX - inner96!.minX) * 0.5, 'ember@96px diamond rx untouched').toBeCloseTo(
+          s96 * 0.44,
+          3,
+        );
+        expect((inner96!.maxY - inner96!.minY) * 0.5, 'ember@96px diamond ry untouched').toBeCloseTo(
+          s96 * 0.5,
+          3,
+        );
+      }
+    }
+
+    // 3) Strict 100% bilateral mirror symmetry & 4/4 pairwise crown silhouette distinction at 22 / 28 / 40px across full / undiscovered / flash
+    for (const size of [22, 28, 40] as const) {
+      const cx = size * 0.5;
+      for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+        const crownSigs = new Map<ClanId, string>();
+        for (const clan of CLANS) {
+          const { crownEvents } = captureBossOnlyLayers(clan, size, pass, 0);
+          expect(crownEvents.length, `${clan}@${size}px(${pass}) crown events`).toBeGreaterThanOrEqual(1);
+          crownSigs.set(clan, crownEvents.map((e) => `${e.kind}:${e.pathSignature}`).join('||'));
+
+          for (const ev of crownEvents) {
+            // Deduplicate closing vertex on closed loops / full 2*PI arcs (where start === end)
+            const pts =
+              ev.points.length >= 2 &&
+              Math.hypot(
+                ev.points[0]![0] - ev.points[ev.points.length - 1]![0],
+                ev.points[0]![1] - ev.points[ev.points.length - 1]![1],
+              ) < 1e-4
+                ? ev.points.slice(0, -1)
+                : ev.points;
+            const leftCount = pts.filter(([wx]) => wx < cx - 1e-3).length;
+            const rightCount = pts.filter(([wx]) => wx > cx + 1e-3).length;
+            expect(leftCount, `${clan}@${size}px(${pass}) crown symmetry count`).toBe(rightCount);
+            for (const [wx, wy] of pts) {
+              const mirrorX = cx - (wx - cx);
+              const hasMirror = pts.some(
+                ([ox, oy]) => Math.abs(ox - mirrorX) <= 0.05 && Math.abs(oy - wy) <= 0.05,
+              );
+              expect(hasMirror, `${clan}@${size}px(${pass}) crown point mirror`).toBe(true);
+            }
+          }
+        }
+        expect(
+          new Set(crownSigs.values()).size,
+          `All 4 Boss crowns must stay 4/4 pairwise distinct @${size}px (${pass})`,
+        ).toBe(4);
+      }
+    }
+  });
+
+  it('R22A-2: eliminates 22x22 y=0 top-edge stroke touch (full miter-expanded minStrokeY >= 0.85) across ALL 4 Boss clans x [full, undiscovered, flash] x peak breath & canonical timestamps', () => {
+    const fourClanBosses: readonly CreatureRenderSpec[] = [
+      { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true },
+      { speciesId: 'seal_edict', clan: 'seal', element: 'metal', isBoss: true },
+      { speciesId: 'echo_chime', clan: 'echo', element: 'earth', isBoss: true },
+      { speciesId: 'ember_kiln', clan: 'ember', element: 'earth', isBoss: true },
+    ];
+
+    const twoPi = Math.PI * 2;
+    for (const boss of fourClanBosses) {
+      const phase = createVisualRng(hashVisualSeed(boss.speciesId))() * twoPi;
+      const tPos = ((((Math.PI * 0.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
+      const tNeg = ((((Math.PI * 1.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
+      const sampleTimes = [0, 1.0, 2.0, 2.856, tPos, tNeg] as const;
+
+      for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+        const baseSpec: CreatureRenderSpec =
+          pass === 'undiscovered'
+            ? { ...boss, undiscovered: true }
+            : pass === 'flash'
+              ? { ...boss, hitFlash: 0.85 }
+              : boss;
+
+        for (const t of sampleTimes) {
+          for (const facing of ['right', 'left'] as const) {
+            const cap = captureDetailedDraw({ ...baseSpec, facing }, 11, 11, 22, t);
+            expect(cap.saveDepth, `${boss.speciesId}@22px(${pass}) t=${t} ${facing} saveDepth`).toBe(0);
+            expect(cap.nonFiniteCalls, `${boss.speciesId}@22px(${pass}) t=${t} ${facing} nonFinite`).toEqual([]);
+            expect(
+              cap.minStrokeY,
+              `${boss.speciesId}@22px(${pass}) t=${t.toFixed(3)} ${facing} miter-expanded minStrokeY must be >= 1.0 (zero Skia y=0 touch; >= 0.85 gate)`,
+            ).toBeGreaterThanOrEqual(1.0);
+            expect(
+              cap.maxStrokeY,
+              `${boss.speciesId}@22px(${pass}) t=${t.toFixed(3)} ${facing} maxStrokeY <= 21.95`,
+            ).toBeLessThanOrEqual(21.95);
+            expect(
+              cap.minStrokeX,
+              `${boss.speciesId}@22px(${pass}) t=${t.toFixed(3)} ${facing} minStrokeX >= 0.05`,
+            ).toBeGreaterThanOrEqual(0.05);
+            expect(
+              cap.maxStrokeX,
+              `${boss.speciesId}@22px(${pass}) t=${t.toFixed(3)} ${facing} maxStrokeX <= 21.95`,
+            ).toBeLessThanOrEqual(21.95);
+          }
+        }
+      }
+    }
   });
 
   it('R17A-5 [P2-1 / 24fdde54 A-2 / ce2d837b C-7]: locks Echo Boss @128px 4 inner resonance pearls AND inner chime ring to rotated endpoints at peak rotation (t = 2.856) across full, flash, undiscovered & undiscovered-flash passes, and rotates corrode/ember undiscovered inner arches', () => {
@@ -1826,5 +2056,446 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
 
     // Verify all 84 species exist so test stays coupled to live roster
     expect(CONTENT_PACK.species.length).toBe(84);
+  });
+
+  it('M3-3: >128-char unknown affixes never pollute or evict AFFIX_HASH_CACHE / AFFIX_ROLE_CACHE / AFFIX_VISUAL_META_CACHE', () => {
+    disposeCreatureCaches();
+    const noop = (): void => {};
+    const fastCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      rotate: noop,
+      setLineDash: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      rect: noop,
+      fill: noop,
+      stroke: noop,
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    } as unknown as CanvasRenderingContext2D;
+
+    // 1) Pre-warm regular short affixes (both keyword-matched and hash-fallback) across all affix caches
+    const warmedAffixes = ['affix_stone_shell', 'affix_zzz_probe_alpha', 'affix_zzz_probe_beta'] as const;
+    const baseSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+      affixes: [warmedAffixes[0], warmedAffixes[1]],
+    };
+    const secondSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+      affixes: [warmedAffixes[2]],
+    };
+    drawCreature(fastCtx, baseSpec, 48, 48, 96, 0);
+    drawCreature(fastCtx, secondSpec, 48, 48, 96, 0);
+    for (const id of warmedAffixes) {
+      classifyAffixVisualRole(id);
+    }
+
+    // 2) Flood 260 distinct 140-char unknown affixes (no regex match -> hash fallback)
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+    const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
+    const oversizedIds: string[] = [];
+    for (let i = 0; i < 260; i += 1) {
+      const longId = `affix_zzz_${String(i).padStart(4, '0')}_${'q'.repeat(125)}`;
+      expect(longId.length).toBe(140);
+      oversizedIds.push(longId);
+      const role = classifyAffixVisualRole(longId);
+      expect(role).toBe(hashVisualSeed(longId.slice(0, 128)) % 4);
+    }
+    expect(
+      mapSetSpy,
+      '140-char unknown affixes in classifyAffixVisualRole must NEVER write to AFFIX_HASH_CACHE or AFFIX_ROLE_CACHE',
+    ).toHaveBeenCalledTimes(0);
+    expect(
+      mapDeleteSpy,
+      '140-char unknown affixes must NEVER evict cached entries from affix maps',
+    ).toHaveBeenCalledTimes(0);
+
+    // 3) Draw with an oversized unknown affix on the already-warmed ctx: zero cache pollution or eviction
+    drawCreature(
+      fastCtx,
+      {
+        speciesId: 'seal_stele',
+        clan: 'seal',
+        element: 'earth',
+        affixes: [oversizedIds[0]!, oversizedIds[1]!],
+      },
+      48,
+      48,
+      96,
+      0.1,
+    );
+    expect(mapSetSpy).toHaveBeenCalledTimes(0);
+    expect(mapDeleteSpy).toHaveBeenCalledTimes(0);
+
+    // 4) Re-querying pre-warmed short affixes must stay 100% cache-hit (zero Map.set refills)
+    for (const id of warmedAffixes) {
+      classifyAffixVisualRole(id);
+    }
+    drawCreature(fastCtx, baseSpec, 48, 48, 96, 0.2);
+    drawCreature(fastCtx, secondSpec, 48, 48, 96, 0.2);
+    expect(
+      mapSetSpy,
+      'Pre-warmed regular affixes must remain cached without eviction after 260 oversized probes',
+    ).toHaveBeenCalledTimes(0);
+  });
+
+  it('M3-4: Boss crown glow & Ember rim gradients are strictly order-independent within quantization buckets and Ember isTiny builds spire crown path only once', () => {
+    interface CapturedGrad {
+      readonly kind: 'linear' | 'radial';
+      readonly coords: readonly number[];
+      readonly stops: Array<{ readonly offset: number; readonly color: string }>;
+      addColorStop(offset: number, color: string): void;
+    }
+
+    const createGradProbeCtx = () => {
+      let fillStyle: unknown = PALETTE.inkDeep;
+      let strokeStyle: unknown = PALETTE.inkDeep;
+      const radialFills: Array<{ readonly arcR: number; readonly grad: CapturedGrad }> = [];
+      const linearStrokes: Array<{ readonly grad: CapturedGrad }> = [];
+      const builtPathSigs: string[] = [];
+      let curPathTokens: string[] = [];
+      let lastArcR: number | null = null;
+      const noop = (): void => {};
+      const fmt = (n: number): string => (Math.abs(n) < 1e-6 ? '0.00' : n.toFixed(2));
+
+      const ctx = {
+        get fillStyle() {
+          return fillStyle;
+        },
+        set fillStyle(v: unknown) {
+          fillStyle = v;
+        },
+        get strokeStyle() {
+          return strokeStyle;
+        },
+        set strokeStyle(v: unknown) {
+          strokeStyle = v;
+        },
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save: noop,
+        restore: noop,
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath(): void {
+          if (curPathTokens.length > 0) {
+            builtPathSigs.push(curPathTokens.join('|'));
+          }
+          curPathTokens = [];
+          lastArcR = null;
+        },
+        closePath(): void {
+          curPathTokens.push('Z');
+        },
+        moveTo(x: number, y: number): void {
+          curPathTokens.push(`M(${fmt(x)},${fmt(y)})`);
+        },
+        lineTo(x: number, y: number): void {
+          curPathTokens.push(`L(${fmt(x)},${fmt(y)})`);
+        },
+        quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+          curPathTokens.push(`Q(${fmt(cpx)},${fmt(cpy)};${fmt(x)},${fmt(y)})`);
+        },
+        bezierCurveTo(
+          cp1x: number,
+          cp1y: number,
+          cp2x: number,
+          cp2y: number,
+          x: number,
+          y: number,
+        ): void {
+          curPathTokens.push(`C(${fmt(cp1x)},${fmt(cp1y)};${fmt(cp2x)},${fmt(cp2y)};${fmt(x)},${fmt(y)})`);
+        },
+        arc(_x: number, _y: number, r: number): void {
+          lastArcR = r;
+          curPathTokens.push(`A(${fmt(r)})`);
+        },
+        ellipse(_x: number, _y: number, rx: number, ry: number): void {
+          curPathTokens.push(`E(${fmt(rx)},${fmt(ry)})`);
+        },
+        rect(x: number, y: number, w: number, h: number): void {
+          curPathTokens.push(`R(${fmt(x)},${fmt(y)},${fmt(w)},${fmt(h)})`);
+        },
+        fill(): void {
+          if (
+            typeof fillStyle === 'object' &&
+            fillStyle !== null &&
+            (fillStyle as CapturedGrad).kind === 'radial' &&
+            lastArcR !== null
+          ) {
+            radialFills.push({ arcR: lastArcR, grad: fillStyle as CapturedGrad });
+          }
+        },
+        stroke(): void {
+          if (
+            typeof strokeStyle === 'object' &&
+            strokeStyle !== null &&
+            (strokeStyle as CapturedGrad).kind === 'linear'
+          ) {
+            linearStrokes.push({ grad: strokeStyle as CapturedGrad });
+          }
+        },
+        createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient {
+          const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+          const grad: CapturedGrad = {
+            kind: 'linear',
+            coords: [x0, y0, x1, y1],
+            stops,
+            addColorStop(offset: number, color: string) {
+              stops.push({ offset, color });
+            },
+          };
+          return grad as unknown as CanvasGradient;
+        },
+        createRadialGradient(
+          x0: number,
+          y0: number,
+          r0: number,
+          x1: number,
+          y1: number,
+          r1: number,
+        ): CanvasGradient {
+          const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+          const grad: CapturedGrad = {
+            kind: 'radial',
+            coords: [x0, y0, r0, x1, y1, r1],
+            stops,
+            addColorStop(offset: number, color: string) {
+              stops.push({ offset, color });
+            },
+          };
+          return grad as unknown as CanvasGradient;
+        },
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+
+      return {
+        ctx,
+        radialFills,
+        linearStrokes,
+        flushPaths(): readonly string[] {
+          if (curPathTokens.length > 0) {
+            builtPathSigs.push(curPathTokens.join('|'));
+            curPathTokens = [];
+          }
+          return builtPathSigs;
+        },
+        clearRecords(): void {
+          radialFills.length = 0;
+          linearStrokes.length = 0;
+          builtPathSigs.length = 0;
+          curPathTokens = [];
+          lastArcR = null;
+        },
+      };
+    };
+
+    // 1) Order independence:
+    //    - Boss crown glow: sizes 95 and 97 share the SAME quantization bucket (floor(s*4)===20 & round(s*2)===10).
+    //    - Ember rim gradient: sizes 94 and 95 share the SAME Math.round(peakY*2)===-51 / Math.round(rimBotY*2)===18 bucket.
+    const bossEmberSpec: CreatureRenderSpec = {
+      speciesId: 'ember_shrine',
+      clan: 'ember',
+      element: 'fire',
+      isBoss: true,
+    };
+
+    disposeCreatureCaches();
+    const crownAB = createGradProbeCtx();
+    drawCreature(crownAB.ctx, bossEmberSpec, 48, 48, 95, 0);
+    crownAB.clearRecords();
+    drawCreature(crownAB.ctx, bossEmberSpec, 48, 48, 97, 0);
+    const crownGlowAB = crownAB.radialFills[crownAB.radialFills.length - 1];
+
+    disposeCreatureCaches();
+    const crownBA = createGradProbeCtx();
+    drawCreature(crownBA.ctx, bossEmberSpec, 48, 48, 97, 0);
+    const crownGlowBA = crownBA.radialFills[crownBA.radialFills.length - 1];
+
+    expect(crownGlowAB, 'Boss crown glow fill must be recorded in [95, 97] order').toBeDefined();
+    expect(crownGlowBA, 'Boss crown glow fill must be recorded in [97, 95] order').toBeDefined();
+    expect(
+      crownGlowAB!.grad.coords,
+      'drawBossCrownSeal radial gradient coords must not depend on [A, B] vs [B, A] cache warm order',
+    ).toEqual(crownGlowBA!.grad.coords);
+    expect(
+      crownGlowAB!.arcR,
+      'drawBossCrownSeal glow arc radius must match quantized radial gradient outer radius r1',
+    ).toBeCloseTo(crownGlowAB!.grad.coords[5]!, 6);
+    expect(crownGlowBA!.arcR).toBeCloseTo(crownGlowBA!.grad.coords[5]!, 6);
+
+    disposeCreatureCaches();
+    const rimAB = createGradProbeCtx();
+    drawCreature(rimAB.ctx, bossEmberSpec, 48, 48, 94, 0);
+    rimAB.clearRecords();
+    drawCreature(rimAB.ctx, bossEmberSpec, 48, 48, 95, 0);
+    const emberRimAB = rimAB.linearStrokes[0];
+
+    disposeCreatureCaches();
+    const rimBA = createGradProbeCtx();
+    drawCreature(rimBA.ctx, bossEmberSpec, 48, 48, 95, 0);
+    const emberRimBA = rimBA.linearStrokes[0];
+
+    expect(emberRimAB, 'Ember rim linear gradient stroke must be recorded in [94, 95] order').toBeDefined();
+    expect(emberRimBA, 'Ember rim linear gradient stroke must be recorded in [95, 94] order').toBeDefined();
+    expect(
+      emberRimAB!.grad.coords,
+      'drawEmberClan rim gradient coords must not depend on [A, B] vs [B, A] cache warm order',
+    ).toEqual(emberRimBA!.grad.coords);
+
+    // 2) Ember isTiny (size = 32) must construct the tri-spire crown path strictly ONCE (never duplicated)
+    disposeCreatureCaches();
+    const tinyProbe = createGradProbeCtx();
+    drawCreature(
+      tinyProbe.ctx,
+      { speciesId: 'ember_candle', clan: 'ember', element: 'fire' },
+      16,
+      16,
+      32,
+      0,
+    );
+    const tinyPaths = tinyProbe.flushPaths();
+    // Identify any duplicate path signature built twice (specifically the tri-spire crown with >= 7 vertices + Z)
+    const spirePaths = tinyPaths.filter((sig) => sig.endsWith('|Z') && (sig.match(/L\(/g)?.length ?? 0) >= 6);
+    expect(spirePaths.length).toBeGreaterThanOrEqual(1);
+    const seen = new Map<string, number>();
+    for (const sig of spirePaths) {
+      seen.set(sig, (seen.get(sig) ?? 0) + 1);
+    }
+    for (const [sig, count] of seen.entries()) {
+      expect(count, `Ember isTiny spire crown path built redundantly (${count}x): ${sig}`).toBe(1);
+    }
+  });
+
+  it('R22C: uses stroke-under-fill (inkDeep 0.72px -> amberPrimary -> amberBright) on isTiny (22/28/40px) Boss crowns across all 4 clans while preserving 96px fill-before-stroke order & geometry', () => {
+    // 1) isTiny (22/28/40px): stroke(inkDeep, lw=0.72) MUST precede fill(amberPrimary) which MUST precede fill(amberBright)
+    for (const size of [22, 28, 40] as const) {
+      const r = size * SPRITE_NORMALIZED.radiusFactor;
+      const s = r * 0.12;
+      for (const clan of CLANS) {
+        const { crownEvents, fullCapture } = captureBossOnlyLayers(clan, size, 'full', 0);
+        expect(fullCapture.saveDepth, `${clan}@${size}px saveDepth`).toBe(0);
+        expect(fullCapture.nonFiniteCalls, `${clan}@${size}px nonFinite`).toEqual([]);
+
+        const strokeIdx = crownEvents.findIndex(
+          (ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep,
+        );
+        const primaryFillIdx = crownEvents.findIndex(
+          (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberPrimary,
+        );
+        const brightFillIdx = crownEvents.findIndex(
+          (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberBright,
+        );
+
+        expect(strokeIdx, `${clan}@${size}px must emit inkDeep crown stroke`).toBeGreaterThanOrEqual(0);
+        expect(primaryFillIdx, `${clan}@${size}px must emit amberPrimary crown fill`).toBeGreaterThanOrEqual(0);
+        expect(brightFillIdx, `${clan}@${size}px must emit amberBright crown heart fill`).toBeGreaterThanOrEqual(0);
+
+        expect(
+          strokeIdx,
+          `${clan}@${size}px isTiny Boss crown must stroke(inkDeep) BEFORE fill(amberPrimary) so 1x Skia dark outline never eats crown core`,
+        ).toBeLessThan(primaryFillIdx);
+        expect(
+          primaryFillIdx,
+          `${clan}@${size}px isTiny Boss crown must fill(amberPrimary) BEFORE fill(amberBright)`,
+        ).toBeLessThan(brightFillIdx);
+
+        const strokeEv = crownEvents[strokeIdx]!;
+        const primaryEv = crownEvents[primaryFillIdx]!;
+        const brightEv = crownEvents[brightFillIdx]!;
+
+        expect(strokeEv.lineWidth, `${clan}@${size}px isTiny crown outline width`).toBeCloseTo(0.72, 6);
+        expect(
+          strokeEv.pathSignature,
+          `${clan}@${size}px isTiny stroke & amberPrimary fill must share exact crown silhouette path`,
+        ).toBe(primaryEv.pathSignature);
+
+        // Inner amberBright core stays strictly contained inside outer crown silhouette
+        expect(brightEv.minY, `${clan}@${size}px inner core below crown top`).toBeGreaterThan(strokeEv.minY);
+        expect(brightEv.maxY, `${clan}@${size}px inner core above crown bottom`).toBeLessThan(strokeEv.maxY);
+
+        if (clan === 'corrode') {
+          const rx = (brightEv.maxX - brightEv.minX) * 0.5;
+          const ry = (brightEv.maxY - brightEv.minY) * 0.5;
+          expect(rx, `corrode@${size}px tiny inner diamond rx >= 0.48s`).toBeGreaterThanOrEqual(s * 0.48 - 1e-3);
+          expect(ry, `corrode@${size}px tiny inner diamond ry >= 0.34s`).toBeGreaterThanOrEqual(s * 0.34 - 1e-3);
+        }
+        if (clan === 'seal') {
+          const halfW = (brightEv.maxX - brightEv.minX) * 0.5;
+          const halfH = (brightEv.maxY - brightEv.minY) * 0.5;
+          expect(halfW, `seal@${size}px tiny inner stamp halfW >= 0.46s`).toBeGreaterThanOrEqual(s * 0.46 - 1e-3);
+          expect(halfH, `seal@${size}px tiny inner stamp halfH >= 0.36s`).toBeGreaterThanOrEqual(s * 0.36 - 1e-3);
+        }
+        if (size === 22) {
+          expect(fullCapture.minStrokeY, `${clan}@22px R22C preserves minStrokeY >= 1.0`).toBeGreaterThanOrEqual(1.0);
+        }
+      }
+    }
+
+    // 2) Non-tiny (96px): strictly preserves original fill(amberPrimary) -> stroke(inkDeep) -> fill(amberBright) order & exact inner core geometry
+    const r96 = 96 * SPRITE_NORMALIZED.radiusFactor;
+    const s96 = r96 * 0.12;
+    for (const clan of CLANS) {
+      const { crownEvents } = captureBossOnlyLayers(clan, 96, 'full', 0);
+      const primaryFillIdx = crownEvents.findIndex(
+        (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberPrimary,
+      );
+      const strokeIdx = crownEvents.findIndex(
+        (ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep,
+      );
+      const brightFillIdx = crownEvents.findIndex(
+        (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberBright,
+      );
+
+      expect(primaryFillIdx, `${clan}@96px primary fill`).toBeGreaterThanOrEqual(0);
+      expect(strokeIdx, `${clan}@96px ink outline`).toBeGreaterThanOrEqual(0);
+      expect(brightFillIdx, `${clan}@96px bright core`).toBeGreaterThanOrEqual(0);
+      expect(primaryFillIdx, `${clan}@96px keeps fill(amberPrimary) before stroke(inkDeep)`).toBeLessThan(strokeIdx);
+      expect(strokeIdx, `${clan}@96px keeps stroke(inkDeep) before fill(amberBright)`).toBeLessThan(brightFillIdx);
+
+      const strokeEv = crownEvents[strokeIdx]!;
+      const brightEv = crownEvents[brightFillIdx]!;
+      expect(strokeEv.lineWidth).toBeCloseTo(Math.max(1.0, 96 * 0.015), 4);
+      if (clan === 'corrode') {
+        expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.34, 3);
+        expect((brightEv.maxY - brightEv.minY) * 0.5).toBeCloseTo(s96 * 0.28, 3);
+      } else if (clan === 'seal') {
+        expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.42, 3);
+        expect((brightEv.maxY - brightEv.minY) * 0.5).toBeCloseTo(s96 * 0.34, 3);
+      } else if (clan === 'echo') {
+        expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.32, 3);
+      } else {
+        expect((brightEv.maxX - brightEv.minX) * 0.5).toBeCloseTo(s96 * 0.44, 3);
+        expect((brightEv.maxY - brightEv.minY) * 0.5).toBeCloseTo(s96 * 0.5, 3);
+      }
+    }
   });
 });

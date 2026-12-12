@@ -2912,11 +2912,24 @@ describe('Split 1 RedTeam Audit Fixes (4b845d1d + 8d9efd84)', () => {
       element: 'water',
       delayMs: 0, // within 80ms of -80ms, MUST NOT pull -80ms to 0ms (255ms < 334ms)!
     });
-    const flashesA = (
-      dir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> }
-    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    const stageEffectsA = (
+      dir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; element?: ElementId | null; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects;
+    const flashesA = stageEffectsA.filter((e) => e.kind === 'impact_flash');
+    const metalStrikeA = stageEffectsA.find((e) => e.kind === 'strike_arc' && e.element === 'metal');
     expect(flashesA).toHaveLength(1);
-    expect(flashesA[0]!.ageMs, 'delayed impact_flash must stay at -80ms (t=335ms >= 334ms)').toBeCloseTo(-80, 4);
+    expect(metalStrikeA).toBeDefined();
+    expect(flashesA[0]!.ageMs, 'delayed impact_flash must NEVER be pulled forward toward 0ms (t=255ms < 334ms)').toBeLessThan(-80);
+    expect(
+      flashesA[0]!.ageMs,
+      'delayed impact_flash shifts back with pf_if_2 75ms crit hitstop to -155ms (t=410ms >= 334ms)',
+    ).toBeCloseTo(-155, 4);
+    expect(metalStrikeA!.suppressCoreFlare, 'aligned delayed strike_arc keeps core flare').toBe(false);
+    dir.update(0.155); // t = 410ms (75ms hitstop + 80ms delay): flash & strike_arc land in lockstep
+    expect(flashesA[0]!.ageMs).toBeCloseTo(0, 4);
+    expect(metalStrikeA!.ageMs).toBeCloseTo(0, 4);
 
     // 2. Single-step impact_flash pull-forward bypass (0ms, 340ms, then 265ms would produce 3.77Hz = 265ms strobe)
     const stepDir = new BattleVfxDirector();
@@ -2967,8 +2980,20 @@ describe('Split 1 RedTeam Audit Fixes (4b845d1d + 8d9efd84)', () => {
       delayMs: 0, // within 30ms of -28ms, MUST NOT promote -28ms to 0ms at t=306ms!
     });
     expect(hfDir.getUnitTransform('foe_1').hitFlash, 'must stay dark at t=306ms (<334ms)').toBe(0);
-    hfDir.update(0.03); // t = 336ms (>= 334ms)
-    expect(hfDir.getUnitTransform('foe_1').hitFlash, 'governor-approved flash fires cleanly at t=334ms').toBeGreaterThan(0);
+    hfDir.update(0.03); // t = 336ms (still inside pf_hf_2's 45ms hitstop [306..351ms] -> no mid-hitstop ghost-flash!)
+    expect(
+      hfDir.getUnitTransform('foe_1').hitFlash,
+      'must stay dark at t=336ms while pf_hf_2 45ms hitstop pushes pf_hf_1 to t=379ms',
+    ).toBe(0);
+    hfDir.update(0.045); // t = 381ms (>= 379ms = 306ms + 45ms hitstop + 28ms delay >= 334ms)
+    expect(
+      hfDir.getUnitTransform('foe_1').hitFlash,
+      'governor-approved hitstop-synced flash fires cleanly at t=379ms aligned with strike_arc',
+    ).toBeGreaterThan(0);
+    const hfStrikes = (
+      hfDir as unknown as { stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }> }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+    expect(hfStrikes.some((s) => s.suppressCoreFlare === false && s.ageMs >= 0)).toBe(true);
   });
 });
 
