@@ -227,6 +227,12 @@ export interface AudioEngineOptions {
   readonly createContext?: () => AudioContext | null;
 }
 
+export interface MixerAuditionOptions {
+  readonly channel?: 'master' | 'sfx';
+  readonly normalizedLevel?: number;
+  readonly reducedStimulus?: boolean;
+}
+
 /** Deliberate tritone partner for `bind-fail` (A2 110.00Hz + Eb3 155.56Hz), strictly lowpassed. */
 const TRITONE_EB3_HZ = 155.56;
 
@@ -249,6 +255,22 @@ const MAX_SECRET_REVEAL_DELAY_SEC = 1.5;
 const SECRET_REVEAL_MIN_GAP_SEC = 0.16;
 const SECRET_REVEAL_TOTAL_DURATION_SEC = 0.405;
 const MAX_ACTIVE_SECRET_REVEAL_ENTRIES = 8;
+
+/** Real-time mixer slider audition throttle, ramp alignment, pitch span (C5 -> G5), and soft jade-chime envelope. */
+const MIXER_AUDITION_MIN_GAP_SEC = 0.13;
+const MIXER_AUDITION_CLOCK_REGRESS_RESET_SEC = 0.5;
+const MIXER_AUDITION_RAMP_ALIGN_DELAY_SEC = 0.015;
+const MIXER_AUDITION_MIN_HZ = PENTATONIC_D_HZ.C5; // 523.25Hz (C5)
+const MIXER_AUDITION_MAX_HZ = 783.99; // G5
+const MIXER_AUDITION_DEFAULT_HZ = PENTATONIC_D_HZ.D5; // 587.33Hz (D5)
+const MIXER_AUDITION_MASTER_PITCH_SCALE = 0.92;
+const MIXER_AUDITION_ATTACK_SEC = 0.004;
+const MIXER_AUDITION_FUND_DECAY_SEC = 0.075;
+const MIXER_AUDITION_FUND_STOP_SEC = 0.084;
+const MIXER_AUDITION_FUND_PEAK = 0.03; // <= 0.036 normal; * CALM_COMBAT_GAIN_SCALE (0.78) = 0.0234 <= 0.024 calm
+const MIXER_AUDITION_HARM_DECAY_SEC = 0.042;
+const MIXER_AUDITION_HARM_STOP_SEC = 0.046;
+const MIXER_AUDITION_HARM_PEAK = 0.008; // <= 0.009 non-calm soft 2x harmonic
 
 /** Shared cross-cue & elemental combat onset collision window and deterministic micro-stagger step (seconds). */
 const COMBAT_ONSET_COLLISION_SEC = 0.02;
@@ -1052,11 +1074,11 @@ function normalizeAmbienceFloorTheme(theme: string | null | undefined): Ambience
 }
 
 function readOwnOptionValue<T>(options: unknown, key: string): T | undefined {
-  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+  if (typeof options !== 'object' || options === null) {
     return undefined;
   }
   try {
-    if (!Object.prototype.hasOwnProperty.call(options, key)) {
+    if (Array.isArray(options) || !Object.prototype.hasOwnProperty.call(options, key)) {
       return undefined;
     }
     return (options as Record<string, unknown>)[key] as T;
@@ -1672,6 +1694,7 @@ export class NightcodexAudio {
   private readonly recentSecretRevealTimesSec: number[] = [];
   private lastSecretRevealCtxSec = 0;
   private readonly activeSecretRevealEntries: ActiveSecretRevealEntry[] = [];
+  private lastMixerAuditionCtxSec = -Infinity;
 
   private ambienceRunning = false;
   private ambienceDesired = false;
@@ -2598,6 +2621,144 @@ export class NightcodexAudio {
     if (this.recentSecretRevealTimesSec.length > 16) {
       this.recentSecretRevealTimesSec.splice(0, this.recentSecretRevealTimesSec.length - 16);
     }
+    return true;
+  }
+
+  /**
+   * Plays a gentle, zero-filter jade-chime (玉磬) live audition ping when dragging or
+   * arrow-stepping the Master or SFX mixer sliders.
+   *
+   * - Short-circuits before reading options or allocating nodes when locked, muted,
+   *   background-suspended, disposed, or when `masterVolume <= 0` / `sfxVolume <= 0`.
+   * - Independently throttled (`0.13s` minimum gap; resets if AudioContext clock regresses >0.5s).
+   * - Onset aligned to `nowCtx + 0.015` (the 15ms bus gain ramp target) so players hear the
+   *   newly adjusted loudness immediately.
+   * - Allocates 0 static filters and 0 dynamic filters; cleans up all nodes on `onended`.
+   */
+  public playMixerAuditionSfx(options?: MixerAuditionOptions): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    if (
+      this.masterVolume <= 0 ||
+      this.sfxVolume <= 0 ||
+      this.ctx === null ||
+      this.sfxGain === null
+    ) {
+      return false;
+    }
+
+    const ctx = this.ctx;
+    const sfxGain = this.sfxGain;
+    let nowCtx: number;
+    try {
+      nowCtx = this.getSafeCurrentTime(ctx);
+    } catch {
+      return false;
+    }
+
+    if (Number.isFinite(this.lastMixerAuditionCtxSec)) {
+      if (this.lastMixerAuditionCtxSec - nowCtx > MIXER_AUDITION_CLOCK_REGRESS_RESET_SEC) {
+        this.lastMixerAuditionCtxSec = -Infinity;
+      } else if (nowCtx - this.lastMixerAuditionCtxSec < MIXER_AUDITION_MIN_GAP_SEC - 1e-6) {
+        return false;
+      }
+    }
+
+    const rawChannel = readOwnOptionValue<unknown>(options, 'channel');
+    const rawLevel = readOwnOptionValue<unknown>(options, 'normalizedLevel');
+    const ownReducedStimulus = readOwnOptionValue<unknown>(options, 'reducedStimulus');
+
+    // Re-verify mutable engine state in case a hostile own getter mutated audio state.
+    if (
+      this.disposed ||
+      this.muted ||
+      this.backgroundSuspended ||
+      this.masterVolume <= 0 ||
+      this.sfxVolume <= 0 ||
+      this.ctx !== ctx ||
+      this.sfxGain !== sfxGain ||
+      !this.isUnlocked()
+    ) {
+      return false;
+    }
+    if (
+      Number.isFinite(this.lastMixerAuditionCtxSec) &&
+      nowCtx - this.lastMixerAuditionCtxSec < MIXER_AUDITION_MIN_GAP_SEC - 1e-6
+    ) {
+      return false;
+    }
+
+    const channel: 'master' | 'sfx' = rawChannel === 'master' ? 'master' : 'sfx';
+    const baseHz =
+      typeof rawLevel === 'number' && Number.isFinite(rawLevel)
+        ? MIXER_AUDITION_MIN_HZ +
+          clampUnit(rawLevel) * (MIXER_AUDITION_MAX_HZ - MIXER_AUDITION_MIN_HZ)
+        : MIXER_AUDITION_DEFAULT_HZ;
+    const effectiveReducedStimulus =
+      typeof ownReducedStimulus === 'boolean' ? ownReducedStimulus : this.reducedStimulus;
+
+    const pitchScale = channel === 'master' ? MIXER_AUDITION_MASTER_PITCH_SCALE : 1.0;
+    const fundHz = clampFilterHz(ctx, baseHz * pitchScale);
+    const fundPeak = effectiveReducedStimulus
+      ? MIXER_AUDITION_FUND_PEAK * CALM_COMBAT_GAIN_SCALE
+      : MIXER_AUDITION_FUND_PEAK;
+    const t = nowCtx + MIXER_AUDITION_RAMP_ALIGN_DELAY_SEC;
+
+    try {
+      this.runTrackedVoice(
+        (sources, nodes) => {
+          const fund = ctx.createOscillator();
+          sources.push(fund);
+          fund.type = 'sine';
+          fund.frequency.value = fundHz;
+          setParamValue(fund.frequency, fundHz, t);
+
+          const fundGain = ctx.createGain();
+          nodes.push(fundGain);
+          fundGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(fundGain.gain, fundPeak, t + MIXER_AUDITION_ATTACK_SEC);
+          expRampParam(
+            fundGain.gain,
+            MIN_EXP_GAIN,
+            t + MIXER_AUDITION_ATTACK_SEC + MIXER_AUDITION_FUND_DECAY_SEC,
+          );
+
+          fund.connect(fundGain);
+          fundGain.connect(sfxGain);
+          fund.start(t);
+          fund.stop(t + MIXER_AUDITION_FUND_STOP_SEC);
+
+          if (!effectiveReducedStimulus) {
+            const harm = ctx.createOscillator();
+            sources.push(harm);
+            harm.type = 'sine';
+            const harmHz = clampFilterHz(ctx, fundHz * 2);
+            harm.frequency.value = harmHz;
+            setParamValue(harm.frequency, harmHz, t);
+
+            const harmGain = ctx.createGain();
+            nodes.push(harmGain);
+            harmGain.gain.value = MIN_EXP_GAIN;
+            setParamValue(harmGain.gain, MIN_EXP_GAIN, t);
+            linearRampParam(harmGain.gain, MIXER_AUDITION_HARM_PEAK, t + MIXER_AUDITION_ATTACK_SEC);
+            expRampParam(harmGain.gain, MIN_EXP_GAIN, t + MIXER_AUDITION_HARM_DECAY_SEC);
+
+            harm.connect(harmGain);
+            harmGain.connect(sfxGain);
+            harm.start(t);
+            harm.stop(t + MIXER_AUDITION_HARM_STOP_SEC);
+          }
+        },
+        false,
+        t,
+      );
+    } catch {
+      return false;
+    }
+
+    this.lastMixerAuditionCtxSec = nowCtx;
     return true;
   }
 
@@ -4129,6 +4290,7 @@ export class NightcodexAudio {
     this.combatLimiter.reset();
     this.recentSecretRevealTimesSec.length = 0;
     this.lastSecretRevealCtxSec = 0;
+    this.lastMixerAuditionCtxSec = -Infinity;
 
     this.cancelAmbienceDucksAndRecover();
   }
@@ -4143,6 +4305,7 @@ export class NightcodexAudio {
     }
     this.disposed = true;
     this.unlocked = false;
+    this.lastMixerAuditionCtxSec = -Infinity;
 
     this.stopAmbience();
     this.stopAllSfx();
@@ -4287,6 +4450,7 @@ export class NightcodexAudio {
     this.masterGainDesynced = false;
     this.sfxGainDesynced = false;
     this.ambienceGainDesynced = false;
+    this.lastMixerAuditionCtxSec = -Infinity;
   }
 
   private getEffectiveSfxGain(): number {

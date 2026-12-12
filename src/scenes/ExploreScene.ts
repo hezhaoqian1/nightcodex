@@ -15060,6 +15060,9 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.audio?.setMasterVolume?.(clamped);
+    if (deferPersist && clamped > 0 && !this.cleanedUp) {
+      this.audio?.playMixerAuditionSfx?.({ channel: 'master', normalizedLevel: clamped });
+    }
     if (deferPersist) {
       this.scheduleDebouncedAudioPreferencesPersist();
     } else {
@@ -15089,6 +15092,9 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.audio?.setSfxVolume?.(clamped);
+    if (deferPersist && clamped > 0 && !this.cleanedUp) {
+      this.audio?.playMixerAuditionSfx?.({ channel: 'sfx', normalizedLevel: clamped });
+    }
     if (deferPersist) {
       this.scheduleDebouncedAudioPreferencesPersist();
     } else {
