@@ -2192,6 +2192,127 @@ describe('HUD update() hot-path performance & exact DOM parity', () => {
     }
   });
 
+  it('[Audit-I1] compares raw minimap playerX/playerY via Object.is so (-1,0)<->(0,0) and fractional moves never skip redraw', () => {
+    activeDom = installTrackedDom();
+    const handlers = createInteractiveHandlers();
+    const host = activeDom.createHost();
+    const hud = mountHud(host as unknown as HTMLElement, handlers);
+    const opts: HudUpdateOptions = {
+      isPreview: false,
+      inBattleOutro: false,
+      motionMode: 'full',
+      reducedStimulus: false,
+      osReducedMotion: false,
+      battleHudAlpha: 1,
+    };
+    try {
+      const exploreBase = buildExploreBaseVm();
+      const minimapCanvas = host.findByClass('nc-minimap-canvas')!;
+      expect(minimapCanvas).not.toBeNull();
+      const minimapCtx = minimapCanvas.getContext('2d')!;
+      const fillRectSpy = vi.spyOn(minimapCtx, 'fillRect');
+      const countDraws = (): number => fillRectSpy.mock.calls.length;
+
+      // 1) Frame 1: invalid negative playerX = -1 -> renderMinimap omits player diamond
+      hud.update(
+        {
+          ...exploreBase,
+          dungeon: { ...exploreBase.dungeon, playerX: -1, playerY: 0 },
+        },
+        opts,
+      );
+      const drawsAfterNeg = countDraws();
+
+      // 2) Frame 2: valid playerX = 0, playerY = 0 (fresh dungeon object) -> MUST redraw!
+      hud.update(
+        {
+          ...exploreBase,
+          dungeon: { ...exploreBase.dungeon, playerX: 0, playerY: 0 },
+        },
+        opts,
+      );
+      const drawsAfterZero = countDraws();
+      expect(
+        drawsAfterZero,
+        '[I1] playerX transitioning -1 -> 0 must NOT hit safeInt(0) cache and must redraw minimap',
+      ).toBeGreaterThan(drawsAfterNeg);
+
+      // 3) Frame 3: fractional move 0 -> 0.4 -> MUST redraw (renderMinimap uses raw dungeon.playerX)
+      hud.update(
+        {
+          ...exploreBase,
+          dungeon: { ...exploreBase.dungeon, playerX: 0.4, playerY: 0 },
+        },
+        opts,
+      );
+      const drawsAfterFrac = countDraws();
+      expect(
+        drawsAfterFrac,
+        '[I1] fractional playerX move 0 -> 0.4 must redraw minimap',
+      ).toBeGreaterThan(drawsAfterZero);
+
+      // 4) Frame 4: identical cloned dungeon with playerX: 0.4 -> MUST hit cache (0 redraws)
+      hud.update(
+        {
+          ...exploreBase,
+          dungeon: { ...exploreBase.dungeon, playerX: 0.4, playerY: 0 },
+        },
+        opts,
+      );
+      expect(
+        countDraws(),
+        '[I1] identical cloned dungeon at playerX=0.4 must hit minimap cache',
+      ).toBe(drawsAfterFrac);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[Audit-I2] never lets uninitialized lastFtMode=-1 (-1 & 1 !== 0) poison cold-start stairs chip when stairsLabel is undefined', () => {
+    activeDom = installTrackedDom();
+    const handlers = createInteractiveHandlers();
+    const host = activeDom.createHost();
+    const hud = mountHud(host as unknown as HTMLElement, handlers);
+    const opts: HudUpdateOptions = {
+      isPreview: false,
+      inBattleOutro: false,
+      motionMode: 'full',
+      reducedStimulus: false,
+      osReducedMotion: false,
+      battleHudAlpha: 1,
+    };
+    try {
+      const exploreBase = buildExploreBaseVm();
+      const coldStartVm: UiViewModel = {
+        ...exploreBase,
+        dungeon: {
+          ...exploreBase.dungeon,
+          floorTelemetry: {
+            exploredPct: 25,
+            remainingRoamers: 2,
+            discoveredUnclaimedRelics: 1,
+            discoveredUnclaimedSanctuaries: 1,
+            discoveredUnopenedVaults: 0,
+            discoveredActiveTraps: 0,
+            altarUnspent: 0,
+            eliteTrialUnresolved: 0,
+            stairsStatus: 'undiscovered',
+            stairsLabel: undefined as unknown as string,
+          },
+        },
+      };
+      hud.update(coldStartVm, opts);
+      const stairsChip = host.findByClass('nc-floor-chip--stairs')!;
+      expect(stairsChip).not.toBeNull();
+      expect(
+        stairsChip.textContent,
+        '[I2] cold-start stairsStatus=undiscovered with undefined stairsLabel must render fallback 石阶·未寻 (not empty string)',
+      ).toBe('石阶·未寻');
+    } finally {
+      hud.destroy();
+    }
+  });
+
   it('enforces all static redlines and preserves locked R55 minimap slice anchors', () => {
     const files = ['src/ui/hud.ts', 'tests/perf-hud-update-hotpath.test.ts'] as const;
     const anyWord = ['a', 'ny'].join('');

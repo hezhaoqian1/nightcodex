@@ -754,14 +754,15 @@ describe('ExploreScene stage hotpath: Canvas2D parity, withAlpha/measureText bud
     expect(rec.nonFiniteCount).toBe(0);
     hashes.settlement = hashOps(rec.ops);
 
-    // Locked 100% exact baseline Canvas2D command-stream hashes captured BEFORE edits (691cc367)
+    // Locked 100% exact Canvas2D command-stream hashes synced after #60 (ffe61623) Pass-3 2D clip-span coalescing
+    // (independently verified: 0 non-clip op diffs across all 24,582 ops; only the 2 Pass-3 walkable/wall clip paths coalesced).
     expect(hashes).toEqual({
-      battle: '2074:b0d1817a',
-      boss: '2059:b7c2cca9',
-      exploreAutowalk: '5161:9f2e500c',
-      exploreAltarHover: '5159:e0583e7c',
-      exploreSanctuary: '5159:c532ad0d',
-      settlement: '4970:07f6248d',
+      battle: '2074:7730e7dc',
+      boss: '2059:5a376573',
+      exploreAutowalk: '5161:ccde8ed7',
+      exploreAltarHover: '5159:ea0eab23',
+      exploreSanctuary: '5159:15dbccac',
+      settlement: '4970:365a4b4e',
     });
   });
 

@@ -2070,6 +2070,317 @@ describe('A126 P2 Closures: newly-created warmCanvas throw zeroing & throwing-pr
 });
 
 // =============================================================================
+// I3 [P1]: Battle & Settlement Backdrop Cache Invalidates on 4F Corrode Tide & 3F Patrol Lanterns
+// =============================================================================
+
+describe('I3 [P1]: battleBackdropCanvas and settlementBackdropCanvas invalidate when 4F corrodeTide or 3F patrolLanterns change at identical (playerX, playerY, exploredPct)', () => {
+  it('rebakes battleBackdropCanvas and settlementBackdropCanvas when 4F corrodeTide phase or 3F patrolLanterns position changes without moving player', () => {
+    activeDom = installAuditDom({ search: '', reducedMotion: false });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.gameBooted = true;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneAuditAccess & {
+      stageDungeonView: ReturnType<typeof import('../src/scenes/ExploreScene').buildStageDungeonView>;
+      bakeBattleBackdropCanvas(w: number, h: number): void;
+      battleBackdropKey: string;
+      settlementBackdropKey: string;
+      battleBackdropCanvas: FakeElement | null;
+      settlementBackdropCanvas: FakeElement | null;
+    };
+    scene.create();
+    try {
+      const baseView = access.stageDungeonView;
+      const cellCount = Math.max(1, baseView.width * baseView.height);
+      const maskA = Array.from({ length: cellCount }, (_, idx) => idx % 3 === 0);
+      const maskB = Array.from({ length: cellCount }, (_, idx) => idx % 2 === 0);
+
+      // 1) 4F Corrode Tide: calm -> surge at identical (playerX, playerY, exploredPct)
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: { phase: 'calm', floodedMask: maskA },
+        patrolLanterns: undefined,
+      };
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      const calmBattleKey = access.battleBackdropKey;
+      const settlementVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      const calmSettlementKey = access.settlementBackdropKey;
+
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: { phase: 'surge', floodedMask: maskA },
+        patrolLanterns: undefined,
+      };
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(
+        access.battleBackdropKey,
+        '[I3] 4F corrodeTide calm -> surge must invalidate battleBackdropKey',
+      ).not.toBe(calmBattleKey);
+      const surgeBattleKey = access.battleBackdropKey;
+
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      expect(
+        access.settlementBackdropKey,
+        '[I3] 4F corrodeTide calm -> surge must invalidate settlementBackdropKey',
+      ).not.toBe(calmSettlementKey);
+
+      // Mask change within same surge phase must also invalidate
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: { phase: 'surge', floodedMask: maskB },
+        patrolLanterns: undefined,
+      };
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(
+        access.battleBackdropKey,
+        '[I3] 4F corrodeTide floodedMask mutation must invalidate battleBackdropKey',
+      ).not.toBe(surgeBattleKey);
+
+      // 2) 3F Patrol Lanterns: lantern moves (2,2) -> (4,2) at identical (playerX, playerY, exploredPct)
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 3,
+        corrodeTide: undefined,
+        patrolLanterns: [{ x: 2, y: 2, lightRadius: 3 }],
+      };
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      const lanternPosAKey = access.battleBackdropKey;
+
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 3,
+        corrodeTide: undefined,
+        patrolLanterns: [{ x: 4, y: 2, lightRadius: 3 }],
+      };
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(
+        access.battleBackdropKey,
+        '[I3] 3F patrolLantern movement must invalidate battleBackdropKey',
+      ).not.toBe(lanternPosAKey);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-J1] clears battleBackdropStageViewRef & battleBackdropFloorThemeSig across ensureBattleSurfacePrewarm, openBaseCampFromSettlement, launchHubRun, and restart dispatch', () => {
+    activeDom = installAuditDom({ search: '', reducedMotion: false });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.gameBooted = true;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneAuditAccess & {
+      stageDungeonView: ReturnType<typeof import('../src/scenes/ExploreScene').buildStageDungeonView>;
+      bakeBattleBackdropCanvas(w: number, h: number): void;
+      openBaseCampFromSettlement(): void;
+      dispatch(input: { type: 'restart' }): void;
+      battleBackdropKey: string;
+      battleBackdropCanvas: FakeElement | null;
+      battleBackdropStageViewRef: unknown;
+      battleBackdropFloorThemeSig: string;
+    };
+    scene.create();
+    try {
+      const baseView = access.stageDungeonView;
+      const cellCount = Math.max(1, baseView.width * baseView.height);
+      const floodMask = Array.from({ length: cellCount }, (_, idx) => idx % 4 === 0);
+      const floodView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: { phase: 'surge' as const, floodedMask: floodMask },
+        patrolLanterns: undefined,
+      };
+
+      const bakeFloodView = (): void => {
+        access.stageDungeonView = floodView;
+        access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+        expect(access.battleBackdropStageViewRef).toBe(floodView);
+        expect(access.battleBackdropFloorThemeSig).not.toBe('');
+      };
+
+      // 1) ensureBattleSurfacePrewarm (when battleBackdropCanvas is recreated)
+      bakeFloodView();
+      access.battleBackdropCanvas = null;
+      access.ensureBattleSurfacePrewarm();
+      expect(
+        access.battleBackdropStageViewRef,
+        '[J1] ensureBattleSurfacePrewarm must clear battleBackdropStageViewRef',
+      ).toBeNull();
+      expect(
+        access.battleBackdropFloorThemeSig,
+        '[J1] ensureBattleSurfacePrewarm must clear battleBackdropFloorThemeSig',
+      ).toBe('');
+
+      // 2) openBaseCampFromSettlement
+      bakeFloodView();
+      access.openBaseCampFromSettlement();
+      expect(
+        access.battleBackdropStageViewRef,
+        '[J1] openBaseCampFromSettlement must clear battleBackdropStageViewRef',
+      ).toBeNull();
+      expect(
+        access.battleBackdropFloorThemeSig,
+        '[J1] openBaseCampFromSettlement must clear battleBackdropFloorThemeSig',
+      ).toBe('');
+
+      // 3) dispatch({ type: 'restart' })
+      bakeFloodView();
+      access.dispatch({ type: 'restart' });
+      expect(
+        access.battleBackdropStageViewRef,
+        '[J1] restart dispatch must clear battleBackdropStageViewRef',
+      ).toBeNull();
+      expect(
+        access.battleBackdropFloorThemeSig,
+        '[J1] restart dispatch must clear battleBackdropFloorThemeSig',
+      ).toBe('');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-J2] does not crash in renderSettlementStage or bakeBattleBackdropCanvas when corrodeTide is null or floodedMask is non-array', () => {
+    activeDom = installAuditDom({ search: '', reducedMotion: false });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.gameBooted = true;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneAuditAccess & {
+      stageDungeonView: ReturnType<typeof import('../src/scenes/ExploreScene').buildStageDungeonView>;
+      bakeBattleBackdropCanvas(w: number, h: number): void;
+      battleBackdropKey: string;
+      settlementBackdropKey: string;
+    };
+    scene.create();
+    try {
+      const baseView = access.stageDungeonView;
+      const settlementVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+
+      // 1) corrodeTide: null must NOT throw in unguarded renderSettlementStage
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: null as unknown as NonNullable<typeof baseView.corrodeTide>,
+        patrolLanterns: null as unknown as typeof baseView.patrolLanterns,
+      };
+      expect(() =>
+        access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      expect(() =>
+        access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+
+      // 2) corrodeTide with malformed non-array floodedMask must NOT throw and still track phase
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: {
+          phase: 'calm',
+          floodedMask: null as unknown as readonly boolean[],
+        },
+      };
+      expect(() =>
+        access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      const malformedCalmKey = access.settlementBackdropKey;
+
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: {
+          phase: 'surge',
+          floodedMask: null as unknown as readonly boolean[],
+        },
+      };
+      expect(() =>
+        access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      expect(access.settlementBackdropKey).not.toBe(malformedCalmKey);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-J3] steady 4F battle frames perform 0 O(W*H) floodedMask element reads while still invalidating on phase or mask changes', () => {
+    activeDom = installAuditDom({ search: '', reducedMotion: false });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.gameBooted = true;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneAuditAccess & {
+      stageDungeonView: ReturnType<typeof import('../src/scenes/ExploreScene').buildStageDungeonView>;
+      bakeBattleBackdropCanvas(w: number, h: number): void;
+      battleBackdropKey: string;
+    };
+    scene.create();
+    try {
+      const baseView = access.stageDungeonView;
+      const cellCount = Math.max(16, baseView.width * baseView.height);
+      const rawMask = Array.from({ length: cellCount }, (_, idx) => idx % 3 === 0);
+      let maskIndexReads = 0;
+      const trackedMask = new Proxy(rawMask, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+            maskIndexReads += 1;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const tideObj: { phase: 'calm' | 'surge'; floodedMask: readonly boolean[] } = {
+        phase: 'calm',
+        floodedMask: trackedMask,
+      };
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: tideObj,
+        patrolLanterns: [{ x: 3, y: 3, lightRadius: 3 }],
+      };
+
+      // Cold bake reads mask once
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      const readsAfterCold = maskIndexReads;
+      expect(readsAfterCold).toBeGreaterThan(0);
+      const coldKey = access.battleBackdropKey;
+
+      // 10 steady battle frames MUST hit O(1) fast path with ZERO floodedMask element scans
+      for (let frame = 0; frame < 10; frame += 1) {
+        access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      }
+      expect(
+        maskIndexReads - readsAfterCold,
+        '[J3] steady 4F battle frames must perform 0 floodedMask element scans',
+      ).toBe(0);
+
+      // In-place phase mutation on same stageView MUST still invalidate!
+      tideObj.phase = 'surge';
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(
+        access.battleBackdropKey,
+        '[J3] in-place corrodeTide.phase flip must still invalidate battleBackdropKey',
+      ).not.toBe(coldKey);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
 // Static Redline Guard for Audit Target Files
 // =============================================================================
 

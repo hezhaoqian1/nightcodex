@@ -5025,6 +5025,14 @@ export class ExploreScene extends Phaser.Scene {
   private battleBackdropHeight = 0;
   private battleBackdropSecretRoomsRef: readonly SecretRoomNode[] | undefined = undefined;
   private battleBackdropSecretBits = 0;
+  private battleBackdropStageViewRef: DungeonRenderView | null = null;
+  private battleBackdropFloorThemeSig = '';
+  private battleBackdropCorrodeTideRef: DungeonRenderView['corrodeTide'] = undefined;
+  private battleBackdropCorrodeTidePhase: string | undefined = undefined;
+  private battleBackdropFloodedMaskRef: readonly boolean[] | undefined = undefined;
+  private battleBackdropFloodedMaskLen = -1;
+  private battleBackdropPatrolLanternsRef: DungeonRenderView['patrolLanterns'] = undefined;
+  private battleBackdropPatrolLanternsHash = 0;
   private readonly scratchIdleRedrawArgs = {
     stageDirty: false,
     hasActiveVfx: false,
@@ -6602,13 +6610,7 @@ export class ExploreScene extends Phaser.Scene {
     this.battleSpotlightCanvas = null;
     safeZeroCanvas(this.battleBackdropCanvas);
     this.battleBackdropCanvas = null;
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
-    this.battleBackdropSeed = '';
-    this.battleBackdropWidth = 0;
-    this.battleBackdropHeight = 0;
-    this.battleBackdropSecretBits = 0;
+    this.resetBattleBackdropMeta();
     this.battleSurfacePrewarmAttempted = false;
     this.lastFlushedBattleCombatantSig = '';
     if (this.railSpriteCache != null) {
@@ -8061,9 +8063,7 @@ export class ExploreScene extends Phaser.Scene {
           ok = false;
         }
       }
-      this.battleBackdropKey = '';
-      this.battleBackdropDungeonRef = null;
-      this.battleBackdropSecretRoomsRef = undefined;
+      this.resetBattleBackdropMeta();
     }
     if (!this.battleVfxPrewarmed) {
       const vfxPrewarm = (
@@ -10557,9 +10557,7 @@ export class ExploreScene extends Phaser.Scene {
     this.bossStageDirector.reset();
     this.clearBattleOutroState();
     this.invalidateSynergyHudBoundsCache(true);
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+    this.resetBattleBackdropMeta();
     this.pendingBattleBackdropPrebake = false;
     this.releaseSettlementBackdropCanvas();
     this.chasingTrails?.clear();
@@ -10845,9 +10843,7 @@ export class ExploreScene extends Phaser.Scene {
     this.encounterGlides.clear();
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+    this.resetBattleBackdropMeta();
     this.pendingBattleBackdropPrebake = false;
     this.releaseSettlementBackdropCanvas();
     this.invalidateSynergyHudBoundsCache(true);
@@ -12503,7 +12499,7 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBattleOutroState();
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
-      this.battleBackdropKey = '';
+      this.resetBattleBackdropMeta();
       this.pendingBattleBackdropPrebake = false;
       for (const badgeCanvas of this.railSpriteCache.values()) {
         safeZeroCanvas(badgeCanvas);
@@ -12511,8 +12507,6 @@ export class ExploreScene extends Phaser.Scene {
       this.railSpriteCache.clear();
       this.releaseSettlementBackdropCanvas();
       this.clearTransientFloorAndBattleRefs();
-      this.battleBackdropDungeonRef = null;
-      this.battleBackdropSecretRoomsRef = undefined;
       this.prewarmedFloorTag = '';
       this.tideSurgeBurst = null;
       this.altarBurst = null;
@@ -12887,9 +12881,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       } else if (ev.type === 'secret_room_revealed') {
         if (nextState.secretRoomMode === true) {
-          this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+          this.resetBattleBackdropMeta();
           this.settlementBackdropKey = '';
           if (
             !this.reducedMotion &&
@@ -12909,9 +12901,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       } else if (ev.type === 'secret_room_claimed') {
         if (nextState.secretRoomMode === true) {
-          this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+          this.resetBattleBackdropMeta();
           this.settlementBackdropKey = '';
           if (!this.reducedMotion && nextState.phase === 'explore') {
             const bx = Number.isFinite(ev.pos?.x) ? ev.pos.x : nextState.dungeon.playerPos.x;
@@ -18209,7 +18199,122 @@ export class ExploreScene extends Phaser.Scene {
   // Battle Stage
   // ===========================================================================
 
-  private getBackdropDungeonKey(width: number, height: number): string {
+  private resetBattleBackdropMeta(): void {
+    this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
+    this.battleBackdropSeed = '';
+    this.battleBackdropWidth = 0;
+    this.battleBackdropHeight = 0;
+    this.battleBackdropSecretBits = 0;
+    this.battleBackdropStageViewRef = null;
+    this.battleBackdropFloorThemeSig = '';
+    this.battleBackdropCorrodeTideRef = undefined;
+    this.battleBackdropCorrodeTidePhase = undefined;
+    this.battleBackdropFloodedMaskRef = undefined;
+    this.battleBackdropFloodedMaskLen = -1;
+    this.battleBackdropPatrolLanternsRef = undefined;
+    this.battleBackdropPatrolLanternsHash = 0;
+  }
+
+  private computePatrolLanternsHash(lanterns: DungeonRenderView['patrolLanterns']): number {
+    if (!Array.isArray(lanterns) || lanterns.length === 0) {
+      return 0;
+    }
+    let h = Math.imul(2166136261 ^ lanterns.length, 16777619);
+    for (let i = 0; i < lanterns.length; i += 1) {
+      const pt = lanterns[i];
+      if (pt != null) {
+        const rx = Number.isFinite(pt.x) ? Math.round(pt.x * 1000) : -2147483648;
+        const ry = Number.isFinite(pt.y) ? Math.round(pt.y * 1000) : -2147483648;
+        const rr =
+          pt.lightRadius !== undefined && Number.isFinite(pt.lightRadius)
+            ? Math.round(pt.lightRadius * 1000)
+            : -2147483647;
+        h = Math.imul(h ^ rx, 16777619);
+        h = Math.imul(h ^ ry, 16777619);
+        h = Math.imul(h ^ rr, 16777619);
+      } else {
+        h = Math.imul(h ^ -1, 16777619);
+      }
+    }
+    return h >>> 0;
+  }
+
+  private matchesBattleBackdropFloorThemeFastPath(
+    view: DungeonRenderView | null | undefined,
+    patrolHash: number,
+  ): boolean {
+    const tide = view != null ? view.corrodeTide : undefined;
+    const mask = tide != null ? tide.floodedMask : undefined;
+    const maskLen = Array.isArray(mask) ? mask.length : -1;
+    const lanterns = view != null ? view.patrolLanterns : undefined;
+    return (
+      tide === this.battleBackdropCorrodeTideRef &&
+      (tide != null ? tide.phase : undefined) === this.battleBackdropCorrodeTidePhase &&
+      mask === this.battleBackdropFloodedMaskRef &&
+      maskLen === this.battleBackdropFloodedMaskLen &&
+      lanterns === this.battleBackdropPatrolLanternsRef &&
+      patrolHash === this.battleBackdropPatrolLanternsHash
+    );
+  }
+
+  private storeBattleBackdropFloorThemeMeta(
+    view: DungeonRenderView | null | undefined,
+    floorThemeSig: string,
+    patrolHash: number,
+  ): void {
+    const tide = view != null ? view.corrodeTide : undefined;
+    const mask = tide != null ? tide.floodedMask : undefined;
+    this.battleBackdropStageViewRef = view ?? null;
+    this.battleBackdropFloorThemeSig = floorThemeSig;
+    this.battleBackdropCorrodeTideRef = tide;
+    this.battleBackdropCorrodeTidePhase = tide != null ? tide.phase : undefined;
+    this.battleBackdropFloodedMaskRef = mask;
+    this.battleBackdropFloodedMaskLen = Array.isArray(mask) ? mask.length : -1;
+    this.battleBackdropPatrolLanternsRef = view != null ? view.patrolLanterns : undefined;
+    this.battleBackdropPatrolLanternsHash = patrolHash;
+  }
+
+  private computeBackdropFloorThemeSig(view: DungeonRenderView | null | undefined): string {
+    if (view == null) {
+      return '';
+    }
+    const tide = view.corrodeTide;
+    const lanterns = view.patrolLanterns;
+    if (tide == null && lanterns == null) {
+      return '';
+    }
+    let sig = '';
+    if (tide != null) {
+      const mask = tide.floodedMask;
+      const maskLen = Array.isArray(mask) ? mask.length : -1;
+      let h = 2166136261;
+      if (Array.isArray(mask)) {
+        for (let i = 0; i < mask.length; i += 1) {
+          h ^= mask[i] ? 1 : 0;
+          h = Math.imul(h, 16777619);
+        }
+      }
+      sig += `|ct:${tide.phase ?? ''}:${maskLen}:${h >>> 0}`;
+    }
+    if (Array.isArray(lanterns) && lanterns.length > 0) {
+      sig += `|pl:${lanterns.length}`;
+      for (let i = 0; i < lanterns.length; i += 1) {
+        const pt = lanterns[i];
+        if (pt != null) {
+          sig += `:${pt.x},${pt.y},${pt.lightRadius ?? ''}`;
+        }
+      }
+    }
+    return sig;
+  }
+
+  private getBackdropDungeonKey(
+    width: number,
+    height: number,
+    precomputedFloorThemeSig?: string,
+  ): string {
     const d = this.currentVm.dungeon;
     const seed = this.runState?.seed ?? '';
     const secretRooms =
@@ -18226,7 +18331,11 @@ export class ExploreScene extends Phaser.Scene {
       }
       secretSig = `|sr:${secretRooms.length}:${bits}`;
     }
-    return `${seed}|${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}${secretSig}`;
+    const floorThemeSig =
+      precomputedFloorThemeSig !== undefined
+        ? precomputedFloorThemeSig
+        : this.computeBackdropFloorThemeSig(this.stageDungeonView);
+    return `${seed}|${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}${secretSig}${floorThemeSig}`;
   }
 
   private computeBackdropSecretBits(secretRooms: readonly SecretRoomNode[] | undefined): number {
@@ -18263,6 +18372,8 @@ export class ExploreScene extends Phaser.Scene {
     const secretRooms =
       this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
     const secretBits = this.computeBackdropSecretBits(secretRooms);
+    const stageView = this.stageDungeonView;
+    const patrolHash = this.computePatrolLanternsHash(stageView?.patrolLanterns);
     if (
       this.battleBackdropCanvas !== null &&
       this.battleBackdropKey !== '' &&
@@ -18273,11 +18384,14 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropCanvas.width === backingW &&
       this.battleBackdropCanvas.height === backingH &&
       this.battleBackdropSecretRoomsRef === secretRooms &&
-      this.battleBackdropSecretBits === secretBits
+      this.battleBackdropSecretBits === secretBits &&
+      this.battleBackdropStageViewRef === stageView &&
+      this.matchesBattleBackdropFloorThemeFastPath(stageView, patrolHash)
     ) {
       return;
     }
-    const key = this.getBackdropDungeonKey(width, height);
+    const floorThemeSig = this.computeBackdropFloorThemeSig(stageView);
+    const key = this.getBackdropDungeonKey(width, height, floorThemeSig);
     if (
       this.battleBackdropCanvas !== null &&
       this.battleBackdropCanvas.width === backingW &&
@@ -18290,6 +18404,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropHeight = height;
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
+      this.storeBattleBackdropFloorThemeMeta(stageView, floorThemeSig, patrolHash);
       return;
     }
     let cache: HTMLCanvasElement | null = this.battleBackdropCanvas;
@@ -18300,13 +18415,7 @@ export class ExploreScene extends Phaser.Scene {
           this.battleBackdropCanvas = null;
         }
       }
-      this.battleBackdropKey = '';
-      this.battleBackdropDungeonRef = null;
-      this.battleBackdropSecretRoomsRef = undefined;
-      this.battleBackdropSeed = '';
-      this.battleBackdropWidth = 0;
-      this.battleBackdropHeight = 0;
-      this.battleBackdropSecretBits = 0;
+      this.resetBattleBackdropMeta();
     };
     try {
       if (cache === null) {
@@ -18342,6 +18451,7 @@ export class ExploreScene extends Phaser.Scene {
         this.battleBackdropHeight = height;
         this.battleBackdropSecretRoomsRef = secretRooms;
         this.battleBackdropSecretBits = secretBits;
+        this.storeBattleBackdropFloorThemeMeta(stageView, floorThemeSig, patrolHash);
       } else {
         clearBackdropCache();
       }
@@ -21613,13 +21723,7 @@ export class ExploreScene extends Phaser.Scene {
     this.backAllyHitTargetsScratch.length = 0;
     safeZeroCanvas(this.battleBackdropCanvas);
     this.battleBackdropCanvas = null;
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
-    this.battleBackdropSeed = '';
-    this.battleBackdropWidth = 0;
-    this.battleBackdropHeight = 0;
-    this.battleBackdropSecretBits = 0;
+    this.resetBattleBackdropMeta();
     safeZeroCanvas(this.battleSpotlightCanvas);
     this.battleSpotlightCanvas = null;
     this.releaseGpuWarmupCanvas();

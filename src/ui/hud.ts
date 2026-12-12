@@ -3039,8 +3039,8 @@ export function mountHud(
   let lastMinimapFloor = -1;
   let lastMinimapGridW = Number.NaN;
   let lastMinimapGridH = Number.NaN;
-  let lastMinimapPlayerX = -1;
-  let lastMinimapPlayerY = -1;
+  let lastMinimapPlayerX = Number.NaN;
+  let lastMinimapPlayerY = Number.NaN;
   let lastMinimapExploredPct: number | undefined = undefined;
   let lastMinimapChasing = -1;
   let lastMinimapStairsUnlocked = -1;
@@ -3407,6 +3407,7 @@ export function mountHud(
       telemetry !== undefined &&
       rawStairsLabel === lastFtRawStairsLabel &&
       stairsStatus === lastFtStairsStatus &&
+      lastFtMode > 0 &&
       (lastFtMode & 1) !== 0
     ) {
       safeStairsLabel = lastFtStairsLabel;
@@ -3417,7 +3418,7 @@ export function mountHud(
           : stairsStatus === 'locked_boss'
             ? '石阶·镇守锁'
             : '石阶·未寻';
-      const trimmedStairs = rawStairsLabel !== undefined ? rawStairsLabel.trim() : '';
+      const trimmedStairs = typeof rawStairsLabel === 'string' ? rawStairsLabel.trim() : '';
       safeStairsLabel = trimmedStairs.length > 0 ? trimmedStairs : fallbackStairsLabel;
     }
 
@@ -6761,8 +6762,6 @@ export function mountHud(
       return false;
     }
     const safeFloor = safeInt(dungeon.floor, 1);
-    const safePlayerX = safeInt(dungeon.playerX, 0);
-    const safePlayerY = safeInt(dungeon.playerY, 0);
     const safeChasing =
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
     const stairsFlag = dungeon.stairsUnlocked === false ? 0 : 1;
@@ -6770,8 +6769,8 @@ export function mountHud(
       safeFloor === lastMinimapFloor &&
       Object.is(dungeon.width, lastMinimapGridW) &&
       Object.is(dungeon.height, lastMinimapGridH) &&
-      safePlayerX === lastMinimapPlayerX &&
-      safePlayerY === lastMinimapPlayerY &&
+      Object.is(dungeon.playerX, lastMinimapPlayerX) &&
+      Object.is(dungeon.playerY, lastMinimapPlayerY) &&
       Object.is(dungeon.exploredPct, lastMinimapExploredPct) &&
       safeChasing === lastMinimapChasing &&
       stairsFlag === lastMinimapStairsUnlocked &&
@@ -6792,8 +6791,8 @@ export function mountHud(
     lastMinimapFloor = safeInt(dungeon.floor, 1);
     lastMinimapGridW = dungeon.width;
     lastMinimapGridH = dungeon.height;
-    lastMinimapPlayerX = safeInt(dungeon.playerX, 0);
-    lastMinimapPlayerY = safeInt(dungeon.playerY, 0);
+    lastMinimapPlayerX = dungeon.playerX;
+    lastMinimapPlayerY = dungeon.playerY;
     lastMinimapExploredPct = dungeon.exploredPct;
     lastMinimapChasing =
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
@@ -7751,8 +7750,8 @@ export function mountHud(
     lastMinimapFloor = -1;
     lastMinimapGridW = Number.NaN;
     lastMinimapGridH = Number.NaN;
-    lastMinimapPlayerX = -1;
-    lastMinimapPlayerY = -1;
+    lastMinimapPlayerX = Number.NaN;
+    lastMinimapPlayerY = Number.NaN;
     lastMinimapExploredPct = undefined;
     lastMinimapChasing = -1;
     lastMinimapStairsUnlocked = -1;
