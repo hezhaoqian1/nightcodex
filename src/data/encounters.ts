@@ -1182,8 +1182,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'ember_locust', row: 'front', levelScale: 0.58, extraShield: 4 },
-      { speciesId: 'echo_knell', row: 'back', levelScale: 0.51, extraShield: 2 },
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.58, extraShield: 2 },
+      { speciesId: 'echo_knell', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,

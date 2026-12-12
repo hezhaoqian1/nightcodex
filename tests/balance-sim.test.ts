@@ -3658,13 +3658,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         expect(rec!.fights, `Encounter ${id} must have > 0 non-evade fights across N=50000`).toBeGreaterThan(0);
         return rec!.losses / rec!.fights;
       };
-      // Known F4 elite non-evade outliers previously masked by ~19% F4 evade dilution
-      // (enc_f4_elite_locust_knell: 30.67% non-evade vs 25.18% diluted; enc_f4_elite_gnarl_lamp: 28.63% non-evade vs 22.97% diluted);
-      // bounded under Batch 6C's non-evade ceiling (< 32.0%) until ROADMAP P2 encounter calibration brings them under 26.0%.
-      const KNOWN_F4_ELITE_NON_EVADE_OUTLIERS = new Set<string>([
-        'enc_f4_elite_locust_knell',
-        'enc_f4_elite_gnarl_lamp',
-      ]);
+      // Known F4 elite non-evade outliers previously masked by ~19% F4 evade dilution:
+      // - enc_f4_elite_locust_knell calibrated in Track C-2 (0.58+2 / 0.49): tightened ceiling 32.0% -> 27.5% (50K in-sample 26.61% / OOS 26.70%);
+      // - enc_f4_elite_gnarl_lamp bounded under Batch 6C's non-evade ceiling (< 32.0%).
       for (const enc of CODEX_DATASET.encounters.slice(65)) {
         const lr = lossRateOf(enc.id);
         if (enc.kind === 'normal' && enc.floorMax <= 3) {
@@ -3673,7 +3669,12 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
             `Batch 5C-2 F2/F3 normal ${enc.id} non-evade loss rate ${(lr * 100).toFixed(2)}% must stay < 9.0% (no deadlier-than-elite cliff)`,
           ).toBeLessThan(0.09);
         } else if (enc.kind === 'elite' && enc.floorMin === 4) {
-          const cap = KNOWN_F4_ELITE_NON_EVADE_OUTLIERS.has(enc.id) ? 0.32 : 0.26;
+          const cap =
+            enc.id === 'enc_f4_elite_locust_knell'
+              ? 0.275
+              : enc.id === 'enc_f4_elite_gnarl_lamp'
+                ? 0.32
+                : 0.26;
           expect(
             lr,
             `Batch 5C-2 F4 elite ${enc.id} non-evade loss rate ${(lr * 100).toFixed(2)}% must stay < ${(cap * 100).toFixed(1)}% (in line with F4 elite peers)`,
@@ -6565,5 +6566,72 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       rep4kA.flags.filter((f) => f.kind === 'dominant_relic' || f.kind === 'weak_relic'),
       '[Track C-1] canonical 10001 N=4K must preserve 0 relic flags',
     ).toEqual([]);
+  }, 60_000);
+
+  // =========================================================================
+  // [Track C-2 + Track A J4 (C3)] F4 Elite Locust-Knell & Exclusive-Skill Rescue Guard (Zero Extra Sims)
+  // =========================================================================
+  it('[Track C-2 + Track A J4] locks enc_f4_elite_locust_knell (0.58+2/0.49 < 27.5%), exclusive ember_altar_ash (10) & ember_rake_coal (heal 3), dual-4K exit from [weak_species], and 5-element >= 19.0% on cached reports', () => {
+    const locustKnell = CODEX_DATASET.encounters.find((e) => e.id === 'enc_f4_elite_locust_knell')!;
+    expect(locustKnell.enemies).toEqual([
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.58, extraShield: 2 },
+      { speciesId: 'echo_knell', row: 'back', levelScale: 0.49 },
+    ]);
+    const altarAsh = CODEX_DATASET.skills.find((s) => s.id === 'ember_altar_ash')!;
+    expect(altarAsh.effects[0]).toMatchObject({ kind: 'damage', power: 10 });
+    expect(CODEX_DATASET.species.filter((sp) => sp.skillIds.includes('ember_altar_ash')).map((sp) => sp.id)).toEqual([
+      'ember_altar',
+    ]);
+    const rakeCoal = CODEX_DATASET.skills.find((s) => s.id === 'ember_rake_coal')!;
+    expect(rakeCoal.effects[2]).toMatchObject({ kind: 'shield', power: 4 });
+    expect(rakeCoal.effects[3]).toMatchObject({ kind: 'heal', power: 3 });
+    expect(CODEX_DATASET.species.filter((sp) => sp.skillIds.includes('ember_rake_coal')).map((sp) => sp.id)).toEqual([
+      'ember_hook',
+    ]);
+
+    // Zero extra sims: reuse cached 50K snapshot & canonical 4K@10001 / 4K@50001 batch reports
+    const lk50k = getSeed10001PrefixSnapshot(50_000).nonEvadeByEnc.get('enc_f4_elite_locust_knell');
+    expect(lk50k, '[Track C-2] Missing enc_f4_elite_locust_knell in cached 50K snapshot').toBeDefined();
+    expect(lk50k!.losses / lk50k!.fights, '[Track C-2] 50K locust_knell non-evade must stay < 27.5%').toBeLessThan(0.275);
+
+    const rep4kA = getCanonicalBatchReport(10001, 4000);
+    const rep4kB = getCanonicalBatchReport(50001, 4000);
+    expect(rep4kA.clearRate, '[Track C-2 + J4] 4K@10001 clearRate must stay <= 20.0%').toBeLessThanOrEqual(0.2);
+    expect(
+      rep4kA.flags.filter((f) => f.kind === 'dominant_relic' || f.kind === 'weak_relic'),
+      '[Track C-2 + J4] 4K@10001 must preserve 0 relic flags',
+    ).toEqual([]);
+    for (const [label, rep] of [
+      ['4K@10001', rep4kA],
+      ['4K@50001', rep4kB],
+    ] as const) {
+      for (const spId of ['ember_altar', 'ember_hook'] as const) {
+        expect(
+          rep.flags.some((f) => f.kind === 'weak_species' && f.message.includes(`(${spId})`)),
+          `[Track C-2 + J4] ${spId} must not trigger [weak_species] on ${label}`,
+        ).toBe(false);
+      }
+    }
+
+    const pooledElemRate = (elem: string): number => {
+      const ids = new Set(CODEX_DATASET.species.filter((s) => s.element === elem).map((s) => s.id));
+      let wins = 0;
+      let picks = 0;
+      for (const rep of [rep4kA, rep4kB]) {
+        for (const row of rep.speciesStats) {
+          if (ids.has(row.id)) {
+            wins += row.wins;
+            picks += row.picks;
+          }
+        }
+      }
+      return wins / picks;
+    };
+    for (const elem of ['metal', 'wood', 'water', 'fire', 'earth'] as const) {
+      expect(
+        pooledElemRate(elem),
+        `[Track C-2 + J4] Pooled 8K element ${elem} must stay >= 19.0%`,
+      ).toBeGreaterThanOrEqual(0.19);
+    }
   }, 60_000);
 });

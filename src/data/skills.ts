@@ -3065,13 +3065,13 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 8 },
+      { kind: 'damage', power: 10 },
       { kind: 'shield', power: 5 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'aoe', 'shield', 'ember', 'earth'],
     description:
-      '无耗、+1 充能：震扬古坛灰焰横扫敌全阵，造成 8 点土行群伤，自凝 5 点护盾并蓄 2 层「薪火」。',
+      '无耗、+1 充能：震扬古坛灰焰横扫敌全阵，造成 10 点土行群伤，自凝 5 点护盾并蓄 2 层「薪火」。',
   },
   {
     id: 'ember_sacred_hearth',
@@ -3523,12 +3523,12 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'strip_shield', power: 10 },
       { kind: 'damage', power: 5, hits: 2 },
       { kind: 'shield', power: 4 },
-      { kind: 'heal', power: 2 },
+      { kind: 'heal', power: 3 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'multi_hit', 'shield_break', 'shield', 'heal', 'ember', 'metal'],
     description:
-      '无耗、+1 充能：铁钩劈击敌前排（空顺延后排），剥 10 盾打 2 段各 5 金伤，自凝 4 盾回 2 血蓄 2 层「薪火」。',
+      '无耗、+1 充能：铁钩劈击敌前排（空顺延后排），剥 10 盾打 2 段各 5 金伤，自凝 4 盾回 3 血蓄 2 层「薪火」。',
   },
   {
     id: 'ember_hook_rend',
