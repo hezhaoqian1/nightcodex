@@ -81,6 +81,9 @@ const BREATH_OMEGA = 1.15;
 const BREATH_PERIOD_SEC = TWO_PI / BREATH_OMEGA;
 const CAUSTIC_OMEGA = 0.85;
 const CAUSTIC_PERIOD_SEC = TWO_PI / CAUSTIC_OMEGA;
+const MOTE_PERIOD_SEC = 12;
+const MOTE_MIN_OUTER_RX = 28;
+const MOTE_MIN_OUTER_RY = 16;
 const ALL_FLOORS: readonly FloorNumber[] = Object.freeze([1, 2, 3, 4, 5]);
 const AMBIENT_WASH_FLOOR_SLOTS = 5;
 const MAX_CONSECUTIVE_AMBIENT_WASH_GRADIENT_FAILURES = 5;
@@ -210,6 +213,25 @@ const BOSS_BELL_RES_INNER_COS0 = Math.cos(Math.PI * 0.14);
 const BOSS_BELL_RES_INNER_SIN0 = Math.sin(Math.PI * 0.14);
 const BOSS_BELL_RES_INNER_COS1 = Math.cos(Math.PI * 0.36);
 const BOSS_BELL_RES_INNER_SIN1 = Math.sin(Math.PI * 0.36);
+
+interface AmbientDaisMoteSlot {
+  readonly u: number;
+  readonly v: number;
+  readonly radius: number;
+  readonly phaseOffset: number;
+  readonly swaySign: number;
+}
+
+// Six pre-allocated outer-shadow perimeter pockets strictly clear of central creature standing zones,
+// Boss corner altar brackets, Boss cardinal finials, and 5F outer bell-wave arcs (zero per-frame heap allocs).
+const AMBIENT_DAIS_MOTE_SLOTS: readonly AmbientDaisMoteSlot[] = Object.freeze([
+  Object.freeze({ u: -1.13, v: 0.58, radius: 2.55, phaseOffset: 0.08, swaySign: 1 }),
+  Object.freeze({ u: -0.54, v: -1.17, radius: 2.95, phaseOffset: 0.24, swaySign: -1 }),
+  Object.freeze({ u: 0.51, v: -1.18, radius: 2.25, phaseOffset: 0.41, swaySign: 1 }),
+  Object.freeze({ u: 1.13, v: 0.56, radius: 3.15, phaseOffset: 0.58, swaySign: -1 }),
+  Object.freeze({ u: 0.55, v: 1.16, radius: 2.65, phaseOffset: 0.74, swaySign: 1 }),
+  Object.freeze({ u: -0.51, v: 1.17, radius: 2.15, phaseOffset: 0.9, swaySign: -1 }),
+]);
 
 // Ensure every floor theme hex is registered in Tier-1 PALETTE_ALPHA_TABLES before precomputing styles.
 {
@@ -354,6 +376,16 @@ const FLOOR_BATTLE_ATMOSPHERE_PALETTES: Readonly<
   3: buildFloorBattleAtmospherePalette(3),
   4: buildFloorBattleAtmospherePalette(4),
   5: buildFloorBattleAtmospherePalette(5),
+});
+
+// Precomputed ultra-restrained low-alpha floor mote fills (strictly L <= 0.045 stacked over wash/substrates
+// across Normal & Machado P/D/T CVD, and distinct from every existing floor fill token).
+const FLOOR_AMBIENT_MOTE_FILLS: Readonly<Record<FloorNumber, string>> = Object.freeze({
+  1: withAlpha(FLOOR_THEMES[1].palette.lanternCorePrimary, 0.115),
+  2: withAlpha(FLOOR_THEMES[2].palette.wallTrimStrong, 0.145),
+  3: withAlpha(FLOOR_THEMES[3].palette.wallTrimStrong, 0.135),
+  4: withAlpha(FLOOR_THEMES[4].palette.accentBright, 0.12),
+  5: withAlpha(FLOOR_THEMES[5].palette.wallTrimStrong, 0.145),
 });
 
 /**
@@ -1698,6 +1730,189 @@ function drawBossCeremonialElevation(
 }
 
 /**
+ * Traces one floor-distinct monochrome mote silhouette centered at `(mx, my)` with radius `r`:
+ * - 1F (`courtyard`): 4-vertex symmetric vertical lantern ember diamond.
+ * - 2F (`cloister`): 5-vertex asymmetric beveled vertical broken-stele shard.
+ * - 3F (`seal_court`): 8-vertex chamfered square bronze incense-ash seal stamp.
+ * - 4F (`aqueduct`): 4-vertex asymmetric horizontal streamlined water-drop kite.
+ * - 5F (`bell_gallery`): 6-vertex concave crescent moon harmonic chime shard.
+ */
+function traceFloorAmbientMotePath(
+  ctx: CanvasRenderingContext2D,
+  floor: FloorNumber,
+  mx: number,
+  my: number,
+  r: number,
+): void {
+  ctx.beginPath();
+  switch (floor) {
+    case 1: {
+      const rx = r * 0.72;
+      const ry = r * 1.15;
+      ctx.moveTo(mx, my - ry);
+      ctx.lineTo(mx + rx, my);
+      ctx.lineTo(mx, my + ry);
+      ctx.lineTo(mx - rx, my);
+      break;
+    }
+    case 2: {
+      ctx.moveTo(mx - r * 0.45, my - r * 1.15);
+      ctx.lineTo(mx + r * 0.52, my - r * 0.72);
+      ctx.lineTo(mx + r * 0.36, my + r * 0.68);
+      ctx.lineTo(mx - r * 0.08, my + r * 1.18);
+      ctx.lineTo(mx - r * 0.56, my + r * 0.34);
+      break;
+    }
+    case 3: {
+      const s = r * 0.92;
+      const c = r * 0.34;
+      const sc = s - c;
+      ctx.moveTo(mx - sc, my - s);
+      ctx.lineTo(mx + sc, my - s);
+      ctx.lineTo(mx + s, my - sc);
+      ctx.lineTo(mx + s, my + sc);
+      ctx.lineTo(mx + sc, my + s);
+      ctx.lineTo(mx - sc, my + s);
+      ctx.lineTo(mx - s, my + sc);
+      ctx.lineTo(mx - s, my - sc);
+      break;
+    }
+    case 4: {
+      ctx.moveTo(mx + r * 1.28, my);
+      ctx.lineTo(mx - r * 0.36, my + r * 0.68);
+      ctx.lineTo(mx - r * 0.92, my);
+      ctx.lineTo(mx - r * 0.36, my - r * 0.68);
+      break;
+    }
+    case 5: {
+      ctx.moveTo(mx + r * 0.42, my - r * 1.12);
+      ctx.lineTo(mx - r * 0.62, my - r * 0.56);
+      ctx.lineTo(mx - r * 0.62, my + r * 0.56);
+      ctx.lineTo(mx + r * 0.42, my + r * 1.12);
+      ctx.lineTo(mx - r * 0.06, my + r * 0.38);
+      ctx.lineTo(mx - r * 0.06, my - r * 0.38);
+      break;
+    }
+  }
+  ctx.closePath();
+}
+
+/**
+ * Draws six restrained, floor-distinct procedural ambient motes drifting slowly through the
+ * outer shadow perimeter band of the battle dais (strictly animated-only, zero heap allocations,
+ * strictly bounded to `[1, width - 1] x [1, height - 1]` and clear of top banner, central unit
+ * standing zones, Boss corner brackets, and `L <= 0.045` multi-layer luminance ceiling).
+ */
+function drawFloorAmbientDaisMotes(
+  ctx: CanvasRenderingContext2D,
+  floor: FloorNumber,
+  cx: number,
+  cy: number,
+  outerRx: number,
+  outerRy: number,
+  width: number,
+  height: number,
+  safeElapsed: number,
+  baseAlpha: number,
+): void {
+  if (
+    outerRx < MOTE_MIN_OUTER_RX ||
+    outerRy < MOTE_MIN_OUTER_RY ||
+    width < 64 ||
+    height < 48 ||
+    cx < 0 ||
+    cx > width ||
+    cy < 0 ||
+    cy > height ||
+    outerRx > width ||
+    outerRy > height
+  ) {
+    return;
+  }
+
+  const moteFill = FLOOR_AMBIENT_MOTE_FILLS[floor];
+  const rawCycle = (safeElapsed % MOTE_PERIOD_SEC) / MOTE_PERIOD_SEC;
+  const wrappedCycle = rawCycle < 0 ? rawCycle + 1 : rawCycle;
+  const cyclePhase = wrappedCycle >= 1 ? 0 : wrappedCycle;
+
+  const sizeScaleRaw = Math.min(outerRx / 220, outerRy / 50);
+  const sizeScale = sizeScaleRaw < 0.85 ? 0.85 : sizeScaleRaw > 1.06 ? 1.06 : sizeScaleRaw;
+  const driftX = Math.min(outerRx * 0.03, 9);
+  const driftY = Math.min(outerRy * 0.055, 3.4);
+
+  const safePadX = width > 4 ? 1 : 0;
+  const topBannerClearY = height >= 480 ? Math.min(64, Math.max(1, cy - outerRy * 0.5)) : 1;
+  const safeMinYBase = height > 4 ? topBannerClearY : 0;
+  const safeMaxYBase = height > 4 ? height - 1 : height;
+
+  ctx.save();
+  try {
+    ctx.fillStyle = moteFill;
+
+    for (let i = 0; i < AMBIENT_DAIS_MOTE_SLOTS.length; i += 1) {
+      const slot = AMBIENT_DAIS_MOTE_SLOTS[i]!;
+      const pRaw = cyclePhase + slot.phaseOffset;
+      const p = pRaw >= 1 ? pRaw - 1 : pRaw;
+      const r = slot.radius * sizeScale;
+      const padR = r * 1.32;
+
+      const minX = safePadX + padR;
+      const maxX = width - safePadX - padR;
+      const minY = safeMinYBase + padR;
+      const maxY = safeMaxYBase - padR;
+      if (maxX <= minX || maxY <= minY) {
+        continue;
+      }
+
+      const wave = Math.sin(TWO_PI * p);
+      const linearCentered = p - 0.5;
+      let dx = 0;
+      let dy = 0;
+      let alphaScale = 0.85;
+
+      switch (floor) {
+        case 1:
+          dx = slot.swaySign * driftX * 0.42 * wave;
+          dy = -linearCentered * (driftY * 2);
+          alphaScale = 0.08 + 0.84 * Math.sin(Math.PI * p);
+          break;
+        case 2:
+          dx = slot.swaySign * driftX * 0.32 * wave;
+          dy = linearCentered * (driftY * 2);
+          alphaScale = 0.08 + 0.84 * Math.sin(Math.PI * p);
+          break;
+        case 3:
+          dx = slot.swaySign * driftX * 0.78 * wave;
+          dy = driftY * 0.62 * Math.sin(TWO_PI * p * 2);
+          alphaScale = 0.46 + 0.44 * (0.5 + 0.5 * Math.cos(TWO_PI * p));
+          break;
+        case 4:
+          dx = linearCentered * (driftX * 2);
+          dy = -slot.swaySign * driftY * 0.75 * Math.sin(Math.PI * p);
+          alphaScale = 0.08 + 0.84 * Math.sin(Math.PI * p);
+          break;
+        case 5:
+          dx = slot.swaySign * driftX * (0.35 * wave + 0.25 * Math.sin(TWO_PI * p * 2));
+          dy = -linearCentered * (driftY * 2);
+          alphaScale = 0.08 + 0.84 * Math.sin(Math.PI * p);
+          break;
+      }
+
+      const rawX = cx + slot.u * outerRx + dx;
+      const rawY = cy + slot.v * outerRy + dy;
+      const mx = rawX < minX ? minX : rawX > maxX ? maxX : rawX;
+      const my = rawY < minY ? minY : rawY > maxY ? maxY : rawY;
+
+      setGlobalAlphaSafe(ctx, baseAlpha * alphaScale);
+      traceFloorAmbientMotePath(ctx, floor, mx, my, r);
+      ctx.fill();
+    }
+  } finally {
+    ctx.restore();
+  }
+}
+
+/**
  * Draws floor-specific procedural architectural geometry and subtle ambient rim accents
  * onto the battle dueling dais (strictly beneath foreground units, plinths, and VFX).
  *
@@ -1878,6 +2093,22 @@ export function drawFloorBattleDaisAtmosphere(
           breath,
         );
         break;
+    }
+
+    // 2b. Living outer-shadow ambient motes (animated mode only; skipped in calm modes & tiny daises)
+    if (!isCalm) {
+      drawFloorAmbientDaisMotes(
+        ctx,
+        floor,
+        daisCx,
+        daisCy,
+        outerRx,
+        outerRy,
+        width,
+        height,
+        safeElapsed,
+        baseAlpha,
+      );
     }
 
     // 3. Optional ceremonial Boss elevation double-ring & corner altar brackets
