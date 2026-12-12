@@ -436,8 +436,44 @@ export function mountShrineOfferModal(
     return !isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'));
   };
 
+  const isNodeDetached = (el: unknown): boolean => {
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected !== false) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const doc = getDocumentSafe();
+    const seen = new Set<unknown>();
+    let cur: unknown = getNextParent(el);
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      if (doc !== null && cur === doc) {
+        return false;
+      }
+      try {
+        if ((cur as { readonly nodeType?: unknown }).nodeType === 9) {
+          return false;
+        }
+        if ((cur as { readonly isConnected?: unknown }).isConnected === true) {
+          return false;
+        }
+      } catch {
+        // Ignore throwing getters on restricted stubs.
+      }
+      cur = getNextParent(cur);
+      depth += 1;
+    }
+    return true;
+  };
+
   const isElementVisible = (el: unknown): boolean => {
-    if (isNonElementNode(el)) {
+    if (isNonElementNode(el) || isNodeDetached(el)) {
       return false;
     }
     try {
@@ -779,6 +815,39 @@ export function mountShrineOfferModal(
     return false;
   }
 
+  function isVisibleConnectedEditableTarget(target: unknown): boolean {
+    if (!isEditableEventTarget(target as EventTarget | null)) {
+      return false;
+    }
+    const el = target as {
+      readonly isConnected?: unknown;
+      readonly hidden?: unknown;
+      readonly closest?: (selector: string) => unknown;
+    };
+    try {
+      if (el.isConnected === false) {
+        return false;
+      }
+    } catch {
+      // Ignore throwing isConnected getter on restricted stubs.
+    }
+    try {
+      if (el.hidden === true) {
+        return false;
+      }
+    } catch {
+      // Ignore throwing hidden getter on restricted stubs.
+    }
+    try {
+      if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+        return false;
+      }
+    } catch {
+      // Ignore throwing closest() on restricted stubs.
+    }
+    return true;
+  }
+
   function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
     try {
       const active = getActiveElementSafe();
@@ -1002,7 +1071,11 @@ export function mountShrineOfferModal(
     } catch {
       eventTarget = null;
     }
-    if (isEditableEventTarget(eventTarget) || hasHigherOpenDialog(true)) {
+    if (
+      isEditableEventTarget(eventTarget) ||
+      isVisibleConnectedEditableTarget(getActiveElementSafe()) ||
+      hasHigherOpenDialog(true)
+    ) {
       return;
     }
 
@@ -1125,7 +1198,7 @@ export function mountShrineOfferModal(
     if (rawOptions !== null) {
       for (let i = 0; i < rawLimit; i += 1) {
         const opt = rawOptions[i];
-        if (opt !== undefined && opt !== null) {
+        if (opt !== undefined && opt !== null && typeof opt === 'object') {
           validOptions.push({ optionIndex: i, relic: opt });
         }
       }

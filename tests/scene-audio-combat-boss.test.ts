@@ -975,8 +975,9 @@ describe('Wave 2A [2] — Hook 2: non-boss positive shield delta -> playShieldGa
       // Fires at most ONCE even though both a0 and a1 gained shield
       expect(shieldSpy).toHaveBeenCalledTimes(1);
       expect(shieldSpy).toHaveBeenCalledWith({ element: 'earth' });
-      // Strictly gated on hasBattleUnitEvents === false:
-      expect(beginTurnSpy).not.toHaveBeenCalled();
+      // Pure silent utility shield-gain synthesizes 盾+N callout (calling beginTurnStep once to prune stale turn VFX)
+      // while still strictly keeping clearPendingBossCeremonies uncalled and playedBattleAudio=false:
+      expect(beginTurnSpy).toHaveBeenCalledTimes(1);
       expect(clearBossSpy).not.toHaveBeenCalled();
       // playedBattleAudio stayed false, so active_switched unit-swap still played
       expect(cueSpy).toHaveBeenCalledWith('unit-swap', { element: 'fire' });

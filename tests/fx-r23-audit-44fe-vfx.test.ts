@@ -683,7 +683,8 @@ describe('R23 Track A — AUD-F1 [P1]: Retroactive <3Hz flare-suppression allowl
         critInt.activeParticleCount = Math.max(0, critInt.activeParticleCount - 1);
       }
     }
-    critDir.update(0.08);
+    // Advance past Beat-0 45ms hitstop + 70ms synced delay (115ms) so suppressed left-behind crit draws
+    critDir.update(0.14);
     const critRec = createRecorder();
     critDir.draw(critRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
     assertCleanRecorder(critRec, 'AUD-F1 Path B crit pull-forward');
@@ -722,7 +723,8 @@ describe('R23 Track A — AUD-F1 [P1]: Retroactive <3Hz flare-suppression allowl
         breakInt.activeParticleCount = Math.max(0, breakInt.activeParticleCount - 1);
       }
     }
-    breakDir.update(0.08);
+    // Advance past Beat-0 75ms crit hitstop + 70ms synced delay (145ms) so suppressed left-behind shield_break draws
+    breakDir.update(0.17);
     const breakRec = createRecorder();
     breakDir.draw(breakRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
     assertCleanRecorder(breakRec, 'AUD-F1 Path B shield_break pull-forward');

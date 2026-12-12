@@ -4202,14 +4202,28 @@ function partyCanDamageOnEnter(
   return false;
 }
 
+function isValidTriggeredEffectForSave(
+  trig: unknown,
+): trig is RelicDef['effects'][number] {
+  if (trig === null || trig === undefined || typeof trig !== 'object' || Array.isArray(trig)) {
+    return false;
+  }
+  const op = (trig as { readonly op?: unknown }).op;
+  return op !== null && op !== undefined && typeof op === 'object' && !Array.isArray(op);
+}
+
 function triggeredEffectCanCauseTurn1EotDamage(
-  trig: RelicDef['effects'][number],
+  trig: unknown,
   source: 'relic' | 'affix',
 ): boolean {
+  if (!isValidTriggeredEffectForSave(trig)) {
+    return false;
+  }
   if (
     trig.op.op !== 'apply_status' ||
     typeof trig.op.stacks !== 'number' ||
-    trig.op.stacks <= 0 ||
+    !Number.isFinite(trig.op.stacks) ||
+    Math.floor(trig.op.stacks) <= 0 ||
     typeof trig.op.statusId !== 'string'
   ) {
     return false;
@@ -4319,7 +4333,10 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
       if (affix === undefined) {
         continue;
       }
-      if (affix.effects?.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, 'affix')) === true) {
+      if (
+        Array.isArray(affix.effects) &&
+        affix.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, 'affix'))
+      ) {
         return true;
       }
     }
@@ -4332,11 +4349,14 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
     if (relicDef === undefined) {
       continue;
     }
-    if (relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, 'relic'))) {
+    if (
+      Array.isArray(relicDef.effects) &&
+      relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, 'relic'))
+    ) {
       return true;
     }
     if (
-      relicDef.downside !== undefined &&
+      isValidTriggeredEffectForSave(relicDef.downside) &&
       triggeredEffectCanCauseTurn1EotDamage(relicDef.downside, 'relic')
     ) {
       return true;
@@ -5667,12 +5687,17 @@ function isValidCanonicalOnceKeyEntry(
       return false;
     }
     const effectIdx = Number(idxStr);
-    const totalEffects = relicDef.effects.length + (relicDef.downside !== undefined ? 1 : 0);
+    const validRelicEffects = Array.isArray(relicDef.effects)
+      ? relicDef.effects.filter(isValidTriggeredEffectForSave)
+      : [];
+    const hasDownside = isValidTriggeredEffectForSave(relicDef.downside);
+    const totalEffects = validRelicEffects.length + (hasDownside ? 1 : 0);
     if (effectIdx < 0 || effectIdx >= totalEffects) {
       return false;
     }
-    const trig = effectIdx < relicDef.effects.length ? relicDef.effects[effectIdx] : relicDef.downside;
-    return trig?.oncePerBattle === true;
+    const trig =
+      effectIdx < validRelicEffects.length ? validRelicEffects[effectIdx] : relicDef.downside;
+    return isValidTriggeredEffectForSave(trig) && trig.oncePerBattle === true;
   }
   if (parts.length === 4) {
     const actorUid = parts[0]!;
@@ -5691,14 +5716,15 @@ function isValidCanonicalOnceKeyEntry(
       return false;
     }
     const affixDef = affixesById.get(affixId);
-    if (affixDef?.effects === undefined) {
+    if (!Array.isArray(affixDef?.effects)) {
       return false;
     }
     const effectIdx = Number(idxStr);
     if (effectIdx < 0 || effectIdx >= affixDef.effects.length) {
       return false;
     }
-    return affixDef.effects[effectIdx]?.oncePerBattle === true;
+    const trig = affixDef.effects[effectIdx];
+    return isValidTriggeredEffectForSave(trig) && trig.oncePerBattle === true;
   }
   return false;
 }

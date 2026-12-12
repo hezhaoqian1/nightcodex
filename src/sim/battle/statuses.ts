@@ -17,6 +17,7 @@ export const STATUS_PENDING_ECHO = 'pending_echo';
 
 const MAX_STATUS_STACKS = 99;
 const MAX_PENDING_ECHO_STACKS = 1000000;
+const MAX_STATUS_SHIELD = 1_000_000;
 const MAX_WEAKNESS_STACKS_LOCAL = 5;
 const MAX_SEAL_SLOW = 4;
 const SEAL_SLOW_THRESHOLD = 3;
@@ -45,6 +46,14 @@ function clampInt(value: number, min: number, max: number): number {
   const floored = Math.floor(value);
   const clamped = floored < min ? min : floored > max ? max : floored;
   return clamped === 0 ? 0 : clamped;
+}
+
+function normalizeStatusShield(value: number): number {
+  return value === Number.POSITIVE_INFINITY
+    ? MAX_STATUS_SHIELD
+    : Number.isFinite(value) && value > 0
+      ? Math.min(MAX_STATUS_SHIELD, Math.floor(value))
+      : 0;
 }
 
 function maxStacksForStatus(statusId: string): number {
@@ -219,7 +228,7 @@ export function applyCorrodeEndOfTurn(
     };
   }
   const dot = computeCorrodeDot(stacks, side);
-  const safeShield = Number.isFinite(unit.shield) && unit.shield > 0 ? unit.shield : 0;
+  const safeShield = normalizeStatusShield(unit.shield);
   const blockedByShield = Math.min(safeShield, dot);
   const nextShield = safeShield - blockedByShield;
   const hpDamage = Math.min(unit.hp, dot - blockedByShield);
@@ -282,7 +291,8 @@ export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
     Array.isArray(unit.statuses) &&
     unit.statuses.length === 0 &&
     unit.weakness === 0 &&
-    unit.shield === 0
+    unit.shield === 0 &&
+    !Object.is(unit.shield, -0)
   ) {
     return unit;
   }
@@ -309,6 +319,10 @@ function isWellFormedCreature(
     !Number.isFinite(m.spd) ||
     typeof m.shield !== 'number' ||
     !Number.isFinite(m.shield) ||
+    m.shield < 0 ||
+    m.shield > MAX_STATUS_SHIELD ||
+    !Number.isInteger(m.shield) ||
+    Object.is(m.shield, -0) ||
     typeof m.charge !== 'number' ||
     !Number.isFinite(m.charge) ||
     typeof m.maxCharge !== 'number' ||
@@ -358,8 +372,7 @@ function repairCreature(m: CreatureInstance): CreatureInstance {
       : 3;
   const rawCharge = typeof m.charge === 'number' && Number.isFinite(m.charge) ? m.charge : 0;
   const safeCharge = Math.min(safeMaxCharge, Math.max(0, rawCharge));
-  const rawShield = typeof m.shield === 'number' && Number.isFinite(m.shield) ? m.shield : 0;
-  const safeShield = rawShield > 0 ? rawShield : 0;
+  const safeShield = normalizeStatusShield(m.shield);
   const rawWeakness = typeof m.weakness === 'number' && Number.isFinite(m.weakness) ? m.weakness : 0;
   const safeWeakness = Math.min(MAX_WEAKNESS_STACKS_LOCAL, Math.max(0, rawWeakness));
   const rawHostility =

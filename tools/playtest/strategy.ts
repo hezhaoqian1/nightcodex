@@ -65,6 +65,7 @@ const WUXING_ADVANTAGE: Readonly<Record<Element, Element>> = {
   fire: 'metal',
 };
 
+const MAX_PLAYER_ACTIVE_SKILL_SLOTS = 3;
 const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((sk) => [sk.id, sk]),
 );
@@ -78,6 +79,130 @@ const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
     )
     .map((sk) => sk.id),
 );
+
+interface BackSnipeUnitCastCheckLike {
+  readonly uid?: string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly charge?: number;
+  readonly weakness?: number;
+  readonly statuses?: ReadonlyArray<
+    { readonly id?: string; readonly stacks?: number } | null | undefined
+  >;
+}
+
+function readStatusStacksForBackSnipeCastCheck(
+  unit: BackSnipeUnitCastCheckLike | null | undefined,
+  statusId: string,
+): number {
+  if (unit == null) {
+    return 0;
+  }
+  if (statusId === 'weakness') {
+    return typeof unit.weakness === 'number' && Number.isFinite(unit.weakness) && unit.weakness > 0
+      ? Math.min(5, Math.floor(unit.weakness))
+      : 0;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    const st = unit.statuses[i];
+    if (
+      st != null &&
+      st.id === statusId &&
+      typeof st.stacks === 'number' &&
+      Number.isFinite(st.stacks) &&
+      st.stacks > 0
+    ) {
+      total = Math.min(99, total + Math.floor(st.stacks));
+    }
+  }
+  return total;
+}
+
+function isActiveBackSnipeSkillCastableNow(
+  activeMember: BackSnipeUnitCastCheckLike,
+  def: SkillDef,
+  skillCooldowns: Readonly<Record<string, number>> | null | undefined,
+  firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null,
+): boolean {
+  if (def.trigger !== 'active') {
+    return false;
+  }
+  if (
+    skillCooldowns != null &&
+    typeof skillCooldowns === 'object' &&
+    !Array.isArray(skillCooldowns) &&
+    typeof activeMember.uid === 'string' &&
+    activeMember.uid.length > 0
+  ) {
+    const cdKey = `${activeMember.uid}:${def.id}`;
+    if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+      const rawCd = skillCooldowns[cdKey];
+      if (
+        rawCd !== undefined &&
+        rawCd !== null &&
+        (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
+  if (cost === undefined || cost.type === 'none') {
+    return true;
+  }
+  if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
+    return false;
+  }
+  if (cost.type === 'cooldown') {
+    return true;
+  }
+  const costAmount = cost.amount > 0 ? Math.floor(cost.amount) : 0;
+  if (costAmount <= 0) {
+    return true;
+  }
+  switch (cost.type) {
+    case 'charge':
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    case 'stacks': {
+      const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+      if (statusId.length > 0 && cost.from !== undefined) {
+        const holder = cost.from === 'self' ? activeMember : firstLivingBackEnemy;
+        return readStatusStacksForBackSnipeCastCheck(holder, statusId) >= costAmount;
+      }
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    }
+    case 'hp_pct': {
+      if (
+        typeof activeMember.maxHp !== 'number' ||
+        !Number.isFinite(activeMember.maxHp) ||
+        activeMember.maxHp <= 0 ||
+        typeof activeMember.hp !== 'number' ||
+        !Number.isFinite(activeMember.hp) ||
+        activeMember.hp <= 0
+      ) {
+        return false;
+      }
+      const clampedBp = Math.min(10000, costAmount);
+      const hpCost = Math.max(1, Math.floor((activeMember.maxHp * clampedBp) / 10000));
+      return activeMember.hp > hpCost;
+    }
+    default:
+      return true;
+  }
+}
 const RELIC_BY_ID: ReadonlyMap<string, RelicDef> = new Map(
   CONTENT_PACK.relics.map((rel) => [rel.id, rel]),
 );
@@ -510,15 +635,23 @@ export function resolveRecommendedPactReplaceSlot(
 }
 
 /**
- * Mirrors `src/scenes/ExploreScene.ts:hasAutoBackRowSnipeDivergence` (`[R105-Play-1]`, `ed948057`):
+ * Mirrors `src/scenes/ExploreScene.ts:hasAutoBackRowSnipeDivergence` (`[R105-Play-1]` + `[R110-5]` `b5401963`):
  * returns true when an unlocked front-row foe is highlighted alongside a living back-row foe while
- * the active party unit carries any `ACTIVE_BACK_SNIPE_SKILL_IDS` skill, causing the 1st `[Tab]`
- * keypress to lock the highlighted front-row foe in place instead of advancing.
+ * at least one of the active party unit's first 3 active slots (`[J]/[K]/[L]`) holds an
+ * `ACTIVE_BACK_SNIPE_SKILL_IDS` skill that is currently castable (`cooldown`, `charge`, `stacks`,
+ * `hp_pct`), causing the 1st `[Tab]` keypress to lock the highlighted front-row foe in place.
  */
 export function hasAutoBackRowSnipeDivergence(
-  state: Readonly<Pick<RunState, 'party'>> | null | undefined,
+  state:
+    | Readonly<
+        Pick<RunState, 'party'> & {
+          readonly battle?: Pick<NonNullable<RunState['battle']>, 'skillCooldowns'> | null;
+        }
+      >
+    | null
+    | undefined,
   enemies: ReadonlyArray<
-    { readonly hp?: number; readonly row?: 'front' | 'back' } | null | undefined
+    (BackSnipeUnitCastCheckLike & { readonly row?: 'front' | 'back' }) | null | undefined
   >,
   selectedIndex: number,
   hasManualTargetSelection: boolean,
@@ -536,7 +669,7 @@ export function hasAutoBackRowSnipeDivergence(
   ) {
     return false;
   }
-  let hasLivingBackEnemy = false;
+  let firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null = null;
   for (let i = 0; i < enemies.length; i += 1) {
     if (i === selectedIndex) {
       continue;
@@ -549,11 +682,11 @@ export function hasAutoBackRowSnipeDivergence(
       foe.hp > 0 &&
       foe.row === 'back'
     ) {
-      hasLivingBackEnemy = true;
+      firstLivingBackEnemy = foe;
       break;
     }
   }
-  if (!hasLivingBackEnemy) {
+  if (firstLivingBackEnemy === null) {
     return false;
   }
   const members = state?.party?.members;
@@ -577,9 +710,26 @@ export function hasAutoBackRowSnipeDivergence(
   ) {
     return false;
   }
+  const skillCooldowns = state?.battle?.skillCooldowns;
+  let activeSlotIdx = 0;
   for (let i = 0; i < activeMember.skillIds.length; i += 1) {
     const skillId = activeMember.skillIds[i];
-    if (typeof skillId === 'string' && ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId)) {
+    if (typeof skillId !== 'string' || skillId.trim().length === 0) {
+      continue;
+    }
+    const def = SKILL_BY_ID.get(skillId);
+    if (def !== undefined && def.trigger !== 'active') {
+      continue;
+    }
+    if (activeSlotIdx >= MAX_PLAYER_ACTIVE_SKILL_SLOTS) {
+      break;
+    }
+    activeSlotIdx += 1;
+    if (
+      def !== undefined &&
+      ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId) &&
+      isActiveBackSnipeSkillCastableNow(activeMember, def, skillCooldowns, firstLivingBackEnemy)
+    ) {
       return true;
     }
   }
@@ -587,13 +737,20 @@ export function hasAutoBackRowSnipeDivergence(
 }
 
 /**
- * Computes exact `[Tab]` keypresses required by live `ExploreScene.cycleBattleTarget()` (`[R105-Play-1]`)
+ * Computes exact `[Tab]` keypresses required by live `ExploreScene.cycleBattleTarget()` (`[R105-Play-1]` + `[R110-5]`)
  * to lock `desiredIdx` with `hasManualTargetSelection = true` starting from `(currentIdx, hasManualTargetSelection)`.
  */
 export function computeBattleTabPresses(
-  state: Readonly<Pick<RunState, 'party'>> | null | undefined,
+  state:
+    | Readonly<
+        Pick<RunState, 'party'> & {
+          readonly battle?: Pick<NonNullable<RunState['battle']>, 'skillCooldowns'> | null;
+        }
+      >
+    | null
+    | undefined,
   enemies: ReadonlyArray<
-    { readonly hp?: number; readonly row?: 'front' | 'back' } | null | undefined
+    (BackSnipeUnitCastCheckLike & { readonly row?: 'front' | 'back' }) | null | undefined
   >,
   currentIdx: number,
   desiredIdx: number,
@@ -688,6 +845,9 @@ function getStatusStacks(unit: CreatureInstance | undefined, statusId: string): 
   }
   if (statusId === 'weakness') {
     return unit.weakness;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
   }
   let total = 0;
   const statuses = Array.isArray(unit.statuses) ? unit.statuses : [];
@@ -4551,7 +4711,10 @@ export function verifyDomMatchesShadow(
   }
 
   const safeShadowRelics = Array.isArray(shadow.relics)
-    ? shadow.relics.filter((r): r is RelicInstance => r != null)
+    ? shadow.relics.filter(
+        (r): r is RelicInstance =>
+          typeof r === 'object' && r !== null && !Array.isArray(r) && typeof r.id === 'string',
+      )
     : [];
   if (dom.relicCount !== safeShadowRelics.length) {
     errors.push(
@@ -4593,44 +4756,50 @@ export function verifyDomMatchesShadow(
     }
   }
 
-  // Party slots: species name (against CONTENT_PACK.species), HP & active index
+  // Party slots: species name (against CONTENT_PACK.species), HP & active index.
+  // Align with `src/ui/liveAdapter.ts:projectRunStateToViewModel`: skip null/non-object entries,
+  // compact valid members onto contiguous DOM slots `0..compactMembers.length-1`, and compare each
+  // member's original `rawIndex` against `shadow.party.activeIndex` to verify `isActive`.
   const shadowMembers = Array.isArray(shadow.party?.members) ? shadow.party.members : [];
   const domPartySlots = Array.isArray(dom.partySlots) ? dom.partySlots : [];
-  for (let i = 0; i < shadowMembers.length; i += 1) {
-    const member = shadowMembers[i];
-    const domSlot = domPartySlots[i];
-    if (member == null) {
-      if (domSlot != null && !domSlot.empty) {
-        errors.push(`${prefix}party slot ${i} unexpectedly occupied in DOM ("${domSlot.name}") for empty shadow slot`);
-      }
-      continue;
+  const activePartyIndex =
+    typeof shadow.party?.activeIndex === 'number' ? shadow.party.activeIndex : -1;
+  const compactMembers: Array<{ readonly member: CreatureInstance; readonly rawIndex: number }> = [];
+  for (let rawIndex = 0; rawIndex < shadowMembers.length; rawIndex += 1) {
+    const member = shadowMembers[rawIndex];
+    if (typeof member === 'object' && member !== null && !Array.isArray(member)) {
+      compactMembers.push({ member, rawIndex });
     }
+  }
+  for (let compactIdx = 0; compactIdx < compactMembers.length; compactIdx += 1) {
+    const { member, rawIndex } = compactMembers[compactIdx]!;
+    const domSlot = domPartySlots[compactIdx];
     if (domSlot == null || domSlot.empty) {
-      errors.push(`${prefix}party slot ${i} missing/empty in DOM (shadow species=${member.speciesId})`);
+      errors.push(`${prefix}party slot ${compactIdx} missing/empty in DOM (shadow species=${member.speciesId})`);
       continue;
     }
     const expectedName = SPECIES_NAME_BY_ID.get(member.speciesId);
     if (expectedName !== undefined && domSlot.name !== expectedName) {
       errors.push(
-        `${prefix}party slot ${i} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
+        `${prefix}party slot ${compactIdx} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
       );
     }
     if (domSlot.hp !== member.hp || domSlot.maxHp !== member.maxHp) {
       errors.push(
-        `${prefix}party slot ${i} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
+        `${prefix}party slot ${compactIdx} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
       );
     }
-    const expectedActive = i === shadow.party?.activeIndex;
+    const expectedActive = rawIndex === activePartyIndex;
     if (domSlot.active !== expectedActive) {
       errors.push(
-        `${prefix}party slot ${i} active flag mismatch: DOM=${String(domSlot.active)} vs shadow=${String(expectedActive)}`,
+        `${prefix}party slot ${compactIdx} active flag mismatch: DOM=${String(domSlot.active)} vs shadow=${String(expectedActive)}`,
       );
     }
   }
-  for (let i = shadowMembers.length; i < domPartySlots.length; i += 1) {
-    const extraSlot = domPartySlots[i];
+  for (let compactIdx = compactMembers.length; compactIdx < domPartySlots.length; compactIdx += 1) {
+    const extraSlot = domPartySlots[compactIdx];
     if (extraSlot != null && !extraSlot.empty) {
-      errors.push(`${prefix}party slot ${i} expected empty in DOM, got "${extraSlot.name}"`);
+      errors.push(`${prefix}party slot ${compactIdx} expected empty in DOM, got "${extraSlot.name}"`);
     }
   }
 

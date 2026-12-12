@@ -368,6 +368,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   let pauseEpoch = 0;
   let activeResumeWaitEpoch = -1;
   let activeResumeWaitPromise = null;
+  let cancelActiveResumeWait = null;
   let activePerfPauseStart = null;
   let activePerfResumeTs = null;
   let skipGameplayRafRemaining = 0;
@@ -1379,17 +1380,27 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (typeof synergyStripEl.getBoundingClientRect === 'function') {
           try {
             const stripRect = synergyStripEl.getBoundingClientRect();
-            const viewportRight =
+            const hasMeasuredStripRect = Boolean(
+              stripRect &&
+                Number.isFinite(stripRect.right) &&
+                Number.isFinite(stripRect.width) &&
+                stripRect.width > 0,
+            );
+            const windowViewportRight =
               typeof window !== 'undefined' &&
               Number.isFinite(window.innerWidth) &&
               window.innerWidth > 0
                 ? window.innerWidth
-                : stripRect.right;
+                : 0;
             const visibleRight =
-              stripRect.right > 0 ? Math.min(stripRect.right, viewportRight) : viewportRight;
-            if (visibleRight > 0) {
-              let clippedPillCount = 0;
-              let maxClippedPillRight = 0;
+              hasMeasuredStripRect && stripRect.right > 0
+                ? windowViewportRight > 0
+                  ? Math.min(stripRect.right, windowViewportRight)
+                  : stripRect.right
+                : windowViewportRight;
+            if (visibleRight > 0 || hasMeasuredStripRect) {
+              let stripClippedPillCount = 0;
+              let maxStripClippedPillRight = -Infinity;
               for (let i = 0; i < activePillEls.length; i += 1) {
                 const pEl = activePillEls[i];
                 if (
@@ -1401,11 +1412,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                   continue;
                 }
                 const pr = pEl.getBoundingClientRect();
-                if (pr.width > 0 && pr.right > visibleRight + 2) {
-                  clippedPillCount += 1;
-                  if (pr.right > maxClippedPillRight) {
-                    maxClippedPillRight = pr.right;
-                  }
+                if (!pr || !Number.isFinite(pr.width) || pr.width <= 0 || !Number.isFinite(pr.right)) {
+                  continue;
+                }
+                if (visibleRight > 0 && pr.right > visibleRight + 2) {
                   uiLayoutOverflows.push({
                     kind: 'synergy_pill_clipped',
                     selector: '.nc-synergy-strip .nc-synergy-pill',
@@ -1415,11 +1425,18 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     sampleText: String(pEl.textContent || '').trim().slice(0, 48),
                   });
                 }
+                if (hasMeasuredStripRect && pr.right > stripRect.right + 2) {
+                  stripClippedPillCount += 1;
+                  if (pr.right > maxStripClippedPillRight) {
+                    maxStripClippedPillRight = pr.right;
+                  }
+                }
               }
-              // @mon-ui R69-B7W (113ac1e9) [R107-Play-1] overflow cue contract:
-              // whenever >=1 synergy pill is right-clipped, .nc-synergy-strip--overflow AND a
+              // @mon-ui R69-B7W (113ac1e9) [R107-Play-1] + @mon-core [R115-6] overflow cue contract:
+              // whenever >=1 synergy pill overflows the strip itself (pr.right > stripRect.right + 2,
+              // matching src/ui/hud.ts syncSynergyStripOverflow), .nc-synergy-strip--overflow AND a
               // visible, non-empty, unclipped .nc-relic-header .nc-synergy-overflow-cue MUST be active!
-              if (clippedPillCount > 0) {
+              if (stripClippedPillCount > 0) {
                 const hasOverflowClass =
                   synergyStripEl.classList &&
                   typeof synergyStripEl.classList.contains === 'function'
@@ -1442,8 +1459,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     kind: 'synergy_overflow_cue_missing',
                     selector: '.nc-synergy-strip',
                     axis: 'x',
-                    scrollPx: Math.round(maxClippedPillRight),
-                    clientPx: Math.round(visibleRight),
+                    scrollPx: Math.round(maxStripClippedPillRight),
+                    clientPx: Math.round(stripRect.right),
                     sampleText: 'missing nc-synergy-strip--overflow class',
                   });
                 } else if (!cueVisible || cueText.length === 0) {
@@ -1451,8 +1468,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     kind: 'synergy_overflow_cue_missing',
                     selector: '.nc-relic-header .nc-synergy-overflow-cue',
                     axis: 'x',
-                    scrollPx: Math.round(maxClippedPillRight),
-                    clientPx: Math.round(visibleRight),
+                    scrollPx: Math.round(maxStripClippedPillRight),
+                    clientPx: Math.round(stripRect.right),
                     sampleText: !cueEl
                       ? 'missing .nc-synergy-overflow-cue'
                       : !cueVisible
@@ -1467,14 +1484,16 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                       : null;
                   const headerVisibleRight =
                     headerRect && Number.isFinite(headerRect.right) && headerRect.right > 0
-                      ? Math.min(headerRect.right, viewportRight)
-                      : viewportRight;
-                  if (!Number.isFinite(cueRect.width) || cueRect.width <= 0) {
+                      ? windowViewportRight > 0
+                        ? Math.min(headerRect.right, windowViewportRight)
+                        : headerRect.right
+                      : windowViewportRight;
+                  if (!cueRect || !Number.isFinite(cueRect.width) || cueRect.width <= 0) {
                     uiLayoutOverflows.push({
                       kind: 'synergy_overflow_cue_missing',
                       selector: '.nc-relic-header .nc-synergy-overflow-cue',
                       axis: 'x',
-                      scrollPx: Math.round(maxClippedPillRight),
+                      scrollPx: Math.round(maxStripClippedPillRight),
                       clientPx: Math.round(headerVisibleRight),
                       sampleText: 'zero-width cue: ' + cueText.slice(0, 32),
                     });
@@ -1972,6 +1991,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     pausePerfRecording() {
       pauseDepth += 1;
       if (pauseDepth === 1) {
+        if (cancelActiveResumeWait !== null) {
+          const cancel = cancelActiveResumeWait;
+          cancelActiveResumeWait = null;
+          cancel();
+        }
         pauseEpoch += 1;
         activeResumeWaitEpoch = -1;
         activeResumeWaitPromise = null;
@@ -2050,6 +2074,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         return activeResumeWaitPromise;
       }
       let settled = false;
+      let finishRef = null;
       const waitPromise = new Promise((resolve) => {
         let timerId = null;
         let pollRafId = null;
@@ -2059,6 +2084,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (activeResumeWaitEpoch === myEpoch) {
             activeResumeWaitEpoch = -1;
             activeResumeWaitPromise = null;
+          }
+          if (cancelActiveResumeWait === cancelThisWait) {
+            cancelActiveResumeWait = null;
           }
           if (timerId !== null) {
             clearTimeout(timerId);
@@ -2084,6 +2112,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           }
           resolve(pauseEpoch !== myEpoch ? true : drainedByRaf);
         };
+        const cancelThisWait = () => finish(true);
+        finishRef = cancelThisWait;
         if (typeof setTimeout === 'function') {
           timerId = setTimeout(() => finish(false), limitMs);
         }
@@ -2110,6 +2140,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       if (!settled) {
         activeResumeWaitEpoch = myEpoch;
         activeResumeWaitPromise = waitPromise;
+        cancelActiveResumeWait = finishRef;
       }
       return waitPromise;
     },
@@ -2387,6 +2418,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       recentKeys.length = 0;
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
+      if (cancelActiveResumeWait !== null) {
+        const cancel = cancelActiveResumeWait;
+        cancelActiveResumeWait = null;
+        cancel();
+      }
       pauseDepth = 0;
       pauseEpoch += 1;
       activeResumeWaitEpoch = -1;
@@ -3099,6 +3135,7 @@ export function aggregateProbeTelemetry(
         : undefined;
     const soleResolvedHz = resolveEffectiveMeasuredHz(sole.framePacing);
     const soleUnmeasured =
+      !Number.isFinite(sole.framePacing.totalFrames) ||
       sole.framePacing.totalFrames <= 0 ||
       segMedianMs === undefined ||
       segEffectiveHz === undefined ||
@@ -3193,8 +3230,12 @@ export function aggregateProbeTelemetry(
     const segmentIndex = segIdx + 1;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
-    gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
-    bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+    for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
+      gameplayFrameDeltas.push(seg.rawFrames.gameplayFrameDeltas[i]!);
+    }
+    for (let i = 0; i < seg.rawFrames.bootFrameDeltas.length; i += 1) {
+      bootFrameDeltas.push(seg.rawFrames.bootFrameDeltas[i]!);
+    }
     perSegmentSlowFrames.push(
       Array.isArray(seg.framePacing.slowFramesOver50ms) &&
         seg.framePacing.slowFramesOver50ms.length > 0
@@ -3207,6 +3248,7 @@ export function aggregateProbeTelemetry(
       Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0;
     const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
     if (
+      Number.isFinite(seg.framePacing.totalFrames) &&
       seg.framePacing.totalFrames > 0 &&
       segMedianValid &&
       segEffectiveValid &&

@@ -1138,6 +1138,199 @@ describe('R21 Track A — Deliverable 2: Audit 71951337 Findings (F-1, F-2, F-3)
       expect(dropDir.wouldExceedFlashRateAt(240)).toBe(false);
     }
   });
+
+  it('[P1-2] Gap A: preserves <3Hz flash reservation when triggerLevelUp replaces an unshown delayed level_up', () => {
+    // 1. Cross-beat replacement (delayMs=200 -> delayMs=360, diff=160ms = 6.25Hz) MUST suppress core flare
+    const dir = new BattleVfxDirector();
+    const internals = getInternals(dir);
+
+    dir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 200);
+    expect(
+      internals.stageEffects.some(
+        (fx) => fx.kind === 'level_up' && fx.ageMs === -200 && fx.suppressCoreFlare === false,
+      ),
+    ).toBe(true);
+    const firstBurstIvory = internals.particles.filter(
+      (p) => p.active && p.ageMs === -200 && matchesHexRgb(p.color, '#FFF6DF'),
+    );
+    expect(firstBurstIvory.length).toBeGreaterThan(0);
+
+    dir.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 360);
+    const levelUps = internals.stageEffects.filter((fx) => fx.kind === 'level_up');
+    expect(levelUps).toHaveLength(1);
+    expect(levelUps[0]!.ageMs).toBe(-360);
+    expect(levelUps[0]!.suppressCoreFlare).toBe(true);
+    expect(internals.pendingDroppedGlobalFlashClocksMs).toContain(200);
+    expect(internals.pendingDroppedFlashClocksMs).toHaveLength(0);
+    expect(dir.wouldExceedFlashRateAt(360)).toBe(true);
+    expect(dir.wouldExceedFlashRateAt(40)).toBe(true);
+    expect(dir.wouldExceedFlashRateAt(200)).toBe(false);
+    // Replacement burst particles at -360ms MUST NOT emit warm ivory (#FFF6DF) flash motes
+    const secondBurstIvory = internals.particles.filter(
+      (p) => p.active && p.ageMs === -360 && matchesHexRgb(p.color, '#FFF6DF'),
+    );
+    expect(secondBurstIvory).toHaveLength(0);
+
+    // 2. Same-beat replacement (delayMs=200 -> delayMs=200) keeps core flare allowed
+    const sameBeatDir = new BattleVfxDirector({ maxParticles: 0 });
+    const sameBeatInt = getInternals(sameBeatDir);
+    sameBeatDir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 200);
+    sameBeatDir.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 200);
+    const sameBeatLu = sameBeatInt.stageEffects.find((fx) => fx.kind === 'level_up');
+    expect(sameBeatLu).toBeDefined();
+    expect(sameBeatLu!.suppressCoreFlare).toBe(false);
+    expect(sameBeatInt.pendingDroppedGlobalFlashClocksMs).toContain(200);
+
+    // 3. Guardrails: reducedStimulus, already-suppressed delayed level_up, or already-active (ageMs >= 0) level_up
+    const rsDir = new BattleVfxDirector({ reducedStimulus: true, maxParticles: 0 });
+    const rsInt = getInternals(rsDir);
+    rsDir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 200);
+    rsDir.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 360);
+    expect(rsInt.pendingDroppedGlobalFlashClocksMs).toHaveLength(0);
+
+    const supDir = new BattleVfxDirector({ maxParticles: 0 });
+    const supInt = getInternals(supDir);
+    supInt.pushStageEffect({
+      kind: 'level_up',
+      ageMs: -200,
+      durationMs: 1150,
+      freezeDuringHitstop: false,
+      x: BATTLE_STAGE_SLOTS.allyFront.x,
+      y: BATTLE_STAGE_SLOTS.allyFront.y + 38,
+      sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+      sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+      auxX: 0,
+      auxY: 0,
+      color: PALETTE.amberBright,
+      secondaryColor: PALETTE.jadeBright,
+      angle: 0,
+      scale: 1,
+      seedPhase: 0,
+      bindChancePct: 0,
+      targetId: null,
+      label: 'Lv.4',
+      isHeavy: true,
+      suppressCoreFlare: true,
+    });
+    supDir.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 360);
+    expect(supInt.pendingDroppedGlobalFlashClocksMs).toHaveLength(0);
+    expect(supInt.stageEffects.find((fx) => fx.kind === 'level_up')?.suppressCoreFlare).toBe(
+      false,
+    );
+
+    const activeDir = new BattleVfxDirector({ maxParticles: 0 });
+    const activeInt = getInternals(activeDir);
+    activeDir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 0);
+    activeDir.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 160);
+    expect(activeInt.pendingDroppedGlobalFlashClocksMs).toHaveLength(0);
+    expect(activeInt.lastShownGlobalFlashClockMs).toBe(0);
+    expect(activeInt.stageEffects.find((fx) => fx.kind === 'level_up')?.suppressCoreFlare).toBe(
+      true,
+    );
+  });
+
+  it('[P1-2] Gap B: records global flash clock when delayMs=0 level_up or bind_success is dropped at 24-cap (full mode, unsuppressed only)', () => {
+    for (const kind of ['level_up', 'bind_success'] as const) {
+      // 1. Full mode incoming drop at 24-cap with ageMs=0 (delayMs=0) & suppressCoreFlare=false
+      const dropDir = new BattleVfxDirector({ maxParticles: 0 });
+      const dropInt = getInternals(dropDir);
+      dropInt.stageEffects = new Array<InternalStageEffect>(24);
+      dropInt.pushStageEffect({
+        kind,
+        ageMs: 0,
+        durationMs: 800,
+        freezeDuringHitstop: false,
+        x: BATTLE_STAGE_SLOTS.foeFront.x,
+        y: BATTLE_STAGE_SLOTS.foeFront.y,
+        sourceX: BATTLE_STAGE_SLOTS.foeFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.foeFront.y,
+        auxX: 0,
+        auxY: 0,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.jadeBright,
+        angle: 0,
+        scale: 1,
+        seedPhase: 0,
+        bindChancePct: 0,
+        targetId: null,
+        label: '',
+        isHeavy: true,
+        suppressCoreFlare: false,
+      });
+      expect(dropInt.lastShownGlobalFlashClockMs, `${kind}: records global flash clock at t=0`).toBe(
+        0,
+      );
+      expect(
+        dropInt.lastShownImpactFlashClockMs,
+        `${kind}: must not pollute impact_flash clock`,
+      ).toBe(Number.NEGATIVE_INFINITY);
+      expect(dropInt.pendingDroppedGlobalFlashClocksMs).toHaveLength(0);
+      expect(dropInt.pendingDroppedFlashClocksMs).toHaveLength(0);
+      expect(dropDir.wouldExceedFlashRateAt(160), `${kind}: blocks 160ms cross-beat flash`).toBe(
+        true,
+      );
+      expect(dropDir.wouldExceedFlashRateAt(0), `${kind}: allows same-beat pairing`).toBe(false);
+      expect(dropDir.wouldExceedFlashRateAt(334), `${kind}: allows >=334ms next beat`).toBe(false);
+
+      // 2. Reduced-stimulus mode MUST NOT record global flash clock on incoming drop
+      const rsDropDir = new BattleVfxDirector({ reducedStimulus: true, maxParticles: 0 });
+      const rsDropInt = getInternals(rsDropDir);
+      rsDropInt.stageEffects = new Array<InternalStageEffect>(24);
+      rsDropInt.pushStageEffect({
+        kind,
+        ageMs: 0,
+        durationMs: 800,
+        freezeDuringHitstop: false,
+        x: BATTLE_STAGE_SLOTS.foeFront.x,
+        y: BATTLE_STAGE_SLOTS.foeFront.y,
+        sourceX: BATTLE_STAGE_SLOTS.foeFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.foeFront.y,
+        auxX: 0,
+        auxY: 0,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.jadeBright,
+        angle: 0,
+        scale: 1,
+        seedPhase: 0,
+        bindChancePct: 0,
+        targetId: null,
+        label: '',
+        isHeavy: true,
+        suppressCoreFlare: false,
+      });
+      expect(rsDropInt.lastShownGlobalFlashClockMs).toBe(Number.NEGATIVE_INFINITY);
+      expect(rsDropDir.wouldExceedFlashRateAt(160)).toBe(false);
+
+      // 3. Suppressed core flare MUST NOT record global flash clock on incoming drop
+      const supDropDir = new BattleVfxDirector({ maxParticles: 0 });
+      const supDropInt = getInternals(supDropDir);
+      supDropInt.stageEffects = new Array<InternalStageEffect>(24);
+      supDropInt.pushStageEffect({
+        kind,
+        ageMs: 0,
+        durationMs: 800,
+        freezeDuringHitstop: false,
+        x: BATTLE_STAGE_SLOTS.foeFront.x,
+        y: BATTLE_STAGE_SLOTS.foeFront.y,
+        sourceX: BATTLE_STAGE_SLOTS.foeFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.foeFront.y,
+        auxX: 0,
+        auxY: 0,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.jadeBright,
+        angle: 0,
+        scale: 1,
+        seedPhase: 0,
+        bindChancePct: 0,
+        targetId: null,
+        label: '',
+        isHeavy: true,
+        suppressCoreFlare: true,
+      });
+      expect(supDropInt.lastShownGlobalFlashClockMs).toBe(Number.NEGATIVE_INFINITY);
+      expect(supDropDir.wouldExceedFlashRateAt(160)).toBe(false);
+    }
+  });
 });
 
 describe('R21 Track A — Deliverable 3: Crisp Neutral Plain-Hit Contact Notch', () => {

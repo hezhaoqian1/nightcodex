@@ -560,6 +560,9 @@ export class CombatBurstLimiter {
 }
 
 export function resolveCombatPriority(params: ElementalCombatSfxParams): CombatBurstPriority {
+  if (params == null || typeof params !== 'object') {
+    return 'normal';
+  }
   const tier = sanitizeTier(params.tier);
   const relation = sanitizeRelation(params.relation);
   if (params.isCrit === true || tier === 'ultimate' || relation === 'advantage') {

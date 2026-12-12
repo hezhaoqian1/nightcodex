@@ -88,6 +88,7 @@ import {
   prewarmBossStageGraphics,
   releaseBossStageContextCaches,
   resolveBossHudLayout,
+  type BossHudHpTrail,
 } from '../render/bossStage';
 import {
   BattleVfxDirector,
@@ -1341,6 +1342,88 @@ const MAX_PLAYER_ACTIVE_SKILL_SLOTS = 3;
 const SKILL_DEF_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((sk) => [sk.id, sk]),
 );
+interface SkillDetonateHighlightMeta {
+  readonly isAoe: boolean;
+  readonly baseDamageHitsBeforeDetonate: number;
+  readonly hasPostDetonateDamage: boolean;
+  readonly postDetonateDamageHits: number;
+  readonly postDetonatePreDamageApplyCount: number;
+  readonly offensiveDetonate: {
+    readonly statusId: string;
+    readonly from: 'self' | 'target';
+    readonly consumeAll: boolean;
+  } | null;
+  readonly detonateConsume: {
+    readonly statusId: string;
+    readonly from: 'self' | 'target';
+    readonly consumeAll: boolean;
+    readonly isOffensive: boolean;
+  } | null;
+}
+const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHighlightMeta> = new Map(
+  CONTENT_PACK.skills.map((sk) => {
+    const effects = Array.isArray(sk.effects) ? sk.effects : [];
+    let baseDamageHitsBeforeDetonate = 0;
+    let hasPostDetonateDamage = false;
+    let postDetonateDamageHits = 0;
+    let postDetonatePreDamageApplyCount = 0;
+    let sawDetonate = false;
+    let offensiveDetonate: SkillDetonateHighlightMeta['offensiveDetonate'] = null;
+    let detonateConsume: SkillDetonateHighlightMeta['detonateConsume'] = null;
+    for (let i = 0; i < effects.length; i += 1) {
+      const e = effects[i];
+      if (e == null) continue;
+      if (e.kind === 'detonate_status') {
+        if (!sawDetonate) {
+          sawDetonate = true;
+          const consumeAll = e.consumeAll === true;
+          const isOffensive = e.bonusEffect !== 'shield';
+          detonateConsume = { statusId: e.statusId, from: e.from, consumeAll, isOffensive };
+          if (isOffensive) {
+            offensiveDetonate = { statusId: e.statusId, from: e.from, consumeAll };
+          }
+        }
+        continue;
+      }
+      if (
+        e.kind === 'apply_status' &&
+        sawDetonate &&
+        !hasPostDetonateDamage &&
+        detonateConsume !== null &&
+        e.statusId === detonateConsume.statusId
+      ) {
+        const matchesOwnerSide =
+          detonateConsume.from === 'self'
+            ? e.target === 'self' || e.target === 'ally_all'
+            : e.target === 'target' || e.target === 'enemy_all';
+        if (matchesOwnerSide) {
+          postDetonatePreDamageApplyCount += 1;
+        }
+        continue;
+      }
+      if (e.kind === 'damage') {
+        if (!sawDetonate) {
+          baseDamageHitsBeforeDetonate += Math.max(1, Math.floor(e.hits ?? 1));
+        } else {
+          hasPostDetonateDamage = true;
+          postDetonateDamageHits += Math.max(1, Math.floor(e.hits ?? 1));
+        }
+      }
+    }
+    return [
+      sk.id,
+      {
+        isAoe: sk.target === 'enemy_all',
+        baseDamageHitsBeforeDetonate,
+        hasPostDetonateDamage,
+        postDetonateDamageHits,
+        postDetonatePreDamageApplyCount,
+        offensiveDetonate,
+        detonateConsume,
+      },
+    ] as const;
+  }),
+);
 const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
   CONTENT_PACK.skills
     .filter(
@@ -1488,6 +1571,44 @@ const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
     )
     .map((sk) => sk.id),
 );
+const ON_TURN_END_SKILL_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.skills.filter((sk) => sk.trigger === 'on_turn_end').map((sk) => sk.id),
+);
+const ON_TURN_END_PRE_DMG_VULN_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
+  const map = new Map<string, number>();
+  for (const sk of CONTENT_PACK.skills) {
+    if (sk.trigger !== 'on_turn_end' || !Array.isArray(sk.effects)) continue;
+    let preDmgVulnCount = 0;
+    let hasOffensiveAfter = false;
+    for (let i = 0; i < sk.effects.length; i += 1) {
+      const eff = sk.effects[i];
+      if (eff == null) continue;
+      if (
+        eff.kind === 'apply_status' &&
+        eff.statusId === 'vulnerable' &&
+        (eff.target === 'target' || eff.target === 'enemy_all')
+      ) {
+        preDmgVulnCount += 1;
+      } else if (
+        eff.kind === 'damage' ||
+        (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield')
+      ) {
+        if (preDmgVulnCount > 0) {
+          hasOffensiveAfter = true;
+        }
+        break;
+      }
+    }
+    if (hasOffensiveAfter && preDmgVulnCount > 0) {
+      map.set(sk.id, preDmgVulnCount);
+    }
+  }
+  return map;
+})();
+const NON_ACTIVE_SKILL_IDS: ReadonlySet<string> = new Set([
+  ...CONTENT_PACK.skills.filter((sk) => sk.trigger !== 'active').map((sk) => sk.id),
+  'echo_discharge',
+]);
 const PIERCE_HIT_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
   const map = new Map<string, number>();
   for (const sk of CONTENT_PACK.skills) {
@@ -2912,7 +3033,6 @@ function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): boolean {
   }
   return false;
 }
-
 function willCorrodeTideSurgeOnNextStep(
   corrodeTide: ExploreAutoWalkCorrodeTideLike | null | undefined,
   floorThemeTurn?: number,
@@ -3201,9 +3321,10 @@ export function computeExploreAutoWalkPath(
     }
   }
 
-  // Mark intermediate visible undefeated encounters as impassable (destination tile remains allowed;
-  // when `dungeon.visible` is present, unseen dark-room encounters are skipped to preserve fog honesty,
-  // and when `requireVisibleMask` is true, omitted/non-array `dungeon.visible` also fails closed).
+  // Mark intermediate visible undefeated encounters as impassable (and for visible chasing
+  // encounters whose tile is not the clicked target, also mark their 4 in-bounds orthogonal
+  // ambush-ring neighbors except `startIdx`/`targetIdx` so auto-walk and hover previews detour
+  // around enemy first-strike ambush rings without leaking unseen fog encounters).
   const encounters = dungeon.encounters;
   if (Array.isArray(encounters)) {
     for (let i = 0; i < encounters.length; i += 1) {
@@ -3238,34 +3359,36 @@ export function computeExploreAutoWalkPath(
             }
           } else {
             autoWalkBfsHazardStamp[idx] = hazardToken;
+            if (enc.aiState === 'chasing') {
+              for (let dirCode = 0; dirCode < 4; dirCode += 1) {
+                const nx = enc.pos.x + EXPLORE_AUTOWALK_DX[dirCode]!;
+                const ny = enc.pos.y + EXPLORE_AUTOWALK_DY[dirCode]!;
+                if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                  continue;
+                }
+                const nIdx = ny * width + nx;
+                if (nIdx !== startIdx && nIdx !== targetIdx) {
+                  autoWalkBfsHazardStamp[nIdx] = hazardToken;
+                }
+              }
+            }
           }
         }
       }
     }
   }
 
-  // Mark explored intermediate 4F corrode_tide flooded tiles so dry connectivity is preferred
-  // (destination tile itself remains allowed so deliberate clicks onto flooded tiles succeed).
-  if (
+  // Avoid explored intermediate 4F corrode_tide flooded tiles lazily during BFS expansion
+  // (O(visited) instead of O(W*H) pre-scan; destination tile itself remains allowed).
+  const activeFloodedMask: readonly boolean[] | null =
     corrodeTide != null &&
     typeof corrodeTide === 'object' &&
     Array.isArray(corrodeTide.floodedMask) &&
     (corrodeTide.period === undefined ||
       (Number.isFinite(corrodeTide.period) && Math.floor(corrodeTide.period) > 1))
-  ) {
-    const floodedMask = corrodeTide.floodedMask;
-    const limit = Math.min(totalCells, floodedMask.length);
-    for (let idx = 0; idx < limit; idx += 1) {
-      if (
-        idx !== startIdx &&
-        idx !== targetIdx &&
-        explored[idx] === true &&
-        floodedMask[idx] === true
-      ) {
-        autoWalkBfsHazardStamp[idx] = hazardToken;
-      }
-    }
-  }
+      ? corrodeTide.floodedMask
+      : null;
+  const activeFloodedMaskLen = activeFloodedMask !== null ? activeFloodedMask.length : 0;
 
   // Standard 4-directional shortest-path BFS using module-level typed arrays
   let qHead = 0;
@@ -3307,6 +3430,14 @@ export function computeExploreAutoWalkPath(
       if (
         autoWalkBfsGraceStamp[nIdx] === hazardToken &&
         nextDist > autoWalkBfsGraceMaxStep[nIdx]!
+      ) {
+        continue;
+      }
+      if (
+        nIdx !== targetIdx &&
+        activeFloodedMask !== null &&
+        nIdx < activeFloodedMaskLen &&
+        activeFloodedMask[nIdx] === true
       ) {
         continue;
       }
@@ -3571,6 +3702,24 @@ export function classifyExploreHoverTileKind(
         return 'none';
       }
       effectiveSteps = params.pathLen;
+      if (effectiveSteps === 2 && hasVisible && Array.isArray(dungeon.encounters)) {
+        const visibleMask = dungeon.visible!;
+        const encounters = dungeon.encounters;
+        for (let i = 0; i < encounters.length; i += 1) {
+          const enc: EncounterNode | null | undefined = encounters[i];
+          if (
+            enc != null &&
+            enc.resolved !== true &&
+            enc.aiState === 'chasing' &&
+            enc.pos != null &&
+            enc.pos.x === tileX &&
+            enc.pos.y === tileY &&
+            visibleMask[idx] === true
+          ) {
+            return 'none';
+          }
+        }
+      }
     } else {
       const computedLen = computeExploreAutoWalkPath(
         dungeon as ExploreAutoWalkDungeonLike,
@@ -3587,22 +3736,75 @@ export function classifyExploreHoverTileKind(
       if (computedLen < 2) {
         return 'none';
       }
+      if (hasVisible && Array.isArray(dungeon.encounters)) {
+        const firstDirCode = SCRATCH_HOVER_CLASSIFY_DIRS[0]!;
+        const step0X = px + EXPLORE_AUTOWALK_DX[firstDirCode]!;
+        const step0Y = py + EXPLORE_AUTOWALK_DY[firstDirCode]!;
+        const visibleMask = dungeon.visible!;
+        const encounters = dungeon.encounters;
+        for (let i = 0; i < encounters.length; i += 1) {
+          const enc: EncounterNode | null | undefined = encounters[i];
+          if (
+            enc == null ||
+            enc.resolved === true ||
+            enc.aiState !== 'chasing' ||
+            enc.pos == null ||
+            !Number.isInteger(enc.pos.x) ||
+            !Number.isInteger(enc.pos.y) ||
+            enc.pos.x < 0 ||
+            enc.pos.x >= width ||
+            enc.pos.y < 0 ||
+            enc.pos.y >= height
+          ) {
+            continue;
+          }
+          if (
+            visibleMask[enc.pos.y * width + enc.pos.x] === true &&
+            Math.abs(enc.pos.x - step0X) + Math.abs(enc.pos.y - step0Y) <= 1
+          ) {
+            return 'none';
+          }
+        }
+      }
       effectiveSteps = computedLen;
     }
   }
 
-  // Priority 1: Hazard (visible unresolved encounter, explored visible active trap, or surging 4F tide)
-  if (hasVisible && dungeon.visible[idx] === true && Array.isArray(dungeon.encounters)) {
-    for (let i = 0; i < dungeon.encounters.length; i += 1) {
-      const enc = dungeon.encounters[i];
+  // Priority 1: Hazard (visible unresolved encounter, visible chasing ambush ring,
+  // explored visible active trap, or surging 4F tide)
+  if (hasVisible && Array.isArray(dungeon.encounters)) {
+    const visibleMask = dungeon.visible!;
+    const encounters = dungeon.encounters;
+    for (let i = 0; i < encounters.length; i += 1) {
+      const enc: EncounterNode | null | undefined = encounters[i];
       if (
-        enc != null &&
-        enc.resolved !== true &&
-        enc.pos != null &&
-        enc.pos.x === tileX &&
-        enc.pos.y === tileY
+        enc == null ||
+        enc.resolved === true ||
+        enc.pos == null ||
+        !Number.isInteger(enc.pos.x) ||
+        !Number.isInteger(enc.pos.y) ||
+        enc.pos.x < 0 ||
+        enc.pos.x >= width ||
+        enc.pos.y < 0 ||
+        enc.pos.y >= height
       ) {
-        const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
+        continue;
+      }
+      const encIdx = enc.pos.y * width + enc.pos.x;
+      if (visibleMask[encIdx] !== true) {
+        continue;
+      }
+      const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
+      if (enc.pos.x === tileX && enc.pos.y === tileY) {
+        if (graceSteps < 2 || effectiveSteps > graceSteps - 1) {
+          return 'hazard';
+        }
+        continue;
+      }
+      if (
+        enc.aiState === 'chasing' &&
+        Math.abs(enc.pos.x - tileX) + Math.abs(enc.pos.y - tileY) <= 1
+      ) {
         if (graceSteps < 2 || effectiveSteps > graceSteps - 1) {
           return 'hazard';
         }
@@ -6478,12 +6680,14 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchLastHitBeatByUid = new Map<string, number>();
   private readonly scratchBeatHitDelayMsByUid = new Map<string, number>();
   private readonly scratchLastHitDelayMsByUid = new Map<string, number>();
+  private readonly scratchStatusMaxDelayByUid = new Map<string, number>();
   private readonly scratchLastActorDelayMsByUid = new Map<string, number>();
   private readonly scratchDefeatDelayByUid = new Map<string, number>();
   private readonly scratchBossUltDelayByUid = new Map<string, number>();
   private readonly scratchBossUltSkillIds = new Set<string>();
   private readonly scratchWeaknessCueKeys = new Set<string>();
   private readonly scratchPierceHitsSeenByCastKey = new Map<string, number>();
+  private readonly scratchDetonateHitsSeenByCastKey = new Map<string, number>();
   private readonly scratchMultiHitCountByKey = new Map<string, number>();
   private readonly scratchMultiHitSeenByKey = new Map<string, number>();
   private readonly scratchPreMultiHitSeenByKey = new Map<string, number>();
@@ -6559,6 +6763,7 @@ export class ExploreScene extends Phaser.Scene {
   private exploreLeadSwapWhisper: string | null = null;
   private battleTargetLockWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
+  private readonly foeTrailHoldRemainingSecByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
   private battleOutroRemainingSec = 0;
   private boundOutroConvergeRemainingSec = 0;
@@ -6673,6 +6878,10 @@ export class ExploreScene extends Phaser.Scene {
   private settlementBackdropKey = '';
   private hasActiveFoeTrail = false;
   private readonly foeTrailToneByUid = new Map<string, 'corrode' | 'hit'>();
+  private readonly scratchBossHudTrail: { hp: number; tone: 'hit' | 'corrode' } = {
+    hp: 0,
+    tone: 'hit',
+  };
   private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
   private readonly battleSpotlightBreaker: OffscreenBakeCircuitBreaker = {
     factory: null,
@@ -7574,6 +7783,19 @@ export class ExploreScene extends Phaser.Scene {
           true,
           trapEnabled,
         );
+        if (
+          nextPathLen >= 2 &&
+          this.isExploreAutoWalkNextStepBlockedByHazard(
+            floor,
+            this.exploreHoverStepX[0]!,
+            this.exploreHoverStepY[0]!,
+            false,
+            activeCorrodeTide,
+            state.floorTheme?.turn,
+          )
+        ) {
+          nextPathLen = 0;
+        }
       }
     }
 
@@ -7734,26 +7956,37 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     const hasVisibleMask = Array.isArray(dungeon.visible);
-    if (Array.isArray(dungeon.encounters)) {
+    if (hasVisibleMask && Array.isArray(dungeon.encounters)) {
+      const visibleMask = dungeon.visible;
       const allowedDestEncounterId =
         typeof this.exploreAutoWalkDestEncounterId === 'string' &&
         this.exploreAutoWalkDestEncounterId.length > 0
           ? this.exploreAutoWalkDestEncounterId
           : null;
       for (let i = 0; i < dungeon.encounters.length; i += 1) {
-        const enc = dungeon.encounters[i];
+        const enc: EncounterNode | null | undefined = dungeon.encounters[i];
         if (
-          enc != null &&
-          enc.resolved !== true &&
-          enc.pos != null &&
-          enc.pos.x === nextX &&
-          enc.pos.y === nextY &&
-          hasVisibleMask &&
-          dungeon.visible[idx] === true
+          enc == null ||
+          enc.resolved === true ||
+          enc.pos == null ||
+          !Number.isInteger(enc.pos.x) ||
+          !Number.isInteger(enc.pos.y) ||
+          enc.pos.x < 0 ||
+          enc.pos.x >= dungeon.width ||
+          enc.pos.y < 0 ||
+          enc.pos.y >= dungeon.height
         ) {
-          if (getExploreEncounterDisengageGraceSteps(enc) >= 2) {
-            continue;
-          }
+          continue;
+        }
+        const encIdx = enc.pos.y * dungeon.width + enc.pos.x;
+        if (visibleMask[encIdx] !== true) {
+          continue;
+        }
+        if (getExploreEncounterDisengageGraceSteps(enc) >= 2) {
+          continue;
+        }
+        const sameTile = enc.pos.x === nextX && enc.pos.y === nextY;
+        if (sameTile) {
           if (
             !isFinalStep ||
             allowedDestEncounterId === null ||
@@ -7762,6 +7995,13 @@ export class ExploreScene extends Phaser.Scene {
           ) {
             return true;
           }
+          continue;
+        }
+        if (
+          enc.aiState === 'chasing' &&
+          Math.abs(enc.pos.x - nextX) + Math.abs(enc.pos.y - nextY) <= 1
+        ) {
+          return true;
         }
       }
     }
@@ -7880,6 +8120,18 @@ export class ExploreScene extends Phaser.Scene {
     }
     const firstDir = exploreAutoWalkDirCodeToDirection(this.exploreAutoWalkDirs[0]!);
     if (firstDir === null) {
+      return null;
+    }
+    if (
+      this.isExploreAutoWalkNextStepBlockedByHazard(
+        floor,
+        this.exploreAutoWalkStepX[0]!,
+        this.exploreAutoWalkStepY[0]!,
+        false,
+        activeCorrodeTide,
+        state.floorTheme?.turn,
+      )
+    ) {
       return null;
     }
     const destIdx = tileY * floor.width + tileX;
@@ -8449,6 +8701,44 @@ export class ExploreScene extends Phaser.Scene {
       }
       const clickAction = this.resolveExploreStageClickAction(pointer.x, pointer.y);
       if (clickAction !== null) {
+        if (clickAction.type === 'move') {
+          const state = this.runState;
+          const floor = state?.dungeon;
+          const playerPos = floor?.playerPos;
+          if (
+            state != null &&
+            floor != null &&
+            playerPos != null &&
+            Number.isInteger(playerPos.x) &&
+            Number.isInteger(playerPos.y) &&
+            Number.isInteger(this.scratchExploreClickTileX) &&
+            Number.isInteger(this.scratchExploreClickTileY)
+          ) {
+            const clickDist =
+              Math.abs(this.scratchExploreClickTileX - playerPos.x) +
+              Math.abs(this.scratchExploreClickTileY - playerPos.y);
+            if (clickDist >= 2) {
+              const nextX =
+                playerPos.x +
+                (clickAction.dir === 'right' ? 1 : clickAction.dir === 'left' ? -1 : 0);
+              const nextY =
+                playerPos.y +
+                (clickAction.dir === 'down' ? 1 : clickAction.dir === 'up' ? -1 : 0);
+              if (
+                this.isExploreAutoWalkNextStepBlockedByHazard(
+                  floor,
+                  nextX,
+                  nextY,
+                  false,
+                  this.getActiveExploreCorrodeTide(state),
+                  state.floorTheme?.turn,
+                )
+              ) {
+                return;
+              }
+            }
+          }
+        }
         this.setStageCanvasCursor('');
         this.triggerExploreClickTileFeedback(
           this.scratchExploreClickTileX,
@@ -8677,8 +8967,9 @@ export class ExploreScene extends Phaser.Scene {
           this.clickTileFeedbackDurationSec,
         );
       }
-      this.foeTrailHpByUid.clear();
-      this.foeTrailToneByUid.clear();
+      this.foeTrailHpByUid?.clear();
+      this.foeTrailToneByUid?.clear();
+      this.foeTrailHoldRemainingSecByUid?.clear();
       this.hasActiveFoeTrail = false;
     }
     if (this.reducedMotion) {
@@ -8816,6 +9107,7 @@ export class ExploreScene extends Phaser.Scene {
       reducedMotion: this.reducedMotion,
       reducedStimulus: this.reducedStimulus,
       calloutClarity: true,
+      preserveEchoCallout: true,
     });
     this.bossStageDirector = new BossStageDirector({
       reducedMotion: this.reducedMotion,
@@ -11631,9 +11923,15 @@ export class ExploreScene extends Phaser.Scene {
     let hasActiveTrailEase = false;
     const activeBattleForTrail = this.currentVm?.battle ?? this.battleOutroView ?? null;
     if (calmStimulus) {
-      if (this.hasActiveFoeTrail || this.foeTrailHpByUid.size > 0 || this.foeTrailToneByUid.size > 0) {
+      if (
+        this.hasActiveFoeTrail ||
+        this.foeTrailHpByUid.size > 0 ||
+        this.foeTrailToneByUid.size > 0 ||
+        (this.foeTrailHoldRemainingSecByUid?.size ?? 0) > 0
+      ) {
         this.foeTrailHpByUid.clear();
         this.foeTrailToneByUid.clear();
+        this.foeTrailHoldRemainingSecByUid?.clear();
         this.hasActiveFoeTrail = false;
         this.stageDirty = true;
       }
@@ -11646,6 +11944,7 @@ export class ExploreScene extends Phaser.Scene {
       if (trailFoes === null) {
         this.foeTrailHpByUid.clear();
         this.foeTrailToneByUid.clear();
+        this.foeTrailHoldRemainingSecByUid?.clear();
         this.hasActiveFoeTrail = false;
       } else {
         for (let i = 0; i < trailFoes.length; i += 1) {
@@ -11657,9 +11956,36 @@ export class ExploreScene extends Phaser.Scene {
           const targetHp = safeInt(foe.hp, 0);
           if (curTrail === undefined) {
             this.foeTrailHpByUid.set(foe.instanceId, targetHp);
+            this.foeTrailHoldRemainingSecByUid?.delete(foe.instanceId);
             continue;
           }
-          const nextTrail = stepTrailingBarValue(curTrail, targetHp, dtSec, calmStimulus);
+          if (targetHp >= curTrail) {
+            this.foeTrailHoldRemainingSecByUid?.delete(foe.instanceId);
+            if (targetHp !== curTrail) {
+              this.foeTrailHpByUid.set(foe.instanceId, targetHp);
+              this.stageDirty = true;
+            }
+            continue;
+          }
+          let easeDtSec = dtSec;
+          const rawHoldSec = this.foeTrailHoldRemainingSecByUid?.get(foe.instanceId) ?? 0;
+          const curHoldSec = Number.isFinite(rawHoldSec) && rawHoldSec > 0 ? rawHoldSec : 0;
+          if (curHoldSec > 0) {
+            const nextHoldSec = curHoldSec - dtSec;
+            if (nextHoldSec > 0) {
+              this.foeTrailHoldRemainingSecByUid?.set(foe.instanceId, nextHoldSec);
+              hasActiveTrailEase = true;
+              continue;
+            }
+            this.foeTrailHoldRemainingSecByUid?.delete(foe.instanceId);
+            easeDtSec = -nextHoldSec;
+          } else if (rawHoldSec !== 0) {
+            this.foeTrailHoldRemainingSecByUid?.delete(foe.instanceId);
+          }
+          const nextTrail =
+            easeDtSec > 0
+              ? stepTrailingBarValue(curTrail, targetHp, easeDtSec, calmStimulus)
+              : curTrail;
           if (nextTrail !== curTrail) {
             this.foeTrailHpByUid.set(foe.instanceId, nextTrail);
             if (nextTrail === targetHp) {
@@ -11683,6 +12009,7 @@ export class ExploreScene extends Phaser.Scene {
           if (!aliveInBattle) {
             this.foeTrailHpByUid.delete(uid);
             this.foeTrailToneByUid.delete(uid);
+            this.foeTrailHoldRemainingSecByUid?.delete(uid);
           }
         }
         if (!hasActiveTrailEase) {
@@ -14047,6 +14374,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hasManualTargetSelection = false;
     this.foeTrailHpByUid.clear();
     this.foeTrailToneByUid.clear();
+    this.foeTrailHoldRemainingSecByUid?.clear();
     this.hasActiveFoeTrail = false;
     this.clearBattleOutroState();
     this.playerGlideFrom = null;
@@ -15635,6 +15963,7 @@ export class ExploreScene extends Phaser.Scene {
     this.boundOutroUnitIds.clear();
     this.foeTrailHpByUid.clear();
     this.foeTrailToneByUid.clear();
+    this.foeTrailHoldRemainingSecByUid?.clear();
     this.hasActiveFoeTrail = false;
   }
 
@@ -16222,6 +16551,123 @@ export class ExploreScene extends Phaser.Scene {
         }
 
         if (!shouldCancelAutoWalk) {
+          const nextDungeon = nextState.dungeon;
+          const nextVisible = Array.isArray(nextDungeon.visible) ? nextDungeon.visible : null;
+          const nextEncounters = Array.isArray(nextDungeon.encounters)
+            ? nextDungeon.encounters
+            : null;
+          const nextWidth = nextDungeon.width;
+          const nextHeight = nextDungeon.height;
+          if (
+            nextVisible !== null &&
+            nextEncounters !== null &&
+            nextEncounters.length > 0 &&
+            Number.isInteger(nextWidth) &&
+            Number.isInteger(nextHeight) &&
+            nextWidth > 0 &&
+            nextHeight > 0
+          ) {
+            const prevDungeon = prevState.dungeon;
+            const prevVisible =
+              prevDungeon != null && Array.isArray(prevDungeon.visible)
+                ? prevDungeon.visible
+                : null;
+            const prevEncounters =
+              prevDungeon != null && Array.isArray(prevDungeon.encounters)
+                ? prevDungeon.encounters
+                : null;
+            const prevWidth =
+              prevDungeon != null && Number.isInteger(prevDungeon.width) && prevDungeon.width > 0
+                ? prevDungeon.width
+                : 0;
+            const prevHeight =
+              prevDungeon != null && Number.isInteger(prevDungeon.height) && prevDungeon.height > 0
+                ? prevDungeon.height
+                : 0;
+            const nextPlayerPos = nextDungeon.playerPos;
+
+            for (let i = 0; i < nextEncounters.length; i += 1) {
+              const enc: EncounterNode | null | undefined = nextEncounters[i];
+              if (
+                enc == null ||
+                enc.resolved === true ||
+                enc.pos == null ||
+                !Number.isInteger(enc.pos.x) ||
+                !Number.isInteger(enc.pos.y) ||
+                enc.pos.x < 0 ||
+                enc.pos.x >= nextWidth ||
+                enc.pos.y < 0 ||
+                enc.pos.y >= nextHeight
+              ) {
+                continue;
+              }
+              const nextIdx = enc.pos.y * nextWidth + enc.pos.x;
+              if (nextVisible[nextIdx] !== true) {
+                continue;
+              }
+              if (
+                typeof this.exploreAutoWalkDestEncounterId === 'string' &&
+                this.exploreAutoWalkDestEncounterId.length > 0 &&
+                enc.id === this.exploreAutoWalkDestEncounterId &&
+                enc.pos.x === this.exploreAutoWalkTargetX &&
+                enc.pos.y === this.exploreAutoWalkTargetY
+              ) {
+                continue;
+              }
+
+              let prevEnc: EncounterNode | null = null;
+              if (prevEncounters !== null && typeof enc.id === 'string') {
+                for (let j = 0; j < prevEncounters.length; j += 1) {
+                  const candidate = prevEncounters[j];
+                  if (candidate != null && candidate.resolved !== true && candidate.id === enc.id) {
+                    prevEnc = candidate;
+                    break;
+                  }
+                }
+              }
+
+              // Case A: Encounter newly entered current visibility
+              let wasPrevVisible = false;
+              if (
+                prevEnc != null &&
+                prevVisible !== null &&
+                prevWidth > 0 &&
+                prevHeight > 0 &&
+                prevEnc.pos != null &&
+                Number.isInteger(prevEnc.pos.x) &&
+                Number.isInteger(prevEnc.pos.y) &&
+                prevEnc.pos.x >= 0 &&
+                prevEnc.pos.x < prevWidth &&
+                prevEnc.pos.y >= 0 &&
+                prevEnc.pos.y < prevHeight
+              ) {
+                const prevIdx = prevEnc.pos.y * prevWidth + prevEnc.pos.x;
+                wasPrevVisible = prevVisible[prevIdx] === true;
+              }
+              if (prevVisible !== null && !wasPrevVisible) {
+                shouldCancelAutoWalk = true;
+                break;
+              }
+
+              // Case B: Visible encounter turned chasing, moved while chasing, or closed within ambush range
+              if (enc.aiState === 'chasing') {
+                const prevWasChasing = prevEnc != null && prevEnc.aiState === 'chasing';
+                const encMoved =
+                  prevEnc != null &&
+                  prevEnc.pos != null &&
+                  (prevEnc.pos.x !== enc.pos.x || prevEnc.pos.y !== enc.pos.y);
+                const distToPlayer =
+                  Math.abs(enc.pos.x - nextPlayerPos.x) + Math.abs(enc.pos.y - nextPlayerPos.y);
+                if (!prevWasChasing || encMoved || distToPlayer <= 2) {
+                  shouldCancelAutoWalk = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        if (!shouldCancelAutoWalk) {
           const prevMembers = prevState.party?.members;
           const nextMembers = nextState.party?.members;
           if (Array.isArray(prevMembers) && Array.isArray(nextMembers)) {
@@ -16380,8 +16826,9 @@ export class ExploreScene extends Phaser.Scene {
     // Seed enemy trailing damage bars from pre-step HP so damage chunks slide down smoothly
     const calmStimulus = this.reducedMotion || this.reducedStimulus;
     if (calmStimulus) {
-      this.foeTrailHpByUid.clear();
-      this.foeTrailToneByUid.clear();
+      this.foeTrailHpByUid?.clear();
+      this.foeTrailToneByUid?.clear();
+      this.foeTrailHoldRemainingSecByUid?.clear();
       this.hasActiveFoeTrail = false;
     } else if (prevBattleView != null && nextState.phase === 'battle' && nextState.battle != null) {
       const corrodeTickedUids = new Set<string>();
@@ -16412,6 +16859,7 @@ export class ExploreScene extends Phaser.Scene {
     } else if (nextState.phase === 'battle' && nextState.battle != null) {
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
+      this.foeTrailHoldRemainingSecByUid?.clear();
       if (Array.isArray(nextState.battle.enemies)) {
         for (let i = 0; i < nextState.battle.enemies.length; i += 1) {
           const foe = nextState.battle.enemies[i];
@@ -16426,6 +16874,7 @@ export class ExploreScene extends Phaser.Scene {
       if (this.battleOutroView === null) {
         this.foeTrailHpByUid.clear();
         this.foeTrailToneByUid.clear();
+        this.foeTrailHoldRemainingSecByUid?.clear();
       }
       this.hasActiveFoeTrail = false;
     }
@@ -16928,6 +17377,7 @@ export class ExploreScene extends Phaser.Scene {
           } else {
             this.foeTrailHpByUid.clear();
             this.foeTrailToneByUid.clear();
+            this.foeTrailHoldRemainingSecByUid?.clear();
             this.hasActiveFoeTrail = false;
           }
           let bossFoeUid = '';
@@ -17150,12 +17600,14 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchLastHitBeatByUid.clear();
     this.scratchBeatHitDelayMsByUid.clear();
     this.scratchLastHitDelayMsByUid.clear();
+    this.scratchStatusMaxDelayByUid.clear();
     this.scratchLastActorDelayMsByUid.clear();
     this.scratchDefeatDelayByUid.clear();
     this.scratchBossUltDelayByUid.clear();
     this.scratchBossUltSkillIds.clear();
     this.scratchWeaknessCueKeys.clear();
     this.scratchPierceHitsSeenByCastKey.clear();
+    this.scratchDetonateHitsSeenByCastKey.clear();
     this.scratchMultiHitCountByKey.clear();
     this.scratchMultiHitSeenByKey.clear();
     this.scratchPreMultiHitSeenByKey.clear();
@@ -17279,8 +17731,10 @@ export class ExploreScene extends Phaser.Scene {
     this.audio?.setReducedStimulus?.(this.reducedMotion || this.reducedStimulus);
     try {
       let playedBattleAudio = false;
+      let playedShieldGainSfx = false;
       let playedBossGong = false;
       let playedShieldBreakInStep = false;
+      let calledBeginTurnStep = false;
       let playedUnlockChimeInStep = false;
       let playedVictoryFanfare = false;
       let playedDefeatStinger = false;
@@ -17500,6 +17954,8 @@ export class ExploreScene extends Phaser.Scene {
           }
           if (hasRenderableEvents) {
             this.vfx.beginTurnStep();
+            this.foeTrailHoldRemainingSecByUid?.clear();
+            calledBeginTurnStep = true;
           }
           if (hasRenderableEvents || hasBattleFainted) {
             this.clearPendingBossCeremonies();
@@ -17695,6 +18151,7 @@ export class ExploreScene extends Phaser.Scene {
           let beatDelayFloorMs = 0;
           let currentBeatMaxDelayMs = 0;
           let currentBeatHadMultiHitStagger = false;
+          let currentBeatWasPushedByFloor = false;
           let currentBeatLastMultiHitSkillId: string | null = null;
           let currentBeatLastMultiHitMaxDelayMs = 0;
           let lastAttackActorId: string | null = null;
@@ -17781,9 +18238,21 @@ export class ExploreScene extends Phaser.Scene {
                     800,
                     Math.max(beatDelayFloorMs, currentBeatMaxDelayMs + 45),
                   );
+                } else if (
+                  !calmMultiHitStagger &&
+                  currentBeatWasPushedByFloor &&
+                  beatDelayFloorMs > 0
+                ) {
+                  beatDelayFloorMs = Math.min(
+                    800,
+                    Math.max(beatDelayFloorMs, currentBeatMaxDelayMs) + 90,
+                  );
+                } else {
+                  beatDelayFloorMs = 0;
                 }
                 currentBeatMaxDelayMs = 0;
                 currentBeatHadMultiHitStagger = false;
+                currentBeatWasPushedByFloor = false;
                 currentBeatLastMultiHitSkillId = null;
                 currentBeatLastMultiHitMaxDelayMs = 0;
                 exchangeBeat += 1;
@@ -17798,7 +18267,10 @@ export class ExploreScene extends Phaser.Scene {
             const isBossUltChildAudio =
               skillId !== null && this.scratchBossUltSkillIds.has(skillId);
 
-            const baseMotionDelayMs = computeBeatBaseDelayMs(exchangeBeat);
+            const baseMotionDelayMs =
+              !this.reducedMotion && !compressBossUltBeats && exchangeBeat >= 4
+                ? Math.min(600, 420 + (exchangeBeat - 3) * 90)
+                : computeBeatBaseDelayMs(exchangeBeat);
             let motionDelayMs: number;
             if (battleEv.kind === 'bind_attempt') {
               motionDelayMs = 0;
@@ -17809,6 +18281,9 @@ export class ExploreScene extends Phaser.Scene {
                   : 440
                 : 0;
             } else {
+              if (!calmMultiHitStagger && beatDelayFloorMs > baseMotionDelayMs) {
+                currentBeatWasPushedByFloor = true;
+              }
               motionDelayMs = Math.min(
                 800,
                 Math.max(baseMotionDelayMs, postBindDelayFloorMs, beatDelayFloorMs),
@@ -18296,6 +18771,610 @@ export class ExploreScene extends Phaser.Scene {
               }
             }
 
+            let tacticalHighlight: 'detonate' | 'exploit' | undefined;
+            if (battleEv.kind === 'hit' && skillId !== null) {
+              const detMeta = SKILL_DETONATE_HIGHLIGHT_META_BY_ID.get(skillId);
+              if (detMeta?.offensiveDetonate != null) {
+                if (detMeta.baseDamageHitsBeforeDetonate === 0 && !detMeta.hasPostDetonateDamage) {
+                  tacticalHighlight = 'detonate';
+                } else {
+                  const detCastKey = `${exchangeBeat}|${battleEv.sourceId ?? ''}|${battleEv.targetId ?? ''}|${skillId}`;
+                  const seenHybridHits =
+                    (this.scratchDetonateHitsSeenByCastKey?.get(detCastKey) ?? 0) + 1;
+                  this.scratchDetonateHitsSeenByCastKey?.set(detCastKey, seenHybridHits);
+                  if (seenHybridHits > detMeta.baseDamageHitsBeforeDetonate) {
+                    if (!detMeta.hasPostDetonateDamage) {
+                      tacticalHighlight = 'detonate';
+                    } else if (seenHybridHits === detMeta.baseDamageHitsBeforeDetonate + 1) {
+                      const ownerUid =
+                        detMeta.offensiveDetonate.from === 'self'
+                          ? battleEv.sourceId
+                          : battleEv.targetId;
+                      if (ownerUid !== null) {
+                        const detStatusId = detMeta.offensiveDetonate.statusId;
+                        let detStatusStacks = 0;
+                        if (prevBattleView !== null) {
+                          const preOwner =
+                            prevBattleView.foes.find(
+                              (u) => u != null && u.instanceId === ownerUid,
+                            ) ??
+                            prevBattleView.allies.find(
+                              (u) => u != null && u.instanceId === ownerUid,
+                            );
+                          if (preOwner !== undefined && Array.isArray(preOwner.statuses)) {
+                            for (let sIdx = 0; sIdx < preOwner.statuses.length; sIdx += 1) {
+                              const st = preOwner.statuses[sIdx];
+                              if (st != null && st.id === detStatusId && st.stacks > 0) {
+                                detStatusStacks += Math.floor(st.stacks);
+                              }
+                            }
+                          }
+                        }
+                        if (simIdx > 0) {
+                          const scanEnd = Math.min(simIdx, state.lastEvents.length);
+                          let priorDetHitsByKey: Map<string, number> | null = null;
+                          let priorSelfDetConsumedKeys: Set<string> | null = null;
+                          let priorCastFirstHitIdxByKey: Map<string, number> | null = null;
+                          let priorAoeCastHitCountsByKey: Map<string, Map<string, number>> | null =
+                            null;
+                          let midWaveDeductByIdx: Map<number, number> | null = null;
+                          for (let j = 0; j < scanEnd; j += 1) {
+                            const priorEv = state.lastEvents[j];
+                            if (priorEv == null) continue;
+                            if (
+                              priorEv.type === 'boss_phase_changed' ||
+                              priorEv.type === 'boss_charge_interrupted' ||
+                              priorEv.type === 'active_switched'
+                            ) {
+                              priorCastFirstHitIdxByKey?.clear();
+                              priorAoeCastHitCountsByKey?.clear();
+                            }
+                            if (
+                              priorEv.type === 'boss_phase_changed' &&
+                              priorEv.bossUid === ownerUid &&
+                              detStatusId !== 'ember'
+                            ) {
+                              const prevSimEv = j > 0 ? state.lastEvents[j - 1] : undefined;
+                              const preservedBySameActionInterrupt =
+                                detStatusId === 'vulnerable' &&
+                                prevSimEv != null &&
+                                prevSimEv.type === 'boss_charge_interrupted' &&
+                                prevSimEv.bossUid === ownerUid &&
+                                prevSimEv.vulnerableApplied > 0;
+                              detStatusStacks = preservedBySameActionInterrupt
+                                ? Math.floor(prevSimEv.vulnerableApplied)
+                                : 0;
+                            } else if (
+                              priorEv.type === 'status_applied' &&
+                              priorEv.targetUid === ownerUid &&
+                              priorEv.statusId === detStatusId &&
+                              priorEv.stacks > 0
+                            ) {
+                              detStatusStacks = Math.min(
+                                99,
+                                detStatusStacks + Math.floor(priorEv.stacks),
+                              );
+                            } else if (
+                              priorEv.type === 'status_damage' &&
+                              priorEv.targetUid === ownerUid &&
+                              priorEv.statusId === detStatusId
+                            ) {
+                              const prevStacks = detStatusStacks;
+                              detStatusStacks = Math.max(0, detStatusStacks - 1);
+                              if (detStatusStacks < prevStacks) {
+                                if (midWaveDeductByIdx === null) {
+                                  midWaveDeductByIdx = new Map();
+                                }
+                                midWaveDeductByIdx.set(j, prevStacks - detStatusStacks);
+                              }
+                            } else if (
+                              detStatusId === 'vulnerable' &&
+                              priorEv.type === 'boss_charge_interrupted' &&
+                              priorEv.bossUid === ownerUid &&
+                              priorEv.vulnerableApplied > 0
+                            ) {
+                              detStatusStacks = Math.min(
+                                99,
+                                detStatusStacks + Math.floor(priorEv.vulnerableApplied),
+                              );
+                            } else if (priorEv.type === 'attack_resolved') {
+                              const priorMeta = SKILL_DETONATE_HIGHLIGHT_META_BY_ID.get(
+                                priorEv.skillId,
+                              );
+                              const priorDet = priorMeta?.detonateConsume ?? null;
+                              if (
+                                priorMeta !== undefined &&
+                                priorDet !== null &&
+                                priorDet.statusId === detStatusId
+                              ) {
+                                const priorOwnerUid =
+                                  priorDet.from === 'self'
+                                    ? priorEv.actorUid
+                                    : priorEv.targetUid;
+                                const priorCastKey = `${priorEv.actorUid}|${priorEv.skillId}`;
+                                if (
+                                  priorMeta.isAoe &&
+                                  !priorDet.isOffensive &&
+                                  priorMeta.baseDamageHitsBeforeDetonate === 0 &&
+                                  priorMeta.postDetonatePreDamageApplyCount > 0
+                                ) {
+                                  if (priorCastFirstHitIdxByKey === null) {
+                                    priorCastFirstHitIdxByKey = new Map();
+                                  }
+                                  if (priorAoeCastHitCountsByKey === null) {
+                                    priorAoeCastHitCountsByKey = new Map();
+                                  }
+                                  const hitCounts = priorAoeCastHitCountsByKey.get(priorCastKey);
+                                  const seenTargetHits = hitCounts?.get(priorEv.targetUid) ?? 0;
+                                  const maxHitsPerTarget = Math.max(
+                                    1,
+                                    priorMeta.postDetonateDamageHits,
+                                  );
+                                  if (
+                                    !priorCastFirstHitIdxByKey.has(priorCastKey) ||
+                                    hitCounts === undefined ||
+                                    seenTargetHits >= maxHitsPerTarget
+                                  ) {
+                                    priorCastFirstHitIdxByKey.set(priorCastKey, j);
+                                    priorAoeCastHitCountsByKey.set(
+                                      priorCastKey,
+                                      new Map([[priorEv.targetUid, 1]]),
+                                    );
+                                  } else {
+                                    hitCounts.set(priorEv.targetUid, seenTargetHits + 1);
+                                  }
+                                }
+                                const isCurrentSelfCast =
+                                  priorDet.from === 'self' &&
+                                  priorEv.actorUid === battleEv.sourceId &&
+                                  priorEv.skillId === skillId;
+                                if (priorOwnerUid === ownerUid && !isCurrentSelfCast) {
+                                  const triggerHitIdx = priorDet.isOffensive
+                                    ? priorMeta.baseDamageHitsBeforeDetonate + 1
+                                    : priorMeta.baseDamageHitsBeforeDetonate > 0
+                                      ? priorMeta.baseDamageHitsBeforeDetonate
+                                      : priorMeta.hasPostDetonateDamage
+                                        ? 1
+                                        : 0;
+                                  if (triggerHitIdx > 0) {
+                                    if (priorDetHitsByKey === null) {
+                                      priorDetHitsByKey = new Map();
+                                    }
+                                    const priorHitKey = `${priorEv.actorUid}|${priorEv.targetUid}|${priorEv.skillId}`;
+                                    const seenPriorHits =
+                                      (priorDetHitsByKey.get(priorHitKey) ?? 0) + 1;
+                                    priorDetHitsByKey.set(priorHitKey, seenPriorHits);
+                                    if (seenPriorHits === triggerHitIdx) {
+                                      let alreadyConsumedSelfCast = false;
+                                      if (priorDet.from === 'self') {
+                                        if (priorSelfDetConsumedKeys === null) {
+                                          priorSelfDetConsumedKeys = new Set();
+                                        }
+                                        const selfCastKey = `${priorEv.actorUid}|${priorEv.skillId}`;
+                                        if (priorSelfDetConsumedKeys.has(selfCastKey)) {
+                                          alreadyConsumedSelfCast = true;
+                                        } else {
+                                          priorSelfDetConsumedKeys.add(selfCastKey);
+                                        }
+                                      }
+                                      if (!alreadyConsumedSelfCast) {
+                                        let postDetReappliedStacks = 0;
+                                        let midWavePartialDeducted = 0;
+                                        let ownerCleansedMidWave = false;
+                                        if (
+                                          !priorDet.isOffensive &&
+                                          priorMeta.baseDamageHitsBeforeDetonate === 0 &&
+                                          priorMeta.postDetonatePreDamageApplyCount > 0
+                                        ) {
+                                          const firstHitIdx = priorMeta.isAoe
+                                            ? (priorCastFirstHitIdxByKey?.get(priorCastKey) ?? j)
+                                            : j;
+                                          for (let m = firstHitIdx; m < j; m += 1) {
+                                            const midEv = state.lastEvents[m];
+                                            if (midEv == null) continue;
+                                            const midDeduct = midWaveDeductByIdx?.get(m);
+                                            if (
+                                              midDeduct === -1 ||
+                                              (midEv.type === 'boss_phase_changed' &&
+                                                midEv.bossUid === ownerUid &&
+                                                detStatusId !== 'ember')
+                                            ) {
+                                              ownerCleansedMidWave = true;
+                                              break;
+                                            }
+                                            if (midDeduct !== undefined && midDeduct > 0) {
+                                              midWavePartialDeducted += midDeduct;
+                                            }
+                                            if (
+                                              midEv.type === 'status_applied' &&
+                                              midEv.targetUid === ownerUid &&
+                                              midEv.statusId === detStatusId &&
+                                              midEv.stacks > 0
+                                            ) {
+                                              postDetReappliedStacks += Math.floor(midEv.stacks);
+                                            }
+                                          }
+                                          if (!ownerCleansedMidWave) {
+                                            let remainingApplies =
+                                              priorMeta.postDetonatePreDamageApplyCount;
+                                            for (
+                                              let k = firstHitIdx - 1;
+                                              k >= 0 && remainingApplies > 0;
+                                              k -= 1
+                                            ) {
+                                              const backEv = state.lastEvents[k];
+                                              if (backEv == null) continue;
+                                              if (
+                                                backEv.type === 'status_applied' &&
+                                                backEv.targetUid === ownerUid &&
+                                                backEv.statusId === detStatusId &&
+                                                backEv.stacks > 0
+                                              ) {
+                                                postDetReappliedStacks += Math.floor(backEv.stacks);
+                                                remainingApplies -= 1;
+                                                continue;
+                                              }
+                                              if (
+                                                backEv.type === 'attack_resolved' ||
+                                                backEv.type === 'status_damage' ||
+                                                backEv.type === 'boss_phase_changed' ||
+                                                backEv.type === 'boss_charge_interrupted' ||
+                                                backEv.type === 'unit_fainted' ||
+                                                backEv.type === 'active_switched'
+                                              ) {
+                                                break;
+                                              }
+                                            }
+                                          }
+                                        }
+                                        if (!ownerCleansedMidWave) {
+                                          const prevStacks = detStatusStacks;
+                                          if (postDetReappliedStacks > 0) {
+                                            const preDetStacks = Math.max(
+                                              0,
+                                              detStatusStacks +
+                                                midWavePartialDeducted -
+                                                postDetReappliedStacks,
+                                            );
+                                            const postDetBase = priorDet.consumeAll
+                                              ? 0
+                                              : Math.max(0, preDetStacks - 1);
+                                            const remainingAfterMidWave = Math.max(
+                                              0,
+                                              postDetBase +
+                                                postDetReappliedStacks -
+                                                midWavePartialDeducted,
+                                            );
+                                            detStatusStacks = Math.min(
+                                              detStatusStacks,
+                                              Math.min(99, remainingAfterMidWave),
+                                            );
+                                          } else {
+                                            detStatusStacks = priorDet.consumeAll
+                                              ? 0
+                                              : Math.max(0, detStatusStacks - 1);
+                                          }
+                                          if (priorDet.consumeAll) {
+                                            if (midWaveDeductByIdx === null) {
+                                              midWaveDeductByIdx = new Map();
+                                            }
+                                            midWaveDeductByIdx.set(j, -1);
+                                          } else if (detStatusStacks < prevStacks) {
+                                            if (midWaveDeductByIdx === null) {
+                                              midWaveDeductByIdx = new Map();
+                                            }
+                                            midWaveDeductByIdx.set(j, prevStacks - detStatusStacks);
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                        if (detStatusStacks > 0) {
+                          tacticalHighlight = 'detonate';
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              if (
+                tacticalHighlight === undefined &&
+                battleEv.effectiveness === 'advantage' &&
+                battleEv.targetId !== null
+              ) {
+                const currBattle = vm.battle ?? feedbackBattle;
+                let vulnStacks = 0;
+                let targetIsAlly = false;
+                if (prevBattleView !== null) {
+                  const preFoe = prevBattleView.foes.find(
+                    (u) => u != null && u.instanceId === battleEv.targetId,
+                  );
+                  const preAlly =
+                    preFoe === undefined
+                      ? prevBattleView.allies.find(
+                          (u) => u != null && u.instanceId === battleEv.targetId,
+                        )
+                      : undefined;
+                  targetIsAlly = preAlly !== undefined;
+                  const preTargetUnit = preFoe ?? preAlly;
+                  if (preTargetUnit !== undefined && Array.isArray(preTargetUnit.statuses)) {
+                    for (let sIdx = 0; sIdx < preTargetUnit.statuses.length; sIdx += 1) {
+                      const st = preTargetUnit.statuses[sIdx];
+                      if (st != null && st.id === 'vulnerable' && st.stacks > 0) {
+                        vulnStacks += Math.floor(st.stacks);
+                      }
+                    }
+                  }
+                }
+                if (!targetIsAlly) {
+                  targetIsAlly =
+                    !this.scratchFoeUids.has(battleEv.targetId) &&
+                    currBattle.allies.some(
+                      (u) => u != null && u.instanceId === battleEv.targetId,
+                    );
+                }
+                const preVulnStacks = vulnStacks;
+                const isEnemyEotHitOnAlly =
+                  targetIsAlly &&
+                  (battleEv.sourceId === null || this.scratchFoeUids.has(battleEv.sourceId)) &&
+                  ON_TURN_END_SKILL_IDS.has(skillId);
+                const isEnemyEotSimEvent = (ev: SimEvent | undefined): boolean =>
+                  ev != null &&
+                  ((ev.type === 'status_damage' &&
+                    ev.statusId === 'corrode' &&
+                    this.scratchFoeUids.has(ev.targetUid)) ||
+                    (ev.type === 'attack_resolved' &&
+                      this.scratchFoeUids.has(ev.actorUid) &&
+                      (ON_TURN_END_SKILL_IDS.has(ev.skillId) ||
+                        ev.skillId === 'echo_discharge')));
+                let enemyEotPreDmgVulnStartIdx = -1;
+                if (targetIsAlly && simIdx > 0) {
+                  const scanEnd = Math.min(simIdx, state.lastEvents.length);
+                  let firstEnemyEotIdx = -1;
+                  for (let k = 0; k < scanEnd; k += 1) {
+                    if (isEnemyEotSimEvent(state.lastEvents[k])) {
+                      firstEnemyEotIdx = k;
+                      break;
+                    }
+                  }
+                  if (firstEnemyEotIdx === -1 && isEnemyEotHitOnAlly) {
+                    firstEnemyEotIdx = simIdx;
+                  }
+                  if (firstEnemyEotIdx >= 0) {
+                    const firstEnemyEotEv =
+                      firstEnemyEotIdx === simIdx
+                        ? state.lastEvents[simIdx]
+                        : state.lastEvents[firstEnemyEotIdx];
+                    const firstEnemyEotSkillId =
+                      firstEnemyEotEv != null && firstEnemyEotEv.type === 'attack_resolved'
+                        ? firstEnemyEotEv.skillId
+                        : firstEnemyEotIdx === simIdx
+                          ? skillId
+                          : null;
+                    const preDmgVulnCount =
+                      firstEnemyEotSkillId !== null
+                        ? (ON_TURN_END_PRE_DMG_VULN_COUNT_BY_SKILL_ID.get(firstEnemyEotSkillId) ??
+                          0)
+                        : 0;
+                    if (preDmgVulnCount > 0) {
+                      let remaining = preDmgVulnCount;
+                      for (let k = firstEnemyEotIdx - 1; k >= 0 && remaining > 0; k -= 1) {
+                        const prevEv = state.lastEvents[k];
+                        if (prevEv == null) continue;
+                        if (prevEv.type === 'status_applied') {
+                          if (
+                            prevEv.targetUid === battleEv.targetId &&
+                            prevEv.statusId === 'vulnerable' &&
+                            prevEv.stacks > 0
+                          ) {
+                            enemyEotPreDmgVulnStartIdx = k;
+                            remaining -= 1;
+                          }
+                        } else if (prevEv.type === 'shield_broken') {
+                          continue;
+                        } else {
+                          break;
+                        }
+                      }
+                    }
+                  }
+                }
+                let enemyEotSkippedEmptyDecay = false;
+                if (targetIsAlly && preVulnStacks === 0) {
+                  const postAllyUnit =
+                    (state.phase === 'battle' && vm.battle !== null
+                      ? vm.battle.allies.find(
+                          (u) => u != null && u.instanceId === battleEv.targetId,
+                        )
+                      : undefined) ??
+                    (Array.isArray(vm.party)
+                      ? vm.party.find((u) => u != null && u.instanceId === battleEv.targetId)
+                      : undefined);
+                  const postAllySimMember =
+                    postAllyUnit === undefined && Array.isArray(state.party?.members)
+                      ? state.party.members.find((m) => m != null && m.uid === battleEv.targetId)
+                      : undefined;
+                  const postStatuses =
+                    postAllyUnit !== undefined && Array.isArray(postAllyUnit.statuses)
+                      ? postAllyUnit.statuses
+                      : postAllySimMember !== undefined && Array.isArray(postAllySimMember.statuses)
+                        ? postAllySimMember.statuses
+                        : undefined;
+                  if (postStatuses !== undefined) {
+                    let postCurrVuln = 0;
+                    for (let sIdx = 0; sIdx < postStatuses.length; sIdx += 1) {
+                      const st = postStatuses[sIdx];
+                      if (st != null && st.id === 'vulnerable' && st.stacks > 0) {
+                        postCurrVuln += Math.floor(st.stacks);
+                      }
+                    }
+                    let totalVulnAppliedInStep = 0;
+                    for (let k = 0; k < state.lastEvents.length; k += 1) {
+                      const stepEv = state.lastEvents[k];
+                      if (
+                        stepEv != null &&
+                        stepEv.type === 'status_applied' &&
+                        stepEv.targetUid === battleEv.targetId &&
+                        stepEv.statusId === 'vulnerable' &&
+                        stepEv.stacks > 0
+                      ) {
+                        totalVulnAppliedInStep += Math.floor(stepEv.stacks);
+                      }
+                    }
+                    if (
+                      totalVulnAppliedInStep > 0 &&
+                      totalVulnAppliedInStep < 99 &&
+                      postCurrVuln >= totalVulnAppliedInStep
+                    ) {
+                      enemyEotSkippedEmptyDecay = true;
+                    }
+                  }
+                }
+                let sawPlayerEot = false;
+                let sawEnemyEot = false;
+                let appliedPlayerEotDecay = false;
+                let targetSkippedPlayerEotDecay = false;
+                if (simIdx > 0) {
+                  const scanEnd = Math.min(simIdx, state.lastEvents.length);
+                  for (let j = 0; j < scanEnd; j += 1) {
+                    const priorEv = state.lastEvents[j];
+                    if (priorEv == null) continue;
+                    if (targetIsAlly) {
+                      const isEnemyEotMarker =
+                        j === enemyEotPreDmgVulnStartIdx || isEnemyEotSimEvent(priorEv);
+                      if (isEnemyEotMarker) {
+                        sawEnemyEot = true;
+                        if (!appliedPlayerEotDecay && !targetSkippedPlayerEotDecay) {
+                          if (!enemyEotSkippedEmptyDecay) {
+                            vulnStacks = Math.max(0, vulnStacks - 1);
+                          }
+                          appliedPlayerEotDecay = true;
+                        }
+                      } else if (
+                        !sawEnemyEot &&
+                        ((priorEv.type === 'status_damage' &&
+                          priorEv.statusId === 'corrode' &&
+                          !this.scratchFoeUids.has(priorEv.targetUid)) ||
+                          (priorEv.type === 'attack_resolved' &&
+                            !this.scratchFoeUids.has(priorEv.actorUid) &&
+                            ON_TURN_END_SKILL_IDS.has(priorEv.skillId)))
+                      ) {
+                        sawPlayerEot = true;
+                      } else if (
+                        !sawPlayerEot &&
+                        !sawEnemyEot &&
+                        priorEv.type === 'attack_resolved' &&
+                        !this.scratchFoeUids.has(priorEv.actorUid) &&
+                        priorEv.skillId === 'echo_discharge'
+                      ) {
+                        let sawPlayerFaintBeforeSwitch = false;
+                        let sawFaintDrivenSwitch = false;
+                        let sawActiveSkillAfterSwitch = false;
+                        for (let k = j + 1; k < scanEnd; k += 1) {
+                          const laterEv = state.lastEvents[k];
+                          if (laterEv == null) continue;
+                          if (
+                            k === enemyEotPreDmgVulnStartIdx ||
+                            isEnemyEotSimEvent(laterEv)
+                          ) {
+                            break;
+                          }
+                          if (!sawFaintDrivenSwitch) {
+                            if (laterEv.type === 'unit_fainted' && laterEv.side === 'player') {
+                              sawPlayerFaintBeforeSwitch = true;
+                            } else if (laterEv.type === 'active_switched') {
+                              if (sawPlayerFaintBeforeSwitch) {
+                                sawFaintDrivenSwitch = true;
+                              } else {
+                                break;
+                              }
+                            } else if (
+                              laterEv.type === 'attack_resolved' &&
+                              !this.scratchFoeUids.has(laterEv.actorUid) &&
+                              laterEv.skillId === 'echo_discharge'
+                            ) {
+                              break;
+                            }
+                          } else if (
+                            laterEv.type === 'attack_resolved' &&
+                            !NON_ACTIVE_SKILL_IDS.has(laterEv.skillId)
+                          ) {
+                            sawActiveSkillAfterSwitch = true;
+                            break;
+                          }
+                        }
+                        if (sawFaintDrivenSwitch && !sawActiveSkillAfterSwitch) {
+                          sawPlayerEot = true;
+                        }
+                      } else if (
+                        sawPlayerEot &&
+                        !sawEnemyEot &&
+                        priorEv.type === 'active_switched'
+                      ) {
+                        const promotedMatch =
+                          prevBattleView?.allies[priorEv.toIndex]?.instanceId ===
+                            battleEv.targetId ||
+                          currBattle.allies[priorEv.toIndex]?.instanceId === battleEv.targetId ||
+                          state.party?.members?.[priorEv.toIndex]?.uid === battleEv.targetId;
+                        if (promotedMatch) {
+                          targetSkippedPlayerEotDecay = true;
+                        }
+                      }
+                    }
+                    if (
+                      priorEv.type === 'boss_phase_changed' &&
+                      priorEv.bossUid === battleEv.targetId
+                    ) {
+                      const prevSimEv = j > 0 ? state.lastEvents[j - 1] : undefined;
+                      const preservedBySameActionInterrupt =
+                        prevSimEv != null &&
+                        prevSimEv.type === 'boss_charge_interrupted' &&
+                        prevSimEv.bossUid === battleEv.targetId &&
+                        prevSimEv.vulnerableApplied > 0;
+                      vulnStacks = preservedBySameActionInterrupt
+                        ? Math.floor(prevSimEv.vulnerableApplied)
+                        : 0;
+                    } else if (
+                      priorEv.type === 'status_applied' &&
+                      priorEv.targetUid === battleEv.targetId &&
+                      priorEv.statusId === 'vulnerable' &&
+                      priorEv.stacks > 0
+                    ) {
+                      vulnStacks = Math.min(99, vulnStacks + Math.floor(priorEv.stacks));
+                    } else if (
+                      priorEv.type === 'boss_charge_interrupted' &&
+                      priorEv.bossUid === battleEv.targetId &&
+                      priorEv.vulnerableApplied > 0
+                    ) {
+                      vulnStacks = Math.min(99, vulnStacks + Math.floor(priorEv.vulnerableApplied));
+                    }
+                  }
+                }
+                if (
+                  isEnemyEotHitOnAlly &&
+                  !appliedPlayerEotDecay &&
+                  !targetSkippedPlayerEotDecay &&
+                  !enemyEotSkippedEmptyDecay
+                ) {
+                  vulnStacks = Math.max(0, vulnStacks - 1);
+                }
+                if (vulnStacks > 0) {
+                  tacticalHighlight = 'exploit';
+                }
+              }
+            }
+            if (battleEv.kind === 'weakness_add' && battleEv.targetId !== null) {
+              const prevMax = this.scratchStatusMaxDelayByUid.get(battleEv.targetId);
+              if (prevMax === undefined || motionDelayMs > prevMax) {
+                this.scratchStatusMaxDelayByUid.set(battleEv.targetId, motionDelayMs);
+              }
+            }
+
             this.triggerBattleEventFeedback(
               battleEv,
               layoutBattle,
@@ -18326,6 +19405,7 @@ export class ExploreScene extends Phaser.Scene {
               eventIdx,
               fallbackBindTargetId,
               fallbackBindElement,
+              tacticalHighlight,
               isEmberBuff,
             );
             if (mappedCue === 'boss-gong' && !skipAudio) {
@@ -18395,7 +19475,9 @@ export class ExploreScene extends Phaser.Scene {
                 const killerBeat = this.scratchLastHitBeatByUid.get(ev.uid) ?? 0;
                 const beatDefeatDelayMs = compressBossUltBeats
                   ? computeBeatBaseDelayMs(killerBeat) + 35
-                  : Math.min(420, killerBeat * 200) + 35;
+                  : !this.reducedMotion && killerBeat >= 4
+                    ? Math.min(600, 420 + (killerBeat - 3) * 90) + 35
+                    : Math.min(420, killerBeat * 200) + 35;
                 const isInterruptBacklashDefeat = lastEvents.some(
                   (e) => e != null && e.type === 'boss_charge_interrupted' && e.bossUid === ev.uid,
                 );
@@ -18429,12 +19511,15 @@ export class ExploreScene extends Phaser.Scene {
             ) {
               const fromPos = this.scratchPrevPos.get(nextPrimaryFoe.instanceId);
               const toPos = this.scratchNextPos.get(nextPrimaryFoe.instanceId);
-              const prevFoeHitDelayMs =
-                this.scratchLastHitDelayMsByUid.get(prevPrimaryFoe.instanceId) ?? 0;
+              const prevFoeDirectHitDelayMs =
+                this.scratchLastHitDelayMsByUid.get(prevPrimaryFoe.instanceId);
+              const prevFoeDefeatDelayMs =
+                this.scratchDefeatDelayByUid.get(prevPrimaryFoe.instanceId);
               const hitPromoteDelayMs =
-                prevFoeHitDelayMs > 0
-                  ? (this.scratchDefeatDelayByUid.get(prevPrimaryFoe.instanceId) ??
-                    prevFoeHitDelayMs)
+                prevFoeDirectHitDelayMs === undefined ||
+                prevFoeDirectHitDelayMs > 0 ||
+                prevPrimaryFoe.isBoss
+                  ? (prevFoeDefeatDelayMs ?? prevFoeDirectHitDelayMs ?? 0)
                   : 0;
               const prevFoeBindDelayMs =
                 bindSuccessTargetId !== null
@@ -18733,10 +19818,183 @@ export class ExploreScene extends Phaser.Scene {
             } else {
               playedAllyShieldGain = true;
             }
+            playedShieldGainSfx = true;
             if (playedAllyShieldGain && playedFoeShieldGain) {
               break;
             }
           }
+        }
+      }
+
+      const isCrossBattleStep = lastEvents.some(
+        (ev) => ev != null && (ev.type === 'encounter_triggered' || ev.type === 'boss_appeared'),
+      );
+      if (
+        !deferBattleStartEvents &&
+        !isCrossBattleStep &&
+        prevBattleView != null &&
+        vm.battle != null &&
+        state.phase === 'battle' &&
+        safeInt(vm.battle.turn, 0) >= safeInt(prevBattleView.turn, 0)
+      ) {
+        if (this.scratchNextPos.size === 0) {
+          this.populateBattleUnitScratch(
+            vm.battle,
+            this.scratchNextPos,
+            this.scratchNextElem,
+            this.scratchNextBoss,
+            this.scratchNextShield,
+            this.scratchFoeUids,
+          );
+        }
+        const recentEvs = Array.isArray(vm.battle.recentEvents) ? vm.battle.recentEvents : [];
+        const utilSourceUids = new Set<string>();
+        const utilDamagedOrBrokenUids = new Set<string>();
+        for (let i = 0; i < recentEvs.length; i += 1) {
+          const ev = recentEvs[i];
+          if (ev == null) continue;
+          if (ev.sourceId !== null) {
+            utilSourceUids.add(ev.sourceId);
+          }
+          if (
+            ev.targetId !== null &&
+            (ev.kind === 'hit' ||
+              ev.kind === 'crit' ||
+              ev.kind === 'shield_break' ||
+              ev.kind === 'corrode_tick' ||
+              ev.kind === 'echo_discharge')
+          ) {
+            utilDamagedOrBrokenUids.add(ev.targetId);
+          }
+        }
+        const bossShieldGainSuppressedUids = new Set<string>();
+        for (let i = 0; i < lastEvents.length; i += 1) {
+          const ev = lastEvents[i];
+          if (
+            ev != null &&
+            (ev.type === 'boss_phase_changed' || ev.type === 'boss_charge_started') &&
+            ev.shieldGained > 0
+          ) {
+            bossShieldGainSuppressedUids.add(ev.bossUid);
+          }
+        }
+        const prevUnitsById = new Map<string, (typeof prevBattleView.allies)[number]>();
+        const prevAllies = Array.isArray(prevBattleView.allies) ? prevBattleView.allies : [];
+        const prevFoes = Array.isArray(prevBattleView.foes) ? prevBattleView.foes : [];
+        for (let i = 0; i < prevAllies.length; i += 1) {
+          const u = prevAllies[i];
+          if (u != null) prevUnitsById.set(u.instanceId, u);
+        }
+        for (let i = 0; i < prevFoes.length; i += 1) {
+          const u = prevFoes[i];
+          if (u != null) prevUnitsById.set(u.instanceId, u);
+        }
+        const ensureBeginTurnStepForUtility = (): void => {
+          if (!calledBeginTurnStep) {
+            this.vfx.beginTurnStep();
+            this.foeTrailHoldRemainingSecByUid?.clear();
+            calledBeginTurnStep = true;
+          }
+        };
+        let synthesizedUtility = false;
+        let synthesizedNonShieldUtility = false;
+        let firstUtilityElement: ElementId | undefined;
+        let synthIdx = 0;
+        const nextAllies = Array.isArray(vm.battle.allies) ? vm.battle.allies : [];
+        const nextFoes = Array.isArray(vm.battle.foes) ? vm.battle.foes : [];
+        const allNextUnits = [...nextAllies, ...nextFoes];
+        for (let i = 0; i < allNextUnits.length; i += 1) {
+          const nextUnit = allNextUnits[i];
+          if (nextUnit == null || safeInt(nextUnit.hp, 0) <= 0) continue;
+          const prevUnit = prevUnitsById.get(nextUnit.instanceId);
+          if (prevUnit == null) continue;
+          const unitPos =
+            this.scratchNextPos.get(nextUnit.instanceId) ??
+            this.scratchPrevPos.get(nextUnit.instanceId);
+          if (unitPos === undefined) continue;
+          const prevStatusDelay = this.scratchStatusMaxDelayByUid.get(nextUnit.instanceId);
+          let unitStaggerMs =
+            prevStatusDelay !== undefined ? Math.min(800, prevStatusDelay + 110) : 0;
+          const deltaShield = safeInt(nextUnit.shield, 0) - safeInt(prevUnit.shield, 0);
+          if (deltaShield > 0 && !bossShieldGainSuppressedUids.has(nextUnit.instanceId)) {
+            ensureBeginTurnStepForUtility();
+            this.vfx.trigger(
+              {
+                id: `synth_util_${state.tick}_${synthIdx++}`,
+                kind: 'weakness_add',
+                sourceId: nextUnit.instanceId,
+                targetId: nextUnit.instanceId,
+                value: deltaShield,
+                effectiveness: null,
+                label: `盾+${deltaShield}`,
+              },
+              {
+                targetPos: unitPos,
+                element: nextUnit.element,
+                ...(unitStaggerMs > 0 ? { delayMs: unitStaggerMs } : {}),
+              },
+            );
+            unitStaggerMs = Math.min(800, unitStaggerMs + 110);
+            synthesizedUtility = true;
+            if (firstUtilityElement === undefined) firstUtilityElement = nextUnit.element;
+          } else if (deltaShield < 0 && !utilDamagedOrBrokenUids.has(nextUnit.instanceId)) {
+            ensureBeginTurnStepForUtility();
+            const stripped = -deltaShield;
+            this.vfx.trigger(
+              {
+                id: `synth_util_${state.tick}_${synthIdx++}`,
+                kind: 'weakness_add',
+                sourceId: null,
+                targetId: nextUnit.instanceId,
+                value: stripped,
+                effectiveness: null,
+                label: `剥盾 -${stripped}`,
+              },
+              {
+                targetPos: unitPos,
+                element: nextUnit.element,
+                ...(unitStaggerMs > 0 ? { delayMs: unitStaggerMs } : {}),
+              },
+            );
+            unitStaggerMs = Math.min(800, unitStaggerMs + 110);
+            synthesizedUtility = true;
+            synthesizedNonShieldUtility = true;
+            if (firstUtilityElement === undefined) firstUtilityElement = nextUnit.element;
+          }
+          const deltaCharge = safeInt(nextUnit.charge, 0) - safeInt(prevUnit.charge, 0);
+          if (deltaCharge > 0 && (!utilSourceUids.has(nextUnit.instanceId) || deltaCharge >= 2)) {
+            ensureBeginTurnStepForUtility();
+            this.vfx.trigger(
+              {
+                id: `synth_util_${state.tick}_${synthIdx++}`,
+                kind: 'weakness_add',
+                sourceId: nextUnit.instanceId,
+                targetId: nextUnit.instanceId,
+                value: deltaCharge,
+                effectiveness: null,
+                label: `充能+${deltaCharge}`,
+              },
+              {
+                targetPos: unitPos,
+                element: nextUnit.element,
+                ...(unitStaggerMs > 0 ? { delayMs: unitStaggerMs } : {}),
+              },
+            );
+            synthesizedUtility = true;
+            synthesizedNonShieldUtility = true;
+            if (firstUtilityElement === undefined) firstUtilityElement = nextUnit.element;
+          }
+        }
+        if (
+          synthesizedUtility &&
+          !playedBattleAudio &&
+          (!playedShieldGainSfx || synthesizedNonShieldUtility)
+        ) {
+          this.audio.playCue('ui-click', {
+            variant: 'confirm',
+            ...(firstUtilityElement !== undefined ? { element: firstUtilityElement } : {}),
+          });
+          playedBattleAudio = true;
         }
       }
 
@@ -19015,29 +20273,40 @@ export class ExploreScene extends Phaser.Scene {
               if (interruptDelayMs > lastBossInterruptDelayMs) {
                 lastBossInterruptDelayMs = interruptDelayMs;
               }
-              const interruptPayload = {
-                ultimateName: meta.ultimateName,
-                selfDamage: ev.selfDamage,
-                vulnerableApplied: ev.vulnerableApplied,
-                bossPos: BATTLE_STAGE_SLOTS.foeFront,
-                seed: (state.seed ^ state.tick) >>> 0,
-              };
+              const interruptBossPos =
+                this.scratchNextPos.get(ev.bossUid) ??
+                this.scratchPrevPos.get(ev.bossUid) ??
+                BATTLE_STAGE_SLOTS.foeFront;
               const rawInterruptBossElem =
                 this.scratchMergedElem.get(ev.bossUid) ??
-                (Array.isArray(state.battle?.enemies)
+                (state.battle != null && Array.isArray(state.battle.enemies)
                   ? state.battle.enemies.find((e) => e != null && e.uid === ev.bossUid)?.element
                   : undefined) ??
-                (Array.isArray(feedbackBattle?.foes)
-                  ? feedbackBattle.foes.find((f) => f != null && f.instanceId === ev.bossUid)?.element
+                (feedbackBattle != null && Array.isArray(feedbackBattle.foes)
+                  ? feedbackBattle.foes.find((f) => f != null && f.instanceId === ev.bossUid)
+                      ?.element
                   : undefined) ??
-                (Array.isArray(prevBattleView?.foes)
-                  ? prevBattleView.foes.find((f) => f != null && f.instanceId === ev.bossUid)?.element
+                (prevBattleView != null && Array.isArray(prevBattleView.foes)
+                  ? prevBattleView.foes.find((f) => f != null && f.instanceId === ev.bossUid)
+                      ?.element
                   : undefined) ??
                 vm.battle?.bossStage?.element ??
                 prevBattleView?.bossStage?.element;
               const interruptBossElem = isValidElementId(rawInterruptBossElem)
                 ? rawInterruptBossElem
                 : undefined;
+              const interruptPayload = {
+                ultimateName: meta.ultimateName,
+                selfDamage: ev.selfDamage,
+                vulnerableApplied: ev.vulnerableApplied,
+                bossPos: interruptBossPos,
+                seed: (state.seed ^ state.tick) >>> 0,
+              };
+              this.vfx.triggerBossChargeInterrupt?.(ev.bossUid, interruptBossPos, interruptDelayMs, {
+                ...(interruptBossElem !== undefined ? { element: interruptBossElem } : {}),
+                selfDamage: ev.selfDamage,
+                seed: (state.seed ^ state.tick) >>> 0,
+              });
               const interruptAudioDelaySec =
                 interruptDelayMs > 0 ? Math.min(0.85, interruptDelayMs / 1000) : 0;
               this.scheduleBossCeremony(
@@ -19929,6 +21198,48 @@ export class ExploreScene extends Phaser.Scene {
             break;
         }
       }
+      if (!this.reducedMotion && !this.reducedStimulus && !deferBattleStartEvents && feedbackBattle !== null) {
+        const activeHitstopMs = Math.max(0, this.vfx.getHitstopRemainingMs());
+        const interruptDelayByBossUid = new Map<string, number>();
+        for (let i = 0; i < lastEvents.length; i += 1) {
+          const ev = lastEvents[i];
+          if (ev != null && ev.type === 'boss_charge_interrupted' && ev.selfDamage > 0) {
+            const d = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? maxStepMotionDelayMs;
+            interruptDelayByBossUid.set(
+              ev.bossUid,
+              Math.max(interruptDelayByBossUid.get(ev.bossUid) ?? 0, d),
+            );
+          }
+        }
+        const feedbackFoes = Array.isArray(feedbackBattle.foes) ? feedbackBattle.foes : [];
+        const prevFoesForHold = Array.isArray(prevBattleView?.foes) ? prevBattleView.foes : [];
+        for (let i = 0; i < feedbackFoes.length; i += 1) {
+          const foe = feedbackFoes[i];
+          if (foe == null) continue;
+          const uid = foe.instanceId;
+          const hitDelayMs = this.scratchLastHitDelayMsByUid.get(uid);
+          const interruptDelayMs = interruptDelayByBossUid.get(uid);
+          if (hitDelayMs === undefined && interruptDelayMs === undefined) {
+            continue;
+          }
+          const targetHp = safeInt(foe.hp, 0);
+          const curTrail = this.foeTrailHpByUid.get(uid);
+          const prevFoeHp = prevFoesForHold.find((f) => f != null && f.instanceId === uid)?.hp;
+          const refHp = curTrail ?? (prevFoeHp !== undefined ? safeInt(prevFoeHp, targetHp) : targetHp);
+          if (refHp <= targetHp) {
+            continue;
+          }
+          const effectiveDelayMs = Math.max(hitDelayMs ?? 0, interruptDelayMs ?? 0);
+          const hitstopPadMs =
+            effectiveDelayMs > 0 ? Math.max(45, activeHitstopMs) : activeHitstopMs;
+          const holdSec = Math.min(0.95, (effectiveDelayMs + hitstopPadMs) / 1000);
+          if (holdSec > 0) {
+            const prevHold = this.foeTrailHoldRemainingSecByUid?.get(uid) ?? 0;
+            this.foeTrailHoldRemainingSecByUid?.set(uid, Math.max(prevHold, holdSec));
+            this.hasActiveFoeTrail = true;
+          }
+        }
+      }
 
       if (
         (shouldPlayChaseAlert || directFirstChase) &&
@@ -19997,6 +21308,7 @@ export class ExploreScene extends Phaser.Scene {
     deferBeatAudioEventIdx = 0,
     fallbackBindTargetId?: string,
     fallbackBindElement?: ElementId,
+    tacticalHighlight?: 'detonate' | 'exploit',
     isEmberBuff = false,
   ): void {
     const resolvedSourcePosMap = sourcePosById ?? posById;
@@ -20073,6 +21385,7 @@ export class ExploreScene extends Phaser.Scene {
             isDetonate: skillProfile.isDetonate,
           }
         : {}),
+      ...(tacticalHighlight !== undefined ? { tacticalHighlight } : {}),
     });
     if (!skipAudio) {
       if (
@@ -20089,7 +21402,7 @@ export class ExploreScene extends Phaser.Scene {
                 : battleEv.effectiveness === 'disadvantage'
                   ? 'disadvantage'
                   : 'neutral',
-            isCrit: battleEv.kind === 'crit',
+            isCrit: battleEv.kind === 'crit' || tacticalHighlight !== undefined,
             ...(piercesActiveShield
               ? { piercesShield: true }
               : shieldAbsorbed > 0
@@ -24210,7 +25523,29 @@ export class ExploreScene extends Phaser.Scene {
         }
         if (drawPlatesAndRibbons && showBossHudBar && !hidePrimaryFoePlate && bossStage !== null) {
           const calm = this.reducedMotion || this.reducedStimulus;
-          drawBossHudBar(ctx, bossStage, this.elapsedSec, calm, width);
+          let bossTrail: BossHudHpTrail | undefined;
+          if (!calm && this.foeTrailHpByUid.size > 0) {
+            let bossUid: string | undefined = primaryFoe?.isBoss ? primaryFoe.instanceId : undefined;
+            if (bossUid === undefined && Array.isArray(battle.foes)) {
+              for (let i = 0; i < battle.foes.length; i += 1) {
+                const foe = battle.foes[i];
+                if (foe != null && foe.isBoss) {
+                  bossUid = foe.instanceId;
+                  break;
+                }
+              }
+            }
+            if (bossUid !== undefined) {
+              const trailHp = this.foeTrailHpByUid.get(bossUid);
+              if (trailHp !== undefined && trailHp > safeInt(bossStage.hp, 0)) {
+                this.scratchBossHudTrail.hp = trailHp;
+                this.scratchBossHudTrail.tone =
+                  this.foeTrailToneByUid.get(bossUid) === 'corrode' ? 'corrode' : 'hit';
+                bossTrail = this.scratchBossHudTrail;
+              }
+            }
+          }
+          drawBossHudBar(ctx, bossStage, this.elapsedSec, calm, width, bossTrail);
         }
       } finally {
         if (entrance !== null) {
@@ -24996,10 +26331,37 @@ export class ExploreScene extends Phaser.Scene {
             : 'attack');
     const estDmg = safeInt(intent.estimatedDamage, 0);
 
+    const resolveSupportCore = (fallbackVerb: string): string => {
+      const trimmedLabel = intent.label.trim();
+      const hasRichLabel =
+        trimmedLabel.length > 0 &&
+        (trimmedLabel.includes('（') ||
+          trimmedLabel.includes('(') ||
+          trimmedLabel.includes('先手') ||
+          (intent.skillName !== undefined &&
+            intent.skillName.length > 0 &&
+            trimmedLabel.includes(intent.skillName)));
+      if (hasRichLabel) {
+        return trimmedLabel;
+      }
+      return intent.skillName
+        ? `${fallbackVerb} · ${intent.skillName} · 无直伤`
+        : trimmedLabel || fallbackVerb;
+    };
+
     let visual: IntentVisual;
     switch (kind) {
+      case 'charge':
+        visual = {
+          fill: withAlpha(PALETTE.dangerCoral, 0.22),
+          border: PALETTE.dangerCoral,
+          textColor: PALETTE.amberBright,
+          plateText: `▲ ${intent.label || '蓄力中 · 即将施放绝技'}`,
+          miniText: intent.shortLabel ?? '▲ 蓄力中',
+        };
+        break;
       case 'heal': {
-        const core = intent.skillName ? `回复 · ${intent.skillName} · 无直伤` : intent.label;
+        const core = resolveSupportCore('回复');
         visual = {
           fill: withAlpha(PALETTE.jadeBright, 0.14),
           border: PALETTE.jadeBright,
@@ -25010,7 +26372,7 @@ export class ExploreScene extends Phaser.Scene {
         break;
       }
       case 'shield': {
-        const core = intent.skillName ? `叠盾 · ${intent.skillName} · 无直伤` : intent.label;
+        const core = resolveSupportCore('叠盾');
         visual = {
           fill: withAlpha(PALETTE.allyTeal, 0.14),
           border: PALETTE.allyTeal,
@@ -25021,7 +26383,7 @@ export class ExploreScene extends Phaser.Scene {
         break;
       }
       case 'debuff': {
-        const core = intent.skillName ? `削弱 · ${intent.skillName} · 无直伤` : intent.label;
+        const core = resolveSupportCore('削弱');
         visual = {
           fill: withAlpha(PALETTE.weaknessViolet, 0.16),
           border: PALETTE.weaknessViolet,
@@ -27486,6 +28848,9 @@ export class ExploreScene extends Phaser.Scene {
       if (this.foeTrailToneByUid != null) {
         this.foeTrailToneByUid.clear();
       }
+    });
+    safeRun(() => {
+      this.foeTrailHoldRemainingSecByUid?.clear();
     });
     this.hasActiveFoeTrail = false;
     this.relicToast = null;
