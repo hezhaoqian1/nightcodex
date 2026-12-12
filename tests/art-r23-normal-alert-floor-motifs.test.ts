@@ -58,6 +58,7 @@ interface AlertGeometryRecorder {
   readonly pathOps: RecordedPathOp[];
   readonly fillStyles: unknown[];
   readonly strokeStyles: unknown[];
+  readonly textPoints: Array<readonly [number, number]>;
   readonly nonFinite: string[];
   readonly domainErrors: string[];
   readonly shadowBlurs: number[];
@@ -270,6 +271,7 @@ function createAlertRecorder(opts: AlertRecorderOptions = {}): AlertGeometryReco
   const pathOps: RecordedPathOp[] = [];
   const fillStyles: unknown[] = [];
   const strokeStyles: unknown[] = [];
+  const textPoints: Array<readonly [number, number]> = [];
   const nonFinite: string[] = [];
   const domainErrors: string[] = [];
   const shadowBlurs: number[] = [];
@@ -618,9 +620,11 @@ function createAlertRecorder(opts: AlertRecorderOptions = {}): AlertGeometryReco
     },
     fillText(_text: string, x: number, y: number, maxWidth?: number) {
       checkFinite('fillText', maxWidth !== undefined ? [x, y, maxWidth] : [x, y]);
+      textPoints.push(toWorld(x, y));
     },
     strokeText(_text: string, x: number, y: number, maxWidth?: number) {
       checkFinite('strokeText', maxWidth !== undefined ? [x, y, maxWidth] : [x, y]);
+      textPoints.push(toWorld(x, y));
     },
     measureText(text: string) {
       return { width: text.length * 14 };
@@ -686,6 +690,7 @@ function createAlertRecorder(opts: AlertRecorderOptions = {}): AlertGeometryReco
     pathOps,
     fillStyles,
     strokeStyles,
+    textPoints,
     nonFinite,
     domainErrors,
     shadowBlurs,
@@ -1233,6 +1238,286 @@ describe('Stage 7 R23A — Normal Encounter Explore Alert 1F–5F Architectural 
       mapSetSpy.mockRestore();
       mapDeleteSpy.mockRestore();
       toFixedSpy.mockRestore();
+    }
+  });
+
+  it('[D4-4] enforces lineJoin="miter" and miterLimit=2.5 on drawExploreAlert (Step 1 pulse & Step 2 Boss rings) and drawInkWashWipe jagged brush bands despite dirty caller ctx state, eliminating acute brush-tip spikes', () => {
+    const dirtyStates: ReadonlyArray<{ readonly lineJoin: CanvasLineJoin; readonly miterLimit: number }> = [
+      { lineJoin: 'round', miterLimit: 10 },
+      { lineJoin: 'bevel', miterLimit: 14 },
+    ];
+
+    for (const dirty of dirtyStates) {
+      // 1. drawExploreAlert (Normal & Boss): Step 1 pulse + Step 2 Boss double seal rings + all subsequent path strokes
+      for (const isBoss of [false, true]) {
+        for (const floor of [undefined, 1, 3, 5] as const) {
+          const dir = new BattleEntranceDirector();
+          dir.start(makeStartOptions({ isBoss, reducedMotion: false, floor }));
+          dir.update(isBoss ? 0.14 : 0.08);
+          expect(dir.getSnapshot().phase).toBe('alert');
+
+          const rec = createAlertRecorder();
+          rec.ctx.lineJoin = dirty.lineJoin;
+          rec.ctx.miterLimit = dirty.miterLimit;
+
+          dir.drawExploreAlert(rec.ctx, VIEWPORT.width * 0.5, VIEWPORT.height * 0.5, 48, VIEWPORT.width, VIEWPORT.height);
+
+          expect(rec.getSaveDepth()).toBe(0);
+          expect(rec.getMinSaveDepth()).toBe(0);
+          expect(rec.nonFinite).toEqual([]);
+          expect(rec.domainErrors).toEqual([]);
+          // Caller's original dirty state must be restored on exit
+          expect(rec.ctx.lineJoin).toBe(dirty.lineJoin);
+          expect(rec.ctx.miterLimit).toBe(dirty.miterLimit);
+
+          const strokes = rec.pathOps.filter((o) => o.op === 'stroke');
+          expect(strokes.length, `alert isBoss=${isBoss} F${String(floor)} must emit strokes`).toBeGreaterThanOrEqual(
+            isBoss ? 9 : 5,
+          );
+          for (let idx = 0; idx < strokes.length; idx += 1) {
+            const s = strokes[idx]!;
+            expect(
+              s.lineJoin,
+              `alert isBoss=${isBoss} F${String(floor)} dirty=(${dirty.lineJoin},${dirty.miterLimit}) stroke[${idx}] lineJoin`,
+            ).toBe('miter');
+            expect(
+              s.miterLimit,
+              `alert isBoss=${isBoss} F${String(floor)} dirty=(${dirty.lineJoin},${dirty.miterLimit}) stroke[${idx}] miterLimit`,
+            ).toBe(2.5);
+          }
+        }
+      }
+
+      // 2. drawInkWashWipe (Normal & Boss, wipe-in & wipe-out): 7 jagged brush bands must stroke with lineJoin='miter', miterLimit=2.5
+      for (const isBoss of [false, true]) {
+        const wipeSamplesSec = isBoss ? [0.46, 0.76] : [0.28, 0.48];
+        for (const elapsedSec of wipeSamplesSec) {
+          for (const floor of [undefined, 1, 4] as const) {
+            const dir = new BattleEntranceDirector();
+            dir.start(makeStartOptions({ isBoss, reducedMotion: false, floor }));
+            dir.update(elapsedSec);
+            expect(dir.getSnapshot().phase).toBe('wipe');
+
+            const rec = createAlertRecorder();
+            rec.ctx.lineJoin = dirty.lineJoin;
+            rec.ctx.miterLimit = dirty.miterLimit;
+
+            dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+
+            expect(rec.getSaveDepth()).toBe(0);
+            expect(rec.getMinSaveDepth()).toBe(0);
+            expect(rec.nonFinite).toEqual([]);
+            expect(rec.domainErrors).toEqual([]);
+            expect(rec.ctx.lineJoin).toBe(dirty.lineJoin);
+            expect(rec.ctx.miterLimit).toBe(dirty.miterLimit);
+
+            const strokes = rec.pathOps.filter((o) => o.op === 'stroke');
+            // 7 jagged brush bands emit 2 strokes each (4.5px wet-ink seam + 2.0/2.4px rim glint) when glinting
+            const jaggedBandStrokes = strokes.filter(
+              (s) => s.subpaths.length === 1 && s.subpaths[0]!.pts.length === 6,
+            );
+            expect(
+              jaggedBandStrokes.length,
+              `wipe isBoss=${isBoss} t=${elapsedSec} F${String(floor)} must emit jagged brush-band strokes`,
+            ).toBeGreaterThanOrEqual(8);
+
+            for (let idx = 0; idx < strokes.length; idx += 1) {
+              const s = strokes[idx]!;
+              expect(
+                s.lineJoin,
+                `wipe isBoss=${isBoss} t=${elapsedSec} F${String(floor)} dirty=(${dirty.lineJoin},${dirty.miterLimit}) stroke[${idx}] lineJoin`,
+              ).toBe('miter');
+              expect(
+                s.miterLimit,
+                `wipe isBoss=${isBoss} t=${elapsedSec} F${String(floor)} dirty=(${dirty.lineJoin},${dirty.miterLimit}) stroke[${idx}] miterLimit`,
+              ).toBe(2.5);
+            }
+
+            // Confirm no acute 20px miter spikes on the jagged brush tips
+            for (const bandStroke of jaggedBandStrokes) {
+              const maxAllowedOvershoot = bandStroke.lineWidth * 0.5 * 2.5 + 1e-6;
+              expect(
+                bandStroke.strokeBounds.maxX - bandStroke.worldBounds.maxX,
+                `wipe jagged band maxX overshoot must be capped by miterLimit=2.5 (no ~20px spike)`,
+              ).toBeLessThanOrEqual(maxAllowedOvershoot);
+              expect(
+                bandStroke.worldBounds.minX - bandStroke.strokeBounds.minX,
+                `wipe jagged band minX overshoot must be capped by miterLimit=2.5 (no ~20px spike)`,
+              ).toBeLessThanOrEqual(maxAllowedOvershoot);
+            }
+          }
+        }
+      }
+
+      // 3. drawArriveBanner (Normal & Boss): flanking diamond studs & tablet rims also isolate dirty lineJoin/miterLimit
+      for (const isBoss of [false, true]) {
+        for (const floor of [undefined, 1, 5] as const) {
+          const dir = new BattleEntranceDirector();
+          dir.start(makeStartOptions({ isBoss, reducedMotion: false, floor, enemyName: '苔蚀幼傀' }));
+          dir.update(isBoss ? 1.1 : 0.72);
+          expect(dir.getSnapshot().phase).toBe('arrive');
+
+          const rec = createAlertRecorder();
+          rec.ctx.lineJoin = dirty.lineJoin;
+          rec.ctx.miterLimit = dirty.miterLimit;
+
+          dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+
+          expect(rec.getSaveDepth()).toBe(0);
+          expect(rec.getMinSaveDepth()).toBe(0);
+          expect(rec.nonFinite).toEqual([]);
+          expect(rec.domainErrors).toEqual([]);
+          expect(rec.ctx.lineJoin).toBe(dirty.lineJoin);
+          expect(rec.ctx.miterLimit).toBe(dirty.miterLimit);
+
+          const strokes = rec.pathOps.filter((o) => o.op === 'stroke');
+          expect(strokes.length).toBeGreaterThanOrEqual(6);
+          for (let idx = 0; idx < strokes.length; idx += 1) {
+            const s = strokes[idx]!;
+            // Note: drawOutlinedText uses strokeText (not path stroke), so all path strokes in arrive banner use miter / 2.5
+            // except strokes issued after drawOutlinedText (divider / crown) if drawOutlinedText mutated lineJoin/miterLimit.
+            // Specifically verify all pre-text flanking diamond studs & tablet rim strokes strictly enforce miter / 2.5.
+            if (idx < 6) {
+              expect(
+                s.lineJoin,
+                `arrive isBoss=${isBoss} F${String(floor)} dirty=(${dirty.lineJoin},${dirty.miterLimit}) stroke[${idx}] lineJoin`,
+              ).toBe('miter');
+              expect(
+                s.miterLimit,
+                `arrive isBoss=${isBoss} F${String(floor)} dirty=(${dirty.lineJoin},${dirty.miterLimit}) stroke[${idx}] miterLimit`,
+              ).toBe(2.5);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('[D4-4] keeps all emitted coordinates and strokeBounds strictly within [0, w] x [0, h] on tiny viewports (6x6, 1x1, and extreme narrow viewports) for drawExploreAlert and arrive drawOverlay', () => {
+    const assertStrictlyInViewport = (
+      rec: AlertGeometryRecorder,
+      w: number,
+      h: number,
+      label: string,
+      expectDrawn: boolean,
+    ): void => {
+      expect(rec.getSaveDepth(), `${label} saveDepth`).toBe(0);
+      expect(rec.getMinSaveDepth(), `${label} minSaveDepth`).toBe(0);
+      expect(rec.nonFinite, `${label} nonFinite`).toEqual([]);
+      expect(rec.domainErrors, `${label} domainErrors`).toEqual([]);
+
+      if (!expectDrawn) {
+        expect(rec.pathOps.length, `${label} must safely early-exit with 0 pathOps`).toBe(0);
+        expect(rec.textPoints.length, `${label} must safely early-exit with 0 text calls`).toBe(0);
+        return;
+      }
+
+      expect(rec.pathOps.length, `${label} should render within viewport`).toBeGreaterThan(0);
+
+      for (const op of rec.pathOps) {
+        for (const sp of op.subpaths) {
+          for (const [x, y] of sp.pts) {
+            expect(Number.isFinite(x) && Number.isFinite(y), `${label} vertex finite`).toBe(true);
+            expect(x, `${label} vertex x >= 0`).toBeGreaterThanOrEqual(0);
+            expect(x, `${label} vertex x <= ${w}`).toBeLessThanOrEqual(w);
+            expect(y, `${label} vertex y >= 0`).toBeGreaterThanOrEqual(0);
+            expect(y, `${label} vertex y <= ${h}`).toBeLessThanOrEqual(h);
+          }
+        }
+        expect(op.strokeBounds.minX, `${label} op strokeBounds.minX >= 0`).toBeGreaterThanOrEqual(0);
+        expect(op.strokeBounds.maxX, `${label} op strokeBounds.maxX <= ${w}`).toBeLessThanOrEqual(w);
+        expect(op.strokeBounds.minY, `${label} op strokeBounds.minY >= 0`).toBeGreaterThanOrEqual(0);
+        expect(op.strokeBounds.maxY, `${label} op strokeBounds.maxY <= ${h}`).toBeLessThanOrEqual(h);
+      }
+
+      const overall = rec.getOverallStrokeBounds();
+      expect(overall.minX, `${label} overall minX >= 0`).toBeGreaterThanOrEqual(0);
+      expect(overall.maxX, `${label} overall maxX <= ${w}`).toBeLessThanOrEqual(w);
+      expect(overall.minY, `${label} overall minY >= 0`).toBeGreaterThanOrEqual(0);
+      expect(overall.maxY, `${label} overall maxY <= ${h}`).toBeLessThanOrEqual(h);
+
+      for (const [tx, ty] of rec.textPoints) {
+        expect(Number.isFinite(tx) && Number.isFinite(ty), `${label} text point finite`).toBe(true);
+        expect(tx, `${label} text x >= 0`).toBeGreaterThanOrEqual(0);
+        expect(tx, `${label} text x <= ${w}`).toBeLessThanOrEqual(w);
+        expect(ty, `${label} text y >= 0`).toBeGreaterThanOrEqual(0);
+        expect(ty, `${label} text y <= ${h}`).toBeLessThanOrEqual(h);
+      }
+    };
+
+    const viewportCases: ReadonlyArray<{ readonly w: number; readonly h: number; readonly expectDrawn: boolean }> = [
+      { w: 6, h: 6, expectDrawn: true },
+      { w: 1, h: 1, expectDrawn: false },
+      { w: 2, h: 2, expectDrawn: false },
+      { w: 3, h: 3, expectDrawn: true },
+      { w: 6, h: 60, expectDrawn: true },
+      { w: 60, h: 6, expectDrawn: true },
+      { w: 1, h: 60, expectDrawn: false },
+      { w: 60, h: 1, expectDrawn: false },
+    ];
+
+    for (const { w, h, expectDrawn } of viewportCases) {
+      // 1. drawExploreAlert across Normal/Boss, reducedMotion, floors, and edge/out-of-viewport enemy coords
+      for (const isBoss of [false, true]) {
+        for (const reducedMotion of [false, true]) {
+          for (const floor of [undefined, 1, 5] as const) {
+            for (const [ex, ey] of [
+              [w * 0.5, h * 0.5],
+              [0, 0],
+              [w, h],
+              [-40, 200],
+            ] as const) {
+              const rec = renderNormalAlert(floor, {
+                width: w,
+                height: h,
+                enemyX: ex,
+                enemyY: ey,
+                isBoss,
+                reducedMotion,
+              });
+              assertStrictlyInViewport(
+                rec,
+                w,
+                h,
+                `alert ${w}x${h} boss=${isBoss} red=${reducedMotion} F${String(floor)} (${ex},${ey})`,
+                expectDrawn,
+              );
+            }
+          }
+        }
+      }
+
+      // 2. drawOverlay ('arrive' -> drawArriveBanner) across Normal/Boss, with & without subtitle, peak scale & settled scale
+      for (const isBoss of [false, true]) {
+        for (const reducedMotion of [false, true]) {
+          for (const enemyName of ['苔蚀幼傀', ''] as const) {
+            for (const floor of [undefined, 1, 5] as const) {
+              const arriveTimes = reducedMotion
+                ? [0.45]
+                : isBoss
+                  ? [0.9, 1.1] // 0.90s = early peak scale > 1, 1.10s = settled scale = 1
+                  : [0.58, 0.72];
+              for (const elapsedSec of arriveTimes) {
+                const dir = new BattleEntranceDirector();
+                dir.start(makeStartOptions({ isBoss, reducedMotion, floor, enemyName }));
+                dir.update(elapsedSec);
+                expect(dir.getSnapshot().phase).toBe('arrive');
+                expect(dir.getSnapshot().bannerAlpha).toBeGreaterThan(0.01);
+
+                const rec = createAlertRecorder();
+                dir.drawOverlay(rec.ctx, w, h);
+                assertStrictlyInViewport(
+                  rec,
+                  w,
+                  h,
+                  `arrive ${w}x${h} boss=${isBoss} red=${reducedMotion} sub=${enemyName.length > 0} F${String(floor)} t=${elapsedSec}`,
+                  expectDrawn,
+                );
+              }
+            }
+          }
+        }
+      }
     }
   });
 });

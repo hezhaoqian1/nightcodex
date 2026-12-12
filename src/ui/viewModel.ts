@@ -369,6 +369,8 @@ export interface VaultPromptView {
   readonly plunderHostilityAfter: number;
   readonly alertRadius: number;
   readonly nearbyAlertableCount: number;
+  readonly nearbyChasingCount?: number;
+  readonly nearbyChasingHasBoss?: boolean;
   readonly hasUnownedHighTierRelic: boolean;
   readonly hasUnownedUncommonRelic?: boolean;
   readonly hasUnownedCommonRelic: boolean;
