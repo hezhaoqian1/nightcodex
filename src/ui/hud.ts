@@ -28,7 +28,32 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
-import { isVisibleConnectedEditable } from './dialogLayering';
+function isVisibleConnectedEditable(target: unknown): boolean {
+  if (target === null || typeof target !== 'object') {
+    return false;
+  }
+  const el = target as {
+    readonly tagName?: unknown;
+    readonly isContentEditable?: unknown;
+    readonly hidden?: unknown;
+    readonly isConnected?: unknown;
+    readonly closest?: (selector: string) => Element | null;
+  };
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  const isEditable =
+    el.isContentEditable === true ||
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT';
+  if (!isEditable) {
+    return false;
+  }
+  return (
+    el.isConnected !== false &&
+    !el.hidden &&
+    (typeof el.closest !== 'function' || el.closest('[hidden]') === null)
+  );
+}
 import type {
   AffixView,
   BattleEventView,
@@ -63,11 +88,16 @@ export interface HudUpdateOptions {
   readonly battleHudAlpha?: number;
 }
 
+export type BattleCadenceSweepParity = 'a' | 'b';
+
 export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
   setBattleHudAlpha?(alpha: number): void;
+  setBattleCadenceLocked?(locked: boolean, sweepParity?: BattleCadenceSweepParity): void;
+  setBattleEntranceSkipHint?(visible: boolean, isBoss?: boolean): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
+  closeMixer?(): void;
   destroy(): void;
 }
 
@@ -77,9 +107,40 @@ const MINIMAP_DESKTOP_W = 164;
 const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
+const MAX_MINIMAP_CELLS = 65536;
+const MINIMAP_SIZE_FHD = Object.freeze({ w: MINIMAP_FHD_W, h: MINIMAP_FHD_H });
+const MINIMAP_SIZE_DESKTOP = Object.freeze({ w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H });
+const MINIMAP_SIZE_COMPACT = Object.freeze({ w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H });
 const PARTY_SLOT_COUNT = 3;
 const PARTY_HP_TRAIL_DELAY_MS = 200;
 const PARTY_HIT_FLASH_MS = 300;
+const DEFAULT_MIXER_MASTER_VOLUME = 0.55;
+const DEFAULT_MIXER_SFX_VOLUME = 1;
+const DEFAULT_MIXER_AMBIENCE_VOLUME = 1;
+let nextAudioMixerInstanceId = 1;
+const EMPTY_SYNERGIES: readonly RelicSynergyBadgeView[] = Object.freeze([]);
+const EMPTY_SKILLS: readonly SkillSlotView[] = Object.freeze([]);
+
+// Packed single-byte minimap scratch grid bit layout (reuses 1 Uint8Array with 0 extra allocs):
+// bits 0..2: fill kind (0=hidden/absent, 1=wallExplored, 2=wallVisible, 3=floorExplored, 4=floorVisible)
+// bit 3: visible lantern overlay flag
+// bits 4..5: walkable fog state (0=none, 1=explored walkable, 2=visible walkable)
+const MINIMAP_FILL_KIND_MASK = 0x07;
+const MINIMAP_FILL_WALL_EXPLORED = 1;
+const MINIMAP_FILL_WALL_VISIBLE = 2;
+const MINIMAP_FILL_FLOOR_EXPLORED = 3;
+const MINIMAP_FILL_FLOOR_VISIBLE = 4;
+const MINIMAP_LANTERN_BIT = 0x08;
+const MINIMAP_WALK_MASK = 0x30;
+const MINIMAP_WALK_EXPLORED = 0x10;
+const MINIMAP_WALK_VISIBLE = 0x20;
+const MINIMAP_SPAN_MERGE_MIN_CELLS = 64;
+
+const MINIMAP_LEGEND_VAULT = 1;
+const MINIMAP_LEGEND_TRAP = 2;
+const MINIMAP_LEGEND_ALTAR = 4;
+const MINIMAP_LEGEND_ELITE = 8;
+const MINIMAP_LEGEND_SECRET = 16;
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -134,6 +195,9 @@ const NO_DOWNSIDE_MARKERS: ReadonlySet<string> = new Set([
 ]);
 
 function hasConcreteRelicDownside(relic: RelicView): boolean {
+  if (relic == null) {
+    return false;
+  }
   const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
   if (!relic.active || (safeCharges !== null && safeCharges <= 0)) {
     return false;
@@ -143,6 +207,32 @@ function hasConcreteRelicDownside(relic: RelicView): boolean {
     return false;
   }
   return !NO_DOWNSIDE_MARKERS.has(raw.toLowerCase());
+}
+
+const EMBEDDED_PHASE_PROGRESS_RE = /[（(]\s*(?:当前\s*)?\d+\s*\/\s*\d+\s*阶\s*[）)]/;
+const PHASE_PROGRESS_TOKEN_RE = /^\d+\/\d+阶$/;
+
+function hasEmbeddedBondProgress(label: string, progress: string): boolean {
+  const compactProgress = progress.replace(/\s+/g, '');
+  if (compactProgress.length === 0) {
+    return false;
+  }
+  if (PHASE_PROGRESS_TOKEN_RE.test(compactProgress) && EMBEDDED_PHASE_PROGRESS_RE.test(label)) {
+    return true;
+  }
+  let openIdx = -1;
+  for (let i = 0; i < label.length; i += 1) {
+    const ch = label[i];
+    if (ch === '（' || ch === '(') {
+      openIdx = i + 1;
+    } else if ((ch === '）' || ch === ')') && openIdx >= 0) {
+      if (label.slice(openIdx, i).replace(/\s+/g, '').includes(compactProgress)) {
+        return true;
+      }
+      openIdx = -1;
+    }
+  }
+  return false;
 }
 
 const AFFIX_POLARITY_GLYPHS: Readonly<Record<UnitView['affixes'][number]['polarity'], string>> = {
@@ -533,14 +623,19 @@ function getSafeAffixPolarityLabel(polarity: unknown): string {
   return '词条';
 }
 
-function getSafeRelicCategoryLabel(category: unknown): string {
+function getSafeRelicCategory(category: unknown): RelicView['category'] | null {
   if (
     typeof category === 'string' &&
     Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_LABELS, category)
   ) {
-    return RELIC_CATEGORY_LABELS[category as RelicView['category']];
+    return category as RelicView['category'];
   }
-  return '遗物';
+  return null;
+}
+
+function getSafeRelicCategoryLabel(category: unknown): string {
+  const safeCategory = getSafeRelicCategory(category);
+  return safeCategory !== null ? RELIC_CATEGORY_LABELS[safeCategory] : '遗物';
 }
 
 function getSafeFloorThemeToneClass(tone: unknown): string {
@@ -580,13 +675,13 @@ const SKILL_IS_OFFENSIVE_BY_ID: ReadonlyMap<string, boolean> = new Map(
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
   if (typeof window !== 'undefined') {
     if (window.innerWidth <= 1120 || window.innerHeight <= 680) {
-      return { w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H };
+      return MINIMAP_SIZE_COMPACT;
     }
     if (window.innerWidth >= 1680 && window.innerHeight >= 940) {
-      return { w: MINIMAP_FHD_W, h: MINIMAP_FHD_H };
+      return MINIMAP_SIZE_FHD;
     }
   }
-  return { w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H };
+  return MINIMAP_SIZE_DESKTOP;
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -664,6 +759,19 @@ function clampPct(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
+function volumeToPct(value: number | undefined, fallback: number): number {
+  const raw = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return clampPct(Math.round(raw * 100));
+}
+
+function parseSliderPct(rawValue: string, fallbackPct: number): number {
+  const parsed = Number.parseFloat(rawValue);
+  if (!Number.isFinite(parsed)) {
+    return fallbackPct;
+  }
+  return clampPct(Math.round(parsed));
+}
+
 function formatScaleRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) {
     return 0;
@@ -686,15 +794,67 @@ function safeSignedInt(value: number, fallback = 0): number {
   return Math.round(value);
 }
 
+function safeTrim(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
+  if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+  const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+  try {
+    if (el.isContentEditable === true) {
+      return true;
+    }
+  } catch {
+    // Continue checking tagName independently.
+  }
+  try {
+    const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  } catch {
+    return false;
+  }
+}
+
+function isTargetContainedIn(parent: HTMLElement, target: EventTarget | null): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === parent) {
     return true;
   }
-  return target.isContentEditable;
+  try {
+    if (
+      typeof Node !== 'undefined' &&
+      target instanceof Node &&
+      typeof parent.contains === 'function'
+    ) {
+      return parent.contains(target);
+    }
+  } catch {
+    // Fall back to parentNode traversal on hostile or cross-realm targets.
+  }
+  let cur: unknown = null;
+  try {
+    cur = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  } catch {
+    return false;
+  }
+  let hops = 0;
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
+    if (cur === parent) {
+      return true;
+    }
+    try {
+      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    } catch {
+      return false;
+    }
+    hops += 1;
+  }
+  return false;
 }
 
 function drawPlayerDiamond(
@@ -948,6 +1108,10 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
 
   const cols = safeInt(dungeon.width, 1);
   const rows = safeInt(dungeon.height, 1);
+  const totalCells = cols * rows;
+  if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
+    return;
+  }
   const pad = 6;
   const rawCellSize = Math.min((minimapW - pad * 2) / cols, (minimapH - pad * 2) / rows);
   const cellSize = rawCellSize >= 4 ? Math.floor(rawCellSize) : Math.max(1, rawCellSize);
@@ -959,95 +1123,203 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   // Sumi-ink architectural viewport corner brackets, cardinal survey ticks & grid border
   drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
-  // Pre-index walkable state into a reusable scratch grid (zero per-redraw Uint8Array churn)
-  const totalCells = cols * rows;
+  // Single-pass index into the reusable scratch grid (packs fillKind, lantern bit & walkableFog into 1 Uint8Array)
   if (minimapWalkableGridScratch.length < totalCells) {
     minimapWalkableGridScratch = new Uint8Array(totalCells);
   } else {
     minimapWalkableGridScratch.fill(0, 0, totalCells);
   }
-  const walkableGrid = minimapWalkableGridScratch;
-  for (const cell of dungeon.cells) {
-    if (
-      !Number.isFinite(cell.x) ||
-      !Number.isFinite(cell.y) ||
-      cell.x < 0 ||
-      cell.x >= cols ||
-      cell.y < 0 ||
-      cell.y >= rows
-    ) {
-      continue;
-    }
-    if (cell.fog !== 'hidden' && cell.walkable) {
-      walkableGrid[cell.y * cols + cell.x] = cell.fog === 'visible' ? 2 : 1;
-    }
-  }
+  const cellGrid = minimapWalkableGridScratch;
 
-  // Pass 1: Draw all floor/wall fills & lantern glow, collecting marked cells into reusable scratch (zero per-frame alloc)
+  // Pass 1: Index floor/wall/lantern/walkable state & collect markers in 1 scan, then batch terrain fills
   minimapMarkedCellsScratch.length = 0;
   try {
-    for (const cell of dungeon.cells) {
+    let presentFillMask = 0;
+    let hasAnyLantern = false;
+    let hasExploredWalkable = false;
+    let hasVisibleWalkable = false;
+    let minPaintedRow = rows;
+    let maxPaintedRow = -1;
+    let minLanternRow = rows;
+    let maxLanternRow = -1;
+    let minWalkableRow = rows;
+    let maxWalkableRow = -1;
+    let minWalkableCol = cols;
+    let maxWalkableCol = -1;
+
+    const cells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
+    for (let i = 0, len = cells.length; i < len; i += 1) {
+      const cell = cells[i];
+      if (cell == null || typeof cell !== 'object') {
+        continue;
+      }
+      const cx = cell.x;
+      const cy = cell.y;
       if (
-        !Number.isFinite(cell.x) ||
-        !Number.isFinite(cell.y) ||
-        cell.x < 0 ||
-        cell.x >= cols ||
-        cell.y < 0 ||
-        cell.y >= rows
+        !Number.isInteger(cx) ||
+        !Number.isInteger(cy) ||
+        cx < 0 ||
+        cx >= cols ||
+        cy < 0 ||
+        cy >= rows
       ) {
         continue;
       }
-      const px = offsetX + cell.x * cellSize;
-      const py = offsetY + cell.y * cellSize;
+      const idx = cy * cols + cx;
 
       if (cell.fog === 'hidden') {
-        ctx.fillStyle = bgFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
+        // Hidden cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
+        cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
         continue;
       }
 
-      if (!cell.walkable) {
-        ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
-        if (cell.marker !== undefined && cell.marker !== 'none') {
-          minimapMarkedCellsScratch.push(cell);
-        }
-        continue;
-      }
-
-      // Walkable chamber / corridor cell with clear contrast over floor abyss
-      if (cell.fog === 'visible') {
-        ctx.fillStyle = floorVisibleFill;
-      } else {
-        ctx.fillStyle = floorExploredFill;
-      }
-      ctx.fillRect(px, py, cellSize, cellSize);
-
-      if (cell.fog === 'visible' && cell.hasLantern) {
-        ctx.fillStyle = lanternTintFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
-      }
+      if (cy < minPaintedRow) minPaintedRow = cy;
+      if (cy > maxPaintedRow) maxPaintedRow = cy;
 
       if (cell.marker !== undefined && cell.marker !== 'none') {
         minimapMarkedCellsScratch.push(cell);
+      }
+
+      if (!cell.walkable) {
+        const fillKind =
+          cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
+        cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
+        presentFillMask |= 1 << fillKind;
+        continue;
+      }
+
+      if (cy < minWalkableRow) minWalkableRow = cy;
+      if (cy > maxWalkableRow) maxWalkableRow = cy;
+      if (cx < minWalkableCol) minWalkableCol = cx;
+      if (cx > maxWalkableCol) maxWalkableCol = cx;
+
+      if (cell.fog === 'visible') {
+        hasVisibleWalkable = true;
+        let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
+        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
+        if (cell.hasLantern) {
+          packed |= MINIMAP_LANTERN_BIT;
+          hasAnyLantern = true;
+          if (cy < minLanternRow) minLanternRow = cy;
+          if (cy > maxLanternRow) maxLanternRow = cy;
+        }
+        cellGrid[idx] = packed;
+      } else {
+        hasExploredWalkable = true;
+        cellGrid[idx] = MINIMAP_WALK_EXPLORED | MINIMAP_FILL_FLOOR_EXPLORED;
+        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_EXPLORED;
+      }
+    }
+
+    // Group non-hidden terrain fills by color bucket (<= 4 fillStyle writes) and coalesce contiguous horizontal spans
+    const mergeSpans = totalCells >= MINIMAP_SPAN_MERGE_MIN_CELLS;
+    const paintTerrainBucket = (targetKind: number, fillStyle: string): void => {
+      if ((presentFillMask & (1 << targetKind)) === 0 || maxPaintedRow < minPaintedRow) {
+        return;
+      }
+      let styleApplied = false;
+      for (let y = minPaintedRow; y <= maxPaintedRow; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        if (mergeSpans) {
+          let x = 0;
+          while (x < cols) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+              x += 1;
+              continue;
+            }
+            const runStart = x;
+            x += 1;
+            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) === targetKind) {
+              x += 1;
+            }
+            if (!styleApplied) {
+              styleApplied = true;
+              ctx.fillStyle = fillStyle;
+            }
+            const rx0 = offsetX + runStart * cellSize;
+            const rx1 = offsetX + x * cellSize;
+            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+          }
+        } else {
+          for (let x = 0; x < cols; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+              continue;
+            }
+            if (!styleApplied) {
+              styleApplied = true;
+              ctx.fillStyle = fillStyle;
+            }
+            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
+      }
+    };
+
+    paintTerrainBucket(MINIMAP_FILL_WALL_EXPLORED, wallExploredFill);
+    paintTerrainBucket(MINIMAP_FILL_WALL_VISIBLE, wallVisibleFill);
+    paintTerrainBucket(MINIMAP_FILL_FLOOR_EXPLORED, floorExploredFill);
+    paintTerrainBucket(MINIMAP_FILL_FLOOR_VISIBLE, floorVisibleFill);
+
+    // Paint visible lantern floor tint cleanly on top of floorVisibleFill in 1 single fillStyle batch
+    if (hasAnyLantern && maxLanternRow >= minLanternRow) {
+      let lanternStyleApplied = false;
+      for (let y = minLanternRow; y <= maxLanternRow; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        if (mergeSpans) {
+          let x = 0;
+          while (x < cols) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+              x += 1;
+              continue;
+            }
+            const runStart = x;
+            x += 1;
+            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) !== 0) {
+              x += 1;
+            }
+            if (!lanternStyleApplied) {
+              lanternStyleApplied = true;
+              ctx.fillStyle = lanternTintFill;
+            }
+            const rx0 = offsetX + runStart * cellSize;
+            const rx1 = offsetX + x * cellSize;
+            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+          }
+        } else {
+          for (let x = 0; x < cols; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+              continue;
+            }
+            if (!lanternStyleApplied) {
+              lanternStyleApplied = true;
+              ctx.fillStyle = lanternTintFill;
+            }
+            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
       }
     }
 
     // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
     // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
-    const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
+    const strokeWallFogLayer = (targetWalkBits: number, strokeStyle: string): void => {
+      if (maxWalkableRow < minWalkableRow || maxWalkableCol < minWalkableCol) {
+        return;
+      }
       let started = false;
-      for (let y = 0; y < rows; y += 1) {
+      for (let y = minWalkableRow; y <= maxWalkableRow; y += 1) {
         const rowOffset = y * cols;
         const py = offsetY + y * cellSize;
-        for (let x = 0; x < cols; x += 1) {
-          if (walkableGrid[rowOffset + x] !== targetFog) {
+        for (let x = minWalkableCol; x <= maxWalkableCol; x += 1) {
+          if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_WALK_MASK) !== targetWalkBits) {
             continue;
           }
-          const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
-          const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
-          const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
-          const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
+          const nWalk = y > 0 && ((cellGrid[rowOffset - cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const sWalk = y + 1 < rows && ((cellGrid[rowOffset + cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const wWalk = x > 0 && ((cellGrid[rowOffset + x - 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const eWalk = x + 1 < cols && ((cellGrid[rowOffset + x + 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
           if (nWalk && sWalk && wWalk && eWalk) {
             continue;
           }
@@ -1080,8 +1352,12 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         ctx.stroke();
       }
     };
-    strokeWallFogLayer(1, wallExploredStroke);
-    strokeWallFogLayer(2, wallVisibleStroke);
+    if (hasExploredWalkable) {
+      strokeWallFogLayer(MINIMAP_WALK_EXPLORED, wallExploredStroke);
+    }
+    if (hasVisibleWalkable) {
+      strokeWallFogLayer(MINIMAP_WALK_VISIBLE, wallVisibleStroke);
+    }
 
     const markerBackingFill = withAlpha(mm.bg, 0.88);
     // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims
@@ -1160,6 +1436,7 @@ interface PartySlotRefs {
   readonly wrap: HTMLDivElement;
   readonly button: HTMLButtonElement;
   readonly activeSeal: HTMLSpanElement;
+  readonly activeMatchupBadge: HTMLSpanElement;
   readonly contentWrap: HTMLDivElement;
   readonly emptyLabel: HTMLSpanElement;
   readonly portraitCanvas: HTMLCanvasElement;
@@ -1194,6 +1471,7 @@ interface PartySlotRefs {
   shieldDpr: number;
   weakDrawn: boolean;
   chargeKey: string;
+  activeMatchupKey: string;
   switchForecastKey: string;
   eotWarningKey: string;
   statusKey: string;
@@ -1223,6 +1501,10 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const activeSeal = createEl('span', 'nc-active-seal', '主战');
   activeSeal.hidden = true;
   button.appendChild(activeSeal);
+
+  const activeMatchupBadge = createEl('span', 'nc-active-matchup-badge nc-num');
+  activeMatchupBadge.hidden = true;
+  button.appendChild(activeMatchupBadge);
 
   const emptyLabel = createEl('span', undefined, `空位 ${index + 1}`);
   button.appendChild(emptyLabel);
@@ -1345,6 +1627,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     wrap,
     button,
     activeSeal,
+    activeMatchupBadge,
     contentWrap,
     emptyLabel,
     portraitCanvas,
@@ -1379,6 +1662,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     shieldDpr: 0,
     weakDrawn: false,
     chargeKey: '',
+    activeMatchupKey: '',
     switchForecastKey: '',
     eotWarningKey: '',
     statusKey: '',
@@ -1425,13 +1709,332 @@ function formatSwitchBadgeTooltip(
   }
 }
 
+const HUD_WUXING_ADVANTAGE_TARGET: Readonly<Record<ElementId, ElementId>> = {
+  metal: 'wood',
+  wood: 'earth',
+  earth: 'water',
+  water: 'fire',
+  fire: 'metal',
+};
+
+const HUD_ELEMENT_BIT: Readonly<Record<ElementId, number>> = {
+  metal: 1 << 0,
+  wood: 1 << 1,
+  water: 1 << 2,
+  fire: 1 << 3,
+  earth: 1 << 4,
+};
+
+const HUD_WUXING_COUNTERED_BY: Readonly<Record<ElementId, ElementId>> = {
+  metal: 'fire',
+  wood: 'metal',
+  water: 'earth',
+  fire: 'water',
+  earth: 'wood',
+};
+
+interface ActiveBattleMatchupContext {
+  readonly targetElement: ElementId | null;
+  readonly isExplicitTarget: boolean;
+  readonly livingFoeElementsMask: number;
+  readonly primaryBackSnipeElement: ElementId | null;
+  readonly signature: string;
+}
+
+interface ResolvedActiveMatchup {
+  readonly kind: 'advantage' | 'disadvantage';
+  readonly label: '克敌 ▲' | '遭克 ▼';
+  readonly tip: string;
+}
+
+function resolveBattleMatchupContext(
+  phase: UiViewModel['phase'],
+  battle: BattleView | null | undefined,
+): ActiveBattleMatchupContext | null {
+  if (phase !== 'battle' || battle == null || typeof battle !== 'object') {
+    return null;
+  }
+  const foes = Array.isArray(battle.foes) ? battle.foes : [];
+  let livingFoeElementsMask = 0;
+  let frontFoeEl: ElementId | null = null;
+  let firstLivingEl: ElementId | null = null;
+  let firstLivingBackEl: ElementId | null = null;
+  for (let i = 0; i < foes.length; i += 1) {
+    const f = foes[i];
+    if (f == null || typeof f !== 'object' || safeInt(f.hp, 0) <= 0) {
+      continue;
+    }
+    const foeEl = f.element;
+    if (isValidElementId(foeEl)) {
+      livingFoeElementsMask |= HUD_ELEMENT_BIT[foeEl];
+      if (firstLivingEl === null) {
+        firstLivingEl = foeEl;
+      }
+      if (f.row === 'front' && frontFoeEl === null) {
+        frontFoeEl = foeEl;
+      }
+      if (f.row === 'back' && firstLivingBackEl === null) {
+        firstLivingBackEl = foeEl;
+      }
+    }
+  }
+
+  let targetElement: ElementId | null = null;
+  let targetIsNonDefaultBack = false;
+  const binding = battle.binding;
+  if (binding != null && typeof binding === 'object') {
+    const targetId =
+      typeof binding.targetInstanceId === 'string' && binding.targetInstanceId.length > 0
+        ? binding.targetInstanceId
+        : null;
+    const matched =
+      targetId !== null
+        ? foes.find((f) => f != null && typeof f === 'object' && f.instanceId === targetId)
+        : undefined;
+    if (matched !== undefined) {
+      if (safeInt(matched.hp, 0) > 0 && isValidElementId(matched.element)) {
+        targetElement = matched.element;
+        targetIsNonDefaultBack = matched.row === 'back' && frontFoeEl !== null;
+      }
+    } else if (
+      typeof binding.targetHp === 'number' &&
+      safeInt(binding.targetHp, 0) > 0 &&
+      isValidElementId(binding.targetElement)
+    ) {
+      targetElement = binding.targetElement;
+      livingFoeElementsMask |= HUD_ELEMENT_BIT[binding.targetElement];
+    }
+  }
+  if (targetElement === null) {
+    targetElement = frontFoeEl ?? firstLivingEl;
+  }
+  if (targetElement === null && livingFoeElementsMask === 0) {
+    return null;
+  }
+
+  const isExplicitTarget =
+    battle.hasExplicitTarget === true ||
+    (battle.hasExplicitTarget === undefined &&
+      (targetIsNonDefaultBack ||
+        (battle.selectedTargetRow === 'back' &&
+          typeof battle.selectedTargetName === 'string' &&
+          battle.selectedTargetName.trim().length > 0)));
+  const primarySkillIsBack =
+    !isExplicitTarget &&
+    Array.isArray(battle.activeSkills) &&
+    battle.activeSkills[0]?.rowTarget === 'back';
+  const primaryBackSnipeElement = primarySkillIsBack ? firstLivingBackEl : null;
+
+  return {
+    targetElement,
+    isExplicitTarget,
+    livingFoeElementsMask,
+    primaryBackSnipeElement,
+    signature: `${targetElement ?? ''}|${isExplicitTarget ? 1 : 0}|${livingFoeElementsMask}|${primaryBackSnipeElement ?? ''}`,
+  };
+}
+
+function resolveActiveMatchup(
+  allyElement: ElementId,
+  ctx: ActiveBattleMatchupContext | null,
+): ResolvedActiveMatchup | null {
+  if (ctx === null || !isValidElementId(allyElement)) {
+    return null;
+  }
+  const counterEl = HUD_WUXING_COUNTERED_BY[allyElement];
+  const hasLivingSideCounter = (ctx.livingFoeElementsMask & HUD_ELEMENT_BIT[counterEl]) !== 0;
+
+  if (!ctx.isExplicitTarget) {
+    if (hasLivingSideCounter) {
+      const tip =
+        ctx.targetElement === counterEl
+          ? '主战遭目标五行克制（出手 0.75× · 受击 1.35×），可考虑换阵'
+          : `主战遭敌方${ELEMENT_LABELS[counterEl]}行克制（出手 0.75× · 受击 1.35×），可考虑换阵`;
+      return { kind: 'disadvantage', label: '遭克 ▼', tip };
+    }
+    if (ctx.targetElement !== null && HUD_WUXING_ADVANTAGE_TARGET[allyElement] === ctx.targetElement) {
+      const snipeNote =
+        ctx.primaryBackSnipeElement !== null && ctx.primaryBackSnipeElement !== ctx.targetElement
+          ? `（注：[J] 越排自动袭后排${ELEMENT_LABELS[ctx.primaryBackSnipeElement]}行）`
+          : '';
+      return {
+        kind: 'advantage',
+        label: '克敌 ▲',
+        tip: `主战五行克制目标（1.35×）${snipeNote}`,
+      };
+    }
+    return null;
+  }
+
+  if (ctx.targetElement === null) {
+    return null;
+  }
+  if (HUD_WUXING_ADVANTAGE_TARGET[allyElement] === ctx.targetElement) {
+    const sideNote = hasLivingSideCounter
+      ? `（另受场上${ELEMENT_LABELS[counterEl]}行克制，受击 1.35×）`
+      : '';
+    return {
+      kind: 'advantage',
+      label: '克敌 ▲',
+      tip: `主战五行克制目标（1.35×）${sideNote}`,
+    };
+  }
+  if (HUD_WUXING_ADVANTAGE_TARGET[ctx.targetElement] === allyElement) {
+    return {
+      kind: 'disadvantage',
+      label: '遭克 ▼',
+      tip: '主战遭目标五行克制（出手 0.75× · 受击 1.35×），可考虑换阵',
+    };
+  }
+  return null;
+}
+
+function setCssCustomProperty(el: HTMLElement, name: string, value: string): void {
+  const style = el.style as CSSStyleDeclaration | null | undefined;
+  if (!style || typeof style !== 'object') {
+    return;
+  }
+  if (typeof style.setProperty === 'function') {
+    if (value.length > 0) {
+      style.setProperty(name, value);
+    } else if (typeof style.removeProperty === 'function') {
+      style.removeProperty(name);
+    } else {
+      style.setProperty(name, '');
+    }
+    return;
+  }
+  const record = style as unknown as Record<string, string>;
+  if (value.length > 0) {
+    record[name] = value;
+  } else {
+    delete record[name];
+  }
+}
+
+function hasFullClassList(el: HTMLElement): boolean {
+  const cl = el.classList;
+  return (
+    cl != null &&
+    typeof cl.contains === 'function' &&
+    typeof cl.add === 'function' &&
+    typeof cl.remove === 'function'
+  );
+}
+
+function hasElementClass(el: HTMLElement, token: string): boolean {
+  if (token.length === 0) {
+    return false;
+  }
+  if (hasFullClassList(el)) {
+    return el.classList.contains(token);
+  }
+  return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
+}
+
+function setElementClass(el: HTMLElement, token: string, enabled: boolean): void {
+  if (token.length === 0) {
+    return;
+  }
+  if (hasFullClassList(el)) {
+    if (enabled) {
+      el.classList.add(token);
+    } else {
+      el.classList.remove(token);
+    }
+    return;
+  }
+  const parts =
+    typeof el.className === 'string'
+      ? el.className.split(/\s+/).filter((p) => p.length > 0)
+      : [];
+  if (enabled) {
+    if (parts.includes(token)) {
+      return;
+    }
+    parts.push(token);
+    el.className = parts.join(' ');
+    return;
+  }
+  const filtered = parts.filter((p) => p !== token);
+  if (filtered.length !== parts.length) {
+    el.className = filtered.join(' ');
+  }
+}
+
+function computePartyAffixPopoverLeft(
+  slotIndex: number,
+  slotWrap: HTMLElement | undefined,
+  stripEl: HTMLElement,
+): string {
+  const safeIdx = Math.max(0, Math.min(PARTY_SLOT_COUNT - 1, Math.floor(slotIndex)));
+  const rawStripW = stripEl.clientWidth;
+  const stripWidth = Number.isFinite(rawStripW) ? rawStripW : 0;
+  if (stripWidth > 0) {
+    // Explore-mode .nc-party-affix-popover has deterministic CSS width: min(368px, 100%).
+    // Avoid reading hidden popoverEl.offsetWidth/clientWidth (always 0 while display:none).
+    const popWidth = Math.min(368, stripWidth);
+    const rawSlotLeft = slotWrap !== undefined ? slotWrap.offsetLeft : 0;
+    const slotLeft = Number.isFinite(rawSlotLeft) ? rawSlotLeft : 0;
+    const maxLeft = Math.max(0, stripWidth - popWidth);
+    const clamped = Math.round(Math.max(0, Math.min(maxLeft, slotLeft)));
+    return `${clamped}px`;
+  }
+  if (safeIdx <= 0) {
+    return '0px';
+  }
+  const pct = safeIdx === 1 ? '33.33%' : '66.67%';
+  return `min(${pct}, max(0px, 100% - 368px))`;
+}
+
+function clearPartySlotActiveMatchupBadge(slot: PartySlotRefs): void {
+  if (slot.activeMatchupKey === '' && slot.activeMatchupBadge.hidden) {
+    return;
+  }
+  slot.activeMatchupKey = '';
+  slot.activeMatchupBadge.hidden = true;
+  slot.activeMatchupBadge.textContent = '';
+  slot.activeMatchupBadge.title = '';
+  slot.activeMatchupBadge.removeAttribute('aria-label');
+  slot.activeMatchupBadge.className = 'nc-active-matchup-badge nc-num';
+}
+
 function formatEotBadgeTooltip(eot: UnitEotWarningView, rawTooltip: string): string {
   if (rawTooltip.length > 0) {
     return rawTooltip;
   }
   const total = safeInt(eot.totalDamage, 0);
   const net = safeInt(eot.netHpDamage, 0);
-  return `回合末持续伤害预计受创 ${total}，净损 ${net} 气血${eot.lethalRisk ? '（致死风险）' : ''}`;
+  const corrode = safeInt(eot.corrodeDamage, 0);
+  const echo = safeInt(eot.echoDamage, 0);
+  let sourceText: string;
+  if (corrode > 0 && echo > 0) {
+    const other = Math.max(0, total - corrode - echo);
+    sourceText =
+      other > 0
+        ? `回合末预计受创 ${total}（侵蚀 ${corrode} + 敌方余响 ${echo} + 其他 ${other}）`
+        : `回合末预计受创 ${total}（侵蚀 ${corrode} + 敌方余响 ${echo}）`;
+  } else if (corrode > 0) {
+    sourceText =
+      corrode === total
+        ? `回合末侵蚀预计受创 ${total}`
+        : corrode < total
+          ? `回合末预计受创 ${total}（侵蚀 ${corrode} + 其他 ${total - corrode}）`
+          : `回合末预计受创 ${total}（侵蚀 ${corrode}）`;
+  } else if (echo > 0) {
+    sourceText =
+      echo === total
+        ? `回合末敌方余响预计受创 ${total}`
+        : echo < total
+          ? `回合末预计受创 ${total}（敌方余响 ${echo} + 其他 ${total - echo}）`
+          : `回合末预计受创 ${total}（敌方余响 ${echo}）`;
+  } else {
+    sourceText = `回合末持续伤害预计受创 ${total}`;
+  }
+  const absorbed = Math.max(0, total - net);
+  const netText =
+    absorbed > 0 ? `护盾抵消 ${absorbed}，净损 ${net} 气血` : `净损 ${net} 气血`;
+  return `${sourceText} · ${netText}${eot.lethalRisk ? '（致死风险）' : ''}`;
 }
 
 function getSafeUnitAffixes(rawAffixes: unknown): readonly AffixView[] {
@@ -1745,7 +2348,7 @@ function resetPartySlotHitFeedback(
   setPartySlotHpTrailTransform(slot, syncTransform);
   if (slot.hitFlashActive) {
     slot.hitFlashActive = false;
-    slot.button.classList.remove('nc-party-slot--hit');
+    setElementClass(slot.button, 'nc-party-slot--hit', false);
   }
 }
 
@@ -1753,6 +2356,7 @@ function computePartySlotSignature(
   unit: UnitView | undefined,
   index: number,
   dpr = getHiDpiRatio(),
+  activeMatchupCtx: ActiveBattleMatchupContext | null = null,
 ): string {
   if (!unit) {
     return `empty\u001f${index}`;
@@ -1797,7 +2401,7 @@ function computePartySlotSignature(
   const eot =
     unit.eotWarning != null && typeof unit.eotWarning === 'object' ? unit.eotWarning : null;
   const eotSig = eot
-    ? `${safeInt(eot.totalDamage, 0)}\u001d${safeInt(eot.netHpDamage, 0)}\u001d${eot.lethalRisk ? 1 : 0}\u001d${sanitizePopoverCopy(eot.badgeLabel)}\u001d${sanitizePopoverCopy(eot.tooltip)}`
+    ? `${safeInt(eot.corrodeDamage, 0)}\u001d${safeInt(eot.echoDamage, 0)}\u001d${safeInt(eot.totalDamage, 0)}\u001d${safeInt(eot.netHpDamage, 0)}\u001d${eot.lethalRisk ? 1 : 0}\u001d${sanitizePopoverCopy(eot.badgeLabel)}\u001d${sanitizePopoverCopy(eot.tooltip)}`
     : '';
 
   let statusSig = '';
@@ -1819,9 +2423,11 @@ function computePartySlotSignature(
     ? `${tel.corrodeDefShred}\u001d${tel.corrodeEotDamage}\u001d${tel.sealSlow}\u001d${Number.isFinite(tel.emberBonusPct) ? Math.floor(tel.emberBonusPct) : 0}`
     : '';
 
+  const activeMatchupSig = unit.isActive ? (activeMatchupCtx?.signature ?? '') : '';
+
   return (
     `${index}\u001f${dpr}\u001f${unit.instanceId}\u001f${unit.speciesId}\u001f${unit.name}\u001f${unit.clan}\u001f${unit.element}\u001f${unit.row}` +
-    `\u001f${unit.isActive ? 1 : 0}\u001f${unit.isBoss ? 1 : 0}` +
+    `\u001f${unit.isActive ? 1 : 0}\u001f${unit.isBoss ? 1 : 0}\u001f${activeMatchupSig}` +
     `\u001f${safeHp}/${safeMaxHp}+${safeShield}\u001f${safeCharge}/${safeMaxCharge}` +
     `\u001f${affixSig}\u001f${fcSig}\u001f${eotSig}\u001f${statusSig}\u001f${telSig}`
   );
@@ -1832,6 +2438,7 @@ function updatePartySlot(
   unit: UnitView | undefined,
   index: number,
   dpr = getHiDpiRatio(),
+  activeMatchupCtx: ActiveBattleMatchupContext | null = null,
   updateOpts?: PartySlotUpdateOptions,
 ): void {
   if (!unit) {
@@ -1874,6 +2481,7 @@ function updatePartySlot(
     slot.shieldBar.hidden = true;
     slot.weaknessBadge.hidden = true;
     slot.weaknessText.textContent = '';
+    clearPartySlotActiveMatchupBadge(slot);
     clearPartySlotSwitchBadge(slot);
     clearPartySlotEotBadge(slot);
     if (slot.statusKey !== '') {
@@ -1952,7 +2560,7 @@ function updatePartySlot(
       slot.hitFlashTimer = null;
       if (slot.hitFlashActive) {
         slot.hitFlashActive = false;
-        slot.button.classList.remove('nc-party-slot--hit');
+        setElementClass(slot.button, 'nc-party-slot--hit', false);
       }
     }, PARTY_HIT_FLASH_MS);
   } else if (shouldResetHit) {
@@ -2028,26 +2636,44 @@ function updatePartySlot(
         : forecastInterruptTip
       : forecastTooltip;
   const forecastSummaryAria = combinedForecastTip.length > 0 ? `，${combinedForecastTip}` : '';
+  const activeMatchup =
+    !isFainted && unit.isActive ? resolveActiveMatchup(unit.element, activeMatchupCtx) : null;
+  const activeMatchupTooltip = activeMatchup !== null ? activeMatchup.tip : '';
+  const activeMatchupAria = activeMatchupTooltip.length > 0 ? `，${activeMatchupTooltip}` : '';
   const eotWarning =
     !isFainted && unit.eotWarning != null && typeof unit.eotWarning === 'object'
       ? unit.eotWarning
       : undefined;
-  const eotTooltip = eotWarning !== undefined ? sanitizePopoverCopy(eotWarning.tooltip) : '';
-  const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
+  const rawEotLabel = eotWarning !== undefined ? sanitizePopoverCopy(eotWarning.badgeLabel) : '';
+  const rawEotTooltip = eotWarning !== undefined ? sanitizePopoverCopy(eotWarning.tooltip) : '';
+  const hasValidEot =
+    eotWarning !== undefined &&
+    rawEotLabel.length > 0 &&
+    typeof eotWarning.totalDamage === 'number' &&
+    Number.isFinite(eotWarning.totalDamage) &&
+    safeInt(eotWarning.totalDamage, 0) > 0;
+  const resolvedEotTip =
+    hasValidEot && eotWarning !== undefined
+      ? formatEotBadgeTooltip(eotWarning, rawEotTooltip)
+      : '';
+  const eotSummaryAria = resolvedEotTip.length > 0 ? `，${resolvedEotTip}` : '';
   const baseTitle =
     affixDetails.length > 0
       ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
       : `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）`;
   const titleParts: string[] = [baseTitle];
+  if (activeMatchupTooltip.length > 0) {
+    titleParts.push(activeMatchupTooltip);
+  }
   if (combinedForecastTip.length > 0) {
     titleParts.push(combinedForecastTip);
   }
-  if (eotTooltip.length > 0) {
-    titleParts.push(eotTooltip);
+  if (resolvedEotTip.length > 0) {
+    titleParts.push(resolvedEotTip);
   }
   slot.button.setAttribute(
     'aria-label',
-    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}${eotSummaryAria}`,
+    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${activeMatchupAria}${forecastSummaryAria}${eotSummaryAria}`,
   );
   slot.button.title = titleParts.join(' · ');
   slot.wrap.className = isFainted
@@ -2071,11 +2697,25 @@ function updatePartySlot(
     slot.wrap.removeAttribute('aria-label');
   }
   slot.activeSeal.hidden = !unit.isActive;
+  if (activeMatchup !== null) {
+    const nextActiveMatchupKey = `${activeMatchup.kind}|${activeMatchup.tip}`;
+    if (slot.activeMatchupKey !== nextActiveMatchupKey) {
+      slot.activeMatchupKey = nextActiveMatchupKey;
+      slot.activeMatchupBadge.hidden = false;
+      slot.activeMatchupBadge.className = `nc-active-matchup-badge nc-active-matchup-badge--${activeMatchup.kind} nc-num`;
+      slot.activeMatchupBadge.textContent = activeMatchup.label;
+      slot.activeMatchupBadge.title = activeMatchup.tip;
+      slot.activeMatchupBadge.setAttribute('aria-label', activeMatchup.tip);
+    }
+  } else {
+    clearPartySlotActiveMatchupBadge(slot);
+  }
   slot.emptyLabel.hidden = true;
   slot.contentWrap.style.display = 'flex';
 
   // 32x32 live procedural creature portrait (memoized to avoid redundant per-step canvas redraws)
-  const affixKey = safeAffixes.map((a) => a.id).join(',');
+  const affixIds = safeAffixes.map((a) => a.id);
+  const affixKey = affixIds.join(',');
   const nextPortraitKey = `${unit.speciesId}|${unit.clan}|${unit.element}|${affixKey}|${unit.isBoss ? 1 : 0}@${dpr}`;
   if (slot.portraitKey !== nextPortraitKey) {
     slot.portraitKey = nextPortraitKey;
@@ -2088,7 +2728,7 @@ function updatePartySlot(
           speciesId: unit.speciesId,
           clan: unit.clan,
           element: unit.element,
-          affixes: safeAffixes.map((a) => a.id),
+          affixes: affixIds,
           isBoss: unit.isBoss,
           facing: 'right',
         },
@@ -2165,6 +2805,9 @@ function updatePartySlot(
             : 'nc-affix-chip nc-affix-chip--more nc-num',
           `+${extraCount}词`,
         );
+        if (hasHiddenCursed) {
+          moreChip.dataset.cursedGlyph = '▼';
+        }
         moreChip.title = fullTooltip;
         moreChip.setAttribute(
           'aria-label',
@@ -2332,16 +2975,8 @@ function updatePartySlot(
   }
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
-  const rawEotLabel = eotWarning !== undefined ? sanitizePopoverCopy(eotWarning.badgeLabel) : '';
-  if (
-    eotWarning !== undefined &&
-    rawEotLabel.length > 0 &&
-    typeof eotWarning.totalDamage === 'number' &&
-    Number.isFinite(eotWarning.totalDamage) &&
-    safeInt(eotWarning.totalDamage, 0) > 0
-  ) {
+  if (hasValidEot && eotWarning !== undefined) {
     const isEotLethal = eotWarning.lethalRisk === true;
-    const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
     const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
     if (slot.eotWarningKey !== nextEotKey) {
       slot.eotWarningKey = nextEotKey;
@@ -2362,7 +2997,7 @@ function updatePartySlot(
 
   // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
   const validStatuses = (Array.isArray(unit.statuses) ? unit.statuses : []).filter(
-    (st) =>
+    (st): st is NonNullable<UnitView['statuses']>[number] =>
       st != null &&
       typeof st === 'object' &&
       typeof st.shortLabel === 'string' &&
@@ -2390,16 +3025,18 @@ function updatePartySlot(
     `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}|m:${maxVisibleStatusChips}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
-    const formatChipText = (st: (typeof validStatuses)[number]): string => {
+    const formatChipDisplay = (
+      st: (typeof validStatuses)[number],
+    ): { readonly text: string; readonly decayArrow: boolean } => {
       const label = st.shortLabel.trim();
       const stacks = Math.floor(st.stacks);
       if (st.id === 'seal' && (clanTelemetry?.sealSlow ?? 0) > 0) {
-        return `${label}${stacks}↓`;
+        return { text: `${label}${stacks}`, decayArrow: true };
       }
       if (st.id === 'ember' && emberBonusPct > 0) {
-        return `${label}${stacks}+${emberBonusPct}%`;
+        return { text: `${label}${stacks}+${emberBonusPct}%`, decayArrow: false };
       }
-      return `${label}${stacks}`;
+      return { text: `${label}${stacks}`, decayArrow: false };
     };
     const describeStatus = (st: (typeof validStatuses)[number]): string => {
       const label = st.shortLabel.trim();
@@ -2444,18 +3081,24 @@ function updatePartySlot(
       readonly id: string;
       readonly tone: string;
       readonly text: string;
+      readonly decayArrow: boolean;
       readonly title: string;
-    }> = validStatuses.map((st) => ({
-      id: st.id,
-      tone: st.tone,
-      text: formatChipText(st),
-      title: describeStatus(st),
-    }));
+    }> = validStatuses.map((st) => {
+      const formatted = formatChipDisplay(st);
+      return {
+        id: st.id,
+        tone: st.tone,
+        text: formatted.text,
+        decayArrow: formatted.decayArrow,
+        title: describeStatus(st),
+      };
+    });
     if (!hasEmberStatus && emberBonusPct > 0) {
       displayChips.unshift({
         id: 'ember_bonus',
         tone: 'ember',
         text: `燃+${emberBonusPct}%`,
+        decayArrow: false,
         title: `残薪增伤 +${emberBonusPct}%（按已损气血与烬层累加）`,
       });
     }
@@ -2477,8 +3120,13 @@ function updatePartySlot(
         const chip = createEl(
           'span',
           `nc-status-badge nc-status-badge--${item.tone} nc-num`,
-          item.text,
         );
+        if (item.decayArrow) {
+          chip.appendChild(createEl('span', undefined, item.text));
+          chip.appendChild(createEl('span', 'nc-status-decay-arrow', '↓'));
+        } else {
+          chip.textContent = item.text;
+        }
         chip.title = item.title;
         chip.setAttribute('aria-label', item.title);
         slot.statusPillsWrap.appendChild(chip);
@@ -2558,92 +3206,131 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
   }
 }
 
-export function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
+interface MinimapCellsScanScratch {
+  hash: number;
+  legendFlags: number;
+}
+
+const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, legendFlags: 0 };
+
+export function hashMinimapCells(
+  cells: readonly DungeonView['cells'][number][],
+  width?: number,
+  height?: number,
+): number {
+  scanMinimapCellsInto(cells, minimapCellsScanScratch, width, height);
+  return minimapCellsScanScratch.hash;
+}
+
+function scanMinimapCellsInto(
+  cells: readonly DungeonView['cells'][number][],
+  out: MinimapCellsScanScratch,
+  width?: number,
+  height?: number,
+): void {
   let h = 0x811c9dc5;
-  for (let i = 0; i < cells.length; i += 1) {
+  let legendFlags = 0;
+  if (!Array.isArray(cells)) {
+    out.hash = h >>> 0;
+    out.legendFlags = 0;
+    return;
+  }
+  const hasCols = width !== undefined;
+  const hasRows = height !== undefined;
+  const cols = hasCols ? safeInt(width, 1) : 0;
+  const rows = hasRows ? safeInt(height, 1) : 0;
+  if (hasCols && hasRows) {
+    const totalCells = cols * rows;
+    if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
+      out.hash = h >>> 0;
+      out.legendFlags = 0;
+      return;
+    }
+  }
+  // When bounded by cols * rows <= MAX_MINIMAP_CELLS (65536) with cols, rows >= 1,
+  // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
+  // packs both coordinates losslessly into one 32-bit FNV-1a mix.
+  const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
+  for (let i = 0, len = cells.length; i < len; i += 1) {
     const c = cells[i];
-    if (!c) continue;
-    const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
-    const markerCode = encodeMinimapMarkerCode(c.marker);
-    // 26-bit non-overlapping packing (zero allocation, fits positive 31-bit Smi):
+    if (
+      c == null ||
+      typeof c !== 'object' ||
+      !Number.isInteger(c.x) ||
+      !Number.isInteger(c.y) ||
+      c.x < 0 ||
+      c.y < 0 ||
+      (hasCols && c.x >= cols) ||
+      (hasRows && c.y >= rows)
+    ) {
+      continue;
+    }
+    const fog = c.fog;
+    const fogCode = fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
+    const marker: string | undefined = c.marker;
+    const markerCode =
+      marker === undefined || marker === 'none' || marker === ''
+        ? 0
+        : encodeMinimapMarkerCode(marker);
+    if (fogCode !== 0 && markerCode >= 7 && markerCode <= 16) {
+      if (markerCode === 7) {
+        legendFlags |= MINIMAP_LEGEND_VAULT;
+      } else if (markerCode === 8) {
+        legendFlags |= MINIMAP_LEGEND_TRAP;
+      } else if (markerCode === 9) {
+        legendFlags |= MINIMAP_LEGEND_ALTAR;
+      } else if (markerCode === 10 || markerCode === 16) {
+        legendFlags |= MINIMAP_LEGEND_ELITE;
+      } else if (markerCode === 11) {
+        legendFlags |= MINIMAP_LEGEND_SECRET;
+      }
+    }
+    // Zero-allocation FNV-1a over full integer x/y (no & 255 aliasing) + 10-bit flags:
     // bit 0: chasing, bit 1: walkable, bits 2..6: marker (5-bit, 0..31),
-    // bits 7..8: fog (2-bit), bit 9: hasLantern, bits 10..17: y, bits 18..25: x
-    const packed =
-      ((c.x & 255) << 18) |
-      ((c.y & 255) << 10) |
+    // bits 7..8: fog (2-bit), bit 9: hasLantern
+    const flags =
       (c.hasLantern ? 512 : 0) |
       (fogCode << 7) |
       ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
-    h ^= packed;
+    if (bounded16) {
+      h ^= (c.x << 16) | c.y;
+      h = Math.imul(h, 0x01000193);
+    } else {
+      const xLo = c.x | 0;
+      const yLo = c.y | 0;
+      h ^= xLo;
+      h = Math.imul(h, 0x01000193);
+      if (c.x !== xLo) {
+        h ^= Math.floor(c.x / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
+      h ^= yLo;
+      h = Math.imul(h, 0x01000193);
+      if (c.y !== yLo) {
+        h ^= Math.floor(c.y / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
+    }
+    h ^= flags;
     h = Math.imul(h, 0x01000193);
   }
-  return h >>> 0;
+  out.hash = h >>> 0;
+  out.legendFlags = legendFlags;
 }
 
+// Preserved as the structural end-marker for the R55 hashMinimapCells zero-allocation static contract test.
 function dungeonHasVault(dungeon: DungeonView): boolean {
+  if (!Array.isArray(dungeon.cells)) {
+    return false;
+  }
   for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i]!;
+    const cell = dungeon.cells[i];
     if (
+      cell != null &&
       (cell.fog === 'explored' || cell.fog === 'visible') &&
       (cell.marker as string) === 'vault'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasTrap(dungeon: DungeonView): boolean {
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell !== undefined &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'trap'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasAltar(dungeon: DungeonView): boolean {
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell !== undefined &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'altar'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasElite(dungeon: DungeonView): boolean {
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell !== undefined &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'elite' || (cell.marker as string) === 'elite_trial')
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasSecret(dungeon: DungeonView): boolean {
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell !== undefined &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room')
     ) {
       return true;
     }
@@ -2665,9 +3352,69 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '暗室', marker: 'secret', conditionalSecret: true },
 ];
 
+function runBestEffort(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Best-effort teardown step.
+  }
+}
+
+function clearChildrenSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  try {
+    if (typeof el.replaceChildren === 'function') {
+      el.replaceChildren();
+      return;
+    }
+  } catch {
+    // Fall through to textContent fallback.
+  }
+  try {
+    el.textContent = '';
+  } catch {
+    // Best-effort child clearing.
+  }
+}
+
+function removeElementSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  let removed = false;
+  try {
+    if (typeof el.remove === 'function') {
+      el.remove();
+      removed = true;
+    }
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    try {
+      const parent = el.parentNode;
+      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
+        parent.removeChild(el);
+      }
+    } catch {
+      // Best-effort DOM removal fallback.
+    }
+  }
+}
+
 function releaseCanvas(canvas: HTMLCanvasElement): void {
-  canvas.width = 0;
-  canvas.height = 0;
+  try {
+    canvas.width = 0;
+  } catch {
+    // Best-effort canvas teardown.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Best-effort canvas teardown.
+  }
 }
 
 function buildMinimapLegend(): {
@@ -2765,7 +3512,22 @@ export function mountHud(
   let hasRenderedRelics = false;
   let hasRenderedParty = false;
   let lastPartyUnits: readonly UnitView[] = [];
-  let lastMinimapSignature = '';
+  let lastActiveMatchupCtx: ActiveBattleMatchupContext | null = null;
+  let lastSynergyStripWasUnmeasured = false;
+  let pendingSynergyOverflowRafId: number | null = null;
+  let needsSynergyOverflowSync = false;
+  let needsRelicOverflowSync = false;
+  let lastRelicListWasUnmeasured = false;
+  let hasRenderedMinimap = false;
+  let lastMinimapFloor = -1;
+  let lastMinimapGridW = Number.NaN;
+  let lastMinimapGridH = Number.NaN;
+  let lastMinimapPlayerX = -1;
+  let lastMinimapPlayerY = -1;
+  let lastMinimapExploredPct: number | undefined = undefined;
+  let lastMinimapChasing = -1;
+  let lastMinimapStairsUnlocked = -1;
+  let lastMinimapCellsHash = 0;
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastFloorThemeRef: FloorThemeView | undefined;
@@ -2785,7 +3547,7 @@ export function mountHud(
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
   let lastRenderedRelicPopoverId: string | null = null;
-  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = [];
+  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
   const synergyButtonByTag = new Map<string, HTMLButtonElement>();
   let hoveredSynergyTag: string | null = null;
   let pinnedSynergyTag: string | null = null;
@@ -2793,6 +3555,14 @@ export function mountHud(
   let lastRelicPanelHasSynergies = false;
   let lastSynergyStripDense = false;
   let lastSynergyStripOverflow = false;
+  let lastSynergyHiddenCount = 0;
+  let lastAuthoritativeSynergyHiddenCount = 0;
+  let lastRelicListOverflow = false;
+  let lastRelicListHiddenCount = 0;
+  let lastMeasuredRelicClientH = 0;
+  let lastMeasuredRelicScrollH = 0;
+  let lastMeasuredSynergyOverflowOrigin: number | null = null;
+  let lastAuthoritativeRelicHiddenCount = 0;
   let currentActiveDownsides: readonly RelicView[] = [];
   let lastRelicDownsideKey = 'hidden';
   let hoveredDownsideLedger = false;
@@ -2800,9 +3570,17 @@ export function mountHud(
   let lastRenderedDownsideLedger = false;
   let lastRenderedRelicPopoverContentKey = '';
   let lastTopBarKey = '';
+  let lastAudioMixerKey = '';
+  let lastAudioMuted = false;
+  let mixerOpen = false;
+  let mixerMasterPct = volumeToPct(undefined, DEFAULT_MIXER_MASTER_VOLUME);
+  let mixerSfxPct = volumeToPct(undefined, DEFAULT_MIXER_SFX_VOLUME);
+  let mixerAmbiencePct = volumeToPct(undefined, DEFAULT_MIXER_AMBIENCE_VOLUME);
+  let lastTopBarTurn = Number.NaN;
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
+  let lastBindingCleared = false;
   let lastBindingHeaderKey = '';
   let lastBindingCodexKey = 'hidden';
   let lastConditionPillKey = '';
@@ -2810,6 +3588,8 @@ export function mountHud(
   let lastCoachKey = 'hidden';
   let inspectedPartySlot: number | null = null;
   let lastPartyAffixPopoverKey = '';
+  let lastPartyAffixAnchorKey = '';
+  let lastPartyAffixPopLeft = '';
   const lastPartySlotSigs: string[] = Array.from({ length: PARTY_SLOT_COUNT }, () => '');
   let lastInBattleForParty: boolean | null = null;
   let lastSuppressHitFeedback = false;
@@ -2880,15 +3660,680 @@ export function mountHud(
   muteBtn.setAttribute('aria-pressed', 'false');
   muteBtn.textContent = '♪ 音效 [M]';
 
+  const mixerInstanceId = nextAudioMixerInstanceId++;
+  const mixerPopoverId = `nc-audio-mixer-popover-${mixerInstanceId}`;
+
+  const mixerToggleBtn = createEl('button', 'nc-btn nc-audio-mixer-toggle', '调音');
+  mixerToggleBtn.type = 'button';
+  mixerToggleBtn.setAttribute('aria-expanded', 'false');
+  mixerToggleBtn.setAttribute('aria-haspopup', 'dialog');
+  mixerToggleBtn.setAttribute('aria-controls', mixerPopoverId);
+  mixerToggleBtn.setAttribute('aria-label', '打开混音设置');
+  mixerToggleBtn.title = '打开混音设置（主音量 / 音效 / 环境音）';
+
   topRight.appendChild(previewBadge);
   topRight.appendChild(saveBtn);
   topRight.appendChild(codexBtn);
   topRight.appendChild(motionBtn);
   topRight.appendChild(muteBtn);
+  topRight.appendChild(mixerToggleBtn);
 
   topBar.appendChild(topLeft);
   topBar.appendChild(topRight);
   root.appendChild(topBar);
+
+  // Compact Top-Right Audio Mixer Popover (hidden by default; anchored below topbar right edge)
+  const mixerPopover = createEl('div', 'nc-audio-mixer-popover nc-panel-frame');
+  mixerPopover.id = mixerPopoverId;
+  mixerPopover.setAttribute('id', mixerPopoverId);
+  mixerPopover.setAttribute('role', 'dialog');
+  mixerPopover.setAttribute('aria-label', '混音设置');
+  mixerPopover.hidden = true;
+
+  const mixerHead = createEl('div', 'nc-audio-mixer-head');
+  const mixerTitle = createEl('span', 'nc-audio-mixer-title', '夜庭混音');
+  const mixerHeadActions = createEl('div', 'nc-audio-mixer-head-actions');
+
+  const mixerMuteBtn = createEl('button', 'nc-btn nc-audio-mixer-mute', '静音 [M]');
+  mixerMuteBtn.type = 'button';
+  mixerMuteBtn.setAttribute('aria-pressed', 'false');
+  mixerMuteBtn.setAttribute('aria-label', '切换静音状态');
+
+  const mixerCloseBtn = createEl('button', 'nc-btn nc-audio-mixer-close', '×');
+  mixerCloseBtn.type = 'button';
+  mixerCloseBtn.setAttribute('aria-label', '关闭混音设置');
+  mixerCloseBtn.title = '关闭混音设置 [Esc]';
+
+  mixerHeadActions.appendChild(mixerMuteBtn);
+  mixerHeadActions.appendChild(mixerCloseBtn);
+  mixerHead.appendChild(mixerTitle);
+  mixerHead.appendChild(mixerHeadActions);
+
+  interface MixerSliderRefs {
+    readonly row: HTMLDivElement;
+    readonly input: HTMLInputElement;
+    readonly valueEl: HTMLSpanElement;
+    lastSliderPct: number;
+  }
+
+  const buildMixerSliderRow = (
+    channel: 'master' | 'sfx' | 'ambience',
+    labelText: string,
+    initialPct: number,
+  ): MixerSliderRefs => {
+    const clampedInitialPct = clampPct(Math.round(initialPct));
+    const initialPctStr = String(clampedInitialPct);
+    const initialPctLabel = `${clampedInitialPct}%`;
+    const inputId = `nc-audio-mixer-${channel}-${mixerInstanceId}`;
+    const row = createEl('div', 'nc-audio-mixer-row');
+    const label = createEl('label', 'nc-audio-mixer-label', labelText);
+    label.htmlFor = inputId;
+    label.setAttribute('for', inputId);
+
+    const input = createEl('input', 'nc-audio-mixer-slider');
+    input.id = inputId;
+    input.setAttribute('id', inputId);
+    input.type = 'range';
+    input.setAttribute('type', 'range');
+    input.min = '0';
+    input.max = '100';
+    input.step = '1';
+    input.value = initialPctStr;
+    input.setAttribute('min', '0');
+    input.setAttribute('max', '100');
+    input.setAttribute('step', '1');
+    input.setAttribute('aria-label', labelText);
+    input.setAttribute('aria-valuemin', '0');
+    input.setAttribute('aria-valuemax', '100');
+    input.setAttribute('aria-valuenow', initialPctStr);
+    input.setAttribute('aria-valuetext', initialPctLabel);
+    setCssCustomProperty(input, '--nc-slider-pct', initialPctLabel);
+    input.dataset.mixerChannel = channel;
+
+    const valueEl = createEl('span', 'nc-audio-mixer-val nc-num', initialPctLabel);
+    valueEl.dataset.mixerValue = channel;
+
+    row.appendChild(label);
+    row.appendChild(input);
+    row.appendChild(valueEl);
+    return { row, input, valueEl, lastSliderPct: clampedInitialPct };
+  };
+
+  const mixerRows = createEl('div', 'nc-audio-mixer-rows');
+  const masterSliderRow = buildMixerSliderRow('master', '主音量', mixerMasterPct);
+  const sfxSliderRow = buildMixerSliderRow('sfx', '音效', mixerSfxPct);
+  const ambienceSliderRow = buildMixerSliderRow('ambience', '环境音', mixerAmbiencePct);
+  mixerRows.appendChild(masterSliderRow.row);
+  mixerRows.appendChild(sfxSliderRow.row);
+  mixerRows.appendChild(ambienceSliderRow.row);
+
+  mixerPopover.appendChild(mixerHead);
+  mixerPopover.appendChild(mixerRows);
+  root.appendChild(mixerPopover);
+
+  function applyMixerSliderDom(refs: MixerSliderRefs, pct: number): void {
+    const clampedPct = clampPct(Math.round(pct));
+    const pctStr = String(clampedPct);
+    const pctLabel = `${clampedPct}%`;
+    refs.input.value = pctStr;
+    refs.input.setAttribute('aria-valuenow', pctStr);
+    refs.input.setAttribute('aria-valuetext', pctLabel);
+    refs.valueEl.textContent = pctLabel;
+    if (refs.lastSliderPct !== clampedPct) {
+      refs.lastSliderPct = clampedPct;
+      setCssCustomProperty(refs.input, '--nc-slider-pct', pctLabel);
+    }
+  }
+
+  function syncAudioMixerDom(
+    muted: boolean,
+    masterPct: number,
+    sfxPct: number,
+    ambiencePct: number,
+  ): void {
+    lastAudioMuted = muted;
+    mixerMasterPct = masterPct;
+    mixerSfxPct = sfxPct;
+    mixerAmbiencePct = ambiencePct;
+
+    if (mixerPopover.hidden !== !mixerOpen) {
+      mixerPopover.hidden = !mixerOpen;
+    }
+    setElementClass(mixerPopover, 'nc-audio-mixer-popover--muted', muted);
+    setElementClass(root, 'nc-hud--mixer-open', mixerOpen);
+
+    const nextToggleClass = mixerOpen
+      ? 'nc-btn nc-audio-mixer-toggle nc-btn--active'
+      : 'nc-btn nc-audio-mixer-toggle';
+    if (mixerToggleBtn.className !== nextToggleClass) {
+      mixerToggleBtn.className = nextToggleClass;
+    }
+    mixerToggleBtn.setAttribute('aria-expanded', mixerOpen ? 'true' : 'false');
+    mixerToggleBtn.setAttribute('aria-label', mixerOpen ? '关闭混音设置' : '打开混音设置');
+
+    const nextMuteText = muted ? '✕ 已静音 [M]' : '静音 [M]';
+    const nextMuteClass = muted
+      ? 'nc-btn nc-audio-mixer-mute nc-btn--active'
+      : 'nc-btn nc-audio-mixer-mute';
+    if (mixerMuteBtn.textContent !== nextMuteText) {
+      mixerMuteBtn.textContent = nextMuteText;
+    }
+    if (mixerMuteBtn.className !== nextMuteClass) {
+      mixerMuteBtn.className = nextMuteClass;
+    }
+    mixerMuteBtn.setAttribute('aria-pressed', String(muted));
+
+    applyMixerSliderDom(masterSliderRow, masterPct);
+    applyMixerSliderDom(sfxSliderRow, sfxPct);
+    applyMixerSliderDom(ambienceSliderRow, ambiencePct);
+  }
+
+  const mixerFocusables: readonly HTMLElement[] = [
+    mixerMuteBtn,
+    mixerCloseBtn,
+    masterSliderRow.input,
+    sfxSliderRow.input,
+    ambienceSliderRow.input,
+  ];
+
+  const containerOwnerDoc: Document | null = (() => {
+    try {
+      const owner = (container as { readonly ownerDocument?: unknown }).ownerDocument;
+      return owner !== null && owner !== undefined && typeof owner === 'object'
+        ? (owner as Document)
+        : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  function getActiveElementSafe(): Element | null {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    if (liveDoc !== null) {
+      try {
+        const active = liveDoc.activeElement;
+        if (active != null) {
+          return active;
+        }
+      } catch {
+        // Fall through to container.ownerDocument fallback.
+      }
+    }
+    let liveOwnerDoc: Document | null = null;
+    try {
+      const rawOwner = (container as { readonly ownerDocument?: unknown }).ownerDocument;
+      if (rawOwner !== null && rawOwner !== undefined && typeof rawOwner === 'object') {
+        liveOwnerDoc = rawOwner as Document;
+      }
+    } catch {
+      liveOwnerDoc = null;
+    }
+    const fallbackDoc = liveOwnerDoc ?? containerOwnerDoc;
+    if (fallbackDoc !== null && fallbackDoc !== liveDoc) {
+      try {
+        return fallbackDoc.activeElement ?? null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function focusSafe(el: unknown): boolean {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return false;
+    }
+    try {
+      const fn = (el as { readonly focus?: unknown }).focus;
+      if (typeof fn !== 'function') {
+        return false;
+      }
+      (fn as () => void).call(el);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function blurSafe(el: unknown): void {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return;
+    }
+    try {
+      const fn = (el as { readonly blur?: unknown }).blur;
+      if (typeof fn === 'function') {
+        (fn as () => void).call(el);
+      }
+    } catch {
+      // Ignore hostile blur() implementations.
+    }
+  }
+
+  function isIndexableCollection(value: unknown): value is ArrayLike<unknown> {
+    if (value === null || value === undefined || typeof value !== 'object') {
+      return false;
+    }
+    try {
+      const candidate = value as { length?: unknown; [Symbol.iterator]?: unknown };
+      return (
+        typeof candidate.length === 'number' &&
+        Number.isFinite(candidate.length) &&
+        candidate.length >= 0 &&
+        typeof candidate[Symbol.iterator] === 'function'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function safeGetCollectionLength(list: ArrayLike<unknown>): number {
+    try {
+      const len = list.length;
+      return typeof len === 'number' && Number.isFinite(len) && len > 0 ? len : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function safeGetCollectionItem(list: ArrayLike<unknown>, index: number): unknown {
+    try {
+      return list[index];
+    } catch {
+      return undefined;
+    }
+  }
+
+  function safeGetAttributeRaw(node: unknown, name: string): unknown {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    try {
+      const fn = (node as { readonly getAttribute?: unknown }).getAttribute;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return (fn as (attr: string) => unknown).call(node, name);
+    } catch {
+      return null;
+    }
+  }
+
+  function safeClosest(el: unknown, selector: string): unknown {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    try {
+      const fn = (el as { readonly closest?: unknown }).closest;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return (fn as (sel: string) => unknown).call(el, selector) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isNonElementNode(node: unknown): boolean {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return true;
+    }
+    if (
+      (typeof document !== 'undefined' && document !== null && node === document) ||
+      (containerOwnerDoc !== null && node === containerOwnerDoc)
+    ) {
+      return true;
+    }
+    try {
+      const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+      return typeof nodeType === 'number' && nodeType !== 1;
+    } catch {
+      return false;
+    }
+  }
+
+  function getNextParentSafe(node: unknown): unknown {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    try {
+      const parentNode = (node as { readonly parentNode?: unknown }).parentNode;
+      if (parentNode !== undefined) {
+        return parentNode;
+      }
+    } catch {
+      // Fall through to parentElement.
+    }
+    try {
+      return (node as { readonly parentElement?: unknown }).parentElement ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function getComputedStyleSafe(node: unknown): CSSStyleDeclaration | null {
+    if (typeof window === 'undefined' || window === null) {
+      return null;
+    }
+    try {
+      const fn = window.getComputedStyle;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return fn.call(window, node as Element) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isCssHiddenKeyword(raw: unknown, keyword: 'none' | 'hidden'): boolean {
+    if (raw === keyword) {
+      return true;
+    }
+    if (typeof raw !== 'string' || raw.length === 0) {
+      return false;
+    }
+    return raw.trim().toLowerCase() === keyword;
+  }
+
+  function isNodeSelfHidden(node: unknown, checkComputed = true): boolean {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return true;
+    }
+    try {
+      if ((node as { readonly hidden?: unknown }).hidden === true) {
+        return true;
+      }
+    } catch {
+      // Continue checking attributes/styles independently.
+    }
+    const hiddenAttr = safeGetAttributeRaw(node, 'hidden');
+    if (hiddenAttr !== null && hiddenAttr !== undefined) {
+      return true;
+    }
+    if (safeGetAttributeRaw(node, 'aria-hidden') === 'true') {
+      return true;
+    }
+    let style: { readonly display?: unknown; readonly visibility?: unknown } | null | undefined;
+    try {
+      style = (
+        node as {
+          readonly style?: { readonly display?: unknown; readonly visibility?: unknown } | null;
+        }
+      ).style;
+    } catch {
+      style = null;
+    }
+    if (style != null) {
+      try {
+        if (isCssHiddenKeyword(style.display, 'none')) {
+          return true;
+        }
+      } catch {
+        // Continue checking inline visibility independently.
+      }
+      try {
+        if (isCssHiddenKeyword(style.visibility, 'hidden')) {
+          return true;
+        }
+      } catch {
+        // Ignore hostile inline visibility getter.
+      }
+    }
+    if (checkComputed) {
+      const computed = getComputedStyleSafe(node);
+      if (computed !== null) {
+        try {
+          if (isCssHiddenKeyword(computed.display, 'none')) {
+            return true;
+          }
+        } catch {
+          // Continue checking computed visibility independently.
+        }
+        try {
+          if (isCssHiddenKeyword(computed.visibility, 'hidden')) {
+            return true;
+          }
+        } catch {
+          // Ignore hostile computed visibility getter.
+        }
+      }
+    }
+    return false;
+  }
+
+  const MAX_OTHER_DIALOG_SCAN_DEPTH = 8;
+  const MAX_OTHER_DIALOG_SCAN_NODES = 64;
+  interface DialogScanBranch {
+    readonly nodes: unknown[];
+    readonly depths: number[];
+    head: number;
+  }
+  const dialogScanBranches: DialogScanBranch[] = [];
+
+  function isDialogElementHidden(el: unknown, stopAt: unknown = container): boolean {
+    if (isNonElementNode(el)) {
+      return true;
+    }
+    if (isNodeSelfHidden(el, true)) {
+      return true;
+    }
+    if (safeClosest(el, '[hidden]') != null) {
+      return true;
+    }
+    let cur: unknown = getNextParentSafe(el);
+    let hops = 0;
+    while (
+      cur !== null &&
+      cur !== undefined &&
+      cur !== stopAt &&
+      !isNonElementNode(cur) &&
+      hops < 64
+    ) {
+      if (isNodeSelfHidden(cur, true)) {
+        return true;
+      }
+      cur = getNextParentSafe(cur);
+      hops += 1;
+    }
+    return false;
+  }
+
+  function isExternalDialogHidden(el: unknown): boolean {
+    if (isNonElementNode(el)) {
+      return true;
+    }
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected === false) {
+        return true;
+      }
+    } catch {
+      // Ignore hostile isConnected getter.
+    }
+    return isDialogElementHidden(el, null);
+  }
+
+  function hasInContainerVisibleDialog(): boolean {
+    let containerChildren: unknown;
+    try {
+      containerChildren = (container as { readonly children?: unknown }).children;
+    } catch {
+      containerChildren = null;
+    }
+    const containerChildrenLen = isIndexableCollection(containerChildren)
+      ? safeGetCollectionLength(containerChildren)
+      : 0;
+    if (isIndexableCollection(containerChildren) && containerChildrenLen > 0) {
+      let activeBranchCount = 0;
+      try {
+        for (
+          let i = 0;
+          i < containerChildrenLen && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
+          i += 1
+        ) {
+          const child = safeGetCollectionItem(containerChildren, i);
+          if (
+            child === null ||
+            child === undefined ||
+            typeof child !== 'object' ||
+            child === root ||
+            child === relicToastLayer ||
+            child === mixerPopover
+          ) {
+            continue;
+          }
+          let branch = dialogScanBranches[activeBranchCount];
+          if (branch === undefined) {
+            branch = { nodes: [], depths: [], head: 0 };
+            dialogScanBranches[activeBranchCount] = branch;
+          } else {
+            branch.nodes.length = 0;
+            branch.depths.length = 0;
+            branch.head = 0;
+          }
+          branch.nodes.push(child);
+          branch.depths.push(0);
+          activeBranchCount += 1;
+        }
+        if (activeBranchCount === 0) {
+          return false;
+        }
+        let remaining = MAX_OTHER_DIALOG_SCAN_NODES;
+        let hasActiveBranch = true;
+        while (remaining > 0 && hasActiveBranch) {
+          hasActiveBranch = false;
+          for (let b = 0; b < activeBranchCount && remaining > 0; b += 1) {
+            const branch = dialogScanBranches[b]!;
+            if (branch.head >= branch.nodes.length) {
+              continue;
+            }
+            const node = branch.nodes[branch.head];
+            const depth = branch.depths[branch.head]!;
+            branch.nodes[branch.head] = undefined;
+            branch.head += 1;
+            remaining -= 1;
+
+            if (!isNodeSelfHidden(node, false)) {
+              if (safeGetAttributeRaw(node, 'role') === 'dialog') {
+                if (!isDialogElementHidden(node, container)) {
+                  return true;
+                }
+              } else if (
+                depth < MAX_OTHER_DIALOG_SCAN_DEPTH &&
+                branch.nodes.length - branch.head < remaining
+              ) {
+                let branchChildren: unknown;
+                try {
+                  branchChildren = (node as { readonly children?: unknown }).children;
+                } catch {
+                  branchChildren = null;
+                }
+                if (isIndexableCollection(branchChildren)) {
+                  const branchChildrenLen = safeGetCollectionLength(branchChildren);
+                  for (
+                    let c = 0;
+                    c < branchChildrenLen && branch.nodes.length - branch.head < remaining;
+                    c += 1
+                  ) {
+                    const childNode = safeGetCollectionItem(branchChildren, c);
+                    if (
+                      childNode !== null &&
+                      childNode !== undefined &&
+                      typeof childNode === 'object' &&
+                      childNode !== root &&
+                      childNode !== relicToastLayer &&
+                      childNode !== mixerPopover
+                    ) {
+                      branch.nodes.push(childNode);
+                      branch.depths.push(depth + 1);
+                    }
+                  }
+                }
+              }
+            }
+            if (branch.head < branch.nodes.length) {
+              hasActiveBranch = true;
+            }
+          }
+        }
+        return false;
+      } finally {
+        for (let b = 0; b < activeBranchCount; b += 1) {
+          const branch = dialogScanBranches[b]!;
+          branch.nodes.length = 0;
+          branch.depths.length = 0;
+          branch.head = 0;
+        }
+      }
+    }
+    let dialogs: unknown = null;
+    try {
+      const qsa = (container as { readonly querySelectorAll?: unknown }).querySelectorAll;
+      if (typeof qsa === 'function') {
+        dialogs = (qsa as (sel: string) => unknown).call(container, '[role="dialog"]');
+      }
+    } catch {
+      dialogs = null;
+    }
+    if (dialogs === null || dialogs === undefined || typeof dialogs !== 'object') {
+      return false;
+    }
+    const dialogsLen = safeGetCollectionLength(dialogs as ArrayLike<unknown>);
+    for (let i = 0; i < dialogsLen; i += 1) {
+      const el = safeGetCollectionItem(dialogs as ArrayLike<unknown>, i);
+      if (
+        el !== null &&
+        el !== undefined &&
+        typeof el === 'object' &&
+        el !== mixerPopover &&
+        !isDialogElementHidden(el, container)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasOtherVisibleDialog(): boolean {
+    if (hasInContainerVisibleDialog()) {
+      return true;
+    }
+    const activeEl = getActiveElementSafe();
+    const activeDlg = safeClosest(activeEl, '[role="dialog"]');
+    if (activeDlg !== null && activeDlg !== mixerPopover && !isExternalDialogHidden(activeDlg)) {
+      return true;
+    }
+    return false;
+  }
+
+  function setMixerOpen(
+    nextOpen: boolean,
+    opts?: { readonly playSound?: boolean; readonly restoreFocus?: boolean },
+  ): void {
+    if (destroyed || mixerOpen === nextOpen) {
+      return;
+    }
+    if (nextOpen && (hasOtherVisibleDialog() || handlers?.isGlobalHotkeyBlocked?.('m') === true)) {
+      return;
+    }
+    mixerOpen = nextOpen;
+    lastAudioMixerKey =
+      `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    syncAudioMixerDom(lastAudioMuted, mixerMasterPct, mixerSfxPct, mixerAmbiencePct);
+    if (!nextOpen) {
+      handlers?.onCommitAudioPreferences?.();
+    }
+    if (opts?.playSound === true) {
+      handlers?.onUiSound?.('focus');
+    }
+    if (nextOpen) {
+      focusSafe(masterSliderRow.input);
+    } else if (!opts?.restoreFocus || !focusSafe(mixerToggleBtn)) {
+      const activeEl = getActiveElementSafe();
+      if (activeEl !== null && isTargetContainedIn(mixerPopover, activeEl)) {
+        blurSafe(activeEl);
+      }
+    }
+  }
 
   // Subtle single-line live event whisper anchored top-left beneath topbar (hidden when empty)
   const whisperBar = createEl('div', 'nc-whisper-bar');
@@ -2908,6 +4353,18 @@ export function mountHud(
   coachStrip.appendChild(coachText);
   coachStrip.appendChild(coachDismissBtn);
   root.appendChild(coachStrip);
+
+  // Discoverable, clickable battle-entrance fast-skip pill (standalone class, bottom-right bay, transition-only)
+  const entranceSkipHintBtn = createEl(
+    'button',
+    'nc-entrance-skip-hint',
+    '» [Space] / 点击跳过',
+  );
+  entranceSkipHintBtn.type = 'button';
+  entranceSkipHintBtn.hidden = true;
+  entranceSkipHintBtn.setAttribute('aria-label', '按 Space、Enter、Esc 或点击跳过遇敌入场动画');
+  entranceSkipHintBtn.title = '按 [Space] / [Enter] / [Esc] 或点击立刻跳过入场；直接按招式键可跳过并立即出招';
+  root.appendChild(entranceSkipHintBtn);
 
   // =========================================================================
   // 2. Top-Right Minimap Panel
@@ -2969,7 +4426,7 @@ export function mountHud(
     floorTheme: FloorThemeView | undefined,
   ): void {
     const validTheme =
-      floorTheme !== undefined &&
+      floorTheme != null &&
       typeof floorTheme.chipLabel === 'string' &&
       floorTheme.chipLabel.trim().length > 0
         ? floorTheme
@@ -2999,16 +4456,16 @@ export function mountHud(
       return;
     }
 
-    const themeChipLabel = validTheme?.chipLabel.trim() ?? '';
-    const themeTitle = validTheme?.title.trim() ?? '';
-    const themeDetail = validTheme?.detail.trim() ?? '';
+    const themeChipLabel = safeTrim(validTheme?.chipLabel);
+    const themeTitle = safeTrim(validTheme?.title);
+    const themeDetail = safeTrim(validTheme?.detail);
     const themeTone: FloorThemeTone =
       validTheme !== undefined &&
       Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, validTheme.tone)
         ? validTheme.tone
         : 'neutral';
-    const themeRuleId = validTheme?.ruleId ?? '';
-    const themeTidePhase = validTheme?.tidePhase ?? '';
+    const themeRuleId = typeof validTheme?.ruleId === 'string' ? validTheme.ruleId : '';
+    const themeTidePhase = typeof validTheme?.tidePhase === 'string' ? validTheme.tidePhase : '';
     const themeSig =
       validTheme !== undefined
         ? `${themeRuleId}|${safeInt(validTheme.turn, 0)}|${themeChipLabel}|${themeTone}|${themeTitle}|${themeDetail}|${themeTidePhase}`
@@ -3047,7 +4504,7 @@ export function mountHud(
         : stairsStatus === 'locked_boss'
           ? '石阶·镇守锁'
           : '石阶·未寻';
-    const rawLabel = telemetry?.stairsLabel?.trim() ?? '';
+    const rawLabel = safeTrim(telemetry?.stairsLabel);
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
     const telemetrySig = telemetry
@@ -3621,6 +5078,10 @@ export function mountHud(
   const lastSkillSlotKeys: string[] = ['', '', ''];
   let lastTargetBtnKey = 'hidden';
   let lastBattleActionsDense = false;
+  let lastBattleCadenceLocked = false;
+  let lastBattleCadenceSweepParity: BattleCadenceSweepParity = 'a';
+  let lastEntranceSkipHintVisible = false;
+  let lastEntranceSkipHintBoss = false;
   let lastPactBtnKey = '';
   let lastFleeBtnKey = '';
   let lastBattleActionHintKey = 'hidden';
@@ -3652,11 +5113,17 @@ export function mountHud(
       return;
     }
     if (lastHighlightedSkillSlot !== null) {
-      skillSlotRefs[lastHighlightedSkillSlot]?.wrap.classList.remove('nc-skill-slot--inspected');
+      const prevWrap = skillSlotRefs[lastHighlightedSkillSlot]?.wrap;
+      if (prevWrap) {
+        setElementClass(prevWrap, 'nc-skill-slot--inspected', false);
+      }
     }
     lastHighlightedSkillSlot = activeSlot;
     if (activeSlot !== null) {
-      skillSlotRefs[activeSlot]?.wrap.classList.add('nc-skill-slot--inspected');
+      const nextWrap = skillSlotRefs[activeSlot]?.wrap;
+      if (nextWrap) {
+        setElementClass(nextWrap, 'nc-skill-slot--inspected', true);
+      }
     }
   }
 
@@ -3670,7 +5137,7 @@ export function mountHud(
     const nextActive = nextVisible && !skillPopover.hidden && inspectedSkillSlot !== null;
     if (nextActive !== lastSkillInspectBtnActive) {
       lastSkillInspectBtnActive = nextActive;
-      skillInspectBtn.classList.toggle('nc-btn--active', nextActive);
+      setElementClass(skillInspectBtn, 'nc-btn--active', nextActive);
       skillInspectBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
     }
   }
@@ -3689,7 +5156,7 @@ export function mountHud(
     const nextActive = nextVisible && !targetPopover.hidden && isTargetInspectorOpen();
     if (nextActive !== lastTargetInspectBtnActive) {
       lastTargetInspectBtnActive = nextActive;
-      targetInspectBtn.classList.toggle('nc-btn--active', nextActive);
+      setElementClass(targetInspectBtn, 'nc-btn--active', nextActive);
       targetInspectBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
     }
   }
@@ -3710,7 +5177,7 @@ export function mountHud(
     if (!targetPopover.hidden || lastTargetPopoverKey !== '') {
       lastTargetPopoverKey = '';
       targetPopover.hidden = true;
-      root.classList.remove('nc-hud--target-open');
+      setElementClass(root, 'nc-hud--target-open', false);
     }
     syncTargetInspectButtonState();
   }
@@ -4172,7 +5639,7 @@ export function mountHud(
     }
     if (targetPopover.hidden) {
       targetPopover.hidden = false;
-      root.classList.add('nc-hud--target-open');
+      setElementClass(root, 'nc-hud--target-open', true);
     }
     lastTargetMemoBattleRef = battle;
     syncTargetInspectButtonState();
@@ -4185,11 +5652,11 @@ export function mountHud(
     if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
       lastSkillPopoverKey = '';
       skillPopover.hidden = true;
-      skillPopover.classList.remove('nc-skill-popover--has-impact');
-      skillPopover.classList.remove('nc-skill-popover--blocked');
-      skillPopover.classList.remove('nc-skill-popover--impact-compact');
+      setElementClass(skillPopover, 'nc-skill-popover--has-impact', false);
+      setElementClass(skillPopover, 'nc-skill-popover--blocked', false);
+      setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
       skillPopImpact.hidden = true;
-      root.classList.remove('nc-hud--skill-open');
+      setElementClass(root, 'nc-hud--skill-open', false);
     }
     syncSkillInspectButtonState();
   }
@@ -4285,7 +5752,7 @@ export function mountHud(
         sk.blockedReason !== undefined &&
         sk.blockedReason !== null &&
         sk.blockedReason.trim().length > 0;
-      skillPopover.classList.toggle('nc-skill-popover--blocked', isBlockedSkill);
+      setElementClass(skillPopover, 'nc-skill-popover--blocked', isBlockedSkill);
       if (isBlockedSkill && sk.blockedReason) {
         const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
         skillPopStatus.hidden = false;
@@ -4297,14 +5764,14 @@ export function mountHud(
         skillPopStatus.title = '';
       }
       if (impact !== undefined) {
-        skillPopover.classList.add('nc-skill-popover--has-impact');
+        setElementClass(skillPopover, 'nc-skill-popover--has-impact', true);
         skillPopImpact.hidden = false;
         skillPopImpactTarget.textContent = impact.targetSummary;
         const rawMatchup = impact.matchupTag?.trim() ?? '';
         const impactTextLen =
           `${impact.targetSummary}${rawMatchup}${impact.effectSummary}`.replace(/\s+/g, '').length;
         const impactCompact = impactTextLen <= 26;
-        skillPopover.classList.toggle('nc-skill-popover--impact-compact', impactCompact);
+        setElementClass(skillPopover, 'nc-skill-popover--impact-compact', impactCompact);
         if (rawMatchup.length > 0) {
           const matchupGlyph =
             impact.matchupTone === 'advantage'
@@ -4323,8 +5790,8 @@ export function mountHud(
         skillPopImpactEffect.textContent = impact.effectSummary;
         skillPopImpactEffect.title = impact.effectSummary;
       } else {
-        skillPopover.classList.remove('nc-skill-popover--has-impact');
-        skillPopover.classList.remove('nc-skill-popover--impact-compact');
+        setElementClass(skillPopover, 'nc-skill-popover--has-impact', false);
+        setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
         skillPopImpact.hidden = true;
         skillPopImpactTarget.textContent = '';
         skillPopImpactMatchup.hidden = true;
@@ -4372,7 +5839,7 @@ export function mountHud(
     }
     if (skillPopover.hidden) {
       skillPopover.hidden = false;
-      root.classList.add('nc-hud--skill-open');
+      setElementClass(root, 'nc-hud--skill-open', true);
     }
     syncInspectedSkillHighlight(inspectedSkillSlot);
     syncSkillInspectButtonState();
@@ -4398,7 +5865,7 @@ export function mountHud(
     const nextActive = nextVisible && !battleLogDrawer.hidden && battleLogOpen;
     if (nextActive !== lastBattleLogBtnActive) {
       lastBattleLogBtnActive = nextActive;
-      battleLogBtn.classList.toggle('nc-btn--active', nextActive);
+      setElementClass(battleLogBtn, 'nc-btn--active', nextActive);
       battleLogBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
     }
   }
@@ -4432,7 +5899,7 @@ export function mountHud(
     battleLogOpen = false;
     if (!battleLogDrawer.hidden) {
       battleLogDrawer.hidden = true;
-      root.classList.remove('nc-hud--log-open');
+      setElementClass(root, 'nc-hud--log-open', false);
     }
     syncBattleLogButtonState();
   }
@@ -4646,7 +6113,7 @@ export function mountHud(
 
     if (battleLogDrawer.hidden) {
       battleLogDrawer.hidden = false;
-      root.classList.add('nc-hud--log-open');
+      setElementClass(root, 'nc-hud--log-open', true);
     }
     syncBattleLogButtonState();
   }
@@ -4695,7 +6162,7 @@ export function mountHud(
       lastPactPopoverKey = '';
       pactPopover.hidden = true;
       pactPopBody.replaceChildren();
-      root.classList.remove('nc-hud--pact-open');
+      setElementClass(root, 'nc-hud--pact-open', false);
     }
   }
 
@@ -4968,7 +6435,7 @@ export function mountHud(
 
     if (pactPopover.hidden) {
       pactPopover.hidden = false;
-      root.classList.add('nc-hud--pact-open');
+      setElementClass(root, 'nc-hud--pact-open', true);
     }
     lastPactMemoBindingRef = binding;
     lastPactMemoActiveAllyAlive = lastPactActiveAllyAlive;
@@ -5016,6 +6483,9 @@ export function mountHud(
   const partySlots: PartySlotRefs[] = [];
   for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
     const slot = buildPartySlot(i, (idx) => {
+      if (destroyed) {
+        return;
+      }
       slot.button.blur();
       handlers?.onSelectPartySlot?.(idx);
     });
@@ -5023,24 +6493,306 @@ export function mountHud(
     partyStrip.appendChild(slot.wrap);
   }
 
+  interface PartyAffixAnchorMeasurement {
+    readonly anchorKey: string;
+    readonly left: string;
+    readonly anchorChanged: boolean;
+  }
+
+  function hasValidPartyAffixes(unit: UnitView | undefined): boolean {
+    return unit != null && Array.isArray(unit.affixes) && unit.affixes.some((a) => a != null);
+  }
+
+  function canInspectPartySlot(
+    unit: UnitView | undefined,
+    isBattlePhase: boolean,
+    alphaReady: boolean,
+  ): boolean {
+    if (unit == null) {
+      return false;
+    }
+    if (hasValidPartyAffixes(unit)) {
+      return true;
+    }
+    if (!isBattlePhase || !alphaReady || safeInt(unit.hp, 0) <= 0) {
+      return false;
+    }
+    const hasForecast =
+      !unit.isActive &&
+      unit.switchForecast != null &&
+      typeof unit.switchForecast === 'object';
+    const hasEot = unit.eotWarning != null && typeof unit.eotWarning === 'object';
+    return hasForecast || hasEot;
+  }
+
+  function measurePartyAffixAnchor(
+    slotIdx: number,
+    isBattleDocked: boolean,
+    forceMeasure = false,
+  ): PartyAffixAnchorMeasurement {
+    const viewportW =
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? Math.round(window.innerWidth)
+        : 1280;
+    const shouldAnchor = viewportW > 960 && !isBattleDocked;
+    const anchorKey = shouldAnchor ? `${slotIdx}@${viewportW}` : 'docked';
+    const anchorChanged = forceMeasure || lastPartyAffixAnchorKey !== anchorKey;
+    const left = anchorChanged
+      ? shouldAnchor
+        ? computePartyAffixPopoverLeft(slotIdx, partySlots[slotIdx]?.wrap, partyStrip)
+        : ''
+      : lastPartyAffixPopLeft;
+    return { anchorKey, left, anchorChanged };
+  }
+
+  function applyBattleCadenceLocked(
+    locked: boolean,
+    sweepParity?: BattleCadenceSweepParity,
+  ): void {
+    const nextLocked = locked === true;
+    if (!nextLocked) {
+      if (!lastBattleCadenceLocked) {
+        return;
+      }
+      lastBattleCadenceLocked = false;
+      lastBattleCadenceSweepParity = 'a';
+      try {
+        setElementClass(battleActions, 'is-cadence-locked', false);
+      } catch {
+        // Guard frozen or throwing classList/className stubs so unlock/destroy never aborts
+      }
+      try {
+        setElementClass(battleActions, 'is-cadence-locked--alt', false);
+      } catch {
+        // Guard frozen or throwing classList/className stubs so unlock/destroy never aborts
+      }
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          delete ds.cadenceLocked;
+          delete ds.cadenceSweep;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof battleActions.removeAttribute === 'function') {
+          battleActions.removeAttribute('data-cadence-locked');
+          battleActions.removeAttribute('data-cadence-sweep');
+        }
+      } catch {
+        // Guard throwing removeAttribute stubs
+      }
+      return;
+    }
+
+    const nextParity: BattleCadenceSweepParity =
+      sweepParity === 'b' ? 'b' : sweepParity === 'a' ? 'a' : lastBattleCadenceSweepParity;
+    if (lastBattleCadenceLocked && lastBattleCadenceSweepParity === nextParity) {
+      return;
+    }
+    const wasLocked = lastBattleCadenceLocked;
+    const parityChanged = !wasLocked || lastBattleCadenceSweepParity !== nextParity;
+    lastBattleCadenceLocked = true;
+    lastBattleCadenceSweepParity = nextParity;
+
+    if (!wasLocked) {
+      try {
+        setElementClass(battleActions, 'is-cadence-locked', true);
+      } catch {
+        // Guard frozen or throwing classList/className stubs
+      }
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.cadenceLocked = 'true';
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof battleActions.setAttribute === 'function') {
+          battleActions.setAttribute('data-cadence-locked', 'true');
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
+      }
+    }
+
+    if (parityChanged) {
+      try {
+        setElementClass(battleActions, 'is-cadence-locked--alt', nextParity === 'b');
+      } catch {
+        // Guard frozen or throwing classList/className stubs
+      }
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.cadenceSweep = nextParity;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof battleActions.setAttribute === 'function') {
+          battleActions.setAttribute('data-cadence-sweep', nextParity);
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
+      }
+    }
+  }
+
+  function applyBattleEntranceSkipHint(visible: boolean, isBoss = false): void {
+    const nextVisible = visible === true;
+    const nextBoss = nextVisible && isBoss === true;
+    if (!nextVisible) {
+      if (!lastEntranceSkipHintVisible) {
+        return;
+      }
+      lastEntranceSkipHintVisible = false;
+      lastEntranceSkipHintBoss = false;
+      try {
+        entranceSkipHintBtn.hidden = true;
+      } catch {
+        // Guard throwing hidden stubs so teardown never aborts
+      }
+      try {
+        setElementClass(root, 'nc-hud--entrance-skip-open', false);
+      } catch {
+        // Guard throwing root classList/className stubs
+      }
+      try {
+        setElementClass(entranceSkipHintBtn, 'nc-entrance-skip-hint--boss', false);
+      } catch {
+        // Guard throwing classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          delete ds.entranceSkipHint;
+          delete ds.entranceBoss;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof entranceSkipHintBtn.removeAttribute === 'function') {
+          entranceSkipHintBtn.removeAttribute('data-entrance-skip-hint');
+          entranceSkipHintBtn.removeAttribute('data-entrance-boss');
+        }
+      } catch {
+        // Guard throwing removeAttribute stubs
+      }
+      return;
+    }
+
+    if (lastEntranceSkipHintVisible && lastEntranceSkipHintBoss === nextBoss) {
+      return;
+    }
+    const wasVisible = lastEntranceSkipHintVisible;
+    const bossChanged = !wasVisible || lastEntranceSkipHintBoss !== nextBoss;
+    lastEntranceSkipHintVisible = true;
+    lastEntranceSkipHintBoss = nextBoss;
+
+    if (!wasVisible) {
+      try {
+        entranceSkipHintBtn.hidden = false;
+      } catch {
+        // Guard throwing hidden stubs
+      }
+      try {
+        setElementClass(root, 'nc-hud--entrance-skip-open', true);
+      } catch {
+        // Guard throwing root classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.entranceSkipHint = 'visible';
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof entranceSkipHintBtn.setAttribute === 'function') {
+          entranceSkipHintBtn.setAttribute('data-entrance-skip-hint', 'visible');
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
+      }
+    }
+
+    if (bossChanged) {
+      try {
+        setElementClass(entranceSkipHintBtn, 'nc-entrance-skip-hint--boss', nextBoss);
+      } catch {
+        // Guard throwing classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          if (nextBoss) {
+            ds.entranceBoss = 'true';
+          } else {
+            delete ds.entranceBoss;
+          }
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (nextBoss) {
+          if (typeof entranceSkipHintBtn.setAttribute === 'function') {
+            entranceSkipHintBtn.setAttribute('data-entrance-boss', 'true');
+          }
+        } else if (typeof entranceSkipHintBtn.removeAttribute === 'function') {
+          entranceSkipHintBtn.removeAttribute('data-entrance-boss');
+        }
+      } catch {
+        // Guard throwing attribute stubs
+      }
+    }
+  }
+
+  function syncInspectedPartySlotClass(activeIdx: number | null): void {
+    const token = 'nc-party-slot--affix-inspected';
+    for (let i = 0; i < partySlots.length; i += 1) {
+      const wrap = partySlots[i]!.wrap;
+      const shouldHave = activeIdx === i;
+      const hasClass = hasElementClass(wrap, token);
+      if (shouldHave !== hasClass) {
+        setElementClass(wrap, token, shouldHave);
+      }
+    }
+  }
+
   function closePartyAffixPopover(): void {
     inspectedPartySlot = null;
     lastPartyAffixMemoSlot = null;
     lastPartyAffixMemoUnitRef = null;
+    syncInspectedPartySlotClass(null);
+    lastPartyAffixAnchorKey = '';
+    if (lastPartyAffixPopLeft !== '') {
+      lastPartyAffixPopLeft = '';
+      setCssCustomProperty(partyStrip, '--nc-party-pop-left', '');
+    }
     if (!partyAffixPopover.hidden || lastPartyAffixPopoverKey !== '') {
       lastPartyAffixPopoverKey = '';
       partyAffixPopover.hidden = true;
       partyAffixPopList.replaceChildren();
-      root.classList.remove('nc-hud--party-affix-open');
+      setElementClass(root, 'nc-hud--party-affix-open', false);
     }
   }
 
-  function syncPartyAffixPopover(): void {
+  function syncPartyAffixPopover(premeasured?: PartyAffixAnchorMeasurement): void {
     if (inspectedPartySlot === null) {
       closePartyAffixPopover();
       return;
     }
-    const unit = lastPartyUnits[inspectedPartySlot];
+    const unit: UnitView | undefined = Array.isArray(lastPartyUnits)
+      ? lastPartyUnits[inspectedPartySlot]
+      : undefined;
     if (!unit) {
       closePartyAffixPopover();
       return;
@@ -5054,6 +6806,17 @@ export function mountHud(
       lastPartyAffixMemoBattlePhase === lastIsPartyBattlePhase &&
       lastPartyAffixMemoAlphaReady === alphaReady
     ) {
+      const fastAnchor =
+        premeasured !== undefined
+          ? premeasured
+          : measurePartyAffixAnchor(inspectedPartySlot, !bindingBar.hidden);
+      if (fastAnchor.anchorChanged) {
+        lastPartyAffixAnchorKey = fastAnchor.anchorKey;
+        if (lastPartyAffixPopLeft !== fastAnchor.left) {
+          lastPartyAffixPopLeft = fastAnchor.left;
+          setCssCustomProperty(partyStrip, '--nc-party-pop-left', fastAnchor.left);
+        }
+      }
       return;
     }
     const safeAffixes = getSafeUnitAffixes(unit.affixes);
@@ -5084,13 +6847,24 @@ export function mountHud(
       return;
     }
 
+    // Phase 1 (Pure Reads): use caller's pre-write measurement when provided, otherwise measure
+    // anchor geometry BEFORE any DOM writes so the browser never suffers Write -> Sync-Read reflow.
+    const anchor =
+      premeasured !== undefined
+        ? premeasured
+        : measurePartyAffixAnchor(inspectedPartySlot, !bindingBar.hidden);
+    const nextAnchorKey = anchor.anchorKey;
+    const anchorChanged = anchor.anchorChanged;
+    const nextLeft = anchor.left;
+
+    // Phase 2 (Batched Writes): apply popover content, visibility, slot highlight, and CSS var.
     const safeUnitId = typeof unit.instanceId === 'string' ? unit.instanceId : '';
     const safeUnitName =
       typeof unit.name === 'string' && unit.name.trim().length > 0
         ? unit.name.trim()
         : `夜兽 ${inspectedPartySlot + 1}`;
     const nextPopKey =
-      `${inspectedPartySlot}\u0000${safeUnitId}\u0000${safeUnitName}\u0000${isFainted ? 1 : 0}\u0000${unit.isActive ? 1 : 0}\u0000${lastIsPartyBattlePhase ? 1 : 0}\u0000${currentBattleHudAlpha >= 1 ? 1 : 0}\u0000` +
+      `${inspectedPartySlot}\u0000${safeUnitId}\u0000${safeUnitName}\u0000${isFainted ? 1 : 0}\u0000${unit.isActive ? 1 : 0}\u0000${lastIsPartyBattlePhase ? 1 : 0}\u0000${alphaReady ? 1 : 0}\u0000` +
       (switchRow !== null
         ? `sw:${switchRow.tone}\u001d${switchRow.tag}\u001d${switchRow.desc}`
         : '') +
@@ -5144,7 +6918,8 @@ export function mountHud(
           `nc-party-affix-pop-tag nc-party-affix-pop-tag--${a.polarity}`,
           `${getSafeAffixPolarityGlyph(a.polarity)} ${a.name} · ${getSafeAffixPolarityLabel(a.polarity)}`,
         );
-        const desc = createEl('span', 'nc-party-affix-pop-desc', a.summary.trim() || a.name);
+        const summaryText = typeof a.summary === 'string' ? a.summary.trim() : '';
+        const desc = createEl('span', 'nc-party-affix-pop-desc', summaryText || a.name);
         row.appendChild(tag);
         row.appendChild(desc);
         rows.push(row);
@@ -5181,7 +6956,15 @@ export function mountHud(
     }
     if (partyAffixPopover.hidden) {
       partyAffixPopover.hidden = false;
-      root.classList.add('nc-hud--party-affix-open');
+      setElementClass(root, 'nc-hud--party-affix-open', true);
+    }
+    syncInspectedPartySlotClass(inspectedPartySlot);
+    if (anchorChanged) {
+      lastPartyAffixAnchorKey = nextAnchorKey;
+      if (lastPartyAffixPopLeft !== nextLeft) {
+        lastPartyAffixPopLeft = nextLeft;
+        setCssCustomProperty(partyStrip, '--nc-party-pop-left', nextLeft);
+      }
     }
     lastPartyAffixMemoSlot = inspectedPartySlot;
     lastPartyAffixMemoUnitRef = unit;
@@ -5200,9 +6983,15 @@ export function mountHud(
   relicDownsideBadge.hidden = true;
   relicDownsideBadge.setAttribute('aria-expanded', 'false');
   const relicCount = createEl('span', 'nc-relic-count nc-num', EMPTY_RELIC_COUNT_LABEL);
+  const synergyOverflowCue = createEl('span', 'nc-synergy-overflow-cue nc-num', '');
+  synergyOverflowCue.hidden = true;
+  const relicOverflowCue = createEl('span', 'nc-relic-overflow-cue nc-num', '');
+  relicOverflowCue.hidden = true;
   relicHeader.appendChild(relicTitle);
   relicHeader.appendChild(relicDownsideBadge);
   relicHeader.appendChild(relicCount);
+  relicHeader.appendChild(synergyOverflowCue);
+  relicHeader.appendChild(relicOverflowCue);
 
   const synergyStrip = createEl('div', 'nc-synergy-strip');
   synergyStrip.hidden = true;
@@ -5233,6 +7022,10 @@ export function mountHud(
   popDownsideRow.appendChild(popDownsideTag);
   popDownsideRow.appendChild(popDownsideDesc);
 
+  const popDownsideLedgerList = createEl('ul', 'nc-downside-ledger-list');
+  popDownsideLedgerList.setAttribute('aria-label', '累计遗物代价明细');
+  popDownsideLedgerList.hidden = true;
+
   const popFoot = createEl('div', 'nc-relic-pop-foot nc-num');
   const popChargeInfo = createEl('span');
   const popStateInfo = createEl('span');
@@ -5242,6 +7035,7 @@ export function mountHud(
   relicPopover.appendChild(popHead);
   relicPopover.appendChild(popUpsideRow);
   relicPopover.appendChild(popDownsideRow);
+  relicPopover.appendChild(popDownsideLedgerList);
   relicPopover.appendChild(popFoot);
 
   relicPanel.appendChild(relicPopover);
@@ -5257,6 +7051,31 @@ export function mountHud(
   // =========================================================================
   // Relic Inspection & Popover Rendering (event-delegated, zero listener leaks)
   // =========================================================================
+  const DOWNSIDE_NUM_RE =
+    /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步)))/g;
+
+  function populateDownsideDesc(descEl: HTMLElement, text: string): void {
+    DOWNSIDE_NUM_RE.lastIndex = 0;
+    let lastIdx = 0;
+    let matched = false;
+    let match: RegExpExecArray | null;
+    while ((match = DOWNSIDE_NUM_RE.exec(text)) !== null) {
+      matched = true;
+      if (match.index > lastIdx) {
+        descEl.appendChild(createEl('span', undefined, text.slice(lastIdx, match.index)));
+      }
+      descEl.appendChild(createEl('span', 'nc-downside-num nc-num', match[0]));
+      lastIdx = match.index + match[0].length;
+    }
+    if (!matched) {
+      descEl.textContent = text;
+      return;
+    }
+    if (lastIdx < text.length) {
+      descEl.appendChild(createEl('span', undefined, text.slice(lastIdx)));
+    }
+  }
+
   function getActiveRelicId(): string | null {
     return pinnedRelicId ?? hoveredRelicId;
   }
@@ -5284,10 +7103,15 @@ export function mountHud(
     ) {
       return;
     }
-    const relic = activeId ? currentRelics.find((r) => r.id === activeId) : undefined;
-    const synergy =
-      relic === undefined && activeSynTag !== null
-        ? currentActiveSynergies.find((b) => b.tag === activeSynTag)
+    const relic: RelicView | undefined =
+      activeId && Array.isArray(currentRelics)
+        ? currentRelics.find((r: RelicView) => r != null && r.id === activeId)
+        : undefined;
+    const synergy: RelicSynergyBadgeView | undefined =
+      relic === undefined && activeSynTag !== null && Array.isArray(currentActiveSynergies)
+        ? currentActiveSynergies.find(
+            (b: RelicSynergyBadgeView) => b != null && b.tag === activeSynTag,
+          )
         : undefined;
     const showDownside = relic === undefined && synergy === undefined && activeDownside;
     const prevSelectedId = lastRenderedRelicPopoverId;
@@ -5298,14 +7122,14 @@ export function mountHud(
     if (prevSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const prevBtn = relicButtonById.get(prevSelectedId);
       if (prevBtn) {
-        prevBtn.classList.remove('nc-relic-slot--selected');
+        setElementClass(prevBtn, 'nc-relic-slot--selected', false);
         prevBtn.setAttribute('aria-expanded', 'false');
       }
     }
     if (nextSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const nextBtn = relicButtonById.get(nextSelectedId);
       if (nextBtn) {
-        nextBtn.classList.add('nc-relic-slot--selected');
+        setElementClass(nextBtn, 'nc-relic-slot--selected', true);
         nextBtn.setAttribute('aria-expanded', 'true');
       }
     }
@@ -5313,20 +7137,20 @@ export function mountHud(
     if (prevSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const prevSynBtn = synergyButtonByTag.get(prevSelectedSyn);
       if (prevSynBtn) {
-        prevSynBtn.classList.remove('nc-synergy-pill--selected');
+        setElementClass(prevSynBtn, 'nc-synergy-pill--selected', false);
         prevSynBtn.setAttribute('aria-expanded', 'false');
       }
     }
     if (nextSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const nextSynBtn = synergyButtonByTag.get(nextSelectedSyn);
       if (nextSynBtn) {
-        nextSynBtn.classList.add('nc-synergy-pill--selected');
+        setElementClass(nextSynBtn, 'nc-synergy-pill--selected', true);
         nextSynBtn.setAttribute('aria-expanded', 'true');
       }
     }
 
     if (lastRenderedDownsideLedger !== showDownside) {
-      relicDownsideBadge.classList.toggle('nc-relic-downside-badge--selected', showDownside);
+      setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--selected', showDownside);
       relicDownsideBadge.setAttribute('aria-expanded', showDownside ? 'true' : 'false');
     }
 
@@ -5349,6 +7173,11 @@ export function mountHud(
       popName.textContent = relic.name;
       popCat.textContent = getSafeRelicCategoryLabel(relic.category);
       popUpsideRow.hidden = false;
+      popDownsideRow.hidden = false;
+      popDownsideLedgerList.replaceChildren();
+      popDownsideLedgerList.hidden = true;
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
       popUpsideTag.textContent = '▲ 增益';
       popUpsideDesc.textContent = relic.upside;
       popDownsideTag.textContent = '▼ 代价';
@@ -5385,7 +7214,7 @@ export function mountHud(
         closePartyAffixPopover();
       }
       relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      setElementClass(root, 'nc-hud--relic-open', true);
       lastRenderedRelicPopoverId = relic.id;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = false;
@@ -5399,6 +7228,11 @@ export function mountHud(
       popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
       popCat.textContent = isTier2 ? '3件 · 极鸣' : '2件 · 共鸣';
       popUpsideRow.hidden = false;
+      popDownsideRow.hidden = false;
+      popDownsideLedgerList.replaceChildren();
+      popDownsideLedgerList.hidden = true;
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
       popUpsideTag.textContent = '▲ 生效加成';
       popUpsideDesc.textContent =
         typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
@@ -5427,7 +7261,7 @@ export function mountHud(
         closePartyAffixPopover();
       }
       relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      setElementClass(root, 'nc-hud--relic-open', true);
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = synergy.tag;
       lastRenderedDownsideLedger = false;
@@ -5440,10 +7274,26 @@ export function mountHud(
       popName.textContent = '▼ 遗物代价总览';
       popCat.textContent = `生效 ${count} 项`;
       popUpsideRow.hidden = true;
+      popDownsideRow.hidden = true;
+      popDownsideLedgerList.hidden = false;
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', true);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', count >= 4);
+      const ledgerItems: HTMLLIElement[] = [];
+      const summaryParts: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const activeRelic = currentActiveDownsides[i]!;
+        const downsideText = activeRelic.downside.trim();
+        summaryParts.push(`「${activeRelic.name}」${downsideText}`);
+        const row = createEl('li', 'nc-downside-ledger-item');
+        row.appendChild(createEl('span', 'nc-downside-ledger-name', `「${activeRelic.name}」`));
+        const descSpan = createEl('span', 'nc-downside-ledger-desc');
+        populateDownsideDesc(descSpan, downsideText);
+        row.appendChild(descSpan);
+        ledgerItems.push(row);
+      }
+      popDownsideLedgerList.replaceChildren(...ledgerItems);
       popDownsideTag.textContent = '▼ 累计代价';
-      popDownsideDesc.textContent = currentActiveDownsides
-        .map((r) => `「${r.name}」${r.downside.trim()}`)
-        .join('；');
+      popDownsideDesc.textContent = summaryParts.join('；');
       popChargeInfo.textContent = `已生效双刃遗物：${count} 件`;
       popStateInfo.textContent = '按 [Esc] 或点击别处关闭';
       if (isTargetInspectorOpen() || !targetPopover.hidden) {
@@ -5462,7 +7312,7 @@ export function mountHud(
         closePartyAffixPopover();
       }
       relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      setElementClass(root, 'nc-hud--relic-open', true);
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = true;
@@ -5471,8 +7321,13 @@ export function mountHud(
     }
 
     popUpsideRow.hidden = false;
+    popDownsideRow.hidden = false;
+    popDownsideLedgerList.replaceChildren();
+    popDownsideLedgerList.hidden = true;
+    setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+    setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
     relicPopover.hidden = true;
-    root.classList.remove('nc-hud--relic-open');
+    setElementClass(root, 'nc-hud--relic-open', false);
     lastRenderedRelicPopoverId = null;
     lastRenderedSynergyPopoverTag = null;
     lastRenderedDownsideLedger = false;
@@ -5480,68 +7335,514 @@ export function mountHud(
   }
 
   function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
-    if (relics.length === 0) return 'empty';
-    let sig = `${relics.length}@${dpr}`;
+    if (!Array.isArray(relics) || relics.length === 0) return 'empty';
+    let count = 0;
+    let itemsSig = '';
     for (const r of relics) {
+      if (r == null) continue;
+      count += 1;
       let tagSig = '';
       if (Array.isArray(r.synergyTags) && r.synergyTags.length > 0) {
         for (let i = 0; i < r.synergyTags.length; i += 1) {
           const t = r.synergyTags[i];
-          if (t !== undefined) {
+          if (t != null) {
             tagSig += `,${t.tag}:${t.label}`;
           }
         }
       }
-      sig += `|${r.id}:${r.category}:${r.charges ?? 'p'}:${r.active ? '1' : '0'}:${r.name}:${r.upside}:${r.downside}:${tagSig}`;
+      itemsSig += `|${r.id}:${r.category}:${r.charges ?? 'p'}:${r.active ? '1' : '0'}:${r.name}:${r.upside}:${r.downside}:${tagSig}`;
     }
-    return sig;
+    if (count === 0) return 'empty';
+    return `${count}@${dpr}${itemsSig}`;
+  }
+
+  function cancelPendingSynergyOverflowRaf(): void {
+    needsSynergyOverflowSync = false;
+    needsRelicOverflowSync = false;
+    const rafId = pendingSynergyOverflowRafId;
+    pendingSynergyOverflowRafId = null;
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
+      }
+    }
+  }
+
+  function isSynergyStripAncestorHidden(): boolean {
+    if (
+      container.hidden ||
+      root.hidden ||
+      bottomRegion.hidden ||
+      bottomDock.hidden ||
+      relicPanel.hidden
+    ) {
+      return true;
+    }
+    let cur: unknown = container.parentNode;
+    let hops = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
+      if ((cur as { hidden?: unknown }).hidden === true) {
+        return true;
+      }
+      cur = (cur as { parentNode?: unknown }).parentNode;
+      hops += 1;
+    }
+    return false;
+  }
+
+  function commitSynergyOverflowDom(hasRightOverflow: boolean, hiddenCount: number): void {
+    const safeHiddenCount = hasRightOverflow
+      ? Math.max(0, Math.min(Math.max(0, currentActiveSynergies.length - 1), hiddenCount))
+      : 0;
+    if (
+      lastSynergyStripOverflow === hasRightOverflow &&
+      lastSynergyHiddenCount === safeHiddenCount
+    ) {
+      return;
+    }
+    lastSynergyStripOverflow = hasRightOverflow;
+    lastSynergyHiddenCount = safeHiddenCount;
+    setElementClass(synergyStrip, 'nc-synergy-strip--overflow', hasRightOverflow);
+    if (hasRightOverflow) {
+      const label = safeHiddenCount > 0 ? `▸ +${safeHiddenCount} 共鸣` : '▸ 可横滚';
+      synergyOverflowCue.textContent = label;
+      const tip =
+        safeHiddenCount > 0
+          ? `共鸣条右侧还有 ${safeHiddenCount} 项已激活共鸣未显示，向右横滚查看全部`
+          : '共鸣条右侧仍有已激活共鸣，向右横滚查看全部';
+      synergyOverflowCue.title = tip;
+      synergyOverflowCue.setAttribute('aria-label', tip);
+      synergyOverflowCue.hidden = false;
+    } else {
+      synergyOverflowCue.hidden = true;
+      synergyOverflowCue.textContent = '';
+      synergyOverflowCue.title = '';
+      synergyOverflowCue.removeAttribute('aria-label');
+    }
   }
 
   function syncSynergyStripOverflow(): void {
-    if (currentActiveSynergies.length === 0) {
-      if (lastSynergyStripOverflow) {
-        lastSynergyStripOverflow = false;
-        synergyStrip.classList.toggle('nc-synergy-strip--overflow', false);
-      }
+    if (destroyed) {
       return;
     }
-    const clientW = typeof synergyStrip.clientWidth === 'number' ? synergyStrip.clientWidth : 0;
-    const scrollW = typeof synergyStrip.scrollWidth === 'number' ? synergyStrip.scrollWidth : 0;
-    const scrollL = typeof synergyStrip.scrollLeft === 'number' ? synergyStrip.scrollLeft : 0;
-    const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
-    const hasRightOverflow = isHeadlessUnmeasured
-      ? currentActiveSynergies.length >= 5
-      : scrollW - clientW - scrollL > 2;
-    if (lastSynergyStripOverflow !== hasRightOverflow) {
-      lastSynergyStripOverflow = hasRightOverflow;
-      synergyStrip.classList.toggle('nc-synergy-strip--overflow', hasRightOverflow);
+    needsSynergyOverflowSync = false;
+    if (!needsRelicOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
+    if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
+      lastSynergyStripWasUnmeasured = false;
+      lastMeasuredSynergyOverflowOrigin = null;
+      lastAuthoritativeSynergyHiddenCount = 0;
+      commitSynergyOverflowDom(false, 0);
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      lastSynergyStripWasUnmeasured = true;
+      return;
+    }
+    let hasRightOverflow: boolean | null = null;
+    let hiddenCount = 0;
+    let authoritativeMeasurement = false;
+    // Prefer direct child-to-container rect geometry when available in real browsers:
+    // `lastPill.right - strip.right` is immune to Chromium vs Firefox/Safari `scrollWidth`
+    // differences and avoids null-rect throws on minimal DOM stubs.
+    const lastPill = synergyStrip.lastElementChild;
+    if (
+      lastPill != null &&
+      typeof synergyStrip.getBoundingClientRect === 'function' &&
+      typeof lastPill.getBoundingClientRect === 'function'
+    ) {
+      let stripRect: DOMRect | null = null;
+      let pillRect: DOMRect | null = null;
+      try {
+        stripRect = synergyStrip.getBoundingClientRect();
+        pillRect = lastPill.getBoundingClientRect();
+      } catch {
+        stripRect = null;
+        pillRect = null;
+      }
+      if (
+        stripRect != null &&
+        pillRect != null &&
+        Number.isFinite(stripRect.right) &&
+        Number.isFinite(stripRect.width) &&
+        stripRect.width > 0 &&
+        Number.isFinite(pillRect.right) &&
+        Number.isFinite(pillRect.width) &&
+        pillRect.width > 0
+      ) {
+        const rawScrollL = synergyStrip.scrollLeft;
+        const scrollL =
+          typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
+        lastSynergyStripWasUnmeasured = false;
+        lastMeasuredSynergyOverflowOrigin = pillRect.right - stripRect.right + scrollL;
+        hasRightOverflow = pillRect.right - stripRect.right > 2;
+        authoritativeMeasurement = true;
+        if (hasRightOverflow) {
+          const children = synergyStrip.children;
+          let offRight = 0;
+          if (children != null && typeof children.length === 'number') {
+            for (let i = 0; i < children.length; i += 1) {
+              const child = children[i];
+              if (child === lastPill) {
+                offRight += 1;
+                continue;
+              }
+              if (child != null && typeof child.getBoundingClientRect === 'function') {
+                let childRect: DOMRect | null = null;
+                try {
+                  childRect = child.getBoundingClientRect();
+                } catch {
+                  childRect = null;
+                }
+                if (
+                  childRect != null &&
+                  Number.isFinite(childRect.right) &&
+                  Number.isFinite(childRect.width) &&
+                  childRect.width > 0 &&
+                  childRect.right > stripRect.right + 2
+                ) {
+                  offRight += 1;
+                }
+              }
+            }
+          }
+          hiddenCount = Math.max(1, offRight);
+        }
+      }
+    }
+    if (hasRightOverflow === null) {
+      const rawClientW = synergyStrip.clientWidth;
+      const rawScrollW = synergyStrip.scrollWidth;
+      const rawScrollL = synergyStrip.scrollLeft;
+      const clientW = typeof rawClientW === 'number' && Number.isFinite(rawClientW) ? rawClientW : 0;
+      const scrollW = typeof rawScrollW === 'number' && Number.isFinite(rawScrollW) ? rawScrollW : 0;
+      const scrollL = typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
+      const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
+      lastSynergyStripWasUnmeasured = isHeadlessUnmeasured;
+      lastMeasuredSynergyOverflowOrigin = isHeadlessUnmeasured ? null : scrollW - clientW;
+      hasRightOverflow = isHeadlessUnmeasured
+        ? currentActiveSynergies.length >= 5
+        : scrollW - clientW - scrollL > 2;
+      authoritativeMeasurement = !isHeadlessUnmeasured;
+      if (hasRightOverflow) {
+        if (isHeadlessUnmeasured) {
+          hiddenCount = Math.max(1, currentActiveSynergies.length - 4);
+        } else if (scrollW > 0) {
+          const hiddenFrac = Math.max(0, (scrollW - clientW - scrollL) / scrollW);
+          hiddenCount = Math.max(
+            1,
+            Math.min(
+              Math.max(1, currentActiveSynergies.length - 1),
+              Math.round(currentActiveSynergies.length * hiddenFrac),
+            ),
+          );
+        }
+      }
+    }
+    if (hasRightOverflow && authoritativeMeasurement) {
+      lastAuthoritativeSynergyHiddenCount = hiddenCount;
+    }
+    commitSynergyOverflowDom(hasRightOverflow, hiddenCount);
+  }
+
+  function flushCoalescedOverflowRaf(): void {
+    pendingSynergyOverflowRafId = null;
+    const runSynergy = needsSynergyOverflowSync;
+    const runRelic = needsRelicOverflowSync;
+    needsSynergyOverflowSync = false;
+    needsRelicOverflowSync = false;
+    if (destroyed) {
+      return;
+    }
+    // Pure read phase for relic overflow BEFORE any class write so coalesced rAF never triggers Write -> Sync-Read
+    const premeasuredRelic = runRelic ? measureRelicListOverflow() : undefined;
+    if (runSynergy) {
+      syncSynergyStripOverflow();
+    }
+    if (premeasuredRelic !== undefined) {
+      applyRelicListOverflow(premeasuredRelic);
     }
   }
 
+  function scheduleCoalescedOverflowRaf(): void {
+    if (pendingSynergyOverflowRafId !== null || pendingResizeRafId !== null) {
+      return;
+    }
+    let completedSync = false;
+    const rafId = window.requestAnimationFrame(() => {
+      completedSync = true;
+      flushCoalescedOverflowRaf();
+    });
+    if (!completedSync) {
+      pendingSynergyOverflowRafId = rafId;
+    }
+  }
+
+  function scheduleSynergyStripOverflowSync(): void {
+    if (destroyed) {
+      return;
+    }
+    if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
+      needsSynergyOverflowSync = false;
+      syncSynergyStripOverflow();
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      needsSynergyOverflowSync = false;
+      if (!needsRelicOverflowSync) {
+        cancelPendingSynergyOverflowRaf();
+      }
+      lastSynergyStripWasUnmeasured = true;
+      return;
+    }
+    const canDeferMeasuredSync =
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      typeof synergyStrip.getBoundingClientRect === 'function';
+    if (!canDeferMeasuredSync) {
+      syncSynergyStripOverflow();
+      return;
+    }
+    needsSynergyOverflowSync = true;
+    scheduleCoalescedOverflowRaf();
+  }
+
+  interface RelicListOverflowMeasurement {
+    readonly overflow: boolean;
+    readonly hiddenCount: number;
+    readonly unmeasured: boolean;
+  }
+
+  function measureRelicListOverflow(): RelicListOverflowMeasurement {
+    if (currentRelics.length === 0 || relicList.hidden) {
+      lastMeasuredRelicClientH = 0;
+      lastMeasuredRelicScrollH = 0;
+      lastAuthoritativeRelicHiddenCount = 0;
+      return { overflow: false, hiddenCount: 0, unmeasured: false };
+    }
+    if (isSynergyStripAncestorHidden()) {
+      return {
+        overflow: lastRelicListOverflow,
+        hiddenCount: lastRelicListHiddenCount,
+        unmeasured: true,
+      };
+    }
+    const rawClientH = relicList.clientHeight;
+    const rawScrollH = relicList.scrollHeight;
+    const rawScrollT = relicList.scrollTop;
+    const clientH = typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+    const scrollH = typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+    const scrollT = typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+    const isHeadlessUnmeasured = clientH === 0 && scrollH === 0;
+    if (isHeadlessUnmeasured) {
+      lastMeasuredRelicClientH = 0;
+      lastMeasuredRelicScrollH = 0;
+      const fallbackOverflow = currentRelics.length >= 11;
+      return {
+        overflow: fallbackOverflow,
+        hiddenCount: fallbackOverflow ? currentRelics.length - 10 : 0,
+        // <= 5 relics always fit on a single row (never overflow 2-row cap); keep 6+ unmeasured so
+        // CSS-hidden -> visible transitions re-measure accurately without causing steady headless rAFs.
+        unmeasured: currentRelics.length >= 6,
+      };
+    }
+    lastMeasuredRelicClientH = clientH;
+    lastMeasuredRelicScrollH = scrollH;
+    const hasBottomOverflow = scrollH - clientH - scrollT > 2;
+    if (!hasBottomOverflow) {
+      return { overflow: false, hiddenCount: 0, unmeasured: false };
+    }
+    let hiddenCount = 0;
+    if (typeof relicList.getBoundingClientRect === 'function') {
+      let listRect: DOMRect | null = null;
+      try {
+        listRect = relicList.getBoundingClientRect();
+      } catch {
+        listRect = null;
+      }
+      if (
+        listRect != null &&
+        Number.isFinite(listRect.top) &&
+        Number.isFinite(listRect.height) &&
+        listRect.height > 0
+      ) {
+        const listBottom = Number.isFinite(listRect.bottom)
+          ? listRect.bottom
+          : listRect.top + listRect.height;
+        const children = relicList.children;
+        let measuredChildren = 0;
+        let belowFold = 0;
+        if (children != null && typeof children.length === 'number') {
+          for (let i = 0; i < children.length; i += 1) {
+            const child = children[i];
+            if (child != null && typeof child.getBoundingClientRect === 'function') {
+              let childRect: DOMRect | null = null;
+              try {
+                childRect = child.getBoundingClientRect();
+              } catch {
+                childRect = null;
+              }
+              if (
+                childRect != null &&
+                Number.isFinite(childRect.top) &&
+                Number.isFinite(childRect.height) &&
+                childRect.height > 0
+              ) {
+                measuredChildren += 1;
+                const childBottom = Number.isFinite(childRect.bottom)
+                  ? childRect.bottom
+                  : childRect.top + childRect.height;
+                if (childBottom > listBottom + 2) {
+                  belowFold += 1;
+                }
+              }
+            }
+          }
+        }
+        if (measuredChildren > 0 && belowFold > 0) {
+          hiddenCount = belowFold;
+        }
+      }
+    }
+    if (hiddenCount <= 0 && scrollH > 0) {
+      const hiddenFrac = Math.max(0, (scrollH - clientH - scrollT) / scrollH);
+      hiddenCount = Math.max(
+        1,
+        Math.min(currentRelics.length - 1, Math.round(currentRelics.length * hiddenFrac)),
+      );
+    }
+    return { overflow: true, hiddenCount, unmeasured: false };
+  }
+
+  function commitRelicListOverflowDom(measured: RelicListOverflowMeasurement): void {
+    lastRelicListWasUnmeasured = measured.unmeasured;
+    if (
+      lastRelicListOverflow === measured.overflow &&
+      lastRelicListHiddenCount === measured.hiddenCount
+    ) {
+      return;
+    }
+    lastRelicListOverflow = measured.overflow;
+    lastRelicListHiddenCount = measured.hiddenCount;
+    setElementClass(relicList, 'nc-relic-list--overflow', measured.overflow);
+    if (measured.overflow) {
+      const countLabel = measured.hiddenCount > 0 ? `+${measured.hiddenCount} 可滚` : '可下滚';
+      relicOverflowCue.textContent = `▾ ${countLabel}`;
+      const tip =
+        measured.hiddenCount > 0
+          ? `遗物栏下方还有 ${measured.hiddenCount} 件遗物未显示，向下滚动查看全部`
+          : '遗物栏下方仍有更多遗物，向下滚动查看全部';
+      relicOverflowCue.title = tip;
+      relicOverflowCue.setAttribute('aria-label', tip);
+      relicOverflowCue.hidden = false;
+    } else {
+      relicOverflowCue.hidden = true;
+      relicOverflowCue.textContent = '';
+      relicOverflowCue.title = '';
+      relicOverflowCue.removeAttribute('aria-label');
+    }
+  }
+
+  function applyRelicListOverflow(measured: RelicListOverflowMeasurement): void {
+    needsRelicOverflowSync = false;
+    if (!needsSynergyOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
+    if (measured.overflow && !measured.unmeasured) {
+      lastAuthoritativeRelicHiddenCount = measured.hiddenCount;
+    }
+    commitRelicListOverflowDom(measured);
+  }
+
+  function syncRelicListOverflow(): void {
+    if (destroyed) {
+      return;
+    }
+    needsRelicOverflowSync = false;
+    if (!needsSynergyOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
+    applyRelicListOverflow(measureRelicListOverflow());
+  }
+
+  function scheduleRelicListOverflowSync(): void {
+    if (destroyed) {
+      return;
+    }
+    if (currentRelics.length === 0 || relicList.hidden) {
+      syncRelicListOverflow();
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      needsRelicOverflowSync = false;
+      if (!needsSynergyOverflowSync) {
+        cancelPendingSynergyOverflowRaf();
+      }
+      lastRelicListWasUnmeasured = true;
+      return;
+    }
+    const canDeferMeasuredSync =
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      typeof relicList.getBoundingClientRect === 'function';
+    if (!canDeferMeasuredSync) {
+      syncRelicListOverflow();
+      return;
+    }
+    needsRelicOverflowSync = true;
+    scheduleCoalescedOverflowRaf();
+  }
+
   function renderRelicSynergies(synergies: readonly RelicSynergyBadgeView[] | undefined): void {
-    const active: RelicSynergyBadgeView[] = [];
-    if (Array.isArray(synergies)) {
+    let active: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
+    if (Array.isArray(synergies) && synergies.length > 0) {
+      let mutableActive: RelicSynergyBadgeView[] | null = null;
       for (let i = 0; i < synergies.length; i += 1) {
         const badge = synergies[i];
         if (badge !== undefined && badge !== null && (badge.tier === 1 || badge.tier === 2)) {
-          active.push(badge);
+          if (mutableActive === null) {
+            mutableActive = [];
+          }
+          mutableActive.push(badge);
         }
+      }
+      if (mutableActive !== null) {
+        active = mutableActive;
       }
     }
     currentActiveSynergies = active;
     const hasSynergies = active.length > 0;
     if (lastRelicPanelHasSynergies !== hasSynergies) {
       lastRelicPanelHasSynergies = hasSynergies;
-      relicPanel.classList.toggle('nc-relic-panel--has-synergies', hasSynergies);
+      lastMeasuredRelicClientH = 0;
+      lastMeasuredRelicScrollH = 0;
+      lastAuthoritativeRelicHiddenCount = 0;
+      setElementClass(relicPanel, 'nc-relic-panel--has-synergies', hasSynergies);
+      if (currentRelics.length > 0 && !relicList.hidden && (hasSynergies || lastRelicListOverflow)) {
+        scheduleRelicListOverflowSync();
+      }
     }
     const isDenseSynergies = active.length >= 4;
     if (lastSynergyStripDense !== isDenseSynergies) {
       lastSynergyStripDense = isDenseSynergies;
-      synergyStrip.classList.toggle('nc-synergy-strip--dense', isDenseSynergies);
+      setElementClass(synergyStrip, 'nc-synergy-strip--dense', isDenseSynergies);
     }
     if (active.length === 0) {
-      syncSynergyStripOverflow();
-      synergyButtonByTag.clear();
+      if (lastSynergyStripOverflow || pendingSynergyOverflowRafId !== null) {
+        syncSynergyStripOverflow();
+      }
+      if (synergyButtonByTag.size > 0) {
+        synergyButtonByTag.clear();
+      }
       if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
         hoveredSynergyTag = null;
         pinnedSynergyTag = null;
@@ -5571,6 +7872,13 @@ export function mountHud(
       nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
     }
     if (nextSig === lastRelicSynergySignature) {
+      if (
+        lastSynergyStripWasUnmeasured &&
+        !synergyStrip.hidden &&
+        !isSynergyStripAncestorHidden()
+      ) {
+        scheduleSynergyStripOverflowSync();
+      }
       if (clearedStaleSynergy) {
         syncRelicPopover();
       }
@@ -5611,7 +7919,9 @@ export function mountHud(
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
-    syncSynergyStripOverflow();
+    lastMeasuredSynergyOverflowOrigin = null;
+    lastAuthoritativeSynergyHiddenCount = 0;
+    scheduleSynergyStripOverflowSync();
     lastRenderedSynergyPopoverTag = null;
     lastRenderedRelicPopoverContentKey = '';
     if (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
@@ -5619,46 +7929,66 @@ export function mountHud(
     }
   }
 
-  function clearRelicList(): void {
+  function clearRelicList(preserveMeasuredDims = false): void {
     for (const canvas of relicCanvases) {
       releaseCanvas(canvas);
     }
     relicCanvases.length = 0;
     relicButtonById.clear();
-    relicList.replaceChildren();
+    clearChildrenSafe(relicList);
+    lastAuthoritativeRelicHiddenCount = 0;
+    if (!preserveMeasuredDims) {
+      lastMeasuredRelicClientH = 0;
+      lastMeasuredRelicScrollH = 0;
+    }
     lastRenderedRelicPopoverId = null;
     lastRenderedRelicPopoverContentKey = '';
   }
 
-  function renderRelics(relics: readonly RelicView[], dpr = getHiDpiRatio()): void {
-    currentRelics = relics;
+  function renderRelics(
+    relics: readonly RelicView[],
+    dpr = getHiDpiRatio(),
+    skipOverflowSync = false,
+  ): void {
+    const safeRelics: readonly RelicView[] = Array.isArray(relics)
+      ? relics.filter((r): r is RelicView => r != null)
+      : [];
+    currentRelics = safeRelics;
 
-    if (pinnedRelicId && !relics.some((r) => r.id === pinnedRelicId)) {
+    if (pinnedRelicId && !safeRelics.some((r) => r.id === pinnedRelicId)) {
       pinnedRelicId = null;
     }
-    if (hoveredRelicId && !relics.some((r) => r.id === hoveredRelicId)) {
+    if (hoveredRelicId && !safeRelics.some((r) => r.id === hoveredRelicId)) {
       hoveredRelicId = null;
     }
 
-    const nextSig = computeRelicSignature(relics, dpr);
+    const nextSig = computeRelicSignature(safeRelics, dpr);
     if (hasRenderedRelics && nextSig === lastRelicSignature) {
+      if (
+        !skipOverflowSync &&
+        lastRelicListWasUnmeasured &&
+        !relicList.hidden &&
+        !isSynergyStripAncestorHidden()
+      ) {
+        scheduleRelicListOverflowSync();
+      }
       syncRelicPopover();
       return;
     }
     hasRenderedRelics = true;
     lastRelicSignature = nextSig;
 
-    const isEmpty = relics.length === 0;
-    relicCount.textContent = isEmpty ? EMPTY_RELIC_COUNT_LABEL : `${relics.length} 件`;
+    const isEmpty = safeRelics.length === 0;
+    relicCount.textContent = isEmpty ? EMPTY_RELIC_COUNT_LABEL : `${safeRelics.length} 件`;
     relicPanel.title = isEmpty ? EMPTY_RELIC_TOOLTIP : '';
     relicPanel.setAttribute(
       'aria-label',
-      isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${relics.length} 件`,
+      isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${safeRelics.length} 件`,
     );
 
     const activeDownsides: RelicView[] = [];
-    for (let i = 0; i < relics.length; i += 1) {
-      const r = relics[i]!;
+    for (let i = 0; i < safeRelics.length; i += 1) {
+      const r = safeRelics[i]!;
       if (hasConcreteRelicDownside(r)) {
         activeDownsides.push(r);
       }
@@ -5680,10 +8010,8 @@ export function mountHud(
       lastRelicDownsideKey = nextDownsideKey;
       if (activeDownsides.length === 0) {
         relicDownsideBadge.hidden = true;
-        relicDownsideBadge.classList.remove(
-          'nc-relic-downside-badge--stacked',
-          'nc-relic-downside-badge--selected',
-        );
+        setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', false);
+        setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--selected', false);
         relicDownsideBadge.textContent = '';
         relicDownsideBadge.title = '';
         relicDownsideBadge.removeAttribute('aria-label');
@@ -5695,27 +8023,28 @@ export function mountHud(
           const r = activeDownsides[i]!;
           ledgerParts.push(`「${r.name}」${r.downside.trim()}`);
         }
-        const ledgerTip = `生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
+        const ledgerTip = `点击展开/收起生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
         relicDownsideBadge.hidden = false;
-        relicDownsideBadge.classList.toggle('nc-relic-downside-badge--stacked', count >= 2);
+        setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', count >= 2);
         relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
         relicDownsideBadge.title = ledgerTip;
         relicDownsideBadge.setAttribute('aria-label', ledgerTip);
       }
     }
 
-    clearRelicList();
-    relicPanel.classList.toggle('nc-relic-panel--empty', isEmpty);
+    clearRelicList(skipOverflowSync);
+    setElementClass(relicPanel, 'nc-relic-panel--empty', isEmpty);
 
     if (isEmpty) {
       relicList.hidden = true;
+      syncRelicListOverflow();
       syncRelicPopover();
       return;
     }
 
     relicList.hidden = false;
 
-    for (const relic of relics) {
+    for (const relic of safeRelics) {
       const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
       const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
       const btn = createEl(
@@ -5733,9 +8062,17 @@ export function mountHud(
           : safeCharges > 0 && relic.active
             ? `限次可用，余 ${safeCharges} 次`
             : '本局次数已耗尽';
+      const validSynergyTags: readonly NonNullable<RelicView['synergyTags']>[number][] =
+        Array.isArray(relic.synergyTags)
+          ? relic.synergyTags.filter(
+              (
+                t: NonNullable<RelicView['synergyTags']>[number],
+              ): t is NonNullable<RelicView['synergyTags']>[number] => t != null,
+            )
+          : [];
       const synergySuffix =
-        Array.isArray(relic.synergyTags) && relic.synergyTags.length > 0
-          ? `，共鸣：${relic.synergyTags.map((t) => t.label).join('/')}`
+        validSynergyTags.length > 0
+          ? `，共鸣：${validSynergyTags.map((t) => t.label).join('/')}`
           : '';
       const ariaDesc = `${relic.name}（${getSafeRelicCategoryLabel(relic.category)} · ${stateDesc}），增益：${relic.upside}，代价：${relic.downside}${synergySuffix}`;
       btn.setAttribute('aria-label', ariaDesc);
@@ -5769,26 +8106,37 @@ export function mountHud(
       relicList.appendChild(btn);
     }
 
+    if (!skipOverflowSync) {
+      scheduleRelicListOverflowSync();
+    }
     syncRelicPopover();
   }
 
   function findRelicButton(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof Element)) {
+    if (typeof Element === 'undefined' || !(target instanceof Element)) {
       return null;
     }
-    const found = target.closest('button[data-relic-id]');
-    return found instanceof HTMLButtonElement ? found : null;
+    const found = typeof target.closest === 'function' ? target.closest('button[data-relic-id]') : null;
+    return typeof HTMLButtonElement !== 'undefined' && found instanceof HTMLButtonElement
+      ? found
+      : null;
   }
 
   function findSynergyButton(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof Element)) {
+    if (typeof Element === 'undefined' || !(target instanceof Element)) {
       return null;
     }
-    const found = target.closest('button[data-synergy-tag]');
-    return found instanceof HTMLButtonElement ? found : null;
+    const found =
+      typeof target.closest === 'function' ? target.closest('button[data-synergy-tag]') : null;
+    return typeof HTMLButtonElement !== 'undefined' && found instanceof HTMLButtonElement
+      ? found
+      : null;
   }
 
   const onRelicClick = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5808,10 +8156,14 @@ export function mountHud(
       pinnedRelicId = relicId;
     }
     syncRelicPopover();
+    handlers?.onUiSound?.('focus');
     handlers?.onSelectRelic?.(relicId);
   };
 
   const onRelicPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5823,6 +8175,9 @@ export function mountHud(
   };
 
   const onSynergyClick = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5842,9 +8197,13 @@ export function mountHud(
       pinnedSynergyTag = tag;
     }
     syncRelicPopover();
+    handlers?.onUiSound?.('focus');
   };
 
   const onSynergyPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5856,6 +8215,9 @@ export function mountHud(
   };
 
   const onSynergyFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5867,7 +8229,7 @@ export function mountHud(
   };
 
   const onDownsideClick = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     pinnedRelicId = null;
@@ -5881,10 +8243,11 @@ export function mountHud(
       pinnedDownsideLedger = true;
     }
     syncRelicPopover();
+    handlers?.onUiSound?.('focus');
   };
 
   const onDownsidePointerOver = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -5894,7 +8257,7 @@ export function mountHud(
   };
 
   const onDownsideFocusIn = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -5904,8 +8267,7 @@ export function mountHud(
   };
 
   const onRelicPanelPointerOut = (event: MouseEvent): void => {
-    const related = event.relatedTarget;
-    if (related instanceof Node && relicPanel.contains(related)) {
+    if (destroyed || isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -5915,6 +8277,9 @@ export function mountHud(
   };
 
   const onRelicFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5926,8 +8291,7 @@ export function mountHud(
   };
 
   const onRelicPanelFocusOut = (event: FocusEvent): void => {
-    const related = event.relatedTarget;
-    if (related instanceof Node && relicPanel.contains(related)) {
+    if (destroyed || isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -5936,12 +8300,72 @@ export function mountHud(
     syncRelicPopover();
   };
 
+  const onRelicListScroll = (): void => {
+    if (destroyed || currentRelics.length === 0 || relicList.hidden) {
+      return;
+    }
+    // R69-B7U [R105 P2-2]: Preserve synchronous boundary flip on scroll while eliminating
+    // ratio-estimated +1->+N text flicker by reusing lastAuthoritativeRelicHiddenCount until
+    // the coalesced rAF commits exact child-rect counts (0 mid-scroll DOM writes/reflows).
+    if (lastMeasuredRelicClientH > 0 && lastMeasuredRelicScrollH > 0) {
+      const rawScrollT = relicList.scrollTop;
+      const scrollT =
+        typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+      const hasBottomOverflow =
+        lastMeasuredRelicScrollH - lastMeasuredRelicClientH - scrollT > 2;
+      if (hasBottomOverflow !== lastRelicListOverflow) {
+        if (!hasBottomOverflow) {
+          commitRelicListOverflowDom({ overflow: false, hiddenCount: 0, unmeasured: false });
+        } else {
+          const restoredCount = Math.min(
+            Math.max(0, currentRelics.length - 1),
+            Math.max(0, lastAuthoritativeRelicHiddenCount),
+          );
+          commitRelicListOverflowDom({
+            overflow: true,
+            hiddenCount: restoredCount,
+            unmeasured: false,
+          });
+        }
+      }
+    }
+    scheduleRelicListOverflowSync();
+  };
+
+  const onSynergyStripScroll = (): void => {
+    if (destroyed || currentActiveSynergies.length === 0 || synergyStrip.hidden) {
+      return;
+    }
+    // R69-B7Q [8c068d0e P1-3]: Zero-reflow immediate scroll sync from cached rAF overflow origin
+    // (reads ONLY scrollLeft, zero sync getBoundingClientRect/clientWidth/scrollWidth), then
+    // coalesces authoritative rect measurement into a single rAF.
+    if (lastMeasuredSynergyOverflowOrigin !== null) {
+      const rawScrollL = synergyStrip.scrollLeft;
+      const scrollL =
+        typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
+      const hasRightOverflow = lastMeasuredSynergyOverflowOrigin - scrollL > 2;
+      if (lastSynergyStripOverflow !== hasRightOverflow) {
+        if (!hasRightOverflow) {
+          commitSynergyOverflowDom(false, 0);
+        } else {
+          const restoredCount = Math.min(
+            Math.max(0, currentActiveSynergies.length - 1),
+            Math.max(0, lastAuthoritativeSynergyHiddenCount),
+          );
+          commitSynergyOverflowDom(true, restoredCount);
+        }
+      }
+    }
+    scheduleSynergyStripOverflowSync();
+  };
+
   relicList.addEventListener('click', onRelicClick);
   relicList.addEventListener('mouseover', onRelicPointerOver);
+  relicList.addEventListener('scroll', onRelicListScroll, { passive: true });
   synergyStrip.addEventListener('click', onSynergyClick);
   synergyStrip.addEventListener('mouseover', onSynergyPointerOver);
   synergyStrip.addEventListener('focusin', onSynergyFocusIn);
-  synergyStrip.addEventListener('scroll', syncSynergyStripOverflow, { passive: true });
+  synergyStrip.addEventListener('scroll', onSynergyStripScroll, { passive: true });
   relicDownsideBadge.addEventListener('click', onDownsideClick);
   relicDownsideBadge.addEventListener('mouseover', onDownsidePointerOver);
   relicDownsideBadge.addEventListener('focusin', onDownsideFocusIn);
@@ -5959,10 +8383,18 @@ export function mountHud(
   ): void {
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
+      if (
+        lastBindingCleared &&
+        bindingBar.hidden &&
+        inspectedSkillSlot === null &&
+        skillPopover.hidden
+      ) {
+        return;
+      }
       if (!bindingBar.hidden) {
         bindingBar.hidden = true;
       }
-      currentActiveSkills = [];
+      currentActiveSkills = EMPTY_SKILLS;
       currentActiveAllyElement = null;
       currentBattleLivingFoeCount = 0;
       lastBattleTargetKey = '';
@@ -5999,7 +8431,7 @@ export function mountHud(
       }
       if (lastBindingFactorsCompact) {
         lastBindingFactorsCompact = false;
-        bindingFactors.classList.remove('nc-binding-factors--compact');
+        setElementClass(bindingFactors, 'nc-binding-factors--compact', false);
       }
       if (lastFactorBonusKey !== '0|0') {
         lastFactorBonusKey = '0|0';
@@ -6014,10 +8446,11 @@ export function mountHud(
           lastSkillSlotKeys[i] = '';
           const slot = skillSlotRefs[i];
           if (slot) {
-            slot.wrap.classList.remove('nc-skill-slot--interrupt');
-            slot.wrap.classList.remove('nc-skill-slot--disabled');
+            setElementClass(slot.wrap, 'nc-skill-slot--interrupt', false);
+            setElementClass(slot.wrap, 'nc-skill-slot--disabled', false);
             slot.wrap.title = '';
-            slot.btn.classList.remove('nc-battle-action-btn--has-badge');
+            setElementClass(slot.btn, 'nc-battle-action-btn--has-badge', false);
+            setElementClass(slot.btn, 'nc-battle-action-btn--structured', false);
             if (slot.btn.children.length > 0) {
               slot.btn.replaceChildren();
             }
@@ -6038,8 +8471,9 @@ export function mountHud(
       }
       if (lastBattleActionsDense) {
         lastBattleActionsDense = false;
-        battleActions.classList.remove('nc-battle-actions--dense');
+        setElementClass(battleActions, 'nc-battle-actions--dense', false);
       }
+      applyBattleCadenceLocked(false);
       if (lastBattleActionHintKey !== 'hidden') {
         lastBattleActionHintKey = 'hidden';
         battleActionHint.hidden = true;
@@ -6051,8 +8485,10 @@ export function mountHud(
       resetBattleLogCache();
       closeBattleLogDrawer();
       closePactPopover();
+      lastBindingCleared = true;
       return;
     }
+    lastBindingCleared = false;
 
     const nextBattleTargetKey = `${battle.selectedTargetName ?? ''}|${battle.selectedTargetRow ?? ''}|${binding.targetInstanceId}|${binding.targetName}`;
     const targetChanged =
@@ -6298,17 +8734,20 @@ export function mountHud(
       validAllyCount === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
     const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
 
-    const rawBondConditionLabel = binding.bondConditionLabel?.trim() ?? '';
+    const rawBondConditionLabel = safeTrim(binding.bondConditionLabel);
     const hasBondCondition = rawBondConditionLabel.length > 0;
-    const progressText = binding.bondConditionProgress?.trim() ?? '';
+    const progressText = safeTrim(binding.bondConditionProgress);
     const hasBondProgress = progressText.length > 0;
-    const progressSuffix = hasBondProgress ? `（${progressText}）` : '';
+    const progressSuffix =
+      hasBondProgress && !hasEmbeddedBondProgress(rawBondConditionLabel, progressText)
+        ? `（${progressText}）`
+        : '';
     const conditionText = hasBondCondition
       ? binding.conditionMet
         ? activeAllyAlive || attemptsExhausted
-          ? `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`
-          : `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}（需先换存活主战）`
-        : `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`
+          ? `✓ 条件达成：${rawBondConditionLabel}${progressSuffix}`
+          : `✓ 条件达成：${rawBondConditionLabel}${progressSuffix}（需先换存活主战）`
+        : `✕ 未满足：${rawBondConditionLabel}${progressSuffix}`
       : '';
 
     const breakdown = binding.breakdown ?? null;
@@ -6323,7 +8762,7 @@ export function mountHud(
 
     if (useCompactContainer !== lastBindingFactorsCompact) {
       lastBindingFactorsCompact = useCompactContainer;
-      bindingFactors.classList.toggle('nc-binding-factors--compact', useCompactContainer);
+      setElementClass(bindingFactors, 'nc-binding-factors--compact', useCompactContainer);
     }
 
     const basePctVal =
@@ -6527,7 +8966,7 @@ export function mountHud(
     lastPactIsPartyFull = isPartyFull;
     lastPactHasInteractiveActions = hasInteractiveActions;
 
-    const rawPactHint = suppressPactHint ? '' : (binding.pactSetupHint?.trim() ?? '');
+    const rawPactHint = suppressPactHint ? '' : safeTrim(binding.pactSetupHint);
     const effectivePactHint =
       rawPactHint.length > 0
         ? rawPactHint
@@ -6577,6 +9016,9 @@ export function mountHud(
     if (battleActions.hidden !== !hasInteractiveActions) {
       battleActions.hidden = !hasInteractiveActions;
     }
+    if (!hasInteractiveActions) {
+      applyBattleCadenceLocked(false);
+    }
     if (hasInteractiveActions) {
       const hasExplicitSkills = activeSkillsList !== null;
       let visibleSkillCount = 0;
@@ -6590,12 +9032,13 @@ export function mountHud(
           if (lastSkillSlotKeys[i] !== 'hidden') {
             lastSkillSlotKeys[i] = 'hidden';
             wrap.hidden = true;
-            wrap.classList.remove('nc-skill-slot--disabled');
-            wrap.classList.remove('nc-skill-slot--interrupt');
+            setElementClass(wrap, 'nc-skill-slot--disabled', false);
+            setElementClass(wrap, 'nc-skill-slot--interrupt', false);
             wrap.title = '';
             btn.hidden = true;
             btn.disabled = true;
-            btn.classList.remove('nc-battle-action-btn--has-badge');
+            setElementClass(btn, 'nc-battle-action-btn--has-badge', false);
+            setElementClass(btn, 'nc-battle-action-btn--structured', false);
             if (btn.children.length > 0) {
               btn.replaceChildren();
             }
@@ -6649,8 +9092,15 @@ export function mountHud(
           if (btn.children.length > 0) {
             btn.replaceChildren();
           }
-          const hasTrailingSpans = crossEl !== null || interruptsBossCharge;
-          btn.classList.toggle('nc-battle-action-btn--has-badge', interruptsBossCharge);
+          btn.disabled = blocked;
+          if (skillEl !== undefined) {
+            btn.dataset.skillElement = skillEl;
+          } else {
+            delete btn.dataset.skillElement;
+          }
+          const hasStructuredTags = !interruptsBossCharge && (costSuffix.length > 0 || blocked);
+          setElementClass(btn, 'nc-battle-action-btn--has-badge', interruptsBossCharge);
+          setElementClass(btn, 'nc-battle-action-btn--structured', hasStructuredTags);
           if (interruptsBossCharge) {
             btn.textContent = '';
             btn.appendChild(
@@ -6660,37 +9110,64 @@ export function mountHud(
                 `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`,
               ),
             );
-          } else {
-            btn.textContent = hasTrailingSpans
-              ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
-              : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
-          }
-          btn.disabled = blocked;
-          if (skillEl !== undefined) {
-            btn.dataset.skillElement = skillEl;
-          } else {
-            delete btn.dataset.skillElement;
-          }
-          if (crossEl !== null) {
-            btn.dataset.crossElement = crossEl;
-            const elTag = createEl(
-              'span',
-              `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
-              `·${ELEMENT_LABELS[crossEl]}`,
-            );
-            elTag.dataset.skillElement = crossEl;
-            btn.appendChild(elTag);
-          } else {
-            delete btn.dataset.crossElement;
-          }
-          if (interruptsBossCharge) {
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
             btn.appendChild(createEl('span', 'nc-skill-interrupt-badge', '✦ 可打断'));
+            if (blocked) {
+              btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
+            }
+          } else if (hasStructuredTags) {
+            btn.textContent = '';
+            btn.appendChild(createEl('span', 'nc-skill-key', `[${keyLabel}] `));
+            btn.appendChild(createEl('span', 'nc-skill-name', nameLabel));
+            if (backSuffix.length > 0) {
+              btn.appendChild(createEl('span', 'nc-skill-meta', backSuffix));
+            }
+            if (costSuffix.length > 0) {
+              btn.appendChild(createEl('span', 'nc-skill-cost', costSuffix));
+            }
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
+            if (blocked) {
+              btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
+            }
+          } else {
+            btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}`;
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
           }
-          if (hasTrailingSpans && blocked) {
-            btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
-          }
-          wrap.classList.toggle('nc-skill-slot--disabled', blocked);
-          wrap.classList.toggle('nc-skill-slot--interrupt', interruptsBossCharge);
+          setElementClass(wrap, 'nc-skill-slot--disabled', blocked);
+          setElementClass(wrap, 'nc-skill-slot--interrupt', interruptsBossCharge);
           let impactTip = '';
           if (impact !== undefined) {
             if (impactTarget.length > 0) {
@@ -6765,7 +9242,7 @@ export function mountHud(
       const nextDense = visibleSkillCount >= 3 && showTargetCycle;
       if (nextDense !== lastBattleActionsDense) {
         lastBattleActionsDense = nextDense;
-        battleActions.classList.toggle('nc-battle-actions--dense', nextDense);
+        setElementClass(battleActions, 'nc-battle-actions--dense', nextDense);
       }
 
       const targetDiffersFromPact =
@@ -6774,12 +9251,12 @@ export function mountHud(
         battle.selectedTargetName !== null &&
         battle.selectedTargetName !== binding.targetName;
       const densePactLabel = visibleSkillCount >= 3 ? 1 : 0;
-      const condLabelForTip = binding.bondConditionLabel ?? '';
+      const condLabelForTip = rawBondConditionLabel;
       const nextPactBtnKey = `${canPact ? 1 : 0}\u0000${attemptsExhausted ? 1 : 0}\u0000${activeAllyAlive ? 1 : 0}\u0000${binding.conditionMet ? 1 : 0}\u0000${targetDiffersFromPact ? 1 : 0}\u0000${densePactLabel}\u0000${isPartyFull ? 1 : 0}\u0000${chance}\u0000${binding.targetName}\u0000${condLabelForTip}`;
       if (lastPactBtnKey !== nextPactBtnKey) {
         lastPactBtnKey = nextPactBtnKey;
         pactBtn.disabled = !canPact;
-        pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
+        setElementClass(pactSlot, 'nc-pact-slot--disabled', !canPact);
         const lockSuffix = !binding.conditionMet ? ' ✕' : '';
         pactBtn.textContent = attemptsExhausted
           ? '[P] 结契次数耗尽'
@@ -6798,7 +9275,7 @@ export function mountHud(
             ? '本战结契次数已耗尽，无法再次尝试结契'
             : !activeAllyAlive
               ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
-              : `尚未满足结契条件：${binding.bondConditionLabel ?? '请先达成目标结契条件'}`;
+              : `尚未满足结契条件：${rawBondConditionLabel.length > 0 ? rawBondConditionLabel : '请先达成目标结契条件'}`;
         pactBtn.title = pactTooltip;
         pactBtn.setAttribute('aria-label', pactTooltip);
         pactBtn.setAttribute('aria-description', pactTooltip);
@@ -6913,18 +9390,98 @@ export function mountHud(
   // Topbar, Battle Action & Global Listeners (cleaned up on destroy)
   // =========================================================================
   const onCodexClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     codexBtn.blur();
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     handlers?.onOpenCodex?.();
   };
 
   const onSaveClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     saveBtn.blur();
     handlers?.onManualSave?.();
   };
 
   const onMuteClick = (): void => {
-    muteBtn.blur();
+    if (destroyed) {
+      return;
+    }
+    blurSafe(muteBtn);
     handlers?.onToggleMute?.();
+  };
+
+  const onMixerToggleClick = (): void => {
+    if (destroyed) {
+      return;
+    }
+    blurSafe(mixerToggleBtn);
+    setMixerOpen(!mixerOpen, { playSound: true });
+  };
+
+  const onMixerMuteClick = (): void => {
+    if (destroyed) {
+      return;
+    }
+    handlers?.onToggleMute?.();
+  };
+
+  const onMixerCloseClick = (event?: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
+    blurSafe(mixerCloseBtn);
+    const restoreFocus = !(typeof event?.detail === 'number' && event.detail > 0);
+    setMixerOpen(false, { playSound: true, restoreFocus });
+  };
+
+  const onMasterSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
+    const pct = parseSliderPct(masterSliderRow.input.value, mixerMasterPct);
+    mixerMasterPct = pct;
+    applyMixerSliderDom(masterSliderRow, pct);
+    lastAudioMixerKey =
+      `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    handlers?.onSetMasterVolume?.(pct / 100);
+  };
+
+  const onSfxSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
+    const pct = parseSliderPct(sfxSliderRow.input.value, mixerSfxPct);
+    mixerSfxPct = pct;
+    applyMixerSliderDom(sfxSliderRow, pct);
+    lastAudioMixerKey =
+      `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    handlers?.onSetSfxVolume?.(pct / 100);
+  };
+
+  const onAmbienceSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
+    const pct = parseSliderPct(ambienceSliderRow.input.value, mixerAmbiencePct);
+    mixerAmbiencePct = pct;
+    applyMixerSliderDom(ambienceSliderRow, pct);
+    lastAudioMixerKey =
+      `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    handlers?.onSetAmbienceVolume?.(pct / 100);
+  };
+
+  const onMixerSliderChange = (): void => {
+    if (destroyed) {
+      return;
+    }
+    handlers?.onCommitAudioPreferences?.();
+    handlers?.onUiSound?.('focus');
   };
 
   const readBtnSkillIndex = (btn: HTMLButtonElement, fallback: number): number => {
@@ -6940,16 +9497,16 @@ export function mountHud(
 
   const readInspectedSkillSlot = (target: EventTarget | null): number | null => {
     const el =
-      target instanceof Element
+      typeof Element !== 'undefined' && target instanceof Element
         ? target
-        : target instanceof Node
+        : typeof Node !== 'undefined' && target instanceof Node
           ? target.parentElement
           : null;
-    if (!el) {
+    if (!el || typeof el.closest !== 'function') {
       return null;
     }
     const slotEl = el.closest('[data-skill-slot]');
-    if (!(slotEl instanceof HTMLElement)) {
+    if (typeof HTMLElement === 'undefined' || !(slotEl instanceof HTMLElement)) {
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.skillSlot ?? '', 10);
@@ -6957,6 +9514,9 @@ export function mountHud(
   };
 
   const onSkillPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const slot = readInspectedSkillSlot(event.target);
     if (slot === null) {
       return;
@@ -6967,6 +9527,9 @@ export function mountHud(
   };
 
   const onSkillPointerOut = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (readInspectedSkillSlot(event.target) === null) {
       return;
     }
@@ -6979,6 +9542,9 @@ export function mountHud(
   };
 
   const onSkillFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const slot = readInspectedSkillSlot(event.target);
     if (slot === null) {
       return;
@@ -6990,32 +9556,63 @@ export function mountHud(
 
   const readInspectedPartySlot = (target: EventTarget | null): number | null => {
     const el =
-      target instanceof Element
+      typeof Element !== 'undefined' && target instanceof Element
         ? target
-        : target instanceof Node
+        : typeof Node !== 'undefined' && target instanceof Node
           ? target.parentElement
           : null;
-    if (!el) {
+    if (!el || typeof el.closest !== 'function') {
       return null;
     }
     const slotEl = el.closest('[data-slot-index]');
-    if (!(slotEl instanceof HTMLElement)) {
+    if (typeof HTMLElement === 'undefined' || !(slotEl instanceof HTMLElement)) {
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.slotIndex ?? '', 10);
     return Number.isInteger(parsed) && parsed >= 0 && parsed < PARTY_SLOT_COUNT ? parsed : null;
   };
 
-  const isInsidePartyAffixPopover = (target: EventTarget | null): boolean => {
-    if (target === null) {
+  const isInsideBadgeTooltipTarget = (target: EventTarget | null): boolean => {
+    if (target === null || target === undefined || typeof target !== 'object') {
       return false;
     }
-    const isNode =
-      target instanceof Element || (typeof Node !== 'undefined' && target instanceof Node);
-    return isNode && partyAffixPopover.contains(target as Node);
+    const duck = target as {
+      readonly closest?: unknown;
+      readonly parentElement?: { readonly closest?: unknown } | null;
+    };
+    let el: { readonly closest?: (selector: string) => unknown } | null = null;
+    if (
+      (typeof Element !== 'undefined' && target instanceof Element) ||
+      typeof duck.closest === 'function'
+    ) {
+      el = duck as { readonly closest: (selector: string) => unknown };
+    } else if (typeof Node !== 'undefined' && target instanceof Node) {
+      el = target.parentElement;
+    } else if (
+      duck.parentElement !== null &&
+      duck.parentElement !== undefined &&
+      typeof duck.parentElement === 'object' &&
+      typeof duck.parentElement.closest === 'function'
+    ) {
+      el = duck.parentElement as { readonly closest: (selector: string) => unknown };
+    }
+    if (!el || typeof el.closest !== 'function') {
+      return false;
+    }
+    return el.closest('.nc-eot-badge') != null || el.closest('.nc-switch-badge') != null;
   };
 
+  const isInsidePartyAffixPopover = (target: EventTarget | null): boolean =>
+    isTargetContainedIn(partyAffixPopover, target);
+
   const onPartyPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
+    if (isInsideBadgeTooltipTarget(event.target)) {
+      closePartyAffixPopover();
+      return;
+    }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
       return;
@@ -7025,18 +9622,20 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    const related = event.relatedTarget;
-    if (
-      related !== null &&
-      (related instanceof Element || (typeof Node !== 'undefined' && related instanceof Node)) &&
-      partyStrip.contains(related as Node)
-    ) {
+    if (destroyed || isTargetContainedIn(partyStrip, event.relatedTarget)) {
       return;
     }
     closePartyAffixPopover();
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
+    if (isInsideBadgeTooltipTarget(event.target)) {
+      closePartyAffixPopover();
+      return;
+    }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
       return;
@@ -7046,6 +9645,9 @@ export function mountHud(
   };
 
   const onPartyFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const leftSlot = readInspectedPartySlot(event.target) !== null;
     const leftPopover = isInsidePartyAffixPopover(event.target);
     if (!leftSlot && !leftPopover) {
@@ -7061,7 +9663,7 @@ export function mountHud(
   };
 
   const onPartyWheel = (event: WheelEvent): void => {
-    if (partyAffixPopover.hidden) {
+    if (destroyed || partyAffixPopover.hidden) {
       return;
     }
     if (partyAffixPopover.scrollHeight <= partyAffixPopover.clientHeight) {
@@ -7079,6 +9681,9 @@ export function mountHud(
   };
 
   const onSkillFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (readInspectedSkillSlot(event.target) === null) {
       return;
     }
@@ -7091,6 +9696,9 @@ export function mountHud(
   };
 
   const onSkill0Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn0.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7098,6 +9706,9 @@ export function mountHud(
   };
 
   const onSkill1Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn1.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7105,6 +9716,9 @@ export function mountHud(
   };
 
   const onSkill2Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn2.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7112,13 +9726,24 @@ export function mountHud(
   };
 
   const onTargetClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     targetBtn.blur();
     handlers?.onCycleTarget?.();
   };
 
   const onSkillInspectClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillInspectBtn.blur();
+    const hasSkills =
+      countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
     cycleSkillInspect();
+    if (hasSkills) {
+      handlers?.onUiSound?.('focus');
+    }
   };
 
   const onBattleLogClick = (): void => {
@@ -7293,6 +9918,9 @@ export function mountHud(
   };
 
   const onPactClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     pactBtn.blur();
     closeSkillPopover();
     closeTargetPopover();
@@ -7301,6 +9929,9 @@ export function mountHud(
   };
 
   const onFleeClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     fleeBtn.blur();
     closeSkillPopover();
     closeTargetPopover();
@@ -7309,48 +9940,74 @@ export function mountHud(
   };
 
   const onCoachDismissClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     coachDismissBtn.blur();
     handlers?.onDismissOnboarding?.();
   };
 
   const onRelicToastDismissClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     relicToastDismissBtn.blur();
     handlers?.onDismissRelicToast?.();
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (battleLogOpen || !battleLogDrawer.hidden) {
       const insideBattleLogUi =
-        event.target instanceof Node &&
-        (battleLogBtn.contains(event.target) || battleLogDrawer.contains(event.target));
+        isTargetContainedIn(battleLogBtn, event.target) ||
+        isTargetContainedIn(battleLogDrawer, event.target);
       if (!insideBattleLogUi) {
         closeBattleLogDrawer();
       }
     }
     if (isTargetInspectorOpen()) {
       const insideTargetUi =
-        event.target instanceof Node &&
-        (targetInspectBtn.contains(event.target) ||
-          targetPopover.contains(event.target) ||
-          targetBtn.contains(event.target));
+        isTargetContainedIn(targetInspectBtn, event.target) ||
+        isTargetContainedIn(targetPopover, event.target) ||
+        isTargetContainedIn(targetBtn, event.target);
       if (!insideTargetUi) {
         closeTargetPopover();
       }
     }
     if (isPactPopoverOpen() || !pactPopover.hidden) {
       const insidePactUi =
-        event.target instanceof Node &&
-        (pactSlot.contains(event.target) ||
-          bindingChanceWrap.contains(event.target) ||
-          pactPopover.contains(event.target));
+        isTargetContainedIn(pactSlot, event.target) ||
+        isTargetContainedIn(bindingChanceWrap, event.target) ||
+        isTargetContainedIn(pactPopover, event.target);
       if (!insidePactUi) {
         closePactPopover();
       }
     }
-    if (!pinnedRelicId && !pinnedSynergyTag && !pinnedDownsideLedger) {
+    const hasPinnedRelicPopover =
+      pinnedRelicId !== null || pinnedSynergyTag !== null || pinnedDownsideLedger;
+    if (!mixerOpen && !hasPinnedRelicPopover) {
       return;
     }
-    if (event.target instanceof Node && relicPanel.contains(event.target)) {
+    if (mixerOpen) {
+      const clickedInsideMixer =
+        isTargetContainedIn(mixerPopover, event.target) ||
+        isTargetContainedIn(mixerToggleBtn, event.target);
+      if (!clickedInsideMixer) {
+        const clickedOwnSoundTopbarBtn =
+          isTargetContainedIn(codexBtn, event.target) ||
+          isTargetContainedIn(motionBtn, event.target) ||
+          isTargetContainedIn(muteBtn, event.target);
+        setMixerOpen(false, {
+          playSound: !clickedOwnSoundTopbarBtn && !hasOtherVisibleDialog(),
+        });
+      }
+    }
+    if (!hasPinnedRelicPopover) {
+      return;
+    }
+    if (isTargetContainedIn(relicPanel, event.target)) {
       return;
     }
     pinnedRelicId = null;
@@ -7363,18 +10020,111 @@ export function mountHud(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.repeat || event.isComposing === true || event.key === 'Process') {
+    if (destroyed || event.defaultPrevented || event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    let cachedOtherDialogOpen: boolean | null = null;
+    const isOtherDialogOpen = (): boolean => {
+      if (cachedOtherDialogOpen === null) {
+        cachedOtherDialogOpen = hasOtherVisibleDialog();
+      }
+      return cachedOtherDialogOpen;
+    };
     if (
-      isEditableEventTarget(event.target) ||
-      isVisibleConnectedEditable(event.target) ||
-      isVisibleConnectedEditable(activeEl)
+      mixerOpen &&
+      (event.key === 'Tab' || event.code === 'Tab') &&
+      !isOtherDialogOpen() &&
+      handlers?.isGlobalHotkeyBlocked?.('m') !== true
     ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const docActive = getActiveElementSafe();
+      const docIdx =
+        docActive !== null ? mixerFocusables.indexOf(docActive as HTMLElement) : -1;
+      const curIdx =
+        docIdx >= 0
+          ? docIdx
+          : event.target != null
+            ? mixerFocusables.indexOf(event.target as HTMLElement)
+            : -1;
+      const activeEl = curIdx >= 0 ? mixerFocusables[curIdx] : null;
+      const count = mixerFocusables.length;
+      const nextIdx = event.shiftKey
+        ? curIdx <= 0
+          ? count - 1
+          : curIdx - 1
+        : curIdx < 0 || curIdx >= count - 1
+          ? 0
+          : curIdx + 1;
+      const nextTarget = mixerFocusables[nextIdx];
+      if (focusSafe(nextTarget)) {
+        if (count > 1 || nextTarget !== activeEl) {
+          handlers?.onUiSound?.('focus');
+        }
+      }
+      return;
+    }
+    if (event.repeat) {
+      return;
+    }
+    const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+    if (
+      mixerOpen &&
+      (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c') &&
+      !isOtherDialogOpen()
+    ) {
+      const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
+      if (
+        event.key === 'Escape' &&
+        (!isEditableEventTarget(event.target) || targetInMixer)
+      ) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        setMixerOpen(false, { playSound: true, restoreFocus: true });
+        return;
+      }
+      if (
+        (targetInMixer || !isEditableEventTarget(event.target)) &&
+        keyLower === 'm'
+      ) {
+        if (handlers?.isGlobalHotkeyBlocked?.('m') === true) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        handlers?.onToggleMute?.();
+        return;
+      }
+      if (
+        (targetInMixer || !isEditableEventTarget(event.target)) &&
+        keyLower === 'c'
+      ) {
+        if (handlers?.isGlobalHotkeyBlocked?.('c') === true) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        setMixerOpen(false);
+        handlers?.onOpenCodex?.();
+        return;
+      }
+    }
+    const activeEl = getActiveElementSafe();
+    let isEditableActive = false;
+    try {
+      isEditableActive =
+        isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl);
+    } catch {
+      isEditableActive = false;
+    }
+    if (isEditableEventTarget(event.target) || isEditableActive) {
       return;
     }
 
@@ -7434,49 +10184,96 @@ export function mountHud(
       return;
     }
 
-    const keyLower = event.key.toLowerCase();
     if (keyLower === 'h') {
-      if (hasVisibleBlockingModal() || !canToggleBattleLog()) {
+      if (hasVisibleBlockingModal() || isOtherDialogOpen() || !canToggleBattleLog()) {
         return;
       }
       event.preventDefault();
       toggleBattleLogDrawer();
     } else if (keyLower === 'c') {
+      if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('c') === true) {
+        return;
+      }
       event.preventDefault();
       handlers?.onOpenCodex?.();
     } else if (keyLower === 'm') {
+      if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('m') === true) {
+        return;
+      }
       event.preventDefault();
       handlers?.onToggleMute?.();
     }
   };
 
-  const buildMinimapSig = (
+  const matchesMinimapCache = (
     dungeon: DungeonView,
+    cellsHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
-  ): string => {
+  ): boolean => {
+    if (!hasRenderedMinimap) {
+      return false;
+    }
     const safeFloor = safeInt(dungeon.floor, 1);
     const safePlayerX = safeInt(dungeon.playerX, 0);
     const safePlayerY = safeInt(dungeon.playerY, 0);
     const safeChasing =
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
-    const cellsHash = hashMinimapCells(dungeon.cells);
-    return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
+    const stairsFlag = dungeon.stairsUnlocked === false ? 0 : 1;
+    return (
+      safeFloor === lastMinimapFloor &&
+      Object.is(dungeon.width, lastMinimapGridW) &&
+      Object.is(dungeon.height, lastMinimapGridH) &&
+      safePlayerX === lastMinimapPlayerX &&
+      safePlayerY === lastMinimapPlayerY &&
+      Object.is(dungeon.exploredPct, lastMinimapExploredPct) &&
+      safeChasing === lastMinimapChasing &&
+      stairsFlag === lastMinimapStairsUnlocked &&
+      cellsHash === lastMinimapCellsHash &&
+      mmSize.w === lastMinimapW &&
+      mmSize.h === lastMinimapH &&
+      dpr === lastMinimapDpr
+    );
+  };
+
+  const storeMinimapCache = (
+    dungeon: DungeonView,
+    cellsHash: number,
+    mmSize: { readonly w: number; readonly h: number },
+    dpr: number,
+  ): void => {
+    hasRenderedMinimap = true;
+    lastMinimapFloor = safeInt(dungeon.floor, 1);
+    lastMinimapGridW = dungeon.width;
+    lastMinimapGridH = dungeon.height;
+    lastMinimapPlayerX = safeInt(dungeon.playerX, 0);
+    lastMinimapPlayerY = safeInt(dungeon.playerY, 0);
+    lastMinimapExploredPct = dungeon.exploredPct;
+    lastMinimapChasing =
+      dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
+    lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
+    lastMinimapCellsHash = cellsHash;
+    lastMinimapW = mmSize.w;
+    lastMinimapH = mmSize.h;
+    lastMinimapDpr = dpr;
+    lastMinimapDungeonRef = dungeon;
   };
 
   const syncPartySlots = (
     party: readonly UnitView[],
     dpr: number,
+    activeMatchupCtx: ActiveBattleMatchupContext | null,
     suppressHitFeedback = lastSuppressHitFeedback,
     forceSyncTrail = false,
   ): void => {
+    const safeParty: readonly UnitView[] = Array.isArray(party) ? party : [];
     for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
       const slot = partySlots[i];
       if (!slot) {
         continue;
       }
-      const unit = party[i];
-      const nextSlotSig = computePartySlotSignature(unit, i, dpr);
+      const unit = safeParty[i] ?? undefined;
+      const nextSlotSig = computePartySlotSignature(unit, i, dpr, activeMatchupCtx);
       if (lastPartySlotSigs[i] === nextSlotSig) {
         if ((suppressHitFeedback || forceSyncTrail) && hasPendingPartySlotHitFeedback(slot)) {
           resetPartySlotHitFeedback(slot);
@@ -7484,7 +10281,7 @@ export function mountHud(
         continue;
       }
       lastPartySlotSigs[i] = nextSlotSig;
-      updatePartySlot(slot, unit, i, dpr, {
+      updatePartySlot(slot, unit, i, dpr, activeMatchupCtx, {
         suppressHitFeedback,
         forceSyncTrail,
       });
@@ -7498,34 +10295,72 @@ export function mountHud(
     }
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
+    // Phase 1 (Pure Reads): measure party affix anchor & synergy strip overflow BEFORE any DPR redraw /
+    // relic DOM writes so resize never causes Write -> Sync-Read forced synchronous layout.
+    let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
+    if (inspectedPartySlot !== null) {
+      const inspectedUnit = Array.isArray(lastPartyUnits)
+        ? lastPartyUnits[inspectedPartySlot]
+        : undefined;
+      if (canInspectPartySlot(inspectedUnit, lastIsPartyBattlePhase, currentBattleHudAlpha >= 1)) {
+        premeasuredAffixAnchor = measurePartyAffixAnchor(
+          inspectedPartySlot,
+          !bindingBar.hidden,
+          true,
+        );
+      }
+    }
+    let premeasuredRelicOverflow: RelicListOverflowMeasurement | undefined;
+    if (currentRelics.length > 0 && !relicList.hidden) {
+      if (isSynergyStripAncestorHidden()) {
+        lastRelicListWasUnmeasured = true;
+      } else {
+        premeasuredRelicOverflow = measureRelicListOverflow();
+      }
+    }
+    if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
+      if (isSynergyStripAncestorHidden()) {
+        lastSynergyStripWasUnmeasured = true;
+      } else {
+        syncSynergyStripOverflow();
+      }
+    }
+    if (premeasuredRelicOverflow !== undefined) {
+      applyRelicListOverflow(premeasuredRelicOverflow);
+    }
     if (dpr !== lastRenderedDpr) {
       lastRenderedDpr = dpr;
       syncStaticDprIcons();
       if (hasRenderedRelics && currentRelics.length > 0) {
-        renderRelics(currentRelics, dpr);
+        renderRelics(currentRelics, dpr, true);
       }
       if (hasRenderedParty) {
-        syncPartySlots(lastPartyUnits, dpr);
+        syncPartySlots(lastPartyUnits, dpr, lastActiveMatchupCtx);
       }
+    }
+    if (inspectedPartySlot !== null) {
+      syncPartyAffixPopover(premeasuredAffixAnchor);
     }
     if (
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
       dpr === lastMinimapDpr &&
-      lastMinimapSignature !== ''
+      hasRenderedMinimap
     ) {
       return;
     }
     if (lastDungeonView === null || minimapPanel.hidden) {
-      lastMinimapSignature = '';
+      hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
     }
-    lastMinimapW = mmSize.w;
-    lastMinimapH = mmSize.h;
-    lastMinimapDpr = dpr;
-    lastMinimapDungeonRef = lastDungeonView;
-    lastMinimapSignature = buildMinimapSig(lastDungeonView, mmSize, dpr);
+    scanMinimapCellsInto(
+      lastDungeonView.cells,
+      minimapCellsScanScratch,
+      safeInt(lastDungeonView.width, 1),
+      safeInt(lastDungeonView.height, 1),
+    );
+    storeMinimapCache(lastDungeonView, minimapCellsScanScratch.hash, mmSize, dpr);
     renderMinimap(minimapCanvas, lastDungeonView);
   };
 
@@ -7533,9 +10368,29 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
-      syncSynergyStripOverflow();
+    const synergyAncestorHidden =
+      currentActiveSynergies.length > 0 &&
+      !synergyStrip.hidden &&
+      isSynergyStripAncestorHidden();
+    if (synergyAncestorHidden) {
+      lastSynergyStripWasUnmeasured = true;
     }
+    const synergyNeedsOverflowCheck =
+      currentActiveSynergies.length > 0 &&
+      !synergyStrip.hidden &&
+      !synergyAncestorHidden;
+    const relicAncestorHidden =
+      currentRelics.length > 0 &&
+      !relicList.hidden &&
+      isSynergyStripAncestorHidden();
+    if (relicAncestorHidden) {
+      lastRelicListWasUnmeasured = true;
+    }
+    const relicNeedsOverflowCheck =
+      currentRelics.length > 0 &&
+      !relicList.hidden &&
+      !relicAncestorHidden;
+    const partyPopoverNeedsReanchor = inspectedPartySlot !== null;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     const dprChanged = dpr !== lastRenderedDpr;
@@ -7543,14 +10398,38 @@ export function mountHud(
       mmSize.w !== lastMinimapW ||
       mmSize.h !== lastMinimapH ||
       dpr !== lastMinimapDpr ||
-      lastMinimapSignature === '';
-    if (!dprChanged && !minimapNeedsResize) {
+      !hasRenderedMinimap;
+    if (
+      !dprChanged &&
+      !minimapNeedsResize &&
+      !synergyNeedsOverflowCheck &&
+      !relicNeedsOverflowCheck &&
+      !partyPopoverNeedsReanchor
+    ) {
       return;
     }
-    if (!dprChanged && (lastDungeonView === null || minimapPanel.hidden)) {
-      lastMinimapSignature = '';
+    if (
+      !dprChanged &&
+      !synergyNeedsOverflowCheck &&
+      !relicNeedsOverflowCheck &&
+      !partyPopoverNeedsReanchor &&
+      (lastDungeonView === null || minimapPanel.hidden)
+    ) {
+      hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
+    }
+    if (synergyNeedsOverflowCheck || relicNeedsOverflowCheck) {
+      if (synergyNeedsOverflowCheck) {
+        lastMeasuredSynergyOverflowOrigin = null;
+        lastAuthoritativeSynergyHiddenCount = 0;
+      }
+      if (relicNeedsOverflowCheck) {
+        lastMeasuredRelicClientH = 0;
+        lastMeasuredRelicScrollH = 0;
+        lastAuthoritativeRelicHiddenCount = 0;
+      }
+      cancelPendingSynergyOverflowRaf();
     }
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
       if (pendingResizeRafId !== null) {
@@ -7570,14 +10449,41 @@ export function mountHud(
   };
 
   const onMotionClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     motionBtn.blur();
     handlers?.onToggleMotionMode?.();
+  };
+
+  const onEntranceSkipHintClick = (): void => {
+    if (destroyed) {
+      return;
+    }
+    try {
+      if (typeof entranceSkipHintBtn.blur === 'function') {
+        entranceSkipHintBtn.blur();
+      }
+    } catch {
+      // Guard throwing blur() stubs
+    }
+    handlers?.onSkipBattleEntrance?.();
   };
 
   codexBtn.addEventListener('click', onCodexClick);
   saveBtn.addEventListener('click', onSaveClick);
   motionBtn.addEventListener('click', onMotionClick);
+  entranceSkipHintBtn.addEventListener('click', onEntranceSkipHintClick);
   muteBtn.addEventListener('click', onMuteClick);
+  mixerToggleBtn.addEventListener('click', onMixerToggleClick);
+  mixerMuteBtn.addEventListener('click', onMixerMuteClick);
+  mixerCloseBtn.addEventListener('click', onMixerCloseClick);
+  masterSliderRow.input.addEventListener('input', onMasterSliderInput);
+  masterSliderRow.input.addEventListener('change', onMixerSliderChange);
+  sfxSliderRow.input.addEventListener('input', onSfxSliderInput);
+  sfxSliderRow.input.addEventListener('change', onMixerSliderChange);
+  ambienceSliderRow.input.addEventListener('input', onAmbienceSliderInput);
+  ambienceSliderRow.input.addEventListener('change', onMixerSliderChange);
   skillBtn0.addEventListener('click', onSkill0Click);
   skillBtn1.addEventListener('click', onSkill1Click);
   skillBtn2.addEventListener('click', onSkill2Click);
@@ -7631,12 +10537,35 @@ export function mountHud(
   let lastBattleCoachBaseVisible = false;
   let lastOnboardingHighlightAction: string | null = null;
 
-  function applyBattleHudAlpha(rawAlpha: number | undefined): void {
+  function applyBattleHudAlpha(
+    rawAlpha: number | undefined,
+    deferPartyAffixSync = false,
+  ): void {
+    const prevBindingHidden = bindingBar.hidden;
     const hudAlpha =
       lastIsLiveBattlePhase && rawAlpha !== undefined && Number.isFinite(rawAlpha)
         ? Math.max(0, Math.min(1, rawAlpha))
         : 1;
+    const prevAlphaReady = currentBattleHudAlpha >= 1;
     currentBattleHudAlpha = hudAlpha;
+    const nextAlphaReady = currentBattleHudAlpha >= 1;
+    const nextBindingHidden = hudAlpha <= 0.01 ? true : !lastBindingBaseVisible;
+
+    // Phase 1 (Pure Reads): measure party affix anchor BEFORE mutating bindingBar.hidden /
+    // coachStrip / pulse classes so setBattleHudAlpha() never suffers Write -> Sync-Read reflow.
+    let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
+    if (
+      !deferPartyAffixSync &&
+      (nextBindingHidden !== prevBindingHidden || nextAlphaReady !== prevAlphaReady) &&
+      inspectedPartySlot !== null
+    ) {
+      const inspectedUnit = Array.isArray(lastPartyUnits)
+        ? lastPartyUnits[inspectedPartySlot]
+        : undefined;
+      if (canInspectPartySlot(inspectedUnit, lastIsPartyBattlePhase, nextAlphaReady)) {
+        premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
+      }
+    }
 
     if (hudAlpha <= 0.01) {
       if (!bindingBar.hidden) {
@@ -7743,6 +10672,12 @@ export function mountHud(
     }
 
     const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
+    if (!lastIsLiveBattlePhase || hudAlpha < 1 || !actionsVisible) {
+      applyBattleCadenceLocked(false);
+    }
+    if (lastIsLiveBattlePhase && hudAlpha >= 1) {
+      applyBattleEntranceSkipHint(false);
+    }
     const highlightSkill0 =
       actionsVisible &&
       lastOnboardingHighlightAction === 'skill0' &&
@@ -7770,16 +10705,20 @@ export function mountHud(
       (highlightPact ? 8 : 0);
     if (nextCoachPulseMask !== lastCoachPulseMask) {
       lastCoachPulseMask = nextCoachPulseMask;
-      skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
-      skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
-      skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
-      pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+      setElementClass(skillBtn0, 'nc-btn--coach-pulse', highlightSkill0);
+      setElementClass(skillBtn1, 'nc-btn--coach-pulse', highlightSkill1);
+      setElementClass(skillBtn2, 'nc-btn--coach-pulse', highlightSkill2);
+      setElementClass(pactBtn, 'nc-btn--coach-pulse', highlightPact);
     }
     syncSkillInspectButtonState();
     syncTargetInspectButtonState();
     syncBattleLogButtonState();
-    if (inspectedPartySlot !== null) {
-      syncPartyAffixPopover();
+    if (
+      !deferPartyAffixSync &&
+      (bindingBar.hidden !== prevBindingHidden || nextAlphaReady !== prevAlphaReady) &&
+      inspectedPartySlot !== null
+    ) {
+      syncPartyAffixPopover(premeasuredAffixAnchor);
     }
   }
 
@@ -7788,6 +10727,23 @@ export function mountHud(
       return;
     }
     applyBattleHudAlpha(alpha);
+  }
+
+  function setBattleCadenceLocked(
+    locked: boolean,
+    sweepParity?: BattleCadenceSweepParity,
+  ): void {
+    if (destroyed) {
+      return;
+    }
+    applyBattleCadenceLocked(locked, sweepParity);
+  }
+
+  function setBattleEntranceSkipHint(visible: boolean, isBoss = false): void {
+    if (destroyed) {
+      return;
+    }
+    applyBattleEntranceSkipHint(visible, isBoss);
   }
 
   function clearSkillInspect(): void {
@@ -7827,6 +10783,29 @@ export function mountHud(
       return;
     }
 
+    // Phase 1 (Pure Reads): pre-measure party affix anchor BEFORE any update() DOM writes
+    // whenever the popover is open and the anchor state (docked/viewport) may change.
+    const nextPartyUnits: readonly UnitView[] = Array.isArray(vm.party) ? vm.party : [];
+    const nextIsLiveBattlePhase =
+      vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
+    const nextBindingBaseVisible = vm.battle != null && vm.battle.binding != null;
+    const nextHudAlpha =
+      nextIsLiveBattlePhase &&
+      options?.battleHudAlpha !== undefined &&
+      Number.isFinite(options.battleHudAlpha)
+        ? Math.max(0, Math.min(1, options.battleHudAlpha))
+        : 1;
+    const nextBindingHidden = nextHudAlpha <= 0.01 ? true : !nextBindingBaseVisible;
+    const nextIsPartyBattlePhase =
+      vm.phase === 'battle' && vm.battle !== null && options?.inBattleOutro !== true;
+    let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
+    if (
+      inspectedPartySlot !== null &&
+      canInspectPartySlot(nextPartyUnits[inspectedPartySlot], nextIsPartyBattlePhase, nextHudAlpha >= 1)
+    ) {
+      premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
+    }
+
     const safeFloor = safeInt(vm.dungeon.floor, 1);
     const safeMaxFloor = safeInt(vm.dungeon.maxFloor, 1);
     const safeTurn = safeInt(vm.dungeon.turn, 0);
@@ -7843,7 +10822,8 @@ export function mountHud(
       vm.dungeon.chasingCount !== undefined ? safeInt(vm.dungeon.chasingCount, 0) : 0;
     const showChasing = vm.phase === 'explore' && safeChasing > 0;
     const isPreviewMode = options?.isPreview === true;
-    const rawSaveLabel = vm.saveStatusLabel ?? '';
+    const rawSaveLabel = typeof vm.saveStatusLabel === 'string' ? vm.saveStatusLabel : '';
+    const safeSeedLabel = typeof vm.seedLabel === 'string' ? vm.seedLabel : '';
     const saveTone = vm.saveNotice?.tone ?? '';
     const hasExplicitMotion =
       options?.motionMode !== undefined || options?.reducedStimulus !== undefined;
@@ -7865,16 +10845,34 @@ export function mountHud(
       motionMode = 'full';
     }
     const isReducedMode = motionMode === 'reduced';
+    if (safeTurn !== lastTopBarTurn) {
+      lastTopBarTurn = safeTurn;
+      turnValue.textContent = String(safeTurn);
+    }
+    const isBossFloorFlag =
+      typeof vm.dungeon.isBossFloor === 'boolean' ? vm.dungeon.isBossFloor : undefined;
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeTurn}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
-      `\u0000${vm.seedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
+      `${safeFloor}/${safeMaxFloor}/${isBossFloorFlag === true ? 1 : isBossFloorFlag === false ? 0 : 'u'}\u0000${vm.dungeon.floorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
     if (nextTopBarKey !== lastTopBarKey) {
       lastTopBarKey = nextTopBarKey;
-      floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
+      const isFinalFloor = safeMaxFloor > 1 && safeFloor >= safeMaxFloor;
+      const isBossFinalFloor =
+        isFinalFloor &&
+        (isBossFloorFlag !== undefined
+          ? isBossFloorFlag
+          : safeFloor % 3 === 0 || (safeMaxFloor >= 5 && safeFloor === safeMaxFloor));
+      floorBadge.textContent = isFinalFloor
+        ? `第 ${safeFloor}/${safeMaxFloor} 层 · 终层`
+        : `第 ${safeFloor}/${safeMaxFloor} 层`;
+      floorBadge.title = isFinalFloor
+        ? isBossFinalFloor
+          ? `第 ${safeFloor}/${safeMaxFloor} 层（终层 · 镇渊首领）`
+          : `第 ${safeFloor}/${safeMaxFloor} 层（终层）`
+        : '';
       floorTitle.textContent = vm.dungeon.floorTitle;
-      turnValue.textContent = String(safeTurn);
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
         hostilityPill.hidden = false;
@@ -7889,11 +10887,11 @@ export function mountHud(
         chasingPill.textContent = `▲ 追击 ${safeChasing} 只`;
       }
 
-      seedPill.textContent = vm.seedLabel;
-      seedPill.hidden = vm.seedLabel.trim().length === 0;
+      seedPill.textContent = safeSeedLabel;
+      seedPill.hidden = safeTrim(safeSeedLabel).length === 0;
 
       previewBadge.hidden = !isPreviewMode;
-      if (!isPreviewMode && rawSaveLabel.trim().length > 0) {
+      if (!isPreviewMode && safeTrim(rawSaveLabel).length > 0) {
         const normalizedSaveLabel = rawSaveLabel.replace(/^⚠[\uFE0E\uFE0F]?\s*/, '▲ ');
         saveBtn.hidden = false;
         saveBtn.textContent = normalizedSaveLabel;
@@ -7922,7 +10920,7 @@ export function mountHud(
         : resolvedOsReduced
           ? '当前：完整动画（已配合系统「减少动画」降低震屏与受击暖闪；进场过场与五行特效照常播放）。点击可切换为精简模式。'
           : '当前：完整动画（含进场演出、震屏、受击暖闪与五行粒子特效）。点击切换为精简模式。';
-      root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
+      setElementClass(root, 'nc-hud--reduced-motion', isReducedMode);
       if (container.dataset && hasExplicitMotion) {
         container.dataset.ncMotion = isReducedMode ? 'reduced' : 'full';
         wroteDatasetMotion = true;
@@ -7939,20 +10937,48 @@ export function mountHud(
       vm.pendingVault != null ||
       vm.altarOffer != null ||
       vm.eliteTrialOffer != null;
+
+    if (
+      mixerOpen &&
+      (hasExploreBlockingModal ||
+        vm.settlement != null ||
+        vm.phase === 'victory' ||
+        vm.phase === 'gameover' ||
+        vm.phase === 'base_camp' ||
+        hasOtherVisibleDialog())
+    ) {
+      setMixerOpen(false);
+    }
+
+    // Audio Mixer Popover (memoized separately so steady frames incur 0 DOM writes)
+    const nextMasterPct = volumeToPct(vm.audioMixer?.masterVolume, DEFAULT_MIXER_MASTER_VOLUME);
+    const nextSfxPct = volumeToPct(vm.audioMixer?.sfxVolume, DEFAULT_MIXER_SFX_VOLUME);
+    const nextAmbiencePct = volumeToPct(
+      vm.audioMixer?.ambienceVolume,
+      DEFAULT_MIXER_AMBIENCE_VOLUME,
+    );
+    const nextAudioMixerKey =
+      `${vm.audioMuted ? 1 : 0}|${nextMasterPct}|${nextSfxPct}|${nextAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    if (nextAudioMixerKey !== lastAudioMixerKey) {
+      lastAudioMixerKey = nextAudioMixerKey;
+      syncAudioMixerDom(vm.audioMuted, nextMasterPct, nextSfxPct, nextAmbiencePct);
+    }
     let nextWhisperKey: string;
     let nextWhisperText = '';
     let nextWhisperClass = 'nc-whisper-bar';
+    const saveNoticeText = vm.saveNotice != null ? safeTrim(vm.saveNotice.text) : '';
+    const latestEventText = safeTrim(vm.latestEventLine);
     if (hasExploreBlockingModal) {
       nextWhisperKey = 'hidden';
-    } else if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
+    } else if (vm.saveNotice != null && saveNoticeText.length > 0) {
       nextWhisperText = vm.saveNotice.text;
       nextWhisperClass =
         vm.saveNotice.tone === 'warn'
           ? 'nc-whisper-bar nc-whisper-bar--warn'
           : 'nc-whisper-bar nc-whisper-bar--saved';
       nextWhisperKey = `notice\u0000${vm.saveNotice.tone ?? ''}\u0000${nextWhisperText}`;
-    } else if (vm.latestEventLine && vm.latestEventLine.trim().length > 0) {
-      nextWhisperText = vm.latestEventLine;
+    } else if (latestEventText.length > 0) {
+      nextWhisperText = vm.latestEventLine as string;
       nextWhisperKey = `event\u0000${nextWhisperText}`;
     } else {
       nextWhisperKey = 'hidden';
@@ -7984,13 +11010,13 @@ export function mountHud(
     if (lastMinimapHidden !== hideMinimapInBattle) {
       lastMinimapHidden = hideMinimapInBattle;
       minimapPanel.hidden = hideMinimapInBattle;
-      root.classList.toggle('nc-hud--battle', hideMinimapInBattle);
-      relicToastLayer.classList.toggle('nc-relic-toast-layer--battle', hideMinimapInBattle);
+      setElementClass(root, 'nc-hud--battle', hideMinimapInBattle);
+      setElementClass(relicToastLayer, 'nc-relic-toast-layer--battle', hideMinimapInBattle);
     }
     const isVictoryRelicToast = vm.phase === 'victory';
     if (lastRelicToastVictory !== isVictoryRelicToast) {
       lastRelicToastVictory = isVictoryRelicToast;
-      relicToastLayer.classList.toggle('nc-relic-toast-layer--victory', isVictoryRelicToast);
+      setElementClass(relicToastLayer, 'nc-relic-toast-layer--victory', isVictoryRelicToast);
     }
     lastDungeonView = vm.dungeon;
     if (hideMinimapInBattle) {
@@ -8014,37 +11040,46 @@ export function mountHud(
         mmSize.w === lastMinimapW &&
         mmSize.h === lastMinimapH &&
         dpr === lastMinimapDpr &&
-        lastMinimapSignature !== '';
+        hasRenderedMinimap;
       if (!sameRefAndViewport) {
-        const hasVault = dungeonHasVault(vm.dungeon);
+        // Single pass computes both the 32-bit FNV-1a cells hash AND all 5 conditional legend flags
+        scanMinimapCellsInto(
+          vm.dungeon.cells,
+          minimapCellsScanScratch,
+          safeInt(vm.dungeon.width, 1),
+          safeInt(vm.dungeon.height, 1),
+        );
+        const cellsHash = minimapCellsScanScratch.hash;
+        const legendFlags = minimapCellsScanScratch.legendFlags;
+        const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
         if (hasVault !== lastVaultLegendVisible) {
           lastVaultLegendVisible = hasVault;
           if (vaultLegendItem !== null) {
             vaultLegendItem.hidden = !hasVault;
           }
         }
-        const hasTrap = dungeonHasTrap(vm.dungeon);
+        const hasTrap = (legendFlags & MINIMAP_LEGEND_TRAP) !== 0;
         if (hasTrap !== lastTrapLegendVisible) {
           lastTrapLegendVisible = hasTrap;
           if (trapLegendItem !== null) {
             trapLegendItem.hidden = !hasTrap;
           }
         }
-        const hasAltar = dungeonHasAltar(vm.dungeon);
+        const hasAltar = (legendFlags & MINIMAP_LEGEND_ALTAR) !== 0;
         if (hasAltar !== lastAltarLegendVisible) {
           lastAltarLegendVisible = hasAltar;
           if (altarLegendItem !== null) {
             altarLegendItem.hidden = !hasAltar;
           }
         }
-        const hasElite = dungeonHasElite(vm.dungeon);
+        const hasElite = (legendFlags & MINIMAP_LEGEND_ELITE) !== 0;
         if (hasElite !== lastEliteLegendVisible) {
           lastEliteLegendVisible = hasElite;
           if (eliteLegendItem !== null) {
             eliteLegendItem.hidden = !hasElite;
           }
         }
-        const hasSecret = dungeonHasSecret(vm.dungeon);
+        const hasSecret = (legendFlags & MINIMAP_LEGEND_SECRET) !== 0;
         if (hasSecret !== lastSecretLegendVisible) {
           lastSecretLegendVisible = hasSecret;
           if (secretLegendItem !== null) {
@@ -8061,15 +11096,11 @@ export function mountHud(
         const isDenseLegend = visibleLegendCount > 6;
         if (isDenseLegend !== lastLegendDense) {
           lastLegendDense = isDenseLegend;
-          minimapLegend.classList.toggle('nc-minimap-legend--dense', isDenseLegend);
+          setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
         }
-        const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
-        lastMinimapW = mmSize.w;
-        lastMinimapH = mmSize.h;
-        lastMinimapDpr = dpr;
-        lastMinimapDungeonRef = vm.dungeon;
-        if (minimapSig !== lastMinimapSignature) {
-          lastMinimapSignature = minimapSig;
+        const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
+        storeMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
+        if (minimapChanged) {
           renderMinimap(minimapCanvas, vm.dungeon);
         }
       }
@@ -8084,67 +11115,92 @@ export function mountHud(
     const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
     lastInBattleForParty = inBattleNow;
     lastSuppressHitFeedback = suppressHitFeedback;
+    const activeMatchupCtx = resolveBattleMatchupContext(vm.phase, vm.battle);
     hasRenderedParty = true;
-    lastPartyUnits = vm.party;
-    syncPartySlots(vm.party, dpr, suppressHitFeedback, inBattleChanged);
+    lastPartyUnits = nextPartyUnits;
+    lastActiveMatchupCtx = activeMatchupCtx;
+    syncPartySlots(lastPartyUnits, dpr, activeMatchupCtx, suppressHitFeedback, inBattleChanged);
 
     // Relics & Active Relic Synergy Pills
     renderRelics(vm.relics, dpr);
     renderRelicSynergies(vm.relicSynergies);
 
     // First-minute onboarding coach strip & action button pulse highlight
-    const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
+    const rawOnboarding =
+      options?.isPreview === true || (hasExploreBlockingModal && vm.onboarding?.mode === 'explore')
+        ? null
+        : (vm.onboarding ?? null);
+    const onboardingText = rawOnboarding !== null ? safeTrim(rawOnboarding.text) : '';
     const activeOnboarding =
-      rawOnboarding !== null && rawOnboarding.text.trim().length > 0 ? rawOnboarding : null;
+      rawOnboarding !== null && onboardingText.length > 0 ? rawOnboarding : null;
     const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
 
     // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
     lastIsBattlePhase =
       vm.phase === 'battle' &&
-      vm.battle !== null &&
-      vm.battle.binding !== null &&
+      vm.battle != null &&
+      vm.battle.binding != null &&
       options?.inBattleOutro !== true;
-    lastIsPartyBattlePhase =
-      vm.phase === 'battle' && vm.battle !== null && options?.inBattleOutro !== true;
-    const nextIsLiveBattlePhase =
-      vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
-    currentBattleHudAlpha =
-      nextIsLiveBattlePhase &&
-      options?.battleHudAlpha !== undefined &&
-      Number.isFinite(options.battleHudAlpha)
-        ? Math.max(0, Math.min(1, options.battleHudAlpha))
-        : 1;
-    if (vm.phase !== 'battle' || vm.battle === null) {
+    lastIsPartyBattlePhase = nextIsPartyBattlePhase;
+    currentBattleHudAlpha = nextHudAlpha;
+    if (vm.phase !== 'battle' || vm.battle == null) {
       resetBattleLogCache();
       closeBattleLogDrawer();
     }
-    renderBinding(vm.battle, isBattleCoach, vm.codex);
+    renderBinding(vm.battle ?? null, isBattleCoach, vm.codex);
 
     // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
-    const activeRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
-    const hasRelicToast = activeRelicToast !== null && activeRelicToast.name.trim().length > 0;
+    const rawRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
+    const activeRelicToast =
+      rawRelicToast !== null && typeof rawRelicToast === 'object' ? rawRelicToast : null;
+    const relicToastNameText = activeRelicToast !== null ? safeTrim(activeRelicToast.name) : '';
+    const hasRelicToast = activeRelicToast !== null && relicToastNameText.length > 0;
+    const safeRelicToastCategory = hasRelicToast
+      ? getSafeRelicCategory(activeRelicToast.category)
+      : null;
+    const relicToastUpsideText = hasRelicToast ? safeTrim(activeRelicToast.upside) : '';
+    const relicToastDownsideText = hasRelicToast ? safeTrim(activeRelicToast.downside) : '';
     const nextRelicToastKey = hasRelicToast
-      ? `${activeRelicToast.category}\u0000${activeRelicToast.name.trim()}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${activeRelicToast.upside}\u0000${activeRelicToast.downside}`
+      ? `${safeRelicToastCategory ?? ''}\u0000${relicToastNameText}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${relicToastUpsideText}\u0000${relicToastDownsideText}`
       : 'hidden';
     if (nextRelicToastKey !== lastRelicToastKey) {
       lastRelicToastKey = nextRelicToastKey;
       if (hasRelicToast) {
         relicToastEl.hidden = false;
-        relicToastEl.className = `nc-relic-toast nc-relic-toast--${activeRelicToast.category} nc-panel-frame`;
-        relicToastTag.textContent = `❖ 启封遗物 · ${getSafeRelicCategoryLabel(activeRelicToast.category)}`;
-        relicToastName.textContent = `「${activeRelicToast.name.trim()}」`;
+        relicToastEl.className =
+          safeRelicToastCategory !== null
+            ? `nc-relic-toast nc-relic-toast--${safeRelicToastCategory} nc-panel-frame`
+            : 'nc-relic-toast nc-panel-frame';
+        relicToastTag.textContent = `❖ 启封遗物 · ${getSafeRelicCategoryLabel(safeRelicToastCategory)}`;
+        relicToastName.textContent = `「${relicToastNameText}」`;
         relicToastCount.textContent = `第 ${safeInt(activeRelicToast.totalRelics, 1)} 件`;
-        relicToastUpside.textContent = `▲ 增益：${activeRelicToast.upside}`;
-        relicToastDownside.textContent = `▼ 代价：${activeRelicToast.downside}`;
+        if (relicToastUpsideText.length > 0) {
+          relicToastUpside.hidden = false;
+          relicToastUpside.textContent = `▲ 增益：${relicToastUpsideText}`;
+        } else {
+          relicToastUpside.hidden = true;
+          relicToastUpside.textContent = '';
+        }
+        if (relicToastDownsideText.length > 0) {
+          relicToastDownside.hidden = false;
+          relicToastDownside.textContent = `▼ 代价：${relicToastDownsideText}`;
+        } else {
+          relicToastDownside.hidden = true;
+          relicToastDownside.textContent = '';
+        }
       } else {
         relicToastEl.hidden = true;
       }
-      root.classList.toggle('nc-hud--relic-toast-open', hasRelicToast);
+      setElementClass(root, 'nc-hud--relic-toast-open', hasRelicToast);
     }
 
+    const onboardingStepTag =
+      activeOnboarding !== null && typeof activeOnboarding.stepTag === 'string'
+        ? activeOnboarding.stepTag
+        : '';
     const nextCoachKey =
       activeOnboarding !== null
-        ? `${activeOnboarding.mode}\u0000${activeOnboarding.stepTag}\u0000${activeOnboarding.text.trim()}`
+        ? `${activeOnboarding.mode}\u0000${onboardingStepTag}\u0000${onboardingText}`
         : 'hidden';
     if (nextCoachKey !== lastCoachKey) {
       lastCoachKey = nextCoachKey;
@@ -8154,12 +11210,13 @@ export function mountHud(
           activeOnboarding.mode === 'explore'
             ? 'nc-coach-strip nc-coach-strip--explore'
             : 'nc-coach-strip nc-coach-strip--battle';
-        coachTag.textContent = activeOnboarding.stepTag;
-        coachText.textContent = activeOnboarding.text.trim();
+        coachTag.textContent = onboardingStepTag;
+        coachText.textContent = onboardingText;
       } else {
         coachStrip.hidden = true;
       }
-      root.classList.toggle(
+      setElementClass(
+        root,
         'nc-hud--explore-coach-open',
         activeOnboarding !== null && activeOnboarding.mode === 'explore',
       );
@@ -8167,13 +11224,27 @@ export function mountHud(
 
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
     // and stays non-interactive while fading in during entrance arrival.
-    lastIsLiveBattlePhase =
-      vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
-    lastBindingBaseVisible = vm.battle != null && vm.battle.binding != null;
+    lastIsLiveBattlePhase = nextIsLiveBattlePhase;
+    lastBindingBaseVisible = nextBindingBaseVisible;
     lastBattleCoachBaseVisible = isBattleCoach;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
-    applyBattleHudAlpha(options?.battleHudAlpha);
+    applyBattleHudAlpha(options?.battleHudAlpha, true);
+    if (
+      options?.isPreview === true ||
+      options?.inBattleOutro === true ||
+      vm.phase === 'victory' ||
+      vm.phase === 'gameover' ||
+      (vm.phase === 'explore' &&
+        (options?.battleHudAlpha === undefined ||
+          !Number.isFinite(options.battleHudAlpha) ||
+          options.battleHudAlpha >= 1))
+    ) {
+      applyBattleEntranceSkipHint(false);
+    }
+    if (inspectedPartySlot !== null) {
+      syncPartyAffixPopover(premeasuredAffixAnchor);
+    }
   }
 
   function destroy(): void {
@@ -8181,89 +11252,178 @@ export function mountHud(
       return;
     }
     destroyed = true;
-    for (const slot of partySlots) {
-      slot.button.removeEventListener('click', slot.onClick);
-    }
-    codexBtn.removeEventListener('click', onCodexClick);
-    saveBtn.removeEventListener('click', onSaveClick);
-    motionBtn.removeEventListener('click', onMotionClick);
-    muteBtn.removeEventListener('click', onMuteClick);
-    skillBtn0.removeEventListener('click', onSkill0Click);
-    skillBtn1.removeEventListener('click', onSkill1Click);
-    skillBtn2.removeEventListener('click', onSkill2Click);
-    battleActions.removeEventListener('mouseover', onSkillPointerOver);
-    battleActions.removeEventListener('mouseout', onSkillPointerOut);
-    battleActions.removeEventListener('focusin', onSkillFocusIn);
-    battleActions.removeEventListener('focusout', onSkillFocusOut);
-    partyStrip.removeEventListener('mouseover', onPartyPointerOver);
-    partyStrip.removeEventListener('mouseout', onPartyPointerOut);
-    partyStrip.removeEventListener('focusin', onPartyFocusIn);
-    partyStrip.removeEventListener('focusout', onPartyFocusOut);
-    partyStrip.removeEventListener('wheel', onPartyWheel);
-    targetBtn.removeEventListener('click', onTargetClick);
-    targetInspectBtn.removeEventListener('click', onTargetInspectClick);
-    targetInspectBtn.removeEventListener('mouseover', onTargetInspectPointerOver);
-    targetInspectBtn.removeEventListener('mouseout', onTargetInspectPointerOut);
-    targetInspectBtn.removeEventListener('focusin', onTargetInspectFocusIn);
-    targetInspectBtn.removeEventListener('focusout', onTargetInspectFocusOut);
-    targetPopover.removeEventListener('mouseover', onTargetPopoverPointerOver);
-    targetPopover.removeEventListener('mouseout', onTargetInspectPointerOut);
-    targetPopover.removeEventListener('focusin', onTargetInspectFocusIn);
-    targetPopover.removeEventListener('focusout', onTargetInspectFocusOut);
-    clearTargetInspectorHoverCloseTimer();
-    skillInspectBtn.removeEventListener('click', onSkillInspectClick);
-    battleLogBtn.removeEventListener('click', onBattleLogClick);
-    pactBtn.removeEventListener('click', onPactClick);
-    pactSlot.removeEventListener('mouseover', onPactTriggerPointerOver);
-    pactSlot.removeEventListener('mouseout', onPactTriggerPointerOut);
-    pactSlot.removeEventListener('focusin', onPactTriggerFocusIn);
-    pactSlot.removeEventListener('focusout', onPactTriggerFocusOut);
-    bindingChanceWrap.removeEventListener('mouseover', onPactTriggerPointerOver);
-    bindingChanceWrap.removeEventListener('mouseout', onPactTriggerPointerOut);
-    pactPopover.removeEventListener('mouseover', onPactPopoverPointerOver);
-    pactPopover.removeEventListener('mouseout', onPactTriggerPointerOut);
-    pactPopover.removeEventListener('focusin', onPactTriggerFocusIn);
-    pactPopover.removeEventListener('focusout', onPactTriggerFocusOut);
-    clearPactPopoverHoverCloseTimer();
-    fleeBtn.removeEventListener('click', onFleeClick);
-    coachDismissBtn.removeEventListener('click', onCoachDismissClick);
-    relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
-    relicList.removeEventListener('click', onRelicClick);
-    relicList.removeEventListener('mouseover', onRelicPointerOver);
-    synergyStrip.removeEventListener('click', onSynergyClick);
-    synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
-    synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
-    synergyStrip.removeEventListener('scroll', syncSynergyStripOverflow);
-    relicDownsideBadge.removeEventListener('click', onDownsideClick);
-    relicDownsideBadge.removeEventListener('mouseover', onDownsidePointerOver);
-    relicDownsideBadge.removeEventListener('focusin', onDownsideFocusIn);
-    relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
-    relicList.removeEventListener('focusin', onRelicFocusIn);
-    relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
-    document.removeEventListener('mousedown', onDocumentPointerDown);
-    window.removeEventListener('keydown', onWindowKeyDown);
-    if (pendingResizeRafId !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(pendingResizeRafId);
+    // Detach global listeners & cancel pending RAFs FIRST inside per-call try/catch
+    // so throwing child DOM stubs or document === null never leak globals or timers.
+    try {
+      if (
+        typeof document !== 'undefined' &&
+        document !== null &&
+        typeof document.removeEventListener === 'function'
+      ) {
+        document.removeEventListener('mousedown', onDocumentPointerDown);
       }
-      pendingResizeRafId = null;
+    } catch {
+      // Best-effort global listener teardown.
     }
-    window.removeEventListener('resize', onWindowResize);
-    if (wroteDatasetMotion && container.dataset) {
-      delete container.dataset.ncMotion;
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        window !== null &&
+        typeof window.removeEventListener === 'function'
+      ) {
+        window.removeEventListener('keydown', onWindowKeyDown);
+      }
+    } catch {
+      // Best-effort global listener teardown.
     }
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        window !== null &&
+        typeof window.removeEventListener === 'function'
+      ) {
+        window.removeEventListener('resize', onWindowResize);
+      }
+    } catch {
+      // Best-effort global listener teardown.
+    }
+    cancelPendingSynergyOverflowRaf();
+    clearTargetInspectorHoverCloseTimer();
+    clearPactPopoverHoverCloseTimer();
+    const resizeRafId = pendingResizeRafId;
+    pendingResizeRafId = null;
+    if (resizeRafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(resizeRafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
+      }
+    }
+    for (const slot of partySlots) {
+      runBestEffort(() => slot.button.removeEventListener?.('click', slot.onClick));
+    }
+    runBestEffort(() => codexBtn.removeEventListener?.('click', onCodexClick));
+    runBestEffort(() => saveBtn.removeEventListener?.('click', onSaveClick));
+    runBestEffort(() => motionBtn.removeEventListener?.('click', onMotionClick));
+    runBestEffort(() => entranceSkipHintBtn.removeEventListener?.('click', onEntranceSkipHintClick));
+    runBestEffort(() => muteBtn.removeEventListener?.('click', onMuteClick));
+    runBestEffort(() => mixerToggleBtn.removeEventListener?.('click', onMixerToggleClick));
+    runBestEffort(() => mixerMuteBtn.removeEventListener?.('click', onMixerMuteClick));
+    runBestEffort(() => mixerCloseBtn.removeEventListener?.('click', onMixerCloseClick));
+    runBestEffort(() => masterSliderRow.input.removeEventListener?.('input', onMasterSliderInput));
+    runBestEffort(() => masterSliderRow.input.removeEventListener?.('change', onMixerSliderChange));
+    runBestEffort(() => sfxSliderRow.input.removeEventListener?.('input', onSfxSliderInput));
+    runBestEffort(() => sfxSliderRow.input.removeEventListener?.('change', onMixerSliderChange));
+    runBestEffort(() =>
+      ambienceSliderRow.input.removeEventListener?.('input', onAmbienceSliderInput),
+    );
+    runBestEffort(() =>
+      ambienceSliderRow.input.removeEventListener?.('change', onMixerSliderChange),
+    );
+    runBestEffort(() => skillBtn0.removeEventListener?.('click', onSkill0Click));
+    runBestEffort(() => skillBtn1.removeEventListener?.('click', onSkill1Click));
+    runBestEffort(() => skillBtn2.removeEventListener?.('click', onSkill2Click));
+    runBestEffort(() => battleActions.removeEventListener?.('mouseover', onSkillPointerOver));
+    runBestEffort(() => battleActions.removeEventListener?.('mouseout', onSkillPointerOut));
+    runBestEffort(() => battleActions.removeEventListener?.('focusin', onSkillFocusIn));
+    runBestEffort(() => battleActions.removeEventListener?.('focusout', onSkillFocusOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('mouseover', onPartyPointerOver));
+    runBestEffort(() => partyStrip.removeEventListener?.('mouseout', onPartyPointerOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('focusin', onPartyFocusIn));
+    runBestEffort(() => partyStrip.removeEventListener?.('focusout', onPartyFocusOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('wheel', onPartyWheel));
+    runBestEffort(() => targetBtn.removeEventListener?.('click', onTargetClick));
+    runBestEffort(() => targetInspectBtn.removeEventListener?.('click', onTargetInspectClick));
+    runBestEffort(() =>
+      targetInspectBtn.removeEventListener?.('mouseover', onTargetInspectPointerOver),
+    );
+    runBestEffort(() =>
+      targetInspectBtn.removeEventListener?.('mouseout', onTargetInspectPointerOut),
+    );
+    runBestEffort(() => targetInspectBtn.removeEventListener?.('focusin', onTargetInspectFocusIn));
+    runBestEffort(() =>
+      targetInspectBtn.removeEventListener?.('focusout', onTargetInspectFocusOut),
+    );
+    runBestEffort(() =>
+      targetPopover.removeEventListener?.('mouseover', onTargetPopoverPointerOver),
+    );
+    runBestEffort(() => targetPopover.removeEventListener?.('mouseout', onTargetInspectPointerOut));
+    runBestEffort(() => targetPopover.removeEventListener?.('focusin', onTargetInspectFocusIn));
+    runBestEffort(() => targetPopover.removeEventListener?.('focusout', onTargetInspectFocusOut));
+    runBestEffort(() => skillInspectBtn.removeEventListener?.('click', onSkillInspectClick));
+    runBestEffort(() => battleLogBtn.removeEventListener?.('click', onBattleLogClick));
+    runBestEffort(() => pactBtn.removeEventListener?.('click', onPactClick));
+    runBestEffort(() => pactSlot.removeEventListener?.('mouseover', onPactTriggerPointerOver));
+    runBestEffort(() => pactSlot.removeEventListener?.('mouseout', onPactTriggerPointerOut));
+    runBestEffort(() => pactSlot.removeEventListener?.('focusin', onPactTriggerFocusIn));
+    runBestEffort(() => pactSlot.removeEventListener?.('focusout', onPactTriggerFocusOut));
+    runBestEffort(() =>
+      bindingChanceWrap.removeEventListener?.('mouseover', onPactTriggerPointerOver),
+    );
+    runBestEffort(() =>
+      bindingChanceWrap.removeEventListener?.('mouseout', onPactTriggerPointerOut),
+    );
+    runBestEffort(() => pactPopover.removeEventListener?.('mouseover', onPactPopoverPointerOver));
+    runBestEffort(() => pactPopover.removeEventListener?.('mouseout', onPactTriggerPointerOut));
+    runBestEffort(() => pactPopover.removeEventListener?.('focusin', onPactTriggerFocusIn));
+    runBestEffort(() => pactPopover.removeEventListener?.('focusout', onPactTriggerFocusOut));
+    runBestEffort(() => fleeBtn.removeEventListener?.('click', onFleeClick));
+    runBestEffort(() => coachDismissBtn.removeEventListener?.('click', onCoachDismissClick));
+    runBestEffort(() =>
+      relicToastDismissBtn.removeEventListener?.('click', onRelicToastDismissClick),
+    );
+    runBestEffort(() => relicList.removeEventListener?.('click', onRelicClick));
+    runBestEffort(() => relicList.removeEventListener?.('mouseover', onRelicPointerOver));
+    runBestEffort(() => relicList.removeEventListener?.('scroll', onRelicListScroll));
+    runBestEffort(() => synergyStrip.removeEventListener?.('click', onSynergyClick));
+    runBestEffort(() => synergyStrip.removeEventListener?.('mouseover', onSynergyPointerOver));
+    runBestEffort(() => synergyStrip.removeEventListener?.('focusin', onSynergyFocusIn));
+    runBestEffort(() => synergyStrip.removeEventListener?.('scroll', onSynergyStripScroll));
+    runBestEffort(() => relicDownsideBadge.removeEventListener?.('click', onDownsideClick));
+    runBestEffort(() =>
+      relicDownsideBadge.removeEventListener?.('mouseover', onDownsidePointerOver),
+    );
+    runBestEffort(() => relicDownsideBadge.removeEventListener?.('focusin', onDownsideFocusIn));
+    runBestEffort(() => relicPanel.removeEventListener?.('mouseout', onRelicPanelPointerOut));
+    runBestEffort(() => relicList.removeEventListener?.('focusin', onRelicFocusIn));
+    runBestEffort(() => relicPanel.removeEventListener?.('focusout', onRelicPanelFocusOut));
+    runBestEffort(() => {
+      if (wroteDatasetMotion && container.dataset) {
+        delete container.dataset.ncMotion;
+      }
+    });
     clearRelicList();
     lastRelicSynergySignature = '';
-    synergyStrip.hidden = true;
-    synergyStrip.classList.remove('nc-synergy-strip--dense');
-    synergyStrip.classList.remove('nc-synergy-strip--overflow');
-    synergyStrip.replaceChildren();
+    runBestEffort(() => {
+      synergyStrip.hidden = true;
+      setElementClass(synergyStrip, 'nc-synergy-strip--dense', false);
+      setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
+    });
+    clearChildrenSafe(synergyStrip);
     synergyButtonByTag.clear();
     currentActiveSynergies = [];
     currentActiveDownsides = [];
     lastRelicDownsideKey = 'hidden';
-    relicDownsideBadge.hidden = true;
-    relicPanel.classList.remove('nc-relic-panel--has-synergies');
+    runBestEffort(() => {
+      relicDownsideBadge.hidden = true;
+    });
+    clearChildrenSafe(popDownsideLedgerList);
+    runBestEffort(() => {
+      popDownsideLedgerList.hidden = true;
+    });
+    runBestEffort(() => {
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
+    });
+    runBestEffort(() => {
+      setElementClass(relicPanel, 'nc-relic-panel--has-synergies', false);
+    });
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
@@ -8277,9 +11437,55 @@ export function mountHud(
     lastRelicPanelHasSynergies = false;
     lastSynergyStripDense = false;
     lastSynergyStripOverflow = false;
+    lastSynergyHiddenCount = 0;
+    lastAuthoritativeSynergyHiddenCount = 0;
+    lastSynergyStripWasUnmeasured = false;
+    lastRelicListOverflow = false;
+    lastRelicListHiddenCount = 0;
+    lastMeasuredRelicClientH = 0;
+    lastMeasuredRelicScrollH = 0;
+    lastMeasuredSynergyOverflowOrigin = null;
+    lastAuthoritativeRelicHiddenCount = 0;
+    lastRelicListWasUnmeasured = false;
+    runBestEffort(() => {
+      synergyOverflowCue.hidden = true;
+      synergyOverflowCue.textContent = '';
+      synergyOverflowCue.title = '';
+      synergyOverflowCue.removeAttribute?.('aria-label');
+    });
+    runBestEffort(() => {
+      setElementClass(relicList, 'nc-relic-list--overflow', false);
+    });
+    runBestEffort(() => {
+      relicOverflowCue.hidden = true;
+      relicOverflowCue.textContent = '';
+      relicOverflowCue.title = '';
+      relicOverflowCue.removeAttribute?.('aria-label');
+    });
     lastTopBarKey = '';
+    lastAudioMixerKey = '';
+    lastAudioMuted = false;
+    mixerOpen = false;
+    runBestEffort(() => {
+      mixerPopover.hidden = true;
+    });
+    runBestEffort(() => {
+      setElementClass(root, 'nc-hud--mixer-open', false);
+    });
+    lastTopBarTurn = Number.NaN;
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
+    hasRenderedMinimap = false;
+    lastMinimapFloor = -1;
+    lastMinimapGridW = Number.NaN;
+    lastMinimapGridH = Number.NaN;
+    lastMinimapPlayerX = -1;
+    lastMinimapPlayerY = -1;
+    lastMinimapExploredPct = undefined;
+    lastMinimapChasing = -1;
+    lastMinimapStairsUnlocked = -1;
+    lastMinimapCellsHash = 0;
+    lastBindingCleared = false;
     lastBindingHeaderKey = '';
     lastBindingCodexKey = 'hidden';
     lastConditionPillKey = '';
@@ -8300,6 +11506,8 @@ export function mountHud(
     lastSkillSlotKeys.fill('');
     lastTargetBtnKey = 'hidden';
     lastBattleActionsDense = false;
+    runBestEffort(() => applyBattleCadenceLocked(false));
+    runBestEffort(() => applyBattleEntranceSkipHint(false));
     lastPactBtnKey = '';
     lastFleeBtnKey = '';
     lastBattleActionHintKey = 'hidden';
@@ -8309,6 +11517,7 @@ export function mountHud(
     lastMinimapDungeonRef = null;
     hasRenderedParty = false;
     lastPartyUnits = [];
+    lastActiveMatchupCtx = null;
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;
@@ -8359,8 +11568,9 @@ export function mountHud(
       slot.lastHpRatio = 0;
       slot.hpTrailRatio = 0;
       slot.hpTrailHp = null;
-      clearPartySlotSwitchBadge(slot);
-      clearPartySlotEotBadge(slot);
+      runBestEffort(() => clearPartySlotActiveMatchupBadge(slot));
+      runBestEffort(() => clearPartySlotSwitchBadge(slot));
+      runBestEffort(() => clearPartySlotEotBadge(slot));
       releaseCanvas(slot.portraitCanvas);
       releaseCanvas(slot.elementCanvas);
       releaseCanvas(slot.clanCanvas);
@@ -8368,14 +11578,27 @@ export function mountHud(
       releaseCanvas(slot.weaknessCanvas);
       releaseCanvas(slot.chargeCanvas);
     }
-    closeSkillPopover();
-    closeTargetPopover();
-    closeBattleLogDrawer();
-    closePactPopover();
-    closePartyAffixPopover();
-    relicToastLayer.remove();
-    root.remove();
+    runBestEffort(() => closeSkillPopover());
+    runBestEffort(() => closeTargetPopover());
+    runBestEffort(() => closeBattleLogDrawer());
+    runBestEffort(() => closePactPopover());
+    runBestEffort(() => closePartyAffixPopover());
+    removeElementSafe(relicToastLayer);
+    removeElementSafe(root);
   }
 
-  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, destroy };
+  function closeMixer(): void {
+    setMixerOpen(false);
+  }
+
+  return {
+    update,
+    setBattleHudAlpha,
+    setBattleCadenceLocked,
+    setBattleEntranceSkipHint,
+    cycleSkillInspect,
+    clearSkillInspect,
+    closeMixer,
+    destroy,
+  };
 }

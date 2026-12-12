@@ -306,7 +306,19 @@ describe('Audit R9 — Defect #1 [P1 · Class 5]: Valid-Hash Save-Tamper Bypasse
     const f5Mirror = new BattleUiMirror();
     let f5P3Rem1: RunState | null = null;
     for (let t = 0; t < 20 && f5Walk.phase === 'battle'; t += 1) {
-      f5Walk = step(f5Walk, decideBossBattleAction(f5Walk, f5Mirror).simInput, CONTENT_PACK);
+      // Decouple from CONTENT_PACK encounter-pool RNG: if P3 charge opens at rem=2 and a bench ally is alive,
+      // wait 1 turn via switch_active so we deterministically sample a genuine P3 rem=1 state before interrupt!
+      const bsNow = f5Walk.battle?.bossState;
+      let action = decideBossBattleAction(f5Walk, f5Mirror).simInput;
+      if (bsNow?.phase === 3 && (bsNow.charge === null || bsNow.charge.remainingTurns === 2)) {
+        const benchIdx = f5Walk.party.members.findIndex(
+          (m, idx) => idx !== f5Walk.party.activeIndex && m.hp > 0,
+        );
+        if (benchIdx >= 0) {
+          action = { type: 'switch_active', memberIndex: benchIdx };
+        }
+      }
+      f5Walk = step(f5Walk, action, CONTENT_PACK);
       if (
         f5Walk.phase === 'battle' &&
         f5Walk.battle?.bossState?.phase === 3 &&
@@ -716,7 +728,7 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     expect(s.phase).toBe('explore');
   }, 20_000);
 
-  it('3.3: collapses surviving escort shields to 0 and applies vulnerable >= 2 at turn end once the boss is defeated (events: [])', () => {
+  it('3.3: collapses surviving escort shields to 0 and applies vulnerable >= 2 at turn end once the boss is defeated with shield_broken & status_applied events', () => {
     // Unit verification of advanceBossTurnEnd boss-defeated escort shield collapse
     const f5Entry = CONTENT_PACK.encounters.find(
       (enc) => enc.encounterId === 'enc_f5_elite_warden_brazier',
@@ -754,7 +766,16 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
       enemies: deepFreeze([deadBoss, shieldedEscort, highVulnEscort, deadEscort]),
       battleTurn: 11,
     });
-    expect(res.events).toEqual([]);
+    expect(res.events).toEqual([
+      { type: 'shield_broken', targetUid: shieldedEscort.uid },
+      {
+        type: 'status_applied',
+        targetUid: shieldedEscort.uid,
+        statusId: STATUS_VULNERABLE,
+        stacks: 2,
+      },
+      { type: 'shield_broken', targetUid: highVulnEscort.uid },
+    ]);
     expect(res.enemies[1]!.shield).toBe(0);
     expect(getStatusStacks(res.enemies[1]!, STATUS_VULNERABLE)).toBe(2);
     expect(res.enemies[2]!.shield).toBe(0);

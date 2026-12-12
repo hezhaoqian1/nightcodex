@@ -584,8 +584,8 @@ describe('M5-C Slice C3-B — [H] Battle Log Real Boss Milestone Projection', ()
       onFlee: vi.fn(),
     });
 
-    const lightPoke = makeSkill({
-      id: 'test_c3b_light_poke',
+    const lightJab = makeSkill({
+      id: 'test_c3b_light_jab',
       name: '轻探试招',
       element: 'wood',
       power: 20,
@@ -614,7 +614,7 @@ describe('M5-C Slice C3-B — [H] Battle Log Real Boss Milestone Projection', ()
       power: 0,
       effects: [{ kind: 'gain_charge', amount: 1 }],
     });
-    const pack = withCustomSkills([lightPoke, shieldBreaker, phasePusher, bossWait]);
+    const pack = withCustomSkills([lightJab, shieldBreaker, phasePusher, bossWait]);
 
     const ally = makeUnit({
       uid: 'ally_c3b_1',
@@ -624,7 +624,7 @@ describe('M5-C Slice C3-B — [H] Battle Log Real Boss Milestone Projection', ()
       maxHp: 360,
       atk: 32,
       spd: 24,
-      skillIds: [lightPoke.id, shieldBreaker.id, phasePusher.id],
+      skillIds: [lightJab.id, shieldBreaker.id, phasePusher.id],
     });
     const boss = makeUnit({
       uid: 'boss_c3b_abyss',
@@ -639,7 +639,7 @@ describe('M5-C Slice C3-B — [H] Battle Log Real Boss Milestone Projection', ()
     });
 
     try {
-      // Turn 1: light poke keeps boss above 50% HP; end-of-Turn-1 triggers real boss_charge_started (firstChargeTurn=1)
+      // Turn 1: light jab keeps boss above 50% HP; end-of-Turn-1 triggers real boss_charge_started (firstChargeTurn=1)
       const turn1Run = makeBossBattleRun({
         party: [ally],
         enemies: [boss],

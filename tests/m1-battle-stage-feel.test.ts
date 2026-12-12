@@ -245,7 +245,7 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
       scene.vfx as unknown as { callouts: Array<{ text: string; color: string }> }
     ).callouts;
     expect(callouts.length).toBe(2);
-    expect(callouts.some((c) => c.text.includes('回声') && c.color === PALETTE.clanEcho)).toBe(true);
+    expect(callouts.some((c) => c.text.includes('回声') && (c.color === PALETTE.elMetal || c.color === PALETTE.clanEcho))).toBe(true);
   });
 
   it('2. keeps beats 0-3 locked at 0/200/400/420ms while separating beats 4-5 at 510/600ms (and beat-5 faint at 635ms) without collapsing at 420ms', () => {

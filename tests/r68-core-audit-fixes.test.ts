@@ -1576,7 +1576,7 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
       ...CONTENT_PACK,
       skills: CONTENT_PACK.skills.map((sk) =>
         sk.id === 'corrode_spout'
-          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 1500 } }
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3600 } }
           : sk,
       ),
     };
@@ -1584,8 +1584,10 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
       ...p2HpPctPack,
       skills: p2HpPctPack.skills.map((sk) =>
         sk.id === 'corrode_haze'
-          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 1500 } }
-          : sk,
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3600 } }
+          : sk.id === 'corrode_spout'
+            ? { ...sk, trigger: 'on_turn_end' as const, cost: { type: 'hp_pct' as const, amount: 3600 } }
+            : sk,
       ),
     };
 
@@ -1687,7 +1689,8 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
       1,
       Math.floor((bossP3Only.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
     );
-    const p3SelfDamagedHp = Math.max(1, p3HpP3Only - 15);
+    const p3SelfCost = Math.max(1, Math.floor((bossP3Only.maxHp * 1500) / 10000));
+    const p3SelfDamagedHp = Math.max(1, p3HpP3Only - p3SelfCost);
     expect(p3SelfDamagedHp).toBeLessThan(p3HpP3Only);
     const minP3OnlyDamage = Math.max(1, bossP3Only.maxHp - p3HpP3Only);
 
@@ -1712,14 +1715,16 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
     writeHashValidSave(badP3OnlyStore, underP3OnlySave);
     expect(loadRunSave(badP3OnlyStore, { content: p3OnlyHpPctPack }).status).toBe('corrupted');
 
-    // 2e. Both P1 (corrode_haze) and P3 (corrode_briar) have hp_pct skill, while P2 lacks hp_pct:
-    // Boss self-damages P1->P2 and also self-damages below p3ThresholdHp in P3.
+    // 2e. Both P1 (corrode_haze) and P3 (corrode_briar as on_turn_end) have hp_pct skill, while P2 lacks hp_pct:
+    // Boss self-damages P1->P2 via active skill and also self-damages below p3ThresholdHp in P3 via EOT skill.
     const p1AndP3HpPctPack: ContentPack = {
       ...p3OnlyHpPctPack,
       skills: p3OnlyHpPctPack.skills.map((sk) =>
         sk.id === 'corrode_haze'
-          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 1500 } }
-          : sk,
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3600 } }
+          : sk.id === 'corrode_briar'
+            ? { ...sk, trigger: 'on_turn_end' as const, cost: { type: 'hp_pct' as const, amount: 1500 } }
+            : sk,
       ),
     };
     const startP1P3 = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], {
@@ -1728,7 +1733,8 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
     const bossP1P3 = startP1P3.battle!.enemies[0]!;
     const p2HpP1P3 = Math.max(1, Math.floor((bossP1P3.maxHp * spec.phaseThresholdsBp[0]!) / 10000));
     const p3HpP1P3 = Math.max(1, Math.floor((bossP1P3.maxHp * spec.phaseThresholdsBp[1]!) / 10000));
-    const p1P3SelfDamagedHp = Math.max(1, p3HpP1P3 - 15);
+    const p1P3SelfCost = Math.max(1, Math.floor((bossP1P3.maxHp * 1500) / 10000));
+    const p1P3SelfDamagedHp = Math.max(1, p3HpP1P3 - p1P3SelfCost);
     expect(p1P3SelfDamagedHp).toBeLessThan(p3HpP1P3);
     const minP1P3Damage = Math.max(1, p2HpP1P3 - p3HpP1P3);
 
@@ -1759,10 +1765,28 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
     // multi-phase triggers, so genuine replacement is the SOLE reason the Turn-2 P3 save is accepted.
     const plainAddPack: ContentPack = {
       ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        {
+          id: 'test_r68_replaced_on_hit_pierce',
+          name: 'test_r68_replaced_on_hit_pierce',
+          description: '测试替补受击穿盾反击',
+          clan: 'ember',
+          element: 'fire',
+          target: 'enemy_active',
+          trigger: 'on_hit',
+          effect: 'damage',
+          power: 40,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 40, pierceShield: true }],
+        },
+      ],
       species: CONTENT_PACK.species.map((sp) =>
         sp.id === 'corrode_abyss'
           ? { ...sp, skillIds: ['seal_etch', 'seal_bulwark', 'seal_rebound'] }
-          : sp,
+          : sp.id === 'ember_locust'
+            ? { ...sp, skillIds: [...sp.skillIds, 'test_r68_replaced_on_hit_pierce'] }
+            : sp,
       ),
     };
     const buildPactTurn2Save = (
@@ -1782,20 +1806,28 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
         idx === 1 ? { ...e, hp: 0, shield: 0 } : e,
       );
       const boss = enemiesAfterPact[0]!;
+      const patchedParty = {
+        ...base.party,
+        members: base.party.members.map((m) =>
+          m.speciesId === add.speciesId
+            ? { ...m, uid: 'beast_0000cafe', level: base.floor, hostility: 0 }
+            : m,
+        ),
+      };
       const intentsAfterPact = buildEnemyIntents(
         enemiesAfterPact,
-        base.party.members[base.party.activeIndex],
+        patchedParty.members[patchedParty.activeIndex],
         2,
         plainAddPack,
         {},
         2,
-        base.party.members,
+        patchedParty.members,
         enemyEnrageStacks,
         base.battle!.bossState!,
       );
       const pfAfterPact = computePactFactors(
         boss,
-        base.party,
+        patchedParty,
         base.floorHostility,
         true,
         false,
@@ -1809,6 +1841,7 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
       );
       const codexWithPactedAdd = (() => {
         const prev = base.codex.entries[add.speciesId];
+        const prevReplaced = base.codex.entries['ember_locust'];
         const entries = {
           ...base.codex.entries,
           [add.speciesId]: {
@@ -1816,6 +1849,12 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
             seenCount: Math.max(1, prev?.seenCount ?? 1),
             pactedCount: 1,
             discoveredAffixes: prev?.discoveredAffixes ?? [],
+          },
+          ember_locust: {
+            speciesId: 'ember_locust',
+            seenCount: Math.max(1, prevReplaced?.seenCount ?? 1),
+            pactedCount: 1,
+            discoveredAffixes: prevReplaced?.discoveredAffixes ?? [],
           },
         };
         const pactedSpeciesCount = Object.values(entries).filter((e) => e.pactedCount > 0).length;
@@ -1827,7 +1866,13 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
       })();
       return {
         ...base,
-        stats: { ...base.stats, pactsAttempted, pactsSucceeded: 1 },
+        party: patchedParty,
+        stats: {
+          ...base.stats,
+          damageTaken: Math.max(1, base.stats.damageTaken),
+          pactsAttempted: Math.max(2, pactsAttempted),
+          pactsSucceeded: 2,
+        },
         codex: codexWithPactedAdd,
         battle: {
           ...base.battle!,
@@ -3185,7 +3230,18 @@ describe('[R71] core audit fixes: custom ContentPack save validation + relic com
       vaultSkimRes = step(vaultReady, { type: 'choose_vault', choice: 'skim' }, malformedPack);
     }).not.toThrow();
     expect(vaultPlunderRes?.relics.map((r) => r.id)).toEqual(['relic_fracture_mirror']);
-    expect(vaultSkimRes?.relics.map((r) => r.id)).toEqual(['relic_fracture_mirror']);
+    // Vault skim never awards 'rare' relics (falls back cleanly without throwing on sparse/malformed pool)
+    expect(vaultSkimRes?.relics.map((r) => r.id)).toEqual([]);
+    const validCommonRelic = CONTENT_PACK.relics.find((r) => r.rarity === 'common')!;
+    const malformedSkimPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [...malformedRelics, validCommonRelic],
+    };
+    let vaultSkimCommonRes: RunState | undefined;
+    expect(() => {
+      vaultSkimCommonRes = step(vaultReady, { type: 'choose_vault', choice: 'skim' }, malformedSkimPack);
+    }).not.toThrow();
+    expect(vaultSkimCommonRes?.relics.map((r) => r.id)).toEqual([validCommonRelic.id]);
 
     // 3. Shrine (direct blessing & shrineChoiceMode)
     const shrineBase = createRun(71302, {
@@ -3522,22 +3578,16 @@ describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in
       },
     };
 
-    // 1. Pre-written valid meta save loaded via malformed options.content (directly exercises loadMetaSave)
+    // 1. Pre-written valid meta save loaded via malformed options.content fails closed without throwing
     const prewrittenStore = new MemoryStorage();
     expect(saveMetaProgress(metaToSave, prewrittenStore, () => 1796101200000)).toEqual({ ok: true });
     let loadedPrewritten: ReturnType<typeof loadMetaSave> | undefined;
     expect(() => {
       loadedPrewritten = loadMetaSave(prewrittenStore, { content: malformedMetaPack });
     }).not.toThrow();
-    expect(loadedPrewritten?.status).toBe('ok');
-    if (loadedPrewritten?.status === 'ok') {
-      expect(loadedPrewritten.data.unlockedRelicIds).toEqual([validRelic.id]);
-      expect(loadedPrewritten.data.codex.entries[validSpecies.id]?.discoveredAffixes).toEqual([
-        validAffix.id,
-      ]);
-    }
+    expect(loadedPrewritten?.status).toBe('corrupted');
 
-    // 2. saveMetaProgress + loadMetaSave round-trip with malformed options.content
+    // 2. saveMetaProgress + loadMetaSave with malformed options.content fail closed without throwing
     const roundTripStore = new MemoryStorage();
     let saveRes: ReturnType<typeof saveMetaProgress> | undefined;
     expect(() => {
@@ -3545,17 +3595,13 @@ describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in
         content: malformedMetaPack,
       });
     }).not.toThrow();
-    expect(saveRes).toEqual({ ok: true });
+    expect(saveRes?.ok).toBe(false);
 
     let loadedRoundTrip: ReturnType<typeof loadMetaSave> | undefined;
     expect(() => {
       loadedRoundTrip = loadMetaSave(roundTripStore, { content: malformedMetaPack });
     }).not.toThrow();
-    expect(loadedRoundTrip?.status).toBe('ok');
-    if (loadedRoundTrip?.status === 'ok') {
-      expect(loadedRoundTrip.data.unlockedRelicIds).toEqual([validRelic.id]);
-      expect(loadedRoundTrip.data.codex.entries[validSpecies.id]?.pactedCount).toBe(1);
-    }
+    expect(loadedRoundTrip?.status).toBe('empty');
 
     // 3. All-garbage pack (zero valid items) never throws TypeError
     const garbageMetaPack: ContentPack = {
@@ -3612,7 +3658,7 @@ describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in
       unboundStarterIds: ['echo_eave'],
     };
 
-    // 1. Pre-written valid run save loaded via malformedRunPack (hits loadRunSave L9725-9729 + isValidRunStateShape)
+    // 1. Pre-written valid run save loaded via malformedRunPack fails closed without throwing
     const prewrittenStore = new MemoryStorage();
     expect(
       saveRunState(run, prewrittenStore, () => 1796101200000, { preRunBaseline: baseline }),
@@ -3621,12 +3667,9 @@ describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in
     expect(() => {
       loadedFullMalformed = loadRunSave(prewrittenStore, { content: malformedRunPack });
     }).not.toThrow();
-    expect(loadedFullMalformed?.status).toBe('ok');
-    if (loadedFullMalformed?.status === 'ok') {
-      expect(loadedFullMalformed.data.preRunBaseline).toEqual(baseline);
-    }
+    expect(loadedFullMalformed?.status).toBe('corrupted');
 
-    // 2. Pre-written valid run save loaded via malformedSkillsAffixesOnlyPack (passes L9725-9729, hits isValidRunStateShape L4497-4507)
+    // 2. Pre-written valid run save loaded via malformedSkillsAffixesOnlyPack fails closed without throwing
     const prewrittenStore2 = new MemoryStorage();
     expect(
       saveRunState(run, prewrittenStore2, () => 1796101200000, { preRunBaseline: baseline }),
@@ -3637,9 +3680,9 @@ describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in
         content: malformedSkillsAffixesOnlyPack,
       });
     }).not.toThrow();
-    expect(loadedSkillsMalformed?.status).toBe('ok');
+    expect(loadedSkillsMalformed?.status).toBe('corrupted');
 
-    // 3. saveRunState + loadRunSave round-trip with malformedRunPack (hits isValidRunStateShape + saveRunState L9633-9637 + loadRunSave)
+    // 3. saveRunState + loadRunSave with malformedRunPack fail closed cleanly without throwing
     const roundTripStore = new MemoryStorage();
     let saveRunRes: ReturnType<typeof saveRunState> | undefined;
     expect(() => {
@@ -3648,16 +3691,13 @@ describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in
         preRunBaseline: baseline,
       });
     }).not.toThrow();
-    expect(saveRunRes).toEqual({ ok: true });
+    expect(saveRunRes).toEqual({ ok: false, reason: 'invalid_run_fields' });
 
     let loadRoundTripRes: ReturnType<typeof loadRunSave> | undefined;
     expect(() => {
       loadRoundTripRes = loadRunSave(roundTripStore, { content: malformedRunPack });
     }).not.toThrow();
-    expect(loadRoundTripRes?.status).toBe('ok');
-    if (loadRoundTripRes?.status === 'ok') {
-      expect(loadRoundTripRes.data.preRunBaseline).toEqual(baseline);
-    }
+    expect(loadRoundTripRes?.status).toBe('empty');
 
     // 4. All-garbage pack returns structured rejection without throwing TypeError
     const garbageStore = new MemoryStorage();

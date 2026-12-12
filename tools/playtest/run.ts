@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -17,7 +18,9 @@ import {
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
+  isLowHzFramePacing,
   launchManagedChrome,
+  resolveEffectiveMeasuredHz,
   resolvePlaytestEnvironment,
   sleep,
   startViteServer,
@@ -31,6 +34,7 @@ import {
 import {
   configureMotionPreset,
   playRunOnPage,
+  settlePreGameplayReady,
   validateBattleEntries as validateBattleEntriesCore,
   validateCrossRunHzComparability,
   validateCrossRunPerfComparability,
@@ -47,6 +51,7 @@ import {
   type PlaythroughSummary,
 } from './playthrough';
 import {
+  MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   beginWalkSession,
   collectProbeTelemetry,
   endWalkSession,
@@ -56,6 +61,7 @@ import {
   waitForBlitStationary,
   type FramePacingSummary,
   type LongTaskSummary,
+  type PerfSpikeAttribution,
   type WalkSampleMetrics,
 } from './probe';
 import {
@@ -468,7 +474,7 @@ async function openFreshGamePage(
     await page.navigate(url);
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
-    await sleep(60);
+    await settlePreGameplayReady(page);
     const anchored = await markGameplayReadyAndAnchor(page);
     if (!anchored) {
       throw new Error(`markGameplayReadyAndAnchor timed out on boot for seed=${seed} preset=${preset}`);
@@ -560,6 +566,16 @@ async function runWalkBurst(
       singleStep: null,
       continuousHold: null,
       framePacing: EMPTY_FRAME_PACING_SUMMARY,
+      longTasks: {
+        supported: false,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
       errors: [],
       warnings: [],
       desyncErrors: [`No safe >=3-tile straight corridor found on Floor 1 for seed=${seed}`],
@@ -889,42 +905,109 @@ export function validateCampaignCrossMotionBattleEntries(
     .map((c) => c.run2)
     .filter((r): r is BattleEntryValidationTarget => r !== null);
 
+  const rewriteCampaignError = (err: string, runTag: 'run1' | 'run2'): string | null => {
+    const match = /^motion=both(?:\s*\(([^)]*)\))?:(.*)$/.exec(err);
+    if (match === null) {
+      return null;
+    }
+    const subtag = match[1]?.trim();
+    const detail = match[2] ?? '';
+    return subtag && subtag.length > 0
+      ? `motion=both (${runTag}, ${subtag}):${detail}`
+      : `motion=both (${runTag}):${detail}`;
+  };
+
   const errors: string[] = [];
   if (run1Group.length > 0) {
-    errors.push(
-      ...validateBattleEntries(run1Group, 'both', options)
-        .filter((e) => e.startsWith('motion=both:'))
-        .map((e) => e.replace(/^motion=both:/, 'motion=both (run1):')),
-    );
+    for (const err of validateBattleEntries(run1Group, 'both', options)) {
+      const rewritten = rewriteCampaignError(err, 'run1');
+      if (rewritten !== null) {
+        errors.push(rewritten);
+      }
+    }
   }
   if (run2Group.length > 0) {
-    errors.push(
-      ...validateBattleEntries(run2Group, 'both', options)
-        .filter((e) => e.startsWith('motion=both:'))
-        .map((e) => e.replace(/^motion=both:/, 'motion=both (run2):')),
-    );
+    for (const err of validateBattleEntries(run2Group, 'both', options)) {
+      const rewritten = rewriteCampaignError(err, 'run2');
+      if (rewritten !== null) {
+        errors.push(rewritten);
+      }
+    }
   }
   return errors;
+}
+
+export function evaluatePlaythroughOutcomeFailures(
+  run: Pick<
+    PlaythroughSummary,
+    | 'runLabel'
+    | 'errors'
+    | 'desyncErrors'
+    | 'battleChasePillLeaks'
+    | 'motionVerification'
+    | 'outcome'
+    | 'framePacing'
+    | 'longTasks'
+    | 'resumeTimeoutCount'
+    | 'segmentHzDriftWarning'
+    | 'reloadSegments'
+  >,
+  options: {
+    readonly maxSteps: number;
+    readonly requireCanonical60Hz: boolean;
+  },
+): readonly string[] {
+  const failures: string[] = [];
+  if (run.errors.length > 0) {
+    failures.push(`${run.runLabel}: ${run.errors.length} browser error(s)`);
+  }
+  if (run.desyncErrors.length > 0) {
+    failures.push(`${run.runLabel}: ${run.desyncErrors.length} DOM desync error(s)`);
+  }
+  if (run.battleChasePillLeaks > 0) {
+    failures.push(`${run.runLabel}: ${run.battleChasePillLeaks} battle chase-pill leak(s)`);
+  }
+  if (!run.motionVerification.passed) {
+    failures.push(`${run.runLabel}: motion verification failed`);
+  }
+  failures.push(
+    ...validateRunPerfBudget(run, run.reloadSegments, {
+      requireCanonical60Hz: options.requireCanonical60Hz,
+    }),
+  );
+  if (run.outcome === 'max_steps') {
+    failures.push(
+      `${run.runLabel}: hit max_steps (${options.maxSteps}) without reaching victory, gameover, or target floor`,
+    );
+  }
+  return failures;
 }
 
 export function hasConstituentLowHz(
   run: Pick<PlaythroughSummary, 'framePacing' | 'reloadSegments' | 'battleEntries'>,
 ): boolean {
-  if (run.framePacing.effectiveHz > 0 && run.framePacing.effectiveHz < CANONICAL_MIN_60HZ) {
+  if (isLowHzFramePacing(run.framePacing)) {
     return true;
   }
   if (run.reloadSegments !== undefined) {
-    const pre = run.reloadSegments.preReload.effectiveHz;
-    const post = run.reloadSegments.postReload.effectiveHz;
-    if ((pre > 0 && pre < CANONICAL_MIN_60HZ) || (post > 0 && post < CANONICAL_MIN_60HZ)) {
+    if (
+      isLowHzFramePacing(run.reloadSegments.preReload) ||
+      isLowHzFramePacing(run.reloadSegments.postReload)
+    ) {
       return true;
     }
   }
   for (const entry of run.battleEntries) {
-    const segHz =
-      entry.segmentEffectiveHz ??
-      (entry.segmentMedianMs !== undefined ? effectiveHzFromMedianMs(entry.segmentMedianMs) : 0);
-    const ownHz = effectiveHzFromMedianMs(entry.medianMs);
+    const segHz = resolveEffectiveMeasuredHz({
+      medianMs: entry.segmentMedianMs,
+      effectiveHz: entry.segmentEffectiveHz,
+    });
+    const ownHz =
+      entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
+      Number.isFinite(entry.medianMs) &&
+      entry.medianMs > 0
+        ? resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz })
+        : 0;
     if ((segHz > 0 && segHz < CANONICAL_MIN_60HZ) || (ownHz > 0 && ownHz < CANONICAL_MIN_60HZ)) {
       return true;
     }
@@ -938,11 +1021,56 @@ export function formatFramePacingLine(
   screenshotsEnabled = false,
 ): string {
   const lowHzSuffix =
-    constituentLowHz || (fp.effectiveHz > 0 && fp.effectiveHz < CANONICAL_MIN_60HZ)
+    constituentLowHz || isLowHzFramePacing(fp)
       ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
       : '';
   const shotsSuffix = screenshotsEnabled ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
   return `  rAF: frames=${fp.totalFrames} medianMs=${fp.medianMs}ms effectiveHz=${fp.effectiveHz}Hz max=${fp.maxFrameMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms >20ms=${fp.over20ms} >33.3ms=${fp.over33ms} >50ms=${fp.over50ms}${lowHzSuffix}${shotsSuffix} | relJank: dropped(>1.5xMedian)=${fp.droppedFramesVsMedian} maxExcessOverMedian=${fp.maxExcessOverMedianMs}ms (bootMax=${fp.bootMaxFrameMs}ms)`;
+}
+
+function formatPerfAttributionItem(durationMs: number, attr: PerfSpikeAttribution): string {
+  const segPart =
+    attr.segmentIndex !== undefined && Number.isFinite(attr.segmentIndex)
+      ? `S${attr.segmentIndex}/`
+      : '';
+  const floorPart = attr.floor !== null ? `F${attr.floor}` : 'F?';
+  const stepPart = attr.step !== null ? ` step=${attr.step}` : '';
+  const screenPart =
+    attr.screen === 'battle' && attr.battleTurn !== null && attr.battleTurn !== undefined
+      ? ` screen=battle(T${attr.battleTurn})`
+      : ` screen=${attr.screen}`;
+  const keyOffsetPart =
+    attr.msSinceLastKey !== null && Number.isFinite(attr.msSinceLastKey)
+      ? attr.msSinceLastKey < 0
+        ? `@+${Math.abs(attr.msSinceLastKey)}ms`
+        : `+${attr.msSinceLastKey}ms`
+      : '';
+  const keyPart = attr.lastKey !== null ? ` key=${attr.lastKey}${keyOffsetPart}` : '';
+  const whisperPart =
+    attr.whisper !== null && attr.whisper.length > 0
+      ? ` whisper=${JSON.stringify(attr.whisper)}`
+      : '';
+  return `${durationMs}ms @ ${segPart}${floorPart}${stepPart}${screenPart}${keyPart}${whisperPart}`;
+}
+
+export function formatPerfAttributionLines(
+  fp: Pick<FramePacingSummary, 'slowFramesOver50ms'>,
+  lt: Pick<LongTaskSummary, 'gameplayEvents'>,
+): readonly string[] {
+  const lines: string[] = [];
+  if (Array.isArray(lt.gameplayEvents) && lt.gameplayEvents.length > 0) {
+    const items = lt.gameplayEvents
+      .map((ev) => formatPerfAttributionItem(ev.durationMs, ev))
+      .join('; ');
+    lines.push(`  longTaskAttribution: [${items}]`);
+  }
+  if (Array.isArray(fp.slowFramesOver50ms) && fp.slowFramesOver50ms.length > 0) {
+    const items = fp.slowFramesOver50ms
+      .map((ev) => formatPerfAttributionItem(ev.deltaMs, ev))
+      .join('; ');
+    lines.push(`  slowFrameAttribution: [${items}]`);
+  }
+  return lines;
 }
 
 export function formatBattleEntryLine(
@@ -979,8 +1107,8 @@ export function formatReloadSegmentsLine(
 ): string {
   const pre = segs.preReload;
   const post = segs.postReload;
-  const preLowHz = pre.effectiveHz > 0 && pre.effectiveHz < CANONICAL_MIN_60HZ;
-  const postLowHz = post.effectiveHz > 0 && post.effectiveHz < CANONICAL_MIN_60HZ;
+  const preLowHz = isLowHzFramePacing(pre);
+  const postLowHz = isLowHzFramePacing(post);
   const lowHzSuffix = preLowHz || postLowHz ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
   const shotsSuffix = drift?.screenshotsEnabled === true ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
   const driftPart =
@@ -1000,9 +1128,19 @@ export function formatPlaythroughIntegrityLine(
     | 'battleCheckpointsChecked'
     | 'screenshotsEnabled'
     | 'screenshots'
-  >,
+  > &
+    Partial<Pick<PlaythroughSummary, 'uiLayoutCheckpointsSampled'>>,
 ): string {
-  return `  integrity: browserErrors=${run.errors.length} desyncErrors=${run.desyncErrors.length} chasePillLeaks=${run.battleChasePillLeaks}/${run.battleCheckpointsChecked} screenshotsEnabled=${String(run.screenshotsEnabled)}${run.warnings.length > 0 ? ` favicon404Warnings=${run.warnings.length}` : ''}${run.screenshots.length > 0 ? ` screenshots=${run.screenshots.length}` : ''}`;
+  const layoutCheckpointsPart =
+    run.uiLayoutCheckpointsSampled !== undefined
+      ? ` layoutCheckpoints=${run.uiLayoutCheckpointsSampled.length}${
+          run.uiLayoutCheckpointsSampled.length === 1 &&
+          run.uiLayoutCheckpointsSampled[0] === 'final-dom'
+            ? '(final-dom only)'
+            : ''
+        }`
+      : '';
+  return `  integrity: browserErrors=${run.errors.length} desyncErrors=${run.desyncErrors.length} chasePillLeaks=${run.battleChasePillLeaks}/${run.battleCheckpointsChecked} screenshotsEnabled=${String(run.screenshotsEnabled)}${layoutCheckpointsPart}${run.warnings.length > 0 ? ` favicon404Warnings=${run.warnings.length}` : ''}${run.screenshots.length > 0 ? ` screenshots=${run.screenshots.length}` : ''}`;
 }
 
 export function formatWalkBurstHeaderLine(
@@ -1019,12 +1157,13 @@ export function formatWalkBurstHeaderLine(
     | 'desyncErrors'
   >,
 ): string {
-  const lowHzTag =
-    burst.framePacing.effectiveHz > 0 && burst.framePacing.effectiveHz < CANONICAL_MIN_60HZ
-      ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
-      : '';
+  const lowHzTag = isLowHzFramePacing(burst.framePacing)
+    ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
+    : '';
   const ltPart =
-    burst.longTasks !== undefined ? ` | lt=${burst.longTasks.gameplayCount}` : '';
+    burst.longTasks !== undefined
+      ? ` | lt=${burst.longTasks.gameplayCount}${burst.longTasks.supported !== true ? ' (UNSUPPORTED)' : ''}`
+      : '';
   return `[seed=${burst.seed} | motion=${burst.motion}] ${burst.passed ? 'PASS' : 'FAIL'} | dir=${String(burst.corridorDir)} (maxSafe=${burst.corridorMaxTiles}) | rAF=${burst.framePacing.effectiveHz}Hz (median=${burst.framePacing.medianMs}ms, max=${burst.framePacing.maxFrameMs}ms)${lowHzTag}${ltPart} | errors=${burst.errors.length} | desync=${burst.desyncErrors.length}`;
 }
 
@@ -1053,7 +1192,7 @@ export function collectSuiteHzSamples(
   for (const wb of walkBursts) {
     samples.push({
       label: `walkBurst(seed=${wb.seed},${wb.motion})`,
-      effectiveHz: wb.framePacing.effectiveHz,
+      effectiveHz: resolveEffectiveMeasuredHz(wb.framePacing),
     });
   }
   for (const r of runs) {
@@ -1061,46 +1200,374 @@ export function collectSuiteHzSamples(
       samples.push(
         {
           label: `${r.runLabel}/preReload`,
-          effectiveHz: r.reloadSegments.preReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(r.reloadSegments.preReload),
         },
         {
           label: `${r.runLabel}/postReload`,
-          effectiveHz: r.reloadSegments.postReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(r.reloadSegments.postReload),
         },
       );
     } else {
-      samples.push({ label: r.runLabel, effectiveHz: r.framePacing.effectiveHz });
+      samples.push({
+        label: r.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(r.framePacing),
+      });
     }
     for (const entry of r.battleEntries ?? []) {
-      if (entry.frameCount >= 1) {
-        const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+      if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
+        const ownHz =
+          Number.isFinite(entry.medianMs) && entry.medianMs > 0
+            ? resolveEffectiveMeasuredHz({
+                medianMs: entry.medianMs,
+                effectiveHz: entry.effectiveHz,
+              })
+            : 0;
         samples.push({
           label: `${r.runLabel}/battle#${entry.battleIndex}`,
           effectiveHz: ownHz,
         });
       }
-      if (
-        entry.segmentEffectiveHz !== undefined &&
-        Number.isFinite(entry.segmentEffectiveHz) &&
-        entry.segmentEffectiveHz > 0
-      ) {
+      const segHz = resolveEffectiveMeasuredHz({
+        medianMs: entry.segmentMedianMs,
+        effectiveHz: entry.segmentEffectiveHz,
+      });
+      if (segHz > 0) {
         samples.push({
           label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
-          effectiveHz: Math.round(entry.segmentEffectiveHz),
-        });
-      } else if (
-        entry.segmentMedianMs !== undefined &&
-        Number.isFinite(entry.segmentMedianMs) &&
-        entry.segmentMedianMs > 0
-      ) {
-        samples.push({
-          label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
-          effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+          effectiveHz: segHz,
         });
       }
     }
   }
   return samples;
+}
+
+function tokenizeShellArgs(rawArgs: string): {
+  readonly tokens: readonly string[];
+  readonly effectiveRaw: string;
+  readonly error?: string;
+} {
+  const tokens: string[] = [];
+  let current = '';
+  let hasToken = false;
+  let inQuote: '"' | "'" | null = null;
+  let commentStartIdx = rawArgs.length;
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const ch = rawArgs[i]!;
+    if (inQuote !== null) {
+      if (ch === inQuote) {
+        inQuote = null;
+      } else if (inQuote === '"' && ch === '\\' && i + 1 < rawArgs.length) {
+        const next = rawArgs[i + 1]!;
+        if (next === '"' || next === '\\') {
+          current += next;
+          i += 1;
+        } else {
+          current += ch;
+        }
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '#' && !hasToken) {
+      commentStartIdx = i;
+      break;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  const effectiveRaw = rawArgs.slice(0, commentStartIdx).trim();
+  if (inQuote !== null) {
+    return { tokens, effectiveRaw, error: `unterminated ${inQuote} quote` };
+  }
+  if (hasToken) {
+    tokens.push(current);
+  }
+  return { tokens, effectiveRaw };
+}
+
+export interface AuditPlaytestDocOptions {
+  readonly repoRoot?: string;
+}
+
+export function auditPlaytestDocSyntax(
+  docText: string,
+  diskPngNames: readonly string[],
+  options?: AuditPlaytestDocOptions,
+): readonly string[] {
+  const errors: string[] = [];
+  const normalizedDoc = docText.replace(/\\[ \t]*\r?\n[ \t]*/g, ' ');
+  const windowsDrivePathRe = /[A-Za-z]:[\\/]/;
+  const posixWorkstationPathRe = /(?:^|[\s=`"'])\/(?:tmp|Users|home|var|etc|mnt)(?:\/|$|[\s`"'])/;
+
+  const cmdMatches = Array.from(normalizedDoc.matchAll(/tools\/playtest\/run\.ts([^\n`]*)/g));
+  for (const match of cmdMatches) {
+    const rawArgs = (match[1] ?? '').trim();
+    const cmdText = match[0].trim();
+    const tokenized = tokenizeShellArgs(rawArgs);
+    const rawHasWindowsDrive = windowsDrivePathRe.test(tokenized.effectiveRaw);
+    const rawHasPosixAbs = posixWorkstationPathRe.test(tokenized.effectiveRaw);
+    if (rawHasWindowsDrive) {
+      errors.push(`non-portable Windows drive path in CLI command: ${cmdText}`);
+    }
+    if (rawHasPosixAbs) {
+      errors.push(`non-portable POSIX workstation path in CLI command: ${cmdText}`);
+    }
+    if (tokenized.error !== undefined) {
+      errors.push(`CLI command syntax error (${tokenized.error}): ${cmdText}`);
+      continue;
+    }
+    for (const token of tokenized.tokens) {
+      if (!rawHasWindowsDrive && windowsDrivePathRe.test(token)) {
+        errors.push(`non-portable Windows drive path in CLI arg "${token}": ${cmdText}`);
+      }
+      if (!rawHasPosixAbs && posixWorkstationPathRe.test(token)) {
+        errors.push(`non-portable POSIX workstation path in CLI arg "${token}": ${cmdText}`);
+      }
+    }
+    try {
+      parseCliArgs(tokenized.tokens);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`CLI command failed parseCliArgs (${msg}): ${cmdText}`);
+    }
+  }
+
+  const docPngExact = new Set<string>();
+  const docPngLower = new Map<string, string>();
+  for (const m of docText.matchAll(
+    /(?:^|[^\w./\\-])((?:(?:[a-z]:)?[\\/]+)?(?:[a-z0-9._-]+[\\/]+)*\.?[a-z0-9_-][a-z0-9._-]*\.png)(?!\w|\.\w)/gi,
+  )) {
+    const rawRef = m[1]!;
+    const normalizedRef = rawRef.replace(/\\/g, '/');
+    const lastSlash = normalizedRef.lastIndexOf('/');
+    let name = normalizedRef;
+    if (lastSlash >= 0) {
+      const dirPrefix = normalizedRef.slice(0, lastSlash + 1).replace(/^\.\//, '');
+      name = normalizedRef.slice(lastSlash + 1);
+      if (dirPrefix !== 'tools/playtest/screens/') {
+        errors.push(
+          `invalid screenshot directory prefix "${rawRef}" (expected "tools/playtest/screens/")`,
+        );
+      }
+    }
+    docPngExact.add(name);
+    const lower = name.toLowerCase();
+    const existing = docPngLower.get(lower);
+    if (existing !== undefined && existing !== name) {
+      errors.push(`doc PNG case collision: "${existing}" vs "${name}"`);
+    } else {
+      docPngLower.set(lower, name);
+    }
+  }
+
+  const diskPngExact = new Set<string>();
+  const diskPngLower = new Map<string, string>();
+  for (const rawName of diskPngNames) {
+    if (!rawName.toLowerCase().endsWith('.png')) {
+      continue;
+    }
+    diskPngExact.add(rawName);
+    const lower = rawName.toLowerCase();
+    const existing = diskPngLower.get(lower);
+    if (existing !== undefined && existing !== rawName) {
+      errors.push(`disk PNG case collision: "${existing}" vs "${rawName}"`);
+    } else {
+      diskPngLower.set(lower, rawName);
+    }
+  }
+
+  for (const docName of Array.from(docPngExact).sort()) {
+    if (!diskPngExact.has(docName)) {
+      const caseMatch = diskPngLower.get(docName.toLowerCase());
+      if (caseMatch !== undefined) {
+        errors.push(`PNG casing mismatch between doc "${docName}" and disk "${caseMatch}"`);
+      } else {
+        errors.push(`doc referenced PNG missing on disk: "${docName}"`);
+      }
+    }
+  }
+  for (const diskName of Array.from(diskPngExact).sort()) {
+    if (!docPngExact.has(diskName)) {
+      const caseMatch = docPngLower.get(diskName.toLowerCase());
+      if (caseMatch === undefined) {
+        errors.push(`orphan PNG on disk not referenced in doc: "${diskName}"`);
+      }
+    }
+  }
+
+  if (options?.repoRoot !== undefined) {
+    const resolvedRoot = path.resolve(options.repoRoot);
+    const fileLinesCache = new Map<string, readonly string[] | null>();
+    const loadRepoLines = (relPath: string): readonly string[] | null => {
+      if (fileLinesCache.has(relPath)) {
+        return fileLinesCache.get(relPath) ?? null;
+      }
+      const absPath = path.resolve(resolvedRoot, relPath);
+      const relCheck = path.relative(resolvedRoot, absPath);
+      if (
+        relCheck.startsWith('..') ||
+        path.isAbsolute(relCheck) ||
+        !fs.existsSync(absPath) ||
+        !fs.statSync(absPath).isFile()
+      ) {
+        fileLinesCache.set(relPath, null);
+        return null;
+      }
+      const lines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
+      fileLinesCache.set(relPath, lines);
+      return lines;
+    };
+
+    const extractAdjacentSymbols = (sameLineAfter: string): readonly string[] => {
+      // Match an immediately adjacent backticked CSS selector (`.nc-...`) or identifier
+      // (`fnName()` / `identifier`) plus any slash-chained siblings (`symA` / `symB`).
+      const firstMatch =
+        /^`?[ \t]*(?:[（(][ \t]*)?`(\.[a-z][a-z0-9_-]*|[A-Za-z_][A-Za-z0-9_]{2,}(?:\(\))?)`/.exec(
+          sameLineAfter,
+        );
+      if (firstMatch === null) {
+        return [];
+      }
+      const out: string[] = [firstMatch[1]!];
+      let rest = sameLineAfter.slice(firstMatch[0].length);
+      for (;;) {
+        const nextMatch =
+          /^[ \t]*\/[ \t]*`(\.[a-z][a-z0-9_-]*|[A-Za-z_][A-Za-z0-9_]{2,}(?:\(\))?)`/.exec(rest);
+        if (nextMatch === null) {
+          break;
+        }
+        out.push(nextMatch[1]!);
+        rest = rest.slice(nextMatch[0].length);
+      }
+      return out;
+    };
+
+    // (1) Validate every `*.(ts|css):L1[-L2]` source citation: require repo-relative
+    // `src/`/`tools/`/`tests/` paths, verify file existence and line bounds, and verify all
+    // immediately adjacent backticked symbol/CSS-selector anchors appear inside the cited slice.
+    const anyCodeCiteRe =
+      /(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+\.(?:ts|css)):(\d+)(?:-(\d+))?(?![\d])/g;
+    for (const m of docText.matchAll(anyCodeCiteRe)) {
+      const relPath = m[1]!;
+      const startLine = Number.parseInt(m[2]!, 10);
+      const endLine = m[3] !== undefined ? Number.parseInt(m[3], 10) : startLine;
+      const citeLabel = m[0];
+      if (!/^(?:src|tools|tests)\//.test(relPath)) {
+        errors.push(
+          `source citation must use repo-relative path (src/..., tools/..., or tests/...): "${citeLabel}"`,
+        );
+        continue;
+      }
+      const lines = loadRepoLines(relPath);
+      if (lines === null) {
+        errors.push(`source citation file missing on disk: "${citeLabel}"`);
+        continue;
+      }
+      if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || endLine < startLine) {
+        errors.push(`source citation has invalid line range: "${citeLabel}"`);
+        continue;
+      }
+      if (endLine > lines.length) {
+        errors.push(
+          `source citation out of bounds: "${citeLabel}" (file has ${lines.length} lines)`,
+        );
+        continue;
+      }
+      const matchEnd = (m.index ?? 0) + citeLabel.length;
+      const afterText = docText.slice(matchEnd, Math.min(docText.length, matchEnd + 160));
+      const sameLineAfter = afterText.split(/\r?\n/, 1)[0] ?? '';
+      const sliceText = lines.slice(startLine - 1, endLine).join('\n');
+      for (const rawSym of extractAdjacentSymbols(sameLineAfter)) {
+        const needle = rawSym.endsWith('()') ? rawSym.slice(0, -2) : rawSym;
+        if (!sliceText.includes(needle)) {
+          errors.push(
+            `source citation symbol mismatch: "${citeLabel}" does not contain "${rawSym}"`,
+          );
+        }
+      }
+    }
+
+    // (2) Validate every `*.(ts|css):symbol` citation (e.g. `src/sim/battle/combat.ts:isBossTargetEnemy`).
+    const anySymbolCiteRe =
+      /(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+\.(?:ts|css)):(\.[a-z][a-z0-9_-]*|[A-Za-z_][A-Za-z0-9_]{2,}(?:\(\))?)(?![\w./-])/g;
+    for (const m of docText.matchAll(anySymbolCiteRe)) {
+      const relPath = m[1]!;
+      const rawSym = m[2]!;
+      const citeLabel = m[0];
+      if (!/^(?:src|tools|tests)\//.test(relPath)) {
+        errors.push(
+          `source citation must use repo-relative path (src/..., tools/..., or tests/...): "${citeLabel}"`,
+        );
+        continue;
+      }
+      const lines = loadRepoLines(relPath);
+      if (lines === null) {
+        errors.push(`source citation file missing on disk: "${citeLabel}"`);
+        continue;
+      }
+      const needle = rawSym.endsWith('()') ? rawSym.slice(0, -2) : rawSym;
+      if (!lines.join('\n').includes(needle)) {
+        errors.push(
+          `source citation symbol mismatch: "${citeLabel}" does not contain "${rawSym}"`,
+        );
+      }
+    }
+
+    // (3) Validate every repo-relative `(src|tools|tests)/<path>.(ts|css)` citation (without `:line`/`:symbol`)
+    // so symbol-anchored docs remain verified for file existence and all chained adjacent symbols.
+    const fileOnlyCiteRe =
+      /(?<![A-Za-z0-9_./-])((?:src|tools|tests)\/[A-Za-z0-9_./-]+\.(?:ts|css))(?![:\w./-])/g;
+    for (const m of docText.matchAll(fileOnlyCiteRe)) {
+      const relPath = m[1]!;
+      const lines = loadRepoLines(relPath);
+      if (lines === null) {
+        errors.push(`source file citation missing on disk: "${relPath}"`);
+        continue;
+      }
+      const matchEnd = (m.index ?? 0) + relPath.length;
+      const afterText = docText.slice(matchEnd, Math.min(docText.length, matchEnd + 160));
+      const sameLineAfter = afterText.split(/\r?\n/, 1)[0] ?? '';
+      const adjacentSyms = extractAdjacentSymbols(sameLineAfter);
+      if (adjacentSyms.length > 0) {
+        const fullText = lines.join('\n');
+        for (const rawSym of adjacentSyms) {
+          const needle = rawSym.endsWith('()') ? rawSym.slice(0, -2) : rawSym;
+          if (!fullText.includes(needle)) {
+            errors.push(
+              `source file symbol mismatch: "${relPath}" does not contain "${rawSym}"`,
+            );
+          }
+        }
+      }
+    }
+
+    // (4) Flag bare backticked `*.(ts|css)` filenames lacking a repo-relative prefix
+    //     (e.g. `` `hud.ts` `` instead of `` `src/ui/hud.ts` `` — R28 StrictAudit #2/#6).
+    const bareFileCiteRe = /`([A-Za-z0-9_.-]+\.(?:ts|css))`/g;
+    for (const m of docText.matchAll(bareFileCiteRe)) {
+      const bareFile = m[1]!;
+      errors.push(
+        `source citation must use repo-relative path (src/..., tools/..., or tests/...): "${bareFile}"`,
+      );
+    }
+  }
+
+  return errors;
 }
 
 function printPlaythroughSummary(r: PlaythroughSummary): void {
@@ -1109,13 +1576,16 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${(r.layoutCheckPausedMs ?? 0) > 0 ? ` layoutPause=${r.layoutCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${(r.layoutCheckPausedMs ?? 0) > 0 ? ` layoutPause=${r.layoutCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}${(r.resumeTimeoutCount ?? 0) > 0 ? ` resumeTimeouts=${r.resumeTimeoutCount}` : ''}`,
   );
   console.log(formatFramePacingLine(r.framePacing, constituentLowHz, r.screenshotsEnabled));
   console.log(formatBattleEntryLine(r));
   console.log(
-    `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
+    `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)${r.longTasks.supported !== true ? ' [UNSUPPORTED]' : ''}`,
   );
+  for (const attrLine of formatPerfAttributionLines(r.framePacing, r.longTasks)) {
+    console.log(attrLine);
+  }
   if (r.reloadSegments !== undefined) {
     console.log(
       formatReloadSegmentsLine(r.reloadSegments, {
@@ -1348,6 +1818,12 @@ function printHumanReport(report: FullPlaytestReport): void {
       console.log(
         `  continuous-hold: tiles=${String(c.tilesWalked)} activeFrames=${c.activeFrames} mean=${c.meanPxPerFrame}px max=${c.maxPxPerFrame}px zeroMove=${c.zeroMoveFrames} snap(>=${c.snapThresholdPx}px)=${c.snapFrames} selfShifts=${c.selfShiftCount} rebuilds=${c.cacheFullRebuilds} deltas=[${c.frameDeltasPx.join(', ')}]`,
       );
+    }
+    for (const attrLine of formatPerfAttributionLines(
+      wb.framePacing,
+      wb.longTasks ?? EMPTY_LONG_TASK_SUMMARY,
+    )) {
+      console.log(attrLine);
     }
     for (const err of wb.errors) {
       console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);
@@ -1614,23 +2090,12 @@ async function main(): Promise<void> {
 
     const requireCanonical60Hz = environment.gpuDisabled === true;
     const checkRunOutcome = (run: PlaythroughSummary): void => {
-      if (run.errors.length > 0) {
-        failureReasons.push(`${run.runLabel}: ${run.errors.length} browser error(s)`);
-      }
-      if (run.desyncErrors.length > 0) {
-        failureReasons.push(`${run.runLabel}: ${run.desyncErrors.length} DOM desync error(s)`);
-      }
-      if (!run.motionVerification.passed) {
-        failureReasons.push(`${run.runLabel}: motion verification failed`);
-      }
       failureReasons.push(
-        ...validateRunPerfBudget(run, run.reloadSegments, { requireCanonical60Hz }),
+        ...evaluatePlaythroughOutcomeFailures(run, {
+          maxSteps: opts.maxSteps,
+          requireCanonical60Hz,
+        }),
       );
-      if (run.outcome === 'max_steps') {
-        failureReasons.push(
-          `${run.runLabel}: hit max_steps (${opts.maxSteps}) without reaching victory, gameover, or target floor`,
-        );
-      }
     };
 
     for (const seed of opts.seeds) {

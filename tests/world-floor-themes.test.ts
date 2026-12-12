@@ -1805,7 +1805,7 @@ describe('Static dungeon cache & gradient cache floor-transition safety', () => 
     drawDungeonViewport(directF2.ctx, buildDungeonView(2), VIEWPORT.width, VIEWPORT.height, 0);
 
     const expectedF1Vignette = `R(0:${withAlpha(p1.abyssBg, 0)},0.62:${withAlpha(p1.abyssBg, 0.08)},0.86:${withAlpha(p1.abyssBg, 0.34)},1:${withAlpha(p1.abyssBg, 0.62)})`;
-    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.58:${withAlpha(p2.wallFace, 0.14)},0.82:${withAlpha(p2.abyssBg, 0.36)},1:${withAlpha(p2.abyssBg, 0.62)})`;
+    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.46:${withAlpha(p2.accentMid, 0.12)},0.66:${withAlpha(p2.accentDark, 0.22)},0.84:${withAlpha(p2.abyssBg, 0.38)},1:${withAlpha(p2.abyssBg, 0.62)})`;
     const expectedOuterR = Math.hypot(VIEWPORT.width * 0.5, VIEWPORT.height * 0.5) * 1.04;
 
     expect(directF1.styles.includes(expectedF1Vignette), '1F direct vignette must stay bit-identical').toBe(true);
@@ -3512,10 +3512,9 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     };
 
     // 1. Direct fallback mode:
-    //    - On 'warning'/'surge' (which paint a center flood wash): flooded static seals (relic, encounter, vault, altar, entrance)
-    //      re-stamp strictly AFTER the last corrodeTide overlay op!
-    //    - On 'calm' (outer corner L-ticks only, strictly disjoint from seals): static seals draw ONCE in the static pass
-    //      (never double-composited after corrodeTide!).
+    //    - Across ALL 3 phases ('calm', 'warning', 'surge'): Pass 1 defers flooded visible static seals
+    //      (relic, encounter, vault, altar, entrance) so Pass 2a draws them EXACTLY ONCE strictly AFTER
+    //      the last corrodeTide overlay op (eliminating 2x double-compositing in warning/surge!).
     //    - Across ALL 3 phases: flooded animated 'exit' & 'boss' seals render ONCE in Pass 2b strictly AFTER corrodeTide!
     for (const phase of ['calm', 'warning', 'surge'] as const) {
       const rec = createRecordingCtx();
@@ -3528,46 +3527,42 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       const phaseTideStyles = tideStylesByPhase[phase];
       let lastTideIdx = -1;
       for (let i = 0; i < rec.ops.length; i += 1) {
-        const op = rec.ops[i]!;
-        if ((op.op === 'fill' || op.op === 'stroke') && op.style !== undefined && phaseTideStyles.includes(op.style)) {
+        const op = rec.ops[i];
+        if (op !== undefined && (op.op === 'fill' || op.op === 'stroke') && op.style !== undefined && phaseTideStyles.includes(op.style)) {
           lastTideIdx = i;
         }
       }
       expect(lastTideIdx, `phase=${phase}: corrodeTide ops must be present`).toBeGreaterThan(-1);
 
       const afterTideOps = rec.ops.slice(lastTideIdx + 1);
-      const shouldRestampStatic = phase !== 'calm';
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright),
-        `phase=${phase}: flooded relic seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
+        `phase=${phase}: flooded relic seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.foeOchre),
-        `phase=${phase}: flooded encounter seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
+        `phase=${phase}: flooded encounter seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
       expect(
         afterTideOps.some((o) => o.op === 'strokeRect' && o.style === PALETTE.amberBright),
-        `phase=${phase}: flooded vault seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
+        `phase=${phase}: flooded vault seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.weaknessViolet),
-        `phase=${phase}: flooded altar seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
+        `phase=${phase}: flooded altar seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.textPrimary),
-        `phase=${phase}: flooded entrance seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
-      if (phase === 'calm') {
-        // Static seals must draw ONCE total on 'calm' (no double-compositing!).
-        expect(rec.ops.filter((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright)).toHaveLength(1);
-        expect(rec.ops.filter((o) => o.op === 'strokeRect' && o.style === PALETTE.amberBright)).toHaveLength(1);
-      }
-      // Flooded animated 'exit' and 'boss' inner full-opacity emblem strokes (alpha === 1) draw ONCE after tide (in Pass 2b)!
-      // On 'warning'/'surge' vault clasp adds 1 full-opacity amberBright stroke (total 3); on 'calm' only exit's 2 render post-tide.
+        `phase=${phase}: flooded entrance seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
+      // Static seals must draw ONCE total across ALL 3 phases (no double-compositing in calm/warning/surge!).
+      expect(rec.ops.filter((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright)).toHaveLength(1);
+      expect(rec.ops.filter((o) => o.op === 'strokeRect' && o.style === PALETTE.amberBright)).toHaveLength(1);
+      // Flooded deferred 'vault' clasp (1) + animated 'exit' (2) = 3 full-opacity amberBright strokes post-tide across ALL 3 phases!
       expect(
         afterTideOps.filter((o) => o.op === 'stroke' && o.style === PALETTE.amberBright && (o.alpha ?? 1) === 1),
-        `phase=${phase}: flooded animated exit seal must render once in Pass 2b without double-draw`,
-      ).toHaveLength(shouldRestampStatic ? 3 : 2);
+        `phase=${phase}: flooded vault (1) + animated exit (2) must render once post-tide without double-draw`,
+      ).toHaveLength(3);
       expect(
         afterTideOps.filter((o) => o.op === 'stroke' && o.style === PALETTE.dangerCoral && (o.alpha ?? 1) === 1),
         `phase=${phase}: flooded animated boss seal must render once in Pass 2b without double-draw`,

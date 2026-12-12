@@ -257,6 +257,16 @@ export interface FloorThemeView {
   readonly tidePhase?: 'calm' | 'warning' | 'surge';
 }
 
+export type SteleBrazierViewState = 'unlit' | 'lit' | 'spent';
+
+export interface SteleBrazierView {
+  readonly x: number;
+  readonly y: number;
+  readonly state: SteleBrazierViewState;
+  readonly turnsRemaining?: number;
+  readonly lightRadius?: number;
+}
+
 export interface DungeonView {
   readonly floor: number;
   readonly maxFloor: number;
@@ -269,9 +279,11 @@ export interface DungeonView {
   readonly chasingCount?: number;
   readonly exploredPct?: number;
   readonly floorHostility?: number;
+  readonly isBossFloor?: boolean;
   readonly stairsUnlocked?: boolean;
   readonly floorTelemetry?: FloorTelemetryView;
   readonly floorTheme?: FloorThemeView;
+  readonly steleBraziers?: readonly SteleBrazierView[];
   readonly cells: readonly MinimapCellView[];
 }
 
@@ -358,6 +370,7 @@ export interface VaultPromptView {
   readonly alertRadius: number;
   readonly nearbyAlertableCount: number;
   readonly hasUnownedHighTierRelic: boolean;
+  readonly hasUnownedUncommonRelic?: boolean;
   readonly hasUnownedCommonRelic: boolean;
   readonly plunderFallbackTotalHeal: number;
   readonly skimFallbackHeal: number;
@@ -386,6 +399,7 @@ export interface AltarOfferView {
   readonly blessingHeadline: string;
   readonly blessingDetail: string;
   readonly fallbackNote?: string | null;
+  readonly offerBlockedReason?: string | null;
 }
 
 export interface EliteTrialOfferView {
@@ -540,6 +554,7 @@ export interface BattleView {
   readonly activeSkills?: readonly SkillSlotView[];
   readonly selectedTargetName?: string | null;
   readonly selectedTargetRow?: RowPosition | null;
+  readonly hasExplicitTarget?: boolean;
   readonly livingFoeCount?: number;
   readonly bossStage?: BossStageHudView;
 }
@@ -573,6 +588,7 @@ export interface SettlementView {
   readonly nextMilestoneLabel?: string | null;
   readonly carryoverBullets?: readonly string[];
   readonly nextTargetHint?: string | null;
+  readonly defeatPostmortem?: string | null;
 }
 
 export interface RelicToastView {
@@ -596,6 +612,12 @@ export interface SaveNoticeView {
   readonly text: string;
 }
 
+export interface AudioMixerView {
+  readonly masterVolume: number;
+  readonly sfxVolume: number;
+  readonly ambienceVolume: number;
+}
+
 export interface UiViewModel {
   readonly phase: ScreenPhase;
   readonly seedLabel: string;
@@ -608,6 +630,7 @@ export interface UiViewModel {
   readonly battle: BattleView | null;
   readonly settlement: SettlementView | null;
   readonly audioMuted: boolean;
+  readonly audioMixer?: AudioMixerView;
   readonly latestEventLine?: string | null;
   readonly saveStatusLabel?: string | null;
   readonly saveNotice?: SaveNoticeView | null;
@@ -630,12 +653,19 @@ export interface UiActionHandlers {
   readonly onOpenCodex?: () => void;
   readonly onCloseOverlay?: () => void;
   readonly onToggleMute?: () => void;
+  readonly onSetMasterVolume?: (volume: number) => void;
+  readonly onSetSfxVolume?: (volume: number) => void;
+  readonly onSetAmbienceVolume?: (volume: number) => void;
+  readonly onCommitAudioPreferences?: () => void;
+  readonly isGlobalHotkeyBlocked?: (key: 'm' | 'c') => boolean;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
   readonly onToggleMotionMode?: () => void;
   readonly onSelectRelic?: (relicId: string) => void;
   readonly onUseSkill?: (skillIndex: number) => void;
   readonly onCycleTarget?: () => void;
   readonly onAttemptPact?: () => void;
   readonly onFlee?: () => void;
+  readonly onSkipBattleEntrance?: () => void;
   readonly onManualSave?: () => void;
   readonly onDismissOnboarding?: () => void;
   readonly onDismissRelicToast?: () => void;

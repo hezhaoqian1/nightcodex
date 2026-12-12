@@ -589,7 +589,7 @@ describe('Phase 1 Slice 1A — Deliverable 1: Multi-Hit Callouts & Cyan Echo Sty
     assertCleanCanvas(hteRec, 'preserveEchoCallout hit+echo');
     expect(hteRec.fillTexts.map((f) => f.text).sort()).toEqual(['14 克▲', '回声 11']);
     const echoDraw = hteRec.fillTexts.find((f) => f.text === '回声 11')!;
-    expect(echoDraw.fillStyle).toBe(PALETTE.clanEcho);
+    expect(echoDraw.fillStyle).toBe(PALETTE.elMetal);
 
     // 2. preserveEchoCallout: true also protects cyan '回声 19' when echo fires before crit
     const echoThenCrit = new BattleVfxDirector(opts);
@@ -606,7 +606,7 @@ describe('Phase 1 Slice 1A — Deliverable 1: Multi-Hit Callouts & Cyan Echo Sty
     echoThenCrit.draw(etcRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
     assertCleanCanvas(etcRec, 'preserveEchoCallout echo+crit');
     expect(etcRec.fillTexts.map((f) => f.text).sort()).toEqual(['28 暴击 克▲', '回声 19']);
-    expect(etcRec.fillTexts.find((f) => f.text === '回声 19')!.fillStyle).toBe(PALETTE.clanEcho);
+    expect(etcRec.fillTexts.find((f) => f.text === '回声 19')!.fillStyle).toBe(PALETTE.elMetal);
 
     // 3. Same-target echo + echo still consolidates cleanly in cyan under preserveEchoCallout: true
     const echoPlusEcho = new BattleVfxDirector(opts);
@@ -622,7 +622,7 @@ describe('Phase 1 Slice 1A — Deliverable 1: Multi-Hit Callouts & Cyan Echo Sty
     const eeRec = createRecorder();
     echoPlusEcho.draw(eeRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
     expect(eeRec.fillTexts.map((f) => f.text)).toEqual(['回声 16']);
-    expect(eeRec.fillTexts[0]!.fillStyle).toBe(PALETTE.clanEcho);
+    expect(eeRec.fillTexts[0]!.fillStyle).toBe(PALETTE.elMetal);
 
     // 4. Default (preserveEchoCallout omitted / false): preserves legacy delayMs=0 merge contract
     const legacyDefault = new BattleVfxDirector({ calloutClarity: true });
@@ -653,7 +653,7 @@ describe('Phase 1 Slice 1A — Deliverable 1: Multi-Hit Callouts & Cyan Echo Sty
     const stagRec = createRecorder();
     staggeredEcho.draw(stagRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
     expect(stagRec.fillTexts.map((f) => f.text).sort()).toEqual(['14', '回声 11']);
-    expect(stagRec.fillTexts.find((f) => f.text === '回声 11')!.fillStyle).toBe(PALETTE.clanEcho);
+    expect(stagRec.fillTexts.find((f) => f.text === '回声 11')!.fillStyle).toBe(PALETTE.elMetal);
 
     const multiHitEcho = new BattleVfxDirector({ calloutClarity: true });
     multiHitEcho.trigger(
@@ -668,7 +668,7 @@ describe('Phase 1 Slice 1A — Deliverable 1: Multi-Hit Callouts & Cyan Echo Sty
     const mheRec = createRecorder();
     multiHitEcho.draw(mheRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
     expect(mheRec.fillTexts.map((f) => f.text).sort()).toEqual(['12', '回声 9']);
-    expect(mheRec.fillTexts.find((f) => f.text === '回声 9')!.fillStyle).toBe(PALETTE.clanEcho);
+    expect(mheRec.fillTexts.find((f) => f.text === '回声 9')!.fillStyle).toBe(PALETTE.elMetal);
   });
 });
 

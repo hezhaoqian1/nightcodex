@@ -10,12 +10,13 @@ import {
   resolvePlaytestEnvironment,
   sleep,
   startViteServer,
+  type BrowserErrorEvent,
   type CdpPage,
   type ManagedChromeHandle,
   type ViteServerHandle,
 } from './cdp';
 import { resolveBattleEntranceTimings, waitForAppReady, waitForDomSync } from './playthrough';
-import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReady, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank } from './probe';
+import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReadyAndAnchor, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank, type FramePacingSummary, type LongTaskSummary } from './probe';
 import { BattleUiMirror, DIR_TO_KEY, bfsPath, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
 
 type CaptureBossId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_warden_brazier' | 'f5_abyss_fume';
@@ -495,8 +496,35 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
 
     const bossMirror = new BattleUiMirror();
     const m: BossMilestones = { sawCharge: false, sawInterrupt: false, sawUltimate: false, sawPhase2: false, sawPhase3: false, sawSummon: false, sawElementShift: false, sawDefeat: false };
+    const turnStore = new Map<string, string>();
+    const turnMem: StorageLike = { getItem: (k) => turnStore.get(k) ?? null, setItem: (k, v) => { turnStore.set(k, v); }, removeItem: (k) => { turnStore.delete(k); } };
+    const assertBossDryRunSaveRoundTrip = (state: RunState, stepTurn: number): void => {
+      const saveRes = saveRunState(state, turnMem);
+      if (state.phase === 'gameover' || state.phase === 'victory') {
+        if (!saveRes.ok && saveRes.reason === 'invalid_phase') {
+          return;
+        }
+        const bs = state.battle?.bossState;
+        throw new Error(
+          `boss-capture terminal save shape validation failed: bossId=${prof.id} seed=${seed} turn=${state.battle?.turn ?? stepTurn} step=${stepTurn} phase=${state.phase} bossPhase=${bs?.phase ?? 'none'} charge=${bs?.charge?.ultimateId ?? 'null'} turnsSinceCharge=${bs?.turnsSinceCharge ?? 'none'} saveOk=${saveRes.ok} saveReason=${saveRes.ok ? 'none' : saveRes.reason}`,
+        );
+      }
+      const loadRes = saveRes.ok ? loadRunSave(turnMem) : null;
+      if (!saveRes.ok || loadRes === null || loadRes.status !== 'ok') {
+        const bs = state.battle?.bossState;
+        throw new Error(
+          `boss-capture save/load validation failed: bossId=${prof.id} seed=${seed} turn=${state.battle?.turn ?? stepTurn} step=${stepTurn} phase=${state.phase} bossPhase=${bs?.phase ?? 'none'} charge=${bs?.charge?.ultimateId ?? 'null'} turnsSinceCharge=${bs?.turnsSinceCharge ?? 'none'} saveOk=${saveRes.ok} saveReason=${saveRes.ok ? 'none' : saveRes.reason} loadStatus=${loadRes?.status ?? 'skipped'}`,
+        );
+      }
+    };
+    assertBossDryRunSaveRoundTrip(sim, 0);
     let turns = 0;
-    while (sim.phase === 'battle' && turns < maxBossTurns) { turns += 1; sim = step(sim, decideBossBattleAction(sim, bossMirror).simInput, CONTENT_PACK); recordBossEvents(sim.lastEvents, m, prof.expectedSummonSpeciesId); }
+    while (sim.phase === 'battle' && turns < maxBossTurns) {
+      turns += 1;
+      sim = step(sim, decideBossBattleAction(sim, bossMirror).simInput, CONTENT_PACK);
+      assertBossDryRunSaveRoundTrip(sim, turns);
+      recordBossEvents(sim.lastEvents, m, prof.expectedSummonSpeciesId);
+    }
     if (!m.sawCharge || !m.sawPhase2 || (prof.requirePhase3 && !m.sawPhase3) || (prof.requireSummon && !m.sawSummon) || (prof.requireElementShift && !m.sawElementShift) || !m.sawDefeat || sim.phase === 'gameover') continue;
 
     const store = new Map<string, string>();
@@ -541,6 +569,272 @@ export async function runPausedPerfAction<T>(
   }
 }
 
+export interface BossCaptureSettleTiming {
+  readonly phaseWaitMs: number;
+  readonly phase3WaitMs: number;
+  readonly defeatWaitMs: number;
+}
+
+export function resolveBossCaptureSettleMs(params: {
+  readonly phase2Now: boolean;
+  readonly phase3Now: boolean;
+  readonly defeatedNow: boolean;
+  readonly hasEotKill: boolean;
+}): BossCaptureSettleTiming {
+  const sameTurnDoublePhase = params.phase2Now && params.phase3Now;
+  return {
+    // Coalesced same-turn P1->P2->P3 staggers the P2->P3 banner by 260ms after attack impact;
+    // wait 420ms so phase.png captures the coalesced phase banner & 五行转相 badge cleanly instead of mid-projectile.
+    phaseWaitMs: sameTurnDoublePhase ? 420 : 260,
+    phase3WaitMs: sameTurnDoublePhase ? 100 : 260,
+    // Multi-beat EOT / switch-kill defeats delay bossDefeatCueDelayMs (~260-480ms); wait 580ms so defeat.png captures
+    // both the slain boss fade and the climax victory banner.
+    defeatWaitMs: params.hasEotKill ? 580 : 420,
+  };
+}
+
+export interface BossCaptureTelemetryError {
+  readonly source: string;
+  readonly message: string;
+  readonly detail?: string;
+  readonly timestampMs: number;
+}
+
+export interface BossCaptureTelemetryInput {
+  readonly errors?: readonly BossCaptureTelemetryError[] | null;
+  readonly framePacing?: Partial<FramePacingSummary> | null;
+  readonly longTasks?: Partial<LongTaskSummary> | null;
+  readonly resumeTimeoutCount?: number | null;
+}
+
+export interface BossCaptureTelemetryGateOptions {
+  readonly gpu: boolean;
+}
+
+export interface BossCaptureTelemetryGateResult {
+  readonly ok: boolean;
+  readonly p99Pass: boolean;
+  readonly longTaskPass: boolean;
+  readonly longTasksSupported: boolean;
+  readonly gameplayLongTasks: number | null;
+  readonly gameplayLongTaskMaxMs: number | null;
+  readonly resumeTimeoutCount: number | null;
+  readonly consoleErrors: readonly BrowserErrorEvent[];
+  readonly pageErrors: readonly BrowserErrorEvent[];
+  readonly probeErrors: readonly BrowserErrorEvent[];
+  readonly otherErrors: readonly BossCaptureTelemetryError[];
+  readonly telemetryErrors: readonly string[];
+}
+
+function isFiniteNonNeg(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+function isFiniteNonNegInt(v: unknown): v is number {
+  return isFiniteNonNeg(v) && Number.isInteger(v);
+}
+
+/**
+ * Fail-closed telemetry verdict for `boss-capture.ts`:
+ * - Surfaces `'probe-error'` and any unclassified error sources (never silently dropped).
+ * - Requires `longTasks.supported === true` plus finite `gameplayCount === 0` and
+ *   `gameplayMaxMs === 0` so an unsupported/broken/malformed LongTask observer can NEVER pass.
+ * - Enforces frame pacing (`gpu`: `maxFrameMs <= 100`; canonical software: `p99Ms <= 17`,
+ *   `over50ms === 0`, `effectiveHz >= 50`) and `resumeTimeoutCount === 0`.
+ */
+export function evaluateBossCaptureTelemetryGate(
+  telemetry: BossCaptureTelemetryInput | null | undefined,
+  options: BossCaptureTelemetryGateOptions,
+): BossCaptureTelemetryGateResult {
+  const consoleErrors: BrowserErrorEvent[] = [];
+  const pageErrors: BrowserErrorEvent[] = [];
+  const probeErrors: BrowserErrorEvent[] = [];
+  const otherErrors: BossCaptureTelemetryError[] = [];
+  const telemetryErrors: string[] = [];
+
+  let errorsArrayValid = true;
+  if (telemetry == null || !Array.isArray(telemetry.errors)) {
+    errorsArrayValid = false;
+    telemetryErrors.push(
+      'boss-capture telemetry missing or malformed errors array — cannot verify 0 browser/probe errors',
+    );
+  } else {
+    for (const err of telemetry.errors) {
+      if (err == null || typeof err !== 'object') {
+        errorsArrayValid = false;
+        telemetryErrors.push('boss-capture telemetry contains malformed error entry');
+        continue;
+      }
+      if (err.source === 'console-error' || err.source === 'log-error') {
+        consoleErrors.push({
+          source: err.source,
+          message: err.message,
+          ...(err.detail !== undefined ? { detail: err.detail } : {}),
+          timestampMs: err.timestampMs,
+        });
+      } else if (
+        err.source === 'runtime-exception' ||
+        err.source === 'window-error' ||
+        err.source === 'unhandledrejection'
+      ) {
+        pageErrors.push({
+          source: err.source,
+          message: err.message,
+          ...(err.detail !== undefined ? { detail: err.detail } : {}),
+          timestampMs: err.timestampMs,
+        });
+      } else if (err.source === 'probe-error') {
+        const probeErr: BrowserErrorEvent = {
+          source: 'probe-error',
+          message: err.message,
+          ...(err.detail !== undefined ? { detail: err.detail } : {}),
+          timestampMs: err.timestampMs,
+        };
+        probeErrors.push(probeErr);
+        telemetryErrors.push(
+          `probe-error: ${probeErr.message}${probeErr.detail ? ` (${probeErr.detail})` : ''}`,
+        );
+      } else {
+        otherErrors.push(err);
+        telemetryErrors.push(
+          `unclassified telemetry error (${String(err.source)}): ${String(err.message)}${err.detail ? ` (${err.detail})` : ''}`,
+        );
+      }
+    }
+  }
+
+  let longTasksSupported = false;
+  let gameplayLongTasks: number | null = null;
+  let gameplayLongTaskMaxMs: number | null = null;
+  const lt = telemetry?.longTasks;
+  if (lt == null || typeof lt !== 'object') {
+    telemetryErrors.push(
+      'LongTask telemetry missing or malformed — cannot verify 0 gameplay LongTasks',
+    );
+  } else {
+    longTasksSupported = lt.supported === true;
+    if (!longTasksSupported) {
+      telemetryErrors.push(
+        `LongTask observer unsupported or failed (supported=${String(lt.supported)}) — cannot verify 0 gameplay LongTasks`,
+      );
+    }
+    if (isFiniteNonNegInt(lt.gameplayCount)) {
+      gameplayLongTasks = lt.gameplayCount;
+    } else {
+      telemetryErrors.push(
+        `LongTask gameplayCount missing or invalid (${String(lt.gameplayCount)}) — cannot verify 0 gameplay LongTasks`,
+      );
+    }
+    if (isFiniteNonNeg(lt.gameplayMaxMs)) {
+      gameplayLongTaskMaxMs = lt.gameplayMaxMs;
+    } else {
+      telemetryErrors.push(
+        `LongTask gameplayMaxMs missing or invalid (${String(lt.gameplayMaxMs)}) — cannot verify 0 gameplay LongTasks`,
+      );
+    }
+    if (gameplayLongTasks !== null && gameplayLongTasks > 0) {
+      telemetryErrors.push(
+        `Detected ${gameplayLongTasks} gameplay LongTask(s) (max=${gameplayLongTaskMaxMs !== null ? `${gameplayLongTaskMaxMs}ms` : String(lt.gameplayMaxMs)})`,
+      );
+    } else if (
+      gameplayLongTasks === 0 &&
+      gameplayLongTaskMaxMs !== null &&
+      gameplayLongTaskMaxMs > 0
+    ) {
+      telemetryErrors.push(
+        `Inconsistent LongTask telemetry: gameplayCount=0 but gameplayMaxMs=${gameplayLongTaskMaxMs}ms > 0`,
+      );
+    }
+  }
+
+  const longTaskPass =
+    longTasksSupported &&
+    gameplayLongTasks === 0 &&
+    gameplayLongTaskMaxMs === 0 &&
+    probeErrors.length === 0 &&
+    errorsArrayValid;
+
+  let resumeTimeoutCount: number | null = 0;
+  const rawResumeTimeoutCount = telemetry?.resumeTimeoutCount;
+  if (rawResumeTimeoutCount !== undefined) {
+    if (isFiniteNonNegInt(rawResumeTimeoutCount)) {
+      resumeTimeoutCount = rawResumeTimeoutCount;
+      if (rawResumeTimeoutCount > 0) {
+        telemetryErrors.push(
+          `Probe pause-resume rAF drain timed out ${rawResumeTimeoutCount} time(s)`,
+        );
+      }
+    } else {
+      resumeTimeoutCount = null;
+      telemetryErrors.push(`Invalid resumeTimeoutCount (${String(rawResumeTimeoutCount)})`);
+    }
+  }
+  const resumeTimeoutPass = resumeTimeoutCount === 0;
+
+  let framePacingPass = false;
+  const fp = telemetry?.framePacing;
+  if (fp == null || typeof fp !== 'object') {
+    telemetryErrors.push('Frame pacing telemetry missing or malformed');
+  } else if (options.gpu) {
+    const framesOk = isFiniteNonNegInt(fp.totalFrames) && fp.totalFrames > 0;
+    const maxFrameOk = isFiniteNonNeg(fp.maxFrameMs) && fp.maxFrameMs <= 100;
+    framePacingPass = framesOk && maxFrameOk;
+    if (!framesOk) {
+      telemetryErrors.push(`Unmeasured GPU frame pacing (totalFrames=${String(fp.totalFrames)})`);
+    }
+    if (!maxFrameOk) {
+      telemetryErrors.push(`GPU frame pacing failed (maxFrameMs=${String(fp.maxFrameMs)} > 100ms)`);
+    }
+  } else {
+    const framesOk = isFiniteNonNegInt(fp.totalFrames) && fp.totalFrames > 0;
+    const p99Ok = isFiniteNonNeg(fp.p99Ms) && fp.p99Ms <= 17;
+    const over50Ok = isFiniteNonNegInt(fp.over50ms) && fp.over50ms === 0;
+    const hzOk = isFiniteNonNeg(fp.effectiveHz) && fp.effectiveHz >= 50;
+    framePacingPass = framesOk && p99Ok && over50Ok && hzOk;
+    if (!framesOk) {
+      telemetryErrors.push(
+        `Unmeasured canonical frame pacing (totalFrames=${String(fp.totalFrames)})`,
+      );
+    }
+    if (!p99Ok) {
+      telemetryErrors.push(`Canonical frame pacing failed (p99Ms=${String(fp.p99Ms)} > 17ms)`);
+    }
+    if (!over50Ok) {
+      telemetryErrors.push(`Canonical frame pacing had >50ms frames (over50ms=${String(fp.over50ms)})`);
+    }
+    if (!hzOk) {
+      telemetryErrors.push(
+        `Canonical 60Hz requirement violated (effectiveHz=${String(fp.effectiveHz)}Hz < 50Hz)`,
+      );
+    }
+  }
+
+  const p99Pass = framePacingPass && longTaskPass && resumeTimeoutPass;
+  const ok =
+    p99Pass &&
+    longTaskPass &&
+    errorsArrayValid &&
+    consoleErrors.length === 0 &&
+    pageErrors.length === 0 &&
+    probeErrors.length === 0 &&
+    otherErrors.length === 0;
+
+  return {
+    ok,
+    p99Pass,
+    longTaskPass,
+    longTasksSupported,
+    gameplayLongTasks,
+    gameplayLongTaskMaxMs,
+    resumeTimeoutCount,
+    consoleErrors,
+    pageErrors,
+    probeErrors,
+    otherErrors,
+    telemetryErrors,
+  };
+}
+
 async function main(): Promise<void> {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const opts = parseArgs(process.argv.slice(2), repoRoot);
@@ -566,6 +860,7 @@ async function main(): Promise<void> {
     });
     page = await chrome.browser.createIsolatedPage({ width: 1280, height: 720 });
     const livePage = page;
+    const desyncErrors: string[] = [];
     const captureRawShot = async (name: string): Promise<string> => {
       const outPath = path.join(opts.outDir, name);
       await livePage.captureScreenshot(outPath);
@@ -587,8 +882,9 @@ async function main(): Promise<void> {
     await sleep(60);
 
     let shadow = cp.preBossState;
-    const desyncErrors: string[] = [...(await waitForDomSync(livePage, shadow, { checkCoords: true, context: `boss-f${prof.targetFloor}-boot` })).errors];
-    await markGameplayReady(livePage);
+    desyncErrors.push(...(await waitForDomSync(livePage, shadow, { checkCoords: true, context: `boss-f${prof.targetFloor}-boot` })).errors);
+    const gameplayAnchored = await markGameplayReadyAndAnchor(livePage);
+    if (!gameplayAnchored) desyncErrors.push(`boss-f${prof.targetFloor}-boot: markGameplayReadyAndAnchor timed out`);
 
     shadow = step(shadow, { type: 'move', dir: cp.entryDir }, CONTENT_PACK);
     const timing = resolveBattleEntranceTimings('normal', true);
@@ -638,9 +934,19 @@ async function main(): Promise<void> {
         bossHp: b?.hp ?? 0, bossMaxHp: b?.maxHp ?? 0, bossShield: b?.shield ?? 0, chargeActive: shadow.battle?.bossState?.charge != null,
         events: shadow.lastEvents.map(formatEvent).filter((s): s is string => s !== null),
       });
-      if (phase2Now && shots.phase === null) { await sleep(240); shots.phase = await shot(`${prof.shotPrefix}-phase.png`); }
-      if (phase3Now && shots.phase3 === null) { await sleep(240); shots.phase3 = await shot(`${prof.shotPrefix}-phase3.png`); }
-      if (defeatedNow && shots.defeat === null) { await sleep(300); shots.defeat = await shot(`${prof.shotPrefix}-defeat.png`); }
+      const hasEotKill =
+        defeatedNow &&
+        (shadow.lastEvents.some(
+          (ev) =>
+            ev.type === 'status_damage' ||
+            ev.type === 'active_switched' ||
+            ev.type === 'boss_charge_interrupted',
+        ) ||
+          shadow.lastEvents.filter((ev) => ev.type === 'attack_resolved').length >= 2);
+      const settle = resolveBossCaptureSettleMs({ phase2Now, phase3Now, defeatedNow, hasEotKill });
+      if (phase2Now && shots.phase === null) { await sleep(settle.phaseWaitMs); shots.phase = await shot(`${prof.shotPrefix}-phase.png`); }
+      if (phase3Now && shots.phase3 === null) { await sleep(settle.phase3WaitMs); shots.phase3 = await shot(`${prof.shotPrefix}-phase3.png`); }
+      if (defeatedNow && shots.defeat === null) { await sleep(settle.defeatWaitMs); shots.defeat = await shot(`${prof.shotPrefix}-defeat.png`); }
       if (shadow.phase === 'battle') {
         const syncedTargetIdx =
           shadow.battle !== null && mirror.hasManualTargetSelection
@@ -666,20 +972,23 @@ async function main(): Promise<void> {
     }
 
     const telemetry = await collectProbeTelemetry(livePage);
-    const consoleErrors = telemetry.errors.filter((e) => e.source === 'console-error' || e.source === 'log-error');
-    const pageErrors = telemetry.errors.filter((e) => e.source === 'runtime-exception' || e.source === 'window-error' || e.source === 'unhandledrejection');
+    const telemetryGate = evaluateBossCaptureTelemetryGate(telemetry, { gpu: opts.gpu });
+    const {
+      consoleErrors,
+      pageErrors,
+      probeErrors,
+      otherErrors,
+      telemetryErrors,
+      p99Pass,
+      longTaskPass,
+      longTasksSupported,
+      gameplayLongTasks,
+      resumeTimeoutCount,
+    } = telemetryGate;
     const fp = telemetry.framePacing;
-    const gameplayLongTasks = telemetry.longTasks?.gameplayCount ?? 0;
-    const p99Pass = opts.gpu
-      ? fp.totalFrames > 0 && fp.maxFrameMs <= 100 && gameplayLongTasks === 0
-      : fp.totalFrames > 0 &&
-        fp.p99Ms <= 17 &&
-        fp.over50ms === 0 &&
-        gameplayLongTasks === 0 &&
-        (fp.effectiveHz === undefined || fp.effectiveHz >= 50);
     const environment = attachMeasuredHzToEnvironment(
       baseEnvironment,
-      fp.effectiveHz > 0 ? fp.effectiveHz : null,
+      Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0 ? fp.effectiveHz : null,
     );
     const requiredShotKeys: readonly ('entrance' | 'charge' | 'phase' | 'phase3' | 'defeat')[] = prof.requirePhase3
       ? ['entrance', 'charge', 'phase', 'phase3', 'defeat']
@@ -688,7 +997,7 @@ async function main(): Promise<void> {
       const p = shots[k];
       return p !== null && fs.existsSync(p) && fs.statSync(p).size > 2048;
     });
-    const ok = p99Pass && consoleErrors.length === 0 && pageErrors.length === 0 && desyncErrors.length === 0 &&
+    const ok = telemetryGate.ok && desyncErrors.length === 0 &&
       canvasNonBlank && !entranceTimedOut && shotsValid &&
       milestones.sawCharge && milestones.sawInterrupt && milestones.sawPhase2 &&
       (!prof.requirePhase3 || milestones.sawPhase3) &&
@@ -702,15 +1011,18 @@ async function main(): Promise<void> {
       party: shadow.party.members.map((m) => `${m.speciesId}(${m.hp}/${m.maxHp})`),
       relics: shadow.relics.map((r) => r.id), finalPhase: shadow.phase, finalStateHash: stateHash(shadow),
       canvasNonBlank, entranceTimedOut, shotsValid, milestones, screenshots: shots,
-      framePacing: fp, longTasks: telemetry.longTasks, p99Pass, consoleErrors, pageErrors, desyncErrors, turns,
+      framePacing: fp, longTasks: telemetry.longTasks, longTasksSupported, longTaskPass, resumeTimeoutCount, p99Pass,
+      consoleErrors, pageErrors, probeErrors, otherErrors, telemetryErrors, desyncErrors, turns,
     };
 
     if (!opts.json) {
       const gateTag = opts.gpu ? `gpu<=100ms:${String(p99Pass)}` : `<=17ms:${String(p99Pass)}`;
+      const longTaskSuffix = longTasksSupported ? '' : ' [UNSUPPORTED]';
       console.log(`=== Nightcodex Floor ${prof.targetFloor} Boss (${prof.id}) Live Capture [${ok ? 'PASS' : 'FAIL'}] ===`);
       console.log(`seed=${report.seed} port=${report.port} party=[${report.party.join(', ')}] relics=[${report.relics.join(', ')}]`);
-      console.log(`rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${gameplayLongTasks}`);
-      console.log(`errors: console=${consoleErrors.length} page=${pageErrors.length} desync=${desyncErrors.length}`);
+      console.log(`rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${String(gameplayLongTasks)}${longTaskSuffix} (pass=${String(longTaskPass)}) resumeTimeouts=${resumeTimeoutCount}`);
+      console.log(`errors: console=${consoleErrors.length} page=${pageErrors.length} probe=${probeErrors.length} other=${otherErrors.length} desync=${desyncErrors.length}`);
+      for (const errMsg of telemetryErrors) console.log(`  ! [telemetry] ${errMsg}`);
       for (const t of turns) console.log(`  T${t.turn} [${t.keys.join('+')} ${t.action}] P${t.bossPhase} boss=${t.bossHp}/${t.bossMaxHp} sh=${t.bossShield}${t.chargeActive ? ' [CHARGING]' : ''} :: ${t.events.join(' | ')}`);
       console.log(`shots: entrance=${String(shots.entrance)} charge=${String(shots.charge)} phase=${String(shots.phase)}${prof.requirePhase3 ? ` phase3=${String(shots.phase3)}` : ''} defeat=${String(shots.defeat)}`);
     }

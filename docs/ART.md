@@ -1,8 +1,9 @@
 # 夜谱（Nightcodex）—— 美术指导与视听表现规范 (`docs/ART.md`)
 
+> **文档版本**：`v1.4`（Stage 5 R7 画布合成对比度硬化 & 全模块真值同步）  
 > **文档归属**：【夜谱 · 界面组】 (`dev-ui`)  
-> **单一真值同步**：严格对齐 [DESIGN.md](../DESIGN.md)、[TEAM.md](../TEAM.md)、[API.md](./API.md)、[`src/sim/index.ts`](../src/sim/index.ts)、[`src/render/palette.ts`](../src/render/palette.ts)、[`src/render/coords.ts`](../src/render/coords.ts)、[`src/render/emblems.ts`](../src/render/emblems.ts)、[`src/render/creatures.ts`](../src/render/creatures.ts)、[`src/render/tiles.ts`](../src/render/tiles.ts)、[`src/ui/viewModel.ts`](../src/ui/viewModel.ts)、[`src/ui/previewAdapter.ts`](../src/ui/previewAdapter.ts)、[`src/ui/hud.ts`](../src/ui/hud.ts)、[`src/ui/codexModal.ts`](../src/ui/codexModal.ts) 与 [`src/ui/styles.css`](../src/ui/styles.css)  
-> **纪律要求**：所有配色、对比度、字号或坐标规范改动**必须**同步更新本文档并记录理由；所有色板、CSS 变量与尺寸约束均纳入自动化单测守卫。
+> **单一真值同步**：严格对齐 [DESIGN.md](../DESIGN.md)、[TEAM.md](../TEAM.md)、[API.md](./API.md)、[`src/sim/index.ts`](../src/sim/index.ts)、[`src/render/palette.ts`](../src/render/palette.ts)、[`src/render/coords.ts`](../src/render/coords.ts)、[`src/render/emblems.ts`](../src/render/emblems.ts)、[`src/render/creatures.ts`](../src/render/creatures.ts)、[`src/render/tiles.ts`](../src/render/tiles.ts)、[`src/render/floorThemes.ts`](../src/render/floorThemes.ts)、[`src/render/bossStage.ts`](../src/render/bossStage.ts)、[`src/render/statusAura.ts`](../src/render/statusAura.ts)、[`src/render/vfx.ts`](../src/render/vfx.ts)、[`src/render/vfxElements.ts`](../src/render/vfxElements.ts)、[`src/render/battleEntrance.ts`](../src/render/battleEntrance.ts)、[`src/render/fxSkillCatalog.ts`](../src/render/fxSkillCatalog.ts)、[`src/scenes/ExploreScene.ts`](../src/scenes/ExploreScene.ts)、[`src/ui/viewModel.ts`](../src/ui/viewModel.ts)、[`src/ui/previewAdapter.ts`](../src/ui/previewAdapter.ts)、[`src/ui/hud.ts`](../src/ui/hud.ts)、[`src/ui/codexModal.ts`](../src/ui/codexModal.ts)、[`src/ui/styles.css`](../src/ui/styles.css) 与 [`src/audio/synth.ts`](../src/audio/synth.ts)  
+> **纪律要求**：所有配色、对比度、字号或坐标规范改动**必须**同步更新本文档并记录理由；所有色板、CSS 变量、合成对比度与尺寸约束均纳入自动化单测守卫。
 
 ---
 
@@ -141,6 +142,21 @@
 | `.nc-bond-hint-box` | `textPrimary` (`#EDE6D6`) | `amberPrimary@12%` 叠 `bgPanel` (`#31323B`) | **10.24:1** | AAA |
 | `.nc-btn--amber:hover` | `amberBright` (`#F2C57C`) | `amberPrimary@16%` 叠最浅基底 `bgElevated`（保守下界 `#41414B`，顶栏 `bgIndigo` 实测 `8.2:1`） | **6.27:1** | AA+ |
 
+#### E. R7 Canvas2D 合成态对比度与 Machado (2009) P/D/T 色觉障碍实测矩阵（`tests/art-r7-composited-contrast.test.ts`）
+> 以下数据基于真实 Canvas2D 绘制指令采集 + sRGB Alpha-Over 合成 + Machado et al. (2009) 严重度 `1.0` 红/绿/蓝色盲线性 RGB 矩阵实算验证：
+
+| 渲染组件（源码） | 前景 / 叠加层规范 | 基底与最差工况 | 修复前（Normal / P / D / T） | R7 修复后（Normal / P / D / T） | 判定与守卫 |
+|---|---|---|---|---|---|
+| **首领血条阈值胶囊**（`bossStage.ts` `THRESHOLD_PILL_BG = inkDeep@0.88`） | `amberBright` 绘于预烘焙 `inkDeep@0.88` 胶囊上（`pillX = lx - 2`, `pillW = pctW + 4`, `pillY = barY + 1`, `pillH = max(8, barH - 2)`，严守 `[barX+2, barX+barW-4]` 零越界与防相撞） | P1/P2 `foeOchre` 血条底 | `1.71 / 1.85 / 1.63 / 1.68:1` | **`9.72 / 9.10 / 10.10 / 9.49:1`** | **AAA（全视力 >= 7.0:1）** |
+| **首领血条阈值胶囊**（同上） | 同上 | P3 终阶 `dangerCoral` 血条底 | `1.54 / 1.64 / 1.48 / 1.51:1` | **`9.58 / 8.96 / 9.96 / 9.34:1`** | **AAA（全视力 >= 7.0:1）** |
+| **首领血条阈值胶囊**（同上） | 同上 | 护盾覆盖 `jadeBright` 段 / 空槽 `inkDeep` | `1.08 / 1.06 / 1.18 / 1.06:1` | **`9.03 / 8.23 / 9.55 / 8.80:1`**（空槽 `11.43:1`） | **AAA（零 `withAlpha` 抖动）** |
+| **低血危机底座断环**（`statusAura.ts` `drawLowHpCrisisUnderlay`） | `breathAlpha >= 0.86`，`CRISIS_INK_BACKING_STYLE = inkDeep@0.78`，`CRISIS_RING_CORAL_DENSE_STYLE = dangerCoral@0.80`（严守 `calmDense <= 0.80`） | 动画最差波谷 `sin = -1` × `dense = true` 叠 `bgIndigo` 舞台底 | `3.02 / 2.74 / 3.21 / 3.01:1` | **`3.93 / 3.50 / 4.21 / 3.90:1`**（对墨底 `4.06 / 3.63`） | **全 CVD >= 3.5:1** |
+| **低血危机底座断环**（同上） | 同上 | 同上，叠 `bgPanel` 底座台面 | `2.80 / 2.53 / 2.99 / 2.78:1` | **`3.59 / 3.18 / 3.87 / 3.56:1`**（对墨底 `4.00 / 3.57`） | **全 CVD >= 3.18:1** |
+| **低血危机肩部折角**（`statusAura.ts` `drawLowHpCrisisOverlay`） | `breathAlpha >= 0.86`（`inkDeep@0.88` + `dangerCoral@0.92`；`calmDense` 锁定 `0.76 / 0.78 <= 0.80`，对 `bgElevated` 全视力 `>= 3.19:1`） | 动画最差波谷 `sin = -1` / `calmDense` 叠 `bgPanel` / `bgElevated` | `3.18 / 2.79 / 3.44 / 3.14:1`（`bgElevated`） | **`3.76 / 3.26 / 4.10 / 3.72:1`**（`calmDense` `3.68 / 3.19 / 4.01 / 3.64:1`） | **全 CVD >= 3.19:1** |
+| **护盾结界外六角框**（`statusAura.ts` `drawShieldBarrierUnderlay`） | `calmDense` 外框 `elWater` Alpha 提至 `0.68 + strength * 0.12`（`∈ [0.704, 0.800]`，保 `<= 0.80` 上限且恒低于单状态冷静态） | `strength = 0.2`（`0.704`）叠 `bgElevated` 及自身半透填充 `elWater@0.116` | `2.82 / 2.91 / 2.76 / 2.82:1`（对内填） | **`3.31 / 3.42 / 3.23 / 3.31:1`**（对基底 `3.90 / 4.08 / 3.78 / 3.91`） | **全 CVD >= 3.23:1** |
+| **探索悬停路径步点与语义角框**（`ExploreScene.ts` Pass A1.5b） | 预烘焙 `inkDeep@0.92`（冷静 `0.90/0.88`）衬底 + `safe` `amberPrimary@0.94/0.86`、`interact` `amberBright@0.96/0.88`、`hazard` `dangerCoral@0.98/0.94`；`dotR = 0.058/0.052× tileSize`、`inkR = 0.082/0.076× tileSize`，角框 `3.6/3.2px` 墨底 + `1.8/1.55px` 前景 | `1F–5F` 暗探索格（`expFloor`）与最亮灯照格（`floorWash + amberPrimary@0.209`）× `safe/interact/hazard` × 全动/冷静 | 全动对墨底 `1.99–4.87:1`（冷静 `1.69–3.48:1`；对亮砖最低 `1.22:1`） | **全动对墨底暗探索 `7.02–10.42:1` AAA / 亮灯 `6.82–10.10:1`（P/D/T `>= 5.92:1`）；冷静对墨底 `6.22–9.03:1`（P/D/T `>= 5.53:1`）；即使忽略墨底直对最亮灯照砖全量 `>= 3.06:1`** | **全量 >= 4.5:1（零 `withAlpha` 抖动）** |
+| **11 类地牢房间地标基线锁**（`emblems.ts` + `tiles.ts`） | 全部 11 枚有效 `RoomMarker`（见 §5.3），地面圆槽 `abyssBg@0.34` / 墙顶暗槽 `abyssBg@0.56` / 探索态 `globalAlpha = 0.78` | `1F–5F` × 可见/探索 × 地面/墙体及无暗槽原始石面 | 只读基线锁定（零改动） | **全局最保守下界 `3.39:1`**（无暗槽 `1F rawWallCap` 上 `encounter`/`elite` 红盲；有槽全量 `>= 4.5:1`） | **全量 >= 3.0:1 锁定** |
+
 ---
 
 ## 3. 色盲友好与四通道冗余视觉编码
@@ -229,7 +245,7 @@
 | `label` | `--nc-fs-md` | **16px** | `1.4` | 600–700 | 层名标题、结契目标兽名、技能名、遗物弹卡标题、主行动按钮 | 与 14px 正文形成 1.14× 字号与字重双层级，扫视瞬间锚定核心决策项 |
 | `heading` | `--nc-fs-lg` | **20px** | `1.3` | 600–700 | 兽谱弹层主标题、详情兽名、结契主百分比（DOM 紧凑态）、普通战斗跳字 | 无需重底色条即可在暗靛面上确立结构分区；作为标准跳字清晰不挡兽影 |
 | `display` | `--nc-fs-xl` / Canvas | **26px–28px** | `1.2` | 700 | DOM 结算大标（`26px`）、Canvas 结契核心大数与克制/暴击跳字（`24–28px`） | 关键概率与高光反馈的绝对视觉重心，等宽/衬线字形在深靛底上呈现碑刻感 |
-| `seal` | Canvas / 舞台印章 | **36px** | `1.15` | 700 | 每 3 层（3/6/9 层）首领登场印章名牌、标题主标「夜谱」 | 克制出现频率，通过大幅尺度反差营造东方仪式感 |
+| `seal` | Canvas / 舞台印章 | **36px** | `1.15` | 700 | 5 层战役第 3 层（双阶守坛首领）与第 5 层（终夜三阶首领）登场印章名牌、标题主标「夜谱」 | 克制出现频率，通过大幅尺度反差营造东方仪式感 |
 
 ### 4.3 间距规则与标准坐标系统（同步 `src/render/coords.ts` & `src/ui/styles.css`）
 - **画布坐标系**：左上角原点 `(0, 0)`，`+X` 向右，`+Y` 向下；基准分辨率 `VIEWPORT = 1280×720`（16:9），外围安全边距 `safePadding = 16px`（`--nc-safe-pad`）。
@@ -277,6 +293,10 @@
 - **未遇见剪影（`undiscovered: true`）**：严格保留同族同种轮廓，填充 `inkDeep` 并描 `borderStrong` 边线与弱内轮廓（零亮玉/亮琥珀填充）。
 - **受击暖闪（`hitFlash: 0..1`）**：优先经复用离屏画布 `source-atop` 在兽影轮廓内叠加暖古宣/旧烛柔光（绝不污染背景与阴影），无 DOM 环境自动退化为按层序绘制的矢量暖闪。
 - **确定性纯表现派生**：通过 `hashVisualSeed(speciesId)` + `createVisualRng` 派生连续长宽比扰动与离散冠饰/侧翼/核心/子构型组合，保证跨物种差异明显且完全独立于模拟 RNG。
+- **R4/R6 `OffscreenCanvas` 兽影 LRU 位图缓存（对齐 `src/render/creatures.ts`）**：
+  - 缓存预算严格受限于 `MAX_CREATURE_CACHE_ENTRIES = 192` 与 `MAX_CREATURE_CACHE_BYTES = Math.floor(3.8 * 1024 * 1024)`（**`< 3.8 MB`** RGBA 显存上限），逻辑盒 `<= 128px`、物理像素盒 `<= 384px`；
+  - 静态离屏缓存上限 `MAX_CREATURE_CACHE_SIZE = 84`（覆盖 32px 队伍槽 / 64px 兽谱网格 / 缩略图），量化微动离屏缓存上限 `MAX_CREATURE_ANIM_CACHE_SIZE = 48`；
+  - 按 `lodTier` 量化键分层（`size <= 40 → 0`、`40 < size < 64 → 1`、`size >= 64 → 2`）以防不同 LOD 误复用，并提供连续失败熔断 `MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5`（按 `OffscreenCanvas` 构造器 `WeakMap` 隔离，异常自动降级矢量直绘）与 `disposeCreatureCaches()` 场景卸载释缓。
 
 ### 5.2 五行 (`ElementId`: `metal | wood | water | fire | earth`) 1-Bit 单色印章（对齐 `src/render/emblems.ts`）
 > **1-Bit 单色验收标准**：剥离色彩仅以单色轮廓绘于 `16px / 24px / 32px` 框内，5 枚印章必须 100% 一眼可辨；`src/render/creatures.ts` 统一复用 `drawElementEmblem`，全仓仅维护一套五行几何真值。
@@ -290,17 +310,33 @@
 | `earth` | 土 | `elEarth` `#CBB27A` | 三阶梯形古祭坛（宽底座 + 中石块 + 顶盖石） | **三阶重坛 · 沉稳厚土** |
 
 - **五行克制微图**：`金 → 木 → 土 → 水 → 火 → 金`（克制 `1.35x` / `13500 bp` 标 `克 ▲`；被克 `0.75x` / `7500 bp` 标 `阻 ▼`）。
+- **R4/R6 `OffscreenCanvas` 印章 LRU 位图缓存（对齐 `src/render/emblems.ts`）**：
+  - 覆盖全部 5 类程序化印章（`clan` / `elem` / `room` / `status` / `relic`），硬预算锁定 `MAX_EMBLEM_CACHE_ENTRIES = 160` 与 `MAX_EMBLEM_CACHE_BYTES = Math.floor(1.2 * 1024 * 1024)`（**`< 1.2 MB`** RGBA 显存上限），单印章上限 `256px` 逻辑盒 / `512px` 物理像素；
+  - 键名显式量化四档 `lodTier`（`size < 8 → 0`、`size < 12 → 1`、`size * 0.42 < 7.8 → 2`、其余 `3`）、线宽桶、颜色模式与缩放倍数；同样配备 `MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5` 熔断器、`bypassCache: true` 矢量直绘开关与 `disposeEmblemCaches()` 显式清理。
 
-### 5.3 地牢废墟地块程序化语法（对齐 `src/render/tiles.ts` & `src/render/emblems.ts`）
+### 5.3 地牢废墟地块、5 层视觉主题、R2 纵深照明与悬停路径（对齐 `src/render/tiles.ts`、`floorThemes.ts`、`emblems.ts` & `ExploreScene.ts`）
 所有参数对齐 `TILE_METRICS`（默认单瓦片 `48px`，墙面高、石缝与提灯半径见 `coords.ts`）：
-1. **青石地砖（`walkable = true`）**：按 `hashVisualSeed("floor:" + gridX + ":" + gridY)` 确定性派生 3 档低饱和深靛石色、错缝石板纹理、约 `22%` 细微风化裂纹与约 `14%` 暗玉残苔。
-2. **雕花靛石墙（`walkable = false`）**：顶部 `inkWash` `#2B3A5C` 雕石盖面 + 南侧立面 `bgPanel` `#192238`（约 `32%` 瓦片高）+ 顶部月光高光边与底部落影，立面与可行走通道形成清晰 2.5D 纵深。
-3. **灯盏壁龛（`hasLantern = true`）**：优先布设于墙体转角/壁龛处，绘暖琥珀灯芯并于光照阶段叠加柔和径向暖光晕（对非可行走墙顶降低加法增亮权重，避免生硬亮灰块）。
-4. **三段战争迷雾（对齐 `FogState`: `'hidden' | 'explored' | 'visible'`）**：
-   - `'hidden'`：`bgAbyss` `#0B0F1A` 浓墨虚空，边缘柔和羽化；
-   - `'explored'`：在底层地形上覆 `bgAbyss` `62%` 暗靛记忆罩，边界做柔和过渡，保留探索空间记忆；
-   - `'visible'`：完整照明与细节，提灯行者自带暖琥珀提灯光晕。
-5. **房间/地块地标符号表（对齐 `RoomMarker` in `src/render/coords.ts` 与 `src/render/emblems.ts`，大地图与小地图 1:1 形状同步）**：
+1. **5 层地牢递进视觉主题（对齐 `src/render/floorThemes.ts` `FLOOR_THEMES`）**：
+   - `1F` `courtyard`（**残灯外庭** · `flagstone`）：100% 锁死 `PALETTE` 基准深靛青石（`bgIndigo`/`bgPanel`/`inkWash`）与暗玉苔斑；
+   - `2F` `cloister`（**残碑回廊** · `stele_slab`）：冷灰碑石基调（`#111112` / `#1B1D20` / `#393B3F`）+ 雕碑角槽与铜绿苔纹（`#587A6D` / `#8CB5A4`）；
+   - `3F` `seal_court`（**镇碑古庭** · `seal_grid` · **3F 双阶首领层**）：暗赭古陶与青铜符格（`#180F08` / `#251911` / `#48372A`）+ `amberPrimary` 封印金线；
+   - `4F` `aqueduct`（**蚀渊暗渠** · `aqueduct_grate`）：幽碧石渠栅格（`#041413` / `#0F2220` / `#21403C`）+ `clanCorrode` 蚀潮水位三态（`calm` / `warning` / `surge`）；
+   - `5F` `bell_gallery`（**幽鸣钟廊** · `bell_arc` · **5F 终夜三阶首领层**）：深紫古铜弧阶（`#130D1F` / `#20172D` / `#433358`）+ `clanEcho` 钟声弦纹；
+   - 全部 2F–5F 色板与小地图调色在模块初始化时调用 `registerAlphaTableHexes()` 预注册入 Tier-1 `PALETTE_ALPHA_TABLES`，消除 `withAlpha()` Tier-2 LRU 抖动。
+2. **青石地砖与 2.5D 雕花石墙（R2 纵深与定向投影，`src/render/tiles.ts`）**：
+   - **地砖（`walkable = true`）**：由零分配 `hashGridSeed` 确定性派生 3 档低饱和石板明暗、风化裂纹、残苔与各层专属几何母题；
+   - **墙体（`walkable = false`）**：顶部 `68%` 高度雕石盖面（`wallCap`）+ 暴露南侧 `32%` 立面（`y >= 0.68 * tileSize` 立体砖面暗洗与墙脚落影）+ 月光高光棱边；北墙向南投射 `0.28× tileSize` 四段梯度影（`northShadow`）、西侧投射 `0.10× tileSize` 三段柔影（`westShadow`）、东侧零阴影保持统一月光方位。
+3. **北墙壁灯溢光、提灯行者与 Pass-3 防反色（R2，`src/render/tiles.ts`）**：
+   - 北墙灯盏在可行走剪裁通道内将暖光池向下投射 `+0.24 * tileSize` 铺洒至走廊石面，同时保留 `0.34x` 墙面擦光锚点；提灯行者光晕放宽至 `1.04x`；
+   - 全 5 层强制满足 Pass-3 防反色铁律 `L(litWallCap) > L(litFloorWash)`（峰值 `alpha = 0.209`），且 Pass-3 采用横向连续区间批处理（减少 `>= 65%` `ctx.rect()` 调用），线性梯度缓存硬上限 `256` 零驱逐。
+4. **三段战争迷雾与 R2 两级雾边柔化（对齐 `FogState`: `'hidden' | 'explored' | 'visible'`）**：
+   - `'hidden'`：填充当层 `abyssBg` 浓墨虚空，四邻可见/已探索格边界先绘 `0.34× tileSize` 外层深渊半影（`abyss`）再绘 `0.14× tileSize` 内层轻岚（`mist`），严格先于 Pass 2a 墙面暗室裂缝绘制；
+   - `'explored'`：墙体覆 `EXPLORED_WALL_FOG_ALPHA = 0.30`、地面覆 `EXPLORED_FLOOR_FOG_ALPHA = 0.50`（确保已探索墙/地明度差 `>= 1.34:1`），`visible -> explored` 视界边界叠加 `0.28× tileSize` 微光羽化（`twilight`）；门坎阈值以 `0.62` 透显，已探索地标以 `globalAlpha = 0.78` 绘于迷雾罩之上；
+   - `'visible'`：完整照明、动态灯火与悬停路径反馈。
+5. **探索悬停路径预览（R73 / Stage 5 R7 高对比升级，`src/scenes/ExploreScene.ts` Pass A1.5b & `classifyExploreHoverTileKind`）**：
+   - 仅返回 `'none' | 'safe' | 'interact' | 'hazard'` 四态，严格执行**视野诚实原则**（未见游荡遭遇、未显暗室墙与隐藏机关绝不泄露或绕行）；
+   - 沿最短可达路径绘制预烘焙 Tier-1 高对比步点与语义目标角框（零运行时 `withAlpha` 分配）：`inkDeep` 衬底（全动 `0.92` / 冷静步点 `0.90`、角框 `0.88`）+ 语义前景（`safe` `amberPrimary@0.94/0.86`、`interact` `amberBright@0.96/0.88`、`hazard` `dangerCoral@0.98/0.94`；全动附 `0.24` 步点晕环与 `0.12–0.14` 角框内洗，冷静模式严格省略）；步点半径 `haloR = 0.115× tileSize`、`inkR = 0.082/0.076× tileSize`、`dotR = 0.058/0.052× tileSize`，角框线宽 `3.6/3.2px` 墨底 + `1.8/1.55px` 前景（全 5 层暗探索格 `>= 7.0:1` AAA、最亮灯照格对墨底 `>= 6.82:1` 且全 CVD `>= 5.53:1`，直对最亮灯照地砖全量 `>= 3.06:1`）；同格移动缓存命中（零冗余 `stageDirty` 重绘，静止零空闲重绘），自动寻路启动、键盘操作、开弹窗或切战时立即清除。
+6. **全量 11 类房间/地块地标符号表（对齐 `RoomMarker` in `src/render/coords.ts` 与 `src/render/emblems.ts`，大地图与小地图 1:1 形状同步，R7 全 5 层 Normal + P/D/T >= 3.0:1 基线锁定）**：
 
 | `RoomMarker` | 配色 Token | 独立几何形状（1-bit 单色可辨） |
 |---|---|---|
@@ -309,8 +345,13 @@
 | `'encounter'`（遭遇） | `foeOchre` | 向下尖锐折角外框 + 上方双交错斜刃 |
 | `'relic'`（遗物坛） | `jadeBright` | 空心旋转方菱框 + 中心发光实心圆核 |
 | `'sanctuary'`（憩息灯台） | `allyTeal` | 完整细圆环内嵌四角星灯印 |
-| `'exit'`（下潜石阶） | `amberBright` | 拱形门框内嵌三阶递降阶梯 |
-| `'boss'`（首领封印） | `dangerCoral` + `amberPrimary` 核 | 双角六边形祭坛印 + 中心暖琥珀菱核 |
+| `'exit'`（下潜石阶） | `amberBright` | 拱形门框内嵌三阶递降阶梯（可见态附脉动琥珀光晕） |
+| `'boss'`（首领封印） | `dangerCoral` + `amberPrimary` 核 | 双角六边形祭坛印 + 中心暖琥珀菱核（可见态附四段外冠与脉动光晕） |
+| `'vault'`（秘匣库） | `amberBright` | 双室秘匣方框 + 水平盖扣梁 + 居中倒梯形实心锁芯 |
+| `'trap'`（机关阵） | `dangerCoral` | 左右对称内指三角夹颚 + 底部水平踏板基线 |
+| `'altar'`（古祭坛） | `weaknessViolet` | 梯形石座 + 仰月祭杯弧 + 居中悬浮菱形供珠 |
+| `'elite'`（试炼精英） | `foeOchre` + `amberBright` 冠心 | 顶部三锋试炼冠徽 + 下方交叉双戟杆与外展戟耳 |
+| `'secret'`（秘室暗墙） | `jadeBright` | 三段显式断口拱门框（零 `setLineDash` 依赖）+ 门心菱形星火；墙体态叠加放射暗裂隙与玉光折棱 |
 
 ---
 
@@ -337,11 +378,21 @@
 - **常驻遗物条（底部右侧 `.nc-relic-panel`，单槽 `46×46px`）**：
   - 顶边 `3px` 类别色条（`combat` 战斗 `amberPrimary` / `dungeon` 地牢 `elWater` / `pact` 结契 `weaknessViolet`）+ 内嵌程序化类别几何印（`drawRelicCategoryEmblem`）；非激活/耗尽态保留类别顶色，余三边改虚线 `borderStrong`（`>= 3:1`），`0` 充能角标改用 `textSecondary` 暗底清晰区分；列表限高滚动，向上展开 `288px` 遗物详情弹卡（强制「上区 `▲` 增益 / 下区 `▼` 代价」）。
 
-### 6.3 战斗舞台、双后排站位与「结契」透明决策区
-- **舞台站位坐标（对齐 `BATTLE_STAGE_SLOTS` in `src/render/coords.ts`）**：
-  - 己方前排 `(430, 312)`；己方双后排独立错落站位 `allyBackSlots = [(196, 222), (256, 348)]`（彻底杜绝 3 兽小队后排 2 兽堆叠）；
-  - 敌方前排 `(780, 312)`；敌方双后排独立站位 `foeBackSlots = [(966, 334), (944, 212)]`（水平严格避开 `1024×640` 右上小地图 `x >= 1042` 等效区，零碰撞）。
-  - **色盲冗余底座与状态牌**：己方石台为圆润青玉双环，敌方石台为尖角切边陶赭菱框；前排实线重座、后排虚线护弧；敌方单位带精简状态牌（兽名 / 血条 / 135° 斜纹护盾 / 虚弱 / 敌意 / 回合意图预告）。
+### 6.3 战斗舞台、双后排站位、R3 三层舞台与首领/状态光环系统
+- **舞台站位坐标（严格对齐 `BATTLE_STAGE_SLOTS` in `src/render/coords.ts`）**：
+  - 己方前排 `(430, 312)`；己方双后排独立错落站位 `allyBackSlots = [(196, 222), (256, 318)]`（彻底杜绝 3 兽小队后排 2 兽堆叠）；
+  - 敌方前排 `(780, 312)`；敌方双后排独立横向站位 `foeBackSlots = [(966, 334), (1156, 334)]`（严格避开右上小地图与敌前排铭牌区，零碰撞）。
+  - **色盲冗余底座与状态牌**：己方石台为八角倒角青玉双环（`drawOctagonalPlinth`），敌方石台为尖角切边陶赭菱框（`drawDiamondPlinth`，首领外挂琥珀金环，阵亡态切换暗靛裂印底座）；前排实线重座、后排虚线护弧；敌方单位带精简状态牌（兽名 / 血条 / 135° 斜纹护盾 / 虚弱 / 敌意 / 回合意图预告）。
+- **R3 三层战斗舞台分层架构（对齐 `src/scenes/ExploreScene.ts`）**：
+  1. **层 1 · 夜墟景深背景与三层聚光暗幕**：`bakeBattleBackdropCanvas` 以冻结 `{ skipPlayerToken: true }` 烘焙当前楼层废墟背景（彻底移除探索态提灯人残影），叠以 `ensureBattleSpotlightCanvas` 三段暗渊渐变幕（顶 `0.88` → 视平线 `0.76` → 底 `0.85`）与椭圆暗角（`0.22–0.68`），压暗周边噪点聚焦中央战场；
+  2. **层 2 · 对弈石庭与仪式底座**：绘制双环石庭盘面（`BATTLE_COURT_TRAY_*` / `BATTLE_DAIS_*`）、己方青玉/敌方陶赭微光沿、首领二阶与蓄力地坛外纹，以及各槽位八角/菱形石台；
+  3. **层 3 · 角色与双层状态光环**：按「阵营微背光（`FACTION_RIM_*`）→ `statusAura` `underlay`（底座光环 + 护盾六角结晶底）→ 墨玉几何兽影 → `statusAura` `overlay`（躯体前层状态徽纹）→ `vfx` / `bossStage` 舞台特效与 HUD」顺序严格分层，保障角色核心 `0.75 * r` 面部区永不被状态覆盖。
+- **首领专属舞台 HUD 与仪式系统（对齐 `src/render/bossStage.ts`）**：
+  - 覆盖 5 层战役全部 5 名首领目录（3F 双阶 `[5000]`：`f3_abyss` 渊蚀守坛、`f3_kiln` 古窑残主、`f3_fume` 赤瘴荆坛；5F 终夜三阶：`f5_warden_brazier` 镇渊古炉 `[6500, 3000]`、`f5_abyss_fume` 双瘴渊主 `[7000, 4500]`）；
+  - 顶中首领血条（`resolveBossHudLayout`：`1280×720` `x=240, y=102, w=700, barH=54`；`1024×640` `x=220, y=102, w=600`）内置阶段篆印（`Ⅰ/Ⅱ`～`Ⅲ/Ⅲ`）、相克提示徽标、状态芯片、护盾斜纹段与 **R7 暗墨阈值胶囊**（`THRESHOLD_PILL_BG = inkDeep@0.88` + `amberBright`，全阶段与护盾段均达 `9.03–11.43:1` AAA），下方 `y=158` 接 `28px` 高蓄力打断警告条（零运行时 `withAlpha` 分配，多路径打断自动紧凑防溢出）；
+  - `BossStageDirector` 统筹 6 类首领阶段仪式（转阶破势横幅、五行转相、唤援落阵、蓄力打断反噬、绝技倾泻、伏诛/终夜破晓落印），全线兼容 `reducedMotion` 与 `reducedStimulus`。
+- **角色在身状态光环系统（对齐 `src/render/statusAura.ts`）**：
+  - 全 8 类战斗状态 + 低血危机（`LOW_HP_CRISIS_THRESHOLD = 0.30`）均采用独立空间锚区与色盲安全几何形态：底座层承载残薪暖光、蚀渊断弧、刻印减速锁环、低血双断弧（R7 提至 `breathAlpha >= 0.86`、`inkDeep@0.78`、`dangerCoral@0.80`）与护盾六角冰玉底（R7 `calmDense` 提至 `0.68 + strength * 0.12 ∈ [0.704, 0.800]`）；前景层承载护盾 135° 刻纹、幽鸣侧翼声波弧、蚀渊滴液、残薪火舌、刻印方符、封能十字锁、易伤破甲锯齿、虚弱裂冠与低血肩部警示折角，确保多状态叠加（`dense >= 3`）时清晰降噪且全 CVD `>= 3.0:1`。
 - **战斗四项固定锚位铁律（对齐 `BATTLE_FIXED_ANCHORS` in `src/render/coords.ts`，每场战斗永不漂移）**：
   1. **出手顺序轨（`turnOrderRail: { x: 640, y: 68 }`）**：永久固定于顶栏下方居中偏上，横向排布当前与后续行动者（我方青碧方框、敌方赤赭菱框、内嵌 22px 兽影；当前行动者统一加琥珀金框并下探 `3px`）。
   2. **血条铭牌位（`foePrimaryPlate: { cx: 780, y: 104, w: 268, h: 90 }`）**：我方主战与后备血条/护盾永久锚定于左下常驻 3 槽队伍栏（绝不在舞台重复画两套我方血条）；敌方主战铭牌与回合意图预告永久锚定于敌前排正上方固定矩形内（底部 `y=194`，距敌兽头顶保留充裕跳字空域，零碰撞），敌后排随从若有则紧贴其脚下紧凑微型条。
@@ -390,10 +441,24 @@
 3. **阶段三 A · 结契成功 (`bind_success`, `720–1150ms`)**：中心绽开 `amberBright` 实心篆印纹（`16` 枚暖金碎菱柔和散开），目标墨玉剪影凝为 `12` 枚流金菱片飞向顶栏「兽谱」按钮，触发兽谱按钮 `260ms` 暖琥珀双环涟漪，弹出「结契成功 · 入谱」。
 4. **阶段三 B · 结契失败激怒 (`bind_fail_rage`, `720–1120ms`)**：青铜符环在 3 处骤裂为 `dangerCoral` / `foeOchre` 尖锐残弧向外崩飞（附 `±4px / 140ms` 短震），敌兽周身升起向上尖棱怒气角标并弹出「结契失败 · 激怒（攻防↑）」。
 
-### 7.4 首领登场序列（`boss_intro`，每 3 层即第 3 / 6 / 9 层触发，总计 `~1450ms`，可点击跳过）
-1. **夜幕压暗 (`0–350ms`)**：边缘暗角柔和收束至 `72%`，庭院灯火同步完成一次深沉慢呼吸。
-2. **篆印落名 (`350–950ms`)**：横向展开 `bgAbyss` `86%` 墨带（上下 `1px amberPrimary` 细金边），右侧落下 `36px` 衬线体首领名牌与 `dangerCoral` 篆刻小印（`第 X 层 · 镇庭首领`），同时 `1.45×` 首领墨玉兽影携青铜星盘背环由墨雾凝实显现。
-3. **交还战场 (`950–1450ms`)**：墨带向两侧淡出，暗角回退，交还操作权。
+### 7.4 遇敌入场与首领登场序列（对齐 `src/render/battleEntrance.ts` & `src/render/bossStage.ts`，第 3 层 / 第 5 层首领触发）
+- **三段式入场导演（`battleEntrance.ts` `BATTLE_ENTRANCE_MS`）**：`normalTotal = 1020ms`（常规遭遇）、`bossTotal = 1560ms`（3F/5F 首领）、`reducedTotal = 840ms`（减弱动效）；按 `alert`（遭遇叹号篆菱 + 探索镜头微推）→ `wipe`（7 带水墨残烬拉幕，于 `wipeProgress = 0.5` 无缝切场）→ `arrive`（己/敌错峰滑入 + 顶部状态牌落位 + 「第 1 回合」/「镇守遭遇 · 第 1 回合」墨印名牌）顺滑衔接。
+- **3F / 5F 首领仪式演出（`bossStage.ts`）**：
+  1. **夜幕压暗与预警横幅**：边缘暗角收束，入场后于安全视域展示首领机制预警条（3F 双阶：`f3_abyss` / `f3_kiln` / `f3_fume`；5F 终夜三阶：`f5_warden_brazier` / `f5_abyss_fume`），严格避让顶栏 `drawBossHudBar` 与底部结契条；
+  2. **阶段转换与蓄力打断**：突破血量阈值（3F `50%`；5F `65%/30%` 或 `70%/45%`）触发转阶印章横幅与护卫唤援落阵；成功打断首领蓄力触发 `打断成功 · 反噬 -N · 易伤 +1` 碎印反馈；
+  3. **伏诛落章**：击破或结契首领触发「镇守伏诛 · 古庭解封」（3F）或「终夜伏诛 · 破晓归亭」（5F）结算仪式，支持点击加速或跳过。
+
+### 7.5 Stage 3 R5 五行元素色觉安全特效与升级仪式（对齐 `src/render/vfxElements.ts` & `src/render/vfx.ts`）
+1. **五行克制突破 vs 被克阻滞的独立几何通道（`vfxElements.ts`）**：
+   - **克制突破（`isAdvantageStrike`）**：在元素受击主形上叠加纯描边前向穿刺折角（`>`，`drawAdvantageBreakthroughAccent`）+ 非对称双出射裂隙射线（`dirAngle ± 0.38 rad`），并在 Phase 4 残余阶段附加双前穿切口（`drawAdvantageResidueNotches`），高对比 `amberBright` 强化穿透感；
+   - **被克阻滞（`isResistedStrike`）**：衰减元素填充与描边强度（`RESISTED_FILL_FACTOR = 0.68`、`RESISTED_STROKE_FACTOR = 0.74`），并在来袭侧绘制钝形折返挡条与双弹开碎裂短刺（`drawResistedFractureAccent`，与独立 `resisted_deflect` 阶段特效严格互斥防叠画），即便全色盲也能凭几何方向瞬间区分「穿破」与「受阻」。
+2. **全元素 `PALETTE.inkDeep` 暗墨衬底描边**：
+   - 施法阵（`drawCastSigil`）、弹道（`drawElementProjectile`）、群体扫击（`drawAoeSweepEffect`）、受击与残余（`drawElementResidue`）全部先绘加宽 `PALETTE.inkDeep` 衬底描边再绘五行矿彩色线，确保在复杂舞台与粒子叠层上边缘锐利。
+3. **`reducedMotion` / `reducedStimulus` 静态化护栏**：
+   - `reducedMotion` 下零时变旋转、零暖象牙闪光（`WARM_IVORY_GLOW = '#FFF6DF'` Alpha 归 `0`，填充上限 `<= 0.25`），`drawElementResidue` 呈现 5 枚两两形状互异、带 `inkDeep` 衬底的静态五行印章；
+   - `reducedStimulus` 冻结几何相位并将暖象牙高光压缩至 `REDUCED_STIMULUS_IVORY_FACTOR = 0.35`，维持舒适视觉刺激度且零 `WITH_ALPHA_CACHE` 抖动。
+4. **兽影升级仪式（`vfx.ts` `level_up`, `durationMs = 1150ms`）**：
+   - 战斗升级触发 `amberBright` + `jadeBright` 双色升阶光环与上升玉金微粒，弹出 `Lv.N` 专属防遮挡浮字（自动规避顶栏、敌方铭牌与底栏遗物槽，并与全屏闪光光敏冷却阀联动节流）。
 
 ---
 
@@ -406,7 +471,7 @@
     - 低音：`D2 (73.42Hz)` · `A2 (110.00Hz)`
     - 中音：`D3 (146.83Hz)` · `F3 (174.61Hz)` · `G3 (196.00Hz)` · `A3 (220.00Hz)` · `C4 (261.63Hz)`
     - 清音：`D4 (293.66Hz)` · `F4 (349.23Hz)` · `G4 (392.00Hz)` · `A4 (440.00Hz)` · `C5 (523.25Hz)` · `D5 (587.33Hz)`
-  - **深层/首领转调音阶 · A 小调五声音阶（即 A 羽调式 · C 宫系统：`羽 A · 宫 C · 商 D · 角 E · 徵 G`）**（用于第 3/6/9 层首领战或深层微调，提供清冽转调张力且保持与主调 4 音共脉）：
+  - **深层/首领转调音阶 · A 小调五声音阶（即 A 羽调式 · C 宫系统：`羽 A · 宫 C · 商 D · 角 E · 徵 G`）**（用于第 3 层 / 第 5 层首领战或深层微调，提供清冽转调张力且保持与主调 4 音共脉）：
     - 核心清音：`A3 (220.00Hz)` · `C4 (261.63Hz)` · `D4 (293.66Hz)` · `E4 (329.63Hz)` · `G4 (392.00Hz)` · `A4 (440.00Hz)` · `C5 (523.25Hz)` · `E5 (659.26Hz)`
 
 ### 8.2 增益分级与安全解锁
@@ -441,20 +506,19 @@
 ### 9.1 模块落地映射
 | 规范章节 | 对应代码文件（`dev-ui` 辖区） | 状态与核心职责 |
 |---|---|---|
-| §2 色板与对比度 | [`src/render/palette.ts`](../src/render/palette.ts) | **已落盘**：32 色锁死常量、五行/族系映射与 WCAG 对比度函数 |
-| §4 坐标与尺度 | [`src/render/coords.ts`](../src/render/coords.ts) | **已落盘**：视口、常驻 HUD 区划、48px 瓦片、32/64/128 兽影坐标与确定性视觉哈希 |
-| §6.1 只读视图契约 | [`src/ui/viewModel.ts`](../src/ui/viewModel.ts) | **已落盘**：`UiViewModel`、`UiViewModelSource ('live' \| 'preview')` 与交互回调协议 |
-| §6.1 隔离预览适配器 | [`src/ui/previewAdapter.ts`](../src/ui/previewAdapter.ts) | **已落盘**：`deepFreeze` 静态快照与 `?preview=ui\|dungeon\|battle\|settlement` 只读隔离开关 |
-| §2 / §4 / §6 样式表 | [`src/ui/styles.css`](../src/ui/styles.css) | **已落盘**：32 个 `--nc-*` 色板变量、系统字体栈、常驻紧凑 HUD 与兽谱弹层双视口响应式样式 |
-| §5.1–5.3 图形渲染器 | [`src/render/creatures.ts`](../src/render/creatures.ts) / [`emblems.ts`](../src/render/emblems.ts) / [`tiles.ts`](../src/render/tiles.ts) | **已落盘**：墨玉层叠兽影（含 32px 辨识铁律）、1-bit 五行/族系/地标/遗物类别印、废墟地块与迷雾 |
-| §6.2–6.4 界面组件 | [`src/ui/hud.ts`](../src/ui/hud.ts) / [`codexModal.ts`](../src/ui/codexModal.ts) + `src/scenes/**`（表现层） | **HUD/兽谱已落盘**，场景表现层对接进行中 |
-| §7–8 反馈与音效 | `src/render/vfx.ts` + `src/audio/synth.ts` | 开发中：全 11 类表现事件顿帧/暖闪/粒子池/结契与首领编排；WebAudio 五声合成器 |
+| §2 色板与对比度 | [`src/render/palette.ts`](../src/render/palette.ts) | **已落盘**：32 色锁死常量、Tier-1 零抖动 `PALETTE_ALPHA_TABLES`、五行/族系映射与 WCAG 对比度函数 |
+| §4 坐标与尺度 | [`src/render/coords.ts`](../src/render/coords.ts) | **已落盘**：视口、常驻 HUD 区划、48px 瓦片、32/64/128 兽影坐标、11 类 `RoomMarker` 与 `BATTLE_STAGE_SLOTS` |
+| §5.1–5.3 图形与地牢渲染 | [`src/render/creatures.ts`](../src/render/creatures.ts) / [`emblems.ts`](../src/render/emblems.ts) / [`tiles.ts`](../src/render/tiles.ts) / [`floorThemes.ts`](../src/render/floorThemes.ts) | **已落盘**：墨玉层叠兽影（`< 3.8 MB` LRU）、1-bit 印章（`< 1.2 MB` LRU）、5 层废墟材质、R2 两级迷雾/2.5D 墙深/北墙溢光与 11 类地标 |
+| §6.1 只读视图与预览 | [`src/ui/viewModel.ts`](../src/ui/viewModel.ts) / [`liveAdapter.ts`](../src/ui/liveAdapter.ts) / [`previewAdapter.ts`](../src/ui/previewAdapter.ts) | **已落盘**：只读 `UiViewModel` 投影、`deepFreeze` 静态预览快照与 `?preview=ui\|dungeon\|battle\|settlement` 隔离开关 |
+| §6.2–6.4 界面与场景舞台 | [`src/ui/styles.css`](../src/ui/styles.css) / [`hud.ts`](../src/ui/hud.ts) / [`codexModal.ts`](../src/ui/codexModal.ts) / [`src/scenes/ExploreScene.ts`](../src/scenes/ExploreScene.ts) | **已落盘**：常驻紧凑 HUD、兽谱弹层、R3 三层战斗舞台、探索悬停路径预览（R73）与双视口响应式样式 |
+| §6.3 / §7 首领舞台与状态光环 | [`src/render/bossStage.ts`](../src/render/bossStage.ts) / [`statusAura.ts`](../src/render/statusAura.ts) / [`battleEntrance.ts`](../src/render/battleEntrance.ts) | **已落盘**：3F/5F 5 名首领 HUD/蓄力条/R7 阈值胶囊与 6 类仪式、双层 8 状态+低血光环（R7 全 CVD >= 3:1）、三段式入场导演 |
+| §7–8 战斗特效与五声音效 | [`src/render/vfx.ts`](../src/render/vfx.ts) / [`vfxElements.ts`](../src/render/vfxElements.ts) / [`fxSkillCatalog.ts`](../src/render/fxSkillCatalog.ts) / [`src/audio/synth.ts`](../src/audio/synth.ts) | **已落盘**：80 粒对象池、R5 五行克制突破/被克阻滞几何编码与 `inkDeep` 衬底、升级仪式、WebAudio 五声程序化合成器 |
 
-### 9.2 自动化验收测试清单（已接入 Vitest：`tests/render-palette.test.ts` 等）
-1. **WCAG 对比度与三类色盲守卫**：遍历 `PALETTE` 全部前景 × 4 暗底、`textOnAmber` × 强调底、及 `styles.css` 半透明叠加态，断言正常文本 `>= 4.5:1`、主文 `>= 7.0:1`、结构边框 `borderStrong >= 3.0:1`；同时校验三项红盲护栏（`dangerCoral` 在 `bgElevated` `>= 4.5:1`；禁止 `foeOchre`/`clanEmber` 在 `bgElevated` 作小正文；禁止 `amberMuted` 在 `bgElevated` 作独立图形边框）及 `--nc-*` CSS 变量与 `palette.ts` 100% 同步。
-2. **最小字号守卫**：断言 `VIEWPORT.minFontPx >= 12` 且 CSS/DOM/Canvas 中无 `< 12px` 字号。
-3. **32px 剪影辨识与确定性守卫**：同一 `(speciesId, clan, element, affixes)` 多次烘焙结果确定性一致；四族系在 `32×32px` 下通过截图对比人工+红队审核，确认 0.5 秒内直辨族系且边界不越 `16px` 裁切框。
-4. **双视口零重叠与原创性守卫**：在 `1280×720` 与 `1024×640` 截取地牢常驻 HUD、战斗双栏指令+结契、兽谱模态、据点与结算五态存入 `docs/screens/`，断言所有包围盒零重叠、零控制台报错、全仓库零违禁词。
+### 9.2 自动化验收测试清单（已接入 Vitest）
+1. **WCAG 对比度、合成态与三类色盲守卫（`tests/render-palette.test.ts`、`tests/art-r7-composited-contrast.test.ts`）**：遍历 `PALETTE` 全前景 × 4 暗底、`textOnAmber` × 强调底、`styles.css` 半透明叠加态，以及 **R7 真实 Canvas2D 合成态**（首领血条阈值胶囊 AAA >= 7.0:1 / CVD >= 4.5:1、低血危机波谷与 `calmDense` 肩角 >= 3.0:1、`calmDense` 护盾 >= 3.0:1 且 `<= 0.80` 上限、全部 11 类房间地标 × 1F–5F >= 3.0:1、探索悬停路径步点与角框 × 1F–5F 暗探索/亮灯照全动与冷静双达标），并守卫 `--nc-*` CSS 变量 100% 同步。
+2. **最小字号与原创性守卫（`tests/render-palette.test.ts`、`tests/boss-stage-render.test.ts`）**：断言 `VIEWPORT.minFontPx >= 12`，CSS/DOM/Canvas 零 `< 12px` 字号、零 `#000000`/`#FFFFFF`、零 `shadowBlur`、零 `Math.random()` 与全仓零违禁词。
+3. **32px 剪影辨识、缓存预算与场景纵深守卫（`tests/render-creature-cache.test.ts`、`tests/render-emblem-cache.test.ts`、`tests/art-r2-explore-fog-wall-depth.test.ts`、`tests/art-r1-battle-stage-layering.test.ts`、`tests/art-r1-status-aura-layering.test.ts`、`tests/art-r5-element-vfx-readability.test.ts`）**：校验 `creatures.ts < 3.8 MB` / `emblems.ts < 1.2 MB` LRU 与 5 次失败熔断、R2 两级迷雾与 5 层防反色、R3 三层舞台与双层状态光环面部区零侵入、R5 五行克制/被克几何与 `reducedMotion` 静态印章。
+4. **双视口零重叠与交互确定性守卫**：在 `1280×720` 与 `1024×640` 双视口验证地牢常驻 HUD、探索悬停路径预览（`tests/r73-explore-hover-path-preview.test.ts`）、战斗双栏指令+结契、首领 HUD 与兽谱模态零重叠、零控制台报错。
 
 ### 9.3 配色与字号变更理由日志
 > 规则：此后任何对 `PALETTE` 色值、`VIEWPORT.minFontPx` 或字号阶梯的改动，须先在此记录变更理由与复测数据。
@@ -465,3 +529,4 @@
 | 2026-11-29 | `v1.1` | 同步锁死色板、墨玉层叠兽影（32px 验收）、常驻紧凑 HUD 与只读 ViewModel 隔离规范 | 对齐人类导演 4 项终审决定及三方锁定枚举与已落盘的 `palette.ts` / `coords.ts` / `viewModel.ts`；经 Node.js 对 32 色全量复算：全部前景文字对 4 暗底 `>= 4.90:1`（主/次正文全 AAA），`borderStrong` `>= 3.18:1`；针对 `foeOchre` 在 `bgElevated` 红色盲下 `4.09:1` 增设护栏规则 |
 | 2026-11-29 | `v1.2` | 全量复审纠偏与工程对齐 | (1) 32 个 CSS 变量、3 套字体栈与 `--nc-fs-*` 字号阶梯（含 `13px` / `26px`）100% 同步 [`src/ui/styles.css`](../src/ui/styles.css) 并补充 5 组半透明徽章叠加对比度（`5.07–10.24:1`）；(2) 补全全部色盲漏测项：`amberMuted` 在 `bgElevated` 红盲 `2.93:1` 护栏，以及 `clanCorrode/clanEcho` 蓝盲 `ΔE=9.4`、`elWood/elEarth` 红盲 `ΔE=11.4`、`allyTeal/elWater` 蓝盲 `ΔE=5.1`、`allyTeal/jadeBright` `ΔE=6.1`（同步护盾 `jadeBright`+`135°` 斜纹规则）与 `allyTeal/dangerCoral` 红盲 `ΔE=18.0`；(3) 统一常驻遗物条落位底部右栏并完成 `1280×720` & `1024×640` 战斗双栏指令+结契 2D 包围盒零重叠验算；(4) 补全 `previewAdapter.ts` 隔离协议与 `miss`/`weakness_add`/`heal`/`swap` 战斗动效及音效配方；(5) 修正 §8.1 乐理错误：将 D 小调五声音阶（D 羽调式 `D-F-G-A-C`）与 A 小调五声音阶（A 羽调式 `A-C-D-E-G`）准确分列 |
 | 2026-11-29 | `v1.3` | 对齐核心 `8cffaba` 契约与首轮实画/红队审查修订 | 同步 `src/sim/index.ts` 枚举与 `RelicCategory`/`WuXingRelation`，统一 §3.3/§5.1–5.3/§6.1–6.4 与已落盘渲染及 UI 源码（含 16px 单色印优化、双后排防重叠坐标 `allyBackSlots`/`foeBackSlots`、遗物类别程序化印与 0 充能高对比态、Vitest 自动化守卫） |
+| 2026-12-10 | `v1.4` | Stage 5 R7 合成态对比度硬化与全模块真值同步 | (1) 新增 §2.3 E 与 `tests/art-r7-composited-contrast.test.ts`：为 `bossStage.ts` 血条阈值文字增设 `THRESHOLD_PILL_BG = inkDeep@0.88` 胶囊（对比度由 `1.06–1.71:1` 跃升至 `9.03–11.43:1` AAA，P/D/T 全量 `>= 8.23:1`）；提升 `statusAura.ts` 低血危机波谷 `breathAlpha >= 0.86`、`CRISIS_INK_BACKING_STYLE = 0.78`、`CRISIS_RING_CORAL_DENSE_STYLE = 0.80`（全 CVD `>= 3.18:1`，`calmDense` 肩角锁定 `>= 3.19:1`）及 `calmDense` 护盾外框至 `0.68 + strength * 0.12 ∈ [0.704, 0.800]`（对内填全 CVD `>= 3.23:1` 且严守 `<= 0.80` 上限）；升级 `ExploreScene.ts` Pass A1.5b 探索悬停路径步点与语义角框至预烘焙高对比常数与加粗线宽/半径（对墨底暗探索 `7.02–10.42:1` AAA、亮灯 `6.82–10.10:1`、冷静 `6.22–9.03:1`，直对最亮灯照地砖全 CVD `>= 3.06:1`）；锁定全部 11 类房间地标 × 1F–5F >= 3.0:1 基线；(2) 全量对齐 5 层地牢主题与 3F/5F 首领节奏（§4.2/§5.3/§7.4/§8.1）、修正 §6.3 过时双后排坐标 `allyBackSlots[1]=(256,318)` / `foeBackSlots[1]=(1156,334)`，校准 `BossStageDirector` 6 类仪式与 §5.3 `tileSize` 尺度标注；(3) 补齐 R2 迷雾/墙深/北墙溢光、R3 三层战斗舞台、R4/R6 `OffscreenCanvas` LRU 缓存（`emblems.ts < 1.2 MB`、`creatures.ts < 3.8 MB`）、R5 五行克制/被克几何与升级仪式、R73/R7 悬停路径预览及完整模块清单（`bossStage.ts`/`statusAura.ts`/`vfxElements.ts`/`battleEntrance.ts`/`floorThemes.ts`） |

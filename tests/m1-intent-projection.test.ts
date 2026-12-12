@@ -1761,7 +1761,7 @@ describe('Phase 1 Slice 2B — C. Skill [J]/[K]/[L] & bench switch boss-charge i
       expect(stepped.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(expected);
     }
 
-    // (b) At weakness cap 5: on_hit relic adds 0 stacks & emits no event -> real step() does NOT interrupt, VM agrees!
+    // (b) At weakness cap 5: unconditional on_hit weakness relic records weaknessAttemptedUids (Audit d24a4874 #4) -> both real step() and VM interrupt!
     const capWeakRun = makeBattleRun({
       party: [striker],
       enemies: [{ ...weakBoss, weakness: 5 }],
@@ -1775,12 +1775,12 @@ describe('Phase 1 Slice 2B — C. Skill [J]/[K]/[L] & bench switch boss-charge i
     expect(
       projectRunStateToViewModel(capWeakRun, { content: customPack }).battle?.activeSkills?.[0]
         ?.interruptsBossCharge,
-    ).toBeUndefined();
+    ).toBe(true);
     expect(
       step(capWeakRun, { type: 'use_skill', skillIndex: 0 }, customPack).lastEvents.some(
         (e) => e.type === 'boss_charge_interrupted',
       ),
-    ).toBe(false);
+    ).toBe(true);
 
     // (c) Unconditional on_hit affix apply_status(charge_lock) respecting elementFilter ('water')
     const affixUnit = makeUnit({

@@ -5,7 +5,7 @@
  * evaluated purely in integers by `src/save/progression.ts` (`evaluateMetaProgress`), and
  * presented read-only by the Sanctuary Hub UI.
  *
- * Design & Pacing Targets (calibrated for the full 84-species / 180-skill / 108-relic / 150-encounter Codex; see `docs/UNLOCKS.md`):
+ * Design & Pacing Targets (calibrated for the full 84-species / 180-skill / 120-relic / 150-encounter Codex; see `docs/UNLOCKS.md`):
  * - 3 Run-1 default starters (echo_eave / corrode_moss / ember_candle) + 21 unlockable starters
  *   = 24 balanced starters across all 4 clans (exact 2 Common + 2 Uncommon + 2 Rare per clan,
  *   covering all 5 elements in every single clan and all 8 tactical roles).
@@ -118,7 +118,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 6 },
     title: '夜巡竹灯',
     conditionLabel: '兽谱累计入谱 6 种夜兽',
-    detail: '开局遗物（普通·行夜探路）：探索视野 +1、撤退敌意增幅减半，专精探图避强；入战初始敌意 +5。',
+    detail: '开局遗物（普通·行夜探路）：探索视野 +1、撤退敌意增幅减半（-50%，撤退敌意增幅叠加钳制 -100%–+100% / 0–20 点，视野修正钳制 -2–+3），专精探图避强；入战初始敌意 +5。',
   },
   {
     id: 'starter_corrode_rust',
@@ -163,7 +163,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 10 },
     title: '朱砂契绳',
     conditionLabel: '兽谱累计入谱 10 种夜兽',
-    detail: '开局遗物（普通·结契）：结契成功率 +18%，全队直接伤害降低 17%（引爆结算不受此减成）。',
+    detail: '开局遗物（普通·结契）：结契成功率 +18%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%），全队直接伤害降低 17%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
   },
   {
     id: 'difficulty_ashen',
@@ -194,7 +194,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 16 },
     title: '青铜镇尺',
     conditionLabel: '兽谱累计入谱 16 种夜兽',
-    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 15%（引爆结算不受此减成）。',
+    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 15%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
   },
   {
     id: 'relic_start_echo_bell',
@@ -203,7 +203,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 20 },
     title: '裂檐铜铎',
     conditionLabel: '兽谱累计入谱 20 种夜兽',
-    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%，结契成功率降低 1%。',
+    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%（多件回声增幅叠加至多 +200% / ×3.00），结契成功率降低 1%（多件结契减成叠加至多 -50%，最终结契率保底 5%）。',
   },
   {
     id: 'starter_corrode_abyss',
@@ -248,7 +248,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 24 },
     title: '墨玉剑珌',
     conditionLabel: '兽谱累计入谱 24 种夜兽（初阶大礼里程碑）',
-    detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%，最大气血上限降低 12%。',
+    detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%（多件伤害增幅叠加至多 +200% / ×3.00），最大气血上限降低 12%。',
   },
 
   // =========================================================================
@@ -279,7 +279,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 30 },
     title: '夜渡油灯',
     conditionLabel: '兽谱累计入谱 30 种夜兽（中阶入谱里程碑）',
-    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点），过层休整回血削减 7%。',
+    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点，多件开场充能叠加至多 4/4），过层休整回血削减 7%（基础 20%，叠加下限 0% 不扣血）。',
   },
   {
     id: 'starter_echo_flint',
@@ -310,7 +310,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 36 },
     title: '止息玉符',
     conditionLabel: '兽谱累计入谱 36 种夜兽（进阶入谱里程碑）',
-    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层，过层休整回血削减 9%。',
+    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层（受 5 层上限约束），过层休整回血削减 9%（基础 20%，叠加下限 0% 不扣血）。',
   },
   {
     id: 'starter_corrode_mire',
@@ -359,7 +359,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 42 },
     title: '沉香契炉',
     conditionLabel: '兽谱累计入谱 42 种夜兽（半谱里程碑）',
-    detail: '开局遗物（稀有·结契）：结契成功率提高 22% 且不折损攻防气血，入战敌方初始敌意 +30，宜配安抚敌意阵容。',
+    detail: '开局遗物（稀有·结契）：结契成功率提高 22%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%）且不折损攻防气血，入战敌方初始敌意 +30，宜配安抚敌意阵容。',
   },
   {
     id: 'starter_corrode_ruin',
@@ -395,7 +395,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'ember', count: 12 },
     title: '釜烬兽',
     conditionLabel: '残薪族入谱 12 种夜兽',
-    detail: '残薪族·水·稀有：开场 10 点护盾，回合末向全队渡薪回血降敌意，耗 2 充能穿盾燃薪并挂双层封能。',
+    detail: '残薪族·水·稀有：开场 10 点护盾，主战回合末向全队渡薪（仅残薪族享薪火增伤）回血降敌意，耗 2 充能穿盾燃薪并挂双层封能。',
   },
   {
     id: 'relic_start_bastion_mail',
@@ -404,6 +404,6 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 48 },
     title: '镇关铁铠',
     conditionLabel: '兽谱累计入谱 48 种夜兽（终局入谱里程碑）',
-    detail: '开局遗物（稀有·行夜铁壁）：全队最大气血上限提高 17% 且保留完整直伤与过层休整，结契成功率降低 24%。',
+    detail: '开局遗物（稀有·行夜铁壁）：全队最大气血上限提高 17% 且保留完整直伤与过层休整，结契成功率降低 24%（多件结契减成叠加至多 -50%，最终结契率保底 5%）。',
   },
 ];

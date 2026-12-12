@@ -2,8 +2,24 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { createEnemyCreatureFromSlot } from '../src/sim/battle/combat';
+import { createEnemyCreatureFromSlot, createInitialBattleState } from '../src/sim/battle/combat';
+import { computeIntegerSkillDamage } from '../src/sim/battle/damage';
+import { dischargePendingEcho } from '../src/sim/battle/effects';
+import {
+  applyBattleStartRelicAndAffixHooks,
+  computeRelicCombatProfile,
+  resolveAttackerRelicModifiers,
+} from '../src/sim/battle/relics';
 import { RELIC_SYNERGY_TAGS } from '../src/sim/battle/relicSynergy';
+import {
+  STATUS_PENDING_ECHO,
+  addStatusStacks,
+  decayTransientStatuses,
+  getStatusStacks,
+  setStatusStacks,
+} from '../src/sim/battle/statuses';
+import { createRun, step } from '../src/sim/index';
+import { runStandaloneBattleTrace } from '../tools/balance/sim';
 import {
   CODEX_DATASET,
   ELEMENTS,
@@ -2064,7 +2080,7 @@ describe('CodexDataset static validation', () => {
     expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
-    // 1. Category & rarity totals (relics: 64 combat / 29 dungeon / 27 bond; 44C / 40U / 36R; affixes: 35C / 33U / 28R)
+    // 1. Category & rarity totals (relics: 67 combat / 26 dungeon / 27 bond; 44C / 40U / 36R; affixes: 35C / 33U / 28R)
     const countBy = <T>(items: readonly T[], fn: (x: T) => string): Record<string, number> => {
       const out: Record<string, number> = {};
       for (const item of items) {
@@ -2073,7 +2089,7 @@ describe('CodexDataset static validation', () => {
       }
       return out;
     };
-    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 64, dungeon: 29, bond: 27 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 67, dungeon: 26, bond: 27 });
     expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 44, uncommon: 40, rare: 36 });
     expect(countBy(CODEX_DATASET.affixes, (a) => a.rarity)).toEqual({ common: 35, uncommon: 33, rare: 28 });
 
@@ -4022,11 +4038,9 @@ describe('CodexDataset static validation', () => {
       return out;
     };
     expect(countCatRar(batch8aRelics)).toEqual({
-      'combat:common': 2,
+      'combat:common': 4,
       'combat:uncommon': 3,
-      'combat:rare': 1,
-      'dungeon:common': 2,
-      'dungeon:rare': 1,
+      'combat:rare': 2,
       'bond:uncommon': 1,
       'bond:rare': 2,
     });
@@ -4190,6 +4204,8 @@ describe('CodexDataset static validation', () => {
 
     const echoRelics = CODEX_DATASET.relics.filter((r) => r.benefit.type === 'echo_ratio_bonus');
     expect(echoRelics.length).toBeGreaterThanOrEqual(5);
+    let checkedCodexRows = 0;
+    const checkedCodexIds: string[] = [];
     for (const r of echoRelics) {
       expect(
         r.benefitText,
@@ -4201,6 +4217,8 @@ describe('CodexDataset static validation', () => {
       ).not.toContain('跨族');
       const codexRow = sec20Lines.find((l) => l.includes(`\`${r.id}\``));
       if (codexRow !== undefined) {
+        checkedCodexRows += 1;
+        checkedCodexIds.push(r.id);
         expect(
           codexRow,
           `[R51 P1-3] docs/CODEX.md §20.1 row for ${r.id} must not falsely claim 跨族`,
@@ -4211,6 +4229,14 @@ describe('CodexDataset static validation', () => {
         ).toContain('回廊编磬');
       }
     }
+    expect(
+      checkedCodexRows,
+      '[R51 P1-3] Must inspect >= 2 echo_ratio_bonus rows in docs/CODEX.md §20.1 (prevent silent 0-match pass)',
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      checkedCodexIds,
+      '[R51 P1-3] Batch 8A echo relics relic_threshold_buckler and relic_mist_lantern must be present in docs/CODEX.md §20.1',
+    ).toEqual(expect.arrayContaining(['relic_threshold_buckler', 'relic_mist_lantern']));
   });
 
   it('[R54 P1-1/P1-2/P1-4] enforces F5 normal scale/effHp strictly below F5 guardian elites, >=3%/+6 global relic drawback floor, and §3.5 status decay rules', () => {
@@ -4283,5 +4309,2307 @@ describe('CodexDataset static validation', () => {
       const row = sec35Lines.find((l) => l.includes(`\`${persistent}\``)) ?? '';
       expect(row, `[R54 P1-4] CODEX.md §3.5 ${persistent} row must disclose 不自动衰减`).toContain('不自动衰减');
     }
+  });
+  // =========================================================================
+  // [R58] Read-Only 5-Category Audit Reproduction Guards (P1-1 / P1-2 / P1-3 / P2-2 / P2-3)
+  // =========================================================================
+  it('[R58 P1-1] enforces honest dungeon relic categories (zero combat-only relics mislabeled as dungeon)', () => {
+    const fakeDungeonRelics = CODEX_DATASET.relics
+      .filter(
+        (r) =>
+          r.category === 'dungeon' &&
+          (r.benefit.type === 'echo_ratio_bonus' ||
+            (r.benefit.type === 'clan_status_bonus' && r.benefit.clan !== undefined)),
+      )
+      .map((r) => r.id);
+    expect(fakeDungeonRelics, '[R58 P1-1] Every dungeon relic must have universal dungeon mechanics').toEqual([]);
+    const combatCount = CODEX_DATASET.relics.filter((r) => r.category === 'combat').length;
+    const dungeonCount = CODEX_DATASET.relics.filter((r) => r.category === 'dungeon').length;
+    const bondCount = CODEX_DATASET.relics.filter((r) => r.category === 'bond').length;
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec20Heading = codexDoc.split(/\r?\n/).find((l) => l.startsWith('### 20.1 ')) ?? '';
+    expect(
+      sec20Heading,
+      `[R58 P1-1] CODEX.md §20.1 heading must match live category counts (${String(combatCount)}/${String(dungeonCount)}/${String(bondCount)})`,
+    ).toContain(`战斗 ${String(combatCount)} / 地牢 ${String(dungeonCount)} / 结契 ${String(bondCount)}`);
+  });
+
+  it('[R58 P1-2] enforces echo_ratio_bonus +200% / ×3.00 stack cap parity in sim.ts and disclosure in relics/CODEX', () => {
+    const corridorChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_corridor_chime');
+    const mistLantern = CODEX_DATASET.relics.find((r) => r.id === 'relic_mist_lantern');
+    const thresholdBuckler = CODEX_DATASET.relics.find((r) => r.id === 'relic_threshold_buckler');
+    const amberChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_amber_chime');
+    expect(corridorChime?.benefitText ?? '', '[R58 P1-2] relic_corridor_chime must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(mistLantern?.benefitText ?? '', '[R58 P1-2] relic_mist_lantern must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(thresholdBuckler?.benefitText ?? '', '[R58 P1-2] relic_threshold_buckler must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(amberChime?.benefitText ?? '', '[R58 P1-2] relic_amber_chime must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8');
+    const echoRow = codexDoc.split(/\r?\n/).find((line) => line.startsWith('| `echo` |'));
+    expect(echoRow ?? '', '[R58 P1-2] CODEX §3.5 echo row must disclose +200% / ×3.00 stack cap').toMatch(/\+200%|3\.00/);
+    expect(simSrc, '[R58 P1-2] sim.ts dischargeEcho must clamp ratio multiplier at 3.0 matching MAX_MULT_BP=30000').toMatch(
+      /Math\.min\(\s*3(?:\.0)?\s*,\s*1\s*\+\s*ratioBonus\s*\)/,
+    );
+  });
+
+  it('[R58 P1-3][R58 P2-2] enforces Boss final-phase pact lock & corrode break non-trigger docs in CODEX.md', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec43Start = codexDoc.indexOf('### 4.3 ');
+    const sec43Snippet = codexDoc.slice(sec43Start, sec43Start + 600);
+    expect(sec43Snippet, '[R58 P1-3] CODEX §4.3 must disclose Boss final-phase pact lock (最终阶段 / P2 / P3)').toMatch(
+      /最终阶段/,
+    );
+    const corrodeRow = codexDoc.split(/\r?\n/).find((line) => line.startsWith('| `corrode` |'));
+    expect(corrodeRow ?? '', '[R58 P2-2] CODEX §3.5 corrode row must clarify on_break / weakness_on_break exemption').toMatch(
+      /不触发.*on_break|on_break.*不触发/,
+    );
+  });
+
+  it('[R58 P2-3] enforces 2-affix stat floor parity between tools/balance/sim.ts and live src/sim (def >= 0, spd >= 1)', () => {
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8');
+    expect(simSrc, '[R58 P2-3] sim.ts createPlayerUnit baseDef floor must match live src/sim (0)').toMatch(
+      /baseDef:\s*Math\.max\(\s*0\s*,/,
+    );
+    expect(simSrc, '[R58 P2-3] sim.ts createPlayerUnit baseSpd floor must match live src/sim (1)').toMatch(
+      /baseSpd:\s*Math\.max\(\s*1\s*,/,
+    );
+  });
+
+  it('[Balance-Q1 P1-1..P1-4/P2-3] rejects huge weights, shadowed encounters, floorMax DoS/NaN, NaN/unknown payloads, unsupported relic scope, and null entries', () => {
+    // 1. P1-1: Huge encounter weight (1e308) must be rejected by validateDataset
+    const hugeWeightDs = cloneDataset(CODEX_DATASET);
+    hugeWeightDs.encounters[0] = { ...hugeWeightDs.encounters[0]!, weight: 1e308 };
+    const hugeWeightRes = validateDataset(hugeWeightDs);
+    expect(hugeWeightRes.ok).toBe(false);
+    expect(hugeWeightRes.errors.some((e) => e.code === 'INVALID_ENCOUNTER_WEIGHT')).toBe(true);
+
+    // 2. P1-2: Fully shadowed encounter in same (floorMin, floorMax, kind) bucket must be caught
+    const shadowedDs = cloneDataset(CODEX_DATASET);
+    const f1Normals = shadowedDs.encounters.filter((e) => e.floorMin === 1 && e.floorMax === 1 && e.kind === 'normal');
+    expect(f1Normals.length).toBeGreaterThanOrEqual(2);
+    const spA = f1Normals[0]!.enemies[0]!.speciesId;
+    const spB = f1Normals[1]!.enemies[0]!.speciesId;
+    shadowedDs.encounters.push({
+      id: 'enc_f1_shadowed_test',
+      name: '暗影重遇',
+      floorMin: 1,
+      floorMax: 1,
+      kind: 'normal',
+      weight: 10,
+      enemies: [
+        { speciesId: spA, row: 'front', levelScale: 0.5 },
+        { speciesId: spB, row: 'back', levelScale: 0.5 },
+      ],
+      allowEvade: true,
+      rewardRelicChoices: 1,
+    });
+    const shadowedRes = validateDataset(shadowedDs);
+    expect(shadowedRes.ok).toBe(false);
+    expect(shadowedRes.errors.some((e) => e.code === 'SHADOWED_ENCOUNTER')).toBe(true);
+
+    // 3. P1-3: Huge floorMax (500_000) must not hang/OOM, and floorMin: NaN must not pollute maxFloor
+    const hugeFloorDs = cloneDataset(CODEX_DATASET);
+    hugeFloorDs.encounters[0] = { ...hugeFloorDs.encounters[0]!, floorMin: 1, floorMax: 500_000 };
+    const t0 = Date.now();
+    const hugeFloorRes = validateDataset(hugeFloorDs);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(hugeFloorRes.ok).toBe(false);
+    expect(hugeFloorRes.errors.some((e) => e.code === 'INVALID_FLOOR_RANGE')).toBe(true);
+    expect(hugeFloorRes.summary.maxFloor).toBeLessThanOrEqual(100);
+
+    const nanFloorDs = cloneDataset(CODEX_DATASET);
+    nanFloorDs.encounters[0] = { ...nanFloorDs.encounters[0]!, floorMin: Number.NaN, floorMax: 10 };
+    const nanFloorRes = validateDataset(nanFloorDs);
+    expect(nanFloorRes.ok).toBe(false);
+    expect(nanFloorRes.summary.maxFloor).toBe(5);
+
+    // 4. P1-4: NaN/Infinity in affix statMods/statPctMods, bondCondition (rare & common & wrong counter element), skill.chargeGain, unknown cost/effect variants
+    const badAffixDs = cloneDataset(CODEX_DATASET);
+    badAffixDs.affixes[0] = {
+      ...badAffixDs.affixes[0]!,
+      statMods: { hp: 10, atk: Number.NaN },
+      statPctMods: { def: Number.POSITIVE_INFINITY },
+    };
+    const badAffixRes = validateDataset(badAffixDs);
+    expect(badAffixRes.ok).toBe(false);
+    expect(badAffixRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD')).toBe(true);
+
+    const badBondDs = cloneDataset(CODEX_DATASET);
+    const rareIdx = badBondDs.species.findIndex((s) => s.rarity === 'rare');
+    const commonIdx = badBondDs.species.findIndex((s) => s.rarity === 'common');
+    const fireIdx = badBondDs.species.findIndex(
+      (s, idx) => idx !== rareIdx && s.element === 'fire' && s.rarity === 'rare',
+    );
+    expect(fireIdx).toBeGreaterThanOrEqual(0);
+    badBondDs.species[rareIdx] = {
+      ...badBondDs.species[rareIdx]!,
+      bondCondition: { type: 'min_weakness', stacks: Number.NaN, description: '虚弱' },
+    };
+    badBondDs.species[commonIdx] = {
+      ...badBondDs.species[commonIdx]!,
+      bondCondition: { type: 'hp_below_pct', pct: Number.NaN, description: '' },
+    };
+    badBondDs.species[fireIdx] = {
+      ...badBondDs.species[fireIdx]!,
+      bondCondition: { type: 'element_counter_hit', element: 'metal', description: '错属性克制' },
+    };
+    const badBondRes = validateDataset(badBondDs);
+    expect(badBondRes.ok).toBe(false);
+    expect(badBondRes.errors.filter((e) => e.code === 'INVALID_BOND_CONDITION').length).toBeGreaterThanOrEqual(3);
+    expect(badBondRes.errors.some((e) => e.code === 'EMPTY_BOND_CONDITION_DESC')).toBe(true);
+
+    const badSkillDs = cloneDataset(CODEX_DATASET);
+    const activeIdx = badSkillDs.skills.findIndex((s) => s.trigger === 'active');
+    badSkillDs.skills[activeIdx] = {
+      ...badSkillDs.skills[activeIdx]!,
+      chargeGain: Number.POSITIVE_INFINITY,
+      cost: { type: 'mana' } as unknown as SkillDef['cost'],
+      effects: [
+        { kind: 'damge', power: 10 } as unknown as SkillDef['effects'][number],
+        { kind: 'strip_shield' },
+        { kind: 'apply_status', status: { statusId: 'corrode', stacks: 0.4, target: 'everyone' as unknown as 'target' } },
+        {
+          kind: 'detonate_status',
+          detonate: {
+            statusId: 'corrode',
+            from: 'ally' as unknown as 'target',
+            consumeAll: 'yes' as unknown as boolean,
+            powerPerStack: 5,
+            bonusEffect: 'burn' as unknown as 'damage',
+          },
+        },
+      ],
+    };
+    const badSkillRes = validateDataset(badSkillDs);
+    expect(badSkillRes.ok).toBe(false);
+    const badSkillCodes = new Set(badSkillRes.errors.map((e) => e.code));
+    expect(badSkillCodes.has('INVALID_CHARGE_GAIN')).toBe(true);
+    expect(badSkillCodes.has('INVALID_SKILL_COST_TYPE')).toBe(true);
+    expect(badSkillCodes.has('INVALID_EFFECT_KIND')).toBe(true);
+    expect(badSkillCodes.has('MISSING_EFFECT_POWER')).toBe(true);
+    expect(badSkillCodes.has('INVALID_STATUS_STACKS')).toBe(true);
+    expect(badSkillCodes.has('INVALID_STATUS_TARGET')).toBe(true);
+    expect(badSkillCodes.has('INVALID_DETONATE_PAYLOAD')).toBe(true);
+
+    // 5. P2-3 & R2 P1-1: Unsupported relic modifier scope (must match live src/sim + tools/balance/sim.ts support matrix)
+    const badScopeDs = cloneDataset(CODEX_DATASET);
+    const shieldRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'start_shield');
+    const dmgRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'damage_mult');
+    const incDmgRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'incoming_damage_mult');
+    const breakRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'weakness_on_break');
+    const selfHpRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'self_hp_cost_mult');
+    const echoRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'echo_ratio_bonus');
+    const clanStatusRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'clan_status_bonus');
+    badScopeDs.relics[shieldRelicIdx] = {
+      ...badScopeDs.relics[shieldRelicIdx]!,
+      benefit: { ...badScopeDs.relics[shieldRelicIdx]!.benefit, clan: 'corrode' },
+    };
+    badScopeDs.relics[dmgRelicIdx] = {
+      ...badScopeDs.relics[dmgRelicIdx]!,
+      benefit: { ...badScopeDs.relics[dmgRelicIdx]!.benefit, statusId: 'corrode' },
+    };
+    badScopeDs.relics[incDmgRelicIdx] = {
+      ...badScopeDs.relics[incDmgRelicIdx]!,
+      benefit: { ...badScopeDs.relics[incDmgRelicIdx]!.benefit, clan: 'seal' },
+    };
+    badScopeDs.relics[breakRelicIdx] = {
+      ...badScopeDs.relics[breakRelicIdx]!,
+      benefit: { ...badScopeDs.relics[breakRelicIdx]!.benefit, clan: 'corrode' },
+    };
+    badScopeDs.relics[selfHpRelicIdx] = {
+      ...badScopeDs.relics[selfHpRelicIdx]!,
+      benefit: { ...badScopeDs.relics[selfHpRelicIdx]!.benefit, clan: 'ember' },
+    };
+    badScopeDs.relics[echoRelicIdx] = {
+      ...badScopeDs.relics[echoRelicIdx]!,
+      benefit: { ...badScopeDs.relics[echoRelicIdx]!.benefit, element: 'water' },
+    };
+    badScopeDs.relics[clanStatusRelicIdx] = {
+      ...badScopeDs.relics[clanStatusRelicIdx]!,
+      benefit: { ...badScopeDs.relics[clanStatusRelicIdx]!.benefit, element: 'metal' },
+    };
+    const badScopeRes = validateDataset(badScopeDs);
+    expect(badScopeRes.ok).toBe(false);
+    expect(badScopeRes.errors.filter((e) => e.code === 'UNSUPPORTED_RELIC_SCOPE').length).toBeGreaterThanOrEqual(7);
+
+    // 5b. R2 P2-4 & P2-5: Prototype-chain relic modifier type, unknown affix stat key, boss/elite shadowed encounters, and null/non-array top-level dataset
+    const protoAndKeyDs = cloneDataset(CODEX_DATASET);
+    protoAndKeyDs.relics[0] = {
+      ...protoAndKeyDs.relics[0]!,
+      benefit: { type: 'toString' as unknown as typeof protoAndKeyDs.relics[0]['benefit']['type'], value: 1.2 },
+    };
+    protoAndKeyDs.affixes[0] = {
+      ...protoAndKeyDs.affixes[0]!,
+      statMods: { unknownStat: 5 } as unknown as typeof protoAndKeyDs.affixes[0]['statMods'],
+      statPctMods: undefined,
+      bonusStatus: undefined,
+    };
+    const f3Boss = protoAndKeyDs.encounters.find((e) => e.kind === 'boss' && e.floorMin === 3 && e.floorMax === 3)!;
+    const f2Elite = protoAndKeyDs.encounters.find((e) => e.kind === 'elite' && e.floorMin === 2 && e.floorMax === 2)!;
+    protoAndKeyDs.encounters.push(
+      {
+        ...f3Boss,
+        id: 'enc_f3_boss_shadowed_test',
+        name: '暗影首领',
+      },
+      {
+        ...f2Elite,
+        id: 'enc_f2_elite_shadowed_test',
+        name: '暗影精锐',
+      },
+    );
+    const protoAndKeyRes = validateDataset(protoAndKeyDs);
+    expect(protoAndKeyRes.ok).toBe(false);
+    expect(protoAndKeyRes.errors.some((e) => e.code === 'INVALID_RELIC_MODIFIER_TYPE' && e.path === 'relics[0].benefit.type')).toBe(true);
+    expect(protoAndKeyRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statMods.unknownStat')).toBe(true);
+    expect(protoAndKeyRes.errors.some((e) => e.code === 'EMPTY_AFFIX' && e.path === 'affixes[0]')).toBe(true);
+    expect(protoAndKeyRes.errors.filter((e) => e.code === 'SHADOWED_ENCOUNTER').length).toBeGreaterThanOrEqual(2);
+
+    expect(() => validateDataset(null as unknown as typeof CODEX_DATASET)).not.toThrow();
+    const nullDsRes = validateDataset(null as unknown as typeof CODEX_DATASET);
+    expect(nullDsRes.ok).toBe(false);
+    expect(nullDsRes.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+    expect(() =>
+      validateDataset({
+        skills: null,
+        species: undefined,
+        relics: {},
+        affixes: 'bad',
+        encounters: 42,
+      } as unknown as typeof CODEX_DATASET),
+    ).not.toThrow();
+    const nonArrayRes = validateDataset({
+      skills: null,
+      species: undefined,
+      relics: {},
+      affixes: 'bad',
+      encounters: 42,
+    } as unknown as typeof CODEX_DATASET);
+    expect(nonArrayRes.ok).toBe(false);
+    expect(nonArrayRes.errors.filter((e) => e.code === 'INVALID_ENTRY').length).toBeGreaterThanOrEqual(5);
+
+    // 6. Null/non-object/array entries and malformed nested fields must produce structured errors without throwing TypeError
+    const malformedDs = cloneDataset(CODEX_DATASET);
+    const activeSkillRefIdx = malformedDs.skills.findIndex((s) => s.trigger === 'active');
+    (malformedDs.skills[activeSkillRefIdx] as unknown as { cost: unknown }).cost = null;
+    (malformedDs.skills as unknown[]).push(null, []);
+    (malformedDs.species[0] as unknown as { stats: unknown; skillIds: unknown; name: unknown }).stats = null;
+    (malformedDs.species[0] as unknown as { skillIds: unknown }).skillIds = null;
+    (malformedDs.species[0] as unknown as { name: unknown }).name = null;
+    (malformedDs.species as unknown[]).push(null);
+    (malformedDs.relics[0] as unknown as { synergyTags: unknown; benefit: unknown }).synergyTags = null;
+    (malformedDs.relics[0] as unknown as { benefit: unknown }).benefit = null;
+    (malformedDs.relics as unknown[]).push(null);
+    (malformedDs.affixes[0] as unknown as { statMods: unknown; statPctMods: unknown; description: unknown }).statMods = [];
+    (malformedDs.affixes[0] as unknown as { statPctMods: unknown }).statPctMods = { hp: Number.NaN };
+    (malformedDs.affixes[0] as unknown as { description: unknown }).description = null;
+    (malformedDs.affixes as unknown[]).push(null);
+    (malformedDs.encounters[0] as unknown as { enemies: unknown }).enemies = null;
+    (malformedDs.encounters as unknown[]).push(null);
+    expect(() => validateDataset(malformedDs)).not.toThrow();
+    const malformedRes = validateDataset(malformedDs);
+    expect(malformedRes.ok).toBe(false);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_SKILL_COST_TYPE')).toBe(true);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_STATS')).toBe(true);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_SKILL_COUNT')).toBe(true);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path.includes('statPctMods'))).toBe(true);
+  });
+
+  it('[Balance-Q1b P2-1..P2-3] rejects sparse tag arrays, clan_status_bonus drawback statusId scope, and fractional/non-boolean cross-engine coercions', () => {
+    // 1. P2-1: Sparse array holes in weaknessTags / synergyTags must not bypass validation via Array.prototype.some
+    const sparseDs = cloneDataset(CODEX_DATASET);
+    const sparseWeak = new Array<string>(2);
+    sparseWeak[1] = '破盾';
+    const sparseSyn = new Array<string>(2);
+    sparseDs.species[0] = { ...sparseDs.species[0]!, weaknessTags: sparseWeak };
+    sparseDs.relics[0] = { ...sparseDs.relics[0]!, synergyTags: sparseSyn };
+    const sparseRes = validateDataset(sparseDs);
+    expect(sparseRes.ok).toBe(false);
+    expect(sparseRes.errors.some((e) => e.code === 'MISSING_WEAKNESS_TAGS' && e.path === 'species[0].weaknessTags')).toBe(true);
+    expect(sparseRes.errors.some((e) => e.code === 'MISSING_SYNERGY_TAGS' && e.path === 'relics[0].synergyTags')).toBe(true);
+
+    // 2. P2-2: clan_status_bonus drawback (value < 0) must reject statusId scope (content-pack ignores triggerStatusId on drawback)
+    const drawbackScopeDs = cloneDataset(CODEX_DATASET);
+    drawbackScopeDs.relics[0] = {
+      ...drawbackScopeDs.relics[0]!,
+      drawback: { type: 'clan_status_bonus', value: -1, clan: 'corrode', statusId: 'corrode' },
+    };
+    const drawbackScopeRes = validateDataset(drawbackScopeDs);
+    expect(drawbackScopeRes.ok).toBe(false);
+    expect(
+      drawbackScopeRes.errors.some((e) => e.code === 'UNSUPPORTED_RELIC_SCOPE' && e.path === 'relics[0].drawback'),
+    ).toBe(true);
+
+    // 3. P2-3: Fractional gain_charge.chargeGain, fractional enc.weight, and non-boolean enc.allowEvade must be rejected
+    const coercionDs = cloneDataset(CODEX_DATASET);
+    const chargeSkillIdx = coercionDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'gain_charge'));
+    expect(chargeSkillIdx).toBeGreaterThanOrEqual(0);
+    const chargeSkill = coercionDs.skills[chargeSkillIdx]!;
+    coercionDs.skills[chargeSkillIdx] = {
+      ...chargeSkill,
+      effects: chargeSkill.effects.map((ef) => (ef.kind === 'gain_charge' ? { ...ef, chargeGain: 0.4 } : ef)),
+    };
+    coercionDs.encounters[0] = {
+      ...coercionDs.encounters[0]!,
+      weight: 0.4,
+      allowEvade: 0 as unknown as boolean,
+    };
+    const coercionRes = validateDataset(coercionDs);
+    expect(coercionRes.ok).toBe(false);
+    expect(
+      coercionRes.errors.some((e) => e.code === 'INVALID_CHARGE_GAIN' && e.path.startsWith(`skills[${chargeSkillIdx}].effects`)),
+    ).toBe(true);
+    expect(
+      coercionRes.errors.some((e) => e.code === 'INVALID_ENCOUNTER_WEIGHT' && e.path === 'encounters[0].weight'),
+    ).toBe(true);
+    expect(
+      coercionRes.errors.some((e) => e.code === 'INVALID_ALLOW_EVADE' && e.path === 'encounters[0].allowEvade'),
+    ).toBe(true);
+  });
+
+  it('[Balance-Q1c P2-3/P2-4/P2-5] rejects fractional integer-coerced fields, closes boss-rarity/skill-tags/clan_status_bonus gaps, and guards cycles & null-proto objects', () => {
+    // 1. P2-3: Fractional values on integer-coerced fields across relics, skills, affixes, species, encounters
+    const fracDs = cloneDataset(CODEX_DATASET);
+    const rShieldIdx = fracDs.relics.findIndex((r) => r.benefit.type === 'start_shield');
+    const rChargeIdx = fracDs.relics.findIndex((r) => r.benefit.type === 'start_charge');
+    const rHostilityIdx = fracDs.relics.findIndex((r) => r.drawback.type === 'hostility_delta');
+    const rClanStatusIdx = fracDs.relics.findIndex((r) => r.benefit.type === 'clan_status_bonus');
+    const rWeakBreakIdx = fracDs.relics.findIndex((r) => r.benefit.type === 'weakness_on_break');
+    expect(rShieldIdx).toBeGreaterThanOrEqual(0);
+    expect(rChargeIdx).toBeGreaterThanOrEqual(0);
+    expect(rHostilityIdx).toBeGreaterThanOrEqual(0);
+    expect(rClanStatusIdx).toBeGreaterThanOrEqual(0);
+    expect(rWeakBreakIdx).toBeGreaterThanOrEqual(0);
+    fracDs.relics[rShieldIdx] = { ...fracDs.relics[rShieldIdx]!, benefit: { ...fracDs.relics[rShieldIdx]!.benefit, value: 5.5 } };
+    fracDs.relics[rChargeIdx] = { ...fracDs.relics[rChargeIdx]!, benefit: { ...fracDs.relics[rChargeIdx]!.benefit, value: 1.5 } };
+    fracDs.relics[rHostilityIdx] = { ...fracDs.relics[rHostilityIdx]!, drawback: { ...fracDs.relics[rHostilityIdx]!.drawback, value: 5.5 } };
+    fracDs.relics[rClanStatusIdx] = { ...fracDs.relics[rClanStatusIdx]!, benefit: { ...fracDs.relics[rClanStatusIdx]!.benefit, value: 1.5 } };
+    fracDs.relics[rWeakBreakIdx] = { ...fracDs.relics[rWeakBreakIdx]!, benefit: { ...fracDs.relics[rWeakBreakIdx]!.benefit, value: 1.5 } };
+
+    const dmgSkillIdx = fracDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'damage'));
+    const calmSkillIdx = fracDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'calm_hostility'));
+    const detSkillIdx = fracDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'detonate_status'));
+    expect(dmgSkillIdx).toBeGreaterThanOrEqual(0);
+    expect(calmSkillIdx).toBeGreaterThanOrEqual(0);
+    expect(detSkillIdx).toBeGreaterThanOrEqual(0);
+    fracDs.skills[dmgSkillIdx] = {
+      ...fracDs.skills[dmgSkillIdx]!,
+      effects: fracDs.skills[dmgSkillIdx]!.effects.map((ef) =>
+        ef.kind === 'damage' ? { ...ef, power: 12.5, hits: 1.5 } : ef,
+      ),
+    };
+    fracDs.skills[calmSkillIdx] = {
+      ...fracDs.skills[calmSkillIdx]!,
+      effects: fracDs.skills[calmSkillIdx]!.effects.map((ef) =>
+        ef.kind === 'calm_hostility' ? { ...ef, hostilityDelta: -5.5 } : ef,
+      ),
+    };
+    fracDs.skills[detSkillIdx] = {
+      ...fracDs.skills[detSkillIdx]!,
+      effects: fracDs.skills[detSkillIdx]!.effects.map((ef) =>
+        ef.kind === 'detonate_status' && ef.detonate !== undefined
+          ? { ...ef, detonate: { ...ef.detonate, powerPerStack: 6.5 } }
+          : ef,
+      ),
+    };
+
+    fracDs.affixes[0] = { ...fracDs.affixes[0]!, statMods: { hp: 2.5 } };
+    fracDs.species[0] = { ...fracDs.species[0]!, startingShield: 0.4 };
+    fracDs.encounters[0] = {
+      ...fracDs.encounters[0]!,
+      enemies: fracDs.encounters[0]!.enemies.map((sl, idx) => (idx === 0 ? { ...sl, extraShield: 0.4 } : sl)),
+    };
+
+    const fracRes = validateDataset(fracDs);
+    expect(fracRes.ok).toBe(false);
+    expect(fracRes.errors.filter((e) => e.code === 'INVALID_RELIC_MODIFIER_VALUE').length).toBeGreaterThanOrEqual(5);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_EFFECT_POWER' && e.path.startsWith(`skills[${dmgSkillIdx}]`))).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_EFFECT_HITS' && e.path.startsWith(`skills[${dmgSkillIdx}]`))).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_HOSTILITY_DELTA' && e.path.startsWith(`skills[${calmSkillIdx}]`))).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_DETONATE_POWER' && e.path.startsWith(`skills[${detSkillIdx}]`))).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statMods.hp')).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_STARTING_SHIELD' && e.path === 'species[0].startingShield')).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_EXTRA_SHIELD' && e.path === 'encounters[0].enemies[0].extraShield')).toBe(true);
+
+    // 2. P2-4: 'boss' rarity recognized in SHADOWED_ENCOUNTER (boss & elite), SkillDef.tags validated, clan_status_bonus requires statusId on benefit and rejects drawback
+    const contractDs = cloneDataset(CODEX_DATASET);
+    const commonSpA = contractDs.species.find((s) => s.rarity === 'common')!;
+    const commonSpB = contractDs.species.find((s) => s.rarity === 'common' && s.id !== commonSpA.id)!;
+    const rareTemplate = contractDs.species.find((s) => s.rarity === 'rare')!;
+    const bossSp: SpeciesDef = {
+      ...rareTemplate,
+      id: 'corrode_overlord_boss',
+      name: '渊王蚀兽',
+      clan: 'corrode',
+      rarity: 'boss',
+      stats: { hp: 108, atk: 20, def: 15, spd: 10 },
+    };
+    contractDs.species.push(bossSp);
+    // Two boss encounters on (6..6, boss) with different common sidekicks at index 0 and the same 'boss' rarity species at index 1 -> second MUST be shadowed!
+    contractDs.encounters.push(
+      {
+        id: 'enc_f6_boss_a',
+        name: '王座甲遇',
+        floorMin: 6,
+        floorMax: 6,
+        kind: 'boss',
+        weight: 10,
+        enemies: [
+          { speciesId: commonSpA.id, row: 'front', levelScale: 0.6 },
+          { speciesId: bossSp.id, row: 'back', levelScale: 0.9 },
+        ],
+        allowEvade: false,
+        rewardRelicChoices: 2,
+      },
+      {
+        id: 'enc_f6_boss_b_shadowed',
+        name: '王座乙遇',
+        floorMin: 6,
+        floorMax: 6,
+        kind: 'boss',
+        weight: 10,
+        enemies: [
+          { speciesId: commonSpB.id, row: 'front', levelScale: 0.6 },
+          { speciesId: bossSp.id, row: 'back', levelScale: 0.9 },
+        ],
+        allowEvade: false,
+        rewardRelicChoices: 2,
+      },
+      // Elite encounter E1 has [commonSpA, bossSp] so E1 claims BOTH commonSpA and bossSp; E2 [bossSp] MUST be shadowed!
+      {
+        id: 'enc_f6_elite_a',
+        name: '伴王精锐',
+        floorMin: 6,
+        floorMax: 6,
+        kind: 'elite',
+        weight: 10,
+        enemies: [
+          { speciesId: commonSpA.id, row: 'front', levelScale: 0.6 },
+          { speciesId: bossSp.id, row: 'back', levelScale: 0.8 },
+        ],
+        allowEvade: true,
+        rewardRelicChoices: 2,
+      },
+      {
+        id: 'enc_f6_elite_b_shadowed',
+        name: '孤王精锐',
+        floorMin: 6,
+        floorMax: 6,
+        kind: 'elite',
+        weight: 10,
+        enemies: [{ speciesId: bossSp.id, row: 'front', levelScale: 0.8 }],
+        allowEvade: true,
+        rewardRelicChoices: 2,
+      },
+    );
+    // SkillDef.tags validation (empty + sparse)
+    contractDs.skills[0] = { ...contractDs.skills[0]!, tags: [] };
+    const sparseTags = new Array<string>(2);
+    sparseTags[1] = 'corrode';
+    contractDs.skills[1] = { ...contractDs.skills[1]!, tags: sparseTags };
+    // clan_status_bonus benefit omitting statusId + clan_status_bonus drawback without statusId
+    contractDs.relics[0] = {
+      ...contractDs.relics[0]!,
+      benefit: { type: 'clan_status_bonus', clan: 'corrode', value: 1 },
+    };
+    contractDs.relics[1] = {
+      ...contractDs.relics[1]!,
+      drawback: { type: 'clan_status_bonus', clan: 'corrode', value: -1 },
+    };
+    const contractRes = validateDataset(contractDs);
+    expect(contractRes.ok).toBe(false);
+    expect(
+      contractRes.errors.some(
+        (e) => e.code === 'SHADOWED_ENCOUNTER' && e.message.includes('enc_f6_boss_b_shadowed'),
+      ),
+    ).toBe(true);
+    expect(
+      contractRes.errors.some(
+        (e) => e.code === 'SHADOWED_ENCOUNTER' && e.message.includes('enc_f6_elite_b_shadowed'),
+      ),
+    ).toBe(true);
+    expect(contractRes.errors.some((e) => e.code === 'MISSING_SKILL_TAGS' && e.path === 'skills[0].tags')).toBe(true);
+    expect(contractRes.errors.some((e) => e.code === 'MISSING_SKILL_TAGS' && e.path === 'skills[1].tags')).toBe(true);
+    expect(
+      contractRes.errors.some((e) => e.code === 'MISSING_RELIC_STATUS_ID' && e.path === 'relics[0].benefit.statusId'),
+    ).toBe(true);
+    expect(
+      contractRes.errors.some((e) => e.code === 'UNSUPPORTED_RELIC_DRAWBACK' && e.path === 'relics[1].drawback'),
+    ).toBe(true);
+
+    // 3. P2-5: Circular references and Object.create(null) / Symbol in untrusted fields must NEVER throw RangeError/TypeError
+    const cyclicDs = cloneDataset(CODEX_DATASET);
+    const forbiddenEn = ['po', 'ke', 'mon'].join('');
+    (cyclicDs.species[0] as unknown as Record<string, unknown>).selfCycle = cyclicDs.species[0];
+    const cyclicArr: unknown[] = [];
+    cyclicArr.push(cyclicArr);
+    (cyclicDs.relics[0] as unknown as Record<string, unknown>).cycleArr = cyclicArr;
+    cyclicDs.relics[1] = { ...cyclicDs.relics[1]!, lore: `循环仍须拦截 ${forbiddenEn} 红线。` };
+    expect(() => validateDataset(cyclicDs)).not.toThrow();
+    const cyclicRes = validateDataset(cyclicDs);
+    expect(cyclicRes.ok).toBe(false);
+    expect(cyclicRes.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+
+    const nullProtoDs = cloneDataset(CODEX_DATASET);
+    const nullObj = Object.create(null) as unknown;
+    (nullProtoDs.skills[0] as unknown as Record<string, unknown>).id = nullObj;
+    (nullProtoDs.skills[0] as unknown as Record<string, unknown>).name = nullObj;
+    (nullProtoDs.skills[0] as unknown as Record<string, unknown>).clan = nullObj;
+    (nullProtoDs.skills[0] as unknown as Record<string, unknown>).description = nullObj;
+    (nullProtoDs.skills[0] as unknown as { cost: Record<string, unknown> }).cost = { type: nullObj };
+    (nullProtoDs.species[0] as unknown as Record<string, unknown>).id = nullObj;
+    (nullProtoDs.species[0] as unknown as Record<string, unknown>).skillIds = [nullObj, Symbol('bad_skill'), 'missing'];
+    (nullProtoDs.relics[0] as unknown as { benefit: Record<string, unknown> }).benefit = {
+      type: nullObj,
+      value: nullObj,
+    };
+    (nullProtoDs.relics[1] as unknown as { benefit: Record<string, unknown> }).benefit = {
+      type: nullObj,
+      value: 1,
+    };
+    (nullProtoDs.affixes[0] as unknown as Record<string, unknown>).id = nullObj;
+    (nullProtoDs.affixes[0] as unknown as { statMods: Record<string, unknown> }).statMods = { hp: nullObj };
+    (nullProtoDs.encounters[0] as unknown as Record<string, unknown>).id = nullObj;
+    (nullProtoDs.encounters[0]!.enemies[0] as unknown as Record<string, unknown>).speciesId = nullObj;
+    expect(() => validateDataset(nullProtoDs)).not.toThrow();
+    const nullProtoRes = validateDataset(nullProtoDs);
+    expect(nullProtoRes.ok).toBe(false);
+    expect(nullProtoRes.errors.length).toBeGreaterThan(0);
+  });
+
+  it('[Balance-Q4 P1-3] rejects non-boolean eff.pierceShield and rejects clan_status_bonus omitting both clan and statusId', () => {
+    const pierceDs = cloneDataset(CODEX_DATASET);
+    const dmgSkillIdx = pierceDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'damage'));
+    const dmgSkillIdx2 = pierceDs.skills.findIndex(
+      (s, idx) => idx !== dmgSkillIdx && s.effects.some((ef) => ef.kind === 'damage'),
+    );
+    const dmgSkillIdx3 = pierceDs.skills.findIndex(
+      (s, idx) => idx !== dmgSkillIdx && idx !== dmgSkillIdx2 && s.effects.some((ef) => ef.kind === 'damage'),
+    );
+    expect(dmgSkillIdx).toBeGreaterThanOrEqual(0);
+    expect(dmgSkillIdx2).toBeGreaterThanOrEqual(0);
+    expect(dmgSkillIdx3).toBeGreaterThanOrEqual(0);
+
+    const effIdx1 = pierceDs.skills[dmgSkillIdx]!.effects.findIndex((ef) => ef.kind === 'damage');
+    const effIdx2 = pierceDs.skills[dmgSkillIdx2]!.effects.findIndex((ef) => ef.kind === 'damage');
+    const effIdx3 = pierceDs.skills[dmgSkillIdx3]!.effects.findIndex((ef) => ef.kind === 'damage');
+
+    pierceDs.skills[dmgSkillIdx] = {
+      ...pierceDs.skills[dmgSkillIdx]!,
+      effects: pierceDs.skills[dmgSkillIdx]!.effects.map((ef, j) =>
+        j === effIdx1 ? { ...ef, pierceShield: 'false' as unknown as boolean } : ef,
+      ),
+    };
+    pierceDs.skills[dmgSkillIdx2] = {
+      ...pierceDs.skills[dmgSkillIdx2]!,
+      effects: pierceDs.skills[dmgSkillIdx2]!.effects.map((ef, j) =>
+        j === effIdx2 ? { ...ef, pierceShield: 1 as unknown as boolean } : ef,
+      ),
+    };
+    pierceDs.skills[dmgSkillIdx3] = {
+      ...pierceDs.skills[dmgSkillIdx3]!,
+      effects: pierceDs.skills[dmgSkillIdx3]!.effects.map((ef, j) =>
+        j === effIdx3 ? { ...ef, pierceShield: null as unknown as boolean } : ef,
+      ),
+    };
+    // Also verify clan_status_bonus omitting BOTH clan and statusId is rejected with MISSING_RELIC_STATUS_ID
+    pierceDs.relics[0] = {
+      ...pierceDs.relics[0]!,
+      benefit: { type: 'clan_status_bonus', value: 1 },
+    };
+
+    const res = validateDataset(pierceDs);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'INVALID_PIERCE_SHIELD' &&
+          e.path === `skills[${dmgSkillIdx}].effects[${effIdx1}].pierceShield`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'INVALID_PIERCE_SHIELD' &&
+          e.path === `skills[${dmgSkillIdx2}].effects[${effIdx2}].pierceShield`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'INVALID_PIERCE_SHIELD' &&
+          e.path === `skills[${dmgSkillIdx3}].effects[${effIdx3}].pierceShield`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'MISSING_RELIC_STATUS_ID' && e.path === 'relics[0].benefit.statusId',
+      ),
+    ).toBe(true);
+
+    // Explicit boolean true/false remain accepted
+    const validBoolDs = cloneDataset(CODEX_DATASET);
+    validBoolDs.skills[dmgSkillIdx] = {
+      ...validBoolDs.skills[dmgSkillIdx]!,
+      effects: validBoolDs.skills[dmgSkillIdx]!.effects.map((ef, j) =>
+        j === effIdx1 ? { ...ef, pierceShield: false } : ef,
+      ),
+    };
+    validBoolDs.skills[dmgSkillIdx2] = {
+      ...validBoolDs.skills[dmgSkillIdx2]!,
+      effects: validBoolDs.skills[dmgSkillIdx2]!.effects.map((ef, j) =>
+        j === effIdx2 ? { ...ef, pierceShield: true } : ef,
+      ),
+    };
+    expect(validateDataset(validBoolDs).ok).toBe(true);
+  });
+
+  it('[Q5 P2-1] enforces integer validation on baseHostility, stats.{hp,atk,def,spd}, hp_below_pct.pct, and rewardRelicChoices', () => {
+    const fracDs = cloneDataset(CODEX_DATASET);
+    const hpBelowIdx = fracDs.species.findIndex((s) => s.bondCondition?.type === 'hp_below_pct');
+    expect(hpBelowIdx).toBeGreaterThanOrEqual(0);
+
+    // Pick distinct species indices for baseHostility & each stat field (avoiding overlap with hpBelowIdx if needed)
+    fracDs.species[0] = { ...fracDs.species[0]!, baseHostility: 20.6 };
+    fracDs.species[1] = { ...fracDs.species[1]!, stats: { ...fracDs.species[1]!.stats, hp: 90.4 } };
+    fracDs.species[2] = { ...fracDs.species[2]!, stats: { ...fracDs.species[2]!.stats, atk: 15.5 } };
+    fracDs.species[3] = { ...fracDs.species[3]!, stats: { ...fracDs.species[3]!.stats, def: 10.5 } };
+    fracDs.species[4] = { ...fracDs.species[4]!, stats: { ...fracDs.species[4]!.stats, spd: 11.5 } };
+    const hpBelowSp = fracDs.species[hpBelowIdx]!;
+    if (hpBelowSp.bondCondition?.type === 'hp_below_pct') {
+      fracDs.species[hpBelowIdx] = {
+        ...hpBelowSp,
+        bondCondition: { ...hpBelowSp.bondCondition, pct: 50.5 },
+      };
+    }
+    fracDs.encounters[0] = { ...fracDs.encounters[0]!, rewardRelicChoices: 1.5 };
+
+    const res = validateDataset(fracDs);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some((e) => e.code === 'INVALID_HOSTILITY' && e.path === 'species[0].baseHostility'),
+    ).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_STATS' && e.path === 'species[1].stats')).toBe(
+      true,
+    );
+    expect(res.errors.some((e) => e.code === 'INVALID_STATS' && e.path === 'species[2].stats')).toBe(
+      true,
+    );
+    expect(res.errors.some((e) => e.code === 'INVALID_STATS' && e.path === 'species[3].stats')).toBe(
+      true,
+    );
+    expect(res.errors.some((e) => e.code === 'INVALID_STATS' && e.path === 'species[4].stats')).toBe(
+      true,
+    );
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'INVALID_BOND_CONDITION' &&
+          e.path === `species[${String(hpBelowIdx)}].bondCondition.pct`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_REWARD_CHOICES' && e.path === 'encounters[0].rewardRelicChoices',
+      ),
+    ).toBe(true);
+  });
+
+  it('[Q5 P2-5] resists sparse-array CPU DoS, 15,000-deep nesting stack overflow, and hostile Symbol.toStringTag throws', () => {
+    const forbiddenEn = ['po', 'ke', 'mon'].join('');
+
+    // 1. Sparse-array CPU DoS: a[50_000_000] = forbiddenEn must finish in < 100ms AND detect FORBIDDEN_TERM
+    const sparseDs = cloneDataset(CODEX_DATASET);
+    const sparseArr: unknown[] = [];
+    sparseArr[50_000_000] = forbiddenEn;
+    (sparseDs.species[0] as unknown as Record<string, unknown>).sparsePayload = sparseArr;
+    const t0 = performance.now();
+    const sparseRes = validateDataset(sparseDs);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(100);
+    expect(sparseRes.ok).toBe(false);
+    expect(
+      sparseRes.errors.some(
+        (e) => e.code === 'FORBIDDEN_TERM' && e.path === 'species[0].sparsePayload[50000000]',
+      ),
+    ).toBe(true);
+
+    // 2. 15,000-deep nested object must complete iteratively without RangeError stack overflow and still detect leaf forbidden term
+    const deepDs = cloneDataset(CODEX_DATASET);
+    let nested: Record<string, unknown> = { leaf: forbiddenEn };
+    for (let depth = 0; depth < 15_000; depth += 1) {
+      nested = { child: nested };
+    }
+    (deepDs.species[0] as unknown as Record<string, unknown>).deepPayload = nested;
+    let deepRes: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      deepRes = validateDataset(deepDs);
+    }).not.toThrow();
+    expect(deepRes?.ok).toBe(false);
+    expect(deepRes?.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+
+    // 3. Hostile toString + [Symbol.toStringTag] getter must never throw inside safeDisplay
+    const hostileDs = cloneDataset(CODEX_DATASET);
+    const hostileObj = {
+      toString(): string {
+        throw new Error('hostile toString');
+      },
+      [Symbol.toPrimitive](): string {
+        throw new Error('hostile toPrimitive');
+      },
+      get [Symbol.toStringTag](): string {
+        throw new Error('hostile toStringTag');
+      },
+    };
+    (hostileDs.skills[0] as unknown as Record<string, unknown>).id = hostileObj;
+    (hostileDs.species[0] as unknown as Record<string, unknown>).clan = hostileObj;
+    (hostileDs.relics[0] as unknown as { benefit: Record<string, unknown> }).benefit = {
+      type: hostileObj,
+      value: hostileObj,
+    };
+    let hostileRes: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      hostileRes = validateDataset(hostileDs);
+    }).not.toThrow();
+    expect(hostileRes?.ok).toBe(false);
+    expect(hostileRes?.errors.some((e) => e.message.includes('[Unprintable Object]'))).toBe(true);
+  });
+
+  it('[R59 P1-1/P1-2/P1-4/P2-2] enforces watch_clapper/copper_gong detonate tags & clapper <=1.08, echo cap disclosure + C<U<R gap + zero mist_lantern cap overflow, CODEX §20 order accuracy, dark_iron_bell no contradictory heal tag, and locust_gui/notched_awl/bamboo_reed rescues', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R59 P1-1] watch_clapper / copper_gong detonate tag sync & watch_clapper drawback ease
+    const watchClapper = relicById.get('relic_watch_clapper')!;
+    const copperGong = relicById.get('relic_copper_gong')!;
+    expect(watchClapper.synergyTags, '[R59 P1-1] relic_watch_clapper must not carry orphaned detonate tag').not.toContain('detonate');
+    expect(watchClapper.drawback.type).toBe('incoming_damage_mult');
+    expect(watchClapper.drawback.value, '[R59 P1-1] relic_watch_clapper incoming_damage_mult must be <= 1.08').toBeLessThanOrEqual(1.08);
+    expect(copperGong.synergyTags, '[R59 P1-1] relic_copper_gong must carry detonate tag matching drawbackText').toContain('detonate');
+
+    // [R59 P1-2] Echo cap disclosure in unlocks.ts, docs/UNLOCKS.md, docs/CODEX.md §3.3 + echo ladder spacing + zero mist_lantern cap overflow + CODEX §20 order accuracy
+    const echoUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_echo_bell')!;
+    expect(echoUnlock.detail, '[R59 P1-2] unlocks.ts relic_start_echo_bell must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const echoUnlockRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('relic_start_echo_bell')) ?? '';
+    expect(echoUnlockRow, '[R59 P1-2] docs/UNLOCKS.md relic_start_echo_bell row must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const echoClanLine = codexDoc.split(/\r?\n/).find((l) => l.includes('裂檐铜铎') && l.includes('回廊编磬')) ?? '';
+    expect(echoClanLine, '[R59 P1-2] docs/CODEX.md §3.3 echo relic summary must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+    const sec20Intro = codexDoc.slice(codexDoc.indexOf('## 二十、'), codexDoc.indexOf('### 20.1'));
+    expect(sec20Intro, '[R59 P1-2] docs/CODEX.md §20 intro must not falsely claim slice(108, 120) is sorted common->uncommon->rare inside combat').not.toContain('按类内「普通 → 罕见 → 稀有」规范排序');
+
+    const amberChime = relicById.get('relic_amber_chime')!;
+    const thresholdBuckler = relicById.get('relic_threshold_buckler')!;
+    const echoBell = relicById.get('relic_echo_bell')!;
+    const mistLantern = relicById.get('relic_mist_lantern')!;
+    const corridorChime = relicById.get('relic_corridor_chime')!;
+    expect(echoBell.benefit.value - amberChime.benefit.value, '[R59 P1-2] amber_chime must leave >= 15pp gap below echo_bell').toBeGreaterThanOrEqual(0.15 - 1e-9);
+    expect(echoBell.benefit.value - thresholdBuckler.benefit.value, '[R59 P1-2] threshold_buckler must leave >= 10pp gap below echo_bell').toBeGreaterThanOrEqual(0.10 - 1e-9);
+    expect(amberChime.benefit.value + mistLantern.benefit.value, '[R59 P1-2] amber_chime + mist_lantern must not overflow +200% cap').toBeLessThanOrEqual(2.0 + 1e-9);
+    expect(thresholdBuckler.benefit.value + mistLantern.benefit.value, '[R59 P1-2] threshold_buckler + mist_lantern must not overflow +200% cap').toBeLessThanOrEqual(2.0 + 1e-9);
+    expect(mistLantern.benefit.value, '[R59 P1-2] mist_lantern must stay strictly between echo_bell and corridor_chime').toBeGreaterThan(echoBell.benefit.value);
+    expect(mistLantern.benefit.value).toBeLessThan(corridorChime.benefit.value);
+
+    // [R59 P1-4] Bottom-3 N=8000 relic rescues
+    const cypressBlade = relicById.get('relic_cypress_blade')!;
+    const locustGui = relicById.get('relic_locust_gui')!;
+    const notchedAwl = relicById.get('relic_notched_awl')!;
+    const bambooReed = relicById.get('relic_bamboo_reed')!;
+    expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade while preserving boss-audit-r9 wood breakpoint').toBeGreaterThanOrEqual(0.04 - 1e-9);
+    expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
+    expect(notchedAwl.drawback, '[R59 P1-4 + Track B] relic_notched_awl must use orthogonal hostility_delta=10 drawback').toEqual({
+      type: 'hostility_delta',
+      value: 10,
+    });
+    expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');
+
+    // [R59 P2-2] relic_dark_iron_bell must not carry contradictory heal tag alongside -10% floor heal drawback
+    const darkIronBell = relicById.get('relic_dark_iron_bell')!;
+    expect(darkIronBell.synergyTags, '[R59 P2-2] relic_dark_iron_bell must not carry contradictory heal tag').not.toContain('heal');
+  });
+
+  it('[R60 P1-1/P1-3] enforces relic_brine_jar canonical burst resonance tag & zero dead break/shield_break tags across 120 relics, full 5/5 echo & 3/3 self-HP stack-cap disclosures, locked relic invariants, and 120/120 CODEX relic coverage', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R60 P1-1] relic_brine_jar carries 2 canonical resonance tags (corrode + burst, avoiding Breaker 2pc collision in onboard-funnel-bench); zero dead 'break'/'shield_break' tags across all 120 relics
+    const brineJar = relicById.get('relic_brine_jar')!;
+    expect(brineJar.synergyTags, '[R60 P1-1] relic_brine_jar must carry canonical corrode tag').toContain('corrode');
+    expect(brineJar.synergyTags, '[R60 P1-1] relic_brine_jar must carry canonical burst resonance tag').toContain('burst');
+    for (const r of CODEX_DATASET.relics) {
+      expect(r.synergyTags, `[R60 P1-1] ${r.id} must not carry dead 'break' tag`).not.toContain('break');
+      expect(r.synergyTags, `[R60 P1-1] ${r.id} must not carry dead 'shield_break' tag`).not.toContain('shield_break');
+    }
+
+    // [R60 P1-3] ALL 5/5 echo_ratio_bonus relics disclose +200% / ×3.00 cap; ALL 3/3 self_hp_cost_mult relics disclose -75% / ×0.25 cap; cross-team locks intact; 120/120 relics documented in docs/CODEX.md
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'echo_ratio_bonus')) {
+      expect(r.benefitText, `[R60 P1-3] ${r.id} benefitText must disclose +200% / ×3.00 stack cap`).toMatch(/\+200%|×3\.00/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'self_hp_cost_mult')) {
+      expect(r.benefitText, `[R60 P1-3] ${r.id} benefitText must disclose -75% / ×0.25 stack cap`).toMatch(/-75%|×0\.25/);
+    }
+    expect(relicById.get('relic_echo_bell')!.benefit.value, '[R60 P1-3] relic_echo_bell stays locked at 0.60').toBe(0.6);
+    expect(relicById.get('relic_ash_ladle')!.benefit.value, '[R60 P1-3] relic_ash_ladle stays locked at 0.65').toBe(0.65);
+    expect(relicById.get('relic_ember_wick')!.drawback.value, '[R60 P1-1] relic_ember_wick stays locked at -0.24 for cross-team core/UI tests').toBe(-0.24);
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    for (const r of CODEX_DATASET.relics) {
+      expect(codexDoc, `[R60 P1-3] docs/CODEX.md must document relic ${r.id} (${r.name})`).toContain(`\`${r.id}\``);
+    }
+  });
+
+  it('[R61 P1-1/P1-2/P2-1] removes contradictory dark_iron_bell sustain & jade_bi burst tags, enforces 100% engine cap disclosures (start_charge 4/4, bond +50%/[5%,95%], incoming_damage -75%, hostility floor-0 relief buffer, weakness 5-stack) across relics/unlocks/CODEX, and fixes CODEX §9.5 cross-reference §14', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R61 P1-1] Remove contradictory canonical synergyTags on unlocked relics without breaking boss-bench / onboard locks
+    expect(relicById.get('relic_dark_iron_bell')!.synergyTags, '[R61 P1-1] anti-heal relic_dark_iron_bell must not carry sustain tag').not.toContain('sustain');
+    expect(relicById.get('relic_dark_iron_bell')!.synergyTags, '[R61 P1-1] relic_dark_iron_bell must retain ember tag').toContain('ember');
+    expect(relicById.get('relic_jade_bi')!.synergyTags, '[R61 P1-1] defensive start_shield relic_jade_bi must not carry burst tag').not.toContain('burst');
+
+    // [R61 P1-2] Complete engine hard-cap & honesty disclosures across all benefit classes
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'start_charge')) {
+      expect(r.benefitText, `[R61 P1-2] start_charge ${r.id} must disclose 4/4 stack cap`).toMatch(/4\/4/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'bond_rate_bonus' && x.benefit.value > 0)) {
+      expect(r.benefitText, `[R61 P1-2] bond_rate_bonus ${r.id} must disclose +50% cap & 5%–95% clamp`).toMatch(/\+50%.*5%[–~-]95%|5%[–~-]95%.*\+50%/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'incoming_damage_mult')) {
+      expect(r.benefitText, `[R61 P1-2] incoming_damage_mult ${r.id} must disclose -75% / ×0.25 stack cap`).toMatch(/-75%|×0\.25/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'hostility_delta' && x.benefit.value < 0)) {
+      expect(r.benefitText, `[R61 P1-2][R63 P2-3] negative hostility_delta ${r.id} must disclose floor-0`).toMatch(/降至\s*0|归零/);
+      expect(r.benefitText, `[R61 P1-2][R63 P2-3] negative hostility_delta ${r.id} must disclose relief buffer`).toMatch(/缓冲/);
+      expect(r.benefitText, `[R61 P1-2] negative hostility_delta ${r.id} must not claim unconditional 等效提高 without 至多`).not.toMatch(/(?<!至多)等效提高/);
+    }
+    for (const r of CODEX_DATASET.relics.filter(
+      (x) =>
+        x.benefit.type === 'weakness_on_break' ||
+        (x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'weakness'),
+    )) {
+      expect(r.benefitText, `[R61 P1-2] weakness relic ${r.id} must disclose 5-stack cap`).toMatch(/5\s*层|五层/);
+    }
+
+    // Starting-relic unlocks & docs/UNLOCKS.md sync
+    const unlockById = new Map(SANCTUARY_UNLOCK_RULES.map((u) => [u.id, u]));
+    expect(unlockById.get('relic_start_night_oil_lamp')!.detail, '[R61 P1-2] unlock night_oil_lamp must disclose 4/4 cap').toMatch(/4\/4/);
+    expect(unlockById.get('relic_start_hush_talisman')!.detail, '[R61 P1-2] unlock hush_talisman must disclose 5-stack cap').toMatch(/5\s*层/);
+    expect(unlockById.get('relic_start_vermilion_cord')!.detail, '[R61 P1-2][R63 P2-3] unlock vermilion_cord must disclose +50% & 5%–95% cap').toMatch(/\+50%.*(?<!\d)5%[–~-]95%|(?<!\d)5%[–~-]95%.*\+50%/);
+    expect(unlockById.get('relic_start_incense_censer')!.detail, '[R61 P1-2][R63 P2-3] unlock incense_censer must disclose +50% & 5%–95% cap').toMatch(/\+50%.*(?<!\d)5%[–~-]95%|(?<!\d)5%[–~-]95%.*\+50%/);
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    expect(unlocksDoc).toMatch(/relic_start_night_oil_lamp[^\n]*4\/4/);
+    expect(unlocksDoc).toMatch(/relic_start_hush_talisman[^\n]*5\s*层/);
+    expect(unlocksDoc).toMatch(/relic_start_vermilion_cord[^\n]*(?:\+50%.*(?<!\d)5%[–~-]95%|(?<!\d)5%[–~-]95%.*\+50%)/);
+    expect(unlocksDoc).toMatch(/relic_start_incense_censer[^\n]*(?:\+50%.*(?<!\d)5%[–~-]95%|(?<!\d)5%[–~-]95%.*\+50%)/);
+
+    // [R61 P2-1] docs/CODEX.md §9.5 cross-reference must point to §14 (Batch 6B relics), not §15 (Batch 7A encounters)
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc, '[R61 P2-1] CODEX §9.5 must reference §14 (not §15) for Batch 6B relics').toContain('§10、§12、§14、§18、§20');
+    expect(codexDoc, '[R61 P2-1] CODEX §9.5 must not cite §15 as a relic table').not.toContain('§10、§12、§15、§18、§20');
+  });
+
+  it('[R61-R2] closes 6d59f621 blocker (100% CODEX.md 7-class relic cap rows) and 3 new audit findings (CODEX ember 99-stack vs 5-stack passive cap, PARITY hostilityRelief buffer divergence, and 3/3 0-charge free active skills 不蓄能 disclosure)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+
+    // Helper: get the core-benefit cell (col 5 in 7-col relic tables) for any relic id in docs/CODEX.md
+    const benefitCellOf = (id: string): string => {
+      const row = codexLines.find((l) => l.startsWith(`| \`${id}\` |`));
+      expect(row, `[R61-R2] docs/CODEX.md must have a table row for ${id}`).toBeDefined();
+      const cells = row!.split('|').map((c) => c.trim());
+      return cells[5] ?? '';
+    };
+
+    // 1. Blocker A: ALL 7 engine-capped relic classes must disclose their hard caps in docs/CODEX.md 核心增益 column
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'echo_ratio_bonus')) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose +200% / ×3.00 cap`).toMatch(/\+200%|×3\.00/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'self_hp_cost_mult')) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose -75% / ×0.25 cap`).toMatch(/-75%|×0\.25/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'start_charge')) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose 4/4 cap`).toMatch(/4\/4/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'bond_rate_bonus' && x.benefit.value > 0)) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose +50% & 5%–95% cap`).toMatch(/\+50%.*5%[–~-]95%|5%[–~-]95%.*\+50%/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'incoming_damage_mult')) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose -75% / ×0.25 cap`).toMatch(/-75%|×0\.25/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'hostility_delta' && x.benefit.value < 0)) {
+      const cell = benefitCellOf(r.id);
+      expect(cell, `[R61-R2][R63 P2-3] CODEX row ${r.id} must disclose floor-0`).toMatch(/降至\s*0|归零/);
+      expect(cell, `[R61-R2][R63 P2-3] CODEX row ${r.id} must disclose overflow buffer`).toMatch(/缓冲/);
+      expect(cell, `[R61-R2] CODEX row ${r.id} must not claim unconditional 等效`).not.toMatch(/(?<!至多)等效/);
+    }
+    for (const r of CODEX_DATASET.relics.filter(
+      (x) =>
+        x.benefit.type === 'weakness_on_break' ||
+        (x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'weakness'),
+    )) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} 核心增益 must disclose 5-stack weakness cap`).toMatch(/5\s*层|五层/);
+    }
+
+    // 2. New Finding #1 [P1]: docs/CODEX.md must NOT falsely claim ember stack cap is 5 (real stack cap is 99; only passive +6%/stack damage bonus caps at 5 stacks = +30%)
+    expect(codexDoc, '[R61-R2 #1] CODEX must not state unconditional ember 层数上限 `5` 层').not.toContain('`ember` 无隐性自伤送层，层数上限 `5` 层');
+    expect(codexDoc, '[R61-R2 #1] CODEX must distinguish 5-stack passive damage cap vs 99-stack detonate cap').toMatch(/被动增伤上限按\s*`?5`?\s*层计.*99/);
+
+    // 3. New Finding #2 [P1]: docs/PARITY.md §5 must explicitly disclose hostilityRelief overflow buffer non-modeling in tools/balance/sim.ts
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    expect(parityDoc, '[R61-R2 #2] PARITY.md must explicitly disclose hostilityRelief buffer divergence between src/sim and sim.ts').toMatch(/hostilityRelief/);
+    expect(parityDoc, '[R61-R2 #2] PARITY.md must explain sim.ts clamps hostility at 0 without relief buffer').toMatch(/溢出减免|转存缓冲/);
+
+    // 4. New Finding #3 [P2]: Every active cost:none skill with 0 chargeGain (ember_knead, ember_snuff, ember_boil_wave) must disclose 不蓄能 in BOTH skills.ts and CODEX.md (without triggering '充能' prohibition)
+    const zeroChargeFreeActives = CODEX_DATASET.skills.filter(
+      (s) => s.trigger === 'active' && s.cost.type === 'none' && (s.chargeGain ?? 0) === 0,
+    );
+    expect(zeroChargeFreeActives.map((s) => s.id).sort()).toEqual(['ember_boil_wave', 'ember_knead', 'ember_snuff']);
+    for (const sk of zeroChargeFreeActives) {
+      expect(sk.description, `[R61-R2 #3] ${sk.id} description must disclose 不蓄能`).toContain('不蓄能');
+      const skRow = codexLines.find((l) => l.startsWith(`| \`${sk.id}\` |`));
+      expect(skRow, `[R61-R2 #3] CODEX row for ${sk.id} must disclose 不蓄能`).toContain('不蓄能');
+    }
+  });
+
+  it('[R62] closes ca425e40 + f46a3758 drawback/stacking caps (heal_between_floors 0%/70%, negative bond -50%/5%, evade 0–20 & vision -2..+3 + PARITY note), CODEX vulnerable 4-stack & incoming echo rows, UNLOCKS 9-relic wording, ember L91, corrode_ruin 1-stack cost, and ember_kiln [3,5] floor copy', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+
+    const cellsOf = (id: string): readonly string[] => {
+      const row = codexLines.find((l) => l.startsWith(`| \`${id}\` |`));
+      expect(row, `[R62] docs/CODEX.md must have a row for ${id}`).toBeDefined();
+      return row!.split('|').map((c) => c.trim());
+    };
+
+    // 1. [R62-1] heal_between_floors: all 5 positive disclose 70% cap; all 28 negative disclose 0% non-damaging floor (anchored so 10% never false-matches!)
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'heal_between_floors')) {
+      expect(r.benefitText, `[R62-1] positive heal ${r.id} benefitText must disclose 20%/70% cap`).toMatch(/20%.*(?<!\d)70%|(?<!\d)70%.*20%/);
+      expect(cellsOf(r.id)[5] ?? '', `[R62-1] CODEX ${r.id} benefit cell must disclose 20%/70% cap`).toMatch(/20%.*(?<!\d)70%|(?<!\d)70%.*20%/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.drawback.type === 'heal_between_floors')) {
+      expect(r.drawbackText, `[R62-1] negative heal ${r.id} drawbackText must disclose 20%/0% floor`).toMatch(/20%.*(?<!\d)0%|(?<!\d)0%.*20%/);
+      expect(cellsOf(r.id)[6] ?? '', `[R62-1] CODEX ${r.id} drawback cell must disclose 20%/0% floor`).toMatch(/20%.*(?<!\d)0%|(?<!\d)0%.*20%/);
+    }
+
+    // 2. [R62-2] negative bond_rate_bonus drawback: all 19 disclose -50% stack cap & 5% floor + ALL starting_relic unlocks sync
+    for (const r of CODEX_DATASET.relics.filter((x) => x.drawback.type === 'bond_rate_bonus' && x.drawback.value < 0)) {
+      expect(r.drawbackText, `[R62-2] negative bond ${r.id} drawbackText must disclose -50% & 5% floor`).toMatch(/-50%.*(?<!\d)5%|(?<!\d)5%.*-50%/);
+      expect(cellsOf(r.id)[6] ?? '', `[R62-2] CODEX ${r.id} drawback cell must disclose -50% & 5% floor`).toMatch(/-50%.*(?<!\d)5%|(?<!\d)5%.*-50%/);
+    }
+    const relicByIdR62 = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    for (const u of SANCTUARY_UNLOCK_RULES) {
+      if (u.reward.kind !== 'starting_relic') continue;
+      const r = relicByIdR62.get(u.reward.relicId)!;
+      const uRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes(`\`${u.id}\``)) ?? '';
+      if (r.drawback.type === 'bond_rate_bonus' && r.drawback.value < 0) {
+        expect(u.detail, `[R62-R2] unlock ${u.id} must disclose -50% & 5% floor`).toMatch(/-50%.*(?<!\d)5%|(?<!\d)5%.*-50%/);
+        expect(uRow, `[R62-R2] UNLOCKS.md ${u.id} must disclose -50% & 5% floor`).toMatch(/-50%.*(?<!\d)5%|(?<!\d)5%.*-50%/);
+      }
+      if (r.drawback.type === 'heal_between_floors') {
+        expect(u.detail, `[R62-R2] unlock ${u.id} must disclose 20%/0% floor`).toMatch(/20%.*(?<!\d)0%|(?<!\d)0%.*20%/);
+        expect(uRow, `[R62-R2] UNLOCKS.md ${u.id} must disclose 20%/0% floor`).toMatch(/20%.*(?<!\d)0%|(?<!\d)0%.*20%/);
+      }
+      if (r.benefit.type === 'evade_cost_delta' || r.drawback.type === 'evade_cost_delta') {
+        expect(u.detail, `[R62-R2] unlock ${u.id} must disclose 0–20 flee & -2–+3 vision clamps`).toMatch(/0[–~-]20.*-2[–~-]\+3|-2[–~-]\+3.*0[–~-]20/);
+        expect(uRow, `[R62-R2] UNLOCKS.md ${u.id} must disclose 0–20 flee & -2–+3 vision clamps`).toMatch(/0[–~-]20.*-2[–~-]\+3|-2[–~-]\+3.*0[–~-]20/);
+      }
+      if (r.benefit.type === 'echo_ratio_bonus') {
+        expect(u.detail, `[R63 P2-3] unlock ${u.id} must disclose +200% / ×3.00 echo cap`).toMatch(/\+200%|×3\.00/);
+        expect(uRow, `[R63 P2-3] UNLOCKS.md ${u.id} must disclose +200% / ×3.00 echo cap`).toMatch(/\+200%|×3\.00/);
+      }
+    }
+
+    // 3. [R62-3][R63 P2-3] evade_cost_delta (4 relics): disclose 0–20 hostility & -2–+3 vision clamps on the exact evade side + PARITY §5 notes
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'evade_cost_delta' || x.drawback.type === 'evade_cost_delta')) {
+      const isBenefitEvade = r.benefit.type === 'evade_cost_delta';
+      const targetText = isBenefitEvade ? r.benefitText : r.drawbackText;
+      const targetCell = isBenefitEvade ? (cellsOf(r.id)[5] ?? '') : (cellsOf(r.id)[6] ?? '');
+      expect(targetText, `[R62-3][R63 P2-3] evade relic ${r.id} (${isBenefitEvade ? 'benefit' : 'drawback'}) must disclose 0–20 flee & -2–+3 vision clamps`).toMatch(/0[–~-]20.*-2[–~-]\+3|-2[–~-]\+3.*0[–~-]20/);
+      expect(targetCell, `[R62-3][R63 P2-3] CODEX ${r.id} (${isBenefitEvade ? 'benefit' : 'drawback'} col) must disclose 0–20 flee & -2–+3 vision clamps`).toMatch(/0[–~-]20.*-2[–~-]\+3|-2[–~-]\+3.*0[–~-]20/);
+    }
+    expect(parityDoc, '[R62-3] docs/PARITY.md §5 must disclose sim.ts evadeCostBp [0, 2500] (25 vs 20) boundary').toMatch(/evadeCostBp|2500/);
+    expect(parityDoc, '[R62-R2 #3] docs/PARITY.md §5 must disclose max_hp_mult pickup flat-delta vs sim.ts proportional/floor-20 boundary').toMatch(/applyRelicPickupMaxHpMod|max_hp_mult/);
+
+    // 4. [R62-4] ALL 7/7 vulnerable relics disclose 4-stack cap in CODEX.md 核心增益 column (closing relic_serrated_pike)
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'vulnerable')) {
+      expect(cellsOf(r.id)[5] ?? '', `[R62-4] CODEX ${r.id} 核心增益 must disclose 4-stack vulnerable cap`).toMatch(/4\s*层/);
+    }
+
+    // 5. [R62-5] ALL 17/17 incoming_damage_mult > 1 drawback relics disclose 回声 in CODEX.md 核心代价 column
+    for (const r of CODEX_DATASET.relics.filter((x) => x.drawback.type === 'incoming_damage_mult' && x.drawback.value > 1)) {
+      expect(cellsOf(r.id)[6] ?? '', `[R62-5] CODEX ${r.id} 核心代价 must disclose 回声 alongside incoming damage`).toContain('回声');
+    }
+
+    // 5b. [R62-R2 #5] All 3 seal status-bonus relics disclose -4 SPD slow cap + CODEX §9.5 discloses faint-revive 25% [5%, 75%]
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'seal')) {
+      expect(r.benefitText, `[R62-R2 #5] seal relic ${r.id} must disclose -4 SPD cap`).toMatch(/-4\s*速/);
+      expect(cellsOf(r.id)[5] ?? '', `[R62-R2 #5] CODEX ${r.id} must disclose -4 SPD cap`).toMatch(/-4\s*速/);
+    }
+    expect(codexDoc, '[R62-R2 #5] CODEX §9.5 must disclose faint-revive 25% base clamped to 5%–75%').toMatch(/25%.*5%[–~-]75%/);
+
+    // 6. [R62-6] docs/UNLOCKS.md:12 must not falsely claim 9 件机制零重叠
+    expect(unlocksDoc, '[R62-6] UNLOCKS.md must not claim 9 件机制零重叠').not.toContain('9 件机制零重叠');
+    expect(unlocksDoc, '[R62-6] UNLOCKS.md must accurately describe 9 件「收益 × 代价」构筑组合零重叠（覆盖 8 类正向机制）').toContain('覆盖 8 类正向机制');
+
+    // 7. [R62-7] docs/CODEX.md:91 must not have residual ember 上限 `5` 层 without 99-stack detonate distinction
+    expect(codexDoc, '[R62-7] CODEX L91 must not state bare 每层 `+6%` 增伤、上限 `5` 层').not.toContain('每层 `+6%` 增伤、上限 `5` 层');
+
+    // 8. [R62-8] corrode_ruin playstyleTip 1-stack cost & CODEX ember_kiln [3, 5] floor accuracy
+    const ruin = CODEX_DATASET.species.find((s) => s.id === 'corrode_ruin')!;
+    expect(ruin.playstyleTip, '[R62-8] corrode_ruin playstyleTip must disclose 1-stack cost instead of 留蚀不清空').not.toContain('留蚀不清空');
+    expect(ruin.playstyleTip, '[R62-8] corrode_ruin playstyleTip must say 各仅耗 1 层留蚀').toContain('各仅耗 1 层留蚀');
+    expect(codexDoc, '[R62-8] CODEX ember_kiln row must cite 第 3 层首领战或第 5 层遭遇中 (not F4)').not.toContain('深入第 3 层及以下后控血');
+    expect(codexDoc, '[R62-8] CODEX ember_kiln row must accurately cite [3, 5]').toContain('第 3 层首领战或第 5 层遭遇中');
+  });
+
+  it('[R63] closes bad013bf 4xP1 + 3xP2 findings: damage_mult [×0.25, ×3.00] clamp + engine proof, rewardRelicChoices & 4 sim.ts PARITY boundaries, corrode 60% / ember 5-vs-99 relics, CODEX sameClanCount & beacon_brazier, affix bonusTag/clanAffinity metadata docs, and 1-stack charge_lock EOT decay', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    const typesSrc = readFileSync(resolve(process.cwd(), 'src/data/types.ts'), 'utf8');
+
+    const cellsOf = (id: string): readonly string[] => {
+      const row = codexLines.find((l) => l.startsWith(`| \`${id}\` |`));
+      expect(row, `[R63] docs/CODEX.md must have a row for ${id}`).toBeDefined();
+      return row!.split('|').map((c) => c.trim());
+    };
+
+    // 1. [R63 P1-1] Engine proof: live resolveAttackerRelicModifiers clamps additive damage_mult strictly to [2500, 30000] ([×0.25, ×3.00])
+    const probeRun = createRun(10001, {
+      starterParty: [{ speciesId: 'corrode_abyss' }],
+      content: CONTENT_PACK,
+    });
+    const corrodeWaterAttacker = probeRun.party.members[0]!;
+    const posOverflowRelics = [
+      'relic_spring_huang',
+      'relic_abyss_halberd',
+      'relic_frost_ewer',
+      'relic_verdigris_axe',
+      'relic_abyss_inkstone',
+      'relic_verdigris_dagger',
+    ].map((id) => ({ id, charges: 0, maxCharges: 0, triggeredCount: 0, active: true }));
+    const posMods = resolveAttackerRelicModifiers(posOverflowRelics, corrodeWaterAttacker, 'water', CONTENT_PACK);
+    expect(posMods.offenseBp, '[R63 P1-1] 6 water/corrode damage_mult relics (+221% raw) must clamp at 30000 (×3.00)').toBe(30000);
+    expect(posMods.detonateOffenseBp, '[R63 P1-1] detonateOffenseBp must also clamp at 30000 (×3.00)').toBe(30000);
+
+    const negOverflowRelics = CODEX_DATASET.relics
+      .filter((r) => r.drawback.type === 'damage_mult' && r.drawback.value < 1)
+      .sort((a, b) => a.drawback.value - b.drawback.value)
+      .slice(0, 7)
+      .map((r) => ({ id: r.id, charges: 0, maxCharges: 0, triggeredCount: 0, active: true }));
+    const negMods = resolveAttackerRelicModifiers(negOverflowRelics, corrodeWaterAttacker, 'water', CONTENT_PACK);
+    expect(negMods.offenseBp, '[R63 P1-1] 7 strongest negative damage_mult relics (-77%+ raw) must clamp at 2500 (×0.25)').toBe(2500);
+
+    // All 31 positive & 14 negative damage_mult relics disclose +200%/×3.00 and -75%/×0.25 in relics.ts, CODEX.md, unlocks.ts, UNLOCKS.md
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'damage_mult' && x.benefit.value > 1)) {
+      expect(r.benefitText, `[R63 P1-1] positive damage_mult ${r.id} benefitText must disclose +200% / ×3.00 clamp`).toMatch(/\+200%|×3\.00/);
+      expect(cellsOf(r.id)[5] ?? '', `[R63 P1-1] CODEX ${r.id} benefit col must disclose +200% / ×3.00 clamp`).toMatch(/\+200%|×3\.00/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.drawback.type === 'damage_mult' && x.drawback.value < 1)) {
+      expect(r.drawbackText, `[R63 P1-1] negative damage_mult ${r.id} drawbackText must disclose -75% / ×0.25 clamp`).toMatch(/-75%|×0\.25/);
+      expect(cellsOf(r.id)[6] ?? '', `[R63 P1-1] CODEX ${r.id} drawback col must disclose -75% / ×0\.25 clamp`).toMatch(/-75%|×0\.25/);
+    }
+    const relicByIdR63 = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    for (const u of SANCTUARY_UNLOCK_RULES) {
+      if (u.reward.kind !== 'starting_relic') continue;
+      const r = relicByIdR63.get(u.reward.relicId)!;
+      const uRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes(`\`${u.id}\``)) ?? '';
+      if (r.benefit.type === 'damage_mult' && r.benefit.value > 1) {
+        expect(u.detail, `[R63 P1-1] unlock ${u.id} must disclose +200% / ×3.00 clamp`).toMatch(/\+200%|×3\.00/);
+        expect(uRow, `[R63 P1-1] UNLOCKS.md ${u.id} must disclose +200% / ×3.00 clamp`).toMatch(/\+200%|×3\.00/);
+      }
+      if (r.drawback.type === 'damage_mult' && r.drawback.value < 1) {
+        expect(u.detail, `[R63 P1-1] unlock ${u.id} must disclose -75% / ×0.25 clamp`).toMatch(/-75%|×0\.25/);
+        expect(uRow, `[R63 P1-1] UNLOCKS.md ${u.id} must disclose -75% / ×0.25 clamp`).toMatch(/-75%|×0\.25/);
+      }
+    }
+    expect(codexDoc, '[R63 P1-1] CODEX §9.5 must mention damage_mult ×0.25–×3.00 stacking clamp').toMatch(/伤害(?:倍率|增减).*×0\.25.*×3\.00|伤害(?:倍率|增减).*-75%.*\+200%/);
+    expect(parityDoc, '[R63 P1-1] PARITY §5 must disclose sim.ts multiplicative unclamped damage_mult / incoming_damage_mult stacking').toMatch(/damage_mult.*(?:乘算|无上限)|(?:乘算|无上限).*damage_mult/);
+    expect(parityDoc, '[R63-R2] PARITY §5 must NOT falsely lump self_hp_cost_mult into [2500, 30000] / 无上限').not.toContain('（含 `self_hp_cost_mult`）');
+    expect(parityDoc, '[R63-R2] PARITY §5 must separately document self_hp_cost_mult [2500, 20000] clamp in both src/sim and sim.ts:945').toMatch(/self_hp_cost_mult[^\n]*20000/);
+
+    // 2. [R63 P1-2] rewardRelicChoices parity & CODEX encounter table clarification
+    expect(parityDoc, '[R63 P1-2] PARITY §5 must disclose rewardRelicChoices (sim.ts F1-F3 normal drops vs src/sim elite/boss-only + shrine economy)').toMatch(/rewardRelicChoices/);
+    const encounterRewardHeaderLines = codexLines.filter((l) => l.includes('撤退 / 遗物选数'));
+    expect(encounterRewardHeaderLines.length).toBeGreaterThanOrEqual(6);
+    for (const hdr of encounterRewardHeaderLines) {
+      expect(hdr, '[R63 P1-2] CODEX encounter table header must clarify 遗物选数 is sim.ts-only').toContain('sim.ts');
+    }
+
+    // 3. [R63 P1-3] All corrode (60% DEF shred cap; no false 腐渊引爆上限) & ember (5-stack passive +30% vs 99-stack detonate) relics
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'corrode')) {
+      expect(r.benefitText, `[R63 P1-3] corrode relic ${r.id} must disclose 60% DEF shred cap`).toMatch(/60%.*削甲|削甲.*60%/);
+      expect(cellsOf(r.id)[5] ?? '', `[R63 P1-3] CODEX ${r.id} benefit col must disclose 60% DEF shred cap`).toMatch(/60%.*削甲|削甲.*60%/);
+    }
+    const stillIncense = relicByIdR63.get('relic_still_incense')!;
+    expect(stillIncense.benefitText, '[R63 P1-3] relic_still_incense must not falsely claim 腐渊引爆上限').not.toContain('腐渊引爆上限');
+    expect(cellsOf('relic_still_incense')[5] ?? '', '[R63 P1-3] CODEX relic_still_incense must not falsely claim 腐渊引爆上限').not.toContain('腐渊引爆上限');
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'ember')) {
+      expect(r.benefitText, `[R63 P1-3] ember relic ${r.id} must distinguish 5-stack passive (+30%) vs 99-stack detonate`).toMatch(/(?<!\d)5\s*层.*99\s*层|99\s*层.*(?<!\d)5\s*层/);
+      expect(cellsOf(r.id)[5] ?? '', `[R63 P1-3] CODEX ${r.id} benefit col must distinguish 5-stack passive (+30%) vs 99-stack detonate`).toMatch(/(?<!\d)5\s*层.*99\s*层|99\s*层.*(?<!\d)5\s*层/);
+    }
+
+    // 4. [R63 P1-4] CODEX sameClanCount living-only, beacon_brazier conditional 4/4, and 4 additional sim.ts PARITY §5 boundaries
+    const sameClanLine = codexLines.find((l) => l.includes('队内同族系数')) ?? '';
+    expect(sameClanLine, '[R63 P1-4] CODEX sameClanCount must specify living (存活) allies only').toMatch(/存活/);
+    expect(cellsOf('relic_beacon_brazier')[5] ?? '', '[R63 P1-4] CODEX relic_beacon_brazier must not claim unconditional 起手 4/4').not.toContain('（起手 4/4');
+    expect(cellsOf('relic_beacon_brazier')[5] ?? '', '[R63 P1-4] CODEX relic_beacon_brazier must state 含首战基础 1 点可达 4/4').toContain('含首战基础 1 点可达 4/4');
+    expect(parityDoc, '[R63 P1-4] PARITY §5 must disclose heal_between_floors sim.ts 22% [0%,65%] living-only vs src/sim 20% [0%,70%] + 25% revive').toMatch(/heal_between_floors.*22%.*65%|22%.*65%.*heal_between_floors/);
+    expect(parityDoc, '[R63 P1-4] PARITY §5 must disclose bond_rate_bonus sim.ts unclamped vs src/sim ±50% clamp').toMatch(/bond_rate_bonus.*±50%|±50%.*bond_rate_bonus/);
+    expect(parityDoc, '[R63 P1-4][R63-R2] PARITY §5 must disclose start_charge carry-over/4/4 vs sim.ts reset').toMatch(/start_charge[^\n]*(?:继承|4\/4)[^\n]*(?:重置|归零)|start_charge[^\n]*(?:重置|归零)[^\n]*(?:继承|4\/4)/);
+    expect(parityDoc, '[R63 P1-4] PARITY §5 must disclose sameClanCount living-only vs sim.ts full squad').toMatch(/sameClanCount.*存活|存活.*sameClanCount/);
+
+    // 5. [R63 P2-1] Document inert affix bonusTag values & CONTENT_PACK.affixes[].clanAffinity catalog metadata clearly
+    expect(typesSrc, '[R63 P2-1] src/data/types.ts AffixDef.bonusTag JSDoc must document that only guard & bond are mechanical').toMatch(/guard.*bond.*元数据|仅.*guard.*bond/);
+    expect(codexDoc, '[R63 P2-1] CODEX.md must document non-guard/bond bonusTag & clanAffinity as descriptive catalog metadata').toMatch(/clanAffinity/);
+
+    // 6. [R63 P2-2] Every 1-stack charge_lock skill must disclose end-of-turn decay / current-turn lock in skills.ts and CODEX.md
+    const oneStackLockSkills = CODEX_DATASET.skills.filter((sk) =>
+      sk.effects.some(
+        (e) => e.kind === 'apply_status' && e.status !== undefined && e.status.statusId === 'charge_lock' && e.status.stacks === 1,
+      ),
+    );
+    expect(oneStackLockSkills.length).toBeGreaterThanOrEqual(4);
+    for (const sk of oneStackLockSkills) {
+      expect(sk.description, `[R63 P2-2] 1-stack charge_lock skill ${sk.id} must disclose turn-end decay / current-turn scope`).toMatch(/回合末衰减|阻本回合/);
+      const skRow = codexLines.find((l) => l.startsWith(`| \`${sk.id}\` |`)) ?? '';
+      expect(skRow, `[R63 P2-2] CODEX row for ${sk.id} must disclose turn-end decay / current-turn scope`).toMatch(/回合末衰减|阻本回合/);
+    }
+  });
+
+  it('[R64] closes f91eb6c2 4xP1 + 1xP2 findings: false detonation/vulnerable stack caps, incoming_damage_mult +200%/x3.00 cap + boss ult scope, 4 PARITY sim.ts divergences, serrated_pike/mist_lantern contradictory burst tags, and affix guard bench-wide & bond shared ±50% cap', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    const cellsOf = (id: string): readonly string[] => {
+      const row = codexLines.find((l) => l.startsWith(`| \`${id}\` |`));
+      expect(row, `[R64] docs/CODEX.md must have a row for ${id}`).toBeDefined();
+      return row!.split('|').map((c) => c.trim());
+    };
+
+    // 1. [R64 F1] Live engine proof: seal/echo/vulnerable stack to 99 (no 4-stack storage cap on vulnerable; EOT decays -1)
+    const probeRun = createRun(10001, {
+      starterParty: [
+        { speciesId: 'corrode_abyss', affixes: ['affix_gentle_aura'] },
+        { speciesId: 'seal_stele', affixes: ['affix_stone_shell'] },
+      ],
+      content: CONTENT_PACK,
+    });
+    const sampleUnit = probeRun.party.members[0]!;
+    expect(addStatusStacks(sampleUnit, 'seal', 12).totalStacks, '[R64 F1] seal stacks beyond 6 up to 99').toBe(12);
+    expect(addStatusStacks(sampleUnit, 'echo', 12).totalStacks, '[R64 F1] echo stacks beyond 6 up to 99').toBe(12);
+    const vuln6 = addStatusStacks(sampleUnit, 'vulnerable', 6);
+    expect(vuln6.totalStacks, '[R64 F1] vulnerable stores 6 stacks (not capped at 4)').toBe(6);
+    expect(getStatusStacks(decayTransientStatuses(vuln6.updatedUnit), 'vulnerable'), '[R64 F1] vulnerable decays 6 -> 5 after 1 EOT (still full +48%)').toBe(5);
+
+    // No false detonation/shield caps on seal_scepter, bronze_chimes, hanging_chime; vulnerable distinguishes 4-stack +48% vs 99-stack storage
+    expect(relicById.get('relic_seal_scepter')!.benefitText, '[R64 F1] relic_seal_scepter must not claim nonexistent 引印/吸盾上限').not.toMatch(/引印.*上限|吸盾上限/);
+    expect(cellsOf('relic_seal_scepter')[5] ?? '', '[R64 F1] CODEX relic_seal_scepter must not claim nonexistent 引印/吸盾上限').not.toMatch(/引印.*上限|吸盾上限/);
+    expect(relicById.get('relic_bronze_chimes')!.benefitText, '[R64 F1] relic_bronze_chimes must not claim nonexistent 收官上限').not.toMatch(/收官上限|引爆上限/);
+    expect(cellsOf('relic_bronze_chimes')[5] ?? '', '[R64 F1] CODEX relic_bronze_chimes must not claim nonexistent 收官上限').not.toMatch(/收官上限|引爆上限/);
+    expect(cellsOf('relic_hanging_chime')[7] ?? '', '[R64 F1] CODEX relic_hanging_chime must not claim nonexistent 印记引爆上限').not.toContain('印记引爆上限');
+    expect(relicById.get('relic_notched_awl')!.benefitText, '[R64 F1] relic_notched_awl must not imply vulnerable stacks cap at 4 (至多叠至 4 层)').not.toContain('至多叠至 4 层');
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'vulnerable')) {
+      expect(r.benefitText, `[R64 F1] vulnerable relic ${r.id} must distinguish 4-stack +48% cap vs 99-stack storage`).toMatch(/(?<!\d)4\s*层.*99\s*层|99\s*层.*(?<!\d)4\s*层/);
+      expect(r.benefitText, `[R64-R2][R64-R3] vulnerable relic ${r.id} must not repeat redundant double 4-stack cap prose`).not.toMatch(/4\s*层.*4\s*层/);
+      expect(cellsOf(r.id)[5] ?? '', `[R64 F1] CODEX ${r.id} must distinguish 4-stack +48% cap vs 99-stack storage`).toMatch(/(?<!\d)4\s*层.*99\s*层|99\s*层.*(?<!\d)4\s*层/);
+      expect(cellsOf(r.id)[5] ?? '', `[R64-R3] CODEX ${r.id} must not repeat redundant double 4-stack cap prose`).not.toMatch(/4\s*层.*4\s*层/);
+    }
+    const vulnRuleLine = codexLines.find((l) => l.startsWith('| `vulnerable` |')) ?? '';
+    expect(vulnRuleLine, '[R64 F1] CODEX §3.5 vulnerable rule must note 99-stack storage beyond 4-stack +48% amp cap').toMatch(/`?99`?\s*层/);
+
+    // 2. [R64 F2] Symmetric incoming_damage_mult > 1 stacking cap (+200% / ×3.00, enemy/boss ult/echo, excl. corrode) + engine proof
+    const stackedIncRelics = [
+      ...CODEX_DATASET.relics.filter((r) => r.drawback.type === 'incoming_damage_mult' && r.drawback.value > 1),
+      ...CODEX_DATASET.relics.filter((r) => r.drawback.type === 'incoming_damage_mult' && r.drawback.value > 1),
+    ].map((r) => ({ id: r.id, charges: 0, maxCharges: 0, triggeredCount: 0, active: true }));
+    const incProfile = computeRelicCombatProfile(stackedIncRelics, probeRun.party, CONTENT_PACK);
+    expect(incProfile.defenseBp, '[R64 F2] stacked incoming_damage_mult > 1 must clamp defenseBp at 30000 (×3.00)').toBe(30000);
+    expect(codexDoc, '[R64 F2] CODEX §9.5 must state full 承伤倍率 -75%–+200%（×0.25–×3.00） range').toMatch(/承伤倍率[^\n]*-75%[–~-]\+200%[^\n]*×0\.25[–~-]×3\.00/);
+    for (const r of CODEX_DATASET.relics.filter((x) => x.drawback.type === 'incoming_damage_mult' && x.drawback.value > 1)) {
+      expect(r.drawbackText, `[R64 F2] incoming_damage_mult > 1 ${r.id} drawbackText must disclose +200% / ×3.00 cap`).toMatch(/\+200%|×3\.00/);
+      expect(cellsOf(r.id)[6] ?? '', `[R64 F2] CODEX ${r.id} drawback col must disclose +200% / ×3.00 cap`).toMatch(/\+200%|×3\.00/);
+    }
+
+    // 3. [R64 F3] Four additional sim.ts vs src/sim divergences disclosed in docs/PARITY.md §5
+    expect(parityDoc, '[R64 F3] PARITY §5 must disclose sim.ts uncapped charge vs src/sim maxCharge=4').toMatch(/start_charge[^\n]*无[^\n]*上限|charge[^\n]*无\s*4\/4\s*上限/);
+    expect(parityDoc, '[R64 F3] PARITY §5 must disclose sim.ts active-only EOT vs src/sim bench corrode/decay/cooldowns').toMatch(/备战席[^\n]*腐蚀|processEndOfTurnEffects[^\n]*备战席/);
+    expect(parityDoc, '[R64 F3] PARITY §5 must disclose sim.ts 2-affix floor (24/4) vs src/sim (1/1)').toMatch(/baseAtk|保底\s*`?4`?[^\n]*保底\s*`?1`?/);
+    expect(parityDoc, '[R64 F3] PARITY §5 must disclose relicSynergyMode not modeled in sim.ts').toMatch(/relicSynergyMode/);
+
+    // 4. [R64 F4] Remove contradictory burst tag from unlocked multi-canonical-tag -damage_mult relics (serrated_pike & mist_lantern)
+    expect(relicById.get('relic_serrated_pike')!.synergyTags, '[R64 F4] -damage_mult relic_serrated_pike must not carry burst tag').not.toContain('burst');
+    expect(relicById.get('relic_serrated_pike')!.synergyTags, '[R64 F4] relic_serrated_pike must retain canonical breaker tag').toContain('breaker');
+    expect(relicById.get('relic_mist_lantern')!.synergyTags, '[R64 F4] -damage_mult relic_mist_lantern must not carry burst tag').not.toContain('burst');
+    expect(relicById.get('relic_mist_lantern')!.synergyTags, '[R64 F4] relic_mist_lantern must retain canonical echo tag').toContain('echo');
+
+    // 5. [R64 F5] Affix bond shared ±50% cap with relics & guard bench-wide +6 shield scope + engine proofs + CODEX rare speed floor 8..20
+    const affixOnlyBondProfile = computeRelicCombatProfile([], probeRun.party, CONTENT_PACK);
+    expect(affixOnlyBondProfile.pactBonusBp, '[R64 F5][R64-R3] active affix_gentle_aura alone contributes +500bp pactBonusBp').toBe(500);
+    const threeBondRelics = CODEX_DATASET.relics
+      .filter((r) => r.benefit.type === 'bond_rate_bonus' && r.benefit.value > 0)
+      .slice(0, 3)
+      .map((r) => ({ id: r.id, charges: 0, maxCharges: 0, triggeredCount: 0, active: true }));
+    const bondProfile = computeRelicCombatProfile(threeBondRelics, probeRun.party, CONTENT_PACK);
+    expect(bondProfile.pactBonusBp, '[R64 F5] 3 positive bond relics + active affix_gentle_aura (+500bp) must clamp at shared 5000bp cap').toBe(5000);
+    const benchBefore = probeRun.party.members[1]!.shield;
+    const startHooks = applyBattleStartRelicAndAffixHooks({
+      party: probeRun.party,
+      enemies: [],
+      relics: [],
+      events: [],
+      content: CONTENT_PACK,
+    });
+    expect(startHooks.party.members[1]!.shield - benchBefore, '[R64 F5] benched ally carrying guard affix_stone_shell must gain +6 shield at battle start').toBe(6);
+
+    for (const a of CODEX_DATASET.affixes.filter((x) => x.bonusTag === 'guard')) {
+      expect(a.description, `[R64 F5][R64-R2] guard affix ${a.id} must attach （含备战席） directly next to 护盾`).toMatch(/护盾（含备战席）/);
+    }
+    for (const a of CODEX_DATASET.affixes.filter((x) => x.bonusTag === 'bond')) {
+      expect(a.description, `[R64 F5][R64-R2] bond affix ${a.id} must attach （与遗物共用 ±50% 结契加成上限） directly next to +5%`).toMatch(/\+5%（与遗物共用\s*±50%\s*结契加成上限）/);
+    }
+    expect(codexDoc, '[R64 F5] CODEX §10.2 affix note must disclose guard bench-wide scope & bond shared ±50% cap').toMatch(/含备战[^\n]*±50%|±50%[^\n]*含备战/);
+    expect(codexDoc, '[R64 Bonus] CODEX §5.1 rare speed range must reflect actual min speed 8..20 (not 7..20)').not.toContain('速度 `7..20`');
+  });
+
+  it('[R65] enforces all 6/6 f6c6948a audit findings (seal_gouge kit trim, echo_wind same-EOT front-target proof, 6/6 positive DR boss-ult/non-corrode symmetry, threshold_buckler < amber_chime, night_lantern echo tag, 96/96 affixes & 150/150 encounters CODEX sync)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const cellsOf = (id: string): string[] => {
+      const line = codexLines.find((l) => l.startsWith(`| \`${id}\` |`)) ?? '';
+      return line.split('|').map((c) => c.trim());
+    };
+
+    // 1. [R65 F1/P1] seal_gouge exclusive skills trimmed (remove out-of-role heal:4 & strip 16->13 on zero-cost seal_chisel_cut; strip 16->12 on seal_carve_rift)
+    const chiselCut = skillById.get('seal_chisel_cut')!;
+    const carveRift = skillById.get('seal_carve_rift')!;
+    const gouge = speciesById.get('seal_gouge')!;
+    expect(
+      chiselCut.effects.some((e) => e.kind === 'heal'),
+      '[R65 F1] seal_chisel_cut must not pack out-of-role self-heal on a zero-cost generator',
+    ).toBe(false);
+    expect(chiselCut.tags, '[R65 F1] seal_chisel_cut tags must drop heal after heal removal').not.toContain('heal');
+    expect(chiselCut.effects.find((e) => e.kind === 'strip_shield')?.power, '[R65 F1] seal_chisel_cut strip_shield trimmed 16->13').toBe(13);
+    expect(chiselCut.description, '[R65 F1] seal_chisel_cut description must drop 自愈/回 4 血 and match 剥 13 盾').not.toMatch(/自愈|回\s*4\s*血/);
+    expect(chiselCut.description, '[R65 F1] seal_chisel_cut description must match 剥 13 盾').toContain('剥 13 盾');
+    expect(carveRift.effects.find((e) => e.kind === 'strip_shield')?.power, '[R65 F1] seal_carve_rift strip_shield trimmed 16->12').toBe(12);
+    expect(carveRift.description, '[R65 F1] seal_carve_rift description must match 剥 12 盾').toContain('剥 12 盾');
+    expect(gouge.playstyleTip, '[R65 F1] seal_gouge playstyleTip must sync 剥 12/13 盾 and drop 回 4 血').not.toContain('回 4 血');
+    expect(gouge.playstyleTip, '[R65 F1] seal_gouge playstyleTip must sync 剥 12 盾 & 剥 13 盾').toContain('剥 12 盾');
+    expect(gouge.playstyleTip, '[R65 F1] seal_gouge playstyleTip must sync 剥 13 盾').toContain('剥 13 盾');
+    expect(cellsOf('seal_chisel_cut')[8] ?? '', '[R65 F1] CODEX seal_chisel_cut synced').toContain('剥 13 盾');
+    expect(cellsOf('seal_carve_rift')[8] ?? '', '[R65 F1] CODEX seal_carve_rift synced').toContain('剥 12 盾');
+
+    // 2. [R65 F2/P1] echo_wind & CODEX pending_echo target rule + live src/sim dischargePendingEcho proof
+    const echoWind = skillById.get('echo_wind')!;
+    expect(echoWind.description, '[R65 F2] echo_wind must NOT falsely promise 换阵释放').not.toMatch(/回合末\/换阵|换阵释放/);
+    expect(echoWind.description, '[R65 F2] echo_wind must state same-EOT immediate discharge onto first living enemy').toMatch(/当回合末立刻结算[^\n]*首位存活目标/);
+    expect(cellsOf('echo_wind')[8] ?? '', '[R65 F2] CODEX echo_wind row must disclose immediate same-EOT front discharge').toMatch(/当回合末立刻结算[^\n]*首位存活/);
+    const echoRuleLine = codexLines.find((l) => l.startsWith('| `echo` |')) ?? '';
+    expect(echoRuleLine, '[R65 F2] CODEX §3.5 echo rule must disclose first living enemy target & on_turn_end same-EOT discharge').toMatch(/首位存活目标/);
+
+    // Live src/sim proof: pending_echo always discharges onto enemy[0] (first living enemy) and zeroes STATUS_PENDING_ECHO
+    const echoProbeRun = createRun(42, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    const echoActive = setStatusStacks(echoProbeRun.party.members[0]!, STATUS_PENDING_ECHO, 10);
+    const enemyFront = createEnemyCreatureFromSlot({ speciesId: 'seal_stele', row: 'front', levelScaleBp: 5000 }, 0, 1, CONTENT_PACK);
+    const enemyBack = createEnemyCreatureFromSlot({ speciesId: 'corrode_moss', row: 'back', levelScaleBp: 5000 }, 1, 1, CONTENT_PACK);
+    const frontHpBefore = enemyFront.hp + enemyFront.shield;
+    const backHpBefore = enemyBack.hp + enemyBack.shield;
+    const echoDis = dischargePendingEcho({
+      sourceSide: 'player',
+      sourceIndex: 0,
+      partyMembers: [echoActive, echoProbeRun.party.members[1]!, echoProbeRun.party.members[2]!],
+      activeIndex: 0,
+      enemies: [enemyFront, enemyBack],
+      enemyShieldBroken: false,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+    expect(echoDis.discharged, '[R65 F2] dischargePendingEcho discharges queued echo').toBe(true);
+    expect(getStatusStacks(echoDis.partyMembers[0]!, STATUS_PENDING_ECHO), '[R65 F2] pending_echo is cleared to 0 immediately').toBe(0);
+    expect(echoDis.enemies[0]!.hp + echoDis.enemies[0]!.shield, '[R65 F2] pending_echo hits first living enemy (front)').toBeLessThan(frontHpBefore);
+    expect(echoDis.enemies[1]!.hp + echoDis.enemies[1]!.shield, '[R65 F2] pending_echo does NOT hit back-row enemy while front is alive').toBe(backHpBefore);
+
+    // 3. [R65 F3/P1] All 6/6 positive incoming_damage_mult < 1 relics symmetrically disclose Boss Ult & non-corrode + engine floor proof
+    const posDrRelics = CODEX_DATASET.relics.filter((r) => r.benefit.type === 'incoming_damage_mult' && r.benefit.value < 1);
+    expect(posDrRelics.length, '[R65 F3] exact 6 positive incoming_damage_mult < 1 relics').toBe(6);
+    const stackedDrRelics = [...posDrRelics, ...posDrRelics, ...posDrRelics, ...posDrRelics].map((r) => ({
+      id: r.id,
+      charges: 0,
+      maxCharges: 0,
+      triggeredCount: 0,
+      active: true,
+    }));
+    const drProfile = computeRelicCombatProfile(stackedDrRelics, echoProbeRun.party, CONTENT_PACK);
+    expect(drProfile.defenseBp, '[R65 F3] stacked positive incoming_damage_mult < 1 clamps defenseBp at 2500 (-75% / ×0.25)').toBe(2500);
+    for (const r of posDrRelics) {
+      expect(r.benefitText, `[R65 F3] positive DR ${r.id} benefitText must disclose 首领绝技 & 不含腐蚀`).toMatch(/首领绝技[^\n]*不含腐蚀|不含腐蚀[^\n]*首领绝技/);
+      expect(cellsOf(r.id)[5] ?? '', `[R65 F3] CODEX ${r.id} benefit col must disclose 首领绝技 & 不含腐蚀`).toMatch(/首领绝技[^\n]*不含腐蚀|不含腐蚀[^\n]*首领绝技/);
+    }
+
+    // 4. [R65 F4/P1] Common relic_threshold_buckler no longer numerically dominates Common relic_amber_chime
+    const thresholdBuckler = relicById.get('relic_threshold_buckler')!;
+    const amberChime = relicById.get('relic_amber_chime')!;
+    expect(
+      thresholdBuckler.benefit.value,
+      '[R65 F4] Common relic_threshold_buckler echo bonus (0.38) must sit strictly below Common relic_amber_chime (0.45)',
+    ).toBeLessThan(amberChime.benefit.value);
+    expect(thresholdBuckler.drawback, '[R65 F4] relic_threshold_buckler max_hp_mult tradeoff calibrated').toEqual({
+      type: 'max_hp_mult',
+      value: 0.97,
+    });
+    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4] CODEX relic_threshold_buckler synced to +38%').toContain('+38%');
+    expect(cellsOf('relic_threshold_buckler')[6] ?? '', '[R65 F4] CODEX relic_threshold_buckler synced to -3%').toContain('-3%');
+    expect(cellsOf('relic_amber_chime')[5] ?? '', '[R65 F4] CODEX relic_amber_chime synced to 45%').toContain('45%');
+
+    // 5. [R65 F5/P2] Zero-sustain explore relic_night_lantern drops contradictory sustain tag for echo (matching relic_shadow_compass)
+    const nightLantern = relicById.get('relic_night_lantern')!;
+    expect(nightLantern.synergyTags, '[R65 F5] relic_night_lantern must not carry contradictory sustain tag').not.toContain('sustain');
+    expect(nightLantern.synergyTags, '[R65 F5] relic_night_lantern carries canonical echo tag matching shadow_compass').toContain('echo');
+    expect(cellsOf('relic_night_lantern')[7] ?? '', '[R65 F5] CODEX relic_night_lantern synergy tags synced').not.toContain('sustain');
+    expect(cellsOf('relic_night_lantern')[7] ?? '', '[R65 F5] CODEX relic_night_lantern synergy tags synced to echo').toContain('echo');
+
+    // 6. [R65 F6/P2 + R65-R2] docs/CODEX.md achieves genuine 100% ID & semantic accuracy across all 96/96 affixes & 150/150 encounters
+    const missingAffixes = CODEX_DATASET.affixes.filter((a) => !codexDoc.includes(`\`${a.id}\``)).map((a) => a.id);
+    const missingEncounters = CODEX_DATASET.encounters.filter((e) => !codexDoc.includes(`\`${e.id}\``)).map((e) => e.id);
+    expect(missingAffixes, '[R65 F6] docs/CODEX.md must cover 96/96 affix IDs').toEqual([]);
+    expect(missingEncounters, '[R65 F6] docs/CODEX.md must cover 150/150 encounter IDs').toEqual([]);
+    expect(codexDoc, '[R65-R2] docs/CODEX.md must contain zero undefined or NaN template artifacts').not.toMatch(/\b(?:undefined|NaN)\b/);
+    const sec96Start = codexDoc.indexOf('### 9.6 ');
+    const sec97Start = codexDoc.indexOf('### 9.7 ');
+    const sec10Start = codexDoc.indexOf('## 十、');
+    expect(sec96Start).toBeGreaterThan(0);
+    expect(sec97Start).toBeGreaterThan(sec96Start);
+    expect(sec10Start).toBeGreaterThan(sec97Start);
+    const sec96 = codexDoc.slice(sec96Start, sec97Start);
+    const sec97 = codexDoc.slice(sec97Start, sec10Start);
+    expect(sec96, '[R65-R2] CODEX §9.6 must not mislabel bonusStatus triggers as 回合末').not.toContain('回合末');
+    for (const a of CODEX_DATASET.affixes.slice(0, 60)) {
+      const cells = cellsOf(a.id);
+      const hookCol = cells[5] ?? '';
+      if (a.bonusStatus !== undefined) {
+        expect(hookCol, `[R65-R2] CODEX §9.6 ${a.id} must cite \`${a.bonusStatus}\`（首挂 +1）`).toContain(`\`${a.bonusStatus}\`（首挂 +1）`);
+      }
+      if (a.bonusTag === 'guard') {
+        expect(hookCol, `[R65-R2] CODEX §9.6 guard affix ${a.id} must note 开场 +6 盾`).toContain('开场 +6 盾');
+      }
+      if (a.bonusTag === 'bond') {
+        expect(hookCol, `[R65-R2] CODEX §9.6 bond affix ${a.id} must note 在场结契 +5%`).toContain('在场结契 +5%');
+      }
+    }
+    expect(
+      sec97,
+      '[R65-R2] CODEX §9.7 header must include live-vs-sim disclaimer 遗物选数（sim.ts 口径；实机普通房不掉落）',
+    ).toContain('遗物选数（sim.ts 口径；实机普通房不掉落）');
+  });
+
+  it('[R66 + R66-R2] closes 3xP1 copy/engine gaps (ember_bath & CODEX §3.4/§3.5/§4 ember clan-gate proof, 9/9 zero-charge active 不蓄能, 9/9 on_turn_end 待命不触发) and preserves cross-team-locked relic_corrode_censer breaker tag', () => {
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const cellsOf = (id: string): string[] => {
+      const row = codexLines.find((l) => l.startsWith(`| \`${id}\` |`));
+      expect(row, `[R66] docs/CODEX.md missing row for ${id}`).toBeDefined();
+      return row!.split('|').map((c) => c.trim());
+    };
+
+    // 1. [R66 F1/P1] Live src/sim/battle/damage.ts:158 proof: ember passive +6%/stack & low-HP bonus strictly require attackerClan === 'ember' || skillClan === 'ember'
+    const nonEmber0 = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'metal',
+      defenderDef: 10,
+      defenderElement: 'earth',
+      defenderRow: 'front',
+      attackerClan: 'echo',
+      skillClan: 'echo',
+      attackerHp: 50,
+      attackerMaxHp: 100,
+      attackerEmberStacks: 0,
+    });
+    const nonEmber5 = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'metal',
+      defenderDef: 10,
+      defenderElement: 'earth',
+      defenderRow: 'front',
+      attackerClan: 'echo',
+      skillClan: 'echo',
+      attackerHp: 50,
+      attackerMaxHp: 100,
+      attackerEmberStacks: 5,
+    });
+    const ember0 = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'metal',
+      defenderDef: 10,
+      defenderElement: 'earth',
+      defenderRow: 'front',
+      attackerClan: 'ember',
+      skillClan: 'ember',
+      attackerHp: 50,
+      attackerMaxHp: 100,
+      attackerEmberStacks: 0,
+    });
+    const ember5 = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'metal',
+      defenderDef: 10,
+      defenderElement: 'earth',
+      defenderRow: 'front',
+      attackerClan: 'ember',
+      skillClan: 'ember',
+      attackerHp: 50,
+      attackerMaxHp: 100,
+      attackerEmberStacks: 5,
+    });
+    expect(nonEmber5.totalDamage, '[R66 F1] non-ember attacker gets ZERO damage lift from 5 ember stacks in src/sim/battle/damage.ts:158').toBe(nonEmber0.totalDamage);
+    expect(ember5.totalDamage, '[R66 F1] ember attacker gets real damage lift from 5 ember stacks').toBeGreaterThan(ember0.totalDamage);
+
+    const emberBath = skillById.get('ember_bath')!;
+    expect(emberBath.description.length, '[R66 F1] ember_bath description stays <= 92 chars').toBeLessThanOrEqual(92);
+    expect(emberBath.description, '[R66 F1] ember_bath must disclose ember bonus applies only to 残薪 teammates').toMatch(/仅残薪[^\n]*增伤/);
+    expect(cellsOf('ember_bath')[8] ?? '', '[R66 F1] CODEX §7 ember_bath must disclose 仅残薪增伤').toMatch(/仅残薪[^\n]*增伤/);
+    const emberRuleRow = codexLines.find((l) => l.startsWith('| `ember` |')) ?? '';
+    expect(emberRuleRow, '[R66 F1] CODEX §3.5 ember row must disclose 仅残薪族').toMatch(/仅残薪族/);
+    const sec4EmberLine = codexLines.find((l) => l.includes('**余响与薪火结算**')) ?? '';
+    expect(sec4EmberLine, '[R66-R2 F1] CODEX §4 余响与薪火结算 bullet must disclose 仅残薪族').toMatch(/仅残薪族/);
+    for (const spId of ['ember_spring', 'ember_kettle'] as const) {
+      expect(
+        speciesById.get(spId)!.playstyleTip,
+        `[R66 F1] ${spId} playstyleTip must disclose ember_bath passive bonus applies to 残薪 teammates`,
+      ).toMatch(/仅残薪|残薪队友/);
+    }
+
+    // 2. [R66-R2 F2/P1] Cross-team regression lock for relic_corrode_censer ('breaker' required by onboard-funnel-bench & closed-bugs-r9/r10); unlocked pure corrode status relics must NOT carry 'breaker'
+    const corrodeCenser = relicById.get('relic_corrode_censer')!;
+    expect(corrodeCenser.synergyTags, '[R66-R2] relic_corrode_censer keeps cross-team-locked breaker tag').toContain('breaker');
+    expect(cellsOf('relic_corrode_censer')[7] ?? '', '[R66-R2] CODEX relic_corrode_censer synergyTags synced to breaker').toContain('breaker');
+    for (const r of CODEX_DATASET.relics) {
+      if (r.id === 'relic_corrode_censer') continue;
+      if (r.benefit.type === 'clan_status_bonus' && r.benefit.statusId === 'corrode') {
+        expect(r.synergyTags, `[R66-R2] unlocked pure corrode status relic ${r.id} must not carry breaker tag`).not.toContain('breaker');
+      }
+    }
+
+    // 3. [R66 F3/P1] Every active skill with cost none/cooldown and total charge gain === 0 must explicitly disclose 不蓄能 in BOTH skills.ts (<= 92 chars) and CODEX.md §7
+    const zeroChargeActives = CODEX_DATASET.skills.filter(
+      (s) =>
+        s.trigger === 'active' &&
+        (s.cost.type === 'none' || s.cost.type === 'cooldown') &&
+        (s.chargeGain ?? 0) === 0 &&
+        !s.effects.some((e) => e.kind === 'gain_charge' && (e.chargeGain ?? 0) > 0),
+    );
+    expect(zeroChargeActives.map((s) => s.id).sort()).toEqual([
+      'corrode_distill',
+      'corrode_mycelium',
+      'ember_boil_wave',
+      'ember_knead',
+      'ember_mound_vent',
+      'ember_snuff',
+      'seal_ink_pool',
+      'uni_moss_dew',
+      'uni_night_tide',
+    ]);
+    for (const sk of zeroChargeActives) {
+      expect(sk.description.length, `[R66 F3] ${sk.id} description <= 92 chars`).toBeLessThanOrEqual(92);
+      expect(sk.description, `[R66 F3] zero-charge active ${sk.id} must disclose 不蓄能 in skills.ts`).toContain('不蓄能');
+      expect(cellsOf(sk.id)[8] ?? '', `[R66 F3] zero-charge active ${sk.id} must disclose 不蓄能 in CODEX.md §7`).toContain('不蓄能');
+    }
+
+    // 4. [R66-R2 F4/P1] Every on_turn_end passive skill (9/9, fixing sole outlier echo_xiao_lull) must disclose 待命不触发 / 待命位不触发 in BOTH skills.ts (<= 92 chars) and CODEX.md §7
+    const onTurnEndSkills = CODEX_DATASET.skills.filter((s) => s.trigger === 'on_turn_end');
+    expect(onTurnEndSkills).toHaveLength(9);
+    for (const sk of onTurnEndSkills) {
+      expect(sk.description.length, `[R66-R2 F4] ${sk.id} description <= 92 chars`).toBeLessThanOrEqual(92);
+      expect(sk.description, `[R66-R2 F4] on_turn_end ${sk.id} must disclose 待命不触发 / 待命位不触发`).toMatch(/待命位?不触发/);
+      expect(cellsOf(sk.id)[8] ?? '', `[R66-R2 F4] CODEX §7 on_turn_end ${sk.id} must disclose 待命不触发 / 待命位不触发`).toMatch(/待命位?不触发/);
+    }
+  });
+
+  it('[R67 F1/F2/F3/F4] closes ce0cf96e 3xP1+1xP2 with live src/sim vs sim.ts cooldown & enemy-bench proofs, UNLOCKS censer/kettle copy sync, and CODEX seal_edict/mist_lantern parity', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const unlocksLines = unlocksDoc.split(/\r?\n/);
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+
+    // 1. [R67 F1/P1] Live src/sim vs tools/balance/sim.ts active cooldown cadence proof (cooldown: 2 blocks 2 full subsequent turns in src/sim vs 1 in sim.ts; 28 active cooldown skills)
+    const cooldownSkills = CODEX_DATASET.skills.filter((s) => s.cost.type === 'cooldown');
+    expect(cooldownSkills, '[R67 F1] exact 28 cooldown skills matching PARITY.md item 9').toHaveLength(28);
+    expect(cooldownSkills.every((s) => s.trigger === 'active'), '[R67 F1] all 28 cooldown skills are active').toBe(true);
+
+    const cdRun0 = createRun(42, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_eave' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    const cdEnemy = createEnemyCreatureFromSlot({ speciesId: 'seal_stele', row: 'front', levelScaleBp: 5000 }, 0, 1, CONTENT_PACK);
+    const cdEnc = cdRun0.dungeon.encounters[0]!;
+    const cdBattle = createInitialBattleState(cdEnc, [cdEnemy], cdRun0.party, 0, CONTENT_PACK);
+    let liveCdState: typeof cdRun0 = { ...cdRun0, phase: 'battle', battle: cdBattle };
+    // T1: cast uni_moss_dew (slot 2, cooldown: 2)
+    liveCdState = step(liveCdState, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    const mossUid = liveCdState.party.members[0]!.uid;
+    expect(liveCdState.battle?.skillCooldowns[`${mossUid}:uni_moss_dew`], '[R67 F1] live src/sim keeps cooldown=2 after cast turn').toBe(2);
+    // T2: basic attack (slot 0) -> cooldown decrements 2 -> 1
+    liveCdState = step(liveCdState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveCdState.battle?.skillCooldowns[`${mossUid}:uni_moss_dew`], '[R67 F1] live src/sim still holds cooldown=1 entering Turn 3').toBe(1);
+    // T3: retrying uni_moss_dew is rejected with skill_on_cooldown in live src/sim
+    const liveT3Retry = step(liveCdState, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    expect(
+      liveT3Retry.lastEvents.some((e) => e.type === 'action_ignored' && e.reason === 'skill_on_cooldown'),
+      '[R67 F1] live src/sim rejects Turn-3 recast of cooldown:2 skill',
+    ).toBe(true);
+    // T3 actual: basic attack (slot 0) -> cooldown clears; T4 recast is accepted
+    liveCdState = step(liveCdState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveCdState.battle?.skillCooldowns[`${mossUid}:uni_moss_dew`] ?? 0, '[R67 F1] live src/sim clears cooldown entering Turn 4').toBe(0);
+    const liveT4Recast = step(liveCdState, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    expect(
+      liveT4Recast.lastEvents.some((e) => e.type === 'action_ignored'),
+      '[R67 F1] live src/sim accepts Turn-4 recast of cooldown:2 skill',
+    ).toBe(false);
+    expect(liveT4Recast.battle?.skillCooldowns[`${mossUid}:uni_moss_dew`], '[R67 F1] live src/sim re-applies cooldown=2 on Turn-4 recast').toBe(2);
+
+    // Meanwhile sim.ts runStandaloneBattleTrace rejects Turn-2 recast (proving cooldown is active), decrements on cast turn, and accepts Turn-3 recast
+    const simCdTrace = runStandaloneBattleTrace(CODEX_DATASET, {
+      mode: 'normalized_entry',
+      seed: 42,
+      floor: 1,
+      starterSpeciesIds: ['corrode_moss', 'echo_eave', 'ember_candle'],
+      enemySpeciesId: 'seal_stele',
+      actions: [
+        { type: 'use_skill', skillIndex: 2 },
+        { type: 'use_skill', skillIndex: 2 },
+        { type: 'use_skill', skillIndex: 0 },
+        { type: 'use_skill', skillIndex: 2 },
+      ],
+    });
+    expect(simCdTrace.steps[0]?.actionConsumedTurn, '[R67 F1] sim.ts accepts Turn-1 cast of uni_moss_dew').toBe(true);
+    expect(simCdTrace.steps[1]?.actionConsumedTurn, '[R67 F1] sim.ts rejects Turn-2 recast of cooldown:2 skill').toBe(false);
+    expect(simCdTrace.steps[1]?.actionRejectedReason, '[R67 F1] sim.ts rejects Turn-2 recast with skill_on_cooldown').toBe('skill_on_cooldown');
+    expect(simCdTrace.steps[2]?.actionConsumedTurn, '[R67 F1] sim.ts consumes Turn-2 basic attack').toBe(true);
+    expect(simCdTrace.steps[3]?.actionConsumedTurn, '[R67 F1] sim.ts accepts Turn-3 recast of cooldown:2 skill').toBe(true);
+    expect(simCdTrace.steps[3]?.actionRejectedReason, '[R67 F1] sim.ts has no cooldown rejection on Turn 3').toBeNull();
+    expect(parityDoc, '[R67 F1] docs/PARITY.md §5 must disclose active cooldown 1-turn cadence divergence').toMatch(
+      /advanceSkillCooldownsBatch[^\n]*sim\.ts:1372-1373/,
+    );
+
+    // 2. [R67 F2/P1] Live src/sim vs sim.ts enemy enemy_all (0.60x) & enemy_back (1.00x) player-bench targeting + bench on_hit passive proof
+    const benchRun0 = createRun(77, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'ember_shrine' }, { speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+    });
+    const frontMossUid = benchRun0.party.members[0]!.uid;
+    const benchShrine = benchRun0.party.members[1]!;
+    const benchShrineHpBefore = benchShrine.hp;
+
+    // 2a. enemy_all (corrode_haze, cost:none, power:7, fire): set charge=0 so corrode_sulfur (charge:1) is unaffordable and selectEnemySkill deterministically casts corrode_haze
+    const hazeSkill = skillById.get('corrode_haze')!;
+    const hazePower = hazeSkill.effects.find((e) => e.kind === 'damage')!.power!;
+    const fumeEnemyRaw = createEnemyCreatureFromSlot({ speciesId: 'corrode_fume', row: 'front', levelScaleBp: 5500 }, 0, 1, CONTENT_PACK);
+    const fumeEnemy = { ...fumeEnemyRaw, charge: 0 };
+    const benchBattle = createInitialBattleState(benchRun0.dungeon.encounters[0]!, [fumeEnemy], benchRun0.party, 0, CONTENT_PACK);
+    const afterHaze = step({ ...benchRun0, phase: 'battle', battle: benchBattle }, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const hazeBenchHits = afterHaze.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === fumeEnemy.uid && e.skillId === 'corrode_haze' && e.targetUid === benchShrine.uid,
+    );
+    const hazeFrontHits = afterHaze.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === fumeEnemy.uid && e.skillId === 'corrode_haze' && e.targetUid === frontMossUid,
+    );
+    expect(hazeFrontHits, '[R67 F2] live src/sim corrode_haze (enemy_all) hits active front unit').toHaveLength(1);
+    expect(hazeBenchHits, '[R67 F2] live src/sim corrode_haze (enemy_all) hits benched ember_shrine').toHaveLength(1);
+    const expectedHazeBench60 = computeIntegerSkillDamage({
+      attackerAtk: fumeEnemy.atk,
+      skillPower: 100,
+      basePower: hazePower,
+      ...(fumeEnemy.powerScaleBp !== undefined ? { powerScaleBp: fumeEnemy.powerScaleBp } : {}),
+      attackElement: hazeSkill.element,
+      defenderDef: benchShrine.def,
+      defenderElement: benchShrine.element,
+      defenderRow: 'back',
+      rowWeightBp: 6000,
+    }).totalDamage;
+    const expectedHazeBench100 = computeIntegerSkillDamage({
+      attackerAtk: fumeEnemy.atk,
+      skillPower: 100,
+      basePower: hazePower,
+      ...(fumeEnemy.powerScaleBp !== undefined ? { powerScaleBp: fumeEnemy.powerScaleBp } : {}),
+      attackElement: hazeSkill.element,
+      defenderDef: benchShrine.def,
+      defenderElement: benchShrine.element,
+      defenderRow: 'back',
+      rowWeightBp: 10000,
+    }).totalDamage;
+    const hazeBenchTotal = hazeBenchHits[0]!.type === 'attack_resolved' ? hazeBenchHits[0]!.damage + hazeBenchHits[0]!.blockedByShield : -1;
+    expect(hazeBenchTotal, '[R67 F2] enemy_all hits player bench at exact 0.60x weight').toBe(expectedHazeBench60);
+    expect(expectedHazeBench60, '[R67 F2] 0.60x bench hit is strictly lower than 1.00x').toBeLessThan(expectedHazeBench100);
+    expect(afterHaze.party.members[1]!.hp, '[R67 F2] live src/sim enemy_all damages benched ember_shrine').toBeLessThan(benchShrineHpBefore);
+    expect(getStatusStacks(afterHaze.party.members[1]!, 'ember'), '[R67 F2] live src/sim triggers benched ember_shrine on_hit ember_flare').toBeGreaterThanOrEqual(1);
+
+    // 2b. enemy_back (echo_bell, cost:none, power:8 x 2 hits, metal): set charge=0 so echo_eave deterministically casts echo_bell bypassing active front unit onto bench at 1.00x
+    const bellSkill = skillById.get('echo_bell')!;
+    const bellPower = bellSkill.effects.find((e) => e.kind === 'damage')!.power!;
+    const eaveEnemyRaw = createEnemyCreatureFromSlot({ speciesId: 'echo_eave', row: 'front', levelScaleBp: 5500 }, 0, 1, CONTENT_PACK);
+    const eaveEnemy = { ...eaveEnemyRaw, charge: 0 };
+    const eaveBattle = createInitialBattleState(benchRun0.dungeon.encounters[0]!, [eaveEnemy], benchRun0.party, 0, CONTENT_PACK);
+    const afterBell = step({ ...benchRun0, phase: 'battle', battle: eaveBattle }, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const bellBenchHits = afterBell.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === eaveEnemy.uid && e.skillId === 'echo_bell' && e.targetUid === benchShrine.uid,
+    );
+    const bellFrontHits = afterBell.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === eaveEnemy.uid && e.skillId === 'echo_bell' && e.targetUid === frontMossUid,
+    );
+    expect(bellFrontHits, '[R67 F2] live src/sim enemy_back (echo_bell) bypasses active front unit').toHaveLength(0);
+    expect(bellBenchHits, '[R67 F2] live src/sim enemy_back (echo_bell) lands both hits directly on first alive bench unit').toHaveLength(2);
+    const expectedBellBench100 = computeIntegerSkillDamage({
+      attackerAtk: eaveEnemy.atk,
+      skillPower: 100,
+      basePower: bellPower,
+      ...(eaveEnemy.powerScaleBp !== undefined ? { powerScaleBp: eaveEnemy.powerScaleBp } : {}),
+      attackElement: bellSkill.element,
+      defenderDef: benchShrine.def,
+      defenderElement: benchShrine.element,
+      defenderRow: 'back',
+      rowWeightBp: 10000,
+    }).totalDamage;
+    const expectedBellBench60 = computeIntegerSkillDamage({
+      attackerAtk: eaveEnemy.atk,
+      skillPower: 100,
+      basePower: bellPower,
+      ...(eaveEnemy.powerScaleBp !== undefined ? { powerScaleBp: eaveEnemy.powerScaleBp } : {}),
+      attackElement: bellSkill.element,
+      defenderDef: benchShrine.def,
+      defenderElement: benchShrine.element,
+      defenderRow: 'back',
+      rowWeightBp: 6000,
+    }).totalDamage;
+    const bellBenchTotal = bellBenchHits[0]!.type === 'attack_resolved' ? bellBenchHits[0]!.damage + bellBenchHits[0]!.blockedByShield : -1;
+    expect(bellBenchTotal, '[R67 F2] enemy_back hits player bench at exact 1.00x weight').toBe(expectedBellBench100);
+    expect(expectedBellBench100, '[R67 F2] 1.00x enemy_back bench hit strictly exceeds 0.60x cover').toBeGreaterThan(expectedBellBench60);
+    expect(afterBell.party.members[1]!.hp, '[R67 F2] live src/sim enemy_back directly damages benched ember_shrine').toBeLessThan(benchShrineHpBefore);
+    expect(getStatusStacks(afterBell.party.members[1]!, 'ember'), '[R67 F2] live src/sim enemy_back triggers benched on_hit ember_flare').toBeGreaterThanOrEqual(1);
+
+    // 2c. Headless sim.ts counterpart: runStandaloneBattleTrace leaves benched party[1] (ember_shrine) completely untouched under BOTH corrode_fume (enemy_all) and echo_eave (enemy_back)
+    for (const enemySpeciesId of ['corrode_fume', 'echo_eave'] as const) {
+      const simBenchTrace = runStandaloneBattleTrace(CODEX_DATASET, {
+        mode: 'normalized_entry',
+        seed: 77,
+        floor: 1,
+        starterSpeciesIds: ['corrode_moss', 'ember_shrine', 'seal_stele'],
+        enemySpeciesId,
+        actions: [{ type: 'use_skill', skillIndex: 2 }],
+      });
+      const frame0Bench = simBenchTrace.frames[0]!.party[1]!;
+      const frame1Bench = simBenchTrace.frames[1]!.party[1]!;
+      const frame0Front = simBenchTrace.frames[0]!.party[0]!;
+      const frame1Front = simBenchTrace.frames[1]!.party[0]!;
+      expect(frame1Front.hp, `[R67 F2] sim.ts directs ${enemySpeciesId} damage onto active front unit`).toBeLessThan(frame0Front.hp);
+      expect(frame1Bench.hp, `[R67 F2] sim.ts leaves benched ember_shrine HP untouched against ${enemySpeciesId}`).toBe(frame0Bench.hp);
+      expect(frame1Bench.shield, `[R67 F2] sim.ts leaves benched ember_shrine shield untouched against ${enemySpeciesId}`).toBe(frame0Bench.shield);
+    }
+
+    expect(parityDoc, '[R67 F2] docs/PARITY.md §5 must disclose enemy enemy_all/enemy_back player-bench targeting divergence').toMatch(
+      /enemy_all[^\n]*enemy_back[^\n]*备战席/,
+    );
+    const codexRowWeightLine = codexLines.find((l) => l.includes('**承伤权重**')) ?? '';
+    expect(codexRowWeightLine, '[R67 F2] CODEX §2.2 must disclose enemy enemy_back hits player bench at 1.00×').toMatch(
+      /敌方越排技.*`enemy_back`.*1\.00×/,
+    );
+    const codexOnHitLine = codexLines.find((l) => l.includes('**`on_hit`')) ?? '';
+    expect(codexOnHitLine, '[R67 F2] CODEX §5.2 must disclose on_hit can trigger on benched player units hit by enemy AoE/backline').toMatch(
+      /待命位[^\n]*触发/,
+    );
+
+    // 3. [R67 F3/P1] docs/UNLOCKS.md & src/data/unlocks.ts: relic_incense_censer (+30 hostility) must NOT be mislabeled 安抚收谱, and starter_ember_kettle must sync R66 ember_bath clan-gate & active-only
+    expect(unlocksDoc, '[R67 F3a] docs/UNLOCKS.md must not mislabel +30 hostility relic_incense_censer as 安抚收谱').not.toMatch(/安抚收谱/);
+    const kettleUnlock = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'starter_ember_kettle')!;
+    expect(kettleUnlock.detail, '[R67 F3b] unlocks.ts starter_ember_kettle must disclose 主战回合末').toContain('主战回合末');
+    expect(kettleUnlock.detail, '[R67 F3b] unlocks.ts starter_ember_kettle must disclose 仅残薪').toMatch(/仅残薪/);
+    const kettleDocRow = unlocksLines.find((l) => l.includes('`starter_ember_kettle`')) ?? '';
+    expect(kettleDocRow, '[R67 F3b] docs/UNLOCKS.md starter_ember_kettle row must disclose 主战回合末').toContain('主战回合末');
+    expect(kettleDocRow, '[R67 F3b] docs/UNLOCKS.md starter_ember_kettle row must disclose 仅残薪').toMatch(/仅残薪/);
+
+    // 4. [R67 F4/P2] docs/CODEX.md §4.3 seal_edict includes +8 on_enter shield & §20.1 relic_mist_lantern includes ×2.50 and echo-only scope
+    const edictBondRow = codexLines.find((l) => l.includes('(`seal_edict`)') && l.includes('`shield_broken`')) ?? '';
+    expect(edictBondRow, '[R67 F4] CODEX §4.3 seal_edict must note 初始 26 盾 + 登场 8 盾').toMatch(/初始 26 盾 \+ 登场 8 盾/);
+    const mistRow = codexLines.find((l) => l.startsWith('| `relic_mist_lantern` |')) ?? '';
+    expect(mistRow, '[R67 F4] CODEX §20.1 relic_mist_lantern must cite ×2.50').toContain('×2.50');
+    expect(mistRow, '[R67 F4] CODEX §20.1 relic_mist_lantern must cite 仅幽鸣族技能附带回声').toContain('仅幽鸣族技能附带回声');
+  });
+
+  it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
+    // 1. Sparse skill.effects at index 50_000_000
+    const sparseEffDs = cloneDataset(CODEX_DATASET);
+    const sparseEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    sparseEffects[50_000_000] = sparseEffDs.skills[0]!.effects[0]!;
+    sparseEffDs.skills[0] = { ...sparseEffDs.skills[0]!, effects: sparseEffects };
+    const tEff0 = performance.now();
+    const sparseEffRes = validateDataset(sparseEffDs);
+    const effElapsedMs = performance.now() - tEff0;
+    expect(effElapsedMs).toBeLessThan(100);
+    expect(sparseEffRes.ok).toBe(false);
+    expect(
+      sparseEffRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'skills[0].effects' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+
+    // 2. Sparse top-level dataset.skills at index 50_000_000
+    const sparseSkillsDs = cloneDataset(CODEX_DATASET);
+    const sparseSkills: CodexDataset['skills'][number][] = [];
+    sparseSkills[50_000_000] = sparseSkillsDs.skills[0]!;
+    sparseSkillsDs.skills = sparseSkills;
+    const tSkills0 = performance.now();
+    const sparseSkillsRes = validateDataset(sparseSkillsDs);
+    const skillsElapsedMs = performance.now() - tSkills0;
+    expect(skillsElapsedMs).toBeLessThan(100);
+    expect(sparseSkillsRes.ok).toBe(false);
+    expect(
+      sparseSkillsRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'skills' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+
+    // 3. Remaining 6 schema-validated arrays (species, relics, affixes, encounters, species[0].skillIds, encounters[0].enemies)
+    //    plus sparse array WITH expando properties (Object.keys(arr).length >= arr.length)
+    const sparseOtherDs = cloneDataset(CODEX_DATASET);
+    const sparseSpecies: CodexDataset['species'][number][] = [];
+    sparseSpecies[50_000_000] = sparseOtherDs.species[0]!;
+    const sparseRelics: CodexDataset['relics'][number][] = [];
+    sparseRelics[50_000_000] = sparseOtherDs.relics[0]!;
+    const sparseAffixes: CodexDataset['affixes'][number][] = [];
+    sparseAffixes[50_000_000] = sparseOtherDs.affixes[0]!;
+    const sparseEncounters: CodexDataset['encounters'][number][] = [];
+    sparseEncounters[50_000_000] = sparseOtherDs.encounters[0]!;
+    sparseOtherDs.species = sparseSpecies;
+    sparseOtherDs.relics = sparseRelics;
+    sparseOtherDs.affixes = sparseAffixes;
+    sparseOtherDs.encounters = sparseEncounters;
+    const tOther0 = performance.now();
+    const sparseOtherRes = validateDataset(sparseOtherDs);
+    expect(performance.now() - tOther0).toBeLessThan(100);
+    expect(sparseOtherRes.ok).toBe(false);
+    for (const col of ['species', 'relics', 'affixes', 'encounters'] as const) {
+      expect(
+        sparseOtherRes.errors.some(
+          (e) => e.code === 'INVALID_ENTRY' && e.path === col && /sparse/i.test(e.message),
+        ),
+        `Expected sparse INVALID_ENTRY for ${col}`,
+      ).toBe(true);
+    }
+
+    const sparseNestedDs = cloneDataset(CODEX_DATASET);
+    const sparseSkillIds: string[] = [];
+    sparseSkillIds[50_000_000] = sparseNestedDs.species[0]!.skillIds[0]!;
+    sparseNestedDs.species[0] = {
+      ...sparseNestedDs.species[0]!,
+      skillIds: sparseSkillIds as unknown as CodexDataset['species'][number]['skillIds'],
+    };
+    const sparseEnemies: CodexDataset['encounters'][number]['enemies'][number][] = [];
+    sparseEnemies[50_000_000] = sparseNestedDs.encounters[0]!.enemies[0]!;
+    sparseNestedDs.encounters[0] = { ...sparseNestedDs.encounters[0]!, enemies: sparseEnemies };
+    // Also attach expando properties to a sparse effects array so keys.length >= arr.length
+    const expandoSparseEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    expandoSparseEffects[1] = sparseNestedDs.skills[0]!.effects[0]!;
+    (expandoSparseEffects as unknown as Record<string, unknown>).expandoA = 'a';
+    (expandoSparseEffects as unknown as Record<string, unknown>).expandoB = 'b';
+    sparseNestedDs.skills[0] = { ...sparseNestedDs.skills[0]!, effects: expandoSparseEffects };
+    const tNested0 = performance.now();
+    const sparseNestedRes = validateDataset(sparseNestedDs);
+    expect(performance.now() - tNested0).toBeLessThan(100);
+    expect(sparseNestedRes.ok).toBe(false);
+    expect(
+      sparseNestedRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'species[0].skillIds' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+    expect(
+      sparseNestedRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'encounters[0].enemies' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+    expect(
+      sparseNestedRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'skills[0].effects' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+  });
+
+  it('[Q6 P2-5] refuses to register empty or whitespace-only IDs into skillMap and speciesRarityById', () => {
+    for (const badId of ['', '   '] as const) {
+      const ds = cloneDataset(CODEX_DATASET);
+      const activeZeroIdx = ds.skills.findIndex(
+        (s) => s.trigger === 'active' && s.cost.type === 'none',
+      );
+      expect(activeZeroIdx).toBeGreaterThanOrEqual(0);
+      ds.skills[activeZeroIdx] = { ...ds.skills[activeZeroIdx]!, id: badId };
+      ds.species[0] = {
+        ...ds.species[0]!,
+        id: badId,
+        skillIds: [badId, badId, badId],
+      };
+
+      const res = validateDataset(ds);
+      expect(res.ok).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'EMPTY_ID' && e.path === `skills[${String(activeZeroIdx)}].id`,
+        ),
+        `badId=${JSON.stringify(badId)} must emit EMPTY_ID on skill`,
+      ).toBe(true);
+      expect(
+        res.errors.some((e) => e.code === 'EMPTY_ID' && e.path === 'species[0].id'),
+        `badId=${JSON.stringify(badId)} must emit EMPTY_ID on species`,
+      ).toBe(true);
+      expect(
+        res.errors.some((e) => e.code === 'BROKEN_SKILL_REF' && e.path === 'species[0].skillIds[0]'),
+        `badId=${JSON.stringify(badId)} must emit BROKEN_SKILL_REF (not resolved via skillMap)`,
+      ).toBe(true);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'SPECIES_INSUFFICIENT_ACTIVE_SKILLS' && e.path === 'species[0].skillIds',
+        ),
+        `badId=${JSON.stringify(badId)} must emit SPECIES_INSUFFICIENT_ACTIVE_SKILLS`,
+      ).toBe(true);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'SPECIES_NO_ZERO_COST_ACTIVE' && e.path === 'species[0].skillIds',
+        ),
+        `badId=${JSON.stringify(badId)} must emit SPECIES_NO_ZERO_COST_ACTIVE`,
+      ).toBe(true);
+    }
+  });
+
+  it('[Q6 RT P2] emits SHADOWED_ENCOUNTER when two anonymous empty-ID encounters collide on all selected slots', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const ds = cloneDataset(CODEX_DATASET);
+    const encIdxA = ds.encounters.length;
+    const encIdxB = ds.encounters.length + 1;
+    ds.encounters.push(
+      {
+        id: '',
+        name: '匿名首遇',
+        floorMin: 1,
+        floorMax: 5,
+        kind: 'normal',
+        weight: 10,
+        enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+        allowEvade: true,
+        rewardRelicChoices: 1,
+      },
+      {
+        id: '',
+        name: '匿名被遮遇',
+        floorMin: 1,
+        floorMax: 5,
+        kind: 'normal',
+        weight: 20,
+        enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+        allowEvade: false,
+        rewardRelicChoices: 1,
+      },
+    );
+
+    const res = validateDataset(ds);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'SHADOWED_ENCOUNTER' && e.path === `encounters[${String(encIdxB)}]`,
+      ),
+      'Second colliding empty-ID encounter must trigger SHADOWED_ENCOUNTER (matching unmergeable content-pack.ts)',
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'SHADOWED_ENCOUNTER' && e.path === `encounters[${String(encIdxA)}]`,
+      ),
+    ).toBe(false);
+  });
+
+  it('[Q7-1] rejects unbounded 1e308/1e305 hits, power, levelScale, and relic multipliers that hang sim.ts or overflow content-pack.ts', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const dmgSkillIdx = ds.skills.findIndex((s) => s.effects.some((e) => e.kind === 'damage'));
+    expect(dmgSkillIdx).toBeGreaterThanOrEqual(0);
+    ds.skills[dmgSkillIdx] = {
+      ...ds.skills[dmgSkillIdx]!,
+      effects: [{ kind: 'damage', power: 1e308, hits: 1e308 }],
+    };
+    ds.encounters[0] = {
+      ...ds.encounters[0]!,
+      enemies: ds.encounters[0]!.enemies.map((slot, idx) =>
+        idx === 0 ? { ...slot, levelScale: 1e305 } : slot,
+      ),
+    };
+    ds.relics[0] = {
+      ...ds.relics[0]!,
+      benefit: { type: 'damage_mult', value: 1e305 },
+    };
+
+    const res = validateDataset(ds);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_EFFECT_POWER' && e.path === `skills[${String(dmgSkillIdx)}].effects[0].power`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_EFFECT_HITS' && e.path === `skills[${String(dmgSkillIdx)}].effects[0].hits`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some((e) => e.code === 'INVALID_LEVEL_SCALE' && e.path === 'encounters[0].enemies[0].levelScale'),
+    ).toBe(true);
+    expect(
+      res.errors.some((e) => e.code === 'INVALID_RELIC_MODIFIER_VALUE' && e.path === 'relics[0].benefit.value'),
+    ).toBe(true);
+  });
+
+  it('[Q7 RT P1-4] rejects unbounded 1e308/1e305 affix statMods/statPctMods, skill chargeGain/costs, species startingShield/min_weakness stacks, and encounter rewardRelicChoices', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const minWeakIdx = ds.species.findIndex((s) => s.bondCondition?.type === 'min_weakness');
+    expect(minWeakIdx).toBeGreaterThanOrEqual(0);
+    ds.affixes[0] = {
+      ...ds.affixes[0]!,
+      statMods: { hp: 1e308 },
+      statPctMods: { hp: 1e305, spd: 1e308 },
+    };
+    ds.skills[0] = {
+      ...ds.skills[0]!,
+      chargeGain: 1e308,
+      cost: { type: 'charge', value: 1e308 },
+    };
+    ds.skills[1] = {
+      ...ds.skills[1]!,
+      cost: { type: 'cooldown', value: 1e308 },
+    };
+    ds.skills[2] = {
+      ...ds.skills[2]!,
+      cost: { type: 'stacks', statusId: 'corrode', from: 'target', value: 1e308 },
+    };
+    ds.species[0] = {
+      ...ds.species[0]!,
+      startingShield: 1e308,
+    };
+    const minWeakSp = ds.species[minWeakIdx]!;
+    if (minWeakSp.bondCondition?.type === 'min_weakness') {
+      ds.species[minWeakIdx] = {
+        ...minWeakSp,
+        bondCondition: { ...minWeakSp.bondCondition, stacks: 1e308 },
+      };
+    }
+    ds.encounters[0] = {
+      ...ds.encounters[0]!,
+      rewardRelicChoices: 1e308,
+    };
+
+    const res = validateDataset(ds);
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statMods.hp')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statPctMods.hp')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statPctMods.spd')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_CHARGE_GAIN' && e.path === 'skills[0].chargeGain')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_CHARGE_COST' && e.path === 'skills[0].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_COOLDOWN_COST' && e.path === 'skills[1].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_STACKS_COST' && e.path === 'skills[2].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_STARTING_SHIELD' && e.path === 'species[0].startingShield')).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_BOND_CONDITION' && e.path === `species[${String(minWeakIdx)}].bondCondition.stacks`,
+      ),
+    ).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_REWARD_CHOICES' && e.path === 'encounters[0].rewardRelicChoices')).toBe(true);
+  });
+
+  it('[Q7-4] rejects start_shield, start_charge, and weakness_on_break relic drawbacks with UNSUPPORTED_RELIC_DRAWBACK', () => {
+    for (const badType of ['start_shield', 'start_charge', 'weakness_on_break'] as const) {
+      const ds = cloneDataset(CODEX_DATASET);
+      ds.relics[0] = {
+        ...ds.relics[0]!,
+        drawback: { type: badType, value: -3 },
+      };
+      const res = validateDataset(ds);
+      expect(res.ok).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'UNSUPPORTED_RELIC_DRAWBACK' && e.path === 'relics[0].drawback',
+        ),
+        `Relic drawback type "${badType}" must emit UNSUPPORTED_RELIC_DRAWBACK`,
+      ).toBe(true);
+    }
+  });
+
+  it('[Q7-5a] catches hostile throwing enumerable getters during string scanning and emits INVALID_ENTRY instead of crashing', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const hostilePayload = {};
+    Object.defineProperty(hostilePayload, 'boom', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_GETTER');
+      },
+    });
+    (ds.species[0] as unknown as Record<string, unknown>).hostileGetterPayload = hostilePayload;
+
+    let res: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res = validateDataset(ds);
+    }).not.toThrow();
+    expect(res?.ok).toBe(false);
+    expect(
+      res?.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('species[0].hostileGetterPayload'),
+      ),
+    ).toBe(true);
+  });
+
+  it('[Q9-2] mirrors content-pack.ts named-slot filtering so null/whitespace lead slots in elite encounters still detect SHADOWED_ENCOUNTER', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const enc0 = ds.encounters[0]!;
+    ds.encounters.push(
+      {
+        ...enc0,
+        id: 'enc_null_lead_elite',
+        name: '空首槽精锐',
+        floorMin: 1,
+        floorMax: 1,
+        kind: 'elite',
+        weight: 10,
+        enemies: [
+          null as unknown as typeof enc0.enemies[number],
+          { speciesId: 'corrode_moss', row: 'back', levelScale: 0.5 },
+        ],
+      },
+      {
+        ...enc0,
+        id: 'enc_shadowed_by_null_lead',
+        name: '被遮蔽精锐',
+        floorMin: 1,
+        floorMax: 1,
+        kind: 'elite',
+        weight: 10,
+        enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+      },
+      {
+        ...enc0,
+        id: 'enc_ws_lead_elite',
+        name: '空白首槽精锐',
+        floorMin: 2,
+        floorMax: 2,
+        kind: 'elite',
+        weight: 10,
+        enemies: [
+          { speciesId: '   ', row: 'front', levelScale: 0.5 },
+          { speciesId: 'corrode_moss', row: 'back', levelScale: 0.5 },
+        ],
+      },
+      {
+        ...enc0,
+        id: 'enc_shadowed_by_ws_lead',
+        name: '被空白首槽遮蔽精锐',
+        floorMin: 2,
+        floorMax: 2,
+        kind: 'elite',
+        weight: 10,
+        enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+      },
+    );
+    const res = validateDataset(ds);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_shadowed_by_null_lead'),
+      ),
+      'Second elite encounter shadowed by first encounter after null-slot filtering must emit SHADOWED_ENCOUNTER',
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_shadowed_by_ws_lead'),
+      ),
+      'Second elite encounter shadowed by first encounter after whitespace-slot filtering must emit SHADOWED_ENCOUNTER',
+    ).toBe(true);
+  });
+
+  it('[Q9-8b] isolates hostile throwing getters on real schema fields (species.lore, skills.name, encounters.floorMin, dataset.relics) into INVALID_ENTRY instead of crashing', () => {
+    const ds1 = cloneDataset(CODEX_DATASET);
+    const sp0 = { ...ds1.species[0]! };
+    Object.defineProperty(sp0, 'lore', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_LORE');
+      },
+    });
+    ds1.species[0] = sp0;
+
+    const sk0 = { ...ds1.skills[0]! };
+    Object.defineProperty(sk0, 'name', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_SKILL_NAME');
+      },
+    });
+    ds1.skills[0] = sk0;
+
+    const enc0 = { ...ds1.encounters[0]! };
+    Object.defineProperty(enc0, 'floorMin', {
+      enumerable: true,
+      get(): number {
+        throw new Error('BOOM_FLOOR_MIN');
+      },
+    });
+    ds1.encounters[0] = enc0;
+
+    let res1: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res1 = validateDataset(ds1);
+    }).not.toThrow();
+    expect(res1?.ok).toBe(false);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('species[0]'))).toBe(true);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('skills[0]'))).toBe(true);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('encounters[0]'))).toBe(true);
+
+    const ds2 = cloneDataset(CODEX_DATASET);
+    Object.defineProperty(ds2, 'relics', {
+      enumerable: true,
+      get() {
+        throw new Error('BOOM_TOP_RELICS');
+      },
+    });
+    let res2: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res2 = validateDataset(ds2);
+    }).not.toThrow();
+    expect(res2?.ok).toBe(false);
+    expect(res2?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'relics')).toBe(true);
+
+    // [Q9 RT P1-1] Throwing array-index slot getter on top-level collection & Proxy ownKeys trap
+    const ds3 = cloneDataset(CODEX_DATASET);
+    Object.defineProperty(ds3.species, '0', {
+      enumerable: true,
+      get() {
+        throw new Error('BOOM_SPECIES_SLOT_0');
+      },
+    });
+    let res3: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res3 = validateDataset(ds3);
+    }).not.toThrow();
+    expect(res3?.ok).toBe(false);
+    expect(res3?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'species[0]')).toBe(true);
+  });
+
+  it('[Q10-2] keeps speciesRarityById strictly first-wins even when the first duplicate species has an invalid rarity (no false SHADOWED_ENCOUNTER vs CONTENT_PACK)', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const moss = ds.species.find((s) => s.id === 'corrode_moss')!;
+    const echoEave = ds.species.find((s) => s.id === 'echo_eave')!;
+    const enc0 = ds.encounters[0]!;
+    const customDs: CodexDataset = {
+      ...ds,
+      species: [
+        { ...moss, rarity: 'invalid_rarity' as unknown as typeof moss.rarity },
+        { ...moss, rarity: 'rare' },
+        echoEave,
+      ],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_dup_inv_rarity_1',
+          name: '非法稀有重复精锐甲',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: 'echo_eave', row: 'front', levelScale: 0.5 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 0.45 },
+          ],
+        },
+        {
+          ...enc0,
+          id: 'enc_dup_inv_rarity_2',
+          name: '非法稀有重复精锐乙',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+        },
+      ],
+    };
+    const res = validateDataset(customDs);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_dup_inv_rarity_2'),
+      ),
+      'Second encounter is NOT dropped from CONTENT_PACK because first-wins duplicate has non-rare rarity',
+    ).toBe(false);
+  });
+
+  it('[Q10d-3] hardens getElementMultiplier/computeStatBudget against null-proto/Symbol/BigInt and enforces Floor 5 allowEvade=false parity in UNSOLVABLE_NON_BOSS_CHOICE', () => {
+    expect(getElementMultiplier(Object.create(null) as unknown as Parameters<typeof getElementMultiplier>[0], 'wood')).toBe(1.0);
+    expect(getElementMultiplier(Symbol('el') as unknown as Parameters<typeof getElementMultiplier>[0], 'wood')).toBe(1.0);
+    expect(() =>
+      computeStatBudget({ hp: 1n as unknown as number, atk: 10, def: 10, spd: 10 }),
+    ).not.toThrow();
+    expect(
+      Number.isNaN(computeStatBudget({ hp: 1n as unknown as number, atk: 10, def: 10, spd: 10 })),
+    ).toBe(true);
+
+    // Sole Floor 5 non-boss encounter (even via 4..5 bridge with allowEvade: true, plus a malformed-kind decoy)
+    // must emit UNSOLVABLE_NON_BOSS_CHOICE matching content-pack.ts Floor 5 allowEvade: false projection
+    const ds = cloneDataset(CODEX_DATASET);
+    const f1to4 = ds.encounters.filter((e) => e.floorMax <= 4);
+    const f5Boss = ds.encounters.find((e) => e.floorMin === 5 && e.kind === 'boss')!;
+    const f45Normal = ds.encounters.find((e) => e.floorMin === 4 && e.floorMax === 5 && e.kind === 'normal')!;
+    const customDs: CodexDataset = {
+      ...ds,
+      encounters: [
+        ...f1to4,
+        f5Boss,
+        { ...f45Normal, id: 'enc_sole_f5_bridge', allowEvade: true },
+        { ...f45Normal, id: 'enc_bad_kind_decoy', kind: 'bogus_kind' as unknown as typeof f45Normal.kind },
+      ],
+    };
+    const res = validateDataset(customDs);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'UNSOLVABLE_NON_BOSS_CHOICE' && e.message.includes('enc_sole_f5_bridge'),
+      ),
+    ).toBe(true);
   });
 });

@@ -17,10 +17,12 @@ import {
   type RunSavePayload,
   type StorageLike,
 } from '../../src/save/storage';
+import type { RunState } from '../../src/sim/index';
 import {
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
+  resolveEffectiveMeasuredHz,
   sleep,
   type BrowserErrorEvent,
   type CdpBrowserClient,
@@ -28,12 +30,15 @@ import {
   type PlaytestEnvironmentInfo,
 } from './cdp';
 import {
+  MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   deduplicateBrowserErrors,
   installPassiveProbe,
   markGameplayReadyAndAnchor,
+  pausePerfRecording,
   readBaseCampSnapshot,
   readDomSnapshot,
   resetPerfBuffers,
+  resumePerfRecording,
   type BaseCampSnapshot,
   type DomSnapshot,
   type SettlementSnapshot,
@@ -41,7 +46,9 @@ import {
 import {
   captureTaggedScreenshot,
   configureMotionPreset,
+  dispatchDirectDomClick,
   playRunOnPage,
+  settlePreGameplayReady,
   validateBattleEntries,
   validateCrossRunHzComparability,
   validateCrossRunPerfComparability,
@@ -53,6 +60,7 @@ import {
   waitForSettlementSettled,
   type MeasuredHzSample,
   type MotionPreset,
+  type MotionVerification,
   type PlaythroughSummary,
 } from './playthrough';
 import {
@@ -252,6 +260,59 @@ function stringSetsEqual(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
+ * Runs harness-only verification work while browser perf recording is paused, guaranteeing
+ * `resumePerfRecording(page)` runs in `finally` without masking errors from `fn`, and returns
+ * the exact wall duration spent paused so `playRunOnPage` can deduct it from `gameplayWallDurationMs`.
+ */
+export async function runWithPerfPaused<T>(
+  page: CdpPage,
+  fn: () => Promise<T>,
+): Promise<{ readonly result: T; readonly pausedMs: number }> {
+  await pausePerfRecording(page);
+  const startMs = Date.now();
+  let result!: T;
+  let threw = false;
+  try {
+    result = await fn();
+  } catch (err) {
+    threw = true;
+    throw err;
+  } finally {
+    if (threw) {
+      try {
+        await resumePerfRecording(page);
+      } catch {
+        // Ignore closed target so an original error from `fn` is never masked.
+      }
+    } else {
+      await resumePerfRecording(page);
+    }
+  }
+  return { result, pausedMs: Math.max(0, Date.now() - startMs) };
+}
+
+/**
+ * Waits unpaused after Run 2 Base Camp embark mounts so rAF #1 Floor-1 canvas draw and rAF #2
+ * `scheduleDeferredFloorPrewarm()` remain strictly inside live gameplay perf telemetry (`QA-R9-07`
+ * anti-blackout invariant), then pauses perf ONLY around pure harness storage/DOM readback `verifyFn`.
+ */
+export async function settleRun2EmbarkAndVerify<T>(
+  page: CdpPage,
+  embarkReady: boolean,
+  verifyFn: () => Promise<T>,
+  settleMs = 60,
+): Promise<{ readonly result: T; readonly pausedMs: number }> {
+  if (embarkReady) {
+    await page.waitAnimationFrame();
+    await page.waitAnimationFrame();
+    if (settleMs > 0) {
+      await sleep(settleMs);
+    }
+  }
+  return runWithPerfPaused(page, verifyFn);
+}
+
+/**
  * Mirrors `src/scenes/ExploreScene.ts:deriveEmbarkSeed` exact bijective `[1, 0xffffffff]` formula
  * so campaign seed verification never drifts on edge-case seeds or wraparound counts.
  */
@@ -268,6 +329,24 @@ export function deriveExpectedEmbarkSeed(baseSeed: number, runsAttempted: number
   const baseOffset = (safeBase - 1) % span;
   const runOffset = safeRuns % span;
   return 1 + ((baseOffset + runOffset) % span);
+}
+
+/**
+ * Mirrors `ExploreScene` post-F5 Base Camp reload (`src/scenes/ExploreScene.ts` `create`) + Run 2
+ * `launchHubRun` embark (`src/scenes/ExploreScene.ts` `launchHubRun`):
+ * `await page.reload()` constructs the post-reload `runState` strictly from `browserModes` with NO
+ * `prevState`, so pre-F5 `shadowRun1` mode flags must NEVER be forwarded into Run 2 (otherwise
+ * `?legacy=1` inherits all 11 mature flags from `shadowRun1` via empty `explicitOverrides`).
+ */
+export function buildPostF5Run2Shadow(
+  seed: number,
+  floors: number,
+  meta: MetaProgress | null,
+  browserModes: BrowserRunModeFlags,
+): RunState {
+  return createShadowRunFromMeta(seed, floors, meta, {
+    browserModes,
+  });
 }
 
 export function buildExpectedPreRunBaseline(
@@ -749,6 +828,201 @@ async function verifySettlementAndStorage(
   };
 }
 
+export interface PreReloadSaveReadResult {
+  readonly save: LoadResult<RunSavePayload>;
+  readonly pausedMs: number;
+}
+
+/**
+ * Reads the persisted run save before mid-run F5 without polluting pre-reload gameplay telemetry:
+ * - On `explore_checkpoint`, `ExploreScene.scheduleDebouncedRunSave()` flushes after 350ms, so we
+ *   first wait UNPAUSED for debounce settle + 1 paint rAF (keeping real `saveRunState()` serialization
+ *   and `localStorage.setItem` budgeted under gameplay), then wrap ONLY harness `localStorage` CDP
+ *   readback inside `runWithPerfPaused` (with unpaused retry waits if the timer is slightly delayed).
+ * - On synchronous save triggers (`battle_exit` / `floor_descend`), performs a single paused
+ *   harness storage readback.
+ */
+export async function readPreReloadSaveForMidRunF5(options: {
+  readonly page: Pick<CdpPage, 'waitAnimationFrame'> & Partial<CdpPage>;
+  readonly trigger: 'battle_exit' | 'floor_descend' | 'explore_checkpoint';
+  readonly expectedHash: string;
+  readonly debounceSettleMs?: number;
+  readonly retryIntervalMs?: number;
+  readonly timeoutMs?: number;
+  readonly now?: () => number;
+  readonly waitDebounceSettle?: (ms: number) => Promise<void>;
+  readonly waitRetryUnpaused?: (ms: number) => Promise<void>;
+  readonly runStorageReadPaused?: (
+    fn: () => Promise<LoadResult<RunSavePayload>>,
+  ) => Promise<{ readonly result: LoadResult<RunSavePayload>; readonly pausedMs: number }>;
+  readonly readStorageOnce?: () => Promise<LoadResult<RunSavePayload>>;
+  readonly hashState?: (state: RunSavePayload['state']) => string;
+}): Promise<PreReloadSaveReadResult> {
+  const now = options.now ?? (() => Date.now());
+  const debounceSettleMs = options.debounceSettleMs ?? 450;
+  const retryIntervalMs = options.retryIntervalMs ?? 50;
+  const timeoutMs = options.timeoutMs ?? 2000;
+  const waitDebounceSettle = options.waitDebounceSettle ?? ((ms: number) => sleep(ms));
+  const waitRetryUnpaused = options.waitRetryUnpaused ?? ((ms: number) => sleep(ms));
+  const readStorageOnce =
+    options.readStorageOnce ??
+    (async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(options.page as CdpPage))));
+  const runStorageReadPaused =
+    options.runStorageReadPaused ??
+    ((fn: () => Promise<LoadResult<RunSavePayload>>) =>
+      runWithPerfPaused(options.page as CdpPage, fn));
+  const hashState = options.hashState ?? ((state: RunSavePayload['state']) => hashShadow(state));
+
+  if (options.trigger !== 'explore_checkpoint') {
+    const { result, pausedMs } = await runStorageReadPaused(readStorageOnce);
+    return {
+      save: result,
+      pausedMs: Math.max(0, pausedMs),
+    };
+  }
+
+  await waitDebounceSettle(debounceSettleMs);
+  await options.page.waitAnimationFrame();
+
+  const deadline = now() + timeoutMs;
+  const maxAttempts = Math.max(1, Math.ceil(timeoutMs / Math.max(1, retryIntervalMs)));
+  let totalPausedMs = 0;
+  let lastSave: LoadResult<RunSavePayload> = { status: 'empty', reason: 'not_found' };
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const { result, pausedMs } = await runStorageReadPaused(readStorageOnce);
+    totalPausedMs += Math.max(0, pausedMs);
+    lastSave = result;
+    if (result.status === 'ok' && hashState(result.data.state) === options.expectedHash) {
+      break;
+    }
+    if (attempt + 1 >= maxAttempts || now() >= deadline) {
+      break;
+    }
+    await waitRetryUnpaused(retryIntervalMs);
+  }
+  return {
+    save: lastSave,
+    pausedMs: totalPausedMs,
+  };
+}
+
+export interface PostReloadManualSaveCheckResult {
+  readonly anchoredPostF5: boolean;
+  readonly motionVerification: MotionVerification | null;
+  readonly domSync: { readonly dom: DomSnapshot; readonly errors: readonly string[] } | null;
+  readonly clickedSavePill: boolean;
+  readonly postReloadSave: LoadResult<RunSavePayload>;
+  readonly reloadPausedMs: number;
+}
+
+/**
+ * Anchors `postReload` gameplay telemetry symmetrically (matching Run 1 & standard startup) BEFORE
+ * running `waitForDomSync` and verifying `.nc-save-pill` manual save persistence so:
+ * 1. A symmetrical pre-settle rAF + `verifyMotionPreset` runs BEFORE `settlePreGameplayReady` ->
+ *    `markGameplayReadyAndAnchor`, matching `configureMotionPreset` on Run 1 / `run.ts` (`R28 StrictAudit #2`),
+ * 2. Real user-facing post-F5 `waitForDomSync` + `ExploreScene.flushSaveManually()` (clicked via
+ *    zero-FSL `dispatchDirectDomClick` + 1 unpaused paint rAF) stay budgeted under `gameplay`,
+ * 3. `onPostAnchorPausedMs` reports `reloadReadyPausedMs` immediately after anchoring so any
+ *    post-anchor exception never falls back to subtracting unpaused gameplay time, and
+ * 4. ONLY pure harness `localStorage` readback polling runs inside `runWithPerfPaused` and is added
+ *    to `reloadPausedMs` (`R26 Audit #1 [P1]`).
+ */
+export async function runPostReloadManualSaveCheck(options: {
+  readonly page: Pick<CdpPage, 'evaluate' | 'waitAnimationFrame'>;
+  readonly reloadWallStart: number;
+  readonly preReloadSavedAt: number | null;
+  readonly preset?: MotionPreset;
+  readonly now?: () => number;
+  readonly verifyPostReloadMotion?: () => Promise<MotionVerification>;
+  readonly onPostAnchorPausedMs?: (pausedMs: number) => void;
+  readonly settlePreGameplay?: () => Promise<void>;
+  readonly anchorGameplay?: () => Promise<boolean>;
+  readonly verifyDomSynced?: () => Promise<{
+    readonly dom: DomSnapshot;
+    readonly errors: readonly string[];
+  }>;
+  readonly waitTickGap?: () => Promise<void>;
+  readonly clickSavePillDirect?: () => Promise<boolean>;
+  readonly runStoragePollPaused?: (
+    fn: () => Promise<LoadResult<RunSavePayload>>,
+  ) => Promise<{ readonly result: LoadResult<RunSavePayload>; readonly pausedMs: number }>;
+  readonly pollStorageAfterClick?: () => Promise<LoadResult<RunSavePayload>>;
+  readonly readStorageOnce?: () => Promise<LoadResult<RunSavePayload>>;
+}): Promise<PostReloadManualSaveCheckResult> {
+  const now = options.now ?? (() => Date.now());
+  const settlePreGameplay =
+    options.settlePreGameplay ?? (() => settlePreGameplayReady(options.page));
+  const anchorGameplay =
+    options.anchorGameplay ?? (() => markGameplayReadyAndAnchor(options.page as CdpPage));
+  const verifyPostReloadMotion =
+    options.verifyPostReloadMotion ??
+    (options.preset !== undefined
+      ? () => verifyMotionPreset(options.page as CdpPage, options.preset!)
+      : null);
+  const waitTickGap = options.waitTickGap ?? (() => sleep(10));
+  const clickSavePillDirect =
+    options.clickSavePillDirect ?? (() => dispatchDirectDomClick(options.page, '.nc-save-pill'));
+  const readStorageOnce =
+    options.readStorageOnce ??
+    (async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(options.page as CdpPage))));
+  const pollStorageAfterClick =
+    options.pollStorageAfterClick ??
+    (() =>
+      pollUntil(
+        readStorageOnce,
+        (res) =>
+          res.status === 'ok' &&
+          options.preReloadSavedAt !== null &&
+          res.data.savedAt > options.preReloadSavedAt,
+        1500,
+        20,
+      ));
+  const runStoragePollPaused =
+    options.runStoragePollPaused ??
+    ((fn: () => Promise<LoadResult<RunSavePayload>>) =>
+      runWithPerfPaused(options.page as CdpPage, fn));
+
+  // Match Run 1 / standard startup (`configureMotionPreset`): 1 symmetrical pre-settle rAF
+  // + motion preset rehydration check BEFORE settlePreGameplayReady -> markGameplayReadyAndAnchor.
+  await options.page.waitAnimationFrame();
+  const motionVerification =
+    verifyPostReloadMotion !== null ? await verifyPostReloadMotion() : null;
+
+  await settlePreGameplay();
+  const anchoredPostF5 = await anchorGameplay();
+  const reloadReadyPausedMs = Math.max(0, now() - options.reloadWallStart);
+  options.onPostAnchorPausedMs?.(reloadReadyPausedMs);
+
+  // Verify resumed DOM parity AFTER anchoring post-F5 gameplay (symmetrical with Run 1 / standard startup).
+  const domSync = options.verifyDomSynced !== undefined ? await options.verifyDomSynced() : null;
+
+  // Keep user-facing `ExploreScene.flushSaveManually()` + its paint rAF unpaused inside gameplay
+  // using zero-FSL direct DOM click (no `scrollIntoView` / `getBoundingClientRect`).
+  await waitTickGap();
+  const clickedSavePill = await clickSavePillDirect();
+  if (clickedSavePill) {
+    await options.page.waitAnimationFrame();
+  }
+
+  // Pause perf recording strictly around harness-only `localStorage` readback polling.
+  // Skip the 1500ms poll when `preReloadSavedAt === null` since the `savedAt > preReloadSavedAt`
+  // predicate can never become true.
+  const { result: postReloadSave, pausedMs: storagePollPausedMs } = await runStoragePollPaused(
+    () =>
+      clickedSavePill && options.preReloadSavedAt !== null
+        ? pollStorageAfterClick()
+        : readStorageOnce(),
+  );
+  return {
+    anchoredPostF5,
+    motionVerification,
+    domSync,
+    clickedSavePill,
+    postReloadSave,
+    reloadPausedMs: reloadReadyPausedMs + Math.max(0, storagePollPausedMs),
+  };
+}
+
 /**
  * Executes a real-browser persistent 2-run campaign on ONE `CdpPage` starting from clean `localStorage`:
  * Run 1 (seed 20261128) -> Settlement -> [B] Base Camp -> Loadout Edit -> F5 Reload in Base Camp ->
@@ -770,15 +1044,27 @@ export function resolveCampaignMeasuredHz(
   };
   for (const run of runs) {
     if (run == null) continue;
-    pushPositive(run.framePacing.effectiveHz);
-    pushPositive(run.reloadSegments?.preReload.effectiveHz);
-    pushPositive(run.reloadSegments?.postReload.effectiveHz);
+    pushPositive(resolveEffectiveMeasuredHz(run.framePacing));
+    if (run.reloadSegments !== undefined) {
+      pushPositive(resolveEffectiveMeasuredHz(run.reloadSegments.preReload));
+      pushPositive(resolveEffectiveMeasuredHz(run.reloadSegments.postReload));
+    }
     for (const entry of run.battleEntries ?? []) {
-      pushPositive(entry.segmentEffectiveHz);
-      if (entry.segmentMedianMs !== undefined) {
-        pushPositive(effectiveHzFromMedianMs(entry.segmentMedianMs));
+      pushPositive(
+        resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        }),
+      );
+      if (
+        entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
+        Number.isFinite(entry.medianMs) &&
+        entry.medianMs > 0
+      ) {
+        pushPositive(
+          resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz }),
+        );
       }
-      pushPositive(effectiveHzFromMedianMs(entry.medianMs));
     }
   }
   return positiveHz.length > 0 ? Math.min(...positiveHz) : null;
@@ -890,7 +1176,7 @@ export async function runBaseCampCampaign(
     await page.navigate(bootUrl);
     await waitForAppReady(page);
     const motion1 = await configureMotionPreset(page, options.preset);
-    await sleep(60);
+    await settlePreGameplayReady(page);
     const anchoredRun1 = await markGameplayReadyAndAnchor(page);
     if (!anchoredRun1) {
       failureReasons.push(`[${label}-run1] markGameplayReadyAndAnchor timed out before Run 1 start`);
@@ -1253,6 +1539,12 @@ export async function runBaseCampCampaign(
         revealTimeoutMs: 4500,
       });
       f5ReopenedBaseCamp = afterF5Snap.open;
+      const baseCampF5Motion = await verifyMotionPreset(page, options.preset);
+      if (!baseCampF5Motion.passed) {
+        bcErrors.push(
+          `[${label}/basecamp-f5] Motion preset drift after Base Camp F5 (${options.preset}): ${baseCampF5Motion.notes.join('; ')}`,
+        );
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       bcErrors.push(`[${label}/basecamp-f5] Base Camp failed to reopen after F5 reload: ${msg}`);
@@ -1366,6 +1658,7 @@ export async function runBaseCampCampaign(
     await drainInterPhaseErrors();
     await resetPerfBuffers(page);
     const anchoredRun2Embark = await markGameplayReadyAndAnchor(page);
+    const run2GameplayStartMs = Date.now();
     if (!anchoredRun2Embark) {
       failureReasons.push(`[${label}-run2] markGameplayReadyAndAnchor timed out before Run 2 embark`);
     }
@@ -1375,10 +1668,12 @@ export async function runBaseCampCampaign(
       DEFAULT_CAMPAIGN_SEED,
       metaBeforeRun2.runsAttempted,
     );
-    const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2, {
-      browserModes: resolvedBrowserModes,
-      prevState: shadowRun1,
-    });
+    const shadowRun2 = buildPostF5Run2Shadow(
+      expectedRun2Seed,
+      options.floors,
+      metaBeforeRun2,
+      resolvedBrowserModes,
+    );
     const expectedRun2Hash = hashShadow(shadowRun2);
     const expectedPreRunBaseline = buildExpectedPreRunBaseline(
       metaBeforeRun2,
@@ -1422,39 +1717,70 @@ export async function runBaseCampCampaign(
       );
     }
 
-    const embarkSlots = await readBrowserStorageSlots(page);
-    const embarkRunSave = loadRunSave(createMemoryStorage(embarkSlots));
-    let savedSeed: number | null = null;
-    let savedStateHash: string | null = null;
-    let embarkBaselinePresent = false;
-    let embarkUnboundStarterIds: readonly string[] = [];
-    if (embarkRunSave.status !== 'ok') {
-      embarkErrors.push(
-        `[${label}/run2-embark] loadRunSave failed right after embark: status=${embarkRunSave.status}${embarkRunSave.status === 'corrupted' ? ` (${embarkRunSave.reason})` : ''}`,
-      );
-    } else {
-      savedSeed = embarkRunSave.data.state.seed;
-      savedStateHash = hashShadow(embarkRunSave.data.state);
-      embarkBaselinePresent = embarkRunSave.data.preRunBaseline !== undefined;
-      embarkUnboundStarterIds = [...(embarkRunSave.data.preRunBaseline?.unboundStarterIds ?? [])];
-      if (savedSeed !== expectedRun2Seed) {
+    // Keep rAF #1 Floor-1 canvas draw + rAF #2 deferred floor prewarm + settle strictly UNPAUSED
+    // (`QA-R9-07` anti-blackout invariant), then pause perf ONLY around pure harness storage &
+    // motion verification (`readBrowserStorageSlots`, `verifyMotionPreset`) so framework readback
+    // never pollutes Run 2 gameplay frames/LongTasks while `initialHarnessPausedMs` aligns wall time.
+    const {
+      result: { embarkRunSave, savedSeed, savedStateHash, embarkBaselinePresent, embarkUnboundStarterIds, motion2 },
+      pausedMs: run2HarnessPausedMs,
+    } = await settleRun2EmbarkAndVerify(page, embarkedDom !== null, async () => {
+      const embarkSlots = await readBrowserStorageSlots(page);
+      const loadedSave = loadRunSave(createMemoryStorage(embarkSlots));
+      let nextSavedSeed: number | null = null;
+      let nextSavedStateHash: string | null = null;
+      let nextBaselinePresent = false;
+      let nextUnboundStarterIds: readonly string[] = [];
+      if (loadedSave.status !== 'ok') {
         embarkErrors.push(
-          `[${label}/run2-embark] saved Run 2 seed=${savedSeed} !== expected ${expectedRun2Seed}`,
+          `[${label}/run2-embark] loadRunSave failed right after embark: status=${loadedSave.status}${loadedSave.status === 'corrupted' ? ` (${loadedSave.reason})` : ''}`,
+        );
+      } else {
+        nextSavedSeed = loadedSave.data.state.seed;
+        nextSavedStateHash = hashShadow(loadedSave.data.state);
+        nextBaselinePresent = loadedSave.data.preRunBaseline !== undefined;
+        nextUnboundStarterIds = [...(loadedSave.data.preRunBaseline?.unboundStarterIds ?? [])];
+        if (nextSavedSeed !== expectedRun2Seed) {
+          embarkErrors.push(
+            `[${label}/run2-embark] saved Run 2 seed=${nextSavedSeed} !== expected ${expectedRun2Seed}`,
+          );
+        }
+        if (nextSavedStateHash !== expectedRun2Hash) {
+          embarkErrors.push(
+            `[${label}/run2-embark] saved Run 2 stateHash=${nextSavedStateHash} !== shadow ${expectedRun2Hash}`,
+          );
+        }
+        embarkErrors.push(
+          ...validateRunPreRunBaseline(
+            loadedSave.data.preRunBaseline,
+            expectedPreRunBaseline,
+            `${label}/run2-embark`,
+          ),
         );
       }
-      if (savedStateHash !== expectedRun2Hash) {
-        embarkErrors.push(
-          `[${label}/run2-embark] saved Run 2 stateHash=${savedStateHash} !== shadow ${expectedRun2Hash}`,
-        );
+
+      if (embarkErrors.length > 0) {
+        return {
+          embarkRunSave: loadedSave,
+          savedSeed: nextSavedSeed,
+          savedStateHash: nextSavedStateHash,
+          embarkBaselinePresent: nextBaselinePresent,
+          embarkUnboundStarterIds: nextUnboundStarterIds,
+          motion2: null,
+        };
       }
-      embarkErrors.push(
-        ...validateRunPreRunBaseline(
-          embarkRunSave.data.preRunBaseline,
-          expectedPreRunBaseline,
-          `${label}/run2-embark`,
-        ),
-      );
-    }
+
+      // Verify motion preset (non-mutating; ui-reduced persisted across reload via localStorage)
+      const verifiedMotion2 = await verifyMotionPreset(page, options.preset);
+      return {
+        embarkRunSave: loadedSave,
+        savedSeed: nextSavedSeed,
+        savedStateHash: nextSavedStateHash,
+        embarkBaselinePresent: nextBaselinePresent,
+        embarkUnboundStarterIds: nextUnboundStarterIds,
+        motion2: verifiedMotion2,
+      };
+    });
 
     run2Embark = {
       passed: embarkErrors.length === 0,
@@ -1469,15 +1795,11 @@ export async function runBaseCampCampaign(
       errors: embarkErrors,
     };
 
-    if (!run2Embark.passed) {
+    if (!run2Embark.passed || motion2 === null) {
       failureReasons.push(...embarkErrors);
       await drainInterPhaseErrors();
       return buildFinalReport();
     }
-
-    // Verify motion preset (non-mutating; ui-reduced persisted across reload via localStorage)
-    const motion2 = await verifyMotionPreset(page, options.preset);
-    await sleep(60);
 
     let midRunCheck: CampaignMidRunReloadCheck = {
       triggered: false,
@@ -1510,23 +1832,24 @@ export async function runBaseCampCampaign(
       targetFloor: null,
       maxSteps: options.maxSteps,
       screenshotsDir: options.screenshotsDir,
+      initialWallStartMs: run2GameplayStartMs,
+      initialHarnessPausedMs: run2HarnessPausedMs,
       initialCdpErrorOffset: cdpErrorCursor,
       initialCdpWarningOffset: cdpWarningCursor,
       initialProbeErrorOffset: probeErrorCursor,
       midRunReloadOnce: async ({ shadow, trigger, capturePreReloadSegment }) => {
         const reloadErrors: string[] = [];
         const expectedHash = hashShadow(shadow);
-        // Plain explore moves use ExploreScene.scheduleDebouncedRunSave(); wait briefly for the
-        // debounced auto-save timer to flush `expectedHash` before reading pre-F5 storage.
-        const preReloadSave =
-          trigger === 'explore_checkpoint'
-            ? await pollUntil(
-                async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
-                (res) => res.status === 'ok' && hashShadow(res.data.state) === expectedHash,
-                2000,
-                25,
-              )
-            : loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page)));
+        // Keep ExploreScene's 350ms debounced auto-save unpaused on `explore_checkpoint`, while
+        // wrapping pure harness `localStorage` CDP readbacks inside `runWithPerfPaused` so zero
+        // unpaused storage polling contaminates pre-reload telemetry (`R27 DeepAudit #5`).
+        const preReloadRead = await readPreReloadSaveForMidRunF5({
+          page,
+          trigger,
+          expectedHash,
+        });
+        const preReloadSave = preReloadRead.save;
+        const preReloadStoragePausedMs = preReloadRead.pausedMs;
         let savedHash: string | null = null;
         let preReloadSavedAt: number | null = null;
         let preReloadBaselinePresent = false;
@@ -1565,10 +1888,12 @@ export async function runBaseCampCampaign(
 
         // Capture pre-reload telemetry immediately before page.reload() so zero probe errors/frames are dropped.
         await capturePreReloadSegment();
+        const reloadWallStart = Date.now();
         await page.reload();
         let resumedDom: DomSnapshot | null = null;
         let resumedWithoutBaseCamp = false;
         let domSyncedAfterReload = false;
+        let exactReloadPausedMs: number | null = null;
 
         try {
           const readyDom = await waitForAppReady(page, 15000);
@@ -1578,48 +1903,52 @@ export async function runBaseCampCampaign(
               `[${label}-run2/midRunF5/${trigger}] Mid-run F5 opened Base Camp instead of resuming Run 2 from ${RUN_STORAGE_KEY}`,
             );
           }
-          const syncRes = await waitForDomSync(
+          // Symmetrically anchor post-F5 gameplay perf recording FIRST (matching Run 1 & standard
+          // startup), then verify resumed DOM parity & `.nc-save-pill` manual save via zero-FSL
+          // direct DOM click inside budgeted gameplay while pausing perf strictly for harness
+          // `localStorage` readback polling (`R26 Audit #1` + `R27 DeepAudit #5 [P1]`).
+          const postReloadManualCheck = await runPostReloadManualSaveCheck({
             page,
-            shadow,
-            {
-              checkCoords: true,
-              context: `${label}-run2/midRunF5Resume`,
+            reloadWallStart,
+            preReloadSavedAt,
+            preset: options.preset,
+            onPostAnchorPausedMs: (pausedMs) => {
+              exactReloadPausedMs = pausedMs;
             },
-            2000,
-          );
-          resumedDom = syncRes.dom;
-          domSyncedAfterReload = syncRes.errors.length === 0;
-          reloadErrors.push(...syncRes.errors);
-
-          // Anchor gameplay perf recording BEFORE live post-F5 manual save interaction so
-          // ExploreScene.manualSave() serialization + localStorage write + HUD redraw are budgeted
-          // under gameplay (never leaked into unbudgeted `boot`).
-          const anchoredPostF5 = await markGameplayReadyAndAnchor(page);
-          if (!anchoredPostF5) {
+            verifyDomSynced: () =>
+              waitForDomSync(
+                page,
+                shadow,
+                {
+                  checkCoords: true,
+                  context: `${label}-run2/midRunF5Resume`,
+                },
+                2000,
+              ),
+          });
+          if (
+            postReloadManualCheck.motionVerification !== null &&
+            !postReloadManualCheck.motionVerification.passed
+          ) {
             reloadErrors.push(
-              `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 manual save`,
+              `[${label}-run2/midRunF5/${trigger}] Motion preset drift after mid-run F5 (${options.preset}): ${postReloadManualCheck.motionVerification.notes.join('; ')}`,
             );
           }
-
-          // Trigger a real post-F5 manual save via .nc-save-pill so ExploreScene re-serializes
-          // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
-          await sleep(10);
-          const clickedSavePill = await page.clickSelector('.nc-save-pill');
-          const postReloadSave = clickedSavePill
-            ? await pollUntil(
-                async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
-                (res) =>
-                  res.status === 'ok' &&
-                  preReloadSavedAt !== null &&
-                  res.data.savedAt > preReloadSavedAt,
-                1500,
-                20,
-              )
-            : loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page)));
+          if (postReloadManualCheck.domSync !== null) {
+            resumedDom = postReloadManualCheck.domSync.dom;
+            domSyncedAfterReload = postReloadManualCheck.domSync.errors.length === 0;
+            reloadErrors.push(...postReloadManualCheck.domSync.errors);
+          }
+          exactReloadPausedMs = postReloadManualCheck.reloadPausedMs;
+          if (!postReloadManualCheck.anchoredPostF5) {
+            reloadErrors.push(
+              `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 resume`,
+            );
+          }
           const postReloadCheck = validatePostReloadRunSave({
             preReloadSavedAt,
-            clickedSavePill,
-            postReloadSave,
+            clickedSavePill: postReloadManualCheck.clickedSavePill,
+            postReloadSave: postReloadManualCheck.postReloadSave,
             expectedBaseline: expectedPreRunBaseline,
             context: `${label}-run2/midRunF5/${trigger}`,
           });
@@ -1634,7 +1963,11 @@ export async function runBaseCampCampaign(
           reloadErrors.push(`[${label}-run2/midRunF5/${trigger}] Reload readiness failed: ${msg}`);
         }
 
-        await sleep(60);
+        const finalReloadPausedMs =
+          Math.max(0, preReloadStoragePausedMs) +
+          (exactReloadPausedMs !== null
+            ? exactReloadPausedMs
+            : Math.max(0, Date.now() - reloadWallStart));
 
         midRunCheck = {
           triggered: true,
@@ -1659,6 +1992,7 @@ export async function runBaseCampCampaign(
           passed: midRunCheck.passed,
           errors: reloadErrors,
           resumedDom,
+          reloadPausedMs: finalReloadPausedMs,
         };
       },
     });
@@ -1695,51 +2029,54 @@ export async function runBaseCampCampaign(
     const campaignHzSamples: MeasuredHzSample[] = [];
     const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
       for (const entry of run.battleEntries) {
-        if (entry.frameCount >= 1) {
-          const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+        if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
+          const ownHz =
+            Number.isFinite(entry.medianMs) && entry.medianMs > 0
+              ? resolveEffectiveMeasuredHz({
+                  medianMs: entry.medianMs,
+                  effectiveHz: entry.effectiveHz,
+                })
+              : 0;
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}`,
             effectiveHz: ownHz,
           });
         }
-        if (
-          entry.segmentEffectiveHz !== undefined &&
-          Number.isFinite(entry.segmentEffectiveHz) &&
-          entry.segmentEffectiveHz > 0
-        ) {
+        const segHz = resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        });
+        if (segHz > 0) {
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: Math.round(entry.segmentEffectiveHz),
-          });
-        } else if (
-          entry.segmentMedianMs !== undefined &&
-          Number.isFinite(entry.segmentMedianMs) &&
-          entry.segmentMedianMs > 0
-        ) {
-          campaignHzSamples.push({
-            label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+            effectiveHz: segHz,
           });
         }
       }
     };
     if (run1 !== null) {
-      campaignHzSamples.push({ label: run1.runLabel, effectiveHz: run1.framePacing.effectiveHz });
+      campaignHzSamples.push({
+        label: run1.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(run1.framePacing),
+      });
       pushBattleEntryHzSamples(run1);
     }
     if (run2.reloadSegments !== undefined) {
       campaignHzSamples.push(
         {
           label: `${run2.runLabel}/preReload`,
-          effectiveHz: run2.reloadSegments.preReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(run2.reloadSegments.preReload),
         },
         {
           label: `${run2.runLabel}/postReload`,
-          effectiveHz: run2.reloadSegments.postReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(run2.reloadSegments.postReload),
         },
       );
     } else {
-      campaignHzSamples.push({ label: run2.runLabel, effectiveHz: run2.framePacing.effectiveHz });
+      campaignHzSamples.push({
+        label: run2.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(run2.framePacing),
+      });
     }
     pushBattleEntryHzSamples(run2);
     failureReasons.push(

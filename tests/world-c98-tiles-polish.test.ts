@@ -866,7 +866,7 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
         expect(baseStroke?.xs?.[2]).toBeCloseTo(tx + tileSize * 0.22, 6);
 
         for (const mask of physicalMasks) {
-          const cells = buildDoorway3x3(mask, fog);
+          const cells = buildDoorway3x3(mask, fog, mode === 'explored' ? 'sanctuary' : 'relic');
           const rec = createOpRecorder();
           drawCorrodeTideOverlay(
             rec.ctx,
@@ -1346,7 +1346,7 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
       }
 
       for (const mask of physicalMasks) {
-        const cells = buildDoorway3x3(mask);
+        const cells = buildDoorway3x3(mask, 'relic');
         const rec = createOpRecorder();
         drawCorrodeTideOverlay(
           rec.ctx,
@@ -1763,9 +1763,9 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
         }
       }
 
-      // All 6 real doorway masks
+      // All 6 real doorway masks (marked with room seal so center clearance applies; unmarked doorways keep unbroken rims per [WORLD-AUD-11.2])
       for (const mask of physicalMasks) {
-        const cells = buildDoorway3x3(mask);
+        const cells = buildDoorway3x3(mask, 'relic');
         const rec = createOpRecorder();
         drawCorrodeTideOverlay(
           rec.ctx,
@@ -1833,6 +1833,48 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
           expect(segs, `surge ts=${tileSize} mask=${mask} keeps unbroken non-doorway solid edges`).toHaveLength(
             isDual ? 6 : 5,
           );
+        }
+
+        // Unmarked ('none') doorway tiles disable phantom room-seal cutout and emit 4 unbroken solid sides
+        // across all ts >= 16 while still strictly clearing the 0.13*ts doorway sill band ([WORLD-AUD-11.2]).
+        if (tileSize >= 16) {
+          const unmarkedCells = buildDoorway3x3(mask, 'none');
+          const unmarkedRec = createOpRecorder();
+          drawCorrodeTideOverlay(
+            unmarkedRec.ctx,
+            { phase: 'surge', floodedMask: centerFloodMask },
+            3,
+            3,
+            unmarkedCells,
+            0,
+            0,
+            tileSize,
+            FLOOR_THEMES[4],
+            0.25,
+            unmarkedCells,
+            null,
+          );
+          const unmarkedRim = unmarkedRec.ops.find((o) => o.op === 'stroke' && o.style === surgeRimStyle);
+          expect(unmarkedRim, `unmarked surge ts=${tileSize} mask=${mask} emits rim stroke`).toBeDefined();
+          if (unmarkedRim !== undefined) {
+            const unmarkedSegs = collectStrokedSegments(unmarkedRim);
+            expect(unmarkedSegs, `unmarked surge ts=${tileSize} mask=${mask} emits 4 unbroken solid edges`).toHaveLength(4);
+            const uHw = unmarkedRim.lineWidth * 0.5;
+            for (const seg of unmarkedSegs) {
+              if ((mask & DOORWAY_WEST) !== 0) {
+                expect(Math.min(seg[0], seg[2]) - uHw).toBeGreaterThan(tx + sillBand);
+              }
+              if ((mask & DOORWAY_EAST) !== 0) {
+                expect(Math.max(seg[0], seg[2]) + uHw).toBeLessThan(tx + tileSize - sillBand);
+              }
+              if ((mask & DOORWAY_NORTH) !== 0) {
+                expect(Math.min(seg[1], seg[3]) - uHw).toBeGreaterThan(ty + sillBand);
+              }
+              if ((mask & DOORWAY_SOUTH) !== 0) {
+                expect(Math.max(seg[1], seg[3]) + uHw).toBeLessThan(ty + tileSize - sillBand);
+              }
+            }
+          }
         }
       }
     }
@@ -2289,7 +2331,12 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
       tileSize: number,
       safeT: number,
     ): readonly (readonly [number, number, number, number])[] => {
-      const pad = tileSize * 0.14;
+      const basePad = tileSize * 0.14;
+      const scale = tileSize / 48;
+      const rimHalfLw = Math.max(1.5, 1.85 * scale) * 0.5;
+      const rimInner = Math.max(tileSize * 0.06, rimHalfLw) + rimHalfLw;
+      const rippleHalfLw = Math.max(1.0, 1.25 * scale) * 0.5;
+      const pad = tileSize < 16 ? Math.max(basePad, rimInner + rippleHalfLw) : basePad;
       const span = tileSize - pad * 2;
       const tx = originX + cellX * tileSize;
       const ty = originY + cellY * tileSize;
@@ -2562,5 +2609,62 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
         parseIntSpy.mockRestore();
       }
     }
+  });
+
+  it('[Quality-Audit R-P1-1] traceCorrodeTideSurgeRim & traceCorrodeTideCornerTicks tolerate null/undefined ctx and minimal ctx missing rect()', () => {
+    expect(() =>
+      traceCorrodeTideSurgeRim(
+        null as unknown as CanvasRenderingContext2D,
+        0,
+        0,
+        48,
+        2.88,
+        7.645,
+        0.925,
+        0,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      traceCorrodeTideCornerTicks(
+        undefined as unknown as CanvasRenderingContext2D,
+        0,
+        0,
+        48,
+        3.84,
+        6.72,
+        7.36,
+        0.64,
+        0,
+      ),
+    ).not.toThrow();
+
+    const segs: Array<readonly [number, number, number, number]> = [];
+    let penX = 0;
+    let penY = 0;
+    const minimalCtx = {
+      moveTo(x: number, y: number) {
+        penX = x;
+        penY = y;
+      },
+      lineTo(x: number, y: number) {
+        segs.push([penX, penY, x, y]);
+        penX = x;
+        penY = y;
+      },
+      closePath() {},
+    } as unknown as CanvasRenderingContext2D;
+
+    expect(() =>
+      traceCorrodeTideSurgeRim(minimalCtx, 0, 0, 48, 2.88, 7.645, 0.925, 0),
+    ).not.toThrow();
+    expect(segs.length).toBeGreaterThanOrEqual(4);
+
+    // Minimal ctx lacking both rect and moveTo/lineTo must return silently without throwing
+    expect(() =>
+      traceCorrodeTideSurgeRim({} as unknown as CanvasRenderingContext2D, 0, 0, 48, 2.88, 7.645, 0.925, 1),
+    ).not.toThrow();
+    expect(() =>
+      traceCorrodeTideCornerTicks({} as unknown as CanvasRenderingContext2D, 0, 0, 48, 3.84, 6.72, 7.36, 0.64, 1),
+    ).not.toThrow();
   });
 });

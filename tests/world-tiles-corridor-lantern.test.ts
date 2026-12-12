@@ -3376,7 +3376,13 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
               }
               j += 1;
             }
-            blocks.set(`${gx},${gy}`, block);
+            // Preserve the Pass 1 static tile render block: Pass 2c dynamic atmosphere overlays
+            // (e.g. 2F mist drift on an isolated visible tile) can also emit a single-tile clip
+            // block after Pass 1 and must not overwrite the Pass 1 static block being compared.
+            const key = `${gx},${gy}`;
+            if (!blocks.has(key)) {
+              blocks.set(key, block);
+            }
             i = j;
           }
         }

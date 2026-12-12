@@ -44,6 +44,8 @@ export interface PassiveExecutionState {
   readonly triggeredOnceKeys?: Set<string>;
   readonly brokenEnemyUids?: Set<string>;
   readonly enemyAdvantageHitsByUid?: Map<string, number>;
+  readonly hostilityReliefByUid?: Map<string, number>;
+  readonly weaknessAttemptedUids?: Set<string>;
   readonly weaknessAttemptedTargetUids?: Set<string>;
   readonly bossHpFloor?: BossHpFloor;
   readonly relicSynergyMode?: boolean;
@@ -314,6 +316,12 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       ...(cur.enemyAdvantageHitsByUid !== undefined
         ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
         : {}),
+      ...(cur.hostilityReliefByUid !== undefined
+        ? { hostilityReliefByUid: cur.hostilityReliefByUid }
+        : {}),
+      ...(cur.weaknessAttemptedUids !== undefined
+        ? { weaknessAttemptedUids: cur.weaknessAttemptedUids }
+        : {}),
       ...(params.ownerSide === 'player' && cur.weaknessAttemptedTargetUids !== undefined
         ? { weaknessAttemptedTargetUids: cur.weaknessAttemptedTargetUids }
         : {}),
@@ -365,6 +373,12 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             ...(cur.brokenEnemyUids !== undefined ? { brokenEnemyUids: cur.brokenEnemyUids } : {}),
             ...(cur.enemyAdvantageHitsByUid !== undefined
               ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
+              : {}),
+            ...(cur.hostilityReliefByUid !== undefined
+              ? { hostilityReliefByUid: cur.hostilityReliefByUid }
+              : {}),
+            ...(cur.weaknessAttemptedUids !== undefined
+              ? { weaknessAttemptedUids: cur.weaknessAttemptedUids }
               : {}),
             ...(cur.weaknessAttemptedTargetUids !== undefined
               ? { weaknessAttemptedTargetUids: cur.weaknessAttemptedTargetUids }

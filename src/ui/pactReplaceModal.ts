@@ -18,7 +18,7 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
-import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
+import { isVisibleConnectedEditable } from './dialogLayering';
 import type { UnitView } from './viewModel';
 
 export interface PactReplaceTargetBaseStats {
@@ -62,37 +62,540 @@ export interface PactReplaceModalController {
   destroy(): void;
 }
 
-function createEl<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  if (className) {
-    el.className = className;
-  }
-  if (text !== undefined) {
-    el.textContent = text;
-  }
-  return el;
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+const SIG_FIELD = '\u001f';
+const SIG_RECORD = '\u001e';
+
+interface FocusableLike {
+  focus?: (options?: FocusOptions) => void;
+  readonly isConnected?: boolean;
 }
 
-function safeInt(value: number, min = 0, fallback = min): number {
-  if (!Number.isFinite(value)) {
+function isFocusableLike(value: unknown): value is FocusableLike {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return typeof (value as FocusableLike).focus === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function canCreateElementOnDoc(doc: Document | null | undefined): doc is Document {
+  if (doc === null || doc === undefined) {
+    return false;
+  }
+  try {
+    return typeof doc.createElement === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function isElementLike(value: unknown): value is HTMLElement {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && value === document) {
+    return false;
+  }
+  try {
+    const candidate = value as {
+      readonly nodeType?: unknown;
+      readonly tagName?: unknown;
+      readonly closest?: unknown;
+    };
+    if (typeof candidate.nodeType === 'number' && candidate.nodeType !== 1) {
+      return false;
+    }
+    return (
+      (typeof candidate.tagName === 'string' && candidate.tagName.trim().length > 0) ||
+      typeof candidate.closest === 'function' ||
+      candidate.nodeType === 1
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isButtonElementLike(value: unknown): value is HTMLButtonElement {
+  if (!isElementLike(value)) {
+    return false;
+  }
+  try {
+    const rawTag = (value as { readonly tagName?: unknown }).tagName;
+    return typeof rawTag === 'string' && rawTag.trim().toUpperCase() === 'BUTTON';
+  } catch {
+    return false;
+  }
+}
+
+function getParentNodeSafe(node: unknown): unknown {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return null;
+  }
+  try {
+    const parentEl = (node as { readonly parentElement?: unknown }).parentElement;
+    if (parentEl !== null && parentEl !== undefined && typeof parentEl === 'object') {
+      return parentEl;
+    }
+  } catch {
+    // Fall through to parentNode.
+  }
+  try {
+    const parent = (node as { readonly parentNode?: unknown }).parentNode;
+    if (parent !== null && parent !== undefined && typeof parent === 'object') {
+      return parent;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readDataAttrSafe(el: unknown, datasetKey: string, attrName: string): string | null {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return null;
+  }
+  try {
+    const ds = (el as { readonly dataset?: Record<string, unknown> | null }).dataset;
+    if (ds !== null && ds !== undefined && typeof ds === 'object') {
+      const val = ds[datasetKey];
+      if (typeof val === 'string') {
+        return val;
+      }
+    }
+  } catch {
+    // Fall through to getAttribute fallback.
+  }
+  try {
+    const getAttr = (el as { readonly getAttribute?: unknown }).getAttribute;
+    if (typeof getAttr === 'function') {
+      const attrVal = (getAttr as (name: string) => unknown).call(el, attrName);
+      if (typeof attrVal === 'string') {
+        return attrVal;
+      }
+    }
+  } catch {
+    // Ignore hostile getAttribute.
+  }
+  return null;
+}
+
+function isStrictlyInsideBoundary(boundary: unknown, node: unknown): boolean {
+  if (boundary === undefined || boundary === null) {
+    return true;
+  }
+  if (node === boundary) {
+    return false;
+  }
+  return isNodeInside(boundary as HTMLElement, node);
+}
+
+function findAncestorButtonWithAttr(
+  target: unknown,
+  selector: string,
+  datasetKey: string,
+  attrName: string,
+  boundary?: unknown,
+): HTMLButtonElement | null {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return null;
+  }
+  let cur: unknown = target;
+  let hops = 0;
+  let hitBoundary = false;
+  let firstElementForClosest: unknown = null;
+  const seen = new Set<unknown>();
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
+    if (boundary !== undefined && cur === boundary) {
+      hitBoundary = true;
+      break;
+    }
+    if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
+      return cur;
+    }
+    if (firstElementForClosest === null && isElementLike(cur)) {
+      firstElementForClosest = cur;
+    }
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
+    hops += 1;
+  }
+  // Only fall back to closest() for detached/stub targets whose parent chain never reached boundary.
+  if (!hitBoundary && firstElementForClosest !== null) {
+    try {
+      const closestFn = (firstElementForClosest as { readonly closest?: unknown }).closest;
+      if (typeof closestFn === 'function') {
+        const matched = (closestFn as (sel: string) => unknown).call(
+          firstElementForClosest,
+          selector,
+        );
+        if (
+          isButtonElementLike(matched) &&
+          readDataAttrSafe(matched, datasetKey, attrName) !== null &&
+          isStrictlyInsideBoundary(boundary, matched)
+        ) {
+          return matched;
+        }
+      }
+    } catch {
+      // Ignore hostile closest() stub.
+    }
+  }
+  return null;
+}
+
+function removeElementSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  let removed = false;
+  try {
+    const removeFn = (el as { readonly remove?: unknown }).remove;
+    if (typeof removeFn === 'function') {
+      (removeFn as () => void).call(el);
+      try {
+        removed = el.parentNode === null || el.parentNode === undefined;
+      } catch {
+        removed = true;
+      }
+    }
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    try {
+      const parent = el.parentNode as { readonly removeChild?: (child: Node) => unknown } | null;
+      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
+        parent.removeChild(el);
+      }
+    } catch {
+      // Best-effort DOM removal fallback.
+    }
+  }
+}
+
+function addClassSafe(el: HTMLElement, ...tokens: readonly string[]): void {
+  const cl = el.classList as DOMTokenList | undefined;
+  if (cl && typeof cl.add === 'function') {
+    cl.add(...tokens);
+    return;
+  }
+  const existing = new Set(
+    typeof el.className === 'string'
+      ? el.className.split(/\s+/).filter((t) => t.length > 0)
+      : [],
+  );
+  for (const token of tokens) {
+    if (token.length > 0) {
+      existing.add(token);
+    }
+  }
+  el.className = Array.from(existing).join(' ');
+}
+
+function removeClassSafe(el: HTMLElement, ...tokens: readonly string[]): void {
+  const cl = el.classList as DOMTokenList | undefined;
+  if (cl && typeof cl.remove === 'function') {
+    cl.remove(...tokens);
+    return;
+  }
+  const drop = new Set(tokens);
+  const next = (typeof el.className === 'string' ? el.className.split(/\s+/) : []).filter(
+    (t) => t.length > 0 && !drop.has(t),
+  );
+  el.className = next.join(' ');
+}
+
+function toggleClassSafe(el: HTMLElement, token: string, force: boolean): void {
+  const cl = el.classList as DOMTokenList | undefined;
+  if (cl && typeof cl.toggle === 'function') {
+    cl.toggle(token, force);
+    return;
+  }
+  if (force) {
+    addClassSafe(el, token);
+  } else {
+    removeClassSafe(el, token);
+  }
+}
+
+function matchesDocRoot(doc: Document | null | undefined, value: unknown): boolean {
+  if (doc === null || doc === undefined) {
+    return false;
+  }
+  try {
+    if (doc.body != null && value === doc.body) {
+      return true;
+    }
+  } catch {
+    // Continue checking documentElement.
+  }
+  try {
+    if (doc.documentElement != null && value === doc.documentElement) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile documentElement getter.
+  }
+  return false;
+}
+
+function isDocumentRootElement(value: unknown, fallbackDoc?: Document | null): boolean {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+  if (matchesDocRoot(liveDoc, value)) {
+    return true;
+  }
+  if (fallbackDoc !== null && fallbackDoc !== undefined && fallbackDoc !== liveDoc) {
+    return matchesDocRoot(fallbackDoc, value);
+  }
+  return false;
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      if (root.contains(target as Node)) {
+        return true;
+      }
+    } catch {
+      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = getParentNodeSafe(target);
+  let depth = 0;
+  const seen = new Set<unknown>();
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
+    depth += 1;
+  }
+  return false;
+}
+
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (!isFocusableLike(target)) {
+    return false;
+  }
+  try {
+    if (target.isConnected === false) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  let globalActive: unknown = null;
+  if (typeof document !== 'undefined' && document !== null) {
+    try {
+      globalActive = document.activeElement as unknown;
+      if (globalActive === target) {
+        return false;
+      }
+    } catch {
+      // Ignore hostile document.activeElement getters.
+    }
+  }
+  if (globalActive === null || globalActive === undefined) {
+    try {
+      const ownerDoc = (target as { readonly ownerDocument?: Document | null }).ownerDocument;
+      if (ownerDoc != null && (ownerDoc.activeElement as unknown) === target) {
+        return false;
+      }
+    } catch {
+      // Ignore hostile ownerDocument/activeElement getters.
+    }
+  }
+  try {
+    if (typeof target.focus !== 'function') {
+      return false;
+    }
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      if (typeof target.focus !== 'function') {
+        return false;
+      }
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function buildPactRequestSignature(request: PactReplaceRequest): string {
+  const stats = request.targetBaseStats;
+  const statsSig =
+    stats != null && typeof stats === 'object'
+      ? `${stats.maxHp}:${stats.atk}:${stats.def}:${stats.spd}`
+      : '';
+  let sig =
+    `${getHiDpiRatio()}${SIG_FIELD}${request.targetIndex}${SIG_FIELD}${request.targetName}` +
+    `${SIG_FIELD}${request.targetSpeciesId ?? ''}${SIG_FIELD}${request.targetClan ?? ''}` +
+    `${SIG_FIELD}${request.targetElement ?? ''}` +
+    `${SIG_FIELD}${typeof request.targetAlreadyInCodex === 'boolean' ? (request.targetAlreadyInCodex ? '1' : '0') : ''}` +
+    `${SIG_FIELD}${request.targetRoleLabel ?? ''}${SIG_FIELD}${statsSig}` +
+    `${SIG_FIELD}${request.chancePct}` +
+    `${SIG_FIELD}${request.recommendedSlotIndex !== undefined ? String(request.recommendedSlotIndex) : ''}`;
+  const slots = Array.isArray(request.slots) ? request.slots : [];
+  sig += `${SIG_RECORD}${slots.length}`;
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    if (slot == null || typeof slot !== 'object' || slot.unit == null || typeof slot.unit !== 'object') {
+      sig += `${SIG_RECORD}null`;
+      continue;
+    }
+    const u = slot.unit;
+    sig +=
+      `${SIG_RECORD}${slot.slotIndex}${SIG_FIELD}${slot.isLivingActive ? '1' : '0'}` +
+      `${SIG_FIELD}${slot.isRecommended ? '1' : '0'}${SIG_FIELD}${u.speciesId ?? ''}` +
+      `${SIG_FIELD}${u.name}${SIG_FIELD}${u.clan ?? ''}${SIG_FIELD}${u.element ?? ''}` +
+      `${SIG_FIELD}${u.hp}${SIG_FIELD}${u.maxHp}${SIG_FIELD}${u.shield}`;
+    const affixes = Array.isArray(u.affixes) ? u.affixes : [];
+    sig += `${SIG_FIELD}${affixes.length}`;
+    for (let j = 0; j < affixes.length; j += 1) {
+      const a = affixes[j];
+      if (!a || typeof a !== 'object') {
+        continue;
+      }
+      sig += `${SIG_FIELD}${a.id ?? ''}:${a.name ?? ''}:${a.polarity ?? ''}:${a.summary ?? ''}`;
+    }
+  }
+  return sig;
+}
+
+function safeInt(value: unknown, min = 0, fallback = min): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.max(min, Math.round(value));
 }
 
-function clampPct(value: number): number {
-  if (!Number.isFinite(value)) {
+function clampPct(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return 0;
   }
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
+function resolveSafeName(value: unknown, fallback = '未知异兽'): string {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : fallback;
+}
+
+function resolveSafeTargetIndex(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function isRenderableSlot(
+  slot: PactReplaceSlotOption | null | undefined,
+): slot is PactReplaceSlotOption {
+  return (
+    slot != null &&
+    typeof slot === 'object' &&
+    !Array.isArray(slot) &&
+    typeof slot.slotIndex === 'number' &&
+    Number.isInteger(slot.slotIndex) &&
+    slot.slotIndex >= 0 &&
+    slot.unit != null &&
+    typeof slot.unit === 'object' &&
+    !Array.isArray(slot.unit)
+  );
+}
+
+function isBaseStatsObject(stats: unknown): stats is Partial<PactReplaceTargetBaseStats> {
+  return stats != null && typeof stats === 'object' && !Array.isArray(stats);
+}
+
+function resolveOptionalStatInt(value: unknown, min: number): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min) {
+    return null;
+  }
+  return Math.round(value);
+}
+
+function resolveUnitHpState(unit: UnitView): {
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly isFainted: boolean;
+} {
+  const maxHp = Math.max(1, safeInt(unit.maxHp, 1));
+  const rawHp = unit.hp;
+  const hp = rawHp === Number.POSITIVE_INFINITY ? maxHp : safeInt(rawHp, 0);
+  return { hp, maxHp, isFainted: hp <= 0 };
+}
+
 function getHiDpiRatio(): number {
-  const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  let raw = 1;
+  if (typeof window !== 'undefined' && window !== null) {
+    try {
+      raw = window.devicePixelRatio;
+    } catch {
+      return 1;
+    }
+  }
   if (!Number.isFinite(raw) || raw <= 0) {
     return 1;
   }
@@ -111,8 +614,10 @@ function drawMiniSprite(
   const target = Math.max(1, Math.round(cssSize * dpr));
   canvas.width = target;
   canvas.height = target;
-  canvas.style.width = `${cssSize}px`;
-  canvas.style.height = `${cssSize}px`;
+  if (canvas.style) {
+    canvas.style.width = `${cssSize}px`;
+    canvas.style.height = `${cssSize}px`;
+  }
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
@@ -415,22 +920,245 @@ function buildReplacementTacticalDiffChips(
   return chips;
 }
 
+const SUBTITLE_PRIMARY_PREFIX = '结契成功后将替换所选席位（失败不替换）';
+const SUBTITLE_DEFAULT_PRIMARY_LINE = `${SUBTITLE_PRIMARY_PREFIX}· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消`;
+
+interface SlotStatDisplay {
+  readonly text: string;
+  readonly title: string;
+}
+
+function formatSubtitlePrimaryLine(
+  slots: readonly PactReplaceSlotOption[],
+  isCodexOnlyRecommended: boolean,
+): string {
+  const selectableKeys: string[] = [];
+  const maxHotkeySlots = Math.min(slots.length, 3);
+  for (let displayIdx = 0; displayIdx < maxHotkeySlots; displayIdx += 1) {
+    const slot = slots[displayIdx];
+    if (!isRenderableSlot(slot) || Boolean(slot.isLivingActive)) {
+      continue;
+    }
+    selectableKeys.push(`[${displayIdx + 1}]`);
+  }
+  const confirmCue = isCodexOnlyRecommended
+    ? '[Enter]/[P] 确认仅入谱'
+    : '[Enter]/[P] 确认推荐位';
+  if (selectableKeys.length === 0) {
+    return `${SUBTITLE_PRIMARY_PREFIX}· ${confirmCue} · [Esc] 取消`;
+  }
+  return `${SUBTITLE_PRIMARY_PREFIX}· 按 ${selectableKeys.join('/')} 直选 · ${confirmCue} · [Esc] 取消`;
+}
+
+function resolveSlotStatDisplay(
+  unit: UnitView,
+  safeUnitClan: ClanId | null,
+): SlotStatDisplay | null {
+  const speciesId = typeof unit.speciesId === 'string' ? unit.speciesId.trim() : '';
+  const speciesPreview = speciesId.length > 0 ? SPECIES_PREVIEW_BY_ID.get(speciesId) : undefined;
+  const resolvedClan = safeUnitClan ?? speciesPreview?.clan;
+  const roleShort =
+    resolvedClan !== undefined &&
+    Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
+      ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
+      : '';
+  const unitSpd = resolveOptionalStatInt(unit.spd, 1);
+
+  if (speciesPreview !== undefined) {
+    const atk = safeInt(speciesPreview.atk, 1);
+    const def = safeInt(speciesPreview.def, 0);
+    const baseSpd = safeInt(speciesPreview.spd, 1);
+    const text = `基础：攻 ${atk} · 防 ${def} · 速 ${baseSpd}`;
+    const liveSpdNote =
+      unitSpd !== null && unitSpd !== baseSpd ? `（当前速 ${unitSpd}）` : '';
+    const title =
+      roleShort.length > 0
+        ? `定位：${roleShort} · 种族基础 攻 ${atk} · 防 ${def} · 速 ${baseSpd}${liveSpdNote}`
+        : `种族基础 攻 ${atk} · 防 ${def} · 速 ${baseSpd}${liveSpdNote}`;
+    return { text, title };
+  }
+
+  if (unitSpd !== null) {
+    const text = `速 ${unitSpd}`;
+    const title =
+      roleShort.length > 0 ? `定位：${roleShort} · 当前速 ${unitSpd}` : `当前速 ${unitSpd}`;
+    return { text, title };
+  }
+
+  return null;
+}
+
 const CODEX_ONLY_DEFAULT_LABEL = '[0] 仅结契入谱（保留当前三兽）';
-const CODEX_ONLY_RECOMMENDED_LABEL = '◆ 推荐仅入谱 · [0] 仅结契入谱（保留当前三兽）';
+const CODEX_ONLY_RECOMMENDED_LABEL = '◆ 推荐仅入谱 · [0] 保留当前三兽';
+const CODEX_ONLY_DEFAULT_TITLE =
+  '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
+const CODEX_ONLY_NEW_SPECIES_TITLE =
+  '结契成功后永久收录新种进兽谱并计入共鸣，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
+const CODEX_ONLY_BOUND_SPECIES_TITLE =
+  '该异兽已入兽谱；按 [0] 仅结契保留当前全部三兽不换阵（战中按 [Shift+P] 可跳过本窗直接仅入谱）';
 const CODEX_ONLY_DEFAULT_ARIA =
   '仅结契入谱，保留当前三兽（弹窗内快捷键 0；战中按 Shift+P 可跳过本窗直接仅入谱）';
 const CODEX_ONLY_RECOMMENDED_ARIA =
   '推荐仅结契入谱，保留当前三兽（弹窗内快捷键 0、Enter 或 P；战中按 Shift+P 可跳过本窗直接仅入谱）';
 
+interface PactReplaceRecommendation {
+  readonly effectiveRecommendedSlot: number;
+  readonly isCodexOnlyRecommended: boolean;
+  readonly hasMatchingLivingSlot: boolean;
+}
+
+function resolvePactReplaceRecommendation(
+  request: PactReplaceRequest,
+): PactReplaceRecommendation {
+  const safeSlots = Array.isArray(request.slots) ? request.slots : [];
+  const normalizedTargetSpeciesId =
+    typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
+
+  const isExplicitCodexOnly = request.recommendedSlotIndex === -1;
+  let effectiveRecommendedSlot = -1;
+  let isCodexOnlyRecommended = false;
+
+  if (isExplicitCodexOnly) {
+    effectiveRecommendedSlot = -1;
+    isCodexOnlyRecommended = true;
+  } else {
+    const recommendedCandidate =
+      typeof request.recommendedSlotIndex === 'number' &&
+      Number.isInteger(request.recommendedSlotIndex) &&
+      request.recommendedSlotIndex >= 0
+        ? safeSlots.find(
+            (s) =>
+              isRenderableSlot(s) &&
+              s.slotIndex === request.recommendedSlotIndex &&
+              !s.isLivingActive,
+          )
+        : safeSlots.find(
+            (s) => isRenderableSlot(s) && Boolean(s.isRecommended) && !s.isLivingActive,
+          );
+    const fallbackSelectable = safeSlots.find((s) => isRenderableSlot(s) && !s.isLivingActive);
+    effectiveRecommendedSlot =
+      recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
+    isCodexOnlyRecommended = effectiveRecommendedSlot === -1;
+  }
+
+  const hasMatchingLivingSlot =
+    normalizedTargetSpeciesId.length > 0 &&
+    safeSlots.some(
+      (s) =>
+        isRenderableSlot(s) &&
+        !resolveUnitHpState(s.unit).isFainted &&
+        typeof s.unit.speciesId === 'string' &&
+        s.unit.speciesId.trim() === normalizedTargetSpeciesId,
+    );
+
+  return {
+    effectiveRecommendedSlot,
+    isCodexOnlyRecommended,
+    hasMatchingLivingSlot,
+  };
+}
+
+/**
+ * Resolves a concise, player-facing guidance cue for full-party (3/3) pact replacement:
+ * - Reassures first-night players on new species that replacing only changes this run's active
+ *   squad (existing Codex entries remain permanently) while `[0]` keeps all 3 beasts and still
+ *   permanently binds the new species to the Codex & resonance.
+ * - Clarifies already-bound species replacements are purely for this run's combat/affixes.
+ * - Preserves duplicate-species and no-replaceable-slot `[0]` recommendation copy.
+ */
+export function resolvePactReplaceGuidanceNote(
+  request: PactReplaceRequest | null | undefined,
+): string {
+  if (request == null || typeof request !== 'object' || Array.isArray(request)) {
+    return '';
+  }
+  const { isCodexOnlyRecommended, hasMatchingLivingSlot } =
+    resolvePactReplaceRecommendation(request);
+
+  if (isCodexOnlyRecommended) {
+    if (hasMatchingLivingSlot) {
+      return request.targetAlreadyInCodex === false
+        ? '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位，永久收录新种并计入共鸣'
+        : '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位';
+    }
+    return request.targetAlreadyInCodex === false
+      ? '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱，永久收录新种并计入共鸣'
+      : '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱';
+  }
+
+  if (request.targetAlreadyInCodex === false) {
+    return '◇ 换位仅调整本局阵容，已入谱异兽永久保留；按 [0] 留当前三兽，仍永久收录新种并计入共鸣。';
+  }
+  if (request.targetAlreadyInCodex === true) {
+    return '◇ 该异兽已入兽谱，换位仅调本局战阵与词条（原入谱永久保留）；按 [0] 可留当前三兽。';
+  }
+  return '◇ 换位仅调整本局阵容，已入谱异兽永久保留；按 [0] 留当前三兽，仍可将目标结契入谱。';
+}
+
 export function mountPactReplaceModal(
   container: HTMLElement,
   handlers: PactReplaceModalHandlers,
 ): PactReplaceModalController {
+  const containerOwnerDoc = (() => {
+    try {
+      return (container as { readonly ownerDocument?: Document | null }).ownerDocument ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  const ownerDoc: Document | null = canCreateElementOnDoc(containerOwnerDoc)
+    ? containerOwnerDoc
+    : typeof document !== 'undefined' && canCreateElementOnDoc(document)
+      ? document
+      : null;
+  const getActiveElement = (): Element | null => {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    if (liveDoc !== null) {
+      try {
+        const active = liveDoc.activeElement;
+        if (active != null) {
+          return active;
+        }
+      } catch {
+        // Fall through to container ownerDocument fallback.
+      }
+    }
+    if (containerOwnerDoc !== null && containerOwnerDoc !== liveDoc) {
+      try {
+        return containerOwnerDoc.activeElement ?? null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  const createEl = <K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    className?: string,
+    text?: string,
+  ): HTMLElementTagNameMap[K] => {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    const doc = canCreateElementOnDoc(liveDoc) ? liveDoc : ownerDoc;
+    if (doc === null) {
+      throw new Error('PactReplaceModal requires a Document with createElement()');
+    }
+    const el = doc.createElement(tag);
+    if (className) {
+      el.className = className;
+    }
+    if (text !== undefined) {
+      el.textContent = text;
+    }
+    return el;
+  };
+
   let destroyed = false;
   let openState = false;
   let currentRequest: PactReplaceRequest | null = null;
+  let lastRenderSignature: string | null = null;
   let effectiveRecommendedSlot = -1;
-  let previouslyFocused: HTMLElement | null = null;
+  let previouslyFocused: FocusableLike | null = null;
+  let autoFocusedDefaultBtn: HTMLButtonElement | null = null;
   let renderedSlotButtons: Array<{
     readonly slotIndex: number;
     readonly disabled: boolean;
@@ -462,19 +1190,14 @@ export function mountPactReplaceModal(
   titleRow.appendChild(targetMetaBadge);
 
   const subtitleEl = createEl('p', 'nc-pact-replace-subtitle');
+  const subtitlePrimaryLineEl = createEl('span', undefined, SUBTITLE_DEFAULT_PRIMARY_LINE);
+  subtitleEl.appendChild(subtitlePrimaryLineEl);
+  subtitleEl.appendChild(createEl('br'));
   subtitleEl.appendChild(
     createEl(
       'span',
       undefined,
-      '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
-    ),
-  );
-  subtitleEl.appendChild(document.createElement('br'));
-  subtitleEl.appendChild(
-    createEl(
-      'span',
-      undefined,
-      '[0] 仅入谱不换阵 · 本窗按 [Shift+P] 同效，战中按 [Shift+P] 可跳过本窗直接仅入谱',
+      '[0] 仅入谱不换阵 · 战中按 [Shift+P] 可跳过本窗直接仅入谱',
     ),
   );
   const targetStatsBar = createEl('div', 'nc-pact-replace-target-stats');
@@ -486,12 +1209,16 @@ export function mountPactReplaceModal(
   targetStatsBar.appendChild(targetStatsText);
   targetStatsBar.appendChild(targetCodexBadge);
 
+  const guidanceNoteEl = createEl('p', 'nc-pact-replace-guidance', '');
+  guidanceNoteEl.hidden = true;
+
   const recommendNoteEl = createEl('p', 'nc-pact-replace-recommend-note', '');
   recommendNoteEl.hidden = true;
 
   header.appendChild(titleRow);
   header.appendChild(subtitleEl);
   header.appendChild(targetStatsBar);
+  header.appendChild(guidanceNoteEl);
   header.appendChild(recommendNoteEl);
   card.appendChild(header);
 
@@ -508,8 +1235,7 @@ export function mountPactReplaceModal(
     'nc-pact-replace-hint',
     '提示：出战存活兽不可换；按 [0] 仅入谱不换阵，按数字键立即结契。',
   );
-  footerHint.title =
-    '出战存活兽不可换；本窗按 [0] 仅入谱不换阵，战中按 [Shift+P] 可跳过本窗直接仅入谱。';
+  footerHint.title = '出战存活兽不可换；战中按 [Shift+P] 可跳过本窗直接仅入谱。';
   const actions = createEl('div', 'nc-pact-replace-actions');
   const codexOnlyBtn = createEl(
     'button',
@@ -519,8 +1245,7 @@ export function mountPactReplaceModal(
   codexOnlyBtn.type = 'button';
   codexOnlyBtn.dataset.slotIndex = '-1';
   codexOnlyBtn.dataset.action = 'codex-only';
-  codexOnlyBtn.title =
-    '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
+  codexOnlyBtn.title = CODEX_ONLY_DEFAULT_TITLE;
   codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
   cancelBtn.type = 'button';
@@ -535,37 +1260,134 @@ export function mountPactReplaceModal(
   let renderedSlotCanvases: HTMLCanvasElement[] = [];
 
   function releaseRenderedCanvases(): void {
-    targetSpriteCanvas.width = 0;
-    targetSpriteCanvas.height = 0;
-    for (const canvas of renderedSlotCanvases) {
-      canvas.width = 0;
-      canvas.height = 0;
+    try {
+      targetSpriteCanvas.width = 0;
+    } catch {
+      // Best-effort canvas teardown.
     }
+    try {
+      targetSpriteCanvas.height = 0;
+    } catch {
+      // Best-effort canvas teardown.
+    }
+    const canvases = renderedSlotCanvases;
     renderedSlotCanvases = [];
-    slotsGrid.replaceChildren();
+    for (const canvas of canvases) {
+      try {
+        canvas.width = 0;
+      } catch {
+        // Best-effort canvas teardown.
+      }
+      try {
+        canvas.height = 0;
+      } catch {
+        // Best-effort canvas teardown.
+      }
+    }
+    try {
+      replaceElementChildren(slotsGrid, []);
+    } catch {
+      // Best-effort DOM child clearing.
+    }
   }
 
-  function restoreFocus(): void {
-    if (previouslyFocused && previouslyFocused.isConnected) {
-      previouslyFocused.focus();
+  function captureShouldRestoreFocusBeforeClose(): boolean {
+    if ((typeof document === 'undefined' || document === null) && containerOwnerDoc === null) {
+      return true;
     }
+    try {
+      const active: unknown = getActiveElement();
+      return (
+        active === null ||
+        isDocumentRootElement(active, ownerDoc) ||
+        isNodeInside(backdrop, active)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function canRestorePreviousFocusBeforeClose(): boolean {
+    const target = previouslyFocused;
+    if (target === null) {
+      return false;
+    }
+    try {
+      return (
+        !isDocumentRootElement(target, ownerDoc) &&
+        captureShouldRestoreFocusBeforeClose() &&
+        isElementVisible(target)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function restoreFocus(shouldRestore: boolean): void {
+    const target = previouslyFocused;
     previouslyFocused = null;
+    if (!shouldRestore || target === null || isDocumentRootElement(target, ownerDoc)) {
+      return;
+    }
+    try {
+      focusElementSafely(target);
+    } catch {
+      // Ignore restricted/detached DOM focus errors.
+    }
   }
 
   function closeInternal(): void {
-    openState = false;
-    backdrop.hidden = true;
-    currentRequest = null;
-    effectiveRecommendedSlot = -1;
-    renderedSlotButtons = [];
-    releaseRenderedCanvases();
-    restoreFocus();
-  }
-
-  function isRenderableSlot(
-    slot: PactReplaceSlotOption | null | undefined,
-  ): slot is PactReplaceSlotOption {
-    return slot != null && typeof slot === 'object' && slot.unit != null && typeof slot.unit === 'object';
+    let shouldRestore = false;
+    try {
+      shouldRestore = !hasHigherOpenDialog(true) && canRestorePreviousFocusBeforeClose();
+    } catch {
+      shouldRestore = false;
+    } finally {
+      openState = false;
+      currentRequest = null;
+      lastRenderSignature = null;
+      effectiveRecommendedSlot = -1;
+      autoFocusedDefaultBtn = null;
+      renderedSlotButtons = [];
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore restricted/throwing backdrop.hidden stub.
+      }
+      try {
+        guidanceNoteEl.hidden = true;
+        guidanceNoteEl.textContent = '';
+        if (guidanceNoteEl.dataset) {
+          delete guidanceNoteEl.dataset.guidanceTone;
+        }
+        removeClassSafe(
+          guidanceNoteEl,
+          'nc-pact-replace-guidance--new-species',
+          'nc-pact-replace-guidance--general',
+        );
+      } catch {
+        // Ignore restricted/throwing guidance DOM stubs.
+      }
+      try {
+        recommendNoteEl.hidden = true;
+        recommendNoteEl.textContent = '';
+      } catch {
+        // Ignore restricted/throwing recommend note DOM stubs.
+      }
+      try {
+        subtitlePrimaryLineEl.textContent = SUBTITLE_DEFAULT_PRIMARY_LINE;
+      } catch {
+        // Ignore restricted/throwing subtitle DOM stubs.
+      }
+      try {
+        releaseRenderedCanvases();
+      } catch {
+        // Ignore restricted/throwing canvas teardown stubs.
+      }
+    }
+    restoreFocus(shouldRestore);
   }
 
   function confirmSlot(slotIndex: number): void {
@@ -573,22 +1395,26 @@ export function mountPactReplaceModal(
       return;
     }
     if (slotIndex === -1) {
-      const targetIndex = currentRequest.targetIndex;
+      const targetIndex = resolveSafeTargetIndex(currentRequest.targetIndex);
       closeInternal();
-      handlers.onUiSound?.('confirm');
-      handlers.onSelectSlot(targetIndex, -1);
+      handlers?.onUiSound?.('confirm');
+      handlers?.onSelectSlot?.(targetIndex, -1);
+      return;
+    }
+    if (!Number.isInteger(slotIndex) || slotIndex < 0) {
+      handlers?.onUiSound?.('focus');
       return;
     }
     const safeSlots = Array.isArray(currentRequest.slots) ? currentRequest.slots : [];
     const slot = safeSlots.find((s) => isRenderableSlot(s) && s.slotIndex === slotIndex);
-    if (!slot || slot.isLivingActive) {
-      handlers.onUiSound?.('focus');
+    if (!slot || Boolean(slot.isLivingActive)) {
+      handlers?.onUiSound?.('focus');
       return;
     }
-    const targetIndex = currentRequest.targetIndex;
+    const targetIndex = resolveSafeTargetIndex(currentRequest.targetIndex);
     closeInternal();
-    handlers.onUiSound?.('confirm');
-    handlers.onSelectSlot(targetIndex, slotIndex);
+    handlers?.onUiSound?.('confirm');
+    handlers?.onSelectSlot?.(targetIndex, slotIndex);
   }
 
   function cancelModal(): void {
@@ -596,7 +1422,7 @@ export function mountPactReplaceModal(
       return;
     }
     closeInternal();
-    handlers.onCancel?.();
+    handlers?.onCancel?.();
   }
 
   function getModalFocusables(): HTMLButtonElement[] {
@@ -609,22 +1435,28 @@ export function mountPactReplaceModal(
     if (!codexOnlyBtn.disabled && !codexOnlyBtn.hidden) {
       out.push(codexOnlyBtn);
     }
-    out.push(cancelBtn);
+    if (!cancelBtn.disabled && !cancelBtn.hidden) {
+      out.push(cancelBtn);
+    }
     return out;
   }
 
   function findSlotButtonFromTarget(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof HTMLElement)) {
+    if (target === null || target === undefined || typeof target !== 'object') {
       return null;
     }
-    if (typeof target.closest === 'function') {
-      const matched = target.closest('button[data-slot-index]');
-      if (matched instanceof HTMLButtonElement) {
-        return matched;
-      }
+    const matched = findAncestorButtonWithAttr(
+      target,
+      'button[data-slot-index]',
+      'slotIndex',
+      'data-slot-index',
+      slotsGrid,
+    );
+    if (matched !== null) {
+      return matched;
     }
     for (const entry of renderedSlotButtons) {
-      if (entry.button === target || entry.button.contains(target)) {
+      if (entry.button === target || isNodeInside(entry.button, target)) {
         return entry.button;
       }
     }
@@ -636,50 +1468,699 @@ export function mountPactReplaceModal(
       return;
     }
     const btn = findSlotButtonFromTarget(event.target);
-    if (!btn || btn.disabled) {
+    if (!btn) {
       return;
     }
-    const rawIdx = btn.dataset.slotIndex;
-    if (rawIdx === undefined) {
+    let isDisabled = false;
+    try {
+      isDisabled = Boolean(btn.disabled);
+    } catch {
+      return;
+    }
+    if (isDisabled) {
+      return;
+    }
+    const rawIdx = readDataAttrSafe(btn, 'slotIndex', 'data-slot-index');
+    if (rawIdx === null) {
       return;
     }
     const slotIdx = Number.parseInt(rawIdx, 10);
     if (Number.isInteger(slotIdx)) {
-      btn.blur();
+      try {
+        btn.blur?.();
+      } catch {
+        // Ignore throwing blur on restricted DOM stubs.
+      }
       confirmSlot(slotIdx);
     }
   };
 
   const onCodexOnlyClick = (): void => {
-    codexOnlyBtn.blur();
+    if (destroyed || !openState) {
+      return;
+    }
+    codexOnlyBtn.blur?.();
     confirmSlot(-1);
   };
 
   const onCancelClick = (): void => {
-    cancelBtn.blur();
+    if (destroyed || !openState) {
+      return;
+    }
+    cancelBtn.blur?.();
     cancelModal();
   };
 
   const onBackdropClick = (event: MouseEvent): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     if (event.target === backdrop) {
       cancelModal();
     }
   };
 
   function isEditableEventTarget(target: EventTarget | null): boolean {
-    if (target === null || typeof target !== 'object') {
+    if (target === null || target === undefined || typeof target !== 'object') {
       return false;
     }
-    const el = target as { tagName?: string; isContentEditable?: boolean };
-    if (el.isContentEditable === true) {
-      return true;
+    const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+    try {
+      if (el.isContentEditable === true) {
+        return true;
+      }
+    } catch {
+      // Ignore throwing isContentEditable getter on hostile stubs; still inspect tagName.
     }
-    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    try {
+      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    } catch {
+      return false;
+    }
   }
 
-  function hasHigherOpenDialog(): boolean {
-    return hasHigherVisibleDialog(card, container);
+  function isVisibleConnectedEditableSafe(target: unknown): boolean {
+    try {
+      return isVisibleConnectedEditable(target);
+    } catch {
+      return false;
+    }
+  }
+
+  function getComputedStyleSafe(el: unknown): CSSStyleDeclaration | null {
+    if (typeof window === 'undefined' || window === null) {
+      return null;
+    }
+    try {
+      const fn = window.getComputedStyle;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return fn.call(window, el as Element) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isNonElementNode(node: unknown): boolean {
+    if (typeof node !== 'object' || node === null) {
+      return true;
+    }
+    if (
+      (typeof document !== 'undefined' && document !== null && node === document) ||
+      (ownerDoc !== null && node === ownerDoc)
+    ) {
+      return true;
+    }
+    try {
+      const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+      return typeof nodeType === 'number' && nodeType !== 1;
+    } catch {
+      return false;
+    }
+  }
+
+  function getNextParent(node: unknown): unknown {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    const candidate = node as {
+      readonly parentElement?: unknown;
+      readonly parentNode?: unknown;
+    };
+    try {
+      const parentEl = candidate.parentElement;
+      if (parentEl !== undefined && parentEl !== null) {
+        return parentEl;
+      }
+    } catch {
+      // Fall through to parentNode if parentElement getter throws on restricted stubs.
+    }
+    try {
+      return candidate.parentNode ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function safeClosest(el: unknown, selector: string): unknown {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    try {
+      const fn = (el as { readonly closest?: unknown }).closest;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return (fn as (sel: string) => unknown).call(el, selector) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function safeGetAttribute(el: unknown, name: string): string | null {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    try {
+      const fn = (el as { readonly getAttribute?: unknown }).getAttribute;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      const value = (fn as (attr: string) => unknown).call(el, name);
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function readStylePropSafe(
+    style: unknown,
+    prop: 'display' | 'visibility' | 'zIndex' | 'position',
+  ): unknown {
+    if (style === null || style === undefined || typeof style !== 'object') {
+      return undefined;
+    }
+    try {
+      return (style as Record<string, unknown>)[prop];
+    } catch {
+      return undefined;
+    }
+  }
+
+  function isFlexOrGridDisplay(value: unknown): boolean {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return (
+      normalized === 'flex' ||
+      normalized === 'inline-flex' ||
+      normalized === 'grid' ||
+      normalized === 'inline-grid' ||
+      normalized.includes('flex') ||
+      normalized.includes('grid')
+    );
+  }
+
+  function isCssWideKeyword(value: string): boolean {
+    return (
+      value === 'inherit' ||
+      value === 'initial' ||
+      value === 'unset' ||
+      value === 'revert' ||
+      value === 'revert-layer'
+    );
+  }
+
+  function isStaticPositionIgnoringZIndex(
+    el: unknown,
+    inlineStyle: unknown,
+    computedStyle: CSSStyleDeclaration | null | undefined,
+  ): boolean {
+    const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
+    const inlinePos =
+      typeof inlinePosRaw === 'string' ? inlinePosRaw.trim().toLowerCase() : '';
+    const resolvedComputed =
+      computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
+    const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
+    const computedPos =
+      typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
+    let isStatic = false;
+    if (computedPos !== '' && !isCssWideKeyword(computedPos)) {
+      isStatic = computedPos === 'static';
+    } else if (inlinePos === 'static') {
+      isStatic = true;
+    } else if (inlinePos === '' || isCssWideKeyword(inlinePos)) {
+      isStatic = computedPos === 'static';
+    }
+    if (!isStatic) {
+      return false;
+    }
+    const parent = getNextParent(el);
+    if (isNonElementNode(parent)) {
+      return true;
+    }
+    const parentInlineRaw = readStylePropSafe(getInlineStyleSafe(parent), 'display');
+    const parentInline =
+      typeof parentInlineRaw === 'string' ? parentInlineRaw.trim().toLowerCase() : '';
+    const parentComputed = getComputedStyleSafe(parent);
+    const parentComputedRaw = readStylePropSafe(parentComputed, 'display');
+    const parentComputedDisplay =
+      typeof parentComputedRaw === 'string' ? parentComputedRaw.trim().toLowerCase() : '';
+    if (parentComputedDisplay !== '' && !isCssWideKeyword(parentComputedDisplay)) {
+      return !isFlexOrGridDisplay(parentComputedDisplay);
+    }
+    if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
+      return !isFlexOrGridDisplay(parentInline);
+    }
+    return true;
+  }
+
+  function isHiddenDisplay(value: unknown): boolean {
+    return typeof value === 'string' && value.trim().toLowerCase() === 'none';
+  }
+
+  function isHiddenVisibility(value: unknown): boolean {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return normalized === 'hidden' || normalized === 'collapse';
+  }
+
+  function parseNumericZIndex(raw: unknown): number | null {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return raw;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed !== '' && trimmed.toLowerCase() !== 'auto') {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) {
+          return parsed;
+        }
+      }
+    }
+    return null;
+  }
+
+  function getInlineStyleSafe(el: unknown): unknown {
+    try {
+      return (el as { readonly style?: unknown }).style ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isInlineOrAttrHidden(el: unknown): boolean {
+    try {
+      if ((el as { readonly hidden?: unknown }).hidden === true) {
+        return true;
+      }
+    } catch {
+      // Ignore throwing hidden getter on restricted stubs.
+    }
+    const ariaHidden = safeGetAttribute(el, 'aria-hidden');
+    if (ariaHidden !== null && ariaHidden.trim().toLowerCase() === 'true') {
+      return true;
+    }
+    if (safeGetAttribute(el, 'hidden') !== null) {
+      return true;
+    }
+    const inlineStyle = getInlineStyleSafe(el);
+    return (
+      isHiddenDisplay(readStylePropSafe(inlineStyle, 'display')) ||
+      isHiddenVisibility(readStylePropSafe(inlineStyle, 'visibility'))
+    );
+  }
+
+  function isElementVisible(el: unknown): boolean {
+    try {
+      if (isNonElementNode(el)) {
+        return false;
+      }
+      if (safeClosest(el, '[hidden]') != null) {
+        return false;
+      }
+      let cur: unknown = el;
+      let depth = 0;
+      const seenInline = new Set<unknown>();
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (isNonElementNode(cur) || seenInline.has(cur)) {
+          break;
+        }
+        seenInline.add(cur);
+        depth += 1;
+        if (isInlineOrAttrHidden(cur)) {
+          return false;
+        }
+        cur = getNextParent(cur);
+      }
+      cur = el;
+      depth = 0;
+      const seenComputed = new Set<unknown>();
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (isNonElementNode(cur) || seenComputed.has(cur)) {
+          break;
+        }
+        seenComputed.add(cur);
+        depth += 1;
+        const computed = getComputedStyleSafe(cur);
+        if (
+          computed !== null &&
+          (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
+            isHiddenVisibility(readStylePropSafe(computed, 'visibility')))
+        ) {
+          return false;
+        }
+        cur = getNextParent(cur);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function findLowestCommonAncestor(a: unknown, b: unknown): unknown {
+    try {
+      if (isNonElementNode(a) || isNonElementNode(b)) {
+        return null;
+      }
+      const ancestors = new Set<unknown>();
+      let curA: unknown = a;
+      let depthA = 0;
+      while (curA !== null && curA !== undefined && typeof curA === 'object' && depthA < 64) {
+        if (isNonElementNode(curA) || ancestors.has(curA)) {
+          break;
+        }
+        ancestors.add(curA);
+        depthA += 1;
+        curA = getNextParent(curA);
+      }
+      let curB: unknown = b;
+      let depthB = 0;
+      const seenB = new Set<unknown>();
+      while (curB !== null && curB !== undefined && typeof curB === 'object' && depthB < 64) {
+        if (isNonElementNode(curB) || seenB.has(curB)) {
+          break;
+        }
+        if (ancestors.has(curB)) {
+          return curB;
+        }
+        seenB.add(curB);
+        depthB += 1;
+        curB = getNextParent(curB);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function inspectVisibleDialogZIndex(el: unknown, stopAt: unknown): number | null {
+    try {
+      if (isNonElementNode(el)) {
+        return null;
+      }
+      if (safeClosest(el, '[hidden]') != null) {
+        return null;
+      }
+      let cur: unknown = el;
+      let depth = 0;
+      const seenInline = new Set<unknown>();
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (
+          (stopAt !== null && stopAt !== undefined && cur === stopAt) ||
+          isNonElementNode(cur) ||
+          seenInline.has(cur)
+        ) {
+          break;
+        }
+        seenInline.add(cur);
+        depth += 1;
+        if (isInlineOrAttrHidden(cur)) {
+          return null;
+        }
+        cur = getNextParent(cur);
+      }
+      cur = el;
+      depth = 0;
+      let outermost: number | null = null;
+      const seenComputed = new Set<unknown>();
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (
+          (stopAt !== null && stopAt !== undefined && cur === stopAt) ||
+          isNonElementNode(cur) ||
+          seenComputed.has(cur)
+        ) {
+          break;
+        }
+        seenComputed.add(cur);
+        depth += 1;
+        const computed = getComputedStyleSafe(cur);
+        if (
+          computed !== null &&
+          (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
+            isHiddenVisibility(readStylePropSafe(computed, 'visibility')))
+        ) {
+          return null;
+        }
+        const inlineStyle = getInlineStyleSafe(cur);
+        let parsedZ = parseNumericZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
+        if (parsedZ === null && computed !== null) {
+          parsedZ = parseNumericZIndex(readStylePropSafe(computed, 'zIndex'));
+        }
+        if (parsedZ !== null && !isStaticPositionIgnoringZIndex(cur, inlineStyle, computed)) {
+          outermost = parsedZ;
+        }
+        cur = getNextParent(cur);
+      }
+      return outermost ?? 0;
+    } catch {
+      return null;
+    }
+  }
+
+  function getEffectiveZIndex(el: unknown, stopAt: unknown): number {
+    try {
+      let cur: unknown = el;
+      let depth = 0;
+      let outermost: number | null = null;
+      const seen = new Set<unknown>();
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (
+          (stopAt !== null && stopAt !== undefined && cur === stopAt) ||
+          isNonElementNode(cur) ||
+          seen.has(cur)
+        ) {
+          break;
+        }
+        seen.add(cur);
+        depth += 1;
+        const inlineStyle = getInlineStyleSafe(cur);
+        let computed: CSSStyleDeclaration | null | undefined = undefined;
+        let parsedZ = parseNumericZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
+        if (parsedZ === null) {
+          computed = getComputedStyleSafe(cur);
+          if (computed !== null) {
+            parsedZ = parseNumericZIndex(readStylePropSafe(computed, 'zIndex'));
+          }
+        }
+        if (parsedZ !== null && !isStaticPositionIgnoringZIndex(cur, inlineStyle, computed)) {
+          outermost = parsedZ;
+        }
+        cur = getNextParent(cur);
+      }
+      return outermost ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function scanDialogList(
+    root: unknown,
+    fallbackBoundary: unknown,
+    activeDialog: HTMLElement | null,
+  ): {
+    readonly foundSelf: boolean;
+    readonly selfIdx: number;
+    readonly activeDialogIdx: number;
+    readonly snapshot: readonly (HTMLElement | undefined)[];
+    readonly boundary: unknown;
+  } | null {
+    if (root === null || root === undefined || typeof root !== 'object') {
+      return null;
+    }
+    let dialogs: ArrayLike<Element> | null | undefined = null;
+    try {
+      const qsa = (
+        root as { readonly querySelectorAll?: (selector: string) => ArrayLike<Element> }
+      ).querySelectorAll;
+      if (typeof qsa === 'function') {
+        dialogs = qsa.call(root, '[role="dialog"]');
+      }
+    } catch {
+      dialogs = null;
+    }
+    if (dialogs === null || dialogs === undefined) {
+      return null;
+    }
+    let dialogCount = 0;
+    try {
+      const rawLen = dialogs.length;
+      dialogCount =
+        typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+          ? Math.min(Math.floor(rawLen), 1024)
+          : 0;
+    } catch {
+      dialogCount = 0;
+    }
+    let selfIdx = -1;
+    let activeDialogIdx = -1;
+    const snapshot: Array<HTMLElement | undefined> = [];
+    for (let i = 0; i < dialogCount; i += 1) {
+      let dlg: HTMLElement | undefined;
+      try {
+        dlg = dialogs[i] as HTMLElement | undefined;
+      } catch {
+        dlg = undefined;
+      }
+      snapshot.push(dlg);
+      if (!dlg) {
+        continue;
+      }
+      if (dlg === card) {
+        selfIdx = i;
+      }
+      if (activeDialog !== null && dlg === activeDialog) {
+        activeDialogIdx = i;
+      }
+    }
+    return {
+      foundSelf: selfIdx >= 0,
+      selfIdx,
+      activeDialogIdx,
+      snapshot,
+      boundary: fallbackBoundary,
+    };
+  }
+
+  function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
+    try {
+      const active = getActiveElement();
+      const activeDialog = safeClosest(active, '[role="dialog"]') as HTMLElement | null;
+
+      type DialogRelation =
+        | { readonly kind: 'nested'; readonly otherAbove: boolean }
+        | { readonly kind: 'sibling'; readonly selfZ: number; readonly otherZ: number };
+
+      const compareVisibleDialog = (
+        other: unknown,
+        fallbackBoundary: unknown,
+      ): DialogRelation | null => {
+        const lca = findLowestCommonAncestor(card, other);
+        if (lca === other) {
+          if (inspectVisibleDialogZIndex(other, fallbackBoundary) === null) {
+            return null;
+          }
+          const selfRelZ = getEffectiveZIndex(card, lca);
+          return { kind: 'nested', otherAbove: selfRelZ < 0 };
+        }
+        if (lca === card) {
+          const otherRelZ = inspectVisibleDialogZIndex(other, lca);
+          if (otherRelZ === null) {
+            return null;
+          }
+          return { kind: 'nested', otherAbove: otherRelZ >= 0 };
+        }
+        const stopBoundary = lca ?? fallbackBoundary;
+        const otherZ = inspectVisibleDialogZIndex(other, stopBoundary);
+        if (otherZ === null) {
+          return null;
+        }
+        return {
+          kind: 'sibling',
+          selfZ: getEffectiveZIndex(card, stopBoundary),
+          otherZ,
+        };
+      };
+
+      const docScan =
+        typeof document !== 'undefined' && document !== null
+          ? scanDialogList(document, null, activeDialog)
+          : null;
+      const scan =
+        docScan !== null && docScan.foundSelf
+          ? docScan
+          : scanDialogList(container, container, activeDialog);
+
+      if (scan !== null && scan.foundSelf) {
+        for (let i = 0; i < scan.snapshot.length; i += 1) {
+          const dlg = scan.snapshot[i];
+          if (!dlg || dlg === card) {
+            continue;
+          }
+          const rel = compareVisibleDialog(dlg, scan.boundary);
+          if (rel === null) {
+            continue;
+          }
+          if (rel.kind === 'nested') {
+            if (rel.otherAbove) {
+              return true;
+            }
+          } else if (
+            rel.otherZ > rel.selfZ ||
+            (rel.otherZ === rel.selfZ && i > scan.selfIdx)
+          ) {
+            return true;
+          }
+        }
+        if (activeDialog !== null && activeDialog !== card && scan.activeDialogIdx < 0) {
+          const rel = compareVisibleDialog(activeDialog, null);
+          if (rel !== null) {
+            if (rel.kind === 'nested') {
+              return rel.otherAbove;
+            }
+            return allowSameZEarlierActive
+              ? rel.otherZ >= rel.selfZ
+              : rel.otherZ > rel.selfZ;
+          }
+        }
+        return false;
+      }
+
+      if (activeDialog !== null && activeDialog !== card) {
+        const rel = compareVisibleDialog(activeDialog, null);
+        if (rel !== null) {
+          if (rel.kind === 'nested') {
+            return rel.otherAbove;
+          }
+          return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function isHandledModalKey(code: string, key: string): boolean {
+    return (
+      code === 'Escape' ||
+      key === 'Escape' ||
+      code === 'Digit0' ||
+      code === 'Numpad0' ||
+      key === '0' ||
+      code === 'Digit1' ||
+      code === 'Numpad1' ||
+      key === '1' ||
+      code === 'Digit2' ||
+      code === 'Numpad2' ||
+      key === '2' ||
+      code === 'Digit3' ||
+      code === 'Numpad3' ||
+      key === '3' ||
+      code === 'KeyP' ||
+      key === 'p' ||
+      key === 'P' ||
+      code === 'Enter' ||
+      code === 'NumpadEnter' ||
+      key === 'Enter' ||
+      code === 'Space' ||
+      key === ' ' ||
+      code === 'Tab' ||
+      key === 'Tab' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowDown' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowDown'
+    );
   }
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
@@ -695,17 +2176,20 @@ export function mountPactReplaceModal(
     ) {
       return;
     }
-    const activeElement = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (
-      isEditableEventTarget(event.target) ||
-      isVisibleConnectedEditable(activeElement) ||
-      hasHigherOpenDialog()
-    ) {
-      return;
-    }
 
     const code = event.code ?? '';
     const key = event.key ?? '';
+    if (!isHandledModalKey(code, key)) {
+      return;
+    }
+    const activeElement = getActiveElement();
+    if (
+      isEditableEventTarget(event.target) ||
+      isVisibleConnectedEditableSafe(activeElement) ||
+      hasHigherOpenDialog(true)
+    ) {
+      return;
+    }
 
     if (code === 'Escape' || key === 'Escape') {
       event.preventDefault();
@@ -763,11 +2247,11 @@ export function mountPactReplaceModal(
       return;
     }
 
-    const docActive = typeof document !== 'undefined' ? document.activeElement : null;
-    const activeEl =
-      docActive !== null && card.contains(docActive)
+    const docActive: unknown = getActiveElement();
+    const activeEl: unknown =
+      docActive !== null && isNodeInside(card, docActive)
         ? docActive
-        : event.target instanceof HTMLElement && card.contains(event.target)
+        : event.target !== null && isNodeInside(card, event.target)
           ? event.target
           : (docActive ?? event.target);
 
@@ -816,12 +2300,13 @@ export function mountPactReplaceModal(
     }
 
     if (code === 'Tab' || key === 'Tab') {
+      autoFocusedDefaultBtn = null;
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        card.focus();
+        focusElementSafely(card);
         return;
       }
       const first = focusables[0];
@@ -830,24 +2315,32 @@ export function mountPactReplaceModal(
         return;
       }
       const activeIdx = focusables.indexOf(activeEl as HTMLButtonElement);
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (activeIdx <= 0) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus();
+          focusElementSafely(last);
+          targetBtn = last;
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
+          targetBtn = focusables[activeIdx - 1] ?? null;
         }
       } else if (activeIdx === -1 || activeIdx >= focusables.length - 1) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus();
+        focusElementSafely(first);
+        targetBtn = first;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetBtn = focusables[activeIdx + 1] ?? null;
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== activeEl)) {
+        handlers?.onUiSound?.('focus');
       }
       return;
     }
@@ -878,8 +2371,14 @@ export function mountPactReplaceModal(
         curIdx === -1
           ? 0
           : (curIdx + delta + focusables.length) % focusables.length;
-      focusables[nextIdx]?.focus();
-      handlers.onUiSound?.('focus');
+      autoFocusedDefaultBtn = null;
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        focusElementSafely(targetBtn);
+        if (focusables.length > 1 || targetBtn !== activeEl) {
+          handlers?.onUiSound?.('focus');
+        }
+      }
     }
   };
 
@@ -887,14 +2386,19 @@ export function mountPactReplaceModal(
   codexOnlyBtn.addEventListener('click', onCodexOnlyClick);
   cancelBtn.addEventListener('click', onCancelClick);
   backdrop.addEventListener('click', onBackdropClick);
-  if (typeof window !== 'undefined') {
+  if (
+    typeof window !== 'undefined' &&
+    window !== null &&
+    typeof window.addEventListener === 'function'
+  ) {
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
   container.appendChild(backdrop);
 
   function renderSlots(request: PactReplaceRequest): void {
     const safeChance = clampPct(request.chancePct);
-    titleEl.textContent = `满编结契 · 选择替换位（目标：「${request.targetName}」 ${safeChance}%）`;
+    const safeTargetName = resolveSafeName(request.targetName);
+    titleEl.textContent = `满编结契 · 选择替换位（目标：「${safeTargetName}」 ${safeChance}%）`;
 
     const safeTargetClan = resolveSafeClan(request.targetClan);
     const safeTargetElement = resolveSafeElement(request.targetElement);
@@ -936,7 +2440,6 @@ export function mountPactReplaceModal(
       targetSpriteCanvas.width = 0;
       targetSpriteCanvas.height = 0;
     }
-
     const customRole =
       typeof request.targetRoleLabel === 'string' ? request.targetRoleLabel.trim() : '';
     const roleShort =
@@ -946,18 +2449,29 @@ export function mountPactReplaceModal(
             Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
           ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
           : '';
-    const baseStats = request.targetBaseStats ?? speciesPreview;
+    const rawBaseStats = isBaseStatsObject(request.targetBaseStats)
+      ? request.targetBaseStats
+      : undefined;
     const statParts: string[] = [];
     if (roleShort.length > 0) {
       statParts.push(`定位：${roleShort}`);
     }
-    if (baseStats !== undefined) {
+    if (speciesPreview !== undefined) {
       statParts.push(
-        `气血 ${safeInt(baseStats.maxHp, 1)}`,
-        `攻 ${safeInt(baseStats.atk, 1)}`,
-        `防 ${safeInt(baseStats.def, 0)}`,
-        `速 ${safeInt(baseStats.spd, 1)}`,
+        `气血 ${resolveOptionalStatInt(rawBaseStats?.maxHp, 1) ?? safeInt(speciesPreview.maxHp, 1)}`,
+        `攻 ${resolveOptionalStatInt(rawBaseStats?.atk, 1) ?? safeInt(speciesPreview.atk, 1)}`,
+        `防 ${resolveOptionalStatInt(rawBaseStats?.def, 0) ?? safeInt(speciesPreview.def, 0)}`,
+        `速 ${resolveOptionalStatInt(rawBaseStats?.spd, 1) ?? safeInt(speciesPreview.spd, 1)}`,
       );
+    } else if (rawBaseStats !== undefined) {
+      const maxHp = resolveOptionalStatInt(rawBaseStats.maxHp, 1);
+      const atk = resolveOptionalStatInt(rawBaseStats.atk, 1);
+      const def = resolveOptionalStatInt(rawBaseStats.def, 0);
+      const spd = resolveOptionalStatInt(rawBaseStats.spd, 1);
+      if (maxHp !== null) statParts.push(`气血 ${maxHp}`);
+      if (atk !== null) statParts.push(`攻 ${atk}`);
+      if (def !== null) statParts.push(`防 ${def}`);
+      if (spd !== null) statParts.push(`速 ${spd}`);
     }
     if (statParts.length > 0) {
       targetStatsText.hidden = false;
@@ -976,7 +2490,7 @@ export function mountPactReplaceModal(
       targetCodexBadge.textContent = alreadyBound ? '✓ 兽谱已收录' : '✦ 新种未入谱';
       targetCodexBadge.title = alreadyBound
         ? '该异兽已收录于兽谱，重复结契不会新增兽谱共鸣'
-        : '该异兽尚未收录于兽谱，结契成功将计入新种收录';
+        : '该异兽尚未收录于兽谱，结契成功（换位或按 [0] 仅入谱）均将永久计入新种收录与共鸣';
     } else {
       targetCodexBadge.hidden = true;
       targetCodexBadge.className = 'nc-pact-replace-codex-badge';
@@ -985,55 +2499,59 @@ export function mountPactReplaceModal(
     }
     targetStatsBar.hidden = targetStatsText.hidden && targetCodexBadge.hidden;
 
+    codexOnlyBtn.title =
+      request.targetAlreadyInCodex === false
+        ? CODEX_ONLY_NEW_SPECIES_TITLE
+        : request.targetAlreadyInCodex === true
+          ? CODEX_ONLY_BOUND_SPECIES_TITLE
+          : CODEX_ONLY_DEFAULT_TITLE;
+
     const safeSlots = Array.isArray(request.slots) ? request.slots : [];
-    const isExplicitCodexOnly = request.recommendedSlotIndex === -1;
-    let isCodexOnlyRecommended = false;
-    if (isExplicitCodexOnly) {
-      effectiveRecommendedSlot = -1;
-      isCodexOnlyRecommended = true;
-    } else {
-      const recommendedCandidate =
-        typeof request.recommendedSlotIndex === 'number' &&
-        Number.isInteger(request.recommendedSlotIndex) &&
-        request.recommendedSlotIndex >= 0
-          ? safeSlots.find(
-              (s) =>
-                isRenderableSlot(s) &&
-                s.slotIndex === request.recommendedSlotIndex &&
-                !s.isLivingActive,
-            )
-          : safeSlots.find((s) => isRenderableSlot(s) && s.isRecommended && !s.isLivingActive);
-      const fallbackSelectable = safeSlots.find((s) => isRenderableSlot(s) && !s.isLivingActive);
-      effectiveRecommendedSlot =
-        recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
-      isCodexOnlyRecommended = effectiveRecommendedSlot === -1;
-    }
+    const recommendation = resolvePactReplaceRecommendation(request);
+    effectiveRecommendedSlot = recommendation.effectiveRecommendedSlot;
+    const isCodexOnlyRecommended = recommendation.isCodexOnlyRecommended;
+    const guidanceNote = resolvePactReplaceGuidanceNote(request);
+    subtitlePrimaryLineEl.textContent = formatSubtitlePrimaryLine(
+      safeSlots,
+      isCodexOnlyRecommended,
+    );
 
     if (isCodexOnlyRecommended) {
-      codexOnlyBtn.classList.add('nc-pact-replace-codex-btn--recommended');
+      addClassSafe(codexOnlyBtn, 'nc-pact-replace-codex-btn--recommended');
       codexOnlyBtn.setAttribute('aria-current', 'true');
       codexOnlyBtn.textContent = CODEX_ONLY_RECOMMENDED_LABEL;
       codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_RECOMMENDED_ARIA);
-      const hasMatchingLivingSlot =
-        normalizedTargetSpeciesId.length > 0 &&
-        safeSlots.some(
-          (s) =>
-            s != null &&
-            s.unit != null &&
-            (s.isLivingActive || s.unit.hp > 0) &&
-            s.unit.speciesId === normalizedTargetSpeciesId,
-        );
       recommendNoteEl.hidden = false;
-      recommendNoteEl.textContent = hasMatchingLivingSlot
-        ? '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位'
-        : '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱';
+      recommendNoteEl.textContent = guidanceNote;
+      guidanceNoteEl.hidden = true;
+      guidanceNoteEl.textContent = '';
+      if (guidanceNoteEl.dataset) {
+        delete guidanceNoteEl.dataset.guidanceTone;
+      }
+      removeClassSafe(
+        guidanceNoteEl,
+        'nc-pact-replace-guidance--new-species',
+        'nc-pact-replace-guidance--general',
+      );
     } else {
-      codexOnlyBtn.classList.remove('nc-pact-replace-codex-btn--recommended');
+      removeClassSafe(codexOnlyBtn, 'nc-pact-replace-codex-btn--recommended');
       codexOnlyBtn.removeAttribute?.('aria-current');
       codexOnlyBtn.textContent = CODEX_ONLY_DEFAULT_LABEL;
       codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
       recommendNoteEl.hidden = true;
       recommendNoteEl.textContent = '';
+      guidanceNoteEl.hidden = guidanceNote.length === 0;
+      guidanceNoteEl.textContent = guidanceNote;
+      const isNewSpecies = request.targetAlreadyInCodex === false;
+      if (guidanceNoteEl.dataset) {
+        guidanceNoteEl.dataset.guidanceTone = isNewSpecies
+          ? 'new-species'
+          : request.targetAlreadyInCodex === true
+            ? 'already-bound'
+            : 'general';
+      }
+      toggleClassSafe(guidanceNoteEl, 'nc-pact-replace-guidance--new-species', isNewSpecies);
+      toggleClassSafe(guidanceNoteEl, 'nc-pact-replace-guidance--general', !isNewSpecies);
     }
 
     renderedSlotButtons = [];
@@ -1042,7 +2560,7 @@ export function mountPactReplaceModal(
       canvas.height = 0;
     }
     renderedSlotCanvases = [];
-    slotsGrid.replaceChildren();
+    const nextSlotButtons: HTMLButtonElement[] = [];
 
     const beforeElCounts = new Map<ElementId, number>();
     const beforeClanCounts = new Map<ClanId, number>();
@@ -1063,9 +2581,11 @@ export function mountPactReplaceModal(
       const slot = safeSlots[displayIdx];
       if (!isRenderableSlot(slot)) continue;
       const displaySlotNumber = displayIdx + 1;
-      const { unit, slotIndex, isLivingActive } = slot;
+      const { unit, slotIndex } = slot;
+      const isLivingActive = Boolean(slot.isLivingActive);
       const isRecommended = !isLivingActive && slotIndex === effectiveRecommendedSlot;
-      const isFainted = unit.hp <= 0;
+      const { hp, maxHp, isFainted } = resolveUnitHpState(unit);
+      const safeUnitName = resolveSafeName(unit.name);
 
       const btn = createEl('button', 'nc-pact-replace-slot');
       btn.type = 'button';
@@ -1074,21 +2594,25 @@ export function mountPactReplaceModal(
       if (isLivingActive) {
         btn.disabled = true;
         btn.setAttribute('aria-disabled', 'true');
-        btn.classList.add('nc-pact-replace-slot--disabled');
+        addClassSafe(btn, 'nc-pact-replace-slot--disabled');
       } else if (isRecommended) {
-        btn.classList.add('nc-pact-replace-slot--recommended');
+        addClassSafe(btn, 'nc-pact-replace-slot--recommended');
         btn.setAttribute('aria-current', 'true');
       } else if (isFainted) {
-        btn.classList.add('nc-pact-replace-slot--fainted');
+        addClassSafe(btn, 'nc-pact-replace-slot--fainted');
       }
 
-      // Top row: hotkey badge + state tag
+      // Top row: positional hotkey badge ([1]..[3] only; omit unreachable [4+] badges) + state tag
       const topRow = createEl('div', 'nc-pact-replace-slot-top');
-      const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
+      if (displayIdx < 3) {
+        const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
+        topRow.appendChild(keyBadge);
+      }
       const isDuplicateRecommended =
         isRecommended &&
         normalizedTargetSpeciesId.length > 0 &&
-        unit.speciesId === normalizedTargetSpeciesId;
+        typeof unit.speciesId === 'string' &&
+        unit.speciesId.trim() === normalizedTargetSpeciesId;
       const badgeText = isLivingActive
         ? '当前主战（不可替换）'
         : isDuplicateRecommended
@@ -1111,7 +2635,6 @@ export function mountPactReplaceModal(
         badgeEl.title = dupTip;
         btn.title = dupTip;
       }
-      topRow.appendChild(keyBadge);
       topRow.appendChild(badgeEl);
       btn.appendChild(topRow);
 
@@ -1123,7 +2646,7 @@ export function mountPactReplaceModal(
       const safeUnitElement = resolveSafeElement(unit.element);
       drawMiniSprite(
         spriteCanvas,
-        typeof unit.speciesId === 'string' ? unit.speciesId : '',
+        typeof unit.speciesId === 'string' ? unit.speciesId.trim() : '',
         safeUnitClan ?? 'corrode',
         safeUnitElement ?? 'metal',
         'right',
@@ -1131,7 +2654,7 @@ export function mountPactReplaceModal(
       renderedSlotCanvases.push(spriteCanvas);
 
       const infoCol = createEl('div', 'nc-pact-replace-info');
-      infoCol.appendChild(createEl('strong', 'nc-pact-replace-name', unit.name));
+      infoCol.appendChild(createEl('strong', 'nc-pact-replace-name', safeUnitName));
       infoCol.appendChild(
         createEl(
           'span',
@@ -1144,8 +2667,6 @@ export function mountPactReplaceModal(
       btn.appendChild(identityRow);
 
       // HP & shield bar
-      const hp = safeInt(unit.hp, 0);
-      const maxHp = Math.max(1, safeInt(unit.maxHp, 1));
       const shield = safeInt(unit.shield, 0);
       const hpPct = clampPct((hp / maxHp) * 100);
       const hpWrap = createEl('div', 'nc-pact-replace-hp-wrap');
@@ -1172,10 +2693,33 @@ export function mountPactReplaceModal(
           ? 'nc-pact-replace-bar-fill nc-pact-replace-bar-fill--empty'
           : 'nc-pact-replace-bar-fill',
       );
-      barFill.style.width = `${hpPct}%`;
+      if (barFill.style) {
+        barFill.style.width = `${hpPct}%`;
+      }
       barTrack.appendChild(barFill);
       hpWrap.appendChild(barTrack);
       btn.appendChild(hpWrap);
+
+      // Symmetric species base stats line (攻/防/速) directly below HP bar for at-a-glance comparison
+      const slotStatDisplay = resolveSlotStatDisplay(unit, safeUnitClan);
+      if (slotStatDisplay !== null) {
+        const slotStatsEl = createEl(
+          'div',
+          'nc-pact-replace-slot-stats nc-num',
+          slotStatDisplay.text,
+        );
+        slotStatsEl.title = slotStatDisplay.title;
+        if (slotStatsEl.style) {
+          slotStatsEl.style.fontSize = 'var(--nc-fs-xs)';
+          slotStatsEl.style.lineHeight = '1.3';
+          slotStatsEl.style.color = 'var(--nc-text-primary)';
+          slotStatsEl.style.fontWeight = '500';
+          slotStatsEl.style.whiteSpace = 'nowrap';
+          slotStatsEl.style.overflow = 'hidden';
+          slotStatsEl.style.textOverflow = 'ellipsis';
+        }
+        btn.appendChild(slotStatsEl);
+      }
 
       // Affix pills (colorblind-safe polarity glyphs + descriptive tooltips matching hud.ts)
       const affixRow = createEl('div', 'nc-pact-replace-affixes');
@@ -1227,17 +2771,22 @@ export function mountPactReplaceModal(
       if (affixSummaryEntries.length > 0) {
         const summaryEl = createEl('div', 'nc-pact-replace-affix-summary');
         // Override CSS -webkit-box 2-line clamp so 2-affix allies render every affix on its own readable line.
-        summaryEl.style.display = 'flex';
-        summaryEl.style.flexDirection = 'column';
-        summaryEl.style.gap = '2px';
-        summaryEl.style.overflow = 'visible';
-        summaryEl.style.webkitLineClamp = 'unset';
+        if (summaryEl.style) {
+          summaryEl.style.display = 'flex';
+          summaryEl.style.flexDirection = 'column';
+          summaryEl.style.gap = '2px';
+          summaryEl.style.overflow = 'visible';
+          summaryEl.style.webkitLineClamp = 'unset';
+        }
         for (let i = 0; i < affixSummaryEntries.length; i += 1) {
-          const entry = affixSummaryEntries[i]!;
+          const entry = affixSummaryEntries[i];
+          if (!entry) continue;
           const lineText =
             i < affixSummaryEntries.length - 1 ? `${entry.compactLine}\n` : entry.compactLine;
           const lineEl = createEl('div', 'nc-pact-replace-affix-line', lineText);
-          lineEl.style.lineHeight = '1.3';
+          if (lineEl.style) {
+            lineEl.style.lineHeight = '1.3';
+          }
           lineEl.title = entry.fullLine;
           summaryEl.appendChild(lineEl);
         }
@@ -1274,6 +2823,62 @@ export function mountPactReplaceModal(
         btn.appendChild(diffRow);
       }
 
+      // Primary action footer CTA pinned to card bottom baseline for immediate first-glance discoverability
+      const ctaTone = isLivingActive
+        ? 'locked'
+        : isRecommended
+          ? 'recommended'
+          : 'selectable';
+      const ctaText = isLivingActive
+        ? '主战锁定 · 请选其他席位'
+        : displayIdx < 3
+          ? isRecommended
+            ? `▸ 按 [${displaySlotNumber}] 或点击确认替换`
+            : `按 [${displaySlotNumber}] 或点击确认替换`
+          : isRecommended
+            ? '▸ 点击卡片确认替换'
+            : '点击卡片确认替换';
+      const ctaEl = createEl(
+        'div',
+        `nc-pact-replace-slot-cta nc-pact-replace-slot-cta--${ctaTone} nc-num`,
+        ctaText,
+      );
+      ctaEl.title = isLivingActive
+        ? '当前出战存活兽不可替换，请择后备席位或按 [0] 仅入谱'
+        : displayIdx < 3
+          ? isRecommended
+            ? `推荐替换席位：按 [${displaySlotNumber}]、[Enter]、[P] 或点击卡片立即替换`
+            : `按 [${displaySlotNumber}] 或点击卡片立即替换`
+          : isRecommended
+            ? '推荐替换席位：按 [Enter]、[P] 或点击卡片立即替换'
+            : '点击卡片立即替换';
+      if (ctaEl.style) {
+        ctaEl.style.marginTop = 'auto';
+        ctaEl.style.padding = '4px 8px';
+        ctaEl.style.borderRadius = 'var(--nc-radius)';
+        ctaEl.style.fontSize = 'var(--nc-fs-xs)';
+        ctaEl.style.fontWeight = isRecommended ? '700' : '600';
+        ctaEl.style.lineHeight = '1.3';
+        ctaEl.style.textAlign = 'center';
+        ctaEl.style.whiteSpace = 'nowrap';
+        ctaEl.style.overflow = 'hidden';
+        ctaEl.style.textOverflow = 'ellipsis';
+        ctaEl.style.background = 'var(--nc-ink-deep)';
+        if (isLivingActive) {
+          ctaEl.style.border = '1px dashed var(--nc-border-strong)';
+          ctaEl.style.color = 'var(--nc-text-secondary)';
+        } else if (isRecommended) {
+          ctaEl.style.border = '1px solid var(--nc-amber-primary)';
+          ctaEl.style.boxShadow = 'inset 2px 0 0 var(--nc-amber-bright)';
+          ctaEl.style.color = 'var(--nc-amber-bright)';
+        } else {
+          ctaEl.style.border = '1px solid var(--nc-ally-teal)';
+          ctaEl.style.color = 'var(--nc-jade-bright)';
+        }
+      }
+      btn.appendChild(ctaEl);
+
+      const statsAriaSuffix = slotStatDisplay !== null ? `，${slotStatDisplay.text}` : '';
       const diffAriaSuffix =
         diffChips.length > 0
           ? `，阵容变化：${diffChips.map((chip) => chip.label).join('、')}`
@@ -1281,8 +2886,8 @@ export function mountPactReplaceModal(
       btn.setAttribute(
         'aria-label',
         isLivingActive
-          ? `席位 ${displaySlotNumber} ${unit.name}，当前主战不可替换`
-          : `替换席位 ${displaySlotNumber} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}${diffAriaSuffix}`,
+          ? `席位 ${displaySlotNumber} ${safeUnitName}，当前主战不可替换${statsAriaSuffix}`
+          : `替换席位 ${displaySlotNumber} ${safeUnitName}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${statsAriaSuffix}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}${diffAriaSuffix}`,
       );
 
       renderedSlotButtons.push({
@@ -1290,36 +2895,124 @@ export function mountPactReplaceModal(
         disabled: isLivingActive,
         button: btn,
       });
-      slotsGrid.appendChild(btn);
+      nextSlotButtons.push(btn);
     }
+    replaceElementChildren(slotsGrid, nextSlotButtons);
+  }
+
+  function resolveInitialFocusButton(): HTMLButtonElement {
+    return effectiveRecommendedSlot === -1
+      ? !codexOnlyBtn.disabled && !codexOnlyBtn.hidden
+        ? codexOnlyBtn
+        : cancelBtn
+      : renderedSlotButtons.find(
+          (entry) => !entry.disabled && entry.slotIndex === effectiveRecommendedSlot,
+        )?.button ??
+        renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
+        codexOnlyBtn;
   }
 
   function open(request: PactReplaceRequest): void {
-    if (destroyed) {
+    if (destroyed || request == null || typeof request !== 'object' || Array.isArray(request)) {
       return;
     }
-    if (!openState) {
+    const wasOpen = openState;
+    const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
+    if (!wasOpen && !higherOpenOnEnter) {
+      const active: unknown = getActiveElement();
       previouslyFocused =
-        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-          ? document.activeElement
+        isFocusableLike(active) &&
+        !isDocumentRootElement(active, ownerDoc) &&
+        !isNodeInside(backdrop, active)
+          ? active
           : null;
     }
     currentRequest = request;
     openState = true;
-    backdrop.hidden = false;
-    renderSlots(request);
+    const signature = buildPactRequestSignature(request);
+    if (wasOpen && signature === lastRenderSignature) {
+      const active: unknown = getActiveElement();
+      const needsRefocus = active === null || isDocumentRootElement(active, ownerDoc);
+      const higherOpenOnNoop = needsRefocus && hasHigherOpenDialog(true);
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
+      if (needsRefocus && !higherOpenOnNoop) {
+        const initialBtn = resolveInitialFocusButton();
+        autoFocusedDefaultBtn = initialBtn;
+        focusElementSafely(initialBtn);
+      }
+      return;
+    }
 
-    const initialFocusBtn =
-      effectiveRecommendedSlot === -1
-        ? !codexOnlyBtn.disabled && !codexOnlyBtn.hidden
-          ? codexOnlyBtn
-          : cancelBtn
-        : renderedSlotButtons.find(
-            (entry) => !entry.disabled && entry.slotIndex === effectiveRecommendedSlot,
-          )?.button ??
-          renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
-          codexOnlyBtn;
-    initialFocusBtn.focus();
+    const activeBeforeRender: unknown = getActiveElement();
+    const prevFocusedSlotEntry = renderedSlotButtons.find(
+      (entry) => entry.button === activeBeforeRender,
+    );
+    const prevFocusedSlotIndex = prevFocusedSlotEntry?.slotIndex ?? null;
+    const hadFocusOnCodexOnly = activeBeforeRender === codexOnlyBtn;
+    const hadFocusOnCancel = activeBeforeRender === cancelBtn;
+    const hadFocusOnAutoDefault =
+      activeBeforeRender !== null && activeBeforeRender === autoFocusedDefaultBtn;
+    const prevRecommendedSlot = effectiveRecommendedSlot;
+    const activeOwnedByExternal =
+      wasOpen &&
+      activeBeforeRender !== null &&
+      !isDocumentRootElement(activeBeforeRender, ownerDoc) &&
+      !isNodeInside(backdrop, activeBeforeRender);
+    const higherOpenOnRefresh =
+      wasOpen && !activeOwnedByExternal && hasHigherOpenDialog(true);
+
+    lastRenderSignature = signature;
+    renderSlots(request);
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
+
+    if (!wasOpen) {
+      if (!higherOpenOnEnter) {
+        const initialBtn = resolveInitialFocusButton();
+        autoFocusedDefaultBtn = initialBtn;
+        focusElementSafely(initialBtn);
+      }
+    } else if (!activeOwnedByExternal && !higherOpenOnRefresh) {
+      const recommendationShiftedFromAutoDefault =
+        hadFocusOnAutoDefault && effectiveRecommendedSlot !== prevRecommendedSlot;
+      if (recommendationShiftedFromAutoDefault) {
+        const nextDefaultBtn = resolveInitialFocusButton();
+        autoFocusedDefaultBtn = nextDefaultBtn;
+        focusElementSafely(nextDefaultBtn);
+      } else if (hadFocusOnCancel && !cancelBtn.disabled && !cancelBtn.hidden) {
+        autoFocusedDefaultBtn = hadFocusOnAutoDefault ? cancelBtn : null;
+        focusElementSafely(cancelBtn);
+      } else if (hadFocusOnCodexOnly && !codexOnlyBtn.disabled && !codexOnlyBtn.hidden) {
+        autoFocusedDefaultBtn = hadFocusOnAutoDefault ? codexOnlyBtn : null;
+        focusElementSafely(codexOnlyBtn);
+      } else if (prevFocusedSlotIndex !== null) {
+        const matchingSlotBtn = renderedSlotButtons.find(
+          (entry) => !entry.disabled && entry.slotIndex === prevFocusedSlotIndex,
+        )?.button;
+        if (matchingSlotBtn !== undefined) {
+          autoFocusedDefaultBtn = hadFocusOnAutoDefault ? matchingSlotBtn : null;
+          focusElementSafely(matchingSlotBtn);
+        } else {
+          const fallbackBtn = resolveInitialFocusButton();
+          autoFocusedDefaultBtn = fallbackBtn;
+          focusElementSafely(fallbackBtn);
+        }
+      } else {
+        const activeAfterRender: unknown = getActiveElement();
+        const focusStillInside =
+          activeAfterRender !== null &&
+          !isDocumentRootElement(activeAfterRender, ownerDoc) &&
+          isNodeInside(backdrop, activeAfterRender);
+        if (!focusStillInside) {
+          const fallbackBtn = resolveInitialFocusButton();
+          autoFocusedDefaultBtn = fallbackBtn;
+          focusElementSafely(fallbackBtn);
+        }
+      }
+    }
   }
 
   function close(): void {
@@ -1337,21 +3030,76 @@ export function mountPactReplaceModal(
     if (destroyed) {
       return;
     }
+    const wasOpen = openState;
+    let shouldRestore = false;
+    try {
+      shouldRestore =
+        wasOpen && !hasHigherOpenDialog(true) && canRestorePreviousFocusBeforeClose();
+    } catch {
+      shouldRestore = false;
+    }
     destroyed = true;
     openState = false;
-    currentRequest = null;
-    effectiveRecommendedSlot = -1;
-    renderedSlotButtons = [];
-    releaseRenderedCanvases();
-    previouslyFocused = null;
-    slotsGrid.removeEventListener('click', onSlotsClick);
-    codexOnlyBtn.removeEventListener('click', onCodexOnlyClick);
-    cancelBtn.removeEventListener('click', onCancelClick);
-    backdrop.removeEventListener('click', onBackdropClick);
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', onWindowKeyDown, true);
+    try {
+      // Detach global window listener FIRST inside per-call try/catch.
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.removeEventListener === 'function'
+        ) {
+          window.removeEventListener('keydown', onWindowKeyDown, true);
+        }
+      } catch {
+        // Best-effort global listener teardown.
+      }
+      try {
+        slotsGrid.removeEventListener?.('click', onSlotsClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        codexOnlyBtn.removeEventListener?.('click', onCodexOnlyClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        cancelBtn.removeEventListener?.('click', onCancelClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        backdrop.removeEventListener?.('click', onBackdropClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      currentRequest = null;
+      lastRenderSignature = null;
+      effectiveRecommendedSlot = -1;
+      autoFocusedDefaultBtn = null;
+      renderedSlotButtons = [];
+      try {
+        backdrop.hidden = true;
+      } catch {
+        // Ignore throwing backdrop.hidden stub.
+      }
+      try {
+        releaseRenderedCanvases();
+      } catch {
+        // Ignore restricted DOM canvas teardown errors.
+      }
+      removeElementSafe(backdrop);
+    } finally {
+      try {
+        if (wasOpen) {
+          restoreFocus(shouldRestore);
+        } else {
+          previouslyFocused = null;
+        }
+      } catch {
+        previouslyFocused = null;
+      }
     }
-    backdrop.remove();
   }
 
   return { open, close, isOpen, destroy };

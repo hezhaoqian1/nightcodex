@@ -63,6 +63,15 @@ export type BossUltimateSimEvent =
       }
     >;
 
+export type BossTurnEndSimEvent =
+  | BossSimEvent
+  | Extract<
+      SimEvent,
+      {
+        readonly type: 'shield_broken' | 'status_applied';
+      }
+    >;
+
 export interface ClampBossHpResult {
   readonly hp: number;
   readonly crossedThreshold: boolean;
@@ -133,7 +142,7 @@ export interface AdvanceBossTurnEndParams {
 export interface AdvanceBossTurnEndResult {
   readonly bossState: BossBattleState;
   readonly enemies: readonly CreatureInstance[];
-  readonly events: readonly BossSimEvent[];
+  readonly events: readonly BossTurnEndSimEvent[];
 }
 
 function isUnitObject(value: unknown): value is CreatureInstance {
@@ -288,7 +297,7 @@ function applyUltimateStatusToTarget(
   stacks: number | undefined,
   events: BossUltimateSimEvent[],
 ): CreatureInstance {
-  if (target.hp <= 0 || stacks === undefined || stacks <= 0) {
+  if (!isLivingUnit(target) || stacks === undefined || !Number.isFinite(stacks) || stacks <= 0) {
     return target;
   }
   const mutation = addStatusStacks(target, statusId, stacks);
@@ -341,7 +350,7 @@ export function clearBossChargeIfDefeated(
   bossState: BossBattleState,
   enemies: readonly CreatureInstance[],
 ): BossBattleState {
-  if (bossState.charge === null) {
+  if (bossState.charge == null) {
     return bossState;
   }
   const bossIdx = findBossIndex(enemies, bossState.bossUid);
@@ -374,12 +383,18 @@ export function getNextBossPhaseThresholdHp(
   const spec = getBossArchetypeSpec(bossState.archetypeId);
   if (
     spec === undefined ||
-    !spec.phaseTransitions.some((transition) => transition.phase === bossState.phase + 1)
+    !Array.isArray(spec.phaseTransitions) ||
+    !spec.phaseTransitions.some(
+      (transition) => transition != null && transition.phase === bossState.phase + 1,
+    )
   ) {
     return null;
   }
   const safeMaxHp = clampNonNegInt(boss.maxHp, MAX_SAFE_BOSS_STAT);
   if (safeMaxHp <= 1) {
+    return null;
+  }
+  if (!Array.isArray(bossState.phaseThresholdsBp)) {
     return null;
   }
   const thresholdBp = bossState.phaseThresholdsBp[bossState.phase - 1];
@@ -409,7 +424,8 @@ export function getBossHpFloor(
   if (thresholdHp === null) {
     return undefined;
   }
-  return { uid: bossState.bossUid, minHp: Math.min(boss.hp, thresholdHp) };
+  const safeBossHp = clampNonNegInt(boss.hp, MAX_SAFE_BOSS_STAT);
+  return { uid: bossState.bossUid, minHp: Math.min(safeBossHp, thresholdHp) };
 }
 
 export function clampBossHpToNextThreshold(
@@ -446,7 +462,7 @@ export function evaluateBossChargeInterrupt(
 ): EvaluateBossChargeInterruptResult {
   const { bossState, enemies } = params;
   const charge = bossState.charge;
-  if (charge === null) {
+  if (charge == null) {
     return {
       bossState,
       enemies,
@@ -468,9 +484,18 @@ export function evaluateBossChargeInterrupt(
     };
   }
 
-  const interruptKinds = Array.isArray(charge.interruptKinds) ? charge.interruptKinds : [];
+  if (!Array.isArray(charge.interruptKinds)) {
+    return {
+      bossState,
+      enemies,
+      interrupted: false,
+      events: [],
+      selfDamage: 0,
+    };
+  }
+
   let triggeredReason: BossInterruptKind | null = null;
-  for (const kind of interruptKinds) {
+  for (const kind of charge.interruptKinds) {
     if (kind === 'shield_break') {
       if (params.bossShieldBrokenThisAction) {
         triggeredReason = kind;
@@ -604,8 +629,9 @@ export function applyBossPhaseTransitionIfNeeded(
     };
   }
 
+  const safeBossHp = clampNonNegInt(boss.hp, MAX_SAFE_BOSS_STAT);
   const thresholdHp = getNextBossPhaseThresholdHp(boss, bossState);
-  if (thresholdHp === null || boss.hp > thresholdHp) {
+  if (thresholdHp === null || safeBossHp > thresholdHp) {
     return {
       bossState,
       enemies,
@@ -637,7 +663,9 @@ export function applyBossPhaseTransitionIfNeeded(
   }
   const fromPhase: 1 | 2 = bossState.phase;
   const toPhase: 2 | 3 = fromPhase === 1 ? 2 : 3;
-  const transition = spec.phaseTransitions.find((item) => item.phase === toPhase);
+  const transition = Array.isArray(spec.phaseTransitions)
+    ? spec.phaseTransitions.find((item) => item != null && item.phase === toPhase)
+    : undefined;
   if (transition === undefined) {
     return {
       bossState,
@@ -665,7 +693,7 @@ export function applyBossPhaseTransitionIfNeeded(
   const existingCharge = bossState.charge;
   const nextPhaseChargeSpec = spec.phaseCharges[toPhase];
   const carriedCharge: BossChargeState | null =
-    existingCharge !== null && nextPhaseChargeSpec !== undefined
+    existingCharge != null && nextPhaseChargeSpec !== undefined
       ? {
           ultimateId: nextPhaseChargeSpec.ultimateId,
           element: nextPhaseChargeSpec.element,
@@ -717,7 +745,7 @@ export function applyBossPhaseTransitionIfNeeded(
   const currentBossSpd = clampNonNegInt(updatedBoss.spd, MAX_SAFE_BOSS_STAT);
   const currentBossDef = clampNonNegInt(updatedBoss.def, MAX_SAFE_BOSS_STAT);
   const nextBossShield =
-    existingCharge !== null && carriedCharge === null
+    existingCharge != null && carriedCharge === null
       ? Math.min(MAX_SAFE_BOSS_STAT, targetShield)
       : Math.min(MAX_SAFE_BOSS_STAT, Math.max(currentBossShield, targetShield));
   const nextBossSpd = Math.min(MAX_SAFE_BOSS_STAT, currentBossSpd + spdDelta);
@@ -867,10 +895,17 @@ export function applyBossPhaseTransitionIfNeeded(
     events.push(summonEvent);
   }
 
+  const entryTurnsSinceCharge =
+    carriedCharge !== null
+      ? bossState.turnsSinceCharge
+      : transition.chargeOnEnter === true && nextPhaseChargeSpec !== undefined
+        ? Math.max(0, clampNonNegInt(nextPhaseChargeSpec.chargeCadenceTurns, MAX_VALID_COUNTER) - 1)
+        : 0;
+
   const nextBossState: BossBattleState = {
     ...bossState,
     phase: toPhase,
-    turnsSinceCharge: carriedCharge !== null ? bossState.turnsSinceCharge : 0,
+    turnsSinceCharge: entryTurnsSinceCharge,
     summonCount: nextSummonCount,
     charge: carriedCharge,
   };
@@ -891,7 +926,7 @@ export function isBossReleasingUltimateThisTurn(
   if (
     bossState == null ||
     typeof bossState !== 'object' ||
-    bossState.charge === null ||
+    bossState.charge == null ||
     bossState.charge.remainingTurns !== 1
   ) {
     return false;
@@ -931,7 +966,7 @@ export function resolveBossUltimateExecution(
 
   const charge = bossState.charge;
   if (
-    charge === null ||
+    charge == null ||
     charge.remainingTurns !== 1 ||
     !Array.isArray(partyMembers) ||
     !partyMembers.some((member) => isLivingUnit(member))
@@ -1159,21 +1194,47 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
   const { bossState, enemies } = params;
   const bossIdx = findBossIndex(enemies, bossState.bossUid);
   const boss = bossIdx >= 0 ? enemies[bossIdx] : undefined;
-  if (!isUnitObject(boss) || !Number.isFinite(boss.hp) || boss.hp <= 0) {
+  const bossDefeated = isUnitObject(boss) && Number.isFinite(boss.hp) && boss.hp <= 0;
+  if (!isLivingUnit(boss)) {
     let nextEnemies = enemies;
-    if (isUnitObject(boss) && Array.isArray(enemies)) {
+    const collapseEvents: BossTurnEndSimEvent[] = [];
+    if (bossDefeated && Array.isArray(enemies)) {
       let collapsed = false;
-      const mapped = enemies.map((enemy) => {
-        if (!isLivingUnit(enemy) || enemy.uid === bossState.bossUid) {
+      const hasValidBossUid = isValidNonEmptyId(bossState.bossUid);
+      const mapped = enemies.map((enemy, idx) => {
+        if (
+          !isLivingUnit(enemy) ||
+          idx === bossIdx ||
+          (hasValidBossUid && enemy.uid === bossState.bossUid)
+        ) {
           return enemy;
         }
+        const safeEnemyShield = clampNonNegInt(enemy.shield, MAX_SAFE_BOSS_STAT);
+        const hasMalformedShield =
+          !Number.isFinite(enemy.shield) ||
+          (safeEnemyShield === 0 && (enemy.shield !== 0 || Object.is(enemy.shield, -0)));
         const existingVuln = getStatusStacks(enemy, STATUS_VULNERABLE);
-        const needsShieldClear = enemy.shield !== 0 || Object.is(enemy.shield, -0);
-        if (!needsShieldClear && existingVuln >= 2) {
+        if (safeEnemyShield <= 0 && !hasMalformedShield && existingVuln >= 2) {
           return enemy;
         }
         collapsed = true;
-        const stripped: CreatureInstance = needsShieldClear ? { ...enemy, shield: 0 } : enemy;
+        const hasValidEnemyUid = isValidNonEmptyId(enemy.uid);
+        if (safeEnemyShield > 0 && hasValidEnemyUid) {
+          collapseEvents.push({
+            type: 'shield_broken',
+            targetUid: enemy.uid,
+          });
+        }
+        if (existingVuln < 2 && hasValidEnemyUid) {
+          collapseEvents.push({
+            type: 'status_applied',
+            targetUid: enemy.uid,
+            statusId: STATUS_VULNERABLE,
+            stacks: 2 - existingVuln,
+          });
+        }
+        const stripped: CreatureInstance =
+          safeEnemyShield > 0 || hasMalformedShield ? { ...enemy, shield: 0 } : enemy;
         return existingVuln < 2 ? setStatusStacks(stripped, STATUS_VULNERABLE, 2) : stripped;
       });
       if (collapsed) {
@@ -1183,12 +1244,14 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
     return {
       bossState: clearBossChargeIfDefeated(bossState, enemies),
       enemies: nextEnemies,
-      events: [],
+      events: collapseEvents,
     };
   }
 
   const specForCap = getBossArchetypeSpec(bossState.archetypeId);
-  const activePhaseTrans = specForCap?.phaseTransitions.find((t) => t.phase === bossState.phase);
+  const activePhaseTrans = Array.isArray(specForCap?.phaseTransitions)
+    ? specForCap.phaseTransitions.find((t) => t != null && t.phase === bossState.phase)
+    : undefined;
   let cappedBoss = boss;
   let workingEnemies = enemies;
   if (activePhaseTrans?.maxSelfEmber !== undefined) {
@@ -1199,7 +1262,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
     }
   }
 
-  if (bossState.charge !== null) {
+  if (bossState.charge != null) {
     const currentRemaining = clampNonNegInt(
       bossState.charge.remainingTurns,
       MAX_VALID_CHARGE_TURNS,
@@ -1338,7 +1401,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
  */
 export function isBossPhaseLockedForPact(
   bossState: BossBattleState | undefined,
-  target: CreatureInstance | null,
+  target: CreatureInstance | null | undefined,
 ): boolean {
   return (
     bossState != null &&
@@ -1348,7 +1411,7 @@ export function isBossPhaseLockedForPact(
     typeof target === 'object' &&
     !Array.isArray(target) &&
     typeof bossState.bossUid === 'string' &&
-    bossState.bossUid.length > 0 &&
+    bossState.bossUid.trim().length > 0 &&
     bossState.bossUid === target.uid &&
     Number.isFinite(bossState.phase) &&
     Number.isFinite(bossState.maxPhases) &&

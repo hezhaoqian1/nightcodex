@@ -454,7 +454,7 @@ describe('[P1-2] chronicle.ts malformed ContentPack hardening', () => {
     for (const pack of [sparsePack, nonArrayPack]) {
       const meta = createDefaultMetaProgress(pack);
       expect(() => isValidMetaProgress(meta, { content: pack })).not.toThrow();
-      expect(isValidMetaProgress(meta, { content: pack })).toBe(true);
+      expect(isValidMetaProgress(meta, { content: pack })).toBe(false);
 
       expect(() => normalizeValidatedMetaProgress(meta, pack)).not.toThrow();
       expect(() => mergeMetaProgressMonotonic(meta, meta, pack)).not.toThrow();
@@ -462,20 +462,17 @@ describe('[P1-2] chronicle.ts malformed ContentPack hardening', () => {
       expect(() => summarizeMetaChronicle(meta, pack)).not.toThrow();
 
       const exported = exportMetaBackupCode(meta, { content: pack });
-      expect(exported.ok).toBe(true);
-      if (exported.ok) {
-        const importedReplace = importMetaBackupCode(exported.code, undefined, {
-          mode: 'replace',
-          content: pack,
-        });
-        expect(importedReplace.ok).toBe(true);
-
-        const importedMerge = importMetaBackupCode(exported.code, meta, {
-          mode: 'merge',
-          content: pack,
-        });
-        expect(importedMerge.ok).toBe(true);
-      }
+      expect(exported.ok).toBe(false);
+      const importedReplace = importMetaBackupCode('NC1-invalid', undefined, {
+        mode: 'replace',
+        content: pack,
+      });
+      expect(importedReplace.ok).toBe(false);
+      const importedMerge = importMetaBackupCode('NC1-invalid', meta, {
+        mode: 'merge',
+        content: pack,
+      });
+      expect(importedMerge.ok).toBe(false);
     }
   });
 });
@@ -748,7 +745,7 @@ describe('[P1-2] storage.ts malformed RelicDef / AffixDef / bossSpeciesDef.baseS
     expect(() => {
       res2 = loadRunSave(store2, { content: customPack });
     }).not.toThrow();
-    expect(res2?.status).toBe('ok');
+    expect(res2?.status).toBe('corrupted');
   });
 
   it('does not throw in isValidBossBattleStateForSave when bossSpeciesDef.baseStats is null', () => {
@@ -768,7 +765,7 @@ describe('[P1-2] storage.ts malformed RelicDef / AffixDef / bossSpeciesDef.baseS
     expect(() => {
       loaded = loadRunSave(store, { content: nullBaseStatsPack });
     }).not.toThrow();
-    expect(loaded?.status).toBe('ok');
+    expect(loaded?.status).toBe('corrupted');
   });
 });
 

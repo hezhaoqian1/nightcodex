@@ -705,17 +705,19 @@ describe('Opt-In Blood-Pact Altar Core Mode (altarMode)', () => {
       });
       const offeredOneHp = step(oneHpSole, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
       expect(offeredOneHp.phase).toBe('explore');
-      expect(offeredOneHp.party.members[0]!.hp).toBeGreaterThanOrEqual(1);
+      expect(offeredOneHp.pendingAltarId).toBe(altar.id);
+      expect(offeredOneHp.dungeon.altars?.find((a) => a.id === altar.id)?.used).toBe(false);
+      expect(offeredOneHp.party.members[0]!.hp).toBe(1);
       expect(offeredOneHp.party.members[1]!.hp).toBe(0);
       expect(offeredOneHp.party.members[2]!.hp).toBe(0);
       expect(offeredOneHp.stats.damageTaken).toBe(oneHpSole.stats.damageTaken);
-      const ev1 = offeredOneHp.lastEvents[0];
-      expect(ev1?.type).toBe('altar_resolved');
-      if (ev1?.type === 'altar_resolved') {
-        expect(ev1.hpSacrificed).toBe(0);
-      }
+      expect(offeredOneHp.lastEvents).toEqual([
+        { type: 'action_ignored', inputType: 'choose_altar', reason: 'insufficient_hp' },
+      ]);
 
-      // Low-HP (hp = 3) clamps sacrifice to 2 HP so member survives at >= 1 HP
+      // Low-HP (hp = 3 < desiredLoss + 1) cannot bypass full sacrifice -> rejected without killing
+      const m0 = entered.party.members[0]!;
+      const desiredLoss0 = Math.max(1, Math.floor((m0.maxHp * altar.hpCostPct) / 100));
       const lowHpSole: RunState = deepFreeze({
         ...entered,
         party: {
@@ -728,12 +730,43 @@ describe('Opt-In Blood-Pact Altar Core Mode (altarMode)', () => {
       });
       const offeredLowHp = step(lowHpSole, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
       expect(offeredLowHp.phase).toBe('explore');
-      expect(offeredLowHp.party.members[0]!.hp).toBeGreaterThanOrEqual(1);
-      expect(offeredLowHp.stats.damageTaken).toBe(lowHpSole.stats.damageTaken + 2);
-      const ev2 = offeredLowHp.lastEvents[0];
+      expect(offeredLowHp.pendingAltarId).toBe(altar.id);
+      expect(offeredLowHp.dungeon.altars?.find((a) => a.id === altar.id)?.used).toBe(false);
+      expect(offeredLowHp.party.members[0]!.hp).toBe(3);
+      expect(offeredLowHp.stats.damageTaken).toBe(lowHpSole.stats.damageTaken);
+      expect(offeredLowHp.lastEvents).toEqual([
+        { type: 'action_ignored', inputType: 'choose_altar', reason: 'insufficient_hp' },
+      ]);
+
+      // Exact non-lethal boundary (hp = desiredLoss + 1) pays full sacrifice and survives at >= 1 HP
+      const boundarySole: RunState = deepFreeze({
+        ...entered,
+        party: {
+          ...entered.party,
+          activeIndex: 0,
+          members: entered.party.members.map((m, idx) =>
+            idx === 0
+              ? { ...m, hp: desiredLoss0 + 1, row: 'front' as const }
+              : { ...m, hp: 0, row: 'back' as const },
+          ),
+        },
+      });
+      const offeredBoundary = step(
+        boundarySole,
+        { type: 'choose_altar', choice: 'offer' },
+        CONTENT_PACK,
+      );
+      expect(offeredBoundary.phase).toBe('explore');
+      expect('pendingAltarId' in offeredBoundary).toBe(false);
+      expect(offeredBoundary.party.members[0]!.hp).toBeGreaterThanOrEqual(1);
+      expect(offeredBoundary.party.members[0]!.hp).toBeLessThanOrEqual(desiredLoss0 + 1);
+      expect(offeredBoundary.stats.damageTaken).toBe(
+        boundarySole.stats.damageTaken + desiredLoss0,
+      );
+      const ev2 = offeredBoundary.lastEvents[0];
       expect(ev2?.type).toBe('altar_resolved');
       if (ev2?.type === 'altar_resolved') {
-        expect(ev2.hpSacrificed).toBe(2);
+        expect(ev2.hpSacrificed).toBe(desiredLoss0);
       }
     }
   });

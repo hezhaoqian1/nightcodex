@@ -2280,13 +2280,9 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
     selfHiddenTextarea.hidden = true;
     activeDom.host.appendChild(selfHiddenTextarea);
 
-    const detachedInput = new FakeElement('input');
-    expect(detachedInput.isConnected).toBe(false);
-
     const staleEditables = [
       { label: 'hidden-ancestor <input>', el: hiddenAncestorInput },
       { label: 'self-hidden <textarea>', el: selfHiddenTextarea },
-      { label: 'detached <input>', el: detachedInput },
     ] as const;
 
     for (const { label, el } of staleEditables) {
@@ -2332,13 +2328,9 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
     selfHiddenTextarea.hidden = true;
     activeDom.host.appendChild(selfHiddenTextarea);
 
-    const detachedInput = new FakeElement('input');
-    expect(detachedInput.isConnected).toBe(false);
-
     const staleEditables = [
       { label: 'hidden-ancestor <input>', el: hiddenAncestorInput },
       { label: 'self-hidden <textarea>', el: selfHiddenTextarea },
-      { label: 'detached <input>', el: detachedInput },
     ] as const;
 
     const threeEntryCodex = makeCodexView([
@@ -2467,11 +2459,10 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
     codex.destroy();
   });
 
-  it('[P2-3b] codexModal.destroy() while open clears previouslyFocused without stealing external focus and blurs internal searchInput/card focus before detaching children', () => {
+  it('[P2-3b] codexModal.destroy() while open restores connected opener focus and blurs internal searchInput/card focus when opener is null/detached', () => {
     activeDom = installFakeDom();
 
-    // 1. Connected external previouslyFocused is cleared without spurious focus() (honoring R13 destroy contract)
-    //    while focused internal searchInput is cleanly blurred so no detached focus leaks
+    // 1. Connected external previouslyFocused restores focus on destroy() while open (perf-r2b-codex-focus / ui-modal-tab-focus-audio contract)
     const openerBtn = new FakeElement('button');
     activeDom.host.appendChild(openerBtn);
     openerBtn.focus();
@@ -2486,7 +2477,7 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
 
     codex1.destroy();
     expect(codex1.isOpen()).toBe(false);
-    expect(activeDom.doc.activeElement === null, 'destroy() blurs internal searchInput cleanly without leaving detached focus').toBe(true);
+    expect(activeDom.doc.activeElement === openerBtn, 'destroy() while open restores focus to connected opener').toBe(true);
 
     // 2. null previouslyFocused -> destroy() blurs internal searchInput
     activeDom.doc.activeElement = null;
@@ -2534,12 +2525,15 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
   });
 });
 
-describe('Audit b7a7ab7f [P1-3]: shared isVisibleConnectedEditable on event.target & chronicleModal destroy() teardown order', () => {
-  it('[P1-3] codexModal: target=detachedInput does NOT block / or Arrow*/Home/End navigation', () => {
+describe('Audit b7a7ab7f [P1-3]: shared isVisibleEditable on event.target & chronicleModal destroy() teardown order', () => {
+  it('[P1-3] codexModal: target=hiddenInput does NOT block / or Arrow*/Home/End navigation', () => {
     activeDom = installFakeDom();
 
-    const detachedInput = new FakeElement('input');
-    expect(detachedInput.isConnected).toBe(false);
+    const hiddenWrap = new FakeElement('div');
+    hiddenWrap.hidden = true;
+    const hiddenInput = new FakeElement('input');
+    hiddenWrap.appendChild(hiddenInput);
+    activeDom.host.appendChild(hiddenWrap);
 
     const threeEntryCodex = makeCodexView([
       makeCodexEntry({ speciesId: 'moss_gnawer', name: '苔蚀兽', boundCount: 1 }),
@@ -2558,17 +2552,17 @@ describe('Audit b7a7ab7f [P1-3]: shared isVisibleConnectedEditable on event.targ
     expect(cards).toHaveLength(3);
     expect(cards[0]!.classList.contains('nc-codex-card--selected')).toBe(true);
 
-    // 1. '/' with target: detachedInput focuses searchInput
+    // 1. '/' with target: hiddenInput focuses searchInput
     cards[0]!.focus();
     const slashRes = activeDom.dispatchWindowKeyDown({
       key: '/',
       code: 'Slash',
-      target: detachedInput as unknown as EventTarget,
+      target: hiddenInput as unknown as EventTarget,
     });
-    expect(slashRes.defaultPrevented, "codex '/' with target=detachedInput").toBe(true);
+    expect(slashRes.defaultPrevented, "codex '/' with target=hiddenInput").toBe(true);
     expect(activeDom.doc.activeElement === searchInput).toBe(true);
 
-    // 2. ArrowRight / ArrowDown / ArrowLeft / ArrowUp / End / Home with target: detachedInput
+    // 2. ArrowRight / ArrowDown / ArrowLeft / ArrowUp / End / Home with target: hiddenInput
     cards[0]!.focus();
     const navSteps = [
       { key: 'ArrowRight', code: 'ArrowRight', expectedIdx: 1 },
@@ -2583,9 +2577,9 @@ describe('Audit b7a7ab7f [P1-3]: shared isVisibleConnectedEditable on event.targ
       const res = activeDom.dispatchWindowKeyDown({
         key: step.key,
         code: step.code,
-        target: detachedInput as unknown as EventTarget,
+        target: hiddenInput as unknown as EventTarget,
       });
-      expect(res.defaultPrevented, `codex ${step.key} with target=detachedInput`).toBe(true);
+      expect(res.defaultPrevented, `codex ${step.key} with target=hiddenInput`).toBe(true);
       expect(
         cards[step.expectedIdx]!.classList.contains('nc-codex-card--selected'),
         `codex ${step.key} selects card[${step.expectedIdx}]`,

@@ -20,6 +20,7 @@ import {
   type BossBattleState,
   type BossChargeState,
   type BossInterruptKind,
+  type CodexEntry,
   type CodexSnapshot,
   type ContentPack,
   type CorrodeTidePhase,
@@ -39,6 +40,7 @@ import {
   type SecretRoomKind,
   type SkillDef,
   type SpeciesDef,
+  type SteleBrazierNode,
   type TrapKind,
   type UnlockRuleDef,
 } from '../sim/index';
@@ -101,6 +103,7 @@ import {
   isConsistentMetaUnlockNotice,
   isConsistentRunChronicle,
   isValidCodexSnapshot,
+  isValidCustomContentPackStructure,
   isValidDifficultyRecords,
   isValidHubLastRunSummary,
   isValidMetaProgress,
@@ -184,6 +187,7 @@ export interface RunSavePayload {
   readonly state: RunState;
   readonly preRunBaseline?: RunPreRunBaseline;
   readonly baselineHash?: string;
+  readonly migratedLegacyFields?: readonly string[];
 }
 
 export type LoadResult<T> =
@@ -417,8 +421,28 @@ const VALID_FLOOR_RULE_IDS: ReadonlySet<string> = new Set([
 const VALID_FLOOR_THEME_KEYS: ReadonlySet<string> = new Set([
   'ruleId',
   'turn',
+  'steleBraziers',
   'patrolLanterns',
   'corrodeTide',
+]);
+const VALID_STELE_BRAZIER_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'pos',
+  'roomId',
+  'state',
+  'turnsRemaining',
+  'lightRadius',
+  'alertRadius',
+]);
+const VALID_STELE_BRAZIER_STATES: ReadonlySet<string> = new Set(['unlit', 'lit', 'spent']);
+const VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'brazierId',
+  'pos',
+  'lightRadius',
+  'durationTurns',
+  'alertedEncounterIds',
+  'floorTurn',
 ]);
 const VALID_PATROL_LANTERN_KEYS: ReadonlySet<string> = new Set([
   'id',
@@ -548,6 +572,12 @@ const VALID_BOSS_DEFEATED_EVENT_KEYS: ReadonlySet<string> = new Set([
   'relicRewardGranted',
   'relicId',
 ]);
+const VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'floor',
+  'count',
+  'encounterIds',
+]);
 const BOSS_COMPACT_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 const MAX_BOSS_CHARGE_TURNS_SAVE = 20;
 const MAX_BOSS_BASE_POWER_SAVE = 10_000;
@@ -585,6 +615,7 @@ interface RegisteredBossPhaseTransitionSaveSpec {
   readonly fallbackAllShield?: number;
   readonly phaseSkillIds?: readonly string[];
   readonly maxSelfEmber?: number;
+  readonly chargeOnEnter?: boolean;
 }
 
 interface RegisteredBossSaveSpec {
@@ -626,6 +657,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 46,
           chargeCadenceTurns: 3,
+          firstChargeTurn: 1,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 1200,
           backlashWeakness: 2,
@@ -642,6 +674,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 30,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
           backlashDamageBp: 2000,
           backlashWeakness: 2,
@@ -672,6 +705,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 46,
           chargeCadenceTurns: 3,
+          firstChargeTurn: 1,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 800,
@@ -689,6 +723,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 36,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 800,
@@ -721,6 +756,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 30,
           chargeCadenceTurns: 3,
+          firstChargeTurn: 1,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1200,
@@ -738,6 +774,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 32,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1400,
@@ -779,6 +816,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 56,
           chargeCadenceTurns: 3,
+          firstChargeTurn: 1,
           interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -795,6 +833,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 36,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1200,
@@ -812,6 +851,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 90,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
           backlashDamageBp: 300,
           backlashWeakness: 2,
@@ -827,14 +867,14 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       minPowerScaleBp: 6100,
       leadSpeciesIds: ['corrode_fume'],
       maxPhases: 3,
-      phaseThresholdsBp: [6500, 3500],
+      phaseThresholdsBp: [7000, 4500],
       maxSummonsByPhase: { 1: 0, 2: 1, 3: 1 },
       summonSpeciesId: 'corrode_moss',
       summonScaleBp: 4800,
       phaseElements: { 1: 'fire', 2: 'water', 3: 'wood' },
       phaseTransitions: {
         2: {
-          shieldGain: 28,
+          shieldGain: 40,
           spdDelta: 2,
           defDelta: 10,
           fallbackAllShield: 10,
@@ -843,8 +883,9 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
         3: {
           shieldGain: 24,
           spdDelta: 2,
-          defDelta: 6,
+          defDelta: 18,
           phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
+          chargeOnEnter: true,
         },
       },
       phaseCharges: {
@@ -852,11 +893,12 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_fume_cataclysm',
           element: 'fire',
           targetRow: 'back',
-          basePower: 340,
+          basePower: 480,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 48,
+          chargeShieldGain: 56,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['clear_adds', 'counter_element'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -871,12 +913,12 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 480,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 92,
-          chargeCadenceTurns: 1,
+          chargeShieldGain: 52,
+          chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break'],
           backlashDamageBp: 1400,
           backlashWeakness: 2,
-          backlashVulnerable: 2,
+          backlashVulnerable: 0,
           applyCorrode: 2,
           applyWeakness: 1,
         },
@@ -884,21 +926,52 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_fume_cataclysm',
           element: 'wood',
           targetRow: 'all',
-          basePower: 440,
+          basePower: 500,
           pierceShield: true,
           chargeTurns: 2,
-          chargeShieldGain: 44,
+          chargeShieldGain: 68,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break'],
-          backlashDamageBp: 600,
+          backlashDamageBp: 750,
           backlashWeakness: 2,
-          backlashVulnerable: 2,
+          backlashVulnerable: 0,
           applyCorrode: 3,
           applyVulnerable: 2,
         },
       },
     },
   };
+
+function getEarliestFreshBossChargeStartTurnForSave(
+  spec: RegisteredBossSaveSpec,
+  phaseNum: 1 | 2 | 3,
+  chargeSpec: RegisteredBossPhaseChargeSaveSpec,
+): number {
+  if (chargeSpec.firstChargeTurn !== undefined) {
+    return chargeSpec.firstChargeTurn;
+  }
+  if ((phaseNum === 2 || phaseNum === 3) && spec.phaseTransitions?.[phaseNum]?.chargeOnEnter === true) {
+    return 1;
+  }
+  return chargeSpec.chargeCadenceTurns;
+}
+
+function getEarliestReachableBossChargeStartTurnForSave(
+  spec: RegisteredBossSaveSpec,
+  phaseNum: 1 | 2 | 3,
+): number {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const p of [1, 2, 3] as const) {
+    if (p > phaseNum) {
+      break;
+    }
+    const c = spec.phaseCharges[p];
+    if (c !== undefined) {
+      earliest = Math.min(earliest, getEarliestFreshBossChargeStartTurnForSave(spec, p, c));
+    }
+  }
+  return Number.isFinite(earliest) ? earliest : 1;
+}
 const VALID_PACT_BREAKDOWN_KEYS: ReadonlySet<string> = new Set([
   'baseBp',
   'weaknessBp',
@@ -1038,6 +1111,7 @@ const VALID_BATTLE_KEYS: ReadonlySet<string> = new Set([
   'triggeredOnceKeys',
   'brokenEnemyUids',
   'enemyAdvantageHitsByUid',
+  'hostilityReliefByUid',
   'bossState',
   'eliteTrialId',
   'eliteTrialKind',
@@ -1110,6 +1184,7 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   move_blocked: new Set(['type', 'dir', 'pos']),
   encounter_moved: new Set(['type', 'encounterId', 'from', 'to', 'aiState']),
   encounter_triggered: new Set(['type', 'encounterId', 'speciesId', 'tier', 'initiatedBy']),
+  encounters_dispersed: VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS,
   shrine_claimed: new Set(['type', 'shrineId', 'pos']),
   sanctuary_entered: new Set(['type', 'sanctuaryId', 'pos']),
   sanctuary_resolved: new Set(['type', 'sanctuaryId', 'choice', 'hostilityDelta']),
@@ -1131,6 +1206,7 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   secret_room_claimed: VALID_SECRET_ROOM_CLAIMED_EVENT_KEYS,
   trap_triggered: VALID_TRAP_TRIGGERED_EVENT_KEYS,
   corrode_tide_surge: VALID_CORRODE_TIDE_SURGE_EVENT_KEYS,
+  stele_brazier_ignited: VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS,
   waited: new Set(['type', 'tick']),
   interacted: new Set(['type', 'floor', 'pos']),
   floor_descended: new Set(['type', 'floor', 'isBossFloor']),
@@ -1240,6 +1316,10 @@ const MAX_TRAP_DAMAGE = 20;
 const MAX_TRAP_CHARGE_GAINED = 1;
 const MAX_TRAP_HOSTILITY_DELTA = 10;
 const MAX_FLOOR_THEME_TURN = 1_000_000;
+const MAX_STELE_BRAZIERS = 3;
+const STELE_BRAZIER_LIGHT_RADIUS_SAVE = 6;
+const STELE_BRAZIER_ALERT_RADIUS_SAVE = 7;
+const STELE_BRAZIER_DURATION_TURNS_SAVE = 6;
 const MAX_PATROL_LANTERNS = 2;
 const PATROL_LANTERN_LIGHT_RADIUS = 3;
 const CORRODE_TIDE_PERIOD = 4;
@@ -1259,154 +1339,6 @@ const HOSTILITY_PENALTY_BP_SAVE = 50;
 const MIN_PACT_BP_SAVE = 500;
 const MAX_PACT_BP_SAVE = 9500;
 const MAX_PACT_BONUS_BP_SAVE = 5000;
-
-function isValidTriggeredEffectForSave(
-  trig: unknown,
-): trig is RelicDef['effects'][number] {
-  if (trig === null || trig === undefined || typeof trig !== 'object' || Array.isArray(trig)) {
-    return false;
-  }
-  const op = (trig as { readonly op?: unknown }).op;
-  return op !== null && op !== undefined && typeof op === 'object' && !Array.isArray(op);
-}
-
-function isValidIdRecord<T extends { readonly id: string }>(item: unknown): item is T {
-  if (item === null || item === undefined || typeof item !== 'object' || Array.isArray(item)) {
-    return false;
-  }
-  const id = (item as { readonly id?: unknown }).id;
-  return typeof id === 'string' && id.trim().length > 0;
-}
-
-function buildSafeIdSet<T extends { readonly id: string }>(
-  items: readonly T[] | undefined,
-): Set<string> {
-  const out = new Set<string>();
-  if (!Array.isArray(items)) {
-    return out;
-  }
-  for (let i = 0; i < items.length; i += 1) {
-    if (!(i in items)) {
-      continue;
-    }
-    const item = items[i];
-    if (isValidIdRecord<T>(item)) {
-      out.add(item.id);
-    }
-  }
-  return out;
-}
-
-function buildSafeIdMap<T extends { readonly id: string }>(
-  items: readonly T[] | undefined,
-): Map<string, T> {
-  const out = new Map<string, T>();
-  if (!Array.isArray(items)) {
-    return out;
-  }
-  for (let i = 0; i < items.length; i += 1) {
-    if (!(i in items)) {
-      continue;
-    }
-    const item = items[i];
-    if (isValidIdRecord<T>(item)) {
-      out.set(item.id, item);
-    }
-  }
-  return out;
-}
-
-function filterValidIdItems<T extends { readonly id: string }>(
-  items: readonly T[] | undefined,
-): readonly T[] {
-  if (!Array.isArray(items)) {
-    return [];
-  }
-  const out: T[] = [];
-  for (let i = 0; i < items.length; i += 1) {
-    if (!(i in items)) {
-      continue;
-    }
-    const item = items[i];
-    if (isValidIdRecord<T>(item)) {
-      out.push(item);
-    }
-  }
-  return out;
-}
-
-function filterValidEncounterEntries(
-  items: readonly FloorEncounterEntry[] | undefined,
-): readonly FloorEncounterEntry[] {
-  if (!Array.isArray(items)) {
-    return [];
-  }
-  const out: FloorEncounterEntry[] = [];
-  for (let i = 0; i < items.length; i += 1) {
-    if (!(i in items)) {
-      continue;
-    }
-    const item = items[i];
-    if (
-      item !== null &&
-      item !== undefined &&
-      typeof item === 'object' &&
-      !Array.isArray(item) &&
-      typeof item.speciesId === 'string' &&
-      item.speciesId.trim().length > 0
-    ) {
-      out.push(item);
-    }
-  }
-  return out;
-}
-
-function isCustomContentPack(content: ContentPack | undefined): content is ContentPack {
-  return (
-    content !== undefined &&
-    content !== null &&
-    typeof content === 'object' &&
-    !Array.isArray(content) &&
-    content !== CONTENT_PACK
-  );
-}
-
-function sanitizeContentPackForStorage(content: ContentPack): ContentPack {
-  if (content === CONTENT_PACK) {
-    return CONTENT_PACK;
-  }
-  return {
-    ...content,
-    species: filterValidIdItems(content.species),
-    skills: filterValidIdItems(content.skills),
-    relics: filterValidIdItems(content.relics),
-    affixes: filterValidIdItems(content.affixes),
-    encounters: filterValidEncounterEntries(content.encounters),
-    ...(content.defaultStarterSpeciesIds !== undefined
-      ? {
-          defaultStarterSpeciesIds: Array.isArray(content.defaultStarterSpeciesIds)
-            ? content.defaultStarterSpeciesIds
-            : [],
-        }
-      : {}),
-    ...(content.difficulties !== undefined
-      ? { difficulties: filterValidIdItems(content.difficulties) }
-      : {}),
-    ...(content.unlockRules !== undefined
-      ? {
-          unlockRules: filterValidIdItems(content.unlockRules).filter(
-            (rule) =>
-              rule.condition !== null &&
-              rule.condition !== undefined &&
-              typeof rule.condition === 'object' &&
-              rule.reward !== null &&
-              rule.reward !== undefined &&
-              typeof rule.reward === 'object',
-          ),
-        }
-      : {}),
-  };
-}
 
 const KNOWN_SPECIES_BY_ID: ReadonlyMap<string, SpeciesDef> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp]),
@@ -1432,10 +1364,10 @@ function clampEncounterEntryWeightForSave(weight: number): number {
 function resolveContentPackEffectiveEncounterFloorForSave(
   floorIndex: number,
   tierFilter?: string,
-  packEncounters: readonly FloorEncounterEntry[] = CONTENT_PACK.encounters,
+  encounters: readonly FloorEncounterEntry[] = CONTENT_PACK.encounters,
 ): number {
   let maxEncounterFloor = -Infinity;
-  for (const entry of packEncounters) {
+  for (const entry of encounters) {
     if (tierFilter !== undefined && entry.tier !== tierFilter) {
       continue;
     }
@@ -1582,15 +1514,15 @@ function doesContentPackEncounterRequireNoEvade(
   seed: number,
   encounter: { readonly id: string; readonly speciesId: string; readonly tier: string },
   enemies: readonly { readonly uid: string; readonly speciesId: string }[],
-  packEncounters: readonly FloorEncounterEntry[] = CONTENT_PACK.encounters,
+  encounters: readonly FloorEncounterEntry[] = CONTENT_PACK.encounters,
 ): boolean {
   const leadSpeciesId = encounter.speciesId.trim();
   const effectiveFloor = resolveContentPackEffectiveEncounterFloorForSave(
     floor,
     undefined,
-    packEncounters,
+    encounters,
   );
-  const activeWithSlots = packEncounters.filter(
+  const activeWithSlots = encounters.filter(
     (entry) =>
       entry.floorMin <= effectiveFloor &&
       effectiveFloor <= entry.floorMax &&
@@ -1611,10 +1543,10 @@ function doesContentPackEncounterRequireNoEvade(
       const clampedBossFloor = resolveContentPackEffectiveEncounterFloorForSave(
         floor,
         'boss',
-        packEncounters,
+        encounters,
       );
       if (clampedBossFloor !== effectiveFloor) {
-        const clampedBossEntries = packEncounters.filter(
+        const clampedBossEntries = encounters.filter(
           (entry) =>
             entry.tier === 'boss' &&
             entry.floorMin <= clampedBossFloor &&
@@ -1689,6 +1621,125 @@ const KNOWN_STARTING_RELIC_IDS: ReadonlySet<string> = new Set(
     .map((rule) => rule.reward.relicId)
     .filter((id) => KNOWN_RELICS_BY_ID.has(id)),
 );
+
+interface ContentLookupContext {
+  readonly isCustom: boolean;
+  readonly pack: ContentPack;
+  readonly skillsById: ReadonlyMap<string, SkillDef>;
+  readonly relicsById: ReadonlyMap<string, RelicDef>;
+  readonly affixesById: ReadonlyMap<string, AffixDef>;
+  readonly speciesById: ReadonlyMap<string, SpeciesDef>;
+  readonly knownSpeciesIds: ReadonlySet<string> | undefined;
+  readonly knownAffixIds: ReadonlySet<string>;
+  readonly knownRelicIds: ReadonlySet<string>;
+  readonly knownBattleRewardRelicIds: ReadonlySet<string>;
+  readonly relicsList: readonly RelicDef[];
+  readonly encountersList: readonly FloorEncounterEntry[];
+  readonly startingRelicIds: ReadonlySet<string>;
+  readonly nonStandardDifficultyIds: ReadonlySet<string>;
+}
+
+const DEFAULT_CONTENT_LOOKUPS: ContentLookupContext = {
+  isCustom: false,
+  pack: CONTENT_PACK,
+  skillsById: KNOWN_SKILLS_BY_ID,
+  relicsById: KNOWN_RELICS_BY_ID,
+  affixesById: KNOWN_AFFIXES_BY_ID,
+  speciesById: KNOWN_SPECIES_BY_ID,
+  knownSpeciesIds: undefined,
+  knownAffixIds: KNOWN_AFFIX_IDS,
+  knownRelicIds: KNOWN_RELIC_IDS,
+  knownBattleRewardRelicIds: KNOWN_RELIC_IDS,
+  relicsList: CONTENT_PACK.relics,
+  encountersList: CONTENT_PACK.encounters,
+  startingRelicIds: KNOWN_STARTING_RELIC_IDS,
+  nonStandardDifficultyIds: KNOWN_NON_STANDARD_DIFFICULTY_IDS,
+};
+
+function buildSafeIdMap<T extends { readonly id: string }>(
+  rawList: readonly T[],
+): ReadonlyMap<string, T> {
+  const map = new Map<string, T>();
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i]!;
+    // Match sim/progression first-wins parity on duplicate IDs
+    if (isValidNonEmptyId(item.id) && !map.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  return map;
+}
+
+function resolveContentLookupContext(content?: ContentPack): ContentLookupContext | null {
+  if (content === undefined || content === CONTENT_PACK) {
+    return DEFAULT_CONTENT_LOOKUPS;
+  }
+  try {
+    return resolveCustomContentLookupContext(content);
+  } catch {
+    return null;
+  }
+}
+
+function resolveCustomContentLookupContext(content: ContentPack): ContentLookupContext | null {
+  // Single-source structural validation shared with chronicle.ts (zero validator drift)
+  if (!isValidCustomContentPackStructure(content)) {
+    return null;
+  }
+  const skillsById = buildSafeIdMap<SkillDef>(content.skills);
+  const relicsById = buildSafeIdMap<RelicDef>(content.relics);
+  const affixesById = buildSafeIdMap<AffixDef>(content.affixes);
+  const speciesById = buildSafeIdMap<SpeciesDef>(content.species);
+
+  const knownSpeciesIds = new Set(speciesById.keys());
+  const knownAffixIds = new Set(affixesById.keys());
+  // Mirror sim/index.ts buildBattleRewardRelicIds (.trim() + highest-rarity-wins on raw content.relics)
+  const knownBattleRewardRelicIds = new Set<string>();
+  for (const relic of content.relics) {
+    const trimmed = relic.id.trim();
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
+      knownBattleRewardRelicIds.add(trimmed);
+    }
+  }
+  const knownRelicIds = new Set<string>(relicsById.keys());
+  for (const id of knownBattleRewardRelicIds) {
+    knownRelicIds.add(id);
+  }
+  const startingRelicIds = new Set(
+    [...resolvePackUnlockRules(content), ...DEFAULT_UNLOCK_RULES]
+      .filter(
+        (
+          rule,
+        ): rule is UnlockRuleDef & {
+          readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
+        } => rule.reward.kind === 'starting_relic',
+      )
+      .map((rule) => rule.reward.relicId)
+      .filter((id) => relicsById.has(id)),
+  );
+  const nonStandardDifficultyIds = new Set(
+    resolvePackDifficulties(content)
+      .map((d) => d.id)
+      .filter((id) => id !== 'standard'),
+  );
+
+  return {
+    isCustom: true,
+    pack: content,
+    skillsById,
+    relicsById,
+    affixesById,
+    speciesById,
+    knownSpeciesIds,
+    knownAffixIds,
+    knownRelicIds,
+    knownBattleRewardRelicIds,
+    relicsList: content.relics,
+    encountersList: content.encounters,
+    startingRelicIds,
+    nonStandardDifficultyIds,
+  };
+}
 const FALLBACK_STARTER_SPECIES_IDS: ReadonlySet<string> = new Set([
   'starter_echo',
   'starter_corrode',
@@ -1908,6 +1959,7 @@ interface ValidatedCreatureShape {
   readonly def: number;
   readonly spd: number;
   readonly row: string;
+  readonly level: number;
   readonly weakness: number;
   readonly hostility: number;
   readonly skillIds: readonly string[];
@@ -2274,6 +2326,1050 @@ function bossSpecHasInterruptReason(spec: RegisteredBossSaveSpec, reason: unknow
   return false;
 }
 
+function hasValidChargeOnEnterTransitionForSave(
+  ev: Record<string, unknown>,
+  laterEvents: readonly Record<string, unknown>[],
+  chargeStartRelIdx: number,
+  bossUid: string,
+  activePhaseNum: number,
+  pinnedBossSpec: RegisteredBossSaveSpec | undefined,
+): boolean {
+  if (chargeStartRelIdx <= 0 || (activePhaseNum !== 2 && activePhaseNum !== 3)) {
+    return false;
+  }
+  const activePhaseTransition = pinnedBossSpec?.phaseTransitions?.[activePhaseNum];
+  if (activePhaseTransition?.chargeOnEnter !== true) {
+    return false;
+  }
+  const evPhase = ev['phase'];
+  if (evPhase !== undefined && (typeof evPhase !== 'number' || evPhase >= activePhaseNum)) {
+    return false;
+  }
+  const betweenEvents = laterEvents.slice(0, chargeStartRelIdx);
+  const phaseChangeIdx = betweenEvents.findIndex(
+    (midEv) =>
+      midEv['type'] === 'boss_phase_changed' &&
+      midEv['bossUid'] === bossUid &&
+      midEv['fromPhase'] === activePhaseNum - 1 &&
+      midEv['toPhase'] === activePhaseNum,
+  );
+  if (phaseChangeIdx < 0) {
+    return false;
+  }
+  const prevPhaseNum: 1 | 2 = activePhaseNum === 3 ? 2 : 1;
+  const prevEl = pinnedBossSpec?.phaseElements?.[prevPhaseNum];
+  const nextEl = pinnedBossSpec?.phaseElements?.[activePhaseNum];
+  if (prevEl !== undefined && nextEl !== undefined && prevEl !== nextEl) {
+    const hasShift = betweenEvents
+      .slice(phaseChangeIdx + 1)
+      .some(
+        (midEv) =>
+          midEv['type'] === 'boss_element_shifted' &&
+          midEv['bossUid'] === bossUid &&
+          midEv['fromElement'] === prevEl &&
+          midEv['toElement'] === nextEl &&
+          midEv['phase'] === activePhaseNum,
+      );
+    if (!hasShift) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function skillCanAttemptWeaknessOnBossForSave(
+  skill: SkillDef,
+  targetUid: unknown,
+  bossUid: string,
+): boolean {
+  if (skill.trigger !== 'active') {
+    return false;
+  }
+  const bossTargeted = skill.target === 'enemy_all' || targetUid === bossUid;
+  if (Array.isArray(skill.effects) && skill.effects.length > 0) {
+    for (const eff of skill.effects) {
+      if (eff.kind === 'apply_status' && eff.statusId === 'weakness' && eff.stacks > 0) {
+        if (eff.target === 'enemy_all') {
+          return true;
+        }
+        if (eff.target !== 'self' && eff.target !== 'ally_all' && bossTargeted) {
+          return true;
+        }
+      } else if (
+        eff.kind === 'detonate_status' &&
+        eff.bonusEffect === 'weakness' &&
+        bossTargeted
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return (
+    bossTargeted &&
+    (skill.effect === 'apply_weakness' ||
+      (typeof skill.weaknessStacks === 'number' && skill.weaknessStacks > 0))
+  );
+}
+
+function skillCanAttemptWeaknessWithoutAttackEventForSave(skill: SkillDef): boolean {
+  if (skill.trigger !== 'active') {
+    return false;
+  }
+  if (Array.isArray(skill.effects) && skill.effects.length > 0) {
+    const hasUnconditionalDamage = skill.effects.some(
+      (eff) => eff.kind === 'damage' && eff.power > 0,
+    );
+    if (hasUnconditionalDamage) {
+      return false;
+    }
+    return skill.effects.some(
+      (eff) =>
+        (eff.kind === 'apply_status' &&
+          eff.statusId === 'weakness' &&
+          eff.stacks > 0 &&
+          eff.target !== 'self' &&
+          eff.target !== 'ally_all') ||
+        (eff.kind === 'detonate_status' &&
+          eff.bonusEffect === 'weakness' &&
+          !(eff.powerPerStack > 0)),
+    );
+  }
+  if (skill.effect === 'damage' && skill.power > 0) {
+    return false;
+  }
+  return (
+    skill.effect === 'apply_weakness' ||
+    (typeof skill.weaknessStacks === 'number' && skill.weaknessStacks > 0)
+  );
+}
+
+function memberHasPassiveWeaknessTriggerForSave(
+  memberSkillIds: readonly unknown[],
+  trigger: 'on_break' | 'on_enter' | 'on_turn_end',
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of memberSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const pDef = effectiveSkillsById.get(sid);
+    if (
+      pDef === undefined ||
+      pDef.trigger !== trigger ||
+      !Array.isArray(pDef.effects) ||
+      pDef.effects.length === 0
+    ) {
+      continue;
+    }
+    for (const eff of pDef.effects) {
+      if (
+        eff.kind === 'apply_status' &&
+        eff.statusId === 'weakness' &&
+        eff.stacks > 0 &&
+        eff.target !== 'self' &&
+        eff.target !== 'ally_all'
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function memberHasOnHitWeaknessPassiveAgainstBossForSave(
+  memberSkillIds: readonly unknown[],
+  hitByBoss: boolean,
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of memberSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const pDef = effectiveSkillsById.get(sid);
+    if (
+      pDef === undefined ||
+      pDef.trigger !== 'on_hit' ||
+      !Array.isArray(pDef.effects) ||
+      pDef.effects.length === 0
+    ) {
+      continue;
+    }
+    for (const eff of pDef.effects) {
+      if (
+        eff.kind === 'apply_status' &&
+        eff.statusId === 'weakness' &&
+        eff.stacks > 0 &&
+        eff.target !== 'self' &&
+        eff.target !== 'ally_all'
+      ) {
+        if (hitByBoss || pDef.target === 'enemy_all' || eff.target === 'enemy_all') {
+          return true;
+        }
+      }
+    }
+    if (pDef.cost.type === 'none') {
+      break;
+    }
+  }
+  return false;
+}
+
+function memberHasPureStripShieldSkillForSave(
+  skillIds: readonly unknown[],
+  allowedTriggers: readonly SkillDef['trigger'][],
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of skillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const def = effectiveSkillsById.get(sid);
+    if (def === undefined || !allowedTriggers.includes(def.trigger)) {
+      continue;
+    }
+    const hasStrip =
+      def.effect === 'strip_shield' ||
+      (Array.isArray(def.effects) && def.effects.some((eff) => eff.kind === 'strip_shield'));
+    const hasDamage =
+      Array.isArray(def.effects) && def.effects.some((eff) => eff.kind === 'damage');
+    if (hasStrip && !hasDamage) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function memberHasUnconditionalOnHitPassiveForSave(
+  memberSkillIds: readonly unknown[],
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of memberSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const pDef = effectiveSkillsById.get(sid);
+    if (
+      pDef !== undefined &&
+      pDef.trigger === 'on_hit' &&
+      Array.isArray(pDef.effects) &&
+      pDef.effects.length > 0 &&
+      pDef.cost.type === 'none'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function memberHasOnHitPureStripAgainstBossForSave(
+  memberSkillIds: readonly unknown[],
+  hitByBoss: boolean,
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of memberSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const pDef = effectiveSkillsById.get(sid);
+    if (
+      pDef === undefined ||
+      pDef.trigger !== 'on_hit' ||
+      !Array.isArray(pDef.effects) ||
+      pDef.effects.length === 0
+    ) {
+      continue;
+    }
+    const hasStrip =
+      pDef.effect === 'strip_shield' || pDef.effects.some((eff) => eff.kind === 'strip_shield');
+    const hasDamage = pDef.effects.some((eff) => eff.kind === 'damage');
+    if (hasStrip && !hasDamage && (hitByBoss || pDef.target === 'enemy_all')) {
+      return true;
+    }
+    if (pDef.cost.type === 'none') {
+      break;
+    }
+  }
+  return false;
+}
+
+function hasCappedMinWeaknessEvidenceForSave(params: {
+  readonly bossUid: string;
+  readonly enemyShieldBroken: boolean;
+  readonly brokenEnemyUids: readonly unknown[] | undefined;
+  readonly priorEvents: readonly Record<string, unknown>[];
+  readonly allEvents: readonly Record<string, unknown>[];
+  readonly partyMembers: readonly unknown[];
+  readonly activeIndex: number;
+  readonly relics: readonly unknown[];
+  readonly relicSynergyMode: boolean;
+  readonly effectiveSkillsById: ReadonlyMap<string, SkillDef>;
+  readonly effectiveRelicsById: ReadonlyMap<string, RelicDef>;
+  readonly effectiveAffixesById: ReadonlyMap<string, AffixDef>;
+  readonly bossUltimateIds?: ReadonlySet<string>;
+}): boolean {
+  const {
+    bossUid,
+    enemyShieldBroken,
+    brokenEnemyUids,
+    priorEvents,
+    allEvents,
+    partyMembers,
+    activeIndex,
+    relics,
+    relicSynergyMode,
+    effectiveSkillsById,
+    effectiveRelicsById,
+    effectiveAffixesById,
+    bossUltimateIds,
+  } = params;
+  const memberRecords = partyMembers.filter((m): m is Record<string, unknown> => isPlainRecord(m));
+  const partyUidSet = new Set<string>();
+  const memberByUid = new Map<string, Record<string, unknown>>();
+  for (const m of memberRecords) {
+    if (typeof m['uid'] === 'string') {
+      partyUidSet.add(m['uid']);
+      memberByUid.set(m['uid'], m);
+    }
+  }
+
+  // Classify prior switches once: a prior active_switched is a forced replacement ONLY if its
+  // switched-out fromIndex member fainted before that switch.
+  const priorSwitches: Array<{ readonly index: number; readonly event: Record<string, unknown> }> = [];
+  let hasVoluntarySwitch = false;
+  for (let i = 0; i < priorEvents.length; i += 1) {
+    const swEv = priorEvents[i];
+    if (swEv === undefined || swEv['type'] !== 'active_switched') {
+      continue;
+    }
+    priorSwitches.push({ index: i, event: swEv });
+    const fromIdx = swEv['fromIndex'];
+    const fromRec =
+      typeof fromIdx === 'number' && Number.isInteger(fromIdx) ? partyMembers[fromIdx] : undefined;
+    const fromUid =
+      isPlainRecord(fromRec) && typeof fromRec['uid'] === 'string' ? fromRec['uid'] : undefined;
+    const fromFaintedBeforeSwitch =
+      fromUid !== undefined &&
+      priorEvents
+        .slice(0, i)
+        .some(
+          (fEv) =>
+            fEv['type'] === 'unit_fainted' && fEv['side'] === 'player' && fEv['uid'] === fromUid,
+        );
+    if (!fromFaintedBeforeSwitch) {
+      hasVoluntarySwitch = true;
+    }
+  }
+  const hasPriorPactAttempt = priorEvents.some((prevEv) => prevEv['type'] === 'pact_attempted');
+
+  // Reconstruct the exact active party member AT THE MOMENT OF INTERRUPT: if any active_switched
+  // occurred in postInterruptEvents, the first such switch's fromIndex was active when the
+  // interrupt fired (NOT end-of-turn activeIndex). Voluntary post-interrupt switches also prove
+  // the player's own turn action had not yet occurred (so the interrupt was not at Player EOT).
+  const postInterruptEvents = allEvents.slice(priorEvents.length + 1);
+  let firstPostSwitchFromUid: string | undefined;
+  let hasPostInterruptVoluntarySwitch = false;
+  for (let pIdx = 0; pIdx < postInterruptEvents.length; pIdx += 1) {
+    const postEv = postInterruptEvents[pIdx];
+    if (
+      postEv === undefined ||
+      postEv['type'] !== 'active_switched' ||
+      typeof postEv['fromIndex'] !== 'number' ||
+      !Number.isInteger(postEv['fromIndex'])
+    ) {
+      continue;
+    }
+    const prevRec = partyMembers[postEv['fromIndex']];
+    const prevUid =
+      isPlainRecord(prevRec) && typeof prevRec['uid'] === 'string' ? prevRec['uid'] : undefined;
+    if (firstPostSwitchFromUid === undefined && prevUid !== undefined) {
+      firstPostSwitchFromUid = prevUid;
+    }
+    const absIdx = priorEvents.length + 1 + pIdx;
+    const prevFaintedBeforeSwitch =
+      prevUid !== undefined &&
+      allEvents
+        .slice(0, absIdx)
+        .some(
+          (fEv) =>
+            fEv['type'] === 'unit_fainted' && fEv['side'] === 'player' && fEv['uid'] === prevUid,
+        );
+    if (!prevFaintedBeforeSwitch) {
+      hasPostInterruptVoluntarySwitch = true;
+    }
+  }
+  const activeRec = partyMembers[activeIndex];
+  const endActiveUid =
+    isPlainRecord(activeRec) && typeof activeRec['uid'] === 'string' ? activeRec['uid'] : undefined;
+  const interruptActiveUid = firstPostSwitchFromUid ?? endActiveUid;
+  const interruptActiveRec =
+    interruptActiveUid !== undefined ? memberByUid.get(interruptActiveUid) : undefined;
+  const interruptActiveFaintedBeforeInterrupt =
+    interruptActiveUid !== undefined &&
+    priorEvents.some(
+      (fEv) =>
+        fEv['type'] === 'unit_fainted' &&
+        fEv['side'] === 'player' &&
+        fEv['uid'] === interruptActiveUid,
+    );
+  const hasPostInterruptPlayerTurnAction =
+    hasPostInterruptVoluntarySwitch ||
+    postInterruptEvents.some((postEv) => {
+      const postType = postEv['type'];
+      if (postType === 'pact_attempted') {
+        return true;
+      }
+      if (
+        postType === 'attack_resolved' &&
+        typeof postEv['actorUid'] === 'string' &&
+        partyUidSet.has(postEv['actorUid']) &&
+        typeof postEv['skillId'] === 'string'
+      ) {
+        const sid = postEv['skillId'];
+        return sid === 'basic_strike' || effectiveSkillsById.get(sid)?.trigger === 'active';
+      }
+      return false;
+    });
+  const hasPostInterruptMainTurnEnemyAction = postInterruptEvents.some((postEv) => {
+    const postType = postEv['type'];
+    if (postType === 'boss_ultimate_unleashed') {
+      return true;
+    }
+    if (
+      postType === 'attack_resolved' &&
+      typeof postEv['actorUid'] === 'string' &&
+      !partyUidSet.has(postEv['actorUid']) &&
+      typeof postEv['skillId'] === 'string'
+    ) {
+      const sid = postEv['skillId'];
+      if (sid === 'basic_strike') {
+        return true;
+      }
+      if (bossUltimateIds !== undefined && bossUltimateIds.has(sid)) {
+        return true;
+      }
+      return effectiveSkillsById.get(sid)?.trigger === 'active';
+    }
+    return false;
+  });
+  const hasPriorEnemyEotEvent = priorEvents.some((prevEv) => {
+    const t = prevEv['type'];
+    if (
+      t === 'status_damage' &&
+      prevEv['statusId'] === 'corrode' &&
+      typeof prevEv['targetUid'] === 'string' &&
+      !partyUidSet.has(prevEv['targetUid'])
+    ) {
+      return true;
+    }
+    if (
+      t === 'attack_resolved' &&
+      typeof prevEv['actorUid'] === 'string' &&
+      !partyUidSet.has(prevEv['actorUid']) &&
+      typeof prevEv['skillId'] === 'string'
+    ) {
+      const sid = prevEv['skillId'];
+      return sid === 'echo_discharge' || effectiveSkillsById.get(sid)?.trigger === 'on_turn_end';
+    }
+    return false;
+  });
+  const hasPriorAnyCorrode = priorEvents.some(
+    (prevEv) => prevEv['type'] === 'status_damage' && prevEv['statusId'] === 'corrode',
+  );
+  const hasPriorNonActivePlayerCorrode = priorEvents.some(
+    (prevEv) =>
+      prevEv['type'] === 'status_damage' &&
+      prevEv['statusId'] === 'corrode' &&
+      typeof prevEv['targetUid'] === 'string' &&
+      partyUidSet.has(prevEv['targetUid']) &&
+      prevEv['targetUid'] !== interruptActiveUid,
+  );
+  const hasPriorFatalActiveCorrode =
+    interruptActiveUid !== undefined &&
+    priorEvents.some(
+      (prevEv) =>
+        prevEv['type'] === 'status_damage' &&
+        prevEv['statusId'] === 'corrode' &&
+        prevEv['targetUid'] === interruptActiveUid &&
+        typeof prevEv['remainingHp'] === 'number' &&
+        prevEv['remainingHp'] <= 0,
+    );
+  const hasPostInterruptActiveCorrode =
+    interruptActiveUid !== undefined &&
+    postInterruptEvents.some(
+      (postEv) =>
+        postEv['type'] === 'status_damage' &&
+        postEv['statusId'] === 'corrode' &&
+        postEv['targetUid'] === interruptActiveUid,
+    );
+  const postInterruptActiveFaintIdx =
+    interruptActiveUid !== undefined
+      ? postInterruptEvents.findIndex(
+          (postEv) =>
+            postEv['type'] === 'unit_fainted' &&
+            postEv['side'] === 'player' &&
+            postEv['uid'] === interruptActiveUid,
+        )
+      : -1;
+  const postInterruptEventsBeforeActiveFaint =
+    postInterruptActiveFaintIdx >= 0
+      ? postInterruptEvents.slice(0, postInterruptActiveFaintIdx)
+      : [];
+  const hasPostInterruptEnemyHitBeforeActiveFaint =
+    interruptActiveUid !== undefined &&
+    postInterruptEventsBeforeActiveFaint.some(
+      (postEv) =>
+        postEv['type'] === 'attack_resolved' &&
+        typeof postEv['actorUid'] === 'string' &&
+        !partyUidSet.has(postEv['actorUid']) &&
+        postEv['targetUid'] === interruptActiveUid &&
+        typeof postEv['damage'] === 'number' &&
+        postEv['damage'] > 0,
+    );
+  const hasPostInterruptStatusDamageBeforeActiveFaint =
+    interruptActiveUid !== undefined &&
+    postInterruptEventsBeforeActiveFaint.some(
+      (postEv) =>
+        postEv['type'] === 'status_damage' &&
+        postEv['targetUid'] === interruptActiveUid &&
+        typeof postEv['damage'] === 'number' &&
+        postEv['damage'] > 0,
+    );
+  const hasOrphanedPostInterruptActiveFaintForActiveSkill =
+    postInterruptActiveFaintIdx >= 0 &&
+    !hasPostInterruptEnemyHitBeforeActiveFaint &&
+    !hasPostInterruptStatusDamageBeforeActiveFaint;
+  const hasOrphanedPostInterruptActiveFaintForEot =
+    postInterruptActiveFaintIdx >= 0 && !hasPostInterruptEnemyHitBeforeActiveFaint;
+  const playerActiveAttacks = priorEvents.filter((prevEv) => {
+    if (
+      prevEv['type'] !== 'attack_resolved' ||
+      typeof prevEv['actorUid'] !== 'string' ||
+      !partyUidSet.has(prevEv['actorUid']) ||
+      typeof prevEv['skillId'] !== 'string'
+    ) {
+      return false;
+    }
+    const sid = prevEv['skillId'];
+    if (sid === 'basic_strike') {
+      return true;
+    }
+    return effectiveSkillsById.get(sid)?.trigger === 'active';
+  });
+  // Per combat.ts:2115-2120, if any switch (voluntary or forced death replacement) occurred before
+  // the interrupt, the newly active member never receives a player active turn on that turn, and
+  // player active actions strictly precede EOT corrode / enemy EOT ticks and cannot be wedged
+  // between a prior lethal enemy hit and its synchronous unit_fainted.
+  const canInterruptActiveUseActiveSkill =
+    priorSwitches.length === 0 &&
+    !hasVoluntarySwitch &&
+    !hasPriorPactAttempt &&
+    !hasPostInterruptPlayerTurnAction &&
+    !hasPriorEnemyEotEvent &&
+    !hasPriorAnyCorrode &&
+    !hasOrphanedPostInterruptActiveFaintForActiveSkill &&
+    playerActiveAttacks.length === 0 &&
+    interruptActiveUid !== undefined &&
+    interruptActiveRec !== undefined &&
+    !interruptActiveFaintedBeforeInterrupt;
+  // Per combat.ts:3403-3570, Player EOT runs strictly after all main-turn enemy active actions /
+  // boss ultimates and active corrode tick, strictly before Enemy EOT / Bench EOT, is skipped if
+  // corrodeTick KOs the active unit (remainingHp <= 0), and cannot be wedged between a prior
+  // lethal event and its synchronous unit_fainted.
+  const canInterruptActiveTriggerPlayerEot =
+    !hasPostInterruptPlayerTurnAction &&
+    !hasPostInterruptMainTurnEnemyAction &&
+    !hasPriorEnemyEotEvent &&
+    !hasPriorNonActivePlayerCorrode &&
+    !hasPriorFatalActiveCorrode &&
+    !hasPostInterruptActiveCorrode &&
+    !hasOrphanedPostInterruptActiveFaintForEot &&
+    interruptActiveUid !== undefined &&
+    interruptActiveRec !== undefined &&
+    !interruptActiveFaintedBeforeInterrupt;
+
+  const hasScopedUnscopedOnHitWeaknessForSave = (
+    actorRec: Record<string, unknown>,
+    skillElement: unknown,
+  ): boolean => {
+    const actorClan = typeof actorRec['clan'] === 'string' ? actorRec['clan'] : undefined;
+    const resolvedSkillElement =
+      typeof skillElement === 'string'
+        ? skillElement
+        : typeof actorRec['element'] === 'string'
+          ? actorRec['element']
+          : undefined;
+    const matchesTrigger = (trig: {
+      readonly hook: string;
+      readonly triggerStatusId?: string;
+      readonly clanFilter?: string;
+      readonly elementFilter?: string;
+      readonly op: {
+        readonly op: string;
+        readonly target?: string;
+        readonly statusId?: string;
+        readonly stacks?: number;
+      };
+    }): boolean =>
+      trig.hook === 'on_hit' &&
+      (trig.triggerStatusId === undefined || trig.triggerStatusId.trim().length === 0) &&
+      (trig.clanFilter === undefined || trig.clanFilter === actorClan) &&
+      (trig.elementFilter === undefined || trig.elementFilter === resolvedSkillElement) &&
+      trig.op.target === 'enemy' &&
+      typeof trig.op.stacks === 'number' &&
+      trig.op.stacks > 0 &&
+      (trig.op.op === 'apply_weakness' ||
+        (trig.op.op === 'apply_status' &&
+          typeof trig.op.statusId === 'string' &&
+          trig.op.statusId.trim() === 'weakness'));
+
+    for (const r of relics) {
+      if (!isPlainRecord(r) || r['active'] !== true || typeof r['id'] !== 'string') {
+        continue;
+      }
+      const def = effectiveRelicsById.get(r['id']);
+      if (def === undefined) {
+        continue;
+      }
+      const relicTriggers = [
+        ...def.effects,
+        ...(def.downside !== undefined ? [def.downside] : []),
+      ];
+      if (relicTriggers.some((eff) => matchesTrigger(eff))) {
+        return true;
+      }
+    }
+    const actorAffixes = actorRec['affixes'];
+    if (Array.isArray(actorAffixes)) {
+      for (const afId of actorAffixes) {
+        if (typeof afId !== 'string') {
+          continue;
+        }
+        const afDef = effectiveAffixesById.get(afId);
+        if (afDef?.effects === undefined) {
+          continue;
+        }
+        if (afDef.effects.some((eff) => matchesTrigger(eff))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // Chronologically collect surviving enemy hits before the interrupt that can legally trigger
+  // player on_hit passives (respecting once-per-turn onHitTriggeredUids and excluding echo_discharge
+  // as well as Boss ultimates, which clear charge=null before player on_hit fires).
+  const spentOnHitUids = new Set<string>();
+  const validOnHitEvents: Array<{
+    readonly index: number;
+    readonly targetUid: string;
+    readonly targetSkillIds: readonly unknown[];
+    readonly hitByBoss: boolean;
+  }> = [];
+  for (let i = 0; i < priorEvents.length; i += 1) {
+    const atkEv = priorEvents[i];
+    if (
+      atkEv === undefined ||
+      atkEv['type'] !== 'attack_resolved' ||
+      typeof atkEv['actorUid'] !== 'string' ||
+      partyUidSet.has(atkEv['actorUid']) ||
+      atkEv['skillId'] === 'echo_discharge' ||
+      typeof atkEv['targetUid'] !== 'string' ||
+      !partyUidSet.has(atkEv['targetUid']) ||
+      typeof atkEv['damage'] !== 'number' ||
+      atkEv['damage'] <= 0
+    ) {
+      continue;
+    }
+    const targetUid = atkEv['targetUid'];
+    if (spentOnHitUids.has(targetUid)) {
+      continue;
+    }
+    const targetFaintedBeforeHit = priorEvents
+      .slice(0, i)
+      .some(
+        (fEv) => fEv['type'] === 'unit_fainted' && fEv['side'] === 'player' && fEv['uid'] === targetUid,
+      );
+    if (targetFaintedBeforeHit) {
+      continue;
+    }
+    let targetFaintedFromThisHit = false;
+    for (let j = i + 1; j < priorEvents.length; j += 1) {
+      const nextEv = priorEvents[j];
+      if (nextEv === undefined) {
+        continue;
+      }
+      const nextType = nextEv['type'];
+      if (nextType === 'unit_fainted' && nextEv['side'] === 'player' && nextEv['uid'] === targetUid) {
+        targetFaintedFromThisHit = true;
+        break;
+      }
+      if (
+        nextType !== 'shield_broken' &&
+        nextType !== 'weakness_applied' &&
+        nextType !== 'status_applied'
+      ) {
+        break;
+      }
+    }
+    if (targetFaintedFromThisHit) {
+      continue;
+    }
+    const targetRec = memberByUid.get(targetUid);
+    const targetSkillIds =
+      targetRec !== undefined && Array.isArray(targetRec['skillIds'])
+        ? targetRec['skillIds']
+        : undefined;
+    if (targetSkillIds === undefined) {
+      continue;
+    }
+    const isBossUltimateHit =
+      typeof atkEv['skillId'] === 'string' &&
+      bossUltimateIds !== undefined &&
+      bossUltimateIds.has(atkEv['skillId']);
+    if (!isBossUltimateHit) {
+      validOnHitEvents.push({
+        index: i,
+        targetUid,
+        targetSkillIds,
+        hitByBoss: atkEv['actorUid'] === bossUid,
+      });
+    }
+    if (memberHasUnconditionalOnHitPassiveForSave(targetSkillIds, effectiveSkillsById)) {
+      spentOnHitUids.add(targetUid);
+    }
+  }
+
+  // (A) Preceding player-triggered boss shield break (requiring battle.enemyShieldBroken & brokenEnemyUids parity,
+  //     excluding enemy EOT corrode status_damage breaks) with a break-weakness relic, breaker synergy, or the
+  //     actual breaking ally's on_break weakness passive.
+  const hasBattleBossBreakFlag =
+    enemyShieldBroken && (brokenEnemyUids === undefined || brokenEnemyUids.includes(bossUid));
+  const validPlayerBossBreakIndices: number[] = [];
+  if (hasBattleBossBreakFlag) {
+    for (let i = 0; i < priorEvents.length; i += 1) {
+      const prevEv = priorEvents[i];
+      if (prevEv === undefined || prevEv['type'] !== 'shield_broken' || prevEv['targetUid'] !== bossUid) {
+        continue;
+      }
+      const causeEv = i > 0 ? priorEvents[i - 1] : undefined;
+      if (causeEv !== undefined && causeEv['type'] === 'status_damage' && causeEv['targetUid'] === bossUid) {
+        continue;
+      }
+      validPlayerBossBreakIndices.push(i);
+    }
+  }
+  if (validPlayerBossBreakIndices.length > 0) {
+    const breakerActorUids = new Set<string>();
+    let sawAttackBreak = false;
+    let sawNonAttackBreak = false;
+    let maxNonAttackBreakIdx = -1;
+    for (const brIdx of validPlayerBossBreakIndices) {
+      const prevEv = brIdx > 0 ? priorEvents[brIdx - 1] : undefined;
+      if (
+        prevEv !== undefined &&
+        prevEv['type'] === 'attack_resolved' &&
+        prevEv['targetUid'] === bossUid &&
+        typeof prevEv['actorUid'] === 'string' &&
+        partyUidSet.has(prevEv['actorUid'])
+      ) {
+        sawAttackBreak = true;
+        breakerActorUids.add(prevEv['actorUid']);
+        continue;
+      }
+      // Bounded forward scan for composite strip_shield + damage skills (e.g. seal_sear AoE or seal_engrave +
+      // onImmediateBreakOrHit cascades) where intervening break/status events occur before boss attack_resolved.
+      let matchedCompositeStrip = false;
+      for (let j = brIdx + 1; j < priorEvents.length; j += 1) {
+        const candEv = priorEvents[j];
+        if (candEv === undefined) {
+          continue;
+        }
+        const candType = candEv['type'];
+        if (
+          candType === 'active_switched' ||
+          candType === 'pact_attempted' ||
+          (candType === 'status_damage' && candEv['statusId'] === 'corrode')
+        ) {
+          break;
+        }
+        if (candType === 'attack_resolved') {
+          const candActor = candEv['actorUid'];
+          if (typeof candActor !== 'string' || !partyUidSet.has(candActor)) {
+            break;
+          }
+          if (candEv['targetUid'] === bossUid) {
+            const candSkillId = candEv['skillId'];
+            const candSkillDef =
+              typeof candSkillId === 'string' ? effectiveSkillsById.get(candSkillId) : undefined;
+            const actorRec = memberByUid.get(candActor);
+            const hasStripEffect =
+              candSkillDef !== undefined &&
+              (candSkillDef.effect === 'strip_shield' ||
+                (Array.isArray(candSkillDef.effects) &&
+                  candSkillDef.effects.some((eff) => eff.kind === 'strip_shield')));
+            const actorOwnsSkill =
+              actorRec !== undefined &&
+              Array.isArray(actorRec['skillIds']) &&
+              typeof candSkillId === 'string' &&
+              actorRec['skillIds'].includes(candSkillId);
+            if (hasStripEffect && actorOwnsSkill) {
+              matchedCompositeStrip = true;
+              sawAttackBreak = true;
+              breakerActorUids.add(candActor);
+              break;
+            }
+            // Damage-dealing on_break passives (e.g. uni_root_crack, echo_knell_ring, corrode_niter_flare)
+            // execute via onImmediateBreakOrHit before the composite strip_shield+damage active skill's damage hit.
+            if (candSkillDef !== undefined && candSkillDef.trigger === 'on_break' && actorOwnsSkill) {
+              continue;
+            }
+            break;
+          }
+        }
+      }
+      if (!matchedCompositeStrip) {
+        sawNonAttackBreak = true;
+        if (brIdx > maxNonAttackBreakIdx) {
+          maxNonAttackBreakIdx = brIdx;
+        }
+      }
+    }
+    let hasLegitNonAttackStrip = false;
+    if (sawNonAttackBreak) {
+      for (const sw of priorSwitches) {
+        if (sw.index >= maxNonAttackBreakIdx) {
+          continue;
+        }
+        const toIdx = sw.event['toIndex'];
+        const enteredRec =
+          typeof toIdx === 'number' && Number.isInteger(toIdx) ? partyMembers[toIdx] : undefined;
+        if (
+          isPlainRecord(enteredRec) &&
+          typeof enteredRec['uid'] === 'string' &&
+          Array.isArray(enteredRec['skillIds']) &&
+          memberHasPureStripShieldSkillForSave(enteredRec['skillIds'], ['on_enter'], effectiveSkillsById)
+        ) {
+          hasLegitNonAttackStrip = true;
+          breakerActorUids.add(enteredRec['uid']);
+        }
+      }
+      if (
+        canInterruptActiveUseActiveSkill &&
+        Array.isArray(interruptActiveRec['skillIds']) &&
+        memberHasPureStripShieldSkillForSave(
+          interruptActiveRec['skillIds'],
+          ['active'],
+          effectiveSkillsById,
+        )
+      ) {
+        hasLegitNonAttackStrip = true;
+        breakerActorUids.add(interruptActiveUid);
+      }
+      for (const hitEv of validOnHitEvents) {
+        if (hitEv.index >= maxNonAttackBreakIdx) {
+          continue;
+        }
+        if (
+          memberHasOnHitPureStripAgainstBossForSave(
+            hitEv.targetSkillIds,
+            hitEv.hitByBoss,
+            effectiveSkillsById,
+          )
+        ) {
+          hasLegitNonAttackStrip = true;
+          breakerActorUids.add(hitEv.targetUid);
+        }
+      }
+      if (
+        canInterruptActiveTriggerPlayerEot &&
+        Array.isArray(interruptActiveRec['skillIds']) &&
+        memberHasPureStripShieldSkillForSave(
+          interruptActiveRec['skillIds'],
+          ['on_turn_end'],
+          effectiveSkillsById,
+        )
+      ) {
+        hasLegitNonAttackStrip = true;
+        breakerActorUids.add(interruptActiveUid);
+      }
+    }
+    if (sawAttackBreak || hasLegitNonAttackStrip) {
+      const seenBreakerRelicIds = new Set<string>();
+      for (const r of relics) {
+        if (!isPlainRecord(r) || r['active'] !== true || typeof r['id'] !== 'string') {
+          continue;
+        }
+        const def = effectiveRelicsById.get(r['id']);
+        if (def === undefined) {
+          continue;
+        }
+        if (
+          def.effects.some(
+            (eff) =>
+              eff.hook === 'on_break' &&
+              eff.op.op === 'apply_weakness' &&
+              eff.op.target === 'enemy' &&
+              eff.op.stacks > 0,
+          )
+        ) {
+          return true;
+        }
+        if (
+          relicSynergyMode &&
+          !seenBreakerRelicIds.has(r['id']) &&
+          def.synergyTags.includes('breaker')
+        ) {
+          seenBreakerRelicIds.add(r['id']);
+          if (seenBreakerRelicIds.size >= 2) {
+            return true;
+          }
+        }
+      }
+      for (const m of memberRecords) {
+        if (
+          typeof m['uid'] === 'string' &&
+          breakerActorUids.has(m['uid']) &&
+          Array.isArray(m['skillIds']) &&
+          memberHasPassiveWeaknessTriggerForSave(m['skillIds'], 'on_break', effectiveSkillsById)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  // (B) Preceding switch / forced replacement with an on_enter weakness passive on the entered member
+  if (priorSwitches.length > 0) {
+    for (const sw of priorSwitches) {
+      const toIdx = sw.event['toIndex'];
+      if (typeof toIdx !== 'number' || !Number.isInteger(toIdx)) {
+        continue;
+      }
+      const enteredRec = partyMembers[toIdx];
+      if (
+        isPlainRecord(enteredRec) &&
+        Array.isArray(enteredRec['skillIds']) &&
+        memberHasPassiveWeaknessTriggerForSave(enteredRec['skillIds'], 'on_enter', effectiveSkillsById)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  // (D) Preceding eligible enemy attack (respecting spentOnHitUids and excluding echo_discharge
+  //     and boss ultimates) that damaged a surviving party member owning an on_hit weakness passive
+  //     capable of hitting bossUid (e.g. live uni_rubble_ward).
+  for (const hitEv of validOnHitEvents) {
+    if (
+      memberHasOnHitWeaknessPassiveAgainstBossForSave(
+        hitEv.targetSkillIds,
+        hitEv.hitByBoss,
+        effectiveSkillsById,
+      )
+    ) {
+      return true;
+    }
+  }
+
+  // (E) Player end-of-turn on_turn_end weakness passive on the exact active member at Player EOT.
+  if (
+    canInterruptActiveTriggerPlayerEot &&
+    Array.isArray(interruptActiveRec['skillIds']) &&
+    memberHasPassiveWeaknessTriggerForSave(
+      interruptActiveRec['skillIds'],
+      'on_turn_end',
+      effectiveSkillsById,
+    )
+  ) {
+    return true;
+  }
+
+  // (C) Player active skill check mirroring combat.ts execution-time weaknessAttemptedUids
+  if (playerActiveAttacks.length > 0) {
+    if (
+      playerActiveAttacks.some((atkEv) => {
+        const sid = atkEv['skillId'];
+        if (typeof sid !== 'string' || sid === 'basic_strike') {
+          return false;
+        }
+        const sk = effectiveSkillsById.get(sid);
+        return sk !== undefined && skillCanAttemptWeaknessOnBossForSave(sk, atkEv['targetUid'], bossUid);
+      })
+    ) {
+      return true;
+    }
+    // Unscoped on_hit apply_weakness / apply_status(weakness) relics & attacker affixes
+    // executed via applyPlayerOnHitRelicAndAffixHooks when an active player attack hits bossUid,
+    // honoring exact clanFilter & elementFilter scopes.
+    for (const atkEv of playerActiveAttacks) {
+      if (atkEv['targetUid'] !== bossUid || typeof atkEv['actorUid'] !== 'string') {
+        continue;
+      }
+      const actorUid = atkEv['actorUid'];
+      const actorFaintedBeforeInterrupt = priorEvents.some(
+        (fEv) =>
+          fEv['type'] === 'unit_fainted' && fEv['side'] === 'player' && fEv['uid'] === actorUid,
+      );
+      if (actorFaintedBeforeInterrupt) {
+        continue;
+      }
+      const actorRec = memberByUid.get(actorUid);
+      if (actorRec === undefined) {
+        continue;
+      }
+      const sid = atkEv['skillId'];
+      const skillEl =
+        sid === 'basic_strike'
+          ? actorRec['element']
+          : typeof sid === 'string'
+            ? (effectiveSkillsById.get(sid)?.element ?? actorRec['element'])
+            : actorRec['element'];
+      if (hasScopedUnscopedOnHitWeaknessForSave(actorRec, skillEl)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Zero active attack_resolved events before interrupt: must NOT have had any prior switch, pact,
+  // or post-interrupt player action, and the exact active member must own either a zero-attack
+  // weakness active skill OR a pure strip_shield active skill paired with a scope-matching
+  // unscoped on_hit enemy weakness relic/affix (per effects.ts:1066 recordHitTargetUid).
+  if (!canInterruptActiveUseActiveSkill) {
+    return false;
+  }
+  const activeSkillIds = interruptActiveRec['skillIds'];
+  if (!Array.isArray(activeSkillIds)) {
+    return false;
+  }
+  for (const sid of activeSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const sk = effectiveSkillsById.get(sid);
+    if (sk === undefined) {
+      continue;
+    }
+    if (skillCanAttemptWeaknessWithoutAttackEventForSave(sk)) {
+      return true;
+    }
+    const isPureActiveStrip =
+      sk.trigger === 'active' &&
+      (sk.effect === 'strip_shield' ||
+        (Array.isArray(sk.effects) && sk.effects.some((eff) => eff.kind === 'strip_shield'))) &&
+      !(Array.isArray(sk.effects) && sk.effects.some((eff) => eff.kind === 'damage'));
+    if (
+      isPureActiveStrip &&
+      hasScopedUnscopedOnHitWeaknessForSave(interruptActiveRec, sk.element ?? interruptActiveRec['element'])
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function computeExpectedBossSummonScaleBp(
   bossPowerScaleBp: number | undefined,
   summonScaleBp: number,
@@ -2298,6 +3394,28 @@ function bossSpecCanSummon(spec: RegisteredBossSaveSpec, maxPhase: number): bool
     }
   }
   return false;
+}
+
+function findBossEnemyForSave(
+  enemies: readonly ValidatedCreatureShape[] | undefined,
+  bossUid?: string | null,
+): ValidatedCreatureShape | undefined {
+  if (enemies === undefined || enemies.length === 0) {
+    return undefined;
+  }
+  if (bossUid !== undefined && bossUid !== null) {
+    if (!isValidNonEmptyId(bossUid)) {
+      return undefined;
+    }
+    for (let i = 0; i < enemies.length; i += 1) {
+      const candidate = enemies[i];
+      if (candidate != null && candidate.uid === bossUid) {
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+  return enemies[0];
 }
 
 function isValidBossBattleStateForSave(
@@ -2330,7 +3448,6 @@ function isValidBossBattleStateForSave(
     bossUid.length > MAX_BOSS_ID_LEN_SAVE ||
     bossUid.startsWith('enemy_summon_') ||
     !enemyUidSet.has(bossUid) ||
-    enemies[0]?.uid !== bossUid ||
     (maxPhases !== 2 && maxPhases !== 3) ||
     !isBoundedPositiveInt(phase, maxPhases) ||
     !Array.isArray(phaseThresholdsBp) ||
@@ -2354,10 +3471,11 @@ function isValidBossBattleStateForSave(
   if (spec === undefined) {
     return false;
   }
-  const bossEnemy = enemies[0];
+  const bossEnemy = findBossEnemyForSave(enemies, bossUid);
   if (
     !bossSaveSpecMatchesFloor(spec, floor) ||
     bossEnemy === undefined ||
+    bossEnemy.uid !== bossUid ||
     !spec.leadSpeciesIds.includes(bossEnemy.speciesId) ||
     maxPhases !== spec.maxPhases ||
     phaseThresholdsBp.length !== spec.phaseThresholdsBp.length ||
@@ -2396,12 +3514,7 @@ function isValidBossBattleStateForSave(
       ) {
         return false;
       }
-    } else if (
-      !hasCustomContent &&
-      bossSpeciesDef !== undefined &&
-      Array.isArray(bossSpeciesDef.skillIds) &&
-      bossSpeciesDef.skillIds.length > 0
-    ) {
+    } else if (!hasCustomContent && bossSpeciesDef !== undefined && bossSpeciesDef.skillIds.length > 0) {
       if (phase === 1) {
         if (
           bossEnemy.skillIds.length !== bossSpeciesDef.skillIds.length ||
@@ -2476,45 +3589,38 @@ function isValidBossBattleStateForSave(
       return false;
     }
     const clampedScale = Math.min(10000, Math.max(1000, rawPowerScaleBp));
-    const bossBaseStats = bossSpeciesDef.baseStats;
-    if (
-      bossBaseStats != null &&
-      typeof bossBaseStats === 'object' &&
-      !Array.isArray(bossBaseStats)
-    ) {
-      if (!hasCustomContent && Number.isFinite(bossBaseStats.maxHp)) {
-        const baseMaxHp = Math.max(1, Math.floor(bossBaseStats.maxHp));
-        const minSpawnMaxHp = Math.max(20, Math.floor((baseMaxHp * clampedScale + 5000) / 10000));
-        if (bossEnemy.maxHp < minSpawnMaxHp) {
-          return false;
-        }
+    if (!hasCustomContent && Number.isFinite(bossSpeciesDef.baseStats.maxHp)) {
+      const baseMaxHp = Math.max(1, Math.floor(bossSpeciesDef.baseStats.maxHp));
+      const minSpawnMaxHp = Math.max(20, Math.floor((baseMaxHp * clampedScale + 5000) / 10000));
+      if (bossEnemy.maxHp < minSpawnMaxHp) {
+        return false;
       }
-      if (!hasCustomContent && Number.isFinite(bossBaseStats.atk)) {
-        const baseAtk = Math.max(1, Math.floor(bossBaseStats.atk));
-        const minSpawnAtk = Math.max(4, Math.floor((baseAtk * clampedScale + 5000) / 10000));
-        if (bossEnemy.atk < minSpawnAtk) {
-          return false;
-        }
+    }
+    if (!hasCustomContent && Number.isFinite(bossSpeciesDef.baseStats.atk)) {
+      const baseAtk = Math.max(1, Math.floor(bossSpeciesDef.baseStats.atk));
+      const minSpawnAtk = Math.max(4, Math.floor((baseAtk * clampedScale + 5000) / 10000));
+      if (bossEnemy.atk < minSpawnAtk) {
+        return false;
       }
-      if ((cumulativeSpdDelta > 0 || !hasCustomContent) && Number.isFinite(bossBaseStats.spd)) {
-        const baseSpd = Math.max(1, Math.floor(bossBaseStats.spd));
-        const minSpawnSpd = Math.min(
-          baseSpd,
-          Math.max(2, Math.floor((baseSpd * (9000 + Math.floor(clampedScale / 10)) + 5000) / 10000)),
-        );
-        if (bossEnemy.spd < minSpawnSpd + cumulativeSpdDelta) {
-          return false;
-        }
+    }
+    if ((cumulativeSpdDelta > 0 || !hasCustomContent) && Number.isFinite(bossSpeciesDef.baseStats.spd)) {
+      const baseSpd = Math.max(1, Math.floor(bossSpeciesDef.baseStats.spd));
+      const minSpawnSpd = Math.min(
+        baseSpd,
+        Math.max(2, Math.floor((baseSpd * (9000 + Math.floor(clampedScale / 10)) + 5000) / 10000)),
+      );
+      if (bossEnemy.spd < minSpawnSpd + cumulativeSpdDelta) {
+        return false;
       }
-      if ((cumulativeDefDelta > 0 || !hasCustomContent) && Number.isFinite(bossBaseStats.def)) {
-        const baseDef = Math.max(0, Math.floor(bossBaseStats.def));
-        const minSpawnDef = Math.max(
-          2,
-          Math.floor((baseDef * clampedScale + 5000) / 10000),
-        );
-        if (bossEnemy.def < minSpawnDef + cumulativeDefDelta) {
-          return false;
-        }
+    }
+    if ((cumulativeDefDelta > 0 || !hasCustomContent) && Number.isFinite(bossSpeciesDef.baseStats.def)) {
+      const baseDef = Math.max(0, Math.floor(bossSpeciesDef.baseStats.def));
+      const minSpawnDef = Math.max(
+        2,
+        Math.floor((baseDef * clampedScale + 5000) / 10000),
+      );
+      if (bossEnemy.def < minSpawnDef + cumulativeDefDelta) {
+        return false;
       }
     }
   }
@@ -2619,7 +3725,11 @@ function isValidBossBattleStateForSave(
     ) {
       return false;
     }
-    const minStartTurn = expectedChargeSpec.firstChargeTurn ?? 1;
+    const phaseKey = phase as 1 | 2 | 3;
+    const minStartTurn =
+      charge.remainingTurns === expectedChargeSpec.chargeTurns
+        ? getEarliestFreshBossChargeStartTurnForSave(spec, phaseKey, expectedChargeSpec)
+        : getEarliestReachableBossChargeStartTurnForSave(spec, phaseKey);
     const minTurnForRemaining =
       minStartTurn + 1 + (expectedChargeSpec.chargeTurns - charge.remainingTurns);
     if (battleTurn < minTurnForRemaining) {
@@ -2639,9 +3749,16 @@ function isValidBossBattleStateForSave(
     }
   } else if (bossEnemy.hp > 0 && bossPacted !== true) {
     const currentChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
-    if (battleTurn === 2) {
-      // Turn 1 EOT always initiates first charge when firstChargeTurn === 1 (cannot be interrupted on Turn 1).
-      if (currentChargeSpec !== undefined && (currentChargeSpec.firstChargeTurn ?? 1) === 1) {
+    if (battleTurn === 2 && currentChargeSpec !== undefined) {
+      // Turn 1 EOT always initiates charge when earliest fresh charge start is Turn 1
+      // (explicit firstChargeTurn === 1 or phaseTransitions[phase].chargeOnEnter === true).
+      if (
+        getEarliestFreshBossChargeStartTurnForSave(spec, phase as 1 | 2 | 3, currentChargeSpec) <= 1
+      ) {
+        return false;
+      }
+      // Otherwise Turn 1 EOT incremented turnsSinceCharge from 0 -> 1 (< chargeCadenceTurns).
+      if (turnsSinceCharge < 1 || turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns) {
         return false;
       }
     } else if (battleTurn >= 3 && currentChargeSpec !== undefined) {
@@ -2718,10 +3835,77 @@ function clampSaveInt(value: number, min: number, max: number): number {
 
 const BOND_SYNERGY_2PC_PACT_BP_SAVE = 700;
 const BOND_SYNERGY_3PC_PACT_BP_SAVE = 1400;
+const BOND_SYNERGY_3PC_HOSTILITY_DELTA_SAVE = -8;
+const MAX_HOSTILITY_RELIEF_SAVE = 1000;
+const MAX_CALM_HOSTILITY_TOTAL_SAVE = MAX_BOUNDED_UNIT_STAT + MAX_HOSTILITY_RELIEF_SAVE;
+
+function computeExpectedBattleStartHostilityDelta(
+  relics: readonly { readonly id: string; readonly active: boolean }[],
+  relicSynergyMode = false,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+): number {
+  let delta = 0;
+  const seenActiveRelicIds = new Set<string>();
+  let bondTagCount = 0;
+  for (const relic of relics) {
+    if (!relic.active) {
+      continue;
+    }
+    const def = relicsById.get(relic.id);
+    if (def === undefined) {
+      continue;
+    }
+    if (!seenActiveRelicIds.has(relic.id)) {
+      seenActiveRelicIds.add(relic.id);
+      if (Array.isArray(def.synergyTags) && def.synergyTags.includes('bond')) {
+        bondTagCount += 1;
+      }
+    }
+    const triggers = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
+    for (const trig of triggers) {
+      if (trig.hook === 'on_battle_start' && trig.op.op === 'modify_hostility') {
+        delta += clampSaveInt(
+          trig.op.delta,
+          -MAX_HOSTILITY_RELIEF_SAVE,
+          MAX_HOSTILITY_RELIEF_SAVE,
+        );
+      }
+    }
+  }
+  if (relicSynergyMode && bondTagCount >= 3) {
+    delta += BOND_SYNERGY_3PC_HOSTILITY_DELTA_SAVE;
+  }
+  return clampSaveInt(delta, -MAX_HOSTILITY_RELIEF_SAVE, MAX_HOSTILITY_RELIEF_SAVE);
+}
+
+function countSkillCalmHostility(skill: SkillDef): number {
+  let total = 0;
+  for (const eff of skill.effects ?? []) {
+    if (eff.kind === 'calm_hostility' && Number.isFinite(eff.delta)) {
+      total += clampSaveInt(Math.abs(eff.delta), 0, MAX_HOSTILITY_RELIEF_SAVE);
+    }
+  }
+  return clampSaveInt(total, 0, MAX_CALM_HOSTILITY_TOTAL_SAVE);
+}
+
+function partyHasCalmHostilityCapability(
+  members: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  for (const member of members) {
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill !== undefined && countSkillCalmHostility(skill) > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function computeExpectedPactBonusBp(
   relics: readonly { readonly id: string; readonly active: boolean }[],
-  activeMember: ValidatedCreatureShape | undefined,
+  activeMember: { readonly hp: number; readonly affixes: readonly string[] } | undefined,
   relicSynergyMode = false,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
   affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
@@ -2751,16 +3935,9 @@ function computeExpectedPactBonusBp(
         bondTagCount += 1;
       }
     }
-    const baseEffects = Array.isArray(def.effects) ? def.effects : [];
-    const triggers = isValidTriggeredEffectForSave(def.downside)
-      ? [...baseEffects, def.downside]
-      : baseEffects;
+    const triggers = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
     for (const trig of triggers) {
-      if (
-        isValidTriggeredEffectForSave(trig) &&
-        trig.hook === 'on_pact_calc' &&
-        trig.op.op === 'modify_pact_bp'
-      ) {
+      if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
         pactBonusBp += clampSaveInt(trig.op.value, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
       }
     }
@@ -2846,7 +4023,11 @@ function evaluateExpectedBondCondition(
 }
 
 function isWuXingAdvantageSave(attackerEl: string, defenderEl: string): boolean {
-  return WUXING_ADVANTAGE_TARGET_SAVE[attackerEl] === defenderEl;
+  return (
+    typeof attackerEl === 'string' &&
+    Object.prototype.hasOwnProperty.call(WUXING_ADVANTAGE_TARGET_SAVE, attackerEl) &&
+    WUXING_ADVANTAGE_TARGET_SAVE[attackerEl] === defenderEl
+  );
 }
 
 function skillCanBreakShield(skill: SkillDef): boolean {
@@ -3019,32 +4200,45 @@ function partyCanDamageOnEnter(
   return false;
 }
 
+function isValidTriggeredEffectForSave(
+  trig: unknown,
+): trig is RelicDef['effects'][number] {
+  if (trig === null || trig === undefined || typeof trig !== 'object' || Array.isArray(trig)) {
+    return false;
+  }
+  const op = (trig as { readonly op?: unknown }).op;
+  return op !== null && op !== undefined && typeof op === 'object' && !Array.isArray(op);
+}
+
 function triggeredEffectCanCauseTurn1EotDamage(
   trig: unknown,
-  isRelic: boolean,
+  source: 'relic' | 'affix',
 ): boolean {
   if (!isValidTriggeredEffectForSave(trig)) {
     return false;
   }
   if (
     trig.op.op !== 'apply_status' ||
+    typeof trig.op.stacks !== 'number' ||
     !Number.isFinite(trig.op.stacks) ||
     Math.floor(trig.op.stacks) <= 0 ||
     typeof trig.op.statusId !== 'string'
   ) {
     return false;
   }
-  const statusId = trig.op.statusId.trim();
-  const isEotStatus =
-    (statusId === 'corrode' && trig.op.target === 'enemy') ||
-    (statusId === 'pending_echo' && trig.op.target === 'self');
-  if (!isEotStatus) {
+  const isUnconditionalOnHit =
+    trig.hook === 'on_hit' &&
+    (trig.triggerStatusId === undefined ||
+      (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length === 0));
+  const isBattleStartRelic = source === 'relic' && trig.hook === 'on_battle_start';
+  if (!isUnconditionalOnHit && !isBattleStartRelic) {
     return false;
   }
-  if (trig.hook === 'on_hit') {
-    return typeof trig.triggerStatusId !== 'string' || trig.triggerStatusId.trim().length === 0;
+  const statusId = trig.op.statusId.trim();
+  if (statusId === 'corrode' && trig.op.target === 'enemy') {
+    return true;
   }
-  if (isRelic && trig.hook === 'on_battle_start') {
+  if (statusId === 'pending_echo' && trig.op.target === 'self') {
     return true;
   }
   return false;
@@ -3057,7 +4251,12 @@ function skillCanTriggerTurn1EotDamage(skill: SkillDef): boolean {
       if (eff.kind === 'damage' && typeof eff.echoRatioBp === 'number' && eff.echoRatioBp > 0) {
         return true;
       }
-      if (eff.kind === 'apply_status' && eff.stacks > 0) {
+      if (
+        eff.kind === 'apply_status' &&
+        typeof eff.stacks === 'number' &&
+        eff.stacks > 0 &&
+        typeof eff.statusId === 'string'
+      ) {
         if (
           eff.statusId === 'corrode' &&
           (eff.target === 'target' || eff.target === 'enemy_all')
@@ -3074,7 +4273,12 @@ function skillCanTriggerTurn1EotDamage(skill: SkillDef): boolean {
     }
     return false;
   }
-  if (skill.effect === 'apply_status' && (skill.statusStacks ?? 0) > 0) {
+  if (
+    skill.effect === 'apply_status' &&
+    typeof skill.statusStacks === 'number' &&
+    skill.statusStacks > 0 &&
+    typeof skill.statusId === 'string'
+  ) {
     if (
       skill.statusId === 'corrode' &&
       skill.target !== 'self' &&
@@ -3129,7 +4333,7 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
       }
       if (
         Array.isArray(affix.effects) &&
-        affix.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, false))
+        affix.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, 'affix'))
       ) {
         return true;
       }
@@ -3145,13 +4349,13 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
     }
     if (
       Array.isArray(relicDef.effects) &&
-      relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, true))
+      relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, 'relic'))
     ) {
       return true;
     }
     if (
       isValidTriggeredEffectForSave(relicDef.downside) &&
-      triggeredEffectCanCauseTurn1EotDamage(relicDef.downside, true)
+      triggeredEffectCanCauseTurn1EotDamage(relicDef.downside, 'relic')
     ) {
       return true;
     }
@@ -3472,9 +4676,229 @@ function computeMaxTurn1AdvantageHits(
   return maxHits;
 }
 
+function computeMaxTurn1PartyCalmHostility(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): number {
+  const partyOnHitAtDepth1 = anyEnemyCanDamagePartyOnEnter(enemies, skillsById);
+  const partyCanTriggerOnHit =
+    partyOnHitAtDepth1 || anyEnemyCanDamagePartyAtDepth1(partyMembers, enemies, skillsById);
+  const baseBreakScale = Math.max(1, enemies.length);
+  let maxCalm = 0;
+
+  for (const member of partyMembers) {
+    let memberCanBreakForOnBreak = false;
+    let bestOnHitCalm = 0;
+    let onHitCanBreakForOnBreak = false;
+
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter') {
+        if (skillCanBreakShield(skill)) {
+          memberCanBreakForOnBreak = true;
+        }
+        maxCalm += countSkillCalmHostility(skill);
+      } else if (partyCanTriggerOnHit && skill.trigger === 'on_hit') {
+        const calm = countSkillCalmHostility(skill);
+        if (calm > bestOnHitCalm) {
+          bestOnHitCalm = calm;
+        }
+        if (partyOnHitAtDepth1 && skillCanBreakShield(skill)) {
+          onHitCanBreakForOnBreak = true;
+        }
+      }
+    }
+
+    maxCalm += bestOnHitCalm;
+
+    if (memberCanBreakForOnBreak || onHitCanBreakForOnBreak) {
+      const memberCanBreakAfterEnemyOnEnter =
+        onHitCanBreakForOnBreak ||
+        (partyMembers.length > 1 && partyCanTriggerOnHit && memberCanBreakForOnBreak);
+      const memberBreakScale =
+        baseBreakScale +
+        computeExtraTurn1PassiveEnemyShields(
+          partyMembers,
+          enemies,
+          memberCanBreakAfterEnemyOnEnter,
+          skillsById,
+        );
+      for (const skillId of member.skillIds) {
+        const skill = skillsById.get(skillId);
+        if (skill === undefined || skill.trigger !== 'on_break') {
+          continue;
+        }
+        maxCalm += countSkillCalmHostility(skill) * memberBreakScale;
+      }
+    }
+  }
+
+  return clampSaveInt(maxCalm, 0, MAX_CALM_HOSTILITY_TOTAL_SAVE);
+}
+
+/**
+ * Computes a sound per-turn upper bound on `calm_hostility` reduction that the party can apply to
+ * any single enemy during one completed battle turn (`active` skill + `on_enter` switch/KO
+ * promotion + `on_turn_end` + per-member once-per-turn `on_hit` + `on_break` scaled by
+ * breakable enemy shields in the turn).
+ */
+function computeMaxPerTurnPartyCalmHostility(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  isBoss: boolean,
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): number {
+  let maxActiveCalm = 0;
+  let sumOnEnterCalm = 0;
+  let maxMemberOnTurnEndCalm = 0;
+  let sumOnHitCalm = 0;
+  let maxMemberOnBreakCalm = 0;
+
+  for (const member of partyMembers) {
+    let memberOnEnterCalm = 0;
+    let memberOnTurnEndCalm = 0;
+    let memberBestOnHitCalm = 0;
+    let memberOnBreakCalm = 0;
+
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      const calm = countSkillCalmHostility(skill);
+      if (calm <= 0) {
+        continue;
+      }
+      if (skill.trigger === 'active') {
+        if (calm > maxActiveCalm) {
+          maxActiveCalm = calm;
+        }
+      } else if (skill.trigger === 'on_enter') {
+        memberOnEnterCalm += calm;
+      } else if (skill.trigger === 'on_turn_end') {
+        memberOnTurnEndCalm += calm;
+      } else if (skill.trigger === 'on_hit') {
+        // Per-unit once-per-turn `on_hit` guardrail (`passives.ts` `onHitTriggeredUids`)
+        if (calm > memberBestOnHitCalm) {
+          memberBestOnHitCalm = calm;
+        }
+      } else if (skill.trigger === 'on_break') {
+        memberOnBreakCalm += calm;
+      }
+    }
+
+    sumOnEnterCalm += memberOnEnterCalm;
+    if (memberOnTurnEndCalm > maxMemberOnTurnEndCalm) {
+      maxMemberOnTurnEndCalm = memberOnTurnEndCalm;
+    }
+    sumOnHitCalm += memberBestOnHitCalm;
+    if (memberOnBreakCalm > maxMemberOnBreakCalm) {
+      maxMemberOnBreakCalm = memberOnBreakCalm;
+    }
+  }
+
+  let maxOnBreakPerTurn = 0;
+  if (maxMemberOnBreakCalm > 0) {
+    const enemyCount = Math.max(1, enemies.length);
+    const partyCount = Math.max(1, partyMembers.length);
+    let maxEnemyShieldsBreakable = enemyCount;
+
+    for (const enemy of enemies) {
+      let activeAllyAll = false;
+      let activeSelf = false;
+      let onHitAllyAll = false;
+      let onHitSelf = false;
+
+      for (const skillId of enemy.skillIds) {
+        const skill = skillsById.get(skillId);
+        if (skill === undefined || !skillGrantsShield(skill)) {
+          continue;
+        }
+        const isAllyAll = skillGrantsAllyAllShield(skill);
+        if (skill.trigger === 'active') {
+          if (isAllyAll) activeAllyAll = true;
+          else activeSelf = true;
+        } else if (skill.trigger === 'on_hit') {
+          if (isAllyAll) onHitAllyAll = true;
+          else onHitSelf = true;
+        } else if (skill.trigger === 'on_turn_end') {
+          maxEnemyShieldsBreakable += isAllyAll ? enemyCount : 1;
+        } else if (skill.trigger === 'on_break') {
+          maxEnemyShieldsBreakable += isAllyAll ? enemyCount * partyCount : partyCount;
+        }
+      }
+
+      if (activeAllyAll) maxEnemyShieldsBreakable += enemyCount;
+      else if (activeSelf) maxEnemyShieldsBreakable += 1;
+
+      if (onHitAllyAll) maxEnemyShieldsBreakable += enemyCount;
+      else if (onHitSelf) maxEnemyShieldsBreakable += 1;
+    }
+
+    if (isBoss) {
+      // Conservative allowance for boss phase transitions / summons / ultimate shield grants
+      maxEnemyShieldsBreakable += Math.max(enemyCount, MAX_BATTLE_ENEMIES) * 3 + 1;
+    }
+
+    maxOnBreakPerTurn = Math.min(
+      MAX_CALM_HOSTILITY_TOTAL_SAVE,
+      maxMemberOnBreakCalm * maxEnemyShieldsBreakable,
+    );
+  }
+
+  // Voluntary `switch_active` and mid-turn KO promotion can only fire `on_enter` with >= 2 party members.
+  const perTurnOnEnter = partyMembers.length > 1 ? sumOnEnterCalm : 0;
+
+  return clampSaveInt(
+    maxActiveCalm + perTurnOnEnter + maxMemberOnTurnEndCalm + sumOnHitCalm + maxOnBreakPerTurn,
+    0,
+    MAX_CALM_HOSTILITY_TOTAL_SAVE,
+  );
+}
+
+function computeEnemySignedHostilityAfterStart(
+  enemy: ValidatedCreatureShape,
+  battleStartHostilityDelta: number,
+  speciesById: ReadonlyMap<string, SpeciesDef>,
+  bossState?: BossBattleState,
+): number {
+  const enemySpec = speciesById.get(enemy.speciesId);
+  const initialEnemyHostility =
+    enemySpec !== undefined && Number.isFinite(enemySpec.baseHostility)
+      ? Math.max(0, Math.floor(enemySpec.baseHostility))
+      : 0;
+  // Boss-summoned reinforcements spawn mid-battle via `createSummonedReinforcement` after
+  // `applyBattleStartRelicAndAffixHooks`, so they NEVER receive `battleStartHostilityDelta`
+  // (neither positive nor negative).
+  const isBossSummon =
+    bossState !== undefined &&
+    bossState.summonCount > 0 &&
+    enemy.uid.startsWith('enemy_summon_');
+  const effectiveStartHostilityDelta = isBossSummon ? 0 : battleStartHostilityDelta;
+  // Mirror live sim (`relics.ts:1631` skips `applyEnemyHostilityDelta` when delta === 0):
+  // only clamp `initialEnemyHostility` to `MAX_HOSTILITY_RELIEF_SAVE` when a non-zero
+  // battle-start hostility delta actually invokes `applyEnemyHostilityDelta(..., MAX_HOSTILITY_DELTA)`.
+  if (effectiveStartHostilityDelta === 0) {
+    return Math.min(
+      isBossSummon ? 1_000_000 : MAX_BOUNDED_UNIT_STAT,
+      initialEnemyHostility,
+    );
+  }
+  const clampedInitialHostility = Math.min(MAX_HOSTILITY_RELIEF_SAVE, initialEnemyHostility);
+  return Math.min(
+    MAX_HOSTILITY_RELIEF_SAVE,
+    clampedInitialHostility + effectiveStartHostilityDelta,
+  );
+}
+
 function isValidRelicInstance(
   value: unknown,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  knownBattleRewardRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RELIC_INSTANCE_KEYS)) {
     return false;
@@ -3483,7 +4907,7 @@ function isValidRelicInstance(
   const maxCharges = value['maxCharges'];
   return (
     isValidNonEmptyId(id) &&
-    relicsById.has(id) &&
+    (relicsById.has(id) || knownBattleRewardRelicIds.has(id)) &&
     typeof value['active'] === 'boolean' &&
     isBoundedNonNegInt(value['charges']) &&
     (maxCharges === null || isBoundedNonNegInt(maxCharges)) &&
@@ -4032,6 +5456,68 @@ function isValidCorrodeTideState(
   return true;
 }
 
+function isValidSteleBrazierNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+  reachable: Uint8Array,
+  roomsById: ReadonlyMap<number, ValidatedRoomShape>,
+): value is SteleBrazierNode {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== VALID_STELE_BRAZIER_KEYS.size ||
+    !keys.every((k) => VALID_STELE_BRAZIER_KEYS.has(k))
+  ) {
+    return false;
+  }
+  const id = value['id'];
+  const pos = value['pos'];
+  const roomId = value['roomId'];
+  const brazierState = value['state'];
+  const turnsRemaining = value['turnsRemaining'];
+  const lightRadius = value['lightRadius'];
+  const alertRadius = value['alertRadius'];
+  if (
+    !isValidNonEmptyId(id) ||
+    !isPlainRecord(pos) ||
+    Object.keys(pos).length !== 2 ||
+    !isPointInBounds(pos, width, height) ||
+    !isNonNegSafeInt(roomId) ||
+    typeof brazierState !== 'string' ||
+    !VALID_STELE_BRAZIER_STATES.has(brazierState) ||
+    lightRadius !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+    alertRadius !== STELE_BRAZIER_ALERT_RADIUS_SAVE
+  ) {
+    return false;
+  }
+  if (brazierState === 'lit') {
+    if (!isBoundedPositiveInt(turnsRemaining, STELE_BRAZIER_DURATION_TURNS_SAVE)) {
+      return false;
+    }
+  } else if (turnsRemaining !== 0) {
+    return false;
+  }
+  const typedPos = pos as { readonly x: number; readonly y: number };
+  const idx = typedPos.y * width + typedPos.x;
+  if (tiles[idx] !== 'floor' || reachable[idx] !== 1) {
+    return false;
+  }
+  const matchedRoom = roomsById.get(roomId);
+  if (
+    matchedRoom === undefined ||
+    matchedRoom.kind === 'spawn' ||
+    matchedRoom.kind === 'stairs' ||
+    !isPointInValidatedRoom(typedPos, matchedRoom)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function isValidFloorThemeRuntimeState(
   value: unknown,
   floor: number,
@@ -4040,7 +5526,7 @@ function isValidFloorThemeRuntimeState(
   height: number,
   tiles: readonly unknown[],
   reachable: Uint8Array,
-  roomCount: number,
+  dungeonRooms: readonly ValidatedRoomShape[],
 ): value is FloorThemeRuntimeState {
   if (!isPlainRecord(value)) {
     return false;
@@ -4051,6 +5537,7 @@ function isValidFloorThemeRuntimeState(
   }
   const ruleId = value['ruleId'];
   const turn = value['turn'];
+  const steleBraziers = value['steleBraziers'];
   const patrolLanterns = value['patrolLanterns'];
   const corrodeTide = value['corrodeTide'];
   if (
@@ -4060,6 +5547,59 @@ function isValidFloorThemeRuntimeState(
     !isBoundedNonNegInt(turn, MAX_FLOOR_THEME_TURN) ||
     turn > stepsTaken
   ) {
+    return false;
+  }
+  const roomCount = dungeonRooms.length;
+  if (ruleId === 'stele_mist') {
+    if (patrolLanterns !== undefined || corrodeTide !== undefined) {
+      return false;
+    }
+    if (steleBraziers === undefined) {
+      return true;
+    }
+    if (
+      !Array.isArray(steleBraziers) ||
+      steleBraziers.length < 1 ||
+      steleBraziers.length > MAX_STELE_BRAZIERS
+    ) {
+      return false;
+    }
+    const roomsById = new Map<number, ValidatedRoomShape>();
+    for (const room of dungeonRooms) {
+      roomsById.set(room.id, room);
+    }
+    const seenBrazierIds = new Set<string>();
+    const seenBrazierTiles = new Set<number>();
+    const seenBrazierRooms = new Set<number>();
+    const seenLitTurns = new Set<number>();
+    for (const node of steleBraziers) {
+      if (!isValidSteleBrazierNode(node, width, height, tiles, reachable, roomsById)) {
+        return false;
+      }
+      if (node.state === 'lit') {
+        const minTurnForLit = STELE_BRAZIER_DURATION_TURNS_SAVE - node.turnsRemaining + 1;
+        if (turn < minTurnForLit || seenLitTurns.has(node.turnsRemaining)) {
+          return false;
+        }
+        seenLitTurns.add(node.turnsRemaining);
+      } else if (node.state === 'spent' && turn <= STELE_BRAZIER_DURATION_TURNS_SAVE) {
+        return false;
+      }
+      const tileIdx = node.pos.y * width + node.pos.x;
+      if (
+        seenBrazierIds.has(node.id) ||
+        seenBrazierTiles.has(tileIdx) ||
+        seenBrazierRooms.has(node.roomId)
+      ) {
+        return false;
+      }
+      seenBrazierIds.add(node.id);
+      seenBrazierTiles.add(tileIdx);
+      seenBrazierRooms.add(node.roomId);
+    }
+    return true;
+  }
+  if (steleBraziers !== undefined) {
     return false;
   }
   if (ruleId === 'patrol_lantern') {
@@ -4135,15 +5675,16 @@ function isValidCanonicalOnceKeyEntry(
       return false;
     }
     const effectIdx = Number(idxStr);
-    const validEffects = Array.isArray(relicDef.effects)
+    const validRelicEffects = Array.isArray(relicDef.effects)
       ? relicDef.effects.filter(isValidTriggeredEffectForSave)
       : [];
     const hasDownside = isValidTriggeredEffectForSave(relicDef.downside);
-    const totalEffects = validEffects.length + (hasDownside ? 1 : 0);
+    const totalEffects = validRelicEffects.length + (hasDownside ? 1 : 0);
     if (effectIdx < 0 || effectIdx >= totalEffects) {
       return false;
     }
-    const trig = effectIdx < validEffects.length ? validEffects[effectIdx] : relicDef.downside;
+    const trig =
+      effectIdx < validRelicEffects.length ? validRelicEffects[effectIdx] : relicDef.downside;
     return isValidTriggeredEffectForSave(trig) && trig.oncePerBattle === true;
   }
   if (parts.length === 4) {
@@ -4167,7 +5708,7 @@ function isValidCanonicalOnceKeyEntry(
       return false;
     }
     const effectIdx = Number(idxStr);
-    if (effectIdx < 0 || effectIdx >= affixDef.effects.length || !(effectIdx in affixDef.effects)) {
+    if (effectIdx < 0 || effectIdx >= affixDef.effects.length) {
       return false;
     }
     const trig = affixDef.effects[effectIdx];
@@ -4251,6 +5792,7 @@ function isValidPendingShrineOffer(
   playerPos: { readonly x: number; readonly y: number },
   heldRelicIds: ReadonlySet<string>,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  knownBattleRewardRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_SHRINE_OFFER_KEYS)) {
     return false;
@@ -4278,7 +5820,7 @@ function isValidPendingShrineOffer(
     return false;
   }
   for (const id of relicIds) {
-    if (heldRelicIds.has(id) || !relicsById.has(id)) {
+    if (heldRelicIds.has(id) || (!relicsById.has(id) && !knownBattleRewardRelicIds.has(id))) {
       return false;
     }
   }
@@ -4344,9 +5886,6 @@ function deriveExpectedBattleRewardRelicIds(
 ): readonly string[] {
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of relicsList) {
-    if (!isValidIdRecord<RelicDef>(relic)) {
-      continue;
-    }
     const trimmed = relic.id.trim();
     if (trimmed.length === 0 || isUnsafeKey(trimmed) || heldRelicIds.has(trimmed)) {
       continue;
@@ -4439,6 +5978,7 @@ function isValidPendingBattleReward(
   }[],
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
   relicsList: readonly RelicDef[] = CONTENT_PACK.relics,
+  knownBattleRewardRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): value is {
   readonly encounterId: string;
   readonly source: 'elite' | 'boss';
@@ -4497,7 +6037,7 @@ function isValidPendingBattleReward(
     return false;
   }
   for (const id of relicIds) {
-    if (heldRelicIds.has(id) || !relicsById.has(id)) {
+    if (heldRelicIds.has(id) || (!relicsById.has(id) && !knownBattleRewardRelicIds.has(id))) {
       return false;
     }
   }
@@ -4588,6 +6128,82 @@ function isValidEnemyAdvantageHitsByUid(
   return sum === totalAdvantageHits;
 }
 
+const MAX_CANONICAL_ARRAY_INDEX_SAVE = 4294967294;
+
+function parseCanonicalArrayIndex(key: string): number {
+  const len = key.length;
+  if (len === 0 || len > 10) {
+    return -1;
+  }
+  if (len > 1 && key.charCodeAt(0) === 48) {
+    return -1;
+  }
+  let value = 0;
+  for (let i = 0; i < len; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return -1;
+    }
+    value = value * 10 + (code - 48);
+  }
+  return value <= MAX_CANONICAL_ARRAY_INDEX_SAVE ? value : -1;
+}
+
+function compareCanonicalObjectKeys(a: string, b: string): number {
+  const aIdx = parseCanonicalArrayIndex(a);
+  const bIdx = parseCanonicalArrayIndex(b);
+  if (aIdx !== -1 && bIdx !== -1) {
+    return aIdx - bIdx;
+  }
+  if (aIdx !== -1) {
+    return -1;
+  }
+  if (bIdx !== -1) {
+    return 1;
+  }
+  return compareCodeUnits(a, b);
+}
+
+function isValidHostilityReliefByUid(
+  value: unknown,
+  validatedEnemies: readonly ValidatedCreatureShape[],
+): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length === 0 || keys.length > MAX_BATTLE_ENEMIES) {
+    return false;
+  }
+  const livingZeroHostilityUids = new Set<string>();
+  for (const enemy of validatedEnemies) {
+    if (enemy.hp > 0 && enemy.hostility === 0) {
+      livingZeroHostilityUids.add(enemy.uid);
+    }
+  }
+  let prev = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (
+      key.length === 0 ||
+      key !== key.trim() ||
+      isUnsafeKey(key) ||
+      !livingZeroHostilityUids.has(key)
+    ) {
+      return false;
+    }
+    if (i > 0 && compareCanonicalObjectKeys(prev, key) >= 0) {
+      return false;
+    }
+    prev = key;
+    const credit = value[key];
+    if (!isPositiveSafeInt(credit) || credit > MAX_HOSTILITY_RELIEF_SAVE) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function computeReachableTileMask(
   tiles: readonly string[],
   width: number,
@@ -4669,60 +6285,27 @@ function isValidRunStateShape(
     readonly requireExplicitPactBonusBp?: boolean;
     readonly allowAllFaintedMembers?: boolean;
     readonly content?: ContentPack;
+    readonly lookups?: ContentLookupContext;
   },
 ): value is RunState {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
   }
-  const hasCustomContent = isCustomContentPack(options?.content);
-  const safeCustomContent = hasCustomContent
-    ? sanitizeContentPackForStorage(options!.content!)
-    : undefined;
-  const effectiveSkillsById: ReadonlyMap<string, SkillDef> = hasCustomContent
-    ? buildSafeIdMap(options!.content!.skills)
-    : KNOWN_SKILLS_BY_ID;
-  const effectiveRelicsById: ReadonlyMap<string, RelicDef> = hasCustomContent
-    ? buildSafeIdMap(options!.content!.relics)
-    : KNOWN_RELICS_BY_ID;
-  const effectiveAffixesById: ReadonlyMap<string, AffixDef> = hasCustomContent
-    ? buildSafeIdMap(options!.content!.affixes)
-    : KNOWN_AFFIXES_BY_ID;
-  const effectiveSpeciesById: ReadonlyMap<string, SpeciesDef> = hasCustomContent
-    ? buildSafeIdMap(options!.content!.species)
-    : KNOWN_SPECIES_BY_ID;
-  const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined = hasCustomContent
-    ? new Set(effectiveSpeciesById.keys())
-    : undefined;
+  const lookups = options?.lookups ?? resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return false;
+  }
+  const hasCustomContent = lookups.isCustom;
+  const effectiveSkillsById = lookups.skillsById;
+  const effectiveRelicsById = lookups.relicsById;
+  const effectiveAffixesById = lookups.affixesById;
+  const effectiveSpeciesById = lookups.speciesById;
+  const effectiveKnownSpeciesIds = lookups.knownSpeciesIds;
   const effectiveKnownAffixIds: ReadonlySet<string> | undefined = hasCustomContent
-    ? new Set(effectiveAffixesById.keys())
+    ? lookups.knownAffixIds
     : undefined;
-  const effectiveEncounters: readonly FloorEncounterEntry[] = hasCustomContent
-    ? safeCustomContent!.encounters
-    : CONTENT_PACK.encounters;
-  const effectiveNonStandardDifficultyIds: ReadonlySet<string> = hasCustomContent
-    ? new Set(
-        resolvePackDifficulties(safeCustomContent!)
-          .map((d) => d.id)
-          .filter((id) => id !== 'standard'),
-      )
-    : KNOWN_NON_STANDARD_DIFFICULTY_IDS;
-  const effectiveRelicsList: readonly RelicDef[] = hasCustomContent
-    ? safeCustomContent!.relics
-    : CONTENT_PACK.relics;
-  const effectiveStartingRelicIds: ReadonlySet<string> = hasCustomContent
-    ? new Set(
-        [...resolvePackUnlockRules(safeCustomContent!), ...DEFAULT_UNLOCK_RULES]
-          .filter(
-            (
-              rule,
-            ): rule is UnlockRuleDef & {
-              readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
-            } => rule.reward.kind === 'starting_relic',
-          )
-          .map((rule) => rule.reward.relicId)
-          .filter((id) => effectiveRelicsById.has(id)),
-      )
-    : KNOWN_STARTING_RELIC_IDS;
+  const effectiveRelicsList = lookups.relicsList;
+  const effectiveStartingRelicIds = lookups.startingRelicIds;
   if (
     value['version'] !== 1 ||
     !isNonNegSafeInt(value['seed']) ||
@@ -5033,7 +6616,9 @@ function isValidRunStateShape(
   if (
     !Array.isArray(relics) ||
     relics.length > MAX_RELICS ||
-    !relics.every((r) => isValidRelicInstance(r, effectiveRelicsById)) ||
+    !relics.every((r) =>
+      isValidRelicInstance(r, effectiveRelicsById, lookups.knownBattleRewardRelicIds),
+    ) ||
     !isValidCodexSnapshot(
       value['codex'],
       effectiveKnownSpeciesIds,
@@ -5080,11 +6665,16 @@ function isValidRunStateShape(
       allowFallbackEncounters && hasFallbackEncounterSpecies && !hasKnownEncounterSpecies;
     const battleFloor = value['floor'] as number;
     let leadBossAllowedElements: ReadonlySet<string> | undefined;
+    let leadBossUidForElements: string | undefined;
     if (
       isPlainRecord(battle) &&
       battle['isBoss'] === true &&
       isPlainRecord(battle['bossState'])
     ) {
+      const rawBossUidForElements = battle['bossState']['bossUid'];
+      if (isValidNonEmptyId(rawBossUidForElements)) {
+        leadBossUidForElements = rawBossUidForElements;
+      }
       const leadSpec = getRegisteredBossSaveSpec(battle['bossState']['archetypeId']);
       if (
         leadSpec !== undefined &&
@@ -5110,12 +6700,17 @@ function isValidRunStateShape(
       !Array.isArray(battle['enemies']) ||
       battle['enemies'].length < 1 ||
       battle['enemies'].length > MAX_BATTLE_ENEMIES ||
-      !battle['enemies'].every((enemy, idx) =>
+      !battle['enemies'].every((enemy) =>
         isValidCreatureInstance(
           enemy,
           false,
           allowFallbackBattleEnemies,
-          idx === 0 ? leadBossAllowedElements : undefined,
+          leadBossAllowedElements !== undefined &&
+            leadBossUidForElements !== undefined &&
+            isPlainRecord(enemy) &&
+            enemy['uid'] === leadBossUidForElements
+            ? leadBossAllowedElements
+            : undefined,
           effectiveSkillsById,
           effectiveSpeciesById,
           effectiveAffixesById,
@@ -5194,6 +6789,14 @@ function isValidRunStateShape(
       readonly resolved: boolean;
       readonly tier: string;
     }[];
+    let matchedBattleEncounter:
+      | {
+          readonly id: string;
+          readonly speciesId: string;
+          readonly resolved: boolean;
+          readonly tier: string;
+        }
+      | undefined;
     if (rawBattleEliteTrialId !== undefined) {
       if (
         value['eliteTrialMode'] !== true ||
@@ -5225,6 +6828,7 @@ function isValidRunStateShape(
       ) {
         return false;
       }
+      matchedBattleEncounter = matchedEnc;
       if (
         battle['allowEvade'] !== false &&
         doesContentPackEncounterRequireNoEvade(
@@ -5232,7 +6836,7 @@ function isValidRunStateShape(
           value['seed'] as number,
           matchedEnc,
           validatedEnemies,
-          effectiveEncounters,
+          lookups.encountersList,
         )
       ) {
         return false;
@@ -5244,7 +6848,13 @@ function isValidRunStateShape(
         return false;
       }
     } else if (rawBossState === undefined) {
-      if (findRequiredBossSpecForBattle(battleFloor, validatedEnemies[0]?.speciesId) !== undefined) {
+      if (
+        findRequiredBossSpecForBattle(battleFloor, matchedBattleEncounter?.speciesId) !==
+          undefined ||
+        validatedEnemies.some(
+          (enemy) => findRequiredBossSpecForBattle(battleFloor, enemy.speciesId) !== undefined,
+        )
+      ) {
         return false;
       }
     } else {
@@ -5263,7 +6873,10 @@ function isValidRunStateShape(
         return false;
       }
       validatedBossState = rawBossState;
-      validatedBossSpeciesId = validatedEnemies[0]?.speciesId;
+      validatedBossSpeciesId = findBossEnemyForSave(
+        validatedEnemies,
+        validatedBossState.bossUid,
+      )?.speciesId;
     }
     validatedBattleEnemyUids = enemyUidSet;
     validatedBattleEnemies = validatedEnemies;
@@ -5322,6 +6935,12 @@ function isValidRunStateShape(
     ) {
       return false;
     }
+    if (
+      battle['hostilityReliefByUid'] !== undefined &&
+      !isValidHostilityReliefByUid(battle['hostilityReliefByUid'], validatedEnemies)
+    ) {
+      return false;
+    }
 
     const battleTurn = battle['turn'] as number;
     const enemyShieldBroken = battle['enemyShieldBroken'] as boolean;
@@ -5330,6 +6949,123 @@ function isValidRunStateShape(
     const enemyAdvantageHitsByUid = battle['enemyAdvantageHitsByUid'] as
       | Readonly<Record<string, number>>
       | undefined;
+    const hostilityReliefByUid = battle['hostilityReliefByUid'] as
+      | Readonly<Record<string, number>>
+      | undefined;
+
+    if (hostilityReliefByUid !== undefined) {
+      const battleStartHostilityDelta = computeExpectedBattleStartHostilityDelta(
+        relics as readonly { readonly id: string; readonly active: boolean }[],
+        value['relicSynergyMode'] === true,
+        effectiveRelicsById,
+      );
+      const partyHasCalmSkill = partyHasCalmHostilityCapability(
+        validatedPartyMembers,
+        effectiveSkillsById,
+      );
+      const hadPossiblePactReplacement =
+        (battle['pactAttempts'] as number) > (battle['enemyEnrageStacks'] as number);
+      const enemyByUid = new Map<string, ValidatedCreatureShape>();
+      for (const enemy of validatedEnemies) {
+        enemyByUid.set(enemy.uid, enemy);
+      }
+
+      if (!hadPossiblePactReplacement && !partyHasCalmSkill) {
+        if (battleStartHostilityDelta >= 0) {
+          return false;
+        }
+        for (const [uid, credit] of Object.entries(hostilityReliefByUid)) {
+          const enemy = enemyByUid.get(uid);
+          if (enemy === undefined) {
+            return false;
+          }
+          const signedAfterStart = computeEnemySignedHostilityAfterStart(
+            enemy,
+            battleStartHostilityDelta,
+            effectiveSpeciesById,
+            validatedBossState,
+          );
+          const maxReliefWithoutCalm = Math.min(
+            MAX_HOSTILITY_RELIEF_SAVE,
+            Math.max(0, -signedAfterStart),
+          );
+          if (credit > maxReliefWithoutCalm) {
+            return false;
+          }
+        }
+      }
+
+      if (battleTurn === 1) {
+        // Every turn-consuming battle action (use_skill / attempt_pact / voluntary switch) advances battle.turn >= 2.
+        // While battle.turn === 1, relief can come ONLY from battle-start relics/synergy and Turn-1 passives.
+        const maxTurn1PassiveCalm = computeMaxTurn1PartyCalmHostility(
+          validatedPartyMembers,
+          validatedEnemies,
+          effectiveSkillsById,
+        );
+        for (const [uid, credit] of Object.entries(hostilityReliefByUid)) {
+          const enemy = enemyByUid.get(uid);
+          if (enemy === undefined) {
+            return false;
+          }
+          const signedAfterStart = computeEnemySignedHostilityAfterStart(
+            enemy,
+            battleStartHostilityDelta,
+            effectiveSpeciesById,
+            validatedBossState,
+          );
+          const maxTurn1Relief = Math.min(
+            MAX_HOSTILITY_RELIEF_SAVE,
+            Math.max(0, maxTurn1PassiveCalm - signedAfterStart),
+          );
+          if (credit > maxTurn1Relief) {
+            return false;
+          }
+        }
+      } else if (!hadPossiblePactReplacement && partyHasCalmSkill) {
+        // On Turn 2+ without a pact-driven party replacement, bound banked relief by Turn-1 passives
+        // plus `(battleTurn - 1)` completed turns of maximum party per-turn `calm_hostility` output.
+        const maxTurn1PassiveCalm = computeMaxTurn1PartyCalmHostility(
+          validatedPartyMembers,
+          validatedEnemies,
+          effectiveSkillsById,
+        );
+        const maxPerTurnPartyCalm = computeMaxPerTurnPartyCalmHostility(
+          validatedPartyMembers,
+          validatedEnemies,
+          battle['isBoss'] === true,
+          effectiveSkillsById,
+        );
+        const completedTurns = battleTurn - 1;
+        const calmCeiling = MAX_CALM_HOSTILITY_TOTAL_SAVE;
+        const turnScaledCalm =
+          maxPerTurnPartyCalm > 0
+            ? completedTurns >= Math.ceil(calmCeiling / maxPerTurnPartyCalm)
+              ? calmCeiling
+              : Math.min(calmCeiling, completedTurns * maxPerTurnPartyCalm)
+            : 0;
+        const totalPossibleCalm = Math.min(calmCeiling, maxTurn1PassiveCalm + turnScaledCalm);
+        for (const [uid, credit] of Object.entries(hostilityReliefByUid)) {
+          const enemy = enemyByUid.get(uid);
+          if (enemy === undefined) {
+            return false;
+          }
+          const signedAfterStart = computeEnemySignedHostilityAfterStart(
+            enemy,
+            battleStartHostilityDelta,
+            effectiveSpeciesById,
+            validatedBossState,
+          );
+          const maxTurnScaledRelief = Math.min(
+            MAX_HOSTILITY_RELIEF_SAVE,
+            Math.max(0, totalPossibleCalm - signedAfterStart),
+          );
+          if (credit > maxTurnScaledRelief) {
+            return false;
+          }
+        }
+      }
+    }
 
     if (enemyAdvantageHits > battleTurn * 30 * validatedEnemies.length) {
       return false;
@@ -5360,9 +7096,13 @@ function isValidRunStateShape(
         validatedEnemies,
         effectiveSkillsById,
       );
+      const bossEnemyForTurn1 =
+        battle['isBoss'] === true
+          ? findBossEnemyForSave(validatedEnemies, validatedBossState?.bossUid)
+          : undefined;
       for (const enemy of validatedEnemies) {
         const enemySpec = effectiveSpeciesById.get(enemy.speciesId);
-        const isBossLead = battle['isBoss'] === true && validatedEnemies[0]?.uid === enemy.uid;
+        const isBossLead = battle['isBoss'] === true && bossEnemyForTurn1?.uid === enemy.uid;
         const enemyBondCond: PactConditionDef | null =
           enemySpec?.bondCondition !== undefined
             ? enemySpec.bondCondition
@@ -5442,8 +7182,12 @@ function isValidRunStateShape(
     if (pactFactors.breakdown.baseBp !== expectedBaseBp) {
       return false;
     }
+    const bossTargetEnemy =
+      battle['isBoss'] === true
+        ? findBossEnemyForSave(validatedEnemies, validatedBossState?.bossUid)
+        : undefined;
     const isBossTarget =
-      battle['isBoss'] === true && validatedEnemies[0]?.uid === pactTargetEnemy.uid;
+      battle['isBoss'] === true && bossTargetEnemy?.uid === pactTargetEnemy.uid;
     const expectedBondCondition: PactConditionDef | null =
       knownTargetSpecies?.bondCondition !== undefined
         ? knownTargetSpecies.bondCondition
@@ -5593,7 +7337,12 @@ function isValidRunStateShape(
     !Array.isArray(value['lastEvents']) ||
     value['lastEvents'].length > MAX_LAST_EVENTS ||
     !value['lastEvents'].every((ev) =>
-      isValidSimEvent(ev, effectiveRelicsById, effectiveSpeciesById),
+      isValidSimEvent(
+        ev,
+        effectiveRelicsById,
+        effectiveSpeciesById,
+        lookups.knownBattleRewardRelicIds,
+      ),
     )
   ) {
     return false;
@@ -5619,6 +7368,7 @@ function isValidRunStateShape(
         playerPos,
         heldRelicIds,
         effectiveRelicsById,
+        lookups.knownBattleRewardRelicIds,
       )
     ) {
       return false;
@@ -6667,6 +8417,7 @@ function isValidRunStateShape(
         validEliteTrials,
         effectiveRelicsById,
         effectiveRelicsList,
+        lookups.knownBattleRewardRelicIds,
       )
     ) {
       return false;
@@ -6686,12 +8437,69 @@ function isValidRunStateShape(
         height,
         tiles,
         reachable,
-        dungeonRooms.length,
+        dungeonRooms,
       )
     ) {
       return false;
     }
     validatedFloorTheme = rawFloorTheme;
+
+    if (
+      validatedFloorTheme.ruleId === 'stele_mist' &&
+      validatedFloorTheme.steleBraziers !== undefined
+    ) {
+      const brazierTileSet = new Set<number>();
+      for (const b of validatedFloorTheme.steleBraziers) {
+        brazierTileSet.add(b.pos.y * width + b.pos.x);
+      }
+      if (brazierTileSet.has(stairsPos.y * width + stairsPos.x)) {
+        return false;
+      }
+      if (shrines.some((sh) => brazierTileSet.has(sh.pos.y * width + sh.pos.x))) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => brazierTileSet.has(s.pos.y * width + s.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => brazierTileSet.has(v.pos.y * width + v.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validAltars !== undefined &&
+        validAltars.some((a) => brazierTileSet.has(a.pos.y * width + a.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validEliteTrials !== undefined &&
+        validEliteTrials.some((t) => brazierTileSet.has(t.pos.y * width + t.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validTraps !== undefined &&
+        validTraps.some((t) => brazierTileSet.has(t.pos.y * width + t.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validSecretRooms !== undefined &&
+        validSecretRooms.some(
+          (sr) =>
+            brazierTileSet.has(sr.pos.y * width + sr.pos.x) ||
+            brazierTileSet.has(sr.crackedWallPos.y * width + sr.crackedWallPos.x) ||
+            sr.chamberTiles.some((ct) => brazierTileSet.has(ct.y * width + ct.x)),
+        )
+      ) {
+        return false;
+      }
+    }
 
     if (
       validatedFloorTheme.ruleId === 'corrode_tide' &&
@@ -6953,8 +8761,14 @@ function isValidRunStateShape(
   let secretRoomClaimedCount = 0;
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
+  let steleBrazierIgnitedCount = 0;
   let battleRewardEventCount = 0;
   let bossDefeatedCount = 0;
+  let encountersDispersedCount = 0;
+  let pactAttemptedCount = 0;
+  let pactResolvedCount = 0;
+  let lastPactAttemptedEv: Record<string, unknown> | undefined;
+  let lastPactAttemptedIdx = -1;
   let turnHazardDamage = 0;
   const runFloor = value['floor'] as number;
   const floorBossSpecs = getRegisteredBossSpecsForFloor(runFloor);
@@ -7059,7 +8873,10 @@ function isValidRunStateShape(
     validatedBossState !== undefined &&
     activeBossSpec !== undefined
   ) {
-    const activeBossEnemy = validatedBattleEnemies?.[0];
+    const activeBossEnemy = findBossEnemyForSave(
+      validatedBattleEnemies,
+      validatedBossState.bossUid,
+    );
     const battleTurnNow = battle['turn'] as number;
     const singleBossEv = rawLastEvents.length === 1 ? rawLastEvents[0] : undefined;
     const isNonAdvancingBossEv =
@@ -7145,136 +8962,207 @@ function isValidRunStateShape(
       }
     }
     if (battleTurnNow === 2 && validatedBossState.phase === 3) {
-      if (isNonAdvancingBossEv) {
-        const p2ThresholdBp = activeBossSpec.phaseThresholdsBp[0];
-        const p2ThresholdHp =
-          activeBossEnemy !== undefined && p2ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
-            ? Math.max(
-                1,
-                Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p2ThresholdBp) / 10000),
-              )
-            : null;
-        const p3ThresholdBp = activeBossSpec.phaseThresholdsBp[1];
-        const p3ThresholdHp =
-          activeBossEnemy !== undefined && p3ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
-            ? Math.max(
-                1,
-                Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p3ThresholdBp) / 10000),
-              )
-            : null;
-        const validatedMembersForP3 = members as readonly ValidatedCreatureShape[];
-        const validatedRelicsForP3 = relics as readonly {
-          readonly id: string;
-          readonly active: boolean;
-        }[];
-        const p2ShieldGain = activeBossSpec.phaseTransitions?.[2]?.shieldGain ?? 0;
-        const bossShieldWasBroken =
-          battle['enemyShieldBroken'] === true &&
-          (battle['brokenEnemyUids'] === undefined ||
-            (Array.isArray(battle['brokenEnemyUids']) &&
-              battle['brokenEnemyUids'].includes(validatedBossState.bossUid)));
-        const partyHasPierceShieldDamage = validatedMembersForP3.some((member) =>
-          member.skillIds.some((skillId) => {
-            const skill = effectiveSkillsById.get(skillId);
-            return (
-              skill !== undefined &&
-              (skill.effects ?? []).some(
-                (eff) => eff.kind === 'damage' && eff.pierceShield === true,
-              )
-            );
-          }),
-        );
-        const bossSpeciesForP2 =
-          activeBossEnemy !== undefined
-            ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
-            : undefined;
-        const bossP1HasHpPctSkill = (bossSpeciesForP2?.skillIds ?? []).some((skillId) => {
+      const p2ThresholdBp = activeBossSpec.phaseThresholdsBp[0];
+      const p2ThresholdHp =
+        activeBossEnemy !== undefined && p2ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
+          ? Math.max(
+              1,
+              Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p2ThresholdBp) / 10000),
+            )
+          : null;
+      const p3ThresholdBp = activeBossSpec.phaseThresholdsBp[1];
+      const p3ThresholdHp =
+        activeBossEnemy !== undefined && p3ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
+          ? Math.max(
+              1,
+              Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p3ThresholdBp) / 10000),
+            )
+          : null;
+      const bossSpeciesForP2 =
+        activeBossEnemy !== undefined
+          ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
+          : undefined;
+      // Resolve P1 -> P2 -> P3 phaseSkillIds cumulatively (mechanics.ts:699-704 & storage.ts:2222-2229).
+      const bossP1SkillIds =
+        Array.isArray(bossSpeciesForP2?.skillIds) && bossSpeciesForP2.skillIds.length > 0
+          ? bossSpeciesForP2.skillIds
+          : [];
+      const rawP2Ids = activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds;
+      const bossP2SkillIds =
+        Array.isArray(rawP2Ids) && rawP2Ids.length > 0 ? rawP2Ids : bossP1SkillIds;
+      const rawP3Ids = activeBossSpec.phaseTransitions?.[3]?.phaseSkillIds;
+      const bossP3SkillIds =
+        Array.isArray(rawP3Ids) && rawP3Ids.length > 0 ? rawP3Ids : bossP2SkillIds;
+      const p2ToP3Gap =
+        p2ThresholdHp !== null && p3ThresholdHp !== null
+          ? Math.max(0, p2ThresholdHp - p3ThresholdHp)
+          : 0;
+      const validatedMembersForP3 = members as readonly ValidatedCreatureShape[];
+      const validatedRelicsForP3 = relics as readonly {
+        readonly id: string;
+        readonly active: boolean;
+      }[];
+      const p2ShieldGain = activeBossSpec.phaseTransitions?.[2]?.shieldGain ?? 0;
+      const bossShieldWasBroken =
+        battle['enemyShieldBroken'] === true &&
+        (battle['brokenEnemyUids'] === undefined ||
+          (Array.isArray(battle['brokenEnemyUids']) &&
+            battle['brokenEnemyUids'].includes(validatedBossState.bossUid)));
+      const partyHasPierceShieldDamage = validatedMembersForP3.some((member) =>
+        member.skillIds.some((skillId) => {
           const skill = effectiveSkillsById.get(skillId);
-          return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
-        });
-        const bossP2SkillIds =
-          activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ??
-          bossSpeciesForP2?.skillIds ??
-          [];
-        const bossP2HasHpPctSkill = bossP2SkillIds.some((skillId) => {
-          const skill = effectiveSkillsById.get(skillId);
-          return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
-        });
-        const bossP3SkillIds =
-          activeBossSpec.phaseTransitions?.[3]?.phaseSkillIds ?? bossP2SkillIds;
-        const bossP3HasHpPctSkill = bossP3SkillIds.some((skillId) => {
-          const skill = effectiveSkillsById.get(skillId);
-          return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
-        });
-        const minPhase3DamageDealt = bossP2HasHpPctSkill
-          ? bossP1HasHpPctSkill
-            ? 0
-            : p2ThresholdHp !== null && activeBossEnemy !== undefined
-              ? Math.max(1, activeBossEnemy.maxHp - p2ThresholdHp)
-              : 1
-          : bossP1HasHpPctSkill
-            ? p2ThresholdHp !== null && activeBossEnemy !== undefined
-              ? bossP3HasHpPctSkill
-                ? Math.max(1, p3ThresholdHp !== null ? p2ThresholdHp - p3ThresholdHp : 1)
-                : Math.max(
-                    1,
-                    p2ThresholdHp - activeBossEnemy.hp,
-                    p3ThresholdHp !== null ? p2ThresholdHp - p3ThresholdHp : 1,
-                  )
-              : 1
-            : activeBossEnemy !== undefined
-              ? bossP3HasHpPctSkill
-                ? Math.max(1, p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1)
-                : Math.max(
-                    1,
-                    activeBossEnemy.maxHp - activeBossEnemy.hp,
-                    p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1,
-                  )
-              : 1;
-        const codexRecordForP3 = value['codex'] as {
-          readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
-        };
-        const codexEntriesForP3 = codexRecordForP3.entries;
-        const hadPossiblePartyReplacement =
-          validatedMembersForP3.length === 3 &&
-          (battle['pactAttempts'] as number) === 1 &&
-          (battle['enemyEnrageStacks'] as number) === 0 &&
-          (stats['pactsSucceeded'] as number) >= 1 &&
-          validatedBattleEnemies !== undefined &&
-          validatedBattleEnemies.some(
-            (enemy) =>
-              enemy.uid !== validatedBossState.bossUid &&
-              enemy.hp === 0 &&
-              enemy.shield === 0 &&
-              Object.prototype.hasOwnProperty.call(codexEntriesForP3, enemy.speciesId) &&
-              (codexEntriesForP3[enemy.speciesId]?.pactedCount ?? 0) >= 1 &&
-              validatedMembersForP3.some((member) => member.speciesId === enemy.speciesId),
+          return (
+            skill !== undefined &&
+            (skill.effects ?? []).some(
+              (eff) => eff.kind === 'damage' && eff.pierceShield === true,
+            )
           );
-        const requiresP2ShieldBreak =
-          p2ShieldGain > 0 &&
-          !hadPossiblePartyReplacement &&
-          !partyHasPierceShieldDamage &&
-          !bossP2HasHpPctSkill;
-        if (
-          activeBossEnemy === undefined ||
-          (stats['damageDealt'] as number) < minPhase3DamageDealt ||
-          (requiresP2ShieldBreak && !bossShieldWasBroken) ||
-          (!bossP1HasHpPctSkill &&
-            !bossP2HasHpPctSkill &&
-            !hadPossiblePartyReplacement &&
-            !partyCanTriggerMultiBossPhaseOnTurn1(
-              validatedMembersForP3,
-              validatedBattleEnemies ?? [],
-              effectiveSkillsById,
-              validatedRelicsForP3,
-              effectiveRelicsById,
-              effectiveAffixesById,
-            ))
-        ) {
-          return false;
+        }),
+      );
+      const codexRecordForP3 = value['codex'] as {
+        readonly entries: Readonly<
+          Record<
+            string,
+            { readonly pactedCount: number; readonly discoveredAffixes?: readonly string[] }
+          >
+        >;
+      };
+      const codexEntriesForP3 = codexRecordForP3.entries;
+      const currentFloorForP3 = value['floor'] as number;
+      const hasPactedDeadAdd =
+        validatedBattleEnemies !== undefined &&
+        validatedBattleEnemies.some(
+          (enemy) =>
+            enemy != null &&
+            enemy.uid !== validatedBossState.bossUid &&
+            enemy.hp === 0 &&
+            enemy.shield === 0 &&
+            Object.prototype.hasOwnProperty.call(codexEntriesForP3, enemy.speciesId) &&
+            (codexEntriesForP3[enemy.speciesId]?.pactedCount ?? 0) >= 1 &&
+            validatedMembersForP3.some(
+              (member) =>
+                member.speciesId === enemy.speciesId &&
+                member.level === currentFloorForP3 &&
+                member.hostility === 0 &&
+                /^beast_[0-9a-f]{8}$/.test(member.uid),
+            ),
+        );
+      const hadPossiblePartyReplacement =
+        validatedMembersForP3.length === 3 &&
+        validatedBossState.bossPacted !== true &&
+        hasPactedDeadAdd &&
+        (battle['pactAttempts'] as number) === 1 &&
+        (stats['pactsSucceeded'] as number) >= 1 &&
+        (battle['enemyEnrageStacks'] as number) === 0 &&
+        (stats['damageTaken'] as number) > 0;
+      let codexHasPassivePierceShield = false;
+      let codexHasPassiveMultiPhase = false;
+      let codexHasOnEnterDamage = false;
+      const hadCreatureLost = (stats['creaturesLost'] as number) >= 1;
+      if (hadPossiblePartyReplacement) {
+        for (const spId of Object.keys(codexEntriesForP3)) {
+          const entry = codexEntriesForP3[spId];
+          if (entry === undefined || entry.pactedCount < 1) {
+            continue;
+          }
+          const spDef = effectiveSpeciesById.get(spId);
+          if (spDef !== undefined) {
+            // When creaturesLost === 0, only a living bench member can be replaced by attempt_pact;
+            // it could never have fired on_enter or on_turn_end on Turn 1 (only on_hit, or on_break
+            // cascaded from its own on_hit shield-breaker).
+            const speciesHasOnHitBreak =
+              hadCreatureLost ||
+              spDef.skillIds.some((skillId) => {
+                const sk = effectiveSkillsById.get(skillId);
+                return sk !== undefined && sk.trigger === 'on_hit' && skillCanBreakShield(sk);
+              });
+            for (const skillId of spDef.skillIds) {
+              const skill = effectiveSkillsById.get(skillId);
+              if (skill === undefined || skill.trigger === 'active') {
+                continue;
+              }
+              if (
+                !hadCreatureLost &&
+                skill.trigger !== 'on_hit' &&
+                !(skill.trigger === 'on_break' && speciesHasOnHitBreak)
+              ) {
+                continue;
+              }
+              if (hadCreatureLost && skill.trigger === 'on_enter' && skillCanDealHpDamage(skill)) {
+                codexHasOnEnterDamage = true;
+              }
+              const skillEffects = skill.effects ?? [];
+              if (skillEffects.some((eff) => eff.kind === 'damage' && eff.pierceShield === true)) {
+                codexHasPassivePierceShield = true;
+                codexHasPassiveMultiPhase = true;
+              }
+              if (
+                !codexHasPassiveMultiPhase &&
+                (skillCanTriggerTurn1EotDamage(skill) ||
+                  skill.effect === 'damage' ||
+                  skillEffects.some((eff) => eff.kind === 'damage' && eff.power > 0))
+              ) {
+                codexHasPassiveMultiPhase = true;
+              }
+            }
+          }
+          if (hadCreatureLost && !codexHasPassiveMultiPhase && Array.isArray(entry.discoveredAffixes)) {
+            for (const affixId of entry.discoveredAffixes) {
+              const affixDef = effectiveAffixesById.get(affixId);
+              if (affixDef === undefined) {
+                continue;
+              }
+              const affixTriggers = [
+                ...(affixDef.effects ?? []),
+                ...(affixDef.downside !== undefined ? [affixDef.downside] : []),
+              ];
+              if (
+                affixTriggers.some((trig) =>
+                  triggeredEffectCanCauseTurn1EotDamage(trig, 'affix'),
+                )
+              ) {
+                codexHasPassiveMultiPhase = true;
+                break;
+              }
+            }
+          }
+          if (
+            codexHasPassivePierceShield &&
+            codexHasPassiveMultiPhase &&
+            (!hadCreatureLost || codexHasOnEnterDamage)
+          ) {
+            break;
+          }
         }
-      } else {
-        const hasT2P3PhaseChangeEv = rawLastEvents.some(
+      }
+      if (activeBossEnemy === undefined) return false;
+      const safeBossMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(activeBossEnemy.maxHp)));
+      const p1ToP2Gap = p2ThresholdHp !== null ? Math.max(0, safeBossMaxHp - p2ThresholdHp) : 0;
+      const partyCanEnterDmg = partyCanDamageOnEnter(
+        validatedMembersForP3,
+        validatedBattleEnemies ?? [],
+        effectiveSkillsById,
+      );
+      const partyCanMulti =
+        partyCanEnterDmg ||
+        (hadPossiblePartyReplacement && codexHasPassiveMultiPhase) ||
+        partyCanTriggerMultiBossPhaseOnTurn1(
+          validatedMembersForP3,
+          validatedBattleEnemies ?? [],
+          effectiveSkillsById,
+          validatedRelicsForP3,
+          effectiveRelicsById,
+          effectiveAffixesById,
+        );
+      const partyCnt = Math.max(1, Math.min(3, validatedMembersForP3.length));
+      const dmgDealtNow = stats['damageDealt'] as number;
+
+      // Advancing-branch event sequence validation (R14 P0 + Turn-1 P1->P2->P3 causality).
+      let hasBossDamageBeforeP2 = true;
+      let hasBossDamageInP2BeforeP3 = true;
+      let hasT1ToP2BeforeP3 = true;
+      if (!isNonAdvancingBossEv) {
+        const p2ToP3Idx = rawLastEvents.findIndex(
           (ev) =>
             ev['type'] === 'boss_phase_changed' &&
             ev['bossUid'] === validatedBossState.bossUid &&
@@ -7282,6 +9170,7 @@ function isValidRunStateShape(
             ev['fromPhase'] === 2 &&
             ev['toPhase'] === 3,
         );
+        const hasT2P3PhaseChangeEv = p2ToP3Idx >= 0;
         const p2El = activeBossSpec.phaseElements?.[2];
         const p3El = activeBossSpec.phaseElements?.[3];
         const needsP3Shift = p2El !== undefined && p3El !== undefined && p2El !== p3El;
@@ -7296,7 +9185,2542 @@ function isValidRunStateShape(
         if (!hasT2P3PhaseChangeEv || !hasP3ShiftEv) {
           return false;
         }
+        const priorBeforeP3 = p2ToP3Idx > 0 ? rawLastEvents.slice(0, p2ToP3Idx) : [];
+        const p1ToP2Idx = priorBeforeP3.findIndex(
+          (ev) =>
+            ev['type'] === 'boss_phase_changed' &&
+            ev['bossUid'] === validatedBossState.bossUid &&
+            ev['archetypeId'] === validatedBossState.archetypeId &&
+            ev['fromPhase'] === 1 &&
+            ev['toPhase'] === 2,
+        );
+        hasT1ToP2BeforeP3 = p1ToP2Idx >= 0;
+        const isPositiveBossDamageEv = (ev: Record<string, unknown>): boolean =>
+          (ev['type'] === 'attack_resolved' || ev['type'] === 'status_damage') &&
+          ev['targetUid'] === validatedBossState.bossUid &&
+          typeof ev['damage'] === 'number' &&
+          ev['damage'] > 0;
+        hasBossDamageBeforeP2 =
+          !hasT1ToP2BeforeP3 || priorBeforeP3.slice(0, p1ToP2Idx).some(isPositiveBossDamageEv);
+        hasBossDamageInP2BeforeP3 = priorBeforeP3
+          .slice(hasT1ToP2BeforeP3 ? p1ToP2Idx + 1 : 0)
+          .some(isPositiveBossDamageEv);
       }
+
+      // Compute actual battle-start shielded party units from species startingShield,
+      // affix `on_battle_start` `add_shield`, and active relic / seal-synergy battle-start shields,
+      // plus any custom-pack relic/affix `add_shield` triggers on combat hooks (`on_enter`/`on_hit`/`on_damaged`/`on_break`/`on_turn_end`).
+      const hasShieldTriggerMatching = (
+        triggers: RelicDef['effects'] | undefined,
+        hookPred: (hook: string) => boolean,
+      ): boolean =>
+        Array.isArray(triggers) &&
+        triggers.some(
+          (tr) =>
+            hookPred(tr.hook) &&
+            tr.op.op === 'add_shield' &&
+            Number.isFinite(tr.op.amount) &&
+            Math.floor(tr.op.amount) > 0,
+        );
+      const isBattleStartHook = (hook: string): boolean => hook === 'on_battle_start';
+      const isPassiveCombatShieldHook = (hook: string): boolean =>
+        hook === 'on_enter' || hook === 'on_turn_end';
+      const isReactiveCombatShieldHook = (hook: string): boolean =>
+        hook === 'on_hit' || hook === 'on_damaged' || hook === 'on_break';
+      let baseShieldedPartyCnt = 0;
+      let extraRelicAffixShields = 0;
+      let relicOrAffixReactShield = false;
+      for (const member of validatedMembersForP3) {
+        const sp = effectiveSpeciesById.get(member.speciesId);
+        const speciesShielded =
+          sp?.startingShield !== undefined &&
+          Number.isFinite(sp.startingShield) &&
+          Math.floor(sp.startingShield) > 0;
+        let affixBattleStartShield = false;
+        let affixPassiveShield = false;
+        let affixReactiveShield = false;
+        for (const affixId of member.affixes) {
+          const af = effectiveAffixesById.get(affixId);
+          if (af === undefined) continue;
+          const afDownside = af.downside !== undefined ? [af.downside] : undefined;
+          if (
+            hasShieldTriggerMatching(af.effects, isBattleStartHook) ||
+            hasShieldTriggerMatching(afDownside, isBattleStartHook)
+          ) {
+            affixBattleStartShield = true;
+          }
+          if (
+            hasShieldTriggerMatching(af.effects, isPassiveCombatShieldHook) ||
+            hasShieldTriggerMatching(afDownside, isPassiveCombatShieldHook)
+          ) {
+            affixPassiveShield = true;
+          }
+          if (
+            hasShieldTriggerMatching(af.effects, isReactiveCombatShieldHook) ||
+            hasShieldTriggerMatching(afDownside, isReactiveCombatShieldHook)
+          ) {
+            affixReactiveShield = true;
+          }
+        }
+        if (speciesShielded || affixBattleStartShield) {
+          baseShieldedPartyCnt += 1;
+        }
+        if (affixPassiveShield) {
+          extraRelicAffixShields += 1;
+        }
+        if (affixReactiveShield) {
+          extraRelicAffixShields += 2;
+          relicOrAffixReactShield = true;
+        }
+      }
+      let relicBattleStartShieldActive = false;
+      let relicPassiveShieldActive = false;
+      let relicReactiveShieldActive = false;
+      const seenShieldRelicIds = new Set<string>();
+      let sealSynergyRelicCnt = 0;
+      for (const relic of validatedRelicsForP3) {
+        if (!relic.active) continue;
+        const def = effectiveRelicsById.get(relic.id);
+        if (def === undefined) continue;
+        if (!seenShieldRelicIds.has(relic.id)) {
+          seenShieldRelicIds.add(relic.id);
+          if (def.synergyTags.includes('seal')) {
+            sealSynergyRelicCnt += 1;
+          }
+        }
+        const defDownside = def.downside !== undefined ? [def.downside] : undefined;
+        if (
+          hasShieldTriggerMatching(def.effects, isBattleStartHook) ||
+          hasShieldTriggerMatching(defDownside, isBattleStartHook)
+        ) {
+          relicBattleStartShieldActive = true;
+        }
+        if (
+          hasShieldTriggerMatching(def.effects, isPassiveCombatShieldHook) ||
+          hasShieldTriggerMatching(defDownside, isPassiveCombatShieldHook)
+        ) {
+          relicPassiveShieldActive = true;
+        }
+        if (
+          hasShieldTriggerMatching(def.effects, isReactiveCombatShieldHook) ||
+          hasShieldTriggerMatching(defDownside, isReactiveCombatShieldHook)
+        ) {
+          relicReactiveShieldActive = true;
+          relicOrAffixReactShield = true;
+        }
+      }
+      // Multiple active relics on the same combat hook fire simultaneously and stack into one
+      // shield pool per party member rather than creating N independent breakable shields.
+      if (relicPassiveShieldActive) {
+        extraRelicAffixShields += partyCnt;
+      }
+      if (relicReactiveShieldActive) {
+        extraRelicAffixShields += partyCnt * 2;
+      }
+      if (relicSynergyMode === true && sealSynergyRelicCnt >= 2) {
+        relicBattleStartShieldActive = true;
+      }
+      const startingShieldedPartyCnt = Math.min(
+        partyCnt,
+        baseShieldedPartyCnt + (relicBattleStartShieldActive ? 1 : 0),
+      );
+      const countPartyShieldGrants = (fn: (t: SkillDef['trigger']) => boolean): number => {
+        let total = 0;
+        for (const member of validatedMembersForP3) {
+          let memberMax = 0;
+          for (const id of member.skillIds) {
+            const sk = effectiveSkillsById.get(id);
+            if (sk !== undefined && skillGrantsShield(sk) && fn(sk.trigger)) {
+              const perCast = skillGrantsAllyAllShield(sk) ? partyCnt : 1;
+              if (perCast > memberMax) memberMax = perCast;
+            }
+          }
+          total += memberMax;
+        }
+        return total;
+      };
+      let partyActiveShields = 0;
+      for (const member of validatedMembersForP3) {
+        for (const id of member.skillIds) {
+          const sk = effectiveSkillsById.get(id);
+          if (sk !== undefined && sk.trigger === 'active' && skillGrantsShield(sk)) {
+            const perCast = skillGrantsAllyAllShield(sk) ? partyCnt : 1;
+            if (perCast > partyActiveShields) partyActiveShields = perCast;
+          }
+        }
+      }
+      const partyEnterShields = countPartyShieldGrants((t) => t === 'on_enter');
+      const partyEotShields = countPartyShieldGrants((t) => t === 'on_turn_end');
+      const partyReactShieldGrants = countPartyShieldGrants(
+        (t) => t === 'on_hit' || t === 'on_break',
+      );
+      const pReactSh =
+        partyReactShieldGrants > 0 || relicOrAffixReactShield || hadPossiblePartyReplacement;
+      // Sim-faithful Turn-1 ceiling (combat.ts + passives.ts MAX_PASSIVE_DEPTH=2 + relics.ts):
+      // party <= 3 -> battle-start + initial active on_enter(3) + up to 2 KO promotions(6)
+      // + 1 player Turn-1 action (active / switch / pact, 3) + active-only EOT(3)
+      // + once-per-turn on_hit(9) + depth-<=2 on_break(12) = 36 max breakable shields.
+      const MAX_TURN1_BOSS_BREAKS = 36;
+      const maxBreaks = Math.min(
+        MAX_TURN1_BOSS_BREAKS,
+        startingShieldedPartyCnt +
+          (hadPossiblePartyReplacement ? partyCnt : 0) +
+          partyEnterShields +
+          partyActiveShields +
+          partyEotShields +
+          (partyReactShieldGrants > 0 ? partyReactShieldGrants * 2 : 0) +
+          extraRelicAffixShields,
+      );
+
+      // Compute concrete bounded heals matching effects.ts scaleSupportAmount & combat.ts legacy heal.
+      const scaleSupportAmt = (power: number, scaleBp: number | undefined): number => {
+        const safePower = clampSaveInt(power, 1, 1_000_000);
+        const effectiveScale =
+          scaleBp !== undefined && Number.isFinite(scaleBp) && scaleBp > 0
+            ? clampSaveInt(scaleBp, 1, 100000)
+            : 10000;
+        return effectiveScale === 10000
+          ? safePower
+          : Math.max(
+              1,
+              clampSaveInt(
+                Math.floor((safePower * effectiveScale + 5000) / 10000),
+                1,
+                1_000_000,
+              ),
+            );
+      };
+      const computeSkillHealToBoss = (
+        sk: SkillDef,
+        isBoss: boolean,
+        casterScaleBp: number | undefined,
+      ): number => {
+        if (!isBoss && sk.target !== 'ally_all') return 0;
+        if (Array.isArray(sk.effects) && sk.effects.length > 0) {
+          let total = 0;
+          for (const eff of sk.effects) {
+            if (eff.kind === 'heal') {
+              total = Math.min(safeBossMaxHp, total + scaleSupportAmt(eff.power, casterScaleBp));
+            }
+          }
+          return total;
+        }
+        if (sk.trigger === 'active' && sk.effect === 'heal') {
+          const rawPower =
+            Number.isFinite(sk.power) && sk.power >= 0 ? Math.floor(sk.power) : 0;
+          return Math.min(safeBossMaxHp, Math.max(1, rawPower));
+        }
+        return 0;
+      };
+      const computeHpPctCost = (sk: SkillDef): number => {
+        if (sk.cost.type !== 'hp_pct' || !Number.isFinite(sk.cost.amount)) return 0;
+        const bp = Math.min(10000, Math.floor(sk.cost.amount));
+        if (bp <= 0) return 0;
+        return Math.max(1, Math.floor((safeBossMaxHp * bp) / 10000));
+      };
+      const skillCanBreakForTrigger = (sk: SkillDef, isPassive: boolean): boolean => {
+        const hasEff = Array.isArray(sk.effects) && sk.effects.length > 0;
+        if (hasEff) return skillCanBreakShield(sk);
+        if (isPassive) return false;
+        return (
+          sk.effect === 'damage' ||
+          sk.effect === 'strip_shield' ||
+          (sk.effect !== 'shield' &&
+            sk.effect !== 'heal' &&
+            sk.effect !== 'apply_weakness' &&
+            sk.effect !== 'apply_status' &&
+            Number.isFinite(sk.power) &&
+            sk.power > 0)
+        );
+      };
+      const skillBreakCap = (sk: SkillDef, isPassive: boolean): number => {
+        if (!skillCanBreakForTrigger(sk, isPassive) || maxBreaks <= 0) return 0;
+        const targetsHit = sk.target === 'enemy_all' ? partyCnt : 1;
+        if (!pReactSh) return Math.min(maxBreaks, targetsHit);
+        const hasEff = Array.isArray(sk.effects) && sk.effects.length > 0;
+        let breakHits = 1;
+        if (hasEff) {
+          breakHits = 0;
+          for (const eff of sk.effects!) {
+            if (
+              eff.kind === 'strip_shield' ||
+              (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield')
+            ) {
+              breakHits += 1;
+            } else if (eff.kind === 'damage' && eff.pierceShield !== true) {
+              breakHits += clampSaveInt(eff.hits ?? 1, 1, 10);
+            }
+          }
+          if (breakHits < 1) breakHits = 1;
+        }
+        return Math.min(maxBreaks, targetsHit * breakHits);
+      };
+
+      const partyHasOnHitDamage = validatedMembersForP3.some((member) =>
+        member.skillIds.some((skillId) => {
+          const sk = effectiveSkillsById.get(skillId);
+          return sk !== undefined && sk.trigger === 'on_hit' && skillCanDealHpDamage(sk);
+        }),
+      );
+      const partyHasActiveAoeDamage = validatedMembersForP3.some((member) =>
+        member.skillIds.some((skillId) => {
+          const sk = effectiveSkillsById.get(skillId);
+          return (
+            sk !== undefined &&
+            sk.trigger === 'active' &&
+            sk.target === 'enemy_all' &&
+            skillCanDealHpDamage(sk)
+          );
+        }),
+      );
+      interface SummonHealProfile {
+        readonly actHeal: number;
+        readonly onHitHeal: number;
+        readonly onTurnEndHeal: number;
+        readonly breakHealCap: number;
+        readonly actCanBreak: boolean;
+        readonly onHitCanBreak: boolean;
+        readonly onTurnEndCanBreak: boolean;
+        readonly eotCanCounterBoss: boolean;
+      }
+      let nonSummonAddsHealMax = 0;
+      const summonHealProfiles: SummonHealProfile[] = [];
+      for (const ally of validatedBattleEnemies ?? []) {
+        if (ally.uid === activeBossEnemy.uid) continue;
+        const isSummon = ally.uid.startsWith('enemy_summon_');
+        let maxActAllyHeal = 0;
+        let onEnterAllyHeal = 0;
+        let onHitAllyHeal = 0;
+        let onTurnEndAllyHeal = 0;
+        let onBreakAllyHeal = 0;
+        let actCanBreak = false;
+        let onEnterCanBreak = false;
+        let onHitCanBreak = false;
+        let onTurnEndCanBreak = false;
+        let onTurnEndCanDmg = false;
+        let onBreakCanDmg = false;
+        for (const sid of ally.skillIds) {
+          const sk = effectiveSkillsById.get(sid);
+          if (sk === undefined) continue;
+          const h = computeSkillHealToBoss(sk, false, ally.powerScaleBp);
+          if (sk.trigger === 'active') {
+            if (h > maxActAllyHeal) maxActAllyHeal = h;
+            if (skillCanBreakForTrigger(sk, false)) actCanBreak = true;
+          } else if (Array.isArray(sk.effects) && sk.effects.length > 0) {
+            const brk = skillCanBreakForTrigger(sk, true);
+            if (sk.trigger === 'on_break') {
+              onBreakAllyHeal = Math.min(safeBossMaxHp, onBreakAllyHeal + h);
+              if (skillCanDealHpDamage(sk)) onBreakCanDmg = true;
+            } else if (sk.trigger === 'on_enter') {
+              onEnterAllyHeal = Math.min(safeBossMaxHp, onEnterAllyHeal + h);
+              if (brk) onEnterCanBreak = true;
+            } else if (sk.trigger === 'on_hit') {
+              onHitAllyHeal = Math.min(safeBossMaxHp, onHitAllyHeal + h);
+              if (brk) onHitCanBreak = true;
+            } else if (sk.trigger === 'on_turn_end') {
+              onTurnEndAllyHeal = Math.min(safeBossMaxHp, onTurnEndAllyHeal + h);
+              if (brk) onTurnEndCanBreak = true;
+              if (skillCanDealHpDamage(sk)) onTurnEndCanDmg = true;
+            }
+          }
+        }
+        const breakHealCap =
+          maxBreaks > 0 ? Math.min(safeBossMaxHp, onBreakAllyHeal * maxBreaks) : 0;
+        if (!isSummon) {
+          const allyCanBreak =
+            actCanBreak || onEnterCanBreak || onHitCanBreak || onTurnEndCanBreak;
+          const allyTotal =
+            maxActAllyHeal +
+            onEnterAllyHeal +
+            onHitAllyHeal +
+            onTurnEndAllyHeal +
+            (allyCanBreak ? breakHealCap : 0);
+          nonSummonAddsHealMax = Math.min(safeBossMaxHp, nonSummonAddsHealMax + allyTotal);
+        } else {
+          // Mid-battle P2 summons (`enemy_summon_*`) never fire `on_enter` (mechanics.ts:738-757,
+          // index.ts:5374-5420) and only join Turn 1's frozen turnQueue (combat.ts:2022) if P1->P2
+          // occurred during enterBattle. Because summons are appended after all initial enemies,
+          // their `on_turn_end` executes strictly after Boss completes its own `on_turn_end` and
+          // echo (combat.ts:3621-3730), so it can only pre-heal a depth-2 Boss `on_hit` triggered
+          // via a damaging party `on_hit` counter.
+          summonHealProfiles.push({
+            actHeal: maxActAllyHeal,
+            onHitHeal: onHitAllyHeal,
+            onTurnEndHeal: onTurnEndAllyHeal,
+            breakHealCap,
+            actCanBreak,
+            onHitCanBreak,
+            onTurnEndCanBreak,
+            eotCanCounterBoss: onTurnEndCanDmg || (onTurnEndCanBreak && onBreakCanDmg),
+          });
+        }
+      }
+      const computeSummonPreBossHealBudget = (
+        canJoinQueue: boolean,
+        canBeHit: boolean,
+      ): number => {
+        let total = 0;
+        for (const sp of summonHealProfiles) {
+          let heal = 0;
+          let canBreak = false;
+          if (canJoinQueue) {
+            heal += sp.actHeal;
+            if (sp.actCanBreak) canBreak = true;
+          }
+          if (canBeHit) {
+            heal += sp.onHitHeal;
+            if (sp.onHitCanBreak) canBreak = true;
+          }
+          if (canBreak) {
+            heal += sp.breakHealCap;
+          }
+          total = Math.min(safeBossMaxHp, total + heal);
+        }
+        return total;
+      };
+      const computeSummonPostEotHealBudget = (
+        canJoinQueue: boolean,
+        canBeHit: boolean,
+      ): number => {
+        let total = 0;
+        for (const sp of summonHealProfiles) {
+          if (!sp.eotCanCounterBoss) continue;
+          let heal = sp.onTurnEndHeal;
+          const alreadyCountedBreak =
+            (canJoinQueue && sp.actCanBreak) || (canBeHit && sp.onHitCanBreak);
+          if (sp.onTurnEndCanBreak && !alreadyCountedBreak) {
+            heal += sp.breakHealCap;
+          }
+          total = Math.min(safeBossMaxHp, total + heal);
+        }
+        return total;
+      };
+      const hasSummonOnHitHeal = summonHealProfiles.some(
+        (sp) => sp.onHitHeal > 0 || (sp.onHitCanBreak && sp.breakHealCap > 0),
+      );
+      const hasSummonEotCounter = summonHealProfiles.some((sp) => sp.eotCanCounterBoss);
+
+      interface BossActiveOpt {
+        readonly hpCost: number;
+        readonly healPower: number;
+        readonly breakCap: number;
+        readonly hasEcho: boolean;
+      }
+      interface BossPassiveOpt {
+        readonly hpCost: number;
+        readonly healPower: number;
+        readonly breakCap: number;
+        readonly hasEcho: boolean;
+        readonly alwaysLegal: boolean;
+      }
+      interface BossBreakRun {
+        readonly hpCost: number;
+        readonly healPower: number;
+        readonly hasEcho: boolean;
+        readonly count: number;
+      }
+      interface BossPhaseProfile {
+        readonly activeOptions: readonly BossActiveOpt[];
+        readonly onEnterSkills: readonly BossPassiveOpt[];
+        readonly onHitOptions: readonly BossPassiveOpt[];
+        readonly onTurnEndSkills: readonly BossPassiveOpt[];
+        readonly onBreakSkills: readonly BossPassiveOpt[];
+        readonly onBreakRuns: readonly BossBreakRun[];
+        readonly onBreakCanCascade: boolean;
+        readonly onBreakEcho: boolean;
+        readonly onBreakHasEffect: boolean;
+        readonly onBreakAllFree: boolean;
+        readonly onBreakPureBudgetGain: number;
+        readonly onBreakPureRecoil: boolean;
+        readonly onBreakCycleNetDrop: number;
+        readonly onBreakCycleRecoilPeak: number;
+        readonly onBreakCycleNetHealPeak: number;
+        readonly onBreakCycleHasEcho: boolean;
+        readonly maxActiveHpCost: number;
+        readonly maxOnHitHpCost: number;
+        readonly maxOnBreakHpCost: number;
+        readonly onTurnEndSumHpCost: number;
+        readonly onTurnEndSumHealPower: number;
+        readonly onBreakSumHpCost: number;
+        readonly activeHpCosts: readonly number[];
+        readonly onHitHpCosts: readonly number[];
+      }
+      const analyzeBossPhase = (skillIds: readonly string[]): BossPhaseProfile => {
+        const activeOptions: BossActiveOpt[] = [];
+        const onEnterSkills: BossPassiveOpt[] = [];
+        const onHitOptions: BossPassiveOpt[] = [];
+        const onTurnEndSkills: BossPassiveOpt[] = [];
+        const onBreakSkills: BossPassiveOpt[] = [];
+        const seenActiveKeys = new Set<string>();
+        const seenOnHitKeys = new Set<string>();
+        const maxChargeHealOnHitIdxByKey = new Map<string, number>();
+        const activeHpCostSet = new Set<number>();
+        const onHitHpCostSet = new Set<number>();
+        let hasGuaranteedFreeActive = false;
+        let onBreakCanCascade = false;
+        let onBreakEcho = false;
+        let onBreakHasEffect = false;
+        let maxActiveHpCost = 0;
+        let maxOnHitHpCost = 0;
+        let onTurnEndSumHpCost = 0;
+        let onTurnEndSumHealPower = 0;
+        let onBreakSumHpCost = 0;
+        for (const skillId of skillIds) {
+          const sk = effectiveSkillsById.get(skillId);
+          if (sk === undefined) continue;
+          const hasEff = Array.isArray(sk.effects) && sk.effects.length > 0;
+          const hpCost = computeHpPctCost(sk);
+          // Unpayable hp_pct skill (hp <= safeBossMaxHp <= hpCost always fails affordability).
+          if (hpCost >= safeBossMaxHp) continue;
+          const healPower = computeSkillHealToBoss(sk, true, activeBossEnemy.powerScaleBp);
+          const hasEcho =
+            hasEff &&
+            sk.effects!.some(
+              (e) =>
+                (e.kind === 'damage' && (e.echoRatioBp ?? 0) > 0) ||
+                (e.kind === 'apply_status' && e.statusId === 'pending_echo' && e.stacks > 0),
+            );
+          const alwaysLegal = sk.cost.type === 'none' || sk.cost.type === 'cooldown';
+          if (sk.trigger === 'active') {
+            const brkCap = skillBreakCap(sk, false);
+            const activeKey = `${hpCost}|${healPower}|${brkCap}|${hasEcho ? 1 : 0}`;
+            if (!seenActiveKeys.has(activeKey)) {
+              seenActiveKeys.add(activeKey);
+              activeOptions.push({
+                hpCost,
+                healPower,
+                breakCap: brkCap,
+                hasEcho,
+              });
+              if (hpCost > 0) {
+                activeHpCostSet.add(hpCost);
+                if (hpCost > maxActiveHpCost) maxActiveHpCost = hpCost;
+              }
+            }
+            if (alwaysLegal) hasGuaranteedFreeActive = true;
+          } else if (hasEff) {
+            const brkCap = skillBreakCap(sk, true);
+            if (sk.trigger === 'on_enter') {
+              onEnterSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+            } else if (sk.trigger === 'on_hit') {
+              if (hpCost === 0 && !alwaysLegal) {
+                // Non-alwaysLegal hpCost===0 on_hit only adds healPower to optional budget;
+                // keep solely the maximum healPower per (breakCap, hasEcho).
+                const chKey = `${brkCap}|${hasEcho ? 1 : 0}`;
+                const prevIdx = maxChargeHealOnHitIdxByKey.get(chKey);
+                if (prevIdx === undefined) {
+                  maxChargeHealOnHitIdxByKey.set(chKey, onHitOptions.length);
+                  onHitOptions.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+                } else if (healPower > onHitOptions[prevIdx]!.healPower) {
+                  onHitOptions[prevIdx] = {
+                    hpCost,
+                    healPower,
+                    breakCap: brkCap,
+                    hasEcho,
+                    alwaysLegal,
+                  };
+                }
+              } else {
+                const onHitKey = `${hpCost}|${healPower}|${brkCap}|${hasEcho ? 1 : 0}|${alwaysLegal ? 1 : 0}`;
+                if (!seenOnHitKeys.has(onHitKey)) {
+                  seenOnHitKeys.add(onHitKey);
+                  onHitOptions.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+                  if (hpCost > 0) {
+                    onHitHpCostSet.add(hpCost);
+                    if (hpCost > maxOnHitHpCost) maxOnHitHpCost = hpCost;
+                  }
+                }
+              }
+            } else if (sk.trigger === 'on_turn_end') {
+              onTurnEndSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+              onTurnEndSumHpCost += hpCost;
+              onTurnEndSumHealPower = Math.min(safeBossMaxHp, onTurnEndSumHealPower + healPower);
+            } else if (sk.trigger === 'on_break') {
+              onBreakCanCascade ||= brkCap > 0;
+              // Pure no-op on_break skills never change hp, budget, or echoApplied.
+              if (hpCost === 0 && healPower === 0 && !hasEcho) continue;
+              onBreakEcho ||= hasEcho;
+              onBreakHasEffect = true;
+              onBreakSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+              onBreakSumHpCost += hpCost;
+            }
+          }
+        }
+        if (!hasGuaranteedFreeActive) {
+          const fallbackBreakCap = Math.min(maxBreaks, 1);
+          const fallbackKey = `0|0|${fallbackBreakCap}|0`;
+          if (!seenActiveKeys.has(fallbackKey)) {
+            seenActiveKeys.add(fallbackKey);
+            activeOptions.push({
+              hpCost: 0,
+              healPower: 0,
+              breakCap: fallbackBreakCap,
+              hasEcho: false,
+            });
+          }
+        }
+        let onBreakAllFree = onBreakSkills.length > 0;
+        let onBreakPureBudgetGain = 0;
+        const onBreakCanLinearJump = onBreakSkills.length > 0;
+        let onBreakCycleNetDrop = 0;
+        let onBreakCycleRecoilPeak = 0;
+        let onBreakCycleNetHealPeak = 0;
+        let onBreakCycleHasEcho = false;
+        let maxOnBreakHpCost = 0;
+        for (const sk of onBreakSkills) {
+          if (sk.hasEcho) onBreakCycleHasEcho = true;
+          if (sk.hpCost === 0) {
+            onBreakPureBudgetGain += sk.healPower;
+          } else {
+            onBreakAllFree = false;
+            if (sk.hpCost > maxOnBreakHpCost) maxOnBreakHpCost = sk.hpCost;
+            const margin = onBreakCycleNetDrop + sk.hpCost;
+            if (sk.healPower > sk.hpCost) {
+              if (margin > onBreakCycleNetHealPeak) onBreakCycleNetHealPeak = margin;
+              onBreakPureBudgetGain += sk.healPower - sk.hpCost;
+            } else {
+              if (margin > onBreakCycleRecoilPeak) onBreakCycleRecoilPeak = margin;
+              onBreakCycleNetDrop += sk.hpCost - sk.healPower;
+            }
+          }
+        }
+        const onBreakRuns: BossBreakRun[] = [];
+        for (const sk of onBreakSkills) {
+          const last = onBreakRuns[onBreakRuns.length - 1];
+          if (
+            last !== undefined &&
+            last.hpCost === sk.hpCost &&
+            last.healPower === sk.healPower &&
+            last.hasEcho === sk.hasEcho
+          ) {
+            onBreakRuns[onBreakRuns.length - 1] = {
+              hpCost: last.hpCost,
+              healPower: last.healPower,
+              hasEcho: last.hasEcho,
+              count: last.count + 1,
+            };
+          } else {
+            onBreakRuns.push({
+              hpCost: sk.hpCost,
+              healPower: sk.healPower,
+              hasEcho: sk.hasEcho,
+              count: 1,
+            });
+          }
+        }
+        const activeHpCosts = Array.from(activeHpCostSet).sort((a, b) => a - b);
+        const onHitHpCosts = Array.from(onHitHpCostSet).sort((a, b) => a - b);
+        return {
+          activeOptions,
+          onEnterSkills,
+          onHitOptions,
+          onTurnEndSkills,
+          onBreakSkills,
+          onBreakRuns,
+          onBreakCanCascade,
+          onBreakEcho,
+          onBreakHasEffect,
+          onBreakAllFree,
+          onBreakPureBudgetGain,
+          onBreakPureRecoil: onBreakCanLinearJump,
+          onBreakCycleNetDrop,
+          onBreakCycleRecoilPeak,
+          onBreakCycleNetHealPeak,
+          onBreakCycleHasEcho,
+          maxActiveHpCost,
+          maxOnHitHpCost,
+          maxOnBreakHpCost,
+          onTurnEndSumHpCost,
+          onTurnEndSumHealPower,
+          onBreakSumHpCost,
+          activeHpCosts,
+          onHitHpCosts,
+        };
+      };
+
+      const p1Prof = analyzeBossPhase(bossP1SkillIds);
+      const p2Prof = analyzeBossPhase(bossP2SkillIds);
+      const p3Prof = analyzeBossPhase(bossP3SkillIds);
+
+      interface SimPhaseState {
+        minHp: number;
+        remBudget: number;
+        budgetGained: number;
+        remBreaksLeft: number;
+        breakEchoApplied: boolean;
+        onEnterEcho: boolean;
+        feasible: boolean;
+      }
+      const p1Out: SimPhaseState = {
+        minHp: 0,
+        remBudget: 0,
+        budgetGained: 0,
+        remBreaksLeft: 0,
+        breakEchoApplied: false,
+        onEnterEcho: false,
+        feasible: false,
+      };
+
+      const applyRecoilToSim = (
+        out: SimPhaseState,
+        hpCost: number,
+        healPower: number,
+        hpFloor: number,
+      ): boolean => {
+        let hp = out.minHp;
+        let budget = out.remBudget;
+        if (hpCost > 0) {
+          if (hp <= hpCost) {
+            const maxReachable = Math.min(safeBossMaxHp, hp + budget);
+            if (maxReachable <= hpCost) {
+              return false;
+            }
+            const need = hpCost + 1 - hp;
+            hp += need;
+            budget -= need;
+          }
+          const recoilFloor = hp >= hpFloor ? hpFloor : 1;
+          hp = Math.max(1, recoilFloor, hp - hpCost);
+        }
+        if (healPower > 0) {
+          hp = Math.min(safeBossMaxHp, hp + healPower);
+        }
+        out.minHp = hp;
+        out.remBudget = budget;
+        return true;
+      };
+
+      const applyBreaksToSim = (
+        out: SimPhaseState,
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        rawBreakCap: number,
+      ): void => {
+        const breaksLeft = out.remBreaksLeft;
+        const onBreakSkills = prof.onBreakSkills;
+        if (rawBreakCap <= 0 || breaksLeft <= 0 || onBreakSkills.length === 0) return;
+        const breakCount = prof.onBreakCanCascade
+          ? breaksLeft
+          : Math.min(breaksLeft, rawBreakCap);
+        if (breakCount <= 0) return;
+        let hp = out.minHp;
+        let budget = out.remBudget;
+        let budgetGained = 0;
+        let triggersUsed = 0;
+        let echoApplied = false;
+        if (prof.onBreakAllFree) {
+          if (prof.onBreakPureBudgetGain > 0) {
+            if (budget < safeBossMaxHp) {
+              const needed = Math.ceil((safeBossMaxHp - budget) / prof.onBreakPureBudgetGain);
+              const used = Math.min(breakCount, needed);
+              const gain = prof.onBreakPureBudgetGain * used;
+              budget = Math.min(safeBossMaxHp, budget + gain);
+              budgetGained = Math.min(safeBossMaxHp, budgetGained + gain);
+              triggersUsed = used;
+              if (prof.onBreakCycleHasEcho) echoApplied = true;
+            } else {
+              budgetGained = Math.min(
+                safeBossMaxHp,
+                budgetGained + prof.onBreakPureBudgetGain * breakCount,
+              );
+              if (prof.onBreakCycleHasEcho) {
+                echoApplied = true;
+                triggersUsed = 1;
+              }
+            }
+          } else if (prof.onBreakCycleHasEcho) {
+            echoApplied = true;
+            triggersUsed = 1;
+          }
+          out.minHp = hp;
+          out.remBudget = budget;
+          if (budgetGained > 0) {
+            out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + budgetGained);
+          }
+          if (triggersUsed > 0) out.remBreaksLeft = Math.max(0, breaksLeft - triggersUsed);
+          if (echoApplied) out.breakEchoApplied = true;
+          return;
+        }
+        if (onBreakSkills.length === 1) {
+          const sk = onBreakSkills[0]!;
+          if (sk.healPower > sk.hpCost) {
+            if (hp > sk.hpCost || Math.min(safeBossMaxHp, hp + budget) > sk.hpCost) {
+              const netGain = sk.healPower - sk.hpCost;
+              if (budget < safeBossMaxHp) {
+                const needed = Math.ceil((safeBossMaxHp - budget) / netGain);
+                const used = Math.min(breakCount, needed);
+                const gain = netGain * used;
+                budget = Math.min(safeBossMaxHp, budget + gain);
+                budgetGained = Math.min(safeBossMaxHp, budgetGained + gain);
+                triggersUsed = used;
+                if (sk.hasEcho) echoApplied = true;
+              } else {
+                budgetGained = Math.min(safeBossMaxHp, budgetGained + netGain * breakCount);
+                if (sk.hasEcho) {
+                  echoApplied = true;
+                  triggersUsed = 1;
+                }
+              }
+            }
+            out.minHp = hp;
+            out.remBudget = budget;
+            if (budgetGained > 0) {
+              out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + budgetGained);
+            }
+            if (triggersUsed > 0) out.remBreaksLeft = Math.max(0, breaksLeft - triggersUsed);
+            if (echoApplied) out.breakEchoApplied = true;
+            return;
+          }
+        }
+        // Generalized O(1) direct-HP/budget linear cycle jump for any B >= 1 on_break skills
+        // (including mixed hpCost > 0 && healPower > hpCost): net-heal skills only require
+        // hp > onBreakCycleNetHealPeak (never touching recoilFloor), while recoil skills require
+        // hp > max(1, recoilFloor) + onBreakCycleRecoilPeak; remaining edge cycles fall through.
+        if (
+          prof.onBreakPureRecoil &&
+          (prof.onBreakCycleNetDrop > 0 || prof.onBreakPureBudgetGain > 0) &&
+          hp <= safeBossMaxHp
+        ) {
+          const recoilFloor = hp >= hpFloor ? hpFloor : 1;
+          const recoilThreshold =
+            prof.onBreakCycleRecoilPeak > 0
+              ? Math.max(1, recoilFloor) + prof.onBreakCycleRecoilPeak
+              : 0;
+          const safeThreshold = Math.max(
+            recoilThreshold,
+            prof.onBreakCycleNetHealPeak - budget,
+          );
+          if (hp > safeThreshold) {
+            const fullHpCycles =
+              prof.onBreakCycleNetDrop > 0
+                ? Math.floor((hp - safeThreshold) / prof.onBreakCycleNetDrop)
+                : breakCount;
+            const fullBudgetCycles =
+              prof.onBreakCycleNetDrop === 0 && prof.onBreakPureBudgetGain > 0
+                ? budget < safeBossMaxHp
+                  ? Math.ceil((safeBossMaxHp - budget) / prof.onBreakPureBudgetGain)
+                  : prof.onBreakCycleHasEcho && !echoApplied
+                    ? 1
+                    : 0
+                : breakCount;
+            const skipCycles = Math.min(breakCount, fullHpCycles, fullBudgetCycles);
+            if (skipCycles > 0) {
+              hp -= skipCycles * prof.onBreakCycleNetDrop;
+              const rawGain = skipCycles * prof.onBreakPureBudgetGain;
+              if (rawGain > 0) {
+                budget = Math.min(safeBossMaxHp, budget + rawGain);
+                budgetGained = Math.min(safeBossMaxHp, budgetGained + rawGain);
+              }
+              triggersUsed = skipCycles;
+              if (prof.onBreakCycleHasEcho) echoApplied = true;
+            }
+          }
+        }
+        const onBreakRuns = prof.onBreakRuns;
+        for (let b = triggersUsed; b < breakCount; b += 1) {
+          const prevHp = hp;
+          const prevBudget = budget;
+          const prevEcho: boolean = echoApplied;
+          let spentRecoilBudget = false;
+          let minUnpaidGap = Infinity;
+          let cycleRawGain = 0;
+          let cycleCanLinearDrop = true;
+          let cycleMinMargin = Infinity;
+          for (const run of onBreakRuns) {
+            if (run.hpCost === 0) {
+              if (run.healPower > 0) {
+                cycleCanLinearDrop = false;
+                const gain = run.healPower * run.count;
+                budget = Math.min(safeBossMaxHp, budget + gain);
+                cycleRawGain = Math.min(safeBossMaxHp, cycleRawGain + gain);
+              }
+              if (run.hasEcho && !echoApplied) {
+                echoApplied = true;
+              }
+              continue;
+            }
+            if (run.healPower > run.hpCost) {
+              if (hp > run.hpCost || Math.min(safeBossMaxHp, hp + budget) > run.hpCost) {
+                cycleCanLinearDrop = false;
+                const gain = (run.healPower - run.hpCost) * run.count;
+                budget = Math.min(safeBossMaxHp, budget + gain);
+                cycleRawGain = Math.min(safeBossMaxHp, cycleRawGain + gain);
+                if (run.hasEcho && !echoApplied) {
+                  echoApplied = true;
+                }
+              } else {
+                const gap = run.hpCost - (hp + budget);
+                if (gap < minUnpaidGap) minUnpaidGap = gap;
+              }
+              continue;
+            }
+            if (run.count > 1 && run.healPower === 0 && hp > run.hpCost) {
+              const recoilFloor = hp >= hpFloor ? hpFloor : 1;
+              const stopFloor = Math.max(1, recoilFloor);
+              if (stopFloor > run.hpCost) {
+                const margin = hp - (stopFloor + run.hpCost * run.count);
+                if (margin < cycleMinMargin) cycleMinMargin = margin;
+                if (margin <= 0) cycleCanLinearDrop = false;
+                hp = Math.max(stopFloor, hp - run.hpCost * run.count);
+                if (run.hasEcho && !echoApplied) {
+                  echoApplied = true;
+                }
+                continue;
+              }
+            }
+            for (let r = 0; r < run.count; r += 1) {
+              let paid = true;
+              if (hp <= run.hpCost) {
+                const maxReachable = Math.min(safeBossMaxHp, hp + budget);
+                if (maxReachable <= run.hpCost) {
+                  paid = false;
+                  const gap = run.hpCost - (hp + budget);
+                  if (gap < minUnpaidGap) minUnpaidGap = gap;
+                } else {
+                  spentRecoilBudget = true;
+                  cycleCanLinearDrop = false;
+                  const need = run.hpCost + 1 - hp;
+                  hp += need;
+                  budget -= need;
+                }
+              }
+              if (paid) {
+                const recoilFloor = hp >= hpFloor ? hpFloor : 1;
+                const stopFloor = Math.max(1, recoilFloor);
+                const margin = hp - (stopFloor + run.hpCost);
+                if (margin < cycleMinMargin) cycleMinMargin = margin;
+                if (margin <= 0) cycleCanLinearDrop = false;
+                hp = Math.max(stopFloor, hp - run.hpCost);
+                if (run.healPower > 0) {
+                  if (hp + run.healPower >= safeBossMaxHp) cycleCanLinearDrop = false;
+                  hp = Math.min(safeBossMaxHp, hp + run.healPower);
+                }
+                if (run.hasEcho && !echoApplied) {
+                  echoApplied = true;
+                }
+              } else {
+                break;
+              }
+            }
+          }
+          if (cycleRawGain > 0) {
+            budgetGained = Math.min(safeBossMaxHp, budgetGained + cycleRawGain);
+          }
+          if (hp === prevHp && budget === prevBudget && echoApplied === prevEcho) {
+            if (cycleRawGain > 0 && budget >= safeBossMaxHp) {
+              const remCycles = breakCount - (b + 1);
+              if (remCycles > 0) {
+                budgetGained = Math.min(safeBossMaxHp, budgetGained + remCycles * cycleRawGain);
+              }
+            }
+            break;
+          }
+          triggersUsed += 1;
+          // Exact O(1) constant-drop recoil cycle jump: when hp drops strictly with unchanged
+          // budget and every executed recoil step stays strictly above stopFloor + hpCost
+          // (while any unaffordable skill stays unaffordable as hp decreases).
+          if (
+            cycleCanLinearDrop &&
+            hp < prevHp &&
+            budget === prevBudget &&
+            cycleMinMargin > 1 &&
+            Number.isFinite(cycleMinMargin)
+          ) {
+            const deltaHp = prevHp - hp;
+            const remCycles = breakCount - (b + 1);
+            const jump = Math.min(remCycles, Math.floor((cycleMinMargin - 1) / deltaHp));
+            if (jump > 0) {
+              hp -= jump * deltaHp;
+              triggersUsed += jump;
+              b += jump;
+            }
+          }
+          // Exact O(1) HP-fixed-point budget jump: when hp returned to prevHp without any
+          // recoil spending budget, paid net-heal skills remain paid as budget grows, and each
+          // unpaid skill stays unpaid while budget grows by <= its exact per-skill deficit gap.
+          if (hp === prevHp && !spentRecoilBudget && budget > prevBudget) {
+            const remCycles = breakCount - (b + 1);
+            if (remCycles > 0) {
+              const deltaBudget = budget - prevBudget;
+              if (minUnpaidGap === Infinity) {
+                if (budget < safeBossMaxHp) {
+                  const needed = Math.ceil((safeBossMaxHp - budget) / deltaBudget);
+                  const jump = Math.min(remCycles, needed);
+                  budget = Math.min(safeBossMaxHp, budget + jump * deltaBudget);
+                  triggersUsed += jump;
+                }
+                if (cycleRawGain > 0) {
+                  budgetGained = Math.min(safeBossMaxHp, budgetGained + remCycles * cycleRawGain);
+                }
+                break;
+              }
+              if (minUnpaidGap >= deltaBudget) {
+                const jump = Math.min(remCycles, Math.floor(minUnpaidGap / deltaBudget));
+                if (jump > 0) {
+                  budget = Math.min(safeBossMaxHp, budget + jump * deltaBudget);
+                  if (cycleRawGain > 0) {
+                    budgetGained = Math.min(safeBossMaxHp, budgetGained + jump * cycleRawGain);
+                  }
+                  triggersUsed += jump;
+                  b += jump;
+                }
+              }
+            } else {
+              break;
+            }
+          }
+        }
+        out.minHp = hp;
+        out.remBudget = budget;
+        if (budgetGained > 0) {
+          out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + budgetGained);
+        }
+        if (triggersUsed > 0) out.remBreaksLeft = Math.max(0, breaksLeft - triggersUsed);
+        if (echoApplied) out.breakEchoApplied = true;
+      };
+
+      const applyHitToSim = (
+        out: SimPhaseState,
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        opt: BossPassiveOpt | null,
+        allowBreakCascade: boolean,
+      ): boolean => {
+        if (opt === null) return true;
+        if (opt.hpCost === 0) {
+          if (opt.healPower > 0) {
+            if (opt.alwaysLegal) {
+              out.minHp = Math.min(safeBossMaxHp, out.minHp + opt.healPower);
+            } else {
+              out.remBudget = Math.min(safeBossMaxHp, out.remBudget + opt.healPower);
+              out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + opt.healPower);
+            }
+          }
+          if (allowBreakCascade) applyBreaksToSim(out, prof, hpFloor, opt.breakCap);
+          return true;
+        }
+        if (!applyRecoilToSim(out, opt.hpCost, opt.healPower, hpFloor)) return false;
+        if (allowBreakCascade) applyBreaksToSim(out, prof, hpFloor, opt.breakCap);
+        return true;
+      };
+
+      const simulatePhase = (
+        out: SimPhaseState,
+        startHp: number,
+        startBudget: number,
+        startBreaksLeft: number,
+        hpFloor: number,
+        prof: BossPhaseProfile,
+        actOpt: BossActiveOpt | null,
+        hitOpt: BossPassiveOpt | null,
+        runOrder: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit',
+        enterHitOpt: BossPassiveOpt | null,
+        runEnter: boolean,
+        runEot: boolean,
+        branchHasEcho: boolean,
+        postEotSummonHeal = 0,
+      ): SimPhaseState => {
+        out.minHp = startHp;
+        out.remBudget = startBudget;
+        out.remBreaksLeft = startBreaksLeft;
+        out.breakEchoApplied = false;
+        out.onEnterEcho = false;
+        out.feasible = false;
+
+        if (runEnter) {
+          if (enterHitOpt !== null && !applyHitToSim(out, prof, hpFloor, enterHitOpt, true)) {
+            return out;
+          }
+          for (const enterSk of prof.onEnterSkills) {
+            if (enterSk.hpCost === 0) {
+              if (enterSk.healPower > 0) {
+                if (enterSk.alwaysLegal) {
+                  out.minHp = Math.min(safeBossMaxHp, out.minHp + enterSk.healPower);
+                } else {
+                  out.remBudget = Math.min(safeBossMaxHp, out.remBudget + enterSk.healPower);
+                }
+              }
+              if (enterSk.hasEcho) out.onEnterEcho = true;
+              applyBreaksToSim(out, prof, hpFloor, enterSk.breakCap);
+            } else if (applyRecoilToSim(out, enterSk.hpCost, enterSk.healPower, hpFloor)) {
+              if (enterSk.hasEcho) out.onEnterEcho = true;
+              applyBreaksToSim(out, prof, hpFloor, enterSk.breakCap);
+            }
+          }
+        }
+        if (runOrder === 'hit_then_act') {
+          if (!applyHitToSim(out, prof, hpFloor, hitOpt, true)) return out;
+          if (actOpt !== null) {
+            if (!applyRecoilToSim(out, actOpt.hpCost, actOpt.healPower, hpFloor)) return out;
+            applyBreaksToSim(out, prof, hpFloor, actOpt.breakCap);
+          }
+        } else if (runOrder === 'eot_then_hit') {
+          if (actOpt !== null) {
+            if (!applyRecoilToSim(out, actOpt.hpCost, actOpt.healPower, hpFloor)) return out;
+            applyBreaksToSim(out, prof, hpFloor, actOpt.breakCap);
+          }
+        } else {
+          if (actOpt !== null) {
+            if (!applyRecoilToSim(out, actOpt.hpCost, actOpt.healPower, hpFloor)) return out;
+            applyBreaksToSim(out, prof, hpFloor, actOpt.breakCap);
+          }
+          if (!applyHitToSim(out, prof, hpFloor, hitOpt, true)) return out;
+        }
+        if (runEot) {
+          let eotEchoEarned = branchHasEcho;
+          for (const eotSk of prof.onTurnEndSkills) {
+            if (eotSk.hpCost === 0) {
+              if (eotSk.healPower > 0) {
+                if (eotSk.alwaysLegal) {
+                  out.minHp = Math.min(safeBossMaxHp, out.minHp + eotSk.healPower);
+                } else {
+                  out.remBudget = Math.min(safeBossMaxHp, out.remBudget + eotSk.healPower);
+                }
+              }
+              if (eotSk.hasEcho) eotEchoEarned = true;
+              applyBreaksToSim(out, prof, hpFloor, eotSk.breakCap);
+            } else if (applyRecoilToSim(out, eotSk.hpCost, eotSk.healPower, hpFloor)) {
+              if (eotSk.hasEcho) eotEchoEarned = true;
+              applyBreaksToSim(out, prof, hpFloor, eotSk.breakCap);
+            }
+          }
+          if (out.breakEchoApplied) {
+            eotEchoEarned = true;
+          }
+          if (eotEchoEarned) {
+            applyBreaksToSim(out, prof, hpFloor, 1);
+          }
+          // Summon `on_turn_end` executes at i >= 1 strictly AFTER Boss (i = 0) finishes its
+          // own `on_turn_end` and `dischargePendingEcho` (combat.ts:3621-3730), so its heal can
+          // only unlock a post-EOT depth-2 Boss `on_hit` (no depth-3 `on_break` cascade).
+          if (runOrder === 'eot_then_hit') {
+            if (postEotSummonHeal > 0) {
+              out.remBudget = Math.min(safeBossMaxHp, out.remBudget + postEotSummonHeal);
+            }
+            if (!applyHitToSim(out, prof, hpFloor, hitOpt, false)) return out;
+          }
+        }
+        out.feasible = true;
+        return out;
+      };
+
+      const p2Floor = p2ThresholdHp ?? 1;
+      const p3Floor = p3ThresholdHp ?? 1;
+      const p1EnterHitChoices: readonly (BossPassiveOpt | null)[] = partyCanEnterDmg
+        ? [null, ...p1Prof.onHitOptions]
+        : [null];
+      const p1UsesBreaks = p1Prof.onBreakHasEffect;
+      const p2UsesBreaks = p2Prof.onBreakHasEffect;
+      const p1EnterOnlyRes = simulatePhase(
+        p1Out,
+        safeBossMaxHp,
+        0,
+        p1UsesBreaks ? maxBreaks : 0,
+        p2Floor,
+        p1Prof,
+        null,
+        null,
+        'act_then_hit',
+        null,
+        true,
+        false,
+        false,
+      );
+      const p1EnterSoloP2 =
+        p1EnterOnlyRes.feasible &&
+        p2ThresholdHp !== null &&
+        p1ToP2Gap > 0 &&
+        p1EnterOnlyRes.minHp <= p2ThresholdHp;
+      if (
+        !isNonAdvancingBossEv &&
+        !hasT1ToP2BeforeP3 &&
+        !p1EnterSoloP2 &&
+        !(hadPossiblePartyReplacement && codexHasOnEnterDamage) &&
+        !partyCanEnterDmg
+      ) {
+        return false;
+      }
+      let hasLegalP3Branch = false;
+      // Evaluate mutually exclusive Turn-1 boss timelines (1 active skill, 1 EOT phase, 1 Turn-1 on_hit),
+      // factored by phase (Stage 1 P1 -> Stage 2 P2 -> Stage 3 P3 -> exact join) with exact mid-phase
+      // dominance & state deduplication so custom packs with many distinct active/on_hit/on_break skills
+      // run in O((A + H) * maxBreaks) instead of Cartesian O(A * H^2 * maxBreaks^2).
+      interface PhaseMidState {
+        hp: number;
+        budget: number;
+        maxExitBudget: number;
+        readonly remBreaksLeft: number;
+        readonly breaksUsed: number;
+        readonly flags: number;
+      }
+      interface P1ExitState {
+        readonly actInP1: boolean;
+        readonly hitInP1: boolean;
+        readonly p1Echo: boolean;
+        readonly p1SoloP2: boolean;
+        readonly d1Pos: number;
+        readonly remBudget: number;
+        readonly afterP1Breaks: number;
+        readonly isFullP1Cap: boolean;
+        minD1: number;
+      }
+      interface P2ExitState {
+        readonly p2Cap: number;
+        readonly breaksUsed: number;
+        readonly p2Echo: boolean;
+        readonly p2SoloP3: boolean;
+        readonly d2Pos: number;
+        readonly remBudget: number;
+        minD2: number;
+      }
+
+      const EMPTY_HP_COSTS: readonly number[] = [];
+      const MAX_PARETO_PER_META = 8;
+      const MAX_EXACT_PER_META = 16;
+
+      const pruneParetoBuckets = <T extends { readonly remBudget: number }>(
+        buckets: Map<number, T[]>,
+        getD: (item: T) => number,
+        makeMerged: (hiBudget: T, loD: T) => T,
+      ): T[] => {
+        const out: T[] = [];
+        for (const list of buckets.values()) {
+          if (list.length === 1) {
+            out.push(list[0]!);
+            continue;
+          }
+          list.sort((a, b) => b.remBudget - a.remBudget || getD(a) - getD(b));
+          const frontier: T[] = [];
+          let bestD = Infinity;
+          for (const item of list) {
+            const d = getD(item);
+            if (d < bestD) {
+              frontier.push(item);
+              bestD = d;
+            }
+          }
+          if (frontier.length <= MAX_PARETO_PER_META) {
+            for (const item of frontier) out.push(item);
+          } else {
+            // Conservatively merge contiguous Pareto chunks into MAX_PARETO_PER_META envelopes
+            // (max remBudget, min d within each slice) — zero false rejections.
+            const n = frontier.length;
+            for (let g = 0; g < MAX_PARETO_PER_META; g += 1) {
+              const start = Math.floor((g * n) / MAX_PARETO_PER_META);
+              const end = Math.floor(((g + 1) * n) / MAX_PARETO_PER_META) - 1;
+              out.push(
+                start === end ? frontier[start]! : makeMerged(frontier[start]!, frontier[end]!),
+              );
+            }
+          }
+        }
+        return out;
+      };
+
+      const collectPrunedMidStates = (
+        hpFloor: number,
+        remainingActionDrop: number,
+        prof: BossPhaseProfile,
+        allowRemainingBreaks: boolean,
+        nextStepThresholds: readonly number[] | null,
+        emit: (
+          push: (
+            hp: number,
+            budget: number,
+            maxExitBudget: number,
+            remBreaksLeft: number,
+            breaksUsed: number,
+            flags: number,
+          ) => void,
+        ) => void,
+        nextStepExtraBudget = 0,
+      ): PhaseMidState[] => {
+        const domMap = new Map<number, PhaseMidState>();
+        const domIntervalMap = new Map<string, PhaseMidState>();
+        const exactByHpMap = new Map<number, PhaseMidState>();
+        const exactBuckets = new Map<number, PhaseMidState[]>();
+        const outList: PhaseMidState[] = [];
+        const brkCycleCost = allowRemainingBreaks ? prof.onBreakSumHpCost : 0;
+        const floorWithBreaks = Math.max(1, hpFloor) + remainingActionDrop;
+        const push = (
+          hp: number,
+          budget: number,
+          rawMaxExitBudget: number,
+          remBreaksLeft: number,
+          breaksUsed: number,
+          flags: number,
+        ): void => {
+          const maxExitBudget = Math.min(budget, rawMaxExitBudget);
+          const meta = (remBreaksLeft << 9) | (breaksUsed << 3) | flags;
+          const hasRemainingBreakCost = remBreaksLeft > 0 && brkCycleCost > 0;
+          const breaksInvariantAboveFloor = hp >= hpFloor && hpFloor > prof.maxOnBreakHpCost;
+          if ((!hasRemainingBreakCost || breaksInvariantAboveFloor) && nextStepThresholds !== null) {
+            // Exact affordability-interval dominance for single remaining step:
+            // binary-search smallest threshold >= hp; if budget + extra cannot bridge that
+            // threshold, every hp in this interval has the exact same affordable subset & zero
+            // budget spend, and applyRecoilToSim (plus invariant breaks above hpFloor) is
+            // monotonically non-decreasing in hp.
+            let lo = 0;
+            let hi = nextStepThresholds.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >>> 1;
+              if (nextStepThresholds[mid]! < hp) {
+                lo = mid + 1;
+              } else {
+                hi = mid;
+              }
+            }
+            const canBridgeWithBudget =
+              lo < nextStepThresholds.length &&
+              nextStepThresholds[lo]! < Math.min(safeBossMaxHp, hp + budget + nextStepExtraBudget);
+            if (!canBridgeWithBudget) {
+              if (lo === nextStepThresholds.length) {
+                const domKey = budget * 32768 + meta;
+                const prev = domMap.get(domKey);
+                if (prev === undefined) {
+                  const st: PhaseMidState = {
+                    hp,
+                    budget,
+                    maxExitBudget,
+                    remBreaksLeft,
+                    breaksUsed,
+                    flags,
+                  };
+                  domMap.set(domKey, st);
+                  outList.push(st);
+                } else {
+                  if (hp < prev.hp) prev.hp = hp;
+                  if (maxExitBudget > prev.maxExitBudget) prev.maxExitBudget = maxExitBudget;
+                }
+              } else {
+                const ivKey = `${budget}|${lo}|${meta}`;
+                const prev = domIntervalMap.get(ivKey);
+                if (prev === undefined) {
+                  const st: PhaseMidState = {
+                    hp,
+                    budget,
+                    maxExitBudget,
+                    remBreaksLeft,
+                    breaksUsed,
+                    flags,
+                  };
+                  domIntervalMap.set(ivKey, st);
+                  outList.push(st);
+                } else {
+                  if (hp < prev.hp) prev.hp = hp;
+                  if (maxExitBudget > prev.maxExitBudget) prev.maxExitBudget = maxExitBudget;
+                }
+              }
+              return;
+            }
+          } else {
+            // Without remaining break cost, applyRecoilToSim is monotonic across hpFloor so
+            // hp > remainingActionDrop guarantees zero affordability failures / zero budget spend.
+            const safeDomThreshold = hasRemainingBreakCost
+              ? floorWithBreaks + remBreaksLeft * brkCycleCost
+              : remainingActionDrop;
+            if (hp > safeDomThreshold) {
+              const domKey = budget * 32768 + meta;
+              const prev = domMap.get(domKey);
+              if (prev === undefined) {
+                const st: PhaseMidState = {
+                  hp,
+                  budget,
+                  maxExitBudget,
+                  remBreaksLeft,
+                  breaksUsed,
+                  flags,
+                };
+                domMap.set(domKey, st);
+                outList.push(st);
+              } else {
+                if (hp < prev.hp) prev.hp = hp;
+                if (maxExitBudget > prev.maxExitBudget) prev.maxExitBudget = maxExitBudget;
+              }
+              return;
+            }
+          }
+          // Deduplicate exact states by (hp, meta, hpFloorSide) keeping max(budget, maxExitBudget),
+          // then bound per-(meta, hpFloorSide) bucket via conservative same-side envelope merging.
+          const bucketKey = (meta << 1) | (hp >= hpFloor ? 1 : 0);
+          const hpKey = hp * 65536 + bucketKey;
+          const prevExact = exactByHpMap.get(hpKey);
+          if (prevExact === undefined) {
+            const st: PhaseMidState = {
+              hp,
+              budget,
+              maxExitBudget,
+              remBreaksLeft,
+              breaksUsed,
+              flags,
+            };
+            exactByHpMap.set(hpKey, st);
+            let bucket = exactBuckets.get(bucketKey);
+            if (bucket === undefined) {
+              bucket = [];
+              exactBuckets.set(bucketKey, bucket);
+            }
+            bucket.push(st);
+          } else {
+            if (budget > prevExact.budget) prevExact.budget = budget;
+            if (maxExitBudget > prevExact.maxExitBudget) prevExact.maxExitBudget = maxExitBudget;
+          }
+        };
+        emit(push);
+        for (const list of exactBuckets.values()) {
+          if (list.length <= MAX_EXACT_PER_META) {
+            for (const st of list) outList.push(st);
+            continue;
+          }
+          list.sort((a, b) => a.hp - b.hp);
+          const n = list.length;
+          for (let g = 0; g < MAX_EXACT_PER_META; g += 1) {
+            const start = Math.floor((g * n) / MAX_EXACT_PER_META);
+            const end = Math.floor(((g + 1) * n) / MAX_EXACT_PER_META) - 1;
+            const first = list[start]!;
+            if (start === end) {
+              outList.push(first);
+              continue;
+            }
+            const hpLo = first.hp;
+            let maxBudget = first.budget;
+            let maxExitBudget = first.maxExitBudget;
+            let maxReach = Math.min(safeBossMaxHp, hpLo + first.budget);
+            for (let k = start + 1; k <= end; k += 1) {
+              const item = list[k]!;
+              if (item.budget > maxBudget) maxBudget = item.budget;
+              if (item.maxExitBudget > maxExitBudget) maxExitBudget = item.maxExitBudget;
+              const reach = Math.min(safeBossMaxHp, item.hp + item.budget);
+              if (reach > maxReach) maxReach = reach;
+            }
+            // Within-phase envelope keeps hpLo (never inflates d1/d2) and conservative intra-phase
+            // budget covering maxReach, while maxExitBudget strictly clamps any synthetic delta
+            // before leaving this phase.
+            const envBudget = Math.min(safeBossMaxHp, Math.max(maxBudget, maxReach - hpLo));
+            outList.push({
+              hp: hpLo,
+              budget: envBudget,
+              maxExitBudget,
+              remBreaksLeft: first.remBreaksLeft,
+              breaksUsed: first.breaksUsed,
+              flags: first.flags,
+            });
+          }
+        }
+        return outList;
+      };
+
+      const applyEotToSim = (
+        out: SimPhaseState,
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        branchHasEcho: boolean,
+      ): void => {
+        let eotEchoEarned = branchHasEcho;
+        for (const eotSk of prof.onTurnEndSkills) {
+          if (eotSk.hpCost === 0) {
+            if (eotSk.healPower > 0) {
+              if (eotSk.alwaysLegal) {
+                out.minHp = Math.min(safeBossMaxHp, out.minHp + eotSk.healPower);
+              } else {
+                out.remBudget = Math.min(safeBossMaxHp, out.remBudget + eotSk.healPower);
+                out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + eotSk.healPower);
+              }
+            }
+            if (eotSk.hasEcho) eotEchoEarned = true;
+            applyBreaksToSim(out, prof, hpFloor, eotSk.breakCap);
+          } else if (applyRecoilToSim(out, eotSk.hpCost, eotSk.healPower, hpFloor)) {
+            if (eotSk.hasEcho) eotEchoEarned = true;
+            applyBreaksToSim(out, prof, hpFloor, eotSk.breakCap);
+          }
+        }
+        if (out.breakEchoApplied) {
+          eotEchoEarned = true;
+        }
+        if (eotEchoEarned) {
+          applyBreaksToSim(out, prof, hpFloor, 1);
+        }
+      };
+
+      let phaseCapHitZeroBreaks = false;
+
+      const stepActStates = (
+        states: readonly PhaseMidState[],
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        remainingActionDropAfter: number,
+        keepBreakEcho: boolean,
+        allowRemainingBreaksAfter: boolean,
+        nextStepThresholds: readonly number[] | null,
+        nextStepExtraBudget = 0,
+      ): PhaseMidState[] =>
+        collectPrunedMidStates(
+          hpFloor,
+          remainingActionDropAfter,
+          prof,
+          allowRemainingBreaksAfter,
+          nextStepThresholds,
+          (push) => {
+            for (const s of states) {
+              for (const actOpt of prof.activeOptions) {
+                p1Out.minHp = s.hp;
+                p1Out.remBudget = s.budget;
+                p1Out.budgetGained = 0;
+                p1Out.remBreaksLeft = s.remBreaksLeft;
+                p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+                if (!applyRecoilToSim(p1Out, actOpt.hpCost, actOpt.healPower, hpFloor)) {
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  continue;
+                }
+                applyBreaksToSim(p1Out, prof, hpFloor, actOpt.breakCap);
+                if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+                const nextFlags =
+                  (s.flags & ~2) |
+                  (actOpt.hasEcho ? 1 : 0) |
+                  (keepBreakEcho && p1Out.breakEchoApplied ? 2 : 0);
+                const nextMaxExitBudget = Math.min(
+                  p1Out.remBudget,
+                  s.maxExitBudget + p1Out.budgetGained,
+                );
+                push(
+                  p1Out.minHp,
+                  p1Out.remBudget,
+                  nextMaxExitBudget,
+                  p1Out.remBreaksLeft,
+                  nextBreaksUsed,
+                  nextFlags,
+                );
+              }
+            }
+          },
+          nextStepExtraBudget,
+        );
+
+      const stepHitStates = (
+        states: readonly PhaseMidState[],
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        hitChoices: readonly (BossPassiveOpt | null)[],
+        allowBreakCascade: boolean,
+        remainingActionDropAfter: number,
+        keepBreakEcho: boolean,
+        addHitEcho: boolean,
+        allowRemainingBreaksAfter: boolean,
+        nextStepThresholds: readonly number[] | null,
+      ): PhaseMidState[] =>
+        collectPrunedMidStates(
+          hpFloor,
+          remainingActionDropAfter,
+          prof,
+          allowRemainingBreaksAfter,
+          nextStepThresholds,
+          (push) => {
+            for (const s of states) {
+              for (const hitOpt of hitChoices) {
+                p1Out.minHp = s.hp;
+                p1Out.remBudget = s.budget;
+                p1Out.budgetGained = 0;
+                p1Out.remBreaksLeft = s.remBreaksLeft;
+                p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+                if (!applyHitToSim(p1Out, prof, hpFloor, hitOpt, allowBreakCascade)) {
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  continue;
+                }
+                if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+                const nextFlags =
+                  (s.flags & ~2) |
+                  (addHitEcho && (hitOpt?.hasEcho ?? false) ? 1 : 0) |
+                  (keepBreakEcho && p1Out.breakEchoApplied ? 2 : 0);
+                const nextMaxExitBudget = Math.min(
+                  p1Out.remBudget,
+                  s.maxExitBudget + p1Out.budgetGained,
+                );
+                push(
+                  p1Out.minHp,
+                  p1Out.remBudget,
+                  nextMaxExitBudget,
+                  p1Out.remBreaksLeft,
+                  nextBreaksUsed,
+                  nextFlags,
+                );
+              }
+            }
+          },
+        );
+
+      // Stage 1 (P1): precompute minimal-d1 exit states across all 4 (actInP1, hitInP1) modes,
+      // iterating p1Cap with exact global saturation exit once no path reaches remBreaksLeft === 0.
+      const p1SplitBreaksPossible =
+        p1UsesBreaks && (p2UsesBreaks || p3Prof.onBreakHasEffect);
+      const p1CapStart = p1SplitBreaksPossible ? 0 : p1UsesBreaks ? maxBreaks : 0;
+      const p1CapEnd = p1UsesBreaks ? maxBreaks : 0;
+      const hasExactPhaseThresholds = p2ThresholdHp !== null && p3ThresholdHp !== null;
+      const p1ExitMap = new Map<number, P1ExitState>();
+      const p1ExitByMeta = new Map<number, P1ExitState[]>();
+      const p1HitChoicesAll: readonly (BossPassiveOpt | null)[] = [null, ...p1Prof.onHitOptions];
+
+      const recordP1ExitWithFullCap = (
+        actInP1: boolean,
+        hitInP1: boolean,
+        hp: number,
+        budget: number,
+        breaksUsed: number,
+        flags: number,
+        isFullP1Cap: boolean,
+      ): void => {
+        const p1PlayerHit = hitInP1 || (flags & 4) !== 0;
+        const p1SoloP2 =
+          !p1PlayerHit &&
+          p2ThresholdHp !== null &&
+          p1ToP2Gap > 0 &&
+          hp <= p2ThresholdHp;
+        if (!isNonAdvancingBossEv && !hasBossDamageBeforeP2 && !p1SoloP2) {
+          return;
+        }
+        const d1Raw = p2ThresholdHp !== null ? Math.max(0, hp - p2ThresholdHp) : 0;
+        const d1 = p1PlayerHit ? Math.max(1, d1Raw) : d1Raw;
+        if (hasExactPhaseThresholds && d1 > dmgDealtNow) {
+          return;
+        }
+        const afterP1Breaks = Math.max(0, maxBreaks - breaksUsed);
+        const p1Echo = (flags & 1) !== 0;
+        const d1Pos = d1 > 0 ? 1 : 0;
+        const meta =
+          (afterP1Breaks << 6) |
+          (actInP1 ? 32 : 0) |
+          (hitInP1 ? 16 : 0) |
+          (p1Echo ? 8 : 0) |
+          (p1SoloP2 ? 4 : 0) |
+          (d1Pos << 1) |
+          (isFullP1Cap ? 1 : 0);
+        const key = budget * 4096 + meta;
+        const prev = p1ExitMap.get(key);
+        if (prev === undefined) {
+          const entry: P1ExitState = {
+            actInP1,
+            hitInP1,
+            p1Echo,
+            p1SoloP2,
+            d1Pos,
+            remBudget: budget,
+            afterP1Breaks,
+            isFullP1Cap,
+            minD1: d1,
+          };
+          p1ExitMap.set(key, entry);
+          let bucket = p1ExitByMeta.get(meta);
+          if (bucket === undefined) {
+            bucket = [];
+            p1ExitByMeta.set(meta, bucket);
+          }
+          bucket.push(entry);
+        } else if (d1 < prev.minD1) {
+          prev.minD1 = d1;
+        }
+      };
+
+      for (let p1Cap = p1CapStart; p1Cap <= p1CapEnd; p1Cap += 1) {
+        phaseCapHitZeroBreaks = p1Cap === 0;
+        const capExitMap = new Map<
+          number,
+          {
+            readonly actInP1: boolean;
+            readonly hitInP1: boolean;
+            hp: number;
+            readonly budget: number;
+            readonly breaksUsed: number;
+            readonly flags: number;
+          }
+        >();
+        const pushCapExit = (
+          actInP1: boolean,
+          hitInP1: boolean,
+          hp: number,
+          budget: number,
+          breaksUsed: number,
+          remBreaksLeft: number,
+          flags: number,
+        ): void => {
+          if (remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+          const capMeta =
+            (breaksUsed << 5) | (flags << 2) | (actInP1 ? 2 : 0) | (hitInP1 ? 1 : 0);
+          const capKey = budget * 2048 + capMeta;
+          const prev = capExitMap.get(capKey);
+          if (prev === undefined) {
+            capExitMap.set(capKey, { actInP1, hitInP1, hp, budget, breaksUsed, flags });
+          } else if (hp < prev.hp) {
+            prev.hp = hp;
+          }
+        };
+
+        const p1PostEnterStates = collectPrunedMidStates(
+          p2Floor,
+          p1Prof.maxActiveHpCost + p1Prof.maxOnHitHpCost,
+          p1Prof,
+          true,
+          null,
+          (push) => {
+            for (const enterHitOpt of p1EnterHitChoices) {
+              const enterHitFlag = enterHitOpt !== null ? 4 : 0;
+              const enterHitEchoFlag = enterHitOpt?.hasEcho === true ? 1 : 0;
+              p1Out.minHp = safeBossMaxHp;
+              p1Out.remBudget = nonSummonAddsHealMax;
+              p1Out.budgetGained = 0;
+              p1Out.remBreaksLeft = p1Cap;
+              p1Out.breakEchoApplied = false;
+              p1Out.onEnterEcho = false;
+              if (
+                enterHitOpt !== null &&
+                !applyHitToSim(p1Out, p1Prof, p2Floor, enterHitOpt, true)
+              ) {
+                if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                continue;
+              }
+              for (const enterSk of p1Prof.onEnterSkills) {
+                if (enterSk.hpCost === 0) {
+                  if (enterSk.healPower > 0) {
+                    if (enterSk.alwaysLegal) {
+                      p1Out.minHp = Math.min(safeBossMaxHp, p1Out.minHp + enterSk.healPower);
+                    } else {
+                      p1Out.remBudget = Math.min(
+                        safeBossMaxHp,
+                        p1Out.remBudget + enterSk.healPower,
+                      );
+                    }
+                  }
+                  if (enterSk.hasEcho) p1Out.onEnterEcho = true;
+                  applyBreaksToSim(p1Out, p1Prof, p2Floor, enterSk.breakCap);
+                } else if (applyRecoilToSim(p1Out, enterSk.hpCost, enterSk.healPower, p2Floor)) {
+                  if (enterSk.hasEcho) p1Out.onEnterEcho = true;
+                  applyBreaksToSim(p1Out, p1Prof, p2Floor, enterSk.breakCap);
+                }
+              }
+              if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+              const breaksUsed = p1Cap - p1Out.remBreaksLeft;
+              const flags = enterHitFlag | enterHitEchoFlag | (p1Out.onEnterEcho ? 1 : 0);
+              push(
+                p1Out.minHp,
+                p1Out.remBudget,
+                p1Out.remBudget,
+                p1Out.remBreaksLeft,
+                breaksUsed,
+                flags,
+              );
+            }
+          },
+        );
+
+        for (const s of p1PostEnterStates) {
+          pushCapExit(false, false, s.hp, s.maxExitBudget, s.breaksUsed, s.remBreaksLeft, s.flags);
+        }
+        const p1AfterActStates = stepActStates(
+          p1PostEnterStates,
+          p1Prof,
+          p2Floor,
+          p1Prof.maxOnHitHpCost,
+          false,
+          true,
+          p1Prof.onHitHpCosts,
+        );
+        for (const s of p1AfterActStates) {
+          pushCapExit(true, false, s.hp, s.maxExitBudget, s.breaksUsed, s.remBreaksLeft, s.flags);
+        }
+        const p1AfterHitStates = stepHitStates(
+          p1PostEnterStates,
+          p1Prof,
+          p2Floor,
+          p1HitChoicesAll,
+          true,
+          p1Prof.maxActiveHpCost,
+          false,
+          true,
+          true,
+          p1Prof.activeHpCosts,
+        );
+        for (const s of p1AfterHitStates) {
+          pushCapExit(false, true, s.hp, s.maxExitBudget, s.breaksUsed, s.remBreaksLeft, s.flags);
+        }
+        for (const s of p1AfterActStates) {
+          for (const hitOpt of p1HitChoicesAll) {
+            p1Out.minHp = s.hp;
+            p1Out.remBudget = s.budget;
+            p1Out.budgetGained = 0;
+            p1Out.remBreaksLeft = s.remBreaksLeft;
+            p1Out.breakEchoApplied = false;
+            if (!applyHitToSim(p1Out, p1Prof, p2Floor, hitOpt, true)) {
+              if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+              continue;
+            }
+            const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+            const nextFlags = s.flags | (hitOpt?.hasEcho === true ? 1 : 0);
+            const exitBudget = Math.min(p1Out.remBudget, s.maxExitBudget + p1Out.budgetGained);
+            pushCapExit(
+              true,
+              true,
+              p1Out.minHp,
+              exitBudget,
+              nextBreaksUsed,
+              p1Out.remBreaksLeft,
+              nextFlags,
+            );
+          }
+        }
+        for (const s of p1AfterHitStates) {
+          for (const actOpt of p1Prof.activeOptions) {
+            p1Out.minHp = s.hp;
+            p1Out.remBudget = s.budget;
+            p1Out.budgetGained = 0;
+            p1Out.remBreaksLeft = s.remBreaksLeft;
+            p1Out.breakEchoApplied = false;
+            if (!applyRecoilToSim(p1Out, actOpt.hpCost, actOpt.healPower, p2Floor)) {
+              if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+              continue;
+            }
+            applyBreaksToSim(p1Out, p1Prof, p2Floor, actOpt.breakCap);
+            const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+            const nextFlags = s.flags | (actOpt.hasEcho ? 1 : 0);
+            const exitBudget = Math.min(p1Out.remBudget, s.maxExitBudget + p1Out.budgetGained);
+            pushCapExit(
+              true,
+              true,
+              p1Out.minHp,
+              exitBudget,
+              nextBreaksUsed,
+              p1Out.remBreaksLeft,
+              nextFlags,
+            );
+          }
+        }
+        const saturatedForAllHigherCaps = p1Cap > p1CapStart && !phaseCapHitZeroBreaks;
+        const isFullCap = p1Cap === p1CapEnd || saturatedForAllHigherCaps;
+        for (const ex of capExitMap.values()) {
+          recordP1ExitWithFullCap(
+            ex.actInP1,
+            ex.hitInP1,
+            ex.hp,
+            ex.budget,
+            ex.breaksUsed,
+            ex.flags,
+            isFullCap,
+          );
+        }
+        if (saturatedForAllHigherCaps) break;
+      }
+      const p1ExitList = pruneParetoBuckets(
+        p1ExitByMeta,
+        (e) => e.minD1,
+        (hi, lo) => ({ ...hi, minD1: lo.minD1 }),
+      );
+
+      // Stage 2 (P2) memoized transition builder per (p2StartBudget, p2EotSummonHeal, actInP2, hitInP2, eotInP2, p1Echo),
+      // iterating p2Cap with exact global saturation exit and indexing directly by p2Cap (0..p2CapUpper).
+      const p2StartHp = p2ThresholdHp ?? safeBossMaxHp;
+      const p2CapUpper = p2UsesBreaks ? maxBreaks : 0;
+      const p2HitChoicesAll: readonly (BossPassiveOpt | null)[] = [null, ...p2Prof.onHitOptions];
+      const p2EotHitChoices: readonly BossPassiveOpt[] = p2Prof.onHitOptions.filter(
+        (opt) => opt.hpCost > 0,
+      );
+      interface P2CapCacheEntry {
+        readonly byCap: (readonly P2ExitState[])[];
+        computedUpTo: number;
+      }
+      const p2Cache = new Map<string, P2CapCacheEntry>();
+
+      const getP2ExitsByCap = (
+        p2StartBudget: number,
+        p2EotSummonHeal: number,
+        actInP2: boolean,
+        hitInP2: boolean,
+        eotInP2: boolean,
+        p1EchoForEot: boolean,
+        maxCapNeeded: number,
+      ): readonly (readonly P2ExitState[])[] => {
+        const targetCap = Math.min(p2CapUpper, Math.max(0, maxCapNeeded));
+        const effP1Echo = eotInP2 && p1EchoForEot;
+        const allowEotThenHit =
+          eotInP2 &&
+          hitInP2 &&
+          partyHasOnHitDamage &&
+          hasSummonEotCounter &&
+          p2EotHitChoices.length > 0;
+        const effPostEotHeal = allowEotThenHit ? p2EotSummonHeal : 0;
+        const cacheKey = `${p2StartBudget}|${effPostEotHeal}|${actInP2 ? 1 : 0}|${hitInP2 ? 1 : 0}|${eotInP2 ? 1 : 0}|${effP1Echo ? 1 : 0}`;
+        let entry = p2Cache.get(cacheKey);
+        if (entry !== undefined && entry.computedUpTo >= targetCap) return entry.byCap;
+        if (entry === undefined) {
+          entry = { byCap: new Array(p2CapUpper + 1), computedUpTo: -1 };
+          p2Cache.set(cacheKey, entry);
+        }
+        const byCap = entry.byCap;
+
+        const eotDrop = eotInP2 ? p2Prof.onTurnEndSumHpCost : 0;
+        const p2EotNextThresholds =
+          !eotInP2 || p2Prof.onTurnEndSkills.length === 0 ? EMPTY_HP_COSTS : null;
+
+        for (let p2Cap = entry.computedUpTo + 1; p2Cap <= targetCap; p2Cap += 1) {
+          phaseCapHitZeroBreaks = p2Cap === 0;
+          const initStates: readonly PhaseMidState[] = [
+            {
+              hp: p2StartHp,
+              budget: p2StartBudget,
+              maxExitBudget: p2StartBudget,
+              remBreaksLeft: p2Cap,
+              breaksUsed: 0,
+              flags: 0,
+            },
+          ];
+
+          const p2ExitMap = new Map<number, P2ExitState>();
+          const p2ExitByMeta = new Map<number, P2ExitState[]>();
+          const recordP2Exit = (
+            hp: number,
+            budget: number,
+            breaksUsed: number,
+            remBreaksLeft: number,
+            p2Echo: boolean,
+          ): void => {
+            if (remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+            const p2SoloP3 =
+              !hitInP2 &&
+              p3ThresholdHp !== null &&
+              p2ToP3Gap > 0 &&
+              hp <= p3ThresholdHp;
+            if (!isNonAdvancingBossEv && !hasBossDamageInP2BeforeP3 && !p2SoloP3) {
+              return;
+            }
+            const d2Raw = p3ThresholdHp !== null ? Math.max(0, hp - p3ThresholdHp) : 0;
+            const d2 = hitInP2 ? Math.max(1, d2Raw) : d2Raw;
+            if (hasExactPhaseThresholds && d2 > dmgDealtNow) {
+              return;
+            }
+            const d2Pos = d2 > 0 ? 1 : 0;
+            const outP2Echo = !eotInP2 && p2Echo;
+            const meta =
+              (breaksUsed << 3) |
+              (outP2Echo ? 4 : 0) |
+              (p2SoloP3 ? 2 : 0) |
+              d2Pos;
+            const key = budget * 512 + meta;
+            const prev = p2ExitMap.get(key);
+            if (prev === undefined) {
+              const entry: P2ExitState = {
+                p2Cap,
+                breaksUsed,
+                p2Echo: outP2Echo,
+                p2SoloP3,
+                d2Pos,
+                remBudget: budget,
+                minD2: d2,
+              };
+              p2ExitMap.set(key, entry);
+              let bucket = p2ExitByMeta.get(meta);
+              if (bucket === undefined) {
+                bucket = [];
+                p2ExitByMeta.set(meta, bucket);
+              }
+              bucket.push(entry);
+            } else if (d2 < prev.minD2) {
+              prev.minD2 = d2;
+            }
+          };
+
+          const finalizeNormalP2States = (states: readonly PhaseMidState[]): void => {
+            for (const s of states) {
+              if (!eotInP2) {
+                recordP2Exit(
+                  s.hp,
+                  s.maxExitBudget,
+                  s.breaksUsed,
+                  s.remBreaksLeft,
+                  (s.flags & 1) !== 0,
+                );
+                continue;
+              }
+              p1Out.minHp = s.hp;
+              p1Out.remBudget = s.budget;
+              p1Out.budgetGained = 0;
+              p1Out.remBreaksLeft = s.remBreaksLeft;
+              p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+              applyEotToSim(p1Out, p2Prof, p3Floor, effP1Echo || (s.flags & 1) !== 0);
+              const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+              const exitBudget = Math.min(p1Out.remBudget, s.maxExitBudget + p1Out.budgetGained);
+              recordP2Exit(
+                p1Out.minHp,
+                exitBudget,
+                nextBreaksUsed,
+                p1Out.remBreaksLeft,
+                false,
+              );
+            }
+          };
+
+          let afterActForP2: readonly PhaseMidState[] = initStates;
+          if (actInP2 && hitInP2) {
+            afterActForP2 = stepActStates(
+              initStates,
+              p2Prof,
+              p3Floor,
+              p2Prof.maxOnHitHpCost + eotDrop,
+              eotInP2,
+              true,
+              eotDrop === 0 ? p2Prof.onHitHpCosts : null,
+              allowEotThenHit
+                ? Math.min(
+                    safeBossMaxHp,
+                    effPostEotHeal +
+                      p2Prof.onTurnEndSumHealPower +
+                      (p2Cap > 0 ? p2Cap * p2Prof.onBreakPureBudgetGain : 0),
+                  )
+                : 0,
+            );
+            const afterActThenHit = stepHitStates(
+              afterActForP2,
+              p2Prof,
+              p3Floor,
+              p2HitChoicesAll,
+              true,
+              eotDrop,
+              eotInP2,
+              true,
+              true,
+              p2EotNextThresholds,
+            );
+            finalizeNormalP2States(afterActThenHit);
+
+            const afterHit = stepHitStates(
+              initStates,
+              p2Prof,
+              p3Floor,
+              p2HitChoicesAll,
+              true,
+              p2Prof.maxActiveHpCost + eotDrop,
+              eotInP2,
+              true,
+              true,
+              eotDrop === 0 ? p2Prof.activeHpCosts : null,
+            );
+            const afterHitThenAct = stepActStates(
+              afterHit,
+              p2Prof,
+              p3Floor,
+              eotDrop,
+              eotInP2,
+              true,
+              p2EotNextThresholds,
+            );
+            finalizeNormalP2States(afterHitThenAct);
+          } else if (actInP2) {
+            afterActForP2 = stepActStates(
+              initStates,
+              p2Prof,
+              p3Floor,
+              eotDrop,
+              eotInP2,
+              true,
+              p2EotNextThresholds,
+            );
+            finalizeNormalP2States(afterActForP2);
+          } else if (hitInP2) {
+            const afterHit = stepHitStates(
+              initStates,
+              p2Prof,
+              p3Floor,
+              p2HitChoicesAll,
+              true,
+              eotDrop,
+              eotInP2,
+              true,
+              true,
+              p2EotNextThresholds,
+            );
+            finalizeNormalP2States(afterHit);
+          } else {
+            finalizeNormalP2States(initStates);
+          }
+
+          if (allowEotThenHit) {
+            const postEotStates = collectPrunedMidStates(
+              p3Floor,
+              p2Prof.maxOnHitHpCost,
+              p2Prof,
+              false,
+              p2Prof.onHitHpCosts,
+              (push) => {
+                for (const s of afterActForP2) {
+                  p1Out.minHp = s.hp;
+                  p1Out.remBudget = s.budget;
+                  p1Out.budgetGained = 0;
+                  p1Out.remBreaksLeft = s.remBreaksLeft;
+                  p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+                  applyEotToSim(p1Out, p2Prof, p3Floor, effP1Echo || (s.flags & 1) !== 0);
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+                  const nextBudget =
+                    effPostEotHeal > 0
+                      ? Math.min(safeBossMaxHp, p1Out.remBudget + effPostEotHeal)
+                      : p1Out.remBudget;
+                  const nextMaxExitBudget = Math.min(
+                    nextBudget,
+                    s.maxExitBudget + p1Out.budgetGained + effPostEotHeal,
+                  );
+                  push(
+                    p1Out.minHp,
+                    nextBudget,
+                    nextMaxExitBudget,
+                    p1Out.remBreaksLeft,
+                    nextBreaksUsed,
+                    0,
+                  );
+                }
+              },
+            );
+            for (const s of postEotStates) {
+              for (const hitOpt of p2EotHitChoices) {
+                p1Out.minHp = s.hp;
+                p1Out.remBudget = s.budget;
+                p1Out.budgetGained = 0;
+                p1Out.remBreaksLeft = s.remBreaksLeft;
+                p1Out.breakEchoApplied = false;
+                if (!applyHitToSim(p1Out, p2Prof, p3Floor, hitOpt, false)) {
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  continue;
+                }
+                const exitBudget = Math.min(p1Out.remBudget, s.maxExitBudget + p1Out.budgetGained);
+                recordP2Exit(p1Out.minHp, exitBudget, s.breaksUsed, s.remBreaksLeft, false);
+              }
+            }
+          }
+
+          const prunedCap = pruneParetoBuckets(
+            p2ExitByMeta,
+            (e) => e.minD2,
+            (hi, lo) => ({ ...hi, minD2: lo.minD2 }),
+          );
+          byCap[p2Cap] = prunedCap;
+          entry.computedUpTo = p2Cap;
+          if (p2Cap > 0 && !phaseCapHitZeroBreaks) {
+            for (let c = p2Cap + 1; c <= p2CapUpper; c += 1) {
+              byCap[c] = prunedCap;
+            }
+            entry.computedUpTo = p2CapUpper;
+            break;
+          }
+        }
+        return byCap;
+      };
+
+      // Stage 3 (P3) memoized min-HP table per (p3StartBudget, p3EotSummonHeal, actInP3, hitInP3, priorEcho) -> Int32Array[p3Cap],
+      // iterating p3Cap with exact global saturation exit.
+      const p3StartHp = p3ThresholdHp ?? safeBossMaxHp;
+      const p3CapUpper = p3Prof.onBreakHasEffect ? maxBreaks : 0;
+      const p3HitChoicesAll: readonly (BossPassiveOpt | null)[] = [null, ...p3Prof.onHitOptions];
+      const p3EotHitChoices: readonly BossPassiveOpt[] = p3Prof.onHitOptions.filter(
+        (opt) => opt.hpCost > 0,
+      );
+      interface P3CapCacheEntry {
+        readonly minHpByCap: Int32Array;
+        computedUpTo: number;
+      }
+      const p3Cache = new Map<string, P3CapCacheEntry>();
+
+      const getP3MinHpTable = (
+        p3StartBudget: number,
+        p3EotSummonHeal: number,
+        actInP3: boolean,
+        hitInP3: boolean,
+        priorEcho: boolean,
+        maxCapNeeded: number,
+      ): Int32Array => {
+        const targetCap = Math.min(p3CapUpper, Math.max(0, maxCapNeeded));
+        const allowEotThenHit =
+          hitInP3 && partyHasOnHitDamage && hasSummonEotCounter && p3EotHitChoices.length > 0;
+        const effPostEotHeal = allowEotThenHit ? p3EotSummonHeal : 0;
+        const cacheKey = `${p3StartBudget}|${effPostEotHeal}|${actInP3 ? 1 : 0}|${hitInP3 ? 1 : 0}|${priorEcho ? 1 : 0}`;
+        let entry = p3Cache.get(cacheKey);
+        if (entry !== undefined && entry.computedUpTo >= targetCap) return entry.minHpByCap;
+        if (entry === undefined) {
+          const minHpByCap = new Int32Array(p3CapUpper + 1);
+          minHpByCap.fill(-1);
+          entry = { minHpByCap, computedUpTo: -1 };
+          p3Cache.set(cacheKey, entry);
+        }
+        const minHpByCap = entry.minHpByCap;
+        const eotDrop = p3Prof.onTurnEndSumHpCost;
+        const p3EotNextThresholds = p3Prof.onTurnEndSkills.length === 0 ? EMPTY_HP_COSTS : null;
+
+        for (let p3Cap = entry.computedUpTo + 1; p3Cap <= targetCap; p3Cap += 1) {
+          phaseCapHitZeroBreaks = p3Cap === 0;
+          let capMinHp = -1;
+          const recordCapHp = (hp: number, remBreaksLeft: number): void => {
+            if (remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+            if (capMinHp === -1 || hp < capMinHp) {
+              capMinHp = hp;
+            }
+          };
+
+          const initStates: readonly PhaseMidState[] = [
+            {
+              hp: p3StartHp,
+              budget: p3StartBudget,
+              maxExitBudget: p3StartBudget,
+              remBreaksLeft: p3Cap,
+              breaksUsed: 0,
+              flags: 0,
+            },
+          ];
+          const finalizeNormalP3States = (states: readonly PhaseMidState[]): void => {
+            for (const s of states) {
+              p1Out.minHp = s.hp;
+              p1Out.remBudget = s.budget;
+              p1Out.budgetGained = 0;
+              p1Out.remBreaksLeft = s.remBreaksLeft;
+              p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+              applyEotToSim(p1Out, p3Prof, 1, priorEcho || (s.flags & 1) !== 0);
+              recordCapHp(p1Out.minHp, p1Out.remBreaksLeft);
+            }
+          };
+
+          let afterActForP3: readonly PhaseMidState[] = initStates;
+          if (actInP3 && hitInP3) {
+            afterActForP3 = stepActStates(
+              initStates,
+              p3Prof,
+              1,
+              p3Prof.maxOnHitHpCost + eotDrop,
+              true,
+              true,
+              eotDrop === 0 ? p3Prof.onHitHpCosts : null,
+              allowEotThenHit
+                ? Math.min(
+                    safeBossMaxHp,
+                    effPostEotHeal +
+                      p3Prof.onTurnEndSumHealPower +
+                      (p3Cap > 0 ? p3Cap * p3Prof.onBreakPureBudgetGain : 0),
+                  )
+                : 0,
+            );
+            const afterActThenHit = stepHitStates(
+              afterActForP3,
+              p3Prof,
+              1,
+              p3HitChoicesAll,
+              true,
+              eotDrop,
+              true,
+              true,
+              true,
+              p3EotNextThresholds,
+            );
+            finalizeNormalP3States(afterActThenHit);
+
+            const afterHit = stepHitStates(
+              initStates,
+              p3Prof,
+              1,
+              p3HitChoicesAll,
+              true,
+              p3Prof.maxActiveHpCost + eotDrop,
+              true,
+              true,
+              true,
+              eotDrop === 0 ? p3Prof.activeHpCosts : null,
+            );
+            const afterHitThenAct = stepActStates(
+              afterHit,
+              p3Prof,
+              1,
+              eotDrop,
+              true,
+              true,
+              p3EotNextThresholds,
+            );
+            finalizeNormalP3States(afterHitThenAct);
+          } else if (actInP3) {
+            afterActForP3 = stepActStates(
+              initStates,
+              p3Prof,
+              1,
+              eotDrop,
+              true,
+              true,
+              p3EotNextThresholds,
+            );
+            finalizeNormalP3States(afterActForP3);
+          } else if (hitInP3) {
+            const afterHit = stepHitStates(
+              initStates,
+              p3Prof,
+              1,
+              p3HitChoicesAll,
+              true,
+              eotDrop,
+              true,
+              true,
+              true,
+              p3EotNextThresholds,
+            );
+            finalizeNormalP3States(afterHit);
+          } else {
+            finalizeNormalP3States(initStates);
+          }
+
+          if (allowEotThenHit) {
+            const postEotStates = collectPrunedMidStates(
+              1,
+              p3Prof.maxOnHitHpCost,
+              p3Prof,
+              false,
+              p3Prof.onHitHpCosts,
+              (push) => {
+                for (const s of afterActForP3) {
+                  p1Out.minHp = s.hp;
+                  p1Out.remBudget = s.budget;
+                  p1Out.budgetGained = 0;
+                  p1Out.remBreaksLeft = s.remBreaksLeft;
+                  p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+                  applyEotToSim(p1Out, p3Prof, 1, priorEcho || (s.flags & 1) !== 0);
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+                  const nextBudget =
+                    effPostEotHeal > 0
+                      ? Math.min(safeBossMaxHp, p1Out.remBudget + effPostEotHeal)
+                      : p1Out.remBudget;
+                  const nextMaxExitBudget = Math.min(
+                    nextBudget,
+                    s.maxExitBudget + p1Out.budgetGained + effPostEotHeal,
+                  );
+                  push(
+                    p1Out.minHp,
+                    nextBudget,
+                    nextMaxExitBudget,
+                    p1Out.remBreaksLeft,
+                    nextBreaksUsed,
+                    0,
+                  );
+                }
+              },
+            );
+            for (const s of postEotStates) {
+              for (const hitOpt of p3EotHitChoices) {
+                p1Out.minHp = s.hp;
+                p1Out.remBudget = s.budget;
+                p1Out.budgetGained = 0;
+                p1Out.remBreaksLeft = s.remBreaksLeft;
+                p1Out.breakEchoApplied = false;
+                if (!applyHitToSim(p1Out, p3Prof, 1, hitOpt, false)) {
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  continue;
+                }
+                recordCapHp(p1Out.minHp, s.remBreaksLeft);
+              }
+            }
+          }
+
+          minHpByCap[p3Cap] = capMinHp;
+          entry.computedUpTo = p3Cap;
+          if (p3Cap > 0 && !phaseCapHitZeroBreaks) {
+            for (let c = p3Cap + 1; c <= p3CapUpper; c += 1) {
+              minHpByCap[c] = capMinHp;
+            }
+            entry.computedUpTo = p3CapUpper;
+            break;
+          }
+        }
+
+        return minHpByCap;
+      };
+
+      // Stage 4: exact join over P1 exits -> P2 cached transitions -> P3 O(1) lookup.
+      const allowEotP2 = !(p3ThresholdHp !== null && activeBossEnemy.hp < p3ThresholdHp);
+      outer: for (const p1 of p1ExitList) {
+        const summonCanJoinT1Queue =
+          (partyCanEnterDmg || p1EnterSoloP2) &&
+          (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 &&
+          !p1.actInP1 &&
+          !p1.hitInP1;
+        for (const eotP of [2, 3] as const) {
+          if (eotP === 2 && !allowEotP2) continue;
+          const p3UsesBreaks = eotP === 3 && p3Prof.onBreakHasEffect;
+          if (p1UsesBreaks && !(p2UsesBreaks || p3UsesBreaks) && !p1.isFullP1Cap) continue;
+          const actPCandidates: readonly (1 | 2 | 3)[] = p1.actInP1
+            ? [1]
+            : eotP === 2
+              ? [2]
+              : partyCanMulti || p1EnterSoloP2
+                ? [2, 3]
+                : [2];
+          for (const actP of actPCandidates) {
+            const hitPCandidates: readonly (0 | 1 | 2 | 3)[] = p1.hitInP1
+              ? [1]
+              : eotP === 2
+                ? [0, 2]
+                : partyCanMulti || (p1EnterSoloP2 && actP === 2)
+                  ? [0, 2, 3]
+                  : [0, 2];
+            for (const hitP of hitPCandidates) {
+              const summonHitModes: readonly (
+                | 'none'
+                | 'p2_only_summon'
+                | 'p2_aoe'
+                | 'p3_aoe'
+              )[] = !hasSummonOnHitHeal
+                ? ['none']
+                : partyCanMulti
+                  ? ['p2_aoe']
+                  : partyHasActiveAoeDamage
+                    ? p1.p1SoloP2
+                      ? actP === 2 && eotP === 3
+                        ? ['none', 'p2_aoe', 'p3_aoe']
+                        : ['none', 'p2_aoe']
+                      : ['none']
+                    : p1.p1SoloP2 && hitP === 0
+                      ? ['none', 'p2_only_summon']
+                      : ['none'];
+
+              const p2CapMinReq =
+                p2UsesBreaks && p3UsesBreaks
+                  ? 0
+                  : p2UsesBreaks
+                    ? p1.afterP1Breaks
+                    : 0;
+              const p2CapMaxReq = p2UsesBreaks ? p1.afterP1Breaks : 0;
+
+              for (const summonHitMode of summonHitModes) {
+                const summonHitInP2 =
+                  summonHitMode === 'p2_aoe' || summonHitMode === 'p2_only_summon';
+                const summonHitInP3 = summonHitMode === 'p3_aoe';
+                const p2SummonHealBudget = computeSummonPreBossHealBudget(
+                  summonCanJoinT1Queue,
+                  summonHitInP2,
+                );
+                const p2StartBudget = Math.min(
+                  safeBossMaxHp,
+                  p1.remBudget + p2SummonHealBudget,
+                );
+                const p2PostEotSummonHeal =
+                  eotP === 2 && hitP === 2 && partyHasOnHitDamage && hasSummonEotCounter
+                    ? computeSummonPostEotHealBudget(summonCanJoinT1Queue, summonHitInP2)
+                    : 0;
+                const p3SummonAddonHeal = summonHitInP3
+                  ? Math.max(
+                      0,
+                      computeSummonPreBossHealBudget(summonCanJoinT1Queue, true) -
+                        p2SummonHealBudget,
+                    )
+                  : 0;
+                const p3PostEotSummonHeal =
+                  eotP === 3 && hitP === 3 && partyHasOnHitDamage && hasSummonEotCounter
+                    ? computeSummonPostEotHealBudget(
+                        summonCanJoinT1Queue,
+                        summonHitInP2 || summonHitInP3,
+                      )
+                    : 0;
+
+                const p2ExitsByCap = getP2ExitsByCap(
+                  p2StartBudget,
+                  p2PostEotSummonHeal,
+                  actP === 2,
+                  hitP === 2,
+                  eotP === 2,
+                  p1.p1Echo,
+                  p2CapMaxReq,
+                );
+                for (let cap = p2CapMinReq; cap <= p2CapMaxReq; cap += 1) {
+                  const p2Exits = p2ExitsByCap[cap]!;
+                  for (const p2 of p2Exits) {
+                    if (hasExactPhaseThresholds && p1.minD1 + p2.minD2 > dmgDealtNow) {
+                      continue;
+                    }
+                    if (
+                      (!p1.p1SoloP2 && !p2.p2SoloP3 && !partyCanMulti) ||
+                      (p2ShieldGain > 0 &&
+                        !(hadPossiblePartyReplacement && codexHasPassivePierceShield) &&
+                        !partyHasPierceShieldDamage &&
+                        !p2.p2SoloP3 &&
+                        !bossShieldWasBroken)
+                    ) {
+                      continue;
+                    }
+
+                    let p3MinHp = p3StartHp;
+                    if (eotP === 3) {
+                      const afterP2Breaks = Math.max(0, p1.afterP1Breaks - p2.breaksUsed);
+                      const p3StartBudget = Math.min(
+                        safeBossMaxHp,
+                        p2.remBudget + p3SummonAddonHeal,
+                      );
+                      const p3CapNeeded = p3UsesBreaks ? afterP2Breaks : 0;
+                      const p3Table = getP3MinHpTable(
+                        p3StartBudget,
+                        p3PostEotSummonHeal,
+                        actP === 3,
+                        hitP === 3,
+                        p1.p1Echo || p2.p2Echo,
+                        p3CapNeeded,
+                      );
+                      const lookedUpHp = p3Table[p3CapNeeded]!;
+                      if (lookedUpHp === -1) continue;
+                      p3MinHp = lookedUpHp;
+                    }
+
+                    const d3Gap =
+                      p3ThresholdHp !== null ? Math.max(0, p3MinHp - activeBossEnemy.hp) : 0;
+                    const d3 = hitP === 3 ? Math.max(1, d3Gap) : d3Gap;
+                    const playerHitPhaseCount = p1.d1Pos + p2.d2Pos + (d3 > 0 ? 1 : 0);
+                    const canSingleHitP3 =
+                      p1EnterSoloP2 && p1.p1SoloP2 && p2.p2SoloP3 && actP === 2 && eotP === 3;
+                    if (!partyCanMulti) {
+                      if (summonHitMode === 'p2_only_summon') {
+                        if (
+                          hitP !== 0 ||
+                          playerHitPhaseCount > 0 ||
+                          p1.minD1 > 0 ||
+                          p2.minD2 > 0 ||
+                          d3 > 0
+                        ) {
+                          continue;
+                        }
+                      } else if (summonHitMode === 'p2_aoe') {
+                        if (hitP === 3 || d3 > 0 || playerHitPhaseCount > 1) {
+                          continue;
+                        }
+                      } else if (summonHitMode === 'p3_aoe') {
+                        if (
+                          !canSingleHitP3 ||
+                          p1.minD1 > 0 ||
+                          p2.minD2 > 0 ||
+                          playerHitPhaseCount > 1
+                        ) {
+                          continue;
+                        }
+                      } else if ((d3 > 0 && !canSingleHitP3) || playerHitPhaseCount > 1) {
+                        continue;
+                      }
+                    }
+                    const summonWasHitBySingleHitParty =
+                      !partyCanMulti && summonHitMode !== 'none';
+                    const minDmg =
+                      p2ThresholdHp !== null && p3ThresholdHp !== null
+                        ? p1.p1SoloP2 && p2.p2SoloP3 && hitP === 0
+                          ? summonWasHitBySingleHitParty
+                            ? Math.max(1, d3)
+                            : d3
+                          : Math.max(1, p1.minD1 + p2.minD2 + d3)
+                        : Math.max(1, safeBossMaxHp - activeBossEnemy.hp);
+                    if (dmgDealtNow >= minDmg) {
+                      hasLegalP3Branch = true;
+                      break outer;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!hasLegalP3Branch) return false;
     }
     if (
       battleTurnNow <= 2 &&
@@ -7307,6 +11731,11 @@ function isValidRunStateShape(
     ) {
       const allowT2NonAdvancingDeadSummon =
         battleTurnNow === 2 && isNonAdvancingBossEv && (stats['damageDealt'] as number) > 0;
+      const codexEntriesForSummonPact = (
+        value['codex'] as {
+          readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
+        }
+      ).entries;
       for (const enemy of validatedBattleEnemies) {
         if (enemy.uid.startsWith('enemy_summon_') && enemy.hp <= 0) {
           const hasSummonFaintedEv = rawLastEvents.some(
@@ -7315,7 +11744,37 @@ function isValidRunStateShape(
               ev['side'] === 'enemy' &&
               ev['uid'] === enemy.uid,
           );
-          if (!hasSummonFaintedEv && !allowT2NonAdvancingDeadSummon) {
+          const hasSummonPactedEv =
+            battleTurnNow === 2 &&
+            enemy.hp === 0 &&
+            enemy.shield === 0 &&
+            (stats['pactsSucceeded'] as number) >= 1 &&
+            (battle['pactAttempts'] as number) >= 1 &&
+            (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number) &&
+            Object.prototype.hasOwnProperty.call(codexEntriesForSummonPact, enemy.speciesId) &&
+            (codexEntriesForSummonPact[enemy.speciesId]?.pactedCount ?? 0) >= 1 &&
+            !rawLastEvents.some(
+              (ev) => ev['type'] === 'boss_summoned' && ev['summonedUid'] === enemy.uid,
+            ) &&
+            rawLastEvents.some((ev, evIdx) => {
+              if (
+                ev['type'] !== 'pact_attempted' ||
+                ev['targetUid'] !== enemy.uid ||
+                ev['speciesId'] !== enemy.speciesId
+              ) {
+                return false;
+              }
+              const nextEv = rawLastEvents[evIdx + 1];
+              return (
+                nextEv !== undefined &&
+                nextEv['type'] === 'pact_resolved' &&
+                nextEv['speciesId'] === enemy.speciesId &&
+                nextEv['chanceBp'] === ev['chanceBp'] &&
+                nextEv['succeeded'] === true &&
+                nextEv['enraged'] === false
+              );
+            });
+          if (!hasSummonFaintedEv && !hasSummonPactedEv && !allowT2NonAdvancingDeadSummon) {
             return false;
           }
         }
@@ -7347,9 +11806,107 @@ function isValidRunStateShape(
       }
     }
   }
+  const isKnownPactSpecies = (sid: unknown): sid is string =>
+    typeof sid === 'string' &&
+    (effectiveSpeciesById.has(sid) ||
+      (allowFallbackEncounters && FALLBACK_ENCOUNTER_SPECIES_IDS.has(sid)));
   for (let evIdx = 0; evIdx < rawLastEvents.length; evIdx += 1) {
     const ev = rawLastEvents[evIdx]!;
     const evType = ev['type'];
+    if (evType === 'pact_attempted') {
+      pactAttemptedCount += 1;
+      const evSpeciesId = ev['speciesId'];
+      if (
+        pactAttemptedCount > 1 ||
+        (stats['pactsAttempted'] as number) < 1 ||
+        (phase === 'battle' && isPlainRecord(battle) && (battle['pactAttempts'] as number) < 1) ||
+        !isKnownPactSpecies(evSpeciesId)
+      ) {
+        return false;
+      }
+      lastPactAttemptedEv = ev;
+      lastPactAttemptedIdx = evIdx;
+    }
+    if (evType === 'pact_resolved') {
+      pactResolvedCount += 1;
+      const evSpeciesId = ev['speciesId'];
+      const matchedAttemptEv =
+        lastPactAttemptedEv !== undefined &&
+        lastPactAttemptedIdx === evIdx - 1 &&
+        lastPactAttemptedEv['speciesId'] === evSpeciesId &&
+        lastPactAttemptedEv['chanceBp'] === ev['chanceBp']
+          ? lastPactAttemptedEv
+          : undefined;
+      if (
+        pactResolvedCount > 1 ||
+        (stats['pactsAttempted'] as number) < 1 ||
+        (phase === 'battle' && isPlainRecord(battle) && (battle['pactAttempts'] as number) < 1) ||
+        !isKnownPactSpecies(evSpeciesId) ||
+        matchedAttemptEv === undefined
+      ) {
+        return false;
+      }
+      if (ev['succeeded'] === true) {
+        const codexRecordForPact = value['codex'] as {
+          readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
+        };
+        const codexEntriesForPact = codexRecordForPact.entries;
+        if (
+          ev['enraged'] === true ||
+          (stats['pactsSucceeded'] as number) < 1 ||
+          !Object.prototype.hasOwnProperty.call(codexEntriesForPact, evSpeciesId) ||
+          (codexEntriesForPact[evSpeciesId]?.pactedCount ?? 0) < 1
+        ) {
+          return false;
+        }
+      } else if (
+        ev['enraged'] !== true ||
+        (phase === 'battle' &&
+          isPlainRecord(battle) &&
+          (battle['enemyEnrageStacks'] as number) < 1)
+      ) {
+        return false;
+      }
+      if (phase === 'battle') {
+        const evTargetUid = matchedAttemptEv['targetUid'];
+        const matchedPactEnemy =
+          typeof evTargetUid === 'string' && validatedBattleEnemies !== undefined
+            ? validatedBattleEnemies.find(
+                (enemy) => enemy.uid === evTargetUid && enemy.speciesId === evSpeciesId,
+              )
+            : undefined;
+        if (matchedPactEnemy === undefined) {
+          return false;
+        }
+        if (
+          ev['succeeded'] === true &&
+          (matchedPactEnemy.hp !== 0 ||
+            matchedPactEnemy.shield !== 0 ||
+            !isPlainRecord(battle) ||
+            (battle['enemyEnrageStacks'] as number) >= (battle['pactAttempts'] as number))
+        ) {
+          return false;
+        }
+      } else {
+        const hasPostPactPhaseExit = rawLastEvents
+          .slice(evIdx + 1)
+          .some(
+            (laterEv) =>
+              laterEv['type'] === 'phase_changed' &&
+              laterEv['from'] === 'battle' &&
+              laterEv['to'] === phase,
+          );
+        if (!hasPostPactPhaseExit) {
+          return false;
+        }
+        if (
+          (phase === 'explore' || phase === 'victory') &&
+          (stats['battlesWon'] as number) < 1
+        ) {
+          return false;
+        }
+      }
+    }
     if (evType === 'boss_defeated') {
       bossDefeatedCount += 1;
       if (
@@ -7385,12 +11942,70 @@ function isValidRunStateShape(
           battleRewardMode === true ||
           runFloor >= (value['maxFloors'] as number) ||
           typeof evRelicId !== 'string' ||
-          !effectiveRelicsById.has(evRelicId) ||
+          (!effectiveRelicsById.has(evRelicId) &&
+            !lookups.knownBattleRewardRelicIds.has(evRelicId)) ||
           !seenRelicIds.has(evRelicId)
         ) {
           return false;
         }
       } else if (evRelicId !== undefined) {
+        return false;
+      }
+    }
+    if (evType === 'encounters_dispersed') {
+      encountersDispersedCount += 1;
+      const evEncounterIds = ev['encounterIds'];
+      const battleExitIdx = rawLastEvents.findIndex(
+        (other, idx) =>
+          idx < evIdx &&
+          other['type'] === 'phase_changed' &&
+          other['from'] === 'battle' &&
+          other['to'] === 'explore',
+      );
+      const hasFledEvent = rawLastEvents.some((other) => other['type'] === 'fled');
+      const hasResolvedBoss = encounters.some(
+        (enc) => enc.tier === 'boss' && enc.resolved === true,
+      );
+      const hasRegisteredResolvedBoss = encounters.some(
+        (enc) =>
+          enc.tier === 'boss' &&
+          enc.resolved === true &&
+          floorBossSpecs.some((spec) => spec.leadSpeciesIds.includes(enc.speciesId)),
+      );
+      const hasPriorBossDefeated =
+        battleExitIdx >= 0 &&
+        rawLastEvents.some(
+          (other, idx) => idx < battleExitIdx && other['type'] === 'boss_defeated',
+        );
+      const hasUnresolvedAny = encounters.some((enc) => !enc.resolved);
+      if (
+        encountersDispersedCount > 1 ||
+        phase !== 'explore' ||
+        (stats['battlesWon'] as number) < 1 ||
+        runFloor < (value['maxFloors'] as number) ||
+        ev['floor'] !== runFloor ||
+        dungeon['isBossFloor'] !== true ||
+        dungeon['stairsUnlocked'] !== true ||
+        battleExitIdx < 0 ||
+        hasFledEvent ||
+        !hasResolvedBoss ||
+        (hasRegisteredResolvedBoss && !hasPriorBossDefeated) ||
+        hasUnresolvedAny ||
+        !Array.isArray(evEncounterIds) ||
+        evEncounterIds.length !== ev['count'] ||
+        !evEncounterIds.every((id) => {
+          if (typeof id !== 'string') {
+            return false;
+          }
+          const matched = encounters.find((enc) => enc.id === id);
+          return (
+            matched !== undefined &&
+            matched.tier !== 'boss' &&
+            matched.resolved === true &&
+            matched.aiState === 'idle'
+          );
+        })
+      ) {
         return false;
       }
     }
@@ -7430,7 +12045,8 @@ function isValidRunStateShape(
           const expectedSummonScaleBp =
             activeBossSpec.summonScaleBp !== undefined
               ? computeExpectedBossSummonScaleBp(
-                  validatedBattleEnemies?.[0]?.powerScaleBp,
+                  findBossEnemyForSave(validatedBattleEnemies, validatedBossState.bossUid)
+                    ?.powerScaleBp,
                   activeBossSpec.summonScaleBp,
                 )
               : undefined;
@@ -7553,8 +12169,10 @@ function isValidRunStateShape(
             }
             if (phase === 'battle' && isPlainRecord(battle)) {
               const activeCharge = validatedBossState?.charge;
+              const minChargeStartTurn =
+                getEarliestFreshBossChargeStartTurnForSave(spec, pNum as 1 | 2 | 3, c) + 1;
               if (
-                (battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1 ||
+                (battle['turn'] as number) < minChargeStartTurn ||
                 activeCharge == null ||
                 activeCharge.ultimateId !== ev['ultimateId'] ||
                 activeCharge.element !== ev['element'] ||
@@ -7578,17 +12196,35 @@ function isValidRunStateShape(
         }
       }
       if (evType === 'boss_ultimate_unleashed') {
+        if (
+          (phase === 'explore' || phase === 'victory') &&
+          (ev['totalDamage'] as number) > (stats['damageTaken'] as number)
+        ) {
+          return false;
+        }
         const isBattleTurnCheck = phase === 'battle' && isPlainRecord(battle);
         const battleTurnForUlt = isBattleTurnCheck ? (battle['turn'] as number) : undefined;
         if (isBattleTurnCheck && validatedBossState !== undefined && validatedBossState.charge !== null) {
-          const hasLaterChargeStart = rawLastEvents
-            .slice(evIdx + 1)
-            .some(
-              (laterEv) =>
-                laterEv['type'] === 'boss_charge_started' &&
-                laterEv['bossUid'] === validatedBossState.bossUid,
-            );
-          if (!hasLaterChargeStart) {
+          const activePhaseChargeSpec =
+            pinnedBossSpec?.phaseCharges[validatedBossState.phase];
+          const laterEvents = rawLastEvents.slice(evIdx + 1);
+          const chargeStartRelIdx = laterEvents.findIndex(
+            (laterEv) =>
+              laterEv['type'] === 'boss_charge_started' &&
+              laterEv['bossUid'] === validatedBossState.bossUid,
+          );
+          const hasChargeOnEnterTransition = hasValidChargeOnEnterTransitionForSave(
+            ev,
+            laterEvents,
+            chargeStartRelIdx,
+            validatedBossState.bossUid,
+            validatedBossState.phase,
+            pinnedBossSpec,
+          );
+          if (
+            chargeStartRelIdx < 0 ||
+            (activePhaseChargeSpec?.chargeCadenceTurns !== 1 && !hasChargeOnEnterTransition)
+          ) {
             return false;
           }
         }
@@ -7601,18 +12237,22 @@ function isValidRunStateShape(
           ) {
             return false;
           }
-          const matchedCharge =
+          const matchedSpec =
             pinnedBossSpec !== undefined
-              ? pinnedBossSpec.phaseCharges[evPhase]
-              : floorBossSpecs.find((spec) => spec.phaseCharges[evPhase]?.ultimateId === ev['ultimateId'])
-                  ?.phaseCharges[evPhase];
+              ? pinnedBossSpec
+              : floorBossSpecs.find((spec) => spec.phaseCharges[evPhase]?.ultimateId === ev['ultimateId']);
+          const matchedCharge = matchedSpec?.phaseCharges[evPhase];
           if (
+            matchedSpec === undefined ||
             matchedCharge === undefined ||
             matchedCharge.ultimateId !== ev['ultimateId'] ||
             matchedCharge.element !== ev['element'] ||
             (evTargetRow !== undefined && matchedCharge.targetRow !== evTargetRow) ||
             (battleTurnForUlt !== undefined &&
-              battleTurnForUlt < (matchedCharge.firstChargeTurn ?? 1) + matchedCharge.chargeTurns + 1)
+              battleTurnForUlt <
+                getEarliestReachableBossChargeStartTurnForSave(matchedSpec, evPhase) +
+                  matchedCharge.chargeTurns +
+                  1)
           ) {
             return false;
           }
@@ -7631,7 +12271,10 @@ function isValidRunStateShape(
                 c.element === ev['element'] &&
                 (evTargetRow === undefined || c.targetRow === evTargetRow) &&
                 (battleTurnForUlt === undefined ||
-                  battleTurnForUlt >= (c.firstChargeTurn ?? 1) + c.chargeTurns + 1)
+                  battleTurnForUlt >=
+                    getEarliestReachableBossChargeStartTurnForSave(spec, pNum as 1 | 2 | 3) +
+                      c.chargeTurns +
+                      1)
               );
             });
           if (
@@ -7645,76 +12288,208 @@ function isValidRunStateShape(
       }
       if (evType === 'boss_charge_interrupted') {
         if (
-          ev['reason'] === 'clear_adds' &&
           phase === 'battle' &&
+          isPlainRecord(battle) &&
           validatedBossState !== undefined &&
           validatedBattleEnemies !== undefined
         ) {
-          const codexRecordForClearAdds = value['codex'] as {
-            readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
-          };
-          const codexEntriesForClearAdds = codexRecordForClearAdds.entries;
-          const precedingBossEvents = rawLastEvents.slice(0, evIdx);
-          const hasPrecedingAddCleared = precedingBossEvents.some(
-            (prevEv, prevIdx) =>
-              (prevEv['type'] === 'unit_fainted' &&
+          const bossUidForInt = validatedBossState.bossUid;
+          const activeBossEnemy = validatedBattleEnemies.find((enemy) => enemy.uid === bossUidForInt);
+          const priorEvents = rawLastEvents.slice(0, evIdx);
+          const intReason = ev['reason'];
+          if (intReason === 'shield_break') {
+            const brokenEnemyUids = Array.isArray(battle['brokenEnemyUids'])
+              ? (battle['brokenEnemyUids'] as unknown[])
+              : undefined;
+            const hasPrecedingBossShieldBreak = priorEvents.some(
+              (prevEv) =>
+                prevEv['type'] === 'shield_broken' && prevEv['targetUid'] === bossUidForInt,
+            );
+            if (
+              battle['enemyShieldBroken'] !== true ||
+              (brokenEnemyUids !== undefined && !brokenEnemyUids.includes(bossUidForInt)) ||
+              !hasPrecedingBossShieldBreak
+            ) {
+              return false;
+            }
+          } else if (intReason === 'counter_element') {
+            const advHitsTotal = battle['enemyAdvantageHits'];
+            const advByUid = isPlainRecord(battle['enemyAdvantageHitsByUid'])
+              ? (battle['enemyAdvantageHitsByUid'] as Record<string, unknown>)
+              : undefined;
+            const hasPrecedingAdvantageHit = priorEvents.some(
+              (prevEv) =>
+                prevEv['type'] === 'attack_resolved' &&
+                prevEv['targetUid'] === bossUidForInt &&
+                prevEv['relation'] === 'advantage',
+            );
+            if (
+              typeof advHitsTotal !== 'number' ||
+              advHitsTotal < 1 ||
+              (advByUid !== undefined &&
+                (typeof advByUid[bossUidForInt] !== 'number' ||
+                  (advByUid[bossUidForInt] as number) < 1)) ||
+              !hasPrecedingAdvantageHit
+            ) {
+              return false;
+            }
+          } else if (intReason === 'min_weakness') {
+            const evPhaseForWeak = ev['phase'];
+            const minWeakSpec =
+              pinnedBossSpec !== undefined &&
+              (evPhaseForWeak === 1 || evPhaseForWeak === 2 || evPhaseForWeak === 3)
+                ? (pinnedBossSpec.phaseCharges[evPhaseForWeak]?.interruptMinWeakness ?? 2)
+                : 2;
+            const bossUltimateIds = new Set<string>();
+            if (pinnedBossSpec !== undefined) {
+              for (const phaseKey of [1, 2, 3] as const) {
+                const specCharge = pinnedBossSpec.phaseCharges[phaseKey];
+                if (specCharge !== undefined) {
+                  bossUltimateIds.add(specCharge.ultimateId);
+                }
+              }
+            }
+            const hasPrecedingWeaknessEvidence =
+              priorEvents.some(
+                (prevEv) =>
+                  prevEv['type'] === 'weakness_applied' &&
+                  prevEv['targetUid'] === bossUidForInt &&
+                  typeof prevEv['totalWeakness'] === 'number' &&
+                  prevEv['totalWeakness'] >= minWeakSpec,
+              ) ||
+              (activeBossEnemy !== undefined &&
+                activeBossEnemy.weakness >= 5 &&
+                hasCappedMinWeaknessEvidenceForSave({
+                  bossUid: bossUidForInt,
+                  enemyShieldBroken: battle['enemyShieldBroken'] === true,
+                  brokenEnemyUids: Array.isArray(battle['brokenEnemyUids'])
+                    ? (battle['brokenEnemyUids'] as unknown[])
+                    : undefined,
+                  priorEvents,
+                  allEvents: rawLastEvents,
+                  partyMembers: members,
+                  activeIndex,
+                  relics,
+                  relicSynergyMode: value['relicSynergyMode'] === true,
+                  effectiveSkillsById,
+                  effectiveRelicsById,
+                  effectiveAffixesById,
+                  bossUltimateIds,
+                }));
+            const minPostInterruptWeakness = Math.min(
+              5,
+              minWeakSpec + (ev['weaknessApplied'] as number),
+            );
+            if (
+              activeBossEnemy === undefined ||
+              activeBossEnemy.weakness < minPostInterruptWeakness ||
+              !hasPrecedingWeaknessEvidence
+            ) {
+              return false;
+            }
+          } else if (intReason === 'charge_lock') {
+            const hasPrecedingChargeLock = priorEvents.some(
+              (prevEv) =>
+                prevEv['type'] === 'status_applied' &&
+                prevEv['targetUid'] === bossUidForInt &&
+                prevEv['statusId'] === 'charge_lock',
+            );
+            if (!hasPrecedingChargeLock) {
+              return false;
+            }
+          } else if (intReason === 'clear_adds') {
+            const rawCodex = value['codex'];
+            const codexEntries =
+              isPlainRecord(rawCodex) && isPlainRecord(rawCodex['entries'])
+                ? (rawCodex['entries'] as Record<string, unknown>)
+                : undefined;
+            const hasPrecedingAddCleared = priorEvents.some((prevEv, prevIdx) => {
+              if (
+                prevEv['type'] === 'unit_fainted' &&
                 prevEv['side'] === 'enemy' &&
                 typeof prevEv['uid'] === 'string' &&
-                prevEv['uid'] !== validatedBossState.bossUid &&
+                prevEv['uid'] !== bossUidForInt &&
                 validatedBattleEnemies.some(
                   (enemy) => enemy.uid === prevEv['uid'] && enemy.hp === 0,
-                )) ||
-              (prevEv['type'] === 'pact_resolved' &&
+                )
+              ) {
+                const addUid = prevEv['uid'];
+                const hasPriorDamageOnAdd = priorEvents
+                  .slice(0, prevIdx)
+                  .some(
+                    (dmgEv) =>
+                      (dmgEv['type'] === 'attack_resolved' ||
+                        (dmgEv['type'] === 'status_damage' &&
+                          dmgEv['statusId'] !== 'ember_recoil')) &&
+                      dmgEv['targetUid'] === addUid &&
+                      typeof dmgEv['damage'] === 'number' &&
+                      dmgEv['damage'] > 0,
+                  );
+                return (stats['damageDealt'] as number) > 0 && hasPriorDamageOnAdd;
+              }
+              if (
+                prevEv['type'] === 'pact_resolved' &&
                 prevEv['succeeded'] === true &&
                 prevEv['enraged'] === false &&
                 validatedBossState.bossPacted !== true &&
                 (stats['pactsSucceeded'] as number) >= 1 &&
                 (stats['pactsAttempted'] as number) >= 1 &&
-                isPlainRecord(battle) &&
                 (battle['pactAttempts'] as number) >= 1 &&
+                (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number) &&
                 typeof prevEv['speciesId'] === 'string' &&
-                Object.prototype.hasOwnProperty.call(
-                  codexEntriesForClearAdds,
-                  prevEv['speciesId'],
-                ) &&
-                (codexEntriesForClearAdds[prevEv['speciesId']]?.pactedCount ?? 0) >= 1 &&
-                prevIdx > 0 &&
-                (() => {
-                  const attEv = precedingBossEvents[prevIdx - 1];
+                validatedBattleEnemies.some((enemy) => {
+                  if (
+                    enemy.uid === bossUidForInt ||
+                    enemy.hp !== 0 ||
+                    enemy.shield !== 0 ||
+                    enemy.speciesId !== prevEv['speciesId'] ||
+                    prevIdx <= 0
+                  ) {
+                    return false;
+                  }
+                  const attEv = priorEvents[prevIdx - 1];
                   return (
                     attEv !== undefined &&
                     attEv['type'] === 'pact_attempted' &&
                     attEv['speciesId'] === prevEv['speciesId'] &&
-                    attEv['chanceBp'] === prevEv['chanceBp'] &&
-                    typeof attEv['targetUid'] === 'string' &&
-                    attEv['targetUid'] !== validatedBossState.bossUid &&
-                    validatedBattleEnemies.some(
-                      (enemy) =>
-                        enemy.uid === attEv['targetUid'] &&
-                        enemy.hp === 0 &&
-                        enemy.shield === 0 &&
-                        enemy.speciesId === prevEv['speciesId'],
-                    )
+                    attEv['targetUid'] === enemy.uid &&
+                    attEv['chanceBp'] === prevEv['chanceBp']
                   );
-                })()),
-          );
-          if (!hasPrecedingAddCleared) {
-            return false;
-          }
-          const laterSummonedUids = new Set<string>();
-          for (const laterEv of rawLastEvents.slice(evIdx + 1)) {
-            if (laterEv['type'] === 'boss_summoned' && typeof laterEv['summonedUid'] === 'string') {
-              laterSummonedUids.add(laterEv['summonedUid']);
+                })
+              ) {
+                const spId = prevEv['speciesId'];
+                const codexEntry =
+                  codexEntries !== undefined &&
+                  Object.prototype.hasOwnProperty.call(codexEntries, spId) &&
+                  isPlainRecord(codexEntries[spId])
+                    ? (codexEntries[spId] as Record<string, unknown>)
+                    : undefined;
+                const pactedCount =
+                  codexEntry !== undefined && typeof codexEntry['pactedCount'] === 'number'
+                    ? (codexEntry['pactedCount'] as number)
+                    : 0;
+                return pactedCount >= 1;
+              }
+              return false;
+            });
+            if (!hasPrecedingAddCleared) {
+              return false;
             }
-          }
-          const hasLivingNonSummonedAdd = validatedBattleEnemies.some(
-            (enemy) =>
-              enemy.uid !== validatedBossState.bossUid &&
-              enemy.hp > 0 &&
-              !laterSummonedUids.has(enemy.uid),
-          );
-          if (hasLivingNonSummonedAdd) {
-            return false;
+            const laterSummonedUids = new Set<string>();
+            for (const laterEv of rawLastEvents.slice(evIdx + 1)) {
+              if (laterEv['type'] === 'boss_summoned' && typeof laterEv['summonedUid'] === 'string') {
+                laterSummonedUids.add(laterEv['summonedUid']);
+              }
+            }
+            const hasLivingNonSummonedAdd = validatedBattleEnemies.some(
+              (enemy) =>
+                enemy.uid !== bossUidForInt &&
+                enemy.hp > 0 &&
+                !laterSummonedUids.has(enemy.uid),
+            );
+            if (hasLivingNonSummonedAdd) {
+              return false;
+            }
           }
         }
         if (
@@ -7723,14 +12498,26 @@ function isValidRunStateShape(
           validatedBossState !== undefined &&
           validatedBossState.charge !== null
         ) {
-          const hasLaterChargeStart = rawLastEvents
-            .slice(evIdx + 1)
-            .some(
-              (laterEv) =>
-                laterEv['type'] === 'boss_charge_started' &&
-                laterEv['bossUid'] === validatedBossState.bossUid,
-            );
-          if (!hasLaterChargeStart) {
+          const activePhaseChargeSpec =
+            pinnedBossSpec?.phaseCharges[validatedBossState.phase];
+          const laterEvents = rawLastEvents.slice(evIdx + 1);
+          const chargeStartRelIdx = laterEvents.findIndex(
+            (laterEv) =>
+              laterEv['type'] === 'boss_charge_started' &&
+              laterEv['bossUid'] === validatedBossState.bossUid,
+          );
+          const hasChargeOnEnterTransition = hasValidChargeOnEnterTransitionForSave(
+            ev,
+            laterEvents,
+            chargeStartRelIdx,
+            validatedBossState.bossUid,
+            validatedBossState.phase,
+            pinnedBossSpec,
+          );
+          if (
+            chargeStartRelIdx < 0 ||
+            (activePhaseChargeSpec?.chargeCadenceTurns !== 1 && !hasChargeOnEnterTransition)
+          ) {
             return false;
           }
         }
@@ -7743,8 +12530,14 @@ function isValidRunStateShape(
         }
         const evPhase = ev['phase'];
         const bossEnemyForBacklash =
-          phase === 'battle' ? validatedBattleEnemies?.[0] : undefined;
-        const matchesInterruptCharge = (c: RegisteredBossPhaseChargeSaveSpec): boolean => {
+          phase === 'battle'
+            ? findBossEnemyForSave(validatedBattleEnemies, validatedBossState?.bossUid)
+            : undefined;
+        const matchesInterruptCharge = (
+          spec: RegisteredBossSaveSpec,
+          pNum: 1 | 2 | 3,
+          c: RegisteredBossPhaseChargeSaveSpec,
+        ): boolean => {
           if (
             c.ultimateId !== ev['ultimateId'] ||
             !c.interruptKinds.includes(ev['reason'] as BossInterruptKind) ||
@@ -7754,20 +12547,57 @@ function isValidRunStateShape(
             return false;
           }
           if (phase === 'battle' && isPlainRecord(battle)) {
+            // Earliest legal interrupt executes on Turn (earliestStart + 1), whose EOT increments battle.turn to earliestStart + 2
+            // regardless of whether bossState.charge is null or a new charge opened at EOT.
             const minInterruptTurn =
-              validatedBossState !== undefined && validatedBossState.charge !== null
-                ? (c.firstChargeTurn ?? 1) + 2
-                : (c.firstChargeTurn ?? 1) + 1;
+              getEarliestReachableBossChargeStartTurnForSave(spec, pNum) + 2;
             if ((battle['turn'] as number) < minInterruptTurn) {
               return false;
             }
           }
+          if ((ev['selfDamage'] as number) > (stats['damageDealt'] as number)) {
+            return false;
+          }
           if (bossEnemyForBacklash !== undefined) {
-            const maxBacklash = Math.floor(
-              (Math.min(1_000_000, bossEnemyForBacklash.maxHp) * c.backlashDamageBp) / 10000,
-            );
+            const maxBacklash =
+              c.backlashDamageBp > 0
+                ? Math.max(
+                    1,
+                    Math.floor(
+                      (Math.min(1_000_000, bossEnemyForBacklash.maxHp) * c.backlashDamageBp) /
+                        10000,
+                    ),
+                  )
+                : 0;
             if ((ev['selfDamage'] as number) > maxBacklash) {
               return false;
+            }
+          } else if (c.backlashDamageBp <= 0) {
+            if ((ev['selfDamage'] as number) > 0) {
+              return false;
+            }
+          } else {
+            let maxLeadBaseHp = 0;
+            for (const leadId of spec.leadSpeciesIds) {
+              const leadSp = effectiveSpeciesById.get(leadId);
+              if (leadSp !== undefined && leadSp.baseStats.maxHp > maxLeadBaseHp) {
+                maxLeadBaseHp = leadSp.baseStats.maxHp;
+              }
+            }
+            if (maxLeadBaseHp > 0) {
+              // Align with createEnemyCreatureFromSlot's max 50000 bp (5x) levelScaleBp ceiling so high-floor
+              // (?floors=10..12) and custom ContentPack bosses never false-reject while forged thousands still fail.
+              const maxPossibleBossHp = Math.min(
+                1_000_000,
+                Math.max(20, Math.floor((maxLeadBaseHp * 50000 + 5000) / 10000)),
+              );
+              const maxPostBattleBacklash = Math.max(
+                1,
+                Math.floor((maxPossibleBossHp * c.backlashDamageBp) / 10000),
+              );
+              if ((ev['selfDamage'] as number) > maxPostBattleBacklash) {
+                return false;
+              }
             }
           }
           return true;
@@ -7779,15 +12609,20 @@ function isValidRunStateShape(
           ) {
             return false;
           }
-          const matchedCharge =
+          const matchedSpec =
             pinnedBossSpec !== undefined
-              ? pinnedBossSpec.phaseCharges[evPhase]
+              ? pinnedBossSpec
               : floorBossSpecs.find(
                   (spec) =>
                     spec.phaseCharges[evPhase] !== undefined &&
-                    matchesInterruptCharge(spec.phaseCharges[evPhase]!),
-                )?.phaseCharges[evPhase];
-          if (matchedCharge === undefined || !matchesInterruptCharge(matchedCharge)) {
+                    matchesInterruptCharge(spec, evPhase, spec.phaseCharges[evPhase]!),
+                );
+          const matchedCharge = matchedSpec?.phaseCharges[evPhase];
+          if (
+            matchedSpec === undefined ||
+            matchedCharge === undefined ||
+            !matchesInterruptCharge(matchedSpec, evPhase, matchedCharge)
+          ) {
             return false;
           }
         } else {
@@ -7796,11 +12631,11 @@ function isValidRunStateShape(
             maxPhaseLimit?: number,
           ): boolean =>
             Object.entries(spec.phaseCharges).some(([phaseKey, c]) => {
-              const pNum = Number(phaseKey);
+              const pNum = Number(phaseKey) as 1 | 2 | 3;
               return (
                 c !== undefined &&
                 (maxPhaseLimit === undefined || pNum <= maxPhaseLimit) &&
-                matchesInterruptCharge(c)
+                matchesInterruptCharge(spec, pNum, c)
               );
             });
           if (
@@ -7810,6 +12645,56 @@ function isValidRunStateShape(
           ) {
             return false;
           }
+        }
+      }
+    }
+    if (
+      evType === 'floor_descended' &&
+      (ev['floor'] !== value['floor'] || ev['isBossFloor'] !== dungeon['isBossFloor'])
+    ) {
+      return false;
+    }
+    if (evType === 'sanctuary_entered' || evType === 'sanctuary_resolved') {
+      if (sanctuaryMode !== true) {
+        return false;
+      }
+      const evSanctuaryId = ev['sanctuaryId'];
+      const matchedSanctuary =
+        validSanctuaries !== undefined && typeof evSanctuaryId === 'string'
+          ? validSanctuaries.find((s) => s.id === evSanctuaryId)
+          : undefined;
+      if (matchedSanctuary === undefined) {
+        return false;
+      }
+      if (evType === 'sanctuary_entered') {
+        if (
+          phase !== 'explore' ||
+          matchedSanctuary.used ||
+          pendingSanctuaryId !== matchedSanctuary.id ||
+          !isPointInBounds(ev['pos'], width, height) ||
+          (ev['pos'] as { readonly x: number; readonly y: number }).x !== matchedSanctuary.pos.x ||
+          (ev['pos'] as { readonly x: number; readonly y: number }).y !== matchedSanctuary.pos.y ||
+          playerPos.x !== matchedSanctuary.pos.x ||
+          playerPos.y !== matchedSanctuary.pos.y
+        ) {
+          return false;
+        }
+      } else {
+        if (
+          phase !== 'explore' ||
+          pendingSanctuaryId !== undefined ||
+          playerPos.x !== matchedSanctuary.pos.x ||
+          playerPos.y !== matchedSanctuary.pos.y
+        ) {
+          return false;
+        }
+        const evChoice = ev['choice'];
+        if (evChoice === 'leave') {
+          if (matchedSanctuary.used) {
+            return false;
+          }
+        } else if (!matchedSanctuary.used) {
+          return false;
         }
       }
     }
@@ -7957,7 +12842,8 @@ function isValidRunStateShape(
               if (
                 battleRewardMode === true ||
                 typeof evRelicId !== 'string' ||
-                !effectiveRelicsById.has(evRelicId) ||
+                (!effectiveRelicsById.has(evRelicId) &&
+                  !lookups.knownBattleRewardRelicIds.has(evRelicId)) ||
                 !seenRelicIds.has(evRelicId)
               ) {
                 return false;
@@ -8182,6 +13068,48 @@ function isValidRunStateShape(
         return false;
       }
     }
+    if (evType === 'stele_brazier_ignited') {
+      steleBrazierIgnitedCount += 1;
+      if (
+        steleBrazierIgnitedCount > 1 ||
+        floorThemeMode !== true ||
+        validatedFloorTheme === undefined ||
+        validatedFloorTheme.ruleId !== 'stele_mist' ||
+        !Array.isArray(validatedFloorTheme.steleBraziers)
+      ) {
+        return false;
+      }
+      if (!isPointInBounds(ev['pos'], width, height)) {
+        return false;
+      }
+      const evPos = ev['pos'] as { readonly x: number; readonly y: number };
+      const evBrazierId = ev['brazierId'];
+      const matchedBrazier =
+        typeof evBrazierId === 'string'
+          ? validatedFloorTheme.steleBraziers.find((b) => b.id === evBrazierId)
+          : undefined;
+      if (
+        matchedBrazier === undefined ||
+        matchedBrazier.state !== 'lit' ||
+        matchedBrazier.turnsRemaining !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        matchedBrazier.pos.x !== evPos.x ||
+        matchedBrazier.pos.y !== evPos.y ||
+        evPos.x !== playerPos.x ||
+        evPos.y !== playerPos.y ||
+        ev['lightRadius'] !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+        ev['durationTurns'] !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        ev['floorTurn'] !== validatedFloorTheme.turn
+      ) {
+        return false;
+      }
+      const alertedIds = ev['alertedEncounterIds'];
+      if (
+        !Array.isArray(alertedIds) ||
+        !alertedIds.every((id) => typeof id === 'string' && seenEncounterIds.has(id))
+      ) {
+        return false;
+      }
+    }
     if (
       evType === 'battle_reward_offered' ||
       evType === 'battle_reward_claimed' ||
@@ -8271,11 +13199,14 @@ function isValidRunStateShape(
       }
     }
   }
+  if (pactAttemptedCount !== pactResolvedCount) {
+    return false;
+  }
 
   const difficultyId = value['difficultyId'];
   if (
     difficultyId !== undefined &&
-    (!isValidNonEmptyId(difficultyId) || !effectiveNonStandardDifficultyIds.has(difficultyId))
+    (!isValidNonEmptyId(difficultyId) || !lookups.nonStandardDifficultyIds.has(difficultyId))
   ) {
     return false;
   }
@@ -8304,6 +13235,7 @@ function isValidSimEvent(
   value: unknown,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
   speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
+  knownBattleRewardRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): boolean {
   if (!isPlainRecord(value) || typeof value['type'] !== 'string') {
     return false;
@@ -8331,7 +13263,8 @@ function isValidSimEvent(
         typeof value['from'] === 'string' &&
         VALID_RUN_PHASES.has(value['from']) &&
         typeof value['to'] === 'string' &&
-        VALID_RUN_PHASES.has(value['to'])
+        VALID_RUN_PHASES.has(value['to']) &&
+        value['from'] !== value['to']
       );
     case 'moved':
       return (
@@ -8368,15 +13301,25 @@ function isValidSimEvent(
       return isValidNonEmptyId(value['shrineId']) && isValidPoint(value['pos']);
     case 'sanctuary_entered':
       return isValidNonEmptyId(value['sanctuaryId']) && isValidPoint(value['pos']);
-    case 'sanctuary_resolved':
-      return (
-        isValidNonEmptyId(value['sanctuaryId']) &&
-        typeof value['choice'] === 'string' &&
-        VALID_SANCTUARY_CHOICES.has(value['choice']) &&
-        isSafeInt(value['hostilityDelta']) &&
-        value['hostilityDelta'] >= -MAX_BOUNDED_RUN_INT &&
-        value['hostilityDelta'] <= MAX_BOUNDED_RUN_INT
-      );
+    case 'sanctuary_resolved': {
+      const choice = value['choice'];
+      const hostilityDelta = value['hostilityDelta'];
+      if (
+        !isValidNonEmptyId(value['sanctuaryId']) ||
+        typeof choice !== 'string' ||
+        !VALID_SANCTUARY_CHOICES.has(choice) ||
+        !isSafeInt(hostilityDelta)
+      ) {
+        return false;
+      }
+      if (choice === 'leave') {
+        return hostilityDelta === 0;
+      }
+      if (choice === 'kindle') {
+        return hostilityDelta === 10;
+      }
+      return hostilityDelta >= -15 && hostilityDelta <= 0;
+    }
     case 'vault_entered':
       return (
         isValidNonEmptyId(value['vaultId']) &&
@@ -8395,7 +13338,8 @@ function isValidSimEvent(
       const relicId = value['relicId'];
       if (
         relicId !== undefined &&
-        (!isValidNonEmptyId(relicId) || !relicsById.has(relicId))
+        (!isValidNonEmptyId(relicId) ||
+          (!relicsById.has(relicId) && !knownBattleRewardRelicIds.has(relicId)))
       ) {
         return false;
       }
@@ -8511,7 +13455,7 @@ function isValidSimEvent(
         if (effect === 'charge_and_relic') {
           return (
             isValidNonEmptyId(relicId) &&
-            relicsById.has(relicId) &&
+            (relicsById.has(relicId) || knownBattleRewardRelicIds.has(relicId)) &&
             maxHpBonus === undefined &&
             atkBonus === undefined &&
             visionRadius === undefined &&
@@ -8585,7 +13529,8 @@ function isValidSimEvent(
         }
         return (
           relicId === undefined ||
-          (isValidNonEmptyId(relicId) && relicsById.has(relicId))
+          (isValidNonEmptyId(relicId) &&
+            (relicsById.has(relicId) || knownBattleRewardRelicIds.has(relicId)))
         );
       }
       return (
@@ -8628,7 +13573,8 @@ function isValidSimEvent(
       const hostilityDelta = value['hostilityDelta'];
       if (
         relicId !== undefined &&
-        (!isValidNonEmptyId(relicId) || !relicsById.has(relicId))
+        (!isValidNonEmptyId(relicId) ||
+          (!relicsById.has(relicId) && !knownBattleRewardRelicIds.has(relicId)))
       ) {
         return false;
       }
@@ -8712,12 +13658,47 @@ function isValidSimEvent(
       }
       return true;
     }
+    case 'stele_brazier_ignited': {
+      const keys = Object.keys(value);
+      const brazierId = value['brazierId'];
+      const pos = value['pos'];
+      const lightRadius = value['lightRadius'];
+      const durationTurns = value['durationTurns'];
+      const alertedEncounterIds = value['alertedEncounterIds'];
+      const floorTurn = value['floorTurn'];
+      if (
+        keys.length !== VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS.size ||
+        !keys.every((k) => VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS.has(k)) ||
+        !isValidNonEmptyId(brazierId) ||
+        !isValidPoint(pos) ||
+        Object.keys(pos).length !== 2 ||
+        lightRadius !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+        durationTurns !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        !isBoundedPositiveInt(floorTurn, MAX_FLOOR_THEME_TURN) ||
+        !Array.isArray(alertedEncounterIds) ||
+        alertedEncounterIds.length > MAX_ID_ARRAY_LEN
+      ) {
+        return false;
+      }
+      const seenAlerted = new Set<string>();
+      for (const id of alertedEncounterIds) {
+        if (!isValidNonEmptyId(id) || seenAlerted.has(id)) {
+          return false;
+        }
+        seenAlerted.add(id);
+      }
+      return true;
+    }
     case 'waited':
       return isNonNegSafeInt(value['tick']);
     case 'interacted':
       return isPositiveSafeInt(value['floor']) && isValidPoint(value['pos']);
     case 'floor_descended':
-      return isPositiveSafeInt(value['floor']) && typeof value['isBossFloor'] === 'boolean';
+      return (
+        isPositiveSafeInt(value['floor']) &&
+        value['floor'] >= 2 &&
+        typeof value['isBossFloor'] === 'boolean'
+      );
     case 'boss_appeared':
       return (
         isValidNonEmptyId(value['encounterId']) &&
@@ -8773,7 +13754,11 @@ function isValidSimEvent(
         isBoundedNonNegInt(value['stacks'], MAX_PENDING_ECHO_STACKS_SAVE)
       );
     case 'active_switched':
-      return isBoundedNonNegInt(value['fromIndex'], 2) && isBoundedNonNegInt(value['toIndex'], 2);
+      return (
+        isBoundedNonNegInt(value['fromIndex'], 2) &&
+        isBoundedNonNegInt(value['toIndex'], 2) &&
+        value['fromIndex'] !== value['toIndex']
+      );
     case 'pact_attempted':
       return (
         isValidNonEmptyId(value['speciesId']) &&
@@ -8786,7 +13771,7 @@ function isValidSimEvent(
         typeof value['succeeded'] === 'boolean' &&
         isBoundedNonNegInt(value['chanceBp'], 10000) &&
         typeof value['enraged'] === 'boolean' &&
-        value['enraged'] !== value['succeeded']
+        !(value['succeeded'] === true && value['enraged'] === true)
       );
     case 'unit_fainted':
       return (
@@ -8814,7 +13799,7 @@ function isValidSimEvent(
         isValidSafeIdArray(relicIds, true) &&
         relicIds.length >= 1 &&
         relicIds.length <= maxChoices &&
-        relicIds.every((id) => relicsById.has(id))
+        relicIds.every((id) => relicsById.has(id) || knownBattleRewardRelicIds.has(id))
       );
     }
     case 'battle_reward_claimed': {
@@ -8828,7 +13813,7 @@ function isValidSimEvent(
         typeof source === 'string' &&
         VALID_BATTLE_REWARD_SOURCES.has(source) &&
         isValidNonEmptyId(relicId) &&
-        relicsById.has(relicId)
+        (relicsById.has(relicId) || knownBattleRewardRelicIds.has(relicId))
       );
     }
     case 'battle_reward_skipped': {
@@ -8943,9 +13928,23 @@ function isValidSimEvent(
         return false;
       }
       if (relicRewardGranted) {
-        return isValidNonEmptyId(relicId) && relicsById.has(relicId);
+        return (
+          isValidNonEmptyId(relicId) &&
+          (relicsById.has(relicId) || knownBattleRewardRelicIds.has(relicId))
+        );
       }
       return relicId === undefined;
+    }
+    case 'encounters_dispersed': {
+      const ids = value['encounterIds'];
+      return (
+        hasExactRecordKeys(value, VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS) &&
+        isBoundedPositiveInt(value['floor'], 1000) &&
+        isBoundedPositiveInt(value['count'], MAX_ENCOUNTERS) &&
+        isValidSafeIdArray(ids, true) &&
+        ids.length === value['count'] &&
+        ids.length <= MAX_ENCOUNTERS
+      );
     }
     default:
       return false;
@@ -9030,17 +14029,14 @@ export function saveMetaProgress(
   if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
     return { ok: false, reason: 'invalid_meta_fields' };
   }
-  const hasCustomContent = isCustomContentPack(options?.content);
-  const pack = hasCustomContent ? sanitizeContentPackForStorage(options!.content!) : CONTENT_PACK;
-  const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined = hasCustomContent
-    ? buildSafeIdSet(options!.content!.species)
-    : undefined;
-  const effectiveKnownAffixIds: ReadonlySet<string> = hasCustomContent
-    ? buildSafeIdSet(options!.content!.affixes)
-    : KNOWN_AFFIX_IDS;
-  const effectiveKnownRelicIds: ReadonlySet<string> = hasCustomContent
-    ? buildSafeIdSet(options!.content!.relics)
-    : KNOWN_RELIC_IDS;
+  const lookups = resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
+  const pack = lookups.pack;
+  const effectiveKnownSpeciesIds = lookups.knownSpeciesIds;
+  const effectiveKnownAffixIds = lookups.knownAffixIds;
+  const effectiveKnownRelicIds = lookups.knownRelicIds;
 
   const unlockedRelicIds: string[] = [];
   if (Array.isArray(meta.unlockedRelicIds)) {
@@ -9113,12 +14109,18 @@ export function saveMetaProgress(
     runsCompleted,
     runsAttempted,
   };
-  const evaluated = evaluateMetaProgress(sanitizedForEval, pack);
+  let evaluated: MetaEvaluationResult;
+  let defaultStarters: readonly string[];
+  try {
+    evaluated = evaluateMetaProgress(sanitizedForEval, pack);
+    defaultStarters = resolveDefaultStarterSpeciesIds(pack);
+  } catch {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
   const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
   const unlockedStartingRelicSet = new Set(evaluated.unlockedStartingRelicIds);
   const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
   const unlockedRuleById = buildUnlockedRuleMap(evaluated);
-  const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
 
   const selectedStarterIds = resolveValidSelectedStarterIds(
     meta.selectedStarterIds,
@@ -9272,6 +14274,31 @@ export function saveMetaProgress(
   }
 }
 
+function canonicalizeCodexEntriesPreservingTotals(codex: CodexSnapshot): CodexSnapshot {
+  const entries: Record<string, CodexEntry> = {};
+  const sortedKeys = Object.keys(codex.entries).sort(compareCodeUnits);
+  for (const key of sortedKeys) {
+    const entry = Object.prototype.hasOwnProperty.call(codex.entries, key)
+      ? codex.entries[key]
+      : undefined;
+    if (entry === undefined) {
+      continue;
+    }
+    entries[key] = {
+      speciesId: entry.speciesId,
+      seenCount: entry.seenCount,
+      pactedCount: entry.pactedCount,
+      discoveredAffixes: [...entry.discoveredAffixes].sort(compareCodeUnits),
+    };
+  }
+  return {
+    entries,
+    pactedSpeciesCount: codex.pactedSpeciesCount,
+    totalSpeciesCount: codex.totalSpeciesCount,
+    globalBonusBp: codex.globalBonusBp,
+  };
+}
+
 export function loadMetaSave(
   storage?: StorageLike | null,
   options?: {
@@ -9330,26 +14357,17 @@ export function loadMetaSave(
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
 
-  const hasCustomContent = isCustomContentPack(options?.content);
-  const pack = hasCustomContent ? sanitizeContentPackForStorage(options!.content!) : CONTENT_PACK;
+  const lookups = resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
+  const pack = lookups.pack;
   const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined =
-    options?.knownSpeciesIds !== undefined
-      ? options.knownSpeciesIds
-      : hasCustomContent
-        ? buildSafeIdSet(options!.content!.species)
-        : undefined;
+    options?.knownSpeciesIds !== undefined ? options.knownSpeciesIds : lookups.knownSpeciesIds;
   const effectiveKnownAffixIds: ReadonlySet<string> =
-    options?.knownAffixIds !== undefined
-      ? options.knownAffixIds
-      : hasCustomContent
-        ? buildSafeIdSet(options!.content!.affixes)
-        : KNOWN_AFFIX_IDS;
+    options?.knownAffixIds !== undefined ? options.knownAffixIds : lookups.knownAffixIds;
   const effectiveKnownRelicIds: ReadonlySet<string> =
-    options?.knownRelicIds !== undefined
-      ? options.knownRelicIds
-      : hasCustomContent
-        ? buildSafeIdSet(options!.content!.relics)
-        : KNOWN_RELIC_IDS;
+    options?.knownRelicIds !== undefined ? options.knownRelicIds : lookups.knownRelicIds;
 
   const savedAt = parsed['savedAt'];
   const codex = parsed['codex'];
@@ -9380,14 +14398,25 @@ export function loadMetaSave(
     runsCompleted,
     runsAttempted,
   };
-  const authoritative = evaluateMetaProgress(baseMeta, pack);
+  let authoritative: MetaEvaluationResult;
+  try {
+    authoritative = evaluateMetaProgress(baseMeta, pack);
+  } catch {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
 
   // Legacy v1 -> v2 lossless migration (preserves 100% of v1 progress and derives all earned unlocks)
   if (version === SAVE_SCHEMA_VERSION) {
-    const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
+    const canonicalCodex = canonicalizeCodexEntriesPreservingTotals(codex);
+    let defaultStarters: readonly string[];
+    try {
+      defaultStarters = resolveDefaultStarterSpeciesIds(pack);
+    } catch {
+      return { status: 'corrupted', reason: 'invalid_meta_fields' };
+    }
     const migratedBody: MetaHashInput = {
       schemaVersion: META_SCHEMA_VERSION,
-      codex,
+      codex: canonicalCodex,
       unlockedRelicIds: canonicalUnlockedRelicIds,
       bestFloor,
       runsCompleted,
@@ -9409,7 +14438,7 @@ export function loadMetaSave(
         savedAt,
         metaHash: computeMetaHash(migratedBody),
         migratedFromVersion: 1,
-        codex,
+        codex: canonicalCodex,
         unlockedRelicIds: canonicalUnlockedRelicIds,
         bestFloor,
         runsCompleted,
@@ -9613,24 +14642,21 @@ export function commitSettledRunToStorage(
   now?: () => number,
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): CommitSettledRunResult {
-  const safeContent = isCustomContentPack(content)
-    ? sanitizeContentPackForStorage(content)
-    : content;
   if (
     !isPlainRecord(terminalState) ||
     (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover')
   ) {
-    const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, safeContent, options);
+    const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, content, options);
     return {
       meta: normalizedPrevMeta,
       metaWrite: { ok: false, reason: 'invalid_phase' },
     };
   }
-  const settled = settleRunToMeta(prevMeta, terminalState, safeContent, options);
-  let metaWrite = saveMetaProgress(settled, storage, now, { content: safeContent });
+  const settled = settleRunToMeta(prevMeta, terminalState, content, options);
+  let metaWrite = saveMetaProgress(settled, storage, now, { content });
   if (!metaWrite.ok && metaWrite.reason === 'quota_or_write_error') {
     clearRunSave(storage);
-    metaWrite = saveMetaProgress(settled, storage, now, { content: safeContent });
+    metaWrite = saveMetaProgress(settled, storage, now, { content });
   } else if (metaWrite.ok) {
     clearRunSave(storage);
   }
@@ -9669,7 +14695,7 @@ function isValidRunPreRunBaseline(
   value: unknown,
   state: RunState,
   allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
-  allowedSpeciesIds: ReadonlySet<string> = KNOWN_SPECIES_IDS,
+  allowedSpeciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): value is RunPreRunBaseline {
   if (!isPlainRecord(value)) {
     return false;
@@ -9696,7 +14722,7 @@ function isValidRunPreRunBaseline(
   }
   const codexEntries = state.codex.entries;
   return unboundStarterIds.every((sid) => {
-    if (!allowedSpeciesIds.has(sid) && !FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
+    if (!allowedSpeciesById.has(sid) && !FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
       return false;
     }
     const entry = Object.prototype.hasOwnProperty.call(codexEntries, sid)
@@ -9710,7 +14736,7 @@ function sanitizeRunPreRunBaseline(
   baseline: RunPreRunBaseline | undefined,
   state: RunState,
   allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
-  allowedSpeciesIds: ReadonlySet<string> = KNOWN_SPECIES_IDS,
+  allowedSpeciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): RunPreRunBaseline | undefined {
   if (baseline === undefined || !isPlainRecord(baseline)) {
     return undefined;
@@ -9741,7 +14767,7 @@ function sanitizeRunPreRunBaseline(
       if (
         trimmed.length > 0 &&
         !isUnsafeKey(trimmed) &&
-        (allowedSpeciesIds.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
+        (allowedSpeciesById.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
         codexEntries !== undefined &&
         Object.prototype.hasOwnProperty.call(codexEntries, trimmed) &&
         (codexEntries[trimmed]?.pactedCount ?? 0) >= 1 &&
@@ -9793,11 +14819,15 @@ export function saveRunState(
       return { ok: false, reason: 'invalid_run_fields' };
     }
   }
+  const lookups = resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return { ok: false, reason: 'invalid_run_fields' };
+  }
   if (
     !isValidRunStateShape(state, {
       requireExplicitPactBonusBp: true,
       allowAllFaintedMembers: true,
-      ...(options?.content !== undefined ? { content: options.content } : {}),
+      lookups,
     })
   ) {
     return { ok: false, reason: 'invalid_run_fields' };
@@ -9816,19 +14846,15 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
-    const hasCustomContent = isCustomContentPack(options?.content);
-    const baselineAllowedRelicIds = hasCustomContent
-      ? buildSafeIdSet(options!.content!.relics)
-      : KNOWN_RELIC_IDS;
-    const baselineAllowedSpeciesIds = hasCustomContent
-      ? buildSafeIdSet(options!.content!.species)
-      : KNOWN_SPECIES_IDS;
-    const cleanBaseline = sanitizeRunPreRunBaseline(
-      options?.preRunBaseline,
-      state,
-      baselineAllowedRelicIds,
-      baselineAllowedSpeciesIds,
-    );
+    const cleanBaseline =
+      options?.preRunBaseline !== undefined
+        ? sanitizeRunPreRunBaseline(
+            options.preRunBaseline,
+            state,
+            lookups.knownRelicIds,
+            lookups.speciesById,
+          )
+        : undefined;
     const payload: RunSavePayload = {
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt: safeTimestamp(now),
@@ -9902,33 +14928,28 @@ export function loadRunSave(
     return { status: 'corrupted', reason: 'invalid_run_fields' };
   }
 
+  const lookups = resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+
   const savedAt = parsed['savedAt'];
   const expectedHash = parsed['stateHash'];
   const rawState = parsed['state'];
   const rawBaseline = parsed['preRunBaseline'];
   const rawBaselineHash = parsed['baselineHash'];
-  const hasCustomContent = isCustomContentPack(options?.content);
-  const baselineAllowedRelicIds = hasCustomContent
-    ? buildSafeIdSet(options!.content!.relics)
-    : KNOWN_RELIC_IDS;
-  const baselineAllowedSpeciesIds = hasCustomContent
-    ? buildSafeIdSet(options!.content!.species)
-    : KNOWN_SPECIES_IDS;
   if (
     !isNonNegSafeInt(savedAt) ||
     typeof expectedHash !== 'string' ||
     expectedHash.length === 0 ||
-    !isValidRunStateShape(
-      rawState,
-      options?.content !== undefined ? { content: options.content } : undefined,
-    ) ||
+    !isValidRunStateShape(rawState, { lookups }) ||
     (rawBaseline === undefined && rawBaselineHash !== undefined) ||
     (rawBaseline !== undefined &&
       (!isValidRunPreRunBaseline(
         rawBaseline,
         rawState,
-        baselineAllowedRelicIds,
-        baselineAllowedSpeciesIds,
+        lookups.knownRelicIds,
+        lookups.speciesById,
       ) ||
         typeof rawBaselineHash !== 'string' ||
         rawBaselineHash.length === 0))
@@ -9963,13 +14984,63 @@ export function loadRunSave(
     return { status: 'empty', reason: 'terminal_phase' };
   }
 
+  let resultState: RunState = rawState;
+  let resultHash = expectedHash;
+  let resultBaselineHash = rawBaselineHash as string | undefined;
+  let migratedLegacyFields: readonly string[] | undefined;
+
+  if (
+    rawState.phase === 'battle' &&
+    rawState.battle !== null &&
+    rawState.battle.pactFactors.breakdown.bonusBp === undefined
+  ) {
+    const activeMember = rawState.party.members[rawState.party.activeIndex];
+    const eliteTrialPactBonusBp =
+      rawState.battle.eliteTrialRewardKind === 'high_bond_sigil'
+        ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_SAVE
+        : 0;
+    const expectedPactBonusBp = clampSaveInt(
+      computeExpectedPactBonusBp(
+        rawState.relics,
+        activeMember,
+        rawState.relicSynergyMode === true,
+        lookups.relicsById,
+        lookups.affixesById,
+      ) + eliteTrialPactBonusBp,
+      -MAX_PACT_BONUS_BP_SAVE,
+      MAX_PACT_BONUS_BP_SAVE,
+    );
+    if (expectedPactBonusBp !== 0) {
+      const upgradedState: RunState = {
+        ...rawState,
+        battle: {
+          ...rawState.battle,
+          pactFactors: {
+            ...rawState.battle.pactFactors,
+            breakdown: {
+              ...rawState.battle.pactFactors.breakdown,
+              bonusBp: expectedPactBonusBp,
+            },
+          },
+        },
+      };
+      const upgradedHash = stateHash(upgradedState);
+      resultState = upgradedState;
+      resultHash = upgradedHash;
+      if (rawBaseline !== undefined) {
+        resultBaselineHash = computePreRunBaselineHash(upgradedHash, rawBaseline);
+      }
+      migratedLegacyFields = ['pact_bonus_bp'];
+    }
+  }
+
   return {
     status: 'ok',
     data: {
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt,
-      stateHash: expectedHash,
-      state: rawState,
+      stateHash: resultHash,
+      state: resultState,
       ...(rawBaseline !== undefined
         ? {
             preRunBaseline: {
@@ -9977,44 +15048,69 @@ export function loadRunSave(
               unlockedRelicIds: [...rawBaseline.unlockedRelicIds],
               unboundStarterIds: [...rawBaseline.unboundStarterIds],
             },
-            baselineHash: rawBaselineHash as string,
+            baselineHash: resultBaselineHash as string,
           }
         : {}),
+      ...(migratedLegacyFields !== undefined ? { migratedLegacyFields } : {}),
     },
   };
 }
 
 export function hasCodexChanged(prev: CodexSnapshot, next: CodexSnapshot): boolean {
+  if (prev === next) {
+    return false;
+  }
+  const prevIsObj = isPlainRecord(prev);
+  const nextIsObj = isPlainRecord(next);
+  if (!prevIsObj || !nextIsObj) {
+    return prevIsObj !== nextIsObj;
+  }
   if (
-    prev.pactedSpeciesCount !== next.pactedSpeciesCount ||
-    prev.totalSpeciesCount !== next.totalSpeciesCount ||
-    prev.globalBonusBp !== next.globalBonusBp
+    prev['pactedSpeciesCount'] !== next['pactedSpeciesCount'] ||
+    prev['totalSpeciesCount'] !== next['totalSpeciesCount'] ||
+    prev['globalBonusBp'] !== next['globalBonusBp']
   ) {
     return true;
   }
-  const prevKeys = Object.keys(prev.entries);
-  const nextKeys = Object.keys(next.entries);
+  const prevEntriesRaw = prev['entries'];
+  const nextEntriesRaw = next['entries'];
+  const prevEntriesIsObj = isPlainRecord(prevEntriesRaw);
+  const nextEntriesIsObj = isPlainRecord(nextEntriesRaw);
+  if (!prevEntriesIsObj || !nextEntriesIsObj) {
+    return prevEntriesIsObj !== nextEntriesIsObj;
+  }
+  const prevKeys = Object.keys(prevEntriesRaw);
+  const nextKeys = Object.keys(nextEntriesRaw);
   if (prevKeys.length !== nextKeys.length) {
     return true;
   }
   for (const key of nextKeys) {
-    const p = Object.prototype.hasOwnProperty.call(prev.entries, key)
-      ? prev.entries[key]
-      : undefined;
-    const n = next.entries[key];
-    if (p === undefined || n === undefined) {
+    if (!Object.prototype.hasOwnProperty.call(prevEntriesRaw, key)) {
       return true;
     }
+    const p = prevEntriesRaw[key];
+    const n = nextEntriesRaw[key];
+    if (p === n) {
+      continue;
+    }
+    if (!isPlainRecord(p) || !isPlainRecord(n)) {
+      return true;
+    }
+    const pAffixes = Array.isArray(p['discoveredAffixes']) ? p['discoveredAffixes'] : null;
+    const nAffixes = Array.isArray(n['discoveredAffixes']) ? n['discoveredAffixes'] : null;
     if (
-      p.seenCount !== n.seenCount ||
-      p.pactedCount !== n.pactedCount ||
-      p.discoveredAffixes.length !== n.discoveredAffixes.length
+      p['seenCount'] !== n['seenCount'] ||
+      p['pactedCount'] !== n['pactedCount'] ||
+      (pAffixes === null) !== (nAffixes === null) ||
+      (pAffixes !== null && nAffixes !== null && pAffixes.length !== nAffixes.length)
     ) {
       return true;
     }
-    for (let i = 0; i < n.discoveredAffixes.length; i += 1) {
-      if (p.discoveredAffixes[i] !== n.discoveredAffixes[i]) {
-        return true;
+    if (pAffixes !== null && nAffixes !== null) {
+      for (let i = 0; i < nAffixes.length; i += 1) {
+        if (pAffixes[i] !== nAffixes[i]) {
+          return true;
+        }
       }
     }
   }
@@ -10022,11 +15118,29 @@ export function hasCodexChanged(prev: CodexSnapshot, next: CodexSnapshot): boole
 }
 
 export function hasNewRelics(meta: MetaProgress | null, state: RunState): boolean {
-  if (!Array.isArray(state.relics) || state.relics.length === 0) {
+  if (!isPlainRecord(state) || !Array.isArray(state['relics']) || state['relics'].length === 0) {
     return false;
   }
-  const held = new Set(Array.isArray(meta?.unlockedRelicIds) ? meta.unlockedRelicIds : []);
-  return state.relics.some((relic) => !held.has(relic.id));
+  const held = new Set<string>();
+  if (isPlainRecord(meta) && Array.isArray(meta['unlockedRelicIds'])) {
+    for (const raw of meta['unlockedRelicIds']) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
+        held.add(trimmed);
+      }
+    }
+  }
+  for (const relic of state['relics']) {
+    const trimmed =
+      isPlainRecord(relic) && typeof relic['id'] === 'string' ? relic['id'].trim() : '';
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !held.has(trimmed)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function normalizeCodexTotal(
@@ -10131,10 +15245,7 @@ export function mergeMetaFromRun(
     prev?.unlockedStartingRelicIds !== undefined ||
     prev?.unlockedDifficultyIds !== undefined ||
     prev?.unlockedRuleIds !== undefined;
-  const safeContent = isCustomContentPack(options?.content)
-    ? sanitizeContentPackForStorage(options!.content!)
-    : options?.content;
-  const evaluated = hasV2UnlockFields ? evaluateMetaProgress(mergedBase, safeContent) : null;
+  const evaluated = hasV2UnlockFields ? evaluateMetaProgress(mergedBase, options?.content) : null;
 
   return {
     ...mergedBase,
@@ -10215,12 +15326,9 @@ function isRunStateUnlockedByMeta(
   if (!hasNonStandardDifficulty && !hasStartingRelics) {
     return true;
   }
-  const safeContent = isCustomContentPack(content)
-    ? sanitizeContentPackForStorage(content)
-    : content;
   const baselineMeta =
-    metaResult.status === 'ok' ? metaResult.data : createDefaultMetaProgress(safeContent);
-  const evaluated = evaluateMetaProgress(baselineMeta, safeContent);
+    metaResult.status === 'ok' ? metaResult.data : createDefaultMetaProgress(content);
+  const evaluated = evaluateMetaProgress(baselineMeta, content);
   if (
     hasNonStandardDifficulty &&
     !evaluated.unlockedDifficultyIds.includes(state.difficultyId!)
@@ -10395,13 +15503,13 @@ export function importMetaBackupToStorage(
   storage?: StorageLike | null,
   options?: MetaBackupStorageImportOptions,
 ): MetaBackupStorageImportResult {
-  const safeContent = isCustomContentPack(options?.content)
-    ? sanitizeContentPackForStorage(options!.content!)
-    : options?.content;
+  if (options?.content !== undefined && resolveContentLookupContext(options.content) === null) {
+    return { ok: false, reason: 'invalid_meta' };
+  }
   // Pre-validate backup code before touching storage at all
   const precheck = importMetaBackupCode(code, undefined, {
     mode: 'replace',
-    content: safeContent,
+    content: options?.content,
   });
   if (!precheck.ok) {
     return { ok: false, reason: precheck.reason };
@@ -10416,7 +15524,7 @@ export function importMetaBackupToStorage(
   let existingMeta: MetaProgress | undefined;
 
   if (mode === 'merge') {
-    const loadedExisting = loadMetaSave(target, { content: safeContent });
+    const loadedExisting = loadMetaSave(target, { content: options?.content });
     if (loadedExisting.status === 'ok') {
       existingMeta = loadedExisting.data;
     } else if (loadedExisting.status === 'empty') {
@@ -10430,19 +15538,24 @@ export function importMetaBackupToStorage(
 
   const imported = importMetaBackupCode(code, existingMeta, {
     mode,
-    content: safeContent,
+    content: options?.content,
   });
   if (!imported.ok) {
     return { ok: false, reason: imported.reason };
   }
 
-  const normalized = normalizeValidatedMetaProgress(imported.meta, safeContent);
+  let normalized: MetaProgress;
+  try {
+    normalized = normalizeValidatedMetaProgress(imported.meta, options?.content);
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
 
   // Authoritative final validator guard (same validator family as `loadMetaSave`):
   // guarantees a backup import can NEVER write an invalid `MetaProgress` into `localStorage`.
   if (
     !isValidMetaProgress(normalized, {
-      content: safeContent,
+      content: options?.content,
       allowSavePayloadWrapper: false,
     })
   ) {

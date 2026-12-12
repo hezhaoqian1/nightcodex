@@ -46,6 +46,7 @@ import {
   isNonNegSafeInt,
   isPlainRecord,
   isPositiveSafeInt,
+  isUnsafeKey,
   isValidBoundedId,
   isValidChronicleEntry,
   isValidDifficultyClearRecord,
@@ -381,7 +382,7 @@ function isSafePackContent(content: unknown): content is ContentPack {
   );
 }
 
-function collectSafePackIds(items: unknown): ReadonlySet<string> {
+function collectSafePackIds(items: unknown, filterUnsafeTrimmed = false): ReadonlySet<string> {
   const ids = new Set<string>();
   if (!Array.isArray(items)) {
     return ids;
@@ -393,8 +394,11 @@ function collectSafePackIds(items: unknown): ReadonlySet<string> {
     const item: unknown = items[i];
     if (item !== null && item !== undefined && typeof item === 'object' && !Array.isArray(item)) {
       const id = (item as { readonly id?: unknown }).id;
-      if (typeof id === 'string' && id.trim().length > 0) {
-        ids.add(id);
+      if (typeof id === 'string') {
+        const trimmed = id.trim();
+        if (trimmed.length > 0 && (!filterUnsafeTrimmed || !isUnsafeKey(trimmed))) {
+          ids.add(filterUnsafeTrimmed ? trimmed : id);
+        }
       }
     }
   }
@@ -406,6 +410,295 @@ function countSafePackSpecies(pack: ContentPack): number {
     return pack.species.length;
   }
   return collectSafePackIds(pack.species).size;
+}
+
+const VALID_CLAN_SET_FOR_META: ReadonlySet<string> = new Set(['corrode', 'seal', 'echo', 'ember']);
+const VALID_ELEMENT_SET_FOR_META: ReadonlySet<string> = new Set([
+  'wood',
+  'fire',
+  'earth',
+  'metal',
+  'water',
+]);
+
+function isDenseArrayForPack(value: unknown): value is readonly unknown[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidTriggeredEffectForPack(raw: unknown): boolean {
+  if (
+    !isPlainRecord(raw) ||
+    typeof raw['hook'] !== 'string' ||
+    (raw['triggerStatusId'] !== undefined && typeof raw['triggerStatusId'] !== 'string') ||
+    !isPlainRecord(raw['op']) ||
+    typeof raw['op']['op'] !== 'string'
+  ) {
+    return false;
+  }
+  const op = raw['op'];
+  if (op['op'] === 'apply_status') {
+    if (
+      typeof op['statusId'] !== 'string' ||
+      typeof op['stacks'] !== 'number' ||
+      !Number.isFinite(op['stacks']) ||
+      typeof op['target'] !== 'string'
+    ) {
+      return false;
+    }
+  } else if (op['op'] === 'modify_pact_bp') {
+    if (typeof op['value'] !== 'number' || !Number.isFinite(op['value'])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isValidCustomContentPackStructure(pack: unknown): pack is ContentPack {
+  if (!isPlainRecord(pack)) {
+    return false;
+  }
+  const rawSpecies = pack['species'];
+  const rawSkills = pack['skills'];
+  const rawRelics = pack['relics'];
+  const rawAffixes = pack['affixes'];
+  const rawEncounters = pack['encounters'];
+  if (
+    !isDenseArrayForPack(rawSpecies) ||
+    !isDenseArrayForPack(rawSkills) ||
+    !isDenseArrayForPack(rawRelics) ||
+    !isDenseArrayForPack(rawAffixes) ||
+    !isDenseArrayForPack(rawEncounters)
+  ) {
+    return false;
+  }
+  for (const sp of rawSpecies) {
+    if (!isPlainRecord(sp) || typeof sp['id'] !== 'string') {
+      return false;
+    }
+    const baseStats = sp['baseStats'];
+    if (
+      typeof sp['clan'] !== 'string' ||
+      !VALID_CLAN_SET_FOR_META.has(sp['clan']) ||
+      !isPlainRecord(baseStats) ||
+      typeof baseStats['maxHp'] !== 'number' ||
+      !Number.isFinite(baseStats['maxHp']) ||
+      typeof baseStats['atk'] !== 'number' ||
+      !Number.isFinite(baseStats['atk']) ||
+      typeof baseStats['def'] !== 'number' ||
+      !Number.isFinite(baseStats['def']) ||
+      typeof baseStats['spd'] !== 'number' ||
+      !Number.isFinite(baseStats['spd']) ||
+      !isDenseArrayForPack(sp['skillIds'])
+    ) {
+      return false;
+    }
+    for (const skillId of sp['skillIds']) {
+      if (typeof skillId !== 'string') {
+        return false;
+      }
+    }
+  }
+  for (const skill of rawSkills) {
+    if (!isPlainRecord(skill) || typeof skill['id'] !== 'string') {
+      return false;
+    }
+    const cost = skill['cost'];
+    if (
+      typeof skill['element'] !== 'string' ||
+      !VALID_ELEMENT_SET_FOR_META.has(skill['element']) ||
+      typeof skill['trigger'] !== 'string' ||
+      !isPlainRecord(cost) ||
+      typeof cost['type'] !== 'string' ||
+      typeof cost['amount'] !== 'number' ||
+      !Number.isFinite(cost['amount']) ||
+      (skill['statusStacks'] !== undefined &&
+        (typeof skill['statusStacks'] !== 'number' || !Number.isFinite(skill['statusStacks']))) ||
+      (skill['statusId'] !== undefined && typeof skill['statusId'] !== 'string')
+    ) {
+      return false;
+    }
+    if (skill['effects'] !== undefined) {
+      if (!isDenseArrayForPack(skill['effects'])) {
+        return false;
+      }
+      for (const eff of skill['effects']) {
+        if (!isPlainRecord(eff) || typeof eff['kind'] !== 'string') {
+          return false;
+        }
+        if (eff['kind'] === 'apply_status') {
+          if (
+            typeof eff['statusId'] !== 'string' ||
+            typeof eff['stacks'] !== 'number' ||
+            !Number.isFinite(eff['stacks']) ||
+            typeof eff['target'] !== 'string'
+          ) {
+            return false;
+          }
+        } else if (eff['kind'] === 'damage') {
+          if (
+            (eff['power'] !== undefined &&
+              (typeof eff['power'] !== 'number' || !Number.isFinite(eff['power']))) ||
+            (eff['echoRatioBp'] !== undefined &&
+              (typeof eff['echoRatioBp'] !== 'number' || !Number.isFinite(eff['echoRatioBp'])))
+          ) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  for (const relic of rawRelics) {
+    if (
+      !isPlainRecord(relic) ||
+      typeof relic['id'] !== 'string' ||
+      !isDenseArrayForPack(relic['effects']) ||
+      !isDenseArrayForPack(relic['synergyTags'])
+    ) {
+      return false;
+    }
+    for (const eff of relic['effects']) {
+      if (!isValidTriggeredEffectForPack(eff)) {
+        return false;
+      }
+    }
+    for (const tag of relic['synergyTags']) {
+      if (typeof tag !== 'string') {
+        return false;
+      }
+    }
+    if (relic['downside'] !== undefined && !isValidTriggeredEffectForPack(relic['downside'])) {
+      return false;
+    }
+  }
+  for (const affix of rawAffixes) {
+    if (!isPlainRecord(affix) || typeof affix['id'] !== 'string') {
+      return false;
+    }
+    if (affix['effects'] !== undefined) {
+      if (!isDenseArrayForPack(affix['effects'])) {
+        return false;
+      }
+      for (const eff of affix['effects']) {
+        if (!isValidTriggeredEffectForPack(eff)) {
+          return false;
+        }
+      }
+    }
+    if (affix['downside'] !== undefined && !isValidTriggeredEffectForPack(affix['downside'])) {
+      return false;
+    }
+    if (affix['statMod'] !== undefined && !isPlainRecord(affix['statMod'])) {
+      return false;
+    }
+  }
+  for (const enc of rawEncounters) {
+    if (
+      !isPlainRecord(enc) ||
+      typeof enc['speciesId'] !== 'string' ||
+      typeof enc['floorMin'] !== 'number' ||
+      !Number.isFinite(enc['floorMin']) ||
+      typeof enc['floorMax'] !== 'number' ||
+      !Number.isFinite(enc['floorMax']) ||
+      typeof enc['weight'] !== 'number' ||
+      !Number.isFinite(enc['weight']) ||
+      typeof enc['tier'] !== 'string' ||
+      (enc['encounterId'] !== undefined && typeof enc['encounterId'] !== 'string') ||
+      (enc['partnerSpeciesId'] !== undefined && typeof enc['partnerSpeciesId'] !== 'string') ||
+      (enc['allowEvade'] !== undefined && typeof enc['allowEvade'] !== 'boolean')
+    ) {
+      return false;
+    }
+    if (enc['enemySlots'] !== undefined) {
+      if (!isDenseArrayForPack(enc['enemySlots'])) {
+        return false;
+      }
+      for (const slot of enc['enemySlots']) {
+        if (
+          !isPlainRecord(slot) ||
+          typeof slot['speciesId'] !== 'string' ||
+          typeof slot['row'] !== 'string' ||
+          (slot['levelScaleBp'] !== undefined &&
+            (typeof slot['levelScaleBp'] !== 'number' || !Number.isFinite(slot['levelScaleBp']))) ||
+          (slot['extraShield'] !== undefined &&
+            (typeof slot['extraShield'] !== 'number' || !Number.isFinite(slot['extraShield'])))
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  if (pack['difficulties'] !== undefined) {
+    if (!isDenseArrayForPack(pack['difficulties'])) {
+      return false;
+    }
+    for (const diff of pack['difficulties']) {
+      if (!isPlainRecord(diff) || typeof diff['id'] !== 'string') {
+        return false;
+      }
+    }
+  }
+  if (pack['unlockRules'] !== undefined) {
+    if (!isDenseArrayForPack(pack['unlockRules'])) {
+      return false;
+    }
+    for (const rule of pack['unlockRules']) {
+      if (
+        !isPlainRecord(rule) ||
+        typeof rule['id'] !== 'string' ||
+        !isPlainRecord(rule['reward']) ||
+        typeof rule['reward']['kind'] !== 'string' ||
+        !isPlainRecord(rule['condition']) ||
+        typeof rule['condition']['kind'] !== 'string'
+      ) {
+        return false;
+      }
+      const kind = rule['condition']['kind'];
+      if (
+        (kind === 'clan_bound_count' || kind === 'clan_complete') &&
+        (typeof rule['condition']['clan'] !== 'string' ||
+          !VALID_CLAN_SET_FOR_META.has(rule['condition']['clan']))
+      ) {
+        return false;
+      }
+    }
+  }
+  if (pack['defaultStarterSpeciesIds'] !== undefined) {
+    if (!isDenseArrayForPack(pack['defaultStarterSpeciesIds'])) {
+      return false;
+    }
+    for (const starterId of pack['defaultStarterSpeciesIds']) {
+      if (typeof starterId !== 'string') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function tryResolveEffectiveKnownSets(options?: ValidateMetaProgressOptions): {
+  readonly pack: ContentPack;
+  readonly knownSpeciesIds: ReadonlySet<string> | undefined;
+  readonly knownAffixIds: ReadonlySet<string>;
+  readonly knownRelicIds: ReadonlySet<string>;
+} | null {
+  try {
+    if (options?.content !== undefined && options.content !== CONTENT_PACK) {
+      if (!isValidCustomContentPackStructure(options.content)) {
+        return null;
+      }
+    }
+    return resolveEffectiveKnownSets(options);
+  } catch {
+    return null;
+  }
 }
 
 export function resolveEffectiveKnownSets(options?: ValidateMetaProgressOptions): {
@@ -432,7 +725,7 @@ export function resolveEffectiveKnownSets(options?: ValidateMetaProgressOptions)
     options?.knownRelicIds !== undefined
       ? options.knownRelicIds
       : hasCustomContent
-        ? collectSafePackIds(pack.relics)
+        ? collectSafePackIds(pack.relics, true)
         : KNOWN_RELIC_IDS;
   return { pack, knownSpeciesIds, knownAffixIds, knownRelicIds };
 }
@@ -722,7 +1015,11 @@ export function isValidMetaProgress(
     }
   }
 
-  const { pack, knownSpeciesIds, knownAffixIds, knownRelicIds } = resolveEffectiveKnownSets(options);
+  const resolvedKnown = tryResolveEffectiveKnownSets(options);
+  if (resolvedKnown === null) {
+    return false;
+  }
+  const { pack, knownSpeciesIds, knownAffixIds, knownRelicIds } = resolvedKnown;
   const codex = value['codex'];
   const unlockedRelicIds = value['unlockedRelicIds'];
   const bestFloor = value['bestFloor'];
@@ -748,7 +1045,12 @@ export function isValidMetaProgress(
     runsCompleted,
     runsAttempted,
   };
-  const authoritative = evaluateMetaProgress(baseMeta, pack);
+  let authoritative: ReturnType<typeof evaluateMetaProgress>;
+  try {
+    authoritative = evaluateMetaProgress(baseMeta, pack);
+  } catch {
+    return false;
+  }
   const authStarterSet = new Set(authoritative.unlockedStarterIds);
   const authRelicSet = new Set(authoritative.unlockedStartingRelicIds);
   const authDifficultySet = new Set(authoritative.unlockedDifficultyIds);
@@ -1735,7 +2037,12 @@ export function importMetaBackupCode(
   }
 
   const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
-  const normalizedIncoming = normalizeValidatedMetaProgress(parsed, options?.content);
+  let normalizedIncoming: MetaProgress;
+  try {
+    normalizedIncoming = normalizeValidatedMetaProgress(parsed, options?.content);
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
 
   if (mode === 'replace' || existingMeta === undefined) {
     if (
@@ -1762,12 +2069,17 @@ export function importMetaBackupCode(
     return { ok: false, reason: 'invalid_meta' };
   }
 
-  const normalizedExisting = normalizeValidatedMetaProgress(existingMeta, options?.content);
-  const merged = mergeMetaProgressMonotonic(
-    normalizedExisting,
-    normalizedIncoming,
-    options?.content,
-  );
+  let merged: MetaProgress;
+  try {
+    const normalizedExisting = normalizeValidatedMetaProgress(existingMeta, options?.content);
+    merged = mergeMetaProgressMonotonic(
+      normalizedExisting,
+      normalizedIncoming,
+      options?.content,
+    );
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
   if (
     !isValidMetaProgress(merged, {
       content: options?.content,

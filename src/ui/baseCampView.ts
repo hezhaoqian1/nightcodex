@@ -190,8 +190,17 @@ interface ResolvedBaseCampCodexMetrics {
 
 function buildValidSpeciesIdSet(content: ContentPack): ReadonlySet<string> {
   const validSpeciesIds = new Set<string>();
+  if (!Array.isArray(content?.species)) {
+    return validSpeciesIds;
+  }
   for (const sp of content.species) {
-    if (typeof sp.id === 'string' && sp.id.trim().length > 0 && !isUnsafeKey(sp.id)) {
+    if (
+      sp != null &&
+      typeof sp === 'object' &&
+      typeof sp.id === 'string' &&
+      sp.id.trim().length > 0 &&
+      !isUnsafeKey(sp.id)
+    ) {
       validSpeciesIds.add(sp.id);
     }
   }
@@ -252,7 +261,7 @@ function resolveBaseCampCodexMetrics(
   }
 
   const rawMetaTotalSpecies = safeNonNegInt(codex?.totalSpeciesCount as number | undefined, 0);
-  const codexTotalSpecies = Math.max(content.species.length, rawMetaTotalSpecies);
+  const codexTotalSpecies = Math.max(validSpeciesIds.size, rawMetaTotalSpecies);
   const rawMetaPactedCount = safeNonNegInt(codex?.pactedSpeciesCount as number | undefined, 0);
   const codexBoundCount = Math.min(
     codexTotalSpecies,
@@ -350,13 +359,18 @@ function formatFloorRuns(sortedFloors: readonly number[]): string {
   return runs.join('、');
 }
 
+const MAX_HABITAT_FLOOR = 99;
+
 function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabitatMeta> {
   const mutable = new Map<
     string,
     { minFloor: number; floorSet: Set<number>; hasBossEncounter: boolean }
   >();
 
-  const record = (speciesId: string, floorMin: number, floorMax: number, isBoss: boolean): void => {
+  const record = (speciesId: unknown, floorMin: number, floorMax: number, isBoss: boolean): void => {
+    if (typeof speciesId !== 'string') {
+      return;
+    }
     const id = speciesId.trim();
     if (
       id.length === 0 ||
@@ -366,8 +380,8 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
     ) {
       return;
     }
-    const minF = Math.max(1, Math.floor(floorMin));
-    const maxF = Math.max(minF, Math.floor(floorMax));
+    const minF = Math.min(MAX_HABITAT_FLOOR, Math.max(1, Math.floor(floorMin)));
+    const maxF = Math.min(MAX_HABITAT_FLOOR, Math.max(minF, Math.floor(floorMax)));
     let info = mutable.get(id);
     if (info === undefined) {
       info = { minFloor: minF, floorSet: new Set<number>(), hasBossEncounter: isBoss };
@@ -381,15 +395,23 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
     }
   };
 
-  for (const enc of content.encounters) {
-    const isBoss = enc.tier === 'boss';
-    record(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
-    if (enc.partnerSpeciesId) {
-      record(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
-    }
-    if (enc.enemySlots) {
-      for (const slot of enc.enemySlots) {
-        record(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+  if (Array.isArray(content?.encounters)) {
+    for (const enc of content.encounters) {
+      if (enc == null || typeof enc !== 'object') {
+        continue;
+      }
+      const isBoss = enc.tier === 'boss';
+      record(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
+      if (enc.partnerSpeciesId) {
+        record(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
+      }
+      if (Array.isArray(enc.enemySlots)) {
+        for (const slot of enc.enemySlots) {
+          if (slot == null || typeof slot !== 'object') {
+            continue;
+          }
+          record(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+        }
       }
     }
   }
@@ -407,7 +429,7 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
 }
 
 function resolveRoleLabel(species: SpeciesDef): string {
-  const title = species.title.trim();
+  const title = typeof species.title === 'string' ? species.title.trim() : '';
   const dotIdx = title.lastIndexOf('·');
   if (dotIdx >= 0) {
     const tail = title.slice(dotIdx + 1).trim();
@@ -415,7 +437,7 @@ function resolveRoleLabel(species: SpeciesDef): string {
       return tail;
     }
   }
-  const silhouette = species.silhouetteId.trim();
+  const silhouette = typeof species.silhouetteId === 'string' ? species.silhouetteId.trim() : '';
   const underscoreIdx = silhouette.indexOf('_');
   if (underscoreIdx >= 0) {
     const suffix = silhouette.slice(underscoreIdx + 1).trim().toLowerCase();
@@ -456,7 +478,11 @@ function deriveLockedCondition(
   discovered: boolean,
   rule: BaseCampUnlockRuleDef | undefined,
 ): { readonly conditionLabel: string; readonly progressLabel: string | null } {
-  if (rule !== undefined && rule.conditionLabel.trim().length > 0) {
+  if (
+    rule !== undefined &&
+    typeof rule.conditionLabel === 'string' &&
+    rule.conditionLabel.trim().length > 0
+  ) {
     let progressLabel: string | null = null;
     if (
       typeof rule.progressCurrent === 'number' &&
@@ -567,9 +593,14 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       addDefaultStarter(rule.speciesId.trim());
     }
   }
-  if (defaultStarterList.length === 0) {
-    for (const sp of content.species.slice(0, maxPartySize)) {
-      addDefaultStarter(sp.id);
+  if (defaultStarterList.length === 0 && Array.isArray(content?.species)) {
+    for (const sp of content.species) {
+      if (sp != null && typeof sp === 'object' && typeof sp.id === 'string') {
+        addDefaultStarter(sp.id);
+        if (defaultStarterList.length >= maxPartySize) {
+          break;
+        }
+      }
     }
   }
 
@@ -679,8 +710,14 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       ? new Set<string>([...defaultStarterSet, ...ruleBySpeciesId.keys(), ...unlockedSet])
       : null;
 
-  for (const species of content.species) {
-    if (!validSpeciesIds.has(species.id)) {
+  const speciesList = Array.isArray(content?.species) ? content.species : [];
+  for (const species of speciesList) {
+    if (
+      species == null ||
+      typeof species !== 'object' ||
+      typeof species.id !== 'string' ||
+      !validSpeciesIds.has(species.id)
+    ) {
       continue;
     }
     if (starterPoolFilterSet !== null && !starterPoolFilterSet.has(species.id)) {
@@ -715,7 +752,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       unlockProgressLabel = derived.progressLabel;
     } else {
       unlockConditionLabel =
-        rule?.conditionLabel.trim() ||
+        (typeof rule?.conditionLabel === 'string' ? rule.conditionLabel.trim() : '') ||
         (isDefault ? '据点初随 · 默认可出战' : '已结契入谱 · 可编入阵容');
       unlockProgressLabel = null;
     }
@@ -730,10 +767,10 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
         roleLabel: resolveRoleLabel(species),
         habitatLabel,
         minFloor,
-        maxHp: Math.max(1, Math.floor(species.baseStats.maxHp)),
-        atk: Math.max(1, Math.floor(species.baseStats.atk)),
-        def: Math.max(0, Math.floor(species.baseStats.def)),
-        spd: Math.max(1, Math.floor(species.baseStats.spd)),
+        maxHp: Math.max(1, safeNonNegInt(species.baseStats?.maxHp, 1)),
+        atk: Math.max(1, safeNonNegInt(species.baseStats?.atk, 1)),
+        def: safeNonNegInt(species.baseStats?.def, 0),
+        spd: Math.max(1, safeNonNegInt(species.baseStats?.spd, 1)),
         state,
         selectedSlotNumber: slotNumber,
         unlockConditionLabel,
@@ -856,7 +893,11 @@ function buildRelicAndDifficultyOptions(
   readonly difficultyOptions: readonly BaseCampDifficultyOptionView[];
   readonly selectedDifficultyId: string;
 } {
-  const relicById = new Map(content.relics.map((r) => [r.id, r] as const));
+  const relicById = new Map(
+    (Array.isArray(content?.relics) ? content.relics : [])
+      .filter((r) => r != null && typeof r === 'object' && typeof r.id === 'string')
+      .map((r) => [r.id, r] as const),
+  );
   const unlockedRelicSet = new Set(unlockedRelicIds);
   const selectedRelicId =
     meta.selectedStartingRelicId && unlockedRelicSet.has(meta.selectedStartingRelicId)
@@ -927,6 +968,33 @@ function buildRelicAndDifficultyOptions(
   };
 }
 
+const UNLOCK_TITLE_GLYPH_RE = /^[✦❖◈◎]/;
+
+/**
+ * Formats a Base Camp harvest unlock notice title with a colorblind-safe non-color
+ * glyph & category prefix (`✦ 首发·` / `❖ 遗物·` / `◈ 难度·` / fallback `✦ `),
+ * without double-prefixing titles that already carry a glyph or category prefix.
+ */
+export function formatUnlockNoticeTitle(kind: unknown, title: string): string {
+  const trimmed = typeof title === 'string' ? title.trim() : '';
+  if (UNLOCK_TITLE_GLYPH_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (kind === 'starter_species') {
+    if (trimmed.length === 0) return '✦ 首发';
+    return trimmed.startsWith('首发·') ? `✦ ${trimmed}` : `✦ 首发·${trimmed}`;
+  }
+  if (kind === 'starting_relic') {
+    if (trimmed.length === 0) return '❖ 遗物';
+    return trimmed.startsWith('遗物·') ? `❖ ${trimmed}` : `❖ 遗物·${trimmed}`;
+  }
+  if (kind === 'difficulty') {
+    if (trimmed.length === 0) return '◈ 难度';
+    return trimmed.startsWith('难度·') ? `◈ ${trimmed}` : `◈ 难度·${trimmed}`;
+  }
+  return trimmed.length > 0 ? `✦ ${trimmed}` : '✦';
+}
+
 export interface BuildLiveBaseCampViewInput {
   readonly content: ContentPack;
   readonly meta: MetaProgress;
@@ -970,10 +1038,20 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       continue;
     }
     seenStarterRule.add(id);
+    const curInt = Number.isFinite(ev.current) ? Math.floor(ev.current) : NaN;
+    const tgtInt = Number.isFinite(ev.target) ? Math.floor(ev.target) : NaN;
+    const lockedConditionLabel =
+      Number.isFinite(curInt) &&
+      Number.isFinite(tgtInt) &&
+      tgtInt > 1 &&
+      curInt > 0 &&
+      curInt < tgtInt
+        ? `差：还缺 ${tgtInt - curInt}（需${ev.rule.conditionLabel}）`
+        : `差：${ev.rule.conditionLabel}`;
     starterUnlockRules.push({
       speciesId: id,
       defaultUnlocked: defaultStarterSet.has(id),
-      conditionLabel: ev.unlocked ? '已达标解锁 · 可编入阵容' : `差：${ev.rule.conditionLabel}`,
+      conditionLabel: ev.unlocked ? '已达标解锁 · 可编入阵容' : lockedConditionLabel,
       progressCurrent: ev.current,
       progressTarget: ev.target,
       order: ev.rule.order,
@@ -998,7 +1076,14 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     const summary = meta.lastRunSummary;
     const validSpeciesIds = buildValidSpeciesIdSet(content);
     const codexMetrics = resolveBaseCampCodexMetrics(content, meta, validSpeciesIds);
-    const speciesById = new Map(content.species.map((s) => [s.id, s] as const));
+    const speciesById = new Map<string, SpeciesDef>();
+    if (Array.isArray(content?.species)) {
+      for (const s of content.species) {
+        if (s != null && typeof s === 'object' && typeof s.id === 'string') {
+          speciesById.set(s.id, s);
+        }
+      }
+    }
     const newlyBoundBeasts: NewlyBoundBeastView[] = [];
     const rawNewlyPacted = Array.isArray(summary.newlyPactedSpeciesIds)
       ? summary.newlyPactedSpeciesIds
@@ -1055,7 +1140,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       unlockNotices.push({
         id,
         kind: u.kind === 'starter_species' ? 'starter' : 'milestone',
-        title: `✦ ${title}`,
+        title: formatUnlockNoticeTitle(u.kind, title),
         detail,
         ...(speciesId !== undefined ? { speciesId } : {}),
       });
@@ -1187,14 +1272,14 @@ export function createPreviewBaseCampView(): BaseCampView {
         id: 'starter_seal_stele',
         kind: 'starter_species',
         title: '碑印兽',
-        detail: '刻印族·土·普通：开场 22 点厚盾与回合末续盾，补齐四族开局防线选择。',
+        detail: '刻印族·土·普通：开场 22 点厚盾与回合末续盾，稳守前排',
         speciesId: 'seal_stele',
       },
       {
         id: 'relic_start_night_lantern',
         kind: 'starting_relic',
         title: '夜巡竹灯',
-        detail: '开局遗物（普通·行夜）：探索视野 +1、撤退敌意增幅减半，入战初始敌意 +5。',
+        detail: '开局遗物（普通·行夜）：探索视野 +1、撤退敌意增幅减半，入战敌意 +5',
         relicId: 'relic_night_lantern',
       },
     ],

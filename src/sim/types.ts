@@ -22,6 +22,8 @@ import type {
   SecretRoomKind,
   SecretRoomNode,
   ShrineNode,
+  SteleBrazierNode,
+  SteleBrazierState,
   TileKind,
   TrapKind,
   TrapNode,
@@ -69,6 +71,8 @@ export type {
   SecretRoomKind,
   SecretRoomNode,
   ShrineNode,
+  SteleBrazierNode,
+  SteleBrazierState,
   TileKind,
   TrapKind,
   TrapNode,
@@ -78,6 +82,7 @@ export type {
 export interface FloorThemeRuntimeState {
   readonly ruleId: FloorRuleId;
   readonly turn: number;
+  readonly steleBraziers?: readonly SteleBrazierNode[];
   readonly patrolLanterns?: readonly PatrolLanternNode[];
   readonly corrodeTide?: CorrodeTideTileState;
 }
@@ -452,10 +457,12 @@ export interface BattleState {
   readonly isBoss: boolean;
   /** Canonical sorted per-battle `oncePerBattle` consumption keys (`<uid>:affix:<id>:<idx>` / `relic:<id>:<idx>`). */
   readonly triggeredOnceKeys?: readonly string[];
-  /** Canonical UTF-16 code-unit sorted unique enemy UIDs whose shield was broken in this battle (direct attack, `strip_shield`, `echo_discharge`, or `corrode` DoT; omitted when empty). */
+  /** Canonical UTF-16 code-unit sorted unique enemy UIDs whose shield was broken in this battle (direct attack, `strip_shield`, `echo_discharge`, `corrode` DoT, or post-boss-death escort collapse; omitted when empty). */
   readonly brokenEnemyUids?: readonly string[];
   /** Canonical UTF-16 code-unit key-sorted positive WuXing-advantage hit counts per enemy UID (omitted when empty). */
   readonly enemyAdvantageHitsByUid?: Readonly<Record<string, number>>;
+  /** Canonical UTF-16 code-unit key-sorted positive unused hostility-relief buffer per living zero-hostility enemy UID (omitted when empty). */
+  readonly hostilityReliefByUid?: Readonly<Record<string, number>>;
   /** Optional deterministic boss encounter state (omitted on non-boss or unregistered encounters). */
   readonly bossState?: BossBattleState;
   /** Optional Elite Trial metadata when fighting an Elite Trial chamber (omitted on normal battles). */
@@ -610,6 +617,12 @@ export type SimEvent =
       readonly tier: EncounterTier;
       readonly initiatedBy: 'player' | 'enemy';
     }
+  | {
+      readonly type: 'encounters_dispersed';
+      readonly floor: number;
+      readonly count: number;
+      readonly encounterIds: readonly string[];
+    }
   | { readonly type: 'shrine_claimed'; readonly shrineId: string; readonly pos: Point }
   | { readonly type: 'sanctuary_entered'; readonly sanctuaryId: string; readonly pos: Point }
   | {
@@ -702,6 +715,15 @@ export type SimEvent =
       readonly pos: Point;
       readonly actorUid: string | null;
       readonly damage: number;
+      readonly floorTurn: number;
+    }
+  | {
+      readonly type: 'stele_brazier_ignited';
+      readonly brazierId: string;
+      readonly pos: Point;
+      readonly lightRadius: number;
+      readonly durationTurns: number;
+      readonly alertedEncounterIds: readonly string[];
       readonly floorTurn: number;
     }
   | { readonly type: 'waited'; readonly tick: number }

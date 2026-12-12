@@ -1257,13 +1257,21 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
       const statsCallout = getInternals(lvlDir).callouts.find((c) => c.tier === 'minor');
       expect(statsCallout).toBeDefined();
       expect(statsCallout!.durationMs).toBe(1050);
-      // At 840ms (< 850ms): must still hold full 0.56 opacity (would have faded early under raw 0.76 * 1050 = 798ms!)
+      // At 840ms (< 850ms): must still hold full 1.0 level-up subtitle plateau (would have faded early under raw 0.76 * 1050 = 798ms!)
       statsCallout!.ageMs = 840;
       const lvl840 = createRecorder();
       lvlDir.draw(lvl840.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
       const statsTxt840 = lvl840.fillTexts.find((t) => t.text === '气血+6 攻+2');
       expect(statsTxt840).toBeDefined();
-      expect(statsTxt840!.globalAlpha).toBeCloseTo(0.56, 3);
+      expect(statsTxt840!.globalAlpha).toBeCloseTo(1, 3);
+
+      // At 860ms (> 850ms): enters the 200ms fade-out tail strictly below 1.0
+      statsCallout!.ageMs = 860;
+      const lvl860 = createRecorder();
+      lvlDir.draw(lvl860.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      const statsTxt860 = lvl860.fillTexts.find((t) => t.text === '气血+6 攻+2');
+      expect(statsTxt860).toBeDefined();
+      expect(statsTxt860!.globalAlpha).toBeLessThan(1);
     });
   });
 
@@ -1277,8 +1285,7 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
         const outerStrokeAlphas: number[] = [];
         for (const shieldVal of [10, 30, 100] as const) {
           // 3-status dense stack: shield + ember + weakness (isolated shield strokes easily identified by elWater / jadeBright)
-          const rec = createRecorder();
-          drawUnitStatusAuras(rec.ctx, {
+          const baseShieldInput = {
             x: 420,
             y: 320,
             plinthX: 420,
@@ -1292,8 +1299,9 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
             animTimeSec: 0.5,
             reducedMotion: mode.reducedMotion,
             reducedStimulus: mode.reducedStimulus,
-            layer: 'overlay',
-          });
+          } as const;
+          const rec = createRecorder();
+          drawUnitStatusAuras(rec.ctx, { ...baseShieldInput, layer: 'all' });
           assertCleanCanvas(rec, `shield calmDense ${mode.label} shield=${shieldVal}`);
 
           // Shield fill preserves exact 0.10 + strength * 0.08 monotonic formula
@@ -1305,8 +1313,9 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
           expect(shieldFill!.effectiveAlpha).toBeCloseTo(0.1 + expectedStrength * 0.08, 2);
           fillAlphas.push(shieldFill!.effectiveAlpha);
 
-          // Shield emits strictly 4 strokes in dense mode: outer hex (elWater), inner dashed hex (jadeBright),
-          // batched bevel facets (jadeBright, 6 vertices open), batched 135° hatch ticks (jadeBright, 4 vertices open)
+          // Shield emits strictly 4 strokes in dense mode across underlay + overlay:
+          // underlay: outer hex (elWater) + inner dashed hex (jadeBright)
+          // overlay: batched bevel facets (jadeBright, 6 vertices open) + batched 135° hatch ticks (jadeBright, 4 vertices open)
           const shieldStrokes = rec.strokes.filter(
             (s) => matchesHexRgb(s.style, PALETTE.elWater) || matchesHexRgb(s.style, PALETTE.jadeBright),
           );
@@ -1324,6 +1333,34 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
               st.effectiveAlpha,
               `${mode.label} shield=${shieldVal} stroke (${st.style}) must stay readable >= 0.38`,
             ).toBeGreaterThanOrEqual(0.38);
+          }
+
+          // Explicit split verification: underlay owns hex fill + 2 hex rim strokes; overlay owns 2 open bevel/hatch strokes
+          const underRec = createRecorder();
+          const overRec = createRecorder();
+          drawUnitStatusAuras(underRec.ctx, { ...baseShieldInput, layer: 'underlay' });
+          drawUnitStatusAuras(overRec.ctx, { ...baseShieldInput, layer: 'overlay' });
+          assertCleanCanvas(underRec, `shield calmDense underlay ${mode.label} shield=${shieldVal}`);
+          assertCleanCanvas(overRec, `shield calmDense overlay ${mode.label} shield=${shieldVal}`);
+          const underFills = underRec.fills.filter(
+            (f) => f.closed && f.vertices.length === 6 && matchesHexRgb(f.style, PALETTE.elWater),
+          );
+          const underStrokes = underRec.strokes.filter(
+            (s) => matchesHexRgb(s.style, PALETTE.elWater) || matchesHexRgb(s.style, PALETTE.jadeBright),
+          );
+          const overFills = overRec.fills.filter(
+            (f) => f.closed && f.vertices.length === 6 && matchesHexRgb(f.style, PALETTE.elWater),
+          );
+          const overStrokes = overRec.strokes.filter(
+            (s) => matchesHexRgb(s.style, PALETTE.elWater) || matchesHexRgb(s.style, PALETTE.jadeBright),
+          );
+          expect(underFills, `${mode.label} shield=${shieldVal}: underlay owns hex fill`).toHaveLength(1);
+          expect(underStrokes, `${mode.label} shield=${shieldVal}: underlay owns 2 hex rim strokes`).toHaveLength(2);
+          expect(overFills, `${mode.label} shield=${shieldVal}: overlay has 0 hex fills`).toHaveLength(0);
+          expect(overStrokes, `${mode.label} shield=${shieldVal}: overlay owns 2 bevel/hatch strokes`).toHaveLength(2);
+          for (const st of [...underStrokes, ...overStrokes]) {
+            expect(st.effectiveAlpha).toBeLessThanOrEqual(0.8 + 1e-6);
+            expect(st.effectiveAlpha).toBeGreaterThanOrEqual(0.38);
           }
 
           // All-8 dense stack also keeps every elWater shield rim stroke <= 0.80
@@ -1364,7 +1401,7 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
         weakness: 0,
         animTimeSec: 0.5,
         reducedMotion: true,
-        layer: 'overlay',
+        layer: 'all',
       });
       const soloOuter = soloCalm.strokes.find(
         (s) => s.closed && s.vertices.length === 6 && matchesHexRgb(s.style, PALETTE.elWater),
@@ -1388,7 +1425,7 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
         animTimeSec: 0.5,
         reducedMotion: false,
         reducedStimulus: false,
-        layer: 'overlay',
+        layer: 'all',
       });
       expect(fullDense.ctx.globalAlpha).toBeCloseTo(0.7, 6);
       const fullDenseUnscaled = createRecorder();
@@ -1406,7 +1443,7 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
         animTimeSec: 0.5,
         reducedMotion: false,
         reducedStimulus: false,
-        layer: 'overlay',
+        layer: 'all',
       });
       const fullDenseOuter = fullDenseUnscaled.strokes.find(
         (s) => s.closed && s.vertices.length === 6 && matchesHexRgb(s.style, PALETTE.elWater),
@@ -1453,15 +1490,24 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
         }
       }
 
-      const shieldBody = extractBalancedMethodBody(auraSrc, 'function drawShieldBarrier(');
-      expect(shieldBody).not.toBeNull();
-      expect(shieldBody!).not.toMatch(/:\s*any\b|\bas\s+any\b/);
-      expect(shieldBody!).not.toContain('@ts-ignore');
-      expect(shieldBody!).not.toContain('eslint-disable');
-      expect(shieldBody!).not.toContain('Math.random');
-      expect(shieldBody!).not.toContain('shadowBlur');
-      expect(shieldBody!).not.toMatch(/#ffffff\b/i);
-      expect(shieldBody!).not.toMatch(/=>/);
+      const auraMethods = [
+        'function drawShieldBarrierUnderlay(',
+        'function drawShieldBarrierOverlay(',
+        'function drawLowHpCrisisUnderlay(',
+        'function drawLowHpCrisisOverlay(',
+      ] as const;
+      for (const sig of auraMethods) {
+        const auraBody = extractBalancedMethodBody(auraSrc, sig);
+        expect(auraBody, `expected body for ${sig}`).not.toBeNull();
+        expect(auraBody!).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+        expect(auraBody!).not.toContain('@ts-ignore');
+        expect(auraBody!).not.toContain('eslint-disable');
+        expect(auraBody!).not.toContain('Math.random');
+        expect(auraBody!).not.toContain('shadowBlur');
+        expect(auraBody!).not.toMatch(/#ffffff\b/i);
+        expect(auraBody!).not.toMatch(/=>/);
+        expect(auraBody!).not.toMatch(/\bfunction\s*\(/);
+      }
     });
   });
 });

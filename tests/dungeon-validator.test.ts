@@ -1801,7 +1801,7 @@ describe('vault gameplay interactions & ASCII rendering', () => {
         '#.........>#',
         '############',
       ],
-      { x: 1, y: 2 },
+      { x: 1, y: 4 },
       {
         visionRadius: 3,
         encounters: [
@@ -1853,19 +1853,15 @@ describe('vault gameplay interactions & ASCII rendering', () => {
     const radiusInf = alertEncountersNear(frozen, origin, Number.POSITIVE_INFINITY);
     expect(radiusInf.alertedIds).toEqual(['enc_at_origin', 'enc_boundary', 'enc_too_far']);
 
-    // Alerted beast behind wall immediately chases along BFS path on advanceEncounters
-    // (enc_at_origin is adjacent to playerPos, so resolve it first to observe enc_boundary's move).
-    const advAdjacent = advanceEncounters(deepFreeze(res.floor));
-    expect(advAdjacent.triggeredEncounterId).toBe('enc_at_origin');
-
-    const afterOriginResolved = markEncounterResolved(res.floor, 'enc_at_origin');
-    const advBehindWall = advanceEncounters(deepFreeze(afterOriginResolved));
+    // Alerted beasts chase along BFS path on advanceEncounters (player is at (1,4), manhattan >= 2 from all targets).
+    const advBehindWall = advanceEncounters(deepFreeze(res.floor));
+    expect(advBehindWall.triggeredEncounterId).toBeUndefined();
     expect(advBehindWall.movedEncounters.some((m) => m.encounterId === 'enc_boundary')).toBe(true);
   });
 
   it('alertEncountersNear skips boss encounters by default, blocks through-wall pulls exceeding walk distance, and honors AlertEncountersOptions', () => {
     // Two parallel corridors separated by a long solid wall:
-    // origin = (1, 1); boss at (2, 1) (dist 1);
+    // origin = (1, 1); boss at (3, 1) (manhattan 2 from playerPos, open corridor);
     // behind wall at (1, 3): Manhattan dist = 2 <= 4, but walking around x=7 takes
     // (1,1)->(7,1)[6] -> (7,2)[7] -> (7,3)[8] -> (1,3)[14] steps (> 4 + 4 = 8)!
     // behind wall at (5, 3): Manhattan dist = 6 (with radius 6, maxWalk = 10):
@@ -1887,7 +1883,7 @@ describe('vault gameplay interactions & ASCII rendering', () => {
           encounters: [
             makeEncounter({
               id: 'enc_boss',
-              pos: { x: 2, y: 1 },
+              pos: { x: 3, y: 1 },
               tier: 'boss',
               aiState: 'idle',
               aggroRadius: 7,
@@ -1923,7 +1919,7 @@ describe('vault gameplay interactions & ASCII rendering', () => {
     const origin: Point = { x: 1, y: 1 };
 
     // 1. Default radius=6 (maxWalkDistance = 10):
-    // - enc_boss (dist 1): skipped because tier === 'boss'
+    // - enc_boss (manhattan 2, walk 2): skipped because tier === 'boss'
     // - enc_nearby_open (manhattan 3, walk 3 <= 10): alerted
     // - enc_wall_far_detour (manhattan 2 <= 6, walk 14 > 10): NOT pulled through wall!
     // - enc_wall_boundary (manhattan 6 <= 6, walk 10 === 10): alerted at exact boundary!
@@ -2010,8 +2006,10 @@ describe('vault gameplay interactions & ASCII rendering', () => {
     expect(infRadiusFiniteWalk.alertedIds).toEqual(['enc_nearby_open']);
 
     // 8. maxWalkDistance: 0 alerts ONLY an idle non-boss encounter standing directly at origin
+    //    (playerPos placed at unoccupied (7, 1) so manhattan >= 2 from all encounters, keeping enc_nearby_open gated purely by maxWalkDistance: 0)
     const floorWithOriginEnc = deepFreeze({
       ...floor,
+      playerPos: { x: 7, y: 1 },
       encounters: [
         makeEncounter({ id: 'enc_at_origin', pos: { x: 1, y: 1 }, tier: 'common', aiState: 'idle' }),
         ...floor.encounters,
@@ -4750,10 +4748,13 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
     ];
 
     for (const testCase of activeCases) {
-      // Initial layout is valid in both fresh and mid-run modes
-      const initVal = validateDungeonFloor(deepFreeze(testCase.floor));
-      expect(initVal.errors, `${testCase.name} initial fresh errors`).toEqual([]);
-      expect(initVal.ok, `${testCase.name} initial fresh ok`).toBe(true);
+      // Initial layout is a mid-run chase state (enc_chaser starts in aiState="chasing");
+      // validate structural/occupancy invariants with allowPlayerOutsideSpawn: true.
+      const initVal = validateDungeonFloor(deepFreeze(testCase.floor), {
+        allowPlayerOutsideSpawn: true,
+      });
+      expect(initVal.errors, `${testCase.name} initial mid-run errors`).toEqual([]);
+      expect(initVal.ok, `${testCase.name} initial mid-run ok`).toBe(true);
 
       // Non-vacuous check: default unconstrained shortest path passes directly through (6,2)
       const directPath = findPath(testCase.floor, { x: 7, y: 2 }, { x: 3, y: 2 });
@@ -4820,7 +4821,7 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         },
       ),
     );
-    expect(validateDungeonFloor(chokeStairs).ok).toBe(true);
+    expect(validateDungeonFloor(chokeStairs, { allowPlayerOutsideSpawn: true }).ok).toBe(true);
     const heldStairs = advanceEncounters(chokeStairs);
     expect(heldStairs.movedEncounters).toEqual([]);
     expect(heldStairs.triggeredEncounterId).toBeUndefined();
@@ -4947,7 +4948,8 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         }),
       ],
     });
-    expect(validateDungeonFloor(bossFloor).errors).toEqual([]);
+    // Player stands off-center at spawn doorway (3,2) in direct boss LOS so tick 1 wakes the boss.
+    expect(validateDungeonFloor(bossFloor, { allowPlayerOutsideSpawn: true }).errors).toEqual([]);
     const bossTick1 = advanceEncounters(bossFloor);
     expect(bossTick1.floor.encounters[0]!.aiState).toBe('chasing');
     expect(bossTick1.floor.encounters[0]!.pos).not.toEqual({ x: 6, y: 2 });

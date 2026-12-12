@@ -25,14 +25,185 @@ export interface EmblemOptions {
   readonly color?: string;
   readonly monochrome?: boolean;
   readonly lineWidth?: number;
+  readonly bypassCache?: boolean;
 }
 
 export type StatusGlyphKind = 'shield' | 'weakness' | 'hostility' | 'charge' | 'ally' | 'foe';
 
+export interface EmblemCacheStats {
+  readonly size: number;
+  readonly maxEntries: number;
+  readonly bytes: number;
+  readonly maxBytes: number;
+  readonly hits: number;
+  readonly misses: number;
+}
+
+/** Upper bound on cached offscreen emblem bitmaps. */
+export const MAX_EMBLEM_CACHE_ENTRIES = 160;
+
+/** Hard RGBA backing-store byte budget (< 1.2 MB) across all cached offscreen emblem bitmaps. */
+export const MAX_EMBLEM_CACHE_BYTES = Math.floor(1.2 * 1024 * 1024);
+
+const MAX_EMBLEM_LOGICAL_BOX = 256;
+const MAX_EMBLEM_PIXEL_SIZE = 512;
+
+type ActiveRoomMarker = Exclude<RoomMarker, 'none'>;
+type EmblemCacheKind = 'clan' | 'elem' | 'room' | 'status' | 'relic';
+type EmblemCacheSurface = OffscreenCanvas;
+type EmblemDrawContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+interface CachedEmblemEntry {
+  readonly canvas: EmblemCacheSurface;
+  readonly ctor: typeof OffscreenCanvas;
+  readonly logicalBox: number;
+  readonly halfBox: number;
+  readonly byteSize: number;
+  lastUsed: number;
+}
+
+type EmblemVectorRenderer<T extends string> = (
+  ctx: EmblemDrawContext,
+  id: T,
+  cx: number,
+  cy: number,
+  size: number,
+  primary: string,
+  lw: number,
+  monochrome: boolean,
+  hasCustomColor: boolean,
+) => void;
+
+const EMBLEM_BITMAP_CACHE = new Map<string, CachedEmblemEntry>();
+let emblemCacheBytes = 0;
+let emblemCacheHits = 0;
+let emblemCacheMisses = 0;
+let emblemCacheAccessTick = 0;
+let emblemCacheEpoch = 0;
+
+const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
+const MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES = 5;
+let emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+let emblemGlobalDrawImageFailures = new WeakMap<typeof OffscreenCanvas, number>();
+let emblemCtxDrawImageFailures = new WeakMap<CanvasRenderingContext2D, number>();
+let emblemCtxGlobalDrawImageStrikes = new WeakMap<
+  typeof OffscreenCanvas,
+  WeakSet<CanvasRenderingContext2D>
+>();
+
+function recordEmblemOffscreenInitFailure(ctor: typeof OffscreenCanvas): void {
+  const next = (emblemOffscreenInitFailures.get(ctor) ?? 0) + 1;
+  emblemOffscreenInitFailures.set(ctor, next);
+}
+
+function resetEmblemOffscreenInitFailures(ctor: typeof OffscreenCanvas): void {
+  if (emblemOffscreenInitFailures.has(ctor)) {
+    emblemOffscreenInitFailures.delete(ctor);
+  }
+}
+
+function recordEmblemGlobalDrawImageFailure(
+  ctor: typeof OffscreenCanvas,
+  ctx: CanvasRenderingContext2D,
+): void {
+  let strikes = emblemCtxGlobalDrawImageStrikes.get(ctor);
+  if (strikes === undefined) {
+    strikes = new WeakSet<CanvasRenderingContext2D>();
+    emblemCtxGlobalDrawImageStrikes.set(ctor, strikes);
+  }
+  if (strikes.has(ctx)) {
+    return;
+  }
+  strikes.add(ctx);
+  const next = (emblemGlobalDrawImageFailures.get(ctor) ?? 0) + 1;
+  emblemGlobalDrawImageFailures.set(ctor, next);
+}
+
+function resetEmblemGlobalDrawImageFailures(ctor: typeof OffscreenCanvas): void {
+  if (emblemGlobalDrawImageFailures.has(ctor)) {
+    emblemGlobalDrawImageFailures.delete(ctor);
+  }
+  if (emblemCtxGlobalDrawImageStrikes.has(ctor)) {
+    emblemCtxGlobalDrawImageStrikes.delete(ctor);
+  }
+}
+
+function recordEmblemCtxDrawImageFailure(ctx: CanvasRenderingContext2D): void {
+  const next = (emblemCtxDrawImageFailures.get(ctx) ?? 0) + 1;
+  emblemCtxDrawImageFailures.set(ctx, next);
+}
+
+function resetEmblemCtxDrawImageFailures(ctx: CanvasRenderingContext2D): void {
+  if (emblemCtxDrawImageFailures.has(ctx)) {
+    emblemCtxDrawImageFailures.delete(ctx);
+  }
+}
+
+function releaseOffscreenCanvas(canvas: EmblemCacheSurface): void {
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore cleanup errors on hostile canvas stubs.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore cleanup errors on hostile canvas stubs.
+  }
+}
+
+/**
+ * Releases all cached offscreen emblem canvases and resets cache telemetry counters.
+ */
+export function disposeEmblemCaches(): void {
+  emblemCacheEpoch += 1;
+  const entries = EMBLEM_BITMAP_CACHE.size > 0 ? Array.from(EMBLEM_BITMAP_CACHE.values()) : null;
+  EMBLEM_BITMAP_CACHE.clear();
+  emblemCacheBytes = 0;
+  emblemCacheHits = 0;
+  emblemCacheMisses = 0;
+  emblemCacheAccessTick = 0;
+  emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+  emblemGlobalDrawImageFailures = new WeakMap<typeof OffscreenCanvas, number>();
+  emblemCtxDrawImageFailures = new WeakMap<CanvasRenderingContext2D, number>();
+  emblemCtxGlobalDrawImageStrikes = new WeakMap<
+    typeof OffscreenCanvas,
+    WeakSet<CanvasRenderingContext2D>
+  >();
+  if (entries !== null) {
+    for (const entry of entries) {
+      releaseOffscreenCanvas(entry.canvas);
+    }
+  }
+}
+
+/**
+ * Returns current offscreen emblem bitmap cache occupancy, byte usage, and hit/miss telemetry.
+ */
+export function getEmblemCacheStats(): EmblemCacheStats {
+  return {
+    size: EMBLEM_BITMAP_CACHE.size,
+    maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+    bytes: emblemCacheBytes,
+    maxBytes: MAX_EMBLEM_CACHE_BYTES,
+    hits: emblemCacheHits,
+    misses: emblemCacheMisses,
+  };
+}
+
 const EMPTY_LINE_DASH: number[] = [];
 const SIGN_PAIR = [-1, 1] as const;
+const RELIC_PALETTE_HALO_STYLES: Readonly<Record<string, string>> = (() => {
+  const table: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const hex of Object.values(PALETTE)) {
+    const halo = withAlpha(hex, 0.28);
+    table[hex] = halo;
+    table[hex.toLowerCase()] = halo;
+  }
+  return Object.freeze(table);
+})();
 
-const ROOM_MARKER_COLORS: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> = {
+const ROOM_MARKER_COLORS: Readonly<Record<ActiveRoomMarker, string>> = {
   entrance: PALETTE.textPrimary,
   encounter: PALETTE.foeOchre,
   relic: PALETTE.jadeBright,
@@ -59,35 +230,253 @@ function assertNever(_value: never): void {
   void _value;
 }
 
-function isDrawable(cx: number, cy: number, size: number): boolean {
+function readGlobalAlphaSafe(ctx: EmblemDrawContext): number {
+  try {
+    const alpha = ctx.globalAlpha;
+    if (typeof alpha === 'number' && Number.isFinite(alpha)) {
+      return alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+    }
+    return 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeGlobalAlphaSafe(ctx: EmblemDrawContext, alpha: number): void {
+  const safeAlpha = Number.isFinite(alpha) ? (alpha < 0 ? 0 : alpha > 1 ? 1 : alpha) : 1;
+  try {
+    ctx.globalAlpha = safeAlpha;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks without leaking ctx.save().
+  }
+}
+
+function isValidCanvasContext(ctx: EmblemDrawContext | null | undefined): ctx is EmblemDrawContext {
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  try {
+    return (
+      typeof ctx.save === 'function' &&
+      typeof ctx.restore === 'function' &&
+      typeof ctx.translate === 'function' &&
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.closePath === 'function' &&
+      typeof ctx.stroke === 'function' &&
+      typeof ctx.fill === 'function' &&
+      typeof ctx.arc === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function fillRectSafe(
+  ctx: EmblemDrawContext,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  try {
+    const fillRect = ctx.fillRect;
+    if (typeof fillRect === 'function') {
+      fillRect.call(ctx, x, y, w, h);
+      return;
+    }
+  } catch {
+    // Fall back to explicit path fill when fillRect getter or method throws.
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function strokeRectSafe(
+  ctx: EmblemDrawContext,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  try {
+    const strokeRect = ctx.strokeRect;
+    if (typeof strokeRect === 'function') {
+      strokeRect.call(ctx, x, y, w, h);
+      return;
+    }
+  } catch {
+    // Fall back to explicit path stroke when strokeRect getter or method throws.
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.stroke();
+}
+
+function readBezierCurveToSafe(
+  ctx: EmblemDrawContext,
+): EmblemDrawContext['bezierCurveTo'] | null {
+  try {
+    const fn = ctx.bezierCurveTo;
+    return typeof fn === 'function' ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function readQuadraticCurveToSafe(
+  ctx: EmblemDrawContext,
+): EmblemDrawContext['quadraticCurveTo'] | null {
+  try {
+    const fn = ctx.quadraticCurveTo;
+    return typeof fn === 'function' ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function strokeDoubleCrestWaveSafe(
+  ctx: EmblemDrawContext,
+  quadraticCurveTo: EmblemDrawContext['quadraticCurveTo'] | null,
+  x0: number,
+  y0: number,
+  cp1x: number,
+  cp1y: number,
+  midX: number,
+  midY: number,
+  cp2x: number,
+  cp2y: number,
+  x2: number,
+  y2: number,
+  fallbackY1: number,
+  fallbackY2: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  let drewQuad = false;
+  if (quadraticCurveTo !== null) {
+    try {
+      quadraticCurveTo.call(ctx, cp1x, cp1y, midX, midY);
+      quadraticCurveTo.call(ctx, cp2x, cp2y, x2, y2);
+      drewQuad = true;
+    } catch {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+    }
+  }
+  if (!drewQuad) {
+    ctx.lineTo(cp1x, fallbackY1);
+    ctx.lineTo(midX, midY);
+    ctx.lineTo(cp2x, fallbackY2);
+    ctx.lineTo(x2, y2);
+  }
+  ctx.stroke();
+}
+
+function isDrawable(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+): boolean {
+  if (
+    !isValidCanvasContext(ctx) ||
+    typeof cx !== 'number' ||
+    typeof cy !== 'number' ||
+    typeof size !== 'number' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(size) ||
+    size <= 0
+  ) {
+    return false;
+  }
+  const reach = size * 4;
   return (
-    Number.isFinite(cx) &&
-    Number.isFinite(cy) &&
-    Number.isFinite(size) &&
-    size > 0
+    Number.isFinite(reach) &&
+    Number.isFinite(cx * 2) &&
+    Number.isFinite(cy * 2) &&
+    Number.isFinite(cx + reach) &&
+    Number.isFinite(cx - reach) &&
+    Number.isFinite(cy + reach) &&
+    Number.isFinite(cy - reach)
   );
 }
 
-function resolvePrimaryColor(defaultColor: string, options?: EmblemOptions): string {
-  if (options?.monochrome) {
-    return options.color ?? PALETTE.textPrimary;
+function readBooleanOptionSafe(
+  options: EmblemOptions | undefined,
+  key: 'monochrome' | 'bypassCache',
+): boolean {
+  if (options === null || options === undefined || typeof options !== 'object') {
+    return false;
   }
-  return options?.color ?? defaultColor;
+  try {
+    return options[key] === true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveCustomColor(options?: EmblemOptions): string | undefined {
+  if (options === null || options === undefined || typeof options !== 'object') {
+    return undefined;
+  }
+  let raw: unknown;
+  try {
+    raw = options.color;
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function resolvePrimaryColor(
+  defaultColor: string,
+  monochrome: boolean,
+  customColor: string | undefined,
+): string {
+  if (monochrome) {
+    return customColor ?? PALETTE.textPrimary;
+  }
+  return customColor ?? defaultColor;
 }
 
 function resolveLineWidth(size: number, options?: EmblemOptions): number {
-  if (
-    options?.lineWidth !== undefined &&
-    Number.isFinite(options.lineWidth) &&
-    options.lineWidth > 0
-  ) {
-    return options.lineWidth;
+  if (options !== null && options !== undefined && typeof options === 'object') {
+    let raw: unknown;
+    try {
+      raw = options.lineWidth;
+    } catch {
+      raw = undefined;
+    }
+    if (
+      typeof raw === 'number' &&
+      Number.isFinite(raw) &&
+      raw > 0 &&
+      Number.isFinite(raw * 10)
+    ) {
+      return raw;
+    }
   }
   return size < 12 ? Math.max(1.0, size * 0.115) : Math.max(1.5, size * 0.095);
 }
 
 function setupEmblemContext(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   cx: number,
   cy: number,
   primary: string,
@@ -100,13 +489,18 @@ function setupEmblemContext(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'miter';
   ctx.miterLimit = 2.6;
-  if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash(EMPTY_LINE_DASH);
+  try {
+    const setLineDash = ctx.setLineDash;
+    if (typeof setLineDash === 'function') {
+      setLineDash.call(ctx, EMPTY_LINE_DASH);
+    }
+  } catch {
+    // Degrade cleanly on minimal Canvas2D mocks whose setLineDash getter or method throws.
   }
 }
 
 function traceDiamond(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   cx: number,
   cy: number,
   halfW: number,
@@ -119,23 +513,334 @@ function traceDiamond(
   ctx.closePath();
 }
 
-/**
- * Draw a clan seal emblem (蚀渊 / 刻印 / 幽鸣 / 残薪) centered at (cx, cy).
- */
-export function drawClanEmblem(
+function resolveCacheScaleFactor(
   ctx: CanvasRenderingContext2D,
+  offscreenCtor: typeof OffscreenCanvas,
+): number {
+  const totalGlobalFailures =
+    (emblemOffscreenInitFailures.get(offscreenCtor) ?? 0) +
+    (emblemGlobalDrawImageFailures.get(offscreenCtor) ?? 0);
+  if (
+    totalGlobalFailures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
+    (emblemCtxDrawImageFailures.get(ctx) ?? 0) >= MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES
+  ) {
+    return 0;
+  }
+  try {
+    const drawImage = ctx.drawImage;
+    if (typeof drawImage !== 'function') {
+      return 0;
+    }
+  } catch {
+    return 0;
+  }
+  let m: DOMMatrix | null | undefined = null;
+  try {
+    const getTransform = ctx.getTransform;
+    if (typeof getTransform === 'function') {
+      m = getTransform.call(ctx);
+    }
+  } catch {
+    return 0;
+  }
+  if (m === null || m === undefined) {
+    return 1;
+  }
+  let a: number;
+  let b: number;
+  let c: number;
+  let d: number;
+  try {
+    a = m.a;
+    b = m.b;
+    c = m.c;
+    d = m.d;
+  } catch {
+    return 0;
+  }
+  if (
+    !Number.isFinite(a) ||
+    !Number.isFinite(b) ||
+    !Number.isFinite(c) ||
+    !Number.isFinite(d) ||
+    Math.abs(b) >= 1e-4 ||
+    Math.abs(c) >= 1e-4 ||
+    a <= 1e-3 ||
+    d <= 1e-3 ||
+    Math.abs(a - d) >= 1e-3
+  ) {
+    return 0;
+  }
+  return Math.min(4, Math.max(1, Math.ceil(a - 1e-4)));
+}
+
+function drawCachedEmblem<T extends string>(
+  ctx: CanvasRenderingContext2D,
+  kind: EmblemCacheKind,
+  id: T,
+  cx: number,
+  cy: number,
+  size: number,
+  primary: string,
+  lw: number,
+  monochrome: boolean,
+  hasCustomColor: boolean,
+  bypassCache: boolean,
+  renderVector: EmblemVectorRenderer<T>,
+): void {
+  if (bypassCache || typeof OffscreenCanvas !== 'function') {
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+  const offscreenCtor = OffscreenCanvas;
+  const epoch = emblemCacheEpoch;
+  const scaleFactor = resolveCacheScaleFactor(ctx, offscreenCtor);
+  if (scaleFactor === 0 || epoch !== emblemCacheEpoch) {
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+
+  const sizeBucket = Math.round(size * 2);
+  const lodTier = size < 8 ? 0 : size < 12 ? 1 : size * 0.42 < 7.8 ? 2 : 3;
+  const rawBucketSize = Math.max(0.5, sizeBucket * 0.5);
+  const renderSize =
+    lodTier === 0
+      ? Math.min(7.5, rawBucketSize)
+      : lodTier === 1
+        ? Math.min(11.5, Math.max(8, rawBucketSize))
+        : lodTier === 2
+          ? Math.min(18.5, Math.max(12, rawBucketSize))
+          : Math.max(19, rawBucketSize);
+  const lwBucket = Math.round(lw * 10);
+  const renderLw = Math.max(0.1, lwBucket / 10);
+
+  const pad = Math.ceil(renderLw * 1.35 + Math.max(2, renderSize * 0.16));
+  const halfBox = Math.ceil(renderSize * 0.5) + pad;
+  const logicalBox = halfBox * 2;
+  const pxSize = Math.ceil(logicalBox * scaleFactor);
+  const entryBytes = pxSize * pxSize * 4;
+  if (
+    !Number.isFinite(logicalBox) ||
+    !Number.isFinite(pxSize) ||
+    !Number.isFinite(entryBytes) ||
+    logicalBox <= 0 ||
+    pxSize <= 0 ||
+    entryBytes <= 0 ||
+    logicalBox > MAX_EMBLEM_LOGICAL_BOX ||
+    pxSize > MAX_EMBLEM_PIXEL_SIZE ||
+    entryBytes > MAX_EMBLEM_CACHE_BYTES
+  ) {
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+
+  const styleMode = monochrome ? 1 : hasCustomColor ? 2 : 0;
+  const key = `${kind}|${id}|${sizeBucket}|${lodTier}|${primary}|${styleMode}|${lwBucket}|${scaleFactor}`;
+
+  const cached = EMBLEM_BITMAP_CACHE.get(key);
+  if (cached !== undefined) {
+    try {
+      ctx.drawImage(
+        cached.canvas,
+        cx - cached.halfBox,
+        cy - cached.halfBox,
+        cached.logicalBox,
+        cached.logicalBox,
+      );
+    } catch {
+      // Target ctx failed to blit an already-validated cached bitmap: isolate failure to this ctx only.
+      if (epoch === emblemCacheEpoch) {
+        recordEmblemCtxDrawImageFailure(ctx);
+      }
+      renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+      return;
+    }
+    if (epoch === emblemCacheEpoch) {
+      resetEmblemCtxDrawImageFailures(ctx);
+      resetEmblemGlobalDrawImageFailures(cached.ctor);
+      if (EMBLEM_BITMAP_CACHE.get(key) === cached) {
+        cached.lastUsed = ++emblemCacheAccessTick;
+      }
+      emblemCacheHits += 1;
+    }
+    return;
+  }
+
+  let offCanvas: EmblemCacheSurface | null = null;
+  let offCtx: EmblemDrawContext | null = null;
+  try {
+    offCanvas = new offscreenCtor(pxSize, pxSize);
+    if (offCanvas) {
+      const getContext = offCanvas.getContext;
+      if (typeof getContext === 'function') {
+        offCtx = getContext.call(offCanvas, '2d') as EmblemDrawContext | null;
+      }
+    }
+  } catch {
+    offCtx = null;
+  }
+  let offScale: EmblemDrawContext['scale'] | null = null;
+  let validOffCtx = offCanvas !== null && isValidCanvasContext(offCtx);
+  if (validOffCtx && offCtx !== null && scaleFactor !== 1) {
+    try {
+      const scaleFn = offCtx.scale;
+      if (typeof scaleFn === 'function') {
+        offScale = scaleFn;
+      } else {
+        validOffCtx = false;
+      }
+    } catch {
+      validOffCtx = false;
+    }
+  }
+  if (!offCanvas || !validOffCtx || offCtx === null) {
+    if (epoch === emblemCacheEpoch) {
+      recordEmblemOffscreenInitFailure(offscreenCtor);
+    }
+    if (offCanvas !== null) {
+      releaseOffscreenCanvas(offCanvas);
+    }
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+  if (epoch !== emblemCacheEpoch) {
+    releaseOffscreenCanvas(offCanvas);
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+
+  let rendered = false;
+  try {
+    offCtx.save();
+    try {
+      writeGlobalAlphaSafe(offCtx, 1);
+      if (scaleFactor !== 1 && offScale !== null) {
+        offScale.call(offCtx, scaleFactor, scaleFactor);
+      }
+      renderVector(
+        offCtx,
+        id,
+        halfBox,
+        halfBox,
+        renderSize,
+        primary,
+        renderLw,
+        monochrome,
+        hasCustomColor,
+      );
+      rendered = true;
+    } finally {
+      offCtx.restore();
+    }
+  } catch {
+    rendered = false;
+  }
+  if (!rendered) {
+    if (epoch === emblemCacheEpoch) {
+      recordEmblemOffscreenInitFailure(offscreenCtor);
+    }
+    releaseOffscreenCanvas(offCanvas);
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+  if (epoch !== emblemCacheEpoch) {
+    releaseOffscreenCanvas(offCanvas);
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+
+  try {
+    ctx.drawImage(
+      offCanvas,
+      cx - halfBox,
+      cy - halfBox,
+      logicalBox,
+      logicalBox,
+    );
+  } catch {
+    // Isolate target-ctx drawImage failures in emblemCtxDrawImageFailures so one broken/flaky
+    // target ctx latches itself after 5 consecutive failures without tripping the global breaker.
+    // Record at most 1 global drawImage strike per distinct (offscreenCtor, ctx) pair within the
+    // current failure epoch (deduplicated via per-ctor WeakSet, cleared on ANY
+    // drawImage(OffscreenCanvas) success across hit or miss) so runtimes where OffscreenCanvas
+    // is universally rejected across 5 distinct contexts still latch cleanly even after an
+    // earlier transient recovery or OffscreenCanvas constructor swap.
+    if (epoch === emblemCacheEpoch) {
+      recordEmblemCtxDrawImageFailure(ctx);
+      recordEmblemGlobalDrawImageFailure(offscreenCtor, ctx);
+    }
+    releaseOffscreenCanvas(offCanvas);
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+  if (epoch !== emblemCacheEpoch) {
+    releaseOffscreenCanvas(offCanvas);
+    return;
+  }
+  resetEmblemCtxDrawImageFailures(ctx);
+  resetEmblemGlobalDrawImageFailures(offscreenCtor);
+  resetEmblemOffscreenInitFailures(offscreenCtor);
+
+  while (
+    EMBLEM_BITMAP_CACHE.has(key) ||
+    EMBLEM_BITMAP_CACHE.size >= MAX_EMBLEM_CACHE_ENTRIES ||
+    (EMBLEM_BITMAP_CACHE.size > 0 && emblemCacheBytes + entryBytes > MAX_EMBLEM_CACHE_BYTES)
+  ) {
+    const superseded = EMBLEM_BITMAP_CACHE.get(key);
+    let evictKey: string | undefined;
+    let evictEntry: CachedEmblemEntry | undefined;
+    if (superseded !== undefined) {
+      evictKey = key;
+      evictEntry = superseded;
+    } else {
+      let oldestTick = Number.POSITIVE_INFINITY;
+      for (const [candidateKey, candidateEntry] of EMBLEM_BITMAP_CACHE) {
+        if (candidateEntry.lastUsed < oldestTick) {
+          oldestTick = candidateEntry.lastUsed;
+          evictKey = candidateKey;
+          evictEntry = candidateEntry;
+        }
+      }
+    }
+    if (evictKey === undefined || evictEntry === undefined) {
+      break;
+    }
+    EMBLEM_BITMAP_CACHE.delete(evictKey);
+    emblemCacheBytes = Math.max(0, emblemCacheBytes - evictEntry.byteSize);
+    releaseOffscreenCanvas(evictEntry.canvas);
+    if (epoch !== emblemCacheEpoch) {
+      releaseOffscreenCanvas(offCanvas);
+      return;
+    }
+  }
+  if (EMBLEM_BITMAP_CACHE.size === 0) {
+    emblemCacheBytes = 0;
+  }
+
+  const entry: CachedEmblemEntry = {
+    canvas: offCanvas,
+    ctor: offscreenCtor,
+    logicalBox,
+    halfBox,
+    byteSize: entryBytes,
+    lastUsed: ++emblemCacheAccessTick,
+  };
+  EMBLEM_BITMAP_CACHE.set(key, entry);
+  emblemCacheBytes += entryBytes;
+  emblemCacheMisses += 1;
+}
+
+function renderClanEmblemVector(
+  ctx: EmblemDrawContext,
   clan: ClanId,
   cx: number,
   cy: number,
   size: number,
-  options?: EmblemOptions,
+  primary: string,
+  lw: number,
+  _monochrome: boolean,
+  _hasCustomColor: boolean,
 ): void {
-  if (!isDrawable(cx, cy, size)) {
-    return;
-  }
-  const defaultColor = CLAN_COLORS[clan] ?? PALETTE.textPrimary;
-  const primary = resolvePrimaryColor(defaultColor, options);
-  const lw = resolveLineWidth(size, options);
   const r = size * 0.42;
 
   ctx.save();
@@ -182,11 +887,11 @@ export function drawClanEmblem(
         const isSmall = r < 7.8;
 
         const outerHalf = (isSmall ? 0.48 : 0.56) * r;
-        ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+        strokeRectSafe(ctx, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
         // Inner concentric square stamp
         const innerHalf = (isSmall ? 0.19 : 0.22) * r;
-        ctx.fillRect(-innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
+        fillRectSafe(ctx, -innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
 
         // Left & right vertical tablet marks (crisp straight bars at <= 18px to avoid blur)
         const tabX = (isSmall ? 0.96 : 0.94) * r;
@@ -306,22 +1011,54 @@ export function drawClanEmblem(
 }
 
 /**
- * Draw a WuXing (五行: 金/木/水/火/土) element emblem centered at (cx, cy).
+ * Draw a clan seal emblem (蚀渊 / 刻印 / 幽鸣 / 残薪) centered at (cx, cy).
  */
-export function drawElementEmblem(
+export function drawClanEmblem(
   ctx: CanvasRenderingContext2D,
-  element: ElementId,
+  clan: ClanId,
   cx: number,
   cy: number,
   size: number,
   options?: EmblemOptions,
 ): void {
-  if (!isDrawable(cx, cy, size)) {
+  if (
+    typeof clan !== 'string' ||
+    !isDrawable(ctx, cx, cy, size) ||
+    !Object.prototype.hasOwnProperty.call(CLAN_COLORS, clan)
+  ) {
     return;
   }
-  const defaultColor = ELEMENT_COLORS[element] ?? PALETTE.textPrimary;
-  const primary = resolvePrimaryColor(defaultColor, options);
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
+  const customColor = resolveCustomColor(options);
+  const primary = resolvePrimaryColor(CLAN_COLORS[clan], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
+  drawCachedEmblem(
+    ctx,
+    'clan',
+    clan,
+    cx,
+    cy,
+    size,
+    primary,
+    lw,
+    monochrome,
+    false,
+    readBooleanOptionSafe(options, 'bypassCache'),
+    renderClanEmblemVector,
+  );
+}
+
+function renderElementEmblemVector(
+  ctx: EmblemDrawContext,
+  element: ElementId,
+  cx: number,
+  cy: number,
+  size: number,
+  primary: string,
+  lw: number,
+  _monochrome: boolean,
+  _hasCustomColor: boolean,
+): void {
   const r = size * 0.42;
 
   ctx.save();
@@ -384,51 +1121,106 @@ export function drawElementEmblem(
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         const isSmall = r < 7.8;
+        const bezierCurveTo = readBezierCurveToSafe(ctx);
+        const quadraticCurveTo = readQuadraticCurveToSafe(ctx);
 
         // Solid teardrop core at top
         const dropBottomY = (isSmall ? -0.08 : -0.14) * r;
         ctx.beginPath();
         ctx.moveTo(0, -0.96 * r);
-        ctx.bezierCurveTo(
-          0.38 * r,
-          -0.54 * r,
-          0.42 * r,
-          dropBottomY - 0.04 * r,
-          0,
-          dropBottomY,
-        );
-        ctx.bezierCurveTo(
-          -0.42 * r,
-          dropBottomY - 0.04 * r,
-          -0.38 * r,
-          -0.54 * r,
-          0,
-          -0.96 * r,
-        );
+        let drewDrop = false;
+        if (bezierCurveTo !== null) {
+          try {
+            bezierCurveTo.call(
+              ctx,
+              0.38 * r,
+              -0.54 * r,
+              0.42 * r,
+              dropBottomY - 0.04 * r,
+              0,
+              dropBottomY,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.42 * r,
+              dropBottomY - 0.04 * r,
+              -0.38 * r,
+              -0.54 * r,
+              0,
+              -0.96 * r,
+            );
+            drewDrop = true;
+          } catch {
+            ctx.beginPath();
+            ctx.moveTo(0, -0.96 * r);
+          }
+        }
+        if (!drewDrop) {
+          // Polygonal teardrop fallback for minimal mocks lacking bezierCurveTo
+          const dropMidY = (-0.96 * r + dropBottomY) * 0.5;
+          ctx.lineTo(0.26 * r, dropMidY);
+          ctx.lineTo(0.30 * r, dropBottomY - 0.14 * r);
+          ctx.lineTo(0, dropBottomY);
+          ctx.lineTo(-0.30 * r, dropBottomY - 0.14 * r);
+          ctx.lineTo(-0.26 * r, dropMidY);
+        }
         ctx.closePath();
         ctx.fill();
 
         if (isSmall) {
           // Single bold double-crest wave at <= 18px so bottom pixels never crowd or blur
-          ctx.beginPath();
-          ctx.moveTo(-0.90 * r, 0.56 * r);
-          ctx.quadraticCurveTo(-0.45 * r, 0.24 * r, 0, 0.54 * r);
-          ctx.quadraticCurveTo(0.45 * r, 0.84 * r, 0.90 * r, 0.48 * r);
-          ctx.stroke();
+          strokeDoubleCrestWaveSafe(
+            ctx,
+            quadraticCurveTo,
+            -0.90 * r,
+            0.56 * r,
+            -0.45 * r,
+            0.24 * r,
+            0,
+            0.54 * r,
+            0.45 * r,
+            0.84 * r,
+            0.90 * r,
+            0.48 * r,
+            0.395 * r,
+            0.675 * r,
+          );
         } else {
           // Upper wavy crest arc
-          ctx.beginPath();
-          ctx.moveTo(-0.88 * r, 0.36 * r);
-          ctx.quadraticCurveTo(-0.44 * r, 0.10 * r, 0, 0.34 * r);
-          ctx.quadraticCurveTo(0.44 * r, 0.58 * r, 0.88 * r, 0.30 * r);
-          ctx.stroke();
+          strokeDoubleCrestWaveSafe(
+            ctx,
+            quadraticCurveTo,
+            -0.88 * r,
+            0.36 * r,
+            -0.44 * r,
+            0.10 * r,
+            0,
+            0.34 * r,
+            0.44 * r,
+            0.58 * r,
+            0.88 * r,
+            0.30 * r,
+            0.225 * r,
+            0.45 * r,
+          );
 
           // Lower stacked wavy crest arc (kept inside bounds)
-          ctx.beginPath();
-          ctx.moveTo(-0.72 * r, 0.78 * r);
-          ctx.quadraticCurveTo(-0.36 * r, 0.54 * r, 0, 0.76 * r);
-          ctx.quadraticCurveTo(0.36 * r, 0.94 * r, 0.72 * r, 0.72 * r);
-          ctx.stroke();
+          strokeDoubleCrestWaveSafe(
+            ctx,
+            quadraticCurveTo,
+            -0.72 * r,
+            0.78 * r,
+            -0.36 * r,
+            0.54 * r,
+            0,
+            0.76 * r,
+            0.36 * r,
+            0.94 * r,
+            0.72 * r,
+            0.72 * r,
+            0.655 * r,
+            0.84 * r,
+          );
         }
         break;
       }
@@ -436,87 +1228,124 @@ export function drawElementEmblem(
       case 'fire': {
         // Layered double-tongue lantern flame (outer pointed silhouette +
         // genuinely transparent inner hollow cutout flame via evenodd fill).
+        const bezierCurveTo = readBezierCurveToSafe(ctx);
         ctx.beginPath();
 
-        // Outer double-tongue lantern flame contour
-        ctx.moveTo(0.06 * r, -0.96 * r);
-        ctx.bezierCurveTo(
-          0.42 * r,
-          -0.56 * r,
-          0.84 * r,
-          -0.16 * r,
-          0.76 * r,
-          0.34 * r,
-        );
-        ctx.bezierCurveTo(
-          0.68 * r,
-          0.78 * r,
-          0.34 * r,
-          0.96 * r,
-          0,
-          0.96 * r,
-        );
-        ctx.bezierCurveTo(
-          -0.44 * r,
-          0.96 * r,
-          -0.82 * r,
-          0.68 * r,
-          -0.82 * r,
-          0.22 * r,
-        );
-        ctx.bezierCurveTo(
-          -0.82 * r,
-          -0.06 * r,
-          -0.74 * r,
-          -0.28 * r,
-          -0.56 * r,
-          -0.50 * r,
-        );
-        ctx.bezierCurveTo(
-          -0.48 * r,
-          -0.28 * r,
-          -0.36 * r,
-          -0.16 * r,
-          -0.24 * r,
-          -0.20 * r,
-        );
-        ctx.bezierCurveTo(
-          -0.14 * r,
-          -0.50 * r,
-          -0.08 * r,
-          -0.76 * r,
-          0.06 * r,
-          -0.96 * r,
-        );
-        ctx.closePath();
+        let drewBezier = false;
+        if (bezierCurveTo !== null) {
+          try {
+            // Outer double-tongue lantern flame contour
+            ctx.moveTo(0.06 * r, -0.96 * r);
+            bezierCurveTo.call(
+              ctx,
+              0.42 * r,
+              -0.56 * r,
+              0.84 * r,
+              -0.16 * r,
+              0.76 * r,
+              0.34 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              0.68 * r,
+              0.78 * r,
+              0.34 * r,
+              0.96 * r,
+              0,
+              0.96 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.44 * r,
+              0.96 * r,
+              -0.82 * r,
+              0.68 * r,
+              -0.82 * r,
+              0.22 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.82 * r,
+              -0.06 * r,
+              -0.74 * r,
+              -0.28 * r,
+              -0.56 * r,
+              -0.50 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.48 * r,
+              -0.28 * r,
+              -0.36 * r,
+              -0.16 * r,
+              -0.24 * r,
+              -0.20 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.14 * r,
+              -0.50 * r,
+              -0.08 * r,
+              -0.76 * r,
+              0.06 * r,
+              -0.96 * r,
+            );
+            ctx.closePath();
 
-        // Inner hollow cutout flame contour
-        ctx.moveTo(0.04 * r, -0.14 * r);
-        ctx.bezierCurveTo(
-          0.32 * r,
-          0.12 * r,
-          0.38 * r,
-          0.42 * r,
-          0.24 * r,
-          0.56 * r,
-        );
-        ctx.bezierCurveTo(
-          0.14 * r,
-          0.66 * r,
-          -0.12 * r,
-          0.66 * r,
-          -0.24 * r,
-          0.56 * r,
-        );
-        ctx.bezierCurveTo(
-          -0.38 * r,
-          0.42 * r,
-          -0.28 * r,
-          0.12 * r,
-          0.04 * r,
-          -0.14 * r,
-        );
-        ctx.closePath();
+            // Inner hollow cutout flame contour
+            ctx.moveTo(0.04 * r, -0.14 * r);
+            bezierCurveTo.call(
+              ctx,
+              0.32 * r,
+              0.12 * r,
+              0.38 * r,
+              0.42 * r,
+              0.24 * r,
+              0.56 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              0.14 * r,
+              0.66 * r,
+              -0.12 * r,
+              0.66 * r,
+              -0.24 * r,
+              0.56 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.38 * r,
+              0.42 * r,
+              -0.28 * r,
+              0.12 * r,
+              0.04 * r,
+              -0.14 * r,
+            );
+            ctx.closePath();
+            drewBezier = true;
+          } catch {
+            ctx.beginPath();
+          }
+        }
+        if (!drewBezier) {
+          // Polygonal double-tongue flame fallback for minimal mocks lacking bezierCurveTo
+          ctx.moveTo(0.06 * r, -0.96 * r);
+          ctx.lineTo(0.58 * r, -0.28 * r);
+          ctx.lineTo(0.76 * r, 0.34 * r);
+          ctx.lineTo(0.46 * r, 0.80 * r);
+          ctx.lineTo(0, 0.96 * r);
+          ctx.lineTo(-0.56 * r, 0.78 * r);
+          ctx.lineTo(-0.82 * r, 0.22 * r);
+          ctx.lineTo(-0.56 * r, -0.50 * r);
+          ctx.lineTo(-0.24 * r, -0.20 * r);
+          ctx.closePath();
+
+          ctx.moveTo(0.04 * r, -0.14 * r);
+          ctx.lineTo(0.24 * r, 0.56 * r);
+          ctx.lineTo(0, 0.64 * r);
+          ctx.lineTo(-0.24 * r, 0.56 * r);
+          ctx.closePath();
+        }
 
         ctx.fill('evenodd');
         break;
@@ -565,25 +1394,54 @@ export function drawElementEmblem(
 }
 
 /**
- * Draw a colorblind-safe dungeon room marker centered at (cx, cy).
- * Passing `marker = 'none'` is an explicit no-op.
+ * Draw a WuXing (五行: 金/木/水/火/土) element emblem centered at (cx, cy).
  */
-export function drawRoomMarker(
+export function drawElementEmblem(
   ctx: CanvasRenderingContext2D,
-  marker: RoomMarker,
+  element: ElementId,
   cx: number,
   cy: number,
   size: number,
   options?: EmblemOptions,
 ): void {
-  if (marker === 'none' || !isDrawable(cx, cy, size)) {
+  if (
+    typeof element !== 'string' ||
+    !isDrawable(ctx, cx, cy, size) ||
+    !Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, element)
+  ) {
     return;
   }
-
-  const defaultColor = ROOM_MARKER_COLORS[marker] ?? PALETTE.textPrimary;
-  const monochrome = options?.monochrome === true;
-  const primary = resolvePrimaryColor(defaultColor, options);
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
+  const customColor = resolveCustomColor(options);
+  const primary = resolvePrimaryColor(ELEMENT_COLORS[element], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
+  drawCachedEmblem(
+    ctx,
+    'elem',
+    element,
+    cx,
+    cy,
+    size,
+    primary,
+    lw,
+    monochrome,
+    false,
+    readBooleanOptionSafe(options, 'bypassCache'),
+    renderElementEmblemVector,
+  );
+}
+
+function renderRoomMarkerVector(
+  ctx: EmblemDrawContext,
+  marker: ActiveRoomMarker,
+  cx: number,
+  cy: number,
+  size: number,
+  primary: string,
+  lw: number,
+  monochrome: boolean,
+  hasCustomColor: boolean,
+): void {
   const r = size * 0.42;
 
   ctx.save();
@@ -666,11 +1524,25 @@ export function drawRoomMarker(
 
         const dotR = size < 12 ? Math.max(0.72, 0.21 * r) : Math.max(1.4, 0.21 * r);
         if (!monochrome) {
-          ctx.fillStyle = withAlpha(primary, 0.28);
-          ctx.beginPath();
-          ctx.arc(0, 0, dotR * 1.85, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = primary;
+          const precomputedHalo = RELIC_PALETTE_HALO_STYLES[primary];
+          if (precomputedHalo !== undefined) {
+            ctx.fillStyle = precomputedHalo;
+            ctx.beginPath();
+            ctx.arc(0, 0, dotR * 1.85, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = primary;
+          } else {
+            const baseAlpha = readGlobalAlphaSafe(ctx);
+            try {
+              writeGlobalAlphaSafe(ctx, baseAlpha * 0.28);
+              ctx.fillStyle = primary;
+              ctx.beginPath();
+              ctx.arc(0, 0, dotR * 1.85, 0, Math.PI * 2);
+              ctx.fill();
+            } finally {
+              writeGlobalAlphaSafe(ctx, baseAlpha);
+            }
+          }
         }
 
         ctx.beginPath();
@@ -781,7 +1653,7 @@ export function drawRoomMarker(
 
         // Inner eye/diamond core (amberPrimary by default, strictly 1-bit in monochrome)
         const coreColor =
-          monochrome || options?.color !== undefined ? primary : PALETTE.amberPrimary;
+          monochrome || hasCustomColor ? primary : PALETTE.amberPrimary;
         ctx.fillStyle = coreColor;
         ctx.beginPath();
         traceDiamond(
@@ -802,7 +1674,7 @@ export function drawRoomMarker(
         const isCompact = size < 12;
 
         const outerHalf = (isCompact ? 1.01 : 0.78) * r;
-        ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+        strokeRectSafe(ctx, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
         // Inner horizontal lid clasp bar flush against the outer frame (leaves crisp open upper chamber at 9..11px)
         const claspY = (isCompact ? -0.22 : -0.14) * r;
@@ -937,7 +1809,7 @@ export function drawRoomMarker(
         ctx.fill();
 
         // Subtle amberBright crown-heart pip in default color mode (strictly 1-bit in monochrome)
-        if (!monochrome && options?.color === undefined) {
+        if (!monochrome && !hasCustomColor) {
           ctx.fillStyle = PALETTE.amberBright;
           ctx.beginPath();
           traceDiamond(ctx, 0, (isCompact ? -0.66 : -0.54) * r, 0.13 * r, 0.13 * r);
@@ -1031,23 +1903,57 @@ export function drawRoomMarker(
 }
 
 /**
- * Draw a combat / HUD status glyph (shield, weakness, hostility, charge, ally, foe)
- * centered at (cx, cy).
+ * Draw a colorblind-safe dungeon room marker centered at (cx, cy).
+ * Passing `marker = 'none'` is an explicit no-op.
  */
-export function drawStatusGlyph(
+export function drawRoomMarker(
   ctx: CanvasRenderingContext2D,
-  kind: StatusGlyphKind,
+  marker: RoomMarker,
   cx: number,
   cy: number,
   size: number,
   options?: EmblemOptions,
 ): void {
-  if (!isDrawable(cx, cy, size)) {
+  if (
+    typeof marker !== 'string' ||
+    marker === 'none' ||
+    !isDrawable(ctx, cx, cy, size) ||
+    !Object.prototype.hasOwnProperty.call(ROOM_MARKER_COLORS, marker)
+  ) {
     return;
   }
-  const defaultColor = STATUS_GLYPH_COLORS[kind] ?? PALETTE.textPrimary;
-  const primary = resolvePrimaryColor(defaultColor, options);
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
+  const customColor = resolveCustomColor(options);
+  const primary = resolvePrimaryColor(ROOM_MARKER_COLORS[marker], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
+  const hasCustomColor = customColor !== undefined;
+  drawCachedEmblem(
+    ctx,
+    'room',
+    marker,
+    cx,
+    cy,
+    size,
+    primary,
+    lw,
+    monochrome,
+    hasCustomColor,
+    readBooleanOptionSafe(options, 'bypassCache'),
+    renderRoomMarkerVector,
+  );
+}
+
+function renderStatusGlyphVector(
+  ctx: EmblemDrawContext,
+  kind: StatusGlyphKind,
+  cx: number,
+  cy: number,
+  size: number,
+  primary: string,
+  lw: number,
+  _monochrome: boolean,
+  _hasCustomColor: boolean,
+): void {
   const r = size * 0.42;
 
   ctx.save();
@@ -1175,30 +2081,62 @@ export function drawStatusGlyph(
   }
 }
 
+/**
+ * Draw a combat / HUD status glyph (shield, weakness, hostility, charge, ally, foe)
+ * centered at (cx, cy).
+ */
+export function drawStatusGlyph(
+  ctx: CanvasRenderingContext2D,
+  kind: StatusGlyphKind,
+  cx: number,
+  cy: number,
+  size: number,
+  options?: EmblemOptions,
+): void {
+  if (
+    typeof kind !== 'string' ||
+    !isDrawable(ctx, cx, cy, size) ||
+    !Object.prototype.hasOwnProperty.call(STATUS_GLYPH_COLORS, kind)
+  ) {
+    return;
+  }
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
+  const customColor = resolveCustomColor(options);
+  const primary = resolvePrimaryColor(STATUS_GLYPH_COLORS[kind], monochrome, customColor);
+  const lw = resolveLineWidth(size, options);
+  drawCachedEmblem(
+    ctx,
+    'status',
+    kind,
+    cx,
+    cy,
+    size,
+    primary,
+    lw,
+    monochrome,
+    false,
+    readBooleanOptionSafe(options, 'bypassCache'),
+    renderStatusGlyphVector,
+  );
+}
+
 const RELIC_CATEGORY_COLORS: Readonly<Record<RelicCategory, string>> = {
   combat: PALETTE.amberPrimary,
   dungeon: PALETTE.elWater,
   pact: PALETTE.weaknessViolet,
 };
 
-/**
- * Draw a compact 1-bit-legible geometric emblem for a relic category
- * (`combat` blade-diamond, `dungeon` carved lantern, `pact` concentric seal ring).
- */
-export function drawRelicCategoryEmblem(
-  ctx: CanvasRenderingContext2D,
+function renderRelicCategoryEmblemVector(
+  ctx: EmblemDrawContext,
   category: RelicCategory,
   cx: number,
   cy: number,
   size: number,
-  options?: EmblemOptions,
+  primary: string,
+  lw: number,
+  _monochrome: boolean,
+  _hasCustomColor: boolean,
 ): void {
-  if (!isDrawable(cx, cy, size)) {
-    return;
-  }
-  const defaultColor = RELIC_CATEGORY_COLORS[category] ?? PALETTE.textPrimary;
-  const primary = resolvePrimaryColor(defaultColor, options);
-  const lw = resolveLineWidth(size, options);
   const r = size * 0.42;
 
   ctx.save();
@@ -1238,7 +2176,7 @@ export function drawRelicCategoryEmblem(
         ctx.closePath();
         ctx.stroke();
 
-        ctx.strokeRect(-0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
+        strokeRectSafe(ctx, -0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
 
         ctx.beginPath();
         traceDiamond(ctx, 0, 0.04 * r, 0.22 * r, 0.24 * r);
@@ -1275,4 +2213,43 @@ export function drawRelicCategoryEmblem(
   } finally {
     ctx.restore();
   }
+}
+
+/**
+ * Draw a compact 1-bit-legible geometric emblem for a relic category
+ * (`combat` blade-diamond, `dungeon` carved lantern, `pact` concentric seal ring).
+ */
+export function drawRelicCategoryEmblem(
+  ctx: CanvasRenderingContext2D,
+  category: RelicCategory,
+  cx: number,
+  cy: number,
+  size: number,
+  options?: EmblemOptions,
+): void {
+  if (
+    typeof category !== 'string' ||
+    !isDrawable(ctx, cx, cy, size) ||
+    !Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_COLORS, category)
+  ) {
+    return;
+  }
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
+  const customColor = resolveCustomColor(options);
+  const primary = resolvePrimaryColor(RELIC_CATEGORY_COLORS[category], monochrome, customColor);
+  const lw = resolveLineWidth(size, options);
+  drawCachedEmblem(
+    ctx,
+    'relic',
+    category,
+    cx,
+    cy,
+    size,
+    primary,
+    lw,
+    monochrome,
+    false,
+    readBooleanOptionSafe(options, 'bypassCache'),
+    renderRelicCategoryEmblemVector,
+  );
 }

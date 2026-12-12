@@ -49,7 +49,7 @@ import {
   markOnceKeysConsumed,
   resolveAttackerRelicModifiers,
   rollDeterministicAffixes,
-  serializeTriggeredOnceKeys,
+  serializeTriggeredOnceKeys, applyEnemyHostilityDelta, initHostilityReliefByUid, serializeHostilityReliefByUid,
 } from './relics';
 import {
   STATUS_CHARGE_LOCK,
@@ -1571,7 +1571,7 @@ function isUnsafeBattleKey(key: string): boolean {
 
 function initBrokenEnemyUids(raw: readonly string[] | undefined): Set<string> {
   const out = new Set<string>();
-  if (raw === undefined) {
+  if (!Array.isArray(raw)) {
     return out;
   }
   for (const uid of raw) {
@@ -1605,7 +1605,7 @@ function initEnemyAdvantageHitsByUid(
   raw: Readonly<Record<string, number>> | undefined,
 ): Map<string, number> {
   const out = new Map<string, number>();
-  if (raw === undefined) {
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return out;
   }
   for (const key of Object.keys(raw)) {
@@ -1666,7 +1666,7 @@ function evaluateBondCondition(
     return true;
   }
   if (condition.kind === 'shield_broken') {
-    if (brokenEnemyUids !== undefined) {
+    if (Array.isArray(brokenEnemyUids)) {
       return targetEnemy !== null && brokenEnemyUids.includes(targetEnemy.uid);
     }
     return enemyShieldBroken;
@@ -1685,7 +1685,7 @@ function evaluateBondCondition(
       condition.value !== undefined && Number.isFinite(condition.value)
         ? Math.max(1, Math.floor(condition.value))
         : 1;
-    if (enemyAdvantageHitsByUid !== undefined) {
+    if (enemyAdvantageHitsByUid !== undefined && enemyAdvantageHitsByUid !== null && typeof enemyAdvantageHitsByUid === 'object' && !Array.isArray(enemyAdvantageHitsByUid)) {
       const rawPerEnemy = Object.prototype.hasOwnProperty.call(
         enemyAdvantageHitsByUid,
         targetEnemy.uid,
@@ -1715,9 +1715,9 @@ function evaluateBondCondition(
 export function isBossTargetEnemy(
   isBossBattle: boolean,
   enemies: readonly CreatureInstance[],
-  targetEnemy: CreatureInstance | null,
+  targetEnemy: CreatureInstance | null, bossUid?: string | null, hasBossState?: boolean,
 ): boolean {
-  return isBossBattle && targetEnemy != null && enemies.find((e) => e != null)?.uid === targetEnemy.uid;
+  return resolveIsBossTargetEnemy(isBossBattle, enemies, targetEnemy, bossUid, hasBossState);
 }
 
 export function computePactFactors(
@@ -1856,7 +1856,7 @@ export function createInitialBattleState(
   party: PartyState,
   floorHostility: number,
   content?: ContentPack,
-  relics?: readonly RelicInstance[], relicSynergyMode?: boolean, extraPactBonusBp = 0,
+  relics?: readonly RelicInstance[], relicSynergyMode?: boolean, extraPactBonusBp = 0, bossState?: BossBattleState,
 ): BattleState {
   const isBoss = encounter.tier === 'boss';
   const rawEnemies: readonly CreatureInstance[] = Array.isArray(enemyOrEnemies)
@@ -1880,7 +1880,7 @@ export function createInitialBattleState(
       {},
       livingPartyCount,
       party.members,
-      relicProfile.defenseBp,
+      relicProfile.defenseBp, bossState,
     ),
     enemyEnrageStacks: 0,
     enemyShieldBroken: false,
@@ -1893,27 +1893,27 @@ export function createInitialBattleState(
       primaryEnemy,
       party,
       floorHostility,
-      isBossTargetEnemy(isBoss, enemies, primaryEnemy),
+      isBossTargetEnemy(isBoss, enemies, primaryEnemy, bossState?.bossUid, isBossStateRecord(bossState)),
       false,
       livingEnemies.length,
       content,
       0,
-      relicProfile.pactBonusBp + extraPactBonusBp,
+      relicProfile.pactBonusBp + extraPactBonusBp, undefined, undefined, isBossPhaseLockedForPact(bossState, primaryEnemy),
     ),
     awaitingAction: 'player',
-    isBoss,
+    isBoss, ...(bossState != null ? { bossState } : {}),
   };
 }
 
 function applyWeaknessToUnit(
   unit: CreatureInstance,
   rawGain: number,
-  events: SimEvent[], attemptedUids?: Set<string>,
+  events: SimEvent[], weaknessAttemptedUids?: Set<string>,
 ): CreatureInstance {
   if (!Number.isFinite(unit.hp) || unit.hp <= 0 || !Number.isFinite(rawGain) || rawGain <= 0) {
     return unit;
   }
-  if (attemptedUids !== undefined) attemptedUids.add(unit.uid); const addedWeakness = Math.min(
+  weaknessAttemptedUids?.add(unit.uid); const addedWeakness = Math.min(
     Math.max(0, MAX_WEAKNESS_STACKS - unit.weakness),
     rawGain,
   );
@@ -2011,23 +2011,23 @@ function resolveSpeedOrderedBattleTurn(
 
   const newlyAppliedCooldowns = new Map<string, number>();
   const onHitTriggeredUids = new Set<string>();
-  const triggeredOnceKeys = new Set<string>(battle.triggeredOnceKeys ?? []);
+  const triggeredOnceKeys = new Set<string>(Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []);
   const preserveLegacyShieldFallback = battle.enemyShieldBroken && battle.brokenEnemyUids === undefined;
   const preserveLegacyAdvantageFallback = battle.enemyAdvantageHits > 0 && battle.enemyAdvantageHitsByUid === undefined;
   const brokenEnemyUids = initBrokenEnemyUids(battle.brokenEnemyUids);
-  const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid);
+  const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid); const hostilityReliefByUid = initHostilityReliefByUid(battle.hostilityReliefByUid);
   const events: SimEvent[] = [];
   const relicProfile = computeRelicCombatProfile(state.relics, partyMembers === state.party.members ? state.party : { ...state.party, members: partyMembers, activeIndex }, content, state.relicSynergyMode);
   const cadenceTargetRow = resolveEnemyTargetRow(battle.turn);
   const turnQueue = buildSpeedTurnQueue(partyMembers, activeIndex, enemies);
   let bossState: BossBattleState | undefined = battle.bossState ?? undefined;
   let bossUltPending = false; let bossPacted = false;
-  let bossInterruptVulnProtected = 0;
-  let nextRelics: readonly RelicInstance[] = state.relics; const weaknessAttemptedUids = new Set<string>();
-  const bossChargingAtStart = bossState != null && bossState.charge != null && enemies.some((e) => e != null && e.uid === bossState?.bossUid && e.hp > 0);
-  const runBossPostAction = (snap: BossActionSnapshot | null, weaknessAttemptedOnBoss = false): void => {
-    const attempted = weaknessAttemptedOnBoss || (bossState != null && weaknessAttemptedUids.has(bossState.bossUid)); weaknessAttemptedUids.clear(); const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content, weaknessAttemptedOnBoss: attempted });
-    bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected = res.cleansedDebuffs ? res.interruptVulnerableApplied : bossInterruptVulnProtected + res.interruptVulnerableApplied;
+  let bossInterruptVulnProtected = 0; const weaknessAttemptedUids = new Set<string>();
+  let nextRelics: readonly RelicInstance[] = state.relics;
+  const bossChargingAtStart = bossState != null && bossState.charge != null && enemies.some((e) => e != null && e.uid === bossState?.bossUid && e.hp > 0); let activeBossSnap: BossActionSnapshot | null = null; const captureTurnBossSnap = (): BossActionSnapshot | null => { activeBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); return activeBossSnap; };
+  const runBossPostAction = (snap: BossActionSnapshot | null): void => {
+    const effectiveSnap = snap === null ? null : (activeBossSnap ?? snap); const weaknessAttemptedOnBoss = bossState != null && weaknessAttemptedUids.has(bossState.bossUid); weaknessAttemptedUids.clear(); const res = resolveBossPostAction({ bossState, snap: effectiveSnap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content, weaknessAttemptedOnBoss, protectedVulnerableStacks: bossInterruptVulnProtected });
+    bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected = res.cleansedDebuffs ? res.interruptVulnerableApplied : bossInterruptVulnProtected + res.interruptVulnerableApplied; activeBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
   };
 
   const buildPassiveState = (): PassiveExecutionState => {
@@ -2036,7 +2036,7 @@ function resolveSpeedOrderedBattleTurn(
       partyMembers, activeIndex, enemies, enemyShieldBroken, enemyAdvantageHits,
       damageDealt, damageTaken, creaturesLost, activeFainted: false, events,
       onHitTriggeredUids, relics: state.relics, battleTurn: battle.turn,
-      triggeredOnceKeys, brokenEnemyUids, enemyAdvantageHitsByUid, weaknessAttemptedTargetUids: weaknessAttemptedUids,
+      triggeredOnceKeys, brokenEnemyUids, enemyAdvantageHitsByUid, hostilityReliefByUid, weaknessAttemptedUids,
       ...(bossHpFloor !== undefined ? { bossHpFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
   };
@@ -2078,18 +2078,19 @@ function resolveSpeedOrderedBattleTurn(
     };
   };
 
-  const promoteReplacementIfNeeded = (prePromoteSnap?: BossActionSnapshot | null): boolean => {
-    if (!partyMembers.some((member) => member.hp > 0)) return false;
-    if ((partyMembers[activeIndex]?.hp ?? 0) <= 0 && prePromoteSnap != null && bossState != null) runBossPostAction(prePromoteSnap);
+  const promoteReplacementIfNeeded = (): boolean => {
+    if ((partyMembers[activeIndex]?.hp ?? 0) <= 0 && bossState != null && activeBossSnap !== null && partyMembers.some((member) => member.hp > 0)) { runBossPostAction(activeBossSnap); }
     while ((partyMembers[activeIndex]?.hp ?? 0) <= 0) {
       const nextAliveIdx = partyMembers.findIndex((member) => member.hp > 0);
-      if (nextAliveIdx === -1) return false;
+      if (nextAliveIdx === -1) {
+        return false;
+      }
       const fromIndex = activeIndex;
       activeIndex = nextAliveIdx;
       partyMembers = syncPartyRows(partyMembers, activeIndex);
       if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
       if (enemies.some((enemy) => enemy.hp > 0)) {
-        const enterSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+        const enterBossSnap = captureTurnBossSnap();
         const enterState = triggerUnitPassives({
           state: buildPassiveState(),
           ownerSide: 'player',
@@ -2098,14 +2099,13 @@ function resolveSpeedOrderedBattleTurn(
           depth: 0,
           content,
         });
-        applyPassiveState(enterState);
-        if (partyMembers.some((member) => member.hp > 0) && enterSnap !== null) runBossPostAction(enterSnap);
+        applyPassiveState(enterState); if (bossState != null && enterBossSnap !== null && partyMembers.some((member) => member.hp > 0)) { runBossPostAction(enterBossSnap); }
       }
-    }
-    return true;
+    } return true; };
+
+  const promoteReplacementOrGameover = (deathCause: string): RunState | null => {
+    return promoteReplacementIfNeeded() ? null : makeGameoverState(deathCause);
   };
-  const promoteReplacementOrGameover = (deathCause: string, prePromoteSnap?: BossActionSnapshot | null): RunState | null =>
-    promoteReplacementIfNeeded(prePromoteSnap) ? null : makeGameoverState(deathCause);
 
   for (const queueActor of turnQueue) {
     if (!enemies.some((enemy) => enemy.hp > 0) || !partyMembers.some((member) => member.hp > 0)) {
@@ -2118,7 +2118,7 @@ function resolveSpeedOrderedBattleTurn(
       if (currentActive == null || currentActive.hp <= 0 || currentActive.uid !== queueActor.uid) {
         continue;
       }
-      let bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+      const bossSnap = captureTurnBossSnap();
       if (playerAction.kind === 'switch_active') {
         const incoming = partyMembers[compactedTurn.targetIndex];
         if (incoming == null || incoming.hp <= 0 || compactedTurn.targetIndex === activeIndex) {
@@ -2130,7 +2130,7 @@ function resolveSpeedOrderedBattleTurn(
         const echoOut = dischargePendingEcho({
           sourceSide: 'player', sourceIndex: activeIndex, partyMembers, activeIndex, enemies,
           enemyShieldBroken, damageDealt, damageTaken, creaturesLost, events,
-          echoDamageBp: switchEchoMod.echoDamageBp, brokenEnemyUids, weaknessAttemptedTargetUids: weaknessAttemptedUids,
+          echoDamageBp: switchEchoMod.echoDamageBp, brokenEnemyUids, weaknessAttemptedUids,
           breakWeaknessEnemyStacks: relicProfile.breakWeaknessEnemyStacks,
           breakWeaknessSelfStacks: relicProfile.breakWeaknessSelfStacks,
           ...(switchEchoFloor !== undefined ? { bossHpFloor: switchEchoFloor } : {}),
@@ -2161,10 +2161,10 @@ function resolveSpeedOrderedBattleTurn(
           }
           if ((partyMembers[compactedTurn.targetIndex]?.hp ?? 0) <= 0) {
             if (echoFainted) {
-              const over = promoteReplacementOrGameover('passive_counter', bossSnap);
+              const over = promoteReplacementOrGameover('passive_counter');
               if (over !== null) {
                 return over;
-              } bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+              }
             }
             runBossPostAction(bossSnap);
             if (!enemies.some((enemy) => enemy.hp > 0)) {
@@ -2174,27 +2174,27 @@ function resolveSpeedOrderedBattleTurn(
           }
         }
 
-        if (partyMembers.some((member) => member.hp > 0)) { runBossPostAction(bossSnap); bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); } const fromIndex = activeIndex;
+        if (echoOut.discharged && partyMembers.some((member) => member.hp > 0)) { runBossPostAction(bossSnap); } const fromIndex = activeIndex;
         activeIndex = compactedTurn.targetIndex;
         partyMembers = syncPartyRows(partyMembers, activeIndex);
         if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
-        if (enemies.some((enemy) => enemy.hp > 0)) {
-          const enterState = triggerUnitPassives({
-            state: buildPassiveState(),
+        let enterPassiveRan = false; if (enemies.some((enemy) => enemy.hp > 0)) {
+          const enterInput = buildPassiveState(); const enterState = triggerUnitPassives({
+            state: enterInput,
             ownerSide: 'player',
             ownerIndex: activeIndex,
             trigger: 'on_enter',
             depth: 0,
             content,
           });
-          if (applyPassiveState(enterState)) {
-            const over = promoteReplacementOrGameover('passive_counter', bossSnap);
+          enterPassiveRan = enterState !== enterInput; if (applyPassiveState(enterState)) {
+            const over = promoteReplacementOrGameover('passive_counter');
             if (over !== null) {
               return over;
-            } bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+            }
           }
         }
-        runBossPostAction(bossSnap);
+        if (!echoOut.discharged || enterPassiveRan) runBossPostAction(bossSnap);
         if (!enemies.some((enemy) => enemy.hp > 0)) {
           break;
         }
@@ -2322,8 +2322,8 @@ function resolveSpeedOrderedBattleTurn(
             detonateDamageOnceKeys: attackerMod.detonateDamageOnceKeys, detonateDamageOnceEntries: attackerMod.detonateDamageOnceEntries,
             echoRatioOnceKeys: attackerMod.echoRatioOnceKeys,
             triggeredOnceKeys,
-            brokenEnemyUids, weaknessAttemptedTargetUids: weaknessAttemptedUids,
-            enemyAdvantageHitsByUid,
+            brokenEnemyUids, weaknessAttemptedUids,
+            enemyAdvantageHitsByUid, hostilityReliefByUid,
             breakWeaknessEnemyStacks: relicProfile.breakWeaknessEnemyStacks,
             breakWeaknessSelfStacks: relicProfile.breakWeaknessSelfStacks,
             ...(getBossHpFloor(bossState, enemies) !== undefined ? { bossHpFloor: getBossHpFloor(bossState, enemies)! } : {}),
@@ -2347,8 +2347,8 @@ function resolveSpeedOrderedBattleTurn(
                         relics: state.relics,
                         battleTurn: battle.turn,
                         triggeredOnceKeys,
-                        brokenEnemyUids, weaknessAttemptedTargetUids: weaknessAttemptedUids,
-                        enemyAdvantageHitsByUid,
+                        brokenEnemyUids, weaknessAttemptedUids,
+                        enemyAdvantageHitsByUid, hostilityReliefByUid,
                         ...(cascadeFloor !== undefined ? { bossHpFloor: cascadeFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
                       },
                       attackerSide: 'player',
@@ -2412,7 +2412,7 @@ function resolveSpeedOrderedBattleTurn(
               hitTargetUids: res.hitTargetUids,
               attackerMod,
               events,
-              triggeredOnceKeys,
+              triggeredOnceKeys, weaknessAttemptedUids,
             });
             partyMembers = onHitHooks.partyMembers;
             enemies = onHitHooks.enemies;
@@ -2425,11 +2425,11 @@ function resolveSpeedOrderedBattleTurn(
 
           if (res.activeFainted) {
             const over = promoteReplacementOrGameover(
-              enemies[effectiveTargetIdx]?.speciesId ?? 'passive_counter', bossSnap,
+              enemies[effectiveTargetIdx]?.speciesId ?? 'passive_counter',
             );
             if (over !== null) {
               return over;
-            } bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+            }
           }
           if (res.brokenTargetIndices.length > 0 || res.damagedTargetIndices.length > 0) {
             const cascade = triggerHitAndBreakPassives({
@@ -2443,11 +2443,11 @@ function resolveSpeedOrderedBattleTurn(
             });
             if (applyPassiveState(cascade)) {
               const over = promoteReplacementOrGameover(
-                enemies[effectiveTargetIdx]?.speciesId ?? 'passive_counter', bossSnap,
+                enemies[effectiveTargetIdx]?.speciesId ?? 'passive_counter',
               );
               if (over !== null) {
                 return over;
-              } bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+              }
             }
           }
 
@@ -2701,11 +2701,11 @@ function resolveSpeedOrderedBattleTurn(
             });
             if (applyPassiveState(cascade)) {
               const over = promoteReplacementOrGameover(
-                enemies[effectiveTargetIdx]?.speciesId ?? 'passive_counter', bossSnap,
+                enemies[effectiveTargetIdx]?.speciesId ?? 'passive_counter',
               );
               if (over !== null) {
                 return over;
-              } bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+              }
             }
           }
           if (
@@ -2720,7 +2720,7 @@ function resolveSpeedOrderedBattleTurn(
               hitTargetUids: legacyHitTargetUids,
               attackerMod,
               events,
-              triggeredOnceKeys,
+              triggeredOnceKeys, weaknessAttemptedUids,
             });
             partyMembers = legacyOnHit.partyMembers;
             enemies = syncEnemyRows(legacyOnHit.enemies);
@@ -2755,7 +2755,7 @@ function resolveSpeedOrderedBattleTurn(
         target,
         livePartyState,
         floorHostility,
-        isBossTargetEnemy(battle.isBoss, enemies, target),
+        isBossTargetEnemy(battle.isBoss, enemies, target, bossState?.bossUid, isBossStateRecord(bossState)),
         enemyShieldBroken,
         livingEnemyCount,
         content,
@@ -2867,12 +2867,12 @@ function resolveSpeedOrderedBattleTurn(
           target.def + 1,
           Math.floor((target.def * PACT_FAIL_DEF_MULT_BP) / 10000),
         );
-        const enragedTarget: CreatureInstance = {
+        const enragedTarget: CreatureInstance = applyEnemyHostilityDelta({
           ...target,
           atk: enragedAtk,
           def: enragedDef,
-          hostility: target.hostility + PACT_FAIL_ENEMY_HOSTILITY_DELTA,
-        };
+        }, PACT_FAIL_ENEMY_HOSTILITY_DELTA, hostilityReliefByUid);
+        // Banked relief absorbs pact-fail hostility before enemy hostility rises.
         enemies = enemies.map((enemy, idx) => (idx === targetIdx ? enragedTarget : enemy));
         floorHostility += PACT_FAIL_FLOOR_HOSTILITY_DELTA;
         enemyEnrageStacks += 1;
@@ -2902,7 +2902,7 @@ function resolveSpeedOrderedBattleTurn(
     if (activeMember == null || activeMember.hp <= 0) {
       break;
     }
-    let enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+    const enemyBossSnap = captureTurnBossSnap();
 
     const livingPartyCount = partyMembers.filter((member) => member != null && member.hp > 0).length;
     const effectiveCooldowns = mergeActiveCooldowns(battle.skillCooldowns, newlyAppliedCooldowns);
@@ -3035,7 +3035,7 @@ function resolveSpeedOrderedBattleTurn(
         creaturesLost,
         events,
         defenseBp: relicProfile.defenseBp,
-        brokenEnemyUids,
+        brokenEnemyUids, weaknessAttemptedUids,
         enemyAdvantageHitsByUid, deferPlayerPostFaintCascade: true,
         ...(content !== undefined
           ? {
@@ -3147,9 +3147,10 @@ function resolveSpeedOrderedBattleTurn(
 
       let activeFaintedFromEnemy = res.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0;
       if (activeFaintedFromEnemy) {
-        const over = promoteReplacementOrGameover(spentEnemy.speciesId, enemyBossSnap);
-        if (over !== null) return over;
-        enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+        const over = promoteReplacementOrGameover(spentEnemy.speciesId);
+        if (over !== null) {
+          return over;
+        }
         activeFaintedFromEnemy = false;
       }
       const effectiveDelayedBroken = resolveEffectiveBossUltBrokenIndices(
@@ -3177,9 +3178,8 @@ function resolveSpeedOrderedBattleTurn(
           applyPassiveState(cascade) || (partyMembers[activeIndex]?.hp ?? 0) <= 0;
       }
       if (activeFaintedFromEnemy) {
-        const over = promoteReplacementOrGameover(spentEnemy.speciesId, enemyBossSnap);
+        const over = promoteReplacementOrGameover(spentEnemy.speciesId);
         if (over !== null) return over;
-        enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
       }
 
       if (enemyBossSnap !== null) runBossPostAction(enemyBossSnap);
@@ -3214,7 +3214,7 @@ function resolveSpeedOrderedBattleTurn(
         }
         partyMembers = updatedParty;
       }
-      continue;
+      if (enemyBossSnap !== null) runBossPostAction(enemyBossSnap); continue;
     }
 
     if (spec.effect === 'heal') {
@@ -3257,7 +3257,7 @@ function resolveSpeedOrderedBattleTurn(
           }
         }
       }
-      continue;
+      if (enemyBossSnap !== null) runBossPostAction(enemyBossSnap); continue;
     }
 
     if (spec.effect === 'apply_weakness') {
@@ -3277,11 +3277,11 @@ function resolveSpeedOrderedBattleTurn(
         }
       }
       partyMembers = updatedParty;
-      continue;
+      if (enemyBossSnap !== null) runBossPostAction(enemyBossSnap); continue;
     }
 
     if (spec.effect === 'apply_status' && spec.power <= 0) {
-      continue;
+      if (enemyBossSnap !== null) runBossPostAction(enemyBossSnap); continue;
     }
 
     const effPower = spec.power > 0 ? spec.power : DEFAULT_SKILL_POWER;
@@ -3363,10 +3363,10 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-      const over = promoteReplacementOrGameover(spentEnemy.speciesId, enemyBossSnap);
+      const over = promoteReplacementOrGameover(spentEnemy.speciesId);
       if (over !== null) {
         return over;
-      } enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+      }
       activeFainted = false;
     }
     const effectiveLegacyBroken = resolveEffectiveBossUltBrokenIndices(
@@ -3394,22 +3394,22 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (activeFainted) {
-      const over = promoteReplacementOrGameover(spentEnemy.speciesId, enemyBossSnap);
+      const over = promoteReplacementOrGameover(spentEnemy.speciesId);
       if (over !== null) {
         return over;
-      } enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+      }
     }
     if (enemyBossSnap !== null) runBossPostAction(enemyBossSnap);
   }
 
   if (bossUltPending && bossState != null && isBossReleasingUltimateThisTurn(bossState, enemies) && partyMembers.some((member) => member.hp > 0)) {
-    let ultSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+    const ultSnap = captureTurnBossSnap();
     const ultRes = resolveBossUltimateExecution({ bossState, enemies, partyMembers, activeIndex, defenseBp: relicProfile.defenseBp });
     bossState = ultRes.bossState; enemies = syncEnemyRows(ultRes.enemies); partyMembers = ultRes.partyMembers;
     damageTaken += ultRes.damageTaken; creaturesLost += ultRes.creaturesLost; events.push(...ultRes.events);
     if (ultRes.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-      const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate', ultSnap);
-      if (over !== null) return over; ultSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+      const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate');
+      if (over !== null) return over;
     }
     const effectiveUltBroken = resolveEffectiveBossUltBrokenIndices(
       ultRes.brokenTargetIndices, partyMembers, activeIndex,
@@ -3422,17 +3422,17 @@ function resolveSpeedOrderedBattleTurn(
         damagedTargetIndices: ultRes.damagedTargetIndices, depth: 1, content,
       });
       if (applyPassiveState(ultCascade) || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-        const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate', ultSnap);
-        if (over !== null) return over; ultSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+        const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate');
+        if (over !== null) return over;
       }
     }
     if (ultSnap !== null) runBossPostAction(ultSnap);
   }
 
-  // End-of-turn deterministic status & passive pipeline (PARITY.md §5):
+  // End-of-turn deterministic status & passive pipeline (PARITY.md Section 5):
   // (1) corrode DoT & -1 -> (2) on_turn_end passive -> (3) discharge pending_echo -> (4) decay vulnerable & charge_lock
   if (enemies.some((enemy) => enemy.hp > 0) && partyMembers.some((member) => member.hp > 0)) {
-    let playerEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+    const playerEotBossSnap = captureTurnBossSnap();
     const endActive = partyMembers[activeIndex];
     if (endActive !== undefined && endActive.hp > 0) {
       const corrodeTick = applyCorrodeEndOfTurn(endActive, 'player');
@@ -3456,10 +3456,10 @@ function resolveSpeedOrderedBattleTurn(
         if (corrodeTick.fainted) {
           creaturesLost += 1;
           events.push({ type: 'unit_fainted', uid: endActive.uid, side: 'player' });
-          const over = promoteReplacementOrGameover('corrode', playerEotBossSnap);
+          const over = promoteReplacementOrGameover('corrode');
           if (over !== null) {
             return over;
-          } playerEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+          }
         }
       }
 
@@ -3468,8 +3468,8 @@ function resolveSpeedOrderedBattleTurn(
           partyMembers[activeIndex]?.uid === endActive.uid &&
           (partyMembers[activeIndex]?.hp ?? 0) > 0
         ) {
-          const eotPassive = triggerUnitPassives({
-            state: buildPassiveState(),
+          const eotInput = buildPassiveState(); const eotPassive = triggerUnitPassives({
+            state: eotInput,
             ownerSide: 'player',
             ownerIndex: activeIndex,
             trigger: 'on_turn_end',
@@ -3477,11 +3477,11 @@ function resolveSpeedOrderedBattleTurn(
             content,
           });
           if (applyPassiveState(eotPassive)) {
-            const over = promoteReplacementOrGameover('passive_counter', playerEotBossSnap);
+            const over = promoteReplacementOrGameover('passive_counter');
             if (over !== null) {
               return over;
-            } playerEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
-          } else if (bossState != null && playerEotBossSnap !== null) { runBossPostAction(playerEotBossSnap); playerEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); }
+            }
+          } else if (eotPassive !== eotInput && bossState != null && playerEotBossSnap !== null) { runBossPostAction(playerEotBossSnap); }
         }
 
         if (
@@ -3501,7 +3501,7 @@ function resolveSpeedOrderedBattleTurn(
           const echoRes = dischargePendingEcho({
             sourceSide: 'player', sourceIndex: activeIndex, partyMembers, activeIndex, enemies,
             enemyShieldBroken, damageDealt, damageTaken, creaturesLost, events,
-            echoDamageBp: eotEchoMod.echoDamageBp, brokenEnemyUids, weaknessAttemptedTargetUids: weaknessAttemptedUids,
+            echoDamageBp: eotEchoMod.echoDamageBp, brokenEnemyUids, weaknessAttemptedUids,
             breakWeaknessEnemyStacks: relicProfile.breakWeaknessEnemyStacks,
             breakWeaknessSelfStacks: relicProfile.breakWeaknessSelfStacks,
             ...(eotEchoFloor !== undefined ? { bossHpFloor: eotEchoFloor } : {}),
@@ -3527,10 +3527,10 @@ function resolveSpeedOrderedBattleTurn(
               content,
             });
             if (applyPassiveState(echoBreak)) {
-              const over = promoteReplacementOrGameover('passive_counter', playerEotBossSnap);
+              const over = promoteReplacementOrGameover('passive_counter');
               if (over !== null) {
                 return over;
-              } playerEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+              }
             }
           }
         }
@@ -3550,7 +3550,7 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
-      let benchEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+      const benchEotBossSnap = captureTurnBossSnap();
       const processedEotUids = new Set<string>();
       if (endActive !== undefined) {
         processedEotUids.add(endActive.uid);
@@ -3592,10 +3592,10 @@ function resolveSpeedOrderedBattleTurn(
             creaturesLost += 1;
             events.push({ type: 'unit_fainted', uid: benchMember.uid, side: 'player' });
             if (idx === activeIndex) {
-              const over = promoteReplacementOrGameover('corrode', benchEotBossSnap);
+              const over = promoteReplacementOrGameover('corrode');
               if (over !== null) {
                 return over;
-              } benchEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+              }
             } else if (!partyMembers.some((member) => member.hp > 0)) {
               return makeGameoverState('corrode');
             }
@@ -3617,7 +3617,7 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
-      let enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+      let enemyEotBossSnap = captureTurnBossSnap();
       const enemyEotCount = enemies.length;
       for (let i = 0; i < enemyEotCount; i += 1) {
         const endEnemy = enemies[i];
@@ -3647,11 +3647,11 @@ function resolveSpeedOrderedBattleTurn(
           }
         }
         if (corrodeTick.fainted) {
-          if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); } continue;
+          if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; } continue;
         }
         if (bossState != null && endEnemy.uid === bossState.bossUid && corrodeTick.damageTotal > 0 && enemyEotBossSnap !== null) {
           runBossPostAction(enemyEotBossSnap);
-          enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+          enemyEotBossSnap = activeBossSnap;
         }
 
         if ((enemies[i]?.hp ?? 0) > 0 && partyMembers.some((member) => member.hp > 0)) {
@@ -3663,12 +3663,12 @@ function resolveSpeedOrderedBattleTurn(
             depth: 0,
             content,
           });
-          if (applyPassiveState(enemyEotPassive)) {
-            const over = promoteReplacementOrGameover(endEnemy.speciesId, enemyEotBossSnap);
+          if (applyPassiveState(enemyEotPassive) || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
+            const over = promoteReplacementOrGameover(endEnemy.speciesId);
             if (over !== null) {
               return over;
-            } enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
-          } else if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); }
+            }
+          } if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; }
         }
 
         if ((enemies[i]?.hp ?? 0) > 0 && partyMembers.some((member) => member.hp > 0)) {
@@ -3683,7 +3683,7 @@ function resolveSpeedOrderedBattleTurn(
             damageTaken,
             creaturesLost,
             events,
-            defenseBp: relicProfile.defenseBp,
+            defenseBp: relicProfile.defenseBp, weaknessAttemptedUids,
           });
           partyMembers = echoRes.partyMembers;
           enemies = echoRes.enemies;
@@ -3693,11 +3693,11 @@ function resolveSpeedOrderedBattleTurn(
           creaturesLost = echoRes.creaturesLost;
 
           if (echoRes.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-            const over = promoteReplacementOrGameover(endEnemy.speciesId, enemyEotBossSnap);
+            const over = promoteReplacementOrGameover(endEnemy.speciesId);
             if (over !== null) {
               return over;
-            } enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
-          }
+            }
+            if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; } }
           const effectiveEchoBroken = resolveEffectiveBossUltBrokenIndices(
             echoRes.brokenTargetIndices,
             partyMembers,
@@ -3715,27 +3715,27 @@ function resolveSpeedOrderedBattleTurn(
               content,
             });
             if (applyPassiveState(echoBreak) || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-              const over = promoteReplacementOrGameover(endEnemy.speciesId, enemyEotBossSnap);
+              const over = promoteReplacementOrGameover(endEnemy.speciesId);
               if (over !== null) {
                 return over;
-              } enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+              }
             }
-          }
+          } if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; }
         }
 
-        if (bossState != null && enemyEotBossSnap !== null) {
-          runBossPostAction(enemyEotBossSnap);
-          enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+        const enemyPostEcho = enemies[i];
+        if (enemyPostEcho !== undefined && enemyPostEcho.hp > 0) {
+          const decayedUnit = bossState != null ? decayEnemyTransientStatusesForBoss(enemyPostEcho, bossState, bossInterruptVulnProtected) : decayTransientStatuses(enemyPostEcho); enemies = enemies.map((unit, idx) => (idx === i ? decayedUnit : unit));
         }
       }
       enemies = syncEnemyRows(enemies);
       if (bossState != null) {
         runBossPostAction(enemyEotBossSnap);
+        if (enemies.some((e) => e.hp > 0) && partyMembers.some((m) => m.hp > 0)) {
+          const turnEndBoss = advanceBossTurnEnd({ bossState, enemies, battleTurn: battle.turn });
+          bossState = turnEndBoss.bossState; enemies = syncEnemyRows(turnEndBoss.enemies); for (const ev of turnEndBoss.events) { if (ev.type === 'shield_broken' && typeof ev.targetUid === 'string' && ev.targetUid.length > 0 && ev.targetUid === ev.targetUid.trim() && !isUnsafeBattleKey(ev.targetUid) && enemies.some((e) => e.uid === ev.targetUid)) { enemyShieldBroken = true; brokenEnemyUids.add(ev.targetUid); } events.push(ev); }
+        }
       }
-      enemies = enemies.map((unit, idx) => (idx < enemyEotCount && unit.hp > 0 ? decayEnemyTransientStatusesForBoss(unit, bossState, bossInterruptVulnProtected) : unit));
-      if (bossState != null && enemies.some((e) => e.hp > 0) && partyMembers.some((m) => m.hp > 0)) {
-        const turnEndBoss = advanceBossTurnEnd({ bossState, enemies, battleTurn: battle.turn });
-        bossState = turnEndBoss.bossState; enemies = syncEnemyRows(turnEndBoss.enemies); events.push(...turnEndBoss.events); }
     }
   }
 
@@ -3760,7 +3760,7 @@ function resolveSpeedOrderedBattleTurn(
         bossPacted: bossPacted || bossState.bossPacted === true,
         standardHealAmount: sumHealEventsSince(events, recEvIdx),
         events, content, dungeon: resolvedDungeon,
-        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true,
+        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true, relicSynergyMode: state.relicSynergyMode === true,
       });
       recoveredParty = bossWin.party; nextRelics = bossWin.relics;
       rngState = bossWin.rngState; floorHostility = bossWin.floorHostility; resolvedDungeon = bossWin.dungeon;
@@ -3803,14 +3803,14 @@ function resolveSpeedOrderedBattleTurn(
   const {
     triggeredOnceKeys: _prevBattleOnceKeys,
     brokenEnemyUids: _prevBrokenEnemyUids,
-    enemyAdvantageHitsByUid: _prevAdvantageHitsByUid,
+    enemyAdvantageHitsByUid: _prevAdvantageHitsByUid, hostilityReliefByUid: _prevHostilityReliefByUid,
     bossState: _prevBossState,
     ...battleBase
   } = battle;
-  void _prevBattleOnceKeys; void _prevBrokenEnemyUids; void _prevAdvantageHitsByUid; void _prevBossState;
+  void _prevBattleOnceKeys; void _prevBrokenEnemyUids; void _prevAdvantageHitsByUid; void _prevHostilityReliefByUid; void _prevBossState;
   const serializedOnceKeys = serializeTriggeredOnceKeys(pruneTriggeredOnceKeysToParticipants(triggeredOnceKeys, nextParty.members, enemies));
   const serializedBrokenEnemyUids = preserveLegacyShieldFallback ? undefined : serializeBrokenEnemyUids(brokenEnemyUids);
-  const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid);
+  const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid); const serializedHostilityReliefByUid = serializeHostilityReliefByUid(hostilityReliefByUid, enemies);
   const nextBattle: BattleState = {
     ...battleBase,
     turn: nextTurn,
@@ -3818,11 +3818,11 @@ function resolveSpeedOrderedBattleTurn(
     enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content, nextSkillCooldowns, nextLivingPartyCount, partyMembers, nextRelicProfile.defenseBp, bossState),
     enemyEnrageStacks, enemyShieldBroken, enemyAdvantageHits, skillCooldowns: nextSkillCooldowns,
     pactAttempts, pactTargetUid: primaryEnemy?.uid ?? null,
-    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid, isBossPhaseLockedForPact(bossState, primaryEnemy)),
+    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy, bossState?.bossUid, isBossStateRecord(bossState)), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid, isBossPhaseLockedForPact(bossState, primaryEnemy)),
     awaitingAction: 'player',
     ...(serializedOnceKeys !== undefined ? { triggeredOnceKeys: serializedOnceKeys } : {}),
     ...(serializedBrokenEnemyUids !== undefined ? { brokenEnemyUids: serializedBrokenEnemyUids } : {}),
-    ...(serializedAdvantageHitsByUid !== undefined ? { enemyAdvantageHitsByUid: serializedAdvantageHitsByUid } : {}),
+    ...(serializedAdvantageHitsByUid !== undefined ? { enemyAdvantageHitsByUid: serializedAdvantageHitsByUid } : {}), ...(serializedHostilityReliefByUid !== undefined ? { hostilityReliefByUid: serializedHostilityReliefByUid } : {}),
     ...(bossState != null ? { bossState } : {}),
   };
   return {
@@ -3930,7 +3930,7 @@ export function handleUseSkill(
     actor,
     skillSpec.element,
     content,
-    new Set<string>(battle.triggeredOnceKeys ?? []), state.relicSynergyMode,
+    new Set<string>(Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []), state.relicSynergyMode,
   );
   const hpCost = computeSkillHpCost(actor, skillSpec.cost, useAttackerMod.selfHpCostDeltaBp);
   if (hpCost > 0 && actor.hp <= hpCost) {
@@ -4002,7 +4002,7 @@ export function handleAttemptPact(
     target,
     state.party,
     state.floorHostility,
-    isBossTargetEnemy(battle.isBoss, battle.enemies, target),
+    isBossTargetEnemy(battle.isBoss, battle.enemies, target, battle.bossState?.bossUid, isBossStateRecord(battle.bossState)),
     battle.enemyShieldBroken,
     livingCount,
     content,
@@ -4035,17 +4035,17 @@ export function handleBattleSwitch(
   content?: ContentPack,
 ): RunState {
   if (state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
-    const fromIndex = state.party.activeIndex;
-    const switchedParty: PartyState = {
-      ...state.party,
-      activeIndex: toIndex,
-      members: syncPartyRows(state.party.members, toIndex),
-    };
+    if (state.party == null || typeof state.party !== 'object' || !Array.isArray(state.party.members) || state.party.members.length === 0 || !Number.isInteger(toIndex) || toIndex < 0 || toIndex >= state.party.members.length || state.party.members[toIndex] == null) {
+      return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
+    }
+    const fromIndex = state.party.activeIndex; const switchedParty: PartyState = {
+      ...state.party, activeIndex: toIndex,
+      members: syncPartyRows(state.party.members, toIndex), };
     return {
       ...state,
       tick: nextTick,
       party: switchedParty,
-      lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
+      lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length && fromIndex !== toIndex ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
     };
   }
 
@@ -4064,14 +4064,14 @@ export function handleBattleSwitch(
     let partyMembers = syncPartyRows(compactedSwitch.members, compactedSwitch.activeIndex);
     let activeIndex = compactedSwitch.activeIndex;
     const fromIndex = Number.isInteger(compactedSwitch.targetIndex) && compactedSwitch.targetIndex >= 0 && compactedSwitch.targetIndex < partyMembers.length ? compactedSwitch.targetIndex : (Number.isInteger(rawFromIndex) && rawFromIndex >= 0 && rawFromIndex < state.party.members.length ? Math.min(rawFromIndex, Math.max(0, partyMembers.length - 1)) : -1);
-    const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length && activeIndex >= 0 && activeIndex < partyMembers.length ? [{ type: 'active_switched', fromIndex, toIndex: activeIndex }] : [];
-    const switchTriggeredOnceKeys = new Set<string>(state.battle.triggeredOnceKeys ?? []);
+    const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length && activeIndex >= 0 && activeIndex < partyMembers.length && fromIndex !== activeIndex ? [{ type: 'active_switched', fromIndex, toIndex: activeIndex }] : [];
+    const switchTriggeredOnceKeys = new Set<string>(Array.isArray(state.battle.triggeredOnceKeys) ? state.battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []);
     const preserveLegacySwitchShieldFallback = state.battle.enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
     const preserveLegacySwitchAdvantageFallback = state.battle.enemyAdvantageHits > 0 && state.battle.enemyAdvantageHitsByUid === undefined;
     const switchBrokenEnemyUids = initBrokenEnemyUids(state.battle.brokenEnemyUids);
     const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
       state.battle.enemyAdvantageHitsByUid,
-    );
+    ); const switchHostilityReliefByUid = initHostilityReliefByUid(state.battle.hostilityReliefByUid);
     let enemies = compactSparseEnemies(state.battle.enemies).enemies;
     let enemyShieldBroken = state.battle.enemyShieldBroken;
     let enemyAdvantageHits = state.battle.enemyAdvantageHits;
@@ -4083,14 +4083,16 @@ export function handleBattleSwitch(
     let floorHostility = state.floorHostility;
     let codex: CodexSnapshot = state.codex;
     let nextRelics: readonly RelicInstance[] = state.relics;
-    const forcedWeaknessAttemptedUids = new Set<string>();
+    const switchWeaknessAttemptedUids = new Set<string>();
     let switchBossSnap = captureBossActionSnap(
       bossState,
       enemies,
       events.length,
       switchAdvantageHitsByUid,
-      forcedWeaknessAttemptedUids,
+      switchWeaknessAttemptedUids,
     );
+    let switchProtectedVuln = 0;
+    let switchBossPostResolved = false;
 
     if (content !== undefined) {
       let guard = 0;
@@ -4116,8 +4118,8 @@ export function handleBattleSwitch(
             battleTurn: state.battle.turn,
             triggeredOnceKeys: switchTriggeredOnceKeys,
             brokenEnemyUids: switchBrokenEnemyUids,
-            enemyAdvantageHitsByUid: switchAdvantageHitsByUid,
-            weaknessAttemptedTargetUids: forcedWeaknessAttemptedUids,
+            enemyAdvantageHitsByUid: switchAdvantageHitsByUid, hostilityReliefByUid: switchHostilityReliefByUid,
+            weaknessAttemptedUids: switchWeaknessAttemptedUids,
             ...(switchFloor !== undefined ? { bossHpFloor: switchFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
           },
           ownerSide: 'player',
@@ -4154,11 +4156,8 @@ export function handleBattleSwitch(
             lastEvents: events,
           };
         }
-        if ((partyMembers[activeIndex]?.hp ?? 0) > 0) {
-          break;
-        }
-        if (bossState != null && switchBossSnap !== null) {
-          const midSwitchBoss = resolveBossPostAction({
+        if (bossState != null) {
+          const postSwitchBoss = resolveBossPostAction({
             bossState,
             snap: switchBossSnap,
             enemies,
@@ -4169,21 +4168,29 @@ export function handleBattleSwitch(
             enemyAdvantageHitsByUid: switchAdvantageHitsByUid,
             floor: state.floor,
             content,
-            weaknessAttemptedOnBoss: forcedWeaknessAttemptedUids.has(bossState.bossUid),
+            weaknessAttemptedOnBoss: switchWeaknessAttemptedUids.has(bossState.bossUid),
+            protectedVulnerableStacks: switchProtectedVuln,
           });
-          forcedWeaknessAttemptedUids.clear();
-          bossState = midSwitchBoss.bossState;
-          enemies = midSwitchBoss.enemies;
-          rngState = midSwitchBoss.rngState;
-          codex = midSwitchBoss.codex;
-          damageDealt = midSwitchBoss.damageDealt;
+          bossState = postSwitchBoss.bossState;
+          enemies = postSwitchBoss.enemies;
+          rngState = postSwitchBoss.rngState;
+          codex = postSwitchBoss.codex;
+          damageDealt = postSwitchBoss.damageDealt;
+          switchProtectedVuln = postSwitchBoss.cleansedDebuffs
+            ? postSwitchBoss.interruptVulnerableApplied
+            : switchProtectedVuln + postSwitchBoss.interruptVulnerableApplied;
+          switchWeaknessAttemptedUids.clear();
           switchBossSnap = captureBossActionSnap(
             bossState,
             enemies,
             events.length,
             switchAdvantageHitsByUid,
-            forcedWeaknessAttemptedUids,
+            switchWeaknessAttemptedUids,
           );
+          switchBossPostResolved = true;
+        }
+        if ((partyMembers[activeIndex]?.hp ?? 0) > 0) {
+          break;
         }
         const nextAlive = partyMembers.findIndex((m) => m != null && m.hp > 0);
         if (nextAlive < 0) {
@@ -4193,10 +4200,13 @@ export function handleBattleSwitch(
         activeIndex = nextAlive;
         partyMembers = syncPartyRows(partyMembers, activeIndex);
         if (Number.isInteger(prevIdx) && prevIdx >= 0 && prevIdx < partyMembers.length) events.push({ type: 'active_switched', fromIndex: prevIdx, toIndex: activeIndex });
+        if (!enemies.some((e) => e != null && Number.isFinite(e.hp) && e.hp > 0)) {
+          break;
+        }
       }
     }
 
-    if (bossState != null) {
+    if (bossState != null && !switchBossPostResolved) {
       const postSwitchBoss = resolveBossPostAction({
         bossState,
         snap: switchBossSnap,
@@ -4208,7 +4218,8 @@ export function handleBattleSwitch(
         enemyAdvantageHitsByUid: switchAdvantageHitsByUid,
         floor: state.floor,
         content,
-        weaknessAttemptedOnBoss: forcedWeaknessAttemptedUids.has(bossState.bossUid),
+        weaknessAttemptedOnBoss: switchWeaknessAttemptedUids.has(bossState.bossUid),
+        protectedVulnerableStacks: switchProtectedVuln,
       });
       bossState = postSwitchBoss.bossState;
       enemies = postSwitchBoss.enemies;
@@ -4244,6 +4255,7 @@ export function handleBattleSwitch(
           floorTheme: state.floorTheme,
           battleRewardMode: state.battleRewardMode === true,
           altarMode: state.altarMode === true,
+          relicSynergyMode: state.relicSynergyMode === true,
         });
         recoveredParty = bossWin.party;
         nextRelics = bossWin.relics;
@@ -4281,13 +4293,13 @@ export function handleBattleSwitch(
     const {
       triggeredOnceKeys: _prevSwitchOnceKeys,
       brokenEnemyUids: _prevSwitchBrokenEnemyUids,
-      enemyAdvantageHitsByUid: _prevSwitchAdvantageHitsByUid,
+      enemyAdvantageHitsByUid: _prevSwitchAdvantageHitsByUid, hostilityReliefByUid: _prevSwitchHostilityReliefByUid,
       bossState: _prevSwitchBossState,
       ...switchBattleBase
     } = state.battle;
     void _prevSwitchOnceKeys;
     void _prevSwitchBrokenEnemyUids;
-    void _prevSwitchAdvantageHitsByUid;
+    void _prevSwitchAdvantageHitsByUid; void _prevSwitchHostilityReliefByUid;
     void _prevSwitchBossState;
     const serializedSwitchOnceKeys = serializeTriggeredOnceKeys(switchTriggeredOnceKeys);
     const serializedSwitchBrokenUids = preserveLegacySwitchShieldFallback
@@ -4295,7 +4307,7 @@ export function handleBattleSwitch(
       : serializeBrokenEnemyUids(switchBrokenEnemyUids);
     const serializedSwitchAdvantageHits = preserveLegacySwitchAdvantageFallback
       ? undefined
-      : serializeEnemyAdvantageHitsByUid(switchAdvantageHitsByUid);
+      : serializeEnemyAdvantageHitsByUid(switchAdvantageHitsByUid); const serializedSwitchHostilityRelief = serializeHostilityReliefByUid(switchHostilityReliefByUid, enemies);
     return {
       ...state,
       tick: nextTick,
@@ -4323,7 +4335,7 @@ export function handleBattleSwitch(
           primaryEnemy,
           nextParty,
           state.floorHostility,
-          isBossTargetEnemy(state.battle.isBoss, enemies, primaryEnemy),
+          isBossTargetEnemy(state.battle.isBoss, enemies, primaryEnemy, bossState?.bossUid, isBossStateRecord(bossState)),
           enemyShieldBroken,
           livingEnemies.length,
           content,
@@ -4340,7 +4352,7 @@ export function handleBattleSwitch(
           : {}),
         ...(serializedSwitchAdvantageHits !== undefined
           ? { enemyAdvantageHitsByUid: serializedSwitchAdvantageHits }
-          : {}),
+          : {}), ...(serializedSwitchHostilityRelief !== undefined ? { hostilityReliefByUid: serializedSwitchHostilityRelief } : {}),
         ...(bossState != null ? { bossState } : {}),
       },
       stats: {
@@ -4563,6 +4575,7 @@ interface ResolveBossPostActionParams {
   readonly floor: number;
   readonly content?: ContentPack;
   readonly weaknessAttemptedOnBoss?: boolean;
+  readonly protectedVulnerableStacks?: number;
 }
 
 interface ResolveBossPostActionResult {
@@ -4582,7 +4595,15 @@ function resolveBossPostAction(params: ResolveBossPostActionParams): ResolveBoss
   let codex = params.codex;
   let damageDealt = params.damageDealt;
   if (bossState == null) {
-    return { bossState, enemies, rngState, codex, damageDealt, interruptVulnerableApplied: 0, cleansedDebuffs: false };
+    return {
+      bossState,
+      enemies,
+      rngState,
+      codex,
+      damageDealt,
+      interruptVulnerableApplied: 0,
+      cleansedDebuffs: false,
+    };
   }
 
   const snap = params.snap;
@@ -4643,14 +4664,28 @@ function resolveBossPostAction(params: ResolveBossPostActionParams): ResolveBoss
     }
   }
 
-  const preserveVulnerableStacks = interruptRes.interrupted
+  const thisCallInterruptVuln = interruptRes.interrupted
     ? interruptRes.events.reduce(
         (sum, ev) => (ev.type === 'boss_charge_interrupted' ? sum + ev.vulnerableApplied : sum),
         0,
       )
     : 0;
+  const priorProtectedVuln =
+    params.protectedVulnerableStacks !== undefined &&
+    Number.isFinite(params.protectedVulnerableStacks) &&
+    params.protectedVulnerableStacks > 0
+      ? Math.floor(params.protectedVulnerableStacks)
+      : 0;
+  const bossBeforeTransition = enemies.find((enemy) => enemy.uid === bossState!.bossUid);
+  const liveBossVulnBeforeTransition =
+    bossBeforeTransition !== undefined && bossBeforeTransition.hp > 0
+      ? getStatusStacks(bossBeforeTransition, STATUS_VULNERABLE)
+      : 0;
+  const preserveVulnerableStacks = Math.min(
+    liveBossVulnBeforeTransition,
+    priorProtectedVuln + thisCallInterruptVuln,
+  );
 
-  const preTransitionPhase = bossState.phase;
   const transitionRes = applyBossPhaseTransitionIfNeeded({
     bossState,
     enemies,
@@ -4665,17 +4700,20 @@ function resolveBossPostAction(params: ResolveBossPostActionParams): ResolveBoss
   });
   let cleansedDebuffs = false;
   if (transitionRes.transitioned) {
+    const spec = getBossArchetypeSpec(bossState.archetypeId);
+    cleansedDebuffs = transitionRes.events.some(
+      (ev) =>
+        ev.type === 'boss_phase_changed' &&
+        spec?.phaseTransitions.some(
+          (tr) => tr != null && tr.phase === ev.toPhase && tr.cleanseDebuffs === true,
+        ) === true,
+    );
     bossState = transitionRes.bossState;
     enemies = syncEnemyRows(transitionRes.enemies);
     params.events.push(...transitionRes.events);
     if (transitionRes.summonedSpeciesId !== null) {
       codex = recordSpeciesSeenInBattle(codex, transitionRes.summonedSpeciesId);
     }
-    const spec = getBossArchetypeSpec(bossState.archetypeId);
-    cleansedDebuffs =
-      spec?.phaseTransitions.some(
-        (t) => t.phase > preTransitionPhase && t.phase <= bossState!.phase && t.cleanseDebuffs,
-      ) === true;
   }
 
   bossState = clearBossChargeIfDefeated(bossState, enemies);
@@ -4685,7 +4723,7 @@ function resolveBossPostAction(params: ResolveBossPostActionParams): ResolveBoss
     rngState,
     codex,
     damageDealt,
-    interruptVulnerableApplied: preserveVulnerableStacks,
+    interruptVulnerableApplied: cleansedDebuffs ? preserveVulnerableStacks : thisCallInterruptVuln,
     cleansedDebuffs,
   };
 }
@@ -4696,18 +4734,26 @@ function decayEnemyTransientStatusesForBoss(
   protectedVulnerableStacks: number,
 ): CreatureInstance {
   if (
+    unit == null ||
+    !Number.isFinite(unit.hp) ||
+    unit.hp <= 0 ||
+    !Array.isArray(unit.statuses) ||
+    unit.statuses.length === 0
+  ) {
+    return unit;
+  }
+  if (
     bossState == null ||
     unit.uid !== bossState.bossUid ||
-    protectedVulnerableStacks <= 0 ||
-    unit.hp <= 0 ||
-    unit.statuses.length === 0
+    protectedVulnerableStacks <= 0
   ) {
     return decayTransientStatuses(unit);
   }
   let next = unit;
   const vuln = getStatusStacks(next, STATUS_VULNERABLE);
   if (vuln > 0) {
-    const nextVuln = Math.max(vuln - 1, Math.min(vuln, protectedVulnerableStacks));
+    const minVuln = Math.min(vuln, protectedVulnerableStacks);
+    const nextVuln = Math.max(vuln - 1, minVuln);
     if (nextVuln !== vuln) {
       next = setStatusStacks(next, STATUS_VULNERABLE, nextVuln);
     }
@@ -4960,6 +5006,7 @@ interface ResolveBossVictoryRewardsParams {
   readonly floorTheme?: FloorThemeRuntimeState;
   readonly battleRewardMode?: boolean;
   readonly altarMode?: boolean;
+  readonly relicSynergyMode?: boolean;
 }
 
 interface ResolveBossVictoryRewardsResult {
@@ -5012,7 +5059,7 @@ export function resolveBossVictoryRewards(
           party = applyRelicPickupMaxHpMod(party, chosenId, safeContent);
           relicRewardGranted = true;
           awardedRelicId = chosenId;
-          const nextRelicProfile = computeRelicCombatProfile(relics, party, safeContent);
+          const nextRelicProfile = computeRelicCombatProfile(relics, party, safeContent, params.relicSynergyMode);
           const usedSightAltars =
             params.altarMode === true && Array.isArray(dungeon.altars)
               ? dungeon.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
@@ -5335,7 +5382,7 @@ export function resolveEliteTrialVictoryRewards(
       floorHostility: safeHostility,
     };
   }
-  const matchedNode = params.dungeon.eliteTrials?.find((t) => t != null && t.id === trialId);
+  const matchedNode = (Array.isArray(params.dungeon?.eliteTrials) ? params.dungeon.eliteTrials : []).find((t) => t != null && t.id === trialId);
   const kind: EliteTrialKind | undefined = params.battle.eliteTrialKind ?? matchedNode?.kind;
   const rewardKind: EliteTrialRewardKind | undefined =
     params.battle.eliteTrialRewardKind ?? matchedNode?.rewardKind;
@@ -5480,4 +5527,91 @@ function resolveEffectiveBossUltBrokenIndices(
     deduped.push(resolvedIdx);
   }
   return deduped;
+}
+
+function hasNonBlankEnemyUid(uid: unknown): uid is string {
+  if (typeof uid !== 'string') {
+    return false;
+  }
+  for (let i = 0; i < uid.length; i += 1) {
+    const ch = uid.charCodeAt(i);
+    if (
+      ch !== 0x20 &&
+      ch !== 0x09 &&
+      ch !== 0x0a &&
+      ch !== 0x0d &&
+      ch !== 0x0c &&
+      ch !== 0x0b &&
+      ch !== 0xa0 &&
+      ch !== 0xfeff &&
+      ch !== 0x1680 &&
+      !(ch >= 0x2000 && ch <= 0x200a) &&
+      ch !== 0x2028 &&
+      ch !== 0x2029 &&
+      ch !== 0x202f &&
+      ch !== 0x205f &&
+      ch !== 0x3000
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveIsBossTargetEnemy(
+  isBossBattle: boolean,
+  enemies: readonly CreatureInstance[],
+  targetEnemy: CreatureInstance | null,
+  bossUid?: string | null,
+  hasBossState?: boolean,
+): boolean {
+  if (!isBossBattle || targetEnemy == null || !Array.isArray(enemies)) {
+    return false;
+  }
+  if (hasBossState === true) {
+    if (!hasNonBlankEnemyUid(bossUid)) {
+      return false;
+    }
+    let hasBossInEnemies = false;
+    for (let i = 0; i < enemies.length; i += 1) {
+      const candidate = enemies[i];
+      if (candidate != null && candidate.uid === bossUid) {
+        hasBossInEnemies = true;
+        break;
+      }
+    }
+    return hasBossInEnemies && hasNonBlankEnemyUid(targetEnemy.uid) && targetEnemy.uid === bossUid;
+  }
+  if (hasNonBlankEnemyUid(bossUid)) {
+    let hasBossInEnemies = false;
+    for (let i = 0; i < enemies.length; i += 1) {
+      const candidate = enemies[i];
+      if (candidate != null && candidate.uid === bossUid) {
+        hasBossInEnemies = true;
+        break;
+      }
+    }
+    if (hasBossInEnemies) {
+      return hasNonBlankEnemyUid(targetEnemy.uid) && targetEnemy.uid === bossUid;
+    }
+  }
+  let lead: CreatureInstance | null = null;
+  for (let i = 0; i < enemies.length; i += 1) {
+    const candidate = enemies[i];
+    if (candidate != null) {
+      lead = candidate;
+      break;
+    }
+  }
+  if (lead === null) {
+    return false;
+  }
+  if (lead === targetEnemy) {
+    return true;
+  }
+  return hasNonBlankEnemyUid(lead.uid) && lead.uid === targetEnemy.uid;
+}
+
+function isBossStateRecord(bossState: unknown): bossState is BossBattleState {
+  return bossState != null && typeof bossState === 'object' && !Array.isArray(bossState);
 }

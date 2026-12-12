@@ -629,7 +629,7 @@ describe('[R20 #5 P2] src/render/tiles.ts non-degenerate corner ticks & tiny til
       }
     }
     const floodCenter = [false, false, false, false, true, false, false, false, false];
-    const tinySizes = [2.8, 3, 3.2, 3.5] as const;
+    const tinySizes = [2.8, 3, 3.2, 3.5, 5.2, 6, 6.2, 8] as const;
     const times = [0, 0.25, 0.71, 1.43, 2.9] as const;
 
     for (const ts of tinySizes) {
@@ -655,7 +655,8 @@ describe('[R20 #5 P2] src/render/tiles.ts non-degenerate corner ticks & tiny til
         const ripple = rec.strokes.find(
           (s) => s.style === p4.accentBright && s.lineCap === 'round',
         );
-        if (ts <= 3) {
+        // Tiny-tile rim-clearance clamp: surgeRimLw>=1.5 -> rimHalfLw=0.75 -> tinyRimInner=1.5 -> pad=2.0 -> span=ts-4.0 > 2 iff ts > 6
+        if (ts <= 6) {
           expect(
             ripple,
             `ts=${ts} t=${sampleT} span <= 2 must suppress surge ripples`,
@@ -689,26 +690,26 @@ describe('[R20 #5 P2] src/render/tiles.ts non-degenerate corner ticks & tiny til
       }
     }
 
-    // tileSize = 4 (and >= 4) preserves pad === tileSize * 0.14 with 0-ULP parity
-    const rec4 = createTileCanvasRecorder();
+    // tileSize = 16 (and >= DOORWAY_THRESHOLD_MIN_TILE_SIZE) preserves pad === tileSize * 0.14 with 0-ULP parity
+    const rec16 = createTileCanvasRecorder();
     drawCorrodeTideOverlay(
-      rec4.ctx,
+      rec16.ctx,
       { phase: 'surge', floodedMask: floodCenter },
       3,
       3,
       cells,
       0,
       0,
-      4,
+      16,
       FLOOR_THEMES[4],
       0.25,
       cells,
       null,
     );
-    const ripple4 = rec4.strokes.find(
+    const ripple16 = rec16.strokes.find(
       (s) => s.style === p4.accentBright && s.lineCap === 'round',
     );
-    expect(ripple4).toBeDefined();
-    expect((ripple4?.segments ?? []).length).toBeGreaterThanOrEqual(3);
+    expect(ripple16).toBeDefined();
+    expect((ripple16?.segments ?? []).length).toBeGreaterThanOrEqual(3);
   });
 });

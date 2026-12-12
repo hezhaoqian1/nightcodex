@@ -357,8 +357,8 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       power: 0,
       effects: [{ kind: 'gain_charge', amount: 1 }],
     });
-    const bossEotPoke = makeSkill({
-      id: 'test_m2c_boss_eot_poke',
+    const bossEotJab = makeSkill({
+      id: 'test_m2c_boss_eot_jab',
       element: 'fire',
       trigger: 'on_turn_end',
       target: 'enemy_active',
@@ -378,7 +378,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
         { kind: 'apply_status', statusId: 'charge_lock', stacks: 1, target: 'target' },
       ],
     });
-    const pack = withCustomSkills([waitSkill, bossEotPoke, allyOnHitChargeLock]);
+    const pack = withCustomSkills([waitSkill, bossEotJab, allyOnHitChargeLock]);
 
     const ally = makeUnit({
       uid: 'ally_lock3',
@@ -399,7 +399,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       maxHp: 260,
       shield: 0,
       spd: 5,
-      skillIds: [waitSkill.id, bossEotPoke.id],
+      skillIds: [waitSkill.id, bossEotJab.id],
     });
 
     const run = makeBattleRun({
@@ -446,8 +446,8 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       power: 0,
       effects: [{ kind: 'gain_charge', amount: 1 }],
     });
-    const bossEotPoke4 = makeSkill({
-      id: 'test_m2c_boss_eot_poke4',
+    const bossEotJab4 = makeSkill({
+      id: 'test_m2c_boss_eot_jab4',
       element: 'water',
       trigger: 'on_turn_end',
       target: 'enemy_active',
@@ -459,7 +459,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
     // Even cleaner: Player action interrupts charging Boss (shield_break -> vuln=2, protected=2),
     // Boss's own active action takes corrode? No: Player action interrupts Boss (hp 150 -> 120, still P1 > 100),
     // then Boss has corrode: 30 at EOT pushing Boss 120 -> 100 (P2 cleanseDebuffs -> vuln cleared to 0!),
-    // then Boss's own on_turn_end pokes ally -> ally's on_hit applies fresh non-interrupt vulnerable: 2!
+    // then Boss's own on_turn_end jabs ally -> ally's on_hit applies fresh non-interrupt vulnerable: 2!
     // At end of enemy EOT, fresh vulnerable: 2 MUST decay 2 -> 1 (NOT stay protected at 2!).
     const allyOnHitVuln = makeSkill({
       id: 'test_m2c_ally_on_hit_vuln',
@@ -473,7 +473,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
         { kind: 'apply_status', statusId: 'vulnerable', stacks: 2, target: 'target' },
       ],
     });
-    const pack = withCustomSkills([breakAndPushP2, bossWait4, bossEotPoke4, allyOnHitVuln]);
+    const pack = withCustomSkills([breakAndPushP2, bossWait4, bossEotJab4, allyOnHitVuln]);
 
     const ally = makeUnit({
       uid: 'ally_vuln4',
@@ -490,7 +490,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
     // Boss maxHp=200, P2 threshold=100. Shield=5 -> ally breaks shield -> interrupt backlash 12% (24 dmg)
     // leaving boss around ~115 HP (still P1, bossInterruptVulnProtected=2).
     // Corrode stacks=40 ticks at enemy EOT -> clamps boss to 100 HP -> P2 cleanseDebuffs clears vuln!
-    // Then boss on_turn_end pokes ally -> ally on_hit applies fresh vulnerable: 2!
+    // Then boss on_turn_end jabs ally -> ally on_hit applies fresh vulnerable: 2!
     const boss = makeUnit({
       uid: 'boss_abyss_4',
       speciesId: 'corrode_abyss',
@@ -503,7 +503,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       def: 8,
       spd: 5,
       statuses: [{ id: 'corrode', stacks: 30, duration: 2 }],
-      skillIds: [bossWait4.id, bossEotPoke4.id],
+      skillIds: [bossWait4.id, bossEotJab4.id],
     });
 
     const run = makeBattleRun({
@@ -535,8 +535,9 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
 
     const bossAfter = next.battle?.enemies.find((e) => e.uid === boss.uid);
     expect(bossAfter).toBeDefined();
-    // Fresh non-interrupt vulnerable(2) applied AFTER P2 cleanse MUST decay 2 -> 1!
-    expect(bossAfter!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(1);
+    // Same-turn interrupt vulnerable(2) survives P2 cleanse (R18 #1), then fresh non-interrupt vulnerable(2)
+    // stacks to 4 and decays by 1 down to 3 (preserving the 2 protected interrupt stacks).
+    expect(bossAfter!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(3);
   });
 
   it('5. triggers clear_adds interrupt when sole add faints from EOT corrode and preserves backlash vulnerable', () => {
@@ -836,8 +837,8 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       power: 0,
       effects: [{ kind: 'gain_charge', amount: 1 }],
     });
-    const playerEotPoke8 = makeSkill({
-      id: 'test_m2c_player_eot_poke8',
+    const playerEotJab8 = makeSkill({
+      id: 'test_m2c_player_eot_jab8',
       element: 'earth',
       trigger: 'on_turn_end',
       target: 'enemy_active',
@@ -845,7 +846,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       power: 50,
       effects: [{ kind: 'damage', power: 50 }],
     });
-    const pack8 = withCustomSkills([wait8, playerEotPoke8]);
+    const pack8 = withCustomSkills([wait8, playerEotJab8]);
 
     const ally8 = makeUnit({
       uid: 'ally_echo8',
@@ -858,9 +859,9 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       def: 8,
       spd: 30,
       statuses: [{ id: 'pending_echo', stacks: 25, duration: 2 }],
-      skillIds: [wait8.id, playerEotPoke8.id],
+      skillIds: [wait8.id, playerEotJab8.id],
     });
-    // Boss maxHp=200, P2 threshold=100, current hp=105 -> player EOT poke clamps Boss to 100!
+    // Boss maxHp=200, P2 threshold=100, current hp=105 -> player EOT jab clamps Boss to 100!
     // P2 transition MUST run BEFORE player dischargePendingEcho so echo hits P2's 84 shield (NOT 0 dmg vs P1 floor)!
     const boss8 = makeUnit({
       uid: 'boss_abyss_8',
@@ -907,8 +908,8 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       power: 0,
       effects: [{ kind: 'gain_charge', amount: 1 }],
     });
-    const bossEotPoke9 = makeSkill({
-      id: 'test_m2c_boss_eot_poke9',
+    const bossEotJab9 = makeSkill({
+      id: 'test_m2c_boss_eot_jab9',
       element: 'fire',
       trigger: 'on_turn_end',
       target: 'enemy_active',
@@ -937,7 +938,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       power: 80,
       effects: [{ kind: 'damage', power: 80 }],
     });
-    const pack9 = withCustomSkills([wait9, bossEotPoke9, allyCounterLock9, allyCounterHeavy9]);
+    const pack9 = withCustomSkills([wait9, bossEotJab9, allyCounterLock9, allyCounterHeavy9]);
 
     // 9A. Lethal interrupt backlash from player on_hit counter during Boss EOT on_turn_end:
     // Boss (hp: 20, maxHp: 200, backlash 12% = 24 lethal, pending_echo: 35) MUST die BEFORE discharging ghost pending_echo!
@@ -965,7 +966,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       def: 8,
       spd: 5,
       statuses: [{ id: 'pending_echo', stacks: 35, duration: 2 }],
-      skillIds: [wait9.id, bossEotPoke9.id],
+      skillIds: [wait9.id, bossEotJab9.id],
     });
     const run9A = makeBattleRun({
       party: [ally9A],
@@ -1015,7 +1016,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       def: 6,
       spd: 5,
       statuses: [{ id: 'pending_echo', stacks: 35, duration: 2 }],
-      skillIds: [wait9.id, bossEotPoke9.id],
+      skillIds: [wait9.id, bossEotJab9.id],
     });
     const run9B = makeBattleRun({
       party: [ally9B],
@@ -1690,8 +1691,8 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       power: 0,
       effects: [{ kind: 'gain_charge', amount: 1 }],
     });
-    const addEotPoke14 = makeSkill({
-      id: 'test_rt_add_eot_poke14',
+    const addEotJab14 = makeSkill({
+      id: 'test_rt_add_eot_jab14',
       element: 'water',
       trigger: 'on_turn_end',
       target: 'enemy_active',
@@ -1717,7 +1718,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       power: 60,
       effects: [{ kind: 'damage', power: 60 }],
     });
-    const pack14 = withCustomSkills([wait14, addEotPoke14, benchCounterAoe14, bossOnHit14]);
+    const pack14 = withCustomSkills([wait14, addEotJab14, benchCounterAoe14, bossOnHit14]);
 
     // 14A: Enemy [0] is Boss holding vulnerable:1 + shield:36 + charge(shield_break) + on_hit counter.
     // Enemy [1] is an add whose on_turn_end hits benchUnit -> benchUnit on_hit AoE hits Boss.
@@ -1776,7 +1777,7 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
       atk: 18,
       def: 10,
       spd: 4,
-      skillIds: [wait14.id, addEotPoke14.id],
+      skillIds: [wait14.id, addEotJab14.id],
     });
     const base14A = makeBattleRun({
       party: [act14A, bench14A],
@@ -1813,19 +1814,22 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
     const after14A = step(run14A, { type: 'switch_active', memberIndex: 1 }, pack14);
     const actualLoss14A = bench14A.hp - after14A.party.members[1]!.hp;
     const bossAfter14A = after14A.battle?.enemies.find((e) => e.uid === boss14A.uid);
+    // Per harmonized in-loop enemy EOT decay (Commit 31/35): non-interrupt vulnerable(1) on eIdx=0 decays 1->0
+    // before eIdx=1 acts, so add14A's counter AoE deals 33 (< shield 36, no interrupt), and switchForecast matches 1:1.
     expect(
       after14A.lastEvents.some(
         (e) => e.type === 'boss_charge_interrupted' && e.bossUid === boss14A.uid,
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(bossAfter14A).toBeDefined();
-    expect(bossAfter14A!.hp).toBe(173);
-    expect(bossAfter14A!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(2);
+    expect(bossAfter14A!.hp).toBe(200);
+    expect(bossAfter14A!.shield).toBe(2);
+    expect(bossAfter14A!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(0);
 
     const vm14A = projectRunStateToViewModel(run14A, { content: pack14 });
     const fc14A = vm14A.party[1]?.switchForecast;
     expect(fc14A).toBeDefined();
-    expect(fc14A!.interruptsBossCharge).toBe(true);
+    expect(Boolean(fc14A!.interruptsBossCharge)).toBe(false);
     expect(fc14A!.estimatedIncomingDamage).toBe(actualLoss14A);
     expect(fc14A!.estimatedNetDamage).toBe(actualLoss14A);
 

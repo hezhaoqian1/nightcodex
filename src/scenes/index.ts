@@ -40,6 +40,12 @@ export function mountNightcodexApp(rootElement: HTMLElement | null): NightcodexA
     width: VIEWPORT.width,
     height: VIEWPORT.height,
     backgroundColor: PALETTE.bgAbyss,
+    audio: {
+      noAudio: true,
+    },
+    render: {
+      clearBeforeRender: false,
+    },
     scale: {
       mode: Phaser.Scale.FIT,
       autoCenter: Phaser.Scale.CENTER_BOTH,
