@@ -8195,6 +8195,209 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       ).toBe(true);
     }
 
+    // (4g) Commit R32: `.nc-relic-list` vertical overflow cue contract (`relic_overflow_cue_missing`),
+    //      1:1 aligned with `src/ui/hud.ts:5721-5849` (`measureRelicListOverflow` / `commitRelicListOverflowDom`):
+    //      whenever visible `.nc-relic-list` has >=1 `.nc-relic-slot` and `scrollH - clientH - scrollT > 2`,
+    //      `.nc-relic-list--overflow` AND a visible, non-empty, non-zero-width, unclipped
+    //      `.nc-relic-header .nc-relic-overflow-cue` MUST be active!
+    {
+      const runRelicCueCase = (opts: {
+        readonly hasOverflowClass: boolean;
+        readonly omitClassList?: boolean;
+        readonly rawClassName?: string;
+        readonly cueEl: Record<string, unknown> | null;
+        readonly innerWidth?: number;
+        readonly clientHeight?: number;
+        readonly scrollHeight?: number;
+        readonly scrollTop?: number;
+        readonly slotCount?: number;
+        readonly listHidden?: boolean;
+        readonly headerRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+      }): readonly UiLayoutOverflowSample[] => {
+        const slotEls = Array.from({ length: opts.slotCount ?? 14 }, (_, idx) => ({
+          hidden: false,
+          dataset: { relicId: `relic_${idx}` },
+        }));
+        const relicListEl: Record<string, unknown> = {
+          hidden: opts.listHidden ?? false,
+          clientHeight: opts.clientHeight ?? 56,
+          scrollHeight: opts.scrollHeight ?? 120,
+          scrollTop: opts.scrollTop ?? 0,
+          className:
+            opts.rawClassName ??
+            (opts.hasOverflowClass ? 'nc-relic-list nc-relic-list--overflow' : 'nc-relic-list'),
+          closest: () => null,
+          querySelectorAll: (sel: string) => (sel === '.nc-relic-slot' ? slotEls : []),
+        };
+        if (!opts.omitClassList) {
+          relicListEl.classList = {
+            contains: (cls: string) => opts.hasOverflowClass && cls === 'nc-relic-list--overflow',
+          };
+        }
+        const headerEl = {
+          hidden: false,
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.headerRect ?? { left: 728, right: 1254, width: 526, height: 20 },
+          querySelector: (sel: string) => (sel === '.nc-relic-overflow-cue' ? opts.cueEl : null),
+        };
+        const layoutWin: Record<string, unknown> = {
+          innerWidth: opts.innerWidth ?? 1280,
+          performance: { now: () => 0 },
+          requestAnimationFrame: () => 0,
+          addEventListener: () => {},
+          getComputedStyle: () => ({ overflowX: 'hidden', overflowY: 'auto' }),
+        };
+        const layoutDoc = {
+          querySelector: (sel: string) => {
+            if (sel === '.nc-relic-list') return relicListEl;
+            if (sel === '.nc-relic-header') return headerEl;
+            if (sel === '.nc-relic-header .nc-relic-overflow-cue') return opts.cueEl;
+            return null;
+          },
+          querySelectorAll: () => [],
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+        const probeApi = layoutWin.__ncPlaytestProbe as {
+          readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+        };
+        return probeApi.readUiLayoutOverflows();
+      };
+
+      const healthyRelicCue = {
+        hidden: false,
+        textContent: '▾ +4 可滚',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1182, right: 1248, width: 66, height: 17 }),
+      };
+
+      // (a) Missing class & cue on vertically overflowing `.nc-relic-list` -> flags `relic_overflow_cue_missing`
+      const missingRelicClass = runRelicCueCase({ hasOverflowClass: false, cueEl: null });
+      expect(
+        missingRelicClass.some(
+          (s) =>
+            s.kind === 'relic_overflow_cue_missing' &&
+            s.axis === 'y' &&
+            s.scrollPx === 120 &&
+            s.clientPx === 56 &&
+            s.sampleText.includes('nc-relic-list--overflow'),
+        ),
+      ).toBe(true);
+
+      // (b) Healthy `.nc-relic-list--overflow` + visible unclipped `▾ +4 可滚` -> 0 issues
+      expect(
+        runRelicCueCase({ hasOverflowClass: true, cueEl: healthyRelicCue }).some(
+          (s) => s.kind === 'relic_overflow_cue_missing',
+        ),
+      ).toBe(false);
+
+      // (c) Clipped cue past `.nc-relic-header` right edge (1290 > 1254+2) -> flags `axis: 'x'`
+      const clippedRelicCue = runRelicCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▾ +4 可滚',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1220, right: 1290, width: 70, height: 17 }),
+        },
+      });
+      expect(
+        clippedRelicCue.some(
+          (s) =>
+            s.kind === 'relic_overflow_cue_missing' &&
+            s.axis === 'x' &&
+            s.scrollPx === 1290 &&
+            s.clientPx === 1254 &&
+            s.sampleText.includes('clipped'),
+        ),
+      ).toBe(true);
+
+      // (d) Hidden / ancestor-hidden / blank / zero-width / null-rect cue -> all caught
+      for (const [label, cueEl] of [
+        ['hidden', { ...healthyRelicCue, hidden: true }],
+        ['hidden', { ...healthyRelicCue, closest: (sel: string) => (sel === '[hidden]' ? { hidden: true } : null) }],
+        ['blank', { ...healthyRelicCue, textContent: '   ' }],
+        ['zero-width', { ...healthyRelicCue, getBoundingClientRect: () => ({ left: 1182, right: 1182, width: 0, height: 17 }) }],
+        ['zero-width', { ...healthyRelicCue, getBoundingClientRect: () => null }],
+      ] as const) {
+        const res = runRelicCueCase({ hasOverflowClass: true, cueEl });
+        expect(
+          res.some((s) => s.kind === 'relic_overflow_cue_missing' && s.sampleText.includes(label)),
+        ).toBe(true);
+      }
+
+      // (e) `classList.contains` precedence over stale `className` + fallback exact-token boundary check
+      expect(
+        runRelicCueCase({
+          hasOverflowClass: false,
+          rawClassName: 'nc-relic-list nc-relic-list--overflow',
+          cueEl: healthyRelicCue,
+        }).some(
+          (s) =>
+            s.kind === 'relic_overflow_cue_missing' &&
+            s.sampleText.includes('nc-relic-list--overflow'),
+        ),
+      ).toBe(true);
+      expect(
+        runRelicCueCase({
+          hasOverflowClass: false,
+          omitClassList: true,
+          rawClassName: 'nc-relic-list nc-relic-list--overflow-fake',
+          cueEl: healthyRelicCue,
+        }).some((s) => s.kind === 'relic_overflow_cue_missing'),
+      ).toBe(true);
+      expect(
+        runRelicCueCase({
+          hasOverflowClass: false,
+          omitClassList: true,
+          rawClassName: 'nc-relic-list\tnc-relic-list--overflow\n',
+          cueEl: healthyRelicCue,
+        }).some((s) => s.kind === 'relic_overflow_cue_missing'),
+      ).toBe(false);
+
+      // (f) Scrolled to bottom (64) or exact 2px boundary (62), unmeasured (0/0), empty slots (0), or hidden -> 0 issues
+      for (const noOverflowOpts of [
+        { scrollTop: 64 },
+        { scrollTop: 62 },
+        { clientHeight: 0, scrollHeight: 0 },
+        { slotCount: 0 },
+        { listHidden: true },
+      ]) {
+        expect(
+          runRelicCueCase({ hasOverflowClass: false, cueEl: null, ...noOverflowOpts }).some(
+            (s) => s.kind === 'relic_overflow_cue_missing',
+          ),
+        ).toBe(false);
+      }
+
+      // (g) Partial scroll still overflowing (`120 - 56 - 30 = 34 > 2`) without cue -> reports `scrollPx: 90, clientPx: 56`
+      expect(
+        runRelicCueCase({ hasOverflowClass: true, cueEl: null, scrollTop: 30 }).some(
+          (s) =>
+            s.kind === 'relic_overflow_cue_missing' &&
+            s.axis === 'y' &&
+            s.scrollPx === 90 &&
+            s.clientPx === 56 &&
+            s.sampleText.includes('missing .nc-relic-overflow-cue'),
+        ),
+      ).toBe(true);
+
+      // (h) `innerWidth: 0` with healthy cue inside `.nc-relic-header` -> 0 false-positive clipping
+      expect(
+        runRelicCueCase({ hasOverflowClass: true, innerWidth: 0, cueEl: healthyRelicCue }).some(
+          (s) => s.kind === 'relic_overflow_cue_missing',
+        ),
+      ).toBe(false);
+    }
+
     // (4d) R25 RedTeam P2-4: formatWalkBurstHeaderLine surfaces (UNSUPPORTED) when longTasks.supported !== true
     expect(
       formatWalkBurstHeaderLine({
