@@ -1044,13 +1044,14 @@ export function selectGuardedCompactVaultInteriorMove(params: {
   };
 
   if (originalIsDoorway) {
-    if (interiorCandidates.length > 0) {
-      // Prefer any candidate across Pass 1 -> Pass 2 -> Pass 3 that achieves
-      // `guarded === true`; only fall back to the first admissible unguarded
-      // candidate (e.g., when `encounters = []` or no interior placement can be
-      // guarded) after all guarded passes exhaust (Audit 10.2C R1B [P1]).
-      let unguardedFallback: CompactVaultInteriorMoveSelection | null = null;
+    // Prefer any candidate across Pass 1 -> Pass 2 -> Pass 3 -> in-place nudge
+    // that achieves `guarded === true`; only fall back to an admissible
+    // unguarded candidate (preferring non-doorway `unguardedFallback` over
+    // doorway `inPlaceFallback`) after all guarded passes exhaust
+    // (Audit 10.2C R1B [P1], Audit 20.1 [P2]).
+    let unguardedFallback: CompactVaultInteriorMoveSelection | null = null;
 
+    if (interiorCandidates.length > 0) {
       for (let i = 0; i < interiorCandidates.length; i += 1) {
         const cand = interiorCandidates[i];
         if (cand === undefined || !cand.safe) {
@@ -1104,18 +1105,23 @@ export function selectGuardedCompactVaultInteriorMove(params: {
           }
         }
       }
-
-      return unguardedFallback;
     }
 
+    let inPlaceFallback: CompactVaultInteriorMoveSelection | null = null;
     if (!originalSafeFromEnc) {
       const plan = planInRoomEncounterNudges(originalPos);
       if (plan !== null && plan.length > 0) {
         const selected = evaluateCandidate(originalPos, true, originalNonDoorway, plan);
-        return selected !== null ? selected.move : null;
+        if (selected !== null) {
+          if (selected.guarded) {
+            return selected.move;
+          }
+          inPlaceFallback = selected.move;
+        }
       }
     }
-    return null;
+
+    return unguardedFallback ?? inPlaceFallback;
   }
 
   if (!originalSafeFromEnc) {
