@@ -478,13 +478,27 @@ describe('Audio Synth WebAudio Node & Hotpath Allocation Optimization', () => {
     expect(a4Peak).toBeCloseTo(0.44 * 0.095, 9);
     expect(d4Peak + a4Peak).toBeCloseTo(0.095, 9);
 
-    // Verify exact ratio across the entire swell envelope [t0 + 0.05, t0 + 0.425]
+    // Verify exact ratio AND exact exponential tail parity across [t0, t0 + 0.425] (including [Audit-L2] -80dB floor)
     for (const dt of [0.05, 0.17, 0.34, 0.38, 0.425]) {
       const ts = t0 + dt;
       const gPrimary = swellGain.gain.evaluateAt(ts);
       const gSecondary = secondaryMixGain.gain.evaluateAt(ts) * gPrimary;
       expect(gSecondary / gPrimary).toBeCloseTo(0.44 / 0.56, 9);
     }
+    const gTailPrimary = swellGain.gain.evaluateAt(t0 + 0.425);
+    const gTailSecondary = secondaryMixGain.gain.evaluateAt(t0 + 0.425) * gTailPrimary;
+    expect(
+      gTailPrimary + gTailSecondary,
+      '[L2] bind-cast -80dB tail combined gain must equal MIN_EXP_GAIN (0.0001)',
+    ).toBeCloseTo(0.0001, 9);
+    const midDecayFrac = (0.38 - 0.34) / (0.425 - 0.34);
+    const expectedLegacyMidDecay = 0.095 * (0.0001 / 0.095) ** midDecayFrac;
+    const gMidPrimary = swellGain.gain.evaluateAt(t0 + 0.38);
+    const gMidSecondary = secondaryMixGain.gain.evaluateAt(t0 + 0.38) * gMidPrimary;
+    expect(
+      gMidPrimary + gMidSecondary,
+      '[L2] bind-cast mid-decay combined gain must match legacy curve within 1e-9',
+    ).toBeCloseTo(expectedLegacyMidDecay, 9);
 
     // Verify LP sweep stays untouched (300Hz -> 1400Hz)
     expect(lp.frequency.evaluateAt(t0)).toBeCloseTo(300, 4);

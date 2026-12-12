@@ -1071,7 +1071,7 @@ describe('ExploreScene battle stage composite offscreen plate & turn-order rail 
     const baseFoe = battle.foes[0]!;
     const intent = battle.enemyIntents?.[0] ?? null;
 
-    // [K1] Malformed foe.name = undefined must NOT throw on composite cache key build
+    // [K1 + L1] Malformed foe.name = undefined must NOT throw AND must paint identical safeFoeName ("◎ ") matching key coercion
     const malformedFoe = {
       ...baseFoe,
       name: undefined as unknown as string,
@@ -1080,6 +1080,11 @@ describe('ExploreScene battle stage composite offscreen plate & turn-order rail 
       () => access.drawEnemyStatusPlate(stageRec.ctx, malformedFoe, intent, 0, 12, true, 4, false),
       '[K1] undefined foe.name must not throw TypeError on enemy plate cache key',
     ).not.toThrow();
+    const malformedPlateOps = access.enemyStatusPlateCanvas?.recorder?.ops ?? [];
+    expect(
+      malformedPlateOps.some((op) => op.includes('undefined')),
+      '[L1] malformed foe.name=undefined must coerce to "" in paintEnemyStatusPlateContents matching plateCacheKey',
+    ).toBe(false);
 
     // [K1] Malformed slot.speciesId = undefined across Frames 1 & 2 (Frame 1 populates badge, Frame 2 hits key builder)
     const malformedBattle = {
@@ -1096,6 +1101,29 @@ describe('ExploreScene battle stage composite offscreen plate & turn-order rail 
       () => access.drawFixedTurnOrderRail(stageRec.ctx, malformedBattle, baseFoe, false),
       '[K1] Frame 2 with undefined slot.speciesId must not throw TypeError on rail cache key',
     ).not.toThrow();
+    expect(access.turnOrderRailCanvas).not.toBeNull();
+
+    // [L1] Non-string slot.speciesId (e.g. 123) must render identical creature genome in cached badge & direct fallback
+    const numericSpeciesBattle = {
+      ...battle,
+      turnOrder: (battle.turnOrder ?? []).map((slot, idx) =>
+        idx === 0 ? { ...slot, speciesId: 123 as unknown as string } : slot,
+      ),
+    };
+    const stringSpeciesBattle = {
+      ...battle,
+      turnOrder: (battle.turnOrder ?? []).map((slot, idx) =>
+        idx === 0 ? { ...slot, speciesId: '123' } : slot,
+      ),
+    };
+    const fallbackNumRec = createDetailedRecorder();
+    const fallbackStrRec = createDetailedRecorder();
+    access.drawFixedTurnOrderRail(fallbackNumRec.ctx, numericSpeciesBattle, baseFoe, true);
+    access.drawFixedTurnOrderRail(fallbackStrRec.ctx, stringSpeciesBattle, baseFoe, true);
+    expect(
+      fallbackNumRec.ops,
+      '[L1] direct/warmup fallback with numeric speciesId=123 must match coerced "123" genome used by railSpriteCache',
+    ).toEqual(fallbackStrRec.ops);
 
     // [K3] Zeroed backing store on cached canvases must NOT fast-path drawImage(0x0 canvas); must re-bake to valid >0 dims
     access.drawFixedTurnOrderRail(stageRec.ctx, battle, baseFoe, false);

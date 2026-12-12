@@ -1337,35 +1337,51 @@ describe('LiveAdapter Snapshot & Projection Hotpath Optimization', () => {
     const warmUsPerCall = ((performance.now() - tWarm0) * 1000) / WARM_ITERS;
     expect(warmUsPerCall).toBeLessThan(5);
 
-    // Measure live cached projection vs uncached projection across explore hotpath (3 rounds x 180 steps = 540 snapshots)
-    let sinkLiveExplore = 0;
-    const tLiveExp0 = performance.now();
+    // Warm up JIT for both live and direct paths before interleaved timing so cold-compile & OS preemption don't skew one side
     {
-      let cur = exploreTrace[0]!;
-      const src = createLiveViewModelSource(() => cur, { content: CONTENT_PACK });
-      for (let r = 0; r < 3; r += 1) {
-        for (let i = 0; i < exploreTrace.length; i += 1) {
-          cur = exploreTrace[i]!;
-          const vm = src.getSnapshot();
-          sinkLiveExplore += vm.dungeon.cells.length + vm.party.length + (vm.dungeon.exploredPct ?? 0);
+      let warmCur = exploreTrace[0]!;
+      const warmSrc = createLiveViewModelSource(() => warmCur, { content: CONTENT_PACK });
+      for (let i = 0; i < exploreTrace.length; i += 1) {
+        warmCur = exploreTrace[i]!;
+        warmSrc.getSnapshot();
+        projectRunStateToViewModel(warmCur, { content: CONTENT_PACK });
+      }
+    }
+
+    // Measure live cached projection vs uncached projection across 3 interleaved rounds (median ratio resists OS scheduling spikes)
+    const exploreRatios: number[] = [];
+    for (let trial = 0; trial < 3; trial += 1) {
+      let sinkLiveExplore = 0;
+      const tLiveExp0 = performance.now();
+      {
+        let cur = exploreTrace[0]!;
+        const src = createLiveViewModelSource(() => cur, { content: CONTENT_PACK });
+        for (let r = 0; r < 2; r += 1) {
+          for (let i = 0; i < exploreTrace.length; i += 1) {
+            cur = exploreTrace[i]!;
+            const vm = src.getSnapshot();
+            sinkLiveExplore += vm.dungeon.cells.length + vm.party.length + (vm.dungeon.exploredPct ?? 0);
+          }
         }
       }
-    }
-    const liveExploreMs = performance.now() - tLiveExp0;
+      const liveExploreMs = performance.now() - tLiveExp0;
 
-    let sinkDirectExplore = 0;
-    const tDirectExp0 = performance.now();
-    for (let r = 0; r < 3; r += 1) {
-      for (let i = 0; i < exploreTrace.length; i += 1) {
-        const vm = projectRunStateToViewModel(exploreTrace[i]!, { content: CONTENT_PACK });
-        sinkDirectExplore += vm.dungeon.cells.length + vm.party.length + (vm.dungeon.exploredPct ?? 0);
+      let sinkDirectExplore = 0;
+      const tDirectExp0 = performance.now();
+      for (let r = 0; r < 2; r += 1) {
+        for (let i = 0; i < exploreTrace.length; i += 1) {
+          const vm = projectRunStateToViewModel(exploreTrace[i]!, { content: CONTENT_PACK });
+          sinkDirectExplore += vm.dungeon.cells.length + vm.party.length + (vm.dungeon.exploredPct ?? 0);
+        }
       }
-    }
-    const directExploreMs = performance.now() - tDirectExp0;
+      const directExploreMs = performance.now() - tDirectExp0;
 
-    expect(sinkLiveExplore).toBe(sinkDirectExplore);
-    // Warm cached explore projection must be at least 2x faster than uncached projection (typically ~5x)
-    expect(liveExploreMs).toBeLessThan(directExploreMs * 0.5);
+      expect(sinkLiveExplore).toBe(sinkDirectExplore);
+      exploreRatios.push(liveExploreMs / Math.max(0.001, directExploreMs));
+    }
+    exploreRatios.sort((a, b) => a - b);
+    // Warm cached explore projection must be at least 2x faster than uncached projection (median ratio < 0.5, typically ~0.18)
+    expect(exploreRatios[1]!).toBeLessThan(0.5);
 
     // Verify battle trace parity & bounded latency under cached source
     let sinkLiveBattle = 0;
@@ -1392,6 +1408,12 @@ describe('LiveAdapter Snapshot & Projection Hotpath Optimization', () => {
     const tsIgnoreToken = ['@ts', 'ignore'].join('-');
     const tsExpectToken = ['@ts', 'expect-error'].join('-');
     const mathRandomToken = ['Math', 'random'].join('.');
+
+    const liveSrc = fs.readFileSync(path.resolve(__dirname, '..', 'src/ui/liveAdapter.ts'), 'utf8');
+    expect(
+      liveSrc.includes('relicCache.relicsRef'),
+      '[L3] liveAdapter.ts must not retain unused write-only relicCache.relicsRef',
+    ).toBe(false);
 
     for (const relPath of ownedFiles) {
       const src = fs.readFileSync(path.resolve(__dirname, '..', relPath), 'utf8');

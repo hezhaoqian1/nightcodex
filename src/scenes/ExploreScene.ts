@@ -20865,13 +20865,13 @@ export class ExploreScene extends Phaser.Scene {
           continue;
         }
         const isAllySlot = slot.side === 'ally';
-        const badgeKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${isAllySlot ? 'right' : 'left'}`;
+        const safeSpeciesId =
+          typeof slot.speciesId === 'string' ? slot.speciesId : String(slot.speciesId ?? '');
+        const badgeKey = `${safeSpeciesId}|${slot.clan}|${slot.element}|${isAllySlot ? 'right' : 'left'}`;
         if (!this.railSpriteCache.has(badgeKey)) {
           allRailBadgesReady = false;
           break;
         }
-        const safeSpeciesId =
-          typeof slot.speciesId === 'string' ? slot.speciesId : String(slot.speciesId ?? '');
         const spdPart = slot.spd !== undefined ? safeInt(slot.spd, 0) : '';
         const slowBit = slot.sealSlow !== undefined && slot.sealSlow > 0 ? 1 : 0;
         const curBit = slot.isCurrent ? 1 : 0;
@@ -21393,9 +21393,11 @@ export class ExploreScene extends Phaser.Scene {
       ctx.stroke();
 
       const railFacing = isAllySlot ? 'right' : 'left';
+      const safeSpeciesId =
+        typeof slot.speciesId === 'string' ? slot.speciesId : String(slot.speciesId ?? '');
       let railBadge: HTMLCanvasElement | undefined;
       if (!isWarmup) {
-        const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
+        const railKey = `${safeSpeciesId}|${slot.clan}|${slot.element}|${railFacing}`;
         railBadge = this.railSpriteCache.get(railKey);
         if (
           railBadge === undefined &&
@@ -21424,7 +21426,7 @@ export class ExploreScene extends Phaser.Scene {
                 try {
                   drawCreatureScratch(
                     badgeCtx,
-                    slot.speciesId,
+                    safeSpeciesId,
                     slot.clan,
                     slot.element,
                     undefined,
@@ -21457,7 +21459,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.save();
         drawCreatureScratch(
           ctx,
-          slot.speciesId,
+          safeSpeciesId,
           slot.clan,
           slot.element,
           undefined,
@@ -21631,7 +21633,8 @@ export class ExploreScene extends Phaser.Scene {
       nameMaxW -= tagW + 8;
     }
 
-    const displayName = isSelectedTarget ? `◎ ${foe.name}` : foe.name;
+    const safeFoeName = typeof foe.name === 'string' ? foe.name : String(foe.name ?? '');
+    const displayName = isSelectedTarget ? `◎ ${safeFoeName}` : safeFoeName;
     applyFont(FONT_SERIF_14_BOLD);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';

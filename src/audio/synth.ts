@@ -479,6 +479,7 @@ const UNIT_DEFEAT_TOLL_NOTES: readonly {
  */
 const BIND_CAST_PRIMARY_MIX = 0.56;
 const BIND_CAST_SECONDARY_MIX_RATIO = 0.44 / BIND_CAST_PRIMARY_MIX;
+const BIND_CAST_MIN_EXP_GAIN = MIN_EXP_GAIN * BIND_CAST_PRIMARY_MIX;
 
 const BIND_SUCCESS_ARPEGGIO: readonly {
   readonly freq: number;
@@ -4925,13 +4926,13 @@ export class NightcodexAudio {
       const swellGain = ctx.createGain();
       nodes.push(swellGain);
       swellGain.gain.value = MIN_EXP_GAIN;
-      setParamValue(swellGain.gain, MIN_EXP_GAIN, t);
+      setParamValue(swellGain.gain, BIND_CAST_MIN_EXP_GAIN, t);
       linearRampParam(
         swellGain.gain,
-        Math.max(MIN_EXP_GAIN, 0.095 * BIND_CAST_PRIMARY_MIX * effectiveGainScale),
+        Math.max(BIND_CAST_MIN_EXP_GAIN, 0.095 * BIND_CAST_PRIMARY_MIX * effectiveGainScale),
         t + 0.34,
       );
-      expRampParam(swellGain.gain, MIN_EXP_GAIN, t + 0.425);
+      expRampParam(swellGain.gain, BIND_CAST_MIN_EXP_GAIN, t + 0.425);
 
       lp.connect(swellGain);
       swellGain.connect(dest);

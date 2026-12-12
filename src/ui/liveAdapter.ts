@@ -14003,7 +14003,6 @@ export function createLiveViewModelSource(
 
   const relicCache = {
     indexRef: null as ContentIndex | null,
-    relicsRef: null as readonly RelicInstance[] | null,
     synergyMode: undefined as boolean | undefined,
     snap: null as readonly unknown[] | null,
     version: 0,
@@ -14174,7 +14173,6 @@ export function createLiveViewModelSource(
         relicCache.relics = nextRelics;
         relicCache.synergies = nextSynergies;
         relicCache.indexRef = index;
-        relicCache.relicsRef = rawRelics;
         relicCache.synergyMode = synergyEnabled;
         relicCache.evalIndex = hasSyn ? evalIdx : undefined;
         relicCache.snap = rawRelics !== null ? captureRelicsSnap(rawRelics) : null;
