@@ -660,16 +660,16 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     expect(selectedByIdOnly).not.toContain('起始遗物已就绪');
     expect(selectedByIdOnly).toContain('兽谱共鸣已永久生效');
 
-    const selectedByFlagOnly = resolveBaseCampOnboardingGuide(
-      makeRelicView({
-        runsAttempted: 2,
-        startingRelicOptions: [
-          makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
-          makeRelicOption({ id: 'relic_vermilion_cord', name: '朱砂契绳', unlocked: true, selected: true }),
-        ],
-        selectedStartingRelicId: null,
-      }),
-    );
+    // Partial consistency check on raw BaseCampView input (buildBaseCampView enforces strict selected/id sync,
+    // while resolveBaseCampOnboardingGuide also defensively honors flag-only selected on raw hand-crafted views)
+    const selectedByFlagOnly = resolveBaseCampOnboardingGuide({
+      ...makeRelicView({ runsAttempted: 2 }),
+      startingRelicOptions: [
+        makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+        makeRelicOption({ id: 'relic_vermilion_cord', name: '朱砂契绳', unlocked: true, selected: true }),
+      ],
+      selectedStartingRelicId: null,
+    });
     expect(selectedByFlagOnly).not.toContain('起始遗物已就绪');
     expect(selectedByFlagOnly).toContain('兽谱共鸣已永久生效');
 
