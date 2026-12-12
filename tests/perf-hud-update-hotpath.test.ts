@@ -1891,6 +1891,114 @@ describe('HUD update() hot-path performance & exact DOM parity', () => {
     }
   });
 
+  it('[Audit-G1-G3] prevents NaN relic.charges / skillIndex cache thrash and aligns isWhitespaceCode() with String.prototype.trim() for ASCII control chars', () => {
+    activeDom = installTrackedDom();
+    const handlers = createInteractiveHandlers();
+    const host = activeDom.createHost();
+    const hud = mountHud(host as unknown as HTMLElement, handlers);
+    const opts: HudUpdateOptions = {
+      isPreview: false,
+      inBattleOutro: false,
+      motionMode: 'full',
+      reducedStimulus: false,
+      osReducedMotion: false,
+      battleHudAlpha: 1,
+    };
+
+    try {
+      const exploreBase = buildExploreBaseVm();
+      const battleBase: UiViewModel = {
+        ...exploreBase,
+        phase: 'battle',
+        battle: buildRichBattle(exploreBase.party),
+      };
+
+      // G1: relic.charges === Number.NaN must NOT thrash clearRelicList() / canvas redraw on steady cloned frames
+      const makeNaNRelicVm = (): UiViewModel => ({
+        ...exploreBase,
+        relics: [
+          {
+            id: 'r_nan',
+            name: '残灯芯',
+            category: 'dungeon',
+            charges: Number.NaN,
+            active: true,
+            upside: '+1',
+            downside: '无',
+            synergyTags: [],
+          },
+        ],
+      });
+      hud.update(makeNaNRelicVm(), opts);
+      resetDomMetrics(activeDom.metrics);
+      hud.update(makeNaNRelicVm(), opts);
+      expect(
+        activeDom.metrics.writes,
+        '[G1] relic with charges=NaN must incur 0 DOM writes on steady cloned frame',
+      ).toBe(0);
+
+      // G2: skill.skillIndex === Number.NaN must NOT thrash skill button DOM writes on steady cloned frames
+      const makeNaNSkillVm = (): UiViewModel => ({
+        ...battleBase,
+        battle: {
+          ...battleBase.battle!,
+          activeSkills: (battleBase.battle!.activeSkills ?? []).map((sk, idx) =>
+            idx === 0 ? { ...sk, skillIndex: Number.NaN } : { ...sk },
+          ),
+        },
+      });
+      hud.update(makeNaNSkillVm(), opts);
+      resetDomMetrics(activeDom.metrics);
+      hud.update(makeNaNSkillVm(), opts);
+      expect(
+        activeDom.metrics.writes,
+        '[G2] skill with skillIndex=NaN must incur 0 DOM writes on steady cloned frame',
+      ).toBe(0);
+
+      // G3: ASCII control char '\u0001' is NOT whitespace per String.prototype.trim() —
+      //     must neither thrash factorBonusChip nor silently drop status pills!
+      const makeControlCharVm = (): UiViewModel => ({
+        ...battleBase,
+        party: [
+          {
+            ...battleBase.party[0]!,
+            statuses: [
+              { id: 'ctrl_st', tone: 'debuff', shortLabel: '\u0001', stacks: 1, duration: 2 },
+            ],
+          },
+          ...battleBase.party.slice(1),
+        ],
+        battle: {
+          ...battleBase.battle!,
+          binding: {
+            ...battleBase.battle!.binding!,
+            breakdown: {
+              ...battleBase.battle!.binding!.breakdown,
+              relicAffixBonusPct: 10,
+              relicAffixBonusDetails: ['\u0001'],
+            } as NonNullable<NonNullable<UiViewModel['battle']>['binding']>['breakdown'],
+          },
+        },
+      });
+      hud.update(makeControlCharVm(), opts);
+      const statusPillWrap = host.findByClass('nc-status-pills')!;
+      expect(statusPillWrap).not.toBeNull();
+      expect(
+        statusPillWrap.peekHidden(),
+        '[G3] status with non-whitespace control char label must remain visible (trim parity)',
+      ).toBe(false);
+
+      resetDomMetrics(activeDom.metrics);
+      hud.update(makeControlCharVm(), opts);
+      expect(
+        activeDom.metrics.writes,
+        '[G3] factorBonusDetails=["\\u0001"] must incur 0 DOM writes on steady cloned frame',
+      ).toBe(0);
+    } finally {
+      hud.destroy();
+    }
+  });
+
   it('enforces all static redlines and preserves locked R55 minimap slice anchors', () => {
     const files = ['src/ui/hud.ts', 'tests/perf-hud-update-hotpath.test.ts'] as const;
     const anyWord = ['a', 'ny'].join('');

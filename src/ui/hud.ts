@@ -325,7 +325,8 @@ const canvasCssDimCache = new WeakMap<HTMLCanvasElement, { w: number; h: number 
 
 function isWhitespaceCode(code: number): boolean {
   return (
-    code <= 32 ||
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
     code === 0x00a0 ||
     code === 0x1680 ||
     (code >= 0x2000 && code <= 0x200a) ||
@@ -3970,7 +3971,6 @@ export function mountHud(
   let lastFactorBonusActive = false;
   let lastFactorBonusPct = 0;
   let lastFactorBonusCompact = false;
-  let lastFactorBonusDetailsRef: readonly string[] | undefined = undefined;
   let lastFactorBonusDetails: string[] = [];
   let lastCondInit = false;
   let lastCondRawLabel: string | null | undefined = undefined;
@@ -4643,7 +4643,7 @@ export function mountHud(
       if (
         r.id !== s.id ||
         r.category !== s.category ||
-        r.charges !== s.charges ||
+        !Object.is(r.charges, s.charges) ||
         r.active !== s.active ||
         r.name !== s.name ||
         r.upside !== s.upside ||
@@ -5351,7 +5351,6 @@ export function mountHud(
       if (lastFactorBonusActive) {
         lastFactorBonusActive = false;
         lastFactorBonusPct = 0;
-        lastFactorBonusDetailsRef = undefined;
         lastFactorBonusDetails = [];
         factorBonusChip.hidden = true;
         factorBonusChip.textContent = '';
@@ -5903,7 +5902,6 @@ export function mountHud(
       if (lastFactorBonusActive) {
         lastFactorBonusActive = false;
         lastFactorBonusPct = 0;
-        lastFactorBonusDetailsRef = undefined;
         lastFactorBonusDetails = [];
         factorBonusChip.hidden = true;
         factorBonusChip.className = 'nc-factor-chip nc-num';
@@ -5942,7 +5940,6 @@ export function mountHud(
         lastFactorBonusActive = true;
         lastFactorBonusPct = bonusPct;
         lastFactorBonusCompact = useCompactLabels;
-        lastFactorBonusDetailsRef = rawBonusDetails;
         const cleanedDetails: string[] = [];
         let detailsJoined = '';
         if (Array.isArray(rawBonusDetails)) {
@@ -6106,7 +6103,7 @@ export function mountHud(
           cache.rowTarget === sk?.rowTarget &&
           cache.costTag === sk?.costTag &&
           cache.castable === sk?.castable &&
-          cache.skillIndex === sk?.skillIndex &&
+          Object.is(cache.skillIndex, sk?.skillIndex) &&
           cache.description === sk?.description &&
           cache.blockedReason === sk?.blockedReason &&
           cache.hasImpact === hasImpact &&
@@ -7782,7 +7779,6 @@ export function mountHud(
     lastFactorClanInit = false;
     lastFactorHostInit = false;
     lastFactorBonusActive = false;
-    lastFactorBonusDetailsRef = undefined;
     lastFactorBonusDetails = [];
     lastCondInit = false;
     lastCondHidden = true;
