@@ -941,6 +941,10 @@ function isHudButtonElementLike(value: unknown): value is HTMLButtonElement {
   return false;
 }
 
+function isAsciiWhitespaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
 function hasCssClassToken(rawClass: string, token: string): boolean {
   const tokenLen = token.length;
   const rawLen = rawClass.length;
@@ -949,9 +953,9 @@ function hasCssClassToken(rawClass: string, token: string): boolean {
   }
   let idx = rawClass.indexOf(token);
   while (idx !== -1) {
-    const startOk = idx === 0 || rawClass.charCodeAt(idx - 1) <= 32;
+    const startOk = idx === 0 || isAsciiWhitespaceCode(rawClass.charCodeAt(idx - 1));
     const endIdx = idx + tokenLen;
-    const endOk = endIdx === rawLen || rawClass.charCodeAt(endIdx) <= 32;
+    const endOk = endIdx === rawLen || isAsciiWhitespaceCode(rawClass.charCodeAt(endIdx));
     if (startOk && endOk) {
       return true;
     }
@@ -992,14 +996,22 @@ function isHudDomElementLikeSafe(value: unknown): boolean {
     };
     if (
       (typeof candidate.tagName === 'string' && candidate.tagName.length > 0) ||
-      candidate.nodeType === 1 ||
-      typeof candidate.className === 'string'
+      typeof candidate.nodeType === 'number' ||
+      typeof candidate.className === 'string' ||
+      'classList' in candidate
     ) {
       return true;
     }
   } catch {
     // Hostile DOM-like getter -> treat conservatively as DOM-like so containment is enforced.
     return true;
+  }
+  try {
+    if (typeof Node === 'function' && value instanceof Node) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm Node[Symbol.hasInstance].
   }
   try {
     if (typeof Element === 'function' && value instanceof Element) {

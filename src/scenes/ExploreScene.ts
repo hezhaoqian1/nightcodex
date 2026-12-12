@@ -260,7 +260,6 @@ import {
 } from '../ui/eliteTrialModal';
 import {
   createLiveViewModelSource,
-  evaluateRelicSynergiesReadOnly,
   formatSecretRoomWhisperFromEvents,
   projectSimBattleEvents,
   resolveVisualClanForSpecies,
@@ -1630,6 +1629,26 @@ const PIERCE_HIT_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
   return map;
 })();
 const RELIC_DEF_BY_ID = new Map(CONTENT_PACK.relics.map((relic) => [relic.id, relic] as const));
+const RELIC_SYNERGY_TAG_ORDER = [
+  'corrode',
+  'ember',
+  'echo',
+  'seal',
+  'bond',
+  'breaker',
+  'sustain',
+  'burst',
+] as const;
+const RELIC_SYNERGY_TAG_INDEX_BY_NAME: Readonly<Record<string, number>> = Object.freeze({
+  corrode: 0,
+  ember: 1,
+  echo: 2,
+  seal: 3,
+  bond: 4,
+  breaker: 5,
+  sustain: 6,
+  burst: 7,
+});
 const MAX_TRAIL_POINTS = 6;
 const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
 const MAX_DELTA_SEC = 0.05;
@@ -6537,6 +6556,8 @@ export class ExploreScene extends Phaser.Scene {
   private lastSyncedRelicSynergyRelics: RunState['relics'] | null = null;
   private lastSyncedRelicSynergyCount = -1;
   private readonly nextRelicSynergyTagsScratch = new Set<string>();
+  private readonly seenRelicSynergyIdsScratch = new Set<string>();
+  private readonly relicSynergyTagCountsScratch = new Int32Array(RELIC_SYNERGY_TAG_ORDER.length);
   private pendingNewChaseAlert = false;
   private readonly pactedEncounterIds = new Set<string>();
   private activeBattleEncounterId: string | null = null;
@@ -13669,6 +13690,54 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private fillRelicSynergyCountsIntoScratch(relics: RunState['relics']): Int32Array {
+    const counts =
+      this.relicSynergyTagCountsScratch ?? new Int32Array(RELIC_SYNERGY_TAG_ORDER.length);
+    counts.fill(0);
+    const seenRelicIds = this.seenRelicSynergyIdsScratch ?? new Set<string>();
+    seenRelicIds.clear();
+    try {
+      for (let i = 0; i < relics.length; i += 1) {
+        const relic = relics[i];
+        if (
+          relic == null ||
+          typeof relic !== 'object' ||
+          relic.active !== true ||
+          typeof relic.id !== 'string' ||
+          relic.id.length === 0 ||
+          seenRelicIds.has(relic.id)
+        ) {
+          continue;
+        }
+        seenRelicIds.add(relic.id);
+        const def = RELIC_DEF_BY_ID.get(relic.id);
+        if (def === undefined || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
+          continue;
+        }
+        let seenTagMask = 0;
+        for (let j = 0; j < def.synergyTags.length; j += 1) {
+          const rawTag: unknown = def.synergyTags[j];
+          if (
+            typeof rawTag !== 'string' ||
+            !Object.prototype.hasOwnProperty.call(RELIC_SYNERGY_TAG_INDEX_BY_NAME, rawTag)
+          ) {
+            continue;
+          }
+          const tagIdx = RELIC_SYNERGY_TAG_INDEX_BY_NAME[rawTag]!;
+          const bit = 1 << tagIdx;
+          if ((seenTagMask & bit) !== 0) {
+            continue;
+          }
+          seenTagMask |= bit;
+          counts[tagIdx] = (counts[tagIdx] ?? 0) + 1;
+        }
+      }
+    } finally {
+      seenRelicIds.clear();
+    }
+    return counts;
+  }
+
   private seedKnownRelicSynergyThresholdsFromState(state: RunState | null): void {
     this.knownRelicSynergyThresholds?.clear?.();
     this.lastSyncedRelicSynergyRelics = null;
@@ -13682,14 +13751,15 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
-    const evaluation = evaluateRelicSynergiesReadOnly(state.relics, CONTENT_PACK);
-    for (let i = 0; i < evaluation.activeTiers.length; i += 1) {
-      const entry = evaluation.activeTiers[i];
-      if (entry == null) {
+    const counts = this.fillRelicSynergyCountsIntoScratch(state.relics);
+    for (let i = 0; i < RELIC_SYNERGY_TAG_ORDER.length; i += 1) {
+      const count = counts[i] ?? 0;
+      if (count < 2) {
         continue;
       }
-      const threshold: 2 | 3 = entry.activeTier >= 2 ? 3 : 2;
-      this.knownRelicSynergyThresholds.set(entry.tag, threshold);
+      const tag = RELIC_SYNERGY_TAG_ORDER[i]!;
+      const threshold: 2 | 3 = count >= 3 ? 3 : 2;
+      this.knownRelicSynergyThresholds.set(tag, threshold);
     }
     this.lastSyncedRelicSynergyRelics = state.relics;
     this.lastSyncedRelicSynergyCount = state.relics.length;
@@ -13716,25 +13786,26 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return null;
     }
-    const evaluation = evaluateRelicSynergiesReadOnly(state.relics, CONTENT_PACK);
+    const counts = this.fillRelicSynergyCountsIntoScratch(state.relics);
     let highestNewThreshold: 2 | 3 | null = null;
     const nextActiveTags = this.nextRelicSynergyTagsScratch ?? new Set<string>();
     nextActiveTags.clear();
     try {
-      for (let i = 0; i < evaluation.activeTiers.length; i += 1) {
-        const entry = evaluation.activeTiers[i];
-        if (entry == null) {
+      for (let i = 0; i < RELIC_SYNERGY_TAG_ORDER.length; i += 1) {
+        const count = counts[i] ?? 0;
+        if (count < 2) {
           continue;
         }
-        const nextThreshold: 2 | 3 = entry.activeTier >= 2 ? 3 : 2;
-        nextActiveTags.add(entry.tag);
-        const prevThreshold = this.knownRelicSynergyThresholds.get(entry.tag) ?? 0;
+        const tag = RELIC_SYNERGY_TAG_ORDER[i]!;
+        const nextThreshold: 2 | 3 = count >= 3 ? 3 : 2;
+        nextActiveTags.add(tag);
+        const prevThreshold = this.knownRelicSynergyThresholds.get(tag) ?? 0;
         if (prevThreshold < 3 && nextThreshold >= 3) {
           highestNewThreshold = 3;
         } else if (prevThreshold < 2 && nextThreshold >= 2 && highestNewThreshold === null) {
           highestNewThreshold = 2;
         }
-        this.knownRelicSynergyThresholds.set(entry.tag, nextThreshold);
+        this.knownRelicSynergyThresholds.set(tag, nextThreshold);
       }
       for (const knownTag of this.knownRelicSynergyThresholds.keys()) {
         if (!nextActiveTags.has(knownTag)) {
@@ -14021,6 +14092,7 @@ export class ExploreScene extends Phaser.Scene {
     this.lastSyncedRelicSynergyRelics = null;
     this.lastSyncedRelicSynergyCount = -1;
     this.nextRelicSynergyTagsScratch?.clear?.();
+    this.seenRelicSynergyIdsScratch?.clear?.();
     this.pendingNewChaseAlert = false;
     this.pactedEncounterIds?.clear();
     this.encounterGlides?.clear();
@@ -21079,12 +21151,22 @@ export class ExploreScene extends Phaser.Scene {
             if (startTier !== 'boss' || !playedBossGong) {
               this.audio?.playEncounterStartSfx?.({ tier: startTier, initiatedBy });
             }
-            if (
-              state.eliteTrialMode === true &&
-              typeof state.battle?.eliteTrialId === 'string' &&
-              state.battle.eliteTrialId.length > 0
-            ) {
-              this.audio?.playEliteTrialSfx?.({ kind: 'accept' });
+            if (state.eliteTrialMode === true) {
+              const hasAcceptedTrialBattle =
+                typeof state.battle?.eliteTrialId === 'string' &&
+                state.battle.eliteTrialId.trim().length > 0;
+              const hasInstantResolvedTrialAccept =
+                state.battle == null &&
+                (lastEvents.some(
+                  (e) => e != null && e.type === 'elite_trial_resolved' && e.choice === 'accept',
+                ) ||
+                  (typeof ev.encounterId === 'string' &&
+                    ev.encounterId.trim().length > 0 &&
+                    Array.isArray(state.dungeon?.eliteTrials) &&
+                    state.dungeon.eliteTrials.some((t) => t != null && t.id === ev.encounterId)));
+              if (hasAcceptedTrialBattle || hasInstantResolvedTrialAccept) {
+                this.audio?.playEliteTrialSfx?.({ kind: 'accept' });
+              }
             }
             break;
           }
@@ -21173,7 +21255,15 @@ export class ExploreScene extends Phaser.Scene {
       } else {
         const highestNewRelicSynergyThreshold = this.syncAndDetectRelicSynergyUpgrade(state);
         if (highestNewRelicSynergyThreshold !== null) {
-          this.audio?.playRelicSynergySfx?.({ tier: highestNewRelicSynergyThreshold });
+          const synergyDelayMs = Math.max(maxDefeatDelayMs, bindSuccessDelayMs);
+          if (synergyDelayMs > 0) {
+            this.audio?.playRelicSynergySfx?.(
+              { tier: highestNewRelicSynergyThreshold },
+              Math.min(0.85, synergyDelayMs / 1000),
+            );
+          } else {
+            this.audio?.playRelicSynergySfx?.({ tier: highestNewRelicSynergyThreshold });
+          }
         }
       }
     } finally {
@@ -28764,6 +28854,7 @@ export class ExploreScene extends Phaser.Scene {
     this.lastSyncedRelicSynergyRelics = null;
     this.lastSyncedRelicSynergyCount = -1;
     safeRun(() => this.nextRelicSynergyTagsScratch?.clear?.());
+    safeRun(() => this.seenRelicSynergyIdsScratch?.clear?.());
     this.pendingNewChaseAlert = false;
     safeRun(() => this.pactedEncounterIds?.clear?.());
     if (this.railSpriteCache != null) {

@@ -43,6 +43,7 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { saveRunState } from '../src/save/storage';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import { createRun, type RelicInstance, type RunState, type SimEvent } from '../src/sim/index';
+import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import type { BattleView, UiViewModel } from '../src/ui/viewModel';
 
 // =============================================================================
@@ -596,6 +597,7 @@ interface SceneInternals {
   dispose(): void;
   audio: NightcodexAudio;
   currentVm: UiViewModel;
+  battleOutroView: BattleView | null;
   runState: RunState | null;
   suppressNextEliteTrialLeaveClick: boolean;
   knownRelicSynergyThresholds: Map<string, number>;
@@ -2010,6 +2012,495 @@ describe('ExploreScene — 6 new event voice wiring hooks', () => {
       expect(scene.knownRelicSynergyThresholds.size).toBe(0);
       expect(scene.lastSyncedRelicSynergyRelics).toBeNull();
       expect(scene.lastSyncedRelicSynergyCount).toBe(-1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R25-1] readOwnOptionValue catches hostile own getters & Proxy traps and gates all 4 new synth methods before reading options', () => {
+    const ctx = new MockAudioContext(12.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    let getterInvocations = 0;
+    const makeHostileGetterObj = (key: string): Record<string, unknown> => {
+      const obj: Record<string, unknown> = {};
+      Object.defineProperty(obj, key, {
+        enumerable: true,
+        configurable: true,
+        get(): never {
+          getterInvocations += 1;
+          throw new Error(`hostile getter on ${key}`);
+        },
+      });
+      return obj;
+    };
+    const throwingProxy = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor(): never {
+          getterInvocations += 1;
+          throw new Error('hostile Proxy getOwnPropertyDescriptor');
+        },
+      },
+    );
+
+    // 1. Locked (before unlock()): MUST return false, NEVER throw, and NEVER touch options getters
+    expect(
+      audio.playFloorDescendSfx(
+        makeHostileGetterObj('floor') as unknown as Parameters<NightcodexAudio['playFloorDescendSfx']>[0],
+      ),
+    ).toBe(false);
+    expect(
+      audio.playEliteTrialSfx(
+        makeHostileGetterObj('kind') as unknown as Parameters<NightcodexAudio['playEliteTrialSfx']>[0],
+      ),
+    ).toBe(false);
+    expect(
+      audio.playRelicSynergySfx(
+        makeHostileGetterObj('tier') as unknown as Parameters<NightcodexAudio['playRelicSynergySfx']>[0],
+      ),
+    ).toBe(false);
+    expect(
+      audio.playRunRelightSfx(
+        throwingProxy as unknown as Parameters<NightcodexAudio['playRunRelightSfx']>[0],
+      ),
+    ).toBe(false);
+    expect(
+      getterInvocations,
+      'R25-1: locked engine must gate via canScheduleSfxNow() before reading options',
+    ).toBe(0);
+
+    // 2. Unlocked & muted: still returns false with 0 getter reads
+    expect(audio.unlock()).toBe(true);
+    audio.setMuted(true);
+    expect(
+      audio.playFloorDescendSfx(
+        throwingProxy as unknown as Parameters<NightcodexAudio['playFloorDescendSfx']>[0],
+      ),
+    ).toBe(false);
+    expect(
+      audio.playRelicSynergySfx(
+        makeHostileGetterObj('getStaticFilter') as unknown as Parameters<
+          NightcodexAudio['playRelicSynergySfx']
+        >[0],
+      ),
+    ).toBe(false);
+    expect(
+      getterInvocations,
+      'R25-1: muted engine must gate before reading options',
+    ).toBe(0);
+
+    // 3. Unlocked & audible: hostile own getters / Proxy traps must be caught and degrade safely to defaults
+    audio.setMuted(false);
+    const c1 = captureVoiceCall(ctx, () =>
+      audio.playFloorDescendSfx(
+        makeHostileGetterObj('floor') as unknown as Parameters<NightcodexAudio['playFloorDescendSfx']>[0],
+      ),
+    );
+    expect(c1.played).toBe(true);
+    finishCallSources([c1]);
+
+    ctx.advanceTime(0.4);
+    const c2 = captureVoiceCall(ctx, () =>
+      audio.playEliteTrialSfx(
+        makeHostileGetterObj('kind') as unknown as Parameters<NightcodexAudio['playEliteTrialSfx']>[0],
+      ),
+    );
+    expect(c2.played).toBe(true);
+    finishCallSources([c2]);
+
+    ctx.advanceTime(0.4);
+    const c3 = captureVoiceCall(ctx, () =>
+      audio.playRelicSynergySfx(
+        throwingProxy as unknown as Parameters<NightcodexAudio['playRelicSynergySfx']>[0],
+      ),
+    );
+    expect(c3.played).toBe(true);
+    finishCallSources([c3]);
+
+    ctx.advanceTime(0.4);
+    const c4 = captureVoiceCall(ctx, () =>
+      audio.playRunRelightSfx(
+        makeHostileGetterObj('gainScale') as unknown as Parameters<NightcodexAudio['playRunRelightSfx']>[0],
+      ),
+    );
+    expect(c4.played).toBe(true);
+    finishCallSources([c4]);
+
+    // 4. Disposed: returns false with 0 getter reads
+    const readsBeforeDispose = getterInvocations;
+    audio.dispose();
+    expect(
+      audio.playFloorDescendSfx(
+        makeHostileGetterObj('floor') as unknown as Parameters<NightcodexAudio['playFloorDescendSfx']>[0],
+      ),
+    ).toBe(false);
+    expect(
+      audio.playEliteTrialSfx(
+        throwingProxy as unknown as Parameters<NightcodexAudio['playEliteTrialSfx']>[0],
+      ),
+    ).toBe(false);
+    expect(
+      audio.playRelicSynergySfx(
+        makeHostileGetterObj('tier') as unknown as Parameters<NightcodexAudio['playRelicSynergySfx']>[0],
+      ),
+    ).toBe(false);
+    expect(
+      audio.playRunRelightSfx(
+        makeHostileGetterObj('gainScale') as unknown as Parameters<NightcodexAudio['playRunRelightSfx']>[0],
+      ),
+    ).toBe(false);
+    expect(getterInvocations).toBe(readsBeforeDispose);
+  });
+
+  it('[R25-2] delays playRelicSynergySfx by Math.min(0.85, Math.max(maxDefeatDelayMs, bindSuccessDelayMs)/1000) on delayed boss_defeated & pact-bind relic drops', () => {
+    const scene = createBootedScene();
+    try {
+      const synergySpy = vi.spyOn(scene.audio, 'playRelicSynergySfx').mockReturnValue(true);
+      const base = makeBaseRun(9600, {
+        relicSynergyMode: true,
+        battleRewardMode: false,
+        relics: [makeRelic('relic_echo_bell')],
+      });
+      const vm = makeExploreVm(scene);
+      const previewBattleSnap = createPreviewViewModelSource('battle').getSnapshot();
+      const baseBattleView = previewBattleSnap.battle!;
+      const allyUid = baseBattleView.allies[0]!.instanceId;
+      const foeUid = baseBattleView.foes[0]!.instanceId;
+      const foeSpeciesId = baseBattleView.foes[0]!.speciesId;
+
+      // Seed 1 echo relic first
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 1,
+          relics: [makeRelic('relic_echo_bell')],
+          lastEvents: [{ type: 'waited', tick: 1 }],
+        },
+        vm,
+        null,
+      );
+      expect(synergySpy).not.toHaveBeenCalled();
+
+      // Part A: Boss lethal step grants 2nd echo relic while battleOutroView recentEvents + unit_fainted computes maxDefeatDelayMs > 0
+      const bossOutroBattle: BattleView = {
+        ...baseBattleView,
+        recentEvents: [
+          {
+            id: 'r25_hit_0',
+            kind: 'hit',
+            sourceId: foeUid,
+            targetId: allyUid,
+            value: 6,
+            effectiveness: 'neutral',
+            label: '6',
+          },
+          {
+            id: 'r25_hit_1',
+            kind: 'hit',
+            sourceId: allyUid,
+            targetId: foeUid,
+            value: 45,
+            effectiveness: 'advantage',
+            label: '45',
+          },
+        ],
+      };
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      scene.battleOutroView = bossOutroBattle;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 2,
+          phase: 'explore',
+          battle: null,
+          relics: [makeRelic('relic_echo_bell'), makeRelic('relic_night_lantern')],
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: foeUid,
+              targetUid: allyUid,
+              skillId: 'corrode_spores',
+              damage: 6,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: allyUid,
+              targetUid: foeUid,
+              skillId: 'echo_chime_strike',
+              damage: 45,
+              relation: 'advantage',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'unit_fainted',
+              uid: foeUid,
+              side: 'enemy',
+              speciesId: foeSpeciesId,
+            },
+            {
+              type: 'boss_defeated',
+              floor: 3,
+              archetypeId: 'f3_abyss',
+              outcome: 'slain',
+              relicId: 'relic_night_lantern',
+            },
+          ] as unknown as readonly SimEvent[],
+        },
+        vm,
+        bossOutroBattle,
+      );
+
+      expect(synergySpy).toHaveBeenCalledTimes(1);
+      const callArgs = synergySpy.mock.calls[0]!;
+      expect(callArgs[0]).toEqual({ tier: 2 });
+      const unlockChimeCall = cueSpy.mock.calls.find((c) => c[0] === 'unlock-chime');
+      const expectedDelaySec = (unlockChimeCall?.[1] as { readonly delaySec?: number } | undefined)?.delaySec;
+      expect(
+        typeof expectedDelaySec === 'number' && expectedDelaySec > 0,
+        `R25-2 fixture sanity: boss_defeated unlock-chime must have delaySec > 0, got ${String(expectedDelaySec)}`,
+      ).toBe(true);
+      expect(
+        typeof callArgs[1] === 'number' && callArgs[1] > 0 && callArgs[1] <= 0.85,
+        `R25-2: delayed boss_defeated relic synergy must pass delaySec in (0, 0.85], got ${String(callArgs[1])}`,
+      ).toBe(true);
+      expect(callArgs[1]).toBeCloseTo(expectedDelaySec!, 6);
+
+      // Part B: Bind-success battle outro (bind_attempt -> bind_success => bindSuccessDelayMs === 440ms) granting 3rd echo relic (tier 3)
+      const bindOutroBattle: BattleView = {
+        ...baseBattleView,
+        recentEvents: [
+          {
+            id: 'r25_bind_try_0',
+            kind: 'bind_attempt',
+            sourceId: allyUid,
+            targetId: foeUid,
+            value: null,
+            effectiveness: null,
+            label: '掷契',
+          },
+          {
+            id: 'r25_bind_ok_1',
+            kind: 'bind_success',
+            sourceId: allyUid,
+            targetId: foeUid,
+            value: null,
+            effectiveness: null,
+            label: '结契',
+          },
+        ],
+      };
+      scene.battleOutroView = bindOutroBattle;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 3,
+          phase: 'explore',
+          battle: null,
+          relics: [
+            makeRelic('relic_echo_bell'),
+            makeRelic('relic_night_lantern'),
+            makeRelic('relic_hush_pin'),
+          ],
+          lastEvents: [
+            {
+              type: 'pact_resolved',
+              succeeded: true,
+              speciesId: foeSpeciesId,
+            },
+          ] as unknown as readonly SimEvent[],
+        },
+        vm,
+        bindOutroBattle,
+      );
+
+      expect(synergySpy).toHaveBeenCalledTimes(2);
+      const bindCallArgs = synergySpy.mock.calls[1]!;
+      expect(bindCallArgs[0]).toEqual({ tier: 3 });
+      expect(
+        typeof bindCallArgs[1] === 'number' && bindCallArgs[1] > 0 && bindCallArgs[1] <= 0.85,
+        `R25-2: delayed bind_success relic synergy must pass delaySec in (0, 0.85], got ${String(bindCallArgs[1])}`,
+      ).toBe(true);
+      expect(bindCallArgs[1]).toBeCloseTo(0.44, 6);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R25-3] fires playEliteTrialSfx({ kind: "accept" }) on instant-resolved elite trial entry (battle === null) and rejects whitespace-only eliteTrialId', () => {
+    const scene = createBootedScene();
+    try {
+      const eliteSpy = vi.spyOn(scene.audio, 'playEliteTrialSfx').mockReturnValue(true);
+      const base = makeBaseRun(9700, { eliteTrialMode: true });
+      const vm = makeExploreVm(scene);
+
+      // 1. Whitespace-only battle.eliteTrialId must NOT trigger accept SFX
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          phase: 'battle',
+          battle: {
+            encounterId: 'enc_ws',
+            eliteTrialId: '   ',
+            enemies: [],
+          } as unknown as RunState['battle'],
+          lastEvents: [
+            {
+              type: 'encounter_triggered',
+              encounterId: 'enc_ws',
+              speciesId: 'echo_eave',
+              tier: 'elite',
+              initiatedBy: 'player',
+            },
+          ] as readonly SimEvent[],
+        },
+        vm,
+        null,
+      );
+      expect(
+        eliteSpy,
+        'R25-3: whitespace-only eliteTrialId must not trigger playEliteTrialSfx({ kind: "accept" })',
+      ).not.toHaveBeenCalled();
+
+      // 2. Instant-win elite trial entry (battle === null + elite_trial_resolved choice: 'accept') MUST fire accept
+      eliteSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          phase: 'explore',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'encounter_triggered',
+              encounterId: 'et_instant_win',
+              speciesId: 'echo_eave',
+              tier: 'elite',
+              initiatedBy: 'player',
+            },
+            {
+              type: 'elite_trial_resolved',
+              eliteTrialId: 'et_instant_win',
+              kind: 'echo_duel',
+              rewardKind: 'rare_relic',
+              choice: 'accept',
+            },
+          ] as readonly SimEvent[],
+        },
+        vm,
+        null,
+      );
+      expect(eliteSpy).toHaveBeenCalledTimes(1);
+      expect(eliteSpy).toHaveBeenCalledWith({ kind: 'accept' });
+
+      // 3. Instant-wipe elite trial entry (battle === null + encounterId matches dungeon.eliteTrials) MUST fire accept
+      eliteSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          phase: 'gameover',
+          battle: null,
+          dungeon: {
+            ...base.dungeon,
+            eliteTrials: [
+              {
+                id: 'et_instant_wipe',
+                pos: { x: 2, y: 2 },
+                kind: 'echo_duel',
+                rewardKind: 'rare_relic',
+                resolved: false,
+              },
+            ],
+          },
+          lastEvents: [
+            {
+              type: 'encounter_triggered',
+              encounterId: 'et_instant_wipe',
+              speciesId: 'echo_eave',
+              tier: 'elite',
+              initiatedBy: 'player',
+            },
+          ] as readonly SimEvent[],
+        },
+        vm,
+        null,
+      );
+      expect(eliteSpy).toHaveBeenCalledTimes(1);
+      expect(eliteSpy).toHaveBeenCalledWith({ kind: 'accept' });
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R25-4] computes relic synergy upgrades directly from cached RELIC_DEF_BY_ID without rebuilding a 120-relic Map on new array refs', () => {
+    const scene = createBootedScene();
+    try {
+      const synergySpy = vi.spyOn(scene.audio, 'playRelicSynergySfx').mockReturnValue(true);
+      const base = makeBaseRun(9800, { relicSynergyMode: true });
+      const vm = makeExploreVm(scene);
+
+      // Spy on global Map.prototype.set: on a new relics array ref (simulating boss victory / relic pickup),
+      // ExploreScene must NOT rebuild a 120-entry CONTENT_PACK.relics Map (only <= 8 synergy threshold updates!).
+      let mapSetCount = 0;
+      const origMapSet = Map.prototype.set;
+      Map.prototype.set = function patchedMapSet(this: Map<unknown, unknown>, k: unknown, v: unknown) {
+        mapSetCount += 1;
+        return origMapSet.call(this, k, v);
+      };
+      try {
+        // Deduplicates duplicate relic IDs, ignores active: false, and detects 2-piece -> 3-piece cleanly
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            tick: 1,
+            relics: [
+              makeRelic('relic_echo_bell'),
+              makeRelic('relic_echo_bell'), // duplicate id -> still 1 piece
+              { ...makeRelic('relic_night_lantern'), active: false }, // inactive -> ignored
+            ],
+            lastEvents: [{ type: 'waited', tick: 1 }],
+          },
+          vm,
+          null,
+        );
+        expect(synergySpy).not.toHaveBeenCalled();
+
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            tick: 2,
+            relics: [makeRelic('relic_echo_bell'), makeRelic('relic_night_lantern')],
+            lastEvents: [{ type: 'waited', tick: 2 }],
+          },
+          vm,
+          null,
+        );
+        expect(synergySpy).toHaveBeenCalledTimes(1);
+        expect(synergySpy).toHaveBeenCalledWith({ tier: 2 });
+
+        // Fresh array reference with identical relics (e.g. boss victory filter copy)
+        synergySpy.mockClear();
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            tick: 3,
+            relics: [makeRelic('relic_echo_bell'), makeRelic('relic_night_lantern')],
+            lastEvents: [{ type: 'waited', tick: 3 }],
+          },
+          vm,
+          null,
+        );
+        expect(synergySpy).not.toHaveBeenCalled();
+      } finally {
+        Map.prototype.set = origMapSet;
+      }
+
+      expect(
+        mapSetCount,
+        `R25-4: 3 relic-array misses must NOT rebuild 120-relic Maps (expected < 30 Map.set calls, got ${mapSetCount})`,
+      ).toBeLessThan(30);
     } finally {
       scene.dispose();
     }
