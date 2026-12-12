@@ -931,6 +931,216 @@ function drawBossAlertCornerCrest(
 }
 
 /**
+ * Renders restrained, CVD/monochrome-legible 1F–5F Eastern architectural seal accents tightly
+ * framing the dark-ink diamond of normal explore alerts (`!isBoss && floorTheme !== null`).
+ *
+ * Geometry invariants across all `baseR in [15, 28]`:
+ * - Outer stroke-expanded radius strictly `<= baseR * 1.24` (distinctly tighter than Boss double-rim crest).
+ * - Inner stroke clearance from origin strictly `>= baseR * 0.80` (never crowds the central `!` glyph).
+ * - Zero heap allocations, zero runtime `withAlpha()`, zero `globalAlpha` mutation, 100% hostile-ctx safe.
+ */
+function drawNormalAlertFloorAccent(
+  ctx: CanvasRenderingContext2D,
+  baseR: number,
+  floorTheme: FloorEntranceTheme,
+): void {
+  if (!Number.isFinite(baseR) || baseR <= 0) {
+    return;
+  }
+
+  const r = baseR;
+  setLineJoinSafe(ctx, 'miter');
+  setMiterLimitSafe(ctx, 2.5);
+
+  if (floorTheme.floor === 1) {
+    // 1F 残灯外庭 (courtyard): bilateral short upturned lantern eave hooks + bottom hanging warm lantern diamond bead
+    setLineCapSafe(ctx, 'round');
+    ctx.beginPath();
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(side * r * 0.9, r * 0.14);
+      ctx.lineTo(side * r * 1.06, r * 0.14);
+      ctx.lineTo(side * r * 1.15, r * 0.01);
+      ctx.moveTo(side * r * 1.04, r * 0.14);
+      ctx.lineTo(side * r * 1.04, r * 0.25);
+    }
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Bottom lantern suspension stem & finial collar
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.93);
+    ctx.lineTo(0, r * 0.99);
+    ctx.moveTo(-r * 0.07, r * 0.98);
+    ctx.lineTo(r * 0.07, r * 0.98);
+    ctx.strokeStyle = floorTheme.seamPrimaryHex;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Warm micro-lantern diamond bead suspended below bottom apex
+    ctx.beginPath();
+    traceDiamond(ctx, 0, r * 1.09, r * 0.1, r * 0.105);
+    ctx.fillStyle = floorTheme.seamPrimaryHex;
+    ctx.fill();
+    return;
+  }
+
+  if (floorTheme.floor === 2) {
+    // 2F 残碑回廊 (cloister): asymmetric chipped stepped stele brackets flanking upper & lower diagonal shoulders
+    setLineCapSafe(ctx, 'round');
+    ctx.beginPath();
+    // Upper-left stepped broken-stele shoulder
+    ctx.moveTo(-r * 0.24, -r * 0.92);
+    ctx.lineTo(-r * 0.44, -r * 0.78);
+    ctx.lineTo(-r * 0.52, -r * 0.86);
+    ctx.lineTo(-r * 0.68, -r * 0.64);
+    ctx.lineTo(-r * 0.76, -r * 0.46);
+    // Upper-right fractured stele shoulder (deliberate broken-slab asymmetry)
+    ctx.moveTo(r * 0.26, -r * 0.94);
+    ctx.lineTo(r * 0.48, -r * 0.88);
+    ctx.lineTo(r * 0.52, -r * 0.74);
+    ctx.lineTo(r * 0.68, -r * 0.62);
+    // Lower-left chipped stele foot
+    ctx.moveTo(-r * 0.84, r * 0.34);
+    ctx.lineTo(-r * 0.66, r * 0.6);
+    ctx.lineTo(-r * 0.56, r * 0.78);
+    ctx.lineTo(-r * 0.34, r * 0.88);
+    ctx.lineTo(-r * 0.24, r * 0.98);
+    // Lower-right notched broken-stele slab
+    ctx.moveTo(r * 0.88, r * 0.28);
+    ctx.lineTo(r * 0.76, r * 0.5);
+    ctx.lineTo(r * 0.84, r * 0.6);
+    ctx.lineTo(r * 0.56, r * 0.84);
+    ctx.lineTo(r * 0.46, r * 0.78);
+    ctx.lineTo(r * 0.22, r * 0.98);
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Secondary weathered-slate chisel fracture ticks
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.52, -r * 0.86);
+    ctx.lineTo(-r * 0.46, -r * 0.96);
+    ctx.moveTo(r * 0.84, r * 0.6);
+    ctx.lineTo(r * 0.94, r * 0.56);
+    ctx.strokeStyle = floorTheme.seamSecondaryHex;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    return;
+  }
+
+  if (floorTheme.floor === 3) {
+    // 3F 镇碑古庭 (seal_court): 4-cardinal rectilinear bronze hui-wen square corner clamps embracing the diamond
+    const innerR = r * 0.95;
+    const outerR = r * 1.11;
+    const halfW = r * 0.2;
+    const hookW = r * 0.1;
+    const hookR = r * 1.03;
+
+    setLineCapSafe(ctx, 'square');
+    ctx.beginPath();
+    // Top & bottom hui-wen square corner clamps
+    for (let dir = -1; dir <= 1; dir += 2) {
+      ctx.moveTo(-hookW, dir * hookR);
+      ctx.lineTo(-hookW, dir * innerR);
+      ctx.lineTo(-halfW, dir * innerR);
+      ctx.lineTo(-halfW, dir * outerR);
+      ctx.lineTo(halfW, dir * outerR);
+      ctx.lineTo(halfW, dir * innerR);
+      ctx.lineTo(hookW, dir * innerR);
+      ctx.lineTo(hookW, dir * hookR);
+    }
+    // Left & right hui-wen square corner clamps
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(side * hookR, -hookW);
+      ctx.lineTo(side * innerR, -hookW);
+      ctx.lineTo(side * innerR, -halfW);
+      ctx.lineTo(side * outerR, -halfW);
+      ctx.lineTo(side * outerR, halfW);
+      ctx.lineTo(side * innerR, halfW);
+      ctx.lineTo(side * innerR, hookW);
+      ctx.lineTo(side * hookR, hookW);
+    }
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // Recessed warm ochre bronze seal pins centered on each cardinal clamp
+    const pinPos = r * 1.06;
+    const pinSpan = r * 0.04;
+    ctx.beginPath();
+    ctx.moveTo(-pinSpan, -pinPos);
+    ctx.lineTo(pinSpan, -pinPos);
+    ctx.moveTo(-pinSpan, pinPos);
+    ctx.lineTo(pinSpan, pinPos);
+    ctx.moveTo(-pinPos, -pinSpan);
+    ctx.lineTo(-pinPos, pinSpan);
+    ctx.moveTo(pinPos, -pinSpan);
+    ctx.lineTo(pinPos, pinSpan);
+    ctx.strokeStyle = floorTheme.seamSecondaryHex;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+    return;
+  }
+
+  if (floorTheme.floor === 4) {
+    // 4F 蚀渊暗渠 (aqueduct): bottom sluice-grate bar + 3 vertical weir teeth & bilateral side louver grates
+    setLineCapSafe(ctx, 'round');
+    ctx.beginPath();
+    // Bottom horizontal sluice-grate bar
+    ctx.moveTo(-r * 0.34, r * 1.05);
+    ctx.lineTo(r * 0.34, r * 1.05);
+    // 3 vertical weir teeth crossing the bottom sluice bar
+    ctx.moveTo(-r * 0.22, r * 0.93);
+    ctx.lineTo(-r * 0.22, r * 1.14);
+    ctx.moveTo(0, r * 0.97);
+    ctx.lineTo(0, r * 1.17);
+    ctx.moveTo(r * 0.22, r * 0.93);
+    ctx.lineTo(r * 0.22, r * 1.14);
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Bilateral side aqueduct culvert grates (vertical rail + 3 short horizontal louver teeth per side)
+    ctx.beginPath();
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(side * r * 1.04, -r * 0.08);
+      ctx.lineTo(side * r * 1.04, r * 0.34);
+      ctx.moveTo(side * r * 0.96, -r * 0.02);
+      ctx.lineTo(side * r * 1.12, -r * 0.02);
+      ctx.moveTo(side * r * 0.96, r * 0.13);
+      ctx.lineTo(side * r * 1.12, r * 0.13);
+      ctx.moveTo(side * r * 0.96, r * 0.28);
+      ctx.lineTo(side * r * 1.12, r * 0.28);
+    }
+    ctx.strokeStyle = floorTheme.seamSecondaryHex;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+    return;
+  }
+
+  // 5F 幽鸣钟廊 (bell_gallery): bilateral symmetric twin crescent-moon bell resonance arcs (zero-alloc polyline fallback via traceArcSafe)
+  const arcShift = r * 0.52;
+  const rOuter = r * 0.65;
+  const rInner = r * 0.52;
+
+  setLineCapSafe(ctx, 'round');
+  ctx.beginPath();
+  traceArcSafe(ctx, arcShift, 0, rOuter, -Math.PI * 0.34, Math.PI * 0.34, false, true, 8);
+  traceArcSafe(ctx, -arcShift, 0, rOuter, Math.PI * 0.66, Math.PI * 1.34, false, true, 8);
+  ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+  ctx.lineWidth = 1.35;
+  ctx.stroke();
+
+  ctx.beginPath();
+  traceArcSafe(ctx, arcShift, 0, rInner, -Math.PI * 0.26, Math.PI * 0.26, false, true, 6);
+  traceArcSafe(ctx, -arcShift, 0, rInner, Math.PI * 0.74, Math.PI * 1.26, false, true, 6);
+  ctx.strokeStyle = floorTheme.seamSecondaryHex;
+  ctx.lineWidth = 1.15;
+  ctx.stroke();
+}
+
+/**
  * Draws the 1F–5F CVD/monochrome-legible architectural framing motif flanking the arrive banner studs.
  * Strictly stays inside `[innerX + 1, outerX - 1] x [-halfH + 4, halfH - 4]` with zero heap allocations
  * and never emits `fill()` with `floorTheme.bannerSecondaryRim` in the flank zone.
@@ -2124,6 +2334,11 @@ export class BattleEntranceDirector {
       ctx.strokeStyle = innerLineColor;
       ctx.lineWidth = 1.1;
       ctx.stroke();
+
+      // 3b. Restrained 1F–5F architectural seal accent for normal encounters (skipped for Boss & floor === null)
+      if (!isBoss && floorTheme !== null) {
+        drawNormalAlertFloorAccent(ctx, baseR, floorTheme);
+      }
 
       // 4. Twin shock-tick accents flanking upper-left & upper-right of the seal
       const tickSpread = isReduced ? 1.0 : 0.75 + 0.35 * easeOutCubic(p);
