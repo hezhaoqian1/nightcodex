@@ -773,6 +773,16 @@ const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
   'defeat-stinger',
 ]);
 
+function isClimaxHeroEventKey(key: EventAntiStackKey | undefined): boolean {
+  return (
+    key === 'boss-charge' ||
+    key === 'boss-element-shift' ||
+    key === 'boss-interrupt-payoff' ||
+    key === 'victory-fanfare' ||
+    key === 'defeat-stinger'
+  );
+}
+
 function normalizeAmbienceFloorTheme(theme: string | null | undefined): AmbienceFloorTheme {
   if (
     typeof theme === 'string' &&
@@ -816,10 +826,16 @@ interface ThrottleStamp {
   readonly wallTimeMs: number;
 }
 
+type VoicePriority = 'normal' | 'hero';
+
 interface TrackedVoice {
   readonly sources: AudioScheduledSourceNode[];
   readonly nodes: AudioNode[];
   readonly startSec: number;
+  readonly priority: VoicePriority;
+  duckStartSec: number | undefined;
+  duckRatio: number | undefined;
+  duckIsElemental: boolean;
   remainingSources: number;
   disposed: boolean;
 }
@@ -2060,8 +2076,9 @@ export class NightcodexAudio {
       ? acquisition.gainScale * HORIZON_COLLISION_GAIN_SCALE
       : acquisition.gainScale;
 
+    let voice: TrackedVoice;
     try {
-      this.runTrackedVoice((sources, nodes) => {
+      voice = this.runTrackedVoice((sources, nodes) => {
         let voiceDest: GainNode = sfxGain;
         if (isCalm) {
           const calmGain = ctx.createGain();
@@ -2106,6 +2123,9 @@ export class NightcodexAudio {
     ) {
       try {
         if (this.duckAmbience(effectiveSec, 0.72)) {
+          voice.duckStartSec = effectiveSec;
+          voice.duckRatio = 0.72;
+          voice.duckIsElemental = true;
           this.recordElementalDuckTime(effectiveSec, nowCtx);
         }
       } catch {
@@ -2144,8 +2164,9 @@ export class NightcodexAudio {
     }
     const effectiveSec = stackPlan.effectiveSec;
 
+    let voice: TrackedVoice;
     try {
-      this.runTrackedVoice((sources, nodes) => {
+      voice = this.runTrackedVoice((sources, nodes) => {
         buildLevelUpVoice(
           {
             ctx,
@@ -2163,7 +2184,7 @@ export class NightcodexAudio {
             reducedStimulus: this.reducedStimulus,
           },
         );
-      }, false, effectiveSec);
+      }, false, effectiveSec, 'hero');
     } catch {
       return false;
     }
@@ -2172,7 +2193,10 @@ export class NightcodexAudio {
 
     if (stackPlan.shouldDuck) {
       try {
-        this.duckAmbience(effectiveSec);
+        if (this.duckAmbience(effectiveSec)) {
+          voice.duckStartSec = effectiveSec;
+          voice.duckRatio = 0.5;
+        }
       } catch {
         // Non-fatal: the level-up fanfare has already started cleanly.
       }
@@ -2540,28 +2564,35 @@ export class NightcodexAudio {
     const gainScale = stackPlan !== null ? stackPlan.gainScale : 1.0;
     const shouldDuck = stackPlan !== null ? stackPlan.shouldDuck : true;
 
+    const voicePriority: VoicePriority = isClimaxHeroEventKey(antiStackKey) ? 'hero' : 'normal';
+    let voice: TrackedVoice;
     try {
-      this.runTrackedVoice((sources, nodes) => {
-        let voiceDest: GainNode = sfxGain;
-        if (gainScale < 1 - 1e-6) {
-          const attenuateGain = ctx.createGain();
-          nodes.push(attenuateGain);
-          attenuateGain.gain.value = gainScale;
-          setParamValue(attenuateGain.gain, gainScale, effectiveSec);
-          attenuateGain.connect(sfxGain);
-          voiceDest = attenuateGain;
-        }
-        build({
-          ctx,
-          dest: voiceDest,
-          startTimeSec: effectiveSec,
-          whiteNoiseBuffer: this.whiteNoiseBuffer,
-          pinkNoiseBuffer: this.pinkNoiseBuffer,
-          rng: this.rng,
-          sources,
-          nodes,
-        });
-      }, false, effectiveSec);
+      voice = this.runTrackedVoice(
+        (sources, nodes) => {
+          let voiceDest: GainNode = sfxGain;
+          if (gainScale < 1 - 1e-6) {
+            const attenuateGain = ctx.createGain();
+            nodes.push(attenuateGain);
+            attenuateGain.gain.value = gainScale;
+            setParamValue(attenuateGain.gain, gainScale, effectiveSec);
+            attenuateGain.connect(sfxGain);
+            voiceDest = attenuateGain;
+          }
+          build({
+            ctx,
+            dest: voiceDest,
+            startTimeSec: effectiveSec,
+            whiteNoiseBuffer: this.whiteNoiseBuffer,
+            pinkNoiseBuffer: this.pinkNoiseBuffer,
+            rng: this.rng,
+            sources,
+            nodes,
+          });
+        },
+        false,
+        effectiveSec,
+        voicePriority,
+      );
     } catch {
       return false;
     }
@@ -2576,7 +2607,10 @@ export class NightcodexAudio {
     const duckRatio = config?.duckRatio;
     if (duckRatio !== undefined && shouldDuck) {
       try {
-        this.duckAmbience(effectiveSec, duckRatio);
+        if (this.duckAmbience(effectiveSec, duckRatio)) {
+          voice.duckStartSec = effectiveSec;
+          voice.duckRatio = Number.isFinite(duckRatio) ? clampUnit(duckRatio) : 0.5;
+        }
       } catch {
         // Non-fatal: the event voice itself has already started cleanly.
       }
@@ -3406,6 +3440,7 @@ export class NightcodexAudio {
     this.recentElementalDuckTimesSec.length = 0;
     this.clearRecentDeepDucks();
     this.ambienceDuckKnots.length = 0;
+    this.clearActiveVoiceDuckMetadata();
     this.lastDuckCtxSec = 0;
 
     if (this.disposed || this.ctx === null || this.ctx.state === 'closed') {
@@ -3779,6 +3814,7 @@ export class NightcodexAudio {
       this.ambienceDuckKnots.length = 0;
       this.recentElementalDuckTimesSec.length = 0;
       this.clearRecentDeepDucks();
+      this.clearActiveVoiceDuckMetadata();
       this.ambienceVolumeRamp = null;
       return;
     }
@@ -3801,6 +3837,7 @@ export class NightcodexAudio {
       this.ambienceDuckKnots.length = 0;
       this.recentElementalDuckTimesSec.length = 0;
       this.clearRecentDeepDucks();
+      this.clearActiveVoiceDuckMetadata();
       this.ambienceVolumeRamp = null;
 
       const nextBase = this.getEffectiveAmbienceBaseGain();
@@ -3827,6 +3864,7 @@ export class NightcodexAudio {
       this.ambienceDuckKnots.length = 0;
       this.recentElementalDuckTimesSec.length = 0;
       this.clearRecentDeepDucks();
+      this.clearActiveVoiceDuckMetadata();
       this.ambienceVolumeRamp = null;
       this.ambienceGainDesynced = true;
       // Non-fatal: keep ambienceVolume updated and stale duck queues cleared even on faulting AudioParams or clock.
@@ -4449,7 +4487,7 @@ export class NightcodexAudio {
     };
   }
 
-  private duckAmbience(now: number, duckRatio = 0.5): boolean {
+  private duckAmbience(now: number, duckRatio = 0.5, recordTracker = true): boolean {
     if (this.ctx === null || this.ambienceGain === null || this.ctx.state === 'closed') {
       return false;
     }
@@ -4661,7 +4699,7 @@ export class NightcodexAudio {
     if (this.ambienceDuckKnots.length > 128) {
       this.ambienceDuckKnots.splice(0, this.ambienceDuckKnots.length - 128);
     }
-    if (safeRatio < 0.72) {
+    if (recordTracker && safeRatio < 0.72) {
       this.recordDeepDuck(safeNow, safeRatio, ctxNow);
     }
     return true;
@@ -5258,6 +5296,9 @@ export class NightcodexAudio {
           : null;
     const pairedHeroEntries =
       pairedHeroKey !== null ? this.cueStackEntries.get(pairedHeroKey) : undefined;
+    if (pairedHeroEntries !== undefined && pairedHeroEntries.length > 0) {
+      this.pruneCueStackEntries(pairedHeroEntries, Math.min(scheduledSec, nowCtx), 0.26 + 2e-6);
+    }
     if (pairedHeroEntries !== undefined && pairedHeroEntries.length > 0) {
       let maxPairedTargetSec = effectiveSec;
       let advanced = true;
@@ -5862,12 +5903,17 @@ export class NightcodexAudio {
     nodes: readonly AudioNode[],
     isAmbience = false,
     startSec = 0,
+    priority: VoicePriority = 'normal',
   ): TrackedVoice {
     const safeStartSec = Number.isFinite(startSec) ? startSec : 0;
     const voice: TrackedVoice = {
       sources: [...sources],
       nodes: [...nodes],
       startSec: safeStartSec,
+      priority,
+      duckStartSec: undefined,
+      duckRatio: undefined,
+      duckIsElemental: false,
       remainingSources: sources.length,
       disposed: false,
     };
@@ -5877,21 +5923,45 @@ export class NightcodexAudio {
       return voice;
     }
 
+    let nowCtx = safeStartSec;
+    if (this.ctx !== null) {
+      try {
+        nowCtx = this.getSafeCurrentTime(this.ctx);
+      } catch {
+        nowCtx = safeStartSec;
+      }
+    }
+    const startedCutoffSec = nowCtx + 1e-3;
+
     while (this.activeVoices.size >= NightcodexAudio.MAX_ACTIVE_VOICES) {
       let victim: TrackedVoice | undefined;
+      let victimTier = 5;
+      let victimStartSec = Number.POSITIVE_INFINITY;
       for (const candidate of this.activeVoices) {
-        if (!this.ambienceVoices.has(candidate)) {
-          victim = candidate;
-          break;
+        let tier: number;
+        if (this.ambienceVoices.has(candidate)) {
+          tier = 4;
+        } else if (candidate.startSec <= startedCutoffSec) {
+          tier = candidate.priority === 'hero' ? 1 : 0;
+        } else {
+          tier = candidate.priority === 'hero' ? 3 : 2;
         }
-      }
-      if (victim === undefined) {
-        victim = this.activeVoices.values().next().value;
+        if (
+          tier < victimTier ||
+          (tier === victimTier && candidate.startSec < victimStartSec)
+        ) {
+          victim = candidate;
+          victimTier = tier;
+          victimStartSec = candidate.startSec;
+        }
       }
       if (victim === undefined) {
         break;
       }
       this.disposeVoice(victim);
+      if (victim.startSec > startedCutoffSec) {
+        this.cancelEvictedFutureVoiceDuck(victim, nowCtx);
+      }
     }
 
     // Register before binding `onended` so hosts that fire `onended` synchronously
@@ -5938,12 +6008,13 @@ export class NightcodexAudio {
     build: (sources: AudioScheduledSourceNode[], nodes: AudioNode[]) => void,
     isAmbience = false,
     startSec = 0,
+    priority: VoicePriority = 'normal',
   ): TrackedVoice {
     const sources: AudioScheduledSourceNode[] = [];
     const nodes: AudioNode[] = [];
     try {
       build(sources, nodes);
-      return this.trackVoice(sources, nodes, isAmbience, startSec);
+      return this.trackVoice(sources, nodes, isAmbience, startSec, priority);
     } catch (error) {
       for (const source of sources) {
         safeClearOnEnded(source);
@@ -5954,6 +6025,267 @@ export class NightcodexAudio {
         safeDisconnect(node);
       }
       throw error;
+    }
+  }
+
+  private clearActiveVoiceDuckMetadata(): void {
+    for (const voice of this.activeVoices) {
+      voice.duckStartSec = undefined;
+      voice.duckRatio = undefined;
+      voice.duckIsElemental = false;
+    }
+  }
+
+  private removeTrackedDuckRecord(
+    duckStartSec: number,
+    duckRatio: number,
+    isElemental: boolean,
+  ): void {
+    if (duckRatio < 0.72) {
+      let matchIdx = -1;
+      for (let i = this.recentDeepDuckTimesSec.length - 1; i >= 0; i--) {
+        const ts = this.recentDeepDuckTimesSec[i];
+        const ratio = this.recentDeepDuckRatios[i] ?? 0.5;
+        if (
+          ts !== undefined &&
+          Math.abs(ts - duckStartSec) <= 1e-6 &&
+          Math.abs(ratio - duckRatio) <= 1e-6
+        ) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx >= 0) {
+        this.recentDeepDuckTimesSec.splice(matchIdx, 1);
+        this.recentDeepDuckRatios.splice(matchIdx, 1);
+      }
+    }
+    if (isElemental) {
+      for (let i = this.recentElementalDuckTimesSec.length - 1; i >= 0; i--) {
+        const ts = this.recentElementalDuckTimesSec[i];
+        if (ts !== undefined && Math.abs(ts - duckStartSec) <= 1e-6) {
+          this.recentElementalDuckTimesSec.splice(i, 1);
+          break;
+        }
+      }
+    }
+  }
+
+  private cancelEvictedFutureVoiceDuck(victim: TrackedVoice, nowCtx: number): void {
+    const duckStartSec = victim.duckStartSec;
+    const duckRatio = victim.duckRatio;
+    if (
+      duckStartSec === undefined ||
+      duckRatio === undefined ||
+      !Number.isFinite(duckStartSec) ||
+      duckStartSec <= nowCtx + 1e-3
+    ) {
+      return;
+    }
+
+    this.removeTrackedDuckRecord(duckStartSec, duckRatio, victim.duckIsElemental);
+
+    const knots = this.ambienceDuckKnots;
+    if (knots.length === 0 && !this.ambienceGainDesynced) {
+      return;
+    }
+
+    const base = this.getEffectiveAmbienceBaseGain();
+    if (base <= 0) {
+      knots.length = 0;
+      this.clearActiveVoiceDuckMetadata();
+      return;
+    }
+
+    if (this.hasAmbienceClockRegressed(nowCtx)) {
+      knots.length = 0;
+      this.ambienceVolumeRamp = null;
+      this.clearRecentDeepDucks();
+      this.recentElementalDuckTimesSec.length = 0;
+      this.clearActiveVoiceDuckMetadata();
+      return;
+    }
+
+    const survivingFutureDucks: { readonly startSec: number; readonly ratio: number }[] = [];
+    for (const active of this.activeVoices) {
+      if (
+        !active.disposed &&
+        active.duckStartSec !== undefined &&
+        active.duckRatio !== undefined &&
+        active.duckStartSec > nowCtx + 1e-3
+      ) {
+        survivingFutureDucks.push({ startSec: active.duckStartSec, ratio: active.duckRatio });
+      }
+    }
+    if (survivingFutureDucks.length > 1) {
+      survivingFutureDucks.sort((a, b) => a.startSec - b.startSec);
+    }
+
+    const duckDetectEps = Math.min(1e-4, base * 0.01);
+    let hasSurvivingImmediateDuck = false;
+    let survivingFloorGain = base;
+    let latestSurvivingTroughSec = -Infinity;
+    for (let i = 0; i < this.recentDeepDuckTimesSec.length; i++) {
+      const ts = this.recentDeepDuckTimesSec[i];
+      if (ts !== undefined && ts <= nowCtx + 1e-3 && ts + 1.0 > nowCtx + 1e-6) {
+        hasSurvivingImmediateDuck = true;
+        if (ts + 0.2 > nowCtx + 1e-6) {
+          const target = base * (this.recentDeepDuckRatios[i] ?? 0.5);
+          if (target < survivingFloorGain) {
+            survivingFloorGain = target;
+          }
+          if (ts + 0.2 > latestSurvivingTroughSec) {
+            latestSurvivingTroughSec = ts + 0.2;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < this.recentElementalDuckTimesSec.length; i++) {
+      const ts = this.recentElementalDuckTimesSec[i];
+      if (ts !== undefined && ts <= nowCtx + 1e-3 && ts + 1.0 > nowCtx + 1e-6) {
+        hasSurvivingImmediateDuck = true;
+        if (ts + 0.2 > nowCtx + 1e-6) {
+          const target = base * 0.72;
+          if (target < survivingFloorGain) {
+            survivingFloorGain = target;
+          }
+          if (ts + 0.2 > latestSurvivingTroughSec) {
+            latestSurvivingTroughSec = ts + 0.2;
+          }
+        }
+      }
+    }
+
+    let hasImmediateKnot = false;
+    for (let i = 0; i < knots.length; i++) {
+      const knot = knots[i];
+      if (knot !== undefined && knot.time <= nowCtx + 1e-3) {
+        hasImmediateKnot = true;
+        break;
+      }
+    }
+    const trackedAtNow = this.evaluateTrackedDuckState(nowCtx, base);
+    const hasImmediateDuck =
+      hasSurvivingImmediateDuck || (hasImmediateKnot && trackedAtNow.gain < base - duckDetectEps);
+
+    if (!hasImmediateDuck) {
+      const activeRamp = this.ambienceVolumeRamp;
+      const earliestFutureCancelSec =
+        survivingFutureDucks.length > 0
+          ? Math.min(duckStartSec, survivingFutureDucks[0]!.startSec)
+          : duckStartSec;
+      const rampBeforePrunedDuck =
+        !this.ambienceGainDesynced &&
+        activeRamp !== null &&
+        nowCtx <= activeRamp.endSec + 1e-6 &&
+        earliestFutureCancelSec > activeRamp.endSec + 1e-6;
+
+      knots.length = 0;
+      if (this.ambienceGain !== null) {
+        try {
+          const param = this.ambienceGain.gain;
+          if (rampBeforePrunedDuck) {
+            if (typeof param.cancelAndHoldAtTime === 'function') {
+              param.cancelAndHoldAtTime(earliestFutureCancelSec);
+            } else if (typeof param.cancelScheduledValues === 'function') {
+              param.cancelScheduledValues(earliestFutureCancelSec);
+            }
+          } else {
+            const held = anchorAndCancelParam(
+              param,
+              nowCtx,
+              trackedAtNow.gain,
+              !this.ambienceGainDesynced ? trackedAtNow.gain : undefined,
+            );
+            linearRampParam(param, base, nowCtx + 0.015);
+            this.ambienceGainDesynced = false;
+            const rampEps = getGainEps(Math.max(held, base));
+            this.ambienceVolumeRamp =
+              Math.abs(held - base) > rampEps
+                ? { startSec: nowCtx, startGain: held, endSec: nowCtx + 0.015, endGain: base }
+                : null;
+          }
+          this.lastDuckCtxSec = nowCtx;
+        } catch {
+          this.ambienceGainDesynced = true;
+          if (!rampBeforePrunedDuck) {
+            this.ambienceVolumeRamp = null;
+          }
+        }
+      }
+    } else {
+      let reanchorGain = trackedAtNow.gain;
+      const hasPendingImmediateTrough =
+        hasSurvivingImmediateDuck && latestSurvivingTroughSec > nowCtx + 1e-6;
+      const recoverEndSec = hasPendingImmediateTrough
+        ? latestSurvivingTroughSec + 0.8
+        : nowCtx + 0.45;
+      const wasDesynced = this.ambienceGainDesynced;
+      const anchorKind: 'set' | 'linear' =
+        !wasDesynced && trackedAtNow.needsLinearBridge ? 'linear' : 'set';
+
+      let keepCount = 0;
+      for (let i = 0; i < knots.length; i++) {
+        const knot = knots[i];
+        if (knot !== undefined && knot.time < nowCtx - 1e-6) {
+          knots[keepCount] = knot;
+          keepCount += 1;
+        }
+      }
+      knots.length = keepCount;
+      this.ambienceVolumeRamp = null;
+
+      let targetTroughGain =
+        reanchorGain > 0 && reanchorGain < survivingFloorGain ? reanchorGain : survivingFloorGain;
+      if (this.ambienceGain !== null) {
+        try {
+          const param = this.ambienceGain.gain;
+          if (wasDesynced) {
+            reanchorGain = anchorAndCancelParam(param, nowCtx, reanchorGain, undefined);
+            targetTroughGain =
+              reanchorGain > 0 && reanchorGain < survivingFloorGain
+                ? reanchorGain
+                : survivingFloorGain;
+          } else if (typeof param.cancelAndHoldAtTime === 'function') {
+            param.cancelAndHoldAtTime(nowCtx);
+            setParamValue(param, reanchorGain, nowCtx);
+          } else {
+            if (typeof param.cancelScheduledValues === 'function') {
+              param.cancelScheduledValues(nowCtx);
+            }
+            if (anchorKind === 'linear') {
+              linearRampParam(param, reanchorGain, nowCtx);
+            } else {
+              setParamValue(param, reanchorGain, nowCtx);
+            }
+          }
+          if (hasPendingImmediateTrough) {
+            linearRampParam(param, targetTroughGain, latestSurvivingTroughSec);
+          }
+          linearRampParam(param, base, recoverEndSec);
+          this.lastDuckCtxSec = nowCtx;
+          this.ambienceGainDesynced = false;
+        } catch {
+          this.ambienceGainDesynced = true;
+        }
+      }
+      knots.push({ time: nowCtx, value: reanchorGain, kind: anchorKind });
+      if (hasPendingImmediateTrough) {
+        knots.push({ time: latestSurvivingTroughSec, value: targetTroughGain, kind: 'linear' });
+      }
+      knots.push({ time: recoverEndSec, value: base, kind: 'linear' });
+      if (knots.length > 128) {
+        knots.splice(0, knots.length - 128);
+      }
+    }
+
+    for (let i = 0; i < survivingFutureDucks.length; i++) {
+      const futureDuck = survivingFutureDucks[i]!;
+      try {
+        this.duckAmbience(futureDuck.startSec, futureDuck.ratio, false);
+      } catch {
+        // Non-fatal: keep remaining surviving future ducks resilient.
+      }
     }
   }
 
@@ -6428,7 +6760,7 @@ export class NightcodexAudio {
   ): void {
     const elMul = getElementFilterMultiplier(element);
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
-    this.runTrackedVoice((sources, nodes) => {
+    const voice = this.runTrackedVoice((sources, nodes) => {
       let chimeDest: AudioNode = dest;
       const baseSoftCapFreq = Math.min(8200, 7200 * elMul);
       const softCapFreq = clampFilterHz(
@@ -6541,7 +6873,10 @@ export class NightcodexAudio {
     }, false, t);
     if (shouldDuck) {
       try {
-        this.duckAmbience(t);
+        if (this.duckAmbience(t)) {
+          voice.duckStartSec = t;
+          voice.duckRatio = 0.5;
+        }
       } catch {
         // Non-fatal ambience ducking failure must not invalidate an already-started voice
       }
@@ -7196,7 +7531,7 @@ export class NightcodexAudio {
     reducedStimulus = false,
   ): void {
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
-    this.runTrackedVoice((sources, nodes) => {
+    const voice = this.runTrackedVoice((sources, nodes) => {
       const lp = ctx.createBiquadFilter();
       nodes.push(lp);
       lp.type = 'lowpass';
@@ -7250,10 +7585,13 @@ export class NightcodexAudio {
         breathGain.connect(lp);
         source.start(t, offset, 0.34);
       }
-    }, false, t);
+    }, false, t, 'hero');
     if (shouldDuck) {
       try {
-        this.duckAmbience(t);
+        if (this.duckAmbience(t)) {
+          voice.duckStartSec = t;
+          voice.duckRatio = 0.5;
+        }
       } catch {
         // Non-fatal ambience ducking failure must not invalidate an already-started voice
       }
@@ -7337,7 +7675,7 @@ export class NightcodexAudio {
     const lpStartHz = clampFilterHz(ctx, rawLpStartHz);
     const lpTailHz = clampFilterHz(ctx, lpStartHz * 0.62);
 
-    this.runTrackedVoice((sources, nodes) => {
+    const voice = this.runTrackedVoice((sources, nodes) => {
       const bindLp = ctx.createBiquadFilter();
       nodes.push(bindLp);
       bindLp.type = 'lowpass';
@@ -7427,10 +7765,13 @@ export class NightcodexAudio {
           source.start(ti, offset, 0.014);
         }
       }
-    }, false, t);
+    }, false, t, 'hero');
     if (shouldDuck) {
       try {
-        this.duckAmbience(t);
+        if (this.duckAmbience(t)) {
+          voice.duckStartSec = t;
+          voice.duckRatio = 0.5;
+        }
       } catch {
         // Non-fatal ambience ducking failure must not invalidate an already-started voice
       }
@@ -7538,7 +7879,7 @@ export class NightcodexAudio {
     const lpStartHz = clampFilterHz(ctx, reducedStimulus ? 200 : 240);
     const lpPeakHz = clampFilterHz(ctx, reducedStimulus ? 760 : 1100);
     const lpTailHz = clampFilterHz(ctx, reducedStimulus ? 240 : 320);
-    this.runTrackedVoice((sources, nodes) => {
+    const voice = this.runTrackedVoice((sources, nodes) => {
       const gongLp = ctx.createBiquadFilter();
       nodes.push(gongLp);
       gongLp.type = 'lowpass';
@@ -7583,10 +7924,13 @@ export class NightcodexAudio {
         osc.start(t);
         osc.stop(t + 1.89);
       }
-    }, false, t);
+    }, false, t, 'hero');
     if (shouldDuck) {
       try {
-        this.duckAmbience(t);
+        if (this.duckAmbience(t)) {
+          voice.duckStartSec = t;
+          voice.duckRatio = 0.5;
+        }
       } catch {
         // Non-fatal ambience ducking failure must not invalidate an already-started voice
       }
@@ -7682,7 +8026,7 @@ export class NightcodexAudio {
   ): void {
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
     const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
-    this.runTrackedVoice((sources, nodes) => {
+    const voice = this.runTrackedVoice((sources, nodes) => {
       const chimeLp = ctx.createBiquadFilter();
       nodes.push(chimeLp);
       chimeLp.type = 'lowpass';
@@ -7751,10 +8095,13 @@ export class NightcodexAudio {
         osc.start(ti);
         osc.stop(ti + 0.012 + partial.decaySec);
       }
-    }, false, t);
+    }, false, t, 'hero');
     if (shouldDuck) {
       try {
-        this.duckAmbience(t);
+        if (this.duckAmbience(t)) {
+          voice.duckStartSec = t;
+          voice.duckRatio = 0.5;
+        }
       } catch {
         // Non-fatal ambience ducking failure must not invalidate an already-started voice
       }
