@@ -1354,9 +1354,12 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
       // 3) EMBER: any inkDeep backing disc inside the hearth must fit strictly inside the warm ember core diamond
       for (const sp of CONTENT_PACK.species.filter((s) => s.clan === 'ember')) {
         const cap = captureCompactPortrait({ speciesId: sp.id, clan: 'ember', element: sp.element }, cx, cy, size, 0);
-        // Warm ember core diamond is filled with rgba(230, 140, 103, ...) right before drawCompactCoreEmblem
+        // Warm ember core diamond is filled with PALETTE.clanEmber under globalAlpha right before drawCompactCoreEmblem
         const emberCoreIdx = cap.fillEvents.findIndex(
-          (ev) => typeof ev.style === 'string' && ev.style.includes('230, 140, 103') && ev.arcs.length === 0,
+          (ev) =>
+            typeof ev.style === 'string' &&
+            (ev.style === PALETTE.clanEmber || ev.style.includes('230, 140, 103')) &&
+            ev.arcs.length === 0,
         );
         expect(emberCoreIdx, `${sp.id}@${size}px must render warm ember core diamond`).toBeGreaterThanOrEqual(0);
         const emberCoreExt = bboxHalfExtents(cap.fillEvents[emberCoreIdx]!.points);

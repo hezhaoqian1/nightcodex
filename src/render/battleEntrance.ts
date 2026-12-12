@@ -682,6 +682,30 @@ function setMiterLimitSafe(ctx: CanvasRenderingContext2D, limit: number): void {
   }
 }
 
+function setFontSafe(ctx: CanvasRenderingContext2D, font: string): void {
+  try {
+    ctx.font = font;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
+function setTextAlignSafe(ctx: CanvasRenderingContext2D, align: CanvasTextAlign): void {
+  try {
+    ctx.textAlign = align;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
+function setTextBaselineSafe(ctx: CanvasRenderingContext2D, baseline: CanvasTextBaseline): void {
+  try {
+    ctx.textBaseline = baseline;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
 /**
  * Traces a circular arc onto the current path using `ctx.arc` when available and non-throwing,
  * falling back cleanly to deterministic `moveTo`/`lineTo` polygonal segments (zero heap allocations).
@@ -1817,9 +1841,9 @@ export class BattleEntranceDirector {
 
       // 5. Crisp serif "!" exclamation glyph (strictly >= 12px) with ink outline
       const fontPx = safeFontSize(baseR * 1.12);
-      ctx.font = `800 ${fontPx}px ${FONT_SERIF}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+      setFontSafe(ctx, `800 ${fontPx}px ${FONT_SERIF}`);
+      setTextAlignSafe(ctx, 'center');
+      setTextBaselineSafe(ctx, 'middle');
       drawOutlinedText(
         ctx,
         '!',
@@ -2493,7 +2517,7 @@ export class BattleEntranceDirector {
       let measureInvalidated = false;
 
       const titleFont = `700 ${titleFontPx}px ${FONT_SERIF}`;
-      ctx.font = titleFont;
+      setFontSafe(ctx, titleFont);
       let titleW: number;
       if (
         this.bannerMainWidth >= 0 &&
@@ -2521,9 +2545,9 @@ export class BattleEntranceDirector {
       }
 
       let subW = 0;
+      const subtitleFont = hasSubtitle ? `600 ${subtitleFontPx}px ${FONT_SANS}` : '';
       if (hasSubtitle) {
-        const subtitleFont = `600 ${subtitleFontPx}px ${FONT_SANS}`;
-        ctx.font = subtitleFont;
+        setFontSafe(ctx, subtitleFont);
         if (
           !measureInvalidated &&
           this.bannerSubWidth >= 0 &&
@@ -2703,11 +2727,11 @@ export class BattleEntranceDirector {
 
       // 3. Bold serif title (>= 22px) + optional subtitle (>= 12px) with dark ink outline stroke
       const maxTextW = Math.max(40, tabletW - 28);
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+      setTextAlignSafe(ctx, 'center');
+      setTextBaselineSafe(ctx, 'middle');
 
       const titleY = hasSubtitle ? -13 : 1;
-      ctx.font = `700 ${titleFontPx}px ${FONT_SERIF}`;
+      setFontSafe(ctx, titleFont);
       drawOutlinedText(
         ctx,
         title,
@@ -2780,7 +2804,7 @@ export class BattleEntranceDirector {
           ctx.stroke();
         }
 
-        ctx.font = `600 ${subtitleFontPx}px ${FONT_SANS}`;
+        setFontSafe(ctx, subtitleFont);
         drawOutlinedText(
           ctx,
           subtitle,
