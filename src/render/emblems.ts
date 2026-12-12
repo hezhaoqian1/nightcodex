@@ -47,6 +47,8 @@ export const MAX_EMBLEM_CACHE_BYTES = Math.floor(1.2 * 1024 * 1024);
 
 const MAX_EMBLEM_LOGICAL_BOX = 256;
 const MAX_EMBLEM_PIXEL_SIZE = 512;
+const MAX_HALF_PHASE_RENDER_SIZE = 18;
+const HALF_PIXEL_PHASE_EPSILON = 0.125;
 
 type ActiveRoomMarker = Exclude<RoomMarker, 'none'>;
 type EmblemCacheKind = 'clan' | 'elem' | 'room' | 'status' | 'relic';
@@ -56,8 +58,10 @@ type EmblemDrawContext = CanvasRenderingContext2D | OffscreenCanvasRenderingCont
 interface CachedEmblemEntry {
   readonly canvas: EmblemCacheSurface;
   readonly ctor: typeof OffscreenCanvas;
-  readonly logicalBox: number;
-  readonly halfBox: number;
+  readonly logicalBoxW: number;
+  readonly logicalBoxH: number;
+  readonly halfBoxX: number;
+  readonly halfBoxY: number;
   readonly byteSize: number;
   lastUsed: number;
 }
@@ -561,10 +565,37 @@ function traceChamferedSealPlate(
   ctx.closePath();
 }
 
-function resolveCacheScaleFactor(
+interface CacheTransformInfo {
+  scaleFactor: number;
+  allowHalfPhase: boolean;
+  tx: number;
+  ty: number;
+}
+
+const CACHE_TRANSFORM_SCRATCH: CacheTransformInfo = {
+  scaleFactor: 0,
+  allowHalfPhase: false,
+  tx: 0,
+  ty: 0,
+};
+
+function setCacheTransformScratch(
+  scaleFactor: number,
+  allowHalfPhase: boolean,
+  tx: number,
+  ty: number,
+): CacheTransformInfo {
+  CACHE_TRANSFORM_SCRATCH.scaleFactor = scaleFactor;
+  CACHE_TRANSFORM_SCRATCH.allowHalfPhase = allowHalfPhase;
+  CACHE_TRANSFORM_SCRATCH.tx = tx;
+  CACHE_TRANSFORM_SCRATCH.ty = ty;
+  return CACHE_TRANSFORM_SCRATCH;
+}
+
+function resolveCacheTransformInfo(
   ctx: CanvasRenderingContext2D,
   offscreenCtor: typeof OffscreenCanvas,
-): number {
+): CacheTransformInfo {
   const totalGlobalFailures =
     (emblemOffscreenInitFailures.get(offscreenCtor) ?? 0) +
     (emblemGlobalDrawImageFailures.get(offscreenCtor) ?? 0);
@@ -572,15 +603,15 @@ function resolveCacheScaleFactor(
     totalGlobalFailures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
     (emblemCtxDrawImageFailures.get(ctx) ?? 0) >= MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES
   ) {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
   try {
     const drawImage = ctx.drawImage;
     if (typeof drawImage !== 'function') {
-      return 0;
+      return setCacheTransformScratch(0, false, 0, 0);
     }
   } catch {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
   let m: DOMMatrix | null | undefined = null;
   try {
@@ -589,10 +620,10 @@ function resolveCacheScaleFactor(
       m = getTransform.call(ctx);
     }
   } catch {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
   if (m === null || m === undefined) {
-    return 1;
+    return setCacheTransformScratch(1, true, 0, 0);
   }
   let a: number;
   let b: number;
@@ -604,7 +635,7 @@ function resolveCacheScaleFactor(
     c = m.c;
     d = m.d;
   } catch {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
   if (
     !Number.isFinite(a) ||
@@ -617,9 +648,37 @@ function resolveCacheScaleFactor(
     d <= 1e-3 ||
     Math.abs(a - d) >= 1e-3
   ) {
-    return 0;
+    return setCacheTransformScratch(0, false, 0, 0);
   }
-  return Math.min(4, Math.max(1, Math.ceil(a - 1e-4)));
+  const scaleFactor = Math.min(4, Math.max(1, Math.ceil(a - 1e-4)));
+  const unitScale = scaleFactor === 1 && Math.abs(a - 1) <= 1e-3 && Math.abs(d - 1) <= 1e-3;
+  if (!unitScale) {
+    return setCacheTransformScratch(scaleFactor, false, 0, 0);
+  }
+  let tx = 0;
+  let ty = 0;
+  let allowHalfPhase = false;
+  try {
+    const rawE: unknown = (m as { e?: unknown }).e;
+    const rawF: unknown = (m as { f?: unknown }).f;
+    const e = rawE === undefined ? 0 : rawE;
+    const f = rawF === undefined ? 0 : rawF;
+    if (typeof e === 'number' && typeof f === 'number' && Number.isFinite(e) && Number.isFinite(f)) {
+      tx = e;
+      ty = f;
+      allowHalfPhase = true;
+    }
+  } catch {
+    allowHalfPhase = false;
+    tx = 0;
+    ty = 0;
+  }
+  return setCacheTransformScratch(scaleFactor, allowHalfPhase, tx, ty);
+}
+
+function isNearHalfPixelSum(coord: number, offset: number): boolean {
+  const frac = ((((coord % 1) + (offset % 1)) % 1) + 1) % 1;
+  return Math.abs(frac - 0.5) <= HALF_PIXEL_PHASE_EPSILON;
 }
 
 function drawCachedEmblem<T extends string>(
@@ -642,7 +701,11 @@ function drawCachedEmblem<T extends string>(
   }
   const offscreenCtor = OffscreenCanvas;
   const epoch = emblemCacheEpoch;
-  const scaleFactor = resolveCacheScaleFactor(ctx, offscreenCtor);
+  const transformInfo = resolveCacheTransformInfo(ctx, offscreenCtor);
+  const scaleFactor = transformInfo.scaleFactor;
+  const allowHalfPhaseTransform = transformInfo.allowHalfPhase;
+  const tx = transformInfo.tx;
+  const ty = transformInfo.ty;
   if (scaleFactor === 0 || epoch !== emblemCacheEpoch) {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
@@ -672,18 +735,33 @@ function drawCachedEmblem<T extends string>(
 
   const pad = Math.ceil(renderLw * 1.35 + Math.max(2, renderSize * 0.16));
   const halfBox = Math.ceil(renderSize * 0.5) + pad;
-  const logicalBox = halfBox * 2;
-  const pxSize = Math.ceil(logicalBox * scaleFactor);
-  const entryBytes = pxSize * pxSize * 4;
+  const allowHalfPhase =
+    allowHalfPhaseTransform && scaleFactor === 1 && renderSize <= MAX_HALF_PHASE_RENDER_SIZE;
+  const halfPhaseX = allowHalfPhase && isNearHalfPixelSum(cx, tx);
+  const halfPhaseY = allowHalfPhase && isNearHalfPixelSum(cy, ty);
+  const subpixelMask = (halfPhaseX ? 1 : 0) | (halfPhaseY ? 2 : 0);
+  const halfBoxX = halfPhaseX ? halfBox + 0.5 : halfBox;
+  const halfBoxY = halfPhaseY ? halfBox + 0.5 : halfBox;
+  const logicalBoxW = halfBoxX * 2;
+  const logicalBoxH = halfBoxY * 2;
+  const pxW = Math.ceil(logicalBoxW * scaleFactor);
+  const pxH = Math.ceil(logicalBoxH * scaleFactor);
+  const entryBytes = pxW * pxH * 4;
   if (
-    !Number.isFinite(logicalBox) ||
-    !Number.isFinite(pxSize) ||
+    !Number.isFinite(logicalBoxW) ||
+    !Number.isFinite(logicalBoxH) ||
+    !Number.isFinite(pxW) ||
+    !Number.isFinite(pxH) ||
     !Number.isFinite(entryBytes) ||
-    logicalBox <= 0 ||
-    pxSize <= 0 ||
+    logicalBoxW <= 0 ||
+    logicalBoxH <= 0 ||
+    pxW <= 0 ||
+    pxH <= 0 ||
     entryBytes <= 0 ||
-    logicalBox > MAX_EMBLEM_LOGICAL_BOX ||
-    pxSize > MAX_EMBLEM_PIXEL_SIZE ||
+    logicalBoxW > MAX_EMBLEM_LOGICAL_BOX ||
+    logicalBoxH > MAX_EMBLEM_LOGICAL_BOX ||
+    pxW > MAX_EMBLEM_PIXEL_SIZE ||
+    pxH > MAX_EMBLEM_PIXEL_SIZE ||
     entryBytes > MAX_EMBLEM_CACHE_BYTES
   ) {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
@@ -691,17 +769,20 @@ function drawCachedEmblem<T extends string>(
   }
 
   const styleMode = monochrome ? 1 : hasCustomColor ? 2 : 0;
-  const key = `${kind}|${id}|${renderSizeKey}|${lodTier}|${primary}|${styleMode}|${renderLwKey}|${scaleFactor}`;
+  const key =
+    subpixelMask === 0
+      ? `${kind}|${id}|${renderSizeKey}|${lodTier}|${primary}|${styleMode}|${renderLwKey}|${scaleFactor}`
+      : `${kind}|${id}|${renderSizeKey}|${lodTier}|${primary}|${styleMode}|${renderLwKey}|${scaleFactor}|sp${subpixelMask}`;
 
   const cached = EMBLEM_BITMAP_CACHE.get(key);
   if (cached !== undefined) {
     try {
       ctx.drawImage(
         cached.canvas,
-        cx - cached.halfBox,
-        cy - cached.halfBox,
-        cached.logicalBox,
-        cached.logicalBox,
+        cx - cached.halfBoxX,
+        cy - cached.halfBoxY,
+        cached.logicalBoxW,
+        cached.logicalBoxH,
       );
     } catch {
       // Target ctx failed to blit an already-validated cached bitmap: isolate failure to this ctx only.
@@ -725,7 +806,7 @@ function drawCachedEmblem<T extends string>(
   let offCanvas: EmblemCacheSurface | null = null;
   let offCtx: EmblemDrawContext | null = null;
   try {
-    offCanvas = new offscreenCtor(pxSize, pxSize);
+    offCanvas = new offscreenCtor(pxW, pxH);
     if (offCanvas) {
       const getContext = offCanvas.getContext;
       if (typeof getContext === 'function') {
@@ -776,8 +857,8 @@ function drawCachedEmblem<T extends string>(
       renderVector(
         offCtx,
         id,
-        halfBox,
-        halfBox,
+        halfBoxX,
+        halfBoxY,
         renderSize,
         primary,
         renderLw,
@@ -808,10 +889,10 @@ function drawCachedEmblem<T extends string>(
   try {
     ctx.drawImage(
       offCanvas,
-      cx - halfBox,
-      cy - halfBox,
-      logicalBox,
-      logicalBox,
+      cx - halfBoxX,
+      cy - halfBoxY,
+      logicalBoxW,
+      logicalBoxH,
     );
   } catch {
     // Isolate target-ctx drawImage failures in emblemCtxDrawImageFailures so one broken/flaky
@@ -876,8 +957,10 @@ function drawCachedEmblem<T extends string>(
   const entry: CachedEmblemEntry = {
     canvas: offCanvas,
     ctor: offscreenCtor,
-    logicalBox,
-    halfBox,
+    logicalBoxW,
+    logicalBoxH,
+    halfBoxX,
+    halfBoxY,
     byteSize: entryBytes,
     lastUsed: ++emblemCacheAccessTick,
   };
