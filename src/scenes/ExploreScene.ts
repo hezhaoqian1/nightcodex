@@ -86,6 +86,7 @@ import {
   drawBossHudBar,
   getBossPresentationMeta,
   prewarmBossStageGraphics,
+  releaseBossStageContextCaches,
   resolveBossHudLayout,
 } from '../render/bossStage';
 import {
@@ -204,6 +205,7 @@ import {
   type SecretRoomNode,
   type ShrineNode,
   type SimEvent,
+  type SkillDef,
   type SpeciesDef,
   type StarterCreatureSpec,
   type TileKind,
@@ -1335,6 +1337,10 @@ interface StageHudRect {
 }
 
 const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
+const MAX_PLAYER_ACTIVE_SKILL_SLOTS = 3;
+const SKILL_DEF_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
+  CONTENT_PACK.skills.map((sk) => [sk.id, sk]),
+);
 const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
   CONTENT_PACK.skills
     .filter(
@@ -1345,6 +1351,130 @@ const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
     )
     .map((sk) => sk.id),
 );
+
+interface BackSnipeUnitCastCheckLike {
+  readonly uid?: string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly charge?: number;
+  readonly weakness?: number;
+  readonly statuses?: ReadonlyArray<
+    { readonly id?: string; readonly stacks?: number } | null | undefined
+  >;
+}
+
+function readStatusStacksForBackSnipeCastCheck(
+  unit: BackSnipeUnitCastCheckLike | null | undefined,
+  statusId: string,
+): number {
+  if (unit == null) {
+    return 0;
+  }
+  if (statusId === 'weakness') {
+    return typeof unit.weakness === 'number' && Number.isFinite(unit.weakness) && unit.weakness > 0
+      ? Math.min(5, Math.floor(unit.weakness))
+      : 0;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    const st = unit.statuses[i];
+    if (
+      st != null &&
+      st.id === statusId &&
+      typeof st.stacks === 'number' &&
+      Number.isFinite(st.stacks) &&
+      st.stacks > 0
+    ) {
+      total = Math.min(99, total + Math.floor(st.stacks));
+    }
+  }
+  return total;
+}
+
+function isActiveBackSnipeSkillCastableNow(
+  activeMember: BackSnipeUnitCastCheckLike,
+  def: SkillDef,
+  skillCooldowns: Readonly<Record<string, number>> | null | undefined,
+  firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null,
+): boolean {
+  if (def.trigger !== 'active') {
+    return false;
+  }
+  if (
+    skillCooldowns != null &&
+    typeof skillCooldowns === 'object' &&
+    !Array.isArray(skillCooldowns) &&
+    typeof activeMember.uid === 'string' &&
+    activeMember.uid.length > 0
+  ) {
+    const cdKey = `${activeMember.uid}:${def.id}`;
+    if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+      const rawCd = skillCooldowns[cdKey];
+      if (
+        rawCd !== undefined &&
+        rawCd !== null &&
+        (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
+  if (cost === undefined || cost.type === 'none') {
+    return true;
+  }
+  if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
+    return false;
+  }
+  if (cost.type === 'cooldown') {
+    return true;
+  }
+  const costAmount = cost.amount > 0 ? Math.floor(cost.amount) : 0;
+  if (costAmount <= 0) {
+    return true;
+  }
+  switch (cost.type) {
+    case 'charge':
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    case 'stacks': {
+      const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+      if (statusId.length > 0 && cost.from !== undefined) {
+        const holder = cost.from === 'self' ? activeMember : firstLivingBackEnemy;
+        return readStatusStacksForBackSnipeCastCheck(holder, statusId) >= costAmount;
+      }
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    }
+    case 'hp_pct': {
+      if (
+        typeof activeMember.maxHp !== 'number' ||
+        !Number.isFinite(activeMember.maxHp) ||
+        activeMember.maxHp <= 0 ||
+        typeof activeMember.hp !== 'number' ||
+        !Number.isFinite(activeMember.hp) ||
+        activeMember.hp <= 0
+      ) {
+        return false;
+      }
+      const clampedBp = Math.min(10000, costAmount);
+      const hpCost = Math.max(1, Math.floor((activeMember.maxHp * clampedBp) / 10000));
+      return activeMember.hp > hpCost;
+    }
+    default:
+      return true;
+  }
+}
 const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
   CONTENT_PACK.skills
     .filter(
@@ -6331,6 +6461,7 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
   private exploreLeadSwapWhisper: string | null = null;
+  private battleTargetLockWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
   private battleOutroRemainingSec = 0;
@@ -8295,6 +8426,7 @@ export class ExploreScene extends Phaser.Scene {
       safeRun(() => releaseCreatureContextCache(restoredCtx));
       safeRun(() => releaseTileContextCaches(restoredCtx));
       safeRun(() => disposeBattleStageAtmosphereCaches(restoredCtx));
+      safeRun(() => releaseBossStageContextCaches(restoredCtx));
       safeRun(() => releaseVfxContextCaches(restoredCtx));
     }
     safeRun(() => releaseTileFloorCache());
@@ -11890,6 +12022,7 @@ export class ExploreScene extends Phaser.Scene {
     if (battle == null || !Array.isArray(battle.foes) || battle.foes.length === 0) {
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
+      this.battleTargetLockWhisper = null;
       return 0;
     }
     let livingFoeCount = 0;
@@ -11901,6 +12034,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (livingFoeCount < 2) {
       this.hasManualTargetSelection = false;
+      this.battleTargetLockWhisper = null;
     }
     const current = battle.foes[this.selectedTargetIndex];
     if (isBattleUnitObject(current) && Number.isFinite(current.hp) && current.hp > 0) {
@@ -11915,12 +12049,13 @@ export class ExploreScene extends Phaser.Scene {
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
     this.hasManualTargetSelection = false;
+    this.battleTargetLockWhisper = null;
     return nextIdx;
   }
 
   private hasAutoBackRowSnipeDivergence(
     enemies: ReadonlyArray<
-      { readonly hp?: number; readonly row?: 'front' | 'back' } | null | undefined
+      (BackSnipeUnitCastCheckLike & { readonly row?: 'front' | 'back' }) | null | undefined
     >,
     selectedIndex: number,
   ): boolean {
@@ -11937,7 +12072,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return false;
     }
-    let hasLivingBackEnemy = false;
+    let firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null = null;
     for (let i = 0; i < enemies.length; i += 1) {
       if (i === selectedIndex) {
         continue;
@@ -11950,11 +12085,11 @@ export class ExploreScene extends Phaser.Scene {
         foe.hp > 0 &&
         foe.row === 'back'
       ) {
-        hasLivingBackEnemy = true;
+        firstLivingBackEnemy = foe;
         break;
       }
     }
-    if (!hasLivingBackEnemy) {
+    if (firstLivingBackEnemy === null) {
       return false;
     }
     const members = this.runState?.party?.members;
@@ -11978,9 +12113,26 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return false;
     }
+    const skillCooldowns = this.runState?.battle?.skillCooldowns;
+    let activeSlotIdx = 0;
     for (let i = 0; i < activeMember.skillIds.length; i += 1) {
       const skillId = activeMember.skillIds[i];
-      if (typeof skillId === 'string' && ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId)) {
+      if (typeof skillId !== 'string' || skillId.trim().length === 0) {
+        continue;
+      }
+      const def = SKILL_DEF_BY_ID.get(skillId);
+      if (def !== undefined && def.trigger !== 'active') {
+        continue;
+      }
+      if (activeSlotIdx >= MAX_PLAYER_ACTIVE_SKILL_SLOTS) {
+        break;
+      }
+      activeSlotIdx += 1;
+      if (
+        def !== undefined &&
+        ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId) &&
+        isActiveBackSnipeSkillCastableNow(activeMember, def, skillCooldowns, firstLivingBackEnemy)
+      ) {
         return true;
       }
     }
@@ -12001,6 +12153,7 @@ export class ExploreScene extends Phaser.Scene {
     if (!Array.isArray(enemies)) {
       this.hasManualTargetSelection = false;
       this.selectedTargetIndex = 0;
+      this.battleTargetLockWhisper = null;
       return;
     }
     const livingIndices: number[] = [];
@@ -12012,6 +12165,7 @@ export class ExploreScene extends Phaser.Scene {
     if (livingIndices.length < 2) {
       this.hasManualTargetSelection = false;
       this.selectedTargetIndex = livingIndices[0] ?? 0;
+      this.battleTargetLockWhisper = null;
       return;
     }
     const curPos = livingIndices.indexOf(this.selectedTargetIndex);
@@ -12020,10 +12174,14 @@ export class ExploreScene extends Phaser.Scene {
       curPos >= 0 &&
       this.hasAutoBackRowSnipeDivergence(enemies, this.selectedTargetIndex)
     ) {
-      // [R105-Play-1]: When an unlocked front-row foe is implicitly highlighted while the active
-      // unit's `rowTarget === 'back'` skill would auto-snipe a living back-row enemy, first [Tab]
-      // locks the highlighted front-row foe in 1 keypress instead of cycling away from it.
-      this.selectBattleTarget(this.selectedTargetIndex);
+      // [R105-Play-1] / [R110-Play-2]: When an unlocked front-row foe is implicitly highlighted while
+      // an active castable [J]/[K]/[L] `rowTarget === 'back'` skill would auto-snipe a living back-row
+      // enemy, first [Tab] locks the highlighted front-row foe in 1 keypress with concise feedback.
+      const lockWhisper =
+        this.runState.battle.isBoss === true
+          ? '已锁定前排目标（再按 [Tab] 切换护卫）'
+          : '已锁定前排目标（再按 [Tab] 切换后排）';
+      this.selectBattleTarget(this.selectedTargetIndex, lockWhisper);
       return;
     }
     const nextPos = curPos >= 0 ? (curPos + 1) % livingIndices.length : 0;
@@ -12034,7 +12192,7 @@ export class ExploreScene extends Phaser.Scene {
     this.selectBattleTarget(nextTargetIdx);
   }
 
-  private selectBattleTarget(targetIndex: number): void {
+  private selectBattleTarget(targetIndex: number, targetLockWhisper: string | null = null): void {
     if (this.isPreview || this.runState?.phase !== 'battle' || this.runState.battle === null) {
       return;
     }
@@ -12085,6 +12243,7 @@ export class ExploreScene extends Phaser.Scene {
     const targetChanged = this.selectedTargetIndex !== targetIndex || wasBackSnipeRetarget;
     this.selectedTargetIndex = targetIndex;
     this.hasManualTargetSelection = true;
+    this.battleTargetLockWhisper = targetLockWhisper;
     if (targetChanged) {
       this.lastDispatchedBattleTurnAction = null;
       this.lastDispatchedBattleActorUid = null;
@@ -12213,6 +12372,12 @@ export class ExploreScene extends Phaser.Scene {
     let latestEventLine: string | null | undefined;
     if (this.exploreLeadSwapWhisper !== null) {
       latestEventLine = this.exploreLeadSwapWhisper;
+    } else if (
+      snapshot.phase === 'battle' &&
+      typeof this.battleTargetLockWhisper === 'string' &&
+      this.battleTargetLockWhisper.length > 0
+    ) {
+      latestEventLine = this.battleTargetLockWhisper;
     } else if (
       typeof sanitizedSnapshotWhisper === 'string' &&
       sanitizedSnapshotWhisper.includes('尚未满足稀有结契条件') &&
@@ -12707,6 +12872,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pactConditionBlockedBinding = null;
       this.pactConditionBlockedTargetUid = null;
       this.pactFailedWhisperMode = 'none';
+      this.battleTargetLockWhisper = null;
     }
     const nextFloorTheme =
       this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
@@ -13560,6 +13726,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.battleTargetLockWhisper = null;
     this.activeBattleEncounterId = null;
     this.lastEncounterInitiatedBy = null;
     this.chasingTrails.clear();
@@ -15481,6 +15648,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.battleTargetLockWhisper = null;
     this.pendingNewChaseAlert = false;
     const nextEvents: readonly SimEvent[] = Array.isArray(nextState.lastEvents)
       ? nextState.lastEvents
@@ -25028,6 +25196,7 @@ export class ExploreScene extends Phaser.Scene {
       safeRun(() => releaseTileContextCaches(ctxToRelease));
       safeRun(() => disposeBattleEntranceCaches(ctxToRelease));
       safeRun(() => disposeBattleStageAtmosphereCaches(ctxToRelease));
+      safeRun(() => releaseBossStageContextCaches(ctxToRelease));
       safeRun(() => releaseVfxContextCaches(ctxToRelease));
     }
     zeroCanvasSafe(canvas);
@@ -26686,6 +26855,7 @@ export class ExploreScene extends Phaser.Scene {
         safeRun(() => disposeEmblemCaches());
         safeRun(() => disposeBattleEntranceCaches());
         safeRun(() => disposeBattleStageAtmosphereCaches());
+        safeRun(() => releaseBossStageContextCaches());
         safeRun(() => releaseVfxContextCaches());
         safeRun(() => this.haloTextAtlas?.dispose());
         safeRun(() => {
@@ -26735,6 +26905,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.battleTargetLockWhisper = null;
     const mql = this.reducedMotionMql;
     this.reducedMotionMql = null;
     if (mql != null) {
@@ -26962,6 +27133,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => disposeEmblemCaches());
     safeRun(() => disposeBattleEntranceCaches());
     safeRun(() => disposeBattleStageAtmosphereCaches());
+    safeRun(() => releaseBossStageContextCaches());
     safeRun(() => releaseVfxContextCaches());
     safeRun(() => this.haloTextAtlas?.dispose());
     safeRun(() => {
