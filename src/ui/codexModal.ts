@@ -743,6 +743,12 @@ function safeToggleClass(el: Element | null | undefined, token: string, force?: 
   }
 }
 
+function safeSetAttr(el: Element | null | undefined, name: string, value: string): void {
+  if (el && typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
 function safeRemoveAttr(el: Element | null | undefined, name: string): void {
   if (el && typeof el.removeAttribute === 'function') {
     el.removeAttribute(name);
@@ -752,8 +758,15 @@ function safeRemoveAttr(el: Element | null | undefined, name: string): void {
 function safeClearChildren(el: HTMLElement): void {
   if (typeof el.replaceChildren === 'function') {
     el.replaceChildren();
-  } else {
-    el.textContent = '';
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const child = el.children[el.children.length - 1];
+      if (!child) break;
+      el.removeChild(child);
+    }
   }
 }
 
@@ -1168,9 +1181,9 @@ export function mountCodexModal(
   const titleId = `nc-codex-title-${nextCodexInstanceId++}`;
 
   const modal = createEl('div', 'nc-codex-modal');
-  modal.setAttribute('role', 'dialog');
-  modal.setAttribute('aria-modal', 'true');
-  modal.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(modal, 'role', 'dialog');
+  safeSetAttr(modal, 'aria-modal', 'true');
+  safeSetAttr(modal, 'aria-labelledby', titleId);
   modal.tabIndex = -1;
 
   // Header
@@ -1204,10 +1217,10 @@ export function mountCodexModal(
   const progressInfo = createEl('div', 'nc-codex-progress-info');
   const bonusEl = createEl('div', 'nc-codex-bonus', '');
   const progressTrack = createEl('div', 'nc-codex-progress-track');
-  progressTrack.setAttribute('role', 'progressbar');
-  progressTrack.setAttribute('aria-valuemin', '0');
-  progressTrack.setAttribute('aria-valuemax', '100');
-  progressTrack.setAttribute('aria-valuenow', '0');
+  safeSetAttr(progressTrack, 'role', 'progressbar');
+  safeSetAttr(progressTrack, 'aria-valuemin', '0');
+  safeSetAttr(progressTrack, 'aria-valuemax', '100');
+  safeSetAttr(progressTrack, 'aria-valuenow', '0');
   const progressFill = createEl('div', 'nc-codex-progress-fill');
   if (progressFill.style) {
     progressFill.style.transform = 'scaleX(0)';
@@ -1227,7 +1240,7 @@ export function mountCodexModal(
 
   const closeBtn = createEl('button', 'nc-btn', '× 关闭');
   closeBtn.type = 'button';
-  closeBtn.setAttribute('aria-label', '关闭兽谱');
+  safeSetAttr(closeBtn, 'aria-label', '关闭兽谱');
   closeBtn.title = '关闭兽谱并返回（按 [C] 或 [Esc]）';
 
   header.appendChild(titleGroup);
@@ -1245,7 +1258,7 @@ export function mountCodexModal(
     '一键跳转到下一只推荐追寻的未结契夜兽（优先展示曾遭遇过的浅层目标，并自动重置阻挡筛选）';
   const guideMissingBtn = createEl('button', 'nc-btn nc-codex-guide-btn', '只看尚缺');
   guideMissingBtn.type = 'button';
-  guideMissingBtn.setAttribute('aria-pressed', 'false');
+  safeSetAttr(guideMissingBtn, 'aria-pressed', 'false');
   guideMissingBtn.title =
     '一键切换仅显示尚未永久结契入谱的待追寻夜兽（不含已暂略项），便于规划补契目标；再次点击恢复显示全部';
   guideActions.appendChild(guideLocateBtn);
@@ -1256,7 +1269,7 @@ export function mountCodexModal(
 
   // Filter Bar
   const filterBar = createEl('nav', 'nc-codex-filters');
-  filterBar.setAttribute('aria-label', '兽谱筛选');
+  safeSetAttr(filterBar, 'aria-label', '兽谱筛选');
 
   const clanChipButtons: HTMLButtonElement[] = [];
   const elementChipButtons: HTMLButtonElement[] = [];
@@ -1270,8 +1283,8 @@ export function mountCodexModal(
     targetList: HTMLButtonElement[],
   ): HTMLDivElement {
     const group = createEl('div', 'nc-filter-group');
-    group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', `${groupLabel}筛选`);
+    safeSetAttr(group, 'role', 'group');
+    safeSetAttr(group, 'aria-label', `${groupLabel}筛选`);
     const labelEl = createEl('span', 'nc-filter-label', `${groupLabel}：`);
     group.appendChild(labelEl);
 
@@ -1281,7 +1294,7 @@ export function mountCodexModal(
       btn.title = opt.title;
       btn.dataset.filterKind = kind;
       btn.dataset.filterValue = opt.value;
-      btn.setAttribute('aria-pressed', String(opt.value === 'all'));
+      safeSetAttr(btn, 'aria-pressed', String(opt.value === 'all'));
       if (opt.value === 'all') {
         safeAddClass(btn, 'nc-filter-chip--active');
       }
@@ -1297,23 +1310,23 @@ export function mountCodexModal(
   filterBar.appendChild(buildFilterGroup('收录', STATUS_FILTER_OPTIONS, 'status', statusChipButtons));
 
   const searchGroup = createEl('div', 'nc-filter-group nc-codex-search-group');
-  searchGroup.setAttribute('role', 'search');
-  searchGroup.setAttribute('aria-label', '搜索与战术筛选');
+  safeSetAttr(searchGroup, 'role', 'search');
+  safeSetAttr(searchGroup, 'aria-label', '搜索与战术筛选');
 
   const searchWrap = createEl('div', 'nc-codex-search-wrap');
   const searchInput = createEl('input', 'nc-codex-search-input');
   searchInput.type = 'search';
   searchInput.value = '';
   searchInput.placeholder = '搜兽名 / 技能… [/]';
-  searchInput.setAttribute('aria-label', '搜索兽谱夜兽');
+  safeSetAttr(searchInput, 'aria-label', '搜索兽谱夜兽');
   searchInput.title =
     '支持按兽名、技能、族系、五行或栖息层数检索夜兽（按 [/] 快捷聚焦，按 [Esc] 先清空关键词）';
-  searchInput.setAttribute('autocomplete', 'off');
-  searchInput.setAttribute('spellcheck', 'false');
+  safeSetAttr(searchInput, 'autocomplete', 'off');
+  safeSetAttr(searchInput, 'spellcheck', 'false');
 
   const searchClearBtn = createEl('button', 'nc-codex-search-clear', '×');
   searchClearBtn.type = 'button';
-  searchClearBtn.setAttribute('aria-label', '清空搜索');
+  safeSetAttr(searchClearBtn, 'aria-label', '清空搜索');
   searchClearBtn.title = '清空当前搜索关键词';
   searchClearBtn.hidden = true;
 
@@ -1325,7 +1338,7 @@ export function mountCodexModal(
   weaknessChipBtn.type = 'button';
   weaknessChipBtn.dataset.filterKind = 'weakness';
   weaknessChipBtn.dataset.filterValue = 'toggle';
-  weaknessChipBtn.setAttribute('aria-pressed', 'false');
+  safeSetAttr(weaknessChipBtn, 'aria-pressed', 'false');
   weaknessChipBtn.title = '仅显示已揭示、拥有主动施加或引爆「虚弱」技能的夜兽';
   searchGroup.appendChild(weaknessChipBtn);
 
@@ -1337,17 +1350,17 @@ export function mountCodexModal(
 
   const gridPane = createEl('div', 'nc-codex-grid-pane');
   const gridContainer = createEl('div', 'nc-codex-grid');
-  gridContainer.setAttribute('role', 'region');
-  gridContainer.setAttribute('aria-label', '兽谱名录');
+  safeSetAttr(gridContainer, 'role', 'region');
+  safeSetAttr(gridContainer, 'aria-label', '兽谱名录');
   gridPane.appendChild(gridContainer);
 
   const detailWrap = createEl('div', 'nc-codex-detail-wrap');
   const detailPane = createEl('aside', 'nc-codex-detail-pane');
-  detailPane.setAttribute('aria-label', '兽影详情');
+  safeSetAttr(detailPane, 'aria-label', '兽影详情');
   detailPane.tabIndex = 0;
 
   const detailScrollCue = createEl('div', 'nc-codex-scroll-cue', '↓ 下滑查看更多技能');
-  detailScrollCue.setAttribute('aria-hidden', 'true');
+  safeSetAttr(detailScrollCue, 'aria-hidden', 'true');
   detailScrollCue.hidden = true;
 
   detailWrap.appendChild(detailPane);
@@ -1456,25 +1469,25 @@ export function mountCodexModal(
     for (const btn of floorChipButtons) {
       const active = btn.dataset.filterValue === floorFilter;
       safeToggleClass(btn, 'nc-filter-chip--active', active);
-      btn.setAttribute('aria-pressed', String(active));
+      safeSetAttr(btn, 'aria-pressed', String(active));
     }
     for (const btn of clanChipButtons) {
       const active = btn.dataset.filterValue === clanFilter;
       safeToggleClass(btn, 'nc-filter-chip--active', active);
-      btn.setAttribute('aria-pressed', String(active));
+      safeSetAttr(btn, 'aria-pressed', String(active));
     }
     for (const btn of elementChipButtons) {
       const active = btn.dataset.filterValue === elementFilter;
       safeToggleClass(btn, 'nc-filter-chip--active', active);
-      btn.setAttribute('aria-pressed', String(active));
+      safeSetAttr(btn, 'aria-pressed', String(active));
     }
     for (const btn of statusChipButtons) {
       const active = btn.dataset.filterValue === statusFilter;
       safeToggleClass(btn, 'nc-filter-chip--active', active);
-      btn.setAttribute('aria-pressed', String(active));
+      safeSetAttr(btn, 'aria-pressed', String(active));
     }
     safeToggleClass(weaknessChipBtn, 'nc-filter-chip--active', weaknessOnly);
-    weaknessChipBtn.setAttribute('aria-pressed', String(weaknessOnly));
+    safeSetAttr(weaknessChipBtn, 'aria-pressed', String(weaknessOnly));
     searchClearBtn.hidden = searchQuery.length === 0;
   }
 
@@ -1707,7 +1720,7 @@ export function mountCodexModal(
     const weakToText = safeElement !== null ? ELEMENT_LABELS[WUXING_WEAK_TO[safeElement]] : '未知';
     const wuxingPill = createEl('span', 'nc-detail-pill nc-codex-wuxing-pill');
     wuxingPill.title = `五行相克：克制${counterText}行（×1.35），惧怕${weakToText}行（×1.35）`;
-    wuxingPill.setAttribute('aria-label', wuxingPill.title);
+    safeSetAttr(wuxingPill, 'aria-label', wuxingPill.title);
     wuxingPill.appendChild(createEl('span', 'nc-codex-wuxing-pill-adv', `克${counterText}▲`));
     wuxingPill.appendChild(createEl('span', 'nc-codex-wuxing-pill-sep', ' · '));
     wuxingPill.appendChild(createEl('span', 'nc-codex-wuxing-pill-weak', `惧${weakToText}▼`));
@@ -1747,10 +1760,10 @@ export function mountCodexModal(
       );
       skipBtn.type = 'button';
       skipBtn.dataset.skipSpeciesId = entrySpeciesId;
-      skipBtn.setAttribute('aria-pressed', String(isSkipped));
+      safeSetAttr(skipBtn, 'aria-pressed', String(isSkipped));
       if (isSkipCapReached) {
         skipBtn.disabled = true;
-        skipBtn.setAttribute('aria-disabled', 'true');
+        safeSetAttr(skipBtn, 'aria-disabled', 'true');
         skipBtn.title = `个人暂略清单已达上限（${MAX_SKIPPED_SPECIES} 种），请先在「已暂略」中恢复旧项后再标记新兽`;
       } else {
         skipBtn.title = '标记个人暂略清单：该兽会从「待追寻」推荐中避开，随时可恢复';
@@ -2004,9 +2017,9 @@ export function mountCodexModal(
     for (const card of renderedCardButtons) {
       const isSelected = selectedSpeciesId !== null && card.dataset.speciesId === selectedSpeciesId;
       safeToggleClass(card, 'nc-codex-card--selected', isSelected);
-      card.setAttribute('aria-pressed', String(isSelected));
+      safeSetAttr(card, 'aria-pressed', String(isSelected));
       if (isSelected) {
-        card.setAttribute('aria-current', 'true');
+        safeSetAttr(card, 'aria-current', 'true');
       } else {
         safeRemoveAttr(card, 'aria-current');
       }
@@ -2069,9 +2082,9 @@ export function mountCodexModal(
       cached.entry = entry;
       cached.revealed = revealed;
       safeToggleClass(cached.button, 'nc-codex-card--selected', isSelected);
-      cached.button.setAttribute('aria-pressed', String(isSelected));
+      safeSetAttr(cached.button, 'aria-pressed', String(isSelected));
       if (isSelected) {
-        cached.button.setAttribute('aria-current', 'true');
+        safeSetAttr(cached.button, 'aria-current', 'true');
       } else {
         safeRemoveAttr(cached.button, 'aria-current');
       }
@@ -2099,9 +2112,9 @@ export function mountCodexModal(
     const card = createEl('button', cardClasses);
     card.type = 'button';
     card.dataset.speciesId = entrySpeciesId;
-    card.setAttribute('aria-pressed', String(isSelected));
+    safeSetAttr(card, 'aria-pressed', String(isSelected));
     if (isSelected) {
-      card.setAttribute('aria-current', 'true');
+      safeSetAttr(card, 'aria-current', 'true');
     }
 
     const displayName = safeDisplayName;
@@ -2122,7 +2135,7 @@ export function mountCodexModal(
             ? '曾遭遇尚待结契'
             : '尚未遭遇',
     ].filter((part) => part.length > 0);
-    card.setAttribute('aria-label', ariaParts.join('，'));
+    safeSetAttr(card, 'aria-label', ariaParts.join('，'));
 
     // Rarity seal
     const rLabel = rarityLabel(safeRarity);
@@ -2287,7 +2300,7 @@ export function mountCodexModal(
     const pct = clampPct(safeBoundedInt(getOwnProp(currentCodex, 'completionPct'), 0, 100));
     const ratio = Math.max(0, Math.min(1, pct / 100));
     progressPctEl.textContent = `${pct}%`;
-    progressTrack.setAttribute('aria-valuenow', String(pct));
+    safeSetAttr(progressTrack, 'aria-valuenow', String(pct));
     if (progressFill.style) {
       progressFill.style.transform = `scaleX(${ratio})`;
     }
@@ -2332,7 +2345,7 @@ export function mountCodexModal(
     guideMissingBtn.textContent = showingUnboundOnly
       ? '显示全部'
       : `只看尚缺 (${wantedMissingCount})`;
-    guideMissingBtn.setAttribute('aria-pressed', String(showingUnboundOnly));
+    safeSetAttr(guideMissingBtn, 'aria-pressed', String(showingUnboundOnly));
     guideMissingBtn.className = showingUnboundOnly
       ? 'nc-btn nc-codex-guide-btn nc-btn--active'
       : 'nc-btn nc-codex-guide-btn';
@@ -2480,7 +2493,7 @@ export function mountCodexModal(
         }
         const sectionEl = createEl('section', `nc-codex-section nc-codex-section--${sec.tier}`);
         sectionEl.dataset.codexTier = sec.tier;
-        sectionEl.setAttribute('aria-label', `${sec.title}（${sec.entries.length} 种）`);
+        safeSetAttr(sectionEl, 'aria-label', `${sec.title}（${sec.entries.length} 种）`);
 
         const headEl = createEl('div', 'nc-codex-section-head');
         const titleRowEl = createEl('div', 'nc-codex-section-title-row');
@@ -2499,7 +2512,7 @@ export function mountCodexModal(
           );
           toggleBtn.type = 'button';
           toggleBtn.dataset.toggleUndiscovered = '1';
-          toggleBtn.setAttribute('aria-expanded', String(!hideUndiscoveredCards));
+          safeSetAttr(toggleBtn, 'aria-expanded', String(!hideUndiscoveredCards));
           toggleBtn.title = hideUndiscoveredCards
             ? '展开尚未遭遇的夜雾兽影，查看其栖息层数与族系五行'
             : '暂先折叠尚未遭遇的夜雾兽影，聚焦已结契与曾遭遇目标';

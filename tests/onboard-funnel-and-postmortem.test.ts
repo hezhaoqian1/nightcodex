@@ -6889,6 +6889,43 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       }
     }
   });
+
+  it('[313fcf15 P2-1] summarizeOnboardingFunnel & formatOnboardingFunnelMarkdown ignore Array.prototype[0] when all 14 steps are completed (missingSteps = [])', () => {
+    const hadProto0 = Object.prototype.hasOwnProperty.call(Array.prototype, 0);
+    const prevProto0 = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+    try {
+      let fullFunnel: OnboardingFunnelState = {
+        ...createEmptyOnboardingFunnel(),
+        startedAtMs: 1_000,
+        runsObserved: 2,
+      };
+      ONBOARDING_FUNNEL_STEPS.forEach((stepId, idx) => {
+        fullFunnel = recordFunnelMilestone(fullFunnel, stepId, {
+          nowMs: 1_000 + (idx + 1) * 100,
+          floor: 1,
+          stepsTaken: idx + 1,
+        });
+      });
+
+      Object.defineProperty(Array.prototype, 0, {
+        value: Symbol('polluted_step'),
+        configurable: true,
+        writable: true,
+      });
+
+      const report = summarizeOnboardingFunnel(fullFunnel);
+      expect(report.completedCount).toBe(14);
+      expect(report.missingSteps.length).toBe(0);
+      expect(report.firstMissingStep).toBeNull();
+      expect(() => formatOnboardingFunnelMarkdown(fullFunnel)).not.toThrow();
+    } finally {
+      if (hadProto0 && prevProto0) {
+        Object.defineProperty(Array.prototype, 0, prevProto0);
+      } else {
+        delete (Array.prototype as unknown as Record<number, unknown>)[0];
+      }
+    }
+  });
 });
 
 // =============================================================================

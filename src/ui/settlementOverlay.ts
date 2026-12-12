@@ -215,16 +215,21 @@ export function formatBaseCampBtnTooltip(params: {
   readonly hasNewUnlocks: boolean;
   readonly hasNewlyBound: boolean;
 }): string {
-  if (params.isPreview) {
+  const rec = isPlainRecord(params) ? params : null;
+  const isPreview = rec !== null && getOwnProp(rec, 'isPreview') === true;
+  const hasBaseCamp = rec !== null && getOwnProp(rec, 'hasBaseCamp') === true;
+  const hasNewUnlocks = rec !== null && getOwnProp(rec, 'hasNewUnlocks') === true;
+  const hasNewlyBound = rec !== null && getOwnProp(rec, 'hasNewlyBound') === true;
+  if (isPreview) {
     return '预览模式不可返回归灯据点；切换正式存档后可在此整备阵容、遗物与难度。';
   }
-  if (!params.hasBaseCamp) {
+  if (!hasBaseCamp) {
     return '返回归灯据点整备出征阵容与遗物 [B]';
   }
-  if (params.hasNewUnlocks) {
+  if (hasNewUnlocks) {
     return '本局已解锁新内容，按 [B] 返回归灯据点即可更换首发夜兽、搭配起始遗物或切换难度。';
   }
-  if (params.hasNewlyBound) {
+  if (hasNewlyBound) {
     return '本局新入谱夜兽与永久兽谱共鸣已保留，按 [B] 返回归灯据点可调整首发阵容与起始遗物。';
   }
   return '按 [B] 返回归灯据点，保留全部永久兽谱共鸣，可自由调整首发阵容、起始遗物与夜行难度。';
@@ -235,13 +240,17 @@ export function formatRestartBtnTooltip(params: {
   readonly hasRestartHandler: boolean;
   readonly hasBaseCamp: boolean;
 }): string {
-  if (params.isPreview) {
+  const rec = isPlainRecord(params) ? params : null;
+  const isPreview = rec !== null && getOwnProp(rec, 'isPreview') === true;
+  const hasRestartHandler = rec !== null && getOwnProp(rec, 'hasRestartHandler') === true;
+  const hasBaseCamp = rec !== null && getOwnProp(rec, 'hasBaseCamp') === true;
+  if (isPreview) {
     return '预览模式结算展示，不支持直接重开；切换正式存档后可按 [R] 开启新夜。';
   }
-  if (!params.hasRestartHandler) {
+  if (!hasRestartHandler) {
     return '当前未接入快速再潜入口，暂不可重开。';
   }
-  if (params.hasBaseCamp) {
+  if (hasBaseCamp) {
     return '按 [R] 保留当前首发阵容与起始配置，携永久兽谱共鸣立刻开启新一夜潜行。';
   }
   return '按 [R] 携永久兽谱共鸣立刻开启新一夜潜行。';
@@ -253,10 +262,21 @@ export function formatCodexBtnTooltip(params: {
   readonly totalSpecies: number;
   readonly bonusLabel: string;
 }): string {
-  if (params.codexHidden) {
+  const rec = isPlainRecord(params) ? params : null;
+  const codexHidden = rec === null || getOwnProp(rec, 'codexHidden') === true;
+  if (codexHidden) {
     return '按 [C] 打开兽谱查看收录进度与结契条件。';
   }
-  return `按 [C] 翻阅兽谱（当前已结契 ${params.boundCount}/${params.totalSpecies} · 永久共鸣 ${params.bonusLabel}）：查看新入谱夜兽、尚缺异兽出没层数与结契条件，以及永久生命、攻击、防御加成（上限 +10%）。`;
+  const boundCount = safeBoundedInt(getOwnProp(rec, 'boundCount'), 0, MAX_CODEX_COUNT, 0);
+  const totalSpecies = Math.max(
+    1,
+    safeBoundedInt(getOwnProp(rec, 'totalSpecies'), 1, MAX_CODEX_COUNT, 1),
+  );
+  const rawBonusLabel = getOwnProp(rec, 'bonusLabel');
+  const cleanedBonus =
+    typeof rawBonusLabel === 'string' ? sanitizeControlChars(rawBonusLabel).trim() : '';
+  const bonusLabel = cleanedBonus.length > 0 ? cleanedBonus : '+0%';
+  return `按 [C] 翻阅兽谱（当前已结契 ${boundCount}/${totalSpecies} · 永久共鸣 ${bonusLabel}）：查看新入谱夜兽、尚缺异兽出没层数与结契条件，以及永久生命、攻击、防御加成（上限 +10%）。`;
 }
 
 function getHiDpiRatio(): number {

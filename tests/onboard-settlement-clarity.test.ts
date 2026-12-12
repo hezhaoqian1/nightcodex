@@ -16,7 +16,12 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import { createRun, type RunState } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
-import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
+import {
+  formatBaseCampBtnTooltip,
+  formatCodexBtnTooltip,
+  formatRestartBtnTooltip,
+  mountSettlementOverlay,
+} from '../src/ui/settlementOverlay';
 import type { CodexView, SettlementView } from '../src/ui/viewModel';
 
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
@@ -1417,5 +1422,45 @@ describe('W19-HubModals: Settlement Action CTA Tooltips, ARIA Labels & Minimal-M
     expect(String(codexBtn.title)).toContain('[C]');
 
     expect(() => overlay.destroy()).not.toThrow();
+  });
+
+  it('[313fcf15 P1-1] sanitizes null/undefined/Symbol/NaN/1e25/control-char inputs on exported tooltip formatters without throwing or leaking raw strings', () => {
+    expect(() => formatBaseCampBtnTooltip(null as never)).not.toThrow();
+    expect(() => formatBaseCampBtnTooltip(undefined as never)).not.toThrow();
+    expect(() =>
+      formatBaseCampBtnTooltip({
+        isPreview: Symbol('p') as unknown as boolean,
+        hasBaseCamp: Symbol('b') as unknown as boolean,
+        hasNewUnlocks: Symbol('u') as unknown as boolean,
+        hasNewlyBound: Symbol('n') as unknown as boolean,
+      }),
+    ).not.toThrow();
+    expect(() => formatRestartBtnTooltip(null as never)).not.toThrow();
+    expect(() => formatRestartBtnTooltip(undefined as never)).not.toThrow();
+    expect(() => formatCodexBtnTooltip(null as never)).not.toThrow();
+    expect(() => formatCodexBtnTooltip(undefined as never)).not.toThrow();
+
+    const symCodexTip = formatCodexBtnTooltip({
+      codexHidden: false,
+      boundCount: Symbol('b') as unknown as number,
+      totalSpecies: Symbol('t') as unknown as number,
+      bonusLabel: Symbol('l') as unknown as string,
+    });
+    expect(symCodexTip).toContain('0/1');
+    expect(symCodexTip).toContain('+0%');
+    assertCleanCopy(symCodexTip, 'P1-1 Symbol codex tooltip');
+
+    const badNumTip = formatCodexBtnTooltip({
+      codexHidden: false,
+      boundCount: Number.NaN,
+      totalSpecies: 1e25,
+      bonusLabel: '\u0000\u001f',
+    });
+    expect(badNumTip).not.toContain('NaN');
+    expect(badNumTip).not.toContain('1e+25');
+    expect(badNumTip).not.toMatch(/[\u0000-\u001f]/);
+    expect(badNumTip).toContain('0/9999');
+    expect(badNumTip).toContain('+0%');
+    assertCleanCopy(badNumTip, 'P1-1 NaN/1e25/ctrl codex tooltip');
   });
 });

@@ -2852,4 +2852,143 @@ describe('[d47222b2 P1-4] codexModal minimal mock DOM & absent global DOM constr
       }
     }
   });
+
+  it('[313fcf15 P2-2 / P2-3] survives bare mock DOM lacking setAttribute & replaceChildren and drains grid/detail children on re-render and destroy', () => {
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of DOM_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      value: string;
+      placeholder: string;
+      className: string;
+      textContent: string;
+      width: number;
+      height: number;
+      parentNode: BareEl | null;
+      readonly dataset: Record<string, string | undefined>;
+      readonly children: BareEl[];
+      appendChild(child: BareEl): BareEl;
+      removeChild(child: BareEl): BareEl;
+      addEventListener(): void;
+      removeEventListener(): void;
+      findByClass(cls: string): BareEl | null;
+    }
+
+    const createBareEl = (tag: string): BareEl => {
+      const el: BareEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        value: '',
+        placeholder: '',
+        className: '',
+        textContent: '',
+        width: 0,
+        height: 0,
+        parentNode: null,
+        dataset: {},
+        children: [],
+        appendChild(child: BareEl): BareEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareEl): BareEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        findByClass(cls: string): BareEl | null {
+          if (el.className.split(/\s+/).includes(cls)) return el;
+          for (const c of el.children) {
+            const f = c.findByClass(cls);
+            if (f) return f;
+          }
+          return null;
+        },
+      };
+      return el;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node', 'HTMLCanvasElement'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const modal = mountCodexModal(host as unknown as HTMLElement, undefined, {
+        persistSkipState: false,
+      });
+      const codexA = makeSampleCodex({
+        totalSpecies: 2,
+        discoveredCount: 2,
+        boundSpeciesCount: 1,
+        entries: [
+          makeSampleEntry({ speciesId: 'bare_a', name: '甲兽', discovered: true, boundCount: 1 }),
+          makeSampleEntry({ speciesId: 'bare_b', name: '乙兽', discovered: true, boundCount: 0 }),
+        ],
+      });
+      const codexB = makeSampleCodex({
+        totalSpecies: 1,
+        discoveredCount: 1,
+        boundSpeciesCount: 1,
+        entries: [
+          makeSampleEntry({ speciesId: 'bare_a', name: '甲兽', discovered: true, boundCount: 2 }),
+        ],
+      });
+
+      expect(() => modal.open(codexA)).not.toThrow();
+      const gridEl = host.findByClass('nc-codex-grid-pane')!.children[0]!;
+      const detailEl = host.findByClass('nc-codex-detail-pane')!;
+      const detailCountAfterA = detailEl.children.length;
+      const gridCountAfterA = gridEl.children.length;
+      expect(detailCountAfterA).toBeGreaterThan(0);
+      expect(gridCountAfterA).toBeGreaterThan(0);
+
+      expect(() => modal.update(codexB)).not.toThrow();
+      // Without draining via removeChild, children would accumulate instead of being replaced
+      expect(detailEl.children.length).toBeLessThanOrEqual(detailCountAfterA + 1);
+      expect(gridEl.children.length).toBe(1);
+
+      expect(() => modal.destroy()).not.toThrow();
+      expect(gridEl.children.length).toBe(0);
+      expect(detailEl.children.length).toBe(0);
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    }
+  });
 });
