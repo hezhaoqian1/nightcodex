@@ -2425,7 +2425,7 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
         return { state, snapshot };
       }
 
-      it('Priority 0.5 charging Boss (shield_break): skips active rowTarget=back strip_shield when back add is alive', () => {
+      it('Priority 0.5 charging Boss (shield_break): guides [Tab] lock (highlightAction=null) for active rowTarget=back strip_shield when back add is alive and fails closed when bindingView is null', () => {
         const scenario = buildBossStripScenario({
           activeHasBackStrip: true,
           benchHasBackStrip: false,
@@ -2437,7 +2437,20 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
           'Priority 0.5 active back-row strip_shield',
         );
         expect(hint.stepTag).toBe('蓄力打断');
-        expect(hint.text).not.toContain('越排裂盾箭');
+        expect(hint.highlightAction).toBeNull();
+        expect(hint.text).toContain('先按 [Tab] 锁定镇守');
+        expect(hint.text).toContain('越排裂盾箭');
+
+        const nullBindingSnapshot: UiViewModel = {
+          ...scenario.snapshot,
+          battle: scenario.snapshot.battle ? { ...scenario.snapshot.battle, binding: null } : null,
+        };
+        const nullHint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(scenario.state, nullBindingSnapshot, customPack),
+          'Priority 0.5 active back-row strip_shield null binding',
+        );
+        expect(nullHint.highlightAction).toBeNull();
+        expect(nullHint.text).not.toContain('越排裂盾箭');
       });
 
       it('Priority 0.5 charging Boss (shield_break): skips bench rowTarget=back strip_shield when back add is alive', () => {
@@ -2456,7 +2469,7 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
         expect(hint.text).not.toContain('切出');
       });
 
-      it('Priority 1 intact Boss shield: skips active rowTarget=back strip_shield when back add is alive', () => {
+      it('Priority 1 intact Boss shield: guides [Tab] lock (highlightAction=null) for active rowTarget=back strip_shield when back add is alive and fails closed when bindingView is null', () => {
         const scenario = buildBossStripScenario({
           activeHasBackStrip: true,
           benchHasBackStrip: false,
@@ -2468,8 +2481,20 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
           'Priority 1 active back-row strip_shield',
         );
         expect(hint.stepTag).toBe('镇守破盾');
-        expect(hint.text).not.toContain('越排裂盾箭');
         expect(hint.highlightAction).toBeNull();
+        expect(hint.text).toContain('先按 [Tab] 锁定镇守');
+        expect(hint.text).toContain('越排裂盾箭');
+
+        const nullBindingSnapshot: UiViewModel = {
+          ...scenario.snapshot,
+          battle: scenario.snapshot.battle ? { ...scenario.snapshot.battle, binding: null } : null,
+        };
+        const nullHint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(scenario.state, nullBindingSnapshot, customPack),
+          'Priority 1 active back-row strip_shield null binding',
+        );
+        expect(nullHint.highlightAction).toBeNull();
+        expect(nullHint.text).not.toContain('越排裂盾箭');
       });
 
       it('Priority 1 intact Boss shield: skips bench rowTarget=back strip_shield when back add is alive', () => {
