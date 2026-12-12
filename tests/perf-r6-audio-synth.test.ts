@@ -2341,6 +2341,120 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       expect(f.connections.size).toBe(0);
     }
   });
+
+  it('R24-2 (P1): re-entrant stopAllSfx() or dispose() during trackVoice() source.onended binding never binds onended onto subsequent disposed sources', () => {
+    // Case A: s0.onended setter triggers stopAllSfx() (this.disposed stays false, voice.disposed flips true)
+    const ctxStop = new TestAudioContext(48000, 1.0);
+    const audioStop = new NightcodexAudio({ createContext: () => ctxStop.asAudioContext() });
+    expect(audioStop.unlock()).toBe(true);
+    const stopInternals = viewInternals(audioStop);
+
+    const origCreateOsc = ctxStop.createOscillator.bind(ctxStop);
+    let createdOscIdx = 0;
+    let s1OnendedSets = 0;
+    let triggeredStopAll = false;
+    ctxStop.createOscillator = () => {
+      const osc = origCreateOsc();
+      const idx = createdOscIdx;
+      createdOscIdx += 1;
+      if (idx === 0) {
+        let backing: (() => void) | null = null;
+        Object.defineProperty(osc, 'onended', {
+          get: () => backing,
+          set: (fn: (() => void) | null) => {
+            backing = fn;
+            if (fn !== null && !triggeredStopAll) {
+              triggeredStopAll = true;
+              audioStop.stopAllSfx();
+            }
+          },
+          configurable: true,
+        });
+      } else if (idx === 1) {
+        let backing: (() => void) | null = null;
+        Object.defineProperty(osc, 'onended', {
+          get: () => backing,
+          set: (fn: (() => void) | null) => {
+            if (fn !== null) {
+              s1OnendedSets += 1;
+            }
+            backing = fn;
+          },
+          configurable: true,
+        });
+      }
+      return osc;
+    };
+
+    expect(audioStop.playCue('unit-defeat')).toBe(true);
+    expect(triggeredStopAll).toBe(true);
+    expect(stopInternals.activeVoices.size).toBe(0);
+    expect(
+      s1OnendedSets,
+      'R24-2 Case A: trackVoice must stop binding onended to s1 after re-entrant stopAllSfx() disposed voice',
+    ).toBe(0);
+    for (const s of ctxStop.sources) {
+      expect(s.onended, 'R24-2 Case A: zero leaked onended closures after re-entrant stopAllSfx()').toBeNull();
+      expect(s.connections.size).toBe(0);
+    }
+    audioStop.dispose();
+
+    // Case B: s0.onended setter triggers audio.dispose() (both this.disposed and voice.disposed flip true)
+    const ctxDisp = new TestAudioContext(48000, 1.0);
+    const audioDisp = new NightcodexAudio({ createContext: () => ctxDisp.asAudioContext() });
+    expect(audioDisp.unlock()).toBe(true);
+    const dispInternals = viewInternals(audioDisp);
+
+    const origCreateOsc2 = ctxDisp.createOscillator.bind(ctxDisp);
+    let createdOscIdx2 = 0;
+    let s1OnendedSets2 = 0;
+    let triggeredDispose = false;
+    ctxDisp.createOscillator = () => {
+      const osc = origCreateOsc2();
+      const idx = createdOscIdx2;
+      createdOscIdx2 += 1;
+      if (idx === 0) {
+        let backing: (() => void) | null = null;
+        Object.defineProperty(osc, 'onended', {
+          get: () => backing,
+          set: (fn: (() => void) | null) => {
+            backing = fn;
+            if (fn !== null && !triggeredDispose) {
+              triggeredDispose = true;
+              audioDisp.dispose();
+            }
+          },
+          configurable: true,
+        });
+      } else if (idx === 1) {
+        let backing: (() => void) | null = null;
+        Object.defineProperty(osc, 'onended', {
+          get: () => backing,
+          set: (fn: (() => void) | null) => {
+            if (fn !== null) {
+              s1OnendedSets2 += 1;
+            }
+            backing = fn;
+          },
+          configurable: true,
+        });
+      }
+      return osc;
+    };
+
+    expect(audioDisp.playCue('unit-defeat')).toBe(false);
+    expect(triggeredDispose).toBe(true);
+    expect(dispInternals.activeVoices.size).toBe(0);
+    expect(dispInternals.staticSfxFilterInUse!.size).toBe(0);
+    expect(
+      s1OnendedSets2,
+      'R24-2 Case B: trackVoice must not mutate s1.onended after re-entrant audio.dispose()',
+    ).toBe(0);
+    for (const s of ctxDisp.sources) {
+      expect(s.onended, 'R24-2 Case B: zero leaked onended closures after re-entrant dispose()').toBeNull();
+      expect(s.connections.size).toBe(0);
+    }
+  });
 });
 
 // =============================================================================

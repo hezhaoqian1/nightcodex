@@ -1379,6 +1379,50 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
         });
         const shortResult = entry.invoke(shortHarness.resources);
         assertVoiceSpecCompliance(shortHarness, shortResult, entry.maxPeakGain);
+
+        // R24-3: sub-1ms buffers must skip noise allocation entirely; 2ms buffers must keep envelopes <= start + dur
+        const sub1msHarness = createHarness({
+          whiteNoiseDurationSec: 0.0005,
+          pinkNoiseDurationSec: 0.0005,
+          startTimeSec: 0.25,
+        });
+        const sub1msResult = entry.invoke(sub1msHarness.resources);
+        assertVoiceSpecCompliance(sub1msHarness, sub1msResult, entry.maxPeakGain);
+        expect(
+          sub1msHarness.ctx.createdBufferSources,
+          `${entry.name} R24-3: sub-1ms noise buffers must allocate 0 buffer sources`,
+        ).toHaveLength(0);
+
+        const twoMsHarness = createHarness({
+          whiteNoiseDurationSec: 0.002,
+          pinkNoiseDurationSec: 0.002,
+          startTimeSec: 0.25,
+        });
+        const twoMsResult = entry.invoke(twoMsHarness.resources);
+        assertVoiceSpecCompliance(twoMsHarness, twoMsResult, entry.maxPeakGain);
+        for (const bufSrc of twoMsHarness.ctx.createdBufferSources) {
+          const bufEnd = (bufSrc.startTime ?? 0.25) + (bufSrc.startDuration ?? 0.002) + 1e-6;
+          for (const target of bufSrc.connections) {
+            if (target instanceof MockBiquadFilterNode) {
+              for (const ev of target.frequency.events) {
+                expect(
+                  ev.time,
+                  `${entry.name} R24-3: 2ms buffer filter sweep must not exceed buffer end`,
+                ).toBeLessThanOrEqual(bufEnd);
+              }
+              for (const gainTarget of target.connections) {
+                if (gainTarget instanceof MockGainNode) {
+                  for (const ev of gainTarget.gain.events) {
+                    expect(
+                      ev.time,
+                      `${entry.name} R24-3: 2ms buffer gain ramp must not exceed buffer end`,
+                    ).toBeLessThanOrEqual(bufEnd);
+                  }
+                }
+              }
+            }
+          }
+        }
       });
 
       it(`${entry.name}: sanitizes non-finite gainScale, -0, startTimeSec, and extreme rng values safely`, () => {
@@ -4549,7 +4593,9 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
         for (const badScale of extremeGainScales) {
           const h = createStandaloneHarness();
           const res = builder.invoke(h, 0.1, { gainScale: badScale });
-          assertStandaloneVoiceCompliance(h, 0.1, res, 0.28 * 1.5);
+          const strictCap =
+            Number.isFinite(badScale) && badScale <= 0 ? 0.28 * 0.08 : 0.28;
+          assertStandaloneVoiceCompliance(h, 0.1, res, strictCap);
         }
         for (const badBuf of unusableNoiseBufs) {
           const h = createStandaloneHarness({ noiseBuffer: badBuf });

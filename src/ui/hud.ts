@@ -585,6 +585,25 @@ function isHudButtonElementLike(value: unknown): value is HTMLButtonElement {
   return false;
 }
 
+function hasCssClassToken(rawClass: string, token: string): boolean {
+  const tokenLen = token.length;
+  const rawLen = rawClass.length;
+  if (tokenLen === 0 || rawLen < tokenLen) {
+    return false;
+  }
+  let idx = rawClass.indexOf(token);
+  while (idx !== -1) {
+    const startOk = idx === 0 || rawClass.charCodeAt(idx - 1) <= 32;
+    const endIdx = idx + tokenLen;
+    const endOk = endIdx === rawLen || rawClass.charCodeAt(endIdx) <= 32;
+    if (startOk && endOk) {
+      return true;
+    }
+    idx = rawClass.indexOf(token, idx + 1);
+  }
+  return false;
+}
+
 function hasHudCssClassSafe(el: unknown, token: string): boolean {
   if (el === null || el === undefined || typeof el !== 'object') {
     return false;
@@ -597,7 +616,7 @@ function hasHudCssClassSafe(el: unknown, token: string): boolean {
   try {
     const rawClass = (el as { readonly className?: unknown }).className;
     if (typeof rawClass === 'string' && rawClass.length > 0) {
-      return rawClass.split(/\s+/).includes(token);
+      return hasCssClassToken(rawClass, token);
     }
   } catch {
     // Ignore hostile className.
@@ -605,18 +624,84 @@ function hasHudCssClassSafe(el: unknown, token: string): boolean {
   return false;
 }
 
+function isHudDomElementLikeSafe(value: unknown): boolean {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    const candidate = value as {
+      readonly tagName?: unknown;
+      readonly nodeType?: unknown;
+      readonly className?: unknown;
+    };
+    if (
+      (typeof candidate.tagName === 'string' && candidate.tagName.length > 0) ||
+      candidate.nodeType === 1 ||
+      typeof candidate.className === 'string'
+    ) {
+      return true;
+    }
+  } catch {
+    // Hostile DOM-like getter -> treat conservatively as DOM-like so containment is enforced.
+    return true;
+  }
+  try {
+    if (typeof Element === 'function' && value instanceof Element) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm Element[Symbol.hasInstance].
+  }
+  try {
+    if (typeof HTMLElement === 'function' && value instanceof HTMLElement) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm HTMLElement[Symbol.hasInstance].
+  }
+  return false;
+}
+
+function hasCleanAbsentParent(value: unknown): boolean {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    const rec = value as { readonly parentElement?: unknown; readonly parentNode?: unknown };
+    const parentEl = rec.parentElement;
+    if (parentEl !== null && parentEl !== undefined) {
+      return false;
+    }
+    const parentNode = rec.parentNode;
+    if (parentNode !== null && parentNode !== undefined) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isValidHudBadgeClosestMatch(
   partyStrip: HTMLElement,
   closestHost: unknown,
   matched: unknown,
+  badgeClass: string,
 ): boolean {
   if (matched === null || matched === undefined || matched === partyStrip || typeof matched !== 'object') {
     return false;
   }
+  if (isHudDomElementLikeSafe(matched)) {
+    return hasHudCssClassSafe(matched, badgeClass) && isTargetContainedIn(partyStrip, matched as EventTarget);
+  }
   if (isTargetContainedIn(partyStrip, matched as EventTarget)) {
     return true;
   }
-  return getHudParentNodeSafe(matched) === null && getHudParentNodeSafe(closestHost) === null;
+  return (
+    !isHudDomElementLikeSafe(closestHost) &&
+    hasCleanAbsentParent(matched) &&
+    hasCleanAbsentParent(closestHost)
+  );
 }
 
 function findHudAncestorWithDataAttr(
@@ -658,7 +743,7 @@ function findHudAncestorWithDataAttr(
     hops += 1;
   }
   if (matchedInWalk !== null) {
-    return hitBoundary || isTargetContainedIn(boundary, matchedInWalk as EventTarget)
+    return hitBoundary || (hops >= 64 && isTargetContainedIn(boundary, matchedInWalk as EventTarget))
       ? (matchedInWalk as HTMLElement)
       : null;
   }
@@ -1733,10 +1818,16 @@ function hasElementClass(el: HTMLElement, token: string): boolean {
   if (token.length === 0) {
     return false;
   }
-  if (hasFullClassList(el)) {
-    return el.classList.contains(token);
+  const cl = el.classList;
+  if (
+    cl != null &&
+    typeof cl.contains === 'function' &&
+    typeof cl.add === 'function' &&
+    typeof cl.remove === 'function'
+  ) {
+    return cl.contains(token);
   }
-  return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
+  return typeof el.className === 'string' && hasCssClassToken(el.className, token);
 }
 
 function setElementClass(el: HTMLElement, token: string, enabled: boolean): void {
@@ -7400,7 +7491,7 @@ export function mountHud(
       hops += 1;
     }
     if (matchedBadgeInWalk !== null) {
-      return hitBoundary || isTargetContainedIn(partyStrip, matchedBadgeInWalk as EventTarget);
+      return hitBoundary || (hops >= 64 && isTargetContainedIn(partyStrip, matchedBadgeInWalk as EventTarget));
     }
     if (!hitBoundary && firstElementForClosest !== null) {
       try {
@@ -7410,14 +7501,14 @@ export function mountHud(
             firstElementForClosest,
             '.nc-eot-badge',
           );
-          if (isValidHudBadgeClosestMatch(partyStrip, firstElementForClosest, eot)) {
+          if (isValidHudBadgeClosestMatch(partyStrip, firstElementForClosest, eot, 'nc-eot-badge')) {
             return true;
           }
           const sw = (closestFn as (sel: string) => unknown).call(
             firstElementForClosest,
             '.nc-switch-badge',
           );
-          if (isValidHudBadgeClosestMatch(partyStrip, firstElementForClosest, sw)) {
+          if (isValidHudBadgeClosestMatch(partyStrip, firstElementForClosest, sw, 'nc-switch-badge')) {
             return true;
           }
         }

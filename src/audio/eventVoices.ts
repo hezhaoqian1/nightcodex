@@ -774,7 +774,7 @@ function scheduleFilteredNoiseLayer(
 
   const bufDur = config.buffer.duration;
   const duration = Math.min(desiredDur, bufDur);
-  if (duration <= 0) {
+  if (duration < MIN_STANDALONE_NOISE_SEC) {
     return tStart;
   }
 
@@ -786,38 +786,13 @@ function scheduleFilteredNoiseLayer(
   sources.push(source);
   source.buffer = config.buffer;
 
-  const isStaticDirectToDest =
-    config.output === resources.dest &&
-    config.bpMidHz === undefined &&
-    config.bpEndHz === undefined;
-  const safeAtk = Math.min(rawAtk, Math.max(0.001, duration * 0.35));
-  const safeDec = Math.max(0.002, Math.min(rawDec, duration - safeAtk));
-  const envEnd = tStart + safeAtk + safeDec;
+  const safeAtk = Math.min(rawAtk, Math.max(0.0005, duration * 0.35));
+  const safeDec = Math.max(0.0005, Math.min(rawDec, duration - safeAtk));
+  const envEnd = Math.min(tStart + duration, tStart + safeAtk + safeDec);
   const safePeak = Math.max(
     MIN_EXP_GAIN * 2,
     Number.isFinite(config.peakGain) ? config.peakGain : MIN_EXP_GAIN * 2,
   );
-
-  if (isStaticDirectToDest) {
-    const staticFilter = createResourceStaticOutputFilter(
-      resources,
-      config.filterType ?? 'bandpass',
-      config.bpStartHz,
-      config.q,
-      tStart,
-    );
-    const gainNode = ctx.createGain();
-    nodes.push(gainNode);
-    gainNode.gain.value = MIN_EXP_GAIN;
-    setParamValue(gainNode.gain, MIN_EXP_GAIN, tStart);
-    linearRampParam(gainNode.gain, safePeak, tStart + safeAtk);
-    expRampParam(gainNode.gain, MIN_EXP_GAIN, envEnd);
-
-    source.connect(gainNode);
-    gainNode.connect(staticFilter);
-    source.start(tStart, offset, duration);
-    return tStart + duration;
-  }
 
   const filter = createTrackedFilter(
     ctx,
@@ -832,16 +807,24 @@ function scheduleFilteredNoiseLayer(
     config.bpMidHz !== undefined &&
     config.bpMidTimeOffsetSec !== undefined &&
     Number.isFinite(config.bpMidTimeOffsetSec) &&
-    config.bpMidTimeOffsetSec > 0.002
+    config.bpMidTimeOffsetSec > 0.002 &&
+    duration > 0.001
   ) {
-    const midTime = tStart + Math.min(config.bpMidTimeOffsetSec, Math.max(0.003, duration * 0.5));
-    expRampParam(filter.frequency, sanitizeFrequency(config.bpMidHz, ctx.sampleRate), midTime);
-    if (config.bpEndHz !== undefined && envEnd > midTime + 0.002) {
-      expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), envEnd);
+    const midTime = Math.min(
+      tStart + duration,
+      tStart + Math.min(config.bpMidTimeOffsetSec, Math.max(0.0005, duration * 0.5)),
+    );
+    if (midTime > tStart + 0.0004) {
+      expRampParam(filter.frequency, sanitizeFrequency(config.bpMidHz, ctx.sampleRate), midTime);
+      if (config.bpEndHz !== undefined && envEnd > midTime + 0.0004) {
+        expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), envEnd);
+      }
     }
   } else if (config.bpEndHz !== undefined) {
-    const sweepEnd = Math.max(tStart + 0.003, envEnd);
-    expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), sweepEnd);
+    const sweepEnd = Math.min(tStart + duration, Math.max(tStart + 0.0005, envEnd));
+    if (sweepEnd > tStart + 0.0004) {
+      expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), sweepEnd);
+    }
   }
 
   const gainNode = ctx.createGain();
