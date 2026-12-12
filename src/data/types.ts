@@ -166,6 +166,7 @@ export interface RelicDef {
   readonly name: string;
   readonly category: RelicCategory;
   readonly rarity: Exclude<Rarity, 'boss'>;
+  /** 遗物标签：仅 `RELIC_SYNERGY_TAGS` 8 项规范共鸣标签（`corrode`/`ember`/`echo`/`seal`/`bond`/`breaker`/`sustain`/`burst`）参与 `src/sim/battle/relicSynergy.ts` 2/3 件共鸣触发；其余标签均为策划分类元数据（非战斗数值字段）。 */
   readonly synergyTags: readonly string[];
   readonly benefit: RelicModifier;
   readonly drawback: RelicModifier;
