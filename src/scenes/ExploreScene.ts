@@ -256,6 +256,7 @@ import {
 import {
   mountSettlementOverlay,
   type SettlementOverlayController,
+  type SettlementSaveState,
 } from '../ui/settlementOverlay';
 import {
   mountShrineOfferModal,
@@ -10733,6 +10734,18 @@ export class ExploreScene extends Phaser.Scene {
         ? undefined
         : (this.metaProgress?.lastRunUnlocks ?? []).map((u) => u.title);
       const replayStatus = this.getCurrentRunReplayStatus();
+      const settlementSaveState: SettlementSaveState | undefined = this.isPreview
+        ? undefined
+        : this.isIsolatedBootMode
+          ? 'isolated'
+          : this.pendingTerminalSettlementBaseline !== null ||
+              this.saveWriteFailed ||
+              this.settlementCleanupBlocked ||
+              this.settlementMetaBlocked
+            ? 'write_failed'
+            : this.metaProtected || !this.persistMeta
+              ? 'meta_protected'
+              : 'saved';
       this.settlementOverlay?.update(
         this.currentVm.settlement,
         this.currentVm.codex,
@@ -10741,6 +10754,10 @@ export class ExploreScene extends Phaser.Scene {
           reducedMotion: this.reducedMotion,
           canExportReplay: replayStatus.available,
           replayFrameCount: replayStatus.frameCount,
+          ...(!this.isPreview && !this.isIsolatedBootMode
+            ? { activeSaveSlotId: this.activeSaveSlotId }
+            : {}),
+          ...(settlementSaveState !== undefined ? { settlementSaveState } : {}),
           ...(unlockNoticeTitles !== undefined ? { unlockNoticeTitles } : {}),
         },
       );

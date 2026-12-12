@@ -1938,6 +1938,116 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     modal.destroy();
   });
 
+  it('[Stage 14.1] SettlementOverlay surfaces truthful save-state warnings and non-default slot 2/3 archive attribution while keeping slot 1 and preview byte-identical', () => {
+    const env = installEnv('');
+    const overlay = mountSettlementOverlay(env.root as unknown as HTMLElement, {
+      onRestartRun: () => {},
+      onReturnToBaseCamp: () => {},
+    });
+    const victoryView = makeSettlementView();
+    const defeatView: SettlementView = { ...victoryView, outcome: 'defeat', floorReached: 3 };
+    const codexView = makeCodexView();
+
+    // 1. Default / Slot 0 stays 100% legacy byte-identical
+    overlay.update(victoryView, codexView, false, {
+      reducedMotion: true,
+      activeSaveSlotId: 0,
+      settlementSaveState: 'saved',
+    });
+    const badgeEl = env.root.findOne((el) => el.hasClass('nc-settlement-badge'))!;
+    const subtitleEl = env.root.findOne((el) => el.hasClass('nc-settlement-subtitle'))!;
+    expect(badgeEl.textContent).toBe('◆ 凯旋归夜');
+    expect(subtitleEl.textContent).toBe('所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。');
+
+    // 2. Slot 2 live saved victory & defeat show explicit 档位 2 attribution
+    overlay.update(victoryView, codexView, false, {
+      reducedMotion: true,
+      activeSaveSlotId: 1,
+      settlementSaveState: 'saved',
+    });
+    expect(badgeEl.textContent).toBe('◆ 凯旋归夜 · 档位 2');
+    expect(subtitleEl.textContent).toBe(
+      '所有兽谱收录与全局共鸣已永久刻录至档位 2，可继续下潜补齐余下异兽。',
+    );
+
+    overlay.update(defeatView, codexView, false, {
+      reducedMotion: true,
+      activeSaveSlotId: 2,
+      settlementSaveState: 'saved',
+    });
+    expect(badgeEl.textContent).toBe('夜行止步 · 档位 3');
+    expect(subtitleEl.textContent).toBe(
+      '你的兽谱收录与全局共鸣已永久保留至档位 3——下一夜开局即继承全部共鸣加成。',
+    );
+
+    // 3. write_failed NEVER falsely claims permanent save; warns honestly with slot tag for Slot 2/3
+    overlay.update(victoryView, codexView, false, {
+      reducedMotion: true,
+      activeSaveSlotId: 1,
+      settlementSaveState: 'write_failed',
+    });
+    expect(badgeEl.textContent).toBe('◆ 凯旋归夜 · 档位 2');
+    expect(subtitleEl.textContent).toContain('▲ 本地存储写入受限（档位 2）');
+    expect(subtitleEl.textContent).toContain('暂勿直接刷新页面');
+    expect(subtitleEl.textContent).not.toContain('已永久刻录');
+
+    // 4. meta_protected warns honestly that local codex was protected
+    overlay.update(victoryView, codexView, false, {
+      reducedMotion: true,
+      activeSaveSlotId: 0,
+      settlementSaveState: 'meta_protected',
+    });
+    expect(badgeEl.textContent).toBe('◆ 凯旋归夜');
+    expect(subtitleEl.textContent).toContain('▲ 原兽谱槽已保护');
+    expect(subtitleEl.textContent).not.toContain('已永久刻录');
+
+    // 5. isolated (?seed=/?fresh=1) omits slot badge and states clearly no local save overwrite
+    overlay.update(victoryView, codexView, false, {
+      reducedMotion: true,
+      activeSaveSlotId: 2,
+      settlementSaveState: 'isolated',
+    });
+    expect(badgeEl.textContent).toBe('◆ 凯旋归夜');
+    expect(subtitleEl.textContent).toContain('隔离试玩模式');
+    expect(subtitleEl.textContent).toContain('不会覆写本地存档');
+
+    // 6. Preview mode suppresses slot badge & live save-state warnings cleanly
+    overlay.update(victoryView, codexView, true, {
+      reducedMotion: true,
+      activeSaveSlotId: 1,
+      settlementSaveState: 'write_failed',
+    });
+    expect(badgeEl.textContent).toBe('◆ 凯旋归夜');
+    expect(subtitleEl.textContent).toBe('所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。');
+
+    overlay.destroy();
+
+    // 7. ExploreScene live wiring: ?seed= isolated terminal state surfaces isolated subtitle (never false permanent-save claim)
+    {
+      const isoEnv = installEnv('?seed=14101');
+      const scene = new ExploreScene();
+      scene.create();
+      try {
+        const priv = scene as unknown as {
+          runState: RunState | null;
+          refreshViewModel: () => void;
+        };
+        expect(priv.runState).not.toBeNull();
+        priv.runState = { ...priv.runState!, phase: 'victory' };
+        priv.refreshViewModel();
+        const liveSubtitle = isoEnv.root.findOne((el) => el.hasClass('nc-settlement-subtitle'))!;
+        const liveBadge = isoEnv.root.findOne((el) => el.hasClass('nc-settlement-badge'))!;
+        expect(liveBadge.textContent).toBe('◆ 凯旋归夜');
+        expect(liveSubtitle.textContent).toContain('隔离试玩模式');
+        expect(liveSubtitle.textContent).toContain('不会覆写本地存档');
+      } finally {
+        scene.dispose();
+        isoEnv.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.3B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

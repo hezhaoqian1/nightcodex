@@ -35,11 +35,15 @@ export interface SettlementOverlayHandlers {
   readonly onUnlockHighlight?: (unlockCount: number) => void;
 }
 
+export type SettlementSaveState = 'saved' | 'write_failed' | 'meta_protected' | 'isolated';
+
 export interface SettlementOverlayUpdateOptions {
   readonly reducedMotion?: boolean;
   readonly unlockNoticeTitles?: readonly string[];
   readonly canExportReplay?: boolean;
   readonly replayFrameCount?: number;
+  readonly activeSaveSlotId?: 0 | 1 | 2;
+  readonly settlementSaveState?: SettlementSaveState;
 }
 
 export interface SettlementOverlayController {
@@ -765,6 +769,21 @@ export function mountSettlementOverlay(
       options.replayFrameCount >= 0
         ? Math.floor(options.replayFrameCount)
         : null;
+    const validSlotId: 0 | 1 | 2 | null =
+      !isPreview &&
+      (options?.activeSaveSlotId === 0 ||
+        options?.activeSaveSlotId === 1 ||
+        options?.activeSaveSlotId === 2)
+        ? options.activeSaveSlotId
+        : null;
+    const saveState: SettlementSaveState =
+      !isPreview &&
+      (options?.settlementSaveState === 'write_failed' ||
+        options?.settlementSaveState === 'meta_protected' ||
+        options?.settlementSaveState === 'isolated' ||
+        options?.settlementSaveState === 'saved')
+        ? options.settlementSaveState
+        : 'saved';
     let signature =
       `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${maxFloor}${SIG_FIELD}${turns}` +
       `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
@@ -772,7 +791,7 @@ export function mountSettlementOverlay(
       `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
       `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}` +
       `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
-      `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${replayVisible ? '1' : '0'}${SIG_FIELD}${replayFrameCount ?? ''}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
+      `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${replayVisible ? '1' : '0'}${SIG_FIELD}${replayFrameCount ?? ''}${SIG_FIELD}${validSlotId ?? ''}${SIG_FIELD}${saveState}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
       `${SIG_GROUP}${carryoverLines.length}`;
     for (let i = 0; i < carryoverLines.length; i += 1) {
       signature += `${SIG_FIELD}${carryoverLines[i]!}`;
@@ -791,15 +810,36 @@ export function mountSettlementOverlay(
     badge.className = isVictory
       ? 'nc-settlement-badge nc-settlement-badge--victory'
       : 'nc-settlement-badge nc-settlement-badge--defeat';
-    badge.textContent = isVictory ? '◆ 凯旋归夜' : '夜行止步';
+    const baseBadge = isVictory ? '◆ 凯旋归夜' : '夜行止步';
+    const nonDefaultSlotNum =
+      !isPreview && saveState !== 'isolated' && (validSlotId === 1 || validSlotId === 2)
+        ? validSlotId + 1
+        : null;
+    badge.textContent =
+      nonDefaultSlotNum !== null ? `${baseBadge} · 档位 ${nonDefaultSlotNum}` : baseBadge;
 
     titleEl.textContent = isVictory
       ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`
       : `止步第 ${floorReached}/${maxFloor} 层${deathCause.length > 0 ? ` · 败于「${deathCause}」` : ''}`;
 
-    subtitleEl.textContent = isVictory
-      ? '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
-      : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
+    if (!isPreview && saveState === 'write_failed') {
+      const slotSuffix = nonDefaultSlotNum !== null ? `（档位 ${nonDefaultSlotNum}）` : '';
+      subtitleEl.textContent = `▲ 本地存储写入受限${slotSuffix}：本局战绩暂存内存，请释放空间或点击左上角保存胶囊重试，暂勿直接刷新页面。`;
+    } else if (!isPreview && saveState === 'meta_protected') {
+      const slotSuffix = nonDefaultSlotNum !== null ? `（档位 ${nonDefaultSlotNum}）` : '';
+      subtitleEl.textContent = `▲ 原兽谱槽已保护${slotSuffix}（未覆写本地兽谱）：可返回据点检查槽位或导出备份码。`;
+    } else if (!isPreview && saveState === 'isolated') {
+      subtitleEl.textContent =
+        '隔离试玩模式（?seed=/?fresh=1）：本局战绩仅作体验展示，不会覆写本地存档。';
+    } else if (nonDefaultSlotNum !== null) {
+      subtitleEl.textContent = isVictory
+        ? `所有兽谱收录与全局共鸣已永久刻录至档位 ${nonDefaultSlotNum}，可继续下潜补齐余下异兽。`
+        : `你的兽谱收录与全局共鸣已永久保留至档位 ${nonDefaultSlotNum}——下一夜开局即继承全部共鸣加成。`;
+    } else {
+      subtitleEl.textContent = isVictory
+        ? '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
+        : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
+    }
 
     floorVal.textContent = `第 ${floorReached}/${maxFloor} 层`;
     floorSub.textContent = `行走 ${turns} 步 · 胜 ${battlesWon} 战`;
