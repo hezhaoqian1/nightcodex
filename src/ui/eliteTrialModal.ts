@@ -111,6 +111,10 @@ const DEFAULT_ELITE_TRIAL_SUBTITLE =
 const EXHAUSTED_RARE_RELIC_BADGE = '秘藏已满';
 const EXHAUSTED_RARE_RELIC_HEADLINE = '秘藏已满 · 常规战后休整';
 const EXHAUSTED_RARE_RELIC_DETAIL = '本局可获遗物已全数收齐，胜出改为常规战后休整。';
+const LEAVE_CARD_SUMMARY =
+  '[2] 暂离保留：不触发精锐试炼战，安全离开并保留试炼坛与小地图印记且不增本层敌意（稍后整备重返此格可按 [E] 折返再战）';
+const LEAVE_FOOTER_SUMMARY =
+  '[0] / [S] / [Esc] 暂离试炼坛：不触发精锐试炼战，安全离开并保留试炼坛且不增本层敌意（稍后整备重返此格可按 [E] 折返再战）';
 
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
@@ -136,10 +140,41 @@ function isFocusableLike(value: unknown): value is FocusableLike {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
+  if (typeof HTMLElement === 'function') {
     return value instanceof HTMLElement;
   }
   return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function safeSetAttr(el: Element | null | undefined, name: string, value: string): void {
+  if (el && typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const prevLen = el.children.length;
+      const child = el.children[prevLen - 1];
+      if (!child) break;
+      el.removeChild(child);
+      if (el.children.length >= prevLen) break;
+    }
+  }
+}
+
+function safeRemoveNode(el: HTMLElement): void {
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+    el.parentNode.removeChild(el);
+  }
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -175,11 +210,15 @@ function safeInt(
   return rounded === 0 ? 0 : rounded;
 }
 
+function sanitizeControlChars(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function sanitizeOptionalCopy(value: unknown, maxLength = MAX_OPTIONAL_COPY_CHARS): string {
   if (typeof value !== 'string') {
     return '';
   }
-  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleaned = sanitizeControlChars(value);
   if (cleaned.length <= maxLength) {
     return cleaned;
   }
@@ -373,9 +412,9 @@ export function mountEliteTrialModal(
 
   const titleId = `nc-elite-trial-title-${nextEliteTrialModalTitleId++}`;
   const dialog = createEl('section', 'nc-elite-trial-card nc-panel-frame');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(dialog, 'role', 'dialog');
+  safeSetAttr(dialog, 'aria-modal', 'true');
+  safeSetAttr(dialog, 'aria-labelledby', titleId);
   dialog.tabIndex = -1;
 
   const eyebrowEl = createEl('span', 'nc-elite-trial-eyebrow', '❖ 精锐试炼坛 · 强敌试炼');
@@ -405,6 +444,8 @@ export function mountEliteTrialModal(
     '[0] / [S] / [Esc] 暂离试炼坛（保留未启，稍后可回）',
   );
   leaveBtn.type = 'button';
+  leaveBtn.title = LEAVE_FOOTER_SUMMARY;
+  safeSetAttr(leaveBtn, 'aria-label', LEAVE_FOOTER_SUMMARY);
   dialog.appendChild(leaveBtn);
 
   backdrop.appendChild(dialog);
@@ -420,7 +461,7 @@ export function mountEliteTrialModal(
     if (destroyed || !openState) {
       return;
     }
-    leaveBtn.blur();
+    leaveBtn.blur?.();
     invokeChoice('leave');
   };
 
@@ -606,7 +647,7 @@ export function mountEliteTrialModal(
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
 
-  leaveBtn.addEventListener('click', onLeaveClick);
+  leaveBtn.addEventListener?.('click', onLeaveClick);
   container.appendChild(backdrop);
 
   function bindOptionClick(btn: HTMLButtonElement, choice: EliteTrialChoice): void {
@@ -614,12 +655,12 @@ export function mountEliteTrialModal(
       if (destroyed || !openState) {
         return;
       }
-      btn.blur();
+      btn.blur?.();
       invokeChoice(choice);
     };
-    btn.addEventListener('click', handleClick);
+    btn.addEventListener?.('click', handleClick);
     optionListenerCleanups.push(() => {
-      btn.removeEventListener('click', handleClick);
+      btn.removeEventListener?.('click', handleClick);
     });
   }
 
@@ -632,7 +673,9 @@ export function mountEliteTrialModal(
   ): HTMLButtonElement {
     const btn = createEl('button', 'nc-elite-trial-option nc-elite-trial-option--accept');
     btn.type = 'button';
-    btn.dataset.choice = 'accept';
+    if (btn.dataset) {
+      btn.dataset.choice = 'accept';
+    }
 
     const resolvedTag = sanitizeOptionalCopy(getOwnProp(trial, 'tag')) || kindMeta.tag;
     const head = createEl('div', 'nc-elite-trial-option-head');
@@ -691,6 +734,19 @@ export function mountEliteTrialModal(
     }
     btn.appendChild(downsideBox);
 
+    const acceptSummaryParts = [
+      '[1] 迎战精锐试炼',
+      resolvedTag,
+      `试炼奖赏：${rewardHeadline}`,
+      `试炼凶险：${modifierHeadline}`,
+    ];
+    if (previewNames.length > 0) {
+      acceptSummaryParts.push(`守阵精锐：${previewNames.join('、')}`);
+    }
+    const acceptSummary = sanitizeControlChars(acceptSummaryParts.join('，'));
+    btn.title = acceptSummary;
+    safeSetAttr(btn, 'aria-label', acceptSummary);
+
     btn.appendChild(createEl('div', 'nc-elite-trial-cta nc-num', '按 [1] 或点击迎战试炼'));
     bindOptionClick(btn, 'accept');
     return btn;
@@ -699,7 +755,11 @@ export function mountEliteTrialModal(
   function buildLeaveCard(): HTMLButtonElement {
     const btn = createEl('button', 'nc-elite-trial-option nc-elite-trial-option--leave');
     btn.type = 'button';
-    btn.dataset.choice = 'leave';
+    if (btn.dataset) {
+      btn.dataset.choice = 'leave';
+    }
+    btn.title = LEAVE_CARD_SUMMARY;
+    safeSetAttr(btn, 'aria-label', LEAVE_CARD_SUMMARY);
 
     const head = createEl('div', 'nc-elite-trial-option-head');
     head.appendChild(createEl('span', 'nc-elite-trial-option-key nc-num', '[2]'));
@@ -770,7 +830,7 @@ export function mountEliteTrialModal(
     if (validTrial === null) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
-        optionsWrap.replaceChildren();
+        safeClearChildren(optionsWrap);
       }
       if (adviceEl.textContent !== '') {
         adviceEl.textContent = '';
@@ -864,7 +924,7 @@ export function mountEliteTrialModal(
     }
 
     clearOptionListeners();
-    optionsWrap.replaceChildren();
+    safeClearChildren(optionsWrap);
 
     const acceptBtn = buildAcceptCard(
       validTrial,
@@ -906,7 +966,7 @@ export function mountEliteTrialModal(
     openState = false;
     lastRenderSignature = null;
     clearOptionListeners();
-    optionsWrap.replaceChildren();
+    safeClearChildren(optionsWrap);
     if (adviceEl.textContent !== '') {
       adviceEl.textContent = '';
     }
@@ -916,11 +976,15 @@ export function mountEliteTrialModal(
     if (!backdrop.hidden) {
       backdrop.hidden = true;
     }
-    leaveBtn.removeEventListener('click', onLeaveClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
+    leaveBtn.removeEventListener?.('click', onLeaveClick);
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    backdrop.remove();
+    safeRemoveNode(backdrop);
     if (wasOpen) {
       restoreFocus();
     }

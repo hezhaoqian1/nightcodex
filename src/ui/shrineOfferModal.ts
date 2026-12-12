@@ -64,6 +64,8 @@ const SIG_RECORD = '\u001e';
 const MAX_SHRINE_OPTIONS = 3;
 const MAX_SYNERGY_PREVIEW_SCAN = 16;
 const MAX_DISPLAY_SYNERGY_INT = 999_999;
+const SKIP_BTN_SUMMARY =
+  '按 [0]、[S] 或 [Esc] 跳过本次择遗并关闭界面：不取用任何遗物，直接放弃本次择遗机会且不可重选';
 
 interface ValidShrineOptionEntry {
   readonly optionIndex: number;
@@ -218,10 +220,41 @@ function isFocusableLike(value: unknown): value is FocusableLike {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
+  if (typeof HTMLElement === 'function') {
     return value instanceof HTMLElement;
   }
   return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function safeSetAttr(el: Element | null | undefined, name: string, value: string): void {
+  if (el && typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const prevLen = el.children.length;
+      const child = el.children[prevLen - 1];
+      if (!child) break;
+      el.removeChild(child);
+      if (el.children.length >= prevLen) break;
+    }
+  }
+}
+
+function safeRemoveNode(el: HTMLElement): void {
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+    el.parentNode.removeChild(el);
+  }
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -245,7 +278,7 @@ function setElementClassFlag(el: HTMLElement, token: string, enabled: boolean): 
     list.toggle(token, enabled);
     return;
   }
-  const tokens = el.className.split(/\s+/).filter(Boolean);
+  const tokens = (typeof el.className === 'string' ? el.className : '').split(/\s+/).filter(Boolean);
   const idx = tokens.indexOf(token);
   if (enabled && idx < 0) {
     tokens.push(token);
@@ -314,9 +347,9 @@ export function mountShrineOfferModal(
 
   const titleId = `nc-shrine-title-${nextShrineModalTitleId++}`;
   const dialog = createEl('section', 'nc-shrine-modal nc-panel-frame');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(dialog, 'role', 'dialog');
+  safeSetAttr(dialog, 'aria-modal', 'true');
+  safeSetAttr(dialog, 'aria-labelledby', titleId);
 
   const header = createEl('header', 'nc-shrine-header');
   const badge = createEl('span', 'nc-shrine-badge', '祭坛启封 · 择一留用');
@@ -345,6 +378,8 @@ export function mountShrineOfferModal(
     '[0] / [S] / [Esc] 暂不取用（跳过）',
   );
   skipBtn.type = 'button';
+  skipBtn.title = SKIP_BTN_SUMMARY;
+  safeSetAttr(skipBtn, 'aria-label', SKIP_BTN_SUMMARY);
   footer.appendChild(skipBtn);
   dialog.appendChild(footer);
 
@@ -354,7 +389,7 @@ export function mountShrineOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    skipBtn.blur();
+    skipBtn.blur?.();
     callbacks.onSkip();
   };
 
@@ -508,7 +543,7 @@ export function mountShrineOfferModal(
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
 
-  skipBtn.addEventListener('click', onSkipClick);
+  skipBtn.addEventListener?.('click', onSkipClick);
   container.appendChild(backdrop);
 
   function update(offer: ShrineOfferView | null): void {
@@ -520,7 +555,7 @@ export function mountShrineOfferModal(
     if (!isPlainRecord(offer) || validEntries.length === 0) {
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
-        cardsRow.replaceChildren();
+        safeClearChildren(cardsRow);
       }
       openState = false;
       if (!backdrop.hidden) {
@@ -609,11 +644,15 @@ export function mountShrineOfferModal(
     if (adviceEl.hidden !== hideAdvice) {
       adviceEl.hidden = hideAdvice;
     }
-    dialog.dataset.offerSource = source;
-    cardsRow.dataset.count = String(optionCount);
+    if (dialog.dataset) {
+      dialog.dataset.offerSource = source;
+    }
+    if (cardsRow.dataset) {
+      cardsRow.dataset.count = String(optionCount);
+    }
 
     clearCardListeners();
-    cardsRow.replaceChildren();
+    safeClearChildren(cardsRow);
 
     const nextCardButtons: HTMLButtonElement[] = [];
     const nextOptionIndices = new Set<number>();
@@ -633,8 +672,10 @@ export function mountShrineOfferModal(
 
       const card = createEl('button', `nc-shrine-card nc-shrine-card--${safeCategory}`);
       card.type = 'button';
-      card.dataset.optionIndex = String(optionIndex);
-      card.dataset.relicId = safeRelicId;
+      if (card.dataset) {
+        card.dataset.optionIndex = String(optionIndex);
+        card.dataset.relicId = safeRelicId;
+      }
       nextCardButtons.push(card);
 
       const cardHead = createEl('div', 'nc-shrine-card-head');
@@ -682,9 +723,11 @@ export function mountShrineOfferModal(
             `nc-shrine-synergy-chip${modifierClass} nc-num`,
             chipText,
           );
-          chip.dataset.synergyTag = safeTag;
-          if (isActivating) {
-            chip.dataset.activateTier = String(rawWillActivateTier);
+          if (chip.dataset) {
+            chip.dataset.synergyTag = safeTag;
+            if (isActivating) {
+              chip.dataset.activateTier = String(rawWillActivateTier);
+            }
           }
           const rawBonusSummary = getOwnProp(preview, 'bonusSummary');
           const bonusText =
@@ -740,8 +783,10 @@ export function mountShrineOfferModal(
                 : 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--activate nc-num',
               `▸ ${bonusText}`,
             );
-            bonusEl.dataset.synergyTag = safeTag;
-            bonusEl.dataset.activateTier = String(rawWillActivateTier);
+            if (bonusEl.dataset) {
+              bonusEl.dataset.synergyTag = safeTag;
+              bonusEl.dataset.activateTier = String(rawWillActivateTier);
+            }
             if (bonusEl.style !== undefined && bonusEl.style !== null) {
               bonusEl.style.fontSize = 'var(--nc-fs-xs)';
               bonusEl.style.lineHeight = '1.3';
@@ -759,8 +804,10 @@ export function mountShrineOfferModal(
               'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
               `2件：${teaserText}`,
             );
-            teaserEl.dataset.synergyTag = safeTag;
-            teaserEl.dataset.teaserTier = '1';
+            if (teaserEl.dataset) {
+              teaserEl.dataset.synergyTag = safeTag;
+              teaserEl.dataset.teaserTier = '1';
+            }
             synergyRow.appendChild(teaserEl);
           }
         }
@@ -820,7 +867,9 @@ export function mountShrineOfferModal(
       if (teaserAriaSummaries.length > 0) {
         cardAriaParts.push(`共鸣预告：${teaserAriaSummaries.join('；')}`);
       }
-      card.setAttribute('aria-label', cardAriaParts.join('，'));
+      const cardSummary = sanitizeControlChars(cardAriaParts.join('，'));
+      card.title = cardSummary;
+      safeSetAttr(card, 'aria-label', cardSummary);
 
       const effectsBox = createEl('div', 'nc-shrine-effects');
 
@@ -848,12 +897,12 @@ export function mountShrineOfferModal(
         if (destroyed || !openState) {
           return;
         }
-        card.blur();
+        card.blur?.();
         callbacks.onPick(optionIndex);
       };
-      card.addEventListener('click', handlePick);
+      card.addEventListener?.('click', handlePick);
       cardListenerCleanups.push(() => {
-        card.removeEventListener('click', handlePick);
+        card.removeEventListener?.('click', handlePick);
       });
 
       cardsRow.appendChild(card);
@@ -887,7 +936,7 @@ export function mountShrineOfferModal(
     syncCompactClass(false);
     lastRenderSignature = null;
     clearCardListeners();
-    cardsRow.replaceChildren();
+    safeClearChildren(cardsRow);
     if (adviceEl.textContent !== '') {
       adviceEl.textContent = '';
     }
@@ -897,11 +946,15 @@ export function mountShrineOfferModal(
     if (!backdrop.hidden) {
       backdrop.hidden = true;
     }
-    skipBtn.removeEventListener('click', onSkipClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
+    skipBtn.removeEventListener?.('click', onSkipClick);
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    backdrop.remove();
+    safeRemoveNode(backdrop);
     if (wasOpen) {
       restoreFocus();
     }

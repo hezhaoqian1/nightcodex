@@ -111,6 +111,7 @@ class FakeElement {
   private _hidden = false;
   private _disabled = false;
   private _textContent = '';
+  private _title = '';
   public readonly style: Record<string, string> | undefined;
   private readonly docState: DocState;
 
@@ -198,6 +199,15 @@ class FakeElement {
     this._textContent = val;
     for (const c of this.children) c.parentNode = null;
     this.children.length = 0;
+  }
+
+  public get title(): string {
+    return this._title;
+  }
+
+  public set title(val: string) {
+    this.writeCount += 1;
+    this._title = String(val ?? '');
   }
 
   public get isConnected(): boolean {
@@ -1645,6 +1655,333 @@ describe('W6.6: Static source hygiene on src/ui/eliteTrialModal.ts', () => {
     expect(src).not.toMatch(MODERN_SLANG_RE);
     expect(src).not.toMatch(/ELITE_TRIAL_(?:KIND|REWARD)_META\[[^\]]+\]!/);
     expect(src).not.toContain('adviceEl.style');
+    expect(findForbiddenTerm(src)).toBeNull();
+  });
+});
+
+// =============================================================================
+// 7. W22: Hover Tooltips, ARIA Labels & Full Minimal-Mock-DOM Hardening
+// =============================================================================
+
+describe('W22: Elite Trial Modal Hover Tooltips, ARIA Labels & Minimal-Mock-DOM Hardening', () => {
+  it('populates clean Chinese title & aria-label on accept, leave card, and footer leave buttons (normal, high_bond_sigil, exhausted rare_relic, and control-char inputs)', () => {
+    activeDom = installFakeDom();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const footerLeaveBtn = activeDom.host.findByClass('nc-elite-trial-leave-btn')!;
+      expect(footerLeaveBtn).not.toBeNull();
+
+      // Mount-once footer leave tooltip & aria-label present immediately
+      expect(footerLeaveBtn.title.length).toBeGreaterThan(10);
+      expect(footerLeaveBtn.getAttribute('aria-label')).toBe(footerLeaveBtn.title);
+      expect(footerLeaveBtn.title).toContain('[0]');
+      expect(footerLeaveBtn.title).toContain('[S]');
+      expect(footerLeaveBtn.title).toContain('[Esc]');
+      expect(footerLeaveBtn.title).toContain('保留试炼坛');
+      expect(footerLeaveBtn.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      assertCleanTrialCopy(footerLeaveBtn.title, 'footerLeaveBtn.title');
+
+      // 1. Normal iron_gauntlet + rare_relic with enemy previews
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'w22_iron_rare',
+          kind: 'iron_gauntlet',
+          rewardKind: 'rare_relic',
+          enemyPreviewNames: ['碑印兽', '苔蚀兽'],
+        }),
+      );
+      const acceptBtn = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+      const leaveCardBtn = activeDom.host.findByClass('nc-elite-trial-option--leave')!;
+
+      const expectedIronAccept =
+        '[1] 迎战精锐试炼，重盾压阵，试炼奖赏：胜出必得稀珍遗物（优先未持稀珍品阶），试炼凶险：敌阵铁壁 · 全员护盾 +6，守阵精锐：碑印兽、苔蚀兽';
+      expect(acceptBtn.title).toBe(expectedIronAccept);
+      expect(acceptBtn.getAttribute('aria-label')).toBe(expectedIronAccept);
+      expect(acceptBtn.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      assertCleanTrialCopy(acceptBtn.title, 'acceptBtn iron_gauntlet rare_relic');
+
+      expect(leaveCardBtn.title.length).toBeGreaterThan(15);
+      expect(leaveCardBtn.getAttribute('aria-label')).toBe(leaveCardBtn.title);
+      expect(leaveCardBtn.title).toContain('[2] 暂离保留');
+      expect(leaveCardBtn.title).toContain('不触发精锐');
+      expect(leaveCardBtn.title).toContain('保留试炼坛');
+      expect(leaveCardBtn.title).toContain('折返再战');
+      expect(leaveCardBtn.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      assertCleanTrialCopy(leaveCardBtn.title, 'leaveCardBtn.title');
+
+      // 2. Exhausted rare_relic (hasUnownedRelic: false) without enemy previews
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'w22_exhausted_rare',
+          kind: 'echo_duel',
+          rewardKind: 'rare_relic',
+          hasUnownedRelic: false,
+          enemyPreviewNames: [],
+        }),
+      );
+      const exhaustedAcceptBtn = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+      const expectedExhaustedAccept =
+        '[1] 迎战精锐试炼，疾速蓄能，试炼奖赏：秘藏已满 · 常规战后休整，试炼凶险：疾鸣先机 · 速度 +2 且充能 +2';
+      expect(exhaustedAcceptBtn.title).toBe(expectedExhaustedAccept);
+      expect(exhaustedAcceptBtn.getAttribute('aria-label')).toBe(expectedExhaustedAccept);
+      expect(exhaustedAcceptBtn.title).not.toContain('稀珍遗物');
+      expect(exhaustedAcceptBtn.title).not.toContain('守阵精锐');
+      assertCleanTrialCopy(exhaustedAcceptBtn.title, 'acceptBtn exhausted rare_relic');
+
+      // 3. high_bond_sigil + ember_crucible with control chars injected into optional fields
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'w22_ctrl_sanitize',
+          kind: 'ember_crucible',
+          rewardKind: 'high_bond_sigil',
+          tag: '烈攻\u0007增伤\n',
+          rewardHeadline: '高契符印\u001f回血\t降敌意',
+          modifierHeadline: '炉火\u0000炽盛\r+10%',
+          enemyPreviewNames: ['烛烬兽\u001e', '苔蚀兽\n'],
+        }),
+      );
+      const sanitizedAcceptBtn = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+      expect(sanitizedAcceptBtn.title).toBe(sanitizedAcceptBtn.getAttribute('aria-label'));
+      expect(sanitizedAcceptBtn.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      expect(sanitizedAcceptBtn.title).toContain('[1] 迎战精锐试炼');
+      expect(sanitizedAcceptBtn.title).toContain('守阵精锐：烛烬兽、苔蚀兽');
+      assertCleanTrialCopy(sanitizedAcceptBtn.title, 'acceptBtn sanitized control chars');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('keeps steady-frame identical update() and repeated update(null) at strictly 0 DOM writes (including title and setAttribute)', () => {
+    activeDom = installFakeDom();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const trial = makeTrial({
+        eliteTrialId: 'w22_steady',
+        kind: 'ember_crucible',
+        rewardKind: 'high_bond_sigil',
+        enemyPreviewNames: ['烛烬兽', '苔蚀兽'],
+      });
+      modal.update(trial);
+
+      const dialog = activeDom.host.findByClass('nc-elite-trial-card')!;
+      const acceptBtn = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+      const leaveCardBtn = activeDom.host.findByClass('nc-elite-trial-option--leave')!;
+      const footerLeaveBtn = activeDom.host.findByClass('nc-elite-trial-leave-btn')!;
+
+      expect(acceptBtn.title.length).toBeGreaterThan(0);
+      expect(leaveCardBtn.title.length).toBeGreaterThan(0);
+      expect(footerLeaveBtn.title.length).toBeGreaterThan(0);
+
+      const spyDialogAttr = vi.spyOn(dialog, 'setAttribute');
+      const spyAcceptAttr = vi.spyOn(acceptBtn, 'setAttribute');
+      const spyLeaveAttr = vi.spyOn(leaveCardBtn, 'setAttribute');
+      const spyFooterAttr = vi.spyOn(footerLeaveBtn, 'setAttribute');
+
+      activeDom.host.resetWriteCounts();
+      modal.update({ ...trial, enemyPreviewNames: [...trial.enemyPreviewNames!] });
+      modal.update({ ...trial, enemyPreviewNames: [...trial.enemyPreviewNames!] });
+      expect(activeDom.host.sumWriteCounts()).toBe(0);
+      expect(spyDialogAttr).not.toHaveBeenCalled();
+      expect(spyAcceptAttr).not.toHaveBeenCalled();
+      expect(spyLeaveAttr).not.toHaveBeenCalled();
+      expect(spyFooterAttr).not.toHaveBeenCalled();
+
+      modal.update(null);
+      activeDom.host.resetWriteCounts();
+      modal.update(null);
+      modal.update(null);
+      expect(activeDom.host.sumWriteCounts()).toBe(0);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives full-tree bare minimal mock DOM (no setAttribute/removeAttribute/classList/replaceChildren/remove/style/blur & undefined global DOM constructors) across mount -> update -> update(null) -> destroy with host.children.length === 0', () => {
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of DOM_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareListener {
+      readonly type: string;
+      readonly listener: () => void;
+    }
+
+    interface BareEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      title: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      parentNode: BareEl | null;
+      readonly children: BareEl[];
+      readonly listeners: BareListener[];
+      appendChild(child: BareEl): BareEl;
+      removeChild(child: BareEl): BareEl;
+      addEventListener(type: string, listener: () => void): void;
+      removeEventListener(type: string, listener: () => void): void;
+      click(): void;
+      findByClass(cls: string): BareEl | null;
+    }
+
+    const createBareEl = (tag: string): BareEl => {
+      const el: BareEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        title: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        parentNode: null,
+        children: [],
+        listeners: [],
+        appendChild(child: BareEl): BareEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareEl): BareEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener(type: string, listener: () => void): void {
+          el.listeners.push({ type, listener });
+        },
+        removeEventListener(type: string, listener: () => void): void {
+          const idx = el.listeners.findIndex((e) => e.type === type && e.listener === listener);
+          if (idx >= 0) el.listeners.splice(idx, 1);
+        },
+        click(): void {
+          for (const entry of [...el.listeners]) {
+            if (entry.type === 'click') entry.listener();
+          }
+        },
+        findByClass(cls: string): BareEl | null {
+          if (el.className.split(/\s+/).includes(cls)) return el;
+          for (const c of el.children) {
+            const found = c.findByClass(cls);
+            if (found) return found;
+          }
+          return null;
+        },
+      };
+      return el;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'Node', 'Element', 'HTMLElement', 'HTMLButtonElement'] as const) {
+        Object.defineProperty(globalThis, k, {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+      }
+
+      const chosen: EliteTrialChoice[] = [];
+      const modal = mountEliteTrialModal(host as unknown as HTMLElement, {
+        onChoose: (choice) => chosen.push(choice),
+      });
+
+      const optionsWrap = host.findByClass('nc-elite-trial-options')!;
+      const footerLeaveBtn = host.findByClass('nc-elite-trial-leave-btn')!;
+      expect(optionsWrap).not.toBeNull();
+      expect(footerLeaveBtn.title).toContain('保留试炼坛');
+
+      // Open frame 1
+      expect(() =>
+        modal.update(
+          makeTrial({
+            eliteTrialId: 'bare_1',
+            kind: 'iron_gauntlet',
+            rewardKind: 'rare_relic',
+            enemyPreviewNames: ['碑印兽'],
+          }),
+        ),
+      ).not.toThrow();
+      expect(modal.isOpen()).toBe(true);
+      expect(optionsWrap.children.length).toBe(2);
+      const acceptBtn1 = host.findByClass('nc-elite-trial-option--accept')!;
+      const leaveCard1 = host.findByClass('nc-elite-trial-option--leave')!;
+      expect(acceptBtn1.title).toContain('[1] 迎战精锐试炼');
+      expect(leaveCard1.title).toContain('[2] 暂离保留');
+
+      // Clicking buttons without .blur() must not throw
+      expect(() => acceptBtn1.click()).not.toThrow();
+      expect(() => leaveCard1.click()).not.toThrow();
+      expect(() => footerLeaveBtn.click()).not.toThrow();
+      expect(chosen).toEqual(['accept', 'leave', 'leave']);
+
+      // Re-render frame 2 must drain previous optionsWrap children (length stays 2, never accumulates)
+      expect(() =>
+        modal.update(
+          makeTrial({
+            eliteTrialId: 'bare_2',
+            kind: 'echo_duel',
+            rewardKind: 'high_bond_sigil',
+          }),
+        ),
+      ).not.toThrow();
+      expect(optionsWrap.children.length).toBe(2);
+
+      // update(null) closes and drains optionsWrap cleanly
+      expect(() => modal.update(null)).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(optionsWrap.children.length).toBe(0);
+
+      // Re-open then destroy removes backdrop from host
+      expect(() =>
+        modal.update(makeTrial({ eliteTrialId: 'bare_3', kind: 'ember_crucible' })),
+      ).not.toThrow();
+      expect(optionsWrap.children.length).toBe(2);
+      expect(() => modal.destroy()).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(optionsWrap.children.length).toBe(0);
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    }
+  });
+
+  it('static guardrails: forbids .title.length, bare .blur(), bare .classList., and centralizes .setAttribute/.replaceChildren/.remove()', () => {
+    const src = readWorkspaceFile('src/ui/eliteTrialModal.ts');
+    expect(src).not.toContain('.title.length');
+    expect(src.match(/\.setAttribute\(/g) ?? []).toHaveLength(1);
+    expect(src.match(/\.removeAttribute\(/g) ?? []).toHaveLength(0);
+    expect(src.match(/\.replaceChildren\(/g) ?? []).toHaveLength(1);
+    expect(src.match(/\.remove\(\)/g) ?? []).toHaveLength(1);
+    expect(src).not.toMatch(/\.blur\(\)/);
+    expect(src).not.toMatch(/\.classList\./);
     expect(findForbiddenTerm(src)).toBeNull();
   });
 });
