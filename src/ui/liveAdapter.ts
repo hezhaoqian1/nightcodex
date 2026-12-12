@@ -5277,7 +5277,7 @@ function simulateUnitSwitchIncoming(
       }
     };
 
-    const dischargePlayerSimPendingEcho = (sourceIdx: number): void => {
+    const dischargePlayerSimPendingEcho = (sourceIdx: number): boolean => {
       const source = partyMembers[sourceIdx];
       const pending = simMemberPendingEcho[sourceIdx] ?? 0;
       if (
@@ -5286,12 +5286,12 @@ function simulateUnitSwitchIncoming(
         (simMemberHp[sourceIdx] ?? 0) <= 0 ||
         pending <= 0
       ) {
-        return;
+        return false;
       }
       simMemberPendingEcho[sourceIdx] = 0;
       const targetEnemy = simEnemies.find((e) => e.hp > 0);
       if (targetEnemy === undefined) {
-        return;
+        return false;
       }
       const echoMods = resolvePreviewAttackerMods(
         source,
@@ -5336,6 +5336,7 @@ function simulateUnitSwitchIncoming(
         }
         triggerPlayerSimPassives(sourceIdx, 'on_break', targetEnemy.slotIndex, 1);
       }
+      return true;
     };
 
     const matchLiveStructuredIntent = (
@@ -7286,10 +7287,13 @@ function simulateUnitSwitchIncoming(
       benchIndex >= 0 &&
       (simMemberHp[benchIndex] ?? 0) > 0
     ) {
-      dischargePlayerSimPendingEcho(activeIndex);
+      const outgoingEchoDischarged = dischargePlayerSimPendingEcho(activeIndex);
       if ((simMemberHp[benchIndex] ?? 0) <= 0) {
         promoteFrontIfFainted();
       } else if (partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+        if (outgoingEchoDischarged) {
+          resolveSimBossPostAction();
+        }
         simFrontIdx = benchIndex;
         if (simEnemies.some((e) => e.hp > 0)) {
           triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
