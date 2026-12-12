@@ -10826,6 +10826,9 @@ export function drawSteleCloisterMistDriftOverlay(
         if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
           continue;
         }
+        if (isTileDispelledByLitBrazier(Math.round(cellX), Math.round(cellY), steleBraziers)) {
+          continue;
+        }
         const rx = originX + cellX * tileSize;
         const ry = originY + cellY * tileSize;
         const rxEnd = rx + tileSize;
@@ -11099,7 +11102,6 @@ export function drawSealCourtAmbientOverlay(
   const maxSwayX = tileSize * 0.065;
   const maxEmberRx = Math.max(0.95, tileSize * 0.054);
   const maxEmberRy = maxEmberRx * 1.38;
-  const cullMargin = tileSize * 1.4;
   const reachX = Math.max(maxRuneHalf + runeLineWidth, tileSize * 0.305 + maxSwayX + maxEmberRx);
   const reachY = Math.max(maxRuneHalf + runeLineWidth, maxRiseY + maxEmberRy);
   if (
@@ -11115,8 +11117,6 @@ export function drawSealCourtAmbientOverlay(
     maxEmberRx <= 0 ||
     !Number.isFinite(maxEmberRy) ||
     maxEmberRy <= 0 ||
-    !Number.isFinite(cullMargin) ||
-    cullMargin <= 0 ||
     !Number.isFinite(reachX) ||
     reachX <= 0 ||
     !Number.isFinite(reachY) ||
@@ -11334,15 +11334,15 @@ export function drawSealCourtAmbientOverlay(
             Number.isFinite(cx + reachX) &&
             Number.isFinite(cy - reachY) &&
             Number.isFinite(cy + reachY) &&
-            Number.isFinite(cx - cullMargin) &&
-            Number.isFinite(cx + cullMargin) &&
-            Number.isFinite(cy - cullMargin) &&
-            Number.isFinite(cy + cullMargin) &&
+            Number.isFinite(cx - tileSize) &&
+            Number.isFinite(cx + tileSize) &&
+            Number.isFinite(cy - tileSize) &&
+            Number.isFinite(cy + tileSize) &&
             (!hasViewportBounds ||
-              (cx + cullMargin > 0 &&
-                cx - cullMargin < vpW &&
-                cy + cullMargin > 0 &&
-                cy - cullMargin < vpH));
+              (cx + reachX > 0 &&
+                cx - reachX < vpW &&
+                cy + reachY > 0 &&
+                cy - reachY < vpH));
           if (!inBounds) {
             continue;
           }
@@ -11431,19 +11431,19 @@ export function drawSealCourtAmbientOverlay(
         !Number.isFinite(cx + reachX) ||
         !Number.isFinite(cy - reachY) ||
         !Number.isFinite(cy + reachY) ||
-        !Number.isFinite(cx - cullMargin) ||
-        !Number.isFinite(cx + cullMargin) ||
-        !Number.isFinite(cy - cullMargin) ||
-        !Number.isFinite(cy + cullMargin)
+        !Number.isFinite(cx - tileSize) ||
+        !Number.isFinite(cx + tileSize) ||
+        !Number.isFinite(cy - tileSize) ||
+        !Number.isFinite(cy + tileSize)
       ) {
         continue;
       }
       if (
         hasViewportBounds &&
-        (cx + cullMargin <= 0 ||
-          cx - cullMargin >= vpW ||
-          cy + cullMargin <= 0 ||
-          cy - cullMargin >= vpH)
+        (cx + reachX <= 0 ||
+          cx - reachX >= vpW ||
+          cy + reachY <= 0 ||
+          cy - reachY >= vpH)
       ) {
         continue;
       }
@@ -11532,15 +11532,15 @@ export function drawSealCourtAmbientOverlay(
               Number.isFinite(pcx + reachX) &&
               Number.isFinite(pcy - reachY) &&
               Number.isFinite(pcy + reachY) &&
-              Number.isFinite(pcx - cullMargin) &&
-              Number.isFinite(pcx + cullMargin) &&
-              Number.isFinite(pcy - cullMargin) &&
-              Number.isFinite(pcy + cullMargin) &&
+              Number.isFinite(pcx - tileSize) &&
+              Number.isFinite(pcx + tileSize) &&
+              Number.isFinite(pcy - tileSize) &&
+              Number.isFinite(pcy + tileSize) &&
               (!hasViewportBounds ||
-                (pcx + cullMargin > 0 &&
-                  pcx - cullMargin < vpW &&
-                  pcy + cullMargin > 0 &&
-                  pcy - cullMargin < vpH));
+                (pcx + reachX > 0 &&
+                  pcx - reachX < vpW &&
+                  pcy + reachY > 0 &&
+                  pcy - reachY < vpH));
             if (onScreen) {
               const seedFrac =
                 (hashGridSeed(
@@ -11607,19 +11607,19 @@ export function drawSealCourtAmbientOverlay(
         !Number.isFinite(cx + reachX) ||
         !Number.isFinite(cy - reachY) ||
         !Number.isFinite(cy + reachY) ||
-        !Number.isFinite(cx - cullMargin) ||
-        !Number.isFinite(cx + cullMargin) ||
-        !Number.isFinite(cy - cullMargin) ||
-        !Number.isFinite(cy + cullMargin)
+        !Number.isFinite(cx - tileSize) ||
+        !Number.isFinite(cx + tileSize) ||
+        !Number.isFinite(cy - tileSize) ||
+        !Number.isFinite(cy + tileSize)
       ) {
         continue;
       }
       if (
         hasViewportBounds &&
-        (cx + cullMargin <= 0 ||
-          cx - cullMargin >= vpW ||
-          cy + cullMargin <= 0 ||
-          cy - cullMargin >= vpH)
+        (cx + reachX <= 0 ||
+          cx - reachX >= vpW ||
+          cy + reachY <= 0 ||
+          cy - reachY >= vpH)
       ) {
         continue;
       }
