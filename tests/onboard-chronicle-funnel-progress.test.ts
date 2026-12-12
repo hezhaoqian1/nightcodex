@@ -1176,6 +1176,13 @@ describe('M4-2B: Night Chronicle 14-Step Onboarding Progress Bar', () => {
     expect(modalSrc).not.toContain('innerHTML');
     expect(modalSrc).not.toContain('JSON.stringify');
     expect(modalSrc).not.toContain('Math.' + 'random');
+    expect(modalSrc).not.toContain('.title.length');
+    expect(modalSrc).not.toContain('三选一');
+    expect(modalSrc).not.toContain('地牢');
+    expect(modalSrc).not.toContain('NCBK1');
+    expect(modalSrc).not.toMatch(ENG_STAT_RE);
+    const directSetAttrMatches = modalSrc.match(/\.setAttribute\(/g) ?? [];
+    expect(directSetAttrMatches).toHaveLength(1);
 
     assertCleanSourceCode(modalSrc, 'src/ui/chronicleModal.ts');
     assertCleanSourceCode(strippedCss, 'src/ui/styles.css');
@@ -2579,6 +2586,271 @@ describe('W11: Night Chronicle Defensive Hardening (Entry, Sparse 1e7, Prototype
       expect(onboardingEl.className).not.toContain('nc-chronicle-onboarding--complete');
     } finally {
       modal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// W19-HubModals: Chronicle Close & Backup Control Tooltips, ARIA & Minimal DOM
+// =============================================================================
+
+describe('W19-HubModals: Chronicle Close & Cross-Device Backup Tooltips, ARIA Labels & Minimal-Mock-DOM Safety', () => {
+  it('sets mount-once closeBtn.title while preserving locked aria-labels, and populates live backup tooltips & aria-labels', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true, code: 'NC1-0123456789abcdef-AAAA' }),
+      onImportBackup: (_code, mode) => ({ ok: true, mode }),
+      onClose: vi.fn(),
+    });
+    try {
+      const closeBtn = activeDom.host.findByClass('nc-chronicle-close-btn')!;
+      const backupInput = activeDom.host.findByClass('nc-chronicle-backup-input')!;
+      const exportBtn = activeDom.host.findByClass('nc-chronicle-export-btn')!;
+      const importMergeBtn = activeDom.host.findByClass('nc-chronicle-import-merge-btn')!;
+      const importReplaceBtn = activeDom.host.findByClass('nc-chronicle-import-replace-btn')!;
+      const onboardingSection = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+      const onboardingTrack = activeDom.host.findByClass('nc-chronicle-onboarding-track')!;
+
+      // Mount-once closeBtn.title + locked aria-label
+      expect(closeBtn.title).toBe('关闭夜行志与跨设备备份，返回当前界面 [Esc]');
+      expect(closeBtn.getAttribute('aria-label')).toBe('关闭夜行志与跨设备备份');
+      expect(backupInput.getAttribute('aria-label')).toBe('跨设备备份码输入框');
+      expect(onboardingSection.getAttribute('aria-label')).toBe('初夜上手进度');
+      expect(onboardingTrack.getAttribute('aria-label')).toBe('初夜上手进度');
+
+      const summary = buildFreshChronicleSummary();
+      modal.open(summary, {
+        isPreview: false,
+        onboardingFunnel: buildFunnelReportWithFirstNSteps(3),
+      });
+
+      const expectedLiveInputTip =
+        '显示生成的 NC1 跨设备备份码，或在此粘贴其他设备导出的 NC1 备份码进行合并/覆盖导入（按 Esc 退出输入焦点）。';
+      const expectedLiveExportTip =
+        '生成并尝试复制当前正式存档的 NC1 跨设备备份码（含兽谱、解锁、难度专精与近 10 局夜行录，纯本地校验）。';
+      const expectedLiveMergeTip =
+        '安全合并导入：保留本地已有兽谱、解锁与更高专精记录，仅补入备份码中的新增进度，不会清空当前存档。';
+      const expectedLiveReplaceTip =
+        '完全覆盖导入：以粘贴的 NC1 备份码完整替换当前本地档案（会覆写本地进度，覆盖前建议先导出备份）。';
+
+      expect(backupInput.title).toBe(expectedLiveInputTip);
+      expect(backupInput.getAttribute('aria-label')).toBe('跨设备备份码输入框');
+
+      expect(exportBtn.title).toBe(expectedLiveExportTip);
+      expect(exportBtn.getAttribute('aria-label')).toBe(expectedLiveExportTip);
+
+      expect(importMergeBtn.title).toBe(expectedLiveMergeTip);
+      expect(importMergeBtn.getAttribute('aria-label')).toBe(expectedLiveMergeTip);
+
+      expect(importReplaceBtn.title).toBe(expectedLiveReplaceTip);
+      expect(importReplaceBtn.getAttribute('aria-label')).toBe(expectedLiveReplaceTip);
+
+      // Locked aria-labels remain completely untouched after open
+      expect(closeBtn.getAttribute('aria-label')).toBe('关闭夜行志与跨设备备份');
+      expect(onboardingSection.getAttribute('aria-label')).toBe('初夜上手进度');
+      expect(onboardingTrack.getAttribute('aria-label')).toBe('初夜上手进度');
+
+      for (const [label, tip] of [
+        ['closeBtn', closeBtn.title],
+        ['backupInput', backupInput.title],
+        ['exportBtn', exportBtn.title],
+        ['importMergeBtn', importMergeBtn.title],
+        ['importReplaceBtn', importReplaceBtn.title],
+      ] as const) {
+        assertCleanPlayerCopy(tip, `chronicle live ${label} tooltip`);
+        expect(tip).not.toMatch(ENG_STAT_RE);
+        expect(tip).not.toMatch(FALSE_OPTION_B_HP_RE);
+        expect(tip).not.toContain('三选一');
+        expect(tip).not.toContain('地牢');
+        expect(tip).not.toContain('NCBK1');
+      }
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('switches backup tooltips & aria-labels cleanly across live <-> preview toggles and unavailable handlers', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true, code: 'NC1-0123456789abcdef-AAAA' }),
+      onImportBackup: (_code, mode) => ({ ok: true, mode }),
+    });
+    const summary = buildFreshChronicleSummary();
+    try {
+      const backupInput = activeDom.host.findByClass('nc-chronicle-backup-input')!;
+      const exportBtn = activeDom.host.findByClass('nc-chronicle-export-btn')!;
+      const importMergeBtn = activeDom.host.findByClass('nc-chronicle-import-merge-btn')!;
+      const importReplaceBtn = activeDom.host.findByClass('nc-chronicle-import-replace-btn')!;
+
+      const expectedPreviewInputTip =
+        '预览模式已锁定备份码输入框，切换正式存档后可导出或粘贴 NC1 跨设备备份码。';
+      const expectedPreviewExportTip =
+        '预览模式已禁用导出；切换正式存档后可生成带校验的 NC1 跨设备备份码。';
+      const expectedPreviewMergeTip =
+        '预览模式已禁用导入；切换正式存档后可粘贴 NC1 备份码安全合并进度。';
+      const expectedPreviewReplaceTip =
+        '预览模式已禁用导入；切换正式存档后可粘贴 NC1 备份码覆盖当前档案。';
+
+      // Open live -> toggle to preview
+      modal.open(summary, { isPreview: false });
+      modal.update(summary, { isPreview: true });
+
+      expect(backupInput.title).toBe(expectedPreviewInputTip);
+      expect(backupInput.getAttribute('aria-label')).toBe('跨设备备份码输入框');
+      expect(exportBtn.title).toBe(expectedPreviewExportTip);
+      expect(exportBtn.getAttribute('aria-label')).toBe(expectedPreviewExportTip);
+      expect(importMergeBtn.title).toBe(expectedPreviewMergeTip);
+      expect(importMergeBtn.getAttribute('aria-label')).toBe(expectedPreviewMergeTip);
+      expect(importReplaceBtn.title).toBe(expectedPreviewReplaceTip);
+      expect(importReplaceBtn.getAttribute('aria-label')).toBe(expectedPreviewReplaceTip);
+
+      for (const tip of [
+        backupInput.title,
+        exportBtn.title,
+        importMergeBtn.title,
+        importReplaceBtn.title,
+      ]) {
+        assertCleanPlayerCopy(tip, 'chronicle preview tooltip');
+        expect(tip).not.toContain('NCBK1');
+        expect(tip).not.toMatch(ENG_STAT_RE);
+      }
+
+      // Toggle preview -> live
+      modal.update(summary, { isPreview: false });
+      expect(backupInput.title).toContain('按 Esc 退出输入焦点');
+      expect(backupInput.getAttribute('aria-label')).toBe('跨设备备份码输入框');
+      expect(exportBtn.title).toContain('生成并尝试复制');
+      expect(exportBtn.getAttribute('aria-label')).toBe(exportBtn.title);
+      expect(importMergeBtn.title).toContain('安全合并导入');
+      expect(importMergeBtn.getAttribute('aria-label')).toBe(importMergeBtn.title);
+      expect(importReplaceBtn.title).toContain('完全覆盖导入');
+      expect(importReplaceBtn.getAttribute('aria-label')).toBe(importReplaceBtn.title);
+    } finally {
+      modal.destroy();
+    }
+
+    // Missing onExportBackup / onImportBackup handlers
+    const noHandlerModal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const backupInput = activeDom.host.findByClass('nc-chronicle-backup-input')!;
+      const exportBtn = activeDom.host.findByClass('nc-chronicle-export-btn')!;
+      const importMergeBtn = activeDom.host.findByClass('nc-chronicle-import-merge-btn')!;
+      const importReplaceBtn = activeDom.host.findByClass('nc-chronicle-import-replace-btn')!;
+
+      noHandlerModal.open(summary, { isPreview: false });
+      expect(exportBtn.disabled).toBe(true);
+      expect(exportBtn.title).toBe('当前未接入跨设备备份导出功能。');
+      expect(exportBtn.getAttribute('aria-label')).toBe('当前未接入跨设备备份导出功能。');
+      expect(importMergeBtn.disabled).toBe(true);
+      expect(importMergeBtn.title).toBe('当前未接入跨设备备份导入功能。');
+      expect(importMergeBtn.getAttribute('aria-label')).toBe('当前未接入跨设备备份导入功能。');
+      expect(importReplaceBtn.disabled).toBe(true);
+      expect(importReplaceBtn.title).toBe('当前未接入跨设备备份导入功能。');
+      expect(importReplaceBtn.getAttribute('aria-label')).toBe('当前未接入跨设备备份导入功能。');
+      expect(backupInput.title).toContain('NC1');
+      assertCleanPlayerCopy(exportBtn.title, 'chronicle no-export tooltip');
+      assertCleanPlayerCopy(importMergeBtn.title, 'chronicle no-import-merge tooltip');
+      assertCleanPlayerCopy(importReplaceBtn.title, 'chronicle no-import-replace tooltip');
+
+      // Preview mode takes precedence over missing handlers
+      noHandlerModal.update(summary, { isPreview: true });
+      expect(exportBtn.title).toContain('预览模式已禁用导出');
+      expect(importMergeBtn.title).toContain('预览模式已禁用导入');
+      expect(importReplaceBtn.title).toContain('预览模式已禁用导入');
+    } finally {
+      noHandlerModal.destroy();
+    }
+  });
+
+  it('preserves strictly 0 DOM writes on closed update(isPreview), steady-frame open update(), and summary-only update with unchanged isPreview', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true, code: 'NC1-0123456789abcdef-AAAA' }),
+      onImportBackup: (_code, mode) => ({ ok: true, mode }),
+    });
+    const summary = buildFreshChronicleSummary();
+    try {
+      const closeBtn = activeDom.host.findByClass('nc-chronicle-close-btn')!;
+      const backupInput = activeDom.host.findByClass('nc-chronicle-backup-input')!;
+      const exportBtn = activeDom.host.findByClass('nc-chronicle-export-btn')!;
+      const importMergeBtn = activeDom.host.findByClass('nc-chronicle-import-merge-btn')!;
+      const importReplaceBtn = activeDom.host.findByClass('nc-chronicle-import-replace-btn')!;
+
+      // 1. Closed-state update(summary, { isPreview: true }) -> 0 DOM writes
+      activeDom.host.resetWriteStatsDeep();
+      modal.update(summary, { isPreview: true });
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+
+      // 2. Open live -> steady-frame identical update() -> 0 DOM writes
+      modal.open(summary, { isPreview: false });
+      activeDom.host.resetWriteStatsDeep();
+      modal.update(summary, { isPreview: false });
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+
+      // 3. Summary changes while isPreview stays false -> 0 DOM writes on closeBtn & all 4 backup controls
+      activeDom.host.resetWriteStatsDeep();
+      modal.update({ ...summary, totalRuns: summary.totalRuns + 1 }, { isPreview: false });
+      expect(closeBtn.totalWritesDeep()).toBe(0);
+      expect(backupInput.totalWritesDeep()).toBe(0);
+      expect(exportBtn.totalWritesDeep()).toBe(0);
+      expect(importMergeBtn.totalWritesDeep()).toBe(0);
+      expect(importReplaceBtn.totalWritesDeep()).toBe(0);
+
+      // 4. Open preview -> steady-frame identical update() -> 0 DOM writes
+      modal.update(summary, { isPreview: true });
+      activeDom.host.resetWriteStatsDeep();
+      modal.update(summary, { isPreview: true });
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives minimal mock DOM elements lacking setAttribute, removeAttribute, and classList without throwing', () => {
+    activeDom = installFakeDom();
+    const origCreate = (
+      globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+    ).createElement;
+    (
+      globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+    ).createElement = (tag: string) => {
+      const el = origCreate(tag);
+      Object.defineProperty(el, 'setAttribute', { value: undefined, configurable: true, writable: true });
+      Object.defineProperty(el, 'removeAttribute', { value: undefined, configurable: true, writable: true });
+      Object.defineProperty(el, 'classList', { value: undefined, configurable: true, writable: true });
+      Object.defineProperty(el, 'title', { value: undefined, configurable: true, writable: true });
+      return el;
+    };
+
+    let modal!: ReturnType<typeof mountChronicleModal>;
+    expect(() => {
+      modal = mountChronicleModal(activeDom!.host as unknown as HTMLElement, {
+        onExportBackup: () => ({ ok: true, code: 'NC1-0123456789abcdef-AAAA' }),
+        onImportBackup: (_code, mode) => ({ ok: true, mode }),
+      });
+    }).not.toThrow();
+
+    try {
+      const summary = buildFreshChronicleSummary();
+      const report3 = buildFunnelReportWithFirstNSteps(3);
+
+      expect(() => {
+        modal.open(summary, { isPreview: false, onboardingFunnel: report3 });
+        modal.update(summary, { isPreview: true, onboardingFunnel: null });
+        modal.update(summary, { isPreview: false, onboardingFunnel: report3 });
+        modal.close();
+        modal.open(summary, { isPreview: true });
+      }).not.toThrow();
+
+      const findByCls = (token: string): FakeElement =>
+        activeDom!.host.findAll((el) => el.className.split(/\s+/).includes(token))[0]!;
+      expect(findByCls('nc-chronicle-close-btn').title).toContain('[Esc]');
+      expect(findByCls('nc-chronicle-backup-input').title).toContain('预览模式');
+      expect(findByCls('nc-chronicle-export-btn').title).toContain('预览模式');
+      expect(findByCls('nc-chronicle-import-merge-btn').title).toContain('预览模式');
+      expect(findByCls('nc-chronicle-import-replace-btn').title).toContain('预览模式');
+    } finally {
+      expect(() => modal.destroy()).not.toThrow();
     }
   });
 });

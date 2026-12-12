@@ -820,10 +820,17 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     expect(src).not.toContain('Math.random');
     expect(src).not.toContain('innerHTML');
     expect(src).not.toContain('★');
+    expect(src).not.toContain('.title.length');
+    expect(src).not.toContain('三选一');
+    expect(src).not.toContain('地牢');
+    expect(src).not.toContain('NCBK1');
     expect(src).not.toMatch(FALSE_OPTION_B_HP_RE);
     expect(src).not.toMatch(SLANG_RE);
     expect(src).not.toMatch(ENG_STAT_RE);
     expect(findForbiddenTerm(src)).toBeNull();
+    // Guard every .setAttribute call inside safeSetAttr
+    const directSetAttrMatches = src.match(/\.setAttribute\(/g) ?? [];
+    expect(directSetAttrMatches).toHaveLength(1);
   });
 
   it('[64815cff P1-4, P1-6 & P2-8] preserves null/Symbol codex fallbacks, accurate first-night/preview/no-restart subtitles & unlockBanner, and string Array.prototype[0] isolation', () => {
@@ -1019,5 +1026,396 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     StubElement.writeCounter = null;
     expect(noRestart.isOpen()).toBe(false);
     expect(postDestroyCounter.count).toBe(0);
+  });
+});
+
+describe('W19-HubModals: Settlement Action CTA Tooltips, ARIA Labels & Minimal-Mock-DOM Safety', () => {
+  it('sets contextual Chinese title & aria-label on baseCampBtn, restartBtn, and codexBtn across unlock / newly-bound / starter-bound / standard states while preserving existing tooltips', () => {
+    const { host } = installDom();
+    const overlay = mountSettlementOverlay(host as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+
+    const baseCampBtn = host.findByClass('nc-settlement-basecamp-btn')!;
+    const restartBtn = host.findByClass('nc-settlement-restart-btn')!;
+    const codexBtn = host.findByClass('nc-settlement-codex-btn')!;
+
+    // 1. Live with discrete unlockNoticeTitles (>3 unlocks + >6 beasts to verify existing unlockBanner/overflowPill/powerVal stay untouched)
+    const manyBeasts = Array.from({ length: 7 }, (_, i) => ({
+      speciesId: `sp_${i}`,
+      name: `夜兽${i + 1}`,
+      clan: 'seal' as const,
+      element: 'earth' as const,
+    }));
+    overlay.update(
+      makeBaseSettlement({
+        newlyBoundBeasts: manyBeasts,
+        newlyBoundSpecies: manyBeasts.map((b) => b.name),
+        codexBoundCount: 10,
+        previousCodexBoundCount: 3,
+        codexTotalSpecies: 36,
+        nextRunBonusPct: 3,
+        nextRunBonusLabel: '+3%',
+        runBonusDeltaLabel: '+2.1%',
+      }),
+      makeBaseCodex(),
+      false,
+      {
+        reducedMotion: true,
+        unlockNoticeTitles: ['夜巡竹灯', '朱砂契绳', '碑印兽', '灰烬深夜'],
+      },
+    );
+
+    const expectedUnlockBaseTip =
+      '本局已解锁新内容，按 [B] 返回归灯据点即可更换首发夜兽、搭配起始遗物或切换难度。';
+    const expectedLiveBaseCampRestartTip =
+      '按 [R] 保留当前首发阵容与起始配置，携永久兽谱共鸣立刻开启新一夜潜行。';
+
+    expect(baseCampBtn.title).toBe(expectedUnlockBaseTip);
+    expect(baseCampBtn.getAttribute('aria-label')).toBe(expectedUnlockBaseTip);
+
+    expect(restartBtn.title).toBe(expectedLiveBaseCampRestartTip);
+    expect(restartBtn.getAttribute('aria-label')).toBe(expectedLiveBaseCampRestartTip);
+
+    expect(codexBtn.title).toBeTruthy();
+    expect(codexBtn.getAttribute('aria-label')).toBe(codexBtn.title);
+    expect(codexBtn.title).toContain('[C]');
+    expect(codexBtn.title).toContain('10/36');
+    expect(codexBtn.title).toContain('+3%');
+    expect(codexBtn.title).toContain('生命');
+    expect(codexBtn.title).toContain('攻击');
+    expect(codexBtn.title).toContain('防御');
+    expect(codexBtn.title).toContain('+10%');
+    expect(codexBtn.title).not.toContain('速度');
+    assertCleanCopy(baseCampBtn.title, 'settlement baseCampBtn unlock tooltip');
+    assertCleanCopy(restartBtn.title, 'settlement restartBtn basecamp tooltip');
+    assertCleanCopy(codexBtn.title, 'settlement codexBtn live tooltip');
+
+    // Existing powerVal, overflowPill, unlockBanner title/aria-label behavior stays untouched
+    const powerVal = host.findByClass('nc-settlement-metric-val--amber')!;
+    expect(powerVal.title).toContain('共鸣 +3%');
+    expect(powerVal.getAttribute('aria-label')).toBe(powerVal.title);
+    const overflowPill = host.findByClass('nc-settlement-beast-pill')!;
+    expect(overflowPill.title).toContain('夜兽7');
+    expect(overflowPill.getAttribute('aria-label')).toBe(overflowPill.title);
+    const unlockBanner = host.findByClass('nc-settlement-unlock-banner')!;
+    expect(unlockBanner.title).toContain('灰烬深夜');
+    expect(unlockBanner.getAttribute('aria-label')).toBe(unlockBanner.title);
+
+    // 2. Live with wild newlyBoundCount > 0 (0 unlocks)
+    overlay.update(
+      makeBaseSettlement({
+        newlyBoundBeasts: [
+          { speciesId: 'seal_stele', name: '碑印兽', clan: 'seal', element: 'earth' },
+        ],
+        newlyBoundSpecies: ['碑印兽'],
+        codexBoundCount: 5,
+        previousCodexBoundCount: 4,
+        codexTotalSpecies: 36,
+        nextRunBonusLabel: '+1.5%',
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: [] },
+    );
+    const expectedNewlyBoundBaseTip =
+      '本局新入谱夜兽与永久兽谱共鸣已保留，按 [B] 返回归灯据点可调整首发阵容与起始遗物。';
+    expect(baseCampBtn.title).toBe(expectedNewlyBoundBaseTip);
+    expect(baseCampBtn.getAttribute('aria-label')).toBe(expectedNewlyBoundBaseTip);
+    expect(codexBtn.title).toContain('5/36');
+    expect(codexBtn.title).toContain('+1.5%');
+    assertCleanCopy(baseCampBtn.title, 'settlement baseCampBtn wild newly-bound tooltip');
+
+    // 3. Live with starterNewlyBound > 0 (newlyBoundCount === 0, 0 unlocks)
+    overlay.update(
+      makeBaseSettlement({
+        newlyBoundBeasts: [],
+        newlyBoundSpecies: [],
+        codexBoundCount: 3,
+        previousCodexBoundCount: 0,
+        codexDiscoveredCount: 5,
+        codexTotalSpecies: 36,
+        nextRunBonusLabel: '+0.9%',
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: [] },
+    );
+    expect(baseCampBtn.title).toBe(expectedNewlyBoundBaseTip);
+    expect(baseCampBtn.getAttribute('aria-label')).toBe(expectedNewlyBoundBaseTip);
+
+    // 4. Live standard (0 unlocks, 0 newly bound, 0 starterNewlyBound)
+    overlay.update(
+      makeBaseSettlement({
+        newlyBoundBeasts: [],
+        newlyBoundSpecies: [],
+        codexBoundCount: 3,
+        previousCodexBoundCount: 3,
+        codexDiscoveredCount: 6,
+        codexTotalSpecies: 36,
+        nextRunBonusLabel: '+0.9%',
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: [] },
+    );
+    const expectedStandardBaseTip =
+      '按 [B] 返回归灯据点，保留全部永久兽谱共鸣，可自由调整首发阵容、起始遗物与夜行难度。';
+    expect(baseCampBtn.title).toBe(expectedStandardBaseTip);
+    expect(baseCampBtn.getAttribute('aria-label')).toBe(expectedStandardBaseTip);
+    assertCleanCopy(baseCampBtn.title, 'settlement baseCampBtn standard tooltip');
+
+    overlay.destroy();
+  });
+
+  it('covers preview, legacy (!hasBaseCamp), and missing onRestartRun / onOpenCodex CTA tooltips & aria-labels', () => {
+    // 1. Preview mode with BaseCamp wired
+    const { host: previewHost } = installDom();
+    const previewOverlay = mountSettlementOverlay(previewHost as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+    previewOverlay.update(
+      makeBaseSettlement({
+        codexBoundCount: 6,
+        codexTotalSpecies: 36,
+        nextRunBonusLabel: '+1.8%',
+      }),
+      makeBaseCodex(),
+      true,
+      { reducedMotion: true, unlockNoticeTitles: ['夜巡竹灯'] },
+    );
+
+    const pBaseBtn = previewHost.findByClass('nc-settlement-basecamp-btn')!;
+    const pRestartBtn = previewHost.findByClass('nc-settlement-restart-btn')!;
+    const pCodexBtn = previewHost.findByClass('nc-settlement-codex-btn')!;
+
+    const expectedPreviewBaseTip =
+      '预览模式不可返回归灯据点；切换正式存档后可在此整备阵容、遗物与难度。';
+    const expectedPreviewRestartTip =
+      '预览模式结算展示，不支持直接重开；切换正式存档后可按 [R] 开启新夜。';
+    expect(pBaseBtn.title).toBe(expectedPreviewBaseTip);
+    expect(pBaseBtn.getAttribute('aria-label')).toBe(expectedPreviewBaseTip);
+    expect(pRestartBtn.title).toBe(expectedPreviewRestartTip);
+    expect(pRestartBtn.getAttribute('aria-label')).toBe(expectedPreviewRestartTip);
+    expect(pCodexBtn.title).toContain('[C]');
+    expect(pCodexBtn.title).toContain('6/36');
+    expect(pCodexBtn.title).toContain('+1.8%');
+    expect(pCodexBtn.getAttribute('aria-label')).toBe(pCodexBtn.title);
+    assertCleanCopy(pBaseBtn.title, 'settlement preview baseCampBtn tooltip');
+    assertCleanCopy(pRestartBtn.title, 'settlement preview restartBtn tooltip');
+    assertCleanCopy(pCodexBtn.title, 'settlement preview codexBtn tooltip');
+    previewOverlay.destroy();
+
+    // 2. Legacy mode (!hasBaseCamp) with onRestartRun & onOpenCodex
+    const { host: legacyHost } = installDom();
+    const legacyOverlay = mountSettlementOverlay(legacyHost as unknown as HTMLElement, {
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+    legacyOverlay.update(
+      makeBaseSettlement({
+        codexBoundCount: 8,
+        codexTotalSpecies: 36,
+        nextRunBonusLabel: '+2.4%',
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true },
+    );
+    const lBaseBtn = legacyHost.findByClass('nc-settlement-basecamp-btn')!;
+    const lRestartBtn = legacyHost.findByClass('nc-settlement-cta')!;
+    const lCodexBtn = legacyHost.findByClass('nc-settlement-codex-btn')!;
+
+    const expectedLegacyBaseTip = '返回归灯据点整备出征阵容与遗物 [B]';
+    const expectedLegacyRestartTip = '按 [R] 携永久兽谱共鸣立刻开启新一夜潜行。';
+    expect(lBaseBtn.hidden).toBe(true);
+    expect(lBaseBtn.title).toBe(expectedLegacyBaseTip);
+    expect(lBaseBtn.getAttribute('aria-label')).toBe(expectedLegacyBaseTip);
+    expect(lRestartBtn.title).toBe(expectedLegacyRestartTip);
+    expect(lRestartBtn.getAttribute('aria-label')).toBe(expectedLegacyRestartTip);
+    expect(lCodexBtn.title).toContain('8/36');
+    expect(lCodexBtn.title).toContain('+2.4%');
+    expect(lCodexBtn.getAttribute('aria-label')).toBe(lCodexBtn.title);
+    assertCleanCopy(lBaseBtn.title, 'settlement legacy baseCampBtn fallback tooltip');
+    assertCleanCopy(lRestartBtn.title, 'settlement legacy restartBtn tooltip');
+    legacyOverlay.destroy();
+
+    // 3. Missing onRestartRun & onOpenCodex
+    const { host: partialHost } = installDom();
+    const partialOverlay = mountSettlementOverlay(partialHost as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+    });
+    partialOverlay.update(makeBaseSettlement(), makeBaseCodex(), false, { reducedMotion: true });
+    const mRestartBtn = partialHost.findByClass('nc-settlement-restart-btn')!;
+    const mCodexBtn = partialHost.findByClass('nc-settlement-codex-btn')!;
+
+    const expectedNoRestartTip = '当前未接入快速再潜入口，暂不可重开。';
+    const expectedHiddenCodexTip = '按 [C] 打开兽谱查看收录进度与结契条件。';
+    expect(mRestartBtn.disabled).toBe(true);
+    expect(mRestartBtn.title).toBe(expectedNoRestartTip);
+    expect(mRestartBtn.getAttribute('aria-label')).toBe(expectedNoRestartTip);
+    expect(mCodexBtn.hidden).toBe(true);
+    expect(mCodexBtn.title).toBe(expectedHiddenCodexTip);
+    expect(mCodexBtn.getAttribute('aria-label')).toBe(expectedHiddenCodexTip);
+    assertCleanCopy(mRestartBtn.title, 'settlement no-restart tooltip');
+    assertCleanCopy(mCodexBtn.title, 'settlement hidden codex tooltip');
+    partialOverlay.destroy();
+  });
+
+  it('keeps steady-frame identical update() at strictly 0 DOM writes (including title and setAttribute)', () => {
+    const { host } = installDom();
+    const overlay = mountSettlementOverlay(host as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+    const settlement = makeBaseSettlement({
+      codexBoundCount: 7,
+      previousCodexBoundCount: 6,
+      codexTotalSpecies: 36,
+      nextRunBonusLabel: '+2.1%',
+    });
+    const codex = makeBaseCodex();
+    overlay.update(settlement, codex, false, {
+      reducedMotion: true,
+      unlockNoticeTitles: ['夜巡竹灯'],
+    });
+
+    const baseCampBtn = host.findByClass('nc-settlement-basecamp-btn')!;
+    const restartBtn = host.findByClass('nc-settlement-restart-btn')!;
+    const codexBtn = host.findByClass('nc-settlement-codex-btn')!;
+    expect(baseCampBtn.title).toContain('[B]');
+    expect(restartBtn.title).toContain('[R]');
+    expect(codexBtn.title).toContain('7/36');
+
+    const setAttrSpyBase = vi.spyOn(baseCampBtn, 'setAttribute');
+    const setAttrSpyRestart = vi.spyOn(restartBtn, 'setAttribute');
+    const setAttrSpyCodex = vi.spyOn(codexBtn, 'setAttribute');
+    const counter = { count: 0 };
+    StubElement.writeCounter = counter;
+
+    overlay.update(settlement, codex, false, {
+      reducedMotion: true,
+      unlockNoticeTitles: ['夜巡竹灯'],
+    });
+    overlay.update({ ...settlement }, { ...codex }, false, {
+      reducedMotion: true,
+      unlockNoticeTitles: ['夜巡竹灯'],
+    });
+
+    StubElement.writeCounter = null;
+    expect(counter.count).toBe(0);
+    expect(setAttrSpyBase).not.toHaveBeenCalled();
+    expect(setAttrSpyRestart).not.toHaveBeenCalled();
+    expect(setAttrSpyCodex).not.toHaveBeenCalled();
+    overlay.destroy();
+  });
+
+  it('survives minimal mock DOM lacking setAttribute, removeAttribute, and classList without throwing', () => {
+    const makeBareEl = (tag: string): Record<string, unknown> => {
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        width: 0,
+        height: 0,
+        className: '',
+        textContent: '',
+        hidden: false,
+        disabled: false,
+        title: undefined,
+        style: {},
+        children: [] as Record<string, unknown>[],
+        appendChild(child: Record<string, unknown>) {
+          (this.children as Record<string, unknown>[]).push(child);
+          return child;
+        },
+        replaceChildren(...nodes: Record<string, unknown>[]) {
+          (this.children as Record<string, unknown>[]).length = 0;
+          for (const n of nodes) (this.children as Record<string, unknown>[]).push(n);
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        remove: () => {},
+        getContext: () => null,
+      };
+      return el;
+    };
+    const findBareByClass = (
+      root: Record<string, unknown>,
+      token: string,
+    ): Record<string, unknown> | null => {
+      const cls = String(root.className ?? '').split(/\s+/).filter(Boolean);
+      if (cls.includes(token)) return root;
+      for (const child of (root.children as Record<string, unknown>[]) ?? []) {
+        const hit = findBareByClass(child, token);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    (globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      createElement: makeBareEl,
+    };
+    (globalThis as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    const bareHost = makeBareEl('div');
+    let overlay!: ReturnType<typeof mountSettlementOverlay>;
+    expect(() => {
+      overlay = mountSettlementOverlay(bareHost as unknown as HTMLElement, {
+        onReturnToBaseCamp: vi.fn(),
+        onRestartRun: vi.fn(),
+        onOpenCodex: vi.fn(),
+      });
+    }).not.toThrow();
+
+    const manyBeasts = Array.from({ length: 7 }, (_, i) => ({
+      speciesId: `sp_${i}`,
+      name: `夜兽${i + 1}`,
+      clan: 'seal' as const,
+      element: 'earth' as const,
+    }));
+    expect(() => {
+      overlay.update(
+        makeBaseSettlement({
+          newlyBoundBeasts: manyBeasts,
+          newlyBoundSpecies: manyBeasts.map((b) => b.name),
+          codexBoundCount: 9,
+          codexTotalSpecies: 36,
+          nextRunBonusLabel: '+2.7%',
+        }),
+        makeBaseCodex(),
+        false,
+        { reducedMotion: true, unlockNoticeTitles: ['甲', '乙', '丙', '丁'] },
+      );
+      overlay.update(makeBaseSettlement(), makeBaseCodex(), false, {
+        reducedMotion: true,
+        unlockNoticeTitles: ['甲'],
+      });
+      overlay.update(makeBaseSettlement(), makeBaseCodex(), true, { reducedMotion: true });
+      overlay.update(null, makeBaseCodex(), false, { reducedMotion: true });
+    }).not.toThrow();
+
+    const baseBtn = findBareByClass(bareHost, 'nc-settlement-basecamp-btn')!;
+    const restartBtn = findBareByClass(bareHost, 'nc-settlement-restart-btn')!;
+    const codexBtn = findBareByClass(bareHost, 'nc-settlement-codex-btn')!;
+    expect(typeof baseBtn.title).toBe('string');
+    expect(String(baseBtn.title)).toContain('预览模式');
+    expect(typeof restartBtn.title).toBe('string');
+    expect(String(restartBtn.title)).toContain('预览模式');
+    expect(typeof codexBtn.title).toBe('string');
+    expect(String(codexBtn.title)).toContain('[C]');
+
+    expect(() => overlay.destroy()).not.toThrow();
   });
 });

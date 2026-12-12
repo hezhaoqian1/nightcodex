@@ -209,6 +209,56 @@ function formatSettlementBonusHeadline(bonusLabel: string): string {
   return pctMatch ? pctMatch[0] : trimmed;
 }
 
+export function formatBaseCampBtnTooltip(params: {
+  readonly isPreview: boolean;
+  readonly hasBaseCamp: boolean;
+  readonly hasNewUnlocks: boolean;
+  readonly hasNewlyBound: boolean;
+}): string {
+  if (params.isPreview) {
+    return '预览模式不可返回归灯据点；切换正式存档后可在此整备阵容、遗物与难度。';
+  }
+  if (!params.hasBaseCamp) {
+    return '返回归灯据点整备出征阵容与遗物 [B]';
+  }
+  if (params.hasNewUnlocks) {
+    return '本局已解锁新内容，按 [B] 返回归灯据点即可更换首发夜兽、搭配起始遗物或切换难度。';
+  }
+  if (params.hasNewlyBound) {
+    return '本局新入谱夜兽与永久兽谱共鸣已保留，按 [B] 返回归灯据点可调整首发阵容与起始遗物。';
+  }
+  return '按 [B] 返回归灯据点，保留全部永久兽谱共鸣，可自由调整首发阵容、起始遗物与夜行难度。';
+}
+
+export function formatRestartBtnTooltip(params: {
+  readonly isPreview: boolean;
+  readonly hasRestartHandler: boolean;
+  readonly hasBaseCamp: boolean;
+}): string {
+  if (params.isPreview) {
+    return '预览模式结算展示，不支持直接重开；切换正式存档后可按 [R] 开启新夜。';
+  }
+  if (!params.hasRestartHandler) {
+    return '当前未接入快速再潜入口，暂不可重开。';
+  }
+  if (params.hasBaseCamp) {
+    return '按 [R] 保留当前首发阵容与起始配置，携永久兽谱共鸣立刻开启新一夜潜行。';
+  }
+  return '按 [R] 携永久兽谱共鸣立刻开启新一夜潜行。';
+}
+
+export function formatCodexBtnTooltip(params: {
+  readonly codexHidden: boolean;
+  readonly boundCount: number;
+  readonly totalSpecies: number;
+  readonly bonusLabel: string;
+}): string {
+  if (params.codexHidden) {
+    return '按 [C] 打开兽谱查看收录进度与结契条件。';
+  }
+  return `按 [C] 翻阅兽谱（当前已结契 ${params.boundCount}/${params.totalSpecies} · 永久共鸣 ${params.bonusLabel}）：查看新入谱夜兽、尚缺异兽出没层数与结契条件，以及永久生命、攻击、防御加成（上限 +10%）。`;
+}
+
 function getHiDpiRatio(): number {
   const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
   if (!Number.isFinite(raw) || raw <= 0) {
@@ -292,9 +342,9 @@ export function mountSettlementOverlay(
 
   const titleId = `nc-settlement-title-${nextSettlementTitleId++}`;
   const card = createEl('section', 'nc-settlement-card nc-panel-frame');
-  card.setAttribute('role', 'dialog');
-  card.setAttribute('aria-modal', 'true');
-  card.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(card, 'role', 'dialog');
+  safeSetAttr(card, 'aria-modal', 'true');
+  safeSetAttr(card, 'aria-labelledby', titleId);
   card.tabIndex = -1;
 
   // Header
@@ -1171,23 +1221,46 @@ export function mountSettlementOverlay(
     const restartIsPrimary = !hasBaseCamp && !restartDisabled;
     const codexIsPromoted = isPreview || (!baseCampIsPrimary && !restartIsPrimary);
 
+    const baseCampTooltip = formatBaseCampBtnTooltip({
+      isPreview,
+      hasBaseCamp,
+      hasNewUnlocks,
+      hasNewlyBound: newlyBoundCount > 0 || starterNewlyBound > 0,
+    });
     baseCampBtn.hidden = !hasBaseCamp;
     baseCampBtn.disabled = baseCampDisabled;
     baseCampBtn.textContent = '[B] 返回据点 · 整备选阵';
+    baseCampBtn.title = baseCampTooltip;
+    safeSetAttr(baseCampBtn, 'aria-label', baseCampTooltip);
     setClass(baseCampBtn, 'nc-btn--amber', baseCampIsPrimary);
     setClass(baseCampBtn, 'nc-settlement-cta--primary', baseCampIsPrimary);
 
+    const restartTooltip = formatRestartBtnTooltip({
+      isPreview,
+      hasRestartHandler: handlers?.onRestartRun !== undefined,
+      hasBaseCamp,
+    });
     restartBtn.disabled = restartDisabled;
     restartBtn.textContent = isPreview
       ? '预览模式结算展示'
       : hasBaseCamp
         ? '[R] 原阵快速再潜'
         : '[R] 携兽谱再潜一夜';
+    restartBtn.title = restartTooltip;
+    safeSetAttr(restartBtn, 'aria-label', restartTooltip);
     setClass(restartBtn, 'nc-btn--amber', restartIsPrimary);
     setClass(restartBtn, 'nc-settlement-cta--primary', restartIsPrimary);
     setClass(restartBtn, 'nc-settlement-cta--secondary', hasBaseCamp);
 
+    const codexTooltip = formatCodexBtnTooltip({
+      codexHidden,
+      boundCount,
+      totalSpecies,
+      bonusLabel,
+    });
     codexBtn.hidden = codexHidden;
+    codexBtn.title = codexTooltip;
+    safeSetAttr(codexBtn, 'aria-label', codexTooltip);
     setClass(codexBtn, 'nc-btn--amber', codexIsPromoted);
     setClass(codexBtn, 'nc-settlement-cta--secondary', !codexIsPromoted);
 
