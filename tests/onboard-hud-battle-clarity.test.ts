@@ -1866,11 +1866,14 @@ describe('W16: Battle binding header beginner tooltips (enrage, pact attempts, b
 
       expect(enragePill.hidden).toBe(false);
       expect(enragePill.title).not.toContain('-0');
+      expect(enragePill.title).toContain('已耗尽');
       assertCleanPlayerCopy(enragePill.title, 'W16 extreme enragePill');
       expect(chanceLabel.textContent).toBe('结契成功率');
       expect(chanceWrap.title).not.toContain('-0');
       expect(chanceWrap.title).not.toContain('0/1');
-      expect(chanceWrap.title).not.toContain('已耗尽');
+      // [a052f519 P2-1] attemptsRemaining: -0 (valid 0) with malformed maxAttempts: Symbol aligns with
+      // attemptsExhausted / enragePill / pactBtn (exhausted) without fabricating a 0/1 denominator
+      expect(chanceWrap.title).toContain('已耗尽');
       assertCleanPlayerCopy(chanceWrap.title, 'W16 extreme chanceWrap');
       expect(turnTag.title).toContain('第 1 回合');
       assertCleanPlayerCopy(turnTag.title, 'W16 extreme turnTag');

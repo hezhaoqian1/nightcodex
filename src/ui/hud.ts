@@ -1719,10 +1719,11 @@ function formatBindingChanceTooltip(
   attemptsRem: number | undefined,
   maxAttempts: number | undefined,
 ): string {
+  if (attemptsRem !== undefined && attemptsRem <= 0) {
+    const quotaSuffix = maxAttempts !== undefined ? `（0/${maxAttempts}）` : '';
+    return `当前结契成功率 ${chance}%；本战结契次数已耗尽${quotaSuffix}，请专注击败敌兽结束本战。`;
+  }
   if (attemptsRem !== undefined && maxAttempts !== undefined) {
-    if (attemptsRem === 0) {
-      return `当前结契成功率 ${chance}%；本战结契次数已耗尽（0/${maxAttempts}），请专注击败敌兽结束本战。`;
-    }
     return `当前结契成功率 ${chance}%（本战剩余 ${attemptsRem}/${maxAttempts} 次）；失败会激怒受契敌兽（攻防提升、自身敌意 +15、本层敌意 +5），建议先叠虚弱再按 [P]。`;
   }
   return `当前结契成功率 ${chance}%；叠虚弱（每层 +8%）与存活同族（每名 +8%）可稳步拉高结契率，失败会激怒受契敌兽。`;
