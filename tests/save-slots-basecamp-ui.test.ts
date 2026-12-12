@@ -1821,6 +1821,152 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     ctrl.destroy();
   });
 
+  it('[Stage 13.2] surfaces high-risk inline warnings for active-run, pending-WAL, and version-mismatch slots on armed copy/delete and enforces 2-step confirm for empty+pending-WAL targets', () => {
+    activeEnv = installHeadlessEnv();
+    const copySpy = vi.fn();
+    const deleteSpy = vi.fn();
+    const ctrl = mountBaseCampOverlay(activeEnv.root as unknown as HTMLElement, {
+      onSwitchSaveSlot: () => {},
+      onCopySaveSlot: copySpy,
+      onDeleteSaveSlot: deleteSpy,
+    });
+
+    const slots: SaveSlotSummary[] = [
+      makeSlotSummary(0, {
+        status: 'ok',
+        isActive: true,
+        pactedSpeciesCount: 9,
+        runsAttempted: 4,
+        runsCompleted: 2,
+        bestFloor: 5,
+      }),
+      makeSlotSummary(1, {
+        status: 'ok',
+        isActive: false,
+        hasActiveRun: true,
+        activeRunFloor: 4,
+        activeRunPhase: 'battle',
+        activeRunDifficultyId: 'abyssal',
+        pactedSpeciesCount: 15,
+        runsAttempted: 6,
+      }),
+      // Slot 2 has status='empty' (meta absent/torn) BUT still holds an unrecovered pending WAL txn!
+      makeSlotSummary(2, {
+        status: 'empty',
+        isActive: false,
+      }),
+    ];
+    const usage: SaveStorageUsageReport = {
+      available: true,
+      activeSlotId: 0,
+      activeSlotKeyChars: 1,
+      totalChars: 2400,
+      totalKeyCount: 4,
+      slots: [
+        { slotId: 0, metaChars: 1000, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 1000, keyCount: 1 },
+        { slotId: 1, metaChars: 600, runChars: 500, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 1100, keyCount: 2 },
+        { slotId: 2, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 300, replayChars: 0, totalChars: 300, keyCount: 1 },
+      ],
+    };
+
+    ctrl.update(
+      makeBaseCampView({ saveSlots: slots, activeSaveSlotId: 0, saveStorageUsage: usage }),
+      { isPreview: false, reducedMotion: true },
+    );
+
+    const section = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots'))!;
+
+    // 1. Arming copy onto Slot 2 (in-progress Floor 4 battle abyssal run) surfaces explicit active-run warning
+    const copyToSlot2 = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'copy' && el.dataset.saveSlotTarget === '1',
+    )!;
+    copyToSlot2.click();
+    expect(copySpy).not.toHaveBeenCalled();
+    const activeRunWarn = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(activeRunWarn).not.toBeNull();
+    expect(activeRunWarn!.textContent).toContain('档位 2 含进行中残局（第 4 层 · 战斗中 · 渊夜试炼）');
+    expect(activeRunWarn!.textContent).toContain('确认覆盖档位 2');
+    expect(activeRunWarn!.textContent).toContain('按 Esc 取消');
+
+    // Escape disarms and restores normal fallback pending-WAL notice
+    activeEnv.dispatchWindowKeyDown('Escape', 'Escape');
+    const restoredNotice = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'));
+    expect(restoredNotice?.textContent).toContain('档位 3 存在未完成结算日志');
+
+    // 2. Clicking copy onto Slot 3 (status='empty' BUT txnChars=300!) MUST NOT overwrite immediately;
+    //    it MUST arm 2-step confirmation with explicit pending-WAL warning!
+    const copyToSlot3 = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'copy' && el.dataset.saveSlotTarget === '2',
+    )!;
+    copyToSlot3.click();
+    expect(copySpy).not.toHaveBeenCalled();
+    const copyToSlot3Armed = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'copy' && el.dataset.saveSlotTarget === '2',
+    )!;
+    expect(copyToSlot3Armed.textContent).toContain('确认覆盖档位 3');
+    const walWarn = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(walWarn).not.toBeNull();
+    expect(walWarn!.textContent).toContain('档位 3 含未完成结算日志');
+    expect(walWarn!.textContent).toContain('建议先切换自动前滚恢复');
+    // Second click invokes onCopySaveSlot with overwrite=true
+    copyToSlot3Armed.click();
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    expect(copySpy).toHaveBeenLastCalledWith(0, 2, true);
+
+    // 3. Arming delete on active Slot 1 (ok) warns with slot progress summary
+    const delBtn = section.findOne((el) => el.dataset.saveSlotAction === 'delete')!;
+    delBtn.click();
+    expect(deleteSpy).not.toHaveBeenCalled();
+    const delOkWarn = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(delOkWarn).not.toBeNull();
+    expect(delOkWarn!.textContent).toContain('确认清空档位 1');
+    expect(delOkWarn!.textContent).toContain('兽谱 9/84 · 已潜 4 局');
+
+    // 4. Arming copy onto a version_mismatch slot warns about protected future-version save
+    const futureSlots: SaveSlotSummary[] = [
+      slots[0]!,
+      makeSlotSummary(1, { status: 'version_mismatch', isActive: false }),
+      makeSlotSummary(2, { status: 'empty', isActive: false }),
+    ];
+    ctrl.update(makeBaseCampView({ saveSlots: futureSlots, activeSaveSlotId: 0 }), {
+      isPreview: false,
+      reducedMotion: true,
+    });
+    const copyToFuture = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'copy' && el.dataset.saveSlotTarget === '1',
+    )!;
+    copyToFuture.click();
+    const futureWarn = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(futureWarn).not.toBeNull();
+    expect(futureWarn!.textContent).toContain('档位 2 为高版本受保护存档');
+
+    // 5. Arming delete on an active slot holding an in-progress run warns about active run loss
+    const activeRunSlots: SaveSlotSummary[] = [
+      makeSlotSummary(0, {
+        status: 'ok',
+        isActive: true,
+        hasActiveRun: true,
+        activeRunFloor: 2,
+        activeRunPhase: 'explore',
+        activeRunDifficultyId: 'ashen',
+        pactedSpeciesCount: 5,
+      }),
+      makeSlotSummary(1, { status: 'empty', isActive: false }),
+      makeSlotSummary(2, { status: 'empty', isActive: false }),
+    ];
+    ctrl.update(makeBaseCampView({ saveSlots: activeRunSlots, activeSaveSlotId: 0 }), {
+      isPreview: false,
+      reducedMotion: true,
+    });
+    const delActiveRunBtn = section.findOne((el) => el.dataset.saveSlotAction === 'delete')!;
+    delActiveRunBtn.click();
+    const delRunWarn = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(delRunWarn).not.toBeNull();
+    expect(delRunWarn!.textContent).toContain('档位 1 含进行中残局（第 2 层 · 探索中 · 灰烬深夜）');
+
+    ctrl.destroy();
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

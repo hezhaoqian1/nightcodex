@@ -2176,6 +2176,37 @@ export function mountBaseCampOverlay(
       activeSummary.status !== 'empty' &&
       activeSummary.status !== 'storage_unavailable';
 
+    const storageUsage =
+      !isPreview && view.saveStorageUsage?.available === true ? view.saveStorageUsage : null;
+    const usageBySlotId = new Map<SaveSlotId, SaveSlotStorageUsage>();
+    if (storageUsage !== null && Array.isArray(storageUsage.slots)) {
+      for (let i = 0; i < storageUsage.slots.length; i += 1) {
+        const entry = storageUsage.slots[i];
+        if (entry != null && typeof entry === 'object') {
+          usageBySlotId.set(entry.slotId, entry);
+        }
+      }
+    }
+
+    const isSlotOccupied = (slot: SaveSlotSummary): boolean =>
+      slot.status !== 'empty' || hasSlotPendingTxn(slot, usageBySlotId.get(slot.slotId));
+
+    const formatActiveRunDetailForWarning = (slot: SaveSlotSummary): string | null => {
+      if (!slot.hasActiveRun || slot.activeRunFloor === null) {
+        return null;
+      }
+      const parts: string[] = [`第 ${safeInt(slot.activeRunFloor, 1)} 层`];
+      const phaseLabel = formatActiveRunPhaseLabel(slot.activeRunPhase);
+      if (phaseLabel !== null) {
+        parts.push(phaseLabel);
+      }
+      const diffLabel = formatActiveRunDifficultyLabel(slot.activeRunDifficultyId);
+      if (diffLabel !== null) {
+        parts.push(diffLabel);
+      }
+      return parts.join(' · ');
+    };
+
     if (pendingSaveSlotConfirm !== null) {
       if (isPreview) {
         pendingSaveSlotConfirm = null;
@@ -2188,24 +2219,12 @@ export function mountBaseCampOverlay(
           armedSourceSlotId !== activeSlotId ||
           targetSummary === undefined ||
           targetSummary.slotId === activeSlotId ||
-          targetSummary.status === 'empty'
+          !isSlotOccupied(targetSummary)
         ) {
           pendingSaveSlotConfirm = null;
         }
       } else if (!canDeleteActive || pendingSaveSlotConfirm.slotId !== activeSlotId) {
         pendingSaveSlotConfirm = null;
-      }
-    }
-
-    const storageUsage =
-      !isPreview && view.saveStorageUsage?.available === true ? view.saveStorageUsage : null;
-    const usageBySlotId = new Map<SaveSlotId, SaveSlotStorageUsage>();
-    if (storageUsage !== null && Array.isArray(storageUsage.slots)) {
-      for (let i = 0; i < storageUsage.slots.length; i += 1) {
-        const entry = storageUsage.slots[i];
-        if (entry != null && typeof entry === 'object') {
-          usageBySlotId.set(entry.slotId, entry);
-        }
       }
     }
     const safeTotalUsageChars =
@@ -2265,10 +2284,82 @@ export function mountBaseCampOverlay(
             text: `✦ 检测到档位 ${pendingTxnSlotNumbers.join('、')} 存在未完成结算日志：切换至该档位将自动前滚恢复进度。`,
           }
         : null;
+    let armedConfirmNotice: { readonly tone: 'warn'; readonly text: string } | null = null;
+    if (!isPreview && pendingSaveSlotConfirm !== null) {
+      if (pendingSaveSlotConfirm.kind === 'copy') {
+        const srcNum = pendingSaveSlotConfirm.sourceSlotId + 1;
+        const armedTargetSlotId = pendingSaveSlotConfirm.targetSlotId;
+        const targetNum = armedTargetSlotId + 1;
+        const targetSummary = slots.find((s) => s.slotId === armedTargetSlotId);
+        if (targetSummary !== undefined) {
+          const targetUsage = usageBySlotId.get(targetSummary.slotId);
+          const runDetail = formatActiveRunDetailForWarning(targetSummary);
+          if (hasSlotPendingTxn(targetSummary, targetUsage)) {
+            armedConfirmNotice = {
+              tone: 'warn',
+              text: `▲ 档位 ${targetNum} 含未完成结算日志（建议先切换自动前滚恢复）：再次点击「确认覆盖档位 ${targetNum}」将覆盖并丢弃该日志（按 Esc 取消）。`,
+            };
+          } else if (targetSummary.status === 'version_mismatch') {
+            armedConfirmNotice = {
+              tone: 'warn',
+              text: `▲ 档位 ${targetNum} 为高版本受保护存档：再次点击「确认覆盖档位 ${targetNum}」将强制覆盖该槽位（按 Esc 取消）。`,
+            };
+          } else if (runDetail !== null) {
+            armedConfirmNotice = {
+              tone: 'warn',
+              text: `▲ 档位 ${targetNum} 含进行中残局（${runDetail}）：再次点击「确认覆盖档位 ${targetNum}」将覆盖并丢失该局进度（按 Esc 取消）。`,
+            };
+          } else if (targetSummary.status === 'ok') {
+            const pacted = safeInt(targetSummary.pactedSpeciesCount, 0);
+            const total = Math.max(1, safeInt(targetSummary.totalSpeciesCount, 1));
+            const attempted = safeInt(targetSummary.runsAttempted, 0);
+            armedConfirmNotice = {
+              tone: 'warn',
+              text: `▲ 再次点击「确认覆盖档位 ${targetNum}」将用档位 ${srcNum} 覆盖档位 ${targetNum}（兽谱 ${pacted}/${total} · 已潜 ${attempted} 局，按 Esc 取消）。`,
+            };
+          } else {
+            armedConfirmNotice = {
+              tone: 'warn',
+              text: `▲ 再次点击「确认覆盖档位 ${targetNum}」将用档位 ${srcNum} 覆盖异常槽位（按 Esc 取消）。`,
+            };
+          }
+        }
+      } else {
+        const slotNum = pendingSaveSlotConfirm.slotId + 1;
+        const runDetail = formatActiveRunDetailForWarning(activeSummary);
+        if (activeSummary.status === 'version_mismatch') {
+          armedConfirmNotice = {
+            tone: 'warn',
+            text: `▲ 档位 ${slotNum} 为高版本受保护存档：再次点击「确认清空档位 ${slotNum}」将永久清除并不可恢复（按 Esc 取消）。`,
+          };
+        } else if (runDetail !== null) {
+          armedConfirmNotice = {
+            tone: 'warn',
+            text: `▲ 档位 ${slotNum} 含进行中残局（${runDetail}）：再次点击「确认清空档位 ${slotNum}」将永久清除全部进度（按 Esc 取消）。`,
+          };
+        } else if (activeSummary.status === 'ok') {
+          const pacted = safeInt(activeSummary.pactedSpeciesCount, 0);
+          const total = Math.max(1, safeInt(activeSummary.totalSpeciesCount, 1));
+          const attempted = safeInt(activeSummary.runsAttempted, 0);
+          armedConfirmNotice = {
+            tone: 'warn',
+            text: `▲ 再次点击「确认清空档位 ${slotNum}」将永久清除全部进度（兽谱 ${pacted}/${total} · 已潜 ${attempted} 局，按 Esc 取消）。`,
+          };
+        } else {
+          armedConfirmNotice = {
+            tone: 'warn',
+            text: `▲ 再次点击「确认清空档位 ${slotNum}」将清空异常存档并重置为空槽（按 Esc 取消）。`,
+          };
+        }
+      }
+    }
+
     const notice =
-      rawNotice !== null && rawNotice.text.trim().length > 0
-        ? rawNotice
-        : (fallbackHealthNotice ?? fallbackQuotaNotice ?? fallbackPendingTxnNotice);
+      armedConfirmNotice !== null
+        ? armedConfirmNotice
+        : rawNotice !== null && rawNotice.text.trim().length > 0
+          ? rawNotice
+          : (fallbackHealthNotice ?? fallbackQuotaNotice ?? fallbackPendingTxnNotice);
     const confirmSig =
       pendingSaveSlotConfirm === null
         ? ''
@@ -2396,7 +2487,7 @@ export function mountBaseCampOverlay(
           if (target.slotId === activeSlotId) {
             continue;
           }
-          const isOccupied = target.status !== 'empty';
+          const isOccupied = isSlotOccupied(target);
           const isArmed =
             pendingSaveSlotConfirm !== null &&
             pendingSaveSlotConfirm.kind === 'copy' &&
