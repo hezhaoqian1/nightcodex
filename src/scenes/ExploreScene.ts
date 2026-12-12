@@ -7309,6 +7309,7 @@ export class ExploreScene extends Phaser.Scene {
       ) {
         this.scheduleDebouncedRunSave();
       }
+      this.rearmDeferredMetaSaveIfNeeded();
     }
   }
 
@@ -11729,6 +11730,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       if (!nextEntranceSnap.active) {
         this.stageDirty = true;
+        this.rearmDeferredMetaSaveIfNeeded();
       }
     }
     if (entranceUpdated || Boolean(this.lastHudBattleEntranceSkipHintVisible)) {
@@ -12652,12 +12654,39 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private shouldDeferDebouncedMetaSave(): boolean {
+    if (this.battleEntrance?.isActive?.() === true) {
+      return true;
+    }
+    return (
+      this.runState?.phase === 'explore' &&
+      ((Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0) ||
+        (typeof this.hasActiveExploreAutoWalk === 'function' && this.hasActiveExploreAutoWalk()))
+    );
+  }
+
+  private rearmDeferredMetaSaveIfNeeded(): void {
+    if (
+      this.metaSaveDirty === true &&
+      this.persistMeta === true &&
+      this.cleanedUp !== true &&
+      this.pendingMetaSaveTimer == null &&
+      !this.shouldDeferDebouncedMetaSave() &&
+      typeof this.scheduleDebouncedMetaSave === 'function'
+    ) {
+      this.scheduleDebouncedMetaSave();
+    }
+  }
+
   private scheduleDebouncedMetaSave(): void {
     this.metaSaveDirty = true;
     this.cancelPendingMetaSave();
     this.pendingMetaSaveTimer = setTimeout(() => {
       this.pendingMetaSaveTimer = null;
-      if (!this.metaSaveDirty || this.cleanedUp || !this.persistMeta || this.metaProgress === null) {
+      if (!this.metaSaveDirty || this.cleanedUp || !this.persistMeta || this.metaProgress == null) {
+        return;
+      }
+      if (this.shouldDeferDebouncedMetaSave()) {
         return;
       }
       this.metaSaveDirty = false;
@@ -12985,6 +13014,7 @@ export class ExploreScene extends Phaser.Scene {
       this.syncHudPresentation();
     }
     this.flushPendingBattleStartFeedback();
+    this.rearmDeferredMetaSaveIfNeeded();
     this.requestStageRedraw(!redrawNow);
   }
 
@@ -14316,6 +14346,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.scheduleDebouncedRunSave();
     }
+    this.rearmDeferredMetaSaveIfNeeded();
   }
 
   private getCurrentPlayerVisualPos(fallback: Point): Point2D {
@@ -14396,6 +14427,9 @@ export class ExploreScene extends Phaser.Scene {
     if (KEY_TO_DIR[event.code] === undefined) {
       return;
     }
+    if (!Array.isArray(this.heldMoveDirs)) {
+      return;
+    }
     const idx = this.heldMoveDirs.findIndex((entry) => entry.code === event.code);
     if (idx >= 0) {
       this.heldMoveDirs.splice(idx, 1);
@@ -14409,6 +14443,9 @@ export class ExploreScene extends Phaser.Scene {
       this.runState.phase === 'explore'
     ) {
       this.scheduleDebouncedRunSave();
+    }
+    if (this.heldMoveDirs.length === 0) {
+      this.rearmDeferredMetaSaveIfNeeded();
     }
   }
 
@@ -15649,6 +15686,7 @@ export class ExploreScene extends Phaser.Scene {
       if (typeof this.vfx?.skipBossIntro === 'function') {
         this.vfx.skipBossIntro();
       }
+      this.rearmDeferredMetaSaveIfNeeded();
     }
     if (!this.saveWriteFailed) {
       this.saveNotice = null;
@@ -16740,6 +16778,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingBattleBackdropPrebake = false;
       this.bossCoachDismissed = false;
       this.battleEntrance.reset();
+      this.rearmDeferredMetaSaveIfNeeded();
       this.syncBattleEntranceSkipHint();
       if (prevState.phase === 'battle') {
         const keepVictoryBossBanner =
