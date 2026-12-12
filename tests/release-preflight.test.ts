@@ -416,21 +416,31 @@ describe('auditDistExternalUrls', () => {
         const symlinkTarget = path.join(licenseOnly, 'real.js');
         fs.writeFileSync(symlinkTarget, 'export const a = 1;\n', 'utf8');
         const symlinkPath = path.join(licenseOnly, 'link.js');
+        let createdFileSymlink = false;
         try {
           fs.symlinkSync(symlinkTarget, symlinkPath, 'file');
+          createdFileSymlink = true;
+        } catch (err: unknown) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (!(process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))) {
+            throw err;
+          }
+        }
+        if (createdFileSymlink) {
           const symRes = auditDistExternalUrls(licenseOnly);
           expect(symRes.ok).toBe(false);
           expect(symRes.violations.some((v) => /Symlink is forbidden/i.test(v))).toBe(true);
-        } catch {
-          // On Windows without Developer Mode/SeCreateSymbolicLinkPrivilege, test directory junction instead.
-          const realSub = path.join(licenseOnly, 'real-sub');
-          fs.mkdirSync(realSub, { recursive: true });
-          fs.writeFileSync(path.join(realSub, 'a.js'), 'export const a = 1;\n', 'utf8');
-          fs.symlinkSync(realSub, path.join(licenseOnly, 'link-sub'), 'junction');
-          const juncRes = auditDistExternalUrls(licenseOnly);
-          expect(juncRes.ok).toBe(false);
-          expect(juncRes.violations.some((v) => /Symlink is forbidden/i.test(v))).toBe(true);
+          fs.unlinkSync(symlinkPath);
         }
+
+        // Unconditionally assert directory symlink / Windows junction rejection outside try/catch
+        const realSub = path.join(licenseOnly, 'real-sub');
+        fs.mkdirSync(realSub, { recursive: true });
+        fs.writeFileSync(path.join(realSub, 'a.js'), 'export const a = 1;\n', 'utf8');
+        fs.symlinkSync(realSub, path.join(licenseOnly, 'link-sub'), process.platform === 'win32' ? 'junction' : 'dir');
+        const juncRes = auditDistExternalUrls(licenseOnly);
+        expect(juncRes.ok).toBe(false);
+        expect(juncRes.violations.some((v) => /Symlink is forbidden/i.test(v))).toBe(true);
       } finally {
         fs.rmSync(licenseOnly, { recursive: true, force: true });
       }
@@ -1243,5 +1253,166 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
     expect(oscAndColon.some((l) => l.includes('FAIL tests/osc.test.ts'))).toBe(true);
     expect(oscAndColon.some((l) => l.includes('FAIL tests/colon.test.ts'))).toBe(true);
     expect(oscAndColon.some((l) => l.includes('FAIL tests/cr.test.ts > boom'))).toBe(true);
+  });
+
+  it('Commit 14c Retro Audit (Findings #2, #7, #10, #11, #12): resolves relative outDir against repoRoot, streams bounded chunks cleanly, safely formats null-proto options, avoids Math.max spread overflow, and reports ABORTED over TIMEOUT on forceCloseTimer', async () => {
+    // 1. Finding #2: programmatic relative outDir resolves against repoRoot (NOT process.cwd())
+    const tmpRepo = makeTempDir('nightcodex-preflight-relroot-');
+    try {
+      const preAborted = new AbortController();
+      preAborted.abort();
+      await expect(
+        runReleasePreflight({
+          mode: 'fast',
+          repoRoot: tmpRepo,
+          outDir: 'custom-dist',
+          signal: preAborted.signal,
+        }),
+      ).rejects.toThrow(/aborted by signal/i);
+      await expect(
+        runReleasePreflight({
+          mode: 'fast',
+          repoRoot: tmpRepo,
+          outDir: '   ',
+        }),
+      ).rejects.toThrow(/non-empty valid path/i);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+
+    // 2. Finding #7 + R2 P2 #4: bounded chunk queue retains final failure lines on the SAME overflowed stream (both stdout and stderr) and evicts head lines
+    const noisyStdoutStep = await runNodeCommandStep({
+      id: 'noisy-stdout',
+      label: 'Noisy stdout failing process',
+      cwd: REPO_ROOT,
+      args: [
+        '-e',
+        [
+          "process.stdout.write('FAIL tests/evicted-head.test.ts > early\\n');",
+          "for (let i = 0; i < 4000; i += 1) process.stdout.write(` ✓ tests/ok-${i}.test.ts 1ms (${'x'.repeat(40)})\\n`);",
+          "process.stdout.write('FAIL tests/final-stdout-boom.test.ts > end\\nAssertionError: stdout tail preserved\\n');",
+          'process.exit(1);',
+        ].join(''),
+      ],
+    });
+    expect(noisyStdoutStep.ok).toBe(false);
+    expect(noisyStdoutStep.errors.some((e) => e.includes('FAIL tests/final-stdout-boom.test.ts > end'))).toBe(true);
+    expect(noisyStdoutStep.errors.some((e) => e.includes('AssertionError: stdout tail preserved'))).toBe(true);
+    expect(noisyStdoutStep.errors.some((e) => e.includes('evicted-head.test.ts'))).toBe(false);
+
+    const noisyStderrStep = await runNodeCommandStep({
+      id: 'noisy-stderr',
+      label: 'Noisy stderr failing process',
+      cwd: REPO_ROOT,
+      args: [
+        '-e',
+        [
+          "process.stderr.write('FAIL tests/evicted-stderr-head.test.ts > early\\n');",
+          "for (let i = 0; i < 4000; i += 1) process.stderr.write(` ✓ tests/ok-${i}.test.ts 1ms (${'y'.repeat(40)})\\n`);",
+          "process.stderr.write('FAIL tests/final-stderr-boom.test.ts > end\\nAssertionError: stderr tail preserved\\n');",
+          'process.exit(1);',
+        ].join(''),
+      ],
+    });
+    expect(noisyStderrStep.ok).toBe(false);
+    expect(noisyStderrStep.errors.some((e) => e.includes('FAIL tests/final-stderr-boom.test.ts > end'))).toBe(true);
+    expect(noisyStderrStep.errors.some((e) => e.includes('AssertionError: stderr tail preserved'))).toBe(true);
+    expect(noisyStderrStep.errors.some((e) => e.includes('evicted-stderr-head.test.ts'))).toBe(false);
+
+    // 3. Finding #10: null-prototype options must NOT throw TypeError: Cannot convert object to primitive value
+    await expect(
+      runReleasePreflight({
+        mode: Object.create(null) as unknown as 'fast',
+      }),
+    ).rejects.toThrow(/Invalid preflight mode "\[Object\]"/);
+    await expect(
+      runNodeCommandStep({
+        id: 'bad-timeout',
+        label: 'Bad timeout',
+        cwd: REPO_ROOT,
+        args: ['-e', 'process.exit(0)'],
+        timeoutMs: Object.create(null) as unknown as number,
+      }),
+    ).rejects.toThrow(/Invalid timeoutMs "\[Object\]"/);
+
+    // 4. Finding #11: formatPreflightHumanReport handles 200,000 steps without RangeError
+    const hugeSteps = Array.from({ length: 200_000 }, () => ({
+      id: 'typecheck',
+      label: 'Typecheck',
+      ok: true,
+      durationMs: 0,
+      summary: 'PASS',
+      errors: [],
+    }));
+    const hugeHuman = formatPreflightHumanReport({
+      ok: true,
+      mode: 'fast',
+      repoRoot: REPO_ROOT,
+      outDir: path.join(REPO_ROOT, 'dist'),
+      wallDurationMs: 1,
+      steps: hugeSteps,
+      buildSummary: null,
+      failureReasons: [],
+    });
+    expect(hugeHuman).toContain('Nightcodex Release Preflight — PASS');
+
+    // 5. Finding #12 + R2 P1 #2: deterministic, leak-free scheduleForceClose race where direct child exits immediately while detached grandchild keeps stdio open
+    const raceTmpDir = makeTempDir('nightcodex-c14c-race-');
+    const racePidFile = path.join(raceTmpDir, 'gc.pid');
+    const raceAc = new AbortController();
+    let raceGcPid: number | null = null;
+    try {
+      const childScript = [
+        'const fs = require("node:fs");',
+        'const { spawn } = require("node:child_process");',
+        'const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {',
+        '  detached: true,',
+        '  stdio: ["ignore", process.stdout, process.stderr],',
+        '  windowsHide: true,',
+        '});',
+        `fs.writeFileSync(${JSON.stringify(racePidFile)}, String(gc.pid), "utf8");`,
+        'gc.unref();',
+        'process.exit(0);',
+      ].join(' ');
+
+      const launchAt = Date.now();
+      const racePromise = runNodeCommandStep({
+        id: 'abort-timeout-race',
+        label: 'Abort-Timeout Race',
+        cwd: REPO_ROOT,
+        args: ['-e', childScript],
+        timeoutMs: 450,
+        signal: raceAc.signal,
+      });
+
+      const waitDeadline = Date.now() + 5000;
+      while (!fs.existsSync(racePidFile) && Date.now() < waitDeadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(fs.existsSync(racePidFile)).toBe(true);
+      raceGcPid = Number(fs.readFileSync(racePidFile, 'utf8').trim());
+      expect(Number.isSafeInteger(raceGcPid) && raceGcPid > 0).toBe(true);
+
+      // Wait strictly past timeoutMs (450ms) into the 250ms alreadyExited forceCloseTimer window (~450ms..700ms)
+      const waitForGraceMs = Math.max(0, launchAt + 530 - Date.now());
+      if (waitForGraceMs > 0) {
+        await new Promise((r) => setTimeout(r, waitForGraceMs));
+      }
+      raceAc.abort();
+
+      const raceStep = await racePromise;
+      expect(raceStep.ok).toBe(false);
+      expect(raceStep.summary).toBe('ABORTED');
+      expect(raceStep.errors.some((e) => /aborted by signal/i.test(e))).toBe(true);
+    } finally {
+      if (raceGcPid !== null && raceGcPid > 0) {
+        try {
+          process.kill(raceGcPid);
+        } catch {
+          // Already exited.
+        }
+      }
+      fs.rmSync(raceTmpDir, { recursive: true, force: true });
+    }
   });
 });

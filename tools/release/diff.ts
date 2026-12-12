@@ -323,6 +323,35 @@ function safeRealpath(inputPath: string): string {
   }
 }
 
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function formatUntrustedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return String(value);
+  }
+  return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+function formatUnknownError(err: unknown): string {
+  return err instanceof Error ? err.message : formatUntrustedValue(err);
+}
+
+function decodeStrictUtf8(buffer: Buffer, label: string): string {
+  try {
+    return STRICT_UTF8_DECODER.decode(buffer);
+  } catch (err: unknown) {
+    throw new Error(`${label} is not valid UTF-8: ${formatUnknownError(err)}`);
+  }
+}
+
 function assertPositiveSafeInt(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
     throw new Error(`${label} must be a positive safe integer.`);
@@ -334,7 +363,7 @@ function assertNonNegSafeInt(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw new Error(`${label} must be a non-negative safe integer.`);
   }
-  return value;
+  return normalizeZero(value);
 }
 
 function assertNonNegFiniteNumber(value: unknown, label: string): number {
@@ -681,7 +710,7 @@ function collectReleaseDirPayloads(
     try {
       dirEntries = fs.readdirSync(currentDir, { withFileTypes: true });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       throw new Error(`Failed to read release directory "${currentDir}": ${msg}`);
     }
     dirEntries.sort((a, b) => compareAscii(a.name, b.name));
@@ -692,7 +721,7 @@ function collectReleaseDirPayloads(
       try {
         entryStat = fs.lstatSync(absPath);
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatUnknownError(err);
         throw new Error(`Failed to inspect "${absPath}" inside release directory: ${msg}`);
       }
       if (entryStat.isSymbolicLink()) {
@@ -753,7 +782,7 @@ function parseBuildManifestJson(rawJson: string, label: string): BuildManifest {
   try {
     parsed = JSON.parse(rawJson);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`${label} is not valid JSON: ${msg}`);
   }
   return validateBuildManifest(parsed, label);
@@ -781,7 +810,7 @@ export function loadManifestFromReleaseInput(
   try {
     stat = fs.lstatSync(resolvedPath);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`Release input "${resolvedPath}" does not exist or cannot be inspected: ${msg}`);
   }
 
@@ -795,7 +824,7 @@ export function loadManifestFromReleaseInput(
     try {
       rootEntries = fs.readdirSync(resolvedPath);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       throw new Error(`Failed to read release directory "${resolvedPath}": ${msg}`);
     }
     let hasRootExactManifest = false;
@@ -826,7 +855,7 @@ export function loadManifestFromReleaseInput(
           `Release directory "${resolvedPath}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
         );
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       throw new Error(`Failed to inspect "${manifestPath}": ${msg}`);
     }
     if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
@@ -841,7 +870,10 @@ export function loadManifestFromReleaseInput(
     }
 
     // Validate build-manifest.json upfront before synchronously reading up to maxArchiveBytes of payloads.
-    const manifest = parseBuildManifestJson(fs.readFileSync(manifestPath, 'utf8'), manifestPath);
+    const manifest = parseBuildManifestJson(
+      decodeStrictUtf8(fs.readFileSync(manifestPath), manifestPath),
+      manifestPath,
+    );
 
     const { hasExactManifestName, entries } = collectReleaseDirPayloads(resolvedPath, maxArchiveBytes);
     if (!hasExactManifestName) {
@@ -903,9 +935,10 @@ export function loadManifestFromReleaseInput(
         `Archived "${BUILD_MANIFEST_FILENAME}" inside "${resolvedPath}" size ${manifestEntry.rawBytes} B is outside allowed bounds (1..${maxManifestBytes} B).`,
       );
     }
+    const manifestLabel = `${resolvedPath}::${BUILD_MANIFEST_FILENAME}`;
     const manifest = parseBuildManifestJson(
-      manifestEntry.content.toString('utf8'),
-      `${resolvedPath}::${BUILD_MANIFEST_FILENAME}`,
+      decodeStrictUtf8(manifestEntry.content, manifestLabel),
+      manifestLabel,
     );
     verifyActualEntriesAgainstManifest(manifest, actualByPath, resolvedPath);
     return {
@@ -921,7 +954,10 @@ export function loadManifestFromReleaseInput(
       `Manifest file "${resolvedPath}" size ${stat.size} B is outside allowed bounds (1..${maxManifestBytes} B).`,
     );
   }
-  const manifest = parseBuildManifestJson(fs.readFileSync(resolvedPath, 'utf8'), resolvedPath);
+  const manifest = parseBuildManifestJson(
+    decodeStrictUtf8(fs.readFileSync(resolvedPath), resolvedPath),
+    resolvedPath,
+  );
   return {
     inputPath,
     resolvedPath,
@@ -952,39 +988,45 @@ function classifyDiffStatus(
 }
 
 function buildByteMetricDiff(baseBytes: number, headBytes: number): ByteMetricDiff {
-  const deltaBytes = headBytes - baseBytes;
+  const normBase = normalizeZero(baseBytes);
+  const normHead = normalizeZero(headBytes);
+  const deltaBytes = normalizeZero(normHead - normBase);
   return {
-    baseBytes,
-    headBytes,
+    baseBytes: normBase,
+    headBytes: normHead,
     deltaBytes,
-    baseDecimalKb: toDecimalKb(baseBytes),
-    headDecimalKb: toDecimalKb(headBytes),
+    baseDecimalKb: toDecimalKb(normBase),
+    headDecimalKb: toDecimalKb(normHead),
     deltaDecimalKb: toDecimalKb(deltaBytes),
-    deltaPct: computeDeltaPct(baseBytes, deltaBytes),
+    deltaPct: computeDeltaPct(normBase, deltaBytes),
   };
 }
 
 function buildCountMetricDiff(base: number, head: number): CountMetricDiff {
-  const delta = head - base;
+  const normBase = normalizeZero(base);
+  const normHead = normalizeZero(head);
+  const delta = normalizeZero(normHead - normBase);
   return {
-    base,
-    head,
+    base: normBase,
+    head: normHead,
     delta,
-    deltaPct: computeDeltaPct(base, delta),
+    deltaPct: computeDeltaPct(normBase, delta),
   };
 }
 
 function buildTotalBudgetHeadroom(headBytes: number, limitBytes: number): TotalBudgetHeadroom {
-  const headroomBytes = limitBytes - headBytes;
+  const normHead = normalizeZero(headBytes);
+  const normLimit = normalizeZero(limitBytes);
+  const headroomBytes = normalizeZero(normLimit - normHead);
   return {
-    limitBytes,
-    limitDecimalKb: toDecimalKb(limitBytes),
-    headBytes,
-    headDecimalKb: toDecimalKb(headBytes),
+    limitBytes: normLimit,
+    limitDecimalKb: toDecimalKb(normLimit),
+    headBytes: normHead,
+    headDecimalKb: toDecimalKb(normHead),
     headroomBytes,
     headroomDecimalKb: toDecimalKb(headroomBytes),
-    utilizationPct: computeUtilizationPct(headBytes, limitBytes),
-    overBudget: headBytes > limitBytes,
+    utilizationPct: computeUtilizationPct(normHead, normLimit),
+    overBudget: normHead > normLimit,
   };
 }
 
@@ -1081,10 +1123,14 @@ function validateThresholds(thresholds: ReleaseDiffThresholds | undefined): {
   const gzipMax = thresholds?.maxJsGzipDeltaKb ?? null;
 
   if (rawMax !== null && (typeof rawMax !== 'number' || !Number.isFinite(rawMax) || rawMax < 0)) {
-    throw new Error(`Invalid maxJsRawDeltaKb "${String(rawMax)}" (expected finite number >= 0).`);
+    throw new Error(
+      `Invalid maxJsRawDeltaKb "${formatUntrustedValue(rawMax)}" (expected finite number >= 0).`,
+    );
   }
   if (gzipMax !== null && (typeof gzipMax !== 'number' || !Number.isFinite(gzipMax) || gzipMax < 0)) {
-    throw new Error(`Invalid maxJsGzipDeltaKb "${String(gzipMax)}" (expected finite number >= 0).`);
+    throw new Error(
+      `Invalid maxJsGzipDeltaKb "${formatUntrustedValue(gzipMax)}" (expected finite number >= 0).`,
+    );
   }
 
   return {
@@ -1830,7 +1876,7 @@ function runCli(): void {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatUnknownError(err);
     if (wantsJson) {
       process.stdout.write(
         `${JSON.stringify({ ok: false, error: message, errors: [message] }, null, 2)}\n`,

@@ -29,6 +29,7 @@ export const DEFAULT_CUT_SMOKE_FLOORS = 5;
 export const DEFAULT_CUT_SMOKE_SUBPATH = '/nightcodex/v0.1.0/';
 
 const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const WINDOWS_RESERVED_ARCHIVE_BASENAME_RE =
   /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
 const INVALID_ARCHIVE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
@@ -164,6 +165,25 @@ function nonEmptyString(value: string | null | undefined): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+function formatUntrustedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return String(value);
+  }
+  return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+function formatUnknownError(err: unknown): string {
+  return err instanceof Error ? err.message : formatUntrustedValue(err);
+}
+
 function isStrictSubpath(parent: string, child: string): boolean {
   const normParent = normalizePathForCompare(parent);
   const normChild = normalizePathForCompare(child);
@@ -230,7 +250,7 @@ function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
         if (ancestorStat.isSymbolicLink()) {
           throw new Error(`Unresolvable symbolic link ancestor "${cursor}" of "${inputPath}".`);
         }
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatUnknownError(err);
         throw new Error(
           `Unable to resolve canonical path for ancestor "${cursor}" of "${inputPath}": ${msg}`,
         );
@@ -241,7 +261,7 @@ function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
         try {
           realStat = fs.statSync(realAncestor);
         } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatUnknownError(err);
           throw new Error(
             `Unable to inspect resolved ancestor "${cursor}" of "${inputPath}": ${msg}`,
           );
@@ -274,7 +294,7 @@ function assertSafeArchiveTargetFile(targetPath: string, label: string): void {
     if (code === 'ENOENT') {
       return;
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`Refusing ${label} "${targetPath}": cannot inspect target (${msg}).`);
   }
   if (stat.isSymbolicLink()) {
@@ -317,6 +337,30 @@ function assertValidReportJsonFilename(basename: string): void {
   }
 }
 
+function assertRawArchiveOutNotDirPath(raw: string): void {
+  const trimmed = raw.trim();
+  if (
+    raw.endsWith('/') ||
+    raw.endsWith('\\') ||
+    /(?:^|[/\\])\.\.?$/.test(trimmed)
+  ) {
+    throw new Error(
+      `Invalid archive output --out path "${raw}": must target a ".tar.gz" file, not a directory.`,
+    );
+  }
+}
+
+function isCleanPngFilename(basename: string): boolean {
+  return (
+    basename.toLowerCase().endsWith('.png') &&
+    basename.length > '.png'.length &&
+    basename.trim() === basename &&
+    !basename.endsWith('.') &&
+    !INVALID_ARCHIVE_FILENAME_CHARS_RE.test(basename) &&
+    !WINDOWS_RESERVED_ARCHIVE_BASENAME_RE.test(basename)
+  );
+}
+
 function assertRawReportOutNotDirPath(raw: string): void {
   const trimmed = raw.trim();
   if (
@@ -334,9 +378,14 @@ function assertSafeWindowsDirSegments(rawOrResolved: string, displayLabel: strin
   if (process.platform !== 'win32') {
     return;
   }
-  if (/^[/\\]{2}[?.][/\\]/.test(rawOrResolved)) {
+  if (/^[/\\]{2}/.test(rawOrResolved)) {
     throw new Error(
-      `Refusing ${flag} "${displayLabel}": Windows device/extended-length path prefixes are forbidden.`,
+      `Refusing ${flag} "${displayLabel}": Windows device, NT, extended-length, and UNC network path prefixes are forbidden.`,
+    );
+  }
+  if (/^[A-Za-z]:(?![/\\])/.test(rawOrResolved)) {
+    throw new Error(
+      `Refusing ${flag} "${displayLabel}": Windows drive-relative paths are forbidden.`,
     );
   }
   const parsed = path.parse(rawOrResolved);
@@ -398,7 +447,7 @@ function assertSafeSmokeScreenshotsDir(rawDir: string, resolvedRepoRoot: string)
       );
     }
     if (code !== 'ENOENT') {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       throw new Error(`Refusing --smoke-screenshots-dir "${resolvedDir}": cannot inspect path (${msg}).`);
     }
   }
@@ -420,7 +469,7 @@ function assertSafeSmokeScreenshotsDir(rawDir: string, resolvedRepoRoot: string)
   try {
     canonicalDir = resolveCanonicalThroughExistingAncestor(resolvedDir);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`Refusing --smoke-screenshots-dir "${resolvedDir}": ${msg}`);
   }
   assertSafeWindowsDirSegments(canonicalDir, resolvedDir, '--smoke-screenshots-dir');
@@ -637,10 +686,25 @@ function parseStrictNonNegIntArg(raw: string, flag: string): number {
   return parsed;
 }
 
+function assertNoForbiddenWindowsPrefix(raw: string, flag: string): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  if (/^[/\\]{2}/.test(raw)) {
+    throw new Error(
+      `Refusing ${flag} "${raw}": Windows device, NT, extended-length, and UNC network path prefixes are forbidden.`,
+    );
+  }
+  if (/^[A-Za-z]:(?![/\\])/.test(raw)) {
+    throw new Error(`Refusing ${flag} "${raw}": Windows drive-relative paths are forbidden.`);
+  }
+}
+
 function validatePathValue(raw: string, flag: string): string {
   if (raw.trim().length === 0 || raw.trimStart().startsWith('-') || raw.includes('\0')) {
     throw new Error(`Option ${flag} requires a non-empty valid path.`);
   }
+  assertNoForbiddenWindowsPrefix(raw, flag);
   return path.resolve(process.cwd(), raw);
 }
 
@@ -708,6 +772,7 @@ export function parseCutCliArgs(
     ) {
       throw new Error(`Option ${flag} requires a non-empty valid path.`);
     }
+    assertNoForbiddenWindowsPrefix(next, flag);
     return {
       resolved: path.resolve(process.cwd(), next),
       nextIdx: idx + 1,
@@ -766,29 +831,67 @@ export function parseCutCliArgs(
       if (sawReleaseDir) {
         throw new Error('Duplicate --release-dir option.');
       }
-      const { resolved, nextIdx } = consumePathArg('--release-dir', i);
-      releaseDir = resolved;
+      const nextRaw = argv[i + 1];
+      if (
+        nextRaw === undefined ||
+        nextRaw.trim().length === 0 ||
+        nextRaw.trimStart().startsWith('-') ||
+        /[\x00-\x1f\x7f]/.test(nextRaw)
+      ) {
+        throw new Error('Option --release-dir requires a non-empty valid path.');
+      }
+      assertSafeWindowsDirSegments(nextRaw, nextRaw, '--release-dir');
+      releaseDir = path.resolve(process.cwd(), nextRaw);
       sawReleaseDir = true;
-      i = nextIdx;
+      i += 1;
     } else if (arg.startsWith('--release-dir=')) {
       if (sawReleaseDir) {
         throw new Error('Duplicate --release-dir option.');
       }
-      releaseDir = validatePathValue(arg.slice('--release-dir='.length), '--release-dir');
+      const rawVal = arg.slice('--release-dir='.length);
+      if (rawVal.trim().length === 0 || rawVal.trimStart().startsWith('-') || /[\x00-\x1f\x7f]/.test(rawVal)) {
+        throw new Error('Option --release-dir requires a non-empty valid path.');
+      }
+      assertSafeWindowsDirSegments(rawVal, rawVal, '--release-dir');
+      releaseDir = path.resolve(process.cwd(), rawVal);
       sawReleaseDir = true;
     } else if (arg === '--out') {
       if (sawOutFile) {
         throw new Error('Duplicate --out option.');
       }
-      const { resolved, nextIdx } = consumePathArg('--out', i);
-      outFile = resolved;
+      const nextRaw = argv[i + 1];
+      if (
+        nextRaw === undefined ||
+        nextRaw.trim().length === 0 ||
+        nextRaw.trimStart().startsWith('-') ||
+        /[\x00-\x1f\x7f]/.test(nextRaw)
+      ) {
+        throw new Error('Option --out requires a non-empty valid path.');
+      }
+      assertRawArchiveOutNotDirPath(nextRaw);
+      assertNoForbiddenWindowsPrefix(nextRaw, '--out');
+      const resolvedOut = path.resolve(process.cwd(), nextRaw);
+      assertValidArchiveFilename(path.basename(resolvedOut));
+      assertSafeWindowsDirSegments(nextRaw, nextRaw, '--out');
+      assertSafeWindowsDirSegments(resolvedOut, resolvedOut, '--out');
+      outFile = resolvedOut;
       sawOutFile = true;
-      i = nextIdx;
+      i += 1;
     } else if (arg.startsWith('--out=')) {
       if (sawOutFile) {
         throw new Error('Duplicate --out option.');
       }
-      outFile = validatePathValue(arg.slice('--out='.length), '--out');
+      const rawVal = arg.slice('--out='.length);
+      if (rawVal.trim().length === 0 || rawVal.trimStart().startsWith('-') || /[\x00-\x1f\x7f]/.test(rawVal)) {
+        throw new Error('Option --out requires a non-empty valid path.');
+      }
+      assertRawArchiveOutNotDirPath(rawVal);
+      assertNoForbiddenWindowsPrefix(rawVal, '--out');
+      const resolvedOut = path.resolve(process.cwd(), rawVal);
+      assertValidArchiveFilename(path.basename(resolvedOut));
+      assertSafeWindowsDirSegments(rawVal, rawVal, '--out');
+      assertSafeWindowsDirSegments(resolvedOut, resolvedOut, '--out');
+      outFile = resolvedOut;
       sawOutFile = true;
     } else if (arg === '--report-out') {
       if (sawReportOut) {
@@ -804,6 +907,7 @@ export function parseCutCliArgs(
         throw new Error('Option --report-out requires a non-empty valid path.');
       }
       assertRawReportOutNotDirPath(nextRaw);
+      assertNoForbiddenWindowsPrefix(nextRaw, '--report-out');
       reportOut = path.resolve(process.cwd(), nextRaw);
       sawReportOut = true;
       i += 1;
@@ -816,6 +920,7 @@ export function parseCutCliArgs(
         throw new Error('Option --report-out requires a non-empty valid path.');
       }
       assertRawReportOutNotDirPath(rawVal);
+      assertNoForbiddenWindowsPrefix(rawVal, '--report-out');
       reportOut = path.resolve(process.cwd(), rawVal);
       sawReportOut = true;
     } else if (arg === '--verify-receipt') {
@@ -1128,12 +1233,12 @@ export async function runReleaseCut(
 
   const mode: PreflightMode = options.mode ?? 'full';
   if (mode !== 'fast' && mode !== 'full') {
-    throw new Error(`Invalid cut mode "${String(mode)}" (expected "fast" or "full").`);
+    throw new Error(`Invalid cut mode "${formatUntrustedValue(mode)}" (expected "fast" or "full").`);
   }
 
   const testWorkers = options.testWorkers ?? 2;
   if (testWorkers !== 1 && testWorkers !== 2) {
-    throw new Error(`Invalid testWorkers "${String(testWorkers)}" (expected 1 or 2).`);
+    throw new Error(`Invalid testWorkers "${formatUntrustedValue(testWorkers)}" (expected 1 or 2).`);
   }
 
   if (
@@ -1165,11 +1270,21 @@ export async function runReleaseCut(
   let canonicalPredictedSha: string | null = null;
 
   if (rawOutFile !== null) {
-    if (typeof rawOutFile !== 'string' || rawOutFile.trim().length === 0 || rawOutFile.includes('\0')) {
+    if (
+      typeof rawOutFile !== 'string' ||
+      rawOutFile.trim().length === 0 ||
+      /[\x00-\x1f\x7f]/.test(rawOutFile)
+    ) {
       throw new Error('Option --out requires a non-empty valid path.');
     }
+    assertRawArchiveOutNotDirPath(rawOutFile);
     const resolvedOutFile = path.resolve(resolvedRepoRoot, rawOutFile);
     const outBasename = path.basename(resolvedOutFile);
+    if (!/^[/\\]{2}/.test(rawOutFile) && !/^[A-Za-z]:(?![/\\])/.test(rawOutFile)) {
+      assertValidArchiveFilename(outBasename);
+    }
+    assertSafeWindowsDirSegments(rawOutFile, rawOutFile, '--out');
+    assertSafeWindowsDirSegments(resolvedOutFile, resolvedOutFile, '--out');
     assertValidArchiveFilename(outBasename);
     const safeOutParent = assertSafeOutDir(path.dirname(resolvedOutFile), resolvedRepoRoot);
     const canonicalOutParent = resolveCanonicalThroughExistingAncestor(safeOutParent);
@@ -1193,14 +1308,20 @@ export async function runReleaseCut(
   } else {
     if (
       rawReleaseDir !== null &&
-      (typeof rawReleaseDir !== 'string' || rawReleaseDir.trim().length === 0 || rawReleaseDir.includes('\0'))
+      (typeof rawReleaseDir !== 'string' ||
+        rawReleaseDir.trim().length === 0 ||
+        /[\x00-\x1f\x7f]/.test(rawReleaseDir))
     ) {
       throw new Error('Option --release-dir requires a non-empty valid path.');
+    }
+    if (rawReleaseDir !== null) {
+      assertSafeWindowsDirSegments(rawReleaseDir, rawReleaseDir, '--release-dir');
     }
     const targetReleaseDir =
       rawReleaseDir !== null
         ? path.resolve(resolvedRepoRoot, rawReleaseDir)
         : path.join(resolvedRepoRoot, '.vite', 'release');
+    assertSafeWindowsDirSegments(targetReleaseDir, targetReleaseDir, '--release-dir');
     const safeReleaseDir = assertSafeOutDir(targetReleaseDir, resolvedRepoRoot);
     canonicalReleaseDir = resolveCanonicalThroughExistingAncestor(safeReleaseDir);
     if (isSameOrSubpath(canonicalOutDir, canonicalReleaseDir)) {
@@ -1241,7 +1362,7 @@ export async function runReleaseCut(
   if (rawMaxJsRawDeltaKb !== null) {
     if (typeof rawMaxJsRawDeltaKb !== 'number' || !Number.isFinite(rawMaxJsRawDeltaKb) || rawMaxJsRawDeltaKb < 0) {
       throw new Error(
-        `Invalid --max-js-raw-delta-kb="${String(rawMaxJsRawDeltaKb)}" (expected finite number >= 0).`,
+        `Invalid --max-js-raw-delta-kb="${formatUntrustedValue(rawMaxJsRawDeltaKb)}" (expected finite number >= 0).`,
       );
     }
     maxJsRawDeltaKb = normalizeZero(rawMaxJsRawDeltaKb);
@@ -1255,7 +1376,7 @@ export async function runReleaseCut(
       rawMaxJsGzipDeltaKb < 0
     ) {
       throw new Error(
-        `Invalid --max-js-gzip-delta-kb="${String(rawMaxJsGzipDeltaKb)}" (expected finite number >= 0).`,
+        `Invalid --max-js-gzip-delta-kb="${formatUntrustedValue(rawMaxJsGzipDeltaKb)}" (expected finite number >= 0).`,
       );
     }
     maxJsGzipDeltaKb = normalizeZero(rawMaxJsGzipDeltaKb);
@@ -1326,7 +1447,7 @@ export async function runReleaseCut(
       try {
         baseStat = fs.lstatSync(resolvedDiffBase);
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatUnknownError(err);
         throw new Error(`Release diff baseline "${resolvedDiffBase}" cannot be inspected: ${msg}`);
       }
       if (baseStat.isSymbolicLink()) {
@@ -1349,17 +1470,17 @@ export async function runReleaseCut(
   const skipDevParity = options.skipDevParity ?? false;
 
   if (!Number.isSafeInteger(smokePort) || smokePort < 1024 || smokePort > 65535) {
-    throw new Error(`Invalid --smoke-port="${String(smokePort)}" (expected integer in [1024, 65535]).`);
+    throw new Error(`Invalid --smoke-port="${formatUntrustedValue(smokePort)}" (expected integer in [1024, 65535]).`);
   }
   if (!Number.isSafeInteger(smokeSeed) || smokeSeed < 0) {
-    throw new Error(`Invalid --smoke-seed="${String(smokeSeed)}" (expected non-negative safe integer).`);
+    throw new Error(`Invalid --smoke-seed="${formatUntrustedValue(smokeSeed)}" (expected non-negative safe integer).`);
   }
   if (!Number.isSafeInteger(smokeFloors) || smokeFloors < 1 || smokeFloors > 5) {
-    throw new Error(`Invalid --smoke-floors="${String(smokeFloors)}" (expected integer in [1, 5]).`);
+    throw new Error(`Invalid --smoke-floors="${formatUntrustedValue(smokeFloors)}" (expected integer in [1, 5]).`);
   }
   if (typeof smokeSubpath !== 'string' || !isValidSubpathPrefix(smokeSubpath)) {
     throw new Error(
-      `Invalid --smoke-subpath="${String(smokeSubpath)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+      `Invalid --smoke-subpath="${formatUntrustedValue(smokeSubpath)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
     );
   }
   if (!smoke && rawSmokeScreenshotsDir !== null) {
@@ -1652,7 +1773,7 @@ export async function runReleaseCut(
           );
           return failedReport;
         } catch (writeErr: unknown) {
-          const writeMsg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+          const writeMsg = formatUnknownError(writeErr);
           return {
             ...failedReport,
             failureReasons: [
@@ -1846,7 +1967,7 @@ export async function runReleaseCut(
         if (signal?.aborted) {
           throw err;
         }
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatUnknownError(err);
         return persistFailedVerifyReceipt({
           ...report,
           ok: false,
@@ -1875,6 +1996,16 @@ export async function runReleaseCut(
     const preflightConsistencyErrors: string[] = [];
     let verifiedPreflightSha: string | null = null;
     if (preflightReport.ok) {
+      if (preflightReport.mode !== mode) {
+        preflightConsistencyErrors.push(
+          `Release preflight mode mismatch: expected "${mode}", got "${formatUntrustedValue(preflightReport.mode)}".`,
+        );
+      }
+      if (preflightReport.failureReasons.length > 0) {
+        preflightConsistencyErrors.push(
+          `Release preflight reported ok=true with ${preflightReport.failureReasons.length} non-empty failureReasons.`,
+        );
+      }
       const bs = preflightReport.buildSummary;
       if (bs === null) {
         preflightConsistencyErrors.push(
@@ -1886,12 +2017,12 @@ export async function runReleaseCut(
         }
         if (bs.reproducible !== true) {
           preflightConsistencyErrors.push(
-            `Release preflight buildSummary reported reproducible=${String(bs.reproducible)}.`,
+            `Release preflight buildSummary reported reproducible=${formatUntrustedValue(bs.reproducible)}.`,
           );
         }
         if (bs.budgetsOk !== true) {
           preflightConsistencyErrors.push(
-            `Release preflight buildSummary reported budgetsOk=${String(bs.budgetsOk)}.`,
+            `Release preflight buildSummary reported budgetsOk=${formatUntrustedValue(bs.budgetsOk)}.`,
           );
         }
         verifiedPreflightSha = nonEmptyString(bs.aggregateSha256);
@@ -1899,6 +2030,11 @@ export async function runReleaseCut(
           preflightConsistencyErrors.push(
             'Release preflight buildSummary omitted required aggregateSha256.',
           );
+        } else if (!SHA256_HEX_RE.test(verifiedPreflightSha)) {
+          preflightConsistencyErrors.push(
+            'Release preflight buildSummary aggregateSha256 must be a 64-character lowercase hex string.',
+          );
+          verifiedPreflightSha = null;
         }
       }
     }
@@ -1936,7 +2072,7 @@ export async function runReleaseCut(
     if (signal?.aborted) {
       throw err;
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     steps.push({
       id: 'preflight',
       label: preflightLabel,
@@ -2076,7 +2212,7 @@ export async function runReleaseCut(
       if (signal?.aborted) {
         throw err;
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       steps.push({
         id: 'pack',
         label: packLabel,
@@ -2159,7 +2295,7 @@ export async function runReleaseCut(
       if (signal?.aborted) {
         throw err;
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       steps.push({
         id: 'verify-archive',
         label: verifyLabel,
@@ -2237,7 +2373,7 @@ export async function runReleaseCut(
       if (signal?.aborted) {
         throw err;
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       steps.push({
         id: 'diff',
         label: diffLabel,
@@ -2359,7 +2495,7 @@ export async function runReleaseCut(
                   );
                 }
               } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
+                const msg = formatUnknownError(err);
                 smokeProvenanceErrors.push(
                   `Preview smoke screenshots outputDir mismatch: unable to resolve "${reportedShotsDir}" (${msg}).`,
                 );
@@ -2370,18 +2506,46 @@ export async function runReleaseCut(
               'battle',
               'final',
             ];
+            const validKindSet: ReadonlySet<string> = new Set(requiredKinds);
             const seenKinds = new Set<string>();
+            const seenFilenamesLower = new Set<string>();
             for (const file of shots.files) {
-              seenKinds.add(file.kind);
+              const kindStr = formatUntrustedValue(file.kind);
+              if (typeof file.kind !== 'string' || !validKindSet.has(file.kind)) {
+                smokeProvenanceErrors.push(
+                  `Preview smoke screenshot has invalid kind "${kindStr}" (expected "explore", "battle", or "final").`,
+                );
+              } else if (seenKinds.has(file.kind)) {
+                smokeProvenanceErrors.push(
+                  `Preview smoke screenshots contains duplicate canonical kind "${file.kind}".`,
+                );
+              } else {
+                seenKinds.add(file.kind);
+              }
               if (!Number.isSafeInteger(file.bytes) || file.bytes <= 0) {
                 smokeProvenanceErrors.push(
-                  `Preview smoke screenshot "${file.kind}" reported invalid byte size (${String(file.bytes)}).`,
+                  `Preview smoke screenshot "${kindStr}" reported invalid byte size (${formatUntrustedValue(file.bytes)}).`,
                 );
+              }
+              const reportedFilename = nonEmptyString(file.filename);
+              if (reportedFilename === null || !isCleanPngFilename(reportedFilename)) {
+                smokeProvenanceErrors.push(
+                  `Preview smoke screenshot "${kindStr}" has invalid filename "${formatUntrustedValue(file.filename)}" (must be a clean ".png" basename).`,
+                );
+              } else {
+                const lowerName = reportedFilename.toLowerCase();
+                if (seenFilenamesLower.has(lowerName)) {
+                  smokeProvenanceErrors.push(
+                    `Preview smoke screenshots contains duplicate filename "${reportedFilename}".`,
+                  );
+                } else {
+                  seenFilenamesLower.add(lowerName);
+                }
               }
               const reportedFilePath = nonEmptyString(file.filePath);
               if (reportedFilePath === null) {
                 smokeProvenanceErrors.push(
-                  `Preview smoke screenshot "${file.kind}" escapes --smoke-screenshots-dir (empty filePath).`,
+                  `Preview smoke screenshot "${kindStr}" escapes --smoke-screenshots-dir (empty filePath).`,
                 );
               } else {
                 try {
@@ -2389,13 +2553,43 @@ export async function runReleaseCut(
                     resolveCanonicalThroughExistingAncestor(reportedFilePath);
                   if (!isStrictSubpath(canonicalSmokeScreenshotsDir, canonicalFilePath)) {
                     smokeProvenanceErrors.push(
-                      `Preview smoke screenshot "${file.kind}" path "${reportedFilePath}" escapes --smoke-screenshots-dir "${canonicalSmokeScreenshotsDir}".`,
+                      `Preview smoke screenshot "${kindStr}" path "${reportedFilePath}" escapes --smoke-screenshots-dir "${canonicalSmokeScreenshotsDir}".`,
+                    );
+                  } else if (
+                    !pathsEqual(path.dirname(canonicalFilePath), canonicalSmokeScreenshotsDir)
+                  ) {
+                    smokeProvenanceErrors.push(
+                      `Preview smoke screenshot "${kindStr}" path "${reportedFilePath}" must be a direct child of --smoke-screenshots-dir "${canonicalSmokeScreenshotsDir}".`,
                     );
                   }
                 } catch (err: unknown) {
-                  const msg = err instanceof Error ? err.message : String(err);
+                  const msg = formatUnknownError(err);
                   smokeProvenanceErrors.push(
-                    `Preview smoke screenshot "${file.kind}" path "${reportedFilePath}" escapes --smoke-screenshots-dir (${msg}).`,
+                    `Preview smoke screenshot "${kindStr}" path "${reportedFilePath}" escapes --smoke-screenshots-dir (${msg}).`,
+                  );
+                }
+                if (
+                  reportedFilename !== null &&
+                  path.basename(reportedFilePath) !== reportedFilename
+                ) {
+                  smokeProvenanceErrors.push(
+                    `Preview smoke screenshot "${kindStr}" filename "${reportedFilename}" does not match filePath basename "${path.basename(reportedFilePath)}".`,
+                  );
+                }
+                let directStat: fs.Stats | null = null;
+                try {
+                  directStat = fs.lstatSync(reportedFilePath);
+                } catch (statErr: unknown) {
+                  const code = (statErr as NodeJS.ErrnoException).code;
+                  if (code !== 'ENOENT') {
+                    smokeProvenanceErrors.push(
+                      `Preview smoke screenshot "${kindStr}" path "${reportedFilePath}" cannot be inspected (${formatUnknownError(statErr)}).`,
+                    );
+                  }
+                }
+                if (directStat !== null && (directStat.isSymbolicLink() || !directStat.isFile())) {
+                  smokeProvenanceErrors.push(
+                    `Preview smoke screenshot "${kindStr}" path "${reportedFilePath}" must be a regular non-symlink file.`,
                   );
                 }
               }
@@ -2406,6 +2600,11 @@ export async function runReleaseCut(
                   `Preview smoke screenshots missing required canonical screenshot "${reqKind}".`,
                 );
               }
+            }
+            if (shots.files.length !== requiredKinds.length) {
+              smokeProvenanceErrors.push(
+                `Preview smoke screenshots must declare exactly ${requiredKinds.length} canonical files (got ${shots.files.length}).`,
+              );
             }
           }
         } else if (
@@ -2460,7 +2659,7 @@ export async function runReleaseCut(
       if (signal?.aborted) {
         throw err;
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       steps.push({
         id: 'smoke',
         label: smokeLabel,
@@ -2545,7 +2744,13 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   }
   lines.push('');
 
-  const idWidth = Math.max(16, ...report.steps.map((s) => s.id.length)) + 2;
+  let maxIdLen = 16;
+  for (const step of report.steps) {
+    if (step.id.length > maxIdLen) {
+      maxIdLen = step.id.length;
+    }
+  }
+  const idWidth = maxIdLen + 2;
   for (const step of report.steps) {
     const tag = step.status === 'passed' ? 'PASS' : step.status === 'failed' ? 'FAIL' : 'SKIP';
     lines.push(
@@ -2660,7 +2865,7 @@ async function runCli(): Promise<void> {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatUnknownError(err);
     if (wantsJson) {
       const errorPayload: Record<string, unknown> = {
         ok: false,

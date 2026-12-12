@@ -1686,4 +1686,62 @@ describe('OXC AST & release hygiene audits', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 14c Retro Audit (Findings #8, #9, #10): rejects invalid UTF-8 manifests across all 3 loaders, normalizes -0 safe ints, and formats null-proto thresholds safely', () => {
+    const tmpRoot = makeTempDir('nightcodex-c14c-diff-');
+    try {
+      // 1. Finding #8: invalid UTF-8 bytes in build-manifest.json must fail closed across manifest-file, dist-dir, and tar-gz loaders
+      const validManifest = makeManifest();
+      const validJsonBuf = Buffer.from(`${JSON.stringify(validManifest, null, 2)}\n`, 'utf8');
+      const nameIdx = validJsonBuf.indexOf(Buffer.from('nightcodex', 'utf8'));
+      expect(nameIdx).toBeGreaterThan(0);
+      const corruptUtf8Buf = Buffer.from(validJsonBuf);
+      corruptUtf8Buf[nameIdx] = 0xff;
+      corruptUtf8Buf[nameIdx + 1] = 0xfe;
+
+      const badManifestFile = path.join(tmpRoot, 'corrupt-utf8-manifest.json');
+      fs.writeFileSync(badManifestFile, corruptUtf8Buf);
+      expect(() => loadManifestFromReleaseInput(badManifestFile)).toThrow(/not valid UTF-8/i);
+
+      const badDistDir = path.join(tmpRoot, 'corrupt-utf8-dist');
+      fs.mkdirSync(badDistDir, { recursive: true });
+      fs.writeFileSync(path.join(badDistDir, 'build-manifest.json'), corruptUtf8Buf);
+      expect(() => loadManifestFromReleaseInput(badDistDir)).toThrow(/not valid UTF-8/i);
+
+      const badTarPath = path.join(tmpRoot, 'corrupt-utf8.tar.gz');
+      fs.writeFileSync(
+        badTarPath,
+        buildDeterministicTarGz([{ path: 'build-manifest.json', content: corruptUtf8Buf }]),
+      );
+      expect(() => loadManifestFromReleaseInput(badTarPath)).toThrow(/not valid UTF-8/i);
+
+      // 2. Finding #9: -0 safe ints in JSON manifest totals must be normalized to +0 (never leaking -0 into headBytes/deltaBytes)
+      const zeroCssManifest = makeManifest({ cssFile: null });
+      const negZeroJson = JSON.stringify(zeroCssManifest, null, 2)
+        .replace('"cssRawBytes": 0', '"cssRawBytes": -0')
+        .replace('"cssGzipBytes": 0', '"cssGzipBytes": -0');
+      const negZeroPath = path.join(tmpRoot, 'neg-zero-manifest.json');
+      fs.writeFileSync(negZeroPath, negZeroJson, 'utf8');
+      const loadedHead = loadManifestFromReleaseInput(negZeroPath);
+      const diffRes = diffReleaseManifests(makeManifest({ cssFile: null }), loadedHead.manifest);
+      expect(Object.is(diffRes.totalsDiff.cssRawBytes.headBytes, -0)).toBe(false);
+      expect(Object.is(diffRes.totalsDiff.cssRawBytes.deltaBytes, -0)).toBe(false);
+      expect(Object.is(diffRes.totalsDiff.cssGzipBytes.headBytes, -0)).toBe(false);
+      expect(Object.is(diffRes.totalsDiff.cssGzipBytes.deltaBytes, -0)).toBe(false);
+
+      // 3. Finding #10: Object.create(null) / { toString: null } in thresholds must NOT throw TypeError
+      expect(() =>
+        diffReleaseManifests(validManifest, validManifest, {
+          thresholds: { maxJsRawDeltaKb: Object.create(null) as unknown as number },
+        }),
+      ).toThrow(/Invalid maxJsRawDeltaKb "\[Object\]"/);
+      expect(() =>
+        diffReleaseManifests(validManifest, validManifest, {
+          thresholds: { maxJsGzipDeltaKb: { toString: null } as unknown as number },
+        }),
+      ).toThrow(/Invalid maxJsGzipDeltaKb "\[Object\]"/);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -335,7 +335,7 @@ function collectFilesDeterministic(
     if (code === 'ENOENT') {
       return;
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     errors.push(`Failed to inspect directory "${resolvedRoot}": ${msg}`);
     return;
   }
@@ -359,7 +359,7 @@ function collectFilesDeterministic(
     try {
       entries = fs.readdirSync(dirPath, { withFileTypes: true });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       errors.push(`Failed to read directory "${dirPath}": ${msg}`);
       return;
     }
@@ -378,7 +378,7 @@ function collectFilesDeterministic(
       try {
         stat = fs.lstatSync(absPath);
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatUnknownError(err);
         errors.push(`Failed to inspect "${absPath}": ${msg}`);
         continue;
       }
@@ -559,7 +559,7 @@ export function auditOriginalityRedline(
     try {
       content = fs.readFileSync(absPath, 'utf8');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       violations.push(`${displayRel}: failed to read file (${msg}).`);
       return;
     }
@@ -633,7 +633,7 @@ export function auditSimImportPurity(repoRoot: string = REPO_ROOT): StaticAuditR
     try {
       content = fs.readFileSync(filePath, 'utf8');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       violations.push(`${rel}: failed to read file (${msg}).`);
       continue;
     }
@@ -736,7 +736,7 @@ export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): Stat
     try {
       raw = fs.readFileSync(filePath, 'utf8');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       violations.push(`${rel}: failed to read file (${msg}).`);
       continue;
     }
@@ -837,7 +837,7 @@ export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
     try {
       content = fs.readFileSync(filePath, 'utf8');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       violations.push(`${relPosix}: failed to read file (${msg}).`);
       continue;
     }
@@ -871,6 +871,25 @@ export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
 }
 
 const MAX_HUMAN_STEP_ERROR_LINES = 16;
+
+function formatUntrustedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return String(value);
+  }
+  return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+function formatUnknownError(err: unknown): string {
+  return err instanceof Error ? err.message : formatUntrustedValue(err);
+}
 const ANSI_ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9:;<=>?]*[ -/]*[@-~]/g;
 const NODE_EXPERIMENTAL_WARNING_RE =
   /^(?:\(node:\d+\) ExperimentalWarning:|\(Use `node --trace-warnings)/;
@@ -958,12 +977,45 @@ export function extractStepFailureDiagnosticLines(
   return [...pickedStderr, ...pickedStdout];
 }
 
-function appendBounded(buffer: string, chunk: string): string {
-  const combined = buffer + chunk;
-  if (combined.length <= MAX_CAPTURED_OUTPUT_CHARS) {
-    return combined;
-  }
-  return combined.slice(combined.length - MAX_CAPTURED_OUTPUT_CHARS);
+function createBoundedOutputBuffer(maxChars: number = MAX_CAPTURED_OUTPUT_CHARS): {
+  readonly append: (chunk: string) => void;
+  readonly toString: () => string;
+} {
+  let chunks: string[] = [];
+  let head = 0;
+  let totalChars = 0;
+
+  return {
+    append(chunk: string): void {
+      if (chunk.length === 0) {
+        return;
+      }
+      if (chunk.length >= maxChars) {
+        chunks = [chunk.slice(chunk.length - maxChars)];
+        head = 0;
+        totalChars = maxChars;
+        return;
+      }
+      chunks.push(chunk);
+      totalChars += chunk.length;
+      while (head < chunks.length - 1 && totalChars - chunks[head]!.length >= maxChars) {
+        totalChars -= chunks[head]!.length;
+        chunks[head] = '';
+        head += 1;
+      }
+      if (head >= 256 && head * 2 >= chunks.length) {
+        chunks = chunks.slice(head);
+        head = 0;
+      }
+    },
+    toString(): string {
+      if (head >= chunks.length) {
+        return '';
+      }
+      const joined = head === 0 ? chunks.join('') : chunks.slice(head).join('');
+      return joined.length <= maxChars ? joined : joined.slice(joined.length - maxChars);
+    },
+  };
 }
 
 const STEP_TIMEOUT_TYPECHECK_MS = 120_000;
@@ -1067,7 +1119,7 @@ export async function runNodeCommandStep(options: {
       options.timeoutMs > MAX_STEP_TIMEOUT_MS)
   ) {
     throw new Error(
-      `Invalid timeoutMs "${String(options.timeoutMs)}" for step "${options.id}" (expected positive finite number <= ${MAX_STEP_TIMEOUT_MS}).`,
+      `Invalid timeoutMs "${formatUntrustedValue(options.timeoutMs)}" for step "${options.id}" (expected positive finite number <= ${MAX_STEP_TIMEOUT_MS}).`,
     );
   }
   const start = performance.now();
@@ -1083,8 +1135,8 @@ export async function runNodeCommandStep(options: {
   }
 
   return new Promise<PreflightStepResult>((resolve) => {
-    let stdout = '';
-    let stderr = '';
+    const stdoutBuf = createBoundedOutputBuffer();
+    const stderrBuf = createBoundedOutputBuffer();
     let settled = false;
     let terminationReason: 'ABORTED' | 'TIMEOUT' | null = null;
     let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1168,7 +1220,9 @@ export async function runNodeCommandStep(options: {
         } catch {
           // Ignore stream teardown errors.
         }
-        if (terminationReason === 'TIMEOUT') {
+        if (terminationReason === 'ABORTED' || options.signal?.aborted) {
+          finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
+        } else if (terminationReason === 'TIMEOUT') {
           finish(false, 'TIMEOUT', [
             `${options.label} timed out after ${String(options.timeoutMs)}ms.`,
           ]);
@@ -1211,10 +1265,10 @@ export async function runNodeCommandStep(options: {
     }
 
     child.stdout?.on('data', (chunk: string) => {
-      stdout = appendBounded(stdout, chunk);
+      stdoutBuf.append(chunk);
     });
     child.stderr?.on('data', (chunk: string) => {
-      stderr = appendBounded(stderr, chunk);
+      stderrBuf.append(chunk);
     });
 
     child.once('error', (err) => {
@@ -1243,8 +1297,8 @@ export async function runNodeCommandStep(options: {
         return;
       }
       const diagnosticLines = extractStepFailureDiagnosticLines(
-        stderr,
-        stdout,
+        stderrBuf.toString(),
+        stdoutBuf.toString(),
         MAX_HUMAN_STEP_ERROR_LINES - 1,
       );
       const exitDesc = sig !== null ? `signal ${sig}` : `exit code ${String(code)}`;
@@ -1269,15 +1323,28 @@ export async function runReleasePreflight(
 ): Promise<ReleasePreflightReport> {
   const wallStart = performance.now();
   const resolvedRepoRoot = path.resolve(rawOptions.repoRoot ?? REPO_ROOT);
-  const requestedOutDir = rawOptions.outDir ?? path.join(resolvedRepoRoot, 'dist');
+  if (
+    rawOptions.outDir !== undefined &&
+    (typeof rawOptions.outDir !== 'string' ||
+      rawOptions.outDir.trim().length === 0 ||
+      rawOptions.outDir.includes('\0'))
+  ) {
+    throw new Error('Option --out-dir requires a non-empty valid path.');
+  }
+  const requestedOutDir =
+    rawOptions.outDir !== undefined
+      ? path.resolve(resolvedRepoRoot, rawOptions.outDir)
+      : path.join(resolvedRepoRoot, 'dist');
   const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
 
   if (rawOptions.mode !== 'fast' && rawOptions.mode !== 'full') {
-    throw new Error(`Invalid preflight mode "${String(rawOptions.mode)}" (expected "fast" or "full").`);
+    throw new Error(
+      `Invalid preflight mode "${formatUntrustedValue(rawOptions.mode)}" (expected "fast" or "full").`,
+    );
   }
   const testWorkers = rawOptions.testWorkers ?? 2;
   if (testWorkers !== 1 && testWorkers !== 2) {
-    throw new Error(`Invalid testWorkers "${String(testWorkers)}" (expected 1 or 2).`);
+    throw new Error(`Invalid testWorkers "${formatUntrustedValue(testWorkers)}" (expected 1 or 2).`);
   }
 
   const steps: PreflightStepResult[] = [];
@@ -1379,7 +1446,7 @@ export async function runReleasePreflight(
     if (rawOptions.signal?.aborted) {
       throw err;
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     steps.push({
       id: 'build:release',
       label: 'Reproducible release build & size budgets (--verify-reproducible)',
@@ -1548,7 +1615,13 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
   }
   lines.push('');
 
-  const idWidth = Math.max(18, ...report.steps.map((s) => s.id.length)) + 2;
+  let maxIdLen = 18;
+  for (const step of report.steps) {
+    if (step.id.length > maxIdLen) {
+      maxIdLen = step.id.length;
+    }
+  }
+  const idWidth = maxIdLen + 2;
   for (const step of report.steps) {
     const statusTag = step.ok ? 'PASS' : 'FAIL';
     lines.push(
@@ -1628,7 +1701,7 @@ async function runCli(): Promise<void> {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatUnknownError(err);
     if (wantsJson) {
       const errorPayload: Record<string, unknown> = {
         ok: false,
