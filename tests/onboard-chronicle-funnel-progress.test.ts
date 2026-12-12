@@ -2588,6 +2588,133 @@ describe('W11: Night Chronicle Defensive Hardening (Entry, Sparse 1e7, Prototype
       modal.destroy();
     }
   });
+
+  it('[0c3837ef P1-2 / P2-2] survives full-tree minimal mock DOM (no classList/removeAttribute/replaceChildren/remove/style/focus & no global DOM constructors) across mount, open, update, close, and destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface MinimalEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      readOnly: boolean;
+      rows: number;
+      value: string;
+      placeholder: string;
+      className: string;
+      textContent: string;
+      parentNode: MinimalEl | null;
+      readonly dataset: Record<string, string | undefined>;
+      readonly attributes: Map<string, string>;
+      readonly children: MinimalEl[];
+      appendChild(child: MinimalEl): MinimalEl;
+      removeChild(child: MinimalEl): MinimalEl;
+      setAttribute(name: string, val: string): void;
+      getAttribute(name: string): string | null;
+      addEventListener(): void;
+      removeEventListener(): void;
+    }
+
+    const createMinEl = (tag: string): MinimalEl => {
+      const el: MinimalEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        readOnly: false,
+        rows: 2,
+        value: '',
+        placeholder: '',
+        className: '',
+        textContent: '',
+        parentNode: null,
+        dataset: {},
+        attributes: new Map(),
+        children: [],
+        appendChild(child: MinimalEl): MinimalEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: MinimalEl): MinimalEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        setAttribute(name: string, val: string): void {
+          el.attributes.set(name, String(val));
+        },
+        getAttribute(name: string): string | null {
+          return el.attributes.get(name) ?? null;
+        },
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      return el;
+    };
+
+    try {
+      const host = createMinEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createMinEl(tag),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const modal = mountChronicleModal(host as unknown as HTMLElement, {});
+      const summary = buildFreshChronicleSummary();
+      const fullFunnel = buildFunnelReportWithFirstNSteps(14);
+
+      expect(() =>
+        modal.open(summary, { isPreview: false, onboardingFunnel: fullFunnel }),
+      ).not.toThrow();
+      expect(modal.isOpen()).toBe(true);
+      expect(() =>
+        modal.update(summary, { isPreview: true, onboardingFunnel: null }),
+      ).not.toThrow();
+      expect(() => modal.close()).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(() => modal.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
 });
 
 // =============================================================================

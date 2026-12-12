@@ -1453,4 +1453,208 @@ describe('W17: Remaining Topbar & Minimap Hover Clarity + targetBtn aria-label',
       hud.destroy();
     }
   });
+
+  it('[0c3837ef P1-1 / P2-2] survives full-tree minimal mock DOM (no classList/removeAttribute/replaceChildren/remove/style/contains/getContext/blur & no global DOM constructors) across explore, battle, click/pointer events, and destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+      'HTMLCanvasElement',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface MinimalEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      width: number;
+      height: number;
+      title?: string;
+      parentNode: MinimalEl | null;
+      readonly dataset: Record<string, string | undefined>;
+      readonly attributes: Map<string, string>;
+      readonly children: MinimalEl[];
+      readonly listeners: Array<{ type: string; fn: (e: unknown) => void }>;
+      appendChild(child: MinimalEl): MinimalEl;
+      removeChild(child: MinimalEl): MinimalEl;
+      setAttribute(name: string, val: string): void;
+      getAttribute(name: string): string | null;
+      addEventListener(type: string, fn: (e: unknown) => void): void;
+      removeEventListener(type: string, fn: (e: unknown) => void): void;
+      closest(selector: string): MinimalEl | null;
+      findByClass(cls: string): MinimalEl | null;
+    }
+
+    const createMinEl = (tag: string): MinimalEl => {
+      const el: MinimalEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        width: 0,
+        height: 0,
+        parentNode: null,
+        dataset: {},
+        attributes: new Map(),
+        children: [],
+        listeners: [],
+        appendChild(child: MinimalEl): MinimalEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: MinimalEl): MinimalEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        setAttribute(name: string, val: string): void {
+          el.attributes.set(name, String(val));
+        },
+        getAttribute(name: string): string | null {
+          return el.attributes.get(name) ?? null;
+        },
+        addEventListener(type: string, fn: (e: unknown) => void): void {
+          el.listeners.push({ type, fn });
+        },
+        removeEventListener(type: string, fn: (e: unknown) => void): void {
+          const idx = el.listeners.findIndex((l) => l.type === type && l.fn === fn);
+          if (idx >= 0) {
+            el.listeners.splice(idx, 1);
+          }
+        },
+        closest(selector: string): MinimalEl | null {
+          const cls = selector.startsWith('.') ? selector.slice(1) : null;
+          let cur: MinimalEl | null = el;
+          while (cur) {
+            if (cls && cur.className.split(/\s+/).includes(cls)) {
+              return cur;
+            }
+            cur = cur.parentNode;
+          }
+          return null;
+        },
+        findByClass(cls: string): MinimalEl | null {
+          if (el.className.split(/\s+/).includes(cls)) {
+            return el;
+          }
+          for (const child of el.children) {
+            const found = child.findByClass(cls);
+            if (found) return found;
+          }
+          return null;
+        },
+      };
+      return el;
+    };
+
+    try {
+      const host = createMinEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createMinEl(tag),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node', 'HTMLCanvasElement'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const hud = mountHud(host as unknown as HTMLElement);
+      const baseVm = createPreviewViewModelSource().getSnapshot();
+      const exploreVm: UiViewModel = {
+        ...baseVm,
+        phase: 'explore',
+        seedLabel: '种子 · 42',
+        saveStatusLabel: '已自动保存',
+        dungeon: { ...baseVm.dungeon, chasingCount: 2 },
+      };
+      const battleVm: UiViewModel = {
+        ...baseVm,
+        phase: 'battle',
+        battle:
+          baseVm.battle && baseVm.battle.binding
+            ? {
+                ...baseVm.battle,
+                binding: {
+                  ...baseVm.battle.binding,
+                  enrageStacks: 2,
+                  attemptsRemaining: 0,
+                  maxAttempts: 3,
+                },
+              }
+            : baseVm.battle,
+      };
+
+      expect(() => hud.update(exploreVm, { isPreview: false, motionMode: 'reduced' })).not.toThrow();
+      expect(() => hud.update(battleVm, { isPreview: false, battleHudAlpha: 0.5 })).not.toThrow();
+      expect(() => hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 })).not.toThrow();
+
+      // Trigger button clicks & hover/pointer handlers under undefined global constructors + no blur/contains
+      const codexBtn = host.findByClass('nc-codex-btn');
+      const relicPanel = host.findByClass('nc-relic-panel');
+      const partyStrip = host.findByClass('nc-party-strip');
+      expect(() => {
+        for (const l of codexBtn?.listeners ?? []) {
+          if (l.type === 'click') l.fn({ target: codexBtn });
+        }
+        for (const l of relicPanel?.listeners ?? []) {
+          if (l.type === 'click' || l.type === 'mouseout' || l.type === 'focusout') {
+            l.fn({ target: relicPanel, relatedTarget: host });
+          }
+        }
+        for (const l of partyStrip?.listeners ?? []) {
+          if (l.type === 'click' || l.type === 'mouseover' || l.type === 'mouseout') {
+            l.fn({ target: partyStrip, relatedTarget: host });
+          }
+        }
+      }).not.toThrow();
+
+      expect(() =>
+        hud.update(
+          {
+            ...exploreVm,
+            seedLabel: '',
+            dungeon: { ...exploreVm.dungeon, chasingCount: 0 },
+          },
+          { isPreview: false, motionMode: 'full' },
+        ),
+      ).not.toThrow();
+      expect(() => hud.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
 });

@@ -2827,6 +2827,230 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
+  it('[0c3837ef P2-1] never treats a locked difficulty as active in default detail when all difficultyOptions are unlocked: false', () => {
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSelectDifficulty: vi.fn(),
+      onSelectStartingRelic: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    try {
+      const baseView = makeRelicView({ runsAttempted: 1 });
+      const lockedDiffOnly = [
+        {
+          id: 'ashen',
+          name: '余烬难行',
+          description: '敌兽攻防 +20%',
+          badgeLabel: '进阶',
+          unlocked: false,
+          selected: false,
+          conditionLabel: '需首通第 5 层',
+          progressLabel: '0/1',
+        },
+      ] as const;
+
+      // Case A: all difficulties locked, no starting relic selected
+      ctrl.update(
+        {
+          ...baseView,
+          selectedDifficultyId: 'ashen',
+          difficultyOptions: [...lockedDiffOnly],
+          startingRelicOptions: [],
+          selectedStartingRelicId: null,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+
+      const chip = activeEnv.container.findAll((el) => el.dataset.difficultyId === 'ashen')[0]!;
+      expect(chip.getAttribute('aria-pressed')).toBe('false');
+      expect(chip.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(false);
+      expect(chip.classList.contains('nc-basecamp-loadout-chip--locked')).toBe(true);
+
+      const detailEl = activeEnv.container.findByClass('nc-basecamp-loadout-detail')!;
+      expect(detailEl.textContent).not.toContain('敌兽攻防 +20%');
+      expect(detailEl.textContent).toContain('点击或聚焦难度与开局遗物');
+      expect(detailEl.classList.contains('nc-basecamp-loadout-detail--locked')).toBe(false);
+
+      // Hover locked chip shows locked hint, mouseleave restores clean guidance (not active locked diff)
+      for (const entry of [...chip.listeners]) {
+        if (entry.type === 'mouseenter') entry.listener({ target: chip });
+      }
+      expect(detailEl.textContent).toContain('未解锁');
+      expect(detailEl.classList.contains('nc-basecamp-loadout-detail--locked')).toBe(true);
+      for (const entry of [...chip.listeners]) {
+        if (entry.type === 'mouseleave') entry.listener({ target: chip });
+      }
+      expect(detailEl.textContent).not.toContain('敌兽攻防 +20%');
+      expect(detailEl.textContent).toContain('点击或聚焦难度与开局遗物');
+      expect(detailEl.classList.contains('nc-basecamp-loadout-detail--locked')).toBe(false);
+
+      // Case B: all difficulties locked, WITH an unlocked starting relic selected -> must show relic-only summary (no "余烬难行 · 遗物：...")
+      ctrl.update(
+        {
+          ...baseView,
+          selectedDifficultyId: 'ashen',
+          difficultyOptions: [...lockedDiffOnly],
+          startingRelicOptions: [
+            makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: true }),
+          ],
+          selectedStartingRelicId: 'relic_night_lantern',
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const detailElWithRelic = activeEnv.container.findByClass('nc-basecamp-loadout-detail')!;
+      expect(detailElWithRelic.textContent).toContain('开局遗物：夜巡竹灯');
+      expect(detailElWithRelic.textContent).not.toContain('余烬难行');
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('[0c3837ef P1-2 / P2-2] survives full-tree minimal mock DOM (no classList/removeAttribute/replaceChildren/remove/style/contains/getContext & no global DOM constructors) across mount, update, close, and destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+      'HTMLCanvasElement',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface MinimalEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      width: number;
+      height: number;
+      parentNode: MinimalEl | null;
+      readonly dataset: Record<string, string | undefined>;
+      readonly attributes: Map<string, string>;
+      readonly children: MinimalEl[];
+      appendChild(child: MinimalEl): MinimalEl;
+      removeChild(child: MinimalEl): MinimalEl;
+      setAttribute(name: string, val: string): void;
+      getAttribute(name: string): string | null;
+      addEventListener(): void;
+      removeEventListener(): void;
+      querySelectorAll(): MinimalEl[];
+    }
+
+    const createMinEl = (tag: string): MinimalEl => {
+      const el: MinimalEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        width: 0,
+        height: 0,
+        parentNode: null,
+        dataset: {},
+        attributes: new Map(),
+        children: [],
+        appendChild(child: MinimalEl): MinimalEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: MinimalEl): MinimalEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        setAttribute(name: string, val: string): void {
+          el.attributes.set(name, String(val));
+        },
+        getAttribute(name: string): string | null {
+          return el.attributes.get(name) ?? null;
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelectorAll() {
+          return [];
+        },
+      };
+      return el;
+    };
+
+    try {
+      const host = createMinEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createMinEl(tag),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node', 'HTMLCanvasElement'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const ctrl = mountBaseCampOverlay(host as unknown as HTMLElement, {
+        onSelectDifficulty: vi.fn(),
+        onSelectStartingRelic: vi.fn(),
+        onStartRun: vi.fn(),
+      });
+      const view = makeRelicView({
+        runsAttempted: 1,
+        lastRun: {
+          outcome: 'defeat',
+          floorReached: 2,
+          maxFloor: 5,
+          battlesWon: 3,
+          relicsCollected: 2,
+          newlyBoundBeasts: [
+            { speciesId: 'corrode_moss', name: '苔蚀兽', clan: 'corrode', element: 'wood' },
+          ],
+          codexBoundBefore: 0,
+          codexBoundAfter: 1,
+          codexTotal: CONTENT_PACK.species.length,
+          bonusPctAfter: 0.3,
+          bonusDeltaLabel: '+0.3%',
+          unlockNotices: [
+            { kind: 'milestone', id: 'relic_night_lantern', title: '✦ 夜巡竹灯', detail: '已解锁' },
+          ],
+        },
+      });
+
+      expect(() => ctrl.update(view, { isPreview: false, reducedMotion: true })).not.toThrow();
+      expect(ctrl.isOpen()).toBe(true);
+      expect(() => ctrl.update(null)).not.toThrow();
+      expect(ctrl.isOpen()).toBe(false);
+      expect(() => ctrl.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
+
   it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');

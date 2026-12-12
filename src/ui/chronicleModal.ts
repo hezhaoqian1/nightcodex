@@ -742,6 +742,29 @@ function safeRemoveClass(el: HTMLElement, token: string): void {
   }
 }
 
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const child = el.children[el.children.length - 1];
+      if (!child) break;
+      el.removeChild(child);
+    }
+  }
+}
+
+function safeRemoveNode(el: HTMLElement): void {
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+    el.parentNode.removeChild(el);
+  }
+}
+
 export function mountChronicleModal(
   container: HTMLElement,
   callbacks: ChronicleModalCallbacks,
@@ -847,7 +870,9 @@ export function mountChronicleModal(
   safeSetAttr(onboardingTrackEl, 'aria-valuemax', '14');
   safeSetAttr(onboardingTrackEl, 'aria-valuenow', '0');
   const onboardingFillEl = createEl('div', 'nc-chronicle-onboarding-fill');
-  onboardingFillEl.style.width = '0%';
+  if (onboardingFillEl.style) {
+    onboardingFillEl.style.width = '0%';
+  }
   onboardingTrackEl.appendChild(onboardingFillEl);
 
   const onboardingNextEl = createEl('div', 'nc-chronicle-onboarding-next', '');
@@ -1204,7 +1229,9 @@ export function mountChronicleModal(
     safeSetAttr(onboardingTrackEl, 'aria-valuemin', '0');
     safeSetAttr(onboardingTrackEl, 'aria-valuemax', '14');
     safeSetAttr(onboardingTrackEl, 'aria-valuenow', '0');
-    onboardingFillEl.style.width = '0%';
+    if (onboardingFillEl.style) {
+      onboardingFillEl.style.width = '0%';
+    }
     onboardingNextEl.textContent = '';
     if (lastOnboardingTipText !== '') {
       onboardingTipEl.textContent = '';
@@ -1228,7 +1255,9 @@ export function mountChronicleModal(
     safeSetAttr(onboardingTrackEl, 'aria-valuemin', '0');
     safeSetAttr(onboardingTrackEl, 'aria-valuemax', String(normalized.safeTotal));
     safeSetAttr(onboardingTrackEl, 'aria-valuenow', String(normalized.safeReached));
-    onboardingFillEl.style.width = `${normalized.pct}%`;
+    if (onboardingFillEl.style) {
+      onboardingFillEl.style.width = `${normalized.pct}%`;
+    }
     onboardingNextEl.textContent = normalized.nextCueText;
     const nextTipText = normalized.nextActionTip;
     const nextTipHidden = nextTipText.length === 0;
@@ -1276,13 +1305,13 @@ export function mountChronicleModal(
 
     diffCountEl.textContent = `${overview.clearedDifficultyCount}/${overview.totalDifficultyCount} 已通关`;
 
-    diffGridEl.replaceChildren();
+    safeClearChildren(diffGridEl);
     for (let i = 0; i < normalizedDifficulties.length; i += 1) {
       diffGridEl.appendChild(buildDifficultyCard(normalizedDifficulties[i]!));
     }
 
     ledgerCountEl.textContent = `近 ${safeRecentRuns.length} / 10 局`;
-    ledgerEl.replaceChildren();
+    safeClearChildren(ledgerEl);
     if (safeRecentRuns.length === 0) {
       ledgerEl.appendChild(
         createEl('p', 'nc-chronicle-empty', '尚无归档夜行记录，完成一局后将自动刻录。'),
@@ -1602,9 +1631,9 @@ export function mountChronicleModal(
     if (hasWindowListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    diffGridEl.replaceChildren();
-    ledgerEl.replaceChildren();
-    backdrop.remove();
+    safeClearChildren(diffGridEl);
+    safeClearChildren(ledgerEl);
+    safeRemoveNode(backdrop);
     if (wasOpen) {
       restoreFocus();
     }
