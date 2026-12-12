@@ -4644,5 +4644,72 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
         }
       }
     });
+
+    it('[R26-2] degrades safely without throwing when direct voice builders receive throwing own getters or hostile Proxy opts', () => {
+      const throwingOpts: Record<string, unknown> = {};
+      for (const prop of [
+        'floor',
+        'isBossFloor',
+        'kind',
+        'tier',
+        'gainScale',
+        'reducedStimulus',
+        'getStaticFilter',
+      ]) {
+        Object.defineProperty(throwingOpts, prop, {
+          enumerable: true,
+          get() {
+            throw new Error(`hostile getter on ${prop}`);
+          },
+        });
+      }
+      const throwingProxy = new Proxy(
+        {},
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error('hostile proxy getOwnPropertyDescriptor');
+          },
+          get() {
+            throw new Error('hostile proxy get');
+          },
+        },
+      );
+
+      for (const hostile of [throwingOpts, throwingProxy]) {
+        const h1 = createHarness({ startTimeSec: 0.25 });
+        const r1 = buildFloorDescendVoice(
+          h1.resources,
+          hostile as unknown as Parameters<typeof buildFloorDescendVoice>[1],
+        );
+        assertVoiceSpecCompliance(h1, r1, 0.28);
+
+        const h2 = createHarness({ startTimeSec: 0.25 });
+        const r2 = buildEliteTrialVoice(
+          h2.resources,
+          hostile as unknown as Parameters<typeof buildEliteTrialVoice>[1],
+        );
+        assertVoiceSpecCompliance(h2, r2, 0.28);
+
+        const h3 = createStandaloneHarness();
+        const r3 = buildRelicSynergyVoice(
+          h3.audioCtx,
+          h3.audioDest,
+          h3.audioNoiseBuf,
+          0.25,
+          hostile as unknown as Parameters<typeof buildRelicSynergyVoice>[4],
+        );
+        assertStandaloneVoiceCompliance(h3, 0.25, r3, 0.28);
+
+        const h4 = createStandaloneHarness();
+        const r4 = buildRunRelightVoice(
+          h4.audioCtx,
+          h4.audioDest,
+          h4.audioNoiseBuf,
+          0.25,
+          hostile as unknown as Parameters<typeof buildRunRelightVoice>[4],
+        );
+        assertStandaloneVoiceCompliance(h4, 0.25, r4, 0.28);
+      }
+    });
   });
 });

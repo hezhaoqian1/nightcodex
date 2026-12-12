@@ -1059,17 +1059,10 @@ function isValidHudBadgeClosestMatch(
   if (matched === null || matched === undefined || matched === partyStrip || typeof matched !== 'object') {
     return false;
   }
-  if (isHudDomElementLikeSafe(matched)) {
+  if (isHudDomElementLikeSafe(matched) || !hasCleanAbsentParent(matched)) {
     return hasHudCssClassSafe(matched, badgeClass) && isTargetContainedIn(partyStrip, matched as EventTarget);
   }
-  if (isTargetContainedIn(partyStrip, matched as EventTarget)) {
-    return true;
-  }
-  return (
-    !isHudDomElementLikeSafe(closestHost) &&
-    hasCleanAbsentParent(matched) &&
-    hasCleanAbsentParent(closestHost)
-  );
+  return !isHudDomElementLikeSafe(closestHost) && hasCleanAbsentParent(closestHost);
 }
 
 function findHudAncestorWithDataAttr(
@@ -2237,7 +2230,7 @@ function setElementClass(el: HTMLElement, token: string, enabled: boolean): void
   }
   const parts =
     typeof el.className === 'string'
-      ? el.className.split(/\s+/).filter((p) => p.length > 0)
+      ? el.className.split(/[ \t\n\f\r]+/).filter((p) => p.length > 0)
       : [];
   if (enabled) {
     if (parts.includes(token)) {
