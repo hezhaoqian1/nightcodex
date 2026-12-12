@@ -290,8 +290,55 @@ const WAVE_FILLS: Readonly<Record<ElementId, string>> = {
 };
 const DASH_EMPTY: number[] = []; const DASH_SUMMON: number[] = [5, 4];
 const PHASE_SEAL_BG: readonly [string, string, string] = [PALETTE.amberPrimary, PALETTE.foeOchre, PALETTE.dangerCoral];
+const PHASE_SEAL_LABELS_2: readonly [string, string] = ['Ⅰ/Ⅱ', 'Ⅱ/Ⅱ'];
+const PHASE_SEAL_LABELS_3: readonly [string, string, string] = ['Ⅰ/Ⅲ', 'Ⅱ/Ⅲ', 'Ⅲ/Ⅲ'];
+const PCT_LABELS: readonly string[] = Array.from({ length: 101 }, (_, i) => `${i}%`);
 const MAX_TEXT_WIDTH_CACHE = 256;
-const WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+interface TextWidthEntry {
+  font: string;
+  text: string;
+  width: number;
+  prev: TextWidthEntry | null;
+  next: TextWidthEntry | null;
+}
+
+interface TextWidthCache {
+  readonly byFont: Map<string, Map<string, TextWidthEntry>>;
+  count: number;
+  head: TextWidthEntry | null;
+  tail: TextWidthEntry | null;
+  lastFont: string;
+  lastFontMap: Map<string, TextWidthEntry> | null;
+}
+
+const WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, TextWidthCache>();
+
+function promoteTextWidthEntry(cache: TextWidthCache, entry: TextWidthEntry): void {
+  if (cache.head === entry) return;
+  const prev = entry.prev;
+  const next = entry.next;
+  if (prev !== null) prev.next = next;
+  if (next !== null) next.prev = prev;
+  else cache.tail = prev;
+  entry.prev = null;
+  entry.next = cache.head;
+  if (cache.head !== null) cache.head.prev = entry;
+  cache.head = entry;
+  if (cache.tail === null) cache.tail = entry;
+}
+
+let cachedHudLayoutVw: number = VIEWPORT.width;
+let cachedHudLayout: BossHudLayout = resolveBossHudLayout(VIEWPORT.width);
+
+function getCachedBossHudLayout(viewportWidth: number): BossHudLayout {
+  const vw = typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0 ? Math.floor(viewportWidth) : VIEWPORT.width;
+  if (cachedHudLayoutVw !== vw) {
+    cachedHudLayoutVw = vw;
+    cachedHudLayout = resolveBossHudLayout(vw);
+  }
+  return cachedHudLayout;
+}
 
 const easeOutCubic = (t: number): number => 1 - (1 - clamp(t, 0, 1)) ** 3;
 const envelopeAlpha = (age: number, dur: number, inMs: number, outStart: number): number => {
@@ -310,20 +357,30 @@ const clampCenter = (pos: number, half: number, limit: number): number =>
 
 function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
   if (text.length === 0) return 0;
-  const key = `${font}\0${text}`;
   let cache = WIDTH_CACHE.get(ctx);
+  let byText: Map<string, TextWidthEntry> | undefined;
   if (cache !== undefined) {
-    const hit = cache.get(key);
-    if (hit !== undefined) {
-      cache.delete(key);
-      cache.set(key, hit);
-      return hit;
+    if (cache.lastFont === font && cache.lastFontMap !== null) {
+      byText = cache.lastFontMap;
+    } else {
+      byText = cache.byFont.get(font);
+      if (byText !== undefined) {
+        cache.lastFont = font;
+        cache.lastFontMap = byText;
+      }
+    }
+    if (byText !== undefined) {
+      const hit = byText.get(text);
+      if (hit !== undefined) {
+        promoteTextWidthEntry(cache, hit);
+        return hit.width;
+      }
     }
   }
   let width = -1;
   if (typeof ctx.measureText === 'function') {
-    ctx.font = font;
     try {
+      ctx.font = font;
       const m = ctx.measureText(text);
       if (m && Number.isFinite(m.width) && m.width >= 0) width = m.width;
     } catch {
@@ -334,13 +391,54 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
     return Math.ceil(u * Math.max(VIEWPORT.minFontPx, fontPx));
   }
-  if (cache === undefined) { cache = new Map(); WIDTH_CACHE.set(ctx, cache); }
-  else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
   const ceiled = Math.ceil(width);
-  cache.set(key, ceiled);
+  if (cache === undefined) {
+    cache = { byFont: new Map(), count: 0, head: null, tail: null, lastFont: '', lastFontMap: null };
+    WIDTH_CACHE.set(ctx, cache);
+  }
+  let entry: TextWidthEntry;
+  if (cache.count >= MAX_TEXT_WIDTH_CACHE && cache.tail !== null) {
+    entry = cache.tail;
+    const prevTail = entry.prev;
+    cache.tail = prevTail;
+    if (prevTail !== null) prevTail.next = null;
+    else cache.head = null;
+    const oldMap = cache.byFont.get(entry.font);
+    if (oldMap !== undefined) {
+      oldMap.delete(entry.text);
+      if (oldMap.size === 0 && entry.font !== font) {
+        cache.byFont.delete(entry.font);
+        if (cache.lastFont === entry.font) {
+          cache.lastFont = '';
+          cache.lastFontMap = null;
+        }
+      }
+    }
+    entry.font = font;
+    entry.text = text;
+    entry.width = ceiled;
+    entry.prev = null;
+    entry.next = cache.head;
+    if (cache.head !== null) cache.head.prev = entry;
+    cache.head = entry;
+    if (cache.tail === null) cache.tail = entry;
+  } else {
+    entry = { font, text, width: ceiled, prev: null, next: cache.head };
+    if (cache.head !== null) cache.head.prev = entry;
+    cache.head = entry;
+    if (cache.tail === null) cache.tail = entry;
+    cache.count += 1;
+  }
+  if (byText === undefined) {
+    byText = cache.byFont.get(font);
+    if (byText === undefined) {
+      byText = new Map();
+      cache.byFont.set(font, byText);
+    }
+  }
+  byText.set(text, entry);
+  cache.lastFont = font;
+  cache.lastFontMap = byText;
   return ceiled;
 }
 
@@ -421,7 +519,7 @@ export function drawBossHudBar(
   ctx: CanvasRenderingContext2D, view: BossStageHudView, timeSec: number, reducedMotion: boolean, viewportWidth: number = VIEWPORT.width,
 ): void {
   const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
-  const layout = resolveBossHudLayout(viewportWidth);
+  const layout = getCachedBossHudLayout(viewportWidth);
   const maxHp = Math.max(1, nonNegInt(view.maxHp, 1)); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
   const shield = nonNegInt(view.shield, 0); const weak = nonNegInt(view.weakness, 0);
   const enrage = nonNegInt(view.enrageStacks, 0); const host = nonNegInt(view.effectiveHostility, 0);
@@ -464,7 +562,7 @@ export function drawBossHudBar(
     traceChamfer(ctx, sealX, sealY, PHASE_SEAL_SIZE, PHASE_SEAL_SIZE, 4);
     paint(ctx, PHASE_SEAL_BG[phase - 1] ?? PALETTE.amberPrimary, isPhase3Climax ? PALETTE.amberBright : null, isPhase3Climax ? 1.5 : 1);
     ctx.strokeStyle = isPhase3Climax ? PALETTE.amberBright : SEAL_INSET; ctx.lineWidth = 1; ctx.strokeRect(sealX + 3, sealY + 3, PHASE_SEAL_SIZE - 6, PHASE_SEAL_SIZE - 6);
-    const phaseSealText = `${PHASE_NUMERALS[phase - 1] ?? 'Ⅰ'}/${PHASE_NUMERALS[maxPh - 1] ?? 'Ⅱ'}`;
+    const phaseSealText = maxPh === 3 ? (PHASE_SEAL_LABELS_3[phase - 1] ?? 'Ⅰ/Ⅲ') : (PHASE_SEAL_LABELS_2[phase - 1] ?? 'Ⅰ/Ⅱ');
     drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
 
     const row1Y = y + 16; const leftBase = x + 56; const contentRight = x + w - 12;
@@ -534,7 +632,8 @@ export function drawBossHudBar(
         if (!crossed) { ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(nx - 1, barY - 1, 4, barH + 2); }
         ctx.fillStyle = crossed ? PALETTE.borderSubtle : PALETTE.amberBright; ctx.fillRect(nx, barY - 1, 2, barH + 2);
         if (!crossed && barW >= 140) {
-          const pctText = `${Math.round(bp / 100)}%`;
+          const pct = Math.round(bp / 100);
+          const pctText = PCT_LABELS[pct] ?? `${pct}%`;
           const pctW = measurePx(ctx, FONT_MONO_12, pctText, 12);
           let lx = nx + 5;
           if (lx + pctW > barX + barW - 4) {
@@ -609,60 +708,56 @@ function drawBossChargeStrip(
   }
 
   const pulse = reducedMotion ? 0.92 : clamp(0.70 + 0.30 * (0.5 + 0.5 * Math.sin(safeTime * 4.5)), 0, 1);
-  ctx.save();
-  try {
-    setDash(ctx, DASH_EMPTY);
-    traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, PANEL_BG);
-    ctx.globalAlpha = pulse; traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, PALETTE.dangerCoral, 1.5); ctx.globalAlpha = 1;
-    ctx.beginPath(); ctx.moveTo(sx + 1, sy + 1); ctx.lineTo(sx + 6, sy + 1); ctx.lineTo(sx + 10, cy); ctx.lineTo(sx + 6, sy + sh - 1); ctx.lineTo(sx + 1, sy + sh - 1); ctx.closePath();
-    paint(ctx, PALETTE.dangerCoral);
+  traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, PANEL_BG);
+  ctx.globalAlpha = pulse; traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, PALETTE.dangerCoral, 1.5); ctx.globalAlpha = 1;
+  ctx.beginPath(); ctx.moveTo(sx + 1, sy + 1); ctx.lineTo(sx + 6, sy + 1); ctx.lineTo(sx + 10, cy); ctx.lineTo(sx + 6, sy + sh - 1); ctx.lineTo(sx + 1, sy + sh - 1); ctx.closePath();
+  paint(ctx, PALETTE.dangerCoral);
 
-    const maxPillW = Math.max(88, Math.min(280, Math.floor(sw * 0.45)));
-    const rawIntW = measurePx(ctx, FONT_SANS_12_B, strCache.intT, 12);
-    const pierceW = charge.pierceShield === true ? measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12 : 0;
-    const backSnipeW = charge.targetRow === 'back' ? measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12 : 0;
-    const suppressTgtPreview = charge.targetRow === 'back' && strCache.tgtT === '后排';
-    const preTgtW = !suppressTgtPreview && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
-    const preChgW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
-    const preLeftNeeded =
-      sx + 14 + 22 + (pierceW > 0 ? pierceW + 6 : 0) + (backSnipeW > 0 ? backSnipeW + 6 : 0) +
-      preChgW + (preTgtW > 0 ? preTgtW + 8 : 0);
-    const rawPillW = clamp(rawIntW + 18, 88, maxPillW);
-    const rawLeftLimit = sx + sw - 8 - rawPillW - 8;
-    const useCompactInt =
-      strCache.intCompactT !== strCache.intT &&
-      (rawIntW > maxPillW - 6 || preLeftNeeded > rawLeftLimit);
-    const intText = useCompactInt ? strCache.intCompactT : strCache.intT;
-    const intTextW = useCompactInt ? measurePx(ctx, FONT_SANS_12_B, intText, 12) : rawIntW;
-    const pillW = clamp(intTextW + 18, 88, maxPillW);
-    const pillX = sx + sw - 8 - pillW;
-    drawPill(ctx, pillX, sy + Math.round((sh - 20) * 0.5), pillW, 20, PALETTE.amberBright, PALETTE.inkDeep, intText, PALETTE.textOnAmber, FONT_SANS_12_B, false);
+  const maxPillW = Math.max(88, Math.min(280, Math.floor(sw * 0.45)));
+  const rawIntW = measurePx(ctx, FONT_SANS_12_B, strCache.intT, 12);
+  const pierceW = charge.pierceShield === true ? measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12 : 0;
+  const backSnipeW = charge.targetRow === 'back' ? measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12 : 0;
+  const suppressTgtPreview = charge.targetRow === 'back' && strCache.tgtT === '后排';
+  const preTgtW = !suppressTgtPreview && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
+  const preChgW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
+  const preLeftNeeded =
+    sx + 14 + 22 + (pierceW > 0 ? pierceW + 6 : 0) + (backSnipeW > 0 ? backSnipeW + 6 : 0) +
+    preChgW + (preTgtW > 0 ? preTgtW + 8 : 0);
+  const rawPillW = clamp(rawIntW + 18, 88, maxPillW);
+  const rawLeftLimit = sx + sw - 8 - rawPillW - 8;
+  const useCompactInt =
+    strCache.intCompactT !== strCache.intT &&
+    (rawIntW > maxPillW - 6 || preLeftNeeded > rawLeftLimit);
+  const intText = useCompactInt ? strCache.intCompactT : strCache.intT;
+  const intTextW = useCompactInt ? measurePx(ctx, FONT_SANS_12_B, intText, 12) : rawIntW;
+  const pillW = clamp(intTextW + 18, 88, maxPillW);
+  const pillX = sx + sw - 8 - pillW;
+  drawPill(ctx, pillX, sy + Math.round((sh - 20) * 0.5), pillW, 20, PALETTE.amberBright, PALETTE.inkDeep, intText, PALETTE.textOnAmber, FONT_SANS_12_B, false);
 
-    const leftLimit = pillX - 8; let cx = sx + 14;
-    if (cx + 18 <= leftLimit) { drawElementEmblem(ctx, charge.element, cx + 8, cy, 16); cx += 22; }
-    if (pierceW > 0 && cx + pierceW + 64 <= leftLimit) {
-      drawPill(ctx, cx, cy - 9, pierceW, 18, PALETTE.dangerCoral, PALETTE.inkDeep, '穿盾', PALETTE.textOnAmber, FONT_SANS_12_B, false);
-      cx += pierceW + 6;
-    }
-    let drewBackSnipePill = false;
-    if (backSnipeW > 0 && cx + backSnipeW + 64 <= leftLimit) {
-      drawPill(ctx, cx, cy - 9, backSnipeW, 18, PALETTE.amberPrimary, PALETTE.inkDeep, '后排狙击', PALETTE.textOnAmber, FONT_SANS_12_B, false);
-      cx += backSnipeW + 6;
-      drewBackSnipePill = true;
-    }
-    const suppressRedundantTarget = drewBackSnipePill && strCache.tgtT === '后排';
-    const tW = !suppressRedundantTarget && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
-    const availForHeadlineAndTarget = Math.max(60, leftLimit - cx);
-    const useCompactHeadline =
-      strCache.chgCompactL.length > 0 &&
-      preChgW + (tW > 0 ? tW + 8 : 0) > availForHeadlineAndTarget;
-    const chgText = useCompactHeadline ? strCache.chgCompactL : strCache.chgL;
-    const cW = useCompactHeadline ? measurePx(ctx, FONT_SANS_13_B, chgText, 13) : preChgW;
-    const showT = tW > 0 && cx + cW + 8 + tW <= leftLimit;
-    const drawW = Math.min(cW, Math.max(60, leftLimit - cx - (showT ? tW + 8 : 0)));
-    drawText(ctx, FONT_SANS_13_B, chgText, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
-    if (showT) drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, PALETTE.borderStrong, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
-  } finally { ctx.restore(); }
+  const leftLimit = pillX - 8; let cx = sx + 14;
+  if (cx + 18 <= leftLimit) { drawElementEmblem(ctx, charge.element, cx + 8, cy, 16); cx += 22; }
+  if (pierceW > 0 && cx + pierceW + 64 <= leftLimit) {
+    drawPill(ctx, cx, cy - 9, pierceW, 18, PALETTE.dangerCoral, PALETTE.inkDeep, '穿盾', PALETTE.textOnAmber, FONT_SANS_12_B, false);
+    cx += pierceW + 6;
+  }
+  let drewBackSnipePill = false;
+  if (backSnipeW > 0 && cx + backSnipeW + 64 <= leftLimit) {
+    drawPill(ctx, cx, cy - 9, backSnipeW, 18, PALETTE.amberPrimary, PALETTE.inkDeep, '后排狙击', PALETTE.textOnAmber, FONT_SANS_12_B, false);
+    cx += backSnipeW + 6;
+    drewBackSnipePill = true;
+  }
+  const suppressRedundantTarget = drewBackSnipePill && strCache.tgtT === '后排';
+  const tW = !suppressRedundantTarget && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
+  const availForHeadlineAndTarget = Math.max(60, leftLimit - cx);
+  const useCompactHeadline =
+    strCache.chgCompactL.length > 0 &&
+    preChgW + (tW > 0 ? tW + 8 : 0) > availForHeadlineAndTarget;
+  const chgText = useCompactHeadline ? strCache.chgCompactL : strCache.chgL;
+  const cW = useCompactHeadline ? measurePx(ctx, FONT_SANS_13_B, chgText, 13) : preChgW;
+  const showT = tW > 0 && cx + cW + 8 + tW <= leftLimit;
+  const drawW = Math.min(cW, Math.max(60, leftLimit - cx - (showT ? tW + 8 : 0)));
+  drawText(ctx, FONT_SANS_13_B, chgText, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
+  if (showT) drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, PALETTE.borderStrong, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
 }
 
 // --- 5. Entrance Warning Banner (`drawBossEntranceWarning`) ---
@@ -1032,14 +1127,31 @@ export class BossStageDirector {
     this.trimShards(cap);
   }
   private drawShards(ctx: CanvasRenderingContext2D): void {
-    for (const sh of this.shards) {
-      if (!sh.active) continue;
-      const t = clamp(sh.ageMs / Math.max(1, sh.durMs), 0, 1); const alpha = clamp((1 - t) * (1 - t * 0.35), 0, 1); const s = sh.size * (1 - t * 0.35);
-      if (alpha <= 0.02 || s <= 0.5) continue;
-      ctx.save();
-      try { ctx.globalAlpha = alpha; ctx.translate(sh.x, sh.y); ctx.rotate(sh.angle); traceDiamond(ctx, 0, 0, s * 1.25, s * 0.65); paint(ctx, sh.color, PALETTE.inkDeep, 1); }
-      finally { ctx.restore(); }
-    }
+    ctx.save();
+    try {
+      for (let i = 0; i < this.shards.length; i += 1) {
+        const sh = this.shards[i];
+        if (sh === undefined || !sh.active) continue;
+        const t = clamp(sh.ageMs / Math.max(1, sh.durMs), 0, 1); const alpha = clamp((1 - t) * (1 - t * 0.35), 0, 1); const s = sh.size * (1 - t * 0.35);
+        if (alpha <= 0.02 || s <= 0.5) continue;
+        const cosA = Math.cos(sh.angle);
+        const sinA = Math.sin(sh.angle);
+        const hw = s * 1.25;
+        const hh = s * 0.65;
+        const hwCos = hw * cosA;
+        const hwSin = hw * sinA;
+        const hhCos = hh * cosA;
+        const hhSin = hh * sinA;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.moveTo(sh.x + hhSin, sh.y - hhCos);
+        ctx.lineTo(sh.x + hwCos, sh.y + hwSin);
+        ctx.lineTo(sh.x - hhSin, sh.y + hhCos);
+        ctx.lineTo(sh.x - hwCos, sh.y - hwSin);
+        ctx.closePath();
+        paint(ctx, sh.color, PALETTE.inkDeep, 1);
+      }
+    } finally { ctx.restore(); }
   }
 
   private drawCard(

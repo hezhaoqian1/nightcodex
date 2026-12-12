@@ -158,6 +158,12 @@ const CALLOUT_DISADV_CLIMAX_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.48);
 const CALLOUT_DISADV_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.42);
 const CALLOUT_EMBLEM_BACKING_FILL = withAlpha(PALETTE.inkDeep, 0.88);
 const METAL_GLEAM_WAKE_STROKE = withAlpha(WARM_IVORY_GLOW, 0.72);
+const IMPACT_FLASH_CORE_STOP = withAlpha(WARM_IVORY_GLOW, 0.78);
+const BOSS_VIGNETTE_STOP_0 = withAlpha(PALETTE.bgAbyss, 0);
+const BOSS_VIGNETTE_STOP_1 = withAlpha(PALETTE.bgAbyss, 0.72);
+const SEAL_STAMP_BG_FILL = withAlpha(PALETTE.inkDeep, 0.72);
+const BOSS_INTRO_BAND_FILL = withAlpha(PALETTE.bgAbyss, 0.86);
+const BOSS_INTRO_ASTROLABE_STROKE = withAlpha(PALETTE.amberMuted, 0.32);
 
 const BIND_CONVERGE_MS = 420;
 const BIND_DISSOLVE_HOLD_TOTAL_MS = 880;
@@ -237,7 +243,7 @@ function getCachedImpactFlashGradient(
     }
   }
   const grad = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1);
-  grad.addColorStop(0, withAlpha(WARM_IVORY_GLOW, 0.78));
+  grad.addColorStop(0, IMPACT_FLASH_CORE_STOP);
   grad.addColorStop(0.48, withAlpha(secondaryColor, 0.42));
   grad.addColorStop(1, withAlpha(color, 0));
   if (cache.size >= MAX_CACHED_IMPACT_FLASH_GRADIENTS_PER_CTX) {
@@ -872,7 +878,50 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
 }
 
 const MAX_TEXT_WIDTH_CACHE = 256;
-const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+interface VfxTextWidthEntry {
+  font: string;
+  text: string;
+  width: number;
+  prev: VfxTextWidthEntry | null;
+  next: VfxTextWidthEntry | null;
+}
+
+interface VfxTextWidthCache {
+  readonly byFont: Map<string, Map<string, VfxTextWidthEntry>>;
+  count: number;
+  head: VfxTextWidthEntry | null;
+  tail: VfxTextWidthEntry | null;
+  lastFont: string;
+  lastFontMap: Map<string, VfxTextWidthEntry> | null;
+}
+
+const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, VfxTextWidthCache>();
+
+function promoteVfxTextWidthEntry(cache: VfxTextWidthCache, entry: VfxTextWidthEntry): void {
+  if (cache.head === entry) {
+    return;
+  }
+  const prev = entry.prev;
+  const next = entry.next;
+  if (prev !== null) {
+    prev.next = next;
+  }
+  if (next !== null) {
+    next.prev = prev;
+  } else {
+    cache.tail = prev;
+  }
+  entry.prev = null;
+  entry.next = cache.head;
+  if (cache.head !== null) {
+    cache.head.prev = entry;
+  }
+  cache.head = entry;
+  if (cache.tail === null) {
+    cache.tail = entry;
+  }
+}
 
 function estimateTextWidthFallback(text: string, fontSize: number): number {
   let units = 0;
@@ -894,15 +943,34 @@ function measureTextWidthSafe(
   if (typeof ctx.measureText !== 'function') {
     return estimateTextWidthFallback(text, fontSize);
   }
-  const fontKey = font !== undefined ? font : typeof ctx.font === 'string' ? ctx.font : '';
-  const cacheKey = `${fontKey}\0${text}`;
+  let fontKey: string;
+  if (font !== undefined) {
+    fontKey = font;
+  } else {
+    try {
+      fontKey = typeof ctx.font === 'string' ? ctx.font : '';
+    } catch {
+      fontKey = '';
+    }
+  }
   let cache = TEXT_WIDTH_CACHE.get(ctx);
+  let byText: Map<string, VfxTextWidthEntry> | undefined;
   if (cache !== undefined) {
-    const cached = cache.get(cacheKey);
-    if (cached !== undefined) {
-      cache.delete(cacheKey);
-      cache.set(cacheKey, cached);
-      return cached;
+    if (cache.lastFont === fontKey && cache.lastFontMap !== null) {
+      byText = cache.lastFontMap;
+    } else {
+      byText = cache.byFont.get(fontKey);
+      if (byText !== undefined) {
+        cache.lastFont = fontKey;
+        cache.lastFontMap = byText;
+      }
+    }
+    if (byText !== undefined) {
+      const cached = byText.get(text);
+      if (cached !== undefined) {
+        promoteVfxTextWidthEntry(cache, cached);
+        return cached.width;
+      }
     }
   }
   let measured: number | null = null;
@@ -918,15 +986,76 @@ function measureTextWidthSafe(
     return estimateTextWidthFallback(text, fontSize);
   }
   if (cache === undefined) {
-    cache = new Map<string, number>();
+    cache = {
+      byFont: new Map<string, Map<string, VfxTextWidthEntry>>(),
+      count: 0,
+      head: null,
+      tail: null,
+      lastFont: '',
+      lastFontMap: null,
+    };
     TEXT_WIDTH_CACHE.set(ctx, cache);
-  } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) {
-      cache.delete(oldest);
+  }
+  let entry: VfxTextWidthEntry;
+  if (cache.count >= MAX_TEXT_WIDTH_CACHE && cache.tail !== null) {
+    entry = cache.tail;
+    const prevTail = entry.prev;
+    cache.tail = prevTail;
+    if (prevTail !== null) {
+      prevTail.next = null;
+    } else {
+      cache.head = null;
+    }
+    const oldMap = cache.byFont.get(entry.font);
+    if (oldMap !== undefined) {
+      oldMap.delete(entry.text);
+      if (oldMap.size === 0 && entry.font !== fontKey) {
+        cache.byFont.delete(entry.font);
+        if (cache.lastFont === entry.font) {
+          cache.lastFont = '';
+          cache.lastFontMap = null;
+        }
+      }
+    }
+    entry.font = fontKey;
+    entry.text = text;
+    entry.width = measured;
+    entry.prev = null;
+    entry.next = cache.head;
+    if (cache.head !== null) {
+      cache.head.prev = entry;
+    }
+    cache.head = entry;
+    if (cache.tail === null) {
+      cache.tail = entry;
+    }
+  } else {
+    entry = {
+      font: fontKey,
+      text,
+      width: measured,
+      prev: null,
+      next: cache.head,
+    };
+    if (cache.head !== null) {
+      cache.head.prev = entry;
+    }
+    cache.head = entry;
+    if (cache.tail === null) {
+      cache.tail = entry;
+    }
+    cache.count += 1;
+  }
+  if (byText === undefined) {
+    byText = cache.byFont.get(fontKey);
+    if (byText === undefined) {
+      byText = new Map<string, VfxTextWidthEntry>();
+      cache.byFont.set(fontKey, byText);
     }
   }
-  cache.set(cacheKey, measured);
+  byText.set(text, entry);
+  cache.lastFont = fontKey;
+  cache.lastFontMap = byText;
   return measured;
 }
 
@@ -3494,8 +3623,8 @@ export class BattleVfxDirector {
       const innerR = Math.min(width, height) * 0.24;
       const outerR = Math.hypot(cx, cy);
       const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
+      grad.addColorStop(0, BOSS_VIGNETTE_STOP_0);
+      grad.addColorStop(1, BOSS_VIGNETTE_STOP_1);
       offCtx.clearRect(0, 0, width, height);
       offCtx.fillStyle = grad;
       offCtx.fillRect(0, 0, width, height);
@@ -11571,7 +11700,7 @@ export class BattleVfxDirector {
     // Chamfered square stone seal stamp frame (hoisted module helper, stroke-only in reducedMotion)
     traceChamferedSquare(ctx, half, cham);
     if (!rm) {
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.72);
+      ctx.fillStyle = SEAL_STAMP_BG_FILL;
       ctx.fill();
     }
     ctx.strokeStyle = effect.color;
@@ -12512,7 +12641,7 @@ export class BattleVfxDirector {
     ctx.scale(stampScale, stampScale);
 
     if (!rm) {
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+      ctx.fillStyle = CALLOUT_EMBLEM_BACKING_FILL;
       ctx.fillRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
     }
 
@@ -12750,7 +12879,7 @@ export class BattleVfxDirector {
           const innerR = Math.min(width, height) * 0.24;
           const outerR = Math.hypot(cx, cy);
           const grad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-          grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+          grad.addColorStop(0, BOSS_VIGNETTE_STOP_0);
           grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
           ctx.fillStyle = grad;
           ctx.fillRect(0, 0, width, height);
@@ -12794,7 +12923,7 @@ export class BattleVfxDirector {
     ctx.globalAlpha = bandAlpha;
 
     // 86% bgAbyss ink band
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.86);
+    ctx.fillStyle = BOSS_INTRO_BAND_FILL;
     ctx.fillRect(bandLeft, bandTop, bandWidth, bandHeight);
 
     // Crisp 1px amberPrimary top & bottom hairlines
@@ -12814,7 +12943,7 @@ export class BattleVfxDirector {
     ctx.save();
     ctx.translate(cx, bandCenterY);
     ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
-    ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
+    ctx.strokeStyle = BOSS_INTRO_ASTROLABE_STROKE;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.arc(0, 0, bandHeight * 0.44, 0, Math.PI * 2);

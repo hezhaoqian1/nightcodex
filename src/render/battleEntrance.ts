@@ -156,6 +156,20 @@ const FONT_SERIF = '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "Micros
 const FONT_SANS = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
 const EMPTY_DASH: number[] = [];
 
+const BANNER_GRAD_TOP = withAlpha(PALETTE.inkDeep, 0.96);
+const BANNER_GRAD_BOTTOM = withAlpha(PALETTE.bgAbyss, 0.94);
+const DROP_SHADOW_FILL = withAlpha(PALETTE.bgAbyss, 0.72);
+const ALERT_INNER_LINE_BOSS = withAlpha(PALETTE.amberBright, 0.8);
+const ALERT_INNER_LINE_NORMAL = withAlpha(PALETTE.jadeMid, 0.7);
+const WIPE_WET_INK_STROKE = withAlpha(PALETTE.inkWash, 0.45);
+const WIPE_RIM_BOSS_STROKE = withAlpha(PALETTE.dangerCoral, 0.76);
+const WIPE_RIM_AMBER_STROKE = withAlpha(PALETTE.amberPrimary, 0.72);
+const WIPE_RIM_JADE_STROKE = withAlpha(PALETTE.jadeDark, 0.85);
+const BANNER_INNER_LINE_BOSS = withAlpha(PALETTE.amberBright, 0.78);
+const BANNER_INNER_LINE_NORMAL = withAlpha(PALETTE.jadeMid, 0.74);
+const BANNER_SUB_RULE_BOSS = withAlpha(PALETTE.dangerCoral, 0.55);
+const BANNER_SUB_RULE_NORMAL = withAlpha(PALETTE.jadeMid, 0.55);
+
 const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
   normal: {
     totalMs: BATTLE_ENTRANCE_MS.normalTotal,
@@ -210,7 +224,7 @@ const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
 const MAX_CACHED_BANNER_GRADIENTS_PER_CTX = 32;
 const bannerGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
-  Map<string, CanvasGradient>
+  Map<number, CanvasGradient>
 >();
 
 function getCachedBannerBgGradient(
@@ -218,23 +232,22 @@ function getCachedBannerBgGradient(
   halfH: number,
 ): CanvasGradient {
   const qHalfH = Math.round(halfH * 2) / 2;
-  const key = `banner:${qHalfH}`;
   let cache = bannerGradientCacheByCtx.get(ctx);
   if (cache === undefined) {
-    cache = new Map<string, CanvasGradient>();
+    cache = new Map<number, CanvasGradient>();
     bannerGradientCacheByCtx.set(ctx, cache);
   }
-  const existing = cache.get(key);
+  const existing = cache.get(qHalfH);
   if (existing !== undefined) {
     return existing;
   }
   const grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH);
-  grad.addColorStop(0, withAlpha(PALETTE.inkDeep, 0.96));
-  grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.94));
+  grad.addColorStop(0, BANNER_GRAD_TOP);
+  grad.addColorStop(1, BANNER_GRAD_BOTTOM);
   if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
     cache.clear();
   }
-  cache.set(key, grad);
+  cache.set(qHalfH, grad);
   return grad;
 }
 
@@ -274,18 +287,112 @@ function safeFontSize(sizePx: number): number {
   return Math.max(VIEWPORT.minFontPx, Math.round(sizePx));
 }
 
+const BANNER_TITLE_FONT_NORMAL = `700 ${safeFontSize(24)}px ${FONT_SERIF}`;
+const BANNER_TITLE_FONT_BOSS = `700 ${safeFontSize(26)}px ${FONT_SERIF}`;
+const BANNER_SUBTITLE_FONT = `600 ${safeFontSize(14)}px ${FONT_SANS}`;
+const ALERT_FONT_BY_PX: ReadonlyArray<string | undefined> = (() => {
+  const table: (string | undefined)[] = new Array(48);
+  for (let px = VIEWPORT.minFontPx; px < table.length; px += 1) {
+    table[px] = `800 ${px}px ${FONT_SERIF}`;
+  }
+  return table;
+})();
+
+const MAX_TEXT_WIDTH_CACHE = 256;
+
+interface BattleEntranceTextWidthCache {
+  count: number;
+  readonly byFont: Map<string, Map<string, number>>;
+  lastFont: string;
+  lastFontMap: Map<string, number> | null;
+}
+
+const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, BattleEntranceTextWidthCache>();
+
 function measureTextWidthSafe(
   ctx: CanvasRenderingContext2D,
   text: string,
   fontPx: number,
+  font?: string,
 ): number {
-  if (typeof ctx.measureText === 'function') {
-    const measured = ctx.measureText(text).width;
-    if (Number.isFinite(measured) && measured > 0) {
-      return measured;
+  if (text.length === 0) {
+    return 0;
+  }
+  let fontKey: string;
+  if (font !== undefined) {
+    fontKey = font;
+  } else {
+    try {
+      fontKey = typeof ctx.font === 'string' ? ctx.font : '';
+    } catch {
+      fontKey = '';
     }
   }
-  return text.length * fontPx * 0.72;
+
+  let cache = TEXT_WIDTH_CACHE.get(ctx);
+  let byText: Map<string, number> | undefined;
+  if (cache !== undefined) {
+    if (cache.lastFont === fontKey && cache.lastFontMap !== null) {
+      byText = cache.lastFontMap;
+    } else {
+      byText = cache.byFont.get(fontKey);
+      if (byText !== undefined) {
+        cache.lastFont = fontKey;
+        cache.lastFontMap = byText;
+      }
+    }
+    if (byText !== undefined) {
+      const hit = byText.get(text);
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
+  }
+
+  let measured = -1;
+  if (typeof ctx.measureText === 'function') {
+    try {
+      if (font !== undefined) {
+        ctx.font = font;
+      }
+      const metrics = ctx.measureText(text);
+      if (metrics && Number.isFinite(metrics.width) && metrics.width > 0) {
+        measured = metrics.width;
+      }
+    } catch {
+      measured = -1;
+    }
+  }
+
+  if (measured <= 0) {
+    return text.length * fontPx * 0.72;
+  }
+
+  if (cache === undefined) {
+    cache = {
+      count: 0,
+      byFont: new Map<string, Map<string, number>>(),
+      lastFont: '',
+      lastFontMap: null,
+    };
+    TEXT_WIDTH_CACHE.set(ctx, cache);
+  } else if (cache.count >= MAX_TEXT_WIDTH_CACHE) {
+    cache.byFont.clear();
+    cache.count = 0;
+    cache.lastFont = '';
+    cache.lastFontMap = null;
+    byText = undefined;
+  }
+
+  if (byText === undefined) {
+    byText = new Map<string, number>();
+    cache.byFont.set(fontKey, byText);
+  }
+  byText.set(text, measured);
+  cache.count += 1;
+  cache.lastFont = fontKey;
+  cache.lastFontMap = byText;
+  return measured;
 }
 
 function traceDiamond(
@@ -409,14 +516,6 @@ export class BattleEntranceDirector {
   private seed = 0x51a7c0de;
   private activeMoteCount = 0;
 
-  private bannerMeasureCtx: CanvasRenderingContext2D | null = null;
-  private bannerMainText = '';
-  private bannerMainFont = '';
-  private bannerMainWidth = -1;
-  private bannerSubText = '';
-  private bannerSubFont = '';
-  private bannerSubWidth = -1;
-
   private readonly enemyPosRef: MutablePoint2D = { x: 0, y: 0 };
   private readonly bands: InkBrushBand[];
   private readonly motes: AshMote[];
@@ -497,7 +596,6 @@ export class BattleEntranceDirector {
     this.activeMoteCount =
       this.mode === 'reduced' ? 0 : this.mode === 'boss' ? MAX_ASH_MOTES : NORMAL_ASH_MOTES;
 
-    this.resetBannerMeasureCache();
     this.populateVisualPools(this.seed, this.isBoss);
     this.recomputeSnapshot();
   }
@@ -555,18 +653,7 @@ export class BattleEntranceDirector {
     this.enemyName = '';
     this.roundLabel = DEFAULT_ROUND_LABEL;
     this.activeMoteCount = 0;
-    this.resetBannerMeasureCache();
     this.recomputeSnapshot();
-  }
-
-  private resetBannerMeasureCache(): void {
-    this.bannerMeasureCtx = null;
-    this.bannerMainText = '';
-    this.bannerMainFont = '';
-    this.bannerMainWidth = -1;
-    this.bannerSubText = '';
-    this.bannerSubFont = '';
-    this.bannerSubWidth = -1;
   }
 
   public isActive(): boolean {
@@ -642,9 +729,7 @@ export class BattleEntranceDirector {
 
     const rimColor = isBoss ? PALETTE.dangerCoral : PALETTE.amberBright;
     const accentColor = isBoss ? PALETTE.amberPrimary : PALETTE.foeOchre;
-    const innerLineColor = isBoss
-      ? withAlpha(PALETTE.amberBright, 0.8)
-      : withAlpha(PALETTE.jadeMid, 0.7);
+    const innerLineColor = isBoss ? ALERT_INNER_LINE_BOSS : ALERT_INNER_LINE_NORMAL;
 
     ctx.save();
     try {
@@ -702,7 +787,7 @@ export class BattleEntranceDirector {
       // 3. Drop shadow + carved dark-ink seal diamond body
       ctx.beginPath();
       traceDiamond(ctx, 0, 2.5, baseR * 1.03, baseR * 1.03);
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+      ctx.fillStyle = DROP_SHADOW_FILL;
       ctx.fill();
 
       ctx.beginPath();
@@ -750,7 +835,7 @@ export class BattleEntranceDirector {
 
       // 5. Crisp serif "!" exclamation glyph (strictly >= 12px) with ink outline
       const fontPx = safeFontSize(baseR * 1.12);
-      ctx.font = `800 ${fontPx}px ${FONT_SERIF}`;
+      ctx.font = ALERT_FONT_BY_PX[fontPx] ?? `800 ${fontPx}px ${FONT_SERIF}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       drawOutlinedText(
@@ -1239,7 +1324,7 @@ export class BattleEntranceDirector {
           ctx.lineTo(p3x + glintInset, yStep3);
           ctx.lineTo(p4x + glintInset, yStep4);
           ctx.lineTo(p5x + glintInset, y1);
-          ctx.strokeStyle = withAlpha(PALETTE.inkWash, 0.45);
+          ctx.strokeStyle = WIPE_WET_INK_STROKE;
           ctx.lineWidth = 4.5;
           ctx.lineJoin = 'miter';
           ctx.stroke();
@@ -1253,10 +1338,10 @@ export class BattleEntranceDirector {
           ctx.lineTo(p5x, y1);
           ctx.strokeStyle =
             band.rimTone === 2
-              ? withAlpha(PALETTE.dangerCoral, 0.76)
+              ? WIPE_RIM_BOSS_STROKE
               : band.rimTone === 0
-                ? withAlpha(PALETTE.amberPrimary, 0.72)
-                : withAlpha(PALETTE.jadeDark, 0.85);
+                ? WIPE_RIM_AMBER_STROKE
+                : WIPE_RIM_JADE_STROKE;
           ctx.lineWidth = band.rimTone === 2 ? 2.4 : 2.0;
           ctx.stroke();
         }
@@ -1320,14 +1405,21 @@ export class BattleEntranceDirector {
                   ? PALETTE.jadeBright
                   : PALETTE.textMuted;
 
-          ctx.save();
-          ctx.translate(mx, my);
-          ctx.rotate(rot);
+          const cosR = Math.cos(rot);
+          const sinR = Math.sin(rot);
+          const rxCos = rx * cosR;
+          const rxSin = rx * sinR;
+          const ryCos = ry * cosR;
+          const rySin = ry * sinR;
+
           ctx.beginPath();
-          traceDiamond(ctx, 0, 0, rx, ry);
+          ctx.moveTo(mx + rySin, my - ryCos);
+          ctx.lineTo(mx + rxCos, my + rxSin);
+          ctx.lineTo(mx - rySin, my + ryCos);
+          ctx.lineTo(mx - rxCos, my - rxSin);
+          ctx.closePath();
           ctx.fillStyle = withAlpha(moteHex, alpha);
           ctx.fill();
-          ctx.restore();
         }
       }
     } finally {
@@ -1349,46 +1441,17 @@ export class BattleEntranceDirector {
 
     const titleFontPx = safeFontSize(isBoss ? 26 : 24);
     const subtitleFontPx = safeFontSize(14);
+    const titleFont = isBoss ? BANNER_TITLE_FONT_BOSS : BANNER_TITLE_FONT_NORMAL;
 
     ctx.save();
     try {
       ctx.globalAlpha = alpha;
       setLineDashSafe(ctx, EMPTY_DASH);
 
-      if (this.bannerMeasureCtx !== ctx) {
-        this.bannerMeasureCtx = ctx;
-        this.bannerMainWidth = -1;
-        this.bannerSubWidth = -1;
-      }
-
-      const titleFont = `700 ${titleFontPx}px ${FONT_SERIF}`;
-      ctx.font = titleFont;
-      if (
-        this.bannerMainWidth < 0 ||
-        this.bannerMainText !== title ||
-        this.bannerMainFont !== titleFont
-      ) {
-        this.bannerMainWidth = measureTextWidthSafe(ctx, title, titleFontPx);
-        this.bannerMainText = title;
-        this.bannerMainFont = titleFont;
-      }
-      const titleW = this.bannerMainWidth;
-
-      let subW = 0;
-      if (hasSubtitle) {
-        const subtitleFont = `600 ${subtitleFontPx}px ${FONT_SANS}`;
-        ctx.font = subtitleFont;
-        if (
-          this.bannerSubWidth < 0 ||
-          this.bannerSubText !== subtitle ||
-          this.bannerSubFont !== subtitleFont
-        ) {
-          this.bannerSubWidth = measureTextWidthSafe(ctx, subtitle, subtitleFontPx);
-          this.bannerSubText = subtitle;
-          this.bannerSubFont = subtitleFont;
-        }
-        subW = this.bannerSubWidth;
-      }
+      const titleW = measureTextWidthSafe(ctx, title, titleFontPx, titleFont);
+      const subW = hasSubtitle
+        ? measureTextWidthSafe(ctx, subtitle, subtitleFontPx, BANNER_SUBTITLE_FONT)
+        : 0;
 
       const safePad = VIEWPORT.safePadding;
       const maxTabletW = Math.max(120, width - safePad * 2 - 40);
@@ -1465,7 +1528,7 @@ export class BattleEntranceDirector {
       const chamfer = 12;
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW - 3, -halfH + 2, tabletW + 6, tabletH + 4, chamfer + 1);
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+      ctx.fillStyle = DROP_SHADOW_FILL;
       ctx.fill();
 
       ctx.beginPath();
@@ -1473,7 +1536,7 @@ export class BattleEntranceDirector {
       if (typeof ctx.createLinearGradient === 'function') {
         ctx.fillStyle = getCachedBannerBgGradient(ctx, halfH);
       } else {
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.94);
+        ctx.fillStyle = BANNER_GRAD_BOTTOM;
       }
       ctx.fill();
 
@@ -1486,9 +1549,7 @@ export class BattleEntranceDirector {
       // Recessed inner jade / gold hairline
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW + 4, -halfH + 4, tabletW - 8, tabletH - 8, Math.max(4, chamfer - 3));
-      ctx.strokeStyle = isBoss
-        ? withAlpha(PALETTE.amberBright, 0.78)
-        : withAlpha(PALETTE.jadeMid, 0.74);
+      ctx.strokeStyle = isBoss ? BANNER_INNER_LINE_BOSS : BANNER_INNER_LINE_NORMAL;
       ctx.lineWidth = 1.1;
       ctx.stroke();
 
@@ -1498,7 +1559,7 @@ export class BattleEntranceDirector {
       ctx.textBaseline = 'middle';
 
       const titleY = hasSubtitle ? -13 : 1;
-      ctx.font = `700 ${titleFontPx}px ${FONT_SERIF}`;
+      ctx.font = titleFont;
       drawOutlinedText(
         ctx,
         title,
@@ -1514,13 +1575,11 @@ export class BattleEntranceDirector {
         ctx.beginPath();
         ctx.moveTo(-ruleHalfW, 6);
         ctx.lineTo(ruleHalfW, 6);
-        ctx.strokeStyle = isBoss
-          ? withAlpha(PALETTE.dangerCoral, 0.55)
-          : withAlpha(PALETTE.jadeMid, 0.55);
+        ctx.strokeStyle = isBoss ? BANNER_SUB_RULE_BOSS : BANNER_SUB_RULE_NORMAL;
         ctx.lineWidth = 1.0;
         ctx.stroke();
 
-        ctx.font = `600 ${subtitleFontPx}px ${FONT_SANS}`;
+        ctx.font = BANNER_SUBTITLE_FONT;
         drawOutlinedText(
           ctx,
           subtitle,
