@@ -3838,7 +3838,10 @@ export function mountCodexModal(
               if (activeDialogRel.kind === 'nested') {
                 return activeDialogRel.otherAbove;
               }
-              if (activeDialogRel.otherZ >= activeDialogRel.selfZ) {
+              if (
+                activeDialogRel.otherZ > activeDialogRel.selfZ ||
+                (activeDialogRel.otherZ === activeDialogRel.selfZ && activeDialogRel.otherZ > 0)
+              ) {
                 return true;
               }
             }

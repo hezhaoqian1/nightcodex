@@ -7943,26 +7943,21 @@ function simulateUnitSwitchIncoming(
       (simMemberHp[benchIndex] ?? 0) > 0
     ) {
       const outgoingEchoDischarged = dischargePlayerSimPendingEcho(activeIndex);
-      let ranPostEchoBossCheck = false;
-      let onEnterTriggered = false;
       if ((simMemberHp[benchIndex] ?? 0) <= 0) {
         promoteFrontIfFainted();
       } else if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
         if (outgoingEchoDischarged) {
           resolveSimBossPostAction();
-          ranPostEchoBossCheck = true;
         }
         if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
           simFrontIdx = benchIndex;
           if (simEnemies.some((e) => e.hp > 0)) {
-            onEnterTriggered = triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
+            triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
             promoteFrontIfFainted();
           }
         }
       }
-      if (!ranPostEchoBossCheck || onEnterTriggered) {
-        resolveSimBossPostAction();
-      }
+      resolveSimBossPostAction();
     }
 
     // 2. Post-switch phase: surviving enemies slower than or tied with activeMember act after switch_active.

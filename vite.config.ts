@@ -64,8 +64,13 @@ export const NIGHTCODEX_CODE_SPLITTING_GROUPS: CodeSplittingGroup[] = [
     priority: 30,
   },
   {
+    name: 'ui-adapter',
+    test: /[\\/]src[\\/]ui[\\/](liveAdapter|floorTelemetry)\.ts$/,
+    priority: 32,
+  },
+  {
     name: 'ui-core',
-    test: /[\\/]src[\\/](ui[\\/](hud|liveAdapter|floorTelemetry)|scenes[\\/]sceneHelpers)\.ts$/,
+    test: /[\\/]src[\\/](ui[\\/]hud|scenes[\\/]sceneHelpers)\.ts$/,
     priority: 30,
   },
   {

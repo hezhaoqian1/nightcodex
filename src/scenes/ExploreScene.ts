@@ -3775,14 +3775,17 @@ export function classifyExploreHoverTileKind(
       if (visibleMask[encIdx] !== true) {
         continue;
       }
+      const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
       if (enc.pos.x === tileX && enc.pos.y === tileY) {
-        return 'hazard';
+        if (graceSteps < 2 || effectiveSteps > graceSteps - 1) {
+          return 'hazard';
+        }
+        continue;
       }
       if (
         enc.aiState === 'chasing' &&
         Math.abs(enc.pos.x - tileX) + Math.abs(enc.pos.y - tileY) <= 1
       ) {
-        const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
         if (graceSteps < 2 || effectiveSteps > graceSteps - 1) {
           return 'hazard';
         }
