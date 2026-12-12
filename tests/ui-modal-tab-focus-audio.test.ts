@@ -1124,11 +1124,13 @@ describe('CodexModal Tab/Shift+Tab and "/" quick-search focus audio parity', () 
       expect(onUiSound).not.toHaveBeenCalled();
       expect(activeDom.doc.activeElement).toBe(closeBtn);
 
-      // External editable target -> silent
+      // External editable target -> silent (mounted so isConnected === true)
       const extTextarea = new FakeElement('textarea');
+      activeDom.host.appendChild(extTextarea);
       const resExt = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash', target: extTextarea as unknown as EventTarget });
       expect(resExt.defaultPrevented).toBe(false);
       expect(onUiSound).not.toHaveBeenCalled();
+      extTextarea.remove();
 
       // Pressing '/' from closeBtn moves focus to searchInput & fires 'focus' once
       const slashMove = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
@@ -4015,6 +4017,7 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
 
       // P2-1c: CodexModal isEditableElement: throwing tagName getter + isContentEditable: true -> MUST still treat as editable
       const hostileEditable = new FakeElement('div');
+      dom.host.appendChild(hostileEditable);
       Object.defineProperty(hostileEditable, 'tagName', {
         configurable: true,
         get() {
@@ -4040,6 +4043,7 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
       expect(slashEv.defaultPrevented, 'slash does not hijack throwing-tagName contentEditable').toBe(false);
       expect(arrowEv.defaultPrevented, 'ArrowRight does not hijack throwing-tagName contentEditable').toBe(false);
       expect(codexSound).not.toHaveBeenCalled();
+      hostileEditable.remove();
 
       // Verify PactReplaceModal parity on P2-1a/P2-1b/P2-3 too
       codex.close();

@@ -450,6 +450,13 @@ describe('[P1-2] chronicle.ts malformed ContentPack hardening', () => {
   it('does not throw in storage-reexported meta APIs with malformed custom ContentPack', () => {
     const sparsePack = buildSparseMalformedPack();
     const nonArrayPack = buildNonArrayPack();
+    const validExport = exportMetaBackupCode(createDefaultMetaProgress(CONTENT_PACK), {
+      content: CONTENT_PACK,
+    });
+    expect(validExport.ok).toBe(true);
+    if (!validExport.ok) {
+      return;
+    }
 
     for (const pack of [sparsePack, nonArrayPack]) {
       const meta = createDefaultMetaProgress(pack);
@@ -463,16 +470,32 @@ describe('[P1-2] chronicle.ts malformed ContentPack hardening', () => {
 
       const exported = exportMetaBackupCode(meta, { content: pack });
       expect(exported.ok).toBe(false);
-      const importedReplace = importMetaBackupCode('NC1-invalid', undefined, {
-        mode: 'replace',
-        content: pack,
-      });
-      expect(importedReplace.ok).toBe(false);
-      const importedMerge = importMetaBackupCode('NC1-invalid', meta, {
-        mode: 'merge',
-        content: pack,
-      });
-      expect(importedMerge.ok).toBe(false);
+
+      let importedReplace: ReturnType<typeof importMetaBackupCode> | undefined;
+      expect(() => {
+        importedReplace = importMetaBackupCode(validExport.code, undefined, {
+          mode: 'replace',
+          content: pack,
+        });
+      }).not.toThrow();
+      expect(importedReplace?.ok).toBe(false);
+      if (importedReplace && !importedReplace.ok) {
+        expect(importedReplace.reason).not.toBe('invalid_format');
+        expect(importedReplace.reason).not.toBe('checksum_mismatch');
+      }
+
+      let importedMerge: ReturnType<typeof importMetaBackupCode> | undefined;
+      expect(() => {
+        importedMerge = importMetaBackupCode(validExport.code, meta, {
+          mode: 'merge',
+          content: pack,
+        });
+      }).not.toThrow();
+      expect(importedMerge?.ok).toBe(false);
+      if (importedMerge && !importedMerge.ok) {
+        expect(importedMerge.reason).not.toBe('invalid_format');
+        expect(importedMerge.reason).not.toBe('checksum_mismatch');
+      }
     }
   });
 });

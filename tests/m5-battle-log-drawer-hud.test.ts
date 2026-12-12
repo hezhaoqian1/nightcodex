@@ -1462,4 +1462,153 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       hud.destroy();
     }
   });
+
+  it('[RedTeam 19aee2db P1 #2 & P2 #5] ignores hidden/detached editable event.target across HUD & mixer hotkeys, resists hostile getters, and treats battle: undefined identically to null', () => {
+    dom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const onOpenCodex = vi.fn();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+      onToggleMute,
+      onOpenCodex,
+    });
+
+    try {
+      const vm = makeBattleVm({ turn: 2 });
+      hud.update(vm);
+
+      const logBtn = dom.host.findByClass('nc-battle-log-btn')!;
+      const drawer = dom.host.findByClass('nc-battle-log-drawer')!;
+      const mixerBtn = dom.host.findByClass('nc-audio-mixer-toggle')!;
+      const mixerPop = dom.host.findByClass('nc-audio-mixer-popover')!;
+
+      // Build stale editables: self-hidden <input>, hidden-ancestor <input>, detached <input>
+      const selfHiddenInput = dom.createElement('input');
+      selfHiddenInput.hidden = true;
+      dom.body.appendChild(selfHiddenInput);
+
+      const hiddenAncestor = dom.createElement('div');
+      hiddenAncestor.hidden = true;
+      const hiddenChildInput = dom.createElement('input');
+      hiddenAncestor.appendChild(hiddenChildInput);
+      dom.body.appendChild(hiddenAncestor);
+
+      const detachedInput = dom.createElement('input');
+      detachedInput.isConnected = false;
+      expect(detachedInput.isConnected).toBe(false);
+
+      // 1. Stale editables as event.target MUST NOT block [H] toggle or [Esc] close on Battle Log Drawer
+      for (const [label, staleEl] of [
+        ['selfHiddenInput', selfHiddenInput],
+        ['hiddenChildInput', hiddenChildInput],
+        ['detachedInput', detachedInput],
+      ] as const) {
+        expect(drawer.hidden).toBe(true);
+        const hOpen = dom.dispatchWindowKeyDown('h', { target: staleEl });
+        expect(hOpen.defaultPrevented, `[H] open with target=${label}`).toBe(true);
+        expect(drawer.hidden, `drawer opened with target=${label}`).toBe(false);
+
+        const escClose = dom.dispatchWindowKeyDown('Escape', { target: staleEl });
+        expect(escClose.defaultPrevented, `[Esc] close with target=${label}`).toBe(true);
+        expect(drawer.hidden, `drawer closed with target=${label}`).toBe(true);
+      }
+
+      // 2. Audio mixer open: stale editable event.target MUST NOT block [M], [C], or [Esc]
+      mixerBtn.click();
+      expect(mixerPop.hidden).toBe(false);
+      const mRes = dom.dispatchWindowKeyDown('m', { target: selfHiddenInput });
+      expect(mRes.defaultPrevented, 'mixer [M] with hidden input target').toBe(true);
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+      const cRes = dom.dispatchWindowKeyDown('c', { target: detachedInput });
+      expect(cRes.defaultPrevented, 'mixer [C] with detached input target').toBe(true);
+      expect(onOpenCodex).toHaveBeenCalledTimes(1);
+      expect(mixerPop.hidden).toBe(true);
+
+      mixerBtn.click();
+      expect(mixerPop.hidden).toBe(false);
+      const escMixer = dom.dispatchWindowKeyDown('Escape', { target: hiddenChildInput });
+      expect(escMixer.defaultPrevented, 'mixer [Esc] with hidden-ancestor input target').toBe(true);
+      expect(mixerPop.hidden).toBe(true);
+
+      // 3. Hostile throwing getter on event.target MUST NOT bypass visible connected activeElement check
+      const liveInput = dom.createElement('input');
+      dom.body.appendChild(liveInput);
+      dom.fakeDocument.activeElement = liveInput;
+      const hostileTarget = {};
+      Object.defineProperty(hostileTarget, 'tagName', {
+        get() {
+          throw new Error('hostile tagName getter');
+        },
+      });
+      logBtn.click();
+      expect(drawer.hidden).toBe(false);
+      const escHostile = dom.dispatchWindowKeyDown('Escape', {
+        target: hostileTarget as unknown as typeof liveInput,
+      });
+      expect(escHostile.defaultPrevented, 'hostile target must not bypass connected activeElement').toBe(false);
+      expect(drawer.hidden).toBe(false);
+      dom.fakeDocument.activeElement = null;
+      liveInput.remove();
+      expect(dom.dispatchWindowKeyDown('Escape').defaultPrevented).toBe(true);
+      expect(drawer.hidden).toBe(true);
+
+      // 4. [P2 #5] battle -> explore transition with battle: undefined MUST flip inBattleNow=false
+      //    so inBattleChanged (forceSyncTrail) resets hit tracking identically to battle: null
+      const slotCard0 = dom.host.findAll((el) => el.classList.contains('nc-party-slot'))[0]!;
+      expect(slotCard0).toBeDefined();
+      const exploreAfterBattle: UiViewModel = {
+        ...makeBattleVm({ phase: 'explore', battle: null }),
+        battle: undefined as unknown as null,
+        party: [
+          { ...vm.party[0]!, hp: Math.max(1, vm.party[0]!.hp - 10) },
+          ...vm.party.slice(1),
+        ],
+      };
+      hud.update(exploreAfterBattle, { isPreview: false });
+      expect(
+        slotCard0.classList.contains('nc-party-slot--hit'),
+        'battle -> explore transition with battle: undefined must reset hit tracking (no stale battle hit-flash)',
+      ).toBe(false);
+
+      // 5. [P2 #5] phase='battle' with battle: undefined MUST treat nextIsPartyBattlePhase=false
+      //    so an affix-free unit with battle-only eotWarning closes partyAffixPopover identically to battle: null
+      const battleWithEotOnly: UiViewModel = {
+        ...vm,
+        party: [
+          {
+            ...vm.party[0]!,
+            affixes: [],
+            eotWarning: {
+              corrodeDamage: 12,
+              echoDamage: 0,
+              totalDamage: 12,
+              netHpDamage: 12,
+              lethalRisk: false,
+              badgeLabel: '蚀 -12',
+              tooltip: '回合末蚀伤预计 12 点',
+            },
+          },
+          ...vm.party.slice(1),
+        ],
+      };
+      hud.update(battleWithEotOnly, { isPreview: false, battleHudAlpha: 1 });
+      slotCard0.dispatch('mouseover');
+      const partyAffixPop = dom.host.findByClass('nc-party-affix-popover')!;
+      expect(partyAffixPop.hidden, 'battle with battle!=null opens battle-only eotWarning popover').toBe(false);
+      hud.update(
+        { ...battleWithEotOnly, phase: 'battle', battle: undefined as unknown as null },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(
+        partyAffixPop.hidden,
+        'phase=battle with battle: undefined must close battle-only partyAffixPopover identically to battle: null',
+      ).toBe(true);
+    } finally {
+      hud.destroy();
+    }
+  });
 });

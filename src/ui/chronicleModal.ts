@@ -488,9 +488,17 @@ function isVisibleEditableTarget(target: unknown): boolean {
     return false;
   }
   const el = target as {
+    readonly isConnected?: unknown;
     readonly hidden?: unknown;
     readonly closest?: (selector: string) => unknown;
   };
+  try {
+    if (el.isConnected === false) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing isConnected getter on stubs.
+  }
   try {
     if (el.hidden === true) {
       return false;

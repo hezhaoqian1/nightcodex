@@ -3120,6 +3120,13 @@ export function mountCodexModal(
     if (!isEditable) {
       return false;
     }
+    try {
+      if (el.isConnected === false) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing isConnected getter on stubs.
+    }
     if (isHiddenFlag(el)) {
       return false;
     }

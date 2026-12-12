@@ -1520,26 +1520,6 @@ export function mountPactReplaceModal(
     }
   };
 
-  function isEditableEventTarget(target: EventTarget | null): boolean {
-    if (target === null || target === undefined || typeof target !== 'object') {
-      return false;
-    }
-    const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
-    try {
-      if (el.isContentEditable === true) {
-        return true;
-      }
-    } catch {
-      // Ignore throwing isContentEditable getter on hostile stubs; still inspect tagName.
-    }
-    try {
-      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-    } catch {
-      return false;
-    }
-  }
-
   function isVisibleConnectedEditableSafe(target: unknown): boolean {
     try {
       return isVisibleConnectedEditable(target);
@@ -2184,7 +2164,7 @@ export function mountPactReplaceModal(
     }
     const activeElement = getActiveElement();
     if (
-      isEditableEventTarget(event.target) ||
+      isVisibleConnectedEditableSafe(event.target) ||
       isVisibleConnectedEditableSafe(activeElement) ||
       hasHigherOpenDialog(true)
     ) {

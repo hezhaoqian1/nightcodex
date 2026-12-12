@@ -692,11 +692,14 @@ describe('Audit Bug #3 [P1]: pactReplaceModal capture-phase keyboard guards', ()
 
     textarea.blur();
 
-    // Also guard <input>, <select>, and contentEditable targets directly
+    // Also guard connected <input>, <select>, and contentEditable targets directly
     const input = new FakeElement('input');
     const select = new FakeElement('select');
     const editableDiv = new FakeElement('div');
     editableDiv.isContentEditable = true;
+    activeDom.host.appendChild(input);
+    activeDom.host.appendChild(select);
+    activeDom.host.appendChild(editableDiv);
 
     for (const targetEl of [input, select, editableDiv]) {
       for (const ev of [
@@ -710,6 +713,9 @@ describe('Audit Bug #3 [P1]: pactReplaceModal capture-phase keyboard guards', ()
         ).toEqual(NOT_INTERCEPTED);
       }
     }
+    input.remove();
+    select.remove();
+    editableDiv.remove();
 
     expect(onSelectSlot).not.toHaveBeenCalled();
     expect(onCancel).not.toHaveBeenCalled();
@@ -2280,9 +2286,13 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
     selfHiddenTextarea.hidden = true;
     activeDom.host.appendChild(selfHiddenTextarea);
 
+    const detachedInput = new FakeElement('input');
+    expect(detachedInput.isConnected).toBe(false);
+
     const staleEditables = [
       { label: 'hidden-ancestor <input>', el: hiddenAncestorInput },
       { label: 'self-hidden <textarea>', el: selfHiddenTextarea },
+      { label: 'detached <input>', el: detachedInput },
     ] as const;
 
     for (const { label, el } of staleEditables) {
@@ -2328,9 +2338,13 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
     selfHiddenTextarea.hidden = true;
     activeDom.host.appendChild(selfHiddenTextarea);
 
+    const detachedInput = new FakeElement('input');
+    expect(detachedInput.isConnected).toBe(false);
+
     const staleEditables = [
       { label: 'hidden-ancestor <input>', el: hiddenAncestorInput },
       { label: 'self-hidden <textarea>', el: selfHiddenTextarea },
+      { label: 'detached <input>', el: detachedInput },
     ] as const;
 
     const threeEntryCodex = makeCodexView([
@@ -2525,10 +2539,12 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
   });
 });
 
-describe('Audit b7a7ab7f [P1-3]: shared isVisibleEditable on event.target & chronicleModal destroy() teardown order', () => {
-  it('[P1-3] codexModal: target=hiddenInput does NOT block / or Arrow*/Home/End navigation', () => {
+describe('Audit b7a7ab7f [P1-3]: shared isVisibleConnectedEditable on event.target & chronicleModal destroy() teardown order', () => {
+  it('[P1-3] codexModal: target=detachedInput and target=hiddenInput do NOT block / or Arrow*/Home/End navigation', () => {
     activeDom = installFakeDom();
 
+    const detachedInput = new FakeElement('input');
+    expect(detachedInput.isConnected).toBe(false);
     const hiddenWrap = new FakeElement('div');
     hiddenWrap.hidden = true;
     const hiddenInput = new FakeElement('input');
@@ -2541,53 +2557,58 @@ describe('Audit b7a7ab7f [P1-3]: shared isVisibleEditable on event.target & chro
       makeCodexEntry({ speciesId: 'cinder_fox', name: '烛烬兽', clan: 'ember', element: 'fire', boundCount: 1 }),
     ]);
 
-    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
-      persistSkipState: false,
-    });
-    codex.open(threeEntryCodex);
-
-    const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
-    const cards = activeDom.host.findAll((node) => node.classList.contains('nc-codex-card'));
-    expect(searchInput).toBeTruthy();
-    expect(cards).toHaveLength(3);
-    expect(cards[0]!.classList.contains('nc-codex-card--selected')).toBe(true);
-
-    // 1. '/' with target: hiddenInput focuses searchInput
-    cards[0]!.focus();
-    const slashRes = activeDom.dispatchWindowKeyDown({
-      key: '/',
-      code: 'Slash',
-      target: hiddenInput as unknown as EventTarget,
-    });
-    expect(slashRes.defaultPrevented, "codex '/' with target=hiddenInput").toBe(true);
-    expect(activeDom.doc.activeElement === searchInput).toBe(true);
-
-    // 2. ArrowRight / ArrowDown / ArrowLeft / ArrowUp / End / Home with target: hiddenInput
-    cards[0]!.focus();
-    const navSteps = [
-      { key: 'ArrowRight', code: 'ArrowRight', expectedIdx: 1 },
-      { key: 'ArrowDown', code: 'ArrowDown', expectedIdx: 2 },
-      { key: 'ArrowLeft', code: 'ArrowLeft', expectedIdx: 1 },
-      { key: 'ArrowUp', code: 'ArrowUp', expectedIdx: 0 },
-      { key: 'End', code: 'End', expectedIdx: 2 },
-      { key: 'Home', code: 'Home', expectedIdx: 0 },
-    ] as const;
-
-    for (const step of navSteps) {
-      const res = activeDom.dispatchWindowKeyDown({
-        key: step.key,
-        code: step.code,
-        target: hiddenInput as unknown as EventTarget,
+    for (const [label, staleTarget] of [
+      ['detachedInput', detachedInput],
+      ['hiddenInput', hiddenInput],
+    ] as const) {
+      const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+        persistSkipState: false,
       });
-      expect(res.defaultPrevented, `codex ${step.key} with target=hiddenInput`).toBe(true);
-      expect(
-        cards[step.expectedIdx]!.classList.contains('nc-codex-card--selected'),
-        `codex ${step.key} selects card[${step.expectedIdx}]`,
-      ).toBe(true);
-      expect(activeDom.doc.activeElement === cards[step.expectedIdx]).toBe(true);
-    }
+      codex.open(threeEntryCodex);
 
-    codex.destroy();
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      const cards = activeDom.host.findAll((node) => node.classList.contains('nc-codex-card'));
+      expect(searchInput).toBeTruthy();
+      expect(cards).toHaveLength(3);
+      expect(cards[0]!.classList.contains('nc-codex-card--selected')).toBe(true);
+
+      // 1. '/' with stale target focuses searchInput
+      cards[0]!.focus();
+      const slashRes = activeDom.dispatchWindowKeyDown({
+        key: '/',
+        code: 'Slash',
+        target: staleTarget as unknown as EventTarget,
+      });
+      expect(slashRes.defaultPrevented, `codex '/' with target=${label}`).toBe(true);
+      expect(activeDom.doc.activeElement === searchInput).toBe(true);
+
+      // 2. ArrowRight / ArrowDown / ArrowLeft / ArrowUp / End / Home with stale target
+      cards[0]!.focus();
+      const navSteps = [
+        { key: 'ArrowRight', code: 'ArrowRight', expectedIdx: 1 },
+        { key: 'ArrowDown', code: 'ArrowDown', expectedIdx: 2 },
+        { key: 'ArrowLeft', code: 'ArrowLeft', expectedIdx: 1 },
+        { key: 'ArrowUp', code: 'ArrowUp', expectedIdx: 0 },
+        { key: 'End', code: 'End', expectedIdx: 2 },
+        { key: 'Home', code: 'Home', expectedIdx: 0 },
+      ] as const;
+
+      for (const step of navSteps) {
+        const res = activeDom.dispatchWindowKeyDown({
+          key: step.key,
+          code: step.code,
+          target: staleTarget as unknown as EventTarget,
+        });
+        expect(res.defaultPrevented, `codex ${step.key} with target=${label}`).toBe(true);
+        expect(
+          cards[step.expectedIdx]!.classList.contains('nc-codex-card--selected'),
+          `codex ${step.key} selects card[${step.expectedIdx}] (${label})`,
+        ).toBe(true);
+        expect(activeDom.doc.activeElement === cards[step.expectedIdx]).toBe(true);
+      }
+
+      codex.destroy();
+    }
   });
 
   it('[P1-3] chronicleModal.destroy() blurs internal child nodes before detaching children and cleans up focus when wasOpen===false without stealing external focus', () => {
@@ -2708,5 +2729,156 @@ describe('Audit b7a7ab7f [P1-3]: shared isVisibleEditable on event.target & chro
       'destroy() when wasOpen===false preserves external activeElement untouched',
     ).toBe(true);
     expect(externalFocusSpy).not.toHaveBeenCalled();
+  });
+
+  it('[RedTeam 19aee2db R2-2 P2] all 6 remaining modals ignore hidden/detached editable event.target and dialogLayering/pactReplaceModal resist throwing tagName on contentEditable', () => {
+    activeDom = installFakeDom();
+
+    const selfHiddenInput = new FakeElement('input');
+    selfHiddenInput.hidden = true;
+    activeDom.host.appendChild(selfHiddenInput);
+
+    const hiddenAncestor = new FakeElement('div');
+    hiddenAncestor.hidden = true;
+    const hiddenChildInput = new FakeElement('input');
+    hiddenAncestor.appendChild(hiddenChildInput);
+    activeDom.host.appendChild(hiddenAncestor);
+
+    const detachedInput = new FakeElement('input');
+    expect(detachedInput.isConnected).toBe(false);
+
+    const staleTargets = [
+      ['selfHiddenInput', selfHiddenInput],
+      ['hiddenChildInput', hiddenChildInput],
+      ['detachedInput', detachedInput],
+    ] as const;
+
+    // 1. All 6 modals MUST still handle Escape when event.target is a stale hidden/detached <input>
+    for (const [label, staleTarget] of staleTargets) {
+      // AltarOfferModal
+      const altarChoose = vi.fn();
+      const altar = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+        onChoose: altarChoose,
+      });
+      altar.update(makeAltarOffer());
+      const altarEsc = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: staleTarget as unknown as EventTarget,
+      });
+      expect(altarEsc.defaultPrevented, `altar Escape with target=${label}`).toBe(true);
+      expect(altarChoose, `altar onChoose('leave') with target=${label}`).toHaveBeenCalledWith('leave');
+      altar.destroy();
+
+      // EliteTrialModal
+      const eliteChoose = vi.fn();
+      const elite = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+        onChoose: eliteChoose,
+      });
+      elite.update(makeEliteTrial());
+      const eliteEsc = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: staleTarget as unknown as EventTarget,
+      });
+      expect(eliteEsc.defaultPrevented, `elite Escape with target=${label}`).toBe(true);
+      expect(eliteChoose, `elite onChoose('leave') with target=${label}`).toHaveBeenCalledWith('leave');
+      elite.destroy();
+
+      // PactReplaceModal
+      const pactCancel = vi.fn();
+      const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+        onCancel: pactCancel,
+      });
+      pact.open(makePactReplaceRequest());
+      const pactEsc = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: staleTarget as unknown as EventTarget,
+      });
+      expect(pactEsc.defaultPrevented, `pact Escape with target=${label}`).toBe(true);
+      expect(pactCancel, `pact onCancel with target=${label}`).toHaveBeenCalledTimes(1);
+      pact.destroy();
+
+      // SanctuaryModal
+      const sancChoose = vi.fn();
+      const sanc = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+        onChoose: sancChoose,
+      });
+      sanc.update(makeSanctuaryPrompt());
+      const sancEsc = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: staleTarget as unknown as EventTarget,
+      });
+      expect(sancEsc.defaultPrevented, `sanctuary Escape with target=${label}`).toBe(true);
+      expect(sancChoose, `sanctuary onChoose('leave') with target=${label}`).toHaveBeenCalledWith('leave');
+      sanc.destroy();
+
+      // ShrineOfferModal
+      const shrineSkip = vi.fn();
+      const shrine = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+        onPick: vi.fn(),
+        onSkip: shrineSkip,
+      });
+      shrine.update(makeShrineOffer());
+      const shrineEsc = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: staleTarget as unknown as EventTarget,
+      });
+      expect(shrineEsc.defaultPrevented, `shrine Escape with target=${label}`).toBe(true);
+      expect(shrineSkip, `shrine onSkip with target=${label}`).toHaveBeenCalledTimes(1);
+      shrine.destroy();
+
+      // VaultOfferModal
+      const vaultChoose = vi.fn();
+      const vault = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+        onChoose: vaultChoose,
+      });
+      vault.update(makeVaultPrompt());
+      const vaultEsc = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: staleTarget as unknown as EventTarget,
+      });
+      expect(vaultEsc.defaultPrevented, `vault Escape with target=${label}`).toBe(true);
+      expect(vaultChoose, `vault onChoose('leave') with target=${label}`).toHaveBeenCalledWith('leave');
+      vault.destroy();
+    }
+
+    // 2. dialogLayering.isVisibleConnectedEditable & PactReplaceModal resist throwing tagName getter on connected contentEditable
+    const hostileEditable = new FakeElement('div');
+    activeDom.host.appendChild(hostileEditable);
+    Object.defineProperty(hostileEditable, 'tagName', {
+      configurable: true,
+      get() {
+        throw new Error('hostile tagName getter');
+      },
+    });
+    Object.defineProperty(hostileEditable, 'isContentEditable', {
+      configurable: true,
+      value: true,
+    });
+    expect(isVisibleConnectedEditable(hostileEditable)).toBe(true);
+
+    const pactCancelHostile = vi.fn();
+    const pactSelectHostile = vi.fn();
+    const pactHostile = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: pactSelectHostile,
+      onCancel: pactCancelHostile,
+    });
+    pactHostile.open(makePactReplaceRequest());
+    activeDom.doc.activeElement = hostileEditable;
+    const escHostile = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+    const d1Hostile = activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' });
+    expect(escHostile.defaultPrevented, 'pact Escape yields to throwing-tagName contentEditable').toBe(false);
+    expect(d1Hostile.defaultPrevented, 'pact Digit1 yields to throwing-tagName contentEditable').toBe(false);
+    expect(pactCancelHostile).not.toHaveBeenCalled();
+    expect(pactSelectHostile).not.toHaveBeenCalled();
+    activeDom.doc.activeElement = null;
+    hostileEditable.remove();
+    pactHostile.destroy();
   });
 });

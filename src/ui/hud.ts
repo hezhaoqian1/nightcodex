@@ -28,32 +28,6 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
-function isVisibleConnectedEditable(target: unknown): boolean {
-  if (target === null || typeof target !== 'object') {
-    return false;
-  }
-  const el = target as {
-    readonly tagName?: unknown;
-    readonly isContentEditable?: unknown;
-    readonly hidden?: unknown;
-    readonly isConnected?: unknown;
-    readonly closest?: (selector: string) => Element | null;
-  };
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  const isEditable =
-    el.isContentEditable === true ||
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT';
-  if (!isEditable) {
-    return false;
-  }
-  return (
-    el.isConnected !== false &&
-    !el.hidden &&
-    (typeof el.closest !== 'function' || el.closest('[hidden]') === null)
-  );
-}
 import type {
   AffixView,
   BattleEventView,
@@ -798,24 +772,58 @@ function safeTrim(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function isEditableEventTarget(target: EventTarget | null): boolean {
+function isVisibleConnectedEditable(target: unknown): boolean {
   if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
-  const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+  const el = target as {
+    readonly tagName?: unknown;
+    readonly isContentEditable?: unknown;
+    readonly hidden?: unknown;
+    readonly isConnected?: unknown;
+    readonly closest?: (selector: string) => unknown;
+  };
+  let isEditable = false;
   try {
     if (el.isContentEditable === true) {
-      return true;
+      isEditable = true;
     }
   } catch {
     // Continue checking tagName independently.
   }
-  try {
-    const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-  } catch {
+  if (!isEditable) {
+    try {
+      const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
+      isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    } catch {
+      return false;
+    }
+  }
+  if (!isEditable) {
     return false;
   }
+  try {
+    if (el.isConnected === false) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing isConnected getter on stubs.
+  }
+  try {
+    if (el.hidden === true) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing hidden getter on stubs.
+  }
+  try {
+    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing closest() on stubs.
+  }
+  return true;
 }
 
 function isTargetContainedIn(parent: HTMLElement, target: EventTarget | null): boolean {
@@ -10080,7 +10088,7 @@ export function mountHud(
       const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
       if (
         event.key === 'Escape' &&
-        (!isEditableEventTarget(event.target) || targetInMixer)
+        (!isVisibleConnectedEditable(event.target) || targetInMixer)
       ) {
         event.preventDefault();
         event.stopPropagation?.();
@@ -10089,7 +10097,7 @@ export function mountHud(
         return;
       }
       if (
-        (targetInMixer || !isEditableEventTarget(event.target)) &&
+        (targetInMixer || !isVisibleConnectedEditable(event.target)) &&
         keyLower === 'm'
       ) {
         if (handlers?.isGlobalHotkeyBlocked?.('m') === true) {
@@ -10102,7 +10110,7 @@ export function mountHud(
         return;
       }
       if (
-        (targetInMixer || !isEditableEventTarget(event.target)) &&
+        (targetInMixer || !isVisibleConnectedEditable(event.target)) &&
         keyLower === 'c'
       ) {
         if (handlers?.isGlobalHotkeyBlocked?.('c') === true) {
@@ -10117,14 +10125,7 @@ export function mountHud(
       }
     }
     const activeEl = getActiveElementSafe();
-    let isEditableActive = false;
-    try {
-      isEditableActive =
-        isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl);
-    } catch {
-      isEditableActive = false;
-    }
-    if (isEditableEventTarget(event.target) || isEditableActive) {
+    if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
       return;
     }
 
@@ -10797,7 +10798,7 @@ export function mountHud(
         : 1;
     const nextBindingHidden = nextHudAlpha <= 0.01 ? true : !nextBindingBaseVisible;
     const nextIsPartyBattlePhase =
-      vm.phase === 'battle' && vm.battle !== null && options?.inBattleOutro !== true;
+      vm.phase === 'battle' && vm.battle != null && options?.inBattleOutro !== true;
     let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
     if (
       inspectedPartySlot !== null &&
@@ -11111,7 +11112,7 @@ export function mountHud(
       isReducedMode ||
       options?.reducedStimulus === true ||
       (resolvedOsReduced && options?.reducedStimulus !== false);
-    const inBattleNow = vm.phase === 'battle' || vm.battle !== null;
+    const inBattleNow = vm.phase === 'battle' || vm.battle != null;
     const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
     lastInBattleForParty = inBattleNow;
     lastSuppressHitFeedback = suppressHitFeedback;

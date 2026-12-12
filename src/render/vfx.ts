@@ -2952,13 +2952,23 @@ export class BattleVfxDirector {
                 const candidateClockMs = this.elapsedClockMs + Math.max(0, -existing.ageMs);
                 for (let j = 0; j < this.hitFlashes.length; j++) {
                   const h = this.hitFlashes[j];
+                  if (h === undefined || h.ageMs >= 0 || h.unitId !== trackedId) {
+                    continue;
+                  }
+                  const hRealAgeMs =
+                    h.syncDelayWithHitstop === true
+                      ? this.projectSyncedRawDelayAgeMs(h.rawDelayMs ?? Math.max(0, -h.ageMs))
+                      : h.ageMs;
+                  const hMatchesPrevBeat =
+                    (h.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      h.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (h.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      h.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (hRealAgeMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      hRealAgeMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
                   if (
-                    h !== undefined &&
-                    h.ageMs < 0 &&
-                    h.unitId === trackedId &&
-                    h.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
-                    h.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS &&
-                    this.canScheduleUnitHitFlashAt(h.unitId, candidateClockMs, j)
+                    hMatchesPrevBeat &&
+                    this.canScheduleUnitHitFlashAt(h.unitId, candidateClockMs, j, i)
                   ) {
                     const hitFlashMoved = h.ageMs < existing.ageMs;
                     if (allPrevSuperseded || hitFlashMoved) {
@@ -3166,7 +3176,10 @@ export class BattleVfxDirector {
                           bs !== undefined &&
                           bs.kind === 'bind_success' &&
                           bs.suppressCoreFlare === true &&
-                          Math.abs(bs.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                          ((bs.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                            bs.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                            (bs.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                              bs.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS))
                         ) {
                           const bdx = p.x - bs.x;
                           const bdy = p.y - bs.y;
@@ -3191,6 +3204,53 @@ export class BattleVfxDirector {
                       if (p.alpha > 0.65) {
                         p.alpha = 0.65;
                       }
+                    }
+                  }
+                }
+              }
+              if (trackedId !== null) {
+                const candidateClockMs = this.elapsedClockMs + Math.max(0, -existing.ageMs);
+                const existingEffAgeMs =
+                  existing.syncDelayWithHitstop === true && existing.rawDelayMs !== undefined
+                    ? this.projectSyncedRawDelayAgeMs(existing.rawDelayMs)
+                    : existing.ageMs;
+                for (let j = 0; j < this.hitFlashes.length; j++) {
+                  const h = this.hitFlashes[j];
+                  if (h === undefined || h.ageMs >= 0 || h.unitId !== trackedId) {
+                    continue;
+                  }
+                  const hRealAgeMs =
+                    h.syncDelayWithHitstop === true
+                      ? this.projectSyncedRawDelayAgeMs(h.rawDelayMs ?? Math.max(0, -h.ageMs))
+                      : h.ageMs;
+                  const hMatchesPrevBeat =
+                    (h.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      h.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (h.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      h.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (hRealAgeMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      hRealAgeMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
+                  const hLeftBehind =
+                    h.ageMs < existing.ageMs - UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                    hRealAgeMs < existingEffAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS;
+                  if (
+                    hMatchesPrevBeat &&
+                    hLeftBehind &&
+                    this.canScheduleUnitHitFlashAt(h.unitId, candidateClockMs, j, i)
+                  ) {
+                    h.ageMs = existing.ageMs;
+                    h.rawDelayMs = existing.rawDelayMs;
+                    h.syncDelayWithHitstop = existing.syncDelayWithHitstop;
+                    h.x = effect.x;
+                    h.y = effect.y;
+                    recordMergedFlashSource(
+                      h,
+                      effect.sourceId ?? null,
+                      effect.sourceX,
+                      effect.sourceY,
+                    );
+                    if (h.ageMs >= 0) {
+                      this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
                     }
                   }
                 }
