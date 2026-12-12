@@ -2656,6 +2656,71 @@ function findLastValidRelicId(relics: unknown): string | undefined {
   return undefined;
 }
 
+function isCodexChangeSeenOnly(prev: CodexSnapshot, next: CodexSnapshot): boolean {
+  if (prev === next || prev == null || next == null || typeof prev !== 'object' || typeof next !== 'object') {
+    return false;
+  }
+  if (
+    prev.pactedSpeciesCount !== next.pactedSpeciesCount ||
+    prev.totalSpeciesCount !== next.totalSpeciesCount ||
+    prev.globalBonusBp !== next.globalBonusBp
+  ) {
+    return false;
+  }
+  const prevEntries = prev.entries;
+  const nextEntries = next.entries;
+  if (
+    prevEntries == null ||
+    nextEntries == null ||
+    typeof prevEntries !== 'object' ||
+    typeof nextEntries !== 'object'
+  ) {
+    return false;
+  }
+  const prevKeys = Object.keys(prevEntries);
+  for (let i = 0; i < prevKeys.length; i += 1) {
+    const key = prevKeys[i]!;
+    if (!Object.prototype.hasOwnProperty.call(nextEntries, key)) {
+      return false;
+    }
+  }
+  const nextKeys = Object.keys(nextEntries);
+  let anySeenDiff = false;
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i]!;
+    const p = Object.prototype.hasOwnProperty.call(prevEntries, key) ? prevEntries[key] : undefined;
+    const n = nextEntries[key];
+    if (p === n) {
+      continue;
+    }
+    if (n == null || typeof n !== 'object') {
+      return false;
+    }
+    if (p != null && typeof p !== 'object') {
+      return false;
+    }
+    const pPacted = p != null ? p.pactedCount : 0;
+    if (pPacted !== n.pactedCount) {
+      return false;
+    }
+    const pAff = p != null && Array.isArray(p.discoveredAffixes) ? p.discoveredAffixes : EMPTY_STRING_ARRAY;
+    const nAff = Array.isArray(n.discoveredAffixes) ? n.discoveredAffixes : null;
+    if (nAff === null || pAff.length !== nAff.length) {
+      return false;
+    }
+    for (let j = 0; j < nAff.length; j += 1) {
+      if (pAff[j] !== nAff[j]) {
+        return false;
+      }
+    }
+    const pSeen = p != null ? p.seenCount : 0;
+    if (pSeen !== n.seenCount) {
+      anySeenDiff = true;
+    }
+  }
+  return anySeenDiff;
+}
+
 function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): boolean {
   const rawRelics = state?.relics;
   if (!Array.isArray(rawRelics) || rawRelics.length === 0) {
@@ -3013,8 +3078,13 @@ export function computeExploreAutoWalkPath(
           const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
           if (graceSteps >= 2) {
             if (autoWalkBfsHazardStamp[idx] !== hazardToken) {
-              autoWalkBfsGraceStamp[idx] = hazardToken;
-              autoWalkBfsGraceMaxStep[idx] = graceSteps - 1;
+              const maxStep = graceSteps - 1;
+              if (autoWalkBfsGraceStamp[idx] !== hazardToken) {
+                autoWalkBfsGraceStamp[idx] = hazardToken;
+                autoWalkBfsGraceMaxStep[idx] = maxStep;
+              } else if (maxStep < autoWalkBfsGraceMaxStep[idx]!) {
+                autoWalkBfsGraceMaxStep[idx] = maxStep;
+              }
             }
           } else {
             autoWalkBfsHazardStamp[idx] = hazardToken;
@@ -6363,6 +6433,8 @@ export class ExploreScene extends Phaser.Scene {
   private saveWriteFailed = false;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private metaSaveDirty = false;
+  private pendingMetaSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private audioPrefsDirty = false;
   private pendingAudioPrefsTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -11696,6 +11768,22 @@ export class ExploreScene extends Phaser.Scene {
       this.redrawStage();
       didRedraw = true;
     }
+    if (this.pendingBattleBackdropPrebake) {
+      if (this.currentVm?.phase !== 'battle' || this.battleBackdropCanvas === null) {
+        this.pendingBattleBackdropPrebake = false;
+      } else {
+        const curEntSnap =
+          typeof this.battleEntrance?.getSnapshot === 'function'
+            ? this.battleEntrance.getSnapshot()
+            : null;
+        const stillInExploreEntrance =
+          curEntSnap != null && curEntSnap.active && curEntSnap.renderScene === 'explore';
+        if (!stillInExploreEntrance || !wasStageDirty) {
+          this.pendingBattleBackdropPrebake = false;
+          this.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+        }
+      }
+    }
     if (this.gpuWarmupReleaseFrames > 0) {
       if (this.gpuWarmupBlitCompleted || !this.canBlitToStage()) {
         // Only count down & release gpuWarmupCanvas after at least one real 1x1 GPU upload blit
@@ -12385,6 +12473,44 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private cancelPendingMetaSave(): void {
+    if (this.pendingMetaSaveTimer != null) {
+      clearTimeout(this.pendingMetaSaveTimer);
+      this.pendingMetaSaveTimer = null;
+    }
+  }
+
+  private scheduleDebouncedMetaSave(): void {
+    this.metaSaveDirty = true;
+    this.cancelPendingMetaSave();
+    this.pendingMetaSaveTimer = setTimeout(() => {
+      this.pendingMetaSaveTimer = null;
+      if (!this.metaSaveDirty || this.cleanedUp || !this.persistMeta || this.metaProgress === null) {
+        return;
+      }
+      this.metaSaveDirty = false;
+      const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+        content: CONTENT_PACK,
+      });
+      if (metaWrite.ok) {
+        const wasFailed = this.saveWriteFailed;
+        this.hasSavedProgress = true;
+        this.saveWriteFailed = false;
+        if (wasFailed) {
+          this.saveNotice = null;
+          this.refreshViewModel();
+        }
+      } else {
+        this.saveWriteFailed = true;
+        this.saveNotice = {
+          tone: 'warn',
+          text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+        };
+        this.refreshViewModel();
+      }
+    }, 350);
+  }
+
   private scheduleDebouncedRunSave(): void {
     this.runSaveDirty = true;
     // True debounce: reset the timer on every explore step and defer synchronous
@@ -12442,6 +12568,8 @@ export class ExploreScene extends Phaser.Scene {
   private flushSaveSilently(): void {
     this.cancelPendingRunSave();
     this.runSaveDirty = false;
+    this.cancelPendingMetaSave();
+    this.metaSaveDirty = false;
     if (this.isPreview || this.runState === null || (!this.persistRun && !this.persistMeta)) {
       return;
     }
@@ -12495,6 +12623,8 @@ export class ExploreScene extends Phaser.Scene {
   private flushSaveManually(): void {
     this.cancelPendingRunSave();
     this.runSaveDirty = false;
+    this.cancelPendingMetaSave();
+    this.metaSaveDirty = false;
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -12646,7 +12776,7 @@ export class ExploreScene extends Phaser.Scene {
     );
     if (
       (layoutChanged || this.battleSynergyHudBoundsDirty) &&
-      this.hasResolvedBattleSynergyHudBounds &&
+      (this.hasResolvedBattleSynergyHudBounds || this.isLiveRafLoopRunning()) &&
       (hudVm.phase === 'battle' || this.battleOutroView != null || this.cachedSynergyHudInBattle)
     ) {
       this.scheduleBattleRelicSynergyHudBoundsRefresh();
@@ -12728,9 +12858,21 @@ export class ExploreScene extends Phaser.Scene {
       this.clearExploreHoverPreview();
     }
     if (this.pendingBattleBackdropPrebake) {
-      this.pendingBattleBackdropPrebake = false;
-      if (this.battleBackdropCanvas !== null) {
-        this.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      const entSnap =
+        typeof this.battleEntrance?.getSnapshot === 'function'
+          ? this.battleEntrance.getSnapshot()
+          : null;
+      const deferDuringExploreEntrance =
+        this.isLiveRafLoopRunning() &&
+        this.currentVm?.phase === 'battle' &&
+        entSnap != null &&
+        entSnap.active &&
+        entSnap.renderScene === 'explore';
+      if (!deferDuringExploreEntrance) {
+        this.pendingBattleBackdropPrebake = false;
+        if (this.battleBackdropCanvas !== null) {
+          this.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+        }
       }
     }
     this.syncHudPresentation();
@@ -13123,7 +13265,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (
       this.battleSynergyHudBoundsDirty &&
-      this.hasResolvedBattleSynergyHudBounds &&
+      (this.hasResolvedBattleSynergyHudBounds || this.isLiveRafLoopRunning()) &&
       (this.currentVm?.phase === 'battle' ||
         this.battleOutroView != null ||
         this.cachedSynergyHudInBattle)
@@ -13290,6 +13432,8 @@ export class ExploreScene extends Phaser.Scene {
     this.cancelDeferredFloorPrewarm();
     this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
+    this.cancelPendingMetaSave();
+    this.metaSaveDirty = false;
     this.releaseSettlementBackdropCanvas();
     this.chasingTrails?.clear();
     this.knownChasingEncounterIds?.clear?.();
@@ -13483,6 +13627,8 @@ export class ExploreScene extends Phaser.Scene {
       this.persistMeta &&
       this.metaProgress !== null
     ) {
+      this.cancelPendingMetaSave();
+      this.metaSaveDirty = false;
       this.metaProgress = mergeMetaFromRun(this.metaProgress, prevState, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
@@ -13592,6 +13738,8 @@ export class ExploreScene extends Phaser.Scene {
     this.relicToastRemainingSec = 0;
     this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
+    this.cancelPendingMetaSave();
+    this.metaSaveDirty = false;
     this.releaseSettlementBackdropCanvas();
     this.invalidateSynergyHudBoundsCache(true);
     this.cancelDeferredFloorPrewarm();
@@ -15403,6 +15551,8 @@ export class ExploreScene extends Phaser.Scene {
 
     if (this.persistMeta) {
       if (justTerminated) {
+        this.cancelPendingMetaSave();
+        this.metaSaveDirty = false;
         const committed = commitSettledRunToStorage(settlementBaseline, nextState, CONTENT_PACK);
         this.metaProgress = committed.meta;
         this.lastRunPrevCodexCount =
@@ -15418,23 +15568,34 @@ export class ExploreScene extends Phaser.Scene {
           anyWriteFailed = true;
         }
       } else {
-        const shouldPersistMeta =
+        const hasCriticalMetaChange =
           input.type === 'restart' ||
-          hasCodexChanged(prevState.codex, nextState.codex) ||
           hasNewRelicsSafe(this.metaProgress, nextState) ||
           nextState.floor > (this.metaProgress?.bestFloor ?? 0);
+        const codexChanged = hasCodexChanged(prevState.codex, nextState.codex);
+        const shouldPersistMeta = hasCriticalMetaChange || codexChanged;
         if (shouldPersistMeta) {
           this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
             authoritativeTotalSpecies: CONTENT_PACK.species.length,
           });
-          const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
-            content: CONTENT_PACK,
-          });
-          if (metaWrite.ok) {
-            this.hasSavedProgress = true;
-            anyWriteSucceeded = true;
+          const deferSeenOnlyMetaWrite =
+            !hasCriticalMetaChange &&
+            this.isLiveRafLoopRunning() &&
+            isCodexChangeSeenOnly(prevState.codex, nextState.codex);
+          if (deferSeenOnlyMetaWrite) {
+            this.scheduleDebouncedMetaSave();
           } else {
-            anyWriteFailed = true;
+            this.cancelPendingMetaSave();
+            this.metaSaveDirty = false;
+            const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+              content: CONTENT_PACK,
+            });
+            if (metaWrite.ok) {
+              this.hasSavedProgress = true;
+              anyWriteSucceeded = true;
+            } else {
+              anyWriteFailed = true;
+            }
           }
         }
         if (input.type === 'restart') {
@@ -23016,6 +23177,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSecretRoomsRef === secretRooms &&
       this.battleBackdropSecretBits === secretBits
     ) {
+      this.pendingBattleBackdropPrebake = false;
       return true;
     }
     const key = this.getBackdropDungeonKey(width, height);
@@ -23033,6 +23195,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropHeight = height;
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
+      this.pendingBattleBackdropPrebake = false;
       return true;
     }
     if (
@@ -23113,6 +23276,7 @@ export class ExploreScene extends Phaser.Scene {
       if (resetBreakerOnSuccess) {
         recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
       }
+      this.pendingBattleBackdropPrebake = false;
       baked = true;
       return true;
     } catch {
@@ -24196,7 +24360,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.battleSynergyHudBoundsDirty) {
       if (
-        this.hasResolvedBattleSynergyHudBounds &&
+        (this.hasResolvedBattleSynergyHudBounds || this.isLiveRafLoopRunning()) &&
         this.scheduleBattleRelicSynergyHudBoundsRefresh()
       ) {
         return this.hasCachedBattleSynergyHudRect && this.scratchSynergyHudRect != null
@@ -26411,12 +26575,62 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const key = this.getBackdropDungeonKey(width, height);
+    const hasValidSettlementCache =
+      this.settlementBackdropCanvas != null &&
+      this.settlementBackdropCanvas.width === width &&
+      this.settlementBackdropCanvas.height === height &&
+      this.settlementBackdropKey === key;
+
+    let blittedBackdrop = false;
+    if (hasValidSettlementCache && typeof ctx.drawImage === 'function') {
+      try {
+        ctx.drawImage(this.settlementBackdropCanvas!, 0, 0);
+        blittedBackdrop = true;
+      } catch {
+        // Fall back to direct viewport + veil render when drawImage throws
+      }
+    }
+
+    const liveRaf = this.isLiveRafLoopRunning();
+    const bossBannerAnimating = this.bossStageDirector?.isActive?.() === true;
+    if (!blittedBackdrop && liveRaf) {
+      if (
+        key !== '' &&
+        this.battleBackdropCanvas != null &&
+        typeof this.battleBackdropCanvas === 'object' &&
+        this.battleBackdropCanvas.width === width &&
+        this.battleBackdropCanvas.height === height &&
+        this.battleBackdropKey === key &&
+        typeof ctx.drawImage === 'function'
+      ) {
+        if (this.settlementBackdropCanvas != null) {
+          this.releaseSettlementBackdropCanvas();
+        }
+        try {
+          ctx.drawImage(this.battleBackdropCanvas, 0, 0);
+          ctx.fillStyle = SETTLEMENT_VEIL_FILL;
+          ctx.fillRect(0, 0, width, height);
+          blittedBackdrop = true;
+        } catch {
+          // Fall through to direct viewport + veil render below without offscreen allocation
+        }
+      } else if (!bossBannerAnimating) {
+        if (this.settlementBackdropCanvas != null) {
+          this.releaseSettlementBackdropCanvas();
+        }
+        drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
+        ctx.fillStyle = SETTLEMENT_VEIL_FILL;
+        ctx.fillRect(0, 0, width, height);
+        blittedBackdrop = true;
+      }
+    }
+
+    const allowOffscreenSettlementBake = !liveRaf || bossBannerAnimating;
     if (
+      !blittedBackdrop &&
+      allowOffscreenSettlementBake &&
       typeof ctx.drawImage === 'function' &&
-      (this.settlementBackdropCanvas === null ||
-        this.settlementBackdropCanvas.width !== width ||
-        this.settlementBackdropCanvas.height !== height ||
-        this.settlementBackdropKey !== key)
+      !hasValidSettlementCache
     ) {
       if (
         typeof document === 'undefined' ||
@@ -26471,21 +26685,18 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
-    }
-
-    let blittedBackdrop = false;
-    if (
-      this.settlementBackdropCanvas !== null &&
-      this.settlementBackdropCanvas.width === width &&
-      this.settlementBackdropCanvas.height === height &&
-      this.settlementBackdropKey === key &&
-      typeof ctx.drawImage === 'function'
-    ) {
-      try {
-        ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
-        blittedBackdrop = true;
-      } catch {
-        // Fall back to direct viewport + veil render when drawImage throws
+      if (
+        this.settlementBackdropCanvas != null &&
+        this.settlementBackdropCanvas.width === width &&
+        this.settlementBackdropCanvas.height === height &&
+        this.settlementBackdropKey === key
+      ) {
+        try {
+          ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
+          blittedBackdrop = true;
+        } catch {
+          // Fall back to direct viewport + veil render when drawImage throws
+        }
       }
     }
     if (!blittedBackdrop) {
@@ -26667,10 +26878,11 @@ export class ExploreScene extends Phaser.Scene {
       safeRun(() => this.events?.off?.(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy));
     }
     safeRun(() => this.flushPendingAudioPreferences());
-    if (this.runSaveDirty) {
+    if (this.runSaveDirty || this.metaSaveDirty) {
       safeRun(() => this.flushSaveSilently());
     } else {
       safeRun(() => this.cancelPendingRunSave());
+      safeRun(() => this.cancelPendingMetaSave());
     }
     this.onboardingFunnel = null;
 
