@@ -103,7 +103,11 @@ import type {
   UnitView,
   VaultPromptView,
 } from './viewModel';
-import { computeFloorTelemetry } from './floorTelemetry';
+import {
+  computeFloorTelemetry,
+  FLOOR_STAIRS_LABELS,
+  type FloorStairsStatus,
+} from './floorTelemetry';
 import {
   resolveNextSettlementUnlockGoal,
   type SettlementUnlockGoalMeta,
@@ -7560,6 +7564,24 @@ function projectUnit(
   };
 }
 
+function countValidPatrolLanterns(rawLanterns: unknown): number {
+  if (!Array.isArray(rawLanterns)) return 0;
+  let validCount = 0;
+  for (let i = 0; i < rawLanterns.length; i += 1) {
+    const node = rawLanterns[i];
+    if (
+      isRecord(node) &&
+      typeof node.id === 'string' &&
+      node.id.trim().length > 0 &&
+      Array.isArray(node.route) &&
+      node.route.length > 0
+    ) {
+      validCount += 1;
+    }
+  }
+  return validCount;
+}
+
 function projectFloorTheme(state: RunState): FloorThemeView | undefined {
   if (state.floorThemeMode !== true || !isRecord(state.floorTheme)) {
     return undefined;
@@ -7588,20 +7610,7 @@ function projectFloorTheme(state: RunState): FloorThemeView | undefined {
         tone: 'mist',
       };
     case 'patrol_lantern': {
-      const rawLanterns = Array.isArray(rawTheme.patrolLanterns) ? rawTheme.patrolLanterns : [];
-      let validCount = 0;
-      for (let i = 0; i < rawLanterns.length; i += 1) {
-        const node = rawLanterns[i];
-        if (
-          isRecord(node) &&
-          typeof node.id === 'string' &&
-          node.id.trim().length > 0 &&
-          Array.isArray(node.route) &&
-          node.route.length > 0
-        ) {
-          validCount += 1;
-        }
-      }
+      const validCount = countValidPatrolLanterns(rawTheme.patrolLanterns);
       return {
         ruleId: 'patrol_lantern',
         turn,
@@ -7654,12 +7663,66 @@ const MAX_DUNGEON_DIM = 128;
 const MAX_DUNGEON_CELLS = 16384;
 const MAX_DUNGEON_SCRATCH_CELLS = 4096;
 const EMPTY_DUNGEON_U8 = new Uint8Array(0);
+const EMPTY_DUNGEON_U16 = new Uint16Array(0);
 
-let scratchDungeonMarkerGrid: (RoomMarker | undefined)[] = [];
-let scratchDungeonChasingGrid = new Uint8Array(0);
-let scratchDungeonLanternGrid = new Uint8Array(0);
+const DUNGEON_MARKER_NONE = 0;
+const DUNGEON_MARKER_ENTRANCE = 1;
+const DUNGEON_MARKER_EXIT = 2;
+const DUNGEON_MARKER_RELIC = 3;
+const DUNGEON_MARKER_SANCTUARY = 4;
+const DUNGEON_MARKER_VAULT = 5;
+const DUNGEON_MARKER_TRAP = 6;
+const DUNGEON_MARKER_ALTAR = 7;
+const DUNGEON_MARKER_ELITE = 8;
+const DUNGEON_MARKER_ENCOUNTER = 9;
+const DUNGEON_MARKER_BOSS = 10;
+const DUNGEON_MARKER_SECRET = 11;
+const DUNGEON_MARKER_MASK = 15;
+const DUNGEON_CHASING_BIT = 16;
+const DUNGEON_LANTERN_BIT = 32;
 
-function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[]): DungeonView {
+const ROOM_MARKER_BY_CODE: readonly RoomMarker[] = [
+  'none',
+  'entrance',
+  'exit',
+  'relic',
+  'sanctuary',
+  'vault',
+  'trap',
+  'altar',
+  'elite',
+  'encounter',
+  'boss',
+  'secret',
+];
+const FOG_STATE_BY_CODE: readonly FogState[] = ['hidden', 'explored', 'visible'];
+
+interface DungeonCellCache {
+  width: number;
+  height: number;
+  cells: readonly MinimapCellView[];
+  codes: Uint16Array;
+}
+
+let scratchDungeonOverlayGrid = new Uint8Array(0);
+
+function toDungeonCellIdx(x: unknown, y: unknown, width: number, height: number): number {
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    x < 0 ||
+    x >= width ||
+    y < 0 ||
+    y >= height
+  ) {
+    return -1;
+  }
+  return y * width + x;
+}
+
+function projectDungeon(state: RunState, cellCache?: DungeonCellCache): DungeonView {
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
   const rawWidth =
     rawDungeon !== null &&
@@ -7687,62 +7750,27 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
   const height = validDims ? rawHeight : 0;
   const totalCells = validDims ? rawTotalCells : 0;
 
-  let markerGrid: (RoomMarker | undefined)[];
-  let chasingGrid: Uint8Array;
-  let lanternGrid: Uint8Array;
-
+  let overlayGrid: Uint8Array;
   if (totalCells === 0) {
-    markerGrid = [];
-    chasingGrid = EMPTY_DUNGEON_U8;
-    lanternGrid = EMPTY_DUNGEON_U8;
+    overlayGrid = EMPTY_DUNGEON_U8;
   } else if (totalCells <= MAX_DUNGEON_SCRATCH_CELLS) {
-    if (scratchDungeonMarkerGrid.length < totalCells) {
-      scratchDungeonMarkerGrid = new Array<RoomMarker | undefined>(totalCells);
+    if (scratchDungeonOverlayGrid.length < totalCells) {
+      scratchDungeonOverlayGrid = new Uint8Array(totalCells);
     }
-    scratchDungeonMarkerGrid.fill(undefined, 0, totalCells);
-    markerGrid = scratchDungeonMarkerGrid;
-
-    if (scratchDungeonChasingGrid.length < totalCells) {
-      scratchDungeonChasingGrid = new Uint8Array(totalCells);
-    }
-    scratchDungeonChasingGrid.fill(0, 0, totalCells);
-    chasingGrid = scratchDungeonChasingGrid;
-
-    if (scratchDungeonLanternGrid.length < totalCells) {
-      scratchDungeonLanternGrid = new Uint8Array(totalCells);
-    }
-    scratchDungeonLanternGrid.fill(0, 0, totalCells);
-    lanternGrid = scratchDungeonLanternGrid;
+    scratchDungeonOverlayGrid.fill(0, 0, totalCells);
+    overlayGrid = scratchDungeonOverlayGrid;
   } else {
-    markerGrid = new Array<RoomMarker | undefined>(totalCells);
-    chasingGrid = new Uint8Array(totalCells);
-    lanternGrid = new Uint8Array(totalCells);
+    overlayGrid = new Uint8Array(totalCells);
   }
-
-  const toCellIdx = (x: unknown, y: unknown): number => {
-    if (
-      typeof x !== 'number' ||
-      typeof y !== 'number' ||
-      !Number.isInteger(x) ||
-      !Number.isInteger(y) ||
-      x < 0 ||
-      x >= width ||
-      y < 0 ||
-      y >= height
-    ) {
-      return -1;
-    }
-    return y * width + x;
-  };
 
   const rooms = rawDungeon !== null && Array.isArray(rawDungeon.rooms) ? rawDungeon.rooms : [];
   for (let i = 0; i < rooms.length; i += 1) {
     const room = rooms[i];
     if (!isRecord(room)) continue;
     if (room.kind === 'spawn' && isRecord(room.center)) {
-      const centerIdx = toCellIdx(room.center.x, room.center.y);
+      const centerIdx = toDungeonCellIdx(room.center.x, room.center.y, width, height);
       if (centerIdx >= 0) {
-        markerGrid[centerIdx] = 'entrance';
+        overlayGrid[centerIdx] = (overlayGrid[centerIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_ENTRANCE;
       }
     }
     if (
@@ -7752,26 +7780,40 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     ) {
       const topWallY = room.y - 1;
       if (topWallY >= 0) {
-        const leftIdx = toCellIdx(room.x, topWallY);
+        const leftIdx = toDungeonCellIdx(room.x, topWallY, width, height);
         if (leftIdx >= 0) {
-          lanternGrid[leftIdx] = 1;
+          overlayGrid[leftIdx] = overlayGrid[leftIdx]! | DUNGEON_LANTERN_BIT;
         }
-        const rightIdx = toCellIdx(room.x + room.width - 1, topWallY);
+        const rightIdx = toDungeonCellIdx(room.x + room.width - 1, topWallY, width, height);
         if (rightIdx >= 0) {
-          lanternGrid[rightIdx] = 1;
+          overlayGrid[rightIdx] = overlayGrid[rightIdx]! | DUNGEON_LANTERN_BIT;
         }
       }
     }
   }
 
+  const tiles = rawDungeon !== null && Array.isArray(rawDungeon.tiles) ? rawDungeon.tiles : [];
+  const visible =
+    rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
+  const explored =
+    rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
+
   const shrines =
     rawDungeon !== null && Array.isArray(rawDungeon.shrines) ? rawDungeon.shrines : [];
+  let discoveredUnclaimedRelics = 0;
   for (let i = 0; i < shrines.length; i += 1) {
     const shrine = shrines[i];
-    if (!isRecord(shrine) || shrine.claimed === true || !isRecord(shrine.pos)) continue;
-    const shrineIdx = toCellIdx(shrine.pos.x, shrine.pos.y);
+    if (shrine === undefined || shrine === null || shrine.claimed === true) continue;
+    const pos = shrine.pos;
+    if (!pos) continue;
+    const shrineIdx = toDungeonCellIdx(pos.x, pos.y, width, height);
     if (shrineIdx >= 0) {
-      markerGrid[shrineIdx] = 'relic';
+      if (explored[shrineIdx] === true) {
+        discoveredUnclaimedRelics += 1;
+      }
+      if (isRecord(shrine) && isRecord(pos)) {
+        overlayGrid[shrineIdx] = (overlayGrid[shrineIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_RELIC;
+      }
     }
   }
 
@@ -7781,12 +7823,21 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     Array.isArray(rawDungeon.sanctuaries)
       ? rawDungeon.sanctuaries
       : [];
+  let discoveredUnclaimedSanctuaries = 0;
   for (let i = 0; i < sanctuaries.length; i += 1) {
     const sanctuary = sanctuaries[i];
-    if (!isRecord(sanctuary) || sanctuary.used === true || !isRecord(sanctuary.pos)) continue;
-    const sanctuaryIdx = toCellIdx(sanctuary.pos.x, sanctuary.pos.y);
+    if (typeof sanctuary !== 'object' || sanctuary === null || sanctuary.used === true) continue;
+    const pos = sanctuary.pos;
+    if (!pos) continue;
+    const sanctuaryIdx = toDungeonCellIdx(pos.x, pos.y, width, height);
     if (sanctuaryIdx >= 0) {
-      markerGrid[sanctuaryIdx] = 'sanctuary';
+      if (explored[sanctuaryIdx] === true) {
+        discoveredUnclaimedSanctuaries += 1;
+      }
+      if (isRecord(sanctuary) && isRecord(pos)) {
+        overlayGrid[sanctuaryIdx] =
+          (overlayGrid[sanctuaryIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_SANCTUARY;
+      }
     }
   }
 
@@ -7796,12 +7847,20 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     Array.isArray(rawDungeon.vaults)
       ? rawDungeon.vaults
       : [];
+  let discoveredUnopenedVaults = 0;
   for (let i = 0; i < vaults.length; i += 1) {
     const vault = vaults[i];
-    if (!isRecord(vault) || vault.opened === true || !isRecord(vault.pos)) continue;
-    const vaultIdx = toCellIdx(vault.pos.x, vault.pos.y);
+    if (typeof vault !== 'object' || vault === null || vault.opened === true) continue;
+    const pos = vault.pos;
+    if (!pos) continue;
+    const vaultIdx = toDungeonCellIdx(pos.x, pos.y, width, height);
     if (vaultIdx >= 0) {
-      markerGrid[vaultIdx] = 'vault';
+      if (explored[vaultIdx] === true) {
+        discoveredUnopenedVaults += 1;
+      }
+      if (isRecord(vault) && isRecord(pos)) {
+        overlayGrid[vaultIdx] = (overlayGrid[vaultIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_VAULT;
+      }
     }
   }
 
@@ -7811,28 +7870,31 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     Array.isArray(rawDungeon.traps)
       ? rawDungeon.traps
       : [];
+  let discoveredActiveTraps = 0;
   for (let i = 0; i < traps.length; i += 1) {
     const trap = traps[i];
     if (
-      !isRecord(trap) ||
+      typeof trap !== 'object' ||
+      trap === null ||
       trap.triggered === true ||
       trap.disarmed === true ||
-      trap.visible === false ||
-      !isRecord(trap.pos)
+      trap.visible === false
     ) {
       continue;
     }
-    const trapIdx = toCellIdx(trap.pos.x, trap.pos.y);
+    const pos = trap.pos;
+    if (!pos) continue;
+    const trapIdx = toDungeonCellIdx(pos.x, pos.y, width, height);
     if (trapIdx >= 0) {
-      markerGrid[trapIdx] = 'trap';
+      if (explored[trapIdx] === true) {
+        discoveredActiveTraps += 1;
+      }
+      if (isRecord(trap) && isRecord(pos)) {
+        overlayGrid[trapIdx] = (overlayGrid[trapIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_TRAP;
+      }
     }
   }
 
-  const tiles = rawDungeon !== null && Array.isArray(rawDungeon.tiles) ? rawDungeon.tiles : [];
-  const visible =
-    rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
-  const explored =
-    rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
   const altars =
     state.altarMode === true &&
     rawDungeon !== null &&
@@ -7842,13 +7904,18 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
   let altarUnspent = 0;
   for (let i = 0; i < altars.length; i += 1) {
     const altar = altars[i];
-    if (!isRecord(altar) || altar.used === true || !isRecord(altar.pos)) continue;
-    const altarIdx = toCellIdx(altar.pos.x, altar.pos.y);
+    if (typeof altar !== 'object' || altar === null || altar.used === true) continue;
+    const pos = altar.pos;
+    if (!pos) continue;
+    const altarIdx = toDungeonCellIdx(pos.x, pos.y, width, height);
     if (altarIdx >= 0 && (explored[altarIdx] === true || visible[altarIdx] === true)) {
-      markerGrid[altarIdx] = 'altar';
       altarUnspent += 1;
+      if (isRecord(altar) && isRecord(pos)) {
+        overlayGrid[altarIdx] = (overlayGrid[altarIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_ALTAR;
+      }
     }
   }
+
   const eliteTrials =
     state.eliteTrialMode === true &&
     rawDungeon !== null &&
@@ -7859,37 +7926,46 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
   for (let i = 0; i < eliteTrials.length; i += 1) {
     const trial = eliteTrials[i];
     if (!isRecord(trial) || trial.resolved === true || !isRecord(trial.pos)) continue;
-    const trialIdx = toCellIdx(trial.pos.x, trial.pos.y);
+    const trialIdx = toDungeonCellIdx(trial.pos.x, trial.pos.y, width, height);
     if (trialIdx >= 0 && (explored[trialIdx] === true || visible[trialIdx] === true)) {
-      markerGrid[trialIdx] = 'elite';
+      overlayGrid[trialIdx] = (overlayGrid[trialIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_ELITE;
       eliteTrialUnresolved += 1;
     }
   }
+
   const encounters =
     rawDungeon !== null && Array.isArray(rawDungeon.encounters) ? rawDungeon.encounters : [];
-
   let chasingCount = 0;
+  let remainingRoamers = 0;
   for (let i = 0; i < encounters.length; i += 1) {
     const enc = encounters[i];
-    if (!isRecord(enc) || enc.resolved === true) continue;
+    if (enc === undefined || enc === null || enc.resolved === true) continue;
+    remainingRoamers += 1;
+    if (!isRecord(enc)) continue;
     if (enc.aiState === 'chasing') {
       chasingCount += 1;
     }
     // Strict FOV privacy: never expose unseen encounters on minimap or fog tiles.
     if (!isRecord(enc.pos)) continue;
-    const encIdx = toCellIdx(enc.pos.x, enc.pos.y);
+    const encIdx = toDungeonCellIdx(enc.pos.x, enc.pos.y, width, height);
     if (encIdx >= 0 && visible[encIdx] === true) {
-      markerGrid[encIdx] = enc.tier === 'boss' ? 'boss' : 'encounter';
-      if (enc.aiState === 'chasing') {
-        chasingGrid[encIdx] = 1;
-      }
+      const markerCode = enc.tier === 'boss' ? DUNGEON_MARKER_BOSS : DUNGEON_MARKER_ENCOUNTER;
+      overlayGrid[encIdx] =
+        (overlayGrid[encIdx]! & ~DUNGEON_MARKER_MASK) |
+        markerCode |
+        (enc.aiState === 'chasing' ? DUNGEON_CHASING_BIT : 0);
     }
   }
 
-  if (rawDungeon !== null && isRecord(rawDungeon.stairsPos)) {
-    const exitIdx = toCellIdx(rawDungeon.stairsPos.x, rawDungeon.stairsPos.y);
-    if (exitIdx >= 0 && markerGrid[exitIdx] !== 'encounter' && markerGrid[exitIdx] !== 'boss') {
-      markerGrid[exitIdx] = 'exit';
+  const rawStairsPos = rawDungeon !== null ? rawDungeon.stairsPos : undefined;
+  const stairsIdx =
+    rawStairsPos !== undefined && rawStairsPos !== null
+      ? toDungeonCellIdx(rawStairsPos.x, rawStairsPos.y, width, height)
+      : -1;
+  if (stairsIdx >= 0 && isRecord(rawStairsPos)) {
+    const existingMarker = overlayGrid[stairsIdx]! & DUNGEON_MARKER_MASK;
+    if (existingMarker !== DUNGEON_MARKER_ENCOUNTER && existingMarker !== DUNGEON_MARKER_BOSS) {
+      overlayGrid[stairsIdx] = (overlayGrid[stairsIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_EXIT;
     }
   }
 
@@ -7906,73 +7982,178 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     const isRevealed = sr.revealed === true;
     const anchor = isRevealed ? sr.pos : sr.crackedWallPos;
     if (!isRecord(anchor)) continue;
-    const srIdx = toCellIdx(anchor.x, anchor.y);
+    const srIdx = toDungeonCellIdx(anchor.x, anchor.y, width, height);
     if (srIdx >= 0 && (explored[srIdx] === true || visible[srIdx] === true)) {
       secretRoomUnclaimed += 1;
       if (
-        (markerGrid[srIdx] === undefined || markerGrid[srIdx] === 'none') &&
+        (overlayGrid[srIdx]! & DUNGEON_MARKER_MASK) === DUNGEON_MARKER_NONE &&
         tiles[srIdx] !== 'stairs_down'
       ) {
-        markerGrid[srIdx] = 'secret';
+        overlayGrid[srIdx] = (overlayGrid[srIdx]! & ~DUNGEON_MARKER_MASK) | DUNGEON_MARKER_SECRET;
       }
     }
   }
 
-  const canReusePrev = prevCells !== undefined && prevCells.length === totalCells;
+  const prevCells = cellCache?.cells;
+  const prevCodes = cellCache?.codes;
+  const canReusePrev =
+    cellCache !== undefined &&
+    cellCache.width === width &&
+    cellCache.height === height &&
+    prevCells !== undefined &&
+    prevCells.length === totalCells &&
+    prevCodes !== undefined &&
+    prevCodes.length === totalCells;
+
+  let outCodes: Uint16Array | null = null;
+  if (cellCache !== undefined) {
+    if (canReusePrev) {
+      outCodes = prevCodes!;
+    } else {
+      outCodes = totalCells > 0 ? new Uint16Array(totalCells) : EMPTY_DUNGEON_U16;
+      cellCache.codes = outCodes;
+    }
+  }
+
   let cells: MinimapCellView[] | null = canReusePrev ? null : new Array<MinimapCellView>(totalCells);
-  let idx = 0;
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const tile = tiles[idx] ?? 'wall';
-      const isVisible = visible[idx] === true;
-      const isExplored = explored[idx] === true;
-      const fog: FogState = isVisible ? 'visible' : isExplored ? 'explored' : 'hidden';
-      const gridMarker = markerGrid[idx] ?? 'none';
-      const marker: RoomMarker =
-        gridMarker === 'encounter' || gridMarker === 'boss'
-          ? gridMarker
-          : tile === 'stairs_down'
-            ? 'exit'
-            : gridMarker;
-      const isChasing = chasingGrid[idx] === 1;
-      const walkable = tile !== 'wall';
-      const hasLantern = !walkable && lanternGrid[idx] === 1;
-      const isCorridor = tile === 'corridor';
-      if (canReusePrev) {
-        const prev = prevCells[idx];
-        if (
-          prev !== undefined &&
-          prev.x === x && prev.y === y && prev.walkable === walkable && prev.fog === fog &&
-          prev.marker === marker && prev.hasLantern === hasLantern &&
-          prev.isCorridor === isCorridor && (prev.chasing === true) === isChasing
-        ) { idx += 1; continue; }
-        if (cells === null) cells = prevCells.slice(0);
+  const scanCells = totalCells < tiles.length ? totalCells : tiles.length;
+  let totalWalkable = 0;
+  let exploredWalkable = 0;
+  let exploredStairsTileFound = false;
+
+  for (let idx = 0; idx < totalCells; idx += 1) {
+    const rawTile = tiles[idx];
+    const isVis = visible[idx] === true;
+    const isExp = explored[idx] === true;
+    const overlay = overlayGrid[idx]!;
+    let code: number;
+    let markerCode: number;
+    let fogCode: number;
+    let walkableBit: number;
+    let isCorridorBit: number;
+    let hasLanternBit: number;
+    let isChasingBit: number;
+
+    if ((rawTile === 'wall' || rawTile == null) && !isVis && !isExp && overlay === 0) {
+      code = 0;
+      markerCode = 0;
+      fogCode = 0;
+      walkableBit = 0;
+      isCorridorBit = 0;
+      hasLanternBit = 0;
+      isChasingBit = 0;
+    } else {
+      let isStairsDown = false;
+      if (rawTile === 'wall' || rawTile == null) {
+        walkableBit = 0;
+        isCorridorBit = 0;
+      } else if (rawTile === 'floor') {
+        walkableBit = 1;
+        isCorridorBit = 0;
+        if (idx < scanCells) {
+          totalWalkable += 1;
+          if (isExp) exploredWalkable += 1;
+        }
+      } else if (rawTile === 'corridor') {
+        walkableBit = 1;
+        isCorridorBit = 1;
+        if (idx < scanCells) {
+          totalWalkable += 1;
+          if (isExp) exploredWalkable += 1;
+        }
+      } else if (rawTile === 'stairs_down') {
+        walkableBit = 1;
+        isCorridorBit = 0;
+        isStairsDown = true;
+        if (idx < scanCells) {
+          totalWalkable += 1;
+          if (isExp) {
+            exploredWalkable += 1;
+            exploredStairsTileFound = true;
+          }
+        }
+      } else {
+        walkableBit = 1;
+        isCorridorBit = 0;
       }
-      cells![idx] = isChasing
+
+      fogCode = isVis ? 2 : isExp ? 1 : 0;
+      const rawMarkerCode = overlay & DUNGEON_MARKER_MASK;
+      markerCode =
+        rawMarkerCode === DUNGEON_MARKER_ENCOUNTER || rawMarkerCode === DUNGEON_MARKER_BOSS
+          ? rawMarkerCode
+          : isStairsDown
+            ? DUNGEON_MARKER_EXIT
+            : rawMarkerCode;
+      hasLanternBit = walkableBit === 0 && (overlay & DUNGEON_LANTERN_BIT) !== 0 ? 1 : 0;
+      isChasingBit = (overlay & DUNGEON_CHASING_BIT) !== 0 ? 1 : 0;
+      code =
+        markerCode |
+        (fogCode << 4) |
+        (walkableBit << 6) |
+        (isCorridorBit << 7) |
+        (hasLanternBit << 8) |
+        (isChasingBit << 9);
+    }
+
+    if (canReusePrev && prevCodes![idx] === code && prevCells![idx] !== undefined) {
+      continue;
+    }
+    if (cells === null) {
+      cells = prevCells!.slice(0);
+    }
+    if (outCodes !== null) {
+      outCodes[idx] = code;
+    }
+    const x = idx % width;
+    const y = (idx - x) / width;
+    const walkable = walkableBit !== 0;
+    const fog = FOG_STATE_BY_CODE[fogCode]!;
+    const marker = ROOM_MARKER_BY_CODE[markerCode]!;
+    const hasLantern = hasLanternBit !== 0;
+    const isCorridor = isCorridorBit !== 0;
+    cells[idx] =
+      isChasingBit !== 0
         ? { x, y, walkable, fog, marker, hasLantern, isCorridor, chasing: true }
         : { x, y, walkable, fog, marker, hasLantern, isCorridor };
-      idx += 1;
-    }
   }
 
-  const baseFloorTelemetry = computeFloorTelemetry(
-    validDims ? (rawDungeon as RunState['dungeon']) : null,
-    {
-      sanctuaryMode: state.sanctuaryMode === true,
-      vaultMode: state.vaultMode === true,
-      trapMode: state.trapMode === true,
-      altarMode: state.altarMode === true,
-    },
-  );
-  const floorTelemetry: FloorTelemetryView =
-    altarUnspent > 0 || eliteTrialUnresolved > 0 || secretRoomUnclaimed > 0
-      ? {
-          ...baseFloorTelemetry,
-          ...(altarUnspent > 0 ? { altarUnspent } : {}),
-          ...(eliteTrialUnresolved > 0 ? { eliteTrialUnresolved } : {}),
-          ...(secretRoomUnclaimed > 0 ? { secretRoomUnclaimed } : {}),
-        }
-      : baseFloorTelemetry;
+  const finalCells = cells ?? prevCells!;
+  if (cellCache !== undefined) {
+    cellCache.width = width;
+    cellCache.height = height;
+    cellCache.cells = finalCells;
+  }
+
+  let floorTelemetry: FloorTelemetryView;
+  if (!validDims) {
+    floorTelemetry = computeFloorTelemetry(null);
+  } else {
+    const exploredPct =
+      totalWalkable === 0
+        ? 0
+        : Math.max(0, Math.min(100, Math.floor((exploredWalkable * 100) / totalWalkable)));
+    const stairsDiscovered =
+      stairsIdx >= 0 ? explored[stairsIdx] === true : exploredStairsTileFound;
+    const stairsStatus: FloorStairsStatus = !stairsDiscovered
+      ? 'undiscovered'
+      : rawDungeon !== null && rawDungeon.stairsUnlocked !== true
+        ? 'locked_boss'
+        : 'unlocked';
+    floorTelemetry = {
+      exploredPct,
+      remainingRoamers,
+      discoveredUnclaimedRelics,
+      discoveredUnclaimedSanctuaries,
+      ...(discoveredUnopenedVaults > 0 ? { discoveredUnopenedVaults } : {}),
+      ...(discoveredActiveTraps > 0 ? { discoveredActiveTraps } : {}),
+      ...(altarUnspent > 0 ? { altarUnspent } : {}),
+      ...(eliteTrialUnresolved > 0 ? { eliteTrialUnresolved } : {}),
+      ...(secretRoomUnclaimed > 0 ? { secretRoomUnclaimed } : {}),
+      stairsStatus,
+      stairsLabel: FLOOR_STAIRS_LABELS[stairsStatus],
+    };
+  }
   const safeFloor =
     typeof state.floor === 'number' && Number.isFinite(state.floor)
       ? Math.max(1, Math.floor(state.floor))
@@ -8019,7 +8200,7 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     stairsUnlocked,
     floorTelemetry,
     ...(floorTheme !== undefined ? { floorTheme } : {}),
-    cells: cells ?? prevCells!,
+    cells: finalCells,
   };
 }
 
@@ -10759,147 +10940,172 @@ function formatLatestWhisper(
   index: ContentIndex,
   partyUnchangedOnPact = false,
 ): string | null {
-  if (
-    state.phase === 'explore' &&
-    isRecord(state.pendingShrineOffer) &&
-    Array.isArray(state.pendingShrineOffer.relicIds) &&
-    state.pendingShrineOffer.relicIds.length > 0
-  ) {
-    return '祭坛启封 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
-  }
-  if (
-    state.phase === 'explore' &&
-    state.battleRewardMode === true &&
-    isRecord(state.pendingBattleReward) &&
-    typeof state.pendingBattleReward.encounterId === 'string' &&
-    state.pendingBattleReward.encounterId.trim().length > 0 &&
-    (state.pendingBattleReward.source === 'elite' || state.pendingBattleReward.source === 'boss') &&
-    Array.isArray(state.pendingBattleReward.relicIds) &&
-    state.pendingBattleReward.relicIds.some((id) => typeof id === 'string' && id.trim().length > 0)
-  ) {
-    return state.pendingBattleReward.source === 'boss'
-      ? '镇守战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过'
-      : '精锐战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
-  }
-  const safeSanctuaries =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.sanctuaries)
-      ? state.dungeon.sanctuaries
-      : [];
-  if (
-    state.phase === 'explore' &&
-    state.sanctuaryMode === true &&
-    typeof state.pendingSanctuaryId === 'string' &&
-    state.pendingSanctuaryId.trim().length > 0 &&
-    safeSanctuaries.some(
-      (s) => isRecord(s) && s.id === state.pendingSanctuaryId && !s.used,
-    ) === true
-  ) {
-    return '◎ 憩息火盆 · [1]燃灯 / [2]敛息 / [0]暂留';
-  }
-  const safeVaults =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
-  if (
-    state.phase === 'explore' &&
-    state.vaultMode === true &&
-    typeof state.pendingVaultId === 'string' &&
-    state.pendingVaultId.trim().length > 0 &&
-    safeVaults.some((v) => isRecord(v) && v.id === state.pendingVaultId && !v.opened) === true
-  ) {
-    return '◆ 藏器宝库 · [1]夺珍/[2]慎启偏匣/[0]暂离';
-  }
-  const safeAltars =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.altars) ? state.dungeon.altars : [];
-  const trimmedPendingAltarId =
-    typeof state.pendingAltarId === 'string' ? state.pendingAltarId.trim() : '';
-  if (
-    state.phase === 'explore' &&
-    state.altarMode === true &&
-    trimmedPendingAltarId.length > 0 &&
-    safeAltars.some((a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) === true
-  ) {
-    return '血契古坛 · [1]献血立契 / [2]暂离保留';
-  }
-  const safeEliteTrials =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.eliteTrials)
-      ? state.dungeon.eliteTrials
-      : [];
-  const trimmedPendingEliteTrialId =
-    typeof state.pendingEliteTrialId === 'string' ? state.pendingEliteTrialId.trim() : '';
-  if (
-    state.phase === 'explore' &&
-    state.eliteTrialMode === true &&
-    trimmedPendingEliteTrialId.length > 0 &&
-    safeEliteTrials.some(
-      (t) => isRecord(t) && t.id === trimmedPendingEliteTrialId && t.resolved !== true,
-    ) === true
-  ) {
-    return '精锐试炼 · [1]迎战试炼 / [2]暂离保留';
+  if (state.phase === 'explore') {
+    if (
+      isRecord(state.pendingShrineOffer) &&
+      Array.isArray(state.pendingShrineOffer.relicIds) &&
+      state.pendingShrineOffer.relicIds.length > 0
+    ) {
+      return '祭坛启封 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
+    }
+    if (
+      state.battleRewardMode === true &&
+      isRecord(state.pendingBattleReward) &&
+      typeof state.pendingBattleReward.encounterId === 'string' &&
+      state.pendingBattleReward.encounterId.trim().length > 0 &&
+      (state.pendingBattleReward.source === 'elite' || state.pendingBattleReward.source === 'boss') &&
+      Array.isArray(state.pendingBattleReward.relicIds)
+    ) {
+      const rewardIds = state.pendingBattleReward.relicIds;
+      for (let i = 0; i < rewardIds.length; i += 1) {
+        const id = rewardIds[i];
+        if (typeof id === 'string' && id.trim().length > 0) {
+          return state.pendingBattleReward.source === 'boss'
+            ? '镇守战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过'
+            : '精锐战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
+        }
+      }
+    }
+    if (
+      state.sanctuaryMode === true &&
+      typeof state.pendingSanctuaryId === 'string' &&
+      state.pendingSanctuaryId.trim().length > 0 &&
+      isRecord(state.dungeon) &&
+      Array.isArray(state.dungeon.sanctuaries)
+    ) {
+      const safeSanctuaries = state.dungeon.sanctuaries;
+      for (let i = 0; i < safeSanctuaries.length; i += 1) {
+        const s = safeSanctuaries[i];
+        if (isRecord(s) && s.id === state.pendingSanctuaryId && !s.used) {
+          return '◎ 憩息火盆 · [1]燃灯 / [2]敛息 / [0]暂留';
+        }
+      }
+    }
+    if (
+      state.vaultMode === true &&
+      typeof state.pendingVaultId === 'string' &&
+      state.pendingVaultId.trim().length > 0 &&
+      isRecord(state.dungeon) &&
+      Array.isArray(state.dungeon.vaults)
+    ) {
+      const safeVaults = state.dungeon.vaults;
+      for (let i = 0; i < safeVaults.length; i += 1) {
+        const v = safeVaults[i];
+        if (isRecord(v) && v.id === state.pendingVaultId && !v.opened) {
+          return '◆ 藏器宝库 · [1]夺珍/[2]慎启偏匣/[0]暂离';
+        }
+      }
+    }
+    if (
+      state.altarMode === true &&
+      typeof state.pendingAltarId === 'string' &&
+      isRecord(state.dungeon) &&
+      Array.isArray(state.dungeon.altars)
+    ) {
+      const trimmedPendingAltarId = state.pendingAltarId.trim();
+      if (trimmedPendingAltarId.length > 0) {
+        const safeAltars = state.dungeon.altars;
+        for (let i = 0; i < safeAltars.length; i += 1) {
+          const a = safeAltars[i];
+          if (isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) {
+            return '血契古坛 · [1]献血立契 / [2]暂离保留';
+          }
+        }
+      }
+    }
+    if (
+      state.eliteTrialMode === true &&
+      typeof state.pendingEliteTrialId === 'string' &&
+      isRecord(state.dungeon) &&
+      Array.isArray(state.dungeon.eliteTrials)
+    ) {
+      const trimmedPendingEliteTrialId = state.pendingEliteTrialId.trim();
+      if (trimmedPendingEliteTrialId.length > 0) {
+        const safeEliteTrials = state.dungeon.eliteTrials;
+        for (let i = 0; i < safeEliteTrials.length; i += 1) {
+          const t = safeEliteTrials[i];
+          if (isRecord(t) && t.id === trimmedPendingEliteTrialId && t.resolved !== true) {
+            return '精锐试炼 · [1]迎战试炼 / [2]暂离保留';
+          }
+        }
+      }
+    }
   }
   const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+  const evLen = lastEvents.length;
+  if (evLen === 0) {
+    return null;
+  }
   const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
   const prefix = tick > 0 ? `#${tick} ` : '';
-  if (
-    !lastEvents.some(
-      (ev) =>
-        isRecord(ev) &&
-        (ev.type === 'boss_defeated' || ev.type === 'boss_ultimate_unleashed'),
-    )
-  ) {
-    let firstPhaseEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
-    let phaseEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
-    let shiftEv: Extract<SimEvent, { readonly type: 'boss_element_shifted' }> | undefined;
-    let interruptEv: Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }> | undefined;
-    let chargeStartEv: Extract<SimEvent, { readonly type: 'boss_charge_started' }> | undefined;
-    const summonEvs: Array<Extract<SimEvent, { readonly type: 'boss_summoned' }>> = [];
-    for (let i = 0; i < lastEvents.length; i += 1) {
-      const ev = lastEvents[i];
-      if (!isRecord(ev)) continue;
-      if (ev.type === 'boss_phase_changed') {
-        if (firstPhaseEv === undefined) firstPhaseEv = ev;
-        phaseEv = ev;
-      } else if (ev.type === 'boss_summoned') {
-        summonEvs.push(ev);
-      } else if (ev.type === 'boss_element_shifted') {
-        shiftEv = ev;
-      } else if (ev.type === 'boss_charge_interrupted' && interruptEv === undefined) {
-        interruptEv = ev;
-      } else if (ev.type === 'boss_charge_started') {
-        chargeStartEv = ev;
-      }
+  let hasBossTerminalEv = false;
+  let firstPhaseEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
+  let phaseEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
+  let shiftEv: Extract<SimEvent, { readonly type: 'boss_element_shifted' }> | undefined;
+  let interruptEv: Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }> | undefined;
+  let chargeStartEv: Extract<SimEvent, { readonly type: 'boss_charge_started' }> | undefined;
+  let summonEvs: Array<Extract<SimEvent, { readonly type: 'boss_summoned' }>> | null = null;
+  for (let i = 0; i < evLen; i += 1) {
+    const ev = lastEvents[i];
+    if (!isRecord(ev)) continue;
+    const evType = ev.type;
+    if (evType === 'boss_defeated' || evType === 'boss_ultimate_unleashed') {
+      hasBossTerminalEv = true;
+      break;
     }
-    if (phaseEv !== undefined && (summonEvs.length > 0 || shiftEv !== undefined || chargeStartEv !== undefined)) {
-      const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
-      const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
-      const parts: string[] = [];
-      if (phaseEv.shieldGained > 0) parts.push(`护盾 +${phaseEv.shieldGained}`);
-      if (phaseEv.spdDelta > 0) parts.push(`速度 +${phaseEv.spdDelta}`);
-      const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
-      const summonNames = summonEvs
-        .map((s) => `「${resolveNameWithIndex(s.speciesId, index)}」`)
-        .join('、');
-      const interruptPrefix =
-        interruptEv !== undefined
-          ? `打断「${getBossPresentationMeta(phaseEv.archetypeId, interruptEv.phase ?? firstPhaseEv?.fromPhase ?? phaseEv.fromPhase, interruptEv.ultimateId).ultimateName}」并`
-          : '';
-      const chargeStartClause =
-        chargeStartEv !== undefined
-          ? `，并开始蓄力「${getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase, chargeStartEv.ultimateId, chargeStartEv.element).ultimateName}」（剩余 ${chargeStartEv.remainingTurns} 回合）`
-          : '';
-      if (shiftEv !== undefined) {
-        const toLabel = getElementLabelSafe(shiftEv.toElement) ?? '未知';
-        const counterLabel = isValidElement(shiftEv.toElement)
-          ? getElementCounterLabel(shiftEv.toElement)
-          : '克制五行';
-        const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
-      }
-      if (summonEvs.length > 0) {
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵${chargeStartClause}！`;
-      }
-      return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${chargeStartClause}！`;
+    if (evType === 'boss_phase_changed') {
+      if (firstPhaseEv === undefined) firstPhaseEv = ev;
+      phaseEv = ev;
+    } else if (evType === 'boss_summoned') {
+      if (summonEvs === null) summonEvs = [];
+      summonEvs.push(ev);
+    } else if (evType === 'boss_element_shifted') {
+      shiftEv = ev;
+    } else if (evType === 'boss_charge_interrupted' && interruptEv === undefined) {
+      interruptEv = ev;
+    } else if (evType === 'boss_charge_started') {
+      chargeStartEv = ev;
     }
   }
-  for (let i = lastEvents.length - 1; i >= 0; i--) {
+  if (
+    !hasBossTerminalEv &&
+    phaseEv !== undefined &&
+    ((summonEvs !== null && summonEvs.length > 0) ||
+      shiftEv !== undefined ||
+      chargeStartEv !== undefined)
+  ) {
+    const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
+    const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
+    const parts: string[] = [];
+    if (phaseEv.shieldGained > 0) parts.push(`护盾 +${phaseEv.shieldGained}`);
+    if (phaseEv.spdDelta > 0) parts.push(`速度 +${phaseEv.spdDelta}`);
+    const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
+    const hasSummons = summonEvs !== null && summonEvs.length > 0;
+    const summonNames = hasSummons
+      ? summonEvs!.map((s) => `「${resolveNameWithIndex(s.speciesId, index)}」`).join('、')
+      : '';
+    const interruptPrefix =
+      interruptEv !== undefined
+        ? `打断「${getBossPresentationMeta(phaseEv.archetypeId, interruptEv.phase ?? firstPhaseEv?.fromPhase ?? phaseEv.fromPhase, interruptEv.ultimateId).ultimateName}」并`
+        : '';
+    const chargeStartClause =
+      chargeStartEv !== undefined
+        ? `，并开始蓄力「${getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase, chargeStartEv.ultimateId, chargeStartEv.element).ultimateName}」（剩余 ${chargeStartEv.remainingTurns} 回合）`
+        : '';
+    if (shiftEv !== undefined) {
+      const toLabel = getElementLabelSafe(shiftEv.toElement) ?? '未知';
+      const counterLabel = isValidElement(shiftEv.toElement)
+        ? getElementCounterLabel(shiftEv.toElement)
+        : '克制五行';
+      const summonClause = hasSummons ? `并召唤${summonNames}入阵` : '';
+      return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
+    }
+    if (hasSummons) {
+      return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵${chargeStartClause}！`;
+    }
+    return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${chargeStartClause}！`;
+  }
+  for (let i = evLen - 1; i >= 0; i--) {
     const ev = lastEvents[i];
     if (
       !isRecord(ev) ||
@@ -10911,7 +11117,7 @@ function formatLatestWhisper(
     const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
     if (line !== null) return line;
   }
-  for (let i = lastEvents.length - 1; i >= 0; i--) {
+  for (let i = evLen - 1; i >= 0; i--) {
     const ev = lastEvents[i];
     if (!isRecord(ev)) continue;
     const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
@@ -13432,49 +13638,157 @@ function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunS
   return true;
 }
 
-function walkRelicsSnap(relics: readonly RelicInstance[], prev: readonly unknown[] | null, out: unknown[] | null): boolean {
-  let k = 0;
-  const emit = (v: unknown): boolean =>
-    out !== null ? (out.push(v), true) : prev !== null && k < prev.length && Object.is(prev[k++], v);
-  if (!emit(relics.length)) return false;
-  for (let i = 0; i < relics.length; i += 1) {
+function matchRelicsSnap(relics: readonly RelicInstance[], prev: readonly unknown[]): boolean {
+  const len = relics.length;
+  const prevLen = prev.length;
+  if (prevLen === 0 || !Object.is(prev[0], len)) return false;
+  let k = 1;
+  for (let i = 0; i < len; i += 1) {
     const r = relics[i];
-    if (!emit(r) || (isRecord(r) && (!emit(r.id) || !emit(r.active) || !emit(r.charges) || !emit(r.maxCharges)))) return false;
-  }
-  return out !== null || (prev !== null && k === prev.length);
-}
-
-function walkExplorePartySnap(members: readonly unknown[], prev: readonly unknown[] | null, out: unknown[] | null): boolean {
-  let k = 0;
-  const emit = (v: unknown): boolean =>
-    out !== null ? (out.push(v), true) : prev !== null && k < prev.length && Object.is(prev[k++], v);
-  const emitArr = (arr: unknown): boolean => {
-    if (!emit(arr)) return false;
-    if (!Array.isArray(arr)) return true;
-    if (!emit(arr.length)) return false;
-    for (let j = 0; j < arr.length; j += 1) if (!emit(arr[j])) return false;
-    return true;
-  };
-  if (!emit(members.length)) return false;
-  for (let i = 0; i < members.length; i += 1) {
-    const m = members[i];
-    if (!emit(m)) return false;
-    if (!isRecord(m)) continue;
-    if (
-      !emit(m.uid) || !emit(m.speciesId) || !emit(m.clan) || !emit(m.element) || !emit(m.row) ||
-      !emit(m.hp) || !emit(m.maxHp) || !emit(m.def) || !emit(m.shield) || !emit(m.weakness) ||
-      !emit(m.hostility) || !emit(m.charge) || !emit(m.maxCharge) || !emit(m.spd) || !emit(m.statuses)
-    ) return false;
-    if (Array.isArray(m.statuses)) {
-      if (!emit(m.statuses.length)) return false;
-      for (let j = 0; j < m.statuses.length; j += 1) {
-        const st = m.statuses[j];
-        if (!emit(st) || (isRecord(st) && (!emit(st.id) || !emit(st.stacks) || !emit(st.duration)))) return false;
+    if (k >= prevLen || !Object.is(prev[k++], r)) return false;
+    if (isRecord(r)) {
+      if (
+        k + 3 >= prevLen ||
+        !Object.is(prev[k++], r.id) ||
+        !Object.is(prev[k++], r.active) ||
+        !Object.is(prev[k++], r.charges) ||
+        !Object.is(prev[k++], r.maxCharges)
+      ) {
+        return false;
       }
     }
-    if (!emitArr(m.affixes) || !emitArr(m.skillIds)) return false;
   }
-  return out !== null || (prev !== null && k === prev.length);
+  return k === prevLen;
+}
+
+function captureRelicsSnap(relics: readonly RelicInstance[]): readonly unknown[] {
+  const len = relics.length;
+  const out: unknown[] = [len];
+  for (let i = 0; i < len; i += 1) {
+    const r = relics[i];
+    out.push(r);
+    if (isRecord(r)) {
+      out.push(r.id, r.active, r.charges, r.maxCharges);
+    }
+  }
+  return out;
+}
+
+function matchExplorePartySnap(members: readonly unknown[], prev: readonly unknown[]): boolean {
+  const len = members.length;
+  const prevLen = prev.length;
+  if (prevLen === 0 || !Object.is(prev[0], len)) return false;
+  let k = 1;
+  for (let i = 0; i < len; i += 1) {
+    const m = members[i];
+    if (k >= prevLen || !Object.is(prev[k++], m)) return false;
+    if (!isRecord(m)) continue;
+    if (
+      k + 14 >= prevLen ||
+      !Object.is(prev[k++], m.uid) ||
+      !Object.is(prev[k++], m.speciesId) ||
+      !Object.is(prev[k++], m.clan) ||
+      !Object.is(prev[k++], m.element) ||
+      !Object.is(prev[k++], m.row) ||
+      !Object.is(prev[k++], m.hp) ||
+      !Object.is(prev[k++], m.maxHp) ||
+      !Object.is(prev[k++], m.def) ||
+      !Object.is(prev[k++], m.shield) ||
+      !Object.is(prev[k++], m.weakness) ||
+      !Object.is(prev[k++], m.hostility) ||
+      !Object.is(prev[k++], m.charge) ||
+      !Object.is(prev[k++], m.maxCharge) ||
+      !Object.is(prev[k++], m.spd) ||
+      !Object.is(prev[k++], m.statuses)
+    ) {
+      return false;
+    }
+    if (Array.isArray(m.statuses)) {
+      const sLen = m.statuses.length;
+      if (k >= prevLen || !Object.is(prev[k++], sLen)) return false;
+      for (let j = 0; j < sLen; j += 1) {
+        const st = m.statuses[j];
+        if (k >= prevLen || !Object.is(prev[k++], st)) return false;
+        if (isRecord(st)) {
+          if (
+            k + 2 >= prevLen ||
+            !Object.is(prev[k++], st.id) ||
+            !Object.is(prev[k++], st.stacks) ||
+            !Object.is(prev[k++], st.duration)
+          ) {
+            return false;
+          }
+        }
+      }
+    }
+    const affixes = m.affixes;
+    if (k >= prevLen || !Object.is(prev[k++], affixes)) return false;
+    if (Array.isArray(affixes)) {
+      const aLen = affixes.length;
+      if (k >= prevLen || !Object.is(prev[k++], aLen)) return false;
+      for (let j = 0; j < aLen; j += 1) {
+        if (k >= prevLen || !Object.is(prev[k++], affixes[j])) return false;
+      }
+    }
+    const skillIds = m.skillIds;
+    if (k >= prevLen || !Object.is(prev[k++], skillIds)) return false;
+    if (Array.isArray(skillIds)) {
+      const skLen = skillIds.length;
+      if (k >= prevLen || !Object.is(prev[k++], skLen)) return false;
+      for (let j = 0; j < skLen; j += 1) {
+        if (k >= prevLen || !Object.is(prev[k++], skillIds[j])) return false;
+      }
+    }
+  }
+  return k === prevLen;
+}
+
+function captureExplorePartySnap(
+  members: readonly unknown[],
+  index: ContentIndex,
+): { readonly snap: readonly unknown[]; readonly allSpeciesInIndex: boolean } {
+  const len = members.length;
+  const out: unknown[] = [len];
+  let allSpeciesInIndex = true;
+  for (let i = 0; i < len; i += 1) {
+    const m = members[i];
+    out.push(m);
+    if (!isRecord(m)) continue;
+    if (typeof m.speciesId === 'string' && !index.speciesById.has(m.speciesId)) {
+      allSpeciesInIndex = false;
+    }
+    out.push(
+      m.uid, m.speciesId, m.clan, m.element, m.row,
+      m.hp, m.maxHp, m.def, m.shield, m.weakness,
+      m.hostility, m.charge, m.maxCharge, m.spd, m.statuses,
+    );
+    if (Array.isArray(m.statuses)) {
+      const sLen = m.statuses.length;
+      out.push(sLen);
+      for (let j = 0; j < sLen; j += 1) {
+        const st = m.statuses[j];
+        out.push(st);
+        if (isRecord(st)) {
+          out.push(st.id, st.stacks, st.duration);
+        }
+      }
+    }
+    const affixes = m.affixes;
+    out.push(affixes);
+    if (Array.isArray(affixes)) {
+      const aLen = affixes.length;
+      out.push(aLen);
+      for (let j = 0; j < aLen; j += 1) out.push(affixes[j]);
+    }
+    const skillIds = m.skillIds;
+    out.push(skillIds);
+    if (Array.isArray(skillIds)) {
+      const skLen = skillIds.length;
+      out.push(skLen);
+      for (let j = 0; j < skLen; j += 1) out.push(skillIds[j]);
+    }
+  }
+  return { snap: out, allSpeciesInIndex };
 }
 
 function projectPartyUnits(
@@ -13548,13 +13862,29 @@ function projectWithIndex(
   meta?: SettlementUnlockGoalMeta | null, lastBattleEnemies?: readonly CreatureInstance[],
   partyUnchangedOnPact = false,
   precomputedSlices?: {
-    readonly party?: readonly UnitView[]; readonly relics: readonly RelicView[];
-    readonly synergyEval: RelicSynergyEvaluation; readonly relicSynergies: readonly RelicSynergyBadgeView[] | undefined;
+    party: readonly UnitView[] | undefined;
+    relics: readonly RelicView[];
+    synergyEval: RelicSynergyEvaluation;
+    relicSynergies: readonly RelicSynergyBadgeView[] | undefined;
+    evalIndex: ContentIndex | undefined;
   },
 ): UiViewModel {
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   if (state.relicSynergyMode === true && safeRelics.length > 0 && index.synergyDefsById.size > 0) {
-    index = { ...index, activeSynergyRelics: safeRelics, activeSynergyEval: precomputedSlices?.synergyEval ?? evaluateRelicSynergiesWithDefs(safeRelics, index.synergyDefsById) };
+    if (
+      precomputedSlices?.evalIndex !== undefined &&
+      precomputedSlices.evalIndex.activeSynergyRelics === safeRelics
+    ) {
+      index = precomputedSlices.evalIndex;
+    } else {
+      index = {
+        ...index,
+        activeSynergyRelics: safeRelics,
+        activeSynergyEval:
+          precomputedSlices?.synergyEval ??
+          evaluateRelicSynergiesWithDefs(safeRelics, index.synergyDefsById),
+      };
+    }
   }
   const party = precomputedSlices?.party ?? projectPartyUnits(state, index, selectedTargetIndex, switchIncomingSimCache);
   const codex = precomputedCodex ?? projectCodex(state, index);
@@ -13622,6 +13952,10 @@ export function createLiveViewModelSource(
   let lastSteps = -1;
   let lastFloorThemeMode: boolean | undefined;
   let lastFloorThemeRef: RunState['floorTheme'];
+  let lastFloorThemeRuleId: unknown;
+  let lastFloorThemeTurn: unknown;
+  let lastFloorThemeTidePhase: unknown;
+  let lastFloorThemeLanternCount = -1;
   let lastSanctuaryMode: boolean | undefined;
   let lastVaultMode: boolean | undefined;
   let lastTrapMode: boolean | undefined;
@@ -13629,6 +13963,12 @@ export function createLiveViewModelSource(
   let lastEliteTrialMode: boolean | undefined;
   let lastSecretRoomMode: boolean | undefined;
   let cachedDungeonView: DungeonView | null = null;
+  const dungeonCellCache: DungeonCellCache = {
+    width: -1,
+    height: -1,
+    cells: [],
+    codes: EMPTY_DUNGEON_U16,
+  };
 
   let lastCodexRef: RunState['codex'] | null = null;
   let lastCodexEntriesRef: RunState['codex']['entries'] | null = null;
@@ -13656,18 +13996,42 @@ export function createLiveViewModelSource(
   let lastSwitchSimPartyMembersRef: RunState['party']['members'] | null = null;
   let lastSwitchSimActiveIndex = -1;
   let lastSwitchSimRelicsRef: RunState['relics'] | null = null;
+  let lastSwitchSimRelicsVersion = -1;
   let lastSwitchSimRelicSynergyMode: boolean | undefined = undefined;
   let lastSwitchSimIndexRef: ContentIndex | null = null;
   const cachedSwitchSimByBenchUnit = new Map<CreatureInstance, SwitchIncomingSimResult>();
 
   const relicCache = {
-    indexRef: null as ContentIndex | null, synergyMode: undefined as boolean | undefined,
-    snap: null as readonly unknown[] | null, version: 0, relics: null as readonly RelicView[] | null,
-    synergyEval: EMPTY_SYNERGY_EVALUATION_VIEW, synergies: undefined as readonly RelicSynergyBadgeView[] | undefined,
+    indexRef: null as ContentIndex | null,
+    relicsRef: null as readonly RelicInstance[] | null,
+    synergyMode: undefined as boolean | undefined,
+    snap: null as readonly unknown[] | null,
+    version: 0,
+    relics: null as readonly RelicView[] | null,
+    synergyEval: EMPTY_SYNERGY_EVALUATION_VIEW,
+    synergies: undefined as readonly RelicSynergyBadgeView[] | undefined,
+    evalIndex: undefined as ContentIndex | undefined,
   };
   const explorePartyCache = {
-    indexRef: null as ContentIndex | null, relicsVersion: -1, activeIndex: -1,
-    snap: null as readonly unknown[] | null, party: null as readonly UnitView[] | null,
+    indexRef: null as ContentIndex | null,
+    relicsVersion: -1,
+    activeIndex: -1,
+    snap: null as readonly unknown[] | null,
+    allSpeciesInIndex: false,
+    party: null as readonly UnitView[] | null,
+  };
+  const reusableSlices: {
+    party: readonly UnitView[] | undefined;
+    relics: readonly RelicView[];
+    synergyEval: RelicSynergyEvaluation;
+    relicSynergies: readonly RelicSynergyBadgeView[] | undefined;
+    evalIndex: ContentIndex | undefined;
+  } = {
+    party: undefined,
+    relics: [],
+    synergyEval: EMPTY_SYNERGY_EVALUATION_VIEW,
+    relicSynergies: undefined,
+    evalIndex: undefined,
   };
 
   return Object.freeze({
@@ -13733,15 +14097,31 @@ export function createLiveViewModelSource(
         isRecord(state.stats) && typeof state.stats.stepsTaken === 'number'
           ? state.stats.stepsTaken
           : 0;
+      const rawFloorTheme =
+        state.floorThemeMode === true && isRecord(state.floorTheme) ? state.floorTheme : null;
+      const themeRuleId = rawFloorTheme !== null ? rawFloorTheme.ruleId : undefined;
+      const themeTurn = rawFloorTheme !== null ? rawFloorTheme.turn : undefined;
+      const themeTidePhase =
+        rawFloorTheme !== null && themeRuleId === 'corrode_tide' && isRecord(rawFloorTheme.corrodeTide)
+          ? rawFloorTheme.corrodeTide.phase
+          : undefined;
+      const themeLanternCount =
+        rawFloorTheme !== null && themeRuleId === 'patrol_lantern'
+          ? countValidPatrolLanterns(rawFloorTheme.patrolLanterns)
+          : -1;
       if (
         cachedDungeonView === null ||
         state.dungeon !== lastDungeonRef ||
-        state.floor !== lastFloor ||
-        state.maxFloors !== lastMaxFloors ||
-        state.floorHostility !== lastHostility ||
-        stepsTaken !== lastSteps ||
+        !Object.is(state.floor, lastFloor) ||
+        !Object.is(state.maxFloors, lastMaxFloors) ||
+        !Object.is(state.floorHostility, lastHostility) ||
+        !Object.is(stepsTaken, lastSteps) ||
         state.floorThemeMode !== lastFloorThemeMode ||
         state.floorTheme !== lastFloorThemeRef ||
+        !Object.is(themeRuleId, lastFloorThemeRuleId) ||
+        !Object.is(themeTurn, lastFloorThemeTurn) ||
+        !Object.is(themeTidePhase, lastFloorThemeTidePhase) ||
+        themeLanternCount !== lastFloorThemeLanternCount ||
         state.sanctuaryMode !== lastSanctuaryMode ||
         state.vaultMode !== lastVaultMode ||
         state.trapMode !== lastTrapMode ||
@@ -13756,22 +14136,71 @@ export function createLiveViewModelSource(
         lastSteps = stepsTaken;
         lastFloorThemeMode = state.floorThemeMode;
         lastFloorThemeRef = state.floorTheme;
+        lastFloorThemeRuleId = themeRuleId;
+        lastFloorThemeTurn = themeTurn;
+        lastFloorThemeTidePhase = themeTidePhase;
+        lastFloorThemeLanternCount = themeLanternCount;
         lastSanctuaryMode = state.sanctuaryMode;
         lastVaultMode = state.vaultMode;
         lastTrapMode = state.trapMode;
         lastAltarMode = state.altarMode;
         lastEliteTrialMode = state.eliteTrialMode;
         lastSecretRoomMode = state.secretRoomMode;
-        cachedDungeonView = projectDungeon(state, cachedDungeonView?.cells);
+        cachedDungeonView = projectDungeon(state, dungeonCellCache);
       }
+
+      const rawRelics = Array.isArray(state.relics) ? state.relics : null;
+      const synergyEnabled = state.relicSynergyMode === true;
+      if (
+        rawRelics === null ||
+        relicCache.relics === null ||
+        index !== relicCache.indexRef ||
+        synergyEnabled !== relicCache.synergyMode ||
+        relicCache.snap === null ||
+        !matchRelicsSnap(rawRelics, relicCache.snap)
+      ) {
+        const hasSyn = synergyEnabled && rawRelics !== null && rawRelics.length > 0 && index.synergyDefsById.size > 0;
+        const nextEval =
+          synergyEnabled && rawRelics !== null && rawRelics.length > 0
+            ? evaluateRelicSynergiesWithDefs(rawRelics, index.synergyDefsById)
+            : EMPTY_SYNERGY_EVALUATION_VIEW;
+        const evalIdx = hasSyn
+          ? { ...index, activeSynergyRelics: rawRelics, activeSynergyEval: nextEval }
+          : index;
+        const nextRelics = projectRelics(state, evalIdx);
+        const nextSynergies = projectRelicSynergies(state, evalIdx);
+        relicCache.version += 1;
+        relicCache.synergyEval = nextEval;
+        relicCache.relics = nextRelics;
+        relicCache.synergies = nextSynergies;
+        relicCache.indexRef = index;
+        relicCache.relicsRef = rawRelics;
+        relicCache.synergyMode = synergyEnabled;
+        relicCache.evalIndex = hasSyn ? evalIdx : undefined;
+        relicCache.snap = rawRelics !== null ? captureRelicsSnap(rawRelics) : null;
+      }
+
+      const partyMembers =
+        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : null;
+      const activePartyIndex =
+        isRecord(state.party) && typeof state.party.activeIndex === 'number'
+          ? state.party.activeIndex
+          : -1;
+      const canCacheParty = state.phase !== 'battle' && !isRecord(state.battle) && partyMembers !== null;
+      const partyHit =
+        canCacheParty &&
+        explorePartyCache.party !== null &&
+        relicCache.version === explorePartyCache.relicsVersion &&
+        index === explorePartyCache.indexRef &&
+        Object.is(activePartyIndex, explorePartyCache.activeIndex) &&
+        explorePartyCache.snap !== null &&
+        matchExplorePartySnap(partyMembers, explorePartyCache.snap);
 
       const codex = isRecord(state.codex) ? state.codex : null;
       const codexEntries = codex !== null && isRecord(codex.entries) ? codex.entries : null;
       const codexPactedCount = codex !== null ? codex.pactedSpeciesCount : -1;
       const codexTotalCount = codex !== null ? codex.totalSpeciesCount : -1;
       const codexGlobalBonusBp = codex !== null ? codex.globalBonusBp : -1;
-      const partyMembers =
-        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : null;
       let codexDirty =
         cachedCodexView === null ||
         codex !== lastCodexRef ||
@@ -13781,9 +14210,11 @@ export function createLiveViewModelSource(
         !Object.is(codexGlobalBonusBp, lastCodexGlobalBonusBp);
 
       const nextUncoveredPartyKey =
-        partyMembers !== null
-          ? computeUncoveredPartyCodexKey(partyMembers, codexEntries ?? undefined, index)
-          : '';
+        partyHit && explorePartyCache.allSpeciesInIndex
+          ? ''
+          : partyMembers !== null
+            ? computeUncoveredPartyCodexKey(partyMembers, codexEntries ?? undefined, index)
+            : '';
       if (!codexDirty && nextUncoveredPartyKey !== lastUncoveredPartyCodexKey) {
         codexDirty = true;
       }
@@ -13800,10 +14231,6 @@ export function createLiveViewModelSource(
       }
 
       const activeBattle = state.phase === 'battle' && isRecord(state.battle) ? state.battle : null;
-      const activePartyIndex =
-        isRecord(state.party) && typeof state.party.activeIndex === 'number'
-          ? state.party.activeIndex
-          : -1;
       if (
         activeBattle === null ||
         activeBattle !== lastSwitchSimBattleRef ||
@@ -13811,6 +14238,7 @@ export function createLiveViewModelSource(
         partyMembers !== lastSwitchSimPartyMembersRef ||
         !Object.is(activePartyIndex, lastSwitchSimActiveIndex) ||
         state.relics !== lastSwitchSimRelicsRef ||
+        relicCache.version !== lastSwitchSimRelicsVersion ||
         state.relicSynergyMode !== lastSwitchSimRelicSynergyMode ||
         index !== lastSwitchSimIndexRef
       ) {
@@ -13819,6 +14247,7 @@ export function createLiveViewModelSource(
         lastSwitchSimPartyMembersRef = activeBattle !== null ? partyMembers : null;
         lastSwitchSimActiveIndex = activeBattle !== null ? activePartyIndex : -1;
         lastSwitchSimRelicsRef = activeBattle !== null && Array.isArray(state.relics) ? state.relics : null;
+        lastSwitchSimRelicsVersion = activeBattle !== null ? relicCache.version : -1;
         lastSwitchSimRelicSynergyMode = activeBattle !== null ? state.relicSynergyMode : undefined;
         lastSwitchSimIndexRef = index;
         cachedSwitchSimByBenchUnit.clear();
@@ -13828,32 +14257,12 @@ export function createLiveViewModelSource(
         lastPactPartyUnchanged = computePartyUnchangedOnPact(lastVmStateRef, state);
       }
 
-      const rawRelics = Array.isArray(state.relics) ? state.relics : null;
-      const synergyEnabled = state.relicSynergyMode === true;
-      if (
-        rawRelics === null || relicCache.relics === null || index !== relicCache.indexRef ||
-        synergyEnabled !== relicCache.synergyMode || !walkRelicsSnap(rawRelics, relicCache.snap, null)
-      ) {
-        const hasSyn = synergyEnabled && rawRelics !== null && rawRelics.length > 0;
-        const nextEval = hasSyn ? evaluateRelicSynergiesWithDefs(rawRelics, index.synergyDefsById) : EMPTY_SYNERGY_EVALUATION_VIEW;
-        const evalIdx = hasSyn ? { ...index, activeSynergyRelics: rawRelics, activeSynergyEval: nextEval } : index;
-        const nextRelics = projectRelics(state, evalIdx);
-        const nextSynergies = projectRelicSynergies(state, evalIdx);
-        let nextSnap: readonly unknown[] | null = null;
-        if (rawRelics !== null) { const s: unknown[] = []; walkRelicsSnap(rawRelics, null, s); nextSnap = s; }
-        relicCache.version += 1;
-        relicCache.synergyEval = nextEval;
-        relicCache.relics = nextRelics;
-        relicCache.synergies = nextSynergies;
-        relicCache.indexRef = index;
-        relicCache.synergyMode = synergyEnabled;
-        relicCache.snap = nextSnap;
-      }
-      const canCacheParty = state.phase !== 'battle' && !isRecord(state.battle) && partyMembers !== null;
-      const partyHit =
-        canCacheParty && explorePartyCache.party !== null &&
-        relicCache.version === explorePartyCache.relicsVersion && index === explorePartyCache.indexRef &&
-        Object.is(activePartyIndex, explorePartyCache.activeIndex) && walkExplorePartySnap(partyMembers, explorePartyCache.snap, null);
+      reusableSlices.party = partyHit ? explorePartyCache.party! : undefined;
+      reusableSlices.relics = relicCache.relics!;
+      reusableSlices.synergyEval = relicCache.synergyEval;
+      reusableSlices.relicSynergies = relicCache.synergies;
+      reusableSlices.evalIndex = relicCache.evalIndex;
+
       const nextVm = projectWithIndex(
         state,
         index,
@@ -13865,12 +14274,15 @@ export function createLiveViewModelSource(
         currentMeta,
         terminalBattleEnemies,
         lastPactPartyUnchanged,
-        { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
+        reusableSlices,
       );
       if (canCacheParty && !partyHit) {
-        const s: unknown[] = []; walkExplorePartySnap(partyMembers, null, s);
-        explorePartyCache.party = nextVm.party; explorePartyCache.snap = s;
-        explorePartyCache.activeIndex = activePartyIndex; explorePartyCache.relicsVersion = relicCache.version;
+        const captured = captureExplorePartySnap(partyMembers, index);
+        explorePartyCache.party = nextVm.party;
+        explorePartyCache.snap = captured.snap;
+        explorePartyCache.allSpeciesInIndex = captured.allSpeciesInIndex;
+        explorePartyCache.activeIndex = activePartyIndex;
+        explorePartyCache.relicsVersion = relicCache.version;
         explorePartyCache.indexRef = index;
       }
       lastVmStateRef = state;
