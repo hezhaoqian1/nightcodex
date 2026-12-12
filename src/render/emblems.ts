@@ -2254,11 +2254,12 @@ function renderStatusGlyphVector(
   size: number,
   primary: string,
   lw: number,
-  _monochrome: boolean,
-  _hasCustomColor: boolean,
+  monochrome: boolean,
+  hasCustomColor: boolean,
 ): void {
   const r = size * 0.42;
   const isMicro = size <= 16;
+  const useLayeredDepth = !monochrome && !hasCustomColor && size >= 24;
 
   ctx.save();
   try {
@@ -2269,23 +2270,73 @@ function renderStatusGlyphVector(
         writeLineCapSafe(ctx, 'square');
         writeLineJoinSafe(ctx, 'miter');
 
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.moveTo(0, -1.08 * r);
+          ctx.lineTo(0.90 * r, -0.54 * r);
+          ctx.lineTo(0.84 * r, 0.40 * r);
+          ctx.lineTo(0, 1.08 * r);
+          ctx.lineTo(-0.84 * r, 0.40 * r);
+          ctx.lineTo(-0.90 * r, -0.54 * r);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.82 * r);
+          ctx.lineTo(0.64 * r, -0.38 * r);
+          ctx.lineTo(0.58 * r, 0.28 * r);
+          ctx.lineTo(0, 0.80 * r);
+          ctx.lineTo(-0.58 * r, 0.28 * r);
+          ctx.lineTo(-0.64 * r, -0.38 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        const upperShoulderX = (isMicro ? 0.84 : 0.76) * r;
+        const upperShoulderY = (isMicro ? -0.48 : -0.46) * r;
+        const lowerWaistX = (isMicro ? 0.78 : 0.70) * r;
+        const lowerWaistY = (isMicro ? 0.36 : 0.34) * r;
+
         ctx.beginPath();
         ctx.moveTo(0, -0.94 * r);
-        ctx.lineTo(0.76 * r, -0.46 * r);
-        ctx.lineTo(0.70 * r, 0.34 * r);
+        ctx.lineTo(upperShoulderX, upperShoulderY);
+        ctx.lineTo(lowerWaistX, lowerWaistY);
         ctx.lineTo(0, 0.94 * r);
-        ctx.lineTo(-0.70 * r, 0.34 * r);
-        ctx.lineTo(-0.76 * r, -0.46 * r);
+        ctx.lineTo(-lowerWaistX, lowerWaistY);
+        ctx.lineTo(-upperShoulderX, upperShoulderY);
         ctx.closePath();
         ctx.stroke();
 
-        // Central ward ridge
+        // Central ward ridge (butt cap & crisp negative-space clearance at <= 16px)
         ctx.lineWidth =
           size < 12 ? Math.max(0.88, lw * 0.88) : Math.max(1.3, lw * 0.88);
-        ctx.beginPath();
-        ctx.moveTo(0, -0.42 * r);
-        ctx.lineTo(0, 0.44 * r);
-        ctx.stroke();
+        if (isMicro) {
+          writeLineCapSafe(ctx, 'butt');
+          ctx.beginPath();
+          ctx.moveTo(0, -0.35 * r);
+          ctx.lineTo(0, 0.35 * r);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(0, -0.42 * r);
+          ctx.lineTo(0, 0.44 * r);
+          ctx.stroke();
+        }
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_JADE_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.40 * r);
+          ctx.lineTo(0.11 * r, -0.06 * r);
+          ctx.lineTo(0, 0.36 * r);
+          ctx.lineTo(-0.11 * r, -0.06 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
@@ -2293,6 +2344,19 @@ function renderStatusGlyphVector(
         // Fractured hollow circle with downward crack chevron.
         writeLineCapSafe(ctx, 'butt');
         writeLineJoinSafe(ctx, 'miter');
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.08 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 0.68 * r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
 
         const ringR = (isMicro ? 0.90 : 0.86) * r;
         // Left fractured arc
@@ -2323,11 +2387,38 @@ function renderStatusGlyphVector(
           ctx.lineTo(0.40 * r, -0.14 * r);
           ctx.stroke();
         }
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_IVORY_GLINT;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, -0.30 * r, 0.14 * r, 0.16 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'hostility': {
         // Sharp upward dual-fang / spiked crest (wide open V-cleft at <= 16px so fangs never blur shut).
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceChamferedSealPlate(ctx, 1.08 * r, 0.26 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(-0.78 * r, 0.30 * r);
+          ctx.lineTo(-0.54 * r, -0.78 * r);
+          ctx.lineTo(0, -0.10 * r);
+          ctx.lineTo(0.54 * r, -0.78 * r);
+          ctx.lineTo(0.78 * r, 0.30 * r);
+          ctx.lineTo(0, 0.78 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
         ctx.beginPath();
         if (isMicro) {
           ctx.moveTo(-0.68 * r, -0.94 * r);
@@ -2354,52 +2445,181 @@ function renderStatusGlyphVector(
         }
         ctx.closePath();
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          for (const dir of SIGN_PAIR) {
+            ctx.moveTo(dir * 0.50 * r, -0.62 * r);
+            ctx.lineTo(dir * 0.62 * r, 0.16 * r);
+            ctx.lineTo(dir * 0.36 * r, 0.42 * r);
+            ctx.lineTo(dir * 0.38 * r, 0.06 * r);
+            ctx.closePath();
+          }
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'charge': {
         // Geometric vertical lantern bolt / stacked twin diamonds (wider waist separation at <= 16px).
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0, 0.96 * r, 1.08 * r);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0, 0.68 * r, 0.88 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
         const offsetY = (isMicro ? 0.56 : 0.52) * r;
         const halfH = (isMicro ? 0.41 : 0.44) * r;
         ctx.beginPath();
         traceDiamond(ctx, 0, -offsetY, 0.48 * r, halfH);
         traceDiamond(ctx, 0, offsetY, 0.48 * r, halfH);
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_IVORY_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -offsetY - 0.28 * r);
+          ctx.lineTo(0.18 * r, -offsetY - 0.02 * r);
+          ctx.lineTo(0, -offsetY + 0.18 * r);
+          ctx.lineTo(-0.22 * r, -offsetY - 0.02 * r);
+          ctx.closePath();
+          ctx.moveTo(0, offsetY - 0.28 * r);
+          ctx.lineTo(0.18 * r, offsetY - 0.02 * r);
+          ctx.lineTo(0, offsetY + 0.18 * r);
+          ctx.lineTo(-0.22 * r, offsetY - 0.02 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'ally': {
         // Upward solid jade chevron inside a complete ring.
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.08 * r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.arc(0, 0, 0.72 * r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        const ringR = (isMicro ? 0.95 : 0.90) * r;
         ctx.beginPath();
-        ctx.arc(0, 0, 0.90 * r, 0, Math.PI * 2);
+        ctx.arc(0, 0, ringR, 0, Math.PI * 2);
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.moveTo(0, -0.52 * r);
-        ctx.lineTo(0.52 * r, 0.24 * r);
-        ctx.lineTo(0.34 * r, 0.44 * r);
-        ctx.lineTo(0, 0.02 * r);
-        ctx.lineTo(-0.34 * r, 0.44 * r);
-        ctx.lineTo(-0.52 * r, 0.24 * r);
+        if (isMicro) {
+          ctx.moveTo(0, -0.48 * r);
+          ctx.lineTo(0.47 * r, 0.20 * r);
+          ctx.lineTo(0.30 * r, 0.38 * r);
+          ctx.lineTo(0, 0);
+          ctx.lineTo(-0.30 * r, 0.38 * r);
+          ctx.lineTo(-0.47 * r, 0.20 * r);
+        } else {
+          ctx.moveTo(0, -0.52 * r);
+          ctx.lineTo(0.52 * r, 0.24 * r);
+          ctx.lineTo(0.34 * r, 0.44 * r);
+          ctx.lineTo(0, 0.02 * r);
+          ctx.lineTo(-0.34 * r, 0.44 * r);
+          ctx.lineTo(-0.52 * r, 0.24 * r);
+        }
         ctx.closePath();
         ctx.fill();
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_JADE_GLINT;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.40 * r);
+          ctx.lineTo(0.36 * r, 0.14 * r);
+          ctx.lineTo(0.28 * r, 0.24 * r);
+          ctx.lineTo(0, -0.14 * r);
+          ctx.lineTo(-0.28 * r, 0.24 * r);
+          ctx.lineTo(-0.36 * r, 0.14 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 
       case 'foe': {
-        // Downward hollow notched triangle.
-        writeLineCapSafe(ctx, 'square');
-        writeLineJoinSafe(ctx, 'miter');
+        // Downward hollow notched triangle (opened V-notch & round join at <= 16px so notch never blurs shut).
+        if (useLayeredDepth) {
+          ctx.fillStyle = INK_BACKING_FILL;
+          ctx.beginPath();
+          ctx.moveTo(-1.04 * r, -0.82 * r);
+          ctx.lineTo(-0.24 * r, -0.82 * r);
+          ctx.lineTo(0, -0.44 * r);
+          ctx.lineTo(0.24 * r, -0.82 * r);
+          ctx.lineTo(1.04 * r, -0.82 * r);
+          ctx.lineTo(0, 1.08 * r);
+          ctx.closePath();
+          ctx.fill();
 
-        ctx.beginPath();
-        ctx.moveTo(-0.86 * r, -0.66 * r);
-        ctx.lineTo(-0.28 * r, -0.66 * r);
-        ctx.lineTo(0, -0.24 * r);
-        ctx.lineTo(0.28 * r, -0.66 * r);
-        ctx.lineTo(0.86 * r, -0.66 * r);
-        ctx.lineTo(0, 0.88 * r);
-        ctx.closePath();
-        ctx.stroke();
+          ctx.fillStyle = INK_INNER_WASH_FILL;
+          ctx.beginPath();
+          ctx.moveTo(-0.74 * r, -0.56 * r);
+          ctx.lineTo(-0.26 * r, -0.56 * r);
+          ctx.lineTo(0, -0.16 * r);
+          ctx.lineTo(0.26 * r, -0.56 * r);
+          ctx.lineTo(0.74 * r, -0.56 * r);
+          ctx.lineTo(0, 0.76 * r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        if (isMicro) {
+          writeLineCapSafe(ctx, 'round');
+          writeLineJoinSafe(ctx, 'round');
+          ctx.lineWidth =
+            size < 12 ? Math.max(0.90, lw * 0.86) : Math.max(1.25, lw * 0.86);
+          ctx.beginPath();
+          ctx.moveTo(-0.94 * r, -0.74 * r);
+          ctx.lineTo(-0.38 * r, -0.74 * r);
+          ctx.lineTo(0, -0.34 * r);
+          ctx.lineTo(0.38 * r, -0.74 * r);
+          ctx.lineTo(0.94 * r, -0.74 * r);
+          ctx.lineTo(0, 0.92 * r);
+          ctx.closePath();
+          ctx.stroke();
+        } else {
+          writeLineCapSafe(ctx, 'square');
+          writeLineJoinSafe(ctx, 'miter');
+          ctx.beginPath();
+          ctx.moveTo(-0.86 * r, -0.66 * r);
+          ctx.lineTo(-0.28 * r, -0.66 * r);
+          ctx.lineTo(0, -0.24 * r);
+          ctx.lineTo(0.28 * r, -0.66 * r);
+          ctx.lineTo(0.86 * r, -0.66 * r);
+          ctx.lineTo(0, 0.88 * r);
+          ctx.closePath();
+          ctx.stroke();
+        }
+
+        if (useLayeredDepth) {
+          ctx.fillStyle = SPECULAR_AMBER_GLINT;
+          ctx.beginPath();
+          ctx.arc(0, -0.70 * r, Math.max(0.95, 0.12 * r), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
         break;
       }
 

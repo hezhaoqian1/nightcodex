@@ -569,8 +569,8 @@ describe('Commit 164 [WORLD-VIS-2F-BRAZIER-IDLE] — 2F unlit stele brazier cool
     expect(haloT0?.alpha ?? 0).toBeLessThan(haloT72?.alpha ?? 0);
     expect(haloTrough?.radius ?? 0).toBeLessThan(haloT0?.radius ?? 0);
     expect(haloT0?.radius ?? 0).toBeLessThan(haloT72?.radius ?? 0);
-    // Restrained alpha envelope (<= 0.14 so Machado Protanopia CR(foeOchre) stays >= 4.5:1)
-    expect(haloT72?.alpha ?? 1).toBeLessThanOrEqual(0.14);
+    // Restrained alpha envelope (<= 0.05 co-budgeted with 2F mist + vignette so 3-layer Machado Protanopia CR(foeOchre) stays >= 4.5:1)
+    expect(haloT72?.alpha ?? 1).toBeLessThanOrEqual(0.05);
 
     // Outer fine beckoning contour arcs (exact twin symmetric partial arcs outside opaque pedestal)
     const getOuterArcs = (rec: RecordingCtxHandle): RecordedOp[] =>

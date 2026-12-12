@@ -2974,6 +2974,7 @@ export function mountHud(
   let pendingSynergyOverflowRafId: number | null = null;
   let needsSynergyOverflowSync = false;
   let needsRelicOverflowSync = false;
+  let needsDownsideLedgerOverflowSync = false;
   let lastRelicListWasUnmeasured = false;
   let hasRenderedMinimap = false;
   let lastMinimapFloor = -1;
@@ -5212,7 +5213,7 @@ export function mountHud(
       : synergy
         ? `synergy:${synergy.tag}|${lastRelicSynergySignature}`
         : showDownside
-          ? `downside:${lastRelicDownsideKey}`
+          ? `downside:${lastRelicDownsideKey}|${bindingBar.hidden ? 'e' : 'b'}`
           : '';
     if (
       nextContentKey !== '' &&
@@ -5329,7 +5330,7 @@ export function mountHud(
       popDownsideLedgerList.replaceChildren(...ledgerItems);
       popDownsideTag.textContent = '▼ 累计代价';
       popDownsideDesc.textContent = summaryParts.join('；');
-      popChargeInfo.textContent = `已生效双刃遗物：${count} 件`;
+      popChargeInfo.textContent = formatDownsideLedgerChargeInfo(count, count >= 7);
       popStateInfo.textContent = '按 [Esc] 或点击别处关闭';
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
@@ -5343,8 +5344,11 @@ export function mountHud(
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = true;
       lastRenderedRelicPopoverContentKey = nextContentKey;
+      scheduleDownsideLedgerOverflowSync();
       return;
     }
+
+    needsDownsideLedgerOverflowSync = false;
 
     popUpsideRow.hidden = false;
     popDownsideRow.hidden = false;
@@ -5385,6 +5389,7 @@ export function mountHud(
   function cancelPendingSynergyOverflowRaf(): void {
     needsSynergyOverflowSync = false;
     needsRelicOverflowSync = false;
+    needsDownsideLedgerOverflowSync = false;
     const rafId = pendingSynergyOverflowRafId;
     pendingSynergyOverflowRafId = null;
     if (rafId !== null) {
@@ -5445,13 +5450,13 @@ export function mountHud(
           ? `共鸣条右侧还有 ${safeHiddenCount} 项已激活共鸣未显示，向右横滚查看全部`
           : '共鸣条右侧仍有已激活共鸣，向右横滚查看全部';
       synergyOverflowCue.title = tip;
-      synergyOverflowCue.setAttribute('aria-label', tip);
+      synergyOverflowCue.setAttribute?.('aria-label', tip);
       synergyOverflowCue.hidden = false;
     } else {
       synergyOverflowCue.hidden = true;
       synergyOverflowCue.textContent = '';
       synergyOverflowCue.title = '';
-      synergyOverflowCue.removeAttribute('aria-label');
+      synergyOverflowCue.removeAttribute?.('aria-label');
     }
   }
 
@@ -5460,7 +5465,7 @@ export function mountHud(
       return;
     }
     needsSynergyOverflowSync = false;
-    if (!needsRelicOverflowSync) {
+    if (!needsRelicOverflowSync && !needsDownsideLedgerOverflowSync) {
       cancelPendingSynergyOverflowRaf();
     }
     if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
@@ -5580,22 +5585,99 @@ export function mountHud(
     commitSynergyOverflowDom(hasRightOverflow, hiddenCount);
   }
 
+  function formatDownsideLedgerChargeInfo(count: number, scrollable: boolean): string {
+    return scrollable ? `已生效双刃遗物：${count} 件 · 可上下滚` : `已生效双刃遗物：${count} 件`;
+  }
+
+  function measureDownsideLedgerOverflow(): boolean | undefined {
+    if (
+      destroyed ||
+      !lastRenderedDownsideLedger ||
+      relicPopover.hidden ||
+      popDownsideLedgerList.hidden
+    ) {
+      return undefined;
+    }
+    const rawScrollH = popDownsideLedgerList.scrollHeight;
+    const rawClientH = popDownsideLedgerList.clientHeight;
+    const scrollH = typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+    const clientH = typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+    if (scrollH === 0 && clientH === 0) {
+      return currentActiveDownsides.length >= 7;
+    }
+    return scrollH - clientH > 2;
+  }
+
+  function applyDownsideLedgerOverflow(scrollable: boolean): void {
+    if (
+      destroyed ||
+      !lastRenderedDownsideLedger ||
+      relicPopover.hidden ||
+      popDownsideLedgerList.hidden
+    ) {
+      return;
+    }
+    const nextText = formatDownsideLedgerChargeInfo(currentActiveDownsides.length, scrollable);
+    if (popChargeInfo.textContent !== nextText) {
+      popChargeInfo.textContent = nextText;
+    }
+  }
+
+  function scheduleDownsideLedgerOverflowSync(): void {
+    if (destroyed || !lastRenderedDownsideLedger || relicPopover.hidden) {
+      needsDownsideLedgerOverflowSync = false;
+      return;
+    }
+    const canDefer =
+      typeof window !== 'undefined' &&
+      window !== null &&
+      typeof window.requestAnimationFrame === 'function';
+    if (!canDefer) {
+      const measured = measureDownsideLedgerOverflow();
+      if (measured !== undefined) {
+        applyDownsideLedgerOverflow(measured);
+      }
+      return;
+    }
+    needsDownsideLedgerOverflowSync = true;
+    scheduleCoalescedOverflowRaf();
+  }
+
+  function setBindingBarHidden(nextHidden: boolean): void {
+    if (bindingBar.hidden === nextHidden) {
+      return;
+    }
+    bindingBar.hidden = nextHidden;
+    if (lastRenderedDownsideLedger && !relicPopover.hidden) {
+      lastRenderedRelicPopoverContentKey = '';
+      scheduleDownsideLedgerOverflowSync();
+    }
+  }
+
   function flushCoalescedOverflowRaf(): void {
     pendingSynergyOverflowRafId = null;
     const runSynergy = needsSynergyOverflowSync;
     const runRelic = needsRelicOverflowSync;
+    const runDownsideLedger = needsDownsideLedgerOverflowSync;
     needsSynergyOverflowSync = false;
     needsRelicOverflowSync = false;
+    needsDownsideLedgerOverflowSync = false;
     if (destroyed) {
       return;
     }
-    // Pure read phase for relic overflow BEFORE any class write so coalesced rAF never triggers Write -> Sync-Read
+    // Pure read phase for relic & downside-ledger overflow BEFORE any DOM write so coalesced rAF never triggers Write -> Sync-Read
     const premeasuredRelic = runRelic ? measureRelicListOverflow() : undefined;
+    const premeasuredDownsideScrollable = runDownsideLedger
+      ? measureDownsideLedgerOverflow()
+      : undefined;
     if (runSynergy) {
       syncSynergyStripOverflow();
     }
     if (premeasuredRelic !== undefined) {
       applyRelicListOverflow(premeasuredRelic);
+    }
+    if (premeasuredDownsideScrollable !== undefined) {
+      applyDownsideLedgerOverflow(premeasuredDownsideScrollable);
     }
   }
 
@@ -6418,9 +6500,7 @@ export function mountHud(
       ) {
         return;
       }
-      if (!bindingBar.hidden) {
-        bindingBar.hidden = true;
-      }
+      setBindingBarHidden(true);
       currentActiveSkills = EMPTY_SKILLS;
       currentActiveAllyElement = null;
       currentBattleLivingFoeCount = 0;
@@ -6498,9 +6578,7 @@ export function mountHud(
       lastBattleTargetKey !== '' && lastBattleTargetKey !== nextBattleTargetKey;
     lastBattleTargetKey = nextBattleTargetKey;
 
-    if (bindingBar.hidden) {
-      bindingBar.hidden = false;
-    }
+    setBindingBarHidden(false);
     const foesList = Array.isArray(battle.foes) ? battle.foes : [];
     const alliesList = Array.isArray(battle.allies) ? battle.allies : [];
     const activeSkillsList = Array.isArray(battle.activeSkills) ? battle.activeSkills : null;
@@ -8006,6 +8084,10 @@ export function mountHud(
         premeasuredRelicOverflow = measureRelicListOverflow();
       }
     }
+    const premeasuredDownsideScrollable =
+      lastRenderedDownsideLedger && !relicPopover.hidden && !popDownsideLedgerList.hidden
+        ? measureDownsideLedgerOverflow()
+        : undefined;
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
       if (isSynergyStripAncestorHidden()) {
         lastSynergyStripWasUnmeasured = true;
@@ -8015,6 +8097,9 @@ export function mountHud(
     }
     if (premeasuredRelicOverflow !== undefined) {
       applyRelicListOverflow(premeasuredRelicOverflow);
+    }
+    if (premeasuredDownsideScrollable !== undefined) {
+      applyDownsideLedgerOverflow(premeasuredDownsideScrollable);
     }
     if (dpr !== lastRenderedDpr) {
       lastRenderedDpr = dpr;
@@ -8079,6 +8164,8 @@ export function mountHud(
       !relicList.hidden &&
       !relicAncestorHidden;
     const partyPopoverNeedsReanchor = inspectedPartySlot !== null;
+    const downsideLedgerNeedsOverflowCheck =
+      lastRenderedDownsideLedger && !relicPopover.hidden && !popDownsideLedgerList.hidden;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     const dprChanged = dpr !== lastRenderedDpr;
@@ -8092,7 +8179,8 @@ export function mountHud(
       !minimapNeedsResize &&
       !synergyNeedsOverflowCheck &&
       !relicNeedsOverflowCheck &&
-      !partyPopoverNeedsReanchor
+      !partyPopoverNeedsReanchor &&
+      !downsideLedgerNeedsOverflowCheck
     ) {
       return;
     }
@@ -8101,6 +8189,7 @@ export function mountHud(
       !synergyNeedsOverflowCheck &&
       !relicNeedsOverflowCheck &&
       !partyPopoverNeedsReanchor &&
+      !downsideLedgerNeedsOverflowCheck &&
       (lastDungeonView === null || minimapPanel.hidden)
     ) {
       hasRenderedMinimap = false;
@@ -8233,9 +8322,7 @@ export function mountHud(
     }
 
     if (hudAlpha <= 0.01) {
-      if (!bindingBar.hidden) {
-        bindingBar.hidden = true;
-      }
+      setBindingBarHidden(true);
       if (bindingBar.style.opacity !== '') {
         bindingBar.style.opacity = '';
       }
@@ -8257,9 +8344,7 @@ export function mountHud(
     } else if (hudAlpha < 1) {
       const alphaStr = hudAlpha.toFixed(3);
       const wantBindingHidden = !lastBindingBaseVisible;
-      if (bindingBar.hidden !== wantBindingHidden) {
-        bindingBar.hidden = wantBindingHidden;
-      }
+      setBindingBarHidden(wantBindingHidden);
       if (!bindingBar.hidden) {
         if (bindingBar.style.opacity !== alphaStr) {
           bindingBar.style.opacity = alphaStr;
@@ -8298,9 +8383,7 @@ export function mountHud(
       }
     } else {
       const wantBindingHidden = !lastBindingBaseVisible;
-      if (bindingBar.hidden !== wantBindingHidden) {
-        bindingBar.hidden = wantBindingHidden;
-      }
+      setBindingBarHidden(wantBindingHidden);
       if (bindingBar.style.opacity !== '') {
         bindingBar.style.opacity = '';
       }
