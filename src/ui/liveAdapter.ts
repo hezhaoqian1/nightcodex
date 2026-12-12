@@ -4088,6 +4088,9 @@ function simulateUnitSwitchIncoming(
       if (stacks <= 0) {
         return;
       }
+      const prevStacks = enemy.statuses.get(statusId) ?? 0;
+      addStatusToMap(enemy.statuses, statusId, stacks);
+      const nextStacks = enemy.statuses.get(statusId) ?? 0;
       if (
         (statusId === 'weakness' || statusId === 'charge_lock') &&
         simBossCharge !== null &&
@@ -4097,11 +4100,10 @@ function simulateUnitSwitchIncoming(
       ) {
         if (statusId === 'weakness') {
           bossWeaknessAttemptedDuringTurn = true;
-        } else {
+        } else if (nextStacks > prevStacks) {
           bossChargeLockAttemptedDuringTurn = true;
         }
       }
-      addStatusToMap(enemy.statuses, statusId, stacks);
     };
 
     const resolveSimBossThresholdHp = (
@@ -6556,7 +6558,9 @@ function simulateUnitSwitchIncoming(
       const prevFront = simFrontIdx;
       if (activeFainted || (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0)) {
         promoteFrontIfFainted();
-        effectiveLegacyBroken = legacyBroken.map((idx) => (idx === prevFront ? simFrontIdx : idx));
+        effectiveLegacyBroken = Array.from(
+          new Set(legacyBroken.map((idx) => (idx === prevFront ? simFrontIdx : idx))),
+        );
       }
 
       const brokenForCascade = simEnemy.hp > 0 ? effectiveLegacyBroken : [];
@@ -7487,8 +7491,8 @@ function simulateUnitSwitchIncoming(
         const prevUltActiveIdx = simFrontIdx;
         if (ultActiveFainted || (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0)) {
           promoteFrontIfFainted();
-          effectiveUltBroken = ultBrokenTargetIndices.map((idx) =>
-            idx === prevUltActiveIdx ? simFrontIdx : idx,
+          effectiveUltBroken = Array.from(
+            new Set(ultBrokenTargetIndices.map((idx) => (idx === prevUltActiveIdx ? simFrontIdx : idx))),
           );
         }
 
@@ -12433,6 +12437,188 @@ function formatLatestWhisper(
         return `${prefix}${leadingSpecials}${phaseHeadline}${summonClause}${trailingSpecials}！`;
       }
       return `${prefix}${leadingSpecials}${phaseHeadline}${trailingSpecials}！`;
+    }
+  }
+  if (state.phase === 'gameover') {
+    let latestInterruptEv:
+      | Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }>
+      | undefined;
+    let latestInterruptIdx = -1;
+    for (let i = lastEvents.length - 1; i >= 0; i -= 1) {
+      const candidate = lastEvents[i];
+      if (isRecord(candidate) && candidate.type === 'boss_charge_interrupted') {
+        latestInterruptEv = candidate;
+        latestInterruptIdx = i;
+        break;
+      }
+    }
+    if (latestInterruptEv !== undefined) {
+      let phaseBeforeInterrupt:
+        | Extract<SimEvent, { readonly type: 'boss_phase_changed' }>
+        | undefined;
+      let phaseAfterInterrupt:
+        | Extract<SimEvent, { readonly type: 'boss_phase_changed' }>
+        | undefined;
+      let prePhaseCount = 0;
+      let chargeStartedSincePrePhase = false;
+      for (let i = 0; i < lastEvents.length; i += 1) {
+        const candidate = lastEvents[i];
+        if (!isRecord(candidate)) {
+          continue;
+        }
+        if (candidate.type === 'boss_phase_changed') {
+          if (i < latestInterruptIdx) {
+            phaseBeforeInterrupt = candidate;
+            prePhaseCount += 1;
+            chargeStartedSincePrePhase = false;
+          } else if (phaseAfterInterrupt === undefined) {
+            phaseAfterInterrupt = candidate;
+          }
+        } else if (
+          candidate.type === 'boss_charge_started' &&
+          i < latestInterruptIdx &&
+          prePhaseCount > 0
+        ) {
+          chargeStartedSincePrePhase = true;
+        }
+      }
+      const phaseEvForInterrupt = phaseBeforeInterrupt ?? phaseAfterInterrupt;
+      const interruptArchId: BossArchetypeId =
+        phaseEvForInterrupt?.archetypeId ??
+        (latestInterruptEv.ultimateId === 'abyss_fume_cataclysm'
+          ? 'f5_abyss_fume'
+          : latestInterruptEv.ultimateId === 'brazier_cataclysm'
+            ? 'f5_warden_brazier'
+            : latestInterruptEv.ultimateId === 'fume_blight'
+              ? 'f3_fume'
+              : latestInterruptEv.ultimateId === 'kiln_inferno'
+                ? 'f3_kiln'
+                : 'f3_abyss');
+      const interruptUsePreToPhase =
+        phaseBeforeInterrupt !== undefined &&
+        (chargeStartedSincePrePhase || prePhaseCount >= 2 || phaseAfterInterrupt !== undefined);
+      const interruptPhase: 1 | 2 | 3 =
+        latestInterruptEv.phase ??
+        (interruptUsePreToPhase ? phaseBeforeInterrupt?.toPhase : phaseBeforeInterrupt?.fromPhase) ??
+        phaseAfterInterrupt?.fromPhase ??
+        1;
+      const interruptedUltName = getBossPresentationMeta(
+        interruptArchId,
+        interruptPhase,
+        latestInterruptEv.ultimateId,
+      ).ultimateName;
+
+      const partyUidSet = new Set<string>();
+      const partyMembers = isRecord(state.party) && Array.isArray(state.party.members)
+        ? state.party.members
+        : [];
+      for (const member of partyMembers) {
+        if (isRecord(member) && isNonEmptyUid(member.uid)) {
+          partyUidSet.add(member.uid);
+        }
+      }
+      for (const candidate of lastEvents) {
+        if (
+          isRecord(candidate) &&
+          candidate.type === 'unit_fainted' &&
+          candidate.side === 'player' &&
+          isNonEmptyUid(candidate.uid)
+        ) {
+          partyUidSet.add(candidate.uid);
+        }
+      }
+
+      const findLatestPhaseBefore = (
+        uptoExclusive: number,
+      ): Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined => {
+        for (let j = uptoExclusive - 1; j >= 0; j -= 1) {
+          const candidate = lastEvents[j];
+          if (isRecord(candidate) && candidate.type === 'boss_phase_changed') {
+            return candidate;
+          }
+        }
+        return undefined;
+      };
+
+      for (let i = lastEvents.length - 1; i > latestInterruptIdx; i -= 1) {
+        const ev = lastEvents[i];
+        if (!isRecord(ev)) {
+          continue;
+        }
+        if (ev.type === 'boss_ultimate_unleashed') {
+          const latestPhaseBeforeUlt = findLatestPhaseBefore(i);
+          const ultArchId: BossArchetypeId =
+            latestPhaseBeforeUlt?.archetypeId ??
+            phaseEvForInterrupt?.archetypeId ??
+            (ev.ultimateId === 'abyss_fume_cataclysm'
+              ? 'f5_abyss_fume'
+              : ev.ultimateId === 'brazier_cataclysm'
+                ? 'f5_warden_brazier'
+                : ev.ultimateId === 'fume_blight'
+                  ? 'f3_fume'
+                  : ev.ultimateId === 'kiln_inferno'
+                    ? 'f3_kiln'
+                    : 'f3_abyss');
+          const ultPhase: 1 | 2 | 3 =
+            ev.phase ??
+            latestPhaseBeforeUlt?.toPhase ??
+            (ev.ultimateId === 'abyss_fume_cataclysm'
+              ? ev.element === 'wood'
+                ? 3
+                : ev.element === 'water'
+                  ? 2
+                  : 1
+              : ev.ultimateId === 'brazier_cataclysm'
+                ? ev.element === 'earth'
+                  ? 3
+                  : ev.element === 'fire'
+                    ? 2
+                    : 1
+                : ev.ultimateId === 'fume_blight' && (ev.targetRow === 'all' || ev.targetsHit > 1)
+                  ? 2
+                  : 1);
+          const ultName = getBossPresentationMeta(
+            ultArchId,
+            ultPhase,
+            ev.ultimateId,
+            ev.element,
+          ).ultimateName;
+          const safeUltDmg = safeNonNegInt(ev.totalDamage, 0);
+          return `${prefix}虽断「${interruptedUltName}」，终遭首领倾泻绝技「${ultName}」${safeUltDmg}伤 · 全队力竭`;
+        }
+        if (
+          ev.type === 'attack_resolved' &&
+          safeNonNegInt(ev.damage, 0) > 0 &&
+          partyUidSet.size > 0 &&
+          isNonEmptyUid(ev.targetUid) &&
+          partyUidSet.has(ev.targetUid)
+        ) {
+          const safeDmg = safeNonNegInt(ev.damage, 0);
+          const latestPhaseBeforeAttack = findLatestPhaseBefore(i);
+          const attackBossPhase = latestPhaseBeforeAttack?.toPhase ?? interruptPhase;
+          const skillName =
+            resolveBossUltimateDisplayName(ev.skillId, attackBossPhase) ??
+            resolveSkillDisplayName(ev.skillId, index);
+          return `${prefix}虽断「${interruptedUltName}」，仍遭「${skillName}」${safeDmg}伤 · 全队力竭`;
+        }
+        if (
+          ev.type === 'status_damage' &&
+          safeNonNegInt(ev.damage, 0) > 0 &&
+          partyUidSet.size > 0 &&
+          isNonEmptyUid(ev.targetUid) &&
+          partyUidSet.has(ev.targetUid)
+        ) {
+          const safeDmg = safeNonNegInt(ev.damage, 0);
+          const dotLabel = ev.statusId === 'corrode' ? '蚀毒侵蚀' : '残薪燃血反噬';
+          return `${prefix}虽断「${interruptedUltName}」，仍遭${dotLabel} ${safeDmg}伤 · 全队力竭`;
+        }
+      }
+
+      const fallbackCause = resolveDeathCauseLabel(state, index);
+      if (fallbackCause !== null && fallbackCause !== '全队力竭') {
+        return `${prefix}虽断「${interruptedUltName}」，终因${fallbackCause} · 全队力竭`;
+      }
+      return `${prefix}虽断「${interruptedUltName}」，难挽败局 · 全队力竭`;
     }
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
