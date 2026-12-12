@@ -2278,6 +2278,49 @@ describe('[W13-5] Full CONTENT_PACK end-to-end parity & static source redline au
     expect(fallbackFirstUnlockedDiffView.difficultyOptions?.find((d) => d.id === 'abyssal')?.selected).toBe(true);
     expect(fallbackFirstUnlockedDiffView.difficultyOptions?.filter((d) => d.selected).length).toBe(1);
     assertViewSanitized(fallbackFirstUnlockedDiffView, 'a63ecdd9 Part 2 #2 difficulty fallback sync');
+
+    // 5. [a052f519 P2-2] Direct buildBaseCampView deduplicates duplicate relic & difficulty IDs so single-selection invariant never breaks
+    const dupDirectView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: freshMeta,
+      startingRelicOptions: [
+        unlockedRelicA,
+        { ...unlockedRelicA, name: '重复夜巡竹灯', selected: true },
+        unlockedRelicB,
+      ],
+      selectedStartingRelicId: 'relic_night_lantern',
+      difficultyOptions: [
+        {
+          id: 'standard',
+          name: '常规夜行',
+          description: '标准难度',
+          badgeLabel: null,
+          unlocked: true,
+          selected: false,
+          conditionLabel: '默认已解锁',
+          progressLabel: null,
+        },
+        {
+          id: 'standard',
+          name: '重复常规夜行',
+          description: '重复项',
+          badgeLabel: null,
+          unlocked: true,
+          selected: true,
+          conditionLabel: '默认已解锁',
+          progressLabel: null,
+        },
+      ],
+      selectedDifficultyId: 'standard',
+    });
+    expect(dupDirectView.startingRelicOptions?.map((r) => r.id)).toEqual([
+      'relic_night_lantern',
+      'relic_vermilion_cord',
+    ]);
+    expect(dupDirectView.startingRelicOptions?.filter((r) => r.selected).length).toBe(1);
+    expect(dupDirectView.difficultyOptions?.map((d) => d.id)).toEqual(['standard']);
+    expect(dupDirectView.difficultyOptions?.filter((d) => d.selected).length).toBe(1);
+    assertViewSanitized(dupDirectView, 'a052f519 P2-2 duplicate direct option id dedupe');
   });
 
   it('passes all static source redlines and exports bounded scan constants in src/ui/baseCampView.ts', () => {

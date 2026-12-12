@@ -853,6 +853,7 @@ function sanitizeStartingRelicOptions(raw: unknown): readonly BaseCampRelicOptio
     return [];
   }
   const out: BaseCampRelicOptionView[] = [];
+  const seenIds = new Set<string>();
   const limit = Math.min(raw.length, MAX_RELICS_SCAN);
   for (let i = 0; i < limit; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(raw, i)) {
@@ -863,9 +864,10 @@ function sanitizeStartingRelicOptions(raw: unknown): readonly BaseCampRelicOptio
       continue;
     }
     const id = readOwnSanitizedString(item, 'id');
-    if (id.length === 0 || isUnsafeKey(id)) {
+    if (id.length === 0 || isUnsafeKey(id) || seenIds.has(id)) {
       continue;
     }
+    seenIds.add(id);
     const rawProgress = getOwnProp(item, 'progressLabel');
     const cleanedProgress =
       typeof rawProgress === 'string' ? sanitizeControlChars(rawProgress).trim() : '';
@@ -889,6 +891,7 @@ function sanitizeDifficultyOptions(raw: unknown): readonly BaseCampDifficultyOpt
     return [];
   }
   const out: BaseCampDifficultyOptionView[] = [];
+  const seenIds = new Set<string>();
   const limit = Math.min(raw.length, MAX_DIFFICULTY_SCAN);
   for (let i = 0; i < limit; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(raw, i)) {
@@ -899,9 +902,10 @@ function sanitizeDifficultyOptions(raw: unknown): readonly BaseCampDifficultyOpt
       continue;
     }
     const id = readOwnSanitizedString(item, 'id');
-    if (id.length === 0 || isUnsafeKey(id)) {
+    if (id.length === 0 || isUnsafeKey(id) || seenIds.has(id)) {
       continue;
     }
+    seenIds.add(id);
     const rawBadge = getOwnProp(item, 'badgeLabel');
     const cleanedBadge = typeof rawBadge === 'string' ? sanitizeControlChars(rawBadge).trim() : '';
     const rawProgress = getOwnProp(item, 'progressLabel');
