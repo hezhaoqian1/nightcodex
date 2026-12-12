@@ -5819,5 +5819,264 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(rE.real.enemies[0]!.charge).toBe(rE.sim.enemies[0]!.charge);
       expect(rE.real.frameHash).toBe(rE.sim.frameHash);
     });
+
+    it('[Q10o-1..4] closes all 4 Post-Q10n deep-audit regressions: depth-2 on_hit poisoning, cascading on_break shield drop, echo_discharge masking non-damage player calm_hostility, and echo_discharge false enemy on_hit', () => {
+      const enterReal = (
+        pack: ReturnType<typeof buildContentPack>,
+        starters: readonly string[],
+        enemySpeciesId: string,
+      ): { state: RunState; singlePack: ReturnType<typeof buildContentPack> } => {
+        const singlePack = {
+          ...pack,
+          encounters: [{ floorMin: 1, floorMax: 1, speciesId: enemySpeciesId, weight: 10, tier: 'common' as const }],
+        };
+        let state = createRun(10001, {
+          starterParty: starters.map((speciesId) => ({ speciesId })),
+          content: singlePack,
+          maxFloors: 1,
+        });
+        const dirs = ['up', 'right', 'down', 'left'] as const;
+        for (let stepCount = 0; stepCount < 200 && state.phase === 'explore'; stepCount += 1) {
+          const f = state.dungeon;
+          const start = f.playerPos.y * f.width + f.playerPos.x;
+          const dist = new Int32Array(f.width * f.height).fill(-1);
+          const first = new Int8Array(f.width * f.height).fill(-1);
+          const q = [start];
+          dist[start] = 0;
+          const dx = [0, 1, 0, -1];
+          const dy = [-1, 0, 1, 0];
+          for (let h = 0; h < q.length; h += 1) {
+            const c = q[h]!;
+            const cx = c % f.width;
+            const cy = Math.trunc(c / f.width);
+            for (let d = 0; d < 4; d += 1) {
+              const nx = cx + dx[d]!;
+              const ny = cy + dy[d]!;
+              if (nx < 0 || nx >= f.width || ny < 0 || ny >= f.height) continue;
+              const ni = ny * f.width + nx;
+              if (dist[ni] !== -1 || f.tiles[ni] === 'wall') continue;
+              dist[ni] = dist[c]! + 1;
+              first[ni] = first[c] === -1 ? d : first[c]!;
+              q.push(ni);
+            }
+          }
+          const enc = f.encounters.find((e) => !e.resolved && dist[e.pos.y * f.width + e.pos.x]! > 0);
+          if (enc === undefined) break;
+          state = step(state, { type: 'move', dir: dirs[first[enc.pos.y * f.width + enc.pos.x]!]! }, singlePack);
+        }
+        return { state, singlePack };
+      };
+
+      // Q10o-1 (P0): Canonical CODEX_DATASET ['seal_stele','echo_well','corrode_salt'] vs echo_knell Turn 1:
+      // depth-3 rejected on_hit MUST NOT poison onHitTriggeredThisTurn so depth-2 uni_rubble_ward fires (+7 shield, +1 weakness, pactChanceBp=3200).
+      const realPack = buildContentPack(CODEX_DATASET);
+      const q1Enter = enterReal(realPack, ['seal_stele', 'echo_well', 'corrode_salt'], 'echo_knell');
+      const q1After = step(q1Enter.state, { type: 'use_skill', skillIndex: 0 }, q1Enter.singlePack);
+      const q1RealFrame = projectRealBattleFrame(
+        q1After,
+        1,
+        q1Enter.state.battle!,
+        { type: 'use_skill', skillIndex: 0 },
+        q1Enter.state.party,
+      );
+      const q1SimTrace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['seal_stele', 'echo_well', 'corrode_salt'],
+        enemySpeciesId: 'echo_knell',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      expect(q1SimTrace.frames[1]!.party[2]!.shield).toBe(7);
+      expect(q1SimTrace.frames[1]!.enemies[0]!.weakness).toBe(1);
+      expect(q1SimTrace.frames[1]!.pactChanceBp).toBe(3200);
+      expect(q1SimTrace.frames[1]!.frameHash).toBe(q1RealFrame.frameHash);
+
+      // Q10o-2 (P1): Consecutive cascading enemy on_break (corrode_niter_flare) on promoted players must accumulate both +4 shields (= 8)
+      const frail2ShBase = CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!;
+      const pFrail0: SpeciesDef = { ...frail2ShBase, id: 'sp_q10o_p0', element: 'earth', stats: { hp: 1, atk: 1, def: 0, spd: 1 }, startingShield: 2 };
+      const pFrail1: SpeciesDef = { ...pFrail0, id: 'sp_q10o_p1' };
+      const pFrail2: SpeciesDef = { ...pFrail0, id: 'sp_q10o_p2' };
+      const eCascadeFlare: SpeciesDef = {
+        ...frail2ShBase,
+        id: 'sp_q10o_eflare',
+        element: 'earth',
+        stats: { hp: 100, atk: 20, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['seal_etch', 'corrode_niter_flare', 'corrode_spore'],
+      };
+      const dsQ2: CodexDataset = {
+        ...CODEX_DATASET,
+        species: [pFrail0, pFrail1, pFrail2, eCascadeFlare, ...CODEX_DATASET.species],
+      };
+      const packQ2 = buildContentPack(dsQ2);
+      const q2Enter = enterReal(packQ2, ['sp_q10o_p0', 'sp_q10o_p1', 'sp_q10o_p2'], 'sp_q10o_eflare');
+      const q2After = step(q2Enter.state, { type: 'use_skill', skillIndex: 0 }, q2Enter.singlePack);
+      expect(q2After.phase).toBe('gameover');
+      const q2Frame = projectRealBattleFrame(
+        q2After,
+        1,
+        q2Enter.state.battle!,
+        { type: 'use_skill', skillIndex: 0 },
+        q2Enter.state.party,
+      );
+      expect(q2Frame.enemies[0]!.shield).toBe(8);
+
+      // Q10o-3 (P1): echo_discharge finishing enemy MUST NOT mask non-damage echo_lullaby calm_hostility (-14 -> 30 -> 16)
+      const q3LastBattle = {
+        turn: 1,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        pactFactors: { chanceBp: 4000, conditionMet: true },
+        enemies: [
+          {
+            uid: 'enemy_0',
+            speciesId: 'seal_stele',
+            row: 'front' as const,
+            hp: 5,
+            maxHp: 100,
+            atk: 12,
+            def: 10,
+            spd: 8,
+            shield: 0,
+            charge: 1,
+            weakness: 0,
+            hostility: 30,
+            skillIds: ['seal_etch'],
+            statuses: [],
+          },
+        ],
+      };
+      const q3Party = {
+        activeIndex: 0,
+        members: [
+          {
+            uid: 'party_0',
+            speciesId: 'echo_well',
+            row: 'front' as const,
+            hp: 90,
+            maxHp: 90,
+            atk: 15,
+            def: 10,
+            spd: 14,
+            shield: 10,
+            charge: 2,
+            weakness: 0,
+            hostility: 0,
+            skillIds: ['echo_ripple', 'echo_lullaby', 'uni_night_tide'],
+            statuses: [],
+          },
+        ],
+      };
+      const q3State = {
+        phase: 'explore' as const,
+        battle: null,
+        floorHostility: 0,
+        party: q3Party,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'echo_discharge',
+            damage: 5,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+        ],
+      };
+      const q3Frame = projectRealBattleFrame(
+        q3State as unknown as RunState,
+        1,
+        q3LastBattle as unknown as BattleState,
+        { type: 'use_skill', skillIndex: 1 },
+        q3Party as unknown as RunState['party'],
+      );
+      expect(q3Frame.enemies[0]!.hostility).toBe(16);
+
+      // Q10o-4 (P1): echo_discharge MUST NOT falsely trigger enemy non-damage on_hit passive (seal_arch_seal +3 shield / +1 charge)
+      const q4LastBattle = {
+        turn: 1,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        pactFactors: { chanceBp: 4000, conditionMet: true },
+        enemies: [
+          {
+            uid: 'enemy_0',
+            speciesId: 'seal_gate',
+            row: 'front' as const,
+            hp: 80,
+            maxHp: 114,
+            atk: 17,
+            def: 15,
+            spd: 8,
+            shield: 0,
+            charge: 1,
+            weakness: 0,
+            hostility: 22,
+            skillIds: ['seal_pillar_press', 'seal_timber', 'seal_arch_seal'],
+            statuses: [],
+          },
+        ],
+      };
+      const q4PreParty = {
+        activeIndex: 0,
+        members: [
+          {
+            uid: 'party_0',
+            speciesId: 'echo_well',
+            row: 'front' as const,
+            hp: 1,
+            maxHp: 90,
+            atk: 15,
+            def: 10,
+            spd: 14,
+            shield: 0,
+            charge: 1,
+            weakness: 0,
+            hostility: 0,
+            skillIds: ['echo_ripple', 'echo_lullaby', 'uni_night_tide'],
+            statuses: [{ id: 'corrode', stacks: 2 }],
+          },
+        ],
+      };
+      const q4PostState = {
+        phase: 'gameover' as const,
+        battle: null,
+        floorHostility: 0,
+        party: {
+          activeIndex: 0,
+          members: [{ ...q4PreParty.members[0]!, hp: 0 }],
+        },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'echo_discharge',
+            damage: 8,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'status_damage', targetUid: 'party_0', statusId: 'corrode', stacks: 2, damage: 1, blockedByShield: 0, remainingHp: 0 },
+          { type: 'unit_fainted', uid: 'party_0', side: 'player' },
+        ],
+      };
+      const q4Frame = projectRealBattleFrame(
+        q4PostState as unknown as RunState,
+        1,
+        q4LastBattle as unknown as BattleState,
+        { type: 'use_skill', skillIndex: 1 },
+        q4PreParty as unknown as RunState['party'],
+      );
+      expect(q4Frame.enemies[0]!.shield).toBe(0);
+      expect(q4Frame.enemies[0]!.charge).toBe(1);
+    });
   });
 });

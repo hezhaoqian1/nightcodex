@@ -823,10 +823,16 @@ export function projectRealBattleFrame(
     let lastPactTargetUid: string | null = null;
     let pendingActionFrontSync = false;
     let lastDamageSourceWasEot = false;
+    let lastDamageSourceWasPostCastEot = false;
     let activeCastKey: string | null = null;
     let lastEnemyActorUid: string | null = null;
     let onHitJustGrantedShieldUid: string | null = null;
-    let sawPlayerAttackResolved = false;
+    const preActive = preParty.members[preParty.activeIndex];
+    const executedSkillId =
+      executedAction?.type === 'use_skill'
+        ? preActive?.skillIds?.[executedAction.skillIndex]
+        : undefined;
+    let sawExecutedPlayerSkillAttack = false;
     let sawActionIgnored = false;
     const enemyCostsPaid = new Set<string>();
     const enemyCastsReplayed = new Set<string>();
@@ -897,6 +903,8 @@ export function projectRealBattleFrame(
         }
         activeCastKey = castActorSkill;
         lastDamageSourceWasEot = false;
+        lastDamageSourceWasPostCastEot =
+          ev.skillId === 'echo_discharge' || resolvedSkill?.trigger === 'on_turn_end';
 
         // 1. Replay enemy caster charge cost/gain, self/ally shield, and detonate_status(shield) once per enemy cast
         const actorEntry = projectedByUid.get(ev.actorUid);
@@ -983,7 +991,14 @@ export function projectRealBattleFrame(
             }
           }
         } else if (actorEntry === undefined) {
-          sawPlayerAttackResolved = true;
+          if (
+            preActive !== undefined &&
+            executedSkillId !== undefined &&
+            ev.actorUid === preActive.uid &&
+            ev.skillId === executedSkillId
+          ) {
+            sawExecutedPlayerSkillAttack = true;
+          }
         }
 
         // 2. Replay attack damage & detonate_status against targeted enemy (calm_hostility flushed after cast completes)
@@ -1033,6 +1048,7 @@ export function projectRealBattleFrame(
           // Replay non-damage enemy on_hit passives (e.g. seal_arch_seal +3 shield/+1 charge, uni_rubble_ward +7 shield,
           // seal_glare +1 charge) once per enemy per turn when surviving HP damage while at least one player lives.
           if (
+            ev.skillId !== 'echo_discharge' &&
             ev.damage > 0 &&
             entry.hp > 0 &&
             livingPlayerUids.size > 0 &&
@@ -1107,8 +1123,10 @@ export function projectRealBattleFrame(
             entry.shield = 0;
           }
         } else {
-          // Player shield broken: replay non-damage enemy on_break passives (e.g. uni_iron_break gain_charge,
-          // seal_shatter_mark shield) unless the hit simultaneously wiped the last living player.
+          // Player shield broken: reset activeCastKey so cascading enemy on_break triggers (e.g.
+          // corrode_niter_flare breaking a promoted replacement's shield and firing a 2nd time) are
+          // treated as distinct casts, and replay non-damage enemy on_break passives unless sole wipe.
+          activeCastKey = null;
           const nextEv = state.lastEvents[evIdx + 1];
           const isSolePlayerLethalWipe =
             nextEv !== undefined &&
@@ -1192,6 +1210,7 @@ export function projectRealBattleFrame(
           pendingActionFrontSync = false;
         }
         lastDamageSourceWasEot = ev.statusId === 'corrode';
+        lastDamageSourceWasPostCastEot = true;
         const entry = projectedByUid.get(ev.targetUid);
         if (entry !== undefined) {
           entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
@@ -1266,8 +1285,10 @@ export function projectRealBattleFrame(
             // Preserve unpierced shield on pierceShield KOs (matching src/sim & tools/balance/sim.ts);
             // non-piercing KOs already zeroed shield via attack_resolved/shield_broken/status_damage.
             entry.hp = 0;
-            if (!lastDamageSourceWasEot) {
+            if (!lastDamageSourceWasPostCastEot) {
               killedByNonEotUids.add(ev.uid);
+            }
+            if (!lastDamageSourceWasEot) {
               pendingActionFrontSync = true;
             }
           }
@@ -1277,12 +1298,11 @@ export function projectRealBattleFrame(
     flushPendingCalmHostility();
     // Replay non-damage player active skills (e.g. corrode_siphon detonate_status(shield), uni_moss_dew & echo_lullaby calm_hostility)
     // that emit no attack_resolved event before a terminal gameover/explore transition.
-    if (!sawActionIgnored && !sawPlayerAttackResolved && executedAction?.type === 'use_skill') {
-      const preActive = preParty.members[preParty.activeIndex];
+    if (!sawActionIgnored && !sawExecutedPlayerSkillAttack && executedAction?.type === 'use_skill') {
       const postActive =
         state.party.members.find((m) => preActive !== undefined && m.uid === preActive.uid) ??
         state.party.members[state.party.activeIndex];
-      const skillId = preActive?.skillIds?.[executedAction.skillIndex];
+      const skillId = executedSkillId;
       const playerSkill = typeof skillId === 'string' ? CONTENT_SKILL_BY_ID.get(skillId) : undefined;
       if (preActive !== undefined && playerSkill?.effects !== undefined) {
         const hasDirectDamageEff = playerSkill.effects.some((e) => e.kind === 'damage');

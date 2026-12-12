@@ -1128,12 +1128,18 @@ function triggerPassiveSkills(
   if (depth > 2 || !isAlive(unit)) {
     return;
   }
+  if (ctx.strictLiveParity && trigger === 'on_hit' && unit.onHitTriggeredThisTurn) {
+    return;
+  }
   if (ctx.strictLiveParity && (!ctx.playerSquad.some(isAlive) || !ctx.enemies.some(isAlive))) {
     return;
   }
   const selfHpCostMult = unit.side === 'player' ? ctx.relicAgg.selfHpCostMult : 1;
   for (const skill of unit.skills) {
     if (!isAlive(unit)) {
+      break;
+    }
+    if (ctx.strictLiveParity && trigger === 'on_hit' && unit.onHitTriggeredThisTurn) {
       break;
     }
     if (ctx.strictLiveParity && (!ctx.playerSquad.some(isAlive) || !ctx.enemies.some(isAlive))) {
@@ -1144,6 +1150,9 @@ function triggerPassiveSkills(
     }
     if (!isSkillAffordable(unit, skill, primaryOpponent, selfHpCostMult)) {
       continue;
+    }
+    if (ctx.strictLiveParity && trigger === 'on_hit') {
+      unit.onHitTriggeredThisTurn = true;
     }
     // In strictLiveParity (runStandaloneBattleTrace), callers already pass depth + 1 for hit/break
     // cascades (and 0 for on_enter/on_turn_end), matching src/sim/battle/passives.ts (no double increment).
@@ -1330,7 +1339,6 @@ function applyDamageHit(
       triggerPassiveSkills(ctx, attacker, 'on_break', breakTarget, depth + 1);
     }
     if (survivedWithHpDamage && isAlive(defender) && !defender.onHitTriggeredThisTurn) {
-      defender.onHitTriggeredThisTurn = true;
       triggerPassiveSkills(ctx, defender, 'on_hit', attacker, depth + 1);
     }
     if (defender.side === 'player') {
@@ -1346,6 +1354,8 @@ function applyDamageHit(
     triggerPassiveSkills(ctx, attacker, 'on_break', defender, depth + 1);
   }
 
+  // Legacy simulateRun/runBattle (!strictLiveParity) preserves pre-call onHitTriggeredThisTurn = true
+  // alongside the calibrated depth + 1 double-increment boundary (L1159) to keep all 66 R1-Track C-1 curves intact.
   if (survivedWithHpDamage && !defender.onHitTriggeredThisTurn) {
     defender.onHitTriggeredThisTurn = true;
     triggerPassiveSkills(ctx, defender, 'on_hit', attacker, depth + 1);
