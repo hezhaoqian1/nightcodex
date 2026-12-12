@@ -2373,3 +2373,483 @@ describe('W18: Codex top guide buttons, 4 filter chip groups & search hover clar
     }
   });
 });
+
+// =============================================================================
+// Part D: [d47222b2 P1-4] Minimal Mock DOM & Missing Global Constructors
+// =============================================================================
+
+describe('[d47222b2 P1-4] codexModal minimal mock DOM & absent global DOM constructors', () => {
+  interface MinimalMockElement {
+    readonly tagName: string;
+    id: string;
+    className: string;
+    hidden: boolean;
+    disabled: boolean;
+    type: string;
+    value: string;
+    placeholder: string;
+    title: string;
+    tabIndex: number;
+    width: number;
+    height: number;
+    scrollTop: number;
+    scrollHeight: number;
+    clientHeight: number;
+    isConnected: boolean;
+    isContentEditable: boolean;
+    parentNode: MinimalMockElement | null;
+    parentElement: MinimalMockElement | null;
+    readonly style: Record<string, string>;
+    readonly dataset: Record<string, string | undefined>;
+    readonly attributes: Map<string, string>;
+    readonly children: MinimalMockElement[];
+    readonly listeners: Array<{ readonly type: string; readonly listener: (ev: unknown) => void }>;
+    textContent: string;
+    // Deliberately NO classList, NO removeAttribute, NO focus, NO getContext
+    readonly classList?: undefined;
+    readonly removeAttribute?: undefined;
+    readonly focus?: undefined;
+    appendChild<T extends MinimalMockElement>(child: T): T;
+    removeChild(child: MinimalMockElement): void;
+    replaceChildren(...nodes: MinimalMockElement[]): void;
+    remove(): void;
+    setAttribute(name: string, value: string): void;
+    getAttribute(name: string): string | null;
+    addEventListener(type: string, listener: (ev: unknown) => void): void;
+    removeEventListener(type: string, listener: (ev: unknown) => void): void;
+    contains(target: unknown): boolean;
+    closest(selector: string): MinimalMockElement | null;
+    querySelector(selector: string): MinimalMockElement | null;
+    querySelectorAll(selector: string): MinimalMockElement[];
+    click(): void;
+    findAll(pred: (el: MinimalMockElement) => boolean): MinimalMockElement[];
+  }
+
+  function createMinimalMockElement(tag: string): MinimalMockElement {
+    let text = '';
+    const el: MinimalMockElement = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      hidden: false,
+      disabled: false,
+      type: '',
+      value: '',
+      placeholder: '',
+      title: '',
+      tabIndex: -1,
+      width: 0,
+      height: 0,
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+      isConnected: true,
+      isContentEditable: false,
+      parentNode: null,
+      parentElement: null,
+      style: {},
+      dataset: {},
+      attributes: new Map<string, string>(),
+      children: [],
+      listeners: [],
+      get textContent(): string {
+        if (el.children.length === 0) return text;
+        return text + el.children.map((c) => c.textContent).join('');
+      },
+      set textContent(v: string) {
+        text = v;
+        for (const c of el.children) {
+          c.parentNode = null;
+          c.parentElement = null;
+        }
+        el.children.length = 0;
+      },
+      appendChild<T extends MinimalMockElement>(child: T): T {
+        if (child.parentNode !== null) child.parentNode.removeChild(child);
+        child.parentNode = el;
+        child.parentElement = el;
+        el.children.push(child);
+        return child;
+      },
+      removeChild(child: MinimalMockElement): void {
+        const idx = el.children.indexOf(child);
+        if (idx >= 0) {
+          el.children.splice(idx, 1);
+          child.parentNode = null;
+          child.parentElement = null;
+        }
+      },
+      replaceChildren(...nodes: MinimalMockElement[]): void {
+        for (const c of [...el.children]) el.removeChild(c);
+        text = '';
+        for (const n of nodes) el.appendChild(n);
+      },
+      remove(): void {
+        el.parentNode?.removeChild(el);
+      },
+      setAttribute(name: string, value: string): void {
+        el.attributes.set(name, String(value));
+        if (name === 'id') el.id = String(value);
+      },
+      getAttribute(name: string): string | null {
+        return el.attributes.get(name) ?? null;
+      },
+      addEventListener(type: string, listener: (ev: unknown) => void): void {
+        el.listeners.push({ type, listener });
+      },
+      removeEventListener(type: string, listener: (ev: unknown) => void): void {
+        const idx = el.listeners.findIndex((entry) => entry.type === type && entry.listener === listener);
+        if (idx >= 0) el.listeners.splice(idx, 1);
+      },
+      contains(target: unknown): boolean {
+        if (target === el) return true;
+        return el.children.some((c) => c.contains(target));
+      },
+      closest(selector: string): MinimalMockElement | null {
+        const sel = selector.trim();
+        let cur: MinimalMockElement | null = el;
+        while (cur !== null) {
+          if (sel === 'button[data-filter-kind]' && cur.tagName === 'BUTTON' && cur.dataset.filterKind !== undefined) {
+            return cur;
+          }
+          if (sel === 'button[data-species-id]' && cur.tagName === 'BUTTON' && cur.dataset.speciesId !== undefined) {
+            return cur;
+          }
+          if (sel === 'button[data-skip-species-id]' && cur.tagName === 'BUTTON' && cur.dataset.skipSpeciesId !== undefined) {
+            return cur;
+          }
+          if (sel === 'button[data-reset-filters]' && cur.tagName === 'BUTTON' && cur.dataset.resetFilters !== undefined) {
+            return cur;
+          }
+          if (
+            sel === 'button[data-toggle-undiscovered]' &&
+            cur.tagName === 'BUTTON' &&
+            cur.dataset.toggleUndiscovered !== undefined
+          ) {
+            return cur;
+          }
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector(selector: string): MinimalMockElement | null {
+        return el.querySelectorAll(selector)[0] ?? null;
+      },
+      querySelectorAll(selector: string): MinimalMockElement[] {
+        const sel = selector.trim();
+        return el.findAll((node) => {
+          if (node === el) return false;
+          if (sel === 'button[data-skip-species-id]') {
+            return node.tagName === 'BUTTON' && node.dataset.skipSpeciesId !== undefined;
+          }
+          if (sel === 'button[data-toggle-undiscovered]') {
+            return node.tagName === 'BUTTON' && node.dataset.toggleUndiscovered !== undefined;
+          }
+          return node.tagName === 'BUTTON' && !node.disabled;
+        });
+      },
+      click(): void {
+        const ev = {
+          type: 'click',
+          target: el,
+          currentTarget: el,
+          defaultPrevented: false,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        };
+        let cur: MinimalMockElement | null = el;
+        while (cur !== null) {
+          for (const entry of [...cur.listeners]) {
+            if (entry.type === 'click') entry.listener(ev);
+          }
+          cur = cur.parentNode;
+        }
+      },
+      findAll(pred: (node: MinimalMockElement) => boolean): MinimalMockElement[] {
+        const out: MinimalMockElement[] = [];
+        const walk = (node: MinimalMockElement): void => {
+          if (pred(node)) out.push(node);
+          for (const child of node.children) walk(child);
+        };
+        walk(el);
+        return out;
+      },
+    };
+    return el;
+  }
+
+  function hasClassToken(el: MinimalMockElement, token: string): boolean {
+    return el.className.split(/\s+/).filter(Boolean).includes(token);
+  }
+
+  it('supports full open / filter switch / card switch / update / close / destroy without HTMLElement, Node, HTMLButtonElement, Element, window, classList, removeAttribute, or focus', () => {
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of DOM_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    const host = createMinimalMockElement('div');
+    const prevFocused = createMinimalMockElement('button');
+    const minimalDoc = {
+      activeElement: prevFocused as MinimalMockElement | null,
+      createElement(tag: string): MinimalMockElement {
+        return createMinimalMockElement(tag);
+      },
+    };
+
+    try {
+      // Delete/hide all global DOM constructors & window
+      for (const key of DOM_KEYS) {
+        Reflect.deleteProperty(globalThis, key);
+      }
+      Object.defineProperty(globalThis, 'document', {
+        value: minimalDoc,
+        configurable: true,
+        writable: true,
+      });
+
+      expect(typeof (globalThis as Record<string, unknown>)['HTMLElement']).toBe('undefined');
+      expect(typeof (globalThis as Record<string, unknown>)['Node']).toBe('undefined');
+      expect(typeof (globalThis as Record<string, unknown>)['HTMLButtonElement']).toBe('undefined');
+      expect(typeof (globalThis as Record<string, unknown>)['Element']).toBe('undefined');
+      expect(typeof (globalThis as Record<string, unknown>)['window']).toBe('undefined');
+
+      const probe = document.createElement('button') as unknown as MinimalMockElement;
+      expect(probe.classList).toBeUndefined();
+      expect(probe.removeAttribute).toBeUndefined();
+      expect(probe.focus).toBeUndefined();
+
+      let closedCount = 0;
+      const modal = mountCodexModal(
+        host as unknown as HTMLElement,
+        () => {
+          closedCount += 1;
+        },
+        { persistSkipState: false },
+      );
+
+      const echoEntry = makeSampleEntry({
+        speciesId: 'p1_4_echo_beast',
+        name: '幽羽兽',
+        clan: 'echo',
+        element: 'metal',
+        discovered: true,
+        boundCount: 0,
+        floors: [1],
+        habitatLabel: '第 1 层',
+      });
+      const sealEntry = makeSampleEntry({
+        speciesId: 'p1_4_seal_beast',
+        name: '石印兽',
+        clan: 'seal',
+        element: 'earth',
+        discovered: true,
+        boundCount: 0,
+        floors: [2],
+        habitatLabel: '第 2 层',
+        skills: [
+          {
+            id: 'seal_guard',
+            name: '石壁',
+            trigger: 'active',
+            costTag: '蓄力 1',
+            rowTarget: 'front',
+            description: '为自身施加护盾。',
+          },
+        ],
+      });
+
+      const initialCodex = makeSampleCodex({
+        totalSpecies: 2,
+        discoveredCount: 2,
+        boundSpeciesCount: 0,
+        completionPct: 0,
+        entries: [echoEntry, sealEntry],
+      });
+
+      // 1. open(codex)
+      expect(() => modal.open(initialCodex)).not.toThrow();
+      expect(modal.isOpen()).toBe(true);
+      const backdrop = host.children[0]!;
+      expect(backdrop.hidden).toBe(false);
+
+      const initialCards = host.findAll((el) => hasClassToken(el, 'nc-codex-card'));
+      expect(initialCards.map((c) => c.dataset.speciesId)).toEqual([
+        'p1_4_echo_beast',
+        'p1_4_seal_beast',
+      ]);
+      expect(hasClassToken(initialCards[0]!, 'nc-codex-card--selected')).toBe(true);
+      expect(hasClassToken(initialCards[1]!, 'nc-codex-card--selected')).toBe(false);
+
+      // 2. Click second card to switch selection in-place (exercises safeToggleClass + safeRemoveAttr)
+      expect(() => initialCards[1]!.click()).not.toThrow();
+      expect(hasClassToken(initialCards[0]!, 'nc-codex-card--selected')).toBe(false);
+      expect(hasClassToken(initialCards[1]!, 'nc-codex-card--selected')).toBe(true);
+      expect(host.findAll((el) => hasClassToken(el, 'nc-detail-name'))[0]?.textContent).toBe('石印兽');
+
+      // 3. Switch clan filter -> 'echo'
+      const clanAllBtn = host.findAll(
+        (el) => el.dataset.filterKind === 'clan' && el.dataset.filterValue === 'all',
+      )[0]!;
+      const clanEchoBtn = host.findAll(
+        (el) => el.dataset.filterKind === 'clan' && el.dataset.filterValue === 'echo',
+      )[0]!;
+      expect(hasClassToken(clanAllBtn, 'nc-filter-chip--active')).toBe(true);
+      expect(hasClassToken(clanEchoBtn, 'nc-filter-chip--active')).toBe(false);
+
+      expect(() => clanEchoBtn.click()).not.toThrow();
+      expect(hasClassToken(clanAllBtn, 'nc-filter-chip--active')).toBe(false);
+      expect(hasClassToken(clanEchoBtn, 'nc-filter-chip--active')).toBe(true);
+      expect(clanEchoBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(clanAllBtn.getAttribute('aria-pressed')).toBe('false');
+
+      const echoOnlyCards = host.findAll((el) => hasClassToken(el, 'nc-codex-card'));
+      expect(echoOnlyCards.map((c) => c.dataset.speciesId)).toEqual(['p1_4_echo_beast']);
+
+      // Switch clan filter back to 'all' and toggle weakness filter
+      expect(() => clanAllBtn.click()).not.toThrow();
+      const weaknessBtn = host.findAll((el) => hasClassToken(el, 'nc-codex-weakness-chip'))[0]!;
+      expect(() => weaknessBtn.click()).not.toThrow();
+      expect(hasClassToken(weaknessBtn, 'nc-filter-chip--active')).toBe(true);
+      expect(
+        host.findAll((el) => hasClassToken(el, 'nc-codex-card')).map((c) => c.dataset.speciesId),
+      ).toEqual(['p1_4_echo_beast']);
+      expect(() => weaknessBtn.click()).not.toThrow();
+      expect(hasClassToken(weaknessBtn, 'nc-filter-chip--active')).toBe(false);
+
+      // 4. update(codex) — updates echoEntry to boundCount: 1 while reusing cached sealEntry
+      const updatedCodex = makeSampleCodex({
+        totalSpecies: 2,
+        discoveredCount: 2,
+        boundSpeciesCount: 1,
+        completionPct: 50,
+        entries: [{ ...echoEntry, boundCount: 1 }, sealEntry],
+      });
+      expect(() => modal.update(updatedCodex)).not.toThrow();
+      expect(host.findAll((el) => el.textContent === '1/2').length).toBeGreaterThan(0);
+
+      // 5. close()
+      expect(() => modal.close()).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(backdrop.hidden).toBe(true);
+      expect(closedCount).toBe(1);
+
+      // 6. destroy()
+      expect(() => modal.destroy()).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    }
+  });
+
+  it('handles keyboard shortcuts (ArrowRight, /, Tab, Escape) when window exists but HTMLElement, Node, HTMLButtonElement, Element, classList, removeAttribute, and focus are absent', () => {
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of DOM_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    const host = createMinimalMockElement('div');
+    const winListeners: Array<{
+      readonly type: string;
+      readonly listener: (ev: unknown) => void;
+      readonly capture: boolean;
+    }> = [];
+    const minimalDoc = {
+      activeElement: null as MinimalMockElement | null,
+      createElement(tag: string): MinimalMockElement {
+        return createMinimalMockElement(tag);
+      },
+    };
+    const minimalWin = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      devicePixelRatio: 1,
+      addEventListener(type: string, listener: (ev: unknown) => void, capture = false): void {
+        winListeners.push({ type, listener, capture: Boolean(capture) });
+      },
+      removeEventListener(type: string, listener: (ev: unknown) => void, capture = false): void {
+        const cap = Boolean(capture);
+        const idx = winListeners.findIndex(
+          (entry) => entry.type === type && entry.listener === listener && entry.capture === cap,
+        );
+        if (idx >= 0) winListeners.splice(idx, 1);
+      },
+    };
+
+    try {
+      for (const key of DOM_KEYS) {
+        Reflect.deleteProperty(globalThis, key);
+      }
+      Object.defineProperty(globalThis, 'document', {
+        value: minimalDoc,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'window', {
+        value: minimalWin,
+        configurable: true,
+        writable: true,
+      });
+
+      const modal = mountCodexModal(host as unknown as HTMLElement, undefined, {
+        persistSkipState: false,
+      });
+      try {
+        modal.open(
+          makeSampleCodex({
+            entries: [
+              makeSampleEntry({ speciesId: 'kb_a', name: '甲兽', discovered: true }),
+              makeSampleEntry({ speciesId: 'kb_b', name: '乙兽', discovered: true }),
+            ],
+          }),
+        );
+
+        const dispatchKey = (key: string): void => {
+          const ev = {
+            key,
+            altKey: false,
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: false,
+            repeat: false,
+            isComposing: false,
+            defaultPrevented: false,
+            target: host,
+            preventDefault() {
+              this.defaultPrevented = true;
+            },
+            stopPropagation() {},
+            stopImmediatePropagation() {},
+          };
+          for (const entry of [...winListeners]) {
+            if (entry.type === 'keydown') entry.listener(ev);
+          }
+        };
+
+        expect(() => dispatchKey('ArrowRight')).not.toThrow();
+        expect(host.findAll((el) => hasClassToken(el, 'nc-detail-name'))[0]?.textContent).toBe('乙兽');
+        expect(() => dispatchKey('/')).not.toThrow();
+        expect(() => dispatchKey('Tab')).not.toThrow();
+        expect(() => dispatchKey('Escape')).not.toThrow();
+        expect(modal.isOpen()).toBe(false);
+      } finally {
+        modal.destroy();
+      }
+      expect(winListeners.length).toBe(0);
+    } finally {
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    }
+  });
+});
