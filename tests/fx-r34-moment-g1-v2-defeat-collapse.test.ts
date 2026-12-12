@@ -476,7 +476,7 @@ function assertCleanRecorder(rec: CollapseRecorder, label: string): void {
 
 /**
  * Finds section 5d tilted soul-cleave X-slash segments:
- * depth === 2, 2-point straight blades with butt cap, tilted ~±26 deg (slope in [0.42, 0.56]),
+ * depth === 2, 2-point straight blades with butt cap, tilted ~±20 deg (slope in [0.31, 0.42]),
  * centered horizontally around anchor.x and vertically around torso centerY.
  */
 function findLateCleaveBlades(rec: CollapseRecorder, anchor: Point2D, backRow: boolean): RecordedSubpath[] {
@@ -494,8 +494,8 @@ function findLateCleaveBlades(rec: CollapseRecorder, anchor: Point2D, backRow: b
     const midX = (p0.x + p1.x) * 0.5;
     const midY = (p0.y + p1.y) * 0.5;
     return (
-      slope >= 0.42 &&
-      slope <= 0.56 &&
+      slope >= 0.31 &&
+      slope <= 0.42 &&
       Math.abs(midX - anchor.x) < 1.5 &&
       Math.abs(midY - centerY) <= 16
     );
@@ -561,8 +561,8 @@ function polygonSignedArea(pts: readonly Point2D[]): number {
   return sum * 0.5;
 }
 
-describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefeatRing 5d)', () => {
-  it('emits foreground ±26° soul-cleave X-slash and 4 closed 4-vertex outward-peeling diamond-snap chevrons strictly AFTER vertical columns & BEFORE rising motes at early dt=0.09s (t=0.205) AND late dt=0.36s/0.40s across normal, elemental, back-row, and boss KOs', () => {
+describe('Moment G Part 1 v5 — Silhouette-Breaking Foreground Soul-Snap Collapse Cleave (drawDefeatRing 5d)', () => {
+  it('emits foreground ±20° soul-cleave X-slash and 4 closed 4-vertex outward-peeling diamond-snap chevrons strictly AFTER vertical columns & BEFORE rising motes at early dt=0.09s (t=0.205) AND late dt=0.36s/0.40s across normal, elemental, back-row, and boss KOs', () => {
     const scenarios: ReadonlyArray<{
       readonly name: string;
       readonly pos: Point2D;
@@ -612,7 +612,7 @@ describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefea
           expect(findSection5cBrackets(rec, sc.pos).length, `${sc.name} dt=${dtSec}: 0 5c brackets`).toBe(0);
         }
 
-        // A. Bold ±26° 4-layer foreground soul-cleave X-slash
+        // A. Bold ±20° 4-layer foreground soul-cleave X-slash
         const blades = findLateCleaveBlades(rec, sc.pos, sc.backRow);
         const inkBlades = blades.filter((sp) => isColorTokenMatch(sp.style, PALETTE.inkDeep));
         const primaryBlades = blades.filter((sp) => isColorTokenMatch(sp.style, expectedPrimary));
@@ -644,7 +644,7 @@ describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefea
           ).toBeGreaterThan(0.18);
         }
 
-        // Verify both positive and negative ~26° tilts are present and strictly non-vertical
+        // Verify both positive and negative ~20° tilts are present and strictly non-vertical
         let hasPosTilt = false;
         let hasNegTilt = false;
         for (const b of primaryBlades) {
@@ -654,11 +654,11 @@ describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefea
           const dy = p1.y - p0.y;
           expect(Math.abs(dx), `${sc.name} blade strictly non-vertical`).toBeGreaterThan(10);
           const deg = (Math.atan2(Math.abs(dy), Math.abs(dx)) * 180) / Math.PI;
-          expect(Math.abs(deg - 26), `${sc.name} blade angle ~26°`).toBeLessThan(0.5);
+          expect(Math.abs(deg - 20), `${sc.name} blade angle ~20°`).toBeLessThan(0.5);
           if (dx * dy > 0) hasPosTilt = true;
           else hasNegTilt = true;
         }
-        expect(hasPosTilt && hasNegTilt, `${sc.name} dt=${dtSec}: both +26° and -26° slash arms`).toBe(
+        expect(hasPosTilt && hasNegTilt, `${sc.name} dt=${dtSec}: both +20° and -20° slash arms`).toBe(
           true,
         );
 
@@ -902,7 +902,7 @@ describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefea
         expect(rec.fills.length).toBe(0);
 
         const outerRx = rec.ellipses[0]!.worldRx;
-        const staticReachX = sc.backRow ? (sc.isBoss ? 52 : 46) : sc.isBoss ? 86 : 74;
+        const staticReachX = sc.backRow ? (sc.isBoss ? 78 : 72) : sc.isBoss ? 116 : 104;
         const maxReachX = testScale < 0.5 ? Math.min(outerRx, staticReachX) : staticReachX;
 
         const blades = findLateCleaveBlades(rec, sc.pos, sc.backRow);

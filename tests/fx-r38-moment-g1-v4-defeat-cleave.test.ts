@@ -443,8 +443,8 @@ function assertCleanRecorder(rec: CleaveRecorder, label: string): void {
 }
 
 /**
- * Finds Moment G1 v4 section 5d ±26° foreground X-cleave blades:
- * depth === 2, 2-point straight blades with butt cap, slope ~ tan(26°) = 0.4877 in [0.42, 0.56],
+ * Finds Moment G1 v5 section 5d ±20° foreground X-cleave blades:
+ * depth === 2, 2-point straight blades with butt cap, slope ~ tan(20°) = 0.3640 in [0.31, 0.42],
  * centered horizontally around anchor.x and vertically around torso centerY.
  */
 function findV4CleaveBlades(rec: CleaveRecorder, anchor: Point2D, backRow: boolean): RecordedSubpath[] {
@@ -462,8 +462,8 @@ function findV4CleaveBlades(rec: CleaveRecorder, anchor: Point2D, backRow: boole
     const midX = (p0.x + p1.x) * 0.5;
     const midY = (p0.y + p1.y) * 0.5;
     return (
-      slope >= 0.42 &&
-      slope <= 0.56 &&
+      slope >= 0.31 &&
+      slope <= 0.42 &&
       Math.abs(midX - anchor.x) < 1.5 &&
       Math.abs(midY - centerY) <= 16
     );
@@ -500,8 +500,8 @@ function polygonSignedArea(pts: readonly Point2D[]): number {
   return sum * 0.5;
 }
 
-describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap X-Cleave (drawDefeatRing 5d)', () => {
-  it('reproduces live killing-blow hitstop freeze frame (t=0, ageMs=0) and renders immediate bold ±26° X-cleave (>= 0.62 alpha, >= 11px past back-row columns) + 4 diamond chevrons with 0 fills, 0 calm leaks, and <= 52/68 Boss KO stroke budget across all 5 elements', () => {
+describe('Moment G1 v5 — Silhouette-Breaking ±20° Foreground Soul-Snap X-Cleave & Negative-Space Chevrons (drawDefeatRing 5d)', () => {
+  it('reproduces live killing-blow hitstop freeze frame (t=0, ageMs=0) and renders immediate silhouette-breaking ±20° X-cleave (>= 0.75 alpha, cleaveHalfX >= 60px > ±43px back-row sprite, inkDeep >= 8px) + negative-space diamond chevrons (peelX >= 45px at t=0) with 0 fills, 0 calm leaks, and <= 52/68 Boss KO stroke budget across all 5 elements', () => {
     const pos = BATTLE_STAGE_SLOTS.foeBackSlots[1];
 
     // 1. Live gameplay hitstop freeze-frame reproduction:
@@ -543,11 +543,11 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
       isColorTokenMatch(sp.style, ELEMENT_COLORS.fire),
     );
     const liveDiamonds = findV4DiamondChevrons(liveRec);
-    expect(livePrimaryBlades.length, 'live hitstop frame must draw 2 primary ±26° X-cleave blades').toBe(2);
+    expect(livePrimaryBlades.length, 'live hitstop frame must draw 2 primary ±20° X-cleave blades').toBe(2);
     expect(
       Math.max(...livePrimaryBlades.map((b) => b.effectiveAlpha)),
-      'live hitstop frame X-cleave alpha >= 0.62',
-    ).toBeGreaterThanOrEqual(0.62);
+      'live hitstop frame X-cleave alpha >= 0.75',
+    ).toBeGreaterThanOrEqual(0.75);
     expect(liveDiamonds.length, 'live hitstop frame must draw 4 two-layer diamond chevrons (8 subpaths)').toBe(8);
 
     // 2. Also verify ExploreScene immediate-hit formula (hit delayMs=0 => 75ms hitstop [0..75ms], defeat delayMs=35ms, dt=0.060s => ageMs=0)
@@ -580,12 +580,13 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
     expect(immRec.saveDepth()).toBe(0);
     expect(
       findV4CleaveBlades(immRec, pos, true).filter((sp) => isColorTokenMatch(sp.style, ELEMENT_COLORS.fire)).length,
-      'ExploreScene 60ms hitstop frame draws 2 primary ±26° blades',
+      'ExploreScene 60ms hitstop frame draws 2 primary ±20° blades',
     ).toBe(2);
     expect(findV4DiamondChevrons(immRec).length, 'ExploreScene 60ms hitstop frame draws 8 diamond subpaths').toBe(8);
 
     // 3. Isolated defeat_ring at exact hitstop freeze frame (t=0, ageMs=0) on back-row (s=0.74 & live 16791 s=0.72):
-    //    0 fills, alpha >= 0.62, breaks >= 11px past vertical columns, 4 convex diamonds, exact Z-order
+    //    0 fills, alpha >= 0.75, silhouette-breaking cleaveHalfX >= 60px (> ±43px sprite), inkDeep >= 8px,
+    //    negative-space diamonds anchored outside sprite (peelX >= 45px) right at t=0, exact Z-order
     for (const rowScale of [0.74, 0.72] as const) {
       const isoDir = new BattleVfxDirector({ maxParticles: 0 });
       isoDir.triggerUnitDefeat('ko_t0_iso', pos, 0, { element: 'fire' });
@@ -599,19 +600,40 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
       expect(isoRec.fills.length, `t=0 s=${rowScale}: 0 fills`).toBe(0);
 
       const blades = findV4CleaveBlades(isoRec, pos, true);
+      const inkBlades = blades.filter((sp) => isColorTokenMatch(sp.style, PALETTE.inkDeep));
       const primary = blades.filter((sp) => isColorTokenMatch(sp.style, ELEMENT_COLORS.fire));
       const diamonds = findV4DiamondChevrons(isoRec);
-      expect(primary.length, `t=0 s=${rowScale}: 2 primary ±26° blades`).toBe(2);
-      expect(Math.max(...primary.map((b) => b.effectiveAlpha)), `t=0 s=${rowScale}: alpha >= 0.62`).toBeGreaterThanOrEqual(0.62);
+      const priDiamonds = diamonds.filter((sp) => isColorTokenMatch(sp.style, ELEMENT_COLORS.fire));
+      expect(primary.length, `t=0 s=${rowScale}: 2 primary ±20° blades`).toBe(2);
+      expect(Math.max(...primary.map((b) => b.effectiveAlpha)), `t=0 s=${rowScale}: alpha >= 0.75`).toBeGreaterThanOrEqual(0.75);
+      expect(Math.max(...inkBlades.map((b) => b.lineWidth)), `t=0 s=${rowScale}: bold inkDeep cutout >= 8.0px`).toBeGreaterThanOrEqual(8.0);
       expect(diamonds.length, `t=0 s=${rowScale}: 8 diamond subpaths (4 x 2 layers)`).toBe(8);
 
       const cleaveHalfX = Math.max(...primary.map((sp) => Math.abs(sp.points[1]!.x - sp.points[0]!.x) * 0.5));
+      const shearHalfX = Math.min(...primary.map((sp) => Math.abs(sp.points[1]!.x - sp.points[0]!.x) * 0.5));
       const verticalCols = findVerticalColumns(isoRec);
       const maxColX = Math.max(...verticalCols.map((c) => Math.abs(c.points[0]!.x - pos.x)));
       expect(
+        cleaveHalfX,
+        `t=0 s=${rowScale}: cleaveHalfX (${cleaveHalfX.toFixed(2)}) must break >= 17px outside ±43px back-row sprite`,
+      ).toBeGreaterThanOrEqual(60);
+      expect(
+        shearHalfX,
+        `t=0 s=${rowScale}: counter-shear (${shearHalfX.toFixed(2)}) must also extend >= 9px outside ±43px back-row sprite`,
+      ).toBeGreaterThanOrEqual(52);
+      expect(
         cleaveHalfX - maxColX,
-        `t=0 s=${rowScale}: cleaveHalfX (${cleaveHalfX.toFixed(2)}) breaks >= 11px past back-row columns (${maxColX.toFixed(2)})`,
-      ).toBeGreaterThanOrEqual(11);
+        `t=0 s=${rowScale}: cleaveHalfX (${cleaveHalfX.toFixed(2)}) breaks >= 35px past back-row columns (${maxColX.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(35);
+
+      // Negative-space diamond chevrons start strictly OUTSIDE the ±43px back-row sprite right at t=0
+      const minT0PeelX = Math.min(
+        ...priDiamonds.map((d) => Math.abs(d.points.reduce((acc, p) => acc + p.x, 0) / 4 - pos.x)),
+      );
+      expect(
+        minT0PeelX,
+        `t=0 s=${rowScale}: diamond peelX (${minT0PeelX.toFixed(2)}) starts strictly outside ±43px sprite (>= 45px)`,
+      ).toBeGreaterThanOrEqual(45);
 
       const idx5d = new Set([...blades, ...diamonds].map((sp) => sp.strokeIndex));
       expect(idx5d.size, `t=0 s=${rowScale}: 6 batched 5d strokes`).toBe(6);
@@ -704,7 +726,7 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
     expect(maxTailStep, '2ms tail step across t=0.90..0.96 must be < 0.02').toBeLessThan(0.02);
   });
 
-  it('draws a bold ±26° 4-layer foreground X-cleave breaking decisively PAST vertical light columns on back-row & front-row across all elements and boss KOs, strictly AFTER columns & BEFORE motes', () => {
+  it('draws a bold silhouette-breaking ±20° 4-layer foreground X-cleave breaking decisively PAST sprite & vertical light columns on back-row & front-row across all elements and boss KOs, strictly AFTER columns & BEFORE motes', () => {
     const scenarios: ReadonlyArray<{
       readonly name: string;
       readonly pos: Point2D;
@@ -764,7 +786,7 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
         expect(razorBlades.length, `${sc.name}: 2 textPrimary specular razor core blades`).toBe(2);
         expect(coralBlades.length, `${sc.name}: boss-only dangerCoral echoes`).toBe(sc.isBoss ? 2 : 0);
 
-        // Verify bold 4-layer lineWidth hierarchy & exact ±26° angles + 0.82 counter-shear + 0.74 amber + 0.54 razor span ratios
+        // Verify bold 4-layer lineWidth hierarchy & exact ±20° angles + 0.84 counter-shear + 0.84 amber + 0.74 razor span ratios
         const bladeHalfX = (sp: RecordedSubpath): number =>
           Math.abs(sp.points[1]!.x - sp.points[0]!.x) * 0.5;
         const primarySpans = primaryBlades.map(bladeHalfX).sort((a, b) => b - a);
@@ -773,14 +795,17 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
 
         const cleaveHalfX = primarySpans[0]!;
         const shearHalfX = primarySpans[1]!;
-        expect(shearHalfX / cleaveHalfX, `${sc.name}: counter-shear ratio = 0.82`).toBeCloseTo(0.82, 2);
-        expect(amberSpans[0]! / cleaveHalfX, `${sc.name}: amber inner edge ratio = 0.74`).toBeCloseTo(0.74, 2);
-        expect(razorSpans[0]! / cleaveHalfX, `${sc.name}: razor core ratio = 0.54`).toBeCloseTo(0.54, 2);
+        expect(shearHalfX / cleaveHalfX, `${sc.name}: counter-shear ratio = 0.84`).toBeCloseTo(0.84, 2);
+        expect(amberSpans[0]! / cleaveHalfX, `${sc.name}: amber inner edge ratio = 0.84`).toBeCloseTo(0.84, 2);
+        expect(razorSpans[0]! / cleaveHalfX, `${sc.name}: razor core ratio = 0.74`).toBeCloseTo(0.74, 2);
 
         const maxInkW = Math.max(...inkBlades.map((b) => b.lineWidth));
         const maxPrimaryW = Math.max(...primaryBlades.map((b) => b.lineWidth));
         const maxAmberW = Math.max(...amberBlades.map((b) => b.lineWidth));
         const maxRazorW = Math.max(...razorBlades.map((b) => b.lineWidth));
+        if (sampleT <= 0.25) {
+          expect(maxInkW, `${sc.name}: early ink cutout >= 8.0px`).toBeGreaterThanOrEqual(8.0);
+        }
         expect(maxInkW, `${sc.name}: ink cutout wider than primary`).toBeGreaterThan(maxPrimaryW + 1.2);
         expect(maxPrimaryW, `${sc.name}: primary wider than amber edge`).toBeGreaterThan(maxAmberW + 0.4);
         expect(maxAmberW, `${sc.name}: amber edge wider than razor core`).toBeGreaterThan(maxRazorW + 0.2);
@@ -793,11 +818,11 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
           const dx = p1.x - p0.x;
           const dy = p1.y - p0.y;
           const deg = (Math.atan2(Math.abs(dy), Math.abs(dx)) * 180) / Math.PI;
-          expect(Math.abs(deg - 26), `${sc.name}: blade angle ~26°`).toBeLessThan(0.5);
+          expect(Math.abs(deg - 20), `${sc.name}: blade angle ~20°`).toBeLessThan(0.5);
           if (dx * dy > 0) hasPosTilt = true;
           else hasNegTilt = true;
         }
-        expect(hasPosTilt && hasNegTilt, `${sc.name}: both +26° and -26° arms`).toBe(true);
+        expect(hasPosTilt && hasNegTilt, `${sc.name}: both +20° and -20° arms`).toBe(true);
 
         // Cleave decisively breaks PAST vertical light columns on BOTH sides!
         const verticalCols = findVerticalColumns(rec);
@@ -833,7 +858,7 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
       }
     }
 
-    // Direct 16791 back-row capture reproduction: s = 0.72 at t = 0.16..0.22 breaks >= 11px past ±24.5px columns
+    // Direct 16791 back-row capture reproduction: s = 0.72 at t = 0.16..0.22 breaks >= 22px outside ±43px sprite & >= 40px past ±24.5px columns
     for (const captureT of [0.16, 0.22] as const) {
       const dir = new BattleVfxDirector({ maxParticles: 0 });
       const pos = BATTLE_STAGE_SLOTS.foeBackSlots[1];
@@ -851,9 +876,9 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
       const cleaveHalfX = Math.max(...primary.map((sp) => Math.abs(sp.points[1]!.x - sp.points[0]!.x) * 0.5));
       const maxColX = Math.max(...findVerticalColumns(rec).map((c) => Math.abs(c.points[0]!.x - pos.x)));
       expect(maxColX).toBeCloseTo(34 * 0.72, 2);
-      expect(cleaveHalfX, `s=0.72 t=${captureT}: cleaveHalfX in [36, 46]`).toBeGreaterThanOrEqual(36);
-      expect(cleaveHalfX, `s=0.72 t=${captureT}: cleaveHalfX <= 46`).toBeLessThanOrEqual(46);
-      expect(cleaveHalfX - maxColX, `s=0.72 t=${captureT}: breaks >= 11px past columns`).toBeGreaterThanOrEqual(11);
+      expect(cleaveHalfX, `s=0.72 t=${captureT}: cleaveHalfX in [64, 72]`).toBeGreaterThanOrEqual(64);
+      expect(cleaveHalfX, `s=0.72 t=${captureT}: cleaveHalfX <= 72`).toBeLessThanOrEqual(72);
+      expect(cleaveHalfX - maxColX, `s=0.72 t=${captureT}: breaks >= 39px past columns`).toBeGreaterThanOrEqual(39);
     }
   });
 
@@ -910,11 +935,11 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
     }
   });
 
-  it('emits 4 upgraded 2-layer beveled outward-peeling diamond-snap chevrons peeling cleanly outside the light columns', () => {
+  it('emits 4 upgraded 2-layer beveled outward-peeling diamond-snap chevrons anchored in negative space outside the sprite at t=0 and peeling monotonically further outward', () => {
     const cases = [
-      { name: 'back normal', pos: BATTLE_STAGE_SLOTS.foeBackSlots[1], backRow: true, isBoss: false, element: 'fire' as ElementId, expectedPeelMin: 34, expectedPeelMax: 41 },
-      { name: 'front normal', pos: BATTLE_STAGE_SLOTS.foeFront, backRow: false, isBoss: false, element: 'water' as ElementId, expectedPeelMin: 54, expectedPeelMax: 64 },
-      { name: 'front boss', pos: BATTLE_STAGE_SLOTS.foeFront, backRow: false, isBoss: true, element: 'metal' as ElementId, expectedPeelMin: 60, expectedPeelMax: 78 },
+      { name: 'back normal', pos: BATTLE_STAGE_SLOTS.foeBackSlots[1], backRow: true, isBoss: false, element: 'fire' as ElementId, expectedT0Min: 45, expectedPeelMin: 56, expectedPeelMax: 66 },
+      { name: 'front normal', pos: BATTLE_STAGE_SLOTS.foeFront, backRow: false, isBoss: false, element: 'water' as ElementId, expectedT0Min: 66, expectedPeelMin: 86, expectedPeelMax: 96 },
+      { name: 'front boss', pos: BATTLE_STAGE_SLOTS.foeFront, backRow: false, isBoss: true, element: 'metal' as ElementId, expectedT0Min: 72, expectedPeelMin: 94, expectedPeelMax: 108 },
     ] as const;
 
     for (const c of cases) {
@@ -962,10 +987,13 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
         return { meanR: sumR / 4, maxCentroidX, maxSpanX };
       };
 
+      const m00 = measure(0);
       const m09 = measure(0.09);
       const m19 = measure(0.19);
       const m36 = measure(0.36);
 
+      expect(m00.maxCentroidX, `${c.name}: t=0 peelX starts outside sprite >= ${c.expectedT0Min}px`).toBeGreaterThanOrEqual(c.expectedT0Min);
+      expect(m09.meanR, `${c.name}: diamonds peel outward 0.00s -> 0.09s`).toBeGreaterThan(m00.meanR + 2);
       expect(m19.meanR, `${c.name}: diamonds peel outward 0.09s -> 0.19s`).toBeGreaterThan(m09.meanR + 2);
       expect(m36.meanR, `${c.name}: diamonds peel outward 0.19s -> 0.36s`).toBeGreaterThan(m19.meanR + 4);
       expect(m36.maxCentroidX, `${c.name}: late peelX reaches >= ${c.expectedPeelMin}px`).toBeGreaterThanOrEqual(c.expectedPeelMin);
@@ -986,7 +1014,7 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
     ] as const;
 
     for (const sc of scaleCases) {
-      const staticReachX = sc.backRow ? (sc.isBoss ? 52 : 46) : sc.isBoss ? 86 : 74;
+      const staticReachX = sc.backRow ? (sc.isBoss ? 78 : 72) : sc.isBoss ? 116 : 104;
       for (const testScale of [0.01, 0.1, 0.72, 0.74, 1.0, 1.3, 2.0] as const) {
         const dir = new BattleVfxDirector({ maxParticles: 0 });
         dir.triggerUnitDefeat('ko_scale_v4', sc.pos, 0, { element: 'metal', isBoss: sc.isBoss });
@@ -1014,6 +1042,26 @@ describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap
             expect(pt.x).toBeLessThanOrEqual(VIEWPORT.width - VIEWPORT.safePadding);
             expect(pt.y).toBeGreaterThan(sc.minY);
             expect(pt.y).toBeLessThan(sc.maxY);
+            if (sc.pos === BATTLE_STAGE_SLOTS.foeBackSlots[0]) {
+              expect(pt.x, 'foeBackSlots[0] clears foeFront (780) by >= 100px').toBeGreaterThanOrEqual(
+                BATTLE_STAGE_SLOTS.foeFront.x + 100,
+              );
+              expect(pt.x, 'foeBackSlots[0] clears foeBackSlots[1] (1156) by >= 100px').toBeLessThanOrEqual(
+                BATTLE_STAGE_SLOTS.foeBackSlots[1].x - 100,
+              );
+            } else if (sc.pos === BATTLE_STAGE_SLOTS.foeBackSlots[1]) {
+              expect(pt.x, 'foeBackSlots[1] clears foeBackSlots[0] (966) by >= 100px').toBeGreaterThanOrEqual(
+                BATTLE_STAGE_SLOTS.foeBackSlots[0].x + 100,
+              );
+            } else if (sc.pos === BATTLE_STAGE_SLOTS.foeFront) {
+              expect(pt.x, 'foeFront clears foeBackSlots[0] (966) by >= 70px').toBeLessThanOrEqual(
+                BATTLE_STAGE_SLOTS.foeBackSlots[0].x - 70,
+              );
+            } else if (sc.pos === BATTLE_STAGE_SLOTS.allyBackSlots[1]) {
+              expect(pt.x, 'allyBackSlots[1] clears allyFront (430) by >= 95px').toBeLessThanOrEqual(
+                BATTLE_STAGE_SLOTS.allyFront.x - 95,
+              );
+            }
           }
         }
         for (const d of diamonds) {
