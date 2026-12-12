@@ -1263,6 +1263,13 @@ export function drawElementProjectile(
   // Earth erupts upright along the world-space floor vector so basalt pillars ALWAYS
   // rise skyward regardless of ally->foe or foe->ally (dx < 0) direction.
   if (element === 'earth') {
+    const earthEntersCorridorX = effect.sourceX >= 886 || effect.x >= 886;
+    const earthBackRow =
+      backRow ||
+      isBackRowX(effect.sourceX) ||
+      isBackRowX(effect.x) ||
+      earthEntersCorridorX;
+    const earthS = earthBackRow ? Math.min(0.96, s) : s;
     const headFrac = clamp(0.68 + 0.32 * e, 0.12, 1);
     const startFrac = Math.min(0.08, 10 / dist);
     const gyStart = isBackRowX(effect.sourceX) ? 22 : 28;
@@ -1272,52 +1279,227 @@ export function drawElementProjectile(
     const ny = dx / dist;
     const faultLw = Math.max(
       1.8,
-      (isUlt ? 4.2 : isHeavyTier ? 3.4 : 2.8) * s * (1 - geomT * 0.3),
+      (isUlt ? 4.2 : isHeavyTier ? 3.4 : 2.8) * earthS * (1 - geomT * 0.3),
     );
+    const faultPad = (faultLw + 2.8) * 0.5;
+    const faultMinY = 295;
+    const faultMaxY = Math.min(380, 383 - faultPad);
+    const faultCorridorX = 885.5 - faultPad;
+
+    let earthCorridorActive = false;
+    let earthCurv = rawCurv * (earthBackRow ? 0.55 : 1);
+    if (earthEntersCorridorX) {
+      const groundStartY = effect.sourceY + gyStart;
+      const groundEndY = effect.y + gyEnd;
+      let yMinEnd: number;
+      let groundMinEnd: number;
+      let groundMaxEnd: number;
+      if (Math.abs(dx) <= 1) {
+        yMinEnd = Math.min(effect.sourceY, effect.y);
+        groundMinEnd = Math.min(groundStartY, groundEndY);
+        groundMaxEnd = Math.max(groundStartY, groundEndY);
+      } else {
+        const entryX = Math.max(
+          Math.min(effect.sourceX, effect.x),
+          886 - Math.abs(dy / dist) * 26,
+        );
+        const uEdge = clamp((entryX - effect.sourceX) / dx, 0, 1);
+        const yEdge = effect.sourceY + dy * uEdge;
+        const groundYEdge = groundStartY + (groundEndY - groundStartY) * uEdge;
+        yMinEnd = Math.min(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        groundMinEnd = Math.min(
+          effect.sourceX >= 886 ? groundStartY : groundYEdge,
+          effect.x >= 886 ? groundEndY : groundYEdge,
+        );
+        groundMaxEnd = Math.max(
+          effect.sourceX >= 886 ? groundStartY : groundYEdge,
+          effect.x >= 886 ? groundEndY : groundYEdge,
+        );
+      }
+      earthCorridorActive = groundMaxEnd > 288 && yMinEnd < 384;
+      if (earthCorridorActive) {
+        const groundHeadroom = Math.min(groundMinEnd - faultMinY, faultMaxY - groundMaxEnd);
+        if (groundHeadroom < 26) {
+          earthCurv *= clamp(groundHeadroom / 26, 0, 1);
+        }
+      }
+    }
 
     ctx.save();
     try {
     ctx.translate(effect.sourceX, effect.sourceY);
-    ctx.lineJoin = 'miter';
+    ctx.lineJoin = 'bevel';
     ctx.lineCap = 'butt';
 
     // 1. Bold PALETTE.inkDeep-backed tectonic ground fissure with amber fracture core
     ctx.beginPath();
     if (hasCurvature) {
-      const latStart = 2 * startFrac * (1 - startFrac) * rawCurv;
-      const latHead = 2 * headFrac * (1 - headFrac) * rawCurv;
-      const latCtrl = (startFrac + headFrac - 2 * startFrac * headFrac) * rawCurv;
+      const latStart = 2 * startFrac * (1 - startFrac) * earthCurv;
+      const latHead = 2 * headFrac * (1 - headFrac) * earthCurv;
+      const latCtrl = (startFrac + headFrac - 2 * startFrac * headFrac) * earthCurv;
       const uMid = (startFrac + headFrac) * 0.5;
-      const latMid = 2 * uMid * (1 - uMid) * rawCurv;
+      const latMid = 2 * uMid * (1 - uMid) * earthCurv;
       const sx0 = dx * startFrac + nx * latStart;
-      const sy0 = gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac + ny * latStart;
+      let sy0 = gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac + ny * latStart;
+      if (earthCorridorActive && effect.sourceX + sx0 >= faultCorridorX) {
+        sy0 = clamp(effect.sourceY + sy0, faultMinY, faultMaxY) - effect.sourceY;
+      }
       const sx2 = dx * headFrac + nx * latHead;
-      const sy2 = gyStart + (gyEnd - gyStart) * headFrac + dy * headFrac + ny * latHead;
+      let sy2 = gyStart + (gyEnd - gyStart) * headFrac + dy * headFrac + ny * latHead;
+      if (earthCorridorActive && effect.sourceX + sx2 >= faultCorridorX) {
+        sy2 = clamp(effect.sourceY + sy2, faultMinY, faultMaxY) - effect.sourceY;
+      }
       ctx.moveTo(sx0, sy0);
       if (hasQuad) {
-        ctx.quadraticCurveTo(
-          dx * uMid + nx * latCtrl,
-          gyStart + (gyEnd - gyStart) * uMid + dy * uMid + ny * latCtrl,
-          sx2,
-          sy2,
-        );
+        const sxCtrl = dx * uMid + nx * latCtrl;
+        let syCtrl = gyStart + (gyEnd - gyStart) * uMid + dy * uMid + ny * latCtrl;
+        if (earthCorridorActive && effect.sourceX + sxCtrl >= faultCorridorX) {
+          syCtrl = clamp(effect.sourceY + syCtrl, faultMinY, faultMaxY) - effect.sourceY;
+        }
+        const wx0 = effect.sourceX + sx0;
+        const wx2 = effect.sourceX + sx2;
+        if (
+          earthCorridorActive &&
+          ((wx0 < faultCorridorX && wx2 >= faultCorridorX) ||
+            (wx0 >= faultCorridorX && wx2 < faultCorridorX))
+        ) {
+          const wxc = effect.sourceX + sxCtrl;
+          const ax = wx0 - 2 * wxc + wx2;
+          const bx = 2 * (wxc - wx0);
+          const cx0 = wx0 - faultCorridorX;
+          let sEdge = clamp((faultCorridorX - wx0) / (wx2 - wx0), 0, 1);
+          if (Math.abs(ax) > 1e-4) {
+            const disc = bx * bx - 4 * ax * cx0;
+            if (disc >= 0) {
+              const sqrtD = Math.sqrt(disc);
+              const r1 = (-bx + sqrtD) / (2 * ax);
+              const r2 = (-bx - sqrtD) / (2 * ax);
+              if (r1 >= 0 && r1 <= 1) sEdge = r1;
+              else if (r2 >= 0 && r2 <= 1) sEdge = r2;
+            }
+          } else if (Math.abs(bx) > 1e-4) {
+            sEdge = clamp(-cx0 / bx, 0, 1);
+          }
+          const q0x = sx0 + (sxCtrl - sx0) * sEdge;
+          let q0y = sy0 + (syCtrl - sy0) * sEdge;
+          const q1x = sxCtrl + (sx2 - sxCtrl) * sEdge;
+          let q1y = syCtrl + (sy2 - syCtrl) * sEdge;
+          const mx = q0x + (q1x - q0x) * sEdge;
+          let my = q0y + (q1y - q0y) * sEdge;
+          const rightInCorridor = wx2 >= faultCorridorX;
+          const myW = effect.sourceY + my;
+          const corrCtrlW = effect.sourceY + (rightInCorridor ? q1y : q0y);
+          if (
+            myW < faultMinY ||
+            myW > faultMaxY ||
+            corrCtrlW < faultMinY ||
+            corrCtrlW > faultMaxY
+          ) {
+            my = clamp(myW, faultMinY, faultMaxY) - effect.sourceY;
+            if (rightInCorridor) {
+              q1y = clamp(effect.sourceY + q1y, faultMinY, faultMaxY) - effect.sourceY;
+              if (effect.sourceX + q0x >= faultCorridorX) {
+                q0y = clamp(effect.sourceY + q0y, faultMinY, faultMaxY) - effect.sourceY;
+              }
+            } else {
+              q0y = clamp(effect.sourceY + q0y, faultMinY, faultMaxY) - effect.sourceY;
+              if (effect.sourceX + q1x >= faultCorridorX) {
+                q1y = clamp(effect.sourceY + q1y, faultMinY, faultMaxY) - effect.sourceY;
+              }
+            }
+            ctx.quadraticCurveTo(q0x, q0y, mx, my);
+            ctx.quadraticCurveTo(q1x, q1y, sx2, sy2);
+          } else {
+            ctx.quadraticCurveTo(sxCtrl, syCtrl, sx2, sy2);
+          }
+        } else {
+          ctx.quadraticCurveTo(sxCtrl, syCtrl, sx2, sy2);
+        }
       } else {
-        ctx.lineTo(
-          dx * uMid + nx * latMid,
-          gyStart + (gyEnd - gyStart) * uMid + dy * uMid + ny * latMid,
-        );
+        const sxMid = dx * uMid + nx * latMid;
+        let syMid = gyStart + (gyEnd - gyStart) * uMid + dy * uMid + ny * latMid;
+        if (earthCorridorActive && effect.sourceX + sxMid >= faultCorridorX) {
+          syMid = clamp(effect.sourceY + syMid, faultMinY, faultMaxY) - effect.sourceY;
+        }
+        if (earthCorridorActive) {
+          const w0x = effect.sourceX + sx0;
+          const wmx = effect.sourceX + sxMid;
+          if (
+            (w0x < faultCorridorX && wmx >= faultCorridorX) ||
+            (w0x >= faultCorridorX && wmx < faultCorridorX)
+          ) {
+            const fracE = (faultCorridorX - w0x) / (wmx - w0x);
+            const wyE = effect.sourceY + sy0 + (syMid - sy0) * fracE;
+            if (wyE < faultMinY || wyE > faultMaxY) {
+              ctx.lineTo(
+                faultCorridorX - effect.sourceX,
+                clamp(wyE, faultMinY, faultMaxY) - effect.sourceY,
+              );
+            }
+          }
+        }
+        ctx.lineTo(sxMid, syMid);
+        if (earthCorridorActive) {
+          const wmx = effect.sourceX + sxMid;
+          const w2x = effect.sourceX + sx2;
+          if (
+            (wmx < faultCorridorX && w2x >= faultCorridorX) ||
+            (wmx >= faultCorridorX && w2x < faultCorridorX)
+          ) {
+            const fracE = (faultCorridorX - wmx) / (w2x - wmx);
+            const wyE = effect.sourceY + syMid + (sy2 - syMid) * fracE;
+            if (wyE < faultMinY || wyE > faultMaxY) {
+              ctx.lineTo(
+                faultCorridorX - effect.sourceX,
+                clamp(wyE, faultMinY, faultMaxY) - effect.sourceY,
+              );
+            }
+          }
+        }
         ctx.lineTo(sx2, sy2);
       }
     } else {
-      ctx.moveTo(dx * startFrac, gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac);
+      const sx0 = dx * startFrac;
+      let sy0 = gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac;
+      if (earthCorridorActive && effect.sourceX + sx0 >= faultCorridorX) {
+        sy0 = clamp(effect.sourceY + sy0, faultMinY, faultMaxY) - effect.sourceY;
+      }
+      ctx.moveTo(sx0, sy0);
+      let prevX = sx0;
+      let prevY = sy0;
       const crackSteps = isUlt ? 8 : isHeavyTier ? 7 : 6;
-      const jagAmp = Math.min(8.2, (isUlt ? 7.2 : isHeavyTier ? 6.0 : 5.0) * s);
+      const jagAmp = Math.min(8.2, (isUlt ? 7.2 : isHeavyTier ? 6.0 : 5.0) * earthS);
       for (let k = 1; k <= crackSteps; k++) {
         const u = startFrac + (headFrac - startFrac) * (k / crackSteps);
         const cx = dx * u;
         const gyU = gyStart + (gyEnd - gyStart) * u;
-        const cy = gyU + dy * u + (k % 2 === 0 ? -jagAmp : jagAmp) * (1 - (k / crackSteps) * 0.28);
+        let cy = gyU + dy * u + (k % 2 === 0 ? -jagAmp : jagAmp) * (1 - (k / crackSteps) * 0.28);
+        if (earthCorridorActive && effect.sourceX + cx >= faultCorridorX) {
+          cy = clamp(effect.sourceY + cy, faultMinY, faultMaxY) - effect.sourceY;
+        }
+        if (earthCorridorActive) {
+          const wPrevX = effect.sourceX + prevX;
+          const wCurX = effect.sourceX + cx;
+          if (
+            (wPrevX < faultCorridorX && wCurX >= faultCorridorX) ||
+            (wPrevX >= faultCorridorX && wCurX < faultCorridorX)
+          ) {
+            const fracE = (faultCorridorX - wPrevX) / (wCurX - wPrevX);
+            const wyE = effect.sourceY + prevY + (cy - prevY) * fracE;
+            if (wyE < faultMinY || wyE > faultMaxY) {
+              ctx.lineTo(
+                faultCorridorX - effect.sourceX,
+                clamp(wyE, faultMinY, faultMaxY) - effect.sourceY,
+              );
+            }
+          }
+        }
         ctx.lineTo(cx, cy);
+        prevX = cx;
+        prevY = cy;
       }
     }
     const earthResisted = isResistedStrike(effect);
@@ -1338,22 +1520,40 @@ export function drawElementProjectile(
     // 2. Wider shock-fracture ground spur ticks branching off the fault chasm (strictly bounded in Y)
     const spurCount = isUlt ? 6 : isHeavyTier ? 4 : 2;
     const headDist = dist * headFrac;
-    const spurLw = Math.max(1.1, (isUlt ? 2.0 : isHeavyTier ? 1.75 : 1.5) * s * (1 - geomT * 0.3));
+    const spurLw = Math.max(
+      1.1,
+      (isUlt ? 2.0 : isHeavyTier ? 1.75 : 1.5) * earthS * (1 - geomT * 0.3),
+    );
+    const spurPad = (spurLw + 2.0) * 0.5;
+    const spurMinY = 289 + spurPad;
+    const spurMaxY = 383 - spurPad;
     for (let k = 0; k < spurCount; k++) {
       const frac = startFrac + ((k + 0.5) / (spurCount + 0.4)) * (0.88 - startFrac);
       if (dist * frac > headDist + 16) {
         continue;
       }
-      const latFrac = hasCurvature ? 2 * frac * (1 - frac) * rawCurv : 0;
+      const latFrac = hasCurvature ? 2 * frac * (1 - frac) * earthCurv : 0;
       const bx = dx * frac + nx * latFrac;
-      const by = gyStart + (gyEnd - gyStart) * frac + dy * frac + ny * latFrac;
+      let by = gyStart + (gyEnd - gyStart) * frac + dy * frac + ny * latFrac;
       const sideY = k % 2 === 0 ? -1 : 1;
-      const spurDx = dirSign * Math.min(20, (11 + (isUlt ? 6 : 2)) * s);
-      const spurDy = sideY * Math.min(7.5, (5.2 + (isUlt ? 2.2 : 0.8)) * s);
+      const spurDx = dirSign * Math.min(20, (11 + (isUlt ? 6 : 2)) * earthS);
+      const spurDy = sideY * Math.min(7.5, (5.2 + (isUlt ? 2.2 : 0.8)) * earthS);
+      const spurInCorridor =
+        earthCorridorActive &&
+        Math.max(effect.sourceX + bx, effect.sourceX + bx + spurDx) + spurPad >= 886;
+      if (spurInCorridor) {
+        by = clamp(effect.sourceY + by, faultMinY, faultMaxY) - effect.sourceY;
+      }
+      let spurMidY = by + spurDy * 0.45;
+      let spurEndY = by + spurDy;
+      if (spurInCorridor) {
+        spurMidY = clamp(effect.sourceY + spurMidY, spurMinY, spurMaxY) - effect.sourceY;
+        spurEndY = clamp(effect.sourceY + spurEndY, spurMinY, spurMaxY) - effect.sourceY;
+      }
       ctx.beginPath();
       ctx.moveTo(bx, by);
-      ctx.lineTo(bx + spurDx * 0.52, by + spurDy * 0.45);
-      ctx.lineTo(bx + spurDx, by + spurDy);
+      ctx.lineTo(bx + spurDx * 0.52, spurMidY);
+      ctx.lineTo(bx + spurDx, spurEndY);
       ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
       ctx.lineWidth = spurLw + 2.0;
       ctx.stroke();
@@ -1369,9 +1569,13 @@ export function drawElementProjectile(
     }
 
     // 3. Rising faceted trapezoidal basalt/bronze monolith pillars (3 light / 4 heavy / 5 ultimate)
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 2;
     const spikeCount = isUlt ? 5 : isHeavyTier ? 4 : 3;
-    const maxPillarH = backRow ? 44 : 68;
-    const maxBaseW = backRow ? 14 : 20;
+    const maxPillarH = earthBackRow ? 44 : 68;
+    const maxBaseW = earthBackRow ? 14 : 20;
+    const pillarInkLw = isUlt ? 2.2 : isHeavyTier ? 2.0 : 1.8;
+    const pillarPad = pillarInkLw * 0.5;
     for (let i = 0; i < spikeCount; i++) {
       const frac = (i + 0.8) / (spikeCount + 0.3);
       const curDist = dist * frac;
@@ -1379,21 +1583,30 @@ export function drawElementProjectile(
         continue;
       }
       const rise = clamp((headDist - curDist + 32) / 56, 0.24, 1);
-      const latFrac = hasCurvature ? 2 * frac * (1 - frac) * rawCurv : 0;
+      const latFrac = hasCurvature ? 2 * frac * (1 - frac) * earthCurv : 0;
       const sx = dx * frac + nx * latFrac;
       const gyFrac = gyStart + (gyEnd - gyStart) * frac;
-      const sy = gyFrac + dy * frac + ny * latFrac;
-      const pillarH = Math.min(
+      let sy = gyFrac + dy * frac + ny * latFrac;
+      const baseW = Math.min(
+        maxBaseW,
+        (isUlt ? 11.5 + frac * 7.5 : isHeavyTier ? 9.5 + frac * 5.2 : 8.0 + frac * 3.8) * earthS,
+      );
+      const pillarInCorridor =
+        earthCorridorActive && effect.sourceX + sx + baseW + pillarPad * 2 >= 886;
+      if (pillarInCorridor) {
+        sy = clamp(effect.sourceY + sy, faultMinY, faultMaxY) - effect.sourceY;
+      }
+      let pillarH = Math.min(
         maxPillarH,
         (isUlt ? 26 + frac * 42 : isHeavyTier ? 22 + frac * 30 : 18 + frac * 22) *
-          s *
+          earthS *
           rise *
           (1 - geomT * 0.22),
       );
-      const baseW = Math.min(
-        maxBaseW,
-        (isUlt ? 11.5 + frac * 7.5 : isHeavyTier ? 9.5 + frac * 5.2 : 8.0 + frac * 3.8) * s,
-      );
+      if (pillarInCorridor) {
+        const syWorld = effect.sourceY + sy;
+        pillarH = Math.min(pillarH, Math.max(4, syWorld - 291));
+      }
       const crownW = baseW * 0.52;
       const lead = dirSign;
 
@@ -1440,7 +1653,7 @@ export function drawElementProjectile(
       ctx.lineTo(lxBase, sy);
       ctx.closePath();
       ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.94 * strokeMul);
-      ctx.lineWidth = isUlt ? 2.2 : isHeavyTier ? 2.0 : 1.8;
+      ctx.lineWidth = pillarInkLw;
       ctx.stroke();
 
       // Trailing warm ochre-gold counter-shoulder bevel lifting charcoal basalt shard off dark floor
@@ -2093,28 +2306,45 @@ export function drawElementProjectile(
 
     case 'fire': {
       // Blazing sinuous flame lance with incandescent amber heart & curling flame licks
-      const sourceBackRow = isBackRowX(effect.sourceX);
-      const fireBackRow = backRow || sourceBackRow;
+      const fireBackRow =
+        backRow ||
+        isBackRowX(effect.sourceX) ||
+        isBackRowX(effect.x) ||
+        effect.sourceX >= 886 ||
+        effect.x >= 886;
       let fireS = fireBackRow ? Math.min(0.96, s) : s;
       let fireCurvMul = fireBackRow ? 0.55 : 1;
-      if (fireBackRow && (effect.sourceX >= 886 || effect.x >= 886) && Math.abs(dx) > 1) {
-        const uEdge = clamp((886 - effect.sourceX) / dx, 0, 1);
-        const yEdge = effect.sourceY + dy * uEdge;
-        const yMinEnd = Math.min(
-          effect.sourceX >= 886 ? effect.sourceY : yEdge,
-          effect.x >= 886 ? effect.y : yEdge,
-        );
-        const yMaxEnd = Math.max(
-          effect.sourceX >= 886 ? effect.sourceY : yEdge,
-          effect.x >= 886 ? effect.y : yEdge,
-        );
+      let fireAmpScale = 1;
+      if (fireBackRow && (effect.sourceX >= 886 || effect.x >= 886)) {
+        let yMinEnd: number;
+        let yMaxEnd: number;
+        if (Math.abs(dx) <= 1) {
+          yMinEnd = Math.min(effect.sourceY, effect.y);
+          yMaxEnd = Math.max(effect.sourceY, effect.y);
+        } else {
+          const entryX = Math.max(
+            Math.min(effect.sourceX, effect.x),
+            886 - Math.abs(dy / dist) * 32,
+          );
+          const yEdge = effect.sourceY + dy * clamp((entryX - effect.sourceX) / dx, 0, 1);
+          yMinEnd = Math.min(
+            effect.sourceX >= 886 ? effect.sourceY : yEdge,
+            effect.x >= 886 ? effect.y : yEdge,
+          );
+          yMaxEnd = Math.max(
+            effect.sourceX >= 886 ? effect.sourceY : yEdge,
+            effect.x >= 886 ? effect.y : yEdge,
+          );
+        }
         const minHeadroom = Math.min(yMinEnd - 290, 382 - yMaxEnd);
-        if (minHeadroom > 4 && minHeadroom < 35) {
-          const corridorScale = minHeadroom / 35;
+        if (yMaxEnd > 288 && yMinEnd < 384 && minHeadroom < 36) {
+          const corridorScale = clamp((minHeadroom - 1) / 35, 0.04, 1);
           fireS *= corridorScale;
           fireCurvMul *= corridorScale;
+          fireAmpScale = corridorScale;
         }
       }
+      const fireStrokeScale = clamp(fireAmpScale * 4, 0.25, 1);
       const plumeW = (isUlt ? 16 : isHeavyTier ? 12 : 9.5) * fireS * (1 - geomT * 0.3);
       if (hasCurvature) {
         const fireCurv = rawCurv * fireCurvMul;
@@ -2137,7 +2367,7 @@ export function drawElementProjectile(
         ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.84 * fillMul);
         ctx.fill();
         ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84 * strokeMul);
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.5 * fireStrokeScale;
         ctx.stroke();
 
         // Incandescent inner flame heart (executes in both full & reducedStimulus for exact fill parity)
@@ -2177,7 +2407,10 @@ export function drawElementProjectile(
           ctx.lineTo(headX, fireArcY2);
         }
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.96 * strokeMul);
-        ctx.lineWidth = Math.max(1.2, (isUlt ? 2.4 : 1.7) * (1 - geomT * 0.3));
+        ctx.lineWidth = Math.max(
+          1.2 * fireStrokeScale,
+          (isUlt ? 2.4 : 1.7) * fireStrokeScale * (1 - geomT * 0.3),
+        );
         ctx.lineCap = 'round';
         ctx.stroke();
 
@@ -2218,7 +2451,7 @@ export function drawElementProjectile(
           }
           ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, fireCoreAlpha);
           ctx.lineWidth = Math.max(
-            1.2,
+            1.2 * fireStrokeScale,
             (isUlt ? 4.0 : isHeavyTier ? 3.2 : 2.4) * fireS * (1 - geomT * 0.35),
           );
           ctx.lineCap = 'round';
@@ -2256,7 +2489,7 @@ export function drawElementProjectile(
       ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.84 * fillMul);
       ctx.fill();
       ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84 * strokeMul);
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.5 * fireStrokeScale;
       ctx.stroke();
 
       // Incandescent inner flame heart (executes identically in full & reducedStimulus)
@@ -2309,7 +2542,10 @@ export function drawElementProjectile(
         ctx.lineTo(headX, 0);
       }
       ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.96 * strokeMul);
-      ctx.lineWidth = Math.max(1.2, (isUlt ? 2.4 : 1.7) * (1 - geomT * 0.3));
+      ctx.lineWidth = Math.max(
+        1.2 * fireStrokeScale,
+        (isUlt ? 2.4 : 1.7) * fireStrokeScale * (1 - geomT * 0.3),
+      );
       ctx.lineCap = 'round';
       ctx.stroke();
 
@@ -2369,7 +2605,7 @@ export function drawElementProjectile(
           ctx.lineTo(headX + 6 * fireS, 0);
         }
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.84 * strokeMul);
-        ctx.lineWidth = Math.max(1.2, 2.4 * (1 - geomT * 0.35));
+        ctx.lineWidth = Math.max(1.2 * fireStrokeScale, 2.4 * fireStrokeScale * (1 - geomT * 0.35));
         ctx.stroke();
       }
 
@@ -2394,7 +2630,7 @@ export function drawElementProjectile(
         }
         ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, fireCoreAlpha);
         ctx.lineWidth = Math.max(
-          1.2,
+          1.2 * fireStrokeScale,
           (isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.6) * fireS * (1 - geomT * 0.35),
         );
         ctx.lineCap = 'round';
