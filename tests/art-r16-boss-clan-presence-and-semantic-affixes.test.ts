@@ -1009,6 +1009,163 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
     expect(innerDiamond!.minY - crownY96).toBeGreaterThan(-s96 * 0.06);
   });
 
+  it('R20B: balances tiny (22/28/40px) corrode Boss crown dark ink outline (<= 0.78px) & amber core visibility while preserving symmetry, inner diamond cleft clearance, and strict 22px/28px bounds', () => {
+    for (const size of [22, 28, 40] as const) {
+      const cx = size * 0.5;
+      const cy = size * 0.5;
+      const r = size * SPRITE_NORMALIZED.radiusFactor;
+      const s = r * 0.12;
+      const crownBaseY = cy - r * 0.88;
+      const phase = createVisualRng(hashVisualSeed('corrode_abyss'))() * Math.PI * 2;
+      const twoPi = Math.PI * 2;
+      const tPos = ((((Math.PI * 0.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
+      const tNeg = ((((Math.PI * 1.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
+
+      const fullCap = captureDetailedDraw(
+        { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true },
+        cx,
+        cy,
+        size,
+        0,
+      );
+      const crownY0 = crownBaseY + Math.sin(phase) * 0.03 * r * 0.35;
+      const crownEvents: CapturedPaintEvent[] = [];
+      for (let i = fullCap.events.length - 1; i >= 0; i -= 1) {
+        const ev = fullCap.events[i]!;
+        if (
+          ev.points.length > 0 &&
+          ev.minY >= crownY0 - s * 2.4 &&
+          ev.maxY <= crownY0 + s * 2.4 &&
+          ev.minX >= cx - s * 2.4 &&
+          ev.maxX <= cx + s * 2.4
+        ) {
+          crownEvents.unshift(ev);
+        } else if (crownEvents.length > 0) {
+          break;
+        }
+      }
+
+      const outlineStroke = crownEvents.find(
+        (ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep,
+      );
+      expect(outlineStroke, `corrode_abyss@${size}px must stroke Boss crown ink outline`).toBeDefined();
+      expect(
+        outlineStroke!.lineWidth,
+        `corrode_abyss@${size}px Boss crown ink outline must be <= 0.78px so amber center stays bright`,
+      ).toBeLessThanOrEqual(0.78);
+      expect(
+        outlineStroke!.lineWidth,
+        `corrode_abyss@${size}px Boss crown ink outline must remain visible (>= 0.60px)`,
+      ).toBeGreaterThanOrEqual(0.6);
+
+      // Measure central spine vertical thickness at x=cx (cleft top vs bottom tip) minus ink outline
+      const centerPts = outlineStroke!.points
+        .filter(([wx]) => Math.abs(wx - cx) < 1e-3)
+        .map(([, wy]) => wy);
+      expect(centerPts.length, `corrode_abyss@${size}px crown must have cleft & bottom center vertices`).toBeGreaterThanOrEqual(2);
+      const cleftY = Math.min(...centerPts);
+      const bottomY = Math.max(...centerPts);
+      const exposedAmberHeight = bottomY - cleftY - outlineStroke!.lineWidth;
+      expect(
+        exposedAmberHeight,
+        `corrode_abyss@${size}px central amber body height (${(bottomY - cleftY).toFixed(3)}px) minus ink outline (${outlineStroke!.lineWidth.toFixed(3)}px) must expose bright amber center`,
+      ).toBeGreaterThan(size === 22 ? 0.3 : 0.6);
+
+      // Inner amberBright diamond must sit strictly below the central cleft and strictly inside the crown bottom
+      const innerDiamond = crownEvents.find(
+        (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberBright && ev.points.length === 4,
+      );
+      expect(innerDiamond, `corrode_abyss@${size}px must render inner amberBright diamond`).toBeDefined();
+      expect(
+        innerDiamond!.minY,
+        `corrode_abyss@${size}px inner diamond top must stay below cleft (${cleftY.toFixed(3)})`,
+      ).toBeGreaterThan(cleftY);
+      expect(
+        innerDiamond!.maxY,
+        `corrode_abyss@${size}px inner diamond bottom must stay above crown bottom (${bottomY.toFixed(3)})`,
+      ).toBeLessThan(bottomY);
+
+      // Strict mirror symmetry on crown shape & inner diamond across full, undiscovered & flash
+      for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+        const { crownEvents: passCrown } = captureBossOnlyLayers('corrode', size, pass, 0);
+        expect(passCrown.length).toBeGreaterThanOrEqual(1);
+        for (const ev of passCrown) {
+          const leftCount = ev.points.filter(([wx]) => wx < cx - 1e-3).length;
+          const rightCount = ev.points.filter(([wx]) => wx > cx + 1e-3).length;
+          expect(leftCount, `corrode@${size}px(${pass}) crown symmetry count`).toBe(rightCount);
+          for (const [wx, wy] of ev.points) {
+            const mirrorX = cx - (wx - cx);
+            const hasMirror = ev.points.some(
+              ([ox, oy]) => Math.abs(ox - mirrorX) <= 0.05 && Math.abs(oy - wy) <= 0.05,
+            );
+            expect(hasMirror, `corrode@${size}px(${pass}) crown point mirror`).toBe(true);
+          }
+        }
+      }
+
+      // Bounds check across peak breath & passes at 22px & 28px
+      if (size === 22 || size === 28) {
+        for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+          const spec: CreatureRenderSpec =
+            pass === 'undiscovered'
+              ? { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true, undiscovered: true }
+              : pass === 'flash'
+                ? { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true, hitFlash: 0.85 }
+                : { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true };
+          for (const t of [0, tPos, tNeg] as const) {
+            const cap = captureDetailedDraw(spec, cx, cy, size, t);
+            if (size === 22) {
+              expect(cap.minStrokeX, `corrode_abyss@22px(${pass}) t=${t} minStrokeX`).toBeGreaterThanOrEqual(0.05);
+              expect(cap.maxStrokeX, `corrode_abyss@22px(${pass}) t=${t} maxStrokeX`).toBeLessThanOrEqual(21.95);
+              expect(cap.minStrokeY, `corrode_abyss@22px(${pass}) t=${t} minStrokeY`).toBeGreaterThanOrEqual(0.05);
+              expect(cap.maxStrokeY, `corrode_abyss@22px(${pass}) t=${t} maxStrokeY`).toBeLessThanOrEqual(21.95);
+            } else {
+              expect(cap.minStrokeX, `corrode_abyss@28px(${pass}) t=${t} minStrokeX`).toBeGreaterThanOrEqual(0.9);
+              expect(cap.maxStrokeX, `corrode_abyss@28px(${pass}) t=${t} maxStrokeX`).toBeLessThanOrEqual(27.1);
+              expect(cap.minStrokeY, `corrode_abyss@28px(${pass}) t=${t} minStrokeY`).toBeGreaterThanOrEqual(0.5);
+              expect(cap.maxStrokeY, `corrode_abyss@28px(${pass}) t=${t} maxStrokeY`).toBeLessThanOrEqual(27.5);
+            }
+          }
+        }
+      }
+    }
+
+    // Verify all 4 Boss clans at 28px also stay strictly inside [0.9, 27.1] horizontally across peak breath & passes
+    const allFourBosses: readonly CreatureRenderSpec[] = [
+      { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true },
+      { speciesId: 'seal_edict', clan: 'seal', element: 'metal', isBoss: true },
+      { speciesId: 'echo_chime', clan: 'echo', element: 'earth', isBoss: true },
+      { speciesId: 'ember_kiln', clan: 'ember', element: 'earth', isBoss: true },
+    ];
+    for (const boss of allFourBosses) {
+      const bPhase = createVisualRng(hashVisualSeed(boss.speciesId))() * Math.PI * 2;
+      const twoPi = Math.PI * 2;
+      const bPos = ((((Math.PI * 0.5 - bPhase) % twoPi) + twoPi) % twoPi) / 2.1;
+      const bNeg = ((((Math.PI * 1.5 - bPhase) % twoPi) + twoPi) % twoPi) / 2.1;
+      for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+        const spec: CreatureRenderSpec =
+          pass === 'undiscovered'
+            ? { ...boss, undiscovered: true }
+            : pass === 'flash'
+              ? { ...boss, hitFlash: 0.85 }
+              : boss;
+        for (const t of [0, bPos, bNeg] as const) {
+          const cap = captureDetailedDraw(spec, 14, 14, 28, t);
+          expect(cap.minStrokeX, `${boss.speciesId}@28px(${pass}) t=${t} minStrokeX`).toBeGreaterThanOrEqual(0.9);
+          expect(cap.maxStrokeX, `${boss.speciesId}@28px(${pass}) t=${t} maxStrokeX`).toBeLessThanOrEqual(27.1);
+          expect(cap.minStrokeY, `${boss.speciesId}@28px(${pass}) t=${t} minStrokeY`).toBeGreaterThanOrEqual(0.5);
+          expect(cap.maxStrokeY, `${boss.speciesId}@28px(${pass}) t=${t} maxStrokeY`).toBeLessThanOrEqual(27.5);
+        }
+      }
+    }
+
+    // Verify non-tiny (96px) corrode Boss crown outline stays completely untouched (>= 1.0px)
+    const { crownEvents: crown96 } = captureBossOnlyLayers('corrode', 96, 'full', 0);
+    const outline96 = crown96.find((ev) => ev.kind === 'stroke' && ev.style === PALETTE.inkDeep);
+    expect(outline96).toBeDefined();
+    expect(outline96!.lineWidth).toBeCloseTo(Math.max(1.0, 96 * 0.015), 4);
+  });
+
   it('R17A-5 [P2-1 / 24fdde54 A-2 / ce2d837b C-7]: locks Echo Boss @128px 4 inner resonance pearls AND inner chime ring to rotated endpoints at peak rotation (t = 2.856) across full, flash, undiscovered & undiscovered-flash passes, and rotates corrode/ember undiscovered inner arches', () => {
     const size = 128;
     const cx = 64;
