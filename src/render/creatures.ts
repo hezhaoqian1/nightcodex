@@ -964,9 +964,18 @@ interface AffixVisualMeta {
   readonly role: StyleIndex4;
 }
 
+interface MutableAffixVisualMeta {
+  hash: number;
+  role: StyleIndex4;
+}
+
 const AFFIX_VISUAL_META_CACHE = new Map<string, AffixVisualMeta>();
 const MAX_AFFIX_VISUAL_META_CACHE = 256;
 const MAX_AFFIX_CACHE_KEY_LEN = 128;
+const UNCACHEABLE_AFFIX_META_SCRATCH: MutableAffixVisualMeta = {
+  hash: 0,
+  role: 0,
+};
 
 // Precompiled module-level semantic keyword matchers (pure presentation layer, zero src/data import)
 const AFFIX_ROLE_GUARD_RE =
@@ -1004,6 +1013,30 @@ function getAffixHash(affixId: string): number {
   return hash;
 }
 
+function classifyAffixRoleFromProbe(probe: string, precomputedHash: number): StyleIndex4 {
+  if (AFFIX_ROLE_GUARD_RE.test(probe)) {
+    return 0;
+  }
+  if (AFFIX_ROLE_CONTROL_PRIMARY_RE.test(probe)) {
+    return 3;
+  }
+  if (AFFIX_ROLE_STRIKE_RE.test(probe)) {
+    return 1;
+  }
+  if (AFFIX_ROLE_SWIFT_RE.test(probe)) {
+    return 2;
+  }
+  if (AFFIX_ROLE_CONTROL_RE.test(probe)) {
+    return 3;
+  }
+  if (AFFIX_ROLE_GUARD_MATERIAL_RE.test(probe)) {
+    return 0;
+  }
+  const hash = precomputedHash >= 0 ? precomputedHash : hashVisualSeed(probe);
+  const fallback = hash % 4;
+  return fallback === 1 ? 1 : fallback === 2 ? 2 : fallback === 3 ? 3 : 0;
+}
+
 /**
  * Classifies an elite affix ID into one of 4 deterministic visual semantic roles:
  * - `0` (guard):   shield / armor / fortification -> Shield Crest (`PALETTE.allyTeal` core)
@@ -1011,7 +1044,7 @@ function getAffixHash(affixId: string): number {
  * - `2` (swift):   stride / wind / chime / echo -> Wing Chevron (`PALETTE.jadeBright` core)
  * - `3` (control): seal / miasma / frost / bond -> Inscribed Sigil (`PALETTE.weaknessViolet` core)
  *
- * Unknown future affixes deterministically degrade to `getAffixHash(affixId) % 4`.
+ * Unknown future affixes deterministically degrade to `hashVisualSeed(probe) % 4`.
  */
 export function classifyAffixVisualRole(affixId: string): 0 | 1 | 2 | 3 {
   if (typeof affixId !== 'string') {
@@ -1025,23 +1058,7 @@ export function classifyAffixVisualRole(affixId: string): 0 | 1 | 2 | 3 {
     }
   }
   const probe = cacheable ? affixId : affixId.slice(0, MAX_AFFIX_CACHE_KEY_LEN);
-  let role: StyleIndex4;
-  if (AFFIX_ROLE_GUARD_RE.test(probe)) {
-    role = 0;
-  } else if (AFFIX_ROLE_CONTROL_PRIMARY_RE.test(probe)) {
-    role = 3;
-  } else if (AFFIX_ROLE_STRIKE_RE.test(probe)) {
-    role = 1;
-  } else if (AFFIX_ROLE_SWIFT_RE.test(probe)) {
-    role = 2;
-  } else if (AFFIX_ROLE_CONTROL_RE.test(probe)) {
-    role = 3;
-  } else if (AFFIX_ROLE_GUARD_MATERIAL_RE.test(probe)) {
-    role = 0;
-  } else {
-    const fallback = getAffixHash(probe) % 4;
-    role = fallback === 1 ? 1 : fallback === 2 ? 2 : fallback === 3 ? 3 : 0;
-  }
+  const role = classifyAffixRoleFromProbe(probe, -1);
   if (cacheable) {
     if (AFFIX_ROLE_CACHE.size >= MAX_AFFIX_ROLE_CACHE) {
       const oldest = AFFIX_ROLE_CACHE.keys().next().value;
@@ -1061,12 +1078,10 @@ function getAffixVisualMeta(affixId: string): AffixVisualMeta {
     if (cached !== undefined) {
       return cached;
     }
-  }
-  const meta: AffixVisualMeta = {
-    hash: getAffixHash(affixId),
-    role: classifyAffixVisualRole(affixId),
-  };
-  if (cacheable) {
+    const meta: AffixVisualMeta = {
+      hash: getAffixHash(affixId),
+      role: classifyAffixVisualRole(affixId),
+    };
     if (AFFIX_VISUAL_META_CACHE.size >= MAX_AFFIX_VISUAL_META_CACHE) {
       const oldest = AFFIX_VISUAL_META_CACHE.keys().next().value;
       if (oldest !== undefined) {
@@ -1074,8 +1089,14 @@ function getAffixVisualMeta(affixId: string): AffixVisualMeta {
       }
     }
     AFFIX_VISUAL_META_CACHE.set(affixId, meta);
+    return meta;
   }
-  return meta;
+  // Uncacheable (>128 chars): slice & hash once and reuse module-level scratch (callers read synchronously).
+  const probe = affixId.slice(0, MAX_AFFIX_CACHE_KEY_LEN);
+  const hash = hashVisualSeed(probe);
+  UNCACHEABLE_AFFIX_META_SCRATCH.hash = hash;
+  UNCACHEABLE_AFFIX_META_SCRATCH.role = classifyAffixRoleFromProbe(probe, hash);
+  return UNCACHEABLE_AFFIX_META_SCRATCH;
 }
 
 function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: number[]): void {
@@ -2436,12 +2457,15 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
     }
 
     if (!m.isTiny) {
-      const glowR = s * 1.85;
+      // Floor-quantize to 0.25px steps so qGlowR never rounds above s * 1.85 (preserving [0, size] top clearance at 64px peak breath).
+      const qS4 = Math.max(1, Math.floor(s * 4));
+      const qs = qS4 * 0.25;
+      const qGlowR = qs * 1.85;
       const cache = getOrCreateGradientCache(ctx);
-      const key = packGradientKey1(GRAD_KIND_BOSS, 0, Math.round(s * 2));
+      const key = packGradientKey1(GRAD_KIND_BOSS, 0, qS4);
       let glow: CanvasGradient | string | undefined = lookupCachedGradient(cache, key);
       if (glow === undefined) {
-        const g = safeCreateRadialGradient(ctx, 0, 0, s * 0.2, 0, 0, glowR);
+        const g = safeCreateRadialGradient(ctx, 0, 0, qs * 0.2, 0, 0, qGlowR);
         if (g !== null) {
           try {
             g.addColorStop(0, RGBA_AMBER_BRIGHT_34);
@@ -2456,7 +2480,7 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
         }
       }
       ctx.beginPath();
-      ctx.arc(0, 0, glowR, 0, TWO_PI);
+      ctx.arc(0, 0, qGlowR, 0, TWO_PI);
       ctx.fillStyle = glow;
       ctx.fill();
     }
@@ -4921,21 +4945,26 @@ function drawEmberClan(
       ctx.closePath();
       ctx.fillStyle = RGBA_INK_WASH_48;
       ctx.fill();
+      // Rebuild spire crown path only after the facet subpath replaced it above.
+      traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift, m.isTiny);
     }
 
     // Crisp ember-amber rim outlining the sharp three-pointed spire silhouette
-    traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift, m.isTiny);
     const rimBotY = 0.25 * ay * r;
+    const qPeakY2 = Math.round(peakY * 2);
+    const qRimBotY2 = Math.round(rimBotY * 2);
     const rimCache = getOrCreateGradientCache(ctx);
     const rimKey = packGradientKey2(
       GRAD_KIND_EMBER_RIM,
       resolveGradientColorId(m.clanColor),
-      Math.round(peakY * 2),
-      Math.round(rimBotY * 2),
+      qPeakY2,
+      qRimBotY2,
     );
     let rimGrad: CanvasGradient | string | undefined = lookupCachedGradient(rimCache, rimKey);
     if (rimGrad === undefined) {
-      const gr = safeCreateLinearGradient(ctx, 0, peakY, 0, rimBotY);
+      const qPeakY = qPeakY2 * 0.5;
+      const qRimBotY = qRimBotY2 * 0.5;
+      const gr = safeCreateLinearGradient(ctx, 0, qPeakY, 0, qRimBotY);
       if (gr !== null) {
         try {
           gr.addColorStop(0, PALETTE.amberBright);

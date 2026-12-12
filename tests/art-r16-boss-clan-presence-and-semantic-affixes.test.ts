@@ -2057,4 +2057,341 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
     // Verify all 84 species exist so test stays coupled to live roster
     expect(CONTENT_PACK.species.length).toBe(84);
   });
+
+  it('M3-3: >128-char unknown affixes never pollute or evict AFFIX_HASH_CACHE / AFFIX_ROLE_CACHE / AFFIX_VISUAL_META_CACHE', () => {
+    disposeCreatureCaches();
+    const noop = (): void => {};
+    const fastCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      rotate: noop,
+      setLineDash: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      rect: noop,
+      fill: noop,
+      stroke: noop,
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    } as unknown as CanvasRenderingContext2D;
+
+    // 1) Pre-warm regular short affixes (both keyword-matched and hash-fallback) across all affix caches
+    const warmedAffixes = ['affix_stone_shell', 'affix_zzz_probe_alpha', 'affix_zzz_probe_beta'] as const;
+    const baseSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+      affixes: [warmedAffixes[0], warmedAffixes[1]],
+    };
+    const secondSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+      affixes: [warmedAffixes[2]],
+    };
+    drawCreature(fastCtx, baseSpec, 48, 48, 96, 0);
+    drawCreature(fastCtx, secondSpec, 48, 48, 96, 0);
+    for (const id of warmedAffixes) {
+      classifyAffixVisualRole(id);
+    }
+
+    // 2) Flood 260 distinct 140-char unknown affixes (no regex match -> hash fallback)
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+    const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
+    const oversizedIds: string[] = [];
+    for (let i = 0; i < 260; i += 1) {
+      const longId = `affix_zzz_${String(i).padStart(4, '0')}_${'q'.repeat(125)}`;
+      expect(longId.length).toBe(140);
+      oversizedIds.push(longId);
+      const role = classifyAffixVisualRole(longId);
+      expect(role).toBe(hashVisualSeed(longId.slice(0, 128)) % 4);
+    }
+    expect(
+      mapSetSpy,
+      '140-char unknown affixes in classifyAffixVisualRole must NEVER write to AFFIX_HASH_CACHE or AFFIX_ROLE_CACHE',
+    ).toHaveBeenCalledTimes(0);
+    expect(
+      mapDeleteSpy,
+      '140-char unknown affixes must NEVER evict cached entries from affix maps',
+    ).toHaveBeenCalledTimes(0);
+
+    // 3) Draw with an oversized unknown affix on the already-warmed ctx: zero cache pollution or eviction
+    drawCreature(
+      fastCtx,
+      {
+        speciesId: 'seal_stele',
+        clan: 'seal',
+        element: 'earth',
+        affixes: [oversizedIds[0]!, oversizedIds[1]!],
+      },
+      48,
+      48,
+      96,
+      0.1,
+    );
+    expect(mapSetSpy).toHaveBeenCalledTimes(0);
+    expect(mapDeleteSpy).toHaveBeenCalledTimes(0);
+
+    // 4) Re-querying pre-warmed short affixes must stay 100% cache-hit (zero Map.set refills)
+    for (const id of warmedAffixes) {
+      classifyAffixVisualRole(id);
+    }
+    drawCreature(fastCtx, baseSpec, 48, 48, 96, 0.2);
+    drawCreature(fastCtx, secondSpec, 48, 48, 96, 0.2);
+    expect(
+      mapSetSpy,
+      'Pre-warmed regular affixes must remain cached without eviction after 260 oversized probes',
+    ).toHaveBeenCalledTimes(0);
+  });
+
+  it('M3-4: Boss crown glow & Ember rim gradients are strictly order-independent within quantization buckets and Ember isTiny builds spire crown path only once', () => {
+    interface CapturedGrad {
+      readonly kind: 'linear' | 'radial';
+      readonly coords: readonly number[];
+      readonly stops: Array<{ readonly offset: number; readonly color: string }>;
+      addColorStop(offset: number, color: string): void;
+    }
+
+    const createGradProbeCtx = () => {
+      let fillStyle: unknown = PALETTE.inkDeep;
+      let strokeStyle: unknown = PALETTE.inkDeep;
+      const radialFills: Array<{ readonly arcR: number; readonly grad: CapturedGrad }> = [];
+      const linearStrokes: Array<{ readonly grad: CapturedGrad }> = [];
+      const builtPathSigs: string[] = [];
+      let curPathTokens: string[] = [];
+      let lastArcR: number | null = null;
+      const noop = (): void => {};
+      const fmt = (n: number): string => (Math.abs(n) < 1e-6 ? '0.00' : n.toFixed(2));
+
+      const ctx = {
+        get fillStyle() {
+          return fillStyle;
+        },
+        set fillStyle(v: unknown) {
+          fillStyle = v;
+        },
+        get strokeStyle() {
+          return strokeStyle;
+        },
+        set strokeStyle(v: unknown) {
+          strokeStyle = v;
+        },
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save: noop,
+        restore: noop,
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath(): void {
+          if (curPathTokens.length > 0) {
+            builtPathSigs.push(curPathTokens.join('|'));
+          }
+          curPathTokens = [];
+          lastArcR = null;
+        },
+        closePath(): void {
+          curPathTokens.push('Z');
+        },
+        moveTo(x: number, y: number): void {
+          curPathTokens.push(`M(${fmt(x)},${fmt(y)})`);
+        },
+        lineTo(x: number, y: number): void {
+          curPathTokens.push(`L(${fmt(x)},${fmt(y)})`);
+        },
+        quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+          curPathTokens.push(`Q(${fmt(cpx)},${fmt(cpy)};${fmt(x)},${fmt(y)})`);
+        },
+        bezierCurveTo(
+          cp1x: number,
+          cp1y: number,
+          cp2x: number,
+          cp2y: number,
+          x: number,
+          y: number,
+        ): void {
+          curPathTokens.push(`C(${fmt(cp1x)},${fmt(cp1y)};${fmt(cp2x)},${fmt(cp2y)};${fmt(x)},${fmt(y)})`);
+        },
+        arc(_x: number, _y: number, r: number): void {
+          lastArcR = r;
+          curPathTokens.push(`A(${fmt(r)})`);
+        },
+        ellipse(_x: number, _y: number, rx: number, ry: number): void {
+          curPathTokens.push(`E(${fmt(rx)},${fmt(ry)})`);
+        },
+        rect(x: number, y: number, w: number, h: number): void {
+          curPathTokens.push(`R(${fmt(x)},${fmt(y)},${fmt(w)},${fmt(h)})`);
+        },
+        fill(): void {
+          if (
+            typeof fillStyle === 'object' &&
+            fillStyle !== null &&
+            (fillStyle as CapturedGrad).kind === 'radial' &&
+            lastArcR !== null
+          ) {
+            radialFills.push({ arcR: lastArcR, grad: fillStyle as CapturedGrad });
+          }
+        },
+        stroke(): void {
+          if (
+            typeof strokeStyle === 'object' &&
+            strokeStyle !== null &&
+            (strokeStyle as CapturedGrad).kind === 'linear'
+          ) {
+            linearStrokes.push({ grad: strokeStyle as CapturedGrad });
+          }
+        },
+        createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient {
+          const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+          const grad: CapturedGrad = {
+            kind: 'linear',
+            coords: [x0, y0, x1, y1],
+            stops,
+            addColorStop(offset: number, color: string) {
+              stops.push({ offset, color });
+            },
+          };
+          return grad as unknown as CanvasGradient;
+        },
+        createRadialGradient(
+          x0: number,
+          y0: number,
+          r0: number,
+          x1: number,
+          y1: number,
+          r1: number,
+        ): CanvasGradient {
+          const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+          const grad: CapturedGrad = {
+            kind: 'radial',
+            coords: [x0, y0, r0, x1, y1, r1],
+            stops,
+            addColorStop(offset: number, color: string) {
+              stops.push({ offset, color });
+            },
+          };
+          return grad as unknown as CanvasGradient;
+        },
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+
+      return {
+        ctx,
+        radialFills,
+        linearStrokes,
+        flushPaths(): readonly string[] {
+          if (curPathTokens.length > 0) {
+            builtPathSigs.push(curPathTokens.join('|'));
+            curPathTokens = [];
+          }
+          return builtPathSigs;
+        },
+        clearRecords(): void {
+          radialFills.length = 0;
+          linearStrokes.length = 0;
+          builtPathSigs.length = 0;
+          curPathTokens = [];
+          lastArcR = null;
+        },
+      };
+    };
+
+    // 1) Order independence:
+    //    - Boss crown glow: sizes 95 and 97 share the SAME quantization bucket (floor(s*4)===20 & round(s*2)===10).
+    //    - Ember rim gradient: sizes 94 and 95 share the SAME Math.round(peakY*2)===-51 / Math.round(rimBotY*2)===18 bucket.
+    const bossEmberSpec: CreatureRenderSpec = {
+      speciesId: 'ember_shrine',
+      clan: 'ember',
+      element: 'fire',
+      isBoss: true,
+    };
+
+    disposeCreatureCaches();
+    const crownAB = createGradProbeCtx();
+    drawCreature(crownAB.ctx, bossEmberSpec, 48, 48, 95, 0);
+    crownAB.clearRecords();
+    drawCreature(crownAB.ctx, bossEmberSpec, 48, 48, 97, 0);
+    const crownGlowAB = crownAB.radialFills[crownAB.radialFills.length - 1];
+
+    disposeCreatureCaches();
+    const crownBA = createGradProbeCtx();
+    drawCreature(crownBA.ctx, bossEmberSpec, 48, 48, 97, 0);
+    const crownGlowBA = crownBA.radialFills[crownBA.radialFills.length - 1];
+
+    expect(crownGlowAB, 'Boss crown glow fill must be recorded in [95, 97] order').toBeDefined();
+    expect(crownGlowBA, 'Boss crown glow fill must be recorded in [97, 95] order').toBeDefined();
+    expect(
+      crownGlowAB!.grad.coords,
+      'drawBossCrownSeal radial gradient coords must not depend on [A, B] vs [B, A] cache warm order',
+    ).toEqual(crownGlowBA!.grad.coords);
+    expect(
+      crownGlowAB!.arcR,
+      'drawBossCrownSeal glow arc radius must match quantized radial gradient outer radius r1',
+    ).toBeCloseTo(crownGlowAB!.grad.coords[5]!, 6);
+    expect(crownGlowBA!.arcR).toBeCloseTo(crownGlowBA!.grad.coords[5]!, 6);
+
+    disposeCreatureCaches();
+    const rimAB = createGradProbeCtx();
+    drawCreature(rimAB.ctx, bossEmberSpec, 48, 48, 94, 0);
+    rimAB.clearRecords();
+    drawCreature(rimAB.ctx, bossEmberSpec, 48, 48, 95, 0);
+    const emberRimAB = rimAB.linearStrokes[0];
+
+    disposeCreatureCaches();
+    const rimBA = createGradProbeCtx();
+    drawCreature(rimBA.ctx, bossEmberSpec, 48, 48, 95, 0);
+    const emberRimBA = rimBA.linearStrokes[0];
+
+    expect(emberRimAB, 'Ember rim linear gradient stroke must be recorded in [94, 95] order').toBeDefined();
+    expect(emberRimBA, 'Ember rim linear gradient stroke must be recorded in [95, 94] order').toBeDefined();
+    expect(
+      emberRimAB!.grad.coords,
+      'drawEmberClan rim gradient coords must not depend on [A, B] vs [B, A] cache warm order',
+    ).toEqual(emberRimBA!.grad.coords);
+
+    // 2) Ember isTiny (size = 32) must construct the tri-spire crown path strictly ONCE (never duplicated)
+    disposeCreatureCaches();
+    const tinyProbe = createGradProbeCtx();
+    drawCreature(
+      tinyProbe.ctx,
+      { speciesId: 'ember_candle', clan: 'ember', element: 'fire' },
+      16,
+      16,
+      32,
+      0,
+    );
+    const tinyPaths = tinyProbe.flushPaths();
+    // Identify any duplicate path signature built twice (specifically the tri-spire crown with >= 7 vertices + Z)
+    const spirePaths = tinyPaths.filter((sig) => sig.endsWith('|Z') && (sig.match(/L\(/g)?.length ?? 0) >= 6);
+    expect(spirePaths.length).toBeGreaterThanOrEqual(1);
+    const seen = new Map<string, number>();
+    for (const sig of spirePaths) {
+      seen.set(sig, (seen.get(sig) ?? 0) + 1);
+    }
+    for (const [sig, count] of seen.entries()) {
+      expect(count, `Ember isTiny spire crown path built redundantly (${count}x): ${sig}`).toBe(1);
+    }
+  });
 });
