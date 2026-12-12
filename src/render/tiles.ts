@@ -164,9 +164,10 @@ interface ResolvedPatrolLantern {
 }
 
 /**
- * Compact upper-right (or sconce-mirrored upper-left) hover placement over marked room-seal tiles.
- * Clears both standard stone medallion rims (0.3608) and pulsing 'boss' outer crest arcs
- * (outerR = 0.4080 + half-stroke at pulse = 1) while staying strictly inside [0, 1]^2 for tileSize >= 24px.
+ * Compact upper-right (or sconce-mirrored upper-left) hover placement over marked room-seal or player-occupied tiles.
+ * Clears standard stone medallion rims (0.3608), pulsing 'boss' outer crest arcs
+ * (outerR = 0.4080 + half-stroke at pulse = 1), and the centered player lantern-bearer token
+ * while staying strictly inside [0, 1]^2 for tileSize >= 24px.
  */
 const PATROL_LANTERN_MARKER_OFFSET_X = 0.885;
 const PATROL_LANTERN_MARKER_OFFSET_Y = 0.135;
@@ -8978,9 +8979,9 @@ function computePatrolLanternHoverWeight(
   y: number,
   gridX: number,
   gridY: number,
-  hasMarker: boolean,
+  shouldHover: boolean,
 ): number {
-  if (!hasMarker) {
+  if (!shouldHover) {
     return 0;
   }
   const dist = Math.max(Math.abs(x - gridX), Math.abs(y - gridY));
@@ -9002,6 +9003,8 @@ function collectVisiblePatrolLanterns(
   viewportWidth: number,
   viewportHeight: number,
   cellLookup: AnyCellLookup | null = null,
+  playerGridX?: number,
+  playerGridY?: number,
 ): void {
   SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
   if (
@@ -9016,6 +9019,14 @@ function collectVisiblePatrolLanterns(
   ) {
     return;
   }
+
+  const hasPlayerGrid =
+    typeof playerGridX === 'number' &&
+    typeof playerGridY === 'number' &&
+    Number.isFinite(playerGridX) &&
+    Number.isFinite(playerGridY);
+  const resolvedPlayerGridX = hasPlayerGrid ? Math.round(playerGridX) : 0;
+  const resolvedPlayerGridY = hasPlayerGrid ? Math.round(playerGridY) : 0;
 
   const useGridLookup =
     gridCells !== null &&
@@ -9099,8 +9110,10 @@ function collectVisiblePatrolLanterns(
       }
     }
     const hasMarker = hasKnownRoomMarkerStyle(cell.marker);
+    const hasPlayer = hasPlayerGrid && gx === resolvedPlayerGridX && gy === resolvedPlayerGridY;
+    const shouldHover = hasMarker || hasPlayer;
     const hasSconce = cell.hasLantern === true;
-    const hoverWeight = computePatrolLanternHoverWeight(item.x, item.y, gx, gy, hasMarker);
+    const hoverWeight = computePatrolLanternHoverWeight(item.x, item.y, gx, gy, shouldHover);
     const markerOffsetX = hasSconce
       ? 1 - PATROL_LANTERN_MARKER_OFFSET_X
       : PATROL_LANTERN_MARKER_OFFSET_X;
@@ -14141,6 +14154,8 @@ export function drawDungeonViewport(
     width,
     height,
     activeCellLookup,
+    hasValidPlayer ? Math.round(dungeon.playerX) : undefined,
+    hasValidPlayer ? Math.round(dungeon.playerY) : undefined,
   );
   if (SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 && visibleWalkableCells.length > 0) {
     // Beacon visual radius (bob + outer aura + bronze frame) stays strictly <= 0.41 * tileSize;
