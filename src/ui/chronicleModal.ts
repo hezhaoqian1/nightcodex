@@ -685,6 +685,38 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
+function safeToggleClass(el: HTMLElement, token: string, force: boolean): void {
+  if (!token) {
+    return;
+  }
+  if (el.classList && typeof el.classList.toggle === 'function') {
+    el.classList.toggle(token, force);
+    return;
+  }
+  const tokens = typeof el.className === 'string' ? el.className.split(/\s+/).filter(Boolean) : [];
+  const has = tokens.includes(token);
+  if (force && !has) {
+    tokens.push(token);
+    el.className = tokens.join(' ');
+  } else if (!force && has) {
+    el.className = tokens.filter((t) => t !== token).join(' ');
+  }
+}
+
+function safeRemoveClass(el: HTMLElement, token: string): void {
+  if (!token) {
+    return;
+  }
+  if (el.classList && typeof el.classList.remove === 'function') {
+    el.classList.remove(token);
+    return;
+  }
+  const tokens = typeof el.className === 'string' ? el.className.split(/\s+/).filter(Boolean) : [];
+  if (tokens.includes(token)) {
+    el.className = tokens.filter((t) => t !== token).join(' ');
+  }
+}
+
 export function mountChronicleModal(
   container: HTMLElement,
   callbacks: ChronicleModalCallbacks,
@@ -898,9 +930,9 @@ export function mountChronicleModal(
   const setBackupStatus = (message: string, tone: BackupStatusTone): void => {
     currentBackupStatusTone = tone;
     backupStatusEl.textContent = message;
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--idle', tone === 'idle');
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--ok', tone === 'ok');
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--error', tone === 'error');
+    safeToggleClass(backupStatusEl, 'nc-chronicle-backup-status--idle', tone === 'idle');
+    safeToggleClass(backupStatusEl, 'nc-chronicle-backup-status--ok', tone === 'ok');
+    safeToggleClass(backupStatusEl, 'nc-chronicle-backup-status--error', tone === 'error');
     backupStatusEl.hidden = currentIsPreview && tone !== 'error';
   };
 
@@ -911,7 +943,7 @@ export function mountChronicleModal(
     lastBackupControlsPreview = isPreview;
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
-    backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
+    safeToggleClass(backupSection, 'nc-chronicle-backup--preview-locked', isPreview);
     backupInput.disabled = isPreview;
     backupInput.readOnly = isPreview;
     if (isPreview) {
@@ -1113,7 +1145,7 @@ export function mountChronicleModal(
     }
     onboardingRendered = false;
     onboardingSection.hidden = true;
-    onboardingSection.classList.remove('nc-chronicle-onboarding--complete');
+    safeRemoveClass(onboardingSection, 'nc-chronicle-onboarding--complete');
     onboardingCountEl.textContent = '';
     onboardingTrackEl.setAttribute('aria-valuemin', '0');
     onboardingTrackEl.setAttribute('aria-valuemax', '14');
@@ -1137,7 +1169,7 @@ export function mountChronicleModal(
     }
     onboardingRendered = true;
     onboardingSection.hidden = false;
-    onboardingSection.classList.toggle('nc-chronicle-onboarding--complete', normalized.isComplete);
+    safeToggleClass(onboardingSection, 'nc-chronicle-onboarding--complete', normalized.isComplete);
     onboardingCountEl.textContent = normalized.countText;
     onboardingTrackEl.setAttribute('aria-valuemin', '0');
     onboardingTrackEl.setAttribute('aria-valuemax', String(normalized.safeTotal));

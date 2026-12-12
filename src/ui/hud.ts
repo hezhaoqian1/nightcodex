@@ -1583,6 +1583,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   };
 }
 
+function safeRemoveAttr(el: HTMLElement, name: string): void {
+  if (typeof el.removeAttribute === 'function') {
+    el.removeAttribute(name);
+  }
+}
+
 const MAX_FLOOR_TITLE_TOOLTIP_LEN = 24;
 const MAX_SEED_LABEL_TOOLTIP_LEN = 32;
 const DEFAULT_SAVE_BTN_ARIA_LABEL = '立即确认保存本地进度';
@@ -4762,7 +4768,7 @@ export function mountHud(
         bindingEnragePill.hidden = true;
         bindingEnragePill.textContent = '';
         bindingEnragePill.title = '';
-        bindingEnragePill.removeAttribute('aria-label');
+        safeRemoveAttr(bindingEnragePill, 'aria-label');
         bindingEnrageHasTooltip = false;
       }
       if (lastBindingCodexKey !== 'hidden') {
@@ -5141,7 +5147,7 @@ export function mountHud(
         bindingEnragePill.hidden = true;
         if (bindingEnrageHasTooltip) {
           bindingEnragePill.title = '';
-          bindingEnragePill.removeAttribute('aria-label');
+          safeRemoveAttr(bindingEnragePill, 'aria-label');
           bindingEnrageHasTooltip = false;
         }
       }
@@ -5264,14 +5270,19 @@ export function mountHud(
     );
 
     const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
-    const nextFactorWeakKey = `${weakBonus}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}`;
+    const nextFactorWeakKey = `${weakBonus}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}${HUD_SIG_FIELD}${attemptsExhausted ? 1 : 0}`;
     if (nextFactorWeakKey !== lastFactorWeakKey) {
       lastFactorWeakKey = nextFactorWeakKey;
       factorWeakText.textContent = useCompactLabels
         ? `▲弱${weakSigned}%`
         : `▲ 虚弱 ${weakSigned}%`;
-      const weakTip =
-        weakBonus >= 40
+      const weakTip = attemptsExhausted
+        ? weakBonus >= 40
+          ? `目标虚弱已满 5 层（结契加成 ${weakSigned}%）；本战结契次数已耗尽，但虚弱仍压低敌兽出伤（每层 -7%、上限 -35%），请专注击败敌兽`
+          : weakBonus > 0
+            ? `目标虚弱结契加成（${weakSigned}%）；本战结契次数已耗尽，继续叠虚弱仍可压低敌兽出伤（每层 -7%、上限 -35%），助于稳步击败敌兽`
+            : `目标虚弱结契加成（${weakSigned}%）；本战结契次数已耗尽，施放挂弱技仍可压低敌兽出伤（每层 -7%、上限 -35%），助于稳步击败敌兽`
+        : weakBonus >= 40
           ? `目标虚弱结契加成已达上限（${weakSigned}%，满 5 层，每层 +8%）；可直接按 [P] 尝试结契，或借同族与降敌意进一步提契`
           : weakBonus > 0
             ? `目标虚弱结契加成（${weakSigned}%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率`
@@ -6524,7 +6535,7 @@ export function mountHud(
         chasingPillHasTooltip = true;
       } else if (chasingPillHasTooltip) {
         chasingPill.title = '';
-        chasingPill.removeAttribute('aria-label');
+        safeRemoveAttr(chasingPill, 'aria-label');
         chasingPillHasTooltip = false;
       }
 
@@ -6538,16 +6549,17 @@ export function mountHud(
         seedPillHasTooltip = true;
       } else if (seedPillHasTooltip) {
         seedPill.title = '';
-        seedPill.removeAttribute('aria-label');
+        safeRemoveAttr(seedPill, 'aria-label');
         seedPillHasTooltip = false;
       }
 
       previewBadge.hidden = !isPreviewMode;
-      if (!isPreviewMode && safeTrim(rawSaveLabel).length > 0) {
-        const normalizedSaveLabel = rawSaveLabel.replace(/^⚠[\uFE0E\uFE0F]?\s*/, '▲ ');
+      const trimmedSaveLabel = safeTrim(rawSaveLabel);
+      if (!isPreviewMode && trimmedSaveLabel.length > 0) {
+        const normalizedSaveLabel = trimmedSaveLabel.replace(/^⚠[\uFE0E\uFE0F]?\s*/, '▲ ');
         const isSaveWarn =
           saveTone === 'warn' ||
-          rawSaveLabel.startsWith('⚠') ||
+          trimmedSaveLabel.startsWith('⚠') ||
           normalizedSaveLabel.startsWith('▲');
         const saveTip = formatSaveButtonTooltip(isSaveWarn);
         saveBtn.hidden = false;

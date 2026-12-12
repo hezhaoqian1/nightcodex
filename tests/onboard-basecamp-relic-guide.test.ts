@@ -2701,6 +2701,132 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
+  it('[d47222b2 P1-1, P1-2, P1-4] update(null) short-circuits with 0 DOM writes when closed, renderLoadout respects selectedDifficultyId & deduplicates options, and focus restore survives missing classList/shell.contains', () => {
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSelectDifficulty: vi.fn(),
+      onSelectStartingRelic: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    try {
+      // 1. [P1-1] Initial closed state: update(null) MUST do strictly 0 DOM writes
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(null);
+      expect(
+        activeEnv.container.totalWritesRecursive(),
+        'P1-1 initial closed update(null) writes',
+      ).toBe(0);
+
+      // 2. [P1-2] renderLoadout deduplicates duplicate relic/difficulty IDs AND obeys selectedDifficultyId over stale diff.selected flags
+      const baseView = makeRelicView({ runsAttempted: 1 });
+      const conflictingLoadoutView: BaseCampView = {
+        ...baseView,
+        selectedDifficultyId: 'ashen',
+        difficultyOptions: [
+          {
+            id: 'standard',
+            name: '常规夜行',
+            description: '标准难度',
+            badgeLabel: null,
+            unlocked: true,
+            selected: true,
+            conditionLabel: '默认已解锁',
+            progressLabel: null,
+          },
+          {
+            id: 'standard',
+            name: '重复常规夜行',
+            description: '重复项',
+            badgeLabel: null,
+            unlocked: true,
+            selected: true,
+            conditionLabel: '默认已解锁',
+            progressLabel: null,
+          },
+          {
+            id: 'ashen',
+            name: '余烬难行',
+            description: '进阶难度',
+            badgeLabel: '进阶',
+            unlocked: true,
+            selected: false,
+            conditionLabel: '已解锁',
+            progressLabel: null,
+          },
+        ],
+        startingRelicOptions: [
+          makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+          makeRelicOption({ id: 'relic_night_lantern', name: '重复夜巡竹灯', unlocked: true, selected: true }),
+        ],
+        selectedStartingRelicId: null,
+      };
+      ctrl.update(conflictingLoadoutView, { isPreview: false, reducedMotion: true });
+
+      const diffChips = activeEnv.container
+        .findAll((el) => el.dataset.difficultyId !== undefined);
+      expect(diffChips.map((el) => el.dataset.difficultyId)).toEqual(['standard', 'ashen']);
+      const stdChip = diffChips.find((el) => el.dataset.difficultyId === 'standard')!;
+      const ashenChip = diffChips.find((el) => el.dataset.difficultyId === 'ashen')!;
+      expect(ashenChip.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(true);
+      expect(ashenChip.getAttribute('aria-pressed')).toBe('true');
+      expect(stdChip.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(false);
+      expect(stdChip.getAttribute('aria-pressed')).toBe('false');
+      const detailEl = activeEnv.container.findByClass('nc-basecamp-loadout-detail')!;
+      expect(detailEl.textContent).toContain('余烬难行');
+
+      const relicChips = activeEnv.container
+        .findAll((el) => el.dataset.relicId !== undefined && el.dataset.relicId !== '');
+      expect(relicChips.map((el) => el.dataset.relicId)).toEqual(['relic_night_lantern']);
+
+      // 3. [P1-4] Focus restore survives minimal mock buttons lacking classList and shell lacking contains
+      const shell = activeEnv.container.findByClass('nc-basecamp-shell')!;
+      const origContains = (shell as unknown as { contains?: unknown }).contains;
+      const origQueryAll = (shell as unknown as { querySelectorAll?: unknown }).querySelectorAll;
+      try {
+        const focusedCard = activeEnv.container.findAll(
+          (el) => el.classList.contains('nc-starter-card') && Boolean(el.dataset.speciesId),
+        )[0]!;
+        (globalThis.document as unknown as { activeElement: unknown }).activeElement = focusedCard;
+        const minimalBtn = {
+          disabled: false,
+          hidden: false,
+          className: 'nc-starter-card',
+          dataset: { speciesId: focusedCard.dataset.speciesId },
+          focus: vi.fn(),
+        };
+        (shell as unknown as { querySelectorAll: unknown }).querySelectorAll = () => [minimalBtn];
+        // Detach current activeElement so focusLost triggers minimalBtn lookup without classList
+        Object.defineProperty(focusedCard, 'isConnected', { value: false, configurable: true });
+        expect(() =>
+          ctrl.update(conflictingLoadoutView, { isPreview: false, reducedMotion: true }),
+        ).not.toThrow();
+        expect(minimalBtn.focus).toHaveBeenCalledTimes(1);
+
+        // Missing shell.contains must not throw either
+        Object.defineProperty(shell, 'contains', { value: undefined, configurable: true });
+        expect(() =>
+          ctrl.update(conflictingLoadoutView, { isPreview: false, reducedMotion: true }),
+        ).not.toThrow();
+      } finally {
+        Object.defineProperty(shell, 'contains', { value: origContains, configurable: true });
+        (shell as unknown as { querySelectorAll: unknown }).querySelectorAll = origQueryAll;
+      }
+
+      // 4. [P1-1] Closing via update(null) cleans once; subsequent update(null) does strictly 0 DOM writes
+      ctrl.update(null);
+      expect(ctrl.isOpen()).toBe(false);
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(null);
+      ctrl.update(null);
+      expect(
+        activeEnv.container.totalWritesRecursive(),
+        'P1-1 repeated closed update(null) writes',
+      ).toBe(0);
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
   it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');

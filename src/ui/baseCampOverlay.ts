@@ -384,6 +384,7 @@ function collectSafeStartingRelicOptions(
     return [];
   }
   const out: NonNullable<BaseCampView['startingRelicOptions']>[number][] = [];
+  const seenIds = new Set<string>();
   const scanLimit = Math.min(rawOptions.length, MAX_STARTING_RELIC_SCAN);
   for (let i = 0; i < scanLimit; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(rawOptions, i)) {
@@ -394,9 +395,10 @@ function collectSafeStartingRelicOptions(
       continue;
     }
     const id = readOwnSafeString(raw, 'id').trim();
-    if (id.length === 0 || isUnsafeRelicGuideToken(id)) {
+    if (id.length === 0 || isUnsafeRelicGuideToken(id) || seenIds.has(id)) {
       continue;
     }
+    seenIds.add(id);
     const unlocked =
       Object.prototype.hasOwnProperty.call(raw, 'unlocked') && raw.unlocked === true;
     const selected =
@@ -432,6 +434,7 @@ function collectSafeDifficultyOptions(
     return [];
   }
   const out: NonNullable<BaseCampView['difficultyOptions']>[number][] = [];
+  const seenIds = new Set<string>();
   const scanLimit = Math.min(rawOptions.length, MAX_DIFFICULTY_SCAN);
   for (let i = 0; i < scanLimit; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(rawOptions, i)) {
@@ -442,9 +445,10 @@ function collectSafeDifficultyOptions(
       continue;
     }
     const id = readOwnSafeString(raw, 'id').trim();
-    if (id.length === 0 || isUnsafeRelicGuideToken(id)) {
+    if (id.length === 0 || isUnsafeRelicGuideToken(id) || seenIds.has(id)) {
       continue;
     }
+    seenIds.add(id);
     const unlocked =
       Object.prototype.hasOwnProperty.call(raw, 'unlocked') && raw.unlocked === true;
     const selected =
@@ -687,6 +691,17 @@ function removeClass(el: HTMLElement, token: string): void {
   if (tokens.includes(token)) {
     el.className = tokens.filter((t) => t !== token).join(' ');
   }
+}
+
+function hasClass(el: HTMLElement, token: string): boolean {
+  if (!token) return false;
+  if (el.classList && typeof el.classList.contains === 'function') {
+    return el.classList.contains(token);
+  }
+  if (typeof el.className !== 'string') {
+    return false;
+  }
+  return el.className.split(/\s+/).includes(token);
 }
 
 function toggleClass(el: HTMLElement, token: string, force: boolean): void {
@@ -1434,6 +1449,7 @@ export function mountBaseCampOverlay(
 ): BaseCampOverlayController {
   let destroyed = false;
   let openState = false;
+  let closedCleaned = true;
   let currentView: BaseCampView | null = null;
   let currentIsPreview = false;
   let availabilityFilter: AvailabilityFilter = 'all';
@@ -2860,12 +2876,27 @@ export function mountBaseCampOverlay(
       relics.find((r) => r.unlocked && r.selected) ??
       null;
     const effectiveSelectedRelicId = effectiveSelectedRelic?.id ?? '';
-    const safeSelectedDifficultyId = readOwnSafeString(
-      viewRecord,
-      'selectedDifficultyId',
-      'standard',
-    ).trim();
-    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${effectiveSelectedRelicId}${SIG_FIELD}${safeSelectedDifficultyId}${SIG_GROUP}${relics.length}`;
+    const hasOwnSelectedDifficultyId =
+      Object.prototype.hasOwnProperty.call(viewRecord, 'selectedDifficultyId') &&
+      typeof viewRecord.selectedDifficultyId === 'string';
+    const safeSelectedDifficultyId = hasOwnSelectedDifficultyId
+      ? readOwnSafeString(viewRecord, 'selectedDifficultyId', '').trim()
+      : '';
+    const validSelectedDifficultyId =
+      safeSelectedDifficultyId.length > 0 && !isUnsafeRelicGuideToken(safeSelectedDifficultyId)
+        ? safeSelectedDifficultyId
+        : null;
+    const effectiveSelectedDiff =
+      (validSelectedDifficultyId !== null
+        ? diffs.find((d) => d.unlocked && d.id === validSelectedDifficultyId)
+        : undefined) ??
+      diffs.find((d) => d.unlocked && d.selected) ??
+      diffs.find((d) => d.unlocked && d.id === 'standard') ??
+      diffs.find((d) => d.unlocked) ??
+      diffs[0] ??
+      null;
+    const effectiveSelectedDiffId = effectiveSelectedDiff?.id ?? '';
+    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${effectiveSelectedRelicId}${SIG_FIELD}${effectiveSelectedDiffId}${SIG_GROUP}${relics.length}`;
     for (let i = 0; i < relics.length; i += 1) {
       const r = relics[i]!;
       sig += `${SIG_RECORD}${r.id}${SIG_FIELD}${r.name}${SIG_FIELD}${r.upside}${SIG_FIELD}${r.downside}${SIG_FIELD}${r.conditionLabel}${SIG_FIELD}${r.unlocked ? '1' : '0'}${SIG_FIELD}${r.selected ? '1' : '0'}${SIG_FIELD}${r.progressLabel ?? ''}`;
@@ -2907,7 +2938,7 @@ export function mountBaseCampOverlay(
       tooltip: lines.map((line) => line.text).join('\n'),
     });
 
-    const selectedDiff = diffs.find((d) => d.selected) ?? diffs[0] ?? null;
+    const selectedDiff = effectiveSelectedDiff;
     const selectedRelic = effectiveSelectedRelic;
     const defaultDetail: LoadoutDetailContent = (() => {
       if (selectedRelic !== null) {
@@ -2969,13 +3000,14 @@ export function mountBaseCampOverlay(
       chips.setAttribute('role', 'group');
       chips.setAttribute('aria-label', '夜行难度选择');
       for (const diff of diffs) {
+        const isDiffSelected = diff.unlocked && effectiveSelectedDiff === diff;
         const label = diff.unlocked
           ? diff.name
           : `◇ ${diff.name}${diff.progressLabel ? ` (${diff.progressLabel})` : ''}`;
         const cls = [
           'nc-btn',
           'nc-basecamp-loadout-chip',
-          diff.selected ? 'nc-basecamp-loadout-chip--selected' : '',
+          isDiffSelected ? 'nc-basecamp-loadout-chip--selected' : '',
           !diff.unlocked ? 'nc-basecamp-loadout-chip--locked' : '',
         ]
           .filter(Boolean)
@@ -2983,7 +3015,7 @@ export function mountBaseCampOverlay(
         const btn = createEl('button', cls, label);
         btn.type = 'button';
         btn.dataset.difficultyId = diff.id;
-        btn.setAttribute('aria-pressed', String(diff.selected));
+        btn.setAttribute('aria-pressed', String(isDiffSelected));
         const baseInfoText = diff.unlocked
           ? `${diff.name}：${diff.description}`
           : `未解锁 · ${diff.name}：${diff.conditionLabel}${diff.progressLabel ? `（${diff.progressLabel}）` : ''}`;
@@ -3826,7 +3858,11 @@ export function mountBaseCampOverlay(
     }
     const wasOpen = openState;
     if (!isRecord(view)) {
+      if (!wasOpen && closedCleaned) {
+        return;
+      }
       openState = false;
+      closedCleaned = true;
       currentView = null;
       backdrop.hidden = true;
       availabilityFilter = 'all';
@@ -3862,6 +3898,7 @@ export function mountBaseCampOverlay(
     const instantReveal = isPreview || reducedMotion;
 
     openState = true;
+    closedCleaned = false;
     currentView = view;
     currentIsPreview = isPreview;
     if (backdrop.hidden) {
@@ -3953,7 +3990,7 @@ export function mountBaseCampOverlay(
     let prevFocusKey: FocusKey | null = null;
     if (wasOpen && typeof document !== 'undefined') {
       const active = document.activeElement as HTMLElement | null;
-      if (active !== null && shell.contains(active)) {
+      if (active !== null && typeof shell.contains === 'function' && shell.contains(active)) {
         const ds = active.dataset;
         if (ds?.difficultyId !== undefined) {
           prevFocusKey = { kind: 'difficulty', difficultyId: ds.difficultyId };
@@ -3999,7 +4036,10 @@ export function mountBaseCampOverlay(
     } else if (prevFocusKey !== null && typeof document !== 'undefined') {
       const curActive = document.activeElement as HTMLElement | null;
       const focusLost =
-        curActive === null || !curActive.isConnected || !shell.contains(curActive);
+        curActive === null ||
+        !curActive.isConnected ||
+        typeof shell.contains !== 'function' ||
+        !shell.contains(curActive);
       if (focusLost && typeof shell.querySelectorAll === 'function') {
         const buttons = Array.from(shell.querySelectorAll('button')) as HTMLButtonElement[];
         const targetBtn = buttons.find((b) => {
@@ -4017,7 +4057,7 @@ export function mountBaseCampOverlay(
             );
           }
           return (
-            b.classList.contains('nc-starter-card') &&
+            hasClass(b, 'nc-starter-card') &&
             b.dataset.speciesId === prevFocusKey.speciesId
           );
         });
