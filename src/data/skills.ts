@@ -73,7 +73,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'corrode', 'weakness', 'bond_setup', 'wood'],
-    description: '需目标≥2层腐蚀（不蓄能）：引爆清空全部「腐蚀」（每层 14 点木伤并转等量「虚弱」，至多 3 层），再额外补 1 层「虚弱」。',
+    description: '需目标≥2层腐蚀（不蓄能）：先清空全部「腐蚀」再按原层数每层打 14 点木伤并转等量「虚弱」（至多 3 层，引爆无减甲），再补 1 层「虚弱」。',
   },
   {
     id: 'corrode_miasma',
@@ -441,7 +441,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'ember', 'fire'],
-    description: '【需自身≥3层薪火·不蓄能】燃尽自身全部「薪火」引爆敌方全阵，倾泻基础 14 点加每层 9 点火行爆燃伤害（配合残血背水增伤清场）；爆发后薪火归零，出手前须算好退路。',
+    description: '【需自身≥3层薪火·不蓄能】先清空全部「薪火」再按原层数引爆敌全阵，倾泻基础 14 点加每层 9 点火伤（清后无薪火层增伤，仅残血背水生效）；出手前须算好退路。',
   },
 
   // ==================== 通用战术技 (universal) — 6 技 ====================
@@ -624,7 +624,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'corrode', 'wood'],
-    description: '耗 1 充能：首段穿盾 11 点木伤（不剥盾），按目标全部「腐蚀」每层追 6 点木伤（先扣盾、仅耗 1 层保留减甲；0 层无追伤）。',
+    description: '耗 1 充能：首段穿盾 11 点木伤（不剥盾），先耗 1 层再按目标原「腐蚀」每层追 6 点木伤（先扣盾、减甲按余层计；0 层无追伤）。',
   },
   {
     id: 'corrode_haze',
@@ -665,7 +665,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'weakness', 'vulnerable', 'bond_setup', 'corrode', 'fire'],
-    description: '耗 1 充能：全阵 12 点火伤，引爆清空全阵「腐蚀」（每层 9 伤转等量「虚弱」，至多 3 层）并附 2 层「易伤」（回合末 -1）。',
+    description: '耗 1 充能：全阵 12 点火伤，先清空全阵「腐蚀」再按原层数每层追 9 伤转等量「虚弱」（至多 3 层，引爆无减甲）并附 2 层「易伤」（回合末 -1）。',
   },
 
   // ==================== 刻印族扩充 (seal) — 新增 6 技 ====================
@@ -979,7 +979,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'self_damage', 'vulnerable', 'ember', 'water'],
-    description: '自损 8% 最大气血（不蓄能）：首段穿盾 18 水伤（不剥盾），燃尽全薪（每层追 9 伤，先扣盾；0 薪无追）挂 2 易伤（次轮留 1 层）；气血≤消耗禁放（须留≥1血）。',
+    description: '自损 8% 最大气血（不蓄能）：首段穿盾 18 水伤（不剥盾），先清全薪再按原层每层追 9 伤（先扣盾、无层增伤；0 薪无追）挂 2 易伤（次轮留 1）；血≤耗禁放（须留≥1血）。',
   },
   {
     id: 'ember_stoke',
@@ -1021,7 +1021,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'shield_break', 'shield', 'vulnerable', 'ember', 'metal'],
-    description: '耗 2 充能：优先敌前排剥 16 盾、24 点金伤，燃尽「薪火」（每层追 11 金伤；0 薪无追伤），自凝 9 盾并挂 2 易伤（回合末 -1）。',
+    description: '耗 2 充能：优先敌前排剥 16 盾、24 点金伤，先清全薪再按原层每层追 11 金伤（引爆无层增伤；0 薪无追伤），自凝 9 盾并挂 2 易伤（回合末 -1）。',
   },
 
   // ==================== 通用战术技扩充 (universal) — 新增 6 技 ====================
@@ -1229,7 +1229,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'shield_break', 'shield', 'control', 'charge_lock', 'corrode', 'metal'],
-    description: '需目标≥2蚀、+1充能：先剥14盾，打10金伤并清蚀每层+11伤（先扣盾），自凝8盾并附2层「封能」（回合末-1层，后手亦锁次轮充能）。',
+    description: '需目标≥2蚀、+1充能：先剥14盾，打10金伤并先清蚀按原层每层+11伤（先扣盾、引爆无减甲），自凝8盾并附2层「封能」（回合末-1层，后手亦锁次轮充能）。',
   },
   {
     id: 'seal_pin',
@@ -1529,7 +1529,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 6 },
     ],
     tags: ['payoff', 'shield_break', 'detonate', 'self_damage', 'shield', 'weakness', 'bond_setup', 'ember', 'metal'],
-    description: '自损 10% 最大气血（不蓄能）：剥敌前排 12 盾并打 14 金伤，借全薪每层 +6 伤转虚弱（至多 3 层、仅耗 1 薪），自凝 6 盾；气血≤消耗值禁放。',
+    description: '自损 10% 最大气血（不蓄能）：剥敌前排 12 盾打 14 金伤，先耗 1 薪再按原层每层 +6 伤转虚弱（至多 3 层、余薪计增伤），自凝 6 盾；气血≤消耗值禁放。',
   },
   {
     id: 'ember_signal',
@@ -1571,7 +1571,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'control', 'charge_lock', 'weakness', 'ember', 'fire'],
-    description: '耗 2 充能：燃尽全部「薪火」横卷敌全阵，造成 10 点加每层 8 点火伤，全体附 2 层「封能」（回合末 -1 层，后手亦稳锁次轮充能）与 1 层「虚弱」；0 薪可放锁能。',
+    description: '耗 2 充能：先清全薪再按原层横卷敌全阵，打 10 点加每层 8 点火伤（引爆无层增伤），全阵附 2 层「封能」（回合末 -1，后手亦锁次轮充能）与 1 虚弱；0 薪可放锁能。',
   },
 
   // =========================================================================
@@ -1657,7 +1657,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'backline', 'pierce', 'shield', 'weakness', 'vulnerable', 'corrode', 'fire'],
     description:
-      '耗 1 充能：越排袭敌后排（空顺延前排），首段 14 穿盾火伤（不剥盾），清蚀每层追 9 伤（先扣盾，0 蚀无爆），自凝 8 盾，附 1 虚弱与 2 易伤（次轮留 1 层）。',
+      '耗1充能：越排袭后排（空顺前排），首段14穿盾火伤（不剥盾），先清蚀按原层每层追9伤（先扣盾、无减甲，0蚀无爆），自凝8盾，附1虚弱与2易伤（次轮留1）。',
   },
   {
     id: 'corrode_scree',
@@ -1975,7 +1975,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'aoe', 'self_damage', 'debuff', 'weakness', 'vulnerable', 'bond_setup', 'ember', 'metal'],
     description:
-      '自损 10% 最大气血（不蓄能）：全阵 9 金伤，按「薪火」每层 +3 伤转等量虚弱（至多3层、仅耗1层）挂 2 易伤（回合末 -1）；0 薪可放无转弱，血≤耗禁放（须留≥1血）。',
+      '自损10%最大气血（不蓄能）：全阵9金伤，先耗1薪按原层每层+3伤转等量虚弱（至多3层、余薪计增伤）挂2易伤（回合末-1）；0薪可放无转弱，血≤耗禁放（须留≥1血）。',
   },
   {
     id: 'ember_bank',
@@ -2067,7 +2067,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'breaker', 'shield_break', 'detonate', 'self_damage', 'vulnerable', 'shield', 'ember', 'wood'],
     description:
-      '自损10%最大气血（不蓄能）：敌前排剥22盾、14木伤，燃尽「薪火」每层+8伤挂2易伤（次轮留1层）并自凝12盾；0薪无追伤，血≤耗禁放。',
+      '自损10%最大气血（不蓄能）：敌前排剥22盾、14木伤，先清全薪按原层每层+8伤（引爆无层增伤）挂2易伤（次轮留1层）并自凝12盾；0薪无追伤，血≤耗禁放。',
   },
 
   // =========================================================================
@@ -2192,7 +2192,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'aoe', 'detonate', 'heal', 'weakness', 'bond_setup', 'corrode', 'wood'],
     description:
-      '耗 2 充能：枯根横扫敌全阵 13 木伤，按各敌「腐蚀」每层追 5 伤（各仅耗 1 层留蚀不断毒；0 蚀无追伤），自愈 7 血并压全阵 2 层「虚弱」。',
+      '耗 2 充能：枯根横扫敌全阵 13 木伤，各先耗 1 层再按原「腐蚀」每层追 5 伤（余层计减甲；0 蚀无追伤），自愈 7 血并压全阵 2 层「虚弱」。',
   },
 
   // --- 刻印族 Batch 6A (seal) — 新增 6 技 ---
@@ -2501,7 +2501,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'self_damage', 'shield', 'weakness', 'bond_setup', 'ember', 'earth'],
     description:
-      '自损 8% 最大气血（不蓄能）：打单体 13 土伤并燃尽「薪火」每层 +7 伤（0 薪无追伤），自凝 8 盾挂 1 虚弱；气血≤消耗值禁放。',
+      '自损 8% 最大气血（不蓄能）：打单体 13 土伤并先清全薪按原层每层 +7 伤（引爆无层增伤；0 薪无追伤），自凝 8 盾挂 1 虚弱；气血≤消耗值禁放。',
   },
   {
     id: 'ember_snuff',
@@ -2581,7 +2581,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'pierce', 'control', 'charge_lock', 'heal', 'ember', 'water'],
     description:
-      '耗 2 充能：首段 13 穿盾水伤（不剥盾），燃尽全薪每层追 7 伤（先扣盾；0 薪无追伤），附 2 封能（次轮留 1 层）并自愈 7 点气血。',
+      '耗 2 充能：首段 13 穿盾水伤（不剥盾），先清全薪再按原层每层追 7 伤（先扣盾、无层增伤；0 薪无追伤），附 2 封能（次轮留 1 层）并自愈 7 点气血。',
   },
 
   // =========================================================================
@@ -2711,7 +2711,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'shield', 'control', 'charge_lock', 'calm', 'corrode', 'water'],
     description:
-      '冷却 2、+1 充能：打单体 16 水伤，留蚀每层追 7 伤（仅耗 1 层；0 蚀无追），自凝 6 盾、挂 2 封能（次轮留 1 层）降 8 敌意。',
+      '冷却 2、+1 充能：打单体 16 水伤，先耗 1 蚀再按原层每层追 7 伤（余层计减甲；0 蚀无追），自凝 6 盾、挂 2 封能（次轮留 1 层）降 8 敌意。',
   },
 
   // --- 刻印族 Batch 7A (seal) — 新增 6 技 ---
@@ -3015,7 +3015,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'breaker', 'shield_break', 'detonate', 'self_damage', 'vulnerable', 'ember', 'wood'],
     description:
-      '自损 8% 最大气血（不蓄能）：敌前排剥 14 盾打 20 木伤，留薪每层追 5 伤（仅耗 1 薪；0 薪无追）挂 2 易伤（次轮留 1 层）；血≤耗禁放。',
+      '自损 8% 最大气血（不蓄能）：敌前排剥 14 盾打 20 木伤，先耗 1 薪再按原层每层追 5 伤（余薪计增伤；0 薪无追）挂 2 易伤（次轮留 1 层）；血≤耗禁放。',
   },
   {
     id: 'ember_ash_trail',
@@ -3218,7 +3218,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'aoe', 'detonate', 'shield', 'heal', 'corrode', 'wood'],
     description:
-      '冷却 2（不蓄能）：菌脉横扫敌全阵 13 木伤，留蚀每层追 7 伤（仅耗 1 层；0 蚀无追），自凝 5 盾并回 4 血。',
+      '冷却 2（不蓄能）：菌脉横扫敌全阵 13 木伤，各先耗 1 蚀再按原层每层追 7 伤（余层计减甲；0 蚀无追），自凝 5 盾并回 4 血。',
   },
 
   // --- 刻印族 Batch 8B (seal) — 新增 6 技（5 主动 + 1 受击被动） ---
@@ -3556,7 +3556,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'breaker', 'shield_break', 'pierce', 'detonate', 'heal', 'ember', 'metal'],
     description:
-      '冷却 2、+1 充能：单体先剥 14 盾再打 14 穿盾金伤（不剥盾），留薪每层追 6 伤（先扣盾、耗 1 薪；0 薪无追），自愈 5 血。',
+      '冷却 2、+1 充能：单体先剥 14 盾打 14 穿盾金伤（不剥盾），先耗 1 薪再按原层每层追 6 伤（先扣盾、余薪计增伤；0 薪无追），自愈 5 血。',
   },
   {
     id: 'ember_boil_wave',
