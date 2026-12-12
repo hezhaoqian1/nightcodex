@@ -2893,7 +2893,6 @@ export function mountBaseCampOverlay(
       diffs.find((d) => d.unlocked && d.selected) ??
       diffs.find((d) => d.unlocked && d.id === 'standard') ??
       diffs.find((d) => d.unlocked) ??
-      diffs[0] ??
       null;
     const effectiveSelectedDiffId = effectiveSelectedDiff?.id ?? '';
     let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${effectiveSelectedRelicId}${SIG_FIELD}${effectiveSelectedDiffId}${SIG_GROUP}${relics.length}`;
@@ -4115,7 +4114,7 @@ export function mountBaseCampOverlay(
     clearElementChildren(squadSlotsEl);
     clearElementChildren(loadoutSectionEl);
     clearElementChildren(rosterGridEl);
-    backdrop.remove();
+    detachNode(backdrop);
   }
 
   return { update, isOpen, destroy };

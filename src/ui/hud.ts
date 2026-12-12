@@ -322,14 +322,16 @@ function prepareCanvas(
   }
   const cssWStr = `${cssWidth}px`;
   const cssHStr = `${cssHeight}px`;
-  if (canvas.style.width !== cssWStr) {
-    canvas.style.width = cssWStr;
-  }
-  if (canvas.style.height !== cssHStr) {
-    canvas.style.height = cssHStr;
+  if (canvas.style) {
+    if (canvas.style.width !== cssWStr) {
+      canvas.style.width = cssWStr;
+    }
+    if (canvas.style.height !== cssHStr) {
+      canvas.style.height = cssHStr;
+    }
   }
 
-  const ctx = canvas.getContext('2d');
+  const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
   if (!ctx) {
     return null;
   }
@@ -876,14 +878,14 @@ function normalizeSafeSynergies(rawSynergies: unknown): readonly NormalizedHudSy
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
+  if (!isDomHtmlElement(target)) {
     return false;
   }
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
     return true;
   }
-  return target.isContentEditable;
+  return target.isContentEditable === true;
 }
 
 function drawPlayerDiamond(
@@ -1428,7 +1430,9 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   button.appendChild(emptyLabel);
 
   const contentWrap = createEl('div', 'nc-slot-content');
-  contentWrap.style.display = 'none';
+  if (contentWrap.style) {
+    contentWrap.style.display = 'none';
+  }
 
   // Header: 32px creature canvas + identity
   const header = createEl('div', 'nc-slot-header');
@@ -1488,8 +1492,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const barTrack = createEl('div', 'nc-bar-track');
   const hpBar = createEl('div', 'nc-bar-hp');
   const shieldBar = createEl('div', 'nc-bar-shield');
-  hpBar.style.transform = 'scaleX(0)';
-  shieldBar.style.transform = 'translateX(0%) scaleX(0)';
+  if (hpBar.style) {
+    hpBar.style.transform = 'scaleX(0)';
+  }
+  if (shieldBar.style) {
+    shieldBar.style.transform = 'translateX(0%) scaleX(0)';
+  }
   shieldBar.hidden = true;
   barTrack.appendChild(hpBar);
   barTrack.appendChild(shieldBar);
@@ -1587,6 +1595,153 @@ function safeRemoveAttr(el: HTMLElement, name: string): void {
   if (typeof el.removeAttribute === 'function') {
     el.removeAttribute(name);
   }
+}
+
+function safeAddClass(el: HTMLElement, token: string): void {
+  if (!token) {
+    return;
+  }
+  if (el.classList && typeof el.classList.add === 'function') {
+    el.classList.add(token);
+    return;
+  }
+  const tokens = typeof el.className === 'string' ? el.className.split(/\s+/).filter(Boolean) : [];
+  if (!tokens.includes(token)) {
+    tokens.push(token);
+    el.className = tokens.join(' ');
+  }
+}
+
+function safeRemoveClass(el: HTMLElement, token: string): void {
+  if (!token) {
+    return;
+  }
+  if (el.classList && typeof el.classList.remove === 'function') {
+    el.classList.remove(token);
+    return;
+  }
+  const tokens = typeof el.className === 'string' ? el.className.split(/\s+/).filter(Boolean) : [];
+  if (tokens.includes(token)) {
+    el.className = tokens.filter((t) => t !== token).join(' ');
+  }
+}
+
+function safeToggleClass(el: HTMLElement, token: string, force: boolean): void {
+  if (!token) {
+    return;
+  }
+  if (el.classList && typeof el.classList.toggle === 'function') {
+    el.classList.toggle(token, force);
+    return;
+  }
+  if (force) {
+    safeAddClass(el, token);
+  } else {
+    safeRemoveClass(el, token);
+  }
+}
+
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const child = el.children[el.children.length - 1];
+      if (!child) break;
+      el.removeChild(child);
+    }
+  }
+}
+
+function safeReplaceChildren(el: HTMLElement, nodes: readonly Node[]): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren(...nodes);
+    return;
+  }
+  safeClearChildren(el);
+  for (let i = 0; i < nodes.length; i += 1) {
+    el.appendChild(nodes[i]!);
+  }
+}
+
+function safeRemoveNode(el: HTMLElement): void {
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+    el.parentNode.removeChild(el);
+  }
+}
+
+function isDomElement(value: unknown): value is Element {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (typeof Element !== 'undefined') {
+    return value instanceof Element;
+  }
+  return typeof (value as { readonly closest?: unknown }).closest === 'function';
+}
+
+function isDomHtmlElement(value: unknown): value is HTMLElement {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return typeof (value as { readonly tagName?: unknown }).tagName === 'string';
+}
+
+function isDomButtonElement(value: unknown): value is HTMLButtonElement {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (typeof HTMLButtonElement !== 'undefined') {
+    return value instanceof HTMLButtonElement;
+  }
+  return (value as { readonly tagName?: unknown }).tagName === 'BUTTON';
+}
+
+function isDomNode(value: unknown): value is Node {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (typeof Node !== 'undefined') {
+    return value instanceof Node;
+  }
+  return isDomElement(value) || isDomHtmlElement(value);
+}
+
+function safeContains(container: HTMLElement, target: unknown): boolean {
+  if (!isDomNode(target)) {
+    return false;
+  }
+  if (typeof container.contains === 'function') {
+    return container.contains(target);
+  }
+  let cur: unknown = target;
+  let hops = 0;
+  while (cur !== null && typeof cur === 'object' && hops < 64) {
+    if (cur === container) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    hops += 1;
+  }
+  return false;
+}
+
+function resolveEventElement(target: EventTarget | null): Element | null {
+  if (isDomElement(target)) {
+    return target;
+  }
+  if (isDomNode(target)) {
+    return (target as { readonly parentElement?: Element | null }).parentElement ?? null;
+  }
+  return null;
 }
 
 const MAX_FLOOR_TITLE_TOOLTIP_LEN = 24;
@@ -1776,7 +1931,7 @@ function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
   slot.switchBadge.hidden = true;
   slot.switchBadge.textContent = '';
   slot.switchBadge.title = '';
-  slot.switchBadge.removeAttribute('aria-label');
+  safeRemoveAttr(slot.switchBadge, 'aria-label');
   slot.switchBadge.className = 'nc-switch-badge nc-num';
 }
 
@@ -1788,7 +1943,7 @@ function clearPartySlotEotBadge(slot: PartySlotRefs): void {
   slot.eotBadge.hidden = true;
   slot.eotBadge.textContent = '';
   slot.eotBadge.title = '';
-  slot.eotBadge.removeAttribute('aria-label');
+  safeRemoveAttr(slot.eotBadge, 'aria-label');
   slot.eotBadge.className = 'nc-eot-badge nc-num';
 }
 
@@ -1879,29 +2034,35 @@ function updatePartySlot(
     slot.wrap.className = 'nc-party-slot-wrap nc-party-slot-wrap--empty';
     slot.wrap.title = '';
     slot.wrap.tabIndex = -1;
-    slot.wrap.removeAttribute('tabindex');
-    slot.wrap.removeAttribute('aria-label');
+    safeRemoveAttr(slot.wrap, 'tabindex');
+    safeRemoveAttr(slot.wrap, 'aria-label');
     slot.button.className = 'nc-party-slot nc-party-slot--empty';
     slot.button.disabled = true;
-    slot.button.removeAttribute('aria-pressed');
+    safeRemoveAttr(slot.button, 'aria-pressed');
     slot.button.setAttribute('aria-label', `空位 ${index + 1}`);
     slot.button.title = '';
     slot.activeSeal.hidden = true;
     slot.emptyLabel.hidden = false;
-    slot.contentWrap.style.display = 'none';
+    if (slot.contentWrap.style) {
+      slot.contentWrap.style.display = 'none';
+    }
     slot.shieldWrap.hidden = true;
     slot.shieldText.textContent = '';
     slot.shieldWrap.title = '';
-    slot.shieldWrap.removeAttribute('aria-label');
+    safeRemoveAttr(slot.shieldWrap, 'aria-label');
     slot.chargeBadge.title = '';
-    slot.chargeBadge.removeAttribute('aria-label');
+    safeRemoveAttr(slot.chargeBadge, 'aria-label');
     if (slot.hpBarTransform !== 'scaleX(0)') {
       slot.hpBarTransform = 'scaleX(0)';
-      slot.hpBar.style.transform = 'scaleX(0)';
+      if (slot.hpBar.style) {
+        slot.hpBar.style.transform = 'scaleX(0)';
+      }
     }
     if (slot.shieldBarTransform !== 'translateX(0%) scaleX(0)') {
       slot.shieldBarTransform = 'translateX(0%) scaleX(0)';
-      slot.shieldBar.style.transform = 'translateX(0%) scaleX(0)';
+      if (slot.shieldBar.style) {
+        slot.shieldBar.style.transform = 'translateX(0%) scaleX(0)';
+      }
     }
     slot.shieldBar.hidden = true;
     slot.weaknessBadge.hidden = true;
@@ -1909,12 +2070,12 @@ function updatePartySlot(
     clearPartySlotSwitchBadge(slot);
     clearPartySlotEotBadge(slot);
     if (slot.statusKey !== '') {
-      slot.statusPillsWrap.replaceChildren();
+      safeClearChildren(slot.statusPillsWrap);
       slot.statusKey = '';
     }
     slot.statusPillsWrap.hidden = true;
     if (slot.affixKey !== '') {
-      slot.affixWrap.replaceChildren();
+      safeClearChildren(slot.affixWrap);
       slot.affixKey = '';
     }
     slot.affixWrap.hidden = true;
@@ -1994,18 +2155,20 @@ function updatePartySlot(
       slot.wrap.setAttribute('aria-label', `${safeUnitName}（已退场，查看全部词条）${affixSummaryAria}`);
     } else {
       slot.wrap.tabIndex = -1;
-      slot.wrap.removeAttribute('tabindex');
-      slot.wrap.removeAttribute('aria-label');
+      safeRemoveAttr(slot.wrap, 'tabindex');
+      safeRemoveAttr(slot.wrap, 'aria-label');
     }
   } else {
     slot.wrap.title = '';
     slot.wrap.tabIndex = -1;
-    slot.wrap.removeAttribute('tabindex');
-    slot.wrap.removeAttribute('aria-label');
+    safeRemoveAttr(slot.wrap, 'tabindex');
+    safeRemoveAttr(slot.wrap, 'aria-label');
   }
   slot.activeSeal.hidden = !isUnitActive;
   slot.emptyLabel.hidden = true;
-  slot.contentWrap.style.display = 'flex';
+  if (slot.contentWrap.style) {
+    slot.contentWrap.style.display = 'flex';
+  }
 
   // 32x32 live procedural creature portrait (memoized to avoid redundant per-step canvas redraws)
   const safeUnitElement = isValidElementId(rawUnitElement) ? rawUnitElement : null;
@@ -2069,7 +2232,7 @@ function updatePartySlot(
     .join(HUD_SIG_REC);
   if (slot.affixKey !== nextAffixKey) {
     slot.affixKey = nextAffixKey;
-    slot.affixWrap.replaceChildren();
+    safeClearChildren(slot.affixWrap);
     if (validAffixes.length > 0) {
       slot.affixWrap.hidden = false;
       const affixListText = validAffixes
@@ -2138,7 +2301,7 @@ function updatePartySlot(
     slot.shieldWrap.hidden = true;
     slot.shieldText.textContent = '';
     slot.shieldWrap.title = '';
-    slot.shieldWrap.removeAttribute('aria-label');
+    safeRemoveAttr(slot.shieldWrap, 'aria-label');
   }
 
   const denom = Math.max(safeMaxHp, safeHp + safeShield);
@@ -2150,7 +2313,9 @@ function updatePartySlot(
   const nextHpTransform = `scaleX(${hpRatio})`;
   if (slot.hpBarTransform !== nextHpTransform) {
     slot.hpBarTransform = nextHpTransform;
-    slot.hpBar.style.transform = nextHpTransform;
+    if (slot.hpBar.style) {
+      slot.hpBar.style.transform = nextHpTransform;
+    }
   }
   slot.hpBar.className = isLowHp ? 'nc-bar-hp nc-bar-hp--low' : 'nc-bar-hp';
 
@@ -2158,7 +2323,9 @@ function updatePartySlot(
   const nextShieldTransform = `translateX(${hpOffsetPct}%) scaleX(${shieldRatio})`;
   if (slot.shieldBarTransform !== nextShieldTransform) {
     slot.shieldBarTransform = nextShieldTransform;
-    slot.shieldBar.style.transform = nextShieldTransform;
+    if (slot.shieldBar.style) {
+      slot.shieldBar.style.transform = nextShieldTransform;
+    }
   }
   slot.shieldBar.hidden = isFainted || safeShield <= 0;
 
@@ -2166,12 +2333,12 @@ function updatePartySlot(
     slot.weaknessBadge.hidden = true;
     slot.chargeBadge.hidden = true;
     slot.chargeBadge.title = '';
-    slot.chargeBadge.removeAttribute('aria-label');
+    safeRemoveAttr(slot.chargeBadge, 'aria-label');
     clearPartySlotSwitchBadge(slot);
     clearPartySlotEotBadge(slot);
     if (slot.statusKey !== 'fainted') {
       slot.statusKey = 'fainted';
-      slot.statusPillsWrap.replaceChildren();
+      safeClearChildren(slot.statusPillsWrap);
     }
     slot.statusPillsWrap.hidden = true;
     return;
@@ -2360,7 +2527,7 @@ function updatePartySlot(
         }
       }
     }
-    slot.statusPillsWrap.replaceChildren();
+    safeClearChildren(slot.statusPillsWrap);
     if (displayChips.length > 0) {
       slot.statusPillsWrap.hidden = false;
       for (const item of displayChips.slice(0, maxVisibleStatusChips)) {
@@ -3029,7 +3196,7 @@ export function mountHud(
     floorThemeChip.className = 'nc-floor-chip nc-floor-chip--theme';
     floorThemeChip.textContent = '';
     floorThemeChip.title = '';
-    floorThemeChip.removeAttribute('aria-label');
+    safeRemoveAttr(floorThemeChip, 'aria-label');
     delete floorThemeChip.dataset.ruleId;
     delete floorThemeChip.dataset.tidePhase;
   }
@@ -3058,7 +3225,7 @@ export function mountHud(
         lastFloorThemeRef = undefined;
         resetFloorThemeChip();
         floorTelemetryEl.hidden = true;
-        floorTelemetryEl.replaceChildren();
+        safeClearChildren(floorTelemetryEl);
       }
       return;
     }
@@ -3288,7 +3455,7 @@ export function mountHud(
     const summaryText = `本层目标状态（仅统计已探明区域）：${summaryParts.join(' · ')}`;
     floorTelemetryEl.setAttribute('aria-label', summaryText);
     floorTelemetryEl.title = summaryText;
-    floorTelemetryEl.replaceChildren(...chips);
+    safeReplaceChildren(floorTelemetryEl, chips);
   }
 
   // =========================================================================
@@ -3377,7 +3544,9 @@ export function mountHud(
   bindingTrack.setAttribute('aria-valuemax', '100');
   bindingTrack.setAttribute('aria-valuenow', '0');
   const bindingFill = createEl('div', 'nc-binding-meter-fill');
-  bindingFill.style.transform = 'scaleX(0)';
+  if (bindingFill.style) {
+    bindingFill.style.transform = 'scaleX(0)';
+  }
   bindingTrack.appendChild(bindingFill);
 
   const bindingBottom = createEl('div', 'nc-binding-bottom');
@@ -3576,11 +3745,11 @@ export function mountHud(
       return;
     }
     if (lastHighlightedSkillSlot !== null) {
-      skillSlotRefs[lastHighlightedSkillSlot]?.wrap.classList.remove('nc-skill-slot--inspected');
+      if (skillSlotRefs[lastHighlightedSkillSlot]?.wrap) { safeRemoveClass(skillSlotRefs[lastHighlightedSkillSlot]!.wrap, 'nc-skill-slot--inspected'); }
     }
     lastHighlightedSkillSlot = activeSlot;
     if (activeSlot !== null) {
-      skillSlotRefs[activeSlot]?.wrap.classList.add('nc-skill-slot--inspected');
+      if (skillSlotRefs[activeSlot]?.wrap) { safeAddClass(skillSlotRefs[activeSlot]!.wrap, 'nc-skill-slot--inspected'); }
     }
   }
 
@@ -3594,7 +3763,7 @@ export function mountHud(
     const nextActive = nextVisible && !skillPopover.hidden && inspectedSkillSlot !== null;
     if (nextActive !== lastSkillInspectBtnActive) {
       lastSkillInspectBtnActive = nextActive;
-      skillInspectBtn.classList.toggle('nc-btn--active', nextActive);
+      safeToggleClass(skillInspectBtn, 'nc-btn--active', nextActive);
       skillInspectBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
     }
   }
@@ -3606,11 +3775,11 @@ export function mountHud(
     if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
       lastSkillPopoverKey = '';
       skillPopover.hidden = true;
-      skillPopover.classList.remove('nc-skill-popover--has-impact');
-      skillPopover.classList.remove('nc-skill-popover--blocked');
-      skillPopover.classList.remove('nc-skill-popover--impact-compact');
+      safeRemoveClass(skillPopover, 'nc-skill-popover--has-impact');
+      safeRemoveClass(skillPopover, 'nc-skill-popover--blocked');
+      safeRemoveClass(skillPopover, 'nc-skill-popover--impact-compact');
       skillPopImpact.hidden = true;
-      root.classList.remove('nc-hud--skill-open');
+      safeRemoveClass(root, 'nc-hud--skill-open');
     }
     syncSkillInspectButtonState();
   }
@@ -3673,7 +3842,7 @@ export function mountHud(
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
       skillPopTitle.textContent = `[${skKeyHint}] ${skName}`;
-      skillPopBadges.replaceChildren();
+      safeClearChildren(skillPopBadges);
       if (skillEl !== undefined) {
         const elLabel = ELEMENT_LABELS[skillEl];
         const elBadge = createEl(
@@ -3717,7 +3886,7 @@ export function mountHud(
         skillPopBadges.appendChild(inspectKeyBadge);
       }
       const isBlockedSkill = !isCastable && skBlockedReason.length > 0;
-      skillPopover.classList.toggle('nc-skill-popover--blocked', isBlockedSkill);
+      safeToggleClass(skillPopover, 'nc-skill-popover--blocked', isBlockedSkill);
       if (isBlockedSkill) {
         const statusText = `✕ 当前不可施放：${skBlockedReason}`;
         skillPopStatus.hidden = false;
@@ -3729,13 +3898,13 @@ export function mountHud(
         skillPopStatus.title = '';
       }
       if (hasImpactContent) {
-        skillPopover.classList.add('nc-skill-popover--has-impact');
+        safeAddClass(skillPopover, 'nc-skill-popover--has-impact');
         skillPopImpact.hidden = false;
         skillPopImpactTarget.textContent = impactTargetSummary;
         const impactTextLen =
           `${impactTargetSummary}${impactMatchupTag}${impactEffectSummary}`.replace(/\s+/g, '').length;
         const impactCompact = impactTextLen <= 26;
-        skillPopover.classList.toggle('nc-skill-popover--impact-compact', impactCompact);
+        safeToggleClass(skillPopover, 'nc-skill-popover--impact-compact', impactCompact);
         if (impactMatchupTag.length > 0) {
           const matchupGlyph =
             impactMatchupTone === 'advantage'
@@ -3754,8 +3923,8 @@ export function mountHud(
         skillPopImpactEffect.textContent = impactEffectSummary;
         skillPopImpactEffect.title = impactEffectSummary;
       } else {
-        skillPopover.classList.remove('nc-skill-popover--has-impact');
-        skillPopover.classList.remove('nc-skill-popover--impact-compact');
+        safeRemoveClass(skillPopover, 'nc-skill-popover--has-impact');
+        safeRemoveClass(skillPopover, 'nc-skill-popover--impact-compact');
         skillPopImpact.hidden = true;
         skillPopImpactTarget.textContent = '';
         skillPopImpactMatchup.hidden = true;
@@ -3797,7 +3966,7 @@ export function mountHud(
     }
     if (skillPopover.hidden) {
       skillPopover.hidden = false;
-      root.classList.add('nc-hud--skill-open');
+      safeAddClass(root, 'nc-hud--skill-open');
     }
     syncInspectedSkillHighlight(inspectedSkillSlot);
     syncSkillInspectButtonState();
@@ -3839,7 +4008,7 @@ export function mountHud(
   const partySlots: PartySlotRefs[] = [];
   for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
     const slot = buildPartySlot(i, (idx) => {
-      slot.button.blur();
+      slot.button.blur?.();
       handlers?.onSelectPartySlot?.(idx);
     });
     partySlots.push(slot);
@@ -3853,8 +4022,8 @@ export function mountHud(
       if (!partyAffixPopover.hidden) {
         partyAffixPopover.hidden = true;
       }
-      partyAffixPopList.replaceChildren();
-      root.classList.remove('nc-hud--party-affix-open');
+      safeClearChildren(partyAffixPopList);
+      safeRemoveClass(root, 'nc-hud--party-affix-open');
     }
   }
 
@@ -3909,7 +4078,7 @@ export function mountHud(
         row.appendChild(desc);
         rows.push(row);
       }
-      partyAffixPopList.replaceChildren(...rows);
+      safeReplaceChildren(partyAffixPopList, rows);
     }
     if (inspectedSkillSlot !== null) {
       closeSkillPopover();
@@ -3932,7 +4101,7 @@ export function mountHud(
     }
     if (partyAffixPopover.hidden) {
       partyAffixPopover.hidden = false;
-      root.classList.add('nc-hud--party-affix-open');
+      safeAddClass(root, 'nc-hud--party-affix-open');
     }
   }
 
@@ -4046,14 +4215,14 @@ export function mountHud(
     if (prevSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const prevBtn = relicButtonById.get(prevSelectedId);
       if (prevBtn) {
-        prevBtn.classList.remove('nc-relic-slot--selected');
+        safeRemoveClass(prevBtn, 'nc-relic-slot--selected');
         prevBtn.setAttribute('aria-expanded', 'false');
       }
     }
     if (nextSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const nextBtn = relicButtonById.get(nextSelectedId);
       if (nextBtn) {
-        nextBtn.classList.add('nc-relic-slot--selected');
+        safeAddClass(nextBtn, 'nc-relic-slot--selected');
         nextBtn.setAttribute('aria-expanded', 'true');
       }
     }
@@ -4061,20 +4230,20 @@ export function mountHud(
     if (prevSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const prevSynBtn = synergyButtonByTag.get(prevSelectedSyn);
       if (prevSynBtn) {
-        prevSynBtn.classList.remove('nc-synergy-pill--selected');
+        safeRemoveClass(prevSynBtn, 'nc-synergy-pill--selected');
         prevSynBtn.setAttribute('aria-expanded', 'false');
       }
     }
     if (nextSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const nextSynBtn = synergyButtonByTag.get(nextSelectedSyn);
       if (nextSynBtn) {
-        nextSynBtn.classList.add('nc-synergy-pill--selected');
+        safeAddClass(nextSynBtn, 'nc-synergy-pill--selected');
         nextSynBtn.setAttribute('aria-expanded', 'true');
       }
     }
 
     if (lastRenderedDownsideLedger !== showDownside) {
-      relicDownsideBadge.classList.toggle('nc-relic-downside-badge--selected', showDownside);
+      safeToggleClass(relicDownsideBadge, 'nc-relic-downside-badge--selected', showDownside);
       relicDownsideBadge.setAttribute('aria-expanded', showDownside ? 'true' : 'false');
     }
 
@@ -4129,7 +4298,7 @@ export function mountHud(
       }
       if (relicPopover.hidden) {
         relicPopover.hidden = false;
-        root.classList.add('nc-hud--relic-open');
+        safeAddClass(root, 'nc-hud--relic-open');
       }
       lastRenderedRelicPopoverId = relic.id;
       lastRenderedSynergyPopoverTag = null;
@@ -4169,7 +4338,7 @@ export function mountHud(
       }
       if (relicPopover.hidden) {
         relicPopover.hidden = false;
-        root.classList.add('nc-hud--relic-open');
+        safeAddClass(root, 'nc-hud--relic-open');
       }
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = synergy.tag;
@@ -4202,7 +4371,7 @@ export function mountHud(
       }
       if (relicPopover.hidden) {
         relicPopover.hidden = false;
-        root.classList.add('nc-hud--relic-open');
+        safeAddClass(root, 'nc-hud--relic-open');
       }
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = null;
@@ -4216,7 +4385,7 @@ export function mountHud(
     }
     if (!relicPopover.hidden) {
       relicPopover.hidden = true;
-      root.classList.remove('nc-hud--relic-open');
+      safeRemoveClass(root, 'nc-hud--relic-open');
     }
     lastRenderedRelicPopoverId = null;
     lastRenderedSynergyPopoverTag = null;
@@ -4249,7 +4418,7 @@ export function mountHud(
     if (currentActiveSynergies.length === 0) {
       if (lastSynergyStripOverflow) {
         lastSynergyStripOverflow = false;
-        synergyStrip.classList.toggle('nc-synergy-strip--overflow', false);
+        safeToggleClass(synergyStrip, 'nc-synergy-strip--overflow', false);
       }
       return;
     }
@@ -4262,7 +4431,7 @@ export function mountHud(
       : scrollW - clientW - scrollL > 2;
     if (lastSynergyStripOverflow !== hasRightOverflow) {
       lastSynergyStripOverflow = hasRightOverflow;
-      synergyStrip.classList.toggle('nc-synergy-strip--overflow', hasRightOverflow);
+      safeToggleClass(synergyStrip, 'nc-synergy-strip--overflow', hasRightOverflow);
     }
   }
 
@@ -4275,12 +4444,12 @@ export function mountHud(
     const hasSynergies = active.length > 0;
     if (lastRelicPanelHasSynergies !== hasSynergies) {
       lastRelicPanelHasSynergies = hasSynergies;
-      relicPanel.classList.toggle('nc-relic-panel--has-synergies', hasSynergies);
+      safeToggleClass(relicPanel, 'nc-relic-panel--has-synergies', hasSynergies);
     }
     const isDenseSynergies = active.length >= 4;
     if (lastSynergyStripDense !== isDenseSynergies) {
       lastSynergyStripDense = isDenseSynergies;
-      synergyStrip.classList.toggle('nc-synergy-strip--dense', isDenseSynergies);
+      safeToggleClass(synergyStrip, 'nc-synergy-strip--dense', isDenseSynergies);
     }
     if (active.length === 0) {
       syncSynergyStripOverflow();
@@ -4297,7 +4466,7 @@ export function mountHud(
         if (!synergyStrip.hidden) {
           synergyStrip.hidden = true;
         }
-        synergyStrip.replaceChildren();
+        safeClearChildren(synergyStrip);
       }
       return;
     }
@@ -4361,7 +4530,7 @@ export function mountHud(
       synergyButtonByTag.set(badge.tag, pill);
       pills.push(pill);
     }
-    synergyStrip.replaceChildren(...pills);
+    safeReplaceChildren(synergyStrip, pills);
     syncSynergyStripOverflow();
     if (lastRenderedSynergyPopoverTag !== null) {
       lastRenderedSynergyPopoverTag = null;
@@ -4381,7 +4550,7 @@ export function mountHud(
     }
     relicCanvases.length = 0;
     relicButtonById.clear();
-    relicList.replaceChildren();
+    safeClearChildren(relicList);
     if (lastRenderedRelicPopoverId !== null) {
       lastRenderedRelicPopoverId = null;
       lastRenderedRelicPopoverContentKey = '';
@@ -4451,13 +4620,11 @@ export function mountHud(
         if (!relicDownsideBadge.hidden) {
           relicDownsideBadge.hidden = true;
         }
-        relicDownsideBadge.classList.remove(
-          'nc-relic-downside-badge--stacked',
-          'nc-relic-downside-badge--selected',
-        );
+        safeRemoveClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked');
+        safeRemoveClass(relicDownsideBadge, 'nc-relic-downside-badge--selected');
         relicDownsideBadge.textContent = '';
         relicDownsideBadge.title = '';
-        relicDownsideBadge.removeAttribute('aria-label');
+        safeRemoveAttr(relicDownsideBadge, 'aria-label');
         relicDownsideBadge.setAttribute('aria-expanded', 'false');
       } else {
         const count = activeDownsides.length;
@@ -4472,7 +4639,7 @@ export function mountHud(
         if (relicDownsideBadge.hidden) {
           relicDownsideBadge.hidden = false;
         }
-        relicDownsideBadge.classList.toggle('nc-relic-downside-badge--stacked', count >= 2);
+        safeToggleClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', count >= 2);
         relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
         relicDownsideBadge.title = ledgerTip;
         relicDownsideBadge.setAttribute('aria-label', ledgerTip);
@@ -4480,7 +4647,7 @@ export function mountHud(
     }
 
     clearRelicList();
-    relicPanel.classList.toggle('nc-relic-panel--empty', isEmpty);
+    safeToggleClass(relicPanel, 'nc-relic-panel--empty', isEmpty);
 
     if (isEmpty) {
       if (!relicList.hidden) {
@@ -4562,19 +4729,19 @@ export function mountHud(
   }
 
   function findRelicButton(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof Element)) {
+    if (!isDomElement(target)) {
       return null;
     }
     const found = target.closest('button[data-relic-id]');
-    return found instanceof HTMLButtonElement ? found : null;
+    return isDomButtonElement(found) ? found : null;
   }
 
   function findSynergyButton(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof Element)) {
+    if (!isDomElement(target)) {
       return null;
     }
     const found = target.closest('button[data-synergy-tag]');
-    return found instanceof HTMLButtonElement ? found : null;
+    return isDomButtonElement(found) ? found : null;
   }
 
   const onRelicClick = (event: MouseEvent): void => {
@@ -4697,7 +4864,7 @@ export function mountHud(
 
   const onRelicPanelPointerOut = (event: MouseEvent): void => {
     const related = event.relatedTarget;
-    if (related instanceof Node && relicPanel.contains(related)) {
+    if (safeContains(relicPanel, related)) {
       return;
     }
     hoveredRelicId = null;
@@ -4719,7 +4886,7 @@ export function mountHud(
 
   const onRelicPanelFocusOut = (event: FocusEvent): void => {
     const related = event.relatedTarget;
-    if (related instanceof Node && relicPanel.contains(related)) {
+    if (safeContains(relicPanel, related)) {
       return;
     }
     hoveredRelicId = null;
@@ -4776,7 +4943,7 @@ export function mountHud(
         bindingCodexPill.hidden = true;
         bindingCodexPill.textContent = '';
         bindingCodexPill.title = '';
-        bindingCodexPill.removeAttribute('aria-label');
+        safeRemoveAttr(bindingCodexPill, 'aria-label');
         bindingCodexPill.className = 'nc-binding-codex-pill';
       }
       if (lastBindingTargetMetaKey !== '') {
@@ -4784,7 +4951,7 @@ export function mountHud(
         bindingTargetMeta.hidden = true;
         bindingTargetMeta.textContent = '';
         bindingTargetMeta.title = '';
-        bindingTargetMeta.removeAttribute('aria-label');
+        safeRemoveAttr(bindingTargetMeta, 'aria-label');
         bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
       }
       if (lastPactSetupHintKey !== '') {
@@ -4792,24 +4959,26 @@ export function mountHud(
         pactHintStrip.hidden = true;
         pactHintStrip.textContent = '';
         pactHintStrip.title = '';
-        pactHintStrip.removeAttribute('aria-label');
+        safeRemoveAttr(pactHintStrip, 'aria-label');
         delete pactHintStrip.dataset.shiftPactTag;
         pactHintStrip.className = 'nc-pact-hint-strip nc-num';
       }
       if (lastBindingFillTransform !== 'scaleX(0)') {
         lastBindingFillTransform = 'scaleX(0)';
-        bindingFill.style.transform = 'scaleX(0)';
+        if (bindingFill.style) {
+          bindingFill.style.transform = 'scaleX(0)';
+        }
       }
       if (lastBindingFactorsCompact) {
         lastBindingFactorsCompact = false;
-        bindingFactors.classList.remove('nc-binding-factors--compact');
+        safeRemoveClass(bindingFactors, 'nc-binding-factors--compact');
       }
       if (lastFactorBonusKey !== EMPTY_FACTOR_BONUS_KEY) {
         lastFactorBonusKey = EMPTY_FACTOR_BONUS_KEY;
         factorBonusChip.hidden = true;
         factorBonusChip.textContent = '';
         factorBonusChip.title = '';
-        factorBonusChip.removeAttribute('aria-label');
+        safeRemoveAttr(factorBonusChip, 'aria-label');
         factorBonusChip.className = 'nc-factor-chip nc-num';
       }
       lastSkillSlotKeys[0] = '';
@@ -4823,7 +4992,7 @@ export function mountHud(
       }
       if (lastBattleActionsDense) {
         lastBattleActionsDense = false;
-        battleActions.classList.remove('nc-battle-actions--dense');
+        safeRemoveClass(battleActions, 'nc-battle-actions--dense');
       }
       if (lastBattleActionHintKey !== 'hidden') {
         lastBattleActionHintKey = 'hidden';
@@ -4950,7 +5119,7 @@ export function mountHud(
         bindingCodexPill.hidden = true;
         bindingCodexPill.textContent = '';
         bindingCodexPill.title = '';
-        bindingCodexPill.removeAttribute('aria-label');
+        safeRemoveAttr(bindingCodexPill, 'aria-label');
         bindingCodexPill.className = 'nc-binding-codex-pill';
       } else if (matchedCodexBoundCount === 0) {
         const newTip = `未入兽谱新种「${safeTargetName}」· 成功结契可收录入谱并永久提升兽谱共鸣`;
@@ -5101,7 +5270,7 @@ export function mountHud(
         bindingTargetMeta.hidden = true;
         bindingTargetMeta.textContent = '';
         bindingTargetMeta.title = '';
-        bindingTargetMeta.removeAttribute('aria-label');
+        safeRemoveAttr(bindingTargetMeta, 'aria-label');
         bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
       }
     }
@@ -5165,7 +5334,9 @@ export function mountHud(
     const nextBindingFillTransform = `scaleX(${chanceRatio})`;
     if (lastBindingFillTransform !== nextBindingFillTransform) {
       lastBindingFillTransform = nextBindingFillTransform;
-      bindingFill.style.transform = nextBindingFillTransform;
+      if (bindingFill.style) {
+        bindingFill.style.transform = nextBindingFillTransform;
+      }
     }
 
     let validAllyCount = 0;
@@ -5225,7 +5396,7 @@ export function mountHud(
 
     if (useCompactContainer !== lastBindingFactorsCompact) {
       lastBindingFactorsCompact = useCompactContainer;
-      bindingFactors.classList.toggle('nc-binding-factors--compact', useCompactContainer);
+      safeToggleClass(bindingFactors, 'nc-binding-factors--compact', useCompactContainer);
     }
 
     const rawBasePct =
@@ -5250,7 +5421,7 @@ export function mountHud(
         factorBaseChip.hidden = true;
         factorBaseChip.textContent = '';
         factorBaseChip.title = '';
-        factorBaseChip.removeAttribute('aria-label');
+        safeRemoveAttr(factorBaseChip, 'aria-label');
       }
     }
 
@@ -5405,7 +5576,7 @@ export function mountHud(
         factorBonusChip.className = 'nc-factor-chip nc-num';
         factorBonusChip.textContent = '';
         factorBonusChip.title = '';
-        factorBonusChip.removeAttribute('aria-label');
+        safeRemoveAttr(factorBonusChip, 'aria-label');
       }
     }
 
@@ -5477,7 +5648,7 @@ export function mountHud(
         pactHintStrip.className = 'nc-pact-hint-strip nc-num';
         pactHintStrip.textContent = '';
         pactHintStrip.title = '';
-        pactHintStrip.removeAttribute('aria-label');
+        safeRemoveAttr(pactHintStrip, 'aria-label');
         delete pactHintStrip.dataset.shiftPactTag;
       }
     }
@@ -5505,13 +5676,13 @@ export function mountHud(
           if (lastSkillSlotKeys[i] !== 'hidden') {
             lastSkillSlotKeys[i] = 'hidden';
             wrap.hidden = true;
-            wrap.classList.remove('nc-skill-slot--disabled');
+            safeRemoveClass(wrap, 'nc-skill-slot--disabled');
             wrap.title = '';
             btn.hidden = true;
             btn.disabled = true;
             btn.textContent = '';
             btn.title = '';
-            btn.removeAttribute('aria-description');
+            safeRemoveAttr(btn, 'aria-description');
             delete btn.dataset.skillIndex;
             delete btn.dataset.skillElement;
             delete btn.dataset.crossElement;
@@ -5593,7 +5764,7 @@ export function mountHud(
           } else {
             delete btn.dataset.crossElement;
           }
-          wrap.classList.toggle('nc-skill-slot--disabled', blocked);
+          safeToggleClass(wrap, 'nc-skill-slot--disabled', blocked);
           let impactTip = '';
           if (impact !== null) {
             if (impactTarget.length > 0) {
@@ -5663,7 +5834,7 @@ export function mountHud(
       const nextDense = visibleSkillCount >= 3 && showTargetCycle;
       if (nextDense !== lastBattleActionsDense) {
         lastBattleActionsDense = nextDense;
-        battleActions.classList.toggle('nc-battle-actions--dense', nextDense);
+        safeToggleClass(battleActions, 'nc-battle-actions--dense', nextDense);
       }
 
       const targetDiffersFromPact =
@@ -5676,7 +5847,7 @@ export function mountHud(
       if (lastPactBtnKey !== nextPactBtnKey) {
         lastPactBtnKey = nextPactBtnKey;
         pactBtn.disabled = !canPact;
-        pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
+        safeToggleClass(pactSlot, 'nc-pact-slot--disabled', !canPact);
         const lockSuffix = !conditionMet ? ' ✕' : '';
         pactBtn.textContent = attemptsExhausted
           ? '[P] 结契次数耗尽'
@@ -5701,7 +5872,7 @@ export function mountHud(
         pactBtn.setAttribute('aria-description', pactTooltip);
         if (canPact) {
           pactSlot.title = '';
-          pactSlot.removeAttribute('aria-label');
+          safeRemoveAttr(pactSlot, 'aria-label');
           delete pactBtn.dataset.pactLockReason;
         } else {
           pactSlot.title = pactTooltip;
@@ -5790,17 +5961,17 @@ export function mountHud(
   // Topbar, Battle Action & Global Listeners (cleaned up on destroy)
   // =========================================================================
   const onCodexClick = (): void => {
-    codexBtn.blur();
+    codexBtn.blur?.();
     handlers?.onOpenCodex?.();
   };
 
   const onSaveClick = (): void => {
-    saveBtn.blur();
+    saveBtn.blur?.();
     handlers?.onManualSave?.();
   };
 
   const onMuteClick = (): void => {
-    muteBtn.blur();
+    muteBtn.blur?.();
     handlers?.onToggleMute?.();
   };
 
@@ -5816,17 +5987,12 @@ export function mountHud(
   };
 
   const readInspectedSkillSlot = (target: EventTarget | null): number | null => {
-    const el =
-      target instanceof Element
-        ? target
-        : target instanceof Node
-          ? target.parentElement
-          : null;
+    const el = resolveEventElement(target);
     if (!el) {
       return null;
     }
     const slotEl = el.closest('[data-skill-slot]');
-    if (!(slotEl instanceof HTMLElement)) {
+    if (!isDomHtmlElement(slotEl)) {
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.skillSlot ?? '', 10);
@@ -5868,17 +6034,12 @@ export function mountHud(
   };
 
   const readInspectedPartySlot = (target: EventTarget | null): number | null => {
-    const el =
-      target instanceof Element
-        ? target
-        : target instanceof Node
-          ? target.parentElement
-          : null;
+    const el = resolveEventElement(target);
     if (!el) {
       return null;
     }
     const slotEl = el.closest('[data-slot-index]');
-    if (!(slotEl instanceof HTMLElement)) {
+    if (!isDomHtmlElement(slotEl)) {
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.slotIndex ?? '', 10);
@@ -5889,9 +6050,7 @@ export function mountHud(
     if (target === null) {
       return false;
     }
-    const isNode =
-      target instanceof Element || (typeof Node !== 'undefined' && target instanceof Node);
-    return isNode && partyAffixPopover.contains(target as Node);
+    return safeContains(partyAffixPopover, target);
   };
 
   const onPartyPointerOver = (event: MouseEvent): void => {
@@ -5905,11 +6064,7 @@ export function mountHud(
 
   const onPartyPointerOut = (event: MouseEvent): void => {
     const related = event.relatedTarget;
-    if (
-      related !== null &&
-      (related instanceof Element || (typeof Node !== 'undefined' && related instanceof Node)) &&
-      partyStrip.contains(related as Node)
-    ) {
+    if (safeContains(partyStrip, related)) {
       return;
     }
     closePartyAffixPopover();
@@ -5970,55 +6125,55 @@ export function mountHud(
   };
 
   const onSkill0Click = (): void => {
-    skillBtn0.blur();
+    skillBtn0.blur?.();
     inspectedSkillSlot = null;
     syncSkillPopover();
     handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn0, 0));
   };
 
   const onSkill1Click = (): void => {
-    skillBtn1.blur();
+    skillBtn1.blur?.();
     inspectedSkillSlot = null;
     syncSkillPopover();
     handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn1, 1));
   };
 
   const onSkill2Click = (): void => {
-    skillBtn2.blur();
+    skillBtn2.blur?.();
     inspectedSkillSlot = null;
     syncSkillPopover();
     handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn2, 2));
   };
 
   const onTargetClick = (): void => {
-    targetBtn.blur();
+    targetBtn.blur?.();
     handlers?.onCycleTarget?.();
   };
 
   const onSkillInspectClick = (): void => {
-    skillInspectBtn.blur();
+    skillInspectBtn.blur?.();
     cycleSkillInspect();
   };
 
   const onPactClick = (): void => {
-    pactBtn.blur();
+    pactBtn.blur?.();
     closeSkillPopover();
     handlers?.onAttemptPact?.();
   };
 
   const onFleeClick = (): void => {
-    fleeBtn.blur();
+    fleeBtn.blur?.();
     closeSkillPopover();
     handlers?.onFlee?.();
   };
 
   const onCoachDismissClick = (): void => {
-    coachDismissBtn.blur();
+    coachDismissBtn.blur?.();
     handlers?.onDismissOnboarding?.();
   };
 
   const onRelicToastDismissClick = (): void => {
-    relicToastDismissBtn.blur();
+    relicToastDismissBtn.blur?.();
     handlers?.onDismissRelicToast?.();
   };
 
@@ -6026,7 +6181,7 @@ export function mountHud(
     if (!pinnedRelicId && !pinnedSynergyTag && !pinnedDownsideLedger) {
       return;
     }
-    if (event.target instanceof Node && relicPanel.contains(event.target)) {
+    if (safeContains(relicPanel, event.target)) {
       return;
     }
     pinnedRelicId = null;
@@ -6223,7 +6378,7 @@ export function mountHud(
   };
 
   const onMotionClick = (): void => {
-    motionBtn.blur();
+    motionBtn.blur?.();
     handlers?.onToggleMotionMode?.();
   };
 
@@ -6249,9 +6404,15 @@ export function mountHud(
   fleeBtn.addEventListener('click', onFleeClick);
   coachDismissBtn.addEventListener('click', onCoachDismissClick);
   relicToastDismissBtn.addEventListener('click', onRelicToastDismissClick);
-  document.addEventListener('mousedown', onDocumentPointerDown);
-  window.addEventListener('keydown', onWindowKeyDown);
-  window.addEventListener('resize', onWindowResize);
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('mousedown', onDocumentPointerDown);
+  }
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener('keydown', onWindowKeyDown);
+    window.addEventListener('resize', onWindowResize);
+  }
 
   container.appendChild(root);
   container.appendChild(relicToastLayer);
@@ -6274,38 +6435,7 @@ export function mountHud(
       if (!bindingBar.hidden) {
         bindingBar.hidden = true;
       }
-      if (bindingBar.style.opacity !== '') {
-        bindingBar.style.opacity = '';
-      }
-      if (bindingBar.style.pointerEvents !== '') {
-        bindingBar.style.pointerEvents = '';
-      }
-      if (inspectedSkillSlot !== null) {
-        closeSkillPopover();
-      }
-      if (lastBattleCoachBaseVisible && !coachStrip.hidden) {
-        coachStrip.hidden = true;
-      }
-      if (coachStrip.style.opacity !== '') {
-        coachStrip.style.opacity = '';
-      }
-      if (coachStrip.style.pointerEvents !== '') {
-        coachStrip.style.pointerEvents = '';
-      }
-    } else if (hudAlpha < 1) {
-      const alphaStr = hudAlpha.toFixed(3);
-      const wantBindingHidden = !lastBindingBaseVisible;
-      if (bindingBar.hidden !== wantBindingHidden) {
-        bindingBar.hidden = wantBindingHidden;
-      }
-      if (!bindingBar.hidden) {
-        if (bindingBar.style.opacity !== alphaStr) {
-          bindingBar.style.opacity = alphaStr;
-        }
-        if (bindingBar.style.pointerEvents !== 'none') {
-          bindingBar.style.pointerEvents = 'none';
-        }
-      } else {
+      if (bindingBar.style) {
         if (bindingBar.style.opacity !== '') {
           bindingBar.style.opacity = '';
         }
@@ -6316,17 +6446,56 @@ export function mountHud(
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
       }
+      if (lastBattleCoachBaseVisible && !coachStrip.hidden) {
+        coachStrip.hidden = true;
+      }
+      if (coachStrip.style) {
+        if (coachStrip.style.opacity !== '') {
+          coachStrip.style.opacity = '';
+        }
+        if (coachStrip.style.pointerEvents !== '') {
+          coachStrip.style.pointerEvents = '';
+        }
+      }
+    } else if (hudAlpha < 1) {
+      const alphaStr = hudAlpha.toFixed(3);
+      const wantBindingHidden = !lastBindingBaseVisible;
+      if (bindingBar.hidden !== wantBindingHidden) {
+        bindingBar.hidden = wantBindingHidden;
+      }
+      if (bindingBar.style) {
+        if (!bindingBar.hidden) {
+          if (bindingBar.style.opacity !== alphaStr) {
+            bindingBar.style.opacity = alphaStr;
+          }
+          if (bindingBar.style.pointerEvents !== 'none') {
+            bindingBar.style.pointerEvents = 'none';
+          }
+        } else {
+          if (bindingBar.style.opacity !== '') {
+            bindingBar.style.opacity = '';
+          }
+          if (bindingBar.style.pointerEvents !== '') {
+            bindingBar.style.pointerEvents = '';
+          }
+        }
+      }
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
       if (lastBattleCoachBaseVisible) {
         if (coachStrip.hidden) {
           coachStrip.hidden = false;
         }
-        if (coachStrip.style.opacity !== alphaStr) {
-          coachStrip.style.opacity = alphaStr;
+        if (coachStrip.style) {
+          if (coachStrip.style.opacity !== alphaStr) {
+            coachStrip.style.opacity = alphaStr;
+          }
+          if (coachStrip.style.pointerEvents !== 'none') {
+            coachStrip.style.pointerEvents = 'none';
+          }
         }
-        if (coachStrip.style.pointerEvents !== 'none') {
-          coachStrip.style.pointerEvents = 'none';
-        }
-      } else {
+      } else if (coachStrip.style) {
         if (coachStrip.style.opacity !== '') {
           coachStrip.style.opacity = '';
         }
@@ -6339,20 +6508,24 @@ export function mountHud(
       if (bindingBar.hidden !== wantBindingHidden) {
         bindingBar.hidden = wantBindingHidden;
       }
-      if (bindingBar.style.opacity !== '') {
-        bindingBar.style.opacity = '';
-      }
-      if (bindingBar.style.pointerEvents !== '') {
-        bindingBar.style.pointerEvents = '';
+      if (bindingBar.style) {
+        if (bindingBar.style.opacity !== '') {
+          bindingBar.style.opacity = '';
+        }
+        if (bindingBar.style.pointerEvents !== '') {
+          bindingBar.style.pointerEvents = '';
+        }
       }
       if (lastBattleCoachBaseVisible && coachStrip.hidden) {
         coachStrip.hidden = false;
       }
-      if (coachStrip.style.opacity !== '') {
-        coachStrip.style.opacity = '';
-      }
-      if (coachStrip.style.pointerEvents !== '') {
-        coachStrip.style.pointerEvents = '';
+      if (coachStrip.style) {
+        if (coachStrip.style.opacity !== '') {
+          coachStrip.style.opacity = '';
+        }
+        if (coachStrip.style.pointerEvents !== '') {
+          coachStrip.style.pointerEvents = '';
+        }
       }
     }
 
@@ -6384,10 +6557,10 @@ export function mountHud(
       (highlightPact ? 8 : 0);
     if (nextCoachPulseMask !== lastCoachPulseMask) {
       lastCoachPulseMask = nextCoachPulseMask;
-      skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
-      skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
-      skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
-      pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+      safeToggleClass(skillBtn0, 'nc-btn--coach-pulse', highlightSkill0);
+      safeToggleClass(skillBtn1, 'nc-btn--coach-pulse', highlightSkill1);
+      safeToggleClass(skillBtn2, 'nc-btn--coach-pulse', highlightSkill2);
+      safeToggleClass(pactBtn, 'nc-btn--coach-pulse', highlightPact);
     }
     syncSkillInspectButtonState();
   }
@@ -6411,7 +6584,7 @@ export function mountHud(
       destroyed ||
       bindingBar.hidden ||
       battleActions.hidden ||
-      bindingBar.style.pointerEvents === 'none'
+      bindingBar.style?.pointerEvents === 'none'
     ) {
       closeSkillPopover();
       return null;
@@ -6595,7 +6768,7 @@ export function mountHud(
         : resolvedOsReduced
           ? '当前：完整动画（已配合系统「减少动画」降低震屏与受击暖闪；进场过场与五行特效照常播放）。点击可切换为精简模式。'
           : '当前：完整动画（含进场演出、震屏、受击暖闪与五行粒子特效）。点击切换为精简模式。';
-      root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
+      safeToggleClass(root, 'nc-hud--reduced-motion', isReducedMode);
       if (container.dataset && hasExplicitMotion) {
         container.dataset.ncMotion = isReducedMode ? 'reduced' : 'full';
         wroteDatasetMotion = true;
@@ -6647,7 +6820,7 @@ export function mountHud(
       if (nextWhisperKey === 'hidden') {
         whisperBar.hidden = true;
         whisperBar.title = '';
-        whisperBar.removeAttribute('aria-label');
+        safeRemoveAttr(whisperBar, 'aria-label');
         whisperBar.className = 'nc-whisper-bar';
       } else {
         whisperBar.hidden = false;
@@ -6670,13 +6843,13 @@ export function mountHud(
     if (lastMinimapHidden !== hideMinimapInBattle) {
       lastMinimapHidden = hideMinimapInBattle;
       minimapPanel.hidden = hideMinimapInBattle;
-      root.classList.toggle('nc-hud--battle', hideMinimapInBattle);
-      relicToastLayer.classList.toggle('nc-relic-toast-layer--battle', hideMinimapInBattle);
+      safeToggleClass(root, 'nc-hud--battle', hideMinimapInBattle);
+      safeToggleClass(relicToastLayer, 'nc-relic-toast-layer--battle', hideMinimapInBattle);
     }
     const isVictoryRelicToast = safePhase === 'victory';
     if (lastRelicToastVictory !== isVictoryRelicToast) {
       lastRelicToastVictory = isVictoryRelicToast;
-      relicToastLayer.classList.toggle('nc-relic-toast-layer--victory', isVictoryRelicToast);
+      safeToggleClass(relicToastLayer, 'nc-relic-toast-layer--victory', isVictoryRelicToast);
     }
     lastDungeonView = safeDungeon;
     if (hideMinimapInBattle || safeDungeon === null || safeDungeonRec === null) {
@@ -6758,7 +6931,7 @@ export function mountHud(
         const isDenseLegend = visibleLegendCount > 6;
         if (isDenseLegend !== lastLegendDense) {
           lastLegendDense = isDenseLegend;
-          minimapLegend.classList.toggle('nc-minimap-legend--dense', isDenseLegend);
+          safeToggleClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
         }
         const minimapSig = buildMinimapSig(safeDungeon, mmSize, dpr);
         lastMinimapW = mmSize.w;
@@ -6867,7 +7040,7 @@ export function mountHud(
       } else {
         relicToastEl.hidden = true;
       }
-      root.classList.toggle('nc-hud--relic-toast-open', hasRelicToast);
+      safeToggleClass(root, 'nc-hud--relic-toast-open', hasRelicToast);
     }
 
     const onboardingStepTag =
@@ -6889,10 +7062,7 @@ export function mountHud(
       } else {
         coachStrip.hidden = true;
       }
-      root.classList.toggle(
-        'nc-hud--explore-coach-open',
-        activeOnboarding !== null && safeOnboardingMode === 'explore',
-      );
+      safeToggleClass(root, 'nc-hud--explore-coach-open', activeOnboarding !== null && safeOnboardingMode === 'explore',);
     }
 
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
@@ -6953,30 +7123,44 @@ export function mountHud(
     relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
     relicList.removeEventListener('focusin', onRelicFocusIn);
     relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
-    document.removeEventListener('mousedown', onDocumentPointerDown);
-    window.removeEventListener('keydown', onWindowKeyDown);
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('mousedown', onDocumentPointerDown);
+    }
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('keydown', onWindowKeyDown);
+    }
     if (pendingResizeRafId !== null) {
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(pendingResizeRafId);
       }
       pendingResizeRafId = null;
     }
-    window.removeEventListener('resize', onWindowResize);
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('resize', onWindowResize);
+    }
     if (wroteDatasetMotion && container.dataset) {
       delete container.dataset.ncMotion;
     }
     clearRelicList();
     lastRelicSynergySignature = '';
     synergyStrip.hidden = true;
-    synergyStrip.classList.remove('nc-synergy-strip--dense');
-    synergyStrip.classList.remove('nc-synergy-strip--overflow');
-    synergyStrip.replaceChildren();
+    safeRemoveClass(synergyStrip, 'nc-synergy-strip--dense');
+    safeRemoveClass(synergyStrip, 'nc-synergy-strip--overflow');
+    safeClearChildren(synergyStrip);
     synergyButtonByTag.clear();
     currentActiveSynergies = [];
     currentActiveDownsides = [];
     lastRelicDownsideKey = 'hidden';
     relicDownsideBadge.hidden = true;
-    relicPanel.classList.remove('nc-relic-panel--has-synergies');
+    safeRemoveClass(relicPanel, 'nc-relic-panel--has-synergies');
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
@@ -7054,8 +7238,8 @@ export function mountHud(
     }
     closeSkillPopover();
     closePartyAffixPopover();
-    relicToastLayer.remove();
-    root.remove();
+    safeRemoveNode(relicToastLayer);
+    safeRemoveNode(root);
   }
 
   return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, destroy };
