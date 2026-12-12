@@ -1570,6 +1570,24 @@ const RESISTED_DEFLECT_PEAK = 0.018;
 const RESISTED_LP_START_HZ = 320;
 const RESISTED_LP_END_HZ = 165;
 const RESISTED_CALM_FILTER_SCALE = 0.72;
+const MICRO_LAYER_CALM_FILTER_SCALE = 0.72;
+const MICRO_LAYER_CALM_GAIN_SCALE = 0.78;
+const MICRO_LAYER_CALM_MAX_Q = 1.8;
+const MICRO_LAYER_CALM_MIN_ATTACK_SEC = 0.004;
+const MICRO_LAYER_MIN_CUTOFF_MUL = 0.1;
+const SHIELD_ABSORB_CALM_SPARKLE_GAIN_MUL = 0.5;
+const SHIELD_ABSORB_CALM_SPARKLE_HZ = 1318.5;
+const SHIELD_PIERCE_CALM_START_HZ = 1046.5;
+const SHIELD_PIERCE_CALM_APEX_HZ = 1318.5;
+const SHIELD_PIERCE_CALM_TAIL_HZ = 880.0;
+
+function resolveMicroLayerFilterScale(cutoffMul: number, reducedStimulus: boolean): number {
+  const safeCutoffMul =
+    Number.isFinite(cutoffMul) && cutoffMul > 0
+      ? Math.max(MICRO_LAYER_MIN_CUTOFF_MUL, cutoffMul)
+      : 1.0;
+  return safeCutoffMul * (reducedStimulus ? MICRO_LAYER_CALM_FILTER_SCALE : 1.0);
+}
 
 /**
  * Blunt damped stone-deflect tactile micro-layer for resisted (`relation === 'disadvantage'`) hits:
@@ -1616,15 +1634,26 @@ function appendResistedDeflectLayer(b: ElementBuildContext, peakGain: number): v
 
 /**
  * Tactile jade-armor deflection micro-layer when an unbroken shield absorbs a hit:
- * crisp triangle ping (1046.5Hz C6 -> 880Hz A5 through BP 1150Hz) + delicate jade sparkle (1760Hz A6).
+ * crisp triangle ping (1046.5Hz C6 -> 880Hz A5 through BP 1150Hz) + delicate jade sparkle (1760Hz A6);
+ * scales BP/LP by `cutoffMul * (reducedStimulus ? 0.72 : 1)` and softens Q, attack, gain, and sparkle under `reducedStimulus`.
  */
 function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): void {
-  const { ctx, dest, t, pitchDetuneRatio, sources, nodes } = c;
+  const { ctx, dest, t, cutoffMul, reducedStimulus, pitchDetuneRatio, sources, nodes } = c;
+  const filterScale = resolveMicroLayerFilterScale(cutoffMul, reducedStimulus);
+  const calmGainMul = reducedStimulus ? MICRO_LAYER_CALM_GAIN_SCALE : 1.0;
+  const attackSec = reducedStimulus ? Math.max(0.002, MICRO_LAYER_CALM_MIN_ATTACK_SEC) : 0.002;
+  const deflectQ = reducedStimulus ? Math.min(2.4, MICRO_LAYER_CALM_MAX_Q) : 2.4;
   const startHz = detuneFreq(1046.5, pitchDetuneRatio, ctx.sampleRate);
   const endHz = detuneFreq(880.0, pitchDetuneRatio, ctx.sampleRate);
-  const sparkleHz = detuneFreq(1760.0, pitchDetuneRatio, ctx.sampleRate);
+  const sparkleHz = detuneFreq(
+    reducedStimulus ? SHIELD_ABSORB_CALM_SPARKLE_HZ : 1760.0,
+    pitchDetuneRatio,
+    ctx.sampleRate,
+  );
+  const sparkleGainMul =
+    calmGainMul * (reducedStimulus ? SHIELD_ABSORB_CALM_SPARKLE_GAIN_MUL : 1.0);
 
-  const deflectBp = createTrackedFilter(ctx, nodes, 'bandpass', 1150, 2.4, t);
+  const deflectBp = createTrackedFilter(ctx, nodes, 'bandpass', 1150 * filterScale, deflectQ, t);
   deflectBp.connect(dest);
 
   const deflectOsc = createTrackedOscillator(ctx, sources, 'triangle');
@@ -1635,16 +1664,16 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
     ctx,
     nodes,
     t,
-    0.002,
+    attackSec,
     0.056,
-    SHIELD_ABSORB_DEFLECT_PEAK * gainScale,
+    SHIELD_ABSORB_DEFLECT_PEAK * calmGainMul * gainScale,
   );
   deflectOsc.connect(deflectGain);
   deflectGain.connect(deflectBp);
   deflectOsc.start(t);
   deflectOsc.stop(deflectEnd + 0.006);
 
-  const sparkleLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200, 0.8, t);
+  const sparkleLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200 * filterScale, 0.8, t);
   sparkleLp.connect(dest);
 
   const sparkleOsc = createTrackedOscillator(ctx, sources, 'sine');
@@ -1654,9 +1683,9 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
     ctx,
     nodes,
     t,
-    0.002,
+    attackSec,
     0.032,
-    SHIELD_ABSORB_SPARKLE_PEAK * gainScale,
+    SHIELD_ABSORB_SPARKLE_PEAK * sparkleGainMul * gainScale,
   );
   sparkleOsc.connect(sparkleGain);
   sparkleGain.connect(sparkleLp);
@@ -1666,15 +1695,31 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
 
 /**
  * High-speed needle-through-jade pierce glint when a `pierceShield` skill bypasses an active shield:
- * sine sweep (1318.5Hz E6 -> 1760Hz A6 -> 987.8Hz B5 through LP 3600Hz).
+ * sine sweep (1318.5Hz E6 -> 1760Hz A6 -> 987.8Hz B5 through LP 3600Hz);
+ * scales LP by `cutoffMul * (reducedStimulus ? 0.72 : 1)` and softens attack, gain, and HF sweep under `reducedStimulus`.
  */
 function appendShieldPierceLayer(c: ElementBuildContext, gainScale: number): void {
-  const { ctx, dest, t, pitchDetuneRatio, sources, nodes } = c;
-  const startHz = detuneFreq(1318.5, pitchDetuneRatio, ctx.sampleRate);
-  const apexHz = detuneFreq(1760.0, pitchDetuneRatio, ctx.sampleRate);
-  const tailHz = detuneFreq(987.8, pitchDetuneRatio, ctx.sampleRate);
+  const { ctx, dest, t, cutoffMul, reducedStimulus, pitchDetuneRatio, sources, nodes } = c;
+  const filterScale = resolveMicroLayerFilterScale(cutoffMul, reducedStimulus);
+  const calmGainMul = reducedStimulus ? MICRO_LAYER_CALM_GAIN_SCALE : 1.0;
+  const attackSec = reducedStimulus ? Math.max(0.002, MICRO_LAYER_CALM_MIN_ATTACK_SEC) : 0.002;
+  const startHz = detuneFreq(
+    reducedStimulus ? SHIELD_PIERCE_CALM_START_HZ : 1318.5,
+    pitchDetuneRatio,
+    ctx.sampleRate,
+  );
+  const apexHz = detuneFreq(
+    reducedStimulus ? SHIELD_PIERCE_CALM_APEX_HZ : 1760.0,
+    pitchDetuneRatio,
+    ctx.sampleRate,
+  );
+  const tailHz = detuneFreq(
+    reducedStimulus ? SHIELD_PIERCE_CALM_TAIL_HZ : 987.8,
+    pitchDetuneRatio,
+    ctx.sampleRate,
+  );
 
-  const pierceLp = createTrackedFilter(ctx, nodes, 'lowpass', 3600, 0.9, t);
+  const pierceLp = createTrackedFilter(ctx, nodes, 'lowpass', 3600 * filterScale, 0.9, t);
   pierceLp.connect(dest);
 
   const pierceOsc = createTrackedOscillator(ctx, sources, 'sine');
@@ -1686,9 +1731,9 @@ function appendShieldPierceLayer(c: ElementBuildContext, gainScale: number): voi
     ctx,
     nodes,
     t,
-    0.002,
+    attackSec,
     0.068,
-    SHIELD_PIERCE_PEAK * gainScale,
+    SHIELD_PIERCE_PEAK * calmGainMul * gainScale,
   );
   pierceOsc.connect(pierceGain);
   pierceGain.connect(pierceLp);
@@ -1776,21 +1821,28 @@ function appendAoeSweepLayer(
   element: ElementId,
   gainScale: number,
 ): void {
-  const { ctx, dest, t, cutoffMul, pitchDetuneRatio, sources, nodes } = b;
+  const { ctx, dest, t, cutoffMul, reducedStimulus, pitchDetuneRatio, sources, nodes } = b;
   const profile = ELEMENT_AOE_SWEEP_PROFILES[element];
+  const filterScale = resolveMicroLayerFilterScale(cutoffMul, reducedStimulus);
+  const calmGainMul = reducedStimulus ? MICRO_LAYER_CALM_GAIN_SCALE : 1.0;
+  const sweepQ = reducedStimulus ? Math.min(profile.q, MICRO_LAYER_CALM_MAX_Q) : profile.q;
+  const sweepAttackSec = reducedStimulus
+    ? Math.max(profile.attackSec, MICRO_LAYER_CALM_MIN_ATTACK_SEC)
+    : profile.attackSec;
   const sweepDecay = profile.decaySec * (b.relation === 'disadvantage' ? 0.85 : 1.0);
-  const totalSweepSec = profile.attackSec + sweepDecay;
+  const totalSweepSec = sweepAttackSec + sweepDecay;
 
   const sweepBp = createTrackedFilter(
     ctx,
     nodes,
     'bandpass',
-    profile.startHz * cutoffMul,
-    profile.q,
+    profile.startHz * filterScale,
+    sweepQ,
     t,
   );
 
-  const noiseBuffer = profile.useWhiteNoise
+  const preferWhiteNoise = profile.useWhiteNoise && !reducedStimulus;
+  const noiseBuffer = preferWhiteNoise
     ? hasUsableBuffer(b.whiteNoiseBuffer)
       ? b.whiteNoiseBuffer
       : hasUsableBuffer(b.pinkNoiseBuffer)
@@ -1810,16 +1862,16 @@ function appendAoeSweepLayer(
       totalSweepSec + 0.01,
       b.rng,
     );
-    const { safeAtk, safeDec, envDur } = clampNoiseTiming(profile.attackSec, sweepDecay, duration);
+    const { safeAtk, safeDec, envDur } = clampNoiseTiming(sweepAttackSec, sweepDecay, duration);
     const sweepBpDur = Math.min(totalSweepSec, envDur);
     expRampParam(
       sweepBp.frequency,
-      sanitizeFrequency(profile.apexHz * cutoffMul, ctx.sampleRate),
+      sanitizeFrequency(profile.apexHz * filterScale, ctx.sampleRate),
       t + sweepBpDur * 0.42,
     );
     expRampParam(
       sweepBp.frequency,
-      sanitizeFrequency(profile.endHz * cutoffMul, ctx.sampleRate),
+      sanitizeFrequency(profile.endHz * filterScale, ctx.sampleRate),
       t + sweepBpDur,
     );
     const { gainNode: sweepGain } = createTrackedEnvelopeGain(
@@ -1828,7 +1880,7 @@ function appendAoeSweepLayer(
       t,
       safeAtk,
       safeDec,
-      profile.peak * gainScale,
+      profile.peak * calmGainMul * gainScale,
       MIN_NOISE_DECAY_SEC,
     );
     source.connect(sweepBp);
@@ -1841,12 +1893,12 @@ function appendAoeSweepLayer(
   // Graceful null-buffer fallback: soft sweeping sine resonance through the same bandpass
   expRampParam(
     sweepBp.frequency,
-    sanitizeFrequency(profile.apexHz * cutoffMul, ctx.sampleRate),
+    sanitizeFrequency(profile.apexHz * filterScale, ctx.sampleRate),
     t + totalSweepSec * 0.42,
   );
   expRampParam(
     sweepBp.frequency,
-    sanitizeFrequency(profile.endHz * cutoffMul, ctx.sampleRate),
+    sanitizeFrequency(profile.endHz * filterScale, ctx.sampleRate),
     t + totalSweepSec,
   );
   const fallbackOsc = createTrackedOscillator(ctx, sources, 'sine');
@@ -1862,9 +1914,9 @@ function appendAoeSweepLayer(
     ctx,
     nodes,
     t,
-    profile.attackSec,
+    sweepAttackSec,
     sweepDecay,
-    profile.peak * 0.65 * gainScale,
+    profile.peak * 0.65 * calmGainMul * gainScale,
   );
   fallbackOsc.connect(sweepBp);
   sweepBp.connect(sweepGain);
@@ -1943,6 +1995,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const relMod = RELATION_MODIFIERS[relation];
   const isResisted = relation === 'disadvantage';
   const reducedStimulus = input.reducedStimulus === true;
+  const calmMicroGainMul = reducedStimulus ? MICRO_LAYER_CALM_GAIN_SCALE : 1.0;
 
   const bodyScale =
     (shieldAbsorbed ? 0.86 : piercesShield ? 0.93 : 1.0) * relMod.bodyScale * multiHitBodyScale;
@@ -1950,15 +2003,21 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const rawBloomPeak = bloomPeak * gainScale * (shieldAbsorbed ? 0.85 : 1.0);
   const rawCritPeak = critPeak * gainScale;
   const shieldExtra = piercesShield
-    ? SHIELD_PIERCE_PEAK * gainScale
+    ? SHIELD_PIERCE_PEAK * calmMicroGainMul * gainScale
     : shieldAbsorbed
-      ? (SHIELD_ABSORB_DEFLECT_PEAK + SHIELD_ABSORB_SPARKLE_PEAK) * gainScale
+      ? (SHIELD_ABSORB_DEFLECT_PEAK +
+          SHIELD_ABSORB_SPARKLE_PEAK *
+            (reducedStimulus ? SHIELD_ABSORB_CALM_SPARKLE_GAIN_MUL : 1.0)) *
+        calmMicroGainMul *
+        gainScale
       : 0;
   const shouldAddResistedDeflect = isResisted && !shieldAbsorbed && !piercesShield;
   const resistedExtra = shouldAddResistedDeflect
     ? RESISTED_DEFLECT_PEAK * multiHitBodyScale * gainScale
     : 0;
-  const aoeExtra = shouldAddAoeSweep ? ELEMENT_AOE_SWEEP_PROFILES[element].peak * gainScale : 0;
+  const aoeExtra = shouldAddAoeSweep
+    ? ELEMENT_AOE_SWEEP_PROFILES[element].peak * calmMicroGainMul * gainScale
+    : 0;
   const rawPeakSum =
     rawBasePeak + rawBloomPeak + rawCritPeak + shieldExtra + resistedExtra + aoeExtra;
   const peakCapBudget = MAX_ELEMENTAL_VOICE_PEAK_CAP * gainScale;
