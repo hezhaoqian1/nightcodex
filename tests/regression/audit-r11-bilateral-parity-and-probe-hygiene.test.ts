@@ -1142,6 +1142,384 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         hasManualTargetSelection: true,
       });
 
+      // Cases H–L (`@mon-core [R113-1][P1]` / `[R110-5]` `b5401963`):
+      // `hasAutoBackRowSnipeDivergence` & `computeBattleTabPresses` MUST match live `ExploreScene.ts`
+      // 3-active-slot cap (`MAX_PLAYER_ACTIVE_SKILL_SLOTS=3`) AND `isActiveBackSnipeSkillCastableNow`
+      // (cooldowns, charge, stacks, hp_pct) 1:1 on live `ExploreScene.cycleBattleTarget()`!
+      // Case H: charge-gated `uni_jade_bolt` (`cost: { type: 'charge', amount: 1 }`)
+      const makeUnitCycleState = (
+        activeUnit: CreatureInstance,
+        overrides?: {
+          readonly skillCooldowns?: Readonly<Record<string, number>>;
+          readonly frontStatuses?: ReadonlyArray<{ readonly id: 'echo' | 'corrode' | 'seal' | 'ember' | 'vulnerable'; readonly stacks: number; readonly duration: number }>;
+          readonly backStatuses?: ReadonlyArray<{ readonly id: 'echo' | 'corrode' | 'seal' | 'ember' | 'vulnerable'; readonly stacks: number; readonly duration: number }>;
+          readonly frontBoundBackUnbound?: boolean;
+        },
+      ): RunState => {
+        const base = overrides?.frontBoundBackUnbound ? frontBoundBackUnbound : cycleState;
+        const frontEnemyBase = base.battle!.enemies[0]!;
+        const backEnemyBase = base.battle!.enemies[2]!;
+        const enemies: CreatureInstance[] = [
+          {
+            ...frontEnemyBase,
+            ...(overrides?.frontStatuses !== undefined ? { statuses: [...overrides.frontStatuses] } : {}),
+          },
+          base.battle!.enemies[1]!,
+          {
+            ...backEnemyBase,
+            ...(overrides?.backStatuses !== undefined ? { statuses: [...overrides.backStatuses] } : {}),
+          },
+        ];
+        return {
+          ...base,
+          party: { ...base.party, activeIndex: 0, members: [activeUnit] },
+          battle: {
+            ...base.battle!,
+            enemies,
+            ...(overrides?.skillCooldowns !== undefined
+              ? { skillCooldowns: overrides.skillCooldowns }
+              : {}),
+          },
+        };
+      };
+
+      const chargeUnreadyState = makeUnitCycleState(
+        mkUnit('a_jade_0', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          charge: 0,
+          skillIds: ['seal_etch', 'uni_jade_bolt'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(chargeUnreadyState, chargeUnreadyState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const charge0Tabs = computeBattleTabPresses(
+        chargeUnreadyState,
+        chargeUnreadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(charge0Tabs).toBe(1);
+      expect(replayTabsOnLiveScene(chargeUnreadyState, 0, false, charge0Tabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const chargeReadyState = makeUnitCycleState(
+        mkUnit('a_jade_1', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          charge: 1,
+          skillIds: ['seal_etch', 'uni_jade_bolt'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(chargeReadyState, chargeReadyState.battle!.enemies, 0, false),
+      ).toBe(true);
+      const charge1Tabs = computeBattleTabPresses(
+        chargeReadyState,
+        chargeReadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(charge1Tabs).toBe(2);
+      expect(replayTabsOnLiveScene(chargeReadyState, 0, false, charge1Tabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case I: stacks-gated `echo_snap` (`cost: { type: 'stacks', amount: 2, statusId: 'echo', from: 'target' }`)
+      // Front enemy having `echo: 3` MUST NOT satisfy `firstLivingBackEnemy` having only `echo: 1`!
+      const stacksUnreadyState = makeUnitCycleState(
+        mkUnit('a_snap_0', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_snap'],
+        }),
+        {
+          frontStatuses: [{ id: 'echo', stacks: 3, duration: 2 }],
+          backStatuses: [{ id: 'echo', stacks: 1, duration: 2 }],
+        },
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(stacksUnreadyState, stacksUnreadyState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const snapUnreadyTabs = computeBattleTabPresses(
+        stacksUnreadyState,
+        stacksUnreadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(snapUnreadyTabs).toBe(1);
+      expect(replayTabsOnLiveScene(stacksUnreadyState, 0, false, snapUnreadyTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const stacksReadyState = makeUnitCycleState(
+        mkUnit('a_snap_2', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_snap'],
+        }),
+        { backStatuses: [{ id: 'echo', stacks: 2, duration: 2 }] },
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(stacksReadyState, stacksReadyState.battle!.enemies, 0, false),
+      ).toBe(true);
+      const snapReadyTabs = computeBattleTabPresses(
+        stacksReadyState,
+        stacksReadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(snapReadyTabs).toBe(2);
+      expect(replayTabsOnLiveScene(stacksReadyState, 0, false, snapReadyTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case J: cooldown-gated `echo_bell` via `battle.skillCooldowns`
+      const cdBlockedState = makeUnitCycleState(
+        mkUnit('a_cd_block', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: { 'a_cd_block:echo_bell': 2 } },
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(cdBlockedState, cdBlockedState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const cdBlockedTabs = computeBattleTabPresses(
+        cdBlockedState,
+        cdBlockedState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(cdBlockedTabs).toBe(1);
+      expect(replayTabsOnLiveScene(cdBlockedState, 0, false, cdBlockedTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const cdReadyState = makeUnitCycleState(
+        mkUnit('a_cd_ready', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: { 'a_cd_ready:echo_bell': 0 } },
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(cdReadyState, cdReadyState.battle!.enemies, 0, false),
+      ).toBe(true);
+      const cdReadyTabs = computeBattleTabPresses(
+        cdReadyState,
+        cdReadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(cdReadyTabs).toBe(2);
+      expect(replayTabsOnLiveScene(cdReadyState, 0, false, cdReadyTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case J edge guards (R31 StrictAudit #4): NaN cooldown blocks (`false`/1 Tab),
+      // fractional `0.9` floors to `0` (`true`/2 Tabs), and prototype-inherited cooldown does NOT block (`true`/2 Tabs)!
+      const cdNanState = makeUnitCycleState(
+        mkUnit('a_cd_nan', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: { 'a_cd_nan:echo_bell': Number.NaN } },
+      );
+      expect(hasAutoBackRowSnipeDivergence(cdNanState, cdNanState.battle!.enemies, 0, false)).toBe(false);
+      const cdNanTabs = computeBattleTabPresses(cdNanState, cdNanState.battle!.enemies, 0, 2, false);
+      expect(cdNanTabs).toBe(1);
+      expect(replayTabsOnLiveScene(cdNanState, 0, false, cdNanTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const cdFracState = makeUnitCycleState(
+        mkUnit('a_cd_frac', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: { 'a_cd_frac:echo_bell': 0.9 } },
+      );
+      expect(hasAutoBackRowSnipeDivergence(cdFracState, cdFracState.battle!.enemies, 0, false)).toBe(true);
+      const cdFracTabs = computeBattleTabPresses(cdFracState, cdFracState.battle!.enemies, 0, 2, false);
+      expect(cdFracTabs).toBe(2);
+      expect(replayTabsOnLiveScene(cdFracState, 0, false, cdFracTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const protoCdMap = Object.create({ 'a_cd_proto:echo_bell': 2 }) as Readonly<Record<string, number>>;
+      const cdProtoState = makeUnitCycleState(
+        mkUnit('a_cd_proto', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: protoCdMap },
+      );
+      expect(hasAutoBackRowSnipeDivergence(cdProtoState, cdProtoState.battle!.enemies, 0, false)).toBe(true);
+      const cdProtoTabs = computeBattleTabPresses(cdProtoState, cdProtoState.battle!.enemies, 0, 2, false);
+      expect(cdProtoTabs).toBe(2);
+      expect(replayTabsOnLiveScene(cdProtoState, 0, false, cdProtoTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case K: 4th active slot overflow (`MAX_PLAYER_ACTIVE_SKILL_SLOTS = 3`) vs skipped passive (`seal_rebound`)
+      const nonSnipeActives = CONTENT_PACK.skills
+        .filter((sk) => sk.trigger === 'active' && sk.rowTarget !== 'back')
+        .slice(0, 3)
+        .map((sk) => sk.id);
+      expect(nonSnipeActives).toHaveLength(3);
+      const fourthSlotState = makeUnitCycleState(
+        mkUnit('a_slot4', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: [nonSnipeActives[0]!, nonSnipeActives[1]!, nonSnipeActives[2]!, 'echo_bell'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(fourthSlotState, fourthSlotState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const slot4Tabs = computeBattleTabPresses(
+        fourthSlotState,
+        fourthSlotState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(slot4Tabs).toBe(1);
+      expect(replayTabsOnLiveScene(fourthSlotState, 0, false, slot4Tabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const passiveSkippedThirdSlotState = makeUnitCycleState(
+        mkUnit('a_slot3_passive', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_rebound', nonSnipeActives[0]!, nonSnipeActives[1]!, 'echo_bell'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(
+          passiveSkippedThirdSlotState,
+          passiveSkippedThirdSlotState.battle!.enemies,
+          0,
+          false,
+        ),
+      ).toBe(true);
+      const passiveSlot3Tabs = computeBattleTabPresses(
+        passiveSkippedThirdSlotState,
+        passiveSkippedThirdSlotState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(passiveSlot3Tabs).toBe(2);
+      expect(replayTabsOnLiveScene(passiveSkippedThirdSlotState, 0, false, passiveSlot3Tabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case K edge guards (R31 StrictAudit #4): unknown `skillId` (`def === undefined`) MUST consume an
+      // active slot (`echo_bell` pushed to slot 4 -> `false`/1 Tab), while blank `'   '` is skipped (`true`/2 Tabs)!
+      const unknownSlotConsumedState = makeUnitCycleState(
+        mkUnit('a_slot_unknown', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['unknown_custom_skill', nonSnipeActives[0]!, nonSnipeActives[1]!, 'echo_bell'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(
+          unknownSlotConsumedState,
+          unknownSlotConsumedState.battle!.enemies,
+          0,
+          false,
+        ),
+      ).toBe(false);
+      const unknownSlotTabs = computeBattleTabPresses(
+        unknownSlotConsumedState,
+        unknownSlotConsumedState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(unknownSlotTabs).toBe(1);
+      expect(replayTabsOnLiveScene(unknownSlotConsumedState, 0, false, unknownSlotTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const blankSkippedSlotState = makeUnitCycleState(
+        mkUnit('a_slot_blank', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['   ', nonSnipeActives[0]!, nonSnipeActives[1]!, 'echo_bell'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(
+          blankSkippedSlotState,
+          blankSkippedSlotState.battle!.enemies,
+          0,
+          false,
+        ),
+      ).toBe(true);
+      const blankSlotTabs = computeBattleTabPresses(
+        blankSkippedSlotState,
+        blankSkippedSlotState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(blankSlotTabs).toBe(2);
+      expect(replayTabsOnLiveScene(blankSkippedSlotState, 0, false, blankSlotTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case L: end-to-end `decideBattleAction` with uncastable `uni_jade_bolt` (`charge: 0`) facing
+      // `[frontBound, dead, backUnbound]` MUST emit 1 `'Tab'` (NOT 2!) so live `ExploreScene` lands on 2!
+      const e2eUncastableState = makeUnitCycleState(
+        mkUnit('a_e2e_jade0', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          charge: 0,
+          skillIds: ['seal_etch', 'uni_jade_bolt'],
+        }),
+        { frontBoundBackUnbound: true },
+      );
+      const mirrorE2eUncast = new BattleUiMirror();
+      const planE2eUncast = decideBattleAction(e2eUncastableState, mirrorE2eUncast);
+      const e2eUncastTabs = planE2eUncast.keys.filter((k) => k === 'Tab').length;
+      expect(e2eUncastTabs).toBe(1);
+      expect(mirrorE2eUncast.selectedTargetIndex).toBe(2);
+      expect(replayTabsOnLiveScene(e2eUncastableState, 0, false, e2eUncastTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
       // (3) Default maxSteps === 1200 AND CLI rejects dead `--campaign --seed` / `--campaign --seeds` combinations
       const defaultOpts = parseCliArgs([]);
       expect(defaultOpts.maxSteps).toBe(1200);
@@ -7655,7 +8033,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         ),
       ).toBe(true);
 
-      // Sub-case 6 (R30 StrictAudit #4 [P2]): when `classList.contains` exists and returns false,
+      // Sub-case 6 (R29 StrictAudit #4 [P2]): when `classList.contains` exists and returns false,
       // a stale `className` string MUST NOT override `classList`!
       const staleClassNameSamples = runSynergyCueCase({
         hasOverflowClass: false,
