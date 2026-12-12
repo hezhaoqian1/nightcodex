@@ -1191,8 +1191,12 @@ function traceEllipseSafe(
     ellipseFn = undefined;
   }
   if (ellipseFn !== undefined) {
-    ellipseFn.call(ctx, cx, cy, rx, ry, rot, start, end);
-    return;
+    try {
+      ellipseFn.call(ctx, cx, cy, rx, ry, rot, start, end);
+      return;
+    } catch {
+      ctx.beginPath();
+    }
   }
   const safeRx = Math.max(0.001, Math.abs(rx));
   const safeRy = Math.max(0.001, Math.abs(ry));
@@ -1226,10 +1230,14 @@ function safeQuadTo(
     quadFn = undefined;
   }
   if (quadFn !== undefined) {
-    quadFn.call(ctx, cpx, cpy, x, y);
-  } else {
-    ctx.lineTo(x, y);
+    try {
+      quadFn.call(ctx, cpx, cpy, x, y);
+      return;
+    } catch {
+      // Fall through to linear segment fallback on throwing quadraticCurveTo stubs.
+    }
   }
+  ctx.lineTo(x, y);
 }
 
 function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGradient | string {
@@ -1943,7 +1951,6 @@ function drawBossClanFinials(
   m: RenderMetrics,
   pass: RenderPass,
   rOuter: number,
-  rInner: number,
   flashColor: string,
 ): void {
   const isUndisc = pass === 'undiscovered';
@@ -2032,7 +2039,7 @@ function drawBossClanFinials(
     return;
   }
 
-  // echo: 4 outer hanging chime-beads (full/flash rotated inner pearls are drawn inside drawBossBackHalo)
+  // echo: 4 outer hanging chime-beads (rotated inner pearls are drawn inside drawBossBackHalo)
   const outerBeadR = Math.max(1.6, m.r * 0.044);
   for (let i = 0; i < 4; i++) {
     const dir = BOSS_ECHO_BEAD_DIRS[i]!;
@@ -2045,10 +2052,6 @@ function drawBossClanFinials(
       ctx.lineWidth = outlineW;
       ctx.stroke();
     }
-  }
-  if (isUndisc || (isFlash && m.undiscovered)) {
-    const innerPearlR = Math.max(1.1, m.r * 0.027);
-    drawBossEchoInnerPearls(ctx, rInner, innerPearlR, isFlash ? flashColor : RGBA_BORDER_STRONG_84);
   }
 }
 
@@ -2080,7 +2083,7 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
         flashColor,
       );
       if (m.clan === 'echo') {
-        if (!m.isTiny && !m.undiscovered) {
+        if (!m.isTiny) {
           ctx.save();
           try {
             ctx.rotate(Math.sin(m.timeSec * 0.55) * 0.05);
@@ -2109,7 +2112,7 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
           );
         }
       }
-      drawBossClanFinials(ctx, m, pass, rOuter, rInner, flashColor);
+      drawBossClanFinials(ctx, m, pass, rOuter, flashColor);
       return;
     }
 
@@ -2123,7 +2126,19 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
         RGBA_BORDER_STRONG_84,
         false,
       );
-      if (!m.isTiny || m.clan === 'echo') {
+      if (m.isTiny) {
+        if (m.clan === 'echo') {
+          drawBossArchPair(
+            ctx,
+            m,
+            archHalfSpan,
+            rInner,
+            Math.max(1.0, m.fineStroke),
+            RGBA_BORDER_STRONG_42,
+            false,
+          );
+        }
+      } else if (m.clan === 'seal') {
         drawBossArchPair(
           ctx,
           m,
@@ -2131,10 +2146,34 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
           rInner,
           Math.max(1.0, m.fineStroke),
           RGBA_BORDER_STRONG_42,
-          !m.isTiny && m.clan !== 'echo',
+          true,
         );
+      } else {
+        ctx.save();
+        try {
+          ctx.rotate(Math.sin(m.timeSec * 0.55) * (m.clan === 'ember' ? 0.03 : 0.05));
+          drawBossArchPair(
+            ctx,
+            m,
+            archHalfSpan,
+            rInner,
+            Math.max(1.0, m.fineStroke),
+            RGBA_BORDER_STRONG_42,
+            m.clan !== 'echo',
+          );
+          if (m.clan === 'echo') {
+            drawBossEchoInnerPearls(
+              ctx,
+              rInner,
+              Math.max(1.1, m.r * 0.027),
+              RGBA_BORDER_STRONG_84,
+            );
+          }
+        } finally {
+          ctx.restore();
+        }
       }
-      drawBossClanFinials(ctx, m, pass, rOuter, rInner, '');
+      drawBossClanFinials(ctx, m, pass, rOuter, '');
       return;
     }
 
@@ -2206,7 +2245,7 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
     }
 
     // Clan-specific ceremonial finials (fangs / stele knobs / chime beads / flame wings)
-    drawBossClanFinials(ctx, m, pass, rOuter, rInner, '');
+    drawBossClanFinials(ctx, m, pass, rOuter, '');
   } finally {
     if (prevLineCap !== null) {
       safeSetLineCap(ctx, prevLineCap);
@@ -2220,9 +2259,35 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
   }
 }
 
-function traceBossCrownShape(ctx: CanvasRenderingContext2D, clan: ClanId, s: number): void {
+function traceBossCrownShape(
+  ctx: CanvasRenderingContext2D,
+  clan: ClanId,
+  s: number,
+  isTiny = false,
+): void {
   if (clan === 'corrode') {
     // Twin-Fang Split-Crescent Crown (双牙裂月冠): central crescent cleft + inward-hooked twin fangs
+    if (isTiny) {
+      // Slightly fuller central bridge & twin-fang base at <= 40px so bright amber core stays legible inside ink outline
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.16);
+      safeQuadTo(ctx, s * 0.3, -s * 0.22, s * 0.44, -s * 0.62);
+      ctx.lineTo(s * 0.82, -s * 0.88);
+      ctx.lineTo(s * 1.1, -s * 0.22);
+      ctx.lineTo(s * 1.5, -s * 0.44);
+      ctx.lineTo(s * 1.18, s * 0.46);
+      ctx.lineTo(s * 0.54, s * 0.46);
+      ctx.lineTo(0, s * 0.78);
+      ctx.lineTo(-s * 0.54, s * 0.46);
+      ctx.lineTo(-s * 1.18, s * 0.46);
+      ctx.lineTo(-s * 1.5, -s * 0.44);
+      ctx.lineTo(-s * 1.1, -s * 0.22);
+      ctx.lineTo(-s * 0.82, -s * 0.88);
+      ctx.lineTo(-s * 0.44, -s * 0.62);
+      safeQuadTo(ctx, -s * 0.3, -s * 0.22, 0, -s * 0.16);
+      ctx.closePath();
+      return;
+    }
     ctx.beginPath();
     ctx.moveTo(0, -s * 0.06);
     safeQuadTo(ctx, s * 0.32, -s * 0.14, s * 0.48, -s * 0.58);
@@ -2324,13 +2389,13 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
   }
   try {
     if (pass === 'flash') {
-      traceBossCrownShape(ctx, m.clan, s);
+      traceBossCrownShape(ctx, m.clan, s, m.isTiny);
       fillAndStrokeFlash(ctx, m);
       return;
     }
 
     if (pass === 'undiscovered') {
-      traceBossCrownShape(ctx, m.clan, s);
+      traceBossCrownShape(ctx, m.clan, s, m.isTiny);
       strokeUndiscoveredHull(ctx, m);
       return;
     }
@@ -2361,15 +2426,19 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
       ctx.fill();
     }
 
-    traceBossCrownShape(ctx, m.clan, s);
+    traceBossCrownShape(ctx, m.clan, s, m.isTiny);
     ctx.fillStyle = PALETTE.amberPrimary;
     ctx.fill();
     ctx.strokeStyle = PALETTE.inkDeep;
-    ctx.lineWidth = Math.max(1.0, m.fineStroke);
+    ctx.lineWidth = m.isTiny && m.clan === 'corrode' ? 0.72 : Math.max(1.0, m.fineStroke);
     ctx.stroke();
 
     if (m.clan === 'corrode') {
-      traceDiamond(ctx, 0, s * 0.26, s * 0.34, s * 0.28);
+      if (m.isTiny) {
+        traceDiamond(ctx, 0, s * 0.26, s * 0.44, s * 0.3);
+      } else {
+        traceDiamond(ctx, 0, s * 0.26, s * 0.34, s * 0.28);
+      }
     } else if (m.clan === 'seal') {
       traceChamferedRect(ctx, 0, -s * 0.06, s * 0.42, s * 0.34, s * 0.12);
     } else if (m.clan === 'echo') {
@@ -2700,7 +2769,10 @@ function drawCorrodeClan(
     bodyForm === 1 ? 0.9 : bodyForm === 2 ? 1.06 : bodyForm === 3 ? 0.94 : 0.98;
   const formScaleY =
     bodyForm === 1 ? 1.05 : bodyForm === 2 ? 0.87 : bodyForm === 3 ? 0.95 : 1.0;
-  const ax = Math.min(m.isTiny && bodyForm === 2 ? 1.0 : 1.04, g.aspectX * formScaleX);
+  const ax = Math.min(
+    m.isTiny ? (bodyForm === 2 ? 0.95 : bodyForm === 0 ? 0.97 : 1.04) : 1.04,
+    g.aspectX * formScaleX,
+  );
   const ay = Math.min(
     m.isTiny ? (bodyForm === 1 ? 0.94 : bodyForm === 0 ? 0.96 : 1.04) : 1.04,
     g.aspectY * formScaleY,
@@ -4405,6 +4477,7 @@ function traceEmberSpireCrown(
     // Wide curved tri-flame crown with sweeping flared flame wings (阔翼三峰焰)
     const sideX = Math.min(0.88 * r, 0.8 * ax * r);
     const sideY = -0.34 * ay * r + crownLift;
+    const wingCap = isTiny ? 0.02 * r : 0;
     ctx.beginPath();
     if (isTiny) {
       ctx.moveTo(-apexCap, apexY);
@@ -4413,11 +4486,21 @@ function traceEmberSpireCrown(
       ctx.moveTo(0, apexY);
     }
     safeQuadTo(ctx, 0.18 * ax * r, -0.34 * ay * r + crownLift, 0.28 * ax * r, -0.14 * ay * r + crownLift);
-    safeQuadTo(ctx, 0.56 * ax * r, -0.26 * ay * r + crownLift, sideX, sideY);
+    if (isTiny) {
+      safeQuadTo(ctx, 0.56 * ax * r, -0.26 * ay * r + crownLift, sideX - wingCap, sideY - wingCap);
+      ctx.lineTo(sideX, sideY + wingCap);
+    } else {
+      safeQuadTo(ctx, 0.56 * ax * r, -0.26 * ay * r + crownLift, sideX, sideY);
+    }
     safeQuadTo(ctx, 0.68 * ax * r, 0.08 * ay * r + crownLift, 0.44 * ax * r, 0.2 * ay * r + crownLift);
     ctx.lineTo(0, 0.26 * ay * r + crownLift);
     ctx.lineTo(-0.44 * ax * r, 0.2 * ay * r + crownLift);
-    safeQuadTo(ctx, -0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY);
+    if (isTiny) {
+      safeQuadTo(ctx, -0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY + wingCap);
+      ctx.lineTo(-sideX + wingCap, sideY - wingCap);
+    } else {
+      safeQuadTo(ctx, -0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY);
+    }
     safeQuadTo(ctx, -0.56 * ax * r, -0.26 * ay * r + crownLift, -0.28 * ax * r, -0.14 * ay * r + crownLift);
     safeQuadTo(ctx, -0.18 * ax * r, -0.34 * ay * r + crownLift, isTiny ? -apexCap : 0, apexY);
     ctx.closePath();
@@ -4649,24 +4732,36 @@ function drawEmberClan(
   // Flanking ember appendages per flankVariant (enabled at compact & medium/large, rendered in all passes)
   if (g.flankVariant === 1) {
     // Outward-pointing angular bronze brazier ear-spurs (鼎耳侧突)
-    for (const side of SIGN_PAIR) {
-      const earBaseX = side * Math.min(0.7 * r, 0.66 * ax * r);
-      const earTipX = side * Math.min(m.isTiny ? 0.9 * r : 0.92 * r, 0.86 * ax * r);
-      ctx.beginPath();
-      ctx.moveTo(earBaseX, brazierTopY - 0.04 * r);
-      ctx.lineTo(earTipX, brazierTopY - 0.14 * r);
-      ctx.lineTo(earBaseX * 0.96, Math.min(0.84 * r, brazierTopY + 0.12 * r));
-      ctx.closePath();
-      if (pass === 'flash') {
-        fillAndStrokeFlash(ctx, m);
-      } else if (pass === 'undiscovered') {
-        strokeUndiscoveredHull(ctx, m);
-      } else {
-        ctx.fillStyle = PALETTE.inkMid;
-        ctx.fill();
-        ctx.strokeStyle = m.isTiny ? m.elementColor : PALETTE.amberBright;
-        ctx.lineWidth = Math.max(1.1, m.fineStroke);
-        ctx.stroke();
+    // Cap acute ear-tip miter spikes on compact portraits while preserving angular miter lineJoin.
+    const clampEarMiter = m.isTiny && pass !== 'undiscovered';
+    const prevEarMiter = clampEarMiter ? safeReadMiterLimit(ctx) : null;
+    if (clampEarMiter) {
+      safeSetMiterLimit(ctx, 2.5);
+    }
+    try {
+      for (const side of SIGN_PAIR) {
+        const earBaseX = side * Math.min(0.7 * r, 0.66 * ax * r);
+        const earTipX = side * Math.min(m.isTiny ? 0.9 * r : 0.92 * r, 0.86 * ax * r);
+        ctx.beginPath();
+        ctx.moveTo(earBaseX, brazierTopY - 0.04 * r);
+        ctx.lineTo(earTipX, brazierTopY - 0.14 * r);
+        ctx.lineTo(earBaseX * 0.96, Math.min(0.84 * r, brazierTopY + 0.12 * r));
+        ctx.closePath();
+        if (pass === 'flash') {
+          fillAndStrokeFlash(ctx, m);
+        } else if (pass === 'undiscovered') {
+          strokeUndiscoveredHull(ctx, m);
+        } else {
+          ctx.fillStyle = PALETTE.inkMid;
+          ctx.fill();
+          ctx.strokeStyle = m.isTiny ? m.elementColor : PALETTE.amberBright;
+          ctx.lineWidth = Math.max(1.1, m.fineStroke);
+          ctx.stroke();
+        }
+      }
+    } finally {
+      if (prevEarMiter !== null) {
+        safeSetMiterLimit(ctx, prevEarMiter);
       }
     }
   } else if (g.flankVariant === 2) {
@@ -4835,8 +4930,18 @@ function drawEmberClan(
     // Calm breathing warm ember core inside the jade bezel
     const emberPulse = 0.84 + 0.16 * Math.sin(m.timeSec * 3.1 + g.phase);
     traceDiamond(ctx, 0, hearthY, hearthW * 0.62, hearthH * 0.64);
-    ctx.fillStyle = withAlpha(m.clanColor, emberPulse);
-    ctx.fill();
+    const prevAlpha = emberPulse < 1 ? safeReadGlobalAlpha(ctx) : null;
+    if (emberPulse < 1) {
+      safeMultiplyGlobalAlpha(ctx, emberPulse);
+    }
+    try {
+      ctx.fillStyle = m.clanColor;
+      ctx.fill();
+    } finally {
+      if (prevAlpha !== null) {
+        safeSetGlobalAlpha(ctx, prevAlpha);
+      }
+    }
 
     if (m.isTiny) {
       drawCompactCoreEmblem(
@@ -5155,10 +5260,13 @@ function buildCreatureAffixKey(
   if (first === undefined) {
     return '0';
   }
+  const meta1 = getAffixVisualMeta(first);
+  const slot1 = `${meta1.role}:${meta1.hash % 17}`;
   if (second === undefined) {
-    return `1:${first.length}:${first}`;
+    return `1:${slot1}`;
   }
-  return `2:${first.length}:${first}|${second.length}:${second}`;
+  const meta2 = getAffixVisualMeta(second);
+  return `2:${slot1}|${meta2.role}:${meta2.hash % 17}`;
 }
 
 let sharedFlashScratch: HTMLCanvasElement | null = null;
@@ -6137,7 +6245,20 @@ export function prewarmCreatureRenderer(
   } catch {
     return 0;
   }
-  if (scratch == null || typeof scratch.getContext !== 'function') {
+  if (scratch == null || typeof scratch !== 'object') {
+    return 0;
+  }
+  let getContextFn: HTMLCanvasElement['getContext'] | undefined;
+  try {
+    const candidate = scratch.getContext;
+    if (typeof candidate === 'function') {
+      getContextFn = candidate;
+    }
+  } catch {
+    getContextFn = undefined;
+  }
+  if (getContextFn === undefined) {
+    releaseOffscreenCanvas(scratch);
     return 0;
   }
 
@@ -6148,10 +6269,11 @@ export function prewarmCreatureRenderer(
   try {
     scratch.width = dim;
     scratch.height = dim;
-    ctx = scratch.getContext('2d');
-    if (!ctx || !hasCreatureDrawPrimitives(ctx)) {
+    const rawCtx = getContextFn.call(scratch, '2d');
+    if (!hasCreatureDrawPrimitives(rawCtx)) {
       return 0;
     }
+    ctx = rawCtx;
     SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;
     for (const spec of specs) {
       if (!spec || typeof spec !== 'object') {
@@ -6167,27 +6289,21 @@ export function prewarmCreatureRenderer(
       seen.add(key);
       const warmSpec =
         spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
-      if (typeof ctx.clearRect === 'function') {
-        ctx.clearRect(0, 0, dim, dim);
+      const clearRectFn = ctx.clearRect;
+      if (typeof clearRectFn === 'function') {
+        clearRectFn.call(ctx, 0, 0, dim, dim);
       }
       drawCreatureDirect(ctx, warmSpec, dim / 2, dim / 2, minimalSize, 0);
       warmed += 1;
     }
+  } catch {
+    return warmed;
   } finally {
     SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = prevBypass;
     if (ctx) {
       releaseCreatureContextCache(ctx);
     }
-    try {
-      scratch.width = 0;
-    } catch {
-      // Ignore cleanup errors on hostile canvas stubs.
-    }
-    try {
-      scratch.height = 0;
-    } catch {
-      // Ignore cleanup errors on hostile canvas stubs.
-    }
+    releaseOffscreenCanvas(scratch);
   }
   return warmed;
 }

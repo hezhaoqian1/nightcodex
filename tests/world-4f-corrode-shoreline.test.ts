@@ -1272,11 +1272,8 @@ describe('[WORLD-VIS-4F] 4F corrode_tide surge contiguous outer shoreline & corr
       expect(expRim, `Doorway->2x2 room rim at tileSize=${tileSize}`).toBeDefined();
       if (expRim === undefined) return;
       const expHw = expRim.lineWidth * 0.5;
-      const roomWestX =
-        3 * tileSize +
-        (tileSize < 20
-          ? Math.min(tileSize * 0.06, tileSize * 0.5 - tileSize * 0.4025 - expHw)
-          : tileSize * 0.06);
+      // Connected unmarked room tile (3,1) aligns at rimInset = 0.06*tileSize across ts=16..64 ([WORLD-AUD-13.3])
+      const roomWestX = 3 * tileSize + tileSize * 0.06;
       const room31WestClosed = expRim.segments.some(
         (s) =>
           Math.abs(s[0] - roomWestX) < 1e-3 &&

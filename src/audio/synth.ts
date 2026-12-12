@@ -35,10 +35,14 @@ import {
   buildBuffGainVoice,
   buildCorrodeTideSurgeVoice,
   buildDefeatStingerVoice,
+  buildEliteTrialVoice,
   buildEncounterStartVoice,
   buildEvadeWhooshVoice,
+  buildFloorDescendVoice,
   buildLandmarkRitualVoice,
   buildLoreVaultChimeVoice,
+  buildRelicSynergyVoice,
+  buildRunRelightVoice,
   buildShieldGainVoice,
   buildSteleBrazierIgniteVoice,
   buildTrapTriggerVoice,
@@ -53,13 +57,20 @@ import {
   type BuffGainVoiceOptions,
   type CorrodeTideSurgeVoiceOptions,
   type DefeatStingerVoiceOptions,
+  type EliteTrialVoiceKind,
+  type EliteTrialVoiceOptions,
   type EncounterStartVoiceOptions,
   type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
+  type FloorDescendVoiceOptions,
   type LandmarkRitualKind,
   type LandmarkRitualVoiceOptions,
   type LoreVaultChimeVoiceOptions,
+  type RelicSynergyTierKind,
+  type RelicSynergyVoiceOptions,
+  type RunRelightVoiceOptions,
   type ShieldGainVoiceOptions,
+  type StaticFilterGetter,
   type SteleBrazierIgniteVoiceOptions,
   type TrapTriggerKind,
   type TrapTriggerVoiceOptions,
@@ -82,12 +93,18 @@ export {
   type CorrodeTideSurgeVoiceOptions,
   type DefeatStingerVoiceOptions,
   type ElementalCombatSfxParams,
+  type EliteTrialVoiceKind,
+  type EliteTrialVoiceOptions,
   type EncounterStartVoiceOptions,
   type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
+  type FloorDescendVoiceOptions,
   type LandmarkRitualKind,
   type LandmarkRitualVoiceOptions,
   type LoreVaultChimeVoiceOptions,
+  type RelicSynergyTierKind,
+  type RelicSynergyVoiceOptions,
+  type RunRelightVoiceOptions,
   type ShieldGainVoiceOptions,
   type SteleBrazierIgniteVoiceOptions,
   type TrapTriggerKind,
@@ -762,7 +779,11 @@ type EventThrottleKey =
   | 'landmark-ritual'
   | 'lore-vault-chime'
   | 'boss-summon'
-  | 'stele-brazier-ignite';
+  | 'stele-brazier-ignite'
+  | 'floor-descend'
+  | 'elite-trial'
+  | 'relic-synergy'
+  | 'run-relight';
 
 type EventAntiStackKey =
   | 'victory-fanfare'
@@ -780,7 +801,11 @@ type EventAntiStackKey =
   | 'evade-whoosh'
   | 'landmark-ritual'
   | 'lore-vault-chime'
-  | 'stele-brazier-ignite';
+  | 'stele-brazier-ignite'
+  | 'floor-descend'
+  | 'elite-trial'
+  | 'relic-synergy'
+  | 'run-relight';
 
 interface EventVoiceAntiStackPolicy {
   readonly collisionWindowSec: number;
@@ -827,6 +852,10 @@ const EVENT_THROTTLE_MS: Readonly<Record<EventThrottleKey, number>> = Object.fre
   'lore-vault-chime': 65,
   'boss-summon': 60,
   'stele-brazier-ignite': 65,
+  'floor-descend': 65,
+  'elite-trial': 65,
+  'relic-synergy': 65,
+  'run-relight': 65,
 });
 
 const REPEATABLE_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
@@ -904,6 +933,10 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'landmark-ritual': COORDINATED_EXPLORE_EVENT_POLICY,
   'lore-vault-chime': COORDINATED_EXPLORE_EVENT_POLICY,
   'stele-brazier-ignite': COORDINATED_EXPLORE_EVENT_POLICY,
+  'floor-descend': COORDINATED_EXPLORE_EVENT_POLICY,
+  'elite-trial': COORDINATED_EXPLORE_EVENT_POLICY,
+  'relic-synergy': COORDINATED_EXPLORE_EVENT_POLICY,
+  'run-relight': COORDINATED_EXPLORE_EVENT_POLICY,
 });
 
 const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
@@ -923,6 +956,16 @@ function normalizeAmbienceFloorTheme(theme: string | null | undefined): Ambience
     return theme as AmbienceFloorTheme;
   }
   return 'standard_lantern';
+}
+
+function readOwnOptionValue<T>(options: unknown, key: string): T | undefined {
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+    return undefined;
+  }
+  if (!Object.prototype.hasOwnProperty.call(options, key)) {
+    return undefined;
+  }
+  return (options as Record<string, unknown>)[key] as T;
 }
 /** WuXing-tinted jade-bell lowpass base cutoff and hard ceiling for `heal` (Hz). */
 const HEAL_BASE_LP_HZ = 1800;
@@ -2724,6 +2767,187 @@ export class NightcodexAudio {
     );
   }
 
+  /** Plays the nocturnal flagstone staircase descent & deeper-chamber arrival cue (throttled 65ms + anti-stacked + gentle duck). */
+  public playFloorDescendSfx(options?: FloorDescendVoiceOptions, delaySec?: number): boolean {
+    const ownFloor = readOwnOptionValue<FloorDescendVoiceOptions['floor']>(options, 'floor');
+    const ownIsBossFloor = readOwnOptionValue<FloorDescendVoiceOptions['isBossFloor']>(
+      options,
+      'isBossFloor',
+    );
+    const ownGainScale = readOwnOptionValue<FloorDescendVoiceOptions['gainScale']>(
+      options,
+      'gainScale',
+    );
+    const ownReducedStimulus = readOwnOptionValue<FloorDescendVoiceOptions['reducedStimulus']>(
+      options,
+      'reducedStimulus',
+    );
+    const voiceOpts: FloorDescendVoiceOptions = {
+      ...(ownFloor !== undefined ? { floor: ownFloor } : {}),
+      ...(ownIsBossFloor !== undefined ? { isBossFloor: ownIsBossFloor } : {}),
+      ...(ownGainScale !== undefined ? { gainScale: ownGainScale } : {}),
+      reducedStimulus:
+        typeof ownReducedStimulus === 'boolean' ? ownReducedStimulus : this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      delaySec,
+      (resources) => buildFloorDescendVoice(resources, voiceOpts),
+      {
+        throttleKey: 'floor-descend',
+        antiStackKey: 'floor-descend',
+        duckRatio: EVENT_DUCK_GENTLE_RATIO,
+      },
+    );
+  }
+
+  /** Plays the nocturnal bronze gauntlet ritual bell for Elite Trial enter/accept/decline cues (throttled 65ms + anti-stacked + gentle duck). */
+  public playEliteTrialSfx(options?: EliteTrialVoiceOptions, delaySec?: number): boolean {
+    const ownKind = readOwnOptionValue<EliteTrialVoiceOptions['kind']>(options, 'kind');
+    const ownGainScale = readOwnOptionValue<EliteTrialVoiceOptions['gainScale']>(
+      options,
+      'gainScale',
+    );
+    const ownReducedStimulus = readOwnOptionValue<EliteTrialVoiceOptions['reducedStimulus']>(
+      options,
+      'reducedStimulus',
+    );
+    const voiceOpts: EliteTrialVoiceOptions = {
+      ...(ownKind !== undefined ? { kind: ownKind } : {}),
+      ...(ownGainScale !== undefined ? { gainScale: ownGainScale } : {}),
+      reducedStimulus:
+        typeof ownReducedStimulus === 'boolean' ? ownReducedStimulus : this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      delaySec,
+      (resources) => buildEliteTrialVoice(resources, voiceOpts),
+      {
+        throttleKey: 'elite-trial',
+        antiStackKey: 'elite-trial',
+        duckRatio: EVENT_DUCK_GENTLE_RATIO,
+      },
+    );
+  }
+
+  /** Plays the jade/bronze Relic Synergy resonance (2-piece) or peak (3-piece) harmonic chime with static filter cache reuse. */
+  public playRelicSynergySfx(options?: RelicSynergyVoiceOptions, delaySec?: number): boolean {
+    const ownTier = readOwnOptionValue<RelicSynergyVoiceOptions['tier']>(options, 'tier');
+    const ownGainScale = readOwnOptionValue<RelicSynergyVoiceOptions['gainScale']>(
+      options,
+      'gainScale',
+    );
+    const ownReducedStimulus = readOwnOptionValue<RelicSynergyVoiceOptions['reducedStimulus']>(
+      options,
+      'reducedStimulus',
+    );
+    const rawGetStaticFilter = readOwnOptionValue<unknown>(options, 'getStaticFilter');
+    const ownGetStaticFilter: StaticFilterGetter | undefined =
+      typeof rawGetStaticFilter === 'function'
+        ? (rawGetStaticFilter as StaticFilterGetter)
+        : undefined;
+    const voiceOpts: RelicSynergyVoiceOptions = {
+      ...(ownTier !== undefined ? { tier: ownTier } : {}),
+      ...(ownGainScale !== undefined ? { gainScale: ownGainScale } : {}),
+      reducedStimulus:
+        typeof ownReducedStimulus === 'boolean' ? ownReducedStimulus : this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      delaySec,
+      (resources) => {
+        const staticFilterGetter: StaticFilterGetter | undefined =
+          ownGetStaticFilter !== undefined && resources.dest === this.sfxGain
+            ? ownGetStaticFilter
+            : resources.getStaticFilter;
+        const result = buildRelicSynergyVoice(
+          resources.ctx,
+          resources.dest,
+          resources.whiteNoiseBuffer ?? resources.pinkNoiseBuffer,
+          resources.startTimeSec,
+          {
+            ...voiceOpts,
+            ...(staticFilterGetter !== undefined ? { getStaticFilter: staticFilterGetter } : {}),
+          },
+        );
+        for (let i = 0; i < result.sources.length; i += 1) {
+          const src = result.sources[i];
+          if (src !== undefined) {
+            resources.sources.push(src);
+          }
+        }
+        for (let i = 0; i < result.nodes.length; i += 1) {
+          const node = result.nodes[i];
+          if (node !== undefined) {
+            resources.nodes.push(node);
+          }
+        }
+        return { endTimeSec: result.endTimeSec };
+      },
+      {
+        throttleKey: 'relic-synergy',
+        antiStackKey: 'relic-synergy',
+        duckRatio: EVENT_DUCK_GENTLE_RATIO,
+      },
+    );
+  }
+
+  /** Plays the tactile flint-ignition & warm amber lantern bloom on run restart/relight with static filter cache reuse. */
+  public playRunRelightSfx(options?: RunRelightVoiceOptions, delaySec?: number): boolean {
+    const ownGainScale = readOwnOptionValue<RunRelightVoiceOptions['gainScale']>(
+      options,
+      'gainScale',
+    );
+    const ownReducedStimulus = readOwnOptionValue<RunRelightVoiceOptions['reducedStimulus']>(
+      options,
+      'reducedStimulus',
+    );
+    const rawGetStaticFilter = readOwnOptionValue<unknown>(options, 'getStaticFilter');
+    const ownGetStaticFilter: StaticFilterGetter | undefined =
+      typeof rawGetStaticFilter === 'function'
+        ? (rawGetStaticFilter as StaticFilterGetter)
+        : undefined;
+    const voiceOpts: RunRelightVoiceOptions = {
+      ...(ownGainScale !== undefined ? { gainScale: ownGainScale } : {}),
+      reducedStimulus:
+        typeof ownReducedStimulus === 'boolean' ? ownReducedStimulus : this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      delaySec,
+      (resources) => {
+        const staticFilterGetter: StaticFilterGetter | undefined =
+          ownGetStaticFilter !== undefined && resources.dest === this.sfxGain
+            ? ownGetStaticFilter
+            : resources.getStaticFilter;
+        const result = buildRunRelightVoice(
+          resources.ctx,
+          resources.dest,
+          resources.whiteNoiseBuffer ?? resources.pinkNoiseBuffer,
+          resources.startTimeSec,
+          {
+            ...voiceOpts,
+            ...(staticFilterGetter !== undefined ? { getStaticFilter: staticFilterGetter } : {}),
+          },
+        );
+        for (let i = 0; i < result.sources.length; i += 1) {
+          const src = result.sources[i];
+          if (src !== undefined) {
+            resources.sources.push(src);
+          }
+        }
+        for (let i = 0; i < result.nodes.length; i += 1) {
+          const node = result.nodes[i];
+          if (node !== undefined) {
+            resources.nodes.push(node);
+          }
+        }
+        return { endTimeSec: result.endTimeSec };
+      },
+      {
+        throttleKey: 'run-relight',
+        antiStackKey: 'run-relight',
+        duckRatio: EVENT_DUCK_GENTLE_RATIO,
+      },
+    );
+  }
+
   private playEventVoice(
     delaySec: number | undefined,
     build: (resources: ProceduralVoiceResources) => EventVoiceResult,
@@ -2799,6 +3023,8 @@ export class NightcodexAudio {
           rng: this.rng,
           sources,
           nodes,
+          getStaticFilter: (type, frequencyHz, q, t) =>
+            this.getOrCreateStaticSfxFilter(ctx, voiceDest, type, frequencyHz, q, t, nodes),
         });
       }, false, effectiveSec);
     } catch {
@@ -6539,6 +6765,9 @@ export class NightcodexAudio {
 
     try {
       for (const source of voice.sources) {
+        if (this.disposed || voice.disposed) {
+          break;
+        }
         let handled = false;
         source.onended = () => {
           if (handled) {
@@ -6555,6 +6784,10 @@ export class NightcodexAudio {
             this.cleanupVoiceNodes(voice);
           }
         };
+        if (this.disposed || voice.disposed) {
+          safeClearOnEnded(source);
+          break;
+        }
       }
     } catch (error) {
       this.disposeVoice(voice);
@@ -8656,15 +8889,16 @@ export class NightcodexAudio {
         source.start(t, offset, crunchDur);
       }
 
-      // 2. Muted low stone-slab thump (155Hz -> 72Hz triangle, ~120ms through warm 420Hz LP)
-      const slabLp = ctx.createBiquadFilter();
-      nodes.push(slabLp);
-      slabLp.type = 'lowpass';
-      const slabLpHz = clampFilterHz(ctx, 420 * filterCalmMul);
-      slabLp.frequency.value = slabLpHz;
-      setParamValue(slabLp.frequency, slabLpHz, t);
-      slabLp.Q.value = 0.9;
-      slabLp.connect(dest);
+      // 2. Muted low stone-slab thump (155Hz -> 72Hz triangle, ~120ms through warm 420Hz static LP)
+      const slabLp = this.getOrCreateStaticSfxFilter(
+        ctx,
+        dest,
+        'lowpass',
+        420 * filterCalmMul,
+        0.9,
+        t,
+        nodes,
+      );
 
       const slabOsc = ctx.createOscillator();
       sources.push(slabOsc);

@@ -880,68 +880,135 @@ describe('Stage 7 R18 — 1F–5F Ceremonial Architectural Motifs & Boss Seal He
     }
   });
 
-  it('degrades cleanly with zero throw and saveDepth === 0 under hostile throwing ctx getters/setters (globalAlpha, lineCap, lineJoin, miterLimit, setLineDash, arc)', () => {
-    type HostileProp = 'globalAlpha' | 'lineCap' | 'lineJoin' | 'miterLimit' | 'setLineDash' | 'arc';
+  it('degrades cleanly with zero throw and saveDepth === 0 under hostile throwing ctx getters/setters (globalAlpha, lineCap, lineJoin, miterLimit, font, textAlign, textBaseline, setLineDash, arc)', () => {
+    type HostileProp =
+      | 'globalAlpha'
+      | 'lineCap'
+      | 'lineJoin'
+      | 'miterLimit'
+      | 'font'
+      | 'textAlign'
+      | 'textBaseline'
+      | 'setLineDash'
+      | 'arc';
+    const writeTrappedProps = new Set<HostileProp>([
+      'globalAlpha',
+      'lineCap',
+      'lineJoin',
+      'miterLimit',
+      'font',
+      'textAlign',
+      'textBaseline',
+    ]);
+    const readTrappedProps = new Set<HostileProp>(['globalAlpha', 'setLineDash', 'arc']);
     const cases: ReadonlyArray<{ readonly label: string; readonly props: readonly HostileProp[] }> = [
       { label: 'globalAlpha', props: ['globalAlpha'] },
       { label: 'lineCap', props: ['lineCap'] },
       { label: 'lineJoin', props: ['lineJoin'] },
       { label: 'miterLimit', props: ['miterLimit'] },
+      { label: 'font', props: ['font'] },
+      { label: 'textAlign', props: ['textAlign'] },
+      { label: 'textBaseline', props: ['textBaseline'] },
       { label: 'setLineDash', props: ['setLineDash'] },
       { label: 'arc (throwing getter)', props: ['arc'] },
       {
-        label: 'all 6 hostile properties combined',
-        props: ['globalAlpha', 'lineCap', 'lineJoin', 'miterLimit', 'setLineDash', 'arc'],
+        label: 'all 9 hostile properties combined',
+        props: [
+          'globalAlpha',
+          'lineCap',
+          'lineJoin',
+          'miterLimit',
+          'font',
+          'textAlign',
+          'textBaseline',
+          'setLineDash',
+          'arc',
+        ],
       },
     ];
+    const modes = ['throwGet', 'throwSet', 'throwBoth'] as const;
 
     for (const c of cases) {
-      const rec = createGeometryOnlyRecorder();
-      for (const prop of c.props) {
-        delete (rec.ctx as unknown as Record<string, unknown>)[prop];
-        Object.defineProperty(rec.ctx, prop, {
-          get() {
-            throw new Error(`hostile ${prop} getter`);
-          },
-          set() {
-            throw new Error(`hostile ${prop} setter`);
-          },
-          configurable: true,
-        });
-      }
+      for (const mode of modes) {
+        const rec = createGeometryOnlyRecorder();
+        const getHits: Partial<Record<HostileProp, number>> = {};
+        const setHits: Partial<Record<HostileProp, number>> = {};
 
-      const dir = new BattleEntranceDirector();
-      expect(() => dir.prewarm(rec.ctx, VIEWPORT.width, VIEWPORT.height), `${c.label}: prewarm`).not.toThrow();
+        for (const prop of c.props) {
+          let backing: unknown = (rec.ctx as unknown as Record<string, unknown>)[prop];
+          getHits[prop] = 0;
+          setHits[prop] = 0;
+          delete (rec.ctx as unknown as Record<string, unknown>)[prop];
+          Object.defineProperty(rec.ctx, prop, {
+            get() {
+              getHits[prop] = (getHits[prop] ?? 0) + 1;
+              if (mode === 'throwGet' || mode === 'throwBoth') {
+                throw new Error(`hostile ${prop} getter (${mode})`);
+              }
+              return backing;
+            },
+            set(v: unknown) {
+              setHits[prop] = (setHits[prop] ?? 0) + 1;
+              if (mode === 'throwSet' || mode === 'throwBoth') {
+                throw new Error(`hostile ${prop} setter (${mode})`);
+              }
+              backing = v;
+            },
+            configurable: true,
+          });
+        }
 
-      for (const isBoss of [false, true]) {
-        for (const floor of [undefined, 1, 2, 3, 4, 5] as const) {
-          dir.start(makeStartOptions({ isBoss, floor, enemyName: '渊蚀兽' }));
-          dir.update(isBoss ? 0.14 : 0.08);
-          expect(
-            () => dir.drawExploreAlert(rec.ctx, 640, 360, 48, VIEWPORT.width, VIEWPORT.height),
-            `${c.label}: alert B=${isBoss} F=${floor}`,
-          ).not.toThrow();
+        const dir = new BattleEntranceDirector();
+        expect(
+          () => dir.prewarm(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+          `${c.label} (${mode}): prewarm`,
+        ).not.toThrow();
 
-          dir.update(isBoss ? 0.47 : 0.3);
-          expect(
-            () => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
-            `${c.label}: wipe B=${isBoss} F=${floor}`,
-          ).not.toThrow();
+        for (const isBoss of [false, true]) {
+          for (const floor of [undefined, 1, 2, 3, 4, 5] as const) {
+            dir.start(makeStartOptions({ isBoss, floor, enemyName: '渊蚀兽' }));
+            dir.update(isBoss ? 0.14 : 0.08);
+            expect(
+              () => dir.drawExploreAlert(rec.ctx, 640, 360, 48, VIEWPORT.width, VIEWPORT.height),
+              `${c.label} (${mode}): alert B=${isBoss} F=${floor}`,
+            ).not.toThrow();
 
-          dir.update(isBoss ? 0.49 : 0.32);
-          expect(
-            () => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
-            `${c.label}: arrive B=${isBoss} F=${floor}`,
-          ).not.toThrow();
+            dir.update(isBoss ? 0.47 : 0.3);
+            expect(
+              () => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+              `${c.label} (${mode}): wipe B=${isBoss} F=${floor}`,
+            ).not.toThrow();
+
+            dir.update(isBoss ? 0.49 : 0.32);
+            expect(
+              () => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+              `${c.label} (${mode}): arrive B=${isBoss} F=${floor}`,
+            ).not.toThrow();
+          }
+        }
+
+        expect(rec.getSaveDepth(), `${c.label} (${mode}): saveDepth`).toBe(0);
+        expect(rec.getMinSaveDepth(), `${c.label} (${mode}): minSaveDepth`).toBe(0);
+        expect(rec.nonFinite, `${c.label} (${mode}): nonFinite`).toEqual([]);
+        expect(rec.domainErrors, `${c.label} (${mode}): domainErrors`).toEqual([]);
+        expect(rec.getFillCount(), `${c.label} (${mode}): painted fills`).toBeGreaterThan(20);
+        expect(rec.getStrokeCount(), `${c.label} (${mode}): painted strokes`).toBeGreaterThan(20);
+
+        for (const prop of c.props) {
+          if (writeTrappedProps.has(prop) && (mode === 'throwSet' || mode === 'throwBoth')) {
+            expect(
+              setHits[prop] ?? 0,
+              `${c.label} (${mode}): ${prop} setter trap must actually fire`,
+            ).toBeGreaterThan(0);
+          }
+          if (readTrappedProps.has(prop) && (mode === 'throwGet' || mode === 'throwBoth')) {
+            expect(
+              getHits[prop] ?? 0,
+              `${c.label} (${mode}): ${prop} getter trap must actually fire`,
+            ).toBeGreaterThan(0);
+          }
         }
       }
-
-      expect(rec.getSaveDepth(), `${c.label}: saveDepth`).toBe(0);
-      expect(rec.getMinSaveDepth(), `${c.label}: minSaveDepth`).toBe(0);
-      expect(rec.nonFinite, `${c.label}: nonFinite`).toEqual([]);
-      expect(rec.domainErrors, `${c.label}: domainErrors`).toEqual([]);
-      expect(rec.getFillCount(), `${c.label}: painted fills`).toBeGreaterThan(20);
-      expect(rec.getStrokeCount(), `${c.label}: painted strokes`).toBeGreaterThan(20);
     }
 
     // [B-3] Non-vacuous ctx.arc fallback verification on 5F 幽鸣钟廊 (omitArc & throwOnArcCall):

@@ -182,6 +182,35 @@ const CONDUIT_RIB_SIN: readonly number[] = Object.freeze(
 // Normalized 3F axial calibration tick fractions along horizontal and vertical axes.
 const SEAL_AXIS_TICKS: readonly number[] = Object.freeze([0.36, 0.58, 0.78]);
 
+// Precomputed 7-point (6-chord) quarter-arc unit LUTs (0..pi/2) for 5F Boss bell-gallery corner arcs.
+const BOSS_BELL_CORNER_COS: readonly number[] = Object.freeze([
+  Math.cos(0),
+  Math.cos(Math.PI / 12),
+  Math.cos(Math.PI / 6),
+  Math.cos(Math.PI / 4),
+  Math.cos(Math.PI / 3),
+  Math.cos((5 * Math.PI) / 12),
+  Math.cos(Math.PI / 2),
+]);
+const BOSS_BELL_CORNER_SIN: readonly number[] = Object.freeze([
+  Math.sin(0),
+  Math.sin(Math.PI / 12),
+  Math.sin(Math.PI / 6),
+  Math.sin(Math.PI / 4),
+  Math.sin(Math.PI / 3),
+  Math.sin((5 * Math.PI) / 12),
+  Math.sin(Math.PI / 2),
+]);
+// Precomputed unit endpoints for 5F Boss paired inner harmonic resonance chord bars.
+const BOSS_BELL_RES_OUTER_COS0 = Math.cos(Math.PI * 0.08);
+const BOSS_BELL_RES_OUTER_SIN0 = Math.sin(Math.PI * 0.08);
+const BOSS_BELL_RES_OUTER_COS1 = Math.cos(Math.PI * 0.42);
+const BOSS_BELL_RES_OUTER_SIN1 = Math.sin(Math.PI * 0.42);
+const BOSS_BELL_RES_INNER_COS0 = Math.cos(Math.PI * 0.14);
+const BOSS_BELL_RES_INNER_SIN0 = Math.sin(Math.PI * 0.14);
+const BOSS_BELL_RES_INNER_COS1 = Math.cos(Math.PI * 0.36);
+const BOSS_BELL_RES_INNER_SIN1 = Math.sin(Math.PI * 0.36);
+
 // Ensure every floor theme hex is registered in Tier-1 PALETTE_ALPHA_TABLES before precomputing styles.
 {
   const hexesToRegister: string[] = [
@@ -396,6 +425,22 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: readonly numbe
   }
 }
 
+function setLineCapSafe(ctx: CanvasRenderingContext2D, cap: CanvasLineCap): void {
+  try {
+    ctx.lineCap = cap;
+  } catch {
+    // Degrade cleanly on getter-only or throwing canvas mocks without leaking ctx.save().
+  }
+}
+
+function setLineJoinSafe(ctx: CanvasRenderingContext2D, join: CanvasLineJoin): void {
+  try {
+    ctx.lineJoin = join;
+  } catch {
+    // Degrade cleanly on getter-only or throwing canvas mocks without leaking ctx.save().
+  }
+}
+
 function getEllipseFnSafe(
   ctx: CanvasRenderingContext2D,
 ): CanvasRenderingContext2D['ellipse'] | null {
@@ -417,8 +462,12 @@ function traceEllipseSafe(
   ctx.beginPath();
   const ellipseFn = getEllipseFnSafe(ctx);
   if (ellipseFn !== null) {
-    ellipseFn.call(ctx, cx, cy, rx, ry, 0, 0, TWO_PI);
-    return;
+    try {
+      ellipseFn.call(ctx, cx, cy, rx, ry, 0, 0, TWO_PI);
+      return;
+    } catch {
+      ctx.beginPath();
+    }
   }
   ctx.save();
   try {
@@ -442,8 +491,12 @@ function traceEllipticalArcSafe(
   ctx.beginPath();
   const ellipseFn = getEllipseFnSafe(ctx);
   if (ellipseFn !== null) {
-    ellipseFn.call(ctx, cx, cy, rx, ry, 0, startAngle, endAngle);
-    return;
+    try {
+      ellipseFn.call(ctx, cx, cy, rx, ry, 0, startAngle, endAngle);
+      return;
+    } catch {
+      ctx.beginPath();
+    }
   }
   ctx.save();
   try {
@@ -1220,6 +1273,249 @@ function resolveBattleBannerBottomY(height: number): number {
   return height - reserve;
 }
 
+function moveCornerClamped(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  ctx.moveTo(x < minX ? minX : x > maxX ? maxX : x, y < minY ? minY : y > maxY ? maxY : y);
+}
+
+function lineCornerClamped(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  ctx.lineTo(x < minX ? minX : x > maxX ? maxX : x, y < minY ? minY : y > maxY ? maxY : y);
+}
+
+/**
+ * Traces the four Boss ceremonial corner altar brackets in a single `ctx.stroke()` pass using
+ * canonical 1F–5F floor-distinct Eastern architectural silhouettes (100% monochrome-distinguishable
+ * and strictly isolated inside the clean outer corner zone).
+ */
+function traceFloorBossCornerBrackets(
+  ctx: CanvasRenderingContext2D,
+  floor: FloorNumber,
+  bossInnerAccent: string,
+  cx: number,
+  cy: number,
+  outerRx: number,
+  outerRy: number,
+  width: number,
+  height: number,
+): void {
+  const cornerX = outerRx * 1.03;
+  const cornerY = outerRy * 1.08;
+  const legX = Math.max(10, outerRx * 0.065);
+  const legY = Math.max(6, outerRy * 0.19);
+  const offsetX = Math.max(4, legX * 0.35);
+  const offsetY = Math.max(3, legY * 0.35);
+  const innerOffY = Math.min(offsetY, legY * 0.36);
+  const minX = width > 2 ? 1 : 0;
+  const maxX = width > 2 ? width - 1 : width;
+  const minY = height > 2 ? 1 : 0;
+  const maxY = height > 2 ? height - 1 : height;
+
+  ctx.strokeStyle = bossInnerAccent;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+
+  switch (floor) {
+    case 1: {
+      // 1F 残灯外庭: Courtyard upturned eave double-bracket with crisp upturned outer eave tips & recessed lantern tick
+      const eaveLiftY = Math.min(legY * 0.24, outerRy * 0.042);
+      const eaveFlareX = Math.min(legX * 0.16, outerRx * 0.011);
+      const eaveBevelX = legX * 0.22;
+      const eaveBevelY = legY * 0.28;
+      const tickXOff = offsetX + Math.min(legX * 0.22, Math.max(2.6, legX * 0.18));
+      const tickYStart = innerOffY + Math.max(2.2, legY * 0.22);
+      const tickYEnd = Math.min(legY, tickYStart + Math.max(2.0, legY * 0.18));
+      for (let i = 0; i < 4; i += 1) {
+        const sx = QUAD_SIGN_X[i]!;
+        const sy = QUAD_SIGN_Y[i]!;
+        const vx = cx + sx * cornerX;
+        const vy = cy + sy * cornerY;
+        moveCornerClamped(ctx, vx - sx * legX, vy + sy * eaveLiftY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * (legX - eaveBevelX), vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx, vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx, vy - sy * (legY - eaveBevelY), minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx + sx * eaveFlareX, vy - sy * legY, minX, maxX, minY, maxY);
+
+        moveCornerClamped(ctx, vx - sx * (legX - offsetX), vy - sy * innerOffY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * offsetX, vy - sy * innerOffY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * offsetX, vy - sy * (legY - innerOffY), minX, maxX, minY, maxY);
+
+        moveCornerClamped(ctx, vx - sx * tickXOff, vy - sy * tickYStart, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * tickXOff, vy - sy * tickYEnd, minX, maxX, minY, maxY);
+      }
+      break;
+    }
+    case 2: {
+      // 2F 残碑回廊: Chiseled broken-stele notched L-plinth with stepped asymmetric fissure break along the outer leg
+      const notchStepY = Math.min(legY * 0.24, Math.max(1.8, legY * 0.2));
+      const chamferX = Math.min(legX * 0.22, Math.max(2.2, legX * 0.16));
+      const chamferY = Math.min(legY * 0.28, Math.max(1.8, legY * 0.22));
+      const plinthInX = offsetX * 0.92;
+      const plinthInY = innerOffY + legY * 0.14;
+      for (let i = 0; i < 4; i += 1) {
+        const sx = QUAD_SIGN_X[i]!;
+        const sy = QUAD_SIGN_Y[i]!;
+        const vx = cx + sx * cornerX;
+        const vy = cy + sy * cornerY;
+        // Detached outer broken-stele shard with jagged inward fracture tooth
+        moveCornerClamped(ctx, vx - sx * legX, vy - sy * notchStepY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * (legX * 0.78), vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * (legX * 0.54), vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * (legX * 0.6), vy - sy * notchStepY, minX, maxX, minY, maxY);
+        // Main corner stele plinth with stepped asymmetric fissure lip & chiseled corner bevel
+        moveCornerClamped(ctx, vx - sx * (legX * 0.4), vy + sy * (notchStepY * 0.45), minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * (legX * 0.34), vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * chamferX, vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx, vy - sy * chamferY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx, vy - sy * legY, minX, maxX, minY, maxY);
+        // Recessed inner stele epigraph plinth bar
+        moveCornerClamped(ctx, vx - sx * (legX * 0.56), vy - sy * plinthInY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * plinthInX, vy - sy * plinthInY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * plinthInX, vy - sy * (legY * 0.88), minX, maxX, minY, maxY);
+      }
+      break;
+    }
+    case 3: {
+      // 3F 镇碑古庭: Rectilinear bronze hui-wen key-fret inward meander return on the corner brackets
+      const fretDepthY = Math.min(offsetY, legY * 0.34);
+      const fretReturnX = legX * 0.22;
+      const fretHookX = legX * 0.2;
+      const fretHookY = legY * 0.24;
+      const coreInX = legX * 0.34;
+      const coreSpanX = legX * 0.56;
+      const coreTailX = legX * 0.48;
+      const coreDepthY = legY * 0.65;
+      for (let i = 0; i < 4; i += 1) {
+        const sx = QUAD_SIGN_X[i]!;
+        const sy = QUAD_SIGN_Y[i]!;
+        const vx = cx + sx * cornerX;
+        const vy = cy + sy * cornerY;
+        moveCornerClamped(ctx, vx - sx * (legX - fretReturnX), vy - sy * fretDepthY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * legX, vy - sy * fretDepthY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * legX, vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx, vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx, vy - sy * legY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * fretHookX, vy - sy * legY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * fretHookX, vy - sy * (legY - fretHookY), minX, maxX, minY, maxY);
+
+        moveCornerClamped(ctx, vx - sx * coreSpanX, vy - sy * innerOffY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * coreInX, vy - sy * innerOffY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * coreInX, vy - sy * coreDepthY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * coreTailX, vy - sy * coreDepthY, minX, maxX, minY, maxY);
+      }
+      break;
+    }
+    case 4: {
+      // 4F 蚀渊暗渠: Recessed aqueduct sluice-grate corner frame with paired parallel drainage bar ticks
+      const channelX = legX * 0.38;
+      const channelY = legY * 0.42;
+      const vBar1 = legX * 0.84;
+      const vBar2 = legX * 0.6;
+      const hBar1 = legY * 0.64;
+      const hBar2 = legY * 0.9;
+      for (let i = 0; i < 4; i += 1) {
+        const sx = QUAD_SIGN_X[i]!;
+        const sy = QUAD_SIGN_Y[i]!;
+        const vx = cx + sx * cornerX;
+        const vy = cy + sy * cornerY;
+        moveCornerClamped(ctx, vx - sx * legX, vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx, vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx, vy - sy * legY, minX, maxX, minY, maxY);
+
+        moveCornerClamped(ctx, vx - sx * legX, vy - sy * channelY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * channelX, vy - sy * channelY, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * channelX, vy - sy * legY, minX, maxX, minY, maxY);
+
+        moveCornerClamped(ctx, vx - sx * vBar1, vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * vBar1, vy - sy * channelY, minX, maxX, minY, maxY);
+        moveCornerClamped(ctx, vx - sx * vBar2, vy, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * vBar2, vy - sy * channelY, minX, maxX, minY, maxY);
+
+        moveCornerClamped(ctx, vx, vy - sy * hBar1, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * channelX, vy - sy * hBar1, minX, maxX, minY, maxY);
+        moveCornerClamped(ctx, vx, vy - sy * hBar2, minX, maxX, minY, maxY);
+        lineCornerClamped(ctx, vx - sx * channelX, vy - sy * hBar2, minX, maxX, minY, maxY);
+      }
+      break;
+    }
+    case 5: {
+      // 5F 幽鸣钟廊: Curved harmonic bell-gallery corner arc (polyline-safe chord curve) cradling paired inner resonance bars
+      const resOuterRx = legX * 0.64;
+      const resOuterRy = legY * 0.64;
+      const resInnerRx = legX * 0.38;
+      const resInnerRy = legY * 0.38;
+      for (let i = 0; i < 4; i += 1) {
+        const sx = QUAD_SIGN_X[i]!;
+        const sy = QUAD_SIGN_Y[i]!;
+        const arcCx = cx + sx * (cornerX - legX);
+        const arcCy = cy + sy * (cornerY - legY);
+        for (let k = 0; k < BOSS_BELL_CORNER_COS.length; k += 1) {
+          const px = arcCx + sx * legX * BOSS_BELL_CORNER_COS[k]!;
+          const py = arcCy + sy * legY * BOSS_BELL_CORNER_SIN[k]!;
+          if (k === 0) {
+            moveCornerClamped(ctx, px, py, minX, maxX, minY, maxY);
+          } else {
+            lineCornerClamped(ctx, px, py, minX, maxX, minY, maxY);
+          }
+        }
+        moveCornerClamped(
+          ctx,
+          arcCx + sx * resOuterRx * BOSS_BELL_RES_OUTER_COS0,
+          arcCy + sy * resOuterRy * BOSS_BELL_RES_OUTER_SIN0,
+          minX,
+          maxX,
+          minY,
+          maxY,
+        );
+        lineCornerClamped(
+          ctx,
+          arcCx + sx * resOuterRx * BOSS_BELL_RES_OUTER_COS1,
+          arcCy + sy * resOuterRy * BOSS_BELL_RES_OUTER_SIN1,
+          minX,
+          maxX,
+          minY,
+          maxY,
+        );
+        moveCornerClamped(
+          ctx,
+          arcCx + sx * resInnerRx * BOSS_BELL_RES_INNER_COS0,
+          arcCy + sy * resInnerRy * BOSS_BELL_RES_INNER_SIN0,
+          minX,
+          maxX,
+          minY,
+          maxY,
+        );
+        lineCornerClamped(
+          ctx,
+          arcCx + sx * resInnerRx * BOSS_BELL_RES_INNER_COS1,
+          arcCy + sy * resInnerRy * BOSS_BELL_RES_INNER_SIN1,
+          minX,
+          maxX,
+          minY,
+          maxY,
+        );
+      }
+      break;
+    }
+  }
+
+  ctx.stroke();
+}
+
 function drawBossCeremonialElevation(
   ctx: CanvasRenderingContext2D,
   palette: FloorBattleAtmospherePalette,
@@ -1256,31 +1552,18 @@ function drawBossCeremonialElevation(
   traceEllipseSafe(ctx, cx, cy, companionRx, companionRy);
   ctx.stroke();
 
-  // 2. Four double-chevron corner altar brackets framing the boss stage perimeter
-  const cornerX = outerRx * 1.03;
-  const cornerY = outerRy * 1.08;
-  const legX = Math.max(10, outerRx * 0.065);
-  const legY = Math.max(6, outerRy * 0.19);
-  const offsetX = Math.max(4, legX * 0.35);
-  const offsetY = Math.max(3, legY * 0.35);
-
-  ctx.strokeStyle = palette.bossInnerAccent;
-  ctx.lineWidth = 1.25;
-  ctx.beginPath();
-  for (let i = 0; i < 4; i += 1) {
-    const sx = QUAD_SIGN_X[i]!;
-    const sy = QUAD_SIGN_Y[i]!;
-    const vx = cx + sx * cornerX;
-    const vy = cy + sy * cornerY;
-    ctx.moveTo(vx - sx * legX, vy);
-    ctx.lineTo(vx, vy);
-    ctx.lineTo(vx, vy - sy * legY);
-
-    ctx.moveTo(vx - sx * (legX - offsetX), vy - sy * offsetY);
-    ctx.lineTo(vx - sx * offsetX, vy - sy * offsetY);
-    ctx.lineTo(vx - sx * offsetX, vy - sy * (legY - offsetY));
-  }
-  ctx.stroke();
+  // 2. Four floor-distinct Eastern architectural corner altar brackets framing the boss stage perimeter
+  traceFloorBossCornerBrackets(
+    ctx,
+    palette.floor,
+    palette.bossInnerAccent,
+    cx,
+    cy,
+    outerRx,
+    outerRy,
+    width,
+    height,
+  );
 
   // 3. Four cardinal ceremonial finial diamonds seated cleanly between Phase I altar (+/-76)
   //    & E/W vertex brackets (+/-374) and Phase II (+/-84) / Charge Halo (+/-88) / 5F tier3Rx,
@@ -1407,8 +1690,8 @@ export function drawFloorBattleDaisAtmosphere(
 
   ctx.save();
   try {
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    setLineCapSafe(ctx, 'round');
+    setLineJoinSafe(ctx, 'round');
     setLineDashSafe(ctx, EMPTY_DASH);
 
     // 1. Subtle floor-tinted elliptical ambient wash beneath architectural stonework

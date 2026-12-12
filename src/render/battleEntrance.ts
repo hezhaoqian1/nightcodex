@@ -682,6 +682,30 @@ function setMiterLimitSafe(ctx: CanvasRenderingContext2D, limit: number): void {
   }
 }
 
+function setFontSafe(ctx: CanvasRenderingContext2D, font: string): void {
+  try {
+    ctx.font = font;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
+function setTextAlignSafe(ctx: CanvasRenderingContext2D, align: CanvasTextAlign): void {
+  try {
+    ctx.textAlign = align;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
+function setTextBaselineSafe(ctx: CanvasRenderingContext2D, baseline: CanvasTextBaseline): void {
+  try {
+    ctx.textBaseline = baseline;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
 /**
  * Traces a circular arc onto the current path using `ctx.arc` when available and non-throwing,
  * falling back cleanly to deterministic `moveTo`/`lineTo` polygonal segments (zero heap allocations).
@@ -1300,6 +1324,318 @@ function drawBossArriveCrownCrest(
 }
 
 /**
+ * Traces a floor-distinct atmospheric wipe mote silhouette centered at `(0, 0)` with zero heap allocations.
+ * Preserves classic 4-vertex symmetric diamond geometry when `floor === null` or `floor === 1`.
+ */
+function traceFloorMoteShape(
+  ctx: CanvasRenderingContext2D,
+  floor: BattleEntranceFloor | null,
+  rx: number,
+  ry: number,
+): void {
+  if (floor === null || floor === 1) {
+    // Baseline & 1F 残灯外庭: crisp warm lantern diamond (4-vertex symmetric diamond)
+    traceDiamond(ctx, 0, 0, rx, ry);
+    return;
+  }
+  if (floor === 2) {
+    // 2F 残碑回廊: chipped vertical stele shard (asymmetric 5-vertex fractured stone sliver)
+    ctx.moveTo(-rx * 0.88, -ry * 0.42);
+    ctx.lineTo(rx * 0.46, -ry * 0.96);
+    ctx.lineTo(rx * 1.0, -ry * 0.12);
+    ctx.lineTo(rx * 0.24, ry * 0.94);
+    ctx.lineTo(-rx * 0.94, ry * 0.56);
+    ctx.closePath();
+    return;
+  }
+  if (floor === 3) {
+    // 3F 镇碑古庭: carved chamfered bronze seal square tile (8-vertex chamfered square)
+    const side = Math.max(1.6, Math.min(rx, ry * 1.38));
+    traceChamferedRect(ctx, -side, -side, side * 2, side * 2, side * 0.34);
+    return;
+  }
+  if (floor === 4) {
+    // 4F 蚀渊暗渠: caustic water-droplet kite/chevron (4-vertex sleek asymmetric droplet)
+    ctx.moveTo(rx * 1.15, 0);
+    ctx.lineTo(-rx * 0.32, -ry * 0.96);
+    ctx.lineTo(-rx * 0.78, 0);
+    ctx.lineTo(-rx * 0.32, ry * 0.96);
+    ctx.closePath();
+    return;
+  }
+  // 5F 幽鸣钟廊: harmonic crescent chime sliver (6-vertex concave crescent wave flake)
+  ctx.moveTo(rx * 0.98, -ry * 0.72);
+  ctx.lineTo(rx * 0.18, -ry * 0.98);
+  ctx.lineTo(-rx * 0.92, 0);
+  ctx.lineTo(rx * 0.18, ry * 0.98);
+  ctx.lineTo(rx * 0.98, ry * 0.72);
+  ctx.lineTo(-rx * 0.12, 0);
+  ctx.closePath();
+}
+
+/**
+ * Draws the subtle, restrained 1F–5F calligraphic peak seam architectural crest (and optional
+ * Boss double-rim carved sovereign peak seal) strictly inside `[safePad, width - safePad] x
+ * [safePad, height - safePad]` and `[width * 0.12, width * 0.88]`.
+ *
+ * Uses stroke-only linework modulated by `globalAlpha <= 0.32` (photosensitivity safe, zero
+ * runtime `withAlpha`, zero heap allocations, 100% hostile-ctx safe).
+ */
+function drawWipePeakSeamCrest(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  seamY: number,
+  seamProximity: number,
+  baseAlpha: number,
+  isBoss: boolean,
+  floorTheme: FloorEntranceTheme,
+  seamPrimaryHex: string,
+  seamSecondaryHex: string,
+): void {
+  const safePad = VIEWPORT.safePadding;
+  const minInsetX = Math.max(safePad, width * 0.12) + 2;
+  const minInsetY = safePad + 2;
+  const maxHalfX = width * 0.5 - minInsetX;
+  const maxHalfY = height * 0.5 - minInsetY;
+  if (maxHalfX < 10 || maxHalfY < 8) {
+    return;
+  }
+
+  const cx = width * 0.5;
+  const w = Math.min(maxHalfX, clamp(width * 0.16, 24, 124));
+  const h = Math.min(maxHalfY, 22);
+  const floor = floorTheme.floor;
+
+  setLineCapSafe(ctx, floor === 3 ? 'square' : 'round');
+  setLineJoinSafe(ctx, 'miter');
+  setMiterLimitSafe(ctx, 2.5);
+
+  // 1. Secondary recessed floor architectural filigree (reuses caller's 0.24 seam secondary alpha)
+  ctx.strokeStyle = seamSecondaryHex;
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  if (floor === 1) {
+    // 1F 残灯外庭: central lantern suspension cord + bottom tassel + inner eave lintel ticks
+    const lanternR = Math.min(h * 0.44, w * 0.26);
+    ctx.moveTo(cx, seamY - h * 0.86);
+    ctx.lineTo(cx, seamY - lanternR);
+    ctx.moveTo(cx, seamY + lanternR);
+    ctx.lineTo(cx, seamY + h * 0.86);
+    const tickIn = lanternR + 2.5;
+    const tickOut = w * 0.52;
+    if (tickOut > tickIn + 1) {
+      ctx.moveTo(cx - tickIn, seamY);
+      ctx.lineTo(cx - tickOut, seamY);
+      ctx.moveTo(cx + tickIn, seamY);
+      ctx.lineTo(cx + tickOut, seamY);
+    }
+  } else if (floor === 2) {
+    // 2F 残碑回廊: flanking vertical notched hairline stele crack bars
+    ctx.moveTo(cx - w * 0.48, seamY - h * 0.56);
+    ctx.lineTo(cx - w * 0.43, seamY - h * 0.04);
+    ctx.lineTo(cx - w * 0.5, seamY + h * 0.58);
+    ctx.moveTo(cx + w * 0.46, seamY - h * 0.58);
+    ctx.lineTo(cx + w * 0.51, seamY + h * 0.06);
+    ctx.lineTo(cx + w * 0.44, seamY + h * 0.54);
+  } else if (floor === 3) {
+    // 3F 镇碑古庭: recessed bronze seal interior cross-bars + outer key-fret return pins
+    const sealHalf = Math.min(h * 0.52, w * 0.28);
+    const x0 = sealHalf + w * 0.14;
+    const innerY = h * 0.26;
+    ctx.moveTo(cx - sealHalf * 0.56, seamY);
+    ctx.lineTo(cx + sealHalf * 0.56, seamY);
+    ctx.moveTo(cx, seamY - sealHalf * 0.56);
+    ctx.lineTo(cx, seamY + sealHalf * 0.56);
+    const xPin = x0 + (w - x0) * 0.76;
+    ctx.moveTo(cx - xPin, seamY - innerY);
+    ctx.lineTo(cx - xPin, seamY + innerY);
+    ctx.moveTo(cx + xPin, seamY - innerY);
+    ctx.lineTo(cx + xPin, seamY + innerY);
+  } else if (floor === 4) {
+    // 4F 蚀渊暗渠: horizontal mid-weir tie bar + 3 suspended caustic droplet ticks
+    const railW = w * 0.94;
+    const railH = h * 0.54;
+    const dropW = Math.min(2.6, w * 0.08);
+    const dropTop = seamY + railH + 0.8;
+    const dropBot = seamY + h * 0.92;
+    const dropMid = (dropTop + dropBot) * 0.5;
+    ctx.moveTo(cx - railW * 0.64, seamY);
+    ctx.lineTo(cx + railW * 0.64, seamY);
+    if (dropBot > dropTop + 0.5) {
+      for (let k = -1; k <= 1; k += 1) {
+        const dx = k * railW * 0.32;
+        ctx.moveTo(cx + dx, dropTop);
+        ctx.lineTo(cx + dx + dropW, dropMid);
+        ctx.lineTo(cx + dx, dropBot);
+        ctx.lineTo(cx + dx - dropW, dropMid);
+        ctx.closePath();
+      }
+    }
+  } else {
+    // 5F 幽鸣钟廊: central chime clapper tick + harmonic horizontal resonance bridges
+    const rOuter = Math.min(h * 0.92, w * 0.44);
+    const rInner = rOuter * 0.62;
+    const arcShift = Math.min(w * 0.38, Math.max(2, w - rOuter));
+    const rBell = Math.min(h * 0.56, w * 0.34);
+    ctx.moveTo(cx, seamY - rBell * 0.64);
+    ctx.lineTo(cx, seamY + rBell * 0.64);
+    const bridgeIn = rBell * 0.92;
+    const bridgeOut = arcShift + rInner * 0.55;
+    for (let side = -1; side <= 1; side += 2) {
+      if (bridgeOut > bridgeIn + 1) {
+        ctx.moveTo(cx + side * bridgeIn, seamY);
+        ctx.lineTo(cx + side * bridgeOut, seamY);
+      }
+      const nodeX = cx + side * (arcShift + rInner * 0.24);
+      ctx.moveTo(nodeX, seamY - rInner * 0.36);
+      ctx.lineTo(nodeX, seamY + rInner * 0.36);
+    }
+  }
+  ctx.stroke();
+
+  // 2. Primary 1F–5F architectural peak seam crest (restrained <= 0.32 alpha)
+  writeGlobalAlphaSafe(ctx, baseAlpha * seamProximity * (isBoss ? 0.32 : 0.26));
+  ctx.strokeStyle = seamPrimaryHex;
+  ctx.lineWidth = 1.45;
+  ctx.beginPath();
+  if (floor === 1) {
+    // 1F 残灯外庭: courtyard upturned eave brackets + central suspended lantern diamond
+    const lanternR = Math.min(h * 0.44, w * 0.26);
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(cx + side * w * 0.24, seamY - h * 0.46);
+      ctx.lineTo(cx + side * w * 0.68, seamY - h * 0.46);
+      ctx.lineTo(cx + side * w, seamY - h * 0.84);
+
+      ctx.moveTo(cx + side * w * 0.24, seamY + h * 0.46);
+      ctx.lineTo(cx + side * w * 0.68, seamY + h * 0.46);
+      ctx.lineTo(cx + side * w, seamY + h * 0.84);
+
+      ctx.moveTo(cx + side * w * 0.68, seamY - h * 0.46);
+      ctx.lineTo(cx + side * w * 0.68, seamY + h * 0.46);
+    }
+    traceDiamond(ctx, cx, seamY, lanternR * 0.78, lanternR);
+  } else if (floor === 2) {
+    // 2F 残碑回廊: asymmetric stepped broken-stele slab brackets + central vertical jagged fracture
+    ctx.moveTo(cx - w, seamY + h * 0.52);
+    ctx.lineTo(cx - w, seamY - h * 0.62);
+    ctx.lineTo(cx - w * 0.62, seamY - h * 0.84);
+    ctx.lineTo(cx - w * 0.42, seamY - h * 0.44);
+    ctx.lineTo(cx - w * 0.22, seamY - h * 0.44);
+
+    ctx.moveTo(cx + w, seamY - h * 0.52);
+    ctx.lineTo(cx + w, seamY + h * 0.64);
+    ctx.lineTo(cx + w * 0.58, seamY + h * 0.86);
+    ctx.lineTo(cx + w * 0.36, seamY + h * 0.42);
+    ctx.lineTo(cx + w * 0.22, seamY + h * 0.42);
+
+    ctx.moveTo(cx - w * 0.04, seamY - h * 0.86);
+    ctx.lineTo(cx + w * 0.06, seamY - h * 0.28);
+    ctx.lineTo(cx - w * 0.07, seamY + h * 0.16);
+    ctx.lineTo(cx + w * 0.04, seamY + h * 0.86);
+  } else if (floor === 3) {
+    // 3F 镇碑古庭: carved square bronze seal center + rectilinear hui-wen key-fret meander returns
+    const sealHalf = Math.min(h * 0.52, w * 0.28);
+    const x0 = sealHalf + w * 0.14;
+    const xIn = x0 + (w - x0) * 0.48;
+    const fretH = h * 0.68;
+    const innerY = h * 0.26;
+
+    ctx.moveTo(cx - sealHalf, seamY - sealHalf);
+    ctx.lineTo(cx + sealHalf, seamY - sealHalf);
+    ctx.lineTo(cx + sealHalf, seamY + sealHalf);
+    ctx.lineTo(cx - sealHalf, seamY + sealHalf);
+    ctx.closePath();
+
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(cx + side * x0, seamY - innerY);
+      ctx.lineTo(cx + side * x0, seamY - fretH);
+      ctx.lineTo(cx + side * w, seamY - fretH);
+      ctx.lineTo(cx + side * w, seamY + fretH);
+      ctx.lineTo(cx + side * x0, seamY + fretH);
+      ctx.lineTo(cx + side * x0, seamY + innerY);
+      ctx.lineTo(cx + side * xIn, seamY + innerY);
+      ctx.lineTo(cx + side * xIn, seamY - innerY);
+    }
+  } else if (floor === 4) {
+    // 4F 蚀渊暗渠: recessed beveled aqueduct culvert rails + 5 vertical sluice-grate louver bars
+    const railW = w * 0.94;
+    const railH = h * 0.54;
+    const chamfer = Math.min(w * 0.16, 10);
+
+    ctx.moveTo(cx - railW, seamY - railH * 0.45);
+    ctx.lineTo(cx - railW + chamfer, seamY - railH);
+    ctx.lineTo(cx + railW - chamfer, seamY - railH);
+    ctx.lineTo(cx + railW, seamY - railH * 0.45);
+
+    ctx.moveTo(cx - railW, seamY + railH * 0.45);
+    ctx.lineTo(cx - railW + chamfer, seamY + railH);
+    ctx.lineTo(cx + railW - chamfer, seamY + railH);
+    ctx.lineTo(cx + railW, seamY + railH * 0.45);
+
+    for (let k = -2; k <= 2; k += 1) {
+      const lx = cx + k * railW * 0.32;
+      ctx.moveTo(lx, seamY - railH);
+      ctx.lineTo(lx, seamY + railH);
+    }
+  } else {
+    // 5F 幽鸣钟廊: concentric twin-arc harmonic bell-gallery crescent waves (zero-alloc polyline fallback via traceArcSafe)
+    const rOuter = Math.min(h * 0.92, w * 0.44);
+    const rInner = rOuter * 0.62;
+    const arcShift = Math.min(w * 0.38, Math.max(2, w - rOuter));
+    const rBell = Math.min(h * 0.56, w * 0.34);
+
+    traceArcSafe(ctx, cx + arcShift, seamY, rOuter, -Math.PI * 0.38, Math.PI * 0.38, false, true, 8);
+    traceArcSafe(ctx, cx + arcShift, seamY, rInner, -Math.PI * 0.3, Math.PI * 0.3, false, true, 6);
+    traceArcSafe(ctx, cx - arcShift, seamY, rOuter, Math.PI * 0.62, Math.PI * 1.38, false, true, 8);
+    traceArcSafe(ctx, cx - arcShift, seamY, rInner, Math.PI * 0.7, Math.PI * 1.3, false, true, 6);
+    traceArcSafe(ctx, cx, seamY - rBell * 0.18, rBell, Math.PI * 1.18, Math.PI * 1.82, false, true, 6);
+    traceArcSafe(ctx, cx, seamY + rBell * 0.18, rBell, Math.PI * 0.18, Math.PI * 0.82, false, true, 6);
+  }
+  ctx.stroke();
+
+  // 3. Boss Sovereign Peak Seal: restrained double-rim carved sovereign diamond framing the crest (alpha <= 0.32)
+  if (isBoss) {
+    const sealRy = Math.min(h * 0.92, w * 0.56);
+    const sealRx = Math.min(w * 0.72, sealRy * 1.28);
+    const innerRx = sealRx * 0.72;
+    const innerRy = sealRy * 0.72;
+    const prongIn = sealRx + 2.5;
+    const prongOut = Math.min(w, sealRx + Math.max(4, w * 0.18));
+
+    setLineCapSafe(ctx, 'round');
+    ctx.strokeStyle = PALETTE.dangerCoral;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    traceDiamond(ctx, cx, seamY, sealRx, sealRy);
+    if (prongOut > prongIn + 0.5) {
+      ctx.moveTo(cx - prongIn, seamY);
+      ctx.lineTo(cx - prongOut, seamY);
+      ctx.moveTo(cx + prongIn, seamY);
+      ctx.lineTo(cx + prongOut, seamY);
+    }
+    const bevelX = sealRx * 0.62;
+    const bevelY = sealRy * 0.56;
+    const bevelLen = Math.min(3.5, sealRy * 0.22);
+    for (let sx = -1; sx <= 1; sx += 2) {
+      for (let sy = -1; sy <= 1; sy += 2) {
+        ctx.moveTo(cx + sx * (bevelX - bevelLen), seamY + sy * (bevelY + bevelLen * 0.6));
+        ctx.lineTo(cx + sx * bevelX, seamY + sy * bevelY);
+        ctx.lineTo(cx + sx * (bevelX + bevelLen * 0.6), seamY + sy * (bevelY - bevelLen));
+      }
+    }
+    ctx.stroke();
+
+    writeGlobalAlphaSafe(ctx, baseAlpha * seamProximity * 0.28);
+    ctx.strokeStyle = PALETTE.amberPrimary;
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    traceDiamond(ctx, cx, seamY, innerRx, innerRy);
+    ctx.stroke();
+  }
+}
+
+/**
  * Complete Canvas2D entry-point primitive guard for battle entrance rendering.
  * Validates all 14 required Canvas2D drawing primitives before any `ctx.save()` is called.
  */
@@ -1817,9 +2153,9 @@ export class BattleEntranceDirector {
 
       // 5. Crisp serif "!" exclamation glyph (strictly >= 12px) with ink outline
       const fontPx = safeFontSize(baseR * 1.12);
-      ctx.font = `800 ${fontPx}px ${FONT_SERIF}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+      setFontSafe(ctx, `800 ${fontPx}px ${FONT_SERIF}`);
+      setTextAlignSafe(ctx, 'center');
+      setTextBaselineSafe(ctx, 'middle');
       drawOutlinedText(
         ctx,
         '!',
@@ -2379,7 +2715,7 @@ export class BattleEntranceDirector {
         }
       }
 
-      // 2. Subtle ink-wash calligraphy streaks across the dark peak seam
+      // 2. Subtle ink-wash calligraphy streaks across the dark peak seam (+ 1F–5F floor crest & Boss peak seal)
       const seamProximity = 1 - clamp(Math.abs(wp - 0.5) / 0.16, 0, 1);
       if (seamProximity > 0.02) {
         const seamY = height * 0.5;
@@ -2398,6 +2734,21 @@ export class BattleEntranceDirector {
         ctx.moveTo(width * 0.18, seamY + 14);
         ctx.lineTo(width * 0.82, seamY + 14);
         ctx.stroke();
+
+        if (floorTheme !== null) {
+          drawWipePeakSeamCrest(
+            ctx,
+            width,
+            height,
+            seamY,
+            seamProximity,
+            baseAlpha,
+            this.isBoss,
+            floorTheme,
+            seamPrimaryHex,
+            seamSecondaryHex,
+          );
+        }
 
         writeGlobalAlphaSafe(ctx, baseAlpha);
       }
@@ -2443,7 +2794,7 @@ export class BattleEntranceDirector {
             ctx.translate(mx, my);
             ctx.rotate(rot);
             ctx.beginPath();
-            traceDiamond(ctx, 0, 0, rx, ry);
+            traceFloorMoteShape(ctx, this.floor, rx, ry);
             ctx.fillStyle = moteHex;
             ctx.fill();
           } finally {
@@ -2493,7 +2844,7 @@ export class BattleEntranceDirector {
       let measureInvalidated = false;
 
       const titleFont = `700 ${titleFontPx}px ${FONT_SERIF}`;
-      ctx.font = titleFont;
+      setFontSafe(ctx, titleFont);
       let titleW: number;
       if (
         this.bannerMainWidth >= 0 &&
@@ -2521,9 +2872,9 @@ export class BattleEntranceDirector {
       }
 
       let subW = 0;
+      const subtitleFont = hasSubtitle ? `600 ${subtitleFontPx}px ${FONT_SANS}` : '';
       if (hasSubtitle) {
-        const subtitleFont = `600 ${subtitleFontPx}px ${FONT_SANS}`;
-        ctx.font = subtitleFont;
+        setFontSafe(ctx, subtitleFont);
         if (
           !measureInvalidated &&
           this.bannerSubWidth >= 0 &&
@@ -2703,11 +3054,11 @@ export class BattleEntranceDirector {
 
       // 3. Bold serif title (>= 22px) + optional subtitle (>= 12px) with dark ink outline stroke
       const maxTextW = Math.max(40, tabletW - 28);
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+      setTextAlignSafe(ctx, 'center');
+      setTextBaselineSafe(ctx, 'middle');
 
       const titleY = hasSubtitle ? -13 : 1;
-      ctx.font = `700 ${titleFontPx}px ${FONT_SERIF}`;
+      setFontSafe(ctx, titleFont);
       drawOutlinedText(
         ctx,
         title,
@@ -2780,7 +3131,7 @@ export class BattleEntranceDirector {
           ctx.stroke();
         }
 
-        ctx.font = `600 ${subtitleFontPx}px ${FONT_SANS}`;
+        setFontSafe(ctx, subtitleFont);
         drawOutlinedText(
           ctx,
           subtitle,

@@ -206,6 +206,7 @@ function findAncestorButtonWithAttr(
   let hops = 0;
   let hitBoundary = false;
   let firstElementForClosest: unknown = null;
+  let matchedInWalk: HTMLButtonElement | null = null;
   const seen = new Set<unknown>();
   while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
     if (seen.has(cur)) {
@@ -216,8 +217,12 @@ function findAncestorButtonWithAttr(
       hitBoundary = true;
       break;
     }
-    if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
-      return { button: cur, hitBoundary: false };
+    if (
+      matchedInWalk === null &&
+      isButtonElementLike(cur) &&
+      readDataAttrSafe(cur, datasetKey, attrName) !== null
+    ) {
+      matchedInWalk = cur;
     }
     if (firstElementForClosest === null && isElementLike(cur)) {
       firstElementForClosest = cur;
@@ -228,6 +233,39 @@ function findAncestorButtonWithAttr(
     }
     cur = next;
     hops += 1;
+  }
+  if (matchedInWalk !== null) {
+    if (
+      boundary === undefined ||
+      boundary === null ||
+      hitBoundary ||
+      isStrictlyInsideBoundary(boundary, matchedInWalk)
+    ) {
+      return { button: matchedInWalk, hitBoundary };
+    }
+    if (isNodeInside(matchedInWalk, boundary)) {
+      return { button: null, hitBoundary: true };
+    }
+    let isExplicitlyDetachedOrForeign = false;
+    try {
+      const rec = matchedInWalk as {
+        readonly parentNode?: unknown;
+        readonly parentElement?: unknown;
+        readonly isConnected?: unknown;
+      };
+      if (
+        rec.isConnected === false ||
+        rec.parentNode !== undefined ||
+        rec.parentElement !== undefined
+      ) {
+        isExplicitlyDetachedOrForeign = true;
+      }
+    } catch {
+      isExplicitlyDetachedOrForeign = true;
+    }
+    return isExplicitlyDetachedOrForeign
+      ? { button: null, hitBoundary: true }
+      : { button: matchedInWalk, hitBoundary: false };
   }
   // Only fall back to closest() for detached/stub targets whose parent chain never reached boundary.
   if (!hitBoundary && firstElementForClosest !== null) {
@@ -1542,17 +1580,15 @@ export function mountPactReplaceModal(
     const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
     const inlinePos =
       typeof inlinePosRaw === 'string' ? inlinePosRaw.trim().toLowerCase() : '';
-    const resolvedComputed =
-      computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
-    const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
-    const computedPos =
-      typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
     let isStatic = false;
-    if (computedPos !== '' && !isCssWideKeyword(computedPos)) {
-      isStatic = computedPos === 'static';
-    } else if (inlinePos === 'static') {
+    if (inlinePos === 'static') {
       isStatic = true;
     } else if (inlinePos === '' || isCssWideKeyword(inlinePos)) {
+      const resolvedComputed =
+        computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
+      const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
+      const computedPos =
+        typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
       isStatic = computedPos === 'static';
     }
     if (!isStatic) {
@@ -1565,17 +1601,11 @@ export function mountPactReplaceModal(
     const parentInlineRaw = readStylePropSafe(getInlineStyleSafe(parent), 'display');
     const parentInline =
       typeof parentInlineRaw === 'string' ? parentInlineRaw.trim().toLowerCase() : '';
-    const parentComputed = getComputedStyleSafe(parent);
-    const parentComputedRaw = readStylePropSafe(parentComputed, 'display');
-    const parentComputedDisplay =
-      typeof parentComputedRaw === 'string' ? parentComputedRaw.trim().toLowerCase() : '';
-    if (parentComputedDisplay !== '' && !isCssWideKeyword(parentComputedDisplay)) {
-      return !isFlexOrGridDisplay(parentComputedDisplay);
-    }
     if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
       return !isFlexOrGridDisplay(parentInline);
     }
-    return true;
+    const parentComputed = getComputedStyleSafe(parent);
+    return !isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'));
   }
 
   function isHiddenDisplay(value: unknown): boolean {
@@ -2036,6 +2066,74 @@ export function mountPactReplaceModal(
     );
   }
 
+  function isEditableEventTarget(target: unknown): boolean {
+    if (target === null || target === undefined || typeof target !== 'object') {
+      return false;
+    }
+    let cur: unknown = target;
+    let firstElement: unknown = null;
+    let hops = 0;
+    const seen = new Set<unknown>();
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      try {
+        if ((cur as { readonly isContentEditable?: unknown }).isContentEditable === true) {
+          return true;
+        }
+      } catch {
+        // Ignore throwing getter.
+      }
+      if (!isNonElementNode(cur)) {
+        if (firstElement === null) {
+          firstElement = cur;
+        }
+        try {
+          const rawTag = (cur as { readonly tagName?: unknown }).tagName;
+          const tag = typeof rawTag === 'string' ? rawTag.trim().toUpperCase() : '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+            return true;
+          }
+        } catch {
+          // Ignore throwing tagName getter.
+        }
+        const ceAttr = safeGetAttribute(cur, 'contenteditable');
+        if (ceAttr !== null) {
+          const norm = ceAttr.trim().toLowerCase();
+          if (norm === '' || norm === 'true' || norm === 'plaintext-only') {
+            return true;
+          }
+          if (norm === 'false') {
+            return false;
+          }
+        }
+      }
+      cur = getNextParent(cur);
+      hops += 1;
+    }
+    if (firstElement !== null) {
+      const nearestCe = safeClosest(
+        firstElement,
+        '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable="false"]',
+      );
+      if (nearestCe !== null && nearestCe !== undefined) {
+        const nearestAttr = safeGetAttribute(nearestCe, 'contenteditable');
+        if (nearestAttr !== null) {
+          const norm = nearestAttr.trim().toLowerCase();
+          return norm === '' || norm === 'true' || norm === 'plaintext-only';
+        }
+        try {
+          return (nearestCe as { readonly isContentEditable?: unknown }).isContentEditable === true;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
+  }
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed || currentRequest === null || event.defaultPrevented) {
       return;
@@ -2055,7 +2153,7 @@ export function mountPactReplaceModal(
     if (!isHandledModalKey(code, key)) {
       return;
     }
-    if (hasHigherOpenDialog(true)) {
+    if (isEditableEventTarget(event.target) || hasHigherOpenDialog(true)) {
       return;
     }
 
