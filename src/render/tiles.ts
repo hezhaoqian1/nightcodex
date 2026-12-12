@@ -232,6 +232,9 @@ const SCRATCH_CHANGED_INDICES: number[] = [];
 /** Reusable scratch pixel coordinates (x0, y0, x1, y1, ...) of dirty clip tiles during incremental patching. */
 const SCRATCH_DIRTY_CLIP_XY: number[] = [];
 
+/** Shared flat stride per filtered & sorted clip tile across 1F/2F/3F ambient overlays: [cellY, cellX, rx, ry]. */
+const FLAT_CLIP_CELL_STRIDE = 4;
+
 /** Maximum simultaneous 2F stele-cloister mist-drift emitters per frame. */
 const MAX_STELE_MIST_EMITTERS = 8;
 /** Flat stride per emitter in SCRATCH_STELE_MIST_EMITTERS: [cx, cy, seedFrac, peakMidAlpha, gx, gy]. */
@@ -242,10 +245,47 @@ const SCRATCH_STELE_MIST_EMITTERS: number[] = [];
 const STELE_MIST_WISP_STRIDE = 7;
 /** Reusable flat numeric scratch storage for precomputed active 2F mist ribbons (zero per-frame heap allocations). */
 const SCRATCH_STELE_MIST_WISPS: number[] = [];
-/** Flat stride per filtered stele-mist clip tile in SCRATCH_STELE_MIST_CLIP_CELLS: [cellY, cellX, rx, ry]. */
-const STELE_MIST_CLIP_STRIDE = 4;
 /** Reusable flat numeric scratch storage for 2F stele-mist clip-rect filtering & horizontal run-merging. */
 const SCRATCH_STELE_MIST_CLIP_CELLS: number[] = [];
+
+/** Maximum simultaneous 3F seal-court ambient emitters per frame. */
+const MAX_SEAL_COURT_EMITTERS = 8;
+/** Flat stride per emitter in SCRATCH_SEAL_COURT_EMITTERS: [cx, cy, seedFrac, peakRuneAlpha, gx, gy]. */
+const SEAL_COURT_EMITTER_STRIDE = 6;
+/** Reusable flat numeric scratch storage for 3F seal-court emitters (zero per-frame heap allocations). */
+const SCRATCH_SEAL_COURT_EMITTERS: number[] = [];
+/** Flat stride per precomputed chamfered verdigris rune in SCRATCH_SEAL_COURT_RUNES: [cx, cy, halfExtent, runeAlpha]. */
+const SEAL_COURT_RUNE_STRIDE = 4;
+/** Reusable flat numeric scratch storage for Pass A 3F verdigris seal contours (zero per-frame heap allocations). */
+const SCRATCH_SEAL_COURT_RUNES: number[] = [];
+/** Flat stride per precomputed incense ember in SCRATCH_SEAL_COURT_EMBERS: [ex, ey, drx, dry, emberAlpha]. */
+const SEAL_COURT_EMBER_STRIDE = 5;
+/** Reusable flat numeric scratch storage for Pass B 3F antique-gold diamond incense embers (zero per-frame heap allocations). */
+const SCRATCH_SEAL_COURT_EMBERS: number[] = [];
+/** Reusable flat numeric scratch storage for 3F seal-court clip-rect filtering & horizontal run-merging. */
+const SCRATCH_SEAL_COURT_CLIP_CELLS: number[] = [];
+
+const SEAL_COURT_PERIOD_SEC = 4.8;
+const SEAL_COURT_EMBERS_PER_EMITTER = 2;
+/**
+ * Calibrated over 3F floorWash (#251911, L=0.01129), floorBase (#180F08, L=0.00553),
+ * recessed plinth wells (#120C08, L=0.00409), plinth bronze clasps (L=0.01917), and
+ * plinth Variant A inner bronze cores (L=0.02100) with PALETTE.jadeMid (#3C7E7B) +
+ * FLOOR_THEMES[3].palette.accentBright (#E2A44F) + 3F vignette (abyssBg #0E0906) so
+ * worst-case single & stacked luminance stays <= 0.0239 (<= 0.024, clearly below 3F wallCap
+ * L=0.0428) and every foreground token clears >= 4.55:1 WCAG 2.1 AA across Normal + Machado P/D/T.
+ */
+const SEAL_COURT_FOCAL_RUNE_PEAK_ALPHA = 0.094;
+const SEAL_COURT_PLAYER_RUNE_PEAK_ALPHA = 0.074;
+const SEAL_COURT_AMBIENT_RUNE_PEAK_ALPHA = 0.062;
+const SEAL_COURT_EMBER_ALPHA_SCALE = 0.35;
+const PHASE_SEED_SEAL_COURT_AMBIENT_STR = 'seal_court_amb:f3:';
+const PHASE_SEED_SEAL_COURT_AMBIENT = hashVisualSeed(PHASE_SEED_SEAL_COURT_AMBIENT_STR);
+const PHASE_SEED_SEAL_COURT_PLINTH_STR = 'floor:f3:plinth:';
+const PHASE_SEED_SEAL_COURT_PLINTH = hashVisualSeed(PHASE_SEED_SEAL_COURT_PLINTH_STR);
+/** Precomputed per-ember phase staggering and outer horizontal lane fractions clearing plinth ±0.062*ts inner core. */
+const SEAL_COURT_EMBER_PHASE_OFFSETS: readonly number[] = Object.freeze([0.12, 0.62]);
+const SEAL_COURT_EMBER_LANE_X_FRAC: readonly number[] = Object.freeze([-0.28, 0.28]);
 
 const STELE_MIST_PERIOD_SEC = 5.4;
 const STELE_MIST_WISPS_PER_EMITTER = 2;
@@ -322,8 +362,6 @@ const SCRATCH_COURTYARD_MOTE_XY: number[] = [];
 const COURTYARD_MOTE_DRAW_STRIDE = 4;
 /** Reusable flat numeric scratch storage for precomputed 1F courtyard mote draws (zero per-frame heap allocations). */
 const SCRATCH_COURTYARD_MOTE_DRAWS: number[] = [];
-/** Flat stride per filtered courtyard clip tile in SCRATCH_COURTYARD_MOTE_CLIP_CELLS: [cellY, cellX, rx, ry]. */
-const COURTYARD_MOTE_CLIP_STRIDE = 4;
 /** Reusable flat numeric scratch storage for 1F courtyard clip-rect filtering & horizontal run-merging. */
 const SCRATCH_COURTYARD_MOTE_CLIP_CELLS: number[] = [];
 
@@ -5036,6 +5074,10 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_STELE_MIST_EMITTERS.length = 0;
   SCRATCH_STELE_MIST_WISPS.length = 0;
   SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
+  SCRATCH_SEAL_COURT_EMITTERS.length = 0;
+  SCRATCH_SEAL_COURT_RUNES.length = 0;
+  SCRATCH_SEAL_COURT_EMBERS.length = 0;
+  SCRATCH_SEAL_COURT_CLIP_CELLS.length = 0;
   SCRATCH_BELL_RESONANCE_XY.length = 0;
   SCRATCH_COURTYARD_MOTE_XY.length = 0;
   SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
@@ -9988,7 +10030,7 @@ function steleMistClipCellLess(buf: readonly number[], aIdx: number, bIdx: numbe
   return ax < bx;
 }
 
-function swapSteleMistClipCells(buf: number[], aIdx: number, bIdx: number): void {
+function swapFlatClipCells(buf: number[], aIdx: number, bIdx: number): void {
   const y0 = buf[aIdx];
   const x0 = buf[aIdx + 1];
   const rx0 = buf[aIdx + 2];
@@ -10019,7 +10061,7 @@ function swapSteleMistClipCells(buf: number[], aIdx: number, bIdx: number): void
   buf[bIdx + 3] = ry0;
 }
 
-function siftDownSteleMistClipCells(buf: number[], start: number, end: number): void {
+function siftDownFlatClipCells(buf: number[], start: number, end: number): void {
   let root = start;
   while (true) {
     const left = root * 2 + 1;
@@ -10028,8 +10070,8 @@ function siftDownSteleMistClipCells(buf: number[], start: number, end: number): 
     if (
       steleMistClipCellLess(
         buf,
-        largest * STELE_MIST_CLIP_STRIDE,
-        left * STELE_MIST_CLIP_STRIDE,
+        largest * FLAT_CLIP_CELL_STRIDE,
+        left * FLAT_CLIP_CELL_STRIDE,
       )
     ) {
       largest = left;
@@ -10039,24 +10081,29 @@ function siftDownSteleMistClipCells(buf: number[], start: number, end: number): 
       right < end &&
       steleMistClipCellLess(
         buf,
-        largest * STELE_MIST_CLIP_STRIDE,
-        right * STELE_MIST_CLIP_STRIDE,
+        largest * FLAT_CLIP_CELL_STRIDE,
+        right * FLAT_CLIP_CELL_STRIDE,
       )
     ) {
       largest = right;
     }
     if (largest === root) break;
-    swapSteleMistClipCells(
+    swapFlatClipCells(
       buf,
-      root * STELE_MIST_CLIP_STRIDE,
-      largest * STELE_MIST_CLIP_STRIDE,
+      root * FLAT_CLIP_CELL_STRIDE,
+      largest * FLAT_CLIP_CELL_STRIDE,
     );
     root = largest;
   }
 }
 
-function sortSteleMistClipCells(buf: number[]): void {
-  const count = Math.floor(buf.length / STELE_MIST_CLIP_STRIDE);
+/**
+ * Shared zero-allocation in-place sorter for 4-stride `[cellY, cellX, rx, ry]` clip buffers
+ * across 1F/2F/3F ambient overlays: O(n) pre-sorted fast path, insertion sort for <= 64 tiles,
+ * and O(n log n) iterative heapsort for larger unsorted inputs.
+ */
+function sortFlatClipCells4(buf: number[]): void {
+  const count = Math.floor(buf.length / FLAT_CLIP_CELL_STRIDE);
   if (count <= 1) return;
 
   // O(n) fast-path check for row-major sorted inputs (common case in drawDungeonViewport).
@@ -10065,8 +10112,8 @@ function sortSteleMistClipCells(buf: number[]): void {
     if (
       steleMistClipCellLess(
         buf,
-        i * STELE_MIST_CLIP_STRIDE,
-        (i - 1) * STELE_MIST_CLIP_STRIDE,
+        i * FLAT_CLIP_CELL_STRIDE,
+        (i - 1) * FLAT_CLIP_CELL_STRIDE,
       )
     ) {
       alreadySorted = false;
@@ -10075,10 +10122,10 @@ function sortSteleMistClipCells(buf: number[]): void {
   }
   if (alreadySorted) return;
 
-  // Small-n zero-alloc insertion sort (typical stele-mist clip sets are <= 64 tiles).
+  // Small-n zero-alloc insertion sort (typical ambient clip sets are <= 64 tiles).
   if (count <= 64) {
     for (let i = 1; i < count; i += 1) {
-      const base = i * STELE_MIST_CLIP_STRIDE;
+      const base = i * FLAT_CLIP_CELL_STRIDE;
       const keyY = buf[base];
       const keyX = buf[base + 1];
       const keyRx = buf[base + 2];
@@ -10093,7 +10140,7 @@ function sortSteleMistClipCells(buf: number[]): void {
       }
       let j = i - 1;
       while (j >= 0) {
-        const jBase = j * STELE_MIST_CLIP_STRIDE;
+        const jBase = j * FLAT_CLIP_CELL_STRIDE;
         const jy = buf[jBase];
         const jx = buf[jBase + 1];
         const jRx = buf[jBase + 2];
@@ -10104,14 +10151,14 @@ function sortSteleMistClipCells(buf: number[]): void {
         if (jy < keyY || (jy === keyY && jx <= keyX)) {
           break;
         }
-        const dst = jBase + STELE_MIST_CLIP_STRIDE;
+        const dst = jBase + FLAT_CLIP_CELL_STRIDE;
         buf[dst] = jy;
         buf[dst + 1] = jx;
         buf[dst + 2] = jRx;
         buf[dst + 3] = jRy;
         j -= 1;
       }
-      const dst = (j + 1) * STELE_MIST_CLIP_STRIDE;
+      const dst = (j + 1) * FLAT_CLIP_CELL_STRIDE;
       buf[dst] = keyY;
       buf[dst + 1] = keyX;
       buf[dst + 2] = keyRx;
@@ -10122,12 +10169,82 @@ function sortSteleMistClipCells(buf: number[]): void {
 
   // O(n log n) zero-alloc iterative heapsort fallback for oversized unsorted inputs.
   for (let start = Math.floor(count / 2) - 1; start >= 0; start -= 1) {
-    siftDownSteleMistClipCells(buf, start, count);
+    siftDownFlatClipCells(buf, start, count);
   }
   for (let end = count - 1; end > 0; end -= 1) {
-    swapSteleMistClipCells(buf, 0, end * STELE_MIST_CLIP_STRIDE);
-    siftDownSteleMistClipCells(buf, 0, end);
+    swapFlatClipCells(buf, 0, end * FLAT_CLIP_CELL_STRIDE);
+    siftDownFlatClipCells(buf, 0, end);
   }
+}
+
+/**
+ * Emits IEEE-754 ULP-safe, deduplicated horizontal run-merged clip rectangles from a sorted
+ * 4-stride `[cellY, cellX, rx, ry]` buffer and returns the emitted rect count.
+ */
+function emitMergedFlatClipRects4(
+  ctx: CanvasRenderingContext2D,
+  buf: readonly number[],
+  tileSize: number,
+): number {
+  let emittedClipRects = 0;
+  let hasRun = false;
+  let runY = 0;
+  let runStartX = 0;
+  let runCount = 0;
+  let runRx = 0;
+  let runRy = 0;
+  let prevX = 0;
+
+  for (let i = 0; i < buf.length; i += FLAT_CLIP_CELL_STRIDE) {
+    const cy = buf[i];
+    const cx = buf[i + 1];
+    const rx = buf[i + 2];
+    const ry = buf[i + 3];
+    if (cy === undefined || cx === undefined || rx === undefined || ry === undefined) {
+      continue;
+    }
+    if (hasRun && cy === runY && cx === prevX) {
+      continue;
+    }
+    if (
+      hasRun &&
+      cy === runY &&
+      ry === runRy &&
+      cx > prevX &&
+      cx - prevX === 1 &&
+      cx - runStartX === runCount
+    ) {
+      const nextCount = runCount + 1;
+      const nextW = nextCount * tileSize;
+      const expectedRx = runRx + runCount * tileSize;
+      if (
+        Number.isFinite(expectedRx) &&
+        Math.abs(rx - expectedRx) <= tileSize * 1e-9 &&
+        Number.isFinite(nextW) &&
+        Number.isFinite(runRx + nextW)
+      ) {
+        runCount = nextCount;
+        prevX = cx;
+        continue;
+      }
+    }
+    if (hasRun) {
+      ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
+      emittedClipRects += 1;
+    }
+    hasRun = true;
+    runY = cy;
+    runStartX = cx;
+    runCount = 1;
+    runRx = rx;
+    runRy = ry;
+    prevX = cx;
+  }
+  if (hasRun) {
+    ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
+    emittedClipRects += 1;
+  }
+  return emittedClipRects;
 }
 
 function resolveEffectiveSteleBrazierState(
@@ -10773,7 +10890,7 @@ export function drawSteleCloisterMistDriftOverlay(
       if (SCRATCH_STELE_MIST_CLIP_CELLS.length === 0) {
         return;
       }
-      sortSteleMistClipCells(SCRATCH_STELE_MIST_CLIP_CELLS);
+      sortFlatClipCells4(SCRATCH_STELE_MIST_CLIP_CELLS);
     }
 
     const accentMid = theme.palette.accentMid;
@@ -10783,68 +10900,11 @@ export function drawSteleCloisterMistDriftOverlay(
     try {
       if (canClip) {
         ctx.beginPath();
-        let emittedClipRects = 0;
-        let hasRun = false;
-        let runY = 0;
-        let runStartX = 0;
-        let runCount = 0;
-        let runRx = 0;
-        let runRy = 0;
-        let prevX = 0;
-
-        for (
-          let i = 0;
-          i < SCRATCH_STELE_MIST_CLIP_CELLS.length;
-          i += STELE_MIST_CLIP_STRIDE
-        ) {
-          const cy = SCRATCH_STELE_MIST_CLIP_CELLS[i];
-          const cx = SCRATCH_STELE_MIST_CLIP_CELLS[i + 1];
-          const rx = SCRATCH_STELE_MIST_CLIP_CELLS[i + 2];
-          const ry = SCRATCH_STELE_MIST_CLIP_CELLS[i + 3];
-          if (cy === undefined || cx === undefined || rx === undefined || ry === undefined) {
-            continue;
-          }
-          if (hasRun && cy === runY && cx === prevX) {
-            continue;
-          }
-          if (
-            hasRun &&
-            cy === runY &&
-            ry === runRy &&
-            cx > prevX &&
-            cx - prevX === 1 &&
-            cx - runStartX === runCount
-          ) {
-            const nextCount = runCount + 1;
-            const nextW = nextCount * tileSize;
-            const expectedRx = runRx + runCount * tileSize;
-            if (
-              Number.isFinite(expectedRx) &&
-              Math.abs(rx - expectedRx) <= tileSize * 1e-9 &&
-              Number.isFinite(nextW) &&
-              Number.isFinite(runRx + nextW)
-            ) {
-              runCount = nextCount;
-              prevX = cx;
-              continue;
-            }
-          }
-          if (hasRun) {
-            ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
-            emittedClipRects += 1;
-          }
-          hasRun = true;
-          runY = cy;
-          runStartX = cx;
-          runCount = 1;
-          runRx = rx;
-          runRy = ry;
-          prevX = cx;
-        }
-        if (hasRun) {
-          ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
-          emittedClipRects += 1;
-        }
+        const emittedClipRects = emitMergedFlatClipRects4(
+          ctx,
+          SCRATCH_STELE_MIST_CLIP_CELLS,
+          tileSize,
+        );
         if (emittedClipRects === 0) {
           return;
         }
@@ -10930,6 +10990,969 @@ export function drawSteleCloisterMistDriftOverlay(
     SCRATCH_STELE_MIST_EMITTERS.length = 0;
     SCRATCH_STELE_MIST_WISPS.length = 0;
     SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
+  }
+}
+
+/**
+ * Matches the sparse even-parity recessed antique-bronze plinth anchor selection in
+ * `src/render/floorThemes.ts` (`((gx + gy) & 1) === 0` + deterministic `floor:f3:plinth:` hash,
+ * zero cardinal adjacency, zero heap allocations).
+ */
+function isSealCourtPlinthAnchor(gx: number, gy: number): boolean {
+  if (((gx + gy) & 1) !== 0) {
+    return false;
+  }
+  let plinthHash =
+    (hashGridSeed(PHASE_SEED_SEAL_COURT_PLINTH, PHASE_SEED_SEAL_COURT_PLINTH_STR, gx, gy) +
+      0x6d2b79f5) >>>
+    0;
+  plinthHash = Math.imul(plinthHash ^ (plinthHash >>> 15), 1 | plinthHash);
+  plinthHash =
+    (plinthHash + Math.imul(plinthHash ^ (plinthHash >>> 7), 61 | plinthHash)) ^ plinthHash;
+  plinthHash = (plinthHash ^ (plinthHash >>> 14)) >>> 0;
+  return (plinthHash & 0xff) < 136;
+}
+
+/**
+ * Returns true for 3F floor-seal markers that emit their own pulsing amber radial aura
+ * (`boss` & `exit`) so Pass 2a-seal never stacks extra luminance on top of their glow budget.
+ */
+function isSealCourtGlowingMarker(marker: RoomMarker | undefined): boolean {
+  return marker === 'boss' || marker === 'exit';
+}
+
+/**
+ * Zero-allocation check for whether integer tile `(gx, gy)` is occupied by a valid 3F
+ * patrol lantern beacon so Pass 2a-seal leaves the lantern center tile unstacked (+0% lift)
+ * while Loop 1 frames its visible walkable cardinal neighbors in cool verdigris runes.
+ */
+function isTileOccupiedByPatrolLantern(
+  gx: number,
+  gy: number,
+  patrolLanterns: readonly PatrolLanternRenderItem[] | undefined,
+): boolean {
+  if (
+    patrolLanterns === undefined ||
+    patrolLanterns === null ||
+    typeof patrolLanterns.length !== 'number' ||
+    patrolLanterns.length === 0
+  ) {
+    return false;
+  }
+  for (let i = 0; i < patrolLanterns.length; i += 1) {
+    const lantern = patrolLanterns[i];
+    if (lantern === undefined || lantern === null || typeof lantern !== 'object') {
+      continue;
+    }
+    const lx = lantern.x;
+    const ly = lantern.y;
+    if (
+      typeof lx === 'number' &&
+      typeof ly === 'number' &&
+      Number.isFinite(lx) &&
+      Number.isFinite(ly) &&
+      Math.round(lx) === gx &&
+      Math.round(ly) === gy
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Renders 3F「镇碑古庭」floor-hugging dual-channel live ritual atmosphere clipped strictly
+ * to visible walkable tiles:
+ * - Pass A (1 `strokeStyle` write, `PALETTE.jadeMid` cold bronze verdigris): slowly breathing
+ *   chamfered octagonal ceremonial seal contours (4.8s cycle, outer band 0.36..0.41*ts) that break
+ *   3F's warm-umber monotony and frame patrol-lantern cardinal neighbor tiles in cool contrast.
+ * - Pass B (1 `fillStyle` write, `theme.palette.accentBright` antique gold): 2 rising, gently
+ *   swaying 4-vertex vertical ceremonial incense-ash diamond motes per active emitter on outer
+ *   lanes that strictly clear recessed plinth Variant A inner bronze cores (±0.062*ts).
+ *
+ * Strictly gated to `theme.floor === 3` with zero per-frame heap allocations, zero `withAlpha()`
+ * cache churn, pre-cap off-screen culling, zero stacking on `boss`/`exit`/patrol-lantern center
+ * tiles, and IEEE-754 ULP-safe horizontal run-length clip merging.
+ */
+export function drawSealCourtAmbientOverlay(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  t: number,
+  playerX?: number,
+  playerY?: number,
+  viewportWidth?: number,
+  viewportHeight?: number,
+  patrolLanterns?: readonly PatrolLanternRenderItem[],
+): void {
+  if (
+    !hasBasicCanvasCtx(ctx) ||
+    typeof ctx.closePath !== 'function' ||
+    theme === null ||
+    theme === undefined ||
+    typeof theme !== 'object' ||
+    theme.floor !== 3 ||
+    theme.palette === null ||
+    theme.palette === undefined ||
+    typeof theme.palette !== 'object' ||
+    typeof theme.palette.accentBright !== 'string' ||
+    theme.palette.accentBright.length === 0 ||
+    visibleWalkableCells === null ||
+    visibleWalkableCells === undefined ||
+    typeof visibleWalkableCells.length !== 'number' ||
+    visibleWalkableCells.length === 0 ||
+    !Number.isFinite(tileSize) ||
+    tileSize < 12 ||
+    !Number.isFinite(originX) ||
+    !Number.isFinite(originY)
+  ) {
+    return;
+  }
+
+  const maxRuneHalf = tileSize * 0.41;
+  const runeLineWidth = Math.max(1.0, (1.35 * tileSize) / TILE_METRICS.size);
+  const maxRiseY = tileSize * 0.34;
+  const maxSwayX = tileSize * 0.065;
+  const maxEmberRx = Math.max(0.95, tileSize * 0.054);
+  const maxEmberRy = maxEmberRx * 1.38;
+  const cullMargin = tileSize * 1.4;
+  const reachX = Math.max(maxRuneHalf + runeLineWidth, tileSize * 0.305 + maxSwayX + maxEmberRx);
+  const reachY = Math.max(maxRuneHalf + runeLineWidth, maxRiseY + maxEmberRy);
+  if (
+    !Number.isFinite(maxRuneHalf) ||
+    maxRuneHalf <= 0 ||
+    !Number.isFinite(runeLineWidth) ||
+    runeLineWidth <= 0 ||
+    !Number.isFinite(maxRiseY) ||
+    maxRiseY <= 0 ||
+    !Number.isFinite(maxSwayX) ||
+    maxSwayX <= 0 ||
+    !Number.isFinite(maxEmberRx) ||
+    maxEmberRx <= 0 ||
+    !Number.isFinite(maxEmberRy) ||
+    maxEmberRy <= 0 ||
+    !Number.isFinite(cullMargin) ||
+    cullMargin <= 0 ||
+    !Number.isFinite(reachX) ||
+    reachX <= 0 ||
+    !Number.isFinite(reachY) ||
+    reachY <= 0
+  ) {
+    return;
+  }
+
+  const baseAlpha = readSafeGlobalAlpha(ctx);
+  if (baseAlpha <= 0) {
+    return;
+  }
+
+  const rawT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
+  const safeT = rawT === 0 ? 0 : rawT;
+  const vpW =
+    typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? viewportWidth
+      : 0;
+  const vpH =
+    typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? viewportHeight
+      : 0;
+  const hasViewportBounds = vpW > 0 && vpH > 0;
+  const maxFlatLen = MAX_SEAL_COURT_EMITTERS * SEAL_COURT_EMITTER_STRIDE;
+
+  SCRATCH_SEAL_COURT_EMITTERS.length = 0;
+  SCRATCH_SEAL_COURT_RUNES.length = 0;
+  SCRATCH_SEAL_COURT_EMBERS.length = 0;
+  SCRATCH_SEAL_COURT_CLIP_CELLS.length = 0;
+
+  try {
+    // 1. Prioritize visible walkable cardinal neighbors (Manhattan distance 1) of visible 3F patrol
+    //    lanterns while skipping patrol-lantern center tiles and pulsing boss/exit tiles, framing
+    //    each warm floating beacon inside cool verdigris floor runes with +0% center overexposure.
+    if (
+      patrolLanterns !== undefined &&
+      patrolLanterns !== null &&
+      typeof patrolLanterns.length === 'number' &&
+      patrolLanterns.length > 0
+    ) {
+      for (
+        let i = 0;
+        i < patrolLanterns.length && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen;
+        i += 1
+      ) {
+        const lantern = patrolLanterns[i];
+        if (lantern === undefined || lantern === null || typeof lantern !== 'object') {
+          continue;
+        }
+        const lx = lantern.x;
+        const ly = lantern.y;
+        if (
+          typeof lx !== 'number' ||
+          typeof ly !== 'number' ||
+          !Number.isFinite(lx) ||
+          !Number.isFinite(ly)
+        ) {
+          continue;
+        }
+        const lgx = Math.round(lx);
+        const lgy = Math.round(ly);
+        let duplicateLantern = false;
+        for (let p = 0; p < i; p += 1) {
+          const prev = patrolLanterns[p];
+          if (
+            prev !== undefined &&
+            prev !== null &&
+            typeof prev === 'object' &&
+            typeof prev.x === 'number' &&
+            typeof prev.y === 'number' &&
+            Number.isFinite(prev.x) &&
+            Number.isFinite(prev.y) &&
+            Math.round(prev.x) === lgx &&
+            Math.round(prev.y) === lgy
+          ) {
+            duplicateLantern = true;
+            break;
+          }
+        }
+        if (duplicateLantern) {
+          continue;
+        }
+
+        let lanternVisible = false;
+        let hasW = false;
+        let wx = 0;
+        let wy = 0;
+        let wgx = 0;
+        let wgy = 0;
+        let hasE = false;
+        let ex = 0;
+        let ey = 0;
+        let egx = 0;
+        let egy = 0;
+        let hasN = false;
+        let nx = 0;
+        let ny = 0;
+        let ngx = 0;
+        let ngy = 0;
+        let hasS = false;
+        let sx = 0;
+        let sy = 0;
+        let sgx = 0;
+        let sgy = 0;
+
+        for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+          const cell = visibleWalkableCells[j];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible'
+          ) {
+            continue;
+          }
+          const cellX = cell.x;
+          const cellY = cell.y;
+          if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+            continue;
+          }
+          const gx = Math.round(cellX);
+          const gy = Math.round(cellY);
+          const dx = gx - lgx;
+          const dy = gy - lgy;
+          if (dx === 0 && dy === 0) {
+            lanternVisible = true;
+            continue;
+          }
+          if (
+            (dx === -1 && dy === 0) ||
+            (dx === 1 && dy === 0) ||
+            (dx === 0 && dy === -1) ||
+            (dx === 0 && dy === 1)
+          ) {
+            if (
+              isSealCourtGlowingMarker(cell.marker) ||
+              isTileOccupiedByPatrolLantern(gx, gy, patrolLanterns)
+            ) {
+              continue;
+            }
+            if (dx === -1 && !hasW) {
+              hasW = true;
+              wx = cellX;
+              wy = cellY;
+              wgx = gx;
+              wgy = gy;
+            } else if (dx === 1 && !hasE) {
+              hasE = true;
+              ex = cellX;
+              ey = cellY;
+              egx = gx;
+              egy = gy;
+            } else if (dy === -1 && !hasN) {
+              hasN = true;
+              nx = cellX;
+              ny = cellY;
+              ngx = gx;
+              ngy = gy;
+            } else if (dy === 1 && !hasS) {
+              hasS = true;
+              sx = cellX;
+              sy = cellY;
+              sgx = gx;
+              sgy = gy;
+            }
+          }
+        }
+
+        if (!lanternVisible) {
+          continue;
+        }
+
+        for (
+          let dir = 0;
+          dir < 4 && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen;
+          dir += 1
+        ) {
+          let cellX = 0;
+          let cellY = 0;
+          let ngxCur = 0;
+          let ngyCur = 0;
+          if (dir === 0) {
+            if (!hasW) continue;
+            cellX = wx;
+            cellY = wy;
+            ngxCur = wgx;
+            ngyCur = wgy;
+          } else if (dir === 1) {
+            if (!hasE) continue;
+            cellX = ex;
+            cellY = ey;
+            ngxCur = egx;
+            ngyCur = egy;
+          } else if (dir === 2) {
+            if (!hasN) continue;
+            cellX = nx;
+            cellY = ny;
+            ngxCur = ngx;
+            ngyCur = ngy;
+          } else {
+            if (!hasS) continue;
+            cellX = sx;
+            cellY = sy;
+            ngxCur = sgx;
+            ngyCur = sgy;
+          }
+          const cx = originX + (cellX + 0.5) * tileSize;
+          const cy = originY + (cellY + 0.5) * tileSize;
+          const inBounds =
+            Number.isFinite(cx) &&
+            Number.isFinite(cy) &&
+            Number.isFinite(cx - reachX) &&
+            Number.isFinite(cx + reachX) &&
+            Number.isFinite(cy - reachY) &&
+            Number.isFinite(cy + reachY) &&
+            Number.isFinite(cx - cullMargin) &&
+            Number.isFinite(cx + cullMargin) &&
+            Number.isFinite(cy - cullMargin) &&
+            Number.isFinite(cy + cullMargin) &&
+            (!hasViewportBounds ||
+              (cx + cullMargin > 0 &&
+                cx - cullMargin < vpW &&
+                cy + cullMargin > 0 &&
+                cy - cullMargin < vpH));
+          if (!inBounds) {
+            continue;
+          }
+          let duplicate = false;
+          for (
+            let k = 0;
+            k < SCRATCH_SEAL_COURT_EMITTERS.length;
+            k += SEAL_COURT_EMITTER_STRIDE
+          ) {
+            if (
+              SCRATCH_SEAL_COURT_EMITTERS[k + 4] === ngxCur &&
+              SCRATCH_SEAL_COURT_EMITTERS[k + 5] === ngyCur
+            ) {
+              duplicate = true;
+              break;
+            }
+          }
+          if (duplicate) {
+            continue;
+          }
+          const seedFrac =
+            (hashGridSeed(
+              PHASE_SEED_SEAL_COURT_AMBIENT,
+              PHASE_SEED_SEAL_COURT_AMBIENT_STR,
+              ngxCur,
+              ngyCur,
+            ) %
+              1000) /
+            1000;
+          SCRATCH_SEAL_COURT_EMITTERS.push(
+            cx,
+            cy,
+            seedFrac,
+            SEAL_COURT_FOCAL_RUNE_PEAK_ALPHA,
+            ngxCur,
+            ngyCur,
+          );
+        }
+      }
+    }
+
+    // 2. Visible walkable 3F non-glowing core landmark tiles ('altar' | 'elite' | 'vault' | 'sanctuary' | 'relic' | 'entrance');
+    //    skip 'boss' & 'exit' (which paint their own pulsing amber radial aura) and patrol-lantern center tiles.
+    for (
+      let i = 0;
+      i < visibleWalkableCells.length && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen;
+      i += 1
+    ) {
+      const cell = visibleWalkableCells[i];
+      if (
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog !== 'visible'
+      ) {
+        continue;
+      }
+      const marker = cell.marker;
+      if (
+        marker !== 'altar' &&
+        marker !== 'elite' &&
+        marker !== 'vault' &&
+        marker !== 'sanctuary' &&
+        marker !== 'relic' &&
+        marker !== 'entrance'
+      ) {
+        continue;
+      }
+      const cellX = cell.x;
+      const cellY = cell.y;
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      if (isTileOccupiedByPatrolLantern(gx, gy, patrolLanterns)) {
+        continue;
+      }
+      const cx = originX + (cellX + 0.5) * tileSize;
+      const cy = originY + (cellY + 0.5) * tileSize;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reachX) ||
+        !Number.isFinite(cx + reachX) ||
+        !Number.isFinite(cy - reachY) ||
+        !Number.isFinite(cy + reachY) ||
+        !Number.isFinite(cx - cullMargin) ||
+        !Number.isFinite(cx + cullMargin) ||
+        !Number.isFinite(cy - cullMargin) ||
+        !Number.isFinite(cy + cullMargin)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + cullMargin <= 0 ||
+          cx - cullMargin >= vpW ||
+          cy + cullMargin <= 0 ||
+          cy - cullMargin >= vpH)
+      ) {
+        continue;
+      }
+      let duplicate = false;
+      for (let k = 0; k < SCRATCH_SEAL_COURT_EMITTERS.length; k += SEAL_COURT_EMITTER_STRIDE) {
+        if (
+          SCRATCH_SEAL_COURT_EMITTERS[k + 4] === gx &&
+          SCRATCH_SEAL_COURT_EMITTERS[k + 5] === gy
+        ) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) {
+        continue;
+      }
+      const seedFrac =
+        (hashGridSeed(
+          PHASE_SEED_SEAL_COURT_AMBIENT,
+          PHASE_SEED_SEAL_COURT_AMBIENT_STR,
+          gx,
+          gy,
+        ) %
+          1000) /
+        1000;
+      SCRATCH_SEAL_COURT_EMITTERS.push(
+        cx,
+        cy,
+        seedFrac,
+        SEAL_COURT_FOCAL_RUNE_PEAK_ALPHA,
+        gx,
+        gy,
+      );
+    }
+
+    // 3. Player's current visible walkable tile if on-screen, not occupied by a patrol lantern or
+    //    pulsing boss/exit seal, and not already collected.
+    if (
+      SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen &&
+      typeof playerX === 'number' &&
+      Number.isFinite(playerX) &&
+      typeof playerY === 'number' &&
+      Number.isFinite(playerY)
+    ) {
+      const pgx = Math.round(playerX);
+      const pgy = Math.round(playerY);
+      let alreadyIncluded = isTileOccupiedByPatrolLantern(pgx, pgy, patrolLanterns);
+      for (
+        let k = 0;
+        !alreadyIncluded && k < SCRATCH_SEAL_COURT_EMITTERS.length;
+        k += SEAL_COURT_EMITTER_STRIDE
+      ) {
+        if (
+          SCRATCH_SEAL_COURT_EMITTERS[k + 4] === pgx &&
+          SCRATCH_SEAL_COURT_EMITTERS[k + 5] === pgy
+        ) {
+          alreadyIncluded = true;
+          break;
+        }
+      }
+      if (!alreadyIncluded) {
+        for (let i = 0; i < visibleWalkableCells.length; i += 1) {
+          const cell = visibleWalkableCells[i];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible' ||
+            isSealCourtGlowingMarker(cell.marker)
+          ) {
+            continue;
+          }
+          const cellX = cell.x;
+          const cellY = cell.y;
+          if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+            continue;
+          }
+          if (Math.round(cellX) === pgx && Math.round(cellY) === pgy) {
+            const pcx = originX + (cellX + 0.5) * tileSize;
+            const pcy = originY + (cellY + 0.5) * tileSize;
+            const onScreen =
+              Number.isFinite(pcx) &&
+              Number.isFinite(pcy) &&
+              Number.isFinite(pcx - reachX) &&
+              Number.isFinite(pcx + reachX) &&
+              Number.isFinite(pcy - reachY) &&
+              Number.isFinite(pcy + reachY) &&
+              Number.isFinite(pcx - cullMargin) &&
+              Number.isFinite(pcx + cullMargin) &&
+              Number.isFinite(pcy - cullMargin) &&
+              Number.isFinite(pcy + cullMargin) &&
+              (!hasViewportBounds ||
+                (pcx + cullMargin > 0 &&
+                  pcx - cullMargin < vpW &&
+                  pcy + cullMargin > 0 &&
+                  pcy - cullMargin < vpH));
+            if (onScreen) {
+              const seedFrac =
+                (hashGridSeed(
+                  PHASE_SEED_SEAL_COURT_AMBIENT,
+                  PHASE_SEED_SEAL_COURT_AMBIENT_STR,
+                  pgx,
+                  pgy,
+                ) %
+                  1000) /
+                1000;
+              SCRATCH_SEAL_COURT_EMITTERS.push(
+                pcx,
+                pcy,
+                seedFrac,
+                SEAL_COURT_PLAYER_RUNE_PEAK_ALPHA,
+                pgx,
+                pgy,
+              );
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    // 4. Sparse deterministic even-parity antique-bronze plinth anchors aligned with floorThemes.ts
+    //    so wide 3F rooms and bronze corridors far from patrol lanterns and landmarks breathe ceremonially
+    //    (skipping pulsing boss/exit tiles and patrol-lantern center tiles).
+    for (
+      let i = 0;
+      i < visibleWalkableCells.length && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen;
+      i += 1
+    ) {
+      const cell = visibleWalkableCells[i];
+      if (
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog !== 'visible' ||
+        isSealCourtGlowingMarker(cell.marker)
+      ) {
+        continue;
+      }
+      const cellX = cell.x;
+      const cellY = cell.y;
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      if (
+        !isSealCourtPlinthAnchor(gx, gy) ||
+        isTileOccupiedByPatrolLantern(gx, gy, patrolLanterns)
+      ) {
+        continue;
+      }
+      const cx = originX + (cellX + 0.5) * tileSize;
+      const cy = originY + (cellY + 0.5) * tileSize;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reachX) ||
+        !Number.isFinite(cx + reachX) ||
+        !Number.isFinite(cy - reachY) ||
+        !Number.isFinite(cy + reachY) ||
+        !Number.isFinite(cx - cullMargin) ||
+        !Number.isFinite(cx + cullMargin) ||
+        !Number.isFinite(cy - cullMargin) ||
+        !Number.isFinite(cy + cullMargin)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + cullMargin <= 0 ||
+          cx - cullMargin >= vpW ||
+          cy + cullMargin <= 0 ||
+          cy - cullMargin >= vpH)
+      ) {
+        continue;
+      }
+      let duplicate = false;
+      for (let k = 0; k < SCRATCH_SEAL_COURT_EMITTERS.length; k += SEAL_COURT_EMITTER_STRIDE) {
+        if (
+          SCRATCH_SEAL_COURT_EMITTERS[k + 4] === gx &&
+          SCRATCH_SEAL_COURT_EMITTERS[k + 5] === gy
+        ) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) {
+        continue;
+      }
+      const seedFrac =
+        (hashGridSeed(
+          PHASE_SEED_SEAL_COURT_AMBIENT,
+          PHASE_SEED_SEAL_COURT_AMBIENT_STR,
+          gx,
+          gy,
+        ) %
+          1000) /
+        1000;
+      SCRATCH_SEAL_COURT_EMITTERS.push(
+        cx,
+        cy,
+        seedFrac,
+        SEAL_COURT_AMBIENT_RUNE_PEAK_ALPHA,
+        gx,
+        gy,
+      );
+    }
+
+    if (SCRATCH_SEAL_COURT_EMITTERS.length === 0) {
+      return;
+    }
+
+    // 5. Precompute Pass A verdigris runes and Pass B rising gold diamond embers, tightening their
+    //    exact screen envelope BEFORE touching ctx.save()/ctx.clip().
+    const timeCycle = safeT / SEAL_COURT_PERIOD_SEC;
+    let envMinX = Number.POSITIVE_INFINITY;
+    let envMinY = Number.POSITIVE_INFINITY;
+    let envMaxX = Number.NEGATIVE_INFINITY;
+    let envMaxY = Number.NEGATIVE_INFINITY;
+
+    for (
+      let idx = 0;
+      idx < SCRATCH_SEAL_COURT_EMITTERS.length;
+      idx += SEAL_COURT_EMITTER_STRIDE
+    ) {
+      const cx = SCRATCH_SEAL_COURT_EMITTERS[idx];
+      const cy = SCRATCH_SEAL_COURT_EMITTERS[idx + 1];
+      const seedFrac = SCRATCH_SEAL_COURT_EMITTERS[idx + 2];
+      const peakRuneAlpha = SCRATCH_SEAL_COURT_EMITTERS[idx + 3];
+      if (
+        cx === undefined ||
+        cy === undefined ||
+        seedFrac === undefined ||
+        peakRuneAlpha === undefined
+      ) {
+        continue;
+      }
+
+      // Pass A: slowly breathing chamfered octagonal verdigris seal contour (4.8s period, 0.36..0.41*ts outer band).
+      const rawRunePhase = timeCycle + seedFrac;
+      const runeP = Number.isFinite(rawRunePhase) ? rawRunePhase - Math.floor(rawRunePhase) : 0;
+      const breath = 0.5 - 0.5 * Math.cos(runeP * Math.PI * 2);
+      const runeAlpha = peakRuneAlpha * (0.42 + 0.58 * breath);
+      const halfExtent = tileSize * (0.36 + 0.05 * breath);
+      const runePad = halfExtent + runeLineWidth;
+      const rMinX = cx - runePad;
+      const rMaxX = cx + runePad;
+      const rMinY = cy - runePad;
+      const rMaxY = cy + runePad;
+      if (
+        Number.isFinite(runeAlpha) &&
+        runeAlpha >= 0.002 &&
+        Number.isFinite(halfExtent) &&
+        halfExtent > 0 &&
+        Number.isFinite(rMinX) &&
+        Number.isFinite(rMaxX) &&
+        Number.isFinite(rMinY) &&
+        Number.isFinite(rMaxY)
+      ) {
+        if (rMinX < envMinX) envMinX = rMinX;
+        if (rMaxX > envMaxX) envMaxX = rMaxX;
+        if (rMinY < envMinY) envMinY = rMinY;
+        if (rMaxY > envMaxY) envMaxY = rMaxY;
+        SCRATCH_SEAL_COURT_RUNES.push(cx, cy, halfExtent, runeAlpha);
+      }
+
+      // Pass B: 2 delicate rising & gently swaying antique-gold incense diamond motes per emitter
+      // on outer lanes (|ex - cx| - drx > 0.068*ts, clearing plinth Variant A ±0.062*ts inner bronze core).
+      const xJitter = (seedFrac - 0.5) * 0.05 * tileSize;
+      for (let m = 0; m < SEAL_COURT_EMBERS_PER_EMITTER; m += 1) {
+        const phaseOff = SEAL_COURT_EMBER_PHASE_OFFSETS[m];
+        const laneXFrac = SEAL_COURT_EMBER_LANE_X_FRAC[m];
+        if (phaseOff === undefined || laneXFrac === undefined) {
+          continue;
+        }
+        const rawPhase = timeCycle + seedFrac + phaseOff;
+        const p = Number.isFinite(rawPhase) ? rawPhase - Math.floor(rawPhase) : 0;
+        const sinEnv = Math.sin(p * Math.PI);
+        if (sinEnv <= 0.001) {
+          continue;
+        }
+        const env = Math.pow(sinEnv, 1.15);
+        const emberAlpha = peakRuneAlpha * SEAL_COURT_EMBER_ALPHA_SCALE * env;
+        if (emberAlpha < 0.002) {
+          continue;
+        }
+        const dy = (0.34 - p * 0.68) * tileSize;
+        const swayX =
+          Math.sin((p * 1.5 + seedFrac * 2.1 + m * 0.5) * Math.PI * 2) * maxSwayX;
+        const ex = cx + laneXFrac * tileSize + xJitter + swayX;
+        const ey = cy + dy;
+        const drx = Math.max(0.95, tileSize * (0.042 + 0.012 * sinEnv));
+        const dry = drx * 1.38;
+        const eMinX = ex - drx;
+        const eMaxX = ex + drx;
+        const eMinY = ey - dry;
+        const eMaxY = ey + dry;
+        if (
+          !Number.isFinite(ex) ||
+          !Number.isFinite(ey) ||
+          !Number.isFinite(drx) ||
+          !Number.isFinite(dry) ||
+          !Number.isFinite(eMinX) ||
+          !Number.isFinite(eMaxX) ||
+          !Number.isFinite(eMinY) ||
+          !Number.isFinite(eMaxY)
+        ) {
+          continue;
+        }
+        if (eMinX < envMinX) envMinX = eMinX;
+        if (eMaxX > envMaxX) envMaxX = eMaxX;
+        if (eMinY < envMinY) envMinY = eMinY;
+        if (eMaxY > envMaxY) envMaxY = eMaxY;
+        SCRATCH_SEAL_COURT_EMBERS.push(ex, ey, drx, dry, emberAlpha);
+      }
+    }
+
+    if (
+      (SCRATCH_SEAL_COURT_RUNES.length === 0 && SCRATCH_SEAL_COURT_EMBERS.length === 0) ||
+      !Number.isFinite(envMinX) ||
+      !Number.isFinite(envMaxX) ||
+      !Number.isFinite(envMinY) ||
+      !Number.isFinite(envMaxY)
+    ) {
+      return;
+    }
+
+    // 6. Dual-filter visible walkable clip cells (viewport bounds AND active envelope/emitter reach)
+    //    BEFORE ctx.save()/ctx.clip(), then sort in-place for IEEE-754 ULP-safe horizontal run merging.
+    const canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
+    if (canClip) {
+      const emitterLen = SCRATCH_SEAL_COURT_EMITTERS.length;
+      const singleEmitter = emitterLen === SEAL_COURT_EMITTER_STRIDE;
+      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd)
+        ) {
+          continue;
+        }
+        if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+          continue;
+        }
+        if (rxEnd <= envMinX || rx >= envMaxX || ryEnd <= envMinY || ry >= envMaxY) {
+          continue;
+        }
+        let hitsEmitter = singleEmitter;
+        if (!hitsEmitter) {
+          for (let k = 0; k < emitterLen; k += SEAL_COURT_EMITTER_STRIDE) {
+            const ecx = SCRATCH_SEAL_COURT_EMITTERS[k];
+            const ecy = SCRATCH_SEAL_COURT_EMITTERS[k + 1];
+            if (ecx === undefined || ecy === undefined) {
+              continue;
+            }
+            if (
+              rxEnd > ecx - reachX &&
+              rx < ecx + reachX &&
+              ryEnd > ecy - reachY &&
+              ry < ecy + reachY
+            ) {
+              hitsEmitter = true;
+              break;
+            }
+          }
+        }
+        if (!hitsEmitter) {
+          continue;
+        }
+        SCRATCH_SEAL_COURT_CLIP_CELLS.push(cellY, cellX, rx, ry);
+      }
+      if (SCRATCH_SEAL_COURT_CLIP_CELLS.length === 0) {
+        return;
+      }
+      sortFlatClipCells4(SCRATCH_SEAL_COURT_CLIP_CELLS);
+    }
+
+    const accentBright = theme.palette.accentBright;
+
+    ctx.save();
+    try {
+      if (canClip) {
+        ctx.beginPath();
+        const emittedClipRects = emitMergedFlatClipRects4(
+          ctx,
+          SCRATCH_SEAL_COURT_CLIP_CELLS,
+          tileSize,
+        );
+        if (emittedClipRects === 0) {
+          return;
+        }
+        ctx.clip();
+      }
+
+      // Pass A (<= 1 strokeStyle write): cool bronze verdigris breathing chamfered octagonal seal contours.
+      if (SCRATCH_SEAL_COURT_RUNES.length > 0) {
+        safeSetLineDash(ctx, EMPTY_LINE_DASH);
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        ctx.lineWidth = runeLineWidth;
+        ctx.strokeStyle = PALETTE.jadeMid;
+        for (let i = 0; i < SCRATCH_SEAL_COURT_RUNES.length; i += SEAL_COURT_RUNE_STRIDE) {
+          const cx = SCRATCH_SEAL_COURT_RUNES[i];
+          const cy = SCRATCH_SEAL_COURT_RUNES[i + 1];
+          const halfExtent = SCRATCH_SEAL_COURT_RUNES[i + 2];
+          const runeAlpha = SCRATCH_SEAL_COURT_RUNES[i + 3];
+          if (
+            cx === undefined ||
+            cy === undefined ||
+            halfExtent === undefined ||
+            runeAlpha === undefined
+          ) {
+            continue;
+          }
+          writeSafeGlobalAlpha(ctx, baseAlpha * runeAlpha);
+          const chamfer = halfExtent * 0.3;
+          ctx.beginPath();
+          ctx.moveTo(cx - halfExtent + chamfer, cy - halfExtent);
+          ctx.lineTo(cx + halfExtent - chamfer, cy - halfExtent);
+          ctx.lineTo(cx + halfExtent, cy - halfExtent + chamfer);
+          ctx.lineTo(cx + halfExtent, cy + halfExtent - chamfer);
+          ctx.lineTo(cx + halfExtent - chamfer, cy + halfExtent);
+          ctx.lineTo(cx - halfExtent + chamfer, cy + halfExtent);
+          ctx.lineTo(cx - halfExtent, cy + halfExtent - chamfer);
+          ctx.lineTo(cx - halfExtent, cy - halfExtent + chamfer);
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
+
+      // Pass B (<= 1 fillStyle write): rising ceremonial antique-gold incense-ash diamond motes.
+      if (SCRATCH_SEAL_COURT_EMBERS.length > 0) {
+        ctx.fillStyle = accentBright;
+        for (let i = 0; i < SCRATCH_SEAL_COURT_EMBERS.length; i += SEAL_COURT_EMBER_STRIDE) {
+          const ex = SCRATCH_SEAL_COURT_EMBERS[i];
+          const ey = SCRATCH_SEAL_COURT_EMBERS[i + 1];
+          const drx = SCRATCH_SEAL_COURT_EMBERS[i + 2];
+          const dry = SCRATCH_SEAL_COURT_EMBERS[i + 3];
+          const emberAlpha = SCRATCH_SEAL_COURT_EMBERS[i + 4];
+          if (
+            ex === undefined ||
+            ey === undefined ||
+            drx === undefined ||
+            dry === undefined ||
+            emberAlpha === undefined
+          ) {
+            continue;
+          }
+          writeSafeGlobalAlpha(ctx, baseAlpha * emberAlpha);
+          ctx.beginPath();
+          ctx.moveTo(ex, ey - dry);
+          ctx.lineTo(ex + drx, ey);
+          ctx.lineTo(ex, ey + dry);
+          ctx.lineTo(ex - drx, ey);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    } finally {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
+      ctx.restore();
+    }
+  } finally {
+    SCRATCH_SEAL_COURT_EMITTERS.length = 0;
+    SCRATCH_SEAL_COURT_RUNES.length = 0;
+    SCRATCH_SEAL_COURT_EMBERS.length = 0;
+    SCRATCH_SEAL_COURT_CLIP_CELLS.length = 0;
   }
 }
 
@@ -11262,159 +12285,6 @@ export function drawBellGalleryResonanceOverlay(
     SCRATCH_BELL_RESONANCE_XY.length = 0;
     writeSafeGlobalAlpha(ctx, baseAlpha);
     ctx.restore();
-  }
-}
-
-function courtyardClipCellLess(buf: readonly number[], aIdx: number, bIdx: number): boolean {
-  const ay = buf[aIdx];
-  const by = buf[bIdx];
-  if (ay === undefined || by === undefined) return false;
-  if (ay !== by) return ay < by;
-  const ax = buf[aIdx + 1];
-  const bx = buf[bIdx + 1];
-  if (ax === undefined || bx === undefined) return false;
-  return ax < bx;
-}
-
-function swapCourtyardClipCells(buf: number[], aIdx: number, bIdx: number): void {
-  const y0 = buf[aIdx];
-  const x0 = buf[aIdx + 1];
-  const rx0 = buf[aIdx + 2];
-  const ry0 = buf[aIdx + 3];
-  const y1 = buf[bIdx];
-  const x1 = buf[bIdx + 1];
-  const rx1 = buf[bIdx + 2];
-  const ry1 = buf[bIdx + 3];
-  if (
-    y0 === undefined ||
-    x0 === undefined ||
-    rx0 === undefined ||
-    ry0 === undefined ||
-    y1 === undefined ||
-    x1 === undefined ||
-    rx1 === undefined ||
-    ry1 === undefined
-  ) {
-    return;
-  }
-  buf[aIdx] = y1;
-  buf[aIdx + 1] = x1;
-  buf[aIdx + 2] = rx1;
-  buf[aIdx + 3] = ry1;
-  buf[bIdx] = y0;
-  buf[bIdx + 1] = x0;
-  buf[bIdx + 2] = rx0;
-  buf[bIdx + 3] = ry0;
-}
-
-function siftDownCourtyardClipCells(buf: number[], start: number, end: number): void {
-  let root = start;
-  while (true) {
-    const left = root * 2 + 1;
-    if (left >= end) break;
-    let largest = root;
-    if (
-      courtyardClipCellLess(
-        buf,
-        largest * COURTYARD_MOTE_CLIP_STRIDE,
-        left * COURTYARD_MOTE_CLIP_STRIDE,
-      )
-    ) {
-      largest = left;
-    }
-    const right = left + 1;
-    if (
-      right < end &&
-      courtyardClipCellLess(
-        buf,
-        largest * COURTYARD_MOTE_CLIP_STRIDE,
-        right * COURTYARD_MOTE_CLIP_STRIDE,
-      )
-    ) {
-      largest = right;
-    }
-    if (largest === root) break;
-    swapCourtyardClipCells(
-      buf,
-      root * COURTYARD_MOTE_CLIP_STRIDE,
-      largest * COURTYARD_MOTE_CLIP_STRIDE,
-    );
-    root = largest;
-  }
-}
-
-function sortCourtyardClipCells(buf: number[]): void {
-  const count = Math.floor(buf.length / COURTYARD_MOTE_CLIP_STRIDE);
-  if (count <= 1) return;
-
-  // O(n) fast-path check for row-major sorted inputs (common case in drawDungeonViewport).
-  let alreadySorted = true;
-  for (let i = 1; i < count; i += 1) {
-    if (
-      courtyardClipCellLess(
-        buf,
-        i * COURTYARD_MOTE_CLIP_STRIDE,
-        (i - 1) * COURTYARD_MOTE_CLIP_STRIDE,
-      )
-    ) {
-      alreadySorted = false;
-      break;
-    }
-  }
-  if (alreadySorted) return;
-
-  // Small-n zero-alloc insertion sort (typical courtyard clip sets are <= 72 tiles).
-  if (count <= 64) {
-    for (let i = 1; i < count; i += 1) {
-      const base = i * COURTYARD_MOTE_CLIP_STRIDE;
-      const keyY = buf[base];
-      const keyX = buf[base + 1];
-      const keyRx = buf[base + 2];
-      const keyRy = buf[base + 3];
-      if (
-        keyY === undefined ||
-        keyX === undefined ||
-        keyRx === undefined ||
-        keyRy === undefined
-      ) {
-        continue;
-      }
-      let j = i - 1;
-      while (j >= 0) {
-        const jBase = j * COURTYARD_MOTE_CLIP_STRIDE;
-        const jy = buf[jBase];
-        const jx = buf[jBase + 1];
-        const jRx = buf[jBase + 2];
-        const jRy = buf[jBase + 3];
-        if (jy === undefined || jx === undefined || jRx === undefined || jRy === undefined) {
-          break;
-        }
-        if (jy < keyY || (jy === keyY && jx <= keyX)) {
-          break;
-        }
-        const dst = jBase + COURTYARD_MOTE_CLIP_STRIDE;
-        buf[dst] = jy;
-        buf[dst + 1] = jx;
-        buf[dst + 2] = jRx;
-        buf[dst + 3] = jRy;
-        j -= 1;
-      }
-      const dst = (j + 1) * COURTYARD_MOTE_CLIP_STRIDE;
-      buf[dst] = keyY;
-      buf[dst + 1] = keyX;
-      buf[dst + 2] = keyRx;
-      buf[dst + 3] = keyRy;
-    }
-    return;
-  }
-
-  // O(n log n) zero-alloc iterative heapsort fallback for oversized unsorted inputs.
-  for (let start = Math.floor(count / 2) - 1; start >= 0; start -= 1) {
-    siftDownCourtyardClipCells(buf, start, count);
-  }
-  for (let end = count - 1; end > 0; end -= 1) {
-    swapCourtyardClipCells(buf, 0, end * COURTYARD_MOTE_CLIP_STRIDE);
-    siftDownCourtyardClipCells(buf, 0, end);
   }
 }
 
@@ -11971,7 +12841,7 @@ export function drawCourtyardLanternMotesOverlay(
       if (SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length === 0) {
         return;
       }
-      sortCourtyardClipCells(SCRATCH_COURTYARD_MOTE_CLIP_CELLS);
+      sortFlatClipCells4(SCRATCH_COURTYARD_MOTE_CLIP_CELLS);
     }
 
     const lanternCorePrimary = theme.palette.lanternCorePrimary;
@@ -11981,68 +12851,11 @@ export function drawCourtyardLanternMotesOverlay(
     try {
       if (canClip) {
         ctx.beginPath();
-        let clipRectCount = 0;
-        let hasRun = false;
-        let runY = 0;
-        let runStartX = 0;
-        let runCount = 0;
-        let runRx = 0;
-        let runRy = 0;
-        let prevX = 0;
-
-        for (
-          let i = 0;
-          i < SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length;
-          i += COURTYARD_MOTE_CLIP_STRIDE
-        ) {
-          const cy = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i];
-          const cx = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 1];
-          const rx = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 2];
-          const ry = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 3];
-          if (cy === undefined || cx === undefined || rx === undefined || ry === undefined) {
-            continue;
-          }
-          if (hasRun && cy === runY && cx === prevX) {
-            continue;
-          }
-          if (
-            hasRun &&
-            cy === runY &&
-            ry === runRy &&
-            cx > prevX &&
-            cx - prevX === 1 &&
-            cx - runStartX === runCount
-          ) {
-            const nextCount = runCount + 1;
-            const nextW = nextCount * tileSize;
-            const expectedRx = runRx + runCount * tileSize;
-            if (
-              Number.isFinite(expectedRx) &&
-              Math.abs(rx - expectedRx) <= tileSize * 1e-9 &&
-              Number.isFinite(nextW) &&
-              Number.isFinite(runRx + nextW)
-            ) {
-              runCount = nextCount;
-              prevX = cx;
-              continue;
-            }
-          }
-          if (hasRun) {
-            ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
-            clipRectCount += 1;
-          }
-          hasRun = true;
-          runY = cy;
-          runStartX = cx;
-          runCount = 1;
-          runRx = rx;
-          runRy = ry;
-          prevX = cx;
-        }
-        if (hasRun) {
-          ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
-          clipRectCount += 1;
-        }
+        const clipRectCount = emitMergedFlatClipRects4(
+          ctx,
+          SCRATCH_COURTYARD_MOTE_CLIP_CELLS,
+          tileSize,
+        );
         if (clipRectCount === 0) {
           return;
         }
@@ -13235,6 +14048,26 @@ export function drawDungeonViewport(
       width,
       height,
       dungeon.steleBraziers,
+    );
+  }
+
+  // Dynamic Pass 2a-seal (seal court ambient): 3F floor-hugging verdigris seal runes & rising antique-gold
+  // incense embers clipped strictly to visible walkable tiles, painted BEFORE Pass 2b animated floor room seals
+  // and Pass 2c patrol lantern beacons so animated seals and beacons stay crisp on top.
+  if (resolvedFloor === 3 && visibleWalkableCells.length > 0) {
+    drawSealCourtAmbientOverlay(
+      ctx,
+      visibleWalkableCells,
+      originX,
+      originY,
+      tileSize,
+      theme,
+      t,
+      hasValidPlayer ? dungeon.playerX : undefined,
+      hasValidPlayer ? dungeon.playerY : undefined,
+      width,
+      height,
+      dungeon.patrolLanterns,
     );
   }
 
