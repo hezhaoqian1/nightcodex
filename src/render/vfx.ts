@@ -11798,6 +11798,7 @@ export class BattleVfxDirector {
     const crossScale = isClimax ? 0.74 : 1;
     const safeE = clamp(e, 0, 1);
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const isAllyBackLower = backRow && effect.x < VIEWPORT.width * 0.5 && effect.y > 270;
     const maxOuterR = backRow ? 44 : 68;
     const outerRingR = Math.min(maxOuterR, (34 + 66 * safeE) * s);
     const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
@@ -11812,14 +11813,15 @@ export class BattleVfxDirector {
         ? Math.min(76, (isClimax ? 62 + 22 * safeE : 56 + 20 * safeE) * s)
         : Math.min(122, (88 + 34 * safeE) * s)) * intensity;
     const mainMaxY = (backRow ? 34 : 58) * intensity;
+    const mainMaxUpY = isAllyBackLower ? 17 * intensity : mainMaxY;
     const mainX0 = -dirSign * entryReach;
-    const mainY0 = -Math.min(mainMaxY, entryReach * 0.38);
+    const mainY0 = -Math.min(mainMaxUpY, entryReach * 0.38);
     const mainX1 = dirSign * exitReach;
     const mainY1 = Math.min(mainMaxY, exitReach * 0.38);
 
-    // 2. Counter-diagonal secondary fracture short slash
+    // 2. Counter-diagonal secondary fracture short slash (keep upper-left clear of allyBack[0] [2] keycap)
     const crossReach = (backRow ? Math.min(48, 40 * s) : Math.min(76, 62 * s)) * crossScale;
-    const crossMaxY = (backRow ? 36 : 60) * crossScale;
+    const crossMaxY = (isAllyBackLower ? 17.5 : backRow ? 36 : 60) * crossScale;
     const crossX0 = -dirSign * crossReach;
     const crossY0 = Math.min(crossMaxY, crossReach * 0.72);
     const crossX1 = dirSign * crossReach;
@@ -11827,14 +11829,16 @@ export class BattleVfxDirector {
 
     // 3. Piercing back-side outward-flung spark trails (3 on crit at 1.45x..1.85x; 2 on climax at 1.26x..1.42x)
     const sparkMaxY = isClimax ? (backRow ? 34 : 54) : backRow ? 38 : 62;
-    const sp0Cos = Math.cos(-0.44);
-    const sp0Sin = Math.sin(-0.44);
+    const sp0Angle = isAllyBackLower && dirSign < 0 ? -0.24 : -0.44;
+    const sp0MinY = isAllyBackLower && dirSign < 0 ? -18 : -sparkMaxY;
+    const sp0Cos = Math.cos(sp0Angle);
+    const sp0Sin = Math.sin(sp0Angle);
     const sp0R0 = outerRingR * (isClimax ? 0.96 + 0.06 * safeE : 1.02 + 0.08 * safeE);
     const sp0R1 = outerRingR * (isClimax ? 1.28 + 0.14 * safeE : 1.46 + 0.16 * safeE);
     const sp0X0 = dirSign * sp0Cos * sp0R0;
-    const sp0Y0 = clamp(sp0Sin * sp0R0, -sparkMaxY, sparkMaxY);
+    const sp0Y0 = clamp(sp0Sin * sp0R0, sp0MinY, sparkMaxY);
     const sp0X1 = dirSign * sp0Cos * sp0R1;
-    const sp0Y1 = clamp(sp0Sin * sp0R1, -sparkMaxY, sparkMaxY);
+    const sp0Y1 = clamp(sp0Sin * sp0R1, sp0MinY, sparkMaxY);
 
     const sp1Cos = Math.cos(-0.1);
     const sp1Sin = Math.sin(-0.1);
@@ -13132,13 +13136,17 @@ export class BattleVfxDirector {
     if (!Number.isFinite(alpha) || alpha <= 0.01) return;
 
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-    const maxHexR = backRow ? 46 : 64;
-    const maxOuterR = maxHexR + 10;
+    const isAllyBackLower = backRow && effect.x < VIEWPORT.width * 0.5 && effect.y > 270;
+    const facingAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const facesUpperLeft =
+      isAllyBackLower && (Math.cos(facingAngle) < 0.7 || Math.sin(facingAngle) < -0.5);
+    const maxHexR = isAllyBackLower ? 31 : backRow ? 46 : 64;
+    const maxArcR = facesUpperLeft ? 25 : isAllyBackLower ? 34 : maxHexR + 4;
+    const maxOuterR = facesUpperLeft ? 27 : isAllyBackLower ? 40 : maxHexR + 10;
     const s = effect.scale;
     const e = rm || rs ? 0.48 : easeOutCubic(t);
     const hexR = Math.min(maxHexR, (30 + 22 * e) * s);
-    const arcR = Math.min(maxHexR + 4, (34 + 18 * e) * s);
-    const facingAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const arcR = Math.min(maxArcR, (34 + 18 * e) * s);
     const widthDecay = rs ? 0.82 : 1 - t * 0.45;
     const innerWidthDecay = rs ? 0.82 : 1 - t * 0.4;
 
@@ -13258,26 +13266,45 @@ export class BattleVfxDirector {
   }
 
   private drawShieldPierce(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
+
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const alphaScale = rm ? 0.54 : rs ? 0.72 : 1;
     const rawAlpha = t < 0.14 ? 0.5 + 0.5 * (t / 0.14) : 1 - easeInOutQuad((t - 0.14) / 0.86);
     const alpha = rawAlpha * alphaScale;
-    if (alpha <= 0.01) return;
+    if (!Number.isFinite(alpha) || alpha <= 0.01) return;
 
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-    const maxHexR = backRow ? 42 : 58;
+    const isAllyBackLower = backRow && effect.x < VIEWPORT.width * 0.5 && effect.y > 270;
+    const maxHexR = isAllyBackLower ? 26 : backRow ? 42 : 58;
     const s = effect.scale;
     const e = rm || rs ? 0.5 : easeOutCubic(t);
     const hexR = Math.min(maxHexR, 34 * s);
-    const splitGap = (rm || rs ? 5 : 4 + 14 * e) * s;
-    const lanceHalf = Math.min(backRow ? 54 : 78, (44 + 24 * e) * s);
+    const splitGap = isAllyBackLower
+      ? Math.min(7, (rm || rs ? 4 : 3 + 4.5 * e) * s)
+      : (rm || rs ? 5 : 4 + 14 * e) * s;
+    const lanceHalf = Math.min(isAllyBackLower ? 44 : backRow ? 54 : 78, (44 + 24 * e) * s);
+    const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const widthDecay = rs ? 0.82 : 1 - t * 0.45;
+    const hexWidthDecay = rs ? 0.82 : 1 - t * 0.4;
 
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.rotate(effect.angle);
+      ctx.rotate(safeAngle);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'miter';
 
@@ -13291,7 +13318,7 @@ export class BattleVfxDirector {
         ctx.lineTo(hexR * 0.5, yShift + sign * hexR * 0.84);
         ctx.lineTo(hexR, yShift);
         ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.84);
-        ctx.lineWidth = Math.max(1.2, (rm ? 1.5 : 2.2) * (1 - t * 0.4));
+        ctx.lineWidth = Math.max(1.2, (rm ? 1.5 : 2.2) * hexWidthDecay);
         ctx.stroke();
 
         ctx.beginPath();
@@ -13309,17 +13336,18 @@ export class BattleVfxDirector {
       ctx.moveTo(-lanceHalf * 0.92, 0);
       ctx.lineTo(lanceHalf, 0);
       ctx.strokeStyle = withAlpha(effect.color, alpha * 0.96);
-      ctx.lineWidth = Math.max(1.4, (rm ? 2.0 : 3.4) * (1 - t * 0.45));
+      ctx.lineWidth = Math.max(1.4, (rm ? 2.0 : 3.4) * widthDecay);
       ctx.stroke();
 
       // Entry notch + exit spearhead (stroke-only in reducedMotion, zero #FFF6DF/#FFFFFF)
+      const tipScale = isAllyBackLower ? Math.min(s, 1.0) : s;
       const tipX = lanceHalf;
-      const tipBack = lanceHalf - 12 * s;
-      const tipWing = 5.5 * s;
+      const tipBack = lanceHalf - 12 * tipScale;
+      const tipWing = 5.5 * tipScale;
       ctx.beginPath();
       ctx.moveTo(tipX, 0);
       ctx.lineTo(tipBack, -tipWing);
-      ctx.lineTo(tipBack + 3 * s, 0);
+      ctx.lineTo(tipBack + 3 * tipScale, 0);
       ctx.lineTo(tipBack, tipWing);
       ctx.closePath();
       if (!rm) {
