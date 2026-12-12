@@ -897,8 +897,22 @@ function triggerAllEndedAndAssertClean(
   expect(bus.sfxGain.activeConnections.has(bus.masterGain)).toBe(true);
 }
 
-function assertVoiceDisposed(snapshot: VoiceSnapshot, label: string): void {
+function assertVoiceDisposed(
+  snapshot: VoiceSnapshot,
+  label: string,
+  audio?: NightcodexAudio,
+): void {
+  const cachedStaticFilters = new Set<unknown>(
+    (
+      audio as unknown as { readonly staticSfxFilters?: ReadonlyMap<string, unknown> } | undefined
+    )?.staticSfxFilters?.values() ?? [],
+  );
   for (const node of snapshot.nodes) {
+    if (cachedStaticFilters.has(node)) {
+      expect(node.disconnectCount, `${label} cached static filter preserved`).toBe(0);
+      expect(node.activeConnections.size, `${label} cached static filter stays connected`).toBe(1);
+      continue;
+    }
     expect(node.disconnectCount, `${label} disconnected`).toBeGreaterThanOrEqual(1);
     expect(node.activeConnections.size, `${label} zero active connections`).toBe(0);
   }
@@ -1788,10 +1802,10 @@ describe('R6 Track B — 5. Secret-room crack-wall stone-crumble & echo reveal (
 
     const v3 = captureVoice(mockCtx, () => audio.playSecretRevealSfx({ delaySec: 0.36 }));
     expect(v3.played).toBe(true);
-    assertVoiceDisposed(v2.snapshot, 'case1:v2-disposed-by-v3');
+    assertVoiceDisposed(v2.snapshot, 'case1:v2-disposed-by-v3', audio);
     assertVoiceActive(v3.snapshot, 'case1:v3-active');
 
-    triggerAllEndedAndAssertClean(mockCtx, v3.snapshot);
+    triggerAllEndedAndAssertClean(mockCtx, v3.snapshot, audio);
     audio.dispose();
   });
 
@@ -1806,10 +1820,10 @@ describe('R6 Track B — 5. Secret-room crack-wall stone-crumble & echo reveal (
 
     const vImmediate = captureVoice(mockCtx, () => audio.playSecretRevealSfx({ delaySec: 0 }));
     expect(vImmediate.played).toBe(true);
-    assertVoiceDisposed(vFuture.snapshot, 'case2:vFuture-disposed-by-immediate');
+    assertVoiceDisposed(vFuture.snapshot, 'case2:vFuture-disposed-by-immediate', audio);
     assertVoiceActive(vImmediate.snapshot, 'case2:vImmediate-active');
 
-    triggerAllEndedAndAssertClean(mockCtx, vImmediate.snapshot);
+    triggerAllEndedAndAssertClean(mockCtx, vImmediate.snapshot, audio);
     audio.dispose();
   });
 
@@ -1832,11 +1846,11 @@ describe('R6 Track B — 5. Secret-room crack-wall stone-crumble & echo reveal (
       const vMid = captureVoice(mockCtx, () => audio.playSecretRevealSfx({ delaySec: 0 }));
       expect(vMid.played).toBe(true);
 
-      assertVoiceDisposed(v0.snapshot, 'case3a:v0-disposed-by-vMid');
-      assertVoiceDisposed(v50.snapshot, 'case3a:v50-disposed-by-vMid');
+      assertVoiceDisposed(v0.snapshot, 'case3a:v0-disposed-by-vMid', audio);
+      assertVoiceDisposed(v50.snapshot, 'case3a:v50-disposed-by-vMid', audio);
       assertVoiceActive(vMid.snapshot, 'case3a:vMid-active');
 
-      triggerAllEndedAndAssertClean(mockCtx, vMid.snapshot);
+      triggerAllEndedAndAssertClean(mockCtx, vMid.snapshot, audio);
       audio.dispose();
     }
 
@@ -1858,12 +1872,12 @@ describe('R6 Track B — 5. Secret-room crack-wall stone-crumble & echo reveal (
       const vMid = captureVoice(mockCtx, () => audio.playSecretRevealSfx({ delaySec: 0 }));
       expect(vMid.played).toBe(true);
 
-      assertVoiceDisposed(v0.snapshot, 'case3b:v0-disposed-by-vMid');
+      assertVoiceDisposed(v0.snapshot, 'case3b:v0-disposed-by-vMid', audio);
       assertVoiceActive(v70.snapshot, 'case3b:v70-preserved-non-overlapping');
       assertVoiceActive(vMid.snapshot, 'case3b:vMid-active');
 
-      triggerAllEndedAndAssertClean(mockCtx, vMid.snapshot);
-      triggerAllEndedAndAssertClean(mockCtx, v70.snapshot);
+      triggerAllEndedAndAssertClean(mockCtx, vMid.snapshot, audio);
+      triggerAllEndedAndAssertClean(mockCtx, v70.snapshot, audio);
       audio.dispose();
     }
   });
@@ -1885,8 +1899,8 @@ describe('R6 Track B — 5. Secret-room crack-wall stone-crumble & echo reveal (
       mockCtx.currentTime = 1.0;
       const vReset = captureVoice(mockCtx, () => audio.playSecretRevealSfx({ delaySec: 0 }));
       expect(vReset.played).toBe(true);
-      assertVoiceDisposed(vA.snapshot, 'case4a:vA-disposed-on-clock-reset');
-      assertVoiceDisposed(vB.snapshot, 'case4a:vB-disposed-on-clock-reset');
+      assertVoiceDisposed(vA.snapshot, 'case4a:vA-disposed-on-clock-reset', audio);
+      assertVoiceDisposed(vB.snapshot, 'case4a:vB-disposed-on-clock-reset', audio);
       assertVoiceActive(vReset.snapshot, 'case4a:vReset-active');
       audio.dispose();
     }
@@ -1907,8 +1921,8 @@ describe('R6 Track B — 5. Secret-room crack-wall stone-crumble & echo reveal (
         smallAudio.playSecretRevealSfx({ delaySec: 0 }),
       );
       expect(vSmallReset.played).toBe(true);
-      assertVoiceDisposed(vC.snapshot, 'case4b:vC-disposed-on-small-regression');
-      assertVoiceDisposed(vD.snapshot, 'case4b:vD-disposed-on-small-regression');
+      assertVoiceDisposed(vC.snapshot, 'case4b:vC-disposed-on-small-regression', smallAudio);
+      assertVoiceDisposed(vD.snapshot, 'case4b:vD-disposed-on-small-regression', smallAudio);
       assertVoiceActive(vSmallReset.snapshot, 'case4b:vSmallReset-active');
       smallAudio.dispose();
     }
