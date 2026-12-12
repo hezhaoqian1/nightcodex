@@ -189,6 +189,18 @@ const SCRATCH_CHANGED_INDICES: number[] = [];
 /** Reusable scratch pixel coordinates (x0, y0, x1, y1, ...) of dirty clip tiles during incremental patching. */
 const SCRATCH_DIRTY_CLIP_XY: number[] = [];
 
+/** Reusable stack-disciplined scratch parallel arrays for active Pass-3 light pools (zero-alloc & re-entrancy safe). */
+const SCRATCH_LIGHT_X: number[] = [];
+const SCRATCH_LIGHT_Y: number[] = [];
+const SCRATCH_LIGHT_R: number[] = [];
+const SCRATCH_LIGHT_A: number[] = [];
+/** Reusable scratch buffers for Pass-3 light-pool 2D clip-span coalescing (zero steady-state heap allocations). */
+const SCRATCH_CLIP_CELL_X: number[] = [];
+const SCRATCH_CLIP_CELL_Y: number[] = [];
+const SCRATCH_SPAN_A: number[] = [];
+const SCRATCH_SPAN_B: number[] = [];
+let clipCoalesceInUse = false;
+
 /** Precomputed unit vertices for an 8-sided chamfered antique-bronze hanging ritual lantern. */
 const PATROL_LANTERN_OCT_X: readonly number[] = Object.freeze(
   Array.from({ length: 8 }, (_, k) => Math.cos(k * (Math.PI * 0.25) + Math.PI * 0.125)),
@@ -303,6 +315,52 @@ const FLOOR_SCONCE_COLORS = Object.freeze({
   3: buildFloorSconceColors(3),
   4: buildFloorSconceColors(4),
   5: buildFloorSconceColors(5),
+});
+
+function buildFloorSealColors(floor: FloorNumber) {
+  const p = getFloorTheme(floor).palette;
+  return Object.freeze({
+    floorWellFill: withAlpha(p.abyssBg, 0.34),
+    floorGrooveStroke: withAlpha(p.abyssBg, 0.72),
+    floorBevelStroke: withAlpha(p.wallTrimSubtle, 0.44),
+    wallSocketFill: withAlpha(p.abyssBg, 0.56),
+    wallGrooveStroke: withAlpha(p.abyssBg, 0.78),
+    wallBevelStroke: withAlpha(p.wallTrimSubtle, 0.48),
+    wallCrackStroke: withAlpha(p.crackInk, 0.94),
+    patrolCageFill: withAlpha(p.abyssBg, 0.88),
+  });
+}
+
+const FLOOR_SEAL_COLORS = Object.freeze({
+  1: buildFloorSealColors(1),
+  2: buildFloorSealColors(2),
+  3: buildFloorSealColors(3),
+  4: buildFloorSealColors(4),
+  5: buildFloorSealColors(5),
+});
+
+const WALL_SECRET_GLINT_VISIBLE = withAlpha(PALETTE.jadeBright, 0.78);
+const WALL_SECRET_GLINT_EXPLORED = withAlpha(PALETTE.jadeBright, 0.66);
+const BOSS_CREST_STATIC_STROKE = withAlpha(PALETTE.amberBright, 0.35);
+
+const PLAYER_TOKEN_COLORS = Object.freeze({
+  auraStop0: withAlpha(PALETTE.amberPrimary, 0.28),
+  auraStop1: withAlpha(PALETTE.amberMuted, 0.11),
+  auraStop2: withAlpha(PALETTE.amberMuted, 0),
+  shadow: withAlpha(PALETTE.bgAbyss, 0.66),
+  tick: withAlpha(PALETTE.amberBright, 0.65),
+  lapelFill: withAlpha(PALETTE.inkWash, 0.72),
+  lapelStroke: withAlpha(PALETTE.borderStrong, 0.5),
+  coreStop0: withAlpha(PALETTE.amberBright, 0.65),
+  coreStop1: withAlpha(PALETTE.amberPrimary, 0.26),
+  coreStop2: withAlpha(PALETTE.amberPrimary, 0),
+});
+
+const LANTERN_POOL_STOPS = Object.freeze({
+  stop0: withAlpha(PALETTE.amberBright, 1),
+  stop1: withAlpha(PALETTE.amberPrimary, 0.68),
+  stop2: withAlpha(PALETTE.amberMuted, 0.28),
+  stop3: withAlpha(PALETTE.amberMuted, 0),
 });
 
 /** Dedicated synchronous Mulberry32 scalar state for `drawThemedRuinWall` (independent of `floorThemes.ts`). */
@@ -1016,22 +1074,22 @@ function drawFloorRoomSeal(
       }
     }
 
-    const theme = getFloorTheme(tile.floor);
+    const sealColors = FLOOR_SEAL_COLORS[resolveFloorNumber(tile.floor)];
 
     // Recessed circular stone medallion well carved into the flagstone.
-    ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.34);
+    ctx.fillStyle = sealColors.floorWellFill;
     ctx.beginPath();
     ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
     ctx.fill();
 
     // Engraved outer stone groove + subtle bevel rim.
-    ctx.strokeStyle = withAlpha(theme.palette.abyssBg, 0.72);
+    ctx.strokeStyle = sealColors.floorGrooveStroke;
     ctx.lineWidth = Math.max(1.4, 2.0 * scale);
     ctx.beginPath();
     ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(theme.palette.wallTrimSubtle, 0.44);
+    ctx.strokeStyle = sealColors.floorBevelStroke;
     ctx.lineWidth = Math.max(0.85, 1.0 * scale);
     ctx.beginPath();
     ctx.arc(cx, cy, Math.max(1, ringR - 1.2 * scale), 0, Math.PI * 2);
@@ -1083,7 +1141,7 @@ function drawFloorRoomSeal(
         ctx.globalAlpha = sealBaseAlpha * (0.35 + 0.35 * pulse);
         ctx.strokeStyle = PALETTE.amberBright;
       } else {
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.35);
+        ctx.strokeStyle = BOSS_CREST_STATIC_STROKE;
       }
       ctx.lineWidth = Math.max(1, 1.2 * scale);
       const segmentSpan = Math.PI * 0.28;
@@ -1169,7 +1227,7 @@ function drawWallRoomSeal(
   const pulses = style.glowColor !== undefined;
   const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
   const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
-  const theme = getFloorTheme(tile.floor);
+  const sealColors = FLOOR_SEAL_COLORS[resolveFloorNumber(tile.floor)];
 
   ctx.save();
   try {
@@ -1210,24 +1268,24 @@ function drawWallRoomSeal(
     // Unrevealed cracked secret wall: widened dark masonry fracture cleft + luminous jade bevel glint
     // etched cleanly into the raised wall cap (strictly inside y <= 0.50*size, clearing sconce & cliff).
     if (tile.marker === 'secret') {
-      ctx.strokeStyle = withAlpha(theme.palette.crackInk, 0.94);
+      ctx.strokeStyle = sealColors.wallCrackStroke;
       ctx.lineWidth = Math.max(1.1, 1.65 * scale);
       traceWallSecretFissures(ctx, x, y, size, 0, 0);
 
       const glintOffY = -0.45 * scale;
-      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, isVisible ? 0.78 : 0.66);
+      ctx.strokeStyle = isVisible ? WALL_SECRET_GLINT_VISIBLE : WALL_SECRET_GLINT_EXPLORED;
       ctx.lineWidth = Math.max(0.7, 0.95 * scale);
       traceWallSecretFissures(ctx, x, y, size, 0, glintOffY);
     }
 
     // Deep recessed circular dark socket set into the raised stone cap for >= AA emblem contrast across 1F–5F.
-    ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.56);
+    ctx.fillStyle = sealColors.wallSocketFill;
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
 
     // Engraved outer stone bezel groove + inner moonlit bevel lip.
-    ctx.strokeStyle = withAlpha(theme.palette.abyssBg, 0.78);
+    ctx.strokeStyle = sealColors.wallGrooveStroke;
     ctx.lineWidth = Math.max(0.7, 1.6 * scale);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -1235,7 +1293,7 @@ function drawWallRoomSeal(
 
     const innerBevelR = r - 0.85 * scale;
     if (innerBevelR > 0.5) {
-      ctx.strokeStyle = withAlpha(theme.palette.wallTrimSubtle, 0.48);
+      ctx.strokeStyle = sealColors.wallBevelStroke;
       ctx.lineWidth = Math.max(0.65, 0.9 * scale);
       ctx.beginPath();
       ctx.arc(cx, cy, innerBevelR, 0, Math.PI * 2);
@@ -1293,7 +1351,7 @@ function drawWallRoomSeal(
         ctx.strokeStyle = PALETTE.amberBright;
         ctx.globalAlpha = baseAlpha * (0.35 + 0.35 * pulse);
       } else {
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.35);
+        ctx.strokeStyle = BOSS_CREST_STATIC_STROKE;
       }
       const segmentSpan = Math.PI * 0.28;
       for (let i = 0; i < 4; i += 1) {
@@ -1558,9 +1616,9 @@ export function drawPlayerToken(
       ctx.globalAlpha = tokenBaseAlpha;
     } else {
       const aura = ctx.createRadialGradient(cx, cy, radius * 0.14, cx, cy, auraR);
-      aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.28));
-      aura.addColorStop(0.58, withAlpha(PALETTE.amberMuted, 0.11));
-      aura.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+      aura.addColorStop(0, PLAYER_TOKEN_COLORS.auraStop0);
+      aura.addColorStop(0.58, PLAYER_TOKEN_COLORS.auraStop1);
+      aura.addColorStop(1, PLAYER_TOKEN_COLORS.auraStop2);
       ctx.globalAlpha = tokenBaseAlpha * (0.85 + 0.15 * pulse);
       ctx.fillStyle = aura;
       ctx.beginPath();
@@ -1570,7 +1628,7 @@ export function drawPlayerToken(
     }
 
     // Ground contact shadow beneath the hooded silhouette.
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.66);
+    ctx.fillStyle = PLAYER_TOKEN_COLORS.shadow;
     fillScaledEllipse(ctx, cx, cy + radius * 0.72, radius * 0.58, radius * 0.22);
 
     // Subtle directional compass halo ring.
@@ -1597,7 +1655,7 @@ export function drawPlayerToken(
     ctx.fill();
 
     const tickLen = radius * 0.1;
-    ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.65);
+    ctx.strokeStyle = PLAYER_TOKEN_COLORS.tick;
     ctx.lineWidth = Math.max(1, 1.1 * scale);
     ctx.beginPath();
     ctx.moveTo(cx - haloR - tickLen * 0.4, cy);
@@ -1639,9 +1697,9 @@ export function drawPlayerToken(
       ctx.lineTo(0, radius * 0.48);
       ctx.lineTo(-radius * 0.34, radius * 0.04);
       ctx.closePath();
-      ctx.fillStyle = withAlpha(PALETTE.inkWash, 0.72);
+      ctx.fillStyle = PLAYER_TOKEN_COLORS.lapelFill;
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.5);
+      ctx.strokeStyle = PLAYER_TOKEN_COLORS.lapelStroke;
       ctx.lineWidth = Math.max(0.85, 0.95 * scale);
       ctx.stroke();
 
@@ -1674,9 +1732,9 @@ export function drawPlayerToken(
       ctx.globalAlpha = prevAlpha;
     } else {
       const coreGlow = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, coreGlowR);
-      coreGlow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.65));
-      coreGlow.addColorStop(0.5, withAlpha(PALETTE.amberPrimary, 0.26));
-      coreGlow.addColorStop(1, withAlpha(PALETTE.amberPrimary, 0));
+      coreGlow.addColorStop(0, PLAYER_TOKEN_COLORS.coreStop0);
+      coreGlow.addColorStop(0.5, PLAYER_TOKEN_COLORS.coreStop1);
+      coreGlow.addColorStop(1, PLAYER_TOKEN_COLORS.coreStop2);
       ctx.fillStyle = coreGlow;
       ctx.beginPath();
       ctx.arc(cx, coreY, coreGlowR, 0, Math.PI * 2);
@@ -3004,10 +3062,10 @@ function getLanternGlowSprite(): HTMLCanvasElement | null {
       return null;
     }
     const grad = sCtx.createRadialGradient(half, half, 0, half, half, half);
-    grad.addColorStop(0, withAlpha(PALETTE.amberBright, 1));
-    grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, 0.68));
-    grad.addColorStop(0.62, withAlpha(PALETTE.amberMuted, 0.28));
-    grad.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+    grad.addColorStop(0, LANTERN_POOL_STOPS.stop0);
+    grad.addColorStop(0.28, LANTERN_POOL_STOPS.stop1);
+    grad.addColorStop(0.62, LANTERN_POOL_STOPS.stop2);
+    grad.addColorStop(1, LANTERN_POOL_STOPS.stop3);
     sCtx.fillStyle = grad;
     sCtx.fillRect(0, 0, size, size);
     cachedLanternGlowSprite = sprite;
@@ -3042,10 +3100,10 @@ function drawLanternLightPool(
     return;
   }
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-  grad.addColorStop(0, withAlpha(PALETTE.amberBright, 1));
-  grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, 0.68));
-  grad.addColorStop(0.62, withAlpha(PALETTE.amberMuted, 0.28));
-  grad.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+  grad.addColorStop(0, LANTERN_POOL_STOPS.stop0);
+  grad.addColorStop(0.28, LANTERN_POOL_STOPS.stop1);
+  grad.addColorStop(0.62, LANTERN_POOL_STOPS.stop2);
+  grad.addColorStop(1, LANTERN_POOL_STOPS.stop3);
   ctx.save();
   try {
     ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
@@ -3705,6 +3763,15 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_STANDALONE_TIDE_CELLS.clear();
   SCRATCH_CHANGED_INDICES.length = 0;
   SCRATCH_DIRTY_CLIP_XY.length = 0;
+  SCRATCH_LIGHT_X.length = 0;
+  SCRATCH_LIGHT_Y.length = 0;
+  SCRATCH_LIGHT_R.length = 0;
+  SCRATCH_LIGHT_A.length = 0;
+  SCRATCH_CLIP_CELL_X.length = 0;
+  SCRATCH_CLIP_CELL_Y.length = 0;
+  SCRATCH_SPAN_A.length = 0;
+  SCRATCH_SPAN_B.length = 0;
+  clipCoalesceInUse = false;
 }
 
 /**
@@ -6861,7 +6928,7 @@ function drawPatrolLanternBeacon(
 
     // 4. Octagonal antique-bronze floating ritual lantern cage (dark backing + ink outline + bronze rim + optional amber filigree).
     traceOctagon(ctx, cx, ly, rx, ry);
-    ctx.fillStyle = withAlpha(p.abyssBg, 0.88);
+    ctx.fillStyle = FLOOR_SEAL_COLORS[resolveFloorNumber(theme.floor)].patrolCageFill;
     ctx.fill();
     ctx.strokeStyle = p.abyssBg;
     ctx.lineWidth = isCompactHover
@@ -6929,21 +6996,294 @@ function overlapsLightPoolBounds(cx: number, cy: number, r: number, minX: number
   return Number.isFinite(r) && r > 0 && cx + r > minX && cx - r < maxX && cy + r > minY && cy - r < maxY;
 }
 
+function siftDownClipCell(xs: number[], ys: number[], rootIdx: number, end: number): void {
+  let root = rootIdx;
+  const rootX = xs[root] ?? 0;
+  const rootY = ys[root] ?? 0;
+  while (true) {
+    let child = (root << 1) + 1;
+    if (child >= end) break;
+    let childX = xs[child] ?? 0;
+    let childY = ys[child] ?? 0;
+    const right = child + 1;
+    if (right < end) {
+      const rightX = xs[right] ?? 0;
+      const rightY = ys[right] ?? 0;
+      if (rightY > childY || (rightY === childY && rightX > childX)) {
+        child = right;
+        childX = rightX;
+        childY = rightY;
+      }
+    }
+    if (childY > rootY || (childY === rootY && childX > rootX)) {
+      xs[root] = childX;
+      ys[root] = childY;
+      root = child;
+    } else {
+      break;
+    }
+  }
+  xs[root] = rootX;
+  ys[root] = rootY;
+}
+
+function sortClipCellsInPlace(xs: number[], ys: number[], count: number): void {
+  if (count <= 1) return;
+  if (count <= 32) {
+    for (let i = 1; i < count; i += 1) {
+      const keyX = xs[i] ?? 0;
+      const keyY = ys[i] ?? 0;
+      let j = i - 1;
+      while (j >= 0) {
+        const curY = ys[j] ?? 0;
+        const curX = xs[j] ?? 0;
+        if (curY < keyY || (curY === keyY && curX <= keyX)) {
+          break;
+        }
+        xs[j + 1] = curX;
+        ys[j + 1] = curY;
+        j -= 1;
+      }
+      xs[j + 1] = keyX;
+      ys[j + 1] = keyY;
+    }
+    return;
+  }
+
+  for (let start = (count >> 1) - 1; start >= 0; start -= 1) {
+    siftDownClipCell(xs, ys, start, count);
+  }
+  for (let end = count - 1; end > 0; end -= 1) {
+    const tmpX = xs[0] ?? 0;
+    const tmpY = ys[0] ?? 0;
+    xs[0] = xs[end] ?? 0;
+    ys[0] = ys[end] ?? 0;
+    xs[end] = tmpX;
+    ys[end] = tmpY;
+    siftDownClipCell(xs, ys, 0, end);
+  }
+}
+
+function emitClipSpanRect(
+  ctx: CanvasRenderingContext2D,
+  originX: number,
+  originY: number,
+  tileSize: number,
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number,
+): void {
+  ctx.rect(
+    originX + x0 * tileSize,
+    originY + y0 * tileSize,
+    (x1 - x0) * tileSize,
+    (y1 - y0) * tileSize,
+  );
+}
+
+/**
+ * Filters `cells` to tiles overlapping `[clipMinX, clipMinY, clipMaxX, clipMaxY]` and coalesces them into
+ * pairwise interior-disjoint, 2D axis-aligned rectangles (horizontal runs merged vertically across consecutive rows)
+ * using zero-alloc module scratch buffers (with automatic local fallback on re-entrancy).
+ */
+function traceCoalescedCellClipRects(
+  ctx: CanvasRenderingContext2D,
+  cells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  clipMinX: number,
+  clipMinY: number,
+  clipMaxX: number,
+  clipMaxY: number,
+): void {
+  const useScratch = !clipCoalesceInUse;
+  if (useScratch) {
+    clipCoalesceInUse = true;
+    SCRATCH_CLIP_CELL_X.length = 0;
+    SCRATCH_CLIP_CELL_Y.length = 0;
+    SCRATCH_SPAN_A.length = 0;
+    SCRATCH_SPAN_B.length = 0;
+  }
+  const cellX = useScratch ? SCRATCH_CLIP_CELL_X : [];
+  const cellY = useScratch ? SCRATCH_CLIP_CELL_Y : [];
+  let activeSpans = useScratch ? SCRATCH_SPAN_A : [];
+  let nextSpans = useScratch ? SCRATCH_SPAN_B : [];
+
+  try {
+    let prevY = Number.NEGATIVE_INFINITY;
+    let prevX = Number.NEGATIVE_INFINITY;
+    let isSorted = true;
+    for (let i = 0; i < cells.length; i += 1) {
+      const cell = cells[i];
+      if (cell === undefined || cell === null) continue;
+      const cx = cell.x;
+      const cy = cell.y;
+      const tx = originX + cx * tileSize;
+      const ty = originY + cy * tileSize;
+      if (
+        !Number.isFinite(tx) ||
+        !Number.isFinite(ty) ||
+        tx + tileSize <= clipMinX ||
+        tx >= clipMaxX ||
+        ty + tileSize <= clipMinY ||
+        ty >= clipMaxY
+      ) {
+        continue;
+      }
+      if (cy < prevY || (cy === prevY && cx < prevX)) {
+        isSorted = false;
+      }
+      prevY = cy;
+      prevX = cx;
+      cellX.push(cx);
+      cellY.push(cy);
+    }
+
+    const cellCount = cellX.length;
+    if (cellCount === 0) {
+      return;
+    }
+    if (cellCount === 1) {
+      const onlyX = cellX[0] ?? 0;
+      const onlyY = cellY[0] ?? 0;
+      ctx.rect(originX + onlyX * tileSize, originY + onlyY * tileSize, tileSize, tileSize);
+      return;
+    }
+    if (!isSorted) {
+      sortClipCellsInPlace(cellX, cellY, cellCount);
+    }
+
+    let activeRowEndY = Number.NaN;
+    let i = 0;
+    while (i < cellCount) {
+      const rowY = cellY[i] ?? 0;
+      if (activeSpans.length > 0 && activeRowEndY !== rowY) {
+        for (let k = 0; k < activeSpans.length; k += 4) {
+          emitClipSpanRect(
+            ctx,
+            originX,
+            originY,
+            tileSize,
+            activeSpans[k] ?? 0,
+            activeSpans[k + 1] ?? 0,
+            activeSpans[k + 2] ?? 0,
+            activeSpans[k + 3] ?? 0,
+          );
+        }
+        activeSpans.length = 0;
+      }
+
+      nextSpans.length = 0;
+      let activeIdx = 0;
+      const activeLen = activeSpans.length;
+
+      while (i < cellCount && (cellY[i] ?? 0) === rowY) {
+        const runX0 = cellX[i] ?? 0;
+        let runX1 = runX0 + 1;
+        i += 1;
+        while (i < cellCount && (cellY[i] ?? 0) === rowY) {
+          const nextX = cellX[i] ?? 0;
+          if (nextX <= runX1) {
+            if (nextX + 1 > runX1) {
+              runX1 = nextX + 1;
+            }
+            i += 1;
+          } else {
+            break;
+          }
+        }
+
+        while (activeIdx < activeLen) {
+          const ax0 = activeSpans[activeIdx] ?? 0;
+          if (ax0 >= runX0) break;
+          emitClipSpanRect(
+            ctx,
+            originX,
+            originY,
+            tileSize,
+            ax0,
+            activeSpans[activeIdx + 1] ?? 0,
+            activeSpans[activeIdx + 2] ?? 0,
+            activeSpans[activeIdx + 3] ?? 0,
+          );
+          activeIdx += 4;
+        }
+
+        if (activeIdx < activeLen && (activeSpans[activeIdx] ?? 0) === runX0) {
+          const ax1 = activeSpans[activeIdx + 1] ?? 0;
+          const ay0 = activeSpans[activeIdx + 2] ?? 0;
+          const ay1 = activeSpans[activeIdx + 3] ?? 0;
+          activeIdx += 4;
+          if (ax1 === runX1) {
+            nextSpans.push(runX0, runX1, ay0, rowY + 1);
+            continue;
+          }
+          emitClipSpanRect(ctx, originX, originY, tileSize, runX0, ax1, ay0, ay1);
+        }
+        nextSpans.push(runX0, runX1, rowY, rowY + 1);
+      }
+
+      while (activeIdx < activeLen) {
+        emitClipSpanRect(
+          ctx,
+          originX,
+          originY,
+          tileSize,
+          activeSpans[activeIdx] ?? 0,
+          activeSpans[activeIdx + 1] ?? 0,
+          activeSpans[activeIdx + 2] ?? 0,
+          activeSpans[activeIdx + 3] ?? 0,
+        );
+        activeIdx += 4;
+      }
+
+      const swapTmp = activeSpans;
+      activeSpans = nextSpans;
+      nextSpans = swapTmp;
+      nextSpans.length = 0;
+      activeRowEndY = rowY + 1;
+    }
+
+    for (let k = 0; k < activeSpans.length; k += 4) {
+      emitClipSpanRect(
+        ctx,
+        originX,
+        originY,
+        tileSize,
+        activeSpans[k] ?? 0,
+        activeSpans[k + 1] ?? 0,
+        activeSpans[k + 2] ?? 0,
+        activeSpans[k + 3] ?? 0,
+      );
+    }
+  } finally {
+    if (useScratch) {
+      SCRATCH_CLIP_CELL_X.length = 0;
+      SCRATCH_CLIP_CELL_Y.length = 0;
+      SCRATCH_SPAN_A.length = 0;
+      SCRATCH_SPAN_B.length = 0;
+      clipCoalesceInUse = false;
+    }
+  }
+}
+
 function openLightPoolClip(
   ctx: CanvasRenderingContext2D,
   cells: readonly DungeonRenderCell[],
   originX: number,
   originY: number,
   tileSize: number,
+  clipMinX: number,
+  clipMinY: number,
+  clipMaxX: number,
+  clipMaxY: number,
 ): boolean {
   ctx.save();
   try {
     ctx.beginPath();
-    for (let i = 0; i < cells.length; i += 1) {
-      const cell = cells[i];
-      if (cell === undefined || cell === null) continue;
-      ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
-    }
+    traceCoalescedCellClipRects(ctx, cells, originX, originY, tileSize, clipMinX, clipMinY, clipMaxX, clipMaxY);
     ctx.clip();
     ctx.globalCompositeOperation = 'lighter';
     return true;
@@ -6979,6 +7319,7 @@ function drawLightPoolsForClip(
     if (cell === undefined || cell === null) continue;
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
     if (tx < minX) minX = tx;
     if (ty < minY) minY = ty;
     if (tx + tileSize > maxX) maxX = tx + tileSize;
@@ -6990,6 +7331,11 @@ function drawLightPoolsForClip(
   if (maxY > viewportHeight) maxY = viewportHeight;
   if (minX >= maxX || minY >= maxY) return;
 
+  const baseIdx = SCRATCH_LIGHT_X.length;
+  let lightMinX = Number.POSITIVE_INFINITY;
+  let lightMinY = Number.POSITIVE_INFINITY;
+  let lightMaxX = Number.NEGATIVE_INFINITY;
+  let lightMaxY = Number.NEGATIVE_INFINITY;
   let clipped = false;
   try {
     for (let i = 0; i < activeLanternCells.length; i += 1) {
@@ -7003,8 +7349,20 @@ function drawLightPoolsForClip(
       const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
       if (!overlapsLightPoolBounds(anchor.x, anchor.y, radius, minX, minY, maxX, maxY)) continue;
       const peakAlpha = (0.145 + 0.024 * breath) * intensityScale;
-      if (!clipped) clipped = openLightPoolClip(ctx, cells, originX, originY, tileSize);
-      drawLanternLightPool(ctx, anchor.x, anchor.y, radius, peakAlpha);
+      const lx = anchor.x;
+      const ly = anchor.y;
+      SCRATCH_LIGHT_X.push(lx);
+      SCRATCH_LIGHT_Y.push(ly);
+      SCRATCH_LIGHT_R.push(radius);
+      SCRATCH_LIGHT_A.push(peakAlpha);
+      const lMinX = lx - radius;
+      const lMinY = ly - radius;
+      const lMaxX = lx + radius;
+      const lMaxY = ly + radius;
+      if (lMinX < lightMinX) lightMinX = lMinX;
+      if (lMinY < lightMinY) lightMinY = lMinY;
+      if (lMaxX > lightMaxX) lightMaxX = lMaxX;
+      if (lMaxY > lightMaxY) lightMaxY = lMaxY;
     }
 
     for (let i = 0; i < visiblePatrolLanterns.length; i += 1) {
@@ -7018,8 +7376,18 @@ function drawLightPoolsForClip(
       const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
       if (!overlapsLightPoolBounds(lcx, lcy, radius, minX, minY, maxX, maxY)) continue;
       const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
-      if (!clipped) clipped = openLightPoolClip(ctx, cells, originX, originY, tileSize);
-      drawLanternLightPool(ctx, lcx, lcy, radius, peakAlpha);
+      SCRATCH_LIGHT_X.push(lcx);
+      SCRATCH_LIGHT_Y.push(lcy);
+      SCRATCH_LIGHT_R.push(radius);
+      SCRATCH_LIGHT_A.push(peakAlpha);
+      const lMinX = lcx - radius;
+      const lMinY = lcy - radius;
+      const lMaxX = lcx + radius;
+      const lMaxY = lcy + radius;
+      if (lMinX < lightMinX) lightMinX = lMinX;
+      if (lMinY < lightMinY) lightMinY = lMinY;
+      if (lMaxX > lightMaxX) lightMaxX = lMaxX;
+      if (lMaxY > lightMaxY) lightMaxY = lMaxY;
     }
 
     if (showPlayerLight) {
@@ -7028,11 +7396,44 @@ function drawLightPoolsForClip(
         tileSize * (TILE_METRICS.lanternRadiusTiles * 0.94) * (0.96 + 0.04 * playerBreath);
       if (overlapsLightPoolBounds(playerCx, playerCy, playerLightR, minX, minY, maxX, maxY)) {
         const playerPeakAlpha = (0.165 + 0.025 * playerBreath) * intensityScale;
-        if (!clipped) clipped = openLightPoolClip(ctx, cells, originX, originY, tileSize);
-        drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+        SCRATCH_LIGHT_X.push(playerCx);
+        SCRATCH_LIGHT_Y.push(playerCy);
+        SCRATCH_LIGHT_R.push(playerLightR);
+        SCRATCH_LIGHT_A.push(playerPeakAlpha);
+        const lMinX = playerCx - playerLightR;
+        const lMinY = playerCy - playerLightR;
+        const lMaxX = playerCx + playerLightR;
+        const lMaxY = playerCy + playerLightR;
+        if (lMinX < lightMinX) lightMinX = lMinX;
+        if (lMinY < lightMinY) lightMinY = lMinY;
+        if (lMaxX > lightMaxX) lightMaxX = lMaxX;
+        if (lMaxY > lightMaxY) lightMaxY = lMaxY;
       }
     }
+
+    const endIdx = SCRATCH_LIGHT_X.length;
+    if (endIdx === baseIdx) return;
+
+    if (lightMinX < minX) lightMinX = minX;
+    if (lightMinY < minY) lightMinY = minY;
+    if (lightMaxX > maxX) lightMaxX = maxX;
+    if (lightMaxY > maxY) lightMaxY = maxY;
+
+    clipped = openLightPoolClip(ctx, cells, originX, originY, tileSize, lightMinX, lightMinY, lightMaxX, lightMaxY);
+    for (let i = baseIdx; i < endIdx; i += 1) {
+      drawLanternLightPool(
+        ctx,
+        SCRATCH_LIGHT_X[i] ?? 0,
+        SCRATCH_LIGHT_Y[i] ?? 0,
+        SCRATCH_LIGHT_R[i] ?? 0,
+        SCRATCH_LIGHT_A[i] ?? 0,
+      );
+    }
   } finally {
+    SCRATCH_LIGHT_X.length = baseIdx;
+    SCRATCH_LIGHT_Y.length = baseIdx;
+    SCRATCH_LIGHT_R.length = baseIdx;
+    SCRATCH_LIGHT_A.length = baseIdx;
     if (clipped) ctx.restore();
   }
 }
