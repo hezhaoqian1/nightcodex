@@ -7821,24 +7821,31 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         readonly hasOverflowClass: boolean;
         readonly staleClassName?: string;
         readonly cueEl: Record<string, unknown> | null;
+        readonly innerWidth?: number;
+        readonly stripDims?: { readonly clientWidth: number; readonly scrollWidth: number };
+        readonly stripRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+        readonly fittedPillRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+        readonly clippedPillRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
         readonly headerRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
       }): readonly UiLayoutOverflowSample[] => {
         const clippedPill = {
           hidden: false,
           textContent: '❖ 破盾 3件 · 极鸣',
           closest: () => null,
-          getBoundingClientRect: () => ({ left: 1166, right: 1295, width: 129, height: 22 }),
+          getBoundingClientRect: () =>
+            opts.clippedPillRect ?? { left: 1166, right: 1295, width: 129, height: 22 },
         };
         const fittedPill = {
           hidden: false,
           textContent: '❖ 灵契 5件 · 极鸣',
           closest: () => null,
-          getBoundingClientRect: () => ({ left: 730, right: 860, width: 130, height: 22 }),
+          getBoundingClientRect: () =>
+            opts.fittedPillRect ?? { left: 730, right: 860, width: 130, height: 22 },
         };
         const stripEl = {
           hidden: false,
-          clientWidth: 526,
-          scrollWidth: 620,
+          clientWidth: opts.stripDims?.clientWidth ?? 526,
+          scrollWidth: opts.stripDims?.scrollWidth ?? 620,
           clientHeight: 24,
           scrollHeight: 24,
           className:
@@ -7848,7 +7855,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
               : 'nc-synergy-strip'),
           classList: { contains: (cls: string) => opts.hasOverflowClass && cls === 'nc-synergy-strip--overflow' },
           closest: () => null,
-          getBoundingClientRect: () => ({ left: 728, right: 1254, width: 526, height: 24 }),
+          getBoundingClientRect: () =>
+            opts.stripRect ?? { left: 728, right: 1254, width: 526, height: 24 },
           querySelectorAll: (sel: string) => (sel === '.nc-synergy-pill' ? [fittedPill, clippedPill] : []),
         };
         const headerEl = {
@@ -7868,7 +7876,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           closest: () => null,
         };
         const layoutWin: Record<string, unknown> = {
-          innerWidth: 1280,
+          innerWidth: opts.innerWidth ?? 1280,
           performance: { now: () => 0 },
           requestAnimationFrame: () => 0,
           addEventListener: () => {},
@@ -8050,6 +8058,139 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           (s) =>
             s.kind === 'synergy_overflow_cue_missing' &&
             s.sampleText.includes('nc-synergy-strip--overflow'),
+        ),
+      ).toBe(true);
+
+      // Sub-case 7 (@mon-core [R115-6][P2]): split viewport clipping (`visibleRight`) from strip-internal
+      // overflow (`stripRect.right`, matching `src/ui/hud.ts:5491-5506` `pillRect.right - stripRect.right > 2`):
+      // (7a) Pill fits inside `stripRect.right` (1310 <= 1350, and boundary 1352 <= 1350+2) while protruding
+      //      past narrow `viewportRight` (1280) -> MUST flag `synergy_pill_clipped` (clientPx=1280) WITHOUT
+      //      false-positive `synergy_overflow_cue_missing`!
+      for (const pillRight of [1310, 1352]) {
+        const viewportOnlyClipSamples = runSynergyCueCase({
+          hasOverflowClass: false,
+          cueEl: null,
+          innerWidth: 1280,
+          stripRect: { left: 824, right: 1350, width: 526, height: 24 },
+          clippedPillRect: { left: pillRight - 130, right: pillRight, width: 130, height: 22 },
+        });
+        expect(
+          viewportOnlyClipSamples.some(
+            (s) =>
+              s.kind === 'synergy_pill_clipped' &&
+              s.scrollPx === pillRight &&
+              s.clientPx === 1280,
+          ),
+        ).toBe(true);
+        expect(
+          viewportOnlyClipSamples.some((s) => s.kind === 'synergy_overflow_cue_missing'),
+        ).toBe(false);
+      }
+
+      // (7b) Pill overflows BOTH `stripRect.right` (1350) AND `viewportRight` (1280) without `--overflow` ->
+      //      MUST flag `synergy_pill_clipped` against `visibleRight` (1280) AND `synergy_overflow_cue_missing`
+      //      against `stripRect.right` (1350)!
+      const bothClipSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        cueEl: null,
+        innerWidth: 1280,
+        stripRect: { left: 824, right: 1350, width: 526, height: 24 },
+        clippedPillRect: { left: 1240, right: 1370, width: 130, height: 22 },
+      });
+      expect(
+        bothClipSamples.some(
+          (s) =>
+            s.kind === 'synergy_pill_clipped' &&
+            s.scrollPx === 1370 &&
+            s.clientPx === 1280,
+        ),
+      ).toBe(true);
+      expect(
+        bothClipSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.scrollPx === 1370 &&
+            s.clientPx === 1350 &&
+            s.sampleText.includes('nc-synergy-strip--overflow'),
+        ),
+      ).toBe(true);
+
+      // (7c) Truly unmeasured `stripRect` (`width: 0, right: 0`, `clientWidth: 0, scrollWidth: 0`,
+      //      matching `src/ui/hud.ts:5548` `isHeadlessUnmeasured`) while pill protrudes past
+      //      `viewportRight` (1280) -> preserves `synergy_pill_clipped` (clientPx=1280) WITHOUT bogus
+      //      `synergy_overflow_cue_missing`!
+      const unmeasuredStripSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        cueEl: null,
+        innerWidth: 1280,
+        stripDims: { clientWidth: 0, scrollWidth: 0 },
+        stripRect: { left: 0, right: 0, width: 0, height: 0 },
+        clippedPillRect: { left: 1180, right: 1310, width: 130, height: 22 },
+      });
+      expect(
+        unmeasuredStripSamples.some(
+          (s) =>
+            s.kind === 'synergy_pill_clipped' &&
+            s.scrollPx === 1310 &&
+            s.clientPx === 1280,
+        ),
+      ).toBe(true);
+      expect(
+        unmeasuredStripSamples.some((s) => s.kind === 'synergy_overflow_cue_missing'),
+      ).toBe(false);
+
+      // (7d) R32 StrictAudit edge guards:
+      //  - `innerWidth: 0` with wider `.nc-relic-header` (`1254 > stripRect.right 1180`) & healthy cue
+      //    at `right: 1250` MUST NOT falsely clamp `headerVisibleRight` to `stripRect.right`!
+      const widerHeaderNoViewportSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        innerWidth: 0,
+        stripRect: { left: 654, right: 1180, width: 526, height: 24 },
+        clippedPillRect: { left: 1090, right: 1220, width: 130, height: 22 },
+        headerRect: { left: 654, right: 1254, width: 600, height: 20 },
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1175, right: 1250, width: 75, height: 17 }),
+        },
+      });
+      expect(
+        widerHeaderNoViewportSamples.some((s) => s.kind === 'synergy_overflow_cue_missing'),
+      ).toBe(false);
+
+      //  - Negative-coordinate off-screen-left strip (`stripRect.right = -74`) with overflowing pill
+      //    (`pr.right = -10`) MUST report exact `scrollPx: -10, clientPx: -74` (NOT `scrollPx: 0`)!
+      const negativeStripSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        cueEl: null,
+        innerWidth: 1280,
+        stripRect: { left: -600, right: -74, width: 526, height: 24 },
+        fittedPillRect: { left: -590, right: -460, width: 130, height: 22 },
+        clippedPillRect: { left: -120, right: -10, width: 110, height: 22 },
+      });
+      expect(
+        negativeStripSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.scrollPx === -10 &&
+            s.clientPx === -74,
+        ),
+      ).toBe(true);
+
+      //  - `cueEl.getBoundingClientRect()` returning `null` MUST emit `zero-width cue` cleanly without throwing!
+      const nullCueRectSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => null,
+        },
+      });
+      expect(
+        nullCueRectSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('zero-width'),
         ),
       ).toBe(true);
     }
