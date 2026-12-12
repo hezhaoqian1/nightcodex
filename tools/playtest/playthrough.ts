@@ -1793,6 +1793,34 @@ export async function waitForDomSync(
   return { dom: lastDom, errors: lastErrors };
 }
 
+export type BattleAutoScreenshotTag = 'boss-battle-f5' | 'boss-battle' | 'battle-ready';
+
+export interface BattleAutoScreenshotFlags {
+  readonly capturedBattleShot: boolean;
+  readonly capturedBossShot: boolean;
+  readonly capturedFinalBossShot: boolean;
+}
+
+export function resolveBattleAutoScreenshotName(params: {
+  readonly isBossBattle: boolean;
+  readonly floor: number;
+  readonly flags: BattleAutoScreenshotFlags;
+}): BattleAutoScreenshotTag | null {
+  if (params.isBossBattle) {
+    if (params.floor >= 5 && !params.flags.capturedFinalBossShot) {
+      return 'boss-battle-f5';
+    }
+    if (params.floor < 5 && !params.flags.capturedBossShot) {
+      return 'boss-battle';
+    }
+    return null;
+  }
+  if (!params.flags.capturedBattleShot) {
+    return 'battle-ready';
+  }
+  return null;
+}
+
 export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
   const slots = dom.partySlots
     .map(
@@ -2413,13 +2441,22 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
 
       const isBossBattle = shadow.battle?.isBoss === true;
-      if (isBossBattle && !capturedBossShot) {
-        capturedBossShot = true;
-        await maybeShot('boss-battle');
-      } else if (isBossBattle && shadow.floor >= 5 && !capturedFinalBossShot) {
+      const battleShotTag = resolveBattleAutoScreenshotName({
+        isBossBattle,
+        floor: shadow.floor,
+        flags: {
+          capturedBattleShot,
+          capturedBossShot,
+          capturedFinalBossShot,
+        },
+      });
+      if (battleShotTag === 'boss-battle-f5') {
         capturedFinalBossShot = true;
         await maybeShot('boss-battle-f5');
-      } else if (!isBossBattle && !capturedBattleShot) {
+      } else if (battleShotTag === 'boss-battle') {
+        capturedBossShot = true;
+        await maybeShot('boss-battle');
+      } else if (battleShotTag === 'battle-ready') {
         capturedBattleShot = true;
         await maybeShot('battle-ready');
       }

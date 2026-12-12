@@ -1554,6 +1554,27 @@ function resolveActiveStripShieldSkillsForUnit(
   return resolved;
 }
 
+function pickActiveCastableStripSkill(
+  activeStripSkills: readonly ResolvedStripShieldSkill[],
+  targetingOtherFoe: boolean,
+  manualTargetOnBoss: boolean,
+  canManualTabLock: boolean,
+): ResolvedStripShieldSkill | undefined {
+  return (
+    (targetingOtherFoe
+      ? activeStripSkills.find(
+          (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
+        )
+      : undefined) ??
+    activeStripSkills.find(
+      (sk) => sk.castable && (sk.missesFrontPrimaryFoe !== true || manualTargetOnBoss),
+    ) ??
+    (canManualTabLock
+      ? activeStripSkills.find((sk) => sk.castable && sk.missesFrontPrimaryFoe === true)
+      : undefined)
+  );
+}
+
 function findStripShieldBenchAllyWithRisk(
   state: RunState,
   snapshot: UiViewModel,
@@ -2326,24 +2347,33 @@ export function resolveBossBattleTacticalHint(
         content,
         state.relicSynergyMode,
       );
-      const activeCastableStrip =
-        (targetingOtherFoe
-          ? activeStripSkills.find(
-              (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
-            )
-          : undefined) ??
-        activeStripSkills.find(
-          (sk) => sk.castable && (sk.missesFrontPrimaryFoe !== true || manualTargetOnBoss),
-        );
+      const activeCastableStrip = pickActiveCastableStripSkill(
+        activeStripSkills,
+        targetingOtherFoe,
+        manualTargetOnBoss,
+        bindingView !== null,
+      );
       if (activeCastableStrip !== undefined) {
         const stripHeadline = bossCharge.pierceShield
           ? `穿盾绝技（无视护盾，余盾 ${bossShield}）`
           : `绝技（余盾 ${bossShield}）`;
+        const needsManualBossLock =
+          !activeCastableStrip.isAoe &&
+          activeCastableStrip.missesFrontPrimaryFoe === true &&
+          !manualTargetOnBoss;
         if (targetingOtherFoe && !activeCastableStrip.isAoe) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
             text: `「${bossName}」正蓄力${stripHeadline}！${leadBossTabClause}，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
+        if (needsManualBossLock) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力${stripHeadline}！先按 [Tab] 锁定镇守，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
             highlightAction: null,
           };
         }
@@ -3314,16 +3344,17 @@ export function resolveBossBattleTacticalHint(
     const targetingOtherFoe =
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
     const manualTargetOnBoss = hasManualTargetSelection && targetingBoss;
-    const activeCastable =
-      (targetingOtherFoe
-        ? activeStripSkills.find(
-            (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
-          )
-        : undefined) ??
-      activeStripSkills.find(
-        (sk) => sk.castable && (sk.missesFrontPrimaryFoe !== true || manualTargetOnBoss),
-      );
+    const activeCastable = pickActiveCastableStripSkill(
+      activeStripSkills,
+      targetingOtherFoe,
+      manualTargetOnBoss,
+      bindingView !== null,
+    );
     if (activeCastable !== undefined) {
+      const needsManualBossLock =
+        !activeCastable.isAoe &&
+        activeCastable.missesFrontPrimaryFoe === true &&
+        !manualTargetOnBoss;
       if (targetingOtherFoe && !activeCastable.isAoe) {
         const activeOffTargetUnmetTail =
           needsMultiTabToBoss && unmetNonShieldBondLabel !== null
@@ -3349,6 +3380,34 @@ export function resolveBossBattleTacticalHint(
                 : metRealNonShieldBondOffTarget
                   ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，${leadBossTabClause}，即可按 [P] 尝试结契，或再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾！`
                   : `镇守「${bossName}」尚余 ${bossShield} 盾：${leadBossTabClause}，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
+          highlightAction: null,
+        };
+      }
+      if (needsManualBossLock) {
+        const activeLockUnmetTail =
+          unmetNonShieldBondLabel !== null
+            ? `若欲结契：${unmetNonShieldBondLabel}${
+                bossPhaseLockedForPact && !unmetNonShieldBondLabel.includes('终阶')
+                  ? '并压入终阶'
+                  : ''
+              }`
+            : unmetNonShieldGuidance !== null
+              ? `若欲结契，请${unmetNonShieldGuidance}`
+              : '';
+        return {
+          mode: 'battle_attack',
+          stepTag: '镇守破盾',
+          text: !hasPactAttemptsRemaining
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 锁定镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，集中攻破！`
+            : bossPactRequiresShieldBreak
+              ? bossPhaseLockLabel !== null
+                ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 锁定镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
+                : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 锁定镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后解锁 [P] 结契！`
+              : unmetNonShieldGuidance !== null
+                ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 锁定镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；${activeLockUnmetTail}！`
+                : metRealNonShieldBond
+                  ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或先按 [Tab] 锁定镇守再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾！`
+                  : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 锁定镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
           highlightAction: null,
         };
       }
@@ -3591,21 +3650,22 @@ export function resolveBossBattleTacticalHint(
     const targetingOtherFoe =
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
     const manualTargetOnBoss = hasManualTargetSelection && targetingBoss;
-    const activeCastable =
-      (targetingOtherFoe
-        ? activeStripSkills.find(
-            (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
-          )
-        : undefined) ??
-      activeStripSkills.find(
-        (sk) => sk.castable && (sk.missesFrontPrimaryFoe !== true || manualTargetOnBoss),
-      );
+    const activeCastable = pickActiveCastableStripSkill(
+      activeStripSkills,
+      targetingOtherFoe,
+      manualTargetOnBoss,
+      bindingView !== null,
+    );
     const unmetBondClause =
       unmetNonShieldGuidance !== null && hasPactAttemptsRemaining
         ? `；若欲结契，请${unmetNonShieldGuidance}`
         : '';
 
     if (activeCastable !== undefined) {
+      const needsManualBossLock =
+        !activeCastable.isAoe &&
+        activeCastable.missesFrontPrimaryFoe === true &&
+        !manualTargetOnBoss;
       if (targetingOtherFoe && !activeCastable.isAoe) {
         const activeOffTargetUnmetClause =
           needsMultiTabToBoss && unmetNonShieldBondLabel !== null && hasPactAttemptsRemaining
@@ -3622,6 +3682,25 @@ export function resolveBossBattleTacticalHint(
             activeOffTargetUnmetClause.length > 0
               ? `镇守「${bossName}」已重凝 ${bossShield} 盾：${leadBossTabClause}，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾${activeOffTargetUnmetClause}！`
               : `镇守「${bossName}」已重凝 ${bossShield} 盾：${leadBossTabClause}，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」再次剥盾裂甲！`,
+          highlightAction: null,
+        };
+      }
+      if (needsManualBossLock) {
+        const activeLockUnmetClause =
+          unmetNonShieldBondLabel !== null && hasPactAttemptsRemaining
+            ? `；若欲结契：${unmetNonShieldBondLabel}${
+                bossPhaseLockedForPact && !unmetNonShieldBondLabel.includes('终阶')
+                  ? '并压入终阶'
+                  : ''
+              }`
+            : unmetBondClause;
+        return {
+          mode: 'battle_attack',
+          stepTag: '镇守破盾',
+          text:
+            activeLockUnmetClause.length > 0
+              ? `镇守「${bossName}」已重凝 ${bossShield} 盾：先按 [Tab] 锁定镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾${activeLockUnmetClause}！`
+              : `镇守「${bossName}」已重凝 ${bossShield} 盾：先按 [Tab] 锁定镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」再次剥盾裂甲！`,
           highlightAction: null,
         };
       }

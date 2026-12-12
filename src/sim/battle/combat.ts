@@ -346,12 +346,12 @@ function hasRequiredStacks(
 }
 
 function stacksConsumedByDetonate(spec: SkillSpec): boolean {
-  if (!usesRealStackCost(spec.cost) || spec.effects === undefined) {
+  if (!usesRealStackCost(spec.cost) || !Array.isArray(spec.effects)) {
     return false;
   }
   return spec.effects.some(
     (eff) =>
-      eff.kind === 'detonate_status' &&
+      eff != null && typeof eff === 'object' && eff.kind === 'detonate_status' &&
       eff.statusId === spec.cost.statusId &&
       eff.from === spec.cost.from,
   );
@@ -436,7 +436,7 @@ function resolveSkillSpecById(
     ...(chargeGain !== undefined ? { chargeGain } : {}),
     cost: sanitizeSkillCost(skillDef?.cost),
     weaknessStacks,
-    ...(skillDef?.effects !== undefined && skillDef.effects.length > 0
+    ...(Array.isArray(skillDef?.effects) && skillDef.effects.length > 0
       ? { effects: skillDef.effects }
       : {}),
   };
@@ -550,7 +550,7 @@ function estimateStructuredSkillDamage(
       ? FRONT_ROW_DAMAGE_BP
       : undefined;
   let total = 0;
-  for (const eff of spec.effects) {
+  for (const eff of spec.effects) { if (eff == null || typeof eff !== 'object') continue;
     if (eff.kind === 'damage') {
       const hits = eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0 ? Math.floor(eff.hits) : 1;
       const single =
@@ -654,7 +654,7 @@ function scoreEnemySkillSpec(
 
   if (spec.effects !== undefined && spec.effects.length > 0) {
     const estDmg = estimateStructuredSkillDamage(enemy, spec, activePlayer, defenseBp);
-    for (const eff of spec.effects) {
+    for (const eff of spec.effects) { if (eff == null || typeof eff !== 'object') continue;
       if (eff.kind === 'damage') {
         score += estDmg * 10;
         if (spec.target === 'enemy_all' && livingPartyCount > 1) {
@@ -1482,15 +1482,15 @@ export function buildEnemyIntents(
     );
     if (spec.effects !== undefined && spec.effects.length > 0) {
       const hasOffensiveEffect = spec.effects.some(
-        (eff) =>
+        (eff) => eff != null && typeof eff === 'object' && (
           eff.kind === 'damage' ||
           eff.kind === 'strip_shield' ||
-          (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield'),
+          (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield')),
       );
       const hasHostileUtility = spec.effects.some(
-        (eff) =>
+        (eff) => eff != null && typeof eff === 'object' && (
           (eff.kind === 'apply_status' && (eff.target === 'target' || eff.target === 'enemy_all')) ||
-          eff.kind === 'calm_hostility',
+          eff.kind === 'calm_hostility'),
       );
       if (!hasOffensiveEffect && !hasHostileUtility) {
         intents.push({
@@ -1910,7 +1910,7 @@ function applyWeaknessToUnit(
   rawGain: number,
   events: SimEvent[], weaknessAttemptedUids?: Set<string>,
 ): CreatureInstance {
-  if (unit.hp <= 0 || rawGain <= 0) {
+  if (!Number.isFinite(unit.hp) || unit.hp <= 0 || !Number.isFinite(rawGain) || rawGain <= 0) {
     return unit;
   }
   weaknessAttemptedUids?.add(unit.uid); const addedWeakness = Math.min(
@@ -3015,7 +3015,7 @@ function resolveSpeedOrderedBattleTurn(
           : targetRow === 'back'
             ? [...resolveRowTargetIndices(partyMembers, spec.target, 'back')]
             : [activeIndex];
-      const remappedBreakTargets = new Set<number>(); const res = executeStructuredSkillEffects({
+      const immediateBreakTargetUids = new Set<string>(); const res = executeStructuredSkillEffects({
         casterSide: 'enemy',
         casterIndex: queueActor.slotIndex,
         skillId: spec.skillId,
@@ -3036,55 +3036,42 @@ function resolveSpeedOrderedBattleTurn(
         events,
         defenseBp: relicProfile.defenseBp,
         brokenEnemyUids, weaknessAttemptedUids,
-        enemyAdvantageHitsByUid,
+        enemyAdvantageHitsByUid, deferPlayerPostFaintCascade: true,
         ...(content !== undefined
           ? {
               onImmediateBreakOrHit: (snap) => {
                 partyMembers = snap.partyMembers;
-                enemies = syncEnemyRows(snap.enemies);
+                enemies = snap.enemies;
                 enemyShieldBroken = snap.enemyShieldBroken;
                 enemyAdvantageHits = snap.enemyAdvantageHits;
                 damageDealt = snap.damageDealt;
                 damageTaken = snap.damageTaken;
                 creaturesLost = snap.creaturesLost;
 
-                let effectiveBroken = snap.brokenTargetIndices;
-                const prevActiveIndex = activeIndex;
-                if (snap.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-                  if (!promoteReplacementIfNeeded()) {
-                    return {
-                      partyMembers,
-                      activeIndex,
-                      enemies,
-                      enemyShieldBroken,
-                      enemyAdvantageHits,
-                      damageDealt,
-                      damageTaken,
-                      creaturesLost,
-                      activeFainted: true,
-                    };
-                  }
-                  const hadRemap = activeIndex !== prevActiveIndex && snap.brokenTargetIndices.includes(prevActiveIndex);
-                  effectiveBroken = Array.from(new Set(snap.brokenTargetIndices.map((idx) => (idx === prevActiveIndex ? activeIndex : idx))));
-                  if (hadRemap && (enemies[queueActor.slotIndex]?.hp ?? 0) > 0) remappedBreakTargets.add(activeIndex);
-                } else if (remappedBreakTargets.size > 0 && effectiveBroken.length > 0) {
-                  effectiveBroken = effectiveBroken.filter((idx) => !remappedBreakTargets.delete(idx));
+                // Mirror player-side immediate cascade: never promote replacements or sync rows mid-cast.
+                const attackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0;
+                const brokenForCascade = attackerAlive
+                  ? snap.brokenTargetIndices.filter((idx) => {
+                      const unit = partyMembers[idx];
+                      return unit != null && Number.isFinite(unit.hp) && unit.hp > 0;
+                    })
+                  : [];
+                for (const idx of brokenForCascade) {
+                  const unit = partyMembers[idx];
+                  if (unit != null) immediateBreakTargetUids.add(unit.uid);
                 }
-                const attackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0; const brokenForCascade = attackerAlive ? effectiveBroken : [];
                 if (brokenForCascade.length === 0 && snap.damagedTargetIndices.length === 0) {
                   return {
                     partyMembers,
-                    activeIndex,
                     enemies,
                     enemyShieldBroken,
                     enemyAdvantageHits,
                     damageDealt,
                     damageTaken,
                     creaturesLost,
-                    activeFainted: (partyMembers[activeIndex]?.hp ?? 0) <= 0,
+                    activeFainted: snap.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0,
                   };
                 }
-
                 const cascade = triggerHitAndBreakPassives({
                   state: buildPassiveState(),
                   attackerSide: 'enemy',
@@ -3095,19 +3082,15 @@ function resolveSpeedOrderedBattleTurn(
                   content,
                 });
                 const cascadeFainted = applyPassiveState(cascade);
-                if (cascadeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-                  promoteReplacementIfNeeded();
-                }
                 return {
                   partyMembers,
-                  activeIndex,
                   enemies,
                   enemyShieldBroken,
                   enemyAdvantageHits,
                   damageDealt,
                   damageTaken,
                   creaturesLost,
-                  activeFainted: (partyMembers[activeIndex]?.hp ?? 0) <= 0,
+                  activeFainted: snap.activeFainted || cascadeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0,
                 };
               },
             }
@@ -3162,26 +3145,43 @@ function resolveSpeedOrderedBattleTurn(
       damageTaken = res.damageTaken;
       creaturesLost = res.creaturesLost;
 
-      let activeFaintedFromEnemy = res.activeFainted;
-      if (res.brokenTargetIndices.length > 0 || res.damagedTargetIndices.length > 0) {
-        const cascade = triggerHitAndBreakPassives({
-          state: buildPassiveState(),
-          attackerSide: 'enemy',
-          attackerIndex: queueActor.slotIndex,
-          brokenTargetIndices: res.brokenTargetIndices,
-          damagedTargetIndices: res.damagedTargetIndices,
-          depth: 1,
-          content,
-        });
-        activeFaintedFromEnemy = applyPassiveState(cascade) || activeFaintedFromEnemy;
-      }
-
+      let activeFaintedFromEnemy = res.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0;
       if (activeFaintedFromEnemy) {
         const over = promoteReplacementOrGameover(spentEnemy.speciesId);
         if (over !== null) {
           return over;
         }
+        activeFaintedFromEnemy = false;
       }
+      const effectiveDelayedBroken = resolveEffectiveBossUltBrokenIndices(
+        res.brokenTargetIndices,
+        partyMembers,
+        activeIndex,
+        immediateBreakTargetUids,
+      );
+      const delayedBrokenForCascade =
+        (enemies[queueActor.slotIndex]?.hp ?? 0) > 0 ? effectiveDelayedBroken : [];
+      if (
+        content !== undefined &&
+        (delayedBrokenForCascade.length > 0 || res.damagedTargetIndices.length > 0)
+      ) {
+        const cascade = triggerHitAndBreakPassives({
+          state: buildPassiveState(),
+          attackerSide: 'enemy',
+          attackerIndex: queueActor.slotIndex,
+          brokenTargetIndices: delayedBrokenForCascade,
+          damagedTargetIndices: res.damagedTargetIndices,
+          depth: 1,
+          content,
+        });
+        activeFaintedFromEnemy =
+          applyPassiveState(cascade) || (partyMembers[activeIndex]?.hp ?? 0) <= 0;
+      }
+      if (activeFaintedFromEnemy) {
+        const over = promoteReplacementOrGameover(spentEnemy.speciesId);
+        if (over !== null) return over;
+      }
+
       if (enemyBossSnap !== null) runBossPostAction(enemyBossSnap);
       continue;
     }
@@ -3362,18 +3362,18 @@ function resolveSpeedOrderedBattleTurn(
       }
     }
 
-    let effectiveLegacyBroken = legacyEnemyBroken;
-    const prevActiveIdxLegacy = activeIndex;
     if (activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
       const over = promoteReplacementOrGameover(spentEnemy.speciesId);
       if (over !== null) {
         return over;
       }
       activeFainted = false;
-      effectiveLegacyBroken = Array.from(
-        new Set(legacyEnemyBroken.map((idx) => (idx === prevActiveIdxLegacy ? activeIndex : idx))),
-      );
     }
+    const effectiveLegacyBroken = resolveEffectiveBossUltBrokenIndices(
+      legacyEnemyBroken,
+      partyMembers,
+      activeIndex,
+    );
 
     const legacyAttackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0;
     const legacyBrokenForCascade = legacyAttackerAlive ? effectiveLegacyBroken : [];
@@ -3407,13 +3407,13 @@ function resolveSpeedOrderedBattleTurn(
     const ultRes = resolveBossUltimateExecution({ bossState, enemies, partyMembers, activeIndex, defenseBp: relicProfile.defenseBp });
     bossState = ultRes.bossState; enemies = syncEnemyRows(ultRes.enemies); partyMembers = ultRes.partyMembers;
     damageTaken += ultRes.damageTaken; creaturesLost += ultRes.creaturesLost; events.push(...ultRes.events);
-    let effectiveUltBroken = ultRes.brokenTargetIndices;
-    const prevUltActiveIdx = activeIndex;
     if (ultRes.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
       const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate');
       if (over !== null) return over;
-      effectiveUltBroken = Array.from(new Set(ultRes.brokenTargetIndices.map((idx) => (idx === prevUltActiveIdx ? activeIndex : idx))));
     }
+    const effectiveUltBroken = resolveEffectiveBossUltBrokenIndices(
+      ultRes.brokenTargetIndices, partyMembers, activeIndex,
+    );
     const ultBossIdx = enemies.findIndex((e) => e.uid === bossState!.bossUid);
     if (content !== undefined && ultBossIdx >= 0 && (ultRes.damagedTargetIndices.length > 0 || effectiveUltBroken.length > 0)) {
       const ultCascade = triggerHitAndBreakPassives({
@@ -3429,7 +3429,7 @@ function resolveSpeedOrderedBattleTurn(
     if (ultSnap !== null) runBossPostAction(ultSnap);
   }
 
-  // End-of-turn deterministic status & passive pipeline (PARITY.md §5):
+  // End-of-turn deterministic status & passive pipeline (PARITY.md Section 5):
   // (1) corrode DoT & -1 -> (2) on_turn_end passive -> (3) discharge pending_echo -> (4) decay vulnerable & charge_lock
   if (enemies.some((enemy) => enemy.hp > 0) && partyMembers.some((member) => member.hp > 0)) {
     const playerEotBossSnap = captureTurnBossSnap();
@@ -3468,8 +3468,8 @@ function resolveSpeedOrderedBattleTurn(
           partyMembers[activeIndex]?.uid === endActive.uid &&
           (partyMembers[activeIndex]?.hp ?? 0) > 0
         ) {
-          const eotPassive = triggerUnitPassives({
-            state: buildPassiveState(),
+          const eotInput = buildPassiveState(); const eotPassive = triggerUnitPassives({
+            state: eotInput,
             ownerSide: 'player',
             ownerIndex: activeIndex,
             trigger: 'on_turn_end',
@@ -3481,7 +3481,7 @@ function resolveSpeedOrderedBattleTurn(
             if (over !== null) {
               return over;
             }
-          }
+          } else if (eotPassive !== eotInput && bossState != null && playerEotBossSnap !== null) { runBossPostAction(playerEotBossSnap); }
         }
 
         if (
@@ -3692,17 +3692,17 @@ function resolveSpeedOrderedBattleTurn(
           damageTaken = echoRes.damageTaken;
           creaturesLost = echoRes.creaturesLost;
 
-          let effectiveEchoBroken = echoRes.brokenTargetIndices;
-          const prevActiveIdxEot = activeIndex;
           if (echoRes.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
             const over = promoteReplacementOrGameover(endEnemy.speciesId);
             if (over !== null) {
               return over;
             }
-            effectiveEchoBroken = Array.from(
-              new Set(echoRes.brokenTargetIndices.map((idx) => (idx === prevActiveIdxEot ? activeIndex : idx))),
-            );
             if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; } }
+          const effectiveEchoBroken = resolveEffectiveBossUltBrokenIndices(
+            echoRes.brokenTargetIndices,
+            partyMembers,
+            activeIndex,
+          );
 
           if (effectiveEchoBroken.length > 0 && (enemies[i]?.hp ?? 0) > 0) {
             const echoBreak = triggerHitAndBreakPassives({
@@ -4141,9 +4141,9 @@ export function handleBattleSwitch(
             ...state,
             tick: nextTick,
             rngState,
-            codex,
             phase: 'gameover',
             party: { ...state.party, members: partyMembers, activeIndex },
+            codex,
             battle: null,
             stats: {
               ...state.stats,
@@ -4839,35 +4839,154 @@ function healLivingPartyByBp(
   };
 }
 
+function compactRelicList(
+  relics: readonly RelicInstance[] | null | undefined,
+): readonly RelicInstance[] {
+  if (!Array.isArray(relics)) {
+    return [];
+  }
+  let needsCompact = false;
+  const probeSeen = new Set<string>();
+  for (let i = 0; i < relics.length; i += 1) {
+    if (!(i in relics)) {
+      needsCompact = true;
+      break;
+    }
+    const entry = relics[i];
+    if (
+      entry == null ||
+      typeof entry !== 'object' ||
+      Array.isArray(entry) ||
+      typeof entry.id !== 'string'
+    ) {
+      needsCompact = true;
+      break;
+    }
+    const trimmed = entry.id.trim();
+    if (
+      trimmed.length === 0 ||
+      isUnsafeAffixKey(trimmed) ||
+      entry.id !== trimmed ||
+      probeSeen.has(trimmed)
+    ) {
+      needsCompact = true;
+      break;
+    }
+    probeSeen.add(trimmed);
+  }
+  if (!needsCompact) {
+    return relics;
+  }
+  const compacted: RelicInstance[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < relics.length; i += 1) {
+    if (i in relics) {
+      const entry = relics[i];
+      if (
+        entry != null &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        typeof entry.id === 'string'
+      ) {
+        const trimmed = entry.id.trim();
+        if (trimmed.length > 0 && !isUnsafeAffixKey(trimmed) && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          compacted.push(entry.id === trimmed ? entry : { ...entry, id: trimmed });
+        }
+      }
+    }
+  }
+  return compacted;
+}
+
+function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefined {
+  if (content === undefined || !Array.isArray(content.relics)) {
+    return content;
+  }
+  const raw = content.relics;
+  let needsCompact = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (!(i in raw)) {
+      needsCompact = true;
+      break;
+    }
+    const r = raw[i];
+    if (r == null || typeof r !== 'object' || Array.isArray(r) || typeof r.id !== 'string') {
+      needsCompact = true;
+      break;
+    }
+    const trimmed = r.id.trim();
+    if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || r.id !== trimmed) {
+      needsCompact = true;
+      break;
+    }
+  }
+  if (!needsCompact) {
+    return content;
+  }
+  const cleanRelics: RelicDef[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (i in raw) {
+      const r = raw[i];
+      if (r != null && typeof r === 'object' && !Array.isArray(r) && typeof r.id === 'string') {
+        const trimmed = r.id.trim();
+        if (trimmed.length > 0 && !isUnsafeAffixKey(trimmed)) {
+          cleanRelics.push(r.id === trimmed ? r : { ...r, id: trimmed });
+        }
+      }
+    }
+  }
+  return { ...content, relics: cleanRelics };
+}
+
 function selectBossTrophyRelicCandidates(
   relics: readonly RelicInstance[],
   content?: ContentPack,
 ): readonly string[] {
-  if (content === undefined || content.relics.length === 0) {
+  if (content === undefined || !Array.isArray(content.relics) || content.relics.length === 0) {
     return [];
   }
-  const heldIds = new Set((Array.isArray(relics) ? relics : []).filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id));
-  const seen = new Set<string>();
-  const unowned: RelicDef[] = [];
+  const safeRelics = compactRelicList(relics);
+  const heldIds = new Set(safeRelics.map((relic) => relic.id.trim()));
+  const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
-    const trimmed = relic.id.trim();
-    if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || heldIds.has(trimmed) || seen.has(trimmed)) {
+    if (
+      relic == null ||
+      typeof relic !== 'object' ||
+      Array.isArray(relic) ||
+      typeof relic.id !== 'string'
+    ) {
       continue;
     }
-    seen.add(trimmed);
-    unowned.push(relic);
+    const trimmed = relic.id.trim();
+    if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || heldIds.has(trimmed)) {
+      continue;
+    }
+    rawEntries.push({ id: trimmed, rarity: relic.rarity });
   }
-  const rareIds = unowned
-    .filter((relic) => relic.rarity === 'rare')
-    .map((relic) => relic.id.trim())
-    .sort(compareCodeUnits);
+  if (rawEntries.length === 0) {
+    return [];
+  }
+  rawEntries.sort((a, b) => {
+    const idCmp = compareCodeUnits(a.id, b.id);
+    if (idCmp !== 0) {
+      return idCmp;
+    }
+    return eliteTrialRelicRarityRank(b.rarity) - eliteTrialRelicRarityRank(a.rarity);
+  });
+  const unowned: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
+  let lastId = '';
+  for (const entry of rawEntries) {
+    if (entry.id !== lastId) {
+      lastId = entry.id;
+      unowned.push(entry);
+    }
+  }
+  const rareIds = unowned.filter((relic) => relic.rarity === 'rare').map((relic) => relic.id);
   if (rareIds.length > 0) {
     return rareIds;
   }
-  return unowned
-    .filter((relic) => relic.rarity === 'uncommon')
-    .map((relic) => relic.id.trim())
-    .sort(compareCodeUnits);
+  return unowned.filter((relic) => relic.rarity === 'uncommon').map((relic) => relic.id);
 }
 
 interface ResolveBossVictoryRewardsParams {
@@ -4901,10 +5020,14 @@ interface ResolveBossVictoryRewardsResult {
 export function resolveBossVictoryRewards(
   params: ResolveBossVictoryRewardsParams,
 ): ResolveBossVictoryRewardsResult {
+  const safeContent = sanitizeRelicContentPack(params.content);
   let party = params.party;
-  let relics: readonly RelicInstance[] = Array.isArray(params.relics) ? params.relics.filter((r): r is RelicInstance => r != null) : [];
+  let relics = compactRelicList(params.relics);
   let rngState = params.rngState;
-  let floorHostility = params.floorHostility;
+  const safeHostility = Number.isFinite(params.floorHostility)
+    ? Math.max(0, Math.min(1_000_000, Math.floor(params.floorHostility)))
+    : 0;
+  let floorHostility = safeHostility;
   let dungeon = params.dungeon;
   let partyHealAmount = params.standardHealAmount;
   let relicRewardGranted = false;
@@ -4917,14 +5040,14 @@ export function resolveBossVictoryRewards(
     floorHostility = Math.max(0, floorHostility - BOSS_TROPHY_HOSTILITY_RELIEF);
 
     if (params.battleRewardMode !== true) {
-      const candidates = selectBossTrophyRelicCandidates(relics, params.content);
+      const candidates = selectBossTrophyRelicCandidates(relics, safeContent);
       if (candidates.length > 0) {
         const draw = nextUint32(rngState);
         rngState = draw.state;
         const chosenId = candidates[draw.value % candidates.length];
         if (chosenId !== undefined) {
           relics = [
-            ...(Array.isArray(relics) ? relics.filter((r): r is RelicInstance => r != null) : []),
+            ...relics,
             {
               id: chosenId,
               active: true,
@@ -4933,10 +5056,10 @@ export function resolveBossVictoryRewards(
               triggeredCount: 0,
             },
           ];
-          party = applyRelicPickupMaxHpMod(party, chosenId, params.content);
+          party = applyRelicPickupMaxHpMod(party, chosenId, safeContent);
           relicRewardGranted = true;
           awardedRelicId = chosenId;
-          const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content, params.relicSynergyMode);
+          const nextRelicProfile = computeRelicCombatProfile(relics, party, safeContent, params.relicSynergyMode);
           const usedSightAltars =
             params.altarMode === true && Array.isArray(dungeon.altars)
               ? dungeon.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
@@ -5162,13 +5285,19 @@ function selectEliteTrialRareRelicId(
   relics: readonly RelicInstance[],
   content?: ContentPack,
 ): string | undefined {
-  if (content === undefined || content.relics.length === 0) {
+  if (content === undefined || !Array.isArray(content.relics) || content.relics.length === 0) {
     return undefined;
   }
-  const heldIds = new Set((Array.isArray(relics) ? relics : []).filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id.trim()));
+  const safeRelics = compactRelicList(relics);
+  const heldIds = new Set(safeRelics.map((relic) => relic.id.trim()));
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
-    if (typeof relic.id !== 'string') {
+    if (
+      relic == null ||
+      typeof relic !== 'object' ||
+      Array.isArray(relic) ||
+      typeof relic.id !== 'string'
+    ) {
       continue;
     }
     const trimmed = relic.id.trim();
@@ -5239,13 +5368,18 @@ export interface ResolveEliteTrialVictoryRewardsResult {
 export function resolveEliteTrialVictoryRewards(
   params: ResolveEliteTrialVictoryRewardsParams,
 ): ResolveEliteTrialVictoryRewardsResult {
+  const safeContent = sanitizeRelicContentPack(params.content);
+  const safeHostility = Number.isFinite(params.floorHostility)
+    ? Math.max(0, Math.min(1_000_000, Math.floor(params.floorHostility)))
+    : 0;
+  let relics = compactRelicList(params.relics);
   const trialId = params.battle.eliteTrialId;
   if (typeof trialId !== 'string' || trialId.trim().length === 0) {
     return {
       dungeon: params.dungeon,
       party: params.party,
-      relics: Array.isArray(params.relics) ? params.relics.filter((r): r is RelicInstance => r != null) : [],
-      floorHostility: params.floorHostility,
+      relics,
+      floorHostility: safeHostility,
     };
   }
   const matchedNode = (Array.isArray(params.dungeon?.eliteTrials) ? params.dungeon.eliteTrials : []).find((t) => t != null && t.id === trialId);
@@ -5255,8 +5389,7 @@ export function resolveEliteTrialVictoryRewards(
 
   let dungeon = markEliteTrialResolved(params.dungeon, trialId);
   let party = params.party;
-  let relics: readonly RelicInstance[] = Array.isArray(params.relics) ? params.relics.filter((r): r is RelicInstance => r != null) : [];
-  let floorHostility = params.floorHostility;
+  let floorHostility = safeHostility;
 
   if (kind === undefined || rewardKind === undefined) {
     return { dungeon, party, relics, floorHostility };
@@ -5292,12 +5425,12 @@ export function resolveEliteTrialVictoryRewards(
       params.floor,
       trialId,
       relics,
-      params.content,
+      safeContent,
     );
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       relics = [
-        ...(Array.isArray(relics) ? relics.filter((r): r is RelicInstance => r != null) : []),
+        ...relics,
         {
           id: chosenId,
           active: true,
@@ -5306,8 +5439,8 @@ export function resolveEliteTrialVictoryRewards(
           triggeredCount: 0,
         },
       ];
-      party = applyRelicPickupMaxHpMod(party, chosenId, params.content);
-      const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
+      party = applyRelicPickupMaxHpMod(party, chosenId, safeContent);
+      const nextRelicProfile = computeRelicCombatProfile(relics, party, safeContent);
       const usedSightAltars =
         params.altarMode === true && Array.isArray(dungeon.altars)
           ? dungeon.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
@@ -5344,6 +5477,56 @@ export function resolveEliteTrialVictoryRewards(
   });
 
   return { dungeon, party, relics, floorHostility };
+}
+
+function resolveEffectiveBossUltBrokenIndices(
+  brokenTargetIndices: readonly number[],
+  partyMembers: readonly CreatureInstance[],
+  activeIndex: number,
+  alreadyBrokenUids?: Set<string>,
+): readonly number[] {
+  if (brokenTargetIndices.length === 0 || partyMembers.length === 0) {
+    return [];
+  }
+  const activeLiving =
+    Number.isInteger(activeIndex) &&
+    activeIndex >= 0 &&
+    activeIndex < partyMembers.length &&
+    (partyMembers[activeIndex]?.hp ?? 0) > 0
+      ? activeIndex
+      : partyMembers.findIndex(
+          (member) => member != null && Number.isFinite(member.hp) && member.hp > 0,
+        );
+  const deduped: number[] = [];
+  const seenIndices = new Set<number>();
+  const seenUids = new Set<string>();
+  for (const rawIdx of brokenTargetIndices) {
+    if (!Number.isInteger(rawIdx) || rawIdx < 0 || rawIdx >= partyMembers.length) {
+      continue;
+    }
+    const rawUnit = partyMembers[rawIdx];
+    const resolvedIdx =
+      rawUnit != null && Number.isFinite(rawUnit.hp) && rawUnit.hp > 0 ? rawIdx : activeLiving;
+    if (resolvedIdx < 0 || resolvedIdx >= partyMembers.length) {
+      continue;
+    }
+    const resolvedUnit = partyMembers[resolvedIdx];
+    if (resolvedUnit == null || !Number.isFinite(resolvedUnit.hp) || resolvedUnit.hp <= 0) {
+      continue;
+    }
+    if (
+      seenIndices.has(resolvedIdx) ||
+      seenUids.has(resolvedUnit.uid) ||
+      alreadyBrokenUids?.has(resolvedUnit.uid) === true
+    ) {
+      continue;
+    }
+    seenIndices.add(resolvedIdx);
+    seenUids.add(resolvedUnit.uid);
+    alreadyBrokenUids?.add(resolvedUnit.uid);
+    deduped.push(resolvedIdx);
+  }
+  return deduped;
 }
 
 function hasNonBlankEnemyUid(uid: unknown): uid is string {

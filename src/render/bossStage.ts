@@ -54,6 +54,10 @@ export interface BossHudLayout {
   readonly barHeight: number; readonly chargeHeight: number;
   readonly chargeStripY: number; readonly totalHeightWithCharge: number;
 }
+export interface BossHudHpTrail {
+  readonly hp: number;
+  readonly tone?: 'hit' | 'corrode';
+}
 export interface BossStageDirectorOptions { readonly reducedMotion?: boolean; readonly reducedStimulus?: boolean }
 
 // --- 2. Responsive Layout (`1280×720` & `1024×640`) & Boss Presentation Catalog ---
@@ -643,6 +647,7 @@ function resolveStatusPillLabel(st: BossStageStatusView, normalizedId: string): 
     case 'echo': return '鸣';
     case 'pending_echo': return '余响';
     case 'ember': return '烬';
+    case 'weakness': return '虚弱';
     default: return normalizedId;
   }
 }
@@ -656,6 +661,7 @@ function resolveStatusPillTone(statusId: string): string {
     case 'echo':
     case 'pending_echo': return CLAN_COLORS.echo;
     case 'ember': return CLAN_COLORS.ember;
+    case 'weakness': return PALETTE.weaknessViolet;
     default: return PALETTE.amberBright;
   }
 }
@@ -777,7 +783,7 @@ const strCache = {
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
   ultName: '', rem: -1, pow: -1, powTgtRow: '', chgL: '', chgCompactL: '', chgShortL: '', rawTgt: null as string | null, tgtT: '',
   rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制', intUltraCompactT: '打断：按机制反制',
-  entArch: '', entTag: '', entWarn: '',
+  entArch: null as string | null, entTag: '', entWarn: '',
 };
 
 const COMPACT_ALREADY_WEAK_RE = /蓄力期再施弱即破[(（]已有(\d+)层[)）]/g;
@@ -813,6 +819,7 @@ function stripDeadClearAddsClause(label: string): string {
 
 export function drawBossHudBar(
   ctx: CanvasRenderingContext2D, view: BossStageHudView, timeSec: number, reducedMotion: boolean, viewportWidth: number = VIEWPORT.width,
+  trail?: BossHudHpTrail,
 ): void {
   if (
     !hasBasicCanvasContext(ctx) ||
@@ -823,7 +830,8 @@ export function drawBossHudBar(
   }
   const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
   const layout = computeBossHudLayoutInto(viewportWidth, HUD_LAYOUT_SCRATCH);
-  const maxHp = Math.max(1, nonNegInt(view.maxHp, 1)); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
+  const rawMaxHp = nonNegInt(view.maxHp, 0);
+  const maxHp = Math.max(1, rawMaxHp || 1); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
   const isResolved = hp <= 0 || view.resolvedOutcome !== undefined;
   const isPacted = view.resolvedOutcome === 'pacted';
   const resolvedBadgeText = isPacted ? '已结契' : '已伏诛';
@@ -895,49 +903,62 @@ export function drawBossHudBar(
     const counterW = isResolved ? 0 : measurePx(ctx, FONT_SANS_12_B, counterTag, 12) + 12;
     const nmW = strCache.nmL.length > 0 ? measurePx(ctx, FONT_SERIF_14, strCache.nmL, 14) : 0;
     const phW = strCache.phT.length > 0 ? measurePx(ctx, FONT_SANS_12_M, strCache.phT, 12) : 0;
+    const hasRegularIntent = !isResolved && !hasCharge && strCache.inT.length > 0;
+    const idealIntentW = hasRegularIntent
+      ? Math.min(168, Math.max(52, measurePx(ctx, FONT_SANS_12_M, strCache.inT, 12) + 14))
+      : 0;
+    const minIntentW = hasRegularIntent ? Math.min(idealIntentW, 84) : 0;
+    const minLeftFloor = nmW > 0 ? Math.min(nmW, 72) : 0;
     if (!isResolved) {
       if (enrage > 0) {
         const cw = Math.min(72, measurePx(ctx, FONT_SANS_12_B, strCache.enT, 12) + 12);
         drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, PALETTE.dangerCoral, null, strCache.enT, PALETTE.textOnAmber, FONT_SANS_12_B, false); rightX -= cw + 6;
       }
+      let statusOverflowed = false;
       if (Array.isArray(view.statuses) && view.statuses.length > 0) {
         const baseLeftReserve = Math.min(184, Math.max(132, Math.min(nmW, 148) + (phW > 0 ? Math.min(phW, 48) + 6 : 0)));
         const narrowCap = Math.floor(Math.max(0, contentRight - leftX - counterW) * 0.62);
-        const minStatusLeft = leftX + counterW + Math.min(baseLeftReserve, narrowCap);
+        const minStatusLeft = hasRegularIntent
+          ? leftX + counterW + 12 + minIntentW + minLeftFloor + 5
+          : leftX + counterW + Math.min(baseLeftReserve, narrowCap);
         let validCount = 0;
         let candCount = 0;
-        for (let i = 0; i < view.statuses.length; i += 1) {
-          const st = view.statuses[i];
-          if (!st || typeof st !== 'object' || typeof st.stacks !== 'number' || !Number.isFinite(st.stacks)) continue;
-          const stacks = Math.floor(st.stacks);
-          if (stacks <= 0) continue;
-          const id = trimStr(st.id);
-          const label = resolveStatusPillLabel(st, id);
-          if (label.length === 0) continue;
-          if (candCount < 3) {
-            let text: string;
-            if (
-              STATUS_DRAW_BASE_LABELS[candCount] === label &&
-              STATUS_DRAW_STACKS[candCount] === stacks &&
-              STATUS_DRAW_LABELS[candCount]!.length > 0
-            ) {
-              text = STATUS_DRAW_LABELS[candCount]!;
-            } else {
-              text = `${label}×${stacks}`;
-              STATUS_DRAW_BASE_LABELS[candCount] = label;
-              STATUS_DRAW_STACKS[candCount] = stacks;
-              STATUS_DRAW_LABELS[candCount] = text;
+        for (let pass = 0; pass < 2; pass += 1) {
+          for (let i = 0; i < view.statuses.length; i += 1) {
+            const st = view.statuses[i];
+            if (!st || typeof st !== 'object' || typeof st.stacks !== 'number' || !Number.isFinite(st.stacks)) continue;
+            const stacks = Math.floor(st.stacks);
+            if (stacks <= 0) continue;
+            const id = trimStr(st.id);
+            const isPriorityStatus = id === 'vulnerable' || id === 'charge_lock';
+            if (pass === 0 ? !isPriorityStatus : isPriorityStatus) continue;
+            const label = resolveStatusPillLabel(st, id);
+            if (label.length === 0) continue;
+            if (candCount < 3) {
+              let text: string;
+              if (
+                STATUS_DRAW_BASE_LABELS[candCount] === label &&
+                STATUS_DRAW_STACKS[candCount] === stacks &&
+                STATUS_DRAW_LABELS[candCount]!.length > 0
+              ) {
+                text = STATUS_DRAW_LABELS[candCount]!;
+              } else {
+                text = `${label}×${stacks}`;
+                STATUS_DRAW_BASE_LABELS[candCount] = label;
+                STATUS_DRAW_STACKS[candCount] = stacks;
+                STATUS_DRAW_LABELS[candCount] = text;
+              }
+              if (STATUS_DRAW_IDS[candCount] !== id || STATUS_DRAW_TONES[candCount]!.length === 0) {
+                STATUS_DRAW_IDS[candCount] = id;
+                STATUS_DRAW_TONES[candCount] = resolveStatusPillTone(id);
+                STATUS_DRAW_DEBUFF[candCount] = isDebuffStatusId(id) ? 1 : 0;
+              }
+              const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
+              STATUS_DRAW_WIDTHS[candCount] = cw;
+              candCount += 1;
             }
-            if (STATUS_DRAW_IDS[candCount] !== id || STATUS_DRAW_TONES[candCount]!.length === 0) {
-              STATUS_DRAW_IDS[candCount] = id;
-              STATUS_DRAW_TONES[candCount] = resolveStatusPillTone(id);
-              STATUS_DRAW_DEBUFF[candCount] = isDebuffStatusId(id) ? 1 : 0;
-            }
-            const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
-            STATUS_DRAW_WIDTHS[candCount] = cw;
-            candCount += 1;
+            validCount += 1;
           }
-          validCount += 1;
         }
         if (validCount > 0) {
           let drawCount = 0;
@@ -970,6 +991,7 @@ export function drawBossHudBar(
             }
           }
           if (overflowCount > 0) {
+            statusOverflowed = true;
             drawPill(
               ctx, rightX - overflowW, row1Y - 9, overflowW, 18,
               CHIP_BG, PALETTE.borderStrong, overflowText, PALETTE.textPrimary, FONT_SANS_12_B, true, false,
@@ -988,14 +1010,39 @@ export function drawBossHudBar(
           }
         }
       }
-      if (!hasCharge && strCache.inT.length > 0) {
-        const cw = Math.min(168, Math.max(52, measurePx(ctx, FONT_SANS_12_M, strCache.inT, 12) + 14));
-        if (rightX - cw >= leftX + counterW + 170) { drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, PALETTE.borderStrong, strCache.inT, PALETTE.textSecondary, FONT_SANS_12_M, true); rightX -= cw + 6; }
+      if (hasRegularIntent) {
+        const sharedAvail = rightX - leftX - counterW - 12;
+        const comfortNmW = Math.min(nmW, 180);
+        const fullLeftNeed = comfortNmW + (comfortNmW > 0 && phW > 0 ? 6 + phW : phW);
+        const minFloorIntentW = Math.min(idealIntentW, 52);
+        const preferredIntentMin = Math.min(idealIntentW, 96);
+        const maxIntentAllowed = sharedAvail - minLeftFloor;
+        if (maxIntentAllowed >= minFloorIntentW) {
+          let cw = idealIntentW;
+          if (sharedAvail < fullLeftNeed + cw) {
+            const availKeepingFullLeft = sharedAvail - fullLeftNeed;
+            if (availKeepingFullLeft >= preferredIntentMin) {
+              cw = availKeepingFullLeft;
+            } else if (availKeepingFullLeft < 0 || statusOverflowed) {
+              cw = Math.min(idealIntentW, maxIntentAllowed);
+            } else {
+              cw = sharedAvail - preferredIntentMin >= minLeftFloor ? preferredIntentMin : maxIntentAllowed;
+            }
+          }
+          cw = clamp(Math.floor(cw), minFloorIntentW, idealIntentW);
+          if (rightX - cw - 6 >= leftX + counterW + 6 + minLeftFloor) {
+            drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, PALETTE.borderStrong, strCache.inT, PALETTE.textSecondary, FONT_SANS_12_M, true);
+            rightX -= cw + 6;
+          }
+        }
       }
     }
     const maxLeftEnd = isResolved ? rightX : rightX - counterW - 6; const availLeft = maxLeftEnd - leftX;
     if (nmW > 0 && availLeft > 20) {
-      const drawW = Math.min(nmW, phW > 0 && availLeft > 110 ? Math.max(Math.floor(availLeft * 0.62), availLeft - phW - 6) : availLeft);
+      const nmBudget = phW > 0 && availLeft > 110
+        ? Math.max(Math.floor(availLeft * 0.62), availLeft - Math.max(phW, 36) - 6)
+        : nmW;
+      const drawW = Math.min(nmW, nmBudget, availLeft);
       if (drawW > 16) {
         drawText(ctx, FONT_SERIF_14, strCache.nmL, leftX, row1Y + 0.5, isResolved ? PALETTE.textSecondary : sel ? PALETTE.amberBright : PALETTE.textPrimary, 'left', 2.4, drawW);
         leftX += drawW + 6;
@@ -1020,9 +1067,26 @@ export function drawBossHudBar(
     ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(barX, barY, barW, barH);
 
     const hpPx = displayHp > 0 ? Math.max(1, Math.round(barW * clamp(displayHp / maxHp, 0, 1))) : 0;
+    if (!reducedMotion && !isPacted && trail != null && Number.isFinite(trail.hp) && trail.hp > displayHp && rawMaxHp > 0) {
+      const trailPx = Math.min(barW, Math.max(displayHp < maxHp ? hpPx + 1 : hpPx, Math.round(barW * clamp(trail.hp / maxHp, 0, 1))));
+      if (trailPx > hpPx) {
+        ctx.fillStyle = trail.tone === 'corrode' ? PALETTE.jadeBright : PALETTE.textPrimary;
+        ctx.fillRect(barX + hpPx, barY, trailPx - hpPx, barH);
+      }
+    }
     if (hpPx > 0) {
-      ctx.fillStyle = isPhase3Climax ? PALETTE.dangerCoral : PALETTE.foeOchre;
-      ctx.fillRect(barX, barY, hpPx, barH);
+      ctx.save();
+      try {
+        if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+          ctx.beginPath();
+          ctx.rect(barX, barY, hpPx, barH);
+          ctx.clip();
+        }
+        ctx.fillStyle = isPhase3Climax ? PALETTE.dangerCoral : PALETTE.foeOchre;
+        ctx.fillRect(barX, barY, hpPx, barH);
+      } finally {
+        ctx.restore();
+      }
     }
     if (shield > 0) {
       const natW = Math.max(2, Math.round(barW * clamp(shield / maxHp, 0, 1)));

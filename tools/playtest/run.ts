@@ -1632,6 +1632,19 @@ export function formatEnvironmentLine(env: PlaytestEnvironmentInfo): string {
   return `Environment: git=${env.gitSha} | chrome=${env.chromeVersion} | renderer=${env.rendererMode}${lowHzTag} (gpuDisabled=${String(env.gpuDisabled)}${measuredPart}) | viewport=${env.viewport}@${env.devicePixelRatio}x${warningPart}`;
 }
 
+export function formatCampaignSuiteHeaderLines(
+  env: PlaytestEnvironmentInfo,
+  perfComparabilityNotes?: readonly string[],
+): readonly string[] {
+  const lines: string[] = [formatEnvironmentLine(env)];
+  if (perfComparabilityNotes && perfComparabilityNotes.length > 0) {
+    for (const note of perfComparabilityNotes) {
+      lines.push(`PerfNote: ${note}`);
+    }
+  }
+  return lines;
+}
+
 function printCampaignHumanReport(report: CampaignReport): void {
   console.log('\n=========== NIGHTCODEX BASE CAMP PERSISTENT CAMPAIGN ===========');
   console.log(
@@ -2046,11 +2059,11 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(jsonPayload, null, 2));
       } else {
         if (campaigns.length > 1) {
-          console.log(formatEnvironmentLine(campaignEnv));
-          if (campaignPerfComparabilityNotes.length > 0) {
-            for (const note of campaignPerfComparabilityNotes) {
-              console.log(`PerfNote: ${note}`);
-            }
+          for (const line of formatCampaignSuiteHeaderLines(
+            campaignEnv,
+            campaignPerfComparabilityNotes,
+          )) {
+            console.log(line);
           }
         }
         for (const campReport of campaigns) {

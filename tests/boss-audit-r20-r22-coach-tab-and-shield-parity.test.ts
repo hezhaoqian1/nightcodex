@@ -1556,14 +1556,17 @@ describe('Commit 32 (R20 #2/#3/#5, R21 #2, R22 #3): Boss Tactical Coach cyclic [
       assertCleanCoachCopy(hManual!.stepTag, hManual!.text, '5a P1 manualTargetOnBoss back-strip');
       generatedCopies.push({ label: '5a-p1-backstrip', stepTag: hManual!.stepTag, text: hManual!.text });
 
-      // Negative control A: auto-target (hasManualTargetSelection=false) -> MUST NOT recommend 越排破壁!
+      // [R112-4] Control A: unlocked front Boss (hasManualTargetSelection=false) -> guides single-press [Tab] lock before casting 越排破壁 (highlightAction=null)!
       const hAuto = resolveBossBattleTacticalHint(fix.state, fix.vm, customPack, false);
       expect(hAuto).not.toBeNull();
       expect(hAuto!.stepTag).toBe('镇守破盾');
       expect(hAuto!.highlightAction).toBeNull();
-      expect(hAuto!.text).not.toContain('越排破壁');
+      expect(hAuto!.text).toContain('先按 [Tab] 锁定镇守');
+      expect(hAuto!.text).not.toContain('连按 [Tab]');
+      expect(hAuto!.text).toContain('越排破壁');
+      assertCleanCoachCopy(hAuto!.stepTag, hAuto!.text, '5a P1 unlocked front boss back-strip Tab lock');
 
-      // Negative control B: targeting back add (selectedTargetIndex=1, hasManualTargetSelection=true) -> manualTargetOnBoss=false!
+      // [R112-4] Control B: targeting back add (selectedTargetIndex=1, hasManualTargetSelection=true) -> guides [Tab] retarget back to Boss before casting 越排破壁 (highlightAction=null)!
       const vmOnAdd = projectRunStateToViewModel(fix.state, {
         content: customPack,
         selectedTargetIndex: 1,
@@ -1571,7 +1574,19 @@ describe('Commit 32 (R20 #2/#3/#5, R21 #2, R22 #3): Boss Tactical Coach cyclic [
       const hOnAdd = resolveBossBattleTacticalHint(fix.state, vmOnAdd, customPack, true);
       expect(hOnAdd).not.toBeNull();
       expect(hOnAdd!.highlightAction).toBeNull();
-      expect(hOnAdd!.text).not.toContain('越排破壁');
+      expect(hOnAdd!.text).toContain('先按 [Tab] 切回镇守');
+      expect(hOnAdd!.text).toContain('越排破壁');
+      assertCleanCoachCopy(hOnAdd!.stepTag, hOnAdd!.text, '5a P1 off-target add back-strip Tab retarget');
+
+      // Negative control C: bindingView === null -> fail-closed (MUST NOT recommend 越排破壁!)
+      const vmNullBinding: UiViewModel = {
+        ...fix.vm,
+        battle: fix.vm.battle ? { ...fix.vm.battle, binding: null } : null,
+      };
+      const hNullBinding = resolveBossBattleTacticalHint(fix.state, vmNullBinding, customPack, false);
+      expect(hNullBinding).not.toBeNull();
+      expect(hNullBinding!.highlightAction).toBeNull();
+      expect(hNullBinding!.text).not.toContain('越排破壁');
     });
   });
 

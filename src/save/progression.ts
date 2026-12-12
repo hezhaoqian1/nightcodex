@@ -177,6 +177,41 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isNonArrayObject<T>(value: T): value is NonNullable<T> & object {
+  return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
+}
+
+function resolveSafePack(content: ContentPack | undefined): ContentPack {
+  return isNonArrayObject(content) ? content : CONTENT_PACK;
+}
+
+function collectSafePackIds(items: unknown): Set<string> {
+  const ids = new Set<string>();
+  if (!Array.isArray(items)) {
+    return ids;
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    if (!(i in items)) {
+      continue;
+    }
+    const item: unknown = items[i];
+    if (isRecordObject(item)) {
+      const id = item['id'];
+      if (typeof id === 'string' && id.trim().length > 0) {
+        ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function countSafePackSpecies(pack: ContentPack): number {
+  if (pack === CONTENT_PACK) {
+    return pack.species.length;
+  }
+  return collectSafePackIds(pack.species).size;
+}
+
 function canonicalizeSafeIdList(
   existing: readonly string[],
   added?: readonly string[],
@@ -405,13 +440,17 @@ export function mergeCodexMonotonic(
 }
 
 export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly string[] {
-  const pack = content ?? CONTENT_PACK;
-  const knownSpeciesIds = new Set(pack.species.map((s) => s.id));
+  const pack = resolveSafePack(content);
+  const knownSpeciesIds = collectSafePackIds(pack.species);
   const hasSpeciesCatalog = knownSpeciesIds.size > 0;
 
-  const pickFrom = (candidates: readonly string[]): string[] => {
+  const pickFrom = (candidates: readonly unknown[]): string[] => {
     const picked: string[] = [];
-    for (const raw of candidates) {
+    for (let i = 0; i < candidates.length; i += 1) {
+      if (!(i in candidates)) {
+        continue;
+      }
+      const raw = candidates[i];
       if (typeof raw !== 'string') {
         continue;
       }
@@ -432,7 +471,7 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
     return picked;
   };
 
-  if (pack.defaultStarterSpeciesIds !== undefined && pack.defaultStarterSpeciesIds.length > 0) {
+  if (Array.isArray(pack.defaultStarterSpeciesIds) && pack.defaultStarterSpeciesIds.length > 0) {
     const fromPack = pickFrom(pack.defaultStarterSpeciesIds);
     if (fromPack.length > 0) {
       return fromPack;
@@ -445,7 +484,7 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
   }
 
   if (hasSpeciesCatalog) {
-    const sortedSpeciesIds = pack.species.map((s) => s.id).sort(compareCodeUnits);
+    const sortedSpeciesIds = Array.from(knownSpeciesIds).sort(compareCodeUnits);
     const fromSpecies = pickFrom(sortedSpeciesIds);
     if (fromSpecies.length > 0) {
       return fromSpecies;
@@ -455,16 +494,20 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
 }
 
 export function resolvePackDifficulties(content?: ContentPack): readonly DifficultyDef[] {
-  const pack = content ?? CONTENT_PACK;
+  const pack = resolveSafePack(content);
   const rawList =
-    pack.difficulties !== undefined && pack.difficulties.length > 0
+    Array.isArray(pack.difficulties) && pack.difficulties.length > 0
       ? pack.difficulties
       : DEFAULT_DIFFICULTIES;
 
   const seen = new Set<string>();
   const deduped: DifficultyDef[] = [];
-  for (const diff of rawList) {
-    if (!isValidTrimmedId(diff.id) || seen.has(diff.id)) {
+  for (let i = 0; i < rawList.length; i += 1) {
+    if (!(i in rawList)) {
+      continue;
+    }
+    const diff = rawList[i];
+    if (!isNonArrayObject(diff) || !isValidTrimmedId(diff.id) || seen.has(diff.id)) {
       continue;
     }
     seen.add(diff.id);
@@ -492,13 +535,23 @@ export function resolvePackDifficulties(content?: ContentPack): readonly Difficu
 }
 
 export function resolvePackUnlockRules(content?: ContentPack): readonly UnlockRuleDef[] {
-  const pack = content ?? CONTENT_PACK;
-  const rawRules = pack.unlockRules !== undefined ? pack.unlockRules : DEFAULT_UNLOCK_RULES;
+  const pack = resolveSafePack(content);
+  const rawRules = Array.isArray(pack.unlockRules) ? pack.unlockRules : DEFAULT_UNLOCK_RULES;
 
   const seen = new Set<string>();
   const deduped: UnlockRuleDef[] = [];
-  for (const rule of rawRules) {
-    if (!isValidTrimmedId(rule.id) || seen.has(rule.id)) {
+  for (let i = 0; i < rawRules.length; i += 1) {
+    if (!(i in rawRules)) {
+      continue;
+    }
+    const rule = rawRules[i];
+    if (
+      !isNonArrayObject(rule) ||
+      !isValidTrimmedId(rule.id) ||
+      !isNonArrayObject(rule.condition) ||
+      !isNonArrayObject(rule.reward) ||
+      seen.has(rule.id)
+    ) {
       continue;
     }
     seen.add(rule.id);
@@ -522,7 +575,7 @@ export function evaluateMetaProgress(
   meta: MetaProgress | null,
   content?: ContentPack,
 ): MetaEvaluationResult {
-  const pack = content ?? CONTENT_PACK;
+  const pack = resolveSafePack(content);
   const knownSpeciesById = new Map<string, SpeciesDef>();
   const clanTotalCount: Record<Clan, number> = {
     corrode: 0,
@@ -530,15 +583,22 @@ export function evaluateMetaProgress(
     echo: 0,
     ember: 0,
   };
-  for (const sp of pack.species) {
-    if (!isValidTrimmedId(sp.id) || knownSpeciesById.has(sp.id)) {
+  const speciesList: readonly SpeciesDef[] = Array.isArray(pack.species) ? pack.species : [];
+  for (let i = 0; i < speciesList.length; i += 1) {
+    if (!(i in speciesList)) {
+      continue;
+    }
+    const sp = speciesList[i];
+    if (!isNonArrayObject(sp) || !isValidTrimmedId(sp.id) || knownSpeciesById.has(sp.id)) {
       continue;
     }
     knownSpeciesById.set(sp.id, sp);
-    clanTotalCount[sp.clan] += 1;
+    if (Object.prototype.hasOwnProperty.call(clanTotalCount, sp.clan)) {
+      clanTotalCount[sp.clan] += 1;
+    }
   }
 
-  const knownRelicIds = new Set(pack.relics.map((r) => r.id));
+  const knownRelicIds = collectSafePackIds(pack.relics);
   const difficulties = resolvePackDifficulties(pack);
   const knownDifficultyIds = new Set(difficulties.map((d) => d.id));
 
@@ -575,7 +635,9 @@ export function evaluateMetaProgress(
         safeNonNegInt(entry.pactedCount) > 0
       ) {
         boundSpeciesIds.add(key);
-        clanBoundCount[speciesDef.clan] += 1;
+        if (Object.prototype.hasOwnProperty.call(clanBoundCount, speciesDef.clan)) {
+          clanBoundCount[speciesDef.clan] += 1;
+        }
       }
     }
   }
@@ -626,15 +688,21 @@ export function evaluateMetaProgress(
       }
       case 'clan_bound_count': {
         target = Math.max(1, safeNonNegInt(rule.condition.count));
-        current = clanBoundCount[rule.condition.clan] ?? 0;
+        current = Object.prototype.hasOwnProperty.call(clanBoundCount, rule.condition.clan)
+          ? clanBoundCount[rule.condition.clan]
+          : 0;
         unlocked = current >= target;
         progressLabel = `${Math.min(current, target)}/${target}`;
         break;
       }
       case 'clan_complete': {
-        const clanTotal = clanTotalCount[rule.condition.clan] ?? 0;
+        const clanTotal = Object.prototype.hasOwnProperty.call(clanTotalCount, rule.condition.clan)
+          ? clanTotalCount[rule.condition.clan]
+          : 0;
         target = clanTotal;
-        current = clanBoundCount[rule.condition.clan] ?? 0;
+        current = Object.prototype.hasOwnProperty.call(clanBoundCount, rule.condition.clan)
+          ? clanBoundCount[rule.condition.clan]
+          : 0;
         unlocked = clanTotal > 0 && current >= clanTotal;
         progressLabel = clanTotal > 0 ? `${Math.min(current, clanTotal)}/${clanTotal}` : '0/0';
         break;
@@ -751,13 +819,13 @@ export function evaluateMetaProgress(
 }
 
 export function createDefaultMetaProgress(content?: ContentPack): MetaProgress {
-  const pack = content ?? CONTENT_PACK;
+  const pack = resolveSafePack(content);
   const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
   const base: MetaProgress = {
     codex: {
       entries: {},
       pactedSpeciesCount: 0,
-      totalSpeciesCount: Math.max(1, pack.species.length),
+      totalSpeciesCount: Math.max(1, countSafePackSpecies(pack)),
       globalBonusBp: 0,
     },
     unlockedRelicIds: [],
@@ -868,7 +936,7 @@ export function cloneMetaUnlockNotices(
 }
 
 function normalizeCodexForPack(codex: CodexSnapshot | undefined, pack: ContentPack): CodexSnapshot {
-  const packTotal = pack.species.length;
+  const packTotal = countSafePackSpecies(pack);
   if (!isRecordObject(codex)) {
     return {
       entries: {},
@@ -900,7 +968,7 @@ export function updateHubSelection(
   selection: HubSelectionInput,
   content?: ContentPack,
 ): HubSelectionResult {
-  const pack = content ?? CONTENT_PACK;
+  const pack = resolveSafePack(content);
   const safeMeta: MetaProgress = isRecordObject(meta) ? meta : createDefaultMetaProgress(pack);
   const safeSelection: HubSelectionInput = isRecordObject(selection) ? selection : {};
   const evaluated = evaluateMetaProgress(safeMeta, pack);
@@ -1013,7 +1081,7 @@ export function buildHubRunLoadout(
   content?: ContentPack,
   options?: HubRunLoadoutOptions,
 ): Loadout {
-  const pack = content ?? CONTENT_PACK;
+  const pack = resolveSafePack(content);
   const evaluated = evaluateMetaProgress(meta, pack);
   const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
   const unlockedRelicSet = new Set(evaluated.unlockedStartingRelicIds);
@@ -1139,11 +1207,12 @@ function normalizePrevMetaForNonTerminal(
     MAX_BOUNDED_RUN_INT,
     Math.max(runsCompleted, safeNonNegInt(prevMeta.runsAttempted)),
   );
-  const authoritativeTotal = pack.species.length > 0 ? pack.species.length : null;
+  const packSpeciesCount = countSafePackSpecies(pack);
+  const authoritativeTotal = packSpeciesCount > 0 ? packSpeciesCount : null;
   const emptyCodex: CodexSnapshot = {
     entries: {},
     pactedSpeciesCount: 0,
-    totalSpeciesCount: Math.max(1, pack.species.length),
+    totalSpeciesCount: Math.max(1, packSpeciesCount),
     globalBonusBp: 0,
   };
   const sanitizedCodex = mergeCodexMonotonic(prevMeta.codex, emptyCodex, authoritativeTotal);
@@ -1208,7 +1277,7 @@ export function settleRunToMeta(
   content?: ContentPack,
   options?: { readonly alreadyCountedAttempt?: boolean; readonly recordedOrder?: number },
 ): MetaProgress {
-  const pack = content ?? CONTENT_PACK;
+  const pack = resolveSafePack(content);
   if (
     terminalState === null ||
     terminalState === undefined ||
@@ -1251,7 +1320,8 @@ export function settleRunToMeta(
   }
   unlockedRelicIds.sort(compareCodeUnits);
 
-  const authoritativeTotal = pack.species.length > 0 ? pack.species.length : null;
+  const packSpeciesCount = countSafePackSpecies(pack);
+  const authoritativeTotal = packSpeciesCount > 0 ? packSpeciesCount : null;
   const mergedCodex = mergeCodexMonotonic(prevMeta?.codex, terminalState.codex, authoritativeTotal);
 
   const isVictory = terminalState.phase === 'victory';
@@ -1445,7 +1515,7 @@ export function settleRunToMeta(
       ? options.recordedOrder
       : undefined;
 
-  const knownSpeciesIds = new Set(pack.species.map((sp) => sp.id));
+  const knownSpeciesIds = collectSafePackIds(pack.species);
   const newChronicleEntry = buildChronicleEntryFromRunState(terminalState, {
     runNumber,
     difficulty: chronicleDifficulty,
