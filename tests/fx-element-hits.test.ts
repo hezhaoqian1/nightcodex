@@ -4613,7 +4613,11 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
 
     const idleXfRef = dir.getUnitTransformInto('ally_1', xfOut);
     expect(idleXfRef).toBe(xfOut);
-    expect(xfOut).toStrictEqual(dir.getUnitTransform('ally_1'));
+    const idleXfGetter = dir.getUnitTransform('ally_1');
+    expect(xfOut).toStrictEqual({
+      ...idleXfGetter,
+      isFainting: idleXfGetter.isFainting === true,
+    });
 
     // 2. Active crit shake + lunge + recoil + hitFlash + defeat fainting match bit-for-bit across frames
     dir.trigger(
@@ -4632,7 +4636,10 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
       for (const uid of ['ally_1', 'foe_1', 'foe_2', 'idle_unit', '']) {
         expect(dir.getUnitTransformInto(uid, xfOut)).toBe(xfOut);
         const xfGetter = dir.getUnitTransform(uid);
-        expect(xfOut).toStrictEqual(xfGetter);
+        expect(xfOut).toStrictEqual({
+          ...xfGetter,
+          isFainting: xfGetter.isFainting === true,
+        });
         expect(xfGetter).not.toBe(xfOut);
       }
     }

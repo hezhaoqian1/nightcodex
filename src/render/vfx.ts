@@ -67,7 +67,7 @@ export interface MutableUnitVfxTransform {
   scaleY: number;
   hitFlash: number;
   alpha: number;
-  isFainting?: boolean;
+  isFainting: boolean;
 }
 
 export interface VfxTriggerContext {
@@ -1832,6 +1832,7 @@ export class BattleVfxDirector {
     scaleY: 1,
     hitFlash: 0,
     alpha: 1,
+    isFainting: false,
   };
   private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
   private readonly pendingBindClearTimers: PendingBindClear[] = [];
@@ -3573,7 +3574,7 @@ export class BattleVfxDirector {
               if (
                 p !== undefined &&
                 p.active &&
-                p.ageMs === prevAgeMs &&
+                Math.abs(p.ageMs - prevAgeMs) <= TIME_EPSILON_MS &&
                 (p.kind === 'shard' || p.kind === 'ink_drop') &&
                 Math.hypot(p.x - fx.x, p.y - fx.y) <= 80
               ) {
@@ -4490,9 +4491,7 @@ export class BattleVfxDirector {
       out.scaleY = 1;
       out.hitFlash = 0;
       out.alpha = 1;
-      if (out.isFainting !== undefined) {
-        delete out.isFainting;
-      }
+      out.isFainting = false;
       return false;
     }
 
@@ -4695,9 +4694,7 @@ export class BattleVfxDirector {
       out.scaleY = 1;
       out.hitFlash = 0;
       out.alpha = 1;
-      if (out.isFainting !== undefined) {
-        delete out.isFainting;
-      }
+      out.isFainting = false;
       return false;
     }
 
@@ -4707,11 +4704,7 @@ export class BattleVfxDirector {
     out.scaleY = scaleY;
     out.hitFlash = clamp(hitFlash, 0, 1);
     out.alpha = clamp(alpha, 0, 1);
-    if (isFainting) {
-      out.isFainting = true;
-    } else if (out.isFainting !== undefined) {
-      delete out.isFainting;
-    }
+    out.isFainting = isFainting;
     return true;
   }
 
@@ -12415,10 +12408,22 @@ export class BattleVfxDirector {
         if (snapAlpha > 0.01) {
           const snapProg = clamp(t / 0.945, 0, 1);
           const cleaveEase = easeOutCubic(snapProg);
-          const centerY = backRow ? -6 : -10;
-          const minLocalY = backRow ? -34 : -66;
+          const isAllyBackLower = backRow && effect.x <= 320 && effect.y > 280;
+          const isRightFrontBoss = !backRow && isBoss && effect.x >= 700;
+          const centerY = isAllyBackLower ? 5 : backRow ? -6 : -10;
+          const minLocalY = isAllyBackLower ? -17 : backRow ? -34 : -66;
           const maxLocalY = backRow ? 34 : 52;
-          const staticReachX = backRow ? (isBoss ? 78 : 72) : isBoss ? 116 : 104;
+          const staticReachX = isAllyBackLower
+            ? 60
+            : backRow
+              ? isBoss
+                ? 78
+                : 72
+              : isRightFrontBoss
+                ? 106
+                : isBoss
+                  ? 116
+                  : 104;
           const maxReachX = s < 0.5 ? Math.min(staticReachX, outerRx) : staticReachX;
           const tiltTan = 0.36397023; // tan(20 deg)
           const invSqrt2 = 0.70710678;
