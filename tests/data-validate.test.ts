@@ -6600,6 +6600,267 @@ describe('CodexDataset static validation', () => {
     }
   });
 
+  it('[R70] closes e1480d8a 3xP1+2xP2 (zero cross-rarity/wildcard relic dominance on charge_lock & ember families, relic_well_chime live -7.5%/+0.5%/-7.5% & bond-2pc proof + honest copy, pulse_bracelet lore cleanup, and SpeciesDef.preferredRow metadata demarcation + live row proof)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const typesSrc = readFileSync(resolve(process.cwd(), 'src/data/types.ts'), 'utf8');
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // 1. [R70 P1-1 & P1-2] Strict cross-rarity + wildcard-scope dominance guard across ALL 120x120 relics (with clamped & cleansable hostility-to-bond semantics)
+    const normB = (m: RelicDef['benefit']) => {
+      if (m.type === 'hostility_delta' && m.value < 0) {
+        return { kind: 'eff_bond', clan: undefined, elem: undefined, status: undefined, strength: Math.abs(m.value) * 0.005, clamped: true };
+      }
+      if (m.type === 'bond_rate_bonus' && m.value > 0) {
+        return { kind: 'eff_bond', clan: undefined, elem: undefined, status: undefined, strength: m.value, clamped: false };
+      }
+      const strength =
+        m.type === 'incoming_damage_mult' || m.type === 'self_hp_cost_mult'
+          ? 1 - m.value
+          : m.type === 'evade_cost_delta'
+            ? -m.value
+            : m.type === 'damage_mult' || m.type === 'max_hp_mult'
+              ? m.value - 1
+              : m.value;
+      return { kind: m.type, clan: m.clan, elem: m.element, status: m.statusId, strength, clamped: false };
+    };
+    const normD = (m: RelicDef['drawback']) => {
+      if (m.type === 'hostility_delta' && m.value > 0) {
+        return { axis: 'eff_bond', sev: m.value * 0.005, clean: true };
+      }
+      if (m.type === 'bond_rate_bonus' && m.value < 0) {
+        return { axis: 'eff_bond', sev: Math.abs(m.value), clean: false };
+      }
+      const sev =
+        m.type === 'damage_mult' || m.type === 'max_hp_mult'
+          ? 1 - m.value
+          : m.type === 'incoming_damage_mult'
+            ? m.value - 1
+            : Math.abs(m.value);
+      return { axis: m.type, sev, clean: false };
+    };
+    const covers = (a: ReturnType<typeof normB>, b: ReturnType<typeof normB>): boolean => {
+      if (a.kind !== b.kind || a.status !== b.status) return false;
+      if (a.clan !== undefined && a.clan !== b.clan) return false;
+      if (a.elem !== undefined && a.elem !== b.elem) return false;
+      return true;
+    };
+    const crossRarityDominated: string[] = [];
+    for (const a of CODEX_DATASET.relics) {
+      for (const b of CODEX_DATASET.relics) {
+        if (a.id === b.id) continue;
+        const ba = normB(a.benefit);
+        const bb = normB(b.benefit);
+        const da = normD(a.drawback);
+        const db = normD(b.drawback);
+        if (!covers(ba, bb) || da.axis !== db.axis) continue;
+        const broader = (ba.clan === undefined && bb.clan !== undefined) || (ba.elem === undefined && bb.elem !== undefined);
+        const bGe = ba.strength > bb.strength + 1e-9 || (Math.abs(ba.strength - bb.strength) <= 1e-9 && (!ba.clamped || bb.clamped));
+        const bNoClampLoss = !ba.clamped || bb.clamped;
+        const dLe =
+          (da.sev < db.sev - 1e-9 || (Math.abs(da.sev - db.sev) <= 1e-9 && (da.clean || !db.clean))) &&
+          (da.clean || !db.clean);
+        const strict =
+          broader ||
+          ba.strength > bb.strength + 1e-9 ||
+          (!ba.clamped && bb.clamped) ||
+          da.sev < db.sev - 1e-9 ||
+          (da.clean && !db.clean);
+        if (bGe && bNoClampLoss && dLe && strict) {
+          crossRarityDominated.push(`${a.id} (${a.rarity}) > ${b.id} (${b.rarity})`);
+        }
+      }
+    }
+    expect(
+      crossRarityDominated,
+      '[R70 P1-1/P1-2] Zero cross-rarity/wildcard strict dominance across all 120 relics',
+    ).toEqual([]);
+
+    // Exact drawback & CODEX sync checks for R70 P1-1 & P1-2 (relic_ember_wick remains cross-team locked at -0.24)
+    expect(relicById.get('relic_ember_wick')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
+    expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'damage_mult', value: 0.95 });
+    expect(relicById.get('relic_stone_girdle')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.97 });
+    expect(relicById.get('relic_pulse_bracelet')!.drawback).toEqual({ type: 'hostility_delta', value: 10 });
+    expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/全队直伤\s*`?-5%`?[^\n]*引爆不受减成/);
+    expect(codexLines.find((l) => l.startsWith('| `relic_stone_girdle` |')) ?? '').toMatch(/最大气血\s*`?-3%`?/);
+    expect(codexLines.find((l) => l.startsWith('| `relic_pulse_bracelet` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+10`?/);
+
+    // 2. [R70 P1-3] Live src/sim arithmetic proof for cross-team-locked relic_well_chime (+1 weakness, +15 hostility) & honest copy
+    const wellChime = relicById.get('relic_well_chime')!;
+    expect(wellChime.benefit).toEqual({ type: 'clan_status_bonus', statusId: 'weakness', value: 1 });
+    expect(wellChime.drawback).toEqual({ type: 'hostility_delta', value: 15 });
+    const makeChimeBattle = (relicIds: readonly string[], relicSynergyMode = false, initWeakness = 0) => {
+      const run = createRun(10001, {
+        starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
+        startingRelicIds: relicIds,
+        relicSynergyMode,
+        content: CONTENT_PACK,
+      });
+      const enc = run.dungeon.encounters[0]!;
+      const dirs: readonly { readonly dir: 'up' | 'down' | 'left' | 'right'; readonly dx: number; readonly dy: number }[] = [
+        { dir: 'right', dx: -1, dy: 0 },
+        { dir: 'left', dx: 1, dy: 0 },
+        { dir: 'down', dx: 0, dy: -1 },
+        { dir: 'up', dx: 0, dy: 1 },
+      ];
+      let entered = run;
+      for (const d of dirs) {
+        const candidate = step(
+          {
+            ...run,
+            dungeon: { ...run.dungeon, playerPos: { x: enc.pos.x + d.dx, y: enc.pos.y + d.dy } },
+          },
+          { type: 'move', dir: d.dir },
+          CONTENT_PACK,
+        );
+        if (candidate.phase === 'battle') {
+          entered = candidate;
+          break;
+        }
+      }
+      expect(entered.phase, '[R70 P1-3] stepping onto encounter enters battle and runs on_battle_start relics').toBe('battle');
+      if (initWeakness === 0) return entered;
+      const enemies = entered.battle!.enemies.map((e, idx) =>
+        idx === 0 ? { ...e, hp: 300, maxHp: 300, shield: 0, weakness: initWeakness } : e,
+      );
+      return { ...entered, battle: { ...entered.battle!, enemies } };
+    };
+    const base0 = makeChimeBattle([]);
+    const chime0 = makeChimeBattle(['relic_well_chime']);
+    expect(
+      chime0.battle!.pactFactors.chanceBp - base0.battle!.pactFactors.chanceBp,
+      '[R70 P1-3] At 0 weakness stacks, relic_well_chime (+15 hostility) imposes -750 bp (-7.5%) net pact rate',
+    ).toBe(-750);
+    // Cast uni_moss_dew (skillIndex: 2 on corrode_moss -> 2 weakness vs 3 weakness with well_chime)
+    const baseT1 = step(base0, { type: 'use_skill', skillIndex: 2, targetIndex: 0 }, CONTENT_PACK);
+    const chimeT1 = step(chime0, { type: 'use_skill', skillIndex: 2, targetIndex: 0 }, CONTENT_PACK);
+    expect(chimeT1.battle!.enemies[0]!.weakness, '[R70 P1-3] well_chime grants +1 extra weakness below 5-stack cap').toBe(
+      baseT1.battle!.enemies[0]!.weakness + 1,
+    );
+    expect(
+      chimeT1.battle!.pactFactors.chanceBp - baseT1.battle!.pactFactors.chanceBp,
+      '[R70 P1-3] Below 5-stack cap, +1 weakness (+800 bp) minus +15 hostility (-750 bp) yields only +50 bp (+0.5%) net pact lift',
+    ).toBe(50);
+    // At 5-stack weakness cap: extra stack is clipped -> reverts to -750 bp (-7.5%) net pact loss
+    const baseCap = step(makeChimeBattle([], false, 5), { type: 'use_skill', skillIndex: 2, targetIndex: 0 }, CONTENT_PACK);
+    const chimeCap = step(makeChimeBattle(['relic_well_chime'], false, 5), { type: 'use_skill', skillIndex: 2, targetIndex: 0 }, CONTENT_PACK);
+    expect(baseCap.battle!.enemies[0]!.weakness, '[R70 P1-3] base capped at 5 weakness').toBe(5);
+    expect(chimeCap.battle!.enemies[0]!.weakness, '[R70 P1-3] well_chime clipped at 5 weakness').toBe(5);
+    expect(
+      chimeCap.battle!.pactFactors.chanceBp - baseCap.battle!.pactFactors.chanceBp,
+      '[R70 P1-3] At 5-stack cap, relic_well_chime reverts to -750 bp (-7.5%) net pact loss',
+    ).toBe(-750);
+    // With bond 2-piece synergy enabled: +700 bp resonance bonus activates
+    const synOff = makeChimeBattle(['relic_seal_tablet', 'relic_well_chime'], false);
+    const synOn = makeChimeBattle(['relic_seal_tablet', 'relic_well_chime'], true);
+    expect(
+      (synOn.battle!.pactFactors.breakdown.bonusBp ?? 0) - (synOff.battle!.pactFactors.breakdown.bonusBp ?? 0),
+      '[R70 P1-3] well_chime retains bond 2-piece +700 bp synergy contribution',
+    ).toBe(700);
+    // Multi-cast stacking proof (R70-R2 Finding #3): echo_string casting 1-weakness echo_pluck twice reaches +2 extra stacks -> +850 bp (+8.5%) net pact lift!
+    const makePluckBattle = (relicIds: readonly string[]) => {
+      const run = createRun(10001, {
+        starterParty: [{ speciesId: 'echo_string' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
+        startingRelicIds: relicIds,
+        content: CONTENT_PACK,
+      });
+      const enc = run.dungeon.encounters[0]!;
+      const dirs: readonly { readonly dir: 'up' | 'down' | 'left' | 'right'; readonly dx: number; readonly dy: number }[] = [
+        { dir: 'right', dx: -1, dy: 0 },
+        { dir: 'left', dx: 1, dy: 0 },
+        { dir: 'down', dx: 0, dy: -1 },
+        { dir: 'up', dx: 0, dy: 1 },
+      ];
+      let entered = run;
+      for (const d of dirs) {
+        const candidate = step(
+          { ...run, dungeon: { ...run.dungeon, playerPos: { x: enc.pos.x + d.dx, y: enc.pos.y + d.dy } } },
+          { type: 'move', dir: d.dir },
+          CONTENT_PACK,
+        );
+        if (candidate.phase === 'battle') {
+          entered = candidate;
+          break;
+        }
+      }
+      const enemies = entered.battle!.enemies.map((e, idx) =>
+        idx === 0 ? { ...e, hp: 400, maxHp: 400, shield: 0, weakness: 0 } : e,
+      );
+      const partyMembers = entered.party.members.map((m, idx) =>
+        idx === 0 ? { ...m, hp: 400, maxHp: 400 } : m,
+      );
+      return { ...entered, party: { ...entered.party, members: partyMembers }, battle: { ...entered.battle!, enemies } };
+    };
+    const pBase2 = step(
+      step(makePluckBattle([]), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const pChime2 = step(
+      step(makePluckBattle(['relic_well_chime']), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(pBase2.battle!.enemies[0]!.weakness, '[R70-R2] 2x echo_pluck base weakness = 2').toBe(2);
+    expect(pChime2.battle!.enemies[0]!.weakness, '[R70-R2] 2x echo_pluck with well_chime = 4 (+2 extra stacks)').toBe(4);
+    expect(
+      pChime2.battle!.pactFactors.chanceBp - pBase2.battle!.pactFactors.chanceBp,
+      '[R70-R2] 2x low-stack weakness casts with solo well_chime reach +850 bp (+8.5%) net pact lift',
+    ).toBe(850);
+    // Honest copy & CODEX guards for relic_well_chime (exact 7% damage reduction & exact multi-cast arithmetic)
+    expect(wellChime.benefitText, '[R70 P1-3] well_chime must drop misleading solo 叠弱拉升结契率').not.toContain('叠弱拉升结契率');
+    expect(wellChime.benefitText, '[R70-R2] well_chime must cite exact 7% weakness damage reduction (not 8%)').toMatch(/削敌伤\s*7%[^\n]*35%/);
+    expect(wellChime.benefitText, '[R70-R2] well_chime must not misstate 8% ATK reduction').not.toContain('削敌攻 8%');
+    expect(wellChime.drawbackText, '[R70-R2] well_chime must drop self-contradictory 单件不增净结契率').not.toContain('单件不增净结契率');
+    expect(wellChime.drawbackText, '[R70-R2] well_chime drawbackText must disclose -7.5% / +0.5% / +8.5% / 5层 cap arithmetic').toMatch(/-7\.5%[^\n]*\+0\.5%[^\n]*\+8\.5%/);
+    const wellChimeRow = codexLines.find((l) => l.startsWith('| `relic_well_chime` |')) ?? '';
+    expect(wellChimeRow, '[R70 P1-3] CODEX §9.5 well_chime row must drop 叠弱拉升结契率').not.toContain('叠弱拉升结契率');
+    expect(wellChimeRow, '[R70-R2] CODEX §9.5 well_chime row must cite 7% (not 8%) & exact -7.5%/+0.5%/+8.5% arithmetic').toMatch(/削敌伤\s*7%[^\n]*-7\.5%[^\n]*\+0\.5%[^\n]*\+8\.5%/);
+
+    // 3. [R70 P2-1] relic_pulse_bracelet lore cleanup & combat hostility-raising pact-opportunity guard
+    expect(relicById.get('relic_pulse_bracelet')!.lore, '[R70 P2-1] pulse_bracelet lore must drop 留出订契良机').not.toContain('订契');
+    const proBondCombatViolations: string[] = [];
+    for (const r of CODEX_DATASET.relics) {
+      if (r.category === 'combat' && r.drawback.type === 'hostility_delta' && r.drawback.value > 0) {
+        const joined = `${r.benefitText}|${r.drawbackText}|${r.lore}`;
+        if (/(?:订契|结契良机|结契窗口|入契)/.test(joined)) {
+          proBondCombatViolations.push(r.id);
+        }
+      }
+    }
+    expect(
+      proBondCombatViolations,
+      '[R70 P2-1] Zero combat hostility-raising relics may promise pact opportunities in benefitText/drawbackText/lore',
+    ).toEqual([]);
+
+    // 4. [R70 P2-2] Live src/sim proof that SpeciesDef.preferredRow does not override runtime battle rows + metadata demarcation in types.ts & CODEX.md
+    const spById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    expect(spById.get('echo_eave')!.preferredRow).toBe('back');
+    expect(spById.get('seal_stele')!.preferredRow).toBe('front');
+    const rowRun = createRun(70102, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+    });
+    expect(rowRun.party.members[0]!.row, '[R70 P2-2] active slot 0 is always front even when preferredRow=back').toBe('front');
+    expect(rowRun.party.members[1]!.row, '[R70 P2-2] bench slot 1 is always back even when preferredRow=front').toBe('back');
+    expect(rowRun.party.members[2]!.row, '[R70 P2-2] bench slot 2 is always back').toBe('back');
+    const rowBattle = createInitialBattleState(rowRun.dungeon.encounters[0]!, [rowRun.party.members[1]!], rowRun.party, 0, CONTENT_PACK);
+    const afterSwitch = step(
+      { ...rowRun, phase: 'battle', battle: rowBattle },
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterSwitch.party.activeIndex).toBe(1);
+    expect(afterSwitch.party.members[0]!.row, '[R70 P2-2] switched-out slot 0 becomes back').toBe('back');
+    expect(afterSwitch.party.members[1]!.row, '[R70 P2-2] switched-in slot 1 becomes front').toBe('front');
+    expect(typesSrc, '[R70 P2-2] src/data/types.ts must demarcate preferredRow as authoring/Codex reference metadata').toMatch(
+      /metadata only[\s\S]{0,400}readonly preferredRow: BattleRow;/i,
+    );
+    expect(codexDoc, '[R70 P2-2] docs/CODEX.md must disclose preferredRow is non-runtime reference metadata').toMatch(
+      /preferredRow[^\n]*(?:参考元数据|不覆写)/,
+    );
+  });
+
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
     // 1. Sparse skill.effects at index 50_000_000
     const sparseEffDs = cloneDataset(CODEX_DATASET);

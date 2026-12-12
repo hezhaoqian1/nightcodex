@@ -125,6 +125,11 @@ export interface SpeciesDef {
   readonly element: Element;
   readonly rarity: Rarity;
   readonly role: SpeciesRole;
+  /**
+   * Authoring, encounter-composition, and Codex reference metadata only — NOT a runtime battle row override.
+   * In live `src/sim`, player rows are strictly assigned by activeIndex (`front` for active, `back` for bench)
+   * and enemy rows come from encounter slot/formation definitions; in `tools/balance/sim.ts`, player row multiplier is always 1.00×.
+   */
   readonly preferredRow: BattleRow;
   readonly stats: BaseStats;
   readonly startingShield?: number;
