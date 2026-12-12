@@ -1591,6 +1591,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   };
 }
 
+function safeSetAttr(el: Element | null | undefined, name: string, value: string): void {
+  if (el && typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
 function safeRemoveAttr(el: HTMLElement, name: string): void {
   if (typeof el.removeAttribute === 'function') {
     el.removeAttribute(name);
@@ -1739,7 +1745,8 @@ function resolveEventElement(target: EventTarget | null): Element | null {
     return target;
   }
   if (isDomNode(target)) {
-    return (target as { readonly parentElement?: Element | null }).parentElement ?? null;
+    const parent = (target as { readonly parentElement?: unknown }).parentElement ?? null;
+    return isDomElement(parent) ? parent : null;
   }
   return null;
 }
@@ -2039,7 +2046,7 @@ function updatePartySlot(
     slot.button.className = 'nc-party-slot nc-party-slot--empty';
     slot.button.disabled = true;
     safeRemoveAttr(slot.button, 'aria-pressed');
-    slot.button.setAttribute('aria-label', `空位 ${index + 1}`);
+    safeSetAttr(slot.button, 'aria-label', `空位 ${index + 1}`);
     slot.button.title = '';
     slot.activeSeal.hidden = true;
     slot.emptyLabel.hidden = false;
@@ -2105,7 +2112,7 @@ function updatePartySlot(
   slot.button.className = isUnitActive
     ? 'nc-party-slot nc-party-slot--active'
     : 'nc-party-slot';
-  slot.button.setAttribute('aria-pressed', String(isUnitActive));
+  safeSetAttr(slot.button, 'aria-pressed', String(isUnitActive));
   const validAffixes = normalizeSafePartyAffixes(getOwnHudProp(unitRec, 'affixes'));
   const affixDetails =
     validAffixes.length > 0
@@ -2139,7 +2146,7 @@ function updatePartySlot(
   if (eotTooltip.length > 0) {
     titleParts.push(eotTooltip);
   }
-  slot.button.setAttribute(
+  safeSetAttr(slot.button, 
     'aria-label',
     `${safeUnitName}，${isUnitActive ? '主战' : '替补'}，${safeUnitRow === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}${eotSummaryAria}`,
   );
@@ -2151,8 +2158,8 @@ function updatePartySlot(
     slot.wrap.title = slot.button.title;
     if (validAffixes.length > 0) {
       slot.wrap.tabIndex = 0;
-      slot.wrap.setAttribute('tabindex', '0');
-      slot.wrap.setAttribute('aria-label', `${safeUnitName}（已退场，查看全部词条）${affixSummaryAria}`);
+      safeSetAttr(slot.wrap, 'tabindex', '0');
+      safeSetAttr(slot.wrap, 'aria-label', `${safeUnitName}（已退场，查看全部词条）${affixSummaryAria}`);
     } else {
       slot.wrap.tabIndex = -1;
       safeRemoveAttr(slot.wrap, 'tabindex');
@@ -2250,7 +2257,7 @@ function updatePartySlot(
         `${getSafeAffixPolarityGlyph(first.polarity)}${first.name}`,
       );
       primaryChip.title = fullTooltip;
-      primaryChip.setAttribute('aria-label', fullTooltip);
+      safeSetAttr(primaryChip, 'aria-label', fullTooltip);
       slot.affixWrap.appendChild(primaryChip);
       if (validAffixes.length > 1) {
         const extraCount = validAffixes.length - 1;
@@ -2263,7 +2270,7 @@ function updatePartySlot(
           `+${extraCount}词`,
         );
         moreChip.title = fullTooltip;
-        moreChip.setAttribute(
+        safeSetAttr(moreChip, 
           'aria-label',
           hasHiddenCursed
             ? `另有 ${extraCount} 条词条，含异变词条（${fullTooltip}）`
@@ -2289,7 +2296,7 @@ function updatePartySlot(
     slot.shieldText.textContent = `+${safeShield}`;
     const shieldTip = `当前护盾 ${safeShield}：优先抵挡敌方直接伤害与回合末侵蚀`;
     slot.shieldWrap.title = shieldTip;
-    slot.shieldWrap.setAttribute('aria-label', shieldTip);
+    safeSetAttr(slot.shieldWrap, 'aria-label', shieldTip);
     if (slot.shieldDpr !== dpr) {
       slot.shieldDpr = dpr;
       const shCtx = prepareCanvas(slot.shieldCanvas, 12, 12);
@@ -2366,7 +2373,7 @@ function updatePartySlot(
         : `充能 ${safeCharge}/${safeMaxCharge}：使用基础招式可积攒充能，用于释放高阶招式`
       : `充能 ${safeCharge}：使用基础招式可积攒充能，用于释放高阶招式`;
   slot.chargeBadge.title = chargeTip;
-  slot.chargeBadge.setAttribute('aria-label', chargeTip);
+  safeSetAttr(slot.chargeBadge, 'aria-label', chargeTip);
   slot.chargeBadge.className = isChargeFull
     ? 'nc-status-badge nc-status-badge--charge-full nc-num'
     : 'nc-status-badge nc-num';
@@ -2403,7 +2410,7 @@ function updatePartySlot(
       slot.switchBadge.className = badgeClassName;
       slot.switchBadge.textContent = displayBadgeLabel;
       slot.switchBadge.title = resolvedSwitchTip;
-      slot.switchBadge.setAttribute('aria-label', resolvedSwitchTip);
+      safeSetAttr(slot.switchBadge, 'aria-label', resolvedSwitchTip);
     }
   } else {
     clearPartySlotSwitchBadge(slot);
@@ -2423,7 +2430,7 @@ function updatePartySlot(
         : 'nc-eot-badge nc-num';
       slot.eotBadge.textContent = rawEotLabel;
       slot.eotBadge.title = resolvedEotTip;
-      slot.eotBadge.setAttribute('aria-label', resolvedEotTip);
+      safeSetAttr(slot.eotBadge, 'aria-label', resolvedEotTip);
     }
   } else {
     clearPartySlotEotBadge(slot);
@@ -2537,7 +2544,7 @@ function updatePartySlot(
           item.text,
         );
         chip.title = item.title;
-        chip.setAttribute('aria-label', item.title);
+        safeSetAttr(chip, 'aria-label', item.title);
         slot.statusPillsWrap.appendChild(chip);
       }
       if (displayChips.length > maxVisibleStatusChips) {
@@ -2549,7 +2556,7 @@ function updatePartySlot(
           `+${hiddenItems.length}`,
         );
         overflowChip.title = overflowTitle;
-        overflowChip.setAttribute(
+        safeSetAttr(overflowChip, 
           'aria-label',
           `另有 ${hiddenItems.length} 项战斗状态：${overflowTitle}`,
         );
@@ -2912,7 +2919,7 @@ function buildMinimapLegend(): {
     const item = createEl('span', 'nc-legend-item');
     item.dataset.legendMarker = entry.marker;
     item.title = entry.tooltip;
-    item.setAttribute('aria-label', entry.tooltip);
+    safeSetAttr(item, 'aria-label', entry.tooltip);
     if (entry.conditionalVault) {
       item.hidden = true;
       vaultItem = item;
@@ -3035,7 +3042,7 @@ export function mountHud(
   const lastPartySlotSigs: string[] = Array.from({ length: PARTY_SLOT_COUNT }, () => '');
 
   const root = createEl('div', 'nc-hud');
-  root.setAttribute('aria-label', '夜谱常驻状态栏');
+  safeSetAttr(root, 'aria-label', '夜谱常驻状态栏');
 
   // =========================================================================
   // 1. Top Bar
@@ -3047,15 +3054,15 @@ export function mountHud(
   const floorTitle = createEl('span', 'nc-floor-title', '');
   const initialFloorTip = formatFloorProgressTooltip(1, 5, '');
   floorBadge.title = initialFloorTip;
-  floorBadge.setAttribute('aria-label', initialFloorTip);
+  safeSetAttr(floorBadge, 'aria-label', initialFloorTip);
   floorTitle.title = initialFloorTip;
-  floorTitle.setAttribute('aria-label', initialFloorTip);
+  safeSetAttr(floorTitle, 'aria-label', initialFloorTip);
   const turnPill = createEl('span', 'nc-meta-pill');
   const turnLabel = createEl('span', undefined, '步数');
   const turnValue = createEl('strong', 'nc-num', '0');
   const initialTurnTip = formatTurnPillTooltip(0, 'explore');
   turnPill.title = initialTurnTip;
-  turnPill.setAttribute('aria-label', initialTurnTip);
+  safeSetAttr(turnPill, 'aria-label', initialTurnTip);
   turnPill.appendChild(turnLabel);
   turnPill.appendChild(turnValue);
 
@@ -3064,7 +3071,7 @@ export function mountHud(
   const hostilityValue = createEl('strong', 'nc-num', '0');
   const initialHostilityTip = formatFloorHostilityTooltip(0);
   hostilityPill.title = initialHostilityTip;
-  hostilityPill.setAttribute('aria-label', initialHostilityTip);
+  safeSetAttr(hostilityPill, 'aria-label', initialHostilityTip);
   hostilityPill.appendChild(hostilityLabel);
   hostilityPill.appendChild(hostilityValue);
   hostilityPill.hidden = true;
@@ -3084,12 +3091,12 @@ export function mountHud(
   const previewBadge = createEl('span', 'nc-preview-badge', '预览态');
   previewBadge.hidden = true;
   previewBadge.title = PREVIEW_BADGE_TOOLTIP;
-  previewBadge.setAttribute('aria-label', PREVIEW_BADGE_TOOLTIP);
+  safeSetAttr(previewBadge, 'aria-label', PREVIEW_BADGE_TOOLTIP);
 
   const saveBtn = createEl('button', 'nc-btn nc-save-pill', '✓ 进度已保存');
   saveBtn.type = 'button';
   saveBtn.hidden = true;
-  saveBtn.setAttribute('aria-label', DEFAULT_SAVE_BTN_ARIA_LABEL);
+  safeSetAttr(saveBtn, 'aria-label', DEFAULT_SAVE_BTN_ARIA_LABEL);
 
   const codexBtn = createEl('button', 'nc-btn nc-btn--amber nc-codex-btn');
   codexBtn.type = 'button';
@@ -3103,16 +3110,16 @@ export function mountHud(
 
   const motionBtn = createEl('button', 'nc-btn nc-motion-btn', '动画：完整');
   motionBtn.type = 'button';
-  motionBtn.setAttribute('aria-pressed', 'false');
-  motionBtn.setAttribute('aria-label', '切换动画模式：完整或精简');
+  safeSetAttr(motionBtn, 'aria-pressed', 'false');
+  safeSetAttr(motionBtn, 'aria-label', '切换动画模式：完整或精简');
 
   const muteBtn = createEl('button', 'nc-btn');
   muteBtn.type = 'button';
-  muteBtn.setAttribute('aria-pressed', 'false');
+  safeSetAttr(muteBtn, 'aria-pressed', 'false');
   muteBtn.textContent = '♪ 音效 [M]';
   const initialMuteTip = formatMuteButtonTooltip(false);
   muteBtn.title = initialMuteTip;
-  muteBtn.setAttribute('aria-label', initialMuteTip);
+  safeSetAttr(muteBtn, 'aria-label', initialMuteTip);
 
   topRight.appendChild(previewBadge);
   topRight.appendChild(saveBtn);
@@ -3132,12 +3139,12 @@ export function mountHud(
   // Minimal First-Minute Onboarding Coach Strip (shown only for fresh runs, auto-dismisses)
   const coachStrip = createEl('aside', 'nc-coach-strip');
   coachStrip.hidden = true;
-  coachStrip.setAttribute('aria-label', '初入夜墟指引');
+  safeSetAttr(coachStrip, 'aria-label', '初入夜墟指引');
   const coachTag = createEl('span', 'nc-coach-tag', '');
   const coachText = createEl('span', 'nc-coach-text', '');
   const coachDismissBtn = createEl('button', 'nc-btn nc-coach-dismiss', '知道了');
   coachDismissBtn.type = 'button';
-  coachDismissBtn.setAttribute('aria-label', '关闭新手指引');
+  safeSetAttr(coachDismissBtn, 'aria-label', '关闭新手指引');
   coachStrip.appendChild(coachTag);
   coachStrip.appendChild(coachText);
   coachStrip.appendChild(coachDismissBtn);
@@ -3147,14 +3154,14 @@ export function mountHud(
   // 2. Top-Right Minimap Panel
   // =========================================================================
   const minimapPanel = createEl('section', 'nc-minimap-panel nc-panel-frame');
-  minimapPanel.setAttribute('aria-label', '夜墟小地图');
+  safeSetAttr(minimapPanel, 'aria-label', '夜墟小地图');
 
   const minimapHeader = createEl('div', 'nc-minimap-header');
   const minimapTitle = createEl('span', 'nc-minimap-title', '小地图');
   const minimapCoord = createEl('span', 'nc-minimap-coord nc-num', '(0, 0)');
   const initialCoordTip = formatMinimapCoordTooltip(0, 0, null);
   minimapCoord.title = initialCoordTip;
-  minimapCoord.setAttribute('aria-label', initialCoordTip);
+  safeSetAttr(minimapCoord, 'aria-label', initialCoordTip);
   minimapHeader.appendChild(minimapTitle);
   minimapHeader.appendChild(minimapCoord);
 
@@ -3174,7 +3181,7 @@ export function mountHud(
   } = buildMinimapLegend();
   const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
   floorTelemetryEl.hidden = true;
-  floorTelemetryEl.setAttribute(
+  safeSetAttr(floorTelemetryEl, 
     'aria-label',
     '本层目标状态（仅统计已探明区域内的未领遗物、憩息与石阶状态）',
   );
@@ -3445,7 +3452,7 @@ export function mountHud(
           ? `${themeTitle} · ${themeDetail}`
           : themeDetail || themeTitle || themeChipLabel;
       floorThemeChip.title = themeTooltip;
-      floorThemeChip.setAttribute('aria-label', themeTooltip);
+      safeSetAttr(floorThemeChip, 'aria-label', themeTooltip);
       chips.push(floorThemeChip);
       summaryParts.push(themeTitle.length > 0 ? `${themeTitle}（${themeChipLabel}）` : themeChipLabel);
     } else {
@@ -3453,7 +3460,7 @@ export function mountHud(
     }
 
     const summaryText = `本层目标状态（仅统计已探明区域）：${summaryParts.join(' · ')}`;
-    floorTelemetryEl.setAttribute('aria-label', summaryText);
+    safeSetAttr(floorTelemetryEl, 'aria-label', summaryText);
     floorTelemetryEl.title = summaryText;
     safeReplaceChildren(floorTelemetryEl, chips);
   }
@@ -3462,8 +3469,8 @@ export function mountHud(
   // 2b. Non-Blocking Shrine Relic Acquisition Toast (top-center)
   // =========================================================================
   const relicToastEl = createEl('aside', 'nc-relic-toast nc-panel-frame');
-  relicToastEl.setAttribute('role', 'status');
-  relicToastEl.setAttribute('aria-live', 'polite');
+  safeSetAttr(relicToastEl, 'role', 'status');
+  safeSetAttr(relicToastEl, 'aria-live', 'polite');
   relicToastEl.hidden = true;
 
   const relicToastHead = createEl('div', 'nc-relic-toast-head');
@@ -3477,7 +3484,7 @@ export function mountHud(
 
   const relicToastDismissBtn = createEl('button', 'nc-btn nc-relic-toast-dismiss', '知道了');
   relicToastDismissBtn.type = 'button';
-  relicToastDismissBtn.setAttribute('aria-label', '关闭遗物拾取提示');
+  safeSetAttr(relicToastDismissBtn, 'aria-label', '关闭遗物拾取提示');
   relicToastHead.appendChild(relicToastTitleWrap);
   relicToastHead.appendChild(relicToastDismissBtn);
 
@@ -3497,7 +3504,7 @@ export function mountHud(
   // =========================================================================
   const bindingBar = createEl('section', 'nc-binding-bar');
   bindingBar.hidden = true;
-  bindingBar.setAttribute('aria-label', '结契概率明细');
+  safeSetAttr(bindingBar, 'aria-label', '结契概率明细');
 
   const bindingTop = createEl('div', 'nc-binding-top');
   const bindingTargetWrap = createEl('div', 'nc-binding-target');
@@ -3524,8 +3531,8 @@ export function mountHud(
   );
   skillInspectBtn.type = 'button';
   skillInspectBtn.hidden = true;
-  skillInspectBtn.setAttribute('aria-expanded', 'false');
-  skillInspectBtn.setAttribute('aria-label', '按 [I] 或点击查看与切换招式详解');
+  safeSetAttr(skillInspectBtn, 'aria-expanded', 'false');
+  safeSetAttr(skillInspectBtn, 'aria-label', '按 [I] 或点击查看与切换招式详解');
   skillInspectBtn.title = '按 [I] 或点击查看并轮切招式详解与克制预估（按 [Esc] 关闭）';
 
   const bindingChanceWrap = createEl('div', 'nc-binding-chance');
@@ -3539,10 +3546,10 @@ export function mountHud(
   bindingTop.appendChild(bindingChanceWrap);
 
   const bindingTrack = createEl('div', 'nc-binding-meter-track');
-  bindingTrack.setAttribute('role', 'progressbar');
-  bindingTrack.setAttribute('aria-valuemin', '0');
-  bindingTrack.setAttribute('aria-valuemax', '100');
-  bindingTrack.setAttribute('aria-valuenow', '0');
+  safeSetAttr(bindingTrack, 'role', 'progressbar');
+  safeSetAttr(bindingTrack, 'aria-valuemin', '0');
+  safeSetAttr(bindingTrack, 'aria-valuemax', '100');
+  safeSetAttr(bindingTrack, 'aria-valuenow', '0');
   const bindingFill = createEl('div', 'nc-binding-meter-fill');
   if (bindingFill.style) {
     bindingFill.style.transform = 'scaleX(0)';
@@ -3659,7 +3666,7 @@ export function mountHud(
 
   // Instant hover/focus skill inspection popover floating cleanly above bindingBar
   const skillPopover = createEl('div', 'nc-skill-popover nc-panel-frame');
-  skillPopover.setAttribute('role', 'tooltip');
+  safeSetAttr(skillPopover, 'role', 'tooltip');
   skillPopover.hidden = true;
   const skillPopHead = createEl('div', 'nc-skill-pop-head');
   const skillPopTitle = createEl('strong', 'nc-skill-pop-title', '');
@@ -3764,7 +3771,7 @@ export function mountHud(
     if (nextActive !== lastSkillInspectBtnActive) {
       lastSkillInspectBtnActive = nextActive;
       safeToggleClass(skillInspectBtn, 'nc-btn--active', nextActive);
-      skillInspectBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
+      safeSetAttr(skillInspectBtn, 'aria-expanded', nextActive ? 'true' : 'false');
     }
   }
 
@@ -3988,11 +3995,11 @@ export function mountHud(
   const bottomDock = createEl('div', 'nc-bottom-dock');
 
   const partyStrip = createEl('section', 'nc-party-strip');
-  partyStrip.setAttribute('aria-label', '队伍栏');
+  safeSetAttr(partyStrip, 'aria-label', '队伍栏');
 
   // Lightweight hover/focus Party Affix Popover anchored cleanly above the party strip
   const partyAffixPopover = createEl('div', 'nc-party-affix-popover nc-panel-frame');
-  partyAffixPopover.setAttribute('role', 'tooltip');
+  safeSetAttr(partyAffixPopover, 'role', 'tooltip');
   partyAffixPopover.tabIndex = 0;
   partyAffixPopover.hidden = true;
   const partyAffixPopHead = createEl('div', 'nc-party-affix-pop-head');
@@ -4106,7 +4113,7 @@ export function mountHud(
   }
 
   const relicPanel = createEl('section', 'nc-relic-panel nc-panel-frame');
-  relicPanel.setAttribute('aria-label', EMPTY_RELIC_ARIA_LABEL);
+  safeSetAttr(relicPanel, 'aria-label', EMPTY_RELIC_ARIA_LABEL);
   relicPanel.title = EMPTY_RELIC_TOOLTIP;
 
   const relicHeader = createEl('div', 'nc-relic-header');
@@ -4114,7 +4121,7 @@ export function mountHud(
   const relicDownsideBadge = createEl('button', 'nc-relic-downside-badge nc-num', '');
   relicDownsideBadge.type = 'button';
   relicDownsideBadge.hidden = true;
-  relicDownsideBadge.setAttribute('aria-expanded', 'false');
+  safeSetAttr(relicDownsideBadge, 'aria-expanded', 'false');
   const relicCount = createEl('span', 'nc-relic-count nc-num', EMPTY_RELIC_COUNT_LABEL);
   relicHeader.appendChild(relicTitle);
   relicHeader.appendChild(relicDownsideBadge);
@@ -4122,13 +4129,13 @@ export function mountHud(
 
   const synergyStrip = createEl('div', 'nc-synergy-strip');
   synergyStrip.hidden = true;
-  synergyStrip.setAttribute('aria-label', '已激活遗物共鸣');
+  safeSetAttr(synergyStrip, 'aria-label', '已激活遗物共鸣');
 
   const relicList = createEl('div', 'nc-relic-list');
 
   // Accessible Relic Popover anchored above the relic panel
   const relicPopover = createEl('div', 'nc-relic-popover');
-  relicPopover.setAttribute('role', 'tooltip');
+  safeSetAttr(relicPopover, 'role', 'tooltip');
   relicPopover.hidden = true;
 
   const popHead = createEl('div', 'nc-relic-pop-head');
@@ -4216,14 +4223,14 @@ export function mountHud(
       const prevBtn = relicButtonById.get(prevSelectedId);
       if (prevBtn) {
         safeRemoveClass(prevBtn, 'nc-relic-slot--selected');
-        prevBtn.setAttribute('aria-expanded', 'false');
+        safeSetAttr(prevBtn, 'aria-expanded', 'false');
       }
     }
     if (nextSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const nextBtn = relicButtonById.get(nextSelectedId);
       if (nextBtn) {
         safeAddClass(nextBtn, 'nc-relic-slot--selected');
-        nextBtn.setAttribute('aria-expanded', 'true');
+        safeSetAttr(nextBtn, 'aria-expanded', 'true');
       }
     }
 
@@ -4231,20 +4238,20 @@ export function mountHud(
       const prevSynBtn = synergyButtonByTag.get(prevSelectedSyn);
       if (prevSynBtn) {
         safeRemoveClass(prevSynBtn, 'nc-synergy-pill--selected');
-        prevSynBtn.setAttribute('aria-expanded', 'false');
+        safeSetAttr(prevSynBtn, 'aria-expanded', 'false');
       }
     }
     if (nextSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const nextSynBtn = synergyButtonByTag.get(nextSelectedSyn);
       if (nextSynBtn) {
         safeAddClass(nextSynBtn, 'nc-synergy-pill--selected');
-        nextSynBtn.setAttribute('aria-expanded', 'true');
+        safeSetAttr(nextSynBtn, 'aria-expanded', 'true');
       }
     }
 
     if (lastRenderedDownsideLedger !== showDownside) {
       safeToggleClass(relicDownsideBadge, 'nc-relic-downside-badge--selected', showDownside);
-      relicDownsideBadge.setAttribute('aria-expanded', showDownside ? 'true' : 'false');
+      safeSetAttr(relicDownsideBadge, 'aria-expanded', showDownside ? 'true' : 'false');
     }
 
     const nextContentKey = relic
@@ -4518,7 +4525,7 @@ export function mountHud(
       pill.type = 'button';
       pill.dataset.synergyTag = badge.tag;
       pill.dataset.synergyTier = String(badge.tier);
-      pill.setAttribute('aria-expanded', 'false');
+      safeSetAttr(pill, 'aria-expanded', 'false');
       const tipText =
         badge.tooltip.length > 0
           ? badge.tooltip
@@ -4526,7 +4533,7 @@ export function mountHud(
             ? `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`
             : `${badge.label}共鸣（${safeCount}件）`;
       pill.title = tipText;
-      pill.setAttribute('aria-label', tipText);
+      safeSetAttr(pill, 'aria-label', tipText);
       synergyButtonByTag.set(badge.tag, pill);
       pills.push(pill);
     }
@@ -4589,7 +4596,7 @@ export function mountHud(
     const isEmpty = safeRelics.length === 0;
     relicCount.textContent = isEmpty ? EMPTY_RELIC_COUNT_LABEL : `${safeRelics.length} 件`;
     relicPanel.title = isEmpty ? EMPTY_RELIC_TOOLTIP : '';
-    relicPanel.setAttribute(
+    safeSetAttr(relicPanel, 
       'aria-label',
       isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${safeRelics.length} 件`,
     );
@@ -4625,7 +4632,7 @@ export function mountHud(
         relicDownsideBadge.textContent = '';
         relicDownsideBadge.title = '';
         safeRemoveAttr(relicDownsideBadge, 'aria-label');
-        relicDownsideBadge.setAttribute('aria-expanded', 'false');
+        safeSetAttr(relicDownsideBadge, 'aria-expanded', 'false');
       } else {
         const count = activeDownsides.length;
         const ledgerParts: string[] = [];
@@ -4642,7 +4649,7 @@ export function mountHud(
         safeToggleClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', count >= 2);
         relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
         relicDownsideBadge.title = ledgerTip;
-        relicDownsideBadge.setAttribute('aria-label', ledgerTip);
+        safeSetAttr(relicDownsideBadge, 'aria-label', ledgerTip);
       }
     }
 
@@ -4674,7 +4681,7 @@ export function mountHud(
       );
       btn.type = 'button';
       btn.dataset.relicId = relic.id;
-      btn.setAttribute('aria-expanded', 'false');
+      safeSetAttr(btn, 'aria-expanded', 'false');
       const stateDesc =
         safeCharges === null
           ? isDepleted
@@ -4692,7 +4699,7 @@ export function mountHud(
       const displayDownside =
         relic.downside.length > 0 ? relic.downside : DEFAULT_RELIC_DOWNSIDE_FALLBACK;
       const ariaDesc = `${relic.name}（${getSafeRelicCategoryLabel(relic.category)} · ${stateDesc}），增益：${displayUpside}，代价：${displayDownside}${synergySuffix}`;
-      btn.setAttribute('aria-label', ariaDesc);
+      safeSetAttr(btn, 'aria-label', ariaDesc);
       btn.title = ariaDesc;
 
       const iconCanvas = createEl('canvas', 'nc-relic-canvas');
@@ -5127,14 +5134,14 @@ export function mountHud(
         bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--new';
         bindingCodexPill.textContent = '✦ 新种';
         bindingCodexPill.title = newTip;
-        bindingCodexPill.setAttribute('aria-label', newTip);
+        safeSetAttr(bindingCodexPill, 'aria-label', newTip);
       } else {
         const boundTip = `「${safeTargetName}」已收录入兽谱（已结契 ${matchedCodexBoundCount} 次）`;
         bindingCodexPill.hidden = false;
         bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--bound';
         bindingCodexPill.textContent = '✓ 已入谱';
         bindingCodexPill.title = boundTip;
-        bindingCodexPill.setAttribute('aria-label', boundTip);
+        safeSetAttr(bindingCodexPill, 'aria-label', boundTip);
       }
     }
 
@@ -5265,7 +5272,7 @@ export function mountHud(
         }
         const fullMetaTip = tipParts.join(' · ');
         bindingTargetMeta.title = fullMetaTip;
-        bindingTargetMeta.setAttribute('aria-label', fullMetaTip);
+        safeSetAttr(bindingTargetMeta, 'aria-label', fullMetaTip);
       } else {
         bindingTargetMeta.hidden = true;
         bindingTargetMeta.textContent = '';
@@ -5304,13 +5311,13 @@ export function mountHud(
       bindingTurnTag.hidden = false;
       const battleTurnTip = formatBindingTurnTooltip(safeBattleTurn);
       bindingTurnTag.title = battleTurnTip;
-      bindingTurnTag.setAttribute('aria-label', battleTurnTip);
+      safeSetAttr(bindingTurnTag, 'aria-label', battleTurnTip);
       if (enrageStacks > 0) {
         const enrageTip = formatBindingEnrageTooltip(enrageStacks, attemptsExhausted);
         bindingEnragePill.hidden = false;
         bindingEnragePill.textContent = `▲ 激怒×${enrageStacks}`;
         bindingEnragePill.title = enrageTip;
-        bindingEnragePill.setAttribute('aria-label', enrageTip);
+        safeSetAttr(bindingEnragePill, 'aria-label', enrageTip);
         bindingEnrageHasTooltip = true;
       } else {
         bindingEnragePill.hidden = true;
@@ -5327,8 +5334,8 @@ export function mountHud(
       bindingChanceVal.textContent = `${chance}%`;
       const chanceTip = formatBindingChanceTooltip(chance, safeAttemptsRem, safeMaxAttempts);
       bindingChanceWrap.title = chanceTip;
-      bindingChanceWrap.setAttribute('aria-label', chanceTip);
-      bindingTrack.setAttribute('aria-valuenow', String(chance));
+      safeSetAttr(bindingChanceWrap, 'aria-label', chanceTip);
+      safeSetAttr(bindingTrack, 'aria-valuenow', String(chance));
     }
     const chanceRatio = formatScaleRatio(chance / 100);
     const nextBindingFillTransform = `scaleX(${chanceRatio})`;
@@ -5416,7 +5423,7 @@ export function mountHud(
           : `基础 ${basePctVal}%`;
         const baseTip = `基础结契率 ${basePctVal}%`;
         factorBaseChip.title = baseTip;
-        factorBaseChip.setAttribute('aria-label', baseTip);
+        safeSetAttr(factorBaseChip, 'aria-label', baseTip);
       } else {
         factorBaseChip.hidden = true;
         factorBaseChip.textContent = '';
@@ -5461,7 +5468,7 @@ export function mountHud(
               ? `目标虚弱结契加成（${weakSigned}%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾遗物叠层（每层 +8%）可显著提高 [P] 结契成功率`
               : `目标虚弱结契修正（${weakSigned}%，每层虚弱 +8%）：战中切出挂弱夜兽或借破盾遗物叠层可提高 [P] 结契成功率`;
       factorWeakChip.title = weakTip;
-      factorWeakChip.setAttribute('aria-label', weakTip);
+      safeSetAttr(factorWeakChip, 'aria-label', weakTip);
     }
 
     const clanSigned = sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus);
@@ -5476,7 +5483,7 @@ export function mountHud(
           ? `队伍同族结契加成（同族×${sameClanCount}，${clanSigned}%，每名存活同族 +8%；携同族夜兽出征可共鸣提契）`
           : `队伍同族结契加成（${clanSigned}%，每名存活同族 +8%）：携与目标同族夜兽入阵可获得额外结契加成`;
       factorClanChip.title = clanTip;
-      factorClanChip.setAttribute('aria-label', clanTip);
+      safeSetAttr(factorClanChip, 'aria-label', clanTip);
     }
 
     const rawFloorHostility =
@@ -5520,7 +5527,7 @@ export function mountHud(
         hostTip = `综合敌意（本层敌意 + 目标自身敌意）带来的结契减益（-${hostilityPenalty}%；结契失败会推高敌意，可通过安抚技或火盆敛息降低）`;
       }
       factorHostChip.title = hostTip;
-      factorHostChip.setAttribute('aria-label', hostTip);
+      safeSetAttr(factorHostChip, 'aria-label', hostTip);
     }
 
     let bonusDetails: string[] | null = null;
@@ -5570,7 +5577,7 @@ export function mountHud(
             ? `遗物与当前主战词条净结契修正（${signedBonusPct}%）：${bonusDetails.join('、')}`
             : `遗物与当前主战词条净结契修正（${signedBonusPct}%）`;
         factorBonusChip.title = bonusTip;
-        factorBonusChip.setAttribute('aria-label', bonusTip);
+        safeSetAttr(factorBonusChip, 'aria-label', bonusTip);
       } else {
         factorBonusChip.hidden = true;
         factorBonusChip.className = 'nc-factor-chip nc-num';
@@ -5634,14 +5641,14 @@ export function mountHud(
         if (showShiftPactTag) {
           pactHintStrip.dataset.shiftPactTag = '[Shift+P] 仅入谱';
           pactHintStrip.title = `${effectivePactHint} · 满编按 [Shift+P] 跳过换位直接仅入谱`;
-          pactHintStrip.setAttribute(
+          safeSetAttr(pactHintStrip, 
             'aria-label',
             `${effectivePactHint}，满编按 Shift+P 跳过换位直接仅入谱`,
           );
         } else {
           delete pactHintStrip.dataset.shiftPactTag;
           pactHintStrip.title = effectivePactHint;
-          pactHintStrip.setAttribute('aria-label', effectivePactHint);
+          safeSetAttr(pactHintStrip, 'aria-label', effectivePactHint);
         }
       } else {
         pactHintStrip.hidden = true;
@@ -5803,7 +5810,7 @@ export function mountHud(
           }
           tipText = tipText.length > 0 ? `${tipText} · 按 [I] 切换招式预览` : '按 [I] 切换招式预览';
           btn.title = tipText;
-          btn.setAttribute('aria-description', tipText);
+          safeSetAttr(btn, 'aria-description', tipText);
           wrap.title = blocked ? tipText : '';
           btn.dataset.skillIndex = skillIndexStr;
         }
@@ -5824,7 +5831,7 @@ export function mountHud(
           targetBtn.hidden = false;
           targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
           targetBtn.title = TARGET_BTN_TOOLTIP;
-          targetBtn.setAttribute('aria-label', TARGET_BTN_TOOLTIP);
+          safeSetAttr(targetBtn, 'aria-label', TARGET_BTN_TOOLTIP);
         }
       } else if (lastTargetBtnKey !== 'hidden') {
         lastTargetBtnKey = 'hidden';
@@ -5868,15 +5875,15 @@ export function mountHud(
               ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
               : `尚未满足结契条件：${rawBondConditionLabel.length > 0 ? rawBondConditionLabel : '请先达成目标结契条件'}`;
         pactBtn.title = pactTooltip;
-        pactBtn.setAttribute('aria-label', pactTooltip);
-        pactBtn.setAttribute('aria-description', pactTooltip);
+        safeSetAttr(pactBtn, 'aria-label', pactTooltip);
+        safeSetAttr(pactBtn, 'aria-description', pactTooltip);
         if (canPact) {
           pactSlot.title = '';
           safeRemoveAttr(pactSlot, 'aria-label');
           delete pactBtn.dataset.pactLockReason;
         } else {
           pactSlot.title = pactTooltip;
-          pactSlot.setAttribute('aria-label', pactTooltip);
+          safeSetAttr(pactSlot, 'aria-label', pactTooltip);
           pactBtn.dataset.pactLockReason = attemptsExhausted
             ? 'exhausted'
             : !activeAllyAlive
@@ -6683,19 +6690,19 @@ export function mountHud(
       floorTitle.textContent = safeFloorTitle;
       const floorTip = formatFloorProgressTooltip(safeFloor, safeMaxFloor, safeFloorTitle);
       floorBadge.title = floorTip;
-      floorBadge.setAttribute('aria-label', floorTip);
+      safeSetAttr(floorBadge, 'aria-label', floorTip);
       floorTitle.title = floorTip;
-      floorTitle.setAttribute('aria-label', floorTip);
+      safeSetAttr(floorTitle, 'aria-label', floorTip);
       turnValue.textContent = String(safeTurn);
       const turnTip = formatTurnPillTooltip(safeTurn, turnPhaseKind);
       turnPill.title = turnTip;
-      turnPill.setAttribute('aria-label', turnTip);
+      safeSetAttr(turnPill, 'aria-label', turnTip);
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
         hostilityPill.hidden = false;
         hostilityValue.textContent = String(safeHostility);
         hostilityPill.title = floorHostTip;
-        hostilityPill.setAttribute('aria-label', floorHostTip);
+        safeSetAttr(hostilityPill, 'aria-label', floorHostTip);
       } else {
         hostilityPill.hidden = true;
       }
@@ -6704,7 +6711,7 @@ export function mountHud(
         const chasingTip = formatChasingPillTooltip(safeChasing);
         chasingPill.textContent = `▲ 追击 ${safeChasing} 只`;
         chasingPill.title = chasingTip;
-        chasingPill.setAttribute('aria-label', chasingTip);
+        safeSetAttr(chasingPill, 'aria-label', chasingTip);
         chasingPillHasTooltip = true;
       } else if (chasingPillHasTooltip) {
         chasingPill.title = '';
@@ -6718,7 +6725,7 @@ export function mountHud(
       if (showSeedPill) {
         const seedTip = formatSeedPillTooltip(safeSeedLabel);
         seedPill.title = seedTip;
-        seedPill.setAttribute('aria-label', seedTip);
+        safeSetAttr(seedPill, 'aria-label', seedTip);
         seedPillHasTooltip = true;
       } else if (seedPillHasTooltip) {
         seedPill.title = '';
@@ -6741,13 +6748,13 @@ export function mountHud(
           ? 'nc-btn nc-save-pill nc-save-pill--warn'
           : 'nc-btn nc-save-pill';
         saveBtn.title = saveTip;
-        saveBtn.setAttribute('aria-label', saveTip);
+        safeSetAttr(saveBtn, 'aria-label', saveTip);
         saveBtnHasTooltip = true;
       } else {
         saveBtn.hidden = true;
         if (saveBtnHasTooltip) {
           saveBtn.title = '';
-          saveBtn.setAttribute('aria-label', DEFAULT_SAVE_BTN_ARIA_LABEL);
+          safeSetAttr(saveBtn, 'aria-label', DEFAULT_SAVE_BTN_ARIA_LABEL);
           saveBtnHasTooltip = false;
         }
       }
@@ -6755,13 +6762,13 @@ export function mountHud(
       codexBtnText.textContent = `兽谱 (${safeBoundCount}/${safeTotalSpecies})`;
       codexBtnPct.textContent = `${safeCompletionPct}%`;
       codexBtn.title = formatCodexButtonTooltip(safeBoundCount, safeTotalSpecies, safeCompletionPct);
-      codexBtn.setAttribute(
+      safeSetAttr(codexBtn, 
         'aria-label',
         `打开兽谱，已结契 ${safeBoundCount}/${safeTotalSpecies}，完成度 ${safeCompletionPct}%`,
       );
 
       motionBtn.textContent = isReducedMode ? '动画：精简' : '动画：完整';
-      motionBtn.setAttribute('aria-pressed', String(isReducedMode));
+      safeSetAttr(motionBtn, 'aria-pressed', String(isReducedMode));
       motionBtn.className = isReducedMode ? 'nc-btn nc-motion-btn nc-btn--active' : 'nc-btn nc-motion-btn';
       motionBtn.title = isReducedMode
         ? '当前：精简动画（0.34秒快速进场过渡与0.5秒回合横幅，已关闭震屏、受击暖闪与大片粒子；保留走路、游荡异兽滑移与战斗位移）。点击切换回完整。'
@@ -6775,11 +6782,11 @@ export function mountHud(
       }
 
       muteBtn.textContent = safeAudioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
-      muteBtn.setAttribute('aria-pressed', String(safeAudioMuted));
+      safeSetAttr(muteBtn, 'aria-pressed', String(safeAudioMuted));
       muteBtn.className = safeAudioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
       const muteTip = formatMuteButtonTooltip(safeAudioMuted);
       muteBtn.title = muteTip;
-      muteBtn.setAttribute('aria-label', muteTip);
+      safeSetAttr(muteBtn, 'aria-label', muteTip);
     }
 
     const hasExploreBlockingModal =
@@ -6826,7 +6833,7 @@ export function mountHud(
         whisperBar.hidden = false;
         whisperBar.textContent = nextWhisperText;
         whisperBar.title = nextWhisperText;
-        whisperBar.setAttribute('aria-label', nextWhisperText);
+        safeSetAttr(whisperBar, 'aria-label', nextWhisperText);
         whisperBar.className = nextWhisperClass;
       }
     }
@@ -6872,7 +6879,7 @@ export function mountHud(
         minimapCoord.textContent = nextCoordText;
         const coordTip = formatMinimapCoordTooltip(safePlayerX, safePlayerY, coordExploredPct);
         minimapCoord.title = coordTip;
-        minimapCoord.setAttribute('aria-label', coordTip);
+        safeSetAttr(minimapCoord, 'aria-label', coordTip);
       }
       renderFloorTelemetry(
         rawFloorTelemetry as FloorTelemetryView | undefined,

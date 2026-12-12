@@ -1657,4 +1657,150 @@ describe('W17: Remaining Topbar & Minimap Hover Clarity + targetBtn aria-label',
       }
     }
   });
+
+  it('[313fcf15 P1-2 / P2-2] survives minimal mock DOM lacking BOTH setAttribute and closest (with parentElement present) across mount, battle pointer/focus handlers, and destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+      'HTMLCanvasElement',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      width: number;
+      height: number;
+      parentNode: BareEl | null;
+      parentElement: BareEl | null;
+      readonly dataset: Record<string, string | undefined>;
+      readonly children: BareEl[];
+      readonly listeners: Array<{ type: string; fn: (e: unknown) => void }>;
+      appendChild(child: BareEl): BareEl;
+      removeChild(child: BareEl): BareEl;
+      addEventListener(type: string, fn: (e: unknown) => void): void;
+      removeEventListener(type: string, fn: (e: unknown) => void): void;
+      findByClass(cls: string): BareEl | null;
+    }
+
+    const createBareEl = (tag: string): BareEl => {
+      const el: BareEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        width: 0,
+        height: 0,
+        parentNode: null,
+        parentElement: null,
+        dataset: {},
+        children: [],
+        listeners: [],
+        appendChild(child: BareEl): BareEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          child.parentElement = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareEl): BareEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+            child.parentElement = null;
+          }
+          return child;
+        },
+        addEventListener(type: string, fn: (e: unknown) => void): void {
+          el.listeners.push({ type, fn });
+        },
+        removeEventListener(type: string, fn: (e: unknown) => void): void {
+          const idx = el.listeners.findIndex((l) => l.type === type && l.fn === fn);
+          if (idx >= 0) el.listeners.splice(idx, 1);
+        },
+        findByClass(cls: string): BareEl | null {
+          if (el.className.split(/\s+/).includes(cls)) return el;
+          for (const c of el.children) {
+            const f = c.findByClass(cls);
+            if (f) return f;
+          }
+          return null;
+        },
+      };
+      return el;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node', 'HTMLCanvasElement'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const hud = mountHud(host as unknown as HTMLElement);
+      const baseVm = createPreviewViewModelSource().getSnapshot();
+      expect(() => hud.update({ ...baseVm, phase: 'battle' }, { isPreview: false })).not.toThrow();
+
+      // [P1-2] Dispatch mouseover/focusin on battleActions & partyStrip with child having parentElement but NO .closest
+      const battleActions = host.findByClass('nc-battle-actions')!;
+      const partyStrip = host.findByClass('nc-party-strip')!;
+      const skillChild = battleActions.children[0] ?? createBareEl('button');
+      if (!skillChild.parentElement) battleActions.appendChild(skillChild);
+      const partyChild = partyStrip.children[0] ?? createBareEl('button');
+      if (!partyChild.parentElement) partyStrip.appendChild(partyChild);
+
+      expect(() => {
+        for (const l of battleActions.listeners) {
+          if (l.type === 'mouseover' || l.type === 'mouseout' || l.type === 'focusin' || l.type === 'focusout') {
+            l.fn({ target: skillChild, relatedTarget: host });
+          }
+        }
+        for (const l of partyStrip.listeners) {
+          if (l.type === 'mouseover' || l.type === 'mouseout' || l.type === 'focusin' || l.type === 'focusout') {
+            l.fn({ target: partyChild, relatedTarget: host });
+          }
+        }
+      }).not.toThrow();
+
+      expect(() => hud.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
 });

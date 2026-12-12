@@ -2843,7 +2843,7 @@ export function summarizeOnboardingFunnel(
 
   const completedCount = reachedSteps.length;
   const completionPct = Math.round((completedCount / totalSteps) * 100);
-  const firstMissingStep = missingSteps[0] ?? null;
+  const firstMissingStep = missingSteps.length > 0 ? missingSteps[0]! : null;
 
   const summaryText =
     completedCount === 0
