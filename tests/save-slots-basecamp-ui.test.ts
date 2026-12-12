@@ -1894,7 +1894,13 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     expect(restoredNotice?.textContent).toContain('档位 3 存在未完成结算日志');
 
     // 2. Clicking copy onto Slot 3 (status='empty' BUT txnChars=300!) MUST NOT overwrite immediately;
-    //    it MUST arm 2-step confirmation with explicit pending-WAL warning!
+    //    it MUST arm 2-step confirmation with explicit pending-WAL warning AND show coherent non-empty tooltip!
+    const slot3SwitchBtn = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'switch' && el.dataset.saveSlotId === '2',
+    )!;
+    expect(slot3SwitchBtn.title).toContain('检测到未完成结算日志（主档待建）');
+    expect(slot3SwitchBtn.title).not.toContain('空槽，点击可切换至此槽位开启独立进度');
+
     const copyToSlot3 = section.findOne(
       (el) => el.dataset.saveSlotAction === 'copy' && el.dataset.saveSlotTarget === '2',
     )!;

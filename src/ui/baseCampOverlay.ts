@@ -2104,7 +2104,10 @@ export function mountBaseCampOverlay(
         ? '（切入将自动前滚恢复未完成结算）'
         : '';
     if (slot.status === 'empty') {
-      return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。${usageSuffix}${pendingTxnHint}`;
+      if (!isActive && hasSlotPendingTxn(slot, slotUsage)) {
+        return `${slotTitle}：检测到未完成结算日志（主档待建），切入将自动前滚恢复未完成结算。${usageSuffix}`;
+      }
+      return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。${usageSuffix}`;
     }
     if (slot.status === 'version_mismatch') {
       return `${slotTitle}：检测到更高版本存档，已自动保护以免覆写。${savedAtSuffix}${usageSuffix}`;
