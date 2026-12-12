@@ -6757,13 +6757,65 @@ describe('CodexDataset static validation', () => {
       (synOn.battle!.pactFactors.breakdown.bonusBp ?? 0) - (synOff.battle!.pactFactors.breakdown.bonusBp ?? 0),
       '[R70 P1-3] well_chime retains bond 2-piece +700 bp synergy contribution',
     ).toBe(700);
-    // Honest copy & CODEX guards for relic_well_chime
+    // Multi-cast stacking proof (R70-R2 Finding #3): echo_string casting 1-weakness echo_pluck twice reaches +2 extra stacks -> +850 bp (+8.5%) net pact lift!
+    const makePluckBattle = (relicIds: readonly string[]) => {
+      const run = createRun(10001, {
+        starterParty: [{ speciesId: 'echo_string' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
+        startingRelicIds: relicIds,
+        content: CONTENT_PACK,
+      });
+      const enc = run.dungeon.encounters[0]!;
+      const dirs: readonly { readonly dir: 'up' | 'down' | 'left' | 'right'; readonly dx: number; readonly dy: number }[] = [
+        { dir: 'right', dx: -1, dy: 0 },
+        { dir: 'left', dx: 1, dy: 0 },
+        { dir: 'down', dx: 0, dy: -1 },
+        { dir: 'up', dx: 0, dy: 1 },
+      ];
+      let entered = run;
+      for (const d of dirs) {
+        const candidate = step(
+          { ...run, dungeon: { ...run.dungeon, playerPos: { x: enc.pos.x + d.dx, y: enc.pos.y + d.dy } } },
+          { type: 'move', dir: d.dir },
+          CONTENT_PACK,
+        );
+        if (candidate.phase === 'battle') {
+          entered = candidate;
+          break;
+        }
+      }
+      const enemies = entered.battle!.enemies.map((e, idx) =>
+        idx === 0 ? { ...e, hp: 400, maxHp: 400, shield: 0, weakness: 0 } : e,
+      );
+      const partyMembers = entered.party.members.map((m, idx) =>
+        idx === 0 ? { ...m, hp: 400, maxHp: 400 } : m,
+      );
+      return { ...entered, party: { ...entered.party, members: partyMembers }, battle: { ...entered.battle!, enemies } };
+    };
+    const pBase2 = step(
+      step(makePluckBattle([]), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const pChime2 = step(
+      step(makePluckBattle(['relic_well_chime']), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(pBase2.battle!.enemies[0]!.weakness, '[R70-R2] 2x echo_pluck base weakness = 2').toBe(2);
+    expect(pChime2.battle!.enemies[0]!.weakness, '[R70-R2] 2x echo_pluck with well_chime = 4 (+2 extra stacks)').toBe(4);
+    expect(
+      pChime2.battle!.pactFactors.chanceBp - pBase2.battle!.pactFactors.chanceBp,
+      '[R70-R2] 2x low-stack weakness casts with solo well_chime reach +850 bp (+8.5%) net pact lift',
+    ).toBe(850);
+    // Honest copy & CODEX guards for relic_well_chime (exact 7% damage reduction & exact multi-cast arithmetic)
     expect(wellChime.benefitText, '[R70 P1-3] well_chime must drop misleading solo 叠弱拉升结契率').not.toContain('叠弱拉升结契率');
-    expect(wellChime.benefitText, '[R70 P1-3] well_chime benefitText must highlight ATK debuff (压攻) & bond resonance').toMatch(/压攻|削敌攻/);
-    expect(wellChime.drawbackText, '[R70 P1-3] well_chime drawbackText must disclose -7.5% / +0.5% / 5层 cap arithmetic').toMatch(/-7\.5%[^\n]*\+0\.5%[^\n]*5\s*层|5\s*层[^\n]*-7\.5%/);
+    expect(wellChime.benefitText, '[R70-R2] well_chime must cite exact 7% weakness damage reduction (not 8%)').toMatch(/削敌伤\s*7%[^\n]*35%/);
+    expect(wellChime.benefitText, '[R70-R2] well_chime must not misstate 8% ATK reduction').not.toContain('削敌攻 8%');
+    expect(wellChime.drawbackText, '[R70-R2] well_chime must drop self-contradictory 单件不增净结契率').not.toContain('单件不增净结契率');
+    expect(wellChime.drawbackText, '[R70-R2] well_chime drawbackText must disclose -7.5% / +0.5% / +8.5% / 5层 cap arithmetic').toMatch(/-7\.5%[^\n]*\+0\.5%[^\n]*\+8\.5%/);
     const wellChimeRow = codexLines.find((l) => l.startsWith('| `relic_well_chime` |')) ?? '';
-    expect(wellChimeRow, '[R70 P1-3] CODEX §9.5 well_chime row must drop 叠弱拉升结契率 and disclose -7.5%/+0.5% arithmetic').not.toContain('叠弱拉升结契率');
-    expect(wellChimeRow, '[R70 P1-3] CODEX §9.5 well_chime row must disclose -7.5% and +0.5%').toMatch(/-7\.5%[^\n]*\+0\.5%/);
+    expect(wellChimeRow, '[R70 P1-3] CODEX §9.5 well_chime row must drop 叠弱拉升结契率').not.toContain('叠弱拉升结契率');
+    expect(wellChimeRow, '[R70-R2] CODEX §9.5 well_chime row must cite 7% (not 8%) & exact -7.5%/+0.5%/+8.5% arithmetic').toMatch(/削敌伤\s*7%[^\n]*-7\.5%[^\n]*\+0\.5%[^\n]*\+8\.5%/);
 
     // 3. [R70 P2-1] relic_pulse_bracelet lore cleanup & combat hostility-raising pact-opportunity guard
     expect(relicById.get('relic_pulse_bracelet')!.lore, '[R70 P2-1] pulse_bracelet lore must drop 留出订契良机').not.toContain('订契');
