@@ -710,10 +710,10 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     }
     const dirtyDigest = dirtyRec.digest();
 
-    const GOLDEN_MATRIX_DIGEST = 'fcec25bbebf0172ef1164fc6';
-    const GOLDEN_ALL_SPECIES_DIGEST = '650aa48cc79f9aa0a2bbea5e';
-    const GOLDEN_ATOP_DIGEST = '3980f2e0dedc2f35311b3555:1087289082cb89a8fe15bec4';
-    const GOLDEN_DIRTY_STATE_DIGEST = '40d8d0f9da89c8965dc2f630';
+    const GOLDEN_MATRIX_DIGEST = '2ca9c32acfd2a494931831c6';
+    const GOLDEN_ALL_SPECIES_DIGEST = 'ceb3fc84b59060a011e1e1e4';
+    const GOLDEN_ATOP_DIGEST = '3980f2e0dedc2f35311b3555:334ec26f34c5ed8edc9b8964';
+    const GOLDEN_DIRTY_STATE_DIGEST = 'd211326e373480cfb56846ac';
 
     expect(matrixRec.paintOps.length).toBe(2465);
     expect(allSpeciesRec.paintOps.length).toBe(3153);
@@ -1908,5 +1908,221 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     expect(fallbackCanvasCreates).toBe(0);
     expect(fallbackRec.nonFinite).toEqual([]);
     expect(fallbackRec.getSaveDepth()).toBe(0);
+  });
+
+  it('[24fdde54 A-1] prevents warm sharedFlashScratch re-entrant disposeCreatureCaches from resurrecting zeroed canvas or leaking sharedFlashScratchCtx', () => {
+    disposeCreatureCaches();
+    const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+
+    interface TrackedScratchCanvas {
+      width: number;
+      height: number;
+      getContext: (kind: string) => CanvasRenderingContext2D | null;
+      readonly bench: ReturnType<typeof createFastBenchCtx>;
+    }
+
+    const createdCanvases: TrackedScratchCanvas[] = [];
+    const stableCreateElement = function createElement(tag: string) {
+      if (tag.toLowerCase() !== 'canvas') {
+        throw new Error(`Unexpected tag ${tag}`);
+      }
+      const bench = createFastBenchCtx();
+      const canvas: TrackedScratchCanvas = {
+        width: 0,
+        height: 0,
+        bench,
+        getContext: (kind: string) => (kind === '2d' ? bench.ctx : null),
+      };
+      createdCanvases.push(canvas);
+      return canvas;
+    };
+
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: { createElement: stableCreateElement },
+    });
+    restoreDoc = () => {
+      if (prevDoc === undefined) Reflect.deleteProperty(globalThis, 'document');
+      else Object.defineProperty(globalThis, 'document', prevDoc);
+    };
+
+    const flashSpec: CreatureRenderSpec = {
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      hitFlash: 0.8,
+    };
+
+    const makeGuardedStage = () => {
+      const stage = createWorldParityRecorder();
+      let zeroDimCalls = 0;
+      let validCalls = 0;
+      const origDrawImage = stage.ctx.drawImage;
+      (stage.ctx as unknown as Record<string, unknown>).drawImage = function (
+        img: { width?: number; height?: number } | null | undefined,
+        ...rest: unknown[]
+      ) {
+        if (!img || img.width === 0 || img.height === 0) {
+          zeroDimCalls += 1;
+          throw new Error('InvalidStateError: drawImage called with 0x0 canvas');
+        }
+        validCalls += 1;
+        Reflect.apply(origDrawImage, stage.ctx, [img, ...rest]);
+      };
+      return {
+        stage,
+        getZeroDimCalls: () => zeroDimCalls,
+        getValidCalls: () => validCalls,
+        resetDrawCounters: () => {
+          zeroDimCalls = 0;
+          validCalls = 0;
+        },
+      };
+    };
+
+    const assertNoResidualCtxRelease = (label: string, disposedCtx: CanvasRenderingContext2D): void => {
+      const deleteSpy = vi.spyOn(WeakMap.prototype, 'delete');
+      try {
+        releaseCreatureTransientCaches();
+        const staleDeletes = deleteSpy.mock.calls.filter((args) => args[0] === disposedCtx);
+        expect(
+          staleDeletes.length,
+          `${label}: releaseCreatureTransientCaches must NOT release stale sharedFlashScratchCtx`,
+        ).toBe(0);
+      } finally {
+        deleteSpy.mockRestore();
+      }
+    };
+
+    // Sub-case 1: warm scratch.getContext getter triggers disposeCreatureCaches() while still returning valid fn
+    {
+      disposeCreatureCaches();
+      createdCanvases.length = 0;
+      const stage = makeGuardedStage();
+      drawCreature(stage.stage.ctx, flashSpec, 32, 32, 64, 0);
+      expect(stage.getValidCalls()).toBe(1);
+      expect(createdCanvases.length).toBe(1);
+      const scratch = createdCanvases[0]!;
+      expect(scratch.width).toBeGreaterThan(0);
+      expect(scratch.height).toBeGreaterThan(0);
+
+      const origGetContext = scratch.getContext;
+      let triggered = false;
+      Object.defineProperty(scratch, 'getContext', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (!triggered) {
+            triggered = true;
+            disposeCreatureCaches();
+          }
+          return origGetContext;
+        },
+      });
+
+      stage.stage.resetCounts();
+      stage.resetDrawCounters();
+      expect(() => drawCreature(stage.stage.ctx, flashSpec, 64, 64, 128, 0.25)).not.toThrow();
+
+      expect(triggered).toBe(true);
+      expect(scratch.width, 'Sub-case 1: disposed scratch.width must stay 0 (not resurrected)').toBe(0);
+      expect(scratch.height, 'Sub-case 1: disposed scratch.height must stay 0 (not resurrected)').toBe(0);
+      expect(stage.getZeroDimCalls()).toBe(0);
+      expect(stage.getValidCalls(), 'Sub-case 1: must abort source-atop and fall back to vector flash').toBe(0);
+      expect(stage.stage.paintOps.length, 'Sub-case 1: vector flash fallback painted').toBeGreaterThan(5);
+      expect(stage.stage.getSaveDepth()).toBe(0);
+      expect(stage.stage.getMinSaveDepth()).toBe(0);
+      assertNoResidualCtxRelease('Sub-case 1', scratch.bench.ctx);
+    }
+
+    // Sub-case 2a: warm scratch.width setter triggers disposeCreatureCaches() during resize (non-throwing)
+    // Sub-case 2b: warm scratch.width setter triggers disposeCreatureCaches() AND throws (resize catch branch)
+    for (const throwAfterDispose of [false, true] as const) {
+      disposeCreatureCaches();
+      createdCanvases.length = 0;
+      const stage = makeGuardedStage();
+      drawCreature(stage.stage.ctx, flashSpec, 32, 32, 64, 0);
+      expect(stage.getValidCalls()).toBe(1);
+      expect(createdCanvases.length).toBe(1);
+      const scratch = createdCanvases[0]!;
+
+      let wBacking = scratch.width;
+      let triggered = false;
+      Object.defineProperty(scratch, 'width', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return wBacking;
+        },
+        set(v: number) {
+          wBacking = v;
+          if (v > 0 && !triggered) {
+            triggered = true;
+            disposeCreatureCaches();
+            if (throwAfterDispose) {
+              wBacking = v; // leave non-zero before throwing so catch else branch must releaseOffscreenCanvas
+              throw new Error('hostile width setter after dispose');
+            }
+          }
+        },
+      });
+
+      const label = throwAfterDispose ? 'Sub-case 2b (width setter dispose+throw)' : 'Sub-case 2a (width setter dispose)';
+      stage.stage.resetCounts();
+      stage.resetDrawCounters();
+      expect(() => drawCreature(stage.stage.ctx, flashSpec, 64, 64, 128, 0.4)).not.toThrow();
+
+      expect(triggered, `${label}: hook must fire`).toBe(true);
+      expect(scratch.width, `${label}: disposed scratch.width must be 0`).toBe(0);
+      expect(scratch.height, `${label}: disposed scratch.height must be 0`).toBe(0);
+      expect(stage.getZeroDimCalls()).toBe(0);
+      expect(stage.getValidCalls(), `${label}: must fall back to vector flash`).toBe(0);
+      expect(stage.stage.paintOps.length, `${label}: vector flash fallback painted`).toBeGreaterThan(5);
+      expect(stage.stage.getSaveDepth()).toBe(0);
+      expect(stage.stage.getMinSaveDepth()).toBe(0);
+      assertNoResidualCtxRelease(label, scratch.bench.ctx);
+    }
+
+    // Sub-case 3: valid sCtx.save getter triggers disposeCreatureCaches() while still returning valid save fn
+    {
+      disposeCreatureCaches();
+      createdCanvases.length = 0;
+      const stage = makeGuardedStage();
+      drawCreature(stage.stage.ctx, flashSpec, 64, 64, 128, 0);
+      expect(stage.getValidCalls()).toBe(1);
+      expect(createdCanvases.length).toBe(1);
+      const scratch = createdCanvases[0]!;
+      const oldSCtx = scratch.bench.ctx;
+      const origSave = oldSCtx.save;
+      let triggered = false;
+
+      Object.defineProperty(oldSCtx, 'save', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (!triggered) {
+            triggered = true;
+            disposeCreatureCaches();
+          }
+          return origSave;
+        },
+      });
+
+      stage.stage.resetCounts();
+      stage.resetDrawCounters();
+      expect(() => drawCreature(stage.stage.ctx, flashSpec, 64, 64, 128, 0.55)).not.toThrow();
+
+      expect(triggered).toBe(true);
+      expect(scratch.width, 'Sub-case 3: disposed scratch.width must stay 0').toBe(0);
+      expect(scratch.height, 'Sub-case 3: disposed scratch.height must stay 0').toBe(0);
+      expect(stage.getZeroDimCalls()).toBe(0);
+      expect(stage.getValidCalls(), 'Sub-case 3: must abort source-atop and fall back to vector flash').toBe(0);
+      expect(stage.stage.paintOps.length, 'Sub-case 3: vector flash fallback painted').toBeGreaterThan(5);
+      expect(stage.stage.getSaveDepth()).toBe(0);
+      expect(stage.stage.getMinSaveDepth()).toBe(0);
+      expect(scratch.bench.saveDepth).toBe(0);
+      assertNoResidualCtxRelease('Sub-case 3', oldSCtx);
+    }
   });
 });

@@ -593,9 +593,9 @@ function findGridActionButton(
   | { readonly kind: 'reset'; readonly button: HTMLButtonElement }
   | { readonly kind: 'toggle'; readonly button: HTMLButtonElement }
   | { readonly kind: 'card'; readonly button: HTMLButtonElement; readonly speciesId: string }
-  | null {
+  | { readonly kind: 'none'; readonly hitBoundary: boolean } {
   if (target === null || target === undefined || typeof target !== 'object') {
-    return null;
+    return { kind: 'none', hitBoundary: true };
   }
   const classifyButton = (
     candidate: unknown,
@@ -661,7 +661,7 @@ function findGridActionButton(
       // Ignore hostile closest() stub.
     }
   }
-  return null;
+  return { kind: 'none', hitBoundary };
 }
 
 function clearChildrenSafe(el: HTMLElement | null | undefined): void {
@@ -2882,7 +2882,7 @@ export function mountCodexModal(
       return;
     }
     const action = findGridActionButton(event.target, gridContainer);
-    if (action?.kind === 'reset') {
+    if (action.kind === 'reset') {
       floorFilter = 'all';
       clanFilter = 'all';
       elementFilter = 'all';
@@ -2895,7 +2895,7 @@ export function mountCodexModal(
       options?.onUiSound?.('focus');
       return;
     }
-    if (action?.kind === 'toggle') {
+    if (action.kind === 'toggle') {
       undiscoveredCollapsed = !undiscoveredCollapsed;
       renderCodexView();
       const replacementToggle = gridContainer.querySelector?.('button[data-toggle-undiscovered]');
@@ -2905,8 +2905,14 @@ export function mountCodexModal(
       options?.onUiSound?.('focus');
       return;
     }
-    let speciesId: string | null = action?.kind === 'card' ? action.speciesId : null;
-    if (speciesId === null && event.target !== null && event.target !== undefined) {
+    let speciesId: string | null = action.kind === 'card' ? action.speciesId : null;
+    if (
+      speciesId === null &&
+      action.kind === 'none' &&
+      !action.hitBoundary &&
+      event.target !== null &&
+      event.target !== undefined
+    ) {
       for (const candidate of renderedCardButtons) {
         if (candidate === event.target || isNodeInside(candidate, event.target)) {
           speciesId = readDataAttrSafe(candidate, 'speciesId', 'data-species-id');
@@ -3808,8 +3814,8 @@ export function mountCodexModal(
     if (lastDetailHasMoreBelow) {
       setDetailHasMoreBelow(false);
     }
-    detailPane.replaceChildren();
-    gridContainer.replaceChildren();
+    clearChildrenSafe(detailPane);
+    clearChildrenSafe(gridContainer);
     lastDetailRenderSignature = '';
     lastCodexSignature = '';
     currentCodex = null;

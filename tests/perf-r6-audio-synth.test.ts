@@ -2171,6 +2171,52 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       expect(g.connections.size, 'R22-5: all mid-build gains must be disconnected').toBe(0);
     }
   });
+
+  it('R23-2 (P1): re-entrant audio.dispose() triggered by victim eviction inside trackVoice() never leaks the 25th activeVoice', () => {
+    const ctxEvict = new TestAudioContext(48000, 1.0);
+    const audioEvict = new NightcodexAudio({ createContext: () => ctxEvict.asAudioContext() });
+    expect(audioEvict.unlock()).toBe(true);
+    const evictInternals = viewInternals(audioEvict);
+
+    // Fill activeVoices to exact MAX_ACTIVE_VOICES (24) without ending any voice
+    for (let i = 0; i < 24; i += 1) {
+      ctxEvict.advanceTime(0.45);
+      expect(audioEvict.playCue('unit-defeat')).toBe(true);
+    }
+    expect(evictInternals.activeVoices.size).toBe(24);
+
+    // Sabotage oldest active voice's first oscillator stop() to invoke audioEvict.dispose() re-entrantly
+    const oldestOsc = ctxEvict.oscillators[0]!;
+    let triggeredDispose = false;
+    oldestOsc.stop = () => {
+      if (!triggeredDispose) {
+        triggeredDispose = true;
+        audioEvict.dispose();
+      }
+    };
+
+    // 25th voice triggers trackVoice() eviction of oldest voice -> re-entrant dispose()
+    ctxEvict.advanceTime(0.45);
+    expect(
+      audioEvict.playCue('unit-defeat'),
+      'R23-2: 25th voice must return false when victim eviction triggers re-entrant audio.dispose()',
+    ).toBe(false);
+    expect(triggeredDispose).toBe(true);
+    expect(
+      evictInternals.activeVoices.size,
+      'R23-2: disposed engine must never add the 25th voice into activeVoices',
+    ).toBe(0);
+    expect(evictInternals.staticSfxFilterInUse!.size).toBe(0);
+    for (const s of ctxEvict.sources) {
+      expect(s.connections.size, 'R23-2: every source must be disconnected after re-entrant dispose').toBe(0);
+    }
+    for (const f of ctxEvict.filters) {
+      expect(f.connections.size, 'R23-2: every filter must be disconnected after re-entrant dispose').toBe(0);
+    }
+    for (const g of ctxEvict.gains) {
+      expect(g.connections.size, 'R23-2: every gain must be disconnected after re-entrant dispose').toBe(0);
+    }
+  });
 });
 
 // =============================================================================

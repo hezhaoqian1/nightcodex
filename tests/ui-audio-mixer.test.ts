@@ -4008,9 +4008,15 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud2.update(snap, { isPreview: false });
       const root2 = activeDom.host.findByClass('nc-hud')!;
       const toast2 = activeDom.host.findByClass('nc-relic-toast-layer')!;
+      const mixerToggle2 = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const mixerPopover2 = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      // R23-6: open mixer BEFORE destroy() so teardown actually closes open state under document === null
+      mixerToggle2.dispatch('click');
+      expect(mixerPopover2.hidden).toBe(false);
       (globalThis as unknown as { document: unknown }).document = null;
 
       expect(() => hud2.destroy()).not.toThrow();
+      expect(mixerPopover2.hidden).toBe(true);
       expect(activeDom.windowListeners.filter((l) => l.type === 'keydown')).toHaveLength(0);
       expect(activeDom.windowListeners.filter((l) => l.type === 'resize')).toHaveLength(0);
       expect(activeDom.host.children.includes(root2)).toBe(false);
@@ -4028,17 +4034,23 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       (globalThis as unknown as { document: unknown }).document = origDoc;
     }
 
-    // Subcase C (R22-2): sabotaging window.removeEventListener & child removeEventListener leaves zombie listeners
-    // physically attached, yet every post-destroy event dispatch must be a strict no-op
+    // Subcase C (R22-2 / R23-6): sabotaging window.removeEventListener & non-short-circuited child removeEventListener
+    // leaves zombie listeners physically attached, yet every post-destroy event dispatch must be a strict no-op
     activeDom.restore();
     activeDom = installFakeDom();
     const origWinRemove = window.removeEventListener;
     const onToggleMute3 = vi.fn();
     const onOpenCodex3 = vi.fn();
+    const onManualSave3 = vi.fn();
+    const onUseSkill3 = vi.fn();
+    const onSelectRelic3 = vi.fn();
     const onUiSound3 = vi.fn();
     const hud3 = mountHud(activeDom.host as unknown as HTMLElement, {
       onToggleMute: onToggleMute3,
       onOpenCodex: onOpenCodex3,
+      onManualSave: onManualSave3,
+      onUseSkill: onUseSkill3,
+      onSelectRelic: onSelectRelic3,
       onUiSound: onUiSound3,
     });
     try {
@@ -4047,15 +4059,24 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       const toast3 = activeDom.host.findByClass('nc-relic-toast-layer')!;
       const mixerToggle3 = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
       const codexBtn3 = activeDom.host.findByClass('nc-codex-btn')!;
+      const muteBtn3 = activeDom.host
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => (b.getAttribute('aria-label') ?? '').includes('静音') || b.textContent.includes('音'))!;
+      const saveBtn3 = activeDom.host.findByClass('nc-save-pill')!;
+      const skillBtn3 = activeDom.host.findAll((el) => el.tagName === 'BUTTON' && el.dataset.skillSlot !== undefined)[0]!;
+      const relicList3 = activeDom.host.findByClass('nc-relic-list')!;
+      const relicBtn3 = relicList3.findAll((el) => el.tagName === 'BUTTON')[0] ?? null;
+      expect(muteBtn3).toBeDefined();
+      expect(saveBtn3).toBeDefined();
+      expect(skillBtn3).toBeDefined();
       window.removeEventListener = () => {
         throw new Error('window.removeEventListener boom');
       };
-      mixerToggle3.removeEventListener = () => {
-        throw new Error('mixerToggle3.removeEventListener boom');
-      };
-      codexBtn3.removeEventListener = () => {
-        throw new Error('codexBtn3.removeEventListener boom');
-      };
+      for (const el of [mixerToggle3, codexBtn3, muteBtn3, saveBtn3, skillBtn3, relicList3]) {
+        el.removeEventListener = () => {
+          throw new Error('child removeEventListener boom');
+        };
+      }
 
       expect(() => hud3.destroy()).not.toThrow();
       expect(activeDom.host.children.includes(root3)).toBe(false);
@@ -4063,16 +4084,27 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
 
       onToggleMute3.mockClear();
       onOpenCodex3.mockClear();
+      onManualSave3.mockClear();
+      onUseSkill3.mockClear();
+      onSelectRelic3.mockClear();
       onUiSound3.mockClear();
       const postDestroyC = activeDom.dispatchWindowKey('c');
       const postDestroyM = activeDom.dispatchWindowKey('m');
       expect(postDestroyC.prevented).toBe(false);
       expect(postDestroyM.prevented).toBe(false);
-      expect(onOpenCodex3).not.toHaveBeenCalled();
-      expect(onToggleMute3).not.toHaveBeenCalled();
       mixerToggle3.dispatch('click');
       codexBtn3.dispatch('click');
+      muteBtn3.dispatch('click');
+      saveBtn3.dispatch('click');
+      skillBtn3.dispatch('click');
+      if (relicBtn3 !== null) {
+        relicList3.dispatch('click', { target: relicBtn3 });
+      }
       expect(onOpenCodex3).not.toHaveBeenCalled();
+      expect(onToggleMute3).not.toHaveBeenCalled();
+      expect(onManualSave3).not.toHaveBeenCalled();
+      expect(onUseSkill3).not.toHaveBeenCalled();
+      expect(onSelectRelic3).not.toHaveBeenCalled();
       expect(onUiSound3).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener = origWinRemove;
@@ -4150,6 +4182,205 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       } else {
         (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = origHtmlElement;
       }
+      hud.destroy();
+    }
+  });
+
+  it('R23-1 (P1) & R23-5 (P2): HUD relic/synergy/skill/party delegation survives null/throwing DOM constructors, Text/cross-realm targets & boundary wrapping, and cycleSkillInspect() is a pure no-op after destroy()', () => {
+    activeDom = installFakeDom();
+    const origEl = (globalThis as unknown as { Element?: unknown }).Element;
+    const origHtml = (globalThis as unknown as { HTMLElement?: unknown }).HTMLElement;
+    const origBtn = (globalThis as unknown as { HTMLButtonElement?: unknown }).HTMLButtonElement;
+    const origNode = (globalThis as unknown as { Node?: unknown }).Node;
+
+    const onSelectRelic = vi.fn();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onSelectRelic,
+      onUiSound,
+    });
+
+    try {
+      const baseSnap = createPreviewViewModelSource('battle').getSnapshot();
+      const snapWithSynergy: UiViewModel = {
+        ...baseSnap,
+        relicSynergies: [
+          {
+            tag: 'bond',
+            label: '结契',
+            count: 2,
+            tier: 1,
+            nextThreshold: 3,
+            pillLabel: '✦ 结契 2件',
+            activeBonusSummary: '结契率 +6%',
+            nextBonusSummary: '首次结契失败不激怒',
+            tooltip: '结契共鸣：结契率 +6%',
+          },
+        ],
+      };
+      hud.update(snapWithSynergy, { isPreview: false });
+
+      const relicList = activeDom.host.findByClass('nc-relic-list')!;
+      const synergyStrip = activeDom.host.findByClass('nc-synergy-strip')!;
+      const battleActions = activeDom.host.findByClass('nc-battle-actions')!;
+      const partyStrip = activeDom.host.findByClass('nc-party-strip')!;
+      const skillPopover = activeDom.host.findByClass('nc-skill-popover')!;
+      const skillInspectBtn = activeDom.host.findByClass('nc-skill-inspect-btn')!;
+      const relicBtn = relicList.findAll((el) => el.tagName === 'BUTTON')[0]!;
+      const synergyBtn = synergyStrip.findAll((el) => el.tagName === 'BUTTON')[0]!;
+      const skillBtn = battleActions.findAll((el) => el.dataset.skillSlot !== undefined)[0]!;
+      const partySlotBtn = partyStrip.findAll((el) => el.classList.contains('nc-party-slot'))[0]!;
+      expect(relicBtn).toBeDefined();
+      expect(synergyBtn).toBeDefined();
+      expect(skillBtn).toBeDefined();
+      expect(partySlotBtn).toBeDefined();
+
+      // 1. Null globals (typeof null === 'object' !== 'undefined') + Text nodes inside relic/synergy
+      (globalThis as unknown as { Element: unknown }).Element = null;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = null;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = null;
+      (globalThis as unknown as { Node: unknown }).Node = null;
+
+      const relicTextNode = { nodeType: 3, parentElement: relicBtn, parentNode: relicBtn };
+      onSelectRelic.mockClear();
+      onUiSound.mockClear();
+      expect(() => relicList.dispatch('click', { target: relicTextNode })).not.toThrow();
+      expect(onSelectRelic).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenCalledWith('focus');
+
+      const synergyTextNode = { nodeType: 3, parentElement: synergyBtn, parentNode: synergyBtn };
+      onUiSound.mockClear();
+      expect(() => synergyStrip.dispatch('click', { target: synergyTextNode })).not.toThrow();
+      expect(onUiSound).toHaveBeenCalledWith('focus');
+
+      // 2. Throwing callable [Symbol.hasInstance] on all 4 constructors + Text/cross-realm skill/party hover
+      class ThrowingDomCtor {
+        public static [Symbol.hasInstance](): boolean {
+          throw new Error('hasInstance boom');
+        }
+      }
+      (globalThis as unknown as { Element: unknown }).Element = ThrowingDomCtor;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = ThrowingDomCtor;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = ThrowingDomCtor;
+      (globalThis as unknown as { Node: unknown }).Node = ThrowingDomCtor;
+
+      const skillTextNode = { nodeType: 3, parentElement: skillBtn, parentNode: skillBtn };
+      expect(() => battleActions.dispatch('mouseover', { target: skillTextNode })).not.toThrow();
+      expect(skillPopover.hidden).toBe(false);
+
+      const partyTextNode = { nodeType: 3, parentElement: partySlotBtn, parentNode: partySlotBtn };
+      expect(() => partyStrip.dispatch('mouseover', { target: partyTextNode })).not.toThrow();
+
+      // 3. Boundary escape guard: outer <button data-relic-id="outer_relic"> wrapping relicList must NOT trigger
+      const outerRelicBtn = new FakeElement('button');
+      outerRelicBtn.dataset.relicId = 'outer_relic';
+      outerRelicBtn.setAttribute('data-relic-id', 'outer_relic');
+      const origRelicParent = relicList.parentNode;
+      relicList.parentNode = outerRelicBtn;
+      const relicSpacer = new FakeElement('div');
+      relicList.appendChild(relicSpacer);
+      onSelectRelic.mockClear();
+      relicList.dispatch('click', { target: relicSpacer });
+      expect(
+        onSelectRelic,
+        'R23-1: clicking non-button inside relicList must not escape to outer <button data-relic-id>',
+      ).not.toHaveBeenCalled();
+      relicList.parentNode = origRelicParent;
+
+      // 3b. Detached / outside-boundary relic button & badge guard (parentNode === null, even with self-matching closest)
+      const detachedRelicBtn = new FakeElement('button');
+      detachedRelicBtn.dataset.relicId = relicBtn.dataset.relicId ?? 'detached_relic';
+      detachedRelicBtn.setAttribute('data-relic-id', detachedRelicBtn.dataset.relicId);
+      (detachedRelicBtn as unknown as { closest: (sel: string) => unknown }).closest = (sel) =>
+        sel === 'button[data-relic-id]' ? detachedRelicBtn : null;
+      onSelectRelic.mockClear();
+      relicList.dispatch('click', { target: detachedRelicBtn });
+      expect(
+        onSelectRelic,
+        'Detached <button data-relic-id> outside relicList must not trigger relic selection even with closest()',
+      ).not.toHaveBeenCalled();
+
+      const partyAffixPopover = activeDom.host.findByClass('nc-party-affix-popover')!;
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      const detachedBadge = new FakeElement('span');
+      detachedBadge.className = 'nc-eot-badge';
+      (detachedBadge as unknown as { closest: (sel: string) => unknown }).closest = (sel) =>
+        sel === '.nc-eot-badge' ? detachedBadge : null;
+      partyStrip.dispatch('mouseover', { target: detachedBadge });
+      expect(
+        partyAffixPopover.hidden,
+        'Detached .nc-eot-badge outside partyStrip must not close partyAffixPopover even with closest()',
+      ).toBe(false);
+
+      // 3c. Pure unparented duck-typed `.closest()` & `.parentElement.closest()` badge stubs returning `{}`
+      partyStrip.dispatch('mouseover', {
+        target: { closest: (sel: string) => (sel === '.nc-eot-badge' ? {} : null) },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'Duck-typed { closest } returning {} for .nc-eot-badge must close partyAffixPopover',
+      ).toBe(true);
+
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      partyStrip.dispatch('focusin', {
+        target: { parentElement: { closest: (sel: string) => (sel === '.nc-switch-badge' ? {} : null) } },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'Duck-typed { parentElement: { closest } } returning {} for .nc-switch-badge must close partyAffixPopover',
+      ).toBe(true);
+
+      // 3d. Partial classList `{ contains: () => true }` on party slot must NOT false-positive as badge
+      const origPartySlotClassList = partySlotBtn.classList;
+      try {
+        (partySlotBtn as unknown as { classList: unknown }).classList = { contains: () => true };
+        partyStrip.dispatch('mouseover', { target: partySlotBtn });
+        expect(
+          partyAffixPopover.hidden,
+          'Partial classList { contains: () => true } on party slot must fall back to className and open popover',
+        ).toBe(false);
+      } finally {
+        (partySlotBtn as unknown as { classList: unknown }).classList = origPartySlotClassList;
+      }
+
+      // 3e. parentElement-only stub (without parentNode) inside relicList & partyStrip (isTargetContainedIn)
+      const parentElOnlyText = { nodeType: 3, parentElement: relicBtn };
+      onSelectRelic.mockClear();
+      relicList.dispatch('click', { target: parentElOnlyText });
+      expect(
+        onSelectRelic,
+        'parentElement-only text stub inside relicBtn must resolve inside relicList',
+      ).toHaveBeenCalledTimes(1);
+
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      partyStrip.dispatch('mouseout', { relatedTarget: { parentElement: partySlotBtn } });
+      expect(
+        partyAffixPopover.hidden,
+        'mouseout to parentElement-only stub inside partyStrip must stay open via isTargetContainedIn',
+      ).toBe(false);
+
+      // 4. R23-5: cycleSkillInspect() after destroy() must return null WITHOUT calling closeSkillPopover / mutating DOM
+      hud.destroy();
+      let postDestroyAttrWrites = 0;
+      const origSetAttr = skillInspectBtn.setAttribute.bind(skillInspectBtn);
+      skillInspectBtn.setAttribute = (name: string, val: string) => {
+        postDestroyAttrWrites += 1;
+        origSetAttr(name, val);
+      };
+      expect(hud.cycleSkillInspect?.()).toBeNull();
+      expect(
+        postDestroyAttrWrites,
+        'R23-5: cycleSkillInspect() after destroy() must not call closeSkillPopover() or mutate skillInspectBtn',
+      ).toBe(0);
+    } finally {
+      (globalThis as unknown as { Element: unknown }).Element = origEl;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = origHtml;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = origBtn;
+      (globalThis as unknown as { Node: unknown }).Node = origNode;
       hud.destroy();
     }
   });
