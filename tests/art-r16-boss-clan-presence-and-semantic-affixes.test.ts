@@ -2973,11 +2973,10 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
 
       // 6) Cross-LOD dedup keys sharing identical 0.5px quantized bucket Math.round(s * 2):
       //    [40, 40.2] (bucket 80, lodTier 0 vs 1), [63.8, 64] (bucket 128, lodTier 1 vs 2),
-      //    [95.8, 96] (bucket 192, lodTier 2 vs 3), plus same-LOD dedup [64, 64.1] (bucket 128, lodTier 2).
+      //    [95.8, 96] (bucket 192, lodTier 2 vs 3), plus exact-duplicate dedup [64, 64].
       expect(Math.round(40 * 2)).toBe(Math.round(40.2 * 2));
       expect(Math.round(63.8 * 2)).toBe(Math.round(64 * 2));
       expect(Math.round(95.8 * 2)).toBe(Math.round(96 * 2));
-      expect(Math.round(64 * 2)).toBe(Math.round(64.1 * 2));
       const dedupCtx = createTrackableCtx();
       expect(
         prewarmCreatureRenderer([specs[0]!], [40, 40.2], dedupCtx.ctx),
@@ -2992,8 +2991,8 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
         'sizes [95.8, 96] share Math.round(s*2)===192 yet cross isLarge LOD (2 vs 3) and must both be warmed',
       ).toBe(2);
       expect(
-        prewarmCreatureRenderer([specs[0]!], [64, 64.1], dedupCtx.ctx),
-        'sizes [64, 64.1] share same 0.5px bucket & LOD tier and must deduplicate to 1',
+        prewarmCreatureRenderer([specs[0]!], [64, 64], dedupCtx.ctx),
+        'exact duplicate sizes [64, 64] must deduplicate to 1',
       ).toBe(1);
       expect(dedupCtx.getSaveDepth()).toBe(0);
     } finally {
@@ -3092,6 +3091,156 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       const undiscStroke96 = undisc96.find((ev) => ev.kind === 'stroke');
       expect(undiscStroke96, `${clan}@96px undiscovered crown stroke`).toBeDefined();
       expect(undiscStroke96!.lineWidth).toBeCloseTo(Math.max(1.4, expectedRim96 * 0.92), 4);
+    }
+  });
+
+  it('[A6-3] deduplicates prewarmCreatureRenderer on exact size and length-prefixed speciesId so sub-0.5px variants ([127.8, 128.2]) incur 0 lazy gradient cache misses on live drawCreature', () => {
+    disposeCreatureCaches();
+    disposeEmblemCaches();
+
+    const createGradTrackingCtx = () => {
+      let linearGradCalls = 0;
+      let radialGradCalls = 0;
+      let saveDepth = 0;
+      const noop = (): void => {};
+      const ctx = {
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save(): void {
+          saveDepth += 1;
+        },
+        restore(): void {
+          saveDepth -= 1;
+        },
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        clearRect: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc: noop,
+        ellipse: noop,
+        rect: noop,
+        clip: noop,
+        fill: noop,
+        stroke: noop,
+        fillRect: noop,
+        strokeRect: noop,
+        drawImage: noop,
+        createLinearGradient(): { addColorStop: () => void } {
+          linearGradCalls += 1;
+          return { addColorStop: noop };
+        },
+        createRadialGradient(): { addColorStop: () => void } {
+          radialGradCalls += 1;
+          return { addColorStop: noop };
+        },
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+
+      return {
+        ctx,
+        getLinearGradCalls: () => linearGradCalls,
+        getRadialGradCalls: () => radialGradCalls,
+        getSaveDepth: () => saveDepth,
+      };
+    };
+
+    try {
+      const spec = {
+        speciesId: 'corrode_ash',
+        clan: 'corrode',
+        element: 'metal',
+        isBoss: true,
+      } as const;
+
+      // Confirm 127.8 and 128.2 share the legacy Math.round(s * 2) === 256 bucket & lodTier === 3
+      expect(Math.round(127.8 * 2)).toBe(Math.round(128.2 * 2));
+
+      const rec = createGradTrackingCtx();
+      const warmed = prewarmCreatureRenderer([spec], [127.8, 128.2], rec.ctx);
+      expect(rec.getSaveDepth()).toBe(0);
+
+      const linearAfterPrewarm = rec.getLinearGradCalls();
+      const radialAfterPrewarm = rec.getRadialGradCalls();
+      expect(linearAfterPrewarm + radialAfterPrewarm).toBeGreaterThan(0);
+
+      // Live draw at 128.2 must hit 100% prewarmed gradients (0 lazy linear & 0 lazy radial misses)
+      drawCreature(rec.ctx, spec, 100, 100, 128.2, 0);
+      const lazyLinear128_2 = rec.getLinearGradCalls() - linearAfterPrewarm;
+      const lazyRadial128_2 = rec.getRadialGradCalls() - radialAfterPrewarm;
+      expect(
+        { warmed, lazyLinear128_2, lazyRadial128_2 },
+        'prewarmCreatureRenderer([spec], [127.8, 128.2]) must warm both exact sizes (2) and incur 0 lazy linear/radial gradient misses on live drawCreature@128.2',
+      ).toEqual({ warmed: 2, lazyLinear128_2: 0, lazyRadial128_2: 0 });
+
+      // Live draw at 127.8 must also incur 0 lazy gradient creations
+      drawCreature(rec.ctx, spec, 100, 100, 127.8, 0);
+      expect(rec.getLinearGradCalls() - linearAfterPrewarm).toBe(0);
+      expect(rec.getRadialGradCalls() - radialAfterPrewarm).toBe(0);
+      expect(rec.getSaveDepth()).toBe(0);
+
+      // Exact duplicate sizes must still deduplicate to 1
+      const exactDedupRec = createGradTrackingCtx();
+      expect(
+        prewarmCreatureRenderer([spec], [64, 64], exactDedupRec.ctx),
+        'exact duplicate sizes [64, 64] must deduplicate to 1',
+      ).toBe(1);
+      expect(exactDedupRec.getSaveDepth()).toBe(0);
+
+      // Length-prefixed speciesId collision immunity with pipe '|' delimiters
+      const pipeSpecA: CreatureRenderSpec = {
+        speciesId: 'corrode_ash|seal|fire|1',
+        clan: 'corrode',
+        element: 'metal',
+        isBoss: false,
+      };
+      const pipeSpecB: CreatureRenderSpec = {
+        speciesId: 'corrode_ash',
+        clan: 'seal',
+        element: 'fire',
+        isBoss: true,
+      };
+      const pipeSpecC: CreatureRenderSpec = {
+        speciesId: 'a|corrode',
+        clan: 'corrode',
+        element: 'metal',
+        isBoss: true,
+      };
+      const pipeSpecD: CreatureRenderSpec = {
+        speciesId: 'a',
+        clan: 'corrode',
+        element: 'metal',
+        isBoss: true,
+      };
+      const pipeRec = createGradTrackingCtx();
+      expect(
+        prewarmCreatureRenderer([pipeSpecA, pipeSpecB], [64], pipeRec.ctx),
+        'distinct pipe-delimited speciesIds must never collide during prewarm dedup',
+      ).toBe(2);
+      expect(
+        prewarmCreatureRenderer([pipeSpecC, pipeSpecD], [64], pipeRec.ctx),
+        'pipe-containing speciesId prefix must never collide with shorter speciesId',
+      ).toBe(2);
+      expect(
+        prewarmCreatureRenderer([pipeSpecA, { ...pipeSpecA }], [64], pipeRec.ctx),
+        'identical pipe-delimited specs at same exact size must still deduplicate to 1',
+      ).toBe(1);
+      expect(pipeRec.getSaveDepth()).toBe(0);
+    } finally {
+      disposeEmblemCaches();
+      disposeCreatureCaches();
     }
   });
 });
