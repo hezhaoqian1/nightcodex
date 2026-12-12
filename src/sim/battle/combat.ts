@@ -1743,7 +1743,7 @@ export function computePactFactors(
   }
 
   const speciesDef =
-    targetEnemy !== null
+    targetEnemy != null
       ? content?.species.find((s) => s.id === targetEnemy.speciesId)
       : undefined;
   const baseBp =
@@ -1770,7 +1770,7 @@ export function computePactFactors(
         : null;
   const conditionMet = !bossPhaseLockedForPact && evaluateBondCondition(
     bondCondition,
-    targetEnemy,
+    targetEnemy ?? null,
     enemyShieldBroken,
     livingEnemyCount,
     enemyAdvantageHits,
@@ -1879,7 +1879,7 @@ export function createInitialBattleState(
       content,
       {},
       livingPartyCount,
-      partyMembers.every((member) => member != null) ? partyMembers : partyMembers.filter((member) => member != null),
+      partyMembers.findIndex((member) => member == null) === -1 ? partyMembers : partyMembers.filter((member) => member != null),
       relicProfile.defenseBp, bossState,
     ),
     enemyEnrageStacks: 0,
