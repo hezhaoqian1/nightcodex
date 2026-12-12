@@ -13656,7 +13656,14 @@ export class BattleVfxDirector {
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const alphaScale = rm ? 0.52 : rs ? 0.72 : 1;
-    const rawAlpha = t < 0.16 ? 0.45 + 0.55 * (t / 0.16) : 1 - easeInOutQuad((t - 0.16) / 0.84);
+    const rawAlpha =
+      rm || rs
+        ? t < 0.16
+          ? 0.45 + 0.55 * (t / 0.16)
+          : 1 - easeInOutQuad((t - 0.16) / 0.84)
+        : t < 0.14
+          ? 0.78 + 0.22 * (t / 0.14)
+          : 1 - easeInOutQuad((t - 0.14) / 0.86);
     const alpha = rawAlpha * alphaScale;
     if (!Number.isFinite(alpha) || alpha <= 0.01) return;
 
@@ -13669,7 +13676,7 @@ export class BattleVfxDirector {
     const maxArcR = facesUpperLeft ? 25 : isAllyBackLower ? 34 : maxHexR + 4;
     const maxOuterR = facesUpperLeft ? 27 : isAllyBackLower ? 40 : maxHexR + 10;
     const s = effect.scale;
-    const e = rm || rs ? 0.48 : easeOutCubic(t);
+    const e = rm || rs ? 0.48 : 0.22 + 0.78 * easeOutCubic(t);
     const hexR = Math.min(maxHexR, (30 + 22 * e) * s);
     const arcR = Math.min(maxArcR, (34 + 18 * e) * s);
     const widthDecay = rs ? 0.82 : 1 - t * 0.45;
@@ -13695,29 +13702,32 @@ export class BattleVfxDirector {
       }
       ctx.closePath();
       if (!rm && !rs) {
-        ctx.fillStyle = withAlpha(effect.color, 0.08);
+        ctx.fillStyle = withAlpha(effect.color, 0.1);
         ctx.fill();
       }
       const hexLineWidth = Math.max(1.1, (rm ? 1.5 : 2.2) * widthDecay);
       ctx.lineJoin = 'round';
       if (!rm) {
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.84);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.88);
         ctx.lineWidth = hexLineWidth + 1.8;
         ctx.stroke();
       }
-      ctx.strokeStyle = withAlpha(effect.color, 0.88);
+      ctx.strokeStyle = withAlpha(effect.color, 0.9);
       ctx.lineWidth = hexLineWidth;
       ctx.stroke();
 
       // 2. Directional facing deflection shield arcs toward attacker (strictly last two ctx.arc calls)
       ctx.rotate(facingAngle);
       ctx.lineCap = 'round';
-      const primaryArcWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * widthDecay);
+      const primaryArcWidth = Math.max(
+        1.2,
+        (rm ? 2.0 : !rs && !isAllyBackLower ? 3.8 : 3.4) * widthDecay,
+      );
       ctx.beginPath();
       ctx.arc(0, 0, arcR, -0.92, 0.92);
       if (!rm) {
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.9);
-        ctx.lineWidth = primaryArcWidth + 2.2;
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+        ctx.lineWidth = primaryArcWidth + (!rs && !isAllyBackLower ? 2.4 : 2.2);
         ctx.stroke();
       }
       ctx.strokeStyle = withAlpha(effect.color, 0.96);
@@ -13726,41 +13736,78 @@ export class BattleVfxDirector {
 
       ctx.beginPath();
       ctx.arc(0, 0, arcR * 0.84, -0.68, 0.68);
-      ctx.strokeStyle = withAlpha(effect.secondaryColor, 0.82);
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, 0.84);
       ctx.lineWidth = Math.max(1.0, (rm ? 1.2 : 1.9) * innerWidthDecay);
       ctx.stroke();
 
-      // 3. Incoming-face glancing contact wedge & outward rebounding graze ticks
+      // 3. Incoming-face blunt gold-amber contact impact node, dual-layer wedge & outward rebounding graze ticks
       if (!rm) {
         const clampedScale = Math.min(s, 1.25);
-        const apexX = Math.min(maxOuterR - 3, arcR + (rs ? 3.5 : 2.0 + 2.5 * e));
-        const wingBack = Math.min(11, (backRow ? 7.5 : 10) * clampedScale);
-        const wingSpan = Math.min(14, (backRow ? 9.5 : 12.5) * clampedScale);
+        const apexX = Math.min(maxOuterR - 3, arcR + (rs ? 3.5 : 3.2 + 2.8 * e));
+        const wingBack = rs
+          ? Math.min(11, (backRow ? 7.5 : 10) * clampedScale)
+          : Math.min(isAllyBackLower ? 10 : 14, (backRow ? 8.5 : 13) * clampedScale);
+        const wingSpan = rs
+          ? Math.min(14, (backRow ? 9.5 : 12.5) * clampedScale)
+          : Math.min(isAllyBackLower ? 12.5 : 19, (backRow ? 11 : 17.5) * clampedScale);
         const wingX = Math.max(arcR * 0.35, apexX - wingBack);
         const wedgeWidth = rs
           ? backRow
             ? 1.8
             : 2.2
-          : Math.max(1.5, (backRow ? 2.2 : 2.8) * (1 - t * 0.35));
+          : Math.max(2.0, (isAllyBackLower ? 2.4 : backRow ? 3.0 : 4.2) * (1 - t * 0.32));
+        const wedgeInkExtra = rs ? 2.2 : isAllyBackLower ? 2.2 : 3.2;
+
+        if (!rs) {
+          // Sculpted blunt-impact gold-amber contact diamond anchored at the shield strike apex
+          const nodeX = Math.min(maxOuterR - 4.5, apexX - 1.2);
+          const rawNodeRx = isAllyBackLower ? 2.4 : Math.min(4.8, (backRow ? 3.2 : 4.4) * clampedScale);
+          const nodeRx = Math.min(rawNodeRx, Math.max(1.4, maxOuterR - 1.2 - nodeX));
+          const nodeRy = isAllyBackLower ? 4.6 : Math.min(9.5, (backRow ? 6.2 : 8.8) * clampedScale);
+          ctx.lineJoin = 'miter';
+          ctx.beginPath();
+          ctx.moveTo(nodeX + nodeRx, 0);
+          ctx.lineTo(nodeX, -nodeRy);
+          ctx.lineTo(nodeX - nodeRx, 0);
+          ctx.lineTo(nodeX, nodeRy);
+          ctx.closePath();
+          ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.78);
+          ctx.fill();
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+          ctx.lineWidth = isAllyBackLower ? 1.8 : backRow ? 2.0 : 2.4;
+          ctx.stroke();
+        }
 
         ctx.lineJoin = 'miter';
         ctx.beginPath();
         ctx.moveTo(wingX, -wingSpan);
         ctx.lineTo(apexX, 0);
         ctx.lineTo(wingX, wingSpan);
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
-        ctx.lineWidth = wedgeWidth + 2.2;
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, rs ? 0.92 : 0.95);
+        ctx.lineWidth = wedgeWidth + wedgeInkExtra;
         ctx.stroke();
 
-        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.96);
+        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, rs ? 0.96 : 0.98);
         ctx.lineWidth = wedgeWidth;
         ctx.stroke();
 
         if (!rs) {
-          const tickBaseR = Math.min(maxOuterR - 5, arcR * 0.94);
-          const tickOutR = Math.min(maxOuterR, arcR + 5 + 9 * e);
-          const flankWidth = Math.max(1.3, (backRow ? 1.6 : 1.9) * (1 - t * 0.3));
-          const centerWidth = Math.max(1.5, (backRow ? 1.9 : 2.3) * (1 - t * 0.3));
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.98);
+          ctx.lineWidth = Math.max(1.3, wedgeWidth * 0.56);
+          ctx.stroke();
+
+          const tickBaseR = Math.min(maxOuterR - 5, arcR * 0.92);
+          const tickOutR = Math.min(
+            maxOuterR,
+            arcR + (isAllyBackLower ? 5 + 9 * e : 9 + 11 * e),
+          );
+          const flankWidth = isAllyBackLower
+            ? Math.max(1.3, 1.6 * (1 - t * 0.3))
+            : Math.max(1.7, (backRow ? 2.1 : 2.8) * (1 - t * 0.28));
+          const centerWidth = isAllyBackLower
+            ? Math.max(1.5, 1.9 * (1 - t * 0.3))
+            : Math.max(2.1, (backRow ? 2.6 : 3.5) * (1 - t * 0.28));
+          const tickInkExtra = isAllyBackLower ? 1.8 : backRow ? 2.2 : 2.8;
           for (let k = -1; k <= 1; k += 1) {
             const ta = k * 0.56;
             const cA = Math.cos(ta);
@@ -13771,15 +13818,19 @@ export class BattleVfxDirector {
             ctx.beginPath();
             ctx.moveTo(cA * startR, sA * startR);
             ctx.lineTo(cA * tickOutR, sA * tickOutR);
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.86);
-            ctx.lineWidth = tickW + 1.8;
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = tickW + tickInkExtra;
             ctx.stroke();
 
             ctx.strokeStyle = withAlpha(
               isCenter ? PALETTE.amberPrimary : PALETTE.jadeBright,
-              isCenter ? 0.95 : 0.88,
+              isCenter ? 0.98 : 0.92,
             );
             ctx.lineWidth = tickW;
+            ctx.stroke();
+
+            ctx.strokeStyle = withAlpha(PALETTE.amberBright, isCenter ? 0.98 : 0.92);
+            ctx.lineWidth = Math.max(isCenter ? 1.3 : 1.05, tickW * (isCenter ? 0.56 : 0.48));
             ctx.stroke();
           }
         }

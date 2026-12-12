@@ -1270,18 +1270,28 @@ export function drawElementProjectile(
       isBackRowX(effect.x) ||
       earthEntersCorridorX;
     const earthS = earthBackRow ? Math.min(0.96, s) : s;
-    const headFrac = clamp(0.68 + 0.32 * e, 0.12, 1);
+    const headFrac =
+      calm || isUlt
+        ? clamp(0.68 + 0.32 * e, 0.12, 1)
+        : clamp(0.76 + 0.24 * e, 0.12, 1);
+    const faultHeadFrac = calm ? headFrac : clamp(0.88 + 0.12 * e, 0.12, 1);
     const startFrac = Math.min(0.08, 10 / dist);
     const gyStart = isBackRowX(effect.sourceX) ? 22 : 28;
     const gyEnd = (effect.isBackRow ?? isBackRowX(effect.x)) ? 22 : 28;
     const dirSign = dx < 0 ? -1 : 1;
     const nx = -dy / dist;
     const ny = dx / dist;
-    const faultLw = Math.max(
-      1.8,
-      (isUlt ? 4.2 : isHeavyTier ? 3.4 : 2.8) * earthS * (1 - geomT * 0.3),
-    );
-    const faultPad = (faultLw + 2.8) * 0.5;
+    const faultLw = calm
+      ? Math.max(
+          1.8,
+          (isUlt ? 4.2 : isHeavyTier ? 3.4 : 2.8) * earthS * (1 - geomT * 0.3),
+        )
+      : Math.max(
+          2.6,
+          (isUlt ? 4.4 : isHeavyTier ? 3.9 : 3.5) * earthS * (1 - geomT * 0.3),
+        );
+    const faultInkExtra = calm ? 2.8 : earthBackRow ? 3.0 : 3.6;
+    const faultPad = (faultLw + faultInkExtra) * 0.5;
     const faultMinY = 295;
     const faultMaxY = Math.min(380, 383 - faultPad);
     const faultCorridorX = 885.5 - faultPad;
@@ -1338,17 +1348,17 @@ export function drawElementProjectile(
     ctx.beginPath();
     if (hasCurvature) {
       const latStart = 2 * startFrac * (1 - startFrac) * earthCurv;
-      const latHead = 2 * headFrac * (1 - headFrac) * earthCurv;
-      const latCtrl = (startFrac + headFrac - 2 * startFrac * headFrac) * earthCurv;
-      const uMid = (startFrac + headFrac) * 0.5;
+      const latHead = 2 * faultHeadFrac * (1 - faultHeadFrac) * earthCurv;
+      const latCtrl = (startFrac + faultHeadFrac - 2 * startFrac * faultHeadFrac) * earthCurv;
+      const uMid = (startFrac + faultHeadFrac) * 0.5;
       const latMid = 2 * uMid * (1 - uMid) * earthCurv;
       const sx0 = dx * startFrac + nx * latStart;
       let sy0 = gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac + ny * latStart;
       if (earthCorridorActive && effect.sourceX + sx0 >= faultCorridorX) {
         sy0 = clamp(effect.sourceY + sy0, faultMinY, faultMaxY) - effect.sourceY;
       }
-      const sx2 = dx * headFrac + nx * latHead;
-      let sy2 = gyStart + (gyEnd - gyStart) * headFrac + dy * headFrac + ny * latHead;
+      const sx2 = dx * faultHeadFrac + nx * latHead;
+      let sy2 = gyStart + (gyEnd - gyStart) * faultHeadFrac + dy * faultHeadFrac + ny * latHead;
       if (earthCorridorActive && effect.sourceX + sx2 >= faultCorridorX) {
         sy2 = clamp(effect.sourceY + sy2, faultMinY, faultMaxY) - effect.sourceY;
       }
@@ -1473,7 +1483,7 @@ export function drawElementProjectile(
       const crackSteps = isUlt ? 8 : isHeavyTier ? 7 : 6;
       const jagAmp = Math.min(8.2, (isUlt ? 7.2 : isHeavyTier ? 6.0 : 5.0) * earthS);
       for (let k = 1; k <= crackSteps; k++) {
-        const u = startFrac + (headFrac - startFrac) * (k / crackSteps);
+        const u = startFrac + (faultHeadFrac - startFrac) * (k / crackSteps);
         const cx = dx * u;
         const gyU = gyStart + (gyEnd - gyStart) * u;
         let cy = gyU + dy * u + (k % 2 === 0 ? -jagAmp : jagAmp) * (1 - (k / crackSteps) * 0.28);
@@ -1504,27 +1514,47 @@ export function drawElementProjectile(
     }
     const earthResisted = isResistedStrike(effect);
     const earthAdv = !earthResisted && effect.color === PALETTE.amberBright;
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
-    ctx.lineWidth = faultLw + 2.8;
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (calm ? 0.92 : 0.96) * strokeMul);
+    ctx.lineWidth = faultLw + faultInkExtra;
     ctx.stroke();
-    ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.94 * strokeMul);
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * (calm ? 0.94 : 0.96) * strokeMul);
     ctx.lineWidth = faultLw;
     ctx.stroke();
     ctx.strokeStyle = withAlpha(
       PALETTE.amberBright,
-      alpha * (earthAdv ? 0.98 : earthResisted ? 0.86 : 0.94) * strokeMul,
+      alpha *
+        (calm
+          ? earthAdv
+            ? 0.98
+            : earthResisted
+              ? 0.86
+              : 0.94
+          : earthAdv
+            ? 0.99
+            : earthResisted
+              ? 0.91
+              : 0.96) *
+        strokeMul,
     );
-    ctx.lineWidth = Math.max(1.2, faultLw * 0.58);
+    ctx.lineWidth = calm
+      ? Math.max(1.2, faultLw * 0.58)
+      : Math.max(1.85, faultLw * 0.64);
     ctx.stroke();
 
     // 2. Wider shock-fracture ground spur ticks branching off the fault chasm (strictly bounded in Y)
     const spurCount = isUlt ? 6 : isHeavyTier ? 4 : 2;
     const headDist = dist * headFrac;
-    const spurLw = Math.max(
-      1.1,
-      (isUlt ? 2.0 : isHeavyTier ? 1.75 : 1.5) * earthS * (1 - geomT * 0.3),
-    );
-    const spurPad = (spurLw + 2.0) * 0.5;
+    const spurLw = calm
+      ? Math.max(
+          1.1,
+          (isUlt ? 2.0 : isHeavyTier ? 1.75 : 1.5) * earthS * (1 - geomT * 0.3),
+        )
+      : Math.max(
+          1.5,
+          (isUlt ? 2.2 : isHeavyTier ? 1.95 : 1.75) * earthS * (1 - geomT * 0.3),
+        );
+    const spurInkExtra = calm ? 2.0 : earthBackRow ? 2.1 : 2.5;
+    const spurPad = (spurLw + spurInkExtra) * 0.5;
     const spurMinY = 289 + spurPad;
     const spurMaxY = 383 - spurPad;
     for (let k = 0; k < spurCount; k++) {
@@ -1554,17 +1584,31 @@ export function drawElementProjectile(
       ctx.moveTo(bx, by);
       ctx.lineTo(bx + spurDx * 0.52, spurMidY);
       ctx.lineTo(bx + spurDx, spurEndY);
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
-      ctx.lineWidth = spurLw + 2.0;
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (calm ? 0.86 : 0.92) * strokeMul);
+      ctx.lineWidth = spurLw + spurInkExtra;
       ctx.stroke();
-      ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.9 * strokeMul);
+      ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * (calm ? 0.9 : 0.94) * strokeMul);
       ctx.lineWidth = spurLw;
       ctx.stroke();
       ctx.strokeStyle = withAlpha(
         k % 2 === 0 ? PALETTE.amberBright : PALETTE.amberPrimary,
-        alpha * (earthAdv ? 0.96 : earthResisted ? 0.84 : 0.9) * strokeMul,
+        alpha *
+          (calm
+            ? earthAdv
+              ? 0.96
+              : earthResisted
+                ? 0.84
+                : 0.9
+            : earthAdv
+              ? 0.98
+              : earthResisted
+                ? 0.89
+                : 0.94) *
+          strokeMul,
       );
-      ctx.lineWidth = Math.max(0.95, spurLw * 0.56);
+      ctx.lineWidth = calm
+        ? Math.max(0.95, spurLw * 0.56)
+        : Math.max(1.25, spurLw * 0.64);
       ctx.stroke();
     }
 
@@ -1574,22 +1618,67 @@ export function drawElementProjectile(
     const spikeCount = isUlt ? 5 : isHeavyTier ? 4 : 3;
     const maxPillarH = earthBackRow ? 44 : 68;
     const maxBaseW = earthBackRow ? 14 : 20;
-    const pillarInkLw = isUlt ? 2.2 : isHeavyTier ? 2.0 : 1.8;
+    const pillarInkLw = calm
+      ? isUlt
+        ? 2.2
+        : isHeavyTier
+          ? 2.0
+          : 1.8
+      : isUlt
+        ? 2.6
+        : isHeavyTier
+          ? 2.35
+          : 2.15;
+    const crownRimLw = calm
+      ? isUlt
+        ? 2.1
+        : isHeavyTier
+          ? 1.85
+          : 1.65
+      : isUlt
+        ? 2.5
+        : isHeavyTier
+          ? 2.2
+          : 1.95;
+    const counterShoulderLw = calm
+      ? isUlt
+        ? 1.6
+        : isHeavyTier
+          ? 1.45
+          : 1.3
+      : isUlt
+        ? 2.0
+        : isHeavyTier
+          ? 1.75
+          : 1.55;
     const pillarPad = pillarInkLw * 0.5;
+    const pillarTopY = 291 + Math.max(0, Math.max(pillarInkLw, crownRimLw) - 2.2);
     for (let i = 0; i < spikeCount; i++) {
       const frac = (i + 0.8) / (spikeCount + 0.3);
       const curDist = dist * frac;
       if (curDist > headDist + 24) {
         continue;
       }
-      const rise = clamp((headDist - curDist + 32) / 56, 0.24, 1);
+      const rise = calm
+        ? clamp((headDist - curDist + 32) / 56, 0.24, 1)
+        : clamp((headDist - curDist + 52) / 50, 0.62, 1);
       const latFrac = hasCurvature ? 2 * frac * (1 - frac) * earthCurv : 0;
       const sx = dx * frac + nx * latFrac;
       const gyFrac = gyStart + (gyEnd - gyStart) * frac;
       let sy = gyFrac + dy * frac + ny * latFrac;
       const baseW = Math.min(
         maxBaseW,
-        (isUlt ? 11.5 + frac * 7.5 : isHeavyTier ? 9.5 + frac * 5.2 : 8.0 + frac * 3.8) * earthS,
+        (calm
+          ? isUlt
+            ? 11.5 + frac * 7.5
+            : isHeavyTier
+              ? 9.5 + frac * 5.2
+              : 8.0 + frac * 3.8
+          : isUlt
+            ? 12.0 + frac * 7.8
+            : isHeavyTier
+              ? 11.0 + frac * 5.8
+              : 10.0 + frac * 4.8) * earthS,
       );
       const pillarInCorridor =
         earthCorridorActive && effect.sourceX + sx + baseW + pillarPad * 2 >= 886;
@@ -1598,14 +1687,24 @@ export function drawElementProjectile(
       }
       let pillarH = Math.min(
         maxPillarH,
-        (isUlt ? 26 + frac * 42 : isHeavyTier ? 22 + frac * 30 : 18 + frac * 22) *
+        (calm
+          ? isUlt
+            ? 26 + frac * 42
+            : isHeavyTier
+              ? 22 + frac * 30
+              : 18 + frac * 22
+          : isUlt
+            ? 30 + frac * 42
+            : isHeavyTier
+              ? 28 + frac * 34
+              : 26 + frac * 26) *
           earthS *
           rise *
           (1 - geomT * 0.22),
       );
       if (pillarInCorridor) {
         const syWorld = effect.sourceY + sy;
-        pillarH = Math.min(pillarH, Math.max(4, syWorld - 291));
+        pillarH = Math.min(pillarH, Math.max(4, syWorld - pillarTopY));
       }
       const crownW = baseW * 0.52;
       const lead = dirSign;
@@ -1629,18 +1728,41 @@ export function drawElementProjectile(
       ctx.lineTo(lxShoulder, lyShoulder);
       ctx.lineTo(lxBase, sy);
       ctx.closePath();
-      ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.elEarth : PALETTE.inkMid, alpha * 0.96 * fillMul);
+      ctx.fillStyle = withAlpha(
+        calm ? (i % 2 === 0 ? PALETTE.elEarth : PALETTE.inkMid) : PALETTE.elEarth,
+        alpha * (calm ? 0.96 : 0.98) * fillMul,
+      );
       ctx.fill();
 
-      // Inner carved basalt facet plane for unmistakable 3D stone mass
+      // Inner carved basalt facet plane: sunlit warm ochre face in full mode,
+      // restrained dual-tone shaded facet in calm mode (exact 2 fills per monolith)
       ctx.beginPath();
-      ctx.moveTo(txBase, sy);
-      ctx.lineTo(txShoulder, tyShoulder);
-      ctx.lineTo(txCrown, tyCrown);
-      ctx.lineTo(sx + lead * baseW * 0.08, sy - pillarH * 0.78);
-      ctx.lineTo(sx - lead * baseW * 0.06, sy);
+      if (calm) {
+        ctx.moveTo(txBase, sy);
+        ctx.lineTo(txShoulder, tyShoulder);
+        ctx.lineTo(txCrown, tyCrown);
+        ctx.lineTo(sx + lead * baseW * 0.08, sy - pillarH * 0.78);
+        ctx.lineTo(sx - lead * baseW * 0.06, sy);
+      } else {
+        ctx.moveTo(sx - lead * baseW * 0.04, sy);
+        ctx.lineTo(sx + lead * baseW * 0.06, sy - pillarH * 0.8);
+        ctx.lineTo(lxPeak, lyPeak);
+        ctx.lineTo(lxShoulder, lyShoulder);
+        ctx.lineTo(lxBase, sy);
+      }
       ctx.closePath();
-      ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.inkMid : PALETTE.elEarth, alpha * 0.78 * fillMul);
+      ctx.fillStyle = withAlpha(
+        calm ? (i % 2 === 0 ? PALETTE.inkMid : PALETTE.elEarth) : PALETTE.amberPrimary,
+        alpha *
+          (calm
+            ? 0.78
+            : earthAdv
+              ? 0.9
+              : earthResisted
+                ? 0.78
+                : 0.84) *
+          fillMul,
+      );
       ctx.fill();
 
       // Heavy dark-ink monolith contour outline
@@ -1652,7 +1774,7 @@ export function drawElementProjectile(
       ctx.lineTo(lxShoulder, lyShoulder);
       ctx.lineTo(lxBase, sy);
       ctx.closePath();
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.94 * strokeMul);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (calm ? 0.94 : 0.98) * strokeMul);
       ctx.lineWidth = pillarInkLw;
       ctx.stroke();
 
@@ -1664,9 +1786,21 @@ export function drawElementProjectile(
       ctx.lineTo(txCrown, tyCrown);
       ctx.strokeStyle = withAlpha(
         PALETTE.amberPrimary,
-        alpha * (earthAdv ? 0.94 : earthResisted ? 0.82 : 0.88) * strokeMul,
+        alpha *
+          (calm
+            ? earthAdv
+              ? 0.94
+              : earthResisted
+                ? 0.82
+                : 0.88
+            : earthAdv
+              ? 0.96
+              : earthResisted
+                ? 0.87
+                : 0.92) *
+          strokeMul,
       );
-      ctx.lineWidth = isUlt ? 1.6 : isHeavyTier ? 1.45 : 1.3;
+      ctx.lineWidth = counterShoulderLw;
       ctx.stroke();
 
       // Crisp sunlit amber fracture rim along crown, leading edge & central fault chisel spine
@@ -1679,9 +1813,21 @@ export function drawElementProjectile(
       ctx.lineTo(sx, sy);
       ctx.strokeStyle = withAlpha(
         PALETTE.amberBright,
-        alpha * (earthAdv ? 0.98 : earthResisted ? 0.88 : 0.95) * strokeMul,
+        alpha *
+          (calm
+            ? earthAdv
+              ? 0.98
+              : earthResisted
+                ? 0.88
+                : 0.95
+            : earthAdv
+              ? 0.99
+              : earthResisted
+                ? 0.92
+                : 0.96) *
+          strokeMul,
       );
-      ctx.lineWidth = isUlt ? 2.1 : isHeavyTier ? 1.85 : 1.65;
+      ctx.lineWidth = crownRimLw;
       ctx.stroke();
     }
     } finally {
