@@ -3455,7 +3455,6 @@ function isValidBossBattleStateForSave(
     !Array.isArray(phaseThresholdsBp) ||
     phaseThresholdsBp.length !== maxPhases - 1 ||
     !isBoundedNonNegInt(turnsSinceCharge, MAX_BOSS_COUNTER_SAVE) ||
-    turnsSinceCharge >= battleTurn ||
     !isBoundedNonNegInt(summonCount, MAX_BOSS_SUMMON_COUNT_SAVE)
   ) {
     return false;
@@ -3488,7 +3487,13 @@ function isValidBossBattleStateForSave(
 
   if (
     bossPacted !== undefined &&
-    (bossPacted !== true || bossEnemy.hp !== 0 || bossEnemy.shield !== 0)
+    (bossPacted !== true ||
+      phase !== maxPhases ||
+      battleTurn < 2 ||
+      turnsSinceCharge !== 0 ||
+      charge !== null ||
+      bossEnemy.hp !== 0 ||
+      bossEnemy.shield !== 0)
   ) {
     return false;
   }
@@ -3499,6 +3504,20 @@ function isValidBossBattleStateForSave(
   }
 
   const activePhaseTr = phase >= 2 ? spec.phaseTransitions?.[phase as 2 | 3] : undefined;
+  const activePhaseChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
+  const expectedTurn1ChargeOnEnterCounter =
+    battleTurn === 1 &&
+    activePhaseTr?.chargeOnEnter === true &&
+    activePhaseChargeSpec !== undefined
+      ? Math.max(0, activePhaseChargeSpec.chargeCadenceTurns - 1)
+      : null;
+  if (expectedTurn1ChargeOnEnterCounter !== null) {
+    if (turnsSinceCharge !== expectedTurn1ChargeOnEnterCounter) {
+      return false;
+    }
+  } else if (turnsSinceCharge >= battleTurn) {
+    return false;
+  }
   const bossSpeciesDef = speciesById.get(bossEnemy.speciesId);
   let overriddenPhaseSkillIds: readonly string[] | undefined;
   for (let p = phase; p >= 2; p -= 1) {
@@ -3638,30 +3657,15 @@ function isValidBossBattleStateForSave(
     nextThresholdBp !== undefined && safeMaxHp > 1
       ? Math.max(1, Math.floor((safeMaxHp * nextThresholdBp) / 10000))
       : null;
-  // At Turn 1 start, a registered boss can only have transitioned to Phase 2 if battle-entry
-  // hooks (e.g. `on_enter` passives) legitimately pushed it over the threshold and emitted a
-  // matching `boss_phase_changed` event — or if the player immediately followed that entry with a
-  // single non-advancing Turn-1 input (`flee` on boss or `action_ignored`) while all Phase-2 boss
-  // invariants (shield >= shieldGain, HP <= thresholdHp, stat deltas, summons, element) still hold.
+  // At Turn 1 start, a registered boss can only have transitioned to Phase 2 (or Phase 3 via
+  // chained `enterBattle()` replacement promotion on 3-phase bosses) if battle-entry hooks
+  // legitimately pushed it over each threshold and emitted matching `boss_phase_changed` events —
+  // or if the player immediately followed that entry with a single non-advancing Turn-1 input
+  // (`flee` on boss or `action_ignored`) while all phase invariants still hold.
   if (battleTurn === 1 && phase > 1) {
-    if (phase !== 2) {
+    if (phase !== 2 && phase !== 3) {
       return false;
     }
-    const turn1Phase2Tr = spec.phaseTransitions?.[2];
-    if (turn1Phase2Tr !== undefined && bossEnemy.shield < turn1Phase2Tr.shieldGain) {
-      return false;
-    }
-    const hasMatchingTurn1PhaseChange =
-      Array.isArray(rawLastEvents) &&
-      rawLastEvents.some(
-        (ev) =>
-          isPlainRecord(ev) &&
-          ev['type'] === 'boss_phase_changed' &&
-          ev['archetypeId'] === archetypeId &&
-          ev['bossUid'] === bossUid &&
-          ev['fromPhase'] === 1 &&
-          ev['toPhase'] === 2,
-      );
     const singleEv =
       Array.isArray(rawLastEvents) && rawLastEvents.length === 1 ? rawLastEvents[0] : undefined;
     const isTurn1NonAdvancingBossEvent =
@@ -3670,8 +3674,66 @@ function isValidBossBattleStateForSave(
         singleEv['succeeded'] === false &&
         singleEv['hostilityDelta'] === 0) ||
         singleEv['type'] === 'action_ignored');
+    const p1ToP2Idx = Array.isArray(rawLastEvents)
+      ? rawLastEvents.findIndex(
+          (ev) =>
+            isPlainRecord(ev) &&
+            ev['type'] === 'boss_phase_changed' &&
+            ev['archetypeId'] === archetypeId &&
+            ev['bossUid'] === bossUid &&
+            ev['fromPhase'] === 1 &&
+            ev['toPhase'] === 2,
+        )
+      : -1;
+    let p2ToP3Idx = -1;
+    if (phase === 3 && p1ToP2Idx >= 0 && Array.isArray(rawLastEvents)) {
+      const relIdx = rawLastEvents
+        .slice(p1ToP2Idx + 1)
+        .findIndex(
+          (ev) =>
+            isPlainRecord(ev) &&
+            ev['type'] === 'boss_phase_changed' &&
+            ev['archetypeId'] === archetypeId &&
+            ev['bossUid'] === bossUid &&
+            ev['fromPhase'] === 2 &&
+            ev['toPhase'] === 3,
+        );
+      if (relIdx >= 0) {
+        p2ToP3Idx = p1ToP2Idx + 1 + relIdx;
+      }
+    }
+    const hasMatchingTurn1PhaseChange =
+      phase === 3 ? p1ToP2Idx >= 0 && p2ToP3Idx > p1ToP2Idx : p1ToP2Idx >= 0;
     if (!hasMatchingTurn1PhaseChange && !isTurn1NonAdvancingBossEvent) {
       return false;
+    }
+    const finalPhaseChangeIdx = phase === 3 ? p2ToP3Idx : p1ToP2Idx;
+    const postPhaseEvents =
+      !isTurn1NonAdvancingBossEvent && finalPhaseChangeIdx >= 0 && Array.isArray(rawLastEvents)
+        ? rawLastEvents.slice(finalPhaseChangeIdx + 1)
+        : [];
+    let hadPostPhaseShieldBreak = false;
+    let hadPostPhaseActiveSwitch = false;
+    for (const ev of postPhaseEvents) {
+      if (!isPlainRecord(ev)) continue;
+      if (ev['type'] === 'shield_broken' && ev['targetUid'] === bossUid) {
+        hadPostPhaseShieldBreak = true;
+      } else if (ev['type'] === 'active_switched') {
+        hadPostPhaseActiveSwitch = true;
+      }
+    }
+    if (
+      activePhaseTr !== undefined &&
+      activePhaseTr.shieldGain > 0 &&
+      !isTurn1NonAdvancingBossEvent &&
+      bossEnemy.shield < activePhaseTr.shieldGain
+    ) {
+      if (!hadPostPhaseActiveSwitch) {
+        return false;
+      }
+      if (bossEnemy.shield === 0 && !hadPostPhaseShieldBreak) {
+        return false;
+      }
     }
   }
   if (firstThresholdHp !== null) {
@@ -4200,6 +4262,268 @@ function partyCanDamageOnEnter(
     }
   }
   return false;
+}
+
+function enemySkillPoolsCanDamagePartyDuringEnter(
+  enterSkillIds: readonly string[],
+  reactiveSkillIds: readonly string[],
+  skillsById: ReadonlyMap<string, SkillDef>,
+  aoeOnly = false,
+): boolean {
+  let hasReachableBreak = false;
+  let hasOnBreakDamage = false;
+  const matchesTargetScope = (skill: SkillDef): boolean =>
+    !aoeOnly ||
+    skill.target === 'enemy_all' ||
+    (skill.effects ?? []).some((eff) => 'target' in eff && eff.target === 'enemy_all');
+  for (const skillId of enterSkillIds) {
+    const skill = skillsById.get(skillId);
+    if (skill === undefined || skill.trigger !== 'on_enter') continue;
+    if (skillCanDealHpDamage(skill) && matchesTargetScope(skill)) {
+      return true;
+    }
+    if (skillCanBreakShield(skill)) {
+      hasReachableBreak = true;
+    }
+  }
+  for (const skillId of reactiveSkillIds) {
+    const skill = skillsById.get(skillId);
+    if (skill === undefined) continue;
+    if (skill.trigger === 'on_hit') {
+      if (skillCanDealHpDamage(skill) && matchesTargetScope(skill)) {
+        return true;
+      }
+      if (skillCanBreakShield(skill)) {
+        hasReachableBreak = true;
+      }
+    } else if (skill.trigger === 'on_break' && skillCanDealHpDamage(skill) && matchesTargetScope(skill)) {
+      hasOnBreakDamage = true;
+    }
+  }
+  return hasReachableBreak && hasOnBreakDamage;
+}
+
+function anyBossEncounterEnemyCanDamagePartyDuringEnter(
+  enemies: readonly ValidatedCreatureShape[],
+  bossUid: string,
+  bossSpec: NonNullable<ReturnType<typeof getRegisteredBossSaveSpec>>,
+  bossSpeciesId: string,
+  speciesById: ReadonlyMap<string, SpeciesDef>,
+  skillsById: ReadonlyMap<string, SkillDef>,
+  aoeOnly = false,
+): boolean {
+  const bossSpecies = speciesById.get(bossSpeciesId);
+  const p2Skills = bossSpec.phaseTransitions?.[2]?.phaseSkillIds ?? [];
+  const p3Skills = bossSpec.phaseTransitions?.[3]?.phaseSkillIds ?? [];
+  let checkedBoss = false;
+  for (const enemy of enemies) {
+    if (enemy.uid === bossUid) {
+      checkedBoss = true;
+      const bossEnterSkills = [
+        ...(bossSpecies !== undefined && bossSpecies.skillIds.length > 0
+          ? bossSpecies.skillIds
+          : enemy.skillIds),
+        ...p2Skills,
+      ];
+      const bossReactiveSkills = [
+        ...enemy.skillIds,
+        ...(bossSpecies?.skillIds ?? []),
+        ...p2Skills,
+        ...p3Skills,
+      ];
+      if (
+        enemySkillPoolsCanDamagePartyDuringEnter(
+          bossEnterSkills,
+          bossReactiveSkills,
+          skillsById,
+          aoeOnly,
+        )
+      ) {
+        return true;
+      }
+    } else if (enemy.uid.startsWith('enemy_summon_')) {
+      // Summoned reinforcements never run `on_enter` during `enterBattle()` (initialEnemyUids only).
+      if (enemySkillPoolsCanDamagePartyDuringEnter([], enemy.skillIds, skillsById, aoeOnly)) {
+        return true;
+      }
+    } else {
+      if (
+        enemySkillPoolsCanDamagePartyDuringEnter(
+          enemy.skillIds,
+          enemy.skillIds,
+          skillsById,
+          aoeOnly,
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  if (!checkedBoss && bossSpecies !== undefined) {
+    const bossEnterSkills = [...bossSpecies.skillIds, ...p2Skills];
+    const bossReactiveSkills = [...bossSpecies.skillIds, ...p2Skills, ...p3Skills];
+    if (
+      enemySkillPoolsCanDamagePartyDuringEnter(
+        bossEnterSkills,
+        bossReactiveSkills,
+        skillsById,
+        aoeOnly,
+      )
+    ) {
+      return true;
+    }
+  }
+  if (bossSpec.summonSpeciesId !== undefined) {
+    const summonSpecies = speciesById.get(bossSpec.summonSpeciesId);
+    if (
+      summonSpecies !== undefined &&
+      enemySkillPoolsCanDamagePartyDuringEnter([], summonSpecies.skillIds, skillsById, aoeOnly)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildEnemiesWithBossEarlySkillsForEnter(
+  enemies: readonly ValidatedCreatureShape[],
+  bossUid: string,
+  bossSpec: NonNullable<ReturnType<typeof getRegisteredBossSaveSpec>>,
+  speciesById: ReadonlyMap<string, SpeciesDef>,
+): readonly ValidatedCreatureShape[] {
+  const bossEnemy = enemies.find((e) => e.uid === bossUid);
+  if (bossEnemy === undefined) {
+    return enemies;
+  }
+  const extraBossSkills = new Set<string>(bossEnemy.skillIds);
+  const bossSp = speciesById.get(bossEnemy.speciesId);
+  if (bossSp !== undefined) {
+    for (const sid of bossSp.skillIds) {
+      extraBossSkills.add(sid);
+    }
+  }
+  const p2Tr = bossSpec.phaseTransitions?.[2];
+  if (p2Tr?.phaseSkillIds !== undefined) {
+    for (const sid of p2Tr.phaseSkillIds) {
+      extraBossSkills.add(sid);
+    }
+  }
+  const enrichedBoss: ValidatedCreatureShape = {
+    ...bossEnemy,
+    skillIds: Array.from(extraBossSkills),
+  };
+  return enemies.map((e) => (e.uid === bossUid ? enrichedBoss : e));
+}
+
+function skillHasPassiveShieldBlockedDamage(skill: SkillDef | undefined): boolean {
+  if (
+    skill === undefined ||
+    (skill.trigger !== 'on_enter' && skill.trigger !== 'on_hit' && skill.trigger !== 'on_break') ||
+    !Array.isArray(skill.effects) ||
+    skill.effects.length === 0
+  ) {
+    return false;
+  }
+  return skill.effects.some(
+    (eff) =>
+      (eff.kind === 'damage' && eff.pierceShield !== true && eff.power > 0) ||
+      (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield'),
+  );
+}
+
+interface MemberPostPhaseShieldProfile {
+  readonly canBreakShield: boolean;
+  readonly hasNonPierceDamage: boolean;
+  readonly hasUnboundedStrip: boolean;
+  readonly maxFixedStrip: number;
+}
+
+function computeMemberPostPhaseShieldProfile(
+  member: ValidatedCreatureShape,
+  skillsById: ReadonlyMap<string, SkillDef>,
+  reactiveRepeatCount: number,
+  allowOnEnter: boolean,
+  allowOnHit: boolean,
+): MemberPostPhaseShieldProfile {
+  let canBreakShield = false;
+  let hasNonPierceDamage = false;
+  let hasUnboundedStrip = false;
+  let maxFixedStrip = 0;
+  let memberCanTriggerOwnOnBreak = false;
+  const repeatMult = Math.max(1, reactiveRepeatCount);
+  const scaleBp =
+    member.powerScaleBp !== undefined &&
+    Number.isFinite(member.powerScaleBp) &&
+    member.powerScaleBp > 0
+      ? Math.max(1, Math.min(100000, Math.floor(member.powerScaleBp)))
+      : 10000;
+
+  for (const skillId of member.skillIds) {
+    const skill = skillsById.get(skillId);
+    if (
+      skill === undefined ||
+      !Array.isArray(skill.effects) ||
+      skill.effects.length === 0
+    ) {
+      continue;
+    }
+    if (
+      ((allowOnEnter && skill.trigger === 'on_enter') ||
+        (allowOnHit && skill.trigger === 'on_hit')) &&
+      skillCanBreakShield(skill)
+    ) {
+      memberCanTriggerOwnOnBreak = true;
+      canBreakShield = true;
+    }
+  }
+
+  for (const skillId of member.skillIds) {
+    const skill = skillsById.get(skillId);
+    if (
+      skill === undefined ||
+      !Array.isArray(skill.effects) ||
+      skill.effects.length === 0
+    ) {
+      continue;
+    }
+    let mult = 0;
+    if (skill.trigger === 'on_enter' && allowOnEnter) {
+      mult = 1;
+    } else if (skill.trigger === 'on_hit' && allowOnHit) {
+      // `passives.ts:159` enforces `onHitTriggeredUids` strictly once per unit per turn.
+      mult = 1;
+    } else if (skill.trigger === 'on_break' && memberCanTriggerOwnOnBreak) {
+      mult = repeatMult;
+    } else {
+      continue;
+    }
+    if (skillCanBreakShield(skill)) {
+      canBreakShield = true;
+    }
+    if (skillHasPassiveShieldBlockedDamage(skill)) {
+      hasNonPierceDamage = true;
+    }
+    for (const eff of skill.effects) {
+      if (eff.kind !== 'strip_shield') continue;
+      if (eff.power === undefined) {
+        hasUnboundedStrip = true;
+      } else if (Number.isFinite(eff.power) && eff.power > 0) {
+        const safePower = Math.floor(eff.power);
+        const scaled =
+          scaleBp === 10000
+            ? safePower
+            : Math.max(1, Math.floor((safePower * scaleBp + 5000) / 10000));
+        maxFixedStrip += scaled * mult;
+      }
+    }
+  }
+
+  return {
+    canBreakShield,
+    hasNonPierceDamage,
+    hasUnboundedStrip,
+    maxFixedStrip,
+  };
 }
 
 function triggeredEffectCanCauseTurn1EotDamage(
@@ -7065,6 +7389,9 @@ function isValidRunStateShape(
       return false;
     }
     if (battleTurn === 1) {
+      if ((battle['pactAttempts'] as number) > 0) {
+        return false;
+      }
       if (enemyShieldBroken && brokenEnemyUids === undefined) {
         return false;
       }
@@ -7317,14 +7644,60 @@ function isValidRunStateShape(
       validatedBossSpeciesId !== undefined
         ? codexRecord.entries[validatedBossSpeciesId]
         : undefined;
+    const pactedBossEnemy = findBossEnemyForSave(
+      validatedBattleEnemies ?? [],
+      validatedBossState.bossUid,
+    );
+    const pactedBossSpecies =
+      pactedBossEnemy !== undefined
+        ? effectiveSpeciesById.get(pactedBossEnemy.speciesId)
+        : undefined;
+    const pactedBossBondCond: PactConditionDef | null =
+      pactedBossSpecies?.bondCondition !== undefined
+        ? pactedBossSpecies.bondCondition
+        : { kind: 'shield_broken' };
     if (
       !isPlainRecord(battle) ||
+      (battle['turn'] as number) < 2 ||
       (battle['pactAttempts'] as number) < 1 ||
+      (battle['enemyEnrageStacks'] as number) >= (battle['pactAttempts'] as number) ||
       (stats['pactsSucceeded'] as number) < 1 ||
       pactedBossEntry === undefined ||
-      pactedBossEntry.pactedCount < 1
+      pactedBossEntry.pactedCount < 1 ||
+      pactedBossEnemy === undefined
     ) {
       return false;
+    }
+    if (pactedBossBondCond?.kind === 'clear_adds') {
+      return false;
+    }
+    if (pactedBossBondCond?.kind === 'shield_broken') {
+      const brokenUids = battle['brokenEnemyUids'] as readonly string[] | undefined;
+      if (
+        battle['enemyShieldBroken'] !== true ||
+        (brokenUids !== undefined && !brokenUids.includes(validatedBossState.bossUid))
+      ) {
+        return false;
+      }
+    } else if (pactedBossBondCond?.kind === 'min_weakness') {
+      const reqWeak = Math.max(1, Math.floor(pactedBossBondCond.value ?? 1));
+      if (pactedBossEnemy.weakness < reqWeak) {
+        return false;
+      }
+    } else if (pactedBossBondCond?.kind === 'advantage_hits') {
+      const reqAdv = Math.max(1, Math.floor(pactedBossBondCond.value ?? 1));
+      const advByUid = battle['enemyAdvantageHitsByUid'] as
+        | Readonly<Record<string, number>>
+        | undefined;
+      const bossAdvHits =
+        advByUid !== undefined
+          ? Object.prototype.hasOwnProperty.call(advByUid, validatedBossState.bossUid)
+            ? (advByUid[validatedBossState.bossUid] ?? 0)
+            : 0
+          : (battle['enemyAdvantageHits'] as number);
+      if (bossAdvHits < reqAdv) {
+        return false;
+      }
     }
   }
 
@@ -8881,7 +9254,15 @@ function isValidRunStateShape(
         singleBossEv['hostilityDelta'] === 0) ||
         singleBossEv['type'] === 'action_ignored');
     if (battleTurnNow === 1 && validatedBossState.phase > 1) {
-      const hasT1PhaseChangeEv = rawLastEvents.some(
+      const t1Phase = validatedBossState.phase;
+      const validatedMembersT1 = members as readonly ValidatedCreatureShape[];
+      const faintedPartyCountT1 = validatedMembersT1.filter((m) => m.hp === 0).length;
+      const isPositiveT1BossDamageEv = (ev: Record<string, unknown>): boolean =>
+        (ev['type'] === 'attack_resolved' || ev['type'] === 'status_damage') &&
+        ev['targetUid'] === validatedBossState.bossUid &&
+        typeof ev['damage'] === 'number' &&
+        ev['damage'] > 0;
+      const p1ToP2Idx = rawLastEvents.findIndex(
         (ev) =>
           ev['type'] === 'boss_phase_changed' &&
           ev['bossUid'] === validatedBossState.bossUid &&
@@ -8889,39 +9270,103 @@ function isValidRunStateShape(
           ev['fromPhase'] === 1 &&
           ev['toPhase'] === 2,
       );
-      const expectedT1Tr = activeBossSpec.phaseTransitions?.[2];
-      const hasT1BossDamageEv = rawLastEvents.some(
-        (ev) =>
-          (ev['type'] === 'attack_resolved' || ev['type'] === 'status_damage') &&
-          ev['targetUid'] === validatedBossState.bossUid &&
-          typeof ev['damage'] === 'number' &&
-          ev['damage'] > 0,
-      );
+      let p2ToP3Idx = -1;
+      if (t1Phase === 3 && p1ToP2Idx >= 0) {
+        const relIdx = rawLastEvents
+          .slice(p1ToP2Idx + 1)
+          .findIndex(
+            (ev) =>
+              ev['type'] === 'boss_phase_changed' &&
+              ev['bossUid'] === validatedBossState.bossUid &&
+              ev['archetypeId'] === validatedBossState.archetypeId &&
+              ev['fromPhase'] === 2 &&
+              ev['toPhase'] === 3,
+          );
+        if (relIdx >= 0) {
+          p2ToP3Idx = p1ToP2Idx + 1 + relIdx;
+        }
+      }
+      const hasT1PhaseChangeEv =
+        t1Phase === 3 ? p1ToP2Idx >= 0 && p2ToP3Idx > p1ToP2Idx : p1ToP2Idx >= 0;
+      const expectedT1Tr = activeBossSpec.phaseTransitions?.[t1Phase as 2 | 3];
+      const hasT1BossDamageEv =
+        p1ToP2Idx >= 0 && rawLastEvents.slice(0, p1ToP2Idx).some(isPositiveT1BossDamageEv);
+      const hasPlayerFaintBeforeP2 =
+        p1ToP2Idx >= 0 &&
+        rawLastEvents
+          .slice(0, p1ToP2Idx)
+          .some((ev) => ev['type'] === 'unit_fainted' && ev['side'] === 'player');
+      const betweenP2AndP3 =
+        t1Phase === 3 && p1ToP2Idx >= 0 && p2ToP3Idx > p1ToP2Idx
+          ? rawLastEvents.slice(p1ToP2Idx + 1, p2ToP3Idx)
+          : [];
+      const p2SwitchRelIdx = betweenP2AndP3.findIndex((ev) => ev['type'] === 'active_switched');
+      const hasP2ToP3CausalityEv =
+        t1Phase !== 3 ||
+        (hasPlayerFaintBeforeP2 &&
+          p2SwitchRelIdx >= 0 &&
+          betweenP2AndP3.slice(p2SwitchRelIdx + 1).some(isPositiveT1BossDamageEv));
       const p1El = activeBossSpec.phaseElements?.[1];
       const p2El = activeBossSpec.phaseElements?.[2];
+      const p3El = activeBossSpec.phaseElements?.[3];
       const needsP2Shift = p1El !== undefined && p2El !== undefined && p1El !== p2El;
       const hasP2ShiftEv =
         !needsP2Shift ||
-        rawLastEvents.some(
-          (ev) =>
-            ev['type'] === 'boss_element_shifted' &&
-            ev['bossUid'] === validatedBossState.bossUid &&
-            ev['phase'] === 2,
-        );
+        (t1Phase === 3
+          ? p2SwitchRelIdx >= 0 &&
+            betweenP2AndP3
+              .slice(0, p2SwitchRelIdx)
+              .some(
+                (ev) =>
+                  ev['type'] === 'boss_element_shifted' &&
+                  ev['bossUid'] === validatedBossState.bossUid &&
+                  ev['phase'] === 2,
+              )
+          : p1ToP2Idx >= 0 &&
+            rawLastEvents
+              .slice(p1ToP2Idx + 1)
+              .some(
+                (ev) =>
+                  ev['type'] === 'boss_element_shifted' &&
+                  ev['bossUid'] === validatedBossState.bossUid &&
+                  ev['phase'] === 2,
+              ));
+      const needsP3Shift =
+        t1Phase === 3 && p2El !== undefined && p3El !== undefined && p2El !== p3El;
+      const hasP3ShiftEv =
+        !needsP3Shift ||
+        (p2ToP3Idx >= 0 &&
+          rawLastEvents
+            .slice(p2ToP3Idx + 1)
+            .some(
+              (ev) =>
+                ev['type'] === 'boss_element_shifted' &&
+                ev['bossUid'] === validatedBossState.bossUid &&
+                ev['phase'] === 3,
+            ));
       const nonSummonLivingCount = (validatedBattleEnemies ?? []).filter(
         (e) => !e.uid.startsWith('enemy_summon_') && e.hp > 0,
       ).length;
       const needsP2SummonEv =
         (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 && nonSummonLivingCount < 3;
       let hasValidP2SummonEv = !needsP2SummonEv;
-      if (needsP2SummonEv) {
-        const summonEvIdx = rawLastEvents.findIndex(
-          (ev) =>
-            ev['type'] === 'boss_summoned' &&
-            ev['bossUid'] === validatedBossState.bossUid &&
-            typeof ev['summonedUid'] === 'string',
-        );
-        if (summonEvIdx >= 0) {
+      if (needsP2SummonEv && p1ToP2Idx >= 0) {
+        const summonSearchEnd =
+          t1Phase === 3
+            ? p2SwitchRelIdx >= 0
+              ? p1ToP2Idx + 1 + p2SwitchRelIdx
+              : p1ToP2Idx + 1
+            : rawLastEvents.length;
+        const summonRelIdx = rawLastEvents
+          .slice(p1ToP2Idx + 1, summonSearchEnd)
+          .findIndex(
+            (ev) =>
+              ev['type'] === 'boss_summoned' &&
+              ev['bossUid'] === validatedBossState.bossUid &&
+              typeof ev['summonedUid'] === 'string',
+          );
+        if (summonRelIdx >= 0) {
+          const summonEvIdx = p1ToP2Idx + 1 + summonRelIdx;
           const summonedUid = rawLastEvents[summonEvIdx]!['summonedUid'] as string;
           const summonedEnemy = validatedBattleEnemies?.find((e) => e.uid === summonedUid);
           if (summonedEnemy !== undefined) {
@@ -8940,20 +9385,384 @@ function isValidRunStateShape(
           }
         }
       }
-      if (
-        validatedBossState.phase !== 2 ||
-        !partyCanDamageOnEnter(
-          members as readonly ValidatedCreatureShape[],
+      const enemiesForT1EnterCheck = buildEnemiesWithBossEarlySkillsForEnter(
+        validatedBattleEnemies ?? [],
+        validatedBossState.bossUid,
+        activeBossSpec,
+        effectiveSpeciesById,
+      );
+      const enemyCanDamageDuringT1Enter =
+        activeBossEnemy !== undefined &&
+        anyBossEncounterEnemyCanDamagePartyDuringEnter(
           validatedBattleEnemies ?? [],
+          validatedBossState.bossUid,
+          activeBossSpec,
+          activeBossEnemy.speciesId,
+          effectiveSpeciesById,
+          effectiveSkillsById,
+        );
+      const enemyCanAoeDamageDuringT1Enter =
+        activeBossEnemy !== undefined &&
+        anyBossEncounterEnemyCanDamagePartyDuringEnter(
+          validatedBattleEnemies ?? [],
+          validatedBossState.bossUid,
+          activeBossSpec,
+          activeBossEnemy.speciesId,
+          effectiveSpeciesById,
+          effectiveSkillsById,
+          true,
+        );
+      const finalPhaseChangeIdx = t1Phase === 3 ? p2ToP3Idx : p1ToP2Idx;
+      const preFinalPhaseEvents =
+        !isNonAdvancingBossEv && finalPhaseChangeIdx >= 0
+          ? rawLastEvents.slice(0, finalPhaseChangeIdx)
+          : [];
+      const postFinalPhaseEvents =
+        !isNonAdvancingBossEv && finalPhaseChangeIdx >= 0
+          ? rawLastEvents.slice(finalPhaseChangeIdx + 1)
+          : [];
+      const memberIdxByUidT1 = new Map<string, number>();
+      for (let i = 0; i < validatedMembersT1.length; i += 1) {
+        memberIdxByUidT1.set(validatedMembersT1[i]!.uid, i);
+      }
+      const faintedBeforeFinalPhaseUids = new Set<string>();
+      const priorPromotedIndices = new Set<number>();
+      const usedSwitchFromIndices = new Set<number>();
+      let lastPrePhaseSwitchToIdx = -1;
+      let invalidPostPhaseSwitchOrder = false;
+      for (const ev of preFinalPhaseEvents) {
+        if (
+          ev['type'] === 'unit_fainted' &&
+          ev['side'] === 'player' &&
+          typeof ev['uid'] === 'string'
+        ) {
+          const faintedIdx = memberIdxByUidT1.get(ev['uid']);
+          if (faintedIdx === undefined || validatedMembersT1[faintedIdx]!.hp !== 0) {
+            invalidPostPhaseSwitchOrder = true;
+          } else {
+            faintedBeforeFinalPhaseUids.add(ev['uid']);
+          }
+        } else if (
+          ev['type'] === 'active_switched' &&
+          typeof ev['fromIndex'] === 'number' &&
+          Number.isInteger(ev['fromIndex']) &&
+          typeof ev['toIndex'] === 'number' &&
+          Number.isInteger(ev['toIndex'])
+        ) {
+          usedSwitchFromIndices.add(ev['fromIndex']);
+          priorPromotedIndices.add(ev['toIndex']);
+          lastPrePhaseSwitchToIdx = ev['toIndex'];
+        }
+      }
+      const faintedSoFarUids = new Set<string>(faintedBeforeFinalPhaseUids);
+      const postPhaseEnteredIndices = new Set<number>();
+      let lastPostPhaseSwitchToIdx = -1;
+      let postFinalPhaseBlockedSum = 0;
+      let hadPostFinalPhaseShieldBreak = false;
+      for (const ev of postFinalPhaseEvents) {
+        if (
+          ev['type'] === 'unit_fainted' &&
+          ev['side'] === 'player' &&
+          typeof ev['uid'] === 'string'
+        ) {
+          const faintedIdx = memberIdxByUidT1.get(ev['uid']);
+          if (faintedIdx === undefined || validatedMembersT1[faintedIdx]!.hp !== 0) {
+            invalidPostPhaseSwitchOrder = true;
+          } else {
+            faintedSoFarUids.add(ev['uid']);
+          }
+        } else if (ev['type'] === 'active_switched') {
+          const fromIdx = ev['fromIndex'];
+          const toIdx = ev['toIndex'];
+          const fromMem =
+            typeof fromIdx === 'number' && Number.isInteger(fromIdx)
+              ? validatedMembersT1[fromIdx]
+              : undefined;
+          const toMem =
+            typeof toIdx === 'number' && Number.isInteger(toIdx)
+              ? validatedMembersT1[toIdx]
+              : undefined;
+          const expectedPrevActiveIdx =
+            lastPostPhaseSwitchToIdx !== -1 ? lastPostPhaseSwitchToIdx : lastPrePhaseSwitchToIdx;
+          if (
+            fromMem === undefined ||
+            toMem === undefined ||
+            fromMem.hp !== 0 ||
+            !faintedSoFarUids.has(fromMem.uid) ||
+            faintedSoFarUids.has(toMem.uid) ||
+            usedSwitchFromIndices.has(fromIdx as number) ||
+            (expectedPrevActiveIdx !== -1 && fromIdx !== expectedPrevActiveIdx) ||
+            postPhaseEnteredIndices.has(toIdx as number) ||
+            priorPromotedIndices.has(toIdx as number)
+          ) {
+            invalidPostPhaseSwitchOrder = true;
+          } else {
+            usedSwitchFromIndices.add(fromIdx as number);
+            postPhaseEnteredIndices.add(toIdx as number);
+            lastPostPhaseSwitchToIdx = toIdx as number;
+          }
+        } else if (
+          ev['type'] === 'attack_resolved' &&
+          ev['targetUid'] === validatedBossState.bossUid &&
+          typeof ev['blockedByShield'] === 'number' &&
+          Number.isFinite(ev['blockedByShield']) &&
+          ev['blockedByShield'] > 0 &&
+          typeof ev['actorUid'] === 'string' &&
+          typeof ev['skillId'] === 'string'
+        ) {
+          const actorIdx = memberIdxByUidT1.get(ev['actorUid']);
+          const actorMem = actorIdx !== undefined ? validatedMembersT1[actorIdx] : undefined;
+          const skillDef = effectiveSkillsById.get(ev['skillId']);
+          if (
+            actorIdx !== undefined &&
+            actorMem !== undefined &&
+            !faintedSoFarUids.has(actorMem.uid) &&
+            actorMem.skillIds.includes(ev['skillId']) &&
+            skillHasPassiveShieldBlockedDamage(skillDef)
+          ) {
+            const enteredPostPhase = postPhaseEnteredIndices.has(actorIdx);
+            const triggerAllowed =
+              skillDef!.trigger === 'on_enter'
+                ? enteredPostPhase
+                : skillDef!.trigger === 'on_hit'
+                  ? enemyCanDamageDuringT1Enter &&
+                    (enteredPostPhase || enemyCanAoeDamageDuringT1Enter)
+                  : enteredPostPhase || enemyCanAoeDamageDuringT1Enter;
+            if (triggerAllowed) {
+              postFinalPhaseBlockedSum += Math.floor(ev['blockedByShield']);
+            }
+          }
+        } else if (
+          ev['type'] === 'shield_broken' &&
+          ev['targetUid'] === validatedBossState.bossUid
+        ) {
+          hadPostFinalPhaseShieldBreak = true;
+        }
+      }
+      if (postPhaseEnteredIndices.size > 0 && lastPostPhaseSwitchToIdx !== activeIndex) {
+        invalidPostPhaseSwitchOrder = true;
+      }
+      const hadPlayerFaintBeforeFinalPhase = faintedBeforeFinalPhaseUids.size > 0;
+      const canHavePostFinalPhaseAttack =
+        faintedPartyCountT1 >= (t1Phase === 3 ? 2 : 1) &&
+        (stats['creaturesLost'] as number) >= (t1Phase === 3 ? 2 : 1) &&
+        (stats['damageTaken'] as number) > 0 &&
+        enemyCanDamageDuringT1Enter;
+      const bossShieldBrokenT1 =
+        battle['enemyShieldBroken'] === true &&
+        (battle['brokenEnemyUids'] === undefined ||
+          (Array.isArray(battle['brokenEnemyUids']) &&
+            battle['brokenEnemyUids'].includes(validatedBossState.bossUid)));
+      const reactiveRepeatCountT1 = Math.max(1, (validatedBattleEnemies ?? []).length);
+
+      let postPhaseCanBreakShield = false;
+      let postPhaseHasNonPierceDmg = false;
+      let postPhaseHasUnboundedStrip = false;
+      let postPhaseMaxFixedStrip = 0;
+
+      if (!isNonAdvancingBossEv) {
+        for (let i = 0; i < validatedMembersT1.length; i += 1) {
+          const member = validatedMembersT1[i]!;
+          const enteredPostPhase = postPhaseEnteredIndices.has(i);
+          const allowOnEnter = enteredPostPhase;
+          const allowOnHit =
+            enemyCanDamageDuringT1Enter &&
+            (enteredPostPhase ||
+              (enemyCanAoeDamageDuringT1Enter && !faintedBeforeFinalPhaseUids.has(member.uid)));
+          if (!allowOnEnter && !allowOnHit) continue;
+          const profile = computeMemberPostPhaseShieldProfile(
+            member,
+            effectiveSkillsById,
+            reactiveRepeatCountT1,
+            allowOnEnter,
+            allowOnHit,
+          );
+          if (profile.canBreakShield) postPhaseCanBreakShield = true;
+          if (profile.hasNonPierceDamage) postPhaseHasNonPierceDmg = true;
+          if (profile.hasUnboundedStrip) postPhaseHasUnboundedStrip = true;
+          postPhaseMaxFixedStrip += profile.maxFixedStrip;
+        }
+      } else {
+        const activeMem = validatedMembersT1[activeIndex];
+        if (activeMem !== undefined) {
+          const activeProf = computeMemberPostPhaseShieldProfile(
+            activeMem,
+            effectiveSkillsById,
+            reactiveRepeatCountT1,
+            true,
+            enemyCanDamageDuringT1Enter,
+          );
+          if (activeProf.canBreakShield) postPhaseCanBreakShield = true;
+          if (activeProf.hasNonPierceDamage) postPhaseHasNonPierceDmg = true;
+          if (activeProf.hasUnboundedStrip) postPhaseHasUnboundedStrip = true;
+          postPhaseMaxFixedStrip += activeProf.maxFixedStrip;
+        }
+        if (t1Phase === 2) {
+          if (faintedPartyCountT1 === 1) {
+            if (enemyCanAoeDamageDuringT1Enter) {
+              for (let i = 0; i < validatedMembersT1.length; i += 1) {
+                if (i === activeIndex) continue;
+                const benchMem = validatedMembersT1[i]!;
+                if (benchMem.hp <= 0) continue;
+                const benchProf = computeMemberPostPhaseShieldProfile(
+                  benchMem,
+                  effectiveSkillsById,
+                  reactiveRepeatCountT1,
+                  false,
+                  true,
+                );
+                if (benchProf.canBreakShield) postPhaseCanBreakShield = true;
+                if (benchProf.hasNonPierceDamage) postPhaseHasNonPierceDmg = true;
+                if (benchProf.hasUnboundedStrip) postPhaseHasUnboundedStrip = true;
+                postPhaseMaxFixedStrip += benchProf.maxFixedStrip;
+              }
+            }
+          } else if (faintedPartyCountT1 >= 2) {
+            // At least one fainted member died before P2; at most one other dead member could have entered post-P2.
+            let bestExtraDeadStrip = 0;
+            for (let i = 0; i < validatedMembersT1.length; i += 1) {
+              if (i === activeIndex) continue;
+              const deadMem = validatedMembersT1[i]!;
+              if (deadMem.hp > 0) continue;
+              const deadProf = computeMemberPostPhaseShieldProfile(
+                deadMem,
+                effectiveSkillsById,
+                reactiveRepeatCountT1,
+                true,
+                enemyCanDamageDuringT1Enter,
+              );
+              if (deadProf.canBreakShield) postPhaseCanBreakShield = true;
+              if (deadProf.hasNonPierceDamage) postPhaseHasNonPierceDmg = true;
+              if (deadProf.hasUnboundedStrip) postPhaseHasUnboundedStrip = true;
+              if (deadProf.maxFixedStrip > bestExtraDeadStrip) {
+                bestExtraDeadStrip = deadProf.maxFixedStrip;
+              }
+            }
+            postPhaseMaxFixedStrip += bestExtraDeadStrip;
+          }
+        }
+      }
+
+      const maxJustifiedPostPhaseShieldLoss =
+        postFinalPhaseBlockedSum +
+        (postPhaseHasUnboundedStrip
+          ? (expectedT1Tr?.shieldGain ?? 0)
+          : postPhaseMaxFixedStrip);
+      const minNonAdvancingRemainingShield =
+        expectedT1Tr !== undefined && !postPhaseHasNonPierceDmg && !postPhaseHasUnboundedStrip
+          ? Math.max(0, expectedT1Tr.shieldGain - postPhaseMaxFixedStrip)
+          : 0;
+      const invalidTurn1PhaseShield =
+        expectedT1Tr !== undefined &&
+        expectedT1Tr.shieldGain > 0 &&
+        activeBossEnemy !== undefined &&
+        activeBossEnemy.shield < expectedT1Tr.shieldGain &&
+        (!canHavePostFinalPhaseAttack ||
+          !postPhaseCanBreakShield ||
+          (activeBossEnemy.shield === 0 && !bossShieldBrokenT1) ||
+          (isNonAdvancingBossEv
+            ? activeBossEnemy.shield < minNonAdvancingRemainingShield
+            : !hadPlayerFaintBeforeFinalPhase ||
+              invalidPostPhaseSwitchOrder ||
+              postPhaseEnteredIndices.size === 0 ||
+              (activeBossEnemy.shield === 0 &&
+                (!hadPostFinalPhaseShieldBreak ||
+                  maxJustifiedPostPhaseShieldLoss < expectedT1Tr.shieldGain)) ||
+              activeBossEnemy.shield < expectedT1Tr.shieldGain - maxJustifiedPostPhaseShieldLoss));
+      const p3ThresholdBpT1 = activeBossSpec.phaseThresholdsBp[1];
+      const p3ThresholdHpT1 =
+        activeBossEnemy !== undefined &&
+        p3ThresholdBpT1 !== undefined &&
+        activeBossEnemy.maxHp > 1
+          ? Math.max(1, Math.floor((activeBossEnemy.maxHp * p3ThresholdBpT1) / 10000))
+          : null;
+      const bossHasPassiveHpCostRecoilT1 = (() => {
+        if (activeBossEnemy === undefined) return false;
+        const skillPool = new Set<string>(activeBossEnemy.skillIds);
+        const bossSp = effectiveSpeciesById.get(activeBossEnemy.speciesId);
+        if (bossSp !== undefined) {
+          for (const sid of bossSp.skillIds) skillPool.add(sid);
+        }
+        for (const sid of activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ?? []) {
+          skillPool.add(sid);
+        }
+        for (const sid of skillPool) {
+          const sk = effectiveSkillsById.get(sid);
+          if (
+            sk !== undefined &&
+            (sk.trigger === 'on_enter' || sk.trigger === 'on_hit' || sk.trigger === 'on_break') &&
+            sk.cost.type === 'hp_pct' &&
+            sk.cost.amount > 0
+          ) {
+            return true;
+          }
+        }
+        return false;
+      })();
+      const invalidTurn1Phase3Prereqs =
+        t1Phase === 3 &&
+        (activeBossSpec.maxPhases < 3 ||
+          validatedMembersT1.length < 2 ||
+          faintedPartyCountT1 < 1 ||
+          (stats['creaturesLost'] as number) < 1 ||
+          (stats['damageTaken'] as number) <= 0 ||
+          !enemyCanDamageDuringT1Enter ||
+          (p3ThresholdHpT1 !== null &&
+            !bossHasPassiveHpCostRecoilT1 &&
+            activeBossEnemy !== undefined &&
+            (stats['damageDealt'] as number) < Math.max(1, activeBossEnemy.maxHp - p3ThresholdHpT1)));
+      if (
+        (t1Phase !== 2 && t1Phase !== 3) ||
+        invalidTurn1Phase3Prereqs ||
+        !partyCanDamageOnEnter(
+          validatedMembersT1,
+          enemiesForT1EnterCheck,
           effectiveSkillsById,
         ) ||
         (stats['damageDealt'] as number) <= 0 ||
         activeBossEnemy === undefined ||
-        (expectedT1Tr !== undefined && activeBossEnemy.shield < expectedT1Tr.shieldGain) ||
+        invalidTurn1PhaseShield ||
         (!isNonAdvancingBossEv &&
-          (!hasT1PhaseChangeEv || !hasT1BossDamageEv || !hasP2ShiftEv || !hasValidP2SummonEv))
+          (!hasT1PhaseChangeEv ||
+            !hasT1BossDamageEv ||
+            !hasP2ToP3CausalityEv ||
+            !hasP2ShiftEv ||
+            !hasP3ShiftEv ||
+            !hasValidP2SummonEv))
       ) {
         return false;
+      }
+    }
+    if (battleTurnNow === 2 && validatedBossState.bossPacted === true) {
+      if (
+        activeBossEnemy === undefined ||
+        (battle['pactAttempts'] as number) !== 1 ||
+        (battle['enemyEnrageStacks'] as number) !== 0
+      ) {
+        return false;
+      }
+      if (!isNonAdvancingBossEv) {
+        const hasBossPactedEventPair = rawLastEvents.some((ev, evIdx) => {
+          if (
+            ev['type'] !== 'pact_attempted' ||
+            ev['targetUid'] !== validatedBossState.bossUid ||
+            ev['speciesId'] !== activeBossEnemy.speciesId
+          ) {
+            return false;
+          }
+          const nextEv = rawLastEvents[evIdx + 1];
+          return (
+            nextEv !== undefined &&
+            nextEv['type'] === 'pact_resolved' &&
+            nextEv['speciesId'] === activeBossEnemy.speciesId &&
+            nextEv['chanceBp'] === ev['chanceBp'] &&
+            nextEv['succeeded'] === true &&
+            nextEv['enraged'] === false
+          );
+        });
+        if (!hasBossPactedEventPair) {
+          return false;
+        }
       }
     }
     if (battleTurnNow === 2 && validatedBossState.phase === 3) {
@@ -9042,10 +9851,24 @@ function isValidRunStateShape(
                 /^beast_[0-9a-f]{8}$/.test(member.uid),
             ),
         );
+      const hasPactedBossRecruitInParty =
+        validatedBossState.bossPacted === true &&
+        activeBossEnemy !== undefined &&
+        activeBossEnemy.hp === 0 &&
+        activeBossEnemy.shield === 0 &&
+        Object.prototype.hasOwnProperty.call(codexEntriesForP3, activeBossEnemy.speciesId) &&
+        (codexEntriesForP3[activeBossEnemy.speciesId]?.pactedCount ?? 0) >= 1 &&
+        validatedMembersForP3.some(
+          (member) =>
+            member.speciesId === activeBossEnemy.speciesId &&
+            member.level === currentFloorForP3 &&
+            member.hostility === 0 &&
+            /^beast_[0-9a-f]{8}$/.test(member.uid),
+        );
       const hadPossiblePartyReplacement =
         validatedMembersForP3.length === 3 &&
-        validatedBossState.bossPacted !== true &&
-        hasPactedDeadAdd &&
+        ((validatedBossState.bossPacted !== true && hasPactedDeadAdd) ||
+          hasPactedBossRecruitInParty) &&
         (battle['pactAttempts'] as number) === 1 &&
         (stats['pactsSucceeded'] as number) >= 1 &&
         (battle['enemyEnrageStacks'] as number) === 0 &&
@@ -9133,9 +9956,15 @@ function isValidRunStateShape(
       if (activeBossEnemy === undefined) return false;
       const safeBossMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(activeBossEnemy.maxHp)));
       const p1ToP2Gap = p2ThresholdHp !== null ? Math.max(0, safeBossMaxHp - p2ThresholdHp) : 0;
+      const enemiesForT2EnterCheck = buildEnemiesWithBossEarlySkillsForEnter(
+        validatedBattleEnemies ?? [],
+        validatedBossState.bossUid,
+        activeBossSpec,
+        effectiveSpeciesById,
+      );
       const partyCanEnterDmg = partyCanDamageOnEnter(
         validatedMembersForP3,
-        validatedBattleEnemies ?? [],
+        enemiesForT2EnterCheck,
         effectiveSkillsById,
       );
       const partyCanMulti =
@@ -9143,7 +9972,7 @@ function isValidRunStateShape(
         (hadPossiblePartyReplacement && codexHasPassiveMultiPhase) ||
         partyCanTriggerMultiBossPhaseOnTurn1(
           validatedMembersForP3,
-          validatedBattleEnemies ?? [],
+          enemiesForT2EnterCheck,
           effectiveSkillsById,
           validatedRelicsForP3,
           effectiveRelicsById,
@@ -9151,6 +9980,27 @@ function isValidRunStateShape(
         );
       const partyCnt = Math.max(1, Math.min(3, validatedMembersForP3.length));
       const dmgDealtNow = stats['damageDealt'] as number;
+      const enemyCanDamageDuringEnterT2 = anyBossEncounterEnemyCanDamagePartyDuringEnter(
+        validatedBattleEnemies ?? [],
+        validatedBossState.bossUid,
+        activeBossSpec,
+        activeBossEnemy.speciesId,
+        effectiveSpeciesById,
+        effectiveSkillsById,
+      );
+      const meetsTurn1P3EntryPrereqs =
+        (partyCanEnterDmg || (hadPossiblePartyReplacement && codexHasOnEnterDamage)) &&
+        validatedMembersForP3.length >= 2 &&
+        (validatedMembersForP3.some((m) => m.hp === 0) ||
+          hadPossiblePartyReplacement ||
+          validatedBossState.bossPacted === true) &&
+        hadCreatureLost &&
+        (stats['damageTaken'] as number) > 0 &&
+        enemyCanDamageDuringEnterT2 &&
+        dmgDealtNow >= (p3ThresholdHp !== null ? Math.max(1, safeBossMaxHp - p3ThresholdHp) : 1);
+      if (validatedBossState.bossPacted === true && !meetsTurn1P3EntryPrereqs) {
+        return false;
+      }
 
       // Advancing-branch event sequence validation (R14 P0 + Turn-1 P1->P2->P3 causality).
       let hasBossDamageBeforeP2 = true;
@@ -9177,29 +10027,49 @@ function isValidRunStateShape(
               ev['bossUid'] === validatedBossState.bossUid &&
               ev['phase'] === 3,
           );
-        if (!hasT2P3PhaseChangeEv || !hasP3ShiftEv) {
+        const hadAnyBossTransitionOrShiftOrSummonEv = rawLastEvents.some(
+          (ev) =>
+            (ev['type'] === 'boss_phase_changed' ||
+              ev['type'] === 'boss_element_shifted' ||
+              ev['type'] === 'boss_summoned') &&
+            ev['bossUid'] === validatedBossState.bossUid,
+        );
+        if (validatedBossState.bossPacted === true && hadAnyBossTransitionOrShiftOrSummonEv) {
           return false;
         }
-        const priorBeforeP3 = p2ToP3Idx > 0 ? rawLastEvents.slice(0, p2ToP3Idx) : [];
-        const p1ToP2Idx = priorBeforeP3.findIndex(
-          (ev) =>
-            ev['type'] === 'boss_phase_changed' &&
-            ev['bossUid'] === validatedBossState.bossUid &&
-            ev['archetypeId'] === validatedBossState.archetypeId &&
-            ev['fromPhase'] === 1 &&
-            ev['toPhase'] === 2,
-        );
-        hasT1ToP2BeforeP3 = p1ToP2Idx >= 0;
-        const isPositiveBossDamageEv = (ev: Record<string, unknown>): boolean =>
-          (ev['type'] === 'attack_resolved' || ev['type'] === 'status_damage') &&
-          ev['targetUid'] === validatedBossState.bossUid &&
-          typeof ev['damage'] === 'number' &&
-          ev['damage'] > 0;
-        hasBossDamageBeforeP2 =
-          !hasT1ToP2BeforeP3 || priorBeforeP3.slice(0, p1ToP2Idx).some(isPositiveBossDamageEv);
-        hasBossDamageInP2BeforeP3 = priorBeforeP3
-          .slice(hasT1ToP2BeforeP3 ? p1ToP2Idx + 1 : 0)
-          .some(isPositiveBossDamageEv);
+        const canHaveEnteredP3AtTurn1Start =
+          !hadAnyBossTransitionOrShiftOrSummonEv &&
+          rawLastEvents.length > 0 &&
+          meetsTurn1P3EntryPrereqs;
+        if (!canHaveEnteredP3AtTurn1Start && (!hasT2P3PhaseChangeEv || !hasP3ShiftEv)) {
+          return false;
+        }
+        if (canHaveEnteredP3AtTurn1Start) {
+          hasT1ToP2BeforeP3 = false;
+          hasBossDamageBeforeP2 = true;
+          hasBossDamageInP2BeforeP3 = true;
+        } else {
+          const priorBeforeP3 = p2ToP3Idx > 0 ? rawLastEvents.slice(0, p2ToP3Idx) : [];
+          const p1ToP2Idx = priorBeforeP3.findIndex(
+            (ev) =>
+              ev['type'] === 'boss_phase_changed' &&
+              ev['bossUid'] === validatedBossState.bossUid &&
+              ev['archetypeId'] === validatedBossState.archetypeId &&
+              ev['fromPhase'] === 1 &&
+              ev['toPhase'] === 2,
+          );
+          hasT1ToP2BeforeP3 = p1ToP2Idx >= 0;
+          const isPositiveBossDamageEv = (ev: Record<string, unknown>): boolean =>
+            (ev['type'] === 'attack_resolved' || ev['type'] === 'status_damage') &&
+            ev['targetUid'] === validatedBossState.bossUid &&
+            typeof ev['damage'] === 'number' &&
+            ev['damage'] > 0;
+          hasBossDamageBeforeP2 =
+            !hasT1ToP2BeforeP3 || priorBeforeP3.slice(0, p1ToP2Idx).some(isPositiveBossDamageEv);
+          hasBossDamageInP2BeforeP3 = priorBeforeP3
+            .slice(hasT1ToP2BeforeP3 ? p1ToP2Idx + 1 : 0)
+            .some(isPositiveBossDamageEv);
+        }
       }
 
       // Compute actual battle-start shielded party units from species startingShield,
@@ -11661,7 +12531,10 @@ function isValidRunStateShape(
                     }
 
                     const d3Gap =
-                      p3ThresholdHp !== null ? Math.max(0, p3MinHp - activeBossEnemy.hp) : 0;
+                      p3ThresholdHp !== null &&
+                      !(validatedBossState.bossPacted === true && activeBossEnemy.hp === 0)
+                        ? Math.max(0, p3MinHp - activeBossEnemy.hp)
+                        : 0;
                     const d3 = hitP === 3 ? Math.max(1, d3Gap) : d3Gap;
                     const playerHitPhaseCount = p1.d1Pos + p2.d2Pos + (d3 > 0 ? 1 : 0);
                     const canSingleHitP3 =
