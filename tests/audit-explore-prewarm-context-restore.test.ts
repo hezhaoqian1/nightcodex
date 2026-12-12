@@ -2378,6 +2378,69 @@ describe('I3 [P1]: battleBackdropCanvas and settlementBackdropCanvas invalidate 
       scene.dispose();
     }
   });
+
+  it('[Audit-K5] steady 4F settlement frames perform 0 O(W*H) floodedMask element reads while still invalidating on phase or mask changes', () => {
+    activeDom = installAuditDom({ search: '', reducedMotion: false });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.gameBooted = true;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneAuditAccess & {
+      stageDungeonView: ReturnType<typeof import('../src/scenes/ExploreScene').buildStageDungeonView>;
+      settlementBackdropKey: string;
+    };
+    scene.create();
+    try {
+      const baseView = access.stageDungeonView;
+      const cellCount = Math.max(16, baseView.width * baseView.height);
+      const rawMask = Array.from({ length: cellCount }, (_, idx) => idx % 3 === 0);
+      let maskIndexReads = 0;
+      const trackedMask = new Proxy(rawMask, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+            maskIndexReads += 1;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const tideObj: { phase: 'calm' | 'surge'; floodedMask: readonly boolean[] } = {
+        phase: 'calm',
+        floodedMask: trackedMask,
+      };
+      access.stageDungeonView = {
+        ...baseView,
+        floor: 4,
+        corrodeTide: tideObj,
+        patrolLanterns: [{ x: 3, y: 3, lightRadius: 3 }],
+      };
+      const settlementVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      const readsAfterCold = maskIndexReads;
+      expect(readsAfterCold).toBeGreaterThan(0);
+      const coldKey = access.settlementBackdropKey;
+
+      for (let frame = 0; frame < 10; frame += 1) {
+        access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      }
+      expect(
+        maskIndexReads - readsAfterCold,
+        '[K5] steady 4F settlement frames must perform 0 floodedMask element scans',
+      ).toBe(0);
+
+      tideObj.phase = 'surge';
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      expect(
+        access.settlementBackdropKey,
+        '[K5] in-place corrodeTide.phase flip must still invalidate settlementBackdropKey',
+      ).not.toBe(coldKey);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================

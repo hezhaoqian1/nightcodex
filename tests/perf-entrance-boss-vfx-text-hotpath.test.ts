@@ -22,6 +22,7 @@ import {
   BossStageDirector,
   drawBossEntranceWarning,
   drawBossHudBar,
+  resolveBossHudLayout,
   type BossStageHudView,
 } from '../src/render/bossStage';
 import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
@@ -716,6 +717,50 @@ describe('Entrance, BossStage, & VFX Text-Measure and Hot-Path Optimizations', (
     expect(vfxRec.measureCalls).toHaveLength(0);
     expect(vfxRec.fontGetCount).toBe(0);
     expect(vfxRec.getSaveDepth()).toBe(0);
+  });
+
+  it('[Audit-K2 & K4] matches resolveBossHudLayout for fractional 0 < vw < 1 and skips ctx.save/restore in drawShards when all active shards are culled', () => {
+    // [K2] Fractional 0 < viewportWidth < 1 must match resolveBossHudLayout(0.5) (compact width=280), NOT desktop width=700
+    const expectedLayout = resolveBossHudLayout(0.5);
+    expect(expectedLayout.width).toBe(280);
+    const hudRec = createInstrumentedCanvas({ throwOnFontGet: true });
+    const climaxHud = makeBossHudView(false);
+    drawBossHudBar(hudRec.ctx, climaxHud, 0.25, false, 0.5);
+    const panelFillOp = hudRec.paintOps.find((op) => op.startsWith('F|'));
+    expect(panelFillOp).toBeDefined();
+    expect(
+      panelFillOp,
+      '[K2] drawBossHudBar(vw=0.5) must use compact width=280 matching resolveBossHudLayout(0.5)',
+    ).not.toContain('L940.000');
+    expect(panelFillOp).toContain(`L${expectedLayout.x + expectedLayout.width}.000`);
+
+    // [K4] Tail frame where activeShards > 0 but every shard has alpha <= 0.02 -> 0 ctx.save() / ctx.restore() in drawShards
+    const shardDir = new BossStageDirector();
+    shardDir.triggerElementShift({
+      fromElement: 'metal',
+      toElement: 'fire',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      seed: 77,
+    });
+    const dirAccess = shardDir as unknown as {
+      shards: Array<{ active: boolean; ageMs: number; durMs: number; size: number }>;
+      activeShards: number;
+      drawShards(ctx: CanvasRenderingContext2D): void;
+    };
+    expect(dirAccess.activeShards).toBeGreaterThan(0);
+    for (const sh of dirAccess.shards) {
+      if (sh.active) {
+        sh.durMs = 1000;
+        sh.ageMs = 990;
+      }
+    }
+    const shardRec = createInstrumentedCanvas({ throwOnFontGet: true });
+    dirAccess.drawShards(shardRec.ctx);
+    expect(
+      shardRec.saveCount,
+      '[K4] drawShards must emit 0 ctx.save() when all active shards are culled',
+    ).toBe(0);
+    expect(shardRec.restoreCount).toBe(0);
   });
 
   it('3. enforces bounded eviction at cap (256), distinct-font isolation, distinct-ctx WeakMap isolation, and throwing/non-finite/missing measureText fallback across all 3 modules', () => {

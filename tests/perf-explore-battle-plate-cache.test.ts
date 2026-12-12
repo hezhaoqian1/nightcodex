@@ -1062,6 +1062,66 @@ describe('ExploreScene battle stage composite offscreen plate & turn-order rail 
     expect(access.enemyStatusPlateKey).toBe('');
   });
 
+  it('[Audit-K1 & K3] survives undefined foe.name / slot.speciesId without TypeError and re-bakes when cached plate/rail canvas backing dims are zeroed', () => {
+    activeDom = installMockDom();
+    const stageRec = createDetailedRecorder();
+    const access = createBoundScene(stageRec.ctx);
+    const vm = buildRichBattleVm();
+    const battle = vm.battle!;
+    const baseFoe = battle.foes[0]!;
+    const intent = battle.enemyIntents?.[0] ?? null;
+
+    // [K1] Malformed foe.name = undefined must NOT throw on composite cache key build
+    const malformedFoe = {
+      ...baseFoe,
+      name: undefined as unknown as string,
+    };
+    expect(
+      () => access.drawEnemyStatusPlate(stageRec.ctx, malformedFoe, intent, 0, 12, true, 4, false),
+      '[K1] undefined foe.name must not throw TypeError on enemy plate cache key',
+    ).not.toThrow();
+
+    // [K1] Malformed slot.speciesId = undefined across Frames 1 & 2 (Frame 1 populates badge, Frame 2 hits key builder)
+    const malformedBattle = {
+      ...battle,
+      turnOrder: (battle.turnOrder ?? []).map((slot, idx) =>
+        idx === 0 ? { ...slot, speciesId: undefined as unknown as string } : slot,
+      ),
+    };
+    expect(
+      () => access.drawFixedTurnOrderRail(stageRec.ctx, malformedBattle, baseFoe, false),
+      '[K1] Frame 1 with undefined slot.speciesId must not throw',
+    ).not.toThrow();
+    expect(
+      () => access.drawFixedTurnOrderRail(stageRec.ctx, malformedBattle, baseFoe, false),
+      '[K1] Frame 2 with undefined slot.speciesId must not throw TypeError on rail cache key',
+    ).not.toThrow();
+
+    // [K3] Zeroed backing store on cached canvases must NOT fast-path drawImage(0x0 canvas); must re-bake to valid >0 dims
+    access.drawFixedTurnOrderRail(stageRec.ctx, battle, baseFoe, false);
+    access.drawFixedTurnOrderRail(stageRec.ctx, battle, baseFoe, false);
+    access.drawEnemyStatusPlate(stageRec.ctx, baseFoe, intent, 0, 12, true, 4, false);
+    const cachedRail = access.turnOrderRailCanvas!;
+    const cachedPlate = access.enemyStatusPlateCanvas!;
+    expect(cachedRail.width).toBeGreaterThan(0);
+    expect(cachedPlate.height).toBeGreaterThan(0);
+
+    // Externally zero backing store while leaving cache keys intact
+    cachedRail.width = 0;
+    cachedPlate.height = 0;
+
+    access.drawFixedTurnOrderRail(stageRec.ctx, battle, baseFoe, false);
+    access.drawEnemyStatusPlate(stageRec.ctx, baseFoe, intent, 0, 12, true, 4, false);
+    expect(
+      access.turnOrderRailCanvas?.width ?? 0,
+      '[K3] zeroed turnOrderRailCanvas must re-bake instead of blitting 0-width canvas',
+    ).toBeGreaterThan(0);
+    expect(
+      access.enemyStatusPlateCanvas?.height ?? 0,
+      '[K3] zeroed enemyStatusPlateCanvas must re-bake instead of blitting 0-height canvas',
+    ).toBeGreaterThan(0);
+  });
+
   it('enforces static redlines across ExploreScene.ts and this test suite', () => {
     const anyRe = new RegExp(':\\s*an' + 'y\\b|\\bas\\s+an' + 'y\\b|<an' + 'y>');
     const explorePath = path.resolve(__dirname, '../src/scenes/ExploreScene.ts');

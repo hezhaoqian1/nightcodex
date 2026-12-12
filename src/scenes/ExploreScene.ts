@@ -5083,6 +5083,17 @@ export class ExploreScene extends Phaser.Scene {
   private settlementBackdropKey = '';
   private settlementBackdropWidth = 0;
   private settlementBackdropHeight = 0;
+  private settlementBackdropDungeonRef: UiViewModel['dungeon'] | null = null;
+  private settlementBackdropSeed: number | string = '';
+  private settlementBackdropSecretRoomsRef: readonly SecretRoomNode[] | undefined = undefined;
+  private settlementBackdropSecretBits = 0;
+  private settlementBackdropStageViewRef: DungeonRenderView | null = null;
+  private settlementBackdropCorrodeTideRef: DungeonRenderView['corrodeTide'] = undefined;
+  private settlementBackdropCorrodeTidePhase: string | undefined = undefined;
+  private settlementBackdropFloodedMaskRef: readonly boolean[] | undefined = undefined;
+  private settlementBackdropFloodedMaskLen = -1;
+  private settlementBackdropPatrolLanternsRef: DungeonRenderView['patrolLanterns'] = undefined;
+  private settlementBackdropPatrolLanternsHash = 0;
   private hasActiveFoeTrail = false;
   private readonly foeTrailToneByUid = new Map<string, 'corrode' | 'hit'>();
   private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
@@ -12909,7 +12920,7 @@ export class ExploreScene extends Phaser.Scene {
       } else if (ev.type === 'secret_room_revealed') {
         if (nextState.secretRoomMode === true) {
           this.resetBattleBackdropMeta();
-          this.settlementBackdropKey = '';
+          this.resetSettlementBackdropMeta();
           if (
             !this.reducedMotion &&
             nextState.phase === 'explore' &&
@@ -12929,7 +12940,7 @@ export class ExploreScene extends Phaser.Scene {
       } else if (ev.type === 'secret_room_claimed') {
         if (nextState.secretRoomMode === true) {
           this.resetBattleBackdropMeta();
-          this.settlementBackdropKey = '';
+          this.resetSettlementBackdropMeta();
           if (!this.reducedMotion && nextState.phase === 'explore') {
             const bx = Number.isFinite(ev.pos?.x) ? ev.pos.x : nextState.dungeon.playerPos.x;
             const by = Number.isFinite(ev.pos?.y) ? ev.pos.y : nextState.dungeon.playerPos.y;
@@ -20092,15 +20103,77 @@ export class ExploreScene extends Phaser.Scene {
     this.gpuWarmupReleaseFrames = 0;
   }
 
+  private resetSettlementBackdropMeta(): void {
+    this.settlementBackdropKey = '';
+    this.settlementBackdropWidth = 0;
+    this.settlementBackdropHeight = 0;
+    this.settlementBackdropDungeonRef = null;
+    this.settlementBackdropSeed = '';
+    this.settlementBackdropSecretRoomsRef = undefined;
+    this.settlementBackdropSecretBits = 0;
+    this.settlementBackdropStageViewRef = null;
+    this.settlementBackdropCorrodeTideRef = undefined;
+    this.settlementBackdropCorrodeTidePhase = undefined;
+    this.settlementBackdropFloodedMaskRef = undefined;
+    this.settlementBackdropFloodedMaskLen = -1;
+    this.settlementBackdropPatrolLanternsRef = undefined;
+    this.settlementBackdropPatrolLanternsHash = 0;
+  }
+
+  private matchesSettlementBackdropFloorThemeFastPath(
+    view: DungeonRenderView | null | undefined,
+    patrolHash: number,
+  ): boolean {
+    const tide = view != null ? view.corrodeTide : undefined;
+    const mask = tide != null ? tide.floodedMask : undefined;
+    const maskLen = Array.isArray(mask) ? mask.length : -1;
+    const lanterns = view != null ? view.patrolLanterns : undefined;
+    return (
+      tide === this.settlementBackdropCorrodeTideRef &&
+      (tide != null ? tide.phase : undefined) === this.settlementBackdropCorrodeTidePhase &&
+      mask === this.settlementBackdropFloodedMaskRef &&
+      maskLen === this.settlementBackdropFloodedMaskLen &&
+      lanterns === this.settlementBackdropPatrolLanternsRef &&
+      patrolHash === this.settlementBackdropPatrolLanternsHash
+    );
+  }
+
+  private storeSettlementBackdropMeta(
+    d: UiViewModel['dungeon'],
+    seed: number | string,
+    width: number,
+    height: number,
+    secretRooms: readonly SecretRoomNode[] | undefined,
+    secretBits: number,
+    view: DungeonRenderView | null | undefined,
+    patrolHash: number,
+    key: string,
+  ): void {
+    const tide = view != null ? view.corrodeTide : undefined;
+    const mask = tide != null ? tide.floodedMask : undefined;
+    this.settlementBackdropKey = key;
+    this.settlementBackdropWidth = width;
+    this.settlementBackdropHeight = height;
+    this.settlementBackdropDungeonRef = d;
+    this.settlementBackdropSeed = seed;
+    this.settlementBackdropSecretRoomsRef = secretRooms;
+    this.settlementBackdropSecretBits = secretBits;
+    this.settlementBackdropStageViewRef = view ?? null;
+    this.settlementBackdropCorrodeTideRef = tide;
+    this.settlementBackdropCorrodeTidePhase = tide != null ? tide.phase : undefined;
+    this.settlementBackdropFloodedMaskRef = mask;
+    this.settlementBackdropFloodedMaskLen = Array.isArray(mask) ? mask.length : -1;
+    this.settlementBackdropPatrolLanternsRef = view != null ? view.patrolLanterns : undefined;
+    this.settlementBackdropPatrolLanternsHash = patrolHash;
+  }
+
   private releaseSettlementBackdropCanvas(): void {
     if (this.settlementBackdropCanvas != null) {
       const prev = this.settlementBackdropCanvas;
       this.settlementBackdropCanvas = null;
       safeZeroCanvas(prev);
     }
-    this.settlementBackdropKey = '';
-    this.settlementBackdropWidth = 0;
-    this.settlementBackdropHeight = 0;
+    this.resetSettlementBackdropMeta();
   }
 
   private releaseTurnOrderRailCanvas(): void {
@@ -20797,18 +20870,22 @@ export class ExploreScene extends Phaser.Scene {
           allRailBadgesReady = false;
           break;
         }
+        const safeSpeciesId =
+          typeof slot.speciesId === 'string' ? slot.speciesId : String(slot.speciesId ?? '');
         const spdPart = slot.spd !== undefined ? safeInt(slot.spd, 0) : '';
         const slowBit = slot.sealSlow !== undefined && slot.sealSlow > 0 ? 1 : 0;
         const curBit = slot.isCurrent ? 1 : 0;
         const defBit = slot.isBossUltimateDeferred === true ? 1 : 0;
         railCacheKey +=
-          `${BATTLE_PLATE_CACHE_SEP}${slot.speciesId.length}:${slot.speciesId}` +
+          `${BATTLE_PLATE_CACHE_SEP}${safeSpeciesId.length}:${safeSpeciesId}` +
           `|${slot.clan}|${slot.element}|${isAllySlot ? 'a' : 'f'}` +
           `|${spdPart}|${slowBit}|${curBit}|${defBit}`;
       }
       if (
         allRailBadgesReady &&
         this.turnOrderRailCanvas !== null &&
+        this.turnOrderRailCanvas.width > 0 &&
+        this.turnOrderRailCanvas.height > 0 &&
         this.turnOrderRailCtx === ctx &&
         this.turnOrderRailKey === railCacheKey
       ) {
@@ -20925,6 +21002,8 @@ export class ExploreScene extends Phaser.Scene {
       }
       if (
         this.turnOrderRailCanvas !== null &&
+        this.turnOrderRailCanvas.width > 0 &&
+        this.turnOrderRailCanvas.height > 0 &&
         this.turnOrderRailCtx === ctx &&
         this.turnOrderRailKey === railCacheKey
       ) {
@@ -21019,31 +21098,39 @@ export class ExploreScene extends Phaser.Scene {
       typeof document.createElement === 'function';
 
     if (canCompositeCache) {
+      const safeFoeName = typeof foe.name === 'string' ? foe.name : String(foe.name ?? '');
       let plateCacheKey =
         `${plateAnchor.cx},${plateAnchor.y},${plateW},${plateH}` +
         `${BATTLE_PLATE_CACHE_SEP}${safeHp}|${safeMaxHp}|${safeShield}|${safeWeak}` +
         `|${safeHostility}|${safeFloorHostility}|${enrageStacks}` +
         `|${isSelectedTarget ? 1 : 0}|${foe.isBoss ? 1 : 0}` +
         `|${foe.clan}|${foe.element}|${trailW}|${isCorrodeTrail ? 1 : 0}|${dotW}` +
-        `${BATTLE_PLATE_CACHE_SEP}${foe.name.length}:${foe.name}` +
+        `${BATTLE_PLATE_CACHE_SEP}${safeFoeName.length}:${safeFoeName}` +
         `${BATTLE_PLATE_CACHE_SEP}${foeStatusChips.length}`;
       for (let i = 0; i < foeStatusChips.length; i += 1) {
         const chip = foeStatusChips[i];
         if (!chip) continue;
+        const safeChipText = typeof chip.text === 'string' ? chip.text : String(chip.text ?? '');
         plateCacheKey +=
-          `${BATTLE_PLATE_CACHE_SEP}${chip.text.length}:${chip.text}` +
+          `${BATTLE_PLATE_CACHE_SEP}${safeChipText.length}:${safeChipText}` +
           `|${chip.color}|${chip.strokeColor}`;
       }
       if (intentVisual !== null) {
+        const safePlateText =
+          typeof intentVisual.plateText === 'string'
+            ? intentVisual.plateText
+            : String(intentVisual.plateText ?? '');
         plateCacheKey +=
           `${BATTLE_PLATE_CACHE_SEP}I|${intentVisual.fill}|${intentVisual.border}` +
-          `|${intentVisual.textColor}|${intentVisual.plateText.length}:${intentVisual.plateText}`;
+          `|${intentVisual.textColor}|${safePlateText.length}:${safePlateText}`;
       } else {
         plateCacheKey += `${BATTLE_PLATE_CACHE_SEP}${safeHp <= 0 ? 'D' : 'N'}`;
       }
 
       if (
         this.enemyStatusPlateCanvas !== null &&
+        this.enemyStatusPlateCanvas.width > 0 &&
+        this.enemyStatusPlateCanvas.height > 0 &&
         this.enemyStatusPlateCtx === ctx &&
         this.enemyStatusPlateKey === plateCacheKey
       ) {
@@ -21141,6 +21228,8 @@ export class ExploreScene extends Phaser.Scene {
       }
       if (
         this.enemyStatusPlateCanvas !== null &&
+        this.enemyStatusPlateCanvas.width > 0 &&
+        this.enemyStatusPlateCanvas.height > 0 &&
         this.enemyStatusPlateCtx === ctx &&
         this.enemyStatusPlateKey === plateCacheKey
       ) {
@@ -21814,74 +21903,125 @@ export class ExploreScene extends Phaser.Scene {
     }
     const backingW = Math.ceil(width);
     const backingH = Math.ceil(height);
-    const key = this.getBackdropDungeonKey(width, height);
-    if (
-      typeof document !== 'undefined' &&
-      document !== null &&
-      typeof document.createElement === 'function' &&
-      (this.settlementBackdropCanvas === null ||
-        this.settlementBackdropCanvas.width !== backingW ||
-        this.settlementBackdropCanvas.height !== backingH ||
-        this.settlementBackdropWidth !== width ||
-        this.settlementBackdropHeight !== height ||
-        this.settlementBackdropKey !== key)
-    ) {
-      let cache: HTMLCanvasElement | null = this.settlementBackdropCanvas;
-      const clearSettlementCache = (): void => {
-        if (cache !== null) {
-          if (this.settlementBackdropCanvas === cache) {
-            this.settlementBackdropCanvas = null;
-          }
-          safeZeroCanvas(cache);
-        }
-        this.settlementBackdropKey = '';
-        this.settlementBackdropWidth = 0;
-        this.settlementBackdropHeight = 0;
-      };
-      try {
-        if (cache === null) {
-          cache = document.createElement('canvas');
-        }
-        if (cache == null) {
-          clearSettlementCache();
-        } else {
-          if (cache.width !== backingW || cache.height !== backingH) {
-            cache.width = backingW;
-            cache.height = backingH;
-          }
-          const cacheCtx = getOpaqueBackdropContext2D(cache);
-          if (cacheCtx !== null) {
-            if (backingW !== width || backingH !== height) {
-              cacheCtx.fillStyle = PALETTE.bgAbyss;
-              cacheCtx.fillRect(0, 0, backingW, backingH);
-            }
-            drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
-            cacheCtx.fillStyle = SETTLEMENT_BACKDROP_VEIL;
-            cacheCtx.fillRect(0, 0, backingW, backingH);
-            this.settlementBackdropCanvas = cache;
-            this.settlementBackdropKey = key;
-            this.settlementBackdropWidth = width;
-            this.settlementBackdropHeight = height;
-          } else {
-            clearSettlementCache();
-          }
-        }
-      } catch {
-        clearSettlementCache();
-      }
-    }
-
-    if (
+    const d = this.currentVm.dungeon;
+    const seed = this.runState?.seed ?? '';
+    const secretRooms =
+      this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
+    const secretBits = this.computeBackdropSecretBits(secretRooms);
+    const stageView = this.stageDungeonView;
+    const patrolHash = this.computePatrolLanternsHash(stageView?.patrolLanterns);
+    const settlementFastHit =
       this.settlementBackdropCanvas !== null &&
-      this.settlementBackdropKey === key &&
+      this.settlementBackdropKey !== '' &&
+      this.settlementBackdropDungeonRef === d &&
+      this.settlementBackdropSeed === seed &&
       this.settlementBackdropWidth === width &&
-      this.settlementBackdropHeight === height
-    ) {
+      this.settlementBackdropHeight === height &&
+      this.settlementBackdropCanvas.width === backingW &&
+      this.settlementBackdropCanvas.height === backingH &&
+      this.settlementBackdropSecretRoomsRef === secretRooms &&
+      this.settlementBackdropSecretBits === secretBits &&
+      this.settlementBackdropStageViewRef === stageView &&
+      this.matchesSettlementBackdropFloorThemeFastPath(stageView, patrolHash);
+
+    if (settlementFastHit && this.settlementBackdropCanvas !== null) {
       ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
     } else {
-      drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
-      ctx.fillStyle = SETTLEMENT_BACKDROP_VEIL;
-      ctx.fillRect(0, 0, width, height);
+      const floorThemeSig = this.computeBackdropFloorThemeSig(stageView);
+      const key = this.getBackdropDungeonKey(width, height, floorThemeSig);
+      if (
+        typeof document !== 'undefined' &&
+        document !== null &&
+        typeof document.createElement === 'function' &&
+        (this.settlementBackdropCanvas === null ||
+          this.settlementBackdropCanvas.width !== backingW ||
+          this.settlementBackdropCanvas.height !== backingH ||
+          this.settlementBackdropWidth !== width ||
+          this.settlementBackdropHeight !== height ||
+          this.settlementBackdropKey !== key)
+      ) {
+        let cache: HTMLCanvasElement | null = this.settlementBackdropCanvas;
+        const clearSettlementCache = (): void => {
+          if (cache !== null) {
+            if (this.settlementBackdropCanvas === cache) {
+              this.settlementBackdropCanvas = null;
+            }
+            safeZeroCanvas(cache);
+          }
+          this.resetSettlementBackdropMeta();
+        };
+        try {
+          if (cache === null) {
+            cache = document.createElement('canvas');
+          }
+          if (cache == null) {
+            clearSettlementCache();
+          } else {
+            if (cache.width !== backingW || cache.height !== backingH) {
+              cache.width = backingW;
+              cache.height = backingH;
+            }
+            const cacheCtx = getOpaqueBackdropContext2D(cache);
+            if (cacheCtx !== null) {
+              if (backingW !== width || backingH !== height) {
+                cacheCtx.fillStyle = PALETTE.bgAbyss;
+                cacheCtx.fillRect(0, 0, backingW, backingH);
+              }
+              drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
+              cacheCtx.fillStyle = SETTLEMENT_BACKDROP_VEIL;
+              cacheCtx.fillRect(0, 0, backingW, backingH);
+              this.settlementBackdropCanvas = cache;
+              this.storeSettlementBackdropMeta(
+                d,
+                seed,
+                width,
+                height,
+                secretRooms,
+                secretBits,
+                stageView,
+                patrolHash,
+                key,
+              );
+            } else {
+              clearSettlementCache();
+            }
+          }
+        } catch {
+          clearSettlementCache();
+        }
+      } else if (
+        this.settlementBackdropCanvas !== null &&
+        this.settlementBackdropCanvas.width === backingW &&
+        this.settlementBackdropCanvas.height === backingH &&
+        this.settlementBackdropKey === key
+      ) {
+        this.storeSettlementBackdropMeta(
+          d,
+          seed,
+          width,
+          height,
+          secretRooms,
+          secretBits,
+          stageView,
+          patrolHash,
+          key,
+        );
+      }
+
+      if (
+        this.settlementBackdropCanvas !== null &&
+        this.settlementBackdropCanvas.width === backingW &&
+        this.settlementBackdropCanvas.height === backingH &&
+        this.settlementBackdropKey === key &&
+        this.settlementBackdropWidth === width &&
+        this.settlementBackdropHeight === height
+      ) {
+        ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
+      } else {
+        drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
+        ctx.fillStyle = SETTLEMENT_BACKDROP_VEIL;
+        ctx.fillRect(0, 0, width, height);
+      }
     }
 
     // Interactive DOM SettlementOverlay renders cleanly on top when mounted

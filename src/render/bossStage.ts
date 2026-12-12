@@ -335,7 +335,7 @@ function getCachedBossHudLayout(viewportWidth: number): BossHudLayout {
   const vw = typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0 ? Math.floor(viewportWidth) : VIEWPORT.width;
   if (cachedHudLayoutVw !== vw) {
     cachedHudLayoutVw = vw;
-    cachedHudLayout = resolveBossHudLayout(vw);
+    cachedHudLayout = resolveBossHudLayout(viewportWidth);
   }
   return cachedHudLayout;
 }
@@ -1127,13 +1127,17 @@ export class BossStageDirector {
     this.trimShards(cap);
   }
   private drawShards(ctx: CanvasRenderingContext2D): void {
-    ctx.save();
+    let saved = false;
     try {
       for (let i = 0; i < this.shards.length; i += 1) {
         const sh = this.shards[i];
         if (sh === undefined || !sh.active) continue;
         const t = clamp(sh.ageMs / Math.max(1, sh.durMs), 0, 1); const alpha = clamp((1 - t) * (1 - t * 0.35), 0, 1); const s = sh.size * (1 - t * 0.35);
         if (alpha <= 0.02 || s <= 0.5) continue;
+        if (!saved) {
+          ctx.save();
+          saved = true;
+        }
         const cosA = Math.cos(sh.angle);
         const sinA = Math.sin(sh.angle);
         const hw = s * 1.25;
@@ -1151,7 +1155,9 @@ export class BossStageDirector {
         ctx.closePath();
         paint(ctx, sh.color, PALETTE.inkDeep, 1);
       }
-    } finally { ctx.restore(); }
+    } finally {
+      if (saved) ctx.restore();
+    }
   }
 
   private drawCard(
