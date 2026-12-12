@@ -6315,12 +6315,12 @@ describe('CodexDataset static validation', () => {
     expect(bloomDmgActual, '[R69 F1a] consumeAll:true corrode_bloom resolves at 0 corrode shred').toBe(bloomExpectedAt0);
     expect(bloomExpectedAt0, '[R69 F1a] 0-corrode damage strictly < 3-corrode damage').toBeLessThan(bloomIfPreClear);
 
-    // 1b. consumeAll: false corrode (corrode_gall) at 1 stack -> 0% shred; at 2 stacks -> 1-stack shred
+    // 1b. consumeAll: false corrode (corrode_gall) at 1 stack -> 0% shred (non-vacuous @0 < @1 via atk:40); at 2 stacks -> 1-stack shred
     const gallRun = createRun(102, {
       starterParty: [{ speciesId: 'corrode_thorn' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
       content: CONTENT_PACK,
     });
-    const thornCharged = { ...gallRun.party.members[0]!, charge: 2 };
+    const thornCharged = { ...gallRun.party.members[0]!, atk: 40, charge: 2 };
     const gallParty = { ...gallRun.party, members: [thornCharged, gallRun.party.members[1]!, gallRun.party.members[2]!] as const };
     const steleCor1 = setStatusStacks(baseStele, STATUS_CORRODE, 1, 1);
     const steleCor2 = setStatusStacks(baseStele, STATUS_CORRODE, 2, 1);
@@ -6339,7 +6339,19 @@ describe('CodexDataset static validation', () => {
       defenderRow: 'front',
       defenderCorrodeStacks: 0,
     }).totalDamage;
+    const gall1IfAt1 = computeIntegerSkillDamage({
+      attackerAtk: thornCharged.atk,
+      skillPower: 0,
+      basePower: 6,
+      attackElement: 'wood',
+      defenderDef: baseStele.def,
+      defenderElement: baseStele.element,
+      defenderRow: 'front',
+      defenderCorrodeStacks: 1,
+    }).totalDamage;
     expect(gall1DetDmg, '[R69 F1b] 1-stack corrode_gall detonation resolves at 0 corrode shred').toBe(gall1ExpectedAt0);
+    expect(gall1ExpectedAt0, '[R69 F1b] 1-stack proof is non-vacuous (@0 strictly < @1)').toBeLessThan(gall1IfAt1);
+    expect(getStatusStacks(afterGall1.battle!.enemies[0]!, STATUS_CORRODE), '[R69 F1b] 1-stack corrode_gall leaves 0 corrode stacks').toBe(0);
 
     const gallB2 = createInitialBattleState(gallRun.dungeon.encounters[0]!, [steleCor2], gallParty, 0, CONTENT_PACK);
     const afterGall2 = step({ ...gallRun, phase: 'battle', party: gallParty, battle: gallB2 }, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, CONTENT_PACK);
@@ -6381,6 +6393,37 @@ describe('CodexDataset static validation', () => {
     const afterPyre = step({ ...pyreRun, phase: 'battle', party: pyreParty, battle: pyreBattle }, { type: 'use_skill', skillIndex: 2, targetIndex: 0 }, CONTENT_PACK);
     const pyreHits = afterPyre.lastEvents.filter((e) => e.type === 'attack_resolved' && e.skillId === 'ember_pyre');
     expect(pyreHits.length, '[R69 F1c] ember_pyre emitted base + detonate hits').toBe(2);
+    const pyreBaseDmg = pyreHits[0]!.type === 'attack_resolved' ? pyreHits[0]!.damage : -1;
+    const pyreBaseExpectedAt3 = computeIntegerSkillDamage({
+      attackerAtk: candleFull.atk,
+      skillPower: 0,
+      basePower: 14,
+      attackElement: 'fire',
+      defenderDef: baseStele.def,
+      defenderElement: baseStele.element,
+      defenderRow: 'front',
+      attackerClan: 'ember',
+      skillClan: 'ember',
+      attackerHp: candleFull.hp,
+      attackerMaxHp: candleFull.maxHp,
+      attackerEmberStacks: 3,
+    }).totalDamage;
+    const pyreBaseIfAt0 = computeIntegerSkillDamage({
+      attackerAtk: candleFull.atk,
+      skillPower: 0,
+      basePower: 14,
+      attackElement: 'fire',
+      defenderDef: baseStele.def,
+      defenderElement: baseStele.element,
+      defenderRow: 'front',
+      attackerClan: 'ember',
+      skillClan: 'ember',
+      attackerHp: candleFull.hp,
+      attackerMaxHp: candleFull.maxHp,
+      attackerEmberStacks: 0,
+    }).totalDamage;
+    expect(pyreBaseDmg, '[R69 F1c] ember_pyre leading base 14 hit fires BEFORE ember clear (gets 3-stack +18% bonus)').toBe(pyreBaseExpectedAt3);
+    expect(pyreBaseExpectedAt3, '[R69 F1c] leading base 14 @3 strictly > @0').toBeGreaterThan(pyreBaseIfAt0);
     const pyreDetDmg = pyreHits[1]!.type === 'attack_resolved' ? pyreHits[1]!.damage : -1;
     const pyreExpectedAt0 = computeIntegerSkillDamage({
       attackerAtk: candleFull.atk,
@@ -6426,6 +6469,13 @@ describe('CodexDataset static validation', () => {
     const gallSkill = CODEX_DATASET.skills.find((s) => s.id === 'corrode_gall')!;
     expect(gallSkill.description, '[R69 F1d] corrode_gall must drop misleading 保留减甲').not.toContain('保留减甲');
     expect(cellsOf('corrode_gall')[8] ?? '', '[R69 F1d] CODEX §7 corrode_gall must drop misleading 保留减甲').not.toContain('保留减甲');
+    for (const leadId of ['ember_pyre', 'ember_smoke'] as const) {
+      const sk = CODEX_DATASET.skills.find((s) => s.id === leadId)!;
+      const baseIdx = sk.description.search(/14 点火伤|10 点火伤/);
+      const clearIdx = sk.description.indexOf('先清');
+      expect(baseIdx, `[R69 F1-A] ${leadId} must state leading base hit`).toBeGreaterThanOrEqual(0);
+      expect(clearIdx, `[R69 F1-A] ${leadId} must state pre-detonation clear AFTER leading base hit`).toBeGreaterThan(baseIdx);
+    }
     for (const sk of detDmgSkills) {
       const det = sk.effects.find((e) => e.kind === 'detonate_status')!.detonate!;
       const re = det.consumeAll ? /先清|清后无/ : /先耗\s*1|余层|余薪/;
@@ -6477,6 +6527,10 @@ describe('CodexDataset static validation', () => {
       expect(txt, `[R69 F2] ${r.id} must disclose fainted-ally revival HP scaling (倒地复苏 / 25% / 5%–75%)`).toMatch(
         /倒地复苏[^\n]*25%[^\n]*5%[^\n]*75%/,
       );
+      const codexRow = codexLines.find((l) => l.startsWith(`| \`${r.id}\` |`)) ?? '';
+      expect(codexRow, `[R69 F2-A] CODEX.md row for ${r.id} must disclose revival HP scaling`).toMatch(
+        /倒地复苏[^\n]*25%[^\n]*5%[^\n]*75%/,
+      );
     }
     for (const ruleId of ['relic_start_night_oil_lamp', 'relic_start_hush_talisman'] as const) {
       const rule = SANCTUARY_UNLOCK_RULES.find((u) => u.id === ruleId)!;
@@ -6485,11 +6539,13 @@ describe('CodexDataset static validation', () => {
       expect(docLine, `[R69 F2] docs/UNLOCKS.md ${ruleId} must disclose revival HP scaling`).toMatch(/倒地复苏[^\n]*25%[^\n]*5%[^\n]*75%/);
     }
 
-    // 3. [R69 F3/P1] relic_calm_pendant & relic_pulse_bracelet reclassified to combat without contradictory 'bond' synergy tag
+    // 3. [R69 F3/P1] relic_calm_pendant & relic_pulse_bracelet reclassified to combat without contradictory 'bond' synergy tag or pro-bond copy
     for (const rid of ['relic_calm_pendant', 'relic_pulse_bracelet'] as const) {
       const rel = CODEX_DATASET.relics.find((r) => r.id === rid)!;
       expect(rel.category, `[R69 F3] ${rid} must be category 'combat' (pure charge_lock + hostility drawback)`).toBe('combat');
       expect(rel.synergyTags, `[R69 F3] ${rid} must NOT carry contradictory 'bond' synergy tag`).not.toContain('bond');
+      expect(rel.benefitText, `[R69 F3-A] ${rid} benefitText must not advertise pro-bond window`).not.toContain('结契窗口');
+      expect(rel.drawbackText, `[R69 F3-A] ${rid} drawbackText must not advertise pro-bond 入契`).not.toContain('入契');
     }
 
     // 4. [R69 F4/P2] SANCTUARY_DIFFICULTIES sets maxFloors: 5 matching 5-floor CONTENT_PACK.encounters (ashen/abyssal take effect directly in createRun; standard short-circuits in src/sim/index.ts:4364-4366 and is transparently documented)
@@ -6533,6 +6589,14 @@ describe('CodexDataset static validation', () => {
     for (const orphan of ['risk', 'no_evade', 'charge_lock'] as const) {
       const holders = CODEX_DATASET.relics.filter((r) => r.synergyTags.includes(orphan)).map((r) => r.id);
       expect(holders, `[R69 F6] orphan single-use tag '${orphan}' pruned`).toEqual([]);
+    }
+    // Sync check: CODEX.md §9.5 synergyTags column for all 60 base relics must exactly match src/data/relics.ts
+    for (const rel of CODEX_DATASET.relics.slice(0, 60)) {
+      const row = codexLines.find((l) => l.startsWith(`| \`${rel.id}\` |`)) ?? '';
+      const cols = row.split('|').map((c) => c.trim());
+      expect(cols[7], `[R69 F6-A] CODEX §9.5 synergyTags for ${rel.id} must match src/data/relics.ts`).toBe(
+        `\`${rel.synergyTags.join(', ')}\``,
+      );
     }
   });
 

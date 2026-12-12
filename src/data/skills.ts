@@ -441,7 +441,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'ember', 'fire'],
-    description: '【需自身≥3层薪火·不蓄能】先清空全部「薪火」再按原层数引爆敌全阵，倾泻基础 14 点加每层 9 点火伤（清后无薪火层增伤，仅残血背水生效）；出手前须算好退路。',
+    description: '【需自身≥3层薪火·不蓄能】横扫敌全阵 14 点火伤，再先清全薪按原层每层追 9 点火伤（引爆段无薪火层增伤，仅残血背水生效）；爆发后薪火归零，出手前须算好退路。',
   },
 
   // ==================== 通用战术技 (universal) — 6 技 ====================
@@ -1571,7 +1571,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'control', 'charge_lock', 'weakness', 'ember', 'fire'],
-    description: '耗 2 充能：先清全薪再按原层横卷敌全阵，打 10 点加每层 8 点火伤（引爆无层增伤），全阵附 2 层「封能」（回合末 -1，后手亦锁次轮充能）与 1 虚弱；0 薪可放锁能。',
+    description: '耗 2 充能：横卷敌全阵 10 点火伤，再先清全薪按原层每层追 8 伤（引爆无层增伤），全阵附 2 层「封能」（回合末 -1，后手亦锁次轮充能）与 1 虚弱；0 薪可放锁能。',
   },
 
   // =========================================================================
