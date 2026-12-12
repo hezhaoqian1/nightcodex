@@ -795,7 +795,7 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
   });
 
   it('[a63ecdd9 Part 1 P2-1] survives minimal mock DOM where chasingPill.title starts as undefined and cleans tooltip on 0 -> 2 -> 0 transitions', () => {
-    const activeDom = installFakeDom();
+    activeDom = installFakeDom();
     const hud = mountHud(activeDom.host as unknown as HTMLElement);
     try {
       const baseVm = createPreviewViewModelSource().getSnapshot();

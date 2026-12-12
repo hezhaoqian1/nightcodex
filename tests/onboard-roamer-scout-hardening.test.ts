@@ -1124,7 +1124,8 @@ describe('[W15-5] displayName control-char sanitization & dangerous-key fallback
     expect(liftedRect.y).toBeLessThan(410);
     expect(liftedRect.x + liftedRect.width).toBeLessThanOrEqual(1280 - 236);
 
-    // 1b. Ultra-short viewport: lifted y stays within [minY, maxY] and finite
+    // 1b. Ultra-short viewport with tall pill (y=96, y+pillH=496 > promptTop-4=467) actually enters hasBottomPromptPill
+    //     branch (promptSafeMinY=210) and MUST clamp y <= maxY (96) AND x + width <= 1280 - 236
     const shortViewportRect = computeRoamerScoutPillRect({
       roamerPos: { x: 10, y: 10 },
       playerPos: { x: 10, y: 8 },
@@ -1133,13 +1134,14 @@ describe('[W15-5] displayName control-char sanitization & dangerous-key fallback
       tileSize: 48,
       hasStatusPill: false,
       pillWidth: 320,
-      pillHeight: 70,
+      pillHeight: 400,
       viewportWidth: 1280,
       viewportHeight: 320,
       hasRelicToast: true,
       hasBottomPromptPill: true,
     });
-    expect(shortViewportRect.y).toBeLessThanOrEqual(Math.max(96, 320 - 166 - 70));
+    expect(shortViewportRect.y).toBe(96);
+    expect(shortViewportRect.y).toBeLessThanOrEqual(Math.max(96, 320 - 166 - 400));
     expect(shortViewportRect.x + shortViewportRect.width).toBeLessThanOrEqual(1280 - 236);
 
     // 2. Semantic consistency: when lead ALREADY counters roamer, counterSlotNumber must be null even if bench [2]/[3] also counters
