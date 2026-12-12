@@ -954,35 +954,60 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
     expect(src).not.toMatch(/setLineDash\s*\(\s*\[/);
   });
 
-  it('isolates drawCompactCoreEmblem Canvas2D lineCap/lineJoin state so seal apertureStyle=3 never leaks round joins into flanking tablets at 28px', () => {
-    // seal_jade has clan='seal', element='wood', apertureStyle=3 (uses round lineCap/lineJoin on apex chevron)
-    const cap = captureCompactPortrait(
+  it('isolates drawCompactCoreEmblem Canvas2D lineCap/lineJoin state so seal apertureStyle=3 never leaks round joins into angular flanking tablets at 28px', () => {
+    // seal_gate has clan='seal', element='earth', apertureStyle=3 (round lineCap/lineJoin apex chevron)
+    // and flankVariant=2 (angular chamfered rectangular flanking tablets that must retain miter/butt)
+    const gateCap = captureCompactPortrait(
+      { speciesId: 'seal_gate', clan: 'seal', element: 'earth' },
+      16,
+      16,
+      28,
+      0,
+    );
+    expect(gateCap.saveDepth).toBe(0);
+
+    const gateChevronIdx = gateCap.strokeEvents.findIndex(
+      (ev) => ev.style === ELEMENT_COLORS.earth && ev.lineJoin === 'round' && ev.lineCap === 'round',
+    );
+    expect(
+      gateChevronIdx,
+      'seal_gate @28px must execute apertureStyle=3 round-join core chevron',
+    ).toBeGreaterThanOrEqual(0);
+
+    const gateTabletStrokes = gateCap.strokeEvents
+      .slice(gateChevronIdx + 1)
+      .filter((ev) => ev.style === CLAN_COLORS.seal);
+    expect(
+      gateTabletStrokes.length,
+      'seal_gate @28px must stroke both flanking jade tablets after the core emblem',
+    ).toBeGreaterThanOrEqual(2);
+    for (const ev of gateTabletStrokes) {
+      expect(ev.lineJoin, 'angular flanking tablet stroke must retain miter lineJoin').toBe('miter');
+      expect(ev.lineCap, 'angular flanking tablet stroke must retain butt lineCap').toBe('butt');
+    }
+
+    // seal_jade has apertureStyle=3 + flankVariant=3 (curved crescent tablets): drawCompactCoreEmblem
+    // must still isolate lineCap ('butt'), while drawSealFlankTablet intentionally sets lineJoin='round'
+    // on acute curved cusps to prevent Chromium miter spikes.
+    const jadeCap = captureCompactPortrait(
       { speciesId: 'seal_jade', clan: 'seal', element: 'wood' },
       16,
       16,
       28,
       0,
     );
-    expect(cap.saveDepth).toBe(0);
-
-    const coreChevronIdx = cap.strokeEvents.findIndex(
+    expect(jadeCap.saveDepth).toBe(0);
+    const jadeChevronIdx = jadeCap.strokeEvents.findIndex(
       (ev) => ev.style === ELEMENT_COLORS.wood && ev.lineJoin === 'round' && ev.lineCap === 'round',
     );
-    expect(
-      coreChevronIdx,
-      'seal_jade @28px must execute apertureStyle=3 round-join core chevron',
-    ).toBeGreaterThanOrEqual(0);
-
-    const downstreamTabletStrokes = cap.strokeEvents
-      .slice(coreChevronIdx + 1)
+    expect(jadeChevronIdx).toBeGreaterThanOrEqual(0);
+    const jadeTabletStrokes = jadeCap.strokeEvents
+      .slice(jadeChevronIdx + 1)
       .filter((ev) => ev.style === CLAN_COLORS.seal);
-    expect(
-      downstreamTabletStrokes.length,
-      'seal_jade @28px must stroke both flanking jade tablets after the core emblem',
-    ).toBeGreaterThanOrEqual(2);
-    for (const ev of downstreamTabletStrokes) {
-      expect(ev.lineJoin, 'downstream flanking tablet stroke must retain miter lineJoin').toBe('miter');
-      expect(ev.lineCap, 'downstream flanking tablet stroke must retain butt lineCap').toBe('butt');
+    expect(jadeTabletStrokes.length).toBeGreaterThanOrEqual(2);
+    for (const ev of jadeTabletStrokes) {
+      expect(ev.lineJoin, 'flankVariant=3 curved tablet intentionally uses round lineJoin').toBe('round');
+      expect(ev.lineCap, 'curved flanking tablet stroke must still retain butt lineCap').toBe('butt');
     }
   });
 
@@ -1329,9 +1354,12 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
       // 3) EMBER: any inkDeep backing disc inside the hearth must fit strictly inside the warm ember core diamond
       for (const sp of CONTENT_PACK.species.filter((s) => s.clan === 'ember')) {
         const cap = captureCompactPortrait({ speciesId: sp.id, clan: 'ember', element: sp.element }, cx, cy, size, 0);
-        // Warm ember core diamond is filled with rgba(230, 140, 103, ...) right before drawCompactCoreEmblem
+        // Warm ember core diamond is filled with PALETTE.clanEmber under globalAlpha right before drawCompactCoreEmblem
         const emberCoreIdx = cap.fillEvents.findIndex(
-          (ev) => typeof ev.style === 'string' && ev.style.includes('230, 140, 103') && ev.arcs.length === 0,
+          (ev) =>
+            typeof ev.style === 'string' &&
+            (ev.style === PALETTE.clanEmber || ev.style.includes('230, 140, 103')) &&
+            ev.arcs.length === 0,
         );
         expect(emberCoreIdx, `${sp.id}@${size}px must render warm ember core diamond`).toBeGreaterThanOrEqual(0);
         const emberCoreExt = bboxHalfExtents(cap.fillEvents[emberCoreIdx]!.points);

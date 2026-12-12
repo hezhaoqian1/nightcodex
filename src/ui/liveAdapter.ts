@@ -3918,6 +3918,8 @@ function simulateUnitSwitchIncoming(
     let bossShieldBrokenSinceCheck = false;
     let bossHitByCounterElementDuringTurn = false;
     let bossWeaknessAttemptedDuringTurn = false;
+    let bossChargeLockAttemptedDuringTurn = false;
+    let bossInterruptVulnProtected = 0;
     let simBossPhase: 1 | 2 | 3 = battle.bossState?.phase ?? 1;
     let simSummonCount =
       isRecord(battle.bossState) &&
@@ -4069,13 +4071,17 @@ function simulateUnitSwitchIncoming(
         return;
       }
       if (
-        statusId === 'weakness' &&
+        (statusId === 'weakness' || statusId === 'charge_lock') &&
         simBossCharge !== null &&
         simBossUid !== null &&
         isNonEmptyUid(enemy.unit.uid) &&
         enemy.unit.uid === simBossUid
       ) {
-        bossWeaknessAttemptedDuringTurn = true;
+        if (statusId === 'weakness') {
+          bossWeaknessAttemptedDuringTurn = true;
+        } else {
+          bossChargeLockAttemptedDuringTurn = true;
+        }
       }
       addStatusToMap(enemy.statuses, statusId, stacks);
     };
@@ -4231,6 +4237,13 @@ function simulateUnitSwitchIncoming(
     };
 
     const promoteFrontIfFainted = (): void => {
+      if (
+        simFrontIdx >= 0 &&
+        (simMemberHp[simFrontIdx] ?? 0) <= 0 &&
+        partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)
+      ) {
+        resolveSimBossPostAction();
+      }
       while (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0) {
         const nextIdx = partyMembers.findIndex(
           (m, idx) =>
@@ -4243,6 +4256,9 @@ function simulateUnitSwitchIncoming(
         simFrontIdx = nextIdx;
         if (simEnemies.some((e) => e.hp > 0)) {
           triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
+          if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+            resolveSimBossPostAction();
+          }
         }
       }
     };
@@ -5261,7 +5277,7 @@ function simulateUnitSwitchIncoming(
       }
     };
 
-    const dischargePlayerSimPendingEcho = (sourceIdx: number): void => {
+    const dischargePlayerSimPendingEcho = (sourceIdx: number): boolean => {
       const source = partyMembers[sourceIdx];
       const pending = simMemberPendingEcho[sourceIdx] ?? 0;
       if (
@@ -5270,12 +5286,12 @@ function simulateUnitSwitchIncoming(
         (simMemberHp[sourceIdx] ?? 0) <= 0 ||
         pending <= 0
       ) {
-        return;
+        return false;
       }
       simMemberPendingEcho[sourceIdx] = 0;
       const targetEnemy = simEnemies.find((e) => e.hp > 0);
       if (targetEnemy === undefined) {
-        return;
+        return false;
       }
       const echoMods = resolvePreviewAttackerMods(
         source,
@@ -5320,6 +5336,7 @@ function simulateUnitSwitchIncoming(
         }
         triggerPlayerSimPassives(sourceIdx, 'on_break', targetEnemy.slotIndex, 1);
       }
+      return true;
     };
 
     const matchLiveStructuredIntent = (
@@ -6919,7 +6936,7 @@ function simulateUnitSwitchIncoming(
 
     let bossChargeInterruptedBySwitch = false;
     let bossChargeConsumed = false;
-    const resolveSimBossPostAction = (): void => {
+    function resolveSimBossPostAction(): void {
       const bs = battle.bossState;
       if (!isRecord(bs) || simBossUid === null) {
         return;
@@ -6929,6 +6946,8 @@ function simulateUnitSwitchIncoming(
         bossShieldBrokenSinceCheck = false;
         bossHitByCounterElementDuringTurn = false;
         bossWeaknessAttemptedDuringTurn = false;
+        bossChargeLockAttemptedDuringTurn = false;
+        simBossCharge = null;
         return;
       }
       let interruptVulnApplied = 0;
@@ -6940,7 +6959,8 @@ function simulateUnitSwitchIncoming(
           projectedWeaknessNow > bossWeaknessBeforeCheck ||
           (projectedWeaknessNow >= 5 && bossWeaknessAttemptedDuringTurn);
         const chargeLockNow = bossSimNow.statuses.get('charge_lock') ?? 0;
-        const chargeLockIncreasedDuringTurn = chargeLockNow > bossChargeLockBeforeCheck;
+        const chargeLockIncreasedDuringTurn =
+          chargeLockNow > bossChargeLockBeforeCheck || bossChargeLockAttemptedDuringTurn;
         const livingAddsNow = simEnemies.filter(
           (e) =>
             e !== bossSimNow &&
@@ -6969,6 +6989,21 @@ function simulateUnitSwitchIncoming(
         }
         if (bossChargeInterruptedBySwitch) {
           simBossCharge = null;
+          if (ch.backlashDamageBp > 0 && bossSimNow.hp > 0) {
+            const backlashDmg = Math.max(
+              1,
+              Math.floor((bossSimNow.maxHp * ch.backlashDamageBp) / BP_UNIT_VIEW),
+            );
+            bossSimNow.hp = Math.max(getSimBossHpFloor(bossSimNow), bossSimNow.hp - backlashDmg);
+            if (bossSimNow.hp <= 0) {
+              syncSimEnemyRows();
+              bossShieldBrokenSinceCheck = false;
+              bossHitByCounterElementDuringTurn = false;
+              bossWeaknessAttemptedDuringTurn = false;
+              bossChargeLockAttemptedDuringTurn = false;
+              return;
+            }
+          }
           if (ch.backlashWeakness > 0) {
             bossSimNow.statuses.set(
               'weakness',
@@ -6981,23 +7016,11 @@ function simulateUnitSwitchIncoming(
             bossSimNow.statuses.set('vulnerable', nextV);
             interruptVulnApplied = nextV - prevV;
           }
-          if (ch.backlashDamageBp > 0 && bossSimNow.hp > 0) {
-            const backlashDmg = Math.max(
-              1,
-              Math.floor((bossSimNow.maxHp * ch.backlashDamageBp) / BP_UNIT_VIEW),
-            );
-            bossSimNow.hp = Math.max(getSimBossHpFloor(bossSimNow), bossSimNow.hp - backlashDmg);
-            if (bossSimNow.hp <= 0) {
-              syncSimEnemyRows();
-              bossShieldBrokenSinceCheck = false;
-              bossHitByCounterElementDuringTurn = false;
-              bossWeaknessAttemptedDuringTurn = false;
-              return;
-            }
-          }
         }
       }
-      // Mirror combat.ts:4888-4907 & mechanics.ts:570-865: at most one phase transition per post-action check.
+      let cleansedDebuffs = false;
+      let preservedVulnOnCleanse = 0;
+      // 同步战斗内核阶段转换口径：每次行动后至多推进一个阶段，并保留同回合打断反噬受保护的易伤层数
       if (simBossPhase < bs.maxPhases) {
         const thresholdHp = resolveSimBossThresholdHp(
           bossSimNow.maxHp,
@@ -7017,15 +7040,21 @@ function simulateUnitSwitchIncoming(
           (transPreview !== undefined || bs.maxPhases <= 2)
         ) {
           simBossPhase = nextPhase;
+          const liveBossVulnBeforeTransition = bossSimNow.statuses.get('vulnerable') ?? 0;
+          const preserveVuln = Math.min(
+            liveBossVulnBeforeTransition,
+            bossInterruptVulnProtected + interruptVulnApplied,
+          );
           bossSimNow.statuses.delete('corrode');
           bossSimNow.statuses.delete('echo');
           bossSimNow.statuses.delete('seal');
           bossSimNow.statuses.delete('vulnerable');
           bossSimNow.statuses.delete('charge_lock');
           bossSimNow.pendingEcho = 0;
-          if (interruptVulnApplied > 0) {
-            bossSimNow.statuses.set('vulnerable', interruptVulnApplied);
-            interruptVulnApplied = 0;
+          cleansedDebuffs = true;
+          preservedVulnOnCleanse = preserveVuln;
+          if (preserveVuln > 0) {
+            bossSimNow.statuses.set('vulnerable', preserveVuln);
           }
           const carriedPreviewMap =
             typeof bs.archetypeId === 'string' &&
@@ -7219,11 +7248,16 @@ function simulateUnitSwitchIncoming(
             }
           }
           simBossCharge = nextCarriedCharge;
+          syncSimEnemyRows();
         }
       }
+      bossInterruptVulnProtected = cleansedDebuffs
+        ? preservedVulnOnCleanse
+        : Math.min(MAX_CORRODE_STACKS_VIEW, bossInterruptVulnProtected + interruptVulnApplied);
       bossShieldBrokenSinceCheck = false;
       bossHitByCounterElementDuringTurn = false;
       bossWeaknessAttemptedDuringTurn = false;
+      bossChargeLockAttemptedDuringTurn = false;
       bossWeaknessBeforeCheck = bossSimNow.statuses.get('weakness') ?? 0;
       bossChargeLockBeforeCheck = bossSimNow.statuses.get('charge_lock') ?? 0;
       livingAddsBeforeCheck = simEnemies.filter(
@@ -7232,7 +7266,7 @@ function simulateUnitSwitchIncoming(
           (!isNonEmptyUid(e.unit.uid) || e.unit.uid !== simBossUid) &&
           e.hp > 0,
       ).length;
-    };
+    }
 
     // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
     for (const entry of fasterIntents) {
@@ -7253,10 +7287,13 @@ function simulateUnitSwitchIncoming(
       benchIndex >= 0 &&
       (simMemberHp[benchIndex] ?? 0) > 0
     ) {
-      dischargePlayerSimPendingEcho(activeIndex);
+      const outgoingEchoDischarged = dischargePlayerSimPendingEcho(activeIndex);
       if ((simMemberHp[benchIndex] ?? 0) <= 0) {
         promoteFrontIfFainted();
       } else if (partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+        if (outgoingEchoDischarged) {
+          resolveSimBossPostAction();
+        }
         simFrontIdx = benchIndex;
         if (simEnemies.some((e) => e.hp > 0)) {
           triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
@@ -7487,6 +7524,26 @@ function simulateUnitSwitchIncoming(
       }
     };
 
+    const decaySimEnemyTransientStatuses = (simEnemy: SimEnemyState): void => {
+      const isBossUnit =
+        simBossUid !== null &&
+        isNonEmptyUid(simEnemy.unit.uid) &&
+        simEnemy.unit.uid === simBossUid;
+      if (!isBossUnit || bossInterruptVulnProtected <= 0) {
+        decayTransientStatusesOnMap(simEnemy.statuses);
+        return;
+      }
+      const vuln = simEnemy.statuses.get('vulnerable') ?? 0;
+      if (vuln > 0) {
+        const minVuln = Math.min(vuln, bossInterruptVulnProtected);
+        simEnemy.statuses.set('vulnerable', Math.max(vuln - 1, minVuln));
+      }
+      const lock = simEnemy.statuses.get('charge_lock') ?? 0;
+      if (lock > 0) {
+        simEnemy.statuses.set('charge_lock', Math.max(0, lock - 1));
+      }
+    };
+
     const applyEotCorrodeToMember = (memberIdx: number): void => {
       if (memberIdx < 0 || memberIdx >= partyMembers.length || (simMemberHp[memberIdx] ?? 0) <= 0) {
         return;
@@ -7529,10 +7586,12 @@ function simulateUnitSwitchIncoming(
             dischargePlayerSimPendingEcho(initialEotFrontIdx);
             promoteFrontIfFainted();
           }
-          resolveSimBossPostAction();
           if (simFrontIdx === initialEotFrontIdx && (simMemberHp[initialEotFrontIdx] ?? 0) > 0) {
             decayTransientStatusesOnMap(simMemberStatuses[initialEotFrontIdx]);
           }
+        }
+        if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+          resolveSimBossPostAction();
         }
       }
       if (benchIndex >= 0 && simEnemies.some((e) => e.hp > 0)) {
@@ -7547,6 +7606,9 @@ function simulateUnitSwitchIncoming(
           if (idx !== simFrontIdx && (simMemberHp[idx] ?? 0) > 0) {
             decayTransientStatusesOnMap(simMemberStatuses[idx]);
           }
+        }
+        if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+          resolveSimBossPostAction();
         }
       } else if (benchIndex < 0) {
         const fallbackBenchCorrode = readClampedStatusStacks(
@@ -7568,7 +7630,7 @@ function simulateUnitSwitchIncoming(
           if (!partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
             break;
           }
-          // (3a) Enemy turn-end corrode tick against simulated vitality + mid-turn shield/heal
+          // (3a) 敌方回合末腐蚀结算（含护卫阵亡触发清除护卫打断与镇守破盾/阶段同步）
           const enemyCorrode = simEnemy.statuses.get('corrode') ?? 0;
           if (enemyCorrode > 0) {
             const enemyDot = enemyCorrode * 3;
@@ -7586,6 +7648,10 @@ function simulateUnitSwitchIncoming(
             }
             simEnemy.hp = Math.max(getSimBossHpFloor(simEnemy), simEnemy.hp - (enemyDot - enemyBlocked));
             simEnemy.statuses.set('corrode', Math.max(0, enemyCorrode - 1));
+            if (simEnemy.hp <= 0) {
+              resolveSimBossPostAction();
+              continue;
+            }
             if (
               simBossUid !== null &&
               isNonEmptyUid(simEnemy.unit.uid) &&
@@ -7597,12 +7663,17 @@ function simulateUnitSwitchIncoming(
               continue;
             }
           }
-          // (3b) Surviving enemy on_turn_end passives (e.g. echo_wind, corrode_seep, seal_flutter)
-          if (simEnemy.hp > 0 && simEnemy.isLiveOwnedIntent) {
-            triggerEnemySimPassives(simEnemy, 'on_turn_end', undefined, 0);
-            promoteFrontIfFainted();
+          // (3b) 存活敌方回合末被动，结算后同步镇守行动后判定
+          if (simEnemy.hp > 0 && partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+            if (simEnemy.isLiveOwnedIntent) {
+              triggerEnemySimPassives(simEnemy, 'on_turn_end', undefined, 0);
+              promoteFrontIfFainted();
+            }
+            if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+              resolveSimBossPostAction();
+            }
           }
-          // (3c) Surviving enemy pending_echo discharge onto living front ally
+          // (3c) 存活敌方余响释放与破盾连携，结算后同步镇守行动后判定
           if (
             simEnemy.hp > 0 &&
             simFrontIdx >= 0 &&
@@ -7629,36 +7700,42 @@ function simulateUnitSwitchIncoming(
               state.relicSynergyMode,
             );
             simEnemy.pendingEcho = 0;
-            if (singleEcho <= 0) {
-              continue;
-            }
-            const targetIdx = simFrontIdx;
-            const prevShield = simMemberShield[targetIdx] ?? 0;
-            const blocked = Math.min(singleEcho, prevShield);
-            simMemberShield[targetIdx] = prevShield - blocked;
-            simMemberHp[targetIdx] = Math.max(
-              0,
-              (simMemberHp[targetIdx] ?? 0) - (singleEcho - blocked),
-            );
-            const shieldBroken = prevShield > 0 && simMemberShield[targetIdx] === 0;
-            if (targetIdx === benchIndex) {
-              benchEotEchoDamage += singleEcho;
-              benchShieldAbsorbed += blocked;
-            }
-            const prevFront = simFrontIdx;
-            promoteFrontIfFainted();
-            if (shieldBroken && simEnemy.hp > 0) {
-              const effectiveBrokenIdx =
-                targetIdx === prevFront && simFrontIdx !== prevFront ? simFrontIdx : targetIdx;
-              if (effectiveBrokenIdx >= 0 && (simMemberHp[effectiveBrokenIdx] ?? 0) > 0) {
-                triggerEnemySimPassives(simEnemy, 'on_break', effectiveBrokenIdx, 1);
-                promoteFrontIfFainted();
+            if (singleEcho > 0) {
+              const targetIdx = simFrontIdx;
+              const prevShield = simMemberShield[targetIdx] ?? 0;
+              const blocked = Math.min(singleEcho, prevShield);
+              simMemberShield[targetIdx] = prevShield - blocked;
+              simMemberHp[targetIdx] = Math.max(
+                0,
+                (simMemberHp[targetIdx] ?? 0) - (singleEcho - blocked),
+              );
+              const shieldBroken = prevShield > 0 && simMemberShield[targetIdx] === 0;
+              if (targetIdx === benchIndex) {
+                benchEotEchoDamage += singleEcho;
+                benchShieldAbsorbed += blocked;
               }
+              const prevFront = simFrontIdx;
+              promoteFrontIfFainted();
+              if (shieldBroken && simEnemy.hp > 0) {
+                const effectiveBrokenIdx =
+                  targetIdx === prevFront && simFrontIdx !== prevFront ? simFrontIdx : targetIdx;
+                if (effectiveBrokenIdx >= 0 && (simMemberHp[effectiveBrokenIdx] ?? 0) > 0) {
+                  triggerEnemySimPassives(simEnemy, 'on_break', effectiveBrokenIdx, 1);
+                  promoteFrontIfFainted();
+                }
+              }
+            }
+            if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+              resolveSimBossPostAction();
             }
           }
           if (simEnemy.hp > 0) {
-            decayTransientStatusesOnMap(simEnemy.statuses);
+            decaySimEnemyTransientStatuses(simEnemy);
           }
+        }
+        syncSimEnemyRows();
+        if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
+          resolveSimBossPostAction();
         }
       }
     }
@@ -9526,6 +9603,9 @@ function countAlertableEncountersNearVault(
       enc.resolved === true ||
       enc.aiState !== 'idle' ||
       enc.tier === 'boss' ||
+      (typeof enc.disengageGraceSteps === 'number' &&
+        Number.isInteger(enc.disengageGraceSteps) &&
+        enc.disengageGraceSteps > 0) ||
       !isRecord(enc.pos) ||
       !Number.isInteger(enc.pos.x) ||
       !Number.isInteger(enc.pos.y)
@@ -11588,7 +11668,7 @@ function formatWhisperForEvent(
     }
     case 'fled':
       return ev.succeeded
-        ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}）`
+        ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}，可短暂穿身脱离）`
         : isRecord(state.battle) && state.battle.isBoss === true
           ? `${prefix}镇守不可撤退`
           : isRecord(state.battle) && state.battle.allowEvade === false

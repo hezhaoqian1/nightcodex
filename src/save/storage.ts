@@ -1166,6 +1166,7 @@ const VALID_ENCOUNTER_NODE_KEYS: ReadonlySet<string> = new Set([
   'aiState',
   'aggroRadius',
   'resolved',
+  'disengageGraceSteps',
 ]);
 const VALID_SHRINE_NODE_KEYS: ReadonlySet<string> = new Set(['id', 'pos', 'claimed']);
 const VALID_SANCTUARY_NODE_KEYS: ReadonlySet<string> = new Set(['id', 'pos', 'used']);
@@ -1295,6 +1296,7 @@ const MAX_RUN_SAVE_CHARS = 1024 * 1024;
 const MAX_DUNGEON_DIM = 128;
 const MAX_ROOMS = 256;
 const MAX_ENCOUNTERS = 256;
+const MAX_ENCOUNTER_DISENGAGE_GRACE_STEPS_SAVE = 3;
 const MAX_SHRINES = 256;
 const MAX_SANCTUARIES = 64;
 const MAX_VAULTS = 4;
@@ -4970,6 +4972,16 @@ function isValidEncounterNode(
   ) {
     return false;
   }
+  const rawDisengageGraceSteps = value['disengageGraceSteps'];
+  if (
+    rawDisengageGraceSteps !== undefined &&
+    (!isBoundedPositiveInt(rawDisengageGraceSteps, MAX_ENCOUNTER_DISENGAGE_GRACE_STEPS_SAVE) ||
+      value['resolved'] !== false ||
+      value['tier'] === 'boss' ||
+      value['aiState'] !== 'idle')
+  ) {
+    return false;
+  }
   const pos = value['pos'] as { readonly x: number; readonly y: number };
   return tiles[pos.y * width + pos.x] !== 'wall';
 }
@@ -6431,12 +6443,14 @@ function isValidRunStateShape(
     readonly tier: string;
     readonly aiState: string;
     readonly resolved: boolean;
+    readonly disengageGraceSteps?: number;
     readonly pos: { readonly x: number; readonly y: number };
   }[];
   const seenEncounterIds = new Set<string>();
   const seenUnresolvedEncPos = new Set<number>();
   let hasKnownEncounterSpecies = false;
   let hasFallbackEncounterSpecies = false;
+  let disengagedEncounterCount = 0;
   for (const encounter of encounters) {
     if (effectiveSpeciesById.has(encounter.speciesId)) {
       hasKnownEncounterSpecies = true;
@@ -6453,10 +6467,14 @@ function isValidRunStateShape(
         return false;
       }
       seenUnresolvedEncPos.add(encIdx);
+      if (encounter.disengageGraceSteps !== undefined) {
+        disengagedEncounterCount += 1;
+      }
       if (
         phase === 'explore' &&
         encounter.pos.x === playerPos.x &&
-        encounter.pos.y === playerPos.y
+        encounter.pos.y === playerPos.y &&
+        encounter.disengageGraceSteps === undefined
       ) {
         return false;
       }
@@ -6762,6 +6780,7 @@ function isValidRunStateShape(
       readonly speciesId: string;
       readonly resolved: boolean;
       readonly tier: string;
+      readonly disengageGraceSteps?: number;
     }[];
     let matchedBattleEncounter:
       | {
@@ -6798,6 +6817,7 @@ function isValidRunStateShape(
       if (
         matchedEnc === undefined ||
         matchedEnc.resolved ||
+        matchedEnc.disengageGraceSteps !== undefined ||
         battle['isBoss'] !== (matchedEnc.tier === 'boss')
       ) {
         return false;
@@ -7270,6 +7290,7 @@ function isValidRunStateShape(
     !isValidSafeIdArray(stats['newlyPactedSpeciesIds'], true) ||
     stats['newlyPactedSpeciesIds'].length > stats['pactsSucceeded'] ||
     !isBoundedNonNegInt(stats['encountersAvoided']) ||
+    disengagedEncounterCount > stats['encountersAvoided'] ||
     !isBoundedNonNegInt(stats['creaturesLost']) ||
     !isBoundedNonNegInt(stats['damageDealt']) ||
     !isBoundedNonNegInt(stats['damageTaken']) ||

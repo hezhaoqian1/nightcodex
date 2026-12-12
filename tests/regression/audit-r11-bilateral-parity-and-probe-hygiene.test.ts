@@ -129,11 +129,13 @@ import {
   BattleUiMirror,
   bfsPath,
   chooseBestShrineOptionIndex,
+  computeBattleTabPresses,
   createShadowRun,
   decideBattleAction,
   decideExploreAction,
   findFloor1WalkCorridor,
   getActiveSkillSlots,
+  hasAutoBackRowSnipeDivergence,
   resolveEngineExpectedPactReplaceSlot,
   shouldAcceptBloodPactAltar,
   shouldAcceptEliteTrial,
@@ -890,6 +892,254 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       scene.cycleBattleTarget();
       expect(scene.selectedTargetIndex).toBe(2);
       expect(scene.hasManualTargetSelection).toBe(false);
+
+      // (2b) Bilateral [R105-Play-1] (`ed948057`/`f7bbc68f`) Tab-count parity:
+      //      replaying `computeBattleTabPresses` & `decideBattleAction` emitted `'Tab'` keys
+      //      directly on real `ExploreScene.cycleBattleTarget()` MUST land on the exact target!
+      const replayTabsOnLiveScene = (
+        st: RunState,
+        startIdx: number,
+        startManual: boolean,
+        tabs: number,
+      ): { readonly selectedTargetIndex: number; readonly hasManualTargetSelection: boolean } => {
+        scene.runState = st;
+        scene.selectedTargetIndex = startIdx;
+        scene.hasManualTargetSelection = startManual;
+        for (let t = 0; t < tabs; t += 1) {
+          scene.cycleBattleTarget();
+        }
+        return {
+          selectedTargetIndex: scene.selectedTargetIndex,
+          hasManualTargetSelection: scene.hasManualTargetSelection,
+        };
+      };
+
+      // Case A: echo_eave (back-snipe `echo_snap`) + [front0, dead1, back2], unlocked ->
+      //   desired=0 (lock front): 1 Tab locks 0; desired=2 (reach back): 2 Tabs reach 2!
+      expect(
+        hasAutoBackRowSnipeDivergence(cycleState, cycleState.battle!.enemies, 0, false),
+      ).toBe(true);
+      const tabsLockFront = computeBattleTabPresses(
+        cycleState,
+        cycleState.battle!.enemies,
+        0,
+        0,
+        false,
+      );
+      expect(tabsLockFront).toBe(1);
+      expect(replayTabsOnLiveScene(cycleState, 0, false, tabsLockFront)).toEqual({
+        selectedTargetIndex: 0,
+        hasManualTargetSelection: true,
+      });
+
+      const tabsReachBack = computeBattleTabPresses(
+        cycleState,
+        cycleState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(tabsReachBack).toBe(2);
+      expect(replayTabsOnLiveScene(cycleState, 0, false, tabsReachBack)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case B: already manually locked (`hasManualTargetSelection=true`) -> 1 Tab reaches 2
+      expect(
+        computeBattleTabPresses(cycleState, cycleState.battle!.enemies, 0, 2, true),
+      ).toBe(1);
+      expect(replayTabsOnLiveScene(cycleState, 0, true, 1)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case C: active WITHOUT back-snipe skill (`seal_stele`) -> 1 Tab reaches 2 even when unlocked!
+      const noBackSnipeState: RunState = {
+        ...cycleState,
+        party: {
+          ...cycleState.party,
+          activeIndex: 0,
+          members: [mkUnit('a_stele', 'seal_stele', 'front', { hp: 80, maxHp: 80 })],
+        },
+      };
+      expect(
+        hasAutoBackRowSnipeDivergence(noBackSnipeState, noBackSnipeState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const steleTabs = computeBattleTabPresses(
+        noBackSnipeState,
+        noBackSnipeState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(steleTabs).toBe(1);
+      expect(replayTabsOnLiveScene(noBackSnipeState, 0, false, steleTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case D: end-to-end `decideBattleAction` with `echo_eave` (front bound, back unbound common foe) ->
+      //         MUST emit 2 `'Tab'` keys (`['Tab', 'Tab', 'KeyP']`) so live `ExploreScene` actually lands on back index 2!
+      const frontBoundBackUnbound: RunState = {
+        ...cycleState,
+        battle: {
+          ...cycleState.battle!,
+          isBoss: false,
+          enemies: [
+            mkUnit('e0', 'corrode_fume', 'front', { hp: 90, maxHp: 90 }),
+            mkUnit('e1', 'corrode_thorn', 'back', { hp: 0, maxHp: 50 }),
+            mkUnit('e2', 'seal_ink', 'back', { hp: 20, maxHp: 60, hostility: 0, weakness: 2 }),
+          ],
+        },
+        codex: {
+          ...cycleState.codex,
+          entries: {
+            ...cycleState.codex.entries,
+            corrode_fume: {
+              speciesId: 'corrode_fume',
+              seenCount: 1,
+              pactedCount: 1,
+              discoveredAffixes: [],
+            },
+          },
+        },
+      };
+      const mirrorE2e = new BattleUiMirror();
+      const e2ePlan = decideBattleAction(frontBoundBackUnbound, mirrorE2e);
+      const e2eTabs = e2ePlan.keys.filter((k) => k === 'Tab').length;
+      expect(e2eTabs).toBe(2);
+      expect(mirrorE2e.selectedTargetIndex).toBe(2);
+      expect(replayTabsOnLiveScene(frontBoundBackUnbound, 0, false, e2eTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case E: sparse leading-hole `[undefined, front1, back2]` with `echo_eave` unlocked -> 2 Tabs reach 2!
+      const sparseFrontBack: CreatureInstance[] = [];
+      sparseFrontBack[1] = mkUnit('e_sp1', 'corrode_fume', 'front', { hp: 90, maxHp: 90 });
+      sparseFrontBack[2] = mkUnit('e_sp2', 'corrode_abyss', 'back', { hp: 60, maxHp: 60 });
+      const sparseCycleState: RunState = {
+        ...cycleState,
+        battle: { ...cycleState.battle!, enemies: sparseFrontBack },
+      };
+      const sparseTabs = computeBattleTabPresses(sparseCycleState, sparseFrontBack, 1, 2, false);
+      expect(sparseTabs).toBe(2);
+      expect(replayTabsOnLiveScene(sparseCycleState, 1, false, sparseTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case F (R29 StrictAudit #1 [P2]): `clear_adds` charging boss at index 1 (`back`, `remainingTurns: 2`)
+      // + sole living add ALREADY highlighted at index 0 (`front`, `hp: 40` so 1 hit chips it without
+      // 1-shotting via `activeInterruptsBossDirectly`) + active WITHOUT back-snipe skill (`seal_stele`,
+      // `hasAutoBackRowSnipeDivergence === false`): `decideBattleAction` hits the `soleAddIdx` chip branch
+      // (`clearAddsTargetIdx === 0 === selectedTargetIndex`) and MUST emit 0 `'Tab'` keys (never redundant
+      // `livingIndices.length` wrap-around Tabs!).
+      const makeClearAddsBossState = (bossUid: string, remainingTurns: number) => ({
+        archetypeId: 'f3_fume' as const,
+        bossUid,
+        phase: 1 as const,
+        maxPhases: 2 as const,
+        phaseThresholdsBp: [5000] as readonly number[],
+        turnsSinceCharge: 0,
+        summonCount: 1,
+        charge: {
+          ultimateId: 'fume_blight',
+          element: 'wood' as const,
+          targetRow: 'all' as const,
+          basePower: 40,
+          pierceShield: true,
+          remainingTurns,
+          totalTurns: 2,
+          interruptKinds: ['clear_adds' as const],
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+        },
+      });
+      const clearAddsNoDivState: RunState = {
+        ...noBackSnipeState,
+        party: {
+          ...noBackSnipeState.party,
+          activeIndex: 0,
+          members: [
+            mkUnit('a_stele_single', 'seal_stele', 'front', {
+              hp: 80,
+              maxHp: 80,
+              skillIds: ['seal_etch'],
+            }),
+          ],
+        },
+        battle: {
+          ...noBackSnipeState.battle!,
+          encounterId: 'enc_f3_boss_fume',
+          isBoss: true,
+          enemies: [
+            mkUnit('add_front_0', 'corrode_moss', 'front', { hp: 40, maxHp: 60, shield: 0 }),
+            mkUnit('boss_back_1', 'corrode_fume', 'back', { hp: 180, maxHp: 200, shield: 0 }),
+          ],
+          bossState: makeClearAddsBossState('boss_back_1', 2),
+        },
+      };
+      expect(
+        hasAutoBackRowSnipeDivergence(
+          clearAddsNoDivState,
+          clearAddsNoDivState.battle!.enemies,
+          0,
+          false,
+        ),
+      ).toBe(false);
+      const mirrorClearNoDiv = new BattleUiMirror();
+      const planClearNoDiv = decideBattleAction(clearAddsNoDivState, mirrorClearNoDiv);
+      expect(planClearNoDiv.keys.filter((k) => k === 'Tab')).toEqual([]);
+      expect(mirrorClearNoDiv.selectedTargetIndex).toBe(0);
+      expect(mirrorClearNoDiv.hasManualTargetSelection).toBe(false);
+
+      // Case G (R29 StrictAudit #1 [P2] divergence pair): same `clear_adds` layout `[frontAdd0, backBoss1]`
+      // with active HOLDING a back-snipe skill (`echo_eave`, `hasAutoBackRowSnipeDivergence === true`,
+      // `echo_bell` at slot 0): MUST emit 1 `'Tab'` to lock front add 0 so `echo_bell` hits the front
+      // add instead of auto-sniping the back boss!
+      const clearAddsWithDivState: RunState = {
+        ...clearAddsNoDivState,
+        party: {
+          ...clearAddsNoDivState.party,
+          activeIndex: 0,
+          members: [
+            mkUnit('a_eave_div', 'echo_eave', 'front', {
+              hp: 80,
+              maxHp: 80,
+              skillIds: ['echo_bell', 'echo_snap'],
+            }),
+          ],
+        },
+        battle: {
+          ...clearAddsNoDivState.battle!,
+          enemies: [
+            mkUnit('add_front_0', 'corrode_moss', 'front', { hp: 6, maxHp: 60, shield: 0 }),
+            mkUnit('boss_back_1', 'corrode_fume', 'back', { hp: 180, maxHp: 200, shield: 0 }),
+          ],
+          bossState: makeClearAddsBossState('boss_back_1', 1),
+        },
+      };
+      expect(
+        hasAutoBackRowSnipeDivergence(
+          clearAddsWithDivState,
+          clearAddsWithDivState.battle!.enemies,
+          0,
+          false,
+        ),
+      ).toBe(true);
+      const mirrorClearWithDiv = new BattleUiMirror();
+      const planClearWithDiv = decideBattleAction(clearAddsWithDivState, mirrorClearWithDiv);
+      const clearDivTabs = planClearWithDiv.keys.filter((k) => k === 'Tab').length;
+      expect(clearDivTabs).toBe(1);
+      expect(mirrorClearWithDiv.selectedTargetIndex).toBe(0);
+      expect(mirrorClearWithDiv.hasManualTargetSelection).toBe(true);
+      expect(replayTabsOnLiveScene(clearAddsWithDivState, 0, false, clearDivTabs)).toEqual({
+        selectedTargetIndex: 0,
+        hasManualTargetSelection: true,
+      });
 
       // (3) Default maxSteps === 1200 AND CLI rejects dead `--campaign --seed` / `--campaign --seeds` combinations
       const defaultOpts = parseCliArgs([]);

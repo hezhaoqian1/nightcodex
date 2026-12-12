@@ -4467,3 +4467,125 @@ describe('Art R10 #12: Stage 7 R16C live-16801 Boss finial AA & Phase I E/W tick
     }
   });
 });
+
+// =============================================================================
+// 16. [Audit-ce2d837b] C-1 Throwing ellipse() Fallback & C-2 Hostile Style Setters
+// =============================================================================
+
+describe('Art R10 #13: [Audit-ce2d837b] C-1 throwing ellipse() fallback & C-2 hostile style setters', () => {
+  it('[C-1] falls back cleanly to save/translate/scale/arc/restore when ctx.ellipse() throws synchronously across all 5 floors + Boss', () => {
+    for (const mutateBeforeThrow of [false, true]) {
+      for (const floor of ALL_FLOORS) {
+        const baselineRec = createRecordingCtx();
+        expect(
+          drawFloorBattleDaisAtmosphere(
+            baselineRec.ctx,
+            makeParams({ floor, isBoss: true, elapsedSec: 1.366 }),
+          ),
+        ).toBe(true);
+        const expectedEllipseCalls = baselineRec.opCounts.ellipse ?? 0;
+        const baselineArcCalls = baselineRec.opCounts.arc ?? 0;
+        expect(expectedEllipseCalls, `F${floor} Boss baseline must invoke ellipse()`).toBeGreaterThan(0);
+
+        const rec = createRecordingCtx();
+        let ellipseThrowHits = 0;
+        (rec.ctx as unknown as Record<string, unknown>).ellipse = () => {
+          ellipseThrowHits += 1;
+          if (mutateBeforeThrow) {
+            rec.ctx.moveTo(99999, 99999);
+            rec.ctx.lineTo(99998, 99998);
+          }
+          throw new Error(`Hostile throwing ellipse() on F${floor}`);
+        };
+
+        let ok = false;
+        expect(() => {
+          ok = drawFloorBattleDaisAtmosphere(
+            rec.ctx,
+            makeParams({ floor, isBoss: true, elapsedSec: 1.366 }),
+          );
+        }, `F${floor} Boss (mutateBeforeThrow=${mutateBeforeThrow}) must not throw`).not.toThrow();
+
+        expect(ok, `F${floor} Boss must return true`).toBe(true);
+        expect(rec.getSaveDepth(), `F${floor} Boss saveDepth`).toBe(0);
+        expect(rec.getNonFiniteArgs(), `F${floor} Boss nonFiniteArgs`).toEqual([]);
+        expect(ellipseThrowHits, `F${floor} Boss ellipse() trap must fire`).toBe(expectedEllipseCalls);
+        expect(
+          rec.opCounts.arc ?? 0,
+          `F${floor} Boss fallback must emit arc() for every throwing ellipse()`,
+        ).toBe(baselineArcCalls + expectedEllipseCalls);
+
+        const fallbackArcStrokes = rec.paints.filter(
+          (p) => p.kind === 'stroke' && p.subpaths.some((sp) => sp.kind === 'ellipse'),
+        );
+        expect(
+          fallbackArcStrokes.length,
+          `F${floor} Boss must emit non-zero fallback arc stroke paint ops`,
+        ).toBeGreaterThanOrEqual(expectedEllipseCalls);
+
+        if (mutateBeforeThrow) {
+          for (const paint of rec.paints) {
+            for (const pt of paint.pathPoints) {
+              expect(pt.x, `F${floor} ctx.beginPath() must clear partial pre-throw path`).not.toBe(99999);
+              expect(pt.y, `F${floor} ctx.beginPath() must clear partial pre-throw path`).not.toBe(99999);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('[C-2] degrades cleanly with 0 throws, saveDepth === 0, and non-zero painted ops under throwing lineCap/lineJoin/miterLimit getters and setters across all 5 floors + Boss', () => {
+    const guardedProps = ['lineCap', 'lineJoin', 'miterLimit'] as const;
+    const modes = ['throwGet', 'throwSet', 'throwBoth'] as const;
+
+    for (const prop of guardedProps) {
+      for (const mode of modes) {
+        let totalSetHits = 0;
+        for (const floor of ALL_FLOORS) {
+          const rec = createRecordingCtx();
+          let backing: unknown = prop === 'miterLimit' ? 10 : prop === 'lineCap' ? 'butt' : 'miter';
+          let setHits = 0;
+          Object.defineProperty(rec.ctx as unknown as object, prop, {
+            configurable: true,
+            enumerable: true,
+            get() {
+              if (mode === 'throwGet' || mode === 'throwBoth') {
+                throw new Error(`Hostile ${prop} getter (${mode})`);
+              }
+              return backing;
+            },
+            set(v: unknown) {
+              setHits += 1;
+              if (mode === 'throwSet' || mode === 'throwBoth') {
+                throw new Error(`Hostile ${prop} setter (${mode})`);
+              }
+              backing = v;
+            },
+          });
+
+          let ok = false;
+          expect(() => {
+            ok = drawFloorBattleDaisAtmosphere(
+              rec.ctx,
+              makeParams({ floor, isBoss: true, elapsedSec: 1.366 }),
+            );
+          }, `F${floor} Boss ${prop} (${mode})`).not.toThrow();
+
+          expect(ok, `F${floor} Boss ${prop} (${mode}) returned true`).toBe(true);
+          expect(rec.getSaveDepth(), `F${floor} Boss ${prop} (${mode}) saveDepth`).toBe(0);
+          expect(rec.getNonFiniteArgs(), `F${floor} Boss ${prop} (${mode}) nonFinite`).toEqual([]);
+          expect(rec.paints.length, `F${floor} Boss ${prop} (${mode}) painted ops`).toBeGreaterThan(0);
+          totalSetHits += setHits;
+        }
+
+        if ((prop === 'lineCap' || prop === 'lineJoin') && (mode === 'throwSet' || mode === 'throwBoth')) {
+          expect(
+            totalSetHits,
+            `${prop} (${mode}) hostile setter trap must actually fire across floors 1..5`,
+          ).toBeGreaterThanOrEqual(ALL_FLOORS.length);
+        }
+      }
+    }
+  });
+});

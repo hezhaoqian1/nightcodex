@@ -970,13 +970,16 @@ const MAX_AFFIX_CACHE_KEY_LEN = 128;
 
 // Precompiled module-level semantic keyword matchers (pure presentation layer, zero src/data import)
 const AFFIX_ROLE_GUARD_RE =
-  /shell|ward|bulwark|guard|armor|hide|scale|plate|wall|bastion|iron|stone|bronze|moss|porcelain|stubborn|vital|crust/i;
+  /shell|ward|bulwark|guard|armor|hide|plate|wall|bastion|moss|porcelain|stubborn|crust/i;
+const AFFIX_ROLE_CONTROL_PRIMARY_RE =
+  /seal|mute|lock|miasma|corrode|blight|edict|glyph|halt/i;
 const AFFIX_ROLE_STRIKE_RE =
-  /fang|claw|edge|pierce|bane|smolder|cinder|flame|ember|blade|spike|thorn|razor|sharp|heavy|siege|strike|burn|scorch|ash|breaker|berserk|brawl|coal|kiln|char|barb|spine/i;
+  /riven|fang|claw|edge|pierce|horn|bane|smolder|cinder|flame|ember|blade|spike|thorn|razor|sharp|heavy|siege|strike|burn|scorch|ash|breaker|berserk|brawl|coal|kiln|char|barb|spine/i;
 const AFFIX_ROLE_SWIFT_RE =
   /stride|swift|dart|gale|pulse|echo|resonance|wind|wing|chime|hollow|tempo|agile|skirmish|quick|feather|bell|flute|string|plume|step|rhythm/i;
 const AFFIX_ROLE_CONTROL_RE =
-  /seal|mute|lock|miasma|corrode|wither|frost|calm|bond|aura|tame|vein|ink|dew|alkali|shadow|haunt|spirit|quiet|carve|gentle|weak|curse|blight|edict|hush|still|mist|haze|incense|verdigris|waning/i;
+  /wither|frost|calm|bond|aura|tame|vein|ink|dew|alkali|shadow|haunt|spirit|quiet|carve|gentle|weak|curse|hush|still|mist|haze|incense|verdigris|waning/i;
+const AFFIX_ROLE_GUARD_MATERIAL_RE = /stone|iron|bronze|scale|vital/i;
 
 function getAffixHash(affixId: string): number {
   const safeId = typeof affixId === 'string' ? affixId : '';
@@ -1025,12 +1028,16 @@ export function classifyAffixVisualRole(affixId: string): 0 | 1 | 2 | 3 {
   let role: StyleIndex4;
   if (AFFIX_ROLE_GUARD_RE.test(probe)) {
     role = 0;
+  } else if (AFFIX_ROLE_CONTROL_PRIMARY_RE.test(probe)) {
+    role = 3;
   } else if (AFFIX_ROLE_STRIKE_RE.test(probe)) {
     role = 1;
   } else if (AFFIX_ROLE_SWIFT_RE.test(probe)) {
     role = 2;
   } else if (AFFIX_ROLE_CONTROL_RE.test(probe)) {
     role = 3;
+  } else if (AFFIX_ROLE_GUARD_MATERIAL_RE.test(probe)) {
+    role = 0;
   } else {
     const fallback = getAffixHash(probe) % 4;
     role = fallback === 1 ? 1 : fallback === 2 ? 2 : fallback === 3 ? 3 : 0;
@@ -1184,8 +1191,12 @@ function traceEllipseSafe(
     ellipseFn = undefined;
   }
   if (ellipseFn !== undefined) {
-    ellipseFn.call(ctx, cx, cy, rx, ry, rot, start, end);
-    return;
+    try {
+      ellipseFn.call(ctx, cx, cy, rx, ry, rot, start, end);
+      return;
+    } catch {
+      ctx.beginPath();
+    }
   }
   const safeRx = Math.max(0.001, Math.abs(rx));
   const safeRy = Math.max(0.001, Math.abs(ry));
@@ -1219,10 +1230,14 @@ function safeQuadTo(
     quadFn = undefined;
   }
   if (quadFn !== undefined) {
-    quadFn.call(ctx, cpx, cpy, x, y);
-  } else {
-    ctx.lineTo(x, y);
+    try {
+      quadFn.call(ctx, cpx, cpy, x, y);
+      return;
+    } catch {
+      // Fall through to linear segment fallback on throwing quadraticCurveTo stubs.
+    }
   }
+  ctx.lineTo(x, y);
 }
 
 function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGradient | string {
@@ -1936,7 +1951,6 @@ function drawBossClanFinials(
   m: RenderMetrics,
   pass: RenderPass,
   rOuter: number,
-  rInner: number,
   flashColor: string,
 ): void {
   const isUndisc = pass === 'undiscovered';
@@ -2025,7 +2039,7 @@ function drawBossClanFinials(
     return;
   }
 
-  // echo: 4 outer hanging chime-beads (full-pass inner pearls are drawn rotated inside drawBossBackHalo)
+  // echo: 4 outer hanging chime-beads (rotated inner pearls are drawn inside drawBossBackHalo)
   const outerBeadR = Math.max(1.6, m.r * 0.044);
   for (let i = 0; i < 4; i++) {
     const dir = BOSS_ECHO_BEAD_DIRS[i]!;
@@ -2038,10 +2052,6 @@ function drawBossClanFinials(
       ctx.lineWidth = outlineW;
       ctx.stroke();
     }
-  }
-  if (isFlash || isUndisc) {
-    const innerPearlR = Math.max(1.1, m.r * 0.027);
-    drawBossEchoInnerPearls(ctx, rInner, innerPearlR, isFlash ? flashColor : RGBA_BORDER_STRONG_84);
   }
 }
 
@@ -2073,17 +2083,36 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
         flashColor,
       );
       if (m.clan === 'echo') {
-        drawBossArchPair(
-          ctx,
-          m,
-          archHalfSpan,
-          rInner,
-          Math.max(1.0, m.fineStroke),
-          flashColor,
-          false,
-        );
+        if (!m.isTiny) {
+          ctx.save();
+          try {
+            ctx.rotate(Math.sin(m.timeSec * 0.55) * 0.05);
+            drawBossArchPair(
+              ctx,
+              m,
+              archHalfSpan,
+              rInner,
+              Math.max(1.0, m.fineStroke),
+              flashColor,
+              false,
+            );
+            drawBossEchoInnerPearls(ctx, rInner, Math.max(1.1, m.r * 0.027), flashColor);
+          } finally {
+            ctx.restore();
+          }
+        } else {
+          drawBossArchPair(
+            ctx,
+            m,
+            archHalfSpan,
+            rInner,
+            Math.max(1.0, m.fineStroke),
+            flashColor,
+            false,
+          );
+        }
       }
-      drawBossClanFinials(ctx, m, pass, rOuter, rInner, flashColor);
+      drawBossClanFinials(ctx, m, pass, rOuter, flashColor);
       return;
     }
 
@@ -2097,7 +2126,19 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
         RGBA_BORDER_STRONG_84,
         false,
       );
-      if (!m.isTiny || m.clan === 'echo') {
+      if (m.isTiny) {
+        if (m.clan === 'echo') {
+          drawBossArchPair(
+            ctx,
+            m,
+            archHalfSpan,
+            rInner,
+            Math.max(1.0, m.fineStroke),
+            RGBA_BORDER_STRONG_42,
+            false,
+          );
+        }
+      } else if (m.clan === 'seal') {
         drawBossArchPair(
           ctx,
           m,
@@ -2105,10 +2146,34 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
           rInner,
           Math.max(1.0, m.fineStroke),
           RGBA_BORDER_STRONG_42,
-          !m.isTiny && m.clan !== 'echo',
+          true,
         );
+      } else {
+        ctx.save();
+        try {
+          ctx.rotate(Math.sin(m.timeSec * 0.55) * (m.clan === 'ember' ? 0.03 : 0.05));
+          drawBossArchPair(
+            ctx,
+            m,
+            archHalfSpan,
+            rInner,
+            Math.max(1.0, m.fineStroke),
+            RGBA_BORDER_STRONG_42,
+            m.clan !== 'echo',
+          );
+          if (m.clan === 'echo') {
+            drawBossEchoInnerPearls(
+              ctx,
+              rInner,
+              Math.max(1.1, m.r * 0.027),
+              RGBA_BORDER_STRONG_84,
+            );
+          }
+        } finally {
+          ctx.restore();
+        }
       }
-      drawBossClanFinials(ctx, m, pass, rOuter, rInner, '');
+      drawBossClanFinials(ctx, m, pass, rOuter, '');
       return;
     }
 
@@ -2180,7 +2245,7 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
     }
 
     // Clan-specific ceremonial finials (fangs / stele knobs / chime beads / flame wings)
-    drawBossClanFinials(ctx, m, pass, rOuter, rInner, '');
+    drawBossClanFinials(ctx, m, pass, rOuter, '');
   } finally {
     if (prevLineCap !== null) {
       safeSetLineCap(ctx, prevLineCap);
@@ -3117,9 +3182,14 @@ function drawSealFlankTablet(
   const r = m.r;
   const tx = side * tabletX;
   const ty = side === -1 ? tabletBob : -tabletBob;
+  const useRoundJoin = g.flankVariant === 3 && pass !== 'undiscovered';
+  const prevLineJoin = useRoundJoin ? safeReadLineJoin(ctx) : null;
 
   ctx.translate(tx, ty);
   try {
+    if (useRoundJoin) {
+      safeSetLineJoin(ctx, 'round');
+    }
     traceSealFlankTabletPath(ctx, m.isTiny, g.flankVariant, side, tabletHalfW, tabletHalfH);
     if (pass === 'flash') {
       fillAndStrokeFlash(ctx, m);
@@ -3175,6 +3245,9 @@ function drawSealFlankTablet(
       }
     }
   } finally {
+    if (prevLineJoin !== null) {
+      safeSetLineJoin(ctx, prevLineJoin);
+    }
     ctx.translate(-tx, -ty);
   }
 }
@@ -3285,7 +3358,7 @@ function drawSealClan(
       tabletHalfW * (g.flankVariant === 3 ? 0.675 : 1) -
       scrollStrokeHalf -
       tabletStrokeHalf -
-      (m.isTiny ? 0.025 : 0.035) * r;
+      (m.isTiny ? 0.025 : 0.045) * r;
     const desiredScrollHalfW = Math.max(halfW + 0.04 * r, Math.min(0.64 * r, halfW + 0.14 * r));
     const scrollHalfW = Math.min(
       desiredScrollHalfW,
@@ -4801,8 +4874,18 @@ function drawEmberClan(
     // Calm breathing warm ember core inside the jade bezel
     const emberPulse = 0.84 + 0.16 * Math.sin(m.timeSec * 3.1 + g.phase);
     traceDiamond(ctx, 0, hearthY, hearthW * 0.62, hearthH * 0.64);
-    ctx.fillStyle = withAlpha(m.clanColor, emberPulse);
-    ctx.fill();
+    const prevAlpha = emberPulse < 1 ? safeReadGlobalAlpha(ctx) : null;
+    if (emberPulse < 1) {
+      safeMultiplyGlobalAlpha(ctx, emberPulse);
+    }
+    try {
+      ctx.fillStyle = m.clanColor;
+      ctx.fill();
+    } finally {
+      if (prevAlpha !== null) {
+        safeSetGlobalAlpha(ctx, prevAlpha);
+      }
+    }
 
     if (m.isTiny) {
       drawCompactCoreEmblem(
@@ -5121,10 +5204,13 @@ function buildCreatureAffixKey(
   if (first === undefined) {
     return '0';
   }
+  const meta1 = getAffixVisualMeta(first);
+  const slot1 = `${meta1.role}:${meta1.hash % 17}`;
   if (second === undefined) {
-    return `1:${first.length}:${first}`;
+    return `1:${slot1}`;
   }
-  return `2:${first.length}:${first}|${second.length}:${second}`;
+  const meta2 = getAffixVisualMeta(second);
+  return `2:${slot1}|${meta2.role}:${meta2.hash % 17}`;
 }
 
 let sharedFlashScratch: HTMLCanvasElement | null = null;
@@ -5396,6 +5482,9 @@ function tryDrawWithSourceAtopFlash(
       }
       return false;
     }
+    if (epoch !== creatureCacheEpoch || sharedFlashScratch !== scratch) {
+      return false;
+    }
     // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
     let clearW = pixelDim;
     let clearH = pixelDim;
@@ -5415,11 +5504,16 @@ function tryDrawWithSourceAtopFlash(
         recordFlashScratchInitFailure(createElement);
         if (sharedFlashScratch === scratch) {
           releaseSharedFlashScratch();
+        } else {
+          releaseOffscreenCanvas(scratch);
         }
+      } else {
+        releaseOffscreenCanvas(scratch);
       }
       return false;
     }
     if (epoch !== creatureCacheEpoch || sharedFlashScratch !== scratch) {
+      releaseOffscreenCanvas(scratch);
       return false;
     }
 
@@ -5456,6 +5550,13 @@ function tryDrawWithSourceAtopFlash(
           releaseSharedFlashScratch();
         }
       }
+      if (sCtx != null) {
+        releaseCreatureContextCache(sCtx);
+      }
+      return false;
+    }
+    if (epoch !== creatureCacheEpoch || sharedFlashScratch !== scratch) {
+      releaseCreatureContextCache(sCtx);
       return false;
     }
     sharedFlashScratchCtx = sCtx;
@@ -6088,7 +6189,20 @@ export function prewarmCreatureRenderer(
   } catch {
     return 0;
   }
-  if (scratch == null || typeof scratch.getContext !== 'function') {
+  if (scratch == null || typeof scratch !== 'object') {
+    return 0;
+  }
+  let getContextFn: HTMLCanvasElement['getContext'] | undefined;
+  try {
+    const candidate = scratch.getContext;
+    if (typeof candidate === 'function') {
+      getContextFn = candidate;
+    }
+  } catch {
+    getContextFn = undefined;
+  }
+  if (getContextFn === undefined) {
+    releaseOffscreenCanvas(scratch);
     return 0;
   }
 
@@ -6099,10 +6213,11 @@ export function prewarmCreatureRenderer(
   try {
     scratch.width = dim;
     scratch.height = dim;
-    ctx = scratch.getContext('2d');
-    if (!ctx || !hasCreatureDrawPrimitives(ctx)) {
+    const rawCtx = getContextFn.call(scratch, '2d');
+    if (!hasCreatureDrawPrimitives(rawCtx)) {
       return 0;
     }
+    ctx = rawCtx;
     SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;
     for (const spec of specs) {
       if (!spec || typeof spec !== 'object') {
@@ -6118,27 +6233,21 @@ export function prewarmCreatureRenderer(
       seen.add(key);
       const warmSpec =
         spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
-      if (typeof ctx.clearRect === 'function') {
-        ctx.clearRect(0, 0, dim, dim);
+      const clearRectFn = ctx.clearRect;
+      if (typeof clearRectFn === 'function') {
+        clearRectFn.call(ctx, 0, 0, dim, dim);
       }
       drawCreatureDirect(ctx, warmSpec, dim / 2, dim / 2, minimalSize, 0);
       warmed += 1;
     }
+  } catch {
+    return warmed;
   } finally {
     SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = prevBypass;
     if (ctx) {
       releaseCreatureContextCache(ctx);
     }
-    try {
-      scratch.width = 0;
-    } catch {
-      // Ignore cleanup errors on hostile canvas stubs.
-    }
-    try {
-      scratch.height = 0;
-    } catch {
-      // Ignore cleanup errors on hostile canvas stubs.
-    }
+    releaseOffscreenCanvas(scratch);
   }
   return warmed;
 }

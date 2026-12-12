@@ -3527,4 +3527,27 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
     drawCreature(normalRec.ctx, spec, 64, 64, 128, 0);
     expect(getEmblemCacheStats().size).toBeGreaterThan(0);
   });
+
+  it('20. [ce2d837b C-6] compacts buildCreatureAffixKey to visual (role, hash%17) metadata, deduplicating >128-char visually identical affixes', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    disposeCreatureCaches();
+
+    const rec = createMockCanvas2D();
+    const prefix = 'x'.repeat(20_000);
+    const baseSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+    };
+
+    drawCreature(rec.ctx, { ...baseSpec, affixes: [`${prefix}a`] }, 32, 32, 64, 0);
+    drawCreature(rec.ctx, { ...baseSpec, affixes: [`${prefix}b`] }, 32, 32, 64, 0);
+
+    const stats = getCreatureCacheStats();
+    expect(stats.size).toBe(1);
+    expect(stats.hits).toBe(1);
+    expect(stats.misses).toBe(1);
+    expect(rec.drawImages.length).toBe(2);
+    expect(rec.drawImages[1]!.image).toBe(rec.drawImages[0]!.image);
+  });
 });

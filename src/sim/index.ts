@@ -46,6 +46,7 @@ import {
   resolveBossArchetype,
 } from './boss';
 import {
+  FLEE_DISENGAGE_GRACE_STEPS,
   STELE_BRAZIER_DURATION_TURNS,
   STELE_BRAZIER_LIGHT_RADIUS,
   advanceCorrodeTide,
@@ -1271,8 +1272,10 @@ function disperseFinalFloorNonBossEncounters(state: RunState): RunState {
     ) {
       changed = true;
       dispersedIds.push(enc.id);
+      const { disengageGraceSteps: _omittedGrace, ...restEnc } = enc;
+      void _omittedGrace;
       return {
-        ...enc,
+        ...restEnc,
         resolved: true,
         aiState: 'idle' as const,
       };
@@ -3875,9 +3878,27 @@ function advancePartyOnDescend(
 function calmFledEncounter(floor: DungeonFloor, encounterId: string): DungeonFloor {
   let changed = false;
   const encounters = floor.encounters.map((enc) => {
-    if (enc != null && enc.id === encounterId && !enc.resolved && enc.aiState === 'chasing') {
+    if (enc != null && enc.id === encounterId && !enc.resolved && enc.tier !== 'boss') {
       changed = true;
-      return { ...enc, aiState: 'idle' as const };
+      return {
+        ...enc,
+        aiState: 'idle' as const,
+        disengageGraceSteps: FLEE_DISENGAGE_GRACE_STEPS,
+      };
+    }
+    return enc;
+  });
+  return changed ? { ...floor, encounters } : floor;
+}
+
+function clearEncounterDisengageGrace(floor: DungeonFloor, encounterId: string): DungeonFloor {
+  let changed = false;
+  const encounters = floor.encounters.map((enc) => {
+    if (enc != null && enc.id === encounterId && enc.disengageGraceSteps !== undefined) {
+      changed = true;
+      const { disengageGraceSteps: _omittedGrace, ...restEnc } = enc;
+      void _omittedGrace;
+      return restEnc;
     }
     return enc;
   });
@@ -5498,10 +5519,14 @@ function enterBattle(
     encounter.speciesId !== enemies[0].speciesId
       ? enemies[0].speciesId
       : undefined;
-  const effectiveDungeon: DungeonFloor =
+  const baseEffectiveDungeon: DungeonFloor =
     canonicalBossSpeciesId !== undefined
       ? canonicalizeBossEncounterNodeSpecies(dungeon, encounter.id, canonicalBossSpeciesId)
       : dungeon;
+  const effectiveDungeon: DungeonFloor =
+    encounter.disengageGraceSteps !== undefined
+      ? clearEncounterDisengageGrace(baseEffectiveDungeon, encounter.id)
+      : baseEffectiveDungeon;
   const effectiveEncounterSpeciesId = canonicalBossSpeciesId ?? encounter.speciesId;
 
   let nextCodex = state.codex;

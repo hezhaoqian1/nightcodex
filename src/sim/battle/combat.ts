@@ -2173,7 +2173,7 @@ function resolveSpeedOrderedBattleTurn(
             continue;
           }
         }
-
+        if (bossState != null && echoOut.discharged && partyMembers.some((member) => member.hp > 0)) { runBossPostAction(bossSnap); }
         const fromIndex = activeIndex;
         activeIndex = compactedTurn.targetIndex;
         partyMembers = syncPartyRows(partyMembers, activeIndex);
