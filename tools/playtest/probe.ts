@@ -1379,17 +1379,27 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (typeof synergyStripEl.getBoundingClientRect === 'function') {
           try {
             const stripRect = synergyStripEl.getBoundingClientRect();
-            const viewportRight =
+            const hasMeasuredStripRect = Boolean(
+              stripRect &&
+                Number.isFinite(stripRect.right) &&
+                Number.isFinite(stripRect.width) &&
+                stripRect.width > 0,
+            );
+            const windowViewportRight =
               typeof window !== 'undefined' &&
               Number.isFinite(window.innerWidth) &&
               window.innerWidth > 0
                 ? window.innerWidth
-                : stripRect.right;
+                : 0;
             const visibleRight =
-              stripRect.right > 0 ? Math.min(stripRect.right, viewportRight) : viewportRight;
-            if (visibleRight > 0) {
-              let clippedPillCount = 0;
-              let maxClippedPillRight = 0;
+              hasMeasuredStripRect && stripRect.right > 0
+                ? windowViewportRight > 0
+                  ? Math.min(stripRect.right, windowViewportRight)
+                  : stripRect.right
+                : windowViewportRight;
+            if (visibleRight > 0 || hasMeasuredStripRect) {
+              let stripClippedPillCount = 0;
+              let maxStripClippedPillRight = -Infinity;
               for (let i = 0; i < activePillEls.length; i += 1) {
                 const pEl = activePillEls[i];
                 if (
@@ -1401,11 +1411,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                   continue;
                 }
                 const pr = pEl.getBoundingClientRect();
-                if (pr.width > 0 && pr.right > visibleRight + 2) {
-                  clippedPillCount += 1;
-                  if (pr.right > maxClippedPillRight) {
-                    maxClippedPillRight = pr.right;
-                  }
+                if (!pr || !Number.isFinite(pr.width) || pr.width <= 0 || !Number.isFinite(pr.right)) {
+                  continue;
+                }
+                if (visibleRight > 0 && pr.right > visibleRight + 2) {
                   uiLayoutOverflows.push({
                     kind: 'synergy_pill_clipped',
                     selector: '.nc-synergy-strip .nc-synergy-pill',
@@ -1415,11 +1424,18 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     sampleText: String(pEl.textContent || '').trim().slice(0, 48),
                   });
                 }
+                if (hasMeasuredStripRect && pr.right > stripRect.right + 2) {
+                  stripClippedPillCount += 1;
+                  if (pr.right > maxStripClippedPillRight) {
+                    maxStripClippedPillRight = pr.right;
+                  }
+                }
               }
-              // @mon-ui R69-B7W (113ac1e9) [R107-Play-1] overflow cue contract:
-              // whenever >=1 synergy pill is right-clipped, .nc-synergy-strip--overflow AND a
+              // @mon-ui R69-B7W (113ac1e9) [R107-Play-1] + @mon-core [R115-6] overflow cue contract:
+              // whenever >=1 synergy pill overflows the strip itself (pr.right > stripRect.right + 2,
+              // matching src/ui/hud.ts syncSynergyStripOverflow), .nc-synergy-strip--overflow AND a
               // visible, non-empty, unclipped .nc-relic-header .nc-synergy-overflow-cue MUST be active!
-              if (clippedPillCount > 0) {
+              if (stripClippedPillCount > 0) {
                 const hasOverflowClass =
                   synergyStripEl.classList &&
                   typeof synergyStripEl.classList.contains === 'function'
@@ -1442,8 +1458,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     kind: 'synergy_overflow_cue_missing',
                     selector: '.nc-synergy-strip',
                     axis: 'x',
-                    scrollPx: Math.round(maxClippedPillRight),
-                    clientPx: Math.round(visibleRight),
+                    scrollPx: Math.round(maxStripClippedPillRight),
+                    clientPx: Math.round(stripRect.right),
                     sampleText: 'missing nc-synergy-strip--overflow class',
                   });
                 } else if (!cueVisible || cueText.length === 0) {
@@ -1451,8 +1467,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     kind: 'synergy_overflow_cue_missing',
                     selector: '.nc-relic-header .nc-synergy-overflow-cue',
                     axis: 'x',
-                    scrollPx: Math.round(maxClippedPillRight),
-                    clientPx: Math.round(visibleRight),
+                    scrollPx: Math.round(maxStripClippedPillRight),
+                    clientPx: Math.round(stripRect.right),
                     sampleText: !cueEl
                       ? 'missing .nc-synergy-overflow-cue'
                       : !cueVisible
@@ -1467,14 +1483,16 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                       : null;
                   const headerVisibleRight =
                     headerRect && Number.isFinite(headerRect.right) && headerRect.right > 0
-                      ? Math.min(headerRect.right, viewportRight)
-                      : viewportRight;
-                  if (!Number.isFinite(cueRect.width) || cueRect.width <= 0) {
+                      ? windowViewportRight > 0
+                        ? Math.min(headerRect.right, windowViewportRight)
+                        : headerRect.right
+                      : windowViewportRight;
+                  if (!cueRect || !Number.isFinite(cueRect.width) || cueRect.width <= 0) {
                     uiLayoutOverflows.push({
                       kind: 'synergy_overflow_cue_missing',
                       selector: '.nc-relic-header .nc-synergy-overflow-cue',
                       axis: 'x',
-                      scrollPx: Math.round(maxClippedPillRight),
+                      scrollPx: Math.round(maxStripClippedPillRight),
                       clientPx: Math.round(headerVisibleRight),
                       sampleText: 'zero-width cue: ' + cueText.slice(0, 32),
                     });
