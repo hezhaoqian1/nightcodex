@@ -241,6 +241,7 @@ function drawResistedFractureAccent(
   const calm = rm || opts.reducedStimulus;
   const geomT = calm ? 0.45 : safeT;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const isAllyBackLower = isAllyBackLowerAnchor(effect, backRow);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, effect.scale);
   const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
   const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
@@ -248,7 +249,7 @@ function drawResistedFractureAccent(
   const fy = Math.sin(dirAngle);
   const px = -fy;
   const py = fx;
-  const r = Math.min(backRow ? 26 : 36, (20 + 10 * safeE) * sClamp);
+  const r = Math.min(isAllyBackLower ? 24 : backRow ? 26 : 36, (20 + 10 * safeE) * sClamp);
 
   const barBack = -0.44 * r;
   const barTipBack = -0.58 * r;
@@ -302,6 +303,7 @@ function drawAdvantageBreakthroughAccent(
   const calm = rm || opts.reducedStimulus;
   const geomT = calm ? 0.45 : safeT;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const isAllyBackLower = isAllyBackLowerAnchor(effect, backRow);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, effect.scale);
   const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
   const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
@@ -309,7 +311,7 @@ function drawAdvantageBreakthroughAccent(
   const fy = Math.sin(dirAngle);
   const px = -fy;
   const py = fx;
-  const r = Math.min(backRow ? 34 : 54, (24 + 14 * safeE) * sClamp);
+  const r = Math.min(isAllyBackLower ? 26 : backRow ? 34 : 54, (24 + 14 * safeE) * sClamp);
 
   const chevBack = 0.28 * r;
   const chevTip = 0.94 * r;
@@ -441,6 +443,16 @@ export function getElementalDrawOptions(
 
 export function isBackRowX(x: number): boolean {
   return Number.isFinite(x) && (x <= 320 || x >= 900);
+}
+
+function isAllyBackLowerAnchor(effect: ElementalEffectView, backRow: boolean): boolean {
+  return (
+    backRow &&
+    Number.isFinite(effect.x) &&
+    Number.isFinite(effect.y) &&
+    effect.x < 340 &&
+    effect.y > 270
+  );
 }
 
 export function targetRowScale(pos: Point2D): number {
@@ -715,6 +727,7 @@ export function drawCastSigil(
   const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
   const calm = opts.reducedMotion || opts.reducedStimulus;
   const e = calm ? 0.45 : easeOutCubic(t);
+  const geomT = calm ? 0.45 : t;
   const alpha =
     t < 0.12
       ? 0.72 * (0.85 + 0.15 * (t / 0.12))
@@ -732,7 +745,7 @@ export function drawCastSigil(
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
   const strokeMul = opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
-  const suppressFlare = effect.suppressCoreFlare === true;
+  const suppressFlare = effect.suppressCoreFlare === true || isResistedStrike(effect);
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
@@ -899,7 +912,7 @@ export function drawCastSigil(
           );
           ctx.fill();
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.9 * strokeMul);
-          ctx.lineWidth = Math.max(1, 1.5 * (1 - t * 0.35));
+          ctx.lineWidth = Math.max(1, 1.5 * (1 - geomT * 0.35));
           ctx.stroke();
         }
       } finally {
@@ -929,7 +942,7 @@ export function drawCastSigil(
         }
       }
       ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.92 * strokeMul);
-      ctx.lineWidth = Math.max(1, 1.8 * (1 - t * 0.35));
+      ctx.lineWidth = Math.max(1, 1.8 * (1 - geomT * 0.35));
       ctx.stroke();
 
       const tickIvoryAlpha =
@@ -944,7 +957,7 @@ export function drawCastSigil(
         ctx.moveTo(0, -tickLen);
         ctx.lineTo(0, tickLen);
         ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, tickIvoryAlpha);
-        ctx.lineWidth = Math.max(0.9, 1.4 * (1 - t * 0.35));
+        ctx.lineWidth = Math.max(0.9, 1.4 * (1 - geomT * 0.35));
         ctx.stroke();
       }
 
@@ -953,7 +966,7 @@ export function drawCastSigil(
         ctx.beginPath();
         traceDiamond(ctx, 0, 0, ultDiamondR, ultDiamondR);
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.78 * strokeMul);
-        ctx.lineWidth = Math.max(1, 1.6 * (1 - t * 0.4));
+        ctx.lineWidth = Math.max(1, 1.6 * (1 - geomT * 0.4));
         ctx.stroke();
       }
       break;
@@ -969,7 +982,7 @@ export function drawCastSigil(
           rIdx === 0 ? PALETTE.elWood : PALETTE.jadeBright,
           alpha * 0.88 * strokeMul,
         );
-        ctx.lineWidth = Math.max(1, (2.2 - rIdx * 0.5) * (1 - t * 0.35));
+        ctx.lineWidth = Math.max(1, (2.2 - rIdx * 0.5) * (1 - geomT * 0.35));
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.arc(0, 0, r, rot, rot + Math.PI * 0.85);
@@ -1026,7 +1039,7 @@ export function drawCastSigil(
           i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright,
           alpha * Math.max(0.32, 0.9 - i * 0.14) * strokeMul,
         );
-        ctx.lineWidth = Math.max(1, (2.5 - i * 0.35) * (1 - t * 0.35));
+        ctx.lineWidth = Math.max(1, (2.5 - i * 0.35) * (1 - geomT * 0.35));
         ctx.lineCap = 'round';
         ctx.stroke();
       }
@@ -1070,14 +1083,14 @@ export function drawCastSigil(
       ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.16 * fillMul);
       ctx.fill();
       ctx.strokeStyle = withAlpha(PALETTE.elFire, alpha * 0.86 * strokeMul);
-      ctx.lineWidth = Math.max(1.1, 2.4 * (1 - t * 0.4));
+      ctx.lineWidth = Math.max(1.1, 2.4 * (1 - geomT * 0.4));
       ctx.stroke();
 
       if (isUlt) {
         ctx.beginPath();
         ctx.arc(0, 2 * s, Math.min(backRow ? 44 : 60, baseR * 1.42), 0, Math.PI * 2);
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.78 * strokeMul);
-        ctx.lineWidth = Math.max(1, 1.8 * (1 - t * 0.4));
+        ctx.lineWidth = Math.max(1, 1.8 * (1 - geomT * 0.4));
         ctx.stroke();
       }
 
@@ -1146,7 +1159,7 @@ export function drawCastSigil(
           l === 0 ? PALETTE.elEarth : PALETTE.amberBright,
           alpha * 0.92 * strokeMul,
         );
-        ctx.lineWidth = Math.max(1.1, (2.5 - l * 0.6) * (1 - t * 0.35));
+        ctx.lineWidth = Math.max(1.1, (2.5 - l * 0.6) * (1 - geomT * 0.35));
         ctx.stroke();
       }
 
@@ -1163,7 +1176,7 @@ export function drawCastSigil(
           i % 2 === 0 ? PALETTE.amberBright : PALETTE.elEarth,
           alpha * 0.88 * strokeMul,
         );
-        ctx.lineWidth = Math.max(1, 1.8 * (1 - t * 0.4));
+        ctx.lineWidth = Math.max(1, 1.8 * (1 - geomT * 0.4));
         ctx.stroke();
       }
       break;
@@ -3147,9 +3160,11 @@ export function drawFireStrike(
   const rs = opts.reducedStimulus;
   const calm = rm || rs;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
+  const geomT = calm ? 0.45 : safeT;
   const safeAlpha = clamp(alpha, 0, 1);
   const s = effect.scale;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const isAllyBackLower = isAllyBackLowerAnchor(effect, backRow);
   const sClamp = Math.min(backRow ? 0.92 : 1.25, s);
   const sBaseClamp = Math.min(backRow ? 0.88 : 1.15, s);
   const sCurlClamp = Math.min(backRow ? 0.88 : 1.2, s);
@@ -3164,11 +3179,11 @@ export function drawFireStrike(
   const plainLightOrResisted = isPlainLightOrResistedStrike(effect, resisted);
   const showCoreFill = !rm && (rs ? !plainLightOrResisted : !suppressFlare);
   const showMineralRidge = !rm && (rs ? plainLightOrResisted : suppressFlare);
-  const coronaR = Math.min(backRow ? 43 : 66, (26 + 20 * safeE) * s);
-  const innerR = Math.min(backRow ? 34 : 54, (16 + 12 * safeE) * s);
+  const coronaR = Math.min(isAllyBackLower ? 25 : backRow ? 43 : 66, (26 + 20 * safeE) * s);
+  const innerR = Math.min(isAllyBackLower ? 19 : backRow ? 34 : 54, (16 + 12 * safeE) * s);
 
   // 1. Blazing amber-orange scorch corona rings (>= 2 arc() calls)
-  const coronaLw = Math.max(1.2, 3.2 * sClamp * (1 - safeT * 0.45));
+  const coronaLw = Math.max(1.2, 3.2 * sClamp * (1 - geomT * 0.45));
   ctx.beginPath();
   ctx.arc(0, 2 * Math.min(backRow ? 0.85 : 1.1, s), coronaR, 0, Math.PI * 2);
   ctx.fillStyle = withAlpha(PALETTE.elFire, safeAlpha * (rm ? 0.12 * resistFillMul : 0.16 * fillMul));
@@ -3183,12 +3198,13 @@ export function drawFireStrike(
   ctx.beginPath();
   ctx.arc(0, 2 * Math.min(backRow ? 0.85 : 1.1, s), innerR, 0, Math.PI * 2);
   ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.38 * resistStrokeMul : 0.86 * strokeMul));
-  ctx.lineWidth = Math.max(1, 2.0 * sClamp * (1 - safeT * 0.45));
+  ctx.lineWidth = Math.max(1, 2.0 * sClamp * (1 - geomT * 0.45));
   ctx.stroke();
 
   // 2. Surging asymmetrical flame tongues capped to 3 / 4 / 5 (light / heavy / ultimate)
   const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
-  const tongueCount = isUltimate ? 5 : effect.isHeavy || effect.skillTier === 'heavy' ? 4 : 3;
+  const isHeavyTier = effect.isHeavy || effect.skillTier === 'heavy';
+  const tongueCount = isUltimate ? 5 : isHeavyTier ? 4 : 3;
   const hasBezier = typeof ctx.bezierCurveTo === 'function';
   const motionTime = calm ? 0 : safeT;
   const tilt = resolveStrikeTiltOffset(effect, opts);
@@ -3198,17 +3214,35 @@ export function drawFireStrike(
   }
   try {
   if (hasTilt) {
-    ctx.rotate(tilt * (backRow ? 0.25 : 0.55));
+    ctx.rotate(isAllyBackLower ? clamp(tilt * 0.14, -0.1, 0.1) : tilt * (backRow ? 0.25 : 0.55));
   }
+  const tierHeightCap = isAllyBackLower
+    ? isUltimate
+      ? 45
+      : isHeavyTier
+        ? 40
+        : 35
+    : backRow
+      ? 50
+      : 88;
+  const tierHeightBonus = isAllyBackLower ? (isUltimate ? 6 : isHeavyTier ? 3 : 0) : 0;
   for (let i = 0; i < tongueCount; i++) {
     const norm = (i / (tongueCount - 1)) * 2 - 1;
-    const baseX = norm * 22 * sClamp;
+    const baseX = (isAllyBackLower ? 8 + norm * 12 : norm * 22) * sClamp;
     const baseY = (14 - Math.abs(norm) * 5) * sBaseClamp;
-    const h = Math.min(backRow ? 50 : 88, (44 - Math.abs(norm) * 10 + 14 * safeE) * s);
-    const halfW = (11 - Math.abs(norm) * 2.5) * sClamp * (1 - motionTime * 0.3);
+    const h = Math.min(
+      tierHeightCap,
+      (44 + tierHeightBonus - Math.abs(norm) * 10 + 14 * safeE) * s,
+    );
+    const halfW =
+      ((isAllyBackLower ? 6.8 : 11) - Math.abs(norm) * (isAllyBackLower ? 1.5 : 2.5)) *
+      sClamp *
+      (1 - motionTime * 0.3);
     const curl =
-      Math.sin(seedPhase + i * 1.9 + motionTime * 5.2 * motionMul) * 12 * sCurlClamp +
-      norm * 6 * sCurlClamp;
+      Math.sin(seedPhase + i * 1.9 + motionTime * 5.2 * motionMul) *
+        (isAllyBackLower ? 4.5 : 12) *
+        sCurlClamp +
+      norm * (isAllyBackLower ? 2.0 : 6) * sCurlClamp;
     const tipX = baseX + curl;
     const tipY = baseY - h;
 
@@ -3335,6 +3369,7 @@ export function drawWaterStrike(
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
+  const geomT = calm ? 0.45 : safeT;
   const safeAlpha = clamp(alpha, 0, 1);
   const s = effect.scale;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
@@ -3356,7 +3391,7 @@ export function drawWaterStrike(
   const rxInner = Math.min(backRow ? 36 : 54, (18 + 22 * (calm ? 0.45 : easeOutQuad(safeT))) * s);
   const ryInner = rxInner * 0.36;
 
-  const outerRippleLw = Math.max(1.2, 2.6 * Math.min(backRow ? 0.92 : 1.25, s) * (1 - safeT * 0.42));
+  const outerRippleLw = Math.max(1.2, 2.6 * Math.min(backRow ? 0.92 : 1.25, s) * (1 - geomT * 0.42));
   ctx.beginPath();
   traceEllipseSafe(ctx, 0, groundY, rxOuter, ryOuter);
   ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.34 * resistStrokeMul : 0.82 * strokeMul));
@@ -3369,7 +3404,7 @@ export function drawWaterStrike(
   ctx.beginPath();
   traceEllipseSafe(ctx, 0, groundY, rxInner, ryInner);
   ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.42 * resistStrokeMul : 0.84 * strokeMul));
-  ctx.lineWidth = Math.max(1, 1.8 * Math.min(backRow ? 0.92 : 1.25, s) * (1 - safeT * 0.4));
+  ctx.lineWidth = Math.max(1, 1.8 * Math.min(backRow ? 0.92 : 1.25, s) * (1 - geomT * 0.4));
   ctx.stroke();
 
   // 2. Sweeping crescent surging wave-crest wrapping across target (branch-cut-free elevation tilt; damped on back row for [J]/[K] clearance)
@@ -3382,7 +3417,7 @@ export function drawWaterStrike(
   );
   const span = Math.min(backRow ? 46 : 74, (40 + 18 * safeE) * s);
   const archH = Math.min(backRow ? 38 : 60, (30 + 12 * safeE) * s);
-  const crestThick = (14 + 4 * (1 - (calm ? 0.45 : safeT))) * sClamp;
+  const crestThick = (14 + 4 * (1 - geomT)) * sClamp;
 
   ctx.beginPath();
   ctx.moveTo(-span, 10 * sBaseClamp);
@@ -3414,12 +3449,12 @@ export function drawWaterStrike(
       ctx.lineTo(span * 0.92, -10 * sBaseClamp);
     }
     ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, foamAlpha);
-    ctx.lineWidth = Math.max(1.2, 2.6 * sClamp * (1 - safeT * 0.38));
+    ctx.lineWidth = Math.max(1.2, 2.6 * sClamp * (1 - geomT * 0.38));
     ctx.lineCap = 'round';
     ctx.stroke();
   }
 
-  const counterWaveLw = Math.max(1, 2.0 * sClamp * (1 - safeT * 0.4));
+  const counterWaveLw = Math.max(1, 2.0 * sClamp * (1 - geomT * 0.4));
   ctx.beginPath();
   ctx.moveTo(-span * 0.68, 16 * sBaseClamp);
   if (hasQuad) {
@@ -3456,7 +3491,7 @@ export function drawWaterStrike(
         : resolveIvoryAlpha(safeAlpha * 0.82 * coreFlareMul, opts);
     if (ultFoamAlpha > 0.005) {
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, ultFoamAlpha);
-      ctx.lineWidth = Math.max(1.1, 2.0 * sClamp * (1 - safeT * 0.35));
+      ctx.lineWidth = Math.max(1.1, 2.0 * sClamp * (1 - geomT * 0.35));
       ctx.stroke();
     }
   }
@@ -3471,7 +3506,7 @@ export function drawWaterStrike(
     ctx.arc(
       cx,
       cy,
-      Math.max(1.5, (5.2 - k * 0.85) * sClamp * (1 - (calm ? 0.45 : safeT) * 0.35)),
+      Math.max(1.5, (5.2 - k * 0.85) * sClamp * (1 - geomT * 0.35)),
       -Math.PI * 0.9,
       Math.PI * 0.35,
     );
@@ -3508,9 +3543,11 @@ export function drawWoodStrike(
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
+  const geomT = calm ? 0.45 : safeT;
   const safeAlpha = clamp(alpha, 0, 1);
   const s = effect.scale;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const isAllyBackLower = isAllyBackLowerAnchor(effect, backRow);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, s);
   const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
@@ -3526,15 +3563,24 @@ export function drawWoodStrike(
 
   ctx.save();
   try {
+  const rawRot = computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect, opts);
   ctx.rotate(
-    (computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect, opts)) *
-      (backRow ? 0.35 : 0.8),
+    isAllyBackLower ? clamp(rawRot * 0.2, -0.14, 0.14) : rawRot * (backRow ? 0.35 : 0.8),
   );
 
   for (let v = 0; v < lashCount; v++) {
-    const yShift = (v - (lashCount - 1) * 0.5) * 18 * sClamp;
-    const span = Math.min(backRow ? 48 : 76, (40 + 18 * safeE) * s);
-    const waveAmp = Math.min(backRow ? 24 : 34, (20 + 8 * safeE) * s) * (v % 2 === 0 ? 1 : -1);
+    const yShift = isAllyBackLower
+      ? ((v - (lashCount - 1) * 0.5) * 10 + 5) * sClamp
+      : (v - (lashCount - 1) * 0.5) * 18 * sClamp;
+    const span = Math.min(
+      isAllyBackLower ? 34 : backRow ? 48 : 76,
+      (isAllyBackLower ? 28 + 10 * safeE : 40 + 18 * safeE) * s,
+    );
+    const waveAmp =
+      Math.min(
+        isAllyBackLower ? 11 : backRow ? 24 : 34,
+        (isAllyBackLower ? 9 + 3 * safeE : 20 + 8 * safeE) * s,
+      ) * (v % 2 === 0 ? 1 : -1);
     const x0 = -span;
     const y0 = yShift + waveAmp * 0.35;
     const cpx1 = -span * 0.35;
@@ -3549,7 +3595,7 @@ export function drawWoodStrike(
     ctx.lineCap = 'round';
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 * resistStrokeMul : 0.86 * strokeMul));
-    ctx.lineWidth = Math.max(1.5, (effect.isHeavy ? 6.8 : 5.2) * sClamp * (1 - safeT * 0.4));
+    ctx.lineWidth = Math.max(1.5, (effect.isHeavy ? 6.8 : 5.2) * sClamp * (1 - geomT * 0.4));
     ctx.stroke();
 
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
@@ -3557,12 +3603,12 @@ export function drawWoodStrike(
       v % 2 === 0 ? PALETTE.elWood : PALETTE.jadeMid,
       safeAlpha * (rm ? 0.5 * resistStrokeMul : 0.94 * strokeMul),
     );
-    ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.5 : 2.6) * sClamp * (1 - safeT * 0.4));
+    ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.5 : 2.6) * sClamp * (1 - geomT * 0.4));
     ctx.stroke();
 
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.38 * resistStrokeMul : 0.72 * strokeMul));
-    ctx.lineWidth = Math.max(0.8, 1.3 * sClamp * (1 - safeT * 0.4));
+    ctx.lineWidth = Math.max(0.8, 1.3 * sClamp * (1 - geomT * 0.4));
     ctx.stroke();
 
     const thornsPerLash = effect.isHeavy || isHeavyTier ? 4 : 3;
@@ -3571,7 +3617,7 @@ export function drawWoodStrike(
       const px = x0 + (x2 - x0) * u;
       const py = yShift + Math.sin(u * Math.PI * 2 + v * 1.4) * waveAmp * 0.45;
       const side = (k + v) % 2 === 0 ? -1 : 1;
-      const thornLen = (9 + 3.5 * safeE) * sClamp;
+      const thornLen = (isAllyBackLower ? 6.5 + 2.0 * safeE : 9 + 3.5 * safeE) * sClamp;
       const thornBase = 4.0 * sClamp;
 
       ctx.beginPath();
@@ -3588,7 +3634,10 @@ export function drawWoodStrike(
   }
 
   // Swirling petal whorl ring framing the lash strike (frozen rotation in reducedMotion || reducedStimulus)
-  const whorlR = Math.min(backRow ? 36 : 64, (26 + 18 * safeE) * s);
+  const whorlR = Math.min(
+    isAllyBackLower ? 21.5 : backRow ? 36 : 64,
+    (isAllyBackLower ? 18 + 8 * safeE : 26 + 18 * safeE) * s,
+  );
   const spinA = calm ? seedPhase : seedPhase + safeT * 1.6 * motionMul;
   ctx.beginPath();
   ctx.arc(0, 0, whorlR, spinA, spinA + Math.PI * 0.85);
@@ -3601,7 +3650,16 @@ export function drawWoodStrike(
   if (isUltimate) {
     const spinB = calm ? seedPhase + Math.PI : seedPhase - safeT * 1.4 * motionMul + Math.PI;
     ctx.beginPath();
-    ctx.arc(0, 0, Math.min(backRow ? 43 : 68, whorlR * 1.26), spinB, spinB + Math.PI * 1.15);
+    ctx.arc(
+      0,
+      0,
+      Math.min(
+        isAllyBackLower ? 26 : backRow ? 43 : 68,
+        whorlR * (isAllyBackLower ? 1.22 : 1.26),
+      ),
+      spinB,
+      spinB + Math.PI * 1.15,
+    );
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.32 * resistStrokeMul : 0.78 * strokeMul));
     ctx.lineWidth = 3.8;
     ctx.stroke();
@@ -4743,7 +4801,7 @@ export function drawAoeSweepEffect(
   const isUlt = effect.skillTier === 'ultimate' || effect.isDetonate === true;
   const hasBezier = typeof ctx.bezierCurveTo === 'function';
   const hasQuad = typeof ctx.quadraticCurveTo === 'function';
-  const suppressFlare = effect.suppressCoreFlare === true;
+  const suppressFlare = effect.suppressCoreFlare === true || isResistedStrike(effect);
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();

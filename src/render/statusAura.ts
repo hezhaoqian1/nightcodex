@@ -42,6 +42,9 @@ export const LOW_HP_CRISIS_THRESHOLD = 0.3;
 
 const TWO_PI = Math.PI * 2;
 const ECHO_BASE_RADIUS_RATIO = 1.06;
+const ECHO_ALLY_BACK_LOWER_BASE_RATIO = 1.0;
+const ECHO_ALLY_BACK_LOWER_RING_STEP = 0.1;
+const ALLY_BACK_0_KEYCAP_CLEAR_Y = 297.5;
 
 // Module-level frozen dash tables — reused across frames with zero GC churn.
 const DASH_EMPTY: readonly number[] = Object.freeze([]);
@@ -535,6 +538,7 @@ function drawEchoAura(
   r: number,
   sizeFactor: number,
   isFront: boolean,
+  isAllyBackLower: boolean,
   echoStacks: number,
   pendingEcho: number,
   animTime: number,
@@ -548,25 +552,51 @@ function drawEchoAura(
     return;
   }
   const calmDense = calmMotion && dense;
-  const pulse = calmMotion ? 0 : Math.sin(animTime * 3.4) * (2.6 * sizeFactor);
+  const baseRatio = isAllyBackLower ? ECHO_ALLY_BACK_LOWER_BASE_RATIO : ECHO_BASE_RADIUS_RATIO;
+  const ringStep = isAllyBackLower ? ECHO_ALLY_BACK_LOWER_RING_STEP : 0.14;
+  const pulse = calmMotion ? 0 : Math.sin(animTime * 3.4) * ((isAllyBackLower ? 1.4 : 2.6) * sizeFactor);
+  const nodePulse = calmMotion ? 1 : 0.9 + 0.18 * Math.sin(animTime * 5.2);
+  const nodeR = safeRadius((isFront ? 3.6 : 2.6) * sizeFactor * nodePulse);
+  const nodeLw = Math.max(0.6, (isFront ? 1.2 : 0.95) * sizeFactor);
+  const pendingNodeUpperPad = nodeR * 1.15 + nodeLw * 0.5;
+  let leftPrimaryUpperSpan = Math.PI * 0.25;
+  let prevLeftUpperSpan = Math.PI;
   ctx.lineCap = 'round';
 
   for (let i = 0; i < rings; i += 1) {
-    const ringR = safeRadius(r * (ECHO_BASE_RADIUS_RATIO + i * 0.14) + pulse);
+    const ringR = safeRadius(r * (baseRatio + i * ringStep) + pulse);
     const arcSpan = Math.PI * (0.25 - i * 0.025);
     const alpha = clamp((calmDense ? 0.76 : 0.84) - i * 0.16, 0.28, 0.92);
     const color = i === 1 ? PALETTE.jadeBright : PALETTE.clanEcho;
     const lw = Math.max(0.7, (isFront ? 2.1 - i * 0.25 : 1.5 - i * 0.18) * sizeFactor);
+    const haloLw = lw + Math.max(0.8, 1.4 * sizeFactor);
+    let leftUpperSpan = arcSpan;
+    if (isAllyBackLower) {
+      let reqPad = (i === 0 ? haloLw : lw) * 0.5;
+      if (i === 0 && pendingEcho > 0 && pendingNodeUpperPad > reqPad) {
+        reqPad = pendingNodeUpperPad;
+      }
+      const availUpperY = cy - ALLY_BACK_0_KEYCAP_CLEAR_Y - reqPad;
+      const maxUpperSpan = availUpperY > 0 ? Math.asin(clamp(availUpperY / ringR, 0, 1)) : 0;
+      leftUpperSpan = Math.min(arcSpan, maxUpperSpan);
+      if (i > 0) {
+        leftUpperSpan = Math.min(leftUpperSpan, Math.max(0, prevLeftUpperSpan - 0.02));
+      }
+      prevLeftUpperSpan = leftUpperSpan;
+      if (i === 0) {
+        leftPrimaryUpperSpan = leftUpperSpan;
+      }
+    }
 
     // Subtle dark ink halo on primary arc for instant legibility
     if (i === 0) {
       ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.52);
-      ctx.lineWidth = lw + Math.max(0.8, 1.4 * sizeFactor);
+      ctx.lineWidth = haloLw;
       ctx.beginPath();
       ctx.arc(cx, cy, ringR, -arcSpan, arcSpan);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(cx, cy, ringR, Math.PI - arcSpan, Math.PI + arcSpan);
+      ctx.arc(cx, cy, ringR, Math.PI - arcSpan, Math.PI + leftUpperSpan);
       ctx.stroke();
     }
 
@@ -578,46 +608,49 @@ function drawEchoAura(
     ctx.stroke();
     // Left flanking resonance arc
     ctx.beginPath();
-    ctx.arc(cx, cy, ringR, Math.PI - arcSpan, Math.PI + arcSpan);
+    ctx.arc(cx, cy, ringR, Math.PI - arcSpan, Math.PI + leftUpperSpan);
     ctx.stroke();
 
     // Inner jade shimmer pair on the primary soundwave (trimmed in dense 3+ stacks)
     if (i === 0 && !dense) {
       const innerR = safeRadius(ringR - (isFront ? 2.8 : 2.0) * sizeFactor);
       const innerSpan = arcSpan * 0.78;
+      const leftInnerUpperSpan = isAllyBackLower ? Math.min(innerSpan, leftUpperSpan * 0.78) : innerSpan;
       ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.56);
       ctx.lineWidth = Math.max(0.6, (isFront ? 1.1 : 0.85) * sizeFactor);
       ctx.beginPath();
       ctx.arc(cx, cy, innerR, -innerSpan, innerSpan);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(cx, cy, innerR, Math.PI - innerSpan, Math.PI + innerSpan);
+      ctx.arc(cx, cy, innerR, Math.PI - innerSpan, Math.PI + leftInnerUpperSpan);
       ctx.stroke();
     }
   }
 
   // Stored pendingEcho damage: 4 diamond resonance nodes anchored at primary arc tips
   if (pendingEcho > 0) {
-    const primaryR = safeRadius(r * ECHO_BASE_RADIUS_RATIO + pulse);
+    const primaryR = safeRadius(r * baseRatio + pulse);
     const arcSpan = Math.PI * 0.25;
     const cosA = Math.cos(arcSpan);
     const sinA = Math.sin(arcSpan);
-    const nodePulse = calmMotion ? 1 : 0.9 + 0.18 * Math.sin(animTime * 5.2);
-    const nodeR = safeRadius((isFront ? 3.6 : 2.6) * sizeFactor * nodePulse);
+    const cosLeftTop = isAllyBackLower ? Math.cos(leftPrimaryUpperSpan) : cosA;
+    const sinLeftTop = isAllyBackLower ? Math.sin(leftPrimaryUpperSpan) : sinA;
 
     ctx.lineJoin = 'miter';
     ctx.fillStyle = withAlpha(PALETTE.jadeBright, calmDense ? 0.8 : 0.95);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.76 : 0.88);
-    ctx.lineWidth = Math.max(0.6, (isFront ? 1.2 : 0.95) * sizeFactor);
+    ctx.lineWidth = nodeLw;
 
     if (dense) {
       ctx.beginPath();
       for (let sx = -1; sx <= 1; sx += 2) {
         for (let sy = -1; sy <= 1; sy += 2) {
+          const tipCos = sx < 0 && sy < 0 ? cosLeftTop : cosA;
+          const tipSin = sx < 0 && sy < 0 ? sinLeftTop : sinA;
           addDiamondSubpath(
             ctx,
-            cx + sx * cosA * primaryR,
-            cy + sy * sinA * primaryR,
+            cx + sx * tipCos * primaryR,
+            cy + sy * tipSin * primaryR,
             nodeR,
             nodeR * 1.15,
           );
@@ -628,8 +661,10 @@ function drawEchoAura(
     } else {
       for (let sx = -1; sx <= 1; sx += 2) {
         for (let sy = -1; sy <= 1; sy += 2) {
-          const nx = cx + sx * cosA * primaryR;
-          const ny = cy + sy * sinA * primaryR;
+          const tipCos = sx < 0 && sy < 0 ? cosLeftTop : cosA;
+          const tipSin = sx < 0 && sy < 0 ? sinLeftTop : sinA;
+          const nx = cx + sx * tipCos * primaryR;
+          const ny = cy + sy * tipSin * primaryR;
           traceDiamond(ctx, nx, ny, nodeR, nodeR * 1.15);
           ctx.fill();
           ctx.stroke();
@@ -1680,6 +1715,7 @@ export function drawUnitStatusAuras(
       ? input.plinthY
       : bodyBaseY;
   const isFront = Boolean(input.isFront);
+  const isAllyBackLower = size <= 96 && cx < 340 && cy > 270;
   const reducedMotion = Boolean(input.reducedMotion);
   const calmMotion = reducedMotion || Boolean(input.reducedStimulus);
   const dense = activeCount >= 3;
@@ -1803,6 +1839,7 @@ export function drawUnitStatusAuras(
           r,
           sizeFactor,
           isFront,
+          isAllyBackLower,
           echoStacks,
           pendingEcho,
           animTime,
