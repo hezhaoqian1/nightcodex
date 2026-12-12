@@ -60,6 +60,7 @@ import {
   ExploreScene,
   resolveBootSaveNotice,
   withSlotNoticePrefix,
+  withSlotSaveStatusLabel,
 } from '../src/scenes/ExploreScene';
 import {
   createRun,
@@ -307,6 +308,7 @@ interface ExploreSceneSlotPriv {
   persistMeta: boolean;
   baseCampOpen: boolean;
   saveNotice: { tone: 'saved' | 'warn'; text: string } | null;
+  currentVm: { saveStatusLabel?: string };
   saveWriteFailed: boolean;
   settlementCleanupBlocked: boolean;
   persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void;
@@ -949,6 +951,104 @@ describe('Stage 5.2A — 3-Slot Save Manager Wiring into ExploreScene', () => {
           tone: 'saved',
           text: '隔离试玩模式（?seed=/?fresh=1，不写本地存档）',
         });
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
+  it('[Stage 11.2] persists non-default slot 2/3 badge on HUD save status pill while keeping slot 1 and ?seed= unchanged', () => {
+    // Pure helper checks (null, slot 0/omitted legacy parity, slots 2/3, idempotency)
+    expect(withSlotSaveStatusLabel(null, 1)).toBeNull();
+    expect(withSlotSaveStatusLabel('✓ 进度已保存')).toBe('✓ 进度已保存');
+    expect(withSlotSaveStatusLabel('✓ 进度已保存', 0)).toBe('✓ 进度已保存');
+    expect(withSlotSaveStatusLabel('⚠ 存档异常', 0)).toBe('⚠ 存档异常');
+    expect(withSlotSaveStatusLabel('⚠ 存储异常', 0)).toBe('⚠ 存储异常');
+
+    expect(withSlotSaveStatusLabel('✓ 进度已保存', 1)).toBe('✓ 档位 2 已保存');
+    expect(withSlotSaveStatusLabel('⚠ 存档异常', 1)).toBe('⚠ 档位 2 存档异常');
+    expect(withSlotSaveStatusLabel('⚠ 存储异常', 1)).toBe('⚠ 档位 2 存储异常');
+    expect(withSlotSaveStatusLabel('✓ 进度已保存', 2)).toBe('✓ 档位 3 已保存');
+    expect(withSlotSaveStatusLabel('⚠ 存档异常', 2)).toBe('⚠ 档位 3 存档异常');
+    expect(withSlotSaveStatusLabel('⚠ 存储异常', 2)).toBe('⚠ 档位 3 存储异常');
+    expect(withSlotSaveStatusLabel(withSlotSaveStatusLabel('✓ 进度已保存', 2), 2)).toBe(
+      '✓ 档位 3 已保存',
+    );
+
+    // Live ExploreScene: Slot 2 stays labeled on saveStatusLabel across resume, step, and write failure; Slot 1 keeps legacy copy.
+    {
+      const env = installBrowserEnv('');
+      const slot1Storage = createSlotScopedStorage(env.storage, 1);
+      const slot1Keys = getSlotStorageKeys(1);
+      const run0 = createRun(11201, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const stepped = makeOneExploreStep(run0).next;
+      const meta1 = mergeMetaFromRun(createDefaultMetaProgress(CONTENT_PACK), stepped, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      });
+      expect(saveMetaProgress(meta1, slot1Storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+      expect(saveRunState(stepped, slot1Storage).ok).toBe(true);
+      env.storage.setItem(ACTIVE_SAVE_SLOT_KEY, '1');
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        expect(priv.currentVm.saveStatusLabel).toBe('✓ 档位 2 已保存');
+
+        // Simulate write failure on manual save -> warn pill retains slot 2 tag
+        env.storage.failOnSetKeys.add(slot1Keys.runKey);
+        priv.flushSaveManually();
+        expect(priv.currentVm.saveStatusLabel).toBe('⚠ 档位 2 存储异常');
+        env.storage.failOnSetKeys.delete(slot1Keys.runKey);
+        priv.flushSaveManually();
+        expect(priv.currentVm.saveStatusLabel).toBe('✓ 档位 2 已保存');
+
+        // Switch to Slot 1 (0) -> legacy label without 档位 1
+        expect(scene.handleSwitchSaveSlot(0).ok).toBe(true);
+        priv.launchHubRun();
+        expect(priv.currentVm.saveStatusLabel).toBe('✓ 进度已保存');
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // Slot 3 corrupted meta -> warn pill labels 档位 3 存档异常
+    {
+      const env = installBrowserEnv('');
+      const slot2Keys = getSlotStorageKeys(2);
+      env.storage.store.set(slot2Keys.metaKey, '{{corrupt-slot3-pill');
+      env.storage.setItem(ACTIVE_SAVE_SLOT_KEY, '2');
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        expect(priv.currentVm.saveStatusLabel).toBe('⚠ 档位 3 存档异常');
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // ?seed= isolated mode with ACTIVE_SAVE_SLOT_KEY='2' -> saveStatusLabel omitted
+    {
+      const env = installBrowserEnv('?seed=20260915');
+      env.storage.setItem(ACTIVE_SAVE_SLOT_KEY, '2');
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        expect(priv.currentVm.saveStatusLabel).toBeUndefined();
       } finally {
         scene.dispose();
         env.restore();

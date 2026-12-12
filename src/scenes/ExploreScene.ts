@@ -1033,6 +1033,32 @@ export function withSlotNoticePrefix(
   return { tone: notice.tone, text: `${slotTag}${notice.text}` };
 }
 
+export function withSlotSaveStatusLabel(
+  label: string | null,
+  saveSlotId?: SaveSlotId,
+): string | null {
+  if (label === null || (saveSlotId !== 1 && saveSlotId !== 2)) {
+    return label;
+  }
+  const slotTag = `档位 ${saveSlotId + 1}`;
+  if (label.includes(slotTag)) {
+    return label;
+  }
+  if (label === '✓ 进度已保存') {
+    return `✓ ${slotTag} 已保存`;
+  }
+  if (label.startsWith('⚠ ')) {
+    return `⚠ ${slotTag} ${label.slice(2)}`;
+  }
+  if (label.startsWith('▲ ')) {
+    return `▲ ${slotTag} ${label.slice(2)}`;
+  }
+  if (label.startsWith('✓ ')) {
+    return `✓ ${slotTag} ${label.slice(2)}`;
+  }
+  return `${slotTag} ${label}`;
+}
+
 function resolveBootSaveNoticeCore(
   notice: BootSaveNotice,
   metaDegraded: boolean,
@@ -8859,7 +8885,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       return snapshot;
     }
-    const saveStatusLabel =
+    const rawSaveStatusLabel =
       this.saveWriteFailed
         ? '⚠ 存储异常'
         : this.metaProtected || this.runProtected || this.saveNotice?.tone === 'warn'
@@ -8867,6 +8893,10 @@ export class ExploreScene extends Phaser.Scene {
           : this.hasSavedProgress && (this.persistRun || this.persistMeta)
             ? '✓ 进度已保存'
             : null;
+    const saveStatusLabel = withSlotSaveStatusLabel(
+      rawSaveStatusLabel,
+      !this.isIsolatedBootMode ? this.activeSaveSlotId : undefined,
+    );
 
     let battle = snapshot.battle;
     if (battle !== null) {
