@@ -8,6 +8,7 @@ import {
 import {
   mapBattleEventToSfx,
   NightcodexAudio,
+  type AmbienceFloorTheme,
   type ElementalCombatSfxParams,
   type SfxCueId,
 } from '../audio/synth';
@@ -1939,6 +1940,43 @@ export function parseFloorThemeModeQuery(search: string): boolean {
     }
   }
   return false;
+}
+
+function mapFloorNumberToFootstepTheme(floor: number | undefined): AmbienceFloorTheme {
+  switch (floor) {
+    case 2:
+      return 'stele_mist';
+    case 3:
+      return 'patrol_lantern';
+    case 4:
+      return 'corrode_tide';
+    case 5:
+      return 'bell_echo';
+    default:
+      return 'standard_lantern';
+  }
+}
+
+function resolveMovedFootstepFloorTheme(
+  state: RunState,
+  eventFloor: number | undefined,
+): AmbienceFloorTheme {
+  if (state.floorThemeMode === true) {
+    const ruleId = state.floorTheme?.ruleId;
+    switch (ruleId) {
+      case 'standard_lantern':
+      case 'stele_mist':
+      case 'patrol_lantern':
+      case 'corrode_tide':
+      case 'bell_echo':
+        return ruleId;
+      default:
+        break;
+    }
+  }
+  const floor =
+    typeof eventFloor === 'number' && Number.isFinite(eventFloor) ? eventFloor : state.floor;
+  return mapFloorNumberToFootstepTheme(floor);
 }
 
 export function parseBattleRewardModeQuery(search: string): boolean {
@@ -20847,9 +20885,15 @@ export class ExploreScene extends Phaser.Scene {
               playedDefeatStinger = true;
             }
             break;
-          case 'moved':
-            this.audio?.playCue?.('footstep');
+          case 'moved': {
+            const floorTheme = resolveMovedFootstepFloorTheme(state, ev.floor);
+            if (floorTheme === 'standard_lantern') {
+              this.audio?.playCue?.('footstep');
+            } else {
+              this.audio?.playCue?.('footstep', { floorTheme });
+            }
             break;
+          }
           case 'move_blocked':
             this.audio?.playBlockedThudSfx?.({ kind: 'wall' });
             break;

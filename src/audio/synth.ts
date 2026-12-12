@@ -770,6 +770,99 @@ const AMBIENCE_FLOOR_GUQIN_PROFILES: Readonly<
   }),
 });
 
+type NonStandardFootstepFloorTheme = Exclude<AmbienceFloorTheme, 'standard_lantern'>;
+
+interface FootstepFloorProfile {
+  readonly bpHz: number;
+  readonly bpQ: number;
+  readonly noiseAttackSec: number;
+  readonly noiseDecaySec: number;
+  readonly noiseDurationSec: number;
+  readonly noisePeak: number;
+  readonly thudStartHz: number;
+  readonly thudEndHz: number;
+  readonly thudSweepSec: number;
+  readonly thudDecaySec: number;
+  readonly thudStopSec: number;
+  readonly thudPeak: number;
+  readonly chimeHz?: number;
+  readonly chimePeak?: number;
+  readonly chimeAttackSec?: number;
+  readonly chimeDecaySec?: number;
+  readonly chimeStopSec?: number;
+}
+
+/**
+ * Ground-material acoustic texture profiles for 2F–5F `footstep` cues.
+ * 1F (`standard_lantern`) keeps the original 4-band flagstone recipe untouched (zero regression).
+ * Each non-standard floor uses exactly 1 post-envelope static bandpass slot (+4 total).
+ */
+const FOOTSTEP_FLOOR_PROFILES: Readonly<
+  Record<NonStandardFootstepFloorTheme, FootstepFloorProfile>
+> = Object.freeze({
+  stele_mist: Object.freeze({
+    bpHz: 330,
+    bpQ: 1.6,
+    noiseAttackSec: 0.004,
+    noiseDecaySec: 0.044,
+    noiseDurationSec: 0.049,
+    noisePeak: 0.025,
+    thudStartHz: 92,
+    thudEndHz: 54,
+    thudSweepSec: 0.032,
+    thudDecaySec: 0.032,
+    thudStopSec: 0.036,
+    thudPeak: 0.022,
+  }),
+  patrol_lantern: Object.freeze({
+    bpHz: 780,
+    bpQ: 2.8,
+    noiseAttackSec: 0.0025,
+    noiseDecaySec: 0.026,
+    noiseDurationSec: 0.031,
+    noisePeak: 0.026,
+    thudStartHz: 132,
+    thudEndHz: 76,
+    thudSweepSec: 0.02,
+    thudDecaySec: 0.02,
+    thudStopSec: 0.024,
+    thudPeak: 0.02,
+  }),
+  corrode_tide: Object.freeze({
+    bpHz: 960,
+    bpQ: 1.4,
+    noiseAttackSec: 0.005,
+    noiseDecaySec: 0.048,
+    noiseDurationSec: 0.053,
+    noisePeak: 0.026,
+    thudStartHz: 84,
+    thudEndHz: 50,
+    thudSweepSec: 0.034,
+    thudDecaySec: 0.034,
+    thudStopSec: 0.038,
+    thudPeak: 0.019,
+  }),
+  bell_echo: Object.freeze({
+    bpHz: 640,
+    bpQ: 3.4,
+    noiseAttackSec: 0.003,
+    noiseDecaySec: 0.036,
+    noiseDurationSec: 0.041,
+    noisePeak: 0.024,
+    thudStartHz: 118,
+    thudEndHz: 68,
+    thudSweepSec: 0.028,
+    thudDecaySec: 0.028,
+    thudStopSec: 0.032,
+    thudPeak: 0.02,
+    chimeHz: PENTATONIC_D_HZ.D5,
+    chimePeak: 0.0075,
+    chimeAttackSec: 0.004,
+    chimeDecaySec: 0.055,
+    chimeStopSec: 0.06,
+  }),
+});
+
 type EventThrottleKey =
   | 'blocked-thud'
   | 'corrode-tide-surge'
@@ -1906,6 +1999,7 @@ export class NightcodexAudio {
       readonly variant?: 'focus' | 'confirm';
       readonly delaySec?: number;
       readonly reducedStimulus?: boolean;
+      readonly floorTheme?: AmbienceFloorTheme;
     },
   ): boolean {
     if (
@@ -1957,9 +2051,16 @@ export class NightcodexAudio {
 
     try {
       switch (cue) {
-        case 'footstep':
-          this.playFootstep(this.ctx, this.sfxGain, effectiveSec, isCalm);
+        case 'footstep': {
+          const rawFloorTheme = readOwnOptionValue<unknown>(options, 'floorTheme');
+          const footstepFloorTheme: AmbienceFloorTheme =
+            typeof rawFloorTheme === 'string' &&
+            Object.prototype.hasOwnProperty.call(AMBIENCE_FLOOR_THEME_PROFILES, rawFloorTheme)
+              ? normalizeAmbienceFloorTheme(rawFloorTheme)
+              : this.ambienceFloorTheme;
+          this.playFootstep(this.ctx, this.sfxGain, effectiveSec, isCalm, footstepFloorTheme);
           break;
+        }
         case 'ui-click':
           this.playUiClick(this.ctx, this.sfxGain, effectiveSec, variant, isCalm);
           break;
@@ -7557,29 +7658,91 @@ export class NightcodexAudio {
   // Procedural Synthesis Recipes (`docs/ART.md` §8.3 — All 14 Cues)
   // =========================================================================
 
-  /** 1. `footstep`: whisper-quiet flagstone step (BP 420–680Hz, Q=2.2, 35ms) + soft sine core (110→65Hz, 25ms), peak ~0.03 */
+  /** 1. `footstep`: whisper-quiet floor-differentiated step (1F flagstone BP 420–680Hz Q=2.2; 2F–5F material profiles), peak < 0.032 */
   private playFootstep(
     ctx: AudioContext,
     dest: GainNode,
     t: number,
     reducedStimulus = false,
+    floorTheme: AmbienceFloorTheme = 'standard_lantern',
   ): void {
     const pitch = this.nextPitchJitter();
     const effectiveGainScale = reducedStimulus ? CALM_COMBAT_GAIN_SCALE : 1.0;
+    const profile =
+      floorTheme !== 'standard_lantern' &&
+      Object.prototype.hasOwnProperty.call(FOOTSTEP_FLOOR_PROFILES, floorTheme)
+        ? FOOTSTEP_FLOOR_PROFILES[floorTheme]
+        : undefined;
+
+    if (profile === undefined) {
+      this.runTrackedVoice((sources, nodes) => {
+        if (this.whiteNoiseBuffer !== null) {
+          const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.04);
+          sources.push(source);
+          const rawBpCenter = Math.min(680, Math.max(420, (435 + this.rng() * 225) * pitch));
+          // Quantize onto 4 discrete flagstone bands (420 / 505 / 590 / 675Hz) so post-envelope
+          // static bandpass buses can be shared across footsteps with bounded cache cardinality.
+          const quantizedBpCenter = 420 + Math.round(((rawBpCenter - 420) / 260) * 3) * 85;
+          const bp = this.getOrCreateStaticSfxFilter(
+            ctx,
+            dest,
+            'bandpass',
+            quantizedBpCenter,
+            2.2,
+            t,
+            nodes,
+          );
+
+          const noiseGain = ctx.createGain();
+          nodes.push(noiseGain);
+          noiseGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(noiseGain.gain, 0.028 * effectiveGainScale, t + 0.003);
+          expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.035);
+
+          source.connect(noiseGain);
+          noiseGain.connect(bp);
+          source.start(t, offset, 0.04);
+        }
+
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'sine';
+        const footStartHz = clampFilterHz(ctx, 110 * pitch);
+        const footEndHz = clampFilterHz(ctx, 65 * pitch);
+        osc.frequency.value = footStartHz;
+        setParamValue(osc.frequency, footStartHz, t);
+        expRampParam(osc.frequency, footEndHz, t + 0.025);
+
+        const oscGain = ctx.createGain();
+        nodes.push(oscGain);
+        oscGain.gain.value = MIN_EXP_GAIN;
+        setParamValue(oscGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(oscGain.gain, 0.022 * effectiveGainScale, t + 0.003);
+        expRampParam(oscGain.gain, MIN_EXP_GAIN, t + 0.026);
+
+        osc.connect(oscGain);
+        oscGain.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.029);
+      }, false, t);
+      return;
+    }
+
     this.runTrackedVoice((sources, nodes) => {
       if (this.whiteNoiseBuffer !== null) {
-        const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.04);
+        const { source, offset } = this.createNoiseSource(
+          ctx,
+          this.whiteNoiseBuffer,
+          profile.noiseDurationSec,
+        );
         sources.push(source);
-        const rawBpCenter = Math.min(680, Math.max(420, (435 + this.rng() * 225) * pitch));
-        // Quantize onto 4 discrete flagstone bands (420 / 505 / 590 / 675Hz) so post-envelope
-        // static bandpass buses can be shared across footsteps with bounded cache cardinality.
-        const quantizedBpCenter = 420 + Math.round(((rawBpCenter - 420) / 260) * 3) * 85;
         const bp = this.getOrCreateStaticSfxFilter(
           ctx,
           dest,
           'bandpass',
-          quantizedBpCenter,
-          2.2,
+          profile.bpHz,
+          profile.bpQ,
           t,
           nodes,
         );
@@ -7588,34 +7751,70 @@ export class NightcodexAudio {
         nodes.push(noiseGain);
         noiseGain.gain.value = MIN_EXP_GAIN;
         setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(noiseGain.gain, 0.028 * effectiveGainScale, t + 0.003);
-        expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.035);
+        linearRampParam(
+          noiseGain.gain,
+          profile.noisePeak * effectiveGainScale,
+          t + profile.noiseAttackSec,
+        );
+        expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + profile.noiseDecaySec);
 
         source.connect(noiseGain);
         noiseGain.connect(bp);
-        source.start(t, offset, 0.04);
+        source.start(t, offset, profile.noiseDurationSec);
       }
 
       const osc = ctx.createOscillator();
       sources.push(osc);
       osc.type = 'sine';
-      const footStartHz = clampFilterHz(ctx, 110 * pitch);
-      const footEndHz = clampFilterHz(ctx, 65 * pitch);
+      const footStartHz = clampFilterHz(ctx, profile.thudStartHz * pitch);
+      const footEndHz = clampFilterHz(ctx, profile.thudEndHz * pitch);
       osc.frequency.value = footStartHz;
       setParamValue(osc.frequency, footStartHz, t);
-      expRampParam(osc.frequency, footEndHz, t + 0.025);
+      expRampParam(osc.frequency, footEndHz, t + profile.thudSweepSec);
 
       const oscGain = ctx.createGain();
       nodes.push(oscGain);
       oscGain.gain.value = MIN_EXP_GAIN;
       setParamValue(oscGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(oscGain.gain, 0.022 * effectiveGainScale, t + 0.003);
-      expRampParam(oscGain.gain, MIN_EXP_GAIN, t + 0.026);
+      linearRampParam(oscGain.gain, profile.thudPeak * effectiveGainScale, t + 0.003);
+      expRampParam(oscGain.gain, MIN_EXP_GAIN, t + profile.thudDecaySec);
 
       osc.connect(oscGain);
       oscGain.connect(dest);
       osc.start(t);
-      osc.stop(t + 0.029);
+      osc.stop(t + profile.thudStopSec);
+
+      if (
+        !reducedStimulus &&
+        profile.chimeHz !== undefined &&
+        profile.chimePeak !== undefined &&
+        profile.chimeAttackSec !== undefined &&
+        profile.chimeDecaySec !== undefined &&
+        profile.chimeStopSec !== undefined
+      ) {
+        const chimeOsc = ctx.createOscillator();
+        sources.push(chimeOsc);
+        chimeOsc.type = 'sine';
+        const chimeFreq = clampFilterHz(ctx, profile.chimeHz * pitch);
+        chimeOsc.frequency.value = chimeFreq;
+        setParamValue(chimeOsc.frequency, chimeFreq, t);
+
+        const chimeGain = ctx.createGain();
+        nodes.push(chimeGain);
+        chimeGain.gain.value = MIN_EXP_GAIN;
+        setParamValue(chimeGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(
+          chimeGain.gain,
+          profile.chimePeak * effectiveGainScale,
+          t + profile.chimeAttackSec,
+        );
+        expRampParam(chimeGain.gain, MIN_EXP_GAIN, t + profile.chimeDecaySec);
+
+        chimeOsc.connect(chimeGain);
+        chimeGain.connect(dest);
+        chimeOsc.start(t);
+        chimeOsc.stop(t + profile.chimeStopSec);
+      }
     }, false, t);
   }
 
