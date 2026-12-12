@@ -1611,4 +1611,107 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       hud.destroy();
     }
   });
+
+  it('[RedTeam 24b4ea97 P1 #2 & P1 #4] Target/Pact mouseout/focusout survive undefined globalThis.Node without ReferenceError and mixer hotkeys yield when external connected input has activeElement focus', () => {
+    dom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const onOpenCodex = vi.fn();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+      onToggleMute,
+      onOpenCodex,
+    });
+
+    const origNodeDesc = Object.getOwnPropertyDescriptor(globalThis, 'Node');
+    try {
+      const vm = makeBattleVm({ turn: 2 });
+      hud.update(vm);
+
+      const targetInspectBtn = dom.host.findByClass('nc-target-inspect-btn')!;
+      const targetPop = dom.host.findByClass('nc-target-popover')!;
+      const pactWrap = dom.host.findByClass('nc-binding-chance')!;
+      const pactPop = dom.host.findByClass('nc-pact-popover')!;
+      const mixerBtn = dom.host.findByClass('nc-audio-mixer-toggle')!;
+      const mixerPop = dom.host.findByClass('nc-audio-mixer-popover')!;
+
+      // 1. [P1 #2] Remove globalThis.Node -> mouseout/focusout moving into popover MUST NOT throw ReferenceError and MUST stay open
+      Object.defineProperty(globalThis, 'Node', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+
+      targetInspectBtn.dispatch('mouseover');
+      expect(targetPop.hidden).toBe(false);
+      expect(() =>
+        targetInspectBtn.dispatch('mouseout', { relatedTarget: targetPop }),
+      ).not.toThrow();
+      expect(targetPop.hidden, 'targetPopover stays open when pointer moves into popover without global Node').toBe(false);
+
+      targetInspectBtn.dispatch('focusin');
+      expect(() =>
+        targetInspectBtn.dispatch('focusout', { relatedTarget: targetPop }),
+      ).not.toThrow();
+      expect(targetPop.hidden, 'targetPopover stays open when focus moves into popover without global Node').toBe(false);
+      dom.dispatchWindowKeyDown('Escape');
+      expect(targetPop.hidden).toBe(true);
+
+      pactWrap.dispatch('mouseover');
+      expect(pactPop.hidden).toBe(false);
+      expect(() =>
+        pactWrap.dispatch('mouseout', { relatedTarget: pactPop }),
+      ).not.toThrow();
+      expect(pactPop.hidden, 'pactPopover stays open when pointer moves into popover without global Node').toBe(false);
+
+      pactWrap.dispatch('focusin');
+      expect(() =>
+        pactWrap.dispatch('focusout', { relatedTarget: pactPop }),
+      ).not.toThrow();
+      expect(pactPop.hidden, 'pactPopover stays open when focus moves into popover without global Node').toBe(false);
+      dom.dispatchWindowKeyDown('Escape');
+      expect(pactPop.hidden).toBe(true);
+
+      // 2. [P1 #4] Mixer open + external connected <input> is activeElement, event.target is body/hostile -> MUST yield m/c/Escape/Tab
+      mixerBtn.click();
+      expect(mixerPop.hidden).toBe(false);
+      const externalInput = dom.createElement('input');
+      dom.body.appendChild(externalInput);
+      dom.fakeDocument.activeElement = externalInput;
+
+      const mBody = dom.dispatchWindowKeyDown('m', { target: dom.body });
+      const cBody = dom.dispatchWindowKeyDown('c', { target: dom.body });
+      const escBody = dom.dispatchWindowKeyDown('Escape', { target: dom.body });
+      const tabBody = dom.dispatchWindowKeyDown('Tab', { target: dom.body });
+      expect(mBody.defaultPrevented, 'mixer [M] yields to focused external input').toBe(false);
+      expect(cBody.defaultPrevented, 'mixer [C] yields to focused external input').toBe(false);
+      expect(escBody.defaultPrevented, 'mixer [Esc] yields to focused external input').toBe(false);
+      expect(tabBody.defaultPrevented, 'mixer [Tab] yields to focused external input').toBe(false);
+      expect(onToggleMute).not.toHaveBeenCalled();
+      expect(onOpenCodex).not.toHaveBeenCalled();
+      expect(mixerPop.hidden).toBe(false);
+
+      // Sanity: focusing a slider INSIDE mixer still allows Escape / m / Tab
+      const sliderInsideMixer = dom.host.findByClass('nc-audio-mixer-slider')!;
+      dom.fakeDocument.activeElement = sliderInsideMixer;
+      const mInside = dom.dispatchWindowKeyDown('m', { target: sliderInsideMixer });
+      expect(mInside.defaultPrevented, 'mixer [M] works when focus is inside mixer slider').toBe(true);
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+      const escInside = dom.dispatchWindowKeyDown('Escape', { target: sliderInsideMixer });
+      expect(escInside.defaultPrevented, 'mixer [Esc] closes mixer when focus is inside mixer slider').toBe(true);
+      expect(mixerPop.hidden).toBe(true);
+
+      dom.fakeDocument.activeElement = null;
+      externalInput.remove();
+    } finally {
+      if (origNodeDesc !== undefined) {
+        Object.defineProperty(globalThis, 'Node', origNodeDesc);
+      } else {
+        delete (globalThis as { Node?: unknown }).Node;
+      }
+      hud.destroy();
+    }
+  });
 });

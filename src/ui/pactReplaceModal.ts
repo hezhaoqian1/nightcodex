@@ -1575,14 +1575,44 @@ export function mountPactReplaceModal(
     } catch {
       // Ignore restricted/throwing isConnected getter on stubs.
     }
+    // Resolve nearest Element node (handling Text / non-Element targets inside [contenteditable])
+    let cur: unknown = target;
+    let firstElement: unknown = null;
+    let hops = 0;
+    const seen = new Set<unknown>();
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      if (!isNonElementNode(cur)) {
+        firstElement = cur;
+        break;
+      }
+      cur = getNextParent(cur);
+      hops += 1;
+    }
+    const inspectNode = (firstElement ?? target) as {
+      readonly isConnected?: unknown;
+      readonly hidden?: unknown;
+    };
+    if (firstElement !== null && firstElement !== target) {
+      try {
+        if (inspectNode.isConnected === false) {
+          return false;
+        }
+      } catch {
+        // Ignore restricted/throwing isConnected getter on stubs.
+      }
+    }
     try {
-      if (el.hidden === true) {
+      if (inspectNode.hidden === true) {
         return false;
       }
     } catch {
       // Ignore restricted/throwing hidden getter on stubs.
     }
-    if (safeClosest(el, '[hidden]') != null) {
+    if (safeClosest(inspectNode, '[hidden]') != null) {
       return false;
     }
     return true;

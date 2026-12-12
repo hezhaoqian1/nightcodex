@@ -2881,4 +2881,112 @@ describe('Audit b7a7ab7f [P1-3]: shared isVisibleConnectedEditable on event.targ
     hostileEditable.remove();
     pactHostile.destroy();
   });
+
+  it('[RedTeam 24b4ea97 P1 #3 & P2 #5] pactReplaceModal ignores Text nodes inside hidden contenteditable, chronicleModal survives window===null, and dialogLayering survives document===null', () => {
+    activeDom = installFakeDom();
+
+    // 1. [P1 #3] Connected Text node inside <div hidden><div contenteditable="true">hello</div></div>
+    //    and <div contenteditable="true" hidden>hello</div> MUST NOT block PactReplaceModal Escape!
+    const hiddenOuter = new FakeElement('div');
+    hiddenOuter.hidden = true;
+    const ceInner = new FakeElement('div');
+    ceInner.setAttribute('contenteditable', 'true');
+    ceInner.isContentEditable = true;
+    hiddenOuter.appendChild(ceInner);
+    activeDom.host.appendChild(hiddenOuter);
+
+    const textInHiddenOuter = {
+      nodeType: 3,
+      isConnected: true,
+      parentElement: ceInner,
+      parentNode: ceInner,
+    };
+
+    const hiddenSelfCe = new FakeElement('div');
+    hiddenSelfCe.hidden = true;
+    hiddenSelfCe.setAttribute('contenteditable', 'true');
+    hiddenSelfCe.isContentEditable = true;
+    activeDom.host.appendChild(hiddenSelfCe);
+
+    const textInHiddenSelf = {
+      nodeType: 3,
+      isConnected: true,
+      parentElement: hiddenSelfCe,
+      parentNode: hiddenSelfCe,
+    };
+
+    for (const [label, textTarget] of [
+      ['textInHiddenOuter', textInHiddenOuter],
+      ['textInHiddenSelf', textInHiddenSelf],
+    ] as const) {
+      const onCancel = vi.fn();
+      const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+        onCancel,
+      });
+      pact.open(makePactReplaceRequest());
+      const res = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: textTarget as unknown as EventTarget,
+      });
+      expect(res.defaultPrevented, `pact Escape with ${label}`).toBe(true);
+      expect(onCancel, `pact onCancel with ${label}`).toHaveBeenCalledTimes(1);
+      pact.destroy();
+    }
+
+    // 2. [P2 #5a] chronicleModal getComputedStyleSafe MUST NOT throw when globalThis.window === null
+    const chronicle = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    const otherDlg = new FakeElement('div');
+    otherDlg.setAttribute('role', 'dialog');
+    activeDom.host.appendChild(otherDlg);
+    const summary = summarizeMetaChronicle(createDefaultMetaProgress());
+    chronicle.open(summary);
+
+    const origWin = globalThis.window;
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: null,
+      });
+      expect(() =>
+        activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' }),
+      ).not.toThrow();
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: origWin,
+      });
+      chronicle.destroy();
+    }
+
+    // 3. [P2 #5b] dialogLayering.hasHigherVisibleDialog MUST NOT throw when globalThis.document === null
+    const dlgA = new FakeElement('div');
+    dlgA.setAttribute('role', 'dialog');
+    activeDom.host.appendChild(dlgA);
+    const origDoc = globalThis.document;
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: null,
+      });
+      expect(() =>
+        hasHigherVisibleDialog(
+          dlgA as unknown as HTMLElement,
+          activeDom!.host as unknown as ParentNode,
+        ),
+      ).not.toThrow();
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: origDoc,
+      });
+    }
+  });
 });

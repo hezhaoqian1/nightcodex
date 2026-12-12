@@ -133,10 +133,11 @@ export function hasHigherVisibleDialog(
   if (hasVisibleDialogAfterSelf(container, selfDialog)) {
     return true;
   }
-  if (typeof document !== 'undefined' && hasVisibleDialogAfterSelf(document, selfDialog)) {
+  const hasDoc = typeof document !== 'undefined' && document !== null;
+  if (hasDoc && hasVisibleDialogAfterSelf(document, selfDialog)) {
     return true;
   }
-  const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+  const active = hasDoc ? (document.activeElement ?? null) : null;
   if (active !== null && typeof (active as Element).closest === 'function') {
     const activeDialog = (active as Element).closest('[role="dialog"]') as HTMLElement | null;
     if (activeDialog !== null && activeDialog !== selfDialog && isDialogElementVisible(activeDialog)) {
@@ -153,9 +154,7 @@ export function hasHigherVisibleDialog(
       }
       const order =
         isOtherDialogStrictlyAfterSelf(container, selfDialog, activeDialog) ??
-        (typeof document !== 'undefined'
-          ? isOtherDialogStrictlyAfterSelf(document, selfDialog, activeDialog)
-          : null);
+        (hasDoc ? isOtherDialogStrictlyAfterSelf(document, selfDialog, activeDialog) : null);
       if (order === false) {
         return false;
       }

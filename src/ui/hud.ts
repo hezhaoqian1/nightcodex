@@ -10150,11 +10150,17 @@ export function mountHud(
   };
 
   const onBattleLogClick = (): void => {
-    battleLogBtn.blur();
+    if (destroyed) {
+      return;
+    }
+    blurSafe(battleLogBtn);
     toggleBattleLogDrawer();
   };
 
   const onTargetInspectClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     clearTargetInspectorHoverCloseTimer();
     if (
       bindingBar.hidden ||
@@ -10162,7 +10168,7 @@ export function mountHud(
       targetInspectBtn.hidden
     ) {
       closeTargetPopover();
-      targetInspectBtn.blur();
+      blurSafe(targetInspectBtn);
       return;
     }
     if (targetInspectorPinned) {
@@ -10173,10 +10179,13 @@ export function mountHud(
       targetInspectorPinned = true;
     }
     syncTargetPopover();
-    targetInspectBtn.blur();
+    blurSafe(targetInspectBtn);
   };
 
   const onTargetInspectPointerOver = (): void => {
+    if (destroyed) {
+      return;
+    }
     clearTargetInspectorHoverCloseTimer();
     if (
       bindingBar.hidden ||
@@ -10190,6 +10199,9 @@ export function mountHud(
   };
 
   const onTargetPopoverPointerOver = (): void => {
+    if (destroyed) {
+      return;
+    }
     clearTargetInspectorHoverCloseTimer();
     if (
       bindingBar.hidden ||
@@ -10203,10 +10215,13 @@ export function mountHud(
   };
 
   const onTargetInspectPointerOut = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
-      related instanceof Node &&
-      (targetInspectBtn.contains(related) || targetPopover.contains(related))
+      isTargetContainedIn(targetInspectBtn, related) ||
+      isTargetContainedIn(targetPopover, related)
     ) {
       clearTargetInspectorHoverCloseTimer();
       return;
@@ -10222,12 +10237,18 @@ export function mountHud(
     clearTargetInspectorHoverCloseTimer();
     targetInspectorHoverCloseTimer = globalThis.setTimeout(() => {
       targetInspectorHoverCloseTimer = null;
+      if (destroyed) {
+        return;
+      }
       targetInspectorHovered = false;
       syncTargetPopover();
     }, TARGET_INSPECTOR_HOVER_CLOSE_MS);
   };
 
   const onTargetInspectFocusIn = (): void => {
+    if (destroyed) {
+      return;
+    }
     if (targetInspectorHoverCloseTimer !== null) {
       clearTargetInspectorHoverCloseTimer();
       targetInspectorHovered = false;
@@ -10244,10 +10265,13 @@ export function mountHud(
   };
 
   const onTargetInspectFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
-      related instanceof Node &&
-      (targetInspectBtn.contains(related) || targetPopover.contains(related))
+      isTargetContainedIn(targetInspectBtn, related) ||
+      isTargetContainedIn(targetPopover, related)
     ) {
       return;
     }
@@ -10256,6 +10280,9 @@ export function mountHud(
   };
 
   const onPactTriggerPointerOver = (): void => {
+    if (destroyed) {
+      return;
+    }
     clearPactPopoverHoverCloseTimer();
     if (!canShowPactPopover()) {
       return;
@@ -10265,6 +10292,9 @@ export function mountHud(
   };
 
   const onPactPopoverPointerOver = (): void => {
+    if (destroyed) {
+      return;
+    }
     clearPactPopoverHoverCloseTimer();
     if (!canShowPactPopover() || pactPopover.hidden) {
       return;
@@ -10273,12 +10303,14 @@ export function mountHud(
   };
 
   const onPactTriggerPointerOut = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
-      related instanceof Node &&
-      (pactSlot.contains(related) ||
-        bindingChanceWrap.contains(related) ||
-        pactPopover.contains(related))
+      isTargetContainedIn(pactSlot, related) ||
+      isTargetContainedIn(bindingChanceWrap, related) ||
+      isTargetContainedIn(pactPopover, related)
     ) {
       clearPactPopoverHoverCloseTimer();
       return;
@@ -10289,12 +10321,18 @@ export function mountHud(
     clearPactPopoverHoverCloseTimer();
     pactPopoverHoverCloseTimer = globalThis.setTimeout(() => {
       pactPopoverHoverCloseTimer = null;
+      if (destroyed) {
+        return;
+      }
       pactPopoverHovered = false;
       syncPactPopover();
     }, TARGET_INSPECTOR_HOVER_CLOSE_MS);
   };
 
   const onPactTriggerFocusIn = (): void => {
+    if (destroyed) {
+      return;
+    }
     if (pactPopoverHoverCloseTimer !== null) {
       clearPactPopoverHoverCloseTimer();
       pactPopoverHovered = false;
@@ -10307,12 +10345,14 @@ export function mountHud(
   };
 
   const onPactTriggerFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
-      related instanceof Node &&
-      (pactSlot.contains(related) ||
-        bindingChanceWrap.contains(related) ||
-        pactPopover.contains(related))
+      isTargetContainedIn(pactSlot, related) ||
+      isTargetContainedIn(bindingChanceWrap, related) ||
+      isTargetContainedIn(pactPopover, related)
     ) {
       return;
     }
@@ -10436,25 +10476,31 @@ export function mountHud(
       }
       return cachedOtherDialogOpen;
     };
+    const activeEl = getActiveElementSafe();
+    const targetInMixer = mixerOpen && isTargetContainedIn(mixerPopover, event.target);
+    const activeInMixer = mixerOpen && isTargetContainedIn(mixerPopover, activeEl);
+    const targetExternalEditable = !targetInMixer && isVisibleConnectedEditable(event.target);
+    const activeExternalEditable = !activeInMixer && isVisibleConnectedEditable(activeEl);
     if (
       mixerOpen &&
       (event.key === 'Tab' || event.code === 'Tab') &&
+      !targetExternalEditable &&
+      !activeExternalEditable &&
       !isOtherDialogOpen() &&
       handlers?.isGlobalHotkeyBlocked?.('m') !== true
     ) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      const docActive = getActiveElementSafe();
       const docIdx =
-        docActive !== null ? mixerFocusables.indexOf(docActive as HTMLElement) : -1;
+        activeEl !== null ? mixerFocusables.indexOf(activeEl as HTMLElement) : -1;
       const curIdx =
         docIdx >= 0
           ? docIdx
           : event.target != null
             ? mixerFocusables.indexOf(event.target as HTMLElement)
             : -1;
-      const activeEl = curIdx >= 0 ? mixerFocusables[curIdx] : null;
+      const curMixerEl = curIdx >= 0 ? mixerFocusables[curIdx] : null;
       const count = mixerFocusables.length;
       const nextIdx = event.shiftKey
         ? curIdx <= 0
@@ -10465,7 +10511,7 @@ export function mountHud(
           : curIdx + 1;
       const nextTarget = mixerFocusables[nextIdx];
       if (focusSafe(nextTarget)) {
-        if (count > 1 || nextTarget !== activeEl) {
+        if (count > 1 || nextTarget !== curMixerEl) {
           handlers?.onUiSound?.('focus');
         }
       }
@@ -10478,23 +10524,18 @@ export function mountHud(
     if (
       mixerOpen &&
       (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c') &&
+      !targetExternalEditable &&
+      !activeExternalEditable &&
       !isOtherDialogOpen()
     ) {
-      const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
-      if (
-        event.key === 'Escape' &&
-        (!isVisibleConnectedEditable(event.target) || targetInMixer)
-      ) {
+      if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         setMixerOpen(false, { playSound: true, restoreFocus: true });
         return;
       }
-      if (
-        (targetInMixer || !isVisibleConnectedEditable(event.target)) &&
-        keyLower === 'm'
-      ) {
+      if (keyLower === 'm') {
         if (handlers?.isGlobalHotkeyBlocked?.('m') === true) {
           return;
         }
@@ -10504,10 +10545,7 @@ export function mountHud(
         handlers?.onToggleMute?.();
         return;
       }
-      if (
-        (targetInMixer || !isVisibleConnectedEditable(event.target)) &&
-        keyLower === 'c'
-      ) {
+      if (keyLower === 'c') {
         if (handlers?.isGlobalHotkeyBlocked?.('c') === true) {
           return;
         }
@@ -10519,7 +10557,6 @@ export function mountHud(
         return;
       }
     }
-    const activeEl = getActiveElementSafe();
     if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
       return;
     }

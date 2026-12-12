@@ -5574,6 +5574,108 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
     ).toBeLessThanOrEqual(30);
     expect(postUnitFlash?.ageMs).toBe(-180);
 
+    // [RedTeam 24b4ea97 P1 #1]: when heavy@200 + heavy@225 (same beat, coalesces with flashAllowed=true ->
+    // unsuppressed -225ms choreography & #FFF6DF particles) is pulled forward by <=30ms to 180ms (else branch),
+    // the trailing -225ms strike_arc/cast_sigil/element_projectile/element_residue & #FFF6DF particles left 45ms
+    // behind -180ms MUST be suppressed (0 #FFF6DF strobe paints at t=226ms!).
+    const choreoDir = new BattleVfxDirector();
+    choreoDir.trigger(
+      makeEvent({ id: 'rt24_h200', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 42 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 200 },
+    );
+    choreoDir.trigger(
+      makeEvent({ id: 'rt24_h225', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 44, effectiveness: 'advantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0], targetPos: foe1Pos, element: 'fire', skillTier: 'heavy', delayMs: 225 },
+    );
+    const cInt = getInternals(choreoDir);
+    const preTrailingChoreo = cInt.stageEffects.filter(
+      (e) =>
+        e.ageMs === -225 &&
+        (e.kind === 'strike_arc' ||
+          e.kind === 'cast_sigil' ||
+          e.kind === 'element_projectile' ||
+          e.kind === 'element_residue'),
+    );
+    expect(preTrailingChoreo.length, 'heavy fire hit @ 225ms emits unsuppressed choreography').toBeGreaterThan(0);
+    expect(preTrailingChoreo.some((fx) => fx.suppressCoreFlare === false)).toBe(true);
+
+    choreoDir.trigger(
+      makeEvent({ id: 'rt24_sb180', kind: 'shield_break', sourceId: 'ally_C', targetId: 'foe_1', value: null }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe1Pos, element: 'metal', delayMs: 180 },
+    );
+    for (const fx of preTrailingChoreo) {
+      expect(
+        fx.suppressCoreFlare,
+        `trailing -225ms ${fx.kind} left 45ms behind pulled-forward -180ms beat MUST be suppressed`,
+      ).toBe(true);
+    }
+    const trailingIvoryParticles = cInt.particles.filter(
+      (p) => p.active && p.ageMs === -225 && p.color.toUpperCase() === '#FFF6DF',
+    );
+    expect(
+      trailingIvoryParticles.length,
+      'trailing -225ms particles MUST NOT retain #FFF6DF warm-ivory glow',
+    ).toBe(0);
+    // Isolate only the suppressed -225ms beat (removing the valid -180/-200ms beat effects/particles)
+    // and step via 25ms ticks to t=250ms: Canvas2D draw() MUST emit 0 #FFF6DF paints from the suppressed -225ms beat!
+    for (let i = cInt.stageEffects.length - 1; i >= 0; i--) {
+      if (cInt.stageEffects[i]!.ageMs !== -225) {
+        cInt.stageEffects.splice(i, 1);
+      }
+    }
+    for (const p of cInt.particles) {
+      if (p.active && p.ageMs !== -225) {
+        (p as { active: boolean }).active = false;
+      }
+    }
+    for (let step = 0; step < 10; step++) {
+      choreoDir.update(0.025);
+    }
+    const rec250 = createRecorder();
+    choreoDir.draw(rec250.ctx, 1280, 720);
+    const ivoryAt250 = rec250.paints.filter((p) => p.style.toUpperCase().includes('FFF6DF'));
+    expect(
+      ivoryAt250.length,
+      'suppressed -225ms beat MUST emit 0 #FFF6DF warm-ivory paints on Canvas2D draw()',
+    ).toBe(0);
+
+    // Direct <=30ms else-branch guard: when impact_flash@200 has no prior merged history (enters else branch on 200->180)
+    // and an unsuppressed trailing strike_arc + #FFF6DF particle sit at -225ms (45ms behind -180ms),
+    // the else branch MUST suppress BOTH the trailing choreography and the #FFF6DF particle.
+    const elseDir = new BattleVfxDirector();
+    elseDir.trigger(
+      makeEvent({ id: 'rt24_e200', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 42 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 200 },
+    );
+    const eInt = getInternals(elseDir);
+    const baseStrike = eInt.stageEffects.find((e) => e.kind === 'strike_arc' && e.targetId === 'foe_1')!;
+    expect(baseStrike).toBeDefined();
+    // Clone an unsuppressed trailing strike_arc & #FFF6DF particle at -225ms without touching oldestUnsyncedAgeMs
+    eInt.stageEffects.push({ ...baseStrike, ageMs: -225, suppressCoreFlare: false });
+    const baseParticle = eInt.particles.find((p) => p.active && p.ageMs === -200);
+    if (baseParticle !== undefined) {
+      const freeSlot = eInt.particles.find((p) => !p.active);
+      if (freeSlot !== undefined) {
+        Object.assign(freeSlot, { ...baseParticle, active: true, ageMs: -225, color: '#FFF6DF' });
+      }
+    }
+    elseDir.trigger(
+      makeEvent({ id: 'rt24_e180', kind: 'shield_break', sourceId: 'ally_C', targetId: 'foe_1', value: null }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe1Pos, element: 'metal', delayMs: 180 },
+    );
+    const trailingElseStrike = eInt.stageEffects.find((e) => e.kind === 'strike_arc' && e.ageMs === -225);
+    expect(
+      trailingElseStrike?.suppressCoreFlare,
+      '<=30ms else branch MUST suppress trailing -225ms strike_arc left 45ms behind -180ms',
+    ).toBe(true);
+    const trailingElseIvory = eInt.particles.filter(
+      (p) => p.active && p.ageMs === -225 && p.color.toUpperCase() === '#FFF6DF',
+    );
+    expect(
+      trailingElseIvory.length,
+      '<=30ms else branch MUST strip #FFF6DF from trailing -225ms impact particles',
+    ).toBe(0);
+
     // 2. hit@200 + level_up@225 + hit@180 (delta=20ms <= 30ms):
     //    level_up left 45ms behind pulled-forward -180ms impact_flash MUST be suppressed with 0 #FFF6DF paints.
     const lvDir = new BattleVfxDirector();

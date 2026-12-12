@@ -25,6 +25,7 @@ import {
   type MetaChronicleSummary,
   type RunChronicleEntry,
 } from '../save/chronicle';
+import { isVisibleConnectedEditable } from './dialogLayering';
 
 export type ChronicleImportCallbackResult =
   | { readonly ok: true; readonly mode: MetaBackupImportMode }
@@ -463,59 +464,6 @@ function buildChronicleSignature(
   return parts.join(SIG_FIELD);
 }
 
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (target === null || typeof target !== 'object') {
-    return false;
-  }
-  const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
-  try {
-    if (el.isContentEditable === true) {
-      return true;
-    }
-  } catch {
-    // Ignore restricted/throwing isContentEditable getter and continue checking tagName.
-  }
-  try {
-    const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-  } catch {
-    return false;
-  }
-}
-
-function isVisibleEditableTarget(target: unknown): boolean {
-  if (!isEditableEventTarget(target as EventTarget | null)) {
-    return false;
-  }
-  const el = target as {
-    readonly isConnected?: unknown;
-    readonly hidden?: unknown;
-    readonly closest?: (selector: string) => unknown;
-  };
-  try {
-    if (el.isConnected === false) {
-      return false;
-    }
-  } catch {
-    // Ignore restricted/throwing isConnected getter on stubs.
-  }
-  try {
-    if (el.hidden === true) {
-      return false;
-    }
-  } catch {
-    // Ignore restricted/throwing hidden getter on stubs.
-  }
-  try {
-    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
-      return false;
-    }
-  } catch {
-    // Ignore restricted/throwing closest() on stubs.
-  }
-  return true;
-}
-
 export function mountChronicleModal(
   container: HTMLElement,
   callbacks: ChronicleModalCallbacks,
@@ -545,7 +493,7 @@ export function mountChronicleModal(
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
-    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    if (typeof window === 'undefined' || window === null || typeof window.getComputedStyle !== 'function') {
       return null;
     }
     try {
@@ -1655,8 +1603,8 @@ export function mountChronicleModal(
         return;
       }
       if (
-        isVisibleEditableTarget(event.target) ||
-        isVisibleEditableTarget(active)
+        isVisibleConnectedEditable(event.target) ||
+        isVisibleConnectedEditable(active)
       ) {
         return;
       }
