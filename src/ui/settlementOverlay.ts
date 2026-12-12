@@ -569,6 +569,20 @@ export function mountSettlementOverlay(
     return normalized === 'hidden' || normalized === 'collapse';
   };
 
+  const getComputedStyleCached = (
+    el: unknown,
+    styleCache?: Map<unknown, CSSStyleDeclaration | null>,
+  ): CSSStyleDeclaration | null => {
+    if (styleCache !== undefined && styleCache.has(el)) {
+      return styleCache.get(el) ?? null;
+    }
+    const computed = getComputedStyleSafe(el);
+    if (styleCache !== undefined) {
+      styleCache.set(el, computed);
+    }
+    return computed;
+  };
+
   const isNodeDetached = (el: unknown): boolean => {
     try {
       if ((el as { readonly isConnected?: unknown }).isConnected !== false) {
@@ -604,7 +618,10 @@ export function mountSettlementOverlay(
     return true;
   };
 
-  const isElementVisible = (el: unknown): boolean => {
+  const isElementVisible = (
+    el: unknown,
+    styleCache?: Map<unknown, CSSStyleDeclaration | null>,
+  ): boolean => {
     try {
       if (isNonElementNode(el) || isNodeDetached(el)) {
         return false;
@@ -620,6 +637,8 @@ export function mountSettlementOverlay(
       let cur: unknown = el;
       let depth = 0;
       const seen = new Set<unknown>();
+      const chain: unknown[] = [];
+      // Pass 1 (pure DOM / inline styles): reject hidden backdrops/ancestors without calling getComputedStyle
       while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
         if (isNonElementNode(cur) || seen.has(cur)) {
           break;
@@ -664,7 +683,12 @@ export function mountSettlementOverlay(
         ) {
           return false;
         }
-        const computed = getComputedStyleSafe(cur);
+        chain.push(cur);
+        cur = getNextParent(cur);
+      }
+      // Pass 2 (computed styles): only consult getComputedStyle when no ancestor is DOM/inline-hidden
+      for (let i = 0; i < chain.length; i += 1) {
+        const computed = getComputedStyleCached(chain[i], styleCache);
         if (
           computed !== null &&
           (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
@@ -672,7 +696,6 @@ export function mountSettlementOverlay(
         ) {
           return false;
         }
-        cur = getNextParent(cur);
       }
       return true;
     } catch {
@@ -695,7 +718,11 @@ export function mountSettlementOverlay(
     return null;
   };
 
-  const getEffectiveZIndex = (el: unknown, stopBoundary: unknown): number | null => {
+  const getEffectiveZIndex = (
+    el: unknown,
+    stopBoundary: unknown,
+    styleCache?: Map<unknown, CSSStyleDeclaration | null>,
+  ): number | null => {
     try {
       let cur: unknown = el;
       let depth = 0;
@@ -719,7 +746,7 @@ export function mountSettlementOverlay(
         }
         let parsed = parseEffectiveZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
         if (parsed === null) {
-          const computed = getComputedStyleSafe(cur);
+          const computed = getComputedStyleCached(cur, styleCache);
           if (computed !== null) {
             parsed = parseEffectiveZIndex(readStylePropSafe(computed, 'zIndex'));
           }
@@ -773,6 +800,7 @@ export function mountSettlementOverlay(
 
   function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
     try {
+      const styleCache = new Map<unknown, CSSStyleDeclaration | null>();
       const active = getActiveElementSafe();
       let activeDialog: HTMLElement | null = null;
       if (active !== null && typeof active === 'object') {
@@ -794,8 +822,8 @@ export function mountSettlementOverlay(
       ): { readonly selfZ: number; readonly otherZ: number } => {
         const stopBoundary = findLowestCommonAncestor(card, other) ?? fallbackBoundary;
         return {
-          selfZ: getEffectiveZIndex(card, stopBoundary) ?? 0,
-          otherZ: getEffectiveZIndex(other, stopBoundary) ?? 0,
+          selfZ: getEffectiveZIndex(card, stopBoundary, styleCache) ?? 0,
+          otherZ: getEffectiveZIndex(other, stopBoundary, styleCache) ?? 0,
         };
       };
 
@@ -876,7 +904,7 @@ export function mountSettlementOverlay(
       if (scan !== null && scan.foundSelf) {
         for (let i = 0; i < scan.snapshot.length; i += 1) {
           const dlg = scan.snapshot[i];
-          if (!dlg || dlg === card || !isElementVisible(dlg)) {
+          if (!dlg || dlg === card || !isElementVisible(dlg, styleCache)) {
             continue;
           }
           const { selfZ, otherZ } = compareAgainstDialog(dlg, scan.boundary);
@@ -888,7 +916,7 @@ export function mountSettlementOverlay(
           activeDialog !== null &&
           activeDialog !== card &&
           scan.activeDialogIdx < 0 &&
-          isElementVisible(activeDialog)
+          isElementVisible(activeDialog, styleCache)
         ) {
           const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
           return allowSameZEarlierActive ? otherZ >= selfZ : otherZ > selfZ;
@@ -896,7 +924,11 @@ export function mountSettlementOverlay(
         return false;
       }
 
-      if (activeDialog !== null && activeDialog !== card && isElementVisible(activeDialog)) {
+      if (
+        activeDialog !== null &&
+        activeDialog !== card &&
+        isElementVisible(activeDialog, styleCache)
+      ) {
         const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
         return allowSameZEarlierActive ? otherZ >= selfZ : otherZ > selfZ;
       }
@@ -1117,6 +1149,9 @@ export function mountSettlementOverlay(
     }
 
     openState = true;
+    // Pure pre-write read: inspect sibling dialogs BEFORE any settlement DOM mutation or
+    // backdrop.hidden toggle so defeat/victory mount never triggers Write -> Sync-Read FSL.
+    const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
 
     const safeCodex =
       codex != null && typeof codex === 'object' && !Array.isArray(codex) ? codex : null;
@@ -1642,7 +1677,7 @@ export function mountSettlementOverlay(
       backdrop.hidden = false;
     }
 
-    if (!wasOpen && openState && !hasHigherOpenDialog(false)) {
+    if (!wasOpen && openState && !higherOpenOnEnter) {
       if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
         focusElementSafely(baseCampBtn);
       } else if (!restartBtn.disabled) {
