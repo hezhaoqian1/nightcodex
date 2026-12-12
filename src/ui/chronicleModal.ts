@@ -107,6 +107,25 @@ const ONBOARDING_STEP_ACTION_TIPS: Readonly<Record<OnboardingFunnelStepId, strin
 );
 const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
 const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
+const CLOSE_BTN_TOOLTIP = '关闭夜行志与跨设备备份，返回当前界面 [Esc]';
+const BACKUP_INPUT_TOOLTIP_LIVE =
+  '显示生成的 NC1 跨设备备份码，或在此粘贴其他设备导出的 NC1 备份码进行合并/覆盖导入（按 Esc 退出输入焦点）。';
+const BACKUP_INPUT_TOOLTIP_PREVIEW =
+  '预览模式已锁定备份码输入框，切换正式存档后可导出或粘贴 NC1 跨设备备份码。';
+const EXPORT_BTN_TOOLTIP_LIVE =
+  '生成并尝试复制当前正式存档的 NC1 跨设备备份码（含兽谱、解锁、难度专精与近 10 局夜行录，纯本地校验）。';
+const EXPORT_BTN_TOOLTIP_PREVIEW =
+  '预览模式已禁用导出；切换正式存档后可生成带校验的 NC1 跨设备备份码。';
+const EXPORT_BTN_TOOLTIP_UNAVAILABLE = '当前未接入跨设备备份导出功能。';
+const IMPORT_MERGE_BTN_TOOLTIP_LIVE =
+  '安全合并导入：保留本地已有兽谱、解锁与更高专精记录，仅补入备份码中的新增进度，不会清空当前存档。';
+const IMPORT_MERGE_BTN_TOOLTIP_PREVIEW =
+  '预览模式已禁用导入；切换正式存档后可粘贴 NC1 备份码安全合并进度。';
+const IMPORT_REPLACE_BTN_TOOLTIP_LIVE =
+  '完全覆盖导入：以粘贴的 NC1 备份码完整替换当前本地档案（会覆写本地进度，覆盖前建议先导出备份）。';
+const IMPORT_REPLACE_BTN_TOOLTIP_PREVIEW =
+  '预览模式已禁用导入；切换正式存档后可粘贴 NC1 备份码覆盖当前档案。';
+const IMPORT_BTN_TOOLTIP_UNAVAILABLE = '当前未接入跨设备备份导入功能。';
 
 interface NormalizedOnboardingFunnel {
   readonly safeReached: number;
@@ -685,6 +704,12 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
+function safeSetAttr(el: HTMLElement, name: string, value: string): void {
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
 function safeToggleClass(el: HTMLElement, token: string, force: boolean): void {
   if (!token) {
     return;
@@ -752,9 +777,9 @@ export function mountChronicleModal(
 
   const titleId = `nc-chronicle-title-${nextChronicleTitleId++}`;
   const dialog = createEl('section', 'nc-chronicle-card nc-panel-frame');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(dialog, 'role', 'dialog');
+  safeSetAttr(dialog, 'aria-modal', 'true');
+  safeSetAttr(dialog, 'aria-labelledby', titleId);
   dialog.tabIndex = -1;
 
   // 1. Header
@@ -769,7 +794,8 @@ export function mountChronicleModal(
   const closeBtn = createEl('button', 'nc-btn nc-chronicle-close-btn', '[Esc] 关闭');
   closeBtn.type = 'button';
   closeBtn.dataset.action = 'close';
-  closeBtn.setAttribute('aria-label', '关闭夜行志与跨设备备份');
+  closeBtn.title = CLOSE_BTN_TOOLTIP;
+  safeSetAttr(closeBtn, 'aria-label', '关闭夜行志与跨设备备份');
 
   header.appendChild(titleGroup);
   header.appendChild(closeBtn);
@@ -777,7 +803,7 @@ export function mountChronicleModal(
 
   // 2. Overview Strip (4 compact metric tiles)
   const overviewEl = createEl('section', 'nc-chronicle-overview');
-  overviewEl.setAttribute('aria-label', '跨局总览');
+  safeSetAttr(overviewEl, 'aria-label', '跨局总览');
 
   const buildOverviewTile = (
     labelText: string,
@@ -805,7 +831,7 @@ export function mountChronicleModal(
 
   // 2b. Optional First-Night 14-Step Onboarding Progress Strip (hidden unless provided)
   const onboardingSection = createEl('section', 'nc-chronicle-onboarding');
-  onboardingSection.setAttribute('aria-label', '初夜上手进度');
+  safeSetAttr(onboardingSection, 'aria-label', '初夜上手进度');
   onboardingSection.hidden = true;
 
   const onboardingHead = createEl('div', 'nc-chronicle-onboarding-head');
@@ -815,11 +841,11 @@ export function mountChronicleModal(
   onboardingHead.appendChild(onboardingCountEl);
 
   const onboardingTrackEl = createEl('div', 'nc-chronicle-onboarding-track');
-  onboardingTrackEl.setAttribute('role', 'progressbar');
-  onboardingTrackEl.setAttribute('aria-label', '初夜上手进度');
-  onboardingTrackEl.setAttribute('aria-valuemin', '0');
-  onboardingTrackEl.setAttribute('aria-valuemax', '14');
-  onboardingTrackEl.setAttribute('aria-valuenow', '0');
+  safeSetAttr(onboardingTrackEl, 'role', 'progressbar');
+  safeSetAttr(onboardingTrackEl, 'aria-label', '初夜上手进度');
+  safeSetAttr(onboardingTrackEl, 'aria-valuemin', '0');
+  safeSetAttr(onboardingTrackEl, 'aria-valuemax', '14');
+  safeSetAttr(onboardingTrackEl, 'aria-valuenow', '0');
   const onboardingFillEl = createEl('div', 'nc-chronicle-onboarding-fill');
   onboardingFillEl.style.width = '0%';
   onboardingTrackEl.appendChild(onboardingFillEl);
@@ -836,7 +862,7 @@ export function mountChronicleModal(
 
   // 3. Difficulty Mastery (3 equal cards)
   const diffSection = createEl('section', 'nc-chronicle-section');
-  diffSection.setAttribute('aria-label', '难度专精');
+  safeSetAttr(diffSection, 'aria-label', '难度专精');
   const diffSectionHead = createEl('div', 'nc-chronicle-section-head');
   diffSectionHead.appendChild(createEl('h3', 'nc-chronicle-section-title', '难度专精'));
   const diffCountEl = createEl('span', 'nc-chronicle-section-meta nc-num', '0/3 已通关');
@@ -848,7 +874,7 @@ export function mountChronicleModal(
 
   // 4a. Recent 10 Runs Ledger
   const ledgerSection = createEl('section', 'nc-chronicle-section nc-chronicle-ledger-section');
-  ledgerSection.setAttribute('aria-label', '近期夜行记录');
+  safeSetAttr(ledgerSection, 'aria-label', '近期夜行记录');
   const ledgerHead = createEl('div', 'nc-chronicle-section-head');
   ledgerHead.appendChild(createEl('h3', 'nc-chronicle-section-title', '近期夜行录'));
   const ledgerCountEl = createEl('span', 'nc-chronicle-section-meta nc-num', '近 0 / 10 局');
@@ -860,7 +886,7 @@ export function mountChronicleModal(
 
   // 4b. Portable Backup (NC1-...) Panel
   const backupSection = createEl('section', 'nc-chronicle-section nc-chronicle-backup');
-  backupSection.setAttribute('aria-label', '跨设备存档备份');
+  safeSetAttr(backupSection, 'aria-label', '跨设备存档备份');
   const backupHead = createEl('div', 'nc-chronicle-section-head');
   backupHead.appendChild(createEl('h3', 'nc-chronicle-section-title', '跨设备备份码（NC1）'));
   backupHead.appendChild(createEl('span', 'nc-chronicle-section-meta', '防篡改校验 · 本地导入导出'));
@@ -877,9 +903,9 @@ export function mountChronicleModal(
   const backupInput = createEl('textarea', 'nc-chronicle-backup-input nc-num');
   backupInput.rows = 2;
   backupInput.placeholder = BACKUP_PLACEHOLDER_LIVE;
-  backupInput.setAttribute('aria-label', '跨设备备份码输入框');
-  backupInput.setAttribute('spellcheck', 'false');
-  backupInput.setAttribute('autocomplete', 'off');
+  safeSetAttr(backupInput, 'aria-label', '跨设备备份码输入框');
+  safeSetAttr(backupInput, 'spellcheck', 'false');
+  safeSetAttr(backupInput, 'autocomplete', 'off');
   backupSection.appendChild(backupInput);
 
   const backupActions = createEl('div', 'nc-chronicle-backup-actions');
@@ -917,8 +943,8 @@ export function mountChronicleModal(
     'nc-chronicle-backup-status nc-chronicle-backup-status--idle',
     '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
   );
-  backupStatusEl.setAttribute('role', 'status');
-  backupStatusEl.setAttribute('aria-live', 'polite');
+  safeSetAttr(backupStatusEl, 'role', 'status');
+  safeSetAttr(backupStatusEl, 'aria-live', 'polite');
   backupSection.appendChild(backupStatusEl);
 
   dialog.appendChild(backupSection);
@@ -941,22 +967,50 @@ export function mountChronicleModal(
       return;
     }
     lastBackupControlsPreview = isPreview;
+    const hasExport = callbacks.onExportBackup !== undefined;
+    const hasImport = callbacks.onImportBackup !== undefined;
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
     safeToggleClass(backupSection, 'nc-chronicle-backup--preview-locked', isPreview);
     backupInput.disabled = isPreview;
     backupInput.readOnly = isPreview;
     if (isPreview) {
-      backupInput.setAttribute('aria-disabled', 'true');
+      safeSetAttr(backupInput, 'aria-disabled', 'true');
     } else if (typeof backupInput.removeAttribute === 'function') {
       backupInput.removeAttribute('aria-disabled');
     } else {
-      backupInput.setAttribute('aria-disabled', 'false');
+      safeSetAttr(backupInput, 'aria-disabled', 'false');
     }
     backupInput.placeholder = isPreview ? BACKUP_PLACEHOLDER_PREVIEW : BACKUP_PLACEHOLDER_LIVE;
-    exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
-    importMergeBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
-    importReplaceBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
+    backupInput.title = isPreview ? BACKUP_INPUT_TOOLTIP_PREVIEW : BACKUP_INPUT_TOOLTIP_LIVE;
+
+    const exportTooltip = isPreview
+      ? EXPORT_BTN_TOOLTIP_PREVIEW
+      : !hasExport
+        ? EXPORT_BTN_TOOLTIP_UNAVAILABLE
+        : EXPORT_BTN_TOOLTIP_LIVE;
+    const importMergeTooltip = isPreview
+      ? IMPORT_MERGE_BTN_TOOLTIP_PREVIEW
+      : !hasImport
+        ? IMPORT_BTN_TOOLTIP_UNAVAILABLE
+        : IMPORT_MERGE_BTN_TOOLTIP_LIVE;
+    const importReplaceTooltip = isPreview
+      ? IMPORT_REPLACE_BTN_TOOLTIP_PREVIEW
+      : !hasImport
+        ? IMPORT_BTN_TOOLTIP_UNAVAILABLE
+        : IMPORT_REPLACE_BTN_TOOLTIP_LIVE;
+
+    exportBtn.disabled = isPreview || !hasExport;
+    exportBtn.title = exportTooltip;
+    safeSetAttr(exportBtn, 'aria-label', exportTooltip);
+
+    importMergeBtn.disabled = isPreview || !hasImport;
+    importMergeBtn.title = importMergeTooltip;
+    safeSetAttr(importMergeBtn, 'aria-label', importMergeTooltip);
+
+    importReplaceBtn.disabled = isPreview || !hasImport;
+    importReplaceBtn.title = importReplaceTooltip;
+    safeSetAttr(importReplaceBtn, 'aria-label', importReplaceTooltip);
   };
 
   const handleExportClick = (): void => {
@@ -1147,9 +1201,9 @@ export function mountChronicleModal(
     onboardingSection.hidden = true;
     safeRemoveClass(onboardingSection, 'nc-chronicle-onboarding--complete');
     onboardingCountEl.textContent = '';
-    onboardingTrackEl.setAttribute('aria-valuemin', '0');
-    onboardingTrackEl.setAttribute('aria-valuemax', '14');
-    onboardingTrackEl.setAttribute('aria-valuenow', '0');
+    safeSetAttr(onboardingTrackEl, 'aria-valuemin', '0');
+    safeSetAttr(onboardingTrackEl, 'aria-valuemax', '14');
+    safeSetAttr(onboardingTrackEl, 'aria-valuenow', '0');
     onboardingFillEl.style.width = '0%';
     onboardingNextEl.textContent = '';
     if (lastOnboardingTipText !== '') {
@@ -1171,9 +1225,9 @@ export function mountChronicleModal(
     onboardingSection.hidden = false;
     safeToggleClass(onboardingSection, 'nc-chronicle-onboarding--complete', normalized.isComplete);
     onboardingCountEl.textContent = normalized.countText;
-    onboardingTrackEl.setAttribute('aria-valuemin', '0');
-    onboardingTrackEl.setAttribute('aria-valuemax', String(normalized.safeTotal));
-    onboardingTrackEl.setAttribute('aria-valuenow', String(normalized.safeReached));
+    safeSetAttr(onboardingTrackEl, 'aria-valuemin', '0');
+    safeSetAttr(onboardingTrackEl, 'aria-valuemax', String(normalized.safeTotal));
+    safeSetAttr(onboardingTrackEl, 'aria-valuenow', String(normalized.safeReached));
     onboardingFillEl.style.width = `${normalized.pct}%`;
     onboardingNextEl.textContent = normalized.nextCueText;
     const nextTipText = normalized.nextActionTip;
