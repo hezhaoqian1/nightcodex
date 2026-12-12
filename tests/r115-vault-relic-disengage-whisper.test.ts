@@ -11,6 +11,7 @@ import {
   type TileKind,
   type VaultChoice,
 } from '../src/sim/index';
+import * as liveAdapter from '../src/ui/liveAdapter';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
 import type { VaultPromptView } from '../src/ui/viewModel';
@@ -1027,5 +1028,239 @@ describe('[R112-Play-2][P2] Flee disengage whisper explicitly states the 3-step 
     );
     assertCleanCopy(nanVm.latestEventLine, 'fled NaN hostilityDelta');
     expect(nanVm.latestEventLine).toBe('#32 撤退脱战（本层敌意 +0，3 步内可穿身脱离）');
+  });
+});
+
+// =============================================================================
+// 6. [R115-RedTeam-R2] 4 Security / Boundary / Parity Hardening Regressions
+// =============================================================================
+
+describe('[R115-RedTeam-R2] ReDoS, orphan parens, tight budget / NaN maxLen, and boss disengageGraceSteps parity', () => {
+  it('[P1] strips 50,000 unbalanced Chinese and ASCII opening parentheses in linear time (< 50ms) without leaking parens', () => {
+    const base = createExploreBase(16780);
+    const hostileCases: ReadonlyArray<{ readonly label: string; readonly raw: string }> = [
+      { label: '50k fullwidth open parens', raw: '（'.repeat(50_000) },
+      { label: '50k ASCII open parens', raw: '('.repeat(50_000) },
+    ];
+
+    for (const hc of hostileCases) {
+      const customRelic = {
+        ...CONTENT_PACK.relics[0]!,
+        id: `relic_redos_${hc.label.slice(0, 6)}`,
+        name: '测速铜鉴',
+        upsideSummary: hc.raw,
+        downsideSummary: '全队直接伤害降低 5%',
+      };
+      const customPack = {
+        ...CONTENT_PACK,
+        relics: [...CONTENT_PACK.relics, customRelic],
+      };
+      const t0 = performance.now();
+      const vm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 15,
+          relics: [{ id: customRelic.id, charges: 0, maxCharges: null, active: true, triggeredCount: 0 }],
+          lastEvents: [{ type: 'shrine_claimed', shrineId: 's_redos', pos: { x: 4, y: 4 } }],
+        },
+        { content: customPack },
+      );
+      const elapsedMs = performance.now() - t0;
+      expect(elapsedMs, `${hc.label} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(50);
+      assertCleanCopy(vm.latestEventLine, hc.label);
+      expect(countOpenParens(vm.latestEventLine!)).toBe(countCloseParens(vm.latestEventLine!));
+      expect(vm.latestEventLine).not.toContain('（（');
+      expect(vm.latestEventLine).not.toContain('((');
+    }
+  });
+
+  it('[P2] returns empty clause for paren-only or punctuation-only summaries and falls back cleanly without orphan parens', () => {
+    const base = createExploreBase(16780);
+    const badInputs = ['（）', '()', '（（（（（（', '，，；；。。！？'] as const;
+
+    for (const bad of badInputs) {
+      // 1. One bad side + one valid side -> cleanly renders only the valid side (zero leaked parens)
+      const oneGoodRelic = {
+        ...CONTENT_PACK.relics[0]!,
+        id: 'relic_orphan_one',
+        name: '青铜小鉴',
+        upsideSummary: bad,
+        downsideSummary: '全队直接伤害降低 5%',
+      };
+      const vmOne = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 15,
+          relics: [{ id: oneGoodRelic.id, charges: 0, maxCharges: null, active: true, triggeredCount: 0 }],
+          lastEvents: [{ type: 'shrine_claimed', shrineId: 's_orphan1', pos: { x: 4, y: 4 } }],
+        },
+        { content: { ...CONTENT_PACK, relics: [...CONTENT_PACK.relics, oneGoodRelic] } },
+      );
+      const lineOne = vmOne.latestEventLine ?? '';
+      assertCleanCopy(lineOne, `orphan one-good ${bad}`);
+      expect(countOpenParens(lineOne)).toBe(countCloseParens(lineOne));
+      expect(lineOne).not.toContain('▲');
+      expect(lineOne).toContain('▼');
+      expect(lineOne).toContain('5%');
+      expect(lineOne).not.toContain('（）');
+      expect(lineOne).not.toContain('()');
+      expect(lineOne).not.toContain('（（');
+
+      // 2. Both sides paren-only -> cleanly skips cue with balanced parens
+      const bothBadRelic = {
+        ...CONTENT_PACK.relics[0]!,
+        id: 'relic_orphan_both',
+        name: '空纹石片',
+        upsideSummary: bad,
+        downsideSummary: bad,
+      };
+      const vmBoth = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 15,
+          relics: [{ id: bothBadRelic.id, charges: 0, maxCharges: null, active: true, triggeredCount: 0 }],
+          lastEvents: [{ type: 'shrine_claimed', shrineId: 's_orphan2', pos: { x: 4, y: 4 } }],
+        },
+        { content: { ...CONTENT_PACK, relics: [...CONTENT_PACK.relics, bothBadRelic] } },
+      );
+      const lineBoth = vmBoth.latestEventLine ?? '';
+      assertCleanCopy(lineBoth, `orphan both-bad ${bad}`);
+      expect(countOpenParens(lineBoth)).toBe(countCloseParens(lineBoth));
+      expect(lineBoth).not.toContain('▲');
+      expect(lineBoth).not.toContain('▼');
+    }
+  });
+
+  it('[P2] strictly enforces tight totalCueBudget (6..14 compact & spaced), guards NaN/Infinity maxLen, and keeps long custom relic names <= 42 chars', () => {
+    const base = createExploreBase(16780);
+    const sampleRelic = CONTENT_PACK.relics[0]!;
+
+    // 1. Long custom relic names producing head.length in 30..36 (totalCueBudget in 12..6) stay <= 42 chars with a real cue
+    for (let nameLen = 19; nameLen <= 25; nameLen += 1) {
+      // prefix '#15 ' (4) + '获「' (2) + name (nameLen) + '」(战斗)' (5) => head.length = 11 + nameLen = 30..36
+      const longName = '古'.repeat(nameLen);
+      const customRelic = {
+        ...sampleRelic,
+        id: `relic_long_${nameLen}`,
+        name: longName,
+      };
+      const vm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 15,
+          relics: [{ id: customRelic.id, charges: 0, maxCharges: null, active: true, triggeredCount: 0 }],
+          lastEvents: [{ type: 'shrine_claimed', shrineId: 's_long', pos: { x: 4, y: 4 } }],
+        },
+        { content: { ...CONTENT_PACK, relics: [...CONTENT_PACK.relics, customRelic] } },
+      );
+      const line = vm.latestEventLine ?? '';
+      assertCleanCopy(line, `long relic name len=${nameLen}`);
+      expect(line.length, `headLen=${11 + nameLen}: "${line}"`).toBeLessThanOrEqual(42);
+      expect(line, `headLen=${11 + nameLen}: expected cue in "${line}"`).toContain('▲');
+    }
+
+    // 2. Direct unit checks for NaN/Infinity maxLen and exact totalCueBudget 6..14 (compact & spaced)
+    const summarizeFn = (
+      liveAdapter as unknown as {
+        readonly summarizeRelicWhisperClause?: (raw: string | undefined, maxLen?: number) => string;
+      }
+    ).summarizeRelicWhisperClause;
+    const formatCueFn = (
+      liveAdapter as unknown as {
+        readonly formatRelicUpsideDownsideCue?: (
+          relicDef: typeof sampleRelic | undefined,
+          maxClauseLen?: number,
+          compact?: boolean,
+          totalCueBudget?: number,
+        ) => string;
+      }
+    ).formatRelicUpsideDownsideCue;
+
+    expect(typeof summarizeFn).toBe('function');
+    expect(typeof formatCueFn).toBe('function');
+
+    for (const badMax of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const res = summarizeFn!(sampleRelic.upsideSummary, badMax);
+      expect(res.length, `maxLen=${String(badMax)}`).toBeGreaterThan(0);
+      expect(res.length, `maxLen=${String(badMax)}`).toBeLessThanOrEqual(24);
+      expect(res).toContain('1');
+    }
+
+    const singleSideRelic = { ...sampleRelic, downsideSummary: '' };
+    for (const compact of [true, false]) {
+      for (let budget = 6; budget <= 14; budget += 1) {
+        const dualCue = formatCueFn!(sampleRelic, 24, compact, budget);
+        expect(
+          dualCue.length,
+          `dual compact=${String(compact)} budget=${budget}: "${dualCue}"`,
+        ).toBeLessThanOrEqual(budget);
+        expect(dualCue.length).toBeGreaterThan(0);
+
+        const singleCue = formatCueFn!(singleSideRelic, 24, compact, budget);
+        expect(
+          singleCue.length,
+          `single compact=${String(compact)} budget=${budget}: "${singleCue}"`,
+        ).toBeLessThanOrEqual(budget);
+        expect(singleCue.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('[P2] ignores stale disengageGraceSteps > 0 on chasing Boss encounters (tier: boss and legacy isBoss: true) in parity with sim', () => {
+    const bossCases: ReadonlyArray<{ readonly label: string; readonly enc: EncounterNode }> = [
+      {
+        label: 'tier: boss with stale disengageGraceSteps: 3',
+        enc: {
+          id: 'enc_boss_stale_grace',
+          speciesId: 'corrode_fume',
+          tier: 'boss',
+          pos: { x: 4, y: 3 },
+          aiState: 'chasing',
+          aggroRadius: 5,
+          resolved: false,
+          disengageGraceSteps: 3,
+        },
+      },
+      {
+        label: 'legacy isBoss: true with stale disengageGraceSteps: 3',
+        enc: {
+          id: 'enc_legacy_boss_stale_grace',
+          speciesId: 'corrode_fume',
+          tier: 'common',
+          pos: { x: 4, y: 3 },
+          aiState: 'chasing',
+          aggroRadius: 5,
+          resolved: false,
+          disengageGraceSteps: 3,
+          isBoss: true,
+        } as unknown as EncounterNode,
+      },
+    ];
+
+    activeDom = installFakeDom();
+    const modal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      for (const bc of bossCases) {
+        const state = makeRoomVaultState({ encounters: [bc.enc] });
+        const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+        expect(vm.pendingVault?.nearbyAlertableCount, bc.label).toBe(0);
+        expect(vm.pendingVault?.nearbyChasingCount, bc.label).toBe(1);
+        expect(vm.pendingVault?.nearbyChasingHasBoss, bc.label).toBe(true);
+
+        modal.update(vm.pendingVault!);
+        const tag = activeDom.host.findByClass('nc-vault-option-tag')!.textContent;
+        const downside = activeDom.host
+          .findByClass('nc-vault-option--plunder')!
+          .findByClass('nc-vault-downside')!.textContent;
+        expect(tag, bc.label).toBe('镇守临近');
+        expect(tag, bc.label).not.toContain('静谧');
+        expect(downside, bc.label).toContain('含镇守');
+        expect(downside, bc.label).not.toContain('近邻无游荡敌兽');
+      }
+    } finally {
+      modal.destroy();
+    }
   });
 });

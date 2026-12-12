@@ -9656,12 +9656,20 @@ function countAlertableEncountersNearVault(
       !isRecord(enc) ||
       typeof enc.id !== 'string' ||
       enc.resolved !== false ||
-      (typeof enc.disengageGraceSteps === 'number' &&
-        Number.isInteger(enc.disengageGraceSteps) &&
-        enc.disengageGraceSteps > 0) ||
       !isRecord(enc.pos) ||
       !Number.isInteger(enc.pos.x) ||
       !Number.isInteger(enc.pos.y)
+    ) {
+      continue;
+    }
+    const isBoss =
+      enc.tier === 'boss' ||
+      (enc as { readonly isBoss?: unknown }).isBoss === true;
+    if (
+      !isBoss &&
+      typeof enc.disengageGraceSteps === 'number' &&
+      Number.isInteger(enc.disengageGraceSteps) &&
+      enc.disengageGraceSteps > 0
     ) {
       continue;
     }
@@ -9814,10 +9822,7 @@ function countAlertableEncountersNearVault(
         alertableCount += 1;
       } else {
         chasingCount += 1;
-        if (
-          enc.tier === 'boss' ||
-          (enc as { readonly isBoss?: unknown }).isBoss === true
-        ) {
+        if (isBoss) {
           chasingHasBoss = true;
         }
       }
@@ -10907,7 +10912,7 @@ function condenseRelicClauseForWhisper(clause: string, maxLen: number): string {
     [/^回合末与换阵待发回声余响伤害(?:额外)?(?:放大|提高)/, '回声余响+'],
     [/^全队承受的敌方攻击与回声伤害提高/, '承伤+'],
     [/^全队承受的敌方攻击与回声伤害降低/, '承伤-'],
-    [/^(?:每场战斗)?开场为首发(?:主战)?夜兽(?:赋予|提供)(\d+)点[^，,；;。]*盾/, '开场护盾+$1点'],
+    [/^(?:每场战斗)?开场为首发(?:主战)?夜兽(?:赋予|提供)(\d+)点[^，,；;。]{0,12}盾/, '开场护盾+$1点'],
     [/^(?:全队)?(?:每场战斗)?开场额外获得\+?(\d+)点充能/, '开场充能+$1'],
     [/^(?:[^，,；;。]{0,6})?(?:全队)?最大气血上限提高/, '气血上限+'],
     [/^(?:全队)?最大气血上限降低/, '气血上限-'],
@@ -10966,7 +10971,7 @@ function condenseRelicClauseForWhisper(clause: string, maxLen: number): string {
   return `${s.slice(0, Math.max(1, maxLen - 1))}…`;
 }
 
-function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): string {
+export function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): string {
   if (typeof raw !== 'string') {
     return '';
   }
@@ -10974,8 +10979,12 @@ function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): stri
   if (trimmed.length === 0) {
     return '';
   }
-  const safeMax = Math.max(2, Math.floor(maxLen));
-  const parenStripped = trimmed.replace(/（[^）]*）/g, '').replace(/\([^)]*\)/g, '').trim();
+  const safeMax = Number.isFinite(maxLen) ? Math.max(2, Math.floor(maxLen)) : 24;
+  // Non-overlapping character classes exclude opening parens so unbalanced runs stay O(N).
+  const parenStripped = trimmed
+    .replace(/（[^（）]*）/g, '')
+    .replace(/\([^()]*\)/g, '')
+    .trim();
   const source =
     parenStripped.length > 0 && (/\d/.test(parenStripped) || !/\d/.test(trimmed))
       ? parenStripped
@@ -10984,11 +10993,13 @@ function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): stri
     .split(/[，,；;。！？]/)
     .map((part) => part.replace(/[（）()]/g, '').trim())
     .filter((part) => part.length > 0);
+  if (clauses.length === 0) {
+    return '';
+  }
   let picked =
     clauses.find((part) => /\d/.test(part)) ??
     clauses.find((part) => /[+%-]/.test(part)) ??
-    clauses[0] ??
-    source;
+    clauses[0]!;
   if (picked.length > safeMax) {
     const subParts = picked
       .split('且')
@@ -11008,7 +11019,7 @@ function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): stri
   return condenseRelicClauseForWhisper(picked, safeMax);
 }
 
-function formatRelicUpsideDownsideCue(
+export function formatRelicUpsideDownsideCue(
   relicDef: RelicDef | undefined,
   maxClauseLen = 24,
   compact = false,
@@ -11018,45 +11029,66 @@ function formatRelicUpsideDownsideCue(
     return '';
   }
   const sp = compact ? '' : ' ';
-  if (typeof totalCueBudget === 'number' && Number.isFinite(totalCueBudget)) {
-    const budget = Math.max(6, Math.floor(totalCueBudget));
-    const hasRawUp = typeof relicDef.upsideSummary === 'string' && relicDef.upsideSummary.trim().length > 0;
-    const hasRawDown =
-      typeof relicDef.downsideSummary === 'string' && relicDef.downsideSummary.trim().length > 0;
-    if (hasRawUp && hasRawDown) {
-      const overhead = compact ? 5 : 7;
-      const innerBudget = Math.max(8, budget - overhead);
-      const half = Math.max(4, Math.floor(innerBudget / 2));
-      let up = summarizeRelicWhisperClause(relicDef.upsideSummary, half);
-      let down = summarizeRelicWhisperClause(relicDef.downsideSummary, innerBudget - half);
-      if (up.length < half) {
-        down = summarizeRelicWhisperClause(relicDef.downsideSummary, innerBudget - up.length);
-      } else if (down.length < innerBudget - half) {
-        up = summarizeRelicWhisperClause(relicDef.upsideSummary, innerBudget - down.length);
+  if (totalCueBudget !== undefined) {
+    if (
+      typeof totalCueBudget !== 'number' ||
+      Number.isNaN(totalCueBudget) ||
+      totalCueBudget < 0
+    ) {
+      return '';
+    }
+    if (Number.isFinite(totalCueBudget)) {
+      const budget = Math.floor(totalCueBudget);
+      const singleOverhead = compact ? 3 : 4;
+      const dualOverhead = compact ? 5 : 7;
+      const singleMax = budget - singleOverhead;
+      const dualInner = budget - dualOverhead;
+      const hasRawUp =
+        typeof relicDef.upsideSummary === 'string' && relicDef.upsideSummary.trim().length > 0;
+      const hasRawDown =
+        typeof relicDef.downsideSummary === 'string' && relicDef.downsideSummary.trim().length > 0;
+
+      if (hasRawUp && hasRawDown && dualInner >= 4) {
+        const half = Math.floor(dualInner / 2);
+        const otherHalf = dualInner - half;
+        let up = summarizeRelicWhisperClause(relicDef.upsideSummary, half);
+        let down = summarizeRelicWhisperClause(relicDef.downsideSummary, otherHalf);
+        if (up.length > 0 && down.length > 0) {
+          if (up.length < half) {
+            down = summarizeRelicWhisperClause(relicDef.downsideSummary, dualInner - up.length);
+          } else if (down.length < otherHalf) {
+            up = summarizeRelicWhisperClause(relicDef.upsideSummary, dualInner - down.length);
+          }
+          return `（▲${sp}${up}；▼${sp}${down}）`;
+        }
+        if (up.length > 0 && singleMax >= 2) {
+          const single = summarizeRelicWhisperClause(relicDef.upsideSummary, singleMax);
+          return single.length > 0 ? `（▲${sp}${single}）` : '';
+        }
+        if (down.length > 0 && singleMax >= 2) {
+          const single = summarizeRelicWhisperClause(relicDef.downsideSummary, singleMax);
+          return single.length > 0 ? `（▼${sp}${single}）` : '';
+        }
+        return '';
       }
-      if (up.length > 0 && down.length > 0) {
-        return `（▲${sp}${up}；▼${sp}${down}）`;
+
+      if (singleMax < 2) {
+        return '';
       }
-      if (up.length > 0) {
-        const single = summarizeRelicWhisperClause(relicDef.upsideSummary, budget - (compact ? 3 : 4));
-        return single.length > 0 ? `（▲${sp}${single}）` : '';
+      if (hasRawUp) {
+        const up = summarizeRelicWhisperClause(relicDef.upsideSummary, singleMax);
+        if (up.length > 0) {
+          return `（▲${sp}${up}）`;
+        }
       }
-      if (down.length > 0) {
-        const single = summarizeRelicWhisperClause(relicDef.downsideSummary, budget - (compact ? 3 : 4));
-        return single.length > 0 ? `（▼${sp}${single}）` : '';
+      if (hasRawDown) {
+        const down = summarizeRelicWhisperClause(relicDef.downsideSummary, singleMax);
+        if (down.length > 0) {
+          return `（▼${sp}${down}）`;
+        }
       }
       return '';
     }
-    const singleBudget = Math.max(4, budget - (compact ? 3 : 4));
-    if (hasRawUp) {
-      const up = summarizeRelicWhisperClause(relicDef.upsideSummary, singleBudget);
-      return up.length > 0 ? `（▲${sp}${up}）` : '';
-    }
-    if (hasRawDown) {
-      const down = summarizeRelicWhisperClause(relicDef.downsideSummary, singleBudget);
-      return down.length > 0 ? `（▼${sp}${down}）` : '';
-    }
-    return '';
   }
   const up = summarizeRelicWhisperClause(relicDef.upsideSummary, maxClauseLen);
   const down = summarizeRelicWhisperClause(relicDef.downsideSummary, maxClauseLen);
@@ -11947,13 +11979,8 @@ function formatWhisperForEvent(
         const head = `${prefix}获「${relicDef.name}」(${catShort})`;
         const totalCueBudget = 42 - head.length;
         const relicCue =
-          totalCueBudget >= 6
-            ? formatRelicUpsideDownsideCue(
-                relicDef,
-                Math.max(4, Math.floor((totalCueBudget - 5) / 2)),
-                true,
-                totalCueBudget,
-              )
+          totalCueBudget >= 5
+            ? formatRelicUpsideDownsideCue(relicDef, 24, true, totalCueBudget)
             : '';
         if (relicCue.length > 0 && head.length + relicCue.length <= 42) {
           return `${head}${relicCue}`;
