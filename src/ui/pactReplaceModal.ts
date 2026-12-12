@@ -408,14 +408,12 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
   if (target === root) {
     return true;
   }
-  if (typeof root.contains === 'function') {
-    try {
-      if (root.contains(target as Node)) {
-        return true;
-      }
-    } catch {
-      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+  try {
+    if (typeof root.contains === 'function' && root.contains(target as Node)) {
+      return true;
     }
+  } catch {
+    // Minimal headless stubs or hostile contains getters fall back to parentNode traversal.
   }
   let cur: unknown = getParentNodeSafe(target);
   let depth = 0;

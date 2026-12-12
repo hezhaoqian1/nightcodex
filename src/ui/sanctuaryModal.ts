@@ -1122,7 +1122,7 @@ export function mountSanctuaryModal(
 
     const populateSanctuaryEffectText = (paragraph: HTMLParagraphElement, text: string): void => {
       const tokenRe =
-        /(\d+%\s*最大气血|\d+%\s*气血|\+\d+\s*气血|充能\s*\+\d+|敌意\s*[+\-]\d+|\d+\s*→\s*\d+)/g;
+        /(\d+%\s*最大气血|\d+%\s*气血|\+\d+\s*气血|充能\s*\+\d+|敌意\s*[+\-]\d+|（\d+\s*→\s*\d+）|\d+\s*→\s*\d+)/g;
       let lastIdx = 0;
       let match: RegExpExecArray | null;
       let matchedAny = false;

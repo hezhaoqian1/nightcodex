@@ -1168,16 +1168,34 @@ export function mountAltarOfferModal(
 
     btn.appendChild(createEl('div', 'nc-altar-option-name', `献血立契 · ${kindMeta.title}`));
 
+    const populateAltarNowrapText = (target: HTMLElement, text: string): void => {
+      const tokenRe = /(（(?:合计|保底|最多|至少)\s*[+-]?\d+[^）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
+      let lastIdx = 0;
+      let match: RegExpExecArray | null;
+      while ((match = tokenRe.exec(text)) !== null) {
+        if (match.index > lastIdx) {
+          target.appendChild(createEl('span', 'nc-altar-text-seg', text.slice(lastIdx, match.index)));
+        }
+        target.appendChild(createEl('span', 'nc-nowrap-token', match[0]));
+        lastIdx = match.index + match[0].length;
+      }
+      if (lastIdx === 0) {
+        target.textContent = text;
+      } else if (lastIdx < text.length) {
+        target.appendChild(createEl('span', 'nc-altar-text-seg', text.slice(lastIdx)));
+      }
+    };
+
     const upsideBox = createEl('div', 'nc-altar-upside');
     upsideBox.appendChild(
       createEl('span', 'nc-altar-section-label nc-altar-section-label--upside', '▲ 契约赐福'),
     );
-    upsideBox.appendChild(
-      createEl('p', 'nc-altar-blessing-headline', offer.blessingHeadline),
-    );
-    upsideBox.appendChild(
-      createEl('p', 'nc-altar-blessing-detail', offer.blessingDetail),
-    );
+    const headlineEl = createEl('p', 'nc-altar-blessing-headline');
+    populateAltarNowrapText(headlineEl, offer.blessingHeadline);
+    upsideBox.appendChild(headlineEl);
+    const detailEl = createEl('p', 'nc-altar-blessing-detail');
+    populateAltarNowrapText(detailEl, offer.blessingDetail);
+    upsideBox.appendChild(detailEl);
     const trimmedFallback =
       typeof offer.fallbackNote === 'string' ? offer.fallbackNote.trim() : '';
     if (trimmedFallback.length > 0) {
@@ -1245,7 +1263,10 @@ export function mountAltarOfferModal(
         const stripRowStyle = getWritableStyle(stripRowEl);
         if (stripRowStyle !== null) {
           try {
-            stripRowStyle.display = 'block';
+            stripRowStyle.display = 'flex';
+            stripRowStyle.flexWrap = 'wrap';
+            stripRowStyle.alignItems = 'baseline';
+            stripRowStyle.gap = '2px 10px';
             stripRowStyle.padding = '4px 7px';
             stripRowStyle.borderRadius = '2px';
             stripRowStyle.background = 'var(--nc-ink-deep)';
@@ -1270,7 +1291,7 @@ export function mountAltarOfferModal(
         for (let i = 0; i < stripEntries.length; i += 1) {
           const entry = stripEntries[i]!;
           if (i > 0) {
-            stripEl.appendChild(createEl('span', 'nc-altar-member-sep', ' · '));
+            stripEl.appendChild(createEl('span', 'nc-altar-member-sep nc-sr-only', ' · '));
           }
           const tokenEl = createEl('span', 'nc-altar-member-token');
           tokenEl.appendChild(createEl('span', 'nc-altar-member-name', `${entry.name} `));
@@ -1280,7 +1301,7 @@ export function mountAltarOfferModal(
         const stripStyle = getWritableStyle(stripEl);
         if (stripStyle !== null) {
           try {
-            stripStyle.display = 'inline';
+            stripStyle.display = 'contents';
             stripStyle.margin = '0';
             stripStyle.padding = '0';
             stripStyle.border = 'none';

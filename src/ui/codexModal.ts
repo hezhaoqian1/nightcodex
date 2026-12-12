@@ -1656,6 +1656,7 @@ export function mountCodexModal(
 
   let detailScrollRafId: number | null = null;
   let lastDetailHasMoreBelow = false;
+  let cachedComputedActiveExtraBottomPadPx: number | null = null;
 
   function cancelDetailScrollRaf(): void {
     const rafId = detailScrollRafId;
@@ -1676,6 +1677,9 @@ export function mountCodexModal(
   }
 
   function setDetailHasMoreBelow(hasMoreBelow: boolean): void {
+    if (lastDetailHasMoreBelow !== hasMoreBelow) {
+      cachedComputedActiveExtraBottomPadPx = null;
+    }
     lastDetailHasMoreBelow = hasMoreBelow;
     detailPane.classList.toggle('nc-codex-detail-pane--has-more-below', hasMoreBelow);
     detailWrap.classList.toggle('nc-codex-detail-wrap--has-more-below', hasMoreBelow);
@@ -1710,22 +1714,38 @@ export function mountCodexModal(
     let rawPad = '';
     try {
       rawPad = detailPane.style?.paddingBottom ?? '';
+    } catch {
+      return 0;
+    }
+    if (rawPad.trim().length > 0) {
+      const parsedInline = Number.parseFloat(rawPad);
+      if (!Number.isFinite(parsedInline) || parsedInline <= DETAIL_RESTING_BOTTOM_PAD_PX) {
+        return 0;
+      }
+      return parsedInline - DETAIL_RESTING_BOTTOM_PAD_PX;
+    }
+    if (cachedComputedActiveExtraBottomPadPx !== null) {
+      return cachedComputedActiveExtraBottomPadPx;
+    }
+    let computedPad = '';
+    try {
       if (
-        rawPad.trim().length === 0 &&
         typeof window !== 'undefined' &&
         window !== null &&
         typeof window.getComputedStyle === 'function'
       ) {
-        rawPad = window.getComputedStyle(detailPane)?.paddingBottom ?? '';
+        computedPad = window.getComputedStyle(detailPane)?.paddingBottom ?? '';
       }
     } catch {
       return 0;
     }
-    const parsed = Number.parseFloat(rawPad);
-    if (!Number.isFinite(parsed) || parsed <= DETAIL_RESTING_BOTTOM_PAD_PX) {
-      return 0;
-    }
-    return parsed - DETAIL_RESTING_BOTTOM_PAD_PX;
+    const parsed = Number.parseFloat(computedPad);
+    const resolved =
+      !Number.isFinite(parsed) || parsed <= DETAIL_RESTING_BOTTOM_PAD_PX
+        ? 0
+        : parsed - DETAIL_RESTING_BOTTOM_PAD_PX;
+    cachedComputedActiveExtraBottomPadPx = resolved;
+    return resolved;
   }
 
   function readBoundingRectSafe(el: HTMLElement | null): DOMRect | null {
@@ -1842,6 +1862,7 @@ export function mountCodexModal(
     if (destroyed) {
       return;
     }
+    cachedComputedActiveExtraBottomPadPx = null;
     invalidateCardGeometryCache();
     queueDetailScrollCue();
   };
@@ -2498,13 +2519,10 @@ export function mountCodexModal(
 
     // Tactical role + floor habitat row so cards are immediately actionable, never identical grey tiles
     const footerRow = createEl('div', 'nc-codex-card-foot');
-    footerRow.appendChild(
-      createEl(
-        'span',
-        'nc-codex-card-role',
-        entry.bondHint ? `✦ ${cardRoleMeta.short}` : cardRoleMeta.short,
-      ),
-    );
+    const roleText = entry.bondHint ? `✦ ${cardRoleMeta.short}` : cardRoleMeta.short;
+    const roleEl = createEl('span', 'nc-codex-card-role', roleText);
+    roleEl.title = roleText;
+    footerRow.appendChild(roleEl);
     if (rawHabitatLabel.length > 0) {
       const floorChip = createEl(
         'span',
@@ -3376,10 +3394,25 @@ export function mountCodexModal(
     return null;
   };
 
+  const getComputedStyleCached = (
+    el: unknown,
+    styleCache?: Map<unknown, CSSStyleDeclaration | null>,
+  ): CSSStyleDeclaration | null => {
+    if (styleCache !== undefined && styleCache.has(el)) {
+      return styleCache.get(el) ?? null;
+    }
+    const computed = getComputedStyleSafe(el);
+    if (styleCache !== undefined) {
+      styleCache.set(el, computed);
+    }
+    return computed;
+  };
+
   const isZIndexEffectiveOnNode = (
     cur: unknown,
     inlineStyle: unknown,
     computed: CSSStyleDeclaration | null | undefined,
+    styleCache?: Map<unknown, CSSStyleDeclaration | null>,
   ): boolean => {
     const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
     const inlinePos =
@@ -3387,7 +3420,7 @@ export function mountCodexModal(
     let effectivePos = inlinePos;
     if (effectivePos === '' || isCssWideKeyword(effectivePos)) {
       const resolvedComputed =
-        computed !== undefined ? computed : getComputedStyleSafe(cur);
+        computed !== undefined ? computed : getComputedStyleCached(cur, styleCache);
       const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
       effectivePos =
         typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
@@ -3405,13 +3438,16 @@ export function mountCodexModal(
     if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
       return isFlexOrGridDisplay(parentInline);
     }
-    const parentComputed = getComputedStyleSafe(parent);
+    const parentComputed = getComputedStyleCached(parent, styleCache);
     return (
       parentComputed !== null && isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'))
     );
   };
 
-  const isElementVisible = (el: unknown): boolean => {
+  const isElementVisible = (
+    el: unknown,
+    styleCache?: Map<unknown, CSSStyleDeclaration | null>,
+  ): boolean => {
     try {
       if (isNonElementNode(el)) {
         return false;
@@ -3460,7 +3496,7 @@ export function mountCodexModal(
       }
       // Pass 2: computed display/visibility walk only on the collected ancestor chain.
       for (let i = 0; i < chain.length; i += 1) {
-        const computed = getComputedStyleSafe(chain[i]);
+        const computed = getComputedStyleCached(chain[i], styleCache);
         if (
           computed !== null &&
           (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
@@ -3475,7 +3511,11 @@ export function mountCodexModal(
     }
   };
 
-  const inspectVisibleDialogZIndex = (el: unknown, stopAt: unknown): number | null => {
+  const inspectVisibleDialogZIndex = (
+    el: unknown,
+    stopAt: unknown,
+    styleCache?: Map<unknown, CSSStyleDeclaration | null>,
+  ): number | null => {
     try {
       if (isNonElementNode(el)) {
         return null;
@@ -3522,11 +3562,11 @@ export function mountCodexModal(
         }
         cur = getNextParent(cur);
       }
-      // Pass 2: single getComputedStyle per node in chain for visibility + effective z-index.
+      // Pass 2: single cached getComputedStyle per node in chain for visibility + effective z-index.
       let outermost: number | null = null;
       for (let i = 0; i < chain.length; i += 1) {
         const node = chain[i];
-        const computed = getComputedStyleSafe(node);
+        const computed = getComputedStyleCached(node, styleCache);
         if (
           computed !== null &&
           (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
@@ -3539,7 +3579,7 @@ export function mountCodexModal(
         if (parsedZ === null && computed !== null) {
           parsedZ = parseNumericZIndex(readStylePropSafe(computed, 'zIndex'));
         }
-        if (parsedZ !== null && isZIndexEffectiveOnNode(node, inlineStyle, computed)) {
+        if (parsedZ !== null && isZIndexEffectiveOnNode(node, inlineStyle, computed, styleCache)) {
           outermost = parsedZ;
         }
       }
@@ -3549,7 +3589,11 @@ export function mountCodexModal(
     }
   };
 
-  const getEffectiveZIndex = (el: unknown, stopAt: unknown): number => {
+  const getEffectiveZIndex = (
+    el: unknown,
+    stopAt: unknown,
+    styleCache?: Map<unknown, CSSStyleDeclaration | null>,
+  ): number => {
     try {
       let cur: unknown = el;
       let depth = 0;
@@ -3570,12 +3614,12 @@ export function mountCodexModal(
         let parsedZ = parseNumericZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
         let computed: CSSStyleDeclaration | null | undefined;
         if (parsedZ === null) {
-          computed = getComputedStyleSafe(cur);
+          computed = getComputedStyleCached(cur, styleCache);
           if (computed !== null) {
             parsedZ = parseNumericZIndex(readStylePropSafe(computed, 'zIndex'));
           }
         }
-        if (parsedZ !== null && isZIndexEffectiveOnNode(cur, inlineStyle, computed)) {
+        if (parsedZ !== null && isZIndexEffectiveOnNode(cur, inlineStyle, computed, styleCache)) {
           outermost = parsedZ;
         }
         if (isHtmlRootElement(cur)) {
@@ -3643,6 +3687,7 @@ export function mountCodexModal(
 
   const hasHigherOpenDialog = (allowSameZEarlierActive = false): boolean => {
     try {
+      const styleCache = new Map<unknown, CSSStyleDeclaration | null>();
       const active = getActiveElement();
       const activeDialog = safeClosest(active, '[role="dialog"]') as HTMLElement | null;
 
@@ -3656,25 +3701,25 @@ export function mountCodexModal(
       ): DialogRelation | null => {
         const lca = findLowestCommonAncestor(modal, other);
         if (lca === other) {
-          if (!isElementVisible(other)) {
+          if (!isElementVisible(other, styleCache)) {
             return null;
           }
-          const selfRelZ = getEffectiveZIndex(modal, lca);
+          const selfRelZ = getEffectiveZIndex(modal, lca, styleCache);
           return { kind: 'nested', otherAbove: selfRelZ < 0 };
         }
         if (lca === modal) {
-          const otherRelZ = inspectVisibleDialogZIndex(other, lca);
+          const otherRelZ = inspectVisibleDialogZIndex(other, lca, styleCache);
           if (otherRelZ === null) {
             return null;
           }
           return { kind: 'nested', otherAbove: otherRelZ >= 0 };
         }
         const stopBoundary = lca ?? fallbackBoundary;
-        const otherZ = inspectVisibleDialogZIndex(other, stopBoundary);
+        const otherZ = inspectVisibleDialogZIndex(other, stopBoundary, styleCache);
         if (otherZ === null) {
           return null;
         }
-        const selfZ = getEffectiveZIndex(modal, stopBoundary);
+        const selfZ = getEffectiveZIndex(modal, stopBoundary, styleCache);
         return {
           kind: 'sibling',
           selfZ,
@@ -4275,6 +4320,7 @@ export function mountCodexModal(
     invalidateCardGeometryCache();
     cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
+    cachedComputedActiveExtraBottomPadPx = null;
     backdrop.hidden = true;
     restoreFocus(shouldRestore);
     scheduleClosedRelease();
@@ -4298,6 +4344,7 @@ export function mountCodexModal(
     }
     destroyed = true;
     openState = false;
+    cachedComputedActiveExtraBottomPadPx = null;
     try {
       // Detach global window listeners & cancel timers/RAFs FIRST inside per-call try/catch.
       try {

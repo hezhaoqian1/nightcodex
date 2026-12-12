@@ -146,6 +146,19 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Visually hidden accessible text (preserves screen-reader & test textContent without dangling visual punctuation) */
+.nc-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 .nc-nowrap {
   white-space: nowrap;
 }
@@ -387,6 +400,14 @@
   line-height: 1.3;
 }
 
+/* R69-B7Z (@mon-core [R114-Play-1][P1]): Keep explore whisper at 3 lines and full left-of-toast width during relic pickup toasts (0px overlap with centered 436px toast) */
+.nc-hud--relic-toast-open:not(.nc-hud--battle):not(.nc-hud--explore-coach-open):not(.nc-hud--mixer-open) > .nc-whisper-bar {
+  max-width: min(400px, max(160px, calc(50% - 240px)));
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  line-height: 1.3;
+}
+
 .nc-save-pill {
   border-color: var(--nc-ally-teal);
   color: var(--nc-jade-bright);
@@ -581,8 +602,9 @@
 .nc-skill-el-tag {
   display: inline;
   flex-shrink: 0;
-  margin-left: 2px;
-  padding: 0 3px;
+  margin-left: 4px;
+  padding: 0 4px;
+  letter-spacing: 0.04em;
   border-radius: 2px;
   background: var(--nc-ink-deep);
   font-size: var(--nc-fs-xs);
@@ -2522,6 +2544,19 @@
   color: #F4B8AE;
 }
 
+/* R69-B7Z (R113 P2-3): Distinguish party +N status overflow chip and preserve CVD dashed coral warning when a debuff/corrode/seal/weakness is collapsed */
+.nc-status-badge--overflow {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  font-weight: 600;
+}
+
+.nc-status-badge--overflow-warn {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  color: #F4B8AE;
+}
+
 /* Battle Switch-In WuXing Matchup & Incoming-Risk Badge (colorblind-safe redundant encoding) */
 
 .nc-switch-badge {
@@ -3525,22 +3560,31 @@
   background: var(--nc-border-strong);
 }
 
-/* R69-B7Y Top #1/#3 (V5-R108-A P1 / V5-R109-C P1): High-contrast amber scrollbar thumbs & bottom breathing pad for downside ledger and Codex scrollable panes */
+/* R69-B7Y Top #1/#3 + R69-B7Z (V8-R114 #4): Unified 6px high-contrast amber scrollbar thumbs across downside ledger, Codex, and BaseCamp scrollable panes */
 .nc-downside-ledger-list {
   padding-bottom: 10px;
   scroll-padding-bottom: 10px;
   scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
 }
 
+.nc-basecamp-roster-grid::-webkit-scrollbar,
+.nc-basecamp-squad-col::-webkit-scrollbar {
+  width: 6px;
+}
+
 .nc-downside-ledger-list::-webkit-scrollbar-thumb,
 .nc-codex-grid-pane::-webkit-scrollbar-thumb,
-.nc-codex-detail-pane::-webkit-scrollbar-thumb {
+.nc-codex-detail-pane::-webkit-scrollbar-thumb,
+.nc-basecamp-roster-grid::-webkit-scrollbar-thumb,
+.nc-basecamp-squad-col::-webkit-scrollbar-thumb {
   background: var(--nc-amber-primary);
 }
 
 .nc-downside-ledger-list::-webkit-scrollbar-thumb:hover,
 .nc-codex-grid-pane::-webkit-scrollbar-thumb:hover,
-.nc-codex-detail-pane::-webkit-scrollbar-thumb:hover {
+.nc-codex-detail-pane::-webkit-scrollbar-thumb:hover,
+.nc-basecamp-roster-grid::-webkit-scrollbar-thumb:hover,
+.nc-basecamp-squad-col::-webkit-scrollbar-thumb:hover {
   background: var(--nc-amber-bright);
 }
 
@@ -9129,12 +9173,17 @@
   }
 }
 
-/* R69-B7Y R2 (V6-R112-A Top #1 / R112 P1-2 & R2-P2-1): Offset 720p explore 2-col downside ledger cleanly left of the minimap column across 1001..1120 (176px), 1121..1439 (204px), and 1440+ (230px) so 294px height fits all 6 downsides unclipped with 0px minimap collision even on 3-row Floor 5 telemetry */
+/* R69-B7Y R2 + R69-B7Z R2 (R113 P2-4 / RedTeam R115 A-4 [P1]): Offset 720p explore 2-col downside ledger cleanly left of the minimap column across 1001..1120 (184px), 1121..1439 (212px), 1440..1679 (238px), and >=1680 (centered 1560px clamp), scoping the widened hover bridge strictly to explore mode (.nc-binding-bar[hidden] + .nc-bottom-dock) so battle mode never leaks */
 @media (min-width: 1121px) and (min-height: 681px) and (max-height: 780px) {
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-ledger.nc-relic-popover--downside-grid {
     right: 212px;
     width: min(680px, calc(100vw - 244px));
     max-height: 294px;
+  }
+
+  .nc-hud--relic-open .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-panel:has(.nc-relic-popover--downside-grid:not([hidden]))::before {
+    right: 0;
+    width: max(100%, min(892px, calc(100vw - 32px)));
   }
 }
 
@@ -9144,6 +9193,24 @@
     width: min(680px, calc(100vw - 270px));
     max-height: 294px;
   }
+
+  .nc-hud--relic-open .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-panel:has(.nc-relic-popover--downside-grid:not([hidden]))::before {
+    right: 0;
+    width: max(100%, min(918px, calc(100vw - 32px)));
+  }
+}
+
+@media (min-width: 1680px) and (min-height: 681px) and (max-height: 780px) {
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-ledger.nc-relic-popover--downside-grid {
+    right: max(0px, calc(250px - max(0px, (100vw - 1560px) / 2)));
+    width: min(680px, calc(1560px - 40px));
+    max-height: 294px;
+  }
+
+  .nc-hud--relic-open .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-panel:has(.nc-relic-popover--downside-grid:not([hidden]))::before {
+    right: 0;
+    width: max(100%, calc(680px + max(0px, 250px - max(0px, (100vw - 1560px) / 2))));
+  }
 }
 
 @media (min-width: 1001px) and (max-width: 1120px) and (min-height: 681px) and (max-height: 780px) {
@@ -9151,6 +9218,46 @@
     right: 184px;
     width: min(680px, calc(100vw - 208px));
     max-height: 294px;
+  }
+
+  .nc-hud--relic-open .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-panel:has(.nc-relic-popover--downside-grid:not([hidden]))::before {
+    right: 0;
+    width: max(100%, min(864px, calc(100vw - 24px)));
+  }
+}
+
+/* R69-B7Z (R113 P2-5 / @mon-core [R114-Play-4][P2] / V8-R114 #1): Widen 720p Codex detail column to 376px and tighten upper vertical rhythm so 3rd skill card (冷苔润契) wraps cleanly onto 3 lines fully above the 34px scroll cue with 0px scrim overlap */
+@media (min-width: 1121px) and (max-height: 780px) {
+  .nc-codex-modal .nc-codex-detail-wrap {
+    width: 376px;
+    flex: 0 0 376px;
+  }
+
+  .nc-codex-modal .nc-codex-detail-pane {
+    padding: 4px 10px;
+    gap: 2px;
+  }
+
+  .nc-codex-modal .nc-detail-portrait-frame {
+    width: 58px;
+    height: 58px;
+  }
+
+  .nc-codex-modal .nc-detail-portrait-frame canvas {
+    width: 50px !important;
+    height: 50px !important;
+  }
+
+  .nc-codex-modal .nc-detail-section {
+    gap: 2px;
+  }
+
+  .nc-codex-modal .nc-codex-playstyle-card {
+    padding: 2px 7px;
+  }
+
+  .nc-codex-modal .nc-codex-skill-card {
+    padding: 2px 7px;
   }
 }
 
@@ -9855,6 +9962,13 @@
     line-clamp: 2;
   }
 
+  /* R69-B7Z R2 (RedTeam R115 A-5): Preserve compact 2-line whisper cap and safe minimum width at <=1240px / <=680px during relic pickup toast */
+  .nc-hud--relic-toast-open:not(.nc-hud--battle):not(.nc-hud--explore-coach-open):not(.nc-hud--mixer-open) > .nc-whisper-bar {
+    max-width: min(300px, max(160px, calc(50% - 208px)));
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
   /* R69-B7E R2/R3 [P1-2] + Aud-a8d1 #1: Preserve compact battle whisper & warn clearance vs 4-unit turn-order rail at 1024x640, 960x640, 1280x680 & 1440x680 */
   .nc-hud--battle .nc-whisper-bar,
   .nc-hud--battle > .nc-whisper-bar.nc-whisper-bar--warn {
@@ -10488,6 +10602,17 @@
   .nc-hud:not(.nc-hud--battle):not(.nc-hud--explore-coach-open):not(.nc-hud--relic-toast-open):not(.nc-hud--mixer-open) > .nc-whisper-bar {
     left: max(var(--nc-safe-pad), calc((100% - 1560px) / 2));
     max-width: min(640px, calc(100% - max(var(--nc-safe-pad), (100% - 1560px) / 2) * 2 - 310px));
+  }
+
+  /* R69-B7Z (@mon-core [R114-Play-1][P1]): Keep 1080p explore whisper aligned on 1560px left rail & 22px clear of centered 436px relic toast */
+  .nc-hud--relic-toast-open:not(.nc-hud--battle):not(.nc-hud--explore-coach-open):not(.nc-hud--mixer-open) > .nc-whisper-bar {
+    left: max(var(--nc-safe-pad), calc((100% - 1560px) / 2));
+    max-width: min(540px, calc(50% - max(var(--nc-safe-pad), (100% - 1560px) / 2) - 240px));
+  }
+
+  /* R69-B7Z (V8-R114 #2): Nudge 1080p Codex left-grid row gap (+3px) so Row 3 title sits cleanly below modal fold instead of clipping mid-glyph */
+  .nc-codex-modal .nc-codex-grid {
+    gap: 15px 12px;
   }
 }
 
@@ -11369,7 +11494,7 @@
   border-right: 1px solid var(--nc-border-subtle);
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+  scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
 }
 
 .nc-basecamp-squad-count {
@@ -11872,7 +11997,7 @@
   align-content: start;
   gap: 8px;
   scrollbar-width: thin;
-  scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+  scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
 }
 
 .nc-basecamp-roster-scroll-cue {
@@ -12890,6 +13015,12 @@
   }
 
   .nc-hud:not(.nc-hud--battle):not(.nc-hud--explore-coach-open):not(.nc-hud--relic-toast-open):not(.nc-hud--mixer-open) > .nc-whisper-bar {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .nc-hud--relic-toast-open:not(.nc-hud--battle):not(.nc-hud--explore-coach-open):not(.nc-hud--mixer-open) > .nc-whisper-bar {
+    max-width: min(300px, max(160px, calc(50% - 208px)));
     -webkit-line-clamp: 2;
     line-clamp: 2;
   }
