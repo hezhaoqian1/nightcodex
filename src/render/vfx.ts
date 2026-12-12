@@ -14478,24 +14478,34 @@ export class BattleVfxDirector {
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const calm = rm || rs;
+    const suppressFlare = calm || effect.suppressCoreFlare === true;
     const alphaScale = rm ? 0.65 : rs ? 0.75 : 1;
 
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
     const safeScale = Number.isFinite(effect.scale) && effect.scale > 0 ? effect.scale : 1;
+    const effScale = backRow ? (calm ? safeScale : Math.min(1, safeScale / 0.74)) : safeScale;
     const baseAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
     const safeChancePct = Number.isFinite(effect.bindChancePct)
       ? clamp(effect.bindChancePct, 0, 100)
       : 60;
     const convergeEase = calm ? 0.85 : easeOutCubic(convergeT);
-    const maxOuterR = backRow ? 40 : 112;
-    const maxInnerR = backRow ? 31 : 88;
+    const maxOuterR = backRow ? (calm ? 40 : 39) : 112;
+    const maxInnerR = backRow ? (calm ? 31 : 30) : 88;
     const outerR = Math.min(
       maxOuterR,
-      (backRow ? 40 - 12 * convergeEase : 112 - 44 * convergeEase) * safeScale,
+      (backRow
+        ? calm
+          ? 40 - 12 * convergeEase
+          : 39 - 7.5 * convergeEase
+        : 112 - 44 * convergeEase) * effScale,
     );
     const innerR = Math.min(
       maxInnerR,
-      (backRow ? 31 - 10 * convergeEase : 88 - 38 * convergeEase) * safeScale,
+      (backRow
+        ? calm
+          ? 31 - 10 * convergeEase
+          : 30 - 6.5 * convergeEase
+        : 88 - 38 * convergeEase) * effScale,
     );
     const alpha =
       clamp(effect.ageMs / 90, 0.15, 1) *
@@ -14529,15 +14539,21 @@ export class BattleVfxDirector {
         const ex = cosA * rayTip;
         const ey = sinA * rayTip;
 
-        ctx.strokeStyle = withAlpha(PALETTE.inkWash, alpha * 0.82);
-        ctx.lineWidth = 4;
+        ctx.strokeStyle = withAlpha(
+          calm ? PALETTE.inkWash : PALETTE.inkDeep,
+          alpha * (calm ? 0.82 : suppressFlare ? 0.72 : 0.88),
+        );
+        ctx.lineWidth = suppressFlare ? 4 : 4.4;
         ctx.beginPath();
         ctx.moveTo(sx, sy);
         ctx.lineTo(ex, ey);
         ctx.stroke();
 
-        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.88);
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = withAlpha(
+          suppressFlare ? PALETTE.amberPrimary : PALETTE.amberBright,
+          alpha * (calm ? 0.88 : suppressFlare ? 0.72 : 0.94),
+        );
+        ctx.lineWidth = suppressFlare ? 1.4 : 1.8;
         ctx.beginPath();
         ctx.moveTo(sx * 0.92, sy * 0.92);
         ctx.lineTo(ex, ey);
@@ -14556,15 +14572,99 @@ export class BattleVfxDirector {
         }
       }
 
-      // 2. Outer amberMuted notched 8-direction ring (frozen in reducedMotion & reducedStimulus)
+      // 1b. Full-mode bilateral horizontal ritual wing-brackets dynamically coupled to outerR
+      // (pure stroke-only, 0 fills, 0 curves, 0 #FFF6DF, isolated canvas state, round joins, HUD-clamped)
+      if (!calm) {
+        const wingScale = Math.min(1, effScale);
+        const wingInnerX = outerR + (backRow ? 2.5 : 4.5) * wingScale;
+        const wingTipX = Math.min(
+          backRow ? 53 : 138,
+          wingInnerX + (backRow ? 16 : 24) * wingScale,
+        );
+        const wingSpan = wingTipX - wingInnerX;
+        const wingMidX = wingInnerX + wingSpan * 0.54;
+        const wingHalfY = (backRow ? 13 : 26) * wingScale;
+        const wingNotchY = (backRow ? 6 : 12) * wingScale;
+        const wingSpineStartX = wingInnerX + Math.min(2 * wingScale, wingSpan * 0.2);
+        const wingHiSpineStartX = wingInnerX + Math.min(3.5 * wingScale, wingSpan * 0.35);
+        const wingNotchTipX = wingTipX - Math.min(2 * wingScale, (wingTipX - wingMidX) * 0.45);
+
+        ctx.save();
+        try {
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (suppressFlare ? 0.52 : 0.88));
+          ctx.lineWidth = suppressFlare ? (backRow ? 3.2 : 3.6) : backRow ? 4.4 : 4.8;
+          ctx.beginPath();
+          for (let sIdx = 0; sIdx < SIGN_PAIR.length; sIdx++) {
+            const side = SIGN_PAIR[sIdx]!;
+            ctx.moveTo(side * wingInnerX, -wingHalfY);
+            ctx.lineTo(side * wingMidX, -wingHalfY);
+            ctx.lineTo(side * wingTipX, 0);
+            ctx.lineTo(side * wingMidX, wingHalfY);
+            ctx.lineTo(side * wingInnerX, wingHalfY);
+            ctx.moveTo(side * wingSpineStartX, 0);
+            ctx.lineTo(side * wingTipX, 0);
+          }
+          ctx.stroke();
+
+          ctx.strokeStyle = withAlpha(
+            suppressFlare ? PALETTE.amberPrimary : PALETTE.amberBright,
+            alpha * (suppressFlare ? 0.44 : 0.96),
+          );
+          ctx.lineWidth = suppressFlare ? (backRow ? 1.6 : 1.9) : backRow ? 2.2 : 2.6;
+          ctx.beginPath();
+          for (let sIdx = 0; sIdx < SIGN_PAIR.length; sIdx++) {
+            const side = SIGN_PAIR[sIdx]!;
+            ctx.moveTo(side * wingInnerX, -wingHalfY);
+            ctx.lineTo(side * wingMidX, -wingHalfY);
+            ctx.lineTo(side * wingTipX, 0);
+            ctx.lineTo(side * wingMidX, wingHalfY);
+            ctx.lineTo(side * wingInnerX, wingHalfY);
+            ctx.moveTo(side * wingSpineStartX, 0);
+            ctx.lineTo(side * wingTipX, 0);
+          }
+          ctx.stroke();
+
+          if (!suppressFlare) {
+            ctx.strokeStyle = withAlpha(PALETTE.textPrimary, alpha * 0.88);
+            ctx.lineWidth = backRow ? 1.1 : 1.3;
+            ctx.beginPath();
+            for (let sIdx = 0; sIdx < SIGN_PAIR.length; sIdx++) {
+              const side = SIGN_PAIR[sIdx]!;
+              ctx.moveTo(side * wingMidX, -wingNotchY);
+              ctx.lineTo(side * wingNotchTipX, 0);
+              ctx.lineTo(side * wingMidX, wingNotchY);
+              ctx.moveTo(side * wingHiSpineStartX, 0);
+              ctx.lineTo(side * wingNotchTipX, 0);
+            }
+            ctx.stroke();
+          }
+        } finally {
+          ctx.restore();
+        }
+      }
+
+      // 2. Outer notched 8-direction ring with inkDeep contrast backing (frozen in reducedMotion & reducedStimulus)
       const spinMul = rm || rs ? 0 : 1;
       ctx.save();
       try {
         ctx.rotate(baseAngle + (convergeEase * 1.15 + holdT * 0.12) * spinMul);
+        if (!calm) {
+          ctx.beginPath();
+          ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (suppressFlare ? 0.54 : 0.88));
+          ctx.lineWidth = suppressFlare ? 3.8 : 4.6;
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.arc(0, 0, outerR, 0, Math.PI * 2);
-        ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.95);
-        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = withAlpha(
+          suppressFlare ? effect.secondaryColor : PALETTE.amberPrimary,
+          alpha * (calm ? 0.95 : suppressFlare ? 0.86 : 0.96),
+        );
+        ctx.lineWidth = suppressFlare ? 2.4 : 2.6;
         ctx.stroke();
 
         for (let dirIdx = 0; dirIdx < 8; dirIdx++) {
@@ -14580,22 +14680,42 @@ export class BattleVfxDirector {
             Math.sin(a) * (outerR + tickLen * 0.5),
           );
           ctx.strokeStyle = withAlpha(
-            dirIdx % 2 === 0 ? PALETTE.amberPrimary : PALETTE.amberMuted,
+            suppressFlare
+              ? dirIdx % 2 === 0
+                ? PALETTE.amberPrimary
+                : PALETTE.amberMuted
+              : dirIdx % 2 === 0
+                ? PALETTE.amberBright
+                : PALETTE.amberPrimary,
             alpha,
           );
-          ctx.lineWidth = dirIdx % 2 === 0 ? 2 : 1.3;
+          ctx.lineWidth = dirIdx % 2 === 0 ? (suppressFlare ? 2 : 2.2) : suppressFlare ? 1.3 : 1.5;
           ctx.stroke();
         }
       } finally {
         ctx.restore();
       }
 
-      // 3. Inner counter-rotating amberPrimary segmented arc ring (frozen in reducedMotion)
+      // 3. Inner counter-rotating segmented arc ring with inkDeep contrast backing (frozen in reducedMotion)
       ctx.save();
       try {
         ctx.rotate(-baseAngle - (convergeEase * 1.75 + holdT * 0.18) * spinMul);
-        ctx.strokeStyle = withAlpha(effect.color, alpha * 0.92);
-        ctx.lineWidth = 2.2;
+        if (!calm) {
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (suppressFlare ? 0.52 : 0.86));
+          ctx.lineWidth = suppressFlare ? 3.4 : 4.2;
+          for (let seg = 0; seg < 4; seg++) {
+            const startA = (seg / 4) * Math.PI * 2 + 0.16;
+            const endA = ((seg + 1) / 4) * Math.PI * 2 - 0.16;
+            ctx.beginPath();
+            ctx.arc(0, 0, innerR, startA, endA);
+            ctx.stroke();
+          }
+        }
+        ctx.strokeStyle = withAlpha(
+          suppressFlare ? effect.color : PALETTE.amberBright,
+          alpha * (calm ? 0.92 : suppressFlare ? 0.86 : 0.94),
+        );
+        ctx.lineWidth = suppressFlare ? 2.2 : 2.4;
         for (let seg = 0; seg < 4; seg++) {
           const startA = (seg / 4) * Math.PI * 2 + 0.16;
           const endA = ((seg + 1) / 4) * Math.PI * 2 - 0.16;
@@ -14615,11 +14735,21 @@ export class BattleVfxDirector {
         const progressR = Math.max(2, innerR - 6);
         const startAngle = -Math.PI * 0.5;
         const endAngle = startAngle + Math.PI * 2 * progressSweepRatio;
+        ctx.lineCap = 'round';
+        if (!calm) {
+          ctx.beginPath();
+          ctx.arc(0, 0, progressR, startAngle, endAngle);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (suppressFlare ? 0.56 : 0.9));
+          ctx.lineWidth = suppressFlare ? 4.4 : 5.4;
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.arc(0, 0, progressR, startAngle, endAngle);
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha);
-        ctx.lineWidth = 3;
-        ctx.lineCap = 'round';
+        ctx.strokeStyle = withAlpha(
+          suppressFlare && !calm ? PALETTE.amberPrimary : PALETTE.amberBright,
+          alpha * (suppressFlare && !calm ? 0.85 : 1),
+        );
+        ctx.lineWidth = suppressFlare ? 3 : 3.2;
         ctx.stroke();
 
         const tipX = Math.cos(endAngle) * progressR;
@@ -14685,20 +14815,109 @@ export class BattleVfxDirector {
 
       // Three concentric jade-and-amber resonance shockwaves (static calm rings in reducedMotion/reducedStimulus,
       // drawn in unscaled world space with strict back-row & front-row HUD clearance caps)
+      const suppressWingFlare = calm || effect.suppressCoreFlare === true;
       const outerRingR = Math.min(backRow ? 44 : 68, (backRow ? 26 + 18 * e : 38 + 30 * e) * s);
       const jadeRingR = Math.min(backRow ? 34 : 52, (backRow ? 19 + 15 * quadE : 26 + 26 * quadE) * s);
       const innerRingR = Math.min(backRow ? 26 : 40, (backRow ? 15 + 11 * e : 20 + 20 * e) * s);
+      const rayInner = backRow ? 18 : 26;
+      const rayCap = backRow ? 42 : 64;
+      const rsWingScale = Math.min(1, s);
+      const wingReach = calm ? 1 : 0.78 + 0.22 * easeOutCubic(stampIn);
+      const wingInnerX = calm
+        ? Math.min(backRow ? 27 : 39, outerRingR + rsWingScale)
+        : backRow
+          ? 25
+          : 33;
+      const wingOuterX = calm
+        ? Math.min(backRow ? 32 : 46, wingInnerX + (backRow ? 5 : 7) * rsWingScale)
+        : (backRow ? 58 : 78) * wingReach;
+      const wingSpan = wingOuterX - wingInnerX;
+      const wingMidX = wingInnerX + wingSpan * 0.56;
+      const wingHalfY = calm ? (backRow ? 8.5 : 11.5) * rsWingScale : backRow ? 14.5 : 19.5;
+      const wingNotchX = wingInnerX + wingSpan * 0.42;
+      const wingNotchY = calm ? (backRow ? 4.5 : 6) * rsWingScale : backRow ? 8 : 11;
+      const wingBarX = calm ? wingInnerX + wingSpan * 0.24 : wingInnerX + 2;
+
+      // Batched inkDeep dark cutout contrast backing beneath the 3 shockwaves (28-gon polygons -> 0 extra arcs),
+      // 8 starburst rays, and 2 bilateral ceremonial banner wings (stroke-only, 0 fills, 0 curves, 0 #FFF6DF)
+      if (!rm) {
+        const inkOuterR = Math.min(backRow ? 43.2 : 66.8, outerRingR);
+        const inkJadeR = Math.min(backRow ? 34 : 52, jadeRingR);
+        const inkInnerR = Math.min(backRow ? 26 : 40, innerRingR);
+        const ringSides = 28;
+        ctx.save();
+        try {
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = withAlpha(
+            PALETTE.inkDeep,
+            (calm ? 0.32 : suppressWingFlare ? 0.48 : 0.88) * (1 - t * 0.45),
+          );
+          ctx.lineWidth = calm
+            ? backRow
+              ? 2.0
+              : 2.2
+            : suppressWingFlare
+              ? backRow
+                ? 3.2
+                : 3.6
+              : backRow
+                ? 4.4
+                : 4.8;
+          ctx.beginPath();
+          for (let ringIdx = 0; ringIdx < 3; ringIdx++) {
+            const rr = ringIdx === 0 ? inkOuterR : ringIdx === 1 ? inkJadeR : inkInnerR;
+            for (let k = 0; k <= ringSides; k++) {
+              const pa = (k / ringSides) * Math.PI * 2;
+              const px = Math.cos(pa) * rr;
+              const py = Math.sin(pa) * rr;
+              if (k === 0) {
+                ctx.moveTo(px, py);
+              } else {
+                ctx.lineTo(px, py);
+              }
+            }
+          }
+          for (let i = 0; i < 8; i++) {
+            const ang = (i / 8) * Math.PI * 2 + seedPhase * 0.25;
+            const r0 = Math.min(rayInner, rayInner * s);
+            const r1 = Math.min(
+              rayCap,
+              (backRow
+                ? (i % 2 === 0 ? 32 : 25) + 10 * e
+                : (i % 2 === 0 ? 48 : 38) + 16 * e) * s,
+            );
+            ctx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+            ctx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+          }
+          for (let sIdx = 0; sIdx < SIGN_PAIR.length; sIdx++) {
+            const side = SIGN_PAIR[sIdx]!;
+            ctx.moveTo(side * wingInnerX, -wingHalfY);
+            ctx.lineTo(side * wingMidX, -wingHalfY * 0.78);
+            ctx.lineTo(side * wingOuterX, 0);
+            ctx.lineTo(side * wingMidX, wingHalfY * 0.78);
+            ctx.lineTo(side * wingInnerX, wingHalfY);
+            ctx.moveTo(side * wingInnerX, 0);
+            ctx.lineTo(side * wingOuterX, 0);
+            ctx.moveTo(side * wingBarX, -wingNotchY);
+            ctx.lineTo(side * wingBarX, wingNotchY);
+          }
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
+      }
 
       ctx.beginPath();
       ctx.arc(0, 0, outerRingR, 0, Math.PI * 2);
-      ctx.strokeStyle = withAlpha(effect.color, 0.88 * (1 - t * 0.52));
-      ctx.lineWidth = Math.max(1.2, 3.0 * (1 - t * 0.45));
+      ctx.strokeStyle = withAlpha(effect.color, (suppressWingFlare ? 0.88 : 0.96) * (1 - t * 0.52));
+      ctx.lineWidth = Math.max(1.2, (suppressWingFlare ? 3.0 : 3.2) * (1 - t * 0.45));
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(0, 0, jadeRingR, 0, Math.PI * 2);
-      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.86 * (1 - t * 0.48));
-      ctx.lineWidth = Math.max(1, 2.2 * (1 - t * 0.42));
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, (suppressWingFlare ? 0.86 : 0.94) * (1 - t * 0.48));
+      ctx.lineWidth = Math.max(1, (suppressWingFlare ? 2.2 : 2.5) * (1 - t * 0.42));
       ctx.stroke();
 
       ctx.save();
@@ -14727,8 +14946,6 @@ export class BattleVfxDirector {
       }
 
       // 8-direction radiant ceremonial starburst rays behind seal stamp
-      const rayInner = backRow ? 18 : 26;
-      const rayCap = backRow ? 42 : 64;
       ctx.lineCap = 'round';
       for (let i = 0; i < 8; i++) {
         const ang = (i / 8) * Math.PI * 2 + seedPhase * 0.25;
@@ -14744,19 +14961,72 @@ export class BattleVfxDirector {
         ctx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
         ctx.strokeStyle = withAlpha(
           i % 2 === 0 ? PALETTE.amberBright : PALETTE.jadeBright,
-          0.84 * (1 - t * 0.55),
+          (suppressWingFlare ? 0.84 : 0.94) * (1 - t * 0.55),
         );
-        ctx.lineWidth = i % 2 === 0 ? 2.2 : 1.4;
+        ctx.lineWidth = i % 2 === 0 ? (suppressWingFlare ? 2.2 : 2.6) : suppressWingFlare ? 1.4 : 1.7;
         ctx.stroke();
+      }
+
+      // Bilateral horizontal sculpted gold-jade ceremonial banner wings framing the stamped seal
+      // (stroke-only, 0 fills, 0 arcs, 0 curves, 0 #FFF6DF, compact static ear-tabs in reducedStimulus, round joins)
+      if (!rm) {
+        ctx.save();
+        try {
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = withAlpha(
+            suppressWingFlare ? PALETTE.amberPrimary : PALETTE.amberBright,
+            calm
+              ? 0.34 * (1 - t * 0.42)
+              : suppressWingFlare
+                ? 0.42 * (1 - t * 0.42)
+                : 0.94 * (1 - t * 0.42),
+          );
+          ctx.lineWidth = calm ? 1.3 : suppressWingFlare ? (backRow ? 1.6 : 1.9) : backRow ? 2.2 : 2.6;
+          ctx.beginPath();
+          for (let sIdx = 0; sIdx < SIGN_PAIR.length; sIdx++) {
+            const side = SIGN_PAIR[sIdx]!;
+            ctx.moveTo(side * wingInnerX, -wingHalfY);
+            ctx.lineTo(side * wingMidX, -wingHalfY * 0.78);
+            ctx.lineTo(side * wingOuterX, 0);
+            ctx.lineTo(side * wingMidX, wingHalfY * 0.78);
+            ctx.lineTo(side * wingInnerX, wingHalfY);
+            ctx.moveTo(side * wingInnerX, 0);
+            ctx.lineTo(side * wingOuterX, 0);
+          }
+          ctx.stroke();
+
+          ctx.strokeStyle = withAlpha(
+            suppressWingFlare ? PALETTE.jadeMid : PALETTE.jadeBright,
+            calm
+              ? 0.3 * (1 - t * 0.45)
+              : suppressWingFlare
+                ? 0.4 * (1 - t * 0.45)
+                : 0.92 * (1 - t * 0.45),
+          );
+          ctx.lineWidth = calm ? 1.1 : suppressWingFlare ? (backRow ? 1.4 : 1.6) : backRow ? 1.8 : 2.1;
+          ctx.beginPath();
+          for (let sIdx = 0; sIdx < SIGN_PAIR.length; sIdx++) {
+            const side = SIGN_PAIR[sIdx]!;
+            ctx.moveTo(side * wingNotchX, -wingNotchY);
+            ctx.lineTo(side * (wingNotchX + (wingOuterX - wingNotchX) * 0.56), 0);
+            ctx.lineTo(side * wingNotchX, wingNotchY);
+            ctx.moveTo(side * wingBarX, -wingNotchY * 0.78);
+            ctx.lineTo(side * wingBarX, wingNotchY * 0.78);
+          }
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
       }
 
       // Carved square seal outer jade-trimmed border + inner amberBright emblem (stroke-only in reducedMotion)
       const stampScale = calm ? 1 : 1.38 - 0.38 * easeOutCubic(stampIn);
       const half = backRow ? 16 : 22;
-      const framePad = backRow ? 3 : 4;
+      const framePad = backRow ? 6 : 4;
       const innerInset = backRow ? 3 : 4;
-      const outerDiamondR = backRow ? 7 : 9.5;
-      const innerDiamondR = backRow ? 3.5 : 4.5;
+      const outerDiamondR = backRow ? 8.5 : 9.5;
+      const innerDiamondR = backRow ? 4.2 : 4.5;
 
       ctx.save();
       try {
@@ -14768,7 +15038,7 @@ export class BattleVfxDirector {
         }
 
         ctx.strokeStyle = PALETTE.jadeBright;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = suppressWingFlare ? 1.6 : backRow ? 2.2 : 2.0;
         strokeRectSafe(ctx, -half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
 
         if (rm) {
