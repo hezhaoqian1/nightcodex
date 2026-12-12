@@ -7432,73 +7432,102 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(mixedZeroAndLowErrs.some((e) => e.includes('canonical 60Hz requirement violated') && e.includes('runB=24Hz'))).toBe(true);
     expect(mixedZeroAndLowErrs.some((e) => e.includes('24Hz..60Hz'))).toBe(true);
 
-    // (4f) @mon-core [R107-Play-1][P1] + R28 StrictAudit #4: readUiLayoutOverflows MUST catch
-    //      right-edge clipped `.nc-synergy-pill` inside `overflow-x: auto` `.nc-synergy-strip` AND
-    //      overflowing `.nc-coach-strip`!
+    // (4f) @mon-core [R107-Play-1][P1] + R28 StrictAudit #4 + R29 (`R69-B7W` 113ac1e9 cue contract):
+    //      readUiLayoutOverflows MUST catch right-edge clipped `.nc-synergy-pill` inside `overflow-x: auto`
+    //      `.nc-synergy-strip`, catch `.nc-coach-strip` overflow, AND verify `.nc-synergy-strip--overflow` +
+    //      visible unclipped `.nc-relic-header .nc-synergy-overflow-cue` (emitting `synergy_overflow_cue_missing`
+    //      whenever pills are clipped without a valid visible unclipped cue!).
     {
-      const clippedPill = {
-        hidden: false,
-        textContent: '❖ 破盾 3件 · 极鸣',
-        closest: () => null,
-        getBoundingClientRect: () => ({ left: 1166, right: 1295, width: 129, height: 22 }),
+      const runSynergyCueCase = (opts: {
+        readonly hasOverflowClass: boolean;
+        readonly staleClassName?: string;
+        readonly cueEl: Record<string, unknown> | null;
+        readonly headerRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+      }): readonly UiLayoutOverflowSample[] => {
+        const clippedPill = {
+          hidden: false,
+          textContent: '❖ 破盾 3件 · 极鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1166, right: 1295, width: 129, height: 22 }),
+        };
+        const fittedPill = {
+          hidden: false,
+          textContent: '❖ 灵契 5件 · 极鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 730, right: 860, width: 130, height: 22 }),
+        };
+        const stripEl = {
+          hidden: false,
+          clientWidth: 526,
+          scrollWidth: 620,
+          clientHeight: 24,
+          scrollHeight: 24,
+          className:
+            opts.staleClassName ??
+            (opts.hasOverflowClass
+              ? 'nc-synergy-strip nc-synergy-strip--overflow'
+              : 'nc-synergy-strip'),
+          classList: { contains: (cls: string) => opts.hasOverflowClass && cls === 'nc-synergy-strip--overflow' },
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 728, right: 1254, width: 526, height: 24 }),
+          querySelectorAll: (sel: string) => (sel === '.nc-synergy-pill' ? [fittedPill, clippedPill] : []),
+        };
+        const headerEl = {
+          hidden: false,
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.headerRect ?? { left: 728, right: 1254, width: 526, height: 20 },
+          querySelector: (sel: string) => (sel === '.nc-synergy-overflow-cue' ? opts.cueEl : null),
+        };
+        const coachEl = {
+          hidden: false,
+          clientWidth: 440,
+          scrollWidth: 492,
+          clientHeight: 60,
+          scrollHeight: 60,
+          textContent: '镇守破盾 · 请切排破盾',
+          closest: () => null,
+        };
+        const layoutWin: Record<string, unknown> = {
+          innerWidth: 1280,
+          performance: { now: () => 0 },
+          requestAnimationFrame: () => 0,
+          addEventListener: () => {},
+          getComputedStyle: (el: unknown) =>
+            el === stripEl
+              ? { overflowX: 'auto', overflowY: 'hidden' }
+              : { overflowX: 'hidden', overflowY: 'hidden' },
+        };
+        const layoutDoc = {
+          querySelector: (sel: string) => {
+            if (sel === '.nc-synergy-strip') return stripEl;
+            if (sel === '.nc-relic-header') return headerEl;
+            if (sel === '.nc-relic-header .nc-synergy-overflow-cue') return opts.cueEl;
+            if (sel === '.nc-coach-strip') return coachEl;
+            return null;
+          },
+          querySelectorAll: () => [],
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+        const probeApi = layoutWin.__ncPlaytestProbe as {
+          readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+        };
+        return probeApi.readUiLayoutOverflows();
       };
-      const fittedPill = {
-        hidden: false,
-        textContent: '❖ 灵契 5件 · 极鸣',
-        closest: () => null,
-        getBoundingClientRect: () => ({ left: 730, right: 860, width: 130, height: 22 }),
-      };
-      const stripEl = {
-        hidden: false,
-        clientWidth: 526,
-        scrollWidth: 620,
-        clientHeight: 24,
-        scrollHeight: 24,
-        closest: () => null,
-        getBoundingClientRect: () => ({ left: 728, right: 1254, width: 526, height: 24 }),
-        querySelectorAll: (sel: string) => (sel === '.nc-synergy-pill' ? [fittedPill, clippedPill] : []),
-      };
-      const coachEl = {
-        hidden: false,
-        clientWidth: 440,
-        scrollWidth: 492,
-        clientHeight: 60,
-        scrollHeight: 60,
-        textContent: '镇守破盾 · 请切排破盾',
-        closest: () => null,
-      };
-      const layoutWin: Record<string, unknown> = {
-        innerWidth: 1280,
-        performance: { now: () => 0 },
-        requestAnimationFrame: () => 0,
-        addEventListener: () => {},
-        getComputedStyle: (el: unknown) =>
-          el === stripEl ? { overflowX: 'auto', overflowY: 'hidden' } : { overflowX: 'hidden', overflowY: 'hidden' },
-      };
-      const layoutDoc = {
-        querySelector: (sel: string) => {
-          if (sel === '.nc-synergy-strip') return stripEl;
-          if (sel === '.nc-coach-strip') return coachEl;
-          return null;
-        },
-        querySelectorAll: () => [],
-      };
-      new Function(
-        'window',
-        'document',
-        'performance',
-        'MutationObserver',
-        'PerformanceObserver',
-        'CanvasRenderingContext2D',
-        PASSIVE_PROBE_SCRIPT,
-      )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
-      const probeApi = layoutWin.__ncPlaytestProbe as {
-        readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
-      };
-      const layoutSamples = probeApi.readUiLayoutOverflows();
-      expect(layoutSamples.some((s) => s.kind === 'synergy_strip_overflow')).toBe(false);
+
+      // Sub-case 1: missing cue & missing --overflow class -> flags BOTH `synergy_pill_clipped` & `synergy_overflow_cue_missing`
+      const missingCueSamples = runSynergyCueCase({ hasOverflowClass: false, cueEl: null });
+      expect(missingCueSamples.some((s) => s.kind === 'synergy_strip_overflow')).toBe(false);
       expect(
-        layoutSamples.some(
+        missingCueSamples.some(
           (s) =>
             s.kind === 'synergy_pill_clipped' &&
             s.scrollPx === 1295 &&
@@ -7506,9 +7535,144 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
             s.sampleText.includes('破盾'),
         ),
       ).toBe(true);
-      expect(layoutSamples.some((s) => s.kind === 'coach_strip_overflow' && s.axis === 'x')).toBe(
+      expect(
+        missingCueSamples.some((s) => s.kind === 'synergy_overflow_cue_missing'),
+      ).toBe(true);
+      expect(missingCueSamples.some((s) => s.kind === 'coach_strip_overflow' && s.axis === 'x')).toBe(
         true,
       );
+
+      // Sub-case 2: R69-B7W healthy cue (`--overflow` class + visible unclipped `▸ +2 共鸣`) -> 0 `synergy_overflow_cue_missing`
+      const healthyCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(healthyCueSamples.some((s) => s.kind === 'synergy_pill_clipped')).toBe(true);
+      expect(healthyCueSamples.some((s) => s.kind === 'synergy_overflow_cue_missing')).toBe(false);
+
+      // Sub-case 3: cue is visible & `--overflow` set, BUT cue itself is clipped past `.nc-relic-header` right edge -> flags `synergy_overflow_cue_missing`
+      const clippedCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1210, right: 1290, width: 80, height: 17 }),
+        },
+      });
+      expect(
+        clippedCueSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.scrollPx === 1290 &&
+            s.clientPx === 1254 &&
+            s.sampleText.includes('clipped'),
+        ),
+      ).toBe(true);
+
+      // Sub-case 4: `--overflow` set, BUT cue is hidden, ancestor-hidden, blank text, or zero-width -> flags `synergy_overflow_cue_missing`
+      const hiddenCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: true,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        hiddenCueSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('hidden'),
+        ),
+      ).toBe(true);
+
+      const ancestorHiddenCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: (sel: string) => (sel === '[hidden]' ? { hidden: true } : null),
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        ancestorHiddenCueSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('hidden'),
+        ),
+      ).toBe(true);
+
+      const blankCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '   ',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        blankCueSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('blank'),
+        ),
+      ).toBe(true);
+
+      const zeroWidthCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1105, width: 0, height: 17 }),
+        },
+      });
+      expect(
+        zeroWidthCueSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('zero-width'),
+        ),
+      ).toBe(true);
+
+      // Sub-case 5: cue visible & unclipped, BUT strip lacks `.nc-synergy-strip--overflow` class -> flags `synergy_overflow_cue_missing`
+      const missingClassSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        missingClassSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.sampleText.includes('nc-synergy-strip--overflow'),
+        ),
+      ).toBe(true);
+
+      // Sub-case 6 (R30 StrictAudit #4 [P2]): when `classList.contains` exists and returns false,
+      // a stale `className` string MUST NOT override `classList`!
+      const staleClassNameSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        staleClassName: 'nc-synergy-strip nc-synergy-strip--overflow',
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        staleClassNameSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.sampleText.includes('nc-synergy-strip--overflow'),
+        ),
+      ).toBe(true);
     }
 
     // (4d) R25 RedTeam P2-4: formatWalkBurstHeaderLine surfaces (UNSUPPORTED) when longTasks.supported !== true
