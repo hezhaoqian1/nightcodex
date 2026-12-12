@@ -4679,4 +4679,68 @@ describe('Commit 12: --report-out atomic receipt & --smoke-screenshots-dir', () 
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 15b C14-Series Audit (Finding 1): rejects control chars, Windows UNC, and drive-relative paths on programmatic options.outDir and options.diffBase before fs.lstatSync', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c15b-');
+    try {
+      await expect(
+        runReleaseCut(
+          { mode: 'fast', outDir: 'dist\nbad', releaseDir: '.vite/release' },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/non-empty valid path|control/i);
+      await expect(
+        runReleaseCut(
+          { mode: 'fast', outDir: 'dist-ok', releaseDir: '.vite/release', diffBase: 'base\tbad.tar.gz' },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/non-empty valid path|control/i);
+
+      if (process.platform === 'win32') {
+        const cases: ReadonlyArray<readonly [string, string, RegExp]> = [
+          ['unc-backslash', '\\\\attacker\\share\\target', /UNC|forbidden/i],
+          ['unc-slash', '//attacker/share/target', /UNC|forbidden/i],
+          ['unc-loopback', '\\\\127.0.0.1\\d$\\tmp\\dist\\build-manifest.json', /UNC|forbidden/i],
+          ['drive-relative', 'C:relative-target', /drive-relative|forbidden/i],
+        ];
+        for (const [label, badPath, expectedRe] of cases) {
+          const lstatSpy = vi.spyOn(fs, 'lstatSync');
+          try {
+            await expect(
+              runReleaseCut(
+                { mode: 'fast', outDir: badPath, releaseDir: '.vite/release' },
+                tmpRepo,
+              ),
+              `options.outDir:${label}`,
+            ).rejects.toThrow(expectedRe);
+            const outDirTouchedUnc = lstatSpy.mock.calls.some((args) =>
+              /attacker|127\.0\.0\.1/i.test(String(args[0])),
+            );
+            expect(outDirTouchedUnc, `options.outDir:${label} must never reach fs.lstatSync`).toBe(false);
+          } finally {
+            lstatSpy.mockRestore();
+          }
+
+          const diffSpy = vi.spyOn(fs, 'lstatSync');
+          try {
+            await expect(
+              runReleaseCut(
+                { mode: 'fast', outDir: 'custom-dist', releaseDir: '.vite/release', diffBase: badPath },
+                tmpRepo,
+              ),
+              `options.diffBase:${label}`,
+            ).rejects.toThrow(expectedRe);
+            const diffTouchedUnc = diffSpy.mock.calls.some((args) =>
+              /attacker|127\.0\.0\.1/i.test(String(args[0])),
+            );
+            expect(diffTouchedUnc, `options.diffBase:${label} must never reach fs.lstatSync`).toBe(false);
+          } finally {
+            diffSpy.mockRestore();
+          }
+        }
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

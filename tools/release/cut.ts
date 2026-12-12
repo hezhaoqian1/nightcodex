@@ -1243,14 +1243,20 @@ export async function runReleaseCut(
 
   if (
     options.outDir !== undefined &&
-    (typeof options.outDir !== 'string' || options.outDir.trim().length === 0 || options.outDir.includes('\0'))
+    (typeof options.outDir !== 'string' ||
+      options.outDir.trim().length === 0 ||
+      /[\x00-\x1f\x7f]/.test(options.outDir))
   ) {
     throw new Error('Option --out-dir requires a non-empty valid path.');
+  }
+  if (options.outDir !== undefined) {
+    assertSafeWindowsDirSegments(options.outDir, options.outDir, '--out-dir');
   }
   const requestedOutDir =
     options.outDir !== undefined
       ? path.resolve(resolvedRepoRoot, options.outDir)
       : path.join(resolvedRepoRoot, 'dist');
+  assertSafeWindowsDirSegments(requestedOutDir, requestedOutDir, '--out-dir');
   const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
   const canonicalOutDir = resolveCanonicalThroughExistingAncestor(safeOutDir);
 
@@ -1397,11 +1403,18 @@ export async function runReleaseCut(
       throw new Error('Option --max-js-gzip-delta-kb requires --diff-base <path>.');
     }
   } else {
-    if (typeof rawDiffBase !== 'string' || rawDiffBase.trim().length === 0 || rawDiffBase.includes('\0')) {
+    if (
+      typeof rawDiffBase !== 'string' ||
+      rawDiffBase.trim().length === 0 ||
+      /[\x00-\x1f\x7f]/.test(rawDiffBase)
+    ) {
       throw new Error('Option --diff-base requires a non-empty valid path.');
     }
+    assertSafeWindowsDirSegments(rawDiffBase, rawDiffBase, '--diff-base');
     resolvedDiffBase = path.resolve(resolvedRepoRoot, rawDiffBase);
+    assertSafeWindowsDirSegments(resolvedDiffBase, resolvedDiffBase, '--diff-base');
     canonicalDiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
+    assertSafeWindowsDirSegments(canonicalDiffBase, resolvedDiffBase, '--diff-base');
     if (isSameOrSubpath(canonicalOutDir, canonicalDiffBase)) {
       throw new Error(
         `Refusing --diff-base "${resolvedDiffBase}" inside build --out-dir "${safeOutDir}" (preflight cleans --out-dir before diff runs).`,

@@ -1743,4 +1743,83 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 15b C14-Series Audit (Findings 3 & 4): never reads traversed smoke.rootPreview.screenshots.outputDir and formats 200,000 checks without RangeError', () => {
+    const tmp = makeTempDir('nightcodex-vr-c15b-');
+    try {
+      // Finding 3: ".." traversal in smoke.rootPreview.screenshots.outputDir must discard tainted path before Stage 6 I/O
+      const nestedDir = path.join(tmp, 'a', 'b');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      const archive = createSyntheticArchive(nestedDir);
+      const traversalReceipt = buildValidReceiptObject({
+        archive,
+        mode: 'full',
+        includeSmoke: true,
+        screenshots: null,
+      });
+      const smokeObj = traversalReceipt['smoke'] as Record<string, unknown>;
+      const rootPreviewObj = smokeObj['rootPreview'] as Record<string, unknown>;
+      rootPreviewObj['screenshots'] = {
+        passed: true,
+        outputDir: '../..',
+        files: [],
+      };
+      const rp = writeReceipt(path.join(nestedDir, 'traversal.json'), traversalReceipt);
+      const traversedTarget = path.resolve(nestedDir, '../..');
+      const readdirSpy = vi.spyOn(fs, 'readdirSync');
+      try {
+        const res = verifyReleaseReceipt({ receiptPath: rp });
+        expect(res.ok).toBe(false);
+        expect(res.errors.some((e) => /outputDir.*must not contain "\.\."/i.test(e))).toBe(true);
+        expect(res.screenshots.resolvedDir).toBeNull();
+        const readTraversedAncestor = readdirSpy.mock.calls.some(
+          (args) => path.resolve(String(args[0])).toLowerCase() === traversedTarget.toLowerCase(),
+        );
+        expect(
+          readTraversedAncestor,
+          `Stage 6 must never call fs.readdirSync on traversed ancestor "${traversedTarget}"`,
+        ).toBe(false);
+      } finally {
+        readdirSpy.mockRestore();
+      }
+
+      // Finding 4: formatVerifyReceiptHumanReport handles 200,000 checks without Math.max spread stack overflow
+      const hugeChecks = Array.from({ length: 200_000 }, () => ({
+        id: 'receipt-file' as const,
+        status: 'passed' as const,
+        ok: true,
+        summary: 'PASS',
+        errors: [],
+      }));
+      const hugeHuman = formatVerifyReceiptHumanReport({
+        ok: true,
+        receiptPath: rp,
+        bundleDir: null,
+        resolutionMode: 'in-place',
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        receiptMode: 'full',
+        archivePath: archive.archivePath,
+        sha256FilePath: archive.sha256FilePath,
+        archiveSha256: archive.archiveSha256,
+        aggregateSha256: archive.aggregateSha256,
+        smokeIncluded: false,
+        checks: hugeChecks,
+        archiveVerify: null,
+        screenshots: {
+          checked: false,
+          required: false,
+          ok: true,
+          resolvedDir: null,
+          files: [],
+          errors: [],
+        },
+        durationMs: 1,
+        errors: [],
+      });
+      expect(hugeHuman).toContain('Nightcodex Release Receipt Verify — PASS');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

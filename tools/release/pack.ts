@@ -50,6 +50,15 @@ const ARCHIVE_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
 
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
+function decodeStrictUtf8(buf: Buffer, label: string): string {
+  try {
+    return STRICT_UTF8_DECODER.decode(buf);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`${label} is not valid UTF-8: ${msg}`);
+  }
+}
+
 export interface PackCliOptions {
   readonly mode: 'pack' | 'verify';
   readonly distDir: string;
@@ -1298,16 +1307,25 @@ function verifyArchivedReleaseIntegrity(
   const viteManifestEntry = byPath.get('.vite/manifest.json');
   let viteManifestObj: Readonly<Record<string, unknown>> | null = null;
   if (viteManifestEntry !== undefined) {
+    let viteManifestRaw: string | null = null;
     try {
-      const parsed: unknown = JSON.parse(viteManifestEntry.content.toString('utf8'));
-      if (!isPlainObject(parsed)) {
-        errors.push('Archived .vite/manifest.json root must be a plain JSON object.');
-      } else {
-        viteManifestObj = parsed;
-      }
+      viteManifestRaw = decodeStrictUtf8(viteManifestEntry.content, 'Archived .vite/manifest.json');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      errors.push(`Archived .vite/manifest.json is not valid JSON: ${msg}`);
+      errors.push(msg);
+    }
+    if (viteManifestRaw !== null) {
+      try {
+        const parsed: unknown = JSON.parse(viteManifestRaw);
+        if (!isPlainObject(parsed)) {
+          errors.push('Archived .vite/manifest.json root must be a plain JSON object.');
+        } else {
+          viteManifestObj = parsed;
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`Archived .vite/manifest.json is not valid JSON: ${msg}`);
+      }
     }
   }
 
@@ -1426,20 +1444,27 @@ function verifyArchivedReleaseIntegrity(
   const cachedHtmlTags = new Map<string, readonly HtmlStartTag[]>();
   const indexHtmlEntry = byPath.get('index.html');
   if (indexHtmlEntry !== undefined) {
-    const html = indexHtmlEntry.content.toString('utf8');
-    const scanRes = scanHtmlStartTags(html);
-    for (const syntaxErr of scanRes.syntaxErrors) {
-      errors.push(`Archived ${syntaxErr}`);
+    let html: string | null = null;
+    try {
+      html = decodeStrictUtf8(indexHtmlEntry.content, 'Archived index.html');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(msg);
     }
-    const tags = scanRes.tags;
-    cachedHtmlTags.set('index.html', tags);
+    if (html !== null) {
+      const scanRes = scanHtmlStartTags(html);
+      for (const syntaxErr of scanRes.syntaxErrors) {
+        errors.push(`Archived ${syntaxErr}`);
+      }
+      const tags = scanRes.tags;
+      cachedHtmlTags.set('index.html', tags);
 
-    const htmlScripts = new Set<string>();
-    const htmlStylesheets = new Set<string>();
-    const htmlModulePreloads = new Set<string>();
-    const seenForbiddenTags = new Set<string>();
+      const htmlScripts = new Set<string>();
+      const htmlStylesheets = new Set<string>();
+      const htmlModulePreloads = new Set<string>();
+      const seenForbiddenTags = new Set<string>();
 
-    for (const tag of tags) {
+      for (const tag of tags) {
       if (FORBIDDEN_RELEASE_HTML_TAGS.has(tag.tagName)) {
         if (!seenForbiddenTags.has(tag.tagName)) {
           seenForbiddenTags.add(tag.tagName);
@@ -1591,6 +1616,7 @@ function verifyArchivedReleaseIntegrity(
         }
       }
     }
+    }
   }
 
   // 4. Offline external-URL audit across all non-license archived text files (shared single source of truth).
@@ -1739,7 +1765,7 @@ export function packReleaseArchive(options: {
     );
   }
   const manifest = parseBuildManifestJson(
-    STRICT_UTF8_DECODER.decode(manifestBuf),
+    decodeStrictUtf8(manifestBuf, `"${BUILD_MANIFEST_FILENAME}"`),
     BUILD_MANIFEST_FILENAME,
   );
   if (
@@ -2098,7 +2124,7 @@ export function verifyAndReadReleaseArchive(options: {
       const manifestEntry = byPath.get(BUILD_MANIFEST_FILENAME);
       if (manifestEntry !== undefined) {
         const manifest = parseBuildManifestJson(
-          manifestEntry.content.toString('utf8'),
+          decodeStrictUtf8(manifestEntry.content, `Archived ${BUILD_MANIFEST_FILENAME}`),
           `archived ${BUILD_MANIFEST_FILENAME}`,
         );
         packageName = manifest.packageName;

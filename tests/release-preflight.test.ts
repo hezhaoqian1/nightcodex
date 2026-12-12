@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   auditDistExternalUrls,
   auditOriginalityRedline,
@@ -1381,7 +1381,7 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         label: 'Abort-Timeout Race',
         cwd: REPO_ROOT,
         args: ['-e', childScript],
-        timeoutMs: 450,
+        timeoutMs: 1500,
         signal: raceAc.signal,
       });
 
@@ -1393,8 +1393,8 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       raceGcPid = Number(fs.readFileSync(racePidFile, 'utf8').trim());
       expect(Number.isSafeInteger(raceGcPid) && raceGcPid > 0).toBe(true);
 
-      // Wait strictly past timeoutMs (450ms) into the 250ms alreadyExited forceCloseTimer window (~450ms..700ms)
-      const waitForGraceMs = Math.max(0, launchAt + 530 - Date.now());
+      // Wait strictly past timeoutMs (1500ms) into the 250ms alreadyExited forceCloseTimer window (~1500ms..1750ms)
+      const waitForGraceMs = Math.max(0, launchAt + 1560 - Date.now());
       if (waitForGraceMs > 0) {
         await new Promise((r) => setTimeout(r, waitForGraceMs));
       }
@@ -1413,6 +1413,49 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         }
       }
       fs.rmSync(raceTmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 15b C14-Series Audit (Finding 1): blocks control chars, Windows UNC, device, and drive-relative --out-dir in parsePreflightCliArgs and runReleasePreflight before fs.lstatSync', async () => {
+    expect(() => parsePreflightCliArgs(['--out-dir', 'dist\nbad'], REPO_ROOT)).toThrow(
+      /non-empty|control/i,
+    );
+    expect(() => parsePreflightCliArgs(['--out-dir=dist\tbad'], REPO_ROOT)).toThrow(
+      /non-empty|control/i,
+    );
+    await expect(
+      runReleasePreflight({ mode: 'fast', repoRoot: REPO_ROOT, outDir: 'dist\rbad' }),
+    ).rejects.toThrow(/non-empty|control/i);
+
+    if (process.platform === 'win32') {
+      const cases: ReadonlyArray<readonly [string, string, RegExp]> = [
+        ['unc-backslash', '\\\\attacker\\share\\dist', /UNC|forbidden/i],
+        ['unc-slash', '//attacker/share/dist', /UNC|forbidden/i],
+        ['device-prefix', '\\\\?\\C:\\temp\\dist', /UNC|device|forbidden/i],
+        ['drive-relative', 'C:dist', /drive-relative|forbidden/i],
+      ];
+      for (const [label, badPath, expectedRe] of cases) {
+        expect(
+          () => parsePreflightCliArgs(['--out-dir', badPath], REPO_ROOT),
+          `cli-space:${label}`,
+        ).toThrow(expectedRe);
+        expect(
+          () => parsePreflightCliArgs([`--out-dir=${badPath}`], REPO_ROOT),
+          `cli-eq:${label}`,
+        ).toThrow(expectedRe);
+
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          await expect(
+            runReleasePreflight({ mode: 'fast', repoRoot: REPO_ROOT, outDir: badPath }),
+            `programmatic:${label}`,
+          ).rejects.toThrow(expectedRe);
+          const touchedUnc = lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])));
+          expect(touchedUnc, `programmatic:${label} must never reach fs.lstatSync`).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
     }
   });
 });

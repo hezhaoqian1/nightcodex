@@ -1855,7 +1855,7 @@ function parseAndValidateReceiptSchema(
               if (typeof sc['passed'] !== 'boolean') {
                 errors.push('Receipt smoke.rootPreview.screenshots.passed must be a boolean.');
               }
-              const scOutputDir = isCleanNonEmptyString(sc['outputDir']) ? sc['outputDir'] : '';
+              let scOutputDir = '';
               if (!isCleanNonEmptyString(sc['outputDir'])) {
                 errors.push(
                   'Receipt smoke.rootPreview.screenshots.outputDir must be a non-empty string.',
@@ -1864,6 +1864,8 @@ function parseAndValidateReceiptSchema(
                 errors.push(
                   'Receipt smoke.rootPreview.screenshots.outputDir must not contain ".." traversal segments.',
                 );
+              } else {
+                scOutputDir = sc['outputDir'];
               }
               const parsedFiles: ParsedReceiptScreenshotEntry[] = [];
               if (!Array.isArray(sc['files'])) {
@@ -3182,7 +3184,13 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
   }
   lines.push('');
 
-  const idWidth = Math.max(14, ...report.checks.map((c) => c.id.length)) + 2;
+  let maxIdLen = 14;
+  for (const check of report.checks) {
+    if (check.id.length > maxIdLen) {
+      maxIdLen = check.id.length;
+    }
+  }
+  const idWidth = maxIdLen + 2;
   for (const check of report.checks) {
     const tag = check.status === 'passed' ? 'PASS' : check.status === 'failed' ? 'FAIL' : 'SKIP';
     lines.push(`  [${tag}] ${check.id.padEnd(idWidth)} ${check.summary}`);

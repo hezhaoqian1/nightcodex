@@ -283,16 +283,23 @@ export function parsePreflightCliArgs(
       testWorkers = parseTestWorkersValue(arg.slice('--test-workers='.length));
     } else if (arg === '--out-dir') {
       const next = argv[i + 1];
-      if (next === undefined || next.trim().length === 0 || next.startsWith('-') || next.includes('\0')) {
+      if (
+        next === undefined ||
+        next.trim().length === 0 ||
+        next.startsWith('-') ||
+        /[\x00-\x1f\x7f]/.test(next)
+      ) {
         throw new Error('Option --out-dir requires a non-empty directory path.');
       }
+      assertSafeWindowsOutDirPrefix(next, '--out-dir');
       outDir = path.resolve(process.cwd(), next);
       i += 1;
     } else if (arg.startsWith('--out-dir=')) {
       const value = arg.slice('--out-dir='.length);
-      if (value.trim().length === 0 || value.includes('\0')) {
+      if (value.trim().length === 0 || /[\x00-\x1f\x7f]/.test(value)) {
         throw new Error('Option --out-dir requires a non-empty directory path.');
       }
+      assertSafeWindowsOutDirPrefix(value, '--out-dir');
       outDir = path.resolve(process.cwd(), value);
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown CLI flag: ${arg}`);
@@ -1319,6 +1326,20 @@ function resolveToolBinary(specifier: string, fallbackRelPath: string, repoRoot:
   }
 }
 
+function assertSafeWindowsOutDirPrefix(rawPath: string, flag: string): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  if (/^[/\\]{2}/.test(rawPath)) {
+    throw new Error(
+      `Refusing ${flag} "${rawPath}": Windows device, NT, extended-length, and UNC network path prefixes are forbidden.`,
+    );
+  }
+  if (/^[A-Za-z]:(?![/\\])/.test(rawPath)) {
+    throw new Error(`Refusing ${flag} "${rawPath}": Windows drive-relative paths are forbidden.`);
+  }
+}
+
 export async function runReleasePreflight(
   rawOptions: RunReleasePreflightOptions,
 ): Promise<ReleasePreflightReport> {
@@ -1328,14 +1349,18 @@ export async function runReleasePreflight(
     rawOptions.outDir !== undefined &&
     (typeof rawOptions.outDir !== 'string' ||
       rawOptions.outDir.trim().length === 0 ||
-      rawOptions.outDir.includes('\0'))
+      /[\x00-\x1f\x7f]/.test(rawOptions.outDir))
   ) {
     throw new Error('Option --out-dir requires a non-empty valid path.');
+  }
+  if (rawOptions.outDir !== undefined) {
+    assertSafeWindowsOutDirPrefix(rawOptions.outDir, '--out-dir');
   }
   const requestedOutDir =
     rawOptions.outDir !== undefined
       ? path.resolve(resolvedRepoRoot, rawOptions.outDir)
       : path.join(resolvedRepoRoot, 'dist');
+  assertSafeWindowsOutDirPrefix(requestedOutDir, '--out-dir');
   const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
 
   if (rawOptions.mode !== 'fast' && rawOptions.mode !== 'full') {

@@ -2145,4 +2145,113 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 15b C14-Series Audit (Finding 2): rejects invalid UTF-8 bytes in archived build-manifest.json, .vite/manifest.json, index.html, and dist build-manifest.json', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c15b-utf8-');
+    try {
+      const baseEntries = createSyntheticReleaseFiles();
+
+      // 1. Corrupt UTF-8 inside archived build-manifest.json (with valid package/files/hashes)
+      const badBuildManifestEntries = baseEntries.map((entry) => {
+        if (entry.path === 'build-manifest.json') {
+          const raw = entry.content.toString('utf8');
+          const marker = '"packageName": "nightcodex"';
+          const idx = raw.indexOf(marker);
+          expect(idx).toBeGreaterThan(-1);
+          const before = Buffer.from(raw.slice(0, idx), 'utf8');
+          const injected = Buffer.concat([
+            Buffer.from('"packageName": "night', 'utf8'),
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from('codex"', 'utf8'),
+          ]);
+          const after = Buffer.from(raw.slice(idx + marker.length), 'utf8');
+          return { ...entry, content: Buffer.concat([before, injected, after]) };
+        }
+        return entry;
+      });
+      const buildManifestRes = verifyReleaseArchive(
+        writeArchiveWithSha256(
+          tmpRoot,
+          'bad-utf8-build-manifest.tar.gz',
+          buildDeterministicTarGz(badBuildManifestEntries),
+        ),
+      );
+      expect(buildManifestRes.ok).toBe(false);
+      expect(
+        buildManifestRes.errors.some((e) => /build-manifest\.json.*not valid UTF-8/i.test(e)),
+        `Expected strict UTF-8 error for build-manifest.json, got:\n${buildManifestRes.errors.join('\n')}`,
+      ).toBe(true);
+
+      // 2. Corrupt UTF-8 inside archived .vite/manifest.json
+      const badViteManifestEntries = baseEntries.map((entry) => {
+        if (entry.path === '.vite/manifest.json') {
+          const raw = entry.content.toString('utf8');
+          const marker = '"index.html"';
+          const idx = raw.indexOf(marker);
+          expect(idx).toBeGreaterThan(-1);
+          const before = Buffer.from(raw.slice(0, idx), 'utf8');
+          const injected = Buffer.concat([
+            Buffer.from('"index.html": {"_bad": "', 'utf8'),
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from('"}, "orig-index.html"', 'utf8'),
+          ]);
+          const after = Buffer.from(raw.slice(idx + marker.length), 'utf8');
+          return { ...entry, content: Buffer.concat([before, injected, after]) };
+        }
+        return entry;
+      });
+      const viteManifestRes = verifyReleaseArchive(
+        writeArchiveWithSha256(
+          tmpRoot,
+          'bad-utf8-vite-manifest.tar.gz',
+          buildDeterministicTarGz(badViteManifestEntries),
+        ),
+      );
+      expect(viteManifestRes.ok).toBe(false);
+      expect(
+        viteManifestRes.errors.some((e) => /\.vite\/manifest\.json.*not valid UTF-8/i.test(e)),
+        `Expected strict UTF-8 error for .vite/manifest.json, got:\n${viteManifestRes.errors.join('\n')}`,
+      ).toBe(true);
+
+      // 3. Corrupt UTF-8 inside archived index.html
+      const badIndexHtmlEntries = baseEntries.map((entry) => {
+        if (entry.path === 'index.html') {
+          return {
+            ...entry,
+            content: Buffer.concat([entry.content, Buffer.from([0xff, 0xfe])]),
+          };
+        }
+        return entry;
+      });
+      const indexHtmlRes = verifyReleaseArchive(
+        writeArchiveWithSha256(
+          tmpRoot,
+          'bad-utf8-index-html.tar.gz',
+          buildDeterministicTarGz(badIndexHtmlEntries),
+        ),
+      );
+      expect(indexHtmlRes.ok).toBe(false);
+      expect(
+        indexHtmlRes.errors.some((e) => /index\.html.*not valid UTF-8/i.test(e)),
+        `Expected strict UTF-8 error for index.html, got:\n${indexHtmlRes.errors.join('\n')}`,
+      ).toBe(true);
+
+      // 4. Corrupt UTF-8 in dist/build-manifest.json on disk during packReleaseArchive produces clear UTF-8 error
+      const distDir = path.join(tmpRoot, 'bad-dist');
+      for (const entry of badBuildManifestEntries) {
+        const dst = path.join(distDir, entry.path);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.writeFileSync(dst, entry.content);
+      }
+      expect(() =>
+        packReleaseArchive({
+          distDir,
+          outFile: path.join(tmpRoot, 'out', 'bad.tar.gz'),
+          repoRoot: REPO_ROOT,
+        }),
+      ).toThrow(/build-manifest\.json.*not valid UTF-8/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
