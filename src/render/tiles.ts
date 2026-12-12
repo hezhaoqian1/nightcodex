@@ -250,14 +250,15 @@ const SCRATCH_STELE_MIST_CLIP_CELLS: number[] = [];
 const STELE_MIST_PERIOD_SEC = 5.4;
 const STELE_MIST_WISPS_PER_EMITTER = 2;
 /**
- * Calibrated over 2F floorWash (#1B1D20, L=0.01216) and floorBase (#111112, L=0.00564) with
- * accentMid (#587A6D) + accentBright (#8CB5A4) so single & stacked worst-case luminance stays <= 0.032
- * (actual stacked L = 0.02202) and all foreground tokens clear >= 4.5:1 WCAG 2.1 AA across Normal + Machado P/D/T.
+ * Co-budgeted across all three live 2F layers over floorWash (#1B1D20, L=0.01216) and floorBase (#111112, L=0.00564)
+ * — drifting mist ribbon (accentMid #587A6D) + filament (accentBright #8CB5A4) + unlit brazier halo (<= 0.048) +
+ * 2F vignette mid/dark stops (0.035 / 0.12) — so even the worst-case 3-layer stack stays L <= 0.02221 <= 0.024
+ * (strictly darker than 2F wallCap L=0.04357) and clears >= 4.5:1 WCAG 2.1 AA across Normal + Machado P/D/T ([WORLD-AUD-16.1]).
  */
-const STELE_MIST_FOCAL_MID_PEAK_ALPHA = 0.084;
-const STELE_MIST_PLAYER_MID_PEAK_ALPHA = 0.068;
-const STELE_MIST_AMBIENT_MID_PEAK_ALPHA = 0.062;
-const STELE_MIST_FILAMENT_ALPHA_SCALE = 0.425;
+const STELE_MIST_FOCAL_MID_PEAK_ALPHA = 0.042;
+const STELE_MIST_PLAYER_MID_PEAK_ALPHA = 0.038;
+const STELE_MIST_AMBIENT_MID_PEAK_ALPHA = 0.036;
+const STELE_MIST_FILAMENT_ALPHA_SCALE = 0.35;
 const PHASE_SEED_STELE_MIST_STR = 'stele_mist:f2:';
 const PHASE_SEED_STELE_MIST = hashVisualSeed(PHASE_SEED_STELE_MIST_STR);
 
@@ -4305,8 +4306,8 @@ function fillViewportVignetteGradient(
   try {
     if (isCloisterMist) {
       vignette.addColorStop(0, withAlpha(abyssBg, 0));
-      vignette.addColorStop(0.46, withAlpha(palette.accentMid, 0.12));
-      vignette.addColorStop(0.66, withAlpha(palette.accentDark, 0.22));
+      vignette.addColorStop(0.46, withAlpha(palette.accentMid, 0.035));
+      vignette.addColorStop(0.66, withAlpha(palette.accentDark, 0.12));
       vignette.addColorStop(0.84, withAlpha(abyssBg, 0.38));
       vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
     } else if (isBellGallery) {
@@ -9608,8 +9609,9 @@ export function drawSteleBrazierBeacon(
       fillScaledEllipse(ctx, cx, cy + r * 0.92, r * 1.04, r * 0.34);
 
       // 1b. Restrained cool silver-jade beckoning mist halo & twin contour arcs (visible fog only).
+      //     Co-budgeted with 2F mist drift & 2F vignette so worst-case 3-layer stack clears L <= 0.0222 & Machado P/D/T >= 4.5:1.
       if (isVisible) {
-        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.06 + 0.07 * beckonPulse));
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.02 + 0.028 * beckonPulse));
         ctx.fillStyle = p.accentMid;
         ctx.beginPath();
         ctx.arc(cx, bowlY, r * (1.14 + 0.08 * beckonPulse), 0, Math.PI * 2);
@@ -10096,6 +10098,57 @@ function sortSteleMistClipCells(buf: number[]): void {
   }
 }
 
+function resolveEffectiveSteleBrazierState(
+  state: unknown,
+  turnsRemaining: unknown,
+): SteleBrazierRenderState | null {
+  if (state !== 'unlit' && state !== 'lit' && state !== 'spent') {
+    return null;
+  }
+  if (state !== 'lit') {
+    return state;
+  }
+  const turnsOk =
+    turnsRemaining === undefined ||
+    (typeof turnsRemaining === 'number' &&
+      Number.isFinite(turnsRemaining) &&
+      Math.floor(turnsRemaining) > 0);
+  return turnsOk ? 'lit' : 'spent';
+}
+
+function isTileDispelledByLitBrazier(
+  gx: number,
+  gy: number,
+  steleBraziers: readonly SteleBrazierRenderItem[] | undefined,
+): boolean {
+  if (
+    steleBraziers === undefined ||
+    steleBraziers === null ||
+    typeof steleBraziers.length !== 'number' ||
+    steleBraziers.length === 0
+  ) {
+    return false;
+  }
+  for (let i = 0; i < steleBraziers.length; i += 1) {
+    const b = steleBraziers[i];
+    if (b === undefined || b === null || typeof b !== 'object') {
+      continue;
+    }
+    const bx = b.x;
+    const by = b.y;
+    if (
+      Number.isInteger(bx) &&
+      Number.isInteger(by) &&
+      bx === gx &&
+      by === gy &&
+      resolveEffectiveSteleBrazierState(b.state, b.turnsRemaining) === 'lit'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Renders 2F「残碑回廊」restrained live cold silver-jade horizontal mist ribbons and
  * gossamer core filaments clipped strictly to visible walkable tiles, drifting smoothly
@@ -10196,7 +10249,8 @@ export function drawSteleCloisterMistDriftOverlay(
   SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
 
   try {
-    // 1. Prioritize visible walkable 2F stele mist-brazier tiles, deduplicated by integer (gx, gy).
+    // 1. Collect visible non-burning stele braziers first ('unlit' / 'spent' / expired 'lit' with turnsRemaining <= 0).
+    //    Active burning ('lit') braziers dispel cold mist with warm flame and are skipped across all emitter tiers ([WORLD-AUD-16.1]).
     if (
       steleBraziers !== undefined &&
       steleBraziers !== null &&
@@ -10209,17 +10263,22 @@ export function drawSteleCloisterMistDriftOverlay(
         i += 1
       ) {
         const brazier = steleBraziers[i];
-        if (
-          brazier === undefined ||
-          brazier === null ||
-          typeof brazier !== 'object' ||
-          (brazier.state !== 'unlit' && brazier.state !== 'lit' && brazier.state !== 'spent')
-        ) {
+        if (brazier === undefined || brazier === null || typeof brazier !== 'object') {
+          continue;
+        }
+        const effectiveState = resolveEffectiveSteleBrazierState(
+          brazier.state,
+          brazier.turnsRemaining,
+        );
+        if (effectiveState === null || effectiveState === 'lit') {
           continue;
         }
         const bgx = brazier.x;
         const bgy = brazier.y;
         if (!Number.isInteger(bgx) || !Number.isInteger(bgy)) {
+          continue;
+        }
+        if (isTileDispelledByLitBrazier(bgx, bgy, steleBraziers)) {
           continue;
         }
         let duplicate = false;
@@ -10319,6 +10378,9 @@ export function drawSteleCloisterMistDriftOverlay(
       }
       const gx = Math.round(cellX);
       const gy = Math.round(cellY);
+      if (isTileDispelledByLitBrazier(gx, gy, steleBraziers)) {
+        continue;
+      }
       const cx = originX + (cellX + 0.5) * tileSize;
       const cy = originY + (cellY + 0.5) * tileSize;
       if (
@@ -10375,7 +10437,7 @@ export function drawSteleCloisterMistDriftOverlay(
     ) {
       const pgx = Math.round(playerX);
       const pgy = Math.round(playerY);
-      let alreadyIncluded = false;
+      let alreadyIncluded = isTileDispelledByLitBrazier(pgx, pgy, steleBraziers);
       for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
         if (
           SCRATCH_STELE_MIST_EMITTERS[k + 4] === pgx &&
@@ -10461,6 +10523,9 @@ export function drawSteleCloisterMistDriftOverlay(
       const gx = Math.round(cellX);
       const gy = Math.round(cellY);
       if ((((gx + gy * 2) % 5) + 5) % 5 !== 0) {
+        continue;
+      }
+      if (isTileDispelledByLitBrazier(gx, gy, steleBraziers)) {
         continue;
       }
       const cx = originX + (cellX + 0.5) * tileSize;
@@ -13121,6 +13186,26 @@ export function drawDungeonViewport(
     }
   }
 
+  // Dynamic Pass 2a-mist (stele cloister mist drift): 2F floor-hugging cold silver-jade mist ribbons
+  // drawn strictly BEFORE Pass 2b animated room seals and Pass 2c Stele Mist-Brazier beacons so mist
+  // never sweeps over seals or warm brazier flames ([WORLD-AUD-16.1]).
+  if (resolvedFloor === 2 && visibleWalkableCells.length > 0) {
+    drawSteleCloisterMistDriftOverlay(
+      ctx,
+      visibleWalkableCells,
+      originX,
+      originY,
+      tileSize,
+      theme,
+      t,
+      hasValidPlayer ? dungeon.playerX : undefined,
+      hasValidPlayer ? dungeon.playerY : undefined,
+      width,
+      height,
+      dungeon.steleBraziers,
+    );
+  }
+
   // Dynamic Pass 2b: Animated room floor seals, wall sconces, and dynamic wall-mounted seals on currently visible tiles only
   for (let i = 0; i < animatedSealCells.length; i += 1) {
     const cell = animatedSealCells[i];
@@ -13402,24 +13487,6 @@ export function drawDungeonViewport(
         ctx.restore();
       }
     }
-  }
-
-  // Dynamic Pass 2c (stele cloister mist drift): 2F live cold silver-jade mist ribbons clipped strictly to visible walkable tiles.
-  if (resolvedFloor === 2 && visibleWalkableCells.length > 0) {
-    drawSteleCloisterMistDriftOverlay(
-      ctx,
-      visibleWalkableCells,
-      originX,
-      originY,
-      tileSize,
-      theme,
-      t,
-      hasValidPlayer ? dungeon.playerX : undefined,
-      hasValidPlayer ? dungeon.playerY : undefined,
-      width,
-      height,
-      dungeon.steleBraziers,
-    );
   }
 
   // Dynamic Pass 2c (bell gallery resonance): 5F live acoustic standing-wave pulse clipped strictly to visible walkable tiles.
