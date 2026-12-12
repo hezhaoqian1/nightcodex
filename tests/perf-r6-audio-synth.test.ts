@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { buildElementalCombatVoice, buildLevelUpVoice } from '../src/audio/elementSfx';
 import { NightcodexAudio } from '../src/audio/synth';
 import { findForbiddenTerm } from '../src/data/index';
 import type { ElementId } from '../src/render/palette';
@@ -981,14 +982,18 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
     warmAndCheckStaticReuse(() => audio.playCue('bind-fail'), 1); // only transient sawPreLp (was 2)
     warmAndCheckStaticReuse(() => audio.playCue('card-flip'), 1); // only swept clickBp (was 2)
     warmAndCheckStaticReuse(() => audio.playCue('shield-break'), 1); // only pre-envelope hp (was 2)
+    const staticBeforeClanEmber = viewInternals(audio).staticSfxFilters!.size;
     warmAndCheckStaticReuse(
       () => audio.playBattleEvent(makeTestBattleEvent('ember_recoil', '燃血 -6')),
-      1,
-    ); // only transient noise bp (was 2)
+      0,
+    ); // static lp cached + dynamic noise bp recycled via R113-Play-1 (was 2)
+    expect(viewInternals(audio).staticSfxFilters!.size).toBe(staticBeforeClanEmber + 1);
+    const staticBeforeClanSeal = viewInternals(audio).staticSfxFilters!.size;
     warmAndCheckStaticReuse(
       () => audio.playBattleEvent(makeTestBattleEvent('weakness_add', '印 +1')),
-      1,
-    ); // only transient noise bp (was 2)
+      0,
+    ); // static lp cached + dynamic noise bp recycled via R113-Play-1 (was 2)
+    expect(viewInternals(audio).staticSfxFilters!.size).toBe(staticBeforeClanSeal + 1);
     audio.setReducedStimulus(true);
     warmAndCheckStaticReuse(() => audio.playCue('hit-light'), 1); // only jittered clickBp (was 2)
 
@@ -1452,28 +1457,28 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       0,
       'earth heavy neutral',
     );
-    // Fire heavy neutral: hearthLp + 3x crackleBp ALL static -> drops from 5 filters/hit to 1 (swept flameLp)!
+    // Fire heavy neutral: hearthLp + 3x crackleBp static + swept flameLp dynamic-recycled -> drops from 5 filters/hit to 0!
     warmAndMeasureSteadyFilters(
       { element: 'fire', tier: 'heavy', relation: 'neutral' },
-      1,
+      0,
       'fire heavy neutral',
     );
-    // Metal heavy advantage + crit: masterLp + bloomLp + critLp ALL static -> drops from 5 to 2 (scrapeHp + swept scrapeBp)!
+    // Metal heavy advantage + crit: masterLp + bloomLp + critLp static + scrapeHp/scrapeBp dynamic-recycled -> drops from 5 to 0!
     warmAndMeasureSteadyFilters(
       { element: 'metal', tier: 'heavy', relation: 'advantage', isCrit: true },
-      2,
+      0,
       'metal heavy advantage crit',
     );
-    // Wood heavy neutral + shieldAbsorbed: woodLp + deflectBp + sparkleLp ALL static -> drops from 4 to 1 (swept whipBp)!
+    // Wood heavy neutral + shieldAbsorbed: woodLp + deflectBp + sparkleLp static + whipBp dynamic-recycled -> drops from 4 to 0!
     warmAndMeasureSteadyFilters(
       { element: 'wood', tier: 'heavy', relation: 'neutral', shieldAbsorbed: true },
-      1,
+      0,
       'wood heavy shieldAbsorbed',
     );
-    // Water heavy advantage + piercesShield: bloomLp + pierceLp static -> drops from 5 to 3 (waveBp + foamHp + foamLp)!
+    // Water heavy advantage + piercesShield: bloomLp + pierceLp static + waveBp/foamHp/foamLp dynamic-recycled -> drops from 5 to 0!
     warmAndMeasureSteadyFilters(
       { element: 'water', tier: 'heavy', relation: 'advantage', piercesShield: true },
-      3,
+      0,
       'water heavy advantage pierce',
     );
 
@@ -1613,8 +1618,9 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
     ).toBe(true);
     expect(
       ctx.filters.length - fltBeforeFireSteady,
-      'fire heavy neutral must reach 1 steady-state filter alloc (flameLp only) after 32-slot LRU eviction',
-    ).toBe(1);
+      'fire heavy neutral must reach 0 steady-state filter allocs (static LRU-promoted + dynamic flameLp recycled)',
+    ).toBe(0);
+    expect(internals.staticSfxFilters!.has('lowpass|520|0.9')).toBe(true);
     flushEnded(srcFireSteady);
 
     // 3. Active-voice protection: keep an earth voice RINGING (do not triggerEnded) while triggering LRU evictions
@@ -2260,24 +2266,24 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       flushEnded(sSteady);
     };
 
-    // Blocked thud (wall): thudLp static -> drops from 2 filters (thudLp + bp) to 1!
+    // Blocked thud (wall): thudLp static + bp dynamic-recycled -> steady drops from 2 filters to 0!
     warmAndMeasureSteady(
       'blocked-thud(wall)',
       () => audio.playBlockedThudSfx({ kind: 'wall' }),
       2,
-      1,
+      0,
     );
-    // Blocked thud (rejected): thudLp static -> drops from 3 filters (thudLp + 2x bp) to 2!
+    // Blocked thud (rejected): 1st call reuses 1 idle bp (2 new); steady drops from 3 filters to 0!
     warmAndMeasureSteady(
       'blocked-thud(rejected)',
       () => audio.playBlockedThudSfx({ kind: 'rejected' }),
-      3,
       2,
+      0,
     );
-    // Wait settle: settleLp static -> drops from 2 filters (settleLp + bp) to 1!
-    warmAndMeasureSteady('wait-settle', () => audio.playWaitSettleSfx(), 2, 1);
-    // Secret reveal: slabLp static -> drops from 3 filters (crunchBp + slabLp + shimmerLp) to 2!
-    warmAndMeasureSteady('secret-reveal', () => audio.playSecretRevealSfx(), 3, 2);
+    // Wait settle: 1st call reuses 1 idle bp (1 new); steady drops from 2 filters to 0!
+    warmAndMeasureSteady('wait-settle', () => audio.playWaitSettleSfx(), 1, 0);
+    // Secret reveal: 1st call reuses 2 idle dynamic filters (1 new slabLp); steady drops from 3 filters to 0!
+    warmAndMeasureSteady('secret-reveal', () => audio.playSecretRevealSfx(), 1, 0);
 
     // Swept eventVoices (e.g. shield-gain) MUST keep swept master LP outside staticSfxFilters
     ctx.advanceTime(0.45);
@@ -2312,7 +2318,7 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       }
     }
 
-    // Aggregate allocation savings across 20x each cue (baseline: 20*(2+3+2+3)=200 -> pooled: 20*(1+2+1+2)=120, -40%)
+    // Aggregate steady-state allocation savings across 20x each cue (baseline: 200 -> static+dynamic pooled: 0, -100%)
     const fltBeforeRun = ctx.filters.length;
     for (let i = 0; i < 20; i += 1) {
       ctx.advanceTime(0.45);
@@ -2332,7 +2338,7 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       expect(audio.playSecretRevealSfx()).toBe(true);
       flushEnded(s3);
     }
-    expect(ctx.filters.length - fltBeforeRun).toBe(120);
+    expect(ctx.filters.length - fltBeforeRun).toBe(0);
 
     audio.dispose();
     expect(internals.staticSfxFilters!.size).toBe(0);
@@ -2490,6 +2496,688 @@ describe('R6-A Audio Synth — static hygiene', () => {
           false,
         );
       }
+    }
+  });
+});
+
+// =============================================================================
+// 5. R113-Play-1 — Bounded Exclusive Recyclable Dynamic BiquadFilterNode Free-List
+// =============================================================================
+
+interface R113DynamicPoolInternalsView extends SynthInternalsView {
+  readonly idleDynamicSfxFilters?: readonly BiquadFilterNode[];
+  readonly idleDynamicSfxFilterSet?: ReadonlySet<BiquadFilterNode>;
+  acquireDynamicSfxFilter?: (ctx: AudioContext) => BiquadFilterNode;
+  runTrackedVoice?: (
+    build: (sources: AudioScheduledSourceNode[], nodes: AudioNode[]) => void,
+    isAmbience?: boolean,
+    startSec?: number,
+  ) => unknown;
+}
+
+function viewR113Internals(audio: NightcodexAudio): R113DynamicPoolInternalsView {
+  return audio as unknown as R113DynamicPoolInternalsView;
+}
+
+describe('R113-Play-1 Audio Synth — bounded exclusive recyclable dynamic BiquadFilterNode free-list', () => {
+  it('slashes createBiquadFilter() allocations by >= 75% across a mixed 18-round combat + event workload while capping idleDynamicSfxFilters <= 32', () => {
+    const runMixedWorkload = (recycleNaturally: boolean): {
+      readonly totalFilters: number;
+      readonly idlePoolLen: number;
+      readonly staticCacheSize: number;
+      readonly lastRoundNewFilters: number;
+    } => {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      const finishCall = (srcStart: number): void => {
+        if (recycleNaturally) {
+          for (const s of ctx.sources.slice(srcStart)) {
+            s.triggerEnded();
+          }
+        } else {
+          audio.stopAllSfx();
+        }
+      };
+
+      const step = (label: string, invoke: () => boolean): void => {
+        ctx.advanceTime(0.5);
+        const s0 = ctx.sources.length;
+        expect(invoke(), label).toBe(true);
+        finishCall(s0);
+      };
+
+      const rounds = 18;
+      let lastRoundNewFilters = 0;
+
+      for (let r = 0; r < rounds; r += 1) {
+        const fltRoundStart = ctx.filters.length;
+
+        // 5-element combat voices (including advantage/crit/pierce/absorb/disadvantage)
+        step(`r${r}: metal`, () =>
+          audio.playElementalCombatSfx({
+            element: 'metal',
+            tier: 'heavy',
+            relation: 'advantage',
+            isCrit: true,
+          }),
+        );
+        step(`r${r}: wood`, () =>
+          audio.playElementalCombatSfx({
+            element: 'wood',
+            tier: 'heavy',
+            relation: 'neutral',
+            shieldAbsorbed: true,
+          }),
+        );
+        step(`r${r}: water`, () =>
+          audio.playElementalCombatSfx({
+            element: 'water',
+            tier: 'heavy',
+            relation: 'advantage',
+            piercesShield: true,
+          }),
+        );
+        step(`r${r}: fire`, () =>
+          audio.playElementalCombatSfx({
+            element: 'fire',
+            tier: 'heavy',
+            relation: 'neutral',
+          }),
+        );
+        step(`r${r}: earth-disadv`, () =>
+          audio.playElementalCombatSfx({
+            element: 'earth',
+            tier: 'heavy',
+            relation: 'disadvantage',
+          }),
+        );
+
+        // High-frequency synth cues & clan payoffs
+        step(`r${r}: heal`, () => audio.playCue('heal', { element: 'wood' }));
+        step(`r${r}: weakness-add`, () => audio.playCue('weakness-add', { element: 'earth' }));
+        step(`r${r}: clan-ember`, () =>
+          audio.playBattleEvent(makeTestBattleEvent('ember_recoil', '燃血 -6'), 'fire'),
+        );
+        step(`r${r}: clan-seal`, () =>
+          audio.playBattleEvent(makeTestBattleEvent('weakness_add', '印 +1'), 'earth'),
+        );
+        step(`r${r}: clan-echo`, () =>
+          audio.playBattleEvent(makeTestBattleEvent('echo_discharge', '回声 8'), 'metal'),
+        );
+        step(`r${r}: clan-corrode`, () =>
+          audio.playBattleEvent(makeTestBattleEvent('corrode_tick', '蚀 -4'), 'water'),
+        );
+        step(`r${r}: unit-swap`, () => audio.playCue('unit-swap', { element: 'water' }));
+        step(`r${r}: bind-cast`, () => audio.playCue('bind-cast'));
+        step(`r${r}: bind-success`, () => audio.playCue('bind-success', { element: 'metal' }));
+        step(`r${r}: unlock-chime`, () => audio.playCue('unlock-chime'));
+        step(`r${r}: boss-gong`, () => audio.playCue('boss-gong'));
+        step(`r${r}: secret-reveal`, () => audio.playSecretRevealSfx());
+        step(`r${r}: level-up`, () => audio.playLevelUpCue());
+
+        // High-frequency eventVoices (shield-gain, buff-gain, evade, trap, encounter, floor, trial, blocked, wait)
+        step(`r${r}: shield-gain`, () => audio.playShieldGainSfx({ element: 'earth' }));
+        step(`r${r}: buff-gain`, () => audio.playBuffGainSfx({ element: 'wood' }));
+        step(`r${r}: evade-whoosh`, () => audio.playEvadeWhooshSfx({ element: 'water' }));
+        step(`r${r}: trap-trigger`, () => audio.playTrapTriggerSfx({ kind: 'spike_plate' }));
+        step(`r${r}: encounter-start`, () => audio.playEncounterStartSfx({ tier: 'normal' }));
+        step(`r${r}: floor-descend`, () => audio.playFloorDescendSfx({ floor: 2 }));
+        step(`r${r}: elite-trial`, () => audio.playEliteTrialSfx({ kind: 'enter' }));
+        step(`r${r}: blocked-thud`, () => audio.playBlockedThudSfx({ kind: 'wall' }));
+        step(`r${r}: wait-settle`, () => audio.playWaitSettleSfx());
+
+        lastRoundNewFilters = ctx.filters.length - fltRoundStart;
+        expect(internals.idleDynamicSfxFilters?.length ?? 0).toBeLessThanOrEqual(32);
+      }
+
+      const idlePoolLen = internals.idleDynamicSfxFilters?.length ?? 0;
+      const staticCacheSize = internals.staticSfxFilters?.size ?? 0;
+      const totalFilters = ctx.filters.length;
+      audio.dispose();
+      expect(internals.idleDynamicSfxFilters?.length ?? 0).toBe(0);
+      return { totalFilters, idlePoolLen, staticCacheSize, lastRoundNewFilters };
+    };
+
+    const baseline = runMixedWorkload(false);
+    const pooled = runMixedWorkload(true);
+
+    const reductionRatio = (baseline.totalFilters - pooled.totalFilters) / baseline.totalFilters;
+    expect(baseline.totalFilters).toBeGreaterThan(500);
+    expect(
+      reductionRatio,
+      `Expected >= 75% filter allocation drop (baseline=${baseline.totalFilters}, pooled=${pooled.totalFilters}, drop=${(reductionRatio * 100).toFixed(1)}%)`,
+    ).toBeGreaterThanOrEqual(0.75);
+    expect(pooled.idlePoolLen).toBeGreaterThan(0);
+    expect(pooled.idlePoolLen).toBeLessThanOrEqual(32);
+    expect(pooled.staticCacheSize).toBeLessThanOrEqual(32);
+    // Steady-state last round allocates ONLY the 2 R6-A locked swept clan filters (clan-echo lp + clan-corrode lp)
+    expect(pooled.lastRoundNewFilters).toBeLessThanOrEqual(2);
+  });
+
+  it('enforces strict per-voice exclusivity for 3 concurrent overlapping voices, resets params cleanly on natural onended, reuses with 0 new allocations, and caps idle pool at 32', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewR113Internals(audio);
+
+    // 1. Start 3 concurrent overlapping `heal` voices (2 dynamic filters each: healLp lowpass + shimmerBp bandpass)
+    const wave1SourceStart = ctx.sources.length;
+    const wave1FilterStart = ctx.filters.length;
+    for (let i = 0; i < 3; i += 1) {
+      ctx.advanceTime(0.25);
+      expect(audio.playCue('heal', { element: 'fire' })).toBe(true);
+    }
+    expect(internals.activeVoices.size).toBe(3);
+    const wave1Filters = ctx.filters.slice(wave1FilterStart);
+    expect(wave1Filters).toHaveLength(6);
+    expect(new Set(wave1Filters).size).toBe(6);
+    expect(internals.idleDynamicSfxFilters?.length ?? 0).toBe(0);
+
+    // Spy on cancelScheduledValues across frequency, Q, gain, detune for all 6 filters
+    const cancelSpies = wave1Filters.map((f) => ({
+      freq: vi.spyOn(f.frequency, 'cancelScheduledValues'),
+      q: vi.spyOn(f.Q, 'cancelScheduledValues'),
+      gain: vi.spyOn(f.gain, 'cancelScheduledValues'),
+      detune: vi.spyOn(f.detune, 'cancelScheduledValues'),
+    }));
+
+    // 2. Naturally end all 3 voices -> all 6 filters disconnect, reset cleanly, and enter idleDynamicSfxFilters
+    for (const s of ctx.sources.slice(wave1SourceStart)) {
+      s.triggerEnded();
+    }
+    expect(internals.activeVoices.size).toBe(0);
+    expect(internals.idleDynamicSfxFilters).toHaveLength(6);
+    for (let i = 0; i < wave1Filters.length; i += 1) {
+      const f = wave1Filters[i]!;
+      const spy = cancelSpies[i]!;
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+      expect(spy.freq).toHaveBeenCalledWith(0);
+      expect(spy.q).toHaveBeenCalledWith(0);
+      expect(spy.gain).toHaveBeenCalledWith(0);
+      expect(spy.detune).toHaveBeenCalledWith(0);
+      expect(f.type).toBe('lowpass');
+      expect(f.frequency.value).toBe(350);
+      expect(f.Q.value).toBe(1);
+      expect(f.gain.value).toBe(0);
+      expect(f.detune.value).toBe(0);
+    }
+
+    // 3. Next wave of 3 concurrent overlapping `heal` voices allocates 0 new BiquadFilterNodes
+    const fltBeforeWave2 = ctx.filters.length;
+    const wave2SourceStart = ctx.sources.length;
+    for (let i = 0; i < 3; i += 1) {
+      ctx.advanceTime(0.25);
+      expect(audio.playCue('heal', { element: 'water' })).toBe(true);
+    }
+    expect(ctx.filters.length).toBe(fltBeforeWave2);
+    expect(internals.activeVoices.size).toBe(3);
+    expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+    for (const s of ctx.sources.slice(wave2SourceStart)) {
+      s.triggerEnded();
+    }
+    expect(internals.idleDynamicSfxFilters).toHaveLength(6);
+
+    // 4. Hard cap <= 32: 20 concurrent `heal` voices (40 dynamic filters) all naturally end -> cap stops at 32
+    const capSourceStart = ctx.sources.length;
+    for (let i = 0; i < 20; i += 1) {
+      ctx.advanceTime(0.25);
+      expect(audio.playCue('heal', { element: 'earth' })).toBe(true);
+    }
+    expect(internals.activeVoices.size).toBe(20);
+    for (const s of ctx.sources.slice(capSourceStart)) {
+      s.triggerEnded();
+    }
+    expect(internals.activeVoices.size).toBe(0);
+    expect(internals.idleDynamicSfxFilters).toHaveLength(32);
+
+    audio.dispose();
+    expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+  });
+
+  it('never recycles on stopAllSfx, MAX_ACTIVE_VOICES eviction, mid-build throw rollback, minimal/throwing mocks, ambience, or cross-AudioContext swap, and clears 100% on dispose', () => {
+    // 1. stopAllSfx() must NEVER recycle active voice filters
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+      const fltStart = ctx.filters.length;
+      expect(audio.playCue('heal')).toBe(true);
+      expect(ctx.filters.length - fltStart).toBe(2);
+      audio.stopAllSfx();
+      expect(internals.activeVoices.size).toBe(0);
+      expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+      for (const f of ctx.filters.slice(fltStart)) {
+        expect(f.connections.size).toBe(0);
+      }
+      audio.dispose();
+    }
+
+    // 2. Exceeding MAX_ACTIVE_VOICES (24) evicts oldest voice via disposeVoice -> NEVER recycled
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+      for (let i = 0; i < 25; i += 1) {
+        ctx.advanceTime(0.3);
+        expect(audio.playCue('weakness-add')).toBe(true);
+      }
+      expect(internals.activeVoices.size).toBe(24);
+      expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+      audio.dispose();
+    }
+
+    // 3. Mid-build throw rollback discards popped dynamic filters (never returns them to idle pool)
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('heal')).toBe(true);
+      for (const s of ctx.sources.slice(s0)) {
+        s.triggerEnded();
+      }
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2);
+      const poppedFilters = [...internals.idleDynamicSfxFilters!];
+
+      ctx.advanceTime(0.4);
+      ctx.failOscillatorAfter = 0; // throws AFTER healLp + shimmerBp were popped from idle pool
+      expect(audio.playCue('heal')).toBe(false);
+      expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+      for (const f of poppedFilters) {
+        expect((f as unknown as TestBiquadFilterNode).connections.size).toBe(0);
+      }
+      audio.dispose();
+    }
+
+    // 4. Minimal mock missing cancelScheduledValues (and missing gain) fails closed without throwing
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const origCreateFilter = ctx.createBiquadFilter.bind(ctx);
+      let callIdx = 0;
+      ctx.createBiquadFilter = () => {
+        const f = origCreateFilter();
+        callIdx += 1;
+        if (callIdx === 1) {
+          Object.defineProperty(f.frequency, 'cancelScheduledValues', {
+            value: undefined,
+            configurable: true,
+          });
+        } else {
+          Object.defineProperty(f, 'gain', {
+            value: undefined,
+            configurable: true,
+          });
+        }
+        return f;
+      };
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('heal')).toBe(true);
+      expect(() => {
+        for (const s of ctx.sources.slice(s0)) {
+          s.triggerEnded();
+        }
+      }).not.toThrow();
+      expect(internals.activeVoices.size).toBe(0);
+      expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+      audio.dispose();
+    }
+
+    // 5. cancelScheduledValues throwing during reset fails closed without throwing or pooling
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+      const s0 = ctx.sources.length;
+      const f0 = ctx.filters.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      const lp = ctx.filters[f0]!;
+      lp.frequency.cancelScheduledValues = () => {
+        throw new Error('Injected cancelScheduledValues fault');
+      };
+      expect(() => {
+        for (const s of ctx.sources.slice(s0)) {
+          s.triggerEnded();
+        }
+      }).not.toThrow();
+      expect(internals.activeVoices.size).toBe(0);
+      expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+      audio.dispose();
+    }
+
+    // 6. dispose() disconnects and empties idle pool to 0
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('heal')).toBe(true);
+      for (const s of ctx.sources.slice(s0)) {
+        s.triggerEnded();
+      }
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2);
+      const idleSnapshot = [...internals.idleDynamicSfxFilters!] as unknown as TestBiquadFilterNode[];
+      audio.dispose();
+      expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+      for (const f of idleSnapshot) {
+        expect(f.disconnectCount).toBeGreaterThanOrEqual(2);
+        expect(f.connections.size).toBe(0);
+      }
+    }
+
+    // 7. Cross-AudioContext isolation (both post-swap natural onended and pre-swap pooled purge)
+    {
+      const ctx1 = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx1.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      // 7a: Natural end of ctx1 voice after ctx swapped to ctx2 must NOT enter pool
+      const sInFlight = ctx1.sources.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      const inFlightSources = ctx1.sources.slice(sInFlight);
+
+      // 7b: Also pool 2 idle filters on ctx1 BEFORE swapping to ctx2
+      ctx1.advanceTime(0.35);
+      const sPooled = ctx1.sources.length;
+      expect(audio.playCue('heal')).toBe(true);
+      for (const s of ctx1.sources.slice(sPooled)) {
+        s.triggerEnded();
+      }
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2);
+      const staleCtx1Filters = [
+        ...internals.idleDynamicSfxFilters!,
+      ] as unknown as TestBiquadFilterNode[];
+
+      const ctx2 = new TestAudioContext(48000, 5.0);
+      const sfxGain2 = ctx2.createGain();
+      internals.ctx = ctx2.asAudioContext();
+      internals.sfxGain = sfxGain2;
+
+      // Ending ctx1's in-flight voice must NOT push into pool
+      for (const s of inFlightSources) {
+        s.triggerEnded();
+      }
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2); // still untouched stale ctx1 list until purged
+
+      // Acquiring on ctx2 must purge stale ctx1 filters and allocate fresh on ctx2
+      const sCtx2 = ctx2.sources.length;
+      expect(audio.playCue('heal')).toBe(true);
+      expect(ctx2.filters).toHaveLength(2);
+      for (const stale of staleCtx1Filters) {
+        expect(stale.disconnectCount).toBeGreaterThanOrEqual(2);
+        expect(stale.connections.size).toBe(0);
+      }
+      for (const s of ctx2.sources.slice(sCtx2)) {
+        s.triggerEnded();
+      }
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2);
+      for (const f of internals.idleDynamicSfxFilters!) {
+        expect(ctx2.filters).toContain(f as unknown as TestBiquadFilterNode);
+      }
+      audio.dispose();
+    }
+
+    // 8. Ambience guqin harmonic filters must NEVER enter idleDynamicSfxFilters
+    {
+      vi.useFakeTimers();
+      try {
+        const ctx = new TestAudioContext(48000, 1.0);
+        const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+        expect(audio.unlock()).toBe(true);
+        const internals = viewR113Internals(audio);
+        expect(audio.startAmbience('normal')).toBe(true);
+        const srcBeforeGuqin = ctx.sources.length;
+        vi.advanceTimersByTime(15000);
+        const guqinSources = ctx.sources.slice(srcBeforeGuqin);
+        expect(guqinSources.length).toBeGreaterThan(0);
+        for (const s of guqinSources) {
+          s.triggerEnded();
+        }
+        expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+        audio.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('[R113-AUD P1-1..4 / P2-1..2] preserves pool on foreign ctx, avoids activeVoices stranding/reentrancy loops, pins per-tx ctx, catches hostile elementSfx getters, uses O(1) Set + inline slots, and fails closed on stripped detune', () => {
+    // 1. P1-1: foreign ctx !== this.ctx must NEVER wipe this.ctx's valid idleDynamicSfxFilters
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const foreignCtx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('heal')).toBe(true);
+      for (const s of ctx.sources.slice(s0)) s.triggerEnded();
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2);
+      const savedPool = [...internals.idleDynamicSfxFilters!];
+
+      // Foreign ctx call must allocate on foreignCtx and leave ctx's pool 100% intact
+      const foreignFilter = internals.acquireDynamicSfxFilter!(foreignCtx.asAudioContext());
+      expect(foreignCtx.filters).toContain(foreignFilter as unknown as TestBiquadFilterNode);
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2);
+      expect(internals.idleDynamicSfxFilters![0]).toBe(savedPool[0]);
+      expect(internals.idleDynamicSfxFilters![1]).toBe(savedPool[1]);
+      for (const f of savedPool as unknown as TestBiquadFilterNode[]) {
+        expect(f.disconnectCount).toBe(1); // NOT wiped/re-disconnected by foreign call
+      }
+
+      // Non-transaction / ambience call on same ctx must NOT drain SFX idle pool
+      const nonTxFilter = internals.acquireDynamicSfxFilter!(ctx.asAudioContext());
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2);
+      expect(savedPool).not.toContain(nonTxFilter);
+      audio.dispose();
+    }
+
+    // 2. P1-2: throwing ctx.state getter & reentrant tryResetDynamicFilter must NOT strand voice in activeVoices or corrupt pool
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      const weakSources = ctx.sources.slice(s0);
+      expect(internals.activeVoices!.size).toBe(1);
+
+      // Make ctx.state throw right before natural onended
+      Object.defineProperty(ctx, 'state', {
+        get() {
+          throw new Error('detached AudioContext state');
+        },
+        configurable: true,
+      });
+      expect(() => {
+        for (const s of weakSources) s.triggerEnded();
+      }).not.toThrow();
+      expect(
+        internals.activeVoices!.size,
+        'P1-2: voice must be removed from activeVoices even if ctx.state throws during cleanup',
+      ).toBe(0);
+      expect(internals.idleDynamicSfxFilters).toHaveLength(0);
+
+      // Restore normal state and verify reentrant clear/swap inside cancelScheduledValues cannot push stale filter
+      Object.defineProperty(ctx, 'state', {
+        value: 'running',
+        writable: true,
+        configurable: true,
+      });
+      ctx.advanceTime(0.4);
+      const s1 = ctx.sources.length;
+      const f1Start = ctx.filters.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      const reentrantFilter = ctx.filters[f1Start]!;
+      const origCancel = reentrantFilter.frequency.cancelScheduledValues.bind(
+        reentrantFilter.frequency,
+      );
+      let sawActiveDuringReset = true;
+      reentrantFilter.frequency.cancelScheduledValues = () => {
+        sawActiveDuringReset = internals.activeVoices!.size > 0;
+        // Reentrantly swap ctx -> ctxOther and clear pool mid-reset, then swap back to ctx
+        const ctxOther = new TestAudioContext(48000, 2.0);
+        internals.ctx = ctxOther.asAudioContext();
+        audio.playCue('heal'); // clears/binds dynamicSfxFilterCtx to ctxOther
+        internals.ctx = ctx.asAudioContext();
+        return origCancel();
+      };
+      for (const s of ctx.sources.slice(s1)) s.triggerEnded();
+      expect(
+        sawActiveDuringReset,
+        'P1-2: voice must already be removed from activeVoices before tryResetDynamicFilter runs',
+      ).toBe(false);
+      expect(
+        internals.idleDynamicSfxFilters!.includes(reentrantFilter as unknown as BiquadFilterNode),
+        'P1-2: filter whose dynamicSfxFilterCtx drifted during reset must NOT be pushed into foreign pool',
+      ).toBe(false);
+      audio.dispose();
+    }
+
+    // 3. P1-3: mid-build this.ctx swap must NOT stamp old-ctx filter onto new ctx2 pool
+    {
+      const ctx1 = new TestAudioContext(48000, 1.0);
+      const ctx2 = new TestAudioContext(48000, 5.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx1.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      let capturedFilter: BiquadFilterNode | null = null;
+      const srcStart = ctx1.sources.length;
+      internals.runTrackedVoice!(
+        (sources, nodes) => {
+          capturedFilter = internals.acquireDynamicSfxFilter!(ctx1.asAudioContext());
+          nodes.push(capturedFilter);
+          const osc = ctx1.createOscillator();
+          sources.push(osc);
+          osc.start(1.0);
+          osc.stop(1.1);
+          // Reentrantly swap this.ctx to ctx2 BEFORE runTrackedVoice commits voice.ctx!
+          internals.ctx = ctx2.asAudioContext();
+          internals.sfxGain = ctx2.createGain();
+        },
+        false,
+        1.0,
+      );
+      expect(capturedFilter).not.toBeNull();
+      for (const s of ctx1.sources.slice(srcStart)) s.triggerEnded();
+      expect(
+        internals.idleDynamicSfxFilters!.includes(capturedFilter!),
+        'P1-3: filter created on ctx1 before mid-build swap to ctx2 must NEVER enter ctx2 idle pool',
+      ).toBe(false);
+      audio.dispose();
+    }
+
+    // 4. P1-4: hostile own getter / Proxy on acquireDynamicFilter in elementSfx degrades safely
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const dest = ctx.createGain();
+      const baseResources = {
+        ctx: ctx.asAudioContext(),
+        dest,
+        startTimeSec: 1.0,
+        whiteNoiseBuffer: null,
+        pinkNoiseBuffer: null,
+        rng: () => 0.5,
+        sources: [] as AudioScheduledSourceNode[],
+        nodes: [] as AudioNode[],
+      };
+
+      const throwingInput = {
+        ...baseResources,
+        sources: [] as AudioScheduledSourceNode[],
+        nodes: [] as AudioNode[],
+        params: { element: 'fire' as const, tier: 'heavy' as const, relation: 'neutral' as const },
+      };
+      Object.defineProperty(throwingInput, 'acquireDynamicFilter', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile acquireDynamicFilter getter');
+        },
+      });
+      expect(() => buildElementalCombatVoice(throwingInput)).not.toThrow();
+      expect(throwingInput.sources.length).toBeGreaterThan(0);
+
+      const throwingLevelUp = {
+        ...baseResources,
+        sources: [] as AudioScheduledSourceNode[],
+        nodes: [] as AudioNode[],
+      };
+      Object.defineProperty(throwingLevelUp, 'acquireDynamicFilter', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile levelUp acquireDynamicFilter getter');
+        },
+      });
+      expect(() => buildLevelUpVoice(throwingLevelUp)).not.toThrow();
+      expect(throwingLevelUp.sources.length).toBeGreaterThan(0);
+
+      const proxyInput = new Proxy(
+        {
+          ...baseResources,
+          sources: [] as AudioScheduledSourceNode[],
+          nodes: [] as AudioNode[],
+          params: { element: 'metal' as const, tier: 'light' as const, relation: 'neutral' as const },
+        },
+        {
+          getOwnPropertyDescriptor(target, prop) {
+            if (prop === 'acquireDynamicFilter') {
+              throw new Error('hostile proxy trap');
+            }
+            return Reflect.getOwnPropertyDescriptor(target, prop);
+          },
+        },
+      );
+      expect(() => buildElementalCombatVoice(proxyInput)).not.toThrow();
+    }
+
+    // 5. P2-1 + P2-2: O(1) idleDynamicSfxFilterSet stays in sync & detune object missing cancelScheduledValues fails closed
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      const s0 = ctx.sources.length;
+      const f0 = ctx.filters.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      const filterWithBrokenDetune = ctx.filters[f0]!;
+      // Present detune object WITHOUT cancelScheduledValues -> MUST fail closed (not recycle!)
+      (filterWithBrokenDetune as unknown as { detune: unknown }).detune = { value: 25 };
+      for (const s of ctx.sources.slice(s0)) s.triggerEnded();
+      expect(
+        internals.idleDynamicSfxFilters,
+        'P2-2: present detune param missing cancelScheduledValues must fail closed and discard filter',
+      ).toHaveLength(0);
+
+      // Normal filter recycles cleanly and keeps idleDynamicSfxFilterSet in lockstep with idleDynamicSfxFilters
+      ctx.advanceTime(0.4);
+      const s1 = ctx.sources.length;
+      expect(audio.playCue('heal')).toBe(true);
+      for (const s of ctx.sources.slice(s1)) s.triggerEnded();
+      expect(internals.idleDynamicSfxFilters).toHaveLength(2);
+      expect(internals.idleDynamicSfxFilterSet?.size).toBe(2);
+      for (const f of internals.idleDynamicSfxFilters!) {
+        expect(internals.idleDynamicSfxFilterSet?.has(f)).toBe(true);
+      }
+      audio.dispose();
+      expect(internals.idleDynamicSfxFilterSet?.size).toBe(0);
     }
   });
 });
