@@ -1088,12 +1088,17 @@ function createPresentationRng(seed: number): () => number {
   };
 }
 
-function safeDisconnect(node: AudioNode): void {
+function tryDisconnect(node: AudioNode): boolean {
   try {
     node.disconnect();
+    return true;
   } catch {
-    // Node was already disconnected or context closed.
+    return false;
   }
+}
+
+function safeDisconnect(node: AudioNode): void {
+  tryDisconnect(node);
 }
 
 function safeStop(source: AudioScheduledSourceNode): void {
@@ -6448,15 +6453,19 @@ export class NightcodexAudio {
   }
 
   private clearIdleDynamicSfxFilters(): void {
-    for (let i = 0; i < this.idleDynamicSfxFilters.length; i++) {
-      const filter = this.idleDynamicSfxFilters[i];
+    this.dynamicSfxFilterCtx = null;
+    if (this.idleDynamicSfxFilters.length === 0) {
+      this.idleDynamicSfxFilterSet.clear();
+      return;
+    }
+    const stale = this.idleDynamicSfxFilters.splice(0);
+    this.idleDynamicSfxFilterSet.clear();
+    for (let i = 0; i < stale.length; i++) {
+      const filter = stale[i];
       if (filter !== undefined) {
         safeDisconnect(filter);
       }
     }
-    this.idleDynamicSfxFilters.length = 0;
-    this.idleDynamicSfxFilterSet.clear();
-    this.dynamicSfxFilterCtx = null;
   }
 
   private isContextOpen(ctx: AudioContext): boolean {
@@ -6502,6 +6511,14 @@ export class NightcodexAudio {
     }
     if (this.dynamicSfxFilterCtx !== null && this.dynamicSfxFilterCtx !== ctx) {
       this.clearIdleDynamicSfxFilters();
+      if (
+        this.disposed ||
+        ctx !== this.ctx ||
+        this.currentTxIsAmbience ||
+        this.staticFilterTxDepth <= 0
+      ) {
+        return ctx.createBiquadFilter();
+      }
     }
     let filter: BiquadFilterNode;
     if (this.dynamicSfxFilterCtx === ctx && this.idleDynamicSfxFilters.length > 0) {
@@ -6514,6 +6531,21 @@ export class NightcodexAudio {
       }
     } else {
       filter = ctx.createBiquadFilter();
+    }
+    if (
+      this.disposed ||
+      ctx !== this.ctx ||
+      this.currentTxIsAmbience ||
+      this.staticFilterTxDepth <= 0
+    ) {
+      return filter;
+    }
+    if (
+      this.dynamicSfxFilterCtx !== null &&
+      this.dynamicSfxFilterCtx !== ctx &&
+      this.idleDynamicSfxFilters.length > 0
+    ) {
+      return filter;
     }
     this.dynamicSfxFilterCtx = ctx;
     if (!this.pendingRecyclableDynamicFilterCtxInvalid) {
@@ -6590,23 +6622,40 @@ export class NightcodexAudio {
   }
 
   private tryRecycleDynamicFilter(filter: BiquadFilterNode, voiceCtx: AudioContext): boolean {
-    if (this.idleDynamicSfxFilters.length >= NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS) {
+    if (
+      this.disposed ||
+      this.ctx !== voiceCtx ||
+      this.dynamicSfxFilterCtx !== voiceCtx ||
+      !this.isContextOpen(voiceCtx) ||
+      this.idleDynamicSfxFilters.length >= NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS
+    ) {
       return false;
     }
-    if (
-      !this.idleDynamicSfxFilterSet.has(filter) &&
-      this.tryResetDynamicFilter(filter) &&
+    if (!this.idleDynamicSfxFilterSet.has(filter)) {
+      const resetOk = this.tryResetDynamicFilter(filter);
+      if (
+        this.disposed ||
+        this.ctx !== voiceCtx ||
+        this.dynamicSfxFilterCtx !== voiceCtx ||
+        !this.isContextOpen(voiceCtx)
+      ) {
+        return false;
+      }
+      if (
+        resetOk &&
+        this.idleDynamicSfxFilters.length < NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS &&
+        !this.idleDynamicSfxFilterSet.has(filter)
+      ) {
+        this.idleDynamicSfxFilterSet.add(filter);
+        this.idleDynamicSfxFilters.push(filter);
+      }
+    }
+    return (
       !this.disposed &&
       this.ctx === voiceCtx &&
       this.dynamicSfxFilterCtx === voiceCtx &&
-      this.isContextOpen(voiceCtx) &&
-      this.idleDynamicSfxFilters.length < NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS &&
-      !this.idleDynamicSfxFilterSet.has(filter)
-    ) {
-      this.idleDynamicSfxFilterSet.add(filter);
-      this.idleDynamicSfxFilters.push(filter);
-    }
-    return this.idleDynamicSfxFilters.length < NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS;
+      this.idleDynamicSfxFilters.length < NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS
+    );
   }
 
   private recordPendingStaticFilterPromotion(
@@ -7353,12 +7402,74 @@ export class NightcodexAudio {
     this.activeVoices.delete(voice);
     this.ambienceVoices.delete(voice);
     this.removeSecretRevealEntry(voice);
+    const rec0 = voice.recyclableDynamicFilter0;
+    const rec1 = voice.recyclableDynamicFilter1;
+    const rec2 = voice.recyclableDynamicFilter2;
+    const recRest = voice.recyclableDynamicFiltersRest;
+    const voiceCtx = voice.ctx;
+    voice.recyclableDynamicFilter0 = undefined;
+    voice.recyclableDynamicFilter1 = undefined;
+    voice.recyclableDynamicFilter2 = undefined;
+    voice.recyclableDynamicFiltersRest = undefined;
+    voice.ctx = undefined;
     for (const source of voice.sources) {
       safeClearOnEnded(source);
       safeDisconnect(source);
     }
+    let rec0Seen = false;
+    let rec0Clean = false;
+    let rec1Seen = false;
+    let rec1Clean = false;
+    let rec2Seen = false;
+    let rec2Clean = false;
+    let recRestSeen: Set<BiquadFilterNode> | null = null;
+    let recRestClean: Set<BiquadFilterNode> | null = null;
+    const hasRecRest = recRest !== undefined && recRest.length > 0;
     for (const node of voice.nodes) {
-      safeDisconnect(node);
+      const ok = tryDisconnect(node);
+      if (rec0 !== undefined && node === rec0) {
+        rec0Seen = true;
+        rec0Clean = ok;
+      } else if (rec1 !== undefined && node === rec1) {
+        rec1Seen = true;
+        rec1Clean = ok;
+      } else if (rec2 !== undefined && node === rec2) {
+        rec2Seen = true;
+        rec2Clean = ok;
+      } else if (hasRecRest) {
+        for (let i = 0; i < recRest.length; i++) {
+          if (recRest[i] === node) {
+            if (recRestSeen === null) {
+              recRestSeen = new Set<BiquadFilterNode>();
+            }
+            recRestSeen.add(node as BiquadFilterNode);
+            if (ok) {
+              if (recRestClean === null) {
+                recRestClean = new Set<BiquadFilterNode>();
+              }
+              recRestClean.add(node as BiquadFilterNode);
+            }
+            break;
+          }
+        }
+      }
+    }
+    if (rec0 !== undefined && !rec0Seen) {
+      safeDisconnect(rec0);
+    }
+    if (rec1 !== undefined && !rec1Seen) {
+      safeDisconnect(rec1);
+    }
+    if (rec2 !== undefined && !rec2Seen) {
+      safeDisconnect(rec2);
+    }
+    if (hasRecRest) {
+      for (let i = 0; i < recRest.length; i++) {
+        const f = recRest[i];
+        if (f !== undefined && (recRestSeen === null || !recRestSeen.has(f))) {
+          safeDisconnect(f);
+        }
+      }
     }
     if (voice.borrowedStaticFilter0 !== undefined) {
       this.releaseStaticSfxFilter(voice.borrowedStaticFilter0);
@@ -7385,43 +7496,45 @@ export class NightcodexAudio {
       }
       voice.borrowedStaticFiltersRest = undefined;
     }
-    const rec0 = voice.recyclableDynamicFilter0;
-    const rec1 = voice.recyclableDynamicFilter1;
-    const rec2 = voice.recyclableDynamicFilter2;
-    const recRest = voice.recyclableDynamicFiltersRest;
-    const voiceCtx = voice.ctx;
-    voice.recyclableDynamicFilter0 = undefined;
-    voice.recyclableDynamicFilter1 = undefined;
-    voice.recyclableDynamicFilter2 = undefined;
-    voice.recyclableDynamicFiltersRest = undefined;
-    voice.ctx = undefined;
     if (
       naturalEnded &&
       !this.disposed &&
       !wasAmbience &&
-      (rec0 !== undefined || rec1 !== undefined || rec2 !== undefined || recRest !== undefined) &&
+      (rec0Clean || rec1Clean || rec2Clean || (recRestClean !== null && recRestClean.size > 0)) &&
       this.ctx !== null &&
       voiceCtx === this.ctx &&
       this.isContextOpen(voiceCtx)
     ) {
       if (this.dynamicSfxFilterCtx !== null && this.dynamicSfxFilterCtx !== voiceCtx) {
         this.clearIdleDynamicSfxFilters();
+        if (
+          this.disposed ||
+          this.ctx !== voiceCtx ||
+          !this.isContextOpen(voiceCtx) ||
+          (this.dynamicSfxFilterCtx !== null && this.dynamicSfxFilterCtx !== voiceCtx)
+        ) {
+          return;
+        }
       }
       this.dynamicSfxFilterCtx = voiceCtx;
       let hasRoom = true;
-      if (hasRoom && rec0 !== undefined) {
+      if (hasRoom && rec0Clean && rec0 !== undefined) {
         hasRoom = this.tryRecycleDynamicFilter(rec0, voiceCtx);
       }
-      if (hasRoom && rec1 !== undefined) {
+      if (hasRoom && rec1Clean && rec1 !== undefined) {
         hasRoom = this.tryRecycleDynamicFilter(rec1, voiceCtx);
       }
-      if (hasRoom && rec2 !== undefined) {
+      if (hasRoom && rec2Clean && rec2 !== undefined) {
         hasRoom = this.tryRecycleDynamicFilter(rec2, voiceCtx);
       }
-      if (hasRoom && recRest !== undefined) {
+      if (hasRoom && recRest !== undefined && recRestClean !== null && recRestClean.size > 0) {
         for (let i = 0; i < recRest.length; i++) {
           const filter = recRest[i];
-          if (filter !== undefined && !this.tryRecycleDynamicFilter(filter, voiceCtx)) {
+          if (
+            filter !== undefined &&
+            recRestClean.has(filter) &&
+            !this.tryRecycleDynamicFilter(filter, voiceCtx)
+          ) {
             break;
           }
         }

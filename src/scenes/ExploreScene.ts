@@ -8919,6 +8919,9 @@ export class ExploreScene extends Phaser.Scene {
       this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover();
       this.stageSwitchLockRemainingSec = 0;
+      if (Array.isArray(this.pendingDelayedBossAudio)) {
+        this.pendingDelayedBossAudio.length = 0;
+      }
       if (!this.isPreview) {
         this.flushPendingAudioPreferences();
         this.flushSaveSilently();

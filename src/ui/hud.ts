@@ -4611,6 +4611,38 @@ export function mountHud(
       handlers?.onUiSound?.('focus');
     }
     if (nextOpen) {
+      if (inspectedSkillSlot !== null || !skillPopover.hidden) {
+        closeSkillPopover();
+      }
+      if (isTargetInspectorOpen() || !targetPopover.hidden) {
+        closeTargetPopover();
+      }
+      if (battleLogOpen || !battleLogDrawer.hidden) {
+        closeBattleLogDrawer();
+      }
+      if (isPactPopoverOpen() || !pactPopover.hidden) {
+        closePactPopover();
+      }
+      if (inspectedPartySlot !== null || !partyAffixPopover.hidden) {
+        closePartyAffixPopover();
+      }
+      if (
+        pinnedRelicId !== null ||
+        hoveredRelicId !== null ||
+        pinnedSynergyTag !== null ||
+        hoveredSynergyTag !== null ||
+        pinnedDownsideLedger ||
+        hoveredDownsideLedger ||
+        !relicPopover.hidden
+      ) {
+        pinnedRelicId = null;
+        hoveredRelicId = null;
+        pinnedSynergyTag = null;
+        hoveredSynergyTag = null;
+        pinnedDownsideLedger = false;
+        hoveredDownsideLedger = false;
+        syncRelicPopover();
+      }
       focusSafe(masterSliderRow.input);
     } else if (!opts?.restoreFocus || !focusSafe(mixerToggleBtn)) {
       const activeEl = getActiveElementSafe();
@@ -6410,6 +6442,9 @@ export function mountHud(
     }
     battleLogOpen = !battleLogOpen;
     if (battleLogOpen) {
+      if (mixerOpen) {
+        setMixerOpen(false);
+      }
       syncBattleLogDrawer();
     } else {
       closeBattleLogDrawer();
@@ -8512,6 +8547,9 @@ export function mountHud(
     if (!relicId) {
       return;
     }
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     pinnedSynergyTag = null;
     hoveredSynergyTag = null;
     pinnedDownsideLedger = false;
@@ -8528,7 +8566,7 @@ export function mountHud(
   };
 
   const onRelicPointerOver = (event: MouseEvent): void => {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return;
     }
     const btn = findRelicButton(event.target);
@@ -8553,6 +8591,9 @@ export function mountHud(
     if (!tag) {
       return;
     }
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     pinnedRelicId = null;
     hoveredRelicId = null;
     pinnedDownsideLedger = false;
@@ -8568,7 +8609,7 @@ export function mountHud(
   };
 
   const onSynergyPointerOver = (event: MouseEvent): void => {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return;
     }
     const btn = findSynergyButton(event.target);
@@ -8582,7 +8623,7 @@ export function mountHud(
   };
 
   const onSynergyFocusIn = (event: FocusEvent): void => {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return;
     }
     const btn = findSynergyButton(event.target);
@@ -8599,6 +8640,9 @@ export function mountHud(
     if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     pinnedRelicId = null;
     hoveredRelicId = null;
     pinnedSynergyTag = null;
@@ -8614,7 +8658,7 @@ export function mountHud(
   };
 
   const onDownsidePointerOver = (): void => {
-    if (destroyed || currentActiveDownsides.length === 0) {
+    if (destroyed || mixerOpen || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -8624,7 +8668,7 @@ export function mountHud(
   };
 
   const onDownsideFocusIn = (): void => {
-    if (destroyed || currentActiveDownsides.length === 0) {
+    if (destroyed || mixerOpen || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -8644,7 +8688,7 @@ export function mountHud(
   };
 
   const onRelicFocusIn = (event: FocusEvent): void => {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return;
     }
     const btn = findRelicButton(event.target);
@@ -9875,7 +9919,7 @@ export function mountHud(
   };
 
   const onSkillPointerOver = (event: MouseEvent): void => {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return;
     }
     const slot = readInspectedSkillSlot(event.target);
@@ -9903,7 +9947,7 @@ export function mountHud(
   };
 
   const onSkillFocusIn = (event: FocusEvent): void => {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return;
     }
     const slot = readInspectedSkillSlot(event.target);
@@ -9994,7 +10038,7 @@ export function mountHud(
     isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return;
     }
     if (isInsideBadgeTooltipTarget(event.target)) {
@@ -10017,7 +10061,7 @@ export function mountHud(
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return;
     }
     if (isInsideBadgeTooltipTarget(event.target)) {
@@ -10125,6 +10169,9 @@ export function mountHud(
     if (destroyed) {
       return;
     }
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     skillInspectBtn.blur();
     const hasSkills =
       countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
@@ -10135,11 +10182,23 @@ export function mountHud(
   };
 
   const onBattleLogClick = (): void => {
+    if (destroyed) {
+      return;
+    }
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     battleLogBtn.blur();
     toggleBattleLogDrawer();
   };
 
   const onTargetInspectClick = (): void => {
+    if (destroyed) {
+      return;
+    }
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     clearTargetInspectorHoverCloseTimer();
     if (
       bindingBar.hidden ||
@@ -10162,6 +10221,9 @@ export function mountHud(
   };
 
   const onTargetInspectPointerOver = (): void => {
+    if (destroyed || mixerOpen) {
+      return;
+    }
     clearTargetInspectorHoverCloseTimer();
     if (
       bindingBar.hidden ||
@@ -10175,6 +10237,9 @@ export function mountHud(
   };
 
   const onTargetPopoverPointerOver = (): void => {
+    if (destroyed || mixerOpen) {
+      return;
+    }
     clearTargetInspectorHoverCloseTimer();
     if (
       bindingBar.hidden ||
@@ -10188,10 +10253,13 @@ export function mountHud(
   };
 
   const onTargetInspectPointerOut = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
-      related instanceof Node &&
-      (targetInspectBtn.contains(related) || targetPopover.contains(related))
+      isTargetContainedIn(targetInspectBtn, related) ||
+      isTargetContainedIn(targetPopover, related)
     ) {
       clearTargetInspectorHoverCloseTimer();
       return;
@@ -10207,12 +10275,18 @@ export function mountHud(
     clearTargetInspectorHoverCloseTimer();
     targetInspectorHoverCloseTimer = globalThis.setTimeout(() => {
       targetInspectorHoverCloseTimer = null;
+      if (destroyed) {
+        return;
+      }
       targetInspectorHovered = false;
       syncTargetPopover();
     }, TARGET_INSPECTOR_HOVER_CLOSE_MS);
   };
 
   const onTargetInspectFocusIn = (): void => {
+    if (destroyed || mixerOpen) {
+      return;
+    }
     if (targetInspectorHoverCloseTimer !== null) {
       clearTargetInspectorHoverCloseTimer();
       targetInspectorHovered = false;
@@ -10229,10 +10303,13 @@ export function mountHud(
   };
 
   const onTargetInspectFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
-      related instanceof Node &&
-      (targetInspectBtn.contains(related) || targetPopover.contains(related))
+      isTargetContainedIn(targetInspectBtn, related) ||
+      isTargetContainedIn(targetPopover, related)
     ) {
       return;
     }
@@ -10241,6 +10318,9 @@ export function mountHud(
   };
 
   const onPactTriggerPointerOver = (): void => {
+    if (destroyed || mixerOpen) {
+      return;
+    }
     clearPactPopoverHoverCloseTimer();
     if (!canShowPactPopover()) {
       return;
@@ -10250,6 +10330,9 @@ export function mountHud(
   };
 
   const onPactPopoverPointerOver = (): void => {
+    if (destroyed || mixerOpen) {
+      return;
+    }
     clearPactPopoverHoverCloseTimer();
     if (!canShowPactPopover() || pactPopover.hidden) {
       return;
@@ -10258,12 +10341,14 @@ export function mountHud(
   };
 
   const onPactTriggerPointerOut = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
-      related instanceof Node &&
-      (pactSlot.contains(related) ||
-        bindingChanceWrap.contains(related) ||
-        pactPopover.contains(related))
+      isTargetContainedIn(pactSlot, related) ||
+      isTargetContainedIn(bindingChanceWrap, related) ||
+      isTargetContainedIn(pactPopover, related)
     ) {
       clearPactPopoverHoverCloseTimer();
       return;
@@ -10274,12 +10359,18 @@ export function mountHud(
     clearPactPopoverHoverCloseTimer();
     pactPopoverHoverCloseTimer = globalThis.setTimeout(() => {
       pactPopoverHoverCloseTimer = null;
+      if (destroyed) {
+        return;
+      }
       pactPopoverHovered = false;
       syncPactPopover();
     }, TARGET_INSPECTOR_HOVER_CLOSE_MS);
   };
 
   const onPactTriggerFocusIn = (): void => {
+    if (destroyed || mixerOpen) {
+      return;
+    }
     if (pactPopoverHoverCloseTimer !== null) {
       clearPactPopoverHoverCloseTimer();
       pactPopoverHovered = false;
@@ -10292,12 +10383,14 @@ export function mountHud(
   };
 
   const onPactTriggerFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
-      related instanceof Node &&
-      (pactSlot.contains(related) ||
-        bindingChanceWrap.contains(related) ||
-        pactPopover.contains(related))
+      isTargetContainedIn(pactSlot, related) ||
+      isTargetContainedIn(bindingChanceWrap, related) ||
+      isTargetContainedIn(pactPopover, related)
     ) {
       return;
     }
@@ -11166,6 +11259,9 @@ export function mountHud(
     if (nextSlot === null) {
       closeSkillPopover();
       return null;
+    }
+    if (mixerOpen) {
+      setMixerOpen(false);
     }
     inspectedSkillSlot = nextSlot;
     inspectedSkillPinned = true;

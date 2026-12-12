@@ -2507,6 +2507,7 @@ describe('R6-A Audio Synth — static hygiene', () => {
 interface R113DynamicPoolInternalsView extends SynthInternalsView {
   readonly idleDynamicSfxFilters?: readonly BiquadFilterNode[];
   readonly idleDynamicSfxFilterSet?: ReadonlySet<BiquadFilterNode>;
+  dynamicSfxFilterCtx?: AudioContext | null;
   acquireDynamicSfxFilter?: (ctx: AudioContext) => BiquadFilterNode;
   runTrackedVoice?: (
     build: (sources: AudioScheduledSourceNode[], nodes: AudioNode[]) => void,
@@ -3178,6 +3179,193 @@ describe('R113-Play-1 Audio Synth — bounded exclusive recyclable dynamic Biqua
       }
       audio.dispose();
       expect(internals.idleDynamicSfxFilterSet?.size).toBe(0);
+    }
+  });
+
+  it('[R27-1..3] resists reentrant createBiquadFilter/disconnect ctx poisoning, dispose leak, infinite clear recursion, throwing/untracked disconnect recycling, and post-dispose multi-slot reset', () => {
+    // 1. R27-1a: reentrant createBiquadFilter swapping ctx1 -> ctx2 (populating pool) -> ctx1 MUST NOT relabel ctx2 filters as ctx1
+    {
+      const ctx1 = new TestAudioContext(48000, 1.0);
+      const ctx2 = new TestAudioContext(48000, 5.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx1.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+      const origSfxGain1 = internals.sfxGain;
+      const sfxGain2 = ctx2.createGain();
+      const origCreate1 = ctx1.createBiquadFilter.bind(ctx1);
+      let injected = false;
+      ctx1.createBiquadFilter = () => {
+        const f = origCreate1();
+        if (!injected) {
+          injected = true;
+          internals.ctx = ctx2.asAudioContext();
+          internals.sfxGain = sfxGain2;
+          const s2 = ctx2.sources.length;
+          expect(audio.playCue('weakness-add')).toBe(true);
+          for (const s of ctx2.sources.slice(s2)) s.triggerEnded();
+          expect(internals.idleDynamicSfxFilters).toHaveLength(1);
+          // Swap back to ctx1 before returning from ctx1.createBiquadFilter()
+          internals.ctx = ctx1.asAudioContext();
+          internals.sfxGain = origSfxGain1;
+        }
+        return f;
+      };
+
+      const s1 = ctx1.sources.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      // Next ctx1 cue MUST NOT pop ctx2's filter!
+      ctx1.advanceTime(0.4);
+      const ctx1FilterCountBeforeSecond = ctx1.filters.length;
+      const s1b = ctx1.sources.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      expect(
+        ctx1.filters.length,
+        'R27-1a: ctx1 must allocate a fresh ctx1 filter instead of popping a mislabeled ctx2 filter',
+      ).toBeGreaterThan(ctx1FilterCountBeforeSecond);
+      for (const s of ctx1.sources.slice(s1)) s.triggerEnded();
+      for (const s of ctx1.sources.slice(s1b)) s.triggerEnded();
+      audio.dispose();
+    }
+
+    // 2. R27-1b: reentrant audio.dispose() inside createBiquadFilter MUST NOT leak disposed ctx in dynamicSfxFilterCtx
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+      const origCreate = ctx.createBiquadFilter.bind(ctx);
+      let disposedOnce = false;
+      ctx.createBiquadFilter = () => {
+        const f = origCreate();
+        if (!disposedOnce) {
+          disposedOnce = true;
+          audio.dispose();
+        }
+        return f;
+      };
+      audio.playCue('weakness-add');
+      expect(
+        internals.dynamicSfxFilterCtx,
+        'R27-1b: dynamicSfxFilterCtx must remain null after reentrant audio.dispose()',
+      ).toBeNull();
+    }
+
+    // 3. R27-2: reentrant disconnect() during clearIdleDynamicSfxFilters() MUST NOT infinitely recurse or wipe new ctx2 pool
+    {
+      const ctx1 = new TestAudioContext(48000, 1.0);
+      const ctx2 = new TestAudioContext(48000, 5.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx1.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      const s1 = ctx1.sources.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      for (const s of ctx1.sources.slice(s1)) s.triggerEnded();
+      expect(internals.idleDynamicSfxFilters).toHaveLength(1);
+      const staleCtx1Filter = internals.idleDynamicSfxFilters![0] as unknown as TestBiquadFilterNode;
+
+      // Switch to ctx2 and make staleCtx1Filter.disconnect() reentrantly play & finish a ctx2 cue!
+      internals.ctx = ctx2.asAudioContext();
+      internals.sfxGain = ctx2.createGain();
+      const origDisconnect = staleCtx1Filter.disconnect.bind(staleCtx1Filter);
+      let reenterCount = 0;
+      staleCtx1Filter.disconnect = () => {
+        origDisconnect();
+        reenterCount += 1;
+        if (reenterCount === 1) {
+          const sInner = ctx2.sources.length;
+          expect(audio.playCue('weakness-add')).toBe(true);
+          for (const s of ctx2.sources.slice(sInner)) s.triggerEnded();
+        }
+      };
+
+      const sOuter = ctx2.sources.length;
+      expect(() => audio.playCue('heal')).not.toThrow();
+      expect(reenterCount).toBe(1);
+      // Outer clearIdleDynamicSfxFilters() must NOT have wiped the ctx2 filter pooled by the inner cue!
+      expect(
+        internals.dynamicSfxFilterCtx,
+        'R27-2: outer clearIdleDynamicSfxFilters must not clear ctx2 dynamicSfxFilterCtx established during reentrant disconnect',
+      ).toBe(ctx2.asAudioContext());
+      for (const s of ctx2.sources.slice(sOuter)) s.triggerEnded();
+      expect(internals.idleDynamicSfxFilters!.length).toBeGreaterThanOrEqual(2);
+      audio.dispose();
+    }
+
+    // 4. R27-3a & R27-3b: throwing disconnect() OR untracked recyclable filter MUST NOT enter idleDynamicSfxFilters
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const internals = viewR113Internals(audio);
+
+      // 4a: throwing disconnect()
+      const s0 = ctx.sources.length;
+      const f0 = ctx.filters.length;
+      expect(audio.playCue('weakness-add')).toBe(true);
+      const badFilter = ctx.filters[f0]!;
+      badFilter.disconnect = () => {
+        throw new Error('disconnect failed');
+      };
+      for (const s of ctx.sources.slice(s0)) s.triggerEnded();
+      expect(
+        internals.idleDynamicSfxFilters,
+        'R27-3a: filter whose disconnect() threw must NOT be recycled into idle pool',
+      ).toHaveLength(0);
+
+      // 4b: filter acquired via acquireDynamicSfxFilter but NOT pushed to voice.nodes
+      ctx.advanceTime(0.4);
+      let untrackedFilter: TestBiquadFilterNode | null = null;
+      const s1 = ctx.sources.length;
+      internals.runTrackedVoice!(
+        (sources, _nodes) => {
+          untrackedFilter = internals.acquireDynamicSfxFilter!(
+            ctx.asAudioContext(),
+          ) as unknown as TestBiquadFilterNode;
+          const osc = ctx.createOscillator();
+          sources.push(osc);
+          osc.start(1.4);
+          osc.stop(1.5);
+        },
+        false,
+        1.4,
+      );
+      for (const s of ctx.sources.slice(s1)) s.triggerEnded();
+      expect(untrackedFilter).not.toBeNull();
+      expect(untrackedFilter!.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(
+        internals.idleDynamicSfxFilters,
+        'R27-3b: filter omitted from voice.nodes must be disconnected defensively and NOT recycled',
+      ).toHaveLength(0);
+      audio.dispose();
+    }
+
+    // 5. R27-3c: multi-filter voice (heal, 2 filters) stops resetting rec1 immediately when rec0 reset disposes audio
+    {
+      const ctx = new TestAudioContext(48000, 1.0);
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const s0 = ctx.sources.length;
+      const fStart = ctx.filters.length;
+      expect(audio.playCue('heal')).toBe(true);
+      expect(ctx.filters.length - fStart).toBe(2);
+      const rec0 = ctx.filters[fStart]!;
+      const rec1 = ctx.filters[fStart + 1]!;
+      const origCancel0 = rec0.frequency.cancelScheduledValues.bind(rec0.frequency);
+      let rec1CancelCalls = 0;
+      rec0.frequency.cancelScheduledValues = () => {
+        audio.dispose();
+        return origCancel0();
+      };
+      rec1.frequency.cancelScheduledValues = () => {
+        rec1CancelCalls += 1;
+        return rec1.frequency;
+      };
+      for (const s of ctx.sources.slice(s0)) s.triggerEnded();
+      expect(
+        rec1CancelCalls,
+        'R27-3c: cleanupVoiceNodes must abort remaining recyclable slots immediately after rec0 reset disposes audio',
+      ).toBe(0);
     }
   });
 });

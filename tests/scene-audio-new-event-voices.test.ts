@@ -604,6 +604,7 @@ interface SceneInternals {
   storedMotionChoice: 'full' | 'reduced' | 'system';
   osReducedMotion: boolean;
   syncMotionStimulusMode(): void;
+  handleVisibilityChange(): void;
   suppressNextEliteTrialLeaveClick: boolean;
   knownRelicSynergyThresholds: Map<string, number>;
   lastSyncedRelicSynergyRelics: RunState['relics'] | null;
@@ -2634,6 +2635,110 @@ describe('ExploreScene — 6 new event voice wiring hooks', () => {
         rescheduledOscs.length,
         'R26-1: rescheduled calm playRelicSynergySfx must create live oscillators starting <= 0.16s after toggle',
       ).toBeGreaterThan(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R27-5] clears pendingDelayedBossAudio on handleVisibilityChange(hidden) so returning and toggling calm mode never ghosts a background-cancelled delayed playRelicSynergySfx', () => {
+    const scene = createBootedScene();
+    try {
+      const ctx = new MockAudioContext(5.0);
+      const realAudio = new NightcodexAudio({
+        createContext: () => ctx.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(realAudio.unlock()).toBe(true);
+      scene.audio.dispose();
+      scene.audio = realAudio;
+      scene.storedMotionChoice = 'full';
+      scene.osReducedMotion = false;
+      scene.syncMotionStimulusMode();
+
+      const synergySpy = vi.spyOn(realAudio, 'playRelicSynergySfx');
+      const base = makeBaseRun(9910, {
+        relicSynergyMode: true,
+        battleRewardMode: false,
+        relics: [makeRelic('relic_echo_bell')],
+      });
+      const vm = makeExploreVm(scene);
+      const baseBattleView = createPreviewViewModelSource('battle').getSnapshot().battle!;
+      const allyUid = baseBattleView.allies[0]!.instanceId;
+      const foeUid = baseBattleView.foes[0]!.instanceId;
+      const foeSpeciesId = baseBattleView.foes[0]!.speciesId;
+
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 1,
+          relics: [makeRelic('relic_echo_bell')],
+          lastEvents: [{ type: 'waited', tick: 1 }],
+        },
+        vm,
+        null,
+      );
+
+      const bindOutroBattle: BattleView = {
+        ...baseBattleView,
+        recentEvents: [
+          {
+            id: 'r27_bind_try_0',
+            kind: 'bind_attempt',
+            sourceId: allyUid,
+            targetId: foeUid,
+            value: null,
+            effectiveness: null,
+            label: '掷契',
+          },
+          {
+            id: 'r27_bind_ok_1',
+            kind: 'bind_success',
+            sourceId: allyUid,
+            targetId: foeUid,
+            value: null,
+            effectiveness: null,
+            label: '结契',
+          },
+        ],
+      };
+      scene.battleOutroView = bindOutroBattle;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 2,
+          phase: 'explore',
+          battle: null,
+          relics: [makeRelic('relic_echo_bell'), makeRelic('relic_night_lantern')],
+          lastEvents: [
+            {
+              type: 'pact_resolved',
+              succeeded: true,
+              speciesId: foeSpeciesId,
+            },
+          ] as unknown as readonly SimEvent[],
+        },
+        vm,
+        bindOutroBattle,
+      );
+      expect(synergySpy).toHaveBeenCalledTimes(1);
+
+      // Hide tab -> setBackgroundSuspended(true) cancels all pending SFX, MUST also drop pendingDelayedBossAudio
+      const doc = globalThis.document as unknown as { hidden: boolean; visibilityState: string };
+      doc.hidden = true;
+      doc.visibilityState = 'hidden';
+      scene.handleVisibilityChange();
+
+      // Return to foreground and toggle reducedMotion -> must NOT ghost-replay the cancelled 0.44s chime!
+      doc.hidden = false;
+      doc.visibilityState = 'visible';
+      scene.handleVisibilityChange();
+      scene.storedMotionChoice = 'reduced';
+      scene.syncMotionStimulusMode();
+
+      expect(
+        synergySpy,
+        'R27-5: background-cancelled delayed playRelicSynergySfx must NOT replay on foreground calm toggle',
+      ).toHaveBeenCalledTimes(1);
     } finally {
       scene.dispose();
     }
