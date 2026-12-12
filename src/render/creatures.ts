@@ -768,12 +768,17 @@ function makeInkGradient(
   botY: number,
 ): CanvasGradient | string {
   const cache = getOrCreateGradientCache(ctx);
-  const key = packGradientKey2(GRAD_KIND_INK, 0, Math.round(topY * 2), Math.round(botY * 2));
+  const qTopY2 = Math.round(topY * 2) + 0;
+  const rawQBotY2 = Math.round(botY * 2) + 0;
+  const qBotY2 = rawQBotY2 === qTopY2 ? qTopY2 + 1 : rawQBotY2;
+  const key = packGradientKey2(GRAD_KIND_INK, 0, qTopY2, qBotY2);
   const existing = lookupCachedGradient(cache, key);
   if (existing !== undefined) {
     return existing;
   }
-  const grad = safeCreateLinearGradient(ctx, 0, topY, 0, botY);
+  const qTopY = qTopY2 * 0.5;
+  const qBotY = qBotY2 * 0.5;
+  const grad = safeCreateLinearGradient(ctx, 0, qTopY, 0, qBotY);
   if (grad === null) {
     return PALETTE.inkDeep;
   }
@@ -793,12 +798,17 @@ function makeJadeGradient(
   botY: number,
 ): CanvasGradient | string {
   const cache = getOrCreateGradientCache(ctx);
-  const key = packGradientKey2(GRAD_KIND_JADE, 0, Math.round(topY * 2), Math.round(botY * 2));
+  const qTopY2 = Math.round(topY * 2) + 0;
+  const rawQBotY2 = Math.round(botY * 2) + 0;
+  const qBotY2 = rawQBotY2 === qTopY2 ? qTopY2 + 1 : rawQBotY2;
+  const key = packGradientKey2(GRAD_KIND_JADE, 0, qTopY2, qBotY2);
   const existing = lookupCachedGradient(cache, key);
   if (existing !== undefined) {
     return existing;
   }
-  const grad = safeCreateLinearGradient(ctx, 0, topY, 0, botY);
+  const qTopY = qTopY2 * 0.5;
+  const qBotY = qBotY2 * 0.5;
+  const grad = safeCreateLinearGradient(ctx, 0, qTopY, 0, qBotY);
   if (grad === null) {
     return PALETTE.jadeMid;
   }
@@ -1263,12 +1273,14 @@ function safeQuadTo(
 
 function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGradient | string {
   const cache = getOrCreateGradientCache(ctx);
-  const key = packGradientKey1(GRAD_KIND_FLASH, 0, Math.round(r * 2));
+  const qR2 = Math.max(1, Math.round(r * 2));
+  const key = packGradientKey1(GRAD_KIND_FLASH, 0, qR2);
   const existing = lookupCachedGradient(cache, key);
   if (existing !== undefined) {
     return existing;
   }
-  const grad = safeCreateRadialGradient(ctx, 0, -r * 0.1, r * 0.05, 0, 0, r * 1.08);
+  const qr = qR2 * 0.5;
+  const grad = safeCreateRadialGradient(ctx, 0, -qr * 0.1, qr * 0.05, 0, 0, qr * 1.08);
   if (grad === null) {
     return RGBA_WARM_IVORY_88;
   }
@@ -1342,7 +1354,11 @@ function strokeSilhouetteRimBacker(
   }
 }
 
-function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
+function strokeUndiscoveredHull(
+  ctx: CanvasRenderingContext2D,
+  m: RenderMetrics,
+  strokeWidthOverride?: number,
+): void {
   ctx.fillStyle = PALETTE.inkDeep;
   ctx.fill();
   const prevLineJoin = safeReadLineJoin(ctx);
@@ -1366,7 +1382,12 @@ function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics)
   safeSetLineDash(ctx, DASH_EMPTY);
   try {
     ctx.strokeStyle = PALETTE.borderStrong;
-    ctx.lineWidth = m.isTiny ? Math.max(1.5, m.rimWidth * 0.92) : Math.max(1.4, m.rimWidth * 0.92);
+    ctx.lineWidth =
+      strokeWidthOverride !== undefined
+        ? strokeWidthOverride
+        : m.isTiny
+          ? Math.max(1.5, m.rimWidth * 0.92)
+          : Math.max(1.4, m.rimWidth * 0.92);
     safeSetLineJoin(ctx, 'round');
     ctx.stroke();
   } finally {
@@ -1401,7 +1422,11 @@ function strokeUndiscoveredInnerContour(ctx: CanvasRenderingContext2D, m: Render
   safeSetLineDash(ctx, DASH_EMPTY);
 }
 
-function fillAndStrokeFlash(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
+function fillAndStrokeFlash(
+  ctx: CanvasRenderingContext2D,
+  m: RenderMetrics,
+  strokeWidthOverride?: number,
+): void {
   const prevAlpha = safeReadGlobalAlpha(ctx);
   safeMultiplyGlobalAlpha(ctx, m.flash);
   try {
@@ -1413,7 +1438,8 @@ function fillAndStrokeFlash(ctx: CanvasRenderingContext2D, m: RenderMetrics): vo
     }
   }
   ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.88);
-  ctx.lineWidth = Math.max(1.5, m.rimWidth * 1.0);
+  ctx.lineWidth =
+    strokeWidthOverride !== undefined ? strokeWidthOverride : Math.max(1.5, m.rimWidth * 1.0);
   ctx.stroke();
 }
 
@@ -1675,15 +1701,17 @@ function drawFloatingRune(
 
     // Soft outer luminous glow halo on medium/large
     if (!m.isTiny) {
-      const glowR = effectiveRad * 1.52;
+      const qRad4 = Math.max(1, Math.floor(effectiveRad * 4));
+      const qRad = qRad4 * 0.25;
+      const qGlowR = qRad * 1.52;
       const cache = getOrCreateGradientCache(ctx);
       const colorId = resolveGradientColorId(primaryColor);
-      const key = packGradientKey1(GRAD_KIND_RUNE, colorId, Math.round(effectiveRad * 2));
+      const key = packGradientKey1(GRAD_KIND_RUNE, colorId, qRad4);
       let glow: CanvasGradient | string | undefined = lookupCachedGradient(cache, key);
       if (glow === undefined) {
         const stop0 = colorId < 5 ? RUNE_GLOW_STOP0_BY_ID[colorId]! : withAlpha(primaryColor, 0.3);
         const stop1 = colorId < 5 ? RUNE_GLOW_STOP1_BY_ID[colorId]! : withAlpha(primaryColor, 0);
-        const g = safeCreateRadialGradient(ctx, 0, 0, effectiveRad * 0.15, 0, 0, glowR);
+        const g = safeCreateRadialGradient(ctx, 0, 0, qRad * 0.15, 0, 0, qGlowR);
         if (g !== null) {
           try {
             g.addColorStop(0, stop0);
@@ -1697,7 +1725,7 @@ function drawFloatingRune(
         }
       }
       ctx.beginPath();
-      ctx.arc(0, 0, glowR, 0, TWO_PI);
+      ctx.arc(0, 0, qGlowR, 0, TWO_PI);
       ctx.fillStyle = glow;
       ctx.fill();
     }
@@ -2446,13 +2474,13 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
   try {
     if (pass === 'flash') {
       traceBossCrownShape(ctx, m.clan, s, m.isTiny);
-      fillAndStrokeFlash(ctx, m);
+      fillAndStrokeFlash(ctx, m, m.isTiny ? 0.72 : undefined);
       return;
     }
 
     if (pass === 'undiscovered') {
       traceBossCrownShape(ctx, m.clan, s, m.isTiny);
-      strokeUndiscoveredHull(ctx, m);
+      strokeUndiscoveredHull(ctx, m, m.isTiny ? 0.72 : undefined);
       return;
     }
 
@@ -6273,8 +6301,10 @@ export function prewarmCreatureRenderer(
     let warmed = 0;
     const seen = new Set<string>();
     const prevBypass = SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache;
-    targetCtx.save();
+    let saved = false;
     try {
+      targetCtx.save();
+      saved = true;
       SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;
       targetCtx.beginPath();
       targetCtx.rect(0, 0, 0, 0);
@@ -6289,7 +6319,8 @@ export function prewarmCreatureRenderer(
         const warmSpec =
           spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
         for (const size of validSizes) {
-          const key = `${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}|${Math.round(size)}`;
+          const lodTier = size <= 40 ? 0 : size < 64 ? 1 : size < 96 ? 2 : 3;
+          const key = `${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}|${Math.round(size * 2)}|${lodTier}`;
           if (seen.has(key)) {
             continue;
           }
@@ -6298,9 +6329,17 @@ export function prewarmCreatureRenderer(
           warmed += 1;
         }
       }
+    } catch {
+      return warmed;
     } finally {
       SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = prevBypass;
-      targetCtx.restore();
+      if (saved) {
+        try {
+          targetCtx.restore();
+        } catch {
+          // Degrade cleanly if targetCtx.restore() throws on a hostile or lost context.
+        }
+      }
     }
     return warmed;
   }

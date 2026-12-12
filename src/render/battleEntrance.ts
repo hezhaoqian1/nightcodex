@@ -2229,21 +2229,26 @@ export class BattleEntranceDirector {
     const safePad = VIEWPORT.safePadding;
     const effPadX = Math.min(safePad, width * 0.16);
     const effPadY = Math.min(safePad, height * 0.16);
-    const availHalfX = Math.max(4, width * 0.5 - effPadX);
-    const availHalfY = Math.max(4, height * 0.5 - effPadY);
+    const availHalfX = Math.min(width * 0.5, Math.max(0.5, width * 0.5 - effPadX));
+    const availHalfY = Math.min(height * 0.5, Math.max(0.5, height * 0.5 - effPadY));
     const availHalf = Math.min(availHalfX, availHalfY);
+    if (availHalf < 1) {
+      return;
+    }
     const localExtent = baseR * (isReduced ? (isBoss ? 1.58 : 1.48) : 1.86) + 3;
     const rawExtent = localExtent * popScale;
     const renderPopScale = rawExtent > availHalf ? popScale * (availHalf / rawExtent) : popScale;
-    const clampMargin = Math.max(baseR * 1.55, localExtent * renderPopScale);
+    const rawClampMargin = Math.max(baseR * 1.55, localExtent * renderPopScale);
+    const clampMarginX = Math.min(width * 0.5, rawClampMargin);
+    const clampMarginY = Math.min(height * 0.5, rawClampMargin);
 
-    const minX = effPadX + clampMargin;
-    const maxX = width - effPadX - clampMargin;
+    const minX = effPadX + clampMarginX;
+    const maxX = width - effPadX - clampMarginX;
     const cx = minX <= maxX ? clamp(enemyScreenX, minX, maxX) : width * 0.5;
 
     const targetY = enemyScreenY - tileSize * 0.85 + liftY;
-    const minY = effPadY + clampMargin;
-    const maxY = height - effPadY - clampMargin;
+    const minY = effPadY + clampMarginY;
+    const maxY = height - effPadY - clampMarginY;
     const cy = minY <= maxY ? clamp(targetY, minY, maxY) : height * 0.5;
 
     const floorTheme = this.floor !== null ? FLOOR_ENTRANCE_THEMES[this.floor] : null;
@@ -2261,6 +2266,8 @@ export class BattleEntranceDirector {
       ctx.translate(cx, cy);
       ctx.scale(renderPopScale, renderPopScale);
       setLineDashSafe(ctx, EMPTY_DASH);
+      setLineJoinSafe(ctx, 'miter');
+      setMiterLimitSafe(ctx, 2.5);
 
       // 1. Expanding resonance diamond pulse (suppressed in reducedMotion)
       if (!isReduced && p > 0.02 && p < 0.96) {
@@ -2829,6 +2836,8 @@ export class BattleEntranceDirector {
     ctx.save();
     try {
       setLineDashSafe(ctx, EMPTY_DASH);
+      setLineJoinSafe(ctx, 'miter');
+      setMiterLimitSafe(ctx, 2.5);
 
       // Guaranteed 100% opaque dark-ink coverage across [0..width, 0..height] around the seam (wp === 0.5)
       if (wp >= 0.46 && wp <= 0.54) {
@@ -3030,6 +3039,15 @@ export class BattleEntranceDirector {
       return;
     }
 
+    const safePad = VIEWPORT.safePadding;
+    const effPadX = Math.min(safePad, width * 0.16);
+    const effPadY = Math.min(safePad, height * 0.16);
+    const fitW = Math.max(0, width - effPadX * 2);
+    const fitH = Math.max(0, height - effPadY * 2);
+    if (fitW < 2 || fitH < 2) {
+      return;
+    }
+
     const isBoss = this.isBoss;
     const scale = clamp(this.snapshot.bannerScale, 0.5, 2.0);
     const title = this.roundLabel;
@@ -3046,6 +3064,8 @@ export class BattleEntranceDirector {
     try {
       writeGlobalAlphaSafe(ctx, baseAlpha * alpha);
       setLineDashSafe(ctx, EMPTY_DASH);
+      setLineJoinSafe(ctx, 'miter');
+      setMiterLimitSafe(ctx, 2.5);
 
       if (
         this.bannerMeasureCtx !== ctx ||
@@ -3117,17 +3137,12 @@ export class BattleEntranceDirector {
         }
       }
 
-      const safePad = VIEWPORT.safePadding;
-      const effPadX = Math.min(safePad, width * 0.16);
-      const effPadY = Math.min(safePad, height * 0.16);
       const maxTabletW = Math.max(120, width - safePad * 2 - 40);
       const tabletW = clamp(Math.max(titleW, subW) + 84, Math.min(240, maxTabletW), maxTabletW);
       const tabletH = hasSubtitle ? 84 : 58;
       const halfW = tabletW * 0.5;
       const halfH = tabletH * 0.5;
 
-      const fitW = Math.max(8, width - effPadX * 2);
-      const fitH = Math.max(8, height - effPadY * 2);
       const renderScale = Math.min(scale, fitW / (tabletW + 10), fitH / (tabletH + 14));
 
       const cx = width * 0.5;
