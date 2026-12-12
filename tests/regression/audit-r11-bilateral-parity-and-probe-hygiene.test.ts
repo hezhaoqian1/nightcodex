@@ -8402,6 +8402,290 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       ).toBe(false);
     }
 
+    // (4h) Commit R34: Mega-Batch 8J `dev-combat` interactive overlay probes —
+    //      `pact_replace_diff_overflow` (.nc-pact-replace-diff / .nc-pact-replace-diff-chip) &
+    //      `battle_popover_overflow` (.nc-battle-log-drawer / .nc-target-popover / .nc-pact-popover /
+    //      .nc-skill-popover / .nc-party-affix-popover) horizontal/vertical/viewport-clip parity.
+    {
+      const runCombatOverlayCase = (opts: {
+        readonly pactOpen?: boolean;
+        readonly diffRowDims?: { readonly clientWidth: number; readonly scrollWidth: number; readonly clientHeight: number; readonly scrollHeight: number };
+        readonly diffChipRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+        readonly diffChipDims?: { readonly clientWidth: number; readonly scrollWidth: number };
+        readonly popovers?: Readonly<Record<string, Record<string, unknown>>>;
+        readonly innerWidth?: number;
+        readonly innerHeight?: number;
+      }): readonly UiLayoutOverflowSample[] => {
+        const diffChipEl = {
+          hidden: false,
+          clientWidth: opts.diffChipDims?.clientWidth ?? 110,
+          scrollWidth: opts.diffChipDims?.scrollWidth ?? 110,
+          textContent: '▲ 补火行克制',
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.diffChipRect ?? { left: 420, right: 530, width: 110, height: 20 },
+        };
+        const diffRowEl = {
+          hidden: false,
+          clientWidth: opts.diffRowDims?.clientWidth ?? 240,
+          scrollWidth: opts.diffRowDims?.scrollWidth ?? 240,
+          clientHeight: opts.diffRowDims?.clientHeight ?? 28,
+          scrollHeight: opts.diffRowDims?.scrollHeight ?? 28,
+          textContent: '▲ 补火行克制',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 410, right: 650, width: 240, height: 28 }),
+          querySelectorAll: (sel: string) => (sel === '.nc-pact-replace-diff-chip' ? [diffChipEl] : []),
+        };
+        const pactBackdropEl = {
+          hidden: opts.pactOpen === false,
+          closest: () => null,
+        };
+        const popovers = opts.popovers ?? {};
+        const layoutWin: Record<string, unknown> = {
+          innerWidth: opts.innerWidth ?? 1280,
+          innerHeight: opts.innerHeight ?? 720,
+          performance: { now: () => 0 },
+          requestAnimationFrame: () => 0,
+          addEventListener: () => {},
+          getComputedStyle: (el: Record<string, unknown>) =>
+            (el && (el._computedStyle as Record<string, string>)) || {
+              overflowX: 'hidden',
+              overflowY: 'hidden',
+            },
+        };
+        const layoutDoc = {
+          querySelector: (sel: string) => {
+            if (sel === '.nc-pact-replace-backdrop') return pactBackdropEl;
+            if (sel in popovers) return popovers[sel] ?? null;
+            return null;
+          },
+          querySelectorAll: (sel: string) => {
+            if (sel === '.nc-pact-replace-backdrop .nc-pact-replace-diff') return [diffRowEl];
+            return [];
+          },
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+        const probeApi = layoutWin.__ncPlaytestProbe as {
+          readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+        };
+        return probeApi.readUiLayoutOverflows();
+      };
+
+      // (a) Healthy PactReplace diff chips & hidden popovers -> 0 overflows
+      expect(runCombatOverlayCase({ pactOpen: true })).toEqual([]);
+
+      // (b) Right-clipped `.nc-pact-replace-diff-chip` past row right edge (680 > 650+2), PLUS
+      //     container x/y overflow (`diffRowDims`) and chip internal x overflow (`diffChipDims`) -> all flagged
+      const clippedDiffChip = runCombatOverlayCase({
+        pactOpen: true,
+        diffRowDims: { clientWidth: 240, scrollWidth: 290, clientHeight: 28, scrollHeight: 44 },
+        diffChipDims: { clientWidth: 110, scrollWidth: 145 },
+        diffChipRect: { left: 560, right: 680, width: 120, height: 20 },
+      });
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff' &&
+            s.axis === 'x' &&
+            s.scrollPx === 290 &&
+            s.clientPx === 240,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff' &&
+            s.axis === 'y' &&
+            s.scrollPx === 44 &&
+            s.clientPx === 28,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff-chip' &&
+            s.scrollPx === 145 &&
+            s.clientPx === 110,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff-chip' &&
+            s.scrollPx === 680 &&
+            s.clientPx === 650,
+        ),
+      ).toBe(true);
+
+      // (c) Hidden backdrop skips diff checks
+      expect(
+        runCombatOverlayCase({
+          pactOpen: false,
+          diffChipRect: { left: 560, right: 680, width: 120, height: 20 },
+        }),
+      ).toEqual([]);
+
+      // (d) Open `.nc-battle-log-drawer` with realistic Chromium CSS Overflow L3 `{ overflowX: 'auto', overflowY: 'auto' }`:
+      //     vertical scroll (`320 > 164`) stays allowed, while internal horizontal overflow (`510 > 458`) AND viewport-right
+      //     clipping (`1310 > 1280+2`) are BOTH caught!
+      const logDrawerSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-battle-log-drawer': {
+            hidden: false,
+            clientWidth: 458,
+            scrollWidth: 510,
+            clientHeight: 164,
+            scrollHeight: 320,
+            textContent: '第 1 回合 战报',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 852, right: 1310, top: 410, bottom: 574, width: 458, height: 164 }),
+          },
+        },
+      });
+      expect(
+        logDrawerSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-battle-log-drawer' &&
+            s.axis === 'x' &&
+            s.scrollPx === 510 &&
+            s.clientPx === 458,
+        ),
+      ).toBe(true);
+      expect(
+        logDrawerSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-battle-log-drawer' &&
+            s.axis === 'x' &&
+            s.scrollPx === 1310 &&
+            s.clientPx === 1280,
+        ),
+      ).toBe(true);
+      expect(logDrawerSamples.some((s) => s.axis === 'y')).toBe(false);
+
+      // (e) Open `.nc-skill-popover` (`overflow: hidden`) vertically clipped (scrollHeight 180 > clientHeight 126) -> flags `axis: 'y'`
+      const skillPopSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-skill-popover': {
+            hidden: false,
+            clientWidth: 458,
+            scrollWidth: 458,
+            clientHeight: 126,
+            scrollHeight: 180,
+            textContent: '薪尽爆燃 预计伤害 64',
+            closest: () => null,
+            _computedStyle: { overflowX: 'hidden', overflowY: 'hidden' },
+            getBoundingClientRect: () => ({ left: 790, right: 1248, top: 440, bottom: 566, width: 458, height: 126 }),
+          },
+        },
+      });
+      expect(
+        skillPopSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-skill-popover' &&
+            s.axis === 'y' &&
+            s.scrollPx === 180 &&
+            s.clientPx === 126,
+        ),
+      ).toBe(true);
+
+      // (f) Open `.nc-party-affix-popover` / `.nc-target-popover` / `.nc-pact-popover` (realistic `{ overflowX: 'auto', overflowY: 'auto' }`):
+      //     catches top/left/bottom viewport clipping, ignores hidden/ancestor-hidden popovers, and skips viewport checks when innerWidth/innerHeight === 0
+      const multiClipSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-target-popover': {
+            hidden: false,
+            clientWidth: 380,
+            scrollWidth: 380,
+            clientHeight: 164,
+            scrollHeight: 164,
+            textContent: '敌情详情',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: -12, right: 368, top: -8, bottom: 156, width: 380, height: 164 }),
+          },
+          '.nc-pact-popover': {
+            hidden: false,
+            clientWidth: 380,
+            scrollWidth: 380,
+            clientHeight: 164,
+            scrollHeight: 164,
+            textContent: '灵契拆解',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 790, right: 1170, top: 580, bottom: 744, width: 380, height: 164 }),
+          },
+          '.nc-party-affix-popover': {
+            hidden: false,
+            clientWidth: 368,
+            scrollWidth: 420,
+            clientHeight: 120,
+            scrollHeight: 120,
+            textContent: '隐藏态不报',
+            closest: (sel: string) => (sel === '[hidden]' ? { hidden: true } : null),
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 950, right: 1318, top: 450, bottom: 570, width: 368, height: 120 }),
+          },
+        },
+      });
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-target-popover' && s.sampleText.includes('viewport-left'),
+        ),
+      ).toBe(true);
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-target-popover' && s.sampleText.includes('viewport-top'),
+        ),
+      ).toBe(true);
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-pact-popover' && s.sampleText.includes('viewport-bottom'),
+        ),
+      ).toBe(true);
+      expect(multiClipSamples.some((s) => s.selector === '.nc-party-affix-popover')).toBe(false);
+
+      // Unmeasured viewport (`innerWidth: 0, innerHeight: 0`) must not fabricate viewport-clip errors
+      expect(
+        runCombatOverlayCase({
+          pactOpen: false,
+          innerWidth: 0,
+          innerHeight: 0,
+          popovers: {
+            '.nc-target-popover': {
+              hidden: false,
+              clientWidth: 380,
+              scrollWidth: 380,
+              clientHeight: 164,
+              scrollHeight: 164,
+              textContent: '敌情详情',
+              closest: () => null,
+              _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+              getBoundingClientRect: () => ({ left: -12, right: 368, top: -8, bottom: 156, width: 380, height: 164 }),
+            },
+          },
+        }),
+      ).toEqual([]);
+    }
+
     // (4d) R25 RedTeam P2-4: formatWalkBurstHeaderLine surfaces (UNSUPPORTED) when longTasks.supported !== true
     expect(
       formatWalkBurstHeaderLine({
