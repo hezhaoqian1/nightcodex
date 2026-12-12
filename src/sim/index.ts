@@ -5774,11 +5774,40 @@ function enterBattle(
       ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
 
+    const runEnterBossPhaseCheck = (): void => {
+      if (bossState === undefined || !passiveState.partyMembers.some((m) => isLivingMember(m))) {
+        return;
+      }
+      const enterTransition = applyBossPhaseTransitionIfNeeded({
+        bossState,
+        enemies: passiveState.enemies,
+        floor: state.floor,
+        content,
+        nextUidSeed: () => cursor.nextUint32(),
+      });
+      if (enterTransition.transitioned) {
+        bossState = enterTransition.bossState;
+        const nextEnemies = syncEnemyRows(enterTransition.enemies);
+        events.push(...enterTransition.events);
+        if (enterTransition.summonedSpeciesId !== null) {
+          nextCodex = recordSpeciesSeen(nextCodex, enterTransition.summonedSpeciesId);
+        }
+        const nextBossHpFloor = getBossHpFloor(bossState, nextEnemies);
+        const { bossHpFloor: _staleBossHpFloor, ...restPassiveState } = passiveState;
+        passiveState = {
+          ...restPassiveState,
+          enemies: nextEnemies,
+          ...(nextBossHpFloor !== undefined ? { bossHpFloor: nextBossHpFloor } : {}),
+        };
+      }
+    };
+
     const promoteEnterReplacement = (): void => {
       while (
         !((passiveState.partyMembers[passiveState.activeIndex]?.hp ?? 0) > 0) &&
         passiveState.partyMembers.some((m) => isLivingMember(m))
       ) {
+        runEnterBossPhaseCheck();
         const replacementIdx = passiveState.partyMembers.findIndex((m) => isLivingMember(m));
         if (replacementIdx === -1) {
           break;
@@ -5815,6 +5844,8 @@ function enterBattle(
       }
     };
 
+    const initialEnemyUids = passiveState.enemies.map((e) => e.uid);
+
     passiveState = triggerUnitPassives({
       state: passiveState,
       ownerSide: 'player',
@@ -5829,12 +5860,17 @@ function enterBattle(
     };
     promoteEnterReplacement();
 
-    for (let i = 0; i < passiveState.enemies.length; i += 1) {
-      if ((passiveState.enemies[i]?.hp ?? 0) > 0 && passiveState.partyMembers.some((m) => m.hp > 0)) {
+    for (const enemyUid of initialEnemyUids) {
+      const enemyIdx = passiveState.enemies.findIndex((e) => e.uid === enemyUid);
+      if (
+        enemyIdx !== -1 &&
+        (passiveState.enemies[enemyIdx]?.hp ?? 0) > 0 &&
+        passiveState.partyMembers.some((m) => isLivingMember(m))
+      ) {
         passiveState = triggerUnitPassives({
           state: passiveState,
           ownerSide: 'enemy',
-          ownerIndex: i,
+          ownerIndex: enemyIdx,
           trigger: 'on_enter',
           depth: 0,
           content,
@@ -5860,7 +5896,7 @@ function enterBattle(
     enterCreaturesLost = passiveState.creaturesLost;
   }
 
-  if (bossState !== undefined && nextParty.members.some((m) => m.hp > 0)) {
+  if (bossState !== undefined && nextParty.members.some((m) => isLivingMember(m))) {
     const enterTransition = applyBossPhaseTransitionIfNeeded({
       bossState,
       enemies,
