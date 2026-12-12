@@ -153,6 +153,7 @@ export interface UiLayoutOverflowSample {
     | 'synergy_strip_overflow'
     | 'synergy_pill_clipped'
     | 'synergy_overflow_cue_missing'
+    | 'relic_overflow_cue_missing'
     | 'coach_strip_overflow'
     | 'pact_replace_affix_clipped'
     | 'floor_chip_overflow'
@@ -1311,6 +1312,100 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
   const readUiLayoutOverflows = () => {
     const uiLayoutOverflows = [];
+    const windowViewportRight =
+      typeof window !== 'undefined' &&
+      Number.isFinite(window.innerWidth) &&
+      window.innerWidth > 0
+        ? window.innerWidth
+        : 0;
+    const checkRelicHeaderOverflowCue = (
+      kind,
+      containerEl,
+      containerSelector,
+      overflowClassName,
+      cueClassName,
+      overflowAxis,
+      overflowScrollPx,
+      overflowClientPx,
+    ) => {
+      const hasOverflowClass =
+        containerEl.classList && typeof containerEl.classList.contains === 'function'
+          ? Boolean(containerEl.classList.contains(overflowClassName))
+          : typeof containerEl.className === 'string' &&
+            (' ' + containerEl.className + ' ')
+              .replace(/\\s+/g, ' ')
+              .indexOf(' ' + overflowClassName + ' ') !== -1;
+      const relicHeaderEl = document.querySelector('.nc-relic-header');
+      const cueSelector = '.nc-relic-header .' + cueClassName;
+      const cueEl =
+        (relicHeaderEl && typeof relicHeaderEl.querySelector === 'function'
+          ? relicHeaderEl.querySelector('.' + cueClassName)
+          : null) || document.querySelector(cueSelector);
+      const cueVisible = Boolean(
+        cueEl &&
+          !cueEl.hidden &&
+          !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+      );
+      const cueText = cueVisible ? String(cueEl.textContent || '').trim() : '';
+      if (!hasOverflowClass) {
+        uiLayoutOverflows.push({
+          kind,
+          selector: containerSelector,
+          axis: overflowAxis,
+          scrollPx: Math.round(overflowScrollPx),
+          clientPx: Math.round(overflowClientPx),
+          sampleText: 'missing ' + overflowClassName + ' class',
+        });
+      } else if (!cueVisible || cueText.length === 0) {
+        uiLayoutOverflows.push({
+          kind,
+          selector: cueSelector,
+          axis: overflowAxis,
+          scrollPx: Math.round(overflowScrollPx),
+          clientPx: Math.round(overflowClientPx),
+          sampleText: !cueEl
+            ? 'missing .' + cueClassName
+            : !cueVisible
+              ? 'hidden .' + cueClassName
+              : 'blank .' + cueClassName,
+        });
+      } else if (typeof cueEl.getBoundingClientRect === 'function') {
+        const cueRect = cueEl.getBoundingClientRect();
+        const headerRect =
+          relicHeaderEl && typeof relicHeaderEl.getBoundingClientRect === 'function'
+            ? relicHeaderEl.getBoundingClientRect()
+            : null;
+        const headerVisibleRight =
+          headerRect && Number.isFinite(headerRect.right) && headerRect.right > 0
+            ? windowViewportRight > 0
+              ? Math.min(headerRect.right, windowViewportRight)
+              : headerRect.right
+            : windowViewportRight;
+        if (!cueRect || !Number.isFinite(cueRect.width) || cueRect.width <= 0) {
+          uiLayoutOverflows.push({
+            kind,
+            selector: cueSelector,
+            axis: 'x',
+            scrollPx: 0,
+            clientPx: Math.round(headerVisibleRight),
+            sampleText: 'zero-width cue: ' + cueText.slice(0, 32),
+          });
+        } else if (
+          Number.isFinite(cueRect.right) &&
+          headerVisibleRight > 0 &&
+          cueRect.right > headerVisibleRight + 2
+        ) {
+          uiLayoutOverflows.push({
+            kind,
+            selector: cueSelector,
+            axis: 'x',
+            scrollPx: Math.round(cueRect.right),
+            clientPx: Math.round(headerVisibleRight),
+            sampleText: 'clipped cue: ' + cueText.slice(0, 36),
+          });
+        }
+      }
+    };
     const checkOverflowEl = (kind, selector, el, axis, sampleText) => {
       if (!el || el.hidden) return;
       if (typeof el.closest === 'function' && el.closest('[hidden]')) return;
@@ -1385,12 +1480,6 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                 Number.isFinite(stripRect.width) &&
                 stripRect.width > 0,
             );
-            const windowViewportRight =
-              typeof window !== 'undefined' &&
-              Number.isFinite(window.innerWidth) &&
-              window.innerWidth > 0
-                ? window.innerWidth
-                : 0;
             const visibleRight =
               hasMeasuredStripRect && stripRect.right > 0
                 ? windowViewportRight > 0
@@ -1436,83 +1525,60 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               // matching src/ui/hud.ts syncSynergyStripOverflow), .nc-synergy-strip--overflow AND a
               // visible, non-empty, unclipped .nc-relic-header .nc-synergy-overflow-cue MUST be active!
               if (stripClippedPillCount > 0) {
-                const hasOverflowClass =
-                  synergyStripEl.classList &&
-                  typeof synergyStripEl.classList.contains === 'function'
-                    ? Boolean(synergyStripEl.classList.contains('nc-synergy-strip--overflow'))
-                    : typeof synergyStripEl.className === 'string' &&
-                      /(?:^|\\s)nc-synergy-strip--overflow(?:\\s|$)/.test(synergyStripEl.className);
-                const relicHeaderEl = document.querySelector('.nc-relic-header');
-                const cueEl =
-                  (relicHeaderEl && typeof relicHeaderEl.querySelector === 'function'
-                    ? relicHeaderEl.querySelector('.nc-synergy-overflow-cue')
-                    : null) || document.querySelector('.nc-relic-header .nc-synergy-overflow-cue');
-                const cueVisible = Boolean(
-                  cueEl &&
-                    !cueEl.hidden &&
-                    !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+                checkRelicHeaderOverflowCue(
+                  'synergy_overflow_cue_missing',
+                  synergyStripEl,
+                  '.nc-synergy-strip',
+                  'nc-synergy-strip--overflow',
+                  'nc-synergy-overflow-cue',
+                  'x',
+                  maxStripClippedPillRight,
+                  stripRect.right,
                 );
-                const cueText = cueVisible ? String(cueEl.textContent || '').trim() : '';
-                if (!hasOverflowClass) {
-                  uiLayoutOverflows.push({
-                    kind: 'synergy_overflow_cue_missing',
-                    selector: '.nc-synergy-strip',
-                    axis: 'x',
-                    scrollPx: Math.round(maxStripClippedPillRight),
-                    clientPx: Math.round(stripRect.right),
-                    sampleText: 'missing nc-synergy-strip--overflow class',
-                  });
-                } else if (!cueVisible || cueText.length === 0) {
-                  uiLayoutOverflows.push({
-                    kind: 'synergy_overflow_cue_missing',
-                    selector: '.nc-relic-header .nc-synergy-overflow-cue',
-                    axis: 'x',
-                    scrollPx: Math.round(maxStripClippedPillRight),
-                    clientPx: Math.round(stripRect.right),
-                    sampleText: !cueEl
-                      ? 'missing .nc-synergy-overflow-cue'
-                      : !cueVisible
-                        ? 'hidden .nc-synergy-overflow-cue'
-                        : 'blank .nc-synergy-overflow-cue',
-                  });
-                } else if (typeof cueEl.getBoundingClientRect === 'function') {
-                  const cueRect = cueEl.getBoundingClientRect();
-                  const headerRect =
-                    relicHeaderEl && typeof relicHeaderEl.getBoundingClientRect === 'function'
-                      ? relicHeaderEl.getBoundingClientRect()
-                      : null;
-                  const headerVisibleRight =
-                    headerRect && Number.isFinite(headerRect.right) && headerRect.right > 0
-                      ? windowViewportRight > 0
-                        ? Math.min(headerRect.right, windowViewportRight)
-                        : headerRect.right
-                      : windowViewportRight;
-                  if (!cueRect || !Number.isFinite(cueRect.width) || cueRect.width <= 0) {
-                    uiLayoutOverflows.push({
-                      kind: 'synergy_overflow_cue_missing',
-                      selector: '.nc-relic-header .nc-synergy-overflow-cue',
-                      axis: 'x',
-                      scrollPx: Math.round(maxStripClippedPillRight),
-                      clientPx: Math.round(headerVisibleRight),
-                      sampleText: 'zero-width cue: ' + cueText.slice(0, 32),
-                    });
-                  } else if (
-                    Number.isFinite(cueRect.right) &&
-                    headerVisibleRight > 0 &&
-                    cueRect.right > headerVisibleRight + 2
-                  ) {
-                    uiLayoutOverflows.push({
-                      kind: 'synergy_overflow_cue_missing',
-                      selector: '.nc-relic-header .nc-synergy-overflow-cue',
-                      axis: 'x',
-                      scrollPx: Math.round(cueRect.right),
-                      clientPx: Math.round(headerVisibleRight),
-                      sampleText: 'clipped cue: ' + cueText.slice(0, 36),
-                    });
-                  }
-                }
               }
             }
+          } catch {
+            // Ignore rect read errors in minimal headless environments
+          }
+        }
+      }
+    }
+    // Commit R32: @mon-ui R69-B7Q/B7U .nc-relic-list vertical overflow cue contract (1:1 aligned
+    // with src/ui/hud.ts measureRelicListOverflow / commitRelicListOverflowDom): whenever visible
+    // .nc-relic-list has >=1 .nc-relic-slot and scrollH - clientH - scrollT > 2, .nc-relic-list--overflow
+    // AND a visible, non-empty, unclipped .nc-relic-header .nc-relic-overflow-cue MUST be active!
+    const relicListEl = document.querySelector('.nc-relic-list');
+    if (relicListEl) {
+      const relicListHidden = Boolean(
+        relicListEl.hidden ||
+          (typeof relicListEl.closest === 'function' && relicListEl.closest('[hidden]')),
+      );
+      const relicSlotEls =
+        !relicListHidden && typeof relicListEl.querySelectorAll === 'function'
+          ? relicListEl.querySelectorAll('.nc-relic-slot')
+          : [];
+      if (!relicListHidden && relicSlotEls.length > 0) {
+        const rawClientH = relicListEl.clientHeight;
+        const rawScrollH = relicListEl.scrollHeight;
+        const rawScrollT = relicListEl.scrollTop;
+        const clientH =
+          typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+        const scrollH =
+          typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+        const scrollT =
+          typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+        if (clientH > 0 && scrollH > 0 && scrollH - clientH - scrollT > 2) {
+          try {
+            checkRelicHeaderOverflowCue(
+              'relic_overflow_cue_missing',
+              relicListEl,
+              '.nc-relic-list',
+              'nc-relic-list--overflow',
+              'nc-relic-overflow-cue',
+              'y',
+              scrollH - scrollT,
+              clientH,
+            );
           } catch {
             // Ignore rect read errors in minimal headless environments
           }
