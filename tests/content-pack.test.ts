@@ -6417,4 +6417,29 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(pack2.relics[0]?.synergyTags).toEqual(['corrode']);
     expect(pack2Rec.relics.map((r) => r.id)).toEqual(['rl_q10h4_rec_base']);
   });
+
+  it('[Q10m-1] rejects non-uint32 NaN/-1 Array Proxy length in collectDenseRecords and collectDenseStrings', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const bogusSpecies = new Proxy([sp0], {
+      get(target, prop, receiver) {
+        if (prop === 'length') return Number.NaN;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const bogusTags = new Proxy(['corrode'], {
+      get(target, prop, receiver) {
+        if (prop === 'length') return -1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const pack = buildContentPack({
+      species: bogusSpecies,
+      skills: [],
+      relics: [{ ...CODEX_DATASET.relics[0]!, synergyTags: bogusTags }],
+      affixes: [],
+      encounters: [],
+    });
+    expect(pack.species).toEqual([]);
+    expect(pack.relics[0]?.synergyTags).toEqual([]);
+  });
 });

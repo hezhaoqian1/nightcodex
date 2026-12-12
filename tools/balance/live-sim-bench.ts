@@ -1564,6 +1564,10 @@ function normalizeValidUint32Seed(seed: number, label = 'seed'): number {
   return seed === 0 ? 0 : seed;
 }
 
+function isValidArrayLength(len: unknown): len is number {
+  return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0 && len <= 0xffffffff;
+}
+
 function resolveValidatedStarterSpeciesIds(
   starterSpeciesIds: readonly string[] | undefined,
 ): readonly string[] {
@@ -1574,9 +1578,9 @@ function resolveValidatedStarterSpeciesIds(
     throw new RangeError('starterSpeciesIds must be an array of 1..3 species IDs.');
   }
   const len = starterSpeciesIds.length;
-  if (len < 1 || len > 3) {
+  if (!isValidArrayLength(len) || len < 1 || len > 3) {
     throw new RangeError(
-      `Invalid starterSpeciesIds length: ${String(len)}. Expected 1..3 species IDs.`,
+      `Invalid starterSpeciesIds length: ${safeFormatValue(len)}. Expected 1..3 species IDs.`,
     );
   }
   const validated: string[] = [];
@@ -1767,6 +1771,9 @@ export function runLiveEngineBench(
     throw new RangeError('seeds must be an array of uint32 integers.');
   }
   const seedLen = seeds.length;
+  if (!isValidArrayLength(seedLen)) {
+    throw new RangeError(`Invalid seeds length: ${safeFormatValue(seedLen)}.`);
+  }
   const normalizedSeeds: number[] = [];
   for (let i = 0; i < seedLen; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(seeds, i)) {
@@ -2027,7 +2034,7 @@ function snapshotValidLiveBenchCliArgs(args: unknown): readonly string[] {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
   const len = args.length;
-  if (len > 1024) {
+  if (!isValidArrayLength(len) || len > 1024) {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
   const out: string[] = [];

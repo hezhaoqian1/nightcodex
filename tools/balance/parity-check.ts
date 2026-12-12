@@ -257,6 +257,10 @@ function safeFormatValue(val: unknown): string {
   return typeof val;
 }
 
+function isValidArrayLength(len: unknown): len is number {
+  return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0 && len <= 0xffffffff;
+}
+
 export function verifyLiveBenchLockstep(
   seeds: readonly number[],
   maxFloors?: number,
@@ -265,7 +269,7 @@ export function verifyLiveBenchLockstep(
     throw new RangeError('seeds must be a non-empty array of uint32 integers.');
   }
   const seedLen = seeds.length;
-  if (seedLen === 0) {
+  if (!isValidArrayLength(seedLen) || seedLen === 0) {
     throw new RangeError('seeds must be a non-empty array of uint32 integers.');
   }
   const normalizedSeeds: number[] = [];
@@ -693,6 +697,8 @@ function projectRealUnit(unit: CreatureInstance, enrageStacks: number): Canonica
   };
 }
 
+const CONTENT_SKILL_BY_ID = new Map(CONTENT_PACK.skills.map((s) => [s.id, s]));
+
 export function projectRealBattleFrame(
   state: RunState,
   frameIndex: number,
@@ -736,18 +742,20 @@ export function projectRealBattleFrame(
     enemyAdvantageHits = lastBattle.enemyAdvantageHits + advantageHitsOnFinish;
     pactChanceBp = null;
     pactConditionMet = null;
-    // Replay enemy damage/heal/shield/status/faint/pact events from state.lastEvents on both
+    // Replay enemy damage/heal/shield/status/faint/pact/enrage/detonate events from state.lastEvents on both
     // victory ('explore') and defeat ('gameover'), where src/sim clears state.battle to null,
-    // so enemies accurately reflect post-turn HP/shield/def/spd/weakness (preserving unpierced
-    // shield on pierceShield KOs while zeroing HP/shield on bonded recruits).
+    // so enemies accurately reflect post-turn HP/shield/atk/def/spd/weakness/hostility/row/enrageStacks.
     const projectedByUid = new Map<
       string,
       {
         speciesId: string;
+        row: 'front' | 'back';
         hp: number;
         maxHp: number;
+        atk: number;
         shield: number;
         weakness: number;
+        hostility: number;
         rawDef: number;
         rawSpd: number;
         corrodeStacks: number;
@@ -757,23 +765,76 @@ export function projectRealBattleFrame(
     for (const e of lastBattle.enemies) {
       projectedByUid.set(e.uid, {
         speciesId: e.speciesId,
+        row: e.row,
         hp: e.hp,
         maxHp: e.maxHp,
+        atk: e.atk,
         shield: e.shield,
         weakness: e.weakness,
+        hostility: e.hostility,
         rawDef: e.def,
         rawSpd: e.spd,
         corrodeStacks: getCreatureStatusStacks(e, 'corrode'),
         sealStacks: getCreatureStatusStacks(e, 'seal'),
       });
     }
+    let projectedEnrageStacks = lastBattle.enemyEnrageStacks;
     let lastPactTargetUid: string | null = null;
+    const castTrackers = new Map<
+      string,
+      {
+        readonly entry: NonNullable<ReturnType<typeof projectedByUid.get>>;
+        readonly skillDef: NonNullable<ReturnType<typeof CONTENT_SKILL_BY_ID.get>>;
+        hitCount: number;
+        consumedCorrode: number;
+        consumedSeal: number;
+      }
+    >();
     for (const ev of state.lastEvents) {
       if (ev.type === 'attack_resolved') {
         const entry = projectedByUid.get(ev.targetUid);
         if (entry !== undefined) {
           entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
           entry.hp = Math.max(0, entry.hp - ev.damage);
+          const skillDef = CONTENT_SKILL_BY_ID.get(ev.skillId);
+          if (skillDef?.effects !== undefined) {
+            const castKey = `${ev.actorUid}:${ev.targetUid}:${ev.skillId}`;
+            let tracker = castTrackers.get(castKey);
+            if (tracker === undefined) {
+              tracker = { entry, skillDef, hitCount: 0, consumedCorrode: 0, consumedSeal: 0 };
+              castTrackers.set(castKey, tracker);
+            }
+            tracker.hitCount += 1;
+            let priorDamageHits = 0;
+            for (const eff of skillDef.effects) {
+              if (eff.kind === 'damage') {
+                priorDamageHits += eff.hits ?? 1;
+              } else if (eff.kind === 'detonate_status' && eff.from === 'target') {
+                // Mirror src/sim/battle/effects.ts:918-936:
+                // - bonusEffect === 'shield' harvests even if a preceding damage effect KO'd the target (trigger on hit 1).
+                // - bonusEffect !== 'shield' ('damage'/'weakness') only runs if target survived preceding damage effects,
+                //   emitting its own attack_resolved at hitCount === priorDamageHits + 1 (skipped on Effect-1 KO).
+                const shouldConsume =
+                  eff.bonusEffect === 'shield'
+                    ? tracker.hitCount === 1
+                    : tracker.hitCount === priorDamageHits + 1;
+                if (shouldConsume) {
+                  if (eff.statusId === 'corrode' && entry.corrodeStacks > 0) {
+                    const consumed = eff.consumeAll ? entry.corrodeStacks : 1;
+                    entry.corrodeStacks = Math.max(0, entry.corrodeStacks - consumed);
+                    tracker.consumedCorrode += consumed;
+                  } else if (eff.statusId === 'seal' && entry.sealStacks > 0) {
+                    const consumed = eff.consumeAll ? entry.sealStacks : 1;
+                    entry.sealStacks = Math.max(0, entry.sealStacks - consumed);
+                    tracker.consumedSeal += consumed;
+                  }
+                }
+                if (eff.bonusEffect !== 'shield') {
+                  priorDamageHits += 1;
+                }
+              }
+            }
+          }
         }
       } else if (ev.type === 'shield_broken') {
         const entry = projectedByUid.get(ev.targetUid);
@@ -811,13 +872,28 @@ export function projectRealBattleFrame(
         }
       } else if (ev.type === 'pact_attempted') {
         lastPactTargetUid = ev.targetUid;
-      } else if (ev.type === 'pact_resolved' && ev.succeeded) {
-        const bondedEntry =
+      } else if (ev.type === 'pact_resolved') {
+        const targetEntry =
           (lastPactTargetUid !== null ? projectedByUid.get(lastPactTargetUid) : undefined) ??
           [...projectedByUid.values()].find((item) => item.speciesId === ev.speciesId && item.hp > 0);
-        if (bondedEntry !== undefined) {
-          bondedEntry.hp = 0;
-          bondedEntry.shield = 0;
+        if (ev.succeeded) {
+          if (targetEntry !== undefined) {
+            targetEntry.hp = 0;
+            targetEntry.shield = 0;
+          }
+        } else if (ev.enraged) {
+          if (targetEntry !== undefined) {
+            targetEntry.atk = Math.max(
+              targetEntry.atk + 2,
+              Math.floor((targetEntry.atk * 12500) / 10000),
+            );
+            targetEntry.rawDef = Math.max(
+              targetEntry.rawDef + 1,
+              Math.floor((targetEntry.rawDef * 11500) / 10000),
+            );
+            targetEntry.hostility += 15;
+          }
+          projectedEnrageStacks += 1;
         }
         lastPactTargetUid = null;
       } else if (ev.type === 'unit_fainted' && ev.side === 'enemy') {
@@ -829,17 +905,52 @@ export function projectRealBattleFrame(
         }
       }
     }
+    // Mirror src/sim/battle/combat.ts:2370-2406: reconcile unpaid target stacks cost (e.g. seal_cinnabar / corrode_quell
+    // when Effect 1 damage KOs the target and detonate_status is skipped or consumeAll === false left an unpaid remainder).
+    const reconciledCostCasts = new Set<string>();
+    for (const [castKey, tracker] of castTrackers.entries()) {
+      const cost = tracker.skillDef.cost;
+      if (cost.type !== 'stacks' || cost.from !== 'target') {
+        continue;
+      }
+      const actorSkillKey = `${castKey.split(':')[0] ?? ''}:${tracker.skillDef.id}`;
+      if (reconciledCostCasts.has(actorSkillKey)) {
+        continue;
+      }
+      reconciledCostCasts.add(actorSkillKey);
+      if (cost.statusId === 'corrode') {
+        const unpaid = Math.max(0, cost.amount - tracker.consumedCorrode);
+        if (unpaid > 0) {
+          tracker.entry.corrodeStacks = Math.max(0, tracker.entry.corrodeStacks - unpaid);
+        }
+      } else if (cost.statusId === 'seal') {
+        const unpaid = Math.max(0, cost.amount - tracker.consumedSeal);
+        if (unpaid > 0) {
+          tracker.entry.sealStacks = Math.max(0, tracker.entry.sealStacks - unpaid);
+        }
+      }
+    }
+    if (phase === 'gameover') {
+      const surviving = [...projectedByUid.values()].filter((entry) => entry.hp > 0);
+      if (surviving.length > 0 && !surviving.some((entry) => entry.row === 'front')) {
+        surviving[0]!.row = 'front';
+      }
+    }
     enemies = lastBattle.enemies.map((e) => {
-      const base = projectRealUnit(e, lastBattle.enemyEnrageStacks);
+      const base = projectRealUnit(e, projectedEnrageStacks);
       const live = projectedByUid.get(e.uid);
       return live !== undefined
         ? {
             ...base,
+            row: live.row,
             hp: phase === 'explore' ? 0 : live.hp,
+            atk: live.atk,
             shield: live.shield,
             weakness: live.weakness,
+            hostility: live.hostility,
             def: projectEffectiveDef(live.rawDef, live.corrodeStacks),
             spd: projectEffectiveSpd(live.rawSpd, live.sealStacks),
+            enrageStacks: projectedEnrageStacks,
           }
         : base;
     });
@@ -1245,7 +1356,7 @@ export function runLegacyVsRealParitySuite(
       );
     }
     const scenarioCount = scenarioIds.length;
-    if (scenarioCount === 0 || scenarioCount > LEGACY_PARITY_SCENARIOS.length) {
+    if (!isValidArrayLength(scenarioCount) || scenarioCount === 0 || scenarioCount > LEGACY_PARITY_SCENARIOS.length) {
       throw new RangeError(
         `Invalid scenarioIds: expected a non-empty array of 1..${String(LEGACY_PARITY_SCENARIOS.length)} scenario IDs.`,
       );
@@ -1699,7 +1810,7 @@ function snapshotValidCliArgs(args: unknown): readonly string[] {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
   const len = args.length;
-  if (len > 1024) {
+  if (!isValidArrayLength(len) || len > 1024) {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
   const out: string[] = [];

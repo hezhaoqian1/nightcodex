@@ -2191,7 +2191,8 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         id: 'sk_q10e1b_enter_kill',
         name: '入场斩',
         trigger: 'on_enter',
-        cost: { type: 'none' },
+        // Charge 2 ensures Frame-0 on_enter (charge=1) stays dormant until Turn 1 waitSkill grants +1 charge
+        cost: { type: 'charge', value: 2 },
         target: 'enemy_single',
         effects: [{ kind: 'damage', power: 200 }],
       };
@@ -4454,6 +4455,525 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(trace.frames[3]!.enemies[0]!.atk).toBe(26);
       expect(trace.frames[3]!.enemies[0]!.def).toBe(21);
       expect(trace.frames[4]!.enemies[0]!.enrageStacks).toBe(3);
+    });
+
+    it('[Q10m-1] rejects NaN/-1 Array Proxy length across all balance tools, batch APIs, and CLI parsers with RangeError', () => {
+      const makeBogusProxy = <T>(backing: T[], lenVal: number): T[] =>
+        new Proxy(backing, {
+          get(target, prop, receiver) {
+            if (prop === 'length') return lenVal;
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+      expect(() => verifyLiveBenchLockstep(makeBogusProxy([10001], Number.NaN))).toThrow(RangeError);
+      expect(() => runLegacyVsRealParitySuite(makeBogusProxy(['raw_encounter_entry'], -1))).toThrow(RangeError);
+      expect(() => runBossBenchmark({ bossIds: makeBogusProxy(['f3_abyss'] as never[], Number.NaN) })).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows(makeBogusProxy([{ invalid: true }] as never[], Number.NaN))).toThrow(RangeError);
+      expect(() => runBatchSimulation(CODEX_DATASET, makeBogusProxy(['bad'] as unknown as number[], Number.NaN))).toThrow(RangeError);
+      expect(() => runLiveEngineBench(makeBogusProxy(['bad'] as unknown as number[], -1))).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 10001,
+          floor: 1,
+          starterSpeciesIds: makeBogusProxy(['corrode_moss'], Number.NaN),
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          turnOrder: 'spd',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() => parseSimCliArgs(makeBogusProxy(['--invalid-flag'], Number.NaN))).toThrow(RangeError);
+      expect(() => parseParityCliArgs(makeBogusProxy(['--invalid-flag'], Number.NaN))).toThrow(RangeError);
+      expect(() => parseLiveBenchCliArgs(makeBogusProxy(['--invalid-flag'], -1))).toThrow(RangeError);
+      expect(() => parseBossBenchCliArgs(makeBogusProxy(['--invalid-flag'], Number.NaN))).toThrow(RangeError);
+    });
+
+    it('[Q10m-2] replays failed-pact enrage, front-KO row promotion, and terminal detonate_status stack consumption in projectRealBattleFrame', () => {
+      // 2a. Failed pact enrage -> gameover
+      const fakeLastBattleEnrage = {
+        turn: 1,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        pactFactors: { chanceBp: 3900, conditionMet: true },
+        enemies: [
+          {
+            uid: 'enemy_0',
+            speciesId: 'corrode_moss',
+            row: 'front',
+            hp: 50,
+            maxHp: 50,
+            atk: 14,
+            def: 10,
+            spd: 10,
+            shield: 0,
+            charge: 1,
+            weakness: 0,
+            hostility: 18,
+            statuses: [],
+          },
+        ],
+      };
+      const fakeGameoverEnrage = {
+        phase: 'gameover',
+        battle: null,
+        floorHostility: 5,
+        party: {
+          activeIndex: 0,
+          members: [
+            {
+              uid: 'party_0',
+              speciesId: 'echo_eave',
+              row: 'front',
+              hp: 0,
+              maxHp: 30,
+              atk: 10,
+              def: 10,
+              spd: 20,
+              shield: 0,
+              charge: 1,
+              weakness: 0,
+              hostility: 0,
+              statuses: [],
+            },
+          ],
+        },
+        lastEvents: [
+          { type: 'pact_attempted', speciesId: 'corrode_moss', targetUid: 'enemy_0', chanceBp: 3900 },
+          { type: 'pact_resolved', speciesId: 'corrode_moss', succeeded: false, chanceBp: 3900, enraged: true },
+        ],
+      };
+      const fEnrage = projectRealBattleFrame(
+        fakeGameoverEnrage as unknown as Parameters<typeof projectRealBattleFrame>[0],
+        1,
+        fakeLastBattleEnrage as unknown as Parameters<typeof projectRealBattleFrame>[2],
+      );
+      expect(fEnrage.enemies[0]!.atk).toBe(17);
+      expect(fEnrage.enemies[0]!.def).toBe(11);
+      expect(fEnrage.enemies[0]!.hostility).toBe(33);
+      expect(fEnrage.enemies[0]!.enrageStacks).toBe(1);
+
+      // 2b. Front enemy KO + back enemy kills player -> gameover promotes surviving back enemy to 'front'
+      const fakeLastBattleRow = {
+        ...fakeLastBattleEnrage,
+        enemies: [
+          { ...fakeLastBattleEnrage.enemies[0]!, uid: 'enemy_0', row: 'front', hp: 10 },
+          { ...fakeLastBattleEnrage.enemies[0]!, uid: 'enemy_1', speciesId: 'ember_candle', row: 'back', hp: 31 },
+        ],
+      };
+      const fakeGameoverRow = {
+        ...fakeGameoverEnrage,
+        floorHostility: 0,
+        lastEvents: [
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+          { type: 'unit_fainted', uid: 'party_0', side: 'player' },
+        ],
+      };
+      const fRow = projectRealBattleFrame(
+        fakeGameoverRow as unknown as Parameters<typeof projectRealBattleFrame>[0],
+        1,
+        fakeLastBattleRow as unknown as Parameters<typeof projectRealBattleFrame>[2],
+      );
+      expect(fRow.enemies[0]!.hp).toBe(0);
+      expect(fRow.enemies[1]!.row).toBe('front');
+
+      // 2c. Terminal pure detonate_status (corrode_bloom, priorDamageHits=0, consumeAll: true) clears corrode stacks on target -> def returns to raw 15
+      const fakeLastBattleDet = {
+        ...fakeLastBattleEnrage,
+        enemies: [
+          {
+            ...fakeLastBattleEnrage.enemies[0]!,
+            uid: 'enemy_0',
+            speciesId: 'seal_stele',
+            hp: 15,
+            maxHp: 100,
+            def: 15,
+            statuses: [{ id: 'corrode', stacks: 5 }],
+          },
+        ],
+      };
+      const fakeVictoryDet = {
+        ...fakeGameoverEnrage,
+        phase: 'explore',
+        floorHostility: 0,
+        party: {
+          activeIndex: 0,
+          members: [{ ...fakeGameoverEnrage.party.members[0]!, hp: 80 }],
+        },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'corrode_bloom',
+            damage: 15,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+        ],
+      };
+      const fDet = projectRealBattleFrame(
+        fakeVictoryDet as unknown as Parameters<typeof projectRealBattleFrame>[0],
+        1,
+        fakeLastBattleDet as unknown as Parameters<typeof projectRealBattleFrame>[2],
+      );
+      expect(fDet.phase).toBe('explore');
+      expect(fDet.enemies[0]!.def).toBe(15);
+
+      // 2d. [Q10m-B1] Effect-1 KO by damage+detonate skill (corrode_sulfur, cost=charge) skips detonate_status -> target keeps corrode stacks (def 9 with 3 corrode = 5, wait: effectiveDefInt(9, 3) = floor((90 - 45 + 5)/10) = 5; with 2 corrode: floor((90 - 30 + 5)/10) = 6)
+      const fakeLastBattleSulfur = {
+        ...fakeLastBattleEnrage,
+        enemies: [
+          {
+            ...fakeLastBattleEnrage.enemies[0]!,
+            uid: 'enemy_0',
+            speciesId: 'echo_eave',
+            hp: 21,
+            maxHp: 82,
+            def: 9,
+            statuses: [{ id: 'corrode', stacks: 2 }],
+          },
+        ],
+      };
+      const fakeVictorySulfur = {
+        ...fakeVictoryDet,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'corrode_sulfur',
+            damage: 21,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+        ],
+      };
+      const fSulfur = projectRealBattleFrame(
+        fakeVictorySulfur as unknown as Parameters<typeof projectRealBattleFrame>[0],
+        1,
+        fakeLastBattleSulfur as unknown as Parameters<typeof projectRealBattleFrame>[2],
+      );
+      expect(fSulfur.enemies[0]!.def).toBe(6);
+
+      // 2e. [Q10m-B1] Effect-1 KO by stack-cost damage+detonate skill (seal_cinnabar, cost=2 seal) skips detonate_status but deducts unpaid 2 seal stacks (5 -> 3, slow=1, spd 15 -> 14; vs 0 stacks=15 or 5 stacks=12)
+      const fakeLastBattleCinnabar = {
+        ...fakeLastBattleEnrage,
+        enemies: [
+          {
+            ...fakeLastBattleEnrage.enemies[0]!,
+            uid: 'enemy_0',
+            speciesId: 'echo_eave',
+            hp: 15,
+            maxHp: 82,
+            spd: 15,
+            statuses: [{ id: 'seal', stacks: 5 }],
+          },
+        ],
+      };
+      const fakeVictoryCinnabar = {
+        ...fakeVictoryDet,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'seal_cinnabar',
+            damage: 15,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+        ],
+      };
+      const fCinnabar = projectRealBattleFrame(
+        fakeVictoryCinnabar as unknown as Parameters<typeof projectRealBattleFrame>[0],
+        1,
+        fakeLastBattleCinnabar as unknown as Parameters<typeof projectRealBattleFrame>[2],
+      );
+      expect(fCinnabar.enemies[0]!.spd).toBe(14);
+    });
+
+    it('[Q10m-3] routes enemy enemy_back and enemy_all skills to bench party members with 0.6x back-row AoE mitigation in strictLiveParity', () => {
+      // echo_eave has echo_bell (enemy_back, 2 hits) and echo_wind (on_turn_end, enemy_back) -> MUST snipe back bench ember_candle, NOT front seal_stele!
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['seal_stele', 'ember_candle'],
+        enemySpeciesId: 'echo_eave',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      // Backline ember_candle took direct hits from echo_bell + echo_wind (hp < 84), while front seal_stele kept full HP (104) & only took echo discharge on shield
+      expect(trace.frames[1]!.party[1]!.hp).toBe(60);
+      expect(trace.frames[1]!.party[0]!.hp).toBe(104);
+      expect(trace.frames[1]!.party[0]!.shield).toBe(23);
+
+      // 3b. Enemy enemy_all AoE hits BOTH front (100% -> 24 dmg -> 80 HP) and back bench (60% -> 14 dmg -> 90 HP)
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10m3_wait',
+        name: '静守',
+        element: 'earth',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'gain_charge', chargeGain: 1 }],
+      };
+      const aoeAllSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10m3_aoe_all',
+        name: '地裂',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 20 }],
+      };
+      const pDummy: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10m3_p',
+        element: 'earth',
+        stats: { hp: 104, atk: 10, def: 15, spd: 8 },
+        startingShield: 0,
+        skillIds: ['sk_q10m3_wait', 'sk_q10m3_wait', 'sk_q10m3_wait'],
+      };
+      const pDummy2: SpeciesDef = { ...pDummy, id: 'sp_q10m3_p2' };
+      const eAoe: SpeciesDef = {
+        ...pDummy,
+        id: 'sp_q10m3_e',
+        stats: { hp: 200, atk: 20, def: 10, spd: 30 },
+        skillIds: ['sk_q10m3_aoe_all', 'sk_q10m3_aoe_all', 'sk_q10m3_aoe_all'],
+      };
+      const dsAoe: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, aoeAllSkill, ...CODEX_DATASET.skills],
+        species: [pDummy, pDummy2, eAoe, ...CODEX_DATASET.species],
+      };
+      const traceAoe = runStandaloneBattleTrace(dsAoe, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10m3_p', 'sp_q10m3_p2'],
+        enemySpeciesId: 'sp_q10m3_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      expect(traceAoe.frames[1]!.party[0]!.hp).toBe(80);
+      expect(traceAoe.frames[1]!.party[1]!.hp).toBe(90);
+    });
+
+    it('[Q10m-4] performs 3/3 full-party replacement on pact success and projects battle-wide enemyEnrageStacks to all enemies in runStandaloneBattleTrace', () => {
+      // 4a. Full-party (3/3) pact recruit of uncommon echo_well replaces lower-rarity bench common ember_candle
+      const traceFullRecruit = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10002,
+        floor: 1,
+        starterSpeciesIds: ['corrode_moss', 'seal_stele', 'ember_candle'],
+        enemySpeciesId: 'echo_well',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'attempt_pact' }],
+      });
+      expect(traceFullRecruit.frames[1]!.phase).toBe('explore');
+      expect(traceFullRecruit.frames[1]!.party.map((u) => u.speciesId)).toEqual([
+        'corrode_moss',
+        'seal_stele',
+        'echo_well',
+      ]);
+
+      // 4b. Dual-enemy failed pact increments battle-wide enemyEnrageStacks projected onto ALL enemies
+      const traceEnrage = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['ember_candle'],
+        enemySpeciesId: 'corrode_moss',
+        encounterId: 'enc_f1_moss_candle',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [{ type: 'attempt_pact' }],
+      });
+      expect(traceEnrage.frames[1]!.enemies[0]!.enrageStacks).toBe(1);
+      expect(traceEnrage.frames[1]!.enemies[1]!.enrageStacks).toBe(1);
+    });
+
+    it('[Q10m-5] executes battle-start on_enter passives in normalized_entry mode at Frame 0 matching src/sim', () => {
+      // echo_chime has on_enter passive (echo_resonance / strip_shield) which reduces seal_stele's 22 startingShield to 6 at Frame 0!
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['echo_chime', 'corrode_moss'],
+        enemySpeciesId: 'seal_stele',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [],
+      });
+      expect(trace.frames[0]!.enemies[0]!.shield).toBe(6);
+    });
+
+    it('[Q10m-B2] throws RangeError (never TypeError) when an Array Proxy returns null-prototype Object for .length', () => {
+      const makeNullProtoLenProxy = <T>(backing: T[]): T[] =>
+        new Proxy(backing, {
+          get(target, prop, receiver) {
+            if (prop === 'length') return Object.create(null);
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+      expect(() => runBatchSimulation(CODEX_DATASET, makeNullProtoLenProxy([10001]))).toThrow(RangeError);
+      expect(() => runLiveEngineBench(makeNullProtoLenProxy([10001]))).toThrow(RangeError);
+      expect(() =>
+        runLiveEngineBench([10001], {
+          starterSpeciesIds: makeNullProtoLenProxy(['corrode_moss']),
+        }),
+      ).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows(makeNullProtoLenProxy([] as never[]))).toThrow(RangeError);
+    });
+
+    it('[Q10m-B3] aligns enemy AI detonate_status scoring with src/sim (checks active target only, not bench stack sums)', () => {
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['corrode_fume', 'seal_stele'],
+        enemySpeciesId: 'echo_eave',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 0 },
+        ],
+      });
+      // Frame 2: echo_eave sees 0 echo on active corrode_fume (bench seal_stele's 3 echo ignored by src/sim AI) -> casts echo_bell, NOT echo_shatter
+      expect(trace.frames[2]!.enemies[0]!.charge).toBe(3);
+      expect(trace.frames[2]!.party[0]!.weakness).toBe(0);
+      expect(trace.frames[2]!.party[1]!.weakness).toBe(0);
+      expect(trace.frames[2]!.party[0]!.hp).toBe(76);
+      expect(trace.frames[2]!.party[1]!.hp).toBe(72);
+    });
+
+    it('[Q10m-B4] snapshots waveTargetRows before AoE waves and restricts strictLiveParity enemy_front/enemy_back to single target for both sides', () => {
+      // 4a. Enemy enemy_all AoE breaks & KOs active front player on target 0 + on_break passive triggers getActivePlayer promoting bench to front:
+      // bench MUST still keep pre-wave 'back' row (60% AoE dmg = 14 -> 90 HP, NOT 100% = 24 -> 80 HP).
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10mb4_wait',
+        name: '静守',
+        element: 'earth',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'gain_charge', chargeGain: 1 }],
+      };
+      const aoeAll: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10mb4_aoe',
+        name: '震地',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 20 }],
+      };
+      const breakTrigger: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10mb4_onbreak',
+        name: '破阵',
+        element: 'earth',
+        trigger: 'on_break',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 5 }],
+      };
+      const pFront: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10mb4_pf',
+        element: 'earth',
+        stats: { hp: 24, atk: 10, def: 0, spd: 8 },
+        startingShield: 5,
+        skillIds: ['sk_q10mb4_wait', 'sk_q10mb4_wait', 'sk_q10mb4_wait'],
+      };
+      const pBack: SpeciesDef = {
+        ...pFront,
+        id: 'sp_q10mb4_pb',
+        stats: { hp: 104, atk: 10, def: 15, spd: 8 },
+        startingShield: 0,
+      };
+      const eWave: SpeciesDef = {
+        ...pFront,
+        id: 'sp_q10mb4_e',
+        stats: { hp: 200, atk: 20, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10mb4_aoe', 'sk_q10mb4_onbreak', 'sk_q10mb4_wait'],
+      };
+      const encDualFront: CodexDataset['encounters'][number] = {
+        id: 'enc_q10mb4_dual_front',
+        name: '双前排试',
+        kind: 'normal',
+        floorMin: 1,
+        floorMax: 1,
+        weight: 10,
+        enemies: [
+          { speciesId: 'sp_q10mb4_pb', row: 'front', levelScale: 1, extraShield: 0 },
+          { speciesId: 'sp_q10mb4_pb', row: 'front', levelScale: 1, extraShield: 0 },
+        ],
+        allowEvade: true,
+        rewardRelicChoices: 0,
+      };
+      const dsB4: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, aoeAll, breakTrigger, ...CODEX_DATASET.skills],
+        species: [pFront, pBack, eWave, ...CODEX_DATASET.species],
+        encounters: [encDualFront, ...CODEX_DATASET.encounters],
+      };
+      const traceWave = runStandaloneBattleTrace(dsB4, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10mb4_pf', 'sp_q10mb4_pb'],
+        enemySpeciesId: 'sp_q10mb4_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      expect(traceWave.frames[1]!.party[0]!.hp).toBe(0);
+      // Pre-wave back-row pBack MUST take 60% AoE (14 dmg -> 90 HP), NOT 100% (24 dmg -> 80 HP)
+      expect(traceWave.frames[1]!.party[1]!.hp).toBe(90);
+
+      // 4b. Player enemy_back (echo_bell) against 2 front-row enemies hits ONLY enemies[0], leaving enemies[1] untouched
+      const traceSingleRow = runStandaloneBattleTrace(dsB4, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['echo_eave'],
+        enemySpeciesId: 'sp_q10mb4_pb',
+        encounterId: 'enc_q10mb4_dual_front',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      expect(traceSingleRow.frames[1]!.enemies[0]!.hp).toBeLessThan(104);
+      expect(traceSingleRow.frames[1]!.enemies[1]!.hp).toBe(104);
+    });
+
+    it('[Q10m-B5] applies floor > 1 level growth (+3 maxHp / +1 atk / +1 def per gained level) to pact-recruited units in runStandaloneBattleTrace', () => {
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10002,
+        floor: 3,
+        starterSpeciesIds: ['corrode_moss'],
+        enemySpeciesId: 'echo_well',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'attempt_pact' }],
+      });
+      expect(trace.frames[1]!.phase).toBe('explore');
+      const recruited = trace.frames[1]!.party[1]!;
+      expect(recruited.speciesId).toBe('echo_well');
+      // Floor 3 -> gainedLevels = 2: base (106/15/12) + (6/2/2) = (112/17/14) matching src/sim/battle/combat.ts:1166-1190
+      expect(recruited.maxHp).toBe(112);
+      expect(recruited.atk).toBe(17);
+      expect(recruited.def).toBe(14);
     });
   });
 });

@@ -192,8 +192,15 @@ function safeDisplay(value: unknown): string {
   }
 }
 
+function isValidArrayLength(len: unknown): len is number {
+  return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0 && len <= 0xffffffff;
+}
+
 function isSparseArray(arr: readonly unknown[], knownLen?: number): boolean {
   const len = knownLen ?? arr.length;
+  if (!isValidArrayLength(len)) {
+    return true;
+  }
   if (len === 0) {
     return false;
   }
@@ -212,21 +219,30 @@ function isSparseArray(arr: readonly unknown[], knownLen?: number): boolean {
   return false;
 }
 
-function hasOnlyNonEmptyStrings(value: unknown): boolean {
+function hasOnlyNonEmptyStrings(
+  value: unknown,
+  onItem?: (item: string, index: number) => void,
+): boolean {
   if (!Array.isArray(value)) {
     return false;
   }
   const len = value.length;
-  if (len === 0 || isSparseArray(value, len)) {
+  if (!isValidArrayLength(len) || len === 0 || isSparseArray(value, len)) {
     return false;
   }
+  let allValid = true;
   for (let k = 0; k < len; k += 1) {
     const item: unknown = value[k];
-    if (typeof item !== 'string' || item.trim().length === 0) {
-      return false;
+    if (typeof item === 'string') {
+      onItem?.(item, k);
+      if (item.trim().length === 0) {
+        allValid = false;
+      }
+    } else {
+      allValid = false;
     }
   }
-  return true;
+  return allValid;
 }
 const TARGET_SET: ReadonlySet<string> = new Set(SKILL_TARGETS);
 const RELIC_CATEGORY_SET: ReadonlySet<string> = new Set(['combat', 'dungeon', 'bond']);
@@ -550,6 +566,7 @@ function validateRelicModifier(
   role: 'benefit' | 'drawback',
   path: string,
   addError: (code: string, path: string, message: string) => void,
+  checkForbiddenStr?: (value: unknown, path: string) => void,
 ): void {
   if (!isRecord(mod)) {
     addError('INVALID_ENTRY', `${path}.${role}`, `Relic ${role} must be a non-null object.`);
@@ -560,6 +577,10 @@ function validateRelicModifier(
   const modClan = mod.clan;
   const modElement = mod.element;
   const modStatusId = mod.statusId;
+  checkForbiddenStr?.(modType, `${path}.${role}.type`);
+  checkForbiddenStr?.(modClan, `${path}.${role}.clan`);
+  checkForbiddenStr?.(modElement, `${path}.${role}.element`);
+  checkForbiddenStr?.(modStatusId, `${path}.${role}.statusId`);
 
   if (!Number.isFinite(modValue) || modValue === 0) {
     addError(
@@ -679,8 +700,27 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
 
+  const forbiddenPaths = new Set<string>();
   const addError = (code: string, path: string, message: string): void => {
+    if (code === 'FORBIDDEN_TERM') {
+      if (forbiddenPaths.has(path)) {
+        return;
+      }
+      forbiddenPaths.add(path);
+    }
     errors.push({ code, severity: 'error', path, message });
+  };
+  const checkForbiddenStr = (value: unknown, path: string): void => {
+    if (typeof value === 'string') {
+      const matchedRule = findForbiddenTerm(value);
+      if (matchedRule !== null) {
+        addError(
+          'FORBIDDEN_TERM',
+          path,
+          `Originality red line violated (${matchedRule}) at ${path}.`,
+        );
+      }
+    }
   };
   const addWarning = (code: string, path: string, message: string): void => {
     warnings.push({ code, severity: 'warning', path, message });
@@ -717,7 +757,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         return [];
       }
       const len = value.length;
-      if (isSparseArray(value, len)) {
+      if (!isValidArrayLength(len) || isSparseArray(value, len)) {
         snapshottedCollections.set(String(name), value);
         addError('INVALID_ENTRY', String(name), `Sparse array is not allowed at ${String(name)}.`);
         return [];
@@ -820,6 +860,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const skillTrigger = skill.trigger;
     const skillCost = skill.cost;
     const skillCostType = isRecord(skillCost) ? skillCost.type : undefined;
+    checkForbiddenStr(skillId, `${basePath}.id`);
+    checkForbiddenStr(skillName, `${basePath}.name`);
+    checkForbiddenStr(skillTrigger, `${basePath}.trigger`);
+    checkForbiddenStr(skillCostType, `${basePath}.cost.type`);
     registerId('skills', skillIdSet, skillId, `${basePath}.id`);
     if (typeof skillId === 'string') {
       skillMetaByIndex[i] = [skillId, safeDisplay(skillName)];
@@ -844,10 +888,12 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     const skillClan = skill.clan;
+    checkForbiddenStr(skillClan, `${basePath}.clan`);
     if (skillClan !== 'universal' && !CLAN_SET.has(skillClan)) {
       addError('INVALID_CLAN', `${basePath}.clan`, `Invalid skill clan "${safeDisplay(skillClan)}".`);
     }
     const skillElement = skill.element;
+    checkForbiddenStr(skillElement, `${basePath}.element`);
     if (!ELEMENT_SET.has(skillElement)) {
       addError('INVALID_ELEMENT', `${basePath}.element`, `Invalid skill element "${safeDisplay(skillElement)}".`);
     }
@@ -855,15 +901,17 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_TRIGGER', `${basePath}.trigger`, `Invalid skill trigger "${safeDisplay(skillTrigger)}".`);
     }
     const skillTarget = skill.target;
+    checkForbiddenStr(skillTarget, `${basePath}.target`);
     if (!TARGET_SET.has(skillTarget)) {
       addError('INVALID_TARGET', `${basePath}.target`, `Invalid skill target "${safeDisplay(skillTarget)}".`);
     }
     const skillDesc = skill.description;
+    checkForbiddenStr(skillDesc, `${basePath}.description`);
     if (typeof skillDesc !== 'string' || skillDesc.trim().length === 0) {
       addError('MISSING_SKILL_DESCRIPTION', `${basePath}.description`, `Skill "${skillIdLabel}" must have a description.`);
     }
     const skillTags = skill.tags;
-    if (!hasOnlyNonEmptyStrings(skillTags)) {
+    if (!hasOnlyNonEmptyStrings(skillTags, (item, idx) => checkForbiddenStr(item, `${basePath}.tags[${idx}]`))) {
       addError('MISSING_SKILL_TAGS', `${basePath}.tags`, `Skill "${skillIdLabel}" must have >= 1 non-empty tags.`);
     }
     const skillChargeGain = skill.chargeGain;
@@ -922,6 +970,8 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           const stStatusId = (skillCost as { statusId?: unknown }).statusId;
           const stVal = (skillCost as { value?: unknown }).value;
           const stFrom = (skillCost as { from?: unknown }).from;
+          checkForbiddenStr(stStatusId, `${basePath}.cost.statusId`);
+          checkForbiddenStr(stFrom, `${basePath}.cost.from`);
           if (!STATUS_SET.has(stStatusId as never)) {
             addError(
               'INVALID_STACKS_COST',
@@ -958,11 +1008,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const skillEffectsRaw = skill.effects;
     const skillEffectsArr = Array.isArray(skillEffectsRaw) ? skillEffectsRaw : null;
     const skillEffectsLen = skillEffectsArr !== null ? skillEffectsArr.length : -1;
-    if (skillEffectsArr === null || skillEffectsLen === 0) {
+    if (skillEffectsArr === null || (isValidArrayLength(skillEffectsLen) && skillEffectsLen === 0)) {
       addError('EMPTY_SKILL_EFFECTS', `${basePath}.effects`, `Skill "${skillIdLabel}" must define at least 1 effect.`);
       continue;
     }
-    if (isSparseArray(skillEffectsArr, skillEffectsLen)) {
+    if (!isValidArrayLength(skillEffectsLen) || isSparseArray(skillEffectsArr, skillEffectsLen)) {
       addError('INVALID_ENTRY', `${basePath}.effects`, `Sparse array is not allowed at ${basePath}.effects.`);
       continue;
     }
@@ -979,6 +1029,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         continue;
       }
       const effKind = eff.kind;
+      checkForbiddenStr(effKind, `${effPath}.kind`);
       if (!SKILL_EFFECT_KIND_SET.has(effKind)) {
         addError('INVALID_EFFECT_KIND', `${effPath}.kind`, `Unknown skill effect kind "${safeDisplay(effKind)}".`);
         continue;
@@ -1072,6 +1123,8 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           const stStatusId = effStatus.statusId;
           const stStacks = effStatus.stacks;
           const stTarget = effStatus.target;
+          checkForbiddenStr(stStatusId, `${effPath}.status.statusId`);
+          checkForbiddenStr(stTarget, `${effPath}.status.target`);
           if (!STATUS_SET.has(stStatusId)) {
             addError('INVALID_STATUS', `${effPath}.status.statusId`, `Invalid status "${safeDisplay(stStatusId)}".`);
           }
@@ -1101,6 +1154,9 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           const detFrom = effDetonate.from;
           const detConsumeAll = effDetonate.consumeAll;
           const detBonusEffect = effDetonate.bonusEffect;
+          checkForbiddenStr(detStatusId, `${effPath}.detonate.statusId`);
+          checkForbiddenStr(detFrom, `${effPath}.detonate.from`);
+          checkForbiddenStr(detBonusEffect, `${effPath}.detonate.bonusEffect`);
           if (!STATUS_SET.has(detStatusId)) {
             addError(
               'INVALID_STATUS',
@@ -1159,6 +1215,8 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const spId = sp.id;
     const spIdLabel = safeDisplay(spId);
     const spRarity = sp.rarity;
+    checkForbiddenStr(spId, `${basePath}.id`);
+    checkForbiddenStr(spRarity, `${basePath}.rarity`);
     registerId('species', speciesIdSet, spId, `${basePath}.id`);
     // Strictly first-wins parity with content-pack.ts: lock first occurrence even if its rarity is invalid
     if (
@@ -1170,6 +1228,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     const spName = sp.name;
+    checkForbiddenStr(spName, `${basePath}.name`);
     if (typeof spName !== 'string' || !SPECIES_NAME_RE.test(spName)) {
       addError(
         'INVALID_SPECIES_NAME',
@@ -1186,6 +1245,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     const spClan = sp.clan;
+    checkForbiddenStr(spClan, `${basePath}.clan`);
     if (!CLAN_SET.has(spClan)) {
       addError('INVALID_CLAN', `${basePath}.clan`, `Invalid species clan "${safeDisplay(spClan)}".`);
     } else {
@@ -1200,6 +1260,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     const spElement = sp.element;
+    checkForbiddenStr(spElement, `${basePath}.element`);
     if (!ELEMENT_SET.has(spElement) || ELEMENT_WEAKNESS[spElement] === undefined) {
       addError('INVALID_ELEMENT', `${basePath}.element`, `Invalid species element "${safeDisplay(spElement)}".`);
     }
@@ -1207,27 +1268,32 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_RARITY', `${basePath}.rarity`, `Invalid species rarity "${safeDisplay(spRarity)}".`);
     }
     const spRole = sp.role;
+    checkForbiddenStr(spRole, `${basePath}.role`);
     if (!ROLE_SET.has(spRole)) {
       addError('INVALID_ROLE', `${basePath}.role`, `Invalid species role "${safeDisplay(spRole)}".`);
     }
     const spPreferredRow = sp.preferredRow;
+    checkForbiddenStr(spPreferredRow, `${basePath}.preferredRow`);
     if (!ROW_SET.has(spPreferredRow)) {
       addError('INVALID_ROW', `${basePath}.preferredRow`, `Invalid preferredRow "${safeDisplay(spPreferredRow)}".`);
     }
 
     const spWeaknessNote = sp.weaknessNote;
+    checkForbiddenStr(spWeaknessNote, `${basePath}.weaknessNote`);
     if (typeof spWeaknessNote !== 'string' || spWeaknessNote.trim().length === 0) {
       addError('MISSING_WEAKNESS_NOTE', `${basePath}.weaknessNote`, `Species "${spIdLabel}" must declare weaknessNote.`);
     }
     const spWeaknessTags = sp.weaknessTags;
-    if (!hasOnlyNonEmptyStrings(spWeaknessTags)) {
+    if (!hasOnlyNonEmptyStrings(spWeaknessTags, (item, idx) => checkForbiddenStr(item, `${basePath}.weaknessTags[${idx}]`))) {
       addError('MISSING_WEAKNESS_TAGS', `${basePath}.weaknessTags`, `Species "${spIdLabel}" must have >= 1 non-empty weaknessTags.`);
     }
     const spLore = sp.lore;
+    checkForbiddenStr(spLore, `${basePath}.lore`);
     if (typeof spLore !== 'string' || spLore.trim().length === 0) {
       addError('MISSING_LORE', `${basePath}.lore`, `Species "${spIdLabel}" must have lore text.`);
     }
     const spPlaystyleTip = sp.playstyleTip;
+    checkForbiddenStr(spPlaystyleTip, `${basePath}.playstyleTip`);
     if (spPlaystyleTip !== undefined && (typeof spPlaystyleTip !== 'string' || spPlaystyleTip.trim().length === 0)) {
       addError(
         'EMPTY_PLAYSTYLE_TIP',
@@ -1316,6 +1382,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     if (spBondCondition !== undefined) {
       const bcType = isRecord(spBondCondition) ? spBondCondition.type : undefined;
+      checkForbiddenStr(bcType, `${basePath}.bondCondition.type`);
       if (!isRecord(spBondCondition) || !BOND_CONDITION_TYPE_SET.has(bcType as never)) {
         addError(
           'INVALID_BOND_CONDITION',
@@ -1325,6 +1392,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       } else {
         const bcRec = spBondCondition as Record<string, unknown>;
         const bcDesc = bcRec.description;
+        checkForbiddenStr(bcDesc, `${basePath}.bondCondition.description`);
         if (typeof bcDesc !== 'string' || bcDesc.trim().length === 0) {
           addError(
             'EMPTY_BOND_CONDITION_DESC',
@@ -1354,6 +1422,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         }
         if (bcType === 'element_counter_hit') {
           const bcElement = bcRec.element;
+          checkForbiddenStr(bcElement, `${basePath}.bondCondition.element`);
           if (
             !ELEMENT_SET.has(bcElement as never) ||
             (ELEMENT_SET.has(spElement) && bcElement !== ELEMENT_WEAKNESS[spElement])
@@ -1372,21 +1441,24 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const skillIdsRaw = sp.skillIds;
     const skillIdsArr = Array.isArray(skillIdsRaw) ? skillIdsRaw : null;
     const skillIdsLen = skillIdsArr !== null ? skillIdsArr.length : -1;
-    const skillIdsSparse = skillIdsArr !== null && isSparseArray(skillIdsArr, skillIdsLen);
+    const skillIdsSparse =
+      skillIdsArr !== null && (!isValidArrayLength(skillIdsLen) || isSparseArray(skillIdsArr, skillIdsLen));
     if (skillIdsSparse) {
       addError('INVALID_ENTRY', `${basePath}.skillIds`, `Sparse array is not allowed at ${basePath}.skillIds.`);
     }
-    if (skillIdsArr === null || skillIdsLen !== 3) {
+    if (skillIdsArr === null || !isValidArrayLength(skillIdsLen) || skillIdsLen !== 3) {
       addError(
         'INVALID_SKILL_COUNT',
         `${basePath}.skillIds`,
-        `Species "${spIdLabel}" must reference exactly 3 skills, got ${skillIdsArr === null ? safeDisplay(skillIdsRaw) : String(skillIdsLen)}.`,
+        `Species "${spIdLabel}" must reference exactly 3 skills, got ${skillIdsArr === null ? safeDisplay(skillIdsRaw) : safeDisplay(skillIdsLen)}.`,
       );
     }
     const skillIdsDense: string[] = [];
     if (skillIdsArr !== null && !skillIdsSparse) {
       for (let s = 0; s < skillIdsLen; s += 1) {
-        skillIdsDense.push(skillIdsArr[s]!);
+        const ref = skillIdsArr[s]!;
+        checkForbiddenStr(ref, `${basePath}.skillIds[${s}]`);
+        skillIdsDense.push(ref);
       }
     }
     const localSkills = new Set<string>();
@@ -1477,9 +1549,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     const relicId = relic.id;
     const relicIdLabel = safeDisplay(relicId);
+    checkForbiddenStr(relicId, `${basePath}.id`);
     registerId('relics', relicIdSet, relicId, `${basePath}.id`);
 
     const relicName = relic.name;
+    checkForbiddenStr(relicName, `${basePath}.name`);
     if (typeof relicName !== 'string' || !RELIC_NAME_RE.test(relicName)) {
       addError(
         'INVALID_RELIC_NAME',
@@ -1496,32 +1570,37 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     const relicCategory = relic.category;
+    checkForbiddenStr(relicCategory, `${basePath}.category`);
     if (!RELIC_CATEGORY_SET.has(relicCategory)) {
       addError('INVALID_RELIC_CATEGORY', `${basePath}.category`, `Invalid relic category "${safeDisplay(relicCategory)}".`);
     }
     const relicRarity = relic.rarity;
+    checkForbiddenStr(relicRarity, `${basePath}.rarity`);
     if (!NON_BOSS_RARITY_SET.has(relicRarity)) {
       addError('INVALID_RELIC_RARITY', `${basePath}.rarity`, `Invalid relic rarity "${safeDisplay(relicRarity)}".`);
     }
     const relicSynergyTags = relic.synergyTags;
-    if (!hasOnlyNonEmptyStrings(relicSynergyTags)) {
+    if (!hasOnlyNonEmptyStrings(relicSynergyTags, (item, idx) => checkForbiddenStr(item, `${basePath}.synergyTags[${idx}]`))) {
       addError('MISSING_SYNERGY_TAGS', `${basePath}.synergyTags`, `Relic "${relicIdLabel}" must have >= 1 synergy tag.`);
     }
     const relicBenefitText = relic.benefitText;
+    checkForbiddenStr(relicBenefitText, `${basePath}.benefitText`);
     if (typeof relicBenefitText !== 'string' || relicBenefitText.trim().length === 0) {
       addError('MISSING_BENEFIT_TEXT', `${basePath}.benefitText`, `Relic "${relicIdLabel}" requires benefitText.`);
     }
     const relicDrawbackText = relic.drawbackText;
+    checkForbiddenStr(relicDrawbackText, `${basePath}.drawbackText`);
     if (typeof relicDrawbackText !== 'string' || relicDrawbackText.trim().length === 0) {
       addError('MISSING_DRAWBACK_TEXT', `${basePath}.drawbackText`, `Relic "${relicIdLabel}" requires drawbackText.`);
     }
     const relicLore = relic.lore;
+    checkForbiddenStr(relicLore, `${basePath}.lore`);
     if (typeof relicLore !== 'string' || relicLore.trim().length === 0) {
       addError('MISSING_LORE', `${basePath}.lore`, `Relic "${relicIdLabel}" requires lore.`);
     }
 
-    validateRelicModifier(relic.benefit, 'benefit', basePath, addError);
-    validateRelicModifier(relic.drawback, 'drawback', basePath, addError);
+    validateRelicModifier(relic.benefit, 'benefit', basePath, addError, checkForbiddenStr);
+    validateRelicModifier(relic.drawback, 'drawback', basePath, addError, checkForbiddenStr);
     } catch {
       addError('INVALID_ENTRY', basePath, `Relic entry at ${basePath} threw while reading properties.`);
     }
@@ -1544,9 +1623,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     const affixId = affix.id;
     const affixIdLabel = safeDisplay(affixId);
+    checkForbiddenStr(affixId, `${basePath}.id`);
     registerId('affixes', affixIdSet, affixId, `${basePath}.id`);
 
     const affixName = affix.name;
+    checkForbiddenStr(affixName, `${basePath}.name`);
     if (typeof affixName !== 'string' || !AFFIX_NAME_RE.test(affixName)) {
       addError(
         'INVALID_AFFIX_NAME',
@@ -1563,14 +1644,17 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     const affixRarity = affix.rarity;
+    checkForbiddenStr(affixRarity, `${basePath}.rarity`);
     if (!NON_BOSS_RARITY_SET.has(affixRarity)) {
       addError('INVALID_AFFIX_RARITY', `${basePath}.rarity`, `Invalid affix rarity "${safeDisplay(affixRarity)}".`);
     }
     const affixDesc = affix.description;
+    checkForbiddenStr(affixDesc, `${basePath}.description`);
     if (typeof affixDesc !== 'string' || affixDesc.trim().length === 0) {
       addError('MISSING_AFFIX_DESC', `${basePath}.description`, `Affix "${affixIdLabel}" requires description.`);
     }
     const rawBonusStatus = affix.bonusStatus;
+    checkForbiddenStr(rawBonusStatus, `${basePath}.bonusStatus`);
     if (rawBonusStatus !== undefined && !STATUS_SET.has(rawBonusStatus)) {
       addError('INVALID_STATUS', `${basePath}.bonusStatus`, `Invalid affix bonusStatus "${safeDisplay(rawBonusStatus)}".`);
     }
@@ -1582,6 +1666,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_AFFIX_STAT_MOD', `${basePath}.statMods`, `Affix "${affixIdLabel}" statMods must be an object.`);
     } else {
       for (const [statKey, val] of Object.entries(rawStatMods)) {
+        checkForbiddenStr(val, `${basePath}.statMods.${statKey}`);
         if (!AFFIX_STAT_KEY_SET.has(statKey)) {
           addError(
             'INVALID_AFFIX_STAT_MOD',
@@ -1613,6 +1698,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         addError('INVALID_AFFIX_STAT_MOD', `${basePath}.statPctMods`, `Affix "${affixIdLabel}" statPctMods must be an object.`);
       } else {
         for (const [statKey, val] of Object.entries(rawStatPctMods)) {
+          checkForbiddenStr(val, `${basePath}.statPctMods.${statKey}`);
           if (!AFFIX_STAT_KEY_SET.has(statKey)) {
             addError(
               'INVALID_AFFIX_STAT_MOD',
@@ -1688,6 +1774,9 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const encEnemiesRaw = enc.enemies;
 
     const encIdLabel = safeDisplay(encIdRaw);
+    checkForbiddenStr(encIdRaw, `${basePath}.id`);
+    checkForbiddenStr(encName, `${basePath}.name`);
+    checkForbiddenStr(encKind, `${basePath}.kind`);
     registerId('encounters', encounterIdSet, encIdRaw, `${basePath}.id`);
 
     if (typeof encName !== 'string' || encName.trim().length === 0) {
@@ -1750,11 +1839,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     const encEnemiesArr = Array.isArray(encEnemiesRaw) ? encEnemiesRaw : null;
     const encEnemiesLen = encEnemiesArr !== null ? encEnemiesArr.length : -1;
-    if (encEnemiesArr === null || encEnemiesLen === 0) {
+    if (encEnemiesArr === null || (isValidArrayLength(encEnemiesLen) && encEnemiesLen === 0)) {
       addError('EMPTY_ENCOUNTER_ENEMIES', `${basePath}.enemies`, `Encounter "${encIdLabel}" must have >= 1 enemy.`);
       continue;
     }
-    if (isSparseArray(encEnemiesArr, encEnemiesLen)) {
+    if (!isValidArrayLength(encEnemiesLen) || isSparseArray(encEnemiesArr, encEnemiesLen)) {
       addError('INVALID_ENTRY', `${basePath}.enemies`, `Sparse array is not allowed at ${basePath}.enemies.`);
       continue;
     }
@@ -1775,6 +1864,8 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       const slotRow = slot.row;
       const slotLevelScale = slot.levelScale;
       const slotExtraShield = slot.extraShield;
+      checkForbiddenStr(slotSpeciesId, `${slotPath}.speciesId`);
+      checkForbiddenStr(slotRow, `${slotPath}.row`);
       if (typeof slotSpeciesId === 'string' && slotSpeciesId.trim().length > 0) {
         namedEnemyIds.push(slotSpeciesId.trim());
       }

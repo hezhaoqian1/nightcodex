@@ -6056,4 +6056,82 @@ describe('CodexDataset static validation', () => {
       'Sparse sp.skillIds Proxy flipping length must still be caught as INVALID_ENTRY',
     ).toBe(true);
   });
+
+  it('[Q10m-1][Q10m-6] rejects non-uint32 NaN/-1 Array Proxy length and blocks double-read FORBIDDEN_TERM TOCTOU', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+
+    // 1. [Q10m-1] Array Proxy returning NaN or -1 for .length must NOT bypass isSparseArray / hasOnlyNonEmptyStrings / effects / enemies checks
+    const makeBogusLenProxy = (lenVal: number): unknown[] =>
+      new Proxy([] as unknown[], {
+        get(target, prop, receiver) {
+          if (prop === 'length') return lenVal;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+    const resBogusLen = validateDataset({
+      ...ds,
+      skills: [
+        {
+          ...ds.skills[0]!,
+          effects: makeBogusLenProxy(Number.NaN) as unknown as typeof ds.skills[0]['effects'],
+          tags: makeBogusLenProxy(-1) as unknown as typeof ds.skills[0]['tags'],
+        },
+        ...ds.skills.slice(1),
+      ],
+      species: [
+        {
+          ...ds.species[0]!,
+          weaknessTags: makeBogusLenProxy(Number.NaN) as unknown as typeof ds.species[0]['weaknessTags'],
+        },
+        ...ds.species.slice(1),
+      ],
+      encounters: [
+        {
+          ...ds.encounters[0]!,
+          enemies: makeBogusLenProxy(-1) as unknown as typeof ds.encounters[0]['enemies'],
+        },
+        ...ds.encounters.slice(1),
+      ],
+    });
+    expect(resBogusLen.ok).toBe(false);
+    expect(resBogusLen.errors.some((e) => e.path === 'skills[0].effects')).toBe(true);
+    expect(resBogusLen.errors.some((e) => e.path === 'skills[0].tags')).toBe(true);
+    expect(resBogusLen.errors.some((e) => e.path === 'species[0].weaknessTags')).toBe(true);
+    expect(resBogusLen.errors.some((e) => e.path === 'encounters[0].enemies')).toBe(true);
+
+    // 2. [Q10m-6] Getter returning clean string during Step 1 scanStringsRecursively and forbidden term during Step 2 structural read MUST still fail FORBIDDEN_TERM
+    const forbiddenEn = ['po', 'ke', 'mon'].join('');
+    let descReads = 0;
+    const trojanSkill = {
+      ...ds.skills[0]!,
+      get description() {
+        descReads += 1;
+        return descReads === 1 ? '合法描述文本' : `${forbiddenEn} 违禁词描述`;
+      },
+    };
+    const resTrojan = validateDataset({
+      ...ds,
+      skills: [trojanSkill, ...ds.skills.slice(1)],
+    });
+    expect(descReads).toBe(2);
+    expect(resTrojan.ok).toBe(false);
+    expect(resTrojan.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'skills[0].description')).toBe(true);
+
+    // 3. [Q10m-B2] Null-prototype Object returned as sp.skillIds.length must NOT throw TypeError via String(skillIdsLen)
+    const nullProtoLenSkillIds = new Proxy([] as unknown[], {
+      get(target, prop, receiver) {
+        if (prop === 'length') return Object.create(null);
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const resNullProtoLen = validateDataset({
+      ...ds,
+      species: [
+        { ...ds.species[0]!, skillIds: nullProtoLenSkillIds as unknown as typeof ds.species[0]['skillIds'] },
+        ...ds.species.slice(1),
+      ],
+    });
+    expect(resNullProtoLen.ok).toBe(false);
+    expect(resNullProtoLen.errors.some((e) => e.code === 'INVALID_SKILL_COUNT' && e.path === 'species[0].skillIds')).toBe(true);
+  });
 });

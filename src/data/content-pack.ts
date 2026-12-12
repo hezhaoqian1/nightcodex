@@ -114,6 +114,9 @@ function collectDenseRecords<T>(arr: readonly T[] | undefined): T[] {
     return [];
   }
   const len = arr.length;
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0 || len > 0xffffffff) {
+    return [];
+  }
   const result: T[] = [];
   const keys = Object.keys(arr);
   for (let i = 0; i < keys.length; i += 1) {
@@ -146,6 +149,9 @@ function collectDenseStrings(arr: readonly string[] | undefined): string[] {
     return [];
   }
   const len = arr.length;
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0 || len > 0xffffffff) {
+    return [];
+  }
   const result: string[] = [];
   const keys = Object.keys(arr);
   for (let i = 0; i < keys.length; i += 1) {

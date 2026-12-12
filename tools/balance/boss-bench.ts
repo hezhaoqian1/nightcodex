@@ -278,6 +278,10 @@ function safeFormatValue(val: unknown): string {
   return typeof val;
 }
 
+function isValidArrayLength(len: unknown): len is number {
+  return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0 && len <= 0xffffffff;
+}
+
 export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBenchSummary {
   if (!Array.isArray(rows)) throw new RangeError('rows must be an array');
   const assertFiniteNonNeg = (val: unknown, label: string, idx: number): number => {
@@ -293,8 +297,8 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     return val;
   };
   const rowCount = rows.length;
-  if (rowCount > 10_000) {
-    throw new RangeError(`Invalid rows length: ${String(rowCount)}. Expected <= 10000.`);
+  if (!isValidArrayLength(rowCount) || rowCount > 10_000) {
+    throw new RangeError(`Invalid rows length: ${safeFormatValue(rowCount)}. Expected <= 10000.`);
   }
   let totalFights = 0, f5Fights = 0, wins = 0, losses = 0, timeouts = 0;
   let turns = 0, dmg = 0, fainted = 0, p2 = 0, f5P3 = 0, tele = 0, inter = 0, unl = 0;
@@ -386,14 +390,14 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
     throw new RangeError('bossIds must be a non-empty array of unique BossCaseIds');
   }
   const bossCount = rawBossIds.length;
-  if (bossCount === 0 || bossCount > BOSS_CASES.length) {
+  if (!isValidArrayLength(bossCount) || bossCount === 0 || bossCount > BOSS_CASES.length) {
     throw new RangeError('bossIds must be a non-empty array of unique BossCaseIds');
   }
   if (!Array.isArray(rawProfiles)) {
     throw new RangeError('profiles must be a non-empty array of unique BenchProfileIds');
   }
   const profileCount = rawProfiles.length;
-  if (profileCount === 0 || profileCount > BENCH_PROFILES.length) {
+  if (!isValidArrayLength(profileCount) || profileCount === 0 || profileCount > BENCH_PROFILES.length) {
     throw new RangeError('profiles must be a non-empty array of unique BenchProfileIds');
   }
   const bossIds: BossCaseId[] = [];
@@ -473,7 +477,7 @@ function snapshotValidBossBenchCliArgs(argv: unknown): readonly string[] {
     throw new RangeError('Invalid argv: expected a dense array of string arguments.');
   }
   const len = argv.length;
-  if (len > 1024) {
+  if (!isValidArrayLength(len) || len > 1024) {
     throw new RangeError('Invalid argv: expected a dense array of string arguments.');
   }
   const out: string[] = [];

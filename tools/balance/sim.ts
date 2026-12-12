@@ -979,11 +979,16 @@ function isSkillAffordable(
   }
 }
 
+function isValidArrayLength(len: unknown): len is number {
+  return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0 && len <= 0xffffffff;
+}
+
 function resolveTargets(
   caster: CombatUnit,
   skill: SkillDef,
   allies: readonly CombatUnit[],
   enemies: readonly CombatUnit[],
+  strictLiveParity = false,
 ): readonly CombatUnit[] {
   const livingAllies = allies.filter(isAlive);
   const livingEnemies = enemies.filter(isAlive);
@@ -1000,10 +1005,18 @@ function resolveTargets(
       return livingEnemies;
     case 'enemy_front': {
       const front = livingEnemies.filter((e) => e.row === 'front');
+      if (strictLiveParity) {
+        const firstFront = front[0] ?? livingEnemies[0];
+        return firstFront !== undefined ? [firstFront] : [];
+      }
       return front.length > 0 ? front : livingEnemies;
     }
     case 'enemy_back': {
       const back = livingEnemies.filter((e) => e.row === 'back');
+      if (strictLiveParity) {
+        const firstBack = back[0] ?? livingEnemies[0];
+        return firstBack !== undefined ? [firstBack] : [];
+      }
       return back.length > 0 ? back : livingEnemies;
     }
     case 'enemy_single': {
@@ -1157,6 +1170,7 @@ function applyDamageHit(
   depth: number,
   isDetonation = false,
   hasLivingFrontOverride?: boolean,
+  defenderRowOverride?: BattleRow,
 ): number {
   if (!isAlive(defender)) {
     return 0;
@@ -1176,12 +1190,26 @@ function applyDamageHit(
   const wuxingBp = getElementMultiplierBp(skill.element, defender.species.element);
   const hasLivingFront =
     defender.side === 'player'
-      ? false
+      ? ctx.strictLiveParity
+        ? hasLivingFrontOverride !== undefined
+          ? hasLivingFrontOverride
+          : ctx.playerSquad.some((u) => isAlive(u) && u.row === 'front')
+        : false
       : ctx.strictLiveParity && hasLivingFrontOverride !== undefined
         ? hasLivingFrontOverride
         : ctx.enemies.some((e) => isAlive(e) && e.row === 'front');
+  const effectiveDefenderRow =
+    ctx.strictLiveParity && defenderRowOverride !== undefined ? defenderRowOverride : defender.row;
   const rowBp =
-    defender.row === 'back' && hasLivingFront && skill.target === 'enemy_all' ? 8500 : 10000;
+    effectiveDefenderRow === 'back' && hasLivingFront
+      ? defender.side === 'player'
+        ? skill.target === 'enemy_back'
+          ? 10000
+          : 6000
+        : skill.target === 'enemy_all'
+          ? 8500
+          : 10000
+      : 10000;
 
   scaled = Math.floor((scaled * wuxingBp) / 10000);
   scaled = Math.floor((scaled * rowBp) / 10000);
@@ -1390,10 +1418,14 @@ function executeSkill(
       ? ctx.enemies
       : (() => {
           const active = getActivePlayer(ctx);
-          return active !== undefined ? [active] : [];
+          if (!ctx.strictLiveParity) {
+            return active !== undefined ? [active] : [];
+          }
+          const livingBench = ctx.playerSquad.filter((u) => u !== active && isAlive(u));
+          return active !== undefined ? [active, ...livingBench] : livingBench;
         })();
   const initiallyLivingOpponents = new Set<CombatUnit>(opponents.filter(isAlive));
-  const resolvedTargets = resolveTargets(caster, skill, allies, opponents);
+  const resolvedTargets = resolveTargets(caster, skill, allies, opponents, ctx.strictLiveParity);
   const targets =
     skill.target === 'enemy_single' &&
     overrideSingleOpponent !== undefined &&
@@ -1542,13 +1574,17 @@ function resolveEffect(
       const power = eff.power ?? 10;
       const pierce = eff.pierceShield ?? false;
       const targetDivisor = Math.max(1, targets.length);
-      // Snapshot front-row presence once before the AoE wave (matching src/sim/battle/effects.ts:654-656)
-      // so killing a front-row target mid-wave does not strip 15% back-row mitigation from back-row siblings.
+      // Snapshot front-row presence and pre-wave target rows once before the AoE wave (matching
+      // src/sim/battle/effects.ts:654-663) so mid-wave KO/promotion cannot alter back-row mitigation.
       const waveHasLivingFront = opponents.some((e) => isAlive(e) && e.row === 'front');
+      const waveTargetRows = ctx.strictLiveParity
+        ? new Map<CombatUnit, BattleRow>(targets.map((t) => [t, t.row]))
+        : undefined;
       for (const target of targets) {
         if (!isAlive(caster)) {
           break;
         }
+        const preWaveRow = waveTargetRows?.get(target);
         let totalDealt = 0;
         for (let h = 0; h < hits; h += 1) {
           if (!isAlive(caster) || !isAlive(target)) {
@@ -1564,6 +1600,7 @@ function resolveEffect(
             depth,
             false,
             waveHasLivingFront,
+            preWaveRow,
           );
         }
         if (isAlive(caster) && eff.echoRatio !== undefined && eff.echoRatio > 0 && totalDealt > 0) {
@@ -1654,6 +1691,9 @@ function resolveEffect(
         } else {
           const livingTargets = detTargets.filter((t) => isAlive(t) && t.side !== caster.side);
           const waveHasLivingFront = opponents.some((e) => isAlive(e) && e.row === 'front');
+          const waveTargetRows = ctx.strictLiveParity
+            ? new Map<CombatUnit, BattleRow>(livingTargets.map((t) => [t, t.row]))
+            : undefined;
           const weaknessAffixBonus =
             bonus === 'weakness' && caster.side === 'player' && livingTargets.length > 0
               ? consumeAffixStatusBonus(caster, 'weakness')
@@ -1662,7 +1702,18 @@ function resolveEffect(
             if (!isAlive(caster)) {
               break;
             }
-            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true, waveHasLivingFront);
+            applyDamageHit(
+              ctx,
+              caster,
+              target,
+              skill,
+              totalPower,
+              false,
+              depth,
+              true,
+              waveHasLivingFront,
+              waveTargetRows?.get(target),
+            );
             if (bonus === 'weakness') {
               applyStatusEffect(
                 ctx,
@@ -1689,6 +1740,9 @@ function resolveEffect(
           ? consumeAffixStatusBonus(caster, 'weakness')
           : 0;
       const targetWaveHasLivingFront = opponents.some((e) => isAlive(e) && e.row === 'front');
+      const targetWaveRows = ctx.strictLiveParity
+        ? new Map<CombatUnit, BattleRow>(detTargets.map((t) => [t, t.row]))
+        : undefined;
       for (const target of detTargets) {
         if (!isAlive(caster)) {
           break;
@@ -1720,7 +1774,18 @@ function resolveEffect(
           }
         } else if (bonus === 'weakness') {
           if (isAlive(target) && target.side !== caster.side) {
-            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true, targetWaveHasLivingFront);
+            applyDamageHit(
+              ctx,
+              caster,
+              target,
+              skill,
+              totalPower,
+              false,
+              depth,
+              true,
+              targetWaveHasLivingFront,
+              targetWaveRows?.get(target),
+            );
             applyStatusEffect(
               ctx,
               caster,
@@ -1732,7 +1797,18 @@ function resolveEffect(
           }
         } else {
           if (isAlive(target) && target.side !== caster.side) {
-            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true, targetWaveHasLivingFront);
+            applyDamageHit(
+              ctx,
+              caster,
+              target,
+              skill,
+              totalPower,
+              false,
+              depth,
+              true,
+              targetWaveHasLivingFront,
+              targetWaveRows?.get(target),
+            );
           }
         }
       }
@@ -1837,7 +1913,7 @@ function chooseBestActiveSkill(
             if (eff.detonate.from === 'self') {
               const stacks = unit.statuses[eff.detonate.statusId];
               score += stacks > 0 ? stacks * eff.detonate.powerPerStack * 3.5 : -10;
-            } else if (sk.target === 'enemy_all') {
+            } else if (sk.target === 'enemy_all' && !(ctx.strictLiveParity && unit.side === 'enemy')) {
               let totalStacks = 0;
               for (const opp of livingOpponents) {
                 totalStacks += opp.statuses[eff.detonate.statusId];
@@ -2346,7 +2422,7 @@ function normalizeSimRunOptions(options?: SimRunOptions): SimRunOptions | undefi
       );
     }
     const len = rawStartingSpecies.length;
-    if (len < 1 || len > 3) {
+    if (!isValidArrayLength(len) || len < 1 || len > 3) {
       throw new RangeError(
         `Invalid startingSpeciesIds: expected an array of 1..3 species IDs.`,
       );
@@ -2377,7 +2453,7 @@ function normalizeSimRunOptions(options?: SimRunOptions): SimRunOptions | undefi
       );
     }
     const len = rawStartingRelics.length;
-    if (len > 10_000) {
+    if (!isValidArrayLength(len) || len > 10_000) {
       throw new RangeError(
         `Invalid startingRelicIds: expected a dense array of relic ID strings.`,
       );
@@ -2901,8 +2977,8 @@ export function createBatchSimulationAccumulator(
       throw new RangeError('Invalid run.battles: expected an array.');
     }
     const battleCount = rawBattles.length;
-    if (battleCount > 10_000) {
-      throw new RangeError(`Invalid run.battles length: ${String(battleCount)}.`);
+    if (!isValidArrayLength(battleCount) || battleCount > 10_000) {
+      throw new RangeError(`Invalid run.battles length: ${safeFormatValue(battleCount)}.`);
     }
     let combatBattleCount = 0;
     for (let i = 0; i < battleCount; i += 1) {
@@ -2926,8 +3002,8 @@ export function createBatchSimulationAccumulator(
       throw new RangeError('Invalid run.startingSpeciesIds: expected an array.');
     }
     const startingSpeciesCount = rawStartingSpecies.length;
-    if (startingSpeciesCount > 1_000) {
-      throw new RangeError(`Invalid run.startingSpeciesIds length: ${String(startingSpeciesCount)}.`);
+    if (!isValidArrayLength(startingSpeciesCount) || startingSpeciesCount > 1_000) {
+      throw new RangeError(`Invalid run.startingSpeciesIds length: ${safeFormatValue(startingSpeciesCount)}.`);
     }
     const startingSpeciesIds: string[] = [];
     for (let i = 0; i < startingSpeciesCount; i += 1) {
@@ -2945,8 +3021,8 @@ export function createBatchSimulationAccumulator(
       throw new RangeError('Invalid run.acquiredRelicIds: expected an array.');
     }
     const acquiredRelicCount = rawAcquiredRelics.length;
-    if (acquiredRelicCount > 1_000) {
-      throw new RangeError(`Invalid run.acquiredRelicIds length: ${String(acquiredRelicCount)}.`);
+    if (!isValidArrayLength(acquiredRelicCount) || acquiredRelicCount > 1_000) {
+      throw new RangeError(`Invalid run.acquiredRelicIds length: ${safeFormatValue(acquiredRelicCount)}.`);
     }
     const acquiredRelicIds: string[] = [];
     for (let i = 0; i < acquiredRelicCount; i += 1) {
@@ -3262,6 +3338,9 @@ export function runBatchSimulation(
     throw new RangeError('seeds must be an array of safe integers.');
   }
   const seedLen = seeds.length;
+  if (!isValidArrayLength(seedLen)) {
+    throw new RangeError(`Invalid seeds length: ${safeFormatValue(seedLen)}.`);
+  }
   const normalizedSeeds: number[] = [];
   for (let i = 0; i < seedLen; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(seeds, i)) {
@@ -3486,7 +3565,64 @@ export function computeCanonicalFrameHash(frame: CanonicalBattleFrameBody): stri
   );
 }
 
-function snapshotCombatUnit(unit: CombatUnit): CanonicalUnitSnapshot {
+function resolveStrictRarityRank(rarity: Rarity): number {
+  if (rarity === 'boss') return 4;
+  if (rarity === 'rare') return 3;
+  if (rarity === 'uncommon') return 2;
+  return 1;
+}
+
+function selectStrictFullPartyReplacementSlot(
+  partyMembers: readonly CombatUnit[],
+  activeIndex: number,
+  target: CombatUnit,
+): number {
+  const firstFaintedIdx = partyMembers.findIndex((member) => !isAlive(member));
+  if (firstFaintedIdx !== -1) {
+    return firstFaintedIdx;
+  }
+  let weakestBenchIdx = -1;
+  let weakestRank = Number.MAX_SAFE_INTEGER;
+  let weakestHp = 1n;
+  let weakestMaxHp = 1n;
+  for (let idx = 0; idx < partyMembers.length; idx += 1) {
+    if (idx === activeIndex) {
+      continue;
+    }
+    const member = partyMembers[idx];
+    if (member === undefined) {
+      continue;
+    }
+    const rank = resolveStrictRarityRank(member.species.rarity);
+    const safeMaxHp = Math.max(1, Math.floor(member.maxHp));
+    const safeHp = Math.max(0, Math.floor(member.hp));
+    const hpBig = BigInt(safeHp);
+    const maxHpBig = BigInt(safeMaxHp);
+    const ratioCmp = weakestBenchIdx === -1 ? -1n : hpBig * weakestMaxHp - weakestHp * maxHpBig;
+    const isLowerPriority =
+      weakestBenchIdx === -1 ||
+      rank < weakestRank ||
+      (rank === weakestRank && ratioCmp < 0n) ||
+      (rank === weakestRank && ratioCmp === 0n && idx > weakestBenchIdx);
+    if (isLowerPriority) {
+      weakestBenchIdx = idx;
+      weakestRank = rank;
+      weakestHp = hpBig;
+      weakestMaxHp = maxHpBig;
+    }
+  }
+  if (weakestBenchIdx === -1) {
+    return -1;
+  }
+  const targetRank = resolveStrictRarityRank(target.species.rarity);
+  const alreadyOwned = partyMembers.some((member) => member.species.id === target.species.id);
+  if (targetRank > weakestRank || (targetRank === weakestRank && !alreadyOwned)) {
+    return weakestBenchIdx;
+  }
+  return -1;
+}
+
+function snapshotCombatUnit(unit: CombatUnit, battleEnemyEnrageStacks?: number): CanonicalUnitSnapshot {
   const isBondedEnemy = unit.side === 'enemy' && unit.bonded;
   return {
     speciesId: unit.species.id,
@@ -3500,7 +3636,7 @@ function snapshotCombatUnit(unit: CombatUnit): CanonicalUnitSnapshot {
     charge: unit.charge,
     weakness: unit.statuses.weakness,
     hostility: unit.hostility,
-    enrageStacks: unit.side === 'enemy' ? unit.bondFailCount : 0,
+    enrageStacks: unit.side === 'enemy' ? (battleEnemyEnrageStacks ?? unit.bondFailCount) : 0,
   };
 }
 
@@ -3524,7 +3660,7 @@ export function runStandaloneBattleTrace(
     throw new RangeError('runStandaloneBattleTrace requires starterSpeciesIds as an array of 1..3 species IDs.');
   }
   const starterCount = rawStarters.length;
-  if (starterCount === 0 || starterCount > 3) {
+  if (!isValidArrayLength(starterCount) || starterCount === 0 || starterCount > 3) {
     throw new RangeError('runStandaloneBattleTrace requires starterSpeciesIds as an array of 1..3 species IDs.');
   }
   const starterSpeciesIds: string[] = [];
@@ -3565,7 +3701,7 @@ export function runStandaloneBattleTrace(
     throw new RangeError('Invalid config.actions: expected a dense array of action objects.');
   }
   const actionCount = rawActions.length;
-  if (actionCount > 10_000) {
+  if (!isValidArrayLength(actionCount) || actionCount > 10_000) {
     throw new RangeError('Invalid config.actions: expected a dense array of action objects.');
   }
   const actions: StandaloneBattleTraceConfig['actions'][number][] = [];
@@ -3709,20 +3845,26 @@ export function runStandaloneBattleTrace(
     newlyAppliedCooldowns: new Map<CombatUnit, Set<string>>(),
   };
 
-  if (mode === 'raw_encounter') {
-    const activeStart = getActivePlayer(ctx);
-    if (activeStart !== undefined) {
-      triggerPassiveSkills(ctx, activeStart, 'on_enter', ctx.enemies[0], 0);
-      for (const enemy of ctx.enemies) {
-        triggerPassiveSkills(ctx, enemy, 'on_enter', activeStart, 0);
+  // Mirror src/sim/index.ts:5360-5395: both raw_encounter and normalized_entry trigger battle-start on_enter passives at Frame 0
+  const activeStart = getActivePlayer(ctx);
+  if (activeStart !== undefined) {
+    triggerPassiveSkills(ctx, activeStart, 'on_enter', ctx.enemies.find(isAlive), 0);
+    syncEnemyRowsInPlace(ctx);
+    getActivePlayer(ctx);
+    for (const enemy of ctx.enemies) {
+      if (!isAlive(enemy) || !ctx.playerSquad.some(isAlive)) {
+        continue;
       }
+      triggerPassiveSkills(ctx, enemy, 'on_enter', getActivePlayer(ctx), 0);
       syncEnemyRowsInPlace(ctx);
+      getActivePlayer(ctx);
     }
   }
 
   let turn = 1;
   let pactAttempts = 0;
   let floorHostility = 0;
+  let enemyEnrageStacks = 0;
 
   const resolvePhase = (): 'battle' | 'explore' | 'gameover' => {
     if (!ctx.playerSquad.some(isAlive)) {
@@ -3769,8 +3911,8 @@ export function runStandaloneBattleTrace(
       enemyAdvantageHits: ctx.enemyAdvantageHits,
       pactChanceBp,
       pactConditionMet,
-      party: ctx.playerSquad.map(snapshotCombatUnit),
-      enemies: ctx.enemies.map(snapshotCombatUnit),
+      party: ctx.playerSquad.map((u) => snapshotCombatUnit(u)),
+      enemies: ctx.enemies.map((u) => snapshotCombatUnit(u, enemyEnrageStacks)),
     };
 
     return {
@@ -3808,7 +3950,11 @@ export function runStandaloneBattleTrace(
         if (currentActive === undefined) {
           break;
         }
-        const chosenSkill = chooseBestActiveSkill(ctx, enemy, [currentActive]);
+        const livingPlayers = [
+          currentActive,
+          ...ctx.playerSquad.filter((u) => u !== currentActive && isAlive(u)),
+        ];
+        const chosenSkill = chooseBestActiveSkill(ctx, enemy, livingPlayers);
         if (chosenSkill !== undefined) {
           executeSkill(ctx, enemy, chosenSkill, 0);
         }
@@ -4007,10 +4153,15 @@ export function runStandaloneBattleTrace(
               target.bonded = true;
               ctx.bondSuccesses += 1;
               ctx.bondedSpecies.push(target.species);
-              // Mirror src/sim createRecruitedCreature when party has room (< 3)
-              if (ctx.playerSquad.length < 3) {
-                const recruited = createPlayerUnit(ctx.playerSquad.length, target.species, [], skillMap, 0);
-                recruited.row = 'back';
+              // Mirror src/sim createRecruitedCreature (floor > 1 growth +3 maxHp / +1 atk / +1 def per level)
+              // + selectFullPartyReplacementSlot (src/sim/battle/combat.ts:110-112, 975-1038, 1166-1190, 2799-2837)
+              const createRecruited = (slotIdx: number): CombatUnit => {
+                const gainedLevels = Math.max(0, ctx.floor - 1);
+                const recruited = createPlayerUnit(slotIdx, target.species, [], skillMap, 0);
+                recruited.maxHp += gainedLevels * 3;
+                recruited.baseAtk += gainedLevels * 1;
+                recruited.baseDef += gainedLevels * 1;
+                recruited.row = slotIdx === ctx.activePlayerIndex ? 'front' : 'back';
                 recruited.hp = Math.max(
                   1,
                   Math.min(recruited.maxHp, Math.max(Math.floor(recruited.maxHp / 2), target.hp)),
@@ -4018,12 +4169,28 @@ export function runStandaloneBattleTrace(
                 recruited.shield = 0;
                 recruited.charge = 1;
                 recruited.hostility = 0;
-                ctx.playerSquad.push(recruited);
+                return recruited;
+              };
+              if (ctx.playerSquad.length < 3) {
+                ctx.playerSquad.push(createRecruited(ctx.playerSquad.length));
+              } else {
+                const replaceIdx = selectStrictFullPartyReplacementSlot(
+                  ctx.playerSquad,
+                  ctx.activePlayerIndex,
+                  target,
+                );
+                if (replaceIdx >= 0 && replaceIdx < ctx.playerSquad.length) {
+                  ctx.playerSquad[replaceIdx] = createRecruited(replaceIdx);
+                  for (const [idx, member] of ctx.playerSquad.entries()) {
+                    member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+                  }
+                }
               }
               syncEnemyRowsInPlace(ctx);
             } else {
               // Mirror src/sim/battle/combat.ts:2861-2878 failed pact enrage & floorHostility delta
               target.bondFailCount += 1;
+              enemyEnrageStacks += 1;
               target.baseAtk = Math.max(
                 target.baseAtk + 2,
                 Math.floor((target.baseAtk * 12500) / 10000),
@@ -4250,7 +4417,7 @@ function snapshotValidSimCliArgs(args: unknown): readonly string[] {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
   const len = args.length;
-  if (len > 1024) {
+  if (!isValidArrayLength(len) || len > 1024) {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
   const out: string[] = [];
