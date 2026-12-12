@@ -1390,7 +1390,17 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     const closeFocusSpy = vi.spyOn(closeBtn, 'focus');
     modal.update(summary, { isPreview: false, canCopySaveDiagnostic: false });
     expect(diagBtn.disabled).toBe(true);
-    expect(closeFocusSpy).toHaveBeenCalled();
+    expect(closeFocusSpy).toHaveBeenCalledTimes(1);
+
+    // [Audit R2 #3] Detached closeBtn (isConnected === false) MUST NOT be focused on disable fallback
+    modal.update(summary, { isPreview: false, canCopySaveDiagnostic: true });
+    expect(diagBtn.disabled).toBe(false);
+    doc.activeElement = diagBtn;
+    Object.defineProperty(closeBtn, 'isConnected', { value: false, configurable: true });
+    modal.update(summary, { isPreview: false, canCopySaveDiagnostic: false });
+    expect(diagBtn.disabled).toBe(true);
+    expect(closeFocusSpy).toHaveBeenCalledTimes(1);
+    delete (closeBtn as unknown as Record<string, unknown>)['isConnected'];
 
     const callsBeforeDisabledClick = onCopySaveDiagnostic.mock.calls.length;
     diagBtn.click();

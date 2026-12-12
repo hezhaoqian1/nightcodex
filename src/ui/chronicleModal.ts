@@ -653,7 +653,12 @@ export function mountChronicleModal(
     if (wasFocused && (startSeedRunBtn.hidden || startSeedRunBtn.disabled)) {
       const fallback =
         !verifyReplayBtn.hidden && !verifyReplayBtn.disabled ? verifyReplayBtn : closeBtn;
-      fallback.focus?.();
+      if (
+        (fallback.isConnected === undefined || fallback.isConnected) &&
+        typeof fallback.focus === 'function'
+      ) {
+        fallback.focus();
+      }
     }
   };
 
@@ -733,7 +738,12 @@ export function mountChronicleModal(
     copyDiagBtn.title = copyDiagTitle;
     copyDiagBtn.setAttribute('aria-label', copyDiagTitle);
     if (diagWasFocused && (copyDiagBtn.hidden || copyDiagBtn.disabled)) {
-      closeBtn.focus?.();
+      if (
+        (closeBtn.isConnected === undefined || closeBtn.isConnected) &&
+        typeof closeBtn.focus === 'function'
+      ) {
+        closeBtn.focus();
+      }
     }
 
     const exportReplayTitle = isPreview

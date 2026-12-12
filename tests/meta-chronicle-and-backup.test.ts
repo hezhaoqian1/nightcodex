@@ -1090,6 +1090,40 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
         expect(inspectedAffixUpgrade.isDowngradeVsCurrent).toBe(false);
       }
     }
+
+    // 5f. [Audit R2 #2] Dropping a seen/discovered species (seenCount > 0, pactedCount === 0) -> downgrade!
+    const metaSeenOnly: MetaProgress = {
+      ...starterMeta,
+      codex: {
+        ...starterMeta.codex,
+        entries: {
+          [sp0]: {
+            speciesId: sp0,
+            seenCount: 2,
+            pactedCount: 0,
+            discoveredAffixes: [],
+          },
+        },
+      },
+    };
+    const inspectedSeenDrop = inspectMetaBackupCode(starterCodeRes.code, metaSeenOnly, {
+      content: CONTENT_PACK,
+    });
+    expect(inspectedSeenDrop.ok).toBe(true);
+    if (inspectedSeenDrop.ok) {
+      expect(inspectedSeenDrop.isDowngradeVsCurrent).toBe(true);
+    }
+    const codeSeenOnly = exportMetaBackupCode(metaSeenOnly, { content: CONTENT_PACK });
+    expect(codeSeenOnly.ok).toBe(true);
+    if (codeSeenOnly.ok) {
+      const inspectedSeenUpgrade = inspectMetaBackupCode(codeSeenOnly.code, starterMeta, {
+        content: CONTENT_PACK,
+      });
+      expect(inspectedSeenUpgrade.ok).toBe(true);
+      if (inspectedSeenUpgrade.ok) {
+        expect(inspectedSeenUpgrade.isDowngradeVsCurrent).toBe(false);
+      }
+    }
   });
 });
 

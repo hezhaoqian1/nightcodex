@@ -2444,6 +2444,24 @@ function hasMissingBoundSpecies(
   return false;
 }
 
+function hasMissingSeenSpecies(
+  currentCodex: CodexSnapshot,
+  incomingCodex: CodexSnapshot,
+): boolean {
+  const keys = Object.keys(currentCodex.entries);
+  for (let i = 0; i < keys.length; i += 1) {
+    const speciesId = keys[i]!;
+    const currentEntry = currentCodex.entries[speciesId];
+    if (currentEntry !== undefined && currentEntry.seenCount > 0) {
+      const incomingEntry = incomingCodex.entries[speciesId];
+      if (incomingEntry === undefined || incomingEntry.seenCount <= 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function hasMissingDiscoveredAffixes(
   currentCodex: CodexSnapshot,
   incomingCodex: CodexSnapshot,
@@ -2544,6 +2562,7 @@ export function inspectMetaBackupCode(
       ) ||
       hasMissingIdFromSet(normalizedCurrent.unlockedRuleIds, decoded.meta.unlockedRuleIds) ||
       hasMissingBoundSpecies(normalizedCurrent.codex, decoded.meta.codex) ||
+      hasMissingSeenSpecies(normalizedCurrent.codex, decoded.meta.codex) ||
       hasMissingDiscoveredAffixes(normalizedCurrent.codex, decoded.meta.codex) ||
       hasMissingClearedDifficulty(
         normalizedCurrent.difficultyRecords,

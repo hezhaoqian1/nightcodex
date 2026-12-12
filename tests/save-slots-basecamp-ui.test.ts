@@ -1473,6 +1473,27 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
       getItemSpy.mockRestore();
       expect(view.saveSlots).toBeDefined();
       expect(view.saveStorageUsage).toBeDefined();
+
+      // [Audit R2 #1] Cold Chronicle usage lookup followed by Base Camp view MUST ALSO stay single-pass (<= 19 reads total)
+      const privChronicle = scene as unknown as {
+        cachedBaseCampSaveSlots: readonly SaveSlotSummary[] | null;
+        cachedBaseCampStorageUsage: SaveStorageUsageReport | null;
+        getChronicleSlotUsageOptions: () => {
+          readonly activeSaveSlotId?: SaveSlotId;
+          readonly activeSlotStorageChars?: number;
+        };
+        buildCurrentBaseCampView: () => BaseCampView;
+      };
+      privChronicle.cachedBaseCampSaveSlots = null;
+      privChronicle.cachedBaseCampStorageUsage = null;
+      const coldChronicleThenBaseCampSpy = vi.spyOn(activeEnv.storage, 'getItem');
+      const usageOpts = privChronicle.getChronicleSlotUsageOptions();
+      expect(usageOpts.activeSaveSlotId).toBe(0);
+      expect(usageOpts.activeSlotStorageChars).toBeGreaterThan(0);
+      privChronicle.buildCurrentBaseCampView();
+      expect(coldChronicleThenBaseCampSpy.mock.calls.length).toBeGreaterThan(0);
+      expect(coldChronicleThenBaseCampSpy.mock.calls.length).toBeLessThanOrEqual(19);
+      coldChronicleThenBaseCampSpy.mockRestore();
     } finally {
       scene.dispose();
     }

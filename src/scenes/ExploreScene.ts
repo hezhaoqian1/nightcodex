@@ -10946,7 +10946,13 @@ export class ExploreScene extends Phaser.Scene {
     if (this.cachedBaseCampStorageUsage === null) {
       const rawStorage = resolveDefaultStorage();
       if (rawStorage !== null) {
-        this.cachedBaseCampStorageUsage = measureSaveSlotStorageUsage(rawStorage);
+        if (this.cachedBaseCampSaveSlots === null) {
+          const snapshot = inspectSaveSlotsWithUsage(rawStorage, { content: CONTENT_PACK });
+          this.cachedBaseCampSaveSlots = snapshot.slots;
+          this.cachedBaseCampStorageUsage = snapshot.usage;
+        } else {
+          this.cachedBaseCampStorageUsage = measureSaveSlotStorageUsage(rawStorage);
+        }
       }
     }
     const report = this.cachedBaseCampStorageUsage;
