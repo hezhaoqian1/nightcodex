@@ -2341,6 +2341,25 @@ function traceBossCrownShape(
 
   if (clan === 'echo') {
     // Hanging-Chime Bell Crown (悬磬鸣钟冠): arched bell dome + bilateral upturned chime-horns + clapper
+    if (isTiny) {
+      // Slightly fuller bell dome & skirt at <= 40px so bright golden bell core stays luminous inside dark outline
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.88);
+      safeQuadTo(ctx, s * 0.74, -s * 0.88, s * 0.86, -s * 0.16);
+      safeQuadTo(ctx, s * 1.22, -s * 0.24, s * 1.5, -s * 0.56);
+      safeQuadTo(ctx, s * 1.42, s * 0.16, s * 1.1, s * 0.44);
+      ctx.lineTo(s * 0.46, s * 0.44);
+      ctx.lineTo(s * 0.32, s * 0.62);
+      ctx.lineTo(0, s * 0.78);
+      ctx.lineTo(-s * 0.32, s * 0.62);
+      ctx.lineTo(-s * 0.46, s * 0.44);
+      ctx.lineTo(-s * 1.1, s * 0.44);
+      safeQuadTo(ctx, -s * 1.42, s * 0.16, -s * 1.5, -s * 0.56);
+      safeQuadTo(ctx, -s * 1.22, -s * 0.24, -s * 0.86, -s * 0.16);
+      safeQuadTo(ctx, -s * 0.74, -s * 0.88, 0, -s * 0.88);
+      ctx.closePath();
+      return;
+    }
     ctx.beginPath();
     ctx.moveTo(0, -s * 0.88);
     safeQuadTo(ctx, s * 0.62, -s * 0.88, s * 0.78, -s * 0.2);
@@ -2360,6 +2379,22 @@ function traceBossCrownShape(
   }
 
   // ember: Three-Pointed Imperial Brazier Crown (三尖御炉冠)
+  if (isTiny) {
+    // Slightly fuller central spire & brazier basin at <= 40px so golden crown heart stays gleaming at 22px
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.9);
+    ctx.lineTo(s * 0.66, -s * 0.24);
+    ctx.lineTo(s * 1.5, -s * 0.46);
+    ctx.lineTo(s * 1.2, s * 0.44);
+    ctx.lineTo(s * 0.58, s * 0.44);
+    ctx.lineTo(0, s * 0.78);
+    ctx.lineTo(-s * 0.58, s * 0.44);
+    ctx.lineTo(-s * 1.2, s * 0.44);
+    ctx.lineTo(-s * 1.5, -s * 0.46);
+    ctx.lineTo(-s * 0.66, -s * 0.24);
+    ctx.closePath();
+    return;
+  }
   ctx.beginPath();
   ctx.moveTo(0, -s * 0.9);
   ctx.lineTo(s * 0.58, -s * 0.14);
@@ -2377,7 +2412,7 @@ function traceBossCrownShape(
 function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass: RenderPass): void {
   if (!m.isBoss) return;
 
-  const crownY = -m.r * (m.isTiny ? 0.88 : 0.9) + m.breathY * 0.35;
+  const crownY = -m.r * (m.isTiny ? 0.83 : 0.9) + m.breathY * 0.35;
   const s = m.r * 0.12;
   const prevLineJoin = safeReadLineJoin(ctx);
   const prevMiterLimit = m.clan === 'seal' ? safeReadMiterLimit(ctx) : null;
@@ -2430,7 +2465,7 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
     ctx.fillStyle = PALETTE.amberPrimary;
     ctx.fill();
     ctx.strokeStyle = PALETTE.inkDeep;
-    ctx.lineWidth = m.isTiny && m.clan === 'corrode' ? 0.72 : Math.max(1.0, m.fineStroke);
+    ctx.lineWidth = m.isTiny ? 0.72 : Math.max(1.0, m.fineStroke);
     ctx.stroke();
 
     if (m.clan === 'corrode') {
@@ -2443,7 +2478,13 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
       traceChamferedRect(ctx, 0, -s * 0.06, s * 0.42, s * 0.34, s * 0.12);
     } else if (m.clan === 'echo') {
       ctx.beginPath();
-      ctx.arc(0, -s * 0.14, s * 0.32, 0, TWO_PI);
+      if (m.isTiny) {
+        ctx.arc(0, -s * 0.1, s * 0.44, 0, TWO_PI);
+      } else {
+        ctx.arc(0, -s * 0.14, s * 0.32, 0, TWO_PI);
+      }
+    } else if (m.isTiny) {
+      traceDiamond(ctx, 0, s * 0.04, s * 0.54, s * 0.52);
     } else {
       traceDiamond(ctx, 0, 0, s * 0.44, s * 0.5);
     }
