@@ -3503,7 +3503,15 @@ const MAX_BACK_FOE_MINI_LAYOUT_CACHE = 8;
 const MAX_STAGE_TEXT_WIDTH_CACHE = 256;
 const RAIL_CACHE_PAD = 4;
 const ENEMY_PLATE_CACHE_PAD = 4;
+const PLINTH_CACHE_PAD = 4;
+const MAX_BATTLE_PLINTH_SPRITE_CACHE = 16;
 const BATTLE_PLATE_CACHE_SEP = '\u001f';
+
+interface CachedBattlePlinthSprite {
+  readonly canvas: HTMLCanvasElement;
+  readonly anchorX: number;
+  readonly anchorY: number;
+}
 
 function setOffscreenCtxFontSafe(ctx: CanvasRenderingContext2D, font: string): void {
   try {
@@ -3738,41 +3746,44 @@ function drawOctagonalPlinth(
   const chamferY = ry * 0.56;
 
   ctx.save();
-  // Ground shadow
-  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.08, 1.12, 6);
-  ctx.fillStyle = PLINTH_SHADOW_FILL;
-  ctx.fill();
-
-  // Carved stone base thickness
-  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 4);
-  ctx.fillStyle = PALETTE.inkDeep;
-  ctx.fill();
-
-  // Top face
-  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 0);
-  ctx.fillStyle = isFront ? PLINTH_TOP_FILL_FRONT : PLINTH_TOP_FILL_BACK;
-  ctx.fill();
-  ctx.strokeStyle = isFront ? ALLY_PLINTH_STROKE_FRONT : ALLY_PLINTH_STROKE_BACK;
-  ctx.lineWidth = isFront ? 2 : 1.4;
-  ctx.stroke();
-
-  // Inner carved jade ring
-  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 0.76, 0.74, 0);
-  ctx.strokeStyle = isFront ? ALLY_PLINTH_INNER_FRONT : ALLY_PLINTH_INNER_BACK;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  // Subtle ally chevron marker on front rim for shape redundancy
-  if (isFront) {
-    ctx.fillStyle = ALLY_PLINTH_CHEVRON_FILL;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy + ry - 2);
-    ctx.lineTo(cx + 6, cy + ry - 8);
-    ctx.lineTo(cx - 6, cy + ry - 8);
-    ctx.closePath();
+  try {
+    // Ground shadow
+    traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.08, 1.12, 6);
+    ctx.fillStyle = PLINTH_SHADOW_FILL;
     ctx.fill();
+
+    // Carved stone base thickness
+    traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 4);
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fill();
+
+    // Top face
+    traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 0);
+    ctx.fillStyle = isFront ? PLINTH_TOP_FILL_FRONT : PLINTH_TOP_FILL_BACK;
+    ctx.fill();
+    ctx.strokeStyle = isFront ? ALLY_PLINTH_STROKE_FRONT : ALLY_PLINTH_STROKE_BACK;
+    ctx.lineWidth = isFront ? 2 : 1.4;
+    ctx.stroke();
+
+    // Inner carved jade ring
+    traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 0.76, 0.74, 0);
+    ctx.strokeStyle = isFront ? ALLY_PLINTH_INNER_FRONT : ALLY_PLINTH_INNER_BACK;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Subtle ally chevron marker on front rim for shape redundancy
+    if (isFront) {
+      ctx.fillStyle = ALLY_PLINTH_CHEVRON_FILL;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + ry - 2);
+      ctx.lineTo(cx + 6, cy + ry - 8);
+      ctx.lineTo(cx - 6, cy + ry - 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } finally {
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function traceDiamond(
@@ -3806,46 +3817,49 @@ function drawDiamondPlinth(
   isBoss: boolean,
 ): void {
   ctx.save();
-  // Ground shadow
-  traceDiamond(ctx, cx, cy, rx, ry, 1.1, 1.14, 6);
-  ctx.fillStyle = PLINTH_SHADOW_FILL;
-  ctx.fill();
+  try {
+    // Ground shadow
+    traceDiamond(ctx, cx, cy, rx, ry, 1.1, 1.14, 6);
+    ctx.fillStyle = PLINTH_SHADOW_FILL;
+    ctx.fill();
 
-  // Boss aura ring
-  if (isBoss) {
-    traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
-    ctx.strokeStyle = FOE_PLINTH_BOSS_AURA_STROKE;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash(DASH_RETICLE_WIDE);
+    // Boss aura ring
+    if (isBoss) {
+      traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
+      ctx.strokeStyle = FOE_PLINTH_BOSS_AURA_STROKE;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash(DASH_RETICLE_WIDE);
+      ctx.stroke();
+      ctx.setLineDash(DASH_EMPTY);
+    }
+
+    // Stone base thickness
+    traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 4);
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fill();
+
+    // Top face
+    traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 0);
+    ctx.fillStyle = isFront ? PLINTH_TOP_FILL_FRONT : PLINTH_TOP_FILL_BACK;
+    ctx.fill();
+    ctx.strokeStyle = isBoss
+      ? isFront
+        ? FOE_PLINTH_BOSS_STROKE_FRONT
+        : FOE_PLINTH_BOSS_STROKE_BACK
+      : isFront
+        ? FOE_PLINTH_STROKE_FRONT
+        : FOE_PLINTH_STROKE_BACK;
+    ctx.lineWidth = isFront ? 2 : 1.4;
     ctx.stroke();
-    ctx.setLineDash(DASH_EMPTY);
+
+    // Inner carved facet
+    traceDiamond(ctx, cx, cy, rx, ry, 0.72, 0.7, 0);
+    ctx.strokeStyle = isFront ? FOE_PLINTH_INNER_FRONT : FOE_PLINTH_INNER_BACK;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  } finally {
+    ctx.restore();
   }
-
-  // Stone base thickness
-  traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 4);
-  ctx.fillStyle = PALETTE.inkDeep;
-  ctx.fill();
-
-  // Top face
-  traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 0);
-  ctx.fillStyle = isFront ? PLINTH_TOP_FILL_FRONT : PLINTH_TOP_FILL_BACK;
-  ctx.fill();
-  ctx.strokeStyle = isBoss
-    ? isFront
-      ? FOE_PLINTH_BOSS_STROKE_FRONT
-      : FOE_PLINTH_BOSS_STROKE_BACK
-    : isFront
-      ? FOE_PLINTH_STROKE_FRONT
-      : FOE_PLINTH_STROKE_BACK;
-  ctx.lineWidth = isFront ? 2 : 1.4;
-  ctx.stroke();
-
-  // Inner carved facet
-  traceDiamond(ctx, cx, cy, rx, ry, 0.72, 0.7, 0);
-  ctx.strokeStyle = isFront ? FOE_PLINTH_INNER_FRONT : FOE_PLINTH_INNER_BACK;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.restore();
 }
 
 function drawCuePill(
@@ -5107,6 +5121,7 @@ export class ExploreScene extends Phaser.Scene {
   private enemyStatusPlateKey = '';
   private enemyStatusPlateDrawX = 0;
   private enemyStatusPlateDrawY = 0;
+  private readonly battlePlinthSpriteCache = new Map<string, CachedBattlePlinthSprite>();
 
   private elapsedSec = 0;
   private frameAccumSec = 0;
@@ -18617,7 +18632,7 @@ export class ExploreScene extends Phaser.Scene {
     for (let i = 0; i < allies.length; i += 1) {
       const entry = allies[i];
       if (entry && !entry.isFront) {
-        this.drawBattleUnitWithPedestal(ctx, entry, entrance);
+        this.drawBattleUnitWithPedestal(ctx, entry, entrance, isWarmup);
         if (
           allowBackAllyHover &&
           this.hoveredBackAllyPartyIndex !== null &&
@@ -18650,7 +18665,7 @@ export class ExploreScene extends Phaser.Scene {
         backSnipeTargetIdx !== null &&
         entry.slotIndex === backSnipeTargetIdx &&
         entry.unit.hp > 0;
-      this.drawBattleUnitWithPedestal(ctx, entry, entrance);
+      this.drawBattleUnitWithPedestal(ctx, entry, entrance, isWarmup);
       if (isTargeted) {
         if (entrance !== null) {
           ctx.save();
@@ -18675,7 +18690,7 @@ export class ExploreScene extends Phaser.Scene {
     for (let i = 0; i < allies.length; i += 1) {
       const entry = allies[i];
       if (entry && entry.isFront) {
-        this.drawBattleUnitWithPedestal(ctx, entry, entrance);
+        this.drawBattleUnitWithPedestal(ctx, entry, entrance, isWarmup);
       }
     }
     for (let i = 0; i < foes.length; i += 1) {
@@ -18687,7 +18702,7 @@ export class ExploreScene extends Phaser.Scene {
         selectedTargetIdx >= 0 &&
         entry.slotIndex === selectedTargetIdx &&
         entry.unit.hp > 0;
-      this.drawBattleUnitWithPedestal(ctx, entry, entrance);
+      this.drawBattleUnitWithPedestal(ctx, entry, entrance, isWarmup);
       if (isTargeted) {
         if (entrance !== null) {
           ctx.save();
@@ -19597,25 +19612,167 @@ export class ExploreScene extends Phaser.Scene {
     return visual;
   }
 
+  private drawBattlePlinth(
+    ctx: CanvasRenderingContext2D,
+    kind: 'oct' | 'dia',
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    isFront: boolean,
+    isBoss: boolean,
+    isWarmup: boolean,
+  ): void {
+    const canCache =
+      !isWarmup &&
+      ctx === this.stageCtx &&
+      this.battlePlinthSpriteCache instanceof Map &&
+      typeof document !== 'undefined' &&
+      document !== null &&
+      typeof document.createElement === 'function' &&
+      typeof ctx.drawImage === 'function' &&
+      Number.isFinite(cx) &&
+      Number.isFinite(cy) &&
+      Number.isFinite(rx) &&
+      Number.isFinite(ry) &&
+      rx > 0 &&
+      ry > 0;
+
+    if (canCache) {
+      const bossFlag = kind === 'dia' && isBoss ? 1 : 0;
+      const cacheKey = `${kind}|${rx}|${ry}|${isFront ? 1 : 0}|${bossFlag}`;
+      let cached = this.battlePlinthSpriteCache.get(cacheKey);
+      if (cached !== undefined && (cached.canvas.width <= 0 || cached.canvas.height <= 0)) {
+        this.battlePlinthSpriteCache.delete(cacheKey);
+        safeZeroCanvas(cached.canvas);
+        cached = undefined;
+      }
+      if (cached === undefined) {
+        let anchorX: number;
+        let anchorY: number;
+        let backingW: number;
+        let backingH: number;
+        if (kind === 'oct') {
+          anchorX = Math.ceil(Math.max(rx * 1.08, 6)) + PLINTH_CACHE_PAD;
+          anchorY = Math.ceil(Math.max(ry * 1.12, 8)) + PLINTH_CACHE_PAD;
+          backingW = anchorX * 2;
+          backingH = anchorY + Math.ceil(ry * 1.12 + 6) + PLINTH_CACHE_PAD;
+        } else {
+          const hypot = Math.hypot(rx, ry);
+          const strokeHalf = isFront ? 1 : 0.7;
+          const xMiter = Math.min(10 * strokeHalf, (strokeHalf * hypot) / Math.max(1e-3, ry));
+          const yMiter = Math.min(10 * strokeHalf, (strokeHalf * hypot) / Math.max(1e-3, rx));
+          const bossXMiter = isBoss ? Math.min(7.5, (0.75 * hypot) / Math.max(1e-3, ry)) : 0;
+          const bossYMiter = isBoss ? Math.min(7.5, (0.75 * hypot) / Math.max(1e-3, rx)) : 0;
+          const maxX = Math.max(rx * 1.1, rx + xMiter, isBoss ? rx * 1.16 + bossXMiter : 0);
+          const maxTopY = Math.max(
+            ry + yMiter,
+            ry * 1.14 - 6,
+            isBoss ? ry * 1.18 + bossYMiter : 0,
+          );
+          const maxBotY = Math.max(
+            ry * 1.14 + 6,
+            ry + yMiter,
+            isBoss ? ry * 1.18 + bossYMiter : 0,
+          );
+          anchorX = Math.ceil(maxX) + PLINTH_CACHE_PAD;
+          anchorY = Math.ceil(maxTopY) + PLINTH_CACHE_PAD;
+          backingW = anchorX * 2;
+          backingH = anchorY + Math.ceil(maxBotY) + PLINTH_CACHE_PAD;
+        }
+        if (
+          Number.isFinite(backingW) &&
+          Number.isFinite(backingH) &&
+          backingW > 0 &&
+          backingH > 0 &&
+          backingW <= 2048 &&
+          backingH <= 2048
+        ) {
+          let canvas: HTMLCanvasElement | null = null;
+          try {
+            const created = document.createElement('canvas');
+            if (created !== null && created !== undefined) {
+              canvas = created;
+              canvas.width = backingW;
+              canvas.height = backingH;
+              const bakeCtx =
+                typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
+              if (bakeCtx !== null) {
+                if (kind === 'oct') {
+                  drawOctagonalPlinth(bakeCtx, anchorX, anchorY, rx, ry, isFront);
+                } else {
+                  drawDiamondPlinth(bakeCtx, anchorX, anchorY, rx, ry, isFront, isBoss);
+                }
+                if (canvas.width > 0 && canvas.height > 0) {
+                  while (this.battlePlinthSpriteCache.size >= MAX_BATTLE_PLINTH_SPRITE_CACHE) {
+                    const oldest = this.battlePlinthSpriteCache.entries().next();
+                    if (oldest.done) {
+                      break;
+                    }
+                    const [oldKey, oldEntry] = oldest.value;
+                    this.battlePlinthSpriteCache.delete(oldKey);
+                    safeZeroCanvas(oldEntry.canvas);
+                  }
+                  cached = { canvas, anchorX, anchorY };
+                  this.battlePlinthSpriteCache.set(cacheKey, cached);
+                } else {
+                  safeZeroCanvas(canvas);
+                }
+              } else {
+                safeZeroCanvas(canvas);
+              }
+            }
+          } catch {
+            safeZeroCanvas(canvas);
+            cached = undefined;
+          }
+        }
+      }
+      if (cached !== undefined && cached.canvas.width > 0 && cached.canvas.height > 0) {
+        ctx.drawImage(cached.canvas, cx - cached.anchorX, cy - cached.anchorY);
+        return;
+      }
+    }
+
+    if (kind === 'oct') {
+      drawOctagonalPlinth(ctx, cx, cy, rx, ry, isFront);
+    } else {
+      drawDiamondPlinth(ctx, cx, cy, rx, ry, isFront, isBoss);
+    }
+  }
+
   private drawBattleUnitWithPedestal(
     ctx: CanvasRenderingContext2D,
     entry: PositionedBattleUnit,
     entrance: BattleEntranceSnapshot | null = null,
+    isWarmup = false,
   ): void {
     const { unit, pos, size, isFront } = entry;
     const plinthY = pos.y + size * 0.37;
 
     if (unit.side === 'ally') {
-      drawOctagonalPlinth(ctx, pos.x, plinthY, size * 0.56, size * 0.19, isFront);
-    } else {
-      drawDiamondPlinth(
+      this.drawBattlePlinth(
         ctx,
+        'oct',
+        pos.x,
+        plinthY,
+        size * 0.56,
+        size * 0.19,
+        isFront,
+        false,
+        isWarmup,
+      );
+    } else {
+      this.drawBattlePlinth(
+        ctx,
+        'dia',
         pos.x,
         plinthY,
         size * 0.62,
         size * 0.21,
         isFront,
         unit.isBoss,
+        isWarmup,
       );
     }
 
@@ -19653,10 +19810,13 @@ export class ExploreScene extends Phaser.Scene {
       renderAlpha > 0.05 &&
       !isBoundDissolved &&
       hasVisibleStatusAura(unit);
+    const isUnitAlpha = Math.abs(renderAlpha - 1) <= 1e-4;
+    const drawX = pos.x + renderOffsetX;
+    const drawY = pos.y + renderOffsetY;
 
     if (drawStatusAuras) {
-      SCRATCH_STATUS_AURA_UNDERLAY.x = pos.x + renderOffsetX;
-      SCRATCH_STATUS_AURA_UNDERLAY.y = pos.y + renderOffsetY;
+      SCRATCH_STATUS_AURA_UNDERLAY.x = drawX;
+      SCRATCH_STATUS_AURA_UNDERLAY.y = drawY;
       SCRATCH_STATUS_AURA_UNDERLAY.plinthX = pos.x + entranceOffsetX;
       SCRATCH_STATUS_AURA_UNDERLAY.plinthY = plinthY;
       SCRATCH_STATUS_AURA_UNDERLAY.size = size;
@@ -19669,41 +19829,72 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_UNDERLAY.animTimeSec = animTimeSec;
       SCRATCH_STATUS_AURA_UNDERLAY.reducedMotion = this.reducedMotion;
       SCRATCH_STATUS_AURA_UNDERLAY.reducedStimulus = this.reducedStimulus;
+      if (isUnitAlpha) {
+        try {
+          drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_UNDERLAY);
+        } finally {
+          SCRATCH_STATUS_AURA_UNDERLAY.statuses = undefined;
+          SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
+        }
+      } else {
+        ctx.save();
+        try {
+          ctx.globalAlpha *= renderAlpha;
+          drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_UNDERLAY);
+        } finally {
+          SCRATCH_STATUS_AURA_UNDERLAY.statuses = undefined;
+          SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
+          ctx.restore();
+        }
+      }
+    }
+
+    const isUnitScale =
+      Math.abs(renderScaleX - 1) <= 1e-4 && Math.abs(renderScaleY - 1) <= 1e-4;
+    if (isUnitAlpha && isUnitScale) {
+      drawCreatureScratch(
+        ctx,
+        unit.speciesId,
+        unit.clan,
+        unit.element,
+        getCachedAffixIds(unit.affixes),
+        unit.isBoss,
+        unit.side === 'ally' ? 'right' : 'left',
+        tf.hitFlash,
+        drawX,
+        drawY,
+        size,
+        animTimeSec,
+      );
+    } else {
       ctx.save();
       try {
         ctx.globalAlpha *= renderAlpha;
-        drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_UNDERLAY);
+        ctx.translate(drawX, drawY);
+        ctx.scale(renderScaleX, renderScaleY);
+
+        drawCreatureScratch(
+          ctx,
+          unit.speciesId,
+          unit.clan,
+          unit.element,
+          getCachedAffixIds(unit.affixes),
+          unit.isBoss,
+          unit.side === 'ally' ? 'right' : 'left',
+          tf.hitFlash,
+          0,
+          0,
+          size,
+          animTimeSec,
+        );
       } finally {
-        SCRATCH_STATUS_AURA_UNDERLAY.statuses = undefined;
-        SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
         ctx.restore();
       }
     }
 
-    ctx.save();
-    ctx.globalAlpha *= renderAlpha;
-    ctx.translate(pos.x + renderOffsetX, pos.y + renderOffsetY);
-    ctx.scale(renderScaleX, renderScaleY);
-
-    drawCreatureScratch(
-      ctx,
-      unit.speciesId,
-      unit.clan,
-      unit.element,
-      getCachedAffixIds(unit.affixes),
-      unit.isBoss,
-      unit.side === 'ally' ? 'right' : 'left',
-      tf.hitFlash,
-      0,
-      0,
-      size,
-      animTimeSec,
-    );
-    ctx.restore();
-
     if (drawStatusAuras) {
-      SCRATCH_STATUS_AURA_OVERLAY.x = pos.x + renderOffsetX;
-      SCRATCH_STATUS_AURA_OVERLAY.y = pos.y + renderOffsetY;
+      SCRATCH_STATUS_AURA_OVERLAY.x = drawX;
+      SCRATCH_STATUS_AURA_OVERLAY.y = drawY;
       SCRATCH_STATUS_AURA_OVERLAY.plinthX = pos.x + entranceOffsetX;
       SCRATCH_STATUS_AURA_OVERLAY.plinthY = plinthY;
       SCRATCH_STATUS_AURA_OVERLAY.size = size;
@@ -19716,14 +19907,23 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_OVERLAY.animTimeSec = animTimeSec;
       SCRATCH_STATUS_AURA_OVERLAY.reducedMotion = this.reducedMotion;
       SCRATCH_STATUS_AURA_OVERLAY.reducedStimulus = this.reducedStimulus;
-      ctx.save();
-      try {
-        ctx.globalAlpha *= renderAlpha;
-        drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_OVERLAY);
-      } finally {
-        SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
-        SCRATCH_STATUS_AURA_OVERLAY.clanTelemetry = undefined;
-        ctx.restore();
+      if (isUnitAlpha) {
+        try {
+          drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_OVERLAY);
+        } finally {
+          SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
+          SCRATCH_STATUS_AURA_OVERLAY.clanTelemetry = undefined;
+        }
+      } else {
+        ctx.save();
+        try {
+          ctx.globalAlpha *= renderAlpha;
+          drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_OVERLAY);
+        } finally {
+          SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
+          SCRATCH_STATUS_AURA_OVERLAY.clanTelemetry = undefined;
+          ctx.restore();
+        }
       }
     }
   }
@@ -20200,9 +20400,24 @@ export class ExploreScene extends Phaser.Scene {
     this.enemyStatusPlateDrawY = 0;
   }
 
+  private releaseBattlePlinthSpriteCache(): void {
+    if (!(this.battlePlinthSpriteCache instanceof Map) || this.battlePlinthSpriteCache.size === 0) {
+      return;
+    }
+    const canvases: HTMLCanvasElement[] = [];
+    for (const entry of this.battlePlinthSpriteCache.values()) {
+      canvases.push(entry.canvas);
+    }
+    this.battlePlinthSpriteCache.clear();
+    for (let i = 0; i < canvases.length; i += 1) {
+      safeZeroCanvas(canvases[i]);
+    }
+  }
+
   private releaseBattlePlateCanvases(): void {
     this.releaseTurnOrderRailCanvas();
     this.releaseEnemyStatusPlateCanvas();
+    this.releaseBattlePlinthSpriteCache();
   }
 
   private clearTransientFloorAndBattleRefs(): void {
