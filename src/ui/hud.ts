@@ -3417,10 +3417,19 @@ function updatePartySlot(
       }
       if (displayChips.length > maxVisibleStatusChips) {
         const hiddenItems = displayChips.slice(maxVisibleStatusChips);
+        const hasHiddenNegative = hiddenItems.some(
+          (it) =>
+            it.tone === 'debuff' ||
+            it.tone === 'corrode' ||
+            it.tone === 'seal' ||
+            it.tone === 'weakness',
+        );
         const overflowTitle = hiddenItems.map((it) => it.title).join('；');
         const overflowChip = createEl(
           'span',
-          'nc-status-badge nc-num',
+          hasHiddenNegative
+            ? 'nc-status-badge nc-status-badge--overflow nc-status-badge--overflow-warn nc-num'
+            : 'nc-status-badge nc-status-badge--overflow nc-num',
           `+${hiddenItems.length}`,
         );
         overflowChip.title = overflowTitle;
@@ -3802,6 +3811,7 @@ export function mountHud(
   let needsSynergyOverflowSync = false;
   let needsRelicOverflowSync = false;
   let needsDownsideLedgerOverflowSync = false;
+  let lastDownsideLedgerWasUnmeasured = false;
   let lastRelicListWasUnmeasured = false;
   let hasRenderedMinimap = false;
   let lastMinimapFloor = -1;
@@ -3863,6 +3873,7 @@ export function mountHud(
   let mixerAmbiencePct = volumeToPct(undefined, DEFAULT_MIXER_AMBIENCE_VOLUME);
   let lastTopBarTurn = Number.NaN;
   let lastMinimapHidden: boolean | null = null;
+  let lastBattleLayout: boolean | null = null;
   let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
   let lastBindingCleared = false;
@@ -6086,12 +6097,14 @@ export function mountHud(
         skillPopImpactEffect.title = '';
       }
       const desc = sk.description?.trim() ?? '';
-      skillPopDesc.textContent =
+      const resolvedDesc =
         desc.length > 0
           ? desc
           : sk.rowTarget === 'back'
             ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
             : '施放当前主战夜兽的主动技。';
+      skillPopDesc.textContent = resolvedDesc;
+      skillPopDesc.title = resolvedDesc;
     }
     // Mutually exclusive with target inspector, battle log, relic, synergy & party affix popovers so they never stack
     if (isTargetInspectorOpen() || !targetPopover.hidden) {
@@ -7455,6 +7468,11 @@ export function mountHud(
     }
 
     if (relic) {
+      needsDownsideLedgerOverflowSync = false;
+      lastDownsideLedgerWasUnmeasured = false;
+      if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
+        cancelPendingSynergyOverflowRaf();
+      }
       popName.textContent = relic.name;
       popCat.textContent = getSafeRelicCategoryLabel(relic.category);
       popUpsideRow.hidden = false;
@@ -7508,6 +7526,11 @@ export function mountHud(
     }
 
     if (synergy) {
+      needsDownsideLedgerOverflowSync = false;
+      lastDownsideLedgerWasUnmeasured = false;
+      if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
+        cancelPendingSynergyOverflowRaf();
+      }
       const isTier2 = synergy.tier === 2;
       const safeCount = safeInt(synergy.count, isTier2 ? 3 : 2);
       popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
@@ -7607,6 +7630,10 @@ export function mountHud(
     }
 
     needsDownsideLedgerOverflowSync = false;
+    lastDownsideLedgerWasUnmeasured = false;
+    if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
 
     popUpsideRow.hidden = false;
     popDownsideRow.hidden = false;
@@ -7856,6 +7883,11 @@ export function mountHud(
     ) {
       return undefined;
     }
+    if (isSynergyStripAncestorHidden()) {
+      lastDownsideLedgerWasUnmeasured = true;
+      return undefined;
+    }
+    lastDownsideLedgerWasUnmeasured = false;
     const rawScrollH = popDownsideLedgerList.scrollHeight;
     const rawClientH = popDownsideLedgerList.clientHeight;
     const scrollH = typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
@@ -7867,6 +7899,10 @@ export function mountHud(
   }
 
   function applyDownsideLedgerOverflow(scrollable: boolean): void {
+    needsDownsideLedgerOverflowSync = false;
+    if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
     if (
       destroyed ||
       !lastRenderedDownsideLedger ||
@@ -7882,8 +7918,25 @@ export function mountHud(
   }
 
   function scheduleDownsideLedgerOverflowSync(): void {
-    if (destroyed || !lastRenderedDownsideLedger || relicPopover.hidden) {
+    if (
+      destroyed ||
+      !lastRenderedDownsideLedger ||
+      relicPopover.hidden ||
+      popDownsideLedgerList.hidden
+    ) {
       needsDownsideLedgerOverflowSync = false;
+      lastDownsideLedgerWasUnmeasured = false;
+      if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
+        cancelPendingSynergyOverflowRaf();
+      }
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      needsDownsideLedgerOverflowSync = false;
+      lastDownsideLedgerWasUnmeasured = true;
+      if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
+        cancelPendingSynergyOverflowRaf();
+      }
       return;
     }
     const canDefer =
@@ -7964,7 +8017,7 @@ export function mountHud(
     }
     if (isSynergyStripAncestorHidden()) {
       needsSynergyOverflowSync = false;
-      if (!needsRelicOverflowSync) {
+      if (!needsRelicOverflowSync && !needsDownsideLedgerOverflowSync) {
         cancelPendingSynergyOverflowRaf();
       }
       lastSynergyStripWasUnmeasured = true;
@@ -8120,7 +8173,7 @@ export function mountHud(
 
   function applyRelicListOverflow(measured: RelicListOverflowMeasurement): void {
     needsRelicOverflowSync = false;
-    if (!needsSynergyOverflowSync) {
+    if (!needsSynergyOverflowSync && !needsDownsideLedgerOverflowSync) {
       cancelPendingSynergyOverflowRaf();
     }
     if (measured.overflow && !measured.unmeasured) {
@@ -8134,7 +8187,7 @@ export function mountHud(
       return;
     }
     needsRelicOverflowSync = false;
-    if (!needsSynergyOverflowSync) {
+    if (!needsSynergyOverflowSync && !needsDownsideLedgerOverflowSync) {
       cancelPendingSynergyOverflowRaf();
     }
     applyRelicListOverflow(measureRelicListOverflow());
@@ -8150,7 +8203,7 @@ export function mountHud(
     }
     if (isSynergyStripAncestorHidden()) {
       needsRelicOverflowSync = false;
-      if (!needsSynergyOverflowSync) {
+      if (!needsSynergyOverflowSync && !needsDownsideLedgerOverflowSync) {
         cancelPendingSynergyOverflowRaf();
       }
       lastRelicListWasUnmeasured = true;
@@ -8337,6 +8390,16 @@ export function mountHud(
         !isSynergyStripAncestorHidden()
       ) {
         scheduleRelicListOverflowSync();
+      }
+      if (
+        !skipOverflowSync &&
+        lastDownsideLedgerWasUnmeasured &&
+        lastRenderedDownsideLedger &&
+        !relicPopover.hidden &&
+        !popDownsideLedgerList.hidden &&
+        !isSynergyStripAncestorHidden()
+      ) {
+        scheduleDownsideLedgerOverflowSync();
       }
       syncRelicPopover();
       return;
@@ -10706,10 +10769,15 @@ export function mountHud(
         premeasuredRelicOverflow = measureRelicListOverflow();
       }
     }
-    const premeasuredDownsideScrollable =
-      lastRenderedDownsideLedger && !relicPopover.hidden && !popDownsideLedgerList.hidden
-        ? measureDownsideLedgerOverflow()
-        : undefined;
+    let premeasuredDownsideScrollable: boolean | undefined;
+    needsDownsideLedgerOverflowSync = false;
+    if (lastRenderedDownsideLedger && !relicPopover.hidden && !popDownsideLedgerList.hidden) {
+      if (isSynergyStripAncestorHidden()) {
+        lastDownsideLedgerWasUnmeasured = true;
+      } else {
+        premeasuredDownsideScrollable = measureDownsideLedgerOverflow();
+      }
+    }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
       if (isSynergyStripAncestorHidden()) {
         lastSynergyStripWasUnmeasured = true;
@@ -10786,8 +10854,19 @@ export function mountHud(
       !relicList.hidden &&
       !relicAncestorHidden;
     const partyPopoverNeedsReanchor = inspectedPartySlot !== null;
+    const downsideAncestorHidden =
+      lastRenderedDownsideLedger &&
+      !relicPopover.hidden &&
+      !popDownsideLedgerList.hidden &&
+      isSynergyStripAncestorHidden();
+    if (downsideAncestorHidden) {
+      lastDownsideLedgerWasUnmeasured = true;
+    }
     const downsideLedgerNeedsOverflowCheck =
-      lastRenderedDownsideLedger && !relicPopover.hidden && !popDownsideLedgerList.hidden;
+      lastRenderedDownsideLedger &&
+      !relicPopover.hidden &&
+      !popDownsideLedgerList.hidden &&
+      !downsideAncestorHidden;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     const dprChanged = dpr !== lastRenderedDpr;
@@ -10818,7 +10897,11 @@ export function mountHud(
       lastMinimapDungeonRef = null;
       return;
     }
-    if (synergyNeedsOverflowCheck || relicNeedsOverflowCheck) {
+    if (
+      synergyNeedsOverflowCheck ||
+      relicNeedsOverflowCheck ||
+      downsideLedgerNeedsOverflowCheck
+    ) {
       if (synergyNeedsOverflowCheck) {
         lastMeasuredSynergyOverflowOrigin = null;
         lastAuthoritativeSynergyHiddenCount = 0;
@@ -11400,13 +11483,22 @@ export function mountHud(
       syncStaticDprIcons();
     }
 
-    // Auto-collapse top-right Minimap during combat & active battle outro so the stage breathes cleanly
-    const hideMinimapInBattle = vm.phase === 'battle' || options?.inBattleOutro === true;
-    if (lastMinimapHidden !== hideMinimapInBattle) {
-      lastMinimapHidden = hideMinimapInBattle;
-      minimapPanel.hidden = hideMinimapInBattle;
-      setElementClass(root, 'nc-hud--battle', hideMinimapInBattle);
-      setElementClass(relicToastLayer, 'nc-relic-toast-layer--battle', hideMinimapInBattle);
+    // Auto-collapse top-right Minimap during combat, battle outro, and full-screen settlement so the
+    // stage breathes cleanly and defeat/victory mount never redraws an invisible minimap behind the backdrop.
+    const isBattleLayout = vm.phase === 'battle' || options?.inBattleOutro === true;
+    const hideMinimapPanel =
+      isBattleLayout ||
+      vm.phase === 'gameover' ||
+      vm.phase === 'victory' ||
+      vm.settlement != null;
+    if (lastBattleLayout !== isBattleLayout) {
+      lastBattleLayout = isBattleLayout;
+      setElementClass(root, 'nc-hud--battle', isBattleLayout);
+      setElementClass(relicToastLayer, 'nc-relic-toast-layer--battle', isBattleLayout);
+    }
+    if (lastMinimapHidden !== hideMinimapPanel) {
+      lastMinimapHidden = hideMinimapPanel;
+      minimapPanel.hidden = hideMinimapPanel;
     }
     const isVictoryRelicToast = vm.phase === 'victory';
     if (lastRelicToastVictory !== isVictoryRelicToast) {
@@ -11414,7 +11506,7 @@ export function mountHud(
       setElementClass(relicToastLayer, 'nc-relic-toast-layer--victory', isVictoryRelicToast);
     }
     lastDungeonView = vm.dungeon;
-    if (hideMinimapInBattle) {
+    if (hideMinimapPanel) {
       lastFloorTelemetryRef = undefined;
       lastFloorThemeRef = undefined;
     } else {
@@ -11835,6 +11927,7 @@ export function mountHud(
     lastSynergyHiddenCount = 0;
     lastAuthoritativeSynergyHiddenCount = 0;
     lastSynergyStripWasUnmeasured = false;
+    lastDownsideLedgerWasUnmeasured = false;
     lastRelicListOverflow = false;
     lastRelicListHiddenCount = 0;
     lastMeasuredRelicClientH = 0;
@@ -11869,6 +11962,7 @@ export function mountHud(
     });
     lastTopBarTurn = Number.NaN;
     lastMinimapHidden = null;
+    lastBattleLayout = null;
     lastMinimapCoordText = '';
     hasRenderedMinimap = false;
     lastMinimapFloor = -1;
