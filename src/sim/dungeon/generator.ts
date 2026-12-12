@@ -912,6 +912,80 @@ export function evaluateCompactVaultInteriorGuardability(
 }
 
 /**
+ * Deterministic collector for compact Step 9 Vault non-doorway interior rescue
+ * candidates (Audit 21.3 [P2]). Runs whenever the chosen tile is either a
+ * doorway threshold (`originalIsDoorway`) OR point-blank to an encounter
+ * (`!originalSafeFromEnc`), excluding `originalPos` itself so non-doorway
+ * point-blank rescues can evaluate alternative interior room tiles without
+ * duplicating `originalPos` and with zero extra RNG.
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export function collectCompactVaultInteriorCandidates(params: {
+  readonly room: Pick<Room, 'x' | 'y' | 'width' | 'height' | 'center'>;
+  readonly originalPos: Point;
+  readonly originalIsDoorway: boolean;
+  readonly originalSafeFromEnc: boolean;
+  readonly isFreePreNudge: (x: number, y: number) => boolean;
+  readonly isAdjacentToCorridor: (p: Point) => boolean;
+  readonly encounterCount: number;
+  readonly preNudgeEncPos: (encIndex: number) => Point | undefined;
+}): CompactVaultInteriorCandidate[] {
+  const {
+    room,
+    originalPos,
+    originalIsDoorway,
+    originalSafeFromEnc,
+    isFreePreNudge,
+    isAdjacentToCorridor,
+    encounterCount,
+    preNudgeEncPos,
+  } = params;
+  const interiorCandidates: CompactVaultInteriorCandidate[] = [];
+  if (!originalIsDoorway && originalSafeFromEnc) {
+    return interiorCandidates;
+  }
+  for (let y = room.y; y < room.y + room.height; y += 1) {
+    for (let x = room.x; x < room.x + room.width; x += 1) {
+      if (x === originalPos.x && y === originalPos.y) {
+        continue;
+      }
+      if (!isFreePreNudge(x, y)) {
+        continue;
+      }
+      const p: Point = { x, y };
+      if (isAdjacentToCorridor(p)) {
+        continue;
+      }
+      let encDist = Number.MAX_SAFE_INTEGER;
+      for (let ei = 0; ei < encounterCount; ei += 1) {
+        const ePos = preNudgeEncPos(ei);
+        if (ePos === undefined) continue;
+        const d = manhattan(p, ePos);
+        if (d < encDist) encDist = d;
+      }
+      interiorCandidates.push({
+        pos: p,
+        safe: encDist >= 2,
+        centerDist: manhattan(p, room.center),
+        encDist,
+      });
+    }
+  }
+  interiorCandidates.sort((a, b) => {
+    const safeDiff = (a.safe ? 0 : 1) - (b.safe ? 0 : 1);
+    if (safeDiff !== 0) return safeDiff;
+    const centerDiff = a.centerDist - b.centerDist;
+    if (centerDiff !== 0) return centerDiff;
+    const encDiff = b.encDist - a.encDist;
+    if (encDiff !== 0) return encDiff;
+    const yDiff = a.pos.y - b.pos.y;
+    if (yDiff !== 0) return yDiff;
+    return a.pos.x - b.pos.x;
+  });
+  return interiorCandidates;
+}
+
+/**
  * Pure selector for compact Step 9 Vault doorway-threshold / point-blank
  * interior rescue (Audit 4.14 [P1]). Evaluates candidate `(pos, nudgePlan)`
  * guardability BEFORE committing: whenever the pre-rescue position
@@ -1125,11 +1199,90 @@ export function selectGuardedCompactVaultInteriorMove(params: {
   }
 
   if (!originalSafeFromEnc) {
+    // Non-doorway point-blank rescue (Audit 21.3 [P2]):
+    // 1) Try in-place encounter nudge at `originalPos` first; return immediately
+    //    if it achieves `guarded === true`, otherwise remember `inPlaceFallback`.
+    // 2) If in-place nudge fails or stays unguarded, search remaining non-doorway
+    //    `interiorCandidates` (Pass 1 safe -> Pass 2 nudge -> Pass 3 guarded-only
+    //    when `!isOriginalGuarded()`), returning the first `guarded === true`
+    //    solution and falling back to `inPlaceFallback ?? unguardedFallback`.
+    let inPlaceFallback: CompactVaultInteriorMoveSelection | null = null;
     const plan = planInRoomEncounterNudges(originalPos);
     if (plan !== null && plan.length > 0) {
       const selected = evaluateCandidate(originalPos, true, originalNonDoorway, plan);
-      return selected !== null ? selected.move : null;
+      if (selected !== null) {
+        if (selected.guarded) {
+          return selected.move;
+        }
+        inPlaceFallback = selected.move;
+      }
     }
+
+    let unguardedFallback: CompactVaultInteriorMoveSelection | null = null;
+    if (interiorCandidates.length > 0) {
+      for (let i = 0; i < interiorCandidates.length; i += 1) {
+        const cand = interiorCandidates[i];
+        if (
+          cand === undefined ||
+          !cand.safe ||
+          (cand.pos.x === originalPos.x && cand.pos.y === originalPos.y)
+        ) {
+          continue;
+        }
+        const selected = evaluateCandidate(cand.pos, true, true, []);
+        if (selected !== null) {
+          if (selected.guarded) {
+            return selected.move;
+          }
+          if (unguardedFallback === null) {
+            unguardedFallback = selected.move;
+          }
+        }
+      }
+
+      for (let i = 0; i < interiorCandidates.length; i += 1) {
+        const cand = interiorCandidates[i];
+        if (
+          cand === undefined ||
+          cand.safe ||
+          (cand.pos.x === originalPos.x && cand.pos.y === originalPos.y)
+        ) {
+          continue;
+        }
+        const candPlan = planInRoomEncounterNudges(cand.pos);
+        if (candPlan === null) {
+          continue;
+        }
+        const selected = evaluateCandidate(cand.pos, true, true, candPlan);
+        if (selected !== null) {
+          if (selected.guarded) {
+            return selected.move;
+          }
+          if (unguardedFallback === null) {
+            unguardedFallback = selected.move;
+          }
+        }
+      }
+
+      if (!isOriginalGuarded()) {
+        for (let i = 0; i < interiorCandidates.length; i += 1) {
+          const cand = interiorCandidates[i];
+          if (
+            cand === undefined ||
+            cand.safe ||
+            (cand.pos.x === originalPos.x && cand.pos.y === originalPos.y)
+          ) {
+            continue;
+          }
+          const selected = evaluateCandidate(cand.pos, false, true, []);
+          if (selected !== null && selected.guarded) {
+            return selected.move;
+          }
+        }
+      }
+    }
+
+    return inPlaceFallback ?? unguardedFallback;
   }
 
   return null;
@@ -9953,44 +10106,16 @@ export function generateDungeonFloor(
         };
 
         const originalIsDoorway = isAdjacentToCorridor(chosen.pos);
-        const interiorCandidates: CompactVaultInteriorCandidate[] = [];
-        if (originalIsDoorway) {
-          for (let y = room.y; y < room.y + room.height; y += 1) {
-            for (let x = room.x; x < room.x + room.width; x += 1) {
-              if (!isFreePreNudge(x, y)) {
-                continue;
-              }
-              const p: Point = { x, y };
-              if (isAdjacentToCorridor(p)) {
-                continue;
-              }
-              let encDist = Number.MAX_SAFE_INTEGER;
-              for (let ei = 0; ei < encounters.length; ei += 1) {
-                const ePos = preNudgeEncPos(ei);
-                if (ePos === undefined) continue;
-                const d = manhattan(p, ePos);
-                if (d < encDist) encDist = d;
-              }
-              interiorCandidates.push({
-                pos: p,
-                safe: encDist >= 2,
-                centerDist: manhattan(p, room.center),
-                encDist,
-              });
-            }
-          }
-          interiorCandidates.sort((a, b) => {
-            const safeDiff = (a.safe ? 0 : 1) - (b.safe ? 0 : 1);
-            if (safeDiff !== 0) return safeDiff;
-            const centerDiff = a.centerDist - b.centerDist;
-            if (centerDiff !== 0) return centerDiff;
-            const encDiff = b.encDist - a.encDist;
-            if (encDiff !== 0) return encDiff;
-            const yDiff = a.pos.y - b.pos.y;
-            if (yDiff !== 0) return yDiff;
-            return a.pos.x - b.pos.x;
-          });
-        }
+        const interiorCandidates = collectCompactVaultInteriorCandidates({
+          room,
+          originalPos: chosen.pos,
+          originalIsDoorway,
+          originalSafeFromEnc: chosen.safeFromEnc,
+          isFreePreNudge,
+          isAdjacentToCorridor,
+          encounterCount: encounters.length,
+          preNudgeEncPos,
+        });
 
         const rescueSelection = selectGuardedCompactVaultInteriorMove({
           tiles,
