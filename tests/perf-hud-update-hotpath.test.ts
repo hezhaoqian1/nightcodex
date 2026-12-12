@@ -1999,6 +1999,199 @@ describe('HUD update() hot-path performance & exact DOM parity', () => {
     }
   });
 
+  it('[Audit-H1] trims non-ASCII ECMAScript whitespace in binding.targetSpeciesId & foe.speciesId via isWhitespaceCode', () => {
+    activeDom = installTrackedDom();
+    const handlers = createInteractiveHandlers();
+    const host = activeDom.createHost();
+    const hud = mountHud(host as unknown as HTMLElement, handlers);
+    const opts: HudUpdateOptions = {
+      isPreview: false,
+      inBattleOutro: false,
+      motionMode: 'full',
+      reducedStimulus: false,
+      osReducedMotion: false,
+      battleHudAlpha: 1,
+    };
+    try {
+      const exploreBase = buildExploreBaseVm();
+      const battleBase: UiViewModel = {
+        ...exploreBase,
+        phase: 'battle',
+        battle: buildRichBattle(exploreBase.party),
+      };
+      const codexEntry = battleBase.codex.entries[0]!;
+      const firstFoe = battleBase.battle!.foes[0]!;
+      hud.update(battleBase, opts);
+      const codexPill = host.findByClass('nc-binding-codex-pill')!;
+      expect(codexPill).not.toBeNull();
+
+      // H1a: whitespace-only '\u3000' targetSpeciesId must fall back to trimmed foe.speciesId ('...\u00A0')
+      hud.update(
+        {
+          ...battleBase,
+          battle: {
+            ...battleBase.battle!,
+            foes: [
+              { ...firstFoe, speciesId: `${codexEntry.speciesId}\u00A0` },
+              ...battleBase.battle!.foes.slice(1),
+            ],
+            binding: {
+              ...battleBase.battle!.binding!,
+              targetInstanceId: firstFoe.instanceId,
+              targetSpeciesId: '\u3000',
+            },
+          },
+        },
+        opts,
+      );
+      expect(
+        codexPill.peekHidden(),
+        '[H1a] whitespace-only \\u3000 targetSpeciesId must fall back to trimmed foe.speciesId and show Codex pill',
+      ).toBe(false);
+
+      // H1b: leading \u3000 / trailing \uFEFF on binding.targetSpeciesId must trim cleanly before Codex lookup
+      hud.update(
+        {
+          ...battleBase,
+          battle: {
+            ...battleBase.battle!,
+            binding: {
+              ...battleBase.battle!.binding!,
+              targetSpeciesId: `\u3000${codexEntry.speciesId}\uFEFF`,
+            },
+          },
+        },
+        opts,
+      );
+      expect(
+        codexPill.peekHidden(),
+        '[H1b] \\u3000-padded binding.targetSpeciesId must trim cleanly and keep Codex pill visible',
+      ).toBe(false);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[Audit-H2] matches tier-2 synergy count fallback (3) in renderRelicSynergies cache check and snapshot', () => {
+    activeDom = installTrackedDom();
+    const handlers = createInteractiveHandlers();
+    const host = activeDom.createHost();
+    const hud = mountHud(host as unknown as HTMLElement, handlers);
+    const opts: HudUpdateOptions = {
+      isPreview: false,
+      inBattleOutro: false,
+      motionMode: 'full',
+      reducedStimulus: false,
+      osReducedMotion: false,
+      battleHudAlpha: 1,
+    };
+    try {
+      const exploreBase = buildExploreBaseVm();
+      const battleBase: UiViewModel = {
+        ...exploreBase,
+        phase: 'battle',
+        battle: buildRichBattle(exploreBase.party),
+      };
+      const makeTier2SynergyVm = (count: number): UiViewModel => ({
+        ...battleBase,
+        relicSynergies: [
+          {
+            tag: 'ember',
+            label: '残薪',
+            count,
+            tier: 2,
+            nextThreshold: null,
+            pillLabel: '',
+            activeBonusSummary: '燃血增伤 +24%',
+            nextBonusSummary: null,
+            tooltip: '残薪极鸣',
+          },
+        ],
+      });
+      hud.update(makeTier2SynergyVm(3), opts);
+      const tier2PillInitial = host.findByClass('nc-synergy-pill')!;
+      expect(tier2PillInitial).not.toBeNull();
+      expect(tier2PillInitial.textContent).toContain('3件');
+
+      // Because safeInt(count, isTier2 ? 3 : 2) clamps tier-2 count to min=3,
+      // 3 -> NaN -> 2 produce identical rendered output ('3件') and MUST incur 0 spurious DOM rebuilds.
+      resetDomMetrics(activeDom.metrics);
+      hud.update(makeTier2SynergyVm(Number.NaN), opts);
+      hud.update(makeTier2SynergyVm(2), opts);
+      expect(
+        activeDom.metrics.writes,
+        '[H2] tier-2 synergy 3 -> NaN -> 2 must match render min=3 fallback with 0 spurious DOM rebuilds',
+      ).toBe(0);
+
+      hud.update(makeTier2SynergyVm(4), opts);
+      const tier2PillFour = host.findByClass('nc-synergy-pill')!;
+      expect(
+        tier2PillFour.textContent,
+        '[H2] tier-2 synergy transitioning to 4 must re-render 4件',
+      ).toContain('4件');
+
+      hud.update(makeTier2SynergyVm(Number.NaN), opts);
+      const tier2PillBackToNaN = host.findByClass('nc-synergy-pill')!;
+      expect(
+        tier2PillBackToNaN.textContent,
+        '[H2] tier-2 synergy transitioning 4 -> NaN must re-render fallback 3件',
+      ).toContain('3件');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[Audit-H3] aligns updatePartySlot EOT badge guard with finite-normalized cache snapshot for Infinity -> 0', () => {
+    activeDom = installTrackedDom();
+    const handlers = createInteractiveHandlers();
+    const host = activeDom.createHost();
+    const hud = mountHud(host as unknown as HTMLElement, handlers);
+    const opts: HudUpdateOptions = {
+      isPreview: false,
+      inBattleOutro: false,
+      motionMode: 'full',
+      reducedStimulus: false,
+      osReducedMotion: false,
+      battleHudAlpha: 1,
+    };
+    try {
+      const exploreBase = buildExploreBaseVm();
+      const battleBase: UiViewModel = {
+        ...exploreBase,
+        phase: 'battle',
+        battle: buildRichBattle(exploreBase.party),
+      };
+      const makeEotVm = (totalDamage: number): UiViewModel => ({
+        ...battleBase,
+        party: [
+          {
+            ...battleBase.party[0]!,
+            eotWarning: {
+              badgeLabel: '蚀-9',
+              tooltip: '蚀伤预警',
+              totalDamage,
+              netHpDamage: 9,
+              corrodeDamage: 9,
+              echoDamage: 0,
+              lethalRisk: false,
+            },
+          },
+          ...battleBase.party.slice(1),
+        ],
+      });
+      hud.update(makeEotVm(Number.POSITIVE_INFINITY), opts);
+      hud.update(makeEotVm(0), opts);
+      const eotBadge = host.findByClass('nc-eot-badge')!;
+      expect(eotBadge).not.toBeNull();
+      expect(
+        eotBadge.peekHidden(),
+        '[H3] eotWarning.totalDamage Infinity -> 0 must never leave a stale visible EOT badge',
+      ).toBe(true);
+    } finally {
+      hud.destroy();
+    }
+  });
+
   it('enforces all static redlines and preserves locked R55 minimap slice anchors', () => {
     const files = ['src/ui/hud.ts', 'tests/perf-hud-update-hotpath.test.ts'] as const;
     const anyWord = ['a', 'ny'].join('');

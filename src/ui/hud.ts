@@ -2506,7 +2506,12 @@ function updatePartySlot(
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
   const rawEotLabel = eotWarning?.badgeLabel?.trim() ?? '';
-  if (eotWarning !== undefined && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
+  if (
+    eotWarning !== undefined &&
+    rawEotLabel.length > 0 &&
+    Number.isFinite(eotWarning.totalDamage) &&
+    eotWarning.totalDamage > 0
+  ) {
     const isEotLethal = eotWarning.lethalRisk === true;
     const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
     const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
@@ -4805,7 +4810,7 @@ export function mountHud(
               prev === undefined ||
               badge.tag !== prev.tag ||
               badge.tier !== prev.tier ||
-              safeInt(badge.count, 2) !== prev.count ||
+              safeInt(badge.count, badge.tier === 2 ? 3 : 2) !== prev.count ||
               badge.label !== prev.label ||
               badge.pillLabel !== prev.pillLabel ||
               badge.tooltip !== prev.tooltip ||
@@ -4835,7 +4840,7 @@ export function mountHud(
           nextSnap.push({
             tag: badge.tag,
             tier: badge.tier,
-            count: safeInt(badge.count, 2),
+            count: safeInt(badge.count, badge.tier === 2 ? 3 : 2),
             label: badge.label,
             pillLabel: badge.pillLabel,
             tooltip: badge.tooltip,
@@ -5407,8 +5412,8 @@ export function mountHud(
     const rawTargetSpeciesId = typeof binding.targetSpeciesId === 'string' ? binding.targetSpeciesId : '';
     let resolvedTargetSpeciesId =
       rawTargetSpeciesId.length > 0
-        ? rawTargetSpeciesId.charCodeAt(0) <= 32 ||
-          rawTargetSpeciesId.charCodeAt(rawTargetSpeciesId.length - 1) <= 32
+        ? isWhitespaceCode(rawTargetSpeciesId.charCodeAt(0)) ||
+          isWhitespaceCode(rawTargetSpeciesId.charCodeAt(rawTargetSpeciesId.length - 1))
           ? rawTargetSpeciesId.trim()
           : rawTargetSpeciesId
         : '';
@@ -5433,7 +5438,8 @@ export function mountHud(
         const foeSp = typeof foe.speciesId === 'string' ? foe.speciesId : '';
         if (foeSp.length > 0) {
           resolvedTargetSpeciesId =
-            foeSp.charCodeAt(0) <= 32 || foeSp.charCodeAt(foeSp.length - 1) <= 32
+            isWhitespaceCode(foeSp.charCodeAt(0)) ||
+            isWhitespaceCode(foeSp.charCodeAt(foeSp.length - 1))
               ? foeSp.trim()
               : foeSp;
         }
