@@ -4508,6 +4508,58 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       ).toBe(true);
       partySlotBtn.children.pop();
 
+      // 3j. R26-3: non-DOM objects carrying parentElement/parentNode into partyStrip MUST NOT bypass badge class check
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      partyStrip.dispatch('mouseover', {
+        target: {
+          closest: (sel: string) =>
+            sel === '.nc-eot-badge' ? { parentElement: partySlotBtn } : null,
+        },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R26-3: closest() returning contained { parentElement } object without badge class must NOT close popover',
+      ).toBe(false);
+      partyStrip.dispatch('mouseover', {
+        target: {
+          closest: (sel: string) =>
+            sel === '.nc-switch-badge' ? { parentNode: partySlotBtn } : null,
+        },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R26-3: closest() returning contained { parentNode } object without badge class must NOT close popover',
+      ).toBe(false);
+
+      // 3k. R26-4: setElementClass without classList must split ONLY on HTML ASCII whitespace (not \x0b / \u00a0)
+      const hudRoot = activeDom.host.findByClass('nc-hud')!;
+      const mixerToggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const savedRootClassList = hudRoot.classList;
+      const savedRootClassName = hudRoot.className;
+      try {
+        (hudRoot as unknown as { classList: unknown }).classList = undefined;
+        for (const nonAsciiWs of ['\x0b', '\u00a0']) {
+          const gluedToken = `nc-hud${nonAsciiWs}nc-hud--mixer-open`;
+          hudRoot.className = gluedToken;
+          // Open mixer -> must ADD real space-delimited 'nc-hud--mixer-open' instead of early-returning
+          mixerToggleBtn.dispatch('click');
+          expect(
+            hudRoot.className.split(/[ \t\n\f\r]+/).includes('nc-hud--mixer-open'),
+            `R26-4: opening mixer on ${JSON.stringify(gluedToken)} must add genuine ASCII-delimited nc-hud--mixer-open`,
+          ).toBe(true);
+          // Close mixer -> must remove ONLY the genuine token and preserve gluedToken intact
+          mixerToggleBtn.dispatch('click');
+          expect(
+            hudRoot.className,
+            `R26-4: closing mixer must preserve non-ASCII-whitespace glued token ${JSON.stringify(gluedToken)}`,
+          ).toBe(gluedToken);
+        }
+      } finally {
+        (hudRoot as unknown as { classList: unknown }).classList = savedRootClassList;
+        hudRoot.className = savedRootClassName;
+      }
+
       // 4. R23-5: cycleSkillInspect() after destroy() must return null WITHOUT calling closeSkillPopover / mutating DOM
       hud.destroy();
       let postDestroyAttrWrites = 0;

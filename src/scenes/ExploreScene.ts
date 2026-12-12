@@ -19946,10 +19946,17 @@ export class ExploreScene extends Phaser.Scene {
         if (highestNewRelicSynergyThreshold !== null) {
           const synergyDelayMs = Math.max(maxDefeatDelayMs, bindSuccessDelayMs);
           if (synergyDelayMs > 0) {
+            const synergyDelaySec = Math.min(0.85, synergyDelayMs / 1000);
             this.audio?.playRelicSynergySfx?.(
               { tier: highestNewRelicSynergyThreshold },
-              Math.min(0.85, synergyDelayMs / 1000),
+              synergyDelaySec,
             );
+            this.scheduleDelayedBossAudio(synergyDelaySec, (nextDelaySec) => {
+              this.audio?.playRelicSynergySfx?.(
+                { tier: highestNewRelicSynergyThreshold },
+                nextDelaySec,
+              );
+            });
           } else {
             this.audio?.playRelicSynergySfx?.({ tier: highestNewRelicSynergyThreshold });
           }

@@ -378,10 +378,14 @@ function readOwnOption<T>(opts: unknown, key: string): T | undefined {
   if (!isPlainOptionRecord(opts)) {
     return undefined;
   }
-  if (!Object.prototype.hasOwnProperty.call(opts, key)) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(opts, key)) {
+      return undefined;
+    }
+    return opts[key] as T;
+  } catch {
     return undefined;
   }
-  return opts[key] as T;
 }
 
 function resolveRelicSynergyTier(rawTier: unknown): RelicSynergyTierKind {
