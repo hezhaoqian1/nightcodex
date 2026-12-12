@@ -588,7 +588,9 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
       ).toBeGreaterThan(0);
 
       // Strip all walkable landmarks & omit player so Loop 1 & Loop 2 emit 0 emitters:
-      // EVERY rendered courtyard mote MUST originate solely from live north-wall sconces!
+      // every visible north-wall sconce MUST still receive focal motes strictly inside its south
+      // floor tile (prioritized ahead of Loop 4 sparse courtyard plinth anchors), and every
+      // rendered mote (sconce + sparse courtyard) MUST stay strictly inside its visible walkable tile.
       const sconceOnlyView: DungeonRenderView = {
         floor: vm.dungeon.floor,
         width: vm.dungeon.width,
@@ -641,6 +643,9 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
         cy: originY + (s.y + 1.5) * tileSize,
       }));
 
+      const sconceHaloHits = new Array<number>(expectedAnchors.length).fill(0);
+      const sconceCoreHits = new Array<number>(expectedAnchors.length).fill(0);
+
       for (const f of moteFills) {
         // Strict clip parity: every tile covered by merged horizontal clip rects MUST be a visible walkable tile (zero walls/explored/hidden).
         expect(f.clipRects.length).toBeGreaterThan(0);
@@ -666,10 +671,10 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
         const arc = f.arcs[0];
         expect(arc).toBeDefined();
         if (arc !== undefined) {
-          const expectedR =
-            f.style === theme1.palette.lanternCorePrimary ? expectedHaloR : expectedMoteR;
+          const isHalo = f.style === theme1.palette.lanternCorePrimary;
+          const expectedR = isHalo ? expectedHaloR : expectedMoteR;
           expect(arc.r).toBeCloseTo(expectedR, 5);
-          const strictlyInsideSomeSconceTile = expectedAnchors.some(
+          const sconceIdx = expectedAnchors.findIndex(
             (anc) =>
               Math.abs(arc.x - anc.cx) <= maxDrift + 1e-4 &&
               Math.abs(arc.y - anc.cy) <= maxDrift + 1e-4 &&
@@ -678,11 +683,44 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
               arc.y - arc.r >= anc.ty - 1e-4 &&
               arc.y + arc.r <= anc.ty + tileSize + 1e-4,
           );
-          expect(
-            strictlyInsideSomeSconceTile,
-            `seed=${seed}: mote (${arc.x.toFixed(1)},${arc.y.toFixed(1)}, r=${arc.r.toFixed(2)}) must stay strictly inside a projected south sconce floor tile without wall bleed`,
-          ).toBe(true);
+          if (sconceIdx >= 0) {
+            if (isHalo) sconceHaloHits[sconceIdx] = (sconceHaloHits[sconceIdx] ?? 0) + 1;
+            else sconceCoreHits[sconceIdx] = (sconceCoreHits[sconceIdx] ?? 0) + 1;
+          } else {
+            // Non-sconce motes come strictly from Loop 4 sparse even-parity courtyard plinth anchors
+            // and must stay strictly inside their own visible walkable tile at restrained ambient alpha.
+            const gx = Math.floor((arc.x - originX) / tileSize);
+            const gy = Math.floor((arc.y - originY) / tileSize);
+            const tx = originX + gx * tileSize;
+            const ty = originY + gy * tileSize;
+            expect(
+              visibleWalkableKeys.has(`${gx},${gy}`),
+              `seed=${seed}: sparse courtyard mote at (${gx},${gy}) leaked into wall or fog`,
+            ).toBe(true);
+            expect(
+              (gx + gy) & 1,
+              `seed=${seed}: sparse courtyard mote tile (${gx},${gy}) must be even-parity plinth anchor`,
+            ).toBe(0);
+            expect(arc.x - arc.r).toBeGreaterThanOrEqual(tx - 1e-4);
+            expect(arc.x + arc.r).toBeLessThanOrEqual(tx + tileSize + 1e-4);
+            expect(arc.y - arc.r).toBeGreaterThanOrEqual(ty - 1e-4);
+            expect(arc.y + arc.r).toBeLessThanOrEqual(ty + tileSize + 1e-4);
+            expect(f.alpha).toBeLessThanOrEqual((isHalo ? 0.048 : 0.048 * 3.2) + 1e-4);
+          }
         }
+      }
+
+      // Every live visible north-wall sconce must still emit >= 2 focal halos & >= 2 focal cores
+      // strictly inside its projected south floor tile without wall bleed or Loop 4 starvation.
+      for (let si = 0; si < expectedAnchors.length; si += 1) {
+        expect(
+          sconceHaloHits[si] ?? 0,
+          `seed=${seed}: visible north-wall sconce #${si} must emit >= 2 focal halos inside its south floor tile`,
+        ).toBeGreaterThanOrEqual(2);
+        expect(
+          sconceCoreHits[si] ?? 0,
+          `seed=${seed}: visible north-wall sconce #${si} must emit >= 2 focal cores inside its south floor tile`,
+        ).toBeGreaterThanOrEqual(2);
       }
     }
 
@@ -947,7 +985,7 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
       makeCell(6, 5, { walkable: true, fog: 'hidden' }),
       makeCell(4, 5, { walkable: false, fog: 'visible' }),
       makeCell(5, 4, { walkable: true, fog: 'explored' }),
-      makeCell(9, 9, { walkable: true, fog: 'visible' }), // distant visible walkable, not adjacent
+      makeCell(8, 7, { walkable: true, fog: 'visible' }), // distant odd-parity visible walkable, not adjacent & non-plinth anchor
     ];
     const isolatedOnlyRec = createRecordingCtx();
     drawCourtyardLanternMotesOverlay(
@@ -1376,16 +1414,18 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
     }
 
     // 5d-bis. Rough sconce pre-cull must remain a strict conservative superset:
-    // (1) extreme finite sconce roughSy overflow (+Infinity) must defer to exact targetCell check;
+    // (1) extreme finite sconce roughSy overflow (+Infinity) must defer to exact targetCell check
+    //     (originX = -5e306 & tileSize = 1.01e307 keep sconce roughSy = +Infinity while centering target
+    //     within the exact painted mote envelope cullMargin = maxDrift * 0.87 + haloR across [0,640]x[0,480]);
     const extOverflowTarget = makeCell(0, 17, { walkable: true, fog: 'visible' });
     const extOverflowSconce = makeCell(0, 18, { walkable: false, fog: 'visible', hasLantern: true });
     const extNoVpRec = createRecordingCtx();
     drawCourtyardLanternMotesOverlay(
       extNoVpRec.ctx,
       [extOverflowTarget],
-      0,
+      -5e306,
       -Number.MAX_VALUE,
-      1e307,
+      1.01e307,
       theme1,
       0.72,
       undefined,
@@ -1398,9 +1438,9 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
     drawCourtyardLanternMotesOverlay(
       extWithVpRec.ctx,
       [extOverflowTarget],
-      0,
+      -5e306,
       -Number.MAX_VALUE,
-      1e307,
+      1.01e307,
       theme1,
       0.72,
       undefined,

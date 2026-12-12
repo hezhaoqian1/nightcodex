@@ -374,10 +374,19 @@ const COURTYARD_MOTE_COUNT_PER_EMITTER = 3;
  */
 const COURTYARD_MOTE_FOCAL_HALO_PEAK_ALPHA = 0.115;
 const COURTYARD_MOTE_PLAYER_HALO_PEAK_ALPHA = 0.088;
-/** Crisp micro-ember inner core scale (peak 0.368 <= 0.42 on focal emitters, 0.2816 on player). */
+/**
+ * Calibrated over solid 1F floorWash (PALETTE.bgPanel #192238) + lanternCorePrimary (#E2A44F)
+ * so peak ambient halo luminance stays L = 0.02182 (<= 0.022 <= 0.032) and all foreground
+ * tokens (including foeOchre) clear >= 4.50:1 (4.505:1 rounded) WCAG 2.1 AA across Normal + Machado P/D/T,
+ * while crisp inner ember cores peak at 0.048 * 3.2 = 0.1536.
+ */
+const COURTYARD_MOTE_AMBIENT_HALO_PEAK_ALPHA = 0.048;
+/** Crisp micro-ember inner core scale (peak 0.368 focal, 0.2816 player, 0.1536 ambient). */
 const COURTYARD_MOTE_CORE_ALPHA_SCALE = 3.2;
 const PHASE_SEED_COURTYARD_MOTE_STR = 'courtyard_mote:f1:';
 const PHASE_SEED_COURTYARD_MOTE = hashVisualSeed(PHASE_SEED_COURTYARD_MOTE_STR);
+const PHASE_SEED_COURTYARD_PLINTH_STR = 'floor:f1:plinth:';
+const PHASE_SEED_COURTYARD_PLINTH = hashVisualSeed(PHASE_SEED_COURTYARD_PLINTH_STR);
 
 /** Precomputed per-mote phase, horizontal sway, and vertical rise fractions (strictly within [-1, 1] * maxDrift). */
 const COURTYARD_MOTE_PHASE_OFFSETS: readonly number[] = Object.freeze([0, 1 / 3, 2 / 3]);
@@ -12270,12 +12279,37 @@ export function drawBellGalleryResonanceOverlay(
 }
 
 /**
+ * Mirrors 1F Courtyard room octagonal lantern-plinth & compass-stone anchor selection in
+ * `src/render/floorThemes.ts` (`((gx + gy) & 1) === 0` + deterministic `floor:f1:plinth:` hash,
+ * ~25.7% sparse coverage, zero cardinal adjacency, zero heap allocations).
+ */
+function isCourtyardPlinthAnchor(gx: number, gy: number): boolean {
+  if (!Number.isSafeInteger(gx) || !Number.isSafeInteger(gy) || !Number.isSafeInteger(gx + gy)) {
+    return false;
+  }
+  if (((gx + gy) & 1) !== 0) {
+    return false;
+  }
+  let plinthHash =
+    (hashGridSeed(PHASE_SEED_COURTYARD_PLINTH, PHASE_SEED_COURTYARD_PLINTH_STR, gx, gy) +
+      0x6d2b79f5) >>>
+    0;
+  plinthHash = Math.imul(plinthHash ^ (plinthHash >>> 15), 1 | plinthHash);
+  plinthHash =
+    (plinthHash + Math.imul(plinthHash ^ (plinthHash >>> 7), 61 | plinthHash)) ^ plinthHash;
+  plinthHash = (plinthHash ^ (plinthHash >>> 14)) >>> 0;
+  return (plinthHash & 0xff) < 136;
+}
+
+/**
  * Renders 1F「残灯外庭」restrained live warm amber courtyard lantern-motes & micro-embers
  * clipped strictly to visible walkable tiles, drifting gently from visible lantern/landmark
  * tiles (`hasLantern`, `sanctuary`, `relic`, `vault`, `entrance`), visible wall-mounted
- * lantern sconces projected onto adjacent visible walkable courtyard floor tiles, and the
- * player's visible walkable tile with zero per-frame heap allocations and zero `withAlpha()`
- * cache churn.
+ * lantern sconces projected onto adjacent visible walkable courtyard floor tiles, the
+ * player's visible walkable tile, and sparse deterministic even-parity courtyard plinth
+ * anchors (`isCourtyardPlinthAnchor`) with zero per-frame heap allocations, exact painted-reach
+ * off-screen pre-culling, dual-pass `fillStyle` batching (<= 2 writes/frame), and zero
+ * `withAlpha()` cache churn.
  */
 export function drawCourtyardLanternMotesOverlay(
   ctx: CanvasRenderingContext2D,
@@ -12320,8 +12354,10 @@ export function drawCourtyardLanternMotesOverlay(
   const maxDrift = tileSize * 0.44;
   const moteR = Math.max(0.85, (1.45 * tileSize) / TILE_METRICS.size);
   const haloR = moteR * 2.2;
-  const cullMargin = tileSize * 1.4;
   const reach = maxDrift + haloR;
+  // Exact painted reach of all 3 motes + halos (max |dx| <= 0.74 * maxDrift, max |dy| <= 0.86 * maxDrift)
+  // so flush off-screen static-cache apron rows/columns never steal slots or emit invisible draws across Loops 1/1b/2/4.
+  const cullMargin = maxDrift * 0.87 + haloR;
   if (
     !Number.isFinite(maxDrift) ||
     maxDrift <= 0 ||
@@ -12372,16 +12408,20 @@ export function drawCourtyardLanternMotesOverlay(
         cell === null ||
         typeof cell !== 'object' ||
         !cell.walkable ||
-        cell.fog !== 'visible' ||
-        !(
-          cell.hasLantern === true ||
-          cell.marker === 'sanctuary' ||
-          cell.marker === 'relic' ||
-          cell.marker === 'vault' ||
-          cell.marker === 'entrance'
-        )
+        cell.fog !== 'visible'
       ) {
         continue;
+      }
+      if (cell.hasLantern !== true) {
+        const marker = cell.marker;
+        if (
+          marker !== 'sanctuary' &&
+          marker !== 'relic' &&
+          marker !== 'vault' &&
+          marker !== 'entrance'
+        ) {
+          continue;
+        }
       }
       const cellX = cell.x;
       const cellY = cell.y;
@@ -12657,6 +12697,90 @@ export function drawCourtyardLanternMotesOverlay(
           }
         }
       }
+    }
+
+    // 2b. Sparse deterministic even-parity courtyard plinth anchors aligned with floorThemes.ts
+    //     so wide 1F rooms and long corridors far from sconces, landmarks, and the player stay
+    //     gently alive with drifting warm amber residual embers (skipping pulsing boss/exit tiles).
+    for (
+      let i = 0;
+      i < visibleWalkableCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
+      i += 1
+    ) {
+      const cell = visibleWalkableCells[i];
+      if (
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog !== 'visible' ||
+        cell.hasLantern === true
+      ) {
+        continue;
+      }
+      const marker = cell.marker;
+      if (
+        marker === 'sanctuary' ||
+        marker === 'relic' ||
+        marker === 'vault' ||
+        marker === 'entrance' ||
+        marker === 'boss' ||
+        marker === 'exit'
+      ) {
+        continue;
+      }
+      const cellX = cell.x;
+      const cellY = cell.y;
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      if (!isCourtyardPlinthAnchor(gx, gy)) {
+        continue;
+      }
+      const cx = originX + (cellX + 0.5) * tileSize;
+      const cy = originY + (cellY + 0.5) * tileSize;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reach) ||
+        !Number.isFinite(cx + reach) ||
+        !Number.isFinite(cy - reach) ||
+        !Number.isFinite(cy + reach)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + cullMargin <= 0 ||
+          cx - cullMargin >= vpW ||
+          cy + cullMargin <= 0 ||
+          cy - cullMargin >= vpH)
+      ) {
+        continue;
+      }
+      let duplicate = false;
+      for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
+        if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === gx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === gy) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) {
+        continue;
+      }
+      const seedFrac =
+        (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, gx, gy) % 1000) /
+        1000;
+      SCRATCH_COURTYARD_MOTE_XY.push(
+        cx,
+        cy,
+        seedFrac,
+        COURTYARD_MOTE_AMBIENT_HALO_PEAK_ALPHA,
+        gx,
+        gy,
+      );
     }
 
     const emitterLen = SCRATCH_COURTYARD_MOTE_XY.length;
