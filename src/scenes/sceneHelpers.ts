@@ -1861,7 +1861,71 @@ export function resolveBossBattleTacticalHint(
       livingEnemies.push(enemy);
     }
   }
-  const computeTabPressesToTarget = (desiredUid: string | undefined): number | null => {
+  const skillByIdGlobal = buildSkillLookup(content);
+  const activeViewGlobal = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+  // Mirrors `ExploreScene.hasAutoBackRowSnipeDivergence` (`[R105-Play-1]`):
+  // when `!hasManualTargetSelection`, the highlighted target is front-row, another living back-row
+  // foe exists, and the acting unit owns any active single-target `rowTarget === 'back'` skill,
+  // the 1st `[Tab]` press locks the highlighted front foe in place instead of advancing.
+  const hasAutoBackRowSnipeDivergenceForUnit = (
+    currentEnemy: CreatureInstance | undefined,
+    actorUnit: CreatureInstance | null | undefined,
+    actorView: UnitView | undefined,
+  ): boolean => {
+    if (
+      hasManualTargetSelection ||
+      currentEnemy === undefined ||
+      currentEnemy.row !== 'front' ||
+      actorUnit == null ||
+      !Number.isFinite(actorUnit.hp) ||
+      actorUnit.hp <= 0
+    ) {
+      return false;
+    }
+    const hasOtherLivingBackEnemy = livingEnemies.some(
+      (enemy) => enemy.uid !== currentEnemy.uid && enemy.row === 'back',
+    );
+    if (!hasOtherLivingBackEnemy) {
+      return false;
+    }
+    if (skillByIdGlobal !== null) {
+      if (!Array.isArray(actorUnit.skillIds)) {
+        return false;
+      }
+      for (let i = 0; i < actorUnit.skillIds.length; i += 1) {
+        const sid = actorUnit.skillIds[i];
+        if (typeof sid !== 'string') continue;
+        const def = skillByIdGlobal.get(sid);
+        if (
+          def !== undefined &&
+          def.trigger === 'active' &&
+          def.target === 'enemy_active' &&
+          def.rowTarget === 'back'
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+    const fallbackSlots =
+      Array.isArray(actorView?.skills) && actorView.skills.length > 0
+        ? actorView.skills
+        : actorUnit === activeMember && Array.isArray(snapshot?.battle?.activeSkills)
+          ? snapshot.battle.activeSkills
+          : [];
+    for (let i = 0; i < fallbackSlots.length; i += 1) {
+      const slot = fallbackSlots[i];
+      if (slot != null && slot.rowTarget === 'back') {
+        return true;
+      }
+    }
+    return false;
+  };
+  const computeTabPressesToTarget = (
+    desiredUid: string | undefined,
+    actorUnit: CreatureInstance | null | undefined = activeMember,
+    actorView: UnitView | undefined = activeViewGlobal,
+  ): number | null => {
     if (desiredUid === undefined || bindingView === null || livingEnemies.length <= 1) {
       return null;
     }
@@ -1873,13 +1937,22 @@ export function resolveBossBattleTacticalHint(
     if (desiredPos === currentPos) {
       return 0;
     }
-    return (desiredPos - currentPos + livingEnemies.length) % livingEnemies.length;
+    const cyclicDelta = (desiredPos - currentPos + livingEnemies.length) % livingEnemies.length;
+    const firstTabLocksCurrent = hasAutoBackRowSnipeDivergenceForUnit(
+      livingEnemies[currentPos],
+      actorUnit,
+      actorView,
+    );
+    return cyclicDelta + (firstTabLocksCurrent ? 1 : 0);
   };
-  const needsMultiTabToBoss = (() => {
+  const needsMultiTabToBossForUnit = (
+    actorUnit: CreatureInstance | null | undefined,
+    actorView: UnitView | undefined,
+  ): boolean => {
     if (!targetingOtherFoeGlobal || boss == null || bindingView === null) {
       return false;
     }
-    const tabsToBoss = computeTabPressesToTarget(boss.uid);
+    const tabsToBoss = computeTabPressesToTarget(boss.uid, actorUnit, actorView);
     if (tabsToBoss !== null && tabsToBoss > 0) {
       return tabsToBoss > 1;
     }
@@ -1888,20 +1961,33 @@ export function resolveBossBattleTacticalHint(
       0,
     );
     return livingAddsCount >= 2;
-  })();
+  };
+  const needsMultiTabToBoss = needsMultiTabToBossForUnit(activeMember, activeViewGlobal);
   const leadBossTabClause = needsMultiTabToBoss
     ? '先点击镇守或连按 [Tab] 切回镇守'
     : '先按 [Tab] 切回镇守';
-  const afterSwitchBossTabClause = targetingOtherFoeGlobal
-    ? needsMultiTabToBoss
+  const formatAfterSwitchBossTabClause = (benchIdx: number): string => {
+    if (!targetingOtherFoeGlobal) {
+      return '后按 [Tab] 锁定镇守';
+    }
+    const benchMember = benchIdx >= 0 ? members[benchIdx] : undefined;
+    const benchView =
+      benchMember != null ? findPartyUnitView(snapshot, benchMember, benchIdx) : undefined;
+    return needsMultiTabToBossForUnit(benchMember, benchView)
       ? '后点击镇守或连按 [Tab] 切回镇守'
-      : '后按 [Tab] 切回镇守'
-    : '后按 [Tab] 锁定镇守';
+      : '后按 [Tab] 切回镇守';
+  };
   const formatBenchStripRetargetClause = (benchStrip: StripShieldBenchAllyRiskHint): string => {
     if (!targetingOtherFoeGlobal || benchStrip.isAoe) {
       return '';
     }
-    return needsMultiTabToBoss ? '后点击镇守或连按 [Tab] 切回镇守，' : '后按 [Tab] 切回镇守，';
+    const benchIdx = benchStrip.slotNumber - 1;
+    const benchMember = benchIdx >= 0 ? members[benchIdx] : undefined;
+    const benchView =
+      benchMember != null ? findPartyUnitView(snapshot, benchMember, benchIdx) : undefined;
+    return needsMultiTabToBossForUnit(benchMember, benchView)
+      ? '后点击镇守或连按 [Tab] 切回镇守，'
+      : '后按 [Tab] 切回镇守，';
   };
 
   const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
@@ -2838,15 +2924,22 @@ export function resolveBossBattleTacticalHint(
             : `清除护卫「${addName}」打断蓄力！`;
         if (chosenNeedsTab) {
           const tabsToAdd = computeTabPressesToTarget(livingAdd.uid);
-          const needsMultiTabToAdd =
-            (chosenFrontNeedsManualAddLock || chosenBackNeedsManualAddLock) && targetingAdd
+          const lockCurrentFrontAddInOneTab =
+            chosenBackNeedsManualAddLock &&
+            targetingAdd &&
+            hasAutoBackRowSnipeDivergenceForUnit(livingAdd, activeMember, activeViewGlobal);
+          const needsMultiTabToAdd = lockCurrentFrontAddInOneTab
+            ? false
+            : (chosenFrontNeedsManualAddLock || chosenBackNeedsManualAddLock) && targetingAdd
               ? true
               : tabsToAdd !== null
                 ? tabsToAdd > 1
                 : livingAddsCount >= 2;
-          const addTabClause = needsMultiTabToAdd
-            ? `先点击或连按 [Tab] 切至护卫「${addName}」`
-            : `先按 [Tab] 切至护卫「${addName}」`;
+          const addTabClause = lockCurrentFrontAddInOneTab
+            ? `先按 [Tab] 锁定护卫「${addName}」`
+            : needsMultiTabToAdd
+              ? `先点击或连按 [Tab] 切至护卫「${addName}」`
+              : `先按 [Tab] 切至护卫「${addName}」`;
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
@@ -2929,11 +3022,12 @@ export function resolveBossBattleTacticalHint(
             content,
           );
           const needsTabOnSwitch = directBenchCounter === null;
+          const benchCounterTabClause = formatAfterSwitchBossTabClause(benchCounterIdx);
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
             text: needsTabOnSwitch
-              ? `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchCounterIdx + 1}] 切出「${benchName}」${afterSwitchBossTabClause}，下回合施放「${chosenBenchCounter.skillName}」以${counterElemLabel}行克制打断！`
+              ? `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchCounterIdx + 1}] 切出「${benchName}」${benchCounterTabClause}，下回合施放「${chosenBenchCounter.skillName}」以${counterElemLabel}行克制打断！`
               : targetingOtherFoe
                 ? `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合施放「${chosenBenchCounter.skillName}」以${counterElemLabel}行克制技打断触发反噬与虚弱！`
                 : `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以${counterElemLabel}行克制技打断触发反噬与虚弱！`,
@@ -3097,11 +3191,12 @@ export function resolveBossBattleTacticalHint(
         const benchControlMatch = directBenchControl ?? tabBenchControl;
         if (benchControlMatch !== null) {
           const needsTabOnSwitch = directBenchControl === null;
+          const benchControlTabClause = formatAfterSwitchBossTabClause(benchControlMatch.slotNumber - 1);
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
             text: needsTabOnSwitch
-              ? `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchControlMatch.slotNumber}] 切出「${benchControlMatch.name}」${afterSwitchBossTabClause}，下回合施放「${benchControlMatch.skillName}」${benchControlMatch.kindLabel}打断！`
+              ? `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchControlMatch.slotNumber}] 切出「${benchControlMatch.name}」${benchControlTabClause}，下回合施放「${benchControlMatch.skillName}」${benchControlMatch.kindLabel}打断！`
               : `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchControlMatch.slotNumber}] 切出「${benchControlMatch.name}」下回合施放「${benchControlMatch.skillName}」${benchControlMatch.kindLabel}打断触发反噬与虚弱！`,
             highlightAction: null,
           };

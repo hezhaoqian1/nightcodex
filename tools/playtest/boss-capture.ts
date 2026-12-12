@@ -227,6 +227,10 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
   let bestNextManualTarget = mirror.hasManualTargetSelection;
   let bestScore = -Infinity;
   let bestActiveInterruptsNow = false;
+  let guardedBestPlan: BotActionPlan | null = null;
+  let guardedBestNextSelectedIdx = selectedIdx;
+  let guardedBestNextManualTarget = mirror.hasManualTargetSelection;
+  let guardedBestScore = -Infinity;
 
   for (const slot of getActiveSkillSlots(active)) {
     const isTargetIndependent =
@@ -287,6 +291,7 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
         }
       }
 
+      let slotHadLegalZeroTab = false;
       for (const { tabCount, nextManualTarget } of targetAttempts) {
         const isSameTargetBackLock =
           desiredTargetIdx === selectedIdx &&
@@ -305,43 +310,55 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
         };
         const preview = step(state, simInput, CONTENT_PACK);
         if (preview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+        if (tabCount === 0) {
+          slotHadLegalZeroTab = true;
+        }
 
         const { score: rawScore, interruptedNow } = scoreBossBattlePreview(
           state,
           preview,
           wantsClearAddsNow,
         );
+        // Pressing [Tab] costs 0 turns/HP; keep a small tiebreaker favoring 0-Tab (and fewer Tabs on equal score)
+        // without artificially penalizing `[R105-Play-1]` 2-Tab divergence cycles relative to 1-Tab cycles.
+        const score = rawScore - (tabCount > 0 ? 2 : 0) - tabCount * 0.01;
+        const keys =
+          tabCount > 0
+            ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode]
+            : [slot.keyCode];
+        const candidatePlan: BotActionPlan = {
+          keys,
+          simInput,
+          reason:
+            tabCount > 0
+              ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}`
+              : `cast_${slot.skillId}_${slot.keyCode}`,
+        };
         // Only spend a manual front-lock on a `rowTarget === 'back'` skill when it is tactically
-        // decisive (charging boss, interrupts charge, or KOs the locked target) so normal turns do not
-        // permanently forfeit auto-back-snipe over minor front-shield chip damage.
+        // decisive (charging boss, interrupts charge, KOs the locked target, or when 0-Tab auto-snipe
+        // was illegal e.g. target-stack payoff like `echo_snap`), so normal turns do not permanently
+        // forfeit auto-back-snipe over minor front-shield chip (preserving R8 f3_abyss winrate).
         if (
           isSameTargetBackLock &&
+          slotHadLegalZeroTab &&
           charging === null &&
           !interruptedNow &&
           (preview.battle?.enemies[selectedIdx]?.hp ?? 0) > 0
         ) {
+          if (score > guardedBestScore) {
+            guardedBestScore = score;
+            guardedBestNextSelectedIdx = desiredTargetIdx;
+            guardedBestNextManualTarget = nextManualTarget;
+            guardedBestPlan = candidatePlan;
+          }
           continue;
         }
-        // Pressing [Tab] costs 0 turns/HP; keep a small tiebreaker favoring 0-Tab (and fewer Tabs on equal score)
-        // without artificially penalizing `[R105-Play-1]` 2-Tab divergence cycles relative to 1-Tab cycles.
-        const score = rawScore - (tabCount > 0 ? 2 : 0) - tabCount * 0.01;
         if (score > bestScore) {
           bestScore = score;
           bestNextSelectedIdx = desiredTargetIdx;
           bestNextManualTarget = nextManualTarget;
           bestActiveInterruptsNow = interruptedNow;
-          const keys =
-            tabCount > 0
-              ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode]
-              : [slot.keyCode];
-          bestPlan = {
-            keys,
-            simInput,
-            reason:
-              tabCount > 0
-                ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}`
-                : `cast_${slot.skillId}_${slot.keyCode}`,
-          };
+          bestPlan = candidatePlan;
         }
       }
     }
@@ -449,6 +466,12 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
   }
 
   if (bestPlan === null) {
+    if (guardedBestPlan !== null) {
+      mirror.selectedTargetIndex = guardedBestNextSelectedIdx;
+      mirror.hasManualTargetSelection = guardedBestNextManualTarget;
+      mirror.lastActionWasSwitch = false;
+      return guardedBestPlan;
+    }
     const benchIdx = pickBench();
     if (benchIdx >= 0) return makeSwitch(benchIdx, 'switch_fallback');
     const fallbackSlot = getActiveSkillSlots(active)[0];
