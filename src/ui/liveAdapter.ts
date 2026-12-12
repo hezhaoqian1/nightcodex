@@ -13034,13 +13034,14 @@ function formatWhisperForEvent(
       if (ev.choice === 'leave') {
         return `${prefix}暂离宝库 · 旁按 [E] 可重访`;
       }
-      const relicDef = ev.relicId ? index.relicsById.get(ev.relicId) : undefined;
+      const rawRelicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
+      const hasRelicId = rawRelicId.length > 0;
+      const relicDef = hasRelicId ? index.relicsById.get(rawRelicId) : undefined;
       if (ev.choice === 'plunder') {
-        const hasRelicId = typeof ev.relicId === 'string' && ev.relicId.trim().length > 0;
         const healedVal = safeNonNegInt(ev.healed ?? 0, 0);
-        const gainPart = hasRelicId
-          ? `获「${resolveSafeVaultRelicName(ev.relicId!, index, 6)}」`
-          : `全队+${healedVal}血充能+1`;
+        const safeVaultRelicName = hasRelicId
+          ? resolveSafeVaultRelicName(rawRelicId, index, 6)
+          : '';
         const alertCount = Array.isArray(ev.alertedEncounterIds)
           ? ev.alertedEncounterIds.length
           : 0;
@@ -13102,21 +13103,67 @@ function formatWhisperForEvent(
             : adjacentElite
               ? '精锐贴身'
               : '追兵贴身';
+          if (relicDef !== undefined) {
+            const lead = `${prefix}破印夺珍·「${safeVaultRelicName}」`;
+            const tail =
+              alertCount > 0
+                ? `·惊${alertCount}兽·敌意+${hostDelta}·${closeTag}`
+                : `·敌意+${hostDelta}·${closeTag}`;
+            const totalCueBudget = Math.min(22, 56 - lead.length - tail.length);
+            const relicCue =
+              totalCueBudget >= 5
+                ? formatRelicUpsideDownsideCue(relicDef, 24, true, totalCueBudget)
+                : '';
+            if (relicCue.length > 0 && lead.length + relicCue.length + tail.length <= 56) {
+              return `${lead}${relicCue}${tail}`;
+            }
+            return `${lead}${tail}`;
+          }
           if (alertCount > 0) {
             const compactGain = hasRelicId
-              ? resolveSafeVaultRelicName(ev.relicId!, index, 4)
+              ? `「${resolveSafeVaultRelicName(rawRelicId, index, 3)}」`
               : `+${healedVal}血充+1`;
-            return `${prefix}破印夺珍·${compactGain}·惊${alertCount}兽·+${hostDelta}·${closeTag}`;
+            return `${prefix}夺珍·${compactGain}·惊${alertCount}兽·敌意+${hostDelta}·${closeTag}`;
           }
           const compactGain = hasRelicId
-            ? `「${resolveSafeVaultRelicName(ev.relicId!, index, 4)}」`
+            ? `「${resolveSafeVaultRelicName(rawRelicId, index, 4)}」`
             : `+${healedVal}血充+1`;
           return `${prefix}破印夺珍·${compactGain}·敌意+${hostDelta}·${closeTag}`;
         }
+        if (relicDef !== undefined) {
+          const lead = `${prefix}破印夺珍·获「${safeVaultRelicName}」`;
+          const tail = `·惊${alertCount}兽·敌意+${hostDelta}`;
+          const totalCueBudget = Math.min(22, 56 - lead.length - tail.length);
+          const relicCue =
+            totalCueBudget >= 5
+              ? formatRelicUpsideDownsideCue(relicDef, 24, true, totalCueBudget)
+              : '';
+          if (relicCue.length > 0 && lead.length + relicCue.length + tail.length <= 56) {
+            return `${lead}${relicCue}${tail}`;
+          }
+          return `${lead}${tail}`;
+        }
+        const gainPart = hasRelicId
+          ? `获「${safeVaultRelicName}」`
+          : `全队+${healedVal}血充能+1`;
         return `${prefix}破印夺珍·${gainPart}·惊${alertCount}兽·敌意+${hostDelta}`;
       }
-      const skimGain = ev.relicId
-        ? `获「${relicDef?.name ?? ev.relicId}」`
+      if (relicDef !== undefined) {
+        const safeSkimRelicName = resolveSafeVaultRelicName(rawRelicId, index, 6);
+        const lead = `${prefix}慎启偏匣·获「${safeSkimRelicName}」`;
+        const tail = '·零敌意';
+        const totalCueBudget = Math.min(22, 56 - lead.length - tail.length);
+        const relicCue =
+          totalCueBudget >= 5
+            ? formatRelicUpsideDownsideCue(relicDef, 24, true, totalCueBudget)
+            : '';
+        if (relicCue.length > 0 && lead.length + relicCue.length + tail.length <= 56) {
+          return `${lead}${relicCue}${tail}`;
+        }
+        return `${prefix}慎启偏匣 · 获「${safeSkimRelicName}」（零敌意）`;
+      }
+      const skimGain = hasRelicId
+        ? `获「${resolveSafeVaultRelicName(rawRelicId, index, 6)}」`
         : `主战+${safeNonNegInt(ev.healed ?? 0, 0)}血`;
       return `${prefix}慎启偏匣 · ${skimGain}（零敌意）`;
     }
@@ -13154,9 +13201,19 @@ function formatWhisperForEvent(
       if (ev.effect === 'charge_and_relic') {
         const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
         const relicDef = relicId.length > 0 ? index.relicsById.get(relicId) : undefined;
-        const relicLabel = relicDef?.name ?? (relicId.length > 0 ? relicId : '高阶遗物');
-        const relicCue = formatRelicUpsideDownsideCue(relicDef);
-        return `${prefix}灵势血契已成 · ${sacPart} · 满充能 · 获「${relicLabel}」${relicCue}`;
+        const relicLabel =
+          relicDef?.name ??
+          (relicId.length > 0 && !UNSAFE_WHISPER_ID_KEYS.has(relicId) ? relicId : '高阶遗物');
+        const compactHead = `${prefix}灵势血契已成·${sacPart}·满充能·获「${relicLabel}」`;
+        const totalCueBudget = Math.min(22, 58 - compactHead.length);
+        const relicCue =
+          relicDef !== undefined && totalCueBudget >= 5
+            ? formatRelicUpsideDownsideCue(relicDef, 24, true, totalCueBudget)
+            : '';
+        if (relicCue.length > 0 && compactHead.length + relicCue.length <= 58) {
+          return `${compactHead}${relicCue}`;
+        }
+        return `${prefix}灵势血契已成 · ${sacPart} · 满充能 · 获「${relicLabel}」`;
       }
       if (ev.effect === 'charge_and_atk') {
         const atkBonus = safeNonNegInt(ev.atkBonus ?? 0, 0);
@@ -13365,9 +13422,22 @@ function formatWhisperForEvent(
       if (state.battleRewardMode !== true) return null;
       const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
       const relicDef = relicId.length > 0 ? index.relicsById.get(relicId) : undefined;
-      const relicName = relicDef?.name ?? (relicId.length > 0 ? relicId : '遗物');
+      const relicName =
+        relicDef?.name ??
+        (relicId.length > 0 && !UNSAFE_WHISPER_ID_KEYS.has(relicId) ? relicId : '遗物');
       const sourceLabel = ev.source === 'boss' ? '镇守战利择遗' : '战利择遗';
-      return `${prefix}${sourceLabel} · 获「${relicName}」`;
+      const spacedHead = `${prefix}${sourceLabel} · 获「${relicName}」`;
+      const compactHead = `${prefix}${sourceLabel}·获「${relicName}」`;
+      const head = 42 - spacedHead.length >= 22 ? spacedHead : compactHead;
+      const totalCueBudget = 42 - head.length;
+      const relicCue =
+        relicDef !== undefined && totalCueBudget >= 5
+          ? formatRelicUpsideDownsideCue(relicDef, 24, true, totalCueBudget)
+          : '';
+      if (relicCue.length > 0 && head.length + relicCue.length <= 42) {
+        return `${head}${relicCue}`;
+      }
+      return spacedHead;
     }
     case 'battle_reward_skipped':
       if (state.battleRewardMode !== true) return null;
