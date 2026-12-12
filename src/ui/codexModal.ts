@@ -42,6 +42,8 @@ type StatusFilter = 'all' | 'bound' | 'unbound' | 'skipped';
 const SKIP_STORAGE_KEY = 'nightcodex.codex_skip.v1';
 const CODEX_SYNC_PORTRAIT_LIMIT = 20;
 const CODEX_DEFERRED_PORTRAIT_BATCH_SIZE = 12;
+const CODEX_CLOSED_RELEASE_DELAY_MS = 1500;
+const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 
 const CLAN_TACTICAL_ROLES: Readonly<Record<ClanId, { readonly short: string; readonly full: string }>> = {
   corrode: { short: '侵蚀·削甲', full: '持续侵蚀损血并削弱护甲，适合拉长回合消耗' },
@@ -352,8 +354,9 @@ function getHiDpiRatio(): number {
 function prepareCanvas(
   canvas: HTMLCanvasElement,
   cssSize: number,
+  dprOverride?: number,
 ): CanvasRenderingContext2D | null {
-  const dpr = getHiDpiRatio();
+  const dpr = dprOverride ?? getHiDpiRatio();
   const target = Math.max(1, Math.round(cssSize * dpr));
 
   if (canvas.width !== target) {
@@ -362,10 +365,22 @@ function prepareCanvas(
   if (canvas.height !== target) {
     canvas.height = target;
   }
-  canvas.style.width = `${cssSize}px`;
-  canvas.style.height = `${cssSize}px`;
+  const cssPx = `${cssSize}px`;
+  if (canvas.style) {
+    if (canvas.style.width !== cssPx) {
+      canvas.style.width = cssPx;
+    }
+    if (canvas.style.height !== cssPx) {
+      canvas.style.height = cssPx;
+    }
+  }
 
-  const ctx = canvas.getContext('2d');
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+  } catch {
+    ctx = null;
+  }
   if (!ctx) {
     canvas.width = 0;
     canvas.height = 0;
@@ -392,6 +407,7 @@ function safeInt(value: number, min = 0, fallback = min): number {
 
 const DETAIL_SIG_FIELD = '\u001f';
 const DETAIL_SIG_RECORD = '\u001e';
+const DETAIL_SIG_GROUP = '\u001d';
 
 function isNodeLike(value: unknown): value is Node {
   if (value === null || typeof value !== 'object') {
@@ -535,6 +551,41 @@ function isStrictlyInsideBoundary(boundary: unknown, node: unknown): boolean {
   return isNodeInside(boundary as HTMLElement, node);
 }
 
+function isWalkMatchAllowedWithinBoundary(
+  matched: HTMLButtonElement,
+  boundary: unknown,
+  hitBoundary: boolean,
+): boolean {
+  if (
+    boundary === undefined ||
+    boundary === null ||
+    hitBoundary ||
+    isStrictlyInsideBoundary(boundary, matched)
+  ) {
+    return true;
+  }
+  if (isNodeInside(matched, boundary)) {
+    return false;
+  }
+  try {
+    const rec = matched as {
+      readonly parentNode?: unknown;
+      readonly parentElement?: unknown;
+      readonly isConnected?: unknown;
+    };
+    if (
+      rec.isConnected === false ||
+      rec.parentNode !== undefined ||
+      rec.parentElement !== undefined
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 function findAncestorButtonWithAttr(
   target: unknown,
   selector: string,
@@ -549,13 +600,23 @@ function findAncestorButtonWithAttr(
   let hops = 0;
   let hitBoundary = false;
   let firstElementForClosest: unknown = null;
+  let matchedInWalk: HTMLButtonElement | null = null;
+  const seen = new Set<unknown>();
   while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
     if (boundary !== undefined && cur === boundary) {
       hitBoundary = true;
       break;
     }
-    if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
-      return cur;
+    if (
+      matchedInWalk === null &&
+      isButtonElementLike(cur) &&
+      readDataAttrSafe(cur, datasetKey, attrName) !== null
+    ) {
+      matchedInWalk = cur;
     }
     if (firstElementForClosest === null && isElementLike(cur)) {
       firstElementForClosest = cur;
@@ -566,6 +627,11 @@ function findAncestorButtonWithAttr(
     }
     cur = next;
     hops += 1;
+  }
+  if (matchedInWalk !== null) {
+    return isWalkMatchAllowedWithinBoundary(matchedInWalk, boundary, hitBoundary)
+      ? matchedInWalk
+      : null;
   }
   // Only fall back to closest() for detached/stub targets whose parent chain never reached boundary.
   if (!hitBoundary && firstElementForClosest !== null) {
@@ -602,13 +668,11 @@ function findGridActionButton(
   if (target === null || target === undefined || typeof target !== 'object') {
     return { kind: 'none', hitBoundary: true };
   }
-  const classifyButton = (
-    candidate: unknown,
-  ):
+  type GridActionMatch =
     | { readonly kind: 'reset'; readonly button: HTMLButtonElement }
     | { readonly kind: 'toggle'; readonly button: HTMLButtonElement }
-    | { readonly kind: 'card'; readonly button: HTMLButtonElement; readonly speciesId: string }
-    | null => {
+    | { readonly kind: 'card'; readonly button: HTMLButtonElement; readonly speciesId: string };
+  const classifyButton = (candidate: unknown): GridActionMatch | null => {
     if (!isButtonElementLike(candidate)) {
       return null;
     }
@@ -628,14 +692,22 @@ function findGridActionButton(
   let hops = 0;
   let hitBoundary = false;
   let firstElementForClosest: unknown = null;
+  let matchedInWalk: GridActionMatch | null = null;
+  const seen = new Set<unknown>();
   while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
     if (cur === boundary) {
       hitBoundary = true;
       break;
     }
-    const match = classifyButton(cur);
-    if (match !== null) {
-      return match;
+    if (matchedInWalk === null) {
+      const match = classifyButton(cur);
+      if (match !== null) {
+        matchedInWalk = match;
+      }
     }
     if (firstElementForClosest === null && isElementLike(cur)) {
       firstElementForClosest = cur;
@@ -646,6 +718,11 @@ function findGridActionButton(
     }
     cur = next;
     hops += 1;
+  }
+  if (matchedInWalk !== null) {
+    return isWalkMatchAllowedWithinBoundary(matchedInWalk.button, boundary, hitBoundary)
+      ? matchedInWalk
+      : { kind: 'none', hitBoundary: true };
   }
   if (!hitBoundary && firstElementForClosest !== null) {
     try {
@@ -694,9 +771,10 @@ function removeElementSafe(el: HTMLElement | null | undefined): void {
   }
   let removed = false;
   try {
-    if (typeof el.remove === 'function') {
-      el.remove();
-      removed = true;
+    const removeFn = (el as { readonly remove?: () => void }).remove;
+    if (typeof removeFn === 'function') {
+      removeFn.call(el);
+      removed = el.parentNode === null || el.parentNode === undefined;
     }
   } catch {
     removed = false;
@@ -936,22 +1014,26 @@ function drawEntryCreature(
   canvas: HTMLCanvasElement,
   entry: CodexEntryView,
   size: number,
+  dprOverride?: number,
 ): void {
-  const ctx = prepareCanvas(canvas, size);
+  const ctx = prepareCanvas(canvas, size, dprOverride);
   if (!ctx) {
     return;
   }
   const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
-  const safeAffixIds: readonly string[] =
-    revealed && Array.isArray(entry.signatureAffixes)
-      ? entry.signatureAffixes
-          .filter(
-            (
-              a: CodexEntryView['signatureAffixes'][number],
-            ): a is CodexEntryView['signatureAffixes'][number] => a != null,
-          )
-          .map((a) => a.id)
-      : [];
+  let safeAffixIds: readonly string[] = EMPTY_STRING_ARRAY;
+  if (revealed && Array.isArray(entry.signatureAffixes) && entry.signatureAffixes.length > 0) {
+    const ids: string[] = [];
+    for (let i = 0; i < entry.signatureAffixes.length; i += 1) {
+      const a = entry.signatureAffixes[i];
+      if (a != null) {
+        ids.push(a.id);
+      }
+    }
+    if (ids.length > 0) {
+      safeAffixIds = ids;
+    }
+  }
   try {
     drawCreature(
       ctx,
@@ -1150,31 +1232,24 @@ export function mountCodexModal(
     }
   }
 
-  function paintCachedCardCanvases(cached: CachedCodexCard): void {
+  function paintCachedCardCanvases(cached: CachedCodexCard, dprOverride?: number): void {
+    const dpr = dprOverride ?? getHiDpiRatio();
     cached.portraitDrawn = true;
     if (cached.clanCanvas === null) {
       const clanCanvas = createEl('canvas', 'nc-canvas-icon');
-      clanCanvas.width = 0;
-      clanCanvas.height = 0;
-      clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
-      clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
       mountEmblemCanvasBeforeLabel(cached.clanTagEl, clanCanvas, cached.clanLabelEl);
       cached.clanCanvas = clanCanvas;
       cached.canvases.push(clanCanvas);
     }
     if (cached.elCanvas === null) {
       const elCanvas = createEl('canvas', 'nc-canvas-icon');
-      elCanvas.width = 0;
-      elCanvas.height = 0;
-      elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
-      elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
       mountEmblemCanvasBeforeLabel(cached.elTagEl, elCanvas, cached.elLabelEl);
       cached.elCanvas = elCanvas;
       cached.canvases.push(elCanvas);
     }
-    drawEntryCreature(cached.portraitCanvas, cached.entry, SPRITE_SIZES.card);
+    drawEntryCreature(cached.portraitCanvas, cached.entry, SPRITE_SIZES.card, dpr);
     const safeClan = resolveSafeClanId(cached.entry.clan);
-    const clanCtx = prepareCanvas(cached.clanCanvas, SPRITE_SIZES.emblemSmall);
+    const clanCtx = prepareCanvas(cached.clanCanvas, SPRITE_SIZES.emblemSmall, dpr);
     if (clanCtx && safeClan !== null) {
       drawClanEmblem(
         clanCtx,
@@ -1186,7 +1261,7 @@ export function mountCodexModal(
       );
     }
     const safeElement = resolveSafeElementId(cached.entry.element);
-    const elCtx = prepareCanvas(cached.elCanvas, SPRITE_SIZES.emblemSmall);
+    const elCtx = prepareCanvas(cached.elCanvas, SPRITE_SIZES.emblemSmall, dpr);
     if (elCtx && safeElement !== null) {
       drawElementEmblem(
         elCtx,
@@ -1643,6 +1718,7 @@ export function mountCodexModal(
       if (
         rawPad.trim().length === 0 &&
         typeof window !== 'undefined' &&
+        window !== null &&
         typeof window.getComputedStyle === 'function'
       ) {
         rawPad = window.getComputedStyle(detailPane)?.paddingBottom ?? '';
@@ -2388,10 +2464,12 @@ export function mountCodexModal(
     // 64x64 procedural Canvas creature preview (deferred offscreen cards reserve exact CSS box size with 0 backing store until painted)
     const stage = createEl('div', 'nc-codex-card-stage');
     const creatureCanvas = createEl('canvas', 'nc-canvas-icon');
-    creatureCanvas.width = 0;
-    creatureCanvas.height = 0;
-    creatureCanvas.style.width = `${SPRITE_SIZES.card}px`;
-    creatureCanvas.style.height = `${SPRITE_SIZES.card}px`;
+    if (!drawPortraitSync) {
+      creatureCanvas.width = 0;
+      creatureCanvas.height = 0;
+      creatureCanvas.style.width = `${SPRITE_SIZES.card}px`;
+      creatureCanvas.style.height = `${SPRITE_SIZES.card}px`;
+    }
     stage.appendChild(creatureCanvas);
     card.appendChild(stage);
 
@@ -2406,10 +2484,6 @@ export function mountCodexModal(
     let clanCanvas: HTMLCanvasElement | null = null;
     if (drawPortraitSync) {
       clanCanvas = createEl('canvas', 'nc-canvas-icon');
-      clanCanvas.width = 0;
-      clanCanvas.height = 0;
-      clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
-      clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
       clanTag.appendChild(clanCanvas);
     }
     clanTag.appendChild(clanLabel);
@@ -2419,10 +2493,6 @@ export function mountCodexModal(
     let elCanvas: HTMLCanvasElement | null = null;
     if (drawPortraitSync) {
       elCanvas = createEl('canvas', 'nc-canvas-icon');
-      elCanvas.width = 0;
-      elCanvas.height = 0;
-      elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
-      elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
       elTag.appendChild(elCanvas);
     }
     elTag.appendChild(elLabel);
@@ -3135,6 +3205,9 @@ export function mountCodexModal(
     return true;
   };
 
+  const MAX_DIALOG_SCAN = 1024;
+  const MAX_ANCESTOR_DEPTH = 64;
+
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
     if (typeof window === 'undefined' || window === null) {
       return null;
@@ -3168,13 +3241,36 @@ export function mountCodexModal(
     }
   };
 
+  const isHtmlRootElement = (node: unknown): boolean => {
+    if (typeof node !== 'object' || node === null) {
+      return false;
+    }
+    try {
+      if (
+        typeof document !== 'undefined' &&
+        document !== null &&
+        document.documentElement != null &&
+        node === document.documentElement
+      ) {
+        return true;
+      }
+      if (ownerDoc !== null && ownerDoc.documentElement != null && node === ownerDoc.documentElement) {
+        return true;
+      }
+      const tag = (node as { readonly tagName?: unknown }).tagName;
+      return typeof tag === 'string' && tag.trim().toUpperCase() === 'HTML';
+    } catch {
+      return false;
+    }
+  };
+
   const getNextParent = (node: unknown): unknown => {
-    if (node === null || node === undefined || typeof node !== 'object') {
+    if (node === null || node === undefined || typeof node !== 'object' || isHtmlRootElement(node)) {
       return null;
     }
     try {
       const parentElement = (node as { readonly parentElement?: unknown }).parentElement;
-      if (parentElement !== undefined) {
+      if (parentElement !== undefined && parentElement !== null) {
         return parentElement;
       }
     } catch {
@@ -3229,13 +3325,69 @@ export function mountCodexModal(
     }
   };
 
+  const getInlineStyleSafe = (el: unknown): unknown => {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    try {
+      return (el as { readonly style?: unknown }).style ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const readStylePropSafe = (
+    style: unknown,
+    prop: 'display' | 'visibility' | 'zIndex' | 'position',
+  ): unknown => {
+    if (style === null || style === undefined || typeof style !== 'object') {
+      return undefined;
+    }
+    try {
+      return (style as Record<string, unknown>)[prop];
+    } catch {
+      return undefined;
+    }
+  };
+
+  const isHiddenDisplay = (value: unknown): boolean =>
+    typeof value === 'string' && value.trim().toLowerCase() === 'none';
+
+  const isHiddenVisibility = (value: unknown): boolean => {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return normalized === 'hidden' || normalized === 'collapse';
+  };
+
+  const isFlexOrGridDisplay = (value: unknown): boolean => {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return (
+      normalized === 'flex' ||
+      normalized === 'inline-flex' ||
+      normalized === 'grid' ||
+      normalized === 'inline-grid'
+    );
+  };
+
+  const isCssWideKeyword = (value: string): boolean =>
+    value === 'inherit' ||
+    value === 'initial' ||
+    value === 'unset' ||
+    value === 'revert' ||
+    value === 'revert-layer';
+
   const parseNumericZIndex = (raw: unknown): number | null => {
     if (typeof raw === 'number' && Number.isFinite(raw)) {
       return raw;
     }
     if (typeof raw === 'string') {
       const trimmed = raw.trim();
-      if (trimmed !== '' && trimmed !== 'auto') {
+      if (trimmed !== '' && trimmed.toLowerCase() !== 'auto') {
         const parsed = Number(trimmed);
         if (Number.isFinite(parsed)) {
           return parsed;
@@ -3245,348 +3397,504 @@ export function mountCodexModal(
     return null;
   };
 
-  const getInlineStyleZIndex = (el: unknown): unknown => {
-    try {
-      return (el as { readonly style?: { readonly zIndex?: unknown } | null }).style?.zIndex;
-    } catch {
-      return undefined;
+  const isZIndexEffectiveOnNode = (
+    cur: unknown,
+    inlineStyle: unknown,
+    computed: CSSStyleDeclaration | null | undefined,
+  ): boolean => {
+    const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
+    const inlinePos =
+      typeof inlinePosRaw === 'string' ? inlinePosRaw.trim().toLowerCase() : '';
+    let effectivePos = inlinePos;
+    if (effectivePos === '' || isCssWideKeyword(effectivePos)) {
+      const resolvedComputed =
+        computed !== undefined ? computed : getComputedStyleSafe(cur);
+      const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
+      effectivePos =
+        typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
     }
-  };
-
-  const getInlineStyleProp = (el: unknown, prop: 'position' | 'display'): string => {
-    try {
-      const value = (el as { readonly style?: Record<string, unknown> | null }).style?.[prop];
-      return typeof value === 'string' ? value : '';
-    } catch {
-      return '';
-    }
-  };
-
-  const getComputedStyleProp = (
-    computed: CSSStyleDeclaration | null,
-    prop: 'position' | 'display',
-  ): string => {
-    if (computed === null) {
-      return '';
-    }
-    try {
-      const value = computed[prop];
-      return typeof value === 'string' ? value : '';
-    } catch {
-      return '';
-    }
-  };
-
-  const isCssHiddenKeyword = (raw: unknown, keyword: 'none' | 'hidden'): boolean =>
-    typeof raw === 'string' && raw.trim().toLowerCase() === keyword;
-
-  const isComputedHidden = (computed: CSSStyleDeclaration | null): boolean => {
-    if (computed === null) {
-      return false;
-    }
-    try {
-      if (isCssHiddenKeyword(computed.display, 'none')) {
-        return true;
-      }
-    } catch {
-      // Continue checking visibility independently.
-    }
-    try {
-      return isCssHiddenKeyword(computed.visibility, 'hidden');
-    } catch {
-      return false;
-    }
-  };
-
-  const getComputedZIndex = (computed: CSSStyleDeclaration | null): unknown => {
-    if (computed === null) {
-      return undefined;
-    }
-    try {
-      return computed.zIndex;
-    } catch {
-      return undefined;
-    }
-  };
-
-  const isInlineHidden = (el: unknown): boolean => {
-    let style: { readonly display?: unknown; readonly visibility?: unknown } | null | undefined;
-    try {
-      style = (
-        el as {
-          readonly style?: { readonly display?: unknown; readonly visibility?: unknown } | null;
-        }
-      ).style;
-    } catch {
-      return false;
-    }
-    if (style == null) {
-      return false;
-    }
-    try {
-      if (isCssHiddenKeyword(style.display, 'none')) {
-        return true;
-      }
-    } catch {
-      // Continue checking visibility independently.
-    }
-    try {
-      return isCssHiddenKeyword(style.visibility, 'hidden');
-    } catch {
-      return false;
-    }
-  };
-
-  const isStaticNonFlexGridItem = (cur: unknown, computed: CSSStyleDeclaration | null): boolean => {
-    const computedPos = getComputedStyleProp(computed, 'position').trim();
-    const pos = (computedPos !== '' ? computedPos : getInlineStyleProp(cur, 'position').trim())
-      .toLowerCase();
-    if (pos !== 'static') {
-      return false;
+    if (effectivePos !== 'static') {
+      return true;
     }
     const parent = getNextParent(cur);
-    if (parent !== null && !isNonElementNode(parent)) {
-      const parentComputed = getComputedStyleSafe(parent);
-      const computedDisplay = getComputedStyleProp(parentComputed, 'display').trim();
-      const display = (
-        computedDisplay !== '' ? computedDisplay : getInlineStyleProp(parent, 'display').trim()
-      ).toLowerCase();
-      if (
-        display === 'flex' ||
-        display === 'inline-flex' ||
-        display === 'grid' ||
-        display === 'inline-grid'
-      ) {
+    if (isNonElementNode(parent)) {
+      return false;
+    }
+    const parentInlineRaw = readStylePropSafe(getInlineStyleSafe(parent), 'display');
+    const parentInline =
+      typeof parentInlineRaw === 'string' ? parentInlineRaw.trim().toLowerCase() : '';
+    if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
+      return isFlexOrGridDisplay(parentInline);
+    }
+    const parentComputed = getComputedStyleSafe(parent);
+    return (
+      parentComputed !== null && isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'))
+    );
+  };
+
+  const isElementVisible = (el: unknown): boolean => {
+    try {
+      if (isNonElementNode(el)) {
         return false;
       }
+      if (safeClosest(el, '[hidden]') != null) {
+        return false;
+      }
+      // Pass 1: cheap inline/attribute ancestor walk (no getComputedStyle calls).
+      let cur: unknown = el;
+      let depth = 0;
+      const seen = new Set<unknown>();
+      const chain: unknown[] = [];
+      while (
+        cur !== null &&
+        cur !== undefined &&
+        typeof cur === 'object' &&
+        depth < MAX_ANCESTOR_DEPTH
+      ) {
+        if (isNonElementNode(cur) || seen.has(cur)) {
+          break;
+        }
+        seen.add(cur);
+        depth += 1;
+        if (isHiddenFlag(cur)) {
+          return false;
+        }
+        const ariaHidden = safeGetAttribute(cur, 'aria-hidden');
+        if (ariaHidden !== null && ariaHidden.trim().toLowerCase() === 'true') {
+          return false;
+        }
+        if (safeGetAttribute(cur, 'hidden') !== null) {
+          return false;
+        }
+        const inlineStyle = getInlineStyleSafe(cur);
+        if (
+          isHiddenDisplay(readStylePropSafe(inlineStyle, 'display')) ||
+          isHiddenVisibility(readStylePropSafe(inlineStyle, 'visibility'))
+        ) {
+          return false;
+        }
+        chain.push(cur);
+        if (isHtmlRootElement(cur)) {
+          break;
+        }
+        cur = getNextParent(cur);
+      }
+      // Pass 2: computed display/visibility walk only on the collected ancestor chain.
+      for (let i = 0; i < chain.length; i += 1) {
+        const computed = getComputedStyleSafe(chain[i]);
+        if (
+          computed !== null &&
+          (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
+            isHiddenVisibility(readStylePropSafe(computed, 'visibility')))
+        ) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
     }
-    return true;
   };
 
   const inspectVisibleDialogZIndex = (el: unknown, stopAt: unknown): number | null => {
-    if (isNonElementNode(el)) {
-      return null;
-    }
-    if (safeClosest(el, '[hidden]') != null) {
-      return null;
-    }
-    let cur: unknown = el;
-    let depth = 0;
-    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-      if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
-        break;
-      }
-      depth += 1;
-      if (isHiddenFlag(cur)) {
+    try {
+      if (isNonElementNode(el)) {
         return null;
       }
-      if (safeGetAttribute(cur, 'aria-hidden') === 'true') {
+      if (safeClosest(el, '[hidden]') != null) {
         return null;
       }
-      if (isInlineHidden(cur)) {
-        return null;
-      }
-      cur = getNextParent(cur);
-    }
-    cur = el;
-    depth = 0;
-    let outermost: number | null = null;
-    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-      if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
-        break;
-      }
-      depth += 1;
-      const computed = getComputedStyleSafe(cur);
-      if (isComputedHidden(computed)) {
-        return null;
-      }
-      let parsedZ = parseNumericZIndex(getInlineStyleZIndex(cur));
-      if (parsedZ === null && computed !== null) {
-        parsedZ = parseNumericZIndex(getComputedZIndex(computed));
-      }
-      if (parsedZ !== null && !isStaticNonFlexGridItem(cur, computed)) {
-        outermost = parsedZ;
-      }
-      cur = getNextParent(cur);
-    }
-    return outermost ?? 0;
-  };
-
-  const getEffectiveZIndex = (el: unknown, stopAt: unknown): number => {
-    let cur: unknown = el;
-    let depth = 0;
-    let outermost: number | null = null;
-    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-      if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
-        break;
-      }
-      depth += 1;
-      let parsedZ = parseNumericZIndex(getInlineStyleZIndex(cur));
-      let computed: CSSStyleDeclaration | null | undefined;
-      if (parsedZ === null) {
-        computed = getComputedStyleSafe(cur);
-        parsedZ = parseNumericZIndex(getComputedZIndex(computed));
-      }
-      if (parsedZ !== null) {
-        if (computed === undefined) {
-          computed = getComputedStyleSafe(cur);
+      // Pass 1: cheap inline/attribute ancestor walk (0 getComputedStyle calls).
+      let cur: unknown = el;
+      let depth = 0;
+      const seen = new Set<unknown>();
+      const chain: unknown[] = [];
+      while (
+        cur !== null &&
+        cur !== undefined &&
+        typeof cur === 'object' &&
+        depth < MAX_ANCESTOR_DEPTH
+      ) {
+        if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur) || seen.has(cur)) {
+          break;
         }
-        if (!isStaticNonFlexGridItem(cur, computed)) {
+        seen.add(cur);
+        depth += 1;
+        if (isHiddenFlag(cur)) {
+          return null;
+        }
+        const ariaHidden = safeGetAttribute(cur, 'aria-hidden');
+        if (ariaHidden !== null && ariaHidden.trim().toLowerCase() === 'true') {
+          return null;
+        }
+        if (safeGetAttribute(cur, 'hidden') !== null) {
+          return null;
+        }
+        const inlineStyle = getInlineStyleSafe(cur);
+        if (
+          isHiddenDisplay(readStylePropSafe(inlineStyle, 'display')) ||
+          isHiddenVisibility(readStylePropSafe(inlineStyle, 'visibility'))
+        ) {
+          return null;
+        }
+        chain.push(cur);
+        if (isHtmlRootElement(cur)) {
+          break;
+        }
+        cur = getNextParent(cur);
+      }
+      // Pass 2: single getComputedStyle per node in chain for visibility + effective z-index.
+      let outermost: number | null = null;
+      for (let i = 0; i < chain.length; i += 1) {
+        const node = chain[i];
+        const computed = getComputedStyleSafe(node);
+        if (
+          computed !== null &&
+          (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
+            isHiddenVisibility(readStylePropSafe(computed, 'visibility')))
+        ) {
+          return null;
+        }
+        const inlineStyle = getInlineStyleSafe(node);
+        let parsedZ = parseNumericZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
+        if (parsedZ === null && computed !== null) {
+          parsedZ = parseNumericZIndex(readStylePropSafe(computed, 'zIndex'));
+        }
+        if (parsedZ !== null && isZIndexEffectiveOnNode(node, inlineStyle, computed)) {
           outermost = parsedZ;
         }
       }
-      cur = getNextParent(cur);
+      return outermost ?? 0;
+    } catch {
+      return null;
     }
-    return outermost ?? 0;
+  };
+
+  const getEffectiveZIndex = (el: unknown, stopAt: unknown): number => {
+    try {
+      let cur: unknown = el;
+      let depth = 0;
+      let outermost: number | null = null;
+      const seen = new Set<unknown>();
+      while (
+        cur !== null &&
+        cur !== undefined &&
+        typeof cur === 'object' &&
+        depth < MAX_ANCESTOR_DEPTH
+      ) {
+        if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur) || seen.has(cur)) {
+          break;
+        }
+        seen.add(cur);
+        depth += 1;
+        const inlineStyle = getInlineStyleSafe(cur);
+        let parsedZ = parseNumericZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
+        let computed: CSSStyleDeclaration | null | undefined;
+        if (parsedZ === null) {
+          computed = getComputedStyleSafe(cur);
+          if (computed !== null) {
+            parsedZ = parseNumericZIndex(readStylePropSafe(computed, 'zIndex'));
+          }
+        }
+        if (parsedZ !== null && isZIndexEffectiveOnNode(cur, inlineStyle, computed)) {
+          outermost = parsedZ;
+        }
+        if (isHtmlRootElement(cur)) {
+          break;
+        }
+        cur = getNextParent(cur);
+      }
+      return outermost ?? 0;
+    } catch {
+      return 0;
+    }
   };
 
   const findLowestCommonAncestor = (a: unknown, b: unknown): unknown => {
-    if (
-      a === null ||
-      a === undefined ||
-      typeof a !== 'object' ||
-      b === null ||
-      b === undefined ||
-      typeof b !== 'object'
-    ) {
-      return null;
-    }
-    const ancestorsA = new Set<unknown>();
-    let cur: unknown = a;
-    let depth = 0;
-    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-      if (isNonElementNode(cur)) {
-        break;
-      }
-      ancestorsA.add(cur);
-      cur = getNextParent(cur);
-      depth += 1;
-    }
-    cur = b;
-    depth = 0;
-    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-      if (isNonElementNode(cur)) {
-        break;
-      }
-      if (ancestorsA.has(cur)) {
-        return cur;
-      }
-      cur = getNextParent(cur);
-      depth += 1;
-    }
-    return null;
-  };
-
-  const getDialogAt = (list: ArrayLike<Element>, index: number): HTMLElement | null => {
     try {
-      return (list[index] as HTMLElement | undefined) ?? null;
+      if (isNonElementNode(a) || isNonElementNode(b)) {
+        return null;
+      }
+      const ancestorsA = new Set<unknown>();
+      let curA: unknown = a;
+      let depthA = 0;
+      while (
+        curA !== null &&
+        curA !== undefined &&
+        typeof curA === 'object' &&
+        depthA < MAX_ANCESTOR_DEPTH
+      ) {
+        if (isNonElementNode(curA) || ancestorsA.has(curA)) {
+          break;
+        }
+        ancestorsA.add(curA);
+        depthA += 1;
+        if (isHtmlRootElement(curA)) {
+          break;
+        }
+        curA = getNextParent(curA);
+      }
+      let curB: unknown = b;
+      let depthB = 0;
+      const seenB = new Set<unknown>();
+      while (
+        curB !== null &&
+        curB !== undefined &&
+        typeof curB === 'object' &&
+        depthB < MAX_ANCESTOR_DEPTH
+      ) {
+        if (isNonElementNode(curB) || seenB.has(curB)) {
+          break;
+        }
+        if (ancestorsA.has(curB)) {
+          return curB;
+        }
+        seenB.add(curB);
+        depthB += 1;
+        if (isHtmlRootElement(curB)) {
+          break;
+        }
+        curB = getNextParent(curB);
+      }
+      return null;
     } catch {
       return null;
     }
   };
 
-  const isExternalDialogAboveSelf = (activeDialog: unknown): boolean => {
-    const activeRootZ = inspectVisibleDialogZIndex(activeDialog, null);
-    if (activeRootZ === null) {
-      return false;
-    }
-    const lca = findLowestCommonAncestor(modal, activeDialog);
-    const selfRelZ = getEffectiveZIndex(modal, lca);
-    if (lca === activeDialog) {
-      return selfRelZ < 0;
-    }
-    const activeRelZ = lca === null ? activeRootZ : getEffectiveZIndex(activeDialog, lca);
-    return activeRelZ >= selfRelZ;
-  };
-
-  const hasHigherOpenDialog = (): boolean => {
-    const active = getActiveElement();
-    const activeDialog = safeClosest(active, '[role="dialog"]') as HTMLElement | null;
-    let dialogs: ArrayLike<Element> | null | undefined = null;
-    let dialogsLen = 0;
+  const hasHigherOpenDialog = (allowSameZEarlierActive = false): boolean => {
     try {
-      const qsa = (container as { readonly querySelectorAll?: unknown }).querySelectorAll;
-      if (typeof qsa === 'function') {
-        dialogs = (qsa as (sel: string) => ArrayLike<Element> | null | undefined).call(
-          container,
-          '[role="dialog"]',
-        );
-        if (dialogs != null) {
+      const active = getActiveElement();
+      const activeDialog = safeClosest(active, '[role="dialog"]') as HTMLElement | null;
+
+      type DialogRelation =
+        | { readonly kind: 'nested'; readonly otherAbove: boolean }
+        | { readonly kind: 'sibling'; readonly selfZ: number; readonly otherZ: number };
+
+      const inspectAndCompareDialog = (
+        other: unknown,
+        fallbackBoundary: unknown,
+      ): DialogRelation | null => {
+        const lca = findLowestCommonAncestor(modal, other);
+        if (lca === other) {
+          if (!isElementVisible(other)) {
+            return null;
+          }
+          const selfRelZ = getEffectiveZIndex(modal, lca);
+          return { kind: 'nested', otherAbove: selfRelZ < 0 };
+        }
+        if (lca === modal) {
+          const otherRelZ = inspectVisibleDialogZIndex(other, lca);
+          if (otherRelZ === null) {
+            return null;
+          }
+          return { kind: 'nested', otherAbove: otherRelZ >= 0 };
+        }
+        const stopBoundary = lca ?? fallbackBoundary;
+        const otherZ = inspectVisibleDialogZIndex(other, stopBoundary);
+        if (otherZ === null) {
+          return null;
+        }
+        const selfZ = getEffectiveZIndex(modal, stopBoundary);
+        return {
+          kind: 'sibling',
+          selfZ,
+          otherZ,
+        };
+      };
+
+      const scanDialogList = (
+        root: unknown,
+        fallbackBoundary: unknown,
+      ): {
+        readonly foundSelf: boolean;
+        readonly selfIdx: number;
+        readonly activeDialogIdx: number;
+        readonly snapshot: readonly (HTMLElement | undefined)[];
+        readonly boundary: unknown;
+      } | null => {
+        if (root === null || root === undefined || typeof root !== 'object') {
+          return null;
+        }
+        let dialogs: ArrayLike<Element> | null | undefined = null;
+        try {
+          const qsa = (
+            root as { readonly querySelectorAll?: (selector: string) => ArrayLike<Element> }
+          ).querySelectorAll;
+          if (typeof qsa === 'function') {
+            dialogs = qsa.call(root, '[role="dialog"]');
+          }
+        } catch {
+          dialogs = null;
+        }
+        if (dialogs === null || dialogs === undefined) {
+          return null;
+        }
+        let dialogCount = 0;
+        try {
           const rawLen = dialogs.length;
-          if (typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0) {
-            dialogsLen = rawLen;
+          dialogCount =
+            typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+              ? Math.min(Math.floor(rawLen), MAX_DIALOG_SCAN)
+              : 0;
+        } catch {
+          dialogCount = 0;
+        }
+        let selfIdx = -1;
+        let activeDialogIdx = -1;
+        const snapshot: Array<HTMLElement | undefined> = [];
+        for (let i = 0; i < dialogCount; i += 1) {
+          let dlg: HTMLElement | undefined;
+          try {
+            dlg = dialogs[i] as HTMLElement | undefined;
+          } catch {
+            dlg = undefined;
+          }
+          snapshot.push(dlg);
+          if (!dlg) {
+            continue;
+          }
+          if (dlg === modal) {
+            selfIdx = i;
+          }
+          if (activeDialog !== null && dlg === activeDialog) {
+            activeDialogIdx = i;
           }
         }
-      }
-    } catch {
-      dialogs = null;
-      dialogsLen = 0;
-    }
-    if (dialogs != null && dialogsLen > 0) {
-      let selfIdx = -1;
-      let activeDialogIdx = -1;
-      for (let i = 0; i < dialogsLen; i += 1) {
-        const dlg = getDialogAt(dialogs, i);
-        if (!dlg) {
-          continue;
-        }
-        if (dlg === modal) {
-          selfIdx = i;
-        }
-        if (activeDialog !== null && dlg === activeDialog) {
-          activeDialogIdx = i;
-        }
-      }
-      if (selfIdx >= 0) {
-        let selfContainerZ: number | undefined;
-        for (let i = 0; i < dialogsLen; i += 1) {
-          const dlg = getDialogAt(dialogs, i);
+        return {
+          foundSelf: selfIdx >= 0,
+          selfIdx,
+          activeDialogIdx,
+          snapshot,
+          boundary: fallbackBoundary,
+        };
+      };
+
+      const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+      const docRoot = liveDoc ?? ownerDoc;
+      const docScan = docRoot !== null ? scanDialogList(docRoot, null) : null;
+      const ownerDocScan =
+        (docScan === null || !docScan.foundSelf) && ownerDoc !== null && ownerDoc !== docRoot
+          ? scanDialogList(ownerDoc, null)
+          : null;
+      const scan =
+        docScan !== null && docScan.foundSelf
+          ? docScan
+          : ownerDocScan !== null && ownerDocScan.foundSelf
+            ? ownerDocScan
+            : scanDialogList(container, container);
+
+      if (scan !== null && scan.foundSelf) {
+        let activeDialogRel: DialogRelation | null = null;
+        let evaluatedActiveInDocScan = false;
+        for (let i = 0; i < scan.snapshot.length; i += 1) {
+          const dlg = scan.snapshot[i];
           if (!dlg || dlg === modal) {
             continue;
           }
-          const otherContainerZ = inspectVisibleDialogZIndex(dlg, container);
-          if (otherContainerZ === null) {
+          const rel = inspectAndCompareDialog(dlg, scan.boundary);
+          if (rel === null) {
             continue;
           }
-          const lca = findLowestCommonAncestor(modal, dlg);
-          if (lca === dlg) {
-            const selfRelZ = getEffectiveZIndex(modal, lca);
-            if (selfRelZ < 0) {
+          if (i === scan.activeDialogIdx) {
+            activeDialogRel = rel;
+          }
+          if (rel.kind === 'nested') {
+            if (rel.otherAbove) {
               return true;
             }
-            continue;
-          }
-          if (lca === modal) {
-            const otherRelZ = getEffectiveZIndex(dlg, lca);
-            if (otherRelZ >= 0) {
-              return true;
-            }
-            continue;
-          }
-          let otherZ: number;
-          let selfZ: number;
-          if (lca !== null && lca !== container) {
-            otherZ = getEffectiveZIndex(dlg, lca);
-            selfZ = getEffectiveZIndex(modal, lca);
-          } else {
-            otherZ = otherContainerZ;
-            selfContainerZ ??= getEffectiveZIndex(modal, container);
-            selfZ = selfContainerZ;
-          }
-          if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
+          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
             return true;
           }
         }
-        if (activeDialog !== null && activeDialog !== modal && activeDialogIdx < 0) {
-          return isExternalDialogAboveSelf(activeDialog);
+        if (docScan !== null && !docScan.foundSelf) {
+          for (let i = 0; i < docScan.snapshot.length; i += 1) {
+            const dlg = docScan.snapshot[i];
+            if (!dlg || dlg === modal) {
+              continue;
+            }
+            if (activeDialog !== null && dlg === activeDialog) {
+              evaluatedActiveInDocScan = true;
+            }
+            const rel = inspectAndCompareDialog(dlg, null);
+            if (rel === null) {
+              continue;
+            }
+            if (rel.kind === 'nested') {
+              if (rel.otherAbove) {
+                return true;
+              }
+            } else if (
+              rel.otherZ > rel.selfZ ||
+              (allowSameZEarlierActive && activeDialog === dlg && rel.otherZ >= rel.selfZ)
+            ) {
+              return true;
+            }
+          }
+        }
+        if (activeDialog !== null && activeDialog !== modal) {
+          if (scan.activeDialogIdx >= 0) {
+            if (allowSameZEarlierActive && activeDialogRel !== null) {
+              if (activeDialogRel.kind === 'nested') {
+                return activeDialogRel.otherAbove;
+              }
+              if (activeDialogRel.otherZ >= activeDialogRel.selfZ) {
+                return true;
+              }
+            }
+          } else if (!evaluatedActiveInDocScan) {
+            const rel = inspectAndCompareDialog(activeDialog, null);
+            if (rel !== null) {
+              if (rel.kind === 'nested') {
+                return rel.otherAbove;
+              }
+              return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
+            }
+          }
         }
         return false;
       }
+
+      let evaluatedActiveInDocScan = false;
+      if (docScan !== null) {
+        for (let i = 0; i < docScan.snapshot.length; i += 1) {
+          const dlg = docScan.snapshot[i];
+          if (!dlg || dlg === modal) {
+            continue;
+          }
+          if (activeDialog !== null && dlg === activeDialog) {
+            evaluatedActiveInDocScan = true;
+          }
+          const rel = inspectAndCompareDialog(dlg, null);
+          if (rel === null) {
+            continue;
+          }
+          if (rel.kind === 'nested') {
+            if (rel.otherAbove) {
+              return true;
+            }
+          } else if (
+            rel.otherZ > rel.selfZ ||
+            (allowSameZEarlierActive && activeDialog === dlg && rel.otherZ >= rel.selfZ)
+          ) {
+            return true;
+          }
+        }
+      }
+
+      if (activeDialog !== null && activeDialog !== modal && !evaluatedActiveInDocScan) {
+        const rel = inspectAndCompareDialog(activeDialog, null);
+        if (rel !== null) {
+          if (rel.kind === 'nested') {
+            return rel.otherAbove;
+          }
+          return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
+        }
+      }
+      return false;
+    } catch {
+      return false;
     }
-    if (activeDialog !== null && activeDialog !== modal) {
-      return isExternalDialogAboveSelf(activeDialog);
-    }
-    return false;
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
@@ -3600,7 +3908,7 @@ export function mountCodexModal(
     const code = event.code ?? '';
     const noSystemModifier = !event.altKey && !event.ctrlKey && !event.metaKey;
     if (key === 'Escape') {
-      if (hasHigherOpenDialog()) {
+      if (hasHigherOpenDialog(true)) {
         return;
       }
       event.preventDefault();
@@ -3634,7 +3942,7 @@ export function mountCodexModal(
       if (isEditableElement(prevActive) || isEditableElement(event.target)) {
         return;
       }
-      if (hasHigherOpenDialog()) {
+      if (hasHigherOpenDialog(true)) {
         return;
       }
       event.preventDefault();
@@ -3666,7 +3974,7 @@ export function mountCodexModal(
       if ((key === 'Home' || key === 'End') && isNodeInside(filterBar, activeEl)) {
         return;
       }
-      if (hasHigherOpenDialog()) {
+      if (hasHigherOpenDialog(true)) {
         return;
       }
       const curIdx = renderedCardButtons.findIndex(
@@ -3689,7 +3997,7 @@ export function mountCodexModal(
       return;
     }
     if (key === 'Tab' || code === 'Tab') {
-      if (hasHigherOpenDialog()) {
+      if (hasHigherOpenDialog(true)) {
         return;
       }
       const focusables = getFocusableElements(modal);
@@ -3768,7 +4076,8 @@ export function mountCodexModal(
   // Controller API
   // =========================================================================
   function computeCodexSignature(codex: CodexView): string {
-    let sig = `${codex.boundSpeciesCount}/${codex.totalSpecies}:${codex.discoveredCount}:${codex.completionPct}:${codex.globalBonusSummary}:${codex.nextTarget?.speciesId ?? ''}:${codex.nextTarget?.floorLabel ?? ''}:${codex.nextTarget?.summary ?? ''}`;
+    const dpr = getHiDpiRatio();
+    let sig = `${dpr}${DETAIL_SIG_FIELD}${codex.boundSpeciesCount}/${codex.totalSpecies}${DETAIL_SIG_FIELD}${codex.discoveredCount}${DETAIL_SIG_FIELD}${codex.completionPct}${DETAIL_SIG_FIELD}${codex.globalBonusSummary}${DETAIL_SIG_FIELD}${codex.nextTarget?.speciesId ?? ''}${DETAIL_SIG_FIELD}${codex.nextTarget?.floorLabel ?? ''}${DETAIL_SIG_FIELD}${codex.nextTarget?.summary ?? ''}`;
     for (const e of getSafeCodexEntries(codex)) {
       const affixSig = Array.isArray(e.signatureAffixes)
         ? e.signatureAffixes
@@ -3777,8 +4086,11 @@ export function mountCodexModal(
                 a: CodexEntryView['signatureAffixes'][number],
               ): a is CodexEntryView['signatureAffixes'][number] => a != null,
             )
-            .map((a) => `${a.id}:${a.polarity}`)
-            .join(',')
+            .map(
+              (a) =>
+                `${a.id}${DETAIL_SIG_FIELD}${typeof a.name === 'string' ? a.name : ''}${DETAIL_SIG_FIELD}${a.polarity}${DETAIL_SIG_FIELD}${typeof a.summary === 'string' ? a.summary : ''}`,
+            )
+            .join(DETAIL_SIG_RECORD)
         : '';
       const statSig =
         e.baseStats != null && typeof e.baseStats === 'object' && !Array.isArray(e.baseStats)
@@ -3791,14 +4103,30 @@ export function mountCodexModal(
                 s: NonNullable<CodexEntryView['skills']>[number],
               ): s is NonNullable<CodexEntryView['skills']>[number] => s != null,
             )
-            .map((s) => `${s.id}:${s.trigger}:${s.costTag ?? ''}:${s.rowTarget ?? ''}`)
-            .join(',')
+            .map(
+              (s) =>
+                `${s.id}${DETAIL_SIG_FIELD}${typeof s.name === 'string' ? s.name : ''}${DETAIL_SIG_FIELD}${s.trigger}${DETAIL_SIG_FIELD}${s.costTag ?? ''}${DETAIL_SIG_FIELD}${s.rowTarget ?? ''}${DETAIL_SIG_FIELD}${typeof s.description === 'string' ? s.description : ''}`,
+            )
+            .join(DETAIL_SIG_RECORD)
         : '';
       const floorsSig = Array.isArray(e.floors) ? e.floors.join(',') : '';
       const nameSig = typeof e.name === 'string' ? e.name : '';
+      const clanSig = String(e.clan ?? '');
+      const elementSig = String(e.element ?? '');
+      const raritySig = String(e.rarity ?? '');
+      const bondHintSig = typeof e.bondHint === 'string' ? e.bondHint : '';
+      const loreSig = typeof e.lore === 'string' ? e.lore : '';
       const minFloorSig =
         typeof e.minFloor === 'number' && Number.isFinite(e.minFloor) ? String(e.minFloor) : '';
-      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${e.habitatLabel ?? ''}:${floorsSig}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}:${nameSig}:${minFloorSig}`;
+      sig +=
+        `${DETAIL_SIG_GROUP}${e.speciesId}${DETAIL_SIG_FIELD}${e.discovered ? '1' : '0'}` +
+        `${DETAIL_SIG_FIELD}${e.boundCount}${DETAIL_SIG_FIELD}${e.habitatLabel ?? ''}` +
+        `${DETAIL_SIG_FIELD}${floorsSig}${DETAIL_SIG_FIELD}${affixSig}${DETAIL_SIG_FIELD}${statSig}` +
+        `${DETAIL_SIG_FIELD}${skillSig}${DETAIL_SIG_FIELD}${e.playstyleTip ?? ''}` +
+        `${DETAIL_SIG_FIELD}${e.weaknessNote ?? ''}${DETAIL_SIG_FIELD}${nameSig}` +
+        `${DETAIL_SIG_FIELD}${minFloorSig}${DETAIL_SIG_FIELD}${clanSig}` +
+        `${DETAIL_SIG_FIELD}${elementSig}${DETAIL_SIG_FIELD}${raritySig}` +
+        `${DETAIL_SIG_FIELD}${bondHintSig}${DETAIL_SIG_FIELD}${loreSig}`;
     }
     return sig;
   }
@@ -3848,7 +4176,7 @@ export function mountCodexModal(
       return;
     }
     if (typeof setTimeout === 'function') {
-      closedReleaseTimerId = setTimeout(releaseClosedResources, 0);
+      closedReleaseTimerId = setTimeout(releaseClosedResources, CODEX_CLOSED_RELEASE_DELAY_MS);
     } else {
       releaseClosedResources();
     }
@@ -3859,16 +4187,32 @@ export function mountCodexModal(
     releaseClosedResources();
   }
 
-  function captureShouldRestoreFocusBeforeClose(): boolean {
-    if ((typeof document === 'undefined' || document === null) && containerOwnerDoc === null) {
-      return true;
+  function canRestorePreviousFocusBeforeClose(): boolean {
+    try {
+      const target = previouslyFocused;
+      if (!isFocusableLike(target) || isDocumentRootElement(target, ownerDoc)) {
+        return false;
+      }
+      if (target.isConnected === false) {
+        return false;
+      }
+      if ((typeof document !== 'undefined' && document !== null) || containerOwnerDoc !== null) {
+        const active: unknown = getActiveElement();
+        const activeEligible =
+          active === null ||
+          isDocumentRootElement(active, ownerDoc) ||
+          isNodeInside(backdrop, active);
+        if (!activeEligible) {
+          return false;
+        }
+      }
+      if (hasHigherOpenDialog(true)) {
+        return false;
+      }
+      return isElementVisible(target);
+    } catch {
+      return false;
     }
-    const active: unknown = getActiveElement();
-    return (
-      active === null ||
-      isDocumentRootElement(active, ownerDoc) ||
-      isNodeInside(backdrop, active)
-    );
   }
 
   function blurInternalFocus(capturedInternalActive?: unknown): void {
@@ -3889,7 +4233,12 @@ export function mountCodexModal(
   function restoreFocus(shouldRestore: boolean, capturedInternalActive?: unknown): void {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (shouldRestore && isFocusableLike(target) && !isDocumentRootElement(target, ownerDoc)) {
+    if (
+      shouldRestore &&
+      target !== null &&
+      isFocusableLike(target) &&
+      !isDocumentRootElement(target, ownerDoc)
+    ) {
       focusElementSafely(target);
     }
     blurInternalFocus(capturedInternalActive);
@@ -3899,7 +4248,7 @@ export function mountCodexModal(
     if (!openState) {
       return;
     }
-    const shouldRestore = captureShouldRestoreFocusBeforeClose();
+    const shouldRestore = canRestorePreviousFocusBeforeClose();
     openState = false;
     invalidateCardGeometryCache();
     cancelPortraitBatchRaf();
@@ -3915,13 +4264,21 @@ export function mountCodexModal(
     }
     cancelClosedReleaseTimer();
     const wasClosed = !openState;
+    const wasOpen = openState;
     const pruned = pruneBoundFromSkipped(codex);
     const nextSig = computeCodexSignature(codex);
     const codexChanged = pruned || nextSig !== lastCodexSignature;
     currentCodex = codex;
+
+    // Pre-write dialog stack check (0 Write->Read forced style recalc).
+    const activeBeforeOpen = getActiveElement();
+    const focusInsideBeforeOpen = !wasClosed && isNodeInside(modal, activeBeforeOpen);
+    const higherOnOpen =
+      wasClosed || !focusInsideBeforeOpen || codexChanged ? hasHigherOpenDialog(wasOpen) : false;
+
     if (wasClosed) {
-      const activeBeforeOpen = getActiveElement();
       previouslyFocused =
+        !higherOnOpen &&
         isFocusableLike(activeBeforeOpen) &&
         !isDocumentRootElement(activeBeforeOpen, ownerDoc) &&
         !isNodeInside(backdrop, activeBeforeOpen)
@@ -3940,7 +4297,7 @@ export function mountCodexModal(
     }
     const activeAfterOpen = getActiveElement();
     const focusInsideModal = isNodeInside(modal, activeAfterOpen);
-    if (wasClosed || !focusInsideModal) {
+    if ((wasClosed || !focusInsideModal) && !higherOnOpen) {
       focusElementSafely(closeBtn);
     }
   }
@@ -3990,7 +4347,7 @@ export function mountCodexModal(
     let shouldRestore = false;
     let activeInsideBeforeDetach: unknown = null;
     try {
-      shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
+      shouldRestore = wasOpen ? canRestorePreviousFocusBeforeClose() : false;
       const curActive = getActiveElement();
       if (curActive !== null && isNodeInside(backdrop, curActive)) {
         activeInsideBeforeDetach = curActive;
@@ -4095,8 +4452,14 @@ export function mountCodexModal(
       } catch {
         // Ignore restricted DOM hidden setter errors.
       }
+      lastCodexSignature = '';
       clearChildrenSafe(detailPane);
       clearChildrenSafe(gridContainer);
+      try {
+        backdrop.hidden = true;
+      } catch {
+        // Best-effort backdrop hide during teardown.
+      }
       removeElementSafe(backdrop);
     } finally {
       try {
