@@ -1718,172 +1718,6 @@ export function drawElementProjectile(
         opts.reducedStimulus || suppressFlare
           ? 0
           : resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
-      if (hasCurvature) {
-        // Crisp 2-segment angular ricochet polyline bending at <= 0.5 * rawCurv with widened rail
-        // spacing capped inside the ±26.4px outer bend envelope so [J]/[K] snipe pills stay 100% clear.
-        const bendX = dist * 0.5;
-        const sFloor = Math.min(1, s / 0.5);
-        const oyScale = isUlt
-          ? Math.min(0.56, Math.max(0.48 * sFloor, s * 0.48))
-          : Math.min(0.64, Math.max(0.46 * sFloor, s * 0.5));
-        const maxBendY = Math.max(0, 26.4 - (isUlt ? 13 : 6.5) * oyScale);
-        const bendY = clamp(rawCurv * 0.5, -maxBendY, maxBendY);
-        const tailRailMul = tailFrac <= 0.5 ? tailFrac * 2 : (1 - tailFrac) * 2;
-        const headRailMul = headFrac <= 0.5 ? headFrac * 2 : (1 - headFrac) * 2;
-        const tailPy = bendY * tailRailMul;
-        const headPy = bendY * headRailMul;
-        const crossesBend = tailFrac < 0.5 && headFrac > 0.5;
-        const shaftHighlightAlpha = alpha * (isUlt ? 1.0 : isHeavyTier ? 0.98 : 0.96) * strokeMul;
-
-        ctx.lineCap = 'butt';
-        ctx.lineJoin = 'miter';
-        for (let i = 0; i < offsets.length; i++) {
-          const oy = (offsets[i] ?? 0) * oyScale;
-          const baseW = Math.max(
-            (isUlt ? 4.4 : isHeavyTier ? 3.9 : 3.4) * sFloor,
-            (i === 1 && isUlt ? 6.6 : isUlt ? 5.8 : isHeavyTier ? 5.4 : 4.8) *
-              s *
-              (1 - geomT * 0.16),
-          );
-          const bodyLw = Math.max(1.4, baseW);
-          const coreLw = Math.max(0.4, Math.min(bodyLw * 0.65, Math.max(1.25 * sFloor, baseW * 0.44)));
-          ctx.beginPath();
-          ctx.moveTo(tailX, tailPy + oy * tailRailMul);
-          if (crossesBend) {
-            ctx.lineTo(bendX, bendY + oy);
-          }
-          ctx.lineTo(headX, headPy + oy * headRailMul);
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
-          ctx.lineWidth = Math.max(2.6, bodyLw + 2.6);
-          ctx.stroke();
-
-          ctx.strokeStyle = withAlpha(
-            i % 2 !== 0 ? PALETTE.amberBright : PALETTE.elMetal,
-            alpha * 0.98 * strokeMul,
-          );
-          ctx.lineWidth = bodyLw;
-          ctx.stroke();
-
-          if (needleIvoryAlpha > 0.005) {
-            ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
-            ctx.lineWidth = coreLw;
-            ctx.stroke();
-          }
-
-          if (needleIvoryAlpha <= 0.005) {
-            // Crisp stroke-only core metallic bevel spine tracing the 2-segment ricochet polyline
-            // when core ivory flare is suppressed or calm (independent pathId; 0 fills, 0 curves/arcs, 0 #FFF6DF)
-            ctx.beginPath();
-            ctx.moveTo(tailX, tailPy + oy * tailRailMul);
-            if (crossesBend) {
-              ctx.lineTo(bendX, bendY + oy);
-            }
-            ctx.lineTo(headX, headPy + oy * headRailMul);
-            ctx.strokeStyle = withAlpha(
-              i % 2 !== 0 ? PALETTE.amberBright : PALETTE.textPrimary,
-              shaftHighlightAlpha,
-            );
-            ctx.lineWidth = coreLw;
-            ctx.stroke();
-          }
-        }
-
-        // Razor geometric spearhead tip aligned with post-ricochet segment
-        const headAng = crossesBend
-          ? Math.atan2(headPy - bendY, Math.max(1, headX - bendX))
-          : Math.atan2(headPy - tailPy, Math.max(1, headX - tailX));
-        const tipLen = Math.max(
-          (13 + (isUlt ? 4 : isHeavyTier ? 2.5 : 0)) * sFloor,
-          (16 + (isUlt ? 6 : isHeavyTier ? 3.5 : 1.5)) * s * (1 - geomT * 0.2),
-        );
-        const tipW = Math.min(
-          9.5,
-          Math.max(
-            (4.6 + (isUlt ? 1.4 : isHeavyTier ? 0.8 : 0)) * sFloor,
-            (5.2 + (isUlt ? 1.8 : isHeavyTier ? 1.0 : 0)) * s,
-          ),
-        );
-        ctx.save();
-        try {
-          ctx.translate(headX, headPy);
-          ctx.rotate(headAng);
-          ctx.beginPath();
-          ctx.moveTo(-tipLen, 0);
-          ctx.lineTo(-tipLen * 0.25, -tipW);
-          ctx.lineTo(tipLen * 0.45, 0);
-          ctx.lineTo(-tipLen * 0.25, tipW);
-          ctx.closePath();
-          ctx.fillStyle = withAlpha(PALETTE.elMetal, alpha * 0.96 * fillMul);
-          ctx.fill();
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-
-          // Crisp non-ivory beveled diamond ridge inside curved spearhead tip (0 fills, 0 curves/arcs, 0 #FFF6DF)
-          const curvedRidgeAlpha = alpha * (isUlt ? 1.0 : isHeavyTier ? 0.98 : 0.96) * strokeMul;
-          ctx.beginPath();
-          ctx.moveTo(-tipLen * 0.86, 0);
-          ctx.lineTo(tipLen * 0.42, 0);
-          ctx.moveTo(-tipLen * 0.25, -tipW * 0.72);
-          ctx.lineTo(tipLen * 0.42, 0);
-          ctx.lineTo(-tipLen * 0.25, tipW * 0.72);
-          ctx.strokeStyle = withAlpha(PALETTE.textPrimary, curvedRidgeAlpha);
-          ctx.lineWidth = Math.max(
-            0.6,
-            (isUlt ? 1.65 : isHeavyTier ? 1.4 : 1.2) * (1 - geomT * 0.2) * sFloor,
-          );
-          ctx.stroke();
-        } finally {
-          ctx.restore();
-        }
-
-        // Crisp angular geometric ricochet glint node right at the bend
-        if (crossesBend) {
-          const glintR = Math.min(
-            18,
-            Math.max(
-              (isUlt ? 11.5 : isHeavyTier ? 10.2 : 9.0) * sFloor,
-              (12.5 + (isUlt ? 5.5 : isHeavyTier ? 3.2 : 0.8)) * s * (1 - geomT * 0.18),
-            ),
-          );
-          const outerDiamondLw = isUlt ? 2.0 : isHeavyTier ? 1.7 : 1.5;
-          const innerDiamondLw = isUlt ? 1.55 : isHeavyTier ? 1.35 : 1.2;
-
-          // inkDeep-backed sculpted double-diamond collar (stroke-only, 0 fills, 0 curves/arcs, 0 #FFF6DF)
-          ctx.beginPath();
-          traceDiamond(ctx, bendX, bendY, glintR * 0.76, glintR * 0.76);
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
-          ctx.lineWidth = outerDiamondLw + 2.0;
-          ctx.stroke();
-          ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.98 * strokeMul);
-          ctx.lineWidth = outerDiamondLw;
-          ctx.stroke();
-
-          ctx.beginPath();
-          traceDiamond(ctx, bendX, bendY, glintR * 0.4, glintR * 0.4);
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
-          ctx.lineWidth = innerDiamondLw + 1.1;
-          ctx.stroke();
-          ctx.strokeStyle = withAlpha(PALETTE.textPrimary, shaftHighlightAlpha);
-          ctx.lineWidth = innerDiamondLw;
-          ctx.stroke();
-
-          ctx.beginPath();
-          traceFourPointStar(ctx, bendX, bendY, glintR, glintR * 0.18);
-          const glintIvory =
-            opts.reducedStimulus || suppressFlare
-              ? 0
-              : resolveIvoryAlpha(alpha * 0.86 * coreFlareMul, opts);
-          if (glintIvory > 0.005) {
-            ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, glintIvory);
-            ctx.fill();
-          }
-          ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.96 * strokeMul);
-          ctx.lineWidth = Math.max(0.6, (isUlt ? 1.45 : isHeavyTier ? 1.3 : 1.15) * sFloor);
-          ctx.stroke();
-        }
-        break;
-      }
 
       const metalBackRow =
         backRow ||
@@ -1893,11 +1727,12 @@ export function drawElementProjectile(
         effect.x >= 886 ||
         effect.sourceX <= 324 ||
         effect.x <= 324;
-      let metalS = metalBackRow ? Math.min(0.96, s) : s;
-      let metalFanScale = 1;
-      let metalStrokeScale = 1;
       let corridorTrueHeadroom = Number.POSITIVE_INFINITY;
       let crossesCorridorEdge = false;
+      let foeTrueHeadroom = Number.POSITIVE_INFINITY;
+      let foeCrossesEdge = false;
+      let allyTrueHeadroom = Number.POSITIVE_INFINITY;
+      let allyCrossesEdge = false;
       if (metalBackRow && (effect.sourceX >= 886 || effect.x >= 886)) {
         const yEdge =
           Math.abs(dx) > 1e-6
@@ -1915,9 +1750,10 @@ export function drawElementProjectile(
         );
         if (yMaxEnd > 288 && yMinEnd < 384) {
           const minHeadroom = Math.min(yMinEnd - 290, 382 - yMaxEnd);
-          corridorTrueHeadroom = Math.min(corridorTrueHeadroom, minHeadroom + 2);
-          crossesCorridorEdge =
-            crossesCorridorEdge || (effect.sourceX < 886) !== (effect.x < 886);
+          foeTrueHeadroom = minHeadroom + 2;
+          foeCrossesEdge = (effect.sourceX < 886) !== (effect.x < 886);
+          corridorTrueHeadroom = Math.min(corridorTrueHeadroom, foeTrueHeadroom);
+          crossesCorridorEdge = crossesCorridorEdge || foeCrossesEdge;
         }
       }
       if (metalBackRow && (effect.sourceX <= 324 || effect.x <= 324)) {
@@ -1937,31 +1773,419 @@ export function drawElementProjectile(
         );
         if (yMaxAlly > 270 && yMinAlly < 370) {
           const allyHeadroom = Math.min(yMinAlly - 272, 368 - yMaxAlly);
-          corridorTrueHeadroom = Math.min(corridorTrueHeadroom, allyHeadroom + 2);
-          crossesCorridorEdge =
-            crossesCorridorEdge || (effect.sourceX > 324) !== (effect.x > 324);
+          allyTrueHeadroom = allyHeadroom + 2;
+          allyCrossesEdge = (effect.sourceX > 324) !== (effect.x > 324);
+          corridorTrueHeadroom = Math.min(corridorTrueHeadroom, allyTrueHeadroom);
+          crossesCorridorEdge = crossesCorridorEdge || allyCrossesEdge;
         }
       }
-      if (Number.isFinite(corridorTrueHeadroom)) {
+      const hasCorridorClamp = Number.isFinite(corridorTrueHeadroom);
+      let allowedHalfY = Number.POSITIVE_INFINITY;
+      let effectiveAllowedHalfY = Number.POSITIVE_INFINITY;
+      let metalStrokeScale = 1;
+      if (hasCorridorClamp) {
         const minHeadroom = corridorTrueHeadroom - 2;
         const safeCap =
           corridorTrueHeadroom > 1.2
             ? corridorTrueHeadroom - 0.6
             : Math.max(1e-4, corridorTrueHeadroom * 0.5);
-        const allowedHalfY = Math.max(
+        allowedHalfY = Math.max(
           1e-4,
           Math.min(
             safeCap,
             Math.max(corridorTrueHeadroom * 0.65, minHeadroom - 1.5),
           ),
         );
-        const effectiveAllowedHalfY = crossesCorridorEdge
+        effectiveAllowedHalfY = crossesCorridorEdge
           ? allowedHalfY * (Math.abs(dx) / dist)
           : allowedHalfY;
-        const peakStrokePad = isUlt ? 1.2 : isHeavyTier ? 1.0 : 0.8;
         if (effectiveAllowedHalfY < 2.4) {
           metalStrokeScale = clamp((effectiveAllowedHalfY * 0.5) / 1.2, 1e-4, 1);
         }
+      }
+
+      if (hasCurvature) {
+        // Crisp 2-segment angular ricochet polyline bending at <= 0.5 * rawCurv with widened rail
+        // spacing capped inside the ±26.4px outer bend envelope (and active back-row corridor
+        // headroom) so [J]/[K] snipe pills, mini-plates, and ally [3] badge stay 100% clear.
+        const bendX = dist * 0.5;
+        const curvedS = metalBackRow ? Math.min(0.96, s) : s;
+        const sFloor = Math.min(1, curvedS / 0.5);
+        let oyScale = isUlt
+          ? Math.min(0.56, Math.max(0.48 * sFloor, curvedS * 0.48))
+          : Math.min(0.64, Math.max(0.46 * sFloor, curvedS * 0.5));
+        const maxAbsOffset = isUlt ? 13 : 6.5;
+        const outerDiamondLw = isUlt ? 2.0 : isHeavyTier ? 1.7 : 1.5;
+        const innerDiamondLw = isUlt ? 1.55 : isHeavyTier ? 1.35 : 1.2;
+        const baseGlintStarLw = Math.max(
+          0.6,
+          (isUlt ? 1.45 : isHeavyTier ? 1.3 : 1.15) * sFloor,
+        );
+        const curvedStrokeScale =
+          hasCorridorClamp && effectiveAllowedHalfY < 9.0
+            ? clamp((effectiveAllowedHalfY * 0.5) / 4.5, 1e-4, 1)
+            : 1;
+        const glintStarLw = baseGlintStarLw * curvedStrokeScale;
+        const glintStarHalf = glintStarLw * 0.5;
+        const outerDiamondInkHalf = (outerDiamondLw + 2.0) * curvedStrokeScale * 0.5;
+        const peakOuterBodyW = Math.max(
+          (isUlt ? 4.4 : isHeavyTier ? 3.9 : 3.4) * sFloor,
+          (isUlt ? 5.8 : isHeavyTier ? 5.4 : 4.8) * curvedS,
+        );
+        const peakOuterInkHalf =
+          Math.max(2.6, Math.max(1.4, peakOuterBodyW) + 2.6) * curvedStrokeScale * 0.5;
+        const peakCenterInkHalf = isUlt
+          ? Math.max(
+              2.6,
+              Math.max(1.4, Math.max(4.4 * sFloor, 6.6 * curvedS)) + 2.6,
+            ) *
+            curvedStrokeScale *
+            0.5
+          : 0;
+
+        let maxBendY = Math.max(0, 26.4 - maxAbsOffset * oyScale);
+        let glintEnvelopeCap = Number.POSITIVE_INFINITY;
+        let tipAllowedHalfY = Number.POSITIVE_INFINITY;
+        let tipEffHalfY = Number.POSITIVE_INFINITY;
+        let tipMaxRailMul = 0;
+
+        if (metalBackRow) {
+          const glintFloor = (isUlt ? 11.5 : isHeavyTier ? 10.2 : 9.0) * sFloor;
+          maxBendY = Math.min(
+            maxBendY,
+            Math.max(0, 26.4 - maxAbsOffset * oyScale - peakOuterInkHalf),
+            Math.max(0, 26.4 - glintFloor - glintStarHalf),
+            Math.max(0, 26.4 - glintFloor * 0.76 - outerDiamondInkHalf),
+          );
+          glintEnvelopeCap = 26.4;
+        }
+
+        if (hasCorridorClamp) {
+          const absDxOverDist = Math.abs(dx) / dist;
+          const absDyOverDist = Math.abs(dy) / dist;
+          const midX = (effect.sourceX + effect.x) * 0.5;
+          const xPad = 26.4 * absDyOverDist + 12;
+          const tipExitPad = 26.4 * absDyOverDist + 24;
+          const bendPad = 26.4 * absDyOverDist + 20;
+          let railPeakCap = Number.POSITIVE_INFINITY;
+          let centerBendCap = Number.POSITIVE_INFINITY;
+
+          if (Number.isFinite(foeTrueHeadroom)) {
+            const foeMinH = foeTrueHeadroom - 2;
+            const foeSafeCap =
+              foeTrueHeadroom > 1.2
+                ? foeTrueHeadroom - 0.6
+                : Math.max(1e-4, foeTrueHeadroom * 0.5);
+            const foeAllowedHalfY = Math.max(
+              1e-4,
+              Math.min(foeSafeCap, Math.max(foeTrueHeadroom * 0.65, foeMinH - 1.5)),
+            );
+            const foeEffHalfY = foeCrossesEdge
+              ? foeAllowedHalfY * absDxOverDist
+              : foeAllowedHalfY;
+            let sideMaxRailMul = 1;
+            let sideBendNear = true;
+            let sideHeadNear = true;
+            if (effect.sourceX < 886 && effect.x >= 886) {
+              const uEdge = (886 - effect.sourceX) / Math.max(1e-6, dx);
+              const uEntry = clamp(uEdge - xPad / Math.max(1e-6, dx), 0, 1);
+              sideMaxRailMul = uEntry <= 0.5 ? 1 : 2 * (1 - uEntry);
+              sideBendNear = midX + bendPad >= 886;
+              sideHeadNear = true;
+            } else if (effect.sourceX >= 886 && effect.x < 886) {
+              const uEdge = (886 - effect.sourceX) / Math.min(-1e-6, dx);
+              const uExit = clamp(uEdge + xPad / Math.max(1e-6, -dx), 0, 1);
+              const uExitTip = clamp(uEdge + tipExitPad / Math.max(1e-6, -dx), 0, 1);
+              sideMaxRailMul = uExit >= 0.5 ? 1 : 2 * uExit;
+              sideBendNear = midX + bendPad >= 886;
+              sideHeadNear = uExitTip >= 0.65;
+            }
+            railPeakCap = Math.min(
+              railPeakCap,
+              Math.max(0, (foeEffHalfY - peakOuterInkHalf) / Math.max(1e-4, sideMaxRailMul)),
+            );
+            if (isUlt) {
+              centerBendCap = Math.min(
+                centerBendCap,
+                Math.max(0, (foeEffHalfY - peakCenterInkHalf) / Math.max(1e-4, sideMaxRailMul)),
+              );
+            }
+            if (sideBendNear) {
+              glintEnvelopeCap = Math.min(glintEnvelopeCap, foeEffHalfY);
+            }
+            if (sideHeadNear) {
+              tipAllowedHalfY = Math.min(tipAllowedHalfY, foeAllowedHalfY);
+              tipEffHalfY = Math.min(tipEffHalfY, foeEffHalfY);
+              tipMaxRailMul = Math.max(tipMaxRailMul, sideMaxRailMul);
+            }
+          }
+
+          if (Number.isFinite(allyTrueHeadroom)) {
+            const allyMinH = allyTrueHeadroom - 2;
+            const allySafeCap =
+              allyTrueHeadroom > 1.2
+                ? allyTrueHeadroom - 0.6
+                : Math.max(1e-4, allyTrueHeadroom * 0.5);
+            const allyAllowedHalfY = Math.max(
+              1e-4,
+              Math.min(allySafeCap, Math.max(allyTrueHeadroom * 0.65, allyMinH - 1.5)),
+            );
+            const allyEffHalfY = allyCrossesEdge
+              ? allyAllowedHalfY * absDxOverDist
+              : allyAllowedHalfY;
+            let sideMaxRailMul = 1;
+            let sideBendNear = true;
+            let sideHeadNear = true;
+            if (effect.sourceX > 324 && effect.x <= 324) {
+              const uEdge = (324 - effect.sourceX) / Math.min(-1e-6, dx);
+              const uEntry = clamp(uEdge - xPad / Math.max(1e-6, -dx), 0, 1);
+              sideMaxRailMul = uEntry <= 0.5 ? 1 : 2 * (1 - uEntry);
+              sideBendNear = midX - bendPad <= 324;
+              sideHeadNear = true;
+            } else if (effect.sourceX <= 324 && effect.x > 324) {
+              const uEdge = (324 - effect.sourceX) / Math.max(1e-6, dx);
+              const uExit = clamp(uEdge + xPad / Math.max(1e-6, dx), 0, 1);
+              const uExitTip = clamp(uEdge + tipExitPad / Math.max(1e-6, dx), 0, 1);
+              sideMaxRailMul = uExit >= 0.5 ? 1 : 2 * uExit;
+              sideBendNear = midX - bendPad <= 324;
+              sideHeadNear = uExitTip >= 0.65;
+            }
+            railPeakCap = Math.min(
+              railPeakCap,
+              Math.max(0, (allyEffHalfY - peakOuterInkHalf) / Math.max(1e-4, sideMaxRailMul)),
+            );
+            if (isUlt) {
+              centerBendCap = Math.min(
+                centerBendCap,
+                Math.max(0, (allyEffHalfY - peakCenterInkHalf) / Math.max(1e-4, sideMaxRailMul)),
+              );
+            }
+            if (sideBendNear) {
+              glintEnvelopeCap = Math.min(glintEnvelopeCap, allyEffHalfY);
+            }
+            if (sideHeadNear) {
+              tipAllowedHalfY = Math.min(tipAllowedHalfY, allyAllowedHalfY);
+              tipEffHalfY = Math.min(tipEffHalfY, allyEffHalfY);
+              tipMaxRailMul = Math.max(tipMaxRailMul, sideMaxRailMul);
+            }
+          }
+
+          if (Number.isFinite(railPeakCap)) {
+            if (maxAbsOffset * oyScale > railPeakCap) {
+              oyScale = railPeakCap / maxAbsOffset;
+            }
+            maxBendY = Math.min(
+              maxBendY,
+              Math.max(0, railPeakCap - maxAbsOffset * oyScale),
+              centerBendCap,
+            );
+          }
+          if (Number.isFinite(glintEnvelopeCap) && glintEnvelopeCap < 26.4) {
+            maxBendY = Math.min(
+              maxBendY,
+              Math.max(0, glintEnvelopeCap - glintStarHalf),
+              Math.max(0, glintEnvelopeCap - outerDiamondInkHalf),
+            );
+          }
+        }
+
+        const bendY = clamp(rawCurv * 0.5, -maxBendY, maxBendY);
+        const tailRailMul = tailFrac <= 0.5 ? tailFrac * 2 : (1 - tailFrac) * 2;
+        const headRailMul = headFrac <= 0.5 ? headFrac * 2 : (1 - headFrac) * 2;
+        const tailPy = bendY * tailRailMul;
+        const headPy = bendY * headRailMul;
+        const crossesBend = tailFrac < 0.5 && headFrac > 0.5;
+        const shaftHighlightAlpha = alpha * (isUlt ? 1.0 : isHeavyTier ? 0.98 : 0.96) * strokeMul;
+
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        for (let i = 0; i < offsets.length; i++) {
+          const oy = (offsets[i] ?? 0) * oyScale;
+          const baseW = Math.max(
+            (isUlt ? 4.4 : isHeavyTier ? 3.9 : 3.4) * sFloor,
+            (i === 1 && isUlt ? 6.6 : isUlt ? 5.8 : isHeavyTier ? 5.4 : 4.8) *
+              curvedS *
+              (1 - geomT * 0.16),
+          );
+          const bodyLw = Math.max(1.4, baseW);
+          const coreLw = Math.max(0.4, Math.min(bodyLw * 0.65, Math.max(1.25 * sFloor, baseW * 0.44)));
+          ctx.beginPath();
+          ctx.moveTo(tailX, tailPy + oy * tailRailMul);
+          if (crossesBend) {
+            ctx.lineTo(bendX, bendY + oy);
+          }
+          ctx.lineTo(headX, headPy + oy * headRailMul);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
+          ctx.lineWidth = Math.max(2.6, bodyLw + 2.6) * curvedStrokeScale;
+          ctx.stroke();
+
+          ctx.strokeStyle = withAlpha(
+            i % 2 !== 0 ? PALETTE.amberBright : PALETTE.elMetal,
+            alpha * 0.98 * strokeMul,
+          );
+          ctx.lineWidth = bodyLw * curvedStrokeScale;
+          ctx.stroke();
+
+          if (needleIvoryAlpha > 0.005) {
+            ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
+            ctx.lineWidth = coreLw * curvedStrokeScale;
+            ctx.stroke();
+          }
+
+          if (needleIvoryAlpha <= 0.005) {
+            // Crisp stroke-only core metallic bevel spine tracing the 2-segment ricochet polyline
+            // when core ivory flare is suppressed or calm (independent pathId; 0 fills, 0 curves/arcs, 0 #FFF6DF)
+            ctx.beginPath();
+            ctx.moveTo(tailX, tailPy + oy * tailRailMul);
+            if (crossesBend) {
+              ctx.lineTo(bendX, bendY + oy);
+            }
+            ctx.lineTo(headX, headPy + oy * headRailMul);
+            ctx.strokeStyle = withAlpha(
+              i % 2 !== 0 ? PALETTE.amberBright : PALETTE.textPrimary,
+              shaftHighlightAlpha,
+            );
+            ctx.lineWidth = coreLw * curvedStrokeScale;
+            ctx.stroke();
+          }
+        }
+
+        // Razor geometric spearhead tip aligned with post-ricochet segment
+        const headAng = crossesBend
+          ? Math.atan2(headPy - bendY, Math.max(1, headX - bendX))
+          : Math.atan2(headPy - tailPy, Math.max(1, headX - tailX));
+        let tipLen = Math.max(
+          (13 + (isUlt ? 4 : isHeavyTier ? 2.5 : 0)) * sFloor,
+          (16 + (isUlt ? 6 : isHeavyTier ? 3.5 : 1.5)) * curvedS * (1 - geomT * 0.2),
+        );
+        let tipW = Math.min(
+          9.5,
+          Math.max(
+            (4.6 + (isUlt ? 1.4 : isHeavyTier ? 0.8 : 0)) * sFloor,
+            (5.2 + (isUlt ? 1.8 : isHeavyTier ? 1.0 : 0)) * curvedS,
+          ),
+        );
+        const tipInkLw = 1.6 * curvedStrokeScale;
+        const curvedRidgeLw =
+          Math.max(
+            0.6,
+            (isUlt ? 1.65 : isHeavyTier ? 1.4 : 1.2) * (1 - geomT * 0.2) * sFloor,
+          ) * curvedStrokeScale;
+        if (Number.isFinite(tipEffHalfY)) {
+          const tipStrokeHalf = Math.max(tipInkLw, curvedRidgeLw) * 0.5;
+          const absSinT = Math.abs(dy) / dist;
+          const absSinHead = Math.abs(Math.sin(headAng));
+          if (absSinT > 1e-4) {
+            const tipOverhangCap = Math.max(
+              0,
+              (tipAllowedHalfY - tipStrokeHalf) / (0.45 * absSinT),
+            );
+            tipLen = Math.min(tipLen, tipOverhangCap);
+          }
+          const tipHeadYBound = Math.abs(bendY) * tipMaxRailMul;
+          if (absSinHead > 1e-4) {
+            const tipTailCap = Math.max(
+              0,
+              (tipEffHalfY - tipHeadYBound - tipStrokeHalf) / absSinHead,
+            );
+            tipLen = Math.min(tipLen, tipTailCap);
+          }
+          const tipWingRotPad = tipLen * 0.25 * absSinHead;
+          const tipWBudget = Math.max(
+            0,
+            tipEffHalfY - tipHeadYBound - tipWingRotPad - tipStrokeHalf,
+          );
+          tipW = Math.min(tipW, tipWBudget);
+        }
+        ctx.save();
+        try {
+          ctx.translate(headX, headPy);
+          ctx.rotate(headAng);
+          ctx.beginPath();
+          ctx.moveTo(-tipLen, 0);
+          ctx.lineTo(-tipLen * 0.25, -tipW);
+          ctx.lineTo(tipLen * 0.45, 0);
+          ctx.lineTo(-tipLen * 0.25, tipW);
+          ctx.closePath();
+          ctx.fillStyle = withAlpha(PALETTE.elMetal, alpha * 0.96 * fillMul);
+          ctx.fill();
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
+          ctx.lineWidth = tipInkLw;
+          ctx.stroke();
+
+          // Crisp non-ivory beveled diamond ridge inside curved spearhead tip (0 fills, 0 curves/arcs, 0 #FFF6DF)
+          const curvedRidgeAlpha = alpha * (isUlt ? 1.0 : isHeavyTier ? 0.98 : 0.96) * strokeMul;
+          ctx.beginPath();
+          ctx.moveTo(-tipLen * 0.86, 0);
+          ctx.lineTo(tipLen * 0.42, 0);
+          ctx.moveTo(-tipLen * 0.25, -tipW * 0.72);
+          ctx.lineTo(tipLen * 0.42, 0);
+          ctx.lineTo(-tipLen * 0.25, tipW * 0.72);
+          ctx.strokeStyle = withAlpha(PALETTE.textPrimary, curvedRidgeAlpha);
+          ctx.lineWidth = curvedRidgeLw;
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
+
+        // Crisp angular geometric ricochet glint node right at the bend
+        if (crossesBend) {
+          let glintR = Math.min(
+            18,
+            Math.max(
+              (isUlt ? 11.5 : isHeavyTier ? 10.2 : 9.0) * sFloor,
+              (12.5 + (isUlt ? 5.5 : isHeavyTier ? 3.2 : 0.8)) * curvedS * (1 - geomT * 0.18),
+            ),
+          );
+          if (Number.isFinite(glintEnvelopeCap)) {
+            const maxGlintByStar = Math.max(0, glintEnvelopeCap - Math.abs(bendY) - glintStarHalf);
+            const maxGlintByDiamond = Math.max(
+              0,
+              (glintEnvelopeCap - Math.abs(bendY) - outerDiamondInkHalf) / 0.76,
+            );
+            glintR = Math.min(glintR, maxGlintByStar, maxGlintByDiamond);
+          }
+
+          // inkDeep-backed sculpted double-diamond collar (stroke-only, 0 fills, 0 curves/arcs, 0 #FFF6DF)
+          ctx.beginPath();
+          traceDiamond(ctx, bendX, bendY, glintR * 0.76, glintR * 0.76);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
+          ctx.lineWidth = (outerDiamondLw + 2.0) * curvedStrokeScale;
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.98 * strokeMul);
+          ctx.lineWidth = outerDiamondLw * curvedStrokeScale;
+          ctx.stroke();
+
+          ctx.beginPath();
+          traceDiamond(ctx, bendX, bendY, glintR * 0.4, glintR * 0.4);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
+          ctx.lineWidth = (innerDiamondLw + 1.1) * curvedStrokeScale;
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.textPrimary, shaftHighlightAlpha);
+          ctx.lineWidth = innerDiamondLw * curvedStrokeScale;
+          ctx.stroke();
+
+          ctx.beginPath();
+          traceFourPointStar(ctx, bendX, bendY, glintR, glintR * 0.18);
+          const glintIvory =
+            opts.reducedStimulus || suppressFlare
+              ? 0
+              : resolveIvoryAlpha(alpha * 0.86 * coreFlareMul, opts);
+          if (glintIvory > 0.005) {
+            ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, glintIvory);
+            ctx.fill();
+          }
+          ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.96 * strokeMul);
+          ctx.lineWidth = glintStarLw;
+          ctx.stroke();
+        }
+        break;
+      }
+
+      let metalS = metalBackRow ? Math.min(0.96, s) : s;
+      let metalFanScale = 1;
+      if (hasCorridorClamp) {
+        const peakStrokePad = isUlt ? 1.2 : isHeavyTier ? 1.0 : 0.8;
         const maxStrokePad = peakStrokePad * metalStrokeScale;
         const geomBudget = Math.max(1e-4, effectiveAllowedHalfY - maxStrokePad);
         const absSinT = Math.abs(dy) / dist;
