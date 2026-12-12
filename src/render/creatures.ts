@@ -4994,8 +4994,9 @@ function drawEmberClan(
 
     // Crisp ember-amber rim outlining the sharp three-pointed spire silhouette
     const rimBotY = 0.25 * ay * r;
-    const qPeakY2 = Math.round(peakY * 2);
-    const qRimBotY2 = Math.round(rimBotY * 2);
+    const qPeakY2 = Math.round(peakY * 2) + 0;
+    const rawQRimBotY2 = Math.round(rimBotY * 2) + 0;
+    const qRimBotY2 = rawQRimBotY2 === qPeakY2 ? qPeakY2 + 1 : rawQRimBotY2;
     const rimCache = getOrCreateGradientCache(ctx);
     const rimKey = packGradientKey2(
       GRAD_KIND_EMBER_RIM,

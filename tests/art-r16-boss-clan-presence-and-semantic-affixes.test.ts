@@ -2513,6 +2513,7 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       let fillStyle: unknown = PALETTE.inkDeep;
       let strokeStyle: unknown = PALETTE.inkDeep;
       const linearFills: CapturedGrad[] = [];
+      const linearStrokes: CapturedGrad[] = [];
       const radialFills: Array<{ readonly arcR: number | null; readonly grad: CapturedGrad }> = [];
       let linearCreateCalls = 0;
       let radialCreateCalls = 0;
@@ -2567,7 +2568,14 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
             }
           }
         },
-        stroke: noop,
+        stroke(): void {
+          if (typeof strokeStyle === 'object' && strokeStyle !== null) {
+            const grad = strokeStyle as CapturedGrad;
+            if (grad.kind === 'linear') {
+              linearStrokes.push(grad);
+            }
+          }
+        },
         createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient {
           linearCreateCalls += 1;
           const stops: Array<{ readonly offset: number; readonly color: string }> = [];
@@ -2607,10 +2615,12 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       return {
         ctx,
         linearFills,
+        linearStrokes,
         radialFills,
         getCreateCounts: () => ({ linear: linearCreateCalls, radial: radialCreateCalls }),
         clear(): void {
           linearFills.length = 0;
+          linearStrokes.length = 0;
           radialFills.length = 0;
           linearCreateCalls = 0;
           radialCreateCalls = 0;
@@ -2708,19 +2718,70 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       'makeFlashGradient coords must be identical for [A, B] vs [B, A] warm order',
     ).toEqual(fGradBA!.grad.coords);
 
-    // 3) Degenerate ultra-tiny size must guard qTopY === qBotY so ink/jade gradients never collapse to zero length
+    // 3) Degenerate ultra-tiny size must guard zero-length & -0 across ink/jade/ember-rim gradients
     disposeCreatureCaches();
     const tinyProbe = createGradCaptureCtx();
     drawCreature(tinyProbe.ctx, corrodeSpec, 1, 1, 0.05, 0);
+    expect(
+      tinyProbe.linearFills.length,
+      'tiny corrode draw at size=0.05 must emit linearFills so loop cannot pass vacuously',
+    ).toBeGreaterThan(0);
     for (const lg of tinyProbe.linearFills) {
       expect(
-        lg.coords[1],
+        lg.coords[1] !== lg.coords[3],
         'makeInkGradient/makeJadeGradient must guard against degenerate qTopY === qBotY',
-      ).not.toBe(lg.coords[3]);
+      ).toBe(true);
+      expect(
+        Object.is(lg.coords[1], -0),
+        'makeInkGradient/makeJadeGradient y0 must normalize -0 to +0',
+      ).toBe(false);
+      expect(
+        Object.is(lg.coords[3], -0),
+        'makeInkGradient/makeJadeGradient y1 must normalize -0 to +0',
+      ).toBe(false);
+    }
+
+    disposeCreatureCaches();
+    const emberSpec: CreatureRenderSpec = {
+      speciesId: 'ember_kiln',
+      clan: 'ember',
+      element: 'fire',
+    };
+    const tinyEmberProbe = createGradCaptureCtx();
+    drawCreature(tinyEmberProbe.ctx, emberSpec, 1, 1, 0.05, 0);
+    expect(
+      tinyEmberProbe.linearFills.length,
+      'tiny ember draw at size=0.05 must emit linearFills',
+    ).toBeGreaterThan(0);
+    expect(
+      tinyEmberProbe.linearStrokes.length,
+      'tiny ember draw at size=0.05 must emit linearStrokes (GRAD_KIND_EMBER_RIM)',
+    ).toBeGreaterThan(0);
+    for (const lg of tinyEmberProbe.linearFills) {
+      expect(
+        lg.coords[1] !== lg.coords[3],
+        'ember linearFills must guard against degenerate y0 === y1',
+      ).toBe(true);
+      expect(Object.is(lg.coords[1], -0), 'ember linearFills y0 must not be -0').toBe(false);
+      expect(Object.is(lg.coords[3], -0), 'ember linearFills y1 must not be -0').toBe(false);
+    }
+    for (const lg of tinyEmberProbe.linearStrokes) {
+      expect(
+        lg.coords[1] !== lg.coords[3],
+        'drawEmberClan GRAD_KIND_EMBER_RIM must guard against degenerate qPeakY === qRimBotY',
+      ).toBe(true);
+      expect(
+        Object.is(lg.coords[1], -0),
+        'drawEmberClan GRAD_KIND_EMBER_RIM y0 must normalize -0 to +0',
+      ).toBe(false);
+      expect(
+        Object.is(lg.coords[3], -0),
+        'drawEmberClan GRAD_KIND_EMBER_RIM y1 must normalize -0 to +0',
+      ).toBe(false);
     }
   });
 
-  it('[D4-3] guards prewarmCreatureRenderer targetCtx against throwing save/rect/clip/draw/restore (saveDepth=0, bypassCache restored) and preserves cross-LOD dedup keys ([40, 40.4], [95.6, 96])', () => {
+  it('[D4-3] guards prewarmCreatureRenderer targetCtx against throwing save/rect/clip/draw/restore (saveDepth=0, bypassCache restored) and preserves cross-LOD dedup keys ([40, 40.2], [63.8, 64], [95.8, 96])', () => {
     disposeCreatureCaches();
     disposeEmblemCaches();
     const prevOffscreen = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
@@ -2910,19 +2971,25 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
         'SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache must be restored to false after targetCtx errors',
       ).toBeGreaterThan(0);
 
-      // 6) Cross-LOD dedup keys: [40, 40.4] (cross isTiny), [63.8, 64] (cross 64px detail), [95.6, 96] (cross isLarge)
+      // 6) Cross-LOD dedup keys sharing identical 0.5px quantized bucket Math.round(s * 2):
+      //    [40, 40.2] (bucket 80, lodTier 0 vs 1), [63.8, 64] (bucket 128, lodTier 1 vs 2),
+      //    [95.8, 96] (bucket 192, lodTier 2 vs 3), plus same-LOD dedup [64, 64.1] (bucket 128, lodTier 2).
+      expect(Math.round(40 * 2)).toBe(Math.round(40.2 * 2));
+      expect(Math.round(63.8 * 2)).toBe(Math.round(64 * 2));
+      expect(Math.round(95.8 * 2)).toBe(Math.round(96 * 2));
+      expect(Math.round(64 * 2)).toBe(Math.round(64.1 * 2));
       const dedupCtx = createTrackableCtx();
       expect(
-        prewarmCreatureRenderer([specs[0]!], [40, 40.4], dedupCtx.ctx),
-        'sizes [40, 40.4] cross isTiny LOD boundary and must both be warmed',
+        prewarmCreatureRenderer([specs[0]!], [40, 40.2], dedupCtx.ctx),
+        'sizes [40, 40.2] share Math.round(s*2)===80 yet cross isTiny LOD (0 vs 1) and must both be warmed',
       ).toBe(2);
       expect(
         prewarmCreatureRenderer([specs[0]!], [63.8, 64], dedupCtx.ctx),
-        'sizes [63.8, 64] cross 64px detail LOD boundary and must both be warmed',
+        'sizes [63.8, 64] share Math.round(s*2)===128 yet cross 64px detail LOD (1 vs 2) and must both be warmed',
       ).toBe(2);
       expect(
-        prewarmCreatureRenderer([specs[0]!], [95.6, 96], dedupCtx.ctx),
-        'sizes [95.6, 96] cross isLarge LOD boundary and must both be warmed',
+        prewarmCreatureRenderer([specs[0]!], [95.8, 96], dedupCtx.ctx),
+        'sizes [95.8, 96] share Math.round(s*2)===192 yet cross isLarge LOD (2 vs 3) and must both be warmed',
       ).toBe(2);
       expect(
         prewarmCreatureRenderer([specs[0]!], [64, 64.1], dedupCtx.ctx),
