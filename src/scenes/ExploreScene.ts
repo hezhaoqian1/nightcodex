@@ -814,9 +814,11 @@ interface StageEncounterSprite {
   readonly pos: Point;
   readonly tier: EncounterTier;
   readonly chasing: boolean;
+  readonly disengageGraceSteps?: number;
 }
 
 const EMPTY_STAGE_ENCOUNTER_SPRITES: readonly StageEncounterSprite[] = Object.freeze([]);
+const MAX_EXPLORE_DISENGAGE_GRACE_STEPS = 3;
 
 export const ENCOUNTER_STATUS_PILL_HEIGHT = 20;
 export const ENCOUNTER_STATUS_PILL_TOP_SAFE_Y = HUD_BANDS.stageRect.y;
@@ -831,8 +833,23 @@ const CACHED_BOSS_PILL_LABELS: readonly string[] = Array.from(
   { length: 33 },
   (_, d) => `镇守 · 距${d}`,
 );
+const CACHED_DISENGAGE_PILL_LABELS: readonly string[] = Array.from(
+  { length: MAX_EXPLORE_DISENGAGE_GRACE_STEPS + 1 },
+  (_, s) => `脱战 · ${s}步`,
+);
 
-function getEncounterStatusPillLabel(chasing: boolean, dist: number): string {
+function getEncounterStatusPillLabel(
+  chasing: boolean,
+  dist: number,
+  disengageGraceSteps = 0,
+): string {
+  if (Number.isInteger(disengageGraceSteps) && disengageGraceSteps > 0) {
+    const clamped =
+      disengageGraceSteps > MAX_EXPLORE_DISENGAGE_GRACE_STEPS
+        ? MAX_EXPLORE_DISENGAGE_GRACE_STEPS
+        : disengageGraceSteps;
+    return CACHED_DISENGAGE_PILL_LABELS[clamped]!;
+  }
   if (Number.isInteger(dist) && dist >= 0 && dist < CACHED_CHASE_PILL_LABELS.length) {
     return chasing ? CACHED_CHASE_PILL_LABELS[dist]! : CACHED_BOSS_PILL_LABELS[dist]!;
   }
@@ -850,6 +867,7 @@ export interface ChaserStatusBadgeRect {
 interface EncounterStatusBadgeSlot extends ChaserStatusBadgeRect {
   label: string;
   chasing: boolean;
+  disengaged: boolean;
   cx: number;
 }
 
@@ -1733,6 +1751,7 @@ const DASH_STAIRS_LOCKED: number[] = [5, 3];
 const DASH_SANCTUARY_SPENT: number[] = [4, 3];
 const DASH_VAULT_OPENED: number[] = [3, 3];
 const DASH_ALTAR_SPENT: number[] = [4, 3];
+const DASH_ENCOUNTER_DISENGAGED: number[] = [4, 3];
 const DASH_WARMUP: number[] = [5, 4];
 const DASH_EMPTY: number[] = [];
 const STATUS_GLYPH_WEAKNESS_OPTS: EmblemOptions = { color: PALETTE.weaknessViolet };
@@ -3079,13 +3098,10 @@ function willCorrodeTideSurgeAfterSteps(
 
 // Pre-allocated zero-GC BFS scratch buffers (resized atomically up to MAX_EXPLORE_AUTOWALK_GRID_CELLS).
 let autoWalkBfsCapacity = 4096;
-const MAX_EXPLORE_DISENGAGE_GRACE_STEPS = 3;
 
-function getExploreEncounterDisengageGraceSteps(enc: EncounterNode): number {
-  const raw = enc.disengageGraceSteps;
+function normalizeExploreDisengageGraceSteps(raw: unknown, tier: EncounterTier): number {
   if (
-    enc.resolved === false &&
-    enc.tier !== 'boss' &&
+    tier !== 'boss' &&
     typeof raw === 'number' &&
     Number.isInteger(raw) &&
     raw > 0
@@ -3093,6 +3109,13 @@ function getExploreEncounterDisengageGraceSteps(enc: EncounterNode): number {
     return raw > MAX_EXPLORE_DISENGAGE_GRACE_STEPS ? MAX_EXPLORE_DISENGAGE_GRACE_STEPS : raw;
   }
   return 0;
+}
+
+function getExploreEncounterDisengageGraceSteps(enc: EncounterNode): number {
+  if (enc == null || enc.resolved !== false) {
+    return 0;
+  }
+  return normalizeExploreDisengageGraceSteps(enc.disengageGraceSteps, enc.tier);
 }
 
 let autoWalkBfsVisitedStamp = new Uint32Array(autoWalkBfsCapacity);
@@ -4879,6 +4902,11 @@ const FACTION_RIM_FOE_CORE_BACK = withAlpha(PALETTE.amberPrimary, 0.05);
 
 const ENCOUNTER_FLOOR_RING_NORMAL_CUSHION = withAlpha(PALETTE.foeOchre, 0.12);
 const ENCOUNTER_FLOOR_RING_NORMAL_STROKE = withAlpha(PALETTE.foeOchre, 0.78);
+const ENCOUNTER_FLOOR_RING_DISENGAGED_CUSHION = withAlpha(PALETTE.allyTeal, 0.1);
+const ENCOUNTER_FLOOR_RING_DISENGAGED_STROKE = withAlpha(PALETTE.allyTeal, 0.72);
+const ENCOUNTER_STATUS_PILL_BG = 'rgba(11, 15, 26, 0.92)';
+const ENCOUNTER_STATUS_PILL_DISENGAGED_BG = 'rgba(10, 22, 32, 0.94)';
+const DISENGAGED_ENCOUNTER_SPRITE_ALPHA = 0.48;
 
 function safeSetLineDash(
   ctx: CanvasRenderingContext2D | null | undefined,
@@ -6508,6 +6536,7 @@ export class ExploreScene extends Phaser.Scene {
       id: '',
       label: '',
       chasing: false,
+      disengaged: false,
       cx: 0,
       x: 0,
       y: 0,
@@ -22443,30 +22472,101 @@ export class ExploreScene extends Phaser.Scene {
       }
 
       const dist = manhattan(enc.pos, playerPos);
+      const disengageGraceSteps = normalizeExploreDisengageGraceSteps(
+        enc.disengageGraceSteps,
+        enc.tier,
+      );
+      const isDisengaged = disengageGraceSteps > 0;
       const visual = resolveVisualClanForSpecies(enc.speciesId, CONTENT_PACK);
-      this.drawEncounterFloorRing(ctx, cx, cy, tileSize, enc.tier, enc.chasing);
+      this.drawEncounterFloorRing(ctx, cx, cy, tileSize, enc.tier, enc.chasing, isDisengaged);
 
       if (hasStageOverlayCtx) {
-        drawCreatureScratch(
-          ctx,
-          enc.speciesId,
-          visual.clan,
-          visual.element,
-          undefined,
-          enc.tier === 'boss',
-          visEncPos.x >= renderPos.x ? 'left' : 'right',
-          0,
-          cx,
-          cy,
-          Math.round(tileSize * 0.88),
-          animTime,
-        );
+        if (isDisengaged) {
+          let prevGlobalAlpha = 1;
+          try {
+            const rawAlpha = ctx.globalAlpha;
+            if (typeof rawAlpha === 'number' && Number.isFinite(rawAlpha)) {
+              prevGlobalAlpha = clamp(rawAlpha, 0, 1);
+            }
+          } catch {
+            prevGlobalAlpha = 1;
+          }
+          const canSaveRestore =
+            typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+          let didSave = false;
+          if (canSaveRestore) {
+            ctx.save();
+            didSave = true;
+          }
+          let didMutateGlobalAlpha = false;
+          try {
+            try {
+              ctx.globalAlpha = clamp(
+                prevGlobalAlpha * DISENGAGED_ENCOUNTER_SPRITE_ALPHA,
+                0,
+                1,
+              );
+              didMutateGlobalAlpha = true;
+            } catch {
+              // Degrade cleanly on read-only or throwing canvas mocks.
+            }
+            drawCreatureScratch(
+              ctx,
+              enc.speciesId,
+              visual.clan,
+              visual.element,
+              undefined,
+              enc.tier === 'boss',
+              visEncPos.x >= renderPos.x ? 'left' : 'right',
+              0,
+              cx,
+              cy,
+              Math.round(tileSize * 0.88),
+              animTime,
+            );
+          } finally {
+            if (didSave) {
+              try {
+                ctx.restore();
+              } finally {
+                if (didMutateGlobalAlpha) {
+                  try {
+                    ctx.globalAlpha = prevGlobalAlpha;
+                  } catch {
+                    // Degrade cleanly on read-only or throwing canvas mocks.
+                  }
+                }
+              }
+            } else if (didMutateGlobalAlpha) {
+              try {
+                ctx.globalAlpha = prevGlobalAlpha;
+              } catch {
+                // Degrade cleanly on read-only or throwing canvas mocks.
+              }
+            }
+          }
+        } else {
+          drawCreatureScratch(
+            ctx,
+            enc.speciesId,
+            visual.clan,
+            visual.element,
+            undefined,
+            enc.tier === 'boss',
+            visEncPos.x >= renderPos.x ? 'left' : 'right',
+            0,
+            cx,
+            cy,
+            Math.round(tileSize * 0.88),
+            animTime,
+          );
+        }
       }
 
       const isTriggeredEntranceFoe =
         triggeredEnemyPos !== null && samePoint(enc.pos, triggeredEnemyPos);
-      if ((enc.chasing || enc.tier === 'boss') && !isTriggeredEntranceFoe) {
-        const label = getEncounterStatusPillLabel(enc.chasing, dist);
+      if ((isDisengaged || enc.chasing || enc.tier === 'boss') && !isTriggeredEntranceFoe) {
+        const label = getEncounterStatusPillLabel(enc.chasing, dist, disengageGraceSteps);
         const pillTopY = computeEncounterStatusPillY(
           enc.pos,
           playerPos,
@@ -22477,7 +22577,8 @@ export class ExploreScene extends Phaser.Scene {
         const slot = this.acquireEncounterStatusBadgeSlot(statusBadgeCount);
         slot.id = enc.id;
         slot.label = label;
-        slot.chasing = enc.chasing;
+        slot.chasing = isDisengaged ? false : enc.chasing;
+        slot.disengaged = isDisengaged;
         slot.cx = cx;
         slot.x = 0;
         slot.y = pillTopY;
@@ -22490,10 +22591,21 @@ export class ExploreScene extends Phaser.Scene {
     if (statusBadgeCount === 1) {
       const only = this.encounterStatusBadgeScratch[0]!;
       try {
-        this.drawEncounterStatusPill(ctx, only.cx, only.y, only.label, only.chasing, width, height);
+        this.drawEncounterStatusPill(
+          ctx,
+          only.cx,
+          only.y,
+          only.label,
+          only.chasing,
+          width,
+          height,
+          only.disengaged,
+        );
       } finally {
         only.id = '';
         only.label = '';
+        only.chasing = false;
+        only.disengaged = false;
       }
     } else if (statusBadgeCount > 1) {
       const safeViewportW =
@@ -22556,6 +22668,7 @@ export class ExploreScene extends Phaser.Scene {
             slot.chasing,
             width,
             height,
+            slot.disengaged,
           );
         }
       } finally {
@@ -22563,6 +22676,8 @@ export class ExploreScene extends Phaser.Scene {
           const slot = this.encounterStatusBadgeScratch[i]!;
           slot.id = '';
           slot.label = '';
+          slot.chasing = false;
+          slot.disengaged = false;
         }
       }
     }
@@ -23021,6 +23136,15 @@ export class ExploreScene extends Phaser.Scene {
         const visScoutPos = this.getEncounterVisualPos(scout.encounterId, scout.pos);
         const scx = originX + (visScoutPos.x + 0.5) * tileSize;
         const scy = originY + (visScoutPos.y + 0.5) * tileSize;
+        let scoutHasDisengagedStatusPill = false;
+        for (let i = 0; i < visibleSprites.length; i += 1) {
+          const sp = visibleSprites[i];
+          if (sp != null && sp.id === scout.encounterId) {
+            scoutHasDisengagedStatusPill =
+              normalizeExploreDisengageGraceSteps(sp.disengageGraceSteps, sp.tier) > 0;
+            break;
+          }
+        }
         this.drawRoamerScoutPill(
           ctx,
           scout,
@@ -23033,6 +23157,7 @@ export class ExploreScene extends Phaser.Scene {
           vm.onboarding != null,
           hasBottomPromptPill,
           vm.relicToast != null,
+          scoutHasDisengagedStatusPill,
         );
       }
     }
@@ -23131,6 +23256,7 @@ export class ExploreScene extends Phaser.Scene {
             pos: enc.pos,
             tier: enc.tier,
             chasing: enc.aiState === 'chasing',
+            disengageGraceSteps: getExploreEncounterDisengageGraceSteps(enc),
           });
         }
       }
@@ -23149,6 +23275,7 @@ export class ExploreScene extends Phaser.Scene {
             pos: { x: cell.x, y: cell.y },
             tier: 'boss',
             chasing: cell.chasing === true,
+            disengageGraceSteps: 0,
           });
         } else if (cell.marker === 'encounter') {
           previewSprites.push({
@@ -23157,6 +23284,7 @@ export class ExploreScene extends Phaser.Scene {
             pos: { x: cell.x, y: cell.y },
             tier: 'common',
             chasing: cell.chasing === true,
+            disengageGraceSteps: 0,
           });
         }
       }
@@ -24473,6 +24601,7 @@ export class ExploreScene extends Phaser.Scene {
     tileSize: number,
     tier: EncounterTier,
     chasing: boolean,
+    disengaged = false,
   ): void {
     if (
       ctx == null ||
@@ -24491,12 +24620,34 @@ export class ExploreScene extends Phaser.Scene {
     const hasSaveRestore =
       typeof ctx.save === 'function' && typeof ctx.restore === 'function';
     let didSave = false;
+    let didSetDash = false;
     if (hasSaveRestore) {
       ctx.save();
       didSave = true;
     }
     try {
-      if (chasing) {
+      if (disengaged) {
+        const ringR = tileSize * 0.39;
+        // Calm cool-teal cushion + dashed ink-backed ring signals safely passable disengaged state
+        ctx.fillStyle = ENCOUNTER_FLOOR_RING_DISENGAGED_CUSHION;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.fill();
+
+        safeSetLineDash(ctx, DASH_ENCOUNTER_DISENGAGED);
+        didSetDash = true;
+        ctx.strokeStyle = ENCOUNTER_FLOOR_RING_INK_BACKING;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = ENCOUNTER_FLOOR_RING_DISENGAGED_STROKE;
+        ctx.lineWidth = 1.35;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (chasing) {
         const calm = this.reducedMotion || this.reducedStimulus;
         const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.4);
         const auraR = tileSize * (0.54 + 0.04 * pulse);
@@ -24567,6 +24718,9 @@ export class ExploreScene extends Phaser.Scene {
         ctx.stroke();
       }
     } finally {
+      if (didSetDash) {
+        safeSetLineDash(ctx, DASH_EMPTY);
+      }
       if (didSave) {
         ctx.restore();
       }
@@ -24581,6 +24735,7 @@ export class ExploreScene extends Phaser.Scene {
     chasing: boolean,
     viewportWidth: number,
     viewportHeight: number = VIEWPORT.height,
+    disengaged = false,
   ): void {
     if (
       ctx == null ||
@@ -24627,9 +24782,15 @@ export class ExploreScene extends Phaser.Scene {
       );
 
       traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
-      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+      ctx.fillStyle = disengaged
+        ? ENCOUNTER_STATUS_PILL_DISENGAGED_BG
+        : ENCOUNTER_STATUS_PILL_BG;
       ctx.fill();
-      ctx.strokeStyle = chasing ? PALETTE.foeOchre : PALETTE.amberPrimary;
+      ctx.strokeStyle = disengaged
+        ? PALETTE.allyTeal
+        : chasing
+          ? PALETTE.foeOchre
+          : PALETTE.amberPrimary;
       ctx.lineWidth = 1.25;
       ctx.stroke();
 
@@ -24640,7 +24801,7 @@ export class ExploreScene extends Phaser.Scene {
         label,
         pillX + pillW * 0.5,
         pillY + pillH * 0.5 + 0.5,
-        PALETTE.amberBright,
+        disengaged ? PALETTE.jadeBright : PALETTE.amberBright,
         2.5,
       );
     } finally {
@@ -24656,6 +24817,7 @@ export class ExploreScene extends Phaser.Scene {
         id: '',
         label: '',
         chasing: false,
+        disengaged: false,
         cx: 0,
         x: 0,
         y: 0,
@@ -24678,6 +24840,7 @@ export class ExploreScene extends Phaser.Scene {
     hasTopBanner: boolean,
     hasBottomPromptPill: boolean,
     hasRelicToast = false,
+    hasDisengagedStatusPill = false,
   ): void {
     ctx.save();
     try {
@@ -24690,7 +24853,7 @@ export class ExploreScene extends Phaser.Scene {
         textW + emblemPadLeft + padRight,
       );
       const pillH = 24;
-      const hasStatusPill = scout.isChasing || scout.isBoss;
+      const hasStatusPill = scout.isChasing || scout.isBoss || hasDisengagedStatusPill;
       const cachedRect = this.cachedRoamerScoutPillRect;
       let rect: StageBoxRect;
       if (
@@ -28901,6 +29064,8 @@ export class ExploreScene extends Phaser.Scene {
         if (slot != null) {
           slot.id = '';
           slot.label = '';
+          slot.chasing = false;
+          slot.disengaged = false;
         }
       }
     }
