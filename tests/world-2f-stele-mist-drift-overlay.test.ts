@@ -1133,7 +1133,7 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
     manyCells.push(makeCell(1, 5, { marker: 'none' }));
 
     const braziersForCap: readonly SteleBrazierRenderItem[] = [
-      { x: 2, y: 1, state: 'lit', turnsRemaining: 4 },
+      { x: 2, y: 1, state: 'spent' },
       { x: 3, y: 1, state: 'unlit' },
     ];
 
@@ -1251,18 +1251,19 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
       }
     }
 
-    // Calibrated visual hierarchy: focal > player > ambient, all genuinely visible and strictly restrained
-    expect(maxFocalMid).toBeGreaterThan(0.055);
-    expect(maxFocalMid).toBeLessThanOrEqual(0.105);
-    expect(maxFocalBright).toBeGreaterThan(0.02);
-    expect(maxFocalBright).toBeLessThanOrEqual(0.045);
-    expect(maxPlayerMid).toBeGreaterThan(0.045);
+    // Calibrated 3-layer co-budget hierarchy ([WORLD-AUD-16.1]): focal > player > ambient,
+    // strictly bounded so mist + unlit brazier halo + 2F vignette stay L <= 0.024 & Machado P/D/T >= 4.5:1
+    expect(maxFocalMid).toBeGreaterThan(0.035);
+    expect(maxFocalMid).toBeLessThanOrEqual(0.045);
+    expect(maxFocalBright).toBeGreaterThan(0.012);
+    expect(maxFocalBright).toBeLessThanOrEqual(0.018);
+    expect(maxPlayerMid).toBeGreaterThan(0.03);
     expect(maxPlayerMid).toBeLessThan(maxFocalMid);
-    expect(maxPlayerBright).toBeGreaterThan(0.015);
+    expect(maxPlayerBright).toBeGreaterThan(0.01);
     expect(maxPlayerBright).toBeLessThan(maxFocalBright);
-    expect(maxAmbientMid).toBeGreaterThan(0.04);
+    expect(maxAmbientMid).toBeGreaterThan(0.028);
     expect(maxAmbientMid).toBeLessThanOrEqual(maxPlayerMid);
-    expect(maxAmbientBright).toBeGreaterThan(0.015);
+    expect(maxAmbientBright).toBeGreaterThan(0.009);
     expect(maxAmbientBright).toBeLessThanOrEqual(maxPlayerBright);
 
     // Worst-case single & stacked luminance over BOTH 2F floorBase & floorWash MUST stay <= 0.032
