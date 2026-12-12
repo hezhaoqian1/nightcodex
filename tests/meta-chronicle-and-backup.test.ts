@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
+import { normalizeTransferCodeInput } from '../src/save/chronicle';
 import {
   BACKUP_CODE_PREFIX,
   MAX_BACKUP_CODE_CHARS,
@@ -2046,6 +2047,201 @@ describe('RedTeam Audit Regression Guards (P1-1, P1-2, P1-3, P2-1, P2-2)', () =>
     for (const mod of tsFiles) {
       expect(hasCycle(mod), `import cycle detected starting at src/save/${mod}.ts`).toBe(false);
     }
+  });
+});
+
+describe('Stage 12.1 — Cross-Device Chat/Clipboard Copy-Paste Tolerance (NC1)', () => {
+  it('accepts line-wrapped, backticked, Markdown-fenced, quoted, nested, and zero-width/BOM NC1 codes in import, inspect, and storage import', () => {
+    const extraSpecies = CONTENT_PACK.species.slice(3, 5).map((s) => s.id);
+    const sampleRelicId = CONTENT_PACK.relics[0]!.id;
+    const meta = settleRunToMeta(
+      createDefaultMetaProgress(CONTENT_PACK),
+      buildTerminalRun(12101, 'victory', {
+        difficultyId: 'standard',
+        floor: 5,
+        tick: 28,
+        pactedExtraSpeciesIds: extraSpecies,
+        relics: [sampleRelicId],
+      }),
+      CONTENT_PACK,
+    );
+    const exported = exportMetaBackupCode(meta, { content: CONTENT_PACK });
+    expect(exported.ok).toBe(true);
+    if (!exported.ok) return;
+    const code = exported.code;
+
+    const firstDash = code.indexOf('-');
+    const secondDash = code.indexOf('-', firstDash + 1);
+    const splitA = code.slice(0, firstDash + 6);
+    const splitB = code.slice(firstDash + 6, secondDash + 12);
+    const splitC = code.slice(secondDash + 12);
+
+    const wrappedVariants: readonly { readonly label: string; readonly input: string }[] = [
+      {
+        label: 'CRLF + spaces line wrap',
+        input: `  ${splitA}\r\n  ${splitB}\n\t${splitC}  `,
+      },
+      {
+        label: 'inline backticks',
+        input: `\`${code}\``,
+      },
+      {
+        label: 'Markdown triple-backtick text fence + internal line wrap',
+        input: `\`\`\`text\n${splitA}\r\n${splitB}\n${splitC}\n\`\`\``,
+      },
+      {
+        label: 'Markdown triple-backtick fence without language tag',
+        input: `\`\`\`\n${code}\n\`\`\``,
+      },
+      {
+        label: 'Markdown triple-backtick fence starting directly with NC1 line-wrap (NC tag preserved)',
+        input: `\`\`\`${code.slice(0, 10)}\n${code.slice(10)}\`\`\``,
+      },
+      {
+        label: 'Chinese curly double quotes',
+        input: `“${code}”`,
+      },
+      {
+        label: 'Chinese corner brackets 「...」',
+        input: `「${code}」`,
+      },
+      {
+        label: 'Chinese white corner brackets 『...』',
+        input: `『${code}』`,
+      },
+      {
+        label: 'Chinese lenticular brackets 【...】',
+        input: `【${code}】`,
+      },
+      {
+        label: 'straight double / single / curly single / angle brackets',
+        input: `<${code}>`,
+      },
+      {
+        label: 'straight double quotes',
+        input: `"${code}"`,
+      },
+      {
+        label: 'straight single quotes',
+        input: `'${code}'`,
+      },
+      {
+        label: 'curly single quotes',
+        input: `‘${code}’`,
+      },
+      {
+        label: '2-layer nested quotes + inline backticks',
+        input: `“ \u200B \`${splitA} ${splitB}\r\n${splitC}\` \uFEFF ”`,
+      },
+      {
+        label: '2-layer nested brackets + Markdown fence',
+        input: `「\`\`\`txt\r\n${code}\r\n\`\`\`」`,
+      },
+      {
+        label: 'BOM + zero-width space/joiner + word-joiner + soft-hyphen',
+        input: `\uFEFF\u200B${splitA}\u200C${splitB}\u200D\u2060\u00AD${splitC}\u200B\uFEFF`,
+      },
+    ];
+
+    for (const variant of wrappedVariants) {
+      const imported = importMetaBackupCode(variant.input, undefined, {
+        mode: 'replace',
+        content: CONTENT_PACK,
+      });
+      expect(imported.ok, `importMetaBackupCode failed for: ${variant.label}`).toBe(true);
+      if (imported.ok) {
+        expect(imported.meta, variant.label).toEqual(meta);
+      }
+
+      const inspected = inspectMetaBackupCode(variant.input, meta, { content: CONTENT_PACK });
+      expect(inspected.ok, `inspectMetaBackupCode failed for: ${variant.label}`).toBe(true);
+      if (inspected.ok) {
+        expect(inspected.incoming.runsAttempted).toBe(meta.runsAttempted);
+        expect(inspected.isDowngradeVsCurrent).toBe(false);
+      }
+    }
+
+    // Storage import wrapper also accepts chat-wrapped codes end-to-end
+    const storage = new MemoryStorage();
+    const storageImported = importMetaBackupToStorage(
+      `\uFEFF\`\`\`text\n${splitA}\r\n${splitB}\u200B${splitC}\n\`\`\``,
+      storage,
+      { mode: 'replace', content: CONTENT_PACK, now: () => 1797000000000 },
+    );
+    expect(storageImported.ok).toBe(true);
+    const loaded = loadMetaSave(storage, { content: CONTENT_PACK });
+    expect(loaded.status).toBe('ok');
+  });
+
+  it('preserves fail-closed DoS caps, checksum tamper rejection, version checks, and unmatched wrapper rejection', () => {
+    const meta = settleRunToMeta(
+      createDefaultMetaProgress(CONTENT_PACK),
+      buildTerminalRun(12102, 'victory', { difficultyId: 'standard', floor: 5, tick: 20 }),
+      CONTENT_PACK,
+    );
+    const exported = exportMetaBackupCode(meta, { content: CONTENT_PACK });
+    expect(exported.ok).toBe(true);
+    if (!exported.ok) return;
+    const code = exported.code;
+
+    // 1. Oversized whitespace & zero-width bombs MUST fail with oversized BEFORE normalization
+    expect(
+      importMetaBackupCode(`${' '.repeat(MAX_BACKUP_CODE_CHARS - code.length + 1)}${code}`),
+    ).toEqual({ ok: false, reason: 'oversized' });
+    expect(
+      importMetaBackupCode(`${'\u200B'.repeat(MAX_BACKUP_CODE_CHARS - code.length + 1)}${code}`),
+    ).toEqual({ ok: false, reason: 'oversized' });
+    expect(
+      inspectMetaBackupCode(`${'\uFEFF'.repeat(MAX_BACKUP_CODE_CHARS + 16)}${code}`),
+    ).toEqual({ ok: false, reason: 'oversized' });
+
+    // 2. Single-char tamper inside fenced code MUST still fail with checksum_mismatch
+    const lastChar = code[code.length - 1]!;
+    const tamperedCode = `${code.slice(0, -1)}${lastChar === 'A' ? 'B' : 'A'}`;
+    expect(importMetaBackupCode(`\`\`\`text\n${tamperedCode}\n\`\`\``)).toEqual({
+      ok: false,
+      reason: 'checksum_mismatch',
+    });
+
+    // 3. Truncated code inside fenced code MUST still fail with checksum_mismatch
+    expect(importMetaBackupCode(`「${code.slice(0, -1)}」`)).toEqual({
+      ok: false,
+      reason: 'checksum_mismatch',
+    });
+
+    // 4. Unsupported version prefix inside wrappers MUST still fail with unsupported_version
+    expect(importMetaBackupCode(`\`\`\`text\nNC2${code.slice(3)}\n\`\`\``)).toEqual({
+      ok: false,
+      reason: 'unsupported_version',
+    });
+
+    // 5. Unmatched / mismatched wrappers & 3+ nested wrappers MUST still fail with invalid_format
+    expect(importMetaBackupCode(`\`${code}`)).toEqual({ ok: false, reason: 'invalid_format' });
+    expect(importMetaBackupCode(`“${code}」`)).toEqual({ ok: false, reason: 'invalid_format' });
+    expect(importMetaBackupCode(`「${code}`)).toEqual({ ok: false, reason: 'invalid_format' });
+    expect(importMetaBackupCode(`\`\`\`text\n${code}`)).toEqual({
+      ok: false,
+      reason: 'invalid_format',
+    });
+    expect(importMetaBackupCode(`“「\`${code}\`」”`)).toEqual({
+      ok: false,
+      reason: 'invalid_format',
+    });
+
+    // 6. Zero-width-only or empty wrapper strings MUST fail with invalid_format
+    expect(importMetaBackupCode('\uFEFF\u200B\u200C\u200D\u2060\u00AD')).toEqual({
+      ok: false,
+      reason: 'invalid_format',
+    });
+    expect(importMetaBackupCode('```\n```')).toEqual({ ok: false, reason: 'invalid_format' });
+    expect(importMetaBackupCode('""')).toEqual({ ok: false, reason: 'invalid_format' });
+
+    // 7. Direct unit assertions on exported normalizeTransferCodeInput
+    expect(normalizeTransferCodeInput(`\`\`\`text\n${code}\n\`\`\``)).toBe(code);
+    expect(normalizeTransferCodeInput(`“\`${code}\`”`)).toBe(code);
+    expect(normalizeTransferCodeInput(`\`\`\`nc1-abc\nrest\`\`\``)).toBe('nc1-abcrest');
+    expect(normalizeTransferCodeInput(`\`\`\`c++\r\n${code}\r\n\`\`\``)).toBe(code);
+    expect(normalizeTransferCodeInput('“「`abc`」”')).toBe('`abc`');
   });
 });
 

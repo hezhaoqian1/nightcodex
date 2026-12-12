@@ -370,6 +370,79 @@ export const KNOWN_AFFIX_IDS: ReadonlySet<string> = new Set(CONTENT_PACK.affixes
 export const META_HASH_HEX_REGEX = /^[0-9a-f]{16}$/;
 const BACKUP_PREFIX_REGEX = /^NC(\d+)$/;
 
+const TRANSFER_CODE_IGNORABLE_CHAR_REGEX = /[\s\u200B-\u200D\uFEFF\u2060\u00AD]/;
+const TRANSFER_CODE_IGNORABLE_GLOBAL_REGEX = /[\s\u200B-\u200D\uFEFF\u2060\u00AD]+/g;
+const TRANSFER_CODE_FENCE_INFO_REGEX = /^([A-Za-z0-9_+-]{1,16})[ \t]*\r?\n/;
+const TRANSFER_CODE_WRAPPER_PAIRS: ReadonlyMap<string, string> = new Map<string, string>([
+  ['`', '`'],
+  ['"', '"'],
+  ["'", "'"],
+  ['\u201c', '\u201d'],
+  ['\u2018', '\u2019'],
+  ['\u300c', '\u300d'],
+  ['\u300e', '\u300f'],
+  ['\u3010', '\u3011'],
+  ['<', '>'],
+]);
+
+function trimTransferCodeEdges(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && TRANSFER_CODE_IGNORABLE_CHAR_REGEX.test(value[start]!)) {
+    start += 1;
+  }
+  while (end > start && TRANSFER_CODE_IGNORABLE_CHAR_REGEX.test(value[end - 1]!)) {
+    end -= 1;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+/**
+ * Pure, deterministic normalizer for portable transfer codes (`NC1-...` backup codes and
+ * `NCR1-...` replay codes) copied through chat apps, Markdown fences, smart quotes, or notes.
+ *
+ * Callers MUST enforce hard DoS length limits BEFORE calling this helper.
+ */
+export function normalizeTransferCodeInput(raw: string): string {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    return '';
+  }
+
+  let current = trimTransferCodeEdges(raw);
+  if (current.length === 0) {
+    return '';
+  }
+
+  for (let layer = 0; layer < 2 && current.length >= 2; layer += 1) {
+    if (current.length >= 6 && current.startsWith('```') && current.endsWith('```')) {
+      let inner = current.slice(3, -3);
+      const infoMatch = TRANSFER_CODE_FENCE_INFO_REGEX.exec(inner);
+      if (infoMatch !== null) {
+        const tag = infoMatch[1]!;
+        if (!tag.toUpperCase().startsWith('NC')) {
+          inner = inner.slice(infoMatch[0].length);
+        }
+      }
+      current = trimTransferCodeEdges(inner);
+      continue;
+    }
+
+    const expectedClose = TRANSFER_CODE_WRAPPER_PAIRS.get(current[0]!);
+    if (expectedClose !== undefined && current[current.length - 1] === expectedClose) {
+      current = trimTransferCodeEdges(current.slice(1, -1));
+      continue;
+    }
+
+    break;
+  }
+
+  if (current.length === 0) {
+    return '';
+  }
+
+  return current.replace(TRANSFER_CODE_IGNORABLE_GLOBAL_REGEX, '');
+}
+
 const BASE64URL_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const BASE64URL_DECODE_TABLE: Readonly<Int16Array> = (() => {
@@ -2280,8 +2353,8 @@ function importMetaBackupCodeCore(
     return { ok: false, reason: 'oversized' };
   }
 
-  // Step 2: Trim surrounding whitespace/newlines and split 3 segments cleanly
-  const trimmed = code.trim();
+  // Step 2: Normalize copy-paste wrappers/line-wraps/invisible chars and split 3 segments cleanly
+  const trimmed = normalizeTransferCodeInput(code);
   if (trimmed.length === 0) {
     return { ok: false, reason: 'invalid_format' };
   }

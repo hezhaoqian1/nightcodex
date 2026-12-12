@@ -1771,6 +1771,173 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     modal.destroy();
   });
 
+  it('[Stage 12.1] tolerates chat-wrapped/fenced/quoted/line-wrapped codes in ChronicleModal cross-code misclick detection, diagnostic check, 2-step replace, and verify flow', () => {
+    const env = installEnv('');
+    const summary = summarizeMetaChronicle(null);
+    const cleanBackupCode = 'NC1-1234567890abcdef-eyJ2IjoxfQ';
+    const cleanReplayCode = 'NCR1-abcdef0123456789-eyJ2IjoxfQ';
+
+    const onInspectBackup = vi.fn((code: string) => {
+      if (code === cleanBackupCode) {
+        return {
+          ok: true as const,
+          incoming: {
+            runsAttempted: 4,
+            runsCompleted: 2,
+            bestFloor: 5,
+            boundSpeciesCount: 10,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 1,
+          },
+          current: {
+            runsAttempted: 2,
+            runsCompleted: 1,
+            bestFloor: 3,
+            boundSpeciesCount: 6,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 1,
+          },
+          isDowngradeVsCurrent: false,
+        };
+      }
+      if (code.length > 262144) {
+        return { ok: false as const, reason: 'oversized' as const };
+      }
+      return { ok: false as const, reason: 'invalid_format' as const };
+    });
+
+    const onImportBackup = vi.fn((code: string, mode: 'merge' | 'replace') => {
+      if (code === cleanBackupCode) {
+        return { ok: true as const, mode };
+      }
+      if (code.length > 589824) {
+        return { ok: false as const, reason: 'oversized' as const };
+      }
+      return { ok: false as const, reason: 'invalid_format' as const };
+    });
+
+    const onVerifyReplay = vi.fn((code: string) => {
+      if (code === cleanReplayCode) {
+        return {
+          ok: true as const,
+          seed: 12101,
+          frameCount: 8,
+          peakFloor: 3,
+          finalPhase: 'explore',
+          finalStateHash: 'aabbccdd11223344',
+        };
+      }
+      if (code.length > 1024 * 1024) {
+        return { ok: false as const, stage: 'decode' as const, reason: 'oversized' };
+      }
+      return { ok: false as const, stage: 'decode' as const, reason: 'invalid_format' };
+    });
+
+    const modal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onInspectBackup,
+      onImportBackup,
+      onVerifyReplay,
+    });
+    modal.open(summary, { isPreview: false, activeSaveSlotId: 0, activeSlotStorageChars: 512 });
+
+    const inputEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+    const statusEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+    const mergeBtn = env.root.findOne((el) => el.dataset.action === 'import-merge')!;
+    const replaceBtn = env.root.findOne((el) => el.dataset.action === 'import-replace')!;
+    const verifyBtn = env.root.findOne((el) => el.dataset.action === 'verify-replay')!;
+
+    // 1. Cross-code misclick detection works even when wrapped in backticks, Markdown fences, quotes, or zero-width chars
+    inputEl.value = `\`${cleanReplayCode}\``;
+    mergeBtn.click();
+    expect(onImportBackup).not.toHaveBeenCalled();
+    expect(statusEl.textContent).toContain('NCR1 回放码');
+    expect(statusEl.textContent).toContain('核验回放码');
+
+    inputEl.value = `\`\`\`text\n${cleanReplayCode.slice(0, 12)}\r\n${cleanReplayCode.slice(12)}\n\`\`\``;
+    replaceBtn.click();
+    expect(onInspectBackup).not.toHaveBeenCalled();
+    expect(onImportBackup).not.toHaveBeenCalled();
+    expect(statusEl.textContent).toContain('NCR1 回放码');
+
+    inputEl.value = `「${cleanBackupCode}」`;
+    verifyBtn.click();
+    expect(onVerifyReplay).not.toHaveBeenCalled();
+    expect(statusEl.textContent).toContain('NC1 跨设备备份码');
+    expect(statusEl.textContent).toContain('合并导入');
+
+    inputEl.value = `\uFEFF“${cleanBackupCode.slice(0, 8)}\r\n\u200B${cleanBackupCode.slice(8)}”`;
+    verifyBtn.click();
+    expect(onVerifyReplay).not.toHaveBeenCalled();
+    expect(statusEl.textContent).toContain('NC1 跨设备备份码');
+
+    // 2. Diagnostic text detection STILL catches spaces before normalization on both Import & Verify
+    inputEl.value = 'Nightcodex 存档诊断 | 活跃档位: 1 | 配额状态: 正常';
+    mergeBtn.click();
+    expect(onImportBackup).not.toHaveBeenCalled();
+    expect(statusEl.textContent).toContain('存档诊断文本');
+
+    verifyBtn.click();
+    expect(onVerifyReplay).not.toHaveBeenCalled();
+    expect(statusEl.textContent).toContain('存档诊断文本');
+
+    // 3. Chat-wrapped NC1 passes normalized code cleanly to onInspectBackup + 2-step replace + onImportBackup
+    inputEl.value = `\uFEFF\`\`\`text\n${cleanBackupCode.slice(0, 10)}\r\n\u200B${cleanBackupCode.slice(10)}\n\`\`\``;
+    replaceBtn.click();
+    expect(onInspectBackup).toHaveBeenCalledTimes(1);
+    expect(onInspectBackup).toHaveBeenLastCalledWith(cleanBackupCode);
+    expect(onImportBackup).not.toHaveBeenCalled();
+    expect(replaceBtn.textContent).toBe('确认覆盖导入');
+    expect(replaceBtn.getAttribute('data-confirm-armed')).toBe('true');
+
+    // Second click commits replace with exact normalized code
+    replaceBtn.click();
+    expect(onImportBackup).toHaveBeenCalledTimes(1);
+    expect(onImportBackup).toHaveBeenLastCalledWith(cleanBackupCode, 'replace');
+    expect(statusEl.textContent).toContain('已覆盖导入备份码至档位 1');
+
+    // Merge import also receives normalized code
+    inputEl.value = `“\`${cleanBackupCode.slice(0, 9)} ${cleanBackupCode.slice(9)}\`”`;
+    mergeBtn.click();
+    expect(onImportBackup).toHaveBeenCalledTimes(2);
+    expect(onImportBackup).toHaveBeenLastCalledWith(cleanBackupCode, 'merge');
+    expect(statusEl.textContent).toContain('已合并导入备份码至档位 1');
+
+    // 4. Chat-wrapped NCR1 passes normalized code cleanly to onVerifyReplay
+    inputEl.value = `「${cleanReplayCode.slice(0, 11)}\r\n\u00AD${cleanReplayCode.slice(11)}」`;
+    verifyBtn.click();
+    expect(onVerifyReplay).toHaveBeenCalledTimes(1);
+    expect(onVerifyReplay).toHaveBeenLastCalledWith(cleanReplayCode);
+    expect(statusEl.textContent).toContain('回放核验通过');
+
+    // 5. Oversized pastes (> MAX_BACKUP_CODE_CHARS / > MAX_REPLAY_CODE_CHARS) bypass modal normalization and reach decoder oversized checks directly
+    const oversizedPaste = `${'\u200B'.repeat(590_000)}${cleanBackupCode}`;
+    inputEl.value = oversizedPaste;
+    mergeBtn.click();
+    expect(onImportBackup).toHaveBeenCalledTimes(3);
+    expect(onImportBackup.mock.calls[2]![0].length).toBeGreaterThan(589824);
+    expect(statusEl.textContent).toContain('长度超出上限');
+
+    const oversizedReplayPaste = `${'\u200B'.repeat(1_050_000)}${cleanReplayCode}`;
+    inputEl.value = oversizedReplayPaste;
+    verifyBtn.click();
+    expect(onVerifyReplay).toHaveBeenCalledTimes(2);
+    expect(onVerifyReplay.mock.calls[1]![0].length).toBeGreaterThan(1024 * 1024);
+    expect(statusEl.textContent).toContain('长度超出上限');
+
+    // 6. Zero-width-only paste is treated as empty without invoking callbacks
+    const importsBeforeEmpty = onImportBackup.mock.calls.length;
+    const verifiesBeforeEmpty = onVerifyReplay.mock.calls.length;
+    inputEl.value = '\uFEFF\u200B\u2060';
+    mergeBtn.click();
+    expect(onImportBackup).toHaveBeenCalledTimes(importsBeforeEmpty);
+    expect(statusEl.textContent).toContain('请先粘贴 NC1');
+    verifyBtn.click();
+    expect(onVerifyReplay).toHaveBeenCalledTimes(verifiesBeforeEmpty);
+    expect(statusEl.textContent).toContain('请先在上方输入框粘贴 NCR1');
+
+    modal.destroy();
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.3B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

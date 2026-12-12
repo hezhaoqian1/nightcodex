@@ -2833,6 +2833,133 @@ describe('Red-Team R2 Audit Regressions (P1-1..P1-2 & P2-1..P2-4)', () => {
   });
 });
 
+describe('Stage 12.1 — Cross-Device Chat/Clipboard Copy-Paste Tolerance (NCR1)', () => {
+  it('decodes and replays chat-wrapped, line-wrapped, Markdown-fenced, quoted, and zero-width NCR1 codes identically while preserving fail-closed security invariants', () => {
+    const recorder = createReplayRecorder(
+      12109,
+      {
+        starterParty: DEFAULT_STARTER_PARTY,
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      },
+      {
+        checkpointInterval: 2,
+        now: () => 1797001000000,
+        label: 'Stage 12.1 跨设备粘贴容错测试',
+      },
+    );
+    const inputs: readonly Input[] = [
+      { type: 'wait' },
+      { type: 'move', dir: 'up' },
+      { type: 'move', dir: 'right' },
+      { type: 'switch_active', memberIndex: 1 },
+      { type: 'wait' },
+      { type: 'switch_active', memberIndex: 0 },
+    ];
+    for (const input of inputs) {
+      recorder.recordStep(input);
+    }
+    const log = recorder.finalize();
+    const encoded = encodeReplayCode(log);
+    expect(encoded.ok).toBe(true);
+    if (!encoded.ok) return;
+    const validCode = encoded.code;
+    const firstDash = validCode.indexOf('-');
+    const secondDash = validCode.indexOf('-', firstDash + 1);
+    const partA = validCode.slice(0, firstDash + 5);
+    const partB = validCode.slice(firstDash + 5, secondDash + 10);
+    const partC = validCode.slice(secondDash + 10);
+
+    const wrappedInputs: readonly { readonly label: string; readonly raw: string }[] = [
+      {
+        label: 'CRLF + spaces soft wrap',
+        raw: `  ${partA}\r\n  ${partB} \n\t${partC} `,
+      },
+      {
+        label: 'inline backticks',
+        raw: `\`${validCode}\``,
+      },
+      {
+        label: 'Markdown triple-backtick text fence + line wraps',
+        raw: `\`\`\`text\n${partA}\r\n${partB}\n${partC}\n\`\`\``,
+      },
+      {
+        label: 'Markdown triple-backtick fence starting directly with NCR1 prefix',
+        raw: `\`\`\`${validCode.slice(0, 10)}\n${validCode.slice(10)}\`\`\``,
+      },
+      {
+        label: 'Chinese smart quotes & corner brackets',
+        raw: `「${validCode}」`,
+      },
+      {
+        label: '2-layer nested curly quotes + backticks + zero-width/BOM/soft-hyphen',
+        raw: `\uFEFF“\`\u200B${partA}\u00AD${partB}\u2060\u200D${partC}\u200C\`”\u200B`,
+      },
+    ];
+
+    for (const item of wrappedInputs) {
+      const decoded = decodeReplayCode(item.raw);
+      expect(decoded.ok, `decodeReplayCode failed for: ${item.label}`).toBe(true);
+      if (!decoded.ok) continue;
+      expect(decoded.log, item.label).toEqual(log);
+      const verified = replayRun(decoded.log);
+      expect(verified.ok, `replayRun failed for: ${item.label}`).toBe(true);
+      expect(verified.finalStateHash, item.label).toBe(log.finalStateHash);
+    }
+
+    // Fail-closed security & DoS invariants:
+    // 1. Oversized whitespace & zero-width bombs fail closed with oversized BEFORE normalization
+    expect(decodeReplayCode(`${' '.repeat(MAX_REPLAY_CODE_CHARS + 16)}${validCode}`)).toEqual({
+      ok: false,
+      reason: 'oversized',
+    });
+    expect(decodeReplayCode(`${'\u200B'.repeat(MAX_REPLAY_CODE_CHARS + 16)}${validCode}`)).toEqual({
+      ok: false,
+      reason: 'oversized',
+    });
+
+    // 2. Single-char payload & checksum tamper inside fenced code -> checksum_mismatch
+    const flippedLast = validCode[validCode.length - 1] === 'A' ? 'B' : 'A';
+    const tamperedPayload = `${validCode.slice(0, -1)}${flippedLast}`;
+    expect(decodeReplayCode(`\`\`\`text\n${tamperedPayload}\n\`\`\``)).toEqual({
+      ok: false,
+      reason: 'checksum_mismatch',
+    });
+    const checksum = validCode.slice(firstDash + 1, secondDash);
+    const payload = validCode.slice(secondDash + 1);
+    expect(
+      decodeReplayCode(`「${REPLAY_CODE_PREFIX}-${flipFirstHexChar(checksum)}-${payload}」`),
+    ).toEqual({
+      ok: false,
+      reason: 'checksum_mismatch',
+    });
+
+    // 3. Wrong prefix NC1 & unsupported version NCR2 inside wrappers preserve exact error reasons
+    const nc1Checksum = computeBackupChecksum('NC1', payload);
+    expect(decodeReplayCode(`\`NC1-${nc1Checksum}-${payload}\``)).toEqual({
+      ok: false,
+      reason: 'invalid_prefix',
+    });
+    const ncr2Checksum = computeBackupChecksum('NCR2', payload);
+    expect(decodeReplayCode(`\`\`\`text\nNCR2-${ncr2Checksum}-${payload}\n\`\`\``)).toEqual({
+      ok: false,
+      reason: 'unsupported_version',
+    });
+
+    // 4. Unmatched wrappers -> invalid_format
+    expect(decodeReplayCode(`\`${validCode}`)).toEqual({ ok: false, reason: 'invalid_format' });
+    expect(decodeReplayCode(`“${validCode}」`)).toEqual({ ok: false, reason: 'invalid_format' });
+    expect(decodeReplayCode(`\`\`\`text\n${validCode}`)).toEqual({
+      ok: false,
+      reason: 'invalid_format',
+    });
+    expect(decodeReplayCode('\uFEFF\u200B\u2060')).toEqual({
+      ok: false,
+      reason: 'invalid_format',
+    });
+  });
+});
+
 describe('Originality Redline, Architecture Boundary & Portability Guard', () => {
   it('enforces zero forbidden originality terms, zero deep sim/tools imports, browser portability, and acyclic src/save DAG', () => {
     const repoRoot = path.resolve(import.meta.dirname, '..');

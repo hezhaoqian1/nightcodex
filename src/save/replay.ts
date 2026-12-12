@@ -33,7 +33,11 @@ import {
   type StarterCreatureSpec,
   type VaultChoice,
 } from '../sim/index';
-import { META_HASH_HEX_REGEX, computeBackupChecksum } from './chronicle';
+import {
+  META_HASH_HEX_REGEX,
+  computeBackupChecksum,
+  normalizeTransferCodeInput,
+} from './chronicle';
 import {
   MAX_BEST_FLOOR,
   MAX_BOUNDED_RUN_INT,
@@ -3202,7 +3206,7 @@ export function decodeReplayCode(code: string): ReplayDecodeResult {
     return { ok: false, reason: 'oversized' };
   }
 
-  const trimmed = code.trim();
+  const trimmed = normalizeTransferCodeInput(code);
   if (trimmed.length === 0) {
     return { ok: false, reason: 'invalid_format' };
   }

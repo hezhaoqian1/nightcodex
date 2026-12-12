@@ -16,7 +16,9 @@
 
 import {
   DIFFICULTY_IDS,
+  MAX_BACKUP_CODE_CHARS,
   MAX_CHRONICLE_FLOOR,
+  normalizeTransferCodeInput,
   type DifficultyId,
   type DifficultySummaryItem,
   type MetaBackupExportResult,
@@ -119,6 +121,7 @@ const DIFFICULTY_LABELS: Readonly<Record<DifficultyId, string>> = {
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+const MAX_MODAL_REPLAY_NORMALIZE_CHARS = 1024 * 1024;
 const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
 const BACKUP_PLACEHOLDER_LIVE_WITH_REPLAY = '粘贴 NC1-... 跨设备备份码或 NCR1-... 回放码...';
 const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
@@ -873,7 +876,9 @@ export function mountChronicleModal(
     lastVerifiedReplaySeed = null;
     syncStartSeedRunButton();
     backupAsyncSeq += 1;
-    const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
+    const rawInput = typeof backupInput.value === 'string' ? backupInput.value : '';
+    const rawCode =
+      rawInput.length <= MAX_BACKUP_CODE_CHARS ? rawInput.trim() : rawInput;
     if (rawCode.length === 0) {
       disarmReplaceImport();
       setBackupStatus(formatBackupImportError('empty'), 'error');
@@ -884,7 +889,16 @@ export function mountChronicleModal(
       setBackupStatus('检测到输入框中是存档诊断文本，请先粘贴 NC1-... 跨设备备份码再导入。', 'error');
       return;
     }
-    if (callbacks.onVerifyReplay !== undefined && /^NCR\d+-/i.test(rawCode)) {
+    const normalizedCode =
+      rawInput.length <= MAX_BACKUP_CODE_CHARS
+        ? normalizeTransferCodeInput(rawCode)
+        : rawCode;
+    if (normalizedCode.length === 0) {
+      disarmReplaceImport();
+      setBackupStatus(formatBackupImportError('empty'), 'error');
+      return;
+    }
+    if (callbacks.onVerifyReplay !== undefined && /^NCR\d+-/i.test(normalizedCode)) {
       disarmReplaceImport();
       setBackupStatus(
         '检测到这是 NCR1 回放码而非 NC1 备份码，请点击下方「核验回放码 (NCR1)」。',
@@ -895,14 +909,14 @@ export function mountChronicleModal(
     const slotLabel = formatActiveSlotLabel(currentActiveSaveSlotId);
     const targetSlotLabel = slotLabel ?? '当前档位';
     if (mode === 'replace' && callbacks.onInspectBackup !== undefined) {
-      if (armedReplaceCode !== rawCode) {
-        const inspected = callbacks.onInspectBackup(rawCode);
+      if (armedReplaceCode !== normalizedCode) {
+        const inspected = callbacks.onInspectBackup(normalizedCode);
         if (!inspected.ok) {
           disarmReplaceImport();
           setBackupStatus(formatBackupImportError(inspected.reason), 'error');
           return;
         }
-        armedReplaceCode = rawCode;
+        armedReplaceCode = normalizedCode;
         importReplaceBtn.textContent = '确认覆盖导入';
         importReplaceBtn.setAttribute('data-confirm-armed', 'true');
         const confirmTitle = `再次点击将用上方 NC1 备份码覆盖${targetSlotLabel}（按 Esc 或修改文本取消）`;
@@ -927,7 +941,7 @@ export function mountChronicleModal(
     } else {
       disarmReplaceImport();
     }
-    const res = callbacks.onImportBackup(rawCode, mode);
+    const res = callbacks.onImportBackup(normalizedCode, mode);
     if (!res.ok) {
       setBackupStatus(formatBackupImportError(res.reason), 'error');
       return;
@@ -1072,7 +1086,9 @@ export function mountChronicleModal(
     lastVerifiedReplaySeed = null;
     syncStartSeedRunButton();
     backupAsyncSeq += 1;
-    const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
+    const rawInput = typeof backupInput.value === 'string' ? backupInput.value : '';
+    const rawCode =
+      rawInput.length <= MAX_MODAL_REPLAY_NORMALIZE_CHARS ? rawInput.trim() : rawInput;
     if (rawCode.length === 0) {
       setBackupStatus('请先在上方输入框粘贴 NCR1-... 回放码。', 'error');
       return;
@@ -1081,14 +1097,22 @@ export function mountChronicleModal(
       setBackupStatus('检测到输入框中是存档诊断文本，请先粘贴 NCR1-... 回放码再核验。', 'error');
       return;
     }
-    if (callbacks.onImportBackup !== undefined && /^NC\d+-/i.test(rawCode)) {
+    const normalizedCode =
+      rawInput.length <= MAX_MODAL_REPLAY_NORMALIZE_CHARS
+        ? normalizeTransferCodeInput(rawCode)
+        : rawCode;
+    if (normalizedCode.length === 0) {
+      setBackupStatus('请先在上方输入框粘贴 NCR1-... 回放码。', 'error');
+      return;
+    }
+    if (callbacks.onImportBackup !== undefined && /^NC\d+-/i.test(normalizedCode)) {
       setBackupStatus(
         '检测到这是 NC1 跨设备备份码而非 NCR1 回放码，请点击上方「合并导入」或「覆盖导入」。',
         'error',
       );
       return;
     }
-    const res = callbacks.onVerifyReplay(rawCode);
+    const res = callbacks.onVerifyReplay(normalizedCode);
     if (!res.ok) {
       setBackupStatus(formatReplayVerifyError(res), 'error');
       return;
