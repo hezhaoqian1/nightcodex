@@ -1171,6 +1171,58 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     }
   });
 
+  it('[Audit #1] reuses cached slot storage usage across repeated refreshViewModel() ticks while ChronicleModal is open and invalidates cleanly on save mutations', () => {
+    const env = installEnv('');
+    const scene = new ExploreScene();
+    scene.create();
+    const priv = scene as unknown as {
+      openChronicle(): void;
+      refreshViewModel(): void;
+      flushSaveManually(): void;
+      chronicleModal: ReturnType<typeof mountChronicleModal> | null;
+    };
+
+    try {
+      priv.openChronicle();
+      expect(priv.chronicleModal?.isOpen()).toBe(true);
+      const metaEl = env.root.findOne(
+        (el) => el.hasClass('nc-chronicle-section-meta') && el.textContent.includes('当前档位 1'),
+      )!;
+      expect(metaEl).not.toBeNull();
+      expect(metaEl.textContent).toContain('占用');
+
+      // Steady-state refreshes while ChronicleModal is open MUST perform 0 redundant localStorage reads
+      const opsBeforeSteadyRefresh = env.storage.ops.length;
+      for (let i = 0; i < 5; i += 1) {
+        priv.refreshViewModel();
+      }
+      const steadyGetOps = env.storage.ops
+        .slice(opsBeforeSteadyRefresh)
+        .filter((op) => op.startsWith('get:'));
+      expect(steadyGetOps.length).toBe(0);
+
+      // A real save mutation invalidates the cache -> flushSaveManually() re-reads storage ONCE
+      // to refresh Chronicle usage, then subsequent steady refreshes perform 0 reads again!
+      const opsBeforeSave = env.storage.ops.length;
+      priv.flushSaveManually();
+      const saveRefreshGetOps = env.storage.ops
+        .slice(opsBeforeSave)
+        .filter((op) => op.startsWith('get:'));
+      expect(saveRefreshGetOps.length).toBeGreaterThan(0);
+
+      const opsAfterSave = env.storage.ops.length;
+      for (let i = 0; i < 3; i += 1) {
+        priv.refreshViewModel();
+      }
+      const postSaveSteadyGetOps = env.storage.ops
+        .slice(opsAfterSave)
+        .filter((op) => op.startsWith('get:'));
+      expect(postSaveSteadyGetOps.length).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.3B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

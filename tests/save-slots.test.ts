@@ -31,6 +31,7 @@ import {
   resolveSlotStorageKey,
   setActiveSaveSlot,
   switchSaveSlot,
+  type SaveHealthDiagnosticReport,
   type SaveSlotId,
 } from '../src/save/slots';
 import {
@@ -2546,6 +2547,100 @@ describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
       const throwReport = buildSaveHealthDiagnosticReport(storage, { content: CONTENT_PACK });
       storage.throwOnGet = false;
       expect(throwReport.available).toBe(false);
+    });
+
+    it('[Audit #3] scans storage in a single pass (<= 19 getItem calls, atomic activeSlotId snapshot) and hardens formatSaveHealthDiagnosticText against malformed inputs', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const meta0 = buildMetaWithStats({
+        pactedIds: ['echo_eave'],
+        bestFloor: 2,
+        runsCompleted: 1,
+        runsAttempted: 1,
+      });
+      expect(saveMetaProgress(meta0, slot0, () => 1796500000000).ok).toBe(true);
+      storage.store.set(ACTIVE_SAVE_SLOT_KEY, '0');
+
+      // 1. Single-pass read budget: 1 ACTIVE_SAVE_SLOT_KEY + 3 slots * 6 keys = 19 keys max
+      storage.resetCounters();
+      const report = buildSaveHealthDiagnosticReport(storage, { content: CONTENT_PACK });
+      expect(report.available).toBe(true);
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+      expect(storage.getCalls).toBeLessThanOrEqual(19);
+
+      // 2. Simulated cross-tab active-slot mutation mid-call MUST NOT cause activeSlotId / isActive drift
+      let activeKeyReads = 0;
+      const driftingStorage: StorageLike = {
+        getItem(key: string): string | null {
+          if (key === ACTIVE_SAVE_SLOT_KEY) {
+            activeKeyReads += 1;
+            return activeKeyReads === 1 ? '0' : '2';
+          }
+          return storage.getItem(key);
+        },
+        setItem(key: string, value: string): void {
+          storage.setItem(key, value);
+        },
+        removeItem(key: string): void {
+          storage.removeItem(key);
+        },
+      };
+      const atomicReport = buildSaveHealthDiagnosticReport(driftingStorage, {
+        content: CONTENT_PACK,
+      });
+      expect(atomicReport.available).toBe(true);
+      expect(activeKeyReads).toBe(1);
+      expect(atomicReport.activeSlotId).toBe(0);
+      expect(atomicReport.slots.filter((s) => s.isActive).map((s) => s.slotId)).toEqual([0]);
+
+      // 3. Malformed / null / NaN reports never throw and never emit 'NaN'
+      expect(
+        formatSaveHealthDiagnosticText(null as unknown as SaveHealthDiagnosticReport),
+      ).toContain('不可用');
+      const malformedText = formatSaveHealthDiagnosticText({
+        available: true,
+        activeSlotId: Number.NaN as unknown as SaveSlotId,
+        nearStorageQuota: false,
+        totalChars: Number.NaN,
+        totalKeyCount: -5,
+        warnThresholdChars: 0,
+        slots: null as unknown as SaveHealthDiagnosticReport['slots'],
+      });
+      expect(malformedText).toContain('Nightcodex 存档诊断');
+      expect(malformedText).toContain('活跃档位: 1');
+      expect(malformedText).not.toContain('NaN');
+
+      const partialBadSlotText = formatSaveHealthDiagnosticText({
+        ...report,
+        slots: [
+          null as unknown as SaveHealthDiagnosticReport['slots'][number],
+          {
+            ...report.slots[0]!,
+            slotId: Number.NaN as unknown as SaveSlotId,
+            pactedSpeciesCount: Number.NaN,
+            totalSpeciesCount: Number.POSITIVE_INFINITY,
+            bestFloor: -3,
+            runsAttempted: Number.NaN,
+            runsCompleted: Number.NaN,
+            keyCount: Number.NaN,
+          },
+        ],
+      });
+      expect(partialBadSlotText).not.toContain('NaN');
+      expect(partialBadSlotText).not.toContain('Infinity');
+
+      // 4. Hostile options.content getter never throws in buildSaveHealthDiagnosticReport
+      const hostileContent = Object.defineProperty({}, 'species', {
+        get() {
+          throw new Error('HostileDiagnosticContentGetter');
+        },
+        enumerable: true,
+      });
+      const hostileReport = buildSaveHealthDiagnosticReport(storage, {
+        content: hostileContent as ContentPack,
+      });
+      expect(hostileReport.slots).toHaveLength(3);
     });
   });
 });

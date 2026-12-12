@@ -2084,7 +2084,7 @@ export function mountBaseCampOverlay(
     const hasCopy = handlers?.onCopySaveSlot !== undefined;
     const hasDelete = handlers?.onDeleteSaveSlot !== undefined;
     const rawSlots = view.saveSlots;
-    if ((!hasSwitch && !hasCopy && !hasDelete) || rawSlots === undefined || rawSlots.length === 0) {
+    if ((!hasSwitch && !hasCopy && !hasDelete) || !Array.isArray(rawSlots) || rawSlots.length === 0) {
       pendingSaveSlotConfirm = null;
       if (lastSaveSlotsSignature !== '') {
         lastSaveSlotsSignature = '';
@@ -2132,10 +2132,10 @@ export function mountBaseCampOverlay(
     const storageUsage =
       !isPreview && view.saveStorageUsage?.available === true ? view.saveStorageUsage : null;
     const usageBySlotId = new Map<SaveSlotId, SaveSlotStorageUsage>();
-    if (storageUsage !== null) {
+    if (storageUsage !== null && Array.isArray(storageUsage.slots)) {
       for (let i = 0; i < storageUsage.slots.length; i += 1) {
         const entry = storageUsage.slots[i];
-        if (entry !== undefined) {
+        if (entry != null && typeof entry === 'object') {
           usageBySlotId.set(entry.slotId, entry);
         }
       }

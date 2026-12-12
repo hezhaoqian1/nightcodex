@@ -9118,6 +9118,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.replayRecorder == null) {
       this.lastSyncedReplayRef = null;
+      this.cachedBaseCampStorageUsage = null;
       clearRunReplayLog(storage, { preserveFutureVersion: true });
       return;
     }
@@ -9132,6 +9133,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (!statesEquivalent) {
       this.lastSyncedReplayRef = null;
+      this.cachedBaseCampStorageUsage = null;
       clearRunReplayLog(storage, { preserveFutureVersion: true });
       return;
     }
@@ -9151,6 +9153,7 @@ export class ExploreScene extends Phaser.Scene {
     try {
       const log = this.replayRecorder.finalize();
       const write = saveRunReplayLog(log, storage);
+      this.cachedBaseCampStorageUsage = null;
       if (write.ok) {
         this.lastSyncedReplayRef = {
           slotId: activeSlotId,
@@ -9165,6 +9168,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     } catch {
       this.lastSyncedReplayRef = null;
+      this.cachedBaseCampStorageUsage = null;
       clearRunReplayLog(storage, { preserveFutureVersion: true });
     }
   }
@@ -9327,6 +9331,7 @@ export class ExploreScene extends Phaser.Scene {
         preRunBaseline: this.getRunPreRunBaseline(),
       });
       if (write.ok) {
+        this.invalidateBaseCampSaveSlotsCache();
         this.syncPersistedReplayForCurrentRun(activeStorage, state);
         this.autosaveController?.reset();
         this.runSaveDirty = false;
@@ -9937,6 +9942,7 @@ export class ExploreScene extends Phaser.Scene {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
           if (write.ok) {
+            this.invalidateBaseCampSaveSlotsCache();
             this.syncPersistedReplayForCurrentRun(slotStorage, state);
           }
           this.handleControllerRunWriteOutcome(write.ok, trigger);
@@ -10045,6 +10051,7 @@ export class ExploreScene extends Phaser.Scene {
         preRunBaseline: this.getRunPreRunBaseline(),
       });
       if (write.ok) {
+        this.invalidateBaseCampSaveSlotsCache();
         this.syncPersistedReplayForCurrentRun(slotStorage, state);
         const wasFailed = this.saveWriteFailed;
         this.hasSavedProgress = true;
@@ -10097,6 +10104,7 @@ export class ExploreScene extends Phaser.Scene {
         );
         this.metaProgress = committed.meta;
         if (committed.metaWrite.ok) {
+          this.invalidateBaseCampSaveSlotsCache();
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -10151,6 +10159,7 @@ export class ExploreScene extends Phaser.Scene {
         );
         this.metaProgress = committed.meta;
         if (committed.metaWrite.ok) {
+          this.invalidateBaseCampSaveSlotsCache();
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -10239,6 +10248,9 @@ export class ExploreScene extends Phaser.Scene {
   private tryClearRunSave(): boolean {
     const storage = this.resolveActiveSlotStorage();
     const cleared = clearRunSaveWithStatus(storage);
+    if (cleared) {
+      this.invalidateBaseCampSaveSlotsCache();
+    }
     if (cleared && this.isPreview !== true && this.isIsolatedBootMode !== true) {
       this.lastSyncedReplayRef = null;
       clearRunReplayLog(storage);
@@ -10288,6 +10300,7 @@ export class ExploreScene extends Phaser.Scene {
         );
         this.metaProgress = committed.meta;
         if (committed.metaWrite.ok) {
+          this.invalidateBaseCampSaveSlotsCache();
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -10751,6 +10764,8 @@ export class ExploreScene extends Phaser.Scene {
     const rawStorage = !this.isIsolatedBootMode ? resolveDefaultStorage() : null;
     if (rawStorage !== null && this.cachedBaseCampSaveSlots === null) {
       this.cachedBaseCampSaveSlots = listSaveSlots(rawStorage, { content: CONTENT_PACK });
+    }
+    if (rawStorage !== null && this.cachedBaseCampStorageUsage === null) {
       this.cachedBaseCampStorageUsage = measureSaveSlotStorageUsage(rawStorage);
     }
     const saveSlotFields: {
@@ -10911,10 +10926,15 @@ export class ExploreScene extends Phaser.Scene {
       return {};
     }
     const activeSlotId = this.getActiveSaveSlotId();
-    const rawStorage = resolveDefaultStorage();
-    const report = rawStorage !== null ? measureSaveSlotStorageUsage(rawStorage) : null;
+    if (this.cachedBaseCampStorageUsage === null) {
+      const rawStorage = resolveDefaultStorage();
+      if (rawStorage !== null) {
+        this.cachedBaseCampStorageUsage = measureSaveSlotStorageUsage(rawStorage);
+      }
+    }
+    const report = this.cachedBaseCampStorageUsage;
     const slotChars =
-      report?.available === true
+      report?.available === true && Array.isArray(report.slots)
         ? report.slots.find((s) => s.slotId === activeSlotId)?.totalChars
         : undefined;
     return {
@@ -11504,6 +11524,7 @@ export class ExploreScene extends Phaser.Scene {
         preRunBaseline: this.getRunPreRunBaseline(),
       });
       if (runWrite.ok) {
+        this.invalidateBaseCampSaveSlotsCache();
         this.syncPersistedReplayForCurrentRun(slotStorage, freshRun);
         this.hasSavedProgress = true;
         this.runWriteFailed = false;
@@ -12908,6 +12929,7 @@ export class ExploreScene extends Phaser.Scene {
             : 0);
         this.preRunUnboundStarterIds = [];
         if (committed.metaWrite.ok) {
+          this.invalidateBaseCampSaveSlotsCache();
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           const cleanupOk = this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -12939,6 +12961,7 @@ export class ExploreScene extends Phaser.Scene {
             content: CONTENT_PACK,
           });
           if (metaWrite.ok) {
+            this.invalidateBaseCampSaveSlotsCache();
             this.metaWriteFailed = false;
             this.hasSavedProgress = true;
             anyWriteSucceeded = true;

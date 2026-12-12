@@ -1311,6 +1311,48 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     }
   });
 
+  it('[Audit #3] fails safely without throwing when BaseCampOverlay receives malformed non-array saveStorageUsage.slots or saveSlots', () => {
+    activeEnv = installHeadlessEnv();
+    const ctrl = mountBaseCampOverlay(activeEnv.root as unknown as HTMLElement, {
+      onSwitchSaveSlot: vi.fn(),
+    });
+    const slots: SaveSlotSummary[] = [
+      makeSlotSummary(0, { isActive: true, status: 'ok', hasMeta: true, metaStatus: 'ok' }),
+      makeSlotSummary(1, { isActive: false, status: 'empty' }),
+      makeSlotSummary(2, { isActive: false, status: 'empty' }),
+    ];
+
+    expect(() =>
+      ctrl.update(
+        makeBaseCampView({
+          saveSlots: slots,
+          activeSaveSlotId: 0,
+          saveStorageUsage: {
+            available: true,
+            activeSlotId: 0,
+            activeSlotKeyChars: 1,
+            slots: null as unknown as SaveStorageUsageReport['slots'],
+            totalChars: 2048,
+            totalKeyCount: 2,
+          },
+        }),
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      ctrl.update(
+        makeBaseCampView({
+          saveSlots: null as unknown as SaveSlotSummary[],
+          activeSaveSlotId: 0,
+        }),
+      ),
+    ).not.toThrow();
+    const section = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots'))!;
+    expect(section.hidden).toBe(true);
+
+    ctrl.destroy();
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

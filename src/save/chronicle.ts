@@ -2409,12 +2409,66 @@ function buildBackupProgressSnapshot(
   };
 }
 
+function hasMissingIdFromSet(
+  required: readonly string[] | undefined,
+  candidate: readonly string[] | undefined,
+): boolean {
+  if (required === undefined || required.length === 0) {
+    return false;
+  }
+  const candidateSet = new Set(candidate ?? []);
+  for (let i = 0; i < required.length; i += 1) {
+    const id = required[i];
+    if (id !== undefined && !candidateSet.has(id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasMissingBoundSpecies(
+  currentCodex: CodexSnapshot,
+  incomingCodex: CodexSnapshot,
+): boolean {
+  const keys = Object.keys(currentCodex.entries);
+  for (let i = 0; i < keys.length; i += 1) {
+    const speciesId = keys[i]!;
+    const currentEntry = currentCodex.entries[speciesId];
+    if (currentEntry !== undefined && currentEntry.pactedCount > 0) {
+      const incomingEntry = incomingCodex.entries[speciesId];
+      if (incomingEntry === undefined || incomingEntry.pactedCount <= 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasMissingClearedDifficulty(
+  currentRecords: MetaProgress['difficultyRecords'],
+  incomingRecords: MetaProgress['difficultyRecords'],
+): boolean {
+  if (currentRecords === undefined) {
+    return false;
+  }
+  for (let i = 0; i < DIFFICULTY_IDS.length; i += 1) {
+    const diff = DIFFICULTY_IDS[i]!;
+    if ((currentRecords[diff]?.victories ?? 0) > 0) {
+      if ((incomingRecords?.[diff]?.victories ?? 0) <= 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Pure read-only pre-import inspection of an `NC1-...` backup code.
  *
  * Validates framing, checksum, schema, and anti-tamper invariants via `importMetaBackupCode`
  * without mutating storage or `currentMeta`, returning side-by-side progress snapshots and
- * whether a replace-import would downgrade any tracked progression metric relative to `currentMeta`.
+ * whether a replace-import would downgrade any tracked progression metric or drop any
+ * currently unlocked/bound/cleared item relative to `currentMeta`.
  */
 export function inspectMetaBackupCode(
   code: string,
@@ -2451,19 +2505,30 @@ export function inspectMetaBackupCode(
       current = null;
     }
   }
-  const incomingRelicCount = decoded.meta.unlockedRelicIds.length;
-  const currentRelicCount = normalizedCurrent?.unlockedRelicIds.length ?? 0;
-  const incomingStarterCount = decoded.meta.unlockedStarterIds?.length ?? 0;
-  const currentStarterCount = normalizedCurrent?.unlockedStarterIds?.length ?? 0;
   const isDowngradeVsCurrent =
     current !== null &&
+    normalizedCurrent !== null &&
     (incoming.boundSpeciesCount < current.boundSpeciesCount ||
       incoming.bestFloor < current.bestFloor ||
       incoming.runsCompleted < current.runsCompleted ||
       incoming.runsAttempted < current.runsAttempted ||
       incoming.clearedDifficultyCount < current.clearedDifficultyCount ||
-      incomingRelicCount < currentRelicCount ||
-      incomingStarterCount < currentStarterCount);
+      hasMissingIdFromSet(normalizedCurrent.unlockedRelicIds, decoded.meta.unlockedRelicIds) ||
+      hasMissingIdFromSet(normalizedCurrent.unlockedStarterIds, decoded.meta.unlockedStarterIds) ||
+      hasMissingIdFromSet(
+        normalizedCurrent.unlockedStartingRelicIds,
+        decoded.meta.unlockedStartingRelicIds,
+      ) ||
+      hasMissingIdFromSet(
+        normalizedCurrent.unlockedDifficultyIds,
+        decoded.meta.unlockedDifficultyIds,
+      ) ||
+      hasMissingIdFromSet(normalizedCurrent.unlockedRuleIds, decoded.meta.unlockedRuleIds) ||
+      hasMissingBoundSpecies(normalizedCurrent.codex, decoded.meta.codex) ||
+      hasMissingClearedDifficulty(
+        normalizedCurrent.difficultyRecords,
+        decoded.meta.difficultyRecords,
+      ));
   return {
     ok: true,
     incoming,

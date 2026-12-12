@@ -910,6 +910,147 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
       ok: false,
       reason: 'invalid_format',
     });
+
+    // 5. [Audit #2] Set-difference downgrades with equal counts MUST still flag isDowngradeVsCurrent=true
+    const sameSpecies = CONTENT_PACK.species.slice(0, 6).map((s) => s.id);
+    // 5a. Equal-count relic swap (relic_night_lantern vs relic_moss_gourd)
+    const metaRelicA = settleRunToMeta(
+      starterMeta,
+      buildTerminalRun(7511, 'victory', {
+        difficultyId: 'standard',
+        floor: 5,
+        tick: 30,
+        pactedExtraSpeciesIds: sameSpecies,
+        relics: ['relic_night_lantern'],
+      }),
+      CONTENT_PACK,
+    );
+    const metaRelicB = settleRunToMeta(
+      starterMeta,
+      buildTerminalRun(7512, 'victory', {
+        difficultyId: 'standard',
+        floor: 5,
+        tick: 30,
+        pactedExtraSpeciesIds: sameSpecies,
+        relics: ['relic_moss_gourd'],
+      }),
+      CONTENT_PACK,
+    );
+    const codeRelicB = exportMetaBackupCode(metaRelicB, { content: CONTENT_PACK });
+    expect(codeRelicB.ok).toBe(true);
+    if (codeRelicB.ok) {
+      const inspectedRelicSwap = inspectMetaBackupCode(codeRelicB.code, metaRelicA, {
+        content: CONTENT_PACK,
+      });
+      expect(inspectedRelicSwap.ok).toBe(true);
+      if (inspectedRelicSwap.ok) {
+        expect(inspectedRelicSwap.incoming.boundSpeciesCount).toBe(
+          inspectedRelicSwap.current?.boundSpeciesCount,
+        );
+        expect(inspectedRelicSwap.isDowngradeVsCurrent).toBe(true);
+      }
+    }
+
+    // 5b. Equal-count bound species swap (loses species A while gaining species B)
+    const sp0 = CONTENT_PACK.species[0]!.id;
+    const sp1 = CONTENT_PACK.species[1]!.id;
+    const sp2 = CONTENT_PACK.species[2]!.id;
+    const metaSpeciesA = settleRunToMeta(
+      starterMeta,
+      buildTerminalRun(7513, 'gameover', {
+        difficultyId: 'standard',
+        floor: 2,
+        tick: 15,
+        pactedExtraSpeciesIds: [sp0, sp1],
+      }),
+      CONTENT_PACK,
+    );
+    const metaSpeciesB = settleRunToMeta(
+      starterMeta,
+      buildTerminalRun(7514, 'gameover', {
+        difficultyId: 'standard',
+        floor: 2,
+        tick: 15,
+        pactedExtraSpeciesIds: [sp0, sp2],
+      }),
+      CONTENT_PACK,
+    );
+    const codeSpeciesB = exportMetaBackupCode(metaSpeciesB, { content: CONTENT_PACK });
+    expect(codeSpeciesB.ok).toBe(true);
+    if (codeSpeciesB.ok) {
+      const inspectedSpeciesSwap = inspectMetaBackupCode(codeSpeciesB.code, metaSpeciesA, {
+        content: CONTENT_PACK,
+      });
+      expect(inspectedSpeciesSwap.ok).toBe(true);
+      if (inspectedSpeciesSwap.ok) {
+        expect(inspectedSpeciesSwap.incoming.boundSpeciesCount).toBe(
+          inspectedSpeciesSwap.current?.boundSpeciesCount,
+        );
+        expect(inspectedSpeciesSwap.isDowngradeVsCurrent).toBe(true);
+      }
+    }
+
+    // 5c. Equal-count cleared-difficulty swap (ashen clear vs standard clear, identical 12 species & floor)
+    const twelveSpecies = CONTENT_PACK.species.slice(0, 12).map((s) => s.id);
+    const metaClearedAshen = settleRunToMeta(
+      starterMeta,
+      buildTerminalRun(7515, 'victory', {
+        difficultyId: 'ashen',
+        floor: 5,
+        tick: 28,
+        pactedExtraSpeciesIds: twelveSpecies,
+      }),
+      CONTENT_PACK,
+    );
+    const metaClearedStandard = settleRunToMeta(
+      starterMeta,
+      buildTerminalRun(7516, 'victory', {
+        difficultyId: 'standard',
+        floor: 5,
+        tick: 28,
+        pactedExtraSpeciesIds: twelveSpecies,
+      }),
+      CONTENT_PACK,
+    );
+    const codeClearedStandard = exportMetaBackupCode(metaClearedStandard, {
+      content: CONTENT_PACK,
+    });
+    expect(codeClearedStandard.ok).toBe(true);
+    if (codeClearedStandard.ok) {
+      const inspectedDiffSwap = inspectMetaBackupCode(codeClearedStandard.code, metaClearedAshen, {
+        content: CONTENT_PACK,
+      });
+      expect(inspectedDiffSwap.ok).toBe(true);
+      if (inspectedDiffSwap.ok) {
+        expect(inspectedDiffSwap.incoming.clearedDifficultyCount).toBe(1);
+        expect(inspectedDiffSwap.current?.clearedDifficultyCount).toBe(1);
+        expect(inspectedDiffSwap.isDowngradeVsCurrent).toBe(true);
+      }
+    }
+
+    // 5d. Monotonic superset (adds a relic without dropping any existing unlock) -> NOT a downgrade
+    const metaSuperset = settleRunToMeta(
+      metaRelicA,
+      buildTerminalRun(7517, 'victory', {
+        difficultyId: 'standard',
+        floor: 5,
+        tick: 25,
+        pactedExtraSpeciesIds: sameSpecies,
+        relics: ['relic_moss_gourd'],
+      }),
+      CONTENT_PACK,
+    );
+    const codeSuperset = exportMetaBackupCode(metaSuperset, { content: CONTENT_PACK });
+    expect(codeSuperset.ok).toBe(true);
+    if (codeSuperset.ok) {
+      const inspectedSuperset = inspectMetaBackupCode(codeSuperset.code, metaRelicA, {
+        content: CONTENT_PACK,
+      });
+      expect(inspectedSuperset.ok).toBe(true);
+      if (inspectedSuperset.ok) {
+        expect(inspectedSuperset.isDowngradeVsCurrent).toBe(false);
+      }
+    }
   });
 });
 
