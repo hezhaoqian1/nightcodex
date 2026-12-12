@@ -628,12 +628,27 @@ function assertAllZeroSlice(buf: Buffer, offset: number, length: number, label: 
   }
 }
 
+function formatUntrustedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return String(value);
+  }
+  return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
 export function parseAndValidateDeterministicTarGz(
   gzBuffer: Buffer,
   maxUncompressedBytes: number = DEFAULT_MAX_UNCOMPRESSED_BYTES,
 ): ParsedDeterministicArchive {
   if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
-    throw new Error(`Invalid maxUncompressedBytes "${String(maxUncompressedBytes)}" (expected positive safe integer).`);
+    throw new Error(`Invalid maxUncompressedBytes "${formatUntrustedValue(maxUncompressedBytes)}" (expected positive safe integer).`);
   }
   if (
     gzBuffer.byteLength < 18 ||
@@ -1386,7 +1401,7 @@ function verifyArchivedReleaseIntegrity(
         }
         for (const item of val) {
           if (typeof item !== 'string' || !byPath.has(normalizeLeadingDotSlash(item))) {
-            errors.push(`Archived .vite/manifest.json[${chunkKey}].${arrayField} references missing "${String(item)}".`);
+            errors.push(`Archived .vite/manifest.json[${chunkKey}].${arrayField} references missing "${formatUntrustedValue(item)}".`);
           }
         }
       }
@@ -1399,7 +1414,7 @@ function verifyArchivedReleaseIntegrity(
         }
         for (const depKey of val) {
           if (typeof depKey !== 'string' || !hasOwn(viteManifestObj, depKey)) {
-            errors.push(`Archived .vite/manifest.json[${chunkKey}].${impField} references missing chunk "${String(depKey)}".`);
+            errors.push(`Archived .vite/manifest.json[${chunkKey}].${impField} references missing chunk "${formatUntrustedValue(depKey)}".`);
           }
         }
       }
@@ -1980,7 +1995,7 @@ export function verifyAndReadReleaseArchive(options: {
   const errors: string[] = [];
   if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
     errors.push(
-      `Invalid maxUncompressedBytes "${String(maxUncompressedBytes)}" (expected positive safe integer).`,
+      `Invalid maxUncompressedBytes "${formatUntrustedValue(maxUncompressedBytes)}" (expected positive safe integer).`,
     );
   }
 

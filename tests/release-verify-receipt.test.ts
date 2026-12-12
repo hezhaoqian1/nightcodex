@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type BuildManifest } from '../tools/release/build';
 import { runReleaseCut } from '../tools/release/cut';
 import {
@@ -1430,17 +1430,32 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       const tmp = makeTempDir('nc-vr-c13-f3-');
       try {
         const archive = createSyntheticArchive(tmp);
-        for (const [label, badArch] of [
-          ['drive-rel-traversal', 'C:..\\bundle\\nightcodex-0.1.0.tar.gz'],
-          ['drive-rel', 'C:nightcodex-0.1.0.tar.gz'],
-          ['nt-prefix', '\\\\??\\D:\\bundle\\nightcodex-0.1.0.tar.gz'],
-          ['unc-path', '\\\\attacker\\share\\nightcodex-0.1.0.tar.gz'],
-        ] as const) {
+        const archBase = path.basename(archive.archivePath);
+        const winCases: ReadonlyArray<readonly [string, string, RegExp]> = [
+          ['extended-existing', `\\\\?\\${archive.archivePath}`, /Refusing .*(?:device|extended-length|NT|UNC)/i],
+          ['nt-prefix-existing', `\\\\??\\${archive.archivePath}`, /Refusing .*(?:device|extended-length|NT|UNC)/i],
+          ['drive-rel-subdir', `C:sub\\${archBase}`, /Refusing .*drive-relative/i],
+          ['unc-no-fs', `\\\\attacker\\share\\${archBase}`, /Refusing .*UNC/i],
+        ];
+        for (const [label, badArch, expectedErrRe] of winCases) {
           const r = buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null });
           r['archivePath'] = badArch;
           const rp = writeReceipt(path.join(tmp, `win-${label}.json`), r);
-          const res = verifyReleaseReceipt({ receiptPath: rp });
-          expect(res.ok, label).toBe(false);
+          const lstatSpy = label === 'unc-no-fs' ? vi.spyOn(fs, 'lstatSync') : null;
+          try {
+            const res = verifyReleaseReceipt({ receiptPath: rp });
+            expect(res.ok, label).toBe(false);
+            expect(
+              res.errors.some((e) => expectedErrRe.test(e)),
+              `${label}: expected ${expectedErrRe.toString()}, got:\n${res.errors.join('\n')}`,
+            ).toBe(true);
+            if (lstatSpy !== null) {
+              const touchedUnc = lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])));
+              expect(touchedUnc, 'UNC path must never touch fs.lstatSync').toBe(false);
+            }
+          } finally {
+            lstatSpy?.mockRestore();
+          }
         }
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
@@ -1581,6 +1596,149 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       const relocated = verifyReleaseReceipt({ receiptPath: relocReceiptPath, bundleDir: relocatedDir });
       expect(relocated.ok, relocated.errors.join('\n')).toBe(true);
       expect(relocated.resolutionMode).toBe('relocated');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 14b Post-C13 Spot-Check Audit (Findings #1-#4): handles { toString: null } without TypeError, caps 150k arrays without RangeError, keeps 100k x 50k O(N), and enforces non-null preflight/pack/verifyArchive & diff.head/gates', () => {
+    const tmp = makeTempDir('nc-vr-c14b-');
+    try {
+      // 1. Finding #1: { toString: null } in steps[].id, steps[].status, screenshots.files[].kind must NOT throw TypeError
+      for (const [label, payload] of [
+        ['step-id-null-tostring', { steps: [{ id: { toString: null } }] }],
+        ['step-status-null-tostring', { steps: [{ id: 'preflight', status: { toString: null } }] }],
+        [
+          'shot-kind-null-tostring',
+          {
+            smoke: {
+              ok: true,
+              rootPreview: {
+                ok: true,
+                screenshots: {
+                  passed: true,
+                  outputDir: 'screens',
+                  files: [{ kind: { toString: null }, filename: 'a.png', filePath: 'a.png', bytes: 100 }],
+                },
+              },
+            },
+          },
+        ],
+      ] as const) {
+        const rp = writeReceipt(path.join(tmp, `${label}.json`), payload);
+        const res = verifyReleaseReceipt({ receiptPath: rp });
+        expect(res.ok, label).toBe(false);
+        expect(res.errors.some((e) => /\[Object\]/.test(e)), `${label}: ${res.errors.join('\n')}`).toBe(true);
+      }
+
+      // 2. Finding #2: 150,000 invalid entries must NOT throw RangeError: Maximum call stack size exceeded and must cap diagnostics
+      for (const [label, rawJson] of [
+        ['steps-150k', `{"steps":[${'0,'.repeat(150_000)}0]}`],
+        ['failureReasons-150k', `{"failureReasons":[${'0,'.repeat(150_000)}0]}`],
+        [
+          'screenshots-150k',
+          `{"smoke":{"ok":true,"rootPreview":{"ok":true,"screenshots":{"passed":true,"outputDir":"s","files":[${'0,'.repeat(150_000)}0]}}}}`,
+        ],
+      ] as const) {
+        const rp = path.join(tmp, `${label}.json`);
+        fs.writeFileSync(rp, rawJson, 'utf8');
+        const res = verifyReleaseReceipt({ receiptPath: rp });
+        expect(res.ok, label).toBe(false);
+        expect(res.errors.length, `${label} error count must be bounded`).toBeLessThanOrEqual(200);
+        expect(
+          res.errors.some((e) => /additional/i.test(e)),
+          `${label} should emit summary error for suppressed entries`,
+        ).toBe(true);
+      }
+
+      // 3. Finding #3: 100k invalid steps + 50k duplicate valid-shaped screenshot entries must finish strictly O(N) (<1500ms, no O(N*M) freeze)
+      const dupShotEntry = '{"kind":"explore","filename":"a.png","filePath":"a.png","bytes":1}';
+      const quadJson = `{"steps":[${'0,'.repeat(99_999)}0],"smoke":{"ok":true,"rootPreview":{"ok":true,"screenshots":{"passed":true,"outputDir":"screens","files":[${`${dupShotEntry},`.repeat(49_999)}${dupShotEntry}]}}}}`;
+      const quadPath = path.join(tmp, 'quad-perf.json');
+      fs.writeFileSync(quadPath, quadJson, 'utf8');
+      const perfStart = performance.now();
+      const quadRes = verifyReleaseReceipt({ receiptPath: quadPath });
+      const perfElapsedMs = performance.now() - perfStart;
+      expect(quadRes.ok).toBe(false);
+      expect(quadRes.errors.length).toBeLessThanOrEqual(250);
+      expect(perfElapsedMs, `Expected linear O(N) < 1500ms, took ${perfElapsedMs.toFixed(1)}ms`).toBeLessThan(1500);
+
+      // 4. Finding #4: explicit null preflight/pack/verifyArchive, non-empty preflight.failureReasons, and missing/failed diff.head/gates/headBudgets
+      const archive = createSyntheticArchive(path.join(tmp, 'f4'));
+      for (const nullField of ['preflight', 'pack', 'verifyArchive'] as const) {
+        const tampered = buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false, screenshots: null });
+        tampered[nullField] = null;
+        const rp = writeReceipt(path.join(tmp, `null-${nullField}.json`), tampered);
+        const res = verifyReleaseReceipt({ receiptPath: rp, requireFull: true });
+        expect(res.ok, `${nullField}=null must fail`).toBe(false);
+        expect(
+          res.errors.some((e) => e.includes(`"${nullField}"`) && /non-null object/i.test(e)),
+          `${nullField}=null error mismatch: ${res.errors.join('\n')}`,
+        ).toBe(true);
+      }
+
+      const preFailReasons = buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false, screenshots: null });
+      (preFailReasons['preflight'] as Record<string, unknown>)['failureReasons'] = ['[tests] FAIL'];
+      const preFailRes = verifyReleaseReceipt({
+        receiptPath: writeReceipt(path.join(tmp, 'pre-fail-reasons.json'), preFailReasons),
+      });
+      expect(preFailRes.ok).toBe(false);
+      expect(preFailRes.errors.some((e) => /preflight\.failureReasons/i.test(e))).toBe(true);
+
+      const withPassedDiffStep = (diffPayload: unknown): Record<string, unknown> => {
+        const obj = buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false, screenshots: null });
+        const steps = obj['steps'] as Array<Record<string, unknown>>;
+        const diffStep = steps.find((s) => s['id'] === 'diff')!;
+        diffStep['status'] = 'passed';
+        diffStep['summary'] = 'PASS';
+        obj['diff'] = diffPayload;
+        return obj;
+      };
+
+      for (const [label, badDiff] of [
+        ['diff-head-null', { ok: true, head: null }],
+        ['diff-head-missing-sha', { ok: true, head: {} }],
+        [
+          'diff-gates-failed',
+          {
+            ok: true,
+            head: { aggregateSha256: archive.aggregateSha256 },
+            gates: { ok: false, failures: ['JS raw delta exceeded'] },
+          },
+        ],
+        [
+          'diff-gates-nonempty-failures',
+          {
+            ok: true,
+            head: { aggregateSha256: archive.aggregateSha256 },
+            gates: { ok: true, failures: ['stale failure'] },
+          },
+        ],
+        [
+          'diff-headBudgets-failed',
+          {
+            ok: true,
+            head: { aggregateSha256: archive.aggregateSha256 },
+            headBudgets: { ok: false },
+          },
+        ],
+      ] as const) {
+        const rp = writeReceipt(path.join(tmp, `${label}.json`), withPassedDiffStep(badDiff));
+        const res = verifyReleaseReceipt({ receiptPath: rp });
+        expect(res.ok, `${label} must fail`).toBe(false);
+      }
+
+      const validDiffRp = writeReceipt(
+        path.join(tmp, 'diff-valid.json'),
+        withPassedDiffStep({
+          ok: true,
+          head: { aggregateSha256: archive.aggregateSha256 },
+          headBudgets: { ok: true },
+          gates: { ok: true, failures: [] },
+        }),
+      );
+      const validDiffRes = verifyReleaseReceipt({ receiptPath: validDiffRp });
+      expect(validDiffRes.ok, validDiffRes.errors.join('\n')).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

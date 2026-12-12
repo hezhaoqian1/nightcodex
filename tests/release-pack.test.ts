@@ -2100,4 +2100,49 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 14b Post-C13 Spot-Check Audit (Finding #1 secondary): handles { toString: null } in archived .vite/manifest.json css/imports without throwing TypeError or aborting downstream URL audits', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c14b-');
+    try {
+      const baseEntries = createSyntheticReleaseFiles();
+      const tamperedEntries = baseEntries.map((entry) => {
+        if (entry.path === '.vite/manifest.json') {
+          const parsed = JSON.parse(entry.content.toString('utf8')) as Record<string, Record<string, unknown>>;
+          parsed['index.html'] = {
+            ...parsed['index.html'],
+            css: [{ toString: null }],
+            imports: [{ toString: null }],
+          };
+          return { ...entry, content: Buffer.from(`${JSON.stringify(parsed, null, 2)}\n`, 'utf8') };
+        }
+        if (entry.path === 'index.html') {
+          const html = entry.content
+            .toString('utf8')
+            .replace('</body>', '<a href="https://cdn.evil.test/leak.js">x</a></body>');
+          return { ...entry, content: Buffer.from(html, 'utf8') };
+        }
+        return entry;
+      });
+
+      // Recompute build-manifest.json so only .vite/manifest.json + index.html checks are exercised
+      const manifestRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpRoot, 'null-tostring-manifest.tar.gz', buildDeterministicTarGz(tamperedEntries)),
+      );
+      expect(manifestRes.ok).toBe(false);
+      expect(
+        manifestRes.errors.some((e) => /Cannot convert object to primitive value/i.test(e)),
+        `Must NOT throw TypeError in verifyArchivedReleaseIntegrity:\n${manifestRes.errors.join('\n')}`,
+      ).toBe(false);
+      expect(
+        manifestRes.errors.some((e) => /\[Object\]/.test(e)),
+        `Expected safe [Object] formatting in manifest errors:\n${manifestRes.errors.join('\n')}`,
+      ).toBe(true);
+      expect(
+        manifestRes.errors.some((e) => /cdn\.evil\.test/i.test(e)),
+        `Downstream HTML external URL audit must still run:\n${manifestRes.errors.join('\n')}`,
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -262,8 +262,31 @@ function isLowerSha256Hex(value: unknown): value is string {
   return typeof value === 'string' && SHA256_HEX_RE.test(value);
 }
 
+const MAX_ELEMENT_DIAGNOSTIC_ERRORS = 64;
+
 function isCleanNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && !CONTROL_CHARS_RE.test(value);
+}
+
+function formatUntrustedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return String(value);
+  }
+  return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+function appendErrors(target: string[], source: readonly string[]): void {
+  for (const err of source) {
+    target.push(err);
+  }
 }
 
 function normalizePathForCompare(inputPath: string): string {
@@ -1201,14 +1224,21 @@ function parseAndValidateReceiptSchema(
     errors.push('Receipt field "failureReasons" must be an array of strings.');
   } else {
     const rawReasons: readonly unknown[] = raw['failureReasons'];
-    let allStrings = true;
+    let nonStringReasonCount = 0;
     for (let i = 0; i < rawReasons.length; i += 1) {
       if (typeof rawReasons[i] !== 'string') {
-        errors.push(`Receipt field "failureReasons[${i}]" must be a string.`);
-        allStrings = false;
+        nonStringReasonCount += 1;
+        if (nonStringReasonCount <= MAX_ELEMENT_DIAGNOSTIC_ERRORS) {
+          errors.push(`Receipt field "failureReasons[${i}]" must be a string.`);
+        }
       }
     }
-    if (allStrings && rawReasons.length > 0) {
+    if (nonStringReasonCount > MAX_ELEMENT_DIAGNOSTIC_ERRORS) {
+      errors.push(
+        `Receipt field "failureReasons" has ${nonStringReasonCount - MAX_ELEMENT_DIAGNOSTIC_ERRORS} additional non-string entry(ies).`,
+      );
+    }
+    if (nonStringReasonCount === 0 && rawReasons.length > 0) {
       errors.push(`Receipt records ${rawReasons.length} failure reason(s); expected 0.`);
     }
   }
@@ -1218,10 +1248,21 @@ function parseAndValidateReceiptSchema(
     errors.push('Receipt field "steps" must be an array of CutStepRecord objects.');
   } else {
     const rawSteps: readonly unknown[] = raw['steps'];
+    let stepDiagCount = 0;
+    let suppressedStepDiags = 0;
+    const pushStepDiag = (msg: string): void => {
+      if (stepDiagCount < MAX_ELEMENT_DIAGNOSTIC_ERRORS) {
+        errors.push(msg);
+        stepDiagCount += 1;
+      } else {
+        suppressedStepDiags += 1;
+      }
+    };
+
     for (let idx = 0; idx < rawSteps.length; idx += 1) {
       const item = rawSteps[idx];
       if (!isPlainObject(item)) {
-        errors.push(`Receipt steps[${idx}] must be a plain object.`);
+        pushStepDiag(`Receipt steps[${idx}] must be a plain object.`);
         continue;
       }
       const rawId = item['id'];
@@ -1234,19 +1275,19 @@ function parseAndValidateReceiptSchema(
 
       let stepValid = true;
       if (typeof rawId !== 'string' || !VALID_RECEIPT_STAGES.has(rawId)) {
-        errors.push(`Receipt steps[${idx}].id "${String(rawId)}" is invalid.`);
+        pushStepDiag(`Receipt steps[${idx}].id "${formatUntrustedValue(rawId)}" is invalid.`);
         stepValid = false;
       }
       if (!isCleanNonEmptyString(rawLabel)) {
-        errors.push(`Receipt steps[${idx}].label must be a non-empty string.`);
+        pushStepDiag(`Receipt steps[${idx}].label must be a non-empty string.`);
         stepValid = false;
       }
       if (typeof rawStatus !== 'string' || !VALID_STEP_STATUSES.has(rawStatus)) {
-        errors.push(`Receipt steps[${idx}].status "${String(rawStatus)}" is invalid.`);
+        pushStepDiag(`Receipt steps[${idx}].status "${formatUntrustedValue(rawStatus)}" is invalid.`);
         stepValid = false;
       }
       if (typeof rawOk !== 'boolean') {
-        errors.push(`Receipt steps[${idx}].ok must be a boolean.`);
+        pushStepDiag(`Receipt steps[${idx}].ok must be a boolean.`);
         stepValid = false;
       }
       if (
@@ -1254,23 +1295,25 @@ function parseAndValidateReceiptSchema(
         !Number.isFinite(rawDurationMs) ||
         rawDurationMs < 0
       ) {
-        errors.push(`Receipt steps[${idx}].durationMs must be a finite non-negative number.`);
+        pushStepDiag(`Receipt steps[${idx}].durationMs must be a finite non-negative number.`);
         stepValid = false;
       }
       if (typeof rawSummary !== 'string' || CONTROL_CHARS_RE.test(rawSummary)) {
-        errors.push(`Receipt steps[${idx}].summary must be a valid string.`);
+        pushStepDiag(`Receipt steps[${idx}].summary must be a valid string.`);
         stepValid = false;
       }
       const stepErrorList: string[] = [];
+      let totalStepErrorCount = 0;
       if (!Array.isArray(rawStepErrors)) {
-        errors.push(`Receipt steps[${idx}].errors must be an array of strings.`);
+        pushStepDiag(`Receipt steps[${idx}].errors must be an array of strings.`);
         stepValid = false;
       } else {
+        totalStepErrorCount = rawStepErrors.length;
         for (let eIdx = 0; eIdx < rawStepErrors.length; eIdx += 1) {
           if (typeof rawStepErrors[eIdx] !== 'string') {
-            errors.push(`Receipt steps[${idx}].errors[${eIdx}] must be a string.`);
+            pushStepDiag(`Receipt steps[${idx}].errors[${eIdx}] must be a string.`);
             stepValid = false;
-          } else {
+          } else if (stepErrorList.length < MAX_ELEMENT_DIAGNOSTIC_ERRORS) {
             stepErrorList.push(rawStepErrors[eIdx] as string);
           }
         }
@@ -1284,7 +1327,7 @@ function parseAndValidateReceiptSchema(
       const status = rawStatus as ReceiptStepStatus;
       const okFlag = rawOk as boolean;
       if (stepsById.has(stageId)) {
-        errors.push(`Receipt steps contains duplicate stage "${stageId}".`);
+        pushStepDiag(`Receipt steps contains duplicate stage "${stageId}".`);
         continue;
       }
 
@@ -1299,17 +1342,23 @@ function parseAndValidateReceiptSchema(
       };
       stepsById.set(stageId, stepRecord);
 
-      if (status === 'passed' && (!okFlag || stepErrorList.length > 0)) {
+      if (status === 'passed' && (!okFlag || totalStepErrorCount > 0)) {
         errors.push(
-          `Receipt stage "${stageId}" has status="passed" but ok=${String(okFlag)} and ${stepErrorList.length} error(s).`,
+          `Receipt stage "${stageId}" has status="passed" but ok=${String(okFlag)} and ${totalStepErrorCount} error(s).`,
         );
       } else if (status === 'failed') {
         errors.push(`Receipt stage "${stageId}" failed (${stepRecord.summary}).`);
-      } else if (status === 'skipped' && (!okFlag || stepErrorList.length > 0)) {
+      } else if (status === 'skipped' && (!okFlag || totalStepErrorCount > 0)) {
         errors.push(
-          `Receipt stage "${stageId}" has status="skipped" but ok=${String(okFlag)} and ${stepErrorList.length} error(s).`,
+          `Receipt stage "${stageId}" has status="skipped" but ok=${String(okFlag)} and ${totalStepErrorCount} error(s).`,
         );
       }
+    }
+
+    if (suppressedStepDiags > 0) {
+      errors.push(
+        `Receipt field "steps" has ${suppressedStepDiags} additional invalid entry/diagnostic(s).`,
+      );
     }
 
     for (const reqStage of REQUIRED_RECEIPT_STAGES) {
@@ -1325,16 +1374,27 @@ function parseAndValidateReceiptSchema(
   }
 
   let preflightSummary: ParsedReceiptPreflightSummary | null = null;
-  if (hasOwn(raw, 'preflight') && raw['preflight'] !== null && raw['preflight'] !== undefined) {
+  if (hasOwn(raw, 'preflight') && raw['preflight'] !== undefined) {
     const pre = raw['preflight'];
     if (!isPlainObject(pre)) {
-      errors.push('Receipt field "preflight" must be an object or null.');
+      errors.push(
+        'Receipt field "preflight" must be a non-null object when present (required stage "preflight" passed).',
+      );
     } else {
       const preOk = typeof pre['ok'] === 'boolean' ? pre['ok'] : false;
       if (typeof pre['ok'] !== 'boolean') {
         errors.push('Receipt preflight.ok must be a boolean.');
       } else if (!preOk) {
         errors.push('Receipt preflight.ok is false.');
+      }
+      if (hasOwn(pre, 'failureReasons') && pre['failureReasons'] !== undefined) {
+        if (!Array.isArray(pre['failureReasons'])) {
+          errors.push('Receipt preflight.failureReasons must be an array.');
+        } else if (pre['failureReasons'].length > 0) {
+          errors.push(
+            `Receipt preflight.failureReasons must be empty (found ${pre['failureReasons'].length} reason(s)).`,
+          );
+        }
       }
       let preMode: 'fast' | 'full' | null = null;
       if (!hasOwn(pre, 'mode') || (pre['mode'] !== 'fast' && pre['mode'] !== 'full')) {
@@ -1399,16 +1459,25 @@ function parseAndValidateReceiptSchema(
   }
 
   let packSummary: ParsedReceiptPackSummary | null = null;
-  if (hasOwn(raw, 'pack') && raw['pack'] !== null && raw['pack'] !== undefined) {
+  if (hasOwn(raw, 'pack') && raw['pack'] !== undefined) {
     const p = raw['pack'];
     if (!isPlainObject(p)) {
-      errors.push('Receipt field "pack" must be an object or null.');
+      errors.push(
+        'Receipt field "pack" must be a non-null object when present (required stage "pack" passed).',
+      );
     } else {
       const pOk = typeof p['ok'] === 'boolean' ? p['ok'] : false;
       if (typeof p['ok'] !== 'boolean') {
         errors.push('Receipt pack.ok must be a boolean.');
       } else if (!pOk) {
         errors.push('Receipt pack.ok is false.');
+      }
+      if (hasOwn(p, 'errors') && p['errors'] !== undefined) {
+        if (!Array.isArray(p['errors'])) {
+          errors.push('Receipt pack.errors must be an array.');
+        } else if (p['errors'].length > 0) {
+          errors.push(`Receipt pack.errors must be empty (found ${p['errors'].length} error(s)).`);
+        }
       }
 
       let pArchiveSha: string | null = null;
@@ -1494,20 +1563,27 @@ function parseAndValidateReceiptSchema(
   }
 
   let verifyArchiveSummary: ParsedReceiptVerifyArchiveSummary | null = null;
-  if (
-    hasOwn(raw, 'verifyArchive') &&
-    raw['verifyArchive'] !== null &&
-    raw['verifyArchive'] !== undefined
-  ) {
+  if (hasOwn(raw, 'verifyArchive') && raw['verifyArchive'] !== undefined) {
     const va = raw['verifyArchive'];
     if (!isPlainObject(va)) {
-      errors.push('Receipt field "verifyArchive" must be an object or null.');
+      errors.push(
+        'Receipt field "verifyArchive" must be a non-null object when present (required stage "verify-archive" passed).',
+      );
     } else {
       const vaOk = typeof va['ok'] === 'boolean' ? va['ok'] : false;
       if (typeof va['ok'] !== 'boolean') {
         errors.push('Receipt verifyArchive.ok must be a boolean.');
       } else if (!vaOk) {
         errors.push('Receipt verifyArchive.ok is false.');
+      }
+      if (hasOwn(va, 'errors') && va['errors'] !== undefined) {
+        if (!Array.isArray(va['errors'])) {
+          errors.push('Receipt verifyArchive.errors must be an array.');
+        } else if (va['errors'].length > 0) {
+          errors.push(
+            `Receipt verifyArchive.errors must be empty (found ${va['errors'].length} error(s)).`,
+          );
+        }
       }
 
       let vaBudgetsOk: boolean | null = null;
@@ -1626,14 +1702,35 @@ function parseAndValidateReceiptSchema(
         errors.push('Receipt diff.ok is false.');
       }
       let headAggSha: string | null = null;
-      if (hasOwn(d, 'head') && d['head'] !== null && d['head'] !== undefined) {
-        if (!isPlainObject(d['head'])) {
-          errors.push('Receipt diff.head must be an object.');
-        } else if (hasOwn(d['head'], 'aggregateSha256')) {
-          if (isLowerSha256Hex(d['head']['aggregateSha256'])) {
-            headAggSha = d['head']['aggregateSha256'];
-          } else {
-            errors.push('Receipt diff.head.aggregateSha256 must be a 64-character lowercase hex string.');
+      if (!hasOwn(d, 'head') || !isPlainObject(d['head'])) {
+        errors.push('Receipt diff.head must be a non-null object.');
+      } else if (isLowerSha256Hex(d['head']['aggregateSha256'])) {
+        headAggSha = d['head']['aggregateSha256'];
+      } else {
+        errors.push('Receipt diff.head.aggregateSha256 must be a 64-character lowercase hex string.');
+      }
+      if (hasOwn(d, 'headBudgets') && d['headBudgets'] !== undefined) {
+        if (!isPlainObject(d['headBudgets'])) {
+          errors.push('Receipt diff.headBudgets must be an object.');
+        } else if (d['headBudgets']['ok'] !== true) {
+          errors.push('Receipt diff.headBudgets.ok must be true.');
+        }
+      }
+      if (hasOwn(d, 'gates') && d['gates'] !== undefined) {
+        if (!isPlainObject(d['gates'])) {
+          errors.push('Receipt diff.gates must be an object.');
+        } else {
+          if (d['gates']['ok'] !== true) {
+            errors.push('Receipt diff.gates.ok must be true.');
+          }
+          if (hasOwn(d['gates'], 'failures') && d['gates']['failures'] !== undefined) {
+            if (!Array.isArray(d['gates']['failures'])) {
+              errors.push('Receipt diff.gates.failures must be an array.');
+            } else if (d['gates']['failures'].length > 0) {
+              errors.push(
+                `Receipt diff.gates.failures must be empty (found ${d['gates']['failures'].length} failure(s)).`,
+              );
+            }
           }
         }
       }
@@ -1773,10 +1870,20 @@ function parseAndValidateReceiptSchema(
                 errors.push('Receipt smoke.rootPreview.screenshots.files must be an array.');
               } else {
                 const rawFiles: readonly unknown[] = sc['files'];
+                let shotFileDiagCount = 0;
+                let suppressedShotFileDiags = 0;
+                const pushShotFileDiag = (msg: string): void => {
+                  if (shotFileDiagCount < MAX_ELEMENT_DIAGNOSTIC_ERRORS) {
+                    errors.push(msg);
+                    shotFileDiagCount += 1;
+                  } else {
+                    suppressedShotFileDiags += 1;
+                  }
+                };
                 for (let fIdx = 0; fIdx < rawFiles.length; fIdx += 1) {
                   const f = rawFiles[fIdx];
                   if (!isPlainObject(f)) {
-                    errors.push(
+                    pushShotFileDiag(
                       `Receipt smoke.rootPreview.screenshots.files[${fIdx}] must be a plain object.`,
                     );
                     continue;
@@ -1787,30 +1894,30 @@ function parseAndValidateReceiptSchema(
                   const fBytes = f['bytes'];
                   let entryValid = true;
                   if (typeof fKind !== 'string' || !VALID_SCREENSHOT_KINDS.has(fKind)) {
-                    errors.push(
-                      `Receipt smoke.rootPreview.screenshots.files[${fIdx}].kind "${String(fKind)}" is invalid (expected "explore", "battle", or "final").`,
+                    pushShotFileDiag(
+                      `Receipt smoke.rootPreview.screenshots.files[${fIdx}].kind "${formatUntrustedValue(fKind)}" is invalid (expected "explore", "battle", or "final").`,
                     );
                     entryValid = false;
                   }
                   if (!isCleanNonEmptyString(fFilename)) {
-                    errors.push(
+                    pushShotFileDiag(
                       `Receipt smoke.rootPreview.screenshots.files[${fIdx}].filename must be a non-empty string.`,
                     );
                     entryValid = false;
                   }
                   if (!isCleanNonEmptyString(fFilePath)) {
-                    errors.push(
+                    pushShotFileDiag(
                       `Receipt smoke.rootPreview.screenshots.files[${fIdx}].filePath must be a non-empty string.`,
                     );
                     entryValid = false;
                   } else if (containsParentTraversalSegment(fFilePath)) {
-                    errors.push(
+                    pushShotFileDiag(
                       `Receipt smoke.rootPreview.screenshots.files[${fIdx}].filePath must not contain ".." traversal segments.`,
                     );
                     entryValid = false;
                   }
                   if (typeof fBytes !== 'number' || !Number.isSafeInteger(fBytes) || fBytes <= 0) {
-                    errors.push(
+                    pushShotFileDiag(
                       `Receipt smoke.rootPreview.screenshots.files[${fIdx}].bytes must be a positive safe integer.`,
                     );
                     entryValid = false;
@@ -1823,6 +1930,11 @@ function parseAndValidateReceiptSchema(
                       bytes: fBytes as number,
                     });
                   }
+                }
+                if (suppressedShotFileDiags > 0) {
+                  errors.push(
+                    `Receipt smoke.rootPreview.screenshots.files has ${suppressedShotFileDiags} additional invalid entry/diagnostic(s).`,
+                  );
                 }
               }
               parsedScreenshots = {
@@ -1959,16 +2071,26 @@ function verifyScreenshotsSection(params: {
   const seenKinds = new Set<ScreenshotKind>();
   const seenFilenamesLower = new Set<string>();
   const validEntries: ParsedReceiptScreenshotEntry[] = [];
+  let shotEntryDiagCount = 0;
+  let suppressedShotEntryDiags = 0;
+  const pushShotEntryDiag = (msg: string): void => {
+    if (shotEntryDiagCount < MAX_ELEMENT_DIAGNOSTIC_ERRORS) {
+      errors.push(msg);
+      shotEntryDiagCount += 1;
+    } else {
+      suppressedShotEntryDiags += 1;
+    }
+  };
 
   for (const entry of receiptScreenshots.files) {
     if (seenKinds.has(entry.kind)) {
-      errors.push(`Receipt screenshots contains duplicate kind "${entry.kind}".`);
+      pushShotEntryDiag(`Receipt screenshots contains duplicate kind "${entry.kind}".`);
       continue;
     }
     seenKinds.add(entry.kind);
 
     if (!isCleanFilenameWithExt(entry.filename, '.png')) {
-      errors.push(
+      pushShotEntryDiag(
         `Receipt screenshot "${entry.kind}" has invalid filename "${entry.filename}" (must be a clean ".png" basename).`,
       );
       continue;
@@ -1976,7 +2098,7 @@ function verifyScreenshotsSection(params: {
 
     const lowerName = entry.filename.toLowerCase();
     if (seenFilenamesLower.has(lowerName)) {
-      errors.push(
+      pushShotEntryDiag(
         `Receipt screenshots contains duplicate/case-colliding filename "${entry.filename}".`,
       );
       continue;
@@ -1985,13 +2107,18 @@ function verifyScreenshotsSection(params: {
 
     const filePathBase = extractCrossPlatformBasename(entry.filePath);
     if (filePathBase === null || filePathBase !== entry.filename) {
-      errors.push(
+      pushShotEntryDiag(
         `Receipt screenshot "${entry.kind}" filePath basename ("${String(filePathBase)}") does not match filename "${entry.filename}".`,
       );
       continue;
     }
 
     validEntries.push(entry);
+  }
+  if (suppressedShotEntryDiags > 0) {
+    errors.push(
+      `Receipt screenshots has ${suppressedShotEntryDiags} additional duplicate/invalid file entry(ies).`,
+    );
   }
 
   for (const reqKind of REQUIRED_SCREENSHOT_KINDS) {
@@ -2364,7 +2491,7 @@ export function verifyReleaseReceipt(
   const allErrors: string[] = [];
 
   if (!Number.isSafeInteger(maxReceiptBytes) || maxReceiptBytes <= 0) {
-    const err = `Invalid maxReceiptBytes "${String(maxReceiptBytes)}" (expected positive safe integer).`;
+    const err = `Invalid maxReceiptBytes "${formatUntrustedValue(maxReceiptBytes)}" (expected positive safe integer).`;
     checks.push({
       id: 'receipt-file',
       ok: false,
@@ -2410,7 +2537,7 @@ export function verifyReleaseReceipt(
       summary: `FAIL (${readResult.errors.length} error(s))`,
       errors: readResult.errors,
     });
-    allErrors.push(...readResult.errors);
+    appendErrors(allErrors, readResult.errors);
     for (const skippedId of ['receipt-schema', 'policy-gates', 'archive', 'provenance', 'screenshots'] as const) {
       checks.push({
         id: skippedId,
@@ -2471,7 +2598,7 @@ export function verifyReleaseReceipt(
         : `FAIL (${schemaResult.errors.length} schema/stage error(s))`,
     errors: schemaResult.errors,
   });
-  allErrors.push(...schemaResult.errors);
+  appendErrors(allErrors, schemaResult.errors);
 
   if (parsedReceipt === null) {
     for (const skippedId of ['policy-gates', 'archive', 'provenance', 'screenshots'] as const) {
@@ -2559,7 +2686,7 @@ export function verifyReleaseReceipt(
         : `FAIL (${policyErrors.length} policy violation(s))`,
     errors: policyErrors,
   });
-  allErrors.push(...policyErrors);
+  appendErrors(allErrors, policyErrors);
 
   // Resolve optional --bundle-dir once for both archive and screenshots.
   let canonicalBundleDir: string | null = null;
@@ -2719,7 +2846,7 @@ export function verifyReleaseReceipt(
     });
     if (!archiveVerifyReport.ok) {
       if (archiveVerifyReport.errors.length > 0) {
-        archiveErrors.push(...archiveVerifyReport.errors);
+        appendErrors(archiveErrors, archiveVerifyReport.errors);
       } else {
         archiveErrors.push('verifyReleaseArchive reported ok=false.');
       }
@@ -2742,7 +2869,7 @@ export function verifyReleaseReceipt(
         : `FAIL (${archiveErrors.length} error(s))`,
     errors: archiveErrors,
   });
-  allErrors.push(...archiveErrors);
+  appendErrors(allErrors, archiveErrors);
 
   // Stage 5: End-to-end cryptographic provenance cross-checks.
   const provenanceErrors: string[] = [];
@@ -2928,7 +3055,7 @@ export function verifyReleaseReceipt(
         : `FAIL (${provenanceErrors.length} provenance mismatch(es))`,
     errors: provenanceErrors,
   });
-  allErrors.push(...provenanceErrors);
+  appendErrors(allErrors, provenanceErrors);
 
   // Stage 6: Canonical PNG screenshots verification (in-place or relocated).
   const screenshotsSummary: ReceiptScreenshotsVerifySummary =
@@ -2966,8 +3093,10 @@ export function verifyReleaseReceipt(
         : `FAIL (${screenshotsSummary.errors.length} error(s))`,
     errors: screenshotsSummary.errors,
   });
+  const seenAllErrors = new Set<string>(allErrors);
   for (const scErr of screenshotsSummary.errors) {
-    if (!allErrors.includes(scErr)) {
+    if (!seenAllErrors.has(scErr)) {
+      seenAllErrors.add(scErr);
       allErrors.push(scErr);
     }
   }
