@@ -127,7 +127,8 @@ browserModes.ts  (仅类型导入 ../sim)
   - 内置 **「导出本局回放码 (NCR1)」** 与 **「核验回放码 (NCR1)」** 操作区，核验通过后展示完整战局富摘要（种子、结局 `凯旋/止步/进行中`、难度中文名、步数、最高层、首发夜兽队名、短哈希）与篡改/格式错误/指纹失配中文诊断，并遵循文档级高阶弹窗 `Escape` / `Tab` 焦点陷阱契约。
   - 核验通过后按需展示上下文按钮 **「按种子 `<seed>` 启程」**（仅在非预览且处于归灯据点/终局结算态可点；活跃进行中残局置灰保护防误覆盖；编辑输入框、再次核验失败或切预览立即失效隐藏，聚焦态动态隐藏/禁用时自动将焦点迁移回 `核验回放码` 或 `关闭` 按钮；`ExploreScene.handleChronicleStartSeedRun` 严格 fail-closed 校验 `0..0xffffffff` 整数并通过 `launchHubRun({ exactSeed: true })` 精确还原包含 `seed === 0` 在内的全部回放种子）。
   - 备份区支持 **「`NC1` 导入前只读预览 + 覆盖导入内联二次确认」**（`inspectMetaBackupCode`，零写盘、兼容 `MetaSavePayload` 信封字段）：点击「覆盖导入」先校验并展示备份档案与当前档案的兽谱/局数/最高层对照；若检测到任意维度（兽谱、最高层、局数、通关、难度通关、已解锁遗物或首发夜兽）低于当前档案，给出醒目降级预警并建议改用「合并导入」，二次点击「确认覆盖导入」方执行覆盖（按 `Esc` 或修改文本立即解除确认态，零 `window.confirm`）。
-  - 备份区标题栏与归灯据点三槽管理区共用纯只读 `measureSaveSlotStorageUsage(storage)`（仅调用 `StorageLike.getItem`，0 写 0 删，坏存储 fail-closed）：夜行志显示当前档位与占用（`当前档位 X · 占用 Y KiB · 防篡改校验`），归灯据点显示三槽合计占用（`占用 Y KiB`）、单槽含回放侧写占用提示，总占用达到 `SAVE_STORAGE_SOFT_WARN_CHARS`（`2,000,000` UTF-16 字符）时自动呈现 `▲ 占用偏高` 与温和备份/清理提示（优先级严格低于损坏/高版本原槽保护引导，预览模式与 `?seed=` 隔离模式零读取）。
+  - 备份区标题栏与归灯据点三槽管理区共用纯只读 `measureSaveSlotStorageUsage(storage)`（仅调用 `StorageLike.getItem`，0 写 0 删，坏存储 fail-closed，并在 `ExploreScene` 共享 `cachedBaseCampStorageUsage` 缓存以消除刷新期重复读盘）：夜行志显示当前档位与占用（`当前档位 X · 占用 Y KiB · 防篡改校验`），归灯据点显示三槽合计占用（`占用 Y KiB`）、单槽含回放侧写占用提示，总占用达到 `SAVE_STORAGE_SOFT_WARN_CHARS`（`2,000,000` UTF-16 字符）时自动呈现 `▲ 占用偏高` 与温和备份/清理提示（优先级严格低于损坏/高版本原槽保护引导，预览模式与 `?seed=` 隔离模式零读取）。
+  - 操作区内置纯只读 **「复制存档诊断」** 快捷按钮（复用 `buildSaveHealthDiagnosticReport` 单遍快照 `<= 19` 次 `getItem` 与 `formatSaveHealthDiagnosticText`，0 写 0 删、绝不含原始存档正文）：支持剪贴板自动复制与受限环境文本框降级，点击时自动解除待确认的覆盖导入态，`?preview=` 与 `?seed=` 隔离模式自动锁定零读盘。
 
 ---
 

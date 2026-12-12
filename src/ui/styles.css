@@ -221,6 +221,8 @@
 .nc-chronicle-import-replace-btn:focus-visible,
 .nc-chronicle-replay-export-btn:focus-visible,
 .nc-chronicle-replay-verify-btn:focus-visible,
+.nc-chronicle-replay-seed-btn:focus-visible,
+.nc-chronicle-diag-btn:focus-visible,
 .nc-settlement-replay-btn:focus-visible,
 .nc-pact-replace-slot:focus-visible,
 .nc-pact-replace-codex-btn:focus-visible {
@@ -6652,7 +6654,9 @@
 .nc-chronicle-import-merge-btn,
 .nc-chronicle-import-replace-btn,
 .nc-chronicle-replay-export-btn,
-.nc-chronicle-replay-verify-btn {
+.nc-chronicle-replay-verify-btn,
+.nc-chronicle-replay-seed-btn,
+.nc-chronicle-diag-btn {
   min-height: 32px;
   padding: 4px 12px;
   font-size: var(--nc-fs-xs);

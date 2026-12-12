@@ -7547,6 +7547,15 @@ export class ExploreScene extends Phaser.Scene {
           };
         },
         onStartRunWithSeed: (seed) => this.handleChronicleStartSeedRun(seed),
+        onCopySaveDiagnostic: () => {
+          if (this.isPreview === true || this.isIsolatedBootMode === true || this.cleanedUp === true) {
+            return null;
+          }
+          this.unlockAudioIfNeeded();
+          const report = this.getSaveHealthDiagnosticReport();
+          this.audio.playCue('ui-click', { variant: report.available ? 'confirm' : 'focus' });
+          return report.available ? formatSaveHealthDiagnosticText(report) : null;
+        },
         onClose: () => {
           this.audio.playCue('ui-click', { variant: 'focus' });
           this.stageDirty = true;
@@ -10643,6 +10652,7 @@ export class ExploreScene extends Phaser.Scene {
         replayFrameCount: replayStatus.frameCount,
         replayUnavailableReason: replayStatus.reason,
         canStartSeedRun: this.canStartSeedRunFromChronicle(),
+        canCopySaveDiagnostic: !this.isPreview && !this.isIsolatedBootMode,
         ...this.getChronicleSlotUsageOptions(),
       });
     }
@@ -11013,6 +11023,7 @@ export class ExploreScene extends Phaser.Scene {
       replayFrameCount: replayStatus.frameCount,
       replayUnavailableReason: replayStatus.reason,
       canStartSeedRun: this.canStartSeedRunFromChronicle(),
+      canCopySaveDiagnostic: !this.isPreview && !this.isIsolatedBootMode,
       ...this.getChronicleSlotUsageOptions(),
     });
     this.syncEliteTrialOverlay();

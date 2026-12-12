@@ -1166,12 +1166,20 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
       const stateBeforeBlockedClick = priv.runState;
       seedRunBtn.click();
       expect(priv.runState).toBe(stateBeforeBlockedClick);
+
+      // [Stage 8.3] Isolated ?seed= mode locks 「复制存档诊断」 with 0 storage ops
+      const isolatedDiagBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-diag-btn'));
+      expect(isolatedDiagBtn).not.toBeNull();
+      expect(isolatedDiagBtn!.disabled).toBe(true);
+      const opsBeforeIsolatedDiag = env.storage.ops.length;
+      isolatedDiagBtn!.click();
+      expect(env.storage.ops.length).toBe(opsBeforeIsolatedDiag);
     } finally {
       scene.dispose();
     }
   });
 
-  it('[Audit #1] reuses cached slot storage usage across repeated refreshViewModel() ticks while ChronicleModal is open and invalidates cleanly on save mutations', () => {
+  it('[Audit #1] reuses cached slot storage usage across repeated refreshViewModel() ticks while ChronicleModal is open and invalidates cleanly on save mutations', async () => {
     const env = installEnv('');
     const scene = new ExploreScene();
     scene.create();
@@ -1218,9 +1226,153 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
         .slice(opsAfterSave)
         .filter((op) => op.startsWith('get:'));
       expect(postSaveSteadyGetOps.length).toBe(0);
+
+      // [Stage 8.3] Live ExploreScene wires read-only 「复制存档诊断」 in ChronicleModal
+      const diagBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-diag-btn'))!;
+      const textarea = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+      const statusEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+      expect(diagBtn).not.toBeNull();
+      expect(diagBtn.hidden).toBe(false);
+      expect(diagBtn.disabled).toBe(false);
+      expect(diagBtn.textContent).toContain('复制存档诊断');
+
+      const opsBeforeDiag = env.storage.ops.length;
+      env.clipboardWrites.length = 0;
+      diagBtn.click();
+      await Promise.resolve();
+      const diagOps = env.storage.ops.slice(opsBeforeDiag);
+      expect(diagOps.some((op) => op.startsWith('set:') || op.startsWith('remove:'))).toBe(false);
+      expect(diagOps.filter((op) => op.startsWith('get:')).length).toBeLessThanOrEqual(19);
+      expect(textarea.value).toContain('Nightcodex 存档诊断');
+      expect(textarea.value).toContain('档位 1');
+      expect(textarea.value).toContain('档位 2');
+      expect(textarea.value).toContain('档位 3');
+      expect(env.clipboardWrites.length).toBe(1);
+      expect(env.clipboardWrites[0]).toBe(textarea.value);
+      expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+      expect(statusEl.textContent).toContain('已复制至剪贴板');
     } finally {
       scene.dispose();
     }
+  });
+
+  it('[Stage 8.3] ChronicleModal copy-save-diagnostic button enforces legacy-hidden, preview/isolated lock, disarming, clipboard fallback, fail-closed errors, and destroy cleanup', async () => {
+    const env = installEnv('');
+    const summary = summarizeMetaChronicle(null);
+
+    // 1. Legacy caller without onCopySaveDiagnostic keeps button hidden
+    const legacyModal = mountChronicleModal(env.root as unknown as HTMLElement, {});
+    legacyModal.open(summary, { isPreview: false });
+    const legacyDiagBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-diag-btn'));
+    expect(legacyDiagBtn?.hidden).toBe(true);
+    legacyModal.destroy();
+
+    // 2. Wired caller: live click, disarm armed replace, clipboard fallback, null/throw fail-closed, preview lock, cleanup
+    let diagReturn: string | null = 'Nightcodex 存档诊断 | 活跃档位: 1 | 总占用: 1.4 KiB (2 项) | 配额状态: 正常';
+    let shouldThrow = false;
+    const onCopySaveDiagnostic = vi.fn(() => {
+      if (shouldThrow) throw new Error('DiagFailure');
+      return diagReturn;
+    });
+    const onInspectBackup = vi.fn(() => ({
+      ok: true as const,
+      incoming: {
+        runsAttempted: 1,
+        runsCompleted: 0,
+        bestFloor: 1,
+        boundSpeciesCount: 1,
+        totalSpeciesCount: 84,
+        clearedDifficultyCount: 0,
+      },
+      current: {
+        runsAttempted: 5,
+        runsCompleted: 2,
+        bestFloor: 5,
+        boundSpeciesCount: 12,
+        totalSpeciesCount: 84,
+        clearedDifficultyCount: 1,
+      },
+      isDowngradeVsCurrent: true,
+    }));
+    const onImportBackup = vi.fn((_code: string, mode: 'merge' | 'replace') => ({
+      ok: true as const,
+      mode,
+    }));
+    const modal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onInspectBackup,
+      onImportBackup,
+      onCopySaveDiagnostic,
+    });
+    modal.open(summary, { isPreview: false, canCopySaveDiagnostic: true });
+
+    const diagBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-diag-btn'))!;
+    const textarea = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+    const statusEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+    const replaceBtn = env.root.findOne((el) => el.dataset.action === 'import-replace')!;
+    const closeBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-close-btn'))!;
+    expect(diagBtn.hidden).toBe(false);
+    expect(diagBtn.disabled).toBe(false);
+
+    // Arm replace confirmation first -> clicking diagBtn MUST disarm it cleanly
+    textarea.value = 'NC1-SOME-CODE';
+    replaceBtn.click();
+    expect(replaceBtn.textContent).toBe('确认覆盖导入');
+
+    env.clipboardWrites.length = 0;
+    diagBtn.click();
+    await Promise.resolve();
+    expect(replaceBtn.textContent).toBe('覆盖导入');
+    expect(replaceBtn.getAttribute('data-confirm-armed')).toBeNull();
+    expect(onCopySaveDiagnostic).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe(diagReturn);
+    expect(env.clipboardWrites).toEqual([diagReturn]);
+    expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+    expect(statusEl.textContent).toContain('已复制至剪贴板');
+
+    // Clipboard reject & missing degrade cleanly to manual select-copy status
+    env.setClipboardMode('reject');
+    diagBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+    expect(statusEl.textContent).toContain('手动全选复制');
+
+    env.setClipboardMode('missing');
+    diagBtn.click();
+    expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+    expect(statusEl.textContent).toContain('手动全选复制');
+    env.setClipboardMode('resolve');
+
+    // Null return & throwing callback fail closed with error tone
+    diagReturn = null;
+    diagBtn.click();
+    expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+    expect(statusEl.textContent).toContain('不可用');
+
+    shouldThrow = true;
+    diagBtn.click();
+    expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+    shouldThrow = false;
+    diagReturn = 'Nightcodex 存档诊断 | 活跃档位: 1';
+
+    // Focus shift when focused diagBtn transitions to disabled (preview or isolated)
+    const doc = (globalThis as unknown as { document: { activeElement: StubElement | null } }).document;
+    doc.activeElement = diagBtn;
+    const closeFocusSpy = vi.spyOn(closeBtn, 'focus');
+    modal.update(summary, { isPreview: false, canCopySaveDiagnostic: false });
+    expect(diagBtn.disabled).toBe(true);
+    expect(closeFocusSpy).toHaveBeenCalled();
+
+    const callsBeforeDisabledClick = onCopySaveDiagnostic.mock.calls.length;
+    diagBtn.click();
+    expect(onCopySaveDiagnostic).toHaveBeenCalledTimes(callsBeforeDisabledClick);
+
+    // Preview mode also locks button
+    modal.update(summary, { isPreview: true, canCopySaveDiagnostic: true });
+    expect(diagBtn.disabled).toBe(true);
+
+    modal.destroy();
+    expect(diagBtn.listenerCount()).toBe(0);
   });
 
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.3B files', () => {

@@ -78,6 +78,7 @@ export interface ChronicleModalCallbacks {
   readonly onExportReplay?: () => ChronicleReplayExportCallbackResult;
   readonly onVerifyReplay?: (code: string) => ChronicleReplayVerifyCallbackResult;
   readonly onStartRunWithSeed?: (seed: number) => void;
+  readonly onCopySaveDiagnostic?: () => string | null;
   readonly onClose?: () => void;
 }
 
@@ -88,6 +89,7 @@ export interface ChronicleModalOpenOptions {
   readonly replayFrameCount?: number;
   readonly replayUnavailableReason?: string | null;
   readonly canStartSeedRun?: boolean;
+  readonly canCopySaveDiagnostic?: boolean;
   readonly activeSaveSlotId?: 0 | 1 | 2;
   readonly activeSlotStorageChars?: number;
 }
@@ -376,6 +378,7 @@ export function mountChronicleModal(
   let currentReplayFrameCount: number | undefined;
   let currentReplayUnavailableReason: string | null | undefined;
   let currentCanStartSeedRun = false;
+  let currentCanCopySaveDiagnostic = callbacks.onCopySaveDiagnostic !== undefined;
   let lastVerifiedReplaySeed: number | null = null;
   let armedReplaceCode: string | null = null;
   let currentActiveSaveSlotId: 0 | 1 | 2 | undefined;
@@ -563,17 +566,24 @@ export function mountChronicleModal(
   startSeedRunBtn.dataset.action = 'start-seed-run';
   startSeedRunBtn.hidden = true;
 
+  const copyDiagBtn = createEl('button', 'nc-btn nc-chronicle-diag-btn', '复制存档诊断');
+  copyDiagBtn.type = 'button';
+  copyDiagBtn.dataset.action = 'copy-save-diagnostic';
+  copyDiagBtn.hidden = callbacks.onCopySaveDiagnostic === undefined;
+
   const hasReplayActions =
     callbacks.onExportReplay !== undefined || callbacks.onVerifyReplay !== undefined;
+  const hasUtilityActions = hasReplayActions || callbacks.onCopySaveDiagnostic !== undefined;
   const livePlaceholder = hasReplayActions
     ? BACKUP_PLACEHOLDER_LIVE_WITH_REPLAY
     : BACKUP_PLACEHOLDER_LIVE;
   const idleBackupStatus = hasReplayActions ? BACKUP_IDLE_STATUS_WITH_REPLAY : BACKUP_IDLE_STATUS;
 
-  replayActions.hidden = !hasReplayActions;
+  replayActions.hidden = !hasUtilityActions;
   replayActions.appendChild(exportReplayBtn);
   replayActions.appendChild(verifyReplayBtn);
   replayActions.appendChild(startSeedRunBtn);
+  replayActions.appendChild(copyDiagBtn);
   backupSection.appendChild(replayActions);
 
   const backupStatusEl = createEl(
@@ -650,6 +660,7 @@ export function mountChronicleModal(
   const syncBackupControls = (
     isPreview: boolean,
     canExportReplay: boolean,
+    canCopySaveDiagnostic: boolean,
     replayFrameCount?: number,
     replayUnavailableReason?: string | null,
     activeSaveSlotId?: 0 | 1 | 2,
@@ -670,7 +681,7 @@ export function mountChronicleModal(
         ? Math.floor(activeSlotStorageChars)
         : null;
     const reasonKey = replayUnavailableReason ?? '';
-    const replayControlsKey = `${safeFrameCount ?? ''}:${reasonKey}:${validSlot ?? ''}:${safeSlotChars ?? ''}`;
+    const replayControlsKey = `${safeFrameCount ?? ''}:${reasonKey}:${validSlot ?? ''}:${safeSlotChars ?? ''}:${canCopySaveDiagnostic ? 1 : 0}`;
     if (
       lastBackupControlsPreview === isPreview &&
       lastReplayCanExport === canExportReplay &&
@@ -708,6 +719,22 @@ export function mountChronicleModal(
     exportReplayBtn.disabled =
       isPreview || !canExportReplay || callbacks.onExportReplay === undefined;
     verifyReplayBtn.disabled = isPreview || callbacks.onVerifyReplay === undefined;
+
+    const diagWasFocused =
+      openState && typeof document !== 'undefined' && document.activeElement === copyDiagBtn;
+    const diagDisabled =
+      isPreview || !canCopySaveDiagnostic || callbacks.onCopySaveDiagnostic === undefined;
+    copyDiagBtn.disabled = diagDisabled;
+    const copyDiagTitle = isPreview
+      ? '预览模式已锁定存档诊断导出。'
+      : !canCopySaveDiagnostic
+        ? '隔离试玩模式未连接本地存档槽位，暂不可导出存档诊断。'
+        : '只读生成三槽存档健康与占用诊断（不含原始存档正文）并复制至剪贴板。';
+    copyDiagBtn.title = copyDiagTitle;
+    copyDiagBtn.setAttribute('aria-label', copyDiagTitle);
+    if (diagWasFocused && (copyDiagBtn.hidden || copyDiagBtn.disabled)) {
+      closeBtn.focus?.();
+    }
 
     const exportReplayTitle = isPreview
       ? '预览模式已锁定回放码导出。'
@@ -1144,6 +1171,72 @@ export function mountChronicleModal(
     return row;
   };
 
+  const handleCopySaveDiagnosticClick = (): void => {
+    if (
+      destroyed ||
+      !openState ||
+      currentIsPreview ||
+      !currentCanCopySaveDiagnostic ||
+      callbacks.onCopySaveDiagnostic === undefined
+    ) {
+      return;
+    }
+    disarmReplaceImport();
+    lastVerifiedReplaySeed = null;
+    syncStartSeedRunButton();
+    backupAsyncSeq += 1;
+    const seq = backupAsyncSeq;
+    let text: string | null = null;
+    try {
+      text = callbacks.onCopySaveDiagnostic();
+    } catch {
+      text = null;
+    }
+    if (typeof text !== 'string' || text.trim().length === 0) {
+      setBackupStatus('当前本地存储不可用，暂无法生成存档诊断。', 'error');
+      return;
+    }
+    backupInput.value = text;
+    backupInput.select?.();
+
+    const nav =
+      typeof navigator !== 'undefined'
+        ? (navigator as { readonly clipboard?: { readonly writeText?: (value: string) => unknown } })
+        : undefined;
+    const writeText = nav?.clipboard?.writeText;
+    if (typeof writeText === 'function') {
+      try {
+        const maybePromise = writeText.call(nav?.clipboard, text);
+        if (
+          maybePromise !== null &&
+          typeof maybePromise === 'object' &&
+          typeof (maybePromise as PromiseLike<unknown>).then === 'function'
+        ) {
+          setBackupStatus('✓ 已生成三槽存档诊断，请在上方文本框手动全选复制', 'ok');
+          (maybePromise as PromiseLike<unknown>).then(
+            () => {
+              if (!destroyed && openState && seq === backupAsyncSeq) {
+                setBackupStatus('✓ 已生成三槽存档诊断（已复制至剪贴板，不含原始存档正文）', 'ok');
+              }
+            },
+            () => {
+              if (!destroyed && openState && seq === backupAsyncSeq) {
+                setBackupStatus('✓ 已生成三槽存档诊断，请在上方文本框手动全选复制', 'ok');
+              }
+            },
+          );
+          return;
+        }
+        setBackupStatus('✓ 已生成三槽存档诊断（已复制至剪贴板，不含原始存档正文）', 'ok');
+        return;
+      } catch {
+        setBackupStatus('✓ 已生成三槽存档诊断，请在上方文本框手动全选复制', 'ok');
+        return;
+      }
+    }
+    setBackupStatus('✓ 已生成三槽存档诊断，请在上方文本框手动全选复制', 'ok');
+  };
+
   const renderSummary = (
     summary: MetaChronicleSummary,
     isPreview: boolean,
@@ -1152,6 +1245,7 @@ export function mountChronicleModal(
     syncBackupControls(
       isPreview,
       currentCanExportReplay,
+      currentCanCopySaveDiagnostic,
       currentReplayFrameCount,
       currentReplayUnavailableReason,
       currentActiveSaveSlotId,
@@ -1216,6 +1310,7 @@ export function mountChronicleModal(
       exportReplayBtn,
       verifyReplayBtn,
       startSeedRunBtn,
+      copyDiagBtn,
     ];
     const out: HTMLElement[] = [];
     for (let i = 0; i < candidates.length; i += 1) {
@@ -1386,6 +1481,7 @@ export function mountChronicleModal(
   exportReplayBtn.addEventListener('click', handleExportReplayClick);
   verifyReplayBtn.addEventListener('click', handleVerifyReplayClick);
   startSeedRunBtn.addEventListener('click', handleStartSeedRunClick);
+  copyDiagBtn.addEventListener('click', handleCopySaveDiagnosticClick);
   backupInput.addEventListener('input', onBackupInput);
   container.appendChild(backdrop);
 
@@ -1417,6 +1513,10 @@ export function mountChronicleModal(
     currentReplayFrameCount = options?.replayFrameCount;
     currentReplayUnavailableReason = options?.replayUnavailableReason;
     currentCanStartSeedRun = Boolean(options?.canStartSeedRun);
+    currentCanCopySaveDiagnostic =
+      options?.canCopySaveDiagnostic !== undefined
+        ? Boolean(options.canCopySaveDiagnostic)
+        : callbacks.onCopySaveDiagnostic !== undefined;
     currentActiveSaveSlotId = options?.activeSaveSlotId;
     currentActiveSlotStorageChars = options?.activeSlotStorageChars;
     currentSpeciesNameById = options?.speciesNameById;
@@ -1477,6 +1577,9 @@ export function mountChronicleModal(
     if (options?.canStartSeedRun !== undefined) {
       currentCanStartSeedRun = Boolean(options.canStartSeedRun);
     }
+    if (options?.canCopySaveDiagnostic !== undefined) {
+      currentCanCopySaveDiagnostic = Boolean(options.canCopySaveDiagnostic);
+    }
     if (options?.activeSaveSlotId !== undefined) {
       currentActiveSaveSlotId = options.activeSaveSlotId;
       currentActiveSlotStorageChars = options.activeSlotStorageChars;
@@ -1525,6 +1628,7 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     currentSummary = null;
     currentCanStartSeedRun = false;
+    currentCanCopySaveDiagnostic = false;
     disarmReplaceImport();
     lastVerifiedReplaySeed = null;
     currentActiveSaveSlotId = undefined;
@@ -1543,6 +1647,7 @@ export function mountChronicleModal(
     exportReplayBtn.removeEventListener('click', handleExportReplayClick);
     verifyReplayBtn.removeEventListener('click', handleVerifyReplayClick);
     startSeedRunBtn.removeEventListener('click', handleStartSeedRunClick);
+    copyDiagBtn.removeEventListener('click', handleCopySaveDiagnosticClick);
     backupInput.removeEventListener('input', onBackupInput);
     if (hasWindowListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', onWindowKeyDown, true);
