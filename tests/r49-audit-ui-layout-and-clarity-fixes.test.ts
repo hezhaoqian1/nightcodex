@@ -979,6 +979,48 @@ describe('R49 P2-8: HUD save pill normalizes raw ⚠ emoji into monochrome geome
     );
     expect(saveBtn.textContent).toBe('✓ 进度已保存');
     expect(saveBtn.classList.contains('nc-save-pill--warn')).toBe(false);
+    expect(saveBtn.getAttribute('aria-label')).toBe('立即确认保存本地进度');
+    expect(saveBtn.title).toBe('立即确认保存本地进度');
+
+    // [Stage 12.2] Non-default slot 2/3 & warn pills expose slot-aware and warn-aware title + aria-label
+    hud.update(
+      {
+        ...baseVm,
+        saveStatusLabel: '✓ 档位 2 已保存',
+        saveNotice: null,
+      },
+      { isPreview: false },
+    );
+    expect(saveBtn.textContent).toBe('✓ 档位 2 已保存');
+    expect(saveBtn.title).toBe('点击立即将当前进度保存至档位 2');
+    expect(saveBtn.getAttribute('aria-label')).toBe('点击立即将当前进度保存至档位 2');
+
+    hud.update(
+      {
+        ...baseVm,
+        saveStatusLabel: '⚠ 档位 3 存档异常',
+        saveNotice: null,
+      },
+      { isPreview: false },
+    );
+    expect(saveBtn.textContent).toBe('▲ 档位 3 存档异常');
+    expect(saveBtn.classList.contains('nc-save-pill--warn')).toBe(true);
+    expect(saveBtn.title).toBe('检测到档位 3 存档或本地存储异常，点击重试立即保存');
+    expect(saveBtn.getAttribute('aria-label')).toBe(
+      '检测到档位 3 存档或本地存储异常，点击重试立即保存',
+    );
+
+    hud.update(
+      {
+        ...baseVm,
+        saveStatusLabel: '⚠ 存储异常',
+        saveNotice: null,
+      },
+      { isPreview: false },
+    );
+    expect(saveBtn.textContent).toBe('▲ 存储异常');
+    expect(saveBtn.title).toBe('检测到本地存档或存储异常，点击重试立即保存');
+    expect(saveBtn.getAttribute('aria-label')).toBe('检测到本地存档或存储异常，点击重试立即保存');
 
     hud.destroy();
   });

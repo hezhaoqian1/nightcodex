@@ -1767,6 +1767,60 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     ctrl.destroy();
   });
 
+  it('[Stage 12.2] shows active run phase (探索中/战斗中) and difficulty label in Base Camp slot tooltip and invalidates render cache on difficulty change', () => {
+    activeEnv = installHeadlessEnv();
+    const ctrl = mountBaseCampOverlay(activeEnv.root as unknown as HTMLElement, {
+      onSwitchSaveSlot: () => {},
+    });
+
+    const baseSlots: SaveSlotSummary[] = [
+      makeSlotSummary(0, { status: 'ok', isActive: true, pactedSpeciesCount: 6, runsAttempted: 2, runsCompleted: 1, bestFloor: 4 }),
+      makeSlotSummary(1, {
+        status: 'ok',
+        isActive: false,
+        hasActiveRun: true,
+        activeRunFloor: 3,
+        activeRunPhase: 'battle',
+        activeRunDifficultyId: 'abyssal',
+        pactedSpeciesCount: 12,
+      }),
+      makeSlotSummary(2, {
+        status: 'ok',
+        isActive: false,
+        hasActiveRun: true,
+        activeRunFloor: 2,
+        activeRunPhase: 'explore',
+        activeRunDifficultyId: 'ashen',
+        pactedSpeciesCount: 4,
+      }),
+    ];
+
+    ctrl.update(makeBaseCampView({ saveSlots: baseSlots, activeSaveSlotId: 0 }), {
+      isPreview: false,
+      reducedMotion: true,
+    });
+
+    const section = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots'))!;
+    const switchBtns = section.findAll((el) => el.dataset.saveSlotAction === 'switch');
+    expect(switchBtns[1]!.title).toContain('局内第 3 层 · 战斗中 · 渊夜试炼（切换将续玩）');
+    expect(switchBtns[2]!.title).toContain('局内第 2 层 · 探索中 · 灰烬深夜（切换将续玩）');
+
+    // Updating ONLY activeRunDifficultyId must invalidate lastSaveSlotsSignature and refresh tooltip
+    const updatedSlots: SaveSlotSummary[] = [
+      baseSlots[0]!,
+      { ...baseSlots[1]!, activeRunDifficultyId: 'standard' },
+      baseSlots[2]!,
+    ];
+    ctrl.update(makeBaseCampView({ saveSlots: updatedSlots, activeSaveSlotId: 0 }), {
+      isPreview: false,
+      reducedMotion: true,
+    });
+    const refreshedBtns = section.findAll((el) => el.dataset.saveSlotAction === 'switch');
+    expect(refreshedBtns[1]!.title).toContain('局内第 3 层 · 战斗中 · 常规夜行（切换将续玩）');
+
+    ctrl.destroy();
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

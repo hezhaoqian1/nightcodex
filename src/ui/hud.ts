@@ -5265,14 +5265,26 @@ export function mountHud(
       previewBadge.hidden = !isPreviewMode;
       if (!isPreviewMode && rawSaveLabel.trim().length > 0) {
         const normalizedSaveLabel = rawSaveLabel.replace(/^⚠[\uFE0E\uFE0F]?\s*/, '▲ ');
-        saveBtn.hidden = false;
-        saveBtn.textContent = normalizedSaveLabel;
-        saveBtn.className =
+        const isWarnSave =
           saveTone === 'warn' ||
           rawSaveLabel.startsWith('⚠') ||
-          normalizedSaveLabel.startsWith('▲')
-            ? 'nc-btn nc-save-pill nc-save-pill--warn'
-            : 'nc-btn nc-save-pill';
+          normalizedSaveLabel.startsWith('▲');
+        const slotMatch = /档位 [23]/.exec(normalizedSaveLabel);
+        const slotTag = slotMatch !== null ? slotMatch[0] : null;
+        const saveAccessibleLabel = isWarnSave
+          ? slotTag !== null
+            ? `检测到${slotTag} 存档或本地存储异常，点击重试立即保存`
+            : '检测到本地存档或存储异常，点击重试立即保存'
+          : slotTag !== null
+            ? `点击立即将当前进度保存至${slotTag}`
+            : '立即确认保存本地进度';
+        saveBtn.hidden = false;
+        saveBtn.textContent = normalizedSaveLabel;
+        saveBtn.className = isWarnSave
+          ? 'nc-btn nc-save-pill nc-save-pill--warn'
+          : 'nc-btn nc-save-pill';
+        saveBtn.title = saveAccessibleLabel;
+        saveBtn.setAttribute('aria-label', saveAccessibleLabel);
       } else {
         saveBtn.hidden = true;
       }

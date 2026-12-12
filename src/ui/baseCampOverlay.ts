@@ -2078,6 +2078,19 @@ export function mountBaseCampOverlay(
     return ` · 保存于 ${label}`;
   }
 
+  function formatActiveRunDifficultyLabel(difficultyId: string | null | undefined): string | null {
+    if (difficultyId === 'standard') return '常规夜行';
+    if (difficultyId === 'ashen') return '灰烬深夜';
+    if (difficultyId === 'abyssal') return '渊夜试炼';
+    return null;
+  }
+
+  function formatActiveRunPhaseLabel(phase: 'explore' | 'battle' | null | undefined): string | null {
+    if (phase === 'battle') return '战斗中';
+    if (phase === 'explore') return '探索中';
+    return null;
+  }
+
   function formatSaveSlotTooltip(
     slot: SaveSlotSummary,
     isActive: boolean,
@@ -2110,10 +2123,19 @@ export function mountBaseCampOverlay(
     const attempted = safeInt(slot.runsAttempted, 0);
     const completed = safeInt(slot.runsCompleted, 0);
     const best = safeInt(slot.bestFloor, 0);
-    const runPart =
-      slot.hasActiveRun && slot.activeRunFloor !== null
-        ? `局内第 ${safeInt(slot.activeRunFloor, 1)} 层（切换将续玩）· `
-        : '';
+    let runPart = '';
+    if (slot.hasActiveRun && slot.activeRunFloor !== null) {
+      const runSegments: string[] = [`局内第 ${safeInt(slot.activeRunFloor, 1)} 层`];
+      const phaseLabel = formatActiveRunPhaseLabel(slot.activeRunPhase);
+      if (phaseLabel !== null) {
+        runSegments.push(phaseLabel);
+      }
+      const diffLabel = formatActiveRunDifficultyLabel(slot.activeRunDifficultyId);
+      if (diffLabel !== null) {
+        runSegments.push(diffLabel);
+      }
+      runPart = `${runSegments.join(' · ')}（切换将续玩）· `;
+    }
     return `${slotTitle}：${runPart}兽谱 ${pacted}/${total} · 已潜 ${attempted} 局 · 通关 ${completed} 局 · 最高第 ${best} 层${savedAtSuffix}${usageSuffix}${pendingTxnHint}`;
   }
 
@@ -2264,7 +2286,7 @@ export function mountBaseCampOverlay(
         `${SIG_FIELD}${s.metaStatus}${SIG_FIELD}${s.runStatus}` +
         `${SIG_FIELD}${s.pactedSpeciesCount}/${s.totalSpeciesCount}` +
         `${SIG_FIELD}${s.bestFloor}:${s.runsCompleted}:${s.runsAttempted}` +
-        `${SIG_FIELD}${s.activeRunFloor ?? ''}:${s.activeRunPhase ?? ''}:${s.lastSavedAt ?? ''}` +
+        `${SIG_FIELD}${s.activeRunFloor ?? ''}:${s.activeRunPhase ?? ''}:${s.activeRunDifficultyId ?? ''}:${s.lastSavedAt ?? ''}` +
         `${SIG_FIELD}${su !== undefined ? `${su.totalChars}:${su.replayChars}:${su.backupChars}:${su.txnChars}` : ''}`;
     }
 
