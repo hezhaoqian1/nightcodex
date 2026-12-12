@@ -67,7 +67,6 @@ class FakeElement {
   public className = '';
   public disabled = false;
   public type = '';
-  public title = '';
   public tabIndex = -1;
   public isContentEditable = false;
   public parentNode: FakeElement | null = null;
@@ -79,8 +78,11 @@ class FakeElement {
   public textWriteCount = 0;
   public hiddenWriteCount = 0;
   public replaceChildrenCount = 0;
+  public titleWriteCount = 0;
+  public attrWriteCount = 0;
   private _hidden = false;
   private _text = '';
+  private _title = '';
 
   public readonly classList = {
     add: (...tokens: string[]): void => {
@@ -134,13 +136,37 @@ class FakeElement {
     this.children.length = 0;
   }
 
+  public get title(): string {
+    return this._title;
+  }
+
+  public set title(value: string) {
+    this.titleWriteCount += 1;
+    this._title = String(value);
+  }
+
   public resetWriteCounters(): void {
     this.textWriteCount = 0;
     this.hiddenWriteCount = 0;
     this.replaceChildrenCount = 0;
+    this.titleWriteCount = 0;
+    this.attrWriteCount = 0;
     for (const c of this.children) {
       c.resetWriteCounters();
     }
+  }
+
+  public totalSubtreeWrites(): number {
+    let total =
+      this.textWriteCount +
+      this.hiddenWriteCount +
+      this.replaceChildrenCount +
+      this.titleWriteCount +
+      this.attrWriteCount;
+    for (const c of this.children) {
+      total += c.totalSubtreeWrites();
+    }
+    return total;
   }
 
   public get isConnected(): boolean {
@@ -179,6 +205,7 @@ class FakeElement {
   }
 
   public setAttribute(name: string, value: string): void {
+    this.attrWriteCount += 1;
     this.attributes.set(name, value);
     if (name === 'id') this.id = value;
   }
@@ -1450,5 +1477,266 @@ describe('W5 Source Hygiene Guardrails', () => {
     } finally {
       altarModal.destroy();
     }
+  });
+});
+
+// =============================================================================
+// 4. W21: Vault Option Buttons & Leave Button Tooltips, aria-label & Minimal-Mock-DOM Hardening
+// =============================================================================
+
+function assertCleanVaultTooltip(text: string, label: string): void {
+  expect(text.length, `${label} must be non-empty`).toBeGreaterThan(0);
+  expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
+  expect(text, `${label} contains modern slang`).not.toMatch(SLANG_RE);
+  expect(text, `${label} contains English stat abbrev`).not.toMatch(ENG_STAT_RE);
+  expect(text, `${label} contains false Option B HP claim`).not.toMatch(FALSE_OPTION_B_HP_RE);
+  expect(text, `${label} contains Western star`).not.toContain('★');
+  expect(text, `${label} contains control chars`).not.toMatch(/[\u0000-\u001f\u007f]/);
+  expect(text, `${label} leaked undefined`).not.toContain('undefined');
+  expect(text, `${label} leaked NaN`).not.toContain('NaN');
+  expect(text, `${label} leaked Infinity`).not.toContain('Infinity');
+  expect(text, `${label} leaked scientific notation`).not.toMatch(/1e\+\d+/i);
+}
+
+describe('W21: VaultOfferModal option/leave tooltips, aria-labels & minimal-mock-DOM hardening', () => {
+  it('equips both plunder [1] & skim [2] cards and leaveBtn with truthful Chinese title & aria-label, updates dynamically across pools, and keeps 0 steady-frame writes', () => {
+    activeDom = installFakeDom();
+    const modal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+
+    try {
+      const leaveBtn = activeDom.host.findByClass('nc-vault-leave-btn')!;
+      expect(leaveBtn.title.length).toBeGreaterThan(0);
+      expect(leaveBtn.title).toContain('[0]');
+      expect(leaveBtn.title).toContain('[Esc]');
+      expect(leaveBtn.title).toContain('暂离');
+      assertCleanVaultTooltip(leaveBtn.title, 'vault leaveBtn title');
+
+      const leaveAria = leaveBtn.getAttribute('aria-label') ?? '';
+      expect(leaveAria.length).toBeGreaterThan(0);
+      expect(leaveAria).toContain('暂离');
+      assertCleanVaultTooltip(leaveAria, 'vault leaveBtn aria-label');
+
+      modal.update(BASE_VAULT_PROMPT);
+      const plunderBtn = activeDom.host.findByClass('nc-vault-option--plunder')!;
+      const skimBtn = activeDom.host.findByClass('nc-vault-option--skim')!;
+      expect(plunderBtn).not.toBeNull();
+      expect(skimBtn).not.toBeNull();
+
+      // Plunder [1] tooltip & aria-label summarize keybinding, name, upside & downside
+      expect(plunderBtn.title).toContain('[1]');
+      expect(plunderBtn.title).toContain('破印夺珍');
+      expect(plunderBtn.title).toContain('优先启封稀珍遗物');
+      expect(plunderBtn.title).toContain('惊动直距 9 格内');
+      expect(plunderBtn.title).toContain('3 只非首领异兽');
+      expect(plunderBtn.title).toContain('12 → 20');
+      expect(plunderBtn.getAttribute('aria-label')).toBe(plunderBtn.title);
+      assertCleanVaultTooltip(plunderBtn.title, 'plunderBtn danger title');
+
+      // Skim [2] tooltip & aria-label summarize keybinding, name, upside & downside
+      expect(skimBtn.title).toContain('[2]');
+      expect(skimBtn.title).toContain('慎启偏匣');
+      expect(skimBtn.title).toContain('优先取用常品遗物');
+      expect(skimBtn.title).toContain('零敌意增幅');
+      expect(skimBtn.title).toContain('不惊动周边异兽');
+      expect(skimBtn.title).toContain('启封后宝匣即空');
+      expect(skimBtn.getAttribute('aria-label')).toBe(skimBtn.title);
+      assertCleanVaultTooltip(skimBtn.title, 'skimBtn danger title');
+
+      // Steady-frame identical update -> 0 DOM writes across entire subtree (including title & aria-label)
+      activeDom.host.resetWriteCounters();
+      for (let i = 0; i < 6; i += 1) {
+        modal.update({ ...BASE_VAULT_PROMPT });
+      }
+      expect(activeDom.host.totalSubtreeWrites()).toBe(0);
+
+      // Calm & exhausted pool state updates tooltips truthfully
+      modal.update({
+        ...BASE_VAULT_PROMPT,
+        nearbyAlertableCount: 0,
+        floorHostility: 100,
+        plunderHostilityAfter: 100,
+        hasUnownedHighTierRelic: false,
+        hasUnownedCommonRelic: false,
+        plunderFallbackTotalHeal: 42,
+        skimFallbackHeal: 18,
+      });
+      const exhaustedPlunder = activeDom.host.findByClass('nc-vault-option--plunder')!;
+      const exhaustedSkim = activeDom.host.findByClass('nc-vault-option--skim')!;
+      expect(exhaustedPlunder.title).toContain('遗物已尽收');
+      expect(exhaustedPlunder.title).toContain('+42 气血');
+      expect(exhaustedPlunder.title).toContain('近邻无游荡敌兽');
+      expect(exhaustedPlunder.getAttribute('aria-label')).toBe(exhaustedPlunder.title);
+      expect(exhaustedSkim.title).toContain('遗物已尽收');
+      expect(exhaustedSkim.title).toContain('+18 气血');
+      expect(exhaustedSkim.getAttribute('aria-label')).toBe(exhaustedSkim.title);
+      assertCleanVaultTooltip(exhaustedPlunder.title, 'plunderBtn exhausted title');
+      assertCleanVaultTooltip(exhaustedSkim.title, 'skimBtn exhausted title');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives bare minimal mock DOM (missing setAttribute/removeAttribute/classList/replaceChildren/remove/style/blur & undefined global DOM constructors) across mount -> update -> click -> update(null) -> destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareMockEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      title?: string;
+      parentNode: BareMockEl | null;
+      readonly children: BareMockEl[];
+      readonly listeners: Array<{ type: string; listener: (event: unknown) => void }>;
+      appendChild(child: BareMockEl): BareMockEl;
+      removeChild(child: BareMockEl): BareMockEl;
+      addEventListener(type: string, listener: (event: unknown) => void): void;
+      removeEventListener(type: string, listener: (event: unknown) => void): void;
+      click(): void;
+    }
+
+    const createBareEl = (tag: string): BareMockEl => {
+      const el: BareMockEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        parentNode: null,
+        children: [],
+        listeners: [],
+        appendChild(child: BareMockEl): BareMockEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareMockEl): BareMockEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener(type: string, listener: (event: unknown) => void): void {
+          el.listeners.push({ type, listener });
+        },
+        removeEventListener(type: string, listener: (event: unknown) => void): void {
+          const idx = el.listeners.findIndex((e) => e.type === type && e.listener === listener);
+          if (idx >= 0) el.listeners.splice(idx, 1);
+        },
+        click(): void {
+          for (const entry of [...el.listeners]) {
+            if (entry.type === 'click') entry.listener({ target: el });
+          }
+        },
+      };
+      return el;
+    };
+
+    const findAllBare = (root: BareMockEl, pred: (n: BareMockEl) => boolean): BareMockEl[] => {
+      const out: BareMockEl[] = [];
+      const walk = (n: BareMockEl): void => {
+        if (pred(n)) out.push(n);
+        for (const c of n.children) walk(c);
+      };
+      walk(root);
+      return out;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const chosen: string[] = [];
+      const modal = mountVaultOfferModal(host as unknown as HTMLElement, {
+        onChoose: (choice) => chosen.push(choice),
+      });
+
+      expect(() => modal.update(BASE_VAULT_PROMPT)).not.toThrow();
+      expect(() => modal.update({ ...BASE_VAULT_PROMPT })).not.toThrow();
+
+      const plunderBtn = findAllBare(host, (n) =>
+        n.className.includes('nc-vault-option--plunder'),
+      )[0]!;
+      const skimBtn = findAllBare(host, (n) => n.className.includes('nc-vault-option--skim'))[0]!;
+      const leaveBtn = findAllBare(host, (n) => n.className.includes('nc-vault-leave-btn'))[0]!;
+      expect(plunderBtn.title).toContain('[1]');
+      expect(plunderBtn.title).toContain('破印夺珍');
+      expect(skimBtn.title).toContain('[2]');
+      expect(skimBtn.title).toContain('慎启偏匣');
+      expect(leaveBtn.title).toContain('[Esc]');
+
+      // Click all 3 buttons to exercise .blur?.() on bare mock
+      expect(() => plunderBtn.click()).not.toThrow();
+      expect(() => skimBtn.click()).not.toThrow();
+      expect(() => leaveBtn.click()).not.toThrow();
+      expect(chosen).toEqual(['plunder', 'skim', 'leave']);
+
+      const optionsWrap = findAllBare(host, (n) => n.className.includes('nc-vault-options'))[0]!;
+      expect(optionsWrap.children.length).toBe(2);
+      expect(() => modal.update(null)).not.toThrow();
+      expect(optionsWrap.children.length).toBe(0);
+      expect(() => modal.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
+
+  it('enforces W21 static guardrails on src/ui/vaultOfferModal.ts (zero .title.length, zero bare setAttribute/removeAttribute/replaceChildren/remove/blur)', () => {
+    const src = readWorkspaceFile('src/ui/vaultOfferModal.ts');
+    expect(src).not.toContain('.title.length');
+    expect(findForbiddenTerm(src)).toBeNull();
+    expect(src).not.toMatch(SLANG_RE);
+    expect(src).not.toMatch(FALSE_OPTION_B_HP_RE);
+    expect(src).not.toContain('★');
+    expect(src.match(/\.setAttribute\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeSetAttr\b/);
+    expect(src.match(/\.removeAttribute\s*\(/g) ?? []).toHaveLength(0);
+    expect(src.match(/\.replaceChildren\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeClearChildren\b/);
+    expect(src.match(/(?<!classList)\.remove\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeRemoveNode\b/);
+    expect(src).not.toMatch(/\.blur\s*\(/);
   });
 });

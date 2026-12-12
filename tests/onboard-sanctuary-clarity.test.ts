@@ -121,6 +121,7 @@ class FakeElement {
   private _hidden = false;
   private _disabled = false;
   private _textContent = '';
+  private _title = '';
   public readonly style: Record<string, string>;
   private readonly docState: DocState;
 
@@ -186,6 +187,15 @@ class FakeElement {
   public set disabled(val: boolean) {
     this.writeCount += 1;
     this._disabled = Boolean(val);
+  }
+
+  public get title(): string {
+    return this._title;
+  }
+
+  public set title(val: string) {
+    this.writeCount += 1;
+    this._title = String(val);
   }
 
   public get textContent(): string {
@@ -1276,5 +1286,274 @@ describe('W3-5: styles.css redline audit, .nc-sanctuary-advice styling & r13/r22
       /\.nc-sanctuary-card:hover,\s*\.nc-sanctuary-card:focus-visible\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(cardHoverFocus.length).toBeGreaterThan(0);
     expect(cardHoverFocus).not.toMatch(/outline\s*:\s*none/);
+  });
+});
+
+// =============================================================================
+// 6. W21: Choice Cards & Leave Button Tooltips, aria-label & Minimal-Mock-DOM Hardening
+// =============================================================================
+
+describe('W21: SanctuaryModal card/leave tooltips, aria-labels & minimal-mock-DOM hardening', () => {
+  it('equips both kindle [1] & meditate [2] cards and leaveBtn with truthful Chinese title & aria-label, updates dynamically, and keeps 0 steady-frame writes', () => {
+    activeDom = installFakeDom();
+    const modal = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+
+    try {
+      const leaveBtn = activeDom.host.findByClass('nc-sanctuary-leave-btn')!;
+      expect(leaveBtn.title.length).toBeGreaterThan(0);
+      expect(leaveBtn.title).toContain('[0]');
+      expect(leaveBtn.title).toContain('[Esc]');
+      expect(leaveBtn.title).toContain('暂留');
+      expect(leaveBtn.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      assertCleanSanctuaryCopy(leaveBtn.title, 'sanctuary leaveBtn title');
+
+      const leaveAria = leaveBtn.getAttribute('aria-label') ?? '';
+      expect(leaveAria.length).toBeGreaterThan(0);
+      expect(leaveAria).toContain('暂留');
+      expect(leaveAria).not.toMatch(/[\u0000-\u001f\u007f]/);
+      assertCleanSanctuaryCopy(leaveAria, 'sanctuary leaveBtn aria-label');
+
+      const basePrompt = makePrompt({
+        floorHostility: 16,
+        faintedCount: 1,
+        livingCount: 2,
+        kindleLivingHealPct: 45,
+        kindleRevivePct: 35,
+        kindleHostilityDelta: 10,
+        kindleTotalHeal: 72,
+        meditateHostilityRelief: 15,
+        meditateActualHostilityDelta: -15,
+        meditateLivingHealPct: 15,
+        meditateTotalHeal: 24,
+        meditateChargeGain: 1,
+      });
+      modal.update(basePrompt);
+
+      const kindleCard = activeDom.host.findByClass('nc-sanctuary-card--kindle')!;
+      const meditateCard = activeDom.host.findByClass('nc-sanctuary-card--meditate')!;
+      expect(kindleCard).not.toBeNull();
+      expect(meditateCard).not.toBeNull();
+
+      // Kindle card title & aria-label summarize [1], name, upside & downside cleanly
+      expect(kindleCard.title).toContain('[1]');
+      expect(kindleCard.title).toContain('燃灯疗伤');
+      expect(kindleCard.title).toContain('45%');
+      expect(kindleCard.title).toContain('35%');
+      expect(kindleCard.title).toContain('+72');
+      expect(kindleCard.title).toContain('+10');
+      expect(kindleCard.title).toContain('16 → 26');
+      expect(kindleCard.title).toContain('熄灭');
+      expect(kindleCard.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      expect(kindleCard.getAttribute('aria-label')).toBe(kindleCard.title);
+      assertCleanSanctuaryCopy(kindleCard.title, 'kindleCard title');
+
+      // Meditate card title & aria-label summarize [2], name, upside & downside cleanly
+      expect(meditateCard.title).toContain('[2]');
+      expect(meditateCard.title).toContain('敛息镇魂');
+      expect(meditateCard.title).toContain('-15');
+      expect(meditateCard.title).toContain('16 → 1');
+      expect(meditateCard.title).toContain('15%');
+      expect(meditateCard.title).toContain('+24');
+      expect(meditateCard.title).toContain('充能 +1');
+      expect(meditateCard.title).toContain('不复苏倒地夜兽');
+      expect(meditateCard.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      expect(meditateCard.getAttribute('aria-label')).toBe(meditateCard.title);
+      assertCleanSanctuaryCopy(meditateCard.title, 'meditateCard title');
+
+      // Steady-frame identical update -> 0 DOM writes across entire subtree (including title & aria-label)
+      activeDom.host.resetSubtreeWrites();
+      for (let i = 0; i < 6; i += 1) {
+        modal.update({ ...basePrompt });
+      }
+      expect(activeDom.host.totalSubtreeWrites()).toBe(0);
+
+      // State transition updates card tooltips truthfully
+      modal.update(
+        makePrompt({
+          floorHostility: 0,
+          faintedCount: 0,
+          livingCount: 3,
+          kindleTotalHeal: 0,
+          meditateActualHostilityDelta: 0,
+          meditateTotalHeal: 0,
+        }),
+      );
+      const calmKindle = activeDom.host.findByClass('nc-sanctuary-card--kindle')!;
+      const calmMeditate = activeDom.host.findByClass('nc-sanctuary-card--meditate')!;
+      expect(calmKindle.title).toContain('当前全队已满血');
+      expect(calmMeditate.title).toContain('本层敌意已为 0');
+      expect(calmMeditate.title).toContain('回血幅度低于燃灯疗伤');
+      expect(calmKindle.getAttribute('aria-label')).toBe(calmKindle.title);
+      expect(calmMeditate.getAttribute('aria-label')).toBe(calmMeditate.title);
+      assertCleanSanctuaryCopy(calmKindle.title, 'calm kindleCard title');
+      assertCleanSanctuaryCopy(calmMeditate.title, 'calm meditateCard title');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives bare minimal mock DOM (missing setAttribute/removeAttribute/classList/replaceChildren/remove/style/blur & undefined global DOM constructors) across mount -> update -> click -> update(null) -> destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareMockEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      title?: string;
+      parentNode: BareMockEl | null;
+      readonly children: BareMockEl[];
+      readonly listeners: Array<{ type: string; listener: (event: unknown) => void }>;
+      appendChild(child: BareMockEl): BareMockEl;
+      removeChild(child: BareMockEl): BareMockEl;
+      addEventListener(type: string, listener: (event: unknown) => void): void;
+      removeEventListener(type: string, listener: (event: unknown) => void): void;
+      click(): void;
+    }
+
+    const createBareEl = (tag: string): BareMockEl => {
+      const el: BareMockEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        parentNode: null,
+        children: [],
+        listeners: [],
+        appendChild(child: BareMockEl): BareMockEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareMockEl): BareMockEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener(type: string, listener: (event: unknown) => void): void {
+          el.listeners.push({ type, listener });
+        },
+        removeEventListener(type: string, listener: (event: unknown) => void): void {
+          const idx = el.listeners.findIndex((e) => e.type === type && e.listener === listener);
+          if (idx >= 0) el.listeners.splice(idx, 1);
+        },
+        click(): void {
+          for (const entry of [...el.listeners]) {
+            if (entry.type === 'click') entry.listener({ target: el });
+          }
+        },
+      };
+      return el;
+    };
+
+    const findAllBare = (root: BareMockEl, pred: (n: BareMockEl) => boolean): BareMockEl[] => {
+      const out: BareMockEl[] = [];
+      const walk = (n: BareMockEl): void => {
+        if (pred(n)) out.push(n);
+        for (const c of n.children) walk(c);
+      };
+      walk(root);
+      return out;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const chosen: string[] = [];
+      const modal = mountSanctuaryModal(host as unknown as HTMLElement, {
+        onChoose: (choice) => chosen.push(choice),
+      });
+
+      const prompt = makePrompt();
+      expect(() => modal.update(prompt)).not.toThrow();
+      expect(() => modal.update({ ...prompt })).not.toThrow();
+
+      const kindleBtn = findAllBare(host, (n) => n.className.includes('nc-sanctuary-card--kindle'))[0]!;
+      const meditateBtn = findAllBare(host, (n) =>
+        n.className.includes('nc-sanctuary-card--meditate'),
+      )[0]!;
+      const leaveBtn = findAllBare(host, (n) => n.className.includes('nc-sanctuary-leave-btn'))[0]!;
+      expect(kindleBtn.title).toContain('[1]');
+      expect(kindleBtn.title).toContain('燃灯疗伤');
+      expect(meditateBtn.title).toContain('[2]');
+      expect(meditateBtn.title).toContain('敛息镇魂');
+      expect(leaveBtn.title).toContain('[Esc]');
+
+      // Click all 3 buttons to exercise .blur?.() on bare mock
+      expect(() => kindleBtn.click()).not.toThrow();
+      expect(() => meditateBtn.click()).not.toThrow();
+      expect(() => leaveBtn.click()).not.toThrow();
+      expect(chosen).toEqual(['kindle', 'meditate', 'leave']);
+
+      const cardsRow = findAllBare(host, (n) => n.className.includes('nc-sanctuary-cards'))[0]!;
+      expect(cardsRow.children.length).toBe(2);
+      expect(() => modal.update(null)).not.toThrow();
+      expect(cardsRow.children.length).toBe(0);
+      expect(() => modal.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
+
+  it('enforces W21 static guardrails on src/ui/sanctuaryModal.ts (zero .title.length, zero bare setAttribute/removeAttribute/replaceChildren/remove/blur)', () => {
+    const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/sanctuaryModal.ts'), 'utf8');
+    expect(src).not.toContain('.title.length');
+    expect(findForbiddenTerm(src)).toBeNull();
+    expect(src).not.toMatch(MODERN_SLANG_RE);
+    expect(src).not.toMatch(FALSE_HP_PACT_RE);
+    expect(src).not.toContain('★');
+    expect(src.match(/\.setAttribute\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeSetAttr\b/);
+    expect(src.match(/\.removeAttribute\s*\(/g) ?? []).toHaveLength(0);
+    expect(src.match(/\.replaceChildren\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeClearChildren\b/);
+    expect(src.match(/(?<!classList)\.remove\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeRemoveNode\b/);
+    expect(src).not.toMatch(/\.blur\s*\(/);
   });
 });
