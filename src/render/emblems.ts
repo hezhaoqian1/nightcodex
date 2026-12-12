@@ -652,20 +652,23 @@ function drawCachedEmblem<T extends string>(
   const lodTier =
     size < 8 ? 0 : size < 12 ? 1 : size <= 16 ? 2 : size * 0.42 < 7.8 ? 3 : size < 24 ? 4 : 5;
   const rawBucketSize = Math.max(0.5, sizeBucket * 0.5);
+  // Clamp boundary-crossing buckets to exact binary quarter-pixel values inside their lodTier so
+  // |renderSize - size| <= 0.25 for all size >= 0.25 while keeping all half/integer sizes exact.
   const renderSize =
     lodTier === 0
-      ? Math.min(7.5, rawBucketSize)
+      ? Math.min(7.75, rawBucketSize)
       : lodTier === 1
-        ? Math.min(11.5, Math.max(8, rawBucketSize))
+        ? Math.min(11.75, Math.max(8, rawBucketSize))
         : lodTier === 2
           ? Math.min(16, Math.max(12, rawBucketSize))
           : lodTier === 3
-            ? Math.min(18.5, Math.max(16.5, rawBucketSize))
+            ? Math.min(18.5, Math.max(16.25, rawBucketSize))
             : lodTier === 4
-              ? Math.min(23.5, Math.max(19, rawBucketSize))
+              ? Math.min(23.75, Math.max(18.75, rawBucketSize))
               : Math.max(24, rawBucketSize);
-  const lwBucket = Math.round(lw * 10);
-  const renderLw = Math.max(0.1, lwBucket / 10);
+  const renderSizeKey = Math.round(renderSize * 4);
+  const renderLwKey = Math.max(1, Math.round(lw * 10));
+  const renderLw = renderLwKey / 10;
 
   const pad = Math.ceil(renderLw * 1.35 + Math.max(2, renderSize * 0.16));
   const halfBox = Math.ceil(renderSize * 0.5) + pad;
@@ -688,7 +691,7 @@ function drawCachedEmblem<T extends string>(
   }
 
   const styleMode = monochrome ? 1 : hasCustomColor ? 2 : 0;
-  const key = `${kind}|${id}|${sizeBucket}|${lodTier}|${primary}|${styleMode}|${lwBucket}|${scaleFactor}`;
+  const key = `${kind}|${id}|${renderSizeKey}|${lodTier}|${primary}|${styleMode}|${renderLwKey}|${scaleFactor}`;
 
   const cached = EMBLEM_BITMAP_CACHE.get(key);
   if (cached !== undefined) {

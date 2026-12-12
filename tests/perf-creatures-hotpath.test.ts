@@ -714,7 +714,7 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     }
     const dirtyDigest = dirtyRec.digest();
 
-    const GOLDEN_MATRIX_DIGEST = '408d38fdc637a419403da0d1';
+    const GOLDEN_MATRIX_DIGEST = 'b7a43a28a88a1b5fa8c4d5a2';
     const GOLDEN_ALL_SPECIES_DIGEST = '0deaa8bdd1116ffa2f295988';
     const GOLDEN_ATOP_DIGEST = '3980f2e0dedc2f35311b3555:fbcde5225269620dbd2982cc';
     const GOLDEN_DIRTY_STATE_DIGEST = '22f0bf0bf347c5f3b43808b1';
