@@ -25,6 +25,7 @@ import {
   formatSaveHealthDiagnosticText,
   getActiveSaveSlot,
   getSlotStorageKeys,
+  inspectSaveSlotsWithUsage,
   isValidSaveSlotId,
   listSaveSlots,
   measureSaveSlotStorageUsage,
@@ -2641,6 +2642,74 @@ describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
         content: hostileContent as ContentPack,
       });
       expect(hostileReport.slots).toHaveLength(3);
+    });
+
+    it('[Stage 9.1] inspectSaveSlotsWithUsage performs <= 19 getItem calls (0 set/remove), maintains atomic activeSlotId snapshot, and fails closed on null/throwing storage or hostile options.content', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const meta0 = buildMetaWithStats({
+        pactedIds: ['echo_eave'],
+        bestFloor: 2,
+        runsCompleted: 1,
+        runsAttempted: 1,
+      });
+      expect(saveMetaProgress(meta0, slot0, () => 1796500000000).ok).toBe(true);
+      storage.store.set(ACTIVE_SAVE_SLOT_KEY, '0');
+
+      storage.resetCounters();
+      const snapshot = inspectSaveSlotsWithUsage(storage, { content: CONTENT_PACK });
+      expect(snapshot.slots).toHaveLength(3);
+      expect(snapshot.usage.available).toBe(true);
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+      expect(storage.getCalls).toBeGreaterThan(0);
+      expect(storage.getCalls).toBeLessThanOrEqual(19);
+
+      // Atomic activeSlotId snapshot under simulated cross-tab mutation mid-call
+      let activeKeyReads = 0;
+      const driftingStorage: StorageLike = {
+        getItem(key: string): string | null {
+          if (key === ACTIVE_SAVE_SLOT_KEY) {
+            activeKeyReads += 1;
+            return activeKeyReads === 1 ? '0' : '2';
+          }
+          return storage.getItem(key);
+        },
+        setItem(key: string, value: string): void {
+          storage.setItem(key, value);
+        },
+        removeItem(key: string): void {
+          storage.removeItem(key);
+        },
+      };
+      const atomicSnap = inspectSaveSlotsWithUsage(driftingStorage, { content: CONTENT_PACK });
+      expect(activeKeyReads).toBe(1);
+      expect(atomicSnap.usage.available).toBe(true);
+      expect(atomicSnap.usage.activeSlotId).toBe(0);
+      expect(atomicSnap.slots.filter((s) => s.isActive).map((s) => s.slotId)).toEqual([0]);
+
+      // Fails closed on null or throwing storage
+      const nullSnapshot = inspectSaveSlotsWithUsage(null, { content: CONTENT_PACK });
+      expect(nullSnapshot.usage.available).toBe(false);
+      expect(nullSnapshot.slots[0]?.status).toBe('storage_unavailable');
+
+      storage.throwOnGet = true;
+      const throwSnapshot = inspectSaveSlotsWithUsage(storage, { content: CONTENT_PACK });
+      storage.throwOnGet = false;
+      expect(throwSnapshot.usage.available).toBe(false);
+      expect(throwSnapshot.slots[0]?.status).toBe('storage_unavailable');
+
+      // Hostile content options fails closed gracefully
+      const hostileContent = Object.defineProperty({}, 'species', {
+        get() {
+          throw new Error('HostileInspectContent');
+        },
+        enumerable: true,
+      });
+      const hostileSnapshot = inspectSaveSlotsWithUsage(storage, {
+        content: hostileContent as ContentPack,
+      });
+      expect(hostileSnapshot.slots).toHaveLength(3);
     });
   });
 });

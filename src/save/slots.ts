@@ -107,6 +107,11 @@ export interface SaveStorageUsageReport {
   readonly totalKeyCount: number;
 }
 
+export interface SaveSlotsWithUsageSnapshot {
+  readonly slots: readonly SaveSlotSummary[];
+  readonly usage: SaveStorageUsageReport;
+}
+
 export interface SaveSlotHealthDiagnostic {
   readonly slotId: SaveSlotId;
   readonly isActive: boolean;
@@ -1351,6 +1356,41 @@ function createSinglePassReadOnlyStorageProxy(target: StorageLike): StorageLike 
       throw new Error('Read-only diagnostic storage proxy');
     },
   };
+}
+
+/**
+ * Strictly read-only single-pass diagnostic snapshot combining save slot summaries (`listSaveSlots`)
+ * and storage usage footprint (`measureSaveSlotStorageUsage`) in <= 19 `getItem` calls total
+ * (0 writes/deletes), guaranteeing atomic consistency between activeSlotId / isActive and
+ * failing closed cleanly on null/throwing storage or hostile options.content.
+ */
+export function inspectSaveSlotsWithUsage(
+  storage?: StorageLike | null,
+  options?: ListSaveSlotsOptions,
+): SaveSlotsWithUsageSnapshot {
+  const unavailable = (): SaveSlotsWithUsageSnapshot => ({
+    slots: listSaveSlots(null, options),
+    usage: measureSaveSlotStorageUsage(null),
+  });
+
+  try {
+    const target = resolveStorage(storage);
+    if (target === null) {
+      return unavailable();
+    }
+    const snapshotStorage = createSinglePassReadOnlyStorageProxy(target);
+    const usage = measureSaveSlotStorageUsage(snapshotStorage);
+    if (!usage.available) {
+      return unavailable();
+    }
+    const slots = listSaveSlots(snapshotStorage, options);
+    if (slots.some((s) => s.status === 'storage_unavailable')) {
+      return unavailable();
+    }
+    return { slots, usage };
+  } catch {
+    return unavailable();
+  }
 }
 
 /**

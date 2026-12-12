@@ -145,6 +145,7 @@ import {
   deleteSaveSlot,
   formatSaveHealthDiagnosticText,
   getActiveSaveSlot,
+  inspectSaveSlotsWithUsage,
   isValidSaveSlotId,
   listSaveSlots,
   measureSaveSlotStorageUsage,
@@ -10772,11 +10773,17 @@ export class ExploreScene extends Phaser.Scene {
       liveView as BaseCampView & { readonly chronicle?: MetaChronicleSummary }
     ).chronicle;
     const rawStorage = !this.isIsolatedBootMode ? resolveDefaultStorage() : null;
-    if (rawStorage !== null && this.cachedBaseCampSaveSlots === null) {
-      this.cachedBaseCampSaveSlots = listSaveSlots(rawStorage, { content: CONTENT_PACK });
-    }
-    if (rawStorage !== null && this.cachedBaseCampStorageUsage === null) {
-      this.cachedBaseCampStorageUsage = measureSaveSlotStorageUsage(rawStorage);
+    if (rawStorage !== null && this.cachedBaseCampSaveSlots === null && this.cachedBaseCampStorageUsage === null) {
+      const snapshot = inspectSaveSlotsWithUsage(rawStorage, { content: CONTENT_PACK });
+      this.cachedBaseCampSaveSlots = snapshot.slots;
+      this.cachedBaseCampStorageUsage = snapshot.usage;
+    } else {
+      if (rawStorage !== null && this.cachedBaseCampSaveSlots === null) {
+        this.cachedBaseCampSaveSlots = listSaveSlots(rawStorage, { content: CONTENT_PACK });
+      }
+      if (rawStorage !== null && this.cachedBaseCampStorageUsage === null) {
+        this.cachedBaseCampStorageUsage = measureSaveSlotStorageUsage(rawStorage);
+      }
     }
     const saveSlotFields: {
       readonly saveSlots?: readonly SaveSlotSummary[];

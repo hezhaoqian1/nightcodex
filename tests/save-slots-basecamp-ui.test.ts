@@ -1353,6 +1353,131 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     ctrl.destroy();
   });
 
+  it('[Stage 9.1] BaseCampOverlay tooltip renders 含影备 when backupChars > 0, 含待恢复结算日志 when txnChars > 0, and ExploreScene populates both caches in <= 19 reads', () => {
+    activeEnv = installHeadlessEnv();
+    const ctrl = mountBaseCampOverlay(activeEnv.root as unknown as HTMLElement, {
+      onSwitchSaveSlot: vi.fn(),
+      onCopySaveSlot: vi.fn(),
+      onDeleteSaveSlot: vi.fn(),
+    });
+
+    const slots: readonly SaveSlotSummary[] = [
+      makeSlotSummary(0, {
+        isActive: true,
+        status: 'ok',
+        hasMeta: true,
+        metaStatus: 'ok',
+        pactedSpeciesCount: 4,
+      }),
+      makeSlotSummary(1, {
+        isActive: false,
+        status: 'ok',
+        hasMeta: true,
+        metaStatus: 'ok',
+        pactedSpeciesCount: 2,
+      }),
+      makeSlotSummary(2, {
+        isActive: false,
+        status: 'ok',
+        hasMeta: true,
+        metaStatus: 'ok',
+        pactedSpeciesCount: 1,
+      }),
+    ];
+    const usageWithExtras: SaveStorageUsageReport = {
+      available: true,
+      activeSlotId: 0,
+      activeSlotKeyChars: 1,
+      totalChars: 5000,
+      totalKeyCount: 8,
+      slots: [
+        { slotId: 0, metaChars: 1000, runChars: 500, backupChars: 300, txnChars: 0, replayChars: 200, totalChars: 2000, keyCount: 4 },
+        { slotId: 1, metaChars: 1000, runChars: 0, backupChars: 0, txnChars: 400, replayChars: 0, totalChars: 1400, keyCount: 2 },
+        { slotId: 2, metaChars: 800, runChars: 0, backupChars: 200, txnChars: 100, replayChars: 0, totalChars: 1100, keyCount: 2 },
+      ],
+    };
+
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: slots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: usageWithExtras,
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+
+    const section = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots'))!;
+    const switchBtns = section.findAll((el) => el.dataset.saveSlotAction === 'switch');
+    expect(switchBtns[0]!.title).toContain('含回放');
+    expect(switchBtns[0]!.title).toContain('含影备');
+    expect(switchBtns[1]!.title).toContain('含待恢复结算日志');
+    expect(switchBtns[2]!.title).toContain('含影备');
+    expect(switchBtns[2]!.title).toContain('含待恢复结算日志');
+
+    // Signature invalidates when backupChars/txnChars flips even with identical totalChars/replayChars
+    const usageWithSameTotalNoTxn: SaveStorageUsageReport = {
+      ...usageWithExtras,
+      slots: [
+        usageWithExtras.slots[0]!,
+        { slotId: 1, metaChars: 1400, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 1400, keyCount: 2 },
+        usageWithExtras.slots[2]!,
+      ],
+    };
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: slots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: usageWithSameTotalNoTxn,
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const updatedSwitchBtns = section.findAll((el) => el.dataset.saveSlotAction === 'switch');
+    expect(updatedSwitchBtns[1]!.title).not.toContain('含待恢复结算日志');
+
+    ctrl.destroy();
+
+    // ExploreScene buildCurrentBaseCampView single-pass cache population with <= 19 real getItem reads
+    activeEnv.storage.store.clear();
+    const meta0 = createDefaultMetaProgress(CONTENT_PACK);
+    expect(saveMetaProgress(meta0, activeEnv.storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+    activeEnv.storage.store.set(ACTIVE_SAVE_SLOT_KEY, '0');
+
+    const scene = makeSceneHarness(activeEnv);
+    try {
+      const priv = scene as unknown as {
+        activeSaveSlotId: SaveSlotId;
+        persistRun: boolean;
+        persistMeta: boolean;
+        isPreview: boolean;
+        isIsolatedBootMode: boolean;
+        baseCampOpen: boolean;
+        reloadActiveSaveSlotFromStorage: (opts?: { stayInBaseCampWhenFresh?: boolean }) => void;
+        cachedBaseCampSaveSlots: readonly SaveSlotSummary[] | null;
+        cachedBaseCampStorageUsage: SaveStorageUsageReport | null;
+        buildCurrentBaseCampView: () => BaseCampView;
+      };
+      priv.activeSaveSlotId = 0;
+      priv.persistRun = true;
+      priv.persistMeta = true;
+      priv.isPreview = false;
+      priv.isIsolatedBootMode = false;
+      priv.cachedBaseCampSaveSlots = null;
+      priv.cachedBaseCampStorageUsage = null;
+
+      const getItemSpy = vi.spyOn(activeEnv.storage, 'getItem');
+      const view = priv.buildCurrentBaseCampView();
+      expect(priv.cachedBaseCampSaveSlots).not.toBeNull();
+      expect(priv.cachedBaseCampStorageUsage).not.toBeNull();
+      expect(getItemSpy.mock.calls.length).toBeGreaterThan(0);
+      expect(getItemSpy.mock.calls.length).toBeLessThanOrEqual(19);
+      getItemSpy.mockRestore();
+      expect(view.saveSlots).toBeDefined();
+      expect(view.saveStorageUsage).toBeDefined();
+    } finally {
+      scene.dispose();
+    }
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

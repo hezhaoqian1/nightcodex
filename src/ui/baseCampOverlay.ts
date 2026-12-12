@@ -2022,8 +2022,19 @@ export function mountBaseCampOverlay(
       return '';
     }
     const totalLabel = formatSaveStorageChars(slotUsage.totalChars);
+    const items: string[] = [];
     if (Number.isFinite(slotUsage.replayChars) && slotUsage.replayChars > 0) {
-      return ` · 占用 ${totalLabel}（含回放 ${formatSaveStorageChars(slotUsage.replayChars)} · 支持跨刷新续录）`;
+      items.push(`含回放 ${formatSaveStorageChars(slotUsage.replayChars)} · 支持跨刷新续录`);
+    }
+    if (Number.isFinite(slotUsage.backupChars) && slotUsage.backupChars > 0) {
+      items.push('含影备');
+    }
+    if (Number.isFinite(slotUsage.txnChars) && slotUsage.txnChars > 0) {
+      items.push('含待恢复结算日志');
+    }
+
+    if (items.length > 0) {
+      return ` · 占用 ${totalLabel}（${items.join(' · ')}）`;
     }
     return ` · 占用 ${totalLabel}`;
   }
@@ -2199,7 +2210,7 @@ export function mountBaseCampOverlay(
         `${SIG_FIELD}${s.pactedSpeciesCount}/${s.totalSpeciesCount}` +
         `${SIG_FIELD}${s.bestFloor}:${s.runsCompleted}:${s.runsAttempted}` +
         `${SIG_FIELD}${s.activeRunFloor ?? ''}:${s.activeRunPhase ?? ''}:${s.lastSavedAt ?? ''}` +
-        `${SIG_FIELD}${su !== undefined ? `${su.totalChars}:${su.replayChars}` : ''}`;
+        `${SIG_FIELD}${su !== undefined ? `${su.totalChars}:${su.replayChars}:${su.backupChars}:${su.txnChars}` : ''}`;
     }
 
     if (sig === lastSaveSlotsSignature) {
