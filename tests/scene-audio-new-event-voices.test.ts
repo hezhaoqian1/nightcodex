@@ -599,6 +599,11 @@ interface SceneInternals {
   currentVm: UiViewModel;
   battleOutroView: BattleView | null;
   runState: RunState | null;
+  reducedMotion: boolean;
+  reducedStimulus: boolean;
+  storedMotionChoice: 'full' | 'reduced' | 'system';
+  osReducedMotion: boolean;
+  syncMotionStimulusMode(): void;
   suppressNextEliteTrialLeaveClick: boolean;
   knownRelicSynergyThresholds: Map<string, number>;
   lastSyncedRelicSynergyRelics: RunState['relics'] | null;
@@ -2501,6 +2506,134 @@ describe('ExploreScene — 6 new event voice wiring hooks', () => {
         mapSetCount,
         `R25-4: 3 relic-array misses must NOT rebuild 120-relic Maps (expected < 30 Map.set calls, got ${mapSetCount})`,
       ).toBeLessThan(30);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R26-1] registers delayed playRelicSynergySfx with scheduleDelayedBossAudio so toggling reducedMotion mid-delay reschedules cleanly instead of permanently dropping the chime', () => {
+    const scene = createBootedScene();
+    try {
+      const ctx = new MockAudioContext(5.0);
+      const realAudio = new NightcodexAudio({
+        createContext: () => ctx.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(realAudio.unlock()).toBe(true);
+      scene.audio.dispose();
+      scene.audio = realAudio;
+      scene.storedMotionChoice = 'full';
+      scene.osReducedMotion = false;
+      scene.syncMotionStimulusMode();
+
+      const synergySpy = vi.spyOn(realAudio, 'playRelicSynergySfx');
+      const base = makeBaseRun(9900, {
+        relicSynergyMode: true,
+        battleRewardMode: false,
+        relics: [makeRelic('relic_echo_bell')],
+      });
+      const vm = makeExploreVm(scene);
+      const baseBattleView = createPreviewViewModelSource('battle').getSnapshot().battle!;
+      const allyUid = baseBattleView.allies[0]!.instanceId;
+      const foeUid = baseBattleView.foes[0]!.instanceId;
+      const foeSpeciesId = baseBattleView.foes[0]!.speciesId;
+
+      // Seed 1 echo relic first
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 1,
+          relics: [makeRelic('relic_echo_bell')],
+          lastEvents: [{ type: 'waited', tick: 1 }],
+        },
+        vm,
+        null,
+      );
+      expect(synergySpy).not.toHaveBeenCalled();
+
+      // Trigger delayed bind_success (440ms) + 2nd echo relic (tier 2)
+      const bindOutroBattle: BattleView = {
+        ...baseBattleView,
+        recentEvents: [
+          {
+            id: 'r26_bind_try_0',
+            kind: 'bind_attempt',
+            sourceId: allyUid,
+            targetId: foeUid,
+            value: null,
+            effectiveness: null,
+            label: '掷契',
+          },
+          {
+            id: 'r26_bind_ok_1',
+            kind: 'bind_success',
+            sourceId: allyUid,
+            targetId: foeUid,
+            value: null,
+            effectiveness: null,
+            label: '结契',
+          },
+        ],
+      };
+      scene.battleOutroView = bindOutroBattle;
+      const oscBeforeInitial = ctx.createdOscillators.length;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 2,
+          phase: 'explore',
+          battle: null,
+          relics: [makeRelic('relic_echo_bell'), makeRelic('relic_night_lantern')],
+          lastEvents: [
+            {
+              type: 'pact_resolved',
+              succeeded: true,
+              speciesId: foeSpeciesId,
+            },
+          ] as unknown as readonly SimEvent[],
+        },
+        vm,
+        bindOutroBattle,
+      );
+
+      expect(synergySpy).toHaveBeenCalledTimes(1);
+      expect(synergySpy.mock.calls[0]).toEqual([{ tier: 2 }, 0.44]);
+      const initialSynergyOscs = ctx.createdOscillators
+        .slice(oscBeforeInitial)
+        .filter((o) => o.startedAt !== null && o.startedAt >= 5.42);
+      expect(
+        initialSynergyOscs.length,
+        'R26-1 setup: initial delayed playRelicSynergySfx must schedule future oscillators around t + 0.44s',
+      ).toBeGreaterThan(0);
+
+      // Mid-delay (t = 5.0s, remaining 0.44s > 20ms): user enables reducedMotion!
+      // setReducedStimulus(true) cancels the future 0.44s voice; ExploreScene MUST reschedule it at <= 0.16s!
+      const oscBeforeToggle = ctx.createdOscillators.length;
+      scene.storedMotionChoice = 'reduced';
+      scene.syncMotionStimulusMode();
+
+      expect(
+        initialSynergyOscs.every((o) => o.disconnectCount > 0),
+        'R26-1: enabling reducedMotion cancels & disconnects the original 0.44s future voice',
+      ).toBe(true);
+      expect(
+        synergySpy,
+        'R26-1: delayed playRelicSynergySfx MUST be rescheduled on reducedMotion toggle instead of permanently lost',
+      ).toHaveBeenCalledTimes(2);
+      const rescheduledCall = synergySpy.mock.calls[1]!;
+      expect(rescheduledCall[0]).toEqual({ tier: 2 });
+      expect(typeof rescheduledCall[1]).toBe('number');
+      expect(rescheduledCall[1]!).toBeGreaterThan(0);
+      expect(rescheduledCall[1]!).toBeLessThanOrEqual(0.16);
+      expect(synergySpy.mock.results[1]?.value).toBe(true);
+
+      const rescheduledOscs = ctx.createdOscillators
+        .slice(oscBeforeToggle)
+        .filter((o) => o.startedAt !== null && o.startedAt <= 5.0 + 0.16 + 0.08 && o.disconnectCount === 0);
+      expect(
+        rescheduledOscs.length,
+        'R26-1: rescheduled calm playRelicSynergySfx must create live oscillators starting <= 0.16s after toggle',
+      ).toBeGreaterThan(0);
     } finally {
       scene.dispose();
     }

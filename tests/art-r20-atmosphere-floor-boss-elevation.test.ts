@@ -1781,3 +1781,569 @@ describe('Stage 7 R20A #5: [M3-2][P1] Small-Dais Corner Non-Inversion, Edge-Hugg
     }
   });
 });
+
+// =============================================================================
+// 5. [D4-1][P1] & [D4-5a] 1F–5F Normal Stonework Bounds, Non-Inversion & 4F Aqueduct Geometry
+// =============================================================================
+
+describe('Stage 7 R20A #6: [D4-1][D4-5a] 1F–5F Normal Stonework Bounds, Center Non-Crossing & 4F Aqueduct Regression', () => {
+  const SMALL_DAIS_LAYOUTS: readonly LayoutSpec[] = [
+    {
+      label: '64x48',
+      width: 64,
+      height: 48,
+      daisCx: 32,
+      daisCy: 24,
+      outerRx: 8,
+      outerRy: 5,
+      innerRx: 6,
+      innerRy: 3.5,
+    },
+    {
+      label: 'tiny-2x2',
+      width: 2,
+      height: 2,
+      daisCx: 1,
+      daisCy: 1,
+      outerRx: 1,
+      outerRy: 1,
+      innerRx: 0.5,
+      innerRy: 0.5,
+    },
+    {
+      label: 'edge-hugging-100x100',
+      width: 100,
+      height: 100,
+      daisCx: 50,
+      daisCy: 50,
+      outerRx: 49,
+      outerRy: 49,
+      innerRx: 35,
+      innerRy: 35,
+    },
+  ];
+
+  it('[D4-1][D4-5a] keeps ALL 1F–5F normal-floor stonework vertices & nodal dots inside [0, width] x [0, height] without crossing (daisCx, daisCy) on 64x48 and tiny-2x2', () => {
+    for (const layout of SMALL_DAIS_LAYOUTS) {
+      for (const floor of ALL_FLOORS) {
+        const pal = getFloorBattleAtmospherePalette(floor);
+        const normalRec = createRecordingCtx();
+        const bossRec = createRecordingCtx();
+        expect(
+          drawFloorBattleDaisAtmosphere(normalRec.ctx, makeParams(layout, { floor, isBoss: false })),
+          `${layout.label} F${floor} normal`,
+        ).toBe(true);
+        expect(
+          drawFloorBattleDaisAtmosphere(bossRec.ctx, makeParams(layout, { floor, isBoss: true })),
+          `${layout.label} F${floor} boss`,
+        ).toBe(true);
+        expect(normalRec.getSaveDepth()).toBe(0);
+        expect(bossRec.getSaveDepth()).toBe(0);
+        expect(normalRec.getNonFiniteArgs(), `${layout.label} F${floor} normal finite`).toEqual([]);
+        expect(bossRec.getNonFiniteArgs(), `${layout.label} F${floor} boss finite`).toEqual([]);
+
+        // Check EVERY vertex across ALL normalRec.paints AND ALL bossRec.paints (no slicing!)
+        for (const [modeLabel, rec] of [
+          ['normal', normalRec],
+          ['boss', bossRec],
+        ] as const) {
+          for (let pIdx = 0; pIdx < rec.paints.length; pIdx += 1) {
+            const paint = rec.paints[pIdx]!;
+            for (const pt of paint.pathPoints) {
+              expect(
+                pt.x,
+                `${layout.label} F${floor} ${modeLabel} paint#${pIdx} x=${pt.x.toFixed(4)} >= 0`,
+              ).toBeGreaterThanOrEqual(-1e-9);
+              expect(
+                pt.x,
+                `${layout.label} F${floor} ${modeLabel} paint#${pIdx} x=${pt.x.toFixed(4)} <= ${layout.width}`,
+              ).toBeLessThanOrEqual(layout.width + 1e-9);
+              expect(
+                pt.y,
+                `${layout.label} F${floor} ${modeLabel} paint#${pIdx} y=${pt.y.toFixed(4)} >= 0`,
+              ).toBeGreaterThanOrEqual(-1e-9);
+              expect(
+                pt.y,
+                `${layout.label} F${floor} ${modeLabel} paint#${pIdx} y=${pt.y.toFixed(4)} <= ${layout.height}`,
+              ).toBeLessThanOrEqual(layout.height + 1e-9);
+            }
+          }
+        }
+
+        const cx = layout.daisCx;
+        const cy = layout.daisCy;
+
+        switch (floor) {
+          case 1: {
+            // 1F: 8 radial seams, 4 corner brackets, 4 corner glints + 4 threshold glints stay strictly in their quadrant
+            const seams = normalRec.paints.find(
+              (p) => p.kind === 'stroke' && p.style === pal.secondaryStroke && p.subpaths.length === 8,
+            );
+            expect(seams, `${layout.label} F1 seams`).toBeDefined();
+            for (const sp of seams!.subpaths) {
+              expect(sp.kind).toBe('poly');
+              if (sp.kind !== 'poly') continue;
+              const sx0 = Math.sign(sp.pts[0]!.x - cx);
+              const sy0 = Math.sign(sp.pts[0]!.y - cy);
+              expect(sx0).not.toBe(0);
+              expect(sy0).not.toBe(0);
+              expect(Math.sign(sp.pts[1]!.x - cx)).toBe(sx0);
+              expect(Math.sign(sp.pts[1]!.y - cy)).toBe(sy0);
+              expect(Math.hypot(sp.pts[1]!.x - cx, sp.pts[1]!.y - cy)).toBeGreaterThan(
+                Math.hypot(sp.pts[0]!.x - cx, sp.pts[0]!.y - cy),
+              );
+            }
+
+            const brackets = normalRec.paints.find(
+              (p) => p.kind === 'stroke' && p.style === pal.accentStroke && p.subpaths.length === 4,
+            );
+            expect(brackets, `${layout.label} F1 brackets`).toBeDefined();
+            for (const sp of brackets!.subpaths) {
+              if (sp.kind !== 'poly') continue;
+              const sx0 = Math.sign(sp.pts[1]!.x - cx);
+              const sy0 = Math.sign(sp.pts[1]!.y - cy);
+              expect(sx0).not.toBe(0);
+              expect(sy0).not.toBe(0);
+              for (const pt of sp.pts) {
+                expect(Math.sign(pt.x - cx), `${layout.label} F1 bracket crossed cx`).toBe(sx0);
+                expect(Math.sign(pt.y - cy), `${layout.label} F1 bracket crossed cy`).toBe(sy0);
+              }
+            }
+
+            const glints = normalRec.paints.filter(
+              (p) => p.kind === 'fill' && p.style === pal.accentGlintFill && p.pathClosed && p.pathPoints.length === 4,
+            );
+            expect(glints.length, `${layout.label} F1 8 glint diamonds`).toBe(8);
+            for (let gIdx = 0; gIdx < glints.length; gIdx += 1) {
+              const g = glints[gIdx]!;
+              const sx0 = Math.sign(g.pathPoints[0]!.x - cx);
+              const sy0 = Math.sign(g.pathPoints[0]!.y - cy);
+              expect(sx0, `${layout.label} F1 glint#${gIdx} center x off-axis`).not.toBe(0);
+              expect(sy0, `${layout.label} F1 glint#${gIdx} center y off-axis`).not.toBe(0);
+              for (const pt of g.pathPoints) {
+                expect(
+                  Math.sign(pt.x - cx),
+                  `${layout.label} F1 glint#${gIdx} vertex (${pt.x.toFixed(3)},${pt.y.toFixed(3)}) crossed daisCx`,
+                ).toBe(sx0);
+                expect(
+                  Math.sign(pt.y - cy),
+                  `${layout.label} F1 glint#${gIdx} vertex (${pt.x.toFixed(3)},${pt.y.toFixed(3)}) crossed daisCy`,
+                ).toBe(sy0);
+              }
+            }
+            break;
+          }
+          case 2: {
+            // 2F: North & South stele bodies, inner hairline frames, epigraph strokes stay strictly on their half-plane
+            const steleFills = normalRec.paints.filter(
+              (p) => p.kind === 'fill' && p.style === pal.inlayFill && p.pathClosed && p.pathPoints.length === 8,
+            );
+            expect(steleFills.length, `${layout.label} F2 2 stele fills`).toBe(2);
+            const expectedDirs = [-1, 1] as const;
+            for (let i = 0; i < 2; i += 1) {
+              const dir = expectedDirs[i]!;
+              for (const pt of steleFills[i]!.pathPoints) {
+                expect(
+                  Math.sign(pt.y - cy),
+                  `${layout.label} F2 stele#${i} body vertex y=${pt.y.toFixed(3)} crossed daisCy=${cy}`,
+                ).toBe(dir);
+              }
+            }
+
+            const innerFrames = normalRec.paints.filter(
+              (p) => p.kind === 'stroke' && p.style === pal.primaryStroke && p.pathClosed && p.pathPoints.length === 4,
+            );
+            expect(innerFrames.length, `${layout.label} F2 2 inner stele frames`).toBe(2);
+            for (let i = 0; i < 2; i += 1) {
+              const pts = innerFrames[i]!.pathPoints;
+              expect(pts[0]!.x).toBeLessThan(pts[1]!.x);
+              expect(pts[0]!.y).toBeLessThan(pts[2]!.y);
+              for (const pt of pts) {
+                expect(Math.sign(pt.y - cy), `${layout.label} F2 inner frame#${i} crossed daisCy`).toBe(expectedDirs[i]!);
+              }
+            }
+
+            const epigraphStrokes = normalRec.paints.filter(
+              (p) => p.kind === 'stroke' && p.style === pal.secondaryStroke && !p.pathClosed && p.subpaths.length === 4,
+            );
+            expect(epigraphStrokes.length, `${layout.label} F2 2 epigraph chisel passes`).toBe(2);
+            for (let i = 0; i < 2; i += 1) {
+              for (const pt of epigraphStrokes[i]!.pathPoints) {
+                expect(
+                  Math.sign(pt.y - cy),
+                  `${layout.label} F2 epigraph#${i} vertex y=${pt.y.toFixed(3)} crossed daisCy=${cy}`,
+                ).toBe(expectedDirs[i]!);
+              }
+            }
+
+            // 4 corner jade-slate pins & 4 mount brackets + 2 mineral veins stay strictly inside their quadrant
+            const cornerPins = normalRec.paints.filter(
+              (p) => p.kind === 'fill' && p.style === pal.accentGlintFill && p.pathClosed && p.pathPoints.length === 4,
+            );
+            expect(cornerPins.length, `${layout.label} F2 4 corner pins`).toBe(4);
+            for (let i = 0; i < cornerPins.length; i += 1) {
+              const pin = cornerPins[i]!;
+              const sx0 = Math.sign(pin.pathPoints[0]!.x - cx);
+              const sy0 = Math.sign(pin.pathPoints[1]!.y - cy);
+              expect(sx0).not.toBe(0);
+              expect(sy0).not.toBe(0);
+              for (const pt of pin.pathPoints) {
+                expect(Math.sign(pt.x - cx), `${layout.label} F2 pin#${i} crossed daisCx`).toBe(sx0);
+                expect(Math.sign(pt.y - cy), `${layout.label} F2 pin#${i} crossed daisCy`).toBe(sy0);
+              }
+            }
+
+            const mountsAndVeins = normalRec.paints.find(
+              (p) => p.kind === 'stroke' && p.style === pal.accentStroke && p.subpaths.length === 6,
+            );
+            expect(mountsAndVeins, `${layout.label} F2 mounts & veins`).toBeDefined();
+            for (let s = 0; s < mountsAndVeins!.subpaths.length; s += 1) {
+              const sp = mountsAndVeins!.subpaths[s]!;
+              if (sp.kind !== 'poly') continue;
+              const sx0 = Math.sign(sp.pts[0]!.x - cx);
+              const sy0 = Math.sign(sp.pts[0]!.y - cy);
+              expect(sx0).not.toBe(0);
+              expect(sy0).not.toBe(0);
+              for (const pt of sp.pts) {
+                expect(Math.sign(pt.x - cx), `${layout.label} F2 mount/vein#${s} crossed daisCx`).toBe(sx0);
+                expect(Math.sign(pt.y - cy), `${layout.label} F2 mount/vein#${s} crossed daisCy`).toBe(sy0);
+              }
+            }
+            break;
+          }
+          case 3: {
+            // 3F: 8 bronze corner subpaths & 4 seal pins stay strictly inside their quadrant; rails non-inverted
+            const frames = normalRec.paints.find(
+              (p) => p.kind === 'stroke' && p.style === pal.secondaryStroke && p.subpaths.length === 8,
+            );
+            expect(frames, `${layout.label} F3 corner frames`).toBeDefined();
+            for (let i = 0; i < 4; i += 1) {
+              const outerSp = frames!.subpaths[i * 2]!;
+              const innerSp = frames!.subpaths[i * 2 + 1]!;
+              if (outerSp.kind !== 'poly' || innerSp.kind !== 'poly') continue;
+              const sx0 = Math.sign(outerSp.pts[1]!.x - cx);
+              const sy0 = Math.sign(outerSp.pts[1]!.y - cy);
+              expect(sx0).not.toBe(0);
+              expect(sy0).not.toBe(0);
+              for (const pt of [...outerSp.pts, ...innerSp.pts]) {
+                expect(Math.sign(pt.x - cx), `${layout.label} F3 corner#${i} crossed daisCx`).toBe(sx0);
+                expect(Math.sign(pt.y - cy), `${layout.label} F3 corner#${i} crossed daisCy`).toBe(sy0);
+              }
+            }
+
+            const sealPins = normalRec.paints.filter(
+              (p) => p.kind === 'fill' && p.style === pal.accentGlintFill && p.pathClosed && p.pathPoints.length === 4,
+            );
+            expect(sealPins.length, `${layout.label} F3 4 seal pins`).toBe(4);
+            for (const pin of sealPins) {
+              const sx0 = Math.sign(pin.pathPoints[0]!.x - cx);
+              const sy0 = Math.sign(pin.pathPoints[0]!.y - cy);
+              expect(sx0).not.toBe(0);
+              expect(sy0).not.toBe(0);
+              for (const pt of pin.pathPoints) {
+                expect(Math.sign(pt.x - cx)).toBe(sx0);
+                expect(Math.sign(pt.y - cy)).toBe(sy0);
+              }
+            }
+
+            const axialStroke = normalRec.paints.find(
+              (p) => p.kind === 'stroke' && p.style === pal.accentStroke && p.subpaths.length === 14,
+            );
+            expect(axialStroke, `${layout.label} F3 axial rails + calibration ticks`).toBeDefined();
+            // Subpaths 0..3: E/W rails (must stay strictly on their side of cx)
+            for (let i = 0; i < 4; i += 1) {
+              const sp = axialStroke!.subpaths[i]!;
+              if (sp.kind !== 'poly') continue;
+              const sx0 = Math.sign(sp.pts[0]!.x - cx);
+              expect(sx0).not.toBe(0);
+              expect(Math.sign(sp.pts[1]!.x - cx)).toBe(sx0);
+            }
+            // Subpaths 4..7: N/S rails (must stay strictly on their side of cy)
+            for (let i = 4; i < 8; i += 1) {
+              const sp = axialStroke!.subpaths[i]!;
+              if (sp.kind !== 'poly') continue;
+              const sy0 = Math.sign(sp.pts[0]!.y - cy);
+              expect(sy0).not.toBe(0);
+              expect(Math.sign(sp.pts[1]!.y - cy)).toBe(sy0);
+            }
+            break;
+          }
+          case 4: {
+            // 4F: North & South culverts, ribs, keystones stay strictly on their side of cy; louvers strictly outward
+            const culvertFills = normalRec.paints.filter(
+              (p) => p.kind === 'fill' && p.style === pal.inlayFill && p.pathClosed && p.pathPoints.length === 4,
+            );
+            expect(culvertFills.length, `${layout.label} F4 2 culvert fills`).toBe(2);
+            const ribStrokes = normalRec.paints.filter(
+              (p) => p.kind === 'stroke' && p.style === pal.secondaryStroke && p.subpaths.length === 8,
+            );
+            expect(ribStrokes.length, `${layout.label} F4 2 sluice rib passes`).toBe(2);
+            const keystones = normalRec.paints.filter(
+              (p) => p.kind === 'fill' && p.style === pal.accentGlintFill && p.pathClosed && p.pathPoints.length === 4,
+            );
+            expect(keystones.length, `${layout.label} F4 2 keystones`).toBe(2);
+
+            const expectedDirs = [-1, 1] as const;
+            for (let i = 0; i < 2; i += 1) {
+              const dir = expectedDirs[i]!;
+              for (const pt of culvertFills[i]!.pathPoints) {
+                expect(
+                  Math.sign(pt.y - cy),
+                  `${layout.label} F4 culvert#${i} vertex y=${pt.y.toFixed(3)} crossed daisCy=${cy}`,
+                ).toBe(dir);
+              }
+              for (const sp of ribStrokes[i]!.subpaths) {
+                if (sp.kind !== 'poly') continue;
+                const sx0 = Math.sign(sp.pts[0]!.x - cx);
+                expect(sx0).not.toBe(0);
+                for (const pt of sp.pts) {
+                  expect(Math.sign(pt.x - cx)).toBe(sx0);
+                  expect(Math.sign(pt.y - cy), `${layout.label} F4 rib#${i} crossed daisCy`).toBe(dir);
+                }
+              }
+              for (const pt of keystones[i]!.pathPoints) {
+                expect(
+                  Math.sign(pt.y - cy),
+                  `${layout.label} F4 keystone#${i} vertex y=${pt.y.toFixed(3)} crossed daisCy=${cy}`,
+                ).toBe(dir);
+              }
+            }
+
+            const louvers = normalRec.paints.find(
+              (p) => p.kind === 'stroke' && p.style === pal.accentStroke && p.subpaths.length === 6,
+            );
+            expect(louvers, `${layout.label} F4 6 drainage louvers`).toBeDefined();
+            for (const sp of louvers!.subpaths) {
+              if (sp.kind !== 'poly') continue;
+              expect(Math.hypot(sp.pts[1]!.x - cx, sp.pts[1]!.y - cy)).toBeGreaterThan(
+                Math.hypot(sp.pts[0]!.x - cx, sp.pts[0]!.y - cy),
+              );
+            }
+            break;
+          }
+          case 5: {
+            // 5F: 4 cardinal tuning ticks strictly outward; 8 nodal dots strictly inside bounds & quadrant
+            const ticks = normalRec.paints.find(
+              (p) => p.kind === 'stroke' && p.style === pal.secondaryStroke && p.subpaths.length === 4,
+            );
+            expect(ticks, `${layout.label} F5 4 cardinal ticks`).toBeDefined();
+            for (const sp of ticks!.subpaths) {
+              if (sp.kind !== 'poly') continue;
+              expect(Math.hypot(sp.pts[1]!.x - cx, sp.pts[1]!.y - cy)).toBeGreaterThan(
+                Math.hypot(sp.pts[0]!.x - cx, sp.pts[0]!.y - cy),
+              );
+            }
+
+            const dots = normalRec.paints.filter(
+              (p) => p.kind === 'fill' && p.style === pal.accentGlintFill && p.subpaths.length === 1,
+            );
+            expect(dots.length, `${layout.label} F5 8 nodal dots`).toBe(8);
+            for (let dIdx = 0; dIdx < dots.length; dIdx += 1) {
+              const sp = dots[dIdx]!.subpaths[0]!;
+              expect(sp.kind).toBe('ellipse');
+              if (sp.kind !== 'ellipse') continue;
+              const sx0 = Math.sign(sp.cx - cx);
+              const sy0 = Math.sign(sp.cy - cy);
+              expect(sx0).not.toBe(0);
+              expect(sy0).not.toBe(0);
+              // Full circle extent [cx - r, cx + r] x [cy - r, cy + r] stays inside [0, width] x [0, height]
+              expect(
+                sp.cx - sp.rx,
+                `${layout.label} F5 dot#${dIdx} left edge >= 0`,
+              ).toBeGreaterThanOrEqual(-1e-9);
+              expect(
+                sp.cx + sp.rx,
+                `${layout.label} F5 dot#${dIdx} right edge <= width`,
+              ).toBeLessThanOrEqual(layout.width + 1e-9);
+              expect(
+                sp.cy - sp.ry,
+                `${layout.label} F5 dot#${dIdx} top edge >= 0`,
+              ).toBeGreaterThanOrEqual(-1e-9);
+              expect(
+                sp.cy + sp.ry,
+                `${layout.label} F5 dot#${dIdx} bottom edge <= height`,
+              ).toBeLessThanOrEqual(layout.height + 1e-9);
+              // Full circle does not cross daisCx or daisCy
+              expect(Math.abs(sp.cx - cx), `${layout.label} F5 dot#${dIdx} clears daisCx`).toBeGreaterThan(sp.rx);
+              expect(Math.abs(sp.cy - cy), `${layout.label} F5 dot#${dIdx} clears daisCy`).toBeGreaterThan(sp.ry);
+            }
+            break;
+          }
+        }
+      }
+    }
+  });
+
+  it('[D4-1] keeps 4F radial drainage louvers strictly outward (zero radial inversion) when innerRy = outerRy * 0.95 triggers the 0.92 clamp', () => {
+    const pal4 = getFloorBattleAtmospherePalette(4);
+    const highInnerRatioCases: ReadonlyArray<{ readonly label: string; readonly params: BattleStageAtmosphereParams }> = [
+      {
+        label: 'innerRy=0.95*outerRy (outerRy=60)',
+        params: makeParams(LAYOUT_1280, {
+          floor: 4,
+          isBoss: false,
+          outerRx: 200,
+          outerRy: 60,
+          innerRx: 160,
+          innerRy: 60 * 0.95,
+        }),
+      },
+      {
+        label: 'innerRy=56/60=0.933*outerRy',
+        params: makeParams(LAYOUT_1280, {
+          floor: 4,
+          isBoss: false,
+          outerRx: 200,
+          outerRy: 60,
+          innerRx: 160,
+          innerRy: 56,
+        }),
+      },
+      {
+        label: 'both innerRx & innerRy = 0.95*outer (clamped to 0.92)',
+        params: makeParams(LAYOUT_1280, {
+          floor: 4,
+          isBoss: false,
+          outerRx: 330,
+          outerRy: 62,
+          innerRx: 330 * 0.95,
+          innerRy: 62 * 0.95,
+        }),
+      },
+      {
+        label: 'innerRx=1.2*outerRx, innerRy=1.2*outerRy (clamped to 0.92)',
+        params: makeParams(LAYOUT_100, {
+          floor: 4,
+          isBoss: false,
+          innerRx: LAYOUT_100.outerRx * 1.2,
+          innerRy: LAYOUT_100.outerRy * 1.2,
+        }),
+      },
+    ];
+
+    for (const tc of highInnerRatioCases) {
+      const rec = createRecordingCtx();
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, tc.params), tc.label).toBe(true);
+      expect(rec.getSaveDepth(), tc.label).toBe(0);
+      expect(rec.getNonFiniteArgs(), tc.label).toEqual([]);
+
+      const louvers = rec.paints.find(
+        (p) => p.kind === 'stroke' && p.style === pal4.accentStroke && p.subpaths.length === 6,
+      );
+      expect(louvers, `${tc.label} must emit 6 drainage louver bars`).toBeDefined();
+
+      const { daisCx: cx, daisCy: cy, outerRx, outerRy } = tc.params;
+      for (let i = 0; i < louvers!.subpaths.length; i += 1) {
+        const sp = louvers!.subpaths[i]!;
+        expect(sp.kind).toBe('poly');
+        if (sp.kind !== 'poly') continue;
+        expect(sp.pts.length).toBe(2);
+        const p0 = sp.pts[0]!;
+        const p1 = sp.pts[1]!;
+
+        const r0 = Math.hypot(p0.x - cx, p0.y - cy);
+        const r1 = Math.hypot(p1.x - cx, p1.y - cy);
+        expect(
+          r1,
+          `${tc.label} louver#${i} must extend strictly outward (r0=${r0.toFixed(4)} < r1=${r1.toFixed(4)})`,
+        ).toBeGreaterThan(r0);
+
+        const nr0 = Math.hypot((p0.x - cx) / outerRx, (p0.y - cy) / outerRy);
+        const nr1 = Math.hypot((p1.x - cx) / outerRx, (p1.y - cy) / outerRy);
+        expect(
+          nr1,
+          `${tc.label} louver#${i} normalized ellipse radius must increase outward`,
+        ).toBeGreaterThan(nr0);
+
+        if (Math.abs(p0.x - cx) > 1e-6) {
+          expect(Math.sign(p1.x - cx)).toBe(Math.sign(p0.x - cx));
+          expect(Math.abs(p1.x - cx), `${tc.label} louver#${i} |dx1| > |dx0|`).toBeGreaterThan(
+            Math.abs(p0.x - cx),
+          );
+        }
+        if (Math.abs(p0.y - cy) > 1e-6) {
+          expect(Math.sign(p1.y - cy)).toBe(Math.sign(p0.y - cy));
+          expect(Math.abs(p1.y - cy), `${tc.label} louver#${i} |dy1| > |dy0|`).toBeGreaterThan(
+            Math.abs(p0.y - cy),
+          );
+        }
+      }
+    }
+  });
+
+  it('[D4-1] keeps 4F central keystone diamond strictly inside troughHalfW and innermost sluice grate ribs across LAYOUT_100, 64x48, tiny-2x2, and desktop viewports', () => {
+    const pal4 = getFloorBattleAtmospherePalette(4);
+    const keystoneLayouts: readonly LayoutSpec[] = [
+      LAYOUT_1280,
+      LAYOUT_1024,
+      LAYOUT_800,
+      LAYOUT_360,
+      LAYOUT_100,
+      ...SMALL_DAIS_LAYOUTS,
+    ];
+
+    for (const layout of keystoneLayouts) {
+      const rec = createRecordingCtx();
+      expect(
+        drawFloorBattleDaisAtmosphere(rec.ctx, makeParams(layout, { floor: 4, isBoss: false })),
+        `${layout.label} F4`,
+      ).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+
+      const culvertFills = rec.paints.filter(
+        (p) => p.kind === 'fill' && p.style === pal4.inlayFill && p.pathClosed && p.pathPoints.length === 4,
+      );
+      const ribStrokes = rec.paints.filter(
+        (p) => p.kind === 'stroke' && p.style === pal4.secondaryStroke && p.subpaths.length === 8,
+      );
+      const keystones = rec.paints.filter(
+        (p) => p.kind === 'fill' && p.style === pal4.accentGlintFill && p.pathClosed && p.pathPoints.length === 4,
+      );
+
+      expect(culvertFills.length, `${layout.label} 2 culverts`).toBe(2);
+      expect(ribStrokes.length, `${layout.label} 2 rib sets`).toBe(2);
+      expect(keystones.length, `${layout.label} 2 keystones`).toBe(2);
+
+      const cx = layout.daisCx;
+      const troughHalfW = layout.outerRx * 0.28;
+
+      for (let i = 0; i < 2; i += 1) {
+        const culvertYs = culvertFills[i]!.pathPoints.map((pt) => pt.y);
+        const tyMin = Math.min(...culvertYs);
+        const tyMax = Math.max(...culvertYs);
+
+        const ribDxs = ribStrokes[i]!.pathPoints.map((pt) => Math.abs(pt.x - cx));
+        const innerMostRibDx = Math.min(...ribDxs);
+
+        const ksPts = keystones[i]!.pathPoints;
+        const keyRx = Math.max(...ksPts.map((pt) => Math.abs(pt.x - cx)));
+        const ksYMin = Math.min(...ksPts.map((pt) => pt.y));
+        const ksYMax = Math.max(...ksPts.map((pt) => pt.y));
+
+        expect(keyRx, `${layout.label} keystone#${i} keyRx > 0`).toBeGreaterThan(0);
+        expect(
+          keyRx,
+          `${layout.label} keystone#${i} keyRx=${keyRx.toFixed(4)} must stay strictly inside troughHalfW=${troughHalfW.toFixed(4)}`,
+        ).toBeLessThan(troughHalfW);
+        expect(
+          keyRx,
+          `${layout.label} keystone#${i} keyRx=${keyRx.toFixed(4)} must respect troughHalfW*0.25=${(troughHalfW * 0.25).toFixed(4)}`,
+        ).toBeLessThanOrEqual(troughHalfW * 0.25 + 1e-9);
+        expect(
+          keyRx,
+          `${layout.label} keystone#${i} keyRx=${keyRx.toFixed(4)} must clear innermost sluice rib dx=${innerMostRibDx.toFixed(4)}`,
+        ).toBeLessThan(innerMostRibDx);
+        expect(ksYMin, `${layout.label} keystone#${i} top stays inside culvert`).toBeGreaterThan(tyMin);
+        expect(ksYMax, `${layout.label} keystone#${i} bottom stays inside culvert`).toBeLessThan(tyMax);
+
+        // Preserve bit-identical standard desktop keystone sizing (1280x720..360x640)
+        if (layout === LAYOUT_1280) {
+          expect(keyRx, '1280x720 keystone keyRx stays bit-identical').toBeCloseTo(62 * 0.12 * 0.42, 6);
+        } else if (layout === LAYOUT_1024 || layout === LAYOUT_800 || layout === LAYOUT_360) {
+          expect(keyRx, `${layout.label} keystone keyRx stays bit-identical`).toBeCloseTo(3.0, 6);
+        }
+      }
+    }
+  });
+});

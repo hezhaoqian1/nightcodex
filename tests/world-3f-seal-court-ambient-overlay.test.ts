@@ -1485,7 +1485,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     }
   });
 
-  it('3. strictly clips to visibleWalkableCells via horizontal run-length merging (0 wall/fog leak), enforces 8-emitter cap, integer dedup, 1.4*tileSize pre-cap off-screen cull, and <= 2 style writes/frame', () => {
+  it('3. strictly clips to visibleWalkableCells via horizontal run-length merging (0 wall/fog leak), enforces 8-emitter cap, integer dedup, exact single-tile reachX/reachY pre-cap off-screen cull, and <= 2 style writes/frame', () => {
     const theme3 = FLOOR_THEMES[3];
     const tileSize = 48;
     const originX = 96;
@@ -1665,11 +1665,18 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     // Saturated 8 focal emitters take priority over non-overlapping player at (1, 5)
     expect(runesByTile.has('1,5')).toBe(false);
 
-    // 3c. Pre-cap off-screen culling with 1.4 * tileSize margin:
-    //     9 off-screen focal tiles placed AHEAD of 2 on-screen non-glowing focal tiles MUST be culled before cap!
+    // 3c. Pre-cap off-screen culling with exact single-tile reachX/reachY bounds (<= 0.5 * tileSize):
+    //     both far off-screen AND 1-tile flush-outside buffer focal tiles placed AHEAD of 2 on-screen focal tiles
+    //     MUST be culled before cap (zero off-screen slot starvation)!
     const vpW = 320;
     const vpH = 240;
     const offAndOnCells: readonly DungeonRenderCell[] = [
+      // 4 flush-outside buffer tiles (just 1 tile outside viewport on all 4 edges)
+      makeCell(-1, 1, { marker: 'altar' }),
+      makeCell(1, -1, { marker: 'elite' }),
+      makeCell(7, 2, { marker: 'vault' }),
+      makeCell(2, 5, { marker: 'sanctuary' }),
+      // 9 far off-screen focal tiles
       makeCell(-5, 1, { marker: 'altar' }),
       makeCell(-6, 2, { marker: 'elite' }),
       makeCell(-7, 3, { marker: 'vault' }),
@@ -1679,7 +1686,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       makeCell(14, 3, { marker: 'sanctuary' }),
       makeCell(2, 10, { marker: 'vault' }),
       makeCell(3, 11, { marker: 'relic' }),
-      // 2 on-screen visible non-glowing focal tiles + on-screen boss/exit AFTER the 9 off-screen tiles
+      // 2 on-screen visible non-glowing focal tiles + on-screen boss/exit AFTER the 13 off-screen tiles
       makeCell(2, 2, { marker: 'altar' }),
       makeCell(4, 2, { marker: 'vault' }),
       makeCell(3, 2, { marker: 'boss' }),

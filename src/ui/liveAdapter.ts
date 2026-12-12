@@ -10277,13 +10277,33 @@ const VAULT_BFS_OFFSETS: readonly (readonly [number, number])[] = [
   [-1, 0],
 ];
 
+const MAX_VAULT_BFS_GRID_CELLS = 65536;
+
+interface VaultNearbyEncounterSummary {
+  readonly alertableCount: number;
+  readonly chasingCount: number;
+  readonly chasingHasBoss: boolean;
+}
+
+const EMPTY_VAULT_NEARBY_SUMMARY: VaultNearbyEncounterSummary = {
+  alertableCount: 0,
+  chasingCount: 0,
+  chasingHasBoss: false,
+};
+
 function countAlertableEncountersNearVault(
   dungeon: RunState['dungeon'],
   origin: { readonly x: number; readonly y: number },
   alertRadius: number,
-): number {
-  if (!isRecord(dungeon) || !isRecord(origin)) {
-    return 0;
+): VaultNearbyEncounterSummary {
+  if (
+    !isRecord(dungeon) ||
+    !isRecord(origin) ||
+    typeof alertRadius !== 'number' ||
+    !Number.isInteger(alertRadius) ||
+    alertRadius < 0
+  ) {
+    return EMPTY_VAULT_NEARBY_SUMMARY;
   }
   const { width, height, tiles, encounters } = dungeon;
   if (
@@ -10291,9 +10311,12 @@ function countAlertableEncountersNearVault(
     !Number.isInteger(height) ||
     width <= 0 ||
     height <= 0 ||
+    width > MAX_VAULT_BFS_GRID_CELLS ||
+    height > MAX_VAULT_BFS_GRID_CELLS ||
+    width * height > MAX_VAULT_BFS_GRID_CELLS ||
     !Array.isArray(tiles) ||
     !Array.isArray(encounters) ||
-    tiles.length < width * height ||
+    tiles.length !== width * height ||
     !Number.isInteger(origin.x) ||
     !Number.isInteger(origin.y) ||
     origin.x < 0 ||
@@ -10301,11 +10324,11 @@ function countAlertableEncountersNearVault(
     origin.y < 0 ||
     origin.y >= height
   ) {
-    return 0;
+    return EMPTY_VAULT_NEARBY_SUMMARY;
   }
   const startIdx = origin.y * width + origin.x;
   if (tiles[startIdx] === undefined || tiles[startIdx] === 'wall') {
-    return 0;
+    return EMPTY_VAULT_NEARBY_SUMMARY;
   }
 
   const maxWalkDistance = alertRadius + 4;
@@ -10321,7 +10344,9 @@ function countAlertableEncountersNearVault(
       ? rawPlayerPos
       : null;
   let walkDistMap: Int32Array | null = null;
-  let count = 0;
+  let alertableCount = 0;
+  let chasingCount = 0;
+  let chasingHasBoss = false;
 
   for (let i = 0; i < encounters.length; i += 1) {
     const enc = encounters[i];
@@ -10329,15 +10354,26 @@ function countAlertableEncountersNearVault(
       !isRecord(enc) ||
       typeof enc.id !== 'string' ||
       enc.resolved !== false ||
-      enc.aiState !== 'idle' ||
-      enc.tier === 'boss' ||
-      (typeof enc.disengageGraceSteps === 'number' &&
-        Number.isInteger(enc.disengageGraceSteps) &&
-        enc.disengageGraceSteps > 0) ||
       !isRecord(enc.pos) ||
       !Number.isInteger(enc.pos.x) ||
       !Number.isInteger(enc.pos.y)
     ) {
+      continue;
+    }
+    const isBoss =
+      enc.tier === 'boss' ||
+      (enc as { readonly isBoss?: unknown }).isBoss === true;
+    if (
+      !isBoss &&
+      typeof enc.disengageGraceSteps === 'number' &&
+      Number.isInteger(enc.disengageGraceSteps) &&
+      enc.disengageGraceSteps > 0
+    ) {
+      continue;
+    }
+    const isIdleAlertCandidate = enc.aiState === 'idle' && enc.tier !== 'boss';
+    const isChasingCandidate = enc.aiState === 'chasing';
+    if (!isIdleAlertCandidate && !isChasingCandidate) {
       continue;
     }
     const ex = enc.pos.x;
@@ -10349,6 +10385,7 @@ function countAlertableEncountersNearVault(
       continue;
     }
     if (
+      isIdleAlertCandidate &&
       playerPos !== null &&
       Math.abs(ex - playerPos.x) + Math.abs(ey - playerPos.y) <= 1
     ) {
@@ -10479,11 +10516,22 @@ function countAlertableEncountersNearVault(
 
     const walkDist = walkDistMap[ey * width + ex] ?? -1;
     if (walkDist >= 0 && walkDist <= maxWalkDistance) {
-      count += 1;
+      if (isIdleAlertCandidate) {
+        alertableCount += 1;
+      } else {
+        chasingCount += 1;
+        if (isBoss) {
+          chasingHasBoss = true;
+        }
+      }
     }
   }
 
-  return count;
+  return {
+    alertableCount,
+    chasingCount,
+    chasingHasBoss,
+  };
 }
 
 function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptView | null {
@@ -10509,9 +10557,12 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
   const plunderHostilityAfter =
     floorHostility >= 100 ? floorHostility : Math.min(100, floorHostility + 8);
   const alertRadius = safeNonNegInt(vault.alertRadius, 0);
-  const nearbyAlertableCount = isRecord(vault.pos)
+  const nearbySummary = isRecord(vault.pos)
     ? countAlertableEncountersNearVault(state.dungeon, vault.pos, alertRadius)
-    : 0;
+    : EMPTY_VAULT_NEARBY_SUMMARY;
+  const nearbyAlertableCount = nearbySummary.alertableCount;
+  const nearbyChasingCount = nearbySummary.chasingCount;
+  const nearbyChasingHasBoss = nearbySummary.chasingHasBoss;
 
   const heldRelicIds = new Set<string>();
   if (Array.isArray(state.relics)) {
@@ -10586,6 +10637,8 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     plunderHostilityAfter,
     alertRadius,
     nearbyAlertableCount,
+    nearbyChasingCount,
+    nearbyChasingHasBoss,
     hasUnownedHighTierRelic,
     hasUnownedUncommonRelic,
     hasUnownedCommonRelic,
@@ -11861,7 +11914,81 @@ function isCodexOnlyPactResolved(
   );
 }
 
-function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): string {
+function condenseRelicClauseForWhisper(clause: string, maxLen: number): string {
+  let s = clause.replace(/\s+/g, '').replace(/[「」]/g, '');
+  if (s.length <= maxLen) {
+    return s;
+  }
+
+  const replacements: ReadonlyArray<readonly [RegExp, string]> = [
+    [/^仅对([金木水火土]行)技能及[金木水火土]行引爆生效、伤害提高/, '$1伤害+'],
+    [/^所有([金木水火土]行)技能[及与][金木水火土]行引爆伤害提高/, '$1伤害+'],
+    [/^((?:蚀渊|刻印|幽鸣|残薪)族)所有技能及[^伤]{1,4}引爆伤害提高/, '$1伤害+'],
+    [/^全队所有技能及状态引爆伤害提高/, '全队伤害+'],
+    [/^(?:幽鸣族)?回声在回合末与换人时结算的余响伤害(?:额外)?(?:放大|提高)/, '回声余响+'],
+    [/^回合末与换阵待发回声余响伤害(?:额外)?(?:放大|提高)/, '回声余响+'],
+    [/^全队承受的敌方攻击与回声伤害提高/, '承伤+'],
+    [/^全队承受的敌方攻击与回声伤害降低/, '承伤-'],
+    [/^(?:每场战斗)?开场为首发(?:主战)?夜兽(?:赋予|提供)(\d+)点[^，,；;。]{0,12}盾/, '开场护盾+$1点'],
+    [/^(?:全队)?(?:每场战斗)?开场额外获得\+?(\d+)点充能/, '开场充能+$1'],
+    [/^(?:[^，,；;。]{0,6})?(?:全队)?最大气血上限提高/, '气血上限+'],
+    [/^(?:全队)?最大气血上限降低/, '气血上限-'],
+    [/^(?:全队)?(?:常规技能)?(?:直接伤害|直伤)降低/, '直伤-'],
+    [/^(?:全队)?结契成功率(?:额外|稳定)?提高/, '结契率+'],
+    [/^(?:全队)?结契成功率(?:骤降|降低)/, '结契率-'],
+    [/^(?:每场战斗)?(?:开场令)?敌方(?:全阵)?(?:开场)?初始敌意(?:骤降|降低)/, '开场敌意-'],
+    [/^(?:一旦开战|每场战斗)?敌方(?:开场)?初始敌意(?:提高|\+)/, '开场敌意+'],
+    [/^(?:擂鼓振气)?每推进一层(?:全队)?额外回复(\d+%)最大气血/, '过层回血+$1'],
+    [/^(?:全队)?(?:每推进一层时的|每层推进时的|过层)休整(?:回血|回复量)(?:骤减|削减)/, '过层回血-'],
+    [/^所有消耗自身气血比例的技能血耗降低/, '自损血耗-'],
+    [/^((?:蚀渊|刻印|幽鸣|残薪)族)每次(?:施加|叠)([^时额]{2})时?额外\+?(\d+)层/, '$1$2+$3层'],
+    [/^((?:蚀渊|刻印|幽鸣|残薪)族)每次落印额外\+?(\d+)层印记/, '$1印记+$2层'],
+    [/^(?:全队)?任意族?夜兽(?:每次)?施加([^时额]{2})时?额外\+?(\d+)层/, '施加$1+$2层'],
+    [/^(?:立刻)?额外施加(\d+)层([^，,；;。]{2})/, '额外$2+$1层'],
+    [/^探索视野([+-]\d+)/, '视野$1'],
+    [/^战斗撤退引起的本层敌意增幅提高(\d+%)/, '撤退敌意+$1'],
+  ];
+
+  for (const [pattern, replacement] of replacements) {
+    const next = s.replace(pattern, replacement);
+    if (next !== s) {
+      s = next;
+      if (s.length <= maxLen) {
+        return s;
+      }
+    }
+  }
+
+  if (s.length > maxLen) {
+    s = s.replace(/(蚀渊|刻印|幽鸣|残薪)族/g, '$1');
+  }
+  if (s.length > maxLen) {
+    s = s
+      .replace(/(?:额外|稳定)提高|额外放大|提高|放大/g, '+')
+      .replace(/骤降|骤减|降低|削减/g, '-');
+  }
+  if (s.length <= maxLen) {
+    return s;
+  }
+
+  const numMatch = /[+-]?\d+(?:\.\d+)?[%点层格倍]?/.exec(s);
+  if (numMatch !== null) {
+    const numIdx = numMatch.index;
+    const numToken = numMatch[0];
+    if (numIdx + numToken.length > maxLen - 1) {
+      const tail = numToken.length >= maxLen ? numToken.slice(0, maxLen) : numToken;
+      const leadBudget = maxLen - tail.length - 1;
+      if (leadBudget >= 2) {
+        return `${s.slice(0, leadBudget)}…${tail}`;
+      }
+      return tail;
+    }
+  }
+
+  return `${s.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+export function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): string {
   if (typeof raw !== 'string') {
     return '';
   }
@@ -11869,31 +11996,119 @@ function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): stri
   if (trimmed.length === 0) {
     return '';
   }
-  const clauses = trimmed
-    .split(/[，,；;。！？]/)
-    .map((part) => part.replace(/（[^）]*）/g, '').trim())
+  const safeMax = Number.isFinite(maxLen) ? Math.max(2, Math.floor(maxLen)) : 24;
+  // Non-overlapping character classes exclude opening parens so unbalanced runs stay O(N).
+  const parenStripped = trimmed
+    .replace(/（[^（）]*）/g, '')
+    .replace(/\([^()]*\)/g, '')
+    .trim();
+  const source =
+    parenStripped.length > 0 && (/\d/.test(parenStripped) || !/\d/.test(trimmed))
+      ? parenStripped
+      : trimmed;
+  const clauses = source
+    .split(/[，,；;。！？：:]/)
+    .map((part) => part.replace(/[（）()]/g, '').trim())
     .filter((part) => part.length > 0);
-  let picked = clauses.find((part) => /[0-9%+\-]/.test(part)) ?? clauses[0] ?? trimmed;
-  if (picked.length > maxLen) {
-    const subParts = picked.split('且').map((p) => p.trim()).filter((p) => p.length > 0);
+  if (clauses.length === 0) {
+    return '';
+  }
+  let picked =
+    clauses.find((part) => /\d/.test(part)) ??
+    clauses.find((part) => /[+%-]/.test(part)) ??
+    clauses[0]!;
+  if (picked.length > safeMax) {
+    const subParts = picked
+      .split('且')
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
     if (subParts.length > 1) {
-      picked = subParts.find((p) => /[0-9%+\-]/.test(p)) ?? subParts[0] ?? picked;
+      picked =
+        subParts.find((p) => /\d/.test(p)) ??
+        subParts.find((p) => /[+%-]/.test(p)) ??
+        subParts[0] ??
+        picked;
     }
   }
-  return picked.length <= maxLen ? picked : `${picked.slice(0, maxLen - 1)}…`;
+  if (picked.length <= safeMax) {
+    return picked;
+  }
+  return condenseRelicClauseForWhisper(picked, safeMax);
 }
 
-function formatRelicUpsideDownsideCue(
+export function formatRelicUpsideDownsideCue(
   relicDef: RelicDef | undefined,
   maxClauseLen = 24,
   compact = false,
+  totalCueBudget?: number,
 ): string {
   if (!isRecord(relicDef)) {
     return '';
   }
+  const sp = compact ? '' : ' ';
+  if (totalCueBudget !== undefined) {
+    if (
+      typeof totalCueBudget !== 'number' ||
+      Number.isNaN(totalCueBudget) ||
+      totalCueBudget < 0
+    ) {
+      return '';
+    }
+    if (Number.isFinite(totalCueBudget)) {
+      const budget = Math.floor(totalCueBudget);
+      const singleOverhead = compact ? 3 : 4;
+      const dualOverhead = compact ? 5 : 7;
+      const singleMax = budget - singleOverhead;
+      const dualInner = budget - dualOverhead;
+      const hasRawUp =
+        typeof relicDef.upsideSummary === 'string' && relicDef.upsideSummary.trim().length > 0;
+      const hasRawDown =
+        typeof relicDef.downsideSummary === 'string' && relicDef.downsideSummary.trim().length > 0;
+
+      if (hasRawUp && hasRawDown && dualInner >= 4) {
+        const half = Math.floor(dualInner / 2);
+        const otherHalf = dualInner - half;
+        let up = summarizeRelicWhisperClause(relicDef.upsideSummary, half);
+        let down = summarizeRelicWhisperClause(relicDef.downsideSummary, otherHalf);
+        if (up.length > 0 && down.length > 0) {
+          if (up.length < half) {
+            down = summarizeRelicWhisperClause(relicDef.downsideSummary, dualInner - up.length);
+          } else if (down.length < otherHalf) {
+            up = summarizeRelicWhisperClause(relicDef.upsideSummary, dualInner - down.length);
+          }
+          return `（▲${sp}${up}；▼${sp}${down}）`;
+        }
+        if (up.length > 0 && singleMax >= 2) {
+          const single = summarizeRelicWhisperClause(relicDef.upsideSummary, singleMax);
+          return single.length > 0 ? `（▲${sp}${single}）` : '';
+        }
+        if (down.length > 0 && singleMax >= 2) {
+          const single = summarizeRelicWhisperClause(relicDef.downsideSummary, singleMax);
+          return single.length > 0 ? `（▼${sp}${single}）` : '';
+        }
+        return '';
+      }
+
+      if (singleMax < 2) {
+        return '';
+      }
+      if (hasRawUp) {
+        const up = summarizeRelicWhisperClause(relicDef.upsideSummary, singleMax);
+        if (up.length > 0) {
+          return `（▲${sp}${up}）`;
+        }
+      }
+      if (hasRawDown) {
+        const down = summarizeRelicWhisperClause(relicDef.downsideSummary, singleMax);
+        if (down.length > 0) {
+          return `（▼${sp}${down}）`;
+        }
+      }
+      return '';
+    }
+  }
   const up = summarizeRelicWhisperClause(relicDef.upsideSummary, maxClauseLen);
   const down = summarizeRelicWhisperClause(relicDef.downsideSummary, maxClauseLen);
-  const sp = compact ? '' : ' ';
   if (up.length > 0 && down.length > 0) {
     return `（▲${sp}${up}；▼${sp}${down}）`;
   }
@@ -12193,24 +12408,38 @@ function resolveEncounterMoveCandidate(
   };
 }
 
+const WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS = 2770;
+
+function estimateWhisperWidthTenths(text: string): number {
+  let widthTenths = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    widthTenths += text.charCodeAt(i) > 0x2e7f ? 122 : 74;
+  }
+  return widthTenths;
+}
+
 function formatSingleEncounterMoveCandidate(
   candidate: ResolvedEncounterMoveCandidate,
   prefix: string,
 ): string {
-  const useCompact = candidate.tierRank < 2 || candidate.displayName.length > 4;
+  const spaced = candidate.isChasing
+    ? Number.isFinite(candidate.dist)
+      ? `${prefix}${candidate.displayName} 追击至 (${candidate.ev.to.x}, ${candidate.ev.to.y}) · 距 ${candidate.dist} 格`
+      : `${prefix}${candidate.displayName} 追击至 (${candidate.ev.to.x}, ${candidate.ev.to.y})`
+    : `${prefix}${candidate.displayName} 游荡至 (${candidate.ev.to.x}, ${candidate.ev.to.y})`;
+  const useCompact =
+    candidate.displayName.length > 4 ||
+    estimateWhisperWidthTenths(spaced) > WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS;
+  if (!useCompact) {
+    return spaced;
+  }
   if (candidate.isChasing) {
     if (!Number.isFinite(candidate.dist)) {
-      return useCompact
-        ? `${prefix}${candidate.displayName} 追击至(${candidate.ev.to.x},${candidate.ev.to.y})`
-        : `${prefix}${candidate.displayName} 追击至 (${candidate.ev.to.x}, ${candidate.ev.to.y})`;
+      return `${prefix}${candidate.displayName} 追击至(${candidate.ev.to.x},${candidate.ev.to.y})`;
     }
-    return useCompact
-      ? `${prefix}${candidate.displayName} 追击至(${candidate.ev.to.x},${candidate.ev.to.y})·距${candidate.dist}格`
-      : `${prefix}${candidate.displayName} 追击至 (${candidate.ev.to.x}, ${candidate.ev.to.y}) · 距 ${candidate.dist} 格`;
+    return `${prefix}${candidate.displayName} 追击至(${candidate.ev.to.x},${candidate.ev.to.y})·距${candidate.dist}格`;
   }
-  return useCompact
-    ? `${prefix}${candidate.displayName} 游荡至(${candidate.ev.to.x},${candidate.ev.to.y})`
-    : `${prefix}${candidate.displayName} 游荡至 (${candidate.ev.to.x}, ${candidate.ev.to.y})`;
+  return `${prefix}${candidate.displayName} 游荡至(${candidate.ev.to.x},${candidate.ev.to.y})`;
 }
 
 function pickPrimaryEncounterMoveCandidate(
@@ -12277,13 +12506,15 @@ function formatCollapsedEncounterMovesWhisper(
       return `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵追近`;
     }
     if (Number.isFinite(minDist) && minDist < primary.dist) {
-      return compactTail
+      const spaced = `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵 · 最近距 ${minDist} 格`;
+      return compactTail || estimateWhisperWidthTenths(spaced) > WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS
         ? `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵·最近距${minDist}格`
-        : `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵 · 最近距 ${minDist} 格`;
+        : spaced;
     }
-    return compactTail
+    const spaced = `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵 · 距 ${primary.dist} 格`;
+    return compactTail || estimateWhisperWidthTenths(spaced) > WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS
       ? `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵·距${primary.dist}格`
-      : `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵 · 距 ${primary.dist} 格`;
+      : spaced;
   }
   if (candidates.length === 1) {
     return formatSingleEncounterMoveCandidate(candidates[0]!, prefix);
@@ -12291,9 +12522,11 @@ function formatCollapsedEncounterMovesWhisper(
   const primaryIdle = pickPrimaryEncounterMoveCandidate(candidates);
   const compactIdle = primaryIdle.displayName.length > 6;
   if (Number.isFinite(primaryIdle.dist)) {
-    return compactIdle
+    const spacedIdle = `${prefix}${primaryIdle.displayName} 等 ${candidates.length} 处游荡 · 距 ${primaryIdle.dist} 格`;
+    return compactIdle ||
+      estimateWhisperWidthTenths(spacedIdle) > WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS
       ? `${prefix}${primaryIdle.displayName} 等 ${candidates.length} 处游荡·距${primaryIdle.dist}格`
-      : `${prefix}${primaryIdle.displayName} 等 ${candidates.length} 处游荡 · 距 ${primaryIdle.dist} 格`;
+      : spacedIdle;
   }
   return `${prefix}${primaryIdle.displayName} 等 ${candidates.length} 处游荡`;
 }
@@ -12761,8 +12994,11 @@ function formatWhisperForEvent(
               ? '行夜'
               : '结契';
         const head = `${prefix}获「${relicDef.name}」(${catShort})`;
-        const maxClauseLen = Math.max(4, Math.floor((42 - head.length - 5) / 2));
-        const relicCue = formatRelicUpsideDownsideCue(relicDef, maxClauseLen, true);
+        const totalCueBudget = 42 - head.length;
+        const relicCue =
+          totalCueBudget >= 5
+            ? formatRelicUpsideDownsideCue(relicDef, 24, true, totalCueBudget)
+            : '';
         if (relicCue.length > 0 && head.length + relicCue.length <= 42) {
           return `${head}${relicCue}`;
         }
@@ -13088,14 +13324,16 @@ function formatWhisperForEvent(
       }
       return `${prefix}沿石阶下探至第 ${safeFloor} 层${bossTag}`;
     }
-    case 'fled':
+    case 'fled': {
+      const safeHostDelta = safeNonNegInt(ev.hostilityDelta, 0);
       return ev.succeeded
-        ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}，可短暂穿身脱离）`
+        ? `${prefix}撤退脱战（本层敌意 +${safeHostDelta}，3 步内可穿身脱离）`
         : isRecord(state.battle) && state.battle.isBoss === true
           ? `${prefix}镇守不可撤退`
           : isRecord(state.battle) && state.battle.allowEvade === false
             ? `${prefix}此战绝路封锁，不可撤退`
             : `${prefix}镇守不可撤退`;
+    }
     case 'moved': {
       const dirLabel = getSafeDirLabel(ev.dir);
       return isFinitePoint(ev.to)
