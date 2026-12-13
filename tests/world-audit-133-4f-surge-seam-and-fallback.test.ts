@@ -809,7 +809,7 @@ describe('[WORLD-AUD-13.3] 4F surge small-tile seam alignment (16..19px) & multi
     }
 
     // 2. Verify drawCorrodeTideOverlayInternal 'surge' fallback gate relaxes edgeMask === 15 -> edgeMask !== 0
-    //    while preserving !traced, (effectiveConnected !== 0x0f || concaveMask !== 0), and hasKnownRoomMarkerStyle(cell.marker)
+    //    while preserving !traced, (effectiveConnected !== 0x0f || concaveMask !== 0), and hasKnownRoomMarkerStyle(effectiveMarker)
     const tilesSrc = fs.readFileSync(path.resolve(__dirname, '../src/render/tiles.ts'), 'utf8');
     const surgeGateStart = tilesSrc.indexOf('const effectiveConnected =');
     expect(surgeGateStart).toBeGreaterThan(-1);
@@ -819,7 +819,7 @@ describe('[WORLD-AUD-13.3] 4F surge small-tile seam alignment (16..19px) & multi
     expect(surgeGateSnippet).toContain('!traced &&');
     expect(surgeGateSnippet).toContain('(effectiveConnected !== 0x0f || concaveMask !== 0) &&');
     expect(surgeGateSnippet).toContain('edgeMask !== 0 &&');
-    expect(surgeGateSnippet).toContain('hasKnownRoomMarkerStyle(cell.marker)');
+    expect(surgeGateSnippet).toContain('hasKnownRoomMarkerStyle(effectiveMarker)');
     expect(surgeGateSnippet).not.toContain('edgeMask === 15');
 
     // 3. Live drawCorrodeTideOverlay non-regression on real marked doorway tile (marker='relic'/'boss', edgeMask=EAST):

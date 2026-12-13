@@ -1636,8 +1636,8 @@ describe('[WORLD-AUD-32.4][P2] drawCourtyardHearthGlowOverlay Step 7 clip rects 
       mergeRec.ctx,
       [
         makeCell(2, 2, { hasLantern: true }),
-        makeCell(3.2, 2.0, { hasLantern: true }),
         makeCell(2.9, 2.0, { hasLantern: false }),
+        makeCell(3.2, 2.0, { hasLantern: true }),
         makeCell(4, 2, { hasLantern: true }),
       ],
       0,
