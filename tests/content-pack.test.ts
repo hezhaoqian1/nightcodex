@@ -3222,7 +3222,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale ed13e124ec4231d7 Part 1 hash').not.toContain('ed13e124ec4231d7');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 546/546 Part 1 frame count').not.toContain('546/546');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 871a7590f2eb721c Part 1 hash').not.toContain('871a7590f2eb721c');
-    expect(parityDoc, 'docs/PARITY.md must cite current 530/530 Part 1 frame count').toContain('530/530');
+    expect(parityDoc, 'docs/PARITY.md must cite current 524/524 Part 1 frame count').toContain('524/524');
     expect(parityDoc, 'docs/PARITY.md must cite current 573775ecfc00c6ae Part 1 hash').toContain('573775ecfc00c6ae');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
