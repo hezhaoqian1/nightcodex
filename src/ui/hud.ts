@@ -4897,6 +4897,10 @@ export function mountHud(
   const cachedDialogChainAttrCounts: number[] = [];
   const cachedDialogChainAttrKeys: string[] = [];
   const cachedDialogChainAttrVals: string[] = [];
+  const dialogNamedNodeMapScratch: {
+    attrs: ArrayLike<{ readonly name?: unknown; readonly value?: unknown }> | null;
+    len: number;
+  } = { attrs: null, len: 0 };
 
   function invalidateSteadyVisibleDialogCache(): void {
     cachedVisibleDialogEl = null;
@@ -4910,6 +4914,8 @@ export function mountHud(
     cachedDialogChainAttrCounts.length = 0;
     cachedDialogChainAttrKeys.length = 0;
     cachedDialogChainAttrVals.length = 0;
+    dialogNamedNodeMapScratch.attrs = null;
+    dialogNamedNodeMapScratch.len = 0;
   }
 
   function readSafeNodeStringProp(node: unknown, prop: 'id' | 'className'): string | null {
@@ -4949,21 +4955,30 @@ export function mountHud(
     }
   }
 
-  function readSafeNamedNodeMap(
-    node: unknown,
-  ): ArrayLike<{ readonly name?: unknown; readonly value?: unknown }> | null {
+  function readSafeNamedNodeMap(node: unknown): boolean {
     try {
       const attrs = (node as { readonly attributes?: unknown }).attributes;
       if (attrs == null || typeof attrs !== 'object') {
-        return null;
+        dialogNamedNodeMapScratch.attrs = null;
+        dialogNamedNodeMapScratch.len = 0;
+        return false;
       }
       const len = (attrs as { readonly length?: unknown }).length;
       if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > 128) {
-        return null;
+        dialogNamedNodeMapScratch.attrs = null;
+        dialogNamedNodeMapScratch.len = 0;
+        return false;
       }
-      return attrs as ArrayLike<{ readonly name?: unknown; readonly value?: unknown }>;
+      dialogNamedNodeMapScratch.attrs = attrs as ArrayLike<{
+        readonly name?: unknown;
+        readonly value?: unknown;
+      }>;
+      dialogNamedNodeMapScratch.len = len;
+      return true;
     } catch {
-      return null;
+      dialogNamedNodeMapScratch.attrs = null;
+      dialogNamedNodeMapScratch.len = 0;
+      return false;
     }
   }
 
@@ -5004,11 +5019,13 @@ export function mountHud(
       ) {
         return false;
       }
-      const attrs = readSafeNamedNodeMap(cur);
-      if (attrs === null) {
+      if (!readSafeNamedNodeMap(cur)) {
         return false;
       }
-      const attrLen = attrs.length;
+      const attrs = dialogNamedNodeMapScratch.attrs!;
+      const attrLen = dialogNamedNodeMapScratch.len;
+      dialogNamedNodeMapScratch.attrs = null;
+      dialogNamedNodeMapScratch.len = 0;
       if (attrLen !== cachedDialogChainAttrCounts[nodeIdx]) {
         return false;
       }
@@ -5046,12 +5063,15 @@ export function mountHud(
       const idVal = readSafeNodeStringProp(cur, 'id');
       const clsVal = readSafeNodeStringProp(cur, 'className');
       const stOk = readSafeInlineStyleFields(cur);
-      const attrs = readSafeNamedNodeMap(cur);
-      if (idVal === null || clsVal === null || !stOk || attrs === null) {
+      const attrsOk = readSafeNamedNodeMap(cur);
+      if (idVal === null || clsVal === null || !stOk || !attrsOk) {
         invalidateSteadyVisibleDialogCache();
         return;
       }
-      const attrLen = attrs.length;
+      const attrs = dialogNamedNodeMapScratch.attrs!;
+      const attrLen = dialogNamedNodeMapScratch.len;
+      dialogNamedNodeMapScratch.attrs = null;
+      dialogNamedNodeMapScratch.len = 0;
       cachedDialogChainNodes.push(cur);
       cachedDialogChainIds.push(idVal);
       cachedDialogChainClasses.push(clsVal);
@@ -6491,10 +6511,10 @@ export function mountHud(
     if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0) {
       return TARGET_POPOVER_NO_OVERFLOW;
     }
-    if (sh - ch <= 6) {
+    if (sh - ch <= 2) {
       return TARGET_POPOVER_NO_OVERFLOW;
     }
-    return sh - st - ch > 6 ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
+    return sh - st - ch > 2 ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
   }
 
   function measureTargetPopoverOverflow(): TargetPopoverOverflowState {
@@ -6526,8 +6546,12 @@ export function mountHud(
       return;
     }
     const raf = globalThis.requestAnimationFrame;
-    if (typeof raf === 'function') {
-      let completedSync = false;
+    if (typeof raf !== 'function') {
+      syncTargetPopoverScrollCue();
+      return;
+    }
+    let completedSync = false;
+    try {
       const rafId = raf(() => {
         completedSync = true;
         targetPopScrollCueRaf = null;
@@ -6536,6 +6560,9 @@ export function mountHud(
       if (!completedSync) {
         targetPopScrollCueRaf = rafId;
       }
+    } catch {
+      targetPopScrollCueRaf = null;
+      syncTargetPopoverScrollCue();
     }
   }
 
@@ -6971,8 +6998,9 @@ export function mountHud(
           const remainder = strippedLead
             .replace(/^蓄力中\s*[·・：:\-—]?\s*/, '')
             .replace(rawSkillName, '')
-            .replace(/[（(]?\s*(?:剩余\s*\d+\s*回合|蓄力余\s*\d+\s*回合|本回合释放)\s*[）)]?/g, '')
-            .replace(/[\s·・：:，,。\-—]/g, '');
+            .replace(/\s+/g, '')
+            .replace(/[（(]?(?:剩余\d+回合|蓄力余\d+回合|本回合释放)[）)]?/g, '')
+            .replace(/[·・：:，,。\-—]/g, '');
           isRedundantBossChargeDesc = remainder.length === 0;
         }
         if (!isRedundantBossChargeDesc) {
@@ -7913,8 +7941,12 @@ export function mountHud(
       return;
     }
     const raf = globalThis.requestAnimationFrame;
-    if (typeof raf === 'function') {
-      let completedSync = false;
+    if (typeof raf !== 'function') {
+      syncPactPopoverScrollCue();
+      return;
+    }
+    let completedSync = false;
+    try {
       const rafId = raf(() => {
         completedSync = true;
         pactPopScrollCueRaf = null;
@@ -7923,6 +7955,9 @@ export function mountHud(
       if (!completedSync) {
         pactPopScrollCueRaf = rafId;
       }
+    } catch {
+      pactPopScrollCueRaf = null;
+      syncPactPopoverScrollCue();
     }
   }
 
@@ -9670,12 +9705,17 @@ export function mountHud(
       return;
     }
     let completedSync = false;
-    const rafId = window.requestAnimationFrame(() => {
-      completedSync = true;
+    try {
+      const rafId = window.requestAnimationFrame(() => {
+        completedSync = true;
+        flushCoalescedOverflowRaf();
+      });
+      if (!completedSync) {
+        pendingSynergyOverflowRafId = rafId;
+      }
+    } catch {
+      pendingSynergyOverflowRafId = null;
       flushCoalescedOverflowRaf();
-    });
-    if (!completedSync) {
-      pendingSynergyOverflowRafId = rafId;
     }
   }
 

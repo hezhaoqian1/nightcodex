@@ -383,6 +383,10 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
 
 let nextAltarModalTitleId = 1;
 
+const ALTAR_BLESSING_TOKEN_RE =
+  /(?:（(?:合计|保底|最多|至少)\s*[+-]?\d+[^（）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
+const ALTAR_COST_TOKEN_RE = /(?:最大气血\s*\d+%|共损\s*\d+\s*气血|(?<!\d)\d+\s*气血)/g;
+
 export function mountAltarOfferModal(
   container: HTMLElement,
   callbacks: AltarOfferModalCallbacks,
@@ -1303,10 +1307,10 @@ export function mountAltarOfferModal(
 
     const populateAltarNowrapText = (target: HTMLElement, text: unknown): void => {
       const safeText = typeof text === 'string' ? text : '';
-      const tokenRe = /(（(?:合计|保底|最多|至少)\s*[+-]?\d+[^）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
+      ALTAR_BLESSING_TOKEN_RE.lastIndex = 0;
       let lastIdx = 0;
       let match: RegExpExecArray | null;
-      while ((match = tokenRe.exec(safeText)) !== null) {
+      while ((match = ALTAR_BLESSING_TOKEN_RE.exec(safeText)) !== null) {
         if (match.index > lastIdx) {
           target.appendChild(createEl('span', 'nc-altar-text-seg', safeText.slice(lastIdx, match.index)));
         }
@@ -1367,10 +1371,10 @@ export function mountAltarOfferModal(
           : `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（当前无法献血立契）。`;
     }
     const costSummaryEl = createEl('p', 'nc-altar-cost-summary');
-    const altarCostTokenRe = /(最大气血\s*\d+%|共损\s*\d+\s*气血|\d+\s*气血)/g;
+    ALTAR_COST_TOKEN_RE.lastIndex = 0;
     let costLastIdx = 0;
     let costMatch: RegExpExecArray | null;
-    while ((costMatch = altarCostTokenRe.exec(costSummaryText)) !== null) {
+    while ((costMatch = ALTAR_COST_TOKEN_RE.exec(costSummaryText)) !== null) {
       if (costMatch.index > costLastIdx) {
         costSummaryEl.appendChild(
           createEl('span', 'nc-altar-text-seg', costSummaryText.slice(costLastIdx, costMatch.index)),
