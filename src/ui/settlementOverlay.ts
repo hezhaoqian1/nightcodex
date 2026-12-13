@@ -31,6 +31,7 @@ export interface SettlementOverlayHandlers {
   readonly onOpenCodex?: () => void;
   readonly onReturnToBaseCamp?: () => void;
   readonly onExportReplay?: () => SettlementReplayExportResult;
+  readonly onRetrySave?: () => void;
   readonly onCardReveal?: (index: number, speciesId: string) => void;
   readonly onUnlockHighlight?: (unlockCount: number) => void;
 }
@@ -362,6 +363,21 @@ export function mountSettlementOverlay(
   }
   replayBtn.hidden = true;
 
+  const retrySaveBtn = createEl(
+    'button',
+    'nc-btn nc-settlement-retry-save-btn nc-settlement-cta--secondary',
+    '重试保存进度',
+  );
+  retrySaveBtn.type = 'button';
+  safeSetAttr(retrySaveBtn, 'data-action', 'retry-save');
+  if (retrySaveBtn.dataset !== undefined && retrySaveBtn.dataset !== null) {
+    retrySaveBtn.dataset.action = 'retry-save';
+  }
+  retrySaveBtn.title = '重新尝试将本局结算进度写入本地存档';
+  safeSetAttr(retrySaveBtn, 'aria-label', '重新尝试将本局结算进度写入本地存档');
+  retrySaveBtn.hidden = true;
+  retrySaveBtn.disabled = true;
+
   const replayStatusEl = createEl('div', 'nc-settlement-replay-status', '');
   safeSetAttr(replayStatusEl, 'role', 'status');
   safeSetAttr(replayStatusEl, 'aria-live', 'polite');
@@ -372,11 +388,13 @@ export function mountSettlementOverlay(
     footer.appendChild(restartBtn);
     footer.appendChild(codexBtn);
     footer.appendChild(replayBtn);
+    footer.appendChild(retrySaveBtn);
   } else {
     footer.appendChild(restartBtn);
     footer.appendChild(codexBtn);
     footer.appendChild(baseCampBtn);
     footer.appendChild(replayBtn);
+    footer.appendChild(retrySaveBtn);
   }
   card.appendChild(replayStatusEl);
   card.appendChild(footer);
@@ -411,6 +429,13 @@ export function mountSettlementOverlay(
   const onCodexClick = (): void => {
     codexBtn.blur?.();
     handlers?.onOpenCodex?.();
+  };
+
+  const onRetrySaveClick = (): void => {
+    if (destroyed || !openState || retrySaveBtn.hidden || retrySaveBtn.disabled) {
+      return;
+    }
+    handlers?.onRetrySave?.();
   };
 
   const formatReplayExportError = (reason: string): string => {
@@ -539,6 +564,9 @@ export function mountSettlementOverlay(
     if (!replayBtn.hidden && !replayBtn.disabled) {
       focusables.push(replayBtn);
     }
+    if (!retrySaveBtn.hidden && !retrySaveBtn.disabled) {
+      focusables.push(retrySaveBtn);
+    }
     if (focusables.length === 0) {
       event.preventDefault?.();
       event.stopPropagation?.();
@@ -581,6 +609,7 @@ export function mountSettlementOverlay(
   restartBtn.addEventListener('click', onRestartClick);
   codexBtn.addEventListener('click', onCodexClick);
   replayBtn.addEventListener('click', onReplayClick);
+  retrySaveBtn.addEventListener('click', onRetrySaveClick);
   container.appendChild(backdrop);
 
   const boundCanvases: HTMLCanvasElement[] = [];
@@ -822,9 +851,13 @@ export function mountSettlementOverlay(
       ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`
       : `止步第 ${floorReached}/${maxFloor} 层${deathCause.length > 0 ? ` · 败于「${deathCause}」` : ''}`;
 
+    const retrySaveVisible =
+      !isPreview && saveState === 'write_failed' && handlers?.onRetrySave !== undefined;
     if (!isPreview && saveState === 'write_failed') {
       const slotSuffix = nonDefaultSlotNum !== null ? `（档位 ${nonDefaultSlotNum}）` : '';
-      subtitleEl.textContent = `▲ 本地存储写入受限${slotSuffix}：本局战绩暂存内存，请释放空间或点击左上角保存胶囊重试，暂勿直接刷新页面。`;
+      subtitleEl.textContent = retrySaveVisible
+        ? `▲ 本地存储写入受限${slotSuffix}：本局战绩暂存内存，请释放空间后点击下方「重试保存进度」，暂勿直接刷新页面。`
+        : `▲ 本地存储写入受限${slotSuffix}：本局战绩暂存内存，请释放空间后返回据点重试保存，暂勿直接刷新页面。`;
     } else if (!isPreview && saveState === 'meta_protected') {
       const slotSuffix = nonDefaultSlotNum !== null ? `（档位 ${nonDefaultSlotNum}）` : '';
       subtitleEl.textContent = `▲ 原兽谱槽已保护${slotSuffix}（未覆写本地兽谱）：可返回据点检查槽位或导出备份码。`;
@@ -1181,6 +1214,29 @@ export function mountSettlementOverlay(
       resetReplayStatus();
     }
 
+    const retrySaveWasFocused =
+      openState &&
+      typeof document !== 'undefined' &&
+      document.activeElement === retrySaveBtn;
+    retrySaveBtn.hidden = !retrySaveVisible;
+    retrySaveBtn.disabled = !retrySaveVisible;
+    if (retrySaveVisible) {
+      const retryTitle =
+        nonDefaultSlotNum !== null
+          ? `重新尝试将本局结算进度保存至档位 ${nonDefaultSlotNum}`
+          : '重新尝试将本局结算进度写入本地存档';
+      retrySaveBtn.title = retryTitle;
+      safeSetAttr(retrySaveBtn, 'aria-label', retryTitle);
+    } else if (retrySaveWasFocused) {
+      if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
+        baseCampBtn.focus?.();
+      } else if (!restartBtn.disabled) {
+        restartBtn.focus?.();
+      } else {
+        card.focus?.();
+      }
+    }
+
     if (!wasOpen && openState) {
       if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
         baseCampBtn.focus?.();
@@ -1218,6 +1274,7 @@ export function mountSettlementOverlay(
     restartBtn.removeEventListener('click', onRestartClick);
     codexBtn.removeEventListener('click', onCodexClick);
     replayBtn.removeEventListener('click', onReplayClick);
+    retrySaveBtn.removeEventListener('click', onRetrySaveClick);
     resetReplayStatus();
     clearBoundList();
     backdrop.remove();

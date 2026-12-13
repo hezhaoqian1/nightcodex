@@ -634,7 +634,9 @@ export function mountChronicleModal(
       : '当前档位';
     const replaceTitle = currentIsPreview
       ? '预览模式已锁定备份码覆盖导入。'
-      : `使用上方 NC1 备份码覆盖${targetSlotLabel}档案`;
+      : targetSlotLabel === '当前档位'
+        ? '使用上方 NC1 备份码覆盖当前档位档案'
+        : `使用上方 NC1 备份码覆盖${targetSlotLabel} 档案`;
     importReplaceBtn.title = replaceTitle;
     importReplaceBtn.setAttribute('aria-label', replaceTitle);
   };
@@ -746,7 +748,9 @@ export function mountChronicleModal(
     const targetSlotLabel = slotLabel ?? '当前档位';
     const exportTitle = isPreview
       ? '预览模式已锁定备份码导出。'
-      : `生成并复制${targetSlotLabel}的 NC1 跨设备备份码`;
+      : slotLabel !== null
+        ? `生成并复制${slotLabel} 的 NC1 跨设备备份码`
+        : '生成并复制当前档位的 NC1 跨设备备份码';
     exportBtn.title = exportTitle;
     exportBtn.setAttribute('aria-label', exportTitle);
     const mergeTitle = isPreview
@@ -757,7 +761,9 @@ export function mountChronicleModal(
     if (armedReplaceCode === null) {
       const replaceTitle = isPreview
         ? '预览模式已锁定备份码覆盖导入。'
-        : `使用上方 NC1 备份码覆盖${targetSlotLabel}档案`;
+        : slotLabel !== null
+          ? `使用上方 NC1 备份码覆盖${slotLabel} 档案`
+          : '使用上方 NC1 备份码覆盖当前档位档案';
       importReplaceBtn.title = replaceTitle;
       importReplaceBtn.setAttribute('aria-label', replaceTitle);
     }
@@ -878,7 +884,9 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     const rawInput = typeof backupInput.value === 'string' ? backupInput.value : '';
     const rawCode =
-      rawInput.length <= MAX_BACKUP_CODE_CHARS ? rawInput.trim() : rawInput;
+      rawInput.length <= MAX_BACKUP_CODE_CHARS
+        ? rawInput.replace(/^[\s\u200B-\u200D\uFEFF\u2060\u00AD]+/, '').trim()
+        : rawInput;
     if (rawCode.length === 0) {
       disarmReplaceImport();
       setBackupStatus(formatBackupImportError('empty'), 'error');
@@ -1088,7 +1096,9 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     const rawInput = typeof backupInput.value === 'string' ? backupInput.value : '';
     const rawCode =
-      rawInput.length <= MAX_MODAL_REPLAY_NORMALIZE_CHARS ? rawInput.trim() : rawInput;
+      rawInput.length <= MAX_MODAL_REPLAY_NORMALIZE_CHARS
+        ? rawInput.replace(/^[\s\u200B-\u200D\uFEFF\u2060\u00AD]+/, '').trim()
+        : rawInput;
     if (rawCode.length === 0) {
       setBackupStatus('请先在上方输入框粘贴 NCR1-... 回放码。', 'error');
       return;

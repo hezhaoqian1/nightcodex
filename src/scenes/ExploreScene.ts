@@ -7448,6 +7448,12 @@ export class ExploreScene extends Phaser.Scene {
           this.unlockAudioIfNeeded();
           this.toggleCodex();
         },
+        onRetrySave: () => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.isBaseCampBlocking() && !this.codexModal?.isOpen()) {
+            this.flushSaveManually();
+          }
+        },
         onExportReplay: () => {
           this.unlockAudioIfNeeded();
           const res = this.exportCurrentRunReplayCode();

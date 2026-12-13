@@ -2173,11 +2173,6 @@ export function mountBaseCampOverlay(
         : (slots.find((s) => s.isActive)?.slotId ?? slots[0]!.slotId);
     const activeSummary = slots.find((s) => s.slotId === activeSlotId) ?? slots[0]!;
     const canCopyFromActive = !isPreview && hasCopy && activeSummary.status === 'ok';
-    const canDeleteActive =
-      !isPreview &&
-      hasDelete &&
-      activeSummary.status !== 'empty' &&
-      activeSummary.status !== 'storage_unavailable';
 
     const storageUsage =
       !isPreview && view.saveStorageUsage?.available === true ? view.saveStorageUsage : null;
@@ -2191,8 +2186,23 @@ export function mountBaseCampOverlay(
       }
     }
 
-    const isSlotOccupied = (slot: SaveSlotSummary): boolean =>
-      slot.status !== 'empty' || hasSlotPendingTxn(slot, usageBySlotId.get(slot.slotId));
+    const hasSlotBackupData = (slotUsage?: SaveSlotStorageUsage): boolean =>
+      slotUsage !== undefined && Number.isFinite(slotUsage.backupChars) && slotUsage.backupChars > 0;
+
+    const isSlotOccupied = (slot: SaveSlotSummary): boolean => {
+      const slotUsage = usageBySlotId.get(slot.slotId);
+      return (
+        slot.status !== 'empty' ||
+        hasSlotPendingTxn(slot, slotUsage) ||
+        hasSlotBackupData(slotUsage)
+      );
+    };
+
+    const canDeleteActive =
+      !isPreview &&
+      hasDelete &&
+      activeSummary.status !== 'storage_unavailable' &&
+      isSlotOccupied(activeSummary);
 
     const formatActiveRunDetailForWarning = (slot: SaveSlotSummary): string | null => {
       if (!slot.hasActiveRun || slot.activeRunFloor === null) {
@@ -2319,6 +2329,11 @@ export function mountBaseCampOverlay(
             armedConfirmNotice = {
               tone: 'warn',
               text: `▲ 再次点击「确认覆盖档位 ${targetNum}」将用档位 ${srcNum} 覆盖档位 ${targetNum}（兽谱 ${pacted}/${total} · 已潜 ${attempted} 局，按 Esc 取消）。`,
+            };
+          } else if (targetSummary.status === 'empty' && hasSlotBackupData(targetUsage)) {
+            armedConfirmNotice = {
+              tone: 'warn',
+              text: `▲ 档位 ${targetNum} 含残留影备数据：再次点击「确认覆盖档位 ${targetNum}」将用档位 ${srcNum} 覆盖并清理该影备（按 Esc 取消）。`,
             };
           } else {
             armedConfirmNotice = {

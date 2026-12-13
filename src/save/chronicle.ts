@@ -372,7 +372,8 @@ const BACKUP_PREFIX_REGEX = /^NC(\d+)$/;
 
 const TRANSFER_CODE_IGNORABLE_CHAR_REGEX = /[\s\u200B-\u200D\uFEFF\u2060\u00AD]/;
 const TRANSFER_CODE_IGNORABLE_GLOBAL_REGEX = /[\s\u200B-\u200D\uFEFF\u2060\u00AD]+/g;
-const TRANSFER_CODE_FENCE_INFO_REGEX = /^([A-Za-z0-9_+-]{1,16})[ \t]*\r?\n/;
+const TRANSFER_CODE_FENCE_INFO_REGEX =
+  /^[ \t\u200B-\u200D\uFEFF\u2060\u00AD]*([A-Za-z0-9_+-]{1,16})[ \t\u200B-\u200D\uFEFF\u2060\u00AD]*\r?\n/;
 const TRANSFER_CODE_WRAPPER_PAIRS: ReadonlyMap<string, string> = new Map<string, string>([
   ['`', '`'],
   ['"', '"'],

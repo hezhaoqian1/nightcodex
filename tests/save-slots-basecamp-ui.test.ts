@@ -1970,6 +1970,56 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     expect(delRunWarn).not.toBeNull();
     expect(delRunWarn!.textContent).toContain('档位 1 含进行中残局（第 2 层 · 探索中 · 灰烬深夜）');
 
+    // 6. [Audit #2] Empty slot holding orphaned shadow backup (backupChars > 0) MUST arm 2-step copy overwrite
+    //    confirmation (matching slots.ts copySaveSlot targetHasData) AND enable active-slot deletion!
+    const copyBeforeBak = copySpy.mock.calls.length;
+    const bakSlots: SaveSlotSummary[] = [
+      makeSlotSummary(0, { status: 'ok', isActive: true, pactedSpeciesCount: 4 }),
+      makeSlotSummary(1, { status: 'empty', isActive: false }),
+      makeSlotSummary(2, { status: 'empty', isActive: false }),
+    ];
+    const bakUsage: SaveStorageUsageReport = {
+      available: true,
+      activeSlotId: 0,
+      activeSlotKeyChars: 1,
+      totalChars: 1400,
+      totalKeyCount: 2,
+      slots: [
+        { slotId: 0, metaChars: 900, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 900, keyCount: 1 },
+        { slotId: 1, metaChars: 0, runChars: 0, backupChars: 500, txnChars: 0, replayChars: 0, totalChars: 500, keyCount: 1 },
+        { slotId: 2, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 0, keyCount: 0 },
+      ],
+    };
+    ctrl.update(makeBaseCampView({ saveSlots: bakSlots, activeSaveSlotId: 0, saveStorageUsage: bakUsage }), {
+      isPreview: false,
+      reducedMotion: true,
+    });
+    const copyToOrphanBak = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'copy' && el.dataset.saveSlotTarget === '1',
+    )!;
+    copyToOrphanBak.click();
+    expect(copySpy).toHaveBeenCalledTimes(copyBeforeBak); // MUST NOT fire overwrite=false directly!
+    const orphanBakWarn = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(orphanBakWarn).not.toBeNull();
+    expect(orphanBakWarn!.textContent).toContain('档位 2 含残留影备数据');
+
+    // Active empty slot with stuck txnChars > 0 or backupChars > 0 MUST keep delete button enabled so user can reset it
+    const activeEmptyBakSlots: SaveSlotSummary[] = [
+      makeSlotSummary(0, { status: 'ok', isActive: false, pactedSpeciesCount: 4 }),
+      makeSlotSummary(1, { status: 'empty', isActive: true }),
+      makeSlotSummary(2, { status: 'empty', isActive: false }),
+    ];
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: activeEmptyBakSlots,
+        activeSaveSlotId: 1,
+        saveStorageUsage: { ...bakUsage, activeSlotId: 1 },
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const delOrphanBakBtn = section.findOne((el) => el.dataset.saveSlotAction === 'delete')!;
+    expect(delOrphanBakBtn.disabled).toBe(false);
+
     ctrl.destroy();
   });
 

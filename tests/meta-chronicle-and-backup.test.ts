@@ -2141,6 +2141,10 @@ describe('Stage 12.1 — Cross-Device Chat/Clipboard Copy-Paste Tolerance (NC1)'
         label: 'BOM + zero-width space/joiner + word-joiner + soft-hyphen',
         input: `\uFEFF\u200B${splitA}\u200C${splitB}\u200D\u2060\u00AD${splitC}\u200B\uFEFF`,
       },
+      {
+        label: '[Audit #3a] Markdown fence with leading space & zero-width char before language tag',
+        input: `\`\`\` \u200Btext\r\n${splitA}\n${splitB}${splitC}\n\`\`\``,
+      },
     ];
 
     for (const variant of wrappedVariants) {

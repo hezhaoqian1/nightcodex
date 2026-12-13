@@ -1935,6 +1935,23 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(onVerifyReplay).toHaveBeenCalledTimes(verifiesBeforeEmpty);
     expect(statusEl.textContent).toContain('请先在上方输入框粘贴 NCR1');
 
+    // 7. [Audit #3b & #4] Leading zero-width chars (\u200B / \u2060) before diagnostic text still trigger
+    //    diagnostic-text misclick guidance in BOTH import & verify, AND multi-slot tooltips have clean spacing
+    const importsBeforeZwDiag = onImportBackup.mock.calls.length;
+    const verifiesBeforeZwDiag = onVerifyReplay.mock.calls.length;
+    inputEl.value = '\u200B\u2060Nightcodex 存档诊断 | 活跃档位: 1';
+    mergeBtn.click();
+    expect(onImportBackup).toHaveBeenCalledTimes(importsBeforeZwDiag);
+    expect(statusEl.textContent).toContain('存档诊断文本');
+    verifyBtn.click();
+    expect(onVerifyReplay).toHaveBeenCalledTimes(verifiesBeforeZwDiag);
+    expect(statusEl.textContent).toContain('存档诊断文本');
+
+    const exportBtnAudit = env.root.findOne((el) => el.dataset.action === 'export-backup')!;
+    const replaceBtnAudit = env.root.findOne((el) => el.dataset.action === 'import-replace')!;
+    expect(exportBtnAudit.title).toBe('生成并复制档位 1 的 NC1 跨设备备份码');
+    expect(replaceBtnAudit.title).toBe('使用上方 NC1 备份码覆盖档位 1 档案');
+
     modal.destroy();
   });
 
@@ -1980,7 +1997,44 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
       '你的兽谱收录与全局共鸣已永久保留至档位 3——下一夜开局即继承全部共鸣加成。',
     );
 
-    // 3. write_failed NEVER falsely claims permanent save; warns honestly with slot tag for Slot 2/3
+    // 3. write_failed NEVER falsely claims permanent save AND NEVER points to unreachable HUD corner;
+    //    renders real in-modal retry-save button when onRetrySave is provided!
+    const retrySpy = vi.fn();
+    const retryOverlay = mountSettlementOverlay(env.root as unknown as HTMLElement, {
+      onRestartRun: () => {},
+      onReturnToBaseCamp: () => {},
+      onRetrySave: retrySpy,
+    });
+    retryOverlay.update(victoryView, codexView, false, {
+      reducedMotion: true,
+      activeSaveSlotId: 1,
+      settlementSaveState: 'write_failed',
+    });
+    const retryButtons = env.root.findAll((el) => el.dataset.action === 'retry-save');
+    expect(retryButtons).toHaveLength(2); // overlay (hidden) + retryOverlay (visible)
+    const activeRetryBtn = retryButtons[1]!;
+    expect(activeRetryBtn.hidden).toBe(false);
+    expect(activeRetryBtn.disabled).toBe(false);
+    expect(activeRetryBtn.textContent).toBe('重试保存进度');
+    const retrySubtitles = env.root.findAll((el) => el.hasClass('nc-settlement-subtitle'));
+    const activeRetrySubtitle = retrySubtitles[1]!;
+    expect(activeRetrySubtitle.textContent).toContain('▲ 本地存储写入受限（档位 2）');
+    expect(activeRetrySubtitle.textContent).toContain('重试保存进度');
+    expect(activeRetrySubtitle.textContent).not.toContain('左上角保存胶囊');
+    expect(activeRetrySubtitle.textContent).not.toContain('已永久刻录');
+    activeRetryBtn.click();
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+
+    // Transitioning to saved immediately hides retry-save button
+    retryOverlay.update(victoryView, codexView, false, {
+      reducedMotion: true,
+      activeSaveSlotId: 1,
+      settlementSaveState: 'saved',
+    });
+    expect(activeRetryBtn.hidden).toBe(true);
+    retryOverlay.destroy();
+
+    // Without onRetrySave handler, write_failed still gives truthful reachable guidance (no occluded HUD pointer)
     overlay.update(victoryView, codexView, false, {
       reducedMotion: true,
       activeSaveSlotId: 1,
@@ -1989,6 +2043,7 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(badgeEl.textContent).toBe('◆ 凯旋归夜 · 档位 2');
     expect(subtitleEl.textContent).toContain('▲ 本地存储写入受限（档位 2）');
     expect(subtitleEl.textContent).toContain('暂勿直接刷新页面');
+    expect(subtitleEl.textContent).not.toContain('左上角保存胶囊');
     expect(subtitleEl.textContent).not.toContain('已永久刻录');
 
     // 4. meta_protected warns honestly that local codex was protected
