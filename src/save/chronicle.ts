@@ -184,12 +184,26 @@ export interface MetaBackupProgressSnapshot {
   readonly clearedDifficultyCount: number;
 }
 
+export type MetaBackupDowngradeReason =
+  | 'bound_species'
+  | 'seen_species'
+  | 'codex_affixes'
+  | 'best_floor'
+  | 'runs_completed'
+  | 'runs_attempted'
+  | 'cleared_difficulties'
+  | 'unlocked_difficulties'
+  | 'unlocked_relics'
+  | 'unlocked_starters'
+  | 'unlocked_rules';
+
 export type MetaBackupInspectResult =
   | {
       readonly ok: true;
       readonly incoming: MetaBackupProgressSnapshot;
       readonly current: MetaBackupProgressSnapshot | null;
       readonly isDowngradeVsCurrent: boolean;
+      readonly downgradeReasons?: readonly MetaBackupDowngradeReason[];
     }
   | {
       readonly ok: false;
@@ -2616,36 +2630,65 @@ export function inspectMetaBackupCode(
       current = null;
     }
   }
-  const isDowngradeVsCurrent =
-    current !== null &&
-    normalizedCurrent !== null &&
-    (incoming.boundSpeciesCount < current.boundSpeciesCount ||
-      incoming.bestFloor < current.bestFloor ||
-      incoming.runsCompleted < current.runsCompleted ||
-      incoming.runsAttempted < current.runsAttempted ||
+  const downgradeReasons: MetaBackupDowngradeReason[] = [];
+  if (current !== null && normalizedCurrent !== null) {
+    if (
+      incoming.boundSpeciesCount < current.boundSpeciesCount ||
+      hasMissingBoundSpecies(normalizedCurrent.codex, decoded.meta.codex)
+    ) {
+      downgradeReasons.push('bound_species');
+    }
+    if (hasMissingSeenSpecies(normalizedCurrent.codex, decoded.meta.codex)) {
+      downgradeReasons.push('seen_species');
+    }
+    if (hasMissingDiscoveredAffixes(normalizedCurrent.codex, decoded.meta.codex)) {
+      downgradeReasons.push('codex_affixes');
+    }
+    if (incoming.bestFloor < current.bestFloor) {
+      downgradeReasons.push('best_floor');
+    }
+    if (incoming.runsCompleted < current.runsCompleted) {
+      downgradeReasons.push('runs_completed');
+    }
+    if (incoming.runsAttempted < current.runsAttempted) {
+      downgradeReasons.push('runs_attempted');
+    }
+    if (
       incoming.clearedDifficultyCount < current.clearedDifficultyCount ||
-      hasMissingIdFromSet(normalizedCurrent.unlockedRelicIds, decoded.meta.unlockedRelicIds) ||
-      hasMissingIdFromSet(normalizedCurrent.unlockedStarterIds, decoded.meta.unlockedStarterIds) ||
-      hasMissingIdFromSet(
-        normalizedCurrent.unlockedStartingRelicIds,
-        decoded.meta.unlockedStartingRelicIds,
-      ) ||
+      hasMissingClearedDifficulty(normalizedCurrent.difficultyRecords, decoded.meta.difficultyRecords)
+    ) {
+      downgradeReasons.push('cleared_difficulties');
+    }
+    if (
       hasMissingIdFromSet(
         normalizedCurrent.unlockedDifficultyIds,
         decoded.meta.unlockedDifficultyIds,
-      ) ||
-      hasMissingIdFromSet(normalizedCurrent.unlockedRuleIds, decoded.meta.unlockedRuleIds) ||
-      hasMissingBoundSpecies(normalizedCurrent.codex, decoded.meta.codex) ||
-      hasMissingSeenSpecies(normalizedCurrent.codex, decoded.meta.codex) ||
-      hasMissingDiscoveredAffixes(normalizedCurrent.codex, decoded.meta.codex) ||
-      hasMissingClearedDifficulty(
-        normalizedCurrent.difficultyRecords,
-        decoded.meta.difficultyRecords,
-      ));
+      )
+    ) {
+      downgradeReasons.push('unlocked_difficulties');
+    }
+    if (
+      hasMissingIdFromSet(normalizedCurrent.unlockedRelicIds, decoded.meta.unlockedRelicIds) ||
+      hasMissingIdFromSet(
+        normalizedCurrent.unlockedStartingRelicIds,
+        decoded.meta.unlockedStartingRelicIds,
+      )
+    ) {
+      downgradeReasons.push('unlocked_relics');
+    }
+    if (hasMissingIdFromSet(normalizedCurrent.unlockedStarterIds, decoded.meta.unlockedStarterIds)) {
+      downgradeReasons.push('unlocked_starters');
+    }
+    if (hasMissingIdFromSet(normalizedCurrent.unlockedRuleIds, decoded.meta.unlockedRuleIds)) {
+      downgradeReasons.push('unlocked_rules');
+    }
+  }
+  const isDowngradeVsCurrent = downgradeReasons.length > 0;
   return {
     ok: true,
     incoming,
     current,
     isDowngradeVsCurrent,
+    ...(isDowngradeVsCurrent ? { downgradeReasons } : {}),
   };
 }

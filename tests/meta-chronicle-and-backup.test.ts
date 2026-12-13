@@ -949,6 +949,7 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
           inspectedRelicSwap.current?.boundSpeciesCount,
         );
         expect(inspectedRelicSwap.isDowngradeVsCurrent).toBe(true);
+        expect(inspectedRelicSwap.downgradeReasons).toContain('unlocked_relics');
       }
     }
 
@@ -988,6 +989,7 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
           inspectedSpeciesSwap.current?.boundSpeciesCount,
         );
         expect(inspectedSpeciesSwap.isDowngradeVsCurrent).toBe(true);
+        expect(inspectedSpeciesSwap.downgradeReasons).toContain('bound_species');
       }
     }
 
@@ -1026,6 +1028,7 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
         expect(inspectedDiffSwap.incoming.clearedDifficultyCount).toBe(1);
         expect(inspectedDiffSwap.current?.clearedDifficultyCount).toBe(1);
         expect(inspectedDiffSwap.isDowngradeVsCurrent).toBe(true);
+        expect(inspectedDiffSwap.downgradeReasons).toContain('cleared_difficulties');
       }
     }
 
@@ -1050,6 +1053,7 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
       expect(inspectedSuperset.ok).toBe(true);
       if (inspectedSuperset.ok) {
         expect(inspectedSuperset.isDowngradeVsCurrent).toBe(false);
+        expect(inspectedSuperset.downgradeReasons).toBeUndefined();
       }
     }
 
@@ -1078,6 +1082,7 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
       expect(inspectedAffixDrop.ok).toBe(true);
       if (inspectedAffixDrop.ok) {
         expect(inspectedAffixDrop.isDowngradeVsCurrent).toBe(true);
+        expect(inspectedAffixDrop.downgradeReasons).toEqual(['codex_affixes']);
       }
     }
     const codeWithAffix = exportMetaBackupCode(metaWithAffix, { content: CONTENT_PACK });
@@ -1089,6 +1094,7 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
       expect(inspectedAffixUpgrade.ok).toBe(true);
       if (inspectedAffixUpgrade.ok) {
         expect(inspectedAffixUpgrade.isDowngradeVsCurrent).toBe(false);
+        expect(inspectedAffixUpgrade.downgradeReasons).toBeUndefined();
       }
     }
 
@@ -1113,6 +1119,7 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
     expect(inspectedSeenDrop.ok).toBe(true);
     if (inspectedSeenDrop.ok) {
       expect(inspectedSeenDrop.isDowngradeVsCurrent).toBe(true);
+      expect(inspectedSeenDrop.downgradeReasons).toEqual(['seen_species']);
     }
     const codeSeenOnly = exportMetaBackupCode(metaSeenOnly, { content: CONTENT_PACK });
     expect(codeSeenOnly.ok).toBe(true);
@@ -1123,7 +1130,23 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
       expect(inspectedSeenUpgrade.ok).toBe(true);
       if (inspectedSeenUpgrade.ok) {
         expect(inspectedSeenUpgrade.isDowngradeVsCurrent).toBe(false);
+        expect(inspectedSeenUpgrade.downgradeReasons).toBeUndefined();
       }
+    }
+
+    // 5g. [Stage 16.2] Multi-dimension downgrade lists deterministic ordered reasons; no-current/equal omits downgradeReasons
+    if (noCurrent.ok) {
+      expect(noCurrent.downgradeReasons).toBeUndefined();
+    }
+    if (equal.ok) {
+      expect(equal.downgradeReasons).toBeUndefined();
+    }
+    if (downgrade.ok) {
+      expect(downgrade.downgradeReasons).toBeDefined();
+      expect(downgrade.downgradeReasons).toContain('bound_species');
+      expect(downgrade.downgradeReasons).toContain('best_floor');
+      expect(downgrade.downgradeReasons).toContain('runs_completed');
+      expect(downgrade.downgradeReasons).toContain('runs_attempted');
     }
   });
 });

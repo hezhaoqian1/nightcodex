@@ -2103,6 +2103,98 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     }
   });
 
+  it('[Stage 16.2] ChronicleModal renders explicit downgradeReasons breakdown on equal-count set-difference replace-import warnings while preserving legacy fallback', () => {
+    const env = installEnv();
+    const onImportSpy = vi.fn((_code: string, mode: 'merge' | 'replace') => ({
+      ok: true as const,
+      mode,
+    }));
+    const onInspectSpy = vi.fn((code: string) => {
+      if (code === 'NC1-SETDIFF') {
+        return {
+          ok: true as const,
+          incoming: {
+            runsAttempted: 3,
+            runsCompleted: 1,
+            bestFloor: 5,
+            boundSpeciesCount: 6,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 1,
+          },
+          current: {
+            runsAttempted: 3,
+            runsCompleted: 2,
+            bestFloor: 5,
+            boundSpeciesCount: 6,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 1,
+          },
+          isDowngradeVsCurrent: true,
+          downgradeReasons: [
+            'unlocked_relics',
+            'codex_affixes',
+            'runs_completed',
+            'unlocked_relics', // duplicate -> deduped
+            'unknown_future_reason', // ignored cleanly
+          ],
+        };
+      }
+      return {
+        ok: true as const,
+        incoming: {
+          runsAttempted: 1,
+          runsCompleted: 0,
+          bestFloor: 2,
+          boundSpeciesCount: 2,
+          totalSpeciesCount: 84,
+          clearedDifficultyCount: 0,
+        },
+        current: {
+          runsAttempted: 4,
+          runsCompleted: 2,
+          bestFloor: 5,
+          boundSpeciesCount: 9,
+          totalSpeciesCount: 84,
+          clearedDifficultyCount: 1,
+        },
+        isDowngradeVsCurrent: true,
+      };
+    });
+    const modal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onInspectBackup: onInspectSpy,
+      onImportBackup: onImportSpy,
+    });
+    try {
+      const summary = summarizeMetaChronicle(null);
+      modal.open(summary, { isPreview: false, activeSaveSlotId: 1 });
+      const input = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+      const status = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+      const replaceBtn = env.root.findOne((el) => el.dataset.action === 'import-replace')!;
+
+      // 1. Set-difference / hidden-dimension downgrade clearly lists affected dimensions
+      input.value = 'NC1-SETDIFF';
+      replaceBtn.click();
+      expect(onImportSpy).not.toHaveBeenCalled();
+      expect(replaceBtn.getAttribute('data-confirm-armed')).toBe('true');
+      expect(status.textContent).toContain('将回退：已解遗物、词条收录、通关次数');
+      expect(status.textContent).toContain('档位 2');
+      expect(status.textContent).not.toContain('unknown_future_reason');
+      // Dedup check: 已解遗物 appears exactly once
+      expect(status.textContent.split('已解遗物').length - 1).toBe(1);
+
+      // 2. Legacy callback omitting downgradeReasons stays cleanly formatted without empty "将回退："
+      input.value = 'NC1-LEGACY-DOWNGRADE';
+      input.dispatch('input');
+      replaceBtn.click();
+      expect(status.textContent).toContain('低于当前档案');
+      expect(status.textContent).not.toContain('将回退：');
+    } finally {
+      modal.destroy();
+      env.restore();
+      activeEnv = null;
+    }
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.3B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

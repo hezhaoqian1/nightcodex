@@ -39,8 +39,45 @@ export type ChronicleBackupInspectCallbackResult =
       readonly incoming: MetaBackupProgressSnapshot;
       readonly current: MetaBackupProgressSnapshot | null;
       readonly isDowngradeVsCurrent: boolean;
+      readonly downgradeReasons?: readonly string[];
     }
   | { readonly ok: false; readonly reason: string };
+
+const BACKUP_DOWNGRADE_REASON_LABELS: Readonly<Record<string, string>> = {
+  bound_species: '已契夜兽',
+  seen_species: '已遇夜兽',
+  codex_affixes: '词条收录',
+  best_floor: '最高层数',
+  runs_completed: '通关次数',
+  runs_attempted: '探索局数',
+  cleared_difficulties: '难度通关',
+  unlocked_difficulties: '难度解锁',
+  unlocked_relics: '已解遗物',
+  unlocked_starters: '首发夜兽',
+  unlocked_rules: '奇遇规则',
+};
+
+function formatBackupDowngradeSummary(reasons: readonly string[] | undefined): string | null {
+  if (!Array.isArray(reasons) || reasons.length === 0) {
+    return null;
+  }
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (let i = 0; i < reasons.length; i += 1) {
+    const code = reasons[i];
+    if (typeof code !== 'string' || seen.has(code)) {
+      continue;
+    }
+    const label = Object.prototype.hasOwnProperty.call(BACKUP_DOWNGRADE_REASON_LABELS, code)
+      ? BACKUP_DOWNGRADE_REASON_LABELS[code]
+      : undefined;
+    if (label !== undefined) {
+      seen.add(code);
+      labels.push(label);
+    }
+  }
+  return labels.length > 0 ? labels.join('、') : null;
+}
 
 export type ChronicleReplayExportCallbackResult =
   | {
@@ -933,8 +970,10 @@ export function mountChronicleModal(
         const inc = inspected.incoming;
         if (inspected.isDowngradeVsCurrent && inspected.current !== null) {
           const cur = inspected.current;
+          const lossSummary = formatBackupDowngradeSummary(inspected.downgradeReasons);
+          const lossPart = lossSummary !== null ? `｜将回退：${lossSummary}` : '';
           setBackupStatus(
-            `⚠ 检测到该备份进度低于当前档案（备份：兽谱 ${inc.boundSpeciesCount}/${inc.totalSpeciesCount} · 已潜 ${inc.runsAttempted} 局 · 最高第 ${inc.bestFloor} 层｜当前：兽谱 ${cur.boundSpeciesCount}/${cur.totalSpeciesCount} · 已潜 ${cur.runsAttempted} 局 · 最高第 ${cur.bestFloor} 层）。再次点击「确认覆盖导入」将覆盖${targetSlotLabel}，或改点「合并导入」。`,
+            `⚠ 检测到该备份进度低于当前档案（备份：兽谱 ${inc.boundSpeciesCount}/${inc.totalSpeciesCount} · 已潜 ${inc.runsAttempted} 局 · 最高第 ${inc.bestFloor} 层｜当前：兽谱 ${cur.boundSpeciesCount}/${cur.totalSpeciesCount} · 已潜 ${cur.runsAttempted} 局 · 最高第 ${cur.bestFloor} 层${lossPart}）。再次点击「确认覆盖导入」将覆盖${targetSlotLabel}，或改点「合并导入」。`,
             'error',
           );
         } else {
