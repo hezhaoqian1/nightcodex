@@ -1803,4 +1803,113 @@ describe('W17: Remaining Topbar & Minimap Hover Clarity + targetBtn aria-label',
       }
     }
   });
+
+  it('[e96b584e B-P2-2] survives custom globalThis.Element stub lacking .closest when battleActions/partyStrip/relicList receive pointer events', () => {
+    const GLOBAL_KEYS = ['document', 'window', 'Element', 'HTMLElement', 'HTMLButtonElement', 'Node'] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    class FakeElementNoClosest {
+      public readonly tagName: string;
+      public id = '';
+      public type = '';
+      public tabIndex = -1;
+      public hidden = false;
+      public disabled = false;
+      public className = '';
+      public textContent = '';
+      public width = 0;
+      public height = 0;
+      public parentNode: FakeElementNoClosest | null = null;
+      public readonly dataset: Record<string, string | undefined> = {};
+      public readonly children: FakeElementNoClosest[] = [];
+      public readonly listeners: Array<{ type: string; fn: (e: unknown) => void }> = [];
+      constructor(tag = 'DIV') {
+        this.tagName = tag.toUpperCase();
+      }
+      public appendChild(child: FakeElementNoClosest): FakeElementNoClosest {
+        if (child.parentNode && child.parentNode !== this) {
+          child.parentNode.removeChild(child);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      public removeChild(child: FakeElementNoClosest): FakeElementNoClosest {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) {
+          this.children.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      public addEventListener(type: string, fn: (e: unknown) => void): void {
+        this.listeners.push({ type, fn });
+      }
+      public removeEventListener(type: string, fn: (e: unknown) => void): void {
+        const idx = this.listeners.findIndex((l) => l.type === type && l.fn === fn);
+        if (idx >= 0) this.listeners.splice(idx, 1);
+      }
+      public findByClass(cls: string): FakeElementNoClosest | null {
+        if (this.className.split(/\s+/).includes(cls)) return this;
+        for (const c of this.children) {
+          const found = c.findByClass(cls);
+          if (found) return found;
+        }
+        return null;
+      }
+    }
+
+    try {
+      const host = new FakeElementNoClosest('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => new FakeElementNoClosest(tag),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'window', { value: undefined, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'Element', { value: FakeElementNoClosest, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElementNoClosest, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeElementNoClosest, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'Node', { value: FakeElementNoClosest, configurable: true, writable: true });
+
+      const hud = mountHud(host as unknown as HTMLElement);
+      try {
+        const baseVm = createPreviewViewModelSource().getSnapshot();
+        hud.update({ ...baseVm, phase: 'battle' }, { isPreview: false });
+
+        const battleActions = host.findByClass('nc-battle-actions')!;
+        const partyStrip = host.findByClass('nc-party-strip')!;
+        const relicList = host.findByClass('nc-relic-list')!;
+        const stubTarget = new FakeElementNoClosest('button');
+
+        expect(() => {
+          for (const el of [battleActions, partyStrip, relicList]) {
+            for (const l of el.listeners) {
+              if (l.type === 'mouseover' || l.type === 'click' || l.type === 'focusin') {
+                l.fn({ target: stubTarget, relatedTarget: stubTarget });
+              }
+            }
+          }
+        }).not.toThrow();
+      } finally {
+        hud.destroy();
+      }
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
 });

@@ -1655,9 +1655,11 @@ function safeClearChildren(el: HTMLElement): void {
   el.textContent = '';
   if (el.children && typeof el.removeChild === 'function') {
     while (el.children.length > 0) {
-      const child = el.children[el.children.length - 1];
+      const prevLen = el.children.length;
+      const child = el.children[prevLen - 1];
       if (!child) break;
       el.removeChild(child);
+      if (el.children.length >= prevLen) break;
     }
   }
 }
@@ -1685,17 +1687,20 @@ function isDomElement(value: unknown): value is Element {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof Element !== 'undefined') {
+  if (typeof (value as { readonly closest?: unknown }).closest !== 'function') {
+    return false;
+  }
+  if (typeof Element === 'function') {
     return value instanceof Element;
   }
-  return typeof (value as { readonly closest?: unknown }).closest === 'function';
+  return true;
 }
 
 function isDomHtmlElement(value: unknown): value is HTMLElement {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
+  if (typeof HTMLElement === 'function') {
     return value instanceof HTMLElement;
   }
   return typeof (value as { readonly tagName?: unknown }).tagName === 'string';
@@ -1705,7 +1710,7 @@ function isDomButtonElement(value: unknown): value is HTMLButtonElement {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof HTMLButtonElement !== 'undefined') {
+  if (typeof HTMLButtonElement === 'function') {
     return value instanceof HTMLButtonElement;
   }
   return (value as { readonly tagName?: unknown }).tagName === 'BUTTON';
@@ -1715,7 +1720,7 @@ function isDomNode(value: unknown): value is Node {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof Node !== 'undefined') {
+  if (typeof Node === 'function') {
     return value instanceof Node;
   }
   return isDomElement(value) || isDomHtmlElement(value);

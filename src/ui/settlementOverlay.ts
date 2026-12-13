@@ -267,10 +267,13 @@ export function formatCodexBtnTooltip(params: {
   if (codexHidden) {
     return '按 [C] 打开兽谱查看收录进度与结契条件。';
   }
-  const boundCount = safeBoundedInt(getOwnProp(rec, 'boundCount'), 0, MAX_CODEX_COUNT, 0);
   const totalSpecies = Math.max(
     1,
     safeBoundedInt(getOwnProp(rec, 'totalSpecies'), 1, MAX_CODEX_COUNT, 1),
+  );
+  const boundCount = Math.min(
+    totalSpecies,
+    safeBoundedInt(getOwnProp(rec, 'boundCount'), 0, MAX_CODEX_COUNT, 0),
   );
   const rawBonusLabel = getOwnProp(rec, 'bonusLabel');
   const cleanedBonus =

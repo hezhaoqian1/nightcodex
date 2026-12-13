@@ -1462,5 +1462,16 @@ describe('W19-HubModals: Settlement Action CTA Tooltips, ARIA Labels & Minimal-M
     expect(badNumTip).toContain('0/9999');
     expect(badNumTip).toContain('+0%');
     assertCleanCopy(badNumTip, 'P1-1 NaN/1e25/ctrl codex tooltip');
+
+    // [e96b584e note] boundCount must never exceed totalSpecies in direct formatter calls
+    const clampedBoundTip = formatCodexBtnTooltip({
+      codexHidden: false,
+      boundCount: 1e25,
+      totalSpecies: 48,
+      bonusLabel: '+5%',
+    });
+    expect(clampedBoundTip).toContain('48/48');
+    expect(clampedBoundTip).not.toContain('9999/48');
+    assertCleanCopy(clampedBoundTip, 'e96b584e clamped boundCount/totalSpecies tooltip');
   });
 });

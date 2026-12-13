@@ -3628,4 +3628,141 @@ describe('[W20] BaseCamp controls hover tooltips, accessible labels, 0-write mem
       }
     }
   });
+
+  it('[e96b584e B-P2-1] survives dataset-less bare mock DOM across mount, harvest/loadout/squad/roster update, close, and destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+      'HTMLCanvasElement',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface DatasetLessEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      title?: string;
+      width: number;
+      height: number;
+      parentNode: DatasetLessEl | null;
+      readonly children: DatasetLessEl[];
+      appendChild(child: DatasetLessEl): DatasetLessEl;
+      removeChild(child: DatasetLessEl): DatasetLessEl;
+      addEventListener(): void;
+      removeEventListener(): void;
+      querySelectorAll(): DatasetLessEl[];
+    }
+
+    const createElNoDataset = (tag: string): DatasetLessEl => {
+      const el: DatasetLessEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        width: 0,
+        height: 0,
+        parentNode: null,
+        children: [],
+        appendChild(child: DatasetLessEl): DatasetLessEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: DatasetLessEl): DatasetLessEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelectorAll() {
+          return [];
+        },
+      };
+      return el;
+    };
+
+    try {
+      const host = createElNoDataset('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createElNoDataset(tag),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node', 'HTMLCanvasElement'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const ctrl = mountBaseCampOverlay(host as unknown as HTMLElement, {
+        onOpenCodex: vi.fn(),
+        onPromoteLead: vi.fn(),
+        onToggleStarter: vi.fn(),
+        onSelectDifficulty: vi.fn(),
+        onSelectStartingRelic: vi.fn(),
+        onResetDefaultSquad: vi.fn(),
+        onStartRun: vi.fn(),
+      });
+      const view = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave', 'corrode_moss'],
+        lastRun: {
+          outcome: 'defeat',
+          floorReached: 2,
+          maxFloor: 5,
+          battlesWon: 2,
+          relicsCollected: 1,
+          newlyBoundBeasts: [
+            { speciesId: 'corrode_moss', name: '苔蚀兽', clan: 'corrode', element: 'wood' },
+          ],
+          codexBoundBefore: 0,
+          codexBoundAfter: 1,
+          codexTotal: CONTENT_PACK.species.length,
+          bonusPctAfter: 0.3,
+          bonusDeltaLabel: '+0.3%',
+          unlockNotices: [
+            { kind: 'starter', id: 'corrode_moss', title: '✦ 苔蚀兽', detail: '已解锁' },
+          ],
+        },
+      });
+      expect(() => ctrl.update(view, { isPreview: false, reducedMotion: true })).not.toThrow();
+      expect(() => ctrl.update(null)).not.toThrow();
+      expect(() => ctrl.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
 });
