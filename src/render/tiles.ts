@@ -51,6 +51,11 @@ export interface DungeonRenderCell {
    * `undefined` = infer with 8-neighbor + distance-2 cardinal isolated-pillar exclusion).
    */
   readonly isCorridor?: boolean;
+  /**
+   * Optional unstripped special-room anchor marker for 3×3 architectural framing & 1F hearth glow
+   * when `marker` is scrubbed to `'none'` for dynamic Pass A0 sprites (e.g. `'vault'` / `'boss'`).
+   */
+  readonly framingMarker?: FramedSpecialRoomMarker;
 }
 
 export interface PatrolLanternRenderItem {
@@ -148,6 +153,18 @@ const SCRATCH_ROOM_MARKER_OPTS: { lineWidth: number } = { lineWidth: 1.7 };
 
 /** Reusable mutable TileRenderInput scratch record for synchronous single-tile draw passes. */
 const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
+  floor: 1,
+  gridX: 0,
+  gridY: 0,
+  walkable: false,
+  fog: 'hidden',
+  marker: 'none',
+  hasLantern: false,
+  corridorAxis: 'none',
+};
+
+/** Reusable mutable TileRenderInput snapshot populated inside drawDungeonTileInternal to prevent TOCTOU multi-reads without clobbering SCRATCH_TILE_INPUT. */
+const SCRATCH_NORMALIZED_TILE: MutableTileRenderInput = {
   floor: 1,
   gridX: 0,
   gridY: 0,
@@ -2475,11 +2492,49 @@ function drawDungeonTileInternal(
     return;
   }
 
+  let rawFloor: number | undefined;
+  let gridX: number;
+  let gridY: number;
+  let walkable: boolean;
+  let fog: FogState;
+  let rawMarker: unknown;
+  let hasLantern: boolean;
+  let corridorAxis: CorridorAxis;
+  try {
+    rawFloor = tile.floor;
+    const rawGridX: unknown = tile.gridX;
+    const rawGridY: unknown = tile.gridY;
+    gridX = typeof rawGridX === 'number' ? rawGridX : 0;
+    gridY = typeof rawGridY === 'number' ? rawGridY : 0;
+    walkable = Boolean(tile.walkable);
+    const rawFog: unknown = tile.fog;
+    fog = rawFog === 'hidden' ? 'hidden' : rawFog === 'explored' ? 'explored' : 'visible';
+    rawMarker = tile.marker;
+    hasLantern = Boolean(tile.hasLantern);
+    const rawCorridorAxis: unknown = tile.corridorAxis;
+    corridorAxis =
+      rawCorridorAxis === 'horizontal' || rawCorridorAxis === 'vertical'
+        ? rawCorridorAxis
+        : 'none';
+  } catch {
+    return;
+  }
+
   const t = normalizeTime(timeSec);
-  const floor = resolveFloorNumber(tile.floor);
+  const floor = resolveFloorNumber(rawFloor);
   const theme = getFloorTheme(floor);
-  const hasMarker = hasKnownRoomMarkerStyle(tile.marker);
+  const marker: RoomMarker = hasKnownRoomMarkerStyle(rawMarker) ? rawMarker : 'none';
+  const hasMarker = marker !== 'none';
   const suppressWallCapRelief = deferWallSeal || hasMarker;
+
+  SCRATCH_NORMALIZED_TILE.floor = floor;
+  SCRATCH_NORMALIZED_TILE.gridX = gridX;
+  SCRATCH_NORMALIZED_TILE.gridY = gridY;
+  SCRATCH_NORMALIZED_TILE.walkable = walkable;
+  SCRATCH_NORMALIZED_TILE.fog = fog;
+  SCRATCH_NORMALIZED_TILE.marker = marker;
+  SCRATCH_NORMALIZED_TILE.hasLantern = hasLantern;
+  SCRATCH_NORMALIZED_TILE.corridorAxis = corridorAxis;
 
   ctx.save();
   try {
@@ -2492,22 +2547,13 @@ function drawDungeonTileInternal(
       ctx.clip();
     }
 
-    if (tile.fog === 'hidden') {
-      drawHiddenTile(ctx, tile, x, y, size, theme);
+    if (fog === 'hidden') {
+      drawHiddenTile(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, theme);
       return;
     }
 
-    if (tile.walkable) {
-      drawThemedFloorSurface(
-        ctx,
-        theme,
-        tile.gridX,
-        tile.gridY,
-        x,
-        y,
-        size,
-        tile.corridorAxis ?? 'none',
-      );
+    if (walkable) {
+      drawThemedFloorSurface(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
       if (surroundingMarker !== null) {
         drawSpecialRoomSurroundingInlay(
           ctx,
@@ -2521,18 +2567,18 @@ function drawDungeonTileInternal(
         );
       }
     } else if (floor === 1) {
-      drawCarvedRuinWall(ctx, tile, x, y, size, suppressWallCapRelief);
+      drawCarvedRuinWall(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, suppressWallCapRelief);
     } else {
-      drawThemedRuinWall(ctx, tile, theme, x, y, size, suppressWallCapRelief);
+      drawThemedRuinWall(ctx, SCRATCH_NORMALIZED_TILE, theme, x, y, size, suppressWallCapRelief);
     }
 
-    if (!tile.walkable) {
+    if (!walkable) {
       // Non-walkable wall tiles keep a consistent Z-order across both `visible` and `explored`:
       // wall terrain (with cap relief suppressed if marked) -> sconce (if any) -> fog veil (if explored) -> wall-mounted seal.
-      if (tile.hasLantern) {
-        drawLanternSconce(ctx, tile, x, y, size, t);
+      if (hasLantern) {
+        drawLanternSconce(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, t);
       }
-      if (tile.fog === 'explored') {
+      if (fog === 'explored') {
         ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_WALL_FOG_ALPHA);
         ctx.fillRect(x, y, size, size);
         if (hasMarker && !deferWallSeal) {
@@ -2540,18 +2586,18 @@ function drawDungeonTileInternal(
           ctx.save();
           try {
             writeSafeGlobalAlpha(ctx, baseAlpha * 0.78);
-            drawWallRoomSeal(ctx, tile, x, y, size, t);
+            drawWallRoomSeal(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, t);
           } finally {
             writeSafeGlobalAlpha(ctx, baseAlpha);
             ctx.restore();
           }
         }
       } else if (hasMarker && !deferWallSeal) {
-        drawWallRoomSeal(ctx, tile, x, y, size, t);
+        drawWallRoomSeal(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, t);
       }
-    } else if (tile.fog === 'explored') {
-      if (tile.hasLantern) {
-        drawLanternSconce(ctx, tile, x, y, size, t);
+    } else if (fog === 'explored') {
+      if (hasLantern) {
+        drawLanternSconce(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, t);
       }
       ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_FLOOR_FOG_ALPHA);
       ctx.fillRect(x, y, size, size);
@@ -2560,7 +2606,7 @@ function drawDungeonTileInternal(
         ctx.save();
         try {
           writeSafeGlobalAlpha(ctx, baseAlpha * 0.78);
-          drawFloorRoomSeal(ctx, tile, x, y, size, t);
+          drawFloorRoomSeal(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, t);
         } finally {
           writeSafeGlobalAlpha(ctx, baseAlpha);
           ctx.restore();
@@ -2568,11 +2614,11 @@ function drawDungeonTileInternal(
       }
     } else {
       if (hasMarker && !deferFloorSeal) {
-        drawFloorRoomSeal(ctx, tile, x, y, size, t);
+        drawFloorRoomSeal(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, t);
       }
 
-      if (tile.hasLantern) {
-        drawLanternSconce(ctx, tile, x, y, size, t);
+      if (hasLantern) {
+        drawLanternSconce(ctx, SCRATCH_NORMALIZED_TILE, x, y, size, t);
       }
     }
   } finally {
@@ -5028,6 +5074,7 @@ function fillLocalLinearGradientRect(
 }
 
 // Packed per-cell static-cache state (2 bytes per grid cell in Uint16Array):
+//   bits 14..12 (0x7000): explicit framingMarker code (0 = none/invalid, 1..6 FramedSpecialRoomMarker)
 //   bit 11 (0x800): deferred flooded static floor seal (active corrodeTide mask on visible static-marked tile)
 //   bits 10..9 (0x600): isCorridor tri-state (0 = undefined, 1 = false, 2 = true)
 //   bit 8 (0x100): cell present in dungeon.cells (1 = present, 0 = absent)
@@ -5035,6 +5082,8 @@ function fillLocalLinearGradientRect(
 //   bits 6..3 (0x078): marker code (0..15; 0..11 RoomMarker values, 15 fallback)
 //   bits 2..1 (0x006): fog code (0 = hidden, 1 = explored, 2 = visible)
 //   bit 0 (0x001): walkable (0 | 1)
+const CELL_STATE_FRAMING_SHIFT = 12;
+const CELL_STATE_FRAMING_MASK = 0x7000;
 const CELL_STATE_DEFERRED_TIDE_SEAL = 0x800;
 const CELL_STATE_CORRIDOR_SHIFT = 9;
 const CELL_STATE_CORRIDOR_MASK = 0x600;
@@ -5093,6 +5142,25 @@ function isCorridorEligibleWalkableState(state: number): boolean {
   );
 }
 
+function encodeFramingMarkerCode(framingMarker: unknown): number {
+  switch (framingMarker) {
+    case 'relic':
+      return 1;
+    case 'sanctuary':
+      return 2;
+    case 'boss':
+      return 3;
+    case 'vault':
+      return 4;
+    case 'altar':
+      return 5;
+    case 'elite':
+      return 6;
+    default:
+      return 0;
+  }
+}
+
 function isFramedSpecialRoomMarkerCode(markerCode: number): boolean {
   return (
     markerCode === 3 || // relic
@@ -5104,17 +5172,42 @@ function isFramedSpecialRoomMarkerCode(markerCode: number): boolean {
   );
 }
 
+function resolveEffectiveFramingCodeFromState(state: number): number {
+  const explicitCode = (state & CELL_STATE_FRAMING_MASK) >> CELL_STATE_FRAMING_SHIFT;
+  if (explicitCode !== 0) {
+    return explicitCode;
+  }
+  const markerCode = (state & CELL_STATE_MARKER_MASK) >> CELL_STATE_MARKER_SHIFT;
+  if (!isFramedSpecialRoomMarkerCode(markerCode)) {
+    return 0;
+  }
+  switch (markerCode) {
+    case 3:
+      return 1;
+    case 4:
+      return 2;
+    case 6:
+      return 3;
+    case 7:
+      return 4;
+    case 9:
+      return 5;
+    case 10:
+      return 6;
+    default:
+      return 0;
+  }
+}
+
 function isKnownFramedSpecialRoomState(state: number): boolean {
-  return (
-    isKnownWalkableState(state) &&
-    isFramedSpecialRoomMarkerCode((state & CELL_STATE_MARKER_MASK) >> CELL_STATE_MARKER_SHIFT)
-  );
+  return isKnownWalkableState(state) && resolveEffectiveFramingCodeFromState(state) !== 0;
 }
 
 function isSurroundingInlayCandidateState(state: number): boolean {
   return (
     isKnownWalkableState(state) &&
     (state & CELL_STATE_MARKER_MASK) === 0 &&
+    (state & CELL_STATE_FRAMING_MASK) === 0 &&
     (state & CELL_STATE_CORRIDOR_MASK) !== CELL_STATE_EXPLICIT_CORRIDOR_FLAG
   );
 }
@@ -5213,6 +5306,7 @@ function shouldDeferFloodedFloorSeal(
 
 function packCellState(cell: DungeonRenderCell, deferredTideSeal = false): number {
   return (
+    (encodeFramingMarkerCode(cell.framingMarker) << CELL_STATE_FRAMING_SHIFT) |
     (deferredTideSeal ? CELL_STATE_DEFERRED_TIDE_SEAL : 0) |
     (encodeCorridorCode(cell.isCorridor) << CELL_STATE_CORRIDOR_SHIFT) |
     CELL_STATE_PRESENT |
@@ -5285,6 +5379,7 @@ function computeDungeonStaticSignature(
       dungeon.height,
     );
     const packed =
+      (encodeFramingMarkerCode(cell.framingMarker) << 29) |
       (encodeCorridorCode(cell.isCorridor) << 27) |
       ((cx & 0x1ff) << 18) |
       ((cy & 0x1ff) << 9) |
@@ -6417,6 +6512,15 @@ function isRevealedWalkableCell(cell: DungeonRenderCell | undefined): cell is Du
   );
 }
 
+function resolveEffectiveFramingMarker(cell: DungeonRenderCell): FramedSpecialRoomMarker | null {
+  const explicit: unknown = cell.framingMarker;
+  if (isFramedSpecialRoomMarker(explicit)) {
+    return explicit;
+  }
+  const fallback: unknown = cell.marker;
+  return isFramedSpecialRoomMarker(fallback) ? fallback : null;
+}
+
 function getFramedSpecialRoomPriority(marker: FramedSpecialRoomMarker): number {
   switch (marker) {
     case 'boss':
@@ -6463,6 +6567,7 @@ function resolveSurroundingSpecialRoomInlay(
   if (
     !isRevealedWalkableCell(cell) ||
     cell.marker !== 'none' ||
+    isFramedSpecialRoomMarker(cell.framingMarker) ||
     corridorAxis !== 'none' ||
     cell.isCorridor === true ||
     tileSize < 16 ||
@@ -6526,41 +6631,45 @@ function resolveSurroundingSpecialRoomInlay(
 
   // Cardinal scan in ascending (nb.y, nb.x) order: North, West, East, South.
   const northWalk = isRevealedWalkableCell(north);
-  if (northWalk && north !== undefined && isFramedSpecialRoomMarker(north.marker)) {
-    const prio = getFramedSpecialRoomPriority(north.marker);
+  const northFramed = northWalk && north !== undefined ? resolveEffectiveFramingMarker(north) : null;
+  if (northFramed !== null) {
+    const prio = getFramedSpecialRoomPriority(northFramed);
     if (prio > bestPriority) {
       bestPriority = prio;
-      bestMarker = north.marker;
+      bestMarker = northFramed;
       bestRelDx = 0;
       bestRelDy = 1;
     }
   }
   const westWalk = isRevealedWalkableCell(west);
-  if (westWalk && west !== undefined && isFramedSpecialRoomMarker(west.marker)) {
-    const prio = getFramedSpecialRoomPriority(west.marker);
+  const westFramed = westWalk && west !== undefined ? resolveEffectiveFramingMarker(west) : null;
+  if (westFramed !== null) {
+    const prio = getFramedSpecialRoomPriority(westFramed);
     if (prio > bestPriority) {
       bestPriority = prio;
-      bestMarker = west.marker;
+      bestMarker = westFramed;
       bestRelDx = 1;
       bestRelDy = 0;
     }
   }
   const eastWalk = isRevealedWalkableCell(east);
-  if (eastWalk && east !== undefined && isFramedSpecialRoomMarker(east.marker)) {
-    const prio = getFramedSpecialRoomPriority(east.marker);
+  const eastFramed = eastWalk && east !== undefined ? resolveEffectiveFramingMarker(east) : null;
+  if (eastFramed !== null) {
+    const prio = getFramedSpecialRoomPriority(eastFramed);
     if (prio > bestPriority) {
       bestPriority = prio;
-      bestMarker = east.marker;
+      bestMarker = eastFramed;
       bestRelDx = -1;
       bestRelDy = 0;
     }
   }
   const southWalk = isRevealedWalkableCell(south);
-  if (southWalk && south !== undefined && isFramedSpecialRoomMarker(south.marker)) {
-    const prio = getFramedSpecialRoomPriority(south.marker);
+  const southFramed = southWalk && south !== undefined ? resolveEffectiveFramingMarker(south) : null;
+  if (southFramed !== null) {
+    const prio = getFramedSpecialRoomPriority(southFramed);
     if (prio > bestPriority) {
       bestPriority = prio;
-      bestMarker = south.marker;
+      bestMarker = southFramed;
       bestRelDx = 0;
       bestRelDy = -1;
     }
@@ -6588,11 +6697,12 @@ function resolveSurroundingSpecialRoomInlay(
         : cellLookup !== null
           ? getCellFromLookup(cellLookup, cell.x - 1, cell.y - 1)
           : undefined;
-    if (isRevealedWalkableCell(nw) && isFramedSpecialRoomMarker(nw.marker)) {
-      const prio = getFramedSpecialRoomPriority(nw.marker);
+    const nwFramed = isRevealedWalkableCell(nw) ? resolveEffectiveFramingMarker(nw) : null;
+    if (nwFramed !== null) {
+      const prio = getFramedSpecialRoomPriority(nwFramed);
       if (prio > bestPriority) {
         bestPriority = prio;
-        bestMarker = nw.marker;
+        bestMarker = nwFramed;
         bestRelDx = 1;
         bestRelDy = 1;
       }
@@ -6607,11 +6717,12 @@ function resolveSurroundingSpecialRoomInlay(
         : cellLookup !== null
           ? getCellFromLookup(cellLookup, cell.x + 1, cell.y - 1)
           : undefined;
-    if (isRevealedWalkableCell(ne) && isFramedSpecialRoomMarker(ne.marker)) {
-      const prio = getFramedSpecialRoomPriority(ne.marker);
+    const neFramed = isRevealedWalkableCell(ne) ? resolveEffectiveFramingMarker(ne) : null;
+    if (neFramed !== null) {
+      const prio = getFramedSpecialRoomPriority(neFramed);
       if (prio > bestPriority) {
         bestPriority = prio;
-        bestMarker = ne.marker;
+        bestMarker = neFramed;
         bestRelDx = -1;
         bestRelDy = 1;
       }
@@ -6626,11 +6737,12 @@ function resolveSurroundingSpecialRoomInlay(
         : cellLookup !== null
           ? getCellFromLookup(cellLookup, cell.x - 1, cell.y + 1)
           : undefined;
-    if (isRevealedWalkableCell(sw) && isFramedSpecialRoomMarker(sw.marker)) {
-      const prio = getFramedSpecialRoomPriority(sw.marker);
+    const swFramed = isRevealedWalkableCell(sw) ? resolveEffectiveFramingMarker(sw) : null;
+    if (swFramed !== null) {
+      const prio = getFramedSpecialRoomPriority(swFramed);
       if (prio > bestPriority) {
         bestPriority = prio;
-        bestMarker = sw.marker;
+        bestMarker = swFramed;
         bestRelDx = 1;
         bestRelDy = -1;
       }
@@ -6645,11 +6757,12 @@ function resolveSurroundingSpecialRoomInlay(
         : cellLookup !== null
           ? getCellFromLookup(cellLookup, cell.x + 1, cell.y + 1)
           : undefined;
-    if (isRevealedWalkableCell(se) && isFramedSpecialRoomMarker(se.marker)) {
-      const prio = getFramedSpecialRoomPriority(se.marker);
+    const seFramed = isRevealedWalkableCell(se) ? resolveEffectiveFramingMarker(se) : null;
+    if (seFramed !== null) {
+      const prio = getFramedSpecialRoomPriority(seFramed);
       if (prio > bestPriority) {
         bestPriority = prio;
-        bestMarker = se.marker;
+        bestMarker = seFramed;
         bestRelDx = -1;
         bestRelDy = -1;
       }
@@ -6784,6 +6897,7 @@ function renderStaticTilesToContext(
   floor: FloorNumber,
   corrodeTideMask: readonly boolean[] | null = null,
   deferOverlayFloorSeals = false,
+  singleTilePreClipped = false,
 ): void {
   // Pass 1: Render static terrain & explored sconces (hidden tiles already backed by floor abyssBg).
   // All floor seals and non-walkable wall seals are deferred past Pass 2 (static floor & wall seals in
@@ -6909,6 +7023,15 @@ function renderStaticTilesToContext(
       const baseAlpha = isExploredSeal ? readSafeGlobalAlpha(targetCtx) : 1;
       targetCtx.save();
       try {
+        if (
+          !singleTilePreClipped &&
+          typeof targetCtx.rect === 'function' &&
+          typeof targetCtx.clip === 'function'
+        ) {
+          targetCtx.beginPath();
+          targetCtx.rect(tx, ty, tileSize, tileSize);
+          targetCtx.clip();
+        }
         safeSetLineDash(targetCtx, EMPTY_LINE_DASH);
         if (isExploredSeal) {
           writeSafeGlobalAlpha(targetCtx, baseAlpha * 0.78);
@@ -7196,6 +7319,7 @@ function tryIncrementalStaticPatch(
         staticCtx.save();
         try {
           safeSetLineDash(staticCtx, EMPTY_LINE_DASH);
+          let didApplyDirtyClip = false;
           if (typeof staticCtx.rect === 'function' && typeof staticCtx.clip === 'function') {
             staticCtx.beginPath();
             for (let i = 0; i < SCRATCH_DIRTY_CLIP_XY.length; i += 2) {
@@ -7206,6 +7330,7 @@ function tryIncrementalStaticPatch(
               }
             }
             staticCtx.clip();
+            didApplyDirtyClip = true;
             if (typeof staticCtx.clearRect === 'function') {
               staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
             }
@@ -7240,6 +7365,7 @@ function tryIncrementalStaticPatch(
               floor,
               corrodeTideMask,
               deferOverlayFloorSeals,
+              didApplyDirtyClip && dirtyClipCount === 1 && dirtyDrawCells.length === 1,
             );
           }
         } finally {
@@ -7312,12 +7438,14 @@ function tryIncrementalStaticPatch(
         return 'rebuild';
       }
       const deferSeal = shouldDeferFloodedFloorSeal(cell, corrodeTideMask, gridWidth, gridHeight);
+      const framingCode = encodeFramingMarkerCode(cell.framingMarker);
       const corridorCode = encodeCorridorCode(cell.isCorridor);
       const fogCode = encodeFogCode(cell.fog);
       const markerCode = encodeMarkerCode(cell.marker) & 0x0f;
       const walkableBit = cell.walkable ? CELL_STATE_WALKABLE_MASK : 0;
       const lanternBit = cell.hasLantern ? 1 : 0;
       const state =
+        (framingCode << CELL_STATE_FRAMING_SHIFT) |
         (deferSeal ? CELL_STATE_DEFERRED_TIDE_SEAL : 0) |
         (corridorCode << CELL_STATE_CORRIDOR_SHIFT) |
         CELL_STATE_PRESENT |
@@ -7336,6 +7464,7 @@ function tryIncrementalStaticPatch(
 
       if (computeSigInline) {
         const packed =
+          (framingCode << 29) |
           (corridorCode << 27) |
           ((cx & 0x1ff) << 18) |
           ((cy & 0x1ff) << 9) |
@@ -7852,7 +7981,10 @@ function tryIncrementalStaticPatch(
           const nextKnownFramed = isKnownFramedSpecialRoomState(next);
           if (
             prevKnownFramed !== nextKnownFramed ||
-            (prevKnownFramed && nextKnownFramed && (diff & CELL_STATE_MARKER_MASK) !== 0)
+            (prevKnownFramed &&
+              nextKnownFramed &&
+              resolveEffectiveFramingCodeFromState(prev) !==
+                resolveEffectiveFramingCodeFromState(next))
           ) {
             // Special-room 3x3 surrounding inlay dependency:
             // Whenever a cell enters, exits, or swaps its known walkable framed special-room marker
@@ -8004,6 +8136,7 @@ function tryIncrementalStaticPatch(
       staticCtx.save();
       try {
         safeSetLineDash(staticCtx, EMPTY_LINE_DASH);
+        let didApplyDirtyClip = false;
         if (typeof staticCtx.rect === 'function' && typeof staticCtx.clip === 'function') {
           staticCtx.beginPath();
           for (let i = 0; i < SCRATCH_DIRTY_CLIP_XY.length; i += 2) {
@@ -8014,6 +8147,7 @@ function tryIncrementalStaticPatch(
             }
           }
           staticCtx.clip();
+          didApplyDirtyClip = true;
           if (typeof staticCtx.clearRect === 'function') {
             staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
           }
@@ -8048,6 +8182,7 @@ function tryIncrementalStaticPatch(
             floor,
             corrodeTideMask,
             deferOverlayFloorSeals,
+            didApplyDirtyClip && dirtyClipCount === 1 && dirtyDrawCells.length === 1,
           );
         }
       } finally {
@@ -16778,12 +16913,16 @@ export function drawCourtyardHearthGlowOverlay(
         }
         const isLantern = cell.hasLantern === true;
         const marker = cell.marker;
+        const framingMarker = cell.framingMarker;
         if (
           !isLantern &&
           marker !== 'entrance' &&
           marker !== 'sanctuary' &&
           marker !== 'relic' &&
-          marker !== 'vault'
+          marker !== 'vault' &&
+          framingMarker !== 'vault' &&
+          framingMarker !== 'sanctuary' &&
+          framingMarker !== 'relic'
         ) {
           continue;
         }
@@ -17081,13 +17220,18 @@ export function drawCourtyardHearthGlowOverlay(
           continue;
         }
         const marker = cell.marker;
+        const framingMarker = cell.framingMarker;
         if (
           marker === 'entrance' ||
           marker === 'sanctuary' ||
           marker === 'relic' ||
           marker === 'vault' ||
           marker === 'boss' ||
-          marker === 'exit'
+          marker === 'exit' ||
+          framingMarker === 'boss' ||
+          framingMarker === 'vault' ||
+          framingMarker === 'sanctuary' ||
+          framingMarker === 'relic'
         ) {
           continue;
         }
