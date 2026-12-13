@@ -499,7 +499,13 @@ function safeGridSeedToken(value: unknown): string {
  * string allocations for safe integer grid coordinates.
  */
 export function hashGridSeed(prefixSeed: number, prefixStr: string, a: number, b: number): number {
-  if (typeof prefixSeed === 'number' && Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
+  if (
+    Number.isInteger(prefixSeed) &&
+    prefixSeed >= 0 &&
+    prefixSeed <= 0xffffffff &&
+    Number.isSafeInteger(a) &&
+    Number.isSafeInteger(b)
+  ) {
     let h = hashFnvInt(prefixSeed, a);
     h ^= 58; // ':'
     h = Math.imul(h, 0x01000193);
