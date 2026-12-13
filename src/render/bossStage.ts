@@ -373,6 +373,8 @@ const PANEL_BG = withAlpha(PALETTE.bgPanel, 0.94); const CHIP_BG = withAlpha(PAL
 const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
 const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
 const THRESHOLD_PILL_BG = withAlpha(PALETTE.inkDeep, 0.88);
+/** Matches DOM `.nc-status-badge--weakness` (`#D8C2FA`) for >= 9.7:1 WCAG AAA + CVD contrast on Boss HUD panel/inkDeep. */
+const BOSS_WEAKNESS_TEXT = '#D8C2FA';
 const SEAL_INSET = withAlpha(PALETTE.inkDeep, 0.55); const AMBER_INNER = withAlpha(PALETTE.amberPrimary, 0.60);
 const CORAL_INNER = withAlpha(PALETTE.dangerCoral, 0.68); const CHARGE_TINT = withAlpha(PALETTE.dangerCoral, 0.10);
 const SUMMON_FILL = withAlpha(PALETTE.foeOchre, 0.18); const JADE_GLOW = withAlpha(PALETTE.jadeBright, 0.16);
@@ -689,6 +691,7 @@ interface TruncCacheEntry {
   width: number;
 }
 let TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
+let PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
 const EMPTY_TRUNC: { readonly text: string; readonly width: number } = { text: '', width: 0 };
 
 function truncateToWidthCached(
@@ -753,6 +756,7 @@ export function releaseBossStageContextCaches(ctx?: CanvasRenderingContext2D | n
   if (ctx === undefined || ctx === null) {
     WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, CtxWidthCache>();
     TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
+    PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
     return;
   }
   if (typeof ctx !== 'object' && typeof ctx !== 'function') {
@@ -775,6 +779,11 @@ export function releaseBossStageContextCaches(ctx?: CanvasRenderingContext2D | n
     TRUNC_CACHE.delete(ctx);
   } catch {
     // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+  try {
+    PREWARMED_CTX.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakSet keys.
   }
 }
 
@@ -1167,8 +1176,8 @@ export function drawBossHudBar(
       const usedAfterWk = usedAfterSh + (showWk ? gap + wkTW : 0);
       const showHs = usedAfterWk + gap + hsTW <= availStatW;
       let statR = contentRight;
-      if (showHs) { drawText(ctx, FONT_MONO_12, strCache.hsT, statR, statY, PALETTE.textMuted, 'right', 2.0, hsTW); statR -= hsTW + gap; }
-      if (showWk) { drawText(ctx, FONT_MONO_12, strCache.wkT, statR, statY, PALETTE.weaknessViolet, 'right', 2.0, wkTW); statR -= wkTW + gap; }
+      if (showHs) { drawText(ctx, FONT_MONO_12, strCache.hsT, statR, statY, PALETTE.textSecondary, 'right', 2.0, hsTW); statR -= hsTW + gap; }
+      if (showWk) { drawText(ctx, FONT_MONO_12, strCache.wkT, statR, statY, BOSS_WEAKNESS_TEXT, 'right', 2.0, wkTW); statR -= wkTW + gap; }
       if (showSh) { drawText(ctx, FONT_MONO_12, strCache.shT, statR, statY, PALETTE.jadeBright, 'right', 2.0, shTW); statR -= shTW + gap; }
       drawText(ctx, FONT_MONO_12, strCache.hpT, statR, statY, PALETTE.textPrimary, 'right', 2.2, Math.min(hpTW, Math.max(48, statR - minStatX)));
     }
@@ -2873,14 +2882,24 @@ export class BossStageDirector {
   }
 }
 
-let cachedBossCeremonyWarmupGlyphs: string | null = null;
+let cachedBossCeremonyWarmupChunks: readonly string[] | null = null;
 
-function getBossCeremonyWarmupGlyphs(): string {
-  if (cachedBossCeremonyWarmupGlyphs !== null) {
-    return cachedBossCeremonyWarmupGlyphs;
+function getBossCeremonyWarmupChunks(): readonly string[] {
+  if (cachedBossCeremonyWarmupChunks !== null) {
+    return cachedBossCeremonyWarmupChunks;
   }
   const parts: string[] = [
     '五行转相改惧金木水火土阶段一二三连破召蓄力打断成功反噬自伤易伤绝技倾泻增援入阵镇守伏诛归契破晓归亭古庭解封穿盾后排狙击全阵气血护盾虚弱激怒敌意已结契已伏诛→·：（）',
+    '⚠「」剩余回合中本释放对主战预计伤前任击命中施加封能清除卫至≥或按机制已有层再触发期即◎ⅠⅡⅢ×…0123456789/%+-()蚀印鸣响烬苔淤烛速度队获赠遗物兽承领克',
+    FALLBACK_ENTRY.bossName,
+    FALLBACK_ENTRY.bossTitle,
+    FALLBACK_ENTRY.warningSummary,
+    FALLBACK_ENTRY.entranceSubtitleTag,
+    FALLBACK_ENTRY.defeatTitle,
+    FALLBACK_ENTRY.phaseTitles[1],
+    FALLBACK_ENTRY.phaseTitles[2],
+    FALLBACK_ENTRY.phaseTitles[3] ?? '',
+    FALLBACK_ENTRY.defaultUltimate,
   ];
   const catalogEntries: readonly BossPresentationCatalogEntry[] = Object.values(BOSS_PRESENTATION_CATALOG);
   for (const entry of catalogEntries) {
@@ -2919,24 +2938,72 @@ function getBossCeremonyWarmupGlyphs(): string {
       }
     }
   }
-  cachedBossCeremonyWarmupGlyphs = out;
-  return out;
+  const chunks: string[] = [];
+  for (let off = 0; off < out.length; off += 18) {
+    chunks.push(out.slice(off, off + 18));
+  }
+  cachedBossCeremonyWarmupChunks = chunks;
+  return chunks;
+}
+
+let cachedBossSans12MWarmupChunks: readonly string[] | null = null;
+
+function getBossSans12MWarmupChunks(): readonly string[] {
+  if (cachedBossSans12MWarmupChunks !== null) {
+    return cachedBossSans12MWarmupChunks;
+  }
+  const parts: string[] = [
+    '下次·蓄力护盾弱点回血群攻狙击增援破易伤封能侵蚀灼烧减速攻击防御全阵前后排…()+-/%0123456789',
+    FALLBACK_ENTRY.phaseTitles[1],
+    FALLBACK_ENTRY.phaseTitles[2],
+    FALLBACK_ENTRY.phaseTitles[3] ?? '',
+  ];
+  const catalogEntries: readonly BossPresentationCatalogEntry[] = Object.values(BOSS_PRESENTATION_CATALOG);
+  for (const entry of catalogEntries) {
+    parts.push(entry.phaseTitles[1], entry.phaseTitles[2], entry.phaseTitles[3] ?? '');
+  }
+  const seen = new Set<string>();
+  let out = '';
+  for (const part of parts) {
+    for (const ch of part) {
+      if (!seen.has(ch)) {
+        seen.add(ch);
+        out += ch;
+      }
+    }
+  }
+  const chunks: string[] = [];
+  for (let off = 0; off < out.length; off += 18) {
+    chunks.push(out.slice(off, off + 18));
+  }
+  cachedBossSans12MWarmupChunks = chunks;
+  return chunks;
 }
 
 export const BOSS_STAGE_PREWARM_SLICE_COUNT = 6;
 
-const BOSS_CEREMONY_WARMUP_FONTS: readonly {
+interface BossCeremonyWarmupFontSpec {
   readonly font: string;
   readonly color: string;
   readonly sw: number;
   readonly y: number;
-}[] = [
+  readonly customChunks?: readonly string[];
+  readonly useCompactSans12M?: boolean;
+}
+
+const PREWARM_SERIF_12_CHUNKS: readonly string[] = ['ⅠⅡⅢ/123'];
+const PREWARM_MONO_12_CHUNKS: readonly string[] = ['气血盾虚弱敌意0123456789', '/+% -'];
+
+const BOSS_CEREMONY_WARMUP_FONTS: readonly BossCeremonyWarmupFontSpec[] = [
   { font: FONT_SERIF_24, color: PALETTE.textPrimary, sw: 2.4, y: 24 },
   { font: FONT_SERIF_22, color: PALETTE.amberBright, sw: 2.2, y: 56 },
   { font: FONT_SERIF_14, color: PALETTE.textPrimary, sw: 2.0, y: 84 },
   { font: FONT_SANS_14_B, color: PALETTE.amberBright, sw: 2.0, y: 108 },
-  { font: FONT_SANS_13_B, color: PALETTE.textSecondary, sw: 1.8, y: 132 },
-  { font: FONT_SANS_12_B, color: PALETTE.textSecondary, sw: 1.6, y: 154 },
+  { font: FONT_SERIF_12, color: PALETTE.textOnAmber, sw: 0, y: 126, customChunks: PREWARM_SERIF_12_CHUNKS },
+  { font: FONT_SANS_13_B, color: PALETTE.textSecondary, sw: 1.8, y: 144 },
+  { font: FONT_SANS_12_B, color: PALETTE.textSecondary, sw: 1.6, y: 166 },
+  { font: FONT_SANS_12_M, color: PALETTE.textSecondary, sw: 2.0, y: 188, useCompactSans12M: true },
+  { font: FONT_MONO_12, color: PALETTE.textPrimary, sw: 2.0, y: 210, customChunks: PREWARM_MONO_12_CHUNKS },
 ];
 
 function drawBossCeremonyFontSlice(
@@ -2944,15 +3011,18 @@ function drawBossCeremonyFontSlice(
   startIdx: number,
   endExclusive: number,
 ): void {
-  const glyphs = getBossCeremonyWarmupGlyphs();
+  const defaultChunks = getBossCeremonyWarmupChunks();
   const clampedStart = Math.max(0, startIdx);
   const clampedEnd = Math.min(BOSS_CEREMONY_WARMUP_FONTS.length, endExclusive);
   ctx.save();
   try {
     for (let i = clampedStart; i < clampedEnd; i += 1) {
       const spec = BOSS_CEREMONY_WARMUP_FONTS[i]!;
-      for (let off = 0; off < glyphs.length; off += 18) {
-        drawText(ctx, spec.font, glyphs.slice(off, off + 18), 8, spec.y, spec.color, 'left', spec.sw);
+      const chunks =
+        spec.customChunks ??
+        (spec.useCompactSans12M === true ? getBossSans12MWarmupChunks() : defaultChunks);
+      for (let j = 0; j < chunks.length; j += 1) {
+        drawText(ctx, spec.font, chunks[j]!, 8, spec.y, spec.color, 'left', spec.sw);
       }
     }
   } finally {
@@ -2960,12 +3030,590 @@ function drawBossCeremonyFontSlice(
   }
 }
 
+const PREWARM_STATUS_VULN: readonly BossStageStatusView[] = [
+  { id: 'vulnerable', label: '易伤', stacks: 1 },
+];
+const PREWARM_STATUS_VULN_LOCK: readonly BossStageStatusView[] = [
+  { id: 'vulnerable', label: '易伤', stacks: 1 },
+  { id: 'charge_lock', label: '封能', stacks: 1 },
+];
+const PREWARM_THRESHOLDS_F3: readonly number[] = [5000];
+const PREWARM_THRESHOLDS_BRAZIER: readonly number[] = [6500, 3000];
+const PREWARM_THRESHOLDS_ABYSS_FUME: readonly number[] = [7000, 4500];
+
+const PREWARM_BOSS_HUD_VIEWS: readonly BossStageHudView[] = [
+  // Floor 3 — f3_abyss (Phases 1-2)
+  {
+    archetypeId: 'f3_abyss',
+    bossName: '渊蚀兽',
+    bossTitle: '渊蚀守坛',
+    clan: 'corrode',
+    element: 'water',
+    hp: 100,
+    maxHp: 100,
+    shield: 46,
+    phase: 1,
+    maxPhases: 2,
+    phaseTitle: '渊潮凝盾',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_F3,
+    weakness: 1,
+    enrageStacks: 0,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN_LOCK,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'abyss_deluge',
+      ultimateName: '渊潮覆坛',
+      element: 'water',
+      remainingTurns: 2,
+      interruptLabel: '打断：击破护盾',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: false,
+    },
+    intentSummary: null,
+  },
+  {
+    archetypeId: 'f3_abyss',
+    bossName: '渊蚀兽',
+    bossTitle: '渊蚀守坛',
+    clan: 'corrode',
+    element: 'water',
+    hp: 50,
+    maxHp: 100,
+    shield: 30,
+    phase: 2,
+    maxPhases: 2,
+    phaseTitle: '浊渊唤潮',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_F3,
+    weakness: 1,
+    enrageStacks: 1,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'abyss_deluge',
+      ultimateName: '渊潮覆坛',
+      element: 'water',
+      remainingTurns: 1,
+      interruptLabel: '任一打断：击破护盾 或 土行命中 或 施加封能',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: false,
+    },
+    intentSummary: null,
+  },
+  // Floor 3 — f3_kiln (Phases 1-2, pierceShield)
+  {
+    archetypeId: 'f3_kiln',
+    bossName: '窑烬兽',
+    bossTitle: '古窑残主',
+    clan: 'ember',
+    element: 'earth',
+    hp: 100,
+    maxHp: 100,
+    shield: 46,
+    phase: 1,
+    maxPhases: 2,
+    phaseTitle: '古窑封土',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_F3,
+    weakness: 1,
+    enrageStacks: 0,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'kiln_inferno',
+      ultimateName: '窑烬焚坛',
+      element: 'earth',
+      remainingTurns: 2,
+      interruptLabel: '任一打断：木行命中 或 施弱至≥2 或 施加封能',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: true,
+    },
+    intentSummary: null,
+  },
+  {
+    archetypeId: 'f3_kiln',
+    bossName: '窑烬兽',
+    bossTitle: '古窑残主',
+    clan: 'ember',
+    element: 'fire',
+    hp: 50,
+    maxHp: 100,
+    shield: 36,
+    phase: 2,
+    maxPhases: 2,
+    phaseTitle: '开窑焚火',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_F3,
+    weakness: 1,
+    enrageStacks: 1,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'kiln_inferno',
+      ultimateName: '窑烬焚坛',
+      element: 'fire',
+      remainingTurns: 1,
+      interruptLabel: '任一打断：水行命中 或 施弱至≥2 或 施加封能',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: true,
+    },
+    intentSummary: null,
+  },
+  // Floor 3 — f3_fume (Phases 1-2, P1 back-row snipe)
+  {
+    archetypeId: 'f3_fume',
+    bossName: '瘴蚀兽',
+    bossTitle: '赤瘴荆坛',
+    clan: 'corrode',
+    element: 'fire',
+    hp: 100,
+    maxHp: 100,
+    shield: 30,
+    phase: 1,
+    maxPhases: 2,
+    phaseTitle: '赤瘴布阵',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_F3,
+    weakness: 1,
+    enrageStacks: 0,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'fume_blight',
+      ultimateName: '赤瘴狙阵',
+      element: 'fire',
+      remainingTurns: 2,
+      interruptLabel: '任一打断：清除护卫 或 施弱至≥2 或 施加封能',
+      targetSummary: '后排',
+      targetRow: 'back',
+      pierceShield: false,
+    },
+    intentSummary: null,
+  },
+  {
+    archetypeId: 'f3_fume',
+    bossName: '瘴蚀兽',
+    bossTitle: '赤瘴荆坛',
+    clan: 'corrode',
+    element: 'fire',
+    hp: 50,
+    maxHp: 100,
+    shield: 32,
+    phase: 2,
+    maxPhases: 2,
+    phaseTitle: '焦瘴合围',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_F3,
+    weakness: 1,
+    enrageStacks: 1,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'fume_blight',
+      ultimateName: '焦瘴覆阵',
+      element: 'fire',
+      remainingTurns: 1,
+      interruptLabel: '任一打断：清除护卫 或 施弱至≥2 或 施加封能',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: false,
+    },
+    intentSummary: null,
+  },
+  // Floor 5 — f5_warden_brazier (Phases 1-3: 熔铜镇压 / 焚渊赤炉 / 破晓熔灾 + 穿盾)
+  {
+    archetypeId: 'f5_warden_brazier',
+    bossName: '炉烬兽',
+    bossTitle: '镇渊古炉 · 炉烬兽',
+    clan: 'ember',
+    element: 'metal',
+    hp: 100,
+    maxHp: 100,
+    shield: 56,
+    phase: 1,
+    maxPhases: 3,
+    phaseTitle: '铸铜镇殿',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_BRAZIER,
+    weakness: 1,
+    enrageStacks: 0,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'brazier_cataclysm',
+      ultimateName: '熔铜镇压',
+      element: 'metal',
+      remainingTurns: 2,
+      interruptLabel: '任一打断：击破护盾 或 火行命中 或 施加封能',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: false,
+    },
+    intentSummary: null,
+  },
+  {
+    archetypeId: 'f5_warden_brazier',
+    bossName: '炉烬兽',
+    bossTitle: '镇渊古炉 · 炉烬兽',
+    clan: 'ember',
+    element: 'fire',
+    hp: 50,
+    maxHp: 100,
+    shield: 36,
+    phase: 2,
+    maxPhases: 3,
+    phaseTitle: '赤炉焚渊',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_BRAZIER,
+    weakness: 1,
+    enrageStacks: 0,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'brazier_cataclysm',
+      ultimateName: '焚渊赤炉',
+      element: 'fire',
+      remainingTurns: 2,
+      interruptLabel: '任一打断：水行命中 或 施弱至≥2 或 施加封能',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: true,
+    },
+    intentSummary: null,
+  },
+  {
+    archetypeId: 'f5_warden_brazier',
+    bossName: '炉烬兽',
+    bossTitle: '镇渊古炉 · 炉烬兽',
+    clan: 'ember',
+    element: 'earth',
+    hp: 25,
+    maxHp: 100,
+    shield: 90,
+    phase: 3,
+    maxPhases: 3,
+    phaseTitle: '终夜融炉',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_BRAZIER,
+    weakness: 1,
+    enrageStacks: 1,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: false,
+    charge: {
+      ultimateId: 'brazier_cataclysm',
+      ultimateName: '破晓熔灾',
+      element: 'earth',
+      remainingTurns: 2,
+      interruptLabel: '任一打断：木行命中 或 击破护盾 或 施加封能',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: true,
+    },
+    intentSummary: null,
+  },
+  // Floor 5 — f5_abyss_fume (Phases 1-3: 双瘴狙渊 / 冥渊覆潮 / 破晓毒渊 + 穿盾)
+  {
+    archetypeId: 'f5_abyss_fume',
+    bossName: '瘴蚀兽',
+    bossTitle: '双瘴渊主 · 瘴蚀兽',
+    clan: 'corrode',
+    element: 'fire',
+    hp: 100,
+    maxHp: 100,
+    shield: 56,
+    phase: 1,
+    maxPhases: 3,
+    phaseTitle: '赤瘴狙渊',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_ABYSS_FUME,
+    weakness: 1,
+    enrageStacks: 0,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'abyss_fume_cataclysm',
+      ultimateName: '双瘴狙渊',
+      element: 'fire',
+      remainingTurns: 2,
+      interruptLabel: '任一打断：清除护卫 或 水行命中',
+      targetSummary: '后排',
+      targetRow: 'back',
+      pierceShield: false,
+    },
+    intentSummary: null,
+  },
+  {
+    archetypeId: 'f5_abyss_fume',
+    bossName: '瘴蚀兽',
+    bossTitle: '双瘴渊主 · 瘴蚀兽',
+    clan: 'corrode',
+    element: 'water',
+    hp: 50,
+    maxHp: 100,
+    shield: 52,
+    phase: 2,
+    maxPhases: 3,
+    phaseTitle: '浊潮返噬',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_ABYSS_FUME,
+    weakness: 1,
+    enrageStacks: 0,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'abyss_fume_cataclysm',
+      ultimateName: '冥渊覆潮',
+      element: 'water',
+      remainingTurns: 2,
+      interruptLabel: '任一打断：土行命中 或 击破护盾',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: false,
+    },
+    intentSummary: null,
+  },
+  {
+    archetypeId: 'f5_abyss_fume',
+    bossName: '瘴蚀兽',
+    bossTitle: '双瘴渊主 · 瘴蚀兽',
+    clan: 'corrode',
+    element: 'wood',
+    hp: 25,
+    maxHp: 100,
+    shield: 68,
+    phase: 3,
+    maxPhases: 3,
+    phaseTitle: '终夜归瘴',
+    phaseThresholdsBp: PREWARM_THRESHOLDS_ABYSS_FUME,
+    weakness: 1,
+    enrageStacks: 1,
+    effectiveHostility: 15,
+    statuses: PREWARM_STATUS_VULN,
+    isSelectedTarget: true,
+    hasLivingAdds: true,
+    charge: {
+      ultimateId: 'abyss_fume_cataclysm',
+      ultimateName: '破晓毒渊',
+      element: 'wood',
+      remainingTurns: 2,
+      interruptLabel: '任一打断：金行命中 或 击破护盾',
+      targetSummary: '全阵',
+      targetRow: 'all',
+      pierceShield: true,
+    },
+    intentSummary: null,
+  },
+];
+
+const PREWARM_ENTRANCE_ARCHETYPES: readonly BossStageArchetypeId[] = [
+  'f3_abyss',
+  'f3_kiln',
+  'f3_fume',
+  'f5_warden_brazier',
+  'f5_abyss_fume',
+];
+
+interface PrewarmWidthEntry {
+  readonly font: string;
+  readonly fontPx: number;
+  readonly text: string;
+}
+
+const PREWARM_WIDTH_ENTRIES: readonly PrewarmWidthEntry[] = [
+  // Unselected boss titles (selected `◎ ...` forms are warmed by PREWARM_BOSS_HUD_VIEWS)
+  { font: FONT_SERIF_14, fontPx: 14, text: '渊蚀守坛 · 渊蚀兽' },
+  { font: FONT_SERIF_14, fontPx: 14, text: '古窑残主 · 窑烬兽' },
+  { font: FONT_SERIF_14, fontPx: 14, text: '赤瘴荆坛 · 瘴蚀兽' },
+  { font: FONT_SERIF_14, fontPx: 14, text: '镇渊古炉 · 炉烬兽' },
+  { font: FONT_SERIF_14, fontPx: 14, text: '双瘴渊主 · 瘴蚀兽' },
+  // Static charge-strip tags & resolved badges
+  { font: FONT_SANS_12_B, fontPx: 12, text: '穿盾' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '后排狙击' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '全阵' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '后排' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '前排' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '已伏诛' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '已结契' },
+  // All 5 bosses × Phases 1-3 base (shield=0), no-adds, and compact interrupt pills
+  { font: FONT_SANS_12_B, fontPx: 12, text: '打断：击破护盾' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一打断：击破护盾 或 土行命中 或 施加封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：破盾/土克/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：破盾(30)/土克/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：木克/弱≥2/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：水克/弱≥2/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：清卫/弱≥2/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一打断：施弱至≥2 或 施加封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：弱≥2/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一打断：击破护盾 或 火行命中 或 施加封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：破盾/火克/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：破盾(56)/火克/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一打断：木行命中 或 击破护盾 或 施加封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：木克/破盾/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：木克/破盾(90)/封能' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：清卫/水克' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '打断：水行命中' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一打断：土行命中 或 击破护盾' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：土克/破盾' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：土克/破盾(52)' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一打断：金行命中 或 击破护盾' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：金克/破盾' },
+  { font: FONT_SANS_12_B, fontPx: 12, text: '任一断：金克/破盾(68)' },
+  // All 10 ultimate charge headlines across rem=2 & rem=1 (full, compact & short fallback)
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「渊潮覆坛」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「渊潮覆坛」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「窑烬焚坛」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「窑烬焚坛」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力中（本回合释放）·「赤瘴狙阵」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「赤瘴狙阵」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「赤瘴狙阵」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力中（剩余 2 回合）·「焦瘴覆阵」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「焦瘴覆阵」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「焦瘴覆阵」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力中（本回合释放）·「熔铜镇压」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「熔铜镇压」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「熔铜镇压」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力中（本回合释放）·「焚渊赤炉」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「焚渊赤炉」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「焚渊赤炉」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力中（本回合释放）·「破晓熔灾」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「破晓熔灾」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「破晓熔灾」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力中（本回合释放）·「双瘴狙渊」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「双瘴狙渊」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「双瘴狙渊」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力中（本回合释放）·「冥渊覆潮」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「冥渊覆潮」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「冥渊覆潮」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力中（本回合释放）·「破晓毒渊」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 蓄力(余2)·「破晓毒渊」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·「破晓毒渊」' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 本回合释放·蓄力' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '⚠ 余2回·蓄力' },
+  // Threshold percentage badges
+  { font: FONT_MONO_12, fontPx: 12, text: '50%' },
+  { font: FONT_MONO_12, fontPx: 12, text: '65%' },
+  { font: FONT_MONO_12, fontPx: 12, text: '30%' },
+  { font: FONT_MONO_12, fontPx: 12, text: '70%' },
+  { font: FONT_MONO_12, fontPx: 12, text: '45%' },
+];
+
+const PREWARM_SLICE0_HUD_INDICES: readonly number[] = [0, 8, 9];
+const PREWARM_SLICE0_ENTRANCE_ARCHETYPES: readonly BossStageArchetypeId[] = [
+  'f3_abyss',
+  'f5_warden_brazier',
+];
+
+function prewarmBossChargeMeasureCache(ctx: CanvasRenderingContext2D): void {
+  ctx.save();
+  try {
+    for (let i = 0; i < PREWARM_WIDTH_ENTRIES.length; i += 1) {
+      const item = PREWARM_WIDTH_ENTRIES[i]!;
+      measurePx(ctx, item.font, item.text, item.fontPx);
+    }
+  } finally {
+    ctx.restore();
+  }
+}
+
+let reusableWarmBossDir: BossStageDirector | null = null;
+const WARM_PHASE1_ARG = {
+  fromPhase: 1 as const,
+  toPhase: 2 as const,
+  phaseTitle: '浊潮返噬',
+  detailTag: '护盾 +40 · 速度 +2',
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  viewportWidth: VIEWPORT.width as number,
+  viewportHeight: VIEWPORT.height as number,
+  seed: 1,
+};
+const WARM_PHASE2_ARG = {
+  fromPhase: 2 as const,
+  toPhase: 3 as const,
+  phaseTitle: '终夜归瘴',
+  detailTag: '护盾 +24 · 速度 +2',
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  viewportWidth: VIEWPORT.width as number,
+  viewportHeight: VIEWPORT.height as number,
+  seed: 4,
+};
+const WARM_SUMMON_ARG = {
+  speciesName: '苔蚀兽',
+  slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+} as const;
+const WARM_SHIFT1_ARG = {
+  fromElement: 'fire' as const,
+  toElement: 'water' as const,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 3,
+} as const;
+const WARM_SHIFT2_ARG = {
+  fromElement: 'water' as const,
+  toElement: 'wood' as const,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 5,
+} as const;
+const WARM_INTERRUPT_ARG = {
+  ultimateName: '破晓毒渊',
+  selfDamage: 12,
+  vulnerableApplied: 1,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 2,
+} as const;
+const WARM_UNLEASH_ARG = {
+  archetypeId: 'f5_abyss_fume' as const,
+  ultimateId: 'abyss_fume_cataclysm' as const,
+  element: 'wood' as const,
+  totalDamage: 38,
+  targetsHit: 3,
+  targetRow: 'all' as const,
+} as const;
+const WARM_DEFEAT_CLIMAX_ARG = {
+  isFinalBoss: true,
+  archetypeId: 'f5_abyss_fume' as const,
+  maxPhases: 3 as const,
+  outcome: 'slain' as const,
+  bossName: '双瘴渊主 · 瘴蚀兽',
+  rewardSummary: '全队回血 +24 · 获赠遗物',
+  viewportWidth: VIEWPORT.width as number,
+  viewportHeight: VIEWPORT.height as number,
+};
+const WARM_DEFEAT_F3_ARG = {
+  isFinalBoss: false,
+  archetypeId: 'f3_abyss' as const,
+  maxPhases: 2 as const,
+  outcome: 'pacted' as const,
+  bossName: '渊蚀守坛 · 渊蚀兽',
+  rewardSummary: '全队回血 +24 · 获赠遗物',
+  viewportWidth: VIEWPORT.width as number,
+  viewportHeight: VIEWPORT.height as number,
+};
+
 /**
- * Frame-0 offscreen GPU/font-atlas warmup for all boss HUD bars, entrance warnings,
- * and BossStageDirector ceremonies. Uses two explicit passes so Pass 1 renders phase
- * plaque + 五行转相 rings/badge BEFORE Pass 2 triggers boss defeat (which clears them).
+ * Frame-0 offscreen GPU/font-atlas warmup for all 5 boss archetypes across Phases 1-3,
+ * entrance warnings, charge-strip width metrics, and BossStageDirector ceremonies.
+ * Uses two explicit passes so Pass 1 renders phase plaque + 五行转相 rings/badge BEFORE
+ * Pass 2 triggers boss defeat (which clears them).
  * When `slice` (`0..BOSS_STAGE_PREWARM_SLICE_COUNT - 1`) is supplied, executes only
- * that micro-slice so deferred boot warmup stays well below the 50ms LongTask threshold.
+ * that micro-slice on the detached warmup context and releases per-context width/truncation
+ * caches in `finally`. When called unsliced (`slice === undefined`), warms all slices and
+ * retains `WIDTH_CACHE` on `ctx` (while clearing `TRUNC_CACHE`) so subsequent live HUD/charge
+ * frames incur zero cold `measureText` misses.
  */
 export function prewarmBossStageGraphics(
   ctx: CanvasRenderingContext2D,
@@ -2973,198 +3621,122 @@ export function prewarmBossStageGraphics(
   height: number = VIEWPORT.height,
   slice?: number,
 ): void {
-  if (!hasCanvasDrawCtx(ctx) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+  if (!hasCanvasDrawCtx(ctx) || !Number.isFinite(width) || !Number.isFinite(height)) {
     return;
   }
   const w = Math.floor(width);
   const h = Math.floor(height);
+  if (w <= 0 || h <= 0) {
+    return;
+  }
   const runAll = slice === undefined;
+  if (!runAll && !Number.isFinite(slice)) {
+    return;
+  }
   const resolvedSlice = runAll ? -1 : Math.floor(slice);
+  if (!runAll && (resolvedSlice < 0 || resolvedSlice >= BOSS_STAGE_PREWARM_SLICE_COUNT)) {
+    return;
+  }
+
+  if (runAll) {
+    let alreadyWarm = false;
+    try {
+      alreadyWarm = PREWARMED_CTX.has(ctx);
+    } catch {
+      alreadyWarm = false;
+    }
+    if (alreadyWarm) {
+      return;
+    }
+  }
 
   try {
-    if (runAll || resolvedSlice === 0) {
-      drawBossHudBar(
-        ctx,
-        {
-          archetypeId: 'f3_abyss',
-          bossName: '渊蚀兽',
-          bossTitle: '渊蚀守坛',
-          clan: 'corrode',
-          element: 'water',
-          hp: 96,
-          maxHp: 140,
-          shield: 25,
-          phase: 1,
-          maxPhases: 2,
-          phaseTitle: '渊潮凝盾',
-          phaseThresholdsBp: [5000],
-          weakness: 2,
-          enrageStacks: 1,
-          effectiveHostility: 15,
-          statuses: [
-            { id: 'vulnerable', label: '易伤', stacks: 1 },
-            { id: 'charge_lock', label: '封能', stacks: 1 },
-          ],
-          isSelectedTarget: true,
-          charge: {
-            ultimateId: 'abyss_deluge',
-            ultimateName: '渊潮覆坛',
-            element: 'water',
-            remainingTurns: 1,
-            interruptLabel: '打断：击破护盾',
-            targetSummary: '全阵',
-            estimatedPower: 26,
-          },
-          intentSummary: null,
-        },
-        0,
-        false,
-        w,
-      );
-      drawBossHudBar(
-        ctx,
-        {
-          archetypeId: 'f5_abyss_fume',
-          bossName: '瘴蚀兽',
-          bossTitle: '双瘴渊主 · 瘴蚀兽',
-          clan: 'corrode',
-          element: 'wood',
-          hp: 26,
-          maxHp: 59,
-          shield: 68,
-          phase: 3,
-          maxPhases: 3,
-          phaseTitle: '终夜归瘴',
-          phaseThresholdsBp: [7000, 4500],
-          weakness: 2,
-          enrageStacks: 0,
-          effectiveHostility: 35,
-          statuses: [{ id: 'vulnerable', label: '易伤', stacks: 1 }],
-          isSelectedTarget: true,
-          charge: {
-            ultimateId: 'abyss_fume_cataclysm',
-            ultimateName: '破晓毒渊',
-            element: 'wood',
-            remainingTurns: 2,
-            interruptLabel: '任一打断：金行命中 或 击破护盾',
-            targetSummary: '全阵',
-            estimatedPower: 52,
-            pierceShield: true,
-            targetRow: 'all',
-          },
-          intentSummary: null,
-        },
-        0,
-        false,
-        w,
-      );
-      drawBossEntranceWarning(ctx, 'f3_abyss', 0, false, w, h, 1);
-      drawBossEntranceWarning(ctx, 'f5_abyss_fume', 0, false, w, h, 1);
+    if (runAll) {
+      for (let i = 0; i < PREWARM_BOSS_HUD_VIEWS.length; i += 1) {
+        drawBossHudBar(ctx, PREWARM_BOSS_HUD_VIEWS[i]!, 0, false, w);
+      }
+      prewarmBossChargeMeasureCache(ctx);
+      for (let i = 0; i < PREWARM_ENTRANCE_ARCHETYPES.length; i += 1) {
+        drawBossEntranceWarning(ctx, PREWARM_ENTRANCE_ARCHETYPES[i]!, 0, false, w, h, 1);
+      }
+    } else if (resolvedSlice === 0) {
+      for (let i = 0; i < PREWARM_SLICE0_HUD_INDICES.length; i += 1) {
+        drawBossHudBar(ctx, PREWARM_BOSS_HUD_VIEWS[PREWARM_SLICE0_HUD_INDICES[i]!]!, 0, false, w);
+      }
+      for (let i = 0; i < PREWARM_SLICE0_ENTRANCE_ARCHETYPES.length; i += 1) {
+        drawBossEntranceWarning(ctx, PREWARM_SLICE0_ENTRANCE_ARCHETYPES[i]!, 0, false, w, h, 1);
+      }
     }
 
     if (runAll || resolvedSlice === 1) {
-      const warmBossDir = new BossStageDirector({ reducedMotion: false });
-      // Pass 1: phase plaque, coalesced phase, summon arrival, chained element shift, interrupt, unleash
-      warmBossDir.beginStep();
-      warmBossDir.triggerPhaseChange({
-        fromPhase: 1,
-        toPhase: 2,
-        phaseTitle: '浊潮返噬',
-        detailTag: '护盾 +40 · 速度 +2',
-        bossPos: BATTLE_STAGE_SLOTS.foeFront,
-        viewportWidth: w,
-        viewportHeight: h,
-        seed: 1,
-      });
-      warmBossDir.triggerPhaseChange({
-        fromPhase: 2,
-        toPhase: 3,
-        phaseTitle: '终夜归瘴',
-        detailTag: '护盾 +24 · 速度 +2',
-        bossPos: BATTLE_STAGE_SLOTS.foeFront,
-        viewportWidth: w,
-        viewportHeight: h,
-        seed: 4,
-      });
-      warmBossDir.triggerSummonArrival({
-        speciesName: '苔蚀兽',
-        slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
-      });
-      warmBossDir.triggerElementShift({
-        fromElement: 'fire',
-        toElement: 'water',
-        bossPos: BATTLE_STAGE_SLOTS.foeFront,
-        seed: 3,
-      });
-      warmBossDir.triggerElementShift({
-        fromElement: 'water',
-        toElement: 'wood',
-        bossPos: BATTLE_STAGE_SLOTS.foeFront,
-        seed: 5,
-      });
-      warmBossDir.triggerChargeInterrupt({
-        ultimateName: '破晓毒渊',
-        selfDamage: 12,
-        vulnerableApplied: 1,
-        bossPos: BATTLE_STAGE_SLOTS.foeFront,
-        seed: 2,
-      });
-      warmBossDir.triggerUltimateUnleashed({
-        archetypeId: 'f5_abyss_fume',
-        ultimateId: 'abyss_fume_cataclysm',
-        element: 'wood',
-        totalDamage: 38,
-        targetsHit: 3,
-        targetRow: 'all',
-      });
-      warmBossDir.update(60);
-      warmBossDir.drawOverlay(ctx, w, h);
+      if (reusableWarmBossDir === null) {
+        reusableWarmBossDir = new BossStageDirector({ reducedMotion: false });
+      }
+      const warmBossDir = reusableWarmBossDir;
+      try {
+        // Pass 1: phase plaque, coalesced phase, summon arrival, chained element shift, interrupt, unleash
+        WARM_PHASE1_ARG.viewportWidth = w;
+        WARM_PHASE1_ARG.viewportHeight = h;
+        WARM_PHASE2_ARG.viewportWidth = w;
+        WARM_PHASE2_ARG.viewportHeight = h;
+        warmBossDir.reset();
+        warmBossDir.beginStep();
+        warmBossDir.triggerPhaseChange(WARM_PHASE1_ARG);
+        warmBossDir.triggerPhaseChange(WARM_PHASE2_ARG);
+        warmBossDir.triggerSummonArrival(WARM_SUMMON_ARG);
+        warmBossDir.triggerElementShift(WARM_SHIFT1_ARG);
+        warmBossDir.triggerElementShift(WARM_SHIFT2_ARG);
+        warmBossDir.triggerChargeInterrupt(WARM_INTERRUPT_ARG);
+        warmBossDir.triggerUltimateUnleashed(WARM_UNLEASH_ARG);
+        warmBossDir.update(60);
+        warmBossDir.drawOverlay(ctx, w, h);
 
-      // Pass 2: defeat ceremonies (F5 climax slain + F3 pacted) — rendered after Pass 1 so they never clobber phase/elemShift warmup
-      warmBossDir.beginStep();
-      warmBossDir.triggerBossDefeated({
-        isFinalBoss: true,
-        archetypeId: 'f5_abyss_fume',
-        maxPhases: 3,
-        outcome: 'slain',
-        bossName: '双瘴渊主 · 瘴蚀兽',
-        rewardSummary: '全队回血 +24 · 获赠遗物',
-        viewportWidth: w,
-        viewportHeight: h,
-      });
-      warmBossDir.update(60);
-      warmBossDir.drawOverlay(ctx, w, h);
+        // Pass 2: defeat ceremonies (F5 climax slain + F3 pacted) — rendered after Pass 1 so they never clobber phase/elemShift warmup
+        WARM_DEFEAT_CLIMAX_ARG.viewportWidth = w;
+        WARM_DEFEAT_CLIMAX_ARG.viewportHeight = h;
+        warmBossDir.beginStep();
+        warmBossDir.triggerBossDefeated(WARM_DEFEAT_CLIMAX_ARG);
+        warmBossDir.update(60);
+        warmBossDir.drawOverlay(ctx, w, h);
 
-      warmBossDir.beginStep();
-      warmBossDir.triggerBossDefeated({
-        isFinalBoss: false,
-        archetypeId: 'f3_abyss',
-        maxPhases: 2,
-        outcome: 'pacted',
-        bossName: '渊蚀守坛 · 渊蚀兽',
-        rewardSummary: '全队回血 +24 · 获赠遗物',
-        viewportWidth: w,
-        viewportHeight: h,
-      });
-      warmBossDir.update(60);
-      warmBossDir.drawOverlay(ctx, w, h);
-      warmBossDir.reset();
+        WARM_DEFEAT_F3_ARG.viewportWidth = w;
+        WARM_DEFEAT_F3_ARG.viewportHeight = h;
+        warmBossDir.beginStep();
+        warmBossDir.triggerBossDefeated(WARM_DEFEAT_F3_ARG);
+        warmBossDir.update(60);
+        warmBossDir.drawOverlay(ctx, w, h);
+      } finally {
+        warmBossDir.reset();
+      }
     }
 
-    // Pre-rasterize deduplicated CJK ceremony glyph atlas across all 5 live bosses.
+    // Pre-rasterize deduplicated CJK ceremony & HUD/charge glyph atlas across all 5 live bosses & 9 fonts.
     // Chunk at 18 chars without maxW so Skia caches native 1:1 glyph strikes (matching ExploreScene warmup).
     if (runAll) {
       drawBossCeremonyFontSlice(ctx, 0, BOSS_CEREMONY_WARMUP_FONTS.length);
+      try {
+        PREWARMED_CTX.add(ctx);
+      } catch {
+        // Degrade cleanly on hostile/revoked proxies or invalid WeakSet keys.
+      }
     } else if (resolvedSlice === 2) {
       drawBossCeremonyFontSlice(ctx, 0, 1);
     } else if (resolvedSlice === 3) {
       drawBossCeremonyFontSlice(ctx, 1, 2);
     } else if (resolvedSlice === 4) {
-      drawBossCeremonyFontSlice(ctx, 2, 4);
+      drawBossCeremonyFontSlice(ctx, 2, 5);
     } else if (resolvedSlice === 5) {
-      drawBossCeremonyFontSlice(ctx, 4, 6);
+      drawBossCeremonyFontSlice(ctx, 5, BOSS_CEREMONY_WARMUP_FONTS.length);
     }
   } finally {
-    releaseBossStageContextCaches(ctx);
+    if (!runAll) {
+      releaseBossStageContextCaches(ctx);
+    } else {
+      try {
+        TRUNC_CACHE.delete(ctx);
+      } catch {
+        // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+      }
+    }
   }
 }

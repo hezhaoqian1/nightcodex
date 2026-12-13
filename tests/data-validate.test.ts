@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { createEnemyCreatureFromSlot, createInitialBattleState } from '../src/sim/battle/combat';
+import { computePactFactors, createEnemyCreatureFromSlot, createInitialBattleState } from '../src/sim/battle/combat';
 import { computeIntegerSkillDamage } from '../src/sim/battle/damage';
 import { dischargePendingEcho } from '../src/sim/battle/effects';
 import {
@@ -10,7 +10,7 @@ import {
   computeRelicCombatProfile,
   resolveAttackerRelicModifiers,
 } from '../src/sim/battle/relics';
-import { RELIC_SYNERGY_TAGS } from '../src/sim/battle/relicSynergy';
+import { RELIC_SYNERGY_TAGS, evaluateRelicSynergies } from '../src/sim/battle/relicSynergy';
 import { DEFAULT_UNLOCK_RULES } from '../src/save/progression';
 import {
   STATUS_CORRODE,
@@ -6679,10 +6679,12 @@ describe('CodexDataset static validation', () => {
     // Exact drawback & CODEX sync checks for R70 P1-1 & P1-2 (relic_ember_wick remains cross-team locked at -0.24)
     expect(relicById.get('relic_ember_wick')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
     expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'damage_mult', value: 0.95 });
-    expect(relicById.get('relic_stone_girdle')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.97 });
+    expect(relicById.get('relic_stone_girdle')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.03 });
+    expect(relicById.get('relic_calm_pendant')!.drawback).toEqual({ type: 'hostility_delta', value: 7 });
     expect(relicById.get('relic_pulse_bracelet')!.drawback).toEqual({ type: 'hostility_delta', value: 10 });
     expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/全队直伤\s*`?-5%`?[^\n]*引爆不受减成/);
-    expect(codexLines.find((l) => l.startsWith('| `relic_stone_girdle` |')) ?? '').toMatch(/最大气血\s*`?-3%`?/);
+    expect(codexLines.find((l) => l.startsWith('| `relic_stone_girdle` |')) ?? '').toMatch(/结契成功率\s*`?-3%`?/);
+    expect(codexLines.find((l) => l.startsWith('| `relic_calm_pendant` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+7`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_pulse_bracelet` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+10`?/);
 
     // 2. [R70 P1-3] Live src/sim arithmetic proof for cross-team-locked relic_well_chime (+1 weakness, +15 hostility) & honest copy
@@ -6859,6 +6861,231 @@ describe('CodexDataset static validation', () => {
     expect(codexDoc, '[R70 P2-2] docs/CODEX.md must disclose preferredRow is non-runtime reference metadata').toMatch(
       /preferredRow[^\n]*(?:参考元数据|不覆写)/,
     );
+  });
+
+  it('[R71] closes daeef932 2xP1+1xP2 (zero contradictory burst tag on multi-canonical damage_mult<1 relics including kiln_bellows, BALANCE §0.3 live pact parity with computePactFactors proofs, and 60/60 verbatim CODEX §9.5 relic sync)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    const canonicalSet = new Set<string>(RELIC_SYNERGY_TAGS);
+
+    // 1. [R71 F1/P1 + R72 F3/P1] Universal guard: ZERO damage_mult < 1 relics (all 15/15) may carry contradictory 'burst' synergyTag
+    const contradictoryBurst = CODEX_DATASET.relics
+      .filter((r) => r.drawback.type === 'damage_mult' && r.drawback.value < 1 && r.synergyTags.includes('burst'))
+      .map((r) => r.id);
+    expect(
+      contradictoryBurst,
+      '[R71 F1/P1 + R72 F3/P1] Zero damage_mult < 1 relics may carry contradictory burst synergyTag',
+    ).toEqual([]);
+    const kilnBellows = CODEX_DATASET.relics.find((r) => r.id === 'relic_kiln_bellows')!;
+    expect(kilnBellows.synergyTags, '[R71 F1/P1] relic_kiln_bellows must drop burst while preserving ember & detonate').toEqual([
+      'ember',
+      'detonate',
+    ]);
+
+    // 2. [R71 F2/P1] Live computePactFactors proofs + docs/BALANCE.md §0.3 parity
+    const pactRun = createRun(71001, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }, { speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const bossEnemy = {
+      ...createEnemyCreatureFromSlot(
+        { speciesId: 'corrode_abyss', row: 'front', levelScaleBp: 10000, extraShield: 0 },
+        3,
+        71001,
+        CONTENT_PACK,
+      ),
+      weakness: 3,
+    };
+    const livingParty = {
+      ...pactRun.party,
+      members: pactRun.party.members.map((m) => ({ ...m, hp: m.maxHp })),
+    };
+    const deadCorrodeParty = {
+      ...pactRun.party,
+      members: pactRun.party.members.map((m) => (m.clan === 'corrode' ? { ...m, hp: 0 } : { ...m, hp: m.maxHp })),
+    };
+    const unlockedBoss = computePactFactors(
+      bossEnemy,
+      livingParty,
+      0,
+      true,
+      true,
+      1,
+      CONTENT_PACK,
+      0,
+      9000,
+      [bossEnemy.uid],
+      undefined,
+      false,
+    );
+    const lockedBoss = computePactFactors(
+      bossEnemy,
+      livingParty,
+      0,
+      true,
+      true,
+      1,
+      CONTENT_PACK,
+      0,
+      -9000,
+      [bossEnemy.uid],
+      undefined,
+      true,
+    );
+    const deadSameClan = computePactFactors(
+      bossEnemy,
+      deadCorrodeParty,
+      0,
+      false,
+      true,
+      1,
+      CONTENT_PACK,
+      0,
+      0,
+      [bossEnemy.uid],
+      undefined,
+      false,
+    );
+    expect(unlockedBoss.conditionMet, '[R71 F2/P1] boss pact conditionMet is true when final phase unlocked & condition satisfied').toBe(true);
+    expect(lockedBoss.conditionMet, '[R71 F2/P1] bossPhaseLockedForPact=true blocks pact even when bondCondition is satisfied').toBe(false);
+    expect(unlockedBoss.sameClanCount, '[R71 F2/P1] living same-clan ally counts toward sameClanCount').toBe(1);
+    expect(deadSameClan.sameClanCount, '[R71 F2/P1] downed same-clan ally (hp=0) must not count toward sameClanCount').toBe(0);
+    expect(unlockedBoss.breakdown.bonusBp, '[R71 F2/P1] shared relic+affix pact bonus clamps upward at +5000 bp (+50%)').toBe(5000);
+    expect(lockedBoss.breakdown.bonusBp, '[R71 F2/P1] shared relic+affix pact bonus clamps downward at -5000 bp (-50%)').toBe(-5000);
+
+    const sec03Match = balanceDoc.match(/### 0\.3[\s\S]*?(?=### 0\.4)/);
+    expect(sec03Match, '[R71 F2/P1] docs/BALANCE.md must contain §0.3').not.toBeNull();
+    const sec03 = sec03Match![0];
+    expect(sec03, '[R71 F2/P1] BALANCE §0.3 must disclose living-only same-clan count').toMatch(/存活[^\n]*同族/);
+    expect(sec03, '[R71 F2/P1] BALANCE §0.3 must disclose shared ±50% relic/affix pact bonus cap').toMatch(/±50%/);
+    expect(sec03, '[R71 F2/P1] BALANCE §0.3 must disclose failed-pact floorHostility +5').toMatch(/本层敌意\s*`?\+5`?/);
+    expect(sec03, '[R71 F2/P1] BALANCE §0.3 must disclose boss final-phase pact lock (F3 P2 / F5 P3)').toMatch(/最终阶段[^\n]*P2[^\n]*P3/);
+
+    // 3. [R71 F3/P2] 60/60 verbatim sync of docs/CODEX.md §9.5 (benefitText, drawbackText, synergyTags) & zero truncated incoming_damage_mult suffix
+    const mismatched95: string[] = [];
+    for (const rel of CODEX_DATASET.relics.slice(0, 60)) {
+      const row = codexLines.find((l) => l.startsWith(`| \`${rel.id}\` |`)) ?? '';
+      const cols = row.split('|').map((c) => c.trim());
+      if (cols[5] !== rel.benefitText || cols[6] !== rel.drawbackText || cols[7] !== `\`${rel.synergyTags.join(', ')}\``) {
+        mismatched95.push(rel.id);
+      }
+    }
+    expect(mismatched95, '[R71 F3/P2] All 60 rows in CODEX §9.5 must match src/data/relics.ts verbatim').toEqual([]);
+    expect(
+      codexDoc,
+      '[R71 F3/P2] docs/CODEX.md must not retain truncated incoming_damage_mult suffix omitting 敌技/结算',
+    ).not.toContain('含首领绝技与回声，不含腐蚀）');
+  });
+
+  it('[R72] closes 076b2459 3xP1+1xP2 (uni_stone_step live back-row step() proofs + 100% enemy_front copy & CODEX §2.2 parity, copper_gong zero contradictory burst live synergy proof, stone_girdle/calm_pendant zero-dominance restore, and incense_censer unlock -15% offset)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // 1. [R72 F2/P1] Live src/sim step() proof: uni_stone_step (enemy_front) CAN hit back row both explicitly (front alive, 0.60x cover) and via default fallback (front dead, 1.00x)
+    const makeStoneStepBattle = (frontHp: number) => {
+      const run = createRun(72001, {
+        starterParty: [{ speciesId: 'echo_chime' }, { speciesId: 'seal_stele' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+      });
+      const enc = run.dungeon.encounters[0]!;
+      const dirs: readonly { readonly dir: 'up' | 'down' | 'left' | 'right'; readonly dx: number; readonly dy: number }[] = [
+        { dir: 'right', dx: -1, dy: 0 },
+        { dir: 'left', dx: 1, dy: 0 },
+        { dir: 'down', dx: 0, dy: -1 },
+        { dir: 'up', dx: 0, dy: 1 },
+      ];
+      let entered = run;
+      for (const d of dirs) {
+        const cand = step(
+          { ...run, dungeon: { ...run.dungeon, playerPos: { x: enc.pos.x + d.dx, y: enc.pos.y + d.dy } } },
+          { type: 'move', dir: d.dir },
+          CONTENT_PACK,
+        );
+        if (cand.phase === 'battle') {
+          entered = cand;
+          break;
+        }
+      }
+      expect(entered.phase).toBe('battle');
+      const frontEnemy = {
+        ...createEnemyCreatureFromSlot({ speciesId: 'seal_stele', row: 'front', levelScaleBp: 10000, extraShield: 0 }, 1, 72001, CONTENT_PACK),
+        hp: frontHp,
+        shield: 0,
+      };
+      const backEnemy = {
+        ...createEnemyCreatureFromSlot({ speciesId: 'echo_eave', row: 'back', levelScaleBp: 10000, extraShield: 0 }, 1, 72002, CONTENT_PACK),
+        shield: 0,
+      };
+      return { ...entered, battle: { ...entered.battle!, enemies: [frontEnemy, backEnemy] } };
+    };
+    const bAlive = makeStoneStepBattle(120);
+    const backHpBeforeAlive = bAlive.battle!.enemies[1]!.hp;
+    const afterExplicitBack = step(bAlive, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    expect(
+      afterExplicitBack.battle!.enemies[1]!.hp,
+      '[R72 F2/P1] uni_stone_step with explicit targetIndex=1 damages living back-row enemy even while front row is alive',
+    ).toBeLessThan(backHpBeforeAlive);
+
+    const bDead = makeStoneStepBattle(0);
+    const backHpBeforeDead = bDead.battle!.enemies[1]!.hp;
+    const afterFallbackBack = step(bDead, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(
+      afterFallbackBack.battle!.enemies[1]!.hp,
+      '[R72 F2/P1] uni_stone_step falls back to back-row enemy when front row is dead',
+    ).toBeLessThan(backHpBeforeDead);
+    expect(
+      backHpBeforeDead - afterFallbackBack.battle!.enemies[1]!.hp,
+      '[R72 F2/P1] front-dead fallback deals full 1.00x (> 0.60x front-alive cover damage)',
+    ).toBeGreaterThan(backHpBeforeAlive - afterExplicitBack.battle!.enemies[1]!.hp);
+
+    // Universal copy guard across ALL enemy_front skills + CODEX §2.2
+    const enemyFrontSkills = CODEX_DATASET.skills.filter((s) => s.target === 'enemy_front');
+    expect(enemyFrontSkills.length).toBeGreaterThanOrEqual(45);
+    for (const sk of enemyFrontSkills) {
+      expect(sk.description, `[R72 F2/P1] ${sk.id} must not falsely claim cannot hit back row`).not.toMatch(
+        /无法越排|不能越排|仅限前排|只打前排/,
+      );
+      expect(sk.description, `[R72 F2/P1] ${sk.id} must disclose front-empty back-row fallback`).toMatch(
+        /顺延|空时|清空|无前排|无则|空则/,
+      );
+    }
+    expect(codexDoc, '[R72 F2/P1] CODEX §2.2 must not label enemy_front as 前排限定技').not.toContain('前排限定技');
+
+    // 2. [R72 F3/P1] relic_copper_gong drops contradictory 'burst' tag -> live evaluateRelicSynergies does NOT trigger burst tier
+    const copperGong = relicById.get('relic_copper_gong')!;
+    expect(copperGong.synergyTags, '[R72 F3/P1] relic_copper_gong must replace burst with seal').toEqual([
+      'dungeon',
+      'charge',
+      'tempo',
+      'detonate',
+      'seal',
+    ]);
+    const synRes = evaluateRelicSynergies(
+      [
+        { id: 'relic_copper_gong', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_cinder_flint', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      CONTENT_PACK,
+    );
+    expect(synRes.counts.burst ?? 0, '[R72 F3/P1] copper_gong + cinder_flint must have counts.burst === 1 (no burst tier)').toBe(1);
+    expect(
+      synRes.activeTiers.some((t) => t.tag === 'burst'),
+      '[R72 F3/P1] copper_gong + cinder_flint must not activate burst synergy tier',
+    ).toBe(false);
+
+    // 3. [R72 F4/P2] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -15% uncalmed hostility offset (+7% net)
+    const censerUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_incense_censer')!;
+    expect(censerUnlock.detail, '[R72 F4/P2] unlocks.ts relic_start_incense_censer must disclose 15% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*15%/,
+    );
+    expect(censerUnlock.detail, '[R72 F4/P2] unlocks.ts relic_start_incense_censer must disclose +7% net').toMatch(/净\s*\+7%/);
+    const censerUnlockRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('`relic_start_incense_censer`')) ?? '';
+    expect(censerUnlockRow, '[R72 F4/P2] docs/UNLOCKS.md relic_start_incense_censer row must disclose 15% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*15%/,
+    );
+    expect(censerUnlockRow, '[R72 F4/P2] docs/UNLOCKS.md relic_start_incense_censer row must disclose +7% net').toMatch(/净\s*\+7%/);
   });
 
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {

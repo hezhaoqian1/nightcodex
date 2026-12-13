@@ -4267,7 +4267,21 @@ describe('Art R10 #12: Stage 7 R16C live-16801 Boss finial AA & Phase I E/W tick
         expectEwFinials: true,
       },
       {
-        label: '326x640-canvas-bound-shrink',
+        label: '330x640-canvas-bound-shrink',
+        overrides: {
+          width: 330,
+          height: 640,
+          daisCx: 165,
+          daisCy: 335,
+          outerRx: 140,
+          outerRy: 50,
+          innerRx: 110,
+          innerRy: 38,
+        },
+        expectEwFinials: true,
+      },
+      {
+        label: '326x640-canvas-bound-skip',
         overrides: {
           width: 326,
           height: 640,
@@ -4278,7 +4292,7 @@ describe('Art R10 #12: Stage 7 R16C live-16801 Boss finial AA & Phase I E/W tick
           innerRx: 110,
           innerRy: 38,
         },
-        expectEwFinials: true,
+        expectEwFinials: false,
       },
       {
         label: '322x640-canvas-bound-skip',
@@ -4317,13 +4331,43 @@ describe('Art R10 #12: Stage 7 R16C live-16801 Boss finial AA & Phase I E/W tick
       expect(rec.getSaveDepth(), cc.label).toBe(0);
       expect(rec.getNonFiniteArgs(), cc.label).toEqual([]);
 
+      const clampHalfX = Math.min(params.daisCx, params.width - params.daisCx);
+      const clampHalfY = Math.min(params.daisCy, params.height - params.daisCy);
+
       const bossAura = rec.paints.find(
         (p) => p.kind === 'stroke' && p.style === pal5.bossOuterRim && p.ellipses.length === 1,
       );
       expect(bossAura, `${cc.label} boss aura ring`).toBeDefined();
-      const auraOuterRasterX = bossAura!.ellipses[0]!.rx + bossAura!.lineWidth * 0.5 + 0.35;
+      const auraEllipse = bossAura!.ellipses[0]!;
+      expect(
+        auraEllipse.rx + bossAura!.lineWidth * 0.5,
+        `${cc.label} boss aura rx + halfLw <= clampHalfX`,
+      ).toBeLessThanOrEqual(clampHalfX + 1e-6);
+      expect(
+        auraEllipse.ry + bossAura!.lineWidth * 0.5,
+        `${cc.label} boss aura ry + halfLw <= clampHalfY`,
+      ).toBeLessThanOrEqual(clampHalfY + 1e-6);
+      const auraOuterRasterX = auraEllipse.rx + bossAura!.lineWidth * 0.5 + 0.35;
 
-      const expectedTier3Rx = params.outerRx * 1.18;
+      const bossCompanion = rec.paints.find(
+        (p) =>
+          p.kind === 'stroke' &&
+          p.style === pal5.bossInnerAccent &&
+          p.ellipses.length === 1 &&
+          p.ellipses[0]!.end - p.ellipses[0]!.start >= Math.PI * 2 - 1e-6,
+      );
+      expect(bossCompanion, `${cc.label} boss companion ring`).toBeDefined();
+      const compEllipse = bossCompanion!.ellipses[0]!;
+      expect(
+        compEllipse.rx + bossCompanion!.lineWidth * 0.5,
+        `${cc.label} boss companion rx + halfLw <= clampHalfX`,
+      ).toBeLessThanOrEqual(clampHalfX + 1e-6);
+      expect(
+        compEllipse.ry + bossCompanion!.lineWidth * 0.5,
+        `${cc.label} boss companion ry + halfLw <= clampHalfY`,
+      ).toBeLessThanOrEqual(clampHalfY + 1e-6);
+
+      const expectedTier3Rx = Math.min(params.outerRx * 1.18, clampHalfX - 1.65 * 0.5);
       const tier3Stroke = rec.paints.find(
         (p) =>
           p.kind === 'stroke' &&
@@ -4331,6 +4375,14 @@ describe('Art R10 #12: Stage 7 R16C live-16801 Boss finial AA & Phase I E/W tick
           Math.abs(p.ellipses[0]!.rx - expectedTier3Rx) < 1e-3,
       );
       expect(tier3Stroke, `${cc.label} 5F tier3Rx stroke`).toBeDefined();
+      expect(
+        tier3Stroke!.ellipses[0]!.rx + tier3Stroke!.lineWidth * 0.5,
+        `${cc.label} 5F tier3Rx + halfLw <= clampHalfX`,
+      ).toBeLessThanOrEqual(clampHalfX + 1e-6);
+      expect(
+        tier3Stroke!.ellipses[0]!.ry + tier3Stroke!.lineWidth * 0.5,
+        `${cc.label} 5F tier3Ry + halfLw <= clampHalfY`,
+      ).toBeLessThanOrEqual(clampHalfY + 1e-6);
       const tier3RasterInnerX =
         tier3Stroke!.ellipses[0]!.rx - (tier3Stroke!.lineWidth * 0.5 + 0.35);
 

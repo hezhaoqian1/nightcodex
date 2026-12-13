@@ -475,12 +475,12 @@ describe('R87 — Battle Cadence Faint Forced-Substitution & Party-Slot Switch I
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
       expect(scene.lastDispatchedBattleActorUid).toBe(ally1Uid);
 
-      // Control (R45 intact): Ally 1 SURVIVED Turn 2, so an accidental [J] double-tap at +60ms from the SAME Ally 1 MUST still be dropped!
-      stepFrames(scene, 60, 20);
+      // Control (R45/R124 intact): Ally 1 SURVIVED Turn 2, so an accidental [J] double-tap bounce at +40ms (<=45ms guard) from the SAME Ally 1 MUST still be dropped!
+      stepFrames(scene, 40, 20);
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.deferredBattleTurnAction).toBeNull();
 
-      stepFrames(scene, 140, 20);
+      stepFrames(scene, 160, 20);
       expect(scene.runState!.battle!.turn).toBe(3);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
       expect(scene.lastDispatchedBattleActorUid).toBeNull();

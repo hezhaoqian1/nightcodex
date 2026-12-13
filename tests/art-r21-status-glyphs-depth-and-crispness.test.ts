@@ -1216,7 +1216,23 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       readonly o2?: EmblemOptions;
       readonly expectedRenderSize: number;
     }> = [
-      { label: 'size 0.1 vs 0.4 (clamped to 0.5)', s1: 0.1, s2: 0.4, expectedRenderSize: 0.5 },
+      { label: 'size 1.0 vs 1.1 (shared 1.0 bucket)', s1: 1.0, s2: 1.1, expectedRenderSize: 1.0 },
+      {
+        label: 'size 1.0 vs 1.2 with lw=0.04 (shared 1.0 bucket)',
+        s1: 1.0,
+        s2: 1.2,
+        o1: { lineWidth: 0.04 },
+        o2: { lineWidth: 0.04 },
+        expectedRenderSize: 1.0,
+      },
+      {
+        label: 'lineWidth 0.001 vs 0.01 at 4px (clamped to min renderLw)',
+        s1: 4,
+        s2: 4,
+        o1: { lineWidth: 0.001 },
+        o2: { lineWidth: 0.01 },
+        expectedRenderSize: 4,
+      },
       {
         label: 'lineWidth 0.01 vs 0.1 at 24px (clamped to 0.1)',
         s1: 24,
@@ -1250,6 +1266,29 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
         6,
       );
     }
+
+    // 6b. [A6-4 / W24 P1-2] Sub-1px (< 1) bypasses OffscreenCanvas caching and matches bypassCache 1:1
+    for (const subPxSize of [0.1, 0.25, 0.4, 0.5, 0.75] as const) {
+      disposeEmblemCaches();
+      const cachedRec = createGeometricRecorder();
+      const directRec = createGeometricRecorder();
+      drawStatusGlyph(cachedRec.ctx, 'shield', 32, 32, subPxSize);
+      drawStatusGlyph(directRec.ctx, 'shield', 32, 32, subPxSize, { bypassCache: true });
+      const stats = getEmblemCacheStats();
+      expect(stats.misses, `sub-1px ${subPxSize}: misses`).toBe(0);
+      expect(stats.hits, `sub-1px ${subPxSize}: hits`).toBe(0);
+      expect(stats.size, `sub-1px ${subPxSize}: cache entries`).toBe(0);
+      expect(cachedRec.drawImages.length, `sub-1px ${subPxSize}: direct fallback drawImages`).toBe(0);
+      expect(cachedRec.getSaveDepth(), `sub-1px ${subPxSize}: saveDepth`).toBe(0);
+      expect(cachedRec.nonFiniteArgs, `sub-1px ${subPxSize}: finite args`).toEqual([]);
+      expect(cachedRec.ops, `sub-1px ${subPxSize}: exact op parity`).toEqual(directRec.ops);
+      expect(cachedRec.paints, `sub-1px ${subPxSize}: exact paint parity (zero sub-1px cache distortion)`).toEqual(
+        directRec.paints,
+      );
+      expect(cachedRec.getMaxExtent(32, 32), `sub-1px ${subPxSize}: bounds`).toBeLessThanOrEqual(
+        subPxSize * 0.5 + 1e-4,
+      );
+    }
   });
 
   it('7. [M3-1] enforces <= 0.25px quarter-pixel LOD boundary clamping (7.75/11.75/16.25/18.75/23.75) across 1..32px (step 0.05) with intra-bucket hits, exact half/integer preservation, and 100% LOD branch consistency', () => {
@@ -1272,7 +1311,7 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       return topY / baseY;
     };
 
-    // 7a. All 5 quarter-pixel LOD boundary clamp buckets share cache within bucket and hit exact clamped renderSize
+    // 7a. All 6 quarter-pixel LOD boundary clamp buckets share cache within bucket and hit exact clamped renderSize
     const boundaryBucketCases: ReadonlyArray<{
       readonly label: string;
       readonly s1: number;
@@ -1280,18 +1319,19 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       readonly opts?: EmblemOptions;
       readonly expectedRenderSize: number;
     }> = [
-      { label: 'lodTier=0 upper clamp (7.8 vs 7.95 -> 7.75)', s1: 7.8, s2: 7.95, expectedRenderSize: 7.75 },
-      { label: 'lodTier=1 upper clamp (11.8 vs 11.95 -> 11.75)', s1: 11.8, s2: 11.95, expectedRenderSize: 11.75 },
-      { label: 'lodTier=3 lower clamp (16.05 vs 16.2 -> 16.25)', s1: 16.05, s2: 16.2, expectedRenderSize: 16.25 },
-      { label: 'lodTier=4 lower clamp (18.58 vs 18.7 -> 18.75)', s1: 18.58, s2: 18.7, expectedRenderSize: 18.75 },
+      { label: 'lodTier=0 upper clamp (6.8 vs 6.95 -> 6.75)', s1: 6.8, s2: 6.95, expectedRenderSize: 6.75 },
+      { label: 'lodTier=1 upper clamp (7.8 vs 7.95 -> 7.75)', s1: 7.8, s2: 7.95, expectedRenderSize: 7.75 },
+      { label: 'lodTier=2 upper clamp (11.8 vs 11.95 -> 11.75)', s1: 11.8, s2: 11.95, expectedRenderSize: 11.75 },
+      { label: 'lodTier=4 lower clamp (16.05 vs 16.2 -> 16.25)', s1: 16.05, s2: 16.2, expectedRenderSize: 16.25 },
+      { label: 'lodTier=5 lower clamp (18.58 vs 18.7 -> 18.75)', s1: 18.58, s2: 18.7, expectedRenderSize: 18.75 },
       {
-        label: 'lodTier=4 upper clamp default lw (23.8 vs 23.95 -> 23.75)',
+        label: 'lodTier=5 upper clamp default lw (23.8 vs 23.95 -> 23.75)',
         s1: 23.8,
         s2: 23.95,
         expectedRenderSize: 23.75,
       },
       {
-        label: 'lodTier=4 upper clamp fixed lw=2 (23.8 vs 23.95 -> 23.75)',
+        label: 'lodTier=5 upper clamp fixed lw=2 (23.8 vs 23.95 -> 23.75)',
         s1: 23.8,
         s2: 23.95,
         opts: { lineWidth: 2 },
@@ -1314,8 +1354,9 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       expect(Math.abs(actualRenderSize - tc.s2), `${tc.label}: s2 offset <= 0.25px`).toBeLessThanOrEqual(0.25 + 1e-9);
     }
 
-    // 6c. Strict LOD boundary isolation across all 5 thresholds
+    // 6c. Strict LOD boundary isolation across all 6 thresholds (including size < 7 vs >= 7)
     const thresholdIsolationPairs: ReadonlyArray<readonly [number, number]> = [
+      [6.95, 7.0],
       [7.95, 8.0],
       [11.95, 12.0],
       [16.0, 16.05],
@@ -1330,9 +1371,28 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       expect(dest.drawImages[0]!.image, `isolation ${below} vs ${above}`).not.toBe(dest.drawImages[1]!.image);
     }
 
-    // 6d. Full sweep 1..32 step 0.05 + critical edge sizes:
+    // 6d. Full sweep 1.0..32 step 0.05 + critical edge sizes:
     //     |renderSize - size| <= 0.25px, exact preservation of integer/half-integer sizes, and 100% LOD visual branch consistency
-    const sweepSizes: number[] = [0.25, 0.5, 7.99, 11.99, 16.01, 16.05, 18.57, 18.58, 23.99];
+    //     plus direct vector fallback verification for sub-1px sizes [0.25, 0.5, 0.75] ([A6-4 / W24 P1-2]).
+    for (const subPxSize of [0.25, 0.5, 0.75] as const) {
+      disposeEmblemCaches();
+      const subPxCached = createGeometricRecorder();
+      const subPxDirect = createGeometricRecorder();
+      drawStatusGlyph(subPxCached.ctx, 'shield', 32, 32, subPxSize);
+      drawStatusGlyph(subPxDirect.ctx, 'shield', 32, 32, subPxSize, { bypassCache: true });
+      expect(subPxCached.drawImages.length, `size=${subPxSize} bypasses <1px cache floor`).toBe(0);
+      expect(getEmblemCacheStats().size, `size=${subPxSize} populates 0 cache entries`).toBe(0);
+      expect(subPxCached.getSaveDepth(), `size=${subPxSize} saveDepth`).toBe(0);
+      expect(subPxCached.nonFiniteArgs, `size=${subPxSize} finite args`).toEqual([]);
+      expect(subPxCached.ops, `size=${subPxSize} exact op parity`).toEqual(subPxDirect.ops);
+      expect(subPxCached.paints, `size=${subPxSize} exact paint parity`).toEqual(subPxDirect.paints);
+      expect(
+        subPxCached.getMaxExtent(32, 32),
+        `size=${subPxSize} bounds within [-${subPxSize * 0.5}, +${subPxSize * 0.5}]`,
+      ).toBeLessThanOrEqual(subPxSize * 0.5 + 1e-4);
+    }
+
+    const sweepSizes: number[] = [1.0, 6.99, 7.99, 11.99, 16.01, 16.05, 18.57, 18.58, 23.99];
     for (let i = 20; i <= 640; i += 1) {
       sweepSizes.push(i / 20); // 1.00, 1.05, ..., 32.00
     }
@@ -1341,7 +1401,19 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
 
     for (const size of sweepSizes) {
       const expectedLodTier =
-        size < 8 ? 0 : size < 12 ? 1 : size <= 16 ? 2 : size * 0.42 < 7.8 ? 3 : size < 24 ? 4 : 5;
+        size < 7
+          ? 0
+          : size < 8
+            ? 1
+            : size < 12
+              ? 2
+              : size <= 16
+                ? 3
+                : size * 0.42 < 7.8
+                  ? 4
+                  : size < 24
+                    ? 5
+                    : 6;
 
       const shieldDest = createGeometricRecorder();
       drawStatusGlyph(shieldDest.ctx, 'shield', 32, 32, size);
@@ -1359,28 +1431,35 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
         `size=${size}: |renderSize(${measuredRenderSize}) - size| <= 0.25px`,
       ).toBeLessThanOrEqual(0.25 + 1e-9);
 
-      // Every integer and half-integer size >= 0.5 MUST stay bit-exact
+      // Every integer and half-integer size >= 1 MUST stay bit-exact
       if (Math.abs(size * 2 - Math.round(size * 2)) < 1e-9) {
         expect(renderSize, `half/integer size=${size} unchanged`).toBeCloseTo(size, 6);
       }
 
       // renderSize must strictly belong to the exact same lodTier interval
       const renderLodTier =
-        renderSize < 8
+        renderSize < 7
           ? 0
-          : renderSize < 12
+          : renderSize < 8
             ? 1
-            : renderSize <= 16
+            : renderSize < 12
               ? 2
-              : renderSize * 0.42 < 7.8
+              : renderSize <= 16
                 ? 3
-                : renderSize < 24
+                : renderSize * 0.42 < 7.8
                   ? 4
-                  : 5;
+                  : renderSize < 24
+                    ? 5
+                    : 6;
       expect(renderLodTier, `size=${size} -> renderSize=${renderSize} lodTier match`).toBe(expectedLodTier);
 
-      // Verify actual visual branch rendered onto OffscreenCanvas for shield (isMicro <=16 & useLayeredDepth >=24)
+      // Verify actual visual branch rendered onto OffscreenCanvas for shield (<7 proportional ridge, isMicro <=16, useLayeredDepth >=24)
       const shieldStrokes = shieldImg.rec.paints.filter((p) => p.kind === 'stroke');
+      const outerLw = shieldStrokes[0]!.lineWidth;
+      const ridgeLw = shieldStrokes[1]!.lineWidth;
+      const expectedRidgeLw =
+        size < 7 ? outerLw * 0.88 : size < 12 ? Math.max(0.88, outerLw * 0.88) : Math.max(1.3, outerLw * 0.88);
+      expect(ridgeLw, `shield@${size} ridge lineWidth branch consistency`).toBeCloseTo(expectedRidgeLw, 6);
       expect(shieldStrokes[1]!.lineCap, `shield@${size} isMicro ridge lineCap`).toBe(
         size <= 16 ? 'butt' : 'square',
       );

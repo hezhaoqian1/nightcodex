@@ -1654,6 +1654,66 @@ describe('Wave 2A [3] — Hook 3: ember buff -> playBuffGainSfx, dedup independe
     }
   });
 
+  it('[TOP1-1] separates echo ("鸣") into its own beat-dedup key so same-beat 鸣+封能 (echo_reverberate/echo_halt) both play while AoE duplicate 鸣 deduplicates to 1 and 封能+蚀 stays locked at 1', () => {
+    const scene = createBootedScene();
+    try {
+      const battleEvSpy = vi.spyOn(scene.audio, 'playBattleEvent');
+      const runBase = makeRunBase(2302);
+      const echoAndLockBattle = makeBattleView({
+        recentEvents: [
+          {
+            id: 'sim_42_0',
+            kind: 'weakness_add',
+            sourceId: null,
+            targetId: 'f0',
+            value: 2,
+            effectiveness: null,
+            label: '鸣 +2',
+          },
+          {
+            id: 'sim_42_1',
+            kind: 'weakness_add',
+            sourceId: null,
+            targetId: 'f1',
+            value: 1,
+            effectiveness: null,
+            label: '鸣 +1',
+          },
+          {
+            id: 'sim_42_2',
+            kind: 'weakness_add',
+            sourceId: null,
+            targetId: 'f0',
+            value: 2,
+            effectiveness: null,
+            label: '封能 +2',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 42,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'status_applied', targetUid: 'f0', statusId: 'echo', stacks: 2 },
+            { type: 'status_applied', targetUid: 'f1', statusId: 'echo', stacks: 1 },
+            { type: 'status_applied', targetUid: 'f0', statusId: 'charge_lock', stacks: 2 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: echoAndLockBattle },
+        echoAndLockBattle,
+      );
+      const labels = battleEvSpy.mock.calls.map(([ev]) => (ev as BattleEventView).label);
+      expect(
+        labels,
+        'TOP1-1: AoE duplicate 鸣 deduplicates to 1, and 鸣 +2 must NOT swallow same-beat 封能 +2',
+      ).toEqual(['鸣 +2', '封能 +2']);
+    } finally {
+      scene.dispose();
+    }
+  });
+
   it('queues ember buff into deferred beat audio during AoE/multi-hit deferred beats and flushes via playBuffGainSfx', () => {
     const scene = createBootedScene();
     try {

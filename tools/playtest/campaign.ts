@@ -33,18 +33,22 @@ import {
   MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   deduplicateBrowserErrors,
   installPassiveProbe,
+  isHardUiLayoutViolationKind,
   markGameplayReadyAndAnchor,
   pausePerfRecording,
   readBaseCampSnapshot,
   readDomSnapshot,
+  readUiLayoutOverflows,
   resetPerfBuffers,
   resumePerfRecording,
   type BaseCampSnapshot,
   type DomSnapshot,
   type SettlementSnapshot,
+  type UiLayoutOverflowSample,
 } from './probe';
 import {
   captureTaggedScreenshot,
+  collectHardUiLayoutFailures,
   configureMotionPreset,
   dispatchDirectDomClick,
   playRunOnPage,
@@ -1070,6 +1074,114 @@ export function resolveCampaignMeasuredHz(
   return positiveHz.length > 0 ? Math.min(...positiveHz) : null;
 }
 
+export const BASECAMP_SUBMODAL_SPECS = [
+  { key: 'KeyC', selector: '.nc-codex-modal', checkpoint: 'basecamp-codex' },
+  { key: 'KeyH', selector: '.nc-chronicle-card', checkpoint: 'basecamp-chronicle' },
+] as const;
+
+export interface BaseCampSubModalInspectionResult {
+  readonly openedSelectors: readonly string[];
+  readonly samplesByCheckpoint: ReadonlyArray<{
+    readonly checkpoint: string;
+    readonly samples: readonly UiLayoutOverflowSample[];
+  }>;
+  readonly errors: readonly string[];
+}
+
+/**
+ * Pure-presentation `shots=ON`-only Base Camp sub-modal inspection pass (`[C]` Codex `.nc-codex-modal`
+ * and `[H]` Chronicle `.nc-chronicle-card`), bringing live modal coverage to 11/11 overlays without
+ * mutating meta/run state. Always restores clean closed state (`Escape` + blur) in `finally`.
+ */
+export async function inspectBaseCampSubModals(
+  page: CdpPage,
+  label: string,
+  options?: { readonly timeoutMs?: number },
+): Promise<BaseCampSubModalInspectionResult> {
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 1500;
+  const openedSelectors: string[] = [];
+  const samplesByCheckpoint: Array<{
+    readonly checkpoint: string;
+    readonly samples: readonly UiLayoutOverflowSample[];
+  }> = [];
+  const errors: string[] = [];
+
+  const isVisible = async (selector: string): Promise<boolean> =>
+    page.evaluate<boolean>(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        return Boolean(el && !el.hidden && !(typeof el.closest === 'function' && el.closest('[hidden]')));
+      })()`,
+    );
+
+  const waitForVisibility = async (selector: string, wantVisible: boolean): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      if ((await isVisible(selector)) === wantVisible) {
+        return true;
+      }
+      if (Date.now() >= deadline) {
+        return false;
+      }
+      await sleep(20);
+    }
+  };
+
+  const blurActive = async (): Promise<void> => {
+    await page.evaluate<void>(
+      `(() => {
+        const active = document.activeElement;
+        if (active && typeof active.blur === 'function') active.blur();
+      })()`,
+    );
+  };
+
+  try {
+    for (const spec of BASECAMP_SUBMODAL_SPECS) {
+      await blurActive();
+      await page.pressKey(spec.key);
+      await page.waitAnimationFrame();
+      const opened = await waitForVisibility(spec.selector, true);
+      if (!opened) {
+        errors.push(
+          `[${label}/${spec.checkpoint}] ${spec.key} failed to open ${spec.selector} within ${timeoutMs}ms`,
+        );
+        continue;
+      }
+      openedSelectors.push(spec.selector);
+      const samples = await readUiLayoutOverflows(page);
+      samplesByCheckpoint.push({ checkpoint: spec.checkpoint, samples });
+      await page.pressKey('Escape');
+      await page.waitAnimationFrame();
+      const closed = await waitForVisibility(spec.selector, false);
+      if (!closed) {
+        errors.push(
+          `[${label}/${spec.checkpoint}] Escape failed to close ${spec.selector} within ${timeoutMs}ms`,
+        );
+        break;
+      }
+      await blurActive();
+    }
+  } finally {
+    try {
+      for (const spec of BASECAMP_SUBMODAL_SPECS) {
+        if (await isVisible(spec.selector)) {
+          await page.pressKey('Escape');
+          await page.waitAnimationFrame();
+        }
+      }
+      await blurActive();
+    } catch {
+      // Ignore cleanup errors on closed/navigating page
+    }
+  }
+
+  return { openedSelectors, samplesByCheckpoint, errors };
+}
+
 export async function runBaseCampCampaign(
   options: RunBaseCampCampaignOptions,
 ): Promise<CampaignReport> {
@@ -1216,6 +1328,7 @@ export async function runBaseCampCampaign(
         `${run1.runLabel}: .nc-chasing-pill leaked during ${run1.battleChasePillLeaks} battle checkpoint(s)`,
       );
     }
+    failureReasons.push(...collectHardUiLayoutFailures(run1.runLabel, run1.uiLayoutWarnings));
     if (!run1.motionVerification.passed) {
       failureReasons.push(`${run1.runLabel}: motion verification failed`);
     }
@@ -1233,6 +1346,25 @@ export async function runBaseCampCampaign(
       return buildFinalReport();
     }
 
+    const checkInterPhaseLayout = async (checkpoint: string): Promise<void> => {
+      if (options.screenshotsDir === null) {
+        return;
+      }
+      try {
+        const samples = await readUiLayoutOverflows(page);
+        for (const s of samples) {
+          if (!isHardUiLayoutViolationKind(s.kind)) {
+            continue;
+          }
+          failureReasons.push(
+            `${label}/${checkpoint}: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
+          );
+        }
+      } catch {
+        // Ignore layout check errors on closed/navigating page
+      }
+    };
+
     // =========================================================================
     // Step 2: Run 1 Settlement & Persistent Storage Check
     // =========================================================================
@@ -1244,6 +1376,7 @@ export async function runBaseCampCampaign(
       `${label}/run1-settlement`,
     );
     await sleep(60);
+    await checkInterPhaseLayout('run1-settlement');
     await captureShot('run1-settlement');
     if (!run1Settlement.passed) {
       failureReasons.push(...run1Settlement.errors);
@@ -1314,7 +1447,24 @@ export async function runBaseCampCampaign(
     if (initialSnap.hasEmojiLock) {
       bcErrors.push(`[${label}/basecamp] Found forbidden lock emoji in Base Camp DOM before F5`);
     }
+    await checkInterPhaseLayout('basecamp-initial');
     await captureShot('basecamp-initial');
+    if (options.screenshotsDir !== null) {
+      const subModalRes = await inspectBaseCampSubModals(page, label);
+      if (subModalRes.errors.length > 0) {
+        bcErrors.push(...subModalRes.errors);
+      }
+      for (const entry of subModalRes.samplesByCheckpoint) {
+        for (const s of entry.samples) {
+          if (!isHardUiLayoutViolationKind(s.kind)) {
+            continue;
+          }
+          failureReasons.push(
+            `${label}/${entry.checkpoint}: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
+          );
+        }
+      }
+    }
 
     // Locked loadout chip click verification (find by .locked alone so removing aria-disabled fails loudly)
     let lockedChipTested = false;
@@ -1495,6 +1645,7 @@ export async function runBaseCampCampaign(
     }
 
     await sleep(100);
+    await checkInterPhaseLayout('basecamp-configured');
     await captureShot('basecamp-configured');
 
     // Verify customized meta persisted cleanly before F5
@@ -1550,6 +1701,7 @@ export async function runBaseCampCampaign(
       bcErrors.push(`[${label}/basecamp-f5] Base Camp failed to reopen after F5 reload: ${msg}`);
     }
 
+    await checkInterPhaseLayout('basecamp-after-f5');
     await captureShot('basecamp-after-f5');
 
     const postF5Slots = await readBrowserStorageSlots(page);
@@ -2020,6 +2172,7 @@ export async function runBaseCampCampaign(
         `${run2.runLabel}: .nc-chasing-pill leaked during ${run2.battleChasePillLeaks} battle checkpoint(s)`,
       );
     }
+    failureReasons.push(...collectHardUiLayoutFailures(run2.runLabel, run2.uiLayoutWarnings));
     if (!run2.motionVerification.passed) {
       failureReasons.push(`${run2.runLabel}: motion verification failed after Base Camp F5`);
     }
@@ -2104,6 +2257,7 @@ export async function runBaseCampCampaign(
       `${label}/run2-settlement`,
     );
     await sleep(60);
+    await checkInterPhaseLayout('run2-settlement');
     await captureShot('run2-settlement');
     if (!run2Settlement.passed) {
       failureReasons.push(...run2Settlement.errors);
@@ -2129,7 +2283,10 @@ export async function runBaseCampCampaign(
     const measuredHz = resolveCampaignMeasuredHz(run1, run2);
     const environment = attachMeasuredHzToEnvironment(options.environment, measuredHz);
     const completedRuns = [run1, run2].filter((r): r is PlaythroughSummary => r !== null);
-    const perfComparabilityErrors = validateCrossRunPerfComparability(completedRuns, label);
+    const perfComparabilityErrors = validateCrossRunPerfComparability(
+      completedRuns.map((r) => ({ ...r, rendererMode: environment.rendererMode })),
+      label,
+    );
     for (const err of perfComparabilityErrors) {
       if (!failureReasons.includes(err)) {
         failureReasons.push(err);

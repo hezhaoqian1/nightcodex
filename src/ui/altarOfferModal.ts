@@ -264,6 +264,46 @@ function safeInt(value: number, min = 0): number {
   return Math.max(min, Math.round(value));
 }
 
+function computeTotalDesiredLoss(
+  previews: readonly AltarOfferMemberCostPreview[],
+  safePct: number,
+): number {
+  let total = 0;
+  for (let i = 0; i < previews.length; i += 1) {
+    const member = previews[i];
+    if (!member || typeof member !== 'object') {
+      continue;
+    }
+    const curHp = safeInt(member.currentHp, 0);
+    if (curHp <= 0) {
+      continue;
+    }
+    const maxHp = safeInt(member.maxHp, 1);
+    total += Math.max(1, Math.floor((maxHp * safePct) / 100));
+  }
+  return total;
+}
+
+function isHpShortfallBlocked(
+  offer: AltarOfferModalView,
+  blockedReason: string,
+  totalDesiredLoss: number,
+  safeTotalSacrificed: number,
+): boolean {
+  if (blockedReason.length === 0) {
+    return false;
+  }
+  return (
+    offer.anyClampedToOneHp ||
+    (totalDesiredLoss > 0 && safeTotalSacrificed < totalDesiredLoss) ||
+    safeTotalSacrificed <= 0 ||
+    blockedReason.includes('气血') ||
+    blockedReason.includes('血祭') ||
+    blockedReason.includes('1 血') ||
+    blockedReason.includes('1血')
+  );
+}
+
 /**
  * Resolves the vitality-pact heal total for the net-HP preview line.
  *
@@ -992,8 +1032,14 @@ export function mountAltarOfferModal(
             if (rel.otherAbove) {
               return true;
             }
-          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
-            return true;
+          } else {
+            const selfWinsSameZ = allowSameZEarlierActive && activeDialog === dialog && rel.otherZ > 0;
+            if (
+              rel.otherZ > rel.selfZ ||
+              (rel.otherZ === rel.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+            ) {
+              return true;
+            }
           }
         }
         if (activeDialog !== null && activeDialog !== dialog) {
@@ -1009,7 +1055,10 @@ export function mountAltarOfferModal(
             if (activeDialogRel.kind === 'nested') {
               return activeDialogRel.otherAbove;
             }
-            if (activeDialogRel.otherZ >= activeDialogRel.selfZ) {
+            if (
+              activeDialogRel.otherZ > activeDialogRel.selfZ ||
+              (activeDialogRel.otherZ === activeDialogRel.selfZ && activeDialogRel.otherZ > 0)
+            ) {
               return true;
             }
           }
@@ -1207,7 +1256,11 @@ export function mountAltarOfferModal(
   leaveBtn.addEventListener('click', onLeaveClick);
   container.appendChild(backdrop);
 
-  function bindOptionClick(btn: HTMLButtonElement, choice: 'offer' | 'leave'): void {
+  function bindOptionClick(
+    btn: HTMLButtonElement,
+    choice: 'offer' | 'leave',
+    targetCleanups: Array<() => void> = optionListenerCleanups,
+  ): void {
     const handleClick = (): void => {
       if (destroyed || !openState) {
         return;
@@ -1216,12 +1269,16 @@ export function mountAltarOfferModal(
       invokeChoice(choice);
     };
     btn.addEventListener('click', handleClick);
-    optionListenerCleanups.push(() => {
+    targetCleanups.push(() => {
       btn.removeEventListener?.('click', handleClick);
     });
   }
 
-  function buildOfferCard(offer: AltarOfferModalView, kindMeta: AltarKindMeta): HTMLButtonElement {
+  function buildOfferCard(
+    offer: AltarOfferModalView,
+    kindMeta: AltarKindMeta,
+    targetCleanups: Array<() => void>,
+  ): HTMLButtonElement {
     const blockedReason =
       typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '';
     const isBlocked = blockedReason.length > 0;
@@ -1230,7 +1287,11 @@ export function mountAltarOfferModal(
     setDatasetValue(btn, 'choice', 'offer');
     if (isBlocked) {
       btn.disabled = true;
-      btn.setAttribute('aria-disabled', 'true');
+      try {
+        btn.setAttribute?.('aria-disabled', 'true');
+      } catch {
+        // Ignore throwing/restricted setAttribute stub.
+      }
     }
 
     const head = createEl('div', 'nc-altar-option-head');
@@ -1240,21 +1301,22 @@ export function mountAltarOfferModal(
 
     btn.appendChild(createEl('div', 'nc-altar-option-name', `献血立契 · ${kindMeta.title}`));
 
-    const populateAltarNowrapText = (target: HTMLElement, text: string): void => {
+    const populateAltarNowrapText = (target: HTMLElement, text: unknown): void => {
+      const safeText = typeof text === 'string' ? text : '';
       const tokenRe = /(（(?:合计|保底|最多|至少)\s*[+-]?\d+[^）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
       let lastIdx = 0;
       let match: RegExpExecArray | null;
-      while ((match = tokenRe.exec(text)) !== null) {
+      while ((match = tokenRe.exec(safeText)) !== null) {
         if (match.index > lastIdx) {
-          target.appendChild(createEl('span', 'nc-altar-text-seg', text.slice(lastIdx, match.index)));
+          target.appendChild(createEl('span', 'nc-altar-text-seg', safeText.slice(lastIdx, match.index)));
         }
         target.appendChild(createEl('span', 'nc-nowrap-token', match[0]));
         lastIdx = match.index + match[0].length;
       }
       if (lastIdx === 0) {
-        target.textContent = text;
-      } else if (lastIdx < text.length) {
-        target.appendChild(createEl('span', 'nc-altar-text-seg', text.slice(lastIdx)));
+        target.textContent = safeText;
+      } else if (lastIdx < safeText.length) {
+        target.appendChild(createEl('span', 'nc-altar-text-seg', safeText.slice(lastIdx)));
       }
     };
 
@@ -1279,12 +1341,31 @@ export function mountAltarOfferModal(
     const safePct = safeInt(offer.hpCostPct, 0);
     const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
 
+    const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+    const totalDesiredLoss = isBlocked ? computeTotalDesiredLoss(previews, safePct) : 0;
+    const isHpBlocked =
+      isBlocked &&
+      isHpShortfallBlocked(offer, blockedReason, totalDesiredLoss, safeTotalSacrificed);
+
     const downsideBox = createEl('div', 'nc-altar-downside');
     downsideBox.appendChild(
       createEl('span', 'nc-altar-section-label nc-altar-section-label--downside', '▼ 血祭代价'),
     );
-    const clampSuffix = offer.anyClampedToOneHp ? '；已有夜兽触发 1 气血保底。' : '。';
-    const costSummaryText = `全队存活 ${safeLiving} 兽各献最大气血 ${safePct}%（共损 ${safeTotalSacrificed} 气血，保底留 1 气血不致死）${clampSuffix}`;
+    let costSummaryText: string;
+    if (!isBlocked) {
+      const clampSuffix = offer.anyClampedToOneHp ? '；已有夜兽触发 1 气血保底。' : '。';
+      costSummaryText = `全队存活 ${safeLiving} 兽各献最大气血 ${safePct}%（共损 ${safeTotalSacrificed} 气血，保底留 1 气血不致死）${clampSuffix}`;
+    } else if (isHpBlocked) {
+      costSummaryText =
+        totalDesiredLoss > 0
+          ? `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（全额需 ${totalDesiredLoss} 气血，留 1 气血底线后仅可献 ${safeTotalSacrificed}，不足全额血祭）。`
+          : `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（留 1 气血底线后仅可献 ${safeTotalSacrificed} 气血，不足全额血祭）。`;
+    } else {
+      costSummaryText =
+        totalDesiredLoss > 0
+          ? `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（全额需 ${totalDesiredLoss} 气血；当前无需献血立契）。`
+          : `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（当前无法献血立契）。`;
+    }
     const costSummaryEl = createEl('p', 'nc-altar-cost-summary');
     const altarCostTokenRe = /(最大气血\s*\d+%|共损\s*\d+\s*气血|\d+\s*气血)/g;
     let costLastIdx = 0;
@@ -1307,7 +1388,6 @@ export function mountAltarOfferModal(
     }
     downsideBox.appendChild(costSummaryEl);
 
-    const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
     const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
     const hasVitalityHeal =
       resolvedVitalityHeal !== null && resolvedVitalityHeal > 0 && safeLiving > 0;
@@ -1324,10 +1404,23 @@ export function mountAltarOfferModal(
         const loss = safeInt(member.hpLoss, 0);
         const afterHp = safeInt(member.hpAfter, 0);
         const desiredLoss = Math.max(1, Math.floor((maxHp * safePct) / 100));
-        const clampTag =
-          afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp) ? '(保底)' : '';
+        const isClamped = afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp);
+        const shortfall = Math.max(0, desiredLoss - loss);
+        const clampTag = !isClamped
+          ? ''
+          : isBlocked
+            ? shortfall > 0
+              ? `(缺${shortfall})`
+              : '(不足)'
+            : '(保底)';
         stripEntries.push({ name: member.name, hpDelta: `${curHp}→${afterHp}${clampTag}` });
-        tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
+        const lossNote =
+          isBlocked && isClamped
+            ? shortfall > 0
+              ? `（可献 -${loss}，缺 ${shortfall}）`
+              : `（可献 -${loss}，不足）`
+            : `（-${loss}）`;
+        tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}${lossNote}`);
       }
       if (stripEntries.length > 0) {
         const stripPrefix = hasVitalityHeal ? '血祭先损：' : '血祭后：';
@@ -1426,12 +1519,12 @@ export function mountAltarOfferModal(
       createEl('div', 'nc-altar-cta nc-num', isBlocked ? blockedReason : '按 [1] 或点击献血立契'),
     );
     if (!isBlocked) {
-      bindOptionClick(btn, 'offer');
+      bindOptionClick(btn, 'offer', targetCleanups);
     }
     return btn;
   }
 
-  function buildLeaveCard(): HTMLButtonElement {
+  function buildLeaveCard(targetCleanups: Array<() => void>): HTMLButtonElement {
     const btn = createEl('button', 'nc-altar-option nc-altar-option--leave');
     btn.type = 'button';
     setDatasetValue(btn, 'choice', 'leave');
@@ -1484,7 +1577,7 @@ export function mountAltarOfferModal(
     btn.appendChild(downsideBox);
 
     btn.appendChild(createEl('div', 'nc-altar-cta nc-num', '按 [2] 或点击暂离保留'));
-    bindOptionClick(btn, 'leave');
+    bindOptionClick(btn, 'leave', targetCleanups);
     return btn;
   }
 
@@ -1531,31 +1624,34 @@ export function mountAltarOfferModal(
 
     const signature = buildOfferSignature(offer);
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
-
+    let nextPreviouslyFocused: FocusableLike | null = previouslyFocused;
     if (!wasOpen) {
       if (typeof document !== 'undefined') {
         const active = getActiveElementSafe();
-        previouslyFocused =
+        nextPreviouslyFocused =
           !higherOpenOnEnter &&
           isFocusableLike(active) &&
           !isDocumentRootElement(active) &&
           !isNodeInside(backdrop, active)
             ? active
             : null;
+      } else {
+        nextPreviouslyFocused = null;
       }
     }
 
-    openState = true;
-    currentOfferBlocked =
-      typeof offer.offerBlockedReason === 'string' && offer.offerBlockedReason.trim().length > 0;
+    const blockedReason =
+      typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '';
+    const nextOfferBlocked = blockedReason.length > 0;
 
-    if (signature === lastRenderSignature) {
+    if (wasOpen && signature === lastRenderSignature) {
+      currentOfferBlocked = nextOfferBlocked;
+      openState = true;
       if (backdrop.hidden) {
         backdrop.hidden = false;
       }
       return;
     }
-    lastRenderSignature = signature;
 
     const activeBeforeRender = getActiveElementSafe();
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
@@ -1579,20 +1675,81 @@ export function mountAltarOfferModal(
     const safePct = safeInt(offer.hpCostPct, 0);
     const safeLiving = safeInt(offer.livingCount, 0);
     const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
-    const clampMeta = offer.anyClampedToOneHp ? ' · 含保底留 1 血' : '';
-
-    titleEl.textContent = `第 ${safeFloor} 层 · 血契古坛（${kindMeta.title}）`;
-    metaEl.textContent = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
-
-    clearOptionListeners();
-
-    const offerBtn = buildOfferCard(offer, kindMeta);
-    const leaveCardBtn = buildLeaveCard();
-    currentOptionButtons = [offerBtn, leaveCardBtn];
-    replaceElementChildren(optionsWrap, currentOptionButtons);
-    if (backdrop.hidden) {
-      backdrop.hidden = false;
+    const headerPreviews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+    const headerDesiredLoss = nextOfferBlocked
+      ? computeTotalDesiredLoss(headerPreviews, safePct)
+      : 0;
+    const headerHpBlocked =
+      nextOfferBlocked &&
+      isHpShortfallBlocked(offer, blockedReason, headerDesiredLoss, safeTotalSacrificed);
+    let nextMetaText: string;
+    if (!nextOfferBlocked) {
+      const clampMeta = offer.anyClampedToOneHp ? ' · 含保底留 1 血' : '';
+      nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
+    } else if (headerHpBlocked) {
+      const sacrificeMeta =
+        headerDesiredLoss > 0
+          ? `需 ${headerDesiredLoss} / 可献 ${safeTotalSacrificed} 气血`
+          : `可献 ${safeTotalSacrificed} 气血`;
+      nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · ${sacrificeMeta} · 气血不足全额血祭`;
+    } else {
+      nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血 · 当前无需立契`;
     }
+
+    const nextCleanups: Array<() => void> = [];
+    let offerBtn: HTMLButtonElement;
+    let leaveCardBtn: HTMLButtonElement;
+    try {
+      titleEl.textContent = `第 ${safeFloor} 层 · 血契古坛（${kindMeta.title}）`;
+      metaEl.textContent = nextMetaText;
+
+      offerBtn = buildOfferCard(offer, kindMeta, nextCleanups);
+      leaveCardBtn = buildLeaveCard(nextCleanups);
+      const nextButtons = [offerBtn, leaveCardBtn];
+      replaceElementChildren(optionsWrap, nextButtons);
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
+      clearOptionListeners();
+      for (const cleanup of nextCleanups) {
+        optionListenerCleanups.push(cleanup);
+      }
+      currentOptionButtons = nextButtons;
+    } catch (err) {
+      for (const cleanup of nextCleanups) {
+        try {
+          cleanup();
+        } catch {
+          // Ignore cleanup failure during rollback.
+        }
+      }
+      clearOptionListeners();
+      currentOptionButtons = [];
+      try {
+        replaceElementChildren(optionsWrap, []);
+      } catch {
+        // Ignore restricted DOM teardown errors during rollback.
+      }
+      openState = false;
+      currentOfferBlocked = false;
+      lastRenderSignature = null;
+      previouslyFocused = null;
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore throwing backdrop.hidden stub during rollback.
+      }
+      throw err;
+    }
+
+    if (!wasOpen) {
+      previouslyFocused = nextPreviouslyFocused;
+    }
+    currentOfferBlocked = nextOfferBlocked;
+    lastRenderSignature = signature;
+    openState = true;
 
     const defaultFocusBtn = offerBtn.disabled ? leaveCardBtn : offerBtn;
     if (!higherOpen) {

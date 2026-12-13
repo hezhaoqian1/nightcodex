@@ -421,6 +421,7 @@ function installFakeDom() {
   const dispatchWindowKeyDown = (
     key: string,
     opts: {
+      readonly code?: string;
       readonly target?: FakeElement | null;
       readonly repeat?: boolean;
       readonly ctrlKey?: boolean;
@@ -431,6 +432,7 @@ function installFakeDom() {
     let prevented = false;
     const ev = {
       key,
+      code: opts.code,
       target: opts.target ?? body,
       repeat: opts.repeat ?? false,
       isComposing: false,
@@ -1552,6 +1554,717 @@ describe('M5-C Slice C2 — Battle Current Target Inspector Popover (HUD)', () =
       hud.update(boss3PhaseP2Vm);
       expect(targetPop.textContent).toContain('P2/3');
       expect(targetPop.findByClass('nc-target-pop-boss-threshold')?.textContent).toBe('转阶阈值：30%');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  // ===========================================================================
+  // [R116-Play-5][P2]: [T] 敌情 shortcut + Multi-Foe Switcher & Front-Lock Clarity
+  // ===========================================================================
+
+  it('[R116-Play-5] aligns [T] 敌情 trigger label with [I] 详解 / [H] 战报, toggles via [T] with full keyboard/modal/editable/alpha/outro safety, and enforces mutual exclusion', () => {
+    dom = installFakeDom();
+    const onUiSound = vi.fn();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      const hudRoot = dom.host.findByClass('nc-hud')!;
+      const targetBtn = dom.host.findByClass('nc-target-inspect-btn')!;
+      const targetPop = dom.host.findByClass('nc-target-popover')!;
+      const skillBtn = dom.host.findByClass('nc-skill-inspect-btn')!;
+      const skillPop = dom.host.findByClass('nc-skill-popover')!;
+      const logBtn = dom.host.findByClass('nc-battle-log-btn')!;
+      const logDrawer = dom.host.findByClass('nc-battle-log-drawer')!;
+
+      // 1. Trigger button text aligned with [I] 详解 and [H] 战报
+      expect(targetBtn.textContent).toBe('[T] 敌情');
+      expect(skillBtn.textContent).toBe('[I] 详解');
+      expect(logBtn.textContent).toBe('[H] 战报');
+      expect(targetBtn.title).toContain('[T]');
+      expect(targetBtn.getAttribute('aria-label')).toContain('[T]');
+      expect(findForbiddenTerm(`${targetBtn.textContent} ${targetBtn.title}`)).toBeNull();
+      expect(`${targetBtn.textContent} ${targetBtn.title}`).not.toMatch(SLANG_RE);
+      expect(`${targetBtn.textContent} ${targetBtn.title}`).not.toContain('★');
+
+      // 2. Explore phase blocks [T] completely
+      const exploreVm = makeRichBattleVm({ phase: 'explore', battle: null });
+      hud.update(exploreVm);
+      expect(dom.dispatchWindowKeyDown('t').defaultPrevented).toBe(false);
+      expect(dom.dispatchWindowKeyDown('KeyT', { code: 'KeyT' }).defaultPrevented).toBe(false);
+      expect(targetPop.hidden).toBe(true);
+
+      // 3. Battle phase: [t] / [T] / KeyT toggle pinned open and closed cleanly
+      const battleVm = makeRichBattleVm();
+      hud.update(battleVm);
+      expect(targetPop.hidden).toBe(true);
+
+      const tOpen = dom.dispatchWindowKeyDown('t');
+      expect(tOpen.defaultPrevented).toBe(true);
+      expect(targetPop.hidden).toBe(false);
+      expect(targetBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(targetBtn.classList.contains('nc-btn--active')).toBe(true);
+      expect(hudRoot.classList.contains('nc-hud--target-open')).toBe(true);
+      expect(onUiSound).toHaveBeenCalledWith('focus');
+
+      const tClose = dom.dispatchWindowKeyDown('T');
+      expect(tClose.defaultPrevented).toBe(true);
+      expect(targetPop.hidden).toBe(true);
+      expect(targetBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(targetBtn.classList.contains('nc-btn--active')).toBe(false);
+      expect(hudRoot.classList.contains('nc-hud--target-open')).toBe(false);
+
+      const codeOpen = dom.dispatchWindowKeyDown('KeyT', { code: 'KeyT' });
+      expect(codeOpen.defaultPrevented).toBe(true);
+      expect(targetPop.hidden).toBe(false);
+
+      // Non-KeyT physical code (e.g. Dvorak KeyK sending key='t') must NOT misfire [T]
+      const wrongCode = dom.dispatchWindowKeyDown('t', { code: 'KeyK' });
+      expect(wrongCode.defaultPrevented).toBe(false);
+      expect(targetPop.hidden).toBe(false);
+
+      // 4. Modifier keys & key repeat are ignored
+      for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { repeat: true }] as const) {
+        const res = dom.dispatchWindowKeyDown('t', mod);
+        expect(res.defaultPrevented).toBe(false);
+        expect(targetPop.hidden).toBe(false);
+      }
+
+      // 5. Connected visible editable blocks [T]; hidden/detached editables do NOT block [T]
+      const liveInput = dom.createElement('input');
+      dom.body.appendChild(liveInput);
+      expect(dom.dispatchWindowKeyDown('t', { target: liveInput }).defaultPrevented).toBe(false);
+      expect(targetPop.hidden).toBe(false);
+      dom.fakeDocument.activeElement = liveInput;
+      expect(dom.dispatchWindowKeyDown('t').defaultPrevented).toBe(false);
+      expect(targetPop.hidden).toBe(false);
+      dom.fakeDocument.activeElement = null;
+      liveInput.remove();
+
+      const hiddenInput = dom.createElement('input');
+      hiddenInput.hidden = true;
+      dom.body.appendChild(hiddenInput);
+      expect(dom.dispatchWindowKeyDown('t', { target: hiddenInput }).defaultPrevented).toBe(true);
+      expect(targetPop.hidden).toBe(true);
+      hiddenInput.remove();
+
+      // 6. Visible [role="dialog"] modal blocks [T]
+      const modalEl = dom.createElement('div');
+      modalEl.setAttribute('role', 'dialog');
+      dom.body.appendChild(modalEl);
+      expect(dom.dispatchWindowKeyDown('t').defaultPrevented).toBe(false);
+      expect(targetPop.hidden).toBe(true);
+      modalEl.remove();
+
+      // 7. Mutual exclusion when opening via [T] against skillPopover & battleLogDrawer
+      skillBtn.click();
+      expect(skillPop.hidden).toBe(false);
+      expect(dom.dispatchWindowKeyDown('t').defaultPrevented).toBe(true);
+      expect(targetPop.hidden).toBe(false);
+      expect(skillPop.hidden).toBe(true);
+
+      logBtn.click();
+      expect(logDrawer.hidden).toBe(false);
+      expect(targetPop.hidden).toBe(true);
+      expect(dom.dispatchWindowKeyDown('t').defaultPrevented).toBe(true);
+      expect(targetPop.hidden).toBe(false);
+      expect(logDrawer.hidden).toBe(true);
+
+      // 8. battleHudAlpha < 1 and inBattleOutro: true auto-close and block [T]; restoring alpha re-enables
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 0.4 });
+      expect(targetPop.hidden).toBe(true);
+      expect(dom.dispatchWindowKeyDown('t').defaultPrevented).toBe(false);
+      expect(targetPop.hidden).toBe(true);
+
+      hud.setBattleHudAlpha?.(1);
+      expect(dom.dispatchWindowKeyDown('t').defaultPrevented).toBe(true);
+      expect(targetPop.hidden).toBe(false);
+
+      hud.update(battleVm, { isPreview: false, inBattleOutro: true });
+      expect(targetPop.hidden).toBe(true);
+      expect(targetBtn.hidden).toBe(true);
+      expect(dom.dispatchWindowKeyDown('t').defaultPrevented).toBe(false);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[R116-Play-5] renders clickable multi-foe switcher tabs inside targetPopover, surfaces 1st-Tab front-lock transition for back-row snipe openers, distinguishes inspected vs locked foe, and maintains 0 steady-frame mutations', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      const baseVm = makeRichBattleVm();
+      const backSnipeSkills = [
+        {
+          id: 'echo_bell',
+          name: '檐铃震响',
+          keyHint: 'J',
+          skillIndex: 0,
+          castable: true,
+          rowTarget: 'back' as const,
+          description: '越过前锋直击后排。',
+        },
+        ...baseVm.battle!.activeSkills!.slice(1),
+      ];
+
+      // 1. Back-row snipe opener enters 2-foe Boss battle (unlocked front target: hasExplicitTarget omitted)
+      const snipeUnlockedVm: UiViewModel = {
+        ...baseVm,
+        battle: {
+          ...baseVm.battle!,
+          hasExplicitTarget: undefined,
+          activeSkills: backSnipeSkills,
+        },
+      };
+      hud.update(snipeUnlockedVm);
+
+      const targetBtn = dom.host.findByClass('nc-target-inspect-btn')!;
+      const targetPop = dom.host.findByClass('nc-target-popover')!;
+      const switcher = targetPop.findByClass('nc-target-pop-switcher');
+      const tabsWrap = targetPop.findByClass('nc-target-pop-tabs');
+      const hintEl = targetPop.findByClass('nc-target-pop-switch-hint');
+      const titleEl = targetPop.findByClass('nc-target-pop-title')!;
+      expect(switcher, 'Missing .nc-target-pop-switcher container').not.toBeNull();
+      expect(tabsWrap, 'Missing .nc-target-pop-tabs container').not.toBeNull();
+      expect(hintEl, 'Missing .nc-target-pop-switch-hint element').not.toBeNull();
+
+      // Open via [T]: switcher shows 2 clickable tabs & clear auto-back-snipe + 1st-Tab front-lock cue
+      dom.dispatchWindowKeyDown('t');
+      expect(targetPop.hidden).toBe(false);
+      expect(switcher!.hidden).toBe(false);
+      expect(tabsWrap!.getAttribute('role')).toBe('tablist');
+
+      let tabs = tabsWrap!.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      expect(tabs).toHaveLength(2);
+      expect(tabs[0]!.textContent).toBe('◇ 前·渊蚀兽');
+      expect(tabs[0]!.getAttribute('role')).toBe('tab');
+      expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
+      expect(tabs[0]!.classList.contains('nc-target-pop-tab--active')).toBe(true);
+      expect(tabs[0]!.classList.contains('nc-target-pop-tab--locked')).toBe(false);
+      expect(tabs[1]!.textContent).toBe('后·简印兽');
+      expect(tabs[1]!.getAttribute('aria-selected')).toBe('false');
+      expect(tabs[1]!.classList.contains('nc-target-pop-tab--active')).toBe(false);
+      expect(tabs[1]!.classList.contains('nc-target-pop-tab--locked')).toBe(false);
+      expect(titleEl.textContent).toBe('渊蚀兽');
+      expect(targetPop.textContent).toContain('默认前排');
+      expect(hintEl!.textContent).toContain('首按 [Tab] 锁前排');
+      expect(hintEl!.textContent).toContain('点击页签');
+
+      // 2. Simulate 1st [Tab] front-lock (same front targetInstanceId, hasExplicitTarget flips true!)
+      //    Popover MUST visually update so players never think 1st [Tab] did nothing!
+      const snipeFrontLockedBossVm: UiViewModel = {
+        ...snipeUnlockedVm,
+        battle: {
+          ...snipeUnlockedVm.battle!,
+          hasExplicitTarget: true,
+        },
+      };
+      hud.update(snipeFrontLockedBossVm);
+      expect(targetPop.hidden).toBe(false);
+      expect(titleEl.textContent).toBe('渊蚀兽');
+      expect(targetPop.textContent).toContain('◎ 已锁目标');
+      expect(hintEl!.textContent).toContain('前排已锁');
+      expect(hintEl!.textContent).toContain('再按 [Tab] 切护卫');
+
+      // Non-boss 2-row battle says 切后排 on 1st-Tab front-lock
+      const snipeFrontLockedNormalVm: UiViewModel = {
+        ...snipeFrontLockedBossVm,
+        battle: {
+          ...snipeFrontLockedBossVm.battle!,
+          isBoss: false,
+          bossStage: undefined,
+          foes: snipeFrontLockedBossVm.battle!.foes.map((f) => ({ ...f, isBoss: false })),
+        },
+      };
+      hud.update(snipeFrontLockedNormalVm);
+      expect(hintEl!.textContent).toContain('前排已锁');
+      expect(hintEl!.textContent).toContain('再按 [Tab] 切后排');
+
+      // Restore Boss front-locked VM and click back-row tab directly inside targetPopover!
+      hud.update(snipeFrontLockedBossVm);
+      tabs = tabsWrap!.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      dom.dispatchDocMouseDown(tabs[1]!);
+      tabs[1]!.click();
+
+      // 3. Popover switches immediately to inspect 简印兽 while clearly marking 渊蚀兽 as the battle target
+      expect(targetPop.hidden).toBe(false);
+      expect(titleEl.textContent).toBe('简印兽');
+      expect(targetPop.textContent).toContain('64/72');
+      expect(targetPop.textContent).toContain('封简落印');
+      expect(targetPop.textContent).toContain('仅检视');
+      expect(targetPop.textContent).not.toContain('P2/3');
+      expect(hintEl!.textContent).toContain('仅检视');
+      expect(hintEl!.textContent).toContain('◎渊蚀兽');
+      expect(hintEl!.textContent).toContain('前排');
+
+      tabs = tabsWrap!.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      expect(tabs[0]!.textContent).toBe('◎ 前·渊蚀兽');
+      expect(tabs[0]!.getAttribute('aria-selected')).toBe('false');
+      expect(tabs[0]!.classList.contains('nc-target-pop-tab--locked')).toBe(true);
+      expect(tabs[0]!.classList.contains('nc-target-pop-tab--active')).toBe(false);
+      expect(tabs[1]!.textContent).toBe('后·简印兽');
+      expect(tabs[1]!.getAttribute('aria-selected')).toBe('true');
+      expect(tabs[1]!.classList.contains('nc-target-pop-tab--active')).toBe(true);
+      expect(tabs[1]!.classList.contains('nc-target-pop-tab--locked')).toBe(false);
+
+      // Copy redline checks across inspected-override state
+      expect(targetPop.textContent).not.toContain('★');
+      expect(findForbiddenTerm(targetPop.textContent)).toBeNull();
+      expect(targetPop.textContent).not.toMatch(SLANG_RE);
+      expect(ENG_STAT_RE.test(targetPop.textContent)).toBe(false);
+
+      // 4. Steady-frame update while inspecting overridden tab -> 0 total HUD DOM mutations!
+      dom.counters.reset();
+      hud.update(snipeFrontLockedBossVm);
+      expect(dom.counters.total, dom.counters.ops.join(', ')).toBe(0);
+
+      // Clicking already-active tab -> 0 DOM mutations!
+      tabs = tabsWrap!.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      dom.counters.reset();
+      tabs[1]!.click();
+      expect(dom.counters.total, dom.counters.ops.join(', ')).toBe(0);
+
+      // 5. Simulate 2nd [Tab] switching battle locked target to back foe -> override clears & syncs to locked back foe
+      const backFoe = snipeFrontLockedBossVm.battle!.foes[1]!;
+      const backLockedVm: UiViewModel = {
+        ...snipeFrontLockedBossVm,
+        battle: {
+          ...snipeFrontLockedBossVm.battle!,
+          selectedTargetName: backFoe.name,
+          selectedTargetRow: backFoe.row,
+          hasExplicitTarget: true,
+          binding: {
+            ...snipeFrontLockedBossVm.battle!.binding!,
+            targetInstanceId: backFoe.instanceId,
+            targetSpeciesId: backFoe.speciesId,
+            targetName: backFoe.name,
+            targetRow: backFoe.row,
+          },
+        },
+      };
+      hud.update(backLockedVm);
+      expect(titleEl.textContent).toBe('简印兽');
+      expect(targetPop.textContent).toContain('◎ 已锁目标');
+      expect(hintEl!.textContent).toContain('◎ 当前锁定目标');
+      tabs = tabsWrap!.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      expect(tabs[1]!.textContent).toBe('◎ 后·简印兽');
+      expect(tabs[1]!.classList.contains('nc-target-pop-tab--active')).toBe(true);
+      expect(tabs[1]!.classList.contains('nc-target-pop-tab--locked')).toBe(true);
+
+      // 6. Click front tab to preview front foe, then close & reopen via [T] -> resets back to locked back foe
+      tabs[0]!.click();
+      expect(titleEl.textContent).toBe('渊蚀兽');
+      expect(hintEl!.textContent).toContain('仅检视');
+      dom.dispatchWindowKeyDown('t');
+      expect(targetPop.hidden).toBe(true);
+      dom.dispatchWindowKeyDown('t');
+      expect(targetPop.hidden).toBe(false);
+      expect(titleEl.textContent).toBe('简印兽');
+      expect(hintEl!.textContent).toContain('◎ 当前锁定目标');
+
+      // 7. Hover preview -> click front tab -> pins popover so mouseout past 160ms does NOT close it
+      dom.dispatchWindowKeyDown('Escape');
+      expect(targetPop.hidden).toBe(true);
+      vi.useFakeTimers();
+      targetBtn.dispatch('mouseover');
+      expect(targetPop.hidden).toBe(false);
+      tabs = tabsWrap!.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      tabs[0]!.click();
+      expect(titleEl.textContent).toBe('渊蚀兽');
+      targetPop.dispatch('mouseout', { relatedTarget: dom.body });
+      vi.advanceTimersByTime(300);
+      expect(targetPop.hidden).toBe(false);
+      vi.useRealTimers();
+
+      // 8. Uncastable back-snipe skill (castable: false) must NOT show 1st-Tab front-lock hint
+      const uncastableSnipeVm: UiViewModel = {
+        ...snipeUnlockedVm,
+        battle: {
+          ...snipeUnlockedVm.battle!,
+          activeSkills: [
+            { ...backSnipeSkills[0]!, castable: false, blockedReason: '需充能 1' },
+            ...backSnipeSkills.slice(1),
+          ],
+        },
+      };
+      hud.update(uncastableSnipeVm);
+      expect(hintEl!.textContent).not.toContain('首按 [Tab] 锁前排');
+      expect(hintEl!.textContent).toContain('◎ 当前锁定目标');
+
+      // 9. When living foes drops to 1, switcher hides cleanly and popover shows sole surviving foe
+      const oneFoeVm: UiViewModel = {
+        ...snipeUnlockedVm,
+        battle: {
+          ...snipeUnlockedVm.battle!,
+          livingFoeCount: 1,
+          foes: [
+            snipeUnlockedVm.battle!.foes[0]!,
+            { ...snipeUnlockedVm.battle!.foes[1]!, hp: 0 },
+          ],
+        },
+      };
+      hud.update(oneFoeVm);
+      expect(switcher!.hidden).toBe(true);
+      expect(titleEl.textContent).toBe('渊蚀兽');
+    } finally {
+      vi.useRealTimers();
+      hud.destroy();
+    }
+  });
+
+  it('[R116-Play-5] enforces switcher CSS hygiene (>= 12px font, balanced braces, zero #FFF/#000), defends malformed/XSS foe tabs, and leaks 0 listeners on destroy', () => {
+    const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    // Balanced braces across full styles.css
+    const openBraces = (stripped.match(/\{/g) ?? []).length;
+    const closeBraces = (stripped.match(/\}/g) ?? []).length;
+    expect(openBraces).toBe(closeBraces);
+
+    // Required switcher CSS selectors present with >= 12px font and zero pure black/white hex
+    for (const sel of [
+      '.nc-target-pop-switcher',
+      '.nc-target-pop-tabs',
+      '.nc-target-pop-tab',
+      '.nc-target-pop-tab:focus-visible',
+      '.nc-target-pop-tab--locked',
+      '.nc-target-pop-tab--active',
+      '.nc-target-pop-switch-hint',
+      '.nc-target-pop-role-badge--locked',
+      '.nc-target-pop-role-badge--inspect',
+    ]) {
+      expect(stripped, `Missing CSS selector ${sel}`).toContain(sel);
+    }
+
+    const switcherRules = stripped.match(/\.nc-target-pop-(?:switcher|tabs|tab|switch-hint|role-badge)[^{]*\{[^}]*\}/g) ?? [];
+    expect(switcherRules.length).toBeGreaterThanOrEqual(8);
+    for (const block of switcherRules) {
+      expect(block.toLowerCase()).not.toContain('#ffffff');
+      expect(block.toLowerCase()).not.toContain('#000000');
+      expect(block.toLowerCase()).not.toMatch(/#fff\b|#000\b/);
+      for (const fm of block.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/gi)) {
+        expect(Number.parseFloat(fm[1]!)).toBeGreaterThanOrEqual(12);
+      }
+    }
+
+    // Malformed foes (null entry, blank name, empty instanceId, XSS payload) + zero listener leaks
+    dom = installFakeDom();
+    const docBefore = dom.docListeners.length;
+    const winBefore = dom.winListeners.length;
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    const baseVm = makeRichBattleVm();
+    const xssName = '<script>alert(1)</script>';
+    const hostileVm: UiViewModel = {
+      ...baseVm,
+      battle: {
+        ...baseVm.battle!,
+        foes: [
+          null as unknown as UnitView,
+          { ...baseVm.battle!.foes[0]!, instanceId: '', name: '   ' },
+          { ...baseVm.battle!.foes[1]!, instanceId: '', name: xssName },
+        ],
+        binding: {
+          ...baseVm.battle!.binding!,
+          targetInstanceId: '',
+          targetName: '',
+        },
+        selectedTargetName: '',
+      },
+    };
+
+    hud.update(hostileVm);
+    const targetPop = dom.host.findByClass('nc-target-popover')!;
+    const tabsWrap = targetPop.findByClass('nc-target-pop-tabs')!;
+    const titleEl = targetPop.findByClass('nc-target-pop-title')!;
+
+    const installedDom = dom;
+    expect(() => installedDom.dispatchWindowKeyDown('t')).not.toThrow();
+    expect(targetPop.hidden).toBe(false);
+    const tabs = tabsWrap.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]!.textContent).toContain('未知目标');
+    expect(tabs[1]!.textContent).toContain(xssName);
+
+    // Clicking the empty-instanceId second tab still switches cleanly via fallback key
+    expect(() => tabs[1]!.click()).not.toThrow();
+    expect(titleEl.textContent).toBe(xssName);
+
+    hud.destroy();
+    expect(dom.docListeners.length).toBe(docBefore);
+    expect(dom.winListeners.length).toBe(winBefore);
+    expect(targetPop.listeners.length).toBe(0);
+    expect(tabsWrap.listeners.length).toBe(0);
+  });
+
+  it('[R116-Play-5 Hardening] handles tab clicks without global HTMLElement (including child Text-node target), preserves pin on real-browser synchronous blur->focusout, and clears switcher tabs on close', () => {
+    dom = installFakeDom();
+    const origHtmlElement = (globalThis as Record<string, unknown>).HTMLElement;
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      hud.update(makeRichBattleVm());
+      const targetBtn = dom.host.findByClass('nc-target-inspect-btn')!;
+      const targetPop = dom.host.findByClass('nc-target-popover')!;
+      const switcher = targetPop.findByClass('nc-target-pop-switcher')!;
+      const tabsWrap = targetPop.findByClass('nc-target-pop-tabs')!;
+      const titleEl = targetPop.findByClass('nc-target-pop-title')!;
+
+      // 1. Real-browser synchronous blur() -> focusout(relatedTarget: null) on trigger button click MUST stay pinned open
+      targetBtn.blur = () => {
+        targetBtn.dispatch('focusout', { target: targetBtn, relatedTarget: null });
+      };
+      targetBtn.click();
+      expect(targetPop.hidden, 'targetInspectBtn click with synchronous blur->focusout MUST stay open').toBe(false);
+      expect(titleEl.textContent).toBe('渊蚀兽');
+
+      // 2. Delete globalThis.HTMLElement (pure Node/cross-realm environment) and click a child Text-like node inside tab 2
+      (globalThis as Record<string, unknown>).HTMLElement = undefined;
+      const tabs = tabsWrap.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      expect(tabs).toHaveLength(2);
+      const fakeTextNode = { nodeType: 3, parentNode: tabs[1] };
+      tabsWrap.dispatch('click', { target: fakeTextNode });
+      expect(targetPop.hidden).toBe(false);
+      expect(titleEl.textContent).toBe(makeRichBattleVm().battle!.foes[1]!.name);
+
+      // 3. Closing target popover via Escape clears switcher & tab children (no stale detached nodes)
+      dom.dispatchWindowKeyDown('Escape');
+      expect(targetPop.hidden).toBe(true);
+      expect(switcher.hidden).toBe(true);
+      expect(tabsWrap.children.length).toBe(0);
+    } finally {
+      (globalThis as Record<string, unknown>).HTMLElement = origHtmlElement;
+      hud.destroy();
+    }
+  });
+
+  it('[RedTeam af5a498c P1 #1 & P2 #2/#3/#4] pointer tab click blurs instead of trapping Space/Enter focus, keyboard tab activation retains focus, [T]/[H] respect open mixer in detached/Shadow DOM, back-snipe cue respects cooldownRemaining/blockedReason, and locked target sig tracks foe index', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      const baseVm = makeRichBattleVm();
+      hud.update(baseVm);
+      const targetPop = dom.host.findByClass('nc-target-popover')!;
+      const tabsWrap = targetPop.findByClass('nc-target-pop-tabs')!;
+      const titleEl = targetPop.findByClass('nc-target-pop-title')!;
+      const switchHint = targetPop.findByClass('nc-target-pop-switch-hint')!;
+      const mixerBtn = dom.host.findByClass('nc-audio-mixer-toggle')!;
+      const mixerCloseBtn = dom.host.findByClass('nc-audio-mixer-close')!;
+      const logDrawer = dom.host.findByClass('nc-battle-log-drawer')!;
+
+      // 1. [P1 #1] Real-browser mouse click (detail: 1) focuses tabBtn on mousedown before click:
+      //    must blur (NOT focusSafe(nextActiveTab)) so Space/Enter cast [J] instead of being swallowed!
+      const localDom = dom;
+      dom.dispatchWindowKeyDown('t');
+      expect(targetPop.hidden).toBe(false);
+      const tabsInitial = tabsWrap.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      expect(tabsInitial).toHaveLength(2);
+      const docRec = globalThis.document as unknown as { activeElement: unknown };
+      const elemProto = Object.getPrototypeOf(Object.getPrototypeOf(tabsInitial[0]!)) as {
+        focus: (this: unknown) => void;
+      };
+      const origProtoFocus = elemProto.focus;
+      let blurredOldTab = false;
+      elemProto.focus = function (this: unknown): void {
+        docRec.activeElement = this;
+      };
+      try {
+        tabsInitial[1]!.blur = () => {
+          blurredOldTab = true;
+          if (docRec.activeElement === tabsInitial[1]) {
+            docRec.activeElement = localDom.body;
+          }
+        };
+        docRec.activeElement = tabsInitial[1];
+        tabsWrap.dispatch('click', { target: tabsInitial[1], detail: 1 });
+        const tabsAfterPointer = tabsWrap.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+        expect(titleEl.textContent).toBe(baseVm.battle!.foes[1]!.name);
+        expect(
+          tabsAfterPointer.some((tab) => docRec.activeElement === tab),
+          'pointer tab click (detail=1) MUST NOT trap focus on any tab button',
+        ).toBe(false);
+        expect(blurredOldTab).toBe(true);
+
+        // Keyboard activation (detail: 0) with focus in tabs MUST retain focus on newly active tab
+        const tabsBeforeKey = tabsWrap.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+        docRec.activeElement = tabsBeforeKey[0];
+        tabsWrap.dispatch('click', { target: tabsBeforeKey[0], detail: 0 });
+        const tabsAfterKey = tabsWrap.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+        expect(
+          tabsAfterKey[0]!.classList.contains('nc-target-pop-tab--active'),
+        ).toBe(true);
+        expect(
+          docRec.activeElement === tabsAfterKey[0],
+          'keyboard tab activation (detail=0) must keep focus on active tab',
+        ).toBe(true);
+      } finally {
+        elemProto.focus = origProtoFocus;
+        docRec.activeElement = localDom.body;
+      }
+      dom.dispatchWindowKeyDown('Escape');
+      expect(targetPop.hidden).toBe(true);
+
+      // 2. [P2 #2] Detached / Shadow-DOM mount (document.querySelectorAll returns []) with mixer open + focus on non-editable mixer button:
+      //    [T] and [H] MUST NOT open while mixerOpen === true!
+      const origQsa = globalThis.document.querySelectorAll;
+      (globalThis.document as unknown as { querySelectorAll: () => readonly unknown[] }).querySelectorAll =
+        () => [];
+      try {
+        mixerBtn.click();
+        docRec.activeElement = mixerCloseBtn;
+        const tWhileMixer = dom.dispatchWindowKeyDown('t');
+        expect(tWhileMixer.defaultPrevented, '[T] must be blocked while mixerOpen in detached/Shadow DOM').toBe(false);
+        expect(targetPop.hidden, '[T] must not open targetPopover while mixerOpen').toBe(true);
+        const hWhileMixer = dom.dispatchWindowKeyDown('h');
+        expect(hWhileMixer.defaultPrevented, '[H] must be blocked while mixerOpen in detached/Shadow DOM').toBe(false);
+        expect(logDrawer.hidden, '[H] must not open battleLogDrawer while mixerOpen').toBe(true);
+        mixerCloseBtn.click();
+      } finally {
+        globalThis.document.querySelectorAll = origQsa;
+        docRec.activeElement = localDom.body;
+      }
+
+      // 3. [P2 #3] Back-snipe skill with omitted castable but cooldownRemaining > 0 or non-empty blockedReason must NOT show 默认前排 / snipe hint
+      const backCooldownVm: UiViewModel = {
+        ...baseVm,
+        battle: {
+          ...baseVm.battle!,
+          hasExplicitTarget: false,
+          activeSkills: [
+            {
+              id: 'sk_back_cd',
+              skillIndex: 0,
+              keyHint: 'J',
+              name: '远袭',
+              rowTarget: 'back',
+              cooldownRemaining: 2,
+              description: '冷却中',
+            },
+          ],
+        },
+      };
+      hud.update(backCooldownVm);
+      dom.dispatchWindowKeyDown('t');
+      expect(targetPop.hidden).toBe(false);
+      expect(
+        switchHint.classList.contains('nc-target-pop-switch-hint--snipe'),
+        'cooldownRemaining > 0 without explicit castable:false must NOT trigger back-snipe hint',
+      ).toBe(false);
+      expect(targetPop.textContent).not.toContain('默认前排');
+
+      const backBlockedReasonVm: UiViewModel = {
+        ...baseVm,
+        battle: {
+          ...baseVm.battle!,
+          hasExplicitTarget: false,
+          activeSkills: [
+            {
+              id: 'sk_back_blk',
+              skillIndex: 0,
+              keyHint: 'J',
+              name: '远袭',
+              rowTarget: 'back',
+              blockedReason: '需充能 1',
+              description: '充能不足',
+            },
+          ],
+        },
+      };
+      hud.update(backBlockedReasonVm);
+      expect(
+        switchHint.classList.contains('nc-target-pop-switch-hint--snipe'),
+        'non-empty blockedReason without explicit castable:false must NOT trigger back-snipe hint',
+      ).toBe(false);
+      expect(targetPop.textContent).not.toContain('默认前排');
+
+      // 4. [P2 #4] Locked target moving between two same-name/same-row/empty-instanceId foes MUST reset inspectedTargetOverrideKey
+      const dupFoe0: UnitView = {
+        ...baseVm.battle!.foes[0]!,
+        instanceId: '',
+        name: '同影蚀兽',
+        row: 'front',
+        hp: 40,
+      };
+      const dupFoe1: UnitView = {
+        ...baseVm.battle!.foes[0]!,
+        instanceId: '',
+        name: '同影蚀兽',
+        row: 'front',
+        hp: 35,
+      };
+      const dupFoe2: UnitView = {
+        ...baseVm.battle!.foes[1]!,
+        instanceId: '',
+        name: '后排哨兽',
+        row: 'back',
+        hp: 28,
+      };
+      hud.update({
+        ...baseVm,
+        battle: {
+          ...baseVm.battle!,
+          hasExplicitTarget: true,
+          foes: [dupFoe0, dupFoe1, dupFoe2],
+          binding: {
+            ...baseVm.battle!.binding!,
+            targetInstanceId: '',
+            targetName: '',
+          },
+          selectedTargetName: '',
+        },
+      });
+      const dupTabs = tabsWrap.findAll((el) => el.classList.contains('nc-target-pop-tab'));
+      expect(dupTabs).toHaveLength(3);
+      // Inspect 3rd foe (后排哨兽) via tab click
+      tabsWrap.dispatch('click', { target: dupTabs[2], detail: 1 });
+      expect(titleEl.textContent).toBe('后排哨兽');
+      // Now foe[0] dies -> lock advances to foe[1] (same empty instanceId, same name, same front row, different array index!)
+      hud.update({
+        ...baseVm,
+        battle: {
+          ...baseVm.battle!,
+          hasExplicitTarget: true,
+          foes: [{ ...dupFoe0, hp: 0 }, dupFoe1, dupFoe2],
+          binding: {
+            ...baseVm.battle!.binding!,
+            targetInstanceId: '',
+            targetName: '',
+          },
+          selectedTargetName: '',
+        },
+      });
+      expect(
+        titleEl.textContent,
+        'locked target advancing across same-name/row empty-instanceId foes must reset override back to locked foe',
+      ).toBe('同影蚀兽');
     } finally {
       hud.destroy();
     }

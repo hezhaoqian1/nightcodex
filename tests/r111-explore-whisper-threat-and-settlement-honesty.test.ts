@@ -1002,10 +1002,13 @@ describe('[R109-Play-2] Vault alarm whisper honesty when threatened at md <= 1 &
     assertCleanCopy(adjCommonVm.latestEventLine, 'vault plunder md=1 common');
     expect(adjCommonVm.latestEventLine).toContain('夺珍');
     expect(adjCommonVm.latestEventLine).toContain('惊2兽');
-    expect(adjCommonVm.latestEventLine).toContain('+8');
+    expect(adjCommonVm.latestEventLine).toContain('敌意+8');
     expect(adjCommonVm.latestEventLine).toContain('追兵贴身');
+    expect(adjCommonVm.latestEventLine).toContain('▲');
+    expect(adjCommonVm.latestEventLine).toContain('▼');
     expect(adjCommonVm.latestEventLine).not.toContain('已开始朝你靠近');
-    expect(estimateMono12WidthPx(adjCommonVm.latestEventLine!)).toBeLessThanOrEqual(277);
+    expect(adjCommonVm.latestEventLine!.length).toBeLessThanOrEqual(56);
+    expect(estimateMono12WidthPx(adjCommonVm.latestEventLine!)).toBeLessThanOrEqual(554);
 
     // Case B: Already-adjacent elite chasing at md === 1 when plundering (alertedIds empty)
     const adjEliteZeroNewState: RunState = {
@@ -1041,11 +1044,14 @@ describe('[R109-Play-2] Vault alarm whisper honesty when threatened at md <= 1 &
     expect(adjEliteVm.latestEventLine).toContain('破印夺珍');
     expect(adjEliteVm.latestEventLine).toContain('敌意+8');
     expect(adjEliteVm.latestEventLine).toContain('精锐贴身');
+    expect(adjEliteVm.latestEventLine).toContain('▲');
+    expect(adjEliteVm.latestEventLine).toContain('▼');
     expect(adjEliteVm.latestEventLine).not.toContain('已开始朝你靠近');
-    expect(estimateMono12WidthPx(adjEliteVm.latestEventLine!)).toBeLessThanOrEqual(277);
+    expect(adjEliteVm.latestEventLine!.length).toBeLessThanOrEqual(56);
+    expect(estimateMono12WidthPx(adjEliteVm.latestEventLine!)).toBeLessThanOrEqual(554);
 
-    // Case B2 [R2 P1-1]: All 6 close-range combinations ({4-char relic, +36 heal} x {common, elite, boss})
-    // for BOTH alertCount > 0 and alertCount === 0 at #99 AND #120 MUST stay <= 277px!
+    // Case B2 [R2 P1-1 / R119-Play-2]: All close-range combinations ({4-char relic, +36 heal, long_unknown_relic} x {common, elite, boss})
+    // for BOTH alertCount > 0 and alertCount === 0 at #99 AND #120: non-relic cases stay <= 277px, relic-bearing cases stay <= 56 chars & <= 554px!
     const closeTiers: ReadonlyArray<{
       readonly tier: 'common' | 'elite' | 'boss';
       readonly expectedTag: string;
@@ -1109,14 +1115,21 @@ describe('[R109-Play-2] Vault alarm whisper honesty when threatened at md <= 1 &
             const label = `vault close #${tick} ${ct.tier} ${gainKind} alert=${alertIds.length}`;
             assertCleanCopy(vm.latestEventLine, label);
             expect(vm.latestEventLine, label).toContain(ct.expectedTag);
+            expect(vm.latestEventLine, label).toContain('敌意+8');
             expect(vm.latestEventLine, label).not.toContain('已开始朝你靠近');
             if (gainKind === 'long_unknown_relic') {
               expect(vm.latestEventLine, label).not.toContain('unknown_extremely_long');
             }
+            const maxPx = gainKind === 'relic' ? 554 : 277;
+            if (gainKind === 'relic') {
+              expect(vm.latestEventLine!.length, `${label}: "${vm.latestEventLine}"`).toBeLessThanOrEqual(56);
+              expect(vm.latestEventLine, label).toContain('▲');
+              expect(vm.latestEventLine, label).toContain('▼');
+            }
             expect(
               estimateMono12WidthPx(vm.latestEventLine!),
-              `${label} exceeded 277px: "${vm.latestEventLine}"`,
-            ).toBeLessThanOrEqual(277);
+              `${label} exceeded ${maxPx}px: "${vm.latestEventLine}"`,
+            ).toBeLessThanOrEqual(maxPx);
           }
         }
       }

@@ -41,7 +41,7 @@ type StatusFilter = 'all' | 'bound' | 'unbound' | 'skipped';
 
 const SKIP_STORAGE_KEY = 'nightcodex.codex_skip.v1';
 const CODEX_SYNC_PORTRAIT_LIMIT = 20;
-const CODEX_DEFERRED_PORTRAIT_BATCH_SIZE = 12;
+const CODEX_DEFERRED_PORTRAIT_BATCH_SIZE = 10;
 const CODEX_CLOSED_RELEASE_DELAY_MS = 1500;
 const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 
@@ -1695,6 +1695,7 @@ export function mountCodexModal(
 
   const DETAIL_RESTING_BOTTOM_PAD_PX = 12;
   const DETAIL_ACTIVE_CUE_HEIGHT_PX = 34;
+  const DETAIL_ACTIVE_VEIL_HEIGHT_PX = 52;
   const DETAIL_ACTIVE_BOTTOM_PAD_PX = 48;
   const DETAIL_ACTIVE_PAD_DELTA_PX = DETAIL_ACTIVE_BOTTOM_PAD_PX - DETAIL_RESTING_BOTTOM_PAD_PX;
 
@@ -1812,7 +1813,7 @@ export function mountCodexModal(
         const lastRect = readBoundingRectSafe(lastSkillCardEl);
         const cueRect = !detailScrollCue.hidden ? readBoundingRectSafe(detailScrollCue) : null;
         const measuredCueH = cueRect != null ? cueRect.height : 0;
-        const defaultCueH = DETAIL_ACTIVE_CUE_HEIGHT_PX;
+        const defaultCueH = DETAIL_ACTIVE_VEIL_HEIGHT_PX;
         const cueHeight =
           Number.isFinite(measuredCueH) && measuredCueH > 0 ? measuredCueH : defaultCueH;
         if (
@@ -2219,7 +2220,7 @@ export function mountCodexModal(
         ? entry.skills.filter((sk): sk is NonNullable<CodexEntryView['skills']>[number] => sk != null)
         : [];
     if (validSkills.length > 0) {
-      const skillsSection = createEl('section', 'nc-detail-section');
+      const skillsSection = createEl('section', 'nc-detail-section nc-detail-section--skills');
       skillsSection.appendChild(createEl('h4', 'nc-detail-section-title', '固有技能'));
       const skillList = createEl('div', 'nc-codex-skill-list');
       for (const sk of validSkills) {
@@ -2262,7 +2263,7 @@ export function mountCodexModal(
     }
 
     // Lore section (clean flavor text without duplicating surfaced playstyle/weakness notes)
-    const loreSection = createEl('section', 'nc-detail-section');
+    const loreSection = createEl('section', 'nc-detail-section nc-detail-section--lore');
     loreSection.appendChild(createEl('h4', 'nc-detail-section-title', '兽谱纪要'));
     const loreText = createEl(
       'p',
@@ -3855,8 +3856,14 @@ export function mountCodexModal(
             if (rel.otherAbove) {
               return true;
             }
-          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
-            return true;
+          } else {
+            const selfWinsSameZ = allowSameZEarlierActive && activeDialog === modal && rel.otherZ > 0;
+            if (
+              rel.otherZ > rel.selfZ ||
+              (rel.otherZ === rel.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+            ) {
+              return true;
+            }
           }
         }
         if (docScan !== null && !docScan.foundSelf) {
@@ -4341,20 +4348,42 @@ export function mountCodexModal(
           ? activeBeforeOpen
           : null;
       openState = true;
-      backdrop.hidden = false;
       invalidateCardGeometryCache();
     }
     if (lastCodexSignature === '' || codexChanged) {
+      const prevSig = lastCodexSignature;
       lastCodexSignature = nextSig;
-      renderCodexView();
-    } else if (wasClosed) {
+      try {
+        renderCodexView();
+      } catch (err) {
+        if (wasClosed) {
+          openState = false;
+          previouslyFocused = null;
+          lastCodexSignature = prevSig;
+          cancelPortraitBatchRaf();
+          cancelDetailScrollRaf();
+          try {
+            backdrop.hidden = true;
+          } catch {
+            // Ignore throwing backdrop.hidden stub during rollback.
+          }
+        }
+        throw err;
+      }
+      if (wasClosed && openState && !destroyed) {
+        backdrop.hidden = false;
+      }
+    } else if (wasClosed && openState && !destroyed) {
+      backdrop.hidden = false;
       resumePendingRenderedPortraits();
       scheduleDetailScrollCue();
     }
-    const activeAfterOpen = getActiveElement();
-    const focusInsideModal = isNodeInside(modal, activeAfterOpen);
-    if ((wasClosed || !focusInsideModal) && !higherOnOpen) {
-      focusElementSafely(closeBtn);
+    if (openState && !destroyed) {
+      const activeAfterOpen = getActiveElement();
+      const focusInsideModal = isNodeInside(modal, activeAfterOpen);
+      if ((wasClosed || !focusInsideModal) && !higherOnOpen) {
+        focusElementSafely(closeBtn);
+      }
     }
   }
 
