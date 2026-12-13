@@ -104,7 +104,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'damage', power: 4 },
     ],
     tags: ['passive', 'on_turn_end', 'corrode', 'water'],
-    description: '回合末自动触发（须主战在场）：冷浊夜露先向敌全阵渗入 1 层「腐蚀」（对冲衰减），再造成 4 点水行群伤；待命不触发。',
+    description: '主战回合末触发（待命不触发，先于敌方腐蚀结算）：敌全阵挂 1 蚀打 4 水伤，随后敌方立刻按 N+1 层跳蚀减 1（原 0 蚀跳 3 伤归 0 不留层，原≥1 蚀保原层）。',
   },
 
   // ==================== 刻印族 (seal) — 6 技 ====================
@@ -857,7 +857,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'backline', 'pierce', 'echo', 'fire'],
-    description: '需目标≥2层回声（不蓄能）：越排锁定敌后排（空顺延前排），首段穿盾 13 点火伤（不剥盾），再清空全部「回声」每层追加 10 点火伤（先扣盾）。',
+    description: '需目标≥2层回声（不蓄能）：优先越排满伤袭敌后排（空顺延前排；手动选打前排亦可满伤命中），首段穿盾 13 点火伤（不剥盾），再清空全部「回声」每层追加 10 点火伤（先扣盾）。',
   },
   {
     id: 'echo_surge',

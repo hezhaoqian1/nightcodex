@@ -6072,8 +6072,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         expect(rNeut, `Batch 8B ${clan} neutral R ${rId} (${String(rNeut)}) >= U ${uId} (${String(uNeut)})`).toBeGreaterThanOrEqual(uNeut);
       }
 
-      // 4. All 6 Batch 8B showcase encounters must have non-zero losses on every floor, <= 2.5% 30-turn timeout, & safe cliff bounds (OOS N=40000 90001..130000)
-      const encStats = getSeed90001PrefixEncounterStats(40_000);
+      // 4. All 6 Batch 8B showcase encounters must have non-zero losses on every floor, <= 2.5% 30-turn timeout, & safe cliff bounds (OOS N=80000 90001..170000; reuses the 160K prefix cache at zero extra cost to denoise 150-encounter F4 binomial tail without loosening <= 22.0%)
+      const encStats = getSeed90001PrefixEncounterStats(80_000);
       for (const enc of batch8bEncs) {
         for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
           const st = encStats.get(`F${String(f)}:${enc.id}`);
