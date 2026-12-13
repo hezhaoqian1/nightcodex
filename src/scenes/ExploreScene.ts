@@ -46,6 +46,11 @@ import {
 } from '../render/fxSkillCatalog';
 import { HaloTextAtlas, canUseRealCanvasHaloAtlas } from '../render/haloTextAtlas';
 import {
+  buildCompactIntentPlateTiers,
+  resolveFittingPrimaryPlateText,
+  type IntentVisual,
+} from '../render/intentPlate';
+import {
   ELEMENT_COLORS,
   ELEMENT_LABELS,
   PALETTE,
@@ -389,14 +394,6 @@ export function resolveBackRowSnipeKeys(
     lastBackRowSnipeKeysResult = result;
   }
   return result;
-}
-
-interface IntentVisual {
-  readonly fill: string;
-  readonly border: string;
-  readonly textColor: string;
-  readonly plateText: string;
-  readonly miniText: string;
 }
 
 interface IntentVisualCacheEntry {
@@ -26752,97 +26749,104 @@ export class ExploreScene extends Phaser.Scene {
             : 'attack');
     const estDmg = safeInt(intent.estimatedDamage, 0);
 
+    const safeLabel = typeof intent.label === 'string' ? intent.label.trim() : '';
+    const safeSkillName = typeof intent.skillName === 'string' ? intent.skillName.trim() : '';
+    const safeShortLabel =
+      typeof intent.shortLabel === 'string' && intent.shortLabel.trim().length > 0
+        ? intent.shortLabel.trim()
+        : undefined;
+
     const resolveSupportCore = (fallbackVerb: string): string => {
-      const trimmedLabel = intent.label.trim();
       const hasRichLabel =
-        trimmedLabel.length > 0 &&
-        (trimmedLabel.includes('（') ||
-          trimmedLabel.includes('(') ||
-          trimmedLabel.includes('先手') ||
-          (intent.skillName !== undefined &&
-            intent.skillName.length > 0 &&
-            trimmedLabel.includes(intent.skillName)));
+        safeLabel.length > 0 &&
+        (safeLabel.includes('（') ||
+          safeLabel.includes('(') ||
+          safeLabel.includes('先手') ||
+          (safeSkillName.length > 0 && safeLabel.includes(safeSkillName)));
       if (hasRichLabel) {
-        return trimmedLabel;
+        return safeLabel;
       }
-      return intent.skillName
-        ? `${fallbackVerb} · ${intent.skillName} · 无直伤`
-        : trimmedLabel || fallbackVerb;
+      return safeSkillName.length > 0
+        ? `${fallbackVerb} · ${safeSkillName} · 无直伤`
+        : safeLabel || fallbackVerb;
     };
 
-    let visual: IntentVisual;
+    let fill: string;
+    let border: string;
+    let textColor: string;
+    let plateText: string;
+    let miniText: string;
     switch (kind) {
       case 'charge':
-        visual = {
-          fill: withAlpha(PALETTE.dangerCoral, 0.22),
-          border: PALETTE.dangerCoral,
-          textColor: PALETTE.amberBright,
-          plateText: `▲ ${intent.label || '蓄力中 · 即将施放绝技'}`,
-          miniText: intent.shortLabel ?? '▲ 蓄力中',
-        };
+        fill = withAlpha(PALETTE.dangerCoral, 0.22);
+        border = PALETTE.dangerCoral;
+        textColor = PALETTE.amberBright;
+        plateText = `▲ ${safeLabel || '蓄力中 · 即将施放绝技'}`;
+        miniText = safeShortLabel ?? '▲ 蓄力中';
         break;
       case 'heal': {
         const core = resolveSupportCore('回复');
-        visual = {
-          fill: withAlpha(PALETTE.jadeBright, 0.14),
-          border: PALETTE.jadeBright,
-          textColor: PALETTE.jadeBright,
-          plateText: `+ ${core}`,
-          miniText: intent.shortLabel ?? `+ 回复`,
-        };
+        fill = withAlpha(PALETTE.jadeBright, 0.14);
+        border = PALETTE.jadeBright;
+        textColor = PALETTE.jadeBright;
+        plateText = `+ ${core}`;
+        miniText = safeShortLabel ?? `+ 回复`;
         break;
       }
       case 'shield': {
         const core = resolveSupportCore('叠盾');
-        visual = {
-          fill: withAlpha(PALETTE.allyTeal, 0.14),
-          border: PALETTE.allyTeal,
-          textColor: PALETTE.jadeBright,
-          plateText: `■ ${core}`,
-          miniText: intent.shortLabel ?? `■ 叠盾`,
-        };
+        fill = withAlpha(PALETTE.allyTeal, 0.14);
+        border = PALETTE.allyTeal;
+        textColor = PALETTE.jadeBright;
+        plateText = `■ ${core}`;
+        miniText = safeShortLabel ?? `■ 叠盾`;
         break;
       }
       case 'debuff': {
         const core = resolveSupportCore('削弱');
-        visual = {
-          fill: withAlpha(PALETTE.weaknessViolet, 0.16),
-          border: PALETTE.weaknessViolet,
-          textColor: PALETTE.weaknessViolet,
-          plateText: `◆ ${core}`,
-          miniText: intent.shortLabel ?? `◆ 削弱`,
-        };
+        fill = withAlpha(PALETTE.weaknessViolet, 0.16);
+        border = PALETTE.weaknessViolet;
+        textColor = PALETTE.weaknessViolet;
+        plateText = `◆ ${core}`;
+        miniText = safeShortLabel ?? `◆ 削弱`;
         break;
       }
       case 'snipe':
-        visual = {
-          fill: isEnraged ? withAlpha(PALETTE.dangerCoral, 0.22) : withAlpha(PALETTE.foeOchre, 0.2),
-          border: isEnraged ? PALETTE.dangerCoral : PALETTE.foeOchre,
-          textColor: PALETTE.amberBright,
-          plateText: `▲ ${intent.label || `袭后排 · 预计 ${estDmg} 伤`}`,
-          miniText: intent.shortLabel ?? `▲ 袭后 ${estDmg}伤`,
-        };
+        fill = isEnraged ? withAlpha(PALETTE.dangerCoral, 0.22) : withAlpha(PALETTE.foeOchre, 0.2);
+        border = isEnraged ? PALETTE.dangerCoral : PALETTE.foeOchre;
+        textColor = PALETTE.amberBright;
+        plateText = `▲ ${safeLabel || `袭后排 · 预计 ${estDmg} 伤`}`;
+        miniText = safeShortLabel ?? `▲ 袭后 ${estDmg}伤`;
         break;
-      case 'sweep':
-        visual = {
-          fill: withAlpha(PALETTE.dangerCoral, 0.18),
-          border: PALETTE.dangerCoral,
-          textColor: PALETTE.amberBright,
-          plateText: `▲ ${intent.label || `群攻 · 预计 ${estDmg} 伤 (后排60%)`}`,
-          miniText: intent.shortLabel ?? `▲ 群攻 ${estDmg}伤`,
-        };
+      case 'sweep': {
+        const sweepLabel = typeof intent.label === 'string' ? intent.label.trim() : '';
+        fill = withAlpha(PALETTE.dangerCoral, 0.18);
+        border = PALETTE.dangerCoral;
+        textColor = PALETTE.amberBright;
+        plateText = `▲ ${sweepLabel || `群攻 · 预计 ${estDmg} 伤 (后排60%)`}`;
+        miniText = safeShortLabel ?? `▲ 群攻 ${estDmg}伤`;
         break;
+      }
       case 'attack':
       default:
-        visual = {
-          fill: isEnraged ? withAlpha(PALETTE.dangerCoral, 0.16) : withAlpha(PALETTE.inkDeep, 0.72),
-          border: isEnraged ? PALETTE.dangerCoral : PALETTE.borderStrong,
-          textColor: isEnraged ? PALETTE.amberBright : PALETTE.textSecondary,
-          plateText: `▶ ${intent.label || `前锋 · 预计 ${estDmg} 伤`}`,
-          miniText: intent.shortLabel ?? `▶ 前锋 ${estDmg}伤`,
-        };
+        fill = isEnraged ? withAlpha(PALETTE.dangerCoral, 0.16) : withAlpha(PALETTE.inkDeep, 0.72);
+        border = isEnraged ? PALETTE.dangerCoral : PALETTE.borderStrong;
+        textColor = isEnraged ? PALETTE.amberBright : PALETTE.textSecondary;
+        plateText = `▶ ${safeLabel || `前锋 · 预计 ${estDmg} 伤`}`;
+        miniText = safeShortLabel ?? `▶ 前锋 ${estDmg}伤`;
         break;
     }
+
+    const { compactPlateText, ultraCompactPlateText } = buildCompactIntentPlateTiers(plateText, kind);
+    const visual: IntentVisual = {
+      fill,
+      border,
+      textColor,
+      plateText,
+      compactPlateText,
+      ultraCompactPlateText,
+      miniText,
+    };
 
     if (entry === undefined) {
       entry = isEnraged ? { enraged: visual } : { normal: visual };
@@ -28623,7 +28627,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
       // Row 3: Compact status badges (虚弱 W/5 in weaknessViolet, 敌意 H in foeOchre, 12px)
-      const row3Y = plateY + 62;
+      const row3Y = plateY + 59;
       this.setCtxFont(ctx, FONT_MONO_12);
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
@@ -28669,38 +28673,45 @@ export class ExploreScene extends Phaser.Scene {
       }
 
       // Row 4: Telegraphed enemy intent strip supporting attack / snipe / sweep / shield / heal / debuff
+      const intentStripY = plateY + 68;
+      const intentStripH = 20;
+      const intentCenterY = intentStripY + intentStripH * 0.5 + 0.5;
+      const intentMaxW = barW - 8;
       if (intent !== null && safeHp > 0) {
-        const intentY = plateY + 78;
         const visual = this.resolveIntentVisual(intent, isEnraged);
         ctx.lineJoin = 'miter';
         ctx.lineCap = 'butt';
         ctx.fillStyle = visual.fill;
-        ctx.fillRect(barX, plateY + 70, barW, 18);
+        ctx.fillRect(barX, intentStripY, barW, intentStripH);
         ctx.strokeStyle = visual.border;
         ctx.lineWidth = 1;
-        ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
+        ctx.strokeRect(barX + 0.5, intentStripY + 0.5, barW - 1, intentStripH - 1);
 
         this.setCtxFont(ctx, FONT_MONO_12);
+        const plateIntentText = resolveFittingPrimaryPlateText(
+          (text) => this.measureMono12CeilWidth(ctx, text),
+          visual,
+          intentMaxW,
+        );
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         drawHaloTextInPlace(
           ctx,
-          visual.plateText,
+          plateIntentText,
           plateAnchor.cx,
-          intentY + 1,
+          intentCenterY,
           visual.textColor,
           2,
-          barW - 8,
+          intentMaxW,
         );
       } else if (safeHp <= 0) {
-        const intentY = plateY + 78;
         ctx.lineJoin = 'miter';
         ctx.lineCap = 'butt';
         ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.85);
-        ctx.fillRect(barX, plateY + 70, barW, 18);
+        ctx.fillRect(barX, intentStripY, barW, intentStripH);
         ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.86);
         ctx.lineWidth = 1;
-        ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
+        ctx.strokeRect(barX + 0.5, intentStripY + 0.5, barW - 1, intentStripH - 1);
 
         this.setCtxFont(ctx, FONT_MONO_12);
         ctx.textAlign = 'center';
@@ -28709,10 +28720,10 @@ export class ExploreScene extends Phaser.Scene {
           ctx,
           '已退场',
           plateAnchor.cx,
-          intentY + 1,
+          intentCenterY,
           PALETTE.textMuted,
           2,
-          barW - 8,
+          intentMaxW,
         );
       }
     } finally {
