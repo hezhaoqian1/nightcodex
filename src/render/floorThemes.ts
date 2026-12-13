@@ -6883,6 +6883,22 @@ export function drawThemedFloorSurface(
   ) {
     return;
   }
+  const scale = size / TILE_METRICS.size;
+  if (
+    !Number.isFinite(x * 2) ||
+    !Number.isFinite(y * 2) ||
+    !Number.isFinite(size * 2) ||
+    !Number.isFinite(x + size) ||
+    !Number.isFinite(y + size) ||
+    !Number.isFinite(x - size) ||
+    !Number.isFinite(y - size) ||
+    !Number.isFinite((x + size) * 2) ||
+    !Number.isFinite((y + size) * 2) ||
+    !Number.isFinite(scale) ||
+    !Number.isFinite(scale * 2)
+  ) {
+    return;
+  }
   switch (theme.motif) {
     case 'stele_slab':
       drawSteleCloisterFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
@@ -7435,7 +7451,22 @@ export function drawThemedWallCapRelief(
     !Number.isFinite(scale) ||
     size <= 0 ||
     capH <= 0 ||
-    scale <= 0
+    scale <= 0 ||
+    !Number.isFinite(x * 2) ||
+    !Number.isFinite(y * 2) ||
+    !Number.isFinite(size * 2) ||
+    !Number.isFinite(capH * 2) ||
+    !Number.isFinite(scale * 2) ||
+    !Number.isFinite(x + size) ||
+    !Number.isFinite(y + capH) ||
+    !Number.isFinite(x - size) ||
+    !Number.isFinite(y - capH) ||
+    !Number.isFinite((x + size) * 2) ||
+    !Number.isFinite((y + capH) * 2) ||
+    !Number.isFinite(x + size + scale) ||
+    !Number.isFinite(y + capH + scale) ||
+    !Number.isFinite(x - size - scale) ||
+    !Number.isFinite(y - capH - scale)
   ) {
     return;
   }
