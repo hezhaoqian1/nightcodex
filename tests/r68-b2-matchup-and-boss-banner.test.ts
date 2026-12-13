@@ -1062,10 +1062,10 @@ describe('R68-B2 Fix 1B (@mon-core R85-Play-2): ExploreScene.drawBackFoeMiniPlat
 });
 
 // =============================================================================
-// 3. [P1] Boss Banner `再施弱触发(已cur/req)` Clarity (liveAdapter.ts)
+// 3. [P1] Boss Banner `蓄力期再施弱即破(已有N层)` Clarity (liveAdapter.ts)
 // =============================================================================
 
-describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 再施弱触发(已cur/req) when boss weakness already >= required', () => {
+describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 蓄力期再施弱即破(已有N层) when boss weakness already >= required', () => {
   function buildChargingBossState(opts: {
     readonly bossWeakness: number;
     readonly interruptKinds?: readonly BossInterruptKind[];
@@ -1128,7 +1128,7 @@ describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 再施弱触
     return { ...base, floor: 3, battle };
   }
 
-  it('rewrites 施弱至≥req to 再施弱触发(已cur/req) iff min_weakness is active and curWeak >= requiredWeakness, respecting [1,5] clamp & default 2', () => {
+  it('rewrites 施弱至≥req to 蓄力期再施弱即破(已有N层) iff min_weakness is active and curWeak >= requiredWeakness, respecting [1,5] clamp & default 2', () => {
     // 1. weakness < required -> preserves 施弱至≥2
     const vmWeak0 = projectRunStateToViewModel(
       buildChargingBossState({ bossWeakness: 0, interruptMinWeakness: 2 }),
@@ -1145,13 +1145,13 @@ describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 再施弱触
       '任一打断：清除护卫 或 施弱至≥2 或 施加封能',
     );
 
-    // 2. weakness == required (2/2) -> rewrites to 再施弱触发(已2/2)
+    // 2. weakness == required (2/2) -> rewrites to 蓄力期再施弱即破(已有2层)
     const vmWeak2 = projectRunStateToViewModel(
       buildChargingBossState({ bossWeakness: 2, interruptMinWeakness: 2 }),
       { content: CONTENT_PACK },
     );
     const label2 = vmWeak2.battle?.bossStage?.charge?.interruptLabel ?? '';
-    expect(label2).toBe('任一打断：清除护卫 或 再施弱触发(已2/2) 或 施加封能');
+    expect(label2).toBe('任一打断：清除护卫 或 蓄力期再施弱即破(已有2层) 或 施加封能');
     expect(label2).not.toContain('施弱至≥2');
     assertCleanPlayerCopy(label2, 'boss banner cur=2 req=2');
 
@@ -1161,17 +1161,17 @@ describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 再施弱触
     expect(recHud.saveDepth()).toBe(0);
     expect(recHud.maxShadowBlur()).toBe(0);
     expect(recHud.nonFinite).toEqual([]);
-    expect(recHud.texts.some((t) => t.op === 'fillText' && t.text.includes('再施弱触发(已2/2)'))).toBe(
+    expect(recHud.texts.some((t) => t.op === 'fillText' && t.text.includes('再施弱即破(已有2层)'))).toBe(
       true,
     );
 
-    // 3. weakness > required (4/2) -> 再施弱触发(已4/2)
+    // 3. weakness > required (4/2) -> 蓄力期再施弱即破(已有4层)
     const vmWeak4 = projectRunStateToViewModel(
       buildChargingBossState({ bossWeakness: 4, interruptMinWeakness: 2 }),
       { content: CONTENT_PACK },
     );
     expect(vmWeak4.battle?.bossStage?.charge?.interruptLabel).toBe(
-      '任一打断：清除护卫 或 再施弱触发(已4/2) 或 施加封能',
+      '任一打断：清除护卫 或 蓄力期再施弱即破(已有4层) 或 施加封能',
     );
 
     // 4. Custom required = 3, single min_weakness route
@@ -1193,7 +1193,7 @@ describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 再施弱触
       }),
       { content: CONTENT_PACK },
     );
-    expect(vmReq3Met.battle?.bossStage?.charge?.interruptLabel).toBe('打断：再施弱触发(已3/3)');
+    expect(vmReq3Met.battle?.bossStage?.charge?.interruptLabel).toBe('打断：蓄力期再施弱即破(已有3层)');
 
     // 5. Undefined / NaN interruptMinWeakness defaults to 2; >5 clamps to 5
     const vmDefaultReq = projectRunStateToViewModel(
@@ -1204,7 +1204,7 @@ describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 再施弱触
       }),
       { content: CONTENT_PACK },
     );
-    expect(vmDefaultReq.battle?.bossStage?.charge?.interruptLabel).toBe('打断：再施弱触发(已2/2)');
+    expect(vmDefaultReq.battle?.bossStage?.charge?.interruptLabel).toBe('打断：蓄力期再施弱即破(已有2层)');
 
     const vmNanReq = projectRunStateToViewModel(
       buildChargingBossState({
@@ -1214,7 +1214,7 @@ describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 再施弱触
       }),
       { content: CONTENT_PACK },
     );
-    expect(vmNanReq.battle?.bossStage?.charge?.interruptLabel).toBe('打断：再施弱触发(已2/2)');
+    expect(vmNanReq.battle?.bossStage?.charge?.interruptLabel).toBe('打断：蓄力期再施弱即破(已有2层)');
 
     const vmClampUnder = projectRunStateToViewModel(
       buildChargingBossState({
@@ -1234,7 +1234,7 @@ describe('R68-B2 Fix 2 ([P1]): Boss Banner interruptLabel clarifies 再施弱触
       }),
       { content: CONTENT_PACK },
     );
-    expect(vmClampMet.battle?.bossStage?.charge?.interruptLabel).toBe('打断：再施弱触发(已5/5)');
+    expect(vmClampMet.battle?.bossStage?.charge?.interruptLabel).toBe('打断：蓄力期再施弱即破(已有5层)');
 
     // 6. When interruptKinds excludes min_weakness, boss weakness >= 2 never alters interruptLabel
     const vmNoWeakRoute = projectRunStateToViewModel(

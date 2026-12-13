@@ -24,6 +24,32 @@ import type {
   RevealSecretRoomResult,
 } from './types';
 
+export const FLEE_DISENGAGE_GRACE_STEPS = 3;
+export const MAX_DISENGAGE_GRACE_STEPS = FLEE_DISENGAGE_GRACE_STEPS;
+
+function getActiveDisengageGraceSteps(enc: EncounterNode): number {
+  const raw = enc.disengageGraceSteps;
+  if (
+    enc.resolved === false &&
+    enc.tier !== 'boss' &&
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw > 0
+  ) {
+    return Math.min(raw, MAX_DISENGAGE_GRACE_STEPS);
+  }
+  return 0;
+}
+
+function omitDisengageGraceSteps(enc: EncounterNode): EncounterNode {
+  if (enc.disengageGraceSteps === undefined) {
+    return enc;
+  }
+  const { disengageGraceSteps: _omitted, ...rest } = enc;
+  void _omitted;
+  return rest;
+}
+
 function manhattan(a: Point, b: Point): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
@@ -63,6 +89,32 @@ function isIntegerPointInBounds(
     p.y >= 0 &&
     p.y < height
   );
+}
+
+function snapshotIntegerPointInBounds(
+  p: unknown,
+  width: number,
+  height: number,
+): Point | null {
+  if (!isPlainObject(p)) {
+    return null;
+  }
+  const candidate = p as { readonly x?: unknown; readonly y?: unknown };
+  const x = candidate.x;
+  const y = candidate.y;
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    x < 0 ||
+    x >= width ||
+    y < 0 ||
+    y >= height
+  ) {
+    return null;
+  }
+  return { x: x + 0, y: y + 0 };
 }
 
 function isInteriorPointInBounds(
@@ -313,6 +365,7 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
           isPlainObject(e) &&
           typeof e.id === 'string' &&
           e.resolved === false &&
+          getActiveDisengageGraceSteps(e) < 2 &&
           isPlainObject(e.pos) &&
           e.pos.x === targetX &&
           e.pos.y === targetY,
@@ -516,7 +569,7 @@ export function markEncounterResolved(
     return floor;
   }
   const encounters = existingList.map((e, i) =>
-    i === idx ? { ...e, resolved: true } : e,
+    i === idx ? { ...omitDisengageGraceSteps(e), resolved: true } : e,
   );
   const stairsUnlocked =
     floor.stairsUnlocked === true
@@ -1017,6 +1070,10 @@ function computeWalkDistances(
  *
  * By default:
  * - Boss encounters (`tier === 'boss'`) are skipped unless `options?.includeBoss === true`.
+ * - Idle encounters at Manhattan distance `<= 1` from a valid `floor.playerPos`
+ *   are skipped to preserve the 1-turn blind-corner telegraph so
+ *   `advanceEncounters` Pass 2 can wake them fairly on that turn without Pass 1
+ *   triggering a zero-telegraph same-turn ambush.
  * - Encounters must also be reachable within `maxWalkDistance` walkable BFS steps
  *   (default `radius + 4`) without stepping through intermediate active traps
  *   (`avoidTraps !== false`) or active static POIs (`avoidStaticPois !== false`),
@@ -1035,10 +1092,19 @@ export function alertEncountersNear(
 ): AlertEncountersResult {
   const safeOptions = isPlainObject(options) ? options : undefined;
   const rawMaxWalk = safeOptions?.maxWalkDistance;
+  if (!isValidGrid(floor)) {
+    return {
+      floor,
+      alertedIds: [],
+    };
+  }
+  const width = floor.width;
+  const height = floor.height;
+  const encounters = floor.encounters;
+  const originPos = snapshotIntegerPointInBounds(origin, width, height);
   if (
-    !isValidGrid(floor) ||
-    !Array.isArray(floor.encounters) ||
-    !isIntegerPointInBounds(origin, floor.width, floor.height) ||
+    !Array.isArray(encounters) ||
+    originPos === null ||
     typeof radius !== 'number' ||
     Number.isNaN(radius) ||
     radius < 0 ||
@@ -1053,6 +1119,11 @@ export function alertEncountersNear(
     };
   }
 
+  const playerPos = snapshotIntegerPointInBounds(
+    floor.playerPos,
+    width,
+    height,
+  );
   const includeBoss = safeOptions?.includeBoss === true;
   const avoidTraps = safeOptions?.avoidTraps !== false;
   const avoidStaticPois = safeOptions?.avoidStaticPois !== false;
@@ -1063,31 +1134,36 @@ export function alertEncountersNear(
   let nextEncounters: EncounterNode[] | null = null;
   let walkDistMap: Int32Array | null = null;
 
-  for (let i = 0; i < floor.encounters.length; i++) {
-    const enc = floor.encounters[i];
+  for (let i = 0; i < encounters.length; i++) {
+    const enc = encounters[i];
     if (
       enc === undefined ||
       !isPlainObject(enc) ||
       typeof enc.id !== 'string' ||
       enc.resolved !== false ||
-      enc.aiState !== 'idle'
+      enc.aiState !== 'idle' ||
+      getActiveDisengageGraceSteps(enc) > 0
     ) {
       continue;
     }
     if (!includeBoss && enc.tier === 'boss') {
       continue;
     }
-    if (
-      !isIntegerPointInBounds(enc.pos, floor.width, floor.height) ||
-      !(manhattan(enc.pos, origin) <= radius)
-    ) {
+    const encPos = snapshotIntegerPointInBounds(enc.pos, width, height);
+    if (encPos === null || !(manhattan(encPos, originPos) <= radius)) {
+      continue;
+    }
+    // Preserve 1-turn blind-corner telegraph: never flip an idle encounter at
+    // manhattan <= 1 from playerPos straight to 'chasing', which would cause
+    // advanceEncounters Pass 1 to trigger a zero-telegraph same-turn ambush.
+    if (playerPos !== null && manhattan(encPos, playerPos) <= 1) {
       continue;
     }
     if (useBfsGate) {
       if (walkDistMap === null) {
         walkDistMap = computeWalkDistances(
           floor,
-          origin,
+          originPos,
           maxWalkDistance,
           avoidTraps,
           avoidStaticPois,
@@ -1096,13 +1172,13 @@ export function alertEncountersNear(
       if (walkDistMap.length === 0) {
         break;
       }
-      const walkDist = walkDistMap[enc.pos.y * floor.width + enc.pos.x] ?? -1;
+      const walkDist = walkDistMap[encPos.y * width + encPos.x] ?? -1;
       if (walkDist < 0 || walkDist > maxWalkDistance) {
         continue;
       }
     }
     if (nextEncounters === null) {
-      nextEncounters = floor.encounters.slice();
+      nextEncounters = encounters.slice();
     }
     nextEncounters[i] = { ...enc, aiState: 'chasing' };
     alertedIds.push(enc.id);
@@ -1127,6 +1203,14 @@ export function alertEncountersNear(
 /**
  * Deterministic 4-directional shortest-path BFS with fixed neighbor order
  * (`up`, `right`, `down`, `left`).
+ *
+ * When `options?.avoidEncounters === true`, unresolved encounters (other than
+ * `options?.ignoreEncounterId`) are treated as impassable. Passing
+ * `options?.allowGoalEncounter === true` exempts encounters on the `to` goal
+ * tile (including when `from` equals `to`) while keeping all intermediate
+ * encounters impassable. Passing `options?.allowDisengagedPassThrough === true`
+ * exempts unresolved non-boss encounters with active pass-through disengage
+ * grace (`disengageGraceSteps >= 2`, matching `movePlayer`).
  *
  * When `options?.avoidTraps === true`, active traps
  * (`triggered === false && disarmed === false`) on intermediate tiles are treated
@@ -1154,38 +1238,54 @@ export function findPath(
 
   const width = floor.width;
   const height = floor.height;
+  const fromPos = snapshotIntegerPointInBounds(from, width, height);
+  const toPos = snapshotIntegerPointInBounds(to, width, height);
   if (
-    !isIntegerPointInBounds(from, width, height) ||
-    !isIntegerPointInBounds(to, width, height) ||
-    !isWalkable(floor, from.x, from.y) ||
-    !isWalkable(floor, to.x, to.y)
+    fromPos === null ||
+    toPos === null ||
+    !isWalkable(floor, fromPos.x, fromPos.y) ||
+    !isWalkable(floor, toPos.x, toPos.y)
   ) {
     return null;
   }
 
   const safeOptions = isPlainObject(options) ? options : undefined;
+  const allowGoalEncounter = safeOptions?.allowGoalEncounter === true;
+  const allowDisengagedPassThrough =
+    safeOptions?.allowDisengagedPassThrough === true;
   const total = width * height;
-  const startIdx = from.y * width + from.x + 0;
-  const goalIdx = to.y * width + to.x + 0;
+  const startIdx = fromPos.y * width + fromPos.x;
+  const goalIdx = toPos.y * width + toPos.x;
 
   if (startIdx === goalIdx) {
-    if (safeOptions?.avoidEncounters === true && Array.isArray(floor.encounters)) {
+    if (
+      safeOptions?.avoidEncounters === true &&
+      !allowGoalEncounter &&
+      Array.isArray(floor.encounters)
+    ) {
       const ignoreId = safeOptions.ignoreEncounterId;
       for (const enc of floor.encounters) {
         if (
-          isPlainObject(enc) &&
-          typeof enc.id === 'string' &&
-          enc.resolved === false &&
-          enc.id !== ignoreId &&
-          isIntegerPointInBounds(enc.pos, width, height) &&
-          enc.pos.x === to.x &&
-          enc.pos.y === to.y
+          !isPlainObject(enc) ||
+          typeof enc.id !== 'string' ||
+          enc.resolved !== false ||
+          enc.id === ignoreId
+        ) {
+          continue;
+        }
+        const encPos = snapshotIntegerPointInBounds(enc.pos, width, height);
+        if (
+          encPos !== null &&
+          encPos.x === toPos.x &&
+          encPos.y === toPos.y &&
+          (!allowDisengagedPassThrough ||
+            getActiveDisengageGraceSteps(enc) < 2)
         ) {
           return null;
         }
       }
     }
-    return [{ x: from.x + 0, y: from.y + 0 }];
+    return [{ x: fromPos.x, y: fromPos.y }];
   }
 
   let blocked: Uint8Array | null = null;
@@ -1194,15 +1294,28 @@ export function findPath(
     blocked = new Uint8Array(total);
     for (const enc of floor.encounters) {
       if (
-        isPlainObject(enc) &&
-        typeof enc.id === 'string' &&
-        enc.resolved === false &&
-        enc.id !== ignoreId &&
-        isIntegerPointInBounds(enc.pos, width, height)
+        !isPlainObject(enc) ||
+        typeof enc.id !== 'string' ||
+        enc.resolved !== false ||
+        enc.id === ignoreId
       ) {
-        const eIdx = enc.pos.y * width + enc.pos.x;
-        blocked[eIdx] = 1;
+        continue;
       }
+      const encPos = snapshotIntegerPointInBounds(enc.pos, width, height);
+      if (encPos === null) {
+        continue;
+      }
+      const eIdx = encPos.y * width + encPos.x;
+      if (allowGoalEncounter && eIdx === goalIdx) {
+        continue;
+      }
+      if (
+        allowDisengagedPassThrough &&
+        getActiveDisengageGraceSteps(enc) >= 2
+      ) {
+        continue;
+      }
+      blocked[eIdx] = 1;
     }
     if (blocked[goalIdx] === 1) {
       return null;
@@ -1504,6 +1617,20 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     }
 
     const dist = manhattan(enc.pos, floor.playerPos);
+    const graceSteps = getActiveDisengageGraceSteps(enc);
+    if (graceSteps > 0) {
+      if (graceSteps === 1 && dist === 0) {
+        const nextEncounters: EncounterNode[] = floor.encounters.slice();
+        nextEncounters[i] = { ...omitDisengageGraceSteps(enc), aiState: 'chasing' };
+        return {
+          floor: { ...floor, encounters: nextEncounters },
+          movedEncounters: [],
+          triggeredEncounterId: enc.id,
+        };
+      }
+      continue;
+    }
+
     if (enc.aiState === 'chasing' && dist <= 1) {
       return {
         floor,
@@ -1581,15 +1708,35 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   };
 
   for (let i = 0; i < nextEncounters.length; i++) {
-    const enc = nextEncounters[i];
+    const rawEnc = nextEncounters[i];
     if (
-      enc === undefined ||
-      !isPlainObject(enc) ||
-      typeof enc.id !== 'string' ||
-      enc.resolved !== false ||
-      !isIntegerPointInBounds(enc.pos, floor.width, floor.height)
+      rawEnc === undefined ||
+      !isPlainObject(rawEnc) ||
+      typeof rawEnc.id !== 'string' ||
+      rawEnc.resolved !== false ||
+      !isIntegerPointInBounds(rawEnc.pos, floor.width, floor.height)
     ) {
       continue;
+    }
+
+    const graceSteps = getActiveDisengageGraceSteps(rawEnc);
+    if (graceSteps > 0) {
+      const nextGrace = graceSteps - 1;
+      const baseEnc =
+        rawEnc.aiState === 'idle' ? rawEnc : { ...rawEnc, aiState: 'idle' as const };
+      nextEncounters[i] =
+        nextGrace > 0
+          ? { ...baseEnc, disengageGraceSteps: nextGrace }
+          : omitDisengageGraceSteps(baseEnc);
+      changed = true;
+      continue;
+    }
+
+    let enc: EncounterNode = rawEnc;
+    if (rawEnc.disengageGraceSteps !== undefined) {
+      enc = omitDisengageGraceSteps(rawEnc);
+      nextEncounters[i] = enc;
+      changed = true;
     }
 
     const dist = manhattan(enc.pos, floor.playerPos);
@@ -1663,27 +1810,41 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       const primaryOptions: FindPathOptions = {
         avoidEncounters: true,
         ignoreEncounterId: enc.id,
+        allowGoalEncounter: true,
         ...(fallbackOptions ?? {}),
       };
 
       let path: readonly Point[] | null;
       if (precomputedFallbackPath !== null) {
         // Reuse the static obstacle-safe path directly when no other unresolved
-        // encounter sits along it (identical BFS result, zero extra BFS);
-        // otherwise try routing around other encounters first and fall back.
+        // encounter sits on an intermediate step (identical BFS result, zero
+        // extra BFS; goalIdx is allowed via allowGoalEncounter); otherwise try
+        // routing around other encounters first and fall back.
+        const lastStepIdx = precomputedFallbackPath.length - 1;
         const blockedByOtherEncounter = precomputedFallbackPath.some(
           (step, stepIdx) =>
             stepIdx > 0 &&
-            nextEncounters.some(
-              (other) =>
-                isPlainObject(other) &&
-                typeof other.id === 'string' &&
-                other.resolved === false &&
-                other.id !== enc.id &&
-                isIntegerPointInBounds(other.pos, floor.width, floor.height) &&
-                other.pos.x === step.x &&
-                other.pos.y === step.y,
-            ),
+            stepIdx < lastStepIdx &&
+            nextEncounters.some((other) => {
+              if (
+                !isPlainObject(other) ||
+                typeof other.id !== 'string' ||
+                other.resolved !== false ||
+                other.id === enc.id
+              ) {
+                return false;
+              }
+              const otherPos = snapshotIntegerPointInBounds(
+                other.pos,
+                floor.width,
+                floor.height,
+              );
+              return (
+                otherPos !== null &&
+                otherPos.x === step.x &&
+                otherPos.y === step.y
+              );
+            }),
         );
         path = blockedByOtherEncounter
           ? (findPath(workingFloor, enc.pos, floor.playerPos, primaryOptions) ??

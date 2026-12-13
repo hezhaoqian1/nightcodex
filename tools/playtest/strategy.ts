@@ -20,6 +20,7 @@ import {
   type DungeonFloor,
   type Element,
   type EliteTrialNode,
+  type EncounterNode,
   type Input as SimInput,
   type PactConditionDef,
   type PactFactors,
@@ -65,9 +66,144 @@ const WUXING_ADVANTAGE: Readonly<Record<Element, Element>> = {
   fire: 'metal',
 };
 
+const MAX_PLAYER_ACTIVE_SKILL_SLOTS = 3;
 const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((sk) => [sk.id, sk]),
 );
+const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.skills
+    .filter(
+      (sk) =>
+        sk.trigger === 'active' &&
+        sk.target === 'enemy_active' &&
+        sk.rowTarget === 'back',
+    )
+    .map((sk) => sk.id),
+);
+
+interface BackSnipeUnitCastCheckLike {
+  readonly uid?: string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly charge?: number;
+  readonly weakness?: number;
+  readonly statuses?: ReadonlyArray<
+    { readonly id?: string; readonly stacks?: number } | null | undefined
+  >;
+}
+
+function readStatusStacksForBackSnipeCastCheck(
+  unit: BackSnipeUnitCastCheckLike | null | undefined,
+  statusId: string,
+): number {
+  if (unit == null) {
+    return 0;
+  }
+  if (statusId === 'weakness') {
+    return typeof unit.weakness === 'number' && Number.isFinite(unit.weakness) && unit.weakness > 0
+      ? Math.min(5, Math.floor(unit.weakness))
+      : 0;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    const st = unit.statuses[i];
+    if (
+      st != null &&
+      st.id === statusId &&
+      typeof st.stacks === 'number' &&
+      Number.isFinite(st.stacks) &&
+      st.stacks > 0
+    ) {
+      total = Math.min(99, total + Math.floor(st.stacks));
+    }
+  }
+  return total;
+}
+
+function isActiveBackSnipeSkillCastableNow(
+  activeMember: BackSnipeUnitCastCheckLike,
+  def: SkillDef,
+  skillCooldowns: Readonly<Record<string, number>> | null | undefined,
+  firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null,
+): boolean {
+  if (def.trigger !== 'active') {
+    return false;
+  }
+  if (
+    skillCooldowns != null &&
+    typeof skillCooldowns === 'object' &&
+    !Array.isArray(skillCooldowns) &&
+    typeof activeMember.uid === 'string' &&
+    activeMember.uid.length > 0
+  ) {
+    const cdKey = `${activeMember.uid}:${def.id}`;
+    if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+      const rawCd = skillCooldowns[cdKey];
+      if (
+        rawCd !== undefined &&
+        rawCd !== null &&
+        (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
+  if (cost === undefined || cost.type === 'none') {
+    return true;
+  }
+  if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
+    return false;
+  }
+  if (cost.type === 'cooldown') {
+    return true;
+  }
+  const costAmount = cost.amount > 0 ? Math.floor(cost.amount) : 0;
+  if (costAmount <= 0) {
+    return true;
+  }
+  switch (cost.type) {
+    case 'charge':
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    case 'stacks': {
+      const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+      if (statusId.length > 0 && cost.from !== undefined) {
+        const holder = cost.from === 'self' ? activeMember : firstLivingBackEnemy;
+        return readStatusStacksForBackSnipeCastCheck(holder, statusId) >= costAmount;
+      }
+      return (
+        typeof activeMember.charge === 'number' &&
+        Number.isFinite(activeMember.charge) &&
+        activeMember.charge >= costAmount
+      );
+    }
+    case 'hp_pct': {
+      if (
+        typeof activeMember.maxHp !== 'number' ||
+        !Number.isFinite(activeMember.maxHp) ||
+        activeMember.maxHp <= 0 ||
+        typeof activeMember.hp !== 'number' ||
+        !Number.isFinite(activeMember.hp) ||
+        activeMember.hp <= 0
+      ) {
+        return false;
+      }
+      const clampedBp = Math.min(10000, costAmount);
+      const hpCost = Math.max(1, Math.floor((activeMember.maxHp * clampedBp) / 10000));
+      return activeMember.hp > hpCost;
+    }
+    default:
+      return true;
+  }
+}
 const RELIC_BY_ID: ReadonlyMap<string, RelicDef> = new Map(
   CONTENT_PACK.relics.map((rel) => [rel.id, rel]),
 );
@@ -500,6 +636,159 @@ export function resolveRecommendedPactReplaceSlot(
 }
 
 /**
+ * Mirrors `src/scenes/ExploreScene.ts:hasAutoBackRowSnipeDivergence` (`[R105-Play-1]` + `[R110-5]` `b5401963`):
+ * returns true when an unlocked front-row foe is highlighted alongside a living back-row foe while
+ * at least one of the active party unit's first 3 active slots (`[J]/[K]/[L]`) holds an
+ * `ACTIVE_BACK_SNIPE_SKILL_IDS` skill that is currently castable (`cooldown`, `charge`, `stacks`,
+ * `hp_pct`), causing the 1st `[Tab]` keypress to lock the highlighted front-row foe in place.
+ */
+export function hasAutoBackRowSnipeDivergence(
+  state:
+    | Readonly<
+        Pick<RunState, 'party'> & {
+          readonly battle?: Pick<NonNullable<RunState['battle']>, 'skillCooldowns'> | null;
+        }
+      >
+    | null
+    | undefined,
+  enemies: ReadonlyArray<
+    (BackSnipeUnitCastCheckLike & { readonly row?: 'front' | 'back' }) | null | undefined
+  >,
+  selectedIndex: number,
+  hasManualTargetSelection: boolean,
+): boolean {
+  if (hasManualTargetSelection) {
+    return false;
+  }
+  const currentTarget = enemies[selectedIndex];
+  if (
+    currentTarget == null ||
+    typeof currentTarget.hp !== 'number' ||
+    !Number.isFinite(currentTarget.hp) ||
+    currentTarget.hp <= 0 ||
+    currentTarget.row !== 'front'
+  ) {
+    return false;
+  }
+  let firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null = null;
+  for (let i = 0; i < enemies.length; i += 1) {
+    if (i === selectedIndex) {
+      continue;
+    }
+    const foe = enemies[i];
+    if (
+      foe != null &&
+      typeof foe.hp === 'number' &&
+      Number.isFinite(foe.hp) &&
+      foe.hp > 0 &&
+      foe.row === 'back'
+    ) {
+      firstLivingBackEnemy = foe;
+      break;
+    }
+  }
+  if (firstLivingBackEnemy === null) {
+    return false;
+  }
+  const members = state?.party?.members;
+  const activeIdx = state?.party?.activeIndex;
+  if (
+    !Array.isArray(members) ||
+    typeof activeIdx !== 'number' ||
+    !Number.isInteger(activeIdx) ||
+    activeIdx < 0 ||
+    activeIdx >= members.length
+  ) {
+    return false;
+  }
+  const activeMember = members[activeIdx];
+  if (
+    activeMember == null ||
+    typeof activeMember.hp !== 'number' ||
+    !Number.isFinite(activeMember.hp) ||
+    activeMember.hp <= 0 ||
+    !Array.isArray(activeMember.skillIds)
+  ) {
+    return false;
+  }
+  const skillCooldowns = state?.battle?.skillCooldowns;
+  let activeSlotIdx = 0;
+  for (let i = 0; i < activeMember.skillIds.length; i += 1) {
+    const skillId = activeMember.skillIds[i];
+    if (typeof skillId !== 'string' || skillId.trim().length === 0) {
+      continue;
+    }
+    const def = SKILL_BY_ID.get(skillId);
+    if (def !== undefined && def.trigger !== 'active') {
+      continue;
+    }
+    if (activeSlotIdx >= MAX_PLAYER_ACTIVE_SKILL_SLOTS) {
+      break;
+    }
+    activeSlotIdx += 1;
+    if (
+      def !== undefined &&
+      ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId) &&
+      isActiveBackSnipeSkillCastableNow(activeMember, def, skillCooldowns, firstLivingBackEnemy)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes exact `[Tab]` keypresses required by live `ExploreScene.cycleBattleTarget()` (`[R105-Play-1]` + `[R110-5]`)
+ * to lock `desiredIdx` with `hasManualTargetSelection = true` starting from `(currentIdx, hasManualTargetSelection)`.
+ */
+export function computeBattleTabPresses(
+  state:
+    | Readonly<
+        Pick<RunState, 'party'> & {
+          readonly battle?: Pick<NonNullable<RunState['battle']>, 'skillCooldowns'> | null;
+        }
+      >
+    | null
+    | undefined,
+  enemies: ReadonlyArray<
+    (BackSnipeUnitCastCheckLike & { readonly row?: 'front' | 'back' }) | null | undefined
+  >,
+  currentIdx: number,
+  desiredIdx: number,
+  hasManualTargetSelection: boolean,
+): number {
+  const livingIndices: number[] = [];
+  for (let i = 0; i < enemies.length; i += 1) {
+    const foe = enemies[i];
+    if (foe != null && typeof foe.hp === 'number' && Number.isFinite(foe.hp) && foe.hp > 0) {
+      livingIndices.push(i);
+    }
+  }
+  if (livingIndices.length === 0) {
+    return 0;
+  }
+  const curPos = livingIndices.indexOf(currentIdx);
+  const dstPos = livingIndices.indexOf(desiredIdx);
+  if (curPos < 0 || dstPos < 0) {
+    return 0;
+  }
+  const firstTabLocksCurrent = hasAutoBackRowSnipeDivergence(
+    state,
+    enemies,
+    currentIdx,
+    hasManualTargetSelection,
+  );
+  if (desiredIdx === currentIdx) {
+    if (hasManualTargetSelection || livingIndices.length < 2) {
+      return 0;
+    }
+    return firstTabLocksCurrent ? 1 : livingIndices.length;
+  }
+  const cycleSteps = (dstPos - curPos + livingIndices.length) % livingIndices.length;
+  return cycleSteps + (firstTabLocksCurrent ? 1 : 0);
+}
+
+/**
  * Mirrors `ExploreScene.ts` battle target selection & recent-switch tracking.
  */
 export class BattleUiMirror {
@@ -557,6 +846,9 @@ function getStatusStacks(unit: CreatureInstance | undefined, statusId: string): 
   }
   if (statusId === 'weakness') {
     return unit.weakness;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
   }
   let total = 0;
   const statuses = Array.isArray(unit.statuses) ? unit.statuses : [];
@@ -630,8 +922,8 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
   if (state.relicSynergyMode === true) {
     bonusBp += evaluateRelicSynergiesReadOnly(safeRelics, CONTENT_PACK).bonuses.pactBonusBp;
   }
-  // Mirror `src/sim/battle/relics.ts:737` (clamp profile pactBonusBp FIRST) then
-  // `src/sim/battle/combat.ts:5279-5289, 2749-2763` (add high_bond_sigil + clamp again).
+  // Mirror `src/sim/battle/relics.ts` (`computeRelicCombatProfile` clamp FIRST) then
+  // `src/sim/battle/combat.ts` (`getEliteTrialPactBonusBp` add high_bond_sigil + clamp again).
   bonusBp = Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
   if (
     typeof state.battle?.eliteTrialId === 'string' &&
@@ -685,13 +977,110 @@ function evaluateBondConditionForEnemy(
   return false;
 }
 
+function isNonBlankUid(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isSameEnemy(
+  a: CreatureInstance | null | undefined,
+  b: CreatureInstance | null | undefined,
+): boolean {
+  return (
+    a != null &&
+    b != null &&
+    (a === b || (isNonBlankUid(a.uid) && isNonBlankUid(b.uid) && a.uid === b.uid))
+  );
+}
+
+function findPreviewEnemy(
+  stateEnemies: readonly (CreatureInstance | null | undefined)[],
+  preview: RunState,
+  enemy: CreatureInstance,
+  enemyIdx: number,
+): CreatureInstance | undefined {
+  const previewEnemies = preview.battle?.enemies;
+  if (!Array.isArray(previewEnemies)) {
+    return undefined;
+  }
+  if (isNonBlankUid(enemy.uid)) {
+    return previewEnemies.find((e) => e != null && e.uid === enemy.uid);
+  }
+  if (!Number.isInteger(enemyIdx) || enemyIdx < 0 || enemyIdx >= stateEnemies.length) {
+    return undefined;
+  }
+  // `step()` compacts sparse `battle.enemies` holes via `compactSparseEnemies`, shifting raw
+  // `enemyIdx` to its compacted non-null ordinal; preserve raw `enemyIdx` only if holes remain.
+  let compactedIdx = 0;
+  for (let i = 0; i < enemyIdx; i += 1) {
+    if (stateEnemies[i] != null) {
+      compactedIdx += 1;
+    }
+  }
+  let previewHasHoles = false;
+  for (let i = 0; i < previewEnemies.length; i += 1) {
+    if (previewEnemies[i] == null) {
+      previewHasHoles = true;
+      break;
+    }
+  }
+  const resolvedIdx = previewHasHoles ? enemyIdx : compactedIdx;
+  return resolvedIdx >= 0 && resolvedIdx < previewEnemies.length
+    ? previewEnemies[resolvedIdx]
+    : undefined;
+}
+
+function resolveDefaultPactTarget(battle: BattleState): CreatureInstance | null {
+  const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  return (
+    (isNonBlankUid(battle.pactTargetUid)
+      ? battleEnemies.find((e) => e != null && e.uid === battle.pactTargetUid && e.hp > 0)
+      : undefined) ??
+    battleEnemies.find((e) => e != null && e.hp > 0) ??
+    battleEnemies.find((e) => e != null) ??
+    null
+  );
+}
+
+function isBossStateRecord(
+  value: unknown,
+): value is NonNullable<BattleState['bossState']> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
- * Mirrors `src/sim/boss/mechanics.ts:isBossPhaseLockedForPact` & `src/ui/liveAdapter.ts:11354`:
+ * Mirrors `src/sim/battle/combat.ts` (`resolveIsBossTargetEnemy`) &
+ * `src/ui/liveAdapter.ts` (`isBossEnemy`):
+ * when `bossState` is present, requires a trimmed non-blank `bossUid` matching `enemy.uid`
+ * with ZERO `firstValidEnemy` fallback; only falls back to `firstValidEnemy` when `!bossState`.
+ */
+function isBossTargetEnemy(
+  battle: BattleState,
+  enemy: CreatureInstance | null | undefined,
+): boolean {
+  if (!battle.isBoss || enemy == null) {
+    return false;
+  }
+  if (isBossStateRecord(battle.bossState)) {
+    return (
+      isNonBlankUid(battle.bossState.bossUid) &&
+      isNonBlankUid(enemy.uid) &&
+      enemy.uid === battle.bossState.bossUid
+    );
+  }
+  const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  const firstValidEnemy = battleEnemies.find((e) => e != null) ?? null;
+  return isSameEnemy(firstValidEnemy, enemy);
+}
+
+/**
+ * Mirrors `src/sim/boss/mechanics.ts:isBossPhaseLockedForPact` & `src/ui/liveAdapter.ts`:
  * multi-phase bosses cannot be pacted before reaching their final phase.
  */
 function isBossPhaseLockedForTarget(battle: BattleState, enemy: CreatureInstance): boolean {
   return (
-    battle.bossState != null &&
+    isBossStateRecord(battle.bossState) &&
+    isNonBlankUid(battle.bossState.bossUid) &&
+    isNonBlankUid(enemy.uid) &&
     battle.bossState.bossUid === enemy.uid &&
     battle.bossState.phase < battle.bossState.maxPhases
   );
@@ -723,14 +1112,20 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
   if (enemy == null) {
     return battle.pactFactors ?? createFallbackPactFactors(state);
   }
-  if (enemy.uid === battle.pactTargetUid && battle.pactFactors != null) {
+  // When `battle.pactTargetUid` is non-empty, require an exact UID match so stale/mismatched
+  // `pactTargetUid` forces fresh recomputation instead of reusing cached factors for another foe;
+  // when blank, separate Boss vs Escort by object-reference identity via `resolveDefaultPactTarget`.
+  const hasExplicitPactTargetUid = isNonBlankUid(battle.pactTargetUid);
+  const matchesCachedPactTarget = hasExplicitPactTargetUid
+    ? enemy.uid === battle.pactTargetUid
+    : isSameEnemy(enemy, resolveDefaultPactTarget(battle));
+  if (matchesCachedPactTarget && battle.pactFactors != null) {
     return isBossPhaseLockedForTarget(battle, enemy) && battle.pactFactors.conditionMet
       ? { ...battle.pactFactors, conditionMet: false }
       : battle.pactFactors;
   }
   const speciesDef = SPECIES_BY_ID.get(enemy.speciesId);
-  // Mirror `src/sim/battle/combat.ts:1720` (`isBossTargetEnemy`): first non-null enemy entry is boss.
-  const isTargetBoss = battle.isBoss && battleEnemies.find((e) => e != null)?.uid === enemy.uid;
+  const isTargetBoss = isBossTargetEnemy(battle, enemy);
   const baseBp =
     speciesDef?.basePactBp !== undefined && Number.isFinite(speciesDef.basePactBp)
       ? Math.max(0, Math.floor(speciesDef.basePactBp))
@@ -1071,7 +1466,7 @@ function findBenchPactSetupMember(
     // Real-sim lookahead: reject setup switches that leave the switched-in ally dead/critically chunked
     // OR accidentally KO the unbound pact target via on_enter damage passives (e.g., echo_chime).
     const switchedMember = resolveSwitchedPreviewMember(switchPreview, setupMembers, i);
-    const previewPactTarget = switchPreview.battle?.enemies.find((e) => e != null && e.uid === target.uid);
+    const previewPactTarget = findPreviewEnemy(setupEnemies, switchPreview, target, selectedTargetIndex);
     if (
       switchPreview.phase !== 'battle' ||
       switchedMember == null ||
@@ -1109,7 +1504,9 @@ function scoreBenchCandidate(
     // bench allies strictly rank below healthy uncountered alternatives.
     for (const foe of activeFoes) {
       const isPrimary =
-        targetUid !== undefined ? foe.uid === targetUid : foe.element === targetElement;
+        typeof targetUid === 'string' && targetUid.length > 0
+          ? foe.uid === targetUid
+          : foe.element === targetElement;
       if (getWuXingMatchup(foe.element, member.element) === 'advantage') {
         matchupScore -= 75;
       } else if (getWuXingMatchup(member.element, foe.element) === 'advantage') {
@@ -1265,16 +1662,20 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
   // OR has an unachievable `advantage_hits` bond condition (no living party member has the counter element).
   // While a boss is actively charging (`bossState.charge`), route focus to the best interrupt target
   // (boss directly, auto back-row snipe, or a killable add for `clear_adds` such as 3F-3 `f3_fume`).
-  const bossCharge = battle.bossState?.charge ?? null;
+  const bossStateRec = isBossStateRecord(battle.bossState) ? battle.bossState : null;
+  const bossCharge = bossStateRec?.charge ?? null;
   const resolvedBossIdx =
-    typeof battle.bossState?.bossUid === 'string' && battle.bossState.bossUid.length > 0
-      ? enemies.findIndex((e) => e != null && e.uid === battle.bossState!.bossUid)
+    bossStateRec !== null
+      ? isNonBlankUid(bossStateRec.bossUid)
+        ? enemies.findIndex(
+            (e) => e != null && isNonBlankUid(e.uid) && e.uid === bossStateRec.bossUid,
+          )
+        : -1
       : enemies.findIndex((e) => e != null);
-  const bossIdx = resolvedBossIdx >= 0 ? resolvedBossIdx : 0;
-  const bossUnit = enemies[bossIdx];
+  const bossUnit = resolvedBossIdx >= 0 ? enemies[resolvedBossIdx] : undefined;
   const activeBossCharge =
     bossCharge !== null && bossUnit != null && bossUnit.hp > 0
-      ? { charge: bossCharge, boss: bossUnit, bossIndex: bossIdx }
+      ? { charge: bossCharge, boss: bossUnit, bossIndex: resolvedBossIdx }
       : null;
 
   const prefixKeys: string[] = [];
@@ -1285,18 +1686,20 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     }
   }
   const emitTabsToTarget = (desiredIdx: number): void => {
-    if (selectedTargetIndex === desiredIdx) return;
-    const curPos = livingIndices.indexOf(selectedTargetIndex);
-    const dstPos = livingIndices.indexOf(desiredIdx);
-    if (curPos >= 0 && dstPos >= 0 && dstPos !== curPos) {
-      const tabCount = (dstPos - curPos + livingIndices.length) % livingIndices.length;
-      for (let t = 0; t < tabCount; t += 1) {
-        prefixKeys.push('Tab');
-      }
-      mirror.selectedTargetIndex = desiredIdx;
-      mirror.hasManualTargetSelection = true;
-      selectedTargetIndex = desiredIdx;
+    const tabCount = computeBattleTabPresses(
+      state,
+      enemies,
+      selectedTargetIndex,
+      desiredIdx,
+      mirror.hasManualTargetSelection,
+    );
+    if (tabCount <= 0) return;
+    for (let t = 0; t < tabCount; t += 1) {
+      prefixKeys.push('Tab');
     }
+    mirror.selectedTargetIndex = desiredIdx;
+    mirror.hasManualTargetSelection = true;
+    selectedTargetIndex = desiredIdx;
   };
 
   // Snapshot target focus before Section 2 boss-charge Tab cycling so Section 4c bench switches
@@ -1421,7 +1824,17 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     if (keepAutoBackClearAdds) {
       // Auto back-row skill already interrupts via `clear_adds` with 0 Tabs; do NOT wrap-Tab onto boss!
     } else if (clearAddsTargetIdx !== null) {
-      emitTabsToTarget(clearAddsTargetIdx);
+      if (
+        clearAddsTargetIdx !== selectedTargetIndex ||
+        hasAutoBackRowSnipeDivergence(
+          state,
+          enemies,
+          selectedTargetIndex,
+          mirror.hasManualTargetSelection,
+        )
+      ) {
+        emitTabsToTarget(clearAddsTargetIdx);
+      }
     } else if (lockTargetOnChargingBoss) {
       if (selectedTargetIndex !== activeBossCharge.bossIndex) {
         emitTabsToTarget(activeBossCharge.bossIndex);
@@ -1429,7 +1842,8 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         // When a front charging boss is already at index 0 alongside a living back add,
         // `hasManualTargetSelection=false` lets `rowTarget: 'back'` skills (e.g. `ember_wisp`)
         // auto-snipe the back add instead of hitting/interrupting the charging boss.
-        // Cycle Tab around all living foes (`livingIndices.length` presses) ONLY if doing so
+        // Lock the front boss via `emitTabsToTarget` (1 Tab under `[R105-Play-1]` back-snipe
+        // divergence, or `livingIndices.length` wrap-Tabs otherwise) ONLY if doing so
         // never sacrifices an auto back-snipe interrupt or boss KO.
         let anyAutoInterruptWithoutManual = false;
         let anyManualAdvantage = false;
@@ -1503,12 +1917,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
           }
         }
         if (anyManualAdvantage && !anyAutoInterruptWithoutManual) {
-          for (let t = 0; t < livingIndices.length; t += 1) {
-            prefixKeys.push('Tab');
-          }
-          mirror.selectedTargetIndex = activeBossCharge.bossIndex;
-          mirror.hasManualTargetSelection = true;
-          selectedTargetIndex = activeBossCharge.bossIndex;
+          emitTabsToTarget(activeBossCharge.bossIndex);
         }
       }
     }
@@ -1540,17 +1949,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         return isEnemyPactConditionAchievable(state, foe, foeFactors);
       });
       if (unboundIdx !== undefined) {
-        const curPos = livingIndices.indexOf(selectedTargetIndex);
-        const desiredPos = livingIndices.indexOf(unboundIdx);
-        if (curPos >= 0 && desiredPos >= 0 && desiredPos !== curPos) {
-          const tabCount = (desiredPos - curPos + livingIndices.length) % livingIndices.length;
-          for (let t = 0; t < tabCount; t += 1) {
-            prefixKeys.push('Tab');
-          }
-          mirror.selectedTargetIndex = unboundIdx;
-          mirror.hasManualTargetSelection = true;
-          selectedTargetIndex = unboundIdx;
-        }
+        emitTabsToTarget(unboundIdx);
       }
     }
   }
@@ -1657,7 +2056,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
       !usesBackAuto || backLivingIdx === selectedTargetIndex || slot.def?.target === 'enemy_all';
     if (hitsSelectedTarget) {
       const previewTarget =
-        target != null ? preview.battle?.enemies.find((e) => e != null && e.uid === target.uid) : undefined;
+        target != null ? findPreviewEnemy(enemies, preview, target, selectedTargetIndex) : undefined;
       const killsTarget =
         target != null &&
         (preview.phase !== 'battle' || previewTarget == null || previewTarget.hp <= 0);
@@ -2330,9 +2729,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         const setup = getSkillPactSetupInfo(def, active, effTarget);
 
         // Score weakness/calm pact setup whenever unbound foe has chanceBp < 6500 AND skill won't kill it.
-        const previewEffTarget = Array.isArray(preview.battle?.enemies)
-          ? preview.battle.enemies.find((e) => e != null && e.uid === effTarget.uid)
-          : undefined;
+        const previewEffTarget = findPreviewEnemy(enemies, preview, effTarget, effTargetIdx);
         const killsEffTarget =
           preview.phase !== 'battle' || previewEffTarget == null || previewEffTarget.hp <= 0;
         const effEnemyHostility = Math.max(0, effTarget.hostility ?? 0);
@@ -2398,11 +2795,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         // On a low-pact-chance boss (`chanceBp < 3800`), never stall a guaranteed boss kill for weak
         // zero-damage pact setup (e.g. Phase-3 `f5_warden_brazier` re-arming +90 shield / 360-power AOE),
         // even when a back-row add keeps `preview.phase === 'battle'`.
-        const isEffBossTarget =
-          battle.isBoss &&
-          (typeof battle.bossState?.bossUid === 'string' && battle.bossState.bossUid.length > 0
-            ? effTarget.uid === battle.bossState.bossUid
-            : enemies.find((e) => e != null)?.uid === effTarget.uid);
+        const isEffBossTarget = isBossTargetEnemy(battle, effTarget);
         if (
           battle.isBoss &&
           killsEffTarget &&
@@ -2634,6 +3027,24 @@ function pointKey(p: Point): string {
   return `${p.x},${p.y}`;
 }
 
+/**
+ * Mirrors `src/sim/dungeon/movement.ts:30-42` (`getActiveDisengageGraceSteps`).
+ * While `>= 2`, stepping directly onto a non-boss encounter tile passes through without engaging.
+ */
+function getActiveDisengageGraceSteps(enc: EncounterNode): number {
+  const raw = enc.disengageGraceSteps;
+  if (
+    enc.resolved === false &&
+    enc.tier !== 'boss' &&
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw > 0
+  ) {
+    return Math.min(raw, 3);
+  }
+  return 0;
+}
+
 export function bfsPath(
   floor: DungeonFloor,
   from: Point,
@@ -2661,12 +3072,24 @@ export function bfsPath(
   }
 
   const blocked = new Set<string>();
+  const firstStepPassThrough = new Set<string>();
   if (avoidEncounters && Array.isArray(floor.encounters)) {
     for (const enc of floor.encounters) {
       if (enc != null && !enc.resolved && hasValidPoint(enc.pos)) {
         const key = pointKey(enc.pos);
         if (!targets.has(key)) {
           blocked.add(key);
+          // Only step 0 (`cur.path.length === 0`) may pass through an adjacent disengaged COMMON encounter
+          // (`grace >= 2` per `movement.ts:368`): elites stay blocked under `avoidEncounters=true` so a
+          // wounded party never traps itself behind a just-fled elite, and step >= 1 detours stay blocked
+          // because `disengageGraceSteps` decrements on every move.
+          if (
+            enc.tier === 'common' &&
+            Math.abs(from.x - enc.pos.x) + Math.abs(from.y - enc.pos.y) === 1 &&
+            getActiveDisengageGraceSteps(enc) >= 2
+          ) {
+            firstStepPassThrough.add(key);
+          }
         }
       }
     }
@@ -2683,6 +3106,7 @@ export function bfsPath(
         const key = pointKey(trap.pos);
         if (!targets.has(key)) {
           blocked.add(key);
+          firstStepPassThrough.delete(key);
         }
       }
     }
@@ -2711,7 +3135,9 @@ export function bfsPath(
       ) {
         continue;
       }
-      if (visited.has(nKey) || blocked.has(nKey)) {
+      const isBlockedHere =
+        blocked.has(nKey) && !(cur.path.length === 0 && firstStepPassThrough.has(nKey));
+      if (visited.has(nKey) || isBlockedHere) {
         continue;
       }
       const nextPath = [...cur.path, dir];
@@ -3245,7 +3671,28 @@ export function shouldAcceptEliteTrial(
   return true;
 }
 
-function hasActivePendingShrineOffer(state: RunState): boolean {
+export type PendingExploreOfferState = Pick<
+  RunState,
+  | 'phase'
+  | 'pendingShrineOffer'
+  | 'pendingBattleReward'
+  | 'pendingSanctuaryId'
+  | 'pendingVaultId'
+  | 'pendingAltarId'
+  | 'pendingEliteTrialId'
+  | 'battleRewardMode'
+  | 'sanctuaryMode'
+  | 'vaultMode'
+  | 'altarMode'
+  | 'eliteTrialMode'
+> & {
+  readonly dungeon?: Pick<
+    RunState['dungeon'],
+    'sanctuaries' | 'vaults' | 'altars' | 'eliteTrials'
+  >;
+};
+
+function hasActivePendingShrineOffer(state: PendingExploreOfferState): boolean {
   const offer = state?.pendingShrineOffer;
   return (
     offer != null &&
@@ -3256,7 +3703,7 @@ function hasActivePendingShrineOffer(state: RunState): boolean {
   );
 }
 
-function hasActivePendingBattleReward(state: RunState): boolean {
+function hasActivePendingBattleReward(state: PendingExploreOfferState): boolean {
   const reward = state?.pendingBattleReward;
   return (
     state?.battleRewardMode === true &&
@@ -3269,32 +3716,50 @@ function hasActivePendingBattleReward(state: RunState): boolean {
   );
 }
 
-function hasActivePendingSanctuary(state: RunState): boolean {
+function hasActivePendingSanctuary(
+  state: PendingExploreOfferState,
+  allowMissingDungeon = false,
+): boolean {
   if (state?.sanctuaryMode !== true || typeof state.pendingSanctuaryId !== 'string') {
     return false;
   }
   const id = state.pendingSanctuaryId.trim();
   if (id.length === 0) return false;
+  if (state.dungeon === undefined && allowMissingDungeon) {
+    return true;
+  }
   const sanctuaries = Array.isArray(state.dungeon?.sanctuaries) ? state.dungeon.sanctuaries : [];
   return sanctuaries.some((s) => s != null && s.id === id && !s.used);
 }
 
-function hasActivePendingVault(state: RunState): boolean {
+function hasActivePendingVault(
+  state: PendingExploreOfferState,
+  allowMissingDungeon = false,
+): boolean {
   if (state?.vaultMode !== true || typeof state.pendingVaultId !== 'string') {
     return false;
   }
   const id = state.pendingVaultId.trim();
   if (id.length === 0) return false;
+  if (state.dungeon === undefined && allowMissingDungeon) {
+    return true;
+  }
   const vaults = Array.isArray(state.dungeon?.vaults) ? state.dungeon.vaults : [];
   return vaults.some((v) => v != null && v.id === id && !v.opened);
 }
 
-function hasActivePendingAltar(state: RunState): boolean {
+function hasActivePendingAltar(
+  state: PendingExploreOfferState,
+  allowMissingDungeon = false,
+): boolean {
   if (state?.altarMode !== true || typeof state.pendingAltarId !== 'string') {
     return false;
   }
   const id = state.pendingAltarId.trim();
   if (id.length === 0) return false;
+  if (state.dungeon === undefined && allowMissingDungeon) {
+    return true;
+  }
   const altars = Array.isArray(state.dungeon?.altars) ? state.dungeon.altars : [];
   return altars.some(
     (a) =>
@@ -3305,14 +3770,41 @@ function hasActivePendingAltar(state: RunState): boolean {
   );
 }
 
-function hasActivePendingEliteTrial(state: RunState): boolean {
+function hasActivePendingEliteTrial(
+  state: PendingExploreOfferState,
+  allowMissingDungeon = false,
+): boolean {
   if (state?.eliteTrialMode !== true || typeof state.pendingEliteTrialId !== 'string') {
     return false;
   }
   const id = state.pendingEliteTrialId.trim();
   if (id.length === 0) return false;
+  if (state.dungeon === undefined && allowMissingDungeon) {
+    return true;
+  }
   const trials = Array.isArray(state.dungeon?.eliteTrials) ? state.dungeon.eliteTrials : [];
   return trials.some((t) => t != null && t.id === id && !t.resolved);
+}
+
+/**
+ * Returns true iff `state` is in explore phase with an active blocking modal offer
+ * (shrine, elite/boss battle reward, sanctuary, vault, blood-pact altar, or elite trial).
+ * Enforces strict `=== true` mode gates, non-empty trimmed IDs, valid relic IDs, and
+ * node liveness when `state.dungeon` is present (falling back to mode + trimmed ID
+ * only for minimal partial test stubs that omit `dungeon`).
+ */
+export function hasActivePendingExploreOffer(state: PendingExploreOfferState): boolean {
+  if (state?.phase !== 'explore') {
+    return false;
+  }
+  return (
+    hasActivePendingShrineOffer(state) ||
+    hasActivePendingBattleReward(state) ||
+    hasActivePendingSanctuary(state, true) ||
+    hasActivePendingVault(state, true) ||
+    hasActivePendingAltar(state, true) ||
+    hasActivePendingEliteTrial(state, true)
+  );
 }
 
 export function decideExploreAction(
@@ -3336,7 +3828,34 @@ export function decideExploreAction(
   const avoidEncounters = safeOptions.avoidEncounters;
   const safePartyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
-  // 1. Pending shrine relic modal
+  // Explore modal dispatch order matches `src/sim/index.ts` drainable precedence (`eaf0eb8c`):
+  // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` and drains cleanly
+  // ahead of all 4 lower explore modals (`Altar` / `EliteTrial` / `Vault` / `Sanctuary`, which
+  // `ExploreScene` suppresses while a reward/shrine offer is open and whose sim handlers reject
+  // while reward/shrine is pending); non-reward tie-break follows `Altar` -> `EliteTrial` ->
+  // `Vault` -> `Sanctuary` (`ExploreScene.onKeyDown`).
+
+  // 1. Pending battle reward relic modal (`battleRewardMode: true`; consumed before shrine offer in sim)
+  if (hasActivePendingBattleReward(state)) {
+    const reward = state.pendingBattleReward!;
+    const rawIdx = chooseBestShrineOptionIndex(
+      reward.relicIds,
+      safePartyMembers,
+      undefined,
+      {
+        ownedRelics: safeRelics,
+        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
+      },
+    );
+    const optionIndex = rawIdx >= 0 && rawIdx <= 2 ? rawIdx : -1;
+    return {
+      keys: [optionIndex === -1 ? 'Digit0' : `Digit${optionIndex + 1}`],
+      simInput: { type: 'choose_reward', optionIndex },
+      reason: optionIndex === -1 ? 'battle_reward_skip' : `battle_reward_pick_${optionIndex}`,
+    };
+  }
+
+  // 2. Pending shrine relic modal
   if (hasActivePendingShrineOffer(state)) {
     const offer = state.pendingShrineOffer!;
     const bestIdx = chooseBestShrineOptionIndex(
@@ -3362,62 +3881,7 @@ export function decideExploreAction(
     };
   }
 
-  // 1b. Pending battle reward relic modal (`battleRewardMode: true`)
-  if (hasActivePendingBattleReward(state)) {
-    const reward = state.pendingBattleReward!;
-    const rawIdx = chooseBestShrineOptionIndex(
-      reward.relicIds,
-      safePartyMembers,
-      undefined,
-      {
-        ownedRelics: safeRelics,
-        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
-      },
-    );
-    const optionIndex = rawIdx >= 0 && rawIdx <= 2 ? rawIdx : -1;
-    return {
-      keys: [optionIndex === -1 ? 'Digit0' : `Digit${optionIndex + 1}`],
-      simInput: { type: 'choose_reward', optionIndex },
-      reason: optionIndex === -1 ? 'battle_reward_skip' : `battle_reward_pick_${optionIndex}`,
-    };
-  }
-
-  // 2. Pending sanctuary rest modal (`sanctuaryMode: true` + matching unused node)
-  if (hasActivePendingSanctuary(state)) {
-    const health = getPartyHealthSummary(state);
-    if (health.faintedCount > 0 || health.avgHpRatio < 0.78) {
-      return {
-        keys: ['Digit1'],
-        simInput: { type: 'choose_sanctuary', choice: 'kindle' },
-        reason: 'sanctuary_kindle',
-      };
-    }
-    return {
-      keys: ['Digit2'],
-      simInput: { type: 'choose_sanctuary', choice: 'meditate' },
-      reason: 'sanctuary_meditate',
-    };
-  }
-
-  // 2b. Pending treasure vault modal (`?vault=1` / `vaultMode: true` + matching unopened node)
-  if (hasActivePendingVault(state)) {
-    const health = getPartyHealthSummary(state);
-    const floorHostility = state.floorHostility ?? 0;
-    if (health.faintedCount === 0 && health.avgHpRatio >= 0.65 && floorHostility < 40) {
-      return {
-        keys: ['Digit1'],
-        simInput: { type: 'choose_vault', choice: 'plunder' },
-        reason: 'vault_plunder',
-      };
-    }
-    return {
-      keys: ['Digit2'],
-      simInput: { type: 'choose_vault', choice: 'skim' },
-      reason: 'vault_skim',
-    };
-  }
-
-  // 2c. Pending blood-pact altar modal (`?altar=1` / `altarMode: true` + matching unused node)
+  // 3. Pending blood-pact altar modal (`?altar=1` / `altarMode: true` + matching unused node)
   if (hasActivePendingAltar(state)) {
     const altarId = state.pendingAltarId!.trim();
     const pendingAltar = (Array.isArray(state.dungeon?.altars) ? state.dungeon.altars : []).find(
@@ -3446,7 +3910,7 @@ export function decideExploreAction(
     };
   }
 
-  // 2d. Pending elite trial modal (default 11-mode `eliteTrialMode: true` + matching unresolved node)
+  // 4. Pending elite trial modal (default 11-mode `eliteTrialMode: true` + matching unresolved node)
   if (hasActivePendingEliteTrial(state)) {
     const trialId = state.pendingEliteTrialId!.trim();
     const pendingTrial = (Array.isArray(state.dungeon?.eliteTrials) ? state.dungeon.eliteTrials : []).find(
@@ -3463,6 +3927,41 @@ export function decideExploreAction(
       keys: ['Digit2'],
       simInput: { type: 'choose_elite_trial', choice: 'leave' },
       reason: `elite_trial_leave_${pendingTrial?.kind ?? 'unknown'}`,
+    };
+  }
+
+  // 5. Pending treasure vault modal (`?vault=1` / `vaultMode: true` + matching unopened node)
+  if (hasActivePendingVault(state)) {
+    const health = getPartyHealthSummary(state);
+    const floorHostility = state.floorHostility ?? 0;
+    if (health.faintedCount === 0 && health.avgHpRatio >= 0.65 && floorHostility < 40) {
+      return {
+        keys: ['Digit1'],
+        simInput: { type: 'choose_vault', choice: 'plunder' },
+        reason: 'vault_plunder',
+      };
+    }
+    return {
+      keys: ['Digit2'],
+      simInput: { type: 'choose_vault', choice: 'skim' },
+      reason: 'vault_skim',
+    };
+  }
+
+  // 6. Pending sanctuary rest modal (`sanctuaryMode: true` + matching unused node)
+  if (hasActivePendingSanctuary(state)) {
+    const health = getPartyHealthSummary(state);
+    if (health.faintedCount > 0 || health.avgHpRatio < 0.78) {
+      return {
+        keys: ['Digit1'],
+        simInput: { type: 'choose_sanctuary', choice: 'kindle' },
+        reason: 'sanctuary_kindle',
+      };
+    }
+    return {
+      keys: ['Digit2'],
+      simInput: { type: 'choose_sanctuary', choice: 'meditate' },
+      reason: 'sanctuary_meditate',
     };
   }
 
@@ -3704,9 +4203,14 @@ export function decideExploreAction(
     }
   }
 
-  // 5. Sanctuary when hurt or fainted (strictly gated on `sanctuaryMode === true`)
+  const finalFloorVictoryUnlocked = dungeon.stairsUnlocked && state.floor === state.maxFloors;
+
+  // 5. Sanctuary when hurt or fainted (strictly gated on `sanctuaryMode === true`;
+  //    skipped after final-floor boss victory so post-dispersal bot walks straight to exit stairs)
   const unusedSanctuaries =
-    state.sanctuaryMode === true && Array.isArray(dungeon.sanctuaries)
+    !finalFloorVictoryUnlocked &&
+    state.sanctuaryMode === true &&
+    Array.isArray(dungeon.sanctuaries)
       ? dungeon.sanctuaries.filter((s) => s != null && !s.used && hasValidPoint(s.pos))
       : [];
   if (unusedSanctuaries.length > 0 && (health.faintedCount > 0 || health.avgHpRatio < 0.75)) {
@@ -3725,7 +4229,7 @@ export function decideExploreAction(
     }
   }
 
-  // 6. Unclaimed shrines (high value relics)
+  // 6. Unclaimed shrines (high value relics; skipped once final-floor exit stairs are unlocked)
   const cautiousOnFloor1 =
     state.floor === 1 &&
     unresolvedEncounters.some((e) => e.tier === 'elite') &&
@@ -3734,9 +4238,11 @@ export function decideExploreAction(
       (state.floorHostility ?? 0) >= 5 ||
       (state.stats?.encountersAvoided ?? 0) > 0 ||
       safeRelics.some((r) => r != null && r.id === 'relic_night_lantern'));
-  const unclaimedShrines = (Array.isArray(dungeon.shrines) ? dungeon.shrines : []).filter(
-    (s) => s != null && !s.claimed && hasValidPoint(s.pos),
-  );
+  const unclaimedShrines = !finalFloorVictoryUnlocked
+    ? (Array.isArray(dungeon.shrines) ? dungeon.shrines : []).filter(
+        (s) => s != null && !s.claimed && hasValidPoint(s.pos),
+      )
+    : [];
   if (unclaimedShrines.length > 0) {
     const onShrine = unclaimedShrines.some((s) => s.pos.x === pos.x && s.pos.y === pos.y);
     if (onShrine) {
@@ -3755,8 +4261,9 @@ export function decideExploreAction(
     }
   }
 
-  // 6b. Unopened treasure vaults when vaultMode is active (respecting F1 elite caution)
-  if (state.vaultMode === true) {
+  // 6b. Unopened treasure vaults when vaultMode is active (respecting F1 elite caution;
+  //     skipped once final-floor exit stairs are unlocked)
+  if (!finalFloorVictoryUnlocked && state.vaultMode === true) {
     const unopenedVaults = (Array.isArray(dungeon.vaults) ? dungeon.vaults : []).filter(
       (v) => v != null && !v.opened && hasValidPoint(v.pos),
     );
@@ -3781,10 +4288,7 @@ export function decideExploreAction(
 
   // 6b2. Secret Rooms (`?secretRoom=1` / `secretRoomMode: true`): free relics/heals/hostility relief;
   // claim revealed rooms first, otherwise approach an adjacent walkable tile and bump the cracked wall.
-  if (
-    state.secretRoomMode === true &&
-    !(dungeon.stairsUnlocked && state.floor === state.maxFloors)
-  ) {
+  if (state.secretRoomMode === true && !finalFloorVictoryUnlocked) {
     const unclaimedSecrets = (Array.isArray(dungeon.secretRooms) ? dungeon.secretRooms : []).filter(
       (sr) => sr != null && !sr.claimed,
     );
@@ -3904,7 +4408,7 @@ export function decideExploreAction(
   }
 
   // 6c. Unused blood-pact altars when altarMode is active (seek/interact ONLY when acceptable -> ZERO leave loop)
-  if (state.altarMode === true) {
+  if (!finalFloorVictoryUnlocked && state.altarMode === true) {
     const acceptableAltars = (Array.isArray(dungeon.altars) ? dungeon.altars : []).filter(
       (a) => a != null && !a.used && hasValidPoint(a.pos) && shouldAcceptBloodPactAltar(state, a),
     );
@@ -3928,7 +4432,7 @@ export function decideExploreAction(
   }
 
   // 6d. Unresolved Elite Trials when eliteTrialMode is active (seek/interact ONLY when acceptable -> ZERO leave loop)
-  if (state.eliteTrialMode === true) {
+  if (!finalFloorVictoryUnlocked && state.eliteTrialMode === true) {
     const acceptableTrials = (Array.isArray(dungeon.eliteTrials) ? dungeon.eliteTrials : []).filter(
       (t) => t != null && !t.resolved && hasValidPoint(t.pos) && shouldAcceptEliteTrial(state, t),
     );
@@ -3966,9 +4470,17 @@ export function decideExploreAction(
   // 8. Guarantee at least 1 battle on Floor 1 (so Floor 1 telemetry always includes real combat & battle entry)
   if (needFloor1Battle) {
     const commons = unresolvedEncounters.filter((e) => e.tier === 'common');
-    const encTargets = new Set(
-      (commons.length > 0 ? commons : unresolvedEncounters).map((e) => pointKey(e.pos)),
-    );
+    const engageableCommons = commons.filter((e) => getActiveDisengageGraceSteps(e) < 2);
+    const engageableAny = unresolvedEncounters.filter((e) => getActiveDisengageGraceSteps(e) < 2);
+    const chosenTargets =
+      engageableCommons.length > 0
+        ? engageableCommons
+        : engageableAny.length > 0
+          ? engageableAny
+          : commons.length > 0
+            ? commons
+            : unresolvedEncounters;
+    const encTargets = new Set(chosenTargets.map((e) => pointKey(e.pos)));
     const path = bfsPath(dungeon, pos, encTargets, false);
     if (path !== null && path.length > 0) {
       return moveStepFromPath(path, 'seek_floor1_encounter');
@@ -3984,7 +4496,9 @@ export function decideExploreAction(
     battlesOnFloor < 2 &&
     unresolvedEncounters.length > 0
   ) {
-    const commons = unresolvedEncounters.filter((e) => e.tier === 'common');
+    const commons = unresolvedEncounters.filter(
+      (e) => e.tier === 'common' && getActiveDisengageGraceSteps(e) < 2,
+    );
     const encTargets = new Set(commons.map((e) => pointKey(e.pos)));
     const avoidTrapsForOptional = state.trapMode === true;
     const path =
@@ -4241,7 +4755,10 @@ export function verifyDomMatchesShadow(
   }
 
   const safeShadowRelics = Array.isArray(shadow.relics)
-    ? shadow.relics.filter((r): r is RelicInstance => r != null)
+    ? shadow.relics.filter(
+        (r): r is RelicInstance =>
+          typeof r === 'object' && r !== null && !Array.isArray(r) && typeof r.id === 'string',
+      )
     : [];
   if (dom.relicCount !== safeShadowRelics.length) {
     errors.push(
@@ -4283,44 +4800,50 @@ export function verifyDomMatchesShadow(
     }
   }
 
-  // Party slots: species name (against CONTENT_PACK.species), HP & active index
+  // Party slots: species name (against CONTENT_PACK.species), HP & active index.
+  // Align with `src/ui/liveAdapter.ts:projectRunStateToViewModel`: skip null/non-object entries,
+  // compact valid members onto contiguous DOM slots `0..compactMembers.length-1`, and compare each
+  // member's original `rawIndex` against `shadow.party.activeIndex` to verify `isActive`.
   const shadowMembers = Array.isArray(shadow.party?.members) ? shadow.party.members : [];
   const domPartySlots = Array.isArray(dom.partySlots) ? dom.partySlots : [];
-  for (let i = 0; i < shadowMembers.length; i += 1) {
-    const member = shadowMembers[i];
-    const domSlot = domPartySlots[i];
-    if (member == null) {
-      if (domSlot != null && !domSlot.empty) {
-        errors.push(`${prefix}party slot ${i} unexpectedly occupied in DOM ("${domSlot.name}") for empty shadow slot`);
-      }
-      continue;
+  const activePartyIndex =
+    typeof shadow.party?.activeIndex === 'number' ? shadow.party.activeIndex : -1;
+  const compactMembers: Array<{ readonly member: CreatureInstance; readonly rawIndex: number }> = [];
+  for (let rawIndex = 0; rawIndex < shadowMembers.length; rawIndex += 1) {
+    const member = shadowMembers[rawIndex];
+    if (typeof member === 'object' && member !== null && !Array.isArray(member)) {
+      compactMembers.push({ member, rawIndex });
     }
+  }
+  for (let compactIdx = 0; compactIdx < compactMembers.length; compactIdx += 1) {
+    const { member, rawIndex } = compactMembers[compactIdx]!;
+    const domSlot = domPartySlots[compactIdx];
     if (domSlot == null || domSlot.empty) {
-      errors.push(`${prefix}party slot ${i} missing/empty in DOM (shadow species=${member.speciesId})`);
+      errors.push(`${prefix}party slot ${compactIdx} missing/empty in DOM (shadow species=${member.speciesId})`);
       continue;
     }
     const expectedName = SPECIES_NAME_BY_ID.get(member.speciesId);
     if (expectedName !== undefined && domSlot.name !== expectedName) {
       errors.push(
-        `${prefix}party slot ${i} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
+        `${prefix}party slot ${compactIdx} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
       );
     }
     if (domSlot.hp !== member.hp || domSlot.maxHp !== member.maxHp) {
       errors.push(
-        `${prefix}party slot ${i} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
+        `${prefix}party slot ${compactIdx} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
       );
     }
-    const expectedActive = i === shadow.party?.activeIndex;
+    const expectedActive = rawIndex === activePartyIndex;
     if (domSlot.active !== expectedActive) {
       errors.push(
-        `${prefix}party slot ${i} active flag mismatch: DOM=${String(domSlot.active)} vs shadow=${String(expectedActive)}`,
+        `${prefix}party slot ${compactIdx} active flag mismatch: DOM=${String(domSlot.active)} vs shadow=${String(expectedActive)}`,
       );
     }
   }
-  for (let i = shadowMembers.length; i < domPartySlots.length; i += 1) {
-    const extraSlot = domPartySlots[i];
+  for (let compactIdx = compactMembers.length; compactIdx < domPartySlots.length; compactIdx += 1) {
+    const extraSlot = domPartySlots[compactIdx];
     if (extraSlot != null && !extraSlot.empty) {
-      errors.push(`${prefix}party slot ${i} expected empty in DOM, got "${extraSlot.name}"`);
+      errors.push(`${prefix}party slot ${compactIdx} expected empty in DOM, got "${extraSlot.name}"`);
     }
   }
 
@@ -4381,17 +4904,11 @@ export function verifyDomMatchesShadow(
           : undefined;
       const selectedLivingEnemy =
         selectedCandidate != null && selectedCandidate.hp > 0 ? selectedCandidate : null;
-      const defaultPactTarget =
-        (battle.pactTargetUid != null
-          ? shadowEnemies.find((e) => e != null && e.uid === battle.pactTargetUid && e.hp > 0)
-          : undefined) ??
-        shadowEnemies.find((e) => e != null && e.hp > 0) ??
-        shadowEnemies.find((e) => e != null) ??
-        null;
+      const defaultPactTarget = resolveDefaultPactTarget(battle);
       const rawPactTarget = selectedLivingEnemy ?? defaultPactTarget;
       const rawPactTargetIdx =
         rawPactTarget !== null
-          ? shadowEnemies.findIndex((e) => e != null && e.uid === rawPactTarget.uid)
+          ? shadowEnemies.findIndex((e) => isSameEnemy(e, rawPactTarget))
           : -1;
 
       if (rawPactTarget !== null && rawPactTargetIdx >= 0) {
@@ -4493,13 +5010,15 @@ export function verifyDomMatchesShadow(
     if (dom.shrineOpen !== expectShrine) {
       errors.push(`${prefix}shrine modal mismatch: DOM=${String(dom.shrineOpen)} vs shadow=${String(expectShrine)}`);
     }
-    const expectSanctuary = hasActivePendingSanctuary(shadow);
+    // `ExploreScene.refreshViewModel` & `syncEliteTrialOverlay` (`eaf0eb8c`) suppress all 4 lower
+    // explore modals while a reward/shrine offer is active so `choose_reward` drains cleanly first.
+    const expectSanctuary = !expectShrine && hasActivePendingSanctuary(shadow);
     if (dom.sanctuaryOpen !== expectSanctuary) {
       errors.push(
         `${prefix}sanctuary modal mismatch: DOM=${String(dom.sanctuaryOpen)} vs shadow=${String(expectSanctuary)}`,
       );
     }
-    const expectVault = hasActivePendingVault(shadow);
+    const expectVault = !expectShrine && hasActivePendingVault(shadow);
     if (Boolean(dom.vaultOpen) !== expectVault) {
       errors.push(
         `${prefix}vault modal mismatch: DOM=${String(Boolean(dom.vaultOpen))} vs shadow=${String(expectVault)}`,
@@ -4509,7 +5028,7 @@ export function verifyDomMatchesShadow(
         `${prefix}vault option count mismatch: DOM=${String(dom.vaultOptionCount)} vs expected 2`,
       );
     }
-    const expectAltar = hasActivePendingAltar(shadow);
+    const expectAltar = !expectShrine && hasActivePendingAltar(shadow);
     if (Boolean(dom.altarOpen) !== expectAltar) {
       errors.push(
         `${prefix}altar modal mismatch: DOM=${String(Boolean(dom.altarOpen))} vs shadow=${String(expectAltar)}`,
@@ -4519,7 +5038,7 @@ export function verifyDomMatchesShadow(
         `${prefix}altar option count mismatch: DOM=${String(dom.altarOptionCount)} vs expected 2`,
       );
     }
-    const expectEliteTrial = hasActivePendingEliteTrial(shadow);
+    const expectEliteTrial = !expectShrine && hasActivePendingEliteTrial(shadow);
     if (Boolean(dom.eliteTrialOpen) !== expectEliteTrial) {
       errors.push(
         `${prefix}elite trial modal mismatch: DOM=${String(Boolean(dom.eliteTrialOpen))} vs shadow=${String(expectEliteTrial)}`,

@@ -546,12 +546,17 @@ describe('R53 Live Playtest Regression — Failed [Shift+P] + Same-Tick EOT Kill
       lastEvents: r53Events,
     };
 
-    // Confirm raw liveAdapter output exhibits the exact live playtest leak
+    // With [R90-Play-2], raw liveAdapter already prioritizes pact_resolved over trailing shield_broken,
+    // and resolveExploreLatestEventLine cleanly sanitizes both the raw whisper and any stale '#164 护盾碎裂！破绽大开'
     const rawVm = projectRunStateToViewModel(r53State, { content: CONTENT_PACK });
-    expect(rawVm.latestEventLine).toBe('#164 护盾碎裂！破绽大开');
+    expect(rawVm.latestEventLine ?? '').toContain('结契未果');
+    expect(rawVm.latestEventLine ?? '').not.toContain('护盾碎裂');
 
     const resolved = resolveExploreLatestEventLine(r53State, rawVm.latestEventLine) ?? '';
     expect(resolved).toBe('#164 结契未果（23%）· 胜出脱战 · 休整回复 +20 气血');
+    expect(resolveExploreLatestEventLine(r53State, '#164 护盾碎裂！破绽大开')).toBe(
+      '#164 结契未果（23%）· 胜出脱战 · 休整回复 +20 气血',
+    );
     expect(resolved).not.toContain('护盾碎裂');
     expect(resolved).not.toContain('破绽大开');
     expect(resolved).not.toContain('Shift+P');
@@ -603,15 +608,24 @@ describe('R53 Live Playtest Regression — Failed [Shift+P] + Same-Tick EOT Kill
       ],
     };
     const rawMultiVm = projectRunStateToViewModel(multiEnemyPactWinState, { content: CONTENT_PACK });
-    expect(rawMultiVm.latestEventLine).toBe('#166 护盾碎裂！破绽大开');
+    expect(rawMultiVm.latestEventLine ?? '').toContain('#166 结契成功！瓦印兽');
+    expect(rawMultiVm.latestEventLine ?? '').toContain('52%');
+    expect(rawMultiVm.latestEventLine ?? '').not.toContain('护盾碎裂');
     const resolvedMulti =
       resolveExploreLatestEventLine(multiEnemyPactWinState, rawMultiVm.latestEventLine) ?? '';
     expect(resolvedMulti).toContain('#166 结契成功！瓦印兽');
     expect(resolvedMulti).toContain('52%');
-    expect(resolvedMulti).toContain('胜出脱战 · 休整回复 +12 气血');
     expect(resolvedMulti).not.toContain('护盾碎裂');
     expect(resolvedMulti).not.toContain('破绽大开');
     expect(findForbiddenTerm(resolvedMulti)).toBeNull();
+    const resolvedMultiFromStale =
+      resolveExploreLatestEventLine(multiEnemyPactWinState, '#166 护盾碎裂！破绽大开') ?? '';
+    expect(resolvedMultiFromStale).toContain('#166 结契成功！瓦印兽');
+    expect(resolvedMultiFromStale).toContain('52%');
+    expect(resolvedMultiFromStale).toContain('胜出脱战 · 休整回复 +12 气血');
+    expect(resolvedMultiFromStale).not.toContain('护盾碎裂');
+    expect(resolvedMultiFromStale).not.toContain('破绽大开');
+    expect(findForbiddenTerm(resolvedMultiFromStale)).toBeNull();
 
     // 4. Positive controls: clean pact success, boss defeat after failed pact, pending explore offer, and stale non-transition explore
     const cleanPactWinState: RunState = {
@@ -780,9 +794,10 @@ describe('R53 Live Playtest Regression — Failed [Shift+P] + Same-Tick EOT Kill
       expect(scene.runState?.phase).toBe('explore');
       expect(scene.runState?.battle).toBeNull();
 
-      // Verify raw projection really hit the nameless `#tick 护盾碎裂！破绽大开` path
+      // With [R90-Play-2], raw projection already prioritizes pact_resolved over trailing shield_broken
       const rawSnapshot = projectRunStateToViewModel(scene.runState!, { content: CONTENT_PACK });
-      expect(rawSnapshot.latestEventLine).toMatch(/^#\d+\s+护盾碎裂！破绽大开$/);
+      expect(rawSnapshot.latestEventLine ?? '').toContain('结契未果');
+      expect(rawSnapshot.latestEventLine ?? '').not.toContain('护盾碎裂');
 
       // Verify ExploreScene sanitized whisper reports failed pact + battle victory cleanly
       const sceneWhisper = scene.currentVm.latestEventLine ?? '';

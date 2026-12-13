@@ -4,7 +4,7 @@
  *
  * Strictly presentation-only:
  * - Consumes immutable `MetaChronicleSummary` snapshots; zero game logic, zero RNG, zero direct storage writes.
- * - Renders 4 compact sections fitting 1280×720 (`max-width: 860px`, `max-height: calc(100vh - 34px)`):
+ * - Renders 4 compact sections fitting 1280×720 (`max-width: 860px`, `max-height: calc(100% - 34px)`):
  *   1. Header (`❖ 夜行档案 · 跨局记录` / `夜行志与跨设备备份` / `[Esc] 关闭`)
  *   2. Overview Strip (4 metric tiles with strictly integer `Math.floor(winRateBp / 100)`%)
  *   3. Difficulty Mastery (3 equal cards: `常规夜行` / `灰烬深夜` / `渊夜试炼`)
@@ -25,6 +25,7 @@ import {
   type MetaChronicleSummary,
   type RunChronicleEntry,
 } from '../save/chronicle';
+import { isVisibleConnectedEditable } from './dialogLayering';
 
 export type ChronicleImportCallbackResult =
   | { readonly ok: true; readonly mode: MetaBackupImportMode }
@@ -54,9 +55,126 @@ export interface ChronicleModalController {
   destroy(): void;
 }
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = Object.freeze({ preventScroll: true });
+
 interface FocusableLike {
-  focus?: () => void;
+  focus?: (options?: FocusOptions) => void;
   readonly isConnected?: boolean;
+}
+
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
+    return false;
+  }
+  try {
+    if (value === document.body) {
+      return true;
+    }
+  } catch {
+    // Ignore restricted/throwing document.body getter and continue checking documentElement.
+  }
+  try {
+    return value === document.documentElement;
+  } catch {
+    return false;
+  }
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  try {
+    if (typeof root.contains === 'function') {
+      return root.contains(target as Node);
+    }
+  } catch {
+    // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
+  }
+  const visited = new Set<unknown>();
+  let cur: unknown;
+  try {
+    cur = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  } catch {
+    return false;
+  }
+  let depth = 0;
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    if (visited.has(cur)) {
+      break;
+    }
+    visited.add(cur);
+    try {
+      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    } catch {
+      return false;
+    }
+    depth += 1;
+  }
+  return false;
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined) {
+    return false;
+  }
+  try {
+    if (typeof target.focus !== 'function') {
+      return false;
+    }
+    if (target.isConnected === false) {
+      return false;
+    }
+    if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function clearElementChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  const list = (el as { readonly children?: ArrayLike<Element> | null }).children;
+  if (list == null || typeof list.length !== 'number') {
+    return;
+  }
+  while (list.length > 0) {
+    const prevLen = list.length;
+    const child = list[prevLen - 1];
+    if (!child) {
+      break;
+    }
+    if (typeof child.remove === 'function') {
+      child.remove();
+    }
+    if (list.length >= prevLen && typeof el.removeChild === 'function') {
+      el.removeChild(child);
+    }
+    if (list.length >= prevLen) {
+      break;
+    }
+  }
 }
 
 type BackupStatusTone = 'idle' | 'ok' | 'error';
@@ -72,17 +190,41 @@ const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
 const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
 const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
+const BACKUP_STATUS_IDLE =
+  '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。';
 
 let nextChronicleTitleId = 1;
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  if (typeof value !== 'object' || value === null) {
+  if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
+  try {
+    return typeof (value as FocusableLike).focus === 'function';
+  } catch {
+    return false;
   }
-  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function setDatasetValue(el: HTMLElement, key: string, value: string): void {
+  let wroteDataset = false;
+  try {
+    const ds = (el as { readonly dataset?: Record<string, string | undefined> | null }).dataset;
+    if (ds != null && typeof ds === 'object') {
+      ds[key] = value;
+      wroteDataset = true;
+    }
+  } catch {
+    wroteDataset = false;
+  }
+  if (!wroteDataset) {
+    const attrName = `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
+    try {
+      el.setAttribute?.(attrName, value);
+    } catch {
+      // Ignore restricted DOM setAttribute errors.
+    }
+  }
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -100,6 +242,31 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+function setClassFlag(el: HTMLElement, token: string, enabled: boolean): void {
+  const list = (el as { readonly classList?: DOMTokenList }).classList;
+  if (list && typeof list.toggle === 'function') {
+    list.toggle(token, enabled);
+    return;
+  }
+  const tokens = (typeof el.className === 'string' ? el.className : '')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (enabled) {
+    if (!tokens.includes(token)) {
+      tokens.push(token);
+      el.className = tokens.join(' ');
+    }
+  } else if (tokens.includes(token)) {
+    el.className = tokens.filter((t) => t !== token).join(' ');
+  }
+}
+
+function removeAttributeSafe(el: HTMLElement, name: string): void {
+  if (typeof el.removeAttribute === 'function') {
+    el.removeAttribute(name);
+  }
+}
+
 function safeNonNegInt(value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
     return 0;
@@ -114,8 +281,15 @@ function winRateBpToPct(winRateBp: number): number {
   return Math.min(100, Math.floor(Math.floor(winRateBp) / 100));
 }
 
-function formatTurnsLabel(turns: number | null): string {
-  if (turns === null || !Number.isFinite(turns) || turns < 0) {
+function fastestTurnsSig(turns: number | null | undefined): string {
+  if (turns === null || turns === undefined || !Number.isFinite(turns) || turns < 0) {
+    return 'none';
+  }
+  return String(Math.floor(turns));
+}
+
+function formatTurnsLabel(turns: number | null | undefined): string {
+  if (turns === null || turns === undefined || !Number.isFinite(turns) || turns < 0) {
     return '尚无通关';
   }
   return `${Math.floor(turns)} 回合`;
@@ -247,7 +421,7 @@ function buildChronicleSignature(
     String(safeNonNegInt(summary.bestFloor)),
     String(safeNonNegInt(summary.bestWinStreak)),
     String(safeNonNegInt(summary.currentBestStreak)),
-    summary.fastestVictoryTurns === null ? '' : String(safeNonNegInt(summary.fastestVictoryTurns)),
+    fastestTurnsSig(summary.fastestVictoryTurns),
     String(safeNonNegInt(summary.clearedDifficultyCount)),
     String(safeNonNegInt(summary.totalDifficultyCount)),
   ];
@@ -259,7 +433,7 @@ function buildChronicleSignature(
       `${SIG_GROUP}${diff}${SIG_RECORD}${item.unlocked ? '1' : '0'}${SIG_RECORD}${item.cleared ? '1' : '0'}` +
         `${SIG_RECORD}${safeNonNegInt(item.runs)}${SIG_RECORD}${safeNonNegInt(item.victories)}` +
         `${SIG_RECORD}${winRateBpToPct(item.winRateBp)}${SIG_RECORD}${safeNonNegInt(item.bestStreak)}` +
-        `${SIG_RECORD}${item.fastestVictoryTurns === null ? '' : safeNonNegInt(item.fastestVictoryTurns)}`,
+        `${SIG_RECORD}${fastestTurnsSig(item.fastestVictoryTurns)}`,
     );
   }
 
@@ -290,18 +464,6 @@ function buildChronicleSignature(
   return parts.join(SIG_FIELD);
 }
 
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (target === null || typeof target !== 'object') {
-    return false;
-  }
-  const el = target as { readonly tagName?: string; readonly isContentEditable?: boolean };
-  if (el.isContentEditable === true) {
-    return true;
-  }
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-}
-
 export function mountChronicleModal(
   container: HTMLElement,
   callbacks: ChronicleModalCallbacks,
@@ -317,12 +479,399 @@ export function mountChronicleModal(
   let backupAsyncSeq = 0;
   let currentBackupStatusTone: BackupStatusTone = 'idle';
 
-  const restoreFocus = (): void => {
+  const MAX_DIALOG_SCAN = 256;
+
+  const getActiveElementSafe = (): unknown => {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    try {
+      return document.activeElement ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
+    if (typeof window === 'undefined' || window === null || typeof window.getComputedStyle !== 'function') {
+      return null;
+    }
+    try {
+      return window.getComputedStyle(el as Element) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const isNonElementNode = (node: unknown): boolean => {
+    if (typeof node !== 'object' || node === null) {
+      return true;
+    }
+    if (typeof document !== 'undefined' && node === document) {
+      return true;
+    }
+    try {
+      const candidate = node as { readonly nodeType?: unknown };
+      return typeof candidate.nodeType === 'number' && candidate.nodeType !== 1;
+    } catch {
+      return false;
+    }
+  };
+
+  const getNextParent = (node: unknown): unknown => {
+    if (typeof node !== 'object' || node === null) {
+      return null;
+    }
+    const candidate = node as {
+      readonly parentElement?: unknown;
+      readonly parentNode?: unknown;
+    };
+    try {
+      if (candidate.parentElement !== undefined) {
+        return candidate.parentElement;
+      }
+    } catch {
+      // Fall back to parentNode when parentElement getter throws on restricted stubs.
+    }
+    try {
+      return candidate.parentNode ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const getInlineStyleSafe = (el: unknown): unknown => {
+    if (typeof el !== 'object' || el === null) {
+      return null;
+    }
+    try {
+      return (el as { readonly style?: unknown }).style ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const readStylePropSafe = (
+    style: unknown,
+    prop: 'display' | 'visibility' | 'zIndex' | 'position',
+  ): unknown => {
+    if (typeof style !== 'object' || style === null) {
+      return undefined;
+    }
+    try {
+      return (style as Readonly<Record<string, unknown>>)[prop];
+    } catch {
+      return undefined;
+    }
+  };
+
+  const isFlexOrGridDisplay = (value: unknown): boolean => {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return normalized.includes('flex') || normalized.includes('grid');
+  };
+
+  const isCssWideKeyword = (value: string): boolean =>
+    value === 'inherit' ||
+    value === 'initial' ||
+    value === 'unset' ||
+    value === 'revert' ||
+    value === 'revert-layer';
+
+  const isStaticPositionIgnoringZIndex = (
+    el: unknown,
+    inlineStyle: unknown,
+    computedStyle: CSSStyleDeclaration | null | undefined,
+  ): boolean => {
+    const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
+    const inlinePos =
+      typeof inlinePosRaw === 'string' ? inlinePosRaw.trim().toLowerCase() : '';
+    let isStatic = false;
+    if (inlinePos === 'static') {
+      isStatic = true;
+    } else if (inlinePos === '' || isCssWideKeyword(inlinePos)) {
+      const resolvedComputed =
+        computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
+      const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
+      const computedPos =
+        typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
+      isStatic = computedPos === 'static';
+    }
+    if (!isStatic) {
+      return false;
+    }
+    const parent = getNextParent(el);
+    if (isNonElementNode(parent)) {
+      return true;
+    }
+    const parentInlineRaw = readStylePropSafe(getInlineStyleSafe(parent), 'display');
+    const parentInline =
+      typeof parentInlineRaw === 'string' ? parentInlineRaw.trim().toLowerCase() : '';
+    if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
+      return !isFlexOrGridDisplay(parentInline);
+    }
+    const parentComputed = getComputedStyleSafe(parent);
+    return !isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'));
+  };
+
+  const isHiddenStyleValues = (style: unknown): boolean => {
+    const displayRaw = readStylePropSafe(style, 'display');
+    if (typeof displayRaw === 'string' && displayRaw.trim().toLowerCase() === 'none') {
+      return true;
+    }
+    const visibilityRaw = readStylePropSafe(style, 'visibility');
+    if (typeof visibilityRaw === 'string') {
+      const normalized = visibilityRaw.trim().toLowerCase();
+      if (normalized === 'hidden' || normalized === 'collapse') {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const isNodeDetached = (el: unknown): boolean => {
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected !== false) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const seen = new Set<unknown>();
+    let cur: unknown = getNextParent(el);
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      if (typeof document !== 'undefined' && cur === document) {
+        return false;
+      }
+      try {
+        if ((cur as { readonly nodeType?: unknown }).nodeType === 9) {
+          return false;
+        }
+        if ((cur as { readonly isConnected?: unknown }).isConnected === true) {
+          return false;
+        }
+      } catch {
+        // Ignore throwing getters on restricted stubs.
+      }
+      cur = getNextParent(cur);
+      depth += 1;
+    }
+    return true;
+  };
+
+  const isElementVisible = (el: unknown): boolean => {
+    try {
+      if (isNonElementNode(el) || isNodeDetached(el)) {
+        return false;
+      }
+      const start = el as {
+        readonly closest?: (selector: string) => unknown;
+      };
+      try {
+        if (typeof start.closest === 'function' && start.closest('[hidden]') != null) {
+          return false;
+        }
+      } catch {
+        // Ignore restricted/proxy DOM closest() errors and continue ancestor walk.
+      }
+      const visitedInline = new Set<unknown>();
+      let cur: unknown = el;
+      let depth = 0;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (isNonElementNode(cur) || visitedInline.has(cur)) {
+          break;
+        }
+        visitedInline.add(cur);
+        depth += 1;
+        const candidate = cur as {
+          readonly hidden?: unknown;
+          readonly getAttribute?: (name: string) => string | null;
+        };
+        try {
+          if (candidate.hidden === true) {
+            return false;
+          }
+        } catch {
+          // Ignore restricted/proxy DOM hidden getter errors.
+        }
+        try {
+          if (typeof candidate.getAttribute === 'function') {
+            if (
+              candidate.getAttribute('aria-hidden') === 'true' ||
+              candidate.getAttribute('hidden') != null
+            ) {
+              return false;
+            }
+          }
+        } catch {
+          // Ignore restricted DOM getAttribute() errors.
+        }
+        if (isHiddenStyleValues(getInlineStyleSafe(cur))) {
+          return false;
+        }
+        cur = getNextParent(cur);
+      }
+      const visitedComputed = new Set<unknown>();
+      cur = el;
+      depth = 0;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (isNonElementNode(cur) || visitedComputed.has(cur)) {
+          break;
+        }
+        visitedComputed.add(cur);
+        depth += 1;
+        const computed = getComputedStyleSafe(cur);
+        if (computed !== null && isHiddenStyleValues(computed)) {
+          return false;
+        }
+        cur = getNextParent(cur);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const parseEffectiveZIndex = (raw: unknown): number | null => {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return raw;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed !== '' && trimmed.toLowerCase() !== 'auto') {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) {
+          return parsed;
+        }
+      }
+    }
+    return null;
+  };
+
+  const getEffectiveZIndex = (el: unknown, stopAt: unknown): number | null => {
+    try {
+      const visited = new Set<unknown>();
+      let cur: unknown = el;
+      let depth = 0;
+      let outermost: number | null = null;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+        if (
+          (stopAt !== null && stopAt !== undefined && cur === stopAt) ||
+          isNonElementNode(cur) ||
+          visited.has(cur)
+        ) {
+          break;
+        }
+        visited.add(cur);
+        depth += 1;
+        const inlineStyle = getInlineStyleSafe(cur);
+        let computed: CSSStyleDeclaration | null | undefined = undefined;
+        let parsed = parseEffectiveZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
+        if (parsed === null) {
+          computed = getComputedStyleSafe(cur);
+          parsed = parseEffectiveZIndex(readStylePropSafe(computed, 'zIndex'));
+        }
+        if (parsed !== null && !isStaticPositionIgnoringZIndex(cur, inlineStyle, computed)) {
+          outermost = parsed;
+        }
+        cur = getNextParent(cur);
+      }
+      return outermost;
+    } catch {
+      return null;
+    }
+  };
+
+  const findLowestCommonAncestor = (a: unknown, b: unknown): unknown => {
+    try {
+      const ancestors = new Set<unknown>();
+      let cur: unknown = a;
+      let depth = 0;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+        if (isNonElementNode(cur) || ancestors.has(cur)) {
+          break;
+        }
+        ancestors.add(cur);
+        depth += 1;
+        cur = getNextParent(cur);
+      }
+      const visitedB = new Set<unknown>();
+      cur = b;
+      depth = 0;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+        if (isNonElementNode(cur) || visitedB.has(cur)) {
+          break;
+        }
+        if (ancestors.has(cur)) {
+          return cur;
+        }
+        visitedB.add(cur);
+        depth += 1;
+        cur = getNextParent(cur);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const captureShouldRestoreFocusBeforeClose = (): boolean => {
+    try {
+      if (typeof document === 'undefined') {
+        return true;
+      }
+      const active: unknown = getActiveElementSafe();
+      return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+    } catch {
+      return false;
+    }
+  };
+
+  const canRestorePreviousFocusBeforeClose = (): boolean => {
+    const target = previouslyFocused;
+    if (target === null) {
+      return false;
+    }
+    try {
+      return (
+        !isDocumentRootElement(target) &&
+        captureShouldRestoreFocusBeforeClose() &&
+        isElementVisible(target)
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const blurIfInsideModal = (): void => {
+    const active = getActiveElementSafe();
+    if (active !== null && isNodeInside(backdrop, active)) {
+      try {
+        (active as { readonly blur?: () => void }).blur?.();
+      } catch {
+        // Ignore restricted/detached DOM blur errors.
+      }
+    }
+  };
+
+  const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
-      target.focus?.();
+    if (shouldRestore && target !== null) {
+      try {
+        focusElementSafely(target);
+      } catch {
+        // Ignore restricted/detached DOM focus errors.
+      }
     }
+    blurIfInsideModal();
   };
 
   // =========================================================================
@@ -349,7 +898,7 @@ export function mountChronicleModal(
 
   const closeBtn = createEl('button', 'nc-btn nc-chronicle-close-btn', '[Esc] 关闭');
   closeBtn.type = 'button';
-  closeBtn.dataset.action = 'close';
+  setDatasetValue(closeBtn, 'action', 'close');
   closeBtn.setAttribute('aria-label', '关闭夜行志与跨设备备份');
 
   header.appendChild(titleGroup);
@@ -404,6 +953,9 @@ export function mountChronicleModal(
   const ledgerCountEl = createEl('span', 'nc-chronicle-section-meta nc-num', '近 0 / 10 局');
   ledgerHead.appendChild(ledgerCountEl);
   const ledgerEl = createEl('div', 'nc-chronicle-ledger');
+  ledgerEl.tabIndex = -1;
+  ledgerEl.setAttribute('role', 'region');
+  ledgerEl.setAttribute('aria-label', '近期夜行记录列表');
   ledgerSection.appendChild(ledgerHead);
   ledgerSection.appendChild(ledgerEl);
   dialog.appendChild(ledgerSection);
@@ -439,7 +991,7 @@ export function mountChronicleModal(
     '生成并复制备份码',
   );
   exportBtn.type = 'button';
-  exportBtn.dataset.action = 'export-backup';
+  setDatasetValue(exportBtn, 'action', 'export-backup');
 
   const importMergeBtn = createEl(
     'button',
@@ -447,15 +999,21 @@ export function mountChronicleModal(
     '合并导入（保留更高进度）',
   );
   importMergeBtn.type = 'button';
-  importMergeBtn.dataset.action = 'import-merge';
+  setDatasetValue(importMergeBtn, 'action', 'import-merge');
 
   const importReplaceBtn = createEl(
     'button',
     'nc-btn nc-chronicle-import-replace-btn',
-    '覆盖导入',
+    '⚠ 覆盖导入',
   );
   importReplaceBtn.type = 'button';
-  importReplaceBtn.dataset.action = 'import-replace';
+  setDatasetValue(importReplaceBtn, 'action', 'import-replace');
+  importReplaceBtn.title = '危险操作：将用备份码完全替换当前本地存档进度（不可撤销）';
+  importReplaceBtn.setAttribute('aria-label', '警告：覆盖导入（将完全替换当前本地存档）');
+  importReplaceBtn.setAttribute(
+    'aria-description',
+    '此操作会用粘贴的备份码完全覆盖当前本地进度，若需保留更高进度请改用合并导入。',
+  );
 
   backupActions.appendChild(exportBtn);
   backupActions.appendChild(importMergeBtn);
@@ -465,7 +1023,7 @@ export function mountChronicleModal(
   const backupStatusEl = createEl(
     'div',
     'nc-chronicle-backup-status nc-chronicle-backup-status--idle',
-    '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+    BACKUP_STATUS_IDLE,
   );
   backupStatusEl.setAttribute('role', 'status');
   backupStatusEl.setAttribute('aria-live', 'polite');
@@ -480,9 +1038,9 @@ export function mountChronicleModal(
   const setBackupStatus = (message: string, tone: BackupStatusTone): void => {
     currentBackupStatusTone = tone;
     backupStatusEl.textContent = message;
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--idle', tone === 'idle');
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--ok', tone === 'ok');
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--error', tone === 'error');
+    setClassFlag(backupStatusEl, 'nc-chronicle-backup-status--idle', tone === 'idle');
+    setClassFlag(backupStatusEl, 'nc-chronicle-backup-status--ok', tone === 'ok');
+    setClassFlag(backupStatusEl, 'nc-chronicle-backup-status--error', tone === 'error');
     backupStatusEl.hidden = currentIsPreview && tone !== 'error';
   };
 
@@ -493,7 +1051,7 @@ export function mountChronicleModal(
     lastBackupControlsPreview = isPreview;
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
-    backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
+    setClassFlag(backupSection, 'nc-chronicle-backup--preview-locked', isPreview);
     backupInput.disabled = isPreview;
     backupInput.readOnly = isPreview;
     if (isPreview) {
@@ -536,7 +1094,7 @@ export function mountChronicleModal(
           typeof maybePromise === 'object' &&
           typeof (maybePromise as PromiseLike<unknown>).then === 'function'
         ) {
-          setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+          setBackupStatus('已生成 NC1 备份码，正在复制至剪贴板…', 'ok');
           (maybePromise as PromiseLike<unknown>).then(
             () => {
               if (!destroyed && openState && seq === backupAsyncSeq) {
@@ -602,12 +1160,12 @@ export function mountChronicleModal(
         ? 'nc-chronicle-diff-card--unlocked'
         : 'nc-chronicle-diff-card--locked';
     const card = createEl('div', `nc-chronicle-diff-card ${stateMod}`);
-    card.dataset.difficulty = item.difficulty;
+    setDatasetValue(card, 'difficulty', item.difficulty);
 
     const head = createEl('div', 'nc-chronicle-diff-head');
     head.appendChild(createEl('span', 'nc-chronicle-diff-name', formatDifficultyLabel(item.difficulty)));
 
-    const statusText = item.cleared ? '✓ 已通关' : item.unlocked ? '已解锁' : '未解锁';
+    const statusText = item.cleared ? '✓ 已通关' : item.unlocked ? '▸ 已解锁' : '⊘ 未解锁';
     const statusMod = item.cleared
       ? 'nc-chronicle-diff-status--cleared'
       : item.unlocked
@@ -660,7 +1218,7 @@ export function mountChronicleModal(
       createEl(
         'span',
         `nc-chronicle-outcome ${isVictory ? 'nc-chronicle-outcome--victory' : 'nc-chronicle-outcome--defeat'}`,
-        isVictory ? '凯旋' : '止步',
+        isVictory ? '◆ 凯旋' : '✕ 止步',
       ),
     );
     top.appendChild(
@@ -720,6 +1278,15 @@ export function mountChronicleModal(
 
     runsTile.valueEl.textContent = `${totalVictories} / ${totalRuns} · ${winRatePct}%`;
     floorTile.valueEl.textContent = `第 ${bestFloor} 层`;
+    if (bestFloor > 0) {
+      floorTile.valueEl.title = '';
+      removeAttributeSafe(floorTile.tile, 'role');
+      removeAttributeSafe(floorTile.tile, 'aria-label');
+    } else {
+      floorTile.valueEl.title = '尚无潜行记录';
+      floorTile.tile.setAttribute('role', 'group');
+      floorTile.tile.setAttribute('aria-label', '最高深入：尚无记录');
+    }
     streakTile.valueEl.textContent = `${bestWinStreak} 连胜`;
     fastestTile.valueEl.textContent = formatTurnsLabel(summary.fastestVictoryTurns);
 
@@ -727,7 +1294,7 @@ export function mountChronicleModal(
     const totalDiffCount = Math.max(DIFFICULTY_IDS.length, safeNonNegInt(summary.totalDifficultyCount));
     diffCountEl.textContent = `${clearedCount}/${totalDiffCount} 已通关`;
 
-    diffGridEl.replaceChildren();
+    clearElementChildren(diffGridEl);
     for (let i = 0; i < DIFFICULTY_IDS.length; i += 1) {
       const diff = DIFFICULTY_IDS[i]!;
       const item = resolveDifficultyItem(summary, diff);
@@ -735,18 +1302,23 @@ export function mountChronicleModal(
     }
 
     const recentRuns = Array.isArray(summary.recentRuns) ? summary.recentRuns : [];
-    ledgerCountEl.textContent = `近 ${recentRuns.length} / 10 局`;
-    ledgerEl.replaceChildren();
-    if (recentRuns.length === 0) {
+    const validRecentRuns: RunChronicleEntry[] = [];
+    for (let i = 0; i < recentRuns.length; i += 1) {
+      const entry = recentRuns[i];
+      if (entry) {
+        validRecentRuns.push(entry);
+      }
+    }
+    ledgerCountEl.textContent = `近 ${validRecentRuns.length} / 10 局`;
+    ledgerEl.tabIndex = validRecentRuns.length > 0 ? 0 : -1;
+    clearElementChildren(ledgerEl);
+    if (validRecentRuns.length === 0) {
       ledgerEl.appendChild(
         createEl('p', 'nc-chronicle-empty', '尚无归档夜行记录，完成一局后将自动刻录。'),
       );
     } else {
-      for (let i = 0; i < recentRuns.length; i += 1) {
-        const entry = recentRuns[i];
-        if (entry) {
-          ledgerEl.appendChild(buildRunRow(entry, speciesNameById));
-        }
+      for (let i = 0; i < validRecentRuns.length; i += 1) {
+        ledgerEl.appendChild(buildRunRow(validRecentRuns[i]!, speciesNameById));
       }
     }
   };
@@ -755,16 +1327,21 @@ export function mountChronicleModal(
   // Keyboard Defense-in-Depth & Focus Trap
   // =========================================================================
   const getModalFocusables = (): readonly HTMLElement[] => {
-    const candidates: readonly (HTMLButtonElement | HTMLTextAreaElement)[] = [
-      closeBtn,
+    const out: HTMLElement[] = [];
+    if (!closeBtn.disabled && !closeBtn.hidden) {
+      out.push(closeBtn);
+    }
+    if (ledgerEl.tabIndex >= 0 && !ledgerEl.hidden) {
+      out.push(ledgerEl);
+    }
+    const backupCandidates: readonly (HTMLButtonElement | HTMLTextAreaElement)[] = [
       backupInput,
       exportBtn,
       importMergeBtn,
       importReplaceBtn,
     ];
-    const out: HTMLElement[] = [];
-    for (let i = 0; i < candidates.length; i += 1) {
-      const el = candidates[i];
+    for (let i = 0; i < backupCandidates.length; i += 1) {
+      const el = backupCandidates[i];
       if (el && !el.disabled && !el.hidden) {
         out.push(el);
       }
@@ -772,59 +1349,216 @@ export function mountChronicleModal(
     return out;
   };
 
-  const hasHigherOpenDialog = (): boolean => {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== dialog) {
-        return true;
-      }
-    }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      let seenSelf = false;
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
-        if (!dlg) {
-          continue;
-        }
-        if (dlg === dialog) {
-          seenSelf = true;
-          continue;
-        }
-        if (!seenSelf) {
-          continue;
-        }
-        const hiddenAncestor = typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
-          return true;
+  function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
+    try {
+      const active = getActiveElementSafe();
+      let activeDialog: HTMLElement | null = null;
+      if (active !== null && typeof active === 'object') {
+        try {
+          const candidate = active as { readonly closest?: (selector: string) => unknown };
+          if (typeof candidate.closest === 'function') {
+            activeDialog =
+              (candidate.closest('[role="dialog"]') as HTMLElement | null | undefined) ?? null;
+          }
+        } catch {
+          activeDialog = null;
         }
       }
+
+      type DialogRelation =
+        | { readonly kind: 'nested'; readonly otherAbove: boolean }
+        | { readonly kind: 'sibling'; readonly selfZ: number; readonly otherZ: number };
+
+      const compareAgainstDialog = (
+        other: unknown,
+        fallbackBoundary: unknown,
+      ): DialogRelation => {
+        const lca = findLowestCommonAncestor(dialog, other);
+        if (lca === other) {
+          const selfRelZ = getEffectiveZIndex(dialog, lca) ?? 0;
+          return { kind: 'nested', otherAbove: selfRelZ < 0 };
+        }
+        if (lca === dialog) {
+          const otherRelZ = getEffectiveZIndex(other, lca) ?? 0;
+          return { kind: 'nested', otherAbove: otherRelZ >= 0 };
+        }
+        const stopBoundary = lca ?? fallbackBoundary;
+        return {
+          kind: 'sibling',
+          selfZ: getEffectiveZIndex(dialog, stopBoundary) ?? 0,
+          otherZ: getEffectiveZIndex(other, stopBoundary) ?? 0,
+        };
+      };
+
+      const scanDialogList = (
+        root: unknown,
+        fallbackBoundary: unknown,
+      ): {
+        readonly foundSelf: boolean;
+        readonly selfIdx: number;
+        readonly activeDialogIdx: number;
+        readonly snapshot: readonly (HTMLElement | undefined)[];
+        readonly boundary: unknown;
+      } | null => {
+        if (root === null || root === undefined || typeof root !== 'object') {
+          return null;
+        }
+        let dialogs: ArrayLike<Element> | null | undefined = null;
+        try {
+          const qsa = (
+            root as { readonly querySelectorAll?: (selector: string) => ArrayLike<Element> }
+          ).querySelectorAll;
+          if (typeof qsa === 'function') {
+            dialogs = qsa.call(root, '[role="dialog"]');
+          }
+        } catch {
+          dialogs = null;
+        }
+        if (dialogs === null || dialogs === undefined) {
+          return null;
+        }
+        let rawLength: unknown = 0;
+        try {
+          rawLength = dialogs.length;
+        } catch {
+          rawLength = 0;
+        }
+        const scanLen =
+          typeof rawLength === 'number' && Number.isFinite(rawLength) && rawLength > 0
+            ? Math.min(Math.floor(rawLength), MAX_DIALOG_SCAN)
+            : 0;
+        let selfIdx = -1;
+        let activeDialogIdx = -1;
+        const snapshot: Array<HTMLElement | undefined> = [];
+        for (let i = 0; i < scanLen; i += 1) {
+          let dlg: HTMLElement | undefined;
+          try {
+            dlg = dialogs[i] as HTMLElement | undefined;
+          } catch {
+            dlg = undefined;
+          }
+          snapshot.push(dlg);
+          if (!dlg) {
+            continue;
+          }
+          if (dlg === dialog) {
+            selfIdx = i;
+          }
+          if (activeDialog !== null && dlg === activeDialog) {
+            activeDialogIdx = i;
+          }
+        }
+        return {
+          foundSelf: selfIdx >= 0,
+          selfIdx,
+          activeDialogIdx,
+          snapshot,
+          boundary: fallbackBoundary,
+        };
+      };
+
+      const docScan =
+        typeof document !== 'undefined' && document !== null
+          ? scanDialogList(document, null)
+          : null;
+      const scan =
+        docScan !== null && docScan.foundSelf
+          ? docScan
+          : scanDialogList(container, container);
+
+      if (scan !== null && scan.foundSelf) {
+        let activeDialogRel: DialogRelation | null = null;
+        for (let i = 0; i < scan.snapshot.length; i += 1) {
+          const dlg = scan.snapshot[i];
+          if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
+            continue;
+          }
+          const rel = compareAgainstDialog(dlg, scan.boundary);
+          if (i === scan.activeDialogIdx) {
+            activeDialogRel = rel;
+          }
+          if (rel.kind === 'nested') {
+            if (rel.otherAbove) {
+              return true;
+            }
+          } else {
+            const selfWinsSameZ = allowSameZEarlierActive && activeDialog === dialog && rel.otherZ > 0;
+            if (
+              rel.otherZ > rel.selfZ ||
+              (rel.otherZ === rel.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+            ) {
+              return true;
+            }
+          }
+        }
+        if (activeDialog !== null && activeDialog !== dialog) {
+          if (scan.activeDialogIdx < 0) {
+            if (isElementVisible(activeDialog)) {
+              const rel = compareAgainstDialog(activeDialog, null);
+              if (rel.kind === 'nested') {
+                return rel.otherAbove;
+              }
+              return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
+            }
+          } else if (allowSameZEarlierActive && activeDialogRel !== null) {
+            if (activeDialogRel.kind === 'nested') {
+              return activeDialogRel.otherAbove;
+            }
+            if (
+              activeDialogRel.otherZ > activeDialogRel.selfZ ||
+              (activeDialogRel.otherZ === activeDialogRel.selfZ && activeDialogRel.otherZ > 0)
+            ) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+      if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+        const rel = compareAgainstDialog(activeDialog, null);
+        if (rel.kind === 'nested') {
+          return rel.otherAbove;
+        }
+        return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
+      }
+      return false;
+    } catch {
+      return false;
     }
-    return false;
-  };
+  }
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.isComposing === true || event.key === 'Process') {
-      return;
-    }
-    if (hasHigherOpenDialog()) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
 
     const code = event.code ?? '';
     const key = event.key ?? '';
+    const isTab = key === 'Tab' || code === 'Tab';
+    const isEscape = key === 'Escape' || code === 'Escape';
+    if (!isTab && !isEscape) {
+      return;
+    }
+    if (hasHigherOpenDialog(true)) {
+      return;
+    }
 
-    if (key === 'Tab' || code === 'Tab') {
+    if (isTab) {
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
-        dialog.focus?.();
+        focusElementSafely(dialog);
         return;
       }
       const first = focusables[0];
@@ -832,38 +1566,52 @@ export function mountChronicleModal(
       if (!first || !last) {
         return;
       }
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = getActiveElementSafe();
       const activeIndex = focusables.indexOf(active as HTMLElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetEl: HTMLElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
-          last.focus?.();
+          focusElementSafely(last);
+          targetEl = last;
+        } else {
+          targetEl = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
-        first.focus?.();
+        focusElementSafely(first);
+        targetEl = first;
+      } else {
+        targetEl = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
+        callbacks.onUiSound?.('focus');
       }
       return;
     }
 
-    if (key === 'Escape' || code === 'Escape') {
-      if (event.ctrlKey || event.metaKey || event.altKey) {
-        return;
-      }
-      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (isEscape) {
+      const active = getActiveElementSafe();
       const insideBackupInput = event.target === backupInput || active === backupInput;
       if (insideBackupInput) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         if (!event.repeat) {
-          backupInput.blur?.();
-          closeBtn.focus?.();
+          try {
+            backupInput.blur?.();
+          } catch {
+            // Ignore restricted DOM blur errors.
+          }
+          focusElementSafely(closeBtn);
         }
         return;
       }
-      if (isEditableEventTarget(event.target) || isEditableEventTarget(active)) {
+      if (
+        isVisibleConnectedEditable(event.target) ||
+        isVisibleConnectedEditable(active)
+      ) {
         return;
       }
       event.preventDefault();
@@ -903,11 +1651,29 @@ export function mountChronicleModal(
   // =========================================================================
   const hideSilently = (): void => {
     const wasOpen = openState;
-    backupAsyncSeq += 1;
-    openState = false;
-    backdrop.hidden = true;
+    if (!wasOpen && backdrop.hidden) {
+      return;
+    }
+    let shouldRestore = false;
+    try {
+      const higherOpen = wasOpen && previouslyFocused !== null && hasHigherOpenDialog(true);
+      shouldRestore =
+        wasOpen && previouslyFocused !== null && !higherOpen && canRestorePreviousFocusBeforeClose();
+    } catch {
+      shouldRestore = false;
+    } finally {
+      backupAsyncSeq += 1;
+      openState = false;
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore restricted DOM hidden setter errors.
+      }
+    }
     if (wasOpen) {
-      restoreFocus();
+      restoreFocus(shouldRestore);
     }
   };
 
@@ -921,28 +1687,36 @@ export function mountChronicleModal(
     currentIsPreview = Boolean(options?.isPreview);
     currentSpeciesNameById = options?.speciesNameById;
 
+    const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
+
     if (!wasOpen) {
       if (typeof document !== 'undefined') {
-        const active: unknown = document.activeElement;
-        previouslyFocused = isFocusableLike(active) ? active : null;
+        const active: unknown = getActiveElementSafe();
+        previouslyFocused =
+          !higherOpenOnEnter &&
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
       }
       backupAsyncSeq += 1;
       backupInput.value = '';
-      setBackupStatus(
-        '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
-        'idle',
-      );
+      setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
       openState = true;
-      backdrop.hidden = false;
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
     } else if (!prevIsPreview && currentIsPreview) {
       backupAsyncSeq += 1;
       backupInput.value = '';
+      setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
     }
 
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
 
-    if (!wasOpen) {
-      closeBtn.focus?.();
+    if (!wasOpen && !higherOpenOnEnter) {
+      focusElementSafely(closeBtn);
     }
   }
 
@@ -950,7 +1724,7 @@ export function mountChronicleModal(
     if (destroyed) {
       return;
     }
-    if (summary === null) {
+    if (summary == null) {
       currentSummary = null;
       lastRenderSignature = null;
       hideSilently();
@@ -964,20 +1738,17 @@ export function mountChronicleModal(
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
     }
-    if (prevIsPreview !== currentIsPreview) {
-      if (openState && !prevIsPreview && currentIsPreview) {
-        backupAsyncSeq += 1;
-        backupInput.value = '';
-      }
-      if (currentBackupStatusTone === 'idle') {
-        setBackupStatus(
-          '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
-          'idle',
-        );
-      }
-    }
     if (!openState) {
       return;
+    }
+    if (prevIsPreview !== currentIsPreview) {
+      if (!prevIsPreview && currentIsPreview) {
+        backupAsyncSeq += 1;
+        backupInput.value = '';
+        setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+      } else if (currentBackupStatusTone === 'idle') {
+        setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+      }
     }
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
   }
@@ -999,27 +1770,90 @@ export function mountChronicleModal(
       return;
     }
     const wasOpen = openState;
-    destroyed = true;
-    openState = false;
-    backupAsyncSeq += 1;
-    currentSummary = null;
-    currentSpeciesNameById = undefined;
-    lastRenderSignature = null;
-    lastBackupControlsPreview = null;
+    let shouldRestore = false;
+    try {
+      const higherOpen = wasOpen && previouslyFocused !== null && hasHigherOpenDialog(true);
+      shouldRestore =
+        wasOpen && previouslyFocused !== null && !higherOpen && canRestorePreviousFocusBeforeClose();
+    } catch {
+      shouldRestore = false;
+    } finally {
+      destroyed = true;
+      openState = false;
+      backupAsyncSeq += 1;
+      currentSummary = null;
+      currentSpeciesNameById = undefined;
+      lastRenderSignature = null;
+      lastBackupControlsPreview = null;
 
-    closeBtn.removeEventListener('click', onCloseBtnClick);
-    backdrop.removeEventListener('click', onBackdropClick);
-    exportBtn.removeEventListener('click', handleExportClick);
-    importMergeBtn.removeEventListener('click', onImportMergeClick);
-    importReplaceBtn.removeEventListener('click', onImportReplaceClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
-      window.removeEventListener('keydown', onWindowKeyDown, true);
-    }
-    diffGridEl.replaceChildren();
-    ledgerEl.replaceChildren();
-    backdrop.remove();
-    if (wasOpen) {
-      restoreFocus();
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore restricted DOM hidden setter errors.
+      }
+
+      const detachClick = (
+        el: { readonly removeEventListener?: (type: string, listener: EventListener) => void },
+        listener: EventListener,
+      ): void => {
+        try {
+          el.removeEventListener?.('click', listener);
+        } catch {
+          // Ensure remaining listeners still detach.
+        }
+      };
+
+      detachClick(closeBtn, onCloseBtnClick);
+      detachClick(backdrop, onBackdropClick as EventListener);
+      detachClick(exportBtn, handleExportClick);
+      detachClick(importMergeBtn, onImportMergeClick);
+      detachClick(importReplaceBtn, onImportReplaceClick);
+
+      try {
+        if (
+          hasWindowListeners &&
+          typeof window !== 'undefined' &&
+          typeof window.removeEventListener === 'function'
+        ) {
+          window.removeEventListener('keydown', onWindowKeyDown, true);
+        }
+      } catch {
+        // Ignore restricted window teardown errors.
+      }
+
+      if (wasOpen) {
+        restoreFocus(shouldRestore);
+      } else {
+        previouslyFocused = null;
+        blurIfInsideModal();
+      }
+
+      try {
+        clearElementChildren(diffGridEl);
+      } catch {
+        // Ignore restricted DOM child teardown errors.
+      }
+      try {
+        clearElementChildren(ledgerEl);
+      } catch {
+        // Ignore restricted DOM child teardown errors.
+      }
+
+      try {
+        if (typeof backdrop.remove === 'function') {
+          backdrop.remove();
+        } else {
+          backdrop.parentNode?.removeChild?.(backdrop);
+        }
+      } catch {
+        try {
+          backdrop.parentNode?.removeChild?.(backdrop);
+        } catch {
+          // Ignore restricted DOM removal errors.
+        }
+      }
     }
   }
 

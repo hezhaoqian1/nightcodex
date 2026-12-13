@@ -231,7 +231,7 @@ describe('R68-A: Boss Interrupt Coaching Clarity (OR vs Mandatory Guard Clear)',
       selectedTargetIndex: 0,
     });
     expect(vm.battle?.bossStage?.charge?.interruptLabel).toBe(
-      '任一打断：清除护卫 或 再施弱触发(已2/2) 或 施加封能',
+      '任一打断：清除护卫 或 蓄力期再施弱即破(已有2层) 或 施加封能',
     );
     const hint = resolveExploreOnboardingHint(state, vm, 0, false, CONTENT_PACK);
     expect(hint).not.toBeNull();

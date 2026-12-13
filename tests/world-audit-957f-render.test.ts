@@ -982,49 +982,56 @@ describe('Audit 957f (#4/#5/#6) + 9e86 (#5) render quality regressions', () => {
     smallPosRim.ctx.stroke();
     expect(smallPosRim.paints).toEqual(baseRim.paints);
 
-    // Unmarked edgeMask < 15 drawCorrodeTideOverlay remains 0-ULP bit-identical to default helper traces.
+    // Marked edgeMask < 15 drawCorrodeTideOverlay remains 0-ULP bit-identical to default helper traces,
+    // while unmarked edgeMask < 15 disables center-seal clipping (unbroken solid doorway rim per [WORLD-AUD-11.2]).
     const theme4 = FLOOR_THEMES[4];
     const floodCenter = [false, false, false, false, true, false, false, false, false];
-    const cells: DungeonRenderCell[] = [
+    const buildSingleDoorwayGrid = (centerMarker: DungeonRenderCell['marker']): DungeonRenderCell[] => [
       { x: 0, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
       { x: 1, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
       { x: 2, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
       { x: 0, y: 1, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, isCorridor: true },
-      { x: 1, y: 1, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, isCorridor: true },
+      { x: 1, y: 1, walkable: true, fog: 'visible', marker: centerMarker, hasLantern: false, isCorridor: true },
       { x: 2, y: 1, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, isCorridor: false },
       { x: 0, y: 2, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
       { x: 1, y: 2, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
       { x: 2, y: 2, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
     ];
-    const ovSpy = createSpyCtx();
-    drawCorrodeTideOverlay(
-      ovSpy.ctx,
-      { phase: 'surge', floodedMask: floodCenter },
-      3,
-      3,
-      cells,
-      0,
-      0,
-      20,
-      theme4,
-      0.25,
-      cells,
-      null,
-    );
-    expect(ovSpy.getSaveDepth()).toBe(0);
-    const ovRim = ovSpy.paints.find(
-      (p) => p.op === 'stroke' && p.style === withAlpha(theme4.palette.accentBright, 0.82),
-    );
-    expect(ovRim).toBeDefined();
-    if (ovRim !== undefined) {
-      const refRim = createSpyCtx();
-      const sHw = Math.max(1.5, 1.85 * (20 / 48)) * 0.5;
-      refRim.ctx.beginPath();
-      traceCorrodeTideSurgeRim(refRim.ctx, 20, 20, 20, 20 * 0.06, 20 * 0.14 + sHw, sHw, 1);
-      refRim.ctx.stroke();
-      expect(extractSegments(ovRim)).toEqual(
-        refRim.paints[0] !== undefined ? extractSegments(refRim.paints[0]) : [],
+    const sHw = Math.max(1.5, 1.85 * (20 / 48)) * 0.5;
+    for (const [centerMarker, expectedClearOv] of [
+      ['relic', undefined],
+      ['none', 0],
+    ] as const) {
+      const cells = buildSingleDoorwayGrid(centerMarker);
+      const ovSpy = createSpyCtx();
+      drawCorrodeTideOverlay(
+        ovSpy.ctx,
+        { phase: 'surge', floodedMask: floodCenter },
+        3,
+        3,
+        cells,
+        0,
+        0,
+        20,
+        theme4,
+        0.25,
+        cells,
+        null,
       );
+      expect(ovSpy.getSaveDepth()).toBe(0);
+      const ovRim = ovSpy.paints.find(
+        (p) => p.op === 'stroke' && p.style === withAlpha(theme4.palette.accentBright, 0.82),
+      );
+      expect(ovRim).toBeDefined();
+      if (ovRim !== undefined) {
+        const refRim = createSpyCtx();
+        refRim.ctx.beginPath();
+        traceCorrodeTideSurgeRim(refRim.ctx, 20, 20, 20, 20 * 0.06, 20 * 0.14 + sHw, sHw, 1, expectedClearOv);
+        refRim.ctx.stroke();
+        expect(extractSegments(ovRim)).toEqual(
+          refRim.paints[0] !== undefined ? extractSegments(refRim.paints[0]) : [],
+        );
+      }
     }
   });
 

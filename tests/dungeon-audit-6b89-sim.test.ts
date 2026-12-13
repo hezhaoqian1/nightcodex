@@ -114,7 +114,44 @@ function isCardinallyAdjacentToRoom(p: Point, room: Room): boolean {
   return false;
 }
 
-function hasFreeNonDoorwayInteriorTile(floor: DungeonFloor, room: Room): boolean {
+function minUnresolvedEncounterDist(floor: DungeonFloor, p: Point): number {
+  let best = Number.MAX_SAFE_INTEGER;
+  for (const enc of floor.encounters) {
+    if (enc.resolved) continue;
+    const d = manhattan(p, enc.pos);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function hasFreeSafeTileInRoom(floor: DungeonFloor, room: Room): boolean {
+  for (let y = room.y; y < room.y + room.height; y += 1) {
+    for (let x = room.x; x < room.x + room.width; x += 1) {
+      if (floor.tiles[y * floor.width + x] !== 'floor') {
+        continue;
+      }
+      const p: Point = { x, y };
+      const occupied =
+        (floor.playerPos.x === x && floor.playerPos.y === y) ||
+        (floor.stairsPos.x === x && floor.stairsPos.y === y) ||
+        floor.encounters.some((e) => !e.resolved && e.pos.x === x && e.pos.y === y) ||
+        floor.shrines.some((s) => s.pos.x === x && s.pos.y === y) ||
+        (floor.sanctuaries ?? []).some((s) => s.pos.x === x && s.pos.y === y) ||
+        (floor.altars ?? []).some((a) => a.pos.x === x && a.pos.y === y) ||
+        (floor.eliteTrials ?? []).some((t) => t.pos.x === x && t.pos.y === y);
+      if (!occupied && minUnresolvedEncounterDist(floor, p) >= 2) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasFreeNonDoorwayInteriorTile(
+  floor: DungeonFloor,
+  room: Room,
+  requireSafeFromEnc = false,
+): boolean {
   for (let y = room.y; y < room.y + room.height; y += 1) {
     for (let x = room.x; x < room.x + room.width; x += 1) {
       if (floor.tiles[y * floor.width + x] !== 'floor') {
@@ -132,7 +169,7 @@ function hasFreeNonDoorwayInteriorTile(floor: DungeonFloor, room: Room): boolean
         (floor.sanctuaries ?? []).some((s) => s.pos.x === x && s.pos.y === y) ||
         (floor.altars ?? []).some((a) => a.pos.x === x && a.pos.y === y) ||
         (floor.eliteTrials ?? []).some((t) => t.pos.x === x && t.pos.y === y);
-      if (!occupied) {
+      if (!occupied && (!requireSafeFromEnc || minUnresolvedEncounterDist(floor, p) >= 2)) {
         return true;
       }
     }
@@ -448,22 +485,25 @@ describe('Audit 6b89 Sim Fixes (Commit 108)', () => {
       ).toBeLessThan(200);
     });
 
-    it('keeps compact 18x14 Vaults off corridor-adjacent doorway tiles whenever an interior tile is free, with 0 unguarded vaults', () => {
+    it('keeps compact 18x14 Vaults off corridor-adjacent doorway tiles whenever an interior tile preserves safeFromEnc, with 0 unguarded vaults', () => {
       const concreteCases: readonly {
         readonly label: string;
         readonly floorIndex: number;
         readonly seed: number;
         readonly targetRooms?: number;
+        readonly expectNonDoorway: boolean;
       }[] = [
-        { label: '18x14 F3 s=200', floorIndex: 3, seed: 200 },
-        { label: '18x14 tr=4 F5 s=32', floorIndex: 5, seed: 32, targetRooms: 4 },
-        { label: '18x14 tr=6 F3 s=20', floorIndex: 3, seed: 20, targetRooms: 6 },
-        { label: '18x14 tr=7 F4 s=25', floorIndex: 4, seed: 25, targetRooms: 7 },
-        { label: '18x14 tr=10 F2 s=13', floorIndex: 2, seed: 13, targetRooms: 10 },
-        { label: '18x14 tr=4 F1 s=58', floorIndex: 1, seed: 58, targetRooms: 4 },
-        { label: '18x14 tr=6 F2 s=97', floorIndex: 2, seed: 97, targetRooms: 6 },
-        { label: '18x14 tr=7 F2 s=71', floorIndex: 2, seed: 71, targetRooms: 7 },
-        { label: '18x14 tr=9 F2 s=78', floorIndex: 2, seed: 78, targetRooms: 9 },
+        // `18x14 F3 s=200` and `18x14 tr=4 F1 s=58` only have safeFromEnc (`manhattan >= 2`) on doorway
+        // tiles (all free interior tiles are face-to-face `manhattan === 1`); safeFromEnc strictly outranks nonDoorway.
+        { label: '18x14 F3 s=200', floorIndex: 3, seed: 200, expectNonDoorway: false },
+        { label: '18x14 tr=4 F5 s=32', floorIndex: 5, seed: 32, targetRooms: 4, expectNonDoorway: true },
+        { label: '18x14 tr=6 F3 s=20', floorIndex: 3, seed: 20, targetRooms: 6, expectNonDoorway: true },
+        { label: '18x14 tr=7 F4 s=25', floorIndex: 4, seed: 25, targetRooms: 7, expectNonDoorway: true },
+        { label: '18x14 tr=10 F2 s=13', floorIndex: 2, seed: 13, targetRooms: 10, expectNonDoorway: true },
+        { label: '18x14 tr=4 F1 s=58', floorIndex: 1, seed: 58, targetRooms: 4, expectNonDoorway: false },
+        { label: '18x14 tr=6 F2 s=97', floorIndex: 2, seed: 97, targetRooms: 6, expectNonDoorway: true },
+        { label: '18x14 tr=7 F2 s=71', floorIndex: 2, seed: 71, targetRooms: 7, expectNonDoorway: true },
+        { label: '18x14 tr=9 F2 s=78', floorIndex: 2, seed: 78, targetRooms: 9, expectNonDoorway: true },
       ];
 
       for (const tc of concreteCases) {
@@ -475,10 +515,17 @@ describe('Audit 6b89 Sim Fixes (Commit 108)', () => {
         for (const vault of floor.vaults ?? []) {
           const room = floor.rooms.find((r) => pointInRoom(vault.pos, r));
           expect(room, `${tc.label} vault room`).toBeDefined();
-          if (room !== undefined && hasFreeNonDoorwayInteriorTile(floor, room)) {
+          const vaultSafe = minUnresolvedEncounterDist(floor, vault.pos) >= 2;
+          if (room !== undefined && hasFreeNonDoorwayInteriorTile(floor, room, vaultSafe)) {
             expect(
               isAdjacentToCorridor(floor, vault.pos),
-              `${tc.label} vault@(${vault.pos.x},${vault.pos.y}) sits on doorway despite free interior tile`,
+              `${tc.label} vault@(${vault.pos.x},${vault.pos.y}) sits on doorway despite safe-preserving free interior tile`,
+            ).toBe(false);
+          }
+          if (tc.expectNonDoorway) {
+            expect(
+              isAdjacentToCorridor(floor, vault.pos),
+              `${tc.label} vault@(${vault.pos.x},${vault.pos.y}) must rescue off doorway`,
             ).toBe(false);
           }
           const inRoom =
@@ -509,10 +556,11 @@ describe('Audit 6b89 Sim Fixes (Commit 108)', () => {
             );
             for (const vault of floor.vaults ?? []) {
               const room = floor.rooms.find((r) => pointInRoom(vault.pos, r));
+              const vaultSafe = minUnresolvedEncounterDist(floor, vault.pos) >= 2;
               if (
                 room !== undefined &&
                 isAdjacentToCorridor(floor, vault.pos) &&
-                hasFreeNonDoorwayInteriorTile(floor, room)
+                hasFreeNonDoorwayInteriorTile(floor, room, vaultSafe)
               ) {
                 doorwayHits.push(
                   `tr=${String(tr ?? 'def')} F${floorIndex} s=${seed} @(${vault.pos.x},${vault.pos.y})`,
@@ -534,6 +582,82 @@ describe('Audit 6b89 Sim Fixes (Commit 108)', () => {
       }
       expect(doorwayHits).toEqual([]);
       expect(unguardedHits).toEqual([]);
+    }, 15_000);
+
+    it('Red-Team [P1-4]: compact doorway rescue never silently degrades safeFromEnc (manhattan >= 2 -> manhattan === 1)', () => {
+      const degradedRepros: readonly {
+        readonly label: string;
+        readonly floorIndex: number;
+        readonly seed: number;
+        readonly targetRooms?: number;
+      }[] = [
+        { label: '18x14 F2 s=37', floorIndex: 2, seed: 37 },
+        { label: '18x14 F3 s=200', floorIndex: 3, seed: 200 },
+        { label: '18x14 F4 s=16', floorIndex: 4, seed: 16 },
+        { label: '18x14 tr=4 F1 s=58', floorIndex: 1, seed: 58, targetRooms: 4 },
+        { label: '18x14 tr=6 F3 s=15', floorIndex: 3, seed: 15, targetRooms: 6 },
+        { label: '18x14 tr=6 F4 s=10', floorIndex: 4, seed: 10, targetRooms: 6 },
+        { label: '18x14 tr=7 F4 s=36', floorIndex: 4, seed: 36, targetRooms: 7 },
+        { label: '18x14 tr=7 F5 s=22', floorIndex: 5, seed: 22, targetRooms: 7 },
+        { label: '18x14 tr=8 F2 s=5', floorIndex: 2, seed: 5, targetRooms: 8 },
+      ];
+
+      for (const tc of degradedRepros) {
+        const overrides: Partial<DungeonConfig> =
+          tc.targetRooms !== undefined ? { targetRooms: tc.targetRooms } : {};
+        const seedVal = auditRngSeed(tc.seed, tc.floorIndex, 18, 14);
+        const rngWith = createAuditRng(seedVal);
+        const rngWithout = createAuditRng(seedVal);
+        const floor = generateDungeonFloor(
+          rngWith,
+          makeAuditConfig(18, 14, tc.floorIndex, overrides),
+        );
+        generateDungeonFloor(
+          rngWithout,
+          makeAuditConfig(18, 14, tc.floorIndex, { ...overrides, includeVault: false }),
+        );
+        expect(rngWith.nextFloat(), `${tc.label} zero extra RNG`).toBe(rngWithout.nextFloat());
+
+        const val = validateDungeonFloor(floor, { requireBossHall: true });
+        expect(val.ok, `${tc.label} validator: ${val.errors.join(' | ')}`).toBe(true);
+
+        const vault = floor.vaults?.[0];
+        expect(vault, `${tc.label} vault present`).toBeDefined();
+        if (vault === undefined) continue;
+        expect(
+          minUnresolvedEncounterDist(floor, vault.pos),
+          `${tc.label} vault@(${vault.pos.x},${vault.pos.y}) must stay safeFromEnc (manhattan >= 2)`,
+        ).toBeGreaterThanOrEqual(2);
+      }
+
+      // Full 2,400-floor compact sweep: 0 floors may place a Vault at manhattan < 2 when ANY free
+      // tile in the Vault room had manhattan >= 2 from unresolved encounters.
+      const degradedHits: string[] = [];
+      for (const tr of [undefined, 4, 5, 6, 7, 8, 9, 10] as const) {
+        const maxSeed = tr === undefined ? 200 : 40;
+        for (let floorIndex = 1; floorIndex <= 5; floorIndex += 1) {
+          for (let seed = 1; seed <= maxSeed; seed += 1) {
+            const floor = generateAuditFloor(
+              18,
+              14,
+              floorIndex,
+              seed,
+              tr === undefined ? {} : { targetRooms: tr },
+            );
+            for (const vault of floor.vaults ?? []) {
+              const dist = minUnresolvedEncounterDist(floor, vault.pos);
+              if (dist >= 2) continue;
+              const room = floor.rooms.find((r) => pointInRoom(vault.pos, r));
+              if (room !== undefined && hasFreeSafeTileInRoom(floor, room)) {
+                degradedHits.push(
+                  `tr=${String(tr ?? 'def')} F${floorIndex} s=${seed} @(${vault.pos.x},${vault.pos.y}) minEnc=${dist}`,
+                );
+              }
+            }
+          }
+        }
+      }
+      expect(degradedHits).toEqual([]);
     }, 15_000);
   });
 

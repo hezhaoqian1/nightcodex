@@ -7,6 +7,7 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { CODEX_DATASET, type CodexDataset, type EncounterDef, type SkillDef, type SpeciesDef } from '../src/data/index';
 import { createRun, type BattleState, type RunState } from '../src/sim/index';
 import {
+  parseCliArgs as parseBossBenchCliArgs,
   runBossBenchmark,
   summarizeBossBenchRows,
   type BenchProfileId,
@@ -16,12 +17,14 @@ import {
 } from '../tools/balance/boss-bench';
 import {
   createSeedRange as createLiveSeedRange,
+  findUnknownLiveBenchFlags,
   parseLiveBenchCliArgs,
   resolveBenchAttackerModifiers,
   runLiveEngineBench,
   simulateLiveRun,
 } from '../tools/balance/live-sim-bench';
 import {
+  findUnknownFlags,
   parseParityCliArgs,
   projectRealBattleFrame,
   runLegacyVsRealParitySuite,
@@ -1878,27 +1881,27 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         target: 'enemy_single',
         effects: [{ kind: 'damage', power: 20, echoRatio: 0.5 }],
       };
-      const inEnterShieldSkill: SkillDef = {
+      const inEnterChargeSkill: SkillDef = {
         ...CODEX_DATASET.skills[0]!,
-        id: 'sk_q10c_in_enter_shield',
-        name: '入场护盾',
+        id: 'sk_q10c_in_enter_charge',
+        name: '入场聚能',
         trigger: 'on_enter',
         cost: { type: 'none' },
         target: 'self',
-        effects: [{ kind: 'shield', power: 20 }],
+        effects: [{ kind: 'gain_charge', chargeGain: 2 }],
       };
       const echoOutSp: SpeciesDef = {
         ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
         id: 'sp_q10c_echo_out',
         stats: { hp: 120, atk: 20, def: 10, spd: 20 },
-        skillIds: ['sk_q10c_echo_enter', 'echo_tap', 'echo_tap'],
+        skillIds: ['sk_q10c_echo_enter', 'corrode_spore', 'corrode_spore'],
       };
       const inSp: SpeciesDef = {
         ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
         id: 'sp_q10c_in_sp',
         stats: { hp: 120, atk: 10, def: 10, spd: 10 },
         startingShield: 0,
-        skillIds: ['sk_q10c_in_enter_shield', 'echo_tap', 'echo_tap'],
+        skillIds: ['sk_q10c_in_enter_charge', 'corrode_spore', 'corrode_spore'],
       };
       const fragileEnemy: SpeciesDef = {
         ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
@@ -1908,7 +1911,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       };
       const echoKillDs: CodexDataset = {
         ...CODEX_DATASET,
-        skills: [echoEnterSkill, inEnterShieldSkill, ...CODEX_DATASET.skills],
+        skills: [echoEnterSkill, inEnterChargeSkill, ...CODEX_DATASET.skills],
         species: [echoOutSp, inSp, fragileEnemy, ...CODEX_DATASET.species],
         encounters: [
           {
@@ -1941,7 +1944,8 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(ekF1.activeIndex).toBe(1);
       expect(ekF1.party[0]!.row).toBe('back');
       expect(ekF1.party[1]!.row).toBe('front');
-      expect(ekF1.party[1]!.shield).toBe(0);
+      // Incoming on_enter gain_charge (+2) must NOT fire after victory (charge remains 1, not 3)
+      expect(ekF1.party[1]!.charge).toBe(ekF0.party[1]!.charge);
     });
 
     it('[Q10c-7] createBatchSimulationAccumulator produces bit-identical BatchReport snapshots to runBatchSimulation', () => {
@@ -1958,6 +1962,306 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       }
       expect(acc.count).toBe(20);
       expect(acc.buildReport()).toEqual(runBatchSimulation(CODEX_DATASET, seeds20));
+    });
+
+    it('[Q10d-1] validates createBatchSimulationAccumulator.addRun atomically with RangeError (zero partial state corruption or NaN/Infinity poisoning)', () => {
+      const acc = createBatchSimulationAccumulator(CODEX_DATASET, { maxFloor: 5 });
+      expect(() => acc.addRun(null as unknown as ReturnType<typeof simulateRun>)).toThrow(RangeError);
+      expect(acc.count).toBe(0);
+      const validRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 5 });
+      expect(() =>
+        acc.addRun({ ...validRun, battles: null as unknown as typeof validRun.battles }),
+      ).toThrow(RangeError);
+      expect(acc.count).toBe(0);
+      expect(acc.buildReport().seedCount).toBe(0);
+      expect(() =>
+        acc.addRun({ ...validRun, floorReached: Number.NaN }),
+      ).toThrow(RangeError);
+      expect(() =>
+        acc.addRun({ ...validRun, totalTurns: Number.POSITIVE_INFINITY }),
+      ).toThrow(RangeError);
+      expect(acc.count).toBe(0);
+      acc.addRun(validRun);
+      expect(acc.count).toBe(1);
+      expect(Number.isFinite(acc.buildReport().avgFloorReached)).toBe(true);
+    });
+
+    it('[Q10d-4] promotes replacement with synced front row immediately when incoming switch_active on_enter dies to enemy on_hit counter', () => {
+      const enterHitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10d_enter_hit',
+        name: '入场突击',
+        trigger: 'on_enter',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [{ kind: 'damage', power: 15 }],
+      };
+      const counterKillSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10d_counter_kill',
+        name: '反震致死',
+        trigger: 'on_hit',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [{ kind: 'damage', power: 120 }],
+      };
+      const outSp: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10d_out',
+        stats: { hp: 120, atk: 10, def: 10, spd: 20 },
+        startingShield: 0,
+      };
+      const inFragile: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10d_in_fragile',
+        stats: { hp: 20, atk: 10, def: 8, spd: 10 },
+        startingShield: 0,
+        skillIds: ['sk_q10d_enter_hit', 'corrode_spore', 'corrode_spore'],
+      };
+      const slowEnemy: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10d_slow_enemy',
+        stats: { hp: 200, atk: 30, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10d_counter_kill', 'corrode_spore', 'corrode_spore'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [enterHitSkill, counterKillSkill, ...CODEX_DATASET.skills],
+        species: [outSp, inFragile, slowEnemy, ...CODEX_DATASET.species],
+      };
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10d_out', 'sp_q10d_in_fragile'],
+        enemySpeciesId: 'sp_q10d_slow_enemy',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'switch_active', partyIndex: 1 }],
+      });
+      const f1 = trace.frames[1]!;
+      expect(f1.party[1]!.hp).toBe(0);
+      expect(f1.activeIndex).toBe(0);
+      expect(f1.party[0]!.row).toBe('front');
+      // Slower enemy must have hit promoted sp_q10d_out after incoming died during on_enter
+      expect(f1.party[0]!.hp).toBeLessThan(120);
+    });
+
+    it('[Q10d-5] enforces wins+losses+timeouts===fights & ultimate bounds in summarizeBossBenchRows and guards non-array/Symbol/sparse argv in boss-bench parseCliArgs', () => {
+      const validRow: BossBenchRow = {
+        bossId: 'f3_abyss',
+        leadSpeciesId: 'corrode_abyss',
+        floor: 3,
+        profile: 'blind',
+        fights: 10,
+        wins: 4,
+        losses: 5,
+        timeouts: 1,
+        winRate: 0.4,
+        avgTurns: 5,
+        avgPartyDamage: 100,
+        avgPartyFainted: 1,
+        phase2Rate: 0.5,
+        phase3Rate: 0,
+        ultimatesTelegraphed: 10,
+        ultimatesInterrupted: 6,
+        ultimatesUnleashed: 4,
+        interruptRate: 0.6,
+        rowStateHash: '00000000',
+      };
+      expect(() => summarizeBossBenchRows([{ ...validRow, fights: 1, wins: 5, losses: 0, timeouts: 0 }])).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows([{ ...validRow, fights: 10, wins: 1, losses: 1, timeouts: 1 }])).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows([{ ...validRow, ultimatesTelegraphed: 5, ultimatesInterrupted: 4, ultimatesUnleashed: 3 }])).toThrow(RangeError);
+      expect(() => parseBossBenchCliArgs(null as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => parseBossBenchCliArgs([Symbol('s') as unknown as string])).toThrow(RangeError);
+      const sparseArgs: string[] = [];
+      sparseArgs[1_000_000] = '--json';
+      expect(() => parseBossBenchCliArgs(sparseArgs)).toThrow(RangeError);
+    });
+
+    it('[Q10d-6] deduplicates repeated --scenario flags in parseParityCliArgs and guards non-array/Symbol/sparse argv in parity-check & live-sim-bench CLI parsers', () => {
+      const repeated = Array(8).fill('raw_encounter_entry').join(',');
+      const parsed = parseParityCliArgs([`--scenario=${repeated}`, '--skip-live']);
+      expect(parsed.kind).toBe('run');
+      if (parsed.kind === 'run') {
+        expect(parsed.scenarioIds).toEqual(['raw_encounter_entry']);
+        expect(() => runLegacyVsRealParitySuite(parsed.scenarioIds)).not.toThrow();
+      }
+      const sparseArgs: string[] = [];
+      sparseArgs[1_000_000] = '--json';
+      expect(() => findUnknownFlags(null as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => findUnknownFlags([Symbol('a') as unknown as string])).toThrow(RangeError);
+      expect(() => findUnknownFlags(sparseArgs)).toThrow(RangeError);
+      expect(() => parseParityCliArgs(null as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => findUnknownLiveBenchFlags(null as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => findUnknownLiveBenchFlags([Symbol('b') as unknown as string])).toThrow(RangeError);
+      expect(() => parseLiveBenchCliArgs(sparseArgs)).toThrow(RangeError);
+    });
+
+    it('[Q10e-1] skips post-victory EOT corrode DoT in runStandaloneBattleTrace when slower enemy dies mid-turn', () => {
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e_wait',
+        name: '守势',
+        cost: { type: 'none' },
+        target: 'self',
+        effects: [{ kind: 'gain_charge', chargeGain: 1 }],
+      };
+      const corSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e_corrode',
+        name: '剧蚀',
+        element: 'earth',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [
+          { kind: 'apply_status', status: { statusId: 'corrode', stacks: 5, target: 'target' } },
+          { kind: 'damage', power: 10 },
+        ],
+      };
+      const killCounter: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e_counter_kill',
+        name: '反斩',
+        trigger: 'on_hit',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [{ kind: 'damage', power: 200 }],
+      };
+      const heroSp: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10e_hero',
+        stats: { hp: 16, atk: 30, def: 8, spd: 20 },
+        startingShield: 0,
+        skillIds: ['sk_q10e_wait', 'sk_q10e_counter_kill', 'corrode_spore'],
+      };
+      const slowFoe: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10e_foe',
+        stats: { hp: 20, atk: 12, def: 6, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10e_corrode', 'sk_q10e_corrode', 'sk_q10e_corrode'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, corSkill, killCounter, ...CODEX_DATASET.skills],
+        species: [heroSp, slowFoe, ...CODEX_DATASET.species],
+      };
+      // Hero waits (no damage); slow foe hits hero for ~10 HP and applies 5 corrode;
+      // hero survives and kills slow foe via on_hit counter (enemies[0].hp === 0, battle won!).
+      // Post-victory EOT corrode DoT (11 dmg) must NOT fire and flip the won battle into gameover.
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10e_hero'],
+        enemySpeciesId: 'sp_q10e_foe',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      const f1 = trace.frames[1]!;
+      expect(f1.enemies[0]!.hp).toBe(0);
+      expect(f1.phase).toBe('explore');
+      expect(f1.party[0]!.hp).toBeGreaterThan(0);
+    });
+
+    it('[Q10e-1b] skips post-victory EOT corrode DoT when getActivePlayer promotion on_enter passive kills the last enemy', () => {
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e1b_wait',
+        name: '守势',
+        cost: { type: 'none' },
+        target: 'self',
+        effects: [{ kind: 'gain_charge', chargeGain: 1 }],
+      };
+      const corrodePoke: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e1b_poke',
+        name: '蚀击',
+        element: 'earth',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [
+          { kind: 'damage', power: 20 },
+          { kind: 'apply_status', status: { statusId: 'corrode', stacks: 5, target: 'target' } },
+        ],
+      };
+      const enterKill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e1b_enter_kill',
+        name: '入场斩',
+        trigger: 'on_enter',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [{ kind: 'damage', power: 200 }],
+      };
+      // Turn 1: shielded u0 (24 HP, startingShield 25) survives chip + Turn-1 corrode EOT at low HP with 4 corrode left (9 EOT dmg).
+      // Turn 2: switch_active(1) to 0-DEF u1 (24 HP) -> slow foe one-shots u1 -> getActivePlayer(ctx) promotes u0 ->
+      // u0's on_enter passive kills foe (enemies[0].hp === 0, battle won!).
+      // Without re-checking resolvePhase() === 'battle' after getActivePlayer(ctx), post-victory EOT corrode kills u0 (gameover)!
+      const u0: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10e1b_u0',
+        stats: { hp: 24, atk: 20, def: 0, spd: 20 },
+        startingShield: 25,
+        skillIds: ['sk_q10e1b_wait', 'sk_q10e1b_enter_kill', 'corrode_spore'],
+      };
+      const u1: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10e1b_u1',
+        stats: { hp: 24, atk: 10, def: 0, spd: 20 },
+        startingShield: 0,
+        skillIds: ['sk_q10e1b_wait', 'sk_q10e1b_wait', 'sk_q10e1b_wait'],
+      };
+      const foe: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10e1b_foe',
+        stats: { hp: 55, atk: 20, def: 6, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10e1b_poke', 'sk_q10e1b_poke', 'sk_q10e1b_poke'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, corrodePoke, enterKill, ...CODEX_DATASET.skills],
+        species: [u0, u1, foe, ...CODEX_DATASET.species],
+      };
+      // Turn 1: u0 waits -> foe hits u0 (applies 5 corrode) -> EOT corrode ticks u0 down to low HP (4 corrode left = 9 EOT dmg).
+      // Turn 2: switch_active(1) to fragile u1 -> foe kills u1 -> getActivePlayer promotes u0 -> u0's on_enter kills foe!
+      // Without re-checking resolvePhase() after getActivePlayer(ctx), post-victory EOT corrode kills u0 (phase === 'gameover')!
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10e1b_u0', 'sp_q10e1b_u1'],
+        enemySpeciesId: 'sp_q10e1b_foe',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'switch_active', partyIndex: 1 },
+        ],
+      });
+      const f2 = trace.frames[2]!;
+      expect(f2.enemies[0]!.hp).toBe(0);
+      expect(f2.phase).toBe('explore');
+      expect(f2.party[0]!.hp).toBeGreaterThan(0);
+    });
+
+    it('[Q10e-3] rejects null, non-array, sparse, and non-string argv in parseSimCliArgs in O(1) with RangeError', () => {
+      expect(() => parseSimCliArgs(null as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => parseSimCliArgs({} as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => parseSimCliArgs(new Array(1) as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => parseSimCliArgs([Symbol('x') as unknown as string])).toThrow(RangeError);
+      expect(() => parseSimCliArgs([Object.create(null) as unknown as string])).toThrow(RangeError);
+      expect(() => parseSimCliArgs([42 as unknown as string])).toThrow(RangeError);
+      const sparseArgs: string[] = [];
+      sparseArgs[10_000_000] = '--single';
+      const t0 = performance.now();
+      expect(() => parseSimCliArgs(sparseArgs)).toThrow(RangeError);
+      expect(performance.now() - t0).toBeLessThan(20);
+    });
+
+    it('[Q10e-5] rejects empty scenarioIds array [] in runLegacyVsRealParitySuite with RangeError instead of silently running all 7 scenarios', () => {
+      expect(() => runLegacyVsRealParitySuite([])).toThrow(RangeError);
     });
   });
 });

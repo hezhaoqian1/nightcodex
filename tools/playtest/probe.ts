@@ -6,6 +6,43 @@ import {
   type CdpPage,
 } from './cdp';
 
+const MAX_ATTRIBUTED_PERF_EVENTS = 16;
+
+export interface PerfSpikeAttribution {
+  readonly segmentIndex?: number;
+  readonly floor: number | null;
+  readonly step: number | null;
+  readonly screen:
+    | 'battle'
+    | 'codex'
+    | 'chronicle'
+    | 'basecamp'
+    | 'settlement'
+    | 'shrine'
+    | 'sanctuary'
+    | 'vault'
+    | 'altar'
+    | 'elite_trial'
+    | 'pact_replace'
+    | 'explore'
+    | 'unknown';
+  readonly battleTurn?: number | null;
+  readonly lastKey: string | null;
+  readonly msSinceLastKey: number | null;
+  readonly whisper: string | null;
+}
+
+export interface AttributedLongTaskEvent extends PerfSpikeAttribution {
+  readonly startTimeMs: number;
+  readonly durationMs: number;
+  readonly name: string;
+}
+
+export interface AttributedSlowFrameEvent extends PerfSpikeAttribution {
+  readonly startTimeMs: number;
+  readonly deltaMs: number;
+}
+
 export interface FramePacingSummary {
   readonly totalFrames: number;
   readonly medianMs: number;
@@ -20,6 +57,7 @@ export interface FramePacingSummary {
   readonly maxExcessOverMedianMs: number;
   readonly bootFrames: number;
   readonly bootMaxFrameMs: number;
+  readonly slowFramesOver50ms?: readonly AttributedSlowFrameEvent[];
 }
 
 export interface LongTaskSummary {
@@ -31,6 +69,7 @@ export interface LongTaskSummary {
   readonly gameplayTotalMs: number;
   readonly totalCount: number;
   readonly maxDurationMs: number;
+  readonly gameplayEvents?: readonly AttributedLongTaskEvent[];
 }
 
 export interface WalkSampleMetrics {
@@ -112,7 +151,14 @@ export interface UiLayoutOverflowSample {
   readonly kind:
     | 'whisper_overflow'
     | 'synergy_strip_overflow'
+    | 'synergy_pill_clipped'
+    | 'synergy_overflow_cue_missing'
+    | 'relic_overflow_cue_missing'
+    | 'coach_strip_overflow'
     | 'pact_replace_affix_clipped'
+    | 'pact_replace_diff_overflow'
+    | 'battle_popover_overflow'
+    | 'modal_card_overflow'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
   readonly selector: string;
@@ -120,6 +166,37 @@ export interface UiLayoutOverflowSample {
   readonly scrollPx: number;
   readonly clientPx: number;
   readonly sampleText: string;
+}
+
+/**
+ * Classifies whether a `UiLayoutOverflowSample['kind']` represents a hard UI layout contract
+ * violation that MUST fail automated playtest gates (`EXIT=1`).
+ *
+ * Only `synergy_pill_clipped` is informational (horizontal scroll via `overflow-x: auto` is
+ * intentional as long as `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught
+ * separately by `synergy_overflow_cue_missing`).
+ */
+export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
+  switch (kind) {
+    case 'synergy_pill_clipped':
+      return false;
+    case 'whisper_overflow':
+    case 'synergy_strip_overflow':
+    case 'synergy_overflow_cue_missing':
+    case 'relic_overflow_cue_missing':
+    case 'coach_strip_overflow':
+    case 'pact_replace_affix_clipped':
+    case 'pact_replace_diff_overflow':
+    case 'battle_popover_overflow':
+    case 'modal_card_overflow':
+    case 'floor_chip_overflow':
+    case 'topbar_overflow':
+      return true;
+    default: {
+      const _exhaustive: never = kind;
+      return Boolean(_exhaustive);
+    }
+  }
 }
 
 export interface DomSnapshot {
@@ -271,7 +348,11 @@ export interface ProbeTelemetrySegment extends ProbeTelemetrySnapshot {
 export const PASSIVE_PROBE_SCRIPT = `(() => {
   if (window.__ncPlaytestProbe) return;
 
-  const round2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
+  const round2 = (v) => {
+    if (!Number.isFinite(v)) return 0;
+    const rounded = Math.round(v * 100) / 100;
+    return rounded === 0 ? 0 : rounded;
+  };
   const percentile = (sorted, q) => {
     if (sorted.length === 0) return 0;
     const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1));
@@ -297,11 +378,354 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     });
   });
 
+  // Passive zero-reflow spike attribution (ONLY invoked on >=50ms gameplay LongTasks or >50ms gameplay frames).
+  const MAX_ATTRIBUTED_EVENTS = 16;
+  const MAX_ATTRIBUTED_LONG_TASKS = 256;
+  const MAX_RECENT_KEYS = 8;
+  const recentKeys = [];
+  window.addEventListener(
+    'keydown',
+    (ev) => {
+      const rawKey = ev ? String(ev.code || ev.key || '').slice(0, 24) : '';
+      if (rawKey.length > 0) {
+        recentKeys.push({ key: rawKey, ts: performance.now() });
+        if (recentKeys.length > MAX_RECENT_KEYS) {
+          recentKeys.shift();
+        }
+      }
+    },
+    { capture: true, passive: true },
+  );
+
+  // Perf pause-window tracking (declared before PerformanceObserver so queued LongTask callbacks can query pause overlap with zero TDZ risk).
+  const perfPauseWindows = [];
+  let pauseDepth = 0;
+  let pauseEpoch = 0;
+  let activeResumeWaitEpoch = -1;
+  let activeResumeWaitPromise = null;
+  let cancelActiveResumeWait = null;
+  let activePerfPauseStart = null;
+  let activePerfResumeTs = null;
+  let skipGameplayRafRemaining = 0;
+  let resumeTimeoutCount = 0;
+  // Cap post-resume pause-window extension at 24ms (< 25ms = half of W3C 50ms LongTask minimum):
+  // covers a 60Hz drain frame (16.7ms) + positive BeginMainFrame skew (<= +7.3ms) while guaranteeing
+  // ZERO post-resume LongTasks starting at >= resumeFloor can ever exceed 50% overlap and get erased.
+  const MAX_POST_RESUME_RAF_DRAIN_MS = 24;
+
+  const getActivePerfPauseEnd = (includeLiveDrain = false) => {
+    if (activePerfPauseStart === null) {
+      return null;
+    }
+    if (pauseDepth === 0 && activePerfResumeTs !== null) {
+      if (includeLiveDrain) {
+        const drainCap = activePerfResumeTs + MAX_POST_RESUME_RAF_DRAIN_MS;
+        const now = performance.now();
+        const liveDrainEnd = Number.isFinite(now) ? Math.min(now, drainCap) : activePerfResumeTs;
+        return Math.max(activePerfPauseStart, activePerfResumeTs, liveDrainEnd);
+      }
+      return Math.max(activePerfPauseStart, activePerfResumeTs);
+    }
+    return Math.max(activePerfPauseStart, performance.now());
+  };
+
+  const collectPauseIntervals = (includeLiveDrain = false) => {
+    const out = [];
+    for (let i = 0; i < perfPauseWindows.length; i += 1) {
+      const w = perfPauseWindows[i];
+      if (w && Number.isFinite(w.startTs) && Number.isFinite(w.endTs) && w.endTs > w.startTs) {
+        out.push([w.startTs, w.endTs]);
+      }
+    }
+    const activeEnd = getActivePerfPauseEnd(includeLiveDrain);
+    if (
+      activePerfPauseStart !== null &&
+      activeEnd !== null &&
+      Number.isFinite(activePerfPauseStart) &&
+      Number.isFinite(activeEnd) &&
+      activeEnd > activePerfPauseStart
+    ) {
+      out.push([activePerfPauseStart, activeEnd]);
+    }
+    return out;
+  };
+
+  const sumMergedPauseOverlapMs = (startMs, endMs, includeLiveDrain = false) => {
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !(endMs > startMs)) {
+      return 0;
+    }
+    const intervals = collectPauseIntervals(includeLiveDrain);
+    const clamped = [];
+    for (let i = 0; i < intervals.length; i += 1) {
+      const pair = intervals[i];
+      const ovStart = Math.max(startMs, pair[0]);
+      const ovEnd = Math.min(endMs, pair[1]);
+      if (ovEnd > ovStart) {
+        clamped.push([ovStart, ovEnd]);
+      }
+    }
+    if (clamped.length === 0) {
+      return 0;
+    }
+    if (clamped.length === 1) {
+      return clamped[0][1] - clamped[0][0];
+    }
+    clamped.sort((a, b) => a[0] - b[0]);
+    let mergedStart = clamped[0][0];
+    let mergedEnd = clamped[0][1];
+    let total = 0;
+    for (let i = 1; i < clamped.length; i += 1) {
+      const cur = clamped[i];
+      if (cur[0] <= mergedEnd) {
+        if (cur[1] > mergedEnd) {
+          mergedEnd = cur[1];
+        }
+      } else {
+        total += mergedEnd - mergedStart;
+        mergedStart = cur[0];
+        mergedEnd = cur[1];
+      }
+    }
+    total += mergedEnd - mergedStart;
+    return total;
+  };
+
+  const isInPerfPauseWindow = (startMs, durationMs, includeLiveDrain = false) => {
+    if (!Number.isFinite(startMs) || !Number.isFinite(durationMs) || durationMs < 0) {
+      return false;
+    }
+    if (durationMs === 0) {
+      const intervals = collectPauseIntervals(includeLiveDrain);
+      for (let i = 0; i < intervals.length; i += 1) {
+        if (startMs >= intervals[i][0] && startMs < intervals[i][1]) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return (
+      sumMergedPauseOverlapMs(startMs, startMs + durationMs, includeLiveDrain) > durationMs * 0.5
+    );
+  };
+
+  // Intentionally omits includeLiveDrain (default false): post-resume unpaused wall gap before
+  // onRaf belongs to live entrance elapsed time (audit-r11:1417), unlike LongTask pause overlap.
+  const elapsedUnpausedMs = (startTs, endTs) => {
+    if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || !(endTs > startTs)) {
+      return 0;
+    }
+    return Math.max(0, endTs - startTs - sumMergedPauseOverlapMs(startTs, endTs));
+  };
+
+  const isElVisibleNoReflow = (el) =>
+    Boolean(
+      el &&
+        !el.hidden &&
+        !(typeof el.closest === 'function' && el.closest('[hidden]')),
+    );
+
+  const readZeroReflowAttribution = (windowStartTs, windowEndTs, mode) => {
+    let floor = null;
+    let step = null;
+    let screen = 'unknown';
+    let battleTurn = null;
+    let whisper = null;
+    let matchedKey = null;
+    let msSinceLastKey = null;
+    const hasStart = Number.isFinite(windowStartTs);
+    const upperTs = Number.isFinite(windowEndTs)
+      ? windowEndTs
+      : hasStart
+        ? windowStartTs
+        : Infinity;
+    if (hasStart && mode === 'slowframe') {
+      let inWindowKey = null;
+      for (let i = 0; i < recentKeys.length; i += 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts >= windowStartTs && k.ts <= upperTs) {
+          inWindowKey = k;
+          break;
+        }
+      }
+      if (inWindowKey !== null) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      } else {
+        for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+          const k = recentKeys[i];
+          if (k && Number.isFinite(k.ts) && k.ts < windowStartTs) {
+            matchedKey = k.key;
+            msSinceLastKey = round2(windowStartTs - k.ts);
+            break;
+          }
+        }
+      }
+    } else if (hasStart) {
+      let preKey = null;
+      for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts <= windowStartTs) {
+          preKey = k;
+          break;
+        }
+      }
+      let inWindowKey = null;
+      for (let i = 0; i < recentKeys.length; i += 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts > windowStartTs && k.ts <= upperTs) {
+          inWindowKey = k;
+          break;
+        }
+      }
+      const preGap = preKey !== null ? windowStartTs - preKey.ts : Infinity;
+      const inGap = inWindowKey !== null ? inWindowKey.ts - windowStartTs : Infinity;
+      // In Chromium/Blink, a synchronous keydown-triggered LongTask starts at WillProcessTask
+      // just before JS capture keydown records performance.now() (inGap ~0.05..16ms). Prefer
+      // that task-entry key when strictly closer to windowStartTs than preKey, while preserving
+      // preKey for delayed tasks (preGap <= inGap) or late buffered keys (inGap > 16ms).
+      if (inWindowKey !== null && inGap <= 16 && inGap < preGap) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      } else if (preKey !== null && (preGap <= 500 || inWindowKey === null)) {
+        matchedKey = preKey.key;
+        msSinceLastKey = round2(Math.max(0, preGap));
+      } else if (inWindowKey !== null) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      }
+    } else {
+      for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts <= upperTs) {
+          matchedKey = k.key;
+          msSinceLastKey = null;
+          break;
+        }
+      }
+    }
+
+    if (typeof document !== 'undefined' && document !== null) {
+      const q =
+        typeof document.querySelector === 'function'
+          ? (sel) => document.querySelector(sel)
+          : () => null;
+      const qAll =
+        typeof document.querySelectorAll === 'function'
+          ? (sel) => document.querySelectorAll(sel)
+          : () => [];
+
+      const floorEl = q('.nc-floor-badge');
+      if (floorEl) {
+        const floorMatch = /第\\s*(\\d+)\\s*\\/\\s*(\\d+)\\s*层/.exec(
+          String(floorEl.textContent || '').trim(),
+        );
+        if (floorMatch) {
+          const parsedFloor = Number.parseInt(floorMatch[1], 10);
+          if (Number.isInteger(parsedFloor)) {
+            floor = parsedFloor;
+          }
+        }
+      }
+
+      const metaPills = qAll('.nc-topbar-left .nc-meta-pill');
+      if (metaPills && typeof metaPills.length === 'number') {
+        for (let i = 0; i < metaPills.length; i += 1) {
+          const pill = metaPills[i];
+          if (!pill || typeof pill.querySelector !== 'function') continue;
+          const labelSpan = pill.querySelector('span');
+          if (labelSpan && String(labelSpan.textContent || '').trim() === '步数') {
+            const strongEl = pill.querySelector('strong');
+            const parsed = strongEl
+              ? Number.parseInt(String(strongEl.textContent || '').trim(), 10)
+              : NaN;
+            if (Number.isInteger(parsed) && parsed >= 0) {
+              step = parsed;
+            }
+            break;
+          }
+        }
+      }
+
+      const bindingBarEl = q('.nc-binding-bar');
+      const minimapEl = q('.nc-minimap-panel');
+      if (isElVisibleNoReflow(q('.nc-codex-backdrop'))) {
+        screen = 'codex';
+      } else if (isElVisibleNoReflow(q('.nc-chronicle-backdrop'))) {
+        screen = 'chronicle';
+      } else if (isElVisibleNoReflow(q('.nc-settlement-backdrop'))) {
+        screen = 'settlement';
+      } else if (isElVisibleNoReflow(q('.nc-basecamp-backdrop'))) {
+        screen = 'basecamp';
+      } else if (isElVisibleNoReflow(q('.nc-pact-replace-backdrop'))) {
+        screen = 'pact_replace';
+      } else if (isElVisibleNoReflow(q('.nc-shrine-backdrop'))) {
+        screen = 'shrine';
+      } else if (isElVisibleNoReflow(q('.nc-sanctuary-backdrop'))) {
+        screen = 'sanctuary';
+      } else if (isElVisibleNoReflow(q('.nc-vault-backdrop'))) {
+        screen = 'vault';
+      } else if (isElVisibleNoReflow(q('.nc-altar-backdrop'))) {
+        screen = 'altar';
+      } else if (isElVisibleNoReflow(q('.nc-elite-trial-backdrop'))) {
+        screen = 'elite_trial';
+      } else if (isElVisibleNoReflow(bindingBarEl) || Boolean(minimapEl && minimapEl.hidden)) {
+        screen = 'battle';
+        if (isElVisibleNoReflow(bindingBarEl)) {
+          const turnEl = q('.nc-binding-bar .nc-meta-pill');
+          if (isElVisibleNoReflow(turnEl)) {
+            const tm = /^第\\s*(\\d+)\\s*回合$/.exec(String(turnEl.textContent || '').trim());
+            if (tm) {
+              const parsedTurn = Number.parseInt(tm[1], 10);
+              if (Number.isFinite(parsedTurn)) {
+                battleTurn = parsedTurn;
+              }
+            }
+          }
+        }
+      } else if (isElVisibleNoReflow(floorEl)) {
+        screen = 'explore';
+      }
+
+      const whisperBarEl = q('.nc-whisper-bar');
+      if (isElVisibleNoReflow(whisperBarEl)) {
+        const cleaned = String(whisperBarEl.textContent || '')
+          .replace(/\\s+/g, ' ')
+          .trim()
+          .slice(0, 64);
+        if (cleaned.length > 0) {
+          whisper = cleaned;
+        }
+      }
+    }
+
+    const attr = {
+      floor,
+      step,
+      screen,
+      lastKey: matchedKey,
+      msSinceLastKey,
+      whisper,
+    };
+    if (screen === 'battle') {
+      attr.battleTurn = battleTurn;
+    }
+    return attr;
+  };
+
   // Long Tasks PerformanceObserver
   const longTasks = [];
+  let attributedGameplayLongTasks = 0;
   let longTaskSupported = false;
   let gameplayReadyTs = null;
   let perfResetTs = 0;
+  // Intentional anti-masking contract (Audit a7ef3e7f #4 [P1]): any LongTask extending past
+  // gameplayReadyTs (rawStart + rawDur > gameplayReadyTs) stalls live post-ready gameplay and
+  // MUST classify as gameplay consistently in both PerformanceObserver and summarizeLongTasks.
+  const isGameplayLongTask = (rawStart, rawDur) =>
+    gameplayReadyTs !== null &&
+    Number.isFinite(rawStart) &&
+    Number.isFinite(rawDur) &&
+    rawStart + rawDur > gameplayReadyTs;
   try {
     if (typeof PerformanceObserver !== 'undefined') {
       const obs = new PerformanceObserver((list) => {
@@ -311,20 +735,45 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (entry.startTime + entry.duration <= perfResetTs) {
             continue;
           }
+          const isGameplayCandidate =
+            isGameplayLongTask(entry.startTime, entry.duration) &&
+            !isInPerfPauseWindow(entry.startTime, entry.duration, true);
+          let attr = null;
+          if (isGameplayCandidate && attributedGameplayLongTasks < MAX_ATTRIBUTED_LONG_TASKS) {
+            attr = readZeroReflowAttribution(
+              entry.startTime,
+              entry.startTime + entry.duration,
+              'longtask',
+            );
+            attributedGameplayLongTasks += 1;
+          }
           longTasks.push({
             rawStartTime: entry.startTime,
             rawDuration: entry.duration,
             startTime: round2(entry.startTime),
             duration: round2(entry.duration),
             name: String(entry.name || 'longtask'),
+            attr,
           });
         }
       });
       obs.observe({ entryTypes: ['longtask'] });
       longTaskSupported = true;
+    } else {
+      probeErrors.push({
+        source: 'probe-error',
+        message: 'PerformanceObserver unavailable; cannot observe longtask entries',
+        timestampMs: Date.now(),
+      });
     }
-  } catch {
+  } catch (err) {
     longTaskSupported = false;
+    const msg = err && err.message ? String(err.message) : String(err);
+    probeErrors.push({
+      source: 'probe-error',
+      message: 'PerformanceObserver longtask observe failed: ' + msg,
+      timestampMs: Date.now(),
+    });
   }
 
   // Passive Canvas2D drawImage / clearRect / fillRect observer for static dungeon tile cache blits
@@ -451,114 +900,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   // Global rAF frame pacing + walk session + battle entrance tracker
   const bootFrameDeltas = [];
   const gameplayFrameDeltas = [];
-  const perfPauseWindows = [];
-  let pauseDepth = 0;
-  let pauseEpoch = 0;
-  let activeResumeWaitEpoch = -1;
-  let activeResumeWaitPromise = null;
-  let activePerfPauseStart = null;
-  let activePerfResumeTs = null;
-  let skipGameplayRafRemaining = 0;
-  let resumeTimeoutCount = 0;
+  const slowFramesOver50ms = [];
   let prevRafTs = null;
-  // Cap post-resume pause-window extension at 24ms (< 25ms = half of W3C 50ms LongTask minimum):
-  // covers a 60Hz drain frame (16.7ms) + positive BeginMainFrame skew (<= +7.3ms) while guaranteeing
-  // ZERO post-resume LongTasks starting at >= resumeFloor can ever exceed 50% overlap and get erased.
-  const MAX_POST_RESUME_RAF_DRAIN_MS = 24;
-
-  const getActivePerfPauseEnd = () => {
-    if (activePerfPauseStart === null) {
-      return null;
-    }
-    if (pauseDepth === 0 && activePerfResumeTs !== null) {
-      return Math.max(activePerfPauseStart, activePerfResumeTs);
-    }
-    return Math.max(activePerfPauseStart, performance.now());
-  };
-
-  const collectPauseIntervals = () => {
-    const out = [];
-    for (let i = 0; i < perfPauseWindows.length; i += 1) {
-      const w = perfPauseWindows[i];
-      if (w && Number.isFinite(w.startTs) && Number.isFinite(w.endTs) && w.endTs > w.startTs) {
-        out.push([w.startTs, w.endTs]);
-      }
-    }
-    const activeEnd = getActivePerfPauseEnd();
-    if (
-      activePerfPauseStart !== null &&
-      activeEnd !== null &&
-      Number.isFinite(activePerfPauseStart) &&
-      Number.isFinite(activeEnd) &&
-      activeEnd > activePerfPauseStart
-    ) {
-      out.push([activePerfPauseStart, activeEnd]);
-    }
-    return out;
-  };
-
-  const sumMergedPauseOverlapMs = (startMs, endMs) => {
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !(endMs > startMs)) {
-      return 0;
-    }
-    const intervals = collectPauseIntervals();
-    const clamped = [];
-    for (let i = 0; i < intervals.length; i += 1) {
-      const pair = intervals[i];
-      const ovStart = Math.max(startMs, pair[0]);
-      const ovEnd = Math.min(endMs, pair[1]);
-      if (ovEnd > ovStart) {
-        clamped.push([ovStart, ovEnd]);
-      }
-    }
-    if (clamped.length === 0) {
-      return 0;
-    }
-    if (clamped.length === 1) {
-      return clamped[0][1] - clamped[0][0];
-    }
-    clamped.sort((a, b) => a[0] - b[0]);
-    let mergedStart = clamped[0][0];
-    let mergedEnd = clamped[0][1];
-    let total = 0;
-    for (let i = 1; i < clamped.length; i += 1) {
-      const cur = clamped[i];
-      if (cur[0] <= mergedEnd) {
-        if (cur[1] > mergedEnd) {
-          mergedEnd = cur[1];
-        }
-      } else {
-        total += mergedEnd - mergedStart;
-        mergedStart = cur[0];
-        mergedEnd = cur[1];
-      }
-    }
-    total += mergedEnd - mergedStart;
-    return total;
-  };
-
-  const isInPerfPauseWindow = (startMs, durationMs) => {
-    if (!Number.isFinite(startMs) || !Number.isFinite(durationMs) || durationMs < 0) {
-      return false;
-    }
-    if (durationMs === 0) {
-      const intervals = collectPauseIntervals();
-      for (let i = 0; i < intervals.length; i += 1) {
-        if (startMs >= intervals[i][0] && startMs < intervals[i][1]) {
-          return true;
-        }
-      }
-      return false;
-    }
-    return sumMergedPauseOverlapMs(startMs, startMs + durationMs) > durationMs * 0.5;
-  };
-
-  const elapsedUnpausedMs = (startTs, endTs) => {
-    if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || !(endTs > startTs)) {
-      return 0;
-    }
-    return Math.max(0, endTs - startTs - sumMergedPauseOverlapMs(startTs, endTs));
-  };
 
   let activeWalkSession = null;
 
@@ -571,11 +914,23 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   // Anchor battle-entry start strictly inside the browser on the triggering keydown event (t = 0ms,
   // zero Node<->Chrome CDP IPC skew, covering the full zoom + ink-wash + HUD fade-in + arrive phases),
   // with fallback to minimap hide / binding-bar unhide if triggered programmatically.
+  // Also stamps Base Camp sub-modal cold-open probe keyAnchorTs BEFORE baseCampOverlay.ts's later
+  // capture-phase stopImmediatePropagation() handler runs.
   window.addEventListener(
     'keydown',
-    () => {
+    (e) => {
       if (activeBattleEntry !== null && activeBattleEntry.entranceActualStartTs === null) {
         activeBattleEntry.entranceActualStartTs = performance.now();
+      }
+      const subPerf = window.__ncSubModalPerf;
+      if (
+        subPerf &&
+        !subPerf.disposed &&
+        subPerf.keyAnchorTs === null &&
+        e &&
+        e.code === subPerf.expectedKey
+      ) {
+        subPerf.keyAnchorTs = performance.now();
       }
     },
     true,
@@ -627,7 +982,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         : preHudFrames > 0
           ? activeBattleEntry.preHudWallSum / preHudFrames
           : 16.67;
-    const isLowHz = preHudFrames >= 4 && preHudMedianDt > 0 && Math.round(1000 / preHudMedianDt) < 50;
+    const isLowHz =
+      preHudFrames >= 4 &&
+      Number.isFinite(preHudMedianDt) &&
+      preHudMedianDt > 0 &&
+      Math.max(1, Math.round(1000 / preHudMedianDt)) < 50;
     activeBattleEntry.postHudPerFrameCap = isLowHz
       ? Math.min(50, Math.max(12, activeBattleEntry.exactHudThresholdMs / preHudFrames))
       : 50;
@@ -712,6 +1071,44 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       if (!isPerfPaused && !isSkippedPostPauseRaf) {
         if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
           gameplayFrameDeltas.push(dt);
+          if (dt > 50) {
+            const roundedDt = round2(dt);
+            let replaceIdx = -1;
+            if (slowFramesOver50ms.length >= MAX_ATTRIBUTED_EVENTS) {
+              let minIdx = 0;
+              let minDelta = slowFramesOver50ms[0].deltaMs;
+              for (let i = 1; i < slowFramesOver50ms.length; i += 1) {
+                const curDelta = slowFramesOver50ms[i].deltaMs;
+                if (curDelta <= minDelta) {
+                  minDelta = curDelta;
+                  minIdx = i;
+                }
+              }
+              if (roundedDt > minDelta) {
+                replaceIdx = minIdx;
+              }
+            }
+            if (slowFramesOver50ms.length < MAX_ATTRIBUTED_EVENTS || replaceIdx >= 0) {
+              const attr = readZeroReflowAttribution(prevRafTs, ts, 'slowframe');
+              const ev = {
+                startTimeMs: round2(prevRafTs),
+                deltaMs: roundedDt,
+                floor: attr.floor,
+                step: attr.step,
+                screen: attr.screen,
+                lastKey: attr.lastKey,
+                msSinceLastKey: attr.msSinceLastKey,
+                whisper: attr.whisper,
+              };
+              if (attr.battleTurn !== undefined) {
+                ev.battleTurn = attr.battleTurn;
+              }
+              if (replaceIdx >= 0) {
+                slowFramesOver50ms.splice(replaceIdx, 1);
+              }
+              slowFramesOver50ms.push(ev);
+            }
+          }
         } else {
           bootFrameDeltas.push(dt);
         }
@@ -827,10 +1224,54 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   };
   window.requestAnimationFrame(onRaf);
 
+  const round2PreserveInvalid = (v) =>
+    Number.isFinite(v) ? Math.round(v * 100) / 100 : Number.NaN;
+
   const summarizeFrames = () => {
+    let hasInvalidGameplayDelta = false;
+    for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
+      const d = gameplayFrameDeltas[i];
+      if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
+        hasInvalidGameplayDelta = true;
+        break;
+      }
+    }
+    let hasInvalidBootDelta = false;
+    let bootMaxFrameMs = 0;
+    for (let i = 0; i < bootFrameDeltas.length; i += 1) {
+      const bd = bootFrameDeltas[i];
+      if (typeof bd !== 'number' || !Number.isFinite(bd) || bd < 0) {
+        hasInvalidBootDelta = true;
+        bootMaxFrameMs = Number.NaN;
+        break;
+      }
+      if (bd > bootMaxFrameMs) bootMaxFrameMs = bd;
+    }
+    if (hasInvalidGameplayDelta) {
+      const summary = {
+        totalFrames: gameplayFrameDeltas.length,
+        medianMs: Number.NaN,
+        effectiveHz: 0,
+        maxFrameMs: Number.NaN,
+        p95Ms: Number.NaN,
+        p99Ms: Number.NaN,
+        over20ms: Number.NaN,
+        over33ms: Number.NaN,
+        over50ms: Number.NaN,
+        droppedFramesVsMedian: Number.NaN,
+        maxExcessOverMedianMs: Number.NaN,
+        bootFrames: bootFrameDeltas.length,
+        bootMaxFrameMs: round2PreserveInvalid(bootMaxFrameMs),
+      };
+      if (slowFramesOver50ms.length > 0) {
+        summary.slowFramesOver50ms = slowFramesOver50ms.slice();
+      }
+      return summary;
+    }
     const sorted = gameplayFrameDeltas.slice().sort((a, b) => a - b);
     const medianMs = percentile(sorted, 0.5);
-    const effectiveHz = medianMs > 0.5 ? Math.round(1000 / medianMs) : 0;
+    const effectiveHz =
+      Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
     const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Infinity;
     let maxFrameMs = 0;
     let over20ms = 0;
@@ -848,25 +1289,25 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const excess = Math.max(0, d - medianMs);
       if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
     }
-    let bootMaxFrameMs = 0;
-    for (let i = 0; i < bootFrameDeltas.length; i += 1) {
-      if (bootFrameDeltas[i] > bootMaxFrameMs) bootMaxFrameMs = bootFrameDeltas[i];
-    }
-    return {
+    const summary = {
       totalFrames: gameplayFrameDeltas.length,
-      medianMs: round2(medianMs),
+      medianMs: round2PreserveInvalid(medianMs),
       effectiveHz,
-      maxFrameMs: round2(maxFrameMs),
-      p95Ms: round2(percentile(sorted, 0.95)),
-      p99Ms: round2(percentile(sorted, 0.99)),
+      maxFrameMs: round2PreserveInvalid(maxFrameMs),
+      p95Ms: round2PreserveInvalid(percentile(sorted, 0.95)),
+      p99Ms: round2PreserveInvalid(percentile(sorted, 0.99)),
       over20ms,
       over33ms,
       over50ms,
       droppedFramesVsMedian,
-      maxExcessOverMedianMs: round2(maxExcessOverMedianMs),
+      maxExcessOverMedianMs: round2PreserveInvalid(maxExcessOverMedianMs),
       bootFrames: bootFrameDeltas.length,
-      bootMaxFrameMs: round2(bootMaxFrameMs),
+      bootMaxFrameMs: hasInvalidBootDelta ? Number.NaN : round2PreserveInvalid(bootMaxFrameMs),
     };
+    if (slowFramesOver50ms.length > 0) {
+      summary.slowFramesOver50ms = slowFramesOver50ms.slice();
+    }
+    return summary;
   };
 
   const summarizeLongTasks = () => {
@@ -877,26 +1318,69 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     let gameplayTotalMs = 0;
     let maxDurationMs = 0;
     let totalCount = 0;
+    const rankedGameplayEvents = [];
     for (let i = 0; i < longTasks.length; i += 1) {
       const t = longTasks[i];
       const rawStart = typeof t.rawStartTime === 'number' ? t.rawStartTime : t.startTime;
       const rawDur = typeof t.rawDuration === 'number' ? t.rawDuration : t.duration;
-      if (isInPerfPauseWindow(rawStart, rawDur)) {
+      if (isInPerfPauseWindow(rawStart, rawDur, true)) {
         continue;
       }
       totalCount += 1;
       if (t.duration > maxDurationMs) maxDurationMs = t.duration;
-      const isGameplay = gameplayReadyTs !== null && rawStart + rawDur > gameplayReadyTs;
+      const isGameplay = isGameplayLongTask(rawStart, rawDur);
       if (isGameplay) {
         gameplayCount += 1;
         gameplayTotalMs += t.duration;
         if (t.duration > gameplayMaxMs) gameplayMaxMs = t.duration;
+        const attr = t.attr || {
+          floor: null,
+          step: null,
+          screen: 'unknown',
+          lastKey: null,
+          msSinceLastKey: null,
+          whisper: null,
+        };
+        const ev = {
+          startTimeMs: t.startTime,
+          durationMs: t.duration,
+          name: t.name,
+          floor: attr.floor,
+          step: attr.step,
+          screen: attr.screen,
+          lastKey: attr.lastKey,
+          msSinceLastKey: attr.msSinceLastKey,
+          whisper: attr.whisper,
+        };
+        if (attr.battleTurn !== undefined) {
+          ev.battleTurn = attr.battleTurn;
+        }
+        rankedGameplayEvents.push({
+          ev,
+          severityMs: Number.isFinite(ev.durationMs) ? ev.durationMs : 0,
+          startTimeMs: Number.isFinite(ev.startTimeMs) ? ev.startTimeMs : 0,
+          order: rankedGameplayEvents.length,
+        });
       } else {
         bootCount += 1;
         if (t.duration > bootMaxMs) bootMaxMs = t.duration;
       }
     }
-    return {
+    let selectedGameplayEvents = rankedGameplayEvents;
+    if (rankedGameplayEvents.length > MAX_ATTRIBUTED_EVENTS) {
+      rankedGameplayEvents.sort((a, b) => {
+        if (b.severityMs !== a.severityMs) return b.severityMs - a.severityMs;
+        if (a.startTimeMs !== b.startTimeMs) return a.startTimeMs - b.startTimeMs;
+        return a.order - b.order;
+      });
+      selectedGameplayEvents = rankedGameplayEvents.slice(0, MAX_ATTRIBUTED_EVENTS);
+    }
+    selectedGameplayEvents.sort((a, b) => {
+      if (a.startTimeMs !== b.startTimeMs) return a.startTimeMs - b.startTimeMs;
+      return a.order - b.order;
+    });
+    const gameplayEvents = selectedGameplayEvents.map((item) => item.ev);
+    const summary = {
       supported: longTaskSupported,
       bootCount,
       bootMaxMs: round2(bootMaxMs),
@@ -906,14 +1390,118 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       totalCount,
       maxDurationMs: round2(maxDurationMs),
     };
+    if (gameplayEvents.length > 0) {
+      summary.gameplayEvents = gameplayEvents;
+    }
+    return summary;
   };
 
   const readUiLayoutOverflows = () => {
     const uiLayoutOverflows = [];
-    const checkOverflowEl = (kind, selector, el, axis, sampleText) => {
+    const windowViewportRight =
+      typeof window !== 'undefined' &&
+      Number.isFinite(window.innerWidth) &&
+      window.innerWidth > 0
+        ? window.innerWidth
+        : 0;
+    const windowViewportBottom =
+      typeof window !== 'undefined' &&
+      Number.isFinite(window.innerHeight) &&
+      window.innerHeight > 0
+        ? window.innerHeight
+        : 0;
+    const checkRelicHeaderOverflowCue = (
+      kind,
+      containerEl,
+      containerSelector,
+      overflowClassName,
+      cueClassName,
+      overflowAxis,
+      overflowScrollPx,
+      overflowClientPx,
+    ) => {
+      const hasOverflowClass =
+        containerEl.classList && typeof containerEl.classList.contains === 'function'
+          ? Boolean(containerEl.classList.contains(overflowClassName))
+          : typeof containerEl.className === 'string' &&
+            (' ' + containerEl.className + ' ')
+              .replace(/\\s+/g, ' ')
+              .indexOf(' ' + overflowClassName + ' ') !== -1;
+      const relicHeaderEl = document.querySelector('.nc-relic-header');
+      const cueSelector = '.nc-relic-header .' + cueClassName;
+      const cueEl =
+        (relicHeaderEl && typeof relicHeaderEl.querySelector === 'function'
+          ? relicHeaderEl.querySelector('.' + cueClassName)
+          : null) || document.querySelector(cueSelector);
+      const cueVisible = Boolean(
+        cueEl &&
+          !cueEl.hidden &&
+          !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+      );
+      const cueText = cueVisible ? String(cueEl.textContent || '').trim() : '';
+      if (!hasOverflowClass) {
+        uiLayoutOverflows.push({
+          kind,
+          selector: containerSelector,
+          axis: overflowAxis,
+          scrollPx: Math.round(overflowScrollPx),
+          clientPx: Math.round(overflowClientPx),
+          sampleText: 'missing ' + overflowClassName + ' class',
+        });
+      } else if (!cueVisible || cueText.length === 0) {
+        uiLayoutOverflows.push({
+          kind,
+          selector: cueSelector,
+          axis: overflowAxis,
+          scrollPx: Math.round(overflowScrollPx),
+          clientPx: Math.round(overflowClientPx),
+          sampleText: !cueEl
+            ? 'missing .' + cueClassName
+            : !cueVisible
+              ? 'hidden .' + cueClassName
+              : 'blank .' + cueClassName,
+        });
+      } else if (typeof cueEl.getBoundingClientRect === 'function') {
+        const cueRect = cueEl.getBoundingClientRect();
+        const headerRect =
+          relicHeaderEl && typeof relicHeaderEl.getBoundingClientRect === 'function'
+            ? relicHeaderEl.getBoundingClientRect()
+            : null;
+        const headerVisibleRight =
+          headerRect && Number.isFinite(headerRect.right) && headerRect.right > 0
+            ? windowViewportRight > 0
+              ? Math.min(headerRect.right, windowViewportRight)
+              : headerRect.right
+            : windowViewportRight;
+        if (!cueRect || !Number.isFinite(cueRect.width) || cueRect.width <= 0) {
+          uiLayoutOverflows.push({
+            kind,
+            selector: cueSelector,
+            axis: 'x',
+            scrollPx: 0,
+            clientPx: Math.round(headerVisibleRight),
+            sampleText: 'zero-width cue: ' + cueText.slice(0, 32),
+          });
+        } else if (
+          Number.isFinite(cueRect.right) &&
+          headerVisibleRight > 0 &&
+          cueRect.right > headerVisibleRight + 2
+        ) {
+          uiLayoutOverflows.push({
+            kind,
+            selector: cueSelector,
+            axis: 'x',
+            scrollPx: Math.round(cueRect.right),
+            clientPx: Math.round(headerVisibleRight),
+            sampleText: 'clipped cue: ' + cueText.slice(0, 36),
+          });
+        }
+      }
+    };
+    const checkOverflowEl = (kind, selector, el, axis, sampleText, skipScrollable = true) => {
       if (!el || el.hidden) return;
       if (typeof el.closest === 'function' && el.closest('[hidden]')) return;
-      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      if (skipScrollable && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
         try {
           const cs = window.getComputedStyle(el);
           if (cs) {
@@ -954,7 +1542,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         synergyStripEl.hidden ||
           (typeof synergyStripEl.closest === 'function' && synergyStripEl.closest('[hidden]')),
       );
-      const activePills = !stripHidden ? synergyStripEl.querySelectorAll('.nc-synergy-pill').length : 0;
+      const activePillEls = !stripHidden ? synergyStripEl.querySelectorAll('.nc-synergy-pill') : [];
+      const activePills = activePillEls.length;
       if (activePills > 0) {
         // Horizontal scroll is skipped automatically when styles.css sets overflow-x: auto;
         // vertical clipping (axis='y') is always flagged.
@@ -972,7 +1561,131 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           'y',
           activePills + ' pills',
         );
+        // @mon-core [R107-Play-1][P1]: even when overflow-x: auto suppresses container overflow,
+        // flag any visible .nc-synergy-pill clipped beyond the strip or viewport right edge!
+        if (typeof synergyStripEl.getBoundingClientRect === 'function') {
+          try {
+            const stripRect = synergyStripEl.getBoundingClientRect();
+            const hasMeasuredStripRect = Boolean(
+              stripRect &&
+                Number.isFinite(stripRect.right) &&
+                Number.isFinite(stripRect.width) &&
+                stripRect.width > 0,
+            );
+            const visibleRight =
+              hasMeasuredStripRect && stripRect.right > 0
+                ? windowViewportRight > 0
+                  ? Math.min(stripRect.right, windowViewportRight)
+                  : stripRect.right
+                : windowViewportRight;
+            if (visibleRight > 0 || hasMeasuredStripRect) {
+              let stripClippedPillCount = 0;
+              let maxStripClippedPillRight = -Infinity;
+              for (let i = 0; i < activePillEls.length; i += 1) {
+                const pEl = activePillEls[i];
+                if (
+                  !pEl ||
+                  pEl.hidden ||
+                  (typeof pEl.closest === 'function' && pEl.closest('[hidden]')) ||
+                  typeof pEl.getBoundingClientRect !== 'function'
+                ) {
+                  continue;
+                }
+                const pr = pEl.getBoundingClientRect();
+                if (!pr || !Number.isFinite(pr.width) || pr.width <= 0 || !Number.isFinite(pr.right)) {
+                  continue;
+                }
+                if (visibleRight > 0 && pr.right > visibleRight + 2) {
+                  uiLayoutOverflows.push({
+                    kind: 'synergy_pill_clipped',
+                    selector: '.nc-synergy-strip .nc-synergy-pill',
+                    axis: 'x',
+                    scrollPx: Math.round(pr.right),
+                    clientPx: Math.round(visibleRight),
+                    sampleText: String(pEl.textContent || '').trim().slice(0, 48),
+                  });
+                }
+                if (hasMeasuredStripRect && pr.right > stripRect.right + 2) {
+                  stripClippedPillCount += 1;
+                  if (pr.right > maxStripClippedPillRight) {
+                    maxStripClippedPillRight = pr.right;
+                  }
+                }
+              }
+              // @mon-ui R69-B7W (113ac1e9) [R107-Play-1] + @mon-core [R115-6] overflow cue contract:
+              // whenever >=1 synergy pill overflows the strip itself (pr.right > stripRect.right + 2,
+              // matching src/ui/hud.ts syncSynergyStripOverflow), .nc-synergy-strip--overflow AND a
+              // visible, non-empty, unclipped .nc-relic-header .nc-synergy-overflow-cue MUST be active!
+              if (stripClippedPillCount > 0) {
+                checkRelicHeaderOverflowCue(
+                  'synergy_overflow_cue_missing',
+                  synergyStripEl,
+                  '.nc-synergy-strip',
+                  'nc-synergy-strip--overflow',
+                  'nc-synergy-overflow-cue',
+                  'x',
+                  maxStripClippedPillRight,
+                  stripRect.right,
+                );
+              }
+            }
+          } catch {
+            // Ignore rect read errors in minimal headless environments
+          }
+        }
       }
+    }
+    // Commit R32: @mon-ui R69-B7Q/B7U .nc-relic-list vertical overflow cue contract (1:1 aligned
+    // with src/ui/hud.ts measureRelicListOverflow / commitRelicListOverflowDom): whenever visible
+    // .nc-relic-list has >=1 .nc-relic-slot and scrollH - clientH - scrollT > 2, .nc-relic-list--overflow
+    // AND a visible, non-empty, unclipped .nc-relic-header .nc-relic-overflow-cue MUST be active!
+    const relicListEl = document.querySelector('.nc-relic-list');
+    if (relicListEl) {
+      const relicListHidden = Boolean(
+        relicListEl.hidden ||
+          (typeof relicListEl.closest === 'function' && relicListEl.closest('[hidden]')),
+      );
+      const relicSlotEls =
+        !relicListHidden && typeof relicListEl.querySelectorAll === 'function'
+          ? relicListEl.querySelectorAll('.nc-relic-slot')
+          : [];
+      if (!relicListHidden && relicSlotEls.length > 0) {
+        const rawClientH = relicListEl.clientHeight;
+        const rawScrollH = relicListEl.scrollHeight;
+        const rawScrollT = relicListEl.scrollTop;
+        const clientH =
+          typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+        const scrollH =
+          typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+        const scrollT =
+          typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+        if (clientH > 0 && scrollH > 0 && scrollH - clientH - scrollT > 2) {
+          try {
+            checkRelicHeaderOverflowCue(
+              'relic_overflow_cue_missing',
+              relicListEl,
+              '.nc-relic-list',
+              'nc-relic-list--overflow',
+              'nc-relic-overflow-cue',
+              'y',
+              scrollH - scrollT,
+              clientH,
+            );
+          } catch {
+            // Ignore rect read errors in minimal headless environments
+          }
+        }
+      }
+    }
+    const coachStripEl = document.querySelector('.nc-coach-strip');
+    const coachStripVisible = Boolean(
+      coachStripEl &&
+        !coachStripEl.hidden &&
+        !(typeof coachStripEl.closest === 'function' && coachStripEl.closest('[hidden]')),
+    );
+    if (coachStripVisible && coachStripEl) {
+      checkOverflowEl('coach_strip_overflow', '.nc-coach-strip', coachStripEl, 'x', coachStripEl.textContent);
+      checkOverflowEl('coach_strip_overflow', '.nc-coach-strip', coachStripEl, 'y', coachStripEl.textContent);
     }
     const pactBackdrop = document.querySelector('.nc-pact-replace-backdrop');
     const pactReplaceOpen = Boolean(
@@ -987,6 +1700,178 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'y', aEl.textContent);
         checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'x', aEl.textContent);
       }
+      const diffRowEls = document.querySelectorAll('.nc-pact-replace-backdrop .nc-pact-replace-diff');
+      for (let i = 0; i < diffRowEls.length; i += 1) {
+        const dEl = diffRowEls[i];
+        checkOverflowEl('pact_replace_diff_overflow', '.nc-pact-replace-diff', dEl, 'x', dEl.textContent);
+        checkOverflowEl('pact_replace_diff_overflow', '.nc-pact-replace-diff', dEl, 'y', dEl.textContent);
+        if (
+          dEl &&
+          !dEl.hidden &&
+          !(typeof dEl.closest === 'function' && dEl.closest('[hidden]')) &&
+          typeof dEl.querySelectorAll === 'function'
+        ) {
+          let rowRect = null;
+          try {
+            rowRect =
+              typeof dEl.getBoundingClientRect === 'function' ? dEl.getBoundingClientRect() : null;
+          } catch {
+            rowRect = null;
+          }
+          const hasMeasuredRowRight = Boolean(
+            rowRect &&
+              Number.isFinite(rowRect.right) &&
+              Number.isFinite(rowRect.width) &&
+              rowRect.width > 0,
+          );
+          const rowVisibleRight =
+            hasMeasuredRowRight && rowRect.right > 0
+              ? windowViewportRight > 0
+                ? Math.min(rowRect.right, windowViewportRight)
+                : rowRect.right
+              : windowViewportRight;
+          const diffChipEls = dEl.querySelectorAll('.nc-pact-replace-diff-chip');
+          for (let j = 0; j < diffChipEls.length; j += 1) {
+            const chipEl = diffChipEls[j];
+            checkOverflowEl(
+              'pact_replace_diff_overflow',
+              '.nc-pact-replace-diff-chip',
+              chipEl,
+              'x',
+              chipEl.textContent,
+            );
+            if (
+              chipEl &&
+              !chipEl.hidden &&
+              !(typeof chipEl.closest === 'function' && chipEl.closest('[hidden]')) &&
+              typeof chipEl.getBoundingClientRect === 'function'
+            ) {
+              try {
+                const cr = chipEl.getBoundingClientRect();
+                if (
+                  cr &&
+                  Number.isFinite(cr.width) &&
+                  cr.width > 0 &&
+                  Number.isFinite(cr.right) &&
+                  rowVisibleRight > 0 &&
+                  cr.right > rowVisibleRight + 2
+                ) {
+                  uiLayoutOverflows.push({
+                    kind: 'pact_replace_diff_overflow',
+                    selector: '.nc-pact-replace-diff-chip',
+                    axis: 'x',
+                    scrollPx: Math.round(cr.right),
+                    clientPx: Math.round(rowVisibleRight),
+                    sampleText: String(chipEl.textContent || '').trim().slice(0, 48),
+                  });
+                }
+              } catch {
+                // Ignore rect read errors in minimal headless environments
+              }
+            }
+          }
+        }
+      }
+    }
+    const checkOverlaySurfaceOverflow = (kind, sel, surfaceEl) => {
+      const surfaceVisible = Boolean(
+        surfaceEl &&
+          !surfaceEl.hidden &&
+          !(typeof surfaceEl.closest === 'function' && surfaceEl.closest('[hidden]')),
+      );
+      if (!surfaceVisible || !surfaceEl) return;
+      // Per CSS Overflow L3, declaring only overflow-y: auto promotes computed overflowX to 'auto';
+      // enforce horizontal overflow detection (skipScrollable=false) while still honoring intentional vertical scroll.
+      checkOverflowEl(kind, sel, surfaceEl, 'x', surfaceEl.textContent, false);
+      checkOverflowEl(kind, sel, surfaceEl, 'y', surfaceEl.textContent, true);
+      if (typeof surfaceEl.getBoundingClientRect === 'function') {
+        try {
+          const pr = surfaceEl.getBoundingClientRect();
+          if (
+            pr &&
+            Number.isFinite(pr.width) &&
+            pr.width > 0 &&
+            Number.isFinite(pr.height) &&
+            pr.height > 0
+          ) {
+            if (windowViewportRight > 0) {
+              if (Number.isFinite(pr.right) && pr.right > windowViewportRight + 2) {
+                uiLayoutOverflows.push({
+                  kind,
+                  selector: sel,
+                  axis: 'x',
+                  scrollPx: Math.round(pr.right),
+                  clientPx: Math.round(windowViewportRight),
+                  sampleText: 'viewport-right: ' + String(surfaceEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+              if (Number.isFinite(pr.left) && pr.left < -2) {
+                uiLayoutOverflows.push({
+                  kind,
+                  selector: sel,
+                  axis: 'x',
+                  scrollPx: Math.round(-pr.left),
+                  clientPx: 0,
+                  sampleText: 'viewport-left: ' + String(surfaceEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+            }
+            if (windowViewportBottom > 0) {
+              if (Number.isFinite(pr.bottom) && pr.bottom > windowViewportBottom + 2) {
+                uiLayoutOverflows.push({
+                  kind,
+                  selector: sel,
+                  axis: 'y',
+                  scrollPx: Math.round(pr.bottom),
+                  clientPx: Math.round(windowViewportBottom),
+                  sampleText: 'viewport-bottom: ' + String(surfaceEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+              if (Number.isFinite(pr.top) && pr.top < -2) {
+                uiLayoutOverflows.push({
+                  kind,
+                  selector: sel,
+                  axis: 'y',
+                  scrollPx: Math.round(-pr.top),
+                  clientPx: 0,
+                  sampleText: 'viewport-top: ' + String(surfaceEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+            }
+          }
+        } catch {
+          // Ignore rect read errors in minimal headless environments
+        }
+      }
+    };
+    const battlePopoverSelectors = [
+      '.nc-battle-log-drawer',
+      '.nc-target-popover',
+      '.nc-pact-popover',
+      '.nc-skill-popover',
+      '.nc-party-affix-popover',
+      '.nc-relic-popover',
+    ];
+    for (let i = 0; i < battlePopoverSelectors.length; i += 1) {
+      const sel = battlePopoverSelectors[i];
+      checkOverlaySurfaceOverflow('battle_popover_overflow', sel, document.querySelector(sel));
+    }
+    const modalCardSelectors = [
+      '.nc-basecamp-shell',
+      '.nc-codex-modal',
+      '.nc-chronicle-card',
+      '.nc-shrine-modal',
+      '.nc-sanctuary-modal',
+      '.nc-vault-card',
+      '.nc-altar-card',
+      '.nc-elite-trial-card',
+      '.nc-settlement-card',
+      '.nc-pact-replace-card',
+      '.nc-audio-mixer-popover',
+    ];
+    for (let i = 0; i < modalCardSelectors.length; i += 1) {
+      const sel = modalCardSelectors[i];
+      checkOverlaySurfaceOverflow('modal_card_overflow', sel, document.querySelector(sel));
     }
     const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
     const floorTelemetryVisible = Boolean(
@@ -1435,17 +2320,28 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     pausePerfRecording() {
       pauseDepth += 1;
       if (pauseDepth === 1) {
+        if (cancelActiveResumeWait !== null) {
+          const cancel = cancelActiveResumeWait;
+          cancelActiveResumeWait = null;
+          cancel();
+        }
         pauseEpoch += 1;
         activeResumeWaitEpoch = -1;
         activeResumeWaitPromise = null;
-        // [R67-4a]: if a prior pause already resumed (pauseDepth dropped to 0) but the next onRaf
-        // has not drained yet, close the prior window at resumeTs before opening the new pause so
-        // unpaused gameplay LongTasks in the gap [prevEnd, newStart] are NEVER swallowed.
+        // [R67-4a] + R24 #7: if a prior pause already resumed (pauseDepth was 0 before increment)
+        // and the next onRaf has not drained yet, close the prior window using the capped live drain
+        // bound min(now, activePerfResumeTs + MAX_POST_RESUME_RAF_DRAIN_MS) (24ms < 25ms) so unpaused
+        // 50ms+ gameplay LongTasks are NEVER swallowed while staying consistent with PerformanceObserver.
+        const nowTs = performance.now();
         if (activePerfPauseStart !== null) {
-          const prevEnd = Math.max(
-            activePerfPauseStart,
-            activePerfResumeTs !== null ? activePerfResumeTs : activePerfPauseStart,
-          );
+          let prevEnd = activePerfPauseStart;
+          if (activePerfResumeTs !== null) {
+            const drainCap = activePerfResumeTs + MAX_POST_RESUME_RAF_DRAIN_MS;
+            const liveDrainEnd = Number.isFinite(nowTs)
+              ? Math.min(nowTs, drainCap)
+              : activePerfResumeTs;
+            prevEnd = Math.max(activePerfPauseStart, activePerfResumeTs, liveDrainEnd);
+          }
           perfPauseWindows.push({
             startTs: activePerfPauseStart,
             endTs: prevEnd,
@@ -1453,7 +2349,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
         skipGameplayRafRemaining = 0;
         activePerfResumeTs = null;
-        activePerfPauseStart = performance.now();
+        activePerfPauseStart = nowTs;
       }
       return activePerfPauseStart;
     },
@@ -1507,6 +2403,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         return activeResumeWaitPromise;
       }
       let settled = false;
+      let finishRef = null;
       const waitPromise = new Promise((resolve) => {
         let timerId = null;
         let pollRafId = null;
@@ -1516,6 +2413,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (activeResumeWaitEpoch === myEpoch) {
             activeResumeWaitEpoch = -1;
             activeResumeWaitPromise = null;
+          }
+          if (cancelActiveResumeWait === cancelThisWait) {
+            cancelActiveResumeWait = null;
           }
           if (timerId !== null) {
             clearTimeout(timerId);
@@ -1541,6 +2441,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           }
           resolve(pauseEpoch !== myEpoch ? true : drainedByRaf);
         };
+        const cancelThisWait = () => finish(true);
+        finishRef = cancelThisWait;
         if (typeof setTimeout === 'function') {
           timerId = setTimeout(() => finish(false), limitMs);
         }
@@ -1567,6 +2469,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       if (!settled) {
         activeResumeWaitEpoch = myEpoch;
         activeResumeWaitPromise = waitPromise;
+        cancelActiveResumeWait = finishRef;
       }
       return waitPromise;
     },
@@ -1787,10 +2690,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const lt = longTasks[i];
         const rawStart = typeof lt.rawStartTime === 'number' ? lt.rawStartTime : lt.startTime;
         const rawDur = typeof lt.rawDuration === 'number' ? lt.rawDuration : lt.duration;
-        if (isInPerfPauseWindow(rawStart, rawDur)) {
+        if (isInPerfPauseWindow(rawStart, rawDur, true)) {
           continue;
         }
-        if (rawStart + rawDur >= windowStartTs && rawStart <= windowEndTs) {
+        if (
+          (gameplayReadyTs === null || isGameplayLongTask(rawStart, rawDur)) &&
+          rawStart + rawDur > windowStartTs &&
+          rawStart < windowEndTs
+        ) {
           ltCount += 1;
           if (lt.duration > ltMax) ltMax = lt.duration;
         }
@@ -1814,7 +2721,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         ),
         frameCount: deltas.length,
         medianMs: round2(medianMs),
-        effectiveHz: medianMs > 0.5 ? Math.round(1000 / medianMs) : 0,
+        effectiveHz:
+          Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0,
         maxFrameMs: round2(maxFrameMs),
         p95FrameMs: round2(percentile(sorted, 0.95)),
         droppedFramesVsMedian,
@@ -1833,9 +2741,17 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       perfResetTs = performance.now();
       bootFrameDeltas.length = 0;
       gameplayFrameDeltas.length = 0;
+      slowFramesOver50ms.length = 0;
       longTasks.length = 0;
+      attributedGameplayLongTasks = 0;
+      recentKeys.length = 0;
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
+      if (cancelActiveResumeWait !== null) {
+        const cancel = cancelActiveResumeWait;
+        cancelActiveResumeWait = null;
+        cancel();
+      }
       pauseDepth = 0;
       pauseEpoch += 1;
       activeResumeWaitEpoch = -1;
@@ -2292,6 +3208,10 @@ function round2(v: number): number {
   return Number.isFinite(v) ? Math.round(v * 100) / 100 : 0;
 }
 
+function round2PreserveInvalid(v: number): number {
+  return Number.isFinite(v) ? round2(v) : Number.NaN;
+}
+
 function percentileSorted(sorted: readonly number[], q: number): number {
   if (sorted.length === 0) {
     return 0;
@@ -2304,9 +3224,48 @@ function summarizeRawFrames(
   gameplayFrameDeltas: readonly number[],
   bootFrameDeltas: readonly number[],
 ): FramePacingSummary {
+  let hasInvalidGameplayDelta = false;
+  for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
+    const d = gameplayFrameDeltas[i]!;
+    if (!Number.isFinite(d) || d < 0) {
+      hasInvalidGameplayDelta = true;
+      break;
+    }
+  }
+  let hasInvalidBootDelta = false;
+  let bootMaxFrameMs = 0;
+  for (let i = 0; i < bootFrameDeltas.length; i += 1) {
+    const d = bootFrameDeltas[i]!;
+    if (!Number.isFinite(d) || d < 0) {
+      hasInvalidBootDelta = true;
+      break;
+    }
+    if (d > bootMaxFrameMs) bootMaxFrameMs = d;
+  }
+  const finalBootMaxFrameMs = hasInvalidBootDelta
+    ? Number.NaN
+    : round2PreserveInvalid(bootMaxFrameMs);
+  if (hasInvalidGameplayDelta) {
+    return {
+      totalFrames: gameplayFrameDeltas.length,
+      medianMs: Number.NaN,
+      effectiveHz: 0,
+      maxFrameMs: Number.NaN,
+      p95Ms: Number.NaN,
+      p99Ms: Number.NaN,
+      over20ms: Number.NaN,
+      over33ms: Number.NaN,
+      over50ms: Number.NaN,
+      droppedFramesVsMedian: Number.NaN,
+      maxExcessOverMedianMs: Number.NaN,
+      bootFrames: bootFrameDeltas.length,
+      bootMaxFrameMs: finalBootMaxFrameMs,
+    };
+  }
   const sorted = [...gameplayFrameDeltas].sort((a, b) => a - b);
   const medianMs = percentileSorted(sorted, 0.5);
-  const effectiveHz = medianMs > 0.5 ? Math.round(1000 / medianMs) : 0;
+  const effectiveHz =
+    Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
   const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Number.POSITIVE_INFINITY;
   let maxFrameMs = 0;
   let over20ms = 0;
@@ -2324,25 +3283,20 @@ function summarizeRawFrames(
     const excess = Math.max(0, d - medianMs);
     if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
   }
-  let bootMaxFrameMs = 0;
-  for (let i = 0; i < bootFrameDeltas.length; i += 1) {
-    const d = bootFrameDeltas[i]!;
-    if (d > bootMaxFrameMs) bootMaxFrameMs = d;
-  }
   return {
     totalFrames: gameplayFrameDeltas.length,
-    medianMs: round2(medianMs),
+    medianMs: round2PreserveInvalid(medianMs),
     effectiveHz,
-    maxFrameMs: round2(maxFrameMs),
-    p95Ms: round2(percentileSorted(sorted, 0.95)),
-    p99Ms: round2(percentileSorted(sorted, 0.99)),
+    maxFrameMs: round2PreserveInvalid(maxFrameMs),
+    p95Ms: round2PreserveInvalid(percentileSorted(sorted, 0.95)),
+    p99Ms: round2PreserveInvalid(percentileSorted(sorted, 0.99)),
     over20ms,
     over33ms,
     over50ms,
     droppedFramesVsMedian,
-    maxExcessOverMedianMs: round2(maxExcessOverMedianMs),
+    maxExcessOverMedianMs: round2PreserveInvalid(maxExcessOverMedianMs),
     bootFrames: bootFrameDeltas.length,
-    bootMaxFrameMs: round2(bootMaxFrameMs),
+    bootMaxFrameMs: finalBootMaxFrameMs,
   };
 }
 
@@ -2398,6 +3352,121 @@ export async function collectProbeTelemetrySegment(
   };
 }
 
+interface RankedAttributedEvent<T> {
+  readonly event: T;
+  readonly severityMs: number;
+  readonly segmentIndex: number;
+  readonly startTimeMs: number;
+  readonly order: number;
+}
+
+function mergeCappedAttributedEvents<
+  T extends { readonly startTimeMs: number; readonly segmentIndex?: number },
+>(
+  perSegmentEvents: readonly (readonly T[])[],
+  getSeverityMs: (event: T) => number,
+  cap: number,
+): T[] {
+  if (!Number.isFinite(cap) || cap <= 0) {
+    return [];
+  }
+  const compareChrono = (
+    a: RankedAttributedEvent<T>,
+    b: RankedAttributedEvent<T>,
+  ): number => {
+    if (a.segmentIndex !== b.segmentIndex) {
+      return a.segmentIndex - b.segmentIndex;
+    }
+    if (a.startTimeMs !== b.startTimeMs) {
+      return a.startTimeMs - b.startTimeMs;
+    }
+    return a.order - b.order;
+  };
+  const compareBySeverityDesc = (
+    a: RankedAttributedEvent<T>,
+    b: RankedAttributedEvent<T>,
+  ): number => {
+    if (b.severityMs !== a.severityMs) {
+      return b.severityMs - a.severityMs;
+    }
+    if (a.segmentIndex !== b.segmentIndex) {
+      return a.segmentIndex - b.segmentIndex;
+    }
+    if (a.startTimeMs !== b.startTimeMs) {
+      return a.startTimeMs - b.startTimeMs;
+    }
+    return a.order - b.order;
+  };
+
+  const rankedBySegment: RankedAttributedEvent<T>[][] = [];
+  let totalCount = 0;
+  let globalOrder = 0;
+  for (let segPos = 0; segPos < perSegmentEvents.length; segPos += 1) {
+    const segEvents = perSegmentEvents[segPos];
+    if (!segEvents || segEvents.length === 0) {
+      continue;
+    }
+    const rankedSeg: RankedAttributedEvent<T>[] = [];
+    for (let i = 0; i < segEvents.length; i += 1) {
+      const event = segEvents[i]!;
+      const rawSeverity = getSeverityMs(event);
+      const rawStart = event.startTimeMs;
+      const rawSeg = event.segmentIndex;
+      rankedSeg.push({
+        event,
+        severityMs: Number.isFinite(rawSeverity) ? rawSeverity : 0,
+        segmentIndex:
+          rawSeg !== undefined && Number.isFinite(rawSeg) ? rawSeg : segPos + 1,
+        startTimeMs: Number.isFinite(rawStart) ? rawStart : 0,
+        order: globalOrder,
+      });
+      globalOrder += 1;
+    }
+    rankedBySegment.push(rankedSeg);
+    totalCount += rankedSeg.length;
+  }
+
+  if (totalCount === 0) {
+    return [];
+  }
+  if (totalCount <= cap) {
+    const all: RankedAttributedEvent<T>[] = [];
+    for (const seg of rankedBySegment) {
+      all.push(...seg);
+    }
+    all.sort(compareChrono);
+    return all.map((entry) => entry.event);
+  }
+
+  const segmentPeaks: RankedAttributedEvent<T>[] = [];
+  const remaining: RankedAttributedEvent<T>[] = [];
+  for (const seg of rankedBySegment) {
+    let bestIdx = 0;
+    for (let i = 1; i < seg.length; i += 1) {
+      if (compareBySeverityDesc(seg[i]!, seg[bestIdx]!) < 0) {
+        bestIdx = i;
+      }
+    }
+    segmentPeaks.push(seg[bestIdx]!);
+    for (let i = 0; i < seg.length; i += 1) {
+      if (i !== bestIdx) {
+        remaining.push(seg[i]!);
+      }
+    }
+  }
+
+  let selected: RankedAttributedEvent<T>[];
+  if (segmentPeaks.length >= cap) {
+    segmentPeaks.sort(compareBySeverityDesc);
+    selected = segmentPeaks.slice(0, cap);
+  } else {
+    remaining.sort(compareBySeverityDesc);
+    selected = [...segmentPeaks, ...remaining.slice(0, cap - segmentPeaks.length)];
+  }
+  selected.sort(compareChrono);
+  return selected.map((entry) => entry.event);
+}
+
 export function aggregateProbeTelemetry(
   segments: readonly ProbeTelemetrySegment[],
 ): ProbeTelemetrySnapshot {
@@ -2422,28 +3491,103 @@ export function aggregateProbeTelemetry(
   }
   if (segments.length === 1) {
     const sole = segments[0]!;
+    const soleRawGameplay = Array.isArray(sole.rawFrames?.gameplayFrameDeltas)
+      ? sole.rawFrames.gameplayFrameDeltas
+      : [];
+    const soleRawBoot = Array.isArray(sole.rawFrames?.bootFrameDeltas)
+      ? sole.rawFrames.bootFrameDeltas
+      : [];
+    const hasInvalidRawGameplay = soleRawGameplay.some((d) => !Number.isFinite(d) || d < 0);
+    const hasInvalidRawBoot = soleRawBoot.some((d) => !Number.isFinite(d) || d < 0);
+    const baseSoleFramePacing: FramePacingSummary =
+      hasInvalidRawGameplay || hasInvalidRawBoot
+        ? {
+            ...sole.framePacing,
+            ...summarizeRawFrames(
+              hasInvalidRawGameplay ? soleRawGameplay : [],
+              hasInvalidRawBoot ? soleRawBoot : [],
+            ),
+            ...(hasInvalidRawGameplay
+              ? {}
+              : {
+                  totalFrames: sole.framePacing.totalFrames,
+                  medianMs: sole.framePacing.medianMs,
+                  effectiveHz: sole.framePacing.effectiveHz,
+                  maxFrameMs: sole.framePacing.maxFrameMs,
+                  p95Ms: sole.framePacing.p95Ms,
+                  p99Ms: sole.framePacing.p99Ms,
+                  over20ms: sole.framePacing.over20ms,
+                  over33ms: sole.framePacing.over33ms,
+                  over50ms: sole.framePacing.over50ms,
+                  droppedFramesVsMedian: sole.framePacing.droppedFramesVsMedian,
+                  maxExcessOverMedianMs: sole.framePacing.maxExcessOverMedianMs,
+                }),
+            ...(hasInvalidRawBoot
+              ? {}
+              : {
+                  bootFrames: sole.framePacing.bootFrames,
+                  bootMaxFrameMs: sole.framePacing.bootMaxFrameMs,
+                }),
+          }
+        : sole.framePacing;
     const segMedianMs =
-      Number.isFinite(sole.framePacing.medianMs) && sole.framePacing.medianMs > 0
-        ? sole.framePacing.medianMs
+      Number.isFinite(baseSoleFramePacing.medianMs) && baseSoleFramePacing.medianMs > 0
+        ? baseSoleFramePacing.medianMs
         : undefined;
     const segEffectiveHz =
-      Number.isFinite(sole.framePacing.effectiveHz) && sole.framePacing.effectiveHz > 0
-        ? sole.framePacing.effectiveHz
+      Number.isFinite(baseSoleFramePacing.effectiveHz) && baseSoleFramePacing.effectiveHz > 0
+        ? baseSoleFramePacing.effectiveHz
         : undefined;
-    const soleResolvedHz = resolveEffectiveMeasuredHz(sole.framePacing);
+    const soleResolvedHz = resolveEffectiveMeasuredHz(baseSoleFramePacing);
     const soleUnmeasured =
-      sole.framePacing.totalFrames <= 0 ||
+      !Number.isFinite(baseSoleFramePacing.totalFrames) ||
+      baseSoleFramePacing.totalFrames <= 0 ||
       segMedianMs === undefined ||
       segEffectiveHz === undefined ||
       soleResolvedHz <= 0;
     const soleWarning = soleUnmeasured
-      ? `Segment telemetry incomplete: 1/1 segment recorded ${sole.framePacing.totalFrames} frames / ${Number.isFinite(sole.framePacing.effectiveHz) ? `${sole.framePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${sole.framePacing.medianMs}ms)`
+      ? `Segment telemetry incomplete: 1/1 segment recorded ${baseSoleFramePacing.totalFrames} frames / ${Number.isFinite(baseSoleFramePacing.effectiveHz) ? `${baseSoleFramePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${baseSoleFramePacing.medianMs}ms)`
       : undefined;
+    const soleSlowFrames =
+      Array.isArray(baseSoleFramePacing.slowFramesOver50ms) &&
+      baseSoleFramePacing.slowFramesOver50ms.length > 0
+        ? mergeCappedAttributedEvents(
+            [baseSoleFramePacing.slowFramesOver50ms],
+            (ev) => ev.deltaMs,
+            MAX_ATTRIBUTED_PERF_EVENTS,
+          )
+        : undefined;
+    const soleFramePacing: FramePacingSummary =
+      baseSoleFramePacing.slowFramesOver50ms !== undefined
+        ? (() => {
+            const { slowFramesOver50ms: _omitSlowFrames, ...rest } = baseSoleFramePacing;
+            return soleSlowFrames !== undefined
+              ? { ...rest, slowFramesOver50ms: soleSlowFrames }
+              : rest;
+          })()
+        : baseSoleFramePacing;
+    const soleGameplayEvents =
+      Array.isArray(sole.longTasks.gameplayEvents) && sole.longTasks.gameplayEvents.length > 0
+        ? mergeCappedAttributedEvents(
+            [sole.longTasks.gameplayEvents],
+            (ev) => ev.durationMs,
+            MAX_ATTRIBUTED_PERF_EVENTS,
+          )
+        : undefined;
+    const soleLongTasks: LongTaskSummary =
+      sole.longTasks.gameplayEvents !== undefined
+        ? (() => {
+            const { gameplayEvents: _omitGameplayEvents, ...rest } = sole.longTasks;
+            return soleGameplayEvents !== undefined
+              ? { ...rest, gameplayEvents: soleGameplayEvents }
+              : rest;
+          })()
+        : sole.longTasks;
     return {
       errors: sole.errors,
       warnings: sole.warnings,
-      framePacing: sole.framePacing,
-      longTasks: sole.longTasks,
+      framePacing: soleFramePacing,
+      longTasks: soleLongTasks,
       battleEntries: sole.battleEntries.map((entry) => ({
         ...entry,
         ...(entry.segmentMedianMs !== undefined
@@ -2467,12 +3611,107 @@ export function aggregateProbeTelemetry(
     };
   }
 
+  const isNonNegIntMetric = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0;
+  const isNonNegFiniteMetric = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const isValidSegmentLongTasks = (lt: LongTaskSummary): boolean => {
+    if (
+      !isNonNegIntMetric(lt.bootCount) ||
+      !isNonNegIntMetric(lt.gameplayCount) ||
+      !isNonNegIntMetric(lt.totalCount) ||
+      !isNonNegFiniteMetric(lt.bootMaxMs) ||
+      !isNonNegFiniteMetric(lt.gameplayMaxMs) ||
+      !isNonNegFiniteMetric(lt.gameplayTotalMs) ||
+      !isNonNegFiniteMetric(lt.maxDurationMs)
+    ) {
+      return false;
+    }
+    if (lt.totalCount !== lt.bootCount + lt.gameplayCount) {
+      return false;
+    }
+    if (lt.bootCount === 0 ? lt.bootMaxMs > 0 : lt.bootMaxMs <= 0) {
+      return false;
+    }
+    if (
+      lt.gameplayCount === 0
+        ? lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0
+        : lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs
+    ) {
+      return false;
+    }
+    if (
+      lt.totalCount === 0
+        ? lt.maxDurationMs > 0
+        : lt.maxDurationMs <= 0 || lt.maxDurationMs < Math.max(lt.bootMaxMs, lt.gameplayMaxMs)
+    ) {
+      return false;
+    }
+    return true;
+  };
+  const isValidSegmentFramePacingAndRawFrames = (
+    fp: FramePacingSummary,
+    raw: ProbeTelemetrySegment['rawFrames'] | undefined,
+  ): boolean => {
+    if (
+      !raw ||
+      !Array.isArray(raw.gameplayFrameDeltas) ||
+      !Array.isArray(raw.bootFrameDeltas)
+    ) {
+      return false;
+    }
+    if (
+      !isNonNegIntMetric(fp.totalFrames) ||
+      !isNonNegFiniteMetric(fp.medianMs) ||
+      !isNonNegFiniteMetric(fp.effectiveHz) ||
+      !isNonNegFiniteMetric(fp.maxFrameMs) ||
+      !isNonNegFiniteMetric(fp.p95Ms) ||
+      !isNonNegFiniteMetric(fp.p99Ms) ||
+      !isNonNegIntMetric(fp.over20ms) ||
+      !isNonNegIntMetric(fp.over33ms) ||
+      !isNonNegIntMetric(fp.over50ms) ||
+      !isNonNegIntMetric(fp.droppedFramesVsMedian) ||
+      !isNonNegFiniteMetric(fp.maxExcessOverMedianMs) ||
+      !isNonNegIntMetric(fp.bootFrames) ||
+      !isNonNegFiniteMetric(fp.bootMaxFrameMs)
+    ) {
+      return false;
+    }
+    if (fp.bootFrames === 0 ? fp.bootMaxFrameMs > 0 : fp.bootMaxFrameMs <= 0) {
+      return false;
+    }
+    if (
+      raw.gameplayFrameDeltas.length !== fp.totalFrames ||
+      raw.bootFrameDeltas.length !== fp.bootFrames
+    ) {
+      return false;
+    }
+    const rawCheck = summarizeRawFrames(raw.gameplayFrameDeltas, raw.bootFrameDeltas);
+    if (
+      !Number.isFinite(rawCheck.maxFrameMs) ||
+      !Number.isFinite(rawCheck.over20ms) ||
+      !Number.isFinite(rawCheck.over33ms) ||
+      !Number.isFinite(rawCheck.over50ms) ||
+      !Number.isFinite(rawCheck.bootMaxFrameMs) ||
+      Math.abs(rawCheck.maxFrameMs - fp.maxFrameMs) > 0.1 ||
+      rawCheck.over20ms !== fp.over20ms ||
+      rawCheck.over33ms !== fp.over33ms ||
+      rawCheck.over50ms !== fp.over50ms ||
+      Math.abs(rawCheck.bootMaxFrameMs - fp.bootMaxFrameMs) > 0.1
+    ) {
+      return false;
+    }
+    return true;
+  };
+
   const errors: BrowserErrorEvent[] = [];
   const warnings: BrowserErrorEvent[] = [];
   const gameplayFrameDeltas: number[] = [];
   const bootFrameDeltas: number[] = [];
   const battleEntries: BattleEntryMetric[] = [];
-  let supported = false;
+  const perSegmentSlowFrames: AttributedSlowFrameEvent[][] = [];
+  const perSegmentGameplayEvents: AttributedLongTaskEvent[][] = [];
+  let supported = segments.length > 0;
   let bootCount = 0;
   let bootMaxMs = 0;
   let gameplayCount = 0;
@@ -2481,21 +3720,42 @@ export function aggregateProbeTelemetry(
   let totalCount = 0;
   let maxDurationMs = 0;
   let resumeTimeoutCount = 0;
+  let anySegmentLongTasksInvalid = false;
+  let anySegmentFramePacingInvalid = false;
 
   const positiveSegmentHz: number[] = [];
   const unmeasuredSegmentDetails: string[] = [];
   for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
     const seg = segments[segIdx]!;
+    const segmentIndex = segIdx + 1;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
-    gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
-    bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+    if (!isValidSegmentFramePacingAndRawFrames(seg.framePacing, seg.rawFrames)) {
+      anySegmentFramePacingInvalid = true;
+    }
+    if (seg.rawFrames && Array.isArray(seg.rawFrames.gameplayFrameDeltas)) {
+      for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
+        gameplayFrameDeltas.push(seg.rawFrames.gameplayFrameDeltas[i]!);
+      }
+    }
+    if (seg.rawFrames && Array.isArray(seg.rawFrames.bootFrameDeltas)) {
+      for (let i = 0; i < seg.rawFrames.bootFrameDeltas.length; i += 1) {
+        bootFrameDeltas.push(seg.rawFrames.bootFrameDeltas[i]!);
+      }
+    }
+    perSegmentSlowFrames.push(
+      Array.isArray(seg.framePacing.slowFramesOver50ms) &&
+        seg.framePacing.slowFramesOver50ms.length > 0
+        ? seg.framePacing.slowFramesOver50ms.map((ev) => ({ ...ev, segmentIndex }))
+        : [],
+    );
     const segMedianValid =
       Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0;
     const segEffectiveValid =
       Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0;
     const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
     if (
+      Number.isFinite(seg.framePacing.totalFrames) &&
       seg.framePacing.totalFrames > 0 &&
       segMedianValid &&
       segEffectiveValid &&
@@ -2514,14 +3774,30 @@ export function aggregateProbeTelemetry(
       );
     }
 
-    if (seg.longTasks.supported) supported = true;
-    bootCount += seg.longTasks.bootCount;
-    if (seg.longTasks.bootMaxMs > bootMaxMs) bootMaxMs = seg.longTasks.bootMaxMs;
-    gameplayCount += seg.longTasks.gameplayCount;
-    if (seg.longTasks.gameplayMaxMs > gameplayMaxMs) gameplayMaxMs = seg.longTasks.gameplayMaxMs;
-    gameplayTotalMs += seg.longTasks.gameplayTotalMs;
-    totalCount += seg.longTasks.totalCount;
-    if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
+    if (!seg.longTasks.supported) supported = false;
+    if (!isValidSegmentLongTasks(seg.longTasks)) {
+      anySegmentLongTasksInvalid = true;
+    }
+    const addNonNegMetric = (acc: number, raw: number): number =>
+      !Number.isFinite(acc) || !Number.isFinite(raw) || raw < 0 ? Number.NaN : acc + raw;
+    const maxNonNegMetric = (acc: number, raw: number): number =>
+      !Number.isFinite(acc) || !Number.isFinite(raw) || raw < 0
+        ? Number.NaN
+        : raw > acc
+          ? raw
+          : acc;
+    bootCount = addNonNegMetric(bootCount, seg.longTasks.bootCount);
+    bootMaxMs = maxNonNegMetric(bootMaxMs, seg.longTasks.bootMaxMs);
+    gameplayCount = addNonNegMetric(gameplayCount, seg.longTasks.gameplayCount);
+    gameplayMaxMs = maxNonNegMetric(gameplayMaxMs, seg.longTasks.gameplayMaxMs);
+    gameplayTotalMs = addNonNegMetric(gameplayTotalMs, seg.longTasks.gameplayTotalMs);
+    totalCount = addNonNegMetric(totalCount, seg.longTasks.totalCount);
+    maxDurationMs = maxNonNegMetric(maxDurationMs, seg.longTasks.maxDurationMs);
+    perSegmentGameplayEvents.push(
+      Array.isArray(seg.longTasks.gameplayEvents) && seg.longTasks.gameplayEvents.length > 0
+        ? seg.longTasks.gameplayEvents.map((ev) => ({ ...ev, segmentIndex }))
+        : [],
+    );
     resumeTimeoutCount +=
       typeof seg.resumeTimeoutCount === 'number' && Number.isFinite(seg.resumeTimeoutCount) && seg.resumeTimeoutCount > 0
         ? seg.resumeTimeoutCount
@@ -2574,19 +3850,47 @@ export function aggregateProbeTelemetry(
       : unmeasuredWarning;
   }
 
+  const mergedSlowFramesOver50ms = mergeCappedAttributedEvents(
+    perSegmentSlowFrames,
+    (ev) => ev.deltaMs,
+    MAX_ATTRIBUTED_PERF_EVENTS,
+  );
+  const mergedGameplayEvents = mergeCappedAttributedEvents(
+    perSegmentGameplayEvents,
+    (ev) => ev.durationMs,
+    MAX_ATTRIBUTED_PERF_EVENTS,
+  );
+  const rawMergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
+  const mergedFramePacing: FramePacingSummary = anySegmentFramePacingInvalid
+    ? {
+        ...rawMergedFramePacing,
+        maxFrameMs: Number.NaN,
+        over20ms: Number.NaN,
+        over33ms: Number.NaN,
+        over50ms: Number.NaN,
+      }
+    : rawMergedFramePacing;
+  const finalTotalCount = anySegmentLongTasksInvalid ? Number.NaN : totalCount;
+  const finalMaxDurationMs = anySegmentLongTasksInvalid
+    ? Number.NaN
+    : round2PreserveInvalid(maxDurationMs);
   return {
     errors,
     warnings,
-    framePacing: summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas),
+    framePacing:
+      mergedSlowFramesOver50ms.length > 0
+        ? { ...mergedFramePacing, slowFramesOver50ms: mergedSlowFramesOver50ms }
+        : mergedFramePacing,
     longTasks: {
       supported,
       bootCount,
-      bootMaxMs: round2(bootMaxMs),
+      bootMaxMs: round2PreserveInvalid(bootMaxMs),
       gameplayCount,
-      gameplayMaxMs: round2(gameplayMaxMs),
-      gameplayTotalMs: round2(gameplayTotalMs),
-      totalCount,
-      maxDurationMs: round2(maxDurationMs),
+      gameplayMaxMs: round2PreserveInvalid(gameplayMaxMs),
+      gameplayTotalMs: round2PreserveInvalid(gameplayTotalMs),
+      totalCount: finalTotalCount,
+      maxDurationMs: finalMaxDurationMs,
+      ...(mergedGameplayEvents.length > 0 ? { gameplayEvents: mergedGameplayEvents } : {}),
     },
     battleEntries,
     resumeTimeoutCount,

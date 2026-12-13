@@ -1958,9 +1958,12 @@ describe('R49-Fix-A: Pact Setup Hint Sim Parity (P1-1..P1-3, R49 P1-1) & Concise
     expect(estimateMono12WidthPx(vmPendingVault.latestEventLine!)).toBeLessThanOrEqual(277);
 
     // Resolved & entered events with 2-digit tick prefix (#99 )
+    // Relic-bearing vault_resolved whispers append compact ▲/▼ numeric cues (R119-Play-2) within 2-line 554px / <=56-char budget;
+    // all non-relic vault & sanctuary whispers stay strictly within single-line 277px budget.
     const eventSamples: readonly {
       readonly event: SimEvent;
       readonly mustContain: readonly string[];
+      readonly hasRelicCue?: boolean;
     }[] = [
       {
         event: {
@@ -1971,7 +1974,8 @@ describe('R49-Fix-A: Pact Setup Hint Sim Parity (P1-1..P1-3, R49 P1-1) & Concise
           hostilityDelta: 8,
           alertedEncounterIds: ['e1', 'e2'],
         },
-        mustContain: ['破印夺珍', '惊2兽·敌意+8'],
+        mustContain: ['破印夺珍', '惊2兽·敌意+8', '▲', '▼'],
+        hasRelicCue: true,
       },
       {
         event: {
@@ -1992,7 +1996,8 @@ describe('R49-Fix-A: Pact Setup Hint Sim Parity (P1-1..P1-3, R49 P1-1) & Concise
           relicId,
           hostilityDelta: 0,
         },
-        mustContain: ['慎启偏匣', '零敌意'],
+        mustContain: ['慎启偏匣', '零敌意', '▲', '▼'],
+        hasRelicCue: true,
       },
       {
         event: {
@@ -2073,10 +2078,14 @@ describe('R49-Fix-A: Pact Setup Hint Sim Parity (P1-1..P1-3, R49 P1-1) & Concise
         expect(vm.latestEventLine).toContain(token);
       }
       expect(findForbiddenTerm(vm.latestEventLine!)).toBeNull();
+      const maxWidthPx = sample.hasRelicCue ? 554 : 277;
+      if (sample.hasRelicCue) {
+        expect(vm.latestEventLine!.length).toBeLessThanOrEqual(56);
+      }
       expect(
         estimateMono12WidthPx(vm.latestEventLine!),
-        `Whisper too wide at 1024x640 (277px): ${vm.latestEventLine}`,
-      ).toBeLessThanOrEqual(277);
+        `Whisper too wide at 1024x640 (${maxWidthPx}px): ${vm.latestEventLine}`,
+      ).toBeLessThanOrEqual(maxWidthPx);
     }
   });
 });

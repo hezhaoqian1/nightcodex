@@ -503,7 +503,7 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
     }
   });
 
-  it('drops accidental same-action [J]->[J] double-tap/mash inside 180ms (zero surprise 2nd attack) while deferring distinct [J]->[K] chaining and allowing deliberate repeat after 180ms', () => {
+  it('drops accidental same-action [J]->[J] double-tap/mash inside <=45ms bounce guard (zero surprise 2nd attack) while deferring distinct [J]->[K] chaining and allowing deliberate repeat after 180ms', () => {
     installGlobals();
     const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
     try {
@@ -520,27 +520,27 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: skill0Idx });
 
-      // Advance 100ms (still inside 180ms visual beat)
-      stepFrames(scene, 100, 20);
-      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(0.08, 3);
+      // Advance 20ms (still inside 45ms same-skill bounce guard)
+      stepFrames(scene, 20, 20);
+      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(0.16, 3);
 
-      // Accidental rapid 2nd [J] at +100ms (and frantic mash at +120ms/+140ms) MUST be cleanly DROPPED
+      // Accidental rapid 2nd [J] at +20ms (and frantic mash at +30ms/+40ms) MUST be cleanly DROPPED
       // (neither synchronously advances turn nor queues a surprise auto-replay attack!)
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
       expect(scene.deferredBattleTurnAction).toBeNull();
 
-      stepFrames(scene, 20, 20);
+      stepFrames(scene, 10, 10);
       scene.onKeyDown(makeKey('KeyJ'));
-      stepFrames(scene, 20, 20);
+      stepFrames(scene, 10, 10);
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
       expect(scene.deferredBattleTurnAction).toBeNull();
 
       // Advance past 180ms + idle frames -> turn STAYS 2 (0 surprise kill!), and lastDispatched clears
-      stepFrames(scene, 80, 20);
+      stepFrames(scene, 160, 20);
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
       expect(scene.battleTurnCadenceRemainingSec).toBe(0);
@@ -577,8 +577,8 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: skill1Idx });
 
-      // Accidental follow-up [K] bounce at +60ms is dropped cleanly; extra idle frames fire 0 phantom turns
-      stepFrames(scene, 60, 20);
+      // Accidental follow-up [K] bounce at +40ms (<=45ms bounce guard) is dropped cleanly; extra idle frames fire 0 phantom turns
+      stepFrames(scene, 40, 20);
       scene.onKeyDown(makeKey('KeyK'));
       expect(scene.deferredBattleTurnAction).toBeNull();
       stepFrames(scene, 300, 20);
@@ -620,14 +620,14 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: skill0Idx });
 
-      // +80ms later: accidental 2nd [J] is DROPPED cleanly (not buffered!)
-      stepFrames(scene, 80, 20);
+      // +40ms later (<=45ms bounce guard): accidental 2nd [J] is DROPPED cleanly (not buffered!)
+      stepFrames(scene, 40, 20);
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.deferredBattleTurnAction).toBeNull();
 
-      // +120ms more (200ms total): Turn stays 2 (no surprise 2nd [J]!)
-      stepFrames(scene, 120, 20);
+      // +160ms more (200ms total): Turn stays 2 (no surprise 2nd [J]!)
+      stepFrames(scene, 160, 20);
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
 
@@ -694,8 +694,12 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       scene.onKeyDown(makeKey('KeyK'));
       expect(scene.deferredBattleTurnAction).toEqual({ kind: 'skill', skillIndex: expectedSkill1Idx });
 
-      // At +100ms: [Tab] updates target immediately from 0 -> 1 without being deferred!
+      // At +100ms: [Tab] updates target immediately without being deferred
+      // (for echo_eave front+back: 1st [Tab] locks 0, 2nd [Tab] shifts 0 -> 1)!
       stepFrames(scene, 20, 20);
+      scene.onKeyDown(makeKey('Tab'));
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
       scene.onKeyDown(makeKey('Tab'));
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.hasManualTargetSelection).toBe(true);
@@ -798,7 +802,7 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
     }
   });
 
-  it('drops accidental HUD skill button double-click (+25ms / +100ms) while deferring distinct skill button clicks and honoring deliberate repeat after 180ms', () => {
+  it('drops accidental HUD skill button double-click (+25ms / +40ms) while deferring distinct skill button clicks and honoring deliberate repeat after 180ms', () => {
     installGlobals(true);
     const uiContainer = new FakeEl('div');
     const scene = new ExploreScene({
@@ -817,19 +821,19 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       skillBtn0!.dispatch('click');
       expect(scene.runState!.battle!.turn).toBe(2);
 
-      // Exact R56 mouse double-click at +25ms and follow-up bounce at +100ms are cleanly DROPPED
+      // Exact R56 mouse double-click at +25ms and follow-up bounce at +40ms (<=45ms bounce guard) are cleanly DROPPED
       stepFrames(scene, 25, 25);
       skillBtn0!.dispatch('click');
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.deferredBattleTurnAction).toBeNull();
 
-      stepFrames(scene, 75, 25);
+      stepFrames(scene, 15, 15);
       skillBtn0!.dispatch('click');
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.deferredBattleTurnAction).toBeNull();
 
       // Cadence expires -> turn STAYS 2 (no surprise kill on low-HP catch target!)
-      stepFrames(scene, 100, 20);
+      stepFrames(scene, 160, 20);
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.battleTurnCadenceRemainingSec).toBe(0);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
@@ -1364,7 +1368,7 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
     }
   });
 
-  it('R54/R56 live scenario: accidental [J]->[J] at +145ms does NOT surprise-kill a low-HP catch target before the player can press [P]', () => {
+  it('R54/R56/R124 live scenario: accidental [J]->[J] bounce inside <=45ms (+40ms) does NOT surprise-kill a low-HP catch target before the player can press [P]', () => {
     installGlobals();
     const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
     try {
@@ -1406,12 +1410,12 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.runState!.battle!.enemies[0]!.hp).toBe(survivingLowHp);
 
-      // +145ms nervous keyboard double-tap [J] is cleanly absorbed — target SURVIVES past 180ms!
-      stepFrames(scene, 145, 29);
+      // +40ms accidental keyboard double-tap bounce [J] (<=45ms guard) is cleanly absorbed — target SURVIVES past 180ms!
+      stepFrames(scene, 40, 20);
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.deferredBattleTurnAction).toBeNull();
 
-      stepFrames(scene, 100, 20);
+      stepFrames(scene, 160, 20);
       expect(scene.runState!.phase).toBe('battle');
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.runState!.battle!.enemies[0]!.hp).toBe(survivingLowHp);
@@ -1437,8 +1441,11 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
 
-      // t=+40ms: explicit [Tab] switches target from foe 0 -> foe 1 inside cadence window
+      // t=+40ms: explicit [Tab] (1st locks front 0 for echo_eave, 2nd switches target 0 -> foe 1) inside cadence window
       stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('Tab'));
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
       scene.onKeyDown(makeKey('Tab'));
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.hasManualTargetSelection).toBe(true);
@@ -1543,8 +1550,11 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'pact' });
 
-      // t=+40ms: [Tab] switches to foe 1
+      // t=+40ms: [Tab] (1st locks front 0 for echo_eave, 2nd switches to foe 1)
       stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('Tab'));
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
       scene.onKeyDown(makeKey('Tab'));
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
@@ -1568,11 +1578,16 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
     }
   });
 
-  it('[R60-1][P2] control: clicking the SAME already-targeted foe 0 inside 180ms (even when hasManualTargetSelection was false) STILL drops duplicate [J] bounce', () => {
+  it('[R60-1][P2] control: clicking the SAME already-targeted foe 0 inside 180ms (even when hasManualTargetSelection was false) STILL drops duplicate [J] bounce for non-back-snipe skills', () => {
     installGlobals();
     const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
     try {
-      enterUnlockedBattle(scene, 3);
+      // Use non-back-snipe lead (corrode_moss) so unlocked [J] already targets front foe 0
+      enterUnlockedBattle(scene, 3, [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'echo_eave' },
+        { speciesId: 'ember_candle' },
+      ]);
       expect(scene.selectedTargetIndex).toBe(0);
       expect(scene.hasManualTargetSelection).toBe(false);
 
@@ -1583,20 +1598,20 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.selectedTargetIndex).toBe(0);
       expect(scene.hasManualTargetSelection).toBe(false);
 
-      // t=+40ms: player clicks foe 0 again (same target index! only hasManualTargetSelection flips false -> true)
-      stepFrames(scene, 40, 20);
+      // t=+20ms: player clicks foe 0 again (same target index! only hasManualTargetSelection flips false -> true)
+      stepFrames(scene, 20, 20);
       scene.selectBattleTarget(0);
       expect(scene.selectedTargetIndex).toBe(0);
       expect(scene.hasManualTargetSelection).toBe(true);
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
 
-      // t=+80ms: duplicate [J] against SAME target MUST STILL be absorbed as accidental bounce!
-      stepFrames(scene, 40, 20);
+      // t=+40ms (<=45ms bounce guard): duplicate [J] against SAME target MUST STILL be absorbed as accidental bounce!
+      stepFrames(scene, 20, 20);
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.deferredBattleTurnAction).toBeNull();
 
       // Past 180ms: turn stays at 2 (no surprise 2nd attack!)
-      stepFrames(scene, 120, 20);
+      stepFrames(scene, 160, 20);
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
     } finally {

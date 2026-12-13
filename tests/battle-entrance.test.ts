@@ -727,6 +727,93 @@ describe('BattleEntranceDirector — renderScene Flip & Camera Behavior', () => 
       if (!reducedDir.update(0.005)) break;
     }
   });
+
+  it('keeps cameraFocusX/Y strictly finite across elapsed=0 and all update frames for extreme finite world coordinates (convex lerp)', () => {
+    const playerWorldPos: Point2D = { x: -1e308, y: 1e308 };
+    const enemyWorldPos: Point2D = { x: 1e308, y: -1e308 };
+
+    for (const modeCase of [
+      { label: 'normal', isBoss: false, reducedMotion: false },
+      { label: 'boss', isBoss: true, reducedMotion: false },
+      { label: 'reduced', isBoss: false, reducedMotion: true },
+    ]) {
+      const director = new BattleEntranceDirector();
+      director.start(
+        makeStartOptions({
+          isBoss: modeCase.isBoss,
+          reducedMotion: modeCase.reducedMotion,
+          playerWorldPos,
+          enemyWorldPos,
+        }),
+      );
+
+      // Frame 0 (elapsed = 0): focusBlend === 0 must never produce Infinity * 0 = NaN
+      const initial = director.getSnapshot();
+      expect(initial.elapsedMs, `${modeCase.label} elapsed=0`).toBe(0);
+      expect(
+        Number.isFinite(initial.cameraFocusX),
+        `${modeCase.label} elapsed=0 cameraFocusX=${String(initial.cameraFocusX)}`,
+      ).toBe(true);
+      expect(
+        Number.isFinite(initial.cameraFocusY),
+        `${modeCase.label} elapsed=0 cameraFocusY=${String(initial.cameraFocusY)}`,
+      ).toBe(true);
+      expect(initial.cameraFocusX).toBe(playerWorldPos.x);
+      expect(initial.cameraFocusY).toBe(playerWorldPos.y);
+
+      let sawAlertAfterZero = false;
+      let sawWipeFirstHalf = false;
+      let sawWipeSecondHalf = false;
+      let sawArrive = false;
+      let sawIdle = false;
+
+      // Step through the full entrance lifecycle across alert, wipe (both halves), arrive, and idle
+      for (let step = 0; step < 120; step++) {
+        const stepped = director.update(0.02);
+        const snap = director.getSnapshot();
+
+        expect(
+          Number.isFinite(snap.cameraFocusX),
+          `${modeCase.label} step=${step} phase=${snap.phase} elapsed=${snap.elapsedMs} cameraFocusX=${String(snap.cameraFocusX)}`,
+        ).toBe(true);
+        expect(
+          Number.isFinite(snap.cameraFocusY),
+          `${modeCase.label} step=${step} phase=${snap.phase} elapsed=${snap.elapsedMs} cameraFocusY=${String(snap.cameraFocusY)}`,
+        ).toBe(true);
+
+        if (modeCase.reducedMotion) {
+          expect(snap.cameraFocusX).toBe(playerWorldPos.x);
+          expect(snap.cameraFocusY).toBe(playerWorldPos.y);
+        }
+
+        if (snap.phase === 'alert' && snap.elapsedMs > 0) {
+          sawAlertAfterZero = true;
+        } else if (snap.phase === 'wipe' && snap.renderScene === 'explore') {
+          sawWipeFirstHalf = true;
+          if (!modeCase.reducedMotion) {
+            // Convex blend at CAMERA_FOCUS_BLEND_MAX (0.55) crosses 0 toward enemyWorldPos
+            expect(snap.cameraFocusX).toBeGreaterThan(0);
+            expect(snap.cameraFocusY).toBeLessThan(0);
+          }
+        } else if (snap.phase === 'wipe' && snap.renderScene === 'battle') {
+          sawWipeSecondHalf = true;
+        } else if (snap.phase === 'arrive') {
+          sawArrive = true;
+        } else if (snap.phase === 'idle') {
+          sawIdle = true;
+          break;
+        }
+
+        if (!stepped) break;
+      }
+
+      expect(sawAlertAfterZero, `${modeCase.label} must observe alert elapsed>0`).toBe(true);
+      expect(sawWipeFirstHalf, `${modeCase.label} must observe wipe first half`).toBe(true);
+      expect(sawWipeSecondHalf, `${modeCase.label} must observe wipe second half`).toBe(true);
+      expect(sawArrive, `${modeCase.label} must observe arrive`).toBe(true);
+      expect(sawIdle, `${modeCase.label} must settle to idle`).toBe(true);
+    }
+  });
 });
 
 describe('BattleEntranceDirector — Arrival Slides, Stagger, Plates, Banner & Skip', () => {

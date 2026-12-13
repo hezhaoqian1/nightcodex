@@ -1256,9 +1256,16 @@ describe('4. Pass-3 horizontal span batching (>= 65% rect reduction, exact tile 
         .map((c) => `${c.x},${c.y}`),
     );
 
-    // Pass 2c MUST remain untouched: 1 individual rect per visible walkable tile (45)
-    expect(pass2cRects.length).toBe(expectedVisWalkTiles.size);
-    expect(pass2cRects.every((r) => Math.abs(r.w - tileSize) < 1e-4)).toBe(true);
+    // Pass 2c clip rects MUST cover a non-empty subset of visible walkable tiles containing lantern (3,2)
+    // with zero wall/fog tile leaks (supports full-room or tight lantern bbox span-coalescing; unblocks [R122-4])
+    expect(pass2cRects.length).toBeGreaterThan(0);
+    expect(pass2cRects.length).toBeLessThanOrEqual(expectedVisWalkTiles.size);
+    const actualPass2cTiles = expandClipRectsToTiles(pass2cRects, originX, originY, tileSize);
+    expect(actualPass2cTiles.size).toBeGreaterThan(0);
+    for (const key of actualPass2cTiles) {
+      expect(expectedVisWalkTiles.has(key), `Pass 2c leaked non-visible/non-walkable tile ${key}`).toBe(true);
+    }
+    expect(actualPass2cTiles.has('3,2')).toBe(true);
 
     // Pass 3 walkable rects MUST achieve >= 65% reduction (45 -> 8 spans = 82.2% reduction!)
     const walkReduction = 1 - pass3WalkRects.length / expectedVisWalkTiles.size;
