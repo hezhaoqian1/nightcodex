@@ -361,6 +361,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const rounded = Math.round(v * 100) / 100;
     return rounded === 0 ? 0 : rounded;
   };
+  const round2PreserveInvalid = (v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return Number.NaN;
+    const rounded = Math.round(v * 100) / 100;
+    return rounded === 0 ? 0 : rounded;
+  };
   const percentile = (sorted, q) => {
     if (sorted.length === 0) return 0;
     const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1));
@@ -740,7 +745,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const entries = list.getEntries();
         for (let i = 0; i < entries.length; i += 1) {
           const entry = entries[i];
-          if (entry.startTime + entry.duration <= perfResetTs) {
+          if (
+            typeof entry.startTime === 'number' &&
+            typeof entry.duration === 'number' &&
+            Number.isFinite(entry.startTime) &&
+            Number.isFinite(entry.duration) &&
+            entry.duration >= 0 &&
+            entry.startTime + entry.duration <= perfResetTs
+          ) {
             continue;
           }
           const isGameplayCandidate =
@@ -758,8 +770,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           longTasks.push({
             rawStartTime: entry.startTime,
             rawDuration: entry.duration,
-            startTime: round2(entry.startTime),
-            duration: round2(entry.duration),
+            startTime: round2PreserveInvalid(entry.startTime),
+            duration: round2PreserveInvalid(entry.duration),
             name: String(entry.name || 'longtask'),
             attr,
           });
@@ -1232,9 +1244,6 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   };
   window.requestAnimationFrame(onRaf);
 
-  const round2PreserveInvalid = (v) =>
-    Number.isFinite(v) ? Math.round(v * 100) / 100 : Number.NaN;
-
   const summarizeFrames = () => {
     let hasInvalidGameplayDelta = false;
     for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
@@ -1326,15 +1335,43 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     let gameplayTotalMs = 0;
     let maxDurationMs = 0;
     let totalCount = 0;
+    let hasInvalidBootDur = false;
+    let hasInvalidGameplayDur = false;
+    let hasInvalidAnyDur = false;
     const rankedGameplayEvents = [];
     for (let i = 0; i < longTasks.length; i += 1) {
       const t = longTasks[i];
       const rawStart = typeof t.rawStartTime === 'number' ? t.rawStartTime : t.startTime;
       const rawDur = typeof t.rawDuration === 'number' ? t.rawDuration : t.duration;
-      if (isInPerfPauseWindow(rawStart, rawDur, true)) {
+      const isValidDur =
+        typeof rawStart === 'number' &&
+        Number.isFinite(rawStart) &&
+        typeof t.startTime === 'number' &&
+        Number.isFinite(t.startTime) &&
+        typeof rawDur === 'number' &&
+        Number.isFinite(rawDur) &&
+        rawDur >= 0 &&
+        typeof t.duration === 'number' &&
+        Number.isFinite(t.duration) &&
+        t.duration >= 0;
+      if (isValidDur && isInPerfPauseWindow(rawStart, rawDur, true)) {
         continue;
       }
       totalCount += 1;
+      if (!isValidDur) {
+        hasInvalidAnyDur = true;
+        const classifyAsGameplay =
+          gameplayReadyTs !== null &&
+          (!Number.isFinite(rawStart) || rawStart >= gameplayReadyTs || !Number.isFinite(rawDur));
+        if (classifyAsGameplay) {
+          gameplayCount += 1;
+          hasInvalidGameplayDur = true;
+        } else {
+          bootCount += 1;
+          hasInvalidBootDur = true;
+        }
+        continue;
+      }
       if (t.duration > maxDurationMs) maxDurationMs = t.duration;
       const isGameplay = isGameplayLongTask(rawStart, rawDur);
       if (isGameplay) {
@@ -1391,12 +1428,12 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const summary = {
       supported: longTaskSupported,
       bootCount,
-      bootMaxMs: round2(bootMaxMs),
+      bootMaxMs: hasInvalidBootDur ? Number.NaN : round2PreserveInvalid(bootMaxMs),
       gameplayCount,
-      gameplayMaxMs: round2(gameplayMaxMs),
-      gameplayTotalMs: round2(gameplayTotalMs),
+      gameplayMaxMs: hasInvalidGameplayDur ? Number.NaN : round2PreserveInvalid(gameplayMaxMs),
+      gameplayTotalMs: hasInvalidGameplayDur ? Number.NaN : round2PreserveInvalid(gameplayTotalMs),
       totalCount,
-      maxDurationMs: round2(maxDurationMs),
+      maxDurationMs: hasInvalidAnyDur ? Number.NaN : round2PreserveInvalid(maxDurationMs),
     };
     if (gameplayEvents.length > 0) {
       summary.gameplayEvents = gameplayEvents;
@@ -2808,24 +2845,46 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       disconnectBindingBarObserver();
       const endTs = performance.now();
       const deltas = entry.frameDeltas;
-      const sorted = deltas.slice().sort((a, b) => a - b);
-      const medianMs = sorted.length > 0 ? percentile(sorted, 0.5) : 0;
-      const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Number.POSITIVE_INFINITY;
-      let maxFrameMs = 0;
-      let over20 = 0;
-      let over33 = 0;
-      let over50 = 0;
-      let droppedFramesVsMedian = 0;
-      let maxExcessOverMedianMs = 0;
+      let hasInvalidDelta = false;
       for (let i = 0; i < deltas.length; i += 1) {
         const d = deltas[i];
-        if (d > maxFrameMs) maxFrameMs = d;
-        if (d > 20) over20 += 1;
-        if (d > 33.3) over33 += 1;
-        if (d > 50) over50 += 1;
-        if (medianMs > 0 && d > dropThresholdMs) droppedFramesVsMedian += 1;
-        const excess = Math.max(0, d - medianMs);
-        if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
+        if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
+          hasInvalidDelta = true;
+          break;
+        }
+      }
+      let medianMs = Number.NaN;
+      let effectiveHz = 0;
+      let maxFrameMs = Number.NaN;
+      let p95FrameMs = Number.NaN;
+      let over20 = Number.NaN;
+      let over33 = Number.NaN;
+      let over50 = Number.NaN;
+      let droppedFramesVsMedian = Number.NaN;
+      let maxExcessOverMedianMs = Number.NaN;
+      if (!hasInvalidDelta) {
+        const sorted = deltas.slice().sort((a, b) => a - b);
+        medianMs = sorted.length > 0 ? percentile(sorted, 0.5) : 0;
+        effectiveHz =
+          Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
+        const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Number.POSITIVE_INFINITY;
+        maxFrameMs = 0;
+        p95FrameMs = percentile(sorted, 0.95);
+        over20 = 0;
+        over33 = 0;
+        over50 = 0;
+        droppedFramesVsMedian = 0;
+        maxExcessOverMedianMs = 0;
+        for (let i = 0; i < deltas.length; i += 1) {
+          const d = deltas[i];
+          if (d > maxFrameMs) maxFrameMs = d;
+          if (d > 20) over20 += 1;
+          if (d > 33.3) over33 += 1;
+          if (d > 50) over50 += 1;
+          if (medianMs > 0 && d > dropThresholdMs) droppedFramesVsMedian += 1;
+          const excess = Math.max(0, d - medianMs);
+          if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
+        }
       }
       const windowStartTs =
         entry.entranceActualStartTs !== null ? entry.entranceActualStartTs : entry.startTs;
@@ -2835,11 +2894,34 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           : endTs;
       let ltCount = 0;
       let ltMax = 0;
+      let hasInvalidLtDur = false;
       for (let i = 0; i < longTasks.length; i += 1) {
         const lt = longTasks[i];
         const rawStart = typeof lt.rawStartTime === 'number' ? lt.rawStartTime : lt.startTime;
         const rawDur = typeof lt.rawDuration === 'number' ? lt.rawDuration : lt.duration;
-        if (isInPerfPauseWindow(rawStart, rawDur, true)) {
+        const isValidLtDur =
+          typeof rawStart === 'number' &&
+          Number.isFinite(rawStart) &&
+          typeof lt.startTime === 'number' &&
+          Number.isFinite(lt.startTime) &&
+          typeof rawDur === 'number' &&
+          Number.isFinite(rawDur) &&
+          rawDur >= 0 &&
+          typeof lt.duration === 'number' &&
+          Number.isFinite(lt.duration) &&
+          lt.duration >= 0;
+        if (isValidLtDur && isInPerfPauseWindow(rawStart, rawDur, true)) {
+          continue;
+        }
+        if (!isValidLtDur) {
+          const overlapsCorrupt =
+            !Number.isFinite(rawStart) ||
+            (rawStart < windowEndTs &&
+              (!Number.isFinite(rawDur) || rawStart >= windowStartTs || rawStart + rawDur > windowStartTs));
+          if (overlapsCorrupt) {
+            ltCount += 1;
+            hasInvalidLtDur = true;
+          }
           continue;
         }
         if (
@@ -2858,29 +2940,28 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         speciesId: entry.speciesId,
         expectedTotalMs: entry.expectedTotalMs,
         expectedInputUnlockMs: entry.expectedInputUnlockMs,
-        hudVisibleMs: round2(
+        hudVisibleMs: round2PreserveInvalid(
           entry.hudVisibleAtMs !== null
             ? entry.hudVisibleAtMs
             : elapsedUnpausedMs(windowStartTs, endTs),
         ),
-        entranceDurationMs: round2(
+        entranceDurationMs: round2PreserveInvalid(
           entry.entranceFinishedAtMs !== null
             ? entry.entranceFinishedAtMs
             : elapsedUnpausedMs(windowStartTs, endTs),
         ),
         frameCount: deltas.length,
-        medianMs: round2(medianMs),
-        effectiveHz:
-          Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0,
-        maxFrameMs: round2(maxFrameMs),
-        p95FrameMs: round2(percentile(sorted, 0.95)),
+        medianMs: hasInvalidDelta ? Number.NaN : round2PreserveInvalid(medianMs),
+        effectiveHz,
+        maxFrameMs: hasInvalidDelta ? Number.NaN : round2PreserveInvalid(maxFrameMs),
+        p95FrameMs: hasInvalidDelta ? Number.NaN : round2PreserveInvalid(p95FrameMs),
         droppedFramesVsMedian,
-        maxExcessOverMedianMs: round2(maxExcessOverMedianMs),
+        maxExcessOverMedianMs: hasInvalidDelta ? Number.NaN : round2PreserveInvalid(maxExcessOverMedianMs),
         framesOver20ms: over20,
         framesOver33ms: over33,
         framesOver50ms: over50,
         longTasksCount: ltCount,
-        longTasksMaxMs: round2(ltMax),
+        longTasksMaxMs: hasInvalidLtDur ? Number.NaN : round2PreserveInvalid(ltMax),
       };
       completedBattleEntries.push(metric);
       return metric;

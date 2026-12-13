@@ -1318,29 +1318,53 @@ function shuffleInPlace<T>(items: T[], rng: DungeonRng): void {
   }
 }
 
-/** Returns the tile at `(x, y)`, or `'wall'` when out of bounds, non-integer, or malformed floor. */
+/** Returns the tile at `(x, y)`, or `'wall'` when out of bounds, non-integer, corrupted, or malformed floor. */
 export function tileAt(floor: DungeonFloor, x: number, y: number): TileKind {
+  if (floor === null || floor === undefined || typeof floor !== 'object') {
+    return 'wall';
+  }
+  let width: number;
+  let height: number;
+  let tiles: readonly TileKind[];
+  let tilesLength: number;
+  try {
+    if (Array.isArray(floor)) {
+      return 'wall';
+    }
+    width = floor.width;
+    height = floor.height;
+    tiles = floor.tiles;
+    if (!Array.isArray(tiles)) {
+      return 'wall';
+    }
+    tilesLength = tiles.length;
+  } catch {
+    return 'wall';
+  }
   if (
-    floor === null ||
-    floor === undefined ||
-    typeof floor !== 'object' ||
-    Array.isArray(floor) ||
-    !Array.isArray(floor.tiles) ||
-    !Number.isInteger(floor.width) ||
-    !Number.isInteger(floor.height) ||
-    floor.width <= 0 ||
-    floor.height <= 0 ||
-    floor.tiles.length !== floor.width * floor.height ||
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    tilesLength !== width * height ||
     !Number.isInteger(x) ||
     !Number.isInteger(y) ||
     x < 0 ||
-    x >= floor.width ||
+    x >= width ||
     y < 0 ||
-    y >= floor.height
+    y >= height
   ) {
     return 'wall';
   }
-  return floor.tiles[y * floor.width + x] ?? 'wall';
+  let raw: unknown;
+  try {
+    raw = tiles[y * width + x];
+  } catch {
+    return 'wall';
+  }
+  return raw === 'floor' || raw === 'corridor' || raw === 'stairs_down'
+    ? raw
+    : 'wall';
 }
 
 /** Returns `true` iff `(x, y)` is in bounds and not a wall. */
@@ -4844,9 +4868,19 @@ export function generateDungeonFloor(
       : profile !== null
         ? randInt(rng, profile.roomCountRange[0], profile.roomCountRange[1])
         : randInt(rng, 7, 9);
+  let rawIsBossFloor: unknown;
+  if (config !== null && config !== undefined && typeof config === 'object') {
+    try {
+      if (!Array.isArray(config)) {
+        rawIsBossFloor = config.isBossFloor;
+      }
+    } catch {
+      rawIsBossFloor = undefined;
+    }
+  }
   const isBossFloor =
-    config?.isBossFloor !== undefined
-      ? config.isBossFloor
+    typeof rawIsBossFloor === 'boolean'
+      ? rawIsBossFloor
       : profile !== null
         ? profile.bossHall !== null
         : floorIndex % 3 === 0;

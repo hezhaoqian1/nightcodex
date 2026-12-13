@@ -110,6 +110,7 @@ import {
   decideBattleAction,
   decideExploreAction,
   hasActivePendingExploreOffer,
+  hasEffectiveSightPactTarget,
   hashShadow,
   shouldAcceptBloodPactAltar,
   stepShadow,
@@ -3141,11 +3142,11 @@ describe('[Guard #2][R85] Blood Pact Altar & Vault Skim bot-vs-sim integration p
     const vmBlockedSight = projectRunStateToViewModel(cappedSightState, { content: CONTENT_PACK });
     expect(vmBlockedSight.altarOffer?.offerBlockedReason).toBeTruthy();
 
-    // [QA-R44-6] @mon-core ec0f2e30 + 7c099cec 4-layer parity:
+    // [QA-R44-6] & [QA-R47-3] @mon-core ec0f2e30 + 7c099cec non-vacuous 4-layer parity:
     // At visionRadius === 10 with ONLY spent/already-visible features sitting on UNEXPLORED tiles
     // (claimed: true shrine, visible: true active trap, AND unexplored self-altar tile),
-    // sim MUST still reject offer with `sight_pact_no_effect`, liveAdapter MUST expose truthy
-    // `offerBlockedReason`, and strategy MUST decline & plan `'leave'`!
+    // hasEffectiveSightPactTarget MUST return false, sim MUST reject offer with `sight_pact_no_effect`,
+    // liveAdapter MUST expose truthy `offerBlockedReason`, and strategy MUST decline & plan `'leave'`!
     const spentAndVisibleTrapExplored = [...cappedSightState.dungeon.explored];
     const width = cappedSightState.dungeon.width;
     const altarTileIdx = altar.pos.y * width + altar.pos.x;
@@ -3173,6 +3174,7 @@ describe('[Guard #2][R85] Blood Pact Altar & Vault Skim bot-vs-sim integration p
         traps: (cappedSightState.dungeon.traps ?? []).map((t) => ({ ...t, visible: true })),
       },
     };
+    expect(hasEffectiveSightPactTarget(spentPoiUnexploredTrapState, altar.id)).toBe(false);
     expect(shouldAcceptBloodPactAltar(spentPoiUnexploredTrapState, altar)).toBe(false);
     const spentLeavePlan = decideExploreAction(spentPoiUnexploredTrapState, {
       stepsOnFloor: 1,
@@ -3197,8 +3199,9 @@ describe('[Guard #2][R85] Blood Pact Altar & Vault Skim bot-vs-sim integration p
     });
     expect(vmSpentBlocked.altarOffer?.offerBlockedReason).toBeTruthy();
 
-    // Paired positive control: flipping a single active trap to `visible: false` keeps sight_pact
-    // eligible in UI (`offerBlockedReason === undefined`) and succeeds in sim by revealing that trap!
+    // Paired positive control #1: flipping a single active trap to `visible: false` at visionRadius === 10
+    // makes `hasEffectiveSightPactTarget` return true (3-layer parity with liveAdapter & sim!),
+    // while `shouldAcceptBloodPactAltar` still conservatively preserves party HP at visionRadius >= 10!
     const firstActiveTrapIdx = (cappedSightState.dungeon.traps ?? []).findIndex(
       (t) => !t.triggered && !t.disarmed,
     );
@@ -3212,6 +3215,8 @@ describe('[Guard #2][R85] Blood Pact Altar & Vault Skim bot-vs-sim integration p
         ),
       },
     };
+    expect(hasEffectiveSightPactTarget(hiddenTrapSightState, altar.id)).toBe(true);
+    expect(shouldAcceptBloodPactAltar(hiddenTrapSightState, altar)).toBe(false);
     const vmEligibleSight = projectRunStateToViewModel(hiddenTrapSightState, {
       content: CONTENT_PACK,
     });
@@ -3232,6 +3237,80 @@ describe('[Guard #2][R85] Blood Pact Altar & Vault Skim bot-vs-sim integration p
         revealedTraps: 1,
       }),
     );
+
+    // Paired positive control #2: an UNCLAIMED shrine sitting on an unexplored tile at visionRadius === 10
+    // (with all traps already visible) MUST satisfy `hasEffectiveSightPactTarget === true` === liveAdapter === sim!
+    const liveUnexploredShrines = (cappedSightState.dungeon.shrines ?? []).map((s, idx) =>
+      idx === 0 ? { ...s, claimed: false } : s,
+    );
+    expect(liveUnexploredShrines.length).toBeGreaterThan(0);
+    const liveShrineExplored = [...cappedSightState.dungeon.explored];
+    liveShrineExplored[liveUnexploredShrines[0]!.pos.y * width + liveUnexploredShrines[0]!.pos.x] = false;
+    const liveUnexploredShrineState: RunState = {
+      ...cappedSightState,
+      dungeon: {
+        ...cappedSightState.dungeon,
+        visionRadius: 10,
+        explored: liveShrineExplored,
+        shrines: liveUnexploredShrines,
+        traps: (cappedSightState.dungeon.traps ?? []).map((t) => ({ ...t, visible: true })),
+      },
+    };
+    expect(hasEffectiveSightPactTarget(liveUnexploredShrineState, altar.id)).toBe(true);
+    const vmLiveShrine = projectRunStateToViewModel(liveUnexploredShrineState, { content: CONTENT_PACK });
+    expect(vmLiveShrine.altarOffer?.offerBlockedReason).toBeUndefined();
+    const offeredWithLiveShrine = step(
+      liveUnexploredShrineState,
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    expect(offeredWithLiveShrine.pendingAltarId).toBeUndefined();
+    expect(offeredWithLiveShrine.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'altar_resolved',
+        altarId: altar.id,
+        kind: 'sight_pact',
+        choice: 'offer',
+      }),
+    );
+
+    // Paired positive/negative control #3: sub-cap visionRadius (<10) always has effect, and secretRoomMode
+    // gates unclaimed unrevealed secret room crackedWallPos parity identically across strategy/UI/sim.
+    expect(
+      hasEffectiveSightPactTarget(
+        { ...spentPoiUnexploredTrapState, dungeon: { ...spentPoiUnexploredTrapState.dungeon, visionRadius: 8 } },
+        altar.id,
+      ),
+    ).toBe(true);
+    const srPos = { x: 0, y: 0 };
+    const srExplored = [...cappedSightState.dungeon.explored];
+    srExplored[0] = false;
+    const srBase: RunState = {
+      ...cappedSightState,
+      secretRoomMode: true,
+      dungeon: {
+        ...cappedSightState.dungeon,
+        visionRadius: 10,
+        explored: srExplored,
+        traps: (cappedSightState.dungeon.traps ?? []).map((t) => ({ ...t, visible: true })),
+        secretRooms: [
+          {
+            id: 'r47_sr_1',
+            pos: { x: 1, y: 0 },
+            crackedWallPos: srPos,
+            chamberTiles: [{ x: 1, y: 0 }],
+            kind: 'relic_cache',
+            revealed: false,
+            claimed: false,
+          },
+        ],
+      },
+    };
+    expect(hasEffectiveSightPactTarget(srBase, altar.id)).toBe(true);
+    expect(projectRunStateToViewModel(srBase, { content: CONTENT_PACK }).altarOffer?.offerBlockedReason).toBeUndefined();
+    const srModeOff: RunState = { ...srBase, secretRoomMode: false };
+    expect(hasEffectiveSightPactTarget(srModeOff, altar.id)).toBe(false);
+    expect(projectRunStateToViewModel(srModeOff, { content: CONTENT_PACK }).altarOffer?.offerBlockedReason).toBeTruthy();
 
     // Stepping bot's leave plan closes the modal cleanly with 0 HP sacrificed
     const hpBefore = cappedSightState.party.members.map((m) => m.hp);

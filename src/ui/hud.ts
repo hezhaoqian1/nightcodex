@@ -71,6 +71,8 @@ export interface HudController {
   setBattleEntranceSkipHint?(visible: boolean, isBoss?: boolean): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
+  closeTargetPopover?(): void;
+  dismissBattleActionPopovers?(): void;
   closeMixer?(): void;
   destroy(): void;
 }
@@ -5708,6 +5710,9 @@ export function mountHud(
   factorHostChip.appendChild(factorHostText);
 
   const factorBonusChip = createEl('span', 'nc-factor-chip nc-num');
+  factorBonusChip.setAttribute('role', 'button');
+  factorBonusChip.setAttribute('aria-controls', 'nc-pact-popover');
+  factorBonusChip.setAttribute('aria-expanded', 'false');
   factorBonusChip.hidden = true;
 
   function renderBindingFactorIcons(): void {
@@ -5962,6 +5967,7 @@ export function mountHud(
   let lastPartyAffixMemoAlphaReady = true;
   let pactPopoverHovered = false;
   let pactPopoverFocused = false;
+  let pactPopoverPinned = false;
   let pactPopoverHoverCloseTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   let lastPactPopoverKey = '';
   let lastPactActiveAllyAlive = true;
@@ -6131,9 +6137,54 @@ export function mountHud(
   const TARGET_POPOVER_SCROLL_OPTS: AddEventListenerOptions = { passive: true };
 
   let targetPopScrollCueRaf: number | null = null;
+  let targetPopGeomCacheRaf: number | null = null;
+  let targetPopGeomCacheValid = false;
+  let targetPopGeomSh = 0;
+  let targetPopGeomCh = 0;
+  let targetPopGeomSt = 0;
   let lastTargetPopScrollCueHidden = true;
   let lastTargetPopScrollCueReached = false;
   let lastTargetPopoverOverflow = false;
+
+  function cancelTargetPopoverGeomCacheRaf(): void {
+    if (targetPopGeomCacheRaf !== null) {
+      const caf = globalThis.cancelAnimationFrame;
+      if (typeof caf === 'function') {
+        runBestEffort(() => caf(targetPopGeomCacheRaf!));
+      }
+      targetPopGeomCacheRaf = null;
+    }
+  }
+
+  function invalidateTargetPopoverGeomCache(): void {
+    targetPopGeomCacheValid = false;
+    cancelTargetPopoverGeomCacheRaf();
+  }
+
+  function scheduleTargetPopoverGeomCacheInvalidate(): void {
+    if (targetPopGeomCacheRaf !== null) {
+      return;
+    }
+    const raf = globalThis.requestAnimationFrame;
+    if (typeof raf !== 'function') {
+      targetPopGeomCacheValid = false;
+      return;
+    }
+    let completedSync = false;
+    try {
+      const rafId = raf(() => {
+        completedSync = true;
+        targetPopGeomCacheRaf = null;
+        targetPopGeomCacheValid = false;
+      });
+      if (!completedSync) {
+        targetPopGeomCacheRaf = rafId;
+      }
+    } catch {
+      targetPopGeomCacheRaf = null;
+      targetPopGeomCacheValid = false;
+    }
+  }
 
   function cancelTargetPopoverScrollCueRaf(): void {
     if (targetPopScrollCueRaf !== null) {
@@ -6167,6 +6218,20 @@ export function mountHud(
     applyTargetPopoverScrollCue(TARGET_POPOVER_NO_OVERFLOW);
   }
 
+  function computeTargetPopoverOverflowState(
+    sh: number,
+    ch: number,
+    st: number,
+  ): TargetPopoverOverflowState {
+    if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0) {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    if (sh - ch <= 6) {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    return sh - st - ch > 6 ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
+  }
+
   function measureTargetPopoverOverflow(): TargetPopoverOverflowState {
     let sh = 0;
     let ch = 0;
@@ -6178,13 +6243,7 @@ export function mountHud(
     } catch {
       return TARGET_POPOVER_NO_OVERFLOW;
     }
-    if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0) {
-      return TARGET_POPOVER_NO_OVERFLOW;
-    }
-    if (sh - ch <= 6) {
-      return TARGET_POPOVER_NO_OVERFLOW;
-    }
-    return sh - st - ch > 6 ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
+    return computeTargetPopoverOverflowState(sh, ch, st);
   }
 
   function syncTargetPopoverScrollCue(): void {
@@ -6219,6 +6278,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
+    invalidateTargetPopoverGeomCache();
     syncTargetPopoverScrollCue();
   };
 
@@ -6233,6 +6293,7 @@ export function mountHud(
   function closeTargetPopover(): void {
     clearTargetInspectorHoverCloseTimer();
     cancelTargetPopoverScrollCueRaf();
+    invalidateTargetPopoverGeomCache();
     resetTargetPopoverScrollTopSafe();
     resetTargetPopoverScrollCue();
     targetInspectorPinned = false;
@@ -6412,6 +6473,7 @@ export function mountHud(
       preReplaceActiveEl !== null && isTargetContainedIn(targetPopTabs, preReplaceActiveEl);
     if (targetContentChanged) {
       lastTargetPopoverKey = nextKey;
+      invalidateTargetPopoverGeomCache();
 
       // 0. Multi-foe target switcher tabs & front-lock/inspected-vs-locked clarity cue
       if (livingEntries.length >= 2) {
@@ -6597,16 +6659,21 @@ export function mountHud(
           );
           intentHead.appendChild(firstBadge);
         }
+        // R69-B8K ([R132-1][R128-Play-1]): Hoist Boss charge interrupt cue directly into targetPopIntent so it stays above the 123px 720p fold for both solo & multi-foe Boss battles
+        const hoistedBossInterrupt =
+          unit.isBoss && typeof battle.bossStage?.charge?.interruptLabel === 'string'
+            ? battle.bossStage.charge.interruptLabel.trim()
+            : '';
         const rawSkillName = typeof intent.skillName === 'string' ? intent.skillName.trim() : '';
         if (rawSkillName.length > 0) {
           intentHead.appendChild(createEl('span', 'nc-skill-pop-badge', `「${rawSkillName}」`));
         }
-        if (
+        const hasChargeTurns =
           typeof intent.remainingTurns === 'number' &&
           Number.isFinite(intent.remainingTurns) &&
-          Math.floor(intent.remainingTurns) > 0
-        ) {
-          const remTurns = Math.floor(intent.remainingTurns);
+          Math.floor(intent.remainingTurns) >= 0;
+        if (hasChargeTurns) {
+          const remTurns = Math.floor(intent.remainingTurns!);
           intentHead.appendChild(
             createEl(
               'span',
@@ -6623,8 +6690,30 @@ export function mountHud(
             : typeof intent.shortLabel === 'string' && intent.shortLabel.trim().length > 0
               ? intent.shortLabel.trim()
               : rawSkillName || '蓄势待发';
-        const intentDesc = createEl('p', 'nc-target-pop-intent-text', rawIntentText);
-        intentChildren.push(intentDesc);
+        // R69-B8M R2 (16781 R128 Top #1 / Audit R134-3 & R134-B8M-R2-1): Omit redundant "[先手 · ]蓄力中 · <skillName>（剩余 N 回合 / 本回合释放）" line when intentHead + hoisted interrupt already convey it so 720p ✦ 镇守阶段 clears 130px cleanly
+        let isRedundantBossChargeDesc = false;
+        if (
+          unit.isBoss &&
+          rawSkillName.length > 0 &&
+          hasChargeTurns &&
+          hoistedBossInterrupt.length > 0 &&
+          rawIntentText.includes(rawSkillName)
+        ) {
+          const strippedLead =
+            intent.actsFirst === true
+              ? rawIntentText.replace(/^先手\s*[·・：:\-—]?\s*/, '')
+              : rawIntentText;
+          const remainder = strippedLead
+            .replace(/^蓄力中\s*[·・：:\-—]?\s*/, '')
+            .replace(rawSkillName, '')
+            .replace(/[（(]?\s*(?:剩余\s*\d+\s*回合|蓄力余\s*\d+\s*回合|本回合释放)\s*[）)]?/g, '')
+            .replace(/[\s·・：:，,。\-—]/g, '');
+          isRedundantBossChargeDesc = remainder.length === 0;
+        }
+        if (!isRedundantBossChargeDesc) {
+          const intentDesc = createEl('p', 'nc-target-pop-intent-text', rawIntentText);
+          intentChildren.push(intentDesc);
+        }
       } else {
         intentChildren.push(intentHead);
         const bossFallback =
@@ -6638,14 +6727,13 @@ export function mountHud(
         );
         intentChildren.push(intentEmpty);
       }
-      // R69-B8K ([R132-1][R128-Play-1]): Hoist Boss charge interrupt cue directly into targetPopIntent so it stays above the 123px 720p fold for both solo & multi-foe Boss battles
-      const hoistedBossInterrupt =
+      const finalHoistedBossInterrupt =
         unit.isBoss && typeof battle.bossStage?.charge?.interruptLabel === 'string'
           ? battle.bossStage.charge.interruptLabel.trim()
           : '';
-      if (hoistedBossInterrupt.length > 0) {
+      if (finalHoistedBossInterrupt.length > 0) {
         intentChildren.push(
-          createEl('div', 'nc-target-pop-boss-interrupt', `破招要点：${hoistedBossInterrupt}`),
+          createEl('div', 'nc-target-pop-boss-interrupt', `破招要点：${finalHoistedBossInterrupt}`),
         );
       }
       targetPopIntent.replaceChildren(...intentChildren);
@@ -7467,7 +7555,7 @@ export function mountHud(
   }
 
   function isPactPopoverOpen(): boolean {
-    return pactPopoverHovered || pactPopoverFocused;
+    return pactPopoverHovered || pactPopoverFocused || pactPopoverPinned;
   }
 
   function canShowPactPopover(): boolean {
@@ -7485,7 +7573,9 @@ export function mountHud(
     clearPactPopoverHoverCloseTimer();
     pactPopoverHovered = false;
     pactPopoverFocused = false;
+    pactPopoverPinned = false;
     lastPactMemoBindingRef = null;
+    factorBonusChip.setAttribute?.('aria-expanded', 'false');
     if (!pactPopover.hidden || lastPactPopoverKey !== '') {
       lastPactPopoverKey = '';
       pactPopover.hidden = true;
@@ -7770,6 +7860,9 @@ export function mountHud(
     if (pactPopover.hidden) {
       pactPopover.hidden = false;
       setElementClass(root, 'nc-hud--pact-open', true);
+    }
+    if (!factorBonusChip.hidden) {
+      factorBonusChip.setAttribute?.('aria-expanded', 'true');
     }
     lastPactMemoBindingRef = binding;
     lastPactMemoActiveAllyAlive = lastPactActiveAllyAlive;
@@ -8543,6 +8636,7 @@ export function mountHud(
       lastDownsideLedgerWasUnmeasured = false;
       setDownsideLedgerFadeBottom(false);
       resetDownsideLedgerScrollTopSafe();
+      resetDownsideLedgerMeasureCache();
       if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
         cancelPendingSynergyOverflowRaf();
       }
@@ -8603,6 +8697,7 @@ export function mountHud(
       lastDownsideLedgerWasUnmeasured = false;
       setDownsideLedgerFadeBottom(false);
       resetDownsideLedgerScrollTopSafe();
+      resetDownsideLedgerMeasureCache();
       if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
         cancelPendingSynergyOverflowRaf();
       }
@@ -8675,6 +8770,9 @@ export function mountHud(
         ledgerItems.push(row);
       }
       popDownsideLedgerList.replaceChildren(...ledgerItems);
+      resetDownsideLedgerMeasureCache();
+      setDownsideLedgerFadeBottom(false);
+      resetDownsideLedgerScrollTopSafe();
       popDownsideTag.textContent = '▼ 累计代价';
       popDownsideDesc.textContent = summaryParts.join('；');
       popChargeInfo.textContent = formatDownsideLedgerChargeInfo(count, count >= 7);
@@ -8708,6 +8806,7 @@ export function mountHud(
     lastDownsideLedgerWasUnmeasured = false;
     setDownsideLedgerFadeBottom(false);
     resetDownsideLedgerScrollTopSafe();
+    resetDownsideLedgerMeasureCache();
     if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
       cancelPendingSynergyOverflowRaf();
     }
@@ -8955,6 +9054,13 @@ export function mountHud(
     readonly scrollable: boolean;
     readonly fadeBottom: boolean;
   }
+  let lastMeasuredDownsideScrollH = 0;
+  let lastMeasuredDownsideClientH = 0;
+
+  function resetDownsideLedgerMeasureCache(): void {
+    lastMeasuredDownsideScrollH = 0;
+    lastMeasuredDownsideClientH = 0;
+  }
 
   function measureDownsideLedgerOverflow(): DownsideLedgerOverflowMeasurement | undefined {
     if (
@@ -8963,6 +9069,7 @@ export function mountHud(
       relicPopover.hidden ||
       popDownsideLedgerList.hidden
     ) {
+      resetDownsideLedgerMeasureCache();
       return undefined;
     }
     if (isSynergyStripAncestorHidden()) {
@@ -8981,8 +9088,12 @@ export function mountHud(
       clientH = typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
       scrollT = typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
     } catch {
+      lastMeasuredDownsideScrollH = 0;
+      lastMeasuredDownsideClientH = 0;
       return { scrollable: false, fadeBottom: false };
     }
+    lastMeasuredDownsideScrollH = scrollH;
+    lastMeasuredDownsideClientH = clientH;
     if (scrollH === 0 && clientH === 0) {
       const fallback = currentActiveDownsides.length >= 7;
       return { scrollable: fallback, fadeBottom: fallback };
@@ -9071,6 +9182,7 @@ export function mountHud(
     ) {
       needsDownsideLedgerOverflowSync = false;
       lastDownsideLedgerWasUnmeasured = false;
+      resetDownsideLedgerMeasureCache();
       if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
         cancelPendingSynergyOverflowRaf();
       }
@@ -9105,6 +9217,7 @@ export function mountHud(
     }
     bindingBar.hidden = nextHidden;
     if (lastRenderedDownsideLedger && !relicPopover.hidden) {
+      resetDownsideLedgerMeasureCache();
       lastRenderedRelicPopoverContentKey = '';
       scheduleDownsideLedgerOverflowSync();
     }
@@ -9912,6 +10025,40 @@ export function mountHud(
   };
 
   const onDownsideLedgerScroll = (): void => {
+    if (
+      destroyed ||
+      !lastRenderedDownsideLedger ||
+      relicPopover.hidden ||
+      popDownsideLedgerList.hidden
+    ) {
+      setDownsideLedgerFadeBottom(false);
+      return;
+    }
+    // R69-B8M ([R134-2]): Zero-reflow scroll sync from cached rAF dimensions (reads ONLY scrollTop),
+    // then coalesces authoritative measurement into a single rAF like onRelicListScroll.
+    if (lastMeasuredDownsideClientH > 0 && lastMeasuredDownsideScrollH > 0) {
+      let scrollT = 0;
+      try {
+        const rawSt = popDownsideLedgerList.scrollTop;
+        scrollT = typeof rawSt === 'number' && Number.isFinite(rawSt) ? rawSt : 0;
+      } catch {
+        setDownsideLedgerFadeBottom(false);
+        return;
+      }
+      const overflow = lastMeasuredDownsideScrollH - lastMeasuredDownsideClientH > 2;
+      const moreBelow = overflow && lastMeasuredDownsideScrollH - lastMeasuredDownsideClientH - scrollT > 4;
+      setDownsideLedgerFadeBottom(moreBelow);
+      scheduleDownsideLedgerOverflowSync();
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      window !== null &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      scheduleDownsideLedgerOverflowSync();
+      return;
+    }
     syncDownsideLedgerFadeBottom();
   };
 
@@ -10050,6 +10197,9 @@ export function mountHud(
       if (lastFactorBonusKey !== '0|0') {
         lastFactorBonusKey = '0|0';
         factorBonusChip.hidden = true;
+        factorBonusChip.tabIndex = -1;
+        factorBonusChip.removeAttribute('aria-describedby');
+        factorBonusChip.setAttribute('aria-expanded', 'false');
         factorBonusChip.textContent = '';
         factorBonusChip.title = '';
         factorBonusChip.removeAttribute('aria-label');
@@ -10536,6 +10686,7 @@ export function mountHud(
             : 'nc-factor-chip nc-factor-chip--neg nc-factor-chip--interactive nc-num';
         factorBonusChip.tabIndex = 0;
         factorBonusChip.setAttribute('aria-describedby', 'nc-pact-popover');
+        factorBonusChip.setAttribute('aria-expanded', !pactPopover.hidden ? 'true' : 'false');
         factorBonusChip.textContent = useCompactLabels
           ? bonusPct > 0
             ? `▲契+${bonusPct}%`
@@ -10555,6 +10706,7 @@ export function mountHud(
         factorBonusChip.className = 'nc-factor-chip nc-num';
         factorBonusChip.tabIndex = -1;
         factorBonusChip.removeAttribute('aria-describedby');
+        factorBonusChip.setAttribute('aria-expanded', 'false');
         factorBonusChip.textContent = '';
         factorBonusChip.title = '';
         factorBonusChip.removeAttribute('aria-label');
@@ -11700,9 +11852,38 @@ export function mountHud(
     }
   }
 
+  const isTargetNavKey = (k: string): boolean =>
+    k === 'ArrowLeft' ||
+    k === 'ArrowRight' ||
+    k === 'Home' ||
+    k === 'End' ||
+    k === 'ArrowUp' ||
+    k === 'ArrowDown' ||
+    k === 'PageUp' ||
+    k === 'PageDown';
+
+  function resolveTargetNavKey(event: KeyboardEvent): string {
+    const rawKey = typeof event.key === 'string' ? event.key : '';
+    if (isTargetNavKey(rawKey)) {
+      return rawKey;
+    }
+    if (rawKey.length === 0) {
+      const rawCode = typeof event.code === 'string' ? event.code : '';
+      if (isTargetNavKey(rawCode)) {
+        return rawCode;
+      }
+    }
+    return '';
+  }
+
   function handleTargetPopTabsKeyDown(
     event: KeyboardEvent,
     getOtherDialogOpen?: () => boolean,
+    precomputed?: {
+      readonly key?: string;
+      readonly getActiveEl?: () => Element | null;
+      readonly isEditable?: () => boolean;
+    },
   ): boolean {
     if (
       destroyed ||
@@ -11716,29 +11897,16 @@ export function mountHud(
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return false;
     }
-    const rawKey = typeof event.key === 'string' ? event.key : '';
-    const rawCode = typeof event.code === 'string' ? event.code : '';
-    const isTargetNavKey = (k: string): boolean =>
-      k === 'ArrowLeft' ||
-      k === 'ArrowRight' ||
-      k === 'Home' ||
-      k === 'End' ||
-      k === 'ArrowUp' ||
-      k === 'ArrowDown' ||
-      k === 'PageUp' ||
-      k === 'PageDown';
-    const key = isTargetNavKey(rawKey)
-      ? rawKey
-      : rawKey.length === 0 && isTargetNavKey(rawCode)
-        ? rawCode
-        : '';
-    if (key.length === 0) {
-      return false;
-    }
     if (targetPopover.hidden || !isTargetInspectorOpen() || !canToggleTargetInspector()) {
       return false;
     }
-    const activeEl = getActiveElementSafe();
+    const key =
+      precomputed?.key !== undefined ? precomputed.key : resolveTargetNavKey(event);
+    if (key.length === 0) {
+      return false;
+    }
+    const activeEl =
+      precomputed?.getActiveEl !== undefined ? precomputed.getActiveEl() : getActiveElementSafe();
     const focusInTabs = activeEl !== null && isTargetContainedIn(targetPopTabs, activeEl);
     const focusInTargetUi =
       focusInTabs ||
@@ -11746,7 +11914,11 @@ export function mountHud(
         (isTargetContainedIn(targetPopover, activeEl) ||
           isTargetContainedIn(targetInspectBtn, activeEl) ||
           isTargetContainedIn(targetBtn, activeEl)));
-    if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
+    const hasEditableTarget =
+      precomputed?.isEditable !== undefined
+        ? precomputed.isEditable()
+        : isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl);
+    if (hasEditableTarget) {
       return false;
     }
     if (!focusInTargetUi) {
@@ -11774,12 +11946,18 @@ export function mountHud(
       let sh = 0;
       let ch = 0;
       let st = 0;
-      try {
-        sh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
-        ch = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
-        st = Number((targetPopover as { readonly scrollTop?: unknown }).scrollTop);
-      } catch {
-        return false;
+      if (event.repeat && targetPopGeomCacheValid) {
+        sh = targetPopGeomSh;
+        ch = targetPopGeomCh;
+        st = targetPopGeomSt;
+      } else {
+        try {
+          sh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+          ch = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
+          st = Number((targetPopover as { readonly scrollTop?: unknown }).scrollTop);
+        } catch {
+          return false;
+        }
       }
       if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0 || sh - ch <= 2) {
         return false;
@@ -11805,10 +11983,15 @@ export function mountHud(
       event.stopImmediatePropagation?.();
       clearTargetInspectorHoverCloseTimer();
       targetInspectorPinned = true;
+      targetPopGeomSh = sh;
+      targetPopGeomCh = ch;
+      targetPopGeomSt = nextScrollTop;
+      targetPopGeomCacheValid = true;
+      scheduleTargetPopoverGeomCacheInvalidate();
       runBestEffort(() => {
         (targetPopover as { scrollTop: number }).scrollTop = nextScrollTop;
       });
-      syncTargetPopoverScrollCue();
+      applyTargetPopoverScrollCue(computeTargetPopoverOverflowState(sh, ch, nextScrollTop));
       return true;
     }
 
@@ -12101,6 +12284,58 @@ export function mountHud(
     syncPactPopover();
   };
 
+  function togglePactPopoverPinned(): void {
+    if (destroyed) {
+      return;
+    }
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
+    clearPactPopoverHoverCloseTimer();
+    if (!canShowPactPopover()) {
+      closePactPopover();
+      return;
+    }
+    if (pactPopoverPinned) {
+      pactPopoverPinned = false;
+      pactPopoverHovered = false;
+      pactPopoverFocused = false;
+    } else {
+      pactPopoverPinned = true;
+    }
+    syncPactPopover();
+    handlers?.onUiSound?.('focus');
+  }
+
+  const onFactorBonusChipClick = (event: MouseEvent): void => {
+    if (destroyed || factorBonusChip.hidden) {
+      return;
+    }
+    event?.stopPropagation?.();
+    togglePactPopoverPinned();
+  };
+
+  const onFactorBonusChipKeyDown = (event: KeyboardEvent): void => {
+    if (destroyed || factorBonusChip.hidden || event.defaultPrevented || event.repeat) {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const isActivate =
+      event.key === 'Enter' ||
+      event.key === ' ' ||
+      event.code === 'Enter' ||
+      event.code === 'NumpadEnter' ||
+      event.code === 'Space';
+    if (!isActivate) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation?.();
+    togglePactPopoverPinned();
+  };
+
   const onPactClick = (): void => {
     if (destroyed) {
       return;
@@ -12226,103 +12461,166 @@ export function mountHud(
       }
       return cachedOtherDialogOpen;
     };
-    const activeEl = getActiveElementSafe();
-    const targetInMixer = mixerOpen && isTargetContainedIn(mixerPopover, event.target);
-    const activeInMixer = mixerOpen && isTargetContainedIn(mixerPopover, activeEl);
-    const targetExternalEditable = !targetInMixer && isVisibleConnectedEditable(event.target);
-    const activeExternalEditable = !activeInMixer && isVisibleConnectedEditable(activeEl);
-    if (
-      mixerOpen &&
-      (event.key === 'Tab' || event.code === 'Tab') &&
-      !targetExternalEditable &&
-      !activeExternalEditable &&
-      !isOtherDialogOpen() &&
-      handlers?.isGlobalHotkeyBlocked?.('m') !== true
-    ) {
-      event.preventDefault();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      const docIdx =
-        activeEl !== null ? mixerFocusables.indexOf(activeEl as HTMLElement) : -1;
-      const curIdx =
-        docIdx >= 0
-          ? docIdx
-          : event.target != null
-            ? mixerFocusables.indexOf(event.target as HTMLElement)
-            : -1;
-      const curMixerEl = curIdx >= 0 ? mixerFocusables[curIdx] : null;
-      const count = mixerFocusables.length;
-      const nextIdx = event.shiftKey
-        ? curIdx <= 0
-          ? count - 1
-          : curIdx - 1
-        : curIdx < 0 || curIdx >= count - 1
-          ? 0
-          : curIdx + 1;
-      const nextTarget = mixerFocusables[nextIdx];
-      if (focusSafe(nextTarget)) {
-        if (count > 1 || nextTarget !== curMixerEl) {
-          handlers?.onUiSound?.('focus');
+    let activeElResolved = false;
+    let cachedActiveEl: Element | null = null;
+    const getActiveEl = (): Element | null => {
+      if (!activeElResolved) {
+        activeElResolved = true;
+        cachedActiveEl = getActiveElementSafe();
+      }
+      return cachedActiveEl;
+    };
+    let cachedTargetEditable: boolean | null = null;
+    const isTargetEditable = (): boolean => {
+      if (cachedTargetEditable === null) {
+        cachedTargetEditable = isVisibleConnectedEditable(event.target);
+      }
+      return cachedTargetEditable;
+    };
+    let cachedActiveEditable: boolean | null = null;
+    const isActiveEditable = (): boolean => {
+      if (cachedActiveEditable === null) {
+        const active = getActiveEl();
+        cachedActiveEditable =
+          active === event.target ? isTargetEditable() : isVisibleConnectedEditable(active);
+      }
+      return cachedActiveEditable;
+    };
+    const isAnyEditable = (): boolean => isTargetEditable() || isActiveEditable();
+
+    if (mixerOpen) {
+      const isTabKey = event.key === 'Tab' || event.code === 'Tab';
+      const keyLowerMixer = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+      const isSkillInspectMixerKey = keyLowerMixer === 'i' || event.code === 'KeyI';
+      const isMixerActionKey =
+        !event.repeat &&
+        (event.key === 'Escape' ||
+          keyLowerMixer === 'm' ||
+          keyLowerMixer === 'c' ||
+          isSkillInspectMixerKey);
+      if (!isTabKey && !isMixerActionKey) {
+        return;
+      }
+      const activeEl = getActiveEl();
+      const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
+      const activeInMixer = isTargetContainedIn(mixerPopover, activeEl);
+      const targetExternalEditable = !targetInMixer && isTargetEditable();
+      const activeExternalEditable = !activeInMixer && isActiveEditable();
+      if (
+        isTabKey &&
+        !targetExternalEditable &&
+        !activeExternalEditable &&
+        !isOtherDialogOpen() &&
+        handlers?.isGlobalHotkeyBlocked?.('m') !== true
+      ) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        const docIdx =
+          activeEl !== null ? mixerFocusables.indexOf(activeEl as HTMLElement) : -1;
+        const curIdx =
+          docIdx >= 0
+            ? docIdx
+            : event.target != null
+              ? mixerFocusables.indexOf(event.target as HTMLElement)
+              : -1;
+        const curMixerEl = curIdx >= 0 ? mixerFocusables[curIdx] : null;
+        const count = mixerFocusables.length;
+        const nextIdx = event.shiftKey
+          ? curIdx <= 0
+            ? count - 1
+            : curIdx - 1
+          : curIdx < 0 || curIdx >= count - 1
+            ? 0
+            : curIdx + 1;
+        const nextTarget = mixerFocusables[nextIdx];
+        if (focusSafe(nextTarget)) {
+          if (count > 1 || nextTarget !== curMixerEl) {
+            handlers?.onUiSound?.('focus');
+          }
+        }
+        return;
+      }
+      if (isMixerActionKey && !targetExternalEditable && !activeExternalEditable && !isOtherDialogOpen()) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          setMixerOpen(false, { playSound: true, restoreFocus: true });
+          return;
+        }
+        if (keyLowerMixer === 'm') {
+          if (handlers?.isGlobalHotkeyBlocked?.('m') === true) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          handlers?.onToggleMute?.();
+          return;
+        }
+        if (keyLowerMixer === 'c') {
+          if (handlers?.isGlobalHotkeyBlocked?.('c') === true) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          setMixerOpen(false);
+          handlers?.onOpenCodex?.();
+          return;
+        }
+        if (isSkillInspectMixerKey) {
+          event.preventDefault();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          return;
         }
       }
-      return;
+      if (isAnyEditable()) {
+        return;
+      }
+      if (event.repeat) {
+        return;
+      }
+    } else {
+      if (!targetPopover.hidden) {
+        const navKey = resolveTargetNavKey(event);
+        if (
+          navKey.length > 0 &&
+          handleTargetPopTabsKeyDown(event, isOtherDialogOpen, {
+            key: navKey,
+            getActiveEl,
+            isEditable: isAnyEditable,
+          })
+        ) {
+          return;
+        }
+      }
+      if (event.repeat) {
+        return;
+      }
     }
-    if (
-      !mixerOpen &&
-      !isVisibleConnectedEditable(event.target) &&
-      !isVisibleConnectedEditable(activeEl) &&
-      handleTargetPopTabsKeyDown(event, isOtherDialogOpen)
-    ) {
-      return;
-    }
-    if (event.repeat) {
-      return;
-    }
+
     const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
-    const isSkillInspectKey = keyLower === 'i' || event.code === 'KeyI';
+    const isTargetInspectKey =
+      event.code === 'KeyT' ||
+      ((typeof event.code !== 'string' || event.code.length === 0) && keyLower === 't');
+    const isPactInspectKey =
+      event.code === 'KeyB' ||
+      ((typeof event.code !== 'string' || event.code.length === 0) && keyLower === 'b');
+    const isEscapeKey = event.key === 'Escape';
     if (
-      mixerOpen &&
-      (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c' || isSkillInspectKey) &&
-      !targetExternalEditable &&
-      !activeExternalEditable &&
-      !isOtherDialogOpen()
+      !isEscapeKey &&
+      !isTargetInspectKey &&
+      !isPactInspectKey &&
+      keyLower !== 'h' &&
+      keyLower !== 'c' &&
+      keyLower !== 'm'
     ) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation?.();
-        event.stopImmediatePropagation?.();
-        setMixerOpen(false, { playSound: true, restoreFocus: true });
-        return;
-      }
-      if (keyLower === 'm') {
-        if (handlers?.isGlobalHotkeyBlocked?.('m') === true) {
-          return;
-        }
-        event.preventDefault();
-        event.stopPropagation?.();
-        event.stopImmediatePropagation?.();
-        handlers?.onToggleMute?.();
-        return;
-      }
-      if (keyLower === 'c') {
-        if (handlers?.isGlobalHotkeyBlocked?.('c') === true) {
-          return;
-        }
-        event.preventDefault();
-        event.stopPropagation?.();
-        event.stopImmediatePropagation?.();
-        setMixerOpen(false);
-        handlers?.onOpenCodex?.();
-        return;
-      }
-      if (isSkillInspectKey) {
-        event.preventDefault();
-        event.stopPropagation?.();
-        event.stopImmediatePropagation?.();
-        return;
-      }
+      return;
     }
-    if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
+    if (isAnyEditable()) {
       return;
     }
 
@@ -12330,7 +12628,7 @@ export function mountHud(
     const hasOpenBattleLog = battleLogOpen || !battleLogDrawer.hidden;
     const hasOpenPactPopover = isPactPopoverOpen() || !pactPopover.hidden;
     if (
-      event.key === 'Escape' &&
+      isEscapeKey &&
       (pinnedRelicId !== null ||
         hoveredRelicId !== null ||
         pinnedSynergyTag !== null ||
@@ -12382,9 +12680,6 @@ export function mountHud(
       return;
     }
 
-    const isTargetInspectKey =
-      event.code === 'KeyT' ||
-      ((typeof event.code !== 'string' || event.code.length === 0) && keyLower === 't');
     if (isTargetInspectKey) {
       if (mixerOpen || hasVisibleBlockingModal() || isOtherDialogOpen() || !canToggleTargetInspector()) {
         return;
@@ -12397,6 +12692,18 @@ export function mountHud(
       }
       event.preventDefault();
       toggleBattleLogDrawer();
+    } else if (isPactInspectKey) {
+      if (
+        mixerOpen ||
+        hasVisibleBlockingModal() ||
+        isOtherDialogOpen() ||
+        handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+        !canShowPactPopover()
+      ) {
+        return;
+      }
+      event.preventDefault();
+      togglePactPopoverPinned();
     } else if (keyLower === 'c') {
       if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('c') === true) {
         return;
@@ -12500,6 +12807,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
+    invalidateTargetPopoverGeomCache();
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     // Phase 1 (Pure Reads): measure party affix anchor & synergy strip overflow BEFORE any DPR redraw /
@@ -12680,6 +12988,9 @@ export function mountHud(
         lastMeasuredRelicScrollH = 0;
         lastAuthoritativeRelicHiddenCount = 0;
       }
+      if (downsideLedgerNeedsOverflowCheck) {
+        resetDownsideLedgerMeasureCache();
+      }
       cancelPendingSynergyOverflowRaf();
     }
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
@@ -12777,6 +13088,8 @@ export function mountHud(
   bindingFactors.addEventListener('mouseout', onPactTriggerPointerOut);
   bindingFactors.addEventListener('focusin', onPactTriggerFocusIn);
   bindingFactors.addEventListener('focusout', onPactTriggerFocusOut);
+  factorBonusChip.addEventListener('click', onFactorBonusChipClick);
+  factorBonusChip.addEventListener('keydown', onFactorBonusChipKeyDown);
   pactPopover.addEventListener('mouseover', onPactPopoverPointerOver);
   pactPopover.addEventListener('mouseout', onPactTriggerPointerOut);
   pactPopover.addEventListener('focusin', onPactTriggerFocusIn);
@@ -13698,6 +14011,8 @@ export function mountHud(
     );
     runBestEffort(() => bindingFactors.removeEventListener?.('focusin', onPactTriggerFocusIn));
     runBestEffort(() => bindingFactors.removeEventListener?.('focusout', onPactTriggerFocusOut));
+    runBestEffort(() => factorBonusChip.removeEventListener?.('click', onFactorBonusChipClick));
+    runBestEffort(() => factorBonusChip.removeEventListener?.('keydown', onFactorBonusChipKeyDown));
     runBestEffort(() => setElementClass(root, 'nc-hud--synergies-active', false));
     runBestEffort(() => pactPopover.removeEventListener?.('mouseover', onPactPopoverPointerOver));
     runBestEffort(() => pactPopover.removeEventListener?.('mouseout', onPactTriggerPointerOut));
@@ -13788,6 +14103,7 @@ export function mountHud(
     lastRelicListHiddenCount = 0;
     lastMeasuredRelicClientH = 0;
     lastMeasuredRelicScrollH = 0;
+    resetDownsideLedgerMeasureCache();
     lastMeasuredSynergyOverflowOrigin = null;
     lastAuthoritativeRelicHiddenCount = 0;
     lastRelicListWasUnmeasured = false;
@@ -13937,6 +14253,22 @@ export function mountHud(
     removeElementSafe(root);
   }
 
+  function closeTargetPopoverPublic(): void {
+    if (destroyed) {
+      return;
+    }
+    closeTargetPopover();
+  }
+
+  function dismissBattleActionPopovers(): void {
+    if (destroyed) {
+      return;
+    }
+    closeSkillPopover();
+    closeTargetPopover();
+    closePactPopover();
+  }
+
   function closeMixer(): void {
     setMixerOpen(false);
   }
@@ -13948,6 +14280,8 @@ export function mountHud(
     setBattleEntranceSkipHint,
     cycleSkillInspect,
     clearSkillInspect,
+    closeTargetPopover: closeTargetPopoverPublic,
+    dismissBattleActionPopovers,
     closeMixer,
     destroy,
   };
