@@ -2559,7 +2559,7 @@ export function drawElementProjectile(
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
           ctx.lineWidth = Math.max(
             1.6 * woodStrokeScale,
-            (isUlt ? 6.4 : isHeavyTier ? 5.4 : 4.6) * woodS * (1 - t * 0.35),
+            (isUlt ? 6.4 : isHeavyTier ? 5.4 : 4.6) * woodS * (1 - geomT * 0.35),
           );
           ctx.stroke();
 
@@ -2569,7 +2569,7 @@ export function drawElementProjectile(
           );
           ctx.lineWidth = Math.max(
             1 * woodStrokeScale,
-            (isUlt ? 3.2 : isHeavyTier ? 2.8 : 2.4) * woodS * (1 - t * 0.35),
+            (isUlt ? 3.2 : isHeavyTier ? 2.8 : 2.4) * woodS * (1 - geomT * 0.35),
           );
           ctx.stroke();
 
@@ -2628,7 +2628,7 @@ export function drawElementProjectile(
         ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
         ctx.lineWidth = Math.max(
           1.6 * woodStrokeScale,
-          (isUlt ? 6.6 : isHeavyTier ? 5.6 : 4.8) * woodS * (1 - t * 0.35),
+          (isUlt ? 6.6 : isHeavyTier ? 5.6 : 4.8) * woodS * (1 - geomT * 0.35),
         );
         ctx.stroke();
 
@@ -2639,7 +2639,7 @@ export function drawElementProjectile(
         );
         ctx.lineWidth = Math.max(
           1 * woodStrokeScale,
-          (isUlt ? 3.4 : isHeavyTier ? 2.9 : 2.5) * woodS * (1 - t * 0.35),
+          (isUlt ? 3.4 : isHeavyTier ? 2.9 : 2.5) * woodS * (1 - geomT * 0.35),
         );
         ctx.stroke();
 
