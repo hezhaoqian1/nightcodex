@@ -698,7 +698,7 @@ function drawCachedEmblem<T extends string>(
   bypassCache: boolean,
   renderVector: EmblemVectorRenderer<T>,
 ): void {
-  if (bypassCache || size < 0.5 || typeof OffscreenCanvas !== 'function') {
+  if (bypassCache || size < 1 || typeof OffscreenCanvas !== 'function') {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
@@ -729,9 +729,9 @@ function drawCachedEmblem<T extends string>(
               : size < 24
                 ? 5
                 : 6;
-  const rawBucketSize = Math.max(0.5, sizeBucket * 0.5);
+  const rawBucketSize = Math.max(1, sizeBucket * 0.5);
   // Clamp boundary-crossing buckets to exact binary quarter-pixel values inside their lodTier so
-  // |renderSize - size| <= 0.25 for all size >= 0.5 while keeping all half/integer sizes exact.
+  // |renderSize - size| <= 0.25 for all size >= 1 while keeping all half/integer sizes exact.
   const renderSize =
     lodTier === 0
       ? Math.min(6.75, rawBucketSize)
