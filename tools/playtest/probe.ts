@@ -155,6 +155,7 @@ export interface UiLayoutOverflowSample {
     | 'synergy_overflow_cue_missing'
     | 'relic_overflow_cue_missing'
     | 'target_popover_overflow_cue_missing'
+    | 'pact_popover_overflow_uncued'
     | 'coach_strip_overflow'
     | 'coach_relic_overlap'
     | 'coach_relic_flush_contact'
@@ -162,6 +163,7 @@ export interface UiLayoutOverflowSample {
     | 'pact_replace_diff_overflow'
     | 'battle_popover_overflow'
     | 'modal_card_overflow'
+    | 'whisper_bar_modal_bleed'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
   readonly selector: string;
@@ -177,14 +179,16 @@ export interface UiLayoutOverflowSample {
  *
  * `synergy_pill_clipped` (horizontal scroll via `overflow-x: auto` is intentional as long as
  * `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught separately by
- * `synergy_overflow_cue_missing`) and `coach_relic_flush_contact` (sub-2px gap warning without
- * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`) are
- * informational.
+ * `synergy_overflow_cue_missing`), `coach_relic_flush_contact` (sub-2px gap warning without
+ * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`), and
+ * `pact_popover_overflow_uncued` (`[R135-Play-1]` `.nc-pact-popover` >6px vertical overflow
+ * without a visible scroll cue) are informational.
  */
 export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
   switch (kind) {
     case 'synergy_pill_clipped':
     case 'coach_relic_flush_contact':
+    case 'pact_popover_overflow_uncued':
       return false;
     case 'whisper_overflow':
     case 'synergy_strip_overflow':
@@ -197,6 +201,7 @@ export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']
     case 'pact_replace_diff_overflow':
     case 'battle_popover_overflow':
     case 'modal_card_overflow':
+    case 'whisper_bar_modal_bleed':
     case 'floor_chip_overflow':
     case 'topbar_overflow':
       return true;
@@ -2042,7 +2047,110 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
       }
     }
-    const modalCardSelectors = [
+    const pactPopEl = document.querySelector('.nc-pact-popover');
+    if (pactPopEl) {
+      const pactPopHidden = Boolean(
+        pactPopEl.hidden ||
+          (typeof pactPopEl.closest === 'function' && pactPopEl.closest('[hidden]')),
+      );
+      if (!pactPopHidden) {
+        const rawClientH = pactPopEl.clientHeight;
+        const rawScrollH = pactPopEl.scrollHeight;
+        const rawScrollT = pactPopEl.scrollTop;
+        const clientH =
+          typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+        const scrollH =
+          typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+        const scrollT =
+          typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+        if (clientH > 0 && scrollH > 0 && scrollH - clientH > 6 && scrollH - scrollT - clientH > 6) {
+          let popCssVisible = true;
+          if (typeof window.getComputedStyle === 'function') {
+            try {
+              const popStyle = window.getComputedStyle(pactPopEl);
+              const popOpacity = Number.parseFloat(String(popStyle?.opacity ?? '1'));
+              if (
+                popStyle?.display === 'none' ||
+                popStyle?.visibility === 'hidden' ||
+                (Number.isFinite(popOpacity) && popOpacity <= 0)
+              ) {
+                popCssVisible = false;
+              }
+            } catch {
+              popCssVisible = true;
+            }
+          }
+          if (popCssVisible) {
+            const cueEl =
+              typeof pactPopEl.querySelector === 'function'
+                ? pactPopEl.querySelector('.nc-pact-pop-scroll-cue') ||
+                  pactPopEl.querySelector('[class*="scroll-cue"]')
+                : null;
+            let cueVisible = Boolean(
+              cueEl &&
+                !cueEl.hidden &&
+                !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+            );
+            if (cueVisible && cueEl && typeof window.getComputedStyle === 'function') {
+              try {
+                const cueStyle = window.getComputedStyle(cueEl);
+                const cueOpacity = Number.parseFloat(String(cueStyle?.opacity ?? '1'));
+                if (
+                  cueStyle?.display === 'none' ||
+                  cueStyle?.visibility === 'hidden' ||
+                  (Number.isFinite(cueOpacity) && cueOpacity <= 0)
+                ) {
+                  cueVisible = false;
+                }
+              } catch {
+                cueVisible = false;
+              }
+            }
+            const cueText = cueVisible && cueEl ? String(cueEl.textContent || '').trim() : '';
+            let cueRectOk = cueVisible;
+            if (cueVisible && cueEl && typeof cueEl.getBoundingClientRect === 'function') {
+              try {
+                const cr = cueEl.getBoundingClientRect();
+                const pr =
+                  typeof pactPopEl.getBoundingClientRect === 'function'
+                    ? pactPopEl.getBoundingClientRect()
+                    : null;
+                const rightBound =
+                  pr && Number.isFinite(pr.right) && pr.right > 0
+                    ? windowViewportRight > 0
+                      ? Math.min(pr.right, windowViewportRight)
+                      : pr.right
+                    : windowViewportRight;
+                const bottomBound =
+                  pr && Number.isFinite(pr.bottom) && pr.bottom > 0 ? pr.bottom : 0;
+                cueRectOk = Boolean(
+                  cr &&
+                    Number.isFinite(cr.width) &&
+                    cr.width > 0 &&
+                    Number.isFinite(cr.height) &&
+                    cr.height > 0 &&
+                    (rightBound <= 0 || cr.right <= rightBound + 2) &&
+                    (bottomBound <= 0 || (Number.isFinite(cr.top) && cr.top < bottomBound)),
+                );
+              } catch {
+                cueRectOk = false;
+              }
+            }
+            if (!cueVisible || cueText.length === 0 || !cueRectOk) {
+              uiLayoutOverflows.push({
+                kind: 'pact_popover_overflow_uncued',
+                selector: '.nc-pact-popover',
+                axis: 'y',
+                scrollPx: Math.round(scrollH - scrollT),
+                clientPx: Math.round(clientH),
+                sampleText: String(pactPopEl.textContent || '').trim().slice(0, 60),
+              });
+            }
+          }
+        }
+      }
+    }
+    const blockingModalSelectors = [
       '.nc-basecamp-shell',
       '.nc-codex-modal',
       '.nc-chronicle-card',
@@ -2053,11 +2161,75 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       '.nc-elite-trial-card',
       '.nc-settlement-card',
       '.nc-pact-replace-card',
+    ];
+    const modalCardSelectors = [
+      ...blockingModalSelectors,
       '.nc-audio-mixer-popover',
     ];
     for (let i = 0; i < modalCardSelectors.length; i += 1) {
       const sel = modalCardSelectors[i];
       checkOverlaySurfaceOverflow('modal_card_overflow', sel, document.querySelector(sel));
+    }
+    const readRenderedBoxHeight = (el) => {
+      if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) {
+        return 0;
+      }
+      if (typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(el);
+          const op = Number.parseFloat(String(cs?.opacity ?? '1'));
+          if (
+            cs?.display === 'none' ||
+            cs?.visibility === 'hidden' ||
+            (Number.isFinite(op) && op <= 0)
+          ) {
+            return 0;
+          }
+        } catch {
+          return 0;
+        }
+      }
+      if (typeof el.getBoundingClientRect === 'function') {
+        try {
+          const r = el.getBoundingClientRect();
+          if (
+            !r ||
+            !Number.isFinite(r.width) ||
+            r.width <= 0 ||
+            !Number.isFinite(r.height) ||
+            r.height <= 0
+          ) {
+            return 0;
+          }
+          return r.height;
+        } catch {
+          return 0;
+        }
+      }
+      return String(el.textContent || '').trim().length > 0 ? 1 : 0;
+    };
+    let openBlockingModalSel = '';
+    for (let i = 0; i < blockingModalSelectors.length; i += 1) {
+      const sel = blockingModalSelectors[i];
+      if (readRenderedBoxHeight(document.querySelector(sel)) > 0) {
+        openBlockingModalSel = sel;
+        break;
+      }
+    }
+    if (openBlockingModalSel.length > 0) {
+      const modalWhisperEl = document.querySelector('.nc-whisper-bar');
+      const modalWhisperH = readRenderedBoxHeight(modalWhisperEl);
+      if (modalWhisperH > 0) {
+        const modalWhisperText = String(modalWhisperEl?.textContent || '').trim();
+        uiLayoutOverflows.push({
+          kind: 'whisper_bar_modal_bleed',
+          selector: '.nc-whisper-bar',
+          axis: 'y',
+          scrollPx: Math.round(modalWhisperH),
+          clientPx: 0,
+          sampleText: (openBlockingModalSel + ': ' + modalWhisperText).slice(0, 60),
+        });
+      }
     }
     const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
     const floorTelemetryVisible = Boolean(
