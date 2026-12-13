@@ -1046,4 +1046,89 @@ describe('[R123-R2] Red-Team Defects 1, 2, 3 hardening regressions', () => {
       nullExploreStats,
     );
   });
+
+  it('[R123-R3][P1] strips own Symbol throwing getters on state.stats and custom [Symbol.iterator] on newlyPactedSpeciesIds without invoking them', () => {
+    const inBattle = enterFirstBattle(12346);
+    const beefyEnemies = inBattle.battle!.enemies.map((e) => ({ ...e, hp: 400, maxHp: 400 }));
+    const battleBase: RunState = {
+      ...inBattle,
+      battle: { ...inBattle.battle!, enemies: beefyEnemies },
+    };
+
+    // 1) Own enumerable Symbol throwing getter on state.stats
+    const boomSym = Symbol('boom');
+    let symGetterCalls = 0;
+    const symStats = { ...inBattle.stats };
+    Object.defineProperty(symStats, boomSym, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        symGetterCalls += 1;
+        throw new Error('throwing symbol getter on stats');
+      },
+    });
+
+    const symSkill = handleUseSkill(
+      { ...battleBase, stats: symStats },
+      { type: 'use_skill', skillIndex: 0 },
+      battleBase.tick + 1,
+      CONTENT_PACK,
+    );
+    const symFlee = step(
+      { ...battleBase, stats: symStats },
+      { type: 'flee' },
+      CONTENT_PACK,
+    );
+    expect(symGetterCalls).toBe(0);
+    expect(Object.getOwnPropertySymbols(symSkill.stats)).toEqual([]);
+    expect(Object.getOwnPropertySymbols(symFlee.stats)).toEqual([]);
+    expect(() => stateHash(symSkill)).not.toThrow();
+    expect(() => stateHash(symFlee)).not.toThrow();
+
+    // 2) Custom [Symbol.iterator] (throwing & NaN-yielding) on newlyPactedSpeciesIds
+    let iterCalls = 0;
+    const throwingIterArr: string[] = ['echo_eave'];
+    Object.defineProperty(throwingIterArr, Symbol.iterator, {
+      enumerable: false,
+      configurable: true,
+      value() {
+        iterCalls += 1;
+        throw new Error('throwing custom iterator');
+      },
+    });
+
+    const poisonedIterArr: string[] = ['echo_eave'];
+    Object.defineProperty(poisonedIterArr, Symbol.iterator, {
+      enumerable: false,
+      configurable: true,
+      value: function* () {
+        yield Number.NaN;
+      },
+    });
+
+    for (const badArr of [throwingIterArr, poisonedIterArr]) {
+      const statsWithBadArr: RunStats = {
+        ...inBattle.stats,
+        newlyPactedSpeciesIds: badArr,
+      };
+      const iterSkill = handleUseSkill(
+        { ...battleBase, stats: statsWithBadArr },
+        { type: 'use_skill', skillIndex: 0 },
+        battleBase.tick + 1,
+        CONTENT_PACK,
+      );
+      const iterFlee = step(
+        { ...battleBase, stats: statsWithBadArr },
+        { type: 'flee' },
+        CONTENT_PACK,
+      );
+      expect(Object.getOwnPropertySymbols(iterSkill.stats.newlyPactedSpeciesIds)).toEqual([]);
+      expect(Object.getOwnPropertySymbols(iterFlee.stats.newlyPactedSpeciesIds)).toEqual([]);
+      expect([...iterSkill.stats.newlyPactedSpeciesIds]).toEqual(['echo_eave']);
+      expect([...iterFlee.stats.newlyPactedSpeciesIds]).toEqual(['echo_eave']);
+      expect(() => stateHash(iterSkill)).not.toThrow();
+      expect(() => stateHash(iterFlee)).not.toThrow();
+    }
+    expect(iterCalls).toBe(0);
+  });
 });

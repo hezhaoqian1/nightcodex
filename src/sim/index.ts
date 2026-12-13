@@ -6617,7 +6617,8 @@ function sanitizeNewlyPactedSpeciesIds(raw: unknown): readonly string[] {
   if (
     Object.getPrototypeOf(raw) === Array.prototype &&
     ownKeys.length === len &&
-    Object.getOwnPropertyNames(raw).length === len + 1
+    Object.getOwnPropertyNames(raw).length === len + 1 &&
+    Object.getOwnPropertySymbols(raw).length === 0
   ) {
     let clean = true;
     for (let i = 0; i < len; i += 1) {
@@ -6713,6 +6714,7 @@ function sanitizeBattleStatsObject(stats: unknown, safeFloor: number): RunStats 
   if (
     Object.keys(s).length === 12 &&
     Object.getOwnPropertyNames(s).length === 12 &&
+    Object.getOwnPropertySymbols(s).length === 0 &&
     Object.is(stepsTaken, rawStepsTaken) &&
     Object.is(battlesWon, rawBattlesWon) &&
     Object.is(pactsAttempted, rawPactsAttempted) &&
