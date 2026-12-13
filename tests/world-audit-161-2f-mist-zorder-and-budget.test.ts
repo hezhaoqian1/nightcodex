@@ -4,6 +4,8 @@ import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import { PALETTE, hexToRgb } from '../src/render/palette';
 import {
+  STELE_MIST_FILAMENT_PIGMENT,
+  STELE_MIST_RIBBON_PIGMENT,
   disposeTileCaches,
   drawDungeonViewport,
   drawSteleBrazierBeacon,
@@ -349,13 +351,13 @@ describe('[WORLD-AUD-16.1][P1] 2F mist Z-order, lit-brazier mist dispelling, and
     });
     expect(rec.getSaveDepth()).toBe(0);
 
-    // Mist drift ribbons: 8-vertex tapered polygon fills in p2.accentMid with restrained alpha (< 0.12)
+    // Mist drift ribbons: 8-vertex tapered polygon fills in STELE_MIST_RIBBON_PIGMENT with restrained alpha (< 0.12)
     const mistRibbonOps = rec.paints.filter(
-      (p) => p.op === 'fill' && p.style === p2.accentMid && p.vertexCount === 8,
+      (p) => p.op === 'fill' && p.style === STELE_MIST_RIBBON_PIGMENT && p.vertexCount === 8,
     );
-    // Mist core filaments: 5-vertex polyline strokes in p2.accentBright
+    // Mist core filaments: 5-vertex polyline strokes in STELE_MIST_FILAMENT_PIGMENT
     const mistFilamentOps = rec.paints.filter(
-      (p) => p.op === 'stroke' && p.style === p2.accentBright && p.vertexCount === 5,
+      (p) => p.op === 'stroke' && p.style === STELE_MIST_FILAMENT_PIGMENT && p.vertexCount === 5,
     );
     expect(mistRibbonOps.length).toBeGreaterThanOrEqual(2);
     expect(mistFilamentOps.length).toBeGreaterThanOrEqual(2);
@@ -424,7 +426,7 @@ describe('[WORLD-AUD-16.1][P1] 2F mist Z-order, lit-brazier mist dispelling, and
         [litItem],
       );
       expect(rec.getSaveDepth()).toBe(0);
-      const mistFills = rec.paints.filter((p) => p.op === 'fill' && p.style === p2.accentMid);
+      const mistFills = rec.paints.filter((p) => p.op === 'fill' && p.style === STELE_MIST_RIBBON_PIGMENT);
       expect(
         mistFills,
         `Active lit brazier (${JSON.stringify(litItem)}) must dispel cold mist at its tile`,
@@ -462,7 +464,7 @@ describe('[WORLD-AUD-16.1][P1] 2F mist Z-order, lit-brazier mist dispelling, and
         [coldItem],
       );
       expect(rec.getSaveDepth()).toBe(0);
-      const mistFills = rec.paints.filter((p) => p.op === 'fill' && p.style === p2.accentMid);
+      const mistFills = rec.paints.filter((p) => p.op === 'fill' && p.style === STELE_MIST_RIBBON_PIGMENT);
       expect(
         mistFills.length,
         `Non-burning brazier (${JSON.stringify(coldItem)}) must emit cold mist via Loop 1 alone`,
@@ -487,7 +489,7 @@ describe('[WORLD-AUD-16.1][P1] 2F mist Z-order, lit-brazier mist dispelling, and
         { x: 4, y: 1, state: 'lit', turnsRemaining: 3 },
       ],
     );
-    expect(conflictRec.paints.filter((p) => p.op === 'fill' && p.style === p2.accentMid)).toHaveLength(0);
+    expect(conflictRec.paints.filter((p) => p.op === 'fill' && p.style === STELE_MIST_RIBBON_PIGMENT)).toHaveLength(0);
   });
 
   it('3. guarantees worst-case 3-layer 2F stack (mist ribbon + filament + unlit brazier halo + 2F vignette stops) preserves L <= 0.024, wall/floor hierarchy, and Normal + Machado P/D/T CR >= 4.5:1', () => {
@@ -505,10 +507,10 @@ describe('[WORLD-AUD-16.1][P1] 2F mist Z-order, lit-brazier mist dispelling, and
       const rec = createAuditCtx();
       drawSteleCloisterMistDriftOverlay(rec.ctx, mistCell, 0, 0, tileSize, theme2, s * 0.1, undefined, undefined, 640, 480);
       for (const p of rec.paints) {
-        if (p.op === 'fill' && p.style === p2.accentMid && p.alpha > peakMistMidAlpha) {
+        if (p.op === 'fill' && p.style === STELE_MIST_RIBBON_PIGMENT && p.alpha > peakMistMidAlpha) {
           peakMistMidAlpha = p.alpha;
         }
-        if (p.op === 'stroke' && p.style === p2.accentBright && p.alpha > peakMistFilAlpha) {
+        if (p.op === 'stroke' && p.style === STELE_MIST_FILAMENT_PIGMENT && p.alpha > peakMistFilAlpha) {
           peakMistFilAlpha = p.alpha;
         }
       }
@@ -563,11 +565,12 @@ describe('[WORLD-AUD-16.1][P1] 2F mist Z-order, lit-brazier mist dispelling, and
     const wallCapLum = rgbLuminance(hexToRgb(p2.wallCap));
     const accentMidRgb = hexToRgb(p2.accentMid);
     const accentDarkRgb = hexToRgb(p2.accentDark);
-    const accentBrightRgb = hexToRgb(p2.accentBright);
+    const mistRibbonRgb = hexToRgb(STELE_MIST_RIBBON_PIGMENT);
+    const mistFilamentRgb = hexToRgb(STELE_MIST_FILAMENT_PIGMENT);
 
     const mistOnly = blendRgb(
-      accentBrightRgb,
-      blendRgb(accentMidRgb, floorWashRgb, peakMistMidAlpha),
+      mistFilamentRgb,
+      blendRgb(mistRibbonRgb, floorWashRgb, peakMistMidAlpha),
       peakMistFilAlpha,
     );
     const mistPlusUnlit = blendRgb(accentMidRgb, mistOnly, peakUnlitHaloAlpha);
@@ -587,6 +590,18 @@ describe('[WORLD-AUD-16.1][P1] 2F mist Z-order, lit-brazier mist dispelling, and
       ['amberPrimary', hexToRgb(PALETTE.amberPrimary)],
       ['dangerCoral', hexToRgb(PALETTE.dangerCoral)],
       ['jadeBright', hexToRgb(PALETTE.jadeBright)],
+      ['textSecondary', hexToRgb(PALETTE.textSecondary)],
+      ['amberBright', hexToRgb(PALETTE.amberBright)],
+      ['weaknessViolet', hexToRgb(PALETTE.weaknessViolet)],
+      ['clanCorrode', hexToRgb(PALETTE.clanCorrode)],
+      ['clanEcho', hexToRgb(PALETTE.clanEcho)],
+      ['clanEmber', hexToRgb(PALETTE.clanEmber)],
+      ['wallRimColor', hexToRgb(p2.wallRimColor)],
+      ['elMetal', hexToRgb(PALETTE.elMetal)],
+      ['elWood', hexToRgb(PALETTE.elWood)],
+      ['elWater', hexToRgb(PALETTE.elWater)],
+      ['elFire', hexToRgb(PALETTE.elFire)],
+      ['elEarth', hexToRgb(PALETTE.elEarth)],
     ];
 
     for (const [stackLabel, bgRgb] of worstStacks) {

@@ -350,12 +350,12 @@ export function clearBossChargeIfDefeated(
   bossState: BossBattleState,
   enemies: readonly CreatureInstance[],
 ): BossBattleState {
-  if (bossState.charge == null) {
-    return bossState;
-  }
   const bossIdx = findBossIndex(enemies, bossState.bossUid);
   const boss = bossIdx >= 0 ? enemies[bossIdx] : undefined;
   if (!isLivingUnit(boss)) {
+    if (bossState.charge == null && bossState.turnsSinceCharge === 0) {
+      return bossState;
+    }
     return {
       ...bossState,
       turnsSinceCharge: 0,

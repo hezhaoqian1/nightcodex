@@ -200,6 +200,7 @@ const KEY_DESCRIPTORS: Readonly<Record<string, KeyDescriptor>> = {
   KeyC: { key: 'c', code: 'KeyC', windowsVirtualKeyCode: 67, text: 'c' },
   KeyE: { key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69, text: 'e' },
   KeyF: { key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70, text: 'f' },
+  KeyH: { key: 'h', code: 'KeyH', windowsVirtualKeyCode: 72, text: 'h' },
   KeyI: { key: 'i', code: 'KeyI', windowsVirtualKeyCode: 73, text: 'i' },
   KeyJ: { key: 'j', code: 'KeyJ', windowsVirtualKeyCode: 74, text: 'j' },
   KeyK: { key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, text: 'k' },
@@ -210,6 +211,12 @@ const KEY_DESCRIPTORS: Readonly<Record<string, KeyDescriptor>> = {
   KeyR: { key: 'r', code: 'KeyR', windowsVirtualKeyCode: 82, text: 'r' },
   KeyS: { key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, text: 's' },
 };
+
+export function resolveKeyDescriptor(keyName: string): KeyDescriptor | null {
+  return Object.prototype.hasOwnProperty.call(KEY_DESCRIPTORS, keyName)
+    ? (KEY_DESCRIPTORS[keyName] ?? null)
+    : null;
+}
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {

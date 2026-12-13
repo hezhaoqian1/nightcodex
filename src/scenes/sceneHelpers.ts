@@ -1390,6 +1390,7 @@ interface StripShieldBenchAllyRiskHint {
   readonly skillName: string;
   readonly isAoe: boolean;
   readonly counteredByEnemyElement: ElementId | null;
+  readonly missesFrontPrimaryFoe?: boolean;
 }
 
 function resolveUnitDisplayName(
@@ -1582,6 +1583,8 @@ function findStripShieldBenchAllyWithRisk(
   turnAdvance: boolean,
   content?: ContentPack,
   preferAoe = false,
+  manualTargetOnBoss = false,
+  canManualTabLock = false,
 ): StripShieldBenchAllyRiskHint | null {
   const members = state.party?.members;
   if (!Array.isArray(members) || members.length === 0) {
@@ -1593,6 +1596,8 @@ function findStripShieldBenchAllyWithRisk(
   let firstUncounteredFallback: StripShieldBenchAllyRiskHint | null = null;
   let firstCounteredAoeFallback: StripShieldBenchAllyRiskHint | null = null;
   let firstCounteredFallback: StripShieldBenchAllyRiskHint | null = null;
+  let firstUncounteredBackLockFallback: StripShieldBenchAllyRiskHint | null = null;
+  let firstCounteredBackLockFallback: StripShieldBenchAllyRiskHint | null = null;
 
   for (let idx = 0; idx < members.length; idx += 1) {
     if (idx === activeIndex) {
@@ -1617,28 +1622,45 @@ function findStripShieldBenchAllyWithRisk(
       content,
       state.relicSynergyMode,
     );
-    const readySkill =
+    const directSkill =
       (preferAoe
         ? benchStripSkills.find(
             (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
           )
         : undefined) ??
       benchStripSkills.find(
-        (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
+        (sk) => sk.castable && (sk.missesFrontPrimaryFoe !== true || manualTargetOnBoss),
       );
+    const backLockSkill =
+      directSkill === undefined && canManualTabLock && !manualTargetOnBoss
+        ? benchStripSkills.find((sk) => sk.castable && sk.missesFrontPrimaryFoe === true)
+        : undefined;
+    const readySkill = directSkill ?? backLockSkill;
     if (readySkill === undefined) {
       continue;
     }
 
     const displayName = resolveUnitDisplayName(member, memberView, content);
     const counteredByEnemyElement = findCounteringLivingEnemyElement(state.battle, member.element);
+    const needsBackLock = directSkill === undefined && backLockSkill !== undefined;
     const candidate: StripShieldBenchAllyRiskHint = {
       slotNumber: idx + 1,
       name: displayName,
       skillName: readySkill.skillName,
       isAoe: readySkill.isAoe,
       counteredByEnemyElement,
+      ...(needsBackLock ? { missesFrontPrimaryFoe: true } : {}),
     };
+    if (needsBackLock) {
+      if (counteredByEnemyElement === null) {
+        if (firstUncounteredBackLockFallback === null) {
+          firstUncounteredBackLockFallback = candidate;
+        }
+      } else if (firstCounteredBackLockFallback === null) {
+        firstCounteredBackLockFallback = candidate;
+      }
+      continue;
+    }
     if (counteredByEnemyElement === null) {
       if (!preferAoe || candidate.isAoe) {
         return candidate;
@@ -1656,7 +1678,13 @@ function findStripShieldBenchAllyWithRisk(
     }
   }
 
-  return firstUncounteredFallback ?? firstCounteredAoeFallback ?? firstCounteredFallback;
+  return (
+    firstUncounteredFallback ??
+    firstCounteredAoeFallback ??
+    firstCounteredFallback ??
+    firstUncounteredBackLockFallback ??
+    firstCounteredBackLockFallback
+  );
 }
 
 function evaluateBossBondConditionDirectly(
@@ -2150,9 +2178,17 @@ export function resolveBossBattleTacticalHint(
       ? '后点击镇守或连按 [Tab] 切回镇守'
       : '后按 [Tab] 切回镇守';
   };
-  const formatBenchStripRetargetClause = (benchStrip: StripShieldBenchAllyRiskHint): string => {
-    if (!targetingOtherFoeGlobal || benchStrip.isAoe) {
+  const formatBenchStripRetargetClause = (
+    benchStrip: StripShieldBenchAllyRiskHint,
+    manualTargetOnBoss = false,
+  ): string => {
+    if (benchStrip.isAoe) {
       return '';
+    }
+    if (!targetingOtherFoeGlobal) {
+      return benchStrip.missesFrontPrimaryFoe === true && !manualTargetOnBoss
+        ? '后按 [Tab] 锁定镇守，'
+        : '';
     }
     const benchIdx = benchStrip.slotNumber - 1;
     const benchMember = benchIdx >= 0 ? members[benchIdx] : undefined;
@@ -2518,13 +2554,30 @@ export function resolveBossBattleTacticalHint(
           }
           return getWuXingAdvantageTarget(def.element ?? activeMember.element) === boss.element;
         }
-        if (
+        const needsManualBackLockNoDef =
           slot.rowTarget === 'back' &&
           boss.row === 'front' &&
           hasLivingBackFoe &&
-          !manualTargetOnBoss
-        ) {
+          !manualTargetOnBoss;
+        if (needsManualBackLockNoDef && !allowManualBackRowLock) {
           return false;
+        }
+        if (needsManualBackLockNoDef) {
+          // `slot.impactPreview` was projected against the auto-sniped back add, not the front boss.
+          const effSummary = slot.impactPreview?.effectSummary ?? '';
+          const targetSummary = slot.impactPreview?.targetSummary ?? '';
+          if (
+            effSummary.includes('零伤') ||
+            effSummary.includes('无伤害') ||
+            targetSummary.startsWith('作用于 自身') ||
+            targetSummary.startsWith('作用于 我方')
+          ) {
+            return false;
+          }
+          return (
+            allowElementFallback &&
+            getWuXingAdvantageTarget(activeMember.element) === boss.element
+          );
         }
         if (!targetingOtherFoe && slot.impactPreview !== undefined) {
           if (slot.impactPreview.matchupTone === 'advantage') {
@@ -2555,14 +2608,15 @@ export function resolveBossBattleTacticalHint(
         activeSlots.find((slot) => isCounterSlot(slot, false, false)) ??
         activeSlots.find((slot) => isCounterSlot(slot, true, false)) ??
         (bindingView !== null
-          ? activeSlots.find((slot) => isCounterSlot(slot, false, true))
+          ? (activeSlots.find((slot) => isCounterSlot(slot, false, true)) ??
+            activeSlots.find((slot) => isCounterSlot(slot, true, true)))
           : undefined);
       if (counterSlot !== undefined) {
         const def = skillById?.get(counterSlot.id);
         const isAoe = def?.target === 'enemy_all';
         const needsManualBossLock =
           !isAoe &&
-          def?.rowTarget === 'back' &&
+          (def?.rowTarget ?? counterSlot.rowTarget) === 'back' &&
           boss.row === 'front' &&
           hasLivingBackFoe &&
           !manualTargetOnBoss;
@@ -2661,13 +2715,34 @@ export function resolveBossBattleTacticalHint(
           }
           return getWuXingAdvantageTarget(def.element ?? activeMember.element) === boss.element;
         }
-        if (
+        const needsManualBackLockNoDef =
           slot.rowTarget === 'back' &&
           boss.row === 'front' &&
           hasLivingBackFoe &&
-          !manualTargetOnBoss
-        ) {
+          !manualTargetOnBoss;
+        if (needsManualBackLockNoDef && !allowManualBackRowLock) {
           return false;
+        }
+        if (needsManualBackLockNoDef) {
+          // `slot.impactPreview` was projected against the auto-sniped back add, not the front boss.
+          // When the back add has 0 shield, `effectSummary` omits `'穿盾'`, so also inspect `slot.description`.
+          const effSummary = slot.impactPreview?.effectSummary ?? '';
+          const targetSummary = slot.impactPreview?.targetSummary ?? '';
+          const desc = typeof slot.description === 'string' ? slot.description : '';
+          if (
+            effSummary.includes('零伤') ||
+            effSummary.includes('无伤害') ||
+            targetSummary.startsWith('作用于 自身') ||
+            targetSummary.startsWith('作用于 我方') ||
+            effSummary.includes('穿盾') ||
+            (desc.includes('穿盾') && !desc.includes('先扣盾'))
+          ) {
+            return false;
+          }
+          return (
+            allowElementFallback &&
+            getWuXingAdvantageTarget(activeMember.element) === boss.element
+          );
         }
         if (!targetingOtherFoe && slot.impactPreview !== undefined) {
           if (slot.impactPreview.matchupTone === 'advantage') {
@@ -2698,14 +2773,15 @@ export function resolveBossBattleTacticalHint(
         activeSlots.find((slot) => isCounterShieldSlot(slot, false, false)) ??
         activeSlots.find((slot) => isCounterShieldSlot(slot, true, false)) ??
         (bindingView !== null
-          ? activeSlots.find((slot) => isCounterShieldSlot(slot, false, true))
+          ? (activeSlots.find((slot) => isCounterShieldSlot(slot, false, true)) ??
+            activeSlots.find((slot) => isCounterShieldSlot(slot, true, true)))
           : undefined);
       if (counterShieldSlot !== undefined) {
         const def = skillById?.get(counterShieldSlot.id);
         const isAoe = def?.target === 'enemy_all';
         const needsManualBossLock =
           !isAoe &&
-          def?.rowTarget === 'back' &&
+          (def?.rowTarget ?? counterShieldSlot.rowTarget) === 'back' &&
           boss.row === 'front' &&
           hasLivingBackFoe &&
           !manualTargetOnBoss;
@@ -3216,12 +3292,14 @@ export function resolveBossBattleTacticalHint(
           true,
           content,
           targetingOtherFoe,
+          manualTargetOnBoss,
+          bindingView !== null,
         );
         if (benchStrip !== null) {
           const benchStripHeadline = bossCharge.pierceShield
             ? `穿盾绝技（无视护盾，余盾 ${bossShield}）`
             : `绝技（余盾 ${bossShield}）`;
-          const retargetClause = formatBenchStripRetargetClause(benchStrip);
+          const retargetClause = formatBenchStripRetargetClause(benchStrip, manualTargetOnBoss);
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
@@ -3706,9 +3784,11 @@ export function resolveBossBattleTacticalHint(
       true,
       content,
       targetingOtherFoe,
+      manualTargetOnBoss,
+      bindingView !== null,
     );
     if (benchStrip !== null) {
-      const retargetClause = formatBenchStripRetargetClause(benchStrip);
+      const retargetClause = formatBenchStripRetargetClause(benchStrip, manualTargetOnBoss);
       const benchUnmetTail =
         retargetClause.length > 0 && unmetNonShieldBondLabel !== null
           ? `若欲结契：${unmetNonShieldBondLabel}${
@@ -3731,7 +3811,7 @@ export function resolveBossBattleTacticalHint(
             : unmetNonShieldGuidance !== null
               ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」破盾；${benchUnmetTail}！`
               : metRealNonShieldBond
-                ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
+                ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」破盾！`
                 : metRealNonShieldBondOffTarget
                   ? benchStrip.isAoe
                     ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，${leadBossTabClause}即可按 [P] 尝试结契，或直接按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
@@ -3990,9 +4070,11 @@ export function resolveBossBattleTacticalHint(
       true,
       content,
       targetingOtherFoe,
+      manualTargetOnBoss,
+      bindingView !== null,
     );
     if (benchStrip !== null) {
-      const retargetClause = formatBenchStripRetargetClause(benchStrip);
+      const retargetClause = formatBenchStripRetargetClause(benchStrip, manualTargetOnBoss);
       const benchUnmetBondClause =
         retargetClause.length > 0 &&
         unmetNonShieldBondLabel !== null &&
