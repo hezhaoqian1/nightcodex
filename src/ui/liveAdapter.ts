@@ -12645,6 +12645,20 @@ function formatEnrageStatBoostDetail(enrageStacks: number): string {
   return enrageStacks >= 2 ? '每层攻+25%/防+15%' : '攻+25%/防+15%';
 }
 
+function sanitizeWhisperDisplayLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[「」『』（）()]/g, '')
+    .trim();
+  if (cleaned.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
 function resolvePartyMemberDisplayName(
   uid: unknown,
   state: RunState,
@@ -12664,9 +12678,10 @@ function resolvePartyMemberDisplayName(
       typeof member.speciesId === 'string'
     ) {
       const trimmedSpeciesId = member.speciesId.trim();
-      if (trimmedSpeciesId.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(trimmedSpeciesId)) {
-        return resolveNameWithIndex(trimmedSpeciesId, index);
+      if (trimmedSpeciesId.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(trimmedSpeciesId)) {
+        return null;
       }
+      return sanitizeWhisperDisplayLabel(resolveNameWithIndex(trimmedSpeciesId, index));
     }
   }
   return null;
@@ -12759,6 +12774,9 @@ function resolveAllyFaintLethalCause(
       isNonEmptyUid(prev.targetUid) &&
       prev.targetUid === allyUid
     ) {
+      if (typeof prev.damage !== 'number' || !Number.isFinite(prev.damage)) {
+        return null;
+      }
       const safeDmg = safeNonNegInt(prev.damage, 0);
       if (safeDmg <= 0) {
         continue;
@@ -12771,10 +12789,15 @@ function resolveAllyFaintLethalCause(
           ? sanitizeBossPhase(battleBossState.phase)
           : undefined;
       const rawSkillId = typeof prev.skillId === 'string' ? prev.skillId.trim() : '';
-      if (rawSkillId.length === 0 || UNSAFE_POSTMORTEM_CAUSE_KEYS.has(rawSkillId)) {
-        continue;
+      if (rawSkillId.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(rawSkillId)) {
+        return null;
       }
-      const skillName = resolveSkillDisplayName(rawSkillId, index, bossPhase);
+      const skillName = sanitizeWhisperDisplayLabel(
+        resolveSkillDisplayName(rawSkillId, index, bossPhase),
+      );
+      if (skillName === null) {
+        return null;
+      }
       return includeDamage ? `遭「${skillName}」${safeDmg}伤` : `遭「${skillName}」`;
     }
     if (
@@ -12782,6 +12805,9 @@ function resolveAllyFaintLethalCause(
       isNonEmptyUid(prev.targetUid) &&
       prev.targetUid === allyUid
     ) {
+      if (typeof prev.damage !== 'number' || !Number.isFinite(prev.damage)) {
+        return null;
+      }
       const safeDmg = safeNonNegInt(prev.damage, 0);
       if (safeDmg <= 0) {
         continue;
@@ -12792,6 +12818,7 @@ function resolveAllyFaintLethalCause(
       if (prev.statusId === 'ember_recoil') {
         return includeDamage ? `燃血反噬${safeDmg}伤` : '燃血反噬';
       }
+      return null;
     }
   }
   return null;
@@ -12828,19 +12855,14 @@ function formatPartyFaintedWhisper(
   return isWipe ? `${prefix}${subject}退阵·全队力竭` : `${prefix}${subject}力竭退阵`;
 }
 
-function formatTrailingAllyKoClause(
+function formatSameTurnAllyKoClause(
   state: RunState,
   index: ContentIndex,
-  pactEventIndex?: number,
 ): string | null {
   if (state.phase === 'victory' || !Array.isArray(state.lastEvents)) {
     return null;
   }
-  const startIdx =
-    typeof pactEventIndex === 'number' && Number.isInteger(pactEventIndex) && pactEventIndex >= 0
-      ? pactEventIndex
-      : -1;
-  const entries = collectPlayerFaintedEntries(state.lastEvents, startIdx);
+  const entries = collectPlayerFaintedEntries(state.lastEvents, -1);
   if (entries.length === 0) {
     return null;
   }
@@ -12874,10 +12896,15 @@ function formatWhisperForEvent(
       return candidate !== null ? formatSingleEncounterMoveCandidate(candidate, prefix) : null;
     }
     case 'pact_resolved': {
-      const name = resolveNameWithIndex(ev.speciesId, index);
+      const rawSpeciesId = typeof ev.speciesId === 'string' ? ev.speciesId.trim() : '';
+      const resolvedSpeciesName =
+        rawSpeciesId.length > 0 && !UNSAFE_WHISPER_ID_KEYS.has(rawSpeciesId)
+          ? resolveNameWithIndex(rawSpeciesId, index)
+          : '';
+      const name = sanitizeWhisperDisplayLabel(resolvedSpeciesName) ?? '未知异兽';
       const pct = bpToDisplayPct(ev.chanceBp);
-      const trailingAllyKo = formatTrailingAllyKoClause(state, index, eventIndex);
-      const koSuffix = trailingAllyKo !== null ? `·${trailingAllyKo}` : '';
+      const sameTurnAllyKo = formatSameTurnAllyKoClause(state, index);
+      const koSuffix = sameTurnAllyKo !== null ? `·${sameTurnAllyKo}` : '';
       if (ev.succeeded) {
         const baseSuccess = isCodexOnlyPactResolved(ev, state, partyUnchangedOnPact)
           ? `${prefix}结契成功！${name} 结契入谱 · 保留当前三兽（${pct}%）`

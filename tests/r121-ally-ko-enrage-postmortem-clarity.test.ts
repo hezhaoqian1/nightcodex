@@ -935,3 +935,393 @@ describe('[R120-Play-5 #3] Honest 2F+ post-mortem advice when player already col
     expect(findForbiddenTerm(src)).toBeNull();
   });
 });
+
+// =============================================================================
+// 4. [R121-RedTeam-R1] Hardening: Pre-Pact Ally KO, No Stale Cause Fallthrough,
+//    and Bracket/Prototype-Key Sanitization on Resolved Names & Pact Species
+// =============================================================================
+
+describe('[R121-RedTeam-R1] Pre-pact ally KO, strict lethal-cause boundary, and resolved-label sanitization', () => {
+  const baseBattle = enterFirstBattle(12109, [
+    { speciesId: 'corrode_moss' },
+    { speciesId: 'echo_eave' },
+    { speciesId: 'ember_candle' },
+  ]);
+  const [mossActive, eaveBench, candleBench] = baseBattle.party.members as [
+    CreatureInstance,
+    CreatureInstance,
+    CreatureInstance,
+  ];
+  const foe0 = baseBattle.battle!.enemies[0]!;
+
+  it('[P1] surfaces pre-pact same-turn ally KO when fast enemy snipes bench ally before slower attempt_pact (real step() + pre/post dual KO)', () => {
+    // 1. Real step() repro: fast echo_string (spd 25, real back-row snipe skill echo_pluck) KOs bench echo_eave BEFORE slower active corrode_moss attempts pact!
+    const fastStringFoe = makeCreature('echo_string', 'foe_fast_snipe', 'front', {
+      hp: 150,
+      maxHp: 150,
+      shield: 0,
+      atk: 45,
+      def: 10,
+      spd: 25,
+      charge: 4,
+      hostility: 30,
+      skillIds: ['echo_pluck'],
+    });
+    const slowMoss: CreatureInstance = {
+      ...mossActive,
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      spd: 6,
+    };
+    const fragileBenchEave: CreatureInstance = {
+      ...eaveBench,
+      row: 'back',
+      hp: 5,
+      maxHp: 80,
+      shield: 0,
+      def: 2,
+      spd: 8,
+    };
+    const safeCandle: CreatureInstance = {
+      ...candleBench,
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      spd: 7,
+    };
+
+    const prePactSnipeBase: RunState = {
+      ...baseBattle,
+      floor: 2,
+      party: {
+        ...baseBattle.party,
+        activeIndex: 0,
+        members: [slowMoss, fragileBenchEave, safeCandle],
+      },
+      battle: {
+        ...baseBattle.battle!,
+        enemies: [fastStringFoe],
+        enemyIntents: [
+          {
+            actorUid: fastStringFoe.uid,
+            skillId: 'echo_pluck',
+            targetSide: 'player',
+            targetRow: 'back',
+            estimatedDamage: 30,
+          },
+        ],
+        enemyEnrageStacks: 0,
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: fastStringFoe.uid,
+        pactFactors: {
+          ...baseBattle.battle!.pactFactors,
+          chanceBp: 1500,
+          conditionMet: true,
+        },
+      },
+    };
+
+    const afterStep = findDeterministicFailedPactStep(prePactSnipeBase);
+    const faintIdx = afterStep.lastEvents.findIndex(
+      (ev) => ev.type === 'unit_fainted' && ev.side === 'player' && ev.uid === fragileBenchEave.uid,
+    );
+    const pactIdx = afterStep.lastEvents.findIndex((ev) => ev.type === 'pact_resolved');
+    expect(faintIdx).toBeGreaterThanOrEqual(0);
+    expect(pactIdx).toBeGreaterThan(faintIdx);
+
+    const liveVm = projectRunStateToViewModel(afterStep, { content: CONTENT_PACK });
+    const liveLine = liveVm.latestEventLine ?? '';
+    assertCleanPlayerCopy(liveLine, 'R1 P1 real step() pre-pact bench KO');
+    expect(liveLine).toContain('结契未果');
+    expect(liveLine).toContain('陷入激怒×1');
+    expect(liveLine).toContain('「檐鸣兽」力竭退阵');
+    expect(measureCjkEm(liveLine)).toBeLessThanOrEqual(55);
+
+    // 2. Same turn with 1 pre-pact ally KO AND 1 post-pact ally KO -> surfaces BOTH fainted allies
+    const dualOrderVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 61,
+        party: {
+          ...baseBattle.party,
+          members: [mossActive, { ...eaveBench, hp: 0 }, { ...candleBench, hp: 0 }],
+        },
+        battle: { ...baseBattle.battle!, enemyEnrageStacks: 1 },
+        lastEvents: [
+          { type: 'unit_fainted', uid: eaveBench.uid, side: 'player' },
+          {
+            type: 'pact_resolved',
+            speciesId: 'seal_rime',
+            succeeded: false,
+            chanceBp: 3000,
+            enraged: true,
+          },
+          { type: 'unit_fainted', uid: candleBench.uid, side: 'player' },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanPlayerCopy(dualOrderVm.latestEventLine, 'R1 P1 pre+post pact dual ally KO');
+    expect(dualOrderVm.latestEventLine).toContain('结契未果');
+    expect(dualOrderVm.latestEventLine).toContain('「檐鸣兽」「烛烬兽」力竭退阵');
+  });
+
+  it('[P2-1] resolveAllyFaintLethalCause returns null immediately on unsafe/empty skillId or unknown statusId instead of blaming an earlier non-lethal hit', () => {
+    const earlierChipHit: SimEvent = {
+      type: 'attack_resolved',
+      actorUid: foe0.uid,
+      targetUid: mossActive.uid,
+      skillId: 'basic_strike',
+      damage: 5,
+      blockedByShield: 0,
+      relation: 'neutral',
+      isCrit: false,
+    };
+
+    const killingBlowCases: ReadonlyArray<{ readonly label: string; readonly killEv: SimEvent }> = [
+      {
+        label: 'empty skillId killing blow',
+        killEv: {
+          type: 'attack_resolved',
+          actorUid: foe0.uid,
+          targetUid: mossActive.uid,
+          skillId: '',
+          damage: 25,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+      },
+      {
+        label: 'unsafe prototype skillId killing blow',
+        killEv: {
+          type: 'attack_resolved',
+          actorUid: foe0.uid,
+          targetUid: mossActive.uid,
+          skillId: '__proto__',
+          damage: 25,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+      },
+      {
+        label: 'NaN damage malformed killing blow',
+        killEv: {
+          type: 'attack_resolved',
+          actorUid: foe0.uid,
+          targetUid: mossActive.uid,
+          skillId: 'echo_discharge',
+          damage: Number.NaN,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+      },
+      {
+        label: 'unrecognized statusId killing status_damage',
+        killEv: {
+          type: 'status_damage',
+          targetUid: mossActive.uid,
+          statusId: 'unknown_curse' as 'corrode',
+          stacks: 2,
+          damage: 18,
+          blockedByShield: 0,
+          remainingHp: 0,
+        },
+      },
+    ];
+
+    for (const tc of killingBlowCases) {
+      const vm = projectRunStateToViewModel(
+        {
+          ...baseBattle,
+          tick: 62,
+          party: { ...baseBattle.party, members: [{ ...mossActive, hp: 0 }, eaveBench, candleBench] },
+          lastEvents: [
+            earlierChipHit,
+            tc.killEv,
+            { type: 'unit_fainted', uid: mossActive.uid, side: 'player' },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      const line = vm.latestEventLine ?? '';
+      assertCleanPlayerCopy(line, `R1 P2-1 ${tc.label}`);
+      expect(line, `${tc.label} must degrade to bare KO`).toBe('#62 「苔蚀兽」力竭退阵');
+      expect(line, `${tc.label} must NOT blame earlier non-lethal hit`).not.toContain('基础击');
+      expect(line, `${tc.label} must NOT blame earlier 5伤`).not.toContain('5伤');
+    }
+  });
+
+  it('[P2-2] strips unbalanced brackets/control chars and guards prototype keys on resolved names and pact_resolved.speciesId', () => {
+    const customPack = {
+      ...CONTENT_PACK,
+      species: [
+        ...CONTENT_PACK.species,
+        {
+          ...CONTENT_PACK.species[0]!,
+          id: 'custom_bracket_ally',
+          name: '「邪」影\n兽（甲）',
+        },
+        {
+          ...CONTENT_PACK.species[0]!,
+          id: 'custom_empty_bracket_ally',
+          name: '「」\t（）',
+        },
+        {
+          ...CONTENT_PACK.species[0]!,
+          id: 'custom_proto_name_ally',
+          name: 'constructor',
+        },
+      ],
+      skills: [
+        ...CONTENT_PACK.skills,
+        {
+          ...CONTENT_PACK.skills[0]!,
+          id: 'custom_bracket_skill',
+          name: '「碎」刃\r击',
+        },
+        {
+          ...CONTENT_PACK.skills[0]!,
+          id: 'custom_proto_name_skill',
+          name: '「valueOf」',
+        },
+      ],
+    };
+
+    const countChar = (s: string, ch: string): number => s.split(ch).length - 1;
+
+    // 1. Bracketed + control-char species name and skill name -> stripped cleanly with balanced 「」
+    const bracketKoVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 63,
+        party: {
+          ...baseBattle.party,
+          members: [{ ...mossActive, hp: 0, speciesId: 'custom_bracket_ally' }, eaveBench],
+        },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: foe0.uid,
+            targetUid: mossActive.uid,
+            skillId: 'custom_bracket_skill',
+            damage: 21,
+            blockedByShield: 0,
+            relation: 'neutral',
+            isCrit: false,
+          },
+          { type: 'unit_fainted', uid: mossActive.uid, side: 'player' },
+        ],
+      },
+      { content: customPack },
+    );
+    const bracketLine = bracketKoVm.latestEventLine ?? '';
+    assertCleanPlayerCopy(bracketLine, 'R1 P2-2 bracketed ally & skill');
+    expect(bracketLine).toBe('#63 「邪影兽甲」遭「碎刃击」21伤·力竭退阵');
+    expect(countChar(bracketLine, '「')).toBe(countChar(bracketLine, '」'));
+    expect(bracketLine).not.toMatch(/[\u0000-\u001f\u007f]/);
+
+    // 2. Empty-bracket / prototype-key resolved ally name & prototype-key resolved skill name -> clean fallbacks
+    for (const badSpeciesId of ['custom_empty_bracket_ally', 'custom_proto_name_ally', '「__proto__」'] as const) {
+      const badNameVm = projectRunStateToViewModel(
+        {
+          ...baseBattle,
+          tick: 64,
+          party: {
+            ...baseBattle.party,
+            members: [{ ...mossActive, hp: 0, speciesId: badSpeciesId }, eaveBench],
+          },
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: foe0.uid,
+              targetUid: mossActive.uid,
+              skillId: 'basic_strike',
+              damage: 5,
+              blockedByShield: 0,
+              relation: 'neutral',
+              isCrit: false,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: foe0.uid,
+              targetUid: mossActive.uid,
+              skillId: 'custom_proto_name_skill',
+              damage: 24,
+              blockedByShield: 0,
+              relation: 'neutral',
+              isCrit: false,
+            },
+            { type: 'unit_fainted', uid: mossActive.uid, side: 'player' },
+          ],
+        },
+        { content: customPack },
+      );
+      const line = badNameVm.latestEventLine ?? '';
+      assertCleanPlayerCopy(line, `R1 P2-2 bad resolved ally/skill (${badSpeciesId})`);
+      expect(line).toBe('#64 我方夜兽力竭退阵');
+      expect(line).not.toContain('constructor');
+      expect(line).not.toContain('__proto__');
+      expect(line).not.toContain('valueOf');
+      expect(line).not.toContain('基础击');
+    }
+
+    // 3. pact_resolved.speciesId hostile prototype keys & bracketed/control-char resolved names
+    for (const hostilePactSpeciesId of ['__proto__', 'constructor', 'toString', 'custom_empty_bracket_ally', 'custom_proto_name_ally'] as const) {
+      const pactVm = projectRunStateToViewModel(
+        {
+          ...baseBattle,
+          tick: 65,
+          battle: { ...baseBattle.battle!, enemyEnrageStacks: 1 },
+          lastEvents: [
+            {
+              type: 'pact_resolved',
+              speciesId: hostilePactSpeciesId,
+              succeeded: false,
+              chanceBp: 3000,
+              enraged: true,
+            },
+          ],
+        },
+        { content: customPack },
+      );
+      const line = pactVm.latestEventLine ?? '';
+      assertCleanPlayerCopy(line, `R1 P2-2 hostile pact species (${hostilePactSpeciesId})`);
+      expect(line).toContain('未知异兽陷入激怒×1（攻+25%/防+15%）');
+      expect(line).not.toContain('__proto__');
+      expect(line).not.toContain('constructor');
+      expect(line).not.toContain('toString');
+      expect(countChar(line, '「')).toBe(countChar(line, '」'));
+    }
+
+    const bracketPactVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 66,
+        battle: { ...baseBattle.battle!, enemyEnrageStacks: 1 },
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: 'custom_bracket_ally',
+            succeeded: false,
+            chanceBp: 3000,
+            enraged: true,
+          },
+        ],
+      },
+      { content: customPack },
+    );
+    const bracketPactLine = bracketPactVm.latestEventLine ?? '';
+    assertCleanPlayerCopy(bracketPactLine, 'R1 P2-2 bracketed pact species');
+    expect(bracketPactLine).toContain('邪影兽甲陷入激怒×1（攻+25%/防+15%）');
+    expect(bracketPactLine).not.toMatch(/[\u0000-\u001f\u007f]/);
+    expect(countChar(bracketPactLine, '「')).toBe(countChar(bracketPactLine, '」'));
+  });
+});
+
