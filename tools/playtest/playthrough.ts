@@ -1280,7 +1280,8 @@ export function resolveEligibleDeepBattlePopoverCheckpoints(
   }
   if (
     context.isBoss &&
-    context.battleTurn === 1 &&
+    context.battleTurn >= 1 &&
+    context.battleTurn <= 2 &&
     pendingCheckpoints.has('pact-overflow-keyboard-scroll')
   ) {
     eligible.add('pact-overflow-keyboard-scroll');
