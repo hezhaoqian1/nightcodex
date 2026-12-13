@@ -26,6 +26,10 @@ import type { AffixView, CodexEntryView, CodexView } from './viewModel';
 
 export interface CodexModalController {
   open(codex: CodexView): void;
+  /** Non-blocking frame-sliced idle prewarm while closed so first open() hits the warm path. */
+  prewarm(codex: CodexView): void;
+  /** Cancels any in-flight prewarm rAF slices without discarding an already-completed warm cache. */
+  cancelPrewarm?(): void;
   update(codex: CodexView): void;
   close(): void;
   isOpen(): boolean;
@@ -42,6 +46,7 @@ type StatusFilter = 'all' | 'bound' | 'unbound' | 'skipped';
 const SKIP_STORAGE_KEY = 'nightcodex.codex_skip.v1';
 const CODEX_SYNC_PORTRAIT_LIMIT = 20;
 const CODEX_DEFERRED_PORTRAIT_BATCH_SIZE = 10;
+const CODEX_PREWARM_BATCH_SIZE = 8;
 const CODEX_CLOSED_RELEASE_DELAY_MS = 1500;
 const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 
@@ -1173,6 +1178,24 @@ export function mountCodexModal(
   let pendingPortraitQueue: CachedCodexCard[] = [];
   let pendingPortraitCursor = 0;
   let closedReleaseTimerId: ReturnType<typeof setTimeout> | null = null;
+  interface PrewarmCardTask {
+    readonly targetGrid: HTMLElement | DocumentFragment | null;
+    readonly entry: CodexEntryView;
+  }
+  interface PrewarmJob {
+    readonly codex: CodexView;
+    readonly signature: string;
+    readonly safeEntries: readonly CodexEntryView[];
+    readonly gridClassName: string;
+    readonly fragment: DocumentFragment | null;
+    readonly fallbackRoots: HTMLElement[];
+    readonly tasks: readonly PrewarmCardTask[];
+    readonly selectedEntry: CodexEntryView | null;
+    readonly stagedCards: HTMLButtonElement[];
+    cursor: number;
+  }
+  let prewarmRafId: number | null = null;
+  let prewarmJob: PrewarmJob | null = null;
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
@@ -1524,11 +1547,13 @@ export function mountCodexModal(
   // Body Split: Left Scrollable Grid + Right Detail Inspector
   const body = createEl('div', 'nc-codex-body');
 
+  const gridWrap = createEl('div', 'nc-codex-grid-wrap');
   const gridPane = createEl('div', 'nc-codex-grid-pane');
   const gridContainer = createEl('div', 'nc-codex-grid');
   gridContainer.setAttribute('role', 'region');
   gridContainer.setAttribute('aria-label', '兽谱名录');
   gridPane.appendChild(gridContainer);
+  gridWrap.appendChild(gridPane);
 
   const detailWrap = createEl('div', 'nc-codex-detail-wrap');
   const detailPane = createEl('aside', 'nc-codex-detail-pane');
@@ -1542,7 +1567,7 @@ export function mountCodexModal(
   detailWrap.appendChild(detailPane);
   detailWrap.appendChild(detailScrollCue);
 
-  body.appendChild(gridPane);
+  body.appendChild(gridWrap);
   body.appendChild(detailWrap);
   modal.appendChild(body);
   backdrop.appendChild(modal);
@@ -1660,12 +1685,17 @@ export function mountCodexModal(
   }
 
   let detailScrollRafId: number | null = null;
+  let pendingDetailScrollSync = false;
+  let pendingGridScrollSync = false;
   let lastDetailHasMoreBelow = false;
+  let lastGridHasMoreBelow = false;
   let cachedComputedActiveExtraBottomPadPx: number | null = null;
 
   function cancelDetailScrollRaf(): void {
     const rafId = detailScrollRafId;
     detailScrollRafId = null;
+    pendingDetailScrollSync = false;
+    pendingGridScrollSync = false;
     if (rafId !== null) {
       try {
         if (
@@ -1691,12 +1721,28 @@ export function mountCodexModal(
     detailScrollCue.hidden = !hasMoreBelow;
   }
 
+  function setGridHasMoreBelow(hasMoreBelow: boolean): void {
+    lastGridHasMoreBelow = hasMoreBelow;
+    gridWrap.classList.toggle('nc-codex-grid-wrap--has-more-below', hasMoreBelow);
+  }
+
+  function readGridHasMoreBelow(): boolean {
+    const maxScroll = gridPane.scrollHeight - gridPane.clientHeight;
+    return (
+      Number.isFinite(maxScroll) &&
+      maxScroll > 4 &&
+      Number.isFinite(gridPane.scrollTop) &&
+      gridPane.scrollTop < maxScroll - 4
+    );
+  }
+
   let lastSkillCardEl: HTMLElement | null = null;
 
   const DETAIL_RESTING_BOTTOM_PAD_PX = 12;
   // Retained for 720p scroll-cue height parity contract (locked by tests/r69-b7y & tests/r69-b8e).
   const DETAIL_ACTIVE_CUE_HEIGHT_PX = 34;
   const DETAIL_ACTIVE_VEIL_HEIGHT_PX = 52;
+  const DETAIL_ACTIVE_SOLID_VEIL_PX = 28;
   const DETAIL_ACTIVE_BOTTOM_PAD_PX = 48;
   const DETAIL_ACTIVE_PAD_DELTA_PX = DETAIL_ACTIVE_BOTTOM_PAD_PX - DETAIL_RESTING_BOTTOM_PAD_PX;
 
@@ -1814,14 +1860,15 @@ export function mountCodexModal(
         const lastRect = readBoundingRectSafe(lastSkillCardEl);
         const cueRect = !detailScrollCue.hidden ? readBoundingRectSafe(detailScrollCue) : null;
         const measuredCueH = cueRect != null ? cueRect.height : 0;
-        const defaultCueH = DETAIL_ACTIVE_VEIL_HEIGHT_PX;
-        const cueHeight =
-          Number.isFinite(measuredCueH) && measuredCueH > 0 ? measuredCueH : defaultCueH;
+        const occludingVeilH =
+          Number.isFinite(measuredCueH) && measuredCueH > 0
+            ? Math.min(measuredCueH, DETAIL_ACTIVE_SOLID_VEIL_PX)
+            : DETAIL_ACTIVE_SOLID_VEIL_PX;
         if (
           paneRect.height > 0 &&
           lastRect != null &&
           lastRect.height > 0 &&
-          lastRect.bottom <= paneRect.bottom - cueHeight + 2
+          lastRect.bottom < paneRect.bottom - occludingVeilH
         ) {
           nextCueText = '↓ 下滑查看兽谱纪要';
         }
@@ -1835,7 +1882,25 @@ export function mountCodexModal(
     }
   }
 
-  function queueDetailScrollCue(): void {
+  function flushPendingScrollSyncs(): void {
+    const runDetail = pendingDetailScrollSync;
+    const runGrid = pendingGridScrollSync;
+    pendingDetailScrollSync = false;
+    pendingGridScrollSync = false;
+    if (destroyed || !openState) {
+      return;
+    }
+    // Phase 1 pure read for gridPane before any DOM class writes (0 Write->Read FSL).
+    const nextGridHasMore = runGrid ? readGridHasMoreBelow() : lastGridHasMoreBelow;
+    if (runDetail) {
+      syncDetailScrollCue();
+    }
+    if (runGrid && nextGridHasMore !== lastGridHasMoreBelow) {
+      setGridHasMoreBelow(nextGridHasMore);
+    }
+  }
+
+  function scheduleCoalescedScrollSync(): void {
     if (destroyed || !openState) {
       return;
     }
@@ -1851,14 +1916,30 @@ export function mountCodexModal(
       const id = window.requestAnimationFrame(() => {
         completedSync = true;
         detailScrollRafId = null;
-        syncDetailScrollCue();
+        flushPendingScrollSyncs();
       });
       if (!completedSync) {
         detailScrollRafId = id;
       }
     } else {
-      syncDetailScrollCue();
+      flushPendingScrollSyncs();
     }
+  }
+
+  function queueDetailScrollCue(): void {
+    if (destroyed || !openState) {
+      return;
+    }
+    pendingDetailScrollSync = true;
+    scheduleCoalescedScrollSync();
+  }
+
+  function queueGridScrollVeil(): void {
+    if (destroyed || !openState) {
+      return;
+    }
+    pendingGridScrollSync = true;
+    scheduleCoalescedScrollSync();
   }
 
   function scheduleDetailScrollCue(): void {
@@ -1872,6 +1953,7 @@ export function mountCodexModal(
     cachedComputedActiveExtraBottomPadPx = null;
     invalidateCardGeometryCache();
     queueDetailScrollCue();
+    queueGridScrollVeil();
   };
 
   function computeDetailRenderSignature(entry: CodexEntryView | null): string {
@@ -1932,7 +2014,7 @@ export function mountCodexModal(
     ].join(DETAIL_SIG_FIELD);
   }
 
-  function renderDetailPanel(entry: CodexEntryView | null): void {
+  function renderDetailPanel(entry: CodexEntryView | null, skipScrollReset = false): void {
     const nextDetailSig = computeDetailRenderSignature(entry);
     if (nextDetailSig === lastDetailRenderSignature && (detailPane.children?.length ?? 0) > 0) {
       return;
@@ -1943,7 +2025,9 @@ export function mountCodexModal(
     releaseCanvases(detailCanvases);
     detailCanvases = [];
     detailPane.replaceChildren();
-    detailPane.scrollTop = 0;
+    if (!skipScrollReset) {
+      detailPane.scrollTop = 0;
+    }
 
     if (lastDetailHasMoreBelow) {
       setDetailHasMoreBelow(false);
@@ -2576,52 +2660,38 @@ export function mountCodexModal(
     return card;
   }
 
-  function renderCodexView(): void {
-    if (!currentCodex) {
+  function pruneStaleCachedCards(safeEntries: readonly CodexEntryView[]): void {
+    if (cardCacheBySpecies.size === 0) {
       return;
     }
-
-    cancelPortraitBatchRaf();
-
-    const safeEntries = getSafeCodexEntries(currentCodex);
-
-    // Prune cached cards for species no longer present in the active codex snapshot.
-    if (cardCacheBySpecies.size > 0) {
-      const liveSpeciesIds = new Set(safeEntries.map((e) => e.speciesId));
-      for (const [speciesId, cachedCard] of cardCacheBySpecies) {
-        if (!liveSpeciesIds.has(speciesId)) {
-          releaseCanvases(cachedCard.canvases);
-          cardCacheBySpecies.delete(speciesId);
-        }
+    const liveSpeciesIds = new Set(safeEntries.map((e) => e.speciesId));
+    for (const [speciesId, cachedCard] of cardCacheBySpecies) {
+      if (!liveSpeciesIds.has(speciesId)) {
+        releaseCanvases(cachedCard.canvases);
+        cardCacheBySpecies.delete(speciesId);
       }
     }
+  }
 
-    const activeEl = getActiveElement();
-    const activeCardSpeciesId =
-      activeEl !== null && isButtonElementLike(activeEl) && isNodeInside(gridContainer, activeEl)
-        ? readDataAttrSafe(activeEl, 'speciesId', 'data-species-id')
-        : null;
-
-    // Header telemetry
-    const boundSpeciesCount = safeInt(currentCodex.boundSpeciesCount, 0);
-    const totalSpecies = safeInt(currentCodex.totalSpecies, 0);
+  function syncHeaderAndGuideBar(codex: CodexView, safeEntries: readonly CodexEntryView[]): void {
+    const boundSpeciesCount = safeInt(codex.boundSpeciesCount, 0);
+    const totalSpecies = safeInt(codex.totalSpecies, 0);
     const missingCount = Math.max(0, totalSpecies - boundSpeciesCount);
-    const discoveredCount = safeInt(currentCodex.discoveredCount, 0);
+    const discoveredCount = safeInt(codex.discoveredCount, 0);
     boundCountStrong.textContent = `${boundSpeciesCount}/${totalSpecies}`;
     missingStrong.textContent = String(missingCount);
     discoveredStrong.textContent = String(discoveredCount);
-    const pct = clampPct(safeInt(currentCodex.completionPct, 0));
+    const pct = clampPct(safeInt(codex.completionPct, 0));
     const ratio = Math.max(0, Math.min(1, pct / 100));
     progressPctEl.textContent = `${pct}%`;
     progressTrack.setAttribute('aria-valuenow', String(pct));
     if (progressFill.style) {
       progressFill.style.transform = `scaleX(${ratio})`;
     }
-    bonusEl.textContent = currentCodex.globalBonusSummary;
-    bonusEl.title = currentCodex.globalBonusSummary;
+    bonusEl.textContent = codex.globalBonusSummary;
+    bonusEl.title = codex.globalBonusSummary;
 
-    // Guide bar: next unbound (and non-skipped) target & floor
-    const nextTarget = resolvePreferredNextTarget(currentCodex);
+    const nextTarget = resolvePreferredNextTarget(codex);
     const skippedCount = safeEntries.filter(
       (e) => safeInt(e.boundCount, 0) <= 0 && skippedSpeciesIds.has(e.speciesId),
     ).length;
@@ -2653,46 +2723,52 @@ export function mountCodexModal(
     guideMissingBtn.className = showingUnboundOnly
       ? 'nc-btn nc-codex-guide-btn nc-btn--active'
       : 'nc-btn nc-codex-guide-btn';
+  }
 
-    syncFilterChipStates();
-
-    const filtered = getFilteredEntries(safeEntries);
-    renderedCardButtons = [];
-    invalidateCardGeometryCache();
-    gridContainer.replaceChildren();
-
-    if (filtered.length === 0) {
-      gridContainer.className = 'nc-codex-grid';
-      const empty = createEl('div', 'nc-codex-empty');
-      empty.style.gridColumn = '1 / -1';
-      const hasActiveFilters =
-        floorFilter !== 'all' ||
-        clanFilter !== 'all' ||
-        elementFilter !== 'all' ||
-        statusFilter !== 'all' ||
-        weaknessOnly ||
-        searchQuery.trim().length > 0;
-      empty.appendChild(
-        createEl(
-          'p',
-          'nc-codex-empty-text',
-          hasActiveFilters
-            ? '当前筛选或搜索条件下暂无符合的兽影。'
-            : '当前筛选条件下暂无符合的兽影。',
-        ),
-      );
-      if (hasActiveFilters) {
-        const resetBtn = createEl('button', 'nc-btn nc-codex-empty-reset', '清除筛选与搜索');
-        resetBtn.type = 'button';
-        resetBtn.dataset.resetFilters = '1';
-        empty.appendChild(resetBtn);
-      }
-      gridContainer.appendChild(empty);
-      selectedSpeciesId = null;
-      renderDetailPanel(null);
-      return;
+  function buildEmptyGridNotice(): HTMLDivElement {
+    const empty = createEl('div', 'nc-codex-empty');
+    empty.style.gridColumn = '1 / -1';
+    const hasActiveFilters =
+      floorFilter !== 'all' ||
+      clanFilter !== 'all' ||
+      elementFilter !== 'all' ||
+      statusFilter !== 'all' ||
+      weaknessOnly ||
+      searchQuery.trim().length > 0;
+    empty.appendChild(
+      createEl(
+        'p',
+        'nc-codex-empty-text',
+        hasActiveFilters
+          ? '当前筛选或搜索条件下暂无符合的兽影。'
+          : '当前筛选条件下暂无符合的兽影。',
+      ),
+    );
+    if (hasActiveFilters) {
+      const resetBtn = createEl('button', 'nc-btn nc-codex-empty-reset', '清除筛选与搜索');
+      resetBtn.type = 'button';
+      resetBtn.dataset.resetFilters = '1';
+      empty.appendChild(resetBtn);
     }
+    return empty;
+  }
 
+  interface PartitionedCodexView {
+    readonly filtered: readonly CodexEntryView[];
+    readonly useSectionedLayout: boolean;
+    readonly boundEntries: readonly CodexEntryView[];
+    readonly seenEntries: readonly CodexEntryView[];
+    readonly undiscoveredEntries: readonly CodexEntryView[];
+    readonly skippedEntries: readonly CodexEntryView[];
+    readonly canCollapseUndiscovered: boolean;
+    readonly hideUndiscoveredCards: boolean;
+    readonly orderedEntries: readonly CodexEntryView[];
+    readonly visibleEntries: readonly CodexEntryView[];
+    readonly selectedEntry: CodexEntryView | null;
+  }
+
+  function partitionCodexEntries(safeEntries: readonly CodexEntryView[]): PartitionedCodexView {
+    const filtered = getFilteredEntries(safeEntries);
     const useSectionedLayout = statusFilter === 'all' || statusFilter === 'unbound';
     const boundEntries: CodexEntryView[] = [];
     const seenEntries: CodexEntryView[] = [];
@@ -2726,16 +2802,160 @@ export function mountCodexModal(
       ? [...boundEntries, ...seenEntries, ...skippedEntries]
       : orderedEntries;
 
-    // Keep current selection if still visible; otherwise default to first visible card in display order
     const selectedEntry =
       visibleEntries.find((e) => e.speciesId === selectedSpeciesId) ??
       visibleEntries[0] ??
       orderedEntries[0] ??
       null;
+
+    return {
+      filtered,
+      useSectionedLayout,
+      boundEntries,
+      seenEntries,
+      undiscoveredEntries,
+      skippedEntries,
+      canCollapseUndiscovered,
+      hideUndiscoveredCards,
+      orderedEntries,
+      visibleEntries,
+      selectedEntry,
+    };
+  }
+
+  function buildCodexSectionDescriptors(partition: PartitionedCodexView): readonly {
+    readonly tier: 'bound' | 'seen' | 'undiscovered' | 'skipped';
+    readonly title: string;
+    readonly subtitle: string;
+    readonly entries: readonly CodexEntryView[];
+  }[] {
+    return [
+      {
+        tier: 'bound',
+        title: '✦ 已结契入谱',
+        subtitle: '永久共鸣生效，开局即享加成',
+        entries: partition.boundEntries,
+      },
+      {
+        tier: 'seen',
+        title: '◎ 曾遭遇 · 尚待结契',
+        subtitle: '已交锋录影，战中按 [P] 即可结契',
+        entries: partition.seenEntries,
+      },
+      {
+        tier: 'undiscovered',
+        title: '◇ 尚未遭遇 · 夜雾未知',
+        subtitle: '依出没层级探查，首次交锋后解锁档案',
+        entries: partition.undiscoveredEntries,
+      },
+      {
+        tier: 'skipped',
+        title: '⊘ 已标暂略',
+        subtitle: '已避开自动追寻推荐，可随时恢复',
+        entries: partition.skippedEntries,
+      },
+    ];
+  }
+
+  function createCodexSectionElement(
+    sec: {
+      readonly tier: 'bound' | 'seen' | 'undiscovered' | 'skipped';
+      readonly title: string;
+      readonly subtitle: string;
+      readonly entries: readonly CodexEntryView[];
+    },
+    canCollapseUndiscovered: boolean,
+    hideUndiscoveredCards: boolean,
+  ): { readonly sectionEl: HTMLElement; readonly secGrid: HTMLDivElement | null } {
+    const isCollapsedUndiscovered = sec.tier === 'undiscovered' && hideUndiscoveredCards;
+    const sectionEl = createEl(
+      'section',
+      isCollapsedUndiscovered
+        ? `nc-codex-section nc-codex-section--${sec.tier} nc-codex-section--collapsed`
+        : `nc-codex-section nc-codex-section--${sec.tier}`,
+    );
+    sectionEl.dataset.codexTier = sec.tier;
+    sectionEl.setAttribute('aria-label', `${sec.title}（${sec.entries.length} 种）`);
+
+    const headEl = createEl('div', 'nc-codex-section-head');
+    const titleRowEl = createEl('div', 'nc-codex-section-title-row');
+    titleRowEl.appendChild(createEl('h3', 'nc-codex-section-title', sec.title));
+    titleRowEl.appendChild(
+      createEl('span', 'nc-codex-section-count nc-num', `${sec.entries.length} 种`),
+    );
+    titleRowEl.appendChild(createEl('span', 'nc-codex-section-sub', sec.subtitle));
+    headEl.appendChild(titleRowEl);
+
+    if (sec.tier === 'undiscovered' && canCollapseUndiscovered) {
+      const toggleBtn = createEl(
+        'button',
+        'nc-btn nc-codex-section-toggle',
+        hideUndiscoveredCards ? `展开未遇 (${sec.entries.length})` : '折叠未遇',
+      );
+      toggleBtn.type = 'button';
+      toggleBtn.dataset.toggleUndiscovered = '1';
+      toggleBtn.setAttribute('aria-expanded', String(!hideUndiscoveredCards));
+      headEl.appendChild(toggleBtn);
+    }
+
+    sectionEl.appendChild(headEl);
+
+    if (sec.tier === 'undiscovered' && hideUndiscoveredCards) {
+      sectionEl.appendChild(
+        createEl(
+          'p',
+          'nc-codex-section-collapsed-note',
+          `已折叠 ${sec.entries.length} 种尚未遭遇的夜雾兽影；按层数筛选或点击「展开未遇」可随时查阅出没层级。`,
+        ),
+      );
+      return { sectionEl, secGrid: null };
+    }
+
+    const secGrid = createEl('div', 'nc-codex-grid');
+    sectionEl.appendChild(secGrid);
+    return { sectionEl, secGrid };
+  }
+
+  function renderCodexView(): void {
+    if (!currentCodex) {
+      return;
+    }
+
+    cancelPortraitBatchRaf();
+
+    const safeEntries = getSafeCodexEntries(currentCodex);
+    pruneStaleCachedCards(safeEntries);
+
+    const activeEl = getActiveElement();
+    const activeCardSpeciesId =
+      activeEl !== null && isButtonElementLike(activeEl) && isNodeInside(gridContainer, activeEl)
+        ? readDataAttrSafe(activeEl, 'speciesId', 'data-species-id')
+        : null;
+
+    syncHeaderAndGuideBar(currentCodex, safeEntries);
+    syncFilterChipStates();
+
+    const partition = partitionCodexEntries(safeEntries);
+    renderedCardButtons = [];
+    invalidateCardGeometryCache();
+    gridContainer.replaceChildren();
+
+    if (partition.filtered.length === 0) {
+      gridContainer.className = 'nc-codex-grid';
+      gridContainer.appendChild(buildEmptyGridNotice());
+      selectedSpeciesId = null;
+      if (lastGridHasMoreBelow) {
+        setGridHasMoreBelow(false);
+      }
+      renderDetailPanel(null);
+      return;
+    }
+
+    const selectedEntry = partition.selectedEntry;
     selectedSpeciesId = selectedEntry ? selectedEntry.speciesId : null;
 
     const deferOffscreenPortraits =
-      canDeferCardPortraits() && visibleEntries.length > CODEX_SYNC_PORTRAIT_LIMIT;
+      canDeferCardPortraits() && partition.visibleEntries.length > CODEX_SYNC_PORTRAIT_LIMIT;
     let cardRenderIndex = 0;
 
     const appendCard = (targetGrid: HTMLElement, entry: CodexEntryView): void => {
@@ -2750,93 +2970,28 @@ export function mountCodexModal(
       renderedCardButtons.push(card);
     };
 
-    if (useSectionedLayout) {
+    if (partition.useSectionedLayout) {
       gridContainer.className = 'nc-codex-sections';
-
-      const sections: readonly {
-        readonly tier: 'bound' | 'seen' | 'undiscovered' | 'skipped';
-        readonly title: string;
-        readonly subtitle: string;
-        readonly entries: readonly CodexEntryView[];
-      }[] = [
-        {
-          tier: 'bound',
-          title: '✦ 已结契入谱',
-          subtitle: '永久共鸣生效，开局即享加成',
-          entries: boundEntries,
-        },
-        {
-          tier: 'seen',
-          title: '◎ 曾遭遇 · 尚待结契',
-          subtitle: '已交锋录影，战中按 [P] 即可结契',
-          entries: seenEntries,
-        },
-        {
-          tier: 'undiscovered',
-          title: '◇ 尚未遭遇 · 夜雾未知',
-          subtitle: '依出没层级探查，首次交锋后解锁档案',
-          entries: undiscoveredEntries,
-        },
-        {
-          tier: 'skipped',
-          title: '⊘ 已标暂略',
-          subtitle: '已避开自动追寻推荐，可随时恢复',
-          entries: skippedEntries,
-        },
-      ];
-
+      const sections = buildCodexSectionDescriptors(partition);
       for (const sec of sections) {
         if (sec.entries.length === 0) {
           continue;
         }
-        const sectionEl = createEl('section', `nc-codex-section nc-codex-section--${sec.tier}`);
-        sectionEl.dataset.codexTier = sec.tier;
-        sectionEl.setAttribute('aria-label', `${sec.title}（${sec.entries.length} 种）`);
-
-        const headEl = createEl('div', 'nc-codex-section-head');
-        const titleRowEl = createEl('div', 'nc-codex-section-title-row');
-        titleRowEl.appendChild(createEl('h3', 'nc-codex-section-title', sec.title));
-        titleRowEl.appendChild(
-          createEl('span', 'nc-codex-section-count nc-num', `${sec.entries.length} 种`),
+        const { sectionEl, secGrid } = createCodexSectionElement(
+          sec,
+          partition.canCollapseUndiscovered,
+          partition.hideUndiscoveredCards,
         );
-        titleRowEl.appendChild(createEl('span', 'nc-codex-section-sub', sec.subtitle));
-        headEl.appendChild(titleRowEl);
-
-        if (sec.tier === 'undiscovered' && canCollapseUndiscovered) {
-          const toggleBtn = createEl(
-            'button',
-            'nc-btn nc-codex-section-toggle',
-            hideUndiscoveredCards ? `展开未遇 (${sec.entries.length})` : '折叠未遇',
-          );
-          toggleBtn.type = 'button';
-          toggleBtn.dataset.toggleUndiscovered = '1';
-          toggleBtn.setAttribute('aria-expanded', String(!hideUndiscoveredCards));
-          headEl.appendChild(toggleBtn);
-        }
-
-        sectionEl.appendChild(headEl);
-
-        if (sec.tier === 'undiscovered' && hideUndiscoveredCards) {
-          sectionEl.appendChild(
-            createEl(
-              'p',
-              'nc-codex-section-collapsed-note',
-              `已折叠 ${sec.entries.length} 种尚未遭遇的夜雾兽影；按层数筛选或点击「展开未遇」可随时查阅出没层级。`,
-            ),
-          );
-        } else {
-          const secGrid = createEl('div', 'nc-codex-grid');
+        if (secGrid !== null) {
           for (const entry of sec.entries) {
             appendCard(secGrid, entry);
           }
-          sectionEl.appendChild(secGrid);
         }
-
         gridContainer.appendChild(sectionEl);
       }
     } else {
       gridContainer.className = 'nc-codex-grid';
-      for (const entry of orderedEntries) {
+      for (const entry of partition.orderedEntries) {
         appendCard(gridContainer, entry);
       }
     }
@@ -2853,6 +3008,7 @@ export function mountCodexModal(
     }
 
     renderDetailPanel(selectedEntry);
+    queueGridScrollVeil();
   }
 
   // =========================================================================
@@ -4116,6 +4272,7 @@ export function mountCodexModal(
 
   const onGridPaneScroll = (): void => {
     invalidateCardGeometryCache();
+    queueGridScrollVeil();
   };
 
   filterBar.addEventListener('click', onFilterClick);
@@ -4212,8 +4369,50 @@ export function mountCodexModal(
     return pruned;
   }
 
-  function releaseClosedResources(): void {
-    closedReleaseTimerId = null;
+  function createDocumentFragmentSafe(): DocumentFragment | null {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    const doc = canCreateElementOnDoc(liveDoc) ? liveDoc : ownerDoc;
+    if (doc !== null && typeof doc.createDocumentFragment === 'function') {
+      try {
+        const frag = doc.createDocumentFragment();
+        if (frag != null && typeof frag.appendChild === 'function') {
+          return frag;
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function cancelPrewarm(): void {
+    const rafId = prewarmRafId;
+    const dirtyJob = prewarmJob !== null && prewarmJob.cursor > 0;
+    prewarmRafId = null;
+    prewarmJob = null;
+    if (dirtyJob) {
+      // Prewarm slices already detached cached buttons into an offscreen fragment
+      // or zeroed changed species canvases; invalidate warm signature so next open()
+      // remounts all cards cleanly into live gridContainer via renderCodexView().
+      lastCodexSignature = '';
+    }
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort prewarm RAF teardown.
+      }
+    }
+  }
+
+  function rollbackPrewarmOnError(): void {
+    cancelPrewarm();
     if (destroyed || openState) {
       return;
     }
@@ -4230,6 +4429,209 @@ export function mountCodexModal(
     lastSkillCardEl = null;
     if (lastDetailHasMoreBelow) {
       setDetailHasMoreBelow(false);
+    }
+    if (lastGridHasMoreBelow) {
+      setGridHasMoreBelow(false);
+    }
+    clearChildrenSafe(detailPane);
+    clearChildrenSafe(gridContainer);
+    lastDetailRenderSignature = '';
+    lastCodexSignature = '';
+    currentCodex = null;
+    try {
+      backdrop.hidden = true;
+    } catch {
+      // Best-effort backdrop hide during prewarm rollback.
+    }
+  }
+
+  function stepPrewarmSlice(): void {
+    prewarmRafId = null;
+    if (destroyed || openState || prewarmJob === null) {
+      cancelPrewarm();
+      return;
+    }
+    const job = prewarmJob;
+    try {
+      if (job.cursor < job.tasks.length) {
+        const end = Math.min(job.cursor + CODEX_PREWARM_BATCH_SIZE, job.tasks.length);
+        for (let i = job.cursor; i < end; i += 1) {
+          const task = job.tasks[i]!;
+          const card = buildCodexCard(task.entry, job.selectedEntry, true);
+          if (task.targetGrid !== null) {
+            task.targetGrid.appendChild(card);
+          } else {
+            job.fallbackRoots.push(card);
+          }
+          job.stagedCards.push(card);
+        }
+        job.cursor = end;
+        schedulePrewarmSlice();
+        return;
+      }
+
+      // Final atomic commit slice while backdrop remains strictly hidden (0 focus steal, 0 scrollTop FSL).
+      if (destroyed || openState || prewarmJob !== job) {
+        cancelPrewarm();
+        return;
+      }
+      pruneStaleCachedCards(job.safeEntries);
+      currentCodex = job.codex;
+      syncHeaderAndGuideBar(job.codex, job.safeEntries);
+      syncFilterChipStates();
+      renderedCardButtons = job.stagedCards;
+      invalidateCardGeometryCache();
+      selectedSpeciesId = job.selectedEntry ? job.selectedEntry.speciesId : null;
+      gridContainer.className = job.gridClassName;
+      if (job.fragment !== null) {
+        if (typeof gridContainer.replaceChildren === 'function') {
+          gridContainer.replaceChildren(job.fragment);
+        } else {
+          clearChildrenSafe(gridContainer);
+          gridContainer.appendChild(job.fragment);
+        }
+      } else if (typeof gridContainer.replaceChildren === 'function') {
+        gridContainer.replaceChildren(...job.fallbackRoots);
+      } else {
+        clearChildrenSafe(gridContainer);
+        for (const root of job.fallbackRoots) {
+          gridContainer.appendChild(root);
+        }
+      }
+      if (job.stagedCards.length === 0 && lastGridHasMoreBelow) {
+        setGridHasMoreBelow(false);
+      }
+      renderDetailPanel(job.selectedEntry, true);
+      lastCodexSignature = job.signature;
+      prewarmJob = null;
+    } catch {
+      rollbackPrewarmOnError();
+    }
+  }
+
+  function schedulePrewarmSlice(): void {
+    if (destroyed || openState || prewarmJob === null || prewarmRafId !== null) {
+      return;
+    }
+    if (!canDeferCardPortraits()) {
+      while (!destroyed && !openState && prewarmJob !== null) {
+        stepPrewarmSlice();
+      }
+      return;
+    }
+    let completedSync = false;
+    const id = window.requestAnimationFrame(() => {
+      completedSync = true;
+      stepPrewarmSlice();
+    });
+    if (!completedSync && prewarmJob !== null) {
+      prewarmRafId = id;
+    }
+  }
+
+  function prewarm(codex: CodexView): void {
+    if (destroyed || openState || codex == null || typeof codex !== 'object') {
+      return;
+    }
+    try {
+      const pruned = pruneBoundFromSkipped(codex);
+      const nextSig = computeCodexSignature(codex);
+      if (!pruned && prewarmJob !== null && prewarmJob.signature === nextSig) {
+        return;
+      }
+      if (!pruned && prewarmJob === null && lastCodexSignature === nextSig) {
+        return;
+      }
+      cancelClosedReleaseTimer();
+      cancelPrewarm();
+      cancelPortraitBatchRaf();
+      // Invalidate any prior warm signature before slicing begins so preemption by open()/update()
+      // never unhides a live gridContainer whose cached buttons were detached or canvases zeroed.
+      lastCodexSignature = '';
+
+      const safeEntries = getSafeCodexEntries(codex);
+      const partition = partitionCodexEntries(safeEntries);
+      const fragment = createDocumentFragmentSafe();
+      const fallbackRoots: HTMLElement[] = [];
+      const tasks: PrewarmCardTask[] = [];
+      let gridClassName = 'nc-codex-grid';
+
+      if (partition.filtered.length === 0) {
+        const empty = buildEmptyGridNotice();
+        if (fragment !== null) {
+          fragment.appendChild(empty);
+        } else {
+          fallbackRoots.push(empty);
+        }
+      } else if (partition.useSectionedLayout) {
+        gridClassName = 'nc-codex-sections';
+        const sections = buildCodexSectionDescriptors(partition);
+        for (const sec of sections) {
+          if (sec.entries.length === 0) {
+            continue;
+          }
+          const { sectionEl, secGrid } = createCodexSectionElement(
+            sec,
+            partition.canCollapseUndiscovered,
+            partition.hideUndiscoveredCards,
+          );
+          if (secGrid !== null) {
+            for (const entry of sec.entries) {
+              tasks.push({ targetGrid: secGrid, entry });
+            }
+          }
+          if (fragment !== null) {
+            fragment.appendChild(sectionEl);
+          } else {
+            fallbackRoots.push(sectionEl);
+          }
+        }
+      } else {
+        for (const entry of partition.orderedEntries) {
+          tasks.push({ targetGrid: fragment, entry });
+        }
+      }
+
+      prewarmJob = {
+        codex,
+        signature: nextSig,
+        safeEntries,
+        gridClassName,
+        fragment,
+        fallbackRoots,
+        tasks,
+        selectedEntry: partition.filtered.length === 0 ? null : partition.selectedEntry,
+        stagedCards: [],
+        cursor: 0,
+      };
+      schedulePrewarmSlice();
+    } catch {
+      rollbackPrewarmOnError();
+    }
+  }
+
+  function releaseClosedResources(): void {
+    closedReleaseTimerId = null;
+    if (destroyed || openState) {
+      return;
+    }
+    cancelPrewarm();
+    cancelPortraitBatchRaf();
+    cancelDetailScrollRaf();
+    releaseCanvases(detailCanvases);
+    detailCanvases = [];
+    for (const cachedCard of cardCacheBySpecies.values()) {
+      releaseCanvases(cachedCard.canvases);
+    }
+    cardCacheBySpecies.clear();
+    renderedCardButtons = [];
+    invalidateCardGeometryCache();
+    lastSkillCardEl = null;
+    if (lastDetailHasMoreBelow) {
+      setDetailHasMoreBelow(false);
+    }
+    if (lastGridHasMoreBelow) {
+      setGridHasMoreBelow(false);
     }
     clearChildrenSafe(detailPane);
     clearChildrenSafe(gridContainer);
@@ -4319,6 +4721,7 @@ export function mountCodexModal(
     const shouldRestore = canRestorePreviousFocusBeforeClose();
     openState = false;
     invalidateCardGeometryCache();
+    cancelPrewarm();
     cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     cachedComputedActiveExtraBottomPadPx = null;
@@ -4332,6 +4735,7 @@ export function mountCodexModal(
       return;
     }
     cancelClosedReleaseTimer();
+    cancelPrewarm();
     const wasClosed = !openState;
     const wasOpen = openState;
     const pruned = pruneBoundFromSkipped(codex);
@@ -4383,6 +4787,7 @@ export function mountCodexModal(
       backdrop.hidden = false;
       resumePendingRenderedPortraits();
       scheduleDetailScrollCue();
+      queueGridScrollVeil();
     }
     if (openState && !destroyed) {
       const activeAfterOpen = getActiveElement();
@@ -4398,6 +4803,7 @@ export function mountCodexModal(
       return;
     }
     if (codex == null || typeof codex !== 'object') {
+      cancelPrewarm();
       currentCodex = null;
       lastCodexSignature = '';
       hideSilently();
@@ -4406,7 +4812,10 @@ export function mountCodexModal(
     const pruned = pruneBoundFromSkipped(codex);
     if (!openState) {
       if (pruned) {
+        cancelPrewarm();
         lastCodexSignature = '';
+      } else if (prewarmJob !== null && computeCodexSignature(codex) !== prewarmJob.signature) {
+        cancelPrewarm();
       }
       return;
     }
@@ -4474,7 +4883,11 @@ export function mountCodexModal(
         // Best-effort global listener teardown.
       }
       cancelClosedReleaseTimer();
+      cancelPrewarm();
       cancelPortraitBatchRaf();
+      // Invalidate any prior warm signature before slicing begins so preemption by open()/update()
+      // never unhides a live gridContainer whose cached buttons were detached or canvases zeroed.
+      lastCodexSignature = '';
       cancelDetailScrollRaf();
       try {
         filterBar.removeEventListener?.('click', onFilterClick);
@@ -4572,5 +4985,5 @@ export function mountCodexModal(
     }
   }
 
-  return { open, update, close, isOpen, destroy, releaseClosedCache };
+  return { open, prewarm, cancelPrewarm, update, close, isOpen, destroy, releaseClosedCache };
 }

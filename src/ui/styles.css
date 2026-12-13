@@ -4906,6 +4906,48 @@
   padding-bottom: 24px;
 }
 
+/* R69-B8G (16781 R125 Top-3 [P2]): Left 5-column Codex grid wrapper + 28px dark-feathered bottom veil (matches BaseCamp 32px curtain, pointer-events: none, shown only while more cards exist below) */
+.nc-codex-grid-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  contain: layout style;
+}
+
+.nc-codex-grid-wrap > .nc-codex-grid-pane {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-bottom: 24px;
+}
+
+.nc-codex-grid-wrap::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 10px;
+  bottom: 0;
+  height: 28px;
+  z-index: 2;
+  pointer-events: none;
+  background-image: linear-gradient(
+    180deg,
+    rgba(11, 15, 26, 0) 0%,
+    rgba(11, 15, 26, 0.72) 56%,
+    rgba(11, 15, 26, 0.96) 100%
+  );
+  opacity: 0;
+  visibility: hidden;
+}
+
+.nc-codex-grid-wrap.nc-codex-grid-wrap--has-more-below::after {
+  opacity: 1;
+  visibility: visible;
+}
+
 .nc-codex-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
@@ -5168,6 +5210,17 @@
     rgba(25, 34, 56, 0.94) 36%,
     rgba(11, 15, 26, 0.98) 50%,
     rgba(11, 15, 26, 0.98) 100%
+  );
+}
+
+/* R69-B8G R2 (16781 R125 Top-2 / Audit R128-B8G P1-3): Keep 0..34% feather gentle (<=0.14 alpha so 3rd skill at 34..42px stays WCAG AAA) and start 0.99 solid curtain at 48%..100% (bottom 27px, aligned with DETAIL_ACTIVE_SOLID_VEIL_PX = 28) */
+.nc-codex-backdrop .nc-codex-modal .nc-codex-detail-wrap.nc-codex-detail-wrap--has-more-below > .nc-codex-scroll-cue {
+  background: linear-gradient(
+    to bottom,
+    rgba(11, 15, 26, 0) 0%,
+    rgba(11, 15, 26, 0.14) 34%,
+    rgba(11, 15, 26, 0.99) 48%,
+    rgba(11, 15, 26, 0.99) 100%
   );
 }
 
@@ -6243,6 +6296,13 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  contain: layout style;
+}
+
+/* R69-B8G R2 (@mon-core [R124-Play-2][R125-Play-1][P1] / Audit R128-B8G P2-1): Skip offscreen style/layout across expanded 81-card undiscovered section (~17 rows @ 5 cols ≈ 2900px) without adding ghost height when collapsed */
+.nc-codex-section--undiscovered:not(.nc-codex-section--collapsed) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 700px auto 2900px;
 }
 
 .nc-codex-section-head {
@@ -10374,9 +10434,9 @@
     line-height: 1.25;
   }
 
-  /* R69-B8E (16781 R124 Top-1 [P1]): Push 兽谱纪要 section cleanly below 720p fold so top strokes never peek above the 52px bottom curtain */
+  /* R69-B8E + R69-B8G (16781 R125 Top-2 [P2]): Push 兽谱纪要 section 28px below skills at 720p so zero top strokes peek through the 52px bottom curtain */
   .nc-codex-modal .nc-detail-section--skills + .nc-detail-section--lore {
-    margin-top: 18px;
+    margin-top: 28px;
   }
 
   .nc-codex-acq-box {
