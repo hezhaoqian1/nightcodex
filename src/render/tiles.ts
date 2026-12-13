@@ -7,7 +7,7 @@
  * no simulation logic, zero external assets).
  */
 
-import { PALETTE, hexToRgb, withAlpha } from './palette';
+import { PALETTE, hexToRgb, registerAlphaTableHexes, withAlpha } from './palette';
 import {
   TILE_METRICS,
   hashVisualSeed,
@@ -23,6 +23,7 @@ import {
   getFloorTheme,
   hashGridSeed,
   isFramedSpecialRoomMarker,
+  resolveBellVertexTier,
   resolveFloorNumber,
   type CorridorAxis,
   type FloorNumber,
@@ -543,6 +544,59 @@ const COURTYARD_HEARTH_PLAYER_PEAK_B = 0.76;
 const COURTYARD_HEARTH_AMBIENT_PEAK_B = 0.68;
 const PHASE_SEED_COURTYARD_HEARTH_STR = 'courtyard_hearth:f1:';
 const PHASE_SEED_COURTYARD_HEARTH = hashVisualSeed(PHASE_SEED_COURTYARD_HEARTH_STR);
+
+/**
+ * 5F「幽鸣钟廊」Pass 2a-bell subtractive deep amethyst acoustic nodal pool
+ * (`#29004D`, H = 271.9°, G = 0, raw L = 0.01007 < L(5F floorWash) = 0.01109).
+ */
+export const BELL_NODAL_AMETHYST_POOL = '#29004D';
+/**
+ * 5F「幽鸣钟廊」Pass 2a-bell chime-violet octagonal bezel & nodal tuning filigree
+ * (`#330060`, H = 271.9°, G = 0, raw L = 0.01548 <= 0.022).
+ */
+export const BELL_NODAL_CHIME_FILIGREE = '#330060';
+
+registerAlphaTableHexes([BELL_NODAL_AMETHYST_POOL, BELL_NODAL_CHIME_FILIGREE]);
+
+/** Maximum simultaneous 5F acoustic nodal pulse emitters per frame. */
+const MAX_BELL_NODAL_EMITTERS = 28;
+/** Pre-ambient focal/sconce/player budget so room & corridor ambient anchors always reserve >= 18 slots. */
+const MAX_BELL_NODAL_PRE_AMBIENT = 10;
+/** Flat stride per snapshotted cell in SCRATCH_BELL_NODAL_CELLS: [gx, gy, flags, effCode, hasBakedStaticSeal]. */
+const BELL_NODAL_CELL_STRIDE = 5;
+/** Flat stride per emitter in SCRATCH_BELL_NODAL_EMITTERS / OVERFLOW: [gx, gy, tier, hasBakedStaticSeal]. */
+const BELL_NODAL_EMITTER_STRIDE = 4;
+/** Flat stride per precomputed draw in SCRATCH_BELL_NODAL_DRAWS: [cx, cy, alphaA, alphaB, hasBakedStaticSeal]. */
+const BELL_NODAL_DRAW_STRIDE = 5;
+/** Flat stride per deduped standalone wall sconce in temporary SCRATCH_BELL_NODAL_CLIP_CELLS: [gx, gy, isValid]. */
+const BELL_NODAL_SCONCE_STRIDE = 3;
+
+const BELL_NODAL_FLAG_VISIBLE_WALKABLE = 1;
+const BELL_NODAL_FLAG_LANTERN = 2;
+
+const BELL_NODAL_EFF_NONE = 0;
+const BELL_NODAL_EFF_FOCAL = 1;
+const BELL_NODAL_EFF_BOSS = 2;
+const BELL_NODAL_EFF_OTHER_MARKER = 3;
+
+/** Reusable flat numeric & standalone-dedup scratch buffers for 5F Pass 2a-bell acoustic nodal pulse. */
+const SCRATCH_BELL_NODAL_CELLS: number[] = [];
+const SCRATCH_BELL_NODAL_DEDUP_INDEX = new Map<number | string, number>();
+const SCRATCH_BELL_NODAL_EMITTERS: number[] = [];
+const SCRATCH_BELL_NODAL_OVERFLOW: number[] = [];
+const SCRATCH_BELL_NODAL_DRAWS: number[] = [];
+const SCRATCH_BELL_NODAL_CLIP_CELLS: number[] = [];
+
+const BELL_NODAL_PERIOD_SEC = 4.2;
+const BELL_NODAL_TWO_PI_OVER_PERIOD = (Math.PI * 2) / BELL_NODAL_PERIOD_SEC;
+const BELL_NODAL_FOCAL_PEAK_A = 0.76;
+const BELL_NODAL_PLAYER_PEAK_A = 0.68;
+const BELL_NODAL_AMBIENT_PEAK_A = 0.62;
+const BELL_NODAL_FOCAL_PEAK_B = 0.84;
+const BELL_NODAL_PLAYER_PEAK_B = 0.76;
+const BELL_NODAL_AMBIENT_PEAK_B = 0.7;
+const PHASE_SEED_BELL_NODAL_STR = 'bell_nodal:f5:';
+const PHASE_SEED_BELL_NODAL = hashVisualSeed(PHASE_SEED_BELL_NODAL_STR);
 
 /** Precomputed per-mote phase, horizontal sway, and vertical rise fractions (strictly within [-1, 1] * maxDrift). */
 const COURTYARD_MOTE_PHASE_OFFSETS: readonly number[] = Object.freeze([0, 1 / 3, 2 / 3]);
@@ -5787,6 +5841,12 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_COURTYARD_DEDUP_XY.length = 0;
   SCRATCH_COURTYARD_LANTERN_DEDUP_MAP.clear();
   SCRATCH_COURTYARD_DEDUP_LANTERNS.length = 0;
+  SCRATCH_BELL_NODAL_CELLS.length = 0;
+  SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+  SCRATCH_BELL_NODAL_EMITTERS.length = 0;
+  SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
+  SCRATCH_BELL_NODAL_DRAWS.length = 0;
+  SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
 }
 
 /**
@@ -19489,6 +19549,1035 @@ function drawLightPoolsForClip(
   }
 }
 
+/**
+ * Mirrors 5F Bell Gallery shared-vertex `'major'` acoustic dial parity (`resolveBellVertexTier`)
+ * across both room flagstones and corridors (~69.75% deterministic coverage, zero heap allocations).
+ */
+function isBellNodalAmbientAnchor(gx: number, gy: number): boolean {
+  if (
+    !Number.isSafeInteger(gx) ||
+    !Number.isSafeInteger(gy) ||
+    !Number.isSafeInteger(gx + 1) ||
+    !Number.isSafeInteger(gy + 1) ||
+    !Number.isSafeInteger(gx + gy)
+  ) {
+    return false;
+  }
+  const parity = (gx + gy) & 1;
+  const vxA = parity === 0 ? gx : gx + 1;
+  const vyA = gy;
+  const vxB = parity === 0 ? gx + 1 : gx;
+  const vyB = gy + 1;
+  return resolveBellVertexTier(vxA, vyA) === 'major' || resolveBellVertexTier(vxB, vyB) === 'major';
+}
+
+/**
+ * Fail-closed effective marker resolver for 5F Pass 2a-bell acoustic nodal pulse:
+ * preserves `'boss'` exclusion across both `marker` and `framingMarker`, promotes scrubbed
+ * framed special rooms (`vault`/`sanctuary`/`relic`), and rejects unknown prototype keys.
+ */
+function resolveBellNodalOverlayMarker(marker: unknown, framingMarker: unknown): RoomMarker {
+  if (marker === 'boss' || framingMarker === 'boss') {
+    return 'boss';
+  }
+  if (isFramedSpecialRoomMarker(framingMarker)) {
+    return framingMarker;
+  }
+  return hasKnownRoomMarkerStyle(marker) ? marker : 'none';
+}
+
+/**
+ * Zero-allocation integer coordinate deduplication check over a flat stride-4 5F acoustic
+ * nodal pulse emitter buffer (`[gx, gy, tier, hasBakedStaticSeal]`).
+ */
+function hasBellNodalCoord(scratch: readonly number[], gx: number, gy: number): boolean {
+  for (let k = 0; k < scratch.length; k += BELL_NODAL_EMITTER_STRIDE) {
+    if (scratch[k] === gx && scratch[k + 1] === gy) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Renders 5F「幽鸣钟廊」Pass 2a-bell floor-hugging deep amethyst acoustic nodal pools (`#29004D`)
+ * and chime-violet octagonal bezels / nodal tuning filigree (`#330060`) clipped strictly to
+ * bbox-filtered, horizontally run-merged visible walkable tiles.
+ *
+ * Uses pure chamfered polygon & segment paths (0 `arc()` calls, 0 `lighter` ops, 0 `withAlpha()`
+ * churn, <= 1 `fillStyle` write + <= 1 `strokeStyle` write, zero per-frame heap allocations).
+ * Public entry point performs strict unconditional last-wins deduplication on both
+ * `visibleWalkableCells` and `activeLanternCells`.
+ */
+export function drawBellGalleryNodalResonanceOverlay(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  timeSec: number,
+  playerTileX?: number,
+  playerTileY?: number,
+  viewportWidth?: number,
+  viewportHeight?: number,
+  activeLanternCells?: readonly DungeonRenderCell[],
+): void {
+  drawBellGalleryNodalResonanceOverlayInternal(
+    ctx,
+    visibleWalkableCells,
+    originX,
+    originY,
+    tileSize,
+    theme,
+    timeSec,
+    playerTileX,
+    playerTileY,
+    viewportWidth,
+    viewportHeight,
+    activeLanternCells,
+    true,
+  );
+}
+
+function drawBellGalleryNodalResonanceOverlayInternal(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  timeSec: number,
+  playerTileX: number | undefined,
+  playerTileY: number | undefined,
+  viewportWidth: number | undefined,
+  viewportHeight: number | undefined,
+  activeLanternCells: readonly DungeonRenderCell[] | undefined,
+  deduplicate: boolean,
+): void {
+  let hasRequiredCtx = false;
+  try {
+    hasRequiredCtx = hasBasicCanvasCtx(ctx) && typeof ctx.closePath === 'function';
+  } catch {
+    return;
+  }
+  if (!hasRequiredCtx || theme === null || theme === undefined || typeof theme !== 'object') {
+    return;
+  }
+  let themeFloor: unknown;
+  try {
+    themeFloor = theme.floor;
+  } catch {
+    return;
+  }
+  if (
+    themeFloor !== 5 ||
+    !Number.isFinite(originX) ||
+    !Number.isFinite(originY) ||
+    !Number.isFinite(tileSize) ||
+    tileSize < 12 ||
+    !Number.isFinite(tileSize * 100)
+  ) {
+    return;
+  }
+
+  const visibleLen = readSafeCellListLength(visibleWalkableCells);
+  if (visibleLen === 0) {
+    return;
+  }
+  const activeLanternLen = readSafeCellListLength(activeLanternCells);
+
+  if (
+    viewportWidth !== undefined &&
+    (typeof viewportWidth !== 'number' || !Number.isFinite(viewportWidth) || viewportWidth <= 0)
+  ) {
+    return;
+  }
+  if (
+    viewportHeight !== undefined &&
+    (typeof viewportHeight !== 'number' || !Number.isFinite(viewportHeight) || viewportHeight <= 0)
+  ) {
+    return;
+  }
+  const hasViewportBounds = viewportWidth !== undefined && viewportHeight !== undefined;
+  const vpW = hasViewportBounds ? viewportWidth : 0;
+  const vpH = hasViewportBounds ? viewportHeight : 0;
+
+  const halfTile = tileSize * 0.5;
+  const halfExtentA = tileSize * 0.38;
+  const chamferA = halfExtentA * 0.32;
+  const halfExtentB = tileSize * 0.43;
+  const chamferB = halfExtentB * 0.3;
+  const scaledLineWidth = (1.35 * tileSize) / TILE_METRICS.size;
+  const lineWidth = Number.isFinite(scaledLineWidth)
+    ? Math.max(0.7, scaledLineWidth)
+    : Number.POSITIVE_INFINITY;
+  const drawFiligreeDetails = tileSize >= 24;
+  const notchOut = tileSize * 0.455;
+  const diamondR = tileSize * 0.21;
+  const tickIn = tileSize * 0.27;
+  const tickOut = tileSize * 0.35;
+  const reach = drawFiligreeDetails ? notchOut + lineWidth * 0.5 : halfExtentB + lineWidth * 0.5;
+  if (
+    !Number.isFinite(halfTile) ||
+    halfTile <= 0 ||
+    !Number.isFinite(halfExtentA) ||
+    halfExtentA <= 0 ||
+    !Number.isFinite(chamferA) ||
+    chamferA <= 0 ||
+    !Number.isFinite(halfExtentB) ||
+    halfExtentB <= 0 ||
+    !Number.isFinite(chamferB) ||
+    chamferB <= 0 ||
+    !Number.isFinite(lineWidth) ||
+    lineWidth <= 0 ||
+    !Number.isFinite(notchOut) ||
+    !Number.isFinite(diamondR) ||
+    !Number.isFinite(tickIn) ||
+    !Number.isFinite(tickOut) ||
+    !Number.isFinite(reach) ||
+    reach <= 0
+  ) {
+    return;
+  }
+
+  const baseAlpha = readSafeGlobalAlpha(ctx);
+  if (baseAlpha <= 0) {
+    return;
+  }
+
+  const safeT = normalizeTime(timeSec);
+  const hasValidPlayer =
+    typeof playerTileX === 'number' &&
+    Number.isFinite(playerTileX) &&
+    typeof playerTileY === 'number' &&
+    Number.isFinite(playerTileY);
+  const pgx = hasValidPlayer ? Math.round(playerTileX) + 0 : 0;
+  const pgy = hasValidPlayer ? Math.round(playerTileY) + 0 : 0;
+
+  SCRATCH_BELL_NODAL_CELLS.length = 0;
+  if (deduplicate) {
+    SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+  }
+  SCRATCH_BELL_NODAL_EMITTERS.length = 0;
+  SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
+  SCRATCH_BELL_NODAL_DRAWS.length = 0;
+  SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
+
+  const maxFlatLen = MAX_BELL_NODAL_EMITTERS * BELL_NODAL_EMITTER_STRIDE;
+  const preAmbientFlatLen = MAX_BELL_NODAL_PRE_AMBIENT * BELL_NODAL_EMITTER_STRIDE;
+  const maxOverflowFlatLen =
+    (MAX_BELL_NODAL_EMITTERS - MAX_BELL_NODAL_PRE_AMBIENT) * BELL_NODAL_EMITTER_STRIDE;
+
+  try {
+    // 0. Single-read snapshot of visibleWalkableCells into flat stride-5 SCRATCH_BELL_NODAL_CELLS
+    //    ([gx, gy, flags, effCode, hasBakedStaticSeal]). When deduplicate === true (public export),
+    //    unconditionally overwrites existing (gx, gy) slot last-wins even if later entry is
+    //    hidden/explored/wall/boss/throwing (0 Map.set calls when deduplicate === false).
+    for (let i = 0; i < visibleLen; i += 1) {
+      let cell: DungeonRenderCell | undefined;
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        const raw = visibleWalkableCells[i];
+        if (raw === undefined || raw === null || typeof raw !== 'object') {
+          continue;
+        }
+        cell = raw;
+        cellX = raw.x;
+        cellY = raw.y;
+      } catch {
+        continue;
+      }
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX) + 0;
+      const gy = Math.round(cellY) + 0;
+      if (!Number.isSafeInteger(gx) || !Number.isSafeInteger(gy)) {
+        continue;
+      }
+
+      let flags = 0;
+      let effCode = BELL_NODAL_EFF_NONE;
+      let hasBakedStaticSeal = 0;
+      try {
+        if (cell.walkable === true && cell.fog === 'visible') {
+          flags = BELL_NODAL_FLAG_VISIBLE_WALKABLE;
+          if (cell.hasLantern === true) {
+            flags |= BELL_NODAL_FLAG_LANTERN;
+          }
+          const rawMarker: unknown = cell.marker;
+          const rawFramingMarker: unknown = cell.framingMarker;
+          const effMarker = resolveBellNodalOverlayMarker(rawMarker, rawFramingMarker);
+          if (effMarker === 'boss') {
+            effCode = BELL_NODAL_EFF_BOSS;
+          } else if (
+            effMarker === 'vault' ||
+            effMarker === 'sanctuary' ||
+            effMarker === 'relic' ||
+            effMarker === 'entrance'
+          ) {
+            effCode = BELL_NODAL_EFF_FOCAL;
+          } else if (effMarker !== 'none') {
+            effCode = BELL_NODAL_EFF_OTHER_MARKER;
+          }
+          if (
+            hasKnownRoomMarkerStyle(rawMarker) &&
+            rawMarker !== 'exit' &&
+            rawMarker !== 'boss'
+          ) {
+            hasBakedStaticSeal = 1;
+          }
+        }
+      } catch {
+        flags = 0;
+        effCode = BELL_NODAL_EFF_NONE;
+        hasBakedStaticSeal = 0;
+      }
+
+      if (deduplicate) {
+        const coordKey = packCellCoord(gx, gy);
+        const existingIdx = SCRATCH_BELL_NODAL_DEDUP_INDEX.get(coordKey);
+        if (existingIdx !== undefined) {
+          SCRATCH_BELL_NODAL_CELLS[existingIdx] = gx;
+          SCRATCH_BELL_NODAL_CELLS[existingIdx + 1] = gy;
+          SCRATCH_BELL_NODAL_CELLS[existingIdx + 2] = flags;
+          SCRATCH_BELL_NODAL_CELLS[existingIdx + 3] = effCode;
+          SCRATCH_BELL_NODAL_CELLS[existingIdx + 4] = hasBakedStaticSeal;
+        } else {
+          const slotIdx = SCRATCH_BELL_NODAL_CELLS.length;
+          SCRATCH_BELL_NODAL_DEDUP_INDEX.set(coordKey, slotIdx);
+          SCRATCH_BELL_NODAL_CELLS.push(gx, gy, flags, effCode, hasBakedStaticSeal);
+        }
+      } else if (flags !== 0) {
+        SCRATCH_BELL_NODAL_CELLS.push(gx, gy, flags, effCode, hasBakedStaticSeal);
+      }
+    }
+
+    if (deduplicate) {
+      SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+    }
+
+    const cellsLen = SCRATCH_BELL_NODAL_CELLS.length;
+    if (cellsLen === 0) {
+      return;
+    }
+
+    // 1. Tier 0 (focal): visible walkable non-boss floor lanterns & calm gallery landmarks
+    //    (`vault`, `sanctuary`, `relic`, `entrance`, incl. scrubbed `framingMarker`).
+    for (let i = 0; i < cellsLen; i += BELL_NODAL_CELL_STRIDE) {
+      if (
+        SCRATCH_BELL_NODAL_EMITTERS.length >= preAmbientFlatLen &&
+        SCRATCH_BELL_NODAL_OVERFLOW.length >= maxOverflowFlatLen
+      ) {
+        break;
+      }
+      const gx = SCRATCH_BELL_NODAL_CELLS[i];
+      const gy = SCRATCH_BELL_NODAL_CELLS[i + 1];
+      const flags = SCRATCH_BELL_NODAL_CELLS[i + 2];
+      const effCode = SCRATCH_BELL_NODAL_CELLS[i + 3];
+      const hasBakedStaticSeal = SCRATCH_BELL_NODAL_CELLS[i + 4];
+      if (
+        gx === undefined ||
+        gy === undefined ||
+        flags === undefined ||
+        effCode === undefined ||
+        hasBakedStaticSeal === undefined ||
+        (flags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0 ||
+        effCode === BELL_NODAL_EFF_BOSS
+      ) {
+        continue;
+      }
+      if ((flags & BELL_NODAL_FLAG_LANTERN) === 0 && effCode !== BELL_NODAL_EFF_FOCAL) {
+        continue;
+      }
+      const tx = originX + gx * tileSize;
+      const ty = originY + gy * tileSize;
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+        continue;
+      }
+      const cx = tx + halfTile;
+      const cy = ty + halfTile;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reach) ||
+        !Number.isFinite(cx + reach) ||
+        !Number.isFinite(cy - reach) ||
+        !Number.isFinite(cy + reach)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + reach <= 0 || cx - reach >= vpW || cy + reach <= 0 || cy - reach >= vpH)
+      ) {
+        continue;
+      }
+      if (
+        hasBellNodalCoord(SCRATCH_BELL_NODAL_EMITTERS, gx, gy) ||
+        hasBellNodalCoord(SCRATCH_BELL_NODAL_OVERFLOW, gx, gy)
+      ) {
+        continue;
+      }
+      const targetBuf =
+        SCRATCH_BELL_NODAL_EMITTERS.length < preAmbientFlatLen
+          ? SCRATCH_BELL_NODAL_EMITTERS
+          : SCRATCH_BELL_NODAL_OVERFLOW;
+      targetBuf.push(gx, gy, 0, hasBakedStaticSeal);
+    }
+
+    // 2. Tier 0 (focal): visible wall-mounted sconces projected onto first adjacent visible
+    //    walkable non-boss tile in South > East > West > North order (last-wins deduped on
+    //    public export so [visible sconce, hidden sconce] emits 0 ops).
+    if (
+      activeLanternCells !== undefined &&
+      activeLanternLen > 0 &&
+      (SCRATCH_BELL_NODAL_EMITTERS.length < preAmbientFlatLen ||
+        SCRATCH_BELL_NODAL_OVERFLOW.length < maxOverflowFlatLen)
+    ) {
+      const roughSconceMargin = reach + tileSize * 2.1;
+      const hasRoughSconceCull =
+        hasViewportBounds && Number.isFinite(roughSconceMargin) && roughSconceMargin > 0;
+
+      if (deduplicate) {
+        SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
+        SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+        for (let i = 0; i < activeLanternLen; i += 1) {
+          let sconce: DungeonRenderCell | undefined;
+          let sx = Number.NaN;
+          let sy = Number.NaN;
+          try {
+            const raw = activeLanternCells[i];
+            if (raw === undefined || raw === null || typeof raw !== 'object') {
+              continue;
+            }
+            sconce = raw;
+            sx = raw.x;
+            sy = raw.y;
+          } catch {
+            continue;
+          }
+          if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+            continue;
+          }
+          const sconceGx = Math.round(sx) + 0;
+          const sconceGy = Math.round(sy) + 0;
+          if (!Number.isSafeInteger(sconceGx) || !Number.isSafeInteger(sconceGy)) {
+            continue;
+          }
+          let isValidWallSconce = 0;
+          try {
+            if (
+              sconce.walkable === false &&
+              sconce.hasLantern === true &&
+              sconce.fog === 'visible' &&
+              sconce.marker !== 'boss' &&
+              sconce.framingMarker !== 'boss'
+            ) {
+              isValidWallSconce = 1;
+            }
+          } catch {
+            isValidWallSconce = 0;
+          }
+          const sconceKey = packCellCoord(sconceGx, sconceGy);
+          const existingSlot = SCRATCH_BELL_NODAL_DEDUP_INDEX.get(sconceKey);
+          if (existingSlot !== undefined) {
+            SCRATCH_BELL_NODAL_CLIP_CELLS[existingSlot] = sconceGx;
+            SCRATCH_BELL_NODAL_CLIP_CELLS[existingSlot + 1] = sconceGy;
+            SCRATCH_BELL_NODAL_CLIP_CELLS[existingSlot + 2] = isValidWallSconce;
+          } else {
+            const slotIdx = SCRATCH_BELL_NODAL_CLIP_CELLS.length;
+            SCRATCH_BELL_NODAL_DEDUP_INDEX.set(sconceKey, slotIdx);
+            SCRATCH_BELL_NODAL_CLIP_CELLS.push(sconceGx, sconceGy, isValidWallSconce);
+          }
+        }
+        SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+      }
+
+      const sconceLoopLimit = deduplicate ? SCRATCH_BELL_NODAL_CLIP_CELLS.length : activeLanternLen;
+      const sconceStep = deduplicate ? BELL_NODAL_SCONCE_STRIDE : 1;
+
+      for (let i = 0; i < sconceLoopLimit; i += sconceStep) {
+        if (
+          SCRATCH_BELL_NODAL_EMITTERS.length >= preAmbientFlatLen &&
+          SCRATCH_BELL_NODAL_OVERFLOW.length >= maxOverflowFlatLen
+        ) {
+          break;
+        }
+        let sconceGx = 0;
+        let sconceGy = 0;
+        if (deduplicate) {
+          const validFlag = SCRATCH_BELL_NODAL_CLIP_CELLS[i + 2];
+          const gxVal = SCRATCH_BELL_NODAL_CLIP_CELLS[i];
+          const gyVal = SCRATCH_BELL_NODAL_CLIP_CELLS[i + 1];
+          if (validFlag !== 1 || gxVal === undefined || gyVal === undefined) {
+            continue;
+          }
+          sconceGx = gxVal;
+          sconceGy = gyVal;
+        } else {
+          let sx = Number.NaN;
+          let sy = Number.NaN;
+          try {
+            const sconce = activeLanternCells[i];
+            if (
+              sconce === undefined ||
+              sconce === null ||
+              typeof sconce !== 'object' ||
+              sconce.walkable !== false ||
+              sconce.hasLantern !== true ||
+              sconce.fog !== 'visible' ||
+              sconce.marker === 'boss' ||
+              sconce.framingMarker === 'boss'
+            ) {
+              continue;
+            }
+            sx = sconce.x;
+            sy = sconce.y;
+          } catch {
+            continue;
+          }
+          if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+            continue;
+          }
+          sconceGx = Math.round(sx) + 0;
+          sconceGy = Math.round(sy) + 0;
+        }
+
+        if (
+          !Number.isSafeInteger(sconceGx) ||
+          !Number.isSafeInteger(sconceGy) ||
+          !Number.isSafeInteger(sconceGx + 1) ||
+          !Number.isSafeInteger(sconceGx - 1) ||
+          !Number.isSafeInteger(sconceGy + 1) ||
+          !Number.isSafeInteger(sconceGy - 1)
+        ) {
+          continue;
+        }
+        if (hasRoughSconceCull) {
+          const roughSx = originX + (sconceGx + 0.5) * tileSize;
+          const roughSy = originY + (sconceGy + 0.5) * tileSize;
+          if (
+            (Number.isFinite(roughSx) &&
+              (roughSx + roughSconceMargin <= 0 || roughSx - roughSconceMargin >= vpW)) ||
+            (Number.isFinite(roughSy) &&
+              (roughSy + roughSconceMargin <= 0 || roughSy - roughSconceMargin >= vpH))
+          ) {
+            continue;
+          }
+        }
+
+        const southY = sconceGy + 1;
+        const northY = sconceGy - 1;
+        const eastX = sconceGx + 1;
+        const westX = sconceGx - 1;
+        let hasTarget = false;
+        let targetGx = 0;
+        let targetGy = 0;
+        let targetHasBaked = 0;
+        let targetDir = 4; // 0=South, 1=East, 2=West, 3=North
+
+        for (let j = 0; j < cellsLen; j += BELL_NODAL_CELL_STRIDE) {
+          const candGx = SCRATCH_BELL_NODAL_CELLS[j];
+          const candGy = SCRATCH_BELL_NODAL_CELLS[j + 1];
+          const candFlags = SCRATCH_BELL_NODAL_CELLS[j + 2];
+          const candEffCode = SCRATCH_BELL_NODAL_CELLS[j + 3];
+          const candHasBaked = SCRATCH_BELL_NODAL_CELLS[j + 4];
+          if (
+            candGx === undefined ||
+            candGy === undefined ||
+            candFlags === undefined ||
+            candEffCode === undefined ||
+            candHasBaked === undefined ||
+            (candFlags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0 ||
+            candEffCode === BELL_NODAL_EFF_BOSS
+          ) {
+            continue;
+          }
+          if (candGx === sconceGx && candGy === southY) {
+            hasTarget = true;
+            targetGx = candGx;
+            targetGy = candGy;
+            targetHasBaked = candHasBaked;
+            targetDir = 0;
+            break;
+          }
+          if (targetDir > 1 && candGx === eastX && candGy === sconceGy) {
+            hasTarget = true;
+            targetGx = candGx;
+            targetGy = candGy;
+            targetHasBaked = candHasBaked;
+            targetDir = 1;
+          } else if (targetDir > 2 && candGx === westX && candGy === sconceGy) {
+            hasTarget = true;
+            targetGx = candGx;
+            targetGy = candGy;
+            targetHasBaked = candHasBaked;
+            targetDir = 2;
+          } else if (targetDir > 3 && candGx === sconceGx && candGy === northY) {
+            hasTarget = true;
+            targetGx = candGx;
+            targetGy = candGy;
+            targetHasBaked = candHasBaked;
+            targetDir = 3;
+          }
+        }
+
+        if (!hasTarget) {
+          continue;
+        }
+        const tx = originX + targetGx * tileSize;
+        const ty = originY + targetGy * tileSize;
+        if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+          continue;
+        }
+        const cx = tx + halfTile;
+        const cy = ty + halfTile;
+        if (
+          !Number.isFinite(cx) ||
+          !Number.isFinite(cy) ||
+          !Number.isFinite(cx - reach) ||
+          !Number.isFinite(cx + reach) ||
+          !Number.isFinite(cy - reach) ||
+          !Number.isFinite(cy + reach)
+        ) {
+          continue;
+        }
+        if (
+          hasViewportBounds &&
+          (cx + reach <= 0 || cx - reach >= vpW || cy + reach <= 0 || cy - reach >= vpH)
+        ) {
+          continue;
+        }
+        if (
+          hasBellNodalCoord(SCRATCH_BELL_NODAL_EMITTERS, targetGx, targetGy) ||
+          hasBellNodalCoord(SCRATCH_BELL_NODAL_OVERFLOW, targetGx, targetGy)
+        ) {
+          continue;
+        }
+        const targetBuf =
+          SCRATCH_BELL_NODAL_EMITTERS.length < preAmbientFlatLen
+            ? SCRATCH_BELL_NODAL_EMITTERS
+            : SCRATCH_BELL_NODAL_OVERFLOW;
+        targetBuf.push(targetGx, targetGy, 0, targetHasBaked);
+      }
+
+      if (deduplicate) {
+        SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
+      }
+    }
+
+    // 3. Tier 1 (player): player's visible walkable non-boss tile.
+    if (
+      hasValidPlayer &&
+      Number.isSafeInteger(pgx) &&
+      Number.isSafeInteger(pgy) &&
+      (SCRATCH_BELL_NODAL_EMITTERS.length < preAmbientFlatLen ||
+        SCRATCH_BELL_NODAL_OVERFLOW.length < maxOverflowFlatLen) &&
+      !hasBellNodalCoord(SCRATCH_BELL_NODAL_EMITTERS, pgx, pgy) &&
+      !hasBellNodalCoord(SCRATCH_BELL_NODAL_OVERFLOW, pgx, pgy)
+    ) {
+      for (let i = 0; i < cellsLen; i += BELL_NODAL_CELL_STRIDE) {
+        const gx = SCRATCH_BELL_NODAL_CELLS[i];
+        const gy = SCRATCH_BELL_NODAL_CELLS[i + 1];
+        const flags = SCRATCH_BELL_NODAL_CELLS[i + 2];
+        const effCode = SCRATCH_BELL_NODAL_CELLS[i + 3];
+        const hasBakedStaticSeal = SCRATCH_BELL_NODAL_CELLS[i + 4];
+        if (gx !== pgx || gy !== pgy) {
+          continue;
+        }
+        if (
+          flags !== undefined &&
+          effCode !== undefined &&
+          hasBakedStaticSeal !== undefined &&
+          (flags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) !== 0 &&
+          effCode !== BELL_NODAL_EFF_BOSS
+        ) {
+          const tx = originX + pgx * tileSize;
+          const ty = originY + pgy * tileSize;
+          const cx = tx + halfTile;
+          const cy = ty + halfTile;
+          const onScreen =
+            hasSafeFiniteTileRect(tx, ty, tileSize) &&
+            Number.isFinite(cx) &&
+            Number.isFinite(cy) &&
+            Number.isFinite(cx - reach) &&
+            Number.isFinite(cx + reach) &&
+            Number.isFinite(cy - reach) &&
+            Number.isFinite(cy + reach) &&
+            (!hasViewportBounds ||
+              (cx + reach > 0 && cx - reach < vpW && cy + reach > 0 && cy - reach < vpH));
+          if (onScreen) {
+            const targetBuf =
+              SCRATCH_BELL_NODAL_EMITTERS.length < preAmbientFlatLen
+                ? SCRATCH_BELL_NODAL_EMITTERS
+                : SCRATCH_BELL_NODAL_OVERFLOW;
+            targetBuf.push(pgx, pgy, 1, hasBakedStaticSeal);
+          }
+        }
+        break;
+      }
+    }
+
+    // 4. Tier 2 (ambient): unmarked visible walkable room & corridor anchors coupled to
+    //    resolveBellVertexTier major parity, claiming the >= 18 reserved ambient slots first.
+    for (
+      let i = 0;
+      i < cellsLen && SCRATCH_BELL_NODAL_EMITTERS.length < maxFlatLen;
+      i += BELL_NODAL_CELL_STRIDE
+    ) {
+      const gx = SCRATCH_BELL_NODAL_CELLS[i];
+      const gy = SCRATCH_BELL_NODAL_CELLS[i + 1];
+      const flags = SCRATCH_BELL_NODAL_CELLS[i + 2];
+      const effCode = SCRATCH_BELL_NODAL_CELLS[i + 3];
+      const hasBakedStaticSeal = SCRATCH_BELL_NODAL_CELLS[i + 4];
+      if (
+        gx === undefined ||
+        gy === undefined ||
+        flags === undefined ||
+        effCode === undefined ||
+        hasBakedStaticSeal === undefined ||
+        (flags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0 ||
+        (flags & BELL_NODAL_FLAG_LANTERN) !== 0 ||
+        effCode !== BELL_NODAL_EFF_NONE
+      ) {
+        continue;
+      }
+      if (!isBellNodalAmbientAnchor(gx, gy)) {
+        continue;
+      }
+      const tx = originX + gx * tileSize;
+      const ty = originY + gy * tileSize;
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+        continue;
+      }
+      const cx = tx + halfTile;
+      const cy = ty + halfTile;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reach) ||
+        !Number.isFinite(cx + reach) ||
+        !Number.isFinite(cy - reach) ||
+        !Number.isFinite(cy + reach)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + reach <= 0 || cx - reach >= vpW || cy + reach <= 0 || cy - reach >= vpH)
+      ) {
+        continue;
+      }
+      if (
+        hasBellNodalCoord(SCRATCH_BELL_NODAL_EMITTERS, gx, gy) ||
+        hasBellNodalCoord(SCRATCH_BELL_NODAL_OVERFLOW, gx, gy)
+      ) {
+        continue;
+      }
+      SCRATCH_BELL_NODAL_EMITTERS.push(gx, gy, 2, hasBakedStaticSeal);
+    }
+
+    // 5. Backfill stashed overflow focal/sconce/player entries up to MAX_BELL_NODAL_EMITTERS = 28
+    //    if fewer than 18 ambient anchors existed.
+    for (
+      let k = 0;
+      k < SCRATCH_BELL_NODAL_OVERFLOW.length && SCRATCH_BELL_NODAL_EMITTERS.length < maxFlatLen;
+      k += BELL_NODAL_EMITTER_STRIDE
+    ) {
+      const ogx = SCRATCH_BELL_NODAL_OVERFLOW[k];
+      const ogy = SCRATCH_BELL_NODAL_OVERFLOW[k + 1];
+      const oTier = SCRATCH_BELL_NODAL_OVERFLOW[k + 2];
+      const oHasBaked = SCRATCH_BELL_NODAL_OVERFLOW[k + 3];
+      if (
+        ogx === undefined ||
+        ogy === undefined ||
+        oTier === undefined ||
+        oHasBaked === undefined
+      ) {
+        continue;
+      }
+      if (hasBellNodalCoord(SCRATCH_BELL_NODAL_EMITTERS, ogx, ogy)) {
+        continue;
+      }
+      SCRATCH_BELL_NODAL_EMITTERS.push(ogx, ogy, oTier, oHasBaked);
+    }
+
+    const emitterLen = SCRATCH_BELL_NODAL_EMITTERS.length;
+    if (emitterLen === 0) {
+      return;
+    }
+
+    // 6. Precompute per-emitter center & calm 4.2s harmonic-breath Pass A / Pass B alphas,
+    //    tracking tight active union bbox before touching ctx.save()/ctx.clip().
+    let unionMinX = Number.POSITIVE_INFINITY;
+    let unionMaxX = Number.NEGATIVE_INFINITY;
+    let unionMinY = Number.POSITIVE_INFINITY;
+    let unionMaxY = Number.NEGATIVE_INFINITY;
+    let hasPassADraws = false;
+
+    for (let idx = 0; idx < emitterLen; idx += BELL_NODAL_EMITTER_STRIDE) {
+      const gx = SCRATCH_BELL_NODAL_EMITTERS[idx];
+      const gy = SCRATCH_BELL_NODAL_EMITTERS[idx + 1];
+      const tier = SCRATCH_BELL_NODAL_EMITTERS[idx + 2];
+      const hasBakedStaticSeal = SCRATCH_BELL_NODAL_EMITTERS[idx + 3];
+      if (
+        gx === undefined ||
+        gy === undefined ||
+        tier === undefined ||
+        hasBakedStaticSeal === undefined
+      ) {
+        continue;
+      }
+      const tx = originX + gx * tileSize;
+      const ty = originY + gy * tileSize;
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+        continue;
+      }
+      const cx = tx + halfTile;
+      const cy = ty + halfTile;
+      const ex0 = cx - reach;
+      const ex1 = cx + reach;
+      const ey0 = cy - reach;
+      const ey1 = cy + reach;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(ex0) ||
+        !Number.isFinite(ex1) ||
+        !Number.isFinite(ey0) ||
+        !Number.isFinite(ey1)
+      ) {
+        continue;
+      }
+      const seedFrac =
+        (hashGridSeed(PHASE_SEED_BELL_NODAL, PHASE_SEED_BELL_NODAL_STR, gx, gy) % 1000) / 1000;
+      const spatialPhase = (gx & 63) * 0.1875 + (gy & 63) * 0.125 + seedFrac * 0.25;
+      const phaseAngle = safeT * BELL_NODAL_TWO_PI_OVER_PERIOD + spatialPhase * (Math.PI * 2);
+      const breath = 0.48 + 0.52 * (0.5 + 0.5 * Math.sin(phaseAngle));
+      const tierPeakA =
+        tier === 0
+          ? BELL_NODAL_FOCAL_PEAK_A
+          : tier === 1
+            ? BELL_NODAL_PLAYER_PEAK_A
+            : BELL_NODAL_AMBIENT_PEAK_A;
+      const tierPeakB =
+        tier === 0
+          ? BELL_NODAL_FOCAL_PEAK_B
+          : tier === 1
+            ? BELL_NODAL_PLAYER_PEAK_B
+            : BELL_NODAL_AMBIENT_PEAK_B;
+      const alphaA = hasBakedStaticSeal === 1 ? 0 : tierPeakA * breath;
+      const alphaB = tierPeakB * breath;
+      if (!Number.isFinite(alphaA) || !Number.isFinite(alphaB) || alphaB <= 0) {
+        continue;
+      }
+      if (alphaA > 0) {
+        hasPassADraws = true;
+      }
+      if (ex0 < unionMinX) unionMinX = ex0;
+      if (ex1 > unionMaxX) unionMaxX = ex1;
+      if (ey0 < unionMinY) unionMinY = ey0;
+      if (ey1 > unionMaxY) unionMaxY = ey1;
+      SCRATCH_BELL_NODAL_DRAWS.push(cx, cy, alphaA, alphaB, hasBakedStaticSeal);
+    }
+
+    const drawLen = SCRATCH_BELL_NODAL_DRAWS.length;
+    if (
+      drawLen === 0 ||
+      !Number.isFinite(unionMinX) ||
+      !Number.isFinite(unionMaxX) ||
+      !Number.isFinite(unionMinY) ||
+      !Number.isFinite(unionMaxY)
+    ) {
+      return;
+    }
+
+    // 7. Strict FoW clip: bbox-filter snapshotted visible walkable tiles against viewport &
+    //    active emitters, then sort & horizontally run-merge via sortFlatClipCells4 + emitMergedFlatClipRects4.
+    let canClip = false;
+    try {
+      canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
+    } catch {
+      canClip = false;
+    }
+    if (canClip) {
+      SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
+      const singleDraw = drawLen === BELL_NODAL_DRAW_STRIDE;
+      for (let j = 0; j < cellsLen; j += BELL_NODAL_CELL_STRIDE) {
+        const gx = SCRATCH_BELL_NODAL_CELLS[j];
+        const gy = SCRATCH_BELL_NODAL_CELLS[j + 1];
+        const flags = SCRATCH_BELL_NODAL_CELLS[j + 2];
+        if (
+          gx === undefined ||
+          gy === undefined ||
+          flags === undefined ||
+          (flags & BELL_NODAL_FLAG_VISIBLE_WALKABLE) === 0
+        ) {
+          continue;
+        }
+        const rx = originX + gx * tileSize;
+        const ry = originY + gy * tileSize;
+        if (!hasSafeFiniteTileRect(rx, ry, tileSize)) {
+          continue;
+        }
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+          continue;
+        }
+        if (rxEnd <= unionMinX || rx >= unionMaxX || ryEnd <= unionMinY || ry >= unionMaxY) {
+          continue;
+        }
+        let hitsEmitter = singleDraw;
+        if (!hitsEmitter) {
+          for (let d = 0; d < drawLen; d += BELL_NODAL_DRAW_STRIDE) {
+            const ecx = SCRATCH_BELL_NODAL_DRAWS[d];
+            const ecy = SCRATCH_BELL_NODAL_DRAWS[d + 1];
+            if (ecx === undefined || ecy === undefined) {
+              continue;
+            }
+            if (
+              rxEnd > ecx - reach &&
+              rx < ecx + reach &&
+              ryEnd > ecy - reach &&
+              ry < ecy + reach
+            ) {
+              hitsEmitter = true;
+              break;
+            }
+          }
+        }
+        if (!hitsEmitter) {
+          continue;
+        }
+        SCRATCH_BELL_NODAL_CLIP_CELLS.push(gy, gx, rx, ry);
+      }
+      if (SCRATCH_BELL_NODAL_CLIP_CELLS.length === 0) {
+        return;
+      }
+      sortFlatClipCells4(SCRATCH_BELL_NODAL_CLIP_CELLS);
+    }
+
+    ctx.save();
+    try {
+      if (canClip) {
+        ctx.beginPath();
+        const emittedClipRects = emitMergedFlatClipRects4(
+          ctx,
+          SCRATCH_BELL_NODAL_CLIP_CELLS,
+          tileSize,
+        );
+        if (emittedClipRects === 0) {
+          return;
+        }
+        ctx.clip();
+      }
+
+      // Pass A (<= 1 fillStyle write; 0 writes when all emitters have baked static seals):
+      // subtractive deep amethyst chamfered octagonal nodal pool (#29004D).
+      if (hasPassADraws) {
+        ctx.fillStyle = BELL_NODAL_AMETHYST_POOL;
+        for (let d = 0; d < drawLen; d += BELL_NODAL_DRAW_STRIDE) {
+          const cx = SCRATCH_BELL_NODAL_DRAWS[d];
+          const cy = SCRATCH_BELL_NODAL_DRAWS[d + 1];
+          const alphaA = SCRATCH_BELL_NODAL_DRAWS[d + 2];
+          const hasBaked = SCRATCH_BELL_NODAL_DRAWS[d + 4];
+          if (
+            cx === undefined ||
+            cy === undefined ||
+            alphaA === undefined ||
+            alphaA <= 0 ||
+            hasBaked === 1
+          ) {
+            continue;
+          }
+          writeSafeGlobalAlpha(ctx, baseAlpha * alphaA);
+          ctx.beginPath();
+          ctx.moveTo(cx - halfExtentA + chamferA, cy - halfExtentA);
+          ctx.lineTo(cx + halfExtentA - chamferA, cy - halfExtentA);
+          ctx.lineTo(cx + halfExtentA, cy - halfExtentA + chamferA);
+          ctx.lineTo(cx + halfExtentA, cy + halfExtentA - chamferA);
+          ctx.lineTo(cx + halfExtentA - chamferA, cy + halfExtentA);
+          ctx.lineTo(cx - halfExtentA + chamferA, cy + halfExtentA);
+          ctx.lineTo(cx - halfExtentA, cy + halfExtentA - chamferA);
+          ctx.lineTo(cx - halfExtentA, cy - halfExtentA + chamferA);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // Pass B (<= 1 strokeStyle write): outer chamfered octagonal chime-violet bezel (#330060),
+      // plus (only when hasBakedStaticSeal === 0 && tileSize >= 24) 4 outer cardinal bridge notches
+      // (0.43..0.455 * ts), inner 4-vertex chime-lozenge diamond (0.21 * ts), and 4 inner cardinal
+      // tuning ticks (0.27..0.35 * ts) batched into the same stroke path.
+      safeSetLineDash(ctx, EMPTY_LINE_DASH);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.lineWidth = lineWidth;
+      ctx.strokeStyle = BELL_NODAL_CHIME_FILIGREE;
+      for (let d = 0; d < drawLen; d += BELL_NODAL_DRAW_STRIDE) {
+        const cx = SCRATCH_BELL_NODAL_DRAWS[d];
+        const cy = SCRATCH_BELL_NODAL_DRAWS[d + 1];
+        const alphaB = SCRATCH_BELL_NODAL_DRAWS[d + 3];
+        const hasBaked = SCRATCH_BELL_NODAL_DRAWS[d + 4];
+        if (cx === undefined || cy === undefined || alphaB === undefined || alphaB <= 0) {
+          continue;
+        }
+        writeSafeGlobalAlpha(ctx, baseAlpha * alphaB);
+        ctx.beginPath();
+        ctx.moveTo(cx - halfExtentB + chamferB, cy - halfExtentB);
+        ctx.lineTo(cx + halfExtentB - chamferB, cy - halfExtentB);
+        ctx.lineTo(cx + halfExtentB, cy - halfExtentB + chamferB);
+        ctx.lineTo(cx + halfExtentB, cy + halfExtentB - chamferB);
+        ctx.lineTo(cx + halfExtentB - chamferB, cy + halfExtentB);
+        ctx.lineTo(cx - halfExtentB + chamferB, cy + halfExtentB);
+        ctx.lineTo(cx - halfExtentB, cy + halfExtentB - chamferB);
+        ctx.lineTo(cx - halfExtentB, cy - halfExtentB + chamferB);
+        ctx.closePath();
+        if (drawFiligreeDetails && hasBaked === 0) {
+          ctx.moveTo(cx, cy - halfExtentB);
+          ctx.lineTo(cx, cy - notchOut);
+          ctx.moveTo(cx, cy + halfExtentB);
+          ctx.lineTo(cx, cy + notchOut);
+          ctx.moveTo(cx + halfExtentB, cy);
+          ctx.lineTo(cx + notchOut, cy);
+          ctx.moveTo(cx - halfExtentB, cy);
+          ctx.lineTo(cx - notchOut, cy);
+
+          ctx.moveTo(cx, cy - diamondR);
+          ctx.lineTo(cx + diamondR, cy);
+          ctx.lineTo(cx, cy + diamondR);
+          ctx.lineTo(cx - diamondR, cy);
+          ctx.closePath();
+
+          ctx.moveTo(cx, cy - tickIn);
+          ctx.lineTo(cx, cy - tickOut);
+          ctx.moveTo(cx, cy + tickIn);
+          ctx.lineTo(cx, cy + tickOut);
+          ctx.moveTo(cx + tickIn, cy);
+          ctx.lineTo(cx + tickOut, cy);
+          ctx.moveTo(cx - tickIn, cy);
+          ctx.lineTo(cx - tickOut, cy);
+        }
+        ctx.stroke();
+      }
+    } finally {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
+      ctx.restore();
+    }
+  } finally {
+    SCRATCH_BELL_NODAL_CELLS.length = 0;
+    SCRATCH_BELL_NODAL_DEDUP_INDEX.clear();
+    SCRATCH_BELL_NODAL_EMITTERS.length = 0;
+    SCRATCH_BELL_NODAL_OVERFLOW.length = 0;
+    SCRATCH_BELL_NODAL_DRAWS.length = 0;
+    SCRATCH_BELL_NODAL_CLIP_CELLS.length = 0;
+  }
+}
+
 function pushCellToRenderBuckets(
   cell: DungeonRenderCell,
   drawOriginX: number,
@@ -20568,6 +21657,27 @@ export function drawDungeonViewport(
       activeGridCells === null && activeCellLookup === null ? cells : null,
       hasValidPlayer ? Math.round(rawPlayerTileX) : undefined,
       hasValidPlayer ? Math.round(rawPlayerTileY) : undefined,
+    );
+  }
+
+  // Dynamic Pass 2a-bell (acoustic nodal pulse): 5F floor-hugging deep amethyst nodal pools &
+  // chime-violet octagonal bezels clipped strictly to visible walkable tiles, painted BEFORE
+  // Pass 2b animated exit/boss floor seals & sconces and Pass 2c expanding resonance arcs.
+  if (resolvedFloor === 5 && visibleWalkableCells.length > 0) {
+    drawBellGalleryNodalResonanceOverlayInternal(
+      ctx,
+      visibleWalkableCells,
+      originX,
+      originY,
+      tileSize,
+      theme,
+      t,
+      showResolvedPlayerLight ? rawPlayerTileX : undefined,
+      showResolvedPlayerLight ? rawPlayerTileY : undefined,
+      width,
+      height,
+      activeLanternCells,
+      false,
     );
   }
 
