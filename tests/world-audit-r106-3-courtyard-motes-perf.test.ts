@@ -664,7 +664,8 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
       }
     }
 
-    // 3d. clipRectCount === 0 early-out (disappearing walkable getter) skips save/clip/fills cleanly
+    // 3d. Single-read TOCTOU immunity on single cell + clipRectCount === 0 early-out (off-screen apron emitter
+    //     with zero on-screen walkable clip rects) skips save/clip/fills cleanly
     let reads = 0;
     const disappearingCell: DungeonRenderCell = {
       x: 2,
@@ -677,8 +678,25 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
       marker: 'sanctuary',
       hasLantern: true,
     };
+    const singleSnapRec = createPerfRecordingCtx();
+    drawCourtyardLanternMotesOverlay(singleSnapRec.ctx, [disappearingCell], 0, 0, tileSize, theme1, 0.72);
+    expect(reads).toBe(1);
+    expect(singleSnapRec.getSaveDepth()).toBe(0);
+
     const zeroClipRec = createPerfRecordingCtx();
-    drawCourtyardLanternMotesOverlay(zeroClipRec.ctx, [disappearingCell], 0, 0, tileSize, theme1, 0.72);
+    drawCourtyardLanternMotesOverlay(
+      zeroClipRec.ctx,
+      [makeCell(10, 2, { hasLantern: true })],
+      0,
+      0,
+      tileSize,
+      theme1,
+      0.72,
+      undefined,
+      undefined,
+      10 * tileSize,
+      480,
+    );
     expect(zeroClipRec.counts.save).toBe(0);
     expect(zeroClipRec.counts.clip).toBe(0);
     expect(zeroClipRec.fills).toHaveLength(0);
@@ -858,7 +876,8 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
         480,
       );
       // All three contiguous cells (1,2), (2,2), (3,2) should sort cleanly and merge into 1 rect [48, 96, 144, 48]
-      expect(readsNan).toBe(2);
+      // Standalone multi-cell dedup snapshots cell.x strictly ONCE into SCRATCH_COURTYARD_DEDUP_XY ([WORLD-AUD-35.4]).
+      expect(readsNan).toBe(1);
       expect(recNan.clips).toHaveLength(1);
       expect(recNan.clips[0]?.rects ?? []).toEqual([{ x: 48, y: 96, w: 144, h: 48 }]);
 
@@ -889,7 +908,7 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
         640,
         480,
       );
-      expect(readsShift).toBe(2);
+      expect(readsShift).toBe(1);
       expect(recShift.clips).toHaveLength(1);
       const shiftedKeys = expandRectsToTileKeys(recShift.clips[0]?.rects ?? [], 0, 0, ts);
       expect(shiftedKeys).toEqual(new Set(['3,4', '4,4']));
@@ -921,7 +940,7 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
         640,
         480,
       );
-      expect(readsShiftIn).toBe(2);
+      expect(readsShiftIn).toBe(1);
       expect(recShiftIn.clips).toHaveLength(1);
       expect(recShiftIn.clips[0]?.rects ?? []).toEqual([{ x: 96, y: 192, w: 144, h: 48 }]);
     }

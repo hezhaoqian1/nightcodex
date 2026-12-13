@@ -71,6 +71,9 @@ export interface HudController {
   setBattleEntranceSkipHint?(visible: boolean, isBoss?: boolean): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
+  canToggleBattlePopoverAfterEntranceSkip?(kind: 'pact' | 'target'): boolean;
+  toggleTargetPopover?(): boolean;
+  togglePactPopover?(): boolean;
   closeTargetPopover?(): void;
   dismissBattleActionPopovers?(): void;
   closeMixer?(): void;
@@ -7837,8 +7840,12 @@ export function mountHud(
       return;
     }
     const raf = globalThis.requestAnimationFrame;
-    if (typeof raf === 'function') {
-      let completedSync = false;
+    if (typeof raf !== 'function') {
+      pactPopGeomCacheValid = false;
+      return;
+    }
+    let completedSync = false;
+    try {
       const id = raf(() => {
         completedSync = true;
         pactPopGeomCacheRaf = null;
@@ -7847,6 +7854,9 @@ export function mountHud(
       if (!completedSync) {
         pactPopGeomCacheRaf = id;
       }
+    } catch {
+      pactPopGeomCacheRaf = null;
+      pactPopGeomCacheValid = false;
     }
   }
 
@@ -8921,7 +8931,7 @@ export function mountHud(
   // Relic Inspection & Popover Rendering (event-delegated, zero listener leaks)
   // =========================================================================
   const DOWNSIDE_NUM_RE =
-    /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|×\d+(?:\.\d+)?|\d+\/\d+|\d+(?:\.\d+)?[–~-]\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能))|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))/g;
+    /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:\/\d+|(?:\.\d+)?(?:%|(?:[–~-]\d+(?:\.\d+)?)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))))/g;
 
   function populateDownsideDesc(descEl: HTMLElement, text: string): void {
     DOWNSIDE_NUM_RE.lastIndex = 0;
@@ -13235,7 +13245,13 @@ export function mountHud(
     }
 
     if (isTargetInspectKey) {
-      if (mixerOpen || hasVisibleBlockingModal() || isOtherDialogOpen() || !canToggleTargetInspector()) {
+      if (
+        mixerOpen ||
+        hasVisibleBlockingModal() ||
+        isOtherDialogOpen() ||
+        handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+        !canToggleTargetInspector()
+      ) {
         return;
       }
       event.preventDefault();
@@ -14878,6 +14894,53 @@ export function mountHud(
     closeTargetPopover();
   }
 
+  function canToggleBattlePopoverAfterEntranceSkip(kind: 'pact' | 'target'): boolean {
+    if (
+      destroyed ||
+      mixerOpen ||
+      hasVisibleBlockingModal() ||
+      hasOtherVisibleDialog() ||
+      !lastIsBattlePhase ||
+      !lastBindingBaseVisible ||
+      currentInspectedBattle === null
+    ) {
+      return false;
+    }
+    return kind === 'pact'
+      ? currentInspectedBattle.binding !== null
+      : resolveCurrentTargetFoe(currentInspectedBattle) !== null;
+  }
+
+  function toggleTargetPopoverPublic(): boolean {
+    if (
+      destroyed ||
+      mixerOpen ||
+      hasVisibleBlockingModal() ||
+      hasOtherVisibleDialog() ||
+      handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+      !canToggleTargetInspector()
+    ) {
+      return false;
+    }
+    toggleTargetInspectorPinned();
+    return true;
+  }
+
+  function togglePactPopoverPublic(): boolean {
+    if (
+      destroyed ||
+      mixerOpen ||
+      hasVisibleBlockingModal() ||
+      hasOtherVisibleDialog() ||
+      handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+      !canShowPactPopover()
+    ) {
+      return false;
+    }
+    togglePactPopoverPinned();
+    return true;
+  }
+
   function dismissBattleActionPopovers(): void {
     if (destroyed) {
       return;
@@ -14898,6 +14961,9 @@ export function mountHud(
     setBattleEntranceSkipHint,
     cycleSkillInspect,
     clearSkillInspect,
+    canToggleBattlePopoverAfterEntranceSkip,
+    toggleTargetPopover: toggleTargetPopoverPublic,
+    togglePactPopover: togglePactPopoverPublic,
     closeTargetPopover: closeTargetPopoverPublic,
     dismissBattleActionPopovers,
     closeMixer,

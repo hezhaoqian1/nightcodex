@@ -179,22 +179,23 @@ export interface UiLayoutOverflowSample {
  *
  * `synergy_pill_clipped` (horizontal scroll via `overflow-x: auto` is intentional as long as
  * `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught separately by
- * `synergy_overflow_cue_missing`), `coach_relic_flush_contact` (sub-2px gap warning without
- * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`), and
- * `pact_popover_overflow_uncued` (`[R135-Play-1]` `.nc-pact-popover` >6px vertical overflow
- * without a visible scroll cue) are informational.
+ * `synergy_overflow_cue_missing`) and `coach_relic_flush_contact` (sub-2px gap warning without
+ * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`) are
+ * informational. `pact_popover_overflow_uncued` (`[R135-Play-1]` `.nc-pact-popover` >6px vertical
+ * overflow without a visible scroll cue) was promoted to a hard violation after `@mon-ui R69-B8O`
+ * (`ac07d0f6`) closed `[R135-Play-1]`.
  */
 export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
   switch (kind) {
     case 'synergy_pill_clipped':
     case 'coach_relic_flush_contact':
-    case 'pact_popover_overflow_uncued':
       return false;
     case 'whisper_overflow':
     case 'synergy_strip_overflow':
     case 'synergy_overflow_cue_missing':
     case 'relic_overflow_cue_missing':
     case 'target_popover_overflow_cue_missing':
+    case 'pact_popover_overflow_uncued':
     case 'coach_strip_overflow':
     case 'coach_relic_overlap':
     case 'pact_replace_affix_clipped':
@@ -2170,7 +2171,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const sel = modalCardSelectors[i];
       checkOverlaySurfaceOverflow('modal_card_overflow', sel, document.querySelector(sel));
     }
-    const readRenderedBoxHeight = (el) => {
+    const readRenderedBoxHeight = (el, allowZeroOpacity) => {
       if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) {
         return 0;
       }
@@ -2181,7 +2182,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (
             cs?.display === 'none' ||
             cs?.visibility === 'hidden' ||
-            (Number.isFinite(op) && op <= 0)
+            (!allowZeroOpacity && Number.isFinite(op) && op <= 0)
           ) {
             return 0;
           }
@@ -2211,14 +2212,16 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     let openBlockingModalSel = '';
     for (let i = 0; i < blockingModalSelectors.length; i += 1) {
       const sel = blockingModalSelectors[i];
-      if (readRenderedBoxHeight(document.querySelector(sel)) > 0) {
+      // [QA-R55-1] 8/10 blocking modals animate in via nc-panel-enter starting at opacity: 0
+      // while their backdrop is immediately opaque — ignore transient opacity: 0 on modal cards!
+      if (readRenderedBoxHeight(document.querySelector(sel), true) > 0) {
         openBlockingModalSel = sel;
         break;
       }
     }
     if (openBlockingModalSel.length > 0) {
       const modalWhisperEl = document.querySelector('.nc-whisper-bar');
-      const modalWhisperH = readRenderedBoxHeight(modalWhisperEl);
+      const modalWhisperH = readRenderedBoxHeight(modalWhisperEl, false);
       if (modalWhisperH > 0) {
         const modalWhisperText = String(modalWhisperEl?.textContent || '').trim();
         uiLayoutOverflows.push({

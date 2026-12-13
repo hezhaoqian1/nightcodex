@@ -107,7 +107,14 @@ function isOpaqueAt(
 }
 
 function isNonArrayObject(value: unknown): boolean {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function isValidGrid(
@@ -124,11 +131,124 @@ function isValidGrid(
     return false;
   }
   const total = width * height;
-  return (
-    total <= 0xffffffff &&
-    Array.isArray(tiles) &&
-    tiles.length === total
-  );
+  if (total > 0xffffffff) {
+    return false;
+  }
+  try {
+    return Array.isArray(tiles) && tiles.length === total;
+  } catch {
+    return false;
+  }
+}
+
+interface FloorVisibilitySnapshot {
+  readonly width: number;
+  readonly height: number;
+  readonly total: number;
+  readonly tiles: readonly TileKind[];
+  readonly playerPos: Point;
+  readonly visionRadius: number;
+}
+
+function snapshotValidGrid(
+  floor: DungeonFloor,
+): FloorVisibilitySnapshot | null {
+  if (floor === null || floor === undefined || typeof floor !== 'object') {
+    return null;
+  }
+  let width: number;
+  let height: number;
+  let tiles: readonly TileKind[];
+  let tilesLength: number;
+  let playerPos: Point;
+  let visionRadius: number;
+  try {
+    if (Array.isArray(floor)) {
+      return null;
+    }
+    width = floor.width;
+    height = floor.height;
+    tiles = floor.tiles;
+    if (!Array.isArray(tiles)) {
+      return null;
+    }
+    tilesLength = tiles.length;
+    playerPos = floor.playerPos;
+    visionRadius = floor.visionRadius;
+  } catch {
+    return null;
+  }
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  const total = width * height;
+  if (total > 0xffffffff || tilesLength !== total) {
+    return null;
+  }
+  return { width, height, total, tiles, playerPos, visionRadius };
+}
+
+function setOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
+function cloneFloorSafe(
+  floor: DungeonFloor,
+  explicitOverrides: Readonly<Record<string, unknown>>,
+  cachedValues: Readonly<Record<string, unknown>>,
+): DungeonFloor | null {
+  try {
+    const result: Record<string, unknown> = {};
+    const keys = Object.keys(floor);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key === undefined) {
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(explicitOverrides, key)) {
+        setOwnProperty(result, key, explicitOverrides[key]);
+      } else if (Object.prototype.hasOwnProperty.call(cachedValues, key)) {
+        setOwnProperty(result, key, cachedValues[key]);
+      } else {
+        setOwnProperty(
+          result,
+          key,
+          (floor as unknown as Record<string, unknown>)[key],
+        );
+      }
+    }
+    const overrideKeys = Object.keys(explicitOverrides);
+    for (let i = 0; i < overrideKeys.length; i++) {
+      const key = overrideKeys[i];
+      if (
+        key !== undefined &&
+        !Object.prototype.hasOwnProperty.call(result, key)
+      ) {
+        setOwnProperty(result, key, explicitOverrides[key]);
+      }
+    }
+    return result as unknown as DungeonFloor;
+  } catch {
+    return null;
+  }
 }
 
 function isValidOriginCoords(
@@ -161,8 +281,14 @@ function computeVisibleValidated(
     return visible;
   }
 
-  const rawX = origin.x;
-  const rawY = origin.y;
+  let rawX: number;
+  let rawY: number;
+  try {
+    rawX = origin.x;
+    rawY = origin.y;
+  } catch {
+    return visible;
+  }
   if (!isValidOriginCoords(rawX, rawY, width, height)) {
     return visible;
   }
@@ -282,37 +408,55 @@ export function computeVisible(
  * Never mutates the input `floor`.
  */
 export function updateFloorVisibility(floor: DungeonFloor): DungeonFloor {
-  if (!isNonArrayObject(floor)) {
+  const snapshot = snapshotValidGrid(floor);
+  if (snapshot === null) {
     return floor;
   }
 
-  const width = floor.width;
-  const height = floor.height;
-  const tiles = floor.tiles;
-  if (!isValidGrid(width, height, tiles)) {
-    return floor;
-  }
-
-  const total = width * height;
+  const { width, height, total, tiles, playerPos, visionRadius } = snapshot;
   const visible = computeVisibleValidated(
     width,
     height,
     tiles,
-    floor.playerPos,
-    floor.visionRadius,
+    playerPos,
+    visionRadius,
     total,
   );
-  const prevExplored = Array.isArray(floor.explored) ? floor.explored : null;
-  const prevExploredLen = prevExplored !== null ? prevExplored.length : 0;
+
+  let prevExplored: readonly boolean[] | null = null;
+  let prevExploredLen = 0;
+  try {
+    const rawExplored = floor.explored;
+    if (Array.isArray(rawExplored)) {
+      const len = rawExplored.length;
+      if (Number.isInteger(len) && len >= 0 && len <= 0xffffffff) {
+        prevExplored = rawExplored;
+        prevExploredLen = len;
+      }
+    }
+  } catch {
+    prevExplored = null;
+    prevExploredLen = 0;
+  }
+
   const explored = new Array<boolean>(total);
   for (let i = 0; i < total; i++) {
-    explored[i] =
-      (prevExplored !== null && i < prevExploredLen && prevExplored[i] === true) ||
-      visible[i] === true;
+    let wasExplored = false;
+    if (prevExplored !== null && i < prevExploredLen) {
+      try {
+        wasExplored = prevExplored[i] === true;
+      } catch {
+        wasExplored = false;
+      }
+    }
+    explored[i] = wasExplored || visible[i] === true;
   }
-  return {
-    ...floor,
-    visible,
-    explored,
-  };
+
+  return (
+    cloneFloorSafe(
+      floor,
+      { width, height, tiles, visible, explored },
+      { playerPos, visionRadius },
+    ) ?? floor
+  );
 }
