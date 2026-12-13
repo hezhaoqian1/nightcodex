@@ -1965,10 +1965,10 @@ describe('[WORLD-VIS-5F-ACOUSTIC-NODAL-PULSE] 5F「幽鸣钟廊」Pass 2a-bell A
     expect(focalCoords.filter(([x, y]) => bfKeys.has(`${x},${y}`)).length).toBe(22);
     expect(majorCoords.slice(0, 6).filter(([x, y]) => bfKeys.has(`${x},${y}`)).length).toBe(6);
 
-    // 3f. Strict FoW rounded horizontal run-merged clip rects (never bridges walls/explored/hidden)
+    // 3f. Strict FoW horizontal run-merged clip rects (never bridges walls/explored/hidden)
     const clipCells: readonly DungeonRenderCell[] = [
-      makeCell(1.04, 2.02, { hasLantern: true }), // rounds to (1,2)
-      makeCell(1.98, 2.01, { hasLantern: true }), // rounds to (2,2) -> merges with (1,2) into 2*ts!
+      makeCell(1, 2, { hasLantern: true }),
+      makeCell(2, 2, { hasLantern: true }), // contiguous -> merges with (1,2) into 2*ts!
       makeCell(3, 2, { walkable: false, fog: 'visible' }), // wall gap
       makeCell(4, 2, { hasLantern: true }),
       makeCell(5, 2, { walkable: true, fog: 'explored', hasLantern: true }), // explored excluded
@@ -1995,6 +1995,27 @@ describe('[WORLD-VIS-5F-ACOUSTIC-NODAL-PULSE] 5F「幽鸣钟廊」Pass 2a-bell A
       { x: 10 + 4 * ts, y: 20 + 2 * ts, w: 1 * ts, h: ts },
     ]);
     expect(expandRectsToTileKeys(clipRects, 10, 20, ts)).toEqual(new Set(['1,2', '2,2', '4,2']));
+
+    // Fractional cells preserve exact screen placement & aligned clip rects without rounding shift ([WORLD-AUD-36.1])
+    const fracRec = createRecorder();
+    drawBellGalleryNodalResonanceOverlay(
+      fracRec.ctx,
+      [makeCell(1.04, 2.02, { hasLantern: true }), makeCell(4, 2, { hasLantern: true })],
+      10,
+      20,
+      ts,
+      theme5,
+      0.5,
+      undefined,
+      undefined,
+      800,
+      600,
+    );
+    expect(fracRec.counts.clip).toBe(1);
+    const fracRects = fracRec.clips[0]?.rects ?? [];
+    expect(fracRects).toHaveLength(2);
+    expect(fracRects.some((r) => Math.abs(r.x - (10 + 1.04 * ts)) < 0.01 && Math.abs(r.y - (20 + 2.02 * ts)) < 0.01)).toBe(true);
+    expect(fracRects.some((r) => Math.abs(r.x - (10 + 4 * ts)) < 0.01 && Math.abs(r.y - (20 + 2 * ts)) < 0.01)).toBe(true);
   });
 
   it('4. guarantees exact geometry clearance & LOD across ts = 12, 16, 24, 32, 48, 64 (outer octagon inner > 0.401*ts pedestal, NE sconce clearance, strict tile bounds, <24px LOD gating)', () => {
