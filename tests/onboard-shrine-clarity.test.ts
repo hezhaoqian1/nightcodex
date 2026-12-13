@@ -63,7 +63,6 @@ class FakeElement {
   public id = '';
   public disabled = false;
   public type = '';
-  public title = '';
   public tabIndex = -1;
   public isContentEditable = false;
   public parentNode: FakeElement | null = null;
@@ -79,9 +78,20 @@ class FakeElement {
   public appendChildCount = 0;
   public attrWriteCount = 0;
   public styleWriteCount = 0;
+  public titleWriteCount = 0;
   private _className = '';
   private _hidden = false;
   private _text = '';
+  private _title = '';
+
+  public get title(): string {
+    return this._title;
+  }
+
+  public set title(v: string) {
+    this.titleWriteCount += 1;
+    this._title = String(v ?? '');
+  }
 
   public get className(): string {
     return this._className;
@@ -281,6 +291,7 @@ class FakeElement {
     this.appendChildCount = 0;
     this.attrWriteCount = 0;
     this.styleWriteCount = 0;
+    this.titleWriteCount = 0;
     for (const child of this.children) {
       child.resetWriteCounters();
     }
@@ -294,7 +305,8 @@ class FakeElement {
       this.classWriteCount +
       this.appendChildCount +
       this.attrWriteCount +
-      this.styleWriteCount;
+      this.styleWriteCount +
+      this.titleWriteCount;
     for (const child of this.children) {
       total += child.totalSubtreeWrites();
     }
@@ -1319,5 +1331,409 @@ describe('W7 CSS Governance & Static Guardrails', () => {
     expect(src).not.toMatch(/(?:backdrop-)?filter[^;\n]*blur\s*\(/i);
     expect(src).not.toMatch(/#(?:000|fff|000000|ffffff)\b/i);
     expect(src).not.toContain('★');
+  });
+});
+
+// =============================================================================
+// 4. W22: Hover Tooltips, ARIA Labels & Full Minimal-Mock-DOM Hardening
+// =============================================================================
+
+function assertCleanShrineTooltip(text: string, label: string): void {
+  expect(text.length, `${label} must be non-empty`).toBeGreaterThan(0);
+  expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
+  expect(text, `${label} contains modern slang`).not.toMatch(SLANG_RE);
+  expect(text, `${label} contains English stat abbrev`).not.toMatch(ENG_STAT_RE);
+  expect(text, `${label} contains false Option B HP claim`).not.toMatch(FALSE_OPTION_B_HP_RE);
+  expect(text, `${label} falsely implies offer stays open after skip`).not.toMatch(FALSE_DEFER_RE);
+  expect(text, `${label} contains Western star`).not.toContain('★');
+  expect(text, `${label} contains control chars`).not.toMatch(/[\u0000-\u001f\u007f]/);
+  expect(text, `${label} leaked undefined`).not.toContain('undefined');
+  expect(text, `${label} leaked NaN`).not.toContain('NaN');
+  expect(text, `${label} leaked Infinity`).not.toContain('Infinity');
+}
+
+describe('W22: Shrine Offer Modal Hover Tooltips, ARIA Labels & Minimal-Mock-DOM Hardening', () => {
+  it('sets card.title === card aria-label preserving exact ARIA summary and sets truthful mount-once skipBtn title & aria-label', () => {
+    activeDom = installFakeDom();
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+    });
+    try {
+      const skipBtn = activeDom.host.findByClass('nc-shrine-skip-btn')!;
+      expect(skipBtn).not.toBeNull();
+
+      // Mount-once skipBtn title & aria-label present immediately (before first update)
+      expect(skipBtn.title.length).toBeGreaterThan(15);
+      expect(skipBtn.getAttribute('aria-label')).toBe(skipBtn.title);
+      expect(skipBtn.title).toContain('[0]');
+      expect(skipBtn.title).toContain('[S]');
+      expect(skipBtn.title).toContain('[Esc]');
+      expect(skipBtn.title).toContain('跳过');
+      expect(skipBtn.title).toContain('关闭');
+      expect(skipBtn.title).toContain('不取用');
+      expect(skipBtn.title).toContain('不可重选');
+      assertCleanShrineTooltip(skipBtn.title, 'skipBtn.title');
+
+      const initialSkipTitle = skipBtn.title;
+
+      // Render 3 cards: plain, activating Tier-1 synergy, and 0->1 teaser synergy
+      const offer = makeOffer({
+        shrineId: 'w22_cards_tooltips',
+        source: 'shrine',
+        options: [
+          makeOption(1, {
+            name: '古铃\u0007',
+            category: 'combat',
+            upside: '首回合护盾 +4\n',
+            downside: '速度 -1\t',
+            synergyPreviews: [],
+          }),
+          makeOption(2, {
+            name: '蚀苔印',
+            category: 'dungeon',
+            upside: '过层回血 +10%',
+            downside: '敌意增长 +1',
+            synergyPreviews: [
+              makePreview({
+                tag: 'corrode',
+                tagLabel: '蚀刻共鸣',
+                currentCount: 1,
+                nextCount: 2,
+                threshold: 2,
+                willActivateTier: 1,
+                nextTier: 1,
+                chipLabel: '蚀刻共鸣 1→2 · 激活共鸣',
+                bonusSummary: '蚀甲回合 +1',
+              }),
+            ],
+          }),
+          makeOption(3, {
+            name: '续灯符',
+            category: 'pact',
+            upside: '结契率 +8%',
+            downside: '前排减伤 -5%',
+            synergyPreviews: [
+              makePreview({
+                tag: 'sustain',
+                tagLabel: '续灯共鸣',
+                currentCount: 0,
+                nextCount: 1,
+                threshold: 2,
+                willActivateTier: null,
+                nextTier: 0,
+                chipLabel: '续灯共鸣 0→1（差1共鸣）',
+                bonusSummary: '',
+                teaserBonusSummary: '过层休整 +8%',
+              }),
+            ],
+          }),
+        ],
+      });
+
+      modal.update(offer);
+      const cardsRow = activeDom.host.findByClass('nc-shrine-cards')!;
+      expect(cardsRow.children).toHaveLength(3);
+
+      const card0 = cardsRow.children[0]!;
+      const card1 = cardsRow.children[1]!;
+      const card2 = cardsRow.children[2]!;
+
+      // Exact ARIA summary preserved and mirrored to card.title
+      expect(card0.title).toBe(card0.getAttribute('aria-label'));
+      expect(card0.title).toBe('[1] 古铃 ，战斗遗物，增益：首回合护盾 +4 ，代价：速度 -1 ');
+      assertCleanShrineTooltip(card0.title, 'card0.title');
+
+      expect(card1.title).toBe(card1.getAttribute('aria-label'));
+      expect(card1.title).toBe(
+        '[2] 蚀苔印，行夜遗物，增益：过层回血 +10%，代价：敌意增长 +1，共鸣效果：蚀刻共鸣 1→2 · 激活共鸣（蚀甲回合 +1）',
+      );
+      assertCleanShrineTooltip(card1.title, 'card1.title');
+
+      expect(card2.title).toBe(card2.getAttribute('aria-label'));
+      expect(card2.title).toBe(
+        '[3] 续灯符，结契遗物，增益：结契率 +8%，代价：前排减伤 -5%，共鸣预告：续灯共鸣 0→1（差1共鸣）（2件：过层休整 +8%）',
+      );
+      assertCleanShrineTooltip(card2.title, 'card2.title');
+
+      // skipBtn stays mount-once across elite & boss offers without rewriting
+      modal.update(makeOffer({ shrineId: 'w22_boss', source: 'boss' }));
+      expect(skipBtn.title).toBe(initialSkipTitle);
+      expect(skipBtn.getAttribute('aria-label')).toBe(initialSkipTitle);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('keeps steady-frame identical update() and repeated update(null) at strictly 0 DOM writes (including title and setAttribute)', () => {
+    activeDom = installFakeDom();
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+    });
+    try {
+      const offer = makeOffer({
+        shrineId: 'w22_steady',
+        options: [
+          makeOption(1, {
+            synergyPreviews: [
+              makePreview({
+                willActivateTier: 1,
+                currentCount: 1,
+                nextCount: 2,
+                chipLabel: '回响共鸣 1→2 · 激活共鸣',
+                bonusSummary: '充能 +1',
+              }),
+            ],
+          }),
+          makeOption(2),
+        ],
+      });
+      modal.update(offer);
+
+      const backdrop = activeDom.host.findByClass('nc-shrine-backdrop')!;
+      const dialog = activeDom.host.findByClass('nc-shrine-modal')!;
+      const cardsRow = activeDom.host.findByClass('nc-shrine-cards')!;
+      const skipBtn = activeDom.host.findByClass('nc-shrine-skip-btn')!;
+      const card0 = cardsRow.children[0]!;
+      const card1 = cardsRow.children[1]!;
+
+      expect(card0.title.length).toBeGreaterThan(0);
+      expect(card1.title.length).toBeGreaterThan(0);
+      expect(skipBtn.title.length).toBeGreaterThan(0);
+
+      const spyDialogAttr = vi.spyOn(dialog, 'setAttribute');
+      const spySkipAttr = vi.spyOn(skipBtn, 'setAttribute');
+      const spyCard0Attr = vi.spyOn(card0, 'setAttribute');
+
+      backdrop.resetWriteCounters();
+      modal.update({
+        ...offer,
+        options: offer.options.map((o) => ({
+          ...o,
+          synergyPreviews: [...(o.synergyPreviews ?? [])],
+        })),
+      });
+      modal.update({
+        ...offer,
+        options: offer.options.map((o) => ({
+          ...o,
+          synergyPreviews: [...(o.synergyPreviews ?? [])],
+        })),
+      });
+      expect(backdrop.totalSubtreeWrites()).toBe(0);
+      expect(spyDialogAttr).not.toHaveBeenCalled();
+      expect(spySkipAttr).not.toHaveBeenCalled();
+      expect(spyCard0Attr).not.toHaveBeenCalled();
+
+      modal.update(null);
+      backdrop.resetWriteCounters();
+      modal.update(null);
+      modal.update(null);
+      expect(backdrop.totalSubtreeWrites()).toBe(0);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives full-tree bare minimal mock DOM (no setAttribute/removeAttribute/classList/replaceChildren/remove/style/blur & undefined global DOM constructors) across mount -> update -> update(null) -> destroy with host.children.length === 0', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'Node',
+      'Element',
+      'HTMLElement',
+      'HTMLButtonElement',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareListener {
+      readonly type: string;
+      readonly listener: () => void;
+    }
+
+    interface BareEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      title: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      parentNode: BareEl | null;
+      readonly children: BareEl[];
+      readonly listeners: BareListener[];
+      appendChild(child: BareEl): BareEl;
+      removeChild(child: BareEl): BareEl;
+      addEventListener(type: string, listener: () => void): void;
+      removeEventListener(type: string, listener: () => void): void;
+      click(): void;
+      findByClass(cls: string): BareEl | null;
+    }
+
+    const createBareEl = (tag: string): BareEl => {
+      const el: BareEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        title: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        parentNode: null,
+        children: [],
+        listeners: [],
+        appendChild(child: BareEl): BareEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareEl): BareEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener(type: string, listener: () => void): void {
+          el.listeners.push({ type, listener });
+        },
+        removeEventListener(type: string, listener: () => void): void {
+          const idx = el.listeners.findIndex((e) => e.type === type && e.listener === listener);
+          if (idx >= 0) el.listeners.splice(idx, 1);
+        },
+        click(): void {
+          for (const entry of [...el.listeners]) {
+            if (entry.type === 'click') entry.listener();
+          }
+        },
+        findByClass(cls: string): BareEl | null {
+          if (el.className.split(/\s+/).includes(cls)) return el;
+          for (const c of el.children) {
+            const found = c.findByClass(cls);
+            if (found) return found;
+          }
+          return null;
+        },
+      };
+      return el;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'Node', 'Element', 'HTMLElement', 'HTMLButtonElement'] as const) {
+        Object.defineProperty(globalThis, k, {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+      }
+
+      const picked: number[] = [];
+      let skipped = 0;
+      const modal = mountShrineOfferModal(host as unknown as HTMLElement, {
+        onPick: (index) => picked.push(index),
+        onSkip: () => {
+          skipped += 1;
+        },
+      });
+
+      const dialog = host.findByClass('nc-shrine-modal')!;
+      const cardsRow = host.findByClass('nc-shrine-cards')!;
+      const skipBtn = host.findByClass('nc-shrine-skip-btn')!;
+      expect(dialog).not.toBeNull();
+      expect(cardsRow).not.toBeNull();
+      expect(skipBtn.title).toContain('跳过');
+
+      // Frame 1: 3-card offer (non-compact)
+      expect(() => modal.update(makeOffer({ shrineId: 'bare_3cards' }))).not.toThrow();
+      expect(modal.isOpen()).toBe(true);
+      expect(cardsRow.children.length).toBe(3);
+      expect(dialog.className.split(/\s+/)).not.toContain('nc-shrine-modal--compact');
+      expect(cardsRow.children[0]!.title).toContain('[1]');
+
+      // Clicking card & skipBtn without .blur() must not throw
+      expect(() => cardsRow.children[1]!.click()).not.toThrow();
+      expect(() => skipBtn.click()).not.toThrow();
+      expect(picked).toEqual([1]);
+      expect(skipped).toBe(1);
+
+      // Frame 2: 2-card offer with activating synergy (triggers compact className fallback + child draining)
+      expect(() =>
+        modal.update(
+          makeOffer({
+            shrineId: 'bare_2cards',
+            source: 'elite',
+            options: [
+              makeOption(1, {
+                synergyPreviews: [
+                  makePreview({
+                    willActivateTier: 1,
+                    currentCount: 1,
+                    nextCount: 2,
+                    bonusSummary: '回响增幅',
+                  }),
+                ],
+              }),
+              makeOption(2),
+            ],
+          }),
+        ),
+      ).not.toThrow();
+      expect(cardsRow.children.length).toBe(2);
+      expect(dialog.className.split(/\s+/)).toContain('nc-shrine-modal--compact');
+      expect(cardsRow.children[0]!.title).toContain('共鸣效果');
+
+      // update(null) closes, drains cardsRow, clears compact class
+      expect(() => modal.update(null)).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(cardsRow.children.length).toBe(0);
+      expect(dialog.className.split(/\s+/)).not.toContain('nc-shrine-modal--compact');
+
+      // Re-open then destroy removes backdrop from host cleanly
+      expect(() => modal.update(makeOffer({ shrineId: 'bare_reopen' }))).not.toThrow();
+      expect(cardsRow.children.length).toBe(3);
+      expect(() => modal.destroy()).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(cardsRow.children.length).toBe(0);
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const key of GLOBAL_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    }
+  });
+
+  it('static guardrails: forbids .title.length and bare .blur(), and centralizes .setAttribute/.replaceChildren/.remove()/.classList', () => {
+    const src = readWorkspaceFile('src/ui/shrineOfferModal.ts');
+    expect(src).not.toContain('.title.length');
+    expect(src.match(/\.setAttribute\(/g) ?? []).toHaveLength(1);
+    expect(src.match(/\.removeAttribute\(/g) ?? []).toHaveLength(0);
+    expect(src.match(/\.replaceChildren\(/g) ?? []).toHaveLength(1);
+    expect(src.match(/\.remove\(\)/g) ?? []).toHaveLength(1);
+    expect(src.match(/\.classList\b/g) ?? []).toHaveLength(1);
+    expect(src).not.toMatch(/\.blur\(\)/);
+    expect(findForbiddenTerm(src)).toBeNull();
   });
 });
