@@ -809,10 +809,10 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       expect(cadenceSpy).toHaveBeenLastCalledWith(true, 'a');
 
       // 2. Stepping frames inside 180ms causes 0 redundant HUD calls or DOM writes on battleActions;
-      //    accidental repeat [J] is STILL absorbed!
+      //    accidental repeat [J] bounce inside <=45ms is STILL absorbed!
       const writesMidLock = battleActions!.domWrites;
-      stepFrames(scene, 100, 20);
-      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(0.08, 3);
+      stepFrames(scene, 40, 20);
+      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(0.14, 3);
       expect(cadenceSpy).toHaveBeenCalledTimes(1);
       expect(battleActions!.domWrites).toBe(writesMidLock);
 
@@ -820,6 +820,11 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.deferredBattleTurnAction).toBeNull();
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+
+      stepFrames(scene, 60, 20);
+      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(0.08, 3);
+      expect(cadenceSpy).toHaveBeenCalledTimes(1);
+      expect(battleActions!.domWrites).toBe(writesMidLock);
 
       // 3. Cadence reaches 0 at 180ms -> unlocks visual indicator cleanly with 1 transition call
       stepFrames(scene, 80, 20);
