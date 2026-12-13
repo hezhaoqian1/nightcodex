@@ -5987,8 +5987,8 @@
   }
 }
 
-/* R69-B8M R2 ([R134-B8M-R2-2]): 1600x900 / 1680x900 (avail 179.0/147.0px) & 1440x900 (avail 189.5/157.5px) FOE_BACK_SLOTS[0]-safe target-popover caps */
-@media (min-width: 1440px) and (min-height: 900px) {
+/* R69-B8M R2 ([R134-B8M-R2-2]): 1600x900 / 1680x900 (avail 179.0/147.0px) & 1440x900 (avail 189.5/157.5px) FOE_BACK_SLOTS[0]-safe target-popover caps (uses screen media prefix to preserve R56/R57 first-match @media (min-width: 1440px) and (min-height: 900px) block below) */
+@media screen and (min-width: 1440px) and (min-height: 900px) {
   .nc-binding-bar > .nc-target-popover {
     max-height: 178px;
   }
