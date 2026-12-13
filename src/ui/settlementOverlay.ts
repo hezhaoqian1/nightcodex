@@ -1148,7 +1148,6 @@ export function mountSettlementOverlay(
       return;
     }
 
-    openState = true;
     // Pure pre-write read: inspect sibling dialogs BEFORE any settlement DOM mutation or
     // backdrop.hidden toggle so defeat/victory mount never triggers Write -> Sync-Read FSL.
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
@@ -1299,17 +1298,18 @@ export function mountSettlementOverlay(
     }
     signature += `${SIG_GROUP}${boundSignature}`;
 
-    if (signature === lastRenderSignature) {
+    if (wasOpen && signature === lastRenderSignature) {
       if (backdrop.hidden) {
         backdrop.hidden = false;
       }
+      openState = true;
       return;
     }
-    lastRenderSignature = signature;
 
-    card.className = isVictory
-      ? 'nc-settlement-card nc-settlement-card--victory nc-panel-frame'
-      : 'nc-settlement-card nc-settlement-card--defeat nc-panel-frame';
+    try {
+      card.className = isVictory
+        ? 'nc-settlement-card nc-settlement-card--victory nc-panel-frame'
+        : 'nc-settlement-card nc-settlement-card--defeat nc-panel-frame';
 
     badge.className = isVictory
       ? 'nc-settlement-badge nc-settlement-badge--victory'
@@ -1673,9 +1673,31 @@ export function mountSettlementOverlay(
     setClass(codexBtn, 'nc-btn--amber', codexIsPromoted);
     setClass(codexBtn, 'nc-settlement-cta--secondary', !codexIsPromoted);
 
-    if (backdrop.hidden) {
-      backdrop.hidden = false;
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
+    } catch (err) {
+      openState = false;
+      lastRenderSignature = null;
+      lastBoundSignature = null;
+      unlockHighlightFiredForOpen = false;
+      try {
+        clearBoundList();
+      } catch {
+        // Ignore bound-list teardown errors during rollback.
+      }
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore throwing backdrop.hidden stub during rollback.
+      }
+      throw err;
     }
+
+    lastRenderSignature = signature;
+    openState = true;
 
     if (!wasOpen && openState && !higherOpenOnEnter) {
       if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
@@ -1737,16 +1759,22 @@ export function mountSettlementOverlay(
       const removeBackdrop = (backdrop as { readonly remove?: () => void }).remove;
       if (typeof removeBackdrop === 'function') {
         removeBackdrop.call(backdrop);
-      } else if (
-        backdrop.parentNode !== null &&
-        backdrop.parentNode !== undefined &&
-        typeof (backdrop.parentNode as { readonly removeChild?: (child: Node) => unknown })
-          .removeChild === 'function'
-      ) {
-        backdrop.parentNode.removeChild(backdrop);
       }
     } catch {
-      // Ignore throwing or missing backdrop removal on restricted DOM stubs.
+      // Ignore throwing backdrop.remove() and fall back to parentNode.removeChild().
+    }
+    try {
+      const parent = backdrop.parentNode;
+      if (
+        parent !== null &&
+        parent !== undefined &&
+        typeof (parent as { readonly removeChild?: (child: Node) => unknown }).removeChild ===
+          'function'
+      ) {
+        parent.removeChild(backdrop);
+      }
+    } catch {
+      // Ignore throwing or missing parentNode.removeChild on restricted DOM stubs.
     }
   }
 
