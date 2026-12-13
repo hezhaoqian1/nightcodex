@@ -352,7 +352,7 @@ function resolveBattleLogBadge(
     case 'bind_success':
       return { tag: '✦ 入谱', tone: 'pact' };
     case 'bind_fail_rage':
-      return { tag: '▲ 激怒', tone: 'pact' };
+      return { tag: '▲ 激怒', tone: 'phase' };
     case 'bind_attempt':
       return { tag: '◇ 结契', tone: 'pact' };
     case 'swap':
@@ -1802,6 +1802,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const header = createEl('div', 'nc-slot-header');
   const portraitWrap = createEl('div', 'nc-slot-portrait');
   const portraitCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(portraitCanvas);
   portraitWrap.appendChild(portraitCanvas);
   header.appendChild(portraitWrap);
 
@@ -1819,12 +1820,14 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
 
   const elTag = createEl('span', 'nc-emblem-tag');
   const elementCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(elementCanvas);
   const elementLabel = createEl('span');
   elTag.appendChild(elementCanvas);
   elTag.appendChild(elementLabel);
 
   const clanTag = createEl('span', 'nc-emblem-tag');
   const clanCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(clanCanvas);
   const clanLabel = createEl('span');
   clanTag.appendChild(clanCanvas);
   clanTag.appendChild(clanLabel);
@@ -1846,6 +1849,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const shieldWrap = createEl('span', 'nc-emblem-tag nc-shield-text');
   shieldWrap.hidden = true;
   const shieldCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(shieldCanvas);
   const shieldText = createEl('span');
   shieldWrap.appendChild(shieldCanvas);
   shieldWrap.appendChild(shieldText);
@@ -1873,12 +1877,14 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const weaknessBadge = createEl('span', 'nc-status-badge nc-num');
   weaknessBadge.hidden = true;
   const weaknessCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(weaknessCanvas);
   const weaknessText = createEl('span');
   weaknessBadge.appendChild(weaknessCanvas);
   weaknessBadge.appendChild(weaknessText);
 
   const chargeBadge = createEl('span', 'nc-status-badge nc-num');
   const chargeCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(chargeCanvas);
   const chargeText = createEl('span');
   chargeBadge.appendChild(chargeCanvas);
   chargeBadge.appendChild(chargeText);
@@ -5117,6 +5123,7 @@ export function mountHud(
 
   const factorWeakChip = createEl('span', 'nc-factor-chip nc-factor-chip--pos nc-num');
   const factorWeakCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(factorWeakCanvas);
   const factorWeakText = createEl('span');
   factorWeakChip.appendChild(factorWeakCanvas);
   factorWeakChip.appendChild(factorWeakText);
@@ -5127,6 +5134,7 @@ export function mountHud(
 
   const factorHostChip = createEl('span', 'nc-factor-chip nc-factor-chip--neg nc-num');
   const factorHostCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(factorHostCanvas);
   const factorHostText = createEl('span');
   factorHostChip.appendChild(factorHostCanvas);
   factorHostChip.appendChild(factorHostText);
@@ -5274,10 +5282,10 @@ export function mountHud(
   targetPopover.appendChild(targetPopHead);
   targetPopover.appendChild(targetPopStats);
   targetPopover.appendChild(targetPopIntent);
+  targetPopover.appendChild(targetPopBoss);
   targetPopover.appendChild(targetPopStatuses);
   targetPopover.appendChild(targetPopClan);
   targetPopover.appendChild(targetPopAffixes);
-  targetPopover.appendChild(targetPopBoss);
 
   // On-demand Collapsible Battle Combat Log Drawer (collapsed by default, responsive via styles.css)
   const battleLogDrawer = createEl('div', 'nc-battle-log-drawer nc-panel-frame');
@@ -5849,13 +5857,15 @@ export function mountHud(
           typeof bossStage.phaseTitle === 'string' && bossStage.phaseTitle.trim().length > 0
             ? ` · ${bossStage.phaseTitle.trim()}`
             : '';
-        bossChildren.push(
-          createEl(
-            'div',
-            'nc-target-pop-boss-phase',
-            `✦ 镇守阶段 P${safePhase}/${safeMaxPhases}${phaseTitle}`,
-          ),
+        const bossPhaseEl = createEl(
+          'div',
+          'nc-target-pop-boss-phase',
+          `✦ 镇守阶段 · 第 ${safePhase}/${safeMaxPhases} 阶${phaseTitle}`,
         );
+        bossPhaseEl.appendChild(
+          createEl('span', 'nc-sr-only', ` P${safePhase}/${safeMaxPhases}`),
+        );
+        bossChildren.push(bossPhaseEl);
 
         if (
           safePhase < safeMaxPhases &&
@@ -6518,7 +6528,10 @@ export function mountHud(
       typeof binding.bondConditionLabel === 'string' ? binding.bondConditionLabel.trim() : '';
     const rawCondProgress =
       typeof binding.bondConditionProgress === 'string' ? binding.bondConditionProgress.trim() : '';
-    const progressSuffix = rawCondProgress.length > 0 ? `（${rawCondProgress}）` : '';
+    const progressSuffix =
+      rawCondProgress.length > 0 && !hasEmbeddedBondProgress(rawCondLabel, rawCondProgress)
+        ? `（${rawCondProgress}）`
+        : '';
 
     let statusText: string;
     let statusLocked = false;
@@ -11322,6 +11335,22 @@ export function mountHud(
       premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
     }
 
+    const hasExploreBlockingModal =
+      vm.shrineOffer != null ||
+      vm.sanctuaryPrompt != null ||
+      vm.pendingVault != null ||
+      vm.altarOffer != null ||
+      vm.eliteTrialOffer != null;
+    const otherDialogVisibleForMixer =
+      mixerOpen &&
+      !hasExploreBlockingModal &&
+      vm.settlement == null &&
+      vm.phase !== 'victory' &&
+      vm.phase !== 'gameover' &&
+      vm.phase !== 'base_camp'
+        ? hasOtherVisibleDialog()
+        : false;
+
     const safeFloor = safeInt(vm.dungeon.floor, 1);
     const safeMaxFloor = safeInt(vm.dungeon.maxFloor, 1);
     const safeTurn = safeInt(vm.dungeon.turn, 0);
@@ -11447,13 +11476,6 @@ export function mountHud(
       muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
     }
 
-    const hasExploreBlockingModal =
-      vm.shrineOffer != null ||
-      vm.sanctuaryPrompt != null ||
-      vm.pendingVault != null ||
-      vm.altarOffer != null ||
-      vm.eliteTrialOffer != null;
-
     if (
       mixerOpen &&
       (hasExploreBlockingModal ||
@@ -11461,7 +11483,7 @@ export function mountHud(
         vm.phase === 'victory' ||
         vm.phase === 'gameover' ||
         vm.phase === 'base_camp' ||
-        hasOtherVisibleDialog())
+        otherDialogVisibleForMixer)
     ) {
       setMixerOpen(false);
     }
