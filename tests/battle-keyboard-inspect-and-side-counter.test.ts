@@ -917,10 +917,12 @@ describe('Track I Part 2 — ExploreScene [I] keyboard skill preview & lifecycle
       scene.onKeyDown(makeKeyEvent('KeyI', { metaKey: true }));
       expect(popover.hidden).toBe(true);
 
-      // Editable input target blocked
+      // Editable input target blocked (must be connected in DOM per [R120-2])
       const inputEl = new TrackedElement('input');
+      host.appendChild(inputEl);
       scene.onKeyDown(makeKeyEvent('KeyI', { target: inputEl }));
       expect(popover.hidden).toBe(true);
+      inputEl.remove();
 
       // Active battle entrance ([R102-Play-1]): pressing unrelated [I] neither skips locked entrance nor opens popover;
       // explicit [Space] skips entrance cleanly, and the subsequent [I] opens slot 0 popover!

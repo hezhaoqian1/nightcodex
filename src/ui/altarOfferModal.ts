@@ -264,6 +264,46 @@ function safeInt(value: number, min = 0): number {
   return Math.max(min, Math.round(value));
 }
 
+function computeTotalDesiredLoss(
+  previews: readonly AltarOfferMemberCostPreview[],
+  safePct: number,
+): number {
+  let total = 0;
+  for (let i = 0; i < previews.length; i += 1) {
+    const member = previews[i];
+    if (!member || typeof member !== 'object') {
+      continue;
+    }
+    const curHp = safeInt(member.currentHp, 0);
+    if (curHp <= 0) {
+      continue;
+    }
+    const maxHp = safeInt(member.maxHp, 1);
+    total += Math.max(1, Math.floor((maxHp * safePct) / 100));
+  }
+  return total;
+}
+
+function isHpShortfallBlocked(
+  offer: AltarOfferModalView,
+  blockedReason: string,
+  totalDesiredLoss: number,
+  safeTotalSacrificed: number,
+): boolean {
+  if (blockedReason.length === 0) {
+    return false;
+  }
+  return (
+    offer.anyClampedToOneHp ||
+    (totalDesiredLoss > 0 && safeTotalSacrificed < totalDesiredLoss) ||
+    safeTotalSacrificed <= 0 ||
+    blockedReason.includes('气血') ||
+    blockedReason.includes('血祭') ||
+    blockedReason.includes('1 血') ||
+    blockedReason.includes('1血')
+  );
+}
+
 /**
  * Resolves the vitality-pact heal total for the net-HP preview line.
  *
@@ -1301,12 +1341,31 @@ export function mountAltarOfferModal(
     const safePct = safeInt(offer.hpCostPct, 0);
     const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
 
+    const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+    const totalDesiredLoss = isBlocked ? computeTotalDesiredLoss(previews, safePct) : 0;
+    const isHpBlocked =
+      isBlocked &&
+      isHpShortfallBlocked(offer, blockedReason, totalDesiredLoss, safeTotalSacrificed);
+
     const downsideBox = createEl('div', 'nc-altar-downside');
     downsideBox.appendChild(
       createEl('span', 'nc-altar-section-label nc-altar-section-label--downside', '▼ 血祭代价'),
     );
-    const clampSuffix = offer.anyClampedToOneHp ? '；已有夜兽触发 1 气血保底。' : '。';
-    const costSummaryText = `全队存活 ${safeLiving} 兽各献最大气血 ${safePct}%（共损 ${safeTotalSacrificed} 气血，保底留 1 气血不致死）${clampSuffix}`;
+    let costSummaryText: string;
+    if (!isBlocked) {
+      const clampSuffix = offer.anyClampedToOneHp ? '；已有夜兽触发 1 气血保底。' : '。';
+      costSummaryText = `全队存活 ${safeLiving} 兽各献最大气血 ${safePct}%（共损 ${safeTotalSacrificed} 气血，保底留 1 气血不致死）${clampSuffix}`;
+    } else if (isHpBlocked) {
+      costSummaryText =
+        totalDesiredLoss > 0
+          ? `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（全额需 ${totalDesiredLoss} 气血，留 1 气血底线后仅可献 ${safeTotalSacrificed}，不足全额血祭）。`
+          : `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（留 1 气血底线后仅可献 ${safeTotalSacrificed} 气血，不足全额血祭）。`;
+    } else {
+      costSummaryText =
+        totalDesiredLoss > 0
+          ? `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（全额需 ${totalDesiredLoss} 气血；当前无需献血立契）。`
+          : `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（当前无法献血立契）。`;
+    }
     const costSummaryEl = createEl('p', 'nc-altar-cost-summary');
     const altarCostTokenRe = /(最大气血\s*\d+%|共损\s*\d+\s*气血|\d+\s*气血)/g;
     let costLastIdx = 0;
@@ -1329,7 +1388,6 @@ export function mountAltarOfferModal(
     }
     downsideBox.appendChild(costSummaryEl);
 
-    const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
     const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
     const hasVitalityHeal =
       resolvedVitalityHeal !== null && resolvedVitalityHeal > 0 && safeLiving > 0;
@@ -1346,10 +1404,23 @@ export function mountAltarOfferModal(
         const loss = safeInt(member.hpLoss, 0);
         const afterHp = safeInt(member.hpAfter, 0);
         const desiredLoss = Math.max(1, Math.floor((maxHp * safePct) / 100));
-        const clampTag =
-          afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp) ? '(保底)' : '';
+        const isClamped = afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp);
+        const shortfall = Math.max(0, desiredLoss - loss);
+        const clampTag = !isClamped
+          ? ''
+          : isBlocked
+            ? shortfall > 0
+              ? `(缺${shortfall})`
+              : '(不足)'
+            : '(保底)';
         stripEntries.push({ name: member.name, hpDelta: `${curHp}→${afterHp}${clampTag}` });
-        tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
+        const lossNote =
+          isBlocked && isClamped
+            ? shortfall > 0
+              ? `（可献 -${loss}，缺 ${shortfall}）`
+              : `（可献 -${loss}，不足）`
+            : `（-${loss}）`;
+        tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}${lossNote}`);
       }
       if (stripEntries.length > 0) {
         const stripPrefix = hasVitalityHeal ? '血祭先损：' : '血祭后：';
@@ -1569,8 +1640,9 @@ export function mountAltarOfferModal(
       }
     }
 
-    const nextOfferBlocked =
-      typeof offer.offerBlockedReason === 'string' && offer.offerBlockedReason.trim().length > 0;
+    const blockedReason =
+      typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '';
+    const nextOfferBlocked = blockedReason.length > 0;
 
     if (wasOpen && signature === lastRenderSignature) {
       currentOfferBlocked = nextOfferBlocked;
@@ -1603,14 +1675,33 @@ export function mountAltarOfferModal(
     const safePct = safeInt(offer.hpCostPct, 0);
     const safeLiving = safeInt(offer.livingCount, 0);
     const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
-    const clampMeta = offer.anyClampedToOneHp ? ' · 含保底留 1 血' : '';
+    const headerPreviews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+    const headerDesiredLoss = nextOfferBlocked
+      ? computeTotalDesiredLoss(headerPreviews, safePct)
+      : 0;
+    const headerHpBlocked =
+      nextOfferBlocked &&
+      isHpShortfallBlocked(offer, blockedReason, headerDesiredLoss, safeTotalSacrificed);
+    let nextMetaText: string;
+    if (!nextOfferBlocked) {
+      const clampMeta = offer.anyClampedToOneHp ? ' · 含保底留 1 血' : '';
+      nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
+    } else if (headerHpBlocked) {
+      const sacrificeMeta =
+        headerDesiredLoss > 0
+          ? `需 ${headerDesiredLoss} / 可献 ${safeTotalSacrificed} 气血`
+          : `可献 ${safeTotalSacrificed} 气血`;
+      nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · ${sacrificeMeta} · 气血不足全额血祭`;
+    } else {
+      nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血 · 当前无需立契`;
+    }
 
     const nextCleanups: Array<() => void> = [];
     let offerBtn: HTMLButtonElement;
     let leaveCardBtn: HTMLButtonElement;
     try {
       titleEl.textContent = `第 ${safeFloor} 层 · 血契古坛（${kindMeta.title}）`;
-      metaEl.textContent = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
+      metaEl.textContent = nextMetaText;
 
       offerBtn = buildOfferCard(offer, kindMeta, nextCleanups);
       leaveCardBtn = buildLeaveCard(nextCleanups);

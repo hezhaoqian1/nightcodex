@@ -1695,7 +1695,7 @@ export function mountCodexModal(
 
   const DETAIL_RESTING_BOTTOM_PAD_PX = 12;
   const DETAIL_ACTIVE_CUE_HEIGHT_PX = 34;
-  const DETAIL_ACTIVE_VEIL_HEIGHT_PX = 40;
+  const DETAIL_ACTIVE_VEIL_HEIGHT_PX = 52;
   const DETAIL_ACTIVE_BOTTOM_PAD_PX = 48;
   const DETAIL_ACTIVE_PAD_DELTA_PX = DETAIL_ACTIVE_BOTTOM_PAD_PX - DETAIL_RESTING_BOTTOM_PAD_PX;
 
@@ -2220,7 +2220,7 @@ export function mountCodexModal(
         ? entry.skills.filter((sk): sk is NonNullable<CodexEntryView['skills']>[number] => sk != null)
         : [];
     if (validSkills.length > 0) {
-      const skillsSection = createEl('section', 'nc-detail-section');
+      const skillsSection = createEl('section', 'nc-detail-section nc-detail-section--skills');
       skillsSection.appendChild(createEl('h4', 'nc-detail-section-title', '固有技能'));
       const skillList = createEl('div', 'nc-codex-skill-list');
       for (const sk of validSkills) {
@@ -2263,7 +2263,7 @@ export function mountCodexModal(
     }
 
     // Lore section (clean flavor text without duplicating surfaced playstyle/weakness notes)
-    const loreSection = createEl('section', 'nc-detail-section');
+    const loreSection = createEl('section', 'nc-detail-section nc-detail-section--lore');
     loreSection.appendChild(createEl('h4', 'nc-detail-section-title', '兽谱纪要'));
     const loreText = createEl(
       'p',

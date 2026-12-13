@@ -141,21 +141,24 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     title: '残碑回廊',
     englishTitle: 'Broken Stele Cloister',
     motif: 'stele_slab',
+    // Ancient moss-celadon weathered lichen limestone (古苔青碑石 + 幽微月华):
+    // H ≈ 83°–107° stone ramp paired with cool silver-sage moonlit trim/rim,
+    // occupying the color-wheel arc between 3F umber (~26°) and 4F abyss-teal (~171°).
     palette: Object.freeze({
-      abyssBg: '#060709',
-      abyssGlint: '#2A2C30',
-      floorBase: '#111112',
-      floorWash: '#1B1D20',
-      wallFace: '#212427',
-      wallCap: '#393B3F',
-      wallShadowInk: '#0B0C0E',
+      abyssBg: '#040603',
+      abyssGlint: '#242F21',
+      floorBase: '#0C130A',
+      floorWash: '#151F12',
+      wallFace: '#1C2618',
+      wallCap: '#343E24',
+      wallShadowInk: '#090F07',
       wallTrimSubtle: '#4A4F56',
-      wallTrimStrong: '#858E99',
-      wallRimColor: '#BCC3CA',
+      wallTrimStrong: '#80937E',
+      wallRimColor: '#B8C6B6',
       accentDark: '#2C423B',
       accentMid: '#587A6D',
       accentBright: '#8CB5A4',
-      crackInk: '#0A0B0C',
+      crackInk: '#060A05',
       lanternCorePrimary: PALETTE.amberPrimary,
       lanternCoreBright: PALETTE.amberBright,
       lanternCoreMuted: PALETTE.amberMuted,
@@ -253,10 +256,10 @@ const THEMED_MINIMAP_CELL_COLORS: Readonly<
   >
 > = Object.freeze({
   2: Object.freeze({
-    floorExplored: '#1B1E22',
-    floorVisible: '#25292E',
-    wallExplored: '#393D43',
-    wallVisible: '#4A4E56',
+    floorExplored: '#182115',
+    floorVisible: '#222D1D',
+    wallExplored: '#35432E',
+    wallVisible: '#415338',
   }),
   3: Object.freeze({
     floorExplored: '#281D13',
@@ -6880,6 +6883,22 @@ export function drawThemedFloorSurface(
   ) {
     return;
   }
+  const scale = size / TILE_METRICS.size;
+  if (
+    !Number.isFinite(x * 2) ||
+    !Number.isFinite(y * 2) ||
+    !Number.isFinite(size * 2) ||
+    !Number.isFinite(x + size) ||
+    !Number.isFinite(y + size) ||
+    !Number.isFinite(x - size) ||
+    !Number.isFinite(y - size) ||
+    !Number.isFinite((x + size) * 2) ||
+    !Number.isFinite((y + size) * 2) ||
+    !Number.isFinite(scale) ||
+    !Number.isFinite(scale * 2)
+  ) {
+    return;
+  }
   switch (theme.motif) {
     case 'stele_slab':
       drawSteleCloisterFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
@@ -7432,7 +7451,22 @@ export function drawThemedWallCapRelief(
     !Number.isFinite(scale) ||
     size <= 0 ||
     capH <= 0 ||
-    scale <= 0
+    scale <= 0 ||
+    !Number.isFinite(x * 2) ||
+    !Number.isFinite(y * 2) ||
+    !Number.isFinite(size * 2) ||
+    !Number.isFinite(capH * 2) ||
+    !Number.isFinite(scale * 2) ||
+    !Number.isFinite(x + size) ||
+    !Number.isFinite(y + capH) ||
+    !Number.isFinite(x - size) ||
+    !Number.isFinite(y - capH) ||
+    !Number.isFinite((x + size) * 2) ||
+    !Number.isFinite((y + capH) * 2) ||
+    !Number.isFinite(x + size + scale) ||
+    !Number.isFinite(y + capH + scale) ||
+    !Number.isFinite(x - size - scale) ||
+    !Number.isFinite(y - capH - scale)
   ) {
     return;
   }
