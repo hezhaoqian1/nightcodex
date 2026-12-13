@@ -883,7 +883,7 @@ describe('[R134-Play-1][P1] Pure-UI modals (codex, chronicle, pact_replace) hide
           {
             type: 'sanctuary_resolved',
             sanctuaryId: 'sanc_r134',
-            choice: 'rest',
+            choice: 'kindle',
             hostilityDelta: -8,
           },
         ],
