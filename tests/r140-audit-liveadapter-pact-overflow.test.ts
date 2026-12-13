@@ -411,10 +411,14 @@ describe('[AUD-10Z-3] liveAdapter pact & hostility float64 overflow guards', () 
   });
 
   describe('4. Single-read TOCTOU flipping-getter guards on floorHostility / hostility / weakness', () => {
-    function buildToctouFixture(): { readonly base: RunState; readonly baseFoe1: CreatureInstance } {
+    function buildToctouFixture(): {
+      readonly base: RunState;
+      readonly baseFoe1: CreatureInstance;
+      readonly controlState: RunState;
+    } {
       const base = buildTwoFoeBattleState();
       // Pick a species with no bondCondition, non-party clan ('seal'), and low basePactBp so chancePct < 55
-      // and computePactSetupHint executes past its hostility/weakness reads inside projectBattle.
+      // and computePactSetupHint executes skill simulations + hostility/weakness reads inside projectBattle.
       const cleanSpecies =
         CONTENT_PACK.species.find(
           (s) =>
@@ -426,23 +430,48 @@ describe('[AUD-10Z-3] liveAdapter pact & hostility float64 overflow guards', () 
           (s) => s.bondCondition === undefined || s.bondCondition.kind === 'none',
         ) ??
         CONTENT_PACK.species[0]!;
+      const foe1SkillId = cleanSpecies.skillIds[0] ?? 'basic_strike';
       const baseFoe1: CreatureInstance = {
         ...base.battle!.enemies[1]!,
         speciesId: cleanSpecies.id,
         clan: 'seal',
         element: cleanSpecies.element,
+        hp: 120,
+        maxHp: 120,
         weakness: 2,
         hostility: 20,
       };
-      return { base, baseFoe1 };
+      const foe1Intent = {
+        actorUid: baseFoe1.uid,
+        skillId: foe1SkillId,
+        targetRow: 'front' as const,
+        targetSide: 'player' as const,
+        estimatedDamage: 8,
+      };
+      const baseWithIntent: RunState = {
+        ...base,
+        floorHostility: 10,
+        codex: { ...base.codex, entries: {} },
+        battle: {
+          ...base.battle!,
+          enemies: [base.battle!.enemies[0]!, baseFoe1],
+          enemyIntents: [...(base.battle!.enemyIntents ?? []), foe1Intent],
+        },
+      };
+      return { base: baseWithIntent, baseFoe1, controlState: baseWithIntent };
     }
 
-    it('4a. projectBattle (incl. computePactSetupHint) single-reads state.floorHostility on a flipping getter', () => {
-      const { base, baseFoe1 } = buildToctouFixture();
+    it('4a. projectBattle (incl. computePactSetupHint) single-reads state.floorHostility on a flipping getter and matches control pactSetupHint', () => {
+      const { base, baseFoe1, controlState } = buildToctouFixture();
+      const controlVm = projectRunStateToViewModel(controlState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      expect(controlVm.battle?.binding?.pactSetupHint).toBeTruthy();
+
       let floorHostilityReadsInBattle = 0;
       const flippingStateBase: Record<string, unknown> = {
         ...base,
-        codex: { ...base.codex, entries: {} },
         battle: {
           ...base.battle!,
           enemies: [base.battle!.enemies[0]!, baseFoe1],
@@ -472,11 +501,18 @@ describe('[AUD-10Z-3] liveAdapter pact & hostility float64 overflow guards', () 
       expect(binding.breakdown.targetHostility).toBe(20);
       expect(binding.effectiveHostility).toBe(30);
       expect(binding.breakdown.hostilityPenaltyPct).toBe(15);
+      expect(vm.battle?.binding?.pactSetupHint).toEqual(controlVm.battle?.binding?.pactSetupHint);
       assertBindingFiniteAndClean(binding, 'toctou-floorHostility');
     });
 
-    it('4b. projectBattle single-reads target.hostility on a flipping getter without diverging foes vs binding', () => {
-      const { base, baseFoe1 } = buildToctouFixture();
+    it('4b. projectBattle single-reads target.hostility across all downstream helpers without diverging foes, binding, or pactSetupHint', () => {
+      const { base, baseFoe1, controlState } = buildToctouFixture();
+      const controlVm = projectRunStateToViewModel(controlState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      expect(controlVm.battle?.binding?.pactSetupHint).toBeTruthy();
+
       let targetHostilityReadsInBattle = 0;
       const flippingFoe1: Record<string, unknown> = { ...baseFoe1 };
       delete flippingFoe1.hostility;
@@ -493,8 +529,6 @@ describe('[AUD-10Z-3] liveAdapter pact & hostility float64 overflow guards', () 
 
       const stateWithFlip: RunState = {
         ...base,
-        floorHostility: 10,
-        codex: { ...base.codex, entries: {} },
         battle: {
           ...base.battle!,
           enemies: [base.battle!.enemies[0]!, flippingFoe1 as unknown as CreatureInstance],
@@ -506,15 +540,23 @@ describe('[AUD-10Z-3] liveAdapter pact & hostility float64 overflow guards', () 
         selectedTargetIndex: 1,
       });
       const binding = vm.battle!.binding!;
+      expect(targetHostilityReadsInBattle).toBe(1);
       expect(vm.battle!.foes[1]!.hostility).toBe(20);
       expect(binding.breakdown.targetHostility).toBe(20);
       expect(binding.effectiveHostility).toBe(30);
       expect(binding.breakdown.hostilityPenaltyPct).toBe(15);
+      expect(vm.battle?.binding?.pactSetupHint).toEqual(controlVm.battle?.binding?.pactSetupHint);
       assertBindingFiniteAndClean(binding, 'toctou-targetHostility');
     });
 
-    it('4c. projectBattle single-reads target.weakness on a flipping getter without diverging foes vs binding', () => {
-      const { base, baseFoe1 } = buildToctouFixture();
+    it('4c. projectBattle single-reads target.weakness across all downstream helpers without diverging foes, binding, or pactSetupHint', () => {
+      const { base, baseFoe1, controlState } = buildToctouFixture();
+      const controlVm = projectRunStateToViewModel(controlState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      expect(controlVm.battle?.binding?.pactSetupHint).toBeTruthy();
+
       let targetWeaknessReadsInBattle = 0;
       const flippingFoe1: Record<string, unknown> = { ...baseFoe1 };
       delete flippingFoe1.weakness;
@@ -531,8 +573,6 @@ describe('[AUD-10Z-3] liveAdapter pact & hostility float64 overflow guards', () 
 
       const stateWithFlip: RunState = {
         ...base,
-        floorHostility: 10,
-        codex: { ...base.codex, entries: {} },
         battle: {
           ...base.battle!,
           enemies: [base.battle!.enemies[0]!, flippingFoe1 as unknown as CreatureInstance],
@@ -544,9 +584,48 @@ describe('[AUD-10Z-3] liveAdapter pact & hostility float64 overflow guards', () 
         selectedTargetIndex: 1,
       });
       const binding = vm.battle!.binding!;
+      expect(targetWeaknessReadsInBattle).toBe(1);
       expect(vm.battle!.foes[1]!.weakness).toBe(2);
       expect(binding.breakdown.weaknessBonusPct).toBe(16);
+      expect(vm.battle?.binding?.pactSetupHint).toEqual(controlVm.battle?.binding?.pactSetupHint);
       assertBindingFiniteAndClean(binding, 'toctou-targetWeakness');
+    });
+  });
+
+  describe('5. Malformed effectivePactFactors.breakdown === null resilience', () => {
+    it('5a. does not throw TypeError in projectBattle or computePactSetupHint when pactFactors.breakdown is null', () => {
+      const base = buildTwoFoeBattleState();
+      const corruptedNullBreakdown: RunState = {
+        ...base,
+        codex: { ...base.codex, entries: {} },
+        battle: {
+          ...base.battle!,
+          pactFactors: {
+            ...base.battle!.pactFactors,
+            chanceBp: 2500,
+            conditionMet: true,
+            breakdown: null as unknown as RunState['battle'] extends infer B
+              ? B extends { readonly pactFactors: { readonly breakdown: infer BD } }
+                ? BD
+                : never
+              : never,
+          },
+        },
+      };
+
+      let vm: ReturnType<typeof projectRunStateToViewModel> | undefined;
+      expect(() => {
+        vm = projectRunStateToViewModel(corruptedNullBreakdown, { content: CONTENT_PACK });
+      }).not.toThrow();
+
+      const binding = vm?.battle?.binding;
+      expect(binding).not.toBeNull();
+      expect(binding!.chancePct).toBe(25);
+      expect(binding!.breakdown.basePct).toBe(0);
+      expect(binding!.breakdown.weaknessBonusPct).toBe(0);
+      expect(binding!.breakdown.sameClanBonusPct).toBe(0);
+      expect(binding!.breakdown.hostilityPenaltyPct).toBe(0);
+      assertBindingFiniteAndClean(binding!, 'null-breakdown');
     });
   });
 });
