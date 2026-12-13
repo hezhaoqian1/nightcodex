@@ -1593,7 +1593,13 @@ function projectUnitSkills(
         : undefined;
     const impactPreview =
       skillSim !== undefined
-        ? formatSkillImpactPreview(skillSim, index, bossInterruptBacklash)
+        ? formatSkillImpactPreview(
+            skillSim,
+            index,
+            bossInterruptBacklash,
+            bossState,
+            bossInterrupt !== null,
+          )
         : undefined;
 
     const effectiveRowTarget =
@@ -4010,10 +4016,103 @@ function targetHitsPhaseFloorView(
   return afterBacklashHp <= t.hpFloor;
 }
 
+const BOSS_PHASE_CLEANSE_STATUS_IDS_VIEW = [
+  'corrode',
+  'echo',
+  'seal',
+  'vulnerable',
+  'charge_lock',
+  'pending_echo',
+] as const;
+
+function resolveBossPhaseTransitionConsequenceTag(
+  sim: SimulatedSkillImpact,
+  bossState: BossBattleState | undefined,
+  bossInterruptBacklash?: BossInterruptBacklashPreview,
+  bossInterruptedByCast = false,
+): string | null {
+  if (!isRecord(bossState)) {
+    return null;
+  }
+  let bossUid: string | null;
+  try {
+    bossUid = resolveBossUid(bossState);
+  } catch {
+    return null;
+  }
+  if (bossUid === null) {
+    return null;
+  }
+  const bossSim = findEnemySimByUid(sim.allEnemySims, bossUid);
+  if (bossSim === undefined || !targetHitsPhaseFloorView(bossSim, bossInterruptBacklash)) {
+    return null;
+  }
+  let curPhase: unknown;
+  let maxPhases: unknown;
+  let archetypeId: unknown;
+  let charge: unknown;
+  try {
+    curPhase = bossState.phase;
+    maxPhases = bossState.maxPhases;
+    archetypeId = bossState.archetypeId;
+    charge = bossState.charge;
+  } catch {
+    return null;
+  }
+  if (
+    (curPhase !== 1 && curPhase !== 2) ||
+    typeof maxPhases !== 'number' ||
+    !Number.isFinite(maxPhases) ||
+    curPhase >= Math.floor(maxPhases) ||
+    typeof archetypeId !== 'string'
+  ) {
+    return null;
+  }
+  const nextPhase: 2 | 3 = curPhase === 1 ? 2 : 3;
+  const tr = getBossPhaseTransitionPreview(archetypeId as BossArchetypeId, nextPhase);
+  if (tr === undefined) {
+    return null;
+  }
+
+  const parts: string[] = [];
+
+  const currentBossElement = bossSim.unit.element;
+  if (
+    tr.shiftElementTo !== undefined &&
+    isValidElement(tr.shiftElementTo) &&
+    tr.shiftElementTo !== currentBossElement
+  ) {
+    const nextElLabel = ELEMENT_LABELS[tr.shiftElementTo];
+    const counterEl = resolveCounteringElementView(tr.shiftElementTo);
+    const counterLabel = counterEl !== null ? ELEMENT_LABELS[counterEl] : null;
+    if (nextElLabel && counterLabel) {
+      parts.push(`转${nextElLabel}惧${counterLabel}`);
+    }
+  }
+
+  if (tr.cleanseDebuffs === true) {
+    for (let i = 0; i < BOSS_PHASE_CLEANSE_STATUS_IDS_VIEW.length; i += 1) {
+      const stacks = bossSim.statuses.get(BOSS_PHASE_CLEANSE_STATUS_IDS_VIEW[i]!) ?? 0;
+      if (Number.isFinite(stacks) && stacks > 0) {
+        parts.push('清异留弱');
+        break;
+      }
+    }
+  }
+
+  if (tr.chargeOnEnter === true && (!isRecord(charge) || bossInterruptedByCast === true)) {
+    parts.push('即蓄力');
+  }
+
+  return parts.length > 0 ? parts.join('/') : null;
+}
+
 function formatSkillImpactPreview(
   sim: SimulatedSkillImpact,
   index: ContentIndex,
   bossInterruptBacklash?: BossInterruptBacklashPreview,
+  bossState?: BossBattleState,
+  bossInterruptedByCast = false,
 ): SkillImpactPreviewView {
   const {
     skillTarget,
@@ -4100,6 +4199,14 @@ function formatSkillImpactPreview(
       break;
     }
   }
+  const phaseConsequenceTag = anyHitsPhaseFloor
+    ? resolveBossPhaseTransitionConsequenceTag(
+        sim,
+        bossState,
+        bossInterruptBacklash,
+        bossInterruptedByCast,
+      )
+    : null;
 
   let effectSummary = '';
   const appendPart = (part: string): void => {
@@ -4232,7 +4339,7 @@ function formatSkillImpactPreview(
   const priorityCount = (chargeLockStacks > 0 ? 1 : 0) + (vulnStacks > 0 ? 1 : 0);
 
   if (anyDamage) {
-    const maxDamageRiders = 3;
+    const maxDamageRiders = phaseConsequenceTag !== null ? 2 : 3;
     const baseSlots = Math.max(0, maxDamageRiders - priorityCount);
     let addedRiders = 0;
     const pushBase = (s: string): void => {
@@ -4269,12 +4376,23 @@ function formatSkillImpactPreview(
       const emberGain = selfStatusApplied.get('ember') ?? 0;
       if (emberGain > 0) {
         appendPart(`+${emberGain} 烬`);
+        addedRiders += 1;
       }
+    }
+    if (phaseConsequenceTag !== null) {
+      appendPart(`转阶${phaseConsequenceTag}`);
     }
   } else {
     const isNonEnemyTarget =
       skillTarget === 'self' || skillTarget === 'ally_active' || skillTarget === 'ally_all';
-    const maxNonDamageRiders = isNonEnemyTarget && anyHitsPhaseFloor ? 3 : 4;
+    const appendEnemyZeroPhaseConsequence = !isNonEnemyTarget && phaseConsequenceTag !== null;
+    const maxNonDamageRiders = isNonEnemyTarget
+      ? anyHitsPhaseFloor
+        ? 3
+        : 4
+      : appendEnemyZeroPhaseConsequence
+        ? 2
+        : 4;
     const baseSlots = Math.max(0, maxNonDamageRiders - priorityCount);
     let addedRiders = 0;
     const pushBase = (s: string): void => {
@@ -4320,10 +4438,17 @@ function formatSkillImpactPreview(
       const emberGain = selfStatusApplied.get('ember') ?? 0;
       if (emberGain > 0) {
         appendPart(`+${emberGain} 烬`);
+        addedRiders += 1;
       }
     }
     if (isNonEnemyTarget && anyHitsPhaseFloor) {
-      appendPart('首领触转阶线');
+      appendPart(
+        phaseConsequenceTag !== null
+          ? `首领触转阶线(${phaseConsequenceTag})`
+          : '首领触转阶线',
+      );
+    } else if (appendEnemyZeroPhaseConsequence) {
+      appendPart(`转阶${phaseConsequenceTag}`);
     }
   }
 
@@ -4944,6 +5069,7 @@ interface BossPhaseTransitionPreview {
   readonly shieldGain: number;
   readonly spdDelta: number;
   readonly defDelta?: number;
+  readonly cleanseDebuffs?: boolean;
   readonly shiftElementTo?: Element;
   readonly phaseSkillIds?: readonly string[];
   readonly selfEmberGain?: number;
@@ -4988,19 +5114,28 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 84,
       spdDelta: 1,
       defDelta: 16,
+      cleanseDebuffs: true,
       summonSpeciesId: 'corrode_silt',
       summonScaleRatioBp: 7200,
       fallbackAllShield: 10,
     },
   },
   f3_kiln: {
-    2: { shieldGain: 22, spdDelta: 9, defDelta: 24, shiftElementTo: 'fire', selfEmberGain: 2 },
+    2: {
+      shieldGain: 22,
+      spdDelta: 9,
+      defDelta: 24,
+      cleanseDebuffs: true,
+      shiftElementTo: 'fire',
+      selfEmberGain: 2,
+    },
   },
   f3_fume: {
     2: {
       shieldGain: 58,
       spdDelta: 1,
       defDelta: 8,
+      cleanseDebuffs: true,
       summonSpeciesId: 'corrode_moss',
       summonScaleRatioBp: 7200,
       fallbackAllShield: 10,
@@ -5011,6 +5146,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 40,
       spdDelta: 7,
       defDelta: 10,
+      cleanseDebuffs: true,
       shiftElementTo: 'fire',
       selfEmberGain: 1,
       summonSpeciesId: 'ember_candle',
@@ -5021,6 +5157,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 36,
       spdDelta: 2,
       defDelta: 24,
+      cleanseDebuffs: true,
       shiftElementTo: 'earth',
       phaseSkillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
       selfEmberGain: 2,
@@ -5032,6 +5169,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 40,
       spdDelta: 2,
       defDelta: 10,
+      cleanseDebuffs: true,
       shiftElementTo: 'water',
       phaseSkillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma'],
       summonSpeciesId: 'corrode_moss',
@@ -5042,6 +5180,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 24,
       spdDelta: 2,
       defDelta: 18,
+      cleanseDebuffs: true,
       shiftElementTo: 'wood',
       phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
       chargeOnEnter: true,
@@ -13321,12 +13460,25 @@ function projectSingleBossMilestoneLogEvent(
         typeof ev.spdDelta === 'number' && Number.isFinite(ev.spdDelta) && ev.spdDelta > 0
           ? Math.floor(ev.spdDelta)
           : 0;
+      let rawArchetypeId: unknown;
+      try {
+        rawArchetypeId = ev.archetypeId;
+      } catch {
+        rawArchetypeId = undefined;
+      }
+      const tr =
+        (safeToPhase === 2 || safeToPhase === 3) && typeof rawArchetypeId === 'string'
+          ? getBossPhaseTransitionPreview(rawArchetypeId as BossArchetypeId, safeToPhase)
+          : undefined;
       const parts: string[] = ['转阶'];
       if (safeShield > 0) {
         parts.push(`护盾 +${safeShield}`);
       }
       if (safeSpd > 0) {
         parts.push(`速度 +${safeSpd}`);
+      }
+      if (tr?.cleanseDebuffs === true) {
+        parts.push('净异留虚弱');
       }
       return {
         id,
