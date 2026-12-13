@@ -786,7 +786,7 @@ function sanitizeLiveInterruptReason(raw: unknown): string {
     return '';
   }
   let stripped = normalized
-    .replace(/^[✦★☆•·\s]+/, '')
+    .replace(/^[✦\u2605\u2606•·\s]+/, '')
     .replace(/^可打断[:：·\-\s]*/, '');
   let prev = '';
   while (stripped !== prev) {
@@ -794,12 +794,12 @@ function sanitizeLiveInterruptReason(raw: unknown): string {
     stripped = stripped.replace(/可打断/g, '');
   }
   stripped = stripped
-    .replace(/^[✦★☆•·:：\-]+/, '')
-    .replace(/[✦★☆•·:：\-]+$/, '')
+    .replace(/^[✦\u2605\u2606•·:：\-]+/, '')
+    .replace(/[✦\u2605\u2606•·:：\-]+$/, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/^[✦★☆•·:：\-]+/, '')
-    .replace(/[✦★☆•·:：\-]+$/, '')
+    .replace(/^[✦\u2605\u2606•·:：\-]+/, '')
+    .replace(/[✦\u2605\u2606•·:：\-]+$/, '')
     .trim();
   if (
     stripped.length === 0 ||
