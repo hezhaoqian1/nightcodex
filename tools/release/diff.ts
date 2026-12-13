@@ -2752,19 +2752,34 @@ export function formatDiffMarkdownReport(
       `Invalid release diff report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  if (typeof rawReport['ok'] !== 'boolean') {
+  const rawOk = rawReport['ok'];
+  if (typeof rawOk !== 'boolean') {
     throw new Error(
-      `Invalid release diff report.ok "${formatUntrustedValue(rawReport['ok'])}" (expected boolean).`,
+      `Invalid release diff report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
+  const ok = rawOk;
+  const requiredObjects: Record<
+    'base' | 'head' | 'summary' | 'totalsDiff' | 'headBudgets' | 'gates',
+    Readonly<Record<string, unknown>>
+  > = {} as Record<
+    'base' | 'head' | 'summary' | 'totalsDiff' | 'headBudgets' | 'gates',
+    Readonly<Record<string, unknown>>
+  >;
   for (const requiredObjKey of ['base', 'head', 'summary', 'totalsDiff', 'headBudgets', 'gates'] as const) {
-    if (!isPlainObject(rawReport[requiredObjKey])) {
+    const val = rawReport[requiredObjKey];
+    if (!isPlainObject(val)) {
       throw new Error(
-        `Invalid release diff report.${requiredObjKey} "${formatUntrustedValue(rawReport[requiredObjKey])}" (expected plain object).`,
+        `Invalid release diff report.${requiredObjKey} "${formatUntrustedValue(val)}" (expected plain object).`,
       );
     }
+    requiredObjects[requiredObjKey] = val;
   }
-  const totalsDiffRaw = rawReport['totalsDiff'] as Readonly<Record<string, unknown>>;
+  const baseMeta = requiredObjects.base as unknown as ManifestMetadataSummary;
+  const headMeta = requiredObjects.head as unknown as ManifestMetadataSummary;
+  const summaryObj = requiredObjects.summary as unknown as ReleaseDiffReport['summary'];
+  const totalsDiffRaw = requiredObjects.totalsDiff;
+  const totalsFields: Record<string, Readonly<Record<string, unknown>>> = {};
   for (const tdKey of [
     'fileCount',
     'rawBytes',
@@ -2777,26 +2792,62 @@ export function formatDiffMarkdownReport(
     'htmlGzipBytes',
     'budgets',
   ] as const) {
-    if (!isPlainObject(totalsDiffRaw[tdKey])) {
+    const val = totalsDiffRaw[tdKey];
+    if (!isPlainObject(val)) {
       throw new Error(
-        `Invalid release diff report.totalsDiff.${tdKey} "${formatUntrustedValue(totalsDiffRaw[tdKey])}" (expected plain object).`,
+        `Invalid release diff report.totalsDiff.${tdKey} "${formatUntrustedValue(val)}" (expected plain object).`,
       );
     }
+    totalsFields[tdKey] = val;
   }
-  const budgetsRaw = totalsDiffRaw['budgets'] as Readonly<Record<string, unknown>>;
+  const budgetsRaw = totalsFields['budgets']!;
+  const budgetHeadrooms: Record<'jsRaw' | 'jsGzip' | 'cssRaw' | 'cssGzip', TotalBudgetHeadroom> = {} as Record<
+    'jsRaw' | 'jsGzip' | 'cssRaw' | 'cssGzip',
+    TotalBudgetHeadroom
+  >;
   for (const bKey of ['jsRaw', 'jsGzip', 'cssRaw', 'cssGzip'] as const) {
-    if (!isPlainObject(budgetsRaw[bKey])) {
+    const val = budgetsRaw[bKey];
+    if (!isPlainObject(val)) {
       throw new Error(
-        `Invalid release diff report.totalsDiff.budgets.${bKey} "${formatUntrustedValue(budgetsRaw[bKey])}" (expected plain object).`,
+        `Invalid release diff report.totalsDiff.budgets.${bKey} "${formatUntrustedValue(val)}" (expected plain object).`,
       );
     }
+    budgetHeadrooms[bKey] = val as unknown as TotalBudgetHeadroom;
   }
-  assertDensePlainArray(rawReport['chunkDiffs'], 'report.chunkDiffs');
-  assertDensePlainArray(rawReport['nonJsFileDiffs'], 'report.nonJsFileDiffs');
-  const headBudgetsRaw = rawReport['headBudgets'] as Readonly<Record<string, unknown>>;
-  assertDensePlainArray(headBudgetsRaw['violations'], 'report.headBudgets.violations');
-  const gatesRaw = rawReport['gates'] as Readonly<Record<string, unknown>>;
-  assertDensePlainArray(gatesRaw['checks'], 'report.gates.checks');
+  const totalsDiffSnapshot = {
+    fileCount: totalsFields['fileCount'] as unknown as CountMetricDiff,
+    rawBytes: totalsFields['rawBytes'] as unknown as ByteMetricDiff,
+    gzipBytes: totalsFields['gzipBytes'] as unknown as ByteMetricDiff,
+    jsRawBytes: totalsFields['jsRawBytes'] as unknown as ByteMetricDiff,
+    jsGzipBytes: totalsFields['jsGzipBytes'] as unknown as ByteMetricDiff,
+    cssRawBytes: totalsFields['cssRawBytes'] as unknown as ByteMetricDiff,
+    cssGzipBytes: totalsFields['cssGzipBytes'] as unknown as ByteMetricDiff,
+    htmlRawBytes: totalsFields['htmlRawBytes'] as unknown as ByteMetricDiff,
+    htmlGzipBytes: totalsFields['htmlGzipBytes'] as unknown as ByteMetricDiff,
+    budgets: budgetHeadrooms,
+  };
+
+  const chunkDiffs = assertDensePlainArray(
+    rawReport['chunkDiffs'],
+    'report.chunkDiffs',
+  ) as unknown as ReleaseDiffReport['chunkDiffs'];
+  const nonJsFileDiffs = assertDensePlainArray(
+    rawReport['nonJsFileDiffs'],
+    'report.nonJsFileDiffs',
+  ) as unknown as ReleaseDiffReport['nonJsFileDiffs'];
+  const headBudgetsRaw = requiredObjects.headBudgets;
+  const headBudgetViolations = assertDensePlainArray(
+    headBudgetsRaw['violations'],
+    'report.headBudgets.violations',
+  ) as unknown as ReleaseDiffReport['headBudgets']['violations'];
+  const headBudgetsOk = headBudgetsRaw['ok'];
+  const headBudgetsEvaluatedChunkCount = headBudgetsRaw['evaluatedChunkCount'] as number;
+  const gatesRaw = requiredObjects.gates;
+  const gateChecks = assertDensePlainArray(
+    gatesRaw['checks'],
+    'report.gates.checks',
+  ) as unknown as ReleaseDiffReport['gates']['checks'];
+  const gatesOk = gatesRaw['ok'];
 
   let includeInputPaths = false;
   let includeUnchangedChunks = true;
@@ -2808,34 +2859,37 @@ export function formatDiffMarkdownReport(
         `Invalid formatDiffMarkdownReport options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
       );
     }
-    if (rawOptions['includeInputPaths'] !== undefined) {
-      if (typeof rawOptions['includeInputPaths'] !== 'boolean') {
+    const rawIncludeInputPaths = rawOptions['includeInputPaths'];
+    if (rawIncludeInputPaths !== undefined) {
+      if (typeof rawIncludeInputPaths !== 'boolean') {
         throw new Error(
-          `Invalid includeInputPaths "${formatUntrustedValue(rawOptions['includeInputPaths'])}" (expected boolean).`,
+          `Invalid includeInputPaths "${formatUntrustedValue(rawIncludeInputPaths)}" (expected boolean).`,
         );
       }
-      includeInputPaths = rawOptions['includeInputPaths'];
+      includeInputPaths = rawIncludeInputPaths;
     }
-    if (rawOptions['includeUnchangedChunks'] !== undefined) {
-      if (typeof rawOptions['includeUnchangedChunks'] !== 'boolean') {
+    const rawIncludeUnchangedChunks = rawOptions['includeUnchangedChunks'];
+    if (rawIncludeUnchangedChunks !== undefined) {
+      if (typeof rawIncludeUnchangedChunks !== 'boolean') {
         throw new Error(
-          `Invalid includeUnchangedChunks "${formatUntrustedValue(rawOptions['includeUnchangedChunks'])}" (expected boolean).`,
+          `Invalid includeUnchangedChunks "${formatUntrustedValue(rawIncludeUnchangedChunks)}" (expected boolean).`,
         );
       }
-      includeUnchangedChunks = rawOptions['includeUnchangedChunks'];
+      includeUnchangedChunks = rawIncludeUnchangedChunks;
     }
-    if (rawOptions['includeNonJs'] !== undefined) {
-      if (typeof rawOptions['includeNonJs'] !== 'boolean') {
+    const rawIncludeNonJs = rawOptions['includeNonJs'];
+    if (rawIncludeNonJs !== undefined) {
+      if (typeof rawIncludeNonJs !== 'boolean') {
         throw new Error(
-          `Invalid includeNonJs "${formatUntrustedValue(rawOptions['includeNonJs'])}" (expected boolean).`,
+          `Invalid includeNonJs "${formatUntrustedValue(rawIncludeNonJs)}" (expected boolean).`,
         );
       }
-      includeNonJs = rawOptions['includeNonJs'];
+      includeNonJs = rawIncludeNonJs;
     }
   }
 
   const lines: string[] = [];
-  const overallStatus = report.ok ? 'PASS' : 'FAIL';
+  const overallStatus = ok ? 'PASS' : 'FAIL';
   lines.push(`# Nightcodex Release Size & Budget Diff — ${overallStatus}`);
   lines.push('');
 
@@ -2849,17 +2903,18 @@ export function formatDiffMarkdownReport(
     const kindTag = sanitizeMdCodeSpan(formatMdInputKind(meta.inputKind));
     const cleanSha = stripMdControls(meta.aggregateSha256).slice(0, 16);
     const shaShort = cleanSha.length > 0 ? sanitizeMdCodeSpan(cleanSha) : 'n/a';
+    const rawInputPath = meta.inputPath;
     const cleanInputPath =
-      includeInputPaths && typeof meta.inputPath === 'string' ? stripMdControls(meta.inputPath) : '';
+      includeInputPaths && typeof rawInputPath === 'string' ? stripMdControls(rawInputPath) : '';
     const pathPart = cleanInputPath.length > 0 ? `, ${sanitizeMdCodeSpan(cleanInputPath)}` : '';
     return `- **${label}**: ${pkgTag} (${kindTag}${pathPart}) [${shaShort}]`;
   };
 
   lines.push(`- **Status**: \`${overallStatus}\``);
-  lines.push(formatMetaLine('Base', report.base));
-  lines.push(formatMetaLine('Head', report.head));
+  lines.push(formatMetaLine('Base', baseMeta));
+  lines.push(formatMetaLine('Head', headMeta));
 
-  const { totalsDiff } = report;
+  const totalsDiff = totalsDiffSnapshot;
   lines.push('');
   lines.push('## Totals & Budget Headroom');
   lines.push('');
@@ -2904,9 +2959,9 @@ export function formatDiffMarkdownReport(
   lines.push('## JS Chunks');
   lines.push('');
   const visibleChunks = includeUnchangedChunks
-    ? report.chunkDiffs
-    : report.chunkDiffs.filter((chunk) => chunk.status !== 'unchanged');
-  const omittedUnchangedCount = report.chunkDiffs.length - visibleChunks.length;
+    ? chunkDiffs
+    : chunkDiffs.filter((chunk) => chunk.status !== 'unchanged');
+  const omittedUnchangedCount = chunkDiffs.length - visibleChunks.length;
 
   if (visibleChunks.length > 0) {
     lines.push(
@@ -2935,10 +2990,10 @@ export function formatDiffMarkdownReport(
 
   lines.push('');
   lines.push(
-    `- **Chunk Summary**: added=\`${formatMdCount(report.summary.addedChunks)}\`, removed=\`${formatMdCount(report.summary.removedChunks)}\`, regressed=\`${formatMdCount(report.summary.regressedChunks)}\`, improved=\`${formatMdCount(report.summary.improvedChunks)}\`, unchanged=\`${formatMdCount(report.summary.unchangedChunks)}\`, overBudget=\`${formatMdCount(report.summary.overBudgetChunks)}\``,
+    `- **Chunk Summary**: added=\`${formatMdCount(summaryObj.addedChunks)}\`, removed=\`${formatMdCount(summaryObj.removedChunks)}\`, regressed=\`${formatMdCount(summaryObj.regressedChunks)}\`, improved=\`${formatMdCount(summaryObj.improvedChunks)}\`, unchanged=\`${formatMdCount(summaryObj.unchangedChunks)}\`, overBudget=\`${formatMdCount(summaryObj.overBudgetChunks)}\``,
   );
 
-  if (includeNonJs && report.nonJsFileDiffs.length > 0) {
+  if (includeNonJs && nonJsFileDiffs.length > 0) {
     lines.push('');
     lines.push('## Non-JS Artifacts');
     lines.push('');
@@ -2946,7 +3001,7 @@ export function formatDiffMarkdownReport(
       '| Path | Kind | Status | Base Raw (kB) | Head Raw (kB) | Delta Raw (kB) | Delta Gzip9 (kB) |',
     );
     lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
-    for (const file of report.nonJsFileDiffs) {
+    for (const file of nonJsFileDiffs) {
       const baseRawStr = formatMdBytesAsKb(file.baseRawBytes);
       const headRawStr = formatMdBytesAsKb(file.headRawBytes);
       const deltaRawStr = `${formatMdSignedKb(file.deltaRawDecimalKb)} (${formatMdSignedPct(file.deltaRawPct)})`;
@@ -2960,32 +3015,33 @@ export function formatDiffMarkdownReport(
   lines.push('');
   lines.push('## Head Budgets & Gates');
   lines.push('');
-  if (report.headBudgets.ok) {
+  if (headBudgetsOk) {
     lines.push(
-      `- **Head Budgets**: \`PASS\` (${formatMdCount(report.headBudgets.evaluatedChunkCount)} JS chunks + JS/CSS totals within ceilings)`,
+      `- **Head Budgets**: \`PASS\` (${formatMdCount(headBudgetsEvaluatedChunkCount)} JS chunks + JS/CSS totals within ceilings)`,
     );
   } else {
     lines.push(
-      `- **Head Budgets**: \`FAIL\` (${report.headBudgets.violations.length} violation(s))`,
+      `- **Head Budgets**: \`FAIL\` (${headBudgetViolations.length} violation(s))`,
     );
-    for (const violation of report.headBudgets.violations) {
+    for (const violation of headBudgetViolations) {
       lines.push(`  - ${sanitizeMdPlainText(violation.message)}`);
     }
   }
 
-  if (report.gates.checks.length > 0) {
-    lines.push(`- **Gates**: \`${report.gates.ok ? 'PASS' : 'FAIL'}\``);
+  if (gateChecks.length > 0) {
+    lines.push(`- **Gates**: \`${gatesOk ? 'PASS' : 'FAIL'}\``);
     lines.push('');
     lines.push('| Gate | Status | Actual | Limit | Message |');
     lines.push('| --- | --- | ---: | ---: | --- |');
-    for (const check of report.gates.checks) {
-      const unitSuffix = check.unit === 'kB' ? ' kB' : '';
+    for (const check of gateChecks) {
+      const checkUnit = check.unit;
+      const unitSuffix = checkUnit === 'kB' ? ' kB' : '';
       const actualStr =
-        check.unit === 'kB'
+        checkUnit === 'kB'
           ? `${formatMdSignedKb(check.actual)}${unitSuffix}`
           : formatMdCount(check.actual);
       const limitStr =
-        check.unit === 'kB'
+        checkUnit === 'kB'
           ? `${formatMdKb(check.limit)}${unitSuffix}`
           : formatMdCount(check.limit);
       lines.push(

@@ -32,6 +32,7 @@ import {
   toDecimalKb,
   validateBuildManifest,
   wantsJsonOutputFromRawArgs,
+  type FormatDiffMarkdownOptions,
 } from '../tools/release/diff';
 import type { ReleaseDiffReport } from '../tools/release/diff';
 import {
@@ -3503,5 +3504,91 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('Commit 19c (Retro P2 #1): formatDiffMarkdownReport snapshots validated report fields and options once so flipping getters never cause TypeError', () => {
+    const baseManifest = makeManifest({ packageVersion: '0.1.0' });
+    const headManifest = makeManifest({
+      packageVersion: '0.2.0',
+      chunkSizes: { 'sim-core': { rawBytes: 240_000, gzipBytes: 60_000 } },
+    });
+    const realReport = diffReleaseManifests(baseManifest, headManifest, {
+      thresholds: {
+        failOnBudget: true,
+        maxJsRawDeltaKb: 500,
+      },
+    });
+    expect(realReport.gates.checks.length).toBeGreaterThan(0);
+
+    const onceGetter = <T>(value: T): PropertyDescriptor => {
+      let reads = 0;
+      return {
+        enumerable: true,
+        configurable: true,
+        get(): unknown {
+          reads += 1;
+          return reads === 1 ? value : null;
+        },
+      };
+    };
+
+    const flippingReport: Record<string, unknown> = {};
+    const flippingTotalsDiff: Record<string, unknown> = {};
+    const flippingBudgets: Record<string, unknown> = {};
+    for (const k of ['jsRaw', 'jsGzip', 'cssRaw', 'cssGzip'] as const) {
+      Object.defineProperty(flippingBudgets, k, onceGetter(realReport.totalsDiff.budgets[k]));
+    }
+    for (const k of [
+      'fileCount',
+      'rawBytes',
+      'gzipBytes',
+      'jsRawBytes',
+      'jsGzipBytes',
+      'cssRawBytes',
+      'cssGzipBytes',
+      'htmlRawBytes',
+      'htmlGzipBytes',
+    ] as const) {
+      Object.defineProperty(flippingTotalsDiff, k, onceGetter(realReport.totalsDiff[k]));
+    }
+    Object.defineProperty(flippingTotalsDiff, 'budgets', onceGetter(flippingBudgets));
+
+    const flippingHeadBudgets: Record<string, unknown> = {
+      ok: realReport.headBudgets.ok,
+      evaluatedChunkCount: realReport.headBudgets.evaluatedChunkCount,
+    };
+    Object.defineProperty(flippingHeadBudgets, 'violations', onceGetter(realReport.headBudgets.violations));
+
+    const flippingGates: Record<string, unknown> = {
+      ok: realReport.gates.ok,
+      failures: realReport.gates.failures,
+    };
+    Object.defineProperty(flippingGates, 'checks', onceGetter(realReport.gates.checks));
+
+    Object.defineProperty(flippingReport, 'ok', onceGetter(realReport.ok));
+    Object.defineProperty(flippingReport, 'base', onceGetter(realReport.base));
+    Object.defineProperty(flippingReport, 'head', onceGetter(realReport.head));
+    Object.defineProperty(flippingReport, 'summary', onceGetter(realReport.summary));
+    Object.defineProperty(flippingReport, 'totalsDiff', onceGetter(flippingTotalsDiff));
+    Object.defineProperty(flippingReport, 'chunkDiffs', onceGetter(realReport.chunkDiffs));
+    Object.defineProperty(flippingReport, 'nonJsFileDiffs', onceGetter(realReport.nonJsFileDiffs));
+    Object.defineProperty(flippingReport, 'headBudgets', onceGetter(flippingHeadBudgets));
+    Object.defineProperty(flippingReport, 'gates', onceGetter(flippingGates));
+
+    const flippingOpts: Record<string, unknown> = {};
+    Object.defineProperty(flippingOpts, 'includeInputPaths', onceGetter(false));
+    Object.defineProperty(flippingOpts, 'includeUnchangedChunks', onceGetter(false));
+    Object.defineProperty(flippingOpts, 'includeNonJs', onceGetter(true));
+
+    const expected = formatDiffMarkdownReport(realReport, {
+      includeInputPaths: false,
+      includeUnchangedChunks: false,
+      includeNonJs: true,
+    });
+    const actual = formatDiffMarkdownReport(
+      flippingReport as unknown as ReleaseDiffReport,
+      flippingOpts as unknown as FormatDiffMarkdownOptions,
+    );
+    expect(actual).toBe(expected);
   });
 });

@@ -4238,4 +4238,129 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       fs.rmSync(fakeRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19c (Retro P2 #2 & #3): readRegularFileSafeBounded reads expectedStat/size/dev/ino once without leaking exceptions and compareBuildPasses snapshots validated pass fields once', () => {
+    const tmp = makeTempDir('nightcodex-build-c19c-');
+    try {
+      // Retro P2 #2a: flipping params.expectedStat getter must never re-read or throw out of readRegularFileSafeBounded
+      const sampleFile = path.join(tmp, 'sample.txt');
+      fs.writeFileSync(sampleFile, 'hello-c19c\n', 'utf8');
+      const realStat = fs.lstatSync(sampleFile, { bigint: true });
+
+      let statParamReads = 0;
+      const singleReadParams = {
+        filePath: sampleFile,
+        maxBytes: 1024,
+        label: 'sample.txt',
+        get expectedStat(): fs.BigIntStats {
+          statParamReads += 1;
+          if (statParamReads > 1) {
+            throw new Error('params.expectedStat must not be re-read');
+          }
+          return realStat;
+        },
+      };
+      const okRes = readRegularFileSafeBounded(singleReadParams);
+      expect(okRes.ok, okRes.ok ? '' : okRes.error).toBe(true);
+      expect(statParamReads).toBe(1);
+
+      // Retro P2 #2b: expectedStat.size / dev / ino flipping getters must be read once inside try/catch (zero thrown exception)
+      let sizeReads = 0;
+      let devReads = 0;
+      let inoReads = 0;
+      const flippingStat = {
+        isSymbolicLink: () => false,
+        isFile: () => true,
+        get size(): bigint {
+          sizeReads += 1;
+          if (sizeReads > 1) {
+            throw new Error('expectedStat.size must not be re-read');
+          }
+          return realStat.size;
+        },
+        get dev(): bigint {
+          devReads += 1;
+          if (devReads > 1) {
+            throw new Error('expectedStat.dev must not be re-read');
+          }
+          return realStat.dev;
+        },
+        get ino(): bigint {
+          inoReads += 1;
+          if (inoReads > 1) {
+            throw new Error('expectedStat.ino must not be re-read');
+          }
+          return realStat.ino;
+        },
+      };
+      const okFlipRes = readRegularFileSafeBounded({
+        filePath: sampleFile,
+        maxBytes: 1024,
+        label: 'sample.txt',
+        expectedStat: flippingStat as unknown as fs.BigIntStats,
+      });
+      expect(okFlipRes.ok, okFlipRes.ok ? '' : okFlipRes.error).toBe(true);
+      expect(sizeReads).toBe(1);
+      expect(devReads).toBe(1);
+      expect(inoReads).toBe(1);
+
+      // Retro P2 #3: compareBuildPasses must snapshot pass1/pass2 fields once so flipping getters never throw TypeError
+      const outDir = path.join(tmp, 'dist');
+      writeValidFixture(outDir);
+      const verification = verifyBuildOutput(outDir);
+      expect(verification.ok).toBe(true);
+      fs.writeFileSync(
+        path.join(tmp, 'package.json'),
+        JSON.stringify({ name: 'c19c-demo', version: '1.0.0', dependencies: { phaser: '3.90.0' } }),
+        'utf8',
+      );
+      const validManifest = buildArtifactManifest(tmp, outDir, verification, './');
+      const validPass: ReleaseBuildPassResult = {
+        durationMs: 10,
+        manifest: validManifest,
+        manifestSha256: 'a'.repeat(64),
+      };
+
+      const onceGetter = <T>(value: T): PropertyDescriptor => {
+        let reads = 0;
+        return {
+          enumerable: true,
+          configurable: true,
+          get(): unknown {
+            reads += 1;
+            return reads === 1 ? value : null;
+          },
+        };
+      };
+
+      const flippingEntry: Record<string, unknown> = { html: validManifest.entry.html };
+      Object.defineProperty(flippingEntry, 'scripts', onceGetter(validManifest.entry.scripts));
+      Object.defineProperty(flippingEntry, 'stylesheets', onceGetter(validManifest.entry.stylesheets));
+
+      const flippingManifest: Record<string, unknown> = {
+        schemaVersion: validManifest.schemaVersion,
+        packageName: validManifest.packageName,
+        packageVersion: validManifest.packageVersion,
+        base: validManifest.base,
+        phaserVersion: validManifest.phaserVersion,
+        viteVersion: validManifest.viteVersion,
+        aggregateSha256: validManifest.aggregateSha256,
+      };
+      Object.defineProperty(flippingManifest, 'entry', onceGetter(flippingEntry));
+      Object.defineProperty(flippingManifest, 'totals', onceGetter(validManifest.totals));
+      Object.defineProperty(flippingManifest, 'files', onceGetter(validManifest.files));
+
+      const flippingPass: Record<string, unknown> = {
+        durationMs: 10,
+        manifestSha256: validPass.manifestSha256,
+      };
+      Object.defineProperty(flippingPass, 'manifest', onceGetter(flippingManifest));
+
+      expect(
+        compareBuildPasses(flippingPass as unknown as ReleaseBuildPassResult, validPass),
+      ).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

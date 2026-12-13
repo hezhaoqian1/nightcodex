@@ -124,34 +124,75 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
     };
   }
 
-  let preStat: fs.BigIntStats;
-  if (params.expectedStat !== undefined) {
-    const rawExpectedStat: unknown = params.expectedStat;
+  let isSymlink: boolean;
+  let isRegularFile: boolean;
+  let preSizeBigInt: bigint;
+  let preDev: bigint;
+  let preIno: bigint;
+  let rawExpectedStat: unknown;
+  try {
+    rawExpectedStat = params.expectedStat;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      ok: false,
+      error: `Invalid expectedStat for ${label}: ${msg}`,
+    };
+  }
+  if (rawExpectedStat !== undefined) {
     const statObj =
       typeof rawExpectedStat === 'object' && rawExpectedStat !== null
         ? (rawExpectedStat as Readonly<Record<string, unknown>>)
         : null;
-    let hasValidStatShape = false;
+    let validShape = false;
+    let capturedSize = 0n;
+    let capturedDev = 0n;
+    let capturedIno = 0n;
     if (statObj !== null) {
       try {
-        hasValidStatShape =
-          typeof statObj['isSymbolicLink'] === 'function' &&
-          typeof statObj['isFile'] === 'function' &&
-          typeof statObj['size'] === 'bigint' &&
-          typeof statObj['dev'] === 'bigint' &&
-          typeof statObj['ino'] === 'bigint';
+        const isSymlinkFn = statObj['isSymbolicLink'];
+        const isFileFn = statObj['isFile'];
+        const sizeVal = statObj['size'];
+        const devVal = statObj['dev'];
+        const inoVal = statObj['ino'];
+        if (
+          typeof isSymlinkFn === 'function' &&
+          typeof isFileFn === 'function' &&
+          typeof sizeVal === 'bigint' &&
+          typeof devVal === 'bigint' &&
+          typeof inoVal === 'bigint'
+        ) {
+          validShape = true;
+          capturedSize = sizeVal;
+          capturedDev = devVal;
+          capturedIno = inoVal;
+        }
       } catch {
-        hasValidStatShape = false;
+        validShape = false;
       }
     }
-    if (!hasValidStatShape) {
+    if (!validShape) {
       return {
         ok: false,
         error: `Invalid expectedStat "${formatUntrustedValue(rawExpectedStat)}" for ${label} (expected fs.BigIntStats).`,
       };
     }
-    preStat = params.expectedStat;
+    const preStat = rawExpectedStat as fs.BigIntStats;
+    try {
+      isSymlink = preStat.isSymbolicLink();
+      isRegularFile = preStat.isFile();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      return {
+        ok: false,
+        error: `Invalid expectedStat for ${label}: ${msg}`,
+      };
+    }
+    preSizeBigInt = capturedSize;
+    preDev = capturedDev;
+    preIno = capturedIno;
   } else {
+    let preStat: fs.BigIntStats;
     try {
       preStat = fs.lstatSync(filePath, { bigint: true });
     } catch (err: unknown) {
@@ -163,31 +204,24 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
         ...(typeof code === 'string' ? { code } : {}),
       };
     }
-  }
-
-  let isSymlink: boolean;
-  let isRegularFile: boolean;
-  try {
     isSymlink = preStat.isSymbolicLink();
     isRegularFile = preStat.isFile();
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
-    return {
-      ok: false,
-      error: `Invalid expectedStat for ${label}: ${msg}`,
-    };
+    preSizeBigInt = preStat.size;
+    preDev = preStat.dev;
+    preIno = preStat.ino;
   }
+
   if (isSymlink || !isRegularFile) {
     return {
       ok: false,
       error: `${label} must be a regular file (symlinks are forbidden).`,
     };
   }
-  const preSize = Number(preStat.size);
+  const preSize = Number(preSizeBigInt);
   if (!Number.isSafeInteger(preSize) || preSize < minBytes || preSize > maxBytes) {
     return {
       ok: false,
-      error: `${label} size ${preStat.size.toString()} B is outside allowed bounds (${minBytes}..${maxBytes} B).`,
+      error: `${label} size ${preSizeBigInt.toString()} B is outside allowed bounds (${minBytes}..${maxBytes} B).`,
     };
   }
 
@@ -202,9 +236,9 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
       };
     }
     if (
-      preStat.ino !== 0n &&
+      preIno !== 0n &&
       fdStat.ino !== 0n &&
-      (fdStat.dev !== preStat.dev || fdStat.ino !== preStat.ino)
+      (fdStat.dev !== preDev || fdStat.ino !== preIno)
     ) {
       return {
         ok: false,
@@ -4421,6 +4455,10 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
       `Invalid ${label}.manifest.entry "${formatUntrustedValue(entry)}" (expected plain object).`,
     );
   }
+  const copiedEntryArrays: Record<'scripts' | 'stylesheets', readonly string[]> = {
+    scripts: [],
+    stylesheets: [],
+  };
   for (const arrKey of ['scripts', 'stylesheets'] as const) {
     const arr = entry[arrKey];
     if (!Array.isArray(arr)) {
@@ -4428,13 +4466,22 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
         `Invalid ${label}.manifest.entry.${arrKey} "${formatUntrustedValue(arr)}" (expected string array).`,
       );
     }
+    const copy: string[] = [];
     for (let i = 0; i < arr.length; i += 1) {
-      if (!(i in arr) || typeof arr[i] !== 'string') {
+      if (!(i in arr)) {
         throw new Error(
-          `Invalid ${label}.manifest.entry.${arrKey}[${i}] "${formatUntrustedValue(arr[i])}" (expected string).`,
+          `Invalid ${label}.manifest.entry.${arrKey}[${i}] (sparse array hole is forbidden; expected string).`,
         );
       }
+      const item: unknown = arr[i];
+      if (typeof item !== 'string') {
+        throw new Error(
+          `Invalid ${label}.manifest.entry.${arrKey}[${i}] "${formatUntrustedValue(item)}" (expected string).`,
+        );
+      }
+      copy.push(item);
     }
+    copiedEntryArrays[arrKey] = copy;
   }
   const totals = manifest['totals'];
   if (!isPlainObject(totals)) {
@@ -4448,20 +4495,68 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
       `Invalid ${label}.manifest.files "${formatUntrustedValue(files)}" (expected array).`,
     );
   }
+  const copiedFiles: ArtifactFileEntry[] = [];
   for (let i = 0; i < files.length; i += 1) {
-    if (!(i in files) || !isPlainObject(files[i])) {
+    if (!(i in files)) {
       throw new Error(
-        `Invalid ${label}.manifest.files[${i}] "${formatUntrustedValue(files[i])}" (expected plain object).`,
+        `Invalid ${label}.manifest.files[${i}] (sparse array hole is forbidden; expected plain object).`,
       );
     }
-    const fileEntry = files[i] as Readonly<Record<string, unknown>>;
-    if (typeof fileEntry['path'] !== 'string' || fileEntry['path'].length === 0) {
+    const rawFileEntry: unknown = files[i];
+    if (!isPlainObject(rawFileEntry)) {
       throw new Error(
-        `Invalid ${label}.manifest.files[${i}].path "${formatUntrustedValue(fileEntry['path'])}" (expected non-empty string).`,
+        `Invalid ${label}.manifest.files[${i}] "${formatUntrustedValue(rawFileEntry)}" (expected plain object).`,
       );
     }
+    const filePathVal = rawFileEntry['path'];
+    if (typeof filePathVal !== 'string' || filePathVal.length === 0) {
+      throw new Error(
+        `Invalid ${label}.manifest.files[${i}].path "${formatUntrustedValue(filePathVal)}" (expected non-empty string).`,
+      );
+    }
+    copiedFiles.push({
+      path: filePathVal,
+      kind: rawFileEntry['kind'] as ArtifactKind,
+      rawBytes: rawFileEntry['rawBytes'] as number,
+      decimalKb: rawFileEntry['decimalKb'] as number,
+      gzipBytes: rawFileEntry['gzipBytes'] as number,
+      gzipDecimalKb: rawFileEntry['gzipDecimalKb'] as number,
+      sha256: rawFileEntry['sha256'] as string,
+    });
   }
-  return pass as unknown as ReleaseBuildPassResult;
+  const copiedTotals: BuildManifest['totals'] = {
+    fileCount: totals['fileCount'] as number,
+    rawBytes: totals['rawBytes'] as number,
+    decimalKb: totals['decimalKb'] as number,
+    gzipBytes: totals['gzipBytes'] as number,
+    gzipDecimalKb: totals['gzipDecimalKb'] as number,
+    jsRawBytes: totals['jsRawBytes'] as number,
+    jsGzipBytes: totals['jsGzipBytes'] as number,
+    cssRawBytes: totals['cssRawBytes'] as number,
+    cssGzipBytes: totals['cssGzipBytes'] as number,
+    htmlRawBytes: totals['htmlRawBytes'] as number,
+    htmlGzipBytes: totals['htmlGzipBytes'] as number,
+  };
+  return {
+    durationMs: pass['durationMs'] as number,
+    manifestSha256: pass['manifestSha256'] as string,
+    manifest: {
+      schemaVersion: manifest['schemaVersion'] as 1,
+      packageName: manifest['packageName'] as string,
+      packageVersion: manifest['packageVersion'] as string,
+      base: manifest['base'] as string,
+      phaserVersion: manifest['phaserVersion'] as string,
+      viteVersion: manifest['viteVersion'] as string,
+      entry: {
+        html: entry['html'] as 'index.html',
+        scripts: copiedEntryArrays.scripts,
+        stylesheets: copiedEntryArrays.stylesheets,
+      },
+      totals: copiedTotals,
+      files: copiedFiles,
+      aggregateSha256: manifest['aggregateSha256'] as string,
+    },
+  };
 }
 
 export function compareBuildPasses(
