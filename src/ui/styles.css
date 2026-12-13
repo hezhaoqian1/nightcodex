@@ -1206,6 +1206,18 @@
   white-space: nowrap;
 }
 
+/* R69-B8E (16781 R124 Top-4 [P2]): Give explore minimap bottom status badges comfortable padding & gap while preserving R26/R58 base rules above */
+.nc-minimap-panel > .nc-floor-telemetry {
+  gap: 4px 6px;
+  margin-top: 5px;
+  padding-top: 5px;
+}
+
+.nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
+  padding: 2px 6px;
+  letter-spacing: 0;
+}
+
 .nc-floor-chip--clear {
   border-color: var(--nc-ally-teal);
   background: rgba(35, 78, 82, 0.34);
@@ -5020,6 +5032,23 @@
     rgba(19, 27, 46, 0.96) 44%,
     var(--nc-bg-panel) 58%
   );
+}
+
+/* R69-B8E (16781 R124 Top-1 [P1]): Upgrade active Codex scroll cue to 52px solid-bottom curtain (opaque lower 26px rgba(11,15,26,0.98) + short upper feather) and 56px bottom clearance while preserving R69-B8C 40px baseline above */
+.nc-codex-modal .nc-codex-detail-wrap.nc-codex-detail-wrap--has-more-below > .nc-codex-scroll-cue {
+  height: 52px;
+  padding-top: 24px;
+  background: linear-gradient(
+    to bottom,
+    rgba(25, 34, 56, 0) 0%,
+    rgba(25, 34, 56, 0.94) 36%,
+    rgba(11, 15, 26, 0.98) 50%,
+    rgba(11, 15, 26, 0.98) 100%
+  );
+}
+
+.nc-codex-modal .nc-codex-detail-wrap.nc-codex-detail-wrap--has-more-below > .nc-codex-detail-pane {
+  padding-bottom: 56px;
 }
 
 .nc-codex-detail-pane:focus-visible {
@@ -10106,6 +10135,11 @@
     line-height: 1.25;
   }
 
+  /* R69-B8E (16781 R124 Top-1 [P1]): Push 兽谱纪要 section cleanly below 720p fold so top strokes never peek above the 52px bottom curtain */
+  .nc-codex-modal .nc-detail-section--skills + .nc-detail-section--lore {
+    margin-top: 18px;
+  }
+
   .nc-codex-acq-box {
     padding: 4px 8px;
     gap: 2px;
@@ -10238,6 +10272,18 @@
   .nc-floor-telemetry > .nc-floor-chip {
     padding: 0 2px;
     letter-spacing: -0.03em;
+  }
+
+  /* R69-B8E (16781 R124 Top-4 [P2]): Relax cramped 0 2px / 2px minimap bottom status chips to breathable padding & gap at 720p while preserving R51/R58 baselines above */
+  .nc-minimap-panel > .nc-floor-telemetry {
+    gap: 4px 5px;
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+
+  .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
+    padding: 2px 5px;
+    letter-spacing: 0;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
@@ -11164,6 +11210,18 @@
   .nc-floor-telemetry > .nc-floor-chip {
     padding: 0 2px;
     letter-spacing: -0.03em;
+  }
+
+  /* R69-B8E (16781 R124 Top-4 [P2]): Keep compact 1024x640 minimap chips breathable and zero-overflow while preserving R59 baseline above */
+  .nc-minimap-panel > .nc-floor-telemetry {
+    gap: 3px 4px;
+    margin-top: 3px;
+    padding-top: 4px;
+  }
+
+  .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 5px;
+    letter-spacing: 0;
   }
 }
 
@@ -13153,6 +13211,21 @@
 .nc-btn.nc-basecamp-loadout-chip--locked:focus-visible {
   border-color: var(--nc-amber-primary);
   color: var(--nc-text-primary);
+}
+
+/* R69-B8E (16781 R124 Top-5 [P3]): De-noise unlocked-but-unselected loadout chips from high-chroma teal to calm WCAG-AA solid indigo-slate so selected amber & dashed locked states separate cleanly while preserving R69-B7U/B7W baselines above */
+.nc-basecamp-loadout-chips > .nc-btn.nc-basecamp-loadout-chip:not(.nc-basecamp-loadout-chip--locked):not(.nc-basecamp-loadout-chip--selected) {
+  border-style: solid;
+  border-color: rgba(124, 146, 190, 0.72);
+  background: #131B2D;
+  color: var(--nc-text-primary);
+  box-shadow: none;
+}
+
+.nc-basecamp-loadout-chips > .nc-btn.nc-basecamp-loadout-chip:hover:not(:disabled):not(.nc-basecamp-loadout-chip--locked):not(.nc-basecamp-loadout-chip--selected) {
+  border-color: var(--nc-amber-primary);
+  background: var(--nc-bg-elevated);
+  box-shadow: inset 0 0 0 1px rgba(226, 164, 79, 0.28);
 }
 
 .nc-basecamp-embark-bar {
