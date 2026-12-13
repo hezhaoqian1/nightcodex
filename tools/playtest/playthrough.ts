@@ -1108,6 +1108,7 @@ export const LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS = [
   'battle-log-filter',
   'target-multi-enemy-tabs',
   'target-overflow-keyboard-scroll',
+  'pact-keyboard-toggle',
   'relic-downside-ledger',
 ] as const;
 
@@ -1159,6 +1160,34 @@ export function hasActiveDownsideRelicInShadow(shadow: RunState): boolean {
     }
   }
   return false;
+}
+
+export function resolveEligibleDeepBattlePopoverCheckpoints(
+  pendingCheckpoints: ReadonlySet<LiveBattlePopoverDeepCheckpoint>,
+  context: {
+    readonly battleTurn: number;
+    readonly livingEnemies: number;
+    readonly allowRelicLedgerCheck: boolean;
+    readonly isBoss: boolean;
+  },
+): Set<LiveBattlePopoverDeepCheckpoint> {
+  const eligible = new Set<LiveBattlePopoverDeepCheckpoint>();
+  if (pendingCheckpoints.has('battle-log-filter') && context.battleTurn >= 2) {
+    eligible.add('battle-log-filter');
+  }
+  if (pendingCheckpoints.has('target-multi-enemy-tabs') && context.livingEnemies >= 2) {
+    eligible.add('target-multi-enemy-tabs');
+  }
+  if (context.isBoss && pendingCheckpoints.has('target-overflow-keyboard-scroll')) {
+    eligible.add('target-overflow-keyboard-scroll');
+  }
+  if (pendingCheckpoints.has('pact-keyboard-toggle')) {
+    eligible.add('pact-keyboard-toggle');
+  }
+  if (context.allowRelicLedgerCheck && pendingCheckpoints.has('relic-downside-ledger')) {
+    eligible.add('relic-downside-ledger');
+  }
+  return eligible;
 }
 
 export async function inspectDeepLiveBattlePopovers(
@@ -1518,6 +1547,97 @@ export async function inspectDeepLiveBattlePopovers(
         failedCheckpoints.push('target-overflow-keyboard-scroll');
       } else if (overflowed) {
         completedCheckpoints.push('target-overflow-keyboard-scroll');
+      }
+      if (stuckOpen) {
+        return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
+      }
+    }
+
+    // 2c. Pure-keyboard [B] pact popover toggle & Escape dismiss (`R69-B8M` [R134-1])
+    if (pendingCheckpoints.has('pact-keyboard-toggle') && (await isVisible('.nc-binding-bar'))) {
+      let failed = false;
+      let stuckOpen = false;
+      const readPactAriaState = async () =>
+        page.evaluate<{
+          readonly popoverVisible: boolean;
+          readonly chipVisible: boolean;
+          readonly chipExpanded: string | null;
+        }>(
+          `(() => {
+            const vis = (el) => Boolean(el && !el.hidden && !(typeof el.closest === 'function' && el.closest('[hidden]')));
+            const pop = document.querySelector('.nc-pact-popover');
+            const chip = document.querySelector('.nc-factor-chip[role="button"][aria-controls="nc-pact-popover"]');
+            return {
+              popoverVisible: vis(pop),
+              chipVisible: vis(chip),
+              chipExpanded: chip && typeof chip.getAttribute === 'function' ? chip.getAttribute('aria-expanded') : null,
+            };
+          })()`,
+        );
+      await blurActive();
+      await page.pressKey('KeyB');
+      await page.waitAnimationFrame();
+      const afterOpen = await readPactAriaState();
+      if (!afterOpen.popoverVisible) {
+        failed = true;
+        errors.push('battle-popover:.nc-pact-popover:keyb: BODY-focused KeyB failed to open pact popover');
+      } else {
+        if (afterOpen.chipVisible && afterOpen.chipExpanded !== 'true') {
+          failed = true;
+          errors.push(
+            `battle-popover:.nc-pact-popover:keyb: KeyB opened pact popover but .nc-factor-chip aria-expanded=${String(afterOpen.chipExpanded)} (expected "true")`,
+          );
+        } else {
+          const pactSamples = await readUiLayoutOverflows(page);
+          samplesByCheckpoint.push({
+            checkpoint: 'battle-popover:.nc-pact-popover:keyb',
+            samples: pactSamples,
+          });
+          await page.pressKey('KeyB');
+          await page.waitAnimationFrame();
+          const afterToggleClose = await readPactAriaState();
+          if (afterToggleClose.popoverVisible) {
+            failed = true;
+            errors.push('battle-popover:.nc-pact-popover:keyb: second KeyB did not toggle pact popover closed');
+          } else if (afterToggleClose.chipVisible && afterToggleClose.chipExpanded !== 'false') {
+            failed = true;
+            errors.push(
+              `battle-popover:.nc-pact-popover:keyb: second KeyB closed pact popover but .nc-factor-chip aria-expanded=${String(afterToggleClose.chipExpanded)} (expected "false")`,
+            );
+          } else {
+            await page.pressKey('KeyB');
+            await page.waitAnimationFrame();
+            const afterReopen = await readPactAriaState();
+            if (!afterReopen.popoverVisible) {
+              failed = true;
+              errors.push('battle-popover:.nc-pact-popover:keyb: third KeyB failed to reopen pact popover before Escape check');
+            } else if (afterReopen.chipVisible && afterReopen.chipExpanded !== 'true') {
+              failed = true;
+              errors.push(
+                `battle-popover:.nc-pact-popover:keyb: third KeyB reopened pact popover but .nc-factor-chip aria-expanded=${String(afterReopen.chipExpanded)} (expected "true")`,
+              );
+            }
+          }
+        }
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+        const afterEsc = await readPactAriaState();
+        if (afterEsc.popoverVisible) {
+          failed = true;
+          stuckOpen = true;
+          errors.push('battle-popover:.nc-pact-popover:keyb: Escape failed to close pact popover');
+        } else if (afterEsc.chipVisible && afterEsc.chipExpanded !== 'false') {
+          failed = true;
+          errors.push(
+            `battle-popover:.nc-pact-popover:keyb: Escape closed pact popover but .nc-factor-chip aria-expanded=${String(afterEsc.chipExpanded)} (expected "false")`,
+          );
+        }
+        await blurActive();
+      }
+      if (failed) {
+        failedCheckpoints.push('pact-keyboard-toggle');
+      } else {
+        completedCheckpoints.push('pact-keyboard-toggle');
       }
       if (stuckOpen) {
         return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
@@ -3167,25 +3287,12 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null || pendingDeepBattlePopoverCheckpoints.size === 0) {
       return;
     }
-    const eligible = new Set<LiveBattlePopoverDeepCheckpoint>();
-    if (pendingDeepBattlePopoverCheckpoints.has('battle-log-filter') && battleTurn >= 2) {
-      eligible.add('battle-log-filter');
-    }
-    if (pendingDeepBattlePopoverCheckpoints.has('target-multi-enemy-tabs') && livingEnemies >= 2) {
-      eligible.add('target-multi-enemy-tabs');
-    }
-    if (
-      isBoss &&
-      pendingDeepBattlePopoverCheckpoints.has('target-overflow-keyboard-scroll')
-    ) {
-      eligible.add('target-overflow-keyboard-scroll');
-    }
-    if (
-      allowRelicLedgerCheck &&
-      pendingDeepBattlePopoverCheckpoints.has('relic-downside-ledger')
-    ) {
-      eligible.add('relic-downside-ledger');
-    }
+    const eligible = resolveEligibleDeepBattlePopoverCheckpoints(pendingDeepBattlePopoverCheckpoints, {
+      battleTurn,
+      livingEnemies,
+      allowRelicLedgerCheck,
+      isBoss,
+    });
     if (eligible.size === 0) {
       return;
     }
@@ -4004,7 +4111,12 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     canvasCheckPausedMs,
     ...(layoutCheckPausedMs > 0 ? { layoutCheckPausedMs } : {}),
     reloadPausedMs,
-    resumeTimeoutCount: telemetry.resumeTimeoutCount ?? 0,
+    resumeTimeoutCount:
+      telemetry.resumeTimeoutCount === undefined
+        ? 0
+        : typeof telemetry.resumeTimeoutCount === 'number'
+          ? telemetry.resumeTimeoutCount
+          : Number.NaN,
     motionVerification: options.motionVerification,
     framePacing: telemetry.framePacing,
     longTasks: telemetry.longTasks,

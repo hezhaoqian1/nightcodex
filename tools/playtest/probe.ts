@@ -3571,13 +3571,20 @@ export async function collectProbeTelemetrySegment(
   const warnings: BrowserErrorEvent[] = page
     .getCdpWarnings()
     .slice(options?.cdpWarningStartIndex ?? 0);
+  const rawResumeTimeoutCount: unknown = probe.resumeTimeoutCount;
+  const preservedResumeTimeoutCount =
+    rawResumeTimeoutCount === undefined
+      ? 0
+      : typeof rawResumeTimeoutCount === 'number'
+        ? rawResumeTimeoutCount
+        : Number.NaN;
   return {
     errors: mergedErrors,
     warnings,
     framePacing: probe.framePacing,
     longTasks: probe.longTasks,
     battleEntries: probe.battleEntries,
-    resumeTimeoutCount: probe.resumeTimeoutCount ?? 0,
+    resumeTimeoutCount: preservedResumeTimeoutCount,
     rawFrames: probe.rawFrames,
   };
 }
