@@ -413,8 +413,10 @@ export function mountSettlementOverlay(
 
   // Newly bound showcase
   const boundSection = createEl('div', 'nc-settlement-bound-box');
+  safeSetAttr(boundSection, 'data-bound-count', '0');
   const boundHead = createEl('div', 'nc-settlement-bound-title', '本局新入谱之兽（已永久保留）');
   const boundList = createEl('div', 'nc-settlement-bound-list');
+  safeSetAttr(boundList, 'data-bound-count', '0');
   const unlockBanner = createEl('div', 'nc-settlement-unlock-banner');
   safeSetAttr(unlockBanner, 'role', 'status');
   safeSetAttr(unlockBanner, 'aria-live', 'polite');
@@ -1101,6 +1103,8 @@ export function mountSettlementOverlay(
     }
     boundCanvases.length = 0;
     replaceElementChildren(boundList, []);
+    safeSetAttr(boundSection, 'data-bound-count', '0');
+    safeSetAttr(boundList, 'data-bound-count', '0');
     resetUnlockBanner();
   }
 
@@ -1434,6 +1438,7 @@ export function mountSettlementOverlay(
       clearBoundList();
       const sessionId = revealSessionId;
       let displayedCardCount = 0;
+      let visualBoundItemCount = 0;
 
       if (richBeasts.length > 0) {
         boundHead.textContent =
@@ -1442,6 +1447,7 @@ export function mountSettlementOverlay(
             : `本局新入谱之兽（+${richBeasts.length} 种，永久保留）`;
         const shownBeasts = richBeasts.slice(0, 6);
         displayedCardCount = shownBeasts.length;
+        visualBoundItemCount = shownBeasts.length + (richBeasts.length > 6 ? 1 : 0);
         for (let idx = 0; idx < shownBeasts.length; idx += 1) {
           const beast = shownBeasts[idx]!;
           const trimmedName = beast.name;
@@ -1525,6 +1531,7 @@ export function mountSettlementOverlay(
             : `本局新入谱之兽（+${fallbackNames.length} 种，永久保留）`;
         const shownNames = fallbackNames.slice(0, 6);
         displayedCardCount = shownNames.length;
+        visualBoundItemCount = shownNames.length + (fallbackNames.length > 6 ? 1 : 0);
         for (let idx = 0; idx < shownNames.length; idx += 1) {
           const name = shownNames[idx]!;
           const pill = createEl('span', 'nc-settlement-beast-pill', name);
@@ -1588,6 +1595,9 @@ export function mountSettlementOverlay(
           ),
         );
       }
+
+      safeSetAttr(boundSection, 'data-bound-count', String(visualBoundItemCount));
+      safeSetAttr(boundList, 'data-bound-count', String(visualBoundItemCount));
 
       const hasUnlockBanner =
         unlockTitles.length > 0 || newlyBoundCount > 0 || deltaLabel.length > 0;
