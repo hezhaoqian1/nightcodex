@@ -6343,6 +6343,7 @@ function simulateUnitSwitchIncoming(
                 simMemberShield[ownerIdx] =
                   (simMemberShield[ownerIdx] ?? 0) + scaleSupportAmountView(owner, totalPower);
               } else {
+                let detWeakBonus: number | undefined;
                 for (const targetEnemy of targetEnemies) {
                   if ((simMemberHp[ownerIdx] ?? 0) <= 0 || targetEnemy.hp <= 0) continue;
                   const dealt = applyHitToSimEnemy(
@@ -6354,21 +6355,24 @@ function simulateUnitSwitchIncoming(
                     waveRows.get(targetEnemy) ?? targetEnemy.row,
                   );
                   if (dealt > 0 && bonus === 'weakness' && targetEnemy.hp > 0) {
-                    const bonusW = consumePreviewStatusBonus(
-                      mods.statusBonusEntries,
-                      'enemy',
-                      'weakness',
-                      simConsumedOnce,
-                    );
+                    if (detWeakBonus === undefined) {
+                      detWeakBonus = consumePreviewStatusBonus(
+                        mods.statusBonusEntries,
+                        'enemy',
+                        'weakness',
+                        simConsumedOnce,
+                      );
+                    }
                     addStatusToSimEnemy(
                       targetEnemy,
                       'weakness',
-                      clampIntView(clampIntView(stacks, 1, 3, 1) + bonusW, 1, 5, 1),
+                      clampIntView(clampIntView(stacks, 1, 3, 1) + detWeakBonus, 1, 5, 1),
                     );
                   }
                 }
               }
             } else {
+              let detWeakBonus: number | undefined;
               for (const targetEnemy of targetEnemies) {
                 if ((simMemberHp[ownerIdx] ?? 0) <= 0) break;
                 if (targetEnemy.hp <= 0 && bonus !== 'shield') continue;
@@ -6389,16 +6393,18 @@ function simulateUnitSwitchIncoming(
                     waveRows.get(targetEnemy) ?? targetEnemy.row,
                   );
                   if (dealt > 0 && bonus === 'weakness' && targetEnemy.hp > 0) {
-                    const bonusW = consumePreviewStatusBonus(
-                      mods.statusBonusEntries,
-                      'enemy',
-                      'weakness',
-                      simConsumedOnce,
-                    );
+                    if (detWeakBonus === undefined) {
+                      detWeakBonus = consumePreviewStatusBonus(
+                        mods.statusBonusEntries,
+                        'enemy',
+                        'weakness',
+                        simConsumedOnce,
+                      );
+                    }
                     addStatusToSimEnemy(
                       targetEnemy,
                       'weakness',
-                      clampIntView(clampIntView(stacks, 1, 3, 1) + bonusW, 1, 5, 1),
+                      clampIntView(clampIntView(stacks, 1, 3, 1) + detWeakBonus, 1, 5, 1),
                     );
                   }
                 }
