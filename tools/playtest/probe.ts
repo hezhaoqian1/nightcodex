@@ -163,6 +163,7 @@ export interface UiLayoutOverflowSample {
     | 'pact_replace_diff_overflow'
     | 'battle_popover_overflow'
     | 'modal_card_overflow'
+    | 'whisper_bar_modal_bleed'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
   readonly selector: string;
@@ -200,6 +201,7 @@ export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']
     case 'pact_replace_diff_overflow':
     case 'battle_popover_overflow':
     case 'modal_card_overflow':
+    case 'whisper_bar_modal_bleed':
     case 'floor_chip_overflow':
     case 'topbar_overflow':
       return true;
@@ -2148,7 +2150,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
       }
     }
-    const modalCardSelectors = [
+    const blockingModalSelectors = [
       '.nc-basecamp-shell',
       '.nc-codex-modal',
       '.nc-chronicle-card',
@@ -2159,11 +2161,75 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       '.nc-elite-trial-card',
       '.nc-settlement-card',
       '.nc-pact-replace-card',
+    ];
+    const modalCardSelectors = [
+      ...blockingModalSelectors,
       '.nc-audio-mixer-popover',
     ];
     for (let i = 0; i < modalCardSelectors.length; i += 1) {
       const sel = modalCardSelectors[i];
       checkOverlaySurfaceOverflow('modal_card_overflow', sel, document.querySelector(sel));
+    }
+    const readRenderedBoxHeight = (el) => {
+      if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) {
+        return 0;
+      }
+      if (typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(el);
+          const op = Number.parseFloat(String(cs?.opacity ?? '1'));
+          if (
+            cs?.display === 'none' ||
+            cs?.visibility === 'hidden' ||
+            (Number.isFinite(op) && op <= 0)
+          ) {
+            return 0;
+          }
+        } catch {
+          return 0;
+        }
+      }
+      if (typeof el.getBoundingClientRect === 'function') {
+        try {
+          const r = el.getBoundingClientRect();
+          if (
+            !r ||
+            !Number.isFinite(r.width) ||
+            r.width <= 0 ||
+            !Number.isFinite(r.height) ||
+            r.height <= 0
+          ) {
+            return 0;
+          }
+          return r.height;
+        } catch {
+          return 0;
+        }
+      }
+      return String(el.textContent || '').trim().length > 0 ? 1 : 0;
+    };
+    let openBlockingModalSel = '';
+    for (let i = 0; i < blockingModalSelectors.length; i += 1) {
+      const sel = blockingModalSelectors[i];
+      if (readRenderedBoxHeight(document.querySelector(sel)) > 0) {
+        openBlockingModalSel = sel;
+        break;
+      }
+    }
+    if (openBlockingModalSel.length > 0) {
+      const modalWhisperEl = document.querySelector('.nc-whisper-bar');
+      const modalWhisperH = readRenderedBoxHeight(modalWhisperEl);
+      if (modalWhisperH > 0) {
+        const modalWhisperText = String(modalWhisperEl?.textContent || '').trim();
+        uiLayoutOverflows.push({
+          kind: 'whisper_bar_modal_bleed',
+          selector: '.nc-whisper-bar',
+          axis: 'y',
+          scrollPx: Math.round(modalWhisperH),
+          clientPx: 0,
+          sampleText: (openBlockingModalSel + ': ' + modalWhisperText).slice(0, 60),
+        });
+      }
     }
     const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
     const floorTelemetryVisible = Boolean(
