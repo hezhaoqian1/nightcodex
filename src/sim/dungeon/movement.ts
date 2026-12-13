@@ -867,18 +867,11 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       const enc = rawEnc as EncounterNode;
       let encId: unknown;
       let resolved: unknown;
-      let tier: unknown;
-      let rawGrace: unknown;
       let rawPos: unknown;
       try {
         encId = enc.id;
         resolved = enc.resolved;
         if (typeof encId !== 'string' || resolved !== false) {
-          continue;
-        }
-        tier = enc.tier;
-        rawGrace = enc.disengageGraceSteps;
-        if (computeActiveDisengageGraceSteps(resolved, tier, rawGrace) >= 2) {
           continue;
         }
         rawPos = enc.pos;
@@ -887,6 +880,19 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       }
       const encPos = snapshotIntegerPointInBounds(rawPos, width, height);
       if (encPos !== null && encPos.x === targetX && encPos.y === targetY) {
+        let graceSteps = 0;
+        try {
+          graceSteps = computeActiveDisengageGraceSteps(
+            resolved,
+            enc.tier,
+            enc.disengageGraceSteps,
+          );
+        } catch {
+          graceSteps = 0;
+        }
+        if (graceSteps >= 2) {
+          continue;
+        }
         return {
           floor,
           moved: false,
@@ -2270,7 +2276,7 @@ function findPathInternal(
             if (!allowDisengagedPassThrough) {
               return null;
             }
-            if (slot.active && slot.graceSteps < 2) {
+            if (!slot.active || slot.graceSteps < 2) {
               return null;
             }
           }
@@ -2311,7 +2317,7 @@ function findPathInternal(
               if (!allowDisengagedPassThrough) {
                 return null;
               }
-              let graceSteps: number;
+              let graceSteps = 0;
               try {
                 graceSteps = computeActiveDisengageGraceSteps(
                   resolved,
@@ -2319,7 +2325,7 @@ function findPathInternal(
                   enc.disengageGraceSteps,
                 );
               } catch {
-                continue;
+                graceSteps = 0;
               }
               if (graceSteps < 2) {
                 return null;
@@ -2398,7 +2404,7 @@ function findPathInternal(
             continue;
           }
           if (allowDisengagedPassThrough) {
-            let graceSteps: number;
+            let graceSteps = 0;
             try {
               graceSteps = computeActiveDisengageGraceSteps(
                 resolved,
@@ -2406,7 +2412,7 @@ function findPathInternal(
                 enc.disengageGraceSteps,
               );
             } catch {
-              continue;
+              graceSteps = 0;
             }
             if (graceSteps >= 2) {
               continue;
