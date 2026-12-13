@@ -34,27 +34,25 @@ import type {
 export const FLEE_DISENGAGE_GRACE_STEPS = 3;
 export const MAX_DISENGAGE_GRACE_STEPS = FLEE_DISENGAGE_GRACE_STEPS;
 
-function getActiveDisengageGraceSteps(enc: EncounterNode): number {
-  const raw = enc.disengageGraceSteps;
+const OMIT_DISENGAGE_GRACE_KEYS: ReadonlySet<string> = new Set([
+  'disengageGraceSteps',
+]);
+
+function computeActiveDisengageGraceSteps(
+  resolved: unknown,
+  tier: unknown,
+  rawGrace: unknown,
+): number {
   if (
-    enc.resolved === false &&
-    enc.tier !== 'boss' &&
-    typeof raw === 'number' &&
-    Number.isInteger(raw) &&
-    raw > 0
+    resolved === false &&
+    tier !== 'boss' &&
+    typeof rawGrace === 'number' &&
+    Number.isInteger(rawGrace) &&
+    rawGrace > 0
   ) {
-    return Math.min(raw, MAX_DISENGAGE_GRACE_STEPS);
+    return Math.min(rawGrace, MAX_DISENGAGE_GRACE_STEPS);
   }
   return 0;
-}
-
-function omitDisengageGraceSteps(enc: EncounterNode): EncounterNode {
-  if (enc.disengageGraceSteps === undefined) {
-    return enc;
-  }
-  const { disengageGraceSteps: _omitted, ...rest } = enc;
-  void _omitted;
-  return rest;
 }
 
 function manhattan(a: Point, b: Point): number {
@@ -141,7 +139,7 @@ function snapshotArray(raw: unknown): ArraySnapshot | null {
       return null;
     }
     const length = raw.length;
-    if (!Number.isInteger(length) || length < 0) {
+    if (!Number.isInteger(length) || length < 0 || length > 0xffffffff) {
       return null;
     }
     return { items: raw, length };
@@ -161,58 +159,32 @@ function safeReadArrayWithLength(
   return snapshotArray(read.value);
 }
 
-function copyArraySnapshot<T>(snap: ArraySnapshot): T[] | null {
-  try {
-    const copy = new Array<T>(snap.length);
-    for (let i = 0; i < snap.length; i++) {
-      copy[i] = snap.items[i] as T;
-    }
-    return copy;
-  } catch {
-    return null;
-  }
-}
-
 interface ArrayMatch {
   readonly idx: number;
   readonly item: unknown;
 }
 
-function safeFindArrayMatch(
-  snap: ArraySnapshot,
-  predicate: (item: Record<string, unknown>) => boolean,
-): ArrayMatch | null {
-  for (let i = 0; i < snap.length; i++) {
-    let item: unknown;
-    try {
-      item = snap.items[i];
-    } catch {
-      continue;
-    }
-    if (!isPlainObject(item)) {
-      continue;
-    }
-    try {
-      if (predicate(item as Record<string, unknown>)) {
-        return { idx: i, item };
-      }
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
 function safeReplaceArrayMatch<T>(
   snap: ArraySnapshot,
   match: ArrayMatch,
-  buildReplacement: (item: T) => T,
+  buildReplacement: (item: T) => T | null,
+  prefixItems?: readonly unknown[],
 ): T[] | null {
   try {
     const replacement = buildReplacement(match.item as T);
+    if (replacement === null) {
+      return null;
+    }
     const next = new Array<T>(snap.length);
+    const prefixLen = prefixItems !== undefined ? prefixItems.length : 0;
     for (let i = 0; i < snap.length; i++) {
-      next[i] = i === match.idx ? replacement : (snap.items[i] as T);
+      if (i === match.idx) {
+        next[i] = replacement;
+      } else if (i < prefixLen && prefixItems !== undefined) {
+        next[i] = prefixItems[i] as T;
+      } else {
+        next[i] = snap.items[i] as T;
+      }
     }
     return next;
   } catch {
@@ -220,10 +192,28 @@ function safeReplaceArrayMatch<T>(
   }
 }
 
+function setOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
 function cloneObjectSafe<T extends object>(
   source: T,
   explicitOverrides: Readonly<Record<string, unknown>>,
   cachedValues: Readonly<Record<string, unknown>>,
+  omitKeys?: ReadonlySet<string>,
 ): T | null {
   try {
     const result: Record<string, unknown> = {};
@@ -233,12 +223,19 @@ function cloneObjectSafe<T extends object>(
       if (key === undefined) {
         continue;
       }
+      if (omitKeys !== undefined && omitKeys.has(key)) {
+        continue;
+      }
       if (Object.prototype.hasOwnProperty.call(explicitOverrides, key)) {
-        result[key] = explicitOverrides[key];
+        setOwnProperty(result, key, explicitOverrides[key]);
       } else if (Object.prototype.hasOwnProperty.call(cachedValues, key)) {
-        result[key] = cachedValues[key];
+        setOwnProperty(result, key, cachedValues[key]);
       } else {
-        result[key] = (source as unknown as Record<string, unknown>)[key];
+        setOwnProperty(
+          result,
+          key,
+          (source as unknown as Record<string, unknown>)[key],
+        );
       }
     }
     const overrideKeys = Object.keys(explicitOverrides);
@@ -246,9 +243,10 @@ function cloneObjectSafe<T extends object>(
       const key = overrideKeys[i];
       if (
         key !== undefined &&
+        (omitKeys === undefined || !omitKeys.has(key)) &&
         !Object.prototype.hasOwnProperty.call(result, key)
       ) {
-        result[key] = explicitOverrides[key];
+        setOwnProperty(result, key, explicitOverrides[key]);
       }
     }
     return result as unknown as T;
@@ -320,38 +318,31 @@ function findMatchingPoiIdAt(
   return null;
 }
 
-function isTileOccupiedByOtherEncounter(
-  encounters: readonly EncounterNode[],
+interface AdvanceEncounterSlot {
+  readonly raw: EncounterNode;
+  readonly id: string;
+  readonly active: boolean;
+  readonly tier: unknown;
+  readonly rawDisengageGraceSteps: unknown;
+  readonly graceSteps: number;
+  readonly aiState: unknown;
+  pos: Point;
+  aggroRadiusState: 'unread' | 'ok' | 'threw';
+  aggroRadius: unknown;
+}
+
+function isTileOccupiedByOtherSlot(
+  slots: readonly (AdvanceEncounterSlot | null)[],
   selfId: string,
   targetX: number,
   targetY: number,
-  width: number,
-  height: number,
 ): boolean {
-  for (let j = 0; j < encounters.length; j++) {
-    const other = encounters[j];
-    if (other === undefined || !isPlainObject(other)) {
+  for (let j = 0; j < slots.length; j++) {
+    const other = slots[j];
+    if (other === null || other === undefined || other.id === selfId) {
       continue;
     }
-    let otherId: unknown;
-    let otherResolved: unknown;
-    let otherRawPos: unknown;
-    try {
-      otherId = other.id;
-      otherResolved = other.resolved;
-      if (
-        typeof otherId !== 'string' ||
-        otherResolved !== false ||
-        otherId === selfId
-      ) {
-        continue;
-      }
-      otherRawPos = other.pos;
-    } catch {
-      continue;
-    }
-    const otherPos = snapshotIntegerPointInBounds(otherRawPos, width, height);
-    if (otherPos !== null && otherPos.x === targetX && otherPos.y === targetY) {
+    if (other.pos.x === targetX && other.pos.y === targetY) {
       return true;
     }
   }
@@ -472,6 +463,18 @@ function markActiveTraps(
   return mask;
 }
 
+interface StaticPoiMaskOverrides {
+  readonly hasStairsPos?: boolean;
+  readonly stairsPos?: unknown;
+  readonly shrines?: ArraySnapshot | null;
+  readonly sanctuaries?: ArraySnapshot | null;
+  readonly vaults?: ArraySnapshot | null;
+  readonly vaultsActivePositions?: readonly Point[];
+  readonly altars?: ArraySnapshot | null;
+  readonly eliteTrials?: ArraySnapshot | null;
+  readonly secretRooms?: ArraySnapshot | null;
+}
+
 function markActiveStaticPois(
   floor: DungeonFloor,
   width: number,
@@ -479,15 +482,12 @@ function markActiveStaticPois(
   existingMask: Uint8Array | null,
   skipStartIdx: number,
   skipGoalIdx: number,
+  overrides?: StaticPoiMaskOverrides,
 ): Uint8Array | null {
   const total = width * height;
   let mask = existingMask;
 
-  const markPoint = (rawPos: unknown): void => {
-    const pos = snapshotIntegerPointInBounds(rawPos, width, height);
-    if (pos === null) {
-      return;
-    }
+  const markSnappedPoint = (pos: Point): void => {
     const idx = pos.y * width + pos.x;
     if (idx === skipStartIdx || idx === skipGoalIdx) {
       return;
@@ -498,12 +498,27 @@ function markActiveStaticPois(
     mask[idx] = 1;
   };
 
-  const stairsPosRead = tryReadProp(floor, 'stairsPos');
-  if (stairsPosRead.ok) {
-    markPoint(stairsPosRead.value);
+  const markPoint = (rawPos: unknown): void => {
+    const pos = snapshotIntegerPointInBounds(rawPos, width, height);
+    if (pos === null) {
+      return;
+    }
+    markSnappedPoint(pos);
+  };
+
+  if (overrides?.hasStairsPos === true) {
+    markPoint(overrides.stairsPos);
+  } else {
+    const stairsPosRead = tryReadProp(floor, 'stairsPos');
+    if (stairsPosRead.ok) {
+      markPoint(stairsPosRead.value);
+    }
   }
 
-  const shrines = safeReadArrayWithLength(floor, 'shrines');
+  const shrines =
+    overrides !== undefined && overrides.shrines !== undefined
+      ? overrides.shrines
+      : safeReadArrayWithLength(floor, 'shrines');
   if (shrines !== null) {
     for (let i = 0; i < shrines.length; i++) {
       let shrine: unknown;
@@ -530,7 +545,10 @@ function markActiveStaticPois(
     }
   }
 
-  const sanctuaries = safeReadArrayWithLength(floor, 'sanctuaries');
+  const sanctuaries =
+    overrides !== undefined && overrides.sanctuaries !== undefined
+      ? overrides.sanctuaries
+      : safeReadArrayWithLength(floor, 'sanctuaries');
   if (sanctuaries !== null) {
     for (let i = 0; i < sanctuaries.length; i++) {
       let sanctuary: unknown;
@@ -557,34 +575,49 @@ function markActiveStaticPois(
     }
   }
 
-  const vaults = safeReadArrayWithLength(floor, 'vaults');
-  if (vaults !== null) {
-    for (let i = 0; i < vaults.length; i++) {
-      let vault: unknown;
-      try {
-        vault = vaults.items[i];
-      } catch {
-        continue;
+  if (overrides?.vaultsActivePositions !== undefined) {
+    for (let i = 0; i < overrides.vaultsActivePositions.length; i++) {
+      const pos = overrides.vaultsActivePositions[i];
+      if (pos !== undefined) {
+        markSnappedPoint(pos);
       }
-      if (!isPlainObject(vault)) {
-        continue;
-      }
-      const rec = vault as {
-        readonly id?: unknown;
-        readonly opened?: unknown;
-        readonly pos?: unknown;
-      };
-      try {
-        if (typeof rec.id === 'string' && rec.opened === false) {
-          markPoint(rec.pos);
+    }
+  } else {
+    const vaults =
+      overrides !== undefined && overrides.vaults !== undefined
+        ? overrides.vaults
+        : safeReadArrayWithLength(floor, 'vaults');
+    if (vaults !== null) {
+      for (let i = 0; i < vaults.length; i++) {
+        let vault: unknown;
+        try {
+          vault = vaults.items[i];
+        } catch {
+          continue;
         }
-      } catch {
-        continue;
+        if (!isPlainObject(vault)) {
+          continue;
+        }
+        const rec = vault as {
+          readonly id?: unknown;
+          readonly opened?: unknown;
+          readonly pos?: unknown;
+        };
+        try {
+          if (typeof rec.id === 'string' && rec.opened === false) {
+            markPoint(rec.pos);
+          }
+        } catch {
+          continue;
+        }
       }
     }
   }
 
-  const altars = safeReadArrayWithLength(floor, 'altars');
+  const altars =
+    overrides !== undefined && overrides.altars !== undefined
+      ? overrides.altars
+      : safeReadArrayWithLength(floor, 'altars');
   if (altars !== null) {
     for (let i = 0; i < altars.length; i++) {
       let altar: unknown;
@@ -611,7 +644,10 @@ function markActiveStaticPois(
     }
   }
 
-  const eliteTrials = safeReadArrayWithLength(floor, 'eliteTrials');
+  const eliteTrials =
+    overrides !== undefined && overrides.eliteTrials !== undefined
+      ? overrides.eliteTrials
+      : safeReadArrayWithLength(floor, 'eliteTrials');
   if (eliteTrials !== null) {
     for (let i = 0; i < eliteTrials.length; i++) {
       let trial: unknown;
@@ -638,7 +674,10 @@ function markActiveStaticPois(
     }
   }
 
-  const secretRooms = safeReadArrayWithLength(floor, 'secretRooms');
+  const secretRooms =
+    overrides !== undefined && overrides.secretRooms !== undefined
+      ? overrides.secretRooms
+      : safeReadArrayWithLength(floor, 'secretRooms');
   if (secretRooms !== null) {
     for (let i = 0; i < secretRooms.length; i++) {
       let secretRoom: unknown;
@@ -816,16 +855,11 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       const enc = rawEnc as EncounterNode;
       let encId: unknown;
       let resolved: unknown;
-      let graceSteps: number;
       let rawPos: unknown;
       try {
         encId = enc.id;
         resolved = enc.resolved;
         if (typeof encId !== 'string' || resolved !== false) {
-          continue;
-        }
-        graceSteps = getActiveDisengageGraceSteps(enc);
-        if (graceSteps >= 2) {
           continue;
         }
         rawPos = enc.pos;
@@ -834,6 +868,19 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       }
       const encPos = snapshotIntegerPointInBounds(rawPos, width, height);
       if (encPos !== null && encPos.x === targetX && encPos.y === targetY) {
+        let graceSteps = 0;
+        try {
+          graceSteps = computeActiveDisengageGraceSteps(
+            resolved,
+            enc.tier,
+            enc.disengageGraceSteps,
+          );
+        } catch {
+          graceSteps = 0;
+        }
+        if (graceSteps >= 2) {
+          continue;
+        }
         return {
           floor,
           moved: false,
@@ -1000,6 +1047,76 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
   };
 }
 
+type EncounterPrefixScanEntry =
+  | { readonly kind: 'skip' }
+  | { readonly kind: 'threw' }
+  | { readonly kind: 'id_threw' }
+  | { readonly kind: 'resolved_threw' }
+  | { readonly kind: 'other_string_id' }
+  | { readonly kind: 'other_resolved' };
+
+function markSingleFlagPoi<T extends object>(
+  floor: DungeonFloor,
+  key: 'shrines' | 'sanctuaries' | 'vaults' | 'altars' | 'eliteTrials',
+  targetId: string,
+  flagKey: string,
+): DungeonFloor {
+  if (!isPlainObject(floor) || typeof targetId !== 'string') {
+    return floor;
+  }
+  const snap = safeReadArrayWithLength(floor, key);
+  if (snap === null) {
+    return floor;
+  }
+  let matchIdx = -1;
+  let matchedItem: T | null = null;
+  const prefixItems: unknown[] = [];
+
+  for (let i = 0; i < snap.length; i++) {
+    let rawItem: unknown;
+    try {
+      rawItem = snap.items[i];
+    } catch {
+      return floor;
+    }
+    prefixItems.push(rawItem);
+    if (!isPlainObject(rawItem)) {
+      continue;
+    }
+    const rec = rawItem as Record<string, unknown>;
+    try {
+      const id = rec['id'];
+      if (typeof id !== 'string' || id !== targetId) {
+        continue;
+      }
+      if (rec[flagKey] !== false) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    matchIdx = i;
+    matchedItem = rawItem as T;
+    break;
+  }
+
+  if (matchIdx === -1 || matchedItem === null) {
+    return floor;
+  }
+
+  const nextList = safeReplaceArrayMatch<T>(
+    snap,
+    { idx: matchIdx, item: matchedItem },
+    (item) =>
+      cloneObjectSafe(item, { [flagKey]: true }, { id: targetId }),
+    prefixItems,
+  );
+  if (nextList === null) {
+    return floor;
+  }
+  return cloneFloorSafe(floor, { [key]: nextList }, {}) ?? floor;
+}
+
 /**
  * Pure helper to mark an encounter resolved (e.g. defeated, pacted, or dismissed).
  * Automatically unlocks stairs once all `'boss'` encounters on the floor are resolved.
@@ -1016,46 +1133,154 @@ export function markEncounterResolved(
   if (encountersSnap === null) {
     return floor;
   }
-  const match = safeFindArrayMatch(
-    encountersSnap,
-    (e) =>
-      typeof e['id'] === 'string' &&
-      e['id'] === encounterId &&
-      e['resolved'] === false,
-  );
-  if (match === null) {
+
+  let matchIdx = -1;
+  let matchedItem: EncounterNode | null = null;
+  const prefixItems: unknown[] = [];
+  const prefixScan: EncounterPrefixScanEntry[] = [];
+
+  for (let i = 0; i < encountersSnap.length; i++) {
+    let rawItem: unknown;
+    try {
+      rawItem = encountersSnap.items[i];
+    } catch {
+      return floor;
+    }
+    prefixItems.push(rawItem);
+    if (rawItem === undefined || rawItem === null || typeof rawItem !== 'object') {
+      prefixScan.push({ kind: 'skip' });
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(rawItem);
+    } catch {
+      prefixScan.push({ kind: 'threw' });
+      continue;
+    }
+    if (isArr) {
+      prefixScan.push({ kind: 'skip' });
+      continue;
+    }
+    const rec = rawItem as Record<string, unknown>;
+    let id: unknown;
+    try {
+      id = rec['id'];
+    } catch {
+      prefixScan.push({ kind: 'id_threw' });
+      continue;
+    }
+    if (typeof id !== 'string') {
+      prefixScan.push({ kind: 'skip' });
+      continue;
+    }
+    if (id !== encounterId) {
+      prefixScan.push({ kind: 'other_string_id' });
+      continue;
+    }
+    let resolved: unknown;
+    try {
+      resolved = rec['resolved'];
+    } catch {
+      prefixScan.push({ kind: 'resolved_threw' });
+      continue;
+    }
+    if (resolved === false) {
+      matchIdx = i;
+      matchedItem = rawItem as EncounterNode;
+      break;
+    }
+    prefixScan.push({ kind: 'other_resolved' });
+  }
+
+  if (matchIdx === -1 || matchedItem === null) {
     return floor;
   }
+
   const stairsUnlockedRead = tryReadProp(floor, 'stairsUnlocked');
   if (!stairsUnlockedRead.ok) {
     return floor;
   }
+
   const encounters = safeReplaceArrayMatch<EncounterNode>(
     encountersSnap,
-    match,
-    (e) => ({ ...omitDisengageGraceSteps(e), resolved: true }),
+    { idx: matchIdx, item: matchedItem },
+    (e) =>
+      cloneObjectSafe(
+        e,
+        { resolved: true },
+        { id: encounterId },
+        OMIT_DISENGAGE_GRACE_KEYS,
+      ),
+    prefixItems,
   );
   if (encounters === null) {
     return floor;
   }
+
   let hasUnresolvedBoss = false;
   if (stairsUnlockedRead.value !== true) {
     for (let i = 0; i < encounters.length; i++) {
-      const enc = encounters[i];
-      if (enc === undefined || !isPlainObject(enc)) {
+      if (i === matchIdx) {
         continue;
       }
-      try {
+      const enc = encounters[i];
+      if (i < matchIdx) {
+        const seen = prefixScan[i];
         if (
-          typeof enc.id === 'string' &&
-          enc.tier === 'boss' &&
-          enc.resolved === false
+          seen === undefined ||
+          seen.kind === 'skip' ||
+          seen.kind === 'other_resolved'
         ) {
+          continue;
+        }
+        if (seen.kind === 'threw') {
           hasUnresolvedBoss = true;
           break;
         }
-      } catch {
-        continue;
+        if (enc === undefined || enc === null || typeof enc !== 'object') {
+          continue;
+        }
+        try {
+          if (enc.tier !== 'boss') {
+            continue;
+          }
+          if (seen.kind === 'resolved_threw') {
+            hasUnresolvedBoss = true;
+            break;
+          }
+          if (enc.resolved === false) {
+            // Both 'other_string_id' (valid string id) and 'id_threw' (boss
+            // whose id getter threw) must fail closed and keep stairs locked.
+            hasUnresolvedBoss = true;
+            break;
+          }
+        } catch {
+          hasUnresolvedBoss = true;
+          break;
+        }
+      } else {
+        if (enc === undefined || enc === null || typeof enc !== 'object') {
+          continue;
+        }
+        try {
+          if (Array.isArray(enc)) {
+            continue;
+          }
+          if (enc.tier !== 'boss') {
+            continue;
+          }
+          if (enc.resolved !== false) {
+            continue;
+          }
+          if (typeof enc.id === 'string') {
+            hasUnresolvedBoss = true;
+            break;
+          }
+        } catch {
+          hasUnresolvedBoss = true;
+          break;
+        }
       }
     }
   }
@@ -1074,31 +1299,7 @@ export function markShrineClaimed(
   floor: DungeonFloor,
   shrineId: string,
 ): DungeonFloor {
-  if (!isPlainObject(floor) || typeof shrineId !== 'string') {
-    return floor;
-  }
-  const shrinesSnap = safeReadArrayWithLength(floor, 'shrines');
-  if (shrinesSnap === null) {
-    return floor;
-  }
-  const match = safeFindArrayMatch(
-    shrinesSnap,
-    (s) =>
-      typeof s['id'] === 'string' &&
-      s['id'] === shrineId &&
-      s['claimed'] === false,
-  );
-  if (match === null) {
-    return floor;
-  }
-  const shrines = safeReplaceArrayMatch<ShrineNode>(shrinesSnap, match, (s) => ({
-    ...s,
-    claimed: true,
-  }));
-  if (shrines === null) {
-    return floor;
-  }
-  return cloneFloorSafe(floor, { shrines }, {}) ?? floor;
+  return markSingleFlagPoi<ShrineNode>(floor, 'shrines', shrineId, 'claimed');
 }
 
 /**
@@ -1109,32 +1310,12 @@ export function markSanctuaryUsed(
   floor: DungeonFloor,
   sanctuaryId: string,
 ): DungeonFloor {
-  if (!isPlainObject(floor) || typeof sanctuaryId !== 'string') {
-    return floor;
-  }
-  const sanctuariesSnap = safeReadArrayWithLength(floor, 'sanctuaries');
-  if (sanctuariesSnap === null) {
-    return floor;
-  }
-  const match = safeFindArrayMatch(
-    sanctuariesSnap,
-    (s) =>
-      typeof s['id'] === 'string' &&
-      s['id'] === sanctuaryId &&
-      s['used'] === false,
+  return markSingleFlagPoi<SanctuaryNode>(
+    floor,
+    'sanctuaries',
+    sanctuaryId,
+    'used',
   );
-  if (match === null) {
-    return floor;
-  }
-  const sanctuaries = safeReplaceArrayMatch<SanctuaryNode>(
-    sanctuariesSnap,
-    match,
-    (s) => ({ ...s, used: true }),
-  );
-  if (sanctuaries === null) {
-    return floor;
-  }
-  return cloneFloorSafe(floor, { sanctuaries }, {}) ?? floor;
 }
 
 /**
@@ -1145,31 +1326,7 @@ export function markVaultOpened(
   floor: DungeonFloor,
   vaultId: string,
 ): DungeonFloor {
-  if (!isPlainObject(floor) || typeof vaultId !== 'string') {
-    return floor;
-  }
-  const vaultsSnap = safeReadArrayWithLength(floor, 'vaults');
-  if (vaultsSnap === null) {
-    return floor;
-  }
-  const match = safeFindArrayMatch(
-    vaultsSnap,
-    (v) =>
-      typeof v['id'] === 'string' &&
-      v['id'] === vaultId &&
-      v['opened'] === false,
-  );
-  if (match === null) {
-    return floor;
-  }
-  const vaults = safeReplaceArrayMatch<VaultNode>(vaultsSnap, match, (v) => ({
-    ...v,
-    opened: true,
-  }));
-  if (vaults === null) {
-    return floor;
-  }
-  return cloneFloorSafe(floor, { vaults }, {}) ?? floor;
+  return markSingleFlagPoi<VaultNode>(floor, 'vaults', vaultId, 'opened');
 }
 
 /**
@@ -1180,31 +1337,7 @@ export function markAltarUsed(
   floor: DungeonFloor,
   altarId: string,
 ): DungeonFloor {
-  if (!isPlainObject(floor) || typeof altarId !== 'string') {
-    return floor;
-  }
-  const altarsSnap = safeReadArrayWithLength(floor, 'altars');
-  if (altarsSnap === null) {
-    return floor;
-  }
-  const match = safeFindArrayMatch(
-    altarsSnap,
-    (a) =>
-      typeof a['id'] === 'string' &&
-      a['id'] === altarId &&
-      a['used'] === false,
-  );
-  if (match === null) {
-    return floor;
-  }
-  const altars = safeReplaceArrayMatch<AltarNode>(altarsSnap, match, (a) => ({
-    ...a,
-    used: true,
-  }));
-  if (altars === null) {
-    return floor;
-  }
-  return cloneFloorSafe(floor, { altars }, {}) ?? floor;
+  return markSingleFlagPoi<AltarNode>(floor, 'altars', altarId, 'used');
 }
 
 /**
@@ -1215,32 +1348,12 @@ export function markEliteTrialResolved(
   floor: DungeonFloor,
   eliteTrialId: string,
 ): DungeonFloor {
-  if (!isPlainObject(floor) || typeof eliteTrialId !== 'string') {
-    return floor;
-  }
-  const eliteTrialsSnap = safeReadArrayWithLength(floor, 'eliteTrials');
-  if (eliteTrialsSnap === null) {
-    return floor;
-  }
-  const match = safeFindArrayMatch(
-    eliteTrialsSnap,
-    (t) =>
-      typeof t['id'] === 'string' &&
-      t['id'] === eliteTrialId &&
-      t['resolved'] === false,
+  return markSingleFlagPoi<EliteTrialNode>(
+    floor,
+    'eliteTrials',
+    eliteTrialId,
+    'resolved',
   );
-  if (match === null) {
-    return floor;
-  }
-  const eliteTrials = safeReplaceArrayMatch<EliteTrialNode>(
-    eliteTrialsSnap,
-    match,
-    (t) => ({ ...t, resolved: true }),
-  );
-  if (eliteTrials === null) {
-    return floor;
-  }
-  return cloneFloorSafe(floor, { eliteTrials }, {}) ?? floor;
 }
 
 /**
@@ -1295,16 +1408,17 @@ export function revealSecretRoom(
   let matchedIdx = -1;
   let matchedItem: SecretRoomNode | null = null;
   let matchedId: string | null = null;
-  let matchedRawWallPos: unknown;
   let matchedWallPos: Point | null = null;
+  const prefixItems: unknown[] = [];
 
   for (let i = 0; i < secretRoomsSnap.length; i++) {
     let rawItem: unknown;
     try {
       rawItem = secretRoomsSnap.items[i];
     } catch {
-      continue;
+      return { floor, revealed: false };
     }
+    prefixItems.push(rawItem);
     if (!isPlainObject(rawItem)) {
       continue;
     }
@@ -1348,7 +1462,6 @@ export function revealSecretRoom(
       matchedIdx = i;
       matchedItem = candidate;
       matchedId = itemId;
-      matchedRawWallPos = rawWallPos;
       matchedWallPos = wallPos;
       break;
     }
@@ -1376,11 +1489,13 @@ export function revealSecretRoom(
 
   const updatedSecret = cloneObjectSafe(
     matchedItem,
-    { revealed: true },
+    {
+      revealed: true,
+      crackedWallPos: { x: matchedWallPos.x, y: matchedWallPos.y },
+    },
     {
       id: matchedId,
       claimed: false,
-      crackedWallPos: matchedRawWallPos,
     },
   );
   if (updatedSecret === null) {
@@ -1391,6 +1506,7 @@ export function revealSecretRoom(
     secretRoomsSnap,
     { idx: matchedIdx, item: matchedItem },
     () => updatedSecret,
+    prefixItems,
   );
   if (secretRooms === null) {
     return { floor, revealed: false };
@@ -1430,21 +1546,51 @@ export function markSecretRoomClaimed(
   if (secretRoomsSnap === null) {
     return floor;
   }
-  const match = safeFindArrayMatch(
-    secretRoomsSnap,
-    (s) =>
-      typeof s['id'] === 'string' &&
-      s['id'] === secretRoomId &&
-      s['revealed'] === true &&
-      s['claimed'] === false,
-  );
-  if (match === null) {
+  let matchIdx = -1;
+  let matchedItem: SecretRoomNode | null = null;
+  const prefixItems: unknown[] = [];
+
+  for (let i = 0; i < secretRoomsSnap.length; i++) {
+    let rawItem: unknown;
+    try {
+      rawItem = secretRoomsSnap.items[i];
+    } catch {
+      return floor;
+    }
+    prefixItems.push(rawItem);
+    if (!isPlainObject(rawItem)) {
+      continue;
+    }
+    const rec = rawItem as Record<string, unknown>;
+    try {
+      const id = rec['id'];
+      if (typeof id !== 'string' || id !== secretRoomId) {
+        continue;
+      }
+      if (rec['revealed'] !== true || rec['claimed'] !== false) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    matchIdx = i;
+    matchedItem = rawItem as SecretRoomNode;
+    break;
+  }
+
+  if (matchIdx === -1 || matchedItem === null) {
     return floor;
   }
   const secretRooms = safeReplaceArrayMatch<SecretRoomNode>(
     secretRoomsSnap,
-    match,
-    (s) => ({ ...s, claimed: true }),
+    { idx: matchIdx, item: matchedItem },
+    (s) =>
+      cloneObjectSafe(
+        s,
+        { claimed: true },
+        { id: secretRoomId, revealed: true },
+      ),
+    prefixItems,
   );
   if (secretRooms === null) {
     return floor;
@@ -1471,33 +1617,68 @@ export function markTrapTriggered(
   if (trapsSnap === null) {
     return floor;
   }
-  let match = safeFindArrayMatch(
-    trapsSnap,
-    (t) =>
-      typeof t['id'] === 'string' &&
-      t['id'] === trapId &&
-      t['triggered'] === false &&
-      t['disarmed'] === false,
-  );
-  if (match === null) {
-    match = safeFindArrayMatch(
-      trapsSnap,
-      (t) =>
-        typeof t['id'] === 'string' &&
-        t['id'] === trapId &&
-        t['triggered'] === true &&
-        t['disarmed'] === false &&
-        t['visible'] !== true,
-    );
+  let matchIdx = -1;
+  let matchedItem: TrapNode | null = null;
+  let legacyMatchIdx = -1;
+  let legacyMatchItem: TrapNode | null = null;
+  const prefixItems: unknown[] = [];
+
+  for (let i = 0; i < trapsSnap.length; i++) {
+    let rawItem: unknown;
+    try {
+      rawItem = trapsSnap.items[i];
+    } catch {
+      return floor;
+    }
+    prefixItems.push(rawItem);
+    if (!isPlainObject(rawItem)) {
+      continue;
+    }
+    const rec = rawItem as Record<string, unknown>;
+    try {
+      const id = rec['id'];
+      if (typeof id !== 'string' || id !== trapId) {
+        continue;
+      }
+      const triggered = rec['triggered'];
+      const disarmed = rec['disarmed'];
+      if (disarmed !== false) {
+        continue;
+      }
+      if (triggered === false) {
+        matchIdx = i;
+        matchedItem = rawItem as TrapNode;
+        break;
+      }
+      if (
+        triggered === true &&
+        legacyMatchIdx === -1 &&
+        rec['visible'] !== true
+      ) {
+        legacyMatchIdx = i;
+        legacyMatchItem = rawItem as TrapNode;
+      }
+    } catch {
+      continue;
+    }
   }
-  if (match === null) {
+
+  const finalIdx = matchIdx !== -1 ? matchIdx : legacyMatchIdx;
+  const finalItem = matchedItem ?? legacyMatchItem;
+  if (finalIdx === -1 || finalItem === null) {
     return floor;
   }
-  const traps = safeReplaceArrayMatch<TrapNode>(trapsSnap, match, (t) => ({
-    ...t,
-    triggered: true,
-    visible: true,
-  }));
+  const traps = safeReplaceArrayMatch<TrapNode>(
+    trapsSnap,
+    { idx: finalIdx, item: finalItem },
+    (t) =>
+      cloneObjectSafe(
+        t,
+        { triggered: true, visible: true },
+        { id: trapId, disarmed: false },
+      ),
+    prefixItems,
+  );
   if (traps === null) {
     return floor;
   }
@@ -1523,33 +1704,68 @@ export function markTrapDisarmed(
   if (trapsSnap === null) {
     return floor;
   }
-  let match = safeFindArrayMatch(
-    trapsSnap,
-    (t) =>
-      typeof t['id'] === 'string' &&
-      t['id'] === trapId &&
-      t['triggered'] === false &&
-      t['disarmed'] === false,
-  );
-  if (match === null) {
-    match = safeFindArrayMatch(
-      trapsSnap,
-      (t) =>
-        typeof t['id'] === 'string' &&
-        t['id'] === trapId &&
-        t['triggered'] === false &&
-        t['disarmed'] === true &&
-        t['visible'] !== true,
-    );
+  let matchIdx = -1;
+  let matchedItem: TrapNode | null = null;
+  let legacyMatchIdx = -1;
+  let legacyMatchItem: TrapNode | null = null;
+  const prefixItems: unknown[] = [];
+
+  for (let i = 0; i < trapsSnap.length; i++) {
+    let rawItem: unknown;
+    try {
+      rawItem = trapsSnap.items[i];
+    } catch {
+      return floor;
+    }
+    prefixItems.push(rawItem);
+    if (!isPlainObject(rawItem)) {
+      continue;
+    }
+    const rec = rawItem as Record<string, unknown>;
+    try {
+      const id = rec['id'];
+      if (typeof id !== 'string' || id !== trapId) {
+        continue;
+      }
+      const triggered = rec['triggered'];
+      const disarmed = rec['disarmed'];
+      if (triggered !== false) {
+        continue;
+      }
+      if (disarmed === false) {
+        matchIdx = i;
+        matchedItem = rawItem as TrapNode;
+        break;
+      }
+      if (
+        disarmed === true &&
+        legacyMatchIdx === -1 &&
+        rec['visible'] !== true
+      ) {
+        legacyMatchIdx = i;
+        legacyMatchItem = rawItem as TrapNode;
+      }
+    } catch {
+      continue;
+    }
   }
-  if (match === null) {
+
+  const finalIdx = matchIdx !== -1 ? matchIdx : legacyMatchIdx;
+  const finalItem = matchedItem ?? legacyMatchItem;
+  if (finalIdx === -1 || finalItem === null) {
     return floor;
   }
-  const traps = safeReplaceArrayMatch<TrapNode>(trapsSnap, match, (t) => ({
-    ...t,
-    disarmed: true,
-    visible: true,
-  }));
+  const traps = safeReplaceArrayMatch<TrapNode>(
+    trapsSnap,
+    { idx: finalIdx, item: finalItem },
+    (t) =>
+      cloneObjectSafe(
+        t,
+        { disarmed: true, visible: true },
+        { id: trapId, triggered: false },
+      ),
+    prefixItems,
+  );
   if (traps === null) {
     return floor;
   }
@@ -1578,6 +1794,10 @@ function isWalkableTileAtIndex(
   return readTileAtIndex(tiles, index) !== 'wall';
 }
 
+type WalkDistancesResult =
+  | { readonly ok: true; readonly dist: Int32Array }
+  | { readonly ok: false };
+
 function computeWalkDistances(
   floor: DungeonFloor,
   origin: Point,
@@ -1585,31 +1805,85 @@ function computeWalkDistances(
   avoidTraps: boolean,
   avoidStaticPois: boolean,
   gridSnapshot?: ValidGridSnapshot,
-): Int32Array {
+  cachedFloorProps?: Record<string, unknown>,
+): WalkDistancesResult {
   const grid = gridSnapshot ?? snapshotValidGrid(floor);
   if (grid === null) {
-    return new Int32Array(0);
+    return { ok: true, dist: new Int32Array(0) };
   }
   const { width, height, tiles } = grid;
   const originPos = snapshotIntegerPointInBounds(origin, width, height);
   if (originPos === null) {
-    return new Int32Array(0);
+    return { ok: true, dist: new Int32Array(0) };
   }
   const startIdx = originPos.y * width + originPos.x;
   if (!isWalkableTileAtIndex(tiles, startIdx)) {
-    return new Int32Array(0);
+    return { ok: true, dist: new Int32Array(0) };
   }
 
   const total = width * height;
   const dist = new Int32Array(total);
   dist.fill(-1);
 
+  const readOnceAndCache = (key: keyof DungeonFloor): SafeReadResult => {
+    if (
+      cachedFloorProps !== undefined &&
+      Object.prototype.hasOwnProperty.call(cachedFloorProps, key)
+    ) {
+      return { ok: true, value: cachedFloorProps[key] };
+    }
+    const read = tryReadProp(floor, key);
+    if (read.ok && cachedFloorProps !== undefined) {
+      cachedFloorProps[key] = read.value;
+    }
+    return read;
+  };
+
   let blocked: Uint8Array | null = null;
   if (avoidTraps) {
-    blocked = markActiveTraps(floor, width, height, blocked, startIdx, -1);
+    const trapsRead = readOnceAndCache('traps');
+    if (!trapsRead.ok) {
+      return { ok: false };
+    }
+    blocked = markActiveTraps(
+      floor,
+      width,
+      height,
+      blocked,
+      startIdx,
+      -1,
+      snapshotArray(trapsRead.value),
+    );
   }
   if (avoidStaticPois) {
-    blocked = markActiveStaticPois(floor, width, height, blocked, startIdx, -1);
+    const stairsPosRead = readOnceAndCache('stairsPos');
+    const shrinesRead = readOnceAndCache('shrines');
+    const sanctuariesRead = readOnceAndCache('sanctuaries');
+    const vaultsRead = readOnceAndCache('vaults');
+    const altarsRead = readOnceAndCache('altars');
+    const eliteTrialsRead = readOnceAndCache('eliteTrials');
+    const secretRoomsRead = readOnceAndCache('secretRooms');
+    if (
+      !stairsPosRead.ok ||
+      !shrinesRead.ok ||
+      !sanctuariesRead.ok ||
+      !vaultsRead.ok ||
+      !altarsRead.ok ||
+      !eliteTrialsRead.ok ||
+      !secretRoomsRead.ok
+    ) {
+      return { ok: false };
+    }
+    blocked = markActiveStaticPois(floor, width, height, blocked, startIdx, -1, {
+      hasStairsPos: true,
+      stairsPos: stairsPosRead.value,
+      shrines: snapshotArray(shrinesRead.value),
+      sanctuaries: snapshotArray(sanctuariesRead.value),
+      vaults: snapshotArray(vaultsRead.value),
+      altars: snapshotArray(altarsRead.value),
+      eliteTrials: snapshotArray(eliteTrialsRead.value),
+      secretRooms: snapshotArray(secretRoomsRead.value),
+    });
   }
 
   const queue = new Int32Array(total);
@@ -1655,7 +1929,7 @@ function computeWalkDistances(
     }
   }
 
-  return dist;
+  return { ok: true, dist };
 }
 
 /**
@@ -1753,15 +2027,28 @@ export function alertEncountersNear(
   const useBfsGate = Number.isFinite(maxWalkDistance);
 
   const alertedIds: string[] = [];
+  const prefixItems: EncounterNode[] = [];
   let nextEncounters: EncounterNode[] | null = null;
   let walkDistMap: Int32Array | null = null;
+  const cachedFloorProps: Record<string, unknown> = {
+    playerPos: playerPosRead.value,
+  };
 
   for (let i = 0; i < encountersSnap.length; i++) {
     let rawEnc: unknown;
     try {
       rawEnc = encountersSnap.items[i];
     } catch {
-      continue;
+      return {
+        floor,
+        alertedIds: [],
+      };
+    }
+    const rawEncNode = rawEnc as EncounterNode;
+    if (nextEncounters === null) {
+      prefixItems.push(rawEncNode);
+    } else {
+      nextEncounters.push(rawEncNode);
     }
     if (!isPlainObject(rawEnc)) {
       continue;
@@ -1771,7 +2058,7 @@ export function alertEncountersNear(
     let resolved: unknown;
     let aiState: unknown;
     let tier: unknown;
-    let graceSteps: number;
+    let rawGrace: unknown;
     let rawPos: unknown;
     try {
       encId = enc.id;
@@ -1784,12 +2071,12 @@ export function alertEncountersNear(
       ) {
         continue;
       }
-      graceSteps = getActiveDisengageGraceSteps(enc);
-      if (graceSteps > 0) {
-        continue;
-      }
       tier = enc.tier;
       if (!includeBoss && tier === 'boss') {
+        continue;
+      }
+      rawGrace = enc.disengageGraceSteps;
+      if (computeActiveDisengageGraceSteps(resolved, tier, rawGrace) > 0) {
         continue;
       }
       rawPos = enc.pos;
@@ -1808,14 +2095,22 @@ export function alertEncountersNear(
     }
     if (useBfsGate) {
       if (walkDistMap === null) {
-        walkDistMap = computeWalkDistances(
+        const walkRes = computeWalkDistances(
           floor,
           originPos,
           maxWalkDistance,
           avoidTraps,
           avoidStaticPois,
           grid,
+          cachedFloorProps,
         );
+        if (!walkRes.ok) {
+          return {
+            floor,
+            alertedIds: [],
+          };
+        }
+        walkDistMap = walkRes.dist;
       }
       if (walkDistMap.length === 0) {
         break;
@@ -1827,20 +2122,22 @@ export function alertEncountersNear(
     }
     const updatedEnc = cloneObjectSafe(
       enc,
-      { aiState: 'chasing' },
-      { id: encId, resolved: false, tier, pos: rawPos },
+      {
+        id: encId,
+        resolved: false,
+        aiState: 'chasing',
+        tier,
+        pos: { x: encPos.x, y: encPos.y },
+      },
+      {
+        disengageGraceSteps: rawGrace,
+      },
     );
     if (updatedEnc === null) {
       continue;
     }
     if (nextEncounters === null) {
-      nextEncounters = copyArraySnapshot<EncounterNode>(encountersSnap);
-      if (nextEncounters === null) {
-        return {
-          floor,
-          alertedIds: [],
-        };
-      }
+      nextEncounters = prefixItems.slice();
     }
     nextEncounters[i] = updatedEnc;
     alertedIds.push(encId);
@@ -1856,7 +2153,7 @@ export function alertEncountersNear(
   const nextFloor = cloneFloorSafe(
     floor,
     { width, height, tiles, encounters: nextEncounters },
-    { playerPos: playerPosRead.value },
+    cachedFloorProps,
   );
   if (nextFloor === null) {
     return {
@@ -1912,8 +2209,9 @@ function findPathInternal(
   to: Point,
   options?: FindPathOptions,
   gridSnapshot?: ValidGridSnapshot,
-  encountersOverride?: readonly EncounterNode[],
-  trapsSnapshot?: ArraySnapshot | null,
+  encounterSlotsOverride?: readonly (AdvanceEncounterSlot | null)[],
+  precomputedTrapMask?: Uint8Array | null,
+  precomputedStaticPoiMask?: Uint8Array | null,
 ): readonly Point[] | null {
   const grid = gridSnapshot ?? snapshotValidGrid(floor);
   if (grid === null) {
@@ -1959,11 +2257,111 @@ function findPathInternal(
 
   if (startIdx === goalIdx) {
     if (avoidEncounters && !allowGoalEncounter) {
-      const encountersSnap =
-        encountersOverride !== undefined
-          ? { items: encountersOverride, length: encountersOverride.length }
-          : safeReadArrayWithLength(floor, 'encounters');
+      if (encounterSlotsOverride !== undefined) {
+        for (let i = 0; i < encounterSlotsOverride.length; i++) {
+          const slot = encounterSlotsOverride[i];
+          if (
+            slot === null ||
+            slot === undefined ||
+            slot.id === ignoreEncounterId
+          ) {
+            continue;
+          }
+          if (slot.pos.x === toPos.x && slot.pos.y === toPos.y) {
+            if (!allowDisengagedPassThrough) {
+              return null;
+            }
+            if (!slot.active || slot.graceSteps < 2) {
+              return null;
+            }
+          }
+        }
+      } else {
+        const encountersSnap = safeReadArrayWithLength(floor, 'encounters');
+        if (encountersSnap !== null) {
+          for (let i = 0; i < encountersSnap.length; i++) {
+            let rawEnc: unknown;
+            try {
+              rawEnc = encountersSnap.items[i];
+            } catch {
+              continue;
+            }
+            if (!isPlainObject(rawEnc)) {
+              continue;
+            }
+            const enc = rawEnc as EncounterNode;
+            let encId: unknown;
+            let resolved: unknown;
+            let rawPos: unknown;
+            try {
+              encId = enc.id;
+              resolved = enc.resolved;
+              if (
+                typeof encId !== 'string' ||
+                resolved !== false ||
+                encId === ignoreEncounterId
+              ) {
+                continue;
+              }
+              rawPos = enc.pos;
+            } catch {
+              continue;
+            }
+            const encPos = snapshotIntegerPointInBounds(rawPos, width, height);
+            if (encPos !== null && encPos.x === toPos.x && encPos.y === toPos.y) {
+              if (!allowDisengagedPassThrough) {
+                return null;
+              }
+              let graceSteps = 0;
+              try {
+                graceSteps = computeActiveDisengageGraceSteps(
+                  resolved,
+                  enc.tier,
+                  enc.disengageGraceSteps,
+                );
+              } catch {
+                graceSteps = 0;
+              }
+              if (graceSteps < 2) {
+                return null;
+              }
+            }
+          }
+        }
+      }
+    }
+    return [{ x: fromPos.x, y: fromPos.y }];
+  }
+
+  let blocked: Uint8Array | null = null;
+  if (avoidEncounters) {
+    if (encounterSlotsOverride !== undefined) {
+      blocked = new Uint8Array(total);
+      for (let i = 0; i < encounterSlotsOverride.length; i++) {
+        const slot = encounterSlotsOverride[i];
+        if (
+          slot === null ||
+          slot === undefined ||
+          slot.id === ignoreEncounterId
+        ) {
+          continue;
+        }
+        const eIdx = slot.pos.y * width + slot.pos.x;
+        if (allowGoalEncounter && eIdx === goalIdx) {
+          continue;
+        }
+        if (allowDisengagedPassThrough && slot.active && slot.graceSteps >= 2) {
+          continue;
+        }
+        blocked[eIdx] = 1;
+      }
+      if (blocked[goalIdx] === 1) {
+        return null;
+      }
+    } else {
+      const encountersSnap = safeReadArrayWithLength(floor, 'encounters');
       if (encountersSnap !== null) {
+        blocked = new Uint8Array(total);
         for (let i = 0; i < encountersSnap.length; i++) {
           let rawEnc: unknown;
           try {
@@ -1993,90 +2391,38 @@ function findPathInternal(
             continue;
           }
           const encPos = snapshotIntegerPointInBounds(rawPos, width, height);
-          if (encPos !== null && encPos.x === toPos.x && encPos.y === toPos.y) {
-            if (!allowDisengagedPassThrough) {
-              return null;
-            }
-            let graceSteps: number;
+          if (encPos === null) {
+            continue;
+          }
+          const eIdx = encPos.y * width + encPos.x;
+          if (allowGoalEncounter && eIdx === goalIdx) {
+            continue;
+          }
+          if (allowDisengagedPassThrough) {
+            let graceSteps = 0;
             try {
-              graceSteps = getActiveDisengageGraceSteps(enc);
+              graceSteps = computeActiveDisengageGraceSteps(
+                resolved,
+                enc.tier,
+                enc.disengageGraceSteps,
+              );
             } catch {
+              graceSteps = 0;
+            }
+            if (graceSteps >= 2) {
               continue;
             }
-            if (graceSteps < 2) {
-              return null;
-            }
           }
+          blocked[eIdx] = 1;
         }
-      }
-    }
-    return [{ x: fromPos.x, y: fromPos.y }];
-  }
-
-  let blocked: Uint8Array | null = null;
-  if (avoidEncounters) {
-    const encountersSnap =
-      encountersOverride !== undefined
-        ? { items: encountersOverride, length: encountersOverride.length }
-        : safeReadArrayWithLength(floor, 'encounters');
-    if (encountersSnap !== null) {
-      blocked = new Uint8Array(total);
-      for (let i = 0; i < encountersSnap.length; i++) {
-        let rawEnc: unknown;
-        try {
-          rawEnc = encountersSnap.items[i];
-        } catch {
-          continue;
+        if (blocked[goalIdx] === 1) {
+          return null;
         }
-        if (!isPlainObject(rawEnc)) {
-          continue;
-        }
-        const enc = rawEnc as EncounterNode;
-        let encId: unknown;
-        let resolved: unknown;
-        let rawPos: unknown;
-        try {
-          encId = enc.id;
-          resolved = enc.resolved;
-          if (
-            typeof encId !== 'string' ||
-            resolved !== false ||
-            encId === ignoreEncounterId
-          ) {
-            continue;
-          }
-          rawPos = enc.pos;
-        } catch {
-          continue;
-        }
-        const encPos = snapshotIntegerPointInBounds(rawPos, width, height);
-        if (encPos === null) {
-          continue;
-        }
-        const eIdx = encPos.y * width + encPos.x;
-        if (allowGoalEncounter && eIdx === goalIdx) {
-          continue;
-        }
-        if (allowDisengagedPassThrough) {
-          let graceSteps: number;
-          try {
-            graceSteps = getActiveDisengageGraceSteps(enc);
-          } catch {
-            continue;
-          }
-          if (graceSteps >= 2) {
-            continue;
-          }
-        }
-        blocked[eIdx] = 1;
-      }
-      if (blocked[goalIdx] === 1) {
-        return null;
       }
     }
   }
 
-  if (avoidTraps) {
+  if (avoidTraps && precomputedTrapMask === undefined) {
     blocked = markActiveTraps(
       floor,
       width,
@@ -2084,11 +2430,10 @@ function findPathInternal(
       blocked,
       startIdx,
       goalIdx,
-      trapsSnapshot,
     );
   }
 
-  if (avoidStaticPois) {
+  if (avoidStaticPois && precomputedStaticPoiMask === undefined) {
     blocked = markActiveStaticPois(
       floor,
       width,
@@ -2098,6 +2443,15 @@ function findPathInternal(
       goalIdx,
     );
   }
+
+  const usePrecomputedTraps =
+    avoidTraps &&
+    precomputedTrapMask !== undefined &&
+    precomputedTrapMask !== null;
+  const usePrecomputedStaticPois =
+    avoidStaticPois &&
+    precomputedStaticPoiMask !== undefined &&
+    precomputedStaticPoiMask !== null;
 
   const parent = new Int32Array(total);
   parent.fill(-1);
@@ -2139,6 +2493,13 @@ function findPathInternal(
       if (blocked !== null && blocked[nIdx] === 1) {
         continue;
       }
+      if (
+        nIdx !== goalIdx &&
+        ((usePrecomputedTraps && precomputedTrapMask[nIdx] === 1) ||
+          (usePrecomputedStaticPois && precomputedStaticPoiMask[nIdx] === 1))
+      ) {
+        continue;
+      }
       visited[nIdx] = 1;
       parent[nIdx] = cur;
       queue[tail++] = nIdx;
@@ -2173,12 +2534,21 @@ const DEFAULT_VAULT_ALERT_RADIUS = 9;
 const MAX_EXPANDED_VAULT_ALERT_RADIUS = 64;
 const EXPANDED_VAULT_LEASH_BUFFER = 4;
 
-function computeOpenedVaultLeashFloor(floor: DungeonFloor): number {
-  const vaultsSnap = safeReadArrayWithLength(floor, 'vaults');
+interface VaultAdvanceSnapshot {
+  readonly openedVaultLeashFloor: number;
+  readonly activeVaultPositions: readonly Point[];
+}
+
+function scanVaultsForAdvance(
+  vaultsSnap: ArraySnapshot | null,
+  width: number,
+  height: number,
+): VaultAdvanceSnapshot {
   if (vaultsSnap === null) {
-    return 0;
+    return { openedVaultLeashFloor: 0, activeVaultPositions: [] };
   }
   let leashFloor = 0;
+  const activeVaultPositions: Point[] = [];
   for (let i = 0; i < vaultsSnap.length; i++) {
     let vault: unknown;
     try {
@@ -2193,23 +2563,42 @@ function computeOpenedVaultLeashFloor(floor: DungeonFloor): number {
       readonly id?: unknown;
       readonly opened?: unknown;
       readonly alertRadius?: unknown;
+      readonly pos?: unknown;
     };
     let id: unknown;
     let opened: unknown;
-    let alertRadius: unknown;
     try {
       id = rec.id;
       opened = rec.opened;
+    } catch {
+      continue;
+    }
+    if (typeof id !== 'string') {
+      continue;
+    }
+    if (opened === false) {
+      let rawPos: unknown;
+      try {
+        rawPos = rec.pos;
+      } catch {
+        continue;
+      }
+      const pos = snapshotIntegerPointInBounds(rawPos, width, height);
+      if (pos !== null) {
+        activeVaultPositions.push(pos);
+      }
+      continue;
+    }
+    if (opened !== true) {
+      continue;
+    }
+    let alertRadius: unknown;
+    try {
       alertRadius = rec.alertRadius;
     } catch {
       continue;
     }
-    if (
-      typeof id !== 'string' ||
-      opened !== true ||
-      typeof alertRadius !== 'number' ||
-      !Number.isFinite(alertRadius)
-    ) {
+    if (typeof alertRadius !== 'number' || !Number.isFinite(alertRadius)) {
       continue;
     }
     const floored = Math.floor(alertRadius);
@@ -2222,7 +2611,7 @@ function computeOpenedVaultLeashFloor(floor: DungeonFloor): number {
       leashFloor = candidateLeash;
     }
   }
-  return leashFloor;
+  return { openedVaultLeashFloor: leashFloor, activeVaultPositions };
 }
 
 function computeLeashRadius(aggroRadius: number): number {
@@ -2385,22 +2774,55 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     }
   };
 
+  const readSlotAggroRadius = (
+    slot: AdvanceEncounterSlot,
+  ): { readonly ok: true; readonly value: unknown } | { readonly ok: false } => {
+    if (slot.aggroRadiusState === 'ok') {
+      return { ok: true, value: slot.aggroRadius };
+    }
+    if (slot.aggroRadiusState === 'threw') {
+      return { ok: false };
+    }
+    const read = tryReadProp(slot.raw, 'aggroRadius');
+    if (!read.ok) {
+      slot.aggroRadiusState = 'threw';
+      return { ok: false };
+    }
+    slot.aggroRadiusState = 'ok';
+    slot.aggroRadius = read.value;
+    return { ok: true, value: read.value };
+  };
+
+  const buildSlotCachedValues = (
+    slot: AdvanceEncounterSlot,
+  ): Record<string, unknown> => {
+    const cached: Record<string, unknown> = {
+      id: slot.id,
+      resolved: false,
+      tier: slot.tier,
+      disengageGraceSteps: slot.rawDisengageGraceSteps,
+      aiState: slot.aiState,
+      pos: { x: slot.pos.x, y: slot.pos.y },
+    };
+    if (slot.aggroRadiusState === 'ok') {
+      cached['aggroRadius'] = slot.aggroRadius;
+    }
+    return cached;
+  };
+
   const canIdleEncounterSpotPlayer = (
-    enc: EncounterNode,
-    encPos: Point,
+    slot: AdvanceEncounterSlot,
     dist: number,
   ): boolean => {
     if (floorVisible === null) {
       return false;
     }
-    let aggroRadius: unknown;
-    let tier: unknown;
-    try {
-      aggroRadius = enc.aggroRadius;
-      tier = enc.tier;
-    } catch {
+    const aggroRead = readSlotAggroRadius(slot);
+    if (!aggroRead.ok) {
       return false;
     }
+    const aggroRadius = aggroRead.value;
+    const tier = slot.tier;
     if (
       typeof aggroRadius !== 'number' ||
       Number.isNaN(aggroRadius) ||
@@ -2408,7 +2830,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     ) {
       return false;
     }
-    const encIdx = encPos.y * width + encPos.x;
+    const encIdx = slot.pos.y * width + slot.pos.x;
     if (readVisibleAt(encIdx)) {
       if (playerLos === null) {
         playerLos = computeVisible(
@@ -2456,7 +2878,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     return false;
   };
 
-  const cachedValues: Readonly<Record<string, unknown>> = {
+  const cachedValues: Record<string, unknown> = {
     playerPos: playerPosRead.value,
     visible: visibleRead.value,
     visionRadius: visionRadiusRead.value,
@@ -2464,15 +2886,43 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     traps: trapsRead.value,
   };
 
-  // Pass 1: Pre-movement immediate-engagement scan so combat-trigger turns
-  // never grant free chase steps to earlier encounters in array order.
-  for (let i = 0; i < encountersSnap.length; i++) {
+  const encounterCount = encountersSnap.length;
+  const slots: Array<AdvanceEncounterSlot | null> = new Array<
+    AdvanceEncounterSlot | null
+  >(encounterCount).fill(null);
+  const rawItems: unknown[] = new Array<unknown>(encounterCount);
+  let rawItemReadFailed = false;
+
+  const buildNextEncountersCopy = (scannedCount: number): EncounterNode[] | null => {
+    if (rawItemReadFailed) {
+      return null;
+    }
+    const next = new Array<EncounterNode>(encounterCount);
+    try {
+      for (let j = 0; j < encounterCount; j++) {
+        next[j] =
+          j < scannedCount
+            ? (rawItems[j] as EncounterNode)
+            : (encountersSnap.items[j] as EncounterNode);
+      }
+      return next;
+    } catch {
+      return null;
+    }
+  };
+
+  // Pass 1: Pre-movement immediate-engagement scan + single-snapshot capture
+  // of every unresolved encounter so Pass 2, occupancy/BFS, and cloneObjectSafe
+  // never re-read live getters or perform raw `{ ...enc }` spreads.
+  for (let i = 0; i < encounterCount; i++) {
     let rawEnc: unknown;
     try {
       rawEnc = encountersSnap.items[i];
     } catch {
+      rawItemReadFailed = true;
       continue;
     }
+    rawItems[i] = rawEnc;
     if (!isPlainObject(rawEnc)) {
       continue;
     }
@@ -2480,8 +2930,6 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     let encId: unknown;
     let resolved: unknown;
     let rawPos: unknown;
-    let graceSteps: number;
-    let aiState: unknown;
     try {
       encId = enc.id;
       resolved = enc.resolved;
@@ -2489,8 +2937,6 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         continue;
       }
       rawPos = enc.pos;
-      graceSteps = getActiveDisengageGraceSteps(enc);
-      aiState = enc.aiState;
     } catch {
       continue;
     }
@@ -2499,27 +2945,73 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       continue;
     }
 
+    let tier: unknown;
+    let rawDisengageGraceSteps: unknown;
+    let aiState: unknown;
+    try {
+      tier = enc.tier;
+      rawDisengageGraceSteps = enc.disengageGraceSteps;
+      aiState = enc.aiState;
+    } catch {
+      // Unresolved encounter with valid id & pos still occupies encPos for
+      // other encounters' pathing even though it cannot act this turn.
+      slots[i] = {
+        raw: enc,
+        id: encId,
+        active: false,
+        tier: undefined,
+        rawDisengageGraceSteps: undefined,
+        graceSteps: 0,
+        aiState: undefined,
+        pos: encPos,
+        aggroRadiusState: 'unread',
+        aggroRadius: undefined,
+      };
+      continue;
+    }
+
+    const graceSteps = computeActiveDisengageGraceSteps(
+      resolved,
+      tier,
+      rawDisengageGraceSteps,
+    );
+    const slot: AdvanceEncounterSlot = {
+      raw: enc,
+      id: encId,
+      active: true,
+      tier,
+      rawDisengageGraceSteps,
+      graceSteps,
+      aiState,
+      pos: encPos,
+      aggroRadiusState: 'unread',
+      aggroRadius: undefined,
+    };
+    slots[i] = slot;
+
     const dist = manhattan(encPos, playerPos);
     if (graceSteps > 0) {
       if (graceSteps === 1 && dist === 0) {
-        const nextEncounters = copyArraySnapshot<EncounterNode>(encountersSnap);
+        const nextEncounters = buildNextEncountersCopy(i + 1);
         if (nextEncounters === null) {
           return {
             floor,
             movedEncounters: [],
           };
         }
-        try {
-          nextEncounters[i] = {
-            ...omitDisengageGraceSteps(enc),
-            aiState: 'chasing',
-          };
-        } catch {
+        const updatedEnc = cloneObjectSafe(
+          slot.raw,
+          { aiState: 'chasing', pos: { x: slot.pos.x, y: slot.pos.y } },
+          buildSlotCachedValues(slot),
+          OMIT_DISENGAGE_GRACE_KEYS,
+        );
+        if (updatedEnc === null) {
           return {
             floor,
             movedEncounters: [],
           };
         }
+        nextEncounters[i] = updatedEnc;
         const nextFloor = cloneFloorSafe(
           floor,
           { width, height, tiles, encounters: nextEncounters },
@@ -2551,23 +3043,27 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     if (
       aiState === 'idle' &&
       dist === 0 &&
-      canIdleEncounterSpotPlayer(enc, encPos, dist)
+      canIdleEncounterSpotPlayer(slot, dist)
     ) {
-      const nextEncounters = copyArraySnapshot<EncounterNode>(encountersSnap);
+      const nextEncounters = buildNextEncountersCopy(i + 1);
       if (nextEncounters === null) {
         return {
           floor,
           movedEncounters: [],
         };
       }
-      try {
-        nextEncounters[i] = { ...enc, aiState: 'chasing' };
-      } catch {
+      const updatedEnc = cloneObjectSafe(
+        slot.raw,
+        { aiState: 'chasing', pos: { x: slot.pos.x, y: slot.pos.y } },
+        buildSlotCachedValues(slot),
+      );
+      if (updatedEnc === null) {
         return {
           floor,
           movedEncounters: [],
         };
       }
+      nextEncounters[i] = updatedEnc;
       const nextFloor = cloneFloorSafe(
         floor,
         { width, height, tiles, encounters: nextEncounters },
@@ -2588,8 +3084,9 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   }
 
   // Pass 2: No immediate engagement this turn — resolve wakeups, leash de-aggro,
-  // and 1-tile chase steps.
-  const nextEncounters = copyArraySnapshot<EncounterNode>(encountersSnap);
+  // and 1-tile chase steps using the immutable Pass-1 encounter snapshots and
+  // single-snapshotted static POI obstacle masks.
+  const nextEncounters = buildNextEncountersCopy(encounterCount);
   if (nextEncounters === null) {
     return {
       floor,
@@ -2598,7 +3095,33 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   }
   const movedEncounters: EncounterStepEvent[] = [];
   let changed = false;
-  const openedVaultLeashFloor = computeOpenedVaultLeashFloor(floor);
+
+  let staticPoiReadFailed = false;
+  const readCachedFloorProp = (key: keyof DungeonFloor): SafeReadResult => {
+    if (Object.prototype.hasOwnProperty.call(cachedValues, key)) {
+      return { ok: true, value: cachedValues[key] };
+    }
+    const read = tryReadProp(floor, key);
+    if (!read.ok) {
+      staticPoiReadFailed = true;
+      return { ok: false };
+    }
+    cachedValues[key] = read.value;
+    return read;
+  };
+
+  let vaultsAdvanceSnap: VaultAdvanceSnapshot | null = null;
+  const ensureVaultsSnapshot = (): VaultAdvanceSnapshot => {
+    if (vaultsAdvanceSnap === null) {
+      const vaultsRead = readCachedFloorProp('vaults');
+      vaultsAdvanceSnap = scanVaultsForAdvance(
+        vaultsRead.ok ? snapshotArray(vaultsRead.value) : null,
+        width,
+        height,
+      );
+    }
+    return vaultsAdvanceSnap;
+  };
 
   const floorTrapsSnap = snapshotArray(trapsRead.value);
   let activeTrapMask: Uint8Array | null = null;
@@ -2624,6 +3147,13 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
     if (!activeStaticPoisChecked) {
       activeStaticPoisChecked = true;
+      const stairsPosRead = readCachedFloorProp('stairsPos');
+      const shrinesRead = readCachedFloorProp('shrines');
+      const sanctuariesRead = readCachedFloorProp('sanctuaries');
+      const vaultsSnap = ensureVaultsSnapshot();
+      const altarsRead = readCachedFloorProp('altars');
+      const eliteTrialsRead = readCachedFloorProp('eliteTrials');
+      const secretRoomsRead = readCachedFloorProp('secretRooms');
       activeStaticPoiMask = markActiveStaticPois(
         floor,
         width,
@@ -2631,6 +3161,22 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         null,
         -1,
         -1,
+        {
+          hasStairsPos: true,
+          stairsPos: stairsPosRead.ok ? stairsPosRead.value : undefined,
+          shrines: shrinesRead.ok ? snapshotArray(shrinesRead.value) : null,
+          sanctuaries: sanctuariesRead.ok
+            ? snapshotArray(sanctuariesRead.value)
+            : null,
+          vaultsActivePositions: vaultsSnap.activeVaultPositions,
+          altars: altarsRead.ok ? snapshotArray(altarsRead.value) : null,
+          eliteTrials: eliteTrialsRead.ok
+            ? snapshotArray(eliteTrialsRead.value)
+            : null,
+          secretRooms: secretRoomsRead.ok
+            ? snapshotArray(secretRoomsRead.value)
+            : null,
+        },
       );
     }
   };
@@ -2648,89 +3194,56 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     };
   };
 
-  for (let i = 0; i < nextEncounters.length; i++) {
-    const rawEnc = nextEncounters[i];
-    if (rawEnc === undefined || !isPlainObject(rawEnc)) {
-      continue;
-    }
-    let encId: unknown;
-    let resolved: unknown;
-    let rawPos: unknown;
-    let graceSteps: number;
-    let rawDisengageGraceSteps: unknown;
-    let rawAiState: unknown;
-    try {
-      encId = rawEnc.id;
-      resolved = rawEnc.resolved;
-      if (typeof encId !== 'string' || resolved !== false) {
-        continue;
-      }
-      rawPos = rawEnc.pos;
-      graceSteps = getActiveDisengageGraceSteps(rawEnc);
-      rawDisengageGraceSteps = rawEnc.disengageGraceSteps;
-      rawAiState = rawEnc.aiState;
-    } catch {
-      continue;
-    }
-    const encPos = snapshotIntegerPointInBounds(rawPos, width, height);
-    if (encPos === null) {
+  for (let i = 0; i < encounterCount; i++) {
+    const slot = slots[i];
+    if (slot === null || slot === undefined || !slot.active) {
       continue;
     }
 
-    if (graceSteps > 0) {
-      const nextGrace = graceSteps - 1;
-      try {
-        const baseEnc =
-          rawAiState === 'idle'
-            ? rawEnc
-            : { ...rawEnc, aiState: 'idle' as const };
-        nextEncounters[i] =
-          nextGrace > 0
-            ? { ...baseEnc, disengageGraceSteps: nextGrace }
-            : omitDisengageGraceSteps(baseEnc);
-      } catch {
+    if (slot.graceSteps > 0) {
+      const nextGrace = slot.graceSteps - 1;
+      const updatedGraceEnc =
+        nextGrace > 0
+          ? cloneObjectSafe(
+              slot.raw,
+              {
+                aiState: 'idle',
+                disengageGraceSteps: nextGrace,
+                pos: { x: slot.pos.x, y: slot.pos.y },
+              },
+              buildSlotCachedValues(slot),
+            )
+          : cloneObjectSafe(
+              slot.raw,
+              {
+                aiState: 'idle',
+                pos: { x: slot.pos.x, y: slot.pos.y },
+              },
+              buildSlotCachedValues(slot),
+              OMIT_DISENGAGE_GRACE_KEYS,
+            );
+      if (updatedGraceEnc === null) {
         continue;
       }
+      nextEncounters[i] = updatedGraceEnc;
       changed = true;
       continue;
     }
 
-    let enc: EncounterNode = rawEnc;
-    if (rawDisengageGraceSteps !== undefined) {
-      try {
-        enc = omitDisengageGraceSteps(rawEnc);
-      } catch {
-        continue;
-      }
-      nextEncounters[i] = enc;
-      changed = true;
-    }
-
-    const dist = manhattan(encPos, playerPos);
-    let aiState = rawAiState;
+    const stripGrace = slot.rawDisengageGraceSteps !== undefined;
+    const omitKeys = stripGrace ? OMIT_DISENGAGE_GRACE_KEYS : undefined;
+    const dist = manhattan(slot.pos, playerPos);
+    let aiState = slot.aiState;
     let wokeThisTurn = false;
 
-    if (aiState === 'idle' && canIdleEncounterSpotPlayer(enc, encPos, dist)) {
-      let wokenEnc: EncounterNode;
-      try {
-        wokenEnc = { ...enc, aiState: 'chasing' };
-      } catch {
-        continue;
-      }
-      enc = wokenEnc;
+    if (aiState === 'idle' && canIdleEncounterSpotPlayer(slot, dist)) {
       aiState = 'chasing';
       wokeThisTurn = true;
-      nextEncounters[i] = wokenEnc;
-      changed = true;
     }
 
-    if (aiState === 'chasing') {
-      // Blind-corner telegraph: newly awakened idle encounter at dist === 1
-      // alerts without triggering same-turn combat or stepping onto playerPos.
-      if (dist <= 1) {
-        continue;
-      }
+    let committedClone = false;
 
+    if (aiState === 'chasing' && dist > 1) {
       let precomputedFallbackPath: readonly Point[] | null = null;
 
       // Distance & walk-path leash + LOS-loss de-aggro for already-chasing
@@ -2743,17 +3256,15 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       // alerted sentinels persist chasing as the player leaves the Vault room
       // (0 behavioral change for standard Math.floor(alertRadius) <= 9 Vaults).
       if (!wokeThisTurn) {
-        let tier: unknown;
-        let aggroRadius: number;
-        try {
-          tier = enc.tier;
-          aggroRadius = enc.aggroRadius;
-        } catch {
+        const aggroRead = readSlotAggroRadius(slot);
+        if (!aggroRead.ok) {
           continue;
         }
-        if (tier !== 'boss') {
+        if (slot.tier !== 'boss') {
+          const openedVaultLeashFloor =
+            ensureVaultsSnapshot().openedVaultLeashFloor;
           const leashRadius = Math.max(
-            computeLeashRadius(aggroRadius),
+            computeLeashRadius(aggroRead.value as number),
             openedVaultLeashFloor,
           );
           if (dist > leashRadius) {
@@ -2766,25 +3277,30 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
                 width + height,
               );
             }
-            const encIdx = encPos.y * width + encPos.x;
+            const encIdx = slot.pos.y * width + slot.pos.x;
             if (fullLos[encIdx] !== true) {
               const leashPath = findPathInternal(
                 floor,
-                encPos,
+                slot.pos,
                 playerPos,
                 getStaticObstaclePathOptions(),
                 grid,
                 undefined,
-                floorTrapsSnap,
+                activeTrapMask,
+                activeStaticPoiMask,
               );
               const walkLeash = leashRadius + WALK_LEASH_BUFFER;
               if (leashPath === null || leashPath.length - 1 > walkLeash) {
-                try {
-                  nextEncounters[i] = { ...enc, aiState: 'idle' };
-                } catch {
-                  continue;
+                const calmedEnc = cloneObjectSafe(
+                  slot.raw,
+                  { aiState: 'idle', pos: { x: slot.pos.x, y: slot.pos.y } },
+                  buildSlotCachedValues(slot),
+                  omitKeys,
+                );
+                if (calmedEnc !== null) {
+                  nextEncounters[i] = calmedEnc;
+                  changed = true;
                 }
-                changed = true;
                 continue;
               }
               precomputedFallbackPath = leashPath;
@@ -2796,7 +3312,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       const fallbackOptions = getStaticObstaclePathOptions();
       const primaryOptions: FindPathOptions = {
         avoidEncounters: true,
-        ignoreEncounterId: encId,
+        ignoreEncounterId: slot.id,
         allowGoalEncounter: true,
         ...(fallbackOptions ?? {}),
       };
@@ -2813,14 +3329,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
           const step = precomputedFallbackPath[stepIdx];
           if (
             step !== undefined &&
-            isTileOccupiedByOtherEncounter(
-              nextEncounters,
-              encId,
-              step.x,
-              step.y,
-              width,
-              height,
-            )
+            isTileOccupiedByOtherSlot(slots, slot.id, step.x, step.y)
           ) {
             blockedByOtherEncounter = true;
             break;
@@ -2829,33 +3338,36 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         path = blockedByOtherEncounter
           ? (findPathInternal(
               floor,
-              encPos,
+              slot.pos,
               playerPos,
               primaryOptions,
               grid,
-              nextEncounters,
-              floorTrapsSnap,
+              slots,
+              activeTrapMask,
+              activeStaticPoiMask,
             ) ?? precomputedFallbackPath)
           : precomputedFallbackPath;
       } else {
         path =
           findPathInternal(
             floor,
-            encPos,
+            slot.pos,
             playerPos,
             primaryOptions,
             grid,
-            nextEncounters,
-            floorTrapsSnap,
+            slots,
+            activeTrapMask,
+            activeStaticPoiMask,
           ) ??
           findPathInternal(
             floor,
-            encPos,
+            slot.pos,
             playerPos,
             fallbackOptions,
             grid,
-            nextEncounters,
-            floorTrapsSnap,
+            slots,
+            activeTrapMask,
+            activeStaticPoiMask,
           );
       }
 
@@ -2864,13 +3376,11 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         nextStep !== undefined &&
         (nextStep.x !== playerPos.x || nextStep.y !== playerPos.y)
       ) {
-        const occupiedByOther = isTileOccupiedByOtherEncounter(
-          nextEncounters,
-          encId,
+        const occupiedByOther = isTileOccupiedByOtherSlot(
+          slots,
+          slot.id,
           nextStep.x,
           nextStep.y,
-          width,
-          height,
         );
         const nextStepPos = snapshotIntegerPointInBounds(
           nextStep,
@@ -2892,22 +3402,23 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
           !occupiedByActiveTrap &&
           !occupiedByActiveStaticPoi
         ) {
-          const from: Point = { x: encPos.x, y: encPos.y };
+          const from: Point = { x: slot.pos.x, y: slot.pos.y };
           const to: Point = { x: nextStep.x, y: nextStep.y };
-          let steppedEnc: EncounterNode;
-          try {
-            steppedEnc = {
-              ...enc,
-              aiState: 'chasing',
-              pos: to,
-            };
-          } catch {
+          const steppedEnc = cloneObjectSafe(
+            slot.raw,
+            { aiState: 'chasing', pos: to },
+            buildSlotCachedValues(slot),
+            omitKeys,
+          );
+          if (steppedEnc === null) {
             continue;
           }
+          slot.pos = to;
           nextEncounters[i] = steppedEnc;
           changed = true;
+          committedClone = true;
           movedEncounters.push({
-            encounterId: encId,
+            encounterId: slot.id,
             from,
             to,
             aiState: 'chasing',
@@ -2915,9 +3426,25 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         }
       }
     }
+
+    if (!committedClone && (wokeThisTurn || stripGrace)) {
+      const updatedEnc = cloneObjectSafe(
+        slot.raw,
+        {
+          ...(wokeThisTurn ? { aiState: 'chasing' } : {}),
+          pos: { x: slot.pos.x, y: slot.pos.y },
+        },
+        buildSlotCachedValues(slot),
+        omitKeys,
+      );
+      if (updatedEnc !== null) {
+        nextEncounters[i] = updatedEnc;
+        changed = true;
+      }
+    }
   }
 
-  if (!changed) {
+  if (!changed || staticPoiReadFailed) {
     return {
       floor,
       movedEncounters: [],

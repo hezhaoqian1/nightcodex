@@ -80,10 +80,11 @@ function transformQuadrant(
   }
 }
 
-function isOpaqueAt(
+function isOpaqueAtCached(
   width: number,
   height: number,
   tiles: readonly TileKind[],
+  opacityCache: Uint8Array,
   x: number,
   y: number,
 ): boolean {
@@ -97,13 +98,24 @@ function isOpaqueAt(
   ) {
     return true;
   }
-  let raw: unknown;
-  try {
-    raw = tiles[y * width + x];
-  } catch {
+  const idx = y * width + x;
+  const cached = opacityCache[idx];
+  if (cached === 1) {
+    return false;
+  }
+  if (cached === 2) {
     return true;
   }
-  return raw !== 'floor' && raw !== 'corridor' && raw !== 'stairs_down';
+  let raw: unknown;
+  try {
+    raw = tiles[idx];
+  } catch {
+    opacityCache[idx] = 2;
+    return true;
+  }
+  const opaque = raw !== 'floor' && raw !== 'corridor' && raw !== 'stairs_down';
+  opacityCache[idx] = opaque ? 2 : 1;
+  return opaque;
 }
 
 function isNonArrayObject(value: unknown): boolean {
@@ -193,6 +205,23 @@ function snapshotValidGrid(
   return { width, height, total, tiles, playerPos, visionRadius };
 }
 
+function setOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
 function cloneFloorSafe(
   floor: DungeonFloor,
   explicitOverrides: Readonly<Record<string, unknown>>,
@@ -207,11 +236,15 @@ function cloneFloorSafe(
         continue;
       }
       if (Object.prototype.hasOwnProperty.call(explicitOverrides, key)) {
-        result[key] = explicitOverrides[key];
+        setOwnProperty(result, key, explicitOverrides[key]);
       } else if (Object.prototype.hasOwnProperty.call(cachedValues, key)) {
-        result[key] = cachedValues[key];
+        setOwnProperty(result, key, cachedValues[key]);
       } else {
-        result[key] = (floor as unknown as Record<string, unknown>)[key];
+        setOwnProperty(
+          result,
+          key,
+          (floor as unknown as Record<string, unknown>)[key],
+        );
       }
     }
     const overrideKeys = Object.keys(explicitOverrides);
@@ -221,7 +254,7 @@ function cloneFloorSafe(
         key !== undefined &&
         !Object.prototype.hasOwnProperty.call(result, key)
       ) {
-        result[key] = explicitOverrides[key];
+        setOwnProperty(result, key, explicitOverrides[key]);
       }
     }
     return result as unknown as DungeonFloor;
@@ -285,6 +318,9 @@ function computeVisibleValidated(
   }
   const maxRadius = clampedRadius;
   const maxRadiusSq = maxRadius * maxRadius;
+  // Tri-state per-tile opacity memo (0 = unread, 1 = transparent, 2 = opaque)
+  // so every index in `tiles` is read at most once across all 4 quadrants.
+  const opacityCache = new Uint8Array(total);
 
   const quadrants: readonly Quadrant[] = [0, 1, 2, 3];
   for (const quadrant of quadrants) {
@@ -308,7 +344,14 @@ function computeVisibleValidated(
 
       for (let col = minCol; col <= maxCol; col++) {
         const pt = transformQuadrant(ox, oy, quadrant, row.depth, col);
-        const opaque = isOpaqueAt(width, height, tiles, pt.x, pt.y);
+        const opaque = isOpaqueAtCached(
+          width,
+          height,
+          tiles,
+          opacityCache,
+          pt.x,
+          pt.y,
+        );
 
         if (opaque || isSymmetric(row.depth, col, startSlope, endSlope)) {
           if (
@@ -408,7 +451,7 @@ export function updateFloorVisibility(floor: DungeonFloor): DungeonFloor {
     const rawExplored = floor.explored;
     if (Array.isArray(rawExplored)) {
       const len = rawExplored.length;
-      if (Number.isInteger(len) && len >= 0) {
+      if (Number.isInteger(len) && len >= 0 && len <= 0xffffffff) {
         prevExplored = rawExplored;
         prevExploredLen = len;
       }

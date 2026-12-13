@@ -7997,4 +7997,82 @@ describe('CodexDataset static validation', () => {
     expect(codexDoc).toContain('水行转为木行');
     expect(codexDoc).not.toContain('file:///');
   });
+
+  it('[R84 P1-6 / P2-3] syncs UNLOCKS.md live 84-species evaluateMetaProgress pacing, clarifies ember_hook_rend strip+pierce wording, fixes relics.ts category comment totals, and aligns cited live source lines', () => {
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    const relicsSrc = readFileSync(resolve(process.cwd(), 'src/data/relics.ts'), 'utf8');
+
+    // 1. [R84 P1-6] UNLOCKS.md live 84-species pacing (starter_seal_stele=4) replaces mislabeled 72-species metrics
+    expect(unlocksDoc).not.toContain('沿旧版 `starter_seal_stele = 5` / 72 兽池实测延续');
+    expect(unlocksDoc).not.toContain('| `0.47` |');
+    expect(unlocksDoc).not.toContain('| `0.28` |');
+    expect(unlocksDoc).not.toContain('28.14 / 32');
+    expect(unlocksDoc).toContain('31.50 / 32');
+    expect(unlocksDoc).toContain('30.86 / 32');
+    expect(unlocksDoc).toContain('26.27 / 32');
+    expect(unlocksDoc).toContain('第 1 局 `碑印兽`');
+    expect(unlocksDoc).toContain('第 49 局 `镇关铁铠`');
+    const steleRule = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'starter_seal_stele')!;
+    expect(steleRule.condition).toEqual({ kind: 'codex_bound_count', count: 4 });
+
+    // 2. [R84 P2-3a] ember_hook_rend clarifies initial strip_shield:14 vs subsequent pierceShield hit (no self-contradictory "先剥 14 盾打 14 穿盾金伤（不剥盾）")
+    const hookRend = CODEX_DATASET.skills.find((s) => s.id === 'ember_hook_rend')!;
+    expect(hookRend.effects[0]).toEqual({ kind: 'strip_shield', power: 14 });
+    expect(hookRend.effects[1]).toEqual({ kind: 'damage', power: 14, pierceShield: true });
+    expect(hookRend.description).not.toContain('先剥 14 盾打 14 穿盾金伤（不剥盾）');
+    expect(hookRend.description).toContain('穿盾段不再额外剥盾');
+    const hookRendRow = codexDoc.split('\n').find((l) => l.startsWith('| `ember_hook_rend` |')) ?? '';
+    expect(hookRendRow).not.toContain('先剥 14 盾打 14 穿盾金伤（不剥盾）');
+    expect(hookRendRow).toContain('穿盾段不再额外剥盾');
+
+    // 3. [R84 P2-3b] src/data/relics.ts section header totals match live 69 combat / 26 dungeon / 25 bond
+    const liveCats = { combat: 0, dungeon: 0, bond: 0 };
+    for (const r of CODEX_DATASET.relics) liveCats[r.category] += 1;
+    expect(liveCats).toEqual({ combat: 69, dungeon: 26, bond: 25 });
+    expect(relicsSrc).toContain('combat 69 / dungeon 26 / bond 25');
+    expect(relicsSrc).not.toContain('combat 67 / dungeon 26 / bond 27');
+    expect(relicsSrc).not.toContain('Batch 7B 新增结契遗物 (bond +3 -> 24)');
+    expect(relicsSrc).not.toContain('Batch 8A-Part1 新增战斗遗物 (combat +6 -> 64)');
+
+    // 4. [R84 P2-3c] Live source-line citations in UNLOCKS.md, CODEX.md & PARITY.md match actual live engine symbols
+    const readLine = (relPath: string, line1Based: number): string =>
+      readFileSync(resolve(process.cwd(), relPath), 'utf8').split('\n')[line1Based - 1] ?? '';
+
+    expect(readLine('src/scenes/ExploreScene.ts', 1341)).toContain('DEFAULT_MAX_FLOORS = 5');
+    expect(readLine('src/sim/index.ts', 4735)).toContain('function resolveDifficultyProfile');
+    expect(readLine('src/sim/index.ts', 4744)).toContain('DEFAULT_DIFFICULTY_ID');
+    expect(readLine('src/sim/index.ts', 4745)).toContain('return fallbackStandard');
+    expect(readLine('src/sim/battle/relics.ts', 1240)).toContain('function adjustSkillHpCostByRelics');
+    expect(readLine('src/sim/battle/effects.ts', 915)).toContain("case 'detonate_status'");
+    expect(readLine('src/sim/index.ts', 3962)).toContain('DESCEND_HEAL_LIVING_BP');
+    expect(readLine('src/sim/index.ts', 3963)).toContain('DESCEND_REVIVE_BP');
+    expect(readLine('src/sim/index.ts', 509)).toContain('Math.min(1000');
+    expect(readLine('src/sim/index.ts', 529)).toContain('baseMaxHp');
+    expect(readLine('src/save/progression.ts', 318)).toContain('Math.min(1000');
+    expect(readLine('src/save/progression.ts', 431)).toContain('Math.min(1000');
+
+    expect(unlocksDoc).toContain('ExploreScene.ts:1341');
+    expect(unlocksDoc).toContain('src/sim/index.ts:4744-4746');
+    expect(unlocksDoc).not.toContain('ExploreScene.ts:1258');
+    expect(unlocksDoc).not.toContain('src/sim/index.ts:4364-4366');
+    expect(unlocksDoc).not.toContain('src/sim/index.ts:4735-4737');
+    expect(codexDoc).toContain('src/sim/battle/effects.ts:915-1084');
+    expect(codexDoc).not.toContain('src/sim/battle/effects.ts:850-875,931-947');
+    expect(parityDoc).toContain('src/sim/battle/relics.ts:1240-1250');
+    expect(parityDoc).toContain('src/sim/index.ts:3962-3963');
+    expect(parityDoc).toContain('src/sim/index.ts:529-536');
+    expect(parityDoc).toContain('src/sim/index.ts:507-510');
+    expect(parityDoc).toContain('src/save/progression.ts:318,431');
+    expect(parityDoc).toContain('ExploreScene.ts:1341');
+    expect(parityDoc).toContain('src/sim/index.ts:4744-4746');
+    expect(parityDoc).not.toContain('src/sim/battle/relics.ts:1165');
+    expect(parityDoc).not.toContain('src/sim/index.ts:3604-3605');
+    expect(parityDoc).not.toContain('ExploreScene.ts:1258');
+    expect(parityDoc).not.toContain('src/sim/index.ts:4364-4366');
+    expect(parityDoc).not.toContain('src/sim/index.ts:4735-4737');
+    expect(unlocksDoc).not.toContain('file:///');
+    expect(parityDoc).not.toContain('file:///');
+  });
 });

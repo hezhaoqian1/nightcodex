@@ -285,9 +285,26 @@ function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
     return entry.floors.includes(floorNum);
   }
   const habitat = typeof entry.habitatLabel === 'string' ? entry.habitatLabel : '';
-  const bodyMatch = /第\s*([^层]+?)\s*层/.exec(habitat);
-  if (bodyMatch && bodyMatch[1]) {
-    const segments = bodyMatch[1]
+  let extractedFloors = '';
+  let searchFrom = 0;
+  while (searchFrom < habitat.length) {
+    const diIdx = habitat.indexOf('第', searchFrom);
+    if (diIdx < 0) {
+      break;
+    }
+    const cengIdx = habitat.indexOf('层', diIdx + 1);
+    if (cengIdx < 0) {
+      break;
+    }
+    const candidate = habitat.slice(diIdx + 1, cengIdx).trim();
+    if (candidate.length > 0) {
+      extractedFloors = candidate;
+      break;
+    }
+    searchFrom = cengIdx + 1;
+  }
+  if (extractedFloors.length > 0) {
+    const segments = extractedFloors
       .split(/[、,，]/)
       .map((s) => s.trim())
       .filter(Boolean);
@@ -328,9 +345,20 @@ function formatCompactCardFloorLabel(habitatLabel: unknown): string {
   if (trimmed.length === 0) {
     return '';
   }
-  const match = /^第\s*(.+?)\s*层(?:·.*)?$/.exec(trimmed);
-  if (match && match[1]) {
-    return `${match[1].replace(/\s+/g, '')}层`;
+  if (trimmed.startsWith('第')) {
+    const cengDotIdx = trimmed.indexOf('层·', 1);
+    const cengIdx =
+      cengDotIdx > 1
+        ? cengDotIdx
+        : trimmed.endsWith('层')
+          ? trimmed.length - 1
+          : -1;
+    if (cengIdx > 1) {
+      const inner = trimmed.slice(1, cengIdx).trim();
+      if (inner.length > 0) {
+        return `${inner.replace(/\s+/g, '')}层`;
+      }
+    }
   }
   return trimmed.replace(/^第\s*/, '').replace(/\s+/g, '').replace(/·镇守$/, '');
 }

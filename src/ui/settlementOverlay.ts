@@ -227,7 +227,7 @@ function formatSettlementBonusHeadline(bonusLabel: string): string {
   if (trimmed.length <= SETTLEMENT_BONUS_CONCISE_THRESHOLD) {
     return trimmed;
   }
-  const pctMatch = /[+-]?\d+(?:\.\d+)?%/.exec(trimmed);
+  const pctMatch = /(?:[+-]|(?<!\d))\d+(?:\.\d+)?%/.exec(trimmed);
   return pctMatch ? pctMatch[0] : trimmed;
 }
 
