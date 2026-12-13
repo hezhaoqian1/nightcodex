@@ -15667,8 +15667,10 @@ function sanitizeRunPreRunBaseline(
   }
   const bestFloor = Math.min(1000, safeNonNegInt(baseline.bestFloor));
   const unlockedRelicIds: string[] = [];
-  if (Array.isArray(baseline.unlockedRelicIds)) {
-    for (const raw of baseline.unlockedRelicIds) {
+  if (Array.isArray(baseline.unlockedRelicIds) && baseline.unlockedRelicIds.length <= MAX_RELICS) {
+    for (let i = 0; i < baseline.unlockedRelicIds.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(baseline.unlockedRelicIds, i)) continue;
+      const raw = baseline.unlockedRelicIds[i];
       if (typeof raw !== 'string') continue;
       const trimmed = raw.trim();
       if (
@@ -15684,8 +15686,13 @@ function sanitizeRunPreRunBaseline(
   }
   const codexEntries = state.codex?.entries;
   const unboundStarterIds: string[] = [];
-  if (Array.isArray(baseline.unboundStarterIds)) {
-    for (const raw of baseline.unboundStarterIds) {
+  if (
+    Array.isArray(baseline.unboundStarterIds) &&
+    baseline.unboundStarterIds.length <= MAX_ID_ARRAY_LEN
+  ) {
+    for (let i = 0; i < baseline.unboundStarterIds.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(baseline.unboundStarterIds, i)) continue;
+      const raw = baseline.unboundStarterIds[i];
       if (typeof raw !== 'string') continue;
       const trimmed = raw.trim();
       if (
