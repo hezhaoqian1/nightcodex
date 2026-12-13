@@ -189,15 +189,17 @@ npm run bundle:release -- .vite/release/receipt.json --out-dir .vite/release/han
 # 2. 强制要求 full 预检 + 真机 smoke + 3 帧 PNG 截图，输出机器可读 JSON（--out-dir 须位于仓库内非受保护路径或 os.tmpdir() 内）
 npm run bundle:release -- --receipt .vite/release/receipt.json --out-dir .vite/release/handoff-v0.1.0 --require-full --require-smoke --require-screenshots --force --json
 
-# 3. 交付目录校验（原位或拷贝至目标机后：目录内可运行 GNU sha256sum，或在仓库根目录运行 verify:receipt）
+# 3. 交付目录校验（跨平台单命令全量离线复核，支持仓库外/目标机任意迁移目录；Linux/macOS 目录内亦可运行 GNU sha256sum）
+npm run bundle:release -- --verify .vite/release/handoff-v0.1.0 --require-full --require-smoke --require-screenshots
 (cd .vite/release/handoff-v0.1.0 && sha256sum -c SHA256SUMS)
 npm run verify:receipt -- .vite/release/handoff-v0.1.0/receipt.json --bundle-dir .vite/release/handoff-v0.1.0
 ```
 
 核心安全与确定性契约：
-- **输入预检与路径边界**：`--out-dir` 严格经 `assertSafeOutDir` 校验，必须位于仓库根目录内（非受保护路径）或系统临时目录 `os.tmpdir()` 内；调用 `verifyReleaseReceipt` 全量核验来源回执、`.tar.gz`、`.sha256` 与可选 3 帧 PNG；按严格无符号链接常规文件读取载荷并复核字节数、SHA-256、PNG 头与回执核心字段，防范磁盘 TOCTOU 替换与源/目标目录重叠；
-- **确定性交接目录布局**：统一产出 `<archive>.tar.gz`、`<archive>.tar.gz.sha256`、`receipt.json`、可选 `screens/*.png`（保留已验 3 帧规范 PNG 文件名）、确定性 LF-only 人类可读 `RELEASE_NOTES.md`（无非确定性时间戳）以及纯 ASCII 排序的 GNU `sha256sum` 兼容 `SHA256SUMS`（拒绝 CRLF、目录大小写碰撞与多余未声明文件）；
-- **原子提交与提交前双路自验真**：全部文件先写入同父目录临时暂存目录，并在最终 `rename` 前同时通过 `verifyReleaseReceipt --bundle-dir <staged>` 与 `verifySha256SumsManifest(<staged>)` 双重自验；支持 `--force` 备份交换覆盖与失败自动回滚（保留原始目标目录完整无损）。
+- **输入预检与路径边界**：组装模式 `--out-dir` 严格经 `assertSafeOutDir` 校验，必须位于仓库根目录内（非受保护路径）或系统临时目录 `os.tmpdir()` 内（编程调用相对路径按 `repoRoot` 解析）；调用 `verifyReleaseReceipt` 全量核验来源回执、`.tar.gz`、`.sha256` 与可选 3 帧 PNG；按严格无符号链接常规文件读取载荷并复核字节数、SHA-256、PNG 头与回执核心字段，防范磁盘 TOCTOU 替换与源/目标目录重叠；
+- **确定性交接目录布局**：统一产出 `<archive>.tar.gz`、`<archive>.tar.gz.sha256`、`receipt.json`、可选 `screens/*.png`（保留已验 3 帧规范 PNG 文件名）、确定性 LF-only 人类可读 `RELEASE_NOTES.md`（无非确定性时间戳）以及纯 ASCII 排序的 GNU `sha256sum` 兼容 `SHA256SUMS`（拒绝 CRLF、目录大小写碰撞、多余未声明文件/空子目录与超深目录遍历）；
+- **原子提交与提交前双路自验真**：全部文件先写入同父目录临时暂存目录，并在最终 `rename` 前同时通过 `verifyReleaseReceipt --bundle-dir <staged>` 与 `verifySha256SumsManifest(<staged>)` 双重自验；支持 `--force` 备份交换覆盖与失败自动回滚（保留原始目标目录完整无损）；
+- **跨平台只读离线验真模式（`--verify <bundle-dir>`）**：单命令无外部依赖校验任意迁移后的交接目录（不受 `assertSafeOutDir` 仓库/临时目录限制，拒绝符号链接及非法祖先），串联 `SHA256SUMS` 流式复核、`verifyReleaseReceipt --bundle-dir` 密码学/预算/截图全检与精确文件/目录清单交叉对账，支持 `--require-full`/`--require-smoke`/`--require-screenshots`/`--json`。
 
 ---
 
@@ -216,7 +218,7 @@ npm run verify:receipt -- .vite/release/handoff-v0.1.0/receipt.json --bundle-dir
 | **跨版本体积与预算对比** | `npm run diff:release -- --base <prev.tar.gz\|manifest\|dist> --head dist --fail-on-budget --max-js-raw-delta-kb 20` | 退出码 `0`（支持 `build-manifest.json` / `dist/` / `.tar.gz` 三源交叉验证，输出逐分块 raw/gzip9 增量与预算余量，并可选启用回归阈值门禁与 `--json`） |
 | **一键端到端发版切片** | `npm run release:cut`（支持 `--fast`、`--diff-base`、`--smoke`、`--smoke-screenshots-dir`、`--report-out`、`--verify-receipt`、`--json`） | 退出码 `0`（单命令 fail-fast 串联 `preflight -> pack -> verify-archive -> [diff] -> [smoke]`，可选原子落盘 `ReleaseCutReport` JSON 回执、归档本体真机 3 帧截图与落盘后 `--verify-receipt` 离线闭环自验真；详见 `docs/RELEASE.md`） |
 | **离线回执与交付包验真** | `npm run verify:receipt -- <receipt.json> [--bundle-dir <dir>] [--require-full] [--require-smoke] [--require-screenshots]` | 退出码 `0`（`<200 ms` 零外部依赖离线复核回执、`.tar.gz`/`.sha256` 密码学完整性、体积预算与可选 3 帧 PNG 实测截图） |
-| **便携离线交接目录组装** | `npm run bundle:release -- <receipt.json> --out-dir <dir> [--source-bundle-dir <dir>] [--screenshots-dir <dir>] [--force] [--json]` | 退出码 `0`（原子产出含归档、`.sha256`、`receipt.json`、可选 `screens/*.png`、确定性 `RELEASE_NOTES.md` 与 `SHA256SUMS` 的自包含交接包，并通过双路提交前自验真） |
+| **便携离线交接目录组装与验真** | `npm run bundle:release -- <receipt.json> --out-dir <dir> [--force] [--json]` 与 `npm run bundle:release -- --verify <bundle-dir> [--require-full] [--require-smoke] [--require-screenshots] [--json]` | 退出码 `0`（原子产出含归档、`.sha256`、`receipt.json`、可选 `screens/*.png`、确定性 `RELEASE_NOTES.md` 与 `SHA256SUMS` 的自包含交接包并通过双路自验真；`--verify` 支持跨平台单命令离线复核任意迁移交接目录） |
 
 ---
 

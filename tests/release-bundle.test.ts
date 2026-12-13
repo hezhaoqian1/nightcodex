@@ -15,10 +15,13 @@ import {
   bundleReleaseArtifacts,
   formatBundleHumanReport,
   formatBundleUsage,
+  formatBundleVerifyHumanReport,
   parseBundleCliArgs,
   renderReleaseNotesMarkdown,
+  verifyReleaseBundle,
   verifySha256SumsManifest,
   type ReleaseBundleReport,
+  type ReleaseBundleVerifyReport,
 } from '../tools/release/bundle';
 import {
   buildDeterministicTarGz,
@@ -545,6 +548,8 @@ describe('parseBundleCliArgs', () => {
       cwd,
     );
     expect(parsed).toEqual({
+      mode: 'bundle',
+      verifyBundleDir: null,
       receiptPath: path.resolve(cwd, 'rel/cut-report.json'),
       outDir: path.resolve(cwd, 'rel/handoff'),
       sourceBundleDir: path.resolve(cwd, 'rel/src-bundle'),
@@ -576,6 +581,8 @@ describe('parseBundleCliArgs', () => {
       outDir: path.resolve(cwd, 'out'),
     });
     expect(parseBundleCliArgs(['--help'], cwd)).toEqual({
+      mode: 'bundle',
+      verifyBundleDir: null,
       receiptPath: null,
       outDir: null,
       sourceBundleDir: null,
@@ -766,6 +773,7 @@ describe('bundleReleaseArtifacts — end-to-end portable handoff bundles', () =>
       expect(notesText).toContain('-0.75 kB');
       expect(notesText).toContain('## Smoke & Screenshots Summary');
       expect(notesText).toContain('screens/nightcodex-explore.png');
+      expect(notesText).toContain('npm run bundle:release -- --verify <bundle-dir>');
       expect(notesText).toContain('npm run verify:receipt -- <bundle-dir>/receipt.json --bundle-dir <bundle-dir>');
       expect(notesText).not.toContain('npm run verify:receipt -- receipt.json --bundle-dir .');
       expect(notesText).toContain('sha256sum -c SHA256SUMS');
@@ -1286,6 +1294,7 @@ describe('verifySha256SumsManifest & renderReleaseNotesMarkdown unit checks', ()
     });
     expect(md).toContain('# Release Handoff — `nightcodex@0.1.0`');
     expect(md).toContain('sha256sum -c SHA256SUMS');
+    expect(md).toContain('npm run bundle:release -- --verify <bundle-dir>');
     expect(md).toContain('npm run verify:receipt -- <bundle-dir>/receipt.json --bundle-dir <bundle-dir>');
     expect(md).not.toContain('npm run verify:receipt -- receipt.json --bundle-dir .');
     expect(md.endsWith('\n')).toBe(true);
@@ -1298,6 +1307,7 @@ describe('bundle CLI subprocess behavior & usage formatting', () => {
     try {
       expect(formatBundleUsage()).toContain('--out-dir');
       expect(formatBundleUsage()).toContain('--force');
+      expect(formatBundleUsage()).toContain('--verify');
 
       // --help
       const helpRun = spawnSync(
@@ -1745,6 +1755,638 @@ describe('Release tool hygiene, sim import purity, and originality redline compl
         openSpy.mockRestore();
       }
       expect(fs.existsSync(path.join(tmp, 'toctou-out'))).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardening', () => {
+  it('parses --verify / --verify= cleanly and rejects all 6 mutual exclusions, duplicates, control chars, and Windows unsafe paths', () => {
+    const cwd = os.tmpdir();
+    expect(
+      parseBundleCliArgs(
+        [
+          '--verify',
+          'rel/handoff/',
+          '--require-full',
+          '--require-smoke',
+          '--require-screenshots',
+          '--json',
+        ],
+        cwd,
+      ),
+    ).toEqual({
+      mode: 'verify',
+      verifyBundleDir: path.resolve(cwd, 'rel/handoff/'),
+      receiptPath: null,
+      outDir: null,
+      sourceBundleDir: null,
+      screenshotsDir: null,
+      requireFull: true,
+      requireSmoke: true,
+      requireScreenshots: true,
+      force: false,
+      json: true,
+      help: false,
+    });
+    expect(parseBundleCliArgs(['--verify=rel/handoff', '--help'], cwd)).toMatchObject({
+      mode: 'verify',
+      verifyBundleDir: path.resolve(cwd, 'rel/handoff'),
+      help: true,
+    });
+
+    // All 6 mutual exclusions (including when combined with --help)
+    expect(() => parseBundleCliArgs(['--verify', 'dir', 'a.json'], cwd)).toThrow(
+      /cannot be combined.*positional/i,
+    );
+    expect(() => parseBundleCliArgs(['--verify', 'dir', '--receipt', 'a.json'], cwd)).toThrow(
+      /cannot be combined.*--receipt/i,
+    );
+    expect(() => parseBundleCliArgs(['--verify', 'dir', '--out-dir', 'out'], cwd)).toThrow(
+      /cannot be combined.*--out-dir/i,
+    );
+    expect(() =>
+      parseBundleCliArgs(['--verify', 'dir', '--source-bundle-dir', 'src'], cwd),
+    ).toThrow(/cannot be combined.*--source-bundle-dir/i);
+    expect(() =>
+      parseBundleCliArgs(['--verify', 'dir', '--screenshots-dir', 'scr'], cwd),
+    ).toThrow(/cannot be combined.*--screenshots-dir/i);
+    expect(() => parseBundleCliArgs(['--verify', 'dir', '--force'], cwd)).toThrow(
+      /cannot be combined.*--force/i,
+    );
+    expect(() =>
+      parseBundleCliArgs(['--verify', 'dir', '--out-dir', 'out', '--help'], cwd),
+    ).toThrow(/cannot be combined.*--out-dir/i);
+
+    // Duplicates & malformed values
+    expect(() => parseBundleCliArgs(['--verify', 'a', '--verify=b'], cwd)).toThrow(
+      /Duplicate --verify/i,
+    );
+    expect(() => parseBundleCliArgs(['--verify'], cwd)).toThrow(/--verify requires/i);
+    expect(() => parseBundleCliArgs(['--verify='], cwd)).toThrow(/--verify requires/i);
+    expect(() => parseBundleCliArgs(['--verify', '--json'], cwd)).toThrow(/--verify requires/i);
+    expect(() => parseBundleCliArgs(['--verify', 'dir\0bad'], cwd)).toThrow(
+      /control characters/i,
+    );
+    expect(() => parseBundleCliArgs(['--verify=dir\nbad'], cwd)).toThrow(/control characters/i);
+
+    if (process.platform === 'win32') {
+      for (const badWin of [
+        '\\\\attacker\\share\\b',
+        '//attacker/share/b',
+        '\\\\?\\D:\\b',
+        'C:rel',
+        'CON',
+        'bad.\\sub',
+        'ads:stream',
+      ]) {
+        expect(() => parseBundleCliArgs(['--verify', badWin], cwd), badWin).toThrow(/Refusing/i);
+      }
+    }
+  });
+
+  it('verifies full+smoke+3-PNG, fast, and full+smoke-no-screenshots bundles and enforces policy gates cleanly', () => {
+    const tmp = makeTempDir('nc-bundle-verify-happy-');
+    try {
+      const srcDir = path.join(tmp, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const screens = createSyntheticScreenshots(path.join(srcDir, 'screens'));
+
+      // 1. Full + smoke + 3 PNGs
+      const fullReceipt = writeReceipt(
+        path.join(srcDir, 'full-receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: true, screenshots: screens }),
+      );
+      const fullBundleDir = path.join(tmp, 'handoff-full');
+      const fullBundle = bundleReleaseArtifacts({
+        receiptPath: fullReceipt,
+        outDir: fullBundleDir,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+
+      const fullVerify = verifyReleaseBundle({
+        bundleDir: fullBundleDir,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+      expect(fullVerify.ok, fullVerify.errors.join('\n')).toBe(true);
+      expect(fullVerify.errors).toEqual([]);
+      expect(fullVerify.verifiedFileCount).toBe(7);
+      expect(fullVerify.screenshotCount).toBe(3);
+      expect(fullVerify.packageName).toBe('nightcodex');
+      expect(fullVerify.packageVersion).toBe('0.1.0');
+      expect(fullVerify.receiptMode).toBe('full');
+      expect(fullVerify.archiveSha256).toBe(fullBundle.archiveSha256);
+      expect(fullVerify.aggregateSha256).toBe(fullBundle.aggregateSha256);
+      expect(fullVerify.sha256SumsSha256).toBe(fullBundle.sha256SumsSha256);
+      expect(fullVerify.manifestVerification?.ok).toBe(true);
+      expect(fullVerify.receiptVerification?.ok).toBe(true);
+
+      const humanPass = formatBundleVerifyHumanReport(fullVerify);
+      expect(humanPass).toContain('Nightcodex Release Bundle Verify — PASS');
+      expect(humanPass).toContain('[PASS] manifest');
+      expect(humanPass).toContain('[PASS] inventory');
+      expect(humanPass).toContain('3/3 canonical PNGs verified');
+
+      // 2. Fast bundle (4 files, no smoke, no screenshots)
+      const fastReceipt = writeReceipt(
+        path.join(srcDir, 'fast-receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const fastBundleDir = path.join(tmp, 'handoff-fast');
+      bundleReleaseArtifacts({ receiptPath: fastReceipt, outDir: fastBundleDir });
+
+      const fastOk = verifyReleaseBundle({ bundleDir: fastBundleDir });
+      expect(fastOk.ok, fastOk.errors.join('\n')).toBe(true);
+      expect(fastOk.verifiedFileCount).toBe(4);
+      expect(fastOk.screenshotCount).toBe(0);
+      expect(fastOk.receiptMode).toBe('fast');
+
+      const fastNeedFull = verifyReleaseBundle({ bundleDir: fastBundleDir, requireFull: true });
+      expect(fastNeedFull.ok).toBe(false);
+      expect(fastNeedFull.errors.some((e) => /--require-full|full/i.test(e))).toBe(true);
+
+      const fastNeedSmoke = verifyReleaseBundle({ bundleDir: fastBundleDir, requireSmoke: true });
+      expect(fastNeedSmoke.ok).toBe(false);
+      expect(fastNeedSmoke.errors.some((e) => /--require-smoke|smoke/i.test(e))).toBe(true);
+
+      const fastNeedShots = verifyReleaseBundle({
+        bundleDir: fastBundleDir,
+        requireScreenshots: true,
+      });
+      expect(fastNeedShots.ok).toBe(false);
+      expect(fastNeedShots.errors.some((e) => /--require-screenshots|screenshot/i.test(e))).toBe(true);
+
+      // 3. Full + smoke (0 screenshots)
+      const smokeNoShotReceipt = writeReceipt(
+        path.join(srcDir, 'smoke-noshot-receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: true, screenshots: null }),
+      );
+      const smokeNoShotDir = path.join(tmp, 'handoff-smoke-noshot');
+      bundleReleaseArtifacts({
+        receiptPath: smokeNoShotReceipt,
+        outDir: smokeNoShotDir,
+        requireFull: true,
+        requireSmoke: true,
+      });
+      const smokeNoShotOk = verifyReleaseBundle({
+        bundleDir: smokeNoShotDir,
+        requireFull: true,
+        requireSmoke: true,
+      });
+      expect(smokeNoShotOk.ok, smokeNoShotOk.errors.join('\n')).toBe(true);
+      expect(smokeNoShotOk.verifiedFileCount).toBe(4);
+      expect(smokeNoShotOk.screenshotCount).toBe(0);
+
+      const smokeNeedShots = verifyReleaseBundle({
+        bundleDir: smokeNoShotDir,
+        requireScreenshots: true,
+      });
+      expect(smokeNeedShots.ok).toBe(false);
+      expect(smokeNeedShots.errors.some((e) => /--require-screenshots|screenshot/i.test(e))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('catches tampered/empty/deleted RELEASE_NOTES.md, forged/stray files, empty/deep dirs, CRLF/missing SHA256SUMS, symlinks, TOCTOU swap, and hostile inputs', () => {
+    const tmp = makeTempDir('nc-bundle-verify-neg-');
+    try {
+      const srcDir = path.join(tmp, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const fastReceipt = writeReceipt(
+        path.join(srcDir, 'fast.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const makeCleanBundle = (name: string): string => {
+        const dir = path.join(tmp, name);
+        bundleReleaseArtifacts({ receiptPath: fastReceipt, outDir: dir });
+        return dir;
+      };
+      const rewriteManifest = (dir: string, relPaths: readonly string[]): void => {
+        const lines = [...relPaths]
+          .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+          .map((rel) => {
+            const buf = fs.readFileSync(path.join(dir, ...rel.split('/')));
+            const hash = crypto.createHash('sha256').update(buf).digest('hex');
+            return `${hash}  ${rel}`;
+          });
+        fs.writeFileSync(path.join(dir, SHA256SUMS_FILENAME), `${lines.join('\n')}\n`, 'utf8');
+      };
+
+      // 1. Tampered RELEASE_NOTES.md
+      const tamperNotesDir = makeCleanBundle('tamper-notes');
+      fs.appendFileSync(path.join(tamperNotesDir, RELEASE_NOTES_FILENAME), 'x', 'utf8');
+      const tamperNotesRes = verifyReleaseBundle({ bundleDir: tamperNotesDir });
+      expect(tamperNotesRes.ok).toBe(false);
+      expect(tamperNotesRes.manifestVerification?.ok).toBe(false);
+      expect(tamperNotesRes.receiptVerification?.ok).toBe(true);
+      expect(
+        tamperNotesRes.errors.some((e) => /SHA-256 mismatch.*RELEASE_NOTES\.md/i.test(e)),
+      ).toBe(true);
+
+      // 2. Empty RELEASE_NOTES.md with recomputed SHA256SUMS
+      const emptyNotesDir = makeCleanBundle('empty-notes');
+      fs.writeFileSync(path.join(emptyNotesDir, RELEASE_NOTES_FILENAME), '', 'utf8');
+      rewriteManifest(emptyNotesDir, [
+        RELEASE_NOTES_FILENAME,
+        path.basename(archive.archivePath),
+        path.basename(archive.sha256FilePath),
+        NORMALIZED_RECEIPT_FILENAME,
+      ]);
+      const emptyNotesRes = verifyReleaseBundle({ bundleDir: emptyNotesDir });
+      expect(emptyNotesRes.manifestVerification?.ok).toBe(true);
+      expect(emptyNotesRes.receiptVerification?.ok).toBe(true);
+      expect(emptyNotesRes.ok).toBe(false);
+      expect(emptyNotesRes.errors.some((e) => /RELEASE_NOTES\.md.*non-empty/i.test(e))).toBe(true);
+
+      // 3. Deleted RELEASE_NOTES.md from BOTH disk and SHA256SUMS
+      const deletedNotesDir = makeCleanBundle('deleted-notes');
+      fs.rmSync(path.join(deletedNotesDir, RELEASE_NOTES_FILENAME));
+      rewriteManifest(deletedNotesDir, [
+        path.basename(archive.archivePath),
+        path.basename(archive.sha256FilePath),
+        NORMALIZED_RECEIPT_FILENAME,
+      ]);
+      const deletedNotesRes = verifyReleaseBundle({ bundleDir: deletedNotesDir });
+      expect(deletedNotesRes.manifestVerification?.ok).toBe(true);
+      expect(deletedNotesRes.receiptVerification?.ok).toBe(true);
+      expect(deletedNotesRes.ok).toBe(false);
+      expect(
+        deletedNotesRes.errors.some((e) => /missing required bundle artifact.*RELEASE_NOTES\.md/i.test(e)),
+      ).toBe(true);
+
+      // 4. Stray unlisted file on disk
+      const strayDiskDir = makeCleanBundle('stray-disk');
+      fs.writeFileSync(path.join(strayDiskDir, 'rogue.txt'), 'stray', 'utf8');
+      const strayDiskRes = verifyReleaseBundle({ bundleDir: strayDiskDir });
+      expect(strayDiskRes.ok).toBe(false);
+      expect(strayDiskRes.errors.some((e) => /unexpected file.*rogue\.txt/i.test(e))).toBe(true);
+
+      // 5. Stray file injected into BOTH disk AND SHA256SUMS
+      const forgedStrayDir = makeCleanBundle('forged-stray');
+      fs.writeFileSync(path.join(forgedStrayDir, 'rogue.txt'), 'forged', 'utf8');
+      rewriteManifest(forgedStrayDir, [
+        RELEASE_NOTES_FILENAME,
+        path.basename(archive.archivePath),
+        path.basename(archive.sha256FilePath),
+        NORMALIZED_RECEIPT_FILENAME,
+        'rogue.txt',
+      ]);
+      const forgedStrayRes = verifyReleaseBundle({ bundleDir: forgedStrayDir });
+      expect(forgedStrayRes.manifestVerification?.ok).toBe(true);
+      expect(forgedStrayRes.receiptVerification?.ok).toBe(true);
+      expect(forgedStrayRes.ok).toBe(false);
+      expect(
+        forgedStrayRes.errors.some((e) => /unexpected artifact.*rogue\.txt/i.test(e)),
+      ).toBe(true);
+      expect(formatBundleVerifyHumanReport(forgedStrayRes)).toContain('[FAIL] inventory');
+
+      // 6. Post-C15 P2 #2 + Commit 16: Empty rogue subdir & empty screens/ rejected by BOTH verifySha256SumsManifest AND verifyReleaseBundle
+      const emptyDirBundle = makeCleanBundle('empty-subdir');
+      fs.mkdirSync(path.join(emptyDirBundle, 'rogue-empty-dir'));
+      fs.mkdirSync(path.join(emptyDirBundle, 'screens'));
+      const manifestEmptyDirRes = verifySha256SumsManifest(emptyDirBundle);
+      expect(manifestEmptyDirRes.ok).toBe(false);
+      expect(
+        manifestEmptyDirRes.errors.some((e) => /unexpected directory.*rogue-empty-dir/i.test(e)),
+      ).toBe(true);
+      expect(
+        manifestEmptyDirRes.errors.some((e) => /unexpected directory.*screens/i.test(e)),
+      ).toBe(true);
+      const bundleEmptyDirRes = verifyReleaseBundle({ bundleDir: emptyDirBundle });
+      expect(bundleEmptyDirRes.ok).toBe(false);
+      expect(bundleEmptyDirRes.errors.some((e) => /unexpected directory/i.test(e))).toBe(true);
+
+      // 6b. Deeply nested (>32 segments) directory hits walk depth guard cleanly
+      const deepDirBundle = makeCleanBundle('deep-subdir');
+      let deepCursor = deepDirBundle;
+      for (let d = 1; d <= 34; d += 1) {
+        deepCursor = path.join(deepCursor, `d${d}`);
+      }
+      fs.mkdirSync(deepCursor, { recursive: true });
+      const deepManifestRes = verifySha256SumsManifest(deepDirBundle);
+      expect(deepManifestRes.ok).toBe(false);
+      expect(deepManifestRes.errors.some((e) => /depth|exceeds maximum/i.test(e))).toBe(true);
+
+      // 7. Missing SHA256SUMS (must NOT emit spurious per-artifact missing errors or [FAIL] inventory)
+      const missingManifestDir = makeCleanBundle('missing-manifest');
+      fs.rmSync(path.join(missingManifestDir, SHA256SUMS_FILENAME));
+      const missingManifestRes = verifyReleaseBundle({ bundleDir: missingManifestDir });
+      expect(missingManifestRes.ok).toBe(false);
+      expect(missingManifestRes.sha256SumsSha256).toBeNull();
+      expect(missingManifestRes.receiptVerification?.ok).toBe(true);
+      expect(missingManifestRes.errors.some((e) => /SHA256SUMS.*missing/i.test(e))).toBe(true);
+      expect(
+        missingManifestRes.errors.some((e) => /missing required bundle artifact/i.test(e)),
+      ).toBe(false);
+      expect(formatBundleVerifyHumanReport(missingManifestRes)).toContain('[SKIP] inventory');
+
+      // 7b. Missing screens/ dir on a valid 7-file bundle must NOT emit false "not declared by the verified release receipt" errors,
+      // while still flagging non-screens rogue files/dirs.
+      const shotSrcDir = path.join(tmp, 'src-shots-r1');
+      const shotArchive = createSyntheticArchive(shotSrcDir);
+      const shotFixtures = createSyntheticScreenshots(path.join(shotSrcDir, 'screens'));
+      const shotReceipt = writeReceipt(
+        path.join(shotSrcDir, 'receipt.json'),
+        buildValidReceiptObject({
+          archive: shotArchive,
+          mode: 'full',
+          includeSmoke: true,
+          screenshots: shotFixtures,
+        }),
+      );
+      const missingScreensDir = path.join(tmp, 'missing-screens-bundle');
+      bundleReleaseArtifacts({
+        receiptPath: shotReceipt,
+        outDir: missingScreensDir,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+      fs.rmSync(path.join(missingScreensDir, 'screens'), { recursive: true, force: true });
+      const missingScreensRes = verifyReleaseBundle({ bundleDir: missingScreensDir });
+      expect(missingScreensRes.ok).toBe(false);
+      expect(
+        missingScreensRes.errors.some((e) => /screens/i.test(e)),
+        `Expected real missing-screens diagnostic:\n${missingScreensRes.errors.join('\n')}`,
+      ).toBe(true);
+      expect(
+        missingScreensRes.errors.some((e) => /not declared by the verified release receipt/i.test(e)),
+        `Must NOT emit false "not declared by the verified release receipt" errors:\n${missingScreensRes.errors.join('\n')}`,
+      ).toBe(false);
+      // Non-screens rogue dir must still be caught even when screens inventory is unresolved
+      fs.mkdirSync(path.join(missingScreensDir, 'rogue-dir'));
+      const missingScreensWithRogue = verifyReleaseBundle({ bundleDir: missingScreensDir });
+      expect(missingScreensWithRogue.ok).toBe(false);
+      expect(
+        missingScreensWithRogue.errors.some((e) => /unexpected directory.*rogue-dir/i.test(e)),
+      ).toBe(true);
+
+      // 8. CRLF tamper on SHA256SUMS
+      const crlfDir = makeCleanBundle('crlf-manifest');
+      const rawSums = fs.readFileSync(path.join(crlfDir, SHA256SUMS_FILENAME), 'utf8');
+      fs.writeFileSync(
+        path.join(crlfDir, SHA256SUMS_FILENAME),
+        rawSums.replace(/\n/g, '\r\n'),
+        'utf8',
+      );
+      const crlfRes = verifyReleaseBundle({ bundleDir: crlfDir });
+      expect(crlfRes.ok).toBe(false);
+      expect(crlfRes.errors.some((e) => /LF|CRLF/i.test(e))).toBe(true);
+
+      // 9. Symlink / Windows junction at bundleDir AND ancestor
+      const realBundle = makeCleanBundle('real-for-symlink');
+      const linkBundle = path.join(tmp, 'link-bundle');
+      fs.symlinkSync(realBundle, linkBundle, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkTargetRes = verifyReleaseBundle({ bundleDir: linkBundle });
+      expect(linkTargetRes.ok).toBe(false);
+      expect(linkTargetRes.manifestVerification).toBeNull();
+      expect(linkTargetRes.receiptVerification).toBeNull();
+      expect(linkTargetRes.errors.some((e) => /symbolic link|junction/i.test(e))).toBe(true);
+
+      const parentHolder = path.join(tmp, 'real-parent');
+      fs.mkdirSync(parentHolder, { recursive: true });
+      const nestedBundle = path.join(parentHolder, 'child-bundle');
+      bundleReleaseArtifacts({ receiptPath: fastReceipt, outDir: nestedBundle });
+      const linkParent = path.join(tmp, 'link-parent');
+      fs.symlinkSync(parentHolder, linkParent, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkAncestorRes = verifyReleaseBundle({
+        bundleDir: path.join(linkParent, 'child-bundle'),
+      });
+      expect(linkAncestorRes.ok).toBe(false);
+      expect(linkAncestorRes.errors.some((e) => /ancestor/i.test(e))).toBe(true);
+
+      // 10. TOCTOU swap of receipt.json between Step 2 (SHA256SUMS) and Step 3 (verifyReleaseReceipt)
+      const toctouBundle = makeCleanBundle('toctou-verify');
+      const toctouReceiptPath = path.join(toctouBundle, NORMALIZED_RECEIPT_FILENAME);
+      const altFullReceipt = buildValidReceiptObject({
+        archive,
+        mode: 'full',
+        includeSmoke: false,
+        screenshots: null,
+      });
+      const origOpenSync = fs.openSync.bind(fs);
+      let receiptOpens = 0;
+      const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(((
+        p: fs.PathLike,
+        flags: fs.OpenMode,
+        mode?: fs.Mode | null,
+      ) => {
+        if (
+          typeof p === 'string' &&
+          path.resolve(p).toLowerCase() === path.resolve(toctouReceiptPath).toLowerCase()
+        ) {
+          receiptOpens += 1;
+          if (receiptOpens === 2) {
+            fs.writeFileSync(
+              toctouReceiptPath,
+              `${JSON.stringify(altFullReceipt, null, 2)}\n`,
+              'utf8',
+            );
+          }
+        }
+        return origOpenSync(p, flags, mode as Parameters<typeof fs.openSync>[2]);
+      }) as typeof fs.openSync);
+      try {
+        const toctouRes = verifyReleaseBundle({ bundleDir: toctouBundle });
+        expect(toctouRes.ok).toBe(false);
+        expect(toctouRes.errors.some((e) => /changed on disk/i.test(e))).toBe(true);
+      } finally {
+        openSpy.mockRestore();
+      }
+
+      // 11. Hostile / invalid API inputs return { ok: false } without throwing
+      const hostile = verifyReleaseBundle({
+        bundleDir: Object.assign(Object.create(null), { toString: null }) as unknown as string,
+      });
+      expect(hostile.ok).toBe(false);
+      expect(verifyReleaseBundle({ bundleDir: '' }).ok).toBe(false);
+      expect(verifyReleaseBundle({ bundleDir: path.join(tmp, 'does-not-exist') }).ok).toBe(false);
+      expect(verifyReleaseBundle({ bundleDir: fastReceipt }).ok).toBe(false);
+      expect(verifyReleaseBundle({ bundleDir: realBundle, maxManifestBytes: 0 }).ok).toBe(false);
+      expect(verifyReleaseBundle({ bundleDir: realBundle, maxFileBytes: -1 }).ok).toBe(false);
+      expect(verifyReleaseBundle({ bundleDir: realBundle, maxReceiptBytes: Number.NaN }).ok).toBe(
+        false,
+      );
+      expect(
+        verifyReleaseBundle({ bundleDir: realBundle, maxArchiveUncompressedBytes: 0 }).ok,
+      ).toBe(false);
+      if (process.platform === 'win32') {
+        expect(verifyReleaseBundle({ bundleDir: '\\\\attacker\\share\\b' }).ok).toBe(false);
+        expect(verifyReleaseBundle({ bundleDir: 'C:rel' }).ok).toBe(false);
+        expect(verifyReleaseBundle({ bundleDir: 'CON' }).ok).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies relocated bundles strictly OUTSIDE both REPO_ROOT and os.tmpdir(), exercises CLI --verify PASS/FAIL/error modes, and resolves programmatic relative paths against repoRoot (Post-C15 P2 #1)', () => {
+    const tmp = makeTempDir('nc-bundle-verify-cli-');
+    try {
+      const realBase = fs.realpathSync.native(tmp);
+      const srcDir = path.join(realBase, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const screens = createSyntheticScreenshots(path.join(srcDir, 'screens'));
+      const fullReceipt = writeReceipt(
+        path.join(srcDir, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: true, screenshots: screens }),
+      );
+
+      // Post-C15 P2 #1: programmatic relative paths resolve against options.repoRoot (NOT process.cwd())
+      const fakeRepo = path.join(realBase, 'fake-repo');
+      const fakeSrc = path.join(fakeRepo, 'rel-src');
+      const fakeScreens = createSyntheticScreenshots(path.join(fakeRepo, 'rel-screens'));
+      const fakeArchive = createSyntheticArchive(fakeSrc);
+      writeReceipt(
+        path.join(fakeSrc, 'receipt.json'),
+        buildValidReceiptObject({
+          archive: fakeArchive,
+          mode: 'full',
+          includeSmoke: true,
+          screenshots: fakeScreens,
+        }),
+      );
+      const relBundleReport = bundleReleaseArtifacts({
+        receiptPath: 'rel-src/receipt.json',
+        sourceBundleDir: 'rel-src',
+        screenshotsDir: 'rel-screens',
+        outDir: 'handoff-rel',
+        repoRoot: fakeRepo,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+      expect(relBundleReport.ok).toBe(true);
+      expect(relBundleReport.outDir).toBe(path.join(fakeRepo, 'handoff-rel'));
+      expect(fs.existsSync(path.join(fakeRepo, 'handoff-rel', SHA256SUMS_FILENAME))).toBe(true);
+
+      // Relocated path strictly outside BOTH REPO_ROOT and subprocess os.tmpdir() via TMPDIR/TEMP/TMP override
+      const relocatedBundle = path.join(realBase, 'srv-handoff', 'v0.1.0');
+      bundleReleaseArtifacts({
+        receiptPath: fullReceipt,
+        outDir: relocatedBundle,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+      const isolatedTmp = path.join(realBase, 'isolated-tmp');
+      fs.mkdirSync(isolatedTmp, { recursive: true });
+      const isolatedEnv = {
+        ...process.env,
+        TMPDIR: isolatedTmp,
+        TEMP: isolatedTmp,
+        TMP: isolatedTmp,
+      };
+
+      const verifyExtJson = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          TS_LOADER_SPEC,
+          BUNDLE_CLI_PATH,
+          '--verify',
+          relocatedBundle,
+          '--require-full',
+          '--require-smoke',
+          '--require-screenshots',
+          '--json',
+        ],
+        { cwd: REPO_ROOT, env: isolatedEnv, encoding: 'utf8' },
+      );
+      expect(verifyExtJson.status, verifyExtJson.stderr).toBe(0);
+      expect(stripNodeExperimentalWarnings(verifyExtJson.stderr)).toBe('');
+      const extReport = JSON.parse(verifyExtJson.stdout) as ReleaseBundleVerifyReport;
+      expect(extReport.ok).toBe(true);
+      expect(extReport.verifiedFileCount).toBe(7);
+      expect(extReport.screenshotCount).toBe(3);
+      expect(extReport.bundleDir).toBe(relocatedBundle);
+
+      // Negative control in same env: bundle mode refuses same parent as unsafe outDir (outside REPO_ROOT & isolatedTmp)
+      const refuseOutRun = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          TS_LOADER_SPEC,
+          BUNDLE_CLI_PATH,
+          fullReceipt,
+          '--out-dir',
+          path.join(realBase, 'should-refuse-out'),
+          '--json',
+        ],
+        { cwd: REPO_ROOT, env: isolatedEnv, encoding: 'utf8' },
+      );
+      expect(refuseOutRun.status).toBe(1);
+      const refuseJson = JSON.parse(refuseOutRun.stdout) as { ok: boolean; error: string };
+      expect(refuseJson.ok).toBe(false);
+      expect(refuseJson.error).toMatch(/Refusing unsafe outDir/i);
+
+      // CLI --verify human PASS
+      const humanPassRun = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, BUNDLE_CLI_PATH, '--verify', relocatedBundle],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(humanPassRun.status).toBe(0);
+      expect(humanPassRun.stdout).toContain('Nightcodex Release Bundle Verify — PASS');
+      expect(stripNodeExperimentalWarnings(humanPassRun.stderr)).toBe('');
+
+      // Tamper RELEASE_NOTES.md -> CLI --verify JSON & human FAIL (exit 1)
+      fs.appendFileSync(path.join(relocatedBundle, RELEASE_NOTES_FILENAME), 'tamper', 'utf8');
+      const failJsonRun = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, BUNDLE_CLI_PATH, '--verify', relocatedBundle, '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(failJsonRun.status).toBe(1);
+      expect(stripNodeExperimentalWarnings(failJsonRun.stderr)).toBe('');
+      const failJson = JSON.parse(failJsonRun.stdout) as ReleaseBundleVerifyReport;
+      expect(failJson.ok).toBe(false);
+      expect(failJson.errors.length).toBeGreaterThanOrEqual(1);
+
+      const failHumanRun = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, BUNDLE_CLI_PATH, '--verify', relocatedBundle],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(failHumanRun.status).toBe(1);
+      expect(failHumanRun.stdout).toContain('Nightcodex Release Bundle Verify — FAIL');
+      expect(stripNodeExperimentalWarnings(failHumanRun.stderr)).toBe('');
+
+      // Mutual-exclusion CLI errors (--json and stderr)
+      const conflictJsonRun = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          TS_LOADER_SPEC,
+          BUNDLE_CLI_PATH,
+          '--verify',
+          relocatedBundle,
+          '--out-dir',
+          path.join(realBase, 'other'),
+          '--json',
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(conflictJsonRun.status).toBe(1);
+      const conflictJson = JSON.parse(conflictJsonRun.stdout) as { ok: boolean; error: string };
+      expect(conflictJson.ok).toBe(false);
+      expect(conflictJson.error).toMatch(/cannot be combined/i);
+
+      const conflictStderrRun = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, BUNDLE_CLI_PATH, '--verify', relocatedBundle, '--force'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(conflictStderrRun.status).toBe(1);
+      expect(conflictStderrRun.stderr).toContain(
+        'Error: Option --verify cannot be combined with --force',
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

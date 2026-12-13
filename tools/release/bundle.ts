@@ -29,6 +29,7 @@ export const DEFAULT_MAX_BUNDLE_FILE_BYTES = 128 * 1024 * 1024; // 128 MiB
 const MAX_SHA256_SIDECAR_BYTES = 4096;
 const MAX_SCREENSHOT_FILE_BYTES = 32 * 1024 * 1024; // 32 MiB
 const MAX_MANIFEST_DIAGNOSTIC_ERRORS = 64;
+const MAX_DIR_WALK_DEPTH = 32;
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const SHA256SUMS_LINE_RE = /^([0-9a-f]{64})  ([^\x00-\x1f\x7f\\]+)$/;
@@ -53,7 +54,11 @@ const OPEN_READONLY_NOFOLLOW =
 
 export type BundledArtifactKind = 'archive' | 'checksum' | 'receipt' | 'notes' | 'screenshot';
 
+export type BundleCliMode = 'bundle' | 'verify';
+
 export interface BundleCliOptions {
+  readonly mode: BundleCliMode;
+  readonly verifyBundleDir: string | null;
   readonly receiptPath: string | null;
   readonly outDir: string | null;
   readonly sourceBundleDir: string | null;
@@ -184,6 +189,44 @@ export interface ReleaseBundleReport {
   readonly manifestVerification: Sha256SumsVerifyResult;
   readonly durationMs: number;
   readonly errors: readonly string[];
+}
+
+export interface VerifyReleaseBundleOptions {
+  readonly bundleDir: string;
+  readonly requireFull?: boolean;
+  readonly requireSmoke?: boolean;
+  readonly requireScreenshots?: boolean;
+  readonly maxManifestBytes?: number;
+  readonly maxFileBytes?: number;
+  readonly maxReceiptBytes?: number;
+  readonly maxArchiveUncompressedBytes?: number;
+}
+
+export interface ReleaseBundleVerifyReport {
+  readonly ok: boolean;
+  readonly bundleDir: string;
+  readonly receiptPath: string;
+  readonly manifestPath: string;
+  readonly releaseNotesPath: string;
+  readonly packageName: string | null;
+  readonly packageVersion: string | null;
+  readonly receiptMode: 'fast' | 'full' | null;
+  readonly archiveSha256: string | null;
+  readonly aggregateSha256: string | null;
+  readonly sha256SumsSha256: string | null;
+  readonly verifiedFileCount: number;
+  readonly screenshotCount: number;
+  readonly manifestVerification: Sha256SumsVerifyResult | null;
+  readonly receiptVerification: ReleaseReceiptVerifyReport | null;
+  readonly durationMs: number;
+  readonly errors: readonly string[];
+}
+
+interface InternalSha256SumsVerifyResult {
+  readonly result: Sha256SumsVerifyResult;
+  readonly manifestSha256: string | null;
+  readonly verifiedBytesByPath: ReadonlyMap<string, number>;
+  readonly diskDirs: readonly string[];
 }
 
 interface SafeReadFileSuccess {
@@ -919,6 +962,8 @@ export function parseBundleCliArgs(
 ): BundleCliOptions {
   const resolvedCwd = path.resolve(cwd);
 
+  let verifyBundleDir: string | null = null;
+  let sawVerify = false;
   let receiptFromFlag: string | null = null;
   let sawReceiptFlag = false;
   let outDir: string | null = null;
@@ -977,6 +1022,23 @@ export function parseBundleCliArgs(
       }
       json = true;
       sawJson = true;
+    } else if (arg === '--verify') {
+      if (sawVerify) {
+        throw new Error('Duplicate --verify option.');
+      }
+      const { raw, nextIdx } = consumePathArg('--verify', i);
+      assertValidWindowsPath(raw, raw, '--verify');
+      verifyBundleDir = path.resolve(resolvedCwd, raw);
+      sawVerify = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--verify=')) {
+      if (sawVerify) {
+        throw new Error('Duplicate --verify option.');
+      }
+      const raw = validateCliPathValue(arg.slice('--verify='.length), '--verify');
+      assertValidWindowsPath(raw, raw, '--verify');
+      verifyBundleDir = path.resolve(resolvedCwd, raw);
+      sawVerify = true;
     } else if (arg === '--force') {
       if (sawForce) {
         throw new Error('Duplicate --force option.');
@@ -1087,13 +1149,53 @@ export function parseBundleCliArgs(
     }
   }
 
+  if (verifyBundleDir !== null) {
+    const conflicts: string[] = [];
+    if (positionals.length > 0) {
+      conflicts.push('positional <receipt.json>');
+    }
+    if (sawReceiptFlag) {
+      conflicts.push('--receipt');
+    }
+    if (sawOutDir) {
+      conflicts.push('--out-dir');
+    }
+    if (sawSourceBundleDir) {
+      conflicts.push('--source-bundle-dir');
+    }
+    if (sawScreenshotsDir) {
+      conflicts.push('--screenshots-dir');
+    }
+    if (sawForce) {
+      conflicts.push('--force');
+    }
+    if (conflicts.length > 0) {
+      throw new Error(`Option --verify cannot be combined with ${conflicts.join(', ')}.`);
+    }
+
+    return {
+      mode: 'verify',
+      verifyBundleDir,
+      receiptPath: null,
+      outDir: null,
+      sourceBundleDir: null,
+      screenshotsDir: null,
+      requireFull,
+      requireSmoke,
+      requireScreenshots,
+      force: false,
+      json,
+      help,
+    };
+  }
+
   if (positionals.length > 1) {
     throw new Error(`Unexpected extra positional argument: ${positionals[1] ?? ''}`);
   }
 
   let receiptPath: string | null = receiptFromFlag;
-  if (positionals.length === 1) {
-    const rawPos = positionals[0]!;
+  const rawPos = positionals[0];
+  if (rawPos !== undefined) {
     if (receiptFromFlag !== null) {
       throw new Error(
         `Cannot specify both --receipt and positional receipt argument "${rawPos}".`,
@@ -1107,7 +1209,7 @@ export function parseBundleCliArgs(
   if (!help) {
     if (receiptPath === null) {
       throw new Error(
-        'Missing required receipt JSON path (--receipt <file.json> or positional <file.json>).',
+        'Missing required receipt JSON path (--receipt <file.json> or positional <file.json>), or pass --verify <bundle-dir>.',
       );
     }
     if (outDir === null) {
@@ -1116,6 +1218,8 @@ export function parseBundleCliArgs(
   }
 
   return {
+    mode: 'bundle',
+    verifyBundleDir: null,
     receiptPath,
     outDir,
     sourceBundleDir,
@@ -1255,6 +1359,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
   lines.push('Run from the Nightcodex repository root:');
   lines.push('');
   lines.push('```bash');
+  lines.push('npm run bundle:release -- --verify <bundle-dir>');
   lines.push('npm run verify:receipt -- <bundle-dir>/receipt.json --bundle-dir <bundle-dir>');
   lines.push('```');
   lines.push('');
@@ -1271,10 +1376,11 @@ function formatSha256SumsManifest(artifacts: readonly BundledArtifactRecord[]): 
   return `${lines.join('\n')}\n`;
 }
 
-export function verifySha256SumsManifest(
+function verifySha256SumsManifestWithDigest(
   bundleDir: string,
   options?: VerifySha256SumsOptions,
-): Sha256SumsVerifyResult {
+): InternalSha256SumsVerifyResult {
+  const emptyBytes = new Map<string, number>();
   const manifestFilename = options?.manifestFilename ?? SHA256SUMS_FILENAME;
   const maxManifestBytes = options?.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
   const maxFileBytes = options?.maxFileBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES;
@@ -1288,51 +1394,44 @@ export function verifySha256SumsManifest(
       ? path.join(bundleDir.trim().length > 0 ? path.resolve(bundleDir) : bundleDir, manifestFilename)
       : `${fallbackBundleDir}/${formatUntrustedValue(manifestFilename)}`;
 
-  if (!isCleanPortableSegment(manifestFilename)) {
-    return {
+  const failEarly = (
+    bDir: string,
+    mPath: string,
+    errs: readonly string[],
+    mSha256: string | null = null,
+  ): InternalSha256SumsVerifyResult => ({
+    result: {
       ok: false,
-      bundleDir: fallbackBundleDir,
-      manifestPath: fallbackManifestPath,
+      bundleDir: bDir,
+      manifestPath: mPath,
       entries: [],
       verifiedFileCount: 0,
-      errors: [`Invalid manifest filename "${formatUntrustedValue(manifestFilename)}".`],
-    };
+      errors: errs,
+    },
+    manifestSha256: mSha256,
+    verifiedBytesByPath: emptyBytes,
+    diskDirs: [],
+  });
+
+  if (!isCleanPortableSegment(manifestFilename)) {
+    return failEarly(fallbackBundleDir, fallbackManifestPath, [
+      `Invalid manifest filename "${formatUntrustedValue(manifestFilename)}".`,
+    ]);
   }
   if (!Number.isSafeInteger(maxManifestBytes) || maxManifestBytes <= 0) {
-    return {
-      ok: false,
-      bundleDir: fallbackBundleDir,
-      manifestPath: fallbackManifestPath,
-      entries: [],
-      verifiedFileCount: 0,
-      errors: [
-        `Invalid maxManifestBytes "${formatUntrustedValue(maxManifestBytes)}" (expected positive safe integer).`,
-      ],
-    };
+    return failEarly(fallbackBundleDir, fallbackManifestPath, [
+      `Invalid maxManifestBytes "${formatUntrustedValue(maxManifestBytes)}" (expected positive safe integer).`,
+    ]);
   }
   if (!Number.isSafeInteger(maxFileBytes) || maxFileBytes <= 0) {
-    return {
-      ok: false,
-      bundleDir: fallbackBundleDir,
-      manifestPath: fallbackManifestPath,
-      entries: [],
-      verifiedFileCount: 0,
-      errors: [
-        `Invalid maxFileBytes "${formatUntrustedValue(maxFileBytes)}" (expected positive safe integer).`,
-      ],
-    };
+    return failEarly(fallbackBundleDir, fallbackManifestPath, [
+      `Invalid maxFileBytes "${formatUntrustedValue(maxFileBytes)}" (expected positive safe integer).`,
+    ]);
   }
 
   const dirCheck = validateRegularDirectory(bundleDir, 'Bundle directory');
   if (!dirCheck.ok) {
-    return {
-      ok: false,
-      bundleDir: fallbackBundleDir,
-      manifestPath: fallbackManifestPath,
-      entries: [],
-      verifiedFileCount: 0,
-      errors: [dirCheck.error],
-    };
+    return failEarly(fallbackBundleDir, fallbackManifestPath, [dirCheck.error]);
   }
 
   const canonicalBundleDir = dirCheck.canonicalDir;
@@ -1342,25 +1441,15 @@ export function verifySha256SumsManifest(
   try {
     rootEntries = new Set(fs.readdirSync(canonicalBundleDir));
   } catch (err: unknown) {
-    return {
-      ok: false,
-      bundleDir: canonicalBundleDir,
-      manifestPath,
-      entries: [],
-      verifiedFileCount: 0,
-      errors: [`Failed to list bundle directory "${canonicalBundleDir}": ${formatUnknownError(err)}`],
-    };
+    return failEarly(canonicalBundleDir, manifestPath, [
+      `Failed to list bundle directory "${canonicalBundleDir}": ${formatUnknownError(err)}`,
+    ]);
   }
 
   if (!rootEntries.has(manifestFilename)) {
-    return {
-      ok: false,
-      bundleDir: canonicalBundleDir,
-      manifestPath,
-      entries: [],
-      verifiedFileCount: 0,
-      errors: [`Manifest file "${manifestFilename}" is missing (or differs in filename casing) in "${canonicalBundleDir}".`],
-    };
+    return failEarly(canonicalBundleDir, manifestPath, [
+      `Manifest file "${manifestFilename}" is missing (or differs in filename casing) in "${canonicalBundleDir}".`,
+    ]);
   }
 
   const manifestRead = readRegularFileSafe({
@@ -1371,28 +1460,19 @@ export function verifySha256SumsManifest(
     maxBytes: maxManifestBytes,
   });
   if (!manifestRead.ok) {
-    return {
-      ok: false,
-      bundleDir: canonicalBundleDir,
-      manifestPath,
-      entries: [],
-      verifiedFileCount: 0,
-      errors: [manifestRead.error],
-    };
+    return failEarly(canonicalBundleDir, manifestPath, [manifestRead.error]);
   }
 
   let manifestText: string;
   try {
     manifestText = STRICT_UTF8_DECODER.decode(manifestRead.buffer);
   } catch (err: unknown) {
-    return {
-      ok: false,
-      bundleDir: canonicalBundleDir,
-      manifestPath: manifestRead.canonicalPath,
-      entries: [],
-      verifiedFileCount: 0,
-      errors: [`Manifest file "${manifestRead.canonicalPath}" is not valid UTF-8: ${formatUnknownError(err)}`],
-    };
+    return failEarly(
+      canonicalBundleDir,
+      manifestRead.canonicalPath,
+      [`Manifest file "${manifestRead.canonicalPath}" is not valid UTF-8: ${formatUnknownError(err)}`],
+      manifestRead.sha256,
+    );
   }
 
   if (manifestText.includes('\r')) {
@@ -1469,7 +1549,11 @@ export function verifySha256SumsManifest(
     let dirCollision = false;
     let dirAcc = '';
     for (let sIdx = 0; sIdx < pathSegments.length - 1; sIdx += 1) {
-      dirAcc = dirAcc.length > 0 ? `${dirAcc}/${pathSegments[sIdx]!}` : pathSegments[sIdx]!;
+      const seg = pathSegments[sIdx];
+      if (seg === undefined) {
+        continue;
+      }
+      dirAcc = dirAcc.length > 0 ? `${dirAcc}/${seg}` : seg;
       const dirLower = dirAcc.toLowerCase();
       if (seenLower.has(dirLower)) {
         pushDiag(
@@ -1511,10 +1595,11 @@ export function verifySha256SumsManifest(
     errors.push(`Manifest "${manifestFilename}" contains no valid artifact entries.`);
   }
 
-  // Iteratively inventory all files on disk inside canonicalBundleDir, rejecting symlinks & non-regular entries.
+  // Iteratively inventory all files & subdirectories on disk inside canonicalBundleDir, rejecting symlinks, deep trees & non-regular entries.
   const actualDiskFiles = new Set<string>();
-  const dirQueue: { readonly absDir: string; readonly relPrefix: string }[] = [
-    { absDir: canonicalBundleDir, relPrefix: '' },
+  const actualDiskDirs: string[] = [];
+  const dirQueue: { readonly absDir: string; readonly relPrefix: string; readonly depth: number }[] = [
+    { absDir: canonicalBundleDir, relPrefix: '', depth: 0 },
   ];
   let walkDiagCount = 0;
   let suppressedWalkDiags = 0;
@@ -1528,7 +1613,10 @@ export function verifySha256SumsManifest(
   };
 
   while (dirQueue.length > 0) {
-    const current = dirQueue.pop()!;
+    const current = dirQueue.pop();
+    if (current === undefined) {
+      continue;
+    }
     let dirEnts: fs.Dirent[];
     try {
       dirEnts = fs.readdirSync(current.absDir, { withFileTypes: true });
@@ -1555,7 +1643,15 @@ export function verifySha256SumsManifest(
         continue;
       }
       if (childStat.isDirectory()) {
-        dirQueue.push({ absDir: childAbs, relPrefix: childRel });
+        const nextDepth = current.depth + 1;
+        actualDiskDirs.push(childRel);
+        if (nextDepth >= MAX_DIR_WALK_DEPTH) {
+          pushWalkDiag(
+            `Bundle directory "${childRel}" exceeds maximum directory walk depth (${MAX_DIR_WALK_DEPTH}).`,
+          );
+          continue;
+        }
+        dirQueue.push({ absDir: childAbs, relPrefix: childRel, depth: nextDepth });
         continue;
       }
       if (!childStat.isFile()) {
@@ -1568,6 +1664,7 @@ export function verifySha256SumsManifest(
       actualDiskFiles.add(childRel);
     }
   }
+  actualDiskDirs.sort(compareAscii);
   if (suppressedWalkDiags > 0) {
     errors.push(
       `Bundle directory walk suppressed ${suppressedWalkDiags} additional filesystem/symlink error(s).`,
@@ -1575,6 +1672,7 @@ export function verifySha256SumsManifest(
   }
 
   let verifiedFileCount = 0;
+  const verifiedBytesByPath = new Map<string, number>();
   let verifyDiagCount = 0;
   let suppressedVerifyDiags = 0;
   const pushVerifyDiag = (msg: string): void => {
@@ -1612,6 +1710,7 @@ export function verifySha256SumsManifest(
       );
       continue;
     }
+    verifiedBytesByPath.set(entry.relativePath, fileHash.bytes);
     verifiedFileCount += 1;
   }
 
@@ -1625,18 +1724,432 @@ export function verifySha256SumsManifest(
   for (const unlisted of unlistedFiles) {
     pushVerifyDiag(`Bundle contains unexpected file not listed in ${manifestFilename}: "${unlisted}".`);
   }
+
+  for (const diskDir of actualDiskDirs) {
+    if (seenDirsLowerToExact.get(diskDir.toLowerCase()) !== diskDir) {
+      pushVerifyDiag(
+        `Bundle contains unexpected directory not declared in ${manifestFilename}: "${diskDir}".`,
+      );
+    }
+  }
   if (suppressedVerifyDiags > 0) {
     errors.push(
-      `Manifest verification suppressed ${suppressedVerifyDiags} additional missing/mismatch/unlisted file error(s).`,
+      `Manifest verification suppressed ${suppressedVerifyDiags} additional missing/mismatch/unlisted entry error(s).`,
     );
   }
 
   return {
+    result: {
+      ok: errors.length === 0,
+      bundleDir: canonicalBundleDir,
+      manifestPath: manifestRead.canonicalPath,
+      entries,
+      verifiedFileCount,
+      errors,
+    },
+    manifestSha256: manifestRead.sha256,
+    verifiedBytesByPath,
+    diskDirs: actualDiskDirs,
+  };
+}
+
+export function verifySha256SumsManifest(
+  bundleDir: string,
+  options?: VerifySha256SumsOptions,
+): Sha256SumsVerifyResult {
+  return verifySha256SumsManifestWithDigest(bundleDir, options).result;
+}
+
+export function verifyReleaseBundle(
+  options: VerifyReleaseBundleOptions,
+): ReleaseBundleVerifyReport {
+  const start = performance.now();
+  const requireFull = options.requireFull ?? false;
+  const requireSmoke = options.requireSmoke ?? false;
+  const requireScreenshots = options.requireScreenshots ?? false;
+  const maxManifestBytes = options.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
+  const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES;
+  const maxReceiptBytes = options.maxReceiptBytes ?? MAX_RECEIPT_FILE_BYTES;
+  const maxArchiveUncompressedBytes = options.maxArchiveUncompressedBytes;
+
+  const isStringBundleDir = typeof options.bundleDir === 'string';
+  const fallbackBundleDir = isStringBundleDir
+    ? options.bundleDir
+    : formatUntrustedValue(options.bundleDir);
+  const fallbackBase =
+    isStringBundleDir && options.bundleDir.trim().length > 0
+      ? path.resolve(options.bundleDir)
+      : fallbackBundleDir;
+  const fallbackReceiptPath = isStringBundleDir
+    ? path.join(fallbackBase, NORMALIZED_RECEIPT_FILENAME)
+    : `${fallbackBundleDir}/${NORMALIZED_RECEIPT_FILENAME}`;
+  const fallbackManifestPath = isStringBundleDir
+    ? path.join(fallbackBase, SHA256SUMS_FILENAME)
+    : `${fallbackBundleDir}/${SHA256SUMS_FILENAME}`;
+  const fallbackReleaseNotesPath = isStringBundleDir
+    ? path.join(fallbackBase, RELEASE_NOTES_FILENAME)
+    : `${fallbackBundleDir}/${RELEASE_NOTES_FILENAME}`;
+
+  const configErrors: string[] = [];
+  if (!Number.isSafeInteger(maxManifestBytes) || maxManifestBytes <= 0) {
+    configErrors.push(
+      `Invalid maxManifestBytes "${formatUntrustedValue(maxManifestBytes)}" (expected positive safe integer).`,
+    );
+  }
+  if (!Number.isSafeInteger(maxFileBytes) || maxFileBytes <= 0) {
+    configErrors.push(
+      `Invalid maxFileBytes "${formatUntrustedValue(maxFileBytes)}" (expected positive safe integer).`,
+    );
+  }
+  if (!Number.isSafeInteger(maxReceiptBytes) || maxReceiptBytes <= 0) {
+    configErrors.push(
+      `Invalid maxReceiptBytes "${formatUntrustedValue(maxReceiptBytes)}" (expected positive safe integer).`,
+    );
+  }
+  if (
+    maxArchiveUncompressedBytes !== undefined &&
+    (!Number.isSafeInteger(maxArchiveUncompressedBytes) || maxArchiveUncompressedBytes <= 0)
+  ) {
+    configErrors.push(
+      `Invalid maxArchiveUncompressedBytes "${formatUntrustedValue(maxArchiveUncompressedBytes)}" (expected positive safe integer).`,
+    );
+  }
+  if (configErrors.length > 0) {
+    return {
+      ok: false,
+      bundleDir: fallbackBundleDir,
+      receiptPath: fallbackReceiptPath,
+      manifestPath: fallbackManifestPath,
+      releaseNotesPath: fallbackReleaseNotesPath,
+      packageName: null,
+      packageVersion: null,
+      receiptMode: null,
+      archiveSha256: null,
+      aggregateSha256: null,
+      sha256SumsSha256: null,
+      verifiedFileCount: 0,
+      screenshotCount: 0,
+      manifestVerification: null,
+      receiptVerification: null,
+      durationMs: roundMs(performance.now() - start),
+      errors: configErrors,
+    };
+  }
+
+  // Step 1: Validate bundle directory (read-only; intentionally NO assertSafeOutDir so arbitrary relocated dirs work).
+  const dirCheck = validateRegularDirectory(options.bundleDir, 'Bundle directory');
+  if (!dirCheck.ok) {
+    return {
+      ok: false,
+      bundleDir: fallbackBundleDir,
+      receiptPath: fallbackReceiptPath,
+      manifestPath: fallbackManifestPath,
+      releaseNotesPath: fallbackReleaseNotesPath,
+      packageName: null,
+      packageVersion: null,
+      receiptMode: null,
+      archiveSha256: null,
+      aggregateSha256: null,
+      sha256SumsSha256: null,
+      verifiedFileCount: 0,
+      screenshotCount: 0,
+      manifestVerification: null,
+      receiptVerification: null,
+      durationMs: roundMs(performance.now() - start),
+      errors: [dirCheck.error],
+    };
+  }
+
+  const canonicalBundleDir = dirCheck.canonicalDir;
+  const expectedReceiptPath = path.join(canonicalBundleDir, NORMALIZED_RECEIPT_FILENAME);
+  const expectedReleaseNotesPath = path.join(canonicalBundleDir, RELEASE_NOTES_FILENAME);
+
+  const errors: string[] = [];
+  const seenErrors = new Set<string>();
+  const pushError = (msg: string): void => {
+    if (!seenErrors.has(msg)) {
+      seenErrors.add(msg);
+      errors.push(msg);
+    }
+  };
+
+  // Step 2: Strict SHA256SUMS manifest verification (LF-only, ASCII-sorted, streaming 64 KiB hash, no symlinks/extras).
+  const manifestWithDigest = verifySha256SumsManifestWithDigest(canonicalBundleDir, {
+    manifestFilename: SHA256SUMS_FILENAME,
+    maxManifestBytes,
+    maxFileBytes,
+  });
+  const manifestVerification = manifestWithDigest.result;
+  for (const err of manifestVerification.errors) {
+    pushError(err);
+  }
+  if (!manifestVerification.ok && manifestVerification.errors.length === 0) {
+    pushError('SHA256SUMS manifest verification reported ok=false.');
+  }
+
+  // Step 3: Offline relocated receipt, archive, provenance, policy gates, and PNG verification.
+  const receiptVerification = verifyReleaseReceipt({
+    receiptPath: expectedReceiptPath,
+    bundleDir: canonicalBundleDir,
+    requireFull,
+    requireSmoke,
+    requireScreenshots,
+    maxReceiptBytes,
+    ...(maxArchiveUncompressedBytes !== undefined ? { maxArchiveUncompressedBytes } : {}),
+  });
+  for (const err of receiptVerification.errors) {
+    pushError(err);
+  }
+  if (!receiptVerification.ok && receiptVerification.errors.length === 0) {
+    pushError('Release receipt verification reported ok=false.');
+  }
+
+  // Step 4: Cross-check SHA256SUMS inventory vs verified receipt (zero extra/missing artifacts or dirs).
+  const manifestEntryByPath = new Map<string, Sha256SumsEntry>();
+  for (const entry of manifestVerification.entries) {
+    manifestEntryByPath.set(entry.relativePath, entry);
+  }
+
+  if (manifestVerification.entries.length > 0) {
+    if (!manifestEntryByPath.has(NORMALIZED_RECEIPT_FILENAME)) {
+      pushError(`SHA256SUMS is missing required bundle artifact "${NORMALIZED_RECEIPT_FILENAME}".`);
+    }
+    if (!manifestEntryByPath.has(RELEASE_NOTES_FILENAME)) {
+      pushError(`SHA256SUMS is missing required bundle artifact "${RELEASE_NOTES_FILENAME}".`);
+    } else if (manifestWithDigest.verifiedBytesByPath.get(RELEASE_NOTES_FILENAME) === 0) {
+      pushError(`Bundled "${RELEASE_NOTES_FILENAME}" must be non-empty.`);
+    }
+  }
+
+  if (receiptVerification.ok) {
+    if (
+      !pathsEqual(path.dirname(receiptVerification.receiptPath), canonicalBundleDir) ||
+      path.basename(receiptVerification.receiptPath) !== NORMALIZED_RECEIPT_FILENAME
+    ) {
+      pushError(
+        `Verified receipt "${receiptVerification.receiptPath}" does not match exact root file "${expectedReceiptPath}".`,
+      );
+    }
+    if (
+      receiptVerification.archivePath === null ||
+      receiptVerification.sha256FilePath === null ||
+      receiptVerification.archiveVerify === null ||
+      !receiptVerification.archiveVerify.ok ||
+      !receiptVerification.archiveVerify.budgetsOk ||
+      receiptVerification.packageName === null ||
+      receiptVerification.packageVersion === null ||
+      receiptVerification.receiptMode === null ||
+      receiptVerification.archiveSha256 === null ||
+      receiptVerification.aggregateSha256 === null
+    ) {
+      pushError(
+        'Release receipt verification succeeded without complete archive/provenance metadata.',
+      );
+    }
+  }
+
+  const verifiedArchivePath = receiptVerification.archivePath;
+  const verifiedSha256Path = receiptVerification.sha256FilePath;
+  if (verifiedArchivePath !== null && verifiedSha256Path !== null) {
+    const archiveInRoot = pathsEqual(path.dirname(verifiedArchivePath), canonicalBundleDir);
+    const shaInRoot = pathsEqual(path.dirname(verifiedSha256Path), canonicalBundleDir);
+    if (!archiveInRoot) {
+      pushError(
+        `Verified archive "${verifiedArchivePath}" is not located directly in bundle root "${canonicalBundleDir}".`,
+      );
+    }
+    if (!shaInRoot) {
+      pushError(
+        `Verified checksum sidecar "${verifiedSha256Path}" is not located directly in bundle root "${canonicalBundleDir}".`,
+      );
+    }
+
+    if (archiveInRoot && shaInRoot) {
+      const archiveBasename = path.basename(verifiedArchivePath);
+      const sha256Basename = path.basename(verifiedSha256Path);
+      const expectedRelPaths = new Set<string>([
+        NORMALIZED_RECEIPT_FILENAME,
+        RELEASE_NOTES_FILENAME,
+        archiveBasename,
+        sha256Basename,
+      ]);
+
+      let expectScreensDir = false;
+      if (receiptVerification.screenshots.checked) {
+        const expectedScreensDir = path.join(canonicalBundleDir, SCREENS_DIR_NAME);
+        const seenKinds = new Set<ScreenshotKind>();
+        for (const shot of receiptVerification.screenshots.files) {
+          seenKinds.add(shot.kind);
+          if (isCleanFilenameWithExt(shot.filename, '.png')) {
+            const shotRel = `${SCREENS_DIR_NAME}/${shot.filename}`;
+            expectedRelPaths.add(shotRel);
+            expectScreensDir = true;
+            if (shot.ok) {
+              if (!pathsEqual(path.dirname(shot.resolvedPath), expectedScreensDir)) {
+                pushError(
+                  `Verified screenshot "${shot.kind}" ("${shot.resolvedPath}") is not located inside "${expectedScreensDir}".`,
+                );
+              }
+              const manifestShotBytes = manifestWithDigest.verifiedBytesByPath.get(shotRel);
+              if (manifestShotBytes !== undefined && manifestShotBytes !== shot.actualBytes) {
+                pushError(
+                  `Bundled screenshot "${shotRel}" byte size changed between SHA256SUMS verification (${manifestShotBytes} B) and receipt verification (${shot.actualBytes} B).`,
+                );
+              }
+            }
+          }
+        }
+        if (receiptVerification.screenshots.ok) {
+          if (receiptVerification.screenshots.files.length !== SCREENSHOT_KIND_ORDER.length) {
+            pushError(
+              `Verified receipt screenshots count is ${receiptVerification.screenshots.files.length} (expected ${SCREENSHOT_KIND_ORDER.length}).`,
+            );
+          }
+          for (const reqKind of SCREENSHOT_KIND_ORDER) {
+            if (!seenKinds.has(reqKind)) {
+              pushError(
+                `Verified receipt screenshots is missing required canonical kind "${reqKind}".`,
+              );
+            }
+          }
+        }
+      }
+
+      const screenshotsInventoryUnresolved =
+        receiptVerification.screenshots.checked &&
+        !receiptVerification.screenshots.ok &&
+        receiptVerification.screenshots.files.length === 0;
+
+      if (manifestVerification.entries.length > 0) {
+        const sortedExpected = Array.from(expectedRelPaths).sort(compareAscii);
+        for (const expectedRel of sortedExpected) {
+          if (!manifestEntryByPath.has(expectedRel)) {
+            pushError(`SHA256SUMS is missing required bundle artifact "${expectedRel}".`);
+          }
+        }
+
+        let extraDiagCount = 0;
+        let suppressedExtraDiags = 0;
+        for (const entry of manifestVerification.entries) {
+          if (
+            screenshotsInventoryUnresolved &&
+            entry.relativePath.startsWith(`${SCREENS_DIR_NAME}/`)
+          ) {
+            continue;
+          }
+          if (!expectedRelPaths.has(entry.relativePath)) {
+            if (extraDiagCount < MAX_MANIFEST_DIAGNOSTIC_ERRORS) {
+              pushError(
+                `SHA256SUMS contains unexpected artifact "${entry.relativePath}" not declared by the verified release receipt.`,
+              );
+              extraDiagCount += 1;
+            } else {
+              suppressedExtraDiags += 1;
+            }
+          }
+        }
+        if (suppressedExtraDiags > 0) {
+          pushError(
+            `SHA256SUMS contains ${suppressedExtraDiags} additional unexpected artifact(s).`,
+          );
+        }
+      }
+
+      const expectedDirs = new Set<string>(expectScreensDir ? [SCREENS_DIR_NAME] : []);
+      let extraDirDiagCount = 0;
+      let suppressedExtraDirDiags = 0;
+      for (const dirRel of manifestWithDigest.diskDirs) {
+        if (screenshotsInventoryUnresolved && dirRel === SCREENS_DIR_NAME) {
+          continue;
+        }
+        if (!expectedDirs.has(dirRel)) {
+          if (extraDirDiagCount < MAX_MANIFEST_DIAGNOSTIC_ERRORS) {
+            pushError(`Bundle contains unexpected directory "${dirRel}".`);
+            extraDirDiagCount += 1;
+          } else {
+            suppressedExtraDirDiags += 1;
+          }
+        }
+      }
+      if (suppressedExtraDirDiags > 0) {
+        pushError(`Bundle contains ${suppressedExtraDirDiags} additional unexpected directory(ies).`);
+      }
+
+      const manifestArchiveEntry = manifestEntryByPath.get(archiveBasename);
+      const expectedArchiveSha =
+        receiptVerification.archiveVerify !== null && receiptVerification.archiveVerify.ok
+          ? receiptVerification.archiveVerify.archiveSha256
+          : receiptVerification.archiveSha256;
+      if (
+        manifestArchiveEntry !== undefined &&
+        expectedArchiveSha !== null &&
+        manifestArchiveEntry.sha256 !== expectedArchiveSha
+      ) {
+        pushError(
+          `SHA256SUMS digest for "${archiveBasename}" (${manifestArchiveEntry.sha256}) does not match verified archiveSha256 (${expectedArchiveSha}).`,
+        );
+      }
+      if (receiptVerification.archiveVerify !== null && receiptVerification.archiveVerify.ok) {
+        const manifestArchiveBytes = manifestWithDigest.verifiedBytesByPath.get(archiveBasename);
+        if (
+          manifestArchiveBytes !== undefined &&
+          manifestArchiveBytes !== receiptVerification.archiveVerify.archiveBytes
+        ) {
+          pushError(
+            `Bundled archive "${archiveBasename}" byte size changed between SHA256SUMS verification (${manifestArchiveBytes} B) and archive verification (${receiptVerification.archiveVerify.archiveBytes} B).`,
+          );
+        }
+      }
+
+      const manifestReceiptEntry = manifestEntryByPath.get(NORMALIZED_RECEIPT_FILENAME);
+      if (receiptVerification.ok && manifestReceiptEntry !== undefined) {
+        const postReceiptHash = hashRegularFileSafe({
+          filePath: receiptVerification.receiptPath,
+          label: `Bundled "${NORMALIZED_RECEIPT_FILENAME}"`,
+          expectedParentCanonicalDir: canonicalBundleDir,
+          minBytes: 1,
+          maxBytes: maxReceiptBytes,
+        });
+        if (!postReceiptHash.ok) {
+          pushError(postReceiptHash.error);
+        } else if (postReceiptHash.sha256 !== manifestReceiptEntry.sha256) {
+          pushError(
+            `Bundled "${NORMALIZED_RECEIPT_FILENAME}" changed on disk between SHA256SUMS verification and receipt verification.`,
+          );
+        }
+      }
+    }
+  }
+
+  const resolvedArchiveSha256 =
+    receiptVerification.archiveVerify !== null && receiptVerification.archiveVerify.ok
+      ? receiptVerification.archiveVerify.archiveSha256
+      : receiptVerification.archiveSha256;
+  const resolvedAggregateSha256 =
+    receiptVerification.archiveVerify !== null && receiptVerification.archiveVerify.ok
+      ? receiptVerification.archiveVerify.aggregateSha256
+      : receiptVerification.aggregateSha256;
+  const verifiedScreenshotCount = receiptVerification.screenshots.checked
+    ? receiptVerification.screenshots.files.filter((f) => f.ok).length
+    : 0;
+
+  return {
     ok: errors.length === 0,
     bundleDir: canonicalBundleDir,
-    manifestPath: manifestRead.canonicalPath,
-    entries,
-    verifiedFileCount,
+    receiptPath: expectedReceiptPath,
+    manifestPath: manifestVerification.manifestPath,
+    releaseNotesPath: expectedReleaseNotesPath,
+    packageName: receiptVerification.packageName,
+    packageVersion: receiptVerification.packageVersion,
+    receiptMode: receiptVerification.receiptMode,
+    archiveSha256: resolvedArchiveSha256,
+    aggregateSha256: resolvedAggregateSha256,
+    sha256SumsSha256: manifestWithDigest.manifestSha256,
+    verifiedFileCount: manifestVerification.verifiedFileCount,
+    screenshotCount: verifiedScreenshotCount,
+    manifestVerification,
+    receiptVerification,
+    durationMs: roundMs(performance.now() - start),
     errors,
   };
 }
@@ -1932,8 +2445,9 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     assertValidWindowsPath(options.screenshotsDir, options.screenshotsDir, '--screenshots-dir');
   }
 
-  const resolvedOutDir = path.resolve(options.outDir);
-  const canonicalOutDir = assertSafeOutDir(options.outDir, resolvedRepoRoot);
+  const resolvedOutDir = path.resolve(resolvedRepoRoot, options.outDir);
+  assertValidWindowsPath(resolvedOutDir, options.outDir, '--out-dir');
+  const canonicalOutDir = assertSafeOutDir(resolvedOutDir, resolvedRepoRoot);
 
   // Ensure neither --out-dir nor its existing ancestors traverse a forbidden symlink/junction.
   const existingOutAncestor = findClosestExistingAncestor(resolvedOutDir);
@@ -1955,7 +2469,8 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   }
 
   const outCandidates = [resolvedOutDir, canonicalOutDir];
-  const resolvedReceiptInput = path.resolve(options.receiptPath);
+  const resolvedReceiptInput = path.resolve(resolvedRepoRoot, options.receiptPath);
+  assertValidWindowsPath(resolvedReceiptInput, options.receiptPath, 'receipt path');
   assertNoOverlapWithOutDir(
     outCandidates,
     [resolvedReceiptInput, safeRealpath(resolvedReceiptInput)],
@@ -1964,8 +2479,10 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     resolvedReceiptInput,
   );
 
+  let resolvedSrcBundle: string | null = null;
   if (options.sourceBundleDir !== undefined && options.sourceBundleDir !== null) {
-    const resolvedSrcBundle = path.resolve(options.sourceBundleDir);
+    resolvedSrcBundle = path.resolve(resolvedRepoRoot, options.sourceBundleDir);
+    assertValidWindowsPath(resolvedSrcBundle, options.sourceBundleDir, '--source-bundle-dir');
     assertNoOverlapWithOutDir(
       outCandidates,
       [resolvedSrcBundle, safeRealpath(resolvedSrcBundle)],
@@ -1975,8 +2492,10 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     );
   }
 
+  let resolvedShots: string | null = null;
   if (options.screenshotsDir !== undefined && options.screenshotsDir !== null) {
-    const resolvedShots = path.resolve(options.screenshotsDir);
+    resolvedShots = path.resolve(resolvedRepoRoot, options.screenshotsDir);
+    assertValidWindowsPath(resolvedShots, options.screenshotsDir, '--screenshots-dir');
     assertNoOverlapWithOutDir(
       outCandidates,
       [resolvedShots, safeRealpath(resolvedShots)],
@@ -1988,9 +2507,9 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
 
   // Step 2: Fail-closed source verification BEFORE creating or touching --out-dir.
   const sourceVerification = verifyReleaseReceipt({
-    receiptPath: options.receiptPath,
-    bundleDir: options.sourceBundleDir ?? null,
-    screenshotsDir: options.screenshotsDir ?? null,
+    receiptPath: resolvedReceiptInput,
+    bundleDir: resolvedSrcBundle,
+    screenshotsDir: resolvedShots,
     requireFull,
     requireSmoke,
     requireScreenshots,
@@ -2573,24 +3092,152 @@ export function formatBundleUsage(): string {
     'Usage:',
     '  node --import ./tools/balance/ts-loader.mjs tools/release/bundle.ts <receipt.json> --out-dir <dir> [options]',
     '  node --import ./tools/balance/ts-loader.mjs tools/release/bundle.ts --receipt <receipt.json> --out-dir <dir> [options]',
+    '  node --import ./tools/balance/ts-loader.mjs tools/release/bundle.ts --verify <bundle-dir> [options]',
     '',
     'Portable Release Handoff Bundle CLI:',
-    '  Verifies a release:cut receipt and atomically stages a self-contained handoff directory',
-    '  containing the archive, .sha256 sidecar, receipt.json, optional screens/*.png,',
+    '  Bundle mode verifies a release:cut receipt and atomically stages a self-contained handoff',
+    '  directory containing the archive, .sha256 sidecar, receipt.json, optional screens/*.png,',
     '  deterministic RELEASE_NOTES.md, and GNU sha256sum-compatible SHA256SUMS.',
+    '  Verify mode (--verify) runs a fail-closed read-only audit of a handoff bundle directory',
+    '  (SHA256SUMS manifest + offline receipt/archive/provenance/PNG verification + inventory parity).',
     '',
-    'Options:',
+    'Bundle Options:',
     '  --receipt <file.json>        Explicit release:cut receipt JSON path (mutually exclusive with positional)',
-    '  --out-dir <dir>              Destination bundle directory (required; staged atomically)',
+    '  --out-dir <dir>              Destination bundle directory (required in bundle mode; staged atomically)',
     '  --source-bundle-dir <dir>    Resolve source archive/.sha256/screens from a relocated bundle directory',
     '  --screenshots-dir <dir>      Override source directory containing the 3 canonical smoke PNGs',
+    '  --force                      Atomically replace an existing non-symlink --out-dir',
+    '',
+    'Verify Options:',
+    '  --verify <bundle-dir>        Verify an existing handoff bundle directory (mutually exclusive with bundle options)',
+    '',
+    'Policy & Output Options:',
     '  --require-full               Fail unless receipt.mode === "full"',
     '  --require-smoke              Fail unless the receipt smoke stage passed',
     '  --require-screenshots        Fail unless receipt includes passed 3 canonical PNGs (explore, battle, final)',
-    '  --force                      Atomically replace an existing non-symlink --out-dir',
-    '  --json                       Emit machine-readable ReleaseBundleReport JSON to stdout',
+    '  --json                       Emit machine-readable JSON report to stdout',
     '  -h, --help                   Show this help message',
   ].join('\n');
+}
+
+export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport): string {
+  const lines: string[] = [];
+  lines.push(
+    `Nightcodex Release Bundle Verify — ${report.ok ? 'PASS' : 'FAIL'} (${report.durationMs.toFixed(2)} ms)`,
+  );
+  lines.push(`Bundle Dir : ${report.bundleDir}`);
+  lines.push(`Receipt    : ${report.receiptPath}`);
+  const manifestSummary =
+    report.manifestVerification !== null
+      ? `${report.verifiedFileCount}/${report.manifestVerification.entries.length} files verified`
+      : 'not checked';
+  lines.push(`Manifest   : ${report.manifestPath} (${manifestSummary})`);
+  lines.push(`Notes      : ${report.releaseNotesPath}`);
+  if (report.packageName !== null && report.packageVersion !== null) {
+    const smokeLabel =
+      report.receiptVerification !== null && report.receiptVerification.smokeIncluded
+        ? 'PASS'
+        : 'NONE';
+    lines.push(
+      `Package    : ${report.packageName}@${report.packageVersion} (mode=${report.receiptMode ?? 'unknown'}, smoke=${smokeLabel})`,
+    );
+  }
+  if (report.archiveSha256 !== null) {
+    lines.push(`ArchiveSHA : ${report.archiveSha256}`);
+  }
+  if (report.aggregateSha256 !== null) {
+    lines.push(`BuildSHA   : ${report.aggregateSha256}`);
+  }
+  if (report.sha256SumsSha256 !== null) {
+    lines.push(`SHA256SUMS : ${report.sha256SumsSha256}`);
+  }
+  if (report.screenshotCount > 0) {
+    lines.push(`Screens    : ${report.screenshotCount}/3 canonical PNGs verified`);
+  }
+
+  const rows: Array<{
+    readonly id: string;
+    readonly tag: 'PASS' | 'FAIL' | 'SKIP';
+    readonly summary: string;
+  }> = [];
+
+  if (report.manifestVerification !== null) {
+    rows.push({
+      id: 'manifest',
+      tag: report.manifestVerification.ok ? 'PASS' : 'FAIL',
+      summary: report.manifestVerification.ok
+        ? `PASS (${report.verifiedFileCount} file(s) verified)`
+        : `FAIL (${report.manifestVerification.errors.length} error(s))`,
+    });
+  }
+  if (report.receiptVerification !== null) {
+    for (const check of report.receiptVerification.checks) {
+      rows.push({
+        id: check.id,
+        tag: check.status === 'passed' ? 'PASS' : check.status === 'failed' ? 'FAIL' : 'SKIP',
+        summary: check.summary,
+      });
+    }
+  }
+  if (report.manifestVerification !== null && report.receiptVerification !== null) {
+    const subErrors = new Set<string>([
+      ...report.manifestVerification.errors,
+      ...report.receiptVerification.errors,
+    ]);
+    const crossCheckErrors = report.errors.filter((e) => !subErrors.has(e));
+    if (crossCheckErrors.length > 0) {
+      rows.push({
+        id: 'inventory',
+        tag: 'FAIL',
+        summary: `FAIL (${crossCheckErrors.length} cross-check error(s))`,
+      });
+    } else if (report.manifestVerification.entries.length === 0) {
+      rows.push({
+        id: 'inventory',
+        tag: 'SKIP',
+        summary: 'SKIPPED (SHA256SUMS manifest unavailable)',
+      });
+    } else if (
+      report.receiptVerification.archivePath === null ||
+      report.receiptVerification.sha256FilePath === null
+    ) {
+      rows.push({
+        id: 'inventory',
+        tag: 'SKIP',
+        summary: 'SKIPPED (receipt archive metadata unavailable)',
+      });
+    } else {
+      rows.push({
+        id: 'inventory',
+        tag: 'PASS',
+        summary: `PASS (${report.manifestVerification.entries.length} manifest entry(s) match receipt)`,
+      });
+    }
+  }
+
+  if (rows.length > 0) {
+    lines.push('');
+    let maxIdLen = 14;
+    for (const row of rows) {
+      if (row.id.length > maxIdLen) {
+        maxIdLen = row.id.length;
+      }
+    }
+    const idWidth = maxIdLen + 2;
+    for (const row of rows) {
+      lines.push(`  [${row.tag}] ${row.id.padEnd(idWidth)} ${row.summary}`);
+    }
+  }
+
+  if (report.errors.length > 0) {
+    lines.push('');
+    lines.push(`Errors (${report.errors.length}):`);
+    for (const err of report.errors) {
+      lines.push(`  - ${err}`);
+    }
+  }
+
+  return lines.join('\n');
 }
 
 export function formatBundleHumanReport(report: ReleaseBundleReport): string {
@@ -2654,6 +3301,29 @@ function runCli(): void {
     const options = parseBundleCliArgs(rawArgs, process.cwd());
     if (options.help) {
       process.stdout.write(`${formatBundleUsage()}\n`);
+      return;
+    }
+
+    if (options.mode === 'verify') {
+      if (options.verifyBundleDir === null) {
+        throw new Error('Option --verify requires a non-empty valid path.');
+      }
+      const report = verifyReleaseBundle({
+        bundleDir: options.verifyBundleDir,
+        requireFull: options.requireFull,
+        requireSmoke: options.requireSmoke,
+        requireScreenshots: options.requireScreenshots,
+      });
+
+      if (options.json) {
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+      } else {
+        process.stdout.write(`${formatBundleVerifyHumanReport(report)}\n`);
+      }
+
+      if (!report.ok) {
+        process.exitCode = 1;
+      }
       return;
     }
 

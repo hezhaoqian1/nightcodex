@@ -166,15 +166,17 @@ npm run bundle:release -- .vite/release/receipt.json --out-dir .vite/release/han
 # 2. 正式发版严格门禁模式（要求 full 模式、smoke 通过且 3 帧 PNG 齐全；--out-dir 须位于仓库内非受保护路径或 os.tmpdir() 内，已有目录时可用 --force 原子替换）
 npm run bundle:release -- --receipt .vite/release/receipt.json --out-dir .vite/release/handoff-v0.1.0 --require-full --require-smoke --require-screenshots --force --json
 
-# 3. 接收端离线复核（可直接校验 .vite/release/handoff-v0.1.0，或将该目录整体拷贝至目标机 /srv/handoff/v0.1.0 后执行）
+# 3. 接收端离线复核（推荐跨平台单命令 --verify，可直接校验 .vite/release/handoff-v0.1.0 或拷贝至 /srv/handoff/v0.1.0 后执行；Linux/macOS 目录内亦可运行 GNU sha256sum）
+npm run bundle:release -- --verify /srv/handoff/v0.1.0 --require-full --require-smoke --require-screenshots
 (cd /srv/handoff/v0.1.0 && sha256sum -c SHA256SUMS)
 npm run verify:receipt -- /srv/handoff/v0.1.0/receipt.json --bundle-dir /srv/handoff/v0.1.0 --require-full --require-smoke --require-screenshots
 ```
 
 交接目录保障：
-1. 输入预检与源/目标重叠防护：`--out-dir` 须通过 `assertSafeOutDir`（严格位于仓库内非受保护路径或 `os.tmpdir()` 内）；全量调用 `verifyReleaseReceipt` 校验源交付物并拒绝输出目录与来源文件/目录重叠或位于仓库受保护路径；
+1. 输入预检与源/目标重叠防护：组装模式 `--out-dir` 须通过 `assertSafeOutDir`（严格位于仓库内非受保护路径或 `os.tmpdir()` 内）；全量调用 `verifyReleaseReceipt` 校验源交付物并拒绝输出目录与来源文件/目录重叠或位于仓库受保护路径；
 2. 确定性产物清单：`RELEASE_NOTES.md`（仅基于回执与归档实测数据，无非确定性时钟字段）与 `SHA256SUMS`（LF-only、双空格 GNU `sha256sum` 格式、严格 ASCII 排序），相同输入重复执行产出 100% 字节一致目录；
-3. 提交前双路自验真与原子回滚：在同父目录暂存区内同步通过 `verifyReleaseReceipt --bundle-dir` 与流式 `verifySha256SumsManifest` 后再原子 `rename` 到目标目录；`--force` 覆盖期间若提交失败将自动回滚原目录（回滚异常时保留备份路径并报错）。
+3. 提交前双路自验真与原子回滚：在同父目录暂存区内同步通过 `verifyReleaseReceipt --bundle-dir` 与流式 `verifySha256SumsManifest` 后再原子 `rename` 到目标目录；`--force` 覆盖期间若提交失败将自动回滚原目录（回滚异常时保留备份路径并报错）；
+4. 跨平台单命令只读验真（`--verify <bundle-dir>`）：无需 GNU `sha256sum` 即可在 Windows/macOS/Linux 单命令校验任意迁移目录的 `SHA256SUMS`、`RELEASE_NOTES.md`、`receipt.json`、`.tar.gz`/`.sha256`、可选 3 帧 PNG 与精确文件/空目录清单一致性。
 
 ### 第 5 步：静态托管部署与缓存策略
 
