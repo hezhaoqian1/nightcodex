@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { TILE_METRICS, VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
-import { PALETTE, hexToRgb } from '../src/render/palette';
+import { PALETTE, hexToRgb, withAlpha } from '../src/render/palette';
 import {
   SEAL_COURT_VERDIGRIS_PATINA,
   disposeTileCaches,
@@ -1803,15 +1803,15 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     const maxAmbientEmber = findContinuousPeak((t) => measureAlphasAt(ambientOnly, t).emberA);
 
     // Calibrated decoupled visual hierarchy: focal (landmark & patrol-lantern neighbor) > player > ambient
-    expect(maxFocalRune).toBeCloseTo(0.118, 5);
+    expect(maxFocalRune).toBeCloseTo(0.9, 5);
     expect(maxLanternNeighborRune).toBeCloseTo(maxFocalRune, 5);
     expect(maxFocalEmber).toBeCloseTo(0.0365, 5);
     expect(maxLanternNeighborEmber).toBeCloseTo(maxFocalEmber, 5);
-    expect(maxPlayerRune).toBeCloseTo(0.1, 5);
+    expect(maxPlayerRune).toBeCloseTo(0.8, 5);
     expect(maxPlayerRune).toBeLessThan(maxFocalRune);
     expect(maxPlayerEmber).toBeCloseTo(0.0295, 5);
     expect(maxPlayerEmber).toBeLessThan(maxFocalEmber);
-    expect(maxAmbientRune).toBeCloseTo(0.088, 5);
+    expect(maxAmbientRune).toBeCloseTo(0.7, 5);
     expect(maxAmbientRune).toBeLessThan(maxPlayerRune);
     expect(maxAmbientEmber).toBeCloseTo(0.022, 5);
     expect(maxAmbientEmber).toBeLessThan(maxPlayerEmber);
@@ -2540,15 +2540,16 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       const ts = 48;
 
       // (i) Non-landmark cell at player tile (2, 2) positioned AFTER an earlier (2, 2) entry with 7 non-glowing
-      //     landmarks: Loop 2 skips marker==='none', Loop 3 matches the first (2, 2) entry as emitter #8 and breaks
-      //     before clipToctouCell, Loop 4 skips because 8 emitters are saturated, so clipToctouCell is read
-      //     EXACTLY ONCE in Step 6 where it genuinely hits emitter (2, 2) -> push -> sortFlatClipCells4 ->
-      //     emitMergedFlatClipRects4! Any rogue 2nd read flips 2 -> 99 and breaks row-2 horizontal merge/dedup.
+      //     landmarks: Loop 2 caps at 6 pre-plinth slots ([WORLD-AUD-25.3]), Pass 4a (farDarkOnly) reads
+      //     clipToctouCell.x once and skips it (inside player light), Pass 4b fills landmark #7 + player
+      //     (breaking on the first (2, 2) entry before clipToctouCell), and Step 6 reads clipToctouCell.x
+      //     once where it genuinely hits emitter (2, 2) -> push -> sortFlatClipCells4 -> emitMergedFlatClipRects4
+      //     = 2 total reads (strictly 1 per visiting pass). Any rogue extra read flips 2 -> 99 and breaks row-2 merge!
       let readsClipOnly = 0;
       const clipToctouCell: DungeonRenderCell = {
         get x() {
           readsClipOnly += 1;
-          return readsClipOnly === 1 ? 2 : 99;
+          return readsClipOnly <= 2 ? 2 : 99;
         },
         y: 2,
         walkable: true,
@@ -2581,19 +2582,20 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         640,
         480,
       );
-      expect(readsClipOnly).toBe(1);
+      expect(readsClipOnly).toBe(2);
       expect(recClipToctou.getSaveDepth()).toBe(0);
       expect(recClipToctou.clips).toHaveLength(1);
       const row2Rects = (recClipToctou.clips[0]?.rects ?? []).filter((r) => r.y === 96);
       expect(row2Rects).toEqual([{ x: 48, y: 96, w: 144, h: 48 }]);
 
-      // (ii) Sole non-landmark player tile at (2, 2) with 7 other landmarks -> read strictly once in Loop 3
-      //      (emitter #8) and once in Step 6 (clip) = 2 total reads; bridges (1, 2)-(2, 2)-(3, 2) into w=144.
+      // (ii) Sole non-landmark player tile at (2, 2) with 7 other landmarks -> read strictly once in Pass 4a
+      //      (farDarkOnly), once in Pass 4b Loop 3 (emitter #8), and once in Step 6 (clip) = 3 total reads;
+      //      bridges (1, 2)-(2, 2)-(3, 2) into w=144.
       let readsSolePlayer = 0;
       const solePlayerToctouCell: DungeonRenderCell = {
         get x() {
           readsSolePlayer += 1;
-          return readsSolePlayer <= 2 ? 2 : Number.NaN;
+          return readsSolePlayer <= 3 ? 2 : Number.NaN;
         },
         y: 2,
         walkable: true,
@@ -2624,7 +2626,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         640,
         480,
       );
-      expect(readsSolePlayer).toBe(2);
+      expect(readsSolePlayer).toBe(3);
       expect(recSolePlayer.getSaveDepth()).toBe(0);
       expect(recSolePlayer.clips).toHaveLength(1);
       expect((recSolePlayer.clips[0]?.rects ?? []).filter((r) => r.y === 96)).toEqual([
@@ -2958,8 +2960,8 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     const washRgb = hexToRgb(p3.floorWash);
     const warmLanternRgb: Rgb = { r: 70, g: 50, b: 28 };
     const patinaRgb = hexToRgb(SEAL_COURT_VERDIGRIS_PATINA);
-    const washBlended = blendRgb(patinaRgb, washRgb, 0.118);
-    const warmBlended = blendRgb(patinaRgb, warmLanternRgb, 0.118);
+    const washBlended = blendRgb(patinaRgb, washRgb, 0.9);
+    const warmBlended = blendRgb(patinaRgb, warmLanternRgb, 0.9);
     const washTealDelta =
       ((washBlended.g - washRgb.g) + (washBlended.b - washRgb.b)) * 0.5 -
       (washBlended.r - washRgb.r);
@@ -2978,7 +2980,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     expect(warmTealDelta, 'lanternWarm cool-teal delta > +21 (vs old +9.0)').toBeGreaterThan(21);
 
     // 7d. [Red Team R2 hardening] (1) Even-parity patrol-lantern cardinal flank (7,1) in compactTwoLanternCells
-    //     must receive FOCAL peak alpha (0.118) via Pass 4c patrol backfill rather than AMBIENT (0.088);
+    //     must receive FOCAL peak alpha (0.90) via Pass 4c patrol backfill rather than AMBIENT (0.70);
     //     (2) Pass 4a (farDarkOnly) snapshots cell.marker once per cell so a stateful 'altar'->'none' getter
     //     cannot leak into AMBIENT tier under active patrolLanterns.
     const compactRunes = compactRec.strokes.filter(isSealCourtRuneStroke);
@@ -2990,8 +2992,8 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     });
     expect(northFlank71, 'even-parity patrol flank (7,1) must be emitted').toBeDefined();
     if (northFlank71 !== undefined) {
-      // At timeSec = 1.15, check that (7,1) alpha matches FOCAL (0.118) vs AMBIENT (0.088):
-      // compare against exact breath envelope using ratio > 0.118 / 0.088 midpoint (1.15x).
+      // At timeSec = 1.15, check that (7,1) alpha matches FOCAL (0.90) vs AMBIENT (0.70):
+      // compare against exact breath envelope using ratio > 1.25x (0.90 / 0.70 = 1.286x).
       // Run identical single-cell FOCAL altar vs AMBIENT plinth at (7,1) for exact alpha equality!
       const refFocalRec = createRecordingCtx();
       drawSealCourtAmbientOverlay(
@@ -3026,7 +3028,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       expect(refFocalAlpha).toBeGreaterThan(refAmbientAlpha * 1.25);
       expect(
         northFlank71.alpha,
-        'even-parity patrol flank (7,1) must match FOCAL alpha (0.118), never downgraded to AMBIENT (0.088)',
+        'even-parity patrol flank (7,1) must match FOCAL alpha (0.90), never downgraded to AMBIENT (0.70)',
       ).toBeCloseTo(refFocalAlpha, 6);
     }
 
@@ -3420,10 +3422,10 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       ).toBe(true);
     }
 
-    // 8c. [WORLD-AUD-23.1] Exact Pass 3 0.72x patrol light radius parity:
-    //     With lightRadius=3, effective light reach is 3 * 0.72 = 2.16 tiles:
-    //     - Tile at d = 2.0 (<= 2.16) is excluded by Pass 4a (farDarkOnly = true).
-    //     - Tile at 2.16 < d <= 3.0 (e.g. d = hypot(2, 1) = 2.236 or d = 3.0) IS eligible in Pass 4a!
+    // 8c. [WORLD-AUD-23.1 / WORLD-AUD-25.2] Exact Pass 3 0.72x patrol light radius + tile-AABB parity:
+    //     With lightRadius=3, effective light reach is 3 * 0.72 = 2.16 tiles (measured to nearest tile-AABB point):
+    //     - Tile with aabbDist <= 2.16 (e.g. (±2, 0) at 1.50 or (±2, ±2) corner at 2.121) is excluded by Pass 4a.
+    //     - Tile with 2.16 < aabbDist <= 3.0 (e.g. (±3, ±1) at hypot(2.5, 0.5) = 2.550) IS eligible in Pass 4a!
     let innerLitPlinth: { readonly gx: number; readonly gy: number } | null = null;
     let ringBandPlinth: { readonly gx: number; readonly gy: number } | null = null;
     let farBackupPlinthA: { readonly gx: number; readonly gy: number } | null = null;
@@ -3434,7 +3436,9 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       for (let gx = 1; gx <= 15; gx += 1) {
         if (Math.abs(gx - lx) + Math.abs(gy - ly) <= 1) continue; // skip lantern center & cardinal flanks
         if (!probeIs3fPlinthAnchor(gx, gy)) continue;
-        const d = Math.hypot(gx - lx, gy - ly);
+        const adx = Math.max(0, Math.abs(gx - lx) - 0.5);
+        const ady = Math.max(0, Math.abs(gy - ly) - 0.5);
+        const d = Math.hypot(adx, ady);
         if (d <= 2.16 && innerLitPlinth === null) {
           innerLitPlinth = { gx, gy };
         } else if (d > 2.16 && d <= 3.0 && ringBandPlinth === null) {
@@ -3539,5 +3543,760 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     const postCleanRec = createRecordingCtx();
     drawSealCourtAmbientOverlay(postCleanRec.ctx, [makeCell(3, 1)], 0, 0, tileSize, theme3, 1.15);
     expect(postCleanRec.strokes.filter(isSealCourtRuneStroke)).toHaveLength(1);
+  });
+
+  it('9. [WORLD-VIS-3F-DEEP-VERDIGRIS / QA-Vis-3FSealAmbientTooDim] upgrades 3F Pass A to high-alpha deep oxidized verdigris that survives Pass 3 warm player light across all tiers, strengthens dark corridors (G-R >= +24, maxD >= 20), and strictly lowers 6-surface 3-layer luminance while raising 19-token WCAG AA + Machado P/D/T contrast', () => {
+    const theme3 = FLOOR_THEMES[3];
+    const p3 = theme3.palette;
+    const floorBaseRgb = hexToRgb(p3.floorBase);
+    const floorWashRgb = hexToRgb(p3.floorWash);
+    const wallShadowInkRgb = hexToRgb(p3.wallShadowInk);
+    const wallTrimSubtleRgb = hexToRgb(p3.wallTrimSubtle);
+    const wallCapLum = rgbLuminance(hexToRgb(p3.wallCap));
+    const accentMidRgb = hexToRgb(p3.accentMid);
+    const emberRgb = hexToRgb(p3.accentBright);
+    const patinaRgb = hexToRgb(SEAL_COURT_VERDIGRIS_PATINA);
+    const legacyPatinaRgb = hexToRgb('#0086A8');
+
+    const addLightRgb = (bg: Rgb, light: Rgb, alpha: number): Rgb => ({
+      r: Math.min(255, bg.r + light.r * alpha),
+      g: Math.min(255, bg.g + light.g * alpha),
+      b: Math.min(255, bg.b + light.b * alpha),
+    });
+
+    const rgbHueDeg = (rgb: Rgb): number => {
+      const mx = Math.max(rgb.r, rgb.g, rgb.b);
+      const mn = Math.min(rgb.r, rgb.g, rgb.b);
+      const d = mx - mn;
+      if (d <= 1e-9) return 0;
+      let h = 0;
+      if (mx === rgb.r) {
+        h = ((rgb.g - rgb.b) / d) % 6;
+      } else if (mx === rgb.g) {
+        h = (rgb.b - rgb.r) / d + 2;
+      } else {
+        h = (rgb.r - rgb.g) / d + 4;
+      }
+      h *= 60;
+      return h < 0 ? h + 360 : h;
+    };
+
+    const maxChannelDelta = (a: Rgb, b: Rgb): number =>
+      Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b));
+
+    const findContinuousExtremum = (
+      sampleFn: (t: number) => number,
+      mode: 'max' | 'min',
+      periodSec = 4.8,
+    ): number => {
+      const coarseSteps = 96;
+      const dt = periodSec / coarseSteps;
+      let bestT = 0;
+      let bestVal = mode === 'max' ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+      const better = (a: number, b: number): boolean => (mode === 'max' ? a > b : a < b);
+      for (let i = 0; i < coarseSteps; i += 1) {
+        const t = i * dt;
+        const v = sampleFn(t);
+        if (better(v, bestVal)) {
+          bestVal = v;
+          bestT = t;
+        }
+      }
+      const phi = (Math.sqrt(5) - 1) * 0.5;
+      let lo = bestT - dt * 1.2;
+      let hi = bestT + dt * 1.2;
+      let x1 = hi - phi * (hi - lo);
+      let x2 = lo + phi * (hi - lo);
+      let f1 = sampleFn(x1);
+      let f2 = sampleFn(x2);
+      for (let iter = 0; iter < 28; iter += 1) {
+        if (better(f2, f1)) {
+          lo = x1;
+          x1 = x2;
+          f1 = f2;
+          x2 = lo + phi * (hi - lo);
+          f2 = sampleFn(x2);
+        } else {
+          hi = x2;
+          x2 = x1;
+          f2 = f1;
+          x1 = hi - phi * (hi - lo);
+          f1 = sampleFn(x1);
+        }
+      }
+      const midVal = sampleFn((lo + hi) * 0.5);
+      let out = bestVal;
+      if (better(f1, out)) out = f1;
+      if (better(f2, out)) out = f2;
+      if (better(midVal, out)) out = midVal;
+      return out;
+    };
+
+    const focalOnly: readonly DungeonRenderCell[] = [makeCell(4, 1, { marker: 'altar' })];
+    const playerOnly: readonly DungeonRenderCell[] = [makeCell(4, 1, { marker: 'none' })];
+    const ambientOnly: readonly DungeonRenderCell[] = [makeCell(3, 1, { marker: 'none' })];
+
+    const measureAlphasAt = (
+      cellsArg: readonly DungeonRenderCell[],
+      t: number,
+      px?: number,
+      py?: number,
+    ) => {
+      const rec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(rec.ctx, cellsArg, 0, 0, 48, theme3, t, px, py, 640, 480);
+      let runeA = 0;
+      let emberA = 0;
+      for (const s of rec.strokes) {
+        if (s.alpha > runeA) runeA = s.alpha;
+      }
+      for (const f of rec.fills) {
+        if (f.alpha > emberA) emberA = f.alpha;
+      }
+      return { runeA, emberA };
+    };
+
+    const maxFocalRune = findContinuousExtremum((t) => measureAlphasAt(focalOnly, t).runeA, 'max');
+    const minFocalRune = findContinuousExtremum((t) => measureAlphasAt(focalOnly, t).runeA, 'min');
+    const maxPlayerRune = findContinuousExtremum(
+      (t) => measureAlphasAt(playerOnly, t, 4, 1).runeA,
+      'max',
+    );
+    const minPlayerRune = findContinuousExtremum(
+      (t) => measureAlphasAt(playerOnly, t, 4, 1).runeA,
+      'min',
+    );
+    const maxAmbientRune = findContinuousExtremum(
+      (t) => measureAlphasAt(ambientOnly, t).runeA,
+      'max',
+    );
+    const minAmbientRune = findContinuousExtremum(
+      (t) => measureAlphasAt(ambientOnly, t).runeA,
+      'min',
+    );
+
+    const maxFocalEmber = findContinuousExtremum((t) => measureAlphasAt(focalOnly, t).emberA, 'max');
+    const maxPlayerEmber = findContinuousExtremum(
+      (t) => measureAlphasAt(playerOnly, t, 4, 1).emberA,
+      'max',
+    );
+    const maxAmbientEmber = findContinuousExtremum(
+      (t) => measureAlphasAt(ambientOnly, t).emberA,
+      'max',
+    );
+
+    // 9a. Prove legacy #0086A8 @ 0.118/0.100/0.088 washes back to warm brown (G - R < 0) under Pass 3
+    //     warm player light (0.14 & 0.18), whereas live deep oxidized verdigris survives cleanly across
+    //     focal, player, AND ambient tiers AND boosts dark-corridor floorBase presence to G - R >= +24!
+    const pass3CoreRgb = hexToRgb(PALETTE.amberBright);
+    const pass3MidRgb = hexToRgb(PALETTE.amberPrimary);
+    const warmWashRgb = hexToRgb('#F0B45A');
+
+    for (const [tierLabel, legacyAlpha] of [
+      ['focal', 0.118],
+      ['player', 0.1],
+      ['ambient', 0.088],
+    ] as const) {
+      const legacyWash = blendRgb(legacyPatinaRgb, floorWashRgb, legacyAlpha);
+      for (const lightAlpha of [0.14, 0.18] as const) {
+        const legacyAddCore = addLightRgb(legacyWash, pass3CoreRgb, lightAlpha);
+        const legacyAddMid = addLightRgb(legacyWash, pass3MidRgb, lightAlpha);
+        const legacyOverWash = blendRgb(warmWashRgb, legacyWash, lightAlpha);
+        expect(
+          legacyAddCore.g - legacyAddCore.r,
+          `legacy #0086A8 ${tierLabel} lit@${lightAlpha} (Pass 3 core) washes warm (G-R < 0)`,
+        ).toBeLessThan(0);
+        expect(
+          legacyAddMid.g - legacyAddMid.r,
+          `legacy #0086A8 ${tierLabel} lit@${lightAlpha} (Pass 3 mid) washes warm (G-R < 0)`,
+        ).toBeLessThan(0);
+        expect(
+          legacyOverWash.g - legacyOverWash.r,
+          `legacy #0086A8 ${tierLabel} lit@${lightAlpha} (#F0B45A wash) washes warm (G-R < 0)`,
+        ).toBeLessThan(0);
+      }
+    }
+
+    const tiers = [
+      ['focal', maxFocalRune, minFocalRune, 0.118],
+      ['player', maxPlayerRune, minPlayerRune, 0.1],
+      ['ambient', maxAmbientRune, minAmbientRune, 0.088],
+    ] as const;
+
+    for (const [tierLabel, peakA, troughA, legacyAlpha] of tiers) {
+      const washBlended = blendRgb(patinaRgb, floorWashRgb, peakA);
+      const darkBlended = blendRgb(patinaRgb, floorBaseRgb, peakA);
+      const darkTrough = blendRgb(patinaRgb, floorBaseRgb, troughA);
+      const legacyDark = blendRgb(legacyPatinaRgb, floorBaseRgb, legacyAlpha);
+      const legacyDarkTrough = blendRgb(legacyPatinaRgb, floorBaseRgb, legacyAlpha * 0.56);
+
+      // Lit spawn room survival under real Pass 3 additive warm player light (both core & mid gradient stops)
+      for (const [lightLabel, lightRgb] of [
+        ['Pass3 amberBright(lighter)', pass3CoreRgb],
+        ['Pass3 amberPrimary(lighter)', pass3MidRgb],
+      ] as const) {
+        const lit14 = addLightRgb(washBlended, lightRgb, 0.14);
+        const lit18 = addLightRgb(washBlended, lightRgb, 0.18);
+        const h14 = rgbHueDeg(lit14);
+        const h18 = rgbHueDeg(lit18);
+        expect(
+          lit14.g - lit14.r,
+          `${tierLabel} ${lightLabel} lit14: G-R >= +11`,
+        ).toBeGreaterThanOrEqual(11);
+        expect(
+          lit18.g - lit18.r,
+          `${tierLabel} ${lightLabel} lit18: G-R >= +8`,
+        ).toBeGreaterThanOrEqual(8);
+        expect(h14, `${tierLabel} ${lightLabel} lit14 hue >= 120`).toBeGreaterThanOrEqual(120);
+        expect(h14, `${tierLabel} ${lightLabel} lit14 hue <= 195`).toBeLessThanOrEqual(195);
+        expect(h18, `${tierLabel} ${lightLabel} lit18 hue >= 120`).toBeGreaterThanOrEqual(120);
+        expect(h18, `${tierLabel} ${lightLabel} lit18 hue <= 195`).toBeLessThanOrEqual(195);
+      }
+
+      // Lit spawn room survival under source-over warm amber lantern wash (#F0B45A @ 0.14 & 0.18)
+      const over14 = blendRgb(warmWashRgb, washBlended, 0.14);
+      const over18 = blendRgb(warmWashRgb, washBlended, 0.18);
+      expect(over14.g - over14.r, `${tierLabel} #F0B45A lit14: G-R >= +11`).toBeGreaterThanOrEqual(
+        11,
+      );
+      expect(over18.g - over18.r, `${tierLabel} #F0B45A lit18: G-R >= +8`).toBeGreaterThanOrEqual(
+        8,
+      );
+      const overH14 = rgbHueDeg(over14);
+      expect(overH14, `${tierLabel} #F0B45A lit14 hue >= 120`).toBeGreaterThanOrEqual(120);
+      expect(overH14, `${tierLabel} #F0B45A lit14 hue <= 195`).toBeLessThanOrEqual(195);
+
+      // Dark corridor (floorBase #180F08): G - R >= +24, hue in [120, 195], temporal maxD >= 20
+      const darkHue = rgbHueDeg(darkBlended);
+      expect(
+        darkBlended.g - darkBlended.r,
+        `${tierLabel} dark floorBase: G-R >= +24`,
+      ).toBeGreaterThanOrEqual(24);
+      expect(darkHue, `${tierLabel} dark floorBase hue >= 120`).toBeGreaterThanOrEqual(120);
+      expect(darkHue, `${tierLabel} dark floorBase hue <= 195`).toBeLessThanOrEqual(195);
+
+      const peakVsBaseMaxD = maxChannelDelta(darkBlended, floorBaseRgb);
+      const peakVsTroughMaxD = maxChannelDelta(darkBlended, darkTrough);
+      const legacyPeakVsTroughMaxD = maxChannelDelta(legacyDark, legacyDarkTrough);
+      expect(
+        peakVsBaseMaxD,
+        `${tierLabel} floorBase expanding-contour temporal maxD >= 20`,
+      ).toBeGreaterThanOrEqual(20);
+      expect(
+        peakVsTroughMaxD,
+        `${tierLabel} floorBase stationary peak-vs-trough maxD beats legacy`,
+      ).toBeGreaterThan(legacyPeakVsTroughMaxD * 1.5);
+
+      // Breath curve (0.56 + 0.44 * breath) stays intact across all 3 tiers
+      expect(troughA / peakA, `${tierLabel} breath trough/peak ratio === 0.56`).toBeCloseTo(
+        0.56,
+        3,
+      );
+    }
+
+    // 9b. Strict 3-layer photometry over ALL 6 3F surfaces (floorBase, floorWash, plinthWell,
+    //     plinthClasp, plinthBevel, plinthCoreInner) x ALL captured 3F vignette stops x ALL 19
+    //     foreground tokens x Normal + Machado P/D/T: L <= 0.024 (strictly safer than legacy
+    //     #0086A8 @ 0.118!) and CR >= 4.5:1 (strictly higher than legacy 4.516:1!).
+    disposeTileCaches();
+    const vigVpRec = createRecordingCtx();
+    drawDungeonViewport(
+      vigVpRec.ctx,
+      {
+        floor: 3,
+        width: 5,
+        height: 5,
+        playerX: 2,
+        playerY: 2,
+        cells: [makeCell(2, 2)],
+      },
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0,
+      { skipPlayerToken: true },
+    );
+    const capturedVig = vigVpRec.radialGradients.find((g) => g.r0 > 0);
+    expect(capturedVig).toBeDefined();
+    const capturedVigStops = (capturedVig?.stops ?? []).map((s) => ({
+      offset: s.offset,
+      ...parseRgba(s.color),
+    }));
+    expect(capturedVigStops).toHaveLength(4);
+
+    const plinthBevelRgb = blendRgb(wallTrimSubtleRgb, wallShadowInkRgb, 0.28);
+    const plinthClaspRgb = blendRgb(accentMidRgb, wallShadowInkRgb, 0.22);
+    const plinthCoreFaceRgb = blendRgb(floorWashRgb, wallShadowInkRgb, 0.18);
+    const plinthCoreInnerRgb = blendRgb(accentMidRgb, plinthCoreFaceRgb, 0.22);
+
+    const fgTokens: readonly (readonly [string, Rgb])[] = (
+      [
+        ['textPrimary', PALETTE.textPrimary],
+        ['textMuted', PALETTE.textMuted],
+        ['foeOchre', PALETTE.foeOchre],
+        ['allyTeal', PALETTE.allyTeal],
+        ['amberPrimary', PALETTE.amberPrimary],
+        ['dangerCoral', PALETTE.dangerCoral],
+        ['jadeBright', PALETTE.jadeBright],
+        ['textSecondary', PALETTE.textSecondary],
+        ['amberBright', PALETTE.amberBright],
+        ['weaknessViolet', PALETTE.weaknessViolet],
+        ['clanCorrode', PALETTE.clanCorrode],
+        ['clanEcho', PALETTE.clanEcho],
+        ['clanEmber', PALETTE.clanEmber],
+        ['wallRimColor', p3.wallRimColor],
+        ['elMetal', PALETTE.elMetal],
+        ['elWood', PALETTE.elWood],
+        ['elWater', PALETTE.elWater],
+        ['elFire', PALETTE.elFire],
+        ['elEarth', PALETTE.elEarth],
+      ] as const
+    ).map(([k, hex]) => [k, hexToRgb(hex)] as const);
+
+    const measureWorstSurface = (baseRgb: Rgb) => {
+      let worstL = 0;
+      let worstCR = Number.POSITIVE_INFINITY;
+      for (const stop of capturedVigStops) {
+        const composed = blendRgb(stop.rgb, baseRgb, stop.alpha);
+        const composedLum = rgbLuminance(composed);
+        if (composedLum > worstL) worstL = composedLum;
+        for (const [, fgRgb] of fgTokens) {
+          const crNormal = lumContrast(rgbLuminance(fgRgb), composedLum);
+          if (crNormal < worstCR) worstCR = crNormal;
+          for (const [, matrix] of CVD_MATRICES) {
+            const crCvd = lumContrast(cvdLuminance(fgRgb, matrix), cvdLuminance(composed, matrix));
+            if (crCvd < worstCR) worstCR = crCvd;
+          }
+        }
+      }
+      return { worstL, worstCR };
+    };
+
+    const allSixSurfaces: readonly (readonly [string, Rgb])[] = [
+      ['floorBase', floorBaseRgb],
+      ['floorWash', floorWashRgb],
+      ['plinthWell', wallShadowInkRgb],
+      ['plinthClasp', plinthClaspRgb],
+      ['plinthBevel', plinthBevelRgb],
+      ['plinthCoreInner', plinthCoreInnerRgb],
+    ];
+
+    let newPassAOnlyMaxL = 0;
+    let newPassAMaxL = 0;
+    let newPassAMinCR = Number.POSITIVE_INFINITY;
+    let legacyPassAMaxL = 0;
+    let legacyPassAMinCR = Number.POSITIVE_INFINITY;
+
+    for (const [surfaceName, bgRgb] of allSixSurfaces) {
+      const newStacks: readonly (readonly [string, Rgb, boolean])[] = [
+        ['singleRune(focal,peak)', blendRgb(patinaRgb, bgRgb, maxFocalRune), true],
+        ['singleRune(focal,trough)', blendRgb(patinaRgb, bgRgb, minFocalRune), true],
+        ['singleRune(player,peak)', blendRgb(patinaRgb, bgRgb, maxPlayerRune), true],
+        ['singleRune(player,trough)', blendRgb(patinaRgb, bgRgb, minPlayerRune), true],
+        ['singleRune(ambient,peak)', blendRgb(patinaRgb, bgRgb, maxAmbientRune), true],
+        ['singleRune(ambient,trough)', blendRgb(patinaRgb, bgRgb, minAmbientRune), true],
+        [
+          'stacked(A->B,focal,peak)',
+          blendRgb(emberRgb, blendRgb(patinaRgb, bgRgb, maxFocalRune), maxFocalEmber),
+          false,
+        ],
+        [
+          'stacked(A->B,focal,trough)',
+          blendRgb(emberRgb, blendRgb(patinaRgb, bgRgb, minFocalRune), maxFocalEmber),
+          false,
+        ],
+        [
+          'stacked(B->A,focal,peak)',
+          blendRgb(patinaRgb, blendRgb(emberRgb, bgRgb, maxFocalEmber), maxFocalRune),
+          false,
+        ],
+        [
+          'stacked(B->A,focal,trough)',
+          blendRgb(patinaRgb, blendRgb(emberRgb, bgRgb, maxFocalEmber), minFocalRune),
+          false,
+        ],
+        [
+          'stacked(A->B,player,peak)',
+          blendRgb(emberRgb, blendRgb(patinaRgb, bgRgb, maxPlayerRune), maxPlayerEmber),
+          false,
+        ],
+        [
+          'stacked(A->B,player,trough)',
+          blendRgb(emberRgb, blendRgb(patinaRgb, bgRgb, minPlayerRune), maxPlayerEmber),
+          false,
+        ],
+        [
+          'stacked(B->A,player,peak)',
+          blendRgb(patinaRgb, blendRgb(emberRgb, bgRgb, maxPlayerEmber), maxPlayerRune),
+          false,
+        ],
+        [
+          'stacked(B->A,player,trough)',
+          blendRgb(patinaRgb, blendRgb(emberRgb, bgRgb, maxPlayerEmber), minPlayerRune),
+          false,
+        ],
+        [
+          'stacked(A->B,ambient,peak)',
+          blendRgb(emberRgb, blendRgb(patinaRgb, bgRgb, maxAmbientRune), maxAmbientEmber),
+          false,
+        ],
+        [
+          'stacked(A->B,ambient,trough)',
+          blendRgb(emberRgb, blendRgb(patinaRgb, bgRgb, minAmbientRune), maxAmbientEmber),
+          false,
+        ],
+        [
+          'stacked(B->A,ambient,peak)',
+          blendRgb(patinaRgb, blendRgb(emberRgb, bgRgb, maxAmbientEmber), maxAmbientRune),
+          false,
+        ],
+        [
+          'stacked(B->A,ambient,trough)',
+          blendRgb(patinaRgb, blendRgb(emberRgb, bgRgb, maxAmbientEmber), minAmbientRune),
+          false,
+        ],
+      ];
+      for (const [stackLabel, composedBase, isSingleRune] of newStacks) {
+        const stats = measureWorstSurface(composedBase);
+        if (isSingleRune && stats.worstL > newPassAOnlyMaxL) newPassAOnlyMaxL = stats.worstL;
+        if (stats.worstL > newPassAMaxL) newPassAMaxL = stats.worstL;
+        if (stats.worstCR < newPassAMinCR) newPassAMinCR = stats.worstCR;
+        expect(
+          stats.worstL,
+          `${surfaceName}+${stackLabel}: L=${stats.worstL.toFixed(5)} <= 0.024`,
+        ).toBeLessThanOrEqual(0.024);
+        expect(
+          stats.worstL,
+          `${surfaceName}+${stackLabel}: L < wallCapLum`,
+        ).toBeLessThan(wallCapLum);
+        expect(
+          stats.worstCR,
+          `${surfaceName}+${stackLabel}: CR=${stats.worstCR.toFixed(3)} >= 4.5:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      const legacyStats = measureWorstSurface(
+        blendRgb(emberRgb, blendRgb(legacyPatinaRgb, bgRgb, 0.118), maxFocalEmber),
+      );
+      if (legacyStats.worstL > legacyPassAMaxL) legacyPassAMaxL = legacyStats.worstL;
+      if (legacyStats.worstCR < legacyPassAMinCR) legacyPassAMinCR = legacyStats.worstCR;
+    }
+
+    // Strictly safer worst-case luminance & contrast than legacy #0086A8 @ 0.118 on BOTH floorWash+A->B and all-6 surfaces
+    // (including non-monotonic trough luminance where lower Pass A alpha exposes brighter plinthCoreInner L=0.02100).
+    const newWashAB = measureWorstSurface(
+      blendRgb(emberRgb, blendRgb(patinaRgb, floorWashRgb, maxFocalRune), maxFocalEmber),
+    );
+    const legacyWashAB = measureWorstSurface(
+      blendRgb(emberRgb, blendRgb(legacyPatinaRgb, floorWashRgb, 0.118), maxFocalEmber),
+    );
+    expect(newWashAB.worstL, 'floorWash+A->B L strictly lower than legacy #0086A8').toBeLessThan(
+      legacyWashAB.worstL,
+    );
+    expect(
+      newWashAB.worstCR,
+      'floorWash+A->B CR strictly higher than legacy #0086A8',
+    ).toBeGreaterThan(legacyWashAB.worstCR);
+    expect(newPassAOnlyMaxL, 'all-6-surface Pass A alone maxL <= 0.0185').toBeLessThanOrEqual(
+      0.0185,
+    );
+    expect(newPassAMaxL, 'all-6-surface Pass A/B peak+trough maxL strictly lower than legacy').toBeLessThan(
+      legacyPassAMaxL,
+    );
+    expect(newPassAMinCR, 'all-6-surface Pass A/B peak+trough minCR strictly higher than legacy').toBeGreaterThan(
+      legacyPassAMinCR,
+    );
+    expect(newPassAMaxL, 'all-6-surface Pass A/B peak+trough maxL <= 0.0228').toBeLessThanOrEqual(
+      0.0228,
+    );
+    expect(newPassAMinCR, 'all-6-surface Pass A/B peak+trough minCR >= 4.52:1').toBeGreaterThanOrEqual(
+      4.52,
+    );
+
+    // 9c. Pass B ember peak alphas (0.0365 / 0.0295 / 0.0220) remain completely intact and strictly tiered
+    expect(maxFocalEmber).toBeCloseTo(0.0365, 5);
+    expect(maxPlayerEmber).toBeCloseTo(0.0295, 5);
+    expect(maxAmbientEmber).toBeCloseTo(0.022, 5);
+    expect(maxFocalEmber).toBeGreaterThan(maxPlayerEmber);
+    expect(maxPlayerEmber).toBeGreaterThan(maxAmbientEmber);
+
+    // 9d. [Red Team 4e45d66d P1] ALL 6 static 3F floor markers ('altar', 'elite', 'vault', 'sanctuary',
+    //     'relic', 'entrance') defer out of StaticDungeonCache Pass 1 into Pass 2b strictly AFTER Pass
+    //     2a-seal #002730 strokes across BOTH ts = 48 and ts = 64 AND under synthetic floor: 3 + corrodeTide
+    //     (0 double-compositing, 1x well + outer groove + 3F bronze pedestal strictly after Pass 2a-seal).
+    const static3FMarkers: readonly (readonly [RoomMarker, number, number, boolean])[] = [
+      ['altar', 1, 1, true],
+      ['elite', 2, 1, true],
+      ['vault', 3, 1, true],
+      ['sanctuary', 5, 1, true],
+      ['relic', 6, 1, true],
+      ['entrance', 7, 1, false],
+    ];
+    const wellStyle3 = withAlpha(p3.abyssBg, 0.34);
+    const grooveStyle3 = withAlpha(p3.abyssBg, 0.72);
+
+    const tileSizeCases: readonly (readonly [number, number, number])[] = [
+      [48, 20, 12],
+      [64, 9, 5],
+    ];
+
+    for (const [expectedTs, gridW, gridH] of tileSizeCases) {
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+        activeDom = null;
+      }
+      activeDom = installSpyDom();
+
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < gridH; y += 1) {
+        for (let x = 0; x < gridW; x += 1) {
+          const isWall = x === 0 || y === 0 || x === gridW - 1 || y === gridH - 1;
+          let marker: RoomMarker = 'none';
+          let fog: FogState = 'visible';
+          for (const [m, mx, my] of static3FMarkers) {
+            if (x === mx && y === my) {
+              marker = m;
+              break;
+            }
+          }
+          if (x === 1 && y === 3) {
+            marker = 'altar';
+            fog = 'explored';
+          }
+          cells.push(makeCell(x, y, { walkable: !isWall, fog, marker }));
+        }
+      }
+
+      const playerX = 4;
+      const playerY = 2;
+      const view: DungeonRenderView = {
+        floor: 3,
+        width: gridW,
+        height: gridH,
+        playerX,
+        playerY,
+        cells,
+      };
+      const vpRec = createRecordingCtx();
+      drawDungeonViewport(vpRec.ctx, view, VIEWPORT.width, VIEWPORT.height, 1.15, {
+        skipPlayerToken: true,
+      });
+      expect(vpRec.getSaveDepth(), `ts=${expectedTs}: saveDepth === 0`).toBe(0);
+
+      const actualTs = Math.max(
+        48,
+        Math.min(
+          64,
+          Math.floor(Math.min((VIEWPORT.width * 0.72) / gridW, (VIEWPORT.height * 0.76) / gridH)),
+        ),
+      );
+      expect(actualTs, `expected viewport tileSize=${expectedTs}`).toBe(expectedTs);
+      const originX = Math.round(VIEWPORT.width * 0.5 - (playerX + 0.5) * actualTs);
+      const originY = Math.round(VIEWPORT.height * 0.5 - (playerY + 0.5) * actualTs);
+      const ringR = actualTs * 0.34;
+
+      // StaticDungeonCache must bake ONLY the explored altar (1 well), NEVER the 6 visible markers!
+      const staticCanvas = activeDom.findStaticCanvas();
+      expect(staticCanvas, `ts=${expectedTs}: StaticDungeonCache must exist`).toBeDefined();
+      if (staticCanvas !== undefined) {
+        const bakedWells = staticCanvas.handle.fills.filter(
+          (f) => f.style === wellStyle3 && f.arcs.length > 0,
+        );
+        expect(
+          bakedWells,
+          `ts=${expectedTs}: StaticDungeonCache must bake only 1 explored altar well (0 visible 3F static seals)`,
+        ).toHaveLength(1);
+      }
+
+      // Pass 2a-seal must emit #002730 verdigris strokes strictly BEFORE Pass 2b static seals
+      const verdigrisStrokes = vpRec.strokes.filter(isSealCourtRuneStroke);
+      expect(
+        verdigrisStrokes.length,
+        `ts=${expectedTs}: Pass 2a-seal must emit #002730 rune strokes`,
+      ).toBeGreaterThanOrEqual(5);
+      const lastVerdigrisSeq = Math.max(...verdigrisStrokes.map((s) => s.seq));
+
+      for (const [marker, gx, gy, hasPedestal] of static3FMarkers) {
+        const cx = originX + (gx + 0.5) * actualTs;
+        const cy = originY + (gy + 0.5) * actualTs;
+        const tileLeft = originX + gx * actualTs;
+        const tileTop = originY + gy * actualTs;
+        const inTile = (b: RecordedPathBounds | null): boolean =>
+          b !== null &&
+          b.minX >= tileLeft - 0.5 &&
+          b.maxX <= tileLeft + actualTs + 0.5 &&
+          b.minY >= tileTop - 0.5 &&
+          b.maxY <= tileTop + actualTs + 0.5;
+
+        const markerWells = vpRec.fills.filter(
+          (f) =>
+            f.style === wellStyle3 &&
+            f.arcs.some(
+              (a) =>
+                Math.abs(a.x - cx) < 0.6 &&
+                Math.abs(a.y - cy) < 0.6 &&
+                Math.abs(a.r - ringR) < 0.6,
+            ),
+        );
+        const markerGrooves = vpRec.strokes.filter(
+          (s) =>
+            s.style === grooveStyle3 &&
+            s.arcs.some(
+              (a) =>
+                Math.abs(a.x - cx) < 0.6 &&
+                Math.abs(a.y - cy) < 0.6 &&
+                Math.abs(a.r - ringR) < 0.6,
+            ),
+        );
+        const pedestalMounts = vpRec.fills.filter(
+          (f) =>
+            f.style === p3.wallShadowInk &&
+            Math.abs(f.alpha - 0.72) < 1e-4 &&
+            inTile(f.bounds),
+        );
+        const pedestalBrackets = vpRec.strokes.filter(
+          (s) =>
+            s.style === p3.wallTrimStrong &&
+            Math.abs(s.alpha - 0.68) < 1e-4 &&
+            inTile(s.bounds),
+        );
+        const pedestalRivets = vpRec.fills.filter(
+          (f) =>
+            f.style === p3.accentMid &&
+            Math.abs(f.alpha - 0.74) < 1e-4 &&
+            inTile(f.bounds),
+        );
+
+        expect(markerWells, `ts=${expectedTs} ${marker}: well paints strictly 1x`).toHaveLength(1);
+        expect(markerGrooves, `ts=${expectedTs} ${marker}: groove paints strictly 1x`).toHaveLength(
+          1,
+        );
+        expect(
+          markerWells[0]?.seq ?? -1,
+          `ts=${expectedTs} ${marker}: well paints strictly AFTER last Pass 2a-seal #002730 stroke`,
+        ).toBeGreaterThan(lastVerdigrisSeq);
+        expect(
+          markerGrooves[0]?.seq ?? -1,
+          `ts=${expectedTs} ${marker}: groove paints strictly AFTER last Pass 2a-seal #002730 stroke`,
+        ).toBeGreaterThan(lastVerdigrisSeq);
+
+        if (hasPedestal) {
+          expect(
+            pedestalMounts,
+            `ts=${expectedTs} ${marker}: 3F bronze pedestal mount paints strictly 1x`,
+          ).toHaveLength(1);
+          expect(
+            pedestalBrackets,
+            `ts=${expectedTs} ${marker}: 3F bronze pedestal bracket paints strictly 1x`,
+          ).toHaveLength(1);
+          expect(
+            pedestalRivets,
+            `ts=${expectedTs} ${marker}: 3F bronze pedestal rivets paint strictly 1x`,
+          ).toHaveLength(1);
+          expect(
+            pedestalMounts[0]?.seq ?? -1,
+            `ts=${expectedTs} ${marker}: 3F pedestal mount paints strictly AFTER Pass 2a-seal`,
+          ).toBeGreaterThan(lastVerdigrisSeq);
+          expect(
+            pedestalBrackets[0]?.seq ?? -1,
+            `ts=${expectedTs} ${marker}: 3F pedestal bracket paints strictly AFTER Pass 2a-seal`,
+          ).toBeGreaterThan(lastVerdigrisSeq);
+          expect(
+            pedestalRivets[0]?.seq ?? -1,
+            `ts=${expectedTs} ${marker}: 3F pedestal rivets paint strictly AFTER Pass 2a-seal`,
+          ).toBeGreaterThan(lastVerdigrisSeq);
+        } else {
+          expect(
+            pedestalMounts,
+            `ts=${expectedTs} ${marker}: non-pedestal marker emits 0 bronze pedestals`,
+          ).toHaveLength(0);
+        }
+      }
+
+      // Synthetic floor: 3 + corrodeTide across all 3 phases: 0 double-compositing (every flooded
+      // visible static marker still paints strictly 1x in Pass 2b AFTER Pass 2a-seal!).
+      const floodedMask = new Array<boolean>(gridW * gridH).fill(false);
+      for (const [, gx, gy] of static3FMarkers) {
+        floodedMask[gy * gridW + gx] = true;
+      }
+      floodedMask[3 * gridW + 1] = true;
+
+      for (const phase of ['calm', 'warning', 'surge'] as const) {
+        const tideVpRec = createRecordingCtx();
+        drawDungeonViewport(
+          tideVpRec.ctx,
+          {
+            ...view,
+            corrodeTide: { phase, floodedMask },
+          },
+          VIEWPORT.width,
+          VIEWPORT.height,
+          1.15,
+          { skipPlayerToken: true },
+        );
+        expect(tideVpRec.getSaveDepth(), `ts=${expectedTs} tide=${phase}: saveDepth === 0`).toBe(0);
+        const tideVerdigris = tideVpRec.strokes.filter(isSealCourtRuneStroke);
+        expect(tideVerdigris.length).toBeGreaterThanOrEqual(5);
+        const lastTideVerdigrisSeq = Math.max(...tideVerdigris.map((s) => s.seq));
+
+        for (const [marker, gx, gy, hasPedestal] of static3FMarkers) {
+          const cx = originX + (gx + 0.5) * actualTs;
+          const cy = originY + (gy + 0.5) * actualTs;
+          const tileLeft = originX + gx * actualTs;
+          const tileTop = originY + gy * actualTs;
+          const inTile = (b: RecordedPathBounds | null): boolean =>
+            b !== null &&
+            b.minX >= tileLeft - 0.5 &&
+            b.maxX <= tileLeft + actualTs + 0.5 &&
+            b.minY >= tileTop - 0.5 &&
+            b.maxY <= tileTop + actualTs + 0.5;
+
+          const wells = tideVpRec.fills.filter(
+            (f) =>
+              f.style === wellStyle3 &&
+              f.arcs.some(
+                (a) =>
+                  Math.abs(a.x - cx) < 0.6 &&
+                  Math.abs(a.y - cy) < 0.6 &&
+                  Math.abs(a.r - ringR) < 0.6,
+              ),
+          );
+          const grooves = tideVpRec.strokes.filter(
+            (s) =>
+              s.style === grooveStyle3 &&
+              s.arcs.some(
+                (a) =>
+                  Math.abs(a.x - cx) < 0.6 &&
+                  Math.abs(a.y - cy) < 0.6 &&
+                  Math.abs(a.r - ringR) < 0.6,
+              ),
+          );
+          expect(
+            wells,
+            `ts=${expectedTs} tide=${phase} ${marker}: 0 double-compositing (well === 1x)`,
+          ).toHaveLength(1);
+          expect(
+            grooves,
+            `ts=${expectedTs} tide=${phase} ${marker}: 0 double-compositing (groove === 1x)`,
+          ).toHaveLength(1);
+          expect(
+            wells[0]?.seq ?? -1,
+            `ts=${expectedTs} tide=${phase} ${marker}: well strictly AFTER Pass 2a-seal`,
+          ).toBeGreaterThan(lastTideVerdigrisSeq);
+          if (hasPedestal) {
+            const mounts = tideVpRec.fills.filter(
+              (f) =>
+                f.style === p3.wallShadowInk &&
+                Math.abs(f.alpha - 0.72) < 1e-4 &&
+                inTile(f.bounds),
+            );
+            expect(
+              mounts,
+              `ts=${expectedTs} tide=${phase} ${marker}: 0 double-compositing (pedestal === 1x)`,
+            ).toHaveLength(1);
+            expect(mounts[0]?.seq ?? -1).toBeGreaterThan(lastTideVerdigrisSeq);
+          }
+        }
+      }
+    }
   });
 });

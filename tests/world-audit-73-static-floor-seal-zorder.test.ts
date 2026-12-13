@@ -4,6 +4,9 @@ import { TILE_METRICS, VIEWPORT, type FogState, type RoomMarker } from '../src/r
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import { withAlpha } from '../src/render/palette';
 import {
+  SEAL_COURT_VERDIGRIS_PATINA,
+  STELE_MIST_FILAMENT_PIGMENT,
+  STELE_MIST_RIBBON_PIGMENT,
   disposeTileCaches,
   drawDungeonViewport,
   drawStaticDungeonPass,
@@ -1477,7 +1480,7 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
     const view1: DungeonRenderView = {
       width,
       height,
-      floor: 3,
+      floor: 4,
       playerX: 1,
       playerY: 1,
       cells: buildCells('hidden'),
@@ -1486,7 +1489,7 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
     activeDom = installSpyDom();
     const vpRec = createOrderedRecorder();
 
-    // Frame 1: builds offscreen static cache once
+    // Frame 1: builds offscreen static cache once (dry 4F bakes dry visible 'altar' + explored 'exit')
     drawDungeonViewport(vpRec.ctx, view1, VIEWPORT.width, VIEWPORT.height, 0.1, {
       skipPlayerToken: true,
     });
@@ -1501,9 +1504,9 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
       48,
       Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / width, (VIEWPORT.height * 0.76) / height))),
     );
-    const wellStyle3 = withAlpha(FLOOR_THEMES[3].palette.abyssBg, 0.34);
+    const wellStyle4 = withAlpha(FLOOR_THEMES[4].palette.abyssBg, 0.34);
     const bakedWells = staticCanvas.rec.ops.filter(
-      (o) => o.op === 'fill' && o.style === wellStyle3 && o.arcs.length > 0,
+      (o) => o.op === 'fill' && o.style === wellStyle4 && o.arcs.length > 0,
     );
     const bakedCastShadows = staticCanvas.rec.ops.filter(
       (o) =>
@@ -1544,7 +1547,7 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
     expect(vpRec.getSaveDepth()).toBe(0);
 
     const patchedWells = staticCanvas.rec.ops.filter(
-      (o) => o.op === 'fill' && o.style === wellStyle3 && o.arcs.length > 0,
+      (o) => o.op === 'fill' && o.style === wellStyle4 && o.arcs.length > 0,
     );
     const patchedShadows = staticCanvas.rec.ops.filter(
       (o) =>
@@ -1559,5 +1562,360 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
       Math.min(...patchedWells.map((o) => o.index)),
       'incrementally patched static floor seals must also paint strictly AFTER Pass 2 shadows',
     ).toBeGreaterThan(Math.max(...patchedShadows.map((o) => o.index)));
+  });
+
+  it('6. [2F Stele Mist & 3F Seal Court Z-order] defers visible 2F & 3F floor seals out of StaticDungeonCache Pass 1 into Pass 2b strictly AFTER Pass 2a-mist (#0066E0/#34CCF6) & Pass 2a-seal (#002730) with 0 steady-state rebakes and exact 1x draw across scroll-shift, dirty patch, and visible<->explored transitions', () => {
+    const width = 7;
+    const height = 5;
+    const buildOverlayFloorCells = (eastFog: FogState, altarFog: FogState): DungeonRenderCell[] => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const isBorderWall = x === 0 || y === 0 || x === width - 1 || y === height - 1;
+          let marker: RoomMarker = 'none';
+          let fog: FogState = 'visible';
+          if (x === 2 && y === 1) {
+            marker = 'altar';
+            fog = altarFog;
+          } else if (x === 3 && y === 1) {
+            marker = 'none';
+            fog = eastFog;
+          } else if (x === 4 && y === 1) {
+            marker = 'exit';
+            fog = 'explored';
+          } else if (x === 5 && y === 1) {
+            marker = 'boss';
+            fog = 'visible';
+          }
+          cells.push({
+            x,
+            y,
+            walkable: !isBorderWall,
+            fog,
+            marker,
+            hasLantern: x === 1 && y === 2,
+            isCorridor: false,
+          });
+        }
+      }
+      return cells;
+    };
+
+    const vpTileSize = Math.max(
+      48,
+      Math.min(
+        64,
+        Math.floor(Math.min((VIEWPORT.width * 0.72) / width, (VIEWPORT.height * 0.76) / height)),
+      ),
+    );
+    const ringR = vpTileSize * 0.34;
+
+    for (const floor of [2, 3] as const) {
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+        activeDom = null;
+      }
+      const pf = FLOOR_THEMES[floor].palette;
+      const wellStyle = withAlpha(pf.abyssBg, 0.34);
+      const grooveStyle = withAlpha(pf.abyssBg, 0.72);
+      const trimAlpha = floor === 2 ? 0.58 : 0.68;
+      const accentOp = floor === 2 ? 'stroke' : 'fill';
+      const accentAlpha = floor === 2 ? 0.48 : 0.74;
+
+      const expectDynamicAltarOnceAfterPass2aOverlay = (
+        rec: OrderedRecorder,
+        camX: number,
+        camY: number,
+        label: string,
+      ): void => {
+        const originX = Math.round(VIEWPORT.width * 0.5 - (camX + 0.5) * vpTileSize);
+        const originY = Math.round(VIEWPORT.height * 0.5 - (camY + 0.5) * vpTileSize);
+        const tileLeft = originX + 2 * vpTileSize;
+        const tileTop = originY + 1 * vpTileSize;
+        const cx = tileLeft + vpTileSize * 0.5;
+        const cy = tileTop + vpTileSize * 0.5;
+        const inAltarTile = (b: PathBounds | null): boolean =>
+          b !== null &&
+          b.minX >= tileLeft - 0.5 &&
+          b.maxX <= tileLeft + vpTileSize + 0.5 &&
+          b.minY >= tileTop - 0.5 &&
+          b.maxY <= tileTop + vpTileSize + 0.5;
+
+        const staticBlits = rec.ops.filter((o) => o.op === 'drawImage');
+        expect(staticBlits.length, `${floor}F ${label}: static cache blit must occur`).toBeGreaterThanOrEqual(1);
+        const firstBlitIdx = staticBlits[0]?.index ?? -1;
+
+        const overlayOps =
+          floor === 2
+            ? rec.ops.filter(
+                (o) =>
+                  (o.op === 'fill' && o.style === STELE_MIST_RIBBON_PIGMENT) ||
+                  (o.op === 'stroke' && o.style === STELE_MIST_FILAMENT_PIGMENT),
+              )
+            : rec.ops.filter((o) => o.op === 'stroke' && o.style === SEAL_COURT_VERDIGRIS_PATINA);
+        expect(
+          overlayOps.length,
+          floor === 2
+            ? `2F ${label}: Pass 2a-mist must emit #0066E0/#34CCF6 ops`
+            : `3F ${label}: Pass 2a-seal must emit #002730 strokes`,
+        ).toBeGreaterThan(0);
+        const lastOverlayIdx = Math.max(...overlayOps.map((o) => o.index));
+        expect(
+          lastOverlayIdx,
+          `${floor}F ${label}: Pass 2a overlay must paint after static cache blit (which holds Pass 2 shadows)`,
+        ).toBeGreaterThan(firstBlitIdx);
+
+        const altarWells = rec.ops.filter(
+          (o) =>
+            o.op === 'fill' &&
+            o.style === wellStyle &&
+            o.arcs.some(
+              (a) =>
+                Math.abs(a.cx - cx) < 0.6 &&
+                Math.abs(a.cy - cy) < 0.6 &&
+                Math.abs(a.r - ringR) < 0.6,
+            ),
+        );
+        const altarGrooves = rec.ops.filter(
+          (o) =>
+            o.op === 'stroke' &&
+            o.style === grooveStyle &&
+            o.arcs.some(
+              (a) =>
+                Math.abs(a.cx - cx) < 0.6 &&
+                Math.abs(a.cy - cy) < 0.6 &&
+                Math.abs(a.r - ringR) < 0.6,
+            ),
+        );
+        const altarMounts = rec.ops.filter(
+          (o) =>
+            o.op === 'fill' &&
+            o.style === pf.wallShadowInk &&
+            Math.abs(o.alpha - 0.72) < 1e-4 &&
+            inAltarTile(o.bounds),
+        );
+        const altarTrims = rec.ops.filter(
+          (o) =>
+            o.op === 'stroke' &&
+            o.style === pf.wallTrimStrong &&
+            Math.abs(o.alpha - trimAlpha) < 1e-4 &&
+            inAltarTile(o.bounds),
+        );
+        const altarAccents = rec.ops.filter(
+          (o) =>
+            o.op === accentOp &&
+            o.style === pf.accentMid &&
+            Math.abs(o.alpha - accentAlpha) < 1e-4 &&
+            inAltarTile(o.bounds),
+        );
+
+        expect(altarWells, `${floor}F ${label}: visible altar well paints strictly 1x`).toHaveLength(1);
+        expect(altarGrooves, `${floor}F ${label}: visible altar outer groove paints strictly 1x`).toHaveLength(1);
+        expect(altarMounts, `${floor}F ${label}: visible altar pedestal mount paints strictly 1x`).toHaveLength(1);
+        expect(altarTrims, `${floor}F ${label}: visible altar pedestal trim paints strictly 1x`).toHaveLength(1);
+        expect(altarAccents, `${floor}F ${label}: visible altar pedestal accent paints strictly 1x`).toHaveLength(1);
+        expect(
+          altarMounts[0]?.index ?? -1,
+          `${floor}F ${label}: altar pedestal paints strictly AFTER last Pass 2a overlay op`,
+        ).toBeGreaterThan(lastOverlayIdx);
+        expect(
+          altarWells[0]?.index ?? -1,
+          `${floor}F ${label}: altar well paints strictly AFTER last Pass 2a overlay op`,
+        ).toBeGreaterThan(lastOverlayIdx);
+        expect(
+          altarGrooves[0]?.index ?? -1,
+          `${floor}F ${label}: altar outer groove paints strictly AFTER last Pass 2a overlay op`,
+        ).toBeGreaterThan(lastOverlayIdx);
+      };
+
+      const view1: DungeonRenderView = {
+        width,
+        height,
+        floor,
+        playerX: 1,
+        playerY: 1,
+        cells: buildOverlayFloorCells('hidden', 'visible'),
+      };
+
+      activeDom = installSpyDom();
+      const vpRec = createOrderedRecorder();
+
+      // Frame 1: StaticDungeonCache bakes ONLY explored 'exit' (1 well; visible 'altar' & 'boss' deferred)
+      drawDungeonViewport(vpRec.ctx, view1, VIEWPORT.width, VIEWPORT.height, 0.4, {
+        skipPlayerToken: true,
+      });
+      expect(vpRec.getSaveDepth()).toBe(0);
+
+      const staticCanvas = activeDom.findStaticCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(staticCanvas, `${floor}F StaticDungeonCache offscreen canvas must be created`).toBeDefined();
+      if (staticCanvas === undefined) return;
+
+      const bakedWells = staticCanvas.rec.ops.filter(
+        (o) => o.op === 'fill' && o.style === wellStyle && o.arcs.length > 0,
+      );
+      const bakedCastShadows = staticCanvas.rec.ops.filter(
+        (o) =>
+          o.op === 'fillRect' &&
+          o.style.startsWith('L(') &&
+          o.rect !== null &&
+          Math.abs(o.rect.h - vpTileSize * 0.28) <= 0.5,
+      );
+      expect(
+        bakedWells,
+        `${floor}F StaticDungeonCache must bake ONLY explored exit (1 well; visible altar & boss deferred)`,
+      ).toHaveLength(1);
+      expect(bakedCastShadows.length).toBeGreaterThan(0);
+      expect(
+        bakedWells[0]?.index ?? -1,
+        `baked explored exit in ${floor}F StaticDungeonCache must paint strictly AFTER Pass 2 shadows`,
+      ).toBeGreaterThan(Math.max(...bakedCastShadows.map((o) => o.index)));
+      expectDynamicAltarOnceAfterPass2aOverlay(vpRec, 1, 1, 'Frame 1 cold build');
+
+      // Frames 2..5: steady-state frames incur 0 static cache rebakes while keeping 1x altar after Pass 2a overlay
+      staticCanvas.rec.reset();
+      for (let f = 2; f <= 5; f += 1) {
+        vpRec.reset();
+        drawDungeonViewport(vpRec.ctx, view1, VIEWPORT.width, VIEWPORT.height, f * 0.35, {
+          skipPlayerToken: true,
+        });
+        expect(vpRec.getSaveDepth()).toBe(0);
+        expectDynamicAltarOnceAfterPass2aOverlay(vpRec, 1, 1, `Steady Frame ${f}`);
+      }
+      expect(
+        staticCanvas.rec.ops.length,
+        `${floor}F steady-state frames must incur 0 static cache rebake draw ops`,
+      ).toBe(0);
+
+      // Frame 6: neighbor (3,1) changes 'hidden' -> 'visible' -> incremental dirty patch repaints explored
+      // 'exit' ONLY (1 well; visible 'altar' remains deferred with 0 double-compositing)
+      staticCanvas.rec.reset();
+      vpRec.reset();
+      const view2: DungeonRenderView = {
+        ...view1,
+        cells: buildOverlayFloorCells('visible', 'visible'),
+      };
+      drawDungeonViewport(vpRec.ctx, view2, VIEWPORT.width, VIEWPORT.height, 1.5, {
+        skipPlayerToken: true,
+      });
+      expect(vpRec.getSaveDepth()).toBe(0);
+
+      const patchedWells = staticCanvas.rec.ops.filter(
+        (o) => o.op === 'fill' && o.style === wellStyle && o.arcs.length > 0,
+      );
+      const patchedShadows = staticCanvas.rec.ops.filter(
+        (o) =>
+          o.op === 'fillRect' &&
+          o.style.startsWith('L(') &&
+          o.rect !== null &&
+          Math.abs(o.rect.h - vpTileSize * 0.28) <= 0.5,
+      );
+      expect(
+        patchedWells,
+        `${floor}F incremental patch must repaint ONLY explored exit (1 well; visible altar stays deferred)`,
+      ).toHaveLength(1);
+      expect(patchedShadows.length).toBeGreaterThan(0);
+      expect(
+        patchedWells[0]?.index ?? -1,
+        `${floor}F incrementally patched explored exit must paint strictly AFTER Pass 2 shadows`,
+      ).toBeGreaterThan(Math.max(...patchedShadows.map((o) => o.index)));
+      expectDynamicAltarOnceAfterPass2aOverlay(vpRec, 1, 1, 'Frame 6 incremental dirty patch');
+
+      // Frame 7: pure scroll-shift fast path (sameContentRef && hasShift beyond pad = 2*ts)
+      staticCanvas.rec.reset();
+      vpRec.reset();
+      drawDungeonViewport(vpRec.ctx, view2, VIEWPORT.width, VIEWPORT.height, 1.75, {
+        skipPlayerToken: true,
+        cameraX: 4,
+        cameraY: 1,
+      });
+      expect(vpRec.getSaveDepth()).toBe(0);
+      const scrollShiftedStaticWells = staticCanvas.rec.ops.filter(
+        (o) => o.op === 'fill' && o.style === wellStyle && o.arcs.length > 0,
+      );
+      expect(
+        scrollShiftedStaticWells,
+        `${floor}F pure scroll-shift fast path must NOT bake visible altar into StaticDungeonCache`,
+      ).toHaveLength(0);
+      expectDynamicAltarOnceAfterPass2aOverlay(vpRec, 4, 1, 'Frame 7 pure scroll-shift fast path');
+
+      // Frame 8: altar transitions 'visible' -> 'explored' -> bakes into StaticDungeonCache at 0.78 alpha
+      // (1 patched well strictly after Pass 2 shadows) and draws 0 dynamic altar wells on main viewport!
+      staticCanvas.rec.reset();
+      vpRec.reset();
+      const view3ExploredAltar: DungeonRenderView = {
+        ...view2,
+        cells: buildOverlayFloorCells('visible', 'explored'),
+      };
+      drawDungeonViewport(vpRec.ctx, view3ExploredAltar, VIEWPORT.width, VIEWPORT.height, 2.0, {
+        skipPlayerToken: true,
+        cameraX: 4,
+        cameraY: 1,
+      });
+      expect(vpRec.getSaveDepth()).toBe(0);
+
+      const exploredAltarStaticWells = staticCanvas.rec.ops.filter(
+        (o) => o.op === 'fill' && o.style === wellStyle && o.arcs.length > 0,
+      );
+      const exploredAltarStaticShadows = staticCanvas.rec.ops.filter(
+        (o) =>
+          o.op === 'fillRect' &&
+          o.style.startsWith('L(') &&
+          o.rect !== null &&
+          Math.abs(o.rect.h - vpTileSize * 0.28) <= 0.5,
+      );
+      expect(
+        exploredAltarStaticWells,
+        `${floor}F visible->explored transition must bake altar into StaticDungeonCache (1 well)`,
+      ).toHaveLength(1);
+      expect(exploredAltarStaticWells[0]?.alpha ?? 0).toBeCloseTo(0.78, 5);
+      expect(exploredAltarStaticShadows.length).toBeGreaterThan(0);
+      expect(exploredAltarStaticWells[0]?.index ?? -1).toBeGreaterThan(
+        Math.max(...exploredAltarStaticShadows.map((o) => o.index)),
+      );
+      const originX4 = Math.round(VIEWPORT.width * 0.5 - (4 + 0.5) * vpTileSize);
+      const originY1 = Math.round(VIEWPORT.height * 0.5 - (1 + 0.5) * vpTileSize);
+      const altarCx4 = originX4 + 2.5 * vpTileSize;
+      const altarCy1 = originY1 + 1.5 * vpTileSize;
+      const dynamicExploredAltarWells = vpRec.ops.filter(
+        (o) =>
+          o.op === 'fill' &&
+          o.style === wellStyle &&
+          o.arcs.some(
+            (a) =>
+              Math.abs(a.cx - altarCx4) < 0.6 &&
+              Math.abs(a.cy - altarCy1) < 0.6 &&
+              Math.abs(a.r - ringR) < 0.6,
+          ),
+      );
+      expect(
+        dynamicExploredAltarWells,
+        `explored ${floor}F altar must NOT draw dynamically in Pass 2b (0 double-compositing)`,
+      ).toHaveLength(0);
+
+      // Frame 9: altar transitions back 'explored' -> 'visible' -> cleared from StaticDungeonCache
+      // (0 baked altar wells repainted) and restored to exact 1x Pass 2b draw strictly AFTER Pass 2a overlay!
+      staticCanvas.rec.reset();
+      vpRec.reset();
+      const view4VisibleAltar: DungeonRenderView = {
+        ...view2,
+        cells: buildOverlayFloorCells('visible', 'visible'),
+      };
+      drawDungeonViewport(vpRec.ctx, view4VisibleAltar, VIEWPORT.width, VIEWPORT.height, 2.25, {
+        skipPlayerToken: true,
+        cameraX: 4,
+        cameraY: 1,
+      });
+      expect(vpRec.getSaveDepth()).toBe(0);
+
+      const reVisibleStaticWells = staticCanvas.rec.ops.filter(
+        (o) => o.op === 'fill' && o.style === wellStyle && o.arcs.length > 0,
+      );
+      expect(
+        reVisibleStaticWells,
+        `${floor}F explored->visible transition must omit altar from StaticDungeonCache (0 baked wells)`,
+      ).toHaveLength(0);
+      expectDynamicAltarOnceAfterPass2aOverlay(vpRec, 4, 1, 'Frame 9 explored->visible transition');
+    }
   });
 });

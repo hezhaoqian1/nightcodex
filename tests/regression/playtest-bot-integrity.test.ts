@@ -9846,7 +9846,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
 
     it('R39 #5 [BotDrift][P2]: strategy bfsPath & encounter seeking respect disengageGraceSteps >= 2 pass-through contract', () => {
       const base = createShadowRun(42, 5);
-      // Narrow 1-tile corridor: player(1,1) -> disengaged elite(2,1) -> shrine(3,1) -> stairs(4,1)
+      // Narrow 1-tile corridor: player(1,1) -> disengaged common(2,1) -> shrine(3,1) -> stairs(4,1)
       const w = 6;
       const h = 3;
       const tiles: TileKind[] = [];

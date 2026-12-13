@@ -127,6 +127,7 @@ export interface CampaignBaseCampCheck {
   readonly f5ReopenedBaseCamp: boolean;
   readonly f5RunSlotRemainedNull: boolean;
   readonly f5PreservedLoadout: boolean;
+  readonly subModalPerf?: readonly BaseCampSubModalPerfMetric[];
   readonly errors: readonly string[];
 }
 
@@ -1079,19 +1080,77 @@ export const BASECAMP_SUBMODAL_SPECS = [
   { key: 'KeyH', selector: '.nc-chronicle-card', checkpoint: 'basecamp-chronicle' },
 ] as const;
 
+export interface BaseCampSubModalPerfMetric {
+  readonly checkpoint: string;
+  readonly selector: string;
+  readonly openWallMs: number;
+  readonly firstRafMs: number;
+  readonly longTasksSupported: boolean;
+  readonly longTasksCount: number;
+  readonly longTasksMaxMs: number;
+}
+
 export interface BaseCampSubModalInspectionResult {
   readonly openedSelectors: readonly string[];
   readonly samplesByCheckpoint: ReadonlyArray<{
     readonly checkpoint: string;
     readonly samples: readonly UiLayoutOverflowSample[];
   }>;
+  readonly perfMetrics?: readonly BaseCampSubModalPerfMetric[];
   readonly errors: readonly string[];
+}
+
+export function parseBaseCampSubModalPerfSample(
+  checkpoint: string,
+  selector: string,
+  raw: unknown,
+): BaseCampSubModalPerfMetric | null {
+  if (raw === null || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const openWallMs = obj.openWallMs;
+  const firstRafMs = obj.firstRafMs;
+  const longTasksSupported = obj.longTasksSupported;
+  const longTasksCount = obj.longTasksCount;
+  const longTasksMaxMs = obj.longTasksMaxMs;
+  if (
+    typeof openWallMs !== 'number' ||
+    !Number.isFinite(openWallMs) ||
+    openWallMs < 0 ||
+    typeof firstRafMs !== 'number' ||
+    !Number.isFinite(firstRafMs) ||
+    firstRafMs < 0 ||
+    typeof longTasksSupported !== 'boolean' ||
+    typeof longTasksCount !== 'number' ||
+    !Number.isInteger(longTasksCount) ||
+    longTasksCount < 0 ||
+    typeof longTasksMaxMs !== 'number' ||
+    !Number.isFinite(longTasksMaxMs) ||
+    longTasksMaxMs < 0 ||
+    (!longTasksSupported && (longTasksCount > 0 || longTasksMaxMs > 0)) ||
+    (longTasksCount === 0 && longTasksMaxMs > 0) ||
+    (longTasksCount > 0 && longTasksMaxMs <= 0)
+  ) {
+    return null;
+  }
+  const round2 = (v: number): number => Math.round(v * 100) / 100;
+  return {
+    checkpoint,
+    selector,
+    openWallMs: round2(openWallMs),
+    firstRafMs: round2(firstRafMs),
+    longTasksSupported,
+    longTasksCount,
+    longTasksMaxMs: round2(longTasksMaxMs),
+  };
 }
 
 /**
  * Pure-presentation `shots=ON`-only Base Camp sub-modal inspection pass (`[C]` Codex `.nc-codex-modal`
  * and `[H]` Chronicle `.nc-chronicle-card`), bringing live modal coverage to 11/11 overlays without
- * mutating meta/run state. Always restores clean closed state (`Escape` + blur) in `finally`.
+ * mutating meta/run state and capturing isolated cold-open latency/LongTask metrics.
+ * Always restores clean closed state (`Escape` + blur) and cleans up perf observers in `finally`.
  */
 export async function inspectBaseCampSubModals(
   page: CdpPage,
@@ -1107,6 +1166,7 @@ export async function inspectBaseCampSubModals(
     readonly checkpoint: string;
     readonly samples: readonly UiLayoutOverflowSample[];
   }> = [];
+  const perfMetrics: BaseCampSubModalPerfMetric[] = [];
   const errors: string[] = [];
 
   const isVisible = async (selector: string): Promise<boolean> =>
@@ -1139,17 +1199,147 @@ export async function inspectBaseCampSubModals(
     );
   };
 
+  const cleanupSubModalPerfProbe = async (): Promise<void> => {
+    try {
+      await page.evaluate<void>(
+        `(() => {
+          const prev = window.__ncSubModalPerf;
+          if (prev && typeof prev.cleanup === 'function') prev.cleanup();
+        })()`,
+      );
+    } catch {
+      // Ignore cleanup errors on closed/navigating page
+    }
+  };
+
+  const startSubModalPerfProbe = async (selector: string): Promise<void> => {
+    await page.evaluate<void>(
+      `(() => {
+        const prev = window.__ncSubModalPerf;
+        if (prev && typeof prev.cleanup === 'function') prev.cleanup();
+        const targetSel = ${JSON.stringify(selector)};
+        const startTs = performance.now();
+        const state = {
+          startTs,
+          firstRafMs: null,
+          rafId: null,
+          obs: null,
+          disposed: false,
+          longTasksSupported: false,
+          longTasksCount: 0,
+          longTasksMaxMs: 0,
+          recordEntries(list) {
+            if (!Array.isArray(list)) return;
+            for (let i = 0; i < list.length; i += 1) {
+              const e = list[i];
+              if (!e || typeof e.startTime !== 'number' || typeof e.duration !== 'number') continue;
+              if (!Number.isFinite(e.startTime) || !Number.isFinite(e.duration) || e.duration <= 0) continue;
+              if (e.startTime + e.duration <= startTs) continue;
+              state.longTasksCount += 1;
+              if (e.duration > state.longTasksMaxMs) state.longTasksMaxMs = e.duration;
+            }
+          },
+          cleanup() {
+            state.disposed = true;
+            if (state.rafId !== null && typeof cancelAnimationFrame === 'function') {
+              try { cancelAnimationFrame(state.rafId); } catch {}
+              state.rafId = null;
+            }
+            if (state.obs !== null) {
+              try { state.obs.disconnect(); } catch {}
+              state.obs = null;
+            }
+            if (window.__ncSubModalPerf === state) {
+              delete window.__ncSubModalPerf;
+            }
+          },
+        };
+        window.__ncSubModalPerf = state;
+        if (typeof PerformanceObserver !== 'undefined') {
+          try {
+            const obs = new PerformanceObserver((entryList) => {
+              state.recordEntries(entryList.getEntries());
+            });
+            obs.observe({ entryTypes: ['longtask'] });
+            state.obs = obs;
+            state.longTasksSupported = true;
+          } catch {
+            state.obs = null;
+            state.longTasksSupported = false;
+          }
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          const onRaf = () => {
+            state.rafId = null;
+            if (state.disposed) return;
+            if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+              const el = document.querySelector(targetSel);
+              const visible = Boolean(
+                el && !el.hidden && !(typeof el.closest === 'function' && el.closest('[hidden]')),
+              );
+              if (!visible) {
+                state.rafId = requestAnimationFrame(onRaf);
+                return;
+              }
+            }
+            state.firstRafMs = Math.max(0, performance.now() - state.startTs);
+          };
+          state.rafId = requestAnimationFrame(onRaf);
+        }
+      })()`,
+    );
+  };
+
+  const endSubModalPerfProbe = async (): Promise<unknown> =>
+    page.evaluate<unknown>(
+      `(() => {
+        const state = window.__ncSubModalPerf;
+        if (!state) return null;
+        if (state.obs !== null && typeof state.obs.takeRecords === 'function') {
+          try { state.recordEntries(state.obs.takeRecords()); } catch {}
+        }
+        const openWallMs = Math.max(0, performance.now() - state.startTs);
+        const firstRafMs =
+          typeof state.firstRafMs === 'number' && Number.isFinite(state.firstRafMs) && state.firstRafMs >= 0
+            ? state.firstRafMs
+            : openWallMs;
+        const result = {
+          openWallMs,
+          firstRafMs,
+          longTasksSupported: state.longTasksSupported === true,
+          longTasksCount: state.longTasksCount,
+          longTasksMaxMs: state.longTasksMaxMs,
+        };
+        state.cleanup();
+        return result;
+      })()`,
+    );
+
   try {
     for (const spec of BASECAMP_SUBMODAL_SPECS) {
       await blurActive();
-      await page.pressKey(spec.key);
-      await page.waitAnimationFrame();
-      const opened = await waitForVisibility(spec.selector, true);
+      let opened = false;
+      let rawPerf: unknown = null;
+      try {
+        await startSubModalPerfProbe(spec.selector);
+        await page.pressKey(spec.key);
+        await page.waitAnimationFrame();
+        opened = await waitForVisibility(spec.selector, true);
+        if (opened) {
+          rawPerf = await endSubModalPerfProbe();
+        }
+      } finally {
+        await cleanupSubModalPerfProbe();
+      }
       if (!opened) {
         errors.push(
           `[${label}/${spec.checkpoint}] ${spec.key} failed to open ${spec.selector} within ${timeoutMs}ms`,
         );
         continue;
+      }
+      const parsedPerf = parseBaseCampSubModalPerfSample(spec.checkpoint, spec.selector, rawPerf);
+      if (parsedPerf !== null) {
+        perfMetrics.push(parsedPerf);
       }
       openedSelectors.push(spec.selector);
       const samples = await readUiLayoutOverflows(page);
@@ -1166,6 +1356,7 @@ export async function inspectBaseCampSubModals(
       await blurActive();
     }
   } finally {
+    await cleanupSubModalPerfProbe();
     try {
       for (const spec of BASECAMP_SUBMODAL_SPECS) {
         if (await isVisible(spec.selector)) {
@@ -1179,7 +1370,12 @@ export async function inspectBaseCampSubModals(
     }
   }
 
-  return { openedSelectors, samplesByCheckpoint, errors };
+  return {
+    openedSelectors,
+    samplesByCheckpoint,
+    ...(perfMetrics.length > 0 ? { perfMetrics } : {}),
+    errors,
+  };
 }
 
 export async function runBaseCampCampaign(
@@ -1449,8 +1645,12 @@ export async function runBaseCampCampaign(
     }
     await checkInterPhaseLayout('basecamp-initial');
     await captureShot('basecamp-initial');
+    let subModalPerf: readonly BaseCampSubModalPerfMetric[] = [];
     if (options.screenshotsDir !== null) {
       const subModalRes = await inspectBaseCampSubModals(page, label);
+      if (subModalRes.perfMetrics !== undefined && subModalRes.perfMetrics.length > 0) {
+        subModalPerf = subModalRes.perfMetrics;
+      }
       if (subModalRes.errors.length > 0) {
         bcErrors.push(...subModalRes.errors);
       }
@@ -1791,6 +1991,7 @@ export async function runBaseCampCampaign(
       f5ReopenedBaseCamp,
       f5RunSlotRemainedNull,
       f5PreservedLoadout,
+      ...(subModalPerf.length > 0 ? { subModalPerf } : {}),
       errors: bcErrors,
     };
 

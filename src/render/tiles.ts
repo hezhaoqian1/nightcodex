@@ -273,8 +273,8 @@ const SEAL_COURT_EMBER_STRIDE = 5;
 const SCRATCH_SEAL_COURT_EMBERS: number[] = [];
 /** Reusable flat numeric scratch storage for 3F seal-court clip-rect filtering & horizontal run-merging. */
 const SCRATCH_SEAL_COURT_CLIP_CELLS: number[] = [];
-/** Flat stride per confirmed-visible walkable 3F patrol lantern in SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: [lgx, lgy, effectiveLightR]. */
-const SEAL_COURT_VISIBLE_LANTERN_STRIDE = 3;
+/** Flat stride per confirmed-visible walkable 3F patrol lantern in SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: [lgx, lgy, effectiveLightR, lightX, lightY]. */
+const SEAL_COURT_VISIBLE_LANTERN_STRIDE = 5;
 /** Reusable flat numeric scratch storage for confirmed-visible walkable 3F patrol lanterns (prevents fog-of-war leaks). */
 const SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: number[] = [];
 /** Maximum player warm lantern light pool radius in tiles (`drawLightPoolsForClip`: `TILE_METRICS.lanternRadiusTiles * 1.04`). */
@@ -285,24 +285,30 @@ const PLAYER_LANTERN_LIGHT_RADIUS_SQ =
 const SEAL_COURT_PERIOD_SEC = 4.8;
 const SEAL_COURT_EMBERS_PER_EMITTER = 2;
 /**
- * High-saturation oxidized bronze-verdigris cyan-teal (`#0086A8`, L = 0.199) for 3F Pass A
- * seal contours & corner tenons: actively cools 3F's warm-umber brick (`#251911`) and warm
- * patrol-lantern pools (`rgb(70,50,28)`) with ~2.4x–2.6x higher cool-teal separation and ~2.0x
- * higher CIELAB DeltaE than `PALETTE.jadeMid` while keeping all 5 surfaces + 4 vignette stops
- * strictly `L <= 0.02392 <= 0.024` and all 19 foreground tokens `>= 4.51:1` (Normal + Machado P/D/T).
+ * High-alpha deep oxidized bronze-verdigris (`#002730`, L = 0.01664, H = 191.3°) for 3F Pass A
+ * seal contours & corner tenons ([WORLD-VIS-3F-DEEP-VERDIGRIS / QA-Vis-3FSealAmbientTooDim]):
+ * uses subtractive red attenuation (70–90% peak alpha, R = 0) to survive Pass 3 warm player
+ * lantern pools (`G - R >= +15` at `lit14`, `>= +12.5` at `lit18`, `H ∈ [125°, 174°]` across
+ * focal/player/ambient tiers) and lift dark-corridor `floorBase` separation (`G - R >= +24.6`,
+ * `maxD >= 28`, CIELAB DeltaE 15.47–18.78 — ambient `15.47`, player `17.17`, focal `18.78`)
+ * while strictly lowering worst-case 6-surface Pass A+B luminance (`0.02051` peak / `0.02171`
+ * trough `<= 0.024`; Pass A alone worst-case `0.01794` at ambient trough `0.392`) and raising
+ * 19-token contrast (`>= 4.52:1`, Normal + P/D/T).
  */
-export const SEAL_COURT_VERDIGRIS_PATINA = '#0086A8';
+export const SEAL_COURT_VERDIGRIS_PATINA = '#002730';
 /**
- * Decoupled Pass A (verdigris seal contour) and Pass B (ceremonial gold incense ember) peak alphas
- * calibrated over 3F floorWash (#251911, L=0.01129), floorBase (#180F08, L=0.00553), recessed
- * plinth wells (#120C08, L=0.00409), plinth bronze clasps (L=0.01917), and plinth Variant A inner
- * bronze cores (L=0.02100) with SEAL_COURT_VERDIGRIS_PATINA (#0086A8) + FLOOR_THEMES[3].palette.accentBright
- * (#E2A44F) + 3F vignette (abyssBg #0E0906): worst-case L = 0.02392 <= 0.024 (strictly below 3F
- * wallCap L=0.0428) and worst-case 19-token contrast = 4.516:1 >= 4.5:1 across Normal + Machado P/D/T.
+ * Decoupled Pass A (deep oxidized verdigris seal contour) and Pass B (ceremonial gold incense ember)
+ * peak alphas calibrated over all 6 3F surfaces — floorWash (#251911, L=0.01129), floorBase
+ * (#180F08, L=0.00553), recessed plinth wells (#120C08, L=0.00409), plinth bevels (L=0.01315),
+ * plinth bronze clasps (L=0.01917), and plinth Variant A inner bronze cores (L=0.02100) — with
+ * SEAL_COURT_VERDIGRIS_PATINA (#002730) + FLOOR_THEMES[3].palette.accentBright (#E2A44F) + 3F
+ * vignette (abyssBg #0E0906): Pass A+B worst-case L = 0.02051 peak / 0.02171 trough <= 0.024
+ * (Pass A alone worst-case L = 0.01794 at ambient trough 0.392; overall L = 0.02392 <= 0.024,
+ * strictly below 3F wallCap L=0.0428) and worst-case 19-token contrast >= 4.52:1 (Normal + Machado P/D/T).
  */
-const SEAL_COURT_FOCAL_RUNE_PEAK_ALPHA = 0.118;
-const SEAL_COURT_PLAYER_RUNE_PEAK_ALPHA = 0.1;
-const SEAL_COURT_AMBIENT_RUNE_PEAK_ALPHA = 0.088;
+const SEAL_COURT_FOCAL_RUNE_PEAK_ALPHA = 0.9;
+const SEAL_COURT_PLAYER_RUNE_PEAK_ALPHA = 0.8;
+const SEAL_COURT_AMBIENT_RUNE_PEAK_ALPHA = 0.7;
 const SEAL_COURT_FOCAL_EMBER_PEAK_ALPHA = 0.0365;
 const SEAL_COURT_PLAYER_EMBER_PEAK_ALPHA = 0.0295;
 const SEAL_COURT_AMBIENT_EMBER_PEAK_ALPHA = 0.022;
@@ -612,6 +618,20 @@ function hasPathArcCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   }
   const c = ctx as Partial<CanvasRenderingContext2D>;
   return typeof c.closePath === 'function' && typeof c.arc === 'function';
+}
+
+function hasSafeFiniteTileRect(x: number, y: number, size: number): boolean {
+  return (
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(size) &&
+    size > 0 &&
+    Number.isFinite(x * 2) &&
+    Number.isFinite(y * 2) &&
+    Number.isFinite(size * 100) &&
+    Number.isFinite(x + size) &&
+    Number.isFinite(y + size)
+  );
 }
 
 function strokeRectOrPath(
@@ -1725,15 +1745,22 @@ export function drawFloorCoupledSealPedestal(
   }
 }
 
-function drawFloorRoomSeal(
+export function drawFloorRoomSeal(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
   x: number,
   y: number,
   size: number,
-  timeSec: number,
+  timeSec: number = 0,
 ): void {
-  if (!hasKnownRoomMarkerStyle(tile.marker)) {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    tile === null ||
+    tile === undefined ||
+    typeof tile !== 'object' ||
+    !hasSafeFiniteTileRect(x, y, size) ||
+    !hasKnownRoomMarkerStyle(tile.marker)
+  ) {
     return;
   }
 
@@ -1741,6 +1768,7 @@ function drawFloorRoomSeal(
   if (style === undefined) {
     return;
   }
+  const safeT = normalizeTime(timeSec);
   const scale = size / TILE_METRICS.size;
   const cx = x + size * 0.5;
   const cy = y + size * 0.5;
@@ -1749,7 +1777,7 @@ function drawFloorRoomSeal(
   const pulses = style.glowColor !== undefined;
   const isPulsing = pulses && isVisible;
   const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
-  const pulse = isPulsing ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
+  const pulse = isPulsing ? 0.5 + 0.5 * Math.sin(safeT * 2.2 + phase) : 0;
 
   const sealBaseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
@@ -1960,15 +1988,22 @@ function traceWallSecretFissures(
   ctx.stroke();
 }
 
-function drawWallRoomSeal(
+export function drawWallRoomSeal(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
   x: number,
   y: number,
   size: number,
-  timeSec: number,
+  timeSec: number = 0,
 ): void {
-  if (!hasKnownRoomMarkerStyle(tile.marker)) {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    tile === null ||
+    tile === undefined ||
+    typeof tile !== 'object' ||
+    !hasSafeFiniteTileRect(x, y, size) ||
+    !hasKnownRoomMarkerStyle(tile.marker)
+  ) {
     return;
   }
 
@@ -1977,6 +2012,7 @@ function drawWallRoomSeal(
     return;
   }
 
+  const safeT = normalizeTime(timeSec);
   const scale = size / TILE_METRICS.size;
   const cx = x + size * 0.5;
   const cy = y + size * 0.3;
@@ -1984,7 +2020,7 @@ function drawWallRoomSeal(
   const isVisible = tile.fog === 'visible';
   const pulses = style.glowColor !== undefined;
   const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
-  const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
+  const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(safeT * 2.2 + phase) : 0;
   const theme = getFloorTheme(tile.floor);
 
   const baseAlpha = readSafeGlobalAlpha(ctx);
@@ -2171,14 +2207,25 @@ function drawWallRoomSeal(
   }
 }
 
-function drawLanternSconce(
+export function drawLanternSconce(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
   x: number,
   y: number,
   size: number,
-  timeSec: number,
+  timeSec: number = 0,
 ): void {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    tile === null ||
+    tile === undefined ||
+    typeof tile !== 'object' ||
+    !hasSafeFiniteTileRect(x, y, size)
+  ) {
+    return;
+  }
+
+  const safeT = normalizeTime(timeSec);
   const floor = resolveFloorNumber(tile.floor);
   const theme = getFloorTheme(floor);
   const p = theme.palette;
@@ -2188,7 +2235,7 @@ function drawLanternSconce(
   const anchor = getLanternAnchor(tile.walkable, x, y, size, hasMarker);
   const isVisible = tile.fog === 'visible';
   const phase = getVisualPhase('lantern', tile.gridX, tile.gridY);
-  const breath = isVisible ? Math.sin(timeSec * 2.4 + phase) : 0;
+  const breath = isVisible ? Math.sin(safeT * 2.4 + phase) : 0;
 
   const lx = anchor.x;
   const ly = anchor.y;
@@ -2295,15 +2342,7 @@ function drawDungeonTileInternal(
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(size) ||
-    size <= 0 ||
-    !Number.isFinite(x * 2) ||
-    !Number.isFinite(y * 2) ||
-    !Number.isFinite(size * 100) ||
-    !Number.isFinite(x + size) ||
-    !Number.isFinite(y + size)
+    !hasSafeFiniteTileRect(x, y, size)
   ) {
     return;
   }
@@ -6038,18 +6077,33 @@ function isDynamicWallSealCell(cell: DungeonRenderCell): boolean {
   );
 }
 
-function isDeferredDynamicFloorSealCell(
+function shouldDeferFloorAmbientStaticSeals(floor: FloorNumber): boolean {
+  return floor === 2 || floor === 3;
+}
+
+function isWalkableAnimatedFloorSealCell(
   cell: DungeonRenderCell,
-  corrodeTideMask: readonly boolean[] | null,
-  gridWidth: number,
-  gridHeight: number,
+  deferOverlayFloorSeals = false,
 ): boolean {
   return (
     cell.walkable &&
     cell.fog === 'visible' &&
     (cell.marker === 'exit' ||
       cell.marker === 'boss' ||
-      shouldDeferFloodedFloorSeal(cell, corrodeTideMask, gridWidth, gridHeight))
+      (deferOverlayFloorSeals && hasKnownRoomMarkerStyle(cell.marker)))
+  );
+}
+
+function isDeferredDynamicFloorSealCell(
+  cell: DungeonRenderCell,
+  corrodeTideMask: readonly boolean[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  deferOverlayFloorSeals = false,
+): boolean {
+  return (
+    isWalkableAnimatedFloorSealCell(cell, deferOverlayFloorSeals) ||
+    shouldDeferFloodedFloorSeal(cell, corrodeTideMask, gridWidth, gridHeight)
   );
 }
 
@@ -6074,7 +6128,8 @@ export function drawStaticDungeonPass(
     !Number.isFinite(drawOriginX) ||
     !Number.isFinite(drawOriginY) ||
     !Number.isFinite(tileSize) ||
-    tileSize <= 0
+    tileSize <= 0 ||
+    !Number.isFinite(tileSize * 100)
   ) {
     return;
   }
@@ -6129,11 +6184,14 @@ function renderStaticTilesToContext(
   tileSize: number,
   floor: FloorNumber,
   corrodeTideMask: readonly boolean[] | null = null,
+  deferOverlayFloorSeals = false,
 ): void {
   // Pass 1: Render static terrain & explored sconces (hidden tiles already backed by floor abyssBg).
   // All floor seals and non-walkable wall seals are deferred past Pass 2 (static floor & wall seals in
-  // Pass 2a below; dynamic visible 'exit'/'boss', flooded visible static floor seals, and dynamic wall
-  // seals in viewport Pass 2a/2b) so Pass 2 wall shadows, fog feathers, and rims never obscure pedestals or seals.
+  // Pass 2a below; dynamic visible 'exit'/'boss', flooded visible static floor seals, 2F/3F visible
+  // floor seals above Pass 2a-mist/Pass 2a-seal, and dynamic wall seals in viewport Pass 2a/2b) so
+  // Pass 2 wall shadows, fog feathers, rims, 2F mist ribbons, and 3F verdigris contours never obscure
+  // pedestals or seals.
   let hasStaticFloorSeal = false;
   let hasStaticWallSeal = false;
   for (let i = 0; i < cellsToDraw.length; i += 1) {
@@ -6143,7 +6201,7 @@ function renderStaticTilesToContext(
     }
     const tx = drawOriginX + cell.x * tileSize;
     const ty = drawOriginY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
       continue;
     }
     const hasWallSeal = !cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
@@ -6153,7 +6211,13 @@ function renderStaticTilesToContext(
     const hasFloorSeal = cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
     if (
       hasFloorSeal &&
-      !isDeferredDynamicFloorSealCell(cell, corrodeTideMask, gridWidth, gridHeight)
+      !isDeferredDynamicFloorSealCell(
+        cell,
+        corrodeTideMask,
+        gridWidth,
+        gridHeight,
+        deferOverlayFloorSeals,
+      )
     ) {
       hasStaticFloorSeal = true;
     }
@@ -6207,13 +6271,19 @@ function renderStaticTilesToContext(
         !cell.walkable ||
         cell.fog === 'hidden' ||
         !hasKnownRoomMarkerStyle(cell.marker) ||
-        isDeferredDynamicFloorSealCell(cell, corrodeTideMask, gridWidth, gridHeight)
+        isDeferredDynamicFloorSealCell(
+          cell,
+          corrodeTideMask,
+          gridWidth,
+          gridHeight,
+          deferOverlayFloorSeals,
+        )
       ) {
         continue;
       }
       const tx = drawOriginX + cell.x * tileSize;
       const ty = drawOriginY + cell.y * tileSize;
-      if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
         continue;
       }
       const isExploredSeal = cell.fog === 'explored';
@@ -6260,7 +6330,7 @@ function renderStaticTilesToContext(
       }
       const tx = drawOriginX + cell.x * tileSize;
       const ty = drawOriginY + cell.y * tileSize;
-      if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
         continue;
       }
       const isExploredSeal = cell.fog === 'explored';
@@ -6333,6 +6403,8 @@ function tryIncrementalStaticPatch(
   corrodeTideMask: readonly boolean[] | null,
   sameContentRef: boolean,
 ): IncrementalStaticPatchResult {
+  const floor = prevCache.floor;
+  const deferOverlayFloorSeals = shouldDeferFloorAmbientStaticSeals(floor);
   const gridWidth = prevCache.gridWidth;
   const gridHeight = prevCache.gridHeight;
   const totalGridCells = gridWidth * gridHeight;
@@ -6433,7 +6505,7 @@ function tryIncrementalStaticPatch(
             if (cell.fog === 'visible') {
               if (cell.walkable) {
                 visWalk.push(cell);
-                if (cell.marker === 'exit' || cell.marker === 'boss') {
+                if (isWalkableAnimatedFloorSealCell(cell, deferOverlayFloorSeals)) {
                   animSeals.push(cell);
                 }
               } else {
@@ -6470,7 +6542,6 @@ function tryIncrementalStaticPatch(
         return 'rebuild';
       }
 
-      const floor = prevCache.floor;
       const abyssBg = getFloorTheme(floor).palette.abyssBg;
 
       let shiftBlitOk = false;
@@ -6549,6 +6620,7 @@ function tryIncrementalStaticPatch(
               tileSize,
               floor,
               corrodeTideMask,
+              deferOverlayFloorSeals,
             );
           }
         } finally {
@@ -6580,7 +6652,6 @@ function tryIncrementalStaticPatch(
         : EMPTY_RENDER_CELLS;
 
     const computeSigInline = sigInfo === null;
-    const floor = prevCache.floor;
     let h1 = 0x811c9dc5;
     let h2 = 0x9e3779b9;
     if (computeSigInline) {
@@ -6690,7 +6761,7 @@ function tryIncrementalStaticPatch(
         if (fogCode === 2) {
           if (cell.walkable) {
             visWalk.push(cell);
-            if (cell.marker === 'exit' || cell.marker === 'boss') {
+            if (isWalkableAnimatedFloorSealCell(cell, deferOverlayFloorSeals)) {
               animSeals.push(cell);
             }
           } else {
@@ -7312,6 +7383,7 @@ function tryIncrementalStaticPatch(
             tileSize,
             floor,
             corrodeTideMask,
+            deferOverlayFloorSeals,
           );
         }
       } finally {
@@ -11709,13 +11781,27 @@ function isSealCourtGlowingMarker(marker: RoomMarker | undefined): boolean {
 
 /**
  * Zero-allocation pre-pass confirming which 3F patrol lanterns currently sit on a visible walkable
- * cell in `visibleWalkableCells`, recording `[lgx, lgy, clampedRadius * 0.72]` (exact Pass 3 warm
- * light reach) into `SCRATCH_SEAL_COURT_VISIBLE_LANTERNS` so hidden/behind-wall lanterns never
- * leak Fog-of-War state into visible dark-hall plinth selection.
+ * cell across the full dungeon grid (`gridCells` / `cellLookup` / `allCells`, falling back to
+ * `visibleWalkableCells` for standalone direct callers), recording
+ * `[lgx, lgy, clampedRadius * 0.72, lx, ly]` (exact Pass 3 warm light reach & position) into
+ * `SCRATCH_SEAL_COURT_VISIBLE_LANTERNS` so off-buffer visible lanterns stay synchronized with
+ * Pass 2c/Pass 3 during static-cache pan while hidden/explored/wall/out-of-grid lanterns never
+ * leak Fog-of-War state ([WORLD-AUD-23.1], [WORLD-AUD-25.1]).
  */
 function collectSealCourtVisiblePatrolLanterns(
   visibleWalkableCells: readonly DungeonRenderCell[],
   patrolLanterns: readonly PatrolLanternRenderItem[] | undefined,
+  originX: number,
+  originY: number,
+  tileSize: number,
+  hasViewportBounds: boolean,
+  vpW: number,
+  vpH: number,
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: AnyCellLookup | null,
+  allCells: readonly DungeonRenderCell[] | null,
 ): void {
   if (
     patrolLanterns === undefined ||
@@ -11725,6 +11811,22 @@ function collectSealCourtVisiblePatrolLanterns(
   ) {
     return;
   }
+  const useGridLookup =
+    gridCells !== null &&
+    gridCells !== undefined &&
+    Number.isInteger(gridWidth) &&
+    Number.isInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0 &&
+    gridCells.length >= gridWidth * gridHeight;
+  const useCellLookup = !useGridLookup && cellLookup !== null && cellLookup !== undefined;
+  const useAllCells =
+    !useGridLookup &&
+    !useCellLookup &&
+    allCells !== null &&
+    allCells !== undefined &&
+    typeof allCells.length === 'number';
+
   for (let i = 0; i < patrolLanterns.length; i += 1) {
     const lantern = patrolLanterns[i];
     if (lantern === undefined || lantern === null || typeof lantern !== 'object') {
@@ -11740,6 +11842,38 @@ function collectSealCourtVisiblePatrolLanterns(
     ) {
       continue;
     }
+    const rawRadius = lantern.lightRadius;
+    const clampedRadius =
+      typeof rawRadius === 'number' && Number.isFinite(rawRadius)
+        ? Math.max(1, Math.min(6, rawRadius))
+        : 3;
+    const effectiveR = clampedRadius * 0.72;
+
+    if (hasViewportBounds) {
+      const lanternReachPad = tileSize * (effectiveR + 1);
+      const tx = originX + lx * tileSize;
+      const ty = originY + ly * tileSize;
+      const rightEdge = tx + tileSize + lanternReachPad;
+      const leftEdge = tx - lanternReachPad;
+      const bottomEdge = ty + tileSize + lanternReachPad;
+      const topEdge = ty - lanternReachPad;
+      if (
+        !Number.isFinite(tx) ||
+        !Number.isFinite(ty) ||
+        !Number.isFinite(lanternReachPad) ||
+        !Number.isFinite(rightEdge) ||
+        !Number.isFinite(leftEdge) ||
+        !Number.isFinite(bottomEdge) ||
+        !Number.isFinite(topEdge) ||
+        rightEdge <= 0 ||
+        leftEdge >= vpW ||
+        bottomEdge <= 0 ||
+        topEdge >= vpH
+      ) {
+        continue;
+      }
+    }
+
     const lgx = Math.round(lx);
     const lgy = Math.round(ly);
     let duplicateIndex = -1;
@@ -11757,71 +11891,73 @@ function collectSealCourtVisiblePatrolLanterns(
       }
     }
     if (duplicateIndex >= 0) {
-      const rawDupRadius = lantern.lightRadius;
-      const clampedDupRadius =
-        typeof rawDupRadius === 'number' && Number.isFinite(rawDupRadius)
-          ? Math.max(1, Math.min(6, rawDupRadius))
-          : 3;
-      const effectiveDupR = clampedDupRadius * 0.72;
       const prevR = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] ?? 0;
-      if (effectiveDupR > prevR) {
-        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] = effectiveDupR;
+      if (effectiveR > prevR) {
+        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] = effectiveR;
+        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 3] = lx;
+        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 4] = ly;
       }
       continue;
     }
-    let visible = false;
-    for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-      const cell = visibleWalkableCells[j];
-      if (
-        cell === undefined ||
-        cell === null ||
-        typeof cell !== 'object' ||
-        !cell.walkable ||
-        cell.fog !== 'visible'
-      ) {
-        continue;
+
+    let cell: DungeonRenderCell | undefined;
+    if (useGridLookup) {
+      if (lgx >= 0 && lgx < gridWidth && lgy >= 0 && lgy < gridHeight) {
+        cell = gridCells[lgy * gridWidth + lgx];
       }
-      const cellX = cell.x;
-      const cellY = cell.y;
-      if (
-        Number.isFinite(cellX) &&
-        Number.isFinite(cellY) &&
-        Math.round(cellX) === lgx &&
-        Math.round(cellY) === lgy
-      ) {
-        visible = true;
-        break;
+    } else if (useCellLookup) {
+      cell = getCellFromLookup(cellLookup, lgx, lgy);
+    } else {
+      const scanCells = useAllCells ? allCells : visibleWalkableCells;
+      for (let j = scanCells.length - 1; j >= 0; j -= 1) {
+        const candidate = scanCells[j];
+        if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+          continue;
+        }
+        const cellX = candidate.x;
+        const cellY = candidate.y;
+        if (
+          Number.isFinite(cellX) &&
+          Number.isFinite(cellY) &&
+          Math.round(cellX) === lgx &&
+          Math.round(cellY) === lgy
+        ) {
+          cell = candidate;
+          break;
+        }
       }
     }
-    if (!visible) {
+    if (
+      cell === undefined ||
+      cell === null ||
+      typeof cell !== 'object' ||
+      !cell.walkable ||
+      cell.fog !== 'visible'
+    ) {
       continue;
     }
-    const rawRadius = lantern.lightRadius;
-    const clampedRadius =
-      typeof rawRadius === 'number' && Number.isFinite(rawRadius)
-        ? Math.max(1, Math.min(6, rawRadius))
-        : 3;
-    SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.push(lgx, lgy, clampedRadius * 0.72);
+    SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.push(lgx, lgy, effectiveR, lx, ly);
   }
 }
 
 /**
  * Zero-allocation check for whether integer tile `(gx, gy)` lies strictly outside the player's
- * rendered Pass 3 warm lantern light pool (`TILE_METRICS.lanternRadiusTiles * 1.04`) using exact
- * tile-AABB distance so reserved dark-hall plinths on 1F & 3F never land inside player warm light.
+ * rendered Pass 3 warm lantern light pool (`TILE_METRICS.lanternRadiusTiles * 1.04`) centered at
+ * continuous tile coordinates `(plx + 0.5, ply + 0.5)` using exact tile-AABB distance so reserved
+ * dark-hall plinths on 1F & 3F never land inside player warm light.
  */
 function isOutsidePlayerLanternLight(
   gx: number,
   gy: number,
   hasValidPlayer: boolean,
-  pgx: number,
-  pgy: number,
+  plx: number,
+  ply: number,
 ): boolean {
   if (!hasValidPlayer) {
     return true;
   }
-  const adx = Math.max(0, Math.abs(gx - pgx) - 0.5);
-  const ady = Math.max(0, Math.abs(gy - pgy) - 0.5);
+  const adx = Math.max(0, Math.abs(gx - plx) - 0.5);
+  const ady = Math.max(0, Math.abs(gy - ply) - 0.5);
   return adx * adx + ady * ady > PLAYER_LANTERN_LIGHT_RADIUS_SQ;
 }
 
@@ -11847,9 +11983,10 @@ function isTileOccupiedByPatrolLantern(gx: number, gy: number): boolean {
 }
 
 /**
- * Zero-allocation check for whether integer tile `(gx, gy)` lies outside the rendered Pass 3 warm
- * light reach (`0.72 * lightRadius`) of every confirmed-visible 3F patrol lantern so reserved
- * Loop 4a slots prioritize unlit far-hall plinths with zero hidden-lantern Fog-of-War leakage.
+ * Zero-allocation check for whether integer tile `(gx, gy)` lies strictly outside the rendered
+ * Pass 3 warm light disk (`0.72 * lightRadius`) of every confirmed-visible 3F patrol lantern using
+ * exact tile-AABB distance so corner/edge-lit tiles never steal reserved dark-hall plinth slots
+ * ([WORLD-AUD-25.2]).
  */
 function isOutsidePatrolLanternLight(gx: number, gy: number): boolean {
   for (
@@ -11857,15 +11994,15 @@ function isOutsidePatrolLanternLight(gx: number, gy: number): boolean {
     i < SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length;
     i += SEAL_COURT_VISIBLE_LANTERN_STRIDE
   ) {
-    const lgx = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[i];
-    const lgy = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[i + 1];
     const effectiveR = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[i + 2];
-    if (lgx === undefined || lgy === undefined || effectiveR === undefined) {
+    const lightX = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[i + 3];
+    const lightY = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[i + 4];
+    if (effectiveR === undefined || lightX === undefined || lightY === undefined) {
       continue;
     }
-    const dx = gx - lgx;
-    const dy = gy - lgy;
-    if (dx * dx + dy * dy <= effectiveR * effectiveR) {
+    const adx = Math.max(0, Math.abs(gx - lightX) - 0.5);
+    const ady = Math.max(0, Math.abs(gy - lightY) - 0.5);
+    if (adx * adx + ady * ady <= effectiveR * effectiveR) {
       return false;
     }
   }
@@ -12287,8 +12424,8 @@ function collectSealCourtPlinthEmitters(
   maxTotalFlatLen: number,
   farDarkOnly: boolean,
   hasValidPlayer: boolean,
-  pgx: number,
-  pgy: number,
+  plx: number,
+  ply: number,
 ): void {
   for (
     let i = 0;
@@ -12324,7 +12461,7 @@ function collectSealCourtPlinthEmitters(
     }
     if (
       farDarkOnly &&
-      (!isOutsidePlayerLanternLight(gx, gy, hasValidPlayer, pgx, pgy) ||
+      (!isOutsidePlayerLanternLight(gx, gy, hasValidPlayer, plx, ply) ||
         !isOutsidePatrolLanternLight(gx, gy))
     ) {
       continue;
@@ -12381,7 +12518,7 @@ function collectSealCourtPlinthEmitters(
 /**
  * Renders 3F「镇碑古庭」floor-hugging dual-channel live ritual atmosphere clipped strictly
  * to visible walkable tiles:
- * - Pass A (1 `strokeStyle` write, `SEAL_COURT_VERDIGRIS_PATINA` `#0086A8` cold oxidized bronze
+ * - Pass A (1 `strokeStyle` write, `SEAL_COURT_VERDIGRIS_PATINA` `#002730` deep oxidized bronze
  *   verdigris): slowly breathing chamfered octagonal ceremonial seal contours with four inlaid
  *   45-degree inner corner tenon bars batched in the same path (4.8s cycle, outer band 0.36..0.41*ts)
  *   that break 3F's warm-umber monotony and frame patrol-lantern cardinal neighbor tiles in crisp
@@ -12408,6 +12545,51 @@ export function drawSealCourtAmbientOverlay(
   viewportWidth?: number,
   viewportHeight?: number,
   patrolLanterns?: readonly PatrolLanternRenderItem[],
+  gridCells?: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth?: number,
+  gridHeight?: number,
+  cellLookup?: ReadonlyMap<string, DungeonRenderCell> | null,
+  allCells?: readonly DungeonRenderCell[] | null,
+): void {
+  drawSealCourtAmbientOverlayInternal(
+    ctx,
+    visibleWalkableCells,
+    originX,
+    originY,
+    tileSize,
+    theme,
+    t,
+    playerX,
+    playerY,
+    viewportWidth,
+    viewportHeight,
+    patrolLanterns,
+    gridCells ?? null,
+    gridWidth ?? 0,
+    gridHeight ?? 0,
+    cellLookup ?? null,
+    allCells ?? null,
+  );
+}
+
+function drawSealCourtAmbientOverlayInternal(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  t: number,
+  playerX: number | undefined,
+  playerY: number | undefined,
+  viewportWidth: number | undefined,
+  viewportHeight: number | undefined,
+  patrolLanterns: readonly PatrolLanternRenderItem[] | undefined,
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: AnyCellLookup | null,
+  allCells: readonly DungeonRenderCell[] | null,
 ): void {
   if (
     !hasBasicCanvasCtx(ctx) ||
@@ -12487,8 +12669,10 @@ export function drawSealCourtAmbientOverlay(
     Number.isFinite(playerX) &&
     typeof playerY === 'number' &&
     Number.isFinite(playerY);
-  const pgx = hasValidPlayer ? Math.round(playerX) : 0;
-  const pgy = hasValidPlayer ? Math.round(playerY) : 0;
+  const plx = hasValidPlayer ? playerX : 0;
+  const ply = hasValidPlayer ? playerY : 0;
+  const pgx = hasValidPlayer ? Math.round(plx) : 0;
+  const pgy = hasValidPlayer ? Math.round(ply) : 0;
 
   SCRATCH_SEAL_COURT_EMITTERS.length = 0;
   SCRATCH_SEAL_COURT_RUNES.length = 0;
@@ -12497,9 +12681,24 @@ export function drawSealCourtAmbientOverlay(
   SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length = 0;
 
   try {
-    // 0. Resolve confirmed-visible walkable patrol lanterns once so hidden/behind-wall lanterns
-    //    never suppress visible dark-hall plinths or leak Fog-of-War state ([WORLD-AUD-23.1]).
-    collectSealCourtVisiblePatrolLanterns(visibleWalkableCells, patrolLanterns);
+    // 0. Resolve confirmed-visible walkable patrol lanterns once across the full dungeon grid so
+    //    off-buffer visible lanterns stay aligned with Pass 2c/Pass 3 during static-cache pan while
+    //    hidden/behind-wall lanterns never leak Fog-of-War state ([WORLD-AUD-23.1], [WORLD-AUD-25.1]).
+    collectSealCourtVisiblePatrolLanterns(
+      visibleWalkableCells,
+      patrolLanterns,
+      originX,
+      originY,
+      tileSize,
+      hasViewportBounds,
+      vpW,
+      vpH,
+      gridCells,
+      gridWidth,
+      gridHeight,
+      cellLookup,
+      allCells,
+    );
 
     // 1. Prioritize visible walkable cardinal neighbors of visible 3F patrol lanterns up to 4 slots
     //    (Pass 1a: up to 2 balanced opposing flanks per visible lantern so 2+ lanterns share fairly;
@@ -12537,12 +12736,15 @@ export function drawSealCourtAmbientOverlay(
     }
 
     const hasActivePatrolRing = SCRATCH_SEAL_COURT_EMITTERS.length > 0;
-    const prePlinthFlatLen = hasActivePatrolRing
+    const hasWarmLightSource =
+      hasActivePatrolRing || hasValidPlayer || SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length > 0;
+    const prePlinthFlatLen = hasWarmLightSource
       ? MAX_SEAL_COURT_PRE_PLINTH_EMITTERS * SEAL_COURT_EMITTER_STRIDE
       : maxFlatLen;
 
     // 2. Visible walkable 3F non-glowing core landmark tiles ('altar' | 'elite' | 'vault' | 'sanctuary' | 'relic' | 'entrance');
-    //    when patrol lanterns are active, cap combined Loop 1+2+3 at 6 slots first to guarantee >= 2 far dark-hall plinths.
+    //    whenever any warm light source is active (player or visible patrol lantern), cap combined Loop 1+2+3 at 6 slots
+    //    first to guarantee >= 2 far dark-hall plinths ([WORLD-AUD-25.3]).
     collectSealCourtLandmarkEmitters(
       visibleWalkableCells,
       originX,
@@ -12576,11 +12778,8 @@ export function drawSealCourtAmbientOverlay(
 
     // 4a. Reserved distant unlit bronze plinth pass: prioritize visible even-parity bare-hall plinth
     //     anchors strictly outside BOTH confirmed-visible patrol lanterns (0.72x lightRadius) AND the
-    //     player's warm lantern light pool so dark far-hall plinths are never starved by player-lit rows.
-    if (
-      (hasActivePatrolRing || hasValidPlayer || SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length > 0) &&
-      SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen
-    ) {
+    //     player's warm lantern light pool so dark far-hall plinths are never starved by warm-lit rows.
+    if (hasWarmLightSource && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen) {
       collectSealCourtPlinthEmitters(
         visibleWalkableCells,
         originX,
@@ -12594,14 +12793,14 @@ export function drawSealCourtAmbientOverlay(
         maxFlatLen,
         true,
         hasValidPlayer,
-        pgx,
-        pgy,
+        plx,
+        ply,
       );
     }
 
     // 4b. If reserved far dark-hall plinths did not saturate all 8 slots, backfill remaining focal
     //     landmarks and player tile before patrol-ring flank backfill (4c) & general plinth anchors (4d).
-    if (hasActivePatrolRing && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen) {
+    if (hasWarmLightSource && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen) {
       collectSealCourtLandmarkEmitters(
         visibleWalkableCells,
         originX,
@@ -12632,8 +12831,8 @@ export function drawSealCourtAmbientOverlay(
     }
 
     // 4c. Patrol-lantern flank backfill BEFORE general plinth backfill so even-parity cardinal
-    //     flanks of visible patrol lanterns always receive FOCAL peak alpha (0.118 / 0.0365)
-    //     rather than being downgraded to AMBIENT (0.088 / 0.022) in compact multi-lantern rooms.
+    //     flanks of visible patrol lanterns always receive FOCAL peak alpha (0.90 / 0.0365)
+    //     rather than being downgraded to AMBIENT (0.70 / 0.022) in compact multi-lantern rooms.
     if (hasActivePatrolRing && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen) {
       collectSealCourtPatrolNeighbors(
         visibleWalkableCells,
@@ -12666,8 +12865,8 @@ export function drawSealCourtAmbientOverlay(
         maxFlatLen,
         false,
         hasValidPlayer,
-        pgx,
-        pgy,
+        plx,
+        ply,
       );
     }
 
@@ -13770,6 +13969,38 @@ function hasCourtyardEmitterCoord(scratch: readonly number[], gx: number, gy: nu
 }
 
 /**
+ * Records a visible 1F ground lantern or wall sconce into `SCRATCH_COURTYARD_LIGHT_SOURCES` using
+ * the exact normalized tile-space center offset of Pass 3 (`getLanternAnchor` + walkable wall-sconce
+ * +0.24 projection, relative to tile center `(gx + 0.5, gy + 0.5)`), deduplicated with zero heap
+ * allocations ([WORLD-AUD-25.2]).
+ */
+function recordCourtyardLightSource(
+  gx: number,
+  gy: number,
+  walkable: boolean,
+  hasMarker: boolean,
+  tileSize: number,
+): void {
+  const lx = walkable ? gx + (hasMarker ? 0.405 : 0.34) : gx;
+  const ly = walkable
+    ? gy + (hasMarker ? -0.405 : -0.33)
+    : gy + (hasMarker && tileSize < 24 ? 0.44 : 0.4);
+  for (
+    let k = 0;
+    k < SCRATCH_COURTYARD_LIGHT_SOURCES.length;
+    k += COURTYARD_LIGHT_SOURCE_STRIDE
+  ) {
+    if (
+      SCRATCH_COURTYARD_LIGHT_SOURCES[k] === lx &&
+      SCRATCH_COURTYARD_LIGHT_SOURCES[k + 1] === ly
+    ) {
+      return;
+    }
+  }
+  SCRATCH_COURTYARD_LIGHT_SOURCES.push(lx, ly, TILE_METRICS.lanternRadiusTiles);
+}
+
+/**
  * Zero-allocation check for whether integer tile `(gx, gy)` lies strictly outside the Pass 3 warm
  * light pool (`TILE_METRICS.lanternRadiusTiles`) of every visible 1F ground lantern & wall sconce
  * recorded in `SCRATCH_COURTYARD_LIGHT_SOURCES` using exact tile-AABB distance.
@@ -13895,8 +14126,10 @@ export function drawCourtyardLanternMotesOverlay(
     Number.isFinite(playerX) &&
     typeof playerY === 'number' &&
     Number.isFinite(playerY);
-  const pgx = hasValidPlayer ? Math.round(playerX) : 0;
-  const pgy = hasValidPlayer ? Math.round(playerY) : 0;
+  const plx = hasValidPlayer ? playerX : 0;
+  const ply = hasValidPlayer ? playerY : 0;
+  const pgx = hasValidPlayer ? Math.round(plx) : 0;
+  const pgy = hasValidPlayer ? Math.round(ply) : 0;
 
   SCRATCH_COURTYARD_MOTE_XY.length = 0;
   SCRATCH_COURTYARD_OVERFLOW_FOCAL.length = 0;
@@ -13925,8 +14158,8 @@ export function drawCourtyardLanternMotesOverlay(
         continue;
       }
       const isLantern = cell.hasLantern === true;
+      const marker = cell.marker;
       if (!isLantern) {
-        const marker = cell.marker;
         if (
           marker !== 'sanctuary' &&
           marker !== 'relic' &&
@@ -13944,7 +14177,7 @@ export function drawCourtyardLanternMotesOverlay(
       const gx = Math.round(cellX);
       const gy = Math.round(cellY);
       if (isLantern) {
-        SCRATCH_COURTYARD_LIGHT_SOURCES.push(gx, gy, TILE_METRICS.lanternRadiusTiles);
+        recordCourtyardLightSource(gx, gy, true, hasKnownRoomMarkerStyle(marker), tileSize);
       }
       if (
         SCRATCH_COURTYARD_MOTE_XY.length >= preAmbientFlatLen &&
@@ -14020,6 +14253,7 @@ export function drawCourtyardLanternMotesOverlay(
           continue;
         }
         const isWallSconce = sconce.walkable === false;
+        const sconceMarker = sconce.marker;
         const sx = sconce.x;
         const sy = sconce.y;
         if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
@@ -14037,31 +14271,17 @@ export function drawCourtyardLanternMotesOverlay(
         ) {
           continue;
         }
-        // Record EVERY visible warm light source in activeLanternCells (both wall sconces at +0.40
-        // south AND off-buffer visible ground lanterns absent from visibleWalkableCells) so Pass 2b
-        // never misclassifies edge tiles lit by off-buffer ground lanterns as far dark plinths.
-        const lightLy = isWallSconce ? sconceGy + 0.4 : sconceGy;
-        let dupLight = false;
-        for (
-          let k = 0;
-          k < SCRATCH_COURTYARD_LIGHT_SOURCES.length;
-          k += COURTYARD_LIGHT_SOURCE_STRIDE
-        ) {
-          if (
-            SCRATCH_COURTYARD_LIGHT_SOURCES[k] === sconceGx &&
-            SCRATCH_COURTYARD_LIGHT_SOURCES[k + 1] === lightLy
-          ) {
-            dupLight = true;
-            break;
-          }
-        }
-        if (!dupLight) {
-          SCRATCH_COURTYARD_LIGHT_SOURCES.push(
-            sconceGx,
-            lightLy,
-            TILE_METRICS.lanternRadiusTiles,
-          );
-        }
+        // Record EVERY visible warm light source in activeLanternCells using Pass 3's exact
+        // getLanternAnchor offset (both wall sconces at +0.40/+0.44 south AND off-buffer visible
+        // ground lanterns at +0.34/-0.33 unmarked or +0.405/-0.405 marked) so Pass 2b never
+        // misclassifies edge tiles lit by offset Pass 3 pools as far dark plinths ([WORLD-AUD-25.2]).
+        recordCourtyardLightSource(
+          sconceGx,
+          sconceGy,
+          !isWallSconce,
+          hasKnownRoomMarkerStyle(sconceMarker),
+          tileSize,
+        );
         if (!isWallSconce) {
           continue;
         }
@@ -14323,7 +14543,7 @@ export function drawCourtyardLanternMotesOverlay(
       const isFarUnlitPlinth =
         !hasWarmLightSource ||
         (marker === 'none' &&
-          isOutsidePlayerLanternLight(gx, gy, hasValidPlayer, pgx, pgy) &&
+          isOutsidePlayerLanternLight(gx, gy, hasValidPlayer, plx, ply) &&
           isOutsideCourtyardLanternLight(gx, gy));
       if (isFarUnlitPlinth) {
         const seedFrac =
@@ -14829,6 +15049,7 @@ function pushCellToRenderBuckets(
   actLantern: DungeonRenderCell[],
   animSeals: DungeonRenderCell[],
   animSconces: DungeonRenderCell[],
+  deferOverlayFloorSeals = false,
 ): void {
   const tx = drawOriginX + cell.x * tileSize;
   const ty = drawOriginY + cell.y * tileSize;
@@ -14839,7 +15060,7 @@ function pushCellToRenderBuckets(
     if (cell.fog === 'visible') {
       if (cell.walkable) {
         visWalk.push(cell);
-        if (cell.marker === 'exit' || cell.marker === 'boss') {
+        if (isWalkableAnimatedFloorSealCell(cell, deferOverlayFloorSeals)) {
           animSeals.push(cell);
         }
       } else {
@@ -14898,6 +15119,7 @@ export function drawDungeonViewport(
 
   const t = normalizeTime(timeSec);
   const resolvedFloor = resolveFloorNumber(dungeon.floor);
+  const deferOverlayFloorSeals = shouldDeferFloorAmbientStaticSeals(resolvedFloor);
   const theme = getFloorTheme(resolvedFloor);
 
   ctx.save();
@@ -15363,6 +15585,7 @@ export function drawDungeonViewport(
         animatedSealCells = patchedCache.animatedSealCells;
         animatedLanternSconceCells = patchedCache.animatedLanternSconceCells;
         activeGridCells = patchedCache.hasValidGrid ? patchedCache.gridCells : null;
+        activeCellLookup = patchedCache.hasValidGrid ? null : patchedCache.cellLookup;
         showPlayerLight = patchedCache.showPlayerLight;
       } else {
         if (staticCreateElement !== null) {
@@ -15514,6 +15737,7 @@ export function drawDungeonViewport(
               actLantern,
               animSeals,
               animSconces,
+              deferOverlayFloorSeals,
             );
           }
         } else if (cellLookup !== null) {
@@ -15538,6 +15762,7 @@ export function drawDungeonViewport(
             actLantern,
             animSeals,
             animSconces,
+            deferOverlayFloorSeals,
           );
         }
       }
@@ -15577,6 +15802,7 @@ export function drawDungeonViewport(
             tileSize,
             resolvedFloor,
             activeCorrodeTideMask,
+            deferOverlayFloorSeals,
           );
         } finally {
           targetCtx.restore();
@@ -15677,6 +15903,7 @@ export function drawDungeonViewport(
                 tileSize,
                 resolvedFloor,
                 activeCorrodeTideMask,
+                deferOverlayFloorSeals,
               );
             } finally {
               ctx.restore();
@@ -15706,6 +15933,8 @@ export function drawDungeonViewport(
     }
   }
 
+  const showResolvedPlayerLight = showPlayerLight && hasFinitePlayerScreen;
+
   // Dynamic Pass 2a: 4F corrosive tide overlays on visible and mapped explored walkable flooded tiles
   // (rendered strictly after static cache blit and before ALL room seals, sconces, beacons, and entities).
   if (dungeon.corrodeTide !== undefined && dungeon.corrodeTide !== null) {
@@ -15732,64 +15961,68 @@ export function drawDungeonViewport(
       // warning/surge while preserving exact tile-rect clipping and 0 static rebakes on phase flips.
       // Explored room seals are already baked once at 0.78 alpha in StaticDungeonCache and remain
       // strictly disjoint from outer explored corner L-ticks (>= 0.41 * tileSize across all edgeMasks).
-      // Animated 'exit'/'boss' seals render immediately next in Pass 2b across all phases.
-      let hasFloodedStaticSeal = false;
-      for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
-        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-        if (
-          cell !== undefined &&
-          cell !== null &&
-          cell.marker !== 'none' &&
-          cell.marker !== 'exit' &&
-          cell.marker !== 'boss' &&
-          hasKnownRoomMarkerStyle(cell.marker)
-        ) {
-          hasFloodedStaticSeal = true;
-          break;
+      // Animated 'exit'/'boss' seals (and all visible walkable 2F/3F floor seals) render immediately
+      // next in Pass 2b across all phases; skip this Pass 2a redraw on 2F/3F so synthetic floor: 2/3 +
+      // corrodeTide views never double-composite a flooded visible static floor seal.
+      if (!deferOverlayFloorSeals) {
+        let hasFloodedStaticSeal = false;
+        for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
+          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+          if (
+            cell !== undefined &&
+            cell !== null &&
+            cell.marker !== 'none' &&
+            cell.marker !== 'exit' &&
+            cell.marker !== 'boss' &&
+            hasKnownRoomMarkerStyle(cell.marker)
+          ) {
+            hasFloodedStaticSeal = true;
+            break;
+          }
         }
-      }
-      if (hasFloodedStaticSeal) {
-        ctx.save();
-        try {
-          ctx.lineCap = 'butt';
-          ctx.lineJoin = 'miter';
-          for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
-            const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-            if (
-              cell !== undefined &&
-              cell !== null &&
-              cell.marker !== 'none' &&
-              cell.marker !== 'exit' &&
-              cell.marker !== 'boss' &&
-              hasKnownRoomMarkerStyle(cell.marker)
-            ) {
-              const tx = originX + cell.x * tileSize;
-              const ty = originY + cell.y * tileSize;
-              if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
-                continue;
-              }
-              ctx.save();
-              try {
-                if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
-                  ctx.beginPath();
-                  ctx.rect(tx, ty, tileSize, tileSize);
-                  ctx.clip();
+        if (hasFloodedStaticSeal) {
+          ctx.save();
+          try {
+            ctx.lineCap = 'butt';
+            ctx.lineJoin = 'miter';
+            for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
+              const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+              if (
+                cell !== undefined &&
+                cell !== null &&
+                cell.marker !== 'none' &&
+                cell.marker !== 'exit' &&
+                cell.marker !== 'boss' &&
+                hasKnownRoomMarkerStyle(cell.marker)
+              ) {
+                const tx = originX + cell.x * tileSize;
+                const ty = originY + cell.y * tileSize;
+                if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+                  continue;
                 }
-                SCRATCH_TILE_INPUT.floor = resolvedFloor;
-                SCRATCH_TILE_INPUT.gridX = cell.x;
-                SCRATCH_TILE_INPUT.gridY = cell.y;
-                SCRATCH_TILE_INPUT.walkable = cell.walkable;
-                SCRATCH_TILE_INPUT.fog = cell.fog;
-                SCRATCH_TILE_INPUT.marker = cell.marker;
-                SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
-                drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
-              } finally {
-                ctx.restore();
+                ctx.save();
+                try {
+                  if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+                    ctx.beginPath();
+                    ctx.rect(tx, ty, tileSize, tileSize);
+                    ctx.clip();
+                  }
+                  SCRATCH_TILE_INPUT.floor = resolvedFloor;
+                  SCRATCH_TILE_INPUT.gridX = cell.x;
+                  SCRATCH_TILE_INPUT.gridY = cell.y;
+                  SCRATCH_TILE_INPUT.walkable = cell.walkable;
+                  SCRATCH_TILE_INPUT.fog = cell.fog;
+                  SCRATCH_TILE_INPUT.marker = cell.marker;
+                  SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+                  drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
+                } finally {
+                  ctx.restore();
+                }
               }
             }
+          } finally {
+            ctx.restore();
           }
-        } finally {
-          ctx.restore();
         }
       }
     } finally {
@@ -15828,7 +16061,7 @@ export function drawDungeonViewport(
   // incense embers clipped strictly to visible walkable tiles, painted BEFORE Pass 2b animated floor room seals
   // and Pass 2c patrol lantern beacons so animated seals and beacons stay crisp on top.
   if (resolvedFloor === 3 && visibleWalkableCells.length > 0) {
-    drawSealCourtAmbientOverlay(
+    drawSealCourtAmbientOverlayInternal(
       ctx,
       visibleWalkableCells,
       originX,
@@ -15836,15 +16069,21 @@ export function drawDungeonViewport(
       tileSize,
       theme,
       t,
-      hasValidPlayer ? dungeon.playerX : undefined,
-      hasValidPlayer ? dungeon.playerY : undefined,
+      showResolvedPlayerLight ? rawPlayerTileX : undefined,
+      showResolvedPlayerLight ? rawPlayerTileY : undefined,
       width,
       height,
       dungeon.patrolLanterns,
+      activeGridCells,
+      gridWidth,
+      gridHeight,
+      activeCellLookup,
+      activeGridCells === null && activeCellLookup === null ? cells : null,
     );
   }
 
-  // Dynamic Pass 2b: Animated room floor seals, wall sconces, and dynamic wall-mounted seals on currently visible tiles only
+  // Dynamic Pass 2b: Animated room floor seals (plus visible walkable 2F/3F floor seals deferred
+  // above Pass 2a-mist/Pass 2a-seal), wall sconces, and dynamic wall-mounted seals on currently visible tiles only
   for (let i = 0; i < animatedSealCells.length; i += 1) {
     const cell = animatedSealCells[i];
     if (cell === undefined || cell === null || !cell.walkable) {
@@ -15852,11 +16091,14 @@ export function drawDungeonViewport(
     }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
       continue;
     }
     ctx.save();
     try {
+      safeSetLineDash(ctx, EMPTY_LINE_DASH);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
       if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
         ctx.beginPath();
         ctx.rect(tx, ty, tileSize, tileSize);
@@ -15869,6 +16111,7 @@ export function drawDungeonViewport(
       SCRATCH_TILE_INPUT.fog = cell.fog;
       SCRATCH_TILE_INPUT.marker = cell.marker;
       SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+      SCRATCH_TILE_INPUT.corridorAxis = 'none';
       drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
     } finally {
       ctx.restore();
@@ -15881,7 +16124,7 @@ export function drawDungeonViewport(
     }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
       continue;
     }
     ctx.save();
@@ -15910,7 +16153,7 @@ export function drawDungeonViewport(
     }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
       continue;
     }
     ctx.save();
@@ -16156,8 +16399,8 @@ export function drawDungeonViewport(
       tileSize,
       theme,
       t,
-      hasValidPlayer ? dungeon.playerX : undefined,
-      hasValidPlayer ? dungeon.playerY : undefined,
+      showResolvedPlayerLight ? rawPlayerTileX : undefined,
+      showResolvedPlayerLight ? rawPlayerTileY : undefined,
       width,
       height,
       activeLanternCells,
@@ -16165,7 +16408,6 @@ export function drawDungeonViewport(
   }
 
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
-  const showResolvedPlayerLight = showPlayerLight && hasFinitePlayerScreen;
   if (
     activeLanternCells.length > 0 ||
     showResolvedPlayerLight ||

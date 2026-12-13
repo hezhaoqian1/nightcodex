@@ -2068,15 +2068,19 @@ interface PartySlotRefs {
   readonly hpTrailBar: HTMLDivElement;
   readonly hpBar: HTMLDivElement;
   readonly shieldBar: HTMLDivElement;
+  readonly statusRow: HTMLDivElement;
   readonly weaknessBadge: HTMLSpanElement;
   readonly weaknessCanvas: HTMLCanvasElement;
   readonly weaknessText: HTMLSpanElement;
   readonly chargeBadge: HTMLSpanElement;
   readonly chargeCanvas: HTMLCanvasElement;
   readonly chargeText: HTMLSpanElement;
+  readonly chargeExt: HTMLSpanElement;
+  readonly chargeVal: HTMLSpanElement;
   readonly switchBadge: HTMLSpanElement;
   readonly eotBadge: HTMLSpanElement;
   readonly statusPillsWrap: HTMLSpanElement;
+  statusRowVisiblePills: number;
   readonly onClick: () => void;
   portraitKey: string;
   elementKey: string;
@@ -2214,6 +2218,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const chargeCanvas = createEl('canvas', 'nc-canvas-icon');
   releaseCanvas(chargeCanvas);
   const chargeText = createEl('span');
+  const chargePrefix = createEl('span', 'nc-charge-prefix', '充');
+  const chargeExt = createEl('span', 'nc-charge-ext', '能 ');
+  const chargeVal = createEl('span', 'nc-charge-val', '0');
+  chargeText.appendChild(chargePrefix);
+  chargeText.appendChild(chargeExt);
+  chargeText.appendChild(chargeVal);
   chargeBadge.appendChild(chargeCanvas);
   chargeBadge.appendChild(chargeText);
 
@@ -2265,15 +2275,19 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     hpTrailBar,
     hpBar,
     shieldBar,
+    statusRow,
     weaknessBadge,
     weaknessCanvas,
     weaknessText,
     chargeBadge,
     chargeCanvas,
     chargeText,
+    chargeExt,
+    chargeVal,
     switchBadge,
     eotBadge,
     statusPillsWrap,
+    statusRowVisiblePills: 0,
     onClick,
     portraitKey: '',
     elementKey: '',
@@ -3104,6 +3118,10 @@ function updatePartySlot(
       slot.shieldBarTransform = 'translateX(0%) scaleX(0)';
       slot.shieldBar.style.transform = 'translateX(0%) scaleX(0)';
     }
+    slot.hpText.className = 'nc-hp-text';
+    slot.hpText.textContent = '';
+    slot.statusRowVisiblePills = 0;
+    setElementClass(slot.statusRow, 'nc-slot-status-row--crowded', false);
     slot.shieldBar.hidden = true;
     slot.weaknessBadge.hidden = true;
     slot.weaknessText.textContent = '';
@@ -3450,6 +3468,11 @@ function updatePartySlot(
 
   // Dual HP + Shield bars & tabular readout
   const isLowHp = safeHp > 0 && safeHp / safeMaxHp <= 0.3;
+  slot.hpText.className = isFainted
+    ? 'nc-hp-text nc-hp-text--fainted'
+    : isLowHp
+      ? 'nc-hp-text nc-hp-text--low'
+      : 'nc-hp-text';
   slot.hpText.textContent = isFainted
     ? `${safeHp}/${safeMaxHp} · 已退场`
     : isLowHp
@@ -3498,6 +3521,8 @@ function updatePartySlot(
       slot.statusPillsWrap.replaceChildren();
     }
     slot.statusPillsWrap.hidden = true;
+    slot.statusRowVisiblePills = 0;
+    setElementClass(slot.statusRow, 'nc-slot-status-row--crowded', false);
     return;
   }
 
@@ -3510,8 +3535,8 @@ function updatePartySlot(
   const safeCharge = safeInt(unit.charge, 0);
   const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : null;
   const isChargeFull = safeMaxCharge !== null && safeCharge >= safeMaxCharge;
-  slot.chargeText.textContent =
-    safeMaxCharge !== null ? `充能 ${safeCharge}/${safeMaxCharge}` : `充能 ${safeCharge}`;
+  slot.chargeVal.textContent =
+    safeMaxCharge !== null ? `${safeCharge}/${safeMaxCharge}` : `${safeCharge}`;
   const chargeTip =
     safeMaxCharge !== null
       ? isChargeFull
@@ -3781,10 +3806,21 @@ function updatePartySlot(
         );
         slot.statusPillsWrap.appendChild(overflowChip);
       }
+      slot.statusRowVisiblePills =
+        Math.min(displayChips.length, maxVisibleStatusChips) +
+        (displayChips.length > maxVisibleStatusChips ? 1 : 0);
     } else {
       slot.statusPillsWrap.hidden = true;
+      slot.statusRowVisiblePills = 0;
     }
   }
+
+  const totalVisibleBadges =
+    (slot.chargeBadge.hidden ? 0 : 1) +
+    (slot.switchBadge.hidden ? 0 : 1) +
+    (slot.eotBadge.hidden ? 0 : 1) +
+    slot.statusRowVisiblePills;
+  setElementClass(slot.statusRow, 'nc-slot-status-row--crowded', totalVisibleBadges >= 4);
 }
 
 interface LegendEntry {
@@ -5533,7 +5569,12 @@ export function mountHud(
   battleLogBtn.title = `按 [H] 或点击展开/折叠最近 ${BATTLE_LOG_MAX_ENTRIES} 条战斗战报（按 [Esc] 关闭）`;
 
   const bindingChanceWrap = createEl('div', 'nc-binding-chance');
-  const bindingChanceLabel = createEl('span', undefined, '结契成功率');
+  const bindingChanceLabel = createEl('span', 'nc-binding-chance-label');
+  const bindingChancePrefix = createEl('span', 'nc-binding-chance-prefix', '结契成功率');
+  const bindingChanceRem = createEl('span', 'nc-binding-chance-rem nc-num', '');
+  bindingChanceRem.hidden = true;
+  bindingChanceLabel.appendChild(bindingChancePrefix);
+  bindingChanceLabel.appendChild(bindingChanceRem);
   const bindingChanceVal = createEl('span', 'nc-binding-chance-value nc-num', '0%');
   bindingChanceWrap.appendChild(bindingChanceLabel);
   bindingChanceWrap.appendChild(bindingChanceVal);
@@ -5708,9 +5749,15 @@ export function mountHud(
   targetPopSwitcher.appendChild(targetPopSwitchHint);
 
   const targetPopHead = createEl('div', 'nc-target-pop-head');
+  const targetPopTitleGroup = createEl('div', 'nc-target-pop-title-group');
   const targetPopTitle = createEl('strong', 'nc-target-pop-title', '');
+  const targetPopScrollCue = createEl('span', 'nc-target-pop-scroll-cue nc-num', '↓ 下滑更多');
+  targetPopScrollCue.setAttribute('aria-hidden', 'true');
+  targetPopScrollCue.hidden = true;
+  targetPopTitleGroup.appendChild(targetPopTitle);
+  targetPopTitleGroup.appendChild(targetPopScrollCue);
   const targetPopBadges = createEl('div', 'nc-target-pop-badges');
-  targetPopHead.appendChild(targetPopTitle);
+  targetPopHead.appendChild(targetPopTitleGroup);
   targetPopHead.appendChild(targetPopBadges);
 
   const targetPopStats = createEl('div', 'nc-target-pop-stats nc-num');
@@ -5971,8 +6018,120 @@ export function mountHud(
     }
   }
 
+  interface TargetPopoverOverflowState {
+    readonly isScrollable: boolean;
+    readonly hasMoreBelow: boolean;
+  }
+  const TARGET_POPOVER_NO_OVERFLOW: TargetPopoverOverflowState = {
+    isScrollable: false,
+    hasMoreBelow: false,
+  };
+  const TARGET_POPOVER_MORE_BELOW: TargetPopoverOverflowState = {
+    isScrollable: true,
+    hasMoreBelow: true,
+  };
+  const TARGET_POPOVER_AT_BOTTOM: TargetPopoverOverflowState = {
+    isScrollable: true,
+    hasMoreBelow: false,
+  };
+  const TARGET_POPOVER_SCROLL_OPTS: AddEventListenerOptions = { passive: true };
+
+  let targetPopScrollCueRaf: number | null = null;
+  let lastTargetPopScrollCueHidden = true;
+  let lastTargetPopScrollCueReached = false;
+  let lastTargetPopoverOverflow = false;
+
+  function cancelTargetPopoverScrollCueRaf(): void {
+    if (targetPopScrollCueRaf !== null) {
+      const caf = globalThis.cancelAnimationFrame;
+      if (typeof caf === 'function') {
+        runBestEffort(() => caf(targetPopScrollCueRaf!));
+      }
+      targetPopScrollCueRaf = null;
+    }
+  }
+
+  function applyTargetPopoverScrollCue(state: TargetPopoverOverflowState): void {
+    const nextHidden = !state.isScrollable;
+    const nextReached = state.isScrollable && !state.hasMoreBelow;
+    const nextOverflow = state.hasMoreBelow;
+    if (nextHidden !== lastTargetPopScrollCueHidden) {
+      lastTargetPopScrollCueHidden = nextHidden;
+      targetPopScrollCue.hidden = nextHidden;
+    }
+    if (nextReached !== lastTargetPopScrollCueReached) {
+      lastTargetPopScrollCueReached = nextReached;
+      setElementClass(targetPopScrollCue, 'nc-target-pop-scroll-cue--reached', nextReached);
+    }
+    if (nextOverflow !== lastTargetPopoverOverflow) {
+      lastTargetPopoverOverflow = nextOverflow;
+      setElementClass(targetPopover, 'nc-target-popover--overflow', nextOverflow);
+    }
+  }
+
+  function resetTargetPopoverScrollCue(): void {
+    applyTargetPopoverScrollCue(TARGET_POPOVER_NO_OVERFLOW);
+  }
+
+  function measureTargetPopoverOverflow(): TargetPopoverOverflowState {
+    let sh = 0;
+    let ch = 0;
+    let st = 0;
+    try {
+      sh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+      ch = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
+      st = Number((targetPopover as { readonly scrollTop?: unknown }).scrollTop);
+    } catch {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0) {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    if (sh - ch <= 6) {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    return sh - st - ch > 6 ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
+  }
+
+  function syncTargetPopoverScrollCue(): void {
+    if (destroyed || targetPopover.hidden) {
+      resetTargetPopoverScrollCue();
+      return;
+    }
+    applyTargetPopoverScrollCue(measureTargetPopoverOverflow());
+  }
+
+  function scheduleTargetPopoverScrollCue(): void {
+    cancelTargetPopoverScrollCueRaf();
+    if (destroyed || targetPopover.hidden) {
+      resetTargetPopoverScrollCue();
+      return;
+    }
+    const raf = globalThis.requestAnimationFrame;
+    if (typeof raf === 'function') {
+      let completedSync = false;
+      const rafId = raf(() => {
+        completedSync = true;
+        targetPopScrollCueRaf = null;
+        syncTargetPopoverScrollCue();
+      });
+      if (!completedSync) {
+        targetPopScrollCueRaf = rafId;
+      }
+    }
+  }
+
+  const onTargetPopoverScroll = (): void => {
+    if (destroyed) {
+      return;
+    }
+    syncTargetPopoverScrollCue();
+  };
+
   function closeTargetPopover(): void {
     clearTargetInspectorHoverCloseTimer();
+    cancelTargetPopoverScrollCueRaf();
+    resetTargetPopoverScrollCue();
     targetInspectorPinned = false;
     targetInspectorHovered = false;
     targetInspectorFocused = false;
@@ -6140,7 +6299,8 @@ export function mountHud(
       hasBackSnipe,
     );
 
-    if (lastTargetPopoverKey !== nextKey) {
+    const targetContentChanged = lastTargetPopoverKey !== nextKey;
+    if (targetContentChanged) {
       lastTargetPopoverKey = nextKey;
 
       // 0. Multi-foe target switcher tabs & front-lock/inspected-vs-locked clarity cue
@@ -6611,9 +6771,13 @@ export function mountHud(
       hoveredDownsideLedger = false;
       syncRelicPopover();
     }
-    if (targetPopover.hidden) {
+    const wasTargetPopHidden = targetPopover.hidden;
+    if (wasTargetPopHidden) {
       targetPopover.hidden = false;
       setElementClass(root, 'nc-hud--target-open', true);
+    }
+    if (wasTargetPopHidden || targetContentChanged) {
+      scheduleTargetPopoverScrollCue();
     }
     lastTargetMemoBattleRef = battle;
     lastTargetMemoOverrideKey = inspectedTargetOverrideKey;
@@ -9932,10 +10096,15 @@ export function mountHud(
       } else {
         bindingEnragePill.hidden = true;
       }
-      bindingChanceLabel.textContent =
-        attemptsRem !== undefined && maxAttempts !== undefined
-          ? `结契率（余 ${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}）`
-          : '结契成功率';
+      if (attemptsRem !== undefined && maxAttempts !== undefined) {
+        bindingChancePrefix.textContent = '结契率';
+        bindingChanceRem.textContent = `（余 ${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}）`;
+        bindingChanceRem.hidden = false;
+      } else {
+        bindingChancePrefix.textContent = '结契成功率';
+        bindingChanceRem.textContent = '';
+        bindingChanceRem.hidden = true;
+      }
       bindingChanceVal.textContent = `${chance}%`;
       bindingTrack.setAttribute('aria-valuenow', String(chance));
     }
@@ -12041,6 +12210,10 @@ export function mountHud(
         premeasuredDownsideScrollable = measureDownsideLedgerOverflow();
       }
     }
+    let premeasuredTargetPopoverOverflow: TargetPopoverOverflowState | undefined;
+    if (!targetPopover.hidden) {
+      premeasuredTargetPopoverOverflow = measureTargetPopoverOverflow();
+    }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
       if (isSynergyStripAncestorHidden()) {
         lastSynergyStripWasUnmeasured = true;
@@ -12053,6 +12226,9 @@ export function mountHud(
     }
     if (premeasuredDownsideScrollable !== undefined) {
       applyDownsideLedgerOverflow(premeasuredDownsideScrollable);
+    }
+    if (premeasuredTargetPopoverOverflow !== undefined) {
+      applyTargetPopoverScrollCue(premeasuredTargetPopoverOverflow);
     }
     if (dpr !== lastRenderedDpr) {
       lastRenderedDpr = dpr;
@@ -12130,6 +12306,7 @@ export function mountHud(
       !relicPopover.hidden &&
       !popDownsideLedgerList.hidden &&
       !downsideAncestorHidden;
+    const targetPopoverNeedsOverflowCheck = !targetPopover.hidden;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     const dprChanged = dpr !== lastRenderedDpr;
@@ -12144,7 +12321,8 @@ export function mountHud(
       !synergyNeedsOverflowCheck &&
       !relicNeedsOverflowCheck &&
       !partyPopoverNeedsReanchor &&
-      !downsideLedgerNeedsOverflowCheck
+      !downsideLedgerNeedsOverflowCheck &&
+      !targetPopoverNeedsOverflowCheck
     ) {
       return;
     }
@@ -12154,11 +12332,15 @@ export function mountHud(
       !relicNeedsOverflowCheck &&
       !partyPopoverNeedsReanchor &&
       !downsideLedgerNeedsOverflowCheck &&
+      !targetPopoverNeedsOverflowCheck &&
       (lastDungeonView === null || minimapPanel.hidden)
     ) {
       hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
+    }
+    if (targetPopoverNeedsOverflowCheck) {
+      cancelTargetPopoverScrollCueRaf();
     }
     if (
       synergyNeedsOverflowCheck ||
@@ -12253,6 +12435,7 @@ export function mountHud(
   targetPopover.addEventListener('mouseout', onTargetInspectPointerOut);
   targetPopover.addEventListener('focusin', onTargetInspectFocusIn);
   targetPopover.addEventListener('focusout', onTargetInspectFocusOut);
+  targetPopover.addEventListener('scroll', onTargetPopoverScroll, TARGET_POPOVER_SCROLL_OPTS);
   targetPopTabs.addEventListener('click', onTargetPopTabsClick);
   targetPopTabs.addEventListener('keydown', onTargetPopTabsKeyDown);
   skillInspectBtn.addEventListener('click', onSkillInspectClick);
@@ -13141,6 +13324,17 @@ export function mountHud(
     runBestEffort(() => targetPopover.removeEventListener?.('mouseout', onTargetInspectPointerOut));
     runBestEffort(() => targetPopover.removeEventListener?.('focusin', onTargetInspectFocusIn));
     runBestEffort(() => targetPopover.removeEventListener?.('focusout', onTargetInspectFocusOut));
+    runBestEffort(() =>
+      targetPopover.removeEventListener?.(
+        'scroll',
+        onTargetPopoverScroll,
+        TARGET_POPOVER_SCROLL_OPTS,
+      ),
+    );
+    cancelTargetPopoverScrollCueRaf();
+    runBestEffort(() => {
+      resetTargetPopoverScrollCue();
+    });
     runBestEffort(() => targetPopTabs.removeEventListener?.('click', onTargetPopTabsClick));
     runBestEffort(() => targetPopTabs.removeEventListener?.('keydown', onTargetPopTabsKeyDown));
     runBestEffort(() => skillInspectBtn.removeEventListener?.('click', onSkillInspectClick));

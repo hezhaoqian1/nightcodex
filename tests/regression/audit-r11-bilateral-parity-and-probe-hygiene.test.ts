@@ -102,6 +102,7 @@ import {
   inspectLiveBattlePopovers,
   playRunOnPage,
   resolveBattleAutoScreenshotName,
+  resolveBattleSameActionCadenceWaitMs,
   resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
   settlePreGameplayReady,
@@ -115,6 +116,7 @@ import {
 import {
   BASECAMP_SUBMODAL_SPECS,
   inspectBaseCampSubModals,
+  parseBaseCampSubModalPerfSample,
   readPreReloadSaveForMidRunF5,
   resolveCampaignMeasuredHz,
   runPostReloadManualSaveCheck,
@@ -126,6 +128,7 @@ import {
   collectCampaignHzSamples,
   collectSuiteHzSamples,
   evaluatePlaythroughOutcomeFailures,
+  formatBaseCampSubModalPerfLine,
   formatCampaignSuiteHeaderLines,
   formatFramePacingLine,
   formatPerfAttributionLines,
@@ -10599,5 +10602,229 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const noRelicRes = await inspectLiveBattlePopovers(noRelicPage, new Set(['.nc-relic-popover']));
     expect(noRelicRes.openedSelectors).toEqual([]);
     expect(noRelicRes.errors).toEqual([]);
+  });
+
+  it('29. Commit R38: Base Camp [C] Codex / [H] Chronicle cold-open perf telemetry & e45171ef battle cadence parity', async () => {
+    // (1) Live coupling with `@mon-core e45171ef` ([R123-Play-1] 45ms/40ms same-key skill bounce guard + 1-slot buffer):
+    //     `resolveBattleSameActionCadenceWaitMs` stays strictly above BOTH bounce guard (45ms/40ms) AND full cadence tail!
+    const exploreSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/scenes/ExploreScene.ts'), 'utf8');
+    expect(exploreSrc).toContain('export const BATTLE_TURN_CADENCE_SEC = 0.18;');
+    expect(exploreSrc).toContain('export const BATTLE_TURN_CADENCE_REDUCED_SEC = 0.08;');
+    expect(exploreSrc).toContain('export const BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_SEC = 0.045;');
+    expect(exploreSrc).toContain('export const BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_REDUCED_SEC = 0.04;');
+    const sameSkill = { actionSig: 'use_skill:0', primaryKey: 'KeyJ' };
+    const normalWait = resolveBattleSameActionCadenceWaitMs({
+      preset: 'normal',
+      prevAction: sameSkill,
+      nextAction: sameSkill,
+      elapsedSinceLastDispatchMs: 0,
+    });
+    const reducedWait = resolveBattleSameActionCadenceWaitMs({
+      preset: 'ui-reduced',
+      prevAction: sameSkill,
+      nextAction: sameSkill,
+      elapsedSinceLastDispatchMs: 0,
+    });
+    expect(normalWait).toBeGreaterThan(45);
+    expect(reducedWait).toBeGreaterThan(40);
+    expect(normalWait).toBeGreaterThan(reducedWait);
+
+    // (2) `inspectBaseCampSubModals` captures per-submodal cold-open latency & LongTasks (targeting [R124-Play-2] Codex 84-card open)
+    //     using real inline browser observer/rAF scripts, and ALWAYS disconnects observers + cancels pending rAF in cleanup!
+    let fakeNowMs = 1000;
+    let observerObserveCount = 0;
+    let observerDisconnectCount = 0;
+    let cancelledRafCount = 0;
+    let nextRafId = 1;
+    const pendingRafs = new Map<number, (ts: number) => void>();
+    const pendingLtEntries: Array<{ startTime: number; duration: number }> = [];
+    const mockWin: Record<string, unknown> = {
+      performance: { now: () => fakeNowMs },
+      requestAnimationFrame: (cb: (ts: number) => void) => {
+        const id = nextRafId++;
+        pendingRafs.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => {
+        if (pendingRafs.delete(id)) {
+          cancelledRafCount += 1;
+        }
+      },
+      PerformanceObserver: class MockPerfObserver {
+        private readonly cb: (list: { getEntries: () => Array<{ startTime: number; duration: number }> }) => void;
+        public constructor(cb: (list: { getEntries: () => Array<{ startTime: number; duration: number }> }) => void) {
+          this.cb = cb;
+        }
+        public observe(): void {
+          observerObserveCount += 1;
+        }
+        public takeRecords(): Array<{ startTime: number; duration: number }> {
+          return pendingLtEntries.splice(0, pendingLtEntries.length);
+        }
+        public disconnect(): void {
+          observerDisconnectCount += 1;
+        }
+        public flush(): void {
+          const batch = this.takeRecords();
+          if (batch.length > 0) this.cb({ getEntries: () => batch });
+        }
+      },
+    };
+    const subOpen = new Set<string>();
+    const mockDoc = {
+      querySelector: (sel: string) =>
+        subOpen.has(sel) ? { hidden: false, closest: () => null } : null,
+    };
+    const perfPage = {
+      pressKey: async (k: string) => {
+        // Simulate a pre-keypress 60Hz VSync tick firing during CDP round-trip BEFORE modal mounts!
+        fakeNowMs += 8.5;
+        const preKeyCbs = Array.from(pendingRafs.values());
+        pendingRafs.clear();
+        for (const cb of preKeyCbs) cb(fakeNowMs);
+
+        if (k === 'KeyC') {
+          // Simulate [R124-Play-2] 63.4ms cold Codex LongTask + 0ms bogus entry on KeyC
+          pendingLtEntries.push({ startTime: fakeNowMs + 1, duration: 63.4 });
+          pendingLtEntries.push({ startTime: fakeNowMs + 2, duration: 0 });
+          fakeNowMs += 66.2;
+          subOpen.add('.nc-codex-modal');
+        } else if (k === 'KeyH') {
+          fakeNowMs += 14.5;
+          subOpen.add('.nc-chronicle-card');
+        } else if (k === 'Escape') {
+          subOpen.clear();
+        }
+      },
+      waitAnimationFrame: async () => {
+        const staleBeginMainFrameTs = fakeNowMs - 64; // stale compositor VSync ts predating main-thread unblock!
+        fakeNowMs += 16.7;
+        const cbs = Array.from(pendingRafs.values());
+        pendingRafs.clear();
+        for (const cb of cbs) cb(staleBeginMainFrameTs);
+      },
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('__ncSubModalPerf')) {
+          return new Function('window', 'document', 'performance', 'PerformanceObserver', 'requestAnimationFrame', 'cancelAnimationFrame', `return ${expr}`)(
+            mockWin,
+            mockDoc,
+            mockWin.performance,
+            mockWin.PerformanceObserver,
+            mockWin.requestAnimationFrame,
+            mockWin.cancelAnimationFrame,
+          ) as T;
+        }
+        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+        for (const spec of BASECAMP_SUBMODAL_SPECS) {
+          if (expr.includes(JSON.stringify(spec.selector))) {
+            return subOpen.has(spec.selector) as unknown as T;
+          }
+        }
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+
+    const perfRes = await inspectBaseCampSubModals(perfPage, 'bc-perf', { timeoutMs: 200 });
+    expect(perfRes.errors).toEqual([]);
+    expect(perfRes.perfMetrics).toHaveLength(2);
+    const codexPerf = perfRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-codex');
+    const chronPerf = perfRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-chronicle');
+    expect(codexPerf).toBeDefined();
+    expect(codexPerf?.longTasksSupported).toBe(true);
+    expect(codexPerf?.longTasksCount).toBe(1);
+    expect(codexPerf?.longTasksMaxMs).toBe(63.4);
+    expect(codexPerf?.openWallMs).toBeGreaterThanOrEqual(66);
+    expect(codexPerf?.firstRafMs).toBeGreaterThanOrEqual(66);
+    expect(chronPerf).toBeDefined();
+    expect(chronPerf?.longTasksCount).toBe(0);
+    expect(chronPerf?.longTasksMaxMs).toBe(0);
+    expect(observerObserveCount).toBe(2);
+    expect(observerDisconnectCount).toBe(2);
+    expect(mockWin.__ncSubModalPerf).toBeUndefined();
+    expect(cancelledRafCount).toBe(0);
+
+    // (3) Teardown safety: timeout on open MUST still cancel pending rAF & disconnect PerformanceObserver!
+    const leakBeforeObserve = observerObserveCount;
+    const leakBeforeDisconnect = observerDisconnectCount;
+    const leakBeforeCancel = cancelledRafCount;
+    const neverOpenPage = {
+      pressKey: async () => {},
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('__ncSubModalPerf')) {
+          return new Function(
+            'window',
+            'performance',
+            'PerformanceObserver',
+            'requestAnimationFrame',
+            'cancelAnimationFrame',
+            `return ${expr}`,
+          )(
+            mockWin,
+            mockWin.performance,
+            mockWin.PerformanceObserver,
+            mockWin.requestAnimationFrame,
+            mockWin.cancelAnimationFrame,
+          ) as T;
+        }
+        return false as unknown as T;
+      },
+    } as unknown as CdpPage;
+    vi.useFakeTimers();
+    try {
+      const timeoutPromise = inspectBaseCampSubModals(neverOpenPage, 'bc-timeout', { timeoutMs: 40 });
+      await vi.advanceTimersByTimeAsync(120);
+      const timeoutRes = await timeoutPromise;
+      expect(timeoutRes.errors).toHaveLength(2);
+      expect(timeoutRes.perfMetrics).toBeUndefined();
+      expect(observerObserveCount - leakBeforeObserve).toBe(2);
+      expect(observerDisconnectCount - leakBeforeDisconnect).toBe(2);
+      expect(cancelledRafCount - leakBeforeCancel).toBe(2);
+      expect(mockWin.__ncSubModalPerf).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // (4) `parseBaseCampSubModalPerfSample` fail-closed validation & `formatBaseCampSubModalPerfLine`
+    expect(
+      parseBaseCampSubModalPerfSample('basecamp-codex', '.nc-codex-modal', {
+        openWallMs: 82.456,
+        firstRafMs: 66.123,
+        longTasksSupported: true,
+        longTasksCount: 1,
+        longTasksMaxMs: 63.449,
+      }),
+    ).toEqual({
+      checkpoint: 'basecamp-codex',
+      selector: '.nc-codex-modal',
+      openWallMs: 82.46,
+      firstRafMs: 66.12,
+      longTasksSupported: true,
+      longTasksCount: 1,
+      longTasksMaxMs: 63.45,
+    });
+    for (const badSample of [
+      null,
+      undefined,
+      { openWallMs: Number.NaN, firstRafMs: 10, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: -1, firstRafMs: 10, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: Number.POSITIVE_INFINITY, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: 10, longTasksSupported: 'yes', longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: 1.5, longTasksMaxMs: 55 },
+      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 55 },
+      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: -1, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: 10, longTasksSupported: false, longTasksCount: 1, longTasksMaxMs: 63.4 },
+      { openWallMs: 10, firstRafMs: 10, longTasksSupported: false, longTasksCount: 0, longTasksMaxMs: 50 },
+      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: 1, longTasksMaxMs: 0 },
+    ]) {
+      expect(parseBaseCampSubModalPerfSample('basecamp-codex', '.nc-codex-modal', badSample)).toBeNull();
+    }
+    expect(formatBaseCampSubModalPerfLine(undefined)).toBeNull();
+    expect(formatBaseCampSubModalPerfLine([])).toBeNull();
+    const formattedLine = formatBaseCampSubModalPerfLine(perfRes.perfMetrics);
+    expect(formattedLine).toContain('[SHOTS=ON]');
+    expect(formattedLine).toContain('basecamp-codex:');
+    expect(formattedLine).toContain('LT=1(max=63.4ms)');
+    expect(formattedLine).toContain('basecamp-chronicle:');
   });
 });
