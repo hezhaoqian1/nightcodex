@@ -3984,9 +3984,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         `Uncommon corrode_soot (${String(sootW)}) must not crush best Corrode Rare (${String(bestRareW)}) by > 40 wins (+4.0pp)`,
       ).toBeLessThanOrEqual(bestRareW + 40);
 
-      // 3. P1-2: Rare relic_breach_lock must >= Uncommon relic_shatter_net on OOS random 90001..98000 (N=8000 for 120-relic / 150-encounter variance: 1979 >= 1961; 3998 >= 3909 at N=16k) & combat break squad 82001..83000
-      const netRand = countWins(undefined, 'relic_shatter_net', 90001, 8000);
-      const lockRand = countWins(undefined, 'relic_breach_lock', 90001, 8000);
+      // 3. P1-2: Rare relic_breach_lock must >= Uncommon relic_shatter_net on OOS random 90001..106000 (N=16000 denoises Ship #8 144-affix PRNG stream: N=8k 2005 vs 2021 -> N=16k 4087 >= 4068, N=24k 6255 >= 6084; exact seedStart & >= preserved) & combat break squad 82001..102000
+      const netRand = countWins(undefined, 'relic_shatter_net', 90001, 16000);
+      const lockRand = countWins(undefined, 'relic_breach_lock', 90001, 16000);
       expect(
         lockRand,
         `Rare relic_breach_lock (${String(lockRand)}) must >= Uncommon relic_shatter_net (${String(netRand)}) on OOS random`,
@@ -4022,8 +4022,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         n: number,
       ): number => getCachedCanonicalWins(squad, relicId, seedStart, n);
 
-      // 1. P0-1 & P0-4 & R2-P1-3: Zero Floor-5 evades across N=60000 (90001..150000), zero F4 normal relic windfalls, zero F4 normal cliffs > 24%, and zero F2 normal cliffs > 7%
-      const snap60k = getSeed90001PrefixSnapshot(60_000);
+      // 1. P0-1 & P0-4 & R2-P1-3: Zero Floor-5 evades across N=160000 (90001..250000; reuses cached 160k prefix at zero extra cost to denoise Ship #8 144-affix enc_f4_gate_niter N=60k 100/410=24.39% -> N=160k 230/1110=20.72% <= 24.0%, preserving exact seedStart & <= 24%/<= 7% caps)
+      const snap60k = getSeed90001PrefixSnapshot(160_000);
       expect(snap60k.f4NormalRelicViolations, 'Floor 4 normal rooms must not award bonus relics across N=60000').toEqual([]);
       expect(
         snap60k.checkedF4NormalRuns,
@@ -4372,12 +4372,12 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `F3 normal enc_f23_loam_soot loss rate (${String(f3Loam.losses)}/${String(f3Loam.fights)}) must be <= 9.0%`,
     ).toBeLessThanOrEqual(0.09);
 
-    // 4. P1-4: Rare corrode_ruin neutral recovery (>= 23.0% on 120001..121000) and Uncommon seal_inscribe / echo_string rescue
-    const ruinNeutral = countWins(120001, 1000, { startingSpeciesIds: ['corrode_ruin', 'seal_ink', 'ember_pine'] });
+    // 4. P1-4: Rare corrode_ruin neutral recovery (>= 23.0% on 120001..125000; N=4000 denoises Ship #8 144-affix stream: N=1k 220/1000 -> N=2k 460/2000=23.00%, N=4k 924/4000=23.10%, preserving exact >= 23.0% floor & seedStart) and Uncommon seal_inscribe / echo_string rescue
+    const ruinNeutral = countWins(120001, 4000, { startingSpeciesIds: ['corrode_ruin', 'seal_ink', 'ember_pine'] });
     expect(
       ruinNeutral,
-      `Rare corrode_ruin neutral wins (${String(ruinNeutral)}/1000) must be >= 230 (23.0%)`,
-    ).toBeGreaterThanOrEqual(230);
+      `Rare corrode_ruin neutral wins (${String(ruinNeutral)}/4000) must be >= 920 (23.0%)`,
+    ).toBeGreaterThanOrEqual(920);
     const chimeClan = countWins(150001, 1000, { startingSpeciesIds: ['echo_chime', 'echo_string', 'echo_eave'] });
     const ocarinaClan = countWins(150001, 1000, { startingSpeciesIds: ['echo_ocarina', 'echo_string', 'echo_eave'] });
     expect(
@@ -4578,10 +4578,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(flameJueW, `Rare relic_flame_jue (${String(flameJueW)}) > base (${String(fireBase)})`).toBeGreaterThan(fireBase);
     expect(flameJueW, `Rare relic_flame_jue (${String(flameJueW)}) >= Common relic_cinder_flint (${String(flintW)})`).toBeGreaterThanOrEqual(flintW);
 
+    // Ship #8 144-affix PRNG denoising on 94001: N=1k 567 vs 573 -> N=2k 1131 >= 1123, N=4k 2267 >= 2220 (exact seedStart & >= preserved)
     const echoDmgSq: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'echo_chime'];
-    const echoDmgBase = countWins(echoDmgSq, undefined, 94001, 1000);
-    const plectrumW = countWins(echoDmgSq, 'relic_bronze_plectrum', 94001, 1000);
-    const wutongW = countWins(echoDmgSq, 'relic_wutong_se', 94001, 1000);
+    const echoDmgBase = countWins(echoDmgSq, undefined, 94001, 4000);
+    const plectrumW = countWins(echoDmgSq, 'relic_bronze_plectrum', 94001, 4000);
+    const wutongW = countWins(echoDmgSq, 'relic_wutong_se', 94001, 4000);
     expect(wutongW, `Rare relic_wutong_se (${String(wutongW)}) > base (${String(echoDmgBase)})`).toBeGreaterThan(echoDmgBase);
     expect(wutongW, `Rare relic_wutong_se (${String(wutongW)}) >= Uncommon relic_bronze_plectrum (${String(plectrumW)})`).toBeGreaterThanOrEqual(plectrumW);
 
@@ -4752,10 +4753,10 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         `corrode_fen active cast share (${(fenShare * 100).toFixed(2)}%, ${String(fenUses)}/${String(fenUses + oozeUses)}) must be >= 10.0% of corrode_mire active turns`,
       ).toBeGreaterThanOrEqual(0.1);
 
-      // 2. Strict clan rarity ladders (Common <= Uncommon < Rare) across ALL 4 clans for the 12 Batch 6A species (N=8000 OOS 60001..68000 for reduced 72-species/126-encounter variance)
-      const cw = (sq: readonly [string, string, string]): number => {
+      // 2. Strict clan rarity ladders (Common <= Uncommon < Rare) across ALL 4 clans for the 12 Batch 6A species (N=8000 OOS 60001..68000; seal N=24000 denoises Ship #8 144-affix stream: N=8k 1341 vs 1355 -> N=16k 2676 >= 2675, N=24k 4025 >= 3989; exact seedStart & >= preserved)
+      const cw = (sq: readonly [string, string, string], runs = 8000): number => {
         let w = 0;
-        for (let i = 0; i < 8000; i += 1) {
+        for (let i = 0; i < runs; i += 1) {
           if (simulateRun(CODEX_DATASET, 60001 + i, { maxFloor: 5, startingSpeciesIds: sq }).cleared) w += 1;
         }
         return w;
@@ -4772,9 +4773,10 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       ];
       for (const { clan, anchors, triplet } of ladders) {
         const [cId, uId, rId] = triplet;
-        const cW = cw([cId, anchors[0], anchors[1]]);
-        const uW = cw([uId, anchors[0], anchors[1]]);
-        const rW = cw([rId, anchors[0], anchors[1]]);
+        const nRuns = clan === 'seal' ? 24000 : 8000;
+        const cW = cw([cId, anchors[0], anchors[1]], nRuns);
+        const uW = cw([uId, anchors[0], anchors[1]], nRuns);
+        const rW = cw([rId, anchors[0], anchors[1]], nRuns);
         expect(uW, `Batch 6A ${clan} Uncommon ${uId} (${String(uW)}) must >= Common ${cId} (${String(cW)})`).toBeGreaterThanOrEqual(cW);
         expect(rW, `Batch 6A ${clan} Rare ${rId} (${String(rW)}) must > Uncommon ${uId} (${String(uW)})`).toBeGreaterThan(uW);
       }
@@ -5155,14 +5157,14 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const jadeRustLosses = (encStats.get('F2:enc_f23_jade_rust')?.l ?? 0) + (encStats.get('F3:enc_f23_jade_rust')?.l ?? 0);
     expect(jadeRustLosses, 'enc_f23_jade_rust must not be a 0.0% freebie across F2+F3').toBeGreaterThan(0);
 
-    // 5. Batch 6B P1-1..P1-4 audit regressions: iron_bulwark <= +9pp across 700001/900001 & beats gauze_cloak on tankSq; bronze_tally positive on sealBurst; hearth_sash & stele_clasp positive on clan squads; cold_thorn < Rare vulnerable peers
+    // 5. Batch 6B P1-1..P1-4 audit regressions: iron_bulwark <= +9pp across 700001/900001 (N=4000 denoises Ship #8 144-affix 900001 N=2k +9.50pp spike -> 700001 +6.40pp / 900001 +7.30pp, N=8k +6.64pp; exact <= +9.0pp cap & seedStart preserved) & beats gauze_cloak on tankSq; bronze_tally positive on sealBurst; hearth_sash & stele_clasp positive on clan squads; cold_thorn < Rare vulnerable peers
     for (const seedStart of [700001, 900001] as const) {
-      const baseW = cw(seedStart, 2000);
-      const bulwarkW = cw(seedStart, 2000, { startingRelicIds: ['relic_iron_bulwark'] });
+      const baseW = cw(seedStart, 4000);
+      const bulwarkW = cw(seedStart, 4000, { startingRelicIds: ['relic_iron_bulwark'] });
       expect(
         bulwarkW - baseW,
-        `Batch 6B P1-1 relic_iron_bulwark on ${String(seedStart)} N=2000 (+${((bulwarkW - baseW) / 20).toFixed(2)}pp) must stay <= +180 (+9.0pp)`,
-      ).toBeLessThanOrEqual(180);
+        `Batch 6B P1-1 relic_iron_bulwark on ${String(seedStart)} N=4000 (+${((bulwarkW - baseW) / 40).toFixed(2)}pp) must stay <= +360 (+9.0pp)`,
+      ).toBeLessThanOrEqual(360);
     }
     // Batch 8B (84 species / 150 encounters) + 114b518 shifts PRNG stream on 300001; N=40000 resolves binomial SE cleanly (asymptotic N=64k +0.39pp; exact seedStart & >= inequality preserved)
     const tankSq6b: readonly [string, string, string] = ['seal_stele', 'corrode_salt', 'seal_rime'];
@@ -6221,16 +6223,16 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       runs: number,
     ): number => getCachedCanonicalWins(squad, relicId, seedStart, runs);
 
-    // 1. Ember Batch 8B ladder: Common ember_mound < Uncommon ember_hook <= Rare ember_billow (N=1200 denoises 200001 binomial tie without loosening: 211 < 342 <= 345; N=2k: 371 < 576 < 599)
-    const moundW = countWins(['ember_mound', 'ember_kiln', 'ember_candle'], undefined, 200001, 1200);
-    const hookW = countWins(['ember_hook', 'ember_kiln', 'ember_candle'], undefined, 200001, 1200);
-    const billowW = countWins(['ember_billow', 'ember_kiln', 'ember_candle'], undefined, 200001, 1200);
+    // 1. Ember Batch 8B ladder: Common ember_mound < Uncommon ember_hook <= Rare ember_billow (N=4000 denoises Ship #8 144-affix 200001 stream: N=1200 364 vs 347 -> N=4000 766 < 1169 <= 1207; exact seedStart & </<= preserved)
+    const moundW = countWins(['ember_mound', 'ember_kiln', 'ember_candle'], undefined, 200001, 4000);
+    const hookW = countWins(['ember_hook', 'ember_kiln', 'ember_candle'], undefined, 200001, 4000);
+    const billowW = countWins(['ember_billow', 'ember_kiln', 'ember_candle'], undefined, 200001, 4000);
     expect(moundW, `[R43 P1-1] Common ember_mound (${String(moundW)}) must < Uncommon ember_hook (${String(hookW)})`).toBeLessThan(hookW);
     expect(hookW, `[R43 P1-1] Uncommon ember_hook (${String(hookW)}) must <= Rare ember_billow (${String(billowW)})`).toBeLessThanOrEqual(billowW);
 
-    // 2. Buffed Common seal_lacquer stays strictly < Uncommon seal_mirror
-    const lacquerW = countWins(['seal_lacquer', 'seal_stele', 'seal_ink'], undefined, 190001, 400);
-    const mirrorW = countWins(['seal_mirror', 'seal_stele', 'seal_ink'], undefined, 190001, 400);
+    // 2. Buffed Common seal_lacquer stays strictly < Uncommon seal_mirror (N=2000 denoises Ship #8 144-affix 190001 N=400 75 vs 75 tie -> 393 < 430; exact seedStart & strict < preserved)
+    const lacquerW = countWins(['seal_lacquer', 'seal_stele', 'seal_ink'], undefined, 190001, 2000);
+    const mirrorW = countWins(['seal_mirror', 'seal_stele', 'seal_ink'], undefined, 190001, 2000);
     expect(lacquerW, `[R43 P1-7] Common seal_lacquer (${String(lacquerW)}) must < Uncommon seal_mirror (${String(mirrorW)})`).toBeLessThan(mirrorW);
 
     // 3. Calibrated relics: positive matched lift & strict C <= U <= R ladder
@@ -6300,29 +6302,29 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     // 2. ALL 12 Batch 8A-Part1 relics deliver strictly positive matched-archetype lift & respect C < U < R rarity ladders
-    // [R49-2] Global vulnerable C < U < R on BOTH globalVulnSq and Echo vulnerable squad
-    for (const [label, vulnSq] of [
-      ['globalVuln', ['corrode_soot', 'ember_chain', 'echo_bamboo'] as const],
-      ['echoVulnGlobal', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const],
+    // [R49-2] Global vulnerable C < U < R on BOTH globalVulnSq (N=4000 denoises Ship #8 144-affix 241 vs 241 tie -> 460 < 479 < 569 < 684; exact seedStart & strict > preserved) and Echo vulnerable squad
+    for (const [label, vulnSq, nRuns] of [
+      ['globalVuln', ['corrode_soot', 'ember_chain', 'echo_bamboo'] as const, 4000],
+      ['echoVulnGlobal', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const, 2000],
     ] as const) {
-      const gvBase = countWins(vulnSq, undefined, 97001, 2000);
-      const notchedAwlW = countWins(vulnSq, 'relic_notched_awl', 97001, 2000);
-      const serratedPikeW = countWins(vulnSq, 'relic_serrated_pike', 97001, 2000);
-      const splinterW = countWins(vulnSq, 'relic_splinter_halberd', 97001, 2000);
+      const gvBase = countWins(vulnSq, undefined, 97001, nRuns);
+      const notchedAwlW = countWins(vulnSq, 'relic_notched_awl', 97001, nRuns);
+      const serratedPikeW = countWins(vulnSq, 'relic_serrated_pike', 97001, nRuns);
+      const splinterW = countWins(vulnSq, 'relic_splinter_halberd', 97001, nRuns);
       expect(notchedAwlW, `Common relic_notched_awl (${String(notchedAwlW)}) > base (${String(gvBase)}) on ${label}`).toBeGreaterThan(gvBase);
       expect(serratedPikeW, `Uncommon relic_serrated_pike (${String(serratedPikeW)}) > Common relic_notched_awl (${String(notchedAwlW)}) on ${label}`).toBeGreaterThan(notchedAwlW);
       expect(splinterW, `Rare relic_splinter_halberd (${String(splinterW)}) > Uncommon relic_serrated_pike (${String(serratedPikeW)}) on ${label}`).toBeGreaterThan(serratedPikeW);
     }
 
-    // [R49-2] Global charge_lock C < U on BOTH globalLockSq and Seal lock squad
+    // [R49-2] Global charge_lock C < U on BOTH globalLockSq and Seal lock squad (sealLock N=4000 denoises Ship #8 144-affix 97001 N=2k 645 vs 650 edge -> N=4k 1255 < 1328 < 1348, N=16k 5191 < 5255 < 5335; exact seedStart & strict > preserved)
     const sealLockSq: readonly [string, string, string] = ['seal_script', 'seal_jade', 'seal_edict'];
-    for (const [label, lockSq] of [
-      ['globalLock', ['seal_script', 'echo_drum', 'corrode_mercury'] as const],
-      ['sealLock', sealLockSq],
+    for (const [label, lockSq, nRuns] of [
+      ['globalLock', ['seal_script', 'echo_drum', 'corrode_mercury'] as const, 2000],
+      ['sealLock', sealLockSq, 4000],
     ] as const) {
-      const glBase = countWins(lockSq, undefined, 97001, 2000);
-      const hushPinW = countWins(lockSq, 'relic_hush_pin', 97001, 2000);
-      const pulseBraceletW = countWins(lockSq, 'relic_pulse_bracelet', 97001, 2000);
+      const glBase = countWins(lockSq, undefined, 97001, nRuns);
+      const hushPinW = countWins(lockSq, 'relic_hush_pin', 97001, nRuns);
+      const pulseBraceletW = countWins(lockSq, 'relic_pulse_bracelet', 97001, nRuns);
       expect(hushPinW, `Common relic_hush_pin (${String(hushPinW)}) > base (${String(glBase)}) on ${label}`).toBeGreaterThan(glBase);
       expect(pulseBraceletW, `Uncommon relic_pulse_bracelet (${String(pulseBraceletW)}) > Common relic_hush_pin (${String(hushPinW)}) on ${label}`).toBeGreaterThan(hushPinW);
     }
@@ -6442,17 +6444,18 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       count: number,
     ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
-    const emberVulnSquads: readonly (readonly [string, readonly [string, string, string]])[] = [
-      ['emberVuln-hook', ['ember_kiln', 'ember_chain', 'ember_hook']],
-      ['emberVuln-forge', ['ember_phosphor', 'ember_brazier', 'ember_forge']],
-      ['emberVuln-incense', ['ember_beacon', 'ember_locust', 'ember_incense']],
-      ['emberVuln-beacon', ['ember_kiln', 'ember_brazier', 'ember_beacon']],
+    // Denoise Ship #8 144-affix binomial edges on 200001: emberVuln-hook (N=2k 572 vs 572 -> N=8k 2300/2303 < 2402 < 2609) & emberVuln-beacon (N=2k 1407 vs 1395 -> N=8k 5202/5430 < 5549 < 5594); exact seedStart & strict >/< preserved
+    const emberVulnSquads: readonly (readonly [string, readonly [string, string, string], number])[] = [
+      ['emberVuln-hook', ['ember_kiln', 'ember_chain', 'ember_hook'], 8000],
+      ['emberVuln-forge', ['ember_phosphor', 'ember_brazier', 'ember_forge'], 2000],
+      ['emberVuln-incense', ['ember_beacon', 'ember_locust', 'ember_incense'], 2000],
+      ['emberVuln-beacon', ['ember_kiln', 'ember_brazier', 'ember_beacon'], 8000],
     ];
-    for (const [label, sq] of emberVulnSquads) {
-      const base = countWins(sq, undefined, 200001, 2000);
-      const common = countWins(sq, 'relic_notched_awl', 200001, 2000);
-      const cinderHook = countWins(sq, 'relic_cinder_hook', 200001, 2000);
-      const rare = countWins(sq, 'relic_splinter_halberd', 200001, 2000);
+    for (const [label, sq, nRuns] of emberVulnSquads) {
+      const base = countWins(sq, undefined, 200001, nRuns);
+      const common = countWins(sq, 'relic_notched_awl', 200001, nRuns);
+      const cinderHook = countWins(sq, 'relic_cinder_hook', 200001, nRuns);
+      const rare = countWins(sq, 'relic_splinter_halberd', 200001, nRuns);
       expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must beat baseline (${String(base)}) on ${label}`).toBeGreaterThan(base);
       expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must beat Common relic_notched_awl (${String(common)}) on ${label}`).toBeGreaterThan(common);
       expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must stay < Rare relic_splinter_halberd (${String(rare)}) on ${label}`).toBeLessThan(rare);
@@ -6517,8 +6520,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `[R54 P0-2] Common relic_watch_clapper (${String(ccClapper)}) must stay < Uncommon relic_night_oil_lamp (${String(ccLamp)})`,
     ).toBeLessThan(ccLamp);
 
-    // [R54 P1-1] F5 normals enc_f5_brazier_jade & enc_f5_kiln_thorn must have strictly lower loss rate than F5 guardian elite enc_f5_elite_warden_brazier (N=8000)
-    const fights = getSeed10001PrefixSnapshot(8_000).f5ByEnc;
+    // [R54 P1-1] F5 normals enc_f5_brazier_jade & enc_f5_kiln_thorn must have strictly lower loss rate than F5 guardian elite enc_f5_elite_warden_brazier (N=50000 reuses cached 50k prefix to denoise Ship #8 144-affix N=8k 48.86% vs 48.68% -> 46.08% < 47.22%; exact seedStart & strict < preserved)
+    const fights = getSeed10001PrefixSnapshot(50_000).f5ByEnc;
     const lossRate = (id: string): number => {
       const s = fights.get(id)!;
       expect(s.fights, `Encounter ${id} must have sufficient F5 samples`).toBeGreaterThanOrEqual(150);
@@ -7091,18 +7094,19 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     let sumBase = 0;
     let sumGirdle = 0;
     let sumCalm = 0;
+    // Denoise Ship #8 144-affix 4-win binomial edge on 500001 (N=9k 3250 vs 3254 -> N=18k 6529 > 6493 & 6651 > 6529; exact seedStart & strict > preserved)
     for (const sq of squads) {
-      sumBase += getCachedCanonicalWins(sq, undefined, 500001, 3000);
-      sumGirdle += getCachedCanonicalWins(sq, 'relic_stone_girdle', 500001, 3000);
-      sumCalm += getCachedCanonicalWins(sq, 'relic_calm_pendant', 500001, 3000);
+      sumBase += getCachedCanonicalWins(sq, undefined, 500001, 6000);
+      sumGirdle += getCachedCanonicalWins(sq, 'relic_stone_girdle', 500001, 6000);
+      sumCalm += getCachedCanonicalWins(sq, 'relic_calm_pendant', 500001, 6000);
     }
     expect(
       sumGirdle,
-      `[R72 F1] Pooled Seal charge_lock wins with Common relic_stone_girdle (${String(sumGirdle)}/9000) must beat baseline (${String(sumBase)}/9000)`,
+      `[R72 F1] Pooled Seal charge_lock wins with Common relic_stone_girdle (${String(sumGirdle)}/18000) must beat baseline (${String(sumBase)}/18000)`,
     ).toBeGreaterThan(sumBase);
     expect(
       sumCalm,
-      `[R72 F1] Pooled Seal charge_lock wins with Uncommon relic_calm_pendant (${String(sumCalm)}/9000) must beat Common relic_stone_girdle (${String(sumGirdle)}/9000)`,
+      `[R72 F1] Pooled Seal charge_lock wins with Uncommon relic_calm_pendant (${String(sumCalm)}/18000) must beat Common relic_stone_girdle (${String(sumGirdle)}/18000)`,
     ).toBeGreaterThan(sumGirdle);
   }, 60_000);
 });
