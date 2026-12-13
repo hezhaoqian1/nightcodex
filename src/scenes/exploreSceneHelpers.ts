@@ -2981,6 +2981,10 @@ export function buildStageDungeonView(
       marker,
       hasLantern: cell.hasLantern,
       ...(typeof cell.isCorridor === 'boolean' ? { isCorridor: cell.isCorridor } : {}),
+      ...((cell.fog === 'visible' || cell.fog === 'explored') &&
+      (cell.marker === 'vault' || cell.marker === 'boss')
+        ? { framingMarker: cell.marker }
+        : {}),
     });
   }
 
