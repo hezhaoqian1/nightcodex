@@ -1118,6 +1118,327 @@ describe('[R120-2][P1] ExploreScene eliminates keyboard deadlock on stale hidden
       scene.dispose();
     }
   });
+
+  it('[R124-5][P2] treats hidden="until-found" string property on <input> or ancestor stub (lacking getAttribute/closest) as hidden without deadlocking hotkeys, while preserving empty-string hidden="" property guard', () => {
+    const env = installEnv();
+    const scene = new ExploreScene() as unknown as ExploreSceneTestAccess;
+    try {
+      scene.runState = createRun(12405, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      scene.isPreview = false;
+
+      const muteSpy = vi.spyOn(scene, 'toggleMute').mockImplementation(() => {});
+
+      // 1. Self hidden="until-found" string property on an <input> stub lacking getAttribute & closest
+      const selfUntilFoundInput = {
+        nodeType: 1,
+        tagName: 'INPUT',
+        isConnected: true,
+        hidden: 'until-found',
+        parentElement: env.body,
+        parentNode: env.body,
+      };
+
+      // 2. Ancestor hidden="until-found" string property on a <div> stub lacking getAttribute & closest
+      const ancestorUntilFound = {
+        nodeType: 1,
+        tagName: 'DIV',
+        isConnected: true,
+        hidden: 'until-found',
+        parentElement: env.body,
+        parentNode: env.body,
+      };
+      const inputUnderUntilFound = {
+        nodeType: 1,
+        tagName: 'INPUT',
+        isConnected: true,
+        hidden: false,
+        parentElement: ancestorUntilFound,
+        parentNode: ancestorUntilFound,
+      };
+
+      // 3. Minimal duck-typed ancestor stub carrying only hidden="until-found" + parentElement
+      const minimalUntilFoundAncestor = {
+        hidden: 'until-found',
+        parentElement: env.body,
+      };
+      const textareaUnderMinimalUntilFound = {
+        tagName: 'TEXTAREA',
+        isConnected: true,
+        parentElement: minimalUntilFoundAncestor,
+      };
+
+      const untilFoundCases: readonly [string, unknown][] = [
+        ['self hidden="until-found" <input> stub', selfUntilFoundInput],
+        ['ancestor hidden="until-found" <input> stub', inputUnderUntilFound],
+        ['minimal ancestor hidden="until-found" <textarea> stub', textareaUnderMinimalUntilFound],
+      ];
+
+      for (const [label, target] of untilFoundCases) {
+        // Case A: event.target
+        muteSpy.mockClear();
+        env.doc.activeElement = env.body;
+        const evTarget = makeKeyEvent('KeyM', { target });
+        scene.onKeyDown(evTarget);
+        expect(muteSpy, `KeyM with event.target=${label} must NOT deadlock`).toHaveBeenCalledTimes(1);
+        expect(evTarget.wasDefaultPrevented()).toBe(true);
+
+        // Case B: document.activeElement
+        muteSpy.mockClear();
+        env.doc.activeElement = target;
+        const evActive = makeKeyEvent('KeyM', { target: env.body });
+        scene.onKeyDown(evActive);
+        expect(muteSpy, `KeyM with activeElement=${label} must NOT deadlock`).toHaveBeenCalledTimes(1);
+        expect(evActive.wasDefaultPrevented()).toBe(true);
+      }
+
+      // 4. Contrast: empty-string JS property hidden="" (no hidden attribute) is visible -> STILL guards hotkeys
+      const visibleEmptyHiddenPropInput = {
+        nodeType: 1,
+        tagName: 'INPUT',
+        isConnected: true,
+        hidden: '',
+        parentElement: env.body,
+        parentNode: env.body,
+      };
+      muteSpy.mockClear();
+      env.doc.activeElement = visibleEmptyHiddenPropInput;
+      const evVisible = makeKeyEvent('KeyM', { target: visibleEmptyHiddenPropInput });
+      scene.onKeyDown(evVisible);
+      expect(muteSpy, 'visible <input> with empty-string hidden prop must still guard KeyM').not.toHaveBeenCalled();
+      expect(evVisible.wasDefaultPrevented()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R124-5][P2] does NOT deadlock hotkeys when an ancestor has isConnected === false, while keeping Page Visibility document.hidden safe', () => {
+    const env = installEnv();
+    const scene = new ExploreScene() as unknown as ExploreSceneTestAccess;
+    try {
+      scene.runState = createRun(12406, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      scene.isPreview = false;
+
+      const muteSpy = vi.spyOn(scene, 'toggleMute').mockImplementation(() => {});
+
+      // 1. <input> stub whose own isConnected is true (or omitted) under a disconnected ancestor (isConnected: false)
+      const disconnectedAncestor = {
+        nodeType: 1,
+        tagName: 'DIV',
+        isConnected: false,
+        hidden: false,
+        parentElement: null,
+        parentNode: null,
+      };
+      const inputUnderDisconnectedAncestor = {
+        nodeType: 1,
+        tagName: 'INPUT',
+        isConnected: true,
+        hidden: false,
+        parentElement: disconnectedAncestor,
+        parentNode: disconnectedAncestor,
+      };
+
+      // 2. Text node inside a connected-looking contenteditable div whose parent wrapper has isConnected: false
+      const ceUnderDisconnected = {
+        nodeType: 1,
+        tagName: 'DIV',
+        isConnected: true,
+        hidden: false,
+        isContentEditable: true,
+        parentElement: disconnectedAncestor,
+        parentNode: disconnectedAncestor,
+      };
+      const textUnderDisconnectedCe = {
+        nodeType: 3,
+        isConnected: true,
+        parentElement: ceUnderDisconnected,
+        parentNode: ceUnderDisconnected,
+      };
+
+      for (const [label, staleTarget] of [
+        ['<input> under disconnected ancestor', inputUnderDisconnectedAncestor],
+        ['Text node inside contenteditable under disconnected ancestor', textUnderDisconnectedCe],
+      ] as const) {
+        muteSpy.mockClear();
+        env.doc.activeElement = env.body;
+        const evTarget = makeKeyEvent('KeyM', { target: staleTarget });
+        scene.onKeyDown(evTarget);
+        expect(muteSpy, `KeyM with event.target=${label} must NOT deadlock`).toHaveBeenCalledTimes(1);
+        expect(evTarget.wasDefaultPrevented()).toBe(true);
+
+        muteSpy.mockClear();
+        env.doc.activeElement = staleTarget;
+        const evActive = makeKeyEvent('KeyM', { target: env.body });
+        scene.onKeyDown(evActive);
+        expect(muteSpy, `KeyM with activeElement=${label} must NOT deadlock`).toHaveBeenCalledTimes(1);
+        expect(evActive.wasDefaultPrevented()).toBe(true);
+      }
+
+      // 3. Contrast: Page Visibility API document.hidden === true on Document ancestor (nodeType: 9) must NOT unlock visible <input>
+      const bgDocument = { nodeType: 9, hidden: true };
+      const htmlEl = {
+        nodeType: 1,
+        tagName: 'HTML',
+        isConnected: true,
+        hidden: false,
+        parentElement: null,
+        parentNode: bgDocument,
+      };
+      const bodyEl = {
+        nodeType: 1,
+        tagName: 'BODY',
+        isConnected: true,
+        hidden: false,
+        parentElement: htmlEl,
+        parentNode: htmlEl,
+      };
+      const visibleBgTabInput = {
+        nodeType: 1,
+        tagName: 'INPUT',
+        isConnected: true,
+        hidden: false,
+        parentElement: bodyEl,
+        parentNode: bodyEl,
+      };
+      muteSpy.mockClear();
+      env.doc.activeElement = visibleBgTabInput;
+      const evBgTab = makeKeyEvent('KeyM', { target: visibleBgTabInput });
+      scene.onKeyDown(evBgTab);
+      expect(muteSpy, 'Document.hidden (Page Visibility API) must NOT unlock a visible <input>').not.toHaveBeenCalled();
+      expect(evBgTab.wasDefaultPrevented()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R124-5][P2] walks deeply nested 24-hop (>16 & <=64) ancestor chains for hidden, hidden="until-found", and disconnected ancestors while still guarding visible connected 24-hop editable inputs', () => {
+    const env = installEnv();
+    const scene = new ExploreScene() as unknown as ExploreSceneTestAccess;
+    try {
+      scene.runState = createRun(12407, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      scene.isPreview = false;
+
+      const muteSpy = vi.spyOn(scene, 'toggleMute').mockImplementation(() => {});
+
+      const buildDeepChain = (
+        hops: number,
+        rootAncestor: Record<string, unknown>,
+      ): Record<string, unknown> => {
+        // Place `rootAncestor` exactly `hops` parent edges above the returned `<input>` stub.
+        // Omit `closest` and `getAttribute` so the ancestor visibility walk loop itself is exercised.
+        let parent: Record<string, unknown> = rootAncestor;
+        for (let i = 1; i < hops; i += 1) {
+          parent = {
+            nodeType: 1,
+            tagName: 'DIV',
+            isConnected: true,
+            hidden: false,
+            parentElement: parent,
+            parentNode: parent,
+          };
+        }
+        return {
+          nodeType: 1,
+          tagName: 'INPUT',
+          isConnected: true,
+          hidden: false,
+          parentElement: parent,
+          parentNode: parent,
+        };
+      };
+
+      const DEEP_HOPS = 24;
+
+      // 1. 24-hop hidden: true ancestor -> MUST NOT deadlock hotkeys
+      const deepHiddenRoot = {
+        nodeType: 1,
+        tagName: 'DIV',
+        isConnected: true,
+        hidden: true,
+        parentElement: env.body,
+        parentNode: env.body,
+      };
+      const deepHiddenInput = buildDeepChain(DEEP_HOPS, deepHiddenRoot);
+
+      // 2. 24-hop hidden: "until-found" ancestor -> MUST NOT deadlock hotkeys
+      const deepUntilFoundRoot = {
+        nodeType: 1,
+        tagName: 'DIV',
+        isConnected: true,
+        hidden: 'until-found',
+        parentElement: env.body,
+        parentNode: env.body,
+      };
+      const deepUntilFoundInput = buildDeepChain(DEEP_HOPS, deepUntilFoundRoot);
+
+      // 3. 24-hop disconnected (isConnected: false) ancestor -> MUST NOT deadlock hotkeys
+      const deepDisconnectedRoot = {
+        nodeType: 1,
+        tagName: 'DIV',
+        isConnected: false,
+        hidden: false,
+        parentElement: null,
+        parentNode: null,
+      };
+      const deepDisconnectedInput = buildDeepChain(DEEP_HOPS, deepDisconnectedRoot);
+
+      for (const [label, target] of [
+        ['24-hop hidden=true ancestor', deepHiddenInput],
+        ['24-hop hidden="until-found" ancestor', deepUntilFoundInput],
+        ['24-hop isConnected=false ancestor', deepDisconnectedInput],
+      ] as const) {
+        muteSpy.mockClear();
+        env.doc.activeElement = env.body;
+        const evTarget = makeKeyEvent('KeyM', { target });
+        scene.onKeyDown(evTarget);
+        expect(muteSpy, `KeyM with event.target under ${label} must NOT deadlock`).toHaveBeenCalledTimes(1);
+        expect(evTarget.wasDefaultPrevented()).toBe(true);
+
+        muteSpy.mockClear();
+        env.doc.activeElement = target;
+        const evActive = makeKeyEvent('KeyM', { target: env.body });
+        scene.onKeyDown(evActive);
+        expect(muteSpy, `KeyM with activeElement under ${label} must NOT deadlock`).toHaveBeenCalledTimes(1);
+        expect(evActive.wasDefaultPrevented()).toBe(true);
+      }
+
+      // 4. Contrast: visible connected 24-hop editable <input> MUST still guard hotkeys
+      const deepVisibleRoot = {
+        nodeType: 1,
+        tagName: 'DIV',
+        isConnected: true,
+        hidden: false,
+        parentElement: env.body,
+        parentNode: env.body,
+      };
+      const deepVisibleInput = buildDeepChain(DEEP_HOPS, deepVisibleRoot);
+
+      muteSpy.mockClear();
+      env.doc.activeElement = env.body;
+      const evVisibleTarget = makeKeyEvent('KeyM', { target: deepVisibleInput });
+      scene.onKeyDown(evVisibleTarget);
+      expect(muteSpy, 'visible connected 24-hop <input> as event.target must guard KeyM').not.toHaveBeenCalled();
+      expect(evVisibleTarget.wasDefaultPrevented()).toBe(false);
+
+      muteSpy.mockClear();
+      env.doc.activeElement = deepVisibleInput;
+      const evVisibleActive = makeKeyEvent('KeyM', { target: env.body });
+      scene.onKeyDown(evVisibleActive);
+      expect(muteSpy, 'visible connected 24-hop <input> as activeElement must guard KeyM').not.toHaveBeenCalled();
+      expect(evVisibleActive.wasDefaultPrevented()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
