@@ -1307,7 +1307,12 @@ export function drawFloorCoupledSealPedestal(
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(tileSize) ||
-    tileSize < FLOOR_SEAL_PEDESTAL_MIN_TILE_SIZE
+    tileSize < FLOOR_SEAL_PEDESTAL_MIN_TILE_SIZE ||
+    !Number.isFinite(cx + tileSize) ||
+    !Number.isFinite(cx - tileSize) ||
+    !Number.isFinite(cy + tileSize) ||
+    !Number.isFinite(cy - tileSize) ||
+    !Number.isFinite(tileSize * tileSize)
   ) {
     return;
   }
@@ -2265,7 +2270,12 @@ function drawDungeonTileInternal(
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(size) ||
-    size <= 0
+    size <= 0 ||
+    !Number.isFinite(x * 2) ||
+    !Number.isFinite(y * 2) ||
+    !Number.isFinite(size * 100) ||
+    !Number.isFinite(x + size) ||
+    !Number.isFinite(y + size)
   ) {
     return;
   }
@@ -2388,7 +2398,12 @@ export function drawPlayerToken(
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(size) ||
-    size <= 0
+    size <= 0 ||
+    !Number.isFinite(size * 2) ||
+    !Number.isFinite(cx + size) ||
+    !Number.isFinite(cx - size) ||
+    !Number.isFinite(cy + size) ||
+    !Number.isFinite(cy - size)
   ) {
     return;
   }
@@ -3736,6 +3751,7 @@ function drawCorridorDepthPassInternal(
     !Number.isFinite(originY) ||
     !Number.isFinite(tileSize) ||
     tileSize <= 0 ||
+    !Number.isFinite(tileSize * 10) ||
     typeof floor !== 'number' ||
     !Number.isInteger(floor) ||
     floor < 1 ||
@@ -3781,6 +3797,14 @@ function drawCorridorDepthPassInternal(
 
       const tx = originX + cell.x * tileSize;
       const ty = originY + cell.y * tileSize;
+      if (
+        !Number.isFinite(tx) ||
+        !Number.isFinite(ty) ||
+        !Number.isFinite(tx + tileSize) ||
+        !Number.isFinite(ty + tileSize)
+      ) {
+        continue;
+      }
       const isVisible = cell.fog === 'visible';
 
       let north: DungeonRenderCell | undefined;
@@ -4316,7 +4340,19 @@ function drawLanternLightPool(
   radius: number,
   peakAlpha: number,
 ): void {
-  if (!Number.isFinite(radius) || !Number.isFinite(peakAlpha) || radius <= 0 || peakAlpha <= 0) {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(radius) ||
+    !Number.isFinite(peakAlpha) ||
+    radius <= 0 ||
+    peakAlpha <= 0 ||
+    !Number.isFinite(radius * 2) ||
+    !Number.isFinite(cx + radius) ||
+    !Number.isFinite(cx - radius) ||
+    !Number.isFinite(cy + radius) ||
+    !Number.isFinite(cy - radius)
+  ) {
     return;
   }
   const baseAlpha = readSafeGlobalAlpha(ctx);
@@ -7317,6 +7353,13 @@ export interface DungeonViewportOptions {
   /** Optional fractional tile-space camera center for smooth continuous scrolling during step glides. */
   readonly cameraX?: number;
   readonly cameraY?: number;
+  /**
+   * Optional fractional tile-space player render coordinates (e.g. `ExploreScene.ts` step-glide `renderPos.x/y`)
+   * so Pass 3 player light pools and Pass 5 player token glide smoothly while `cameraX`/`cameraY` pan
+   * independently (for example during battle-entrance framing or map inspection).
+   */
+  readonly playerRenderX?: number;
+  readonly playerRenderY?: number;
 }
 
 /**
@@ -8378,6 +8421,16 @@ function drawCorrodeTideOverlayInternal(
         }
         for (const cell of SCRATCH_STANDALONE_TIDE_CELLS.values()) {
           if (cell.walkable && mask[cell.y * gridWidth + cell.x] === true) {
+            const tx = originX + cell.x * tileSize;
+            const ty = originY + cell.y * tileSize;
+            if (
+              !Number.isFinite(tx) ||
+              !Number.isFinite(ty) ||
+              !Number.isFinite(tx + tileSize) ||
+              !Number.isFinite(ty + tileSize)
+            ) {
+              continue;
+            }
             if (cell.fog === 'visible') {
               const cellEdgeMask = resolveCellDoorwayThresholdEdges(
                 cell,
@@ -8437,6 +8490,16 @@ function drawCorrodeTideOverlayInternal(
             cell.y < gridHeight &&
             mask[cell.y * gridWidth + cell.x] === true
           ) {
+            const tx = originX + cell.x * tileSize;
+            const ty = originY + cell.y * tileSize;
+            if (
+              !Number.isFinite(tx) ||
+              !Number.isFinite(ty) ||
+              !Number.isFinite(tx + tileSize) ||
+              !Number.isFinite(ty + tileSize)
+            ) {
+              continue;
+            }
             const cellEdgeMask = resolveCellDoorwayThresholdEdges(
               cell,
               gridCells,
@@ -8481,6 +8544,16 @@ function drawCorrodeTideOverlayInternal(
             cell.y < gridHeight &&
             mask[cell.y * gridWidth + cell.x] === true
           ) {
+            const tx = originX + cell.x * tileSize;
+            const ty = originY + cell.y * tileSize;
+            if (
+              !Number.isFinite(tx) ||
+              !Number.isFinite(ty) ||
+              !Number.isFinite(tx + tileSize) ||
+              !Number.isFinite(ty + tileSize)
+            ) {
+              continue;
+            }
             SCRATCH_FLOODED_EXPLORED_CELLS.push(cell);
             SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
               resolveCellDoorwayThresholdEdges(
@@ -9263,6 +9336,11 @@ export function drawPatrolLanternBeacon(
   if (
     !Number.isFinite(effSize) ||
     effSize <= 0 ||
+    !Number.isFinite(beaconScale * 3) ||
+    !Number.isFinite(cx + effSize) ||
+    !Number.isFinite(cx - effSize) ||
+    !Number.isFinite(cy + effSize) ||
+    !Number.isFinite(cy - effSize) ||
     !Number.isFinite(bobPhase) ||
     !Number.isFinite(breathPhase)
   ) {
@@ -13726,8 +13804,10 @@ function drawLightPoolsForClip(
       const playerBreath = Math.sin(t * 2.4);
       const playerLightR =
         tileSize * (TILE_METRICS.lanternRadiusTiles * 1.04) * (0.96 + 0.04 * playerBreath);
-      const playerPeakAlpha = (0.185 + 0.024 * playerBreath) * intensityScale;
-      drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+      if (Number.isFinite(playerLightR)) {
+        const playerPeakAlpha = (0.185 + 0.024 * playerBreath) * intensityScale;
+        drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+      }
     }
   } finally {
     ctx.globalCompositeOperation =
@@ -13877,8 +13957,17 @@ export function drawDungeonViewport(
     drawViewportVignette(ctx, width, height, resolvedFloor);
     return;
   }
-  const playerCx = originX + (focusX + 0.5) * tileSize;
-  const playerCy = originY + (focusY + 0.5) * tileSize;
+  const rawPlayerTileX =
+    options?.playerRenderX !== undefined && Number.isFinite(options.playerRenderX)
+      ? options.playerRenderX
+      : dungeon.playerX;
+  const rawPlayerTileY =
+    options?.playerRenderY !== undefined && Number.isFinite(options.playerRenderY)
+      ? options.playerRenderY
+      : dungeon.playerY;
+  const playerCx = originX + (rawPlayerTileX + 0.5) * tileSize;
+  const playerCy = originY + (rawPlayerTileY + 0.5) * tileSize;
+  const hasFinitePlayerScreen = Number.isFinite(playerCx) && Number.isFinite(playerCy);
 
   let visibleWalkableCells: readonly DungeonRenderCell[] = EMPTY_RENDER_CELLS;
   let exploredWalkableCells: readonly DungeonRenderCell[] = EMPTY_RENDER_CELLS;
@@ -14859,8 +14948,8 @@ export function drawDungeonViewport(
     width,
     height,
     activeCellLookup,
-    hasValidPlayer ? Math.round(dungeon.playerX) : undefined,
-    hasValidPlayer ? Math.round(dungeon.playerY) : undefined,
+    hasValidPlayer ? Math.round(rawPlayerTileX) : undefined,
+    hasValidPlayer ? Math.round(rawPlayerTileY) : undefined,
   );
   if (SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 && visibleWalkableCells.length > 0) {
     // Beacon visual radius (bob + outer aura + bronze frame) stays strictly <= 0.41 * tileSize;
@@ -15078,9 +15167,10 @@ export function drawDungeonViewport(
   }
 
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
+  const showResolvedPlayerLight = showPlayerLight && hasFinitePlayerScreen;
   if (
     activeLanternCells.length > 0 ||
-    showPlayerLight ||
+    showResolvedPlayerLight ||
     SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 ||
     SCRATCH_LIT_BRAZIER_LIGHTS.length > 0
   ) {
@@ -15095,7 +15185,7 @@ export function drawDungeonViewport(
       originY,
       tileSize,
       t,
-      showPlayerLight,
+      showResolvedPlayerLight,
       playerCx,
       playerCy,
       1.0,
@@ -15110,7 +15200,7 @@ export function drawDungeonViewport(
       originY,
       tileSize,
       t,
-      showPlayerLight,
+      showResolvedPlayerLight,
       playerCx,
       playerCy,
       0.34,
@@ -15121,7 +15211,7 @@ export function drawDungeonViewport(
   drawViewportVignette(ctx, width, height, resolvedFloor);
 
   // Pass 5: Player lantern-bearer token rendered cleanly on top (unless caller draws Pass C top-pass).
-  if (hasValidPlayer && options?.skipPlayerToken !== true) {
+  if (hasValidPlayer && hasFinitePlayerScreen && options?.skipPlayerToken !== true) {
     drawPlayerToken(ctx, playerCx, playerCy, tileSize, t);
   }
   } finally {
