@@ -646,4 +646,90 @@ describe('[R127-Play-2][P1] Battle pact_resolved(succeeded:true) whisper priorit
       expect(vm.latestEventLine).not.toContain('护盾碎裂');
     }
   });
+
+  it('[R128-R2 P2-1] keeps vm.battle.recentEvents in strict parity with vm.latestEventLine on corrupted pact_resolved payloads (zero split-brain)', () => {
+    // 1. Corrupted truthy string flags + >100% chanceBp: BOTH whisper and recentEvents[0] must report calm fail @ 100%
+    const highCorruptVm = projectRunStateToViewModel(
+      {
+        ...b10T6Battle,
+        battle: { ...b10T6Battle.battle!, enemyEnrageStacks: Number.NaN },
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: 'seal_rime',
+            succeeded: 'false' as unknown as boolean,
+            chanceBp: 25000,
+            enraged: 'false' as unknown as boolean,
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanWhisper(highCorruptVm.latestEventLine, 'R2 P2-1 high corrupt whisper');
+    expect(highCorruptVm.latestEventLine).toContain('结契未果（100%）');
+    expect(highCorruptVm.latestEventLine).toContain('挣脱封印');
+    expect(highCorruptVm.latestEventLine).not.toContain('结契成功');
+    expect(highCorruptVm.latestEventLine).not.toContain('激怒');
+    const highEv = highCorruptVm.battle?.recentEvents[0];
+    expect(highEv).toBeDefined();
+    expect(highEv?.kind).toBe('bind_fail_rage');
+    expect(highEv?.value).toBe(100);
+    expect(highEv?.label).toBe('结契失败 · 挣脱封印');
+    expect(highEv?.label).not.toContain('结契成功');
+    expect(highEv?.label).not.toContain('激怒');
+
+    // 2. Corrupted negative chanceBp + truthy string enraged:'false': BOTH whisper and recentEvents[0] must report calm fail @ 0%
+    const lowCorruptVm = projectRunStateToViewModel(
+      {
+        ...b10T6Battle,
+        battle: { ...b10T6Battle.battle!, enemyEnrageStacks: -4 },
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: 'seal_rime',
+            succeeded: false,
+            chanceBp: -500,
+            enraged: 'false' as unknown as boolean,
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanWhisper(lowCorruptVm.latestEventLine, 'R2 P2-1 low corrupt whisper');
+    expect(lowCorruptVm.latestEventLine).toContain('结契未果（0%）');
+    expect(lowCorruptVm.latestEventLine).toContain('挣脱封印');
+    expect(lowCorruptVm.latestEventLine).not.toContain('激怒');
+    const lowEv = lowCorruptVm.battle?.recentEvents[0];
+    expect(lowEv).toBeDefined();
+    expect(lowEv?.kind).toBe('bind_fail_rage');
+    expect(lowEv?.value).toBe(0);
+    expect(lowEv?.label).toBe('结契失败 · 挣脱封印');
+    expect(lowEv?.label).not.toContain('激怒');
+
+    // 3. Genuine enraged fail + malformed enemyEnrageStacks + NaN chanceBp -> clamped 0% & safe enrage label (no crash/NaN)
+    const enragedBadStacksVm = projectRunStateToViewModel(
+      {
+        ...b10T6Battle,
+        battle: { ...b10T6Battle.battle!, enemyEnrageStacks: 'corrupt' as unknown as number },
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: 'seal_rime',
+            succeeded: false,
+            chanceBp: Number.NaN,
+            enraged: true,
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanWhisper(enragedBadStacksVm.latestEventLine, 'R2 P2-1 enraged malformed stacks whisper');
+    expect(enragedBadStacksVm.latestEventLine).toContain('结契未果（0%）');
+    expect(enragedBadStacksVm.latestEventLine).toContain('陷入激怒（攻+25%/防+15%）');
+    const enragedEv = enragedBadStacksVm.battle?.recentEvents[0];
+    expect(enragedEv).toBeDefined();
+    expect(enragedEv?.kind).toBe('bind_fail_rage');
+    expect(enragedEv?.value).toBe(0);
+    expect(enragedEv?.label).toBe('结契失败 · 激怒（攻+25%/防+15%）');
+  });
 });

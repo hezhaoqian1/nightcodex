@@ -12189,6 +12189,12 @@ function formatBossInterruptReasonLabel(reason: unknown): string {
 const PACT_FAIL_ENRAGE_ATK_PCT = 25;
 const PACT_FAIL_ENRAGE_DEF_PCT = 15;
 
+function clampPactDisplayPct(rawChanceBp: unknown): number {
+  return typeof rawChanceBp === 'number' && Number.isFinite(rawChanceBp)
+    ? Math.max(0, Math.min(100, bpToDisplayPct(rawChanceBp)))
+    : 0;
+}
+
 function formatPactFailEnrageDetail(enemyEnrageStacks: number | undefined): string {
   const safeStacks =
     typeof enemyEnrageStacks === 'number' && Number.isFinite(enemyEnrageStacks)
@@ -12374,23 +12380,26 @@ function projectSingleSimBattleEvent(
         kind: 'bind_attempt',
         sourceId: null,
         targetId: ev.targetUid,
-        value: bpToDisplayPct(ev.chanceBp),
+        value: clampPactDisplayPct(ev.chanceBp),
         effectiveness: null,
         label: '结契',
         ...turnField,
       };
     case 'pact_resolved': {
-      const failLabel = ev.enraged
+      const succeeded = ev.succeeded === true;
+      const enraged = ev.enraged === true;
+      const pct = clampPactDisplayPct(ev.chanceBp);
+      const failLabel = enraged
         ? `结契失败 · 激怒（${formatPactFailEnrageDetail(enemyEnrageStacks)}）`
         : '结契失败 · 挣脱封印';
       return {
         id,
-        kind: ev.succeeded ? 'bind_success' : 'bind_fail_rage',
+        kind: succeeded ? 'bind_success' : 'bind_fail_rage',
         sourceId: null,
         targetId: null,
-        value: bpToDisplayPct(ev.chanceBp),
+        value: pct,
         effectiveness: null,
-        label: ev.succeeded ? '结契成功 · 入谱' : failLabel,
+        label: succeeded ? '结契成功 · 入谱' : failLabel,
         ...turnField,
       };
     }
@@ -13680,10 +13689,7 @@ function formatWhisperForEvent(
         findForbiddenTerm(sanitizedName) === null
           ? sanitizedName
           : '未知异兽';
-      const pct =
-        typeof ev.chanceBp === 'number' && Number.isFinite(ev.chanceBp)
-          ? Math.max(0, Math.min(100, bpToDisplayPct(ev.chanceBp)))
-          : 0;
+      const pct = clampPactDisplayPct(ev.chanceBp);
       const sameTurnAllyKo = formatSameTurnAllyKoClause(state, index);
       const koSuffix = sameTurnAllyKo !== null ? ` · ${sameTurnAllyKo}` : '';
       if (ev.succeeded === true) {
