@@ -878,56 +878,230 @@ function safeTrim(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+const HUD_CONTENTEDITABLE_SELECTOR =
+  '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable="false"]';
+
+function safeHudClosest(el: unknown, selector: string): unknown {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return null;
+  }
+  try {
+    const fn = (el as { readonly closest?: unknown }).closest;
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    return (fn as (sel: string) => unknown).call(el, selector) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function safeHudGetAttribute(el: unknown, name: string): string | null {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return null;
+  }
+  try {
+    const fn = (el as { readonly getAttribute?: unknown }).getAttribute;
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    const val = (fn as (attr: string) => unknown).call(el, name);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function isHudNonElementNodeSafe(node: unknown): boolean {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return true;
+  }
+  if (typeof document !== 'undefined' && document !== null && node === document) {
+    return true;
+  }
+  try {
+    const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+    if (typeof nodeType === 'number') {
+      return nodeType !== 1;
+    }
+  } catch {
+    // Fall through to duck-typed element detection.
+  }
+  let hasTagName = false;
+  try {
+    hasTagName = typeof (node as { readonly tagName?: unknown }).tagName === 'string';
+  } catch {
+    return false;
+  }
+  let hasClosest = false;
+  try {
+    hasClosest = typeof (node as { readonly closest?: unknown }).closest === 'function';
+  } catch {
+    return false;
+  }
+  let hasGetAttribute = false;
+  try {
+    hasGetAttribute =
+      typeof (node as { readonly getAttribute?: unknown }).getAttribute === 'function';
+  } catch {
+    return false;
+  }
+  let hasHidden = false;
+  try {
+    const rawHidden = (node as { readonly hidden?: unknown }).hidden;
+    hasHidden = typeof rawHidden === 'boolean' || typeof rawHidden === 'string';
+  } catch {
+    return false;
+  }
+  if (!hasTagName && !hasClosest && !hasGetAttribute && !hasHidden) {
+    return getHudParentNodeSafe(node) !== null;
+  }
+  return false;
+}
+
 function isVisibleConnectedEditable(target: unknown): boolean {
   if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
-  const el = target as {
-    readonly tagName?: unknown;
-    readonly isContentEditable?: unknown;
-    readonly hidden?: unknown;
-    readonly isConnected?: unknown;
-    readonly closest?: (selector: string) => unknown;
-  };
-  let isEditable = false;
-  try {
-    if (el.isContentEditable === true) {
-      isEditable = true;
-    }
-  } catch {
-    // Continue checking tagName independently.
+  if (typeof document !== 'undefined' && document !== null && target === document) {
+    return false;
   }
-  if (!isEditable) {
+
+  let cur: unknown = target;
+  let firstElement: unknown = null;
+  let targetContentEditable = false;
+  let resolvedEditable: boolean | null = null;
+  let hops = 0;
+  const seen = new Set<unknown>();
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
+    if (isHudNonElementNodeSafe(cur)) {
+      if (cur === target) {
+        try {
+          if ((cur as { readonly isContentEditable?: unknown }).isContentEditable === true) {
+            targetContentEditable = true;
+          }
+        } catch {
+          // Ignore throwing isContentEditable getter.
+        }
+      }
+      cur = getHudParentNodeSafe(cur);
+      hops += 1;
+      continue;
+    }
+    if (firstElement === null) {
+      firstElement = cur;
+    }
     try {
-      const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
-      isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const rawTag = (cur as { readonly tagName?: unknown }).tagName;
+      const tag = typeof rawTag === 'string' ? rawTag.trim().toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        resolvedEditable = true;
+        break;
+      }
     } catch {
-      return false;
+      // Continue checking contenteditable independently on hostile stubs.
+    }
+    const ceAttr = safeHudGetAttribute(cur, 'contenteditable');
+    if (ceAttr !== null) {
+      const norm = ceAttr.trim().toLowerCase();
+      if (norm === '' || norm === 'true' || norm === 'plaintext-only') {
+        resolvedEditable = true;
+        break;
+      }
+      if (norm === 'false') {
+        resolvedEditable = false;
+        break;
+      }
+    }
+    try {
+      if ((cur as { readonly isContentEditable?: unknown }).isContentEditable === true) {
+        resolvedEditable = true;
+        break;
+      }
+    } catch {
+      // Ignore throwing isContentEditable getter.
+    }
+    cur = getHudParentNodeSafe(cur);
+    hops += 1;
+  }
+
+  if (resolvedEditable === null && firstElement !== null) {
+    const nearestCe = safeHudClosest(firstElement, HUD_CONTENTEDITABLE_SELECTOR);
+    if (nearestCe !== null && nearestCe !== undefined) {
+      const nearestAttr = safeHudGetAttribute(nearestCe, 'contenteditable');
+      if (nearestAttr !== null) {
+        const norm = nearestAttr.trim().toLowerCase();
+        resolvedEditable = norm === '' || norm === 'true' || norm === 'plaintext-only';
+      } else {
+        try {
+          resolvedEditable =
+            (nearestCe as { readonly isContentEditable?: unknown }).isContentEditable === true;
+        } catch {
+          resolvedEditable = false;
+        }
+      }
     }
   }
+
+  const isEditable = resolvedEditable !== null ? resolvedEditable : targetContentEditable;
   if (!isEditable) {
     return false;
   }
+
   try {
-    if (el.isConnected === false) {
+    if ((target as { readonly isConnected?: unknown }).isConnected === false) {
       return false;
     }
   } catch {
     // Ignore restricted/throwing isConnected getter on stubs.
   }
-  try {
-    if (el.hidden === true) {
-      return false;
-    }
-  } catch {
-    // Ignore restricted/throwing hidden getter on stubs.
+
+  const inspectNode = firstElement ?? target;
+  if (typeof document !== 'undefined' && document !== null && inspectNode === document) {
+    return false;
   }
-  try {
-    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+  if (safeHudClosest(inspectNode, '[hidden]') != null) {
+    return false;
+  }
+
+  let visCur: unknown = inspectNode;
+  let visHops = 0;
+  const visSeen = new Set<unknown>();
+  while (visCur !== null && visCur !== undefined && typeof visCur === 'object' && visHops < 32) {
+    if (visSeen.has(visCur)) {
+      break;
+    }
+    visSeen.add(visCur);
+    if (visCur !== inspectNode && isHudNonElementNodeSafe(visCur)) {
+      break;
+    }
+    const nodeObj = visCur as {
+      readonly isConnected?: unknown;
+      readonly hidden?: unknown;
+    };
+    try {
+      if (nodeObj.isConnected === false) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing isConnected getter on stubs.
+    }
+    try {
+      if (nodeObj.hidden === true) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing hidden getter on stubs.
+    }
+    if (safeHudGetAttribute(visCur, 'hidden') !== null) {
       return false;
     }
-  } catch {
-    // Ignore restricted/throwing closest() on stubs.
+    visCur = getHudParentNodeSafe(visCur);
+    visHops += 1;
   }
   return true;
 }
@@ -4449,6 +4623,27 @@ export function mountHud(
     return raw.trim().toLowerCase() === keyword;
   }
 
+  function isNodeComputedHidden(node: unknown): boolean {
+    const computed = getComputedStyleSafe(node);
+    if (computed !== null) {
+      try {
+        if (isCssHiddenKeyword(computed.display, 'none')) {
+          return true;
+        }
+      } catch {
+        // Continue checking computed visibility independently.
+      }
+      try {
+        if (isCssHiddenKeyword(computed.visibility, 'hidden')) {
+          return true;
+        }
+      } catch {
+        // Ignore hostile computed visibility getter.
+      }
+    }
+    return false;
+  }
+
   function isNodeSelfHidden(node: unknown, checkComputed = true): boolean {
     if (node === null || node === undefined || typeof node !== 'object') {
       return true;
@@ -4493,24 +4688,8 @@ export function mountHud(
         // Ignore hostile inline visibility getter.
       }
     }
-    if (checkComputed) {
-      const computed = getComputedStyleSafe(node);
-      if (computed !== null) {
-        try {
-          if (isCssHiddenKeyword(computed.display, 'none')) {
-            return true;
-          }
-        } catch {
-          // Continue checking computed visibility independently.
-        }
-        try {
-          if (isCssHiddenKeyword(computed.visibility, 'hidden')) {
-            return true;
-          }
-        } catch {
-          // Ignore hostile computed visibility getter.
-        }
-      }
+    if (checkComputed && isNodeComputedHidden(node)) {
+      return true;
     }
     return false;
   }
@@ -4528,7 +4707,16 @@ export function mountHud(
     if (isNonElementNode(el)) {
       return true;
     }
-    if (isNodeSelfHidden(el, true)) {
+    // Pass 1 (pure DOM / inline only — zero window.getComputedStyle calls):
+    // Short-circuit disconnected, self-hidden, or ancestor-[hidden]/inline-hidden dialogs first.
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected === false) {
+        return true;
+      }
+    } catch {
+      // Ignore hostile isConnected getter.
+    }
+    if (isNodeSelfHidden(el, false)) {
       return true;
     }
     if (safeClosest(el, '[hidden]') != null) {
@@ -4543,7 +4731,26 @@ export function mountHud(
       !isNonElementNode(cur) &&
       hops < 64
     ) {
-      if (isNodeSelfHidden(cur, true)) {
+      if (isNodeSelfHidden(cur, false)) {
+        return true;
+      }
+      cur = getNextParentSafe(cur);
+      hops += 1;
+    }
+    // Pass 2 (computed style only if Pass 1 did not already prove the dialog hidden):
+    if (isNodeComputedHidden(el)) {
+      return true;
+    }
+    cur = getNextParentSafe(el);
+    hops = 0;
+    while (
+      cur !== null &&
+      cur !== undefined &&
+      cur !== stopAt &&
+      !isNonElementNode(cur) &&
+      hops < 64
+    ) {
+      if (isNodeComputedHidden(cur)) {
         return true;
       }
       cur = getNextParentSafe(cur);
@@ -4553,16 +4760,6 @@ export function mountHud(
   }
 
   function isExternalDialogHidden(el: unknown): boolean {
-    if (isNonElementNode(el)) {
-      return true;
-    }
-    try {
-      if ((el as { readonly isConnected?: unknown }).isConnected === false) {
-        return true;
-      }
-    } catch {
-      // Ignore hostile isConnected getter.
-    }
     return isDialogElementHidden(el, null);
   }
 
@@ -11982,8 +12179,8 @@ export function mountHud(
       return;
     }
 
-    // Phase 1 (Pure Reads): pre-measure party affix anchor BEFORE any update() DOM writes
-    // whenever the popover is open and the anchor state (docked/viewport) may change.
+    // Phase 1 (Pure Reads): pre-measure party affix anchor & external dialog visibility BEFORE any
+    // update() DOM writes so neither check can trigger a Write→Read Forced Synchronous Layout (FSL).
     const nextPartyUnits: readonly UnitView[] = Array.isArray(vm.party) ? vm.party : [];
     const nextIsLiveBattlePhase =
       vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
@@ -11997,6 +12194,29 @@ export function mountHud(
     const nextBindingHidden = nextHudAlpha <= 0.01 ? true : !nextBindingBaseVisible;
     const nextIsPartyBattlePhase =
       vm.phase === 'battle' && vm.battle != null && options?.inBattleOutro !== true;
+    const hasExploreBlockingModal =
+      vm.shrineOffer != null ||
+      vm.sanctuaryPrompt != null ||
+      vm.pendingVault != null ||
+      vm.altarOffer != null ||
+      vm.eliteTrialOffer != null;
+    const nextHasPartyBlockingModal =
+      hasExploreBlockingModal ||
+      vm.settlement != null ||
+      vm.phase === 'victory' ||
+      vm.phase === 'gameover' ||
+      vm.phase === 'base_camp';
+    const inBattleNow = vm.phase === 'battle' || vm.battle != null;
+    const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
+    const nextInBattleOutro = options?.inBattleOutro === true;
+    const needsOtherDialogCheckForMixer = mixerOpen && !nextHasPartyBlockingModal;
+    const needsOtherDialogCheckForPartyAffix =
+      (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) &&
+      !(nextInBattleOutro || inBattleChanged || nextHasPartyBlockingModal);
+    const premeasuredHasOtherVisibleDialog =
+      needsOtherDialogCheckForMixer || needsOtherDialogCheckForPartyAffix
+        ? hasOtherVisibleDialog()
+        : false;
     let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
     if (
       inspectedPartySlot !== null &&
@@ -12130,22 +12350,7 @@ export function mountHud(
       muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
     }
 
-    const hasExploreBlockingModal =
-      vm.shrineOffer != null ||
-      vm.sanctuaryPrompt != null ||
-      vm.pendingVault != null ||
-      vm.altarOffer != null ||
-      vm.eliteTrialOffer != null;
-
-    if (
-      mixerOpen &&
-      (hasExploreBlockingModal ||
-        vm.settlement != null ||
-        vm.phase === 'victory' ||
-        vm.phase === 'gameover' ||
-        vm.phase === 'base_camp' ||
-        hasOtherVisibleDialog())
-    ) {
+    if (mixerOpen && (nextHasPartyBlockingModal || premeasuredHasOtherVisibleDialog)) {
       setMixerOpen(false);
     }
 
@@ -12319,8 +12524,6 @@ export function mountHud(
       isReducedMode ||
       options?.reducedStimulus === true ||
       (resolvedOsReduced && options?.reducedStimulus !== false);
-    const inBattleNow = vm.phase === 'battle' || vm.battle != null;
-    const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
     lastInBattleForParty = inBattleNow;
     lastSuppressHitFeedback = suppressHitFeedback;
     const activeMatchupCtx = resolveBattleMatchupContext(vm.phase, vm.battle);
@@ -12433,13 +12636,8 @@ export function mountHud(
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
     // and stays non-interactive while fading in during entrance arrival.
     lastIsLiveBattlePhase = nextIsLiveBattlePhase;
-    lastInBattleOutro = options?.inBattleOutro === true;
-    lastHasPartyBlockingModal =
-      hasExploreBlockingModal ||
-      vm.settlement != null ||
-      vm.phase === 'victory' ||
-      vm.phase === 'gameover' ||
-      vm.phase === 'base_camp';
+    lastInBattleOutro = nextInBattleOutro;
+    lastHasPartyBlockingModal = nextHasPartyBlockingModal;
     lastBindingBaseVisible = nextBindingBaseVisible;
     lastBattleCoachBaseVisible = isBattleCoach;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
@@ -12450,7 +12648,7 @@ export function mountHud(
       (lastInBattleOutro ||
         inBattleChanged ||
         lastHasPartyBlockingModal ||
-        hasOtherVisibleDialog())
+        premeasuredHasOtherVisibleDialog)
     ) {
       closePartyAffixPopover();
     }
