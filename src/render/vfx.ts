@@ -1241,6 +1241,20 @@ const TURN_ORDER_RAIL_X = BATTLE_FIXED_ANCHORS.turnOrderRail.x;
 const TURN_ORDER_RAIL_Y = BATTLE_FIXED_ANCHORS.turnOrderRail.y;
 const CALLOUT_SAMPLE_COUNT = CALLOUT_SAMPLE_OFFSETS.length;
 
+function computeFullCalloutOffsetY(ageMs: number, totalMs: number): number {
+  if (ageMs <= 0) {
+    return 0;
+  }
+  if (ageMs < 120) {
+    return -36 * easeOutQuint(clamp(ageMs / 120, 0, 1));
+  }
+  const fadeStart = Math.max(120, computeCalloutFadeStartMs(totalMs));
+  if (ageMs < fadeStart) {
+    return -36 - 6 * easeOutQuad(clamp((ageMs - 120) / Math.max(1, fadeStart - 120), 0, 1));
+  }
+  return -42 - 6 * easeInOutCubic(clamp((ageMs - fadeStart) / Math.max(1, totalMs - fadeStart), 0, 1));
+}
+
 function resolveCalloutPopScale(
   reducedStimulus: boolean,
   cTier: CalloutTier,
@@ -3394,7 +3408,9 @@ export class BattleVfxDirector {
   }
 
   public setReducedMotion(enabled: boolean): void {
+    const wasReducedStimulus = this.isReducedStimulus();
     this.reducedMotion = enabled === true;
+    let bindCalloutAgeClamped = false;
     if (this.reducedMotion) {
       this.hitstopRemainingMs = 0;
       this.clearPendingHitstops();
@@ -3482,6 +3498,7 @@ export class BattleVfxDirector {
             c.text === '结契失败 · 激怒')
         ) {
           c.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
+          bindCalloutAgeClamped = true;
         }
       }
       for (let i = 0; i < this.pendingBindClearTimers.length; i += 1) {
@@ -3533,9 +3550,13 @@ export class BattleVfxDirector {
         this.particleCursor = 0;
       }
     }
+    if (wasReducedStimulus !== this.isReducedStimulus() || bindCalloutAgeClamped) {
+      this.reconcileCalloutsForReducedStimulus(wasReducedStimulus);
+    }
   }
 
   public setReducedStimulus(enabled: boolean): void {
+    const wasReducedStimulus = this.isReducedStimulus();
     this.reducedStimulusExplicit = enabled === true;
     if (this.isReducedStimulus()) {
       // Drop pending delayed external flash clocks (e.g. BossStageDirector cancels its
@@ -3760,6 +3781,9 @@ export class BattleVfxDirector {
           this.activeParticleCount = 0;
         }
       }
+    }
+    if (wasReducedStimulus !== this.isReducedStimulus()) {
+      this.reconcileCalloutsForReducedStimulus(wasReducedStimulus);
     }
   }
 
@@ -9629,8 +9653,9 @@ export class BattleVfxDirector {
     candStartAge: number,
     totalMs: number,
     reducedStimulus: boolean,
+    maxCount = this.callouts.length,
   ): void {
-    const count = Math.min(this.callouts.length, BattleVfxDirector.MAX_CALLOUTS);
+    const count = Math.min(maxCount, this.callouts.length, BattleVfxDirector.MAX_CALLOUTS);
     this.calloutSweepState.cachedCount = count;
     const candStart = candStartAge < 0 ? -candStartAge : 0;
     const candEnd = totalMs - candStartAge;
@@ -9790,9 +9815,10 @@ export class BattleVfxDirector {
     isLevelUp: boolean,
     reducedStimulus: boolean,
     candIsMinor = false,
+    maxExistingCount = this.callouts.length,
   ): { x: number; y: number } {
     this.refreshHudSampleCache(totalMs, popScale);
-    this.refreshCalloutCollisionCache(candStartAge, totalMs, reducedStimulus);
+    this.refreshCalloutCollisionCache(candStartAge, totalMs, reducedStimulus, maxExistingCount);
     const endOffsetY = this.computeCalloutOffsetY(totalMs, totalMs);
     const settleOffsetY = this.computeCalloutOffsetY(140, totalMs);
     const boundMinX = Math.max(64, halfW + VIEWPORT.safePadding);
@@ -10933,14 +10959,100 @@ export class BattleVfxDirector {
     if (this.isReducedStimulus()) {
       return 0;
     }
-    if (ageMs < 120) {
-      return -36 * easeOutQuint(clamp(ageMs / 120, 0, 1));
+    return computeFullCalloutOffsetY(ageMs, totalMs);
+  }
+
+  /**
+   * Zero-allocation sequential callout relayout invoked when `isReducedStimulus()` changes
+   * (or when `setReducedMotion(true)` clamps queued bind callouts to <= 160ms). Preserves each
+   * active callout's current screen Y via `prevOffsetY - nextOffsetY` (preventing snap-down
+   * collisions on `false -> true` AND preventing upward drift on `true -> false -> true`) while
+   * re-running `findClearPosition` against already-committed indices `0 .. i - 1` so both active
+   * and queued delayed callouts stay strictly HUD-clear, viewport-safe, and non-overlapping.
+   */
+  private reconcileCalloutsForReducedStimulus(wasReducedStimulus: boolean): void {
+    const count = this.callouts.length;
+    if (count === 0) {
+      return;
     }
-    const fadeStart = Math.max(120, computeCalloutFadeStartMs(totalMs));
-    if (ageMs < fadeStart) {
-      return -36 - 6 * easeOutQuad(clamp((ageMs - 120) / Math.max(1, fadeStart - 120), 0, 1));
+    const reducedStimulusNow = this.isReducedStimulus();
+    const modeChanged = wasReducedStimulus !== reducedStimulusNow;
+    for (let i = 0; i < count; i += 1) {
+      const c = this.callouts[i];
+      if (
+        c === undefined ||
+        !Number.isFinite(c.ageMs) ||
+        !Number.isFinite(c.durationMs) ||
+        c.durationMs <= 0 ||
+        c.ageMs + TIME_EPSILON_MS >= c.durationMs
+      ) {
+        continue;
+      }
+      const prevOffsetY =
+        modeChanged && !wasReducedStimulus && c.ageMs > 0
+          ? computeFullCalloutOffsetY(c.ageMs, c.durationMs)
+          : 0;
+      const nextOffsetY =
+        modeChanged && !reducedStimulusNow && c.ageMs > 0
+          ? computeFullCalloutOffsetY(c.ageMs, c.durationMs)
+          : 0;
+      const safeFs = safeFontSize(c.fontSize);
+      const isMinor = c.tier === 'minor';
+      const hasElement = isValidElementId(c.element);
+      const popScale =
+        c.ageMs >= 150
+          ? 1
+          : resolveCalloutPopScale(
+              reducedStimulusNow,
+              c.tier,
+              c.category,
+              c.damageKind,
+              c.effectiveness,
+              safeFs,
+            );
+      const halfW = estimateCalloutHalfW(c.text, safeFs, hasElement, c.banner, popScale, isMinor);
+      const halfH = estimateCalloutHalfH(safeFs, c.banner, popScale, isMinor, hasElement);
+      const baseHalfH = estimateCalloutHalfH(safeFs, c.banner, 1, isMinor, hasElement);
+      const endOffsetY = this.computeCalloutOffsetY(c.durationMs, c.durationMs);
+      const minSafeY = Math.ceil(56 + baseHalfH - endOffsetY);
+      const maxSafeY = Math.floor(VIEWPORT.height - 148 - baseHalfH);
+      const rawStartX = Number.isFinite(c.x)
+        ? c.x
+        : Number.isFinite(c.anchorX)
+          ? c.anchorX
+          : VIEWPORT.width * 0.5;
+      const rawBaseY = Number.isFinite(c.y)
+        ? c.y
+        : Number.isFinite(c.anchorY)
+          ? c.anchorY
+          : VIEWPORT.height * 0.4;
+      const rawStartY = rawBaseY + prevOffsetY - nextOffsetY;
+      const startY = minSafeY <= maxSafeY ? clamp(rawStartY, minSafeY, maxSafeY) : rawStartY;
+      const sideAnchorX = Number.isFinite(c.anchorX) ? c.anchorX : rawStartX;
+      const resolved = this.findClearPosition(
+        rawStartX,
+        startY,
+        halfW,
+        halfH,
+        -1,
+        c.ageMs,
+        c.text,
+        safeFs,
+        hasElement,
+        c.banner,
+        sideAnchorX,
+        popScale,
+        c.durationMs,
+        c.isLevelUp === true,
+        reducedStimulusNow,
+        isMinor,
+        i,
+      );
+      if (Number.isFinite(resolved.x) && Number.isFinite(resolved.y)) {
+        c.x = resolved.x;
+        c.y = resolved.y;
+      }
     }
-    return -42 - 6 * easeInOutCubic(clamp((ageMs - fadeStart) / Math.max(1, totalMs - fadeStart), 0, 1));
   }
 
   private resolveParticleBurstCount(normalCount: number): number {
@@ -12189,6 +12301,7 @@ export class BattleVfxDirector {
     const s = effect.scale;
     const rm = opts.reducedMotion;
     const rs = opts.reducedStimulus;
+    const geomT = rm || rs ? 0.45 : t;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
     const suppressFlare = effect.suppressCoreFlare === true;
     const suppressIvory = suppressFlare || rs;
@@ -12207,7 +12320,7 @@ export class BattleVfxDirector {
       PALETTE.amberBright,
       rm ? Math.min(0.45, alpha * 0.45) : alpha * (rs ? 0.58 : 0.92),
     );
-    ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * (1 - t * 0.55));
+    ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * (1 - geomT * 0.55));
     ctx.stroke();
 
     const innerRingColor =
@@ -12220,7 +12333,7 @@ export class BattleVfxDirector {
       innerRingColor,
       rm ? Math.min(0.38, alpha * 0.38) : alpha * (rs ? 0.52 : 0.78),
     );
-    ctx.lineWidth = Math.max(1, (rm ? 1.4 : 2.0) * (1 - t * 0.5));
+    ctx.lineWidth = Math.max(1, (rm ? 1.4 : 2.0) * (1 - geomT * 0.5));
     ctx.stroke();
 
     // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or full-mode governor-suppressed flare)
@@ -14404,6 +14517,7 @@ export class BattleVfxDirector {
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const calm = rm || rs;
+    const geomT = calm ? 0.45 : t;
     const e = calm ? 0.45 : easeOutCubic(t);
     const innerE = calm ? 0.45 : easeOutQuad(t);
     const alphaScale = rm ? 0.6 : rs ? 0.74 : 1;
@@ -14457,13 +14571,13 @@ export class BattleVfxDirector {
       const rInner = Math.min(rOuter * 0.68, (12 + 34 * innerE) * effect.scale);
 
       ctx.strokeStyle = withAlpha(effect.color, alpha * 0.94);
-      ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.0 : 2.0) * (1 - t * 0.45));
+      ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.0 : 2.0) * (1 - geomT * 0.45));
       ctx.beginPath();
       ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.78);
-      ctx.lineWidth = Math.max(0.9, 1.6 * (1 - t * 0.4));
+      ctx.lineWidth = Math.max(0.9, 1.6 * (1 - geomT * 0.4));
       ctx.beginPath();
       ctx.arc(0, 0, rInner, 0, Math.PI * 2);
       ctx.stroke();
@@ -14555,6 +14669,7 @@ export class BattleVfxDirector {
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const calm = rm || rs;
+    const geomT = calm ? 0.45 : t;
     const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.6 : rs ? 0.74 : 1;
     const alpha = (1 - t) * (t < 0.14 ? t / 0.14 : 1) * alphaScale;
@@ -14576,7 +14691,7 @@ export class BattleVfxDirector {
         ctx.fill();
       }
       ctx.strokeStyle = withAlpha(effect.color, alpha * 0.9);
-      ctx.lineWidth = Math.max(1, 2.2 * (1 - t * 0.45));
+      ctx.lineWidth = Math.max(1, 2.2 * (1 - geomT * 0.45));
       ctx.stroke();
 
       // Rising three-pointed ember spire silhouette (static in reducedMotion, row-scaled on back row)
@@ -14642,6 +14757,7 @@ export class BattleVfxDirector {
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const calm = rm || rs;
+    const geomT = calm ? 0.45 : t;
     const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.62 : rs ? 0.75 : 1;
     const alpha = (1 - t) * (t < 0.15 ? t / 0.15 : 1) * alphaScale;
@@ -14663,7 +14779,7 @@ export class BattleVfxDirector {
         ctx.fill();
       }
       ctx.strokeStyle = withAlpha(effect.color, alpha * 0.9);
-      ctx.lineWidth = Math.max(1, 2.2 * (1 - t * 0.45));
+      ctx.lineWidth = Math.max(1, 2.2 * (1 - geomT * 0.45));
       ctx.stroke();
 
       // Inner jadeBright echo ripple
