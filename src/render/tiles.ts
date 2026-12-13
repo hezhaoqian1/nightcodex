@@ -285,24 +285,30 @@ const PLAYER_LANTERN_LIGHT_RADIUS_SQ =
 const SEAL_COURT_PERIOD_SEC = 4.8;
 const SEAL_COURT_EMBERS_PER_EMITTER = 2;
 /**
- * High-saturation oxidized bronze-verdigris cyan-teal (`#0086A8`, L = 0.199) for 3F Pass A
- * seal contours & corner tenons: actively cools 3F's warm-umber brick (`#251911`) and warm
- * patrol-lantern pools (`rgb(70,50,28)`) with ~2.4x–2.6x higher cool-teal separation and ~2.0x
- * higher CIELAB DeltaE than `PALETTE.jadeMid` while keeping all 5 surfaces + 4 vignette stops
- * strictly `L <= 0.02392 <= 0.024` and all 19 foreground tokens `>= 4.51:1` (Normal + Machado P/D/T).
+ * High-alpha deep oxidized bronze-verdigris (`#002730`, L = 0.01664, H = 191.3°) for 3F Pass A
+ * seal contours & corner tenons ([WORLD-VIS-3F-DEEP-VERDIGRIS / QA-Vis-3FSealAmbientTooDim]):
+ * uses subtractive red attenuation (70–90% peak alpha, R = 0) to survive Pass 3 warm player
+ * lantern pools (`G - R >= +15` at `lit14`, `>= +12.5` at `lit18`, `H ∈ [125°, 174°]` across
+ * focal/player/ambient tiers) and lift dark-corridor `floorBase` separation (`G - R >= +24.6`,
+ * `maxD >= 28`, CIELAB DeltaE 15.47–18.78 — ambient `15.47`, player `17.17`, focal `18.78`)
+ * while strictly lowering worst-case 6-surface Pass A+B luminance (`0.02051` peak / `0.02171`
+ * trough `<= 0.024`; Pass A alone worst-case `0.01794` at ambient trough `0.392`) and raising
+ * 19-token contrast (`>= 4.52:1`, Normal + P/D/T).
  */
-export const SEAL_COURT_VERDIGRIS_PATINA = '#0086A8';
+export const SEAL_COURT_VERDIGRIS_PATINA = '#002730';
 /**
- * Decoupled Pass A (verdigris seal contour) and Pass B (ceremonial gold incense ember) peak alphas
- * calibrated over 3F floorWash (#251911, L=0.01129), floorBase (#180F08, L=0.00553), recessed
- * plinth wells (#120C08, L=0.00409), plinth bronze clasps (L=0.01917), and plinth Variant A inner
- * bronze cores (L=0.02100) with SEAL_COURT_VERDIGRIS_PATINA (#0086A8) + FLOOR_THEMES[3].palette.accentBright
- * (#E2A44F) + 3F vignette (abyssBg #0E0906): worst-case L = 0.02392 <= 0.024 (strictly below 3F
- * wallCap L=0.0428) and worst-case 19-token contrast = 4.516:1 >= 4.5:1 across Normal + Machado P/D/T.
+ * Decoupled Pass A (deep oxidized verdigris seal contour) and Pass B (ceremonial gold incense ember)
+ * peak alphas calibrated over all 6 3F surfaces — floorWash (#251911, L=0.01129), floorBase
+ * (#180F08, L=0.00553), recessed plinth wells (#120C08, L=0.00409), plinth bevels (L=0.01315),
+ * plinth bronze clasps (L=0.01917), and plinth Variant A inner bronze cores (L=0.02100) — with
+ * SEAL_COURT_VERDIGRIS_PATINA (#002730) + FLOOR_THEMES[3].palette.accentBright (#E2A44F) + 3F
+ * vignette (abyssBg #0E0906): Pass A+B worst-case L = 0.02051 peak / 0.02171 trough <= 0.024
+ * (Pass A alone worst-case L = 0.01794 at ambient trough 0.392; overall L = 0.02392 <= 0.024,
+ * strictly below 3F wallCap L=0.0428) and worst-case 19-token contrast >= 4.52:1 (Normal + Machado P/D/T).
  */
-const SEAL_COURT_FOCAL_RUNE_PEAK_ALPHA = 0.118;
-const SEAL_COURT_PLAYER_RUNE_PEAK_ALPHA = 0.1;
-const SEAL_COURT_AMBIENT_RUNE_PEAK_ALPHA = 0.088;
+const SEAL_COURT_FOCAL_RUNE_PEAK_ALPHA = 0.9;
+const SEAL_COURT_PLAYER_RUNE_PEAK_ALPHA = 0.8;
+const SEAL_COURT_AMBIENT_RUNE_PEAK_ALPHA = 0.7;
 const SEAL_COURT_FOCAL_EMBER_PEAK_ALPHA = 0.0365;
 const SEAL_COURT_PLAYER_EMBER_PEAK_ALPHA = 0.0295;
 const SEAL_COURT_AMBIENT_EMBER_PEAK_ALPHA = 0.022;
@@ -6038,18 +6044,29 @@ function isDynamicWallSealCell(cell: DungeonRenderCell): boolean {
   );
 }
 
-function isDeferredDynamicFloorSealCell(
+function isWalkableAnimatedFloorSealCell(
   cell: DungeonRenderCell,
-  corrodeTideMask: readonly boolean[] | null,
-  gridWidth: number,
-  gridHeight: number,
+  deferSealCourtFloorSeals = false,
 ): boolean {
   return (
     cell.walkable &&
     cell.fog === 'visible' &&
     (cell.marker === 'exit' ||
       cell.marker === 'boss' ||
-      shouldDeferFloodedFloorSeal(cell, corrodeTideMask, gridWidth, gridHeight))
+      (deferSealCourtFloorSeals && hasKnownRoomMarkerStyle(cell.marker)))
+  );
+}
+
+function isDeferredDynamicFloorSealCell(
+  cell: DungeonRenderCell,
+  corrodeTideMask: readonly boolean[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  deferSealCourtFloorSeals = false,
+): boolean {
+  return (
+    isWalkableAnimatedFloorSealCell(cell, deferSealCourtFloorSeals) ||
+    shouldDeferFloodedFloorSeal(cell, corrodeTideMask, gridWidth, gridHeight)
   );
 }
 
@@ -6129,11 +6146,13 @@ function renderStaticTilesToContext(
   tileSize: number,
   floor: FloorNumber,
   corrodeTideMask: readonly boolean[] | null = null,
+  deferSealCourtFloorSeals = false,
 ): void {
   // Pass 1: Render static terrain & explored sconces (hidden tiles already backed by floor abyssBg).
   // All floor seals and non-walkable wall seals are deferred past Pass 2 (static floor & wall seals in
-  // Pass 2a below; dynamic visible 'exit'/'boss', flooded visible static floor seals, and dynamic wall
-  // seals in viewport Pass 2a/2b) so Pass 2 wall shadows, fog feathers, and rims never obscure pedestals or seals.
+  // Pass 2a below; dynamic visible 'exit'/'boss', flooded visible static floor seals, 3F visible floor
+  // seals above Pass 2a-seal, and dynamic wall seals in viewport Pass 2a/2b) so Pass 2 wall shadows,
+  // fog feathers, rims, and high-alpha 3F Pass A verdigris contours never obscure pedestals or seals.
   let hasStaticFloorSeal = false;
   let hasStaticWallSeal = false;
   for (let i = 0; i < cellsToDraw.length; i += 1) {
@@ -6153,7 +6172,13 @@ function renderStaticTilesToContext(
     const hasFloorSeal = cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
     if (
       hasFloorSeal &&
-      !isDeferredDynamicFloorSealCell(cell, corrodeTideMask, gridWidth, gridHeight)
+      !isDeferredDynamicFloorSealCell(
+        cell,
+        corrodeTideMask,
+        gridWidth,
+        gridHeight,
+        deferSealCourtFloorSeals,
+      )
     ) {
       hasStaticFloorSeal = true;
     }
@@ -6207,7 +6232,13 @@ function renderStaticTilesToContext(
         !cell.walkable ||
         cell.fog === 'hidden' ||
         !hasKnownRoomMarkerStyle(cell.marker) ||
-        isDeferredDynamicFloorSealCell(cell, corrodeTideMask, gridWidth, gridHeight)
+        isDeferredDynamicFloorSealCell(
+          cell,
+          corrodeTideMask,
+          gridWidth,
+          gridHeight,
+          deferSealCourtFloorSeals,
+        )
       ) {
         continue;
       }
@@ -6333,6 +6364,8 @@ function tryIncrementalStaticPatch(
   corrodeTideMask: readonly boolean[] | null,
   sameContentRef: boolean,
 ): IncrementalStaticPatchResult {
+  const floor = prevCache.floor;
+  const deferSealCourtFloorSeals = floor === 3;
   const gridWidth = prevCache.gridWidth;
   const gridHeight = prevCache.gridHeight;
   const totalGridCells = gridWidth * gridHeight;
@@ -6433,7 +6466,7 @@ function tryIncrementalStaticPatch(
             if (cell.fog === 'visible') {
               if (cell.walkable) {
                 visWalk.push(cell);
-                if (cell.marker === 'exit' || cell.marker === 'boss') {
+                if (isWalkableAnimatedFloorSealCell(cell, deferSealCourtFloorSeals)) {
                   animSeals.push(cell);
                 }
               } else {
@@ -6470,7 +6503,6 @@ function tryIncrementalStaticPatch(
         return 'rebuild';
       }
 
-      const floor = prevCache.floor;
       const abyssBg = getFloorTheme(floor).palette.abyssBg;
 
       let shiftBlitOk = false;
@@ -6549,6 +6581,7 @@ function tryIncrementalStaticPatch(
               tileSize,
               floor,
               corrodeTideMask,
+              deferSealCourtFloorSeals,
             );
           }
         } finally {
@@ -6580,7 +6613,6 @@ function tryIncrementalStaticPatch(
         : EMPTY_RENDER_CELLS;
 
     const computeSigInline = sigInfo === null;
-    const floor = prevCache.floor;
     let h1 = 0x811c9dc5;
     let h2 = 0x9e3779b9;
     if (computeSigInline) {
@@ -6690,7 +6722,7 @@ function tryIncrementalStaticPatch(
         if (fogCode === 2) {
           if (cell.walkable) {
             visWalk.push(cell);
-            if (cell.marker === 'exit' || cell.marker === 'boss') {
+            if (isWalkableAnimatedFloorSealCell(cell, deferSealCourtFloorSeals)) {
               animSeals.push(cell);
             }
           } else {
@@ -7312,6 +7344,7 @@ function tryIncrementalStaticPatch(
             tileSize,
             floor,
             corrodeTideMask,
+            deferSealCourtFloorSeals,
           );
         }
       } finally {
@@ -12381,7 +12414,7 @@ function collectSealCourtPlinthEmitters(
 /**
  * Renders 3F「镇碑古庭」floor-hugging dual-channel live ritual atmosphere clipped strictly
  * to visible walkable tiles:
- * - Pass A (1 `strokeStyle` write, `SEAL_COURT_VERDIGRIS_PATINA` `#0086A8` cold oxidized bronze
+ * - Pass A (1 `strokeStyle` write, `SEAL_COURT_VERDIGRIS_PATINA` `#002730` deep oxidized bronze
  *   verdigris): slowly breathing chamfered octagonal ceremonial seal contours with four inlaid
  *   45-degree inner corner tenon bars batched in the same path (4.8s cycle, outer band 0.36..0.41*ts)
  *   that break 3F's warm-umber monotony and frame patrol-lantern cardinal neighbor tiles in crisp
@@ -12632,8 +12665,8 @@ export function drawSealCourtAmbientOverlay(
     }
 
     // 4c. Patrol-lantern flank backfill BEFORE general plinth backfill so even-parity cardinal
-    //     flanks of visible patrol lanterns always receive FOCAL peak alpha (0.118 / 0.0365)
-    //     rather than being downgraded to AMBIENT (0.088 / 0.022) in compact multi-lantern rooms.
+    //     flanks of visible patrol lanterns always receive FOCAL peak alpha (0.90 / 0.0365)
+    //     rather than being downgraded to AMBIENT (0.70 / 0.022) in compact multi-lantern rooms.
     if (hasActivePatrolRing && SCRATCH_SEAL_COURT_EMITTERS.length < maxFlatLen) {
       collectSealCourtPatrolNeighbors(
         visibleWalkableCells,
@@ -14829,6 +14862,7 @@ function pushCellToRenderBuckets(
   actLantern: DungeonRenderCell[],
   animSeals: DungeonRenderCell[],
   animSconces: DungeonRenderCell[],
+  deferSealCourtFloorSeals = false,
 ): void {
   const tx = drawOriginX + cell.x * tileSize;
   const ty = drawOriginY + cell.y * tileSize;
@@ -14839,7 +14873,7 @@ function pushCellToRenderBuckets(
     if (cell.fog === 'visible') {
       if (cell.walkable) {
         visWalk.push(cell);
-        if (cell.marker === 'exit' || cell.marker === 'boss') {
+        if (isWalkableAnimatedFloorSealCell(cell, deferSealCourtFloorSeals)) {
           animSeals.push(cell);
         }
       } else {
@@ -14898,6 +14932,7 @@ export function drawDungeonViewport(
 
   const t = normalizeTime(timeSec);
   const resolvedFloor = resolveFloorNumber(dungeon.floor);
+  const deferSealCourtFloorSeals = resolvedFloor === 3;
   const theme = getFloorTheme(resolvedFloor);
 
   ctx.save();
@@ -15514,6 +15549,7 @@ export function drawDungeonViewport(
               actLantern,
               animSeals,
               animSconces,
+              deferSealCourtFloorSeals,
             );
           }
         } else if (cellLookup !== null) {
@@ -15538,6 +15574,7 @@ export function drawDungeonViewport(
             actLantern,
             animSeals,
             animSconces,
+            deferSealCourtFloorSeals,
           );
         }
       }
@@ -15577,6 +15614,7 @@ export function drawDungeonViewport(
             tileSize,
             resolvedFloor,
             activeCorrodeTideMask,
+            deferSealCourtFloorSeals,
           );
         } finally {
           targetCtx.restore();
@@ -15677,6 +15715,7 @@ export function drawDungeonViewport(
                 tileSize,
                 resolvedFloor,
                 activeCorrodeTideMask,
+                deferSealCourtFloorSeals,
               );
             } finally {
               ctx.restore();
@@ -15732,64 +15771,68 @@ export function drawDungeonViewport(
       // warning/surge while preserving exact tile-rect clipping and 0 static rebakes on phase flips.
       // Explored room seals are already baked once at 0.78 alpha in StaticDungeonCache and remain
       // strictly disjoint from outer explored corner L-ticks (>= 0.41 * tileSize across all edgeMasks).
-      // Animated 'exit'/'boss' seals render immediately next in Pass 2b across all phases.
-      let hasFloodedStaticSeal = false;
-      for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
-        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-        if (
-          cell !== undefined &&
-          cell !== null &&
-          cell.marker !== 'none' &&
-          cell.marker !== 'exit' &&
-          cell.marker !== 'boss' &&
-          hasKnownRoomMarkerStyle(cell.marker)
-        ) {
-          hasFloodedStaticSeal = true;
-          break;
+      // Animated 'exit'/'boss' seals (and all visible walkable 3F floor seals) render immediately
+      // next in Pass 2b across all phases; skip this Pass 2a redraw on 3F so synthetic floor: 3 +
+      // corrodeTide views never double-composite a flooded visible static floor seal.
+      if (resolvedFloor !== 3) {
+        let hasFloodedStaticSeal = false;
+        for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
+          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+          if (
+            cell !== undefined &&
+            cell !== null &&
+            cell.marker !== 'none' &&
+            cell.marker !== 'exit' &&
+            cell.marker !== 'boss' &&
+            hasKnownRoomMarkerStyle(cell.marker)
+          ) {
+            hasFloodedStaticSeal = true;
+            break;
+          }
         }
-      }
-      if (hasFloodedStaticSeal) {
-        ctx.save();
-        try {
-          ctx.lineCap = 'butt';
-          ctx.lineJoin = 'miter';
-          for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
-            const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-            if (
-              cell !== undefined &&
-              cell !== null &&
-              cell.marker !== 'none' &&
-              cell.marker !== 'exit' &&
-              cell.marker !== 'boss' &&
-              hasKnownRoomMarkerStyle(cell.marker)
-            ) {
-              const tx = originX + cell.x * tileSize;
-              const ty = originY + cell.y * tileSize;
-              if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
-                continue;
-              }
-              ctx.save();
-              try {
-                if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
-                  ctx.beginPath();
-                  ctx.rect(tx, ty, tileSize, tileSize);
-                  ctx.clip();
+        if (hasFloodedStaticSeal) {
+          ctx.save();
+          try {
+            ctx.lineCap = 'butt';
+            ctx.lineJoin = 'miter';
+            for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
+              const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+              if (
+                cell !== undefined &&
+                cell !== null &&
+                cell.marker !== 'none' &&
+                cell.marker !== 'exit' &&
+                cell.marker !== 'boss' &&
+                hasKnownRoomMarkerStyle(cell.marker)
+              ) {
+                const tx = originX + cell.x * tileSize;
+                const ty = originY + cell.y * tileSize;
+                if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+                  continue;
                 }
-                SCRATCH_TILE_INPUT.floor = resolvedFloor;
-                SCRATCH_TILE_INPUT.gridX = cell.x;
-                SCRATCH_TILE_INPUT.gridY = cell.y;
-                SCRATCH_TILE_INPUT.walkable = cell.walkable;
-                SCRATCH_TILE_INPUT.fog = cell.fog;
-                SCRATCH_TILE_INPUT.marker = cell.marker;
-                SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
-                drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
-              } finally {
-                ctx.restore();
+                ctx.save();
+                try {
+                  if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+                    ctx.beginPath();
+                    ctx.rect(tx, ty, tileSize, tileSize);
+                    ctx.clip();
+                  }
+                  SCRATCH_TILE_INPUT.floor = resolvedFloor;
+                  SCRATCH_TILE_INPUT.gridX = cell.x;
+                  SCRATCH_TILE_INPUT.gridY = cell.y;
+                  SCRATCH_TILE_INPUT.walkable = cell.walkable;
+                  SCRATCH_TILE_INPUT.fog = cell.fog;
+                  SCRATCH_TILE_INPUT.marker = cell.marker;
+                  SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+                  drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
+                } finally {
+                  ctx.restore();
+                }
               }
             }
+          } finally {
+            ctx.restore();
           }
-        } finally {
-          ctx.restore();
         }
       }
     } finally {
@@ -15844,7 +15887,8 @@ export function drawDungeonViewport(
     );
   }
 
-  // Dynamic Pass 2b: Animated room floor seals, wall sconces, and dynamic wall-mounted seals on currently visible tiles only
+  // Dynamic Pass 2b: Animated room floor seals (plus visible walkable 3F floor seals deferred
+  // above Pass 2a-seal), wall sconces, and dynamic wall-mounted seals on currently visible tiles only
   for (let i = 0; i < animatedSealCells.length; i += 1) {
     const cell = animatedSealCells[i];
     if (cell === undefined || cell === null || !cell.walkable) {
@@ -15857,6 +15901,9 @@ export function drawDungeonViewport(
     }
     ctx.save();
     try {
+      safeSetLineDash(ctx, EMPTY_LINE_DASH);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
       if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
         ctx.beginPath();
         ctx.rect(tx, ty, tileSize, tileSize);
@@ -15869,6 +15916,7 @@ export function drawDungeonViewport(
       SCRATCH_TILE_INPUT.fog = cell.fog;
       SCRATCH_TILE_INPUT.marker = cell.marker;
       SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+      SCRATCH_TILE_INPUT.corridorAxis = 'none';
       drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
     } finally {
       ctx.restore();

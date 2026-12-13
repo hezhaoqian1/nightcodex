@@ -1582,8 +1582,11 @@ describe('R6.0 Part 2: drawFloorCoupledSealPedestal (2F–5F special-room archit
       drawDungeonViewport(cachedRec.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.4, { skipPlayerToken: true });
       expect(cachedRec.getSaveDepth()).toBe(0);
 
-      // Inspect BOTH the offscreen StaticDungeonCache buffer (static 'relic' + explored 'vault')
-      // and the main viewport dynamic pass (pulsing 'exit') to prove exact parity with direct rendering!
+      // Inspect BOTH the offscreen StaticDungeonCache buffer and the main viewport dynamic pass
+      // to prove exact parity with direct rendering:
+      // - Floors 2/4/5: static 'relic' + explored 'vault' bake into StaticDungeonCache (2), pulsing 'exit' paints dynamically (1).
+      // - Floor 3: visible 'relic' defers into Pass 2b strictly after Pass 2a-seal deep verdigris,
+      //   so explored 'vault' bakes into StaticDungeonCache (1) and 'relic' + 'exit' paint dynamically (2).
       const p = FLOOR_THEMES[floor].palette;
       const isPedestalTrimOp = (op: string): boolean => op.includes(`(${p.wallTrimStrong}@`);
       const directPedestalOps = directRec.ops.filter(isPedestalTrimOp);
@@ -1594,18 +1597,24 @@ describe('R6.0 Part 2: drawFloorCoupledSealPedestal (2F–5F special-room archit
 
       // 5F emits 2 wallTrimStrong ops per pedestal (arc stroke + stud fill); 2F-4F emit 1 per pedestal.
       const opsPerPedestal = floor === 5 ? 2 : 1;
+      const expectedStaticPedestals = floor === 3 ? 1 : 2;
+      const expectedDynamicPedestals = floor === 3 ? 2 : 1;
       // 3 special markers ('relic', 'exit', 'vault') emit pedestals; 'boss' emits 0!
       expect(directPedestalOps.length, `${floor}F direct path renders exactly 3 pedestals ('relic','exit','vault', 0 'boss')`).toBe(
         3 * opsPerPedestal,
       );
       expect(
         offscreenPedestalOps.length,
-        `${floor}F offscreen StaticDungeonCache buffer renders static 'relic' + explored 'vault' pedestals`,
-      ).toBe(2 * opsPerPedestal);
+        floor === 3
+          ? "3F offscreen StaticDungeonCache buffer renders explored 'vault' pedestal (visible 'relic' deferred to Pass 2b)"
+          : `${floor}F offscreen StaticDungeonCache buffer renders static 'relic' + explored 'vault' pedestals`,
+      ).toBe(expectedStaticPedestals * opsPerPedestal);
       expect(
         cachedDynamicPedestalOps.length,
-        `${floor}F cached main canvas renders dynamic pulsing 'exit' pedestal`,
-      ).toBe(1 * opsPerPedestal);
+        floor === 3
+          ? "3F cached main canvas renders dynamic 'relic' + pulsing 'exit' pedestals"
+          : `${floor}F cached main canvas renders dynamic pulsing 'exit' pedestal`,
+      ).toBe(expectedDynamicPedestals * opsPerPedestal);
       expect(
         offscreenPedestalOps.length + cachedDynamicPedestalOps.length,
         `${floor}F offscreen + dynamic pedestal ops must equal direct path with zero drop or duplication`,
@@ -1613,7 +1622,7 @@ describe('R6.0 Part 2: drawFloorCoupledSealPedestal (2F–5F special-room archit
       for (const dynOp of cachedDynamicPedestalOps) {
         expect(
           directPedestalOps.includes(dynOp),
-          `${floor}F cached dynamic 'exit' pedestal op ${dynOp} must match direct path`,
+          `${floor}F cached dynamic pedestal op ${dynOp} must match direct path`,
         ).toBe(true);
       }
 
