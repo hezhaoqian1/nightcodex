@@ -10138,6 +10138,9 @@ export class ExploreScene extends Phaser.Scene {
         this.metaSaveFailed = false;
         if (this.runSaveFailed !== true) {
           this.saveWriteFailed = false;
+          if (this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT) {
+            this.saveNotice = null;
+          }
         }
       } else {
         this.metaSaveDirty = true;
