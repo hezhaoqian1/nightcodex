@@ -6874,6 +6874,8 @@ export class ExploreScene extends Phaser.Scene {
   private saveNotice: SaveNoticeView | null = null;
   private hasSavedProgress = false;
   private saveWriteFailed = false;
+  private runSaveFailed = false;
+  private metaSaveFailed = false;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private metaSaveDirty = false;
@@ -7620,6 +7622,8 @@ export class ExploreScene extends Phaser.Scene {
       }
       if (
         this.runSaveDirty === true &&
+        this.runSaveFailed !== true &&
+        this.saveWriteFailed !== true &&
         this.persistRun === true &&
         this.cleanedUp !== true &&
         this.runState != null &&
@@ -7628,7 +7632,11 @@ export class ExploreScene extends Phaser.Scene {
       ) {
         this.scheduleDebouncedRunSave();
       }
-      if (typeof this.rearmDeferredMetaSaveIfNeeded === 'function') {
+      if (
+        this.metaSaveFailed !== true &&
+        this.saveWriteFailed !== true &&
+        typeof this.rearmDeferredMetaSaveIfNeeded === 'function'
+      ) {
         this.rearmDeferredMetaSaveIfNeeded();
       }
     }
@@ -13207,6 +13215,8 @@ export class ExploreScene extends Phaser.Scene {
   private rearmDeferredMetaSaveIfNeeded(): void {
     if (
       this.metaSaveDirty === true &&
+      this.metaSaveFailed !== true &&
+      this.saveWriteFailed !== true &&
       this.persistMeta === true &&
       this.cleanedUp !== true &&
       this.metaProgress != null &&
@@ -13223,6 +13233,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private scheduleDebouncedMetaSave(): void {
     this.metaSaveDirty = true;
+    this.metaSaveFailed = false;
     if (typeof this.cancelPendingMetaSave === 'function') {
       this.cancelPendingMetaSave();
     } else if (this.pendingMetaSaveTimer != null) {
@@ -13247,15 +13258,19 @@ export class ExploreScene extends Phaser.Scene {
       if (metaWrite.ok) {
         const wasFailed = this.saveWriteFailed;
         this.hasSavedProgress = true;
-        this.saveWriteFailed = false;
-        if (wasFailed) {
-          this.saveNotice = null;
-          if (typeof this.refreshViewModel === 'function') {
-            this.refreshViewModel();
+        this.metaSaveFailed = false;
+        if (this.runSaveFailed !== true) {
+          this.saveWriteFailed = false;
+          if (wasFailed) {
+            this.saveNotice = null;
+            if (typeof this.refreshViewModel === 'function') {
+              this.refreshViewModel();
+            }
           }
         }
       } else {
         this.metaSaveDirty = true;
+        this.metaSaveFailed = true;
         this.saveWriteFailed = true;
         this.saveNotice = {
           tone: 'warn',
@@ -13270,6 +13285,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private scheduleDebouncedRunSave(): void {
     this.runSaveDirty = true;
+    this.runSaveFailed = false;
     // True debounce: reset the timer on every explore step and defer synchronous
     // localStorage writes while a movement key is actively held so mid-walk saves
     // never cause periodic 350ms frame pacing spikes.
@@ -13292,12 +13308,15 @@ export class ExploreScene extends Phaser.Scene {
       if (isTerminal) {
         if (!this.tryClearRunSave()) {
           this.runSaveDirty = true;
+          this.runSaveFailed = true;
           this.saveWriteFailed = true;
           this.saveNotice = {
             tone: 'warn',
             text: SAVE_WRITE_FAILED_NOTICE_TEXT,
           };
           this.refreshViewModel();
+        } else {
+          this.runSaveFailed = false;
         }
         return;
       }
@@ -13307,13 +13326,17 @@ export class ExploreScene extends Phaser.Scene {
       if (write.ok) {
         const wasFailed = this.saveWriteFailed;
         this.hasSavedProgress = true;
-        this.saveWriteFailed = false;
-        if (wasFailed) {
-          this.saveNotice = null;
-          this.refreshViewModel();
+        this.runSaveFailed = false;
+        if (this.metaSaveFailed !== true) {
+          this.saveWriteFailed = false;
+          if (wasFailed) {
+            this.saveNotice = null;
+            this.refreshViewModel();
+          }
         }
       } else {
         this.runSaveDirty = true;
+        this.runSaveFailed = true;
         this.saveWriteFailed = true;
         this.saveNotice = {
           tone: 'warn',
@@ -13326,15 +13349,39 @@ export class ExploreScene extends Phaser.Scene {
 
   private flushSaveSilently(): void {
     this.cancelPendingRunSave();
-    this.runSaveDirty = false;
     this.cancelPendingMetaSave();
-    this.metaSaveDirty = false;
-    if (this.isPreview || this.runState === null || (!this.persistRun && !this.persistMeta)) {
+    if (this.isPreview || (!this.persistRun && !this.persistMeta)) {
+      this.runSaveDirty = false;
+      this.metaSaveDirty = false;
       return;
     }
     if (this.isBaseCampBlocking() || this.openBaseCampOnCreate) {
+      if (this.persistMeta && this.metaProgress !== null) {
+        this.metaSaveDirty = false;
+        const write = saveMetaProgress(this.metaProgress, undefined, undefined, {
+          content: CONTENT_PACK,
+        });
+        if (write.ok) {
+          this.hasSavedProgress = true;
+          this.metaSaveFailed = false;
+          if (!this.runSaveDirty && this.runSaveFailed !== true) {
+            this.saveWriteFailed = false;
+          }
+        } else {
+          this.metaSaveDirty = true;
+          this.metaSaveFailed = true;
+          this.saveWriteFailed = true;
+        }
+      }
       return;
     }
+    if (this.runState === null) {
+      this.runSaveDirty = false;
+      this.metaSaveDirty = false;
+      return;
+    }
+    this.runSaveDirty = false;
+    this.metaSaveDirty = false;
     const state = this.runState;
     const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
     let anyFailed = false;
@@ -13342,7 +13389,10 @@ export class ExploreScene extends Phaser.Scene {
       if (isTerminal) {
         if (!this.tryClearRunSave()) {
           this.runSaveDirty = true;
+          this.runSaveFailed = true;
           anyFailed = true;
+        } else {
+          this.runSaveFailed = false;
         }
       } else if (
         saveRunState(state, undefined, undefined, {
@@ -13350,8 +13400,10 @@ export class ExploreScene extends Phaser.Scene {
         }).ok
       ) {
         this.hasSavedProgress = true;
+        this.runSaveFailed = false;
       } else {
         this.runSaveDirty = true;
+        this.runSaveFailed = true;
         anyFailed = true;
       }
     }
@@ -13361,8 +13413,10 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
         this.hasSavedProgress = true;
+        this.metaSaveFailed = false;
       } else {
         this.metaSaveDirty = true;
+        this.metaSaveFailed = true;
         anyFailed = true;
       }
     }
@@ -13384,13 +13438,15 @@ export class ExploreScene extends Phaser.Scene {
 
   private flushSaveManually(): void {
     this.cancelPendingRunSave();
-    this.runSaveDirty = false;
     this.cancelPendingMetaSave();
-    this.metaSaveDirty = false;
     if (this.isPreview || this.runState === null) {
+      this.runSaveDirty = false;
+      this.metaSaveDirty = false;
       return;
     }
     if (!this.persistRun && !this.persistMeta) {
+      this.runSaveDirty = false;
+      this.metaSaveDirty = false;
       if (this.metaProtected || this.runProtected) {
         this.saveNotice = {
           tone: 'warn',
@@ -13411,15 +13467,20 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.isBaseCampBlocking() || this.openBaseCampOnCreate) {
       if (this.persistMeta && this.metaProgress !== null) {
+        this.metaSaveDirty = false;
         const write = saveMetaProgress(this.metaProgress, undefined, undefined, {
           content: CONTENT_PACK,
         });
         if (write.ok) {
           this.hasSavedProgress = true;
-          this.saveWriteFailed = false;
+          this.metaSaveFailed = false;
+          if (!this.runSaveDirty && this.runSaveFailed !== true) {
+            this.saveWriteFailed = false;
+          }
           this.audio?.playCue?.('ui-click', { variant: 'confirm' });
         } else {
           this.metaSaveDirty = true;
+          this.metaSaveFailed = true;
           this.saveWriteFailed = true;
           this.audio?.playBlockedThudSfx?.({ kind: 'rejected' });
         }
@@ -13432,6 +13493,8 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    this.runSaveDirty = false;
+    this.metaSaveDirty = false;
     const state = this.runState;
     const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
     let runAttempted = false;
@@ -13450,6 +13513,9 @@ export class ExploreScene extends Phaser.Scene {
       }
       if (!runOk) {
         this.runSaveDirty = true;
+        this.runSaveFailed = true;
+      } else {
+        this.runSaveFailed = false;
       }
     }
     if (this.persistMeta) {
@@ -13462,6 +13528,9 @@ export class ExploreScene extends Phaser.Scene {
       }).ok;
       if (!metaOk) {
         this.metaSaveDirty = true;
+        this.metaSaveFailed = true;
+      } else {
+        this.metaSaveFailed = false;
       }
     }
 
@@ -13883,9 +13952,14 @@ export class ExploreScene extends Phaser.Scene {
       const write = saveMetaProgress(nextMeta, undefined, undefined, { content: CONTENT_PACK });
       if (write.ok) {
         this.hasSavedProgress = true;
-        this.saveWriteFailed = false;
+        this.metaSaveDirty = false;
+        this.metaSaveFailed = false;
+        if (!this.runSaveDirty && this.runSaveFailed !== true) {
+          this.saveWriteFailed = false;
+        }
       } else {
         this.metaSaveDirty = true;
+        this.metaSaveFailed = true;
         this.saveWriteFailed = true;
       }
     }
@@ -14359,7 +14433,9 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingBattleEntranceHudReveal = false;
     this.pendingBattleEntranceFeedbackFlush = false;
     this.cancelPendingMetaSave();
-    this.metaSaveDirty = false;
+    if (!this.saveWriteFailed) {
+      this.metaSaveDirty = false;
+    }
     this.releaseSettlementBackdropCanvas();
     this.chasingTrails?.clear();
     this.knownChasingEncounterIds?.clear?.();
@@ -14568,10 +14644,16 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (metaWrite.ok) {
         this.hasSavedProgress = true;
+        this.metaSaveFailed = false;
         this.saveWriteFailed = false;
       } else {
         this.metaSaveDirty = true;
+        this.metaSaveFailed = true;
         this.saveWriteFailed = true;
+        this.saveNotice = {
+          tone: 'warn',
+          text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+        };
       }
     }
 
@@ -14724,11 +14806,19 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (runWrite.ok) {
         this.hasSavedProgress = true;
-        this.saveWriteFailed = false;
-        this.saveNotice = null;
+        this.runSaveFailed = false;
+        if (!this.metaSaveDirty) {
+          this.saveWriteFailed = false;
+          this.saveNotice = null;
+        }
       } else {
         this.runSaveDirty = true;
+        this.runSaveFailed = true;
         this.saveWriteFailed = true;
+        this.saveNotice = {
+          tone: 'warn',
+          text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+        };
       }
     }
 
@@ -15000,14 +15090,18 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private clearHeldMovement(): void {
-    if (Array.isArray(this.heldMoveDirs)) {
+    const hadHeldMove = Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0;
+    if (hadHeldMove) {
       this.heldMoveDirs.length = 0;
     }
     this.heldMoveCooldownSec = 0;
     this.clearExploreAutoWalkPath();
     this.clearExploreHoverPreview();
     if (
+      hadHeldMove &&
       this.runSaveDirty === true &&
+      this.runSaveFailed !== true &&
+      this.saveWriteFailed !== true &&
       this.persistRun === true &&
       this.cleanedUp !== true &&
       this.runState != null &&
@@ -15016,7 +15110,12 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.scheduleDebouncedRunSave();
     }
-    if (typeof this.rearmDeferredMetaSaveIfNeeded === 'function') {
+    if (
+      (hadHeldMove || !Array.isArray(this.heldMoveDirs)) &&
+      this.metaSaveFailed !== true &&
+      this.saveWriteFailed !== true &&
+      typeof this.rearmDeferredMetaSaveIfNeeded === 'function'
+    ) {
       this.rearmDeferredMetaSaveIfNeeded();
     }
   }
@@ -15103,12 +15202,16 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const idx = this.heldMoveDirs.findIndex((entry) => entry.code === event.code);
-    if (idx >= 0) {
+    const removedHeldDir = idx >= 0;
+    if (removedHeldDir) {
       this.heldMoveDirs.splice(idx, 1);
     }
     if (
+      removedHeldDir &&
       this.heldMoveDirs.length === 0 &&
       this.runSaveDirty &&
+      this.runSaveFailed !== true &&
+      this.saveWriteFailed !== true &&
       this.persistRun &&
       !this.cleanedUp &&
       this.runState !== null &&
@@ -15116,7 +15219,13 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.scheduleDebouncedRunSave();
     }
-    if (this.heldMoveDirs.length === 0 && typeof this.rearmDeferredMetaSaveIfNeeded === 'function') {
+    if (
+      removedHeldDir &&
+      this.heldMoveDirs.length === 0 &&
+      this.metaSaveFailed !== true &&
+      this.saveWriteFailed !== true &&
+      typeof this.rearmDeferredMetaSaveIfNeeded === 'function'
+    ) {
       this.rearmDeferredMetaSaveIfNeeded();
     }
   }
@@ -16460,7 +16569,10 @@ export class ExploreScene extends Phaser.Scene {
         if (!wasTerminal) {
           if (!this.tryClearRunSave()) {
             this.runSaveDirty = true;
+            this.runSaveFailed = true;
             anyWriteFailed = true;
+          } else {
+            this.runSaveFailed = false;
           }
         }
       } else {
@@ -16503,9 +16615,11 @@ export class ExploreScene extends Phaser.Scene {
           });
           if (runWrite.ok) {
             this.hasSavedProgress = true;
+            this.runSaveFailed = false;
             anyWriteSucceeded = true;
           } else {
             this.runSaveDirty = true;
+            this.runSaveFailed = true;
             anyWriteFailed = true;
           }
         } else {
@@ -16548,9 +16662,11 @@ export class ExploreScene extends Phaser.Scene {
         this.preRunUnboundStarterIds = [];
         if (committed.metaWrite.ok) {
           this.hasSavedProgress = true;
+          this.metaSaveFailed = false;
           anyWriteSucceeded = true;
         } else {
           this.metaSaveDirty = true;
+          this.metaSaveFailed = true;
           anyWriteFailed = true;
         }
       } else {
@@ -16578,9 +16694,11 @@ export class ExploreScene extends Phaser.Scene {
             });
             if (metaWrite.ok) {
               this.hasSavedProgress = true;
+              this.metaSaveFailed = false;
               anyWriteSucceeded = true;
             } else {
               this.metaSaveDirty = true;
+              this.metaSaveFailed = true;
               anyWriteFailed = true;
             }
           }
@@ -16611,7 +16729,7 @@ export class ExploreScene extends Phaser.Scene {
         tone: 'warn',
         text: SAVE_WRITE_FAILED_NOTICE_TEXT,
       };
-    } else if (anyWriteSucceeded) {
+    } else if (anyWriteSucceeded && this.runSaveFailed !== true && this.metaSaveFailed !== true) {
       this.saveWriteFailed = false;
       this.saveNotice = null;
     }

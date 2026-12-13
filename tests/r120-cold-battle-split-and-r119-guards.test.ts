@@ -398,6 +398,7 @@ interface TestEnv {
   readonly cancelledRafIds: number[];
   readonly windowListeners: Map<string, Set<(...args: unknown[]) => void>>;
   throwOnSetItem: boolean;
+  throwOnMetaSetItem: boolean;
   throwOnRemoveItem: boolean;
   dispatchWindowResize(): void;
   flushAllRafs(nowMs?: number): number;
@@ -424,6 +425,7 @@ function installTestEnv(search = '?new=1&seed=12001'): TestEnv {
 
   const envState = {
     throwOnSetItem: false,
+    throwOnMetaSetItem: false,
     throwOnRemoveItem: false,
   };
 
@@ -431,7 +433,7 @@ function installTestEnv(search = '?new=1&seed=12001'): TestEnv {
     getItem: (k: string) => storage.get(k) ?? null,
     setItem: (k: string, v: string) => {
       setItemCalls.push({ key: k, value: String(v) });
-      if (envState.throwOnSetItem) {
+      if (envState.throwOnSetItem || (envState.throwOnMetaSetItem && k === META_STORAGE_KEY)) {
         throw new Error('QuotaExceededError');
       }
       storage.set(k, String(v));
@@ -532,6 +534,12 @@ function installTestEnv(search = '?new=1&seed=12001'): TestEnv {
     set throwOnSetItem(v: boolean) {
       envState.throwOnSetItem = v;
     },
+    get throwOnMetaSetItem() {
+      return envState.throwOnMetaSetItem;
+    },
+    set throwOnMetaSetItem(v: boolean) {
+      envState.throwOnMetaSetItem = v;
+    },
     get throwOnRemoveItem() {
       return envState.throwOnRemoveItem;
     },
@@ -587,8 +595,12 @@ interface ExploreSceneR120Access {
   runSaveDirty: boolean;
   metaSaveDirty: boolean;
   saveWriteFailed: boolean;
+  saveNotice: { readonly tone: string; readonly text: string } | null;
+  baseCampOpen: boolean;
+  openBaseCampOnCreate: boolean;
   pendingRunSaveTimer: ReturnType<typeof setTimeout> | null;
   pendingMetaSaveTimer: ReturnType<typeof setTimeout> | null;
+  heldMoveDirs: Array<{ readonly code: string; readonly dir: Direction }>;
   lastSyncedBattleHudAlpha: number;
   cachedCodexButtonPos: Point2D | null;
   pendingCodexButtonPosResolve: boolean;
@@ -625,6 +637,10 @@ interface ExploreSceneR120Access {
   scheduleDebouncedRunSave(): void;
   flushSaveSilently(): void;
   flushSaveManually(): void;
+  persistHubMetaIfAllowed(nextMeta: MetaProgress): void;
+  openBaseCampFromSettlement(): void;
+  launchHubRun(options?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
+  clearHeldMovement(): void;
   persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void;
   updatePresentationState(
     input: Input,
@@ -1295,6 +1311,285 @@ describe('[R119-4][P2] Failed save restores dirty flags for pagehide/cleanup ret
       vi.advanceTimersByTime(360);
       expect(env.setItemCalls.some((c) => c.key === META_STORAGE_KEY)).toBe(true);
       expect(scene.metaSaveDirty).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R120-R2][P1] does NOT trigger an infinite 350ms save-retry & refreshViewModel() storm when storage fails while explore offer modals are open, and still retries cleanly on pagehide/cleanup', () => {
+    vi.useFakeTimers();
+    const env = installTestEnv('?new=1&seed=12033');
+    phaserMockState.nextStageCtx = createMockCanvas2D();
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene({
+      uiContainer: env.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as ExploreSceneR120Access;
+
+    try {
+      const baseRun = createRun(12033, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        content: CONTENT_PACK,
+        shrineChoiceMode: true,
+        battleRewardMode: true,
+      });
+      const shrine = baseRun.dungeon.shrines.find((s) => !s.claimed);
+      expect(shrine, 'seed must contain at least one unclaimed shrine').toBeDefined();
+      const adjDirs: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+        { dir: 'right', dx: -1, dy: 0 },
+        { dir: 'left', dx: 1, dy: 0 },
+        { dir: 'down', dx: 0, dy: -1 },
+        { dir: 'up', dx: 0, dy: 1 },
+      ];
+      let modalExploreRun: RunState | null = null;
+      for (const c of adjDirs) {
+        const sx = shrine!.pos.x + c.dx;
+        const sy = shrine!.pos.y + c.dy;
+        if (
+          sx >= 0 &&
+          sy >= 0 &&
+          sx < baseRun.dungeon.width &&
+          sy < baseRun.dungeon.height &&
+          baseRun.dungeon.tiles[sy * baseRun.dungeon.width + sx] !== 'wall' &&
+          !baseRun.dungeon.encounters.some((e) => !e.resolved && e.pos.x === sx && e.pos.y === sy)
+        ) {
+          const adjRun: RunState = {
+            ...baseRun,
+            dungeon: {
+              ...baseRun.dungeon,
+              playerPos: { x: sx, y: sy },
+              encounters: baseRun.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+            },
+          };
+          const stepped = step(adjRun, { type: 'move', dir: c.dir }, CONTENT_PACK);
+          if (stepped.phase === 'explore' && stepped.pendingShrineOffer != null) {
+            modalExploreRun = stepped;
+            break;
+          }
+        }
+      }
+      expect(modalExploreRun, 'stepping onto unclaimed shrine must produce real pendingShrineOffer').not.toBeNull();
+      access.runState = modalExploreRun!;
+      access.isPreview = false;
+      access.persistRun = true;
+      access.persistMeta = true;
+      access.metaProgress = {
+        ...createDefaultMetaProgress(CONTENT_PACK),
+        bestFloor: 2,
+        codex: modalExploreRun!.codex,
+      };
+      access.refreshViewModel();
+      expect(access.currentVm.shrineOffer, 'test setup must project active shrineOffer modal').not.toBeNull();
+      access.runSaveDirty = false;
+      access.metaSaveDirty = false;
+      access.saveWriteFailed = false;
+      expect(access.heldMoveDirs.length).toBe(0);
+
+      env.throwOnSetItem = true;
+      env.setItemCalls.length = 0;
+      const refreshSpy = vi.spyOn(access, 'refreshViewModel');
+
+      // Schedule both debounced saves and let them fail at +350ms -> calls refreshViewModel() while shrine modal is open!
+      access.scheduleDebouncedRunSave();
+      access.scheduleDebouncedMetaSave();
+      vi.advanceTimersByTime(400);
+
+      expect(access.saveWriteFailed).toBe(true);
+      expect(access.runSaveDirty).toBe(true);
+      expect(access.metaSaveDirty).toBe(true);
+      expect(
+        access.pendingRunSaveTimer,
+        'failed run save with open explore modal MUST NOT re-arm a 350ms timer loop via refreshViewModel()->clearHeldMovement()',
+      ).toBeNull();
+      expect(
+        access.pendingMetaSaveTimer,
+        'failed meta save with open explore modal MUST NOT re-arm a 350ms timer loop via refreshViewModel()->clearHeldMovement()',
+      ).toBeNull();
+
+      const writesAfterInitialFailure = env.setItemCalls.length;
+      const refreshesAfterInitialFailure = refreshSpy.mock.calls.length;
+
+      // Advance 10 full seconds -> ZERO additional writes & ZERO additional refreshViewModel() calls!
+      vi.advanceTimersByTime(10_000);
+      expect(env.setItemCalls.length, 'must have 0 retry storm writes over 10s').toBe(
+        writesAfterInitialFailure,
+      );
+      expect(refreshSpy.mock.calls.length, 'must have 0 retry storm refreshViewModel() redraws over 10s').toBe(
+        refreshesAfterInitialFailure,
+      );
+
+      // Even explicit clearHeldMovement() while failed MUST NOT re-arm timer loop
+      access.clearHeldMovement();
+      expect(access.pendingRunSaveTimer).toBeNull();
+      expect(access.pendingMetaSaveTimer).toBeNull();
+
+      // Recover storage -> pagehide/cleanup still retries BOTH dirty saves cleanly!
+      env.throwOnSetItem = false;
+      env.setItemCalls.length = 0;
+      access.handlePageHide();
+      const persistedKeys = new Set(env.setItemCalls.map((c) => c.key));
+      expect(persistedKeys.has(RUN_STORAGE_KEY)).toBe(true);
+      expect(persistedKeys.has(META_STORAGE_KEY)).toBe(true);
+      expect(access.runSaveDirty).toBe(false);
+      expect(access.metaSaveDirty).toBe(false);
+      expect(access.saveWriteFailed).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R120-R2][P2-1] preserves failed settlement/Base Camp metaSaveDirty across openBaseCampFromSettlement() and retries in flushSaveSilently() without wiping runSaveDirty', () => {
+    const env = installTestEnv('?new=1&seed=12034');
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene() as unknown as ExploreSceneR120Access;
+    try {
+      const baseRun = createRun(12034, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        content: CONTENT_PACK,
+      });
+      scene.runState = { ...baseRun, phase: 'gameover' };
+      scene.isPreview = false;
+      scene.persistRun = true;
+      scene.persistMeta = true;
+      scene.metaProgress = {
+        ...createDefaultMetaProgress(CONTENT_PACK),
+        bestFloor: 3,
+        codex: baseRun.codex,
+      };
+
+      // Simulate failed settlement meta write before entering Base Camp
+      scene.metaSaveDirty = true;
+      scene.runSaveDirty = true;
+      scene.saveWriteFailed = true;
+
+      scene.openBaseCampFromSettlement();
+      expect(scene.baseCampOpen).toBe(true);
+      expect(
+        scene.metaSaveDirty,
+        'openBaseCampFromSettlement() must NOT wipe metaSaveDirty when saveWriteFailed is true',
+      ).toBe(true);
+
+      // While in Base Camp with storage still failing, flushSaveSilently() must attempt meta save,
+      // keep metaSaveDirty=true & saveWriteFailed=true, and NOT wipe unflushed runSaveDirty!
+      env.throwOnSetItem = true;
+      env.setItemCalls.length = 0;
+      scene.flushSaveSilently();
+      expect(
+        env.setItemCalls.some((c) => c.key === META_STORAGE_KEY),
+        'flushSaveSilently() during Base Camp must attempt saveMetaProgress()',
+      ).toBe(true);
+      expect(scene.metaSaveDirty).toBe(true);
+      expect(scene.saveWriteFailed).toBe(true);
+      expect(
+        scene.runSaveDirty,
+        'flushSaveSilently() during Base Camp must NOT wipe unflushed runSaveDirty',
+      ).toBe(true);
+
+      // Storage recovers -> Base Camp flushSaveSilently() persists meta cleanly while still leaving unflushed runSaveDirty intact
+      env.throwOnSetItem = false;
+      env.setItemCalls.length = 0;
+      scene.flushSaveSilently();
+      expect(env.setItemCalls.some((c) => c.key === META_STORAGE_KEY)).toBe(true);
+      expect(scene.metaSaveDirty).toBe(false);
+      expect(scene.runSaveDirty).toBe(true);
+      const loaded = loadMetaSave(undefined, { content: CONTENT_PACK });
+      expect(loaded.status).toBe('ok');
+      if (loaded.status === 'ok') {
+        expect(loaded.data.bestFloor).toBe(3);
+      }
+
+      // Also verify Base Camp persistHubMetaIfAllowed failure -> teardownResources retries cleanly!
+      scene.runSaveDirty = false;
+      env.throwOnSetItem = true;
+      scene.persistHubMetaIfAllowed({
+        ...scene.metaProgress!,
+        bestFloor: 4,
+      });
+      expect(scene.metaSaveDirty).toBe(true);
+      expect(scene.saveWriteFailed).toBe(true);
+
+      env.throwOnSetItem = false;
+      env.setItemCalls.length = 0;
+      scene.teardownResources(false);
+      expect(env.setItemCalls.some((c) => c.key === META_STORAGE_KEY)).toBe(true);
+      expect(scene.metaSaveDirty).toBe(false);
+      expect(scene.saveWriteFailed).toBe(false);
+      const loaded2 = loadMetaSave(undefined, { content: CONTENT_PACK });
+      expect(loaded2.status).toBe('ok');
+      if (loaded2.status === 'ok') {
+        expect(loaded2.data.bestFloor).toBe(4);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R120-R2][P2-2] launchHubRun() preserves saveWriteFailed and warning saveNotice when metaWrite fails even if runWrite.ok succeeds', () => {
+    const env = installTestEnv('?new=1&seed=12035');
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene() as unknown as ExploreSceneR120Access;
+    try {
+      const baseRun = createRun(12035, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        content: CONTENT_PACK,
+      });
+      scene.runState = baseRun;
+      scene.isPreview = false;
+      scene.persistRun = true;
+      scene.persistMeta = true;
+      scene.openBaseCampOnCreate = false;
+      scene.baseCampOpen = false;
+      scene.metaProgress = {
+        ...createDefaultMetaProgress(CONTENT_PACK),
+        bestFloor: 1,
+        codex: baseRun.codex,
+      };
+      scene.saveWriteFailed = false;
+      scene.saveNotice = null;
+
+      // Fail ONLY META_STORAGE_KEY while allowing RUN_STORAGE_KEY to succeed!
+      env.throwOnMetaSetItem = true;
+      env.setItemCalls.length = 0;
+
+      scene.launchHubRun({ ensureMeta: false });
+
+      expect(env.setItemCalls.some((c) => c.key === META_STORAGE_KEY)).toBe(true);
+      expect(env.setItemCalls.some((c) => c.key === RUN_STORAGE_KEY)).toBe(true);
+      expect(scene.runSaveDirty).toBe(false);
+      expect(scene.metaSaveDirty).toBe(true);
+      expect(
+        scene.saveWriteFailed,
+        'launchHubRun() MUST NOT clear saveWriteFailed when metaWrite failed even if runWrite succeeded',
+      ).toBe(true);
+      const postNotice = scene.saveNotice as { readonly tone: string; readonly text: string } | null;
+      expect(
+        postNotice?.tone,
+        'launchHubRun() MUST preserve warn saveNotice when metaWrite failed',
+      ).toBe('warn');
+
+      // Storage recovers -> cleanup retries failed meta save and clears failure state
+      env.throwOnMetaSetItem = false;
+      env.setItemCalls.length = 0;
+      scene.teardownResources(false);
+      expect(env.setItemCalls.some((c) => c.key === META_STORAGE_KEY)).toBe(true);
+      expect(scene.metaSaveDirty).toBe(false);
+      expect(scene.saveWriteFailed).toBe(false);
     } finally {
       scene.dispose();
     }
