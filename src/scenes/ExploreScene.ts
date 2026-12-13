@@ -458,7 +458,6 @@ import {
   type TrapNode,
   type VaultNode,
 } from '../sim/index';
-import { getBossArchetypeSpec, resolveBossArchetype } from '../sim/boss';
 import {
   mountBaseCampOverlay,
   type BaseCampOverlayController,
@@ -6825,104 +6824,42 @@ export class ExploreScene extends Phaser.Scene {
     if (battle == null || battle.isBoss !== true || !Array.isArray(battle.enemies)) {
       return;
     }
-    const floor =
-      typeof state.floor === 'number' && Number.isSafeInteger(state.floor) && state.floor >= 1
-        ? state.floor
-        : 1;
-    const bossUid = typeof battle.bossState?.bossUid === 'string' ? battle.bossState.bossUid : null;
-    let leadSpeciesId = '';
-    for (let i = 0; i < battle.enemies.length; i += 1) {
-      const enemy = battle.enemies[i];
-      if (enemy == null || typeof enemy.speciesId !== 'string') {
-        continue;
-      }
-      const isBossEnemy =
-        Boolean((enemy as { isBoss?: unknown }).isBoss) ||
-        (bossUid !== null ? enemy.uid === bossUid : i === 0);
-      if (isBossEnemy) {
-        leadSpeciesId = enemy.speciesId.trim();
-        break;
-      }
-    }
-    if (leadSpeciesId.length === 0 && typeof battle.enemies[0]?.speciesId === 'string') {
-      leadSpeciesId = battle.enemies[0].speciesId.trim();
-    }
-    const encounterId = typeof battle.encounterId === 'string' ? battle.encounterId.trim() : '';
-    const archetypeSpec =
-      (battle.bossState?.archetypeId !== undefined
-        ? getBossArchetypeSpec(battle.bossState.archetypeId)
-        : undefined) ?? resolveBossArchetype(floor, encounterId, leadSpeciesId);
-    if (archetypeSpec === undefined || !Array.isArray(archetypeSpec.phaseTransitions)) {
+    const bossOnlyState: RunState = {
+      ...state,
+      party: state.party != null ? { ...state.party, members: EMPTY_PARTY_MEMBERS } : state.party,
+      dungeon:
+        state.dungeon != null
+          ? { ...state.dungeon, encounters: [], eliteTrials: [] }
+          : state.dungeon,
+    };
+    const bossSpecs = collectFloorPrewarmCreatureSpecs(bossOnlyState, null, CONTENT_PACK);
+    if (bossSpecs.length === 0) {
       return;
     }
 
     const hasStageKeys = this.prewarmedStageCreatureKeys instanceof Set;
     const hasRailCache = this.railSpriteCache instanceof Map;
-    const bossSpeciesIds: string[] = [];
-    if (leadSpeciesId.length > 0) {
-      bossSpeciesIds.push(leadSpeciesId);
-    }
-    for (let i = 0; i < archetypeSpec.leadSpeciesIds.length; i += 1) {
-      const spId = archetypeSpec.leadSpeciesIds[i];
-      if (typeof spId === 'string' && spId.trim().length > 0 && !bossSpeciesIds.includes(spId.trim())) {
-        bossSpeciesIds.push(spId.trim());
-      }
-    }
-
     const upcoming: CreatureRenderSpec[] = [];
     const seen = new Set<string>();
-    const considerSpec = (
-      speciesId: unknown,
-      isBoss: boolean,
-      elementOverride?: ElementId,
-    ): void => {
-      if (typeof speciesId !== 'string') {
-        return;
+    for (let i = 0; i < bossSpecs.length; i += 1) {
+      const spec = bossSpecs[i];
+      if (!spec) {
+        continue;
       }
-      const trimmed = speciesId.trim();
-      if (trimmed.length === 0) {
-        return;
-      }
-      const visual = resolveVisualClanForSpecies(trimmed, CONTENT_PACK);
-      const element: ElementId =
-        typeof elementOverride === 'string' && isValidElementId(elementOverride)
-          ? elementOverride
-          : visual.element;
-      const spec: CreatureRenderSpec = {
-        speciesId: trimmed,
-        clan: visual.clan,
-        element,
-        facing: 'left',
-        isBoss,
-      };
       const stageKey = this.buildStageCreaturePrewarmKey(spec);
       if (seen.has(stageKey)) {
-        return;
+        continue;
       }
       seen.add(stageKey);
-      const railKey = `${spec.speciesId}|${spec.clan}|${spec.element}|left`;
-      const stageWarm = this.stageCtx == null || (hasStageKeys && this.prewarmedStageCreatureKeys.has(stageKey));
+      const railFacing = spec.facing === 'right' ? 'right' : 'left';
+      const railKey = `${spec.speciesId}|${spec.clan}|${spec.element}|${railFacing}`;
+      const stageWarm =
+        this.stageCtx == null || (hasStageKeys && this.prewarmedStageCreatureKeys.has(stageKey));
       const railWarm = !hasRailCache || this.railSpriteCache.has(railKey);
       if (!stageWarm || !railWarm) {
         upcoming.push(spec);
       }
-    };
-
-    for (let i = 0; i < archetypeSpec.phaseTransitions.length; i += 1) {
-      const transition = archetypeSpec.phaseTransitions[i];
-      if (transition == null) {
-        continue;
-      }
-      if (typeof transition.shiftElementTo === 'string' && isValidElementId(transition.shiftElementTo)) {
-        for (let j = 0; j < bossSpeciesIds.length; j += 1) {
-          considerSpec(bossSpeciesIds[j], true, transition.shiftElementTo);
-        }
-      }
-      if (typeof transition.summon?.speciesId === 'string') {
-        considerSpec(transition.summon.speciesId, false);
-      }
     }
-
     if (upcoming.length === 0) {
       return;
     }
