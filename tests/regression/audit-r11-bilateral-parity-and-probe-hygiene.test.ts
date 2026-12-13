@@ -106,10 +106,13 @@ import {
   toReloadSegmentMetrics,
   validateBattleEntries,
   validateCrossRunHzComparability,
+  validateCrossRunPerfComparability,
   validateRunPerfBudget,
   waitForBaseCampOpen,
 } from '../../tools/playtest/playthrough';
 import {
+  BASECAMP_SUBMODAL_SPECS,
+  inspectBaseCampSubModals,
   readPreReloadSaveForMidRunF5,
   resolveCampaignMeasuredHz,
   runPostReloadManualSaveCheck,
@@ -9620,6 +9623,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       pressKey: async (k: string) => {
         keysPressed.push(k);
         if (k === 'KeyH') openState.add('.nc-battle-log-drawer');
+        if (k === 'KeyT') openState.add('.nc-target-popover');
         if (k === 'Escape') openState.clear();
       },
       waitAnimationFrame: async () => {},
@@ -9628,10 +9632,6 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         if (expr.includes('querySelectorAll') && expr.includes('.focus(')) {
           // Execute the real `focusFirstMatching` inline script against mock DOM (R37B #2)
           return (new Function('document', `return ${expr}`)(mockFocusDom) as T);
-        }
-        if (expr.includes('.nc-target-inspect-btn')) {
-          openState.add('.nc-target-popover');
-          return true as unknown as T;
         }
         if (expr.includes('.nc-skill-inspect-btn')) {
           openState.add('.nc-skill-popover');
@@ -9946,5 +9946,274 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       );
       expect(hardFailures.some((f) => f.includes(hardKind))).toBe(true);
     }
+  });
+
+  it('27. Commit R36: KeyT [T] target-inspector shortcut parity & live Base Camp [C] Codex / [H] Chronicle 11/11 modal coverage', async () => {
+    // Live source coupling: verify `KeyT` (`06be5efa`) in `src/ui/hud.ts` and `KeyC`/`KeyH` in `src/ui/baseCampOverlay.ts`
+    const liveHudSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/hud.ts'), 'utf8');
+    const liveBaseCampSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
+    expect(liveHudSrc).toContain('[T] 敌情');
+    expect(liveHudSrc).toContain("keyLower === 't'");
+    expect(liveBaseCampSrc).toContain("code === 'KeyC'");
+    expect(liveBaseCampSrc).toContain("code === 'KeyH'");
+
+    // (1) `KeyT` descriptor in `cdp.ts` + `inspectLiveBattlePopovers` uses real `KeyT` shortcut for `.nc-target-popover`
+    expect(resolveKeyDescriptor('KeyT')).toEqual({
+      key: 't',
+      code: 'KeyT',
+      windowsVirtualKeyCode: 84,
+      text: 't',
+    });
+
+    const targetKeys: string[] = [];
+    let targetOpen = false;
+    const targetOnlyPage = {
+      pressKey: async (k: string) => {
+        targetKeys.push(k);
+        if (k === 'KeyT') targetOpen = true;
+        if (k === 'Escape') targetOpen = false;
+      },
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+        if (expr.includes('".nc-target-popover"')) return targetOpen as unknown as T;
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+    const targetRes = await inspectLiveBattlePopovers(
+      targetOnlyPage,
+      new Set(['.nc-target-popover']),
+    );
+    expect(targetRes.openedSelectors).toEqual(['.nc-target-popover']);
+    expect(targetKeys).toContain('KeyT');
+    expect(targetKeys).toContain('Escape');
+    expect(targetOpen).toBe(false);
+
+    // (2) `inspectBaseCampSubModals` opens `[C]` `.nc-codex-modal` & `[H]` `.nc-chronicle-card`, captures overflows,
+    //     closes both cleanly via `Escape` + blur, and closes lingering modal on error in `finally`!
+    const subKeys: string[] = [];
+    const subOpen = new Set<string>();
+    let subBlurCount = 0;
+    const mockSubModalPage = {
+      pressKey: async (k: string) => {
+        subKeys.push(k);
+        if (k === 'KeyC') subOpen.add('.nc-codex-modal');
+        if (k === 'KeyH') subOpen.add('.nc-chronicle-card');
+        if (k === 'Escape') subOpen.clear();
+      },
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('active.blur')) {
+          subBlurCount += 1;
+          return undefined as unknown as T;
+        }
+        if (expr.includes('readUiLayoutOverflows')) {
+          if (subOpen.has('.nc-codex-modal')) {
+            return [
+              {
+                kind: 'modal_card_overflow',
+                selector: '.nc-codex-modal',
+                axis: 'y',
+                scrollPx: 710,
+                clientPx: 684,
+                sampleText: 'codex clip',
+              },
+            ] as unknown as T;
+          }
+          return [] as unknown as T;
+        }
+        for (const spec of BASECAMP_SUBMODAL_SPECS) {
+          if (expr.includes(JSON.stringify(spec.selector))) {
+            return subOpen.has(spec.selector) as unknown as T;
+          }
+        }
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+
+    const subRes = await inspectBaseCampSubModals(mockSubModalPage, 'bc-test', { timeoutMs: 200 });
+    expect(subRes.errors).toEqual([]);
+    expect(subRes.openedSelectors).toEqual(['.nc-codex-modal', '.nc-chronicle-card']);
+    expect(subKeys).toEqual(['KeyC', 'Escape', 'KeyH', 'Escape']);
+    expect(subBlurCount).toBeGreaterThanOrEqual(4);
+    expect(subOpen.size).toBe(0);
+    expect(
+      subRes.samplesByCheckpoint.some(
+        (e) =>
+          e.checkpoint === 'basecamp-codex' &&
+          e.samples.some((s) => s.kind === 'modal_card_overflow' && s.selector === '.nc-codex-modal'),
+      ),
+    ).toBe(true);
+
+    // Error teardown: if `readUiLayoutOverflows` throws while `.nc-codex-modal` is open, `finally` MUST press `Escape` & blur
+    const errOpen = new Set<string>();
+    const errTrace: string[] = [];
+    const throwingSubModalPage = {
+      pressKey: async (k: string) => {
+        errTrace.push(`key:${k}`);
+        if (k === 'KeyC') errOpen.add('.nc-codex-modal');
+        if (k === 'Escape') errOpen.clear();
+      },
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('active.blur')) {
+          errTrace.push('blur');
+          return undefined as unknown as T;
+        }
+        if (expr.includes('readUiLayoutOverflows')) throw new Error('codex-overflow-cdp-err');
+        for (const spec of BASECAMP_SUBMODAL_SPECS) {
+          if (expr.includes(JSON.stringify(spec.selector))) {
+            return errOpen.has(spec.selector) as unknown as T;
+          }
+        }
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+    await expect(
+      inspectBaseCampSubModals(throwingSubModalPage, 'bc-err', { timeoutMs: 200 }),
+    ).rejects.toThrow('codex-overflow-cdp-err');
+    expect(errOpen.size).toBe(0);
+    expect(errTrace.lastIndexOf('blur')).toBeGreaterThan(errTrace.lastIndexOf('key:Escape'));
+
+    // (3) [PerfCaliber][P1] `aggregateProbeTelemetry` MUST preserve NaN/negative LongTask metrics across segments
+    //     (never erasing corruption to `0` via `> max` or `round2`) so `validateRunPerfBudget` fails closed!
+    const healthyFp: FramePacingSummary = {
+      totalFrames: 300,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 33.3,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 0,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 16.6,
+      bootFrames: 5,
+      bootMaxFrameMs: 33.3,
+    };
+    const healthyLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const mkSeg = (overrides?: Partial<ProbeTelemetrySegment>): ProbeTelemetrySegment => ({
+      errors: [],
+      warnings: [],
+      framePacing: healthyFp,
+      longTasks: healthyLt,
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 16.7, 16.7], bootFrameDeltas: [16.7] },
+      resumeTimeoutCount: 0,
+      ...overrides,
+    });
+    for (const badLtOverride of [
+      { gameplayMaxMs: Number.NaN },
+      { gameplayTotalMs: Number.NaN },
+      { gameplayMaxMs: -5 },
+      { gameplayTotalMs: -3 },
+      { gameplayCount: -1 },
+    ]) {
+      const multiBadLt = aggregateProbeTelemetry([
+        mkSeg(),
+        mkSeg({ longTasks: { ...healthyLt, ...badLtOverride } }),
+      ]);
+      const multiBadErrors = validateRunPerfBudget({
+        runLabel: 'agg-multi-bad',
+        framePacing: multiBadLt.framePacing,
+        longTasks: multiBadLt.longTasks,
+        resumeTimeoutCount: multiBadLt.resumeTimeoutCount,
+      });
+      expect(multiBadErrors.some((e) => e.includes('invalid gameplay LongTask metrics'))).toBe(true);
+    }
+
+    // (4) [BotDrift][P1] `inspectLiveBattlePopovers` MUST detect stuck-open popovers after `Escape` and stop cleanly
+    const stuckKeys: string[] = [];
+    let skillInspectAttempted = false;
+    const stuckPopoverPage = {
+      pressKey: async (k: string) => {
+        stuckKeys.push(k);
+      },
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+        if (expr.includes('".nc-target-popover"')) return true as unknown as T; // stays visible after Escape!
+        if (expr.includes('.nc-skill-inspect-btn')) {
+          skillInspectAttempted = true;
+          return true as unknown as T;
+        }
+        if (expr.includes('".nc-skill-popover"')) return true as unknown as T;
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+    const stuckRes = await inspectLiveBattlePopovers(
+      stuckPopoverPage,
+      new Set(['.nc-target-popover', '.nc-skill-popover']),
+    );
+    expect(stuckRes.errors.some((e) => e.includes('Escape failed to close'))).toBe(true);
+    expect(stuckRes.openedSelectors).toEqual(['.nc-target-popover']);
+    expect(skillInspectAttempted).toBe(false);
+    expect(stuckKeys).toEqual(['KeyT', 'Escape', 'Escape']);
+
+    // (5) [PerfCaliber][P1] `validateCrossRunPerfComparability` MUST fail closed on mixed `floors` & `rendererMode` (incl. defined vs omitted)
+    expect(
+      validateCrossRunPerfComparability(
+        [
+          { runLabel: 'r1', screenshotsEnabled: false, floors: 3 },
+          { runLabel: 'r2', screenshotsEnabled: false, floors: 5 },
+        ],
+        'suite',
+      ).some((e) => e.includes('mixed floor targets')),
+    ).toBe(true);
+    expect(
+      validateCrossRunPerfComparability(
+        [
+          { runLabel: 'r1', screenshotsEnabled: false, floors: 5 },
+          { runLabel: 'r2', screenshotsEnabled: false },
+        ],
+        'suite',
+      ).some((e) => e.includes('mixed floor targets') && e.includes('r2')),
+    ).toBe(true);
+    expect(
+      validateCrossRunPerfComparability(
+        [
+          { runLabel: 'r1', screenshotsEnabled: false, rendererMode: 'software-60hz' },
+          { runLabel: 'r2', screenshotsEnabled: false, rendererMode: 'hardware-gpu' },
+        ],
+        'suite',
+      ).some((e) => e.includes('mixed renderer modes')),
+    ).toBe(true);
+    expect(
+      validateCrossRunPerfComparability(
+        [
+          { runLabel: 'r1', screenshotsEnabled: false, rendererMode: 'software-60hz' },
+          { runLabel: 'r2', screenshotsEnabled: false },
+        ],
+        'suite',
+      ).some((e) => e.includes('mixed renderer modes') && e.includes('r2')),
+    ).toBe(true);
+
+    // (6) [BotDrift][P2] `inspectBaseCampSubModals` MUST stop cleanly (no cascading `KeyH` Chronicle false failure)
+    //     when `[C]` Codex fails to close on `Escape`!
+    const stuckCodexKeys: string[] = [];
+    const stuckCodexPage = {
+      pressKey: async (k: string) => {
+        stuckCodexKeys.push(k);
+      },
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+        if (expr.includes('".nc-codex-modal"')) return true as unknown as T; // never closes on Escape!
+        return false as unknown as T;
+      },
+    } as unknown as CdpPage;
+    const stuckCodexRes = await inspectBaseCampSubModals(stuckCodexPage, 'bc-stuck', { timeoutMs: 40 });
+    expect(stuckCodexRes.errors.some((e) => e.includes('Escape failed to close .nc-codex-modal'))).toBe(true);
+    expect(stuckCodexKeys).not.toContain('KeyH');
   });
 });
