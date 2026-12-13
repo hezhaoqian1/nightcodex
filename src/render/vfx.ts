@@ -4747,6 +4747,9 @@ export class BattleVfxDirector {
       case 'boss_intro':
         this.triggerBossIntro(event, rng);
         break;
+      case 'faint':
+        // Defeat fade VFX is driven directly by ExploreScene via triggerUnitDefeat.
+        break;
       default:
         assertNever(kind);
     }
