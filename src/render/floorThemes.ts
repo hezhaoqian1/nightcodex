@@ -7086,6 +7086,51 @@ function resolveSafeFloorThemeSnapshot(theme: unknown): FloorThemeSpec | null {
   }
 }
 
+const EMPTY_SURFACE_LINE_DASH: number[] = [];
+
+function clearActiveStrokeDash(ctx: CanvasRenderingContext2D): readonly number[] | null {
+  let getFn: CanvasRenderingContext2D['getLineDash'] | undefined;
+  let setFn: CanvasRenderingContext2D['setLineDash'] | undefined;
+  try {
+    getFn = ctx.getLineDash;
+    setFn = ctx.setLineDash;
+  } catch {
+    return null;
+  }
+  if (typeof getFn !== 'function' || typeof setFn !== 'function') {
+    return null;
+  }
+  try {
+    const current = getFn.call(ctx);
+    if (Array.isArray(current)) {
+      if (current.length === 0) {
+        return null;
+      }
+      setFn.call(ctx, EMPTY_SURFACE_LINE_DASH);
+      return current;
+    }
+  } catch {
+    // Fall through to fail-closed dash reset below when getLineDash throws or returns a non-array.
+  }
+  try {
+    setFn.call(ctx, EMPTY_SURFACE_LINE_DASH);
+  } catch {
+    // Ignore minimal or hostile canvas mocks whose setLineDash throws.
+  }
+  return null;
+}
+
+function restoreActiveStrokeDash(ctx: CanvasRenderingContext2D, segments: readonly number[]): void {
+  try {
+    const setFn = ctx.setLineDash;
+    if (typeof setFn === 'function') {
+      setFn.call(ctx, segments);
+    }
+  } catch {
+    // Ignore minimal or hostile canvas mocks whose setLineDash throws during unwind.
+  }
+}
+
 /**
  * Draws the floor-themed walkable surface for Floors 1–5.
  * Optional `corridorAxis` switches all 5 floors between open room paving (`'none'`)
@@ -7132,22 +7177,29 @@ export function drawThemedFloorSurface(
   ) {
     return;
   }
-  switch (safeTheme.motif) {
-    case 'stele_slab':
-      drawSteleCloisterFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
-      return;
-    case 'seal_grid':
-      drawSealCourtFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
-      return;
-    case 'aqueduct_grate':
-      drawAqueductFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
-      return;
-    case 'bell_arc':
-      drawBellGalleryFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
-      return;
-    case 'flagstone':
-    default:
-      drawCourtyardFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+  const prevDash = clearActiveStrokeDash(ctx);
+  try {
+    switch (safeTheme.motif) {
+      case 'stele_slab':
+        drawSteleCloisterFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+        return;
+      case 'seal_grid':
+        drawSealCourtFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+        return;
+      case 'aqueduct_grate':
+        drawAqueductFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+        return;
+      case 'bell_arc':
+        drawBellGalleryFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+        return;
+      case 'flagstone':
+      default:
+        drawCourtyardFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
+    }
+  } finally {
+    if (prevDash !== null) {
+      restoreActiveStrokeDash(ctx, prevDash);
+    }
   }
 }
 
@@ -7722,7 +7774,9 @@ export function drawThemedWallCapRelief(
   const offset = 0.8 * scale;
   const prevLineCap = ctx.lineCap;
   const prevLineJoin = ctx.lineJoin;
-
+  const prevLineWidth = ctx.lineWidth;
+  const prevStrokeStyle = ctx.strokeStyle;
+  const prevDash = clearActiveStrokeDash(ctx);
   try {
     if (motif === 'flagstone' && variant !== 0) {
       // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
@@ -7746,6 +7800,11 @@ export function drawThemedWallCapRelief(
   } finally {
     ctx.lineCap = prevLineCap;
     ctx.lineJoin = prevLineJoin;
+    ctx.lineWidth = prevLineWidth;
+    ctx.strokeStyle = prevStrokeStyle;
+    if (prevDash !== null) {
+      restoreActiveStrokeDash(ctx, prevDash);
+    }
   }
 }
 

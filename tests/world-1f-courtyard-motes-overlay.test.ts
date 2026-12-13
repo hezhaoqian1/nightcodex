@@ -1290,7 +1290,8 @@ describe('[WORLD-VIS-1F] 1F「残灯外庭」Live Warm Courtyard Lantern-Mote & 
     expect(overflowOriginRec.counts.save).toBe(0);
     expect(overflowOriginRec.getSaveDepth()).toBe(0);
 
-    // Direct clipRectCount === 0 guard: if no finite visible walkable clip rects exist, NEVER draw unclipped
+    // Single-read TOCTOU immunity on single cell + direct clipRectCount === 0 guard (off-screen apron emitter
+    // with zero on-screen walkable clip rects): NEVER draw unclipped
     let walkableReads = 0;
     const disappearingCell: DungeonRenderCell = {
       x: 2,
@@ -1303,8 +1304,25 @@ describe('[WORLD-VIS-1F] 1F「残灯外庭」Live Warm Courtyard Lantern-Mote & 
       marker: 'sanctuary',
       hasLantern: true,
     };
+    const singleSnapRec = createRecordingCtx();
+    drawCourtyardLanternMotesOverlay(singleSnapRec.ctx, [disappearingCell], 0, 0, tileSize, theme1, 0.72);
+    expect(walkableReads).toBe(1);
+    expect(singleSnapRec.getSaveDepth()).toBe(0);
+
     const zeroClipRec = createRecordingCtx();
-    drawCourtyardLanternMotesOverlay(zeroClipRec.ctx, [disappearingCell], 0, 0, tileSize, theme1, 0.72);
+    drawCourtyardLanternMotesOverlay(
+      zeroClipRec.ctx,
+      [makeCell(10, 2, { hasLantern: true })],
+      0,
+      0,
+      tileSize,
+      theme1,
+      0.72,
+      undefined,
+      undefined,
+      10 * tileSize,
+      480,
+    );
     expect(zeroClipRec.counts.clip).toBe(0);
     expect(zeroClipRec.fills).toHaveLength(0);
     expect(zeroClipRec.getSaveDepth()).toBe(0);
