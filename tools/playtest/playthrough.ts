@@ -1202,6 +1202,7 @@ export const LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS = [
   'target-multi-enemy-tabs',
   'target-overflow-keyboard-scroll',
   'pact-keyboard-toggle',
+  'pact-overflow-keyboard-scroll',
   'relic-downside-ledger',
 ] as const;
 
@@ -1276,6 +1277,13 @@ export function resolveEligibleDeepBattlePopoverCheckpoints(
   }
   if (pendingCheckpoints.has('pact-keyboard-toggle')) {
     eligible.add('pact-keyboard-toggle');
+  }
+  if (
+    context.isBoss &&
+    context.battleTurn === 1 &&
+    pendingCheckpoints.has('pact-overflow-keyboard-scroll')
+  ) {
+    eligible.add('pact-overflow-keyboard-scroll');
   }
   if (context.allowRelicLedgerCheck && pendingCheckpoints.has('relic-downside-ledger')) {
     eligible.add('relic-downside-ledger');
@@ -1731,6 +1739,162 @@ export async function inspectDeepLiveBattlePopovers(
         failedCheckpoints.push('pact-keyboard-toggle');
       } else {
         completedCheckpoints.push('pact-keyboard-toggle');
+      }
+      if (stuckOpen) {
+        return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
+      }
+    }
+
+    // 2d. Live [B] pact popover keyboard vertical scroll & scroll-cue verification (`R69-B8O` [R135-Play-1] & [AUD-10I-5])
+    if (pendingCheckpoints.has('pact-overflow-keyboard-scroll') && (await isVisible('.nc-binding-bar'))) {
+      let failed = false;
+      let overflowed = false;
+      let stuckOpen = false;
+      const readPactScrollState = async () =>
+        page.evaluate<{
+          readonly scrollHeight: number;
+          readonly clientHeight: number;
+          readonly scrollTop: number;
+          readonly cueVisible: boolean;
+          readonly hasReachedClass: boolean;
+        } | null>(
+          `(() => {
+            const pop = document.querySelector('.nc-pact-popover');
+            if (!pop || pop.hidden || (typeof pop.closest === 'function' && pop.closest('[hidden]'))) return null;
+            const cue = typeof pop.querySelector === 'function'
+              ? pop.querySelector('.nc-pact-pop-scroll-cue')
+              : null;
+            const cueVisible = Boolean(
+              cue && !cue.hidden && !(typeof cue.closest === 'function' && cue.closest('[hidden]')),
+            );
+            return {
+              scrollHeight: Number.isFinite(Number(pop.scrollHeight)) ? Number(pop.scrollHeight) : 0,
+              clientHeight: Number.isFinite(Number(pop.clientHeight)) ? Number(pop.clientHeight) : 0,
+              scrollTop: Number.isFinite(Number(pop.scrollTop)) ? Number(pop.scrollTop) : 0,
+              cueVisible,
+              hasReachedClass: Boolean(
+                cue && cue.classList && typeof cue.classList.contains === 'function' && cue.classList.contains('nc-pact-pop-scroll-cue--reached'),
+              ),
+            };
+          })()`,
+        );
+      await blurActive();
+      await page.pressKey('KeyB');
+      await page.waitAnimationFrame();
+      // Allow async pactPopScrollCueRaf (`src/ui/hud.ts:7913`) to flush before measuring scroll cue state
+      await page.waitAnimationFrame();
+      if (!(await isVisible('.nc-pact-popover'))) {
+        failed = true;
+        errors.push('battle-popover:.nc-pact-popover:scrolled: BODY-focused KeyB failed to open pact popover');
+      } else {
+        const initState = await readPactScrollState();
+        if (!initState) {
+          failed = true;
+          errors.push('battle-popover:.nc-pact-popover:scrolled: pact popover disappeared before scroll check');
+        } else if (initState.clientHeight > 0 && initState.scrollHeight - initState.clientHeight > 6) {
+          overflowed = true;
+          // [QA-R53-2] Sample layout BEFORE scrolling (scrollTop === 0, overflowing above bottom) so
+          // probe.ts's promoted hard `pact_popover_overflow_uncued` computed-style & rect guard runs live.
+          const preScrollSamples = await readUiLayoutOverflows(page);
+          samplesByCheckpoint.push({
+            checkpoint: 'battle-popover:.nc-pact-popover:overflow',
+            samples: preScrollSamples,
+          });
+          if (!initState.cueVisible || initState.hasReachedClass) {
+            failed = true;
+            errors.push(
+              `battle-popover:.nc-pact-popover:scrolled: initial overflowing pact popover missing expected scroll cue state (cueVisible=${String(initState.cueVisible)}, reached=${String(initState.hasReachedClass)})`,
+            );
+          } else {
+            await page.pressKey('ArrowDown');
+            await page.waitAnimationFrame();
+            const afterDown = await readPactScrollState();
+            if (!afterDown || afterDown.scrollTop <= initState.scrollTop) {
+              failed = true;
+              errors.push(
+                `battle-popover:.nc-pact-popover:scrolled: BODY-focused ArrowDown did not scroll pact popover (before=${initState.scrollTop}, after=${String(afterDown?.scrollTop)})`,
+              );
+            } else {
+              let cur = afterDown;
+              for (let stepIdx = 0; stepIdx < 6 && cur.scrollHeight - cur.scrollTop - cur.clientHeight > 6; stepIdx += 1) {
+                const prevTop = cur.scrollTop;
+                await page.pressKey('PageDown');
+                await page.waitAnimationFrame();
+                const next = await readPactScrollState();
+                if (!next || next.scrollTop <= prevTop) {
+                  failed = true;
+                  errors.push(
+                    `battle-popover:.nc-pact-popover:scrolled: PageDown stalled before bottom (prevTop=${prevTop}, nextTop=${String(next?.scrollTop)})`,
+                  );
+                  break;
+                }
+                cur = next;
+              }
+              if (!failed) {
+                if (cur.scrollHeight - cur.scrollTop - cur.clientHeight > 6) {
+                  failed = true;
+                  errors.push(
+                    `battle-popover:.nc-pact-popover:scrolled: PageDown did not reach bottom (scrollTop=${cur.scrollTop}, clientH=${cur.clientHeight}, scrollH=${cur.scrollHeight})`,
+                  );
+                } else if (!cur.cueVisible || !cur.hasReachedClass) {
+                  failed = true;
+                  errors.push(
+                    `battle-popover:.nc-pact-popover:scrolled: reaching bottom did not keep cue mounted & toggle --reached (cueVisible=${String(cur.cueVisible)}, reached=${String(cur.hasReachedClass)})`,
+                  );
+                } else {
+                  const scrolledSamples = await readUiLayoutOverflows(page);
+                  samplesByCheckpoint.push({
+                    checkpoint: 'battle-popover:.nc-pact-popover:scrolled',
+                    samples: scrolledSamples,
+                  });
+                  const bottomTop = cur.scrollTop;
+                  await page.pressKey('PageUp');
+                  await page.waitAnimationFrame();
+                  const afterUp = await readPactScrollState();
+                  if (!afterUp || afterUp.scrollTop >= bottomTop) {
+                    failed = true;
+                    errors.push(
+                      `battle-popover:.nc-pact-popover:scrolled: PageUp did not scroll up from bottom (bottom=${bottomTop}, after=${String(afterUp?.scrollTop)})`,
+                    );
+                  } else if (
+                    afterUp.scrollHeight - afterUp.scrollTop - afterUp.clientHeight > 6 &&
+                    (!afterUp.cueVisible || afterUp.hasReachedClass)
+                  ) {
+                    failed = true;
+                    errors.push(
+                      `battle-popover:.nc-pact-popover:scrolled: PageUp above bottom did not restore scroll cue (scrollTop=${afterUp.scrollTop}, cueVisible=${String(afterUp.cueVisible)}, reached=${String(afterUp.hasReachedClass)})`,
+                    );
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          // Non-overflowing clean-fit pact popover: exercise ArrowDown repeat-geom-cache fast path (`[AUD-10I-5]`)
+          // without completing the overflow checkpoint so later high-relic battles can still exercise real scrolling.
+          await page.pressKey('ArrowDown');
+          await page.waitAnimationFrame();
+          const afterNoop = await readPactScrollState();
+          if (!afterNoop) {
+            failed = true;
+            errors.push(
+              'battle-popover:.nc-pact-popover:scrolled: ArrowDown on non-overflowing pact popover unexpectedly closed it',
+            );
+          }
+        }
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+        if (await isVisible('.nc-pact-popover')) {
+          failed = true;
+          stuckOpen = true;
+          errors.push('battle-popover:.nc-pact-popover:scrolled: Escape failed to close pact popover');
+        }
+        await blurActive();
+      }
+      if (failed) {
+        failedCheckpoints.push('pact-overflow-keyboard-scroll');
+      } else if (overflowed) {
+        completedCheckpoints.push('pact-overflow-keyboard-scroll');
       }
       if (stuckOpen) {
         return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
