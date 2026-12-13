@@ -1702,6 +1702,7 @@ export class NightcodexAudio {
   private lastSecretRevealCtxSec = 0;
   private readonly activeSecretRevealEntries: ActiveSecretRevealEntry[] = [];
   private lastMixerAuditionCtxSec = -Infinity;
+  private lastMixerAuditionWallMs = -Infinity;
 
   private ambienceRunning = false;
   private ambienceDesired = false;
@@ -2042,10 +2043,12 @@ export class NightcodexAudio {
       return false;
     }
 
-    const isOfflineContext = 'startRendering' in this.ctx;
-    if (this.ctx.state !== 'running') {
-      this.attemptResume(this.ctx, false);
-      if ((this.ctx.state as string) !== 'running' && !isOfflineContext) {
+    const ctx = this.ctx;
+    const sfxGain = this.sfxGain;
+    const isOfflineContext = 'startRendering' in ctx;
+    if (ctx.state !== 'running') {
+      this.attemptResume(ctx, false);
+      if ((ctx.state as string) !== 'running' && !isOfflineContext) {
         return false;
       }
     } else {
@@ -2054,24 +2057,43 @@ export class NightcodexAudio {
 
     let nowCtx: number;
     try {
-      nowCtx = this.getSafeCurrentTime(this.ctx);
+      nowCtx = this.getSafeCurrentTime(ctx);
     } catch {
       return false;
     }
-    const rawDelay = options?.delaySec;
+    const rawDelay = readOwnOptionValue<unknown>(options, 'delaySec');
     const delaySec =
       typeof rawDelay === 'number' && Number.isFinite(rawDelay)
         ? Math.max(0, Math.min(MAX_SFX_DELAY_SEC, rawDelay))
         : 0;
+    const rawElement = readOwnOptionValue<unknown>(options, 'element');
+    const element: ElementId | undefined = isValidElementId(rawElement) ? rawElement : undefined;
+    const rawVariant = readOwnOptionValue<unknown>(options, 'variant');
+    const variant: 'focus' | 'confirm' = rawVariant === 'confirm' ? 'confirm' : 'focus';
+    const rawReducedStimulus = readOwnOptionValue<unknown>(options, 'reducedStimulus');
+    const rawFloorTheme =
+      cue === 'footstep' ? readOwnOptionValue<unknown>(options, 'floorTheme') : undefined;
+
+    // Re-verify mutable engine & AudioContext state in case any hostile own option getter
+    // muted, suspended, disposed, or swapped the audio graph.
+    if (
+      !this.isUnlocked() ||
+      this.muted ||
+      this.backgroundSuspended ||
+      this.ctx !== ctx ||
+      this.sfxGain !== sfxGain ||
+      ((ctx.state as string) !== 'running' && !isOfflineContext)
+    ) {
+      return false;
+    }
+
     const scheduledSec = nowCtx + delaySec;
     const shouldThrottle = THROTTLED_CUES.has(cue);
     if (shouldThrottle && this.isCueThrottled(cue, scheduledSec, nowCtx)) {
       return false;
     }
 
-    const element = options?.element;
-    const variant = options?.variant ?? 'focus';
-    const isCalm = this.reducedStimulus || options?.reducedStimulus === true;
+    const isCalm = this.reducedStimulus || rawReducedStimulus === true;
     const stackPlan = this.planCueAntiStack(cue, scheduledSec, nowCtx, element);
     if (!stackPlan.allowed) {
       return false;
@@ -2082,13 +2104,12 @@ export class NightcodexAudio {
     try {
       switch (cue) {
         case 'footstep': {
-          const rawFloorTheme = readOwnOptionValue<unknown>(options, 'floorTheme');
           const footstepFloorTheme: AmbienceFloorTheme =
             typeof rawFloorTheme === 'string' &&
             Object.prototype.hasOwnProperty.call(AMBIENCE_FLOOR_THEME_PROFILES, rawFloorTheme)
               ? normalizeAmbienceFloorTheme(rawFloorTheme)
               : this.ambienceFloorTheme;
-          this.playFootstep(this.ctx, this.sfxGain, effectiveSec, isCalm, footstepFloorTheme);
+          this.playFootstep(ctx, sfxGain, effectiveSec, isCalm, footstepFloorTheme);
           break;
         }
         case 'ui-click':
@@ -2657,18 +2678,29 @@ export class NightcodexAudio {
 
     const ctx = this.ctx;
     const sfxGain = this.sfxGain;
+    const isOfflineContext = 'startRendering' in ctx;
     let nowCtx: number;
     try {
       nowCtx = this.getSafeCurrentTime(ctx);
     } catch {
       return false;
     }
+    const nowWallMs = isOfflineContext ? Number.NaN : Date.now();
 
     if (Number.isFinite(this.lastMixerAuditionCtxSec)) {
       if (this.lastMixerAuditionCtxSec - nowCtx > MIXER_AUDITION_CLOCK_REGRESS_RESET_SEC) {
         this.lastMixerAuditionCtxSec = -Infinity;
+        this.lastMixerAuditionWallMs = -Infinity;
       } else if (nowCtx - this.lastMixerAuditionCtxSec < MIXER_AUDITION_MIN_GAP_SEC - 1e-6) {
-        return false;
+        const frozenClockWallElapsed =
+          !isOfflineContext &&
+          Number.isFinite(nowWallMs) &&
+          Math.abs(nowCtx - this.lastMixerAuditionCtxSec) <= 1e-6 &&
+          Number.isFinite(this.lastMixerAuditionWallMs) &&
+          nowWallMs - this.lastMixerAuditionWallMs + 1e-6 >= MIXER_AUDITION_MIN_GAP_SEC * 1000;
+        if (!frozenClockWallElapsed) {
+          return false;
+        }
       }
     }
 
@@ -2676,7 +2708,7 @@ export class NightcodexAudio {
     const rawLevel = readOwnOptionValue<unknown>(options, 'normalizedLevel');
     const ownReducedStimulus = readOwnOptionValue<unknown>(options, 'reducedStimulus');
 
-    // Re-verify mutable engine state in case a hostile own getter mutated audio state.
+    // Re-verify mutable engine & AudioContext state in case a hostile own getter mutated audio state.
     if (
       this.disposed ||
       this.muted ||
@@ -2685,7 +2717,8 @@ export class NightcodexAudio {
       this.sfxVolume <= 0 ||
       this.ctx !== ctx ||
       this.sfxGain !== sfxGain ||
-      !this.isUnlocked()
+      !this.isUnlocked() ||
+      ((ctx.state as string) !== 'running' && !isOfflineContext)
     ) {
       return false;
     }
@@ -2693,7 +2726,15 @@ export class NightcodexAudio {
       Number.isFinite(this.lastMixerAuditionCtxSec) &&
       nowCtx - this.lastMixerAuditionCtxSec < MIXER_AUDITION_MIN_GAP_SEC - 1e-6
     ) {
-      return false;
+      const frozenClockWallElapsed =
+        !isOfflineContext &&
+        Number.isFinite(nowWallMs) &&
+        Math.abs(nowCtx - this.lastMixerAuditionCtxSec) <= 1e-6 &&
+        Number.isFinite(this.lastMixerAuditionWallMs) &&
+        nowWallMs - this.lastMixerAuditionWallMs + 1e-6 >= MIXER_AUDITION_MIN_GAP_SEC * 1000;
+      if (!frozenClockWallElapsed) {
+        return false;
+      }
     }
 
     const channel: 'master' | 'sfx' = rawChannel === 'master' ? 'master' : 'sfx';
@@ -2766,6 +2807,8 @@ export class NightcodexAudio {
     }
 
     this.lastMixerAuditionCtxSec = nowCtx;
+    this.lastMixerAuditionWallMs =
+      isOfflineContext || !Number.isFinite(nowWallMs) ? -Infinity : nowWallMs;
     return true;
   }
 
@@ -4337,6 +4380,7 @@ export class NightcodexAudio {
     this.recentSecretRevealTimesSec.length = 0;
     this.lastSecretRevealCtxSec = 0;
     this.lastMixerAuditionCtxSec = -Infinity;
+    this.lastMixerAuditionWallMs = -Infinity;
 
     this.cancelAmbienceDucksAndRecover();
   }
@@ -4352,6 +4396,7 @@ export class NightcodexAudio {
     this.disposed = true;
     this.unlocked = false;
     this.lastMixerAuditionCtxSec = -Infinity;
+    this.lastMixerAuditionWallMs = -Infinity;
 
     this.stopAmbience();
     this.stopAllSfx();
@@ -4497,6 +4542,7 @@ export class NightcodexAudio {
     this.sfxGainDesynced = false;
     this.ambienceGainDesynced = false;
     this.lastMixerAuditionCtxSec = -Infinity;
+    this.lastMixerAuditionWallMs = -Infinity;
   }
 
   private getEffectiveSfxGain(): number {

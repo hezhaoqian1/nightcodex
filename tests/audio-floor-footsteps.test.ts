@@ -1047,10 +1047,10 @@ describe('ExploreScene `case "moved"` — 5-Floor Footstep Forwarding', () => {
         scene.triggerFeedbackForStep(state, vm, null);
       };
 
-      // 1F (floorThemeMode off) -> strictly single-arg playCue('footstep') for 100% backwards compat
+      // 1F (floorThemeMode off) -> explicitly passes { floorTheme: 'standard_lantern' } so stale ambienceFloorTheme never misattributes 1F steps
       fireMoved({ floor: 1, floorThemeMode: false }, 1);
       expect(cueSpy).toHaveBeenCalledTimes(1);
-      expect(cueSpy.mock.calls[0]).toEqual(['footstep']);
+      expect(cueSpy.mock.calls[0]).toEqual(['footstep', { floorTheme: 'standard_lantern' }]);
 
       // 2F–5F (floorThemeMode off) -> maps ev.floor to respective floorTheme
       const expectedByFloor: readonly (readonly [number, AmbienceFloorTheme])[] = [
@@ -1098,7 +1098,7 @@ describe('ExploreScene `case "moved"` — 5-Floor Footstep Forwarding', () => {
       expect(cueSpy).toHaveBeenCalledTimes(1);
       expect(cueSpy.mock.calls[0]).toEqual(['footstep', { floorTheme: 'bell_echo' }]);
 
-      // floorThemeMode: true with ruleId === 'standard_lantern' keeps single-arg playCue('footstep')
+      // floorThemeMode: true with ruleId === 'standard_lantern' explicitly forwards { floorTheme: 'standard_lantern' }
       fireMoved(
         {
           floor: 3,
@@ -1108,7 +1108,7 @@ describe('ExploreScene `case "moved"` — 5-Floor Footstep Forwarding', () => {
         3,
       );
       expect(cueSpy).toHaveBeenCalledTimes(1);
-      expect(cueSpy.mock.calls[0]).toEqual(['footstep']);
+      expect(cueSpy.mock.calls[0]).toEqual(['footstep', { floorTheme: 'standard_lantern' }]);
 
       // floorThemeMode: true with missing floorTheme falls back to ev.floor ?? state.floor
       fireMoved(
@@ -1123,6 +1123,176 @@ describe('ExploreScene `case "moved"` — 5-Floor Footstep Forwarding', () => {
       expect(cueSpy.mock.calls[0]).toEqual(['footstep', { floorTheme: 'stele_mist' }]);
     } finally {
       scene.dispose();
+    }
+  });
+
+  it('[R28-2] renders 1F standard_lantern 4-band flagstone (1 osc, 420..675Hz) even when audio.ambienceFloorTheme is still bell_echo', () => {
+    const scene = createBootedScene();
+    try {
+      const ctx = new MockAudioContext(48000, 1.0);
+      const realAudio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(realAudio.unlock()).toBe(true);
+      realAudio.setAmbienceFloorTheme('bell_echo');
+      scene.audio.dispose();
+      scene.audio = realAudio;
+
+      const vm: UiViewModel = { ...scene.currentVm, phase: 'explore', battle: null };
+      const fireRealMoved = (stateOverrides: Partial<RunState>, evFloor: number) => {
+        ctx.advanceTime(0.2);
+        const startFilters = ctx.filters.length;
+        const startOscs = ctx.oscillators.length;
+        const startSources = ctx.bufferSources.length;
+        const movedEvent: SimEvent = {
+          type: 'moved',
+          dir: 'right',
+          from: { x: 1, y: 1 },
+          to: { x: 2, y: 1 },
+          floor: evFloor,
+        };
+        scene.triggerFeedbackForStep(
+          makeBaseRun({
+            phase: 'explore',
+            ...stateOverrides,
+            lastEvents: [movedEvent],
+          }),
+          vm,
+          null,
+        );
+        const newBufSources = ctx.bufferSources.slice(startSources);
+        const newOscs = ctx.oscillators.slice(startOscs);
+        const newFilters = ctx.filters.slice(startFilters);
+        return { newBufSources, newOscs, newFilters };
+      };
+
+      // Case A: 1F default (floorThemeMode: false) while ambienceFloorTheme is stale 'bell_echo'
+      const f1Step = fireRealMoved({ floor: 1, floorThemeMode: false }, 1);
+      expect(f1Step.newBufSources).toHaveLength(1);
+      expect(
+        f1Step.newOscs,
+        'R28-2: 1F footstep must render 1 sine thud (NOT 5F bell_echo 2-osc bronze chime)',
+      ).toHaveLength(1);
+      const f1Noise = findConnectedFilter(f1Step.newBufSources[0]!);
+      expect(
+        [420, 505, 590, 675],
+        `R28-2: 1F footstep must use 4-band flagstone BP, got ${f1Noise.filter.frequency.value}Hz`,
+      ).toContain(f1Noise.filter.frequency.value);
+
+      // Case B: floorThemeMode: true with ruleId === 'standard_lantern' on floor 3 while ambience is still 'bell_echo'
+      const overrideStep = fireRealMoved(
+        {
+          floor: 3,
+          floorThemeMode: true,
+          floorTheme: { ruleId: 'standard_lantern', turn: 1 },
+        },
+        3,
+      );
+      expect(overrideStep.newBufSources).toHaveLength(1);
+      expect(overrideStep.newOscs).toHaveLength(1);
+      const overrideNoise = findConnectedFilter(overrideStep.newBufSources[0]!);
+      expect([420, 505, 590, 675]).toContain(overrideNoise.filter.frequency.value);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R28-3] playCue survives revoked Proxy, throwing delaySec/reducedStimulus getters, prototype pollution on reducedStimulus, and re-entrant floorTheme getter mutating mute/suspend/dispose', () => {
+    const ctx = new MockAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    const proto = Object.prototype as Record<string, unknown>;
+    try {
+      expect(audio.unlock()).toBe(true);
+
+      // 1. Revoked Proxy passed to playCue('footstep', revokedProxy) must NOT throw
+      const revocable = Proxy.revocable<Record<string, unknown>>({ floorTheme: 'bell_echo' }, {});
+      revocable.revoke();
+      ctx.advanceTime(0.2);
+      let revokedPlayed = false;
+      expect(() => {
+        revokedPlayed = audio.playCue(
+          'footstep',
+          revocable.proxy as unknown as Parameters<NightcodexAudio['playCue']>[1],
+        );
+      }).not.toThrow();
+      expect(revokedPlayed).toBe(true);
+
+      // 2. Throwing delaySec & reducedStimulus getters degrade cleanly without throwing
+      const throwingOpts: Record<string, unknown> = {};
+      for (const key of ['delaySec', 'element', 'variant', 'reducedStimulus', 'floorTheme']) {
+        Object.defineProperty(throwingOpts, key, {
+          enumerable: true,
+          get() {
+            throw new Error(`hostile ${key} getter`);
+          },
+        });
+      }
+      ctx.advanceTime(0.2);
+      let throwingPlayed = false;
+      expect(() => {
+        throwingPlayed = audio.playCue(
+          'footstep',
+          throwingOpts as unknown as Parameters<NightcodexAudio['playCue']>[1],
+        );
+      }).not.toThrow();
+      expect(throwingPlayed).toBe(true);
+
+      // 3. Object.prototype.reducedStimulus = true must NOT leak calm softening onto playCue('footstep', { floorTheme: 'bell_echo' })
+      proto.reducedStimulus = true;
+      proto.delaySec = 0.85;
+      ctx.advanceTime(0.2);
+      const polluted = captureCue(ctx, () =>
+        audio.playCue('footstep', { floorTheme: 'bell_echo' }),
+      );
+      expect(polluted.played).toBe(true);
+      expect(
+        polluted.oscillators,
+        'R28-3: prototype reducedStimulus=true must NOT suppress 5F bronze chime overtone',
+      ).toHaveLength(2);
+      expect(polluted.oscillators[0]!.startedAt).toBeCloseTo(polluted.startTime, 5);
+      delete proto.reducedStimulus;
+      delete proto.delaySec;
+
+      // 4. Re-entrant floorTheme getter calling setMuted(true) or setBackgroundSuspended(true) must abort with 0 nodes allocated
+      const mutatingMuteOpts: Record<string, unknown> = {};
+      Object.defineProperty(mutatingMuteOpts, 'floorTheme', {
+        enumerable: true,
+        get() {
+          audio.setMuted(true);
+          return 'bell_echo';
+        },
+      });
+      ctx.advanceTime(0.2);
+      const oscBeforeMute = ctx.oscillators.length;
+      expect(
+        audio.playCue(
+          'footstep',
+          mutatingMuteOpts as unknown as Parameters<NightcodexAudio['playCue']>[1],
+        ),
+      ).toBe(false);
+      expect(ctx.oscillators.length).toBe(oscBeforeMute);
+      audio.setMuted(false);
+
+      const mutatingSuspendOpts: Record<string, unknown> = {};
+      Object.defineProperty(mutatingSuspendOpts, 'floorTheme', {
+        enumerable: true,
+        get() {
+          audio.setBackgroundSuspended(true);
+          return 'bell_echo';
+        },
+      });
+      ctx.advanceTime(0.2);
+      const oscBeforeSuspend = ctx.oscillators.length;
+      expect(
+        audio.playCue(
+          'footstep',
+          mutatingSuspendOpts as unknown as Parameters<NightcodexAudio['playCue']>[1],
+        ),
+      ).toBe(false);
+      expect(ctx.oscillators.length).toBe(oscBeforeSuspend);
+      audio.setBackgroundSuspended(false);
+    } finally {
+      delete proto.reducedStimulus;
+      delete proto.delaySec;
+      audio.dispose();
     }
   });
 });

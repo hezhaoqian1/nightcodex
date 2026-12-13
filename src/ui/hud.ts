@@ -9812,6 +9812,9 @@ export function mountHud(
       return;
     }
     saveBtn.blur();
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     handlers?.onManualSave?.();
   };
 
@@ -10479,7 +10482,8 @@ export function mountHud(
         const clickedOwnSoundTopbarBtn =
           isTargetContainedIn(codexBtn, event.target) ||
           isTargetContainedIn(motionBtn, event.target) ||
-          isTargetContainedIn(muteBtn, event.target);
+          isTargetContainedIn(muteBtn, event.target) ||
+          isTargetContainedIn(saveBtn, event.target);
         setMixerOpen(false, {
           playSound: !clickedOwnSoundTopbarBtn && !hasOtherVisibleDialog(),
         });

@@ -1711,6 +1711,43 @@ describe('5. ExploreScene — flushSaveManually audio feedback across all outcom
     }
   });
 
+  it('[R28-4] gives explicit audio feedback on BaseCamp manual save when persistRun=true and persistMeta=false (rejected if metaProtected, focus otherwise)', () => {
+    const { scene } = createBootedScene('');
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      const thudSpy = vi.spyOn(scene.audio, 'playBlockedThudSfx').mockReturnValue(true);
+
+      scene.openBaseCampOnCreate = true;
+      scene.persistRun = true;
+      scene.persistMeta = false;
+
+      // Case A: metaProtected === true -> rejected thud
+      scene.metaProtected = true;
+      scene.flushSaveManually();
+      expect(thudSpy).toHaveBeenCalledTimes(1);
+      expect(thudSpy).toHaveBeenCalledWith({ kind: 'rejected' });
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // Case B: metaProtected === false -> neutral focus click
+      cueSpy.mockClear();
+      thudSpy.mockClear();
+      scene.metaProtected = false;
+      scene.flushSaveManually();
+      expect(cueSpy).toHaveBeenCalledTimes(1);
+      expect(cueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+      expect(thudSpy).not.toHaveBeenCalled();
+
+      // Empty {} stub safe
+      scene.audio = {} as unknown as NightcodexAudio;
+      scene.metaProtected = true;
+      expect(() => scene.flushSaveManually()).not.toThrow();
+      scene.metaProtected = false;
+      expect(() => scene.flushSaveManually()).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
   it('fires focus click on terminal settled notice and rejected thud on run/meta write failure', () => {
     const env = installHeadlessEnv('?fresh=1&resume=1');
     const meta = createDefaultMetaProgress(CONTENT_PACK);

@@ -4672,4 +4672,54 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud.destroy();
     }
   });
+
+  it('R28-4 (P1): clicking saveBtn while mixer is open closes mixer without stealing focus ui-click sound, and keyboard-activating saveBtn also closes mixer', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const onManualSave = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound,
+      onManualSave,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const mixerToggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const mixerPopover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const saveBtn = activeDom.host.findByClass('nc-save-pill')!;
+      expect(saveBtn).toBeDefined();
+
+      // 1. Pointer click path: open mixer -> mousedown(saveBtn) -> click(saveBtn)
+      mixerToggleBtn.dispatch('click');
+      expect(mixerPopover.hidden).toBe(false);
+      onUiSound.mockClear();
+      onManualSave.mockClear();
+
+      activeDom.dispatchDocumentPointerDown(saveBtn);
+      expect(mixerPopover.hidden).toBe(true);
+      expect(
+        onUiSound,
+        'R28-4: mousedown on saveBtn must NOT fire onUiSound("focus") that would throttle save confirm chime',
+      ).not.toHaveBeenCalled();
+
+      saveBtn.dispatch('click');
+      expect(onManualSave).toHaveBeenCalledTimes(1);
+
+      // 2. Keyboard activation path: open mixer -> direct click(saveBtn) without mousedown must also close mixer
+      mixerToggleBtn.dispatch('click');
+      expect(mixerPopover.hidden).toBe(false);
+      onManualSave.mockClear();
+
+      saveBtn.dispatch('click');
+      expect(
+        mixerPopover.hidden,
+        'R28-4: keyboard click on saveBtn must close open audio mixer popover',
+      ).toBe(true);
+      expect(onManualSave).toHaveBeenCalledTimes(1);
+    } finally {
+      hud.destroy();
+    }
+  });
 });

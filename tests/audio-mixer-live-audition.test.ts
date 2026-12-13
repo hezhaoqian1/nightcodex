@@ -870,6 +870,79 @@ describe('NightcodexAudio.playMixerAuditionSfx', () => {
     expect(internals.lastMixerAuditionCtxSec).toBe(-Infinity);
   });
 
+  it('[R28-5] recovers frozen real-time AudioContext clock via Date.now() wall-clock fallback while keeping OfflineAudioContext deterministic and aborting on re-entrant ctx.suspend()', () => {
+    // 1. Frozen real-time clock (currentTime stays 0) recovers once wall clock advances >= 130ms
+    const nowSpy = vi.spyOn(Date, 'now');
+    let wallMs = 10_000;
+    nowSpy.mockImplementation(() => wallMs);
+    const { audio, ctx } = createUnlockedAudio();
+    try {
+      ctx.currentTime = 0;
+      expect(audio.playMixerAuditionSfx({ channel: 'sfx', normalizedLevel: 0.5 })).toBe(true);
+      expect(ctx.oscillators).toHaveLength(2);
+
+      // Still under 130ms wall time -> throttled
+      wallMs += 50;
+      expect(audio.playMixerAuditionSfx({ channel: 'sfx', normalizedLevel: 0.6 })).toBe(false);
+      expect(ctx.oscillators).toHaveLength(2);
+
+      // Wall clock advances >= 130ms while ctx.currentTime stays frozen at 0 -> MUST recover!
+      wallMs += 150;
+      expect(
+        audio.playMixerAuditionSfx({ channel: 'sfx', normalizedLevel: 0.7 }),
+        'R28-5: frozen real-time currentTime=0 must recover after wall-clock >= 130ms',
+      ).toBe(true);
+      expect(ctx.oscillators).toHaveLength(4);
+
+      // NaN currentTime (sanitized to 0) also recovers after wall-clock >= 130ms
+      ctx.currentTime = Number.NaN;
+      wallMs += 200;
+      expect(audio.playMixerAuditionSfx({ channel: 'master', normalizedLevel: 0.8 })).toBe(true);
+      expect(ctx.oscillators).toHaveLength(6);
+
+      // 2. Re-entrant getter calling ctx.suspend() must abort with 0 oscillators allocated
+      ctx.currentTime = 2.0;
+      const oscBeforeSuspend = ctx.oscillators.length;
+      const suspendingOpts: Record<string, unknown> = {};
+      Object.defineProperty(suspendingOpts, 'channel', {
+        enumerable: true,
+        get() {
+          void ctx.suspend();
+          return 'master';
+        },
+      });
+      expect(
+        audio.playMixerAuditionSfx(suspendingOpts as MixerAuditionOptions),
+        'R28-5: re-entrant ctx.suspend() inside options getter must abort audition',
+      ).toBe(false);
+      expect(ctx.oscillators).toHaveLength(oscBeforeSuspend);
+    } finally {
+      audio.dispose();
+    }
+
+    // 3. OfflineAudioContext ('startRendering' in ctx) MUST stay deterministic (never uses Date.now())
+    const offlineCtx = new MockAudioContext();
+    (offlineCtx as unknown as { startRendering: () => void }).startRendering = () => {};
+    const offlineAudio = new NightcodexAudio({
+      createContext: () => offlineCtx as unknown as AudioContext,
+    });
+    try {
+      expect(offlineAudio.unlock()).toBe(true);
+      offlineCtx.currentTime = 0;
+      expect(offlineAudio.playMixerAuditionSfx({ channel: 'sfx', normalizedLevel: 0.5 })).toBe(
+        true,
+      );
+      wallMs += 5_000;
+      expect(
+        offlineAudio.playMixerAuditionSfx({ channel: 'sfx', normalizedLevel: 0.8 }),
+        'R28-5: OfflineAudioContext must remain strictly deterministic on currentTime, ignoring Date.now()',
+      ).toBe(false);
+    } finally {
+      offlineAudio.dispose();
+      nowSpy.mockRestore();
+    }
+  });
+
   it('short-circuits with 0 node allocations and 0 option property reads when locked, muted, background-suspended, volume=0, or disposed', () => {
     let optionReads = 0;
     const spyOptions = new Proxy<MixerAuditionOptions>(

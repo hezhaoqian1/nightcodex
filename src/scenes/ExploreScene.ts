@@ -8960,6 +8960,17 @@ export class ExploreScene extends Phaser.Scene {
       if (Array.isArray(this.pendingDelayedBossAudio)) {
         this.pendingDelayedBossAudio.length = 0;
       }
+      if (Array.isArray(this.pendingBossCeremonies)) {
+        for (let i = 0; i < this.pendingBossCeremonies.length; i += 1) {
+          const entry = this.pendingBossCeremonies[i];
+          if (entry !== undefined) {
+            entry.audioCue = undefined;
+            entry.audioElement = undefined;
+            entry.audioRemainingSec = undefined;
+            entry.rescheduleAudio = undefined;
+          }
+        }
+      }
       if (!this.isPreview) {
         this.flushPendingAudioPreferences();
         this.flushSaveSilently();
@@ -13299,6 +13310,10 @@ export class ExploreScene extends Phaser.Scene {
           this.saveWriteFailed = true;
           this.audio?.playBlockedThudSfx?.({ kind: 'rejected' });
         }
+      } else if (this.metaProtected) {
+        this.audio?.playBlockedThudSfx?.({ kind: 'rejected' });
+      } else {
+        this.audio?.playCue?.('ui-click', { variant: 'focus' });
       }
       this.refreshViewModel();
       return;
@@ -20901,11 +20916,7 @@ export class ExploreScene extends Phaser.Scene {
             break;
           case 'moved': {
             const floorTheme = resolveMovedFootstepFloorTheme(state, ev.floor);
-            if (floorTheme === 'standard_lantern') {
-              this.audio?.playCue?.('footstep');
-            } else {
-              this.audio?.playCue?.('footstep', { floorTheme });
-            }
+            this.audio?.playCue?.('footstep', { floorTheme });
             break;
           }
           case 'move_blocked':

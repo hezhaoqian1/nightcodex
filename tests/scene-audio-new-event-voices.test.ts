@@ -2743,4 +2743,147 @@ describe('ExploreScene — 6 new event voice wiring hooks', () => {
       scene.dispose();
     }
   });
+
+  it('[R28-1] clears audio reschedule fields on pendingBossCeremonies during handleVisibilityChange(hidden) so foreground calm toggle never ghost-replays cancelled boss_defeated fanfare/unlock-chime while keeping visual ceremony intact', () => {
+    const scene = createBootedScene();
+    try {
+      const ctx = new MockAudioContext(5.0);
+      const realAudio = new NightcodexAudio({
+        createContext: () => ctx.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(realAudio.unlock()).toBe(true);
+      scene.audio.dispose();
+      scene.audio = realAudio;
+      scene.storedMotionChoice = 'full';
+      scene.osReducedMotion = false;
+      scene.syncMotionStimulusMode();
+
+      const victorySpy = vi.spyOn(realAudio, 'playVictoryFanfare');
+      const cueSpy = vi.spyOn(realAudio, 'playCue');
+      const base = makeBaseRun(9911, {
+        floor: 5,
+        maxFloors: 5,
+        relicSynergyMode: false,
+        battleRewardMode: false,
+      });
+      const vm = makeExploreVm(scene);
+      const baseBattleView = createPreviewViewModelSource('battle').getSnapshot().battle!;
+      const allyUid = baseBattleView.allies[0]!.instanceId;
+      const foeUid = baseBattleView.foes[0]!.instanceId;
+      const foeSpeciesId = baseBattleView.foes[0]!.speciesId;
+
+      const bossOutroBattle: BattleView = {
+        ...baseBattleView,
+        recentEvents: [
+          {
+            id: 'r28_hit_0',
+            kind: 'hit',
+            sourceId: foeUid,
+            targetId: allyUid,
+            value: 6,
+            effectiveness: 'neutral',
+            label: '6',
+          },
+          {
+            id: 'r28_hit_1',
+            kind: 'hit',
+            sourceId: allyUid,
+            targetId: foeUid,
+            value: 50,
+            effectiveness: 'advantage',
+            label: '50',
+          },
+        ],
+      };
+      scene.battleOutroView = bossOutroBattle;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 2,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: foeUid,
+              targetUid: allyUid,
+              skillId: 'corrode_spores',
+              damage: 6,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: allyUid,
+              targetUid: foeUid,
+              skillId: 'echo_chime_strike',
+              damage: 50,
+              relation: 'advantage',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'unit_fainted',
+              uid: foeUid,
+              side: 'enemy',
+              speciesId: foeSpeciesId,
+            },
+            {
+              type: 'boss_defeated',
+              floor: 5,
+              archetypeId: 'f5_brazier',
+              outcome: 'slain',
+            },
+          ] as unknown as readonly SimEvent[],
+        },
+        vm,
+        bossOutroBattle,
+      );
+
+      expect(victorySpy).toHaveBeenCalledTimes(1);
+      const unlockCallsBeforeHide = cueSpy.mock.calls.filter((c) => c[0] === 'unlock-chime').length;
+      expect(unlockCallsBeforeHide).toBe(1);
+      const pendingCeremonies = (
+        scene as unknown as {
+          pendingBossCeremonies: Array<{
+            run: () => void;
+            isVictoryCeremony?: boolean;
+            audioCue?: unknown;
+            rescheduleAudio?: unknown;
+          }>;
+        }
+      ).pendingBossCeremonies;
+      expect(pendingCeremonies.length).toBeGreaterThan(0);
+
+      // Hide tab -> setBackgroundSuspended(true) cancels WebAudio nodes; pendingBossCeremonies audio reschedule must be stripped
+      const doc = globalThis.document as unknown as { hidden: boolean; visibilityState: string };
+      doc.hidden = true;
+      doc.visibilityState = 'hidden';
+      scene.handleVisibilityChange();
+
+      // Visual victory ceremony entry must remain intact (not dropped)
+      expect(pendingCeremonies.some((e) => e.isVictoryCeremony === true)).toBe(true);
+
+      // Return to foreground and toggle calm mode -> must NOT ghost-replay cancelled boss_defeated fanfare or unlock-chime
+      doc.hidden = false;
+      doc.visibilityState = 'visible';
+      scene.handleVisibilityChange();
+      scene.storedMotionChoice = 'reduced';
+      scene.syncMotionStimulusMode();
+
+      expect(
+        victorySpy,
+        'R28-1: background-cancelled 5F boss_defeated playVictoryFanfare must NOT replay on foreground calm toggle',
+      ).toHaveBeenCalledTimes(1);
+      const unlockCallsAfterCalm = cueSpy.mock.calls.filter((c) => c[0] === 'unlock-chime').length;
+      expect(
+        unlockCallsAfterCalm,
+        'R28-1: background-cancelled boss_defeated unlock-chime must NOT replay on foreground calm toggle',
+      ).toBe(unlockCallsBeforeHide);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
