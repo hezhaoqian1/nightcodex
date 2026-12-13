@@ -1413,14 +1413,94 @@ export async function runNodeCommandStep(options: {
     let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
     let forceCloseTimer: ReturnType<typeof setTimeout> | null = null;
+    let signalSubscribed = false;
+    let preSpawnAborted = false;
+    let triggerAbortRef: (() => void) | null = null;
 
-    const child = spawn(process.execPath, validatedArgs, {
-      cwd: resolvedCwd,
-      env: validatedExtraEnv !== null ? { ...process.env, ...validatedExtraEnv } : process.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-    });
+    const cleanupSignalSubscription = (): void => {
+      if (signalSubscribed && validatedSignal !== undefined) {
+        signalSubscribed = false;
+        try {
+          validatedSignal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore teardown listener removal errors on custom AbortSignal implementations.
+        }
+      }
+    };
+
+    const onAbort = (): void => {
+      if (triggerAbortRef !== null) {
+        triggerAbortRef();
+      } else {
+        preSpawnAborted = true;
+      }
+    };
+
+    // Subscribe to validatedSignal strictly BEFORE spawn() so a throwing addEventListener
+    // or synchronous abort never spawns a child process or leaves timers/pipes orphaned.
+    if (validatedSignal !== undefined) {
+      if (validatedSignal.aborted) {
+        resolve({
+          id: options.id,
+          label: options.label,
+          ok: false,
+          durationMs: 0,
+          summary: 'ABORTED',
+          errors: [`${options.label} aborted before start.`],
+        });
+        return;
+      }
+      try {
+        validatedSignal.addEventListener('abort', onAbort, { once: true });
+        signalSubscribed = true;
+      } catch (err: unknown) {
+        resolve({
+          id: options.id,
+          label: options.label,
+          ok: false,
+          durationMs: 0,
+          summary: 'ABORTED',
+          errors: [
+            `${options.label} failed to subscribe to AbortSignal (${formatUnknownError(err)}).`,
+          ],
+        });
+        return;
+      }
+      if (preSpawnAborted || validatedSignal.aborted) {
+        cleanupSignalSubscription();
+        resolve({
+          id: options.id,
+          label: options.label,
+          ok: false,
+          durationMs: 0,
+          summary: 'ABORTED',
+          errors: [`${options.label} aborted before start.`],
+        });
+        return;
+      }
+    }
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(process.execPath, validatedArgs, {
+        cwd: resolvedCwd,
+        env: validatedExtraEnv !== null ? { ...process.env, ...validatedExtraEnv } : process.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      });
+    } catch (err: unknown) {
+      cleanupSignalSubscription();
+      resolve({
+        id: options.id,
+        label: options.label,
+        ok: false,
+        durationMs: roundMs(performance.now() - start),
+        summary: 'SPAWN_ERROR',
+        errors: [`Failed to spawn ${options.label}: ${formatUnknownError(err)}`],
+      });
+      return;
+    }
 
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
@@ -1442,13 +1522,7 @@ export async function runNodeCommandStep(options: {
         clearTimeout(forceCloseTimer);
         forceCloseTimer = null;
       }
-      if (validatedSignal !== undefined) {
-        try {
-          validatedSignal.removeEventListener('abort', onAbort);
-        } catch {
-          // Ignore teardown listener removal errors on custom AbortSignal implementations.
-        }
-      }
+      cleanupSignalSubscription();
       resolve({
         id: options.id,
         label: options.label,
@@ -1495,7 +1569,7 @@ export async function runNodeCommandStep(options: {
         } catch {
           // Ignore stream teardown errors.
         }
-        if (terminationReason === 'ABORTED' || options.signal?.aborted) {
+        if (terminationReason === 'ABORTED' || validatedSignal?.aborted) {
           finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
         } else if (terminationReason === 'TIMEOUT') {
           finish(false, 'TIMEOUT', [
@@ -1520,22 +1594,11 @@ export async function runNodeCommandStep(options: {
       scheduleForceClose(alreadyExited ? 250 : 3500);
     };
 
-    const onAbort = (): void => {
+    triggerAbortRef = (): void => {
       triggerTermination('ABORTED');
     };
-    if (validatedSignal !== undefined) {
-      if (validatedSignal.aborted) {
-        onAbort();
-      } else {
-        try {
-          validatedSignal.addEventListener('abort', onAbort, { once: true });
-        } catch (err: unknown) {
-          triggerTermination('ABORTED');
-          finish(false, 'ABORTED', [
-            `${options.label} failed to subscribe to AbortSignal (${formatUnknownError(err)}).`,
-          ]);
-        }
-      }
+    if (preSpawnAborted || validatedSignal?.aborted) {
+      triggerTermination('ABORTED');
     }
 
     if (options.timeoutMs !== undefined && !settled) {
@@ -1564,7 +1627,7 @@ export async function runNodeCommandStep(options: {
     });
 
     child.once('close', (code, sig) => {
-      if (terminationReason === 'ABORTED' || options.signal?.aborted) {
+      if (terminationReason === 'ABORTED' || validatedSignal?.aborted) {
         finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
         return;
       }

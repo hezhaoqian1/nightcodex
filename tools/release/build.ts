@@ -123,7 +123,19 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
     }
   }
 
-  if (preStat.isSymbolicLink() || !preStat.isFile()) {
+  let isSymlink: boolean;
+  let isRegularFile: boolean;
+  try {
+    isSymlink = preStat.isSymbolicLink();
+    isRegularFile = preStat.isFile();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      ok: false,
+      error: `Invalid expectedStat for ${label}: ${msg}`,
+    };
+  }
+  if (isSymlink || !isRegularFile) {
     return {
       ok: false,
       error: `${label} must be a regular file (symlinks are forbidden).`,

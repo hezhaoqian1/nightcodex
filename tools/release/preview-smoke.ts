@@ -3534,7 +3534,7 @@ export async function runPreviewSmoke(
   if (rawHelp !== undefined && typeof rawHelp !== 'boolean') {
     throw new Error(`Invalid help "${formatUntrustedValue(rawHelp)}" (expected boolean).`);
   }
-  assertOptionalAbortSignal(rawOptions.signal);
+  const externalSignal = assertOptionalAbortSignal(rawOptions.signal);
   const repoRoot =
     rawOptions.repoRoot !== undefined
       ? resolveSafePreviewRepoRoot(rawOptions.repoRoot)
@@ -3776,7 +3776,6 @@ export async function runPreviewSmoke(
   const abortController = new AbortController();
   let aborted = false;
   let currentStage = 'initialization';
-  const externalSignal = rawOptions.signal;
 
   let activeChrome: ManagedChromeHandle | null = null;
   let activePreview: ViteServerHandle | null = null;
@@ -4377,7 +4376,11 @@ export async function runPreviewSmoke(
     throw err;
   } finally {
     if (externalSignal !== undefined) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
+      try {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore teardown listener removal errors on custom AbortSignal implementations so cleanup() always runs.
+      }
     }
     await cleanup();
   }

@@ -4378,4 +4378,54 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18e Post-C18d Audit (P2 #2): runPreviewSmoke guards externalSignal.removeEventListener in finally so cleanup still removes extracted temp dirs and preserves primary error', async () => {
+    const tmp = makeTempDir('nightcodex-preview-c18e-');
+    const prevPlaytestTmpRoot = process.env['PLAYTEST_TMP_ROOT'];
+    try {
+      const archiveDir = path.join(tmp, 'arch');
+      const customTmpRoot = path.join(tmp, 'tmp-extract-root');
+      const fakeRepoWithoutVite = path.join(tmp, 'no-vite-repo');
+      fs.mkdirSync(archiveDir, { recursive: true });
+      fs.mkdirSync(customTmpRoot, { recursive: true });
+      fs.mkdirSync(fakeRepoWithoutVite, { recursive: true });
+      const { archivePath, sha256FilePath } = writeSyntheticReleaseArchive(archiveDir);
+      process.env['PLAYTEST_TMP_ROOT'] = customTmpRoot;
+
+      const throwingUnsubSignal = {
+        aborted: false,
+        addEventListener() {},
+        removeEventListener() {
+          throw new Error('unsubscribe failed');
+        },
+      } as unknown as AbortSignal;
+
+      await expect(
+        runPreviewSmoke({
+          repoRoot: fakeRepoWithoutVite,
+          archivePath,
+          sha256FilePath,
+          port: 16991,
+          seed: 1,
+          floors: 1,
+          subpath: '/app/',
+          screenshotsDir: path.join(tmp, 'shots'),
+          skipDevParity: true,
+          signal: throwingUnsubSignal,
+        }),
+      ).rejects.toThrow(/Vite binary not found/i);
+
+      expect(
+        fs.readdirSync(customTmpRoot),
+        'cleanup() must still remove extracted archive temp dir even when removeEventListener throws',
+      ).toEqual([]);
+    } finally {
+      if (prevPlaytestTmpRoot === undefined) {
+        delete process.env['PLAYTEST_TMP_ROOT'];
+      } else {
+        process.env['PLAYTEST_TMP_ROOT'] = prevPlaytestTmpRoot;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

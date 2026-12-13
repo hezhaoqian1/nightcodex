@@ -1977,16 +1977,49 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         ['--test-workers', null],
         sparseArgs,
       ]) {
-        expect(() => {
-          try {
-            parsePreflightCliArgs(badArgv as unknown as readonly string[], REPO_ROOT);
-          } catch (err: unknown) {
-            expect(err).toBeInstanceOf(Error);
-            expect(err).not.toBeInstanceOf(TypeError);
-            throw err;
-          }
-        }).toThrow(/Invalid CLI argument/i);
-      }
+      expect(() => {
+        try {
+          parsePreflightCliArgs(badArgv as unknown as readonly string[], REPO_ROOT);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid CLI argument/i);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+  it('Commit 18e Post-C18d Audit (P2 #1): runNodeCommandStep subscribes to AbortSignal before spawn so a throwing addEventListener spawns zero child processes', async () => {
+    const tmp = makeTempDir('nightcodex-preflight-c18e-');
+    try {
+      const markerPath = path.join(tmp, 'child-ran.marker');
+      const throwingSignal = {
+        aborted: false,
+        addEventListener() {
+          throw new Error('subscribe failed');
+        },
+        removeEventListener() {},
+      } as unknown as AbortSignal;
+
+      const res = await runNodeCommandStep({
+        id: 'c18e-sub-fail',
+        label: 'Subscribe failure check',
+        cwd: REPO_ROOT,
+        args: [
+          '-e',
+          `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');`,
+        ],
+        signal: throwingSignal,
+      });
+
+      expect(res.ok).toBe(false);
+      expect(res.summary).toBe('ABORTED');
+      expect(res.errors.some((e) => /failed to subscribe to AbortSignal.*subscribe failed/i.test(e))).toBe(true);
+      await new Promise((r) => setTimeout(r, 250));
+      expect(fs.existsSync(markerPath), 'child process must NEVER be spawned when addEventListener throws').toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

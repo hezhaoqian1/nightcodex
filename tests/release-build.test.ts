@@ -4008,4 +4008,46 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18e Post-C18d Audit (P2 #3): readRegularFileSafeBounded catches detached or throwing expectedStat methods without leaking TypeError', () => {
+    const tmp = makeTempDir('nightcodex-build-c18e-');
+    try {
+      const sampleFile = path.join(tmp, 'sample.txt');
+      fs.writeFileSync(sampleFile, 'hello-c18e\n', 'utf8');
+      const realBigStat = fs.lstatSync(sampleFile, { bigint: true });
+      const detachedStat = {
+        isSymbolicLink: realBigStat.isSymbolicLink,
+        isFile: realBigStat.isFile,
+        size: realBigStat.size,
+        dev: realBigStat.dev,
+        ino: realBigStat.ino,
+      };
+      const throwingStat = {
+        isSymbolicLink() {
+          throw new Error('custom stat boom');
+        },
+        isFile() {
+          return true;
+        },
+        size: realBigStat.size,
+        dev: realBigStat.dev,
+        ino: realBigStat.ino,
+      };
+
+      for (const badStat of [detachedStat, throwingStat]) {
+        const res = readRegularFileSafeBounded({
+          filePath: sampleFile,
+          maxBytes: 1024,
+          label: 'sample.txt',
+          expectedStat: badStat as unknown as fs.BigIntStats,
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error).toMatch(/Invalid expectedStat/i);
+        }
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
