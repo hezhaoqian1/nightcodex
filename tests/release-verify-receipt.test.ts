@@ -1970,4 +1970,76 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17b Retro Audit (Finding #6): walks symlink/junction ancestors strictly top-down BEFORE leaf lstatSync and avoids redundant double lstatSync on regular files', () => {
+    const tmp = makeTempDir('nightcodex-vr-c17b-');
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    try {
+      const realBase = fs.realpathSync.native(tmp);
+      const relDir = path.join(realBase, 'release');
+      const archive = createSyntheticArchive(relDir);
+      const validReceipt = writeReceipt(
+        path.join(relDir, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+
+      // 1. Dangling symlink/junction ancestor on receiptPath AND bundleDir must fail with forbidden ancestor (zero leaf lstatSync!)
+      const danglingLink = path.join(realBase, 'dangling-vr-link');
+      fs.symlinkSync(path.join(realBase, 'missing-target'), danglingLink, dirLinkType);
+      const danglingReceipt = path.join(danglingLink, 'receipt.json');
+      const danglingBundleDir = path.join(danglingLink, 'bundle');
+
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        const resReceipt = verifyReleaseReceipt({ receiptPath: danglingReceipt });
+        expect(resReceipt.ok).toBe(false);
+        expect(
+          resReceipt.errors.some((e) => /traverses forbidden symbolic link\/junction ancestor/i.test(e)),
+          `receiptPath errors:\n${resReceipt.errors.join('\n')}`,
+        ).toBe(true);
+
+        const resBundle = verifyReleaseReceipt({
+          receiptPath: validReceipt,
+          bundleDir: danglingBundleDir,
+        });
+        expect(resBundle.ok).toBe(false);
+        expect(
+          resBundle.errors.some((e) => /traverses forbidden symbolic link\/junction ancestor/i.test(e)),
+          `bundleDir errors:\n${resBundle.errors.join('\n')}`,
+        ).toBe(true);
+
+        const forbiddenLeaves = new Set([
+          path.resolve(danglingReceipt).toLowerCase(),
+          path.resolve(danglingBundleDir).toLowerCase(),
+        ]);
+        const probedLeaf = lstatSpy.mock.calls.some((args) =>
+          forbiddenLeaves.has(path.resolve(String(args[0])).toLowerCase()),
+        );
+        expect(probedLeaf, 'Must NEVER lstatSync target behind dangling symlink/junction ancestor').toBe(
+          false,
+        );
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      // 2. Single bigint lstatSync per validated regular receipt file (no back-to-back non-bigint + bigint lstatSync)
+      const singleStatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        const okRes = verifyReleaseReceipt({ receiptPath: validReceipt });
+        expect(okRes.ok, okRes.errors.join('\n')).toBe(true);
+        const receiptNorm = path.resolve(validReceipt).toLowerCase();
+        const receiptLstats = singleStatSpy.mock.calls.filter(
+          (args) => path.resolve(String(args[0])).toLowerCase() === receiptNorm,
+        );
+        expect(
+          receiptLstats.length,
+          `Expected single lstatSync on receipt.json, got ${receiptLstats.length}`,
+        ).toBe(1);
+      } finally {
+        singleStatSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

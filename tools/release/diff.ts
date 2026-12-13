@@ -1593,11 +1593,32 @@ function validateCliPathValue(
   return resolved;
 }
 
+function resolveSafeDiffRepoRoot(rawRepoRoot: unknown): string {
+  if (
+    typeof rawRepoRoot !== 'string' ||
+    rawRepoRoot.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawRepoRoot)
+  ) {
+    throw new Error(
+      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertSafeDiffWindowsPath(rawRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolved = path.resolve(rawRepoRoot);
+  assertSafeDiffWindowsPath(resolved, rawRepoRoot, 'repoRoot');
+  if (pathsEqual(path.parse(resolved).root, resolved)) {
+    throw new Error(
+      `Refusing unsafe repoRoot "${resolved}": cannot use a filesystem root as repository root.`,
+    );
+  }
+  return resolved;
+}
+
 export function parseDiffCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): DiffCliOptions {
-  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedRepoRoot = resolveSafeDiffRepoRoot(repoRoot);
   let basePath: string | null = null;
   let headPath: string | null = null;
   let failOnBudget = false;
@@ -1754,19 +1775,7 @@ export function runReleaseDiff(
     throw new Error('Release diff options must be a plain object.');
   }
 
-  const rawRepoRoot: unknown = repoRoot;
-  if (
-    typeof rawRepoRoot !== 'string' ||
-    rawRepoRoot.trim().length === 0 ||
-    CONTROL_CHARS_RE.test(rawRepoRoot)
-  ) {
-    throw new Error(
-      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
-    );
-  }
-  assertSafeDiffWindowsPath(rawRepoRoot, rawRepoRoot, 'repoRoot');
-  const resolvedRepoRoot = path.resolve(rawRepoRoot);
-  assertSafeDiffWindowsPath(resolvedRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolvedRepoRoot = resolveSafeDiffRepoRoot(repoRoot);
 
   const rawBasePath: unknown = options.basePath;
   if (

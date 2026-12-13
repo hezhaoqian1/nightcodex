@@ -2604,4 +2604,113 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17b Retro Audit (Findings #2, #5, #6): rejects filesystem-root repoRoot, eliminates redundant realpath/ancestor lstat storms on SHA256SUMS, and walks symlink ancestors strictly top-down before leaf lstat', () => {
+    const tmp = makeTempDir('nc-bundle-c17b-');
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    try {
+      const realBase = fs.realpathSync.native(tmp);
+      const srcDir = path.join(realBase, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const fastReceipt = writeReceipt(
+        path.join(srcDir, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+
+      // Finding #2: filesystem root cannot be used as repoRoot
+      const fsRoot = path.parse(realBase).root;
+      expect(() =>
+        bundleReleaseArtifacts({
+          receiptPath: fastReceipt,
+          outDir: path.join(realBase, 'out-from-root'),
+          repoRoot: fsRoot,
+        }),
+      ).toThrow(/filesystem root/i);
+
+      // Finding #5: cached base trusted roots + extraTrustedRoot=canonicalBundleDir avoids O(N*D) ancestor lstat & 2N realpathSync.native storms
+      const perfParent = path.join(realBase, 'lvl1', 'lvl2', 'lvl3');
+      const perfDir = path.join(perfParent, 'many-entries');
+      fs.mkdirSync(perfDir, { recursive: true });
+      const entryRecords: Array<{ readonly relativePath: string; readonly sha256: string }> = [];
+      for (let i = 0; i < 25; i += 1) {
+        const name = `file-${String(i).padStart(2, '0')}.txt`;
+        const content = Buffer.from(`payload-${i}\n`, 'utf8');
+        fs.writeFileSync(path.join(perfDir, name), content);
+        entryRecords.push({ relativePath: name, sha256: sha256Hex(content) });
+      }
+      fs.writeFileSync(
+        path.join(perfDir, SHA256SUMS_FILENAME),
+        entryRecords.map((r) => `${r.sha256}  ${r.relativePath}\n`).join(''),
+        'utf8',
+      );
+      // Warm module-level base trusted root cache once
+      expect(verifySha256SumsManifest(perfDir).ok).toBe(true);
+
+      const realpathNativeSpy = vi.spyOn(fs.realpathSync, 'native');
+      const lstatPerfSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        const perfRes = verifySha256SumsManifest(perfDir);
+        expect(perfRes.ok, perfRes.errors.join('\n')).toBe(true);
+        expect(perfRes.verifiedFileCount).toBe(25);
+
+        // Must NOT re-call realpathSync.native on os.tmpdir() or REPO_ROOT per entry!
+        const tmpNorm = path.resolve(os.tmpdir()).toLowerCase();
+        const repoNorm = path.resolve(REPO_ROOT).toLowerCase();
+        const redundantRootRealpaths = realpathNativeSpy.mock.calls.filter((args) => {
+          const p = path.resolve(String(args[0])).toLowerCase();
+          return p === tmpNorm || p === repoNorm;
+        });
+        expect(
+          redundantRootRealpaths.length,
+          `Expected 0 redundant realpathSync.native calls on tmpdir/REPO_ROOT, got ${redundantRootRealpaths.length}`,
+        ).toBe(0);
+
+        // Ancestor lvl2 above perfDir should be lstatSync'd at most once (from validateRegularDirectory), NOT 1 + 25 times!
+        const lvl2Norm = path.resolve(path.join(realBase, 'lvl1', 'lvl2')).toLowerCase();
+        const lvl2Lstats = lstatPerfSpy.mock.calls.filter(
+          (args) => path.resolve(String(args[0])).toLowerCase() === lvl2Norm,
+        );
+        expect(
+          lvl2Lstats.length,
+          `Expected <= 1 lstatSync call on ancestor above canonicalBundleDir, got ${lvl2Lstats.length}`,
+        ).toBeLessThanOrEqual(1);
+      } finally {
+        realpathNativeSpy.mockRestore();
+        lstatPerfSpy.mockRestore();
+      }
+
+      // Finding #6: dangling symlink/junction ancestor must be detected top-down BEFORE leaf fs.lstatSync
+      const danglingLink = path.join(realBase, 'dangling-ancestor');
+      fs.symlinkSync(path.join(realBase, 'nonexistent-target'), danglingLink, dirLinkType);
+      const targetBehindDangling = path.join(danglingLink, 'handoff');
+      const danglingLstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        const verifyRes = verifyReleaseBundle({ bundleDir: targetBehindDangling });
+        expect(verifyRes.ok).toBe(false);
+        expect(
+          verifyRes.errors.some((e) => /traverses forbidden symbolic link\/junction ancestor/i.test(e)),
+          `verifyReleaseBundle errors:\n${verifyRes.errors.join('\n')}`,
+        ).toBe(true);
+
+        const sumsRes = verifySha256SumsManifest(targetBehindDangling);
+        expect(sumsRes.ok).toBe(false);
+        expect(
+          sumsRes.errors.some((e) => /traverses forbidden symbolic link\/junction ancestor/i.test(e)),
+          `verifySha256SumsManifest errors:\n${sumsRes.errors.join('\n')}`,
+        ).toBe(true);
+
+        const leafNorm = path.resolve(targetBehindDangling).toLowerCase();
+        const probedLeaf = danglingLstatSpy.mock.calls.some(
+          (args) => path.resolve(String(args[0])).toLowerCase() === leafNorm,
+        );
+        expect(probedLeaf, 'Must NEVER lstatSync descendant behind dangling symlink/junction ancestor').toBe(
+          false,
+        );
+      } finally {
+        danglingLstatSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

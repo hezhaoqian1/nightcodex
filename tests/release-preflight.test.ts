@@ -1492,4 +1492,48 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       }
     }
   });
+
+  it('Commit 17b Retro Audit (Findings #2 & #3): rejects filesystem-root repoRoot, leading-dash --out-dir= values, and pre-resolve Windows illegal segments', async () => {
+    const tmp = makeTempDir('nightcodex-preflight-c17b-');
+    try {
+      const fsRoot = path.parse(tmp).root;
+      const preAborted = new AbortController();
+      preAborted.abort();
+
+      // Finding #2: filesystem root cannot be used as repoRoot
+      expect(() => parsePreflightCliArgs([], fsRoot)).toThrow(/filesystem root/i);
+      await expect(
+        runReleasePreflight({ mode: 'fast', repoRoot: fsRoot, signal: preAborted.signal }),
+      ).rejects.toThrow(/filesystem root/i);
+
+      // Finding #3 (cross-platform): leading-dash --out-dir= and leading-whitespace-dash --out-dir
+      expect(() => parsePreflightCliArgs(['--out-dir=--json'], REPO_ROOT)).toThrow(
+        /requires a non-empty directory path/i,
+      );
+      expect(() => parsePreflightCliArgs(['--out-dir= --json'], REPO_ROOT)).toThrow(
+        /requires a non-empty directory path/i,
+      );
+      expect(() => parsePreflightCliArgs(['--out-dir', ' --json'], REPO_ROOT)).toThrow(
+        /requires a non-empty directory path/i,
+      );
+
+      // Finding #3 (Windows): illegal/reserved/trailing-dot/ADS segments rejected BEFORE path.resolve
+      if (process.platform === 'win32') {
+        for (const badOut of ['bad*dir', 'CON', 'dist.', 'foo:ads', 'bad*dir/../custom-dist']) {
+          expect(() => parsePreflightCliArgs(['--out-dir', badOut], REPO_ROOT), `space:${badOut}`).toThrow(
+            /Refusing/i,
+          );
+          expect(() => parsePreflightCliArgs([`--out-dir=${badOut}`], REPO_ROOT), `eq:${badOut}`).toThrow(
+            /Refusing/i,
+          );
+          await expect(
+            runReleasePreflight({ mode: 'fast', repoRoot: tmp, outDir: badOut, signal: preAborted.signal }),
+            `run:${badOut}`,
+          ).rejects.toThrow(/Refusing/i);
+        }
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

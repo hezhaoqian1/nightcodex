@@ -6216,4 +6216,47 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17b Retro Audit (Findings #2 & #4 sibling parity): validates repoRoot in parseCutCliArgs and runReleaseCut against null, hostile objects, control chars, filesystem root, and unsafe Windows paths', async () => {
+    const fsRoot = path.parse(process.cwd()).root;
+    const hostileA = Object.create(null) as unknown as string;
+    const hostileB = { toString: null } as unknown as string;
+
+    for (const badRoot of [
+      null as unknown as string,
+      hostileA,
+      hostileB,
+      '',
+      '   ',
+      'repo\nbad',
+      'repo\x7fbad',
+    ]) {
+      expect(() => {
+        try {
+          parseCutCliArgs([], badRoot);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/repoRoot/i);
+      await expect(runReleaseCut({ mode: 'fast' }, badRoot)).rejects.toThrow(/repoRoot/i);
+    }
+
+    expect(() => parseCutCliArgs([], fsRoot)).toThrow(/filesystem root/i);
+    await expect(runReleaseCut({ mode: 'fast' }, fsRoot)).rejects.toThrow(/filesystem root/i);
+
+    if (process.platform === 'win32') {
+      for (const [badWin, expectedRe] of [
+        ['\\\\attacker\\share\\repo', /UNC|device|forbidden/i],
+        ['C:rel-repo', /drive-relative/i],
+        ['bad*repo', /illegal Windows/i],
+      ] as const) {
+        expect(() => parseCutCliArgs([], badWin), `cli:${badWin}`).toThrow(expectedRe);
+        await expect(runReleaseCut({ mode: 'fast' }, badWin), `run:${badWin}`).rejects.toThrow(
+          expectedRe,
+        );
+      }
+    }
+  });
 });

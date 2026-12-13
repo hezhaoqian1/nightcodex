@@ -3428,4 +3428,42 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       }
     }
   });
+
+  it('Commit 17b Retro Audit (Findings #2 & #4): parsePreviewSmokeArgs validates repoRoot against null, hostile objects, control chars, filesystem root, and unsafe Windows paths', () => {
+    const fsRoot = path.parse(process.cwd()).root;
+    const hostileA = Object.create(null) as unknown as string;
+    const hostileB = { toString: null } as unknown as string;
+
+    for (const badRoot of [
+      null as unknown as string,
+      hostileA,
+      hostileB,
+      '',
+      '   ',
+      'repo\nbad',
+      'repo\x7fbad',
+    ]) {
+      expect(() => {
+        try {
+          parsePreviewSmokeArgs([], badRoot);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/repoRoot/i);
+    }
+
+    expect(() => parsePreviewSmokeArgs([], fsRoot)).toThrow(/filesystem root/i);
+
+    if (process.platform === 'win32') {
+      for (const [badWin, expectedRe] of [
+        ['\\\\attacker\\share\\repo', /UNC|device|forbidden/i],
+        ['C:rel-repo', /drive-relative/i],
+        ['bad*repo', /illegal Windows/i],
+      ] as const) {
+        expect(() => parsePreviewSmokeArgs([], badWin), `cli:${badWin}`).toThrow(expectedRe);
+      }
+    }
+  });
 });

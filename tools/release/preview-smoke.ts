@@ -606,11 +606,26 @@ function assertSafePreviewPath(
   return resolved;
 }
 
+function resolveSafePreviewRepoRoot(rawRepoRoot: unknown): string {
+  const resolved = assertSafePreviewPath(rawRepoRoot, 'repoRoot', 'directory path');
+  const parsedRoot = path.parse(resolved).root;
+  const normResolved =
+    process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const normRoot =
+    process.platform === 'win32' ? parsedRoot.toLowerCase() : parsedRoot;
+  if (normResolved === normRoot) {
+    throw new Error(
+      `Refusing unsafe repoRoot "${resolved}": cannot use a filesystem root as repository root.`,
+    );
+  }
+  return resolved;
+}
+
 export function parsePreviewSmokeArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): PreviewSmokeOptions {
-  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedRepoRoot = resolveSafePreviewRepoRoot(repoRoot);
   const distDir = path.resolve(resolvedRepoRoot, 'dist');
   let port = DEFAULT_PREVIEW_SMOKE_PORT;
   let seed = DEFAULT_PREVIEW_SMOKE_SEED;
@@ -3182,7 +3197,7 @@ export async function runPreviewSmoke(
   const wallStart = Date.now();
   const repoRoot =
     rawOptions.repoRoot !== undefined
-      ? assertSafePreviewPath(rawOptions.repoRoot, 'repoRoot', 'directory path')
+      ? resolveSafePreviewRepoRoot(rawOptions.repoRoot)
       : path.resolve(REPO_ROOT);
   const defaultDistDir = path.resolve(repoRoot, 'dist');
 

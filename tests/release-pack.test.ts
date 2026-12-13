@@ -2509,4 +2509,106 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17b Retro Audit (Findings #1, #2, #4, #7): rejects repoRoot null/root/hostile in packReleaseArchive & parsePackCliArgs and rejects UTF-8 BOM in archived JSON manifests', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c17b-');
+    try {
+      const distDir = path.join(tmpRoot, 'dist');
+      for (const entry of createSyntheticReleaseFiles()) {
+        const dest = path.join(distDir, ...entry.path.split('/'));
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, entry.content);
+      }
+      const fsRoot = path.parse(tmpRoot).root;
+      const hostileA = Object.create(null) as unknown as string;
+      const hostileB = { toString: null } as unknown as string;
+
+      // Finding #1 + #2 + #4: repoRoot: null, hostile non-strings, control chars, empty, and filesystem root
+      for (const badRoot of [
+        null as unknown as string,
+        hostileA,
+        hostileB,
+        '',
+        '   ',
+        'repo\nbad',
+        'repo\x7fbad',
+      ]) {
+        expect(() => {
+          try {
+            packReleaseArchive({ distDir: 'dist', outDir: '.vite/release', repoRoot: badRoot });
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid repoRoot/i);
+        expect(() => {
+          try {
+            parsePackCliArgs([], badRoot);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid repoRoot/i);
+      }
+
+      expect(() =>
+        packReleaseArchive({ distDir, outDir: path.join(tmpRoot, 'out'), repoRoot: fsRoot }),
+      ).toThrow(/filesystem root/i);
+      expect(() => parsePackCliArgs([], fsRoot)).toThrow(/filesystem root/i);
+
+      if (process.platform === 'win32') {
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          for (const [badWin, expectedRe] of [
+            ['\\\\attacker\\share\\repo', /UNC|device|forbidden/i],
+            ['C:rel-repo', /drive-relative/i],
+            ['bad*repo', /illegal Windows/i],
+          ] as const) {
+            expect(() => parsePackCliArgs([], badWin), `cli:${badWin}`).toThrow(expectedRe);
+            expect(
+              () => packReleaseArchive({ distDir: 'dist', outDir: '.vite/release', repoRoot: badWin }),
+              `pack:${badWin}`,
+            ).toThrow(expectedRe);
+          }
+          expect(lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])))).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+
+      // Finding #7: UTF-8 BOM on archived build-manifest.json and .vite/manifest.json must fail verifyReleaseArchive
+      const packed = packReleaseArchive({ distDir, outDir: path.join(tmpRoot, 'rel'), repoRoot: tmpRoot });
+      expect(packed.ok, packed.errors.join('\n')).toBe(true);
+      const parsedValid = parseAndValidateDeterministicTarGz(fs.readFileSync(packed.archivePath));
+
+      for (const bomTarget of ['build-manifest.json', '.vite/manifest.json'] as const) {
+        const mutatedEntries = parsedValid.files.map((f) => ({
+          path: f.path,
+          content:
+            f.path === bomTarget
+              ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), f.content])
+              : f.content,
+        }));
+        const bomGz = buildDeterministicTarGz(mutatedEntries);
+        const bomArchivePath = path.join(tmpRoot, `bom-${bomTarget.replace(/[/.]/g, '_')}.tar.gz`);
+        const bomShaPath = `${bomArchivePath}.sha256`;
+        fs.writeFileSync(bomArchivePath, bomGz);
+        fs.writeFileSync(
+          bomShaPath,
+          formatSha256FileLine(sha256Hex(bomGz), path.basename(bomArchivePath)),
+          'utf8',
+        );
+        const res = verifyReleaseArchive({ archivePath: bomArchivePath, sha256FilePath: bomShaPath });
+        expect(res.ok, `BOM-prefixed ${bomTarget} must fail verifyReleaseArchive`).toBe(false);
+        expect(
+          res.errors.some((e) => /not valid JSON/i.test(e)),
+          `${bomTarget} errors: ${res.errors.join('\n')}`,
+        ).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

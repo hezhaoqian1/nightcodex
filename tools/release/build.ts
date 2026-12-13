@@ -2024,6 +2024,11 @@ function resolveSafeRepoRoot(rawRepoRoot: unknown): string {
   assertSafeWindowsPathSegments(rawRepoRoot, rawRepoRoot, 'repoRoot');
   const resolved = path.resolve(rawRepoRoot);
   assertSafeWindowsPathSegments(resolved, rawRepoRoot, 'repoRoot');
+  if (pathsEqual(path.parse(resolved).root, resolved)) {
+    throw new Error(
+      `Refusing unsafe repoRoot "${resolved}": cannot use a filesystem root as repository root.`,
+    );
+  }
   return resolved;
 }
 
@@ -2042,6 +2047,11 @@ export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): 
   const homeDir = resolveOptionalHomeDir();
 
   const realRoot = resolveCanonicalThroughExistingAncestor(root, 'repoRoot');
+  if (pathsEqual(path.parse(realRoot).root, realRoot)) {
+    throw new Error(
+      `Refusing unsafe repoRoot "${root}": resolves to a filesystem root.`,
+    );
+  }
   const realTmpRoot = resolveCanonicalThroughExistingAncestor(tmpRoot, 'tmpdir');
   const realHomeDir =
     homeDir !== null ? tryResolveCanonicalThroughExistingAncestor(homeDir) : null;

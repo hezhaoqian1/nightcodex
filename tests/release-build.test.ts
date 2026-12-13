@@ -3449,4 +3449,45 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       fs.rmSync(relRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17b Retro Audit (Findings #2 & #7): rejects filesystem root as repoRoot and rejects UTF-8 BOM in .vite/manifest.json', async () => {
+    const tmp = makeTempDir('nightcodex-build-c17b-');
+    try {
+      const fsRoot = path.parse(tmp).root;
+      const targetOut = path.join(tmp, 'some-out');
+      const preAborted = new AbortController();
+      preAborted.abort();
+
+      // Finding #2: filesystem root cannot be used as repoRoot
+      expect(() => assertSafeOutDir(targetOut, fsRoot)).toThrow(/filesystem root/i);
+      expect(() => parseBuildCliArgs([], fsRoot)).toThrow(/filesystem root/i);
+      await expect(runSingleCleanBuild(fsRoot, targetOut, preAborted.signal)).rejects.toThrow(
+        /filesystem root/i,
+      );
+      await expect(
+        runReleaseBuild(
+          { outDir: targetOut, verifyReproducible: false, json: false, help: false },
+          fsRoot,
+          preAborted.signal,
+        ),
+      ).rejects.toThrow(/filesystem root/i);
+
+      // Finding #7: UTF-8 BOM on .vite/manifest.json must fail verifyBuildOutput
+      const bomFixture = path.join(tmp, 'bom-manifest-dist');
+      writeValidFixture(bomFixture);
+      const viteManifestPath = path.join(bomFixture, '.vite', 'manifest.json');
+      fs.writeFileSync(
+        viteManifestPath,
+        Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), fs.readFileSync(viteManifestPath)]),
+      );
+      const res = verifyBuildOutput(bomFixture);
+      expect(res.ok, 'BOM-prefixed .vite/manifest.json must fail verifyBuildOutput').toBe(false);
+      expect(
+        res.errors.some((e) => /not valid JSON/i.test(e)),
+        `Expected JSON parse error on BOM, got:\n${res.errors.join('\n')}`,
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

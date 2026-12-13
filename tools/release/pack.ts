@@ -275,11 +275,32 @@ function sanitizePackageSegment(raw: string, label: string): string {
   return safe;
 }
 
+function resolveSafePackRepoRoot(rawRepoRoot: unknown): string {
+  if (
+    typeof rawRepoRoot !== 'string' ||
+    rawRepoRoot.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawRepoRoot)
+  ) {
+    throw new Error(
+      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertSafeWindowsPathSegments(rawRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolved = path.resolve(rawRepoRoot);
+  assertSafeWindowsPathSegments(resolved, rawRepoRoot, 'repoRoot');
+  if (pathsEqual(path.parse(resolved).root, resolved)) {
+    throw new Error(
+      `Refusing unsafe repoRoot "${resolved}": cannot use a filesystem root as repository root.`,
+    );
+  }
+  return resolved;
+}
+
 export function parsePackCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): PackCliOptions {
-  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedRepoRoot = resolveSafePackRepoRoot(repoRoot);
   let distDir = path.join(resolvedRepoRoot, 'dist');
   let sawDistDir = false;
   let outDir: string | null = null;
@@ -1766,19 +1787,9 @@ export function packReleaseArchive(options: {
   readonly repoRoot?: string;
 }): ReleasePackReport {
   const start = performance.now();
-  const rawRepoRoot: unknown = options.repoRoot ?? REPO_ROOT;
-  if (
-    typeof rawRepoRoot !== 'string' ||
-    rawRepoRoot.trim().length === 0 ||
-    CONTROL_CHARS_RE.test(rawRepoRoot)
-  ) {
-    throw new Error(
-      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
-    );
-  }
-  assertSafeWindowsPathSegments(rawRepoRoot, rawRepoRoot, 'repoRoot');
-  const resolvedRepoRoot = path.resolve(rawRepoRoot);
-  assertSafeWindowsPathSegments(resolvedRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolvedRepoRoot = resolveSafePackRepoRoot(
+    options.repoRoot !== undefined ? options.repoRoot : REPO_ROOT,
+  );
 
   const rawDistDir: unknown = options.distDir;
   if (

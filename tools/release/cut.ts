@@ -881,11 +881,32 @@ function validatePathValue(raw: string, flag: string): string {
   return resolved;
 }
 
+function resolveSafeCutRepoRoot(rawRepoRoot: unknown): string {
+  if (
+    typeof rawRepoRoot !== 'string' ||
+    rawRepoRoot.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawRepoRoot)
+  ) {
+    throw new Error(
+      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertSafeWindowsDirSegments(rawRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolved = path.resolve(rawRepoRoot);
+  assertSafeWindowsDirSegments(resolved, rawRepoRoot, 'repoRoot');
+  if (pathsEqual(path.parse(resolved).root, resolved)) {
+    throw new Error(
+      `Refusing unsafe repoRoot "${resolved}": cannot use a filesystem root as repository root.`,
+    );
+  }
+  return resolved;
+}
+
 export function parseCutCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): CutCliOptions {
-  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedRepoRoot = resolveSafeCutRepoRoot(repoRoot);
 
   let mode: PreflightMode = 'full';
   let sawFast = false;
@@ -1444,7 +1465,7 @@ export async function runReleaseCut(
   signal?: AbortSignal,
 ): Promise<ReleaseCutReport> {
   const wallStart = performance.now();
-  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedRepoRoot = resolveSafeCutRepoRoot(repoRoot);
   const runners: ReleaseCutRunners = 'runners' in options && options.runners !== undefined ? options.runners : {};
 
   const mode: PreflightMode = options.mode ?? 'full';

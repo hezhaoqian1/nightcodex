@@ -1973,4 +1973,74 @@ describe('OXC AST & release hygiene audits', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17b Retro Audit (Findings #2, #4, #7): validates repoRoot in parseDiffCliArgs & runReleaseDiff (including filesystem root) and rejects UTF-8 BOM across all 3 loaders', () => {
+    const tmpRoot = makeTempDir('nightcodex-diff-c17b-');
+    try {
+      const fsRoot = path.parse(tmpRoot).root;
+      const hostileA = Object.create(null) as unknown as string;
+      const hostileB = { toString: null } as unknown as string;
+
+      // Finding #4 + #2: parseDiffCliArgs & runReleaseDiff repoRoot guards
+      for (const badRoot of [
+        null as unknown as string,
+        hostileA,
+        hostileB,
+        '',
+        '   ',
+        'repo\nbad',
+        'repo\x7fbad',
+      ]) {
+        expect(() => {
+          try {
+            parseDiffCliArgs(['--help'], badRoot);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/repoRoot/i);
+        expect(() => runReleaseDiff({ basePath: null }, badRoot)).toThrow(/repoRoot/i);
+      }
+
+      expect(() => parseDiffCliArgs(['--help'], fsRoot)).toThrow(/filesystem root/i);
+      expect(() => runReleaseDiff({ basePath: null }, fsRoot)).toThrow(/filesystem root/i);
+
+      if (process.platform === 'win32') {
+        for (const [badWin, expectedRe] of [
+          ['\\\\attacker\\share\\repo', /UNC|device|forbidden/i],
+          ['C:rel-repo', /drive-relative/i],
+          ['bad*repo', /illegal Windows/i],
+        ] as const) {
+          expect(() => parseDiffCliArgs(['--help'], badWin), `cli:${badWin}`).toThrow(expectedRe);
+          expect(() => runReleaseDiff({ basePath: null }, badWin), `run:${badWin}`).toThrow(expectedRe);
+        }
+      }
+
+      // Finding #7: UTF-8 BOM in build-manifest.json must fail across manifest-file, dist-dir, and tar-gz loaders
+      const validManifest = makeManifest();
+      const bomManifestBuf = Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(`${JSON.stringify(validManifest, null, 2)}\n`, 'utf8'),
+      ]);
+
+      const bomFile = path.join(tmpRoot, 'bom-manifest.json');
+      fs.writeFileSync(bomFile, bomManifestBuf);
+      expect(() => loadManifestFromReleaseInput(bomFile)).toThrow(/not valid JSON/i);
+
+      const bomDist = path.join(tmpRoot, 'bom-dist');
+      fs.mkdirSync(bomDist, { recursive: true });
+      fs.writeFileSync(path.join(bomDist, 'build-manifest.json'), bomManifestBuf);
+      expect(() => loadManifestFromReleaseInput(bomDist)).toThrow(/not valid JSON/i);
+
+      const bomTar = path.join(tmpRoot, 'bom.tar.gz');
+      fs.writeFileSync(
+        bomTar,
+        buildDeterministicTarGz([{ path: 'build-manifest.json', content: bomManifestBuf }]),
+      );
+      expect(() => loadManifestFromReleaseInput(bomTar)).toThrow(/not valid JSON/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -373,33 +373,45 @@ function findForbiddenSymlinkAncestor(
     isSameOrSubpath(root, resolvedTarget),
   );
 
-  let cursor = resolvedTarget;
-  for (;;) {
-    if (
-      !pathsEqual(cursor, resolvedTarget) &&
-      containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))
-    ) {
-      return { kind: 'ok' };
+  // Collect strictly ancestor directories bottom-up as pure strings (zero fs I/O),
+  // stopping at any containing trusted root or filesystem root, then walk strictly top-down
+  // so no descendant behind a forbidden symlink/junction ancestor is ever lstatSync'd.
+  const ancestorsToCheck: string[] = [];
+  let cursor = path.dirname(resolvedTarget);
+  while (!pathsEqual(cursor, resolvedTarget)) {
+    if (containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))) {
+      break;
     }
+    const parent = path.dirname(cursor);
+    if (pathsEqual(parent, cursor)) {
+      break;
+    }
+    ancestorsToCheck.push(cursor);
+    cursor = parent;
+  }
+  ancestorsToCheck.reverse();
 
+  for (const ancestor of ancestorsToCheck) {
     let stat: fs.Stats;
     try {
-      stat = fs.lstatSync(cursor);
+      stat = fs.lstatSync(ancestor);
     } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { kind: 'ok' };
+      }
       const msg = err instanceof Error ? err.message : String(err);
-      return { kind: 'error', ancestor: cursor, message: msg };
+      return { kind: 'error', ancestor, message: msg };
     }
 
     if (stat.isSymbolicLink()) {
-      return { kind: 'symlink', ancestor: cursor };
+      return { kind: 'symlink', ancestor };
     }
-
-    const parent = path.dirname(cursor);
-    if (parent === cursor) {
+    if (!stat.isDirectory()) {
       return { kind: 'ok' };
     }
-    cursor = parent;
   }
+  return { kind: 'ok' };
 }
 
 function validateWindowsPathSegments(
@@ -786,6 +798,20 @@ function validateRegularDirectory(
     return { ok: false, error: resolvedWinErr };
   }
 
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolved);
+  if (ancestorCheck.kind === 'symlink') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+    };
+  }
+
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(resolved);
@@ -799,20 +825,6 @@ function validateRegularDirectory(
   }
   if (!stat.isDirectory()) {
     return { ok: false, error: `${label} "${resolved}" must be a regular directory.` };
-  }
-
-  const ancestorCheck = findForbiddenSymlinkAncestor(resolved);
-  if (ancestorCheck.kind === 'symlink') {
-    return {
-      ok: false,
-      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
-    };
-  }
-  if (ancestorCheck.kind === 'error') {
-    return {
-      ok: false,
-      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
-    };
   }
 
   let canonicalDir: string;
@@ -846,7 +858,7 @@ function validateRegularNonSymlinkFile(
   | {
       readonly ok: true;
       readonly canonicalPath: string;
-      readonly stat: fs.Stats;
+      readonly size: number;
       readonly lstatDev: bigint;
       readonly lstatIno: bigint;
     }
@@ -861,23 +873,6 @@ function validateRegularNonSymlinkFile(
     return { ok: false, error: winErr };
   }
 
-  let stat: fs.Stats;
-  let bigStat: fs.BigIntStats;
-  try {
-    stat = fs.lstatSync(resolved);
-    bigStat = fs.lstatSync(resolved, { bigint: true });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${msg}` };
-  }
-
-  if (stat.isSymbolicLink() || bigStat.isSymbolicLink()) {
-    return { ok: false, error: `${label} "${resolved}" must not be a symbolic link.` };
-  }
-  if (!stat.isFile() || !bigStat.isFile()) {
-    return { ok: false, error: `${label} "${resolved}" must be a regular file.` };
-  }
-
   const ancestorCheck = findForbiddenSymlinkAncestor(resolved);
   if (ancestorCheck.kind === 'symlink') {
     return {
@@ -889,6 +884,28 @@ function validateRegularNonSymlinkFile(
     return {
       ok: false,
       error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+    };
+  }
+
+  let bigStat: fs.BigIntStats;
+  try {
+    bigStat = fs.lstatSync(resolved, { bigint: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${msg}` };
+  }
+
+  if (bigStat.isSymbolicLink()) {
+    return { ok: false, error: `${label} "${resolved}" must not be a symbolic link.` };
+  }
+  if (!bigStat.isFile()) {
+    return { ok: false, error: `${label} "${resolved}" must be a regular file.` };
+  }
+  const size = Number(bigStat.size);
+  if (!Number.isSafeInteger(size) || size < 0) {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" has unsupported byte size ${bigStat.size.toString()}.`,
     };
   }
 
@@ -910,7 +927,7 @@ function validateRegularNonSymlinkFile(
     };
   }
 
-  return { ok: true, canonicalPath, stat, lstatDev: bigStat.dev, lstatIno: bigStat.ino };
+  return { ok: true, canonicalPath, size, lstatDev: bigStat.dev, lstatIno: bigStat.ino };
 }
 
 function readReceiptJsonFile(
@@ -969,13 +986,13 @@ function readReceiptJsonFile(
     return { ok: false, resolvedPath, errors };
   }
 
-  if (fileCheck.stat.size <= 0) {
+  if (fileCheck.size <= 0) {
     errors.push(`Receipt file "${fileCheck.canonicalPath}" is empty.`);
     return { ok: false, resolvedPath: fileCheck.canonicalPath, errors };
   }
-  if (fileCheck.stat.size > maxReceiptBytes) {
+  if (fileCheck.size > maxReceiptBytes) {
     errors.push(
-      `Receipt file "${fileCheck.canonicalPath}" (${fileCheck.stat.size} B) exceeds maximum allowed size (${maxReceiptBytes} B).`,
+      `Receipt file "${fileCheck.canonicalPath}" (${fileCheck.size} B) exceeds maximum allowed size (${maxReceiptBytes} B).`,
     );
     return { ok: false, resolvedPath: fileCheck.canonicalPath, errors };
   }
@@ -2322,7 +2339,7 @@ function verifyScreenshotsSection(params: {
           filename: entry.filename,
           resolvedPath: inPlaceFileCheck.canonicalPath,
           expectedBytes: entry.bytes,
-          actualBytes: inPlaceFileCheck.stat.size,
+          actualBytes: inPlaceFileCheck.size,
           width: 0,
           height: 0,
           ok: false,
@@ -2369,7 +2386,7 @@ function verifyScreenshotsSection(params: {
     }
 
     const headerBuf = Buffer.alloc(PNG_HEADER_BYTES);
-    let actualBytes = fileCheck.stat.size;
+    let actualBytes = fileCheck.size;
     let bytesRead = 0;
     let fd: number | null = null;
     let ioError: string | null = null;

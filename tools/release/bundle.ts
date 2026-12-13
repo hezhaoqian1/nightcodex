@@ -367,14 +367,16 @@ function safeRealpath(inputPath: string): string {
   }
 }
 
-function getTrustedAncestorRoots(extraRoot?: string): readonly string[] {
-  const rawRoots: string[] =
+let cachedBaseTrustedAncestorRoots: readonly string[] | null = null;
+
+function getBaseTrustedAncestorRoots(): readonly string[] {
+  if (cachedBaseTrustedAncestorRoots !== null) {
+    return cachedBaseTrustedAncestorRoots;
+  }
+  const rawRoots: readonly string[] =
     process.platform === 'darwin'
       ? [os.tmpdir(), REPO_ROOT, '/tmp', '/var/tmp']
       : [os.tmpdir(), REPO_ROOT];
-  if (extraRoot !== undefined) {
-    rawRoots.push(extraRoot);
-  }
   const out: string[] = [];
   for (const r of rawRoots) {
     const resolved = path.resolve(r);
@@ -386,69 +388,84 @@ function getTrustedAncestorRoots(extraRoot?: string): readonly string[] {
       out.push(real);
     }
   }
+  cachedBaseTrustedAncestorRoots = out;
+  return out;
+}
+
+function getTrustedAncestorRoots(
+  extraRoot?: string,
+  extraRootIsCanonical: boolean = false,
+): readonly string[] {
+  const baseRoots = getBaseTrustedAncestorRoots();
+  if (extraRoot === undefined) {
+    return baseRoots;
+  }
+  const out: string[] = [...baseRoots];
+  const resolved = extraRootIsCanonical ? extraRoot : path.resolve(extraRoot);
+  if (!out.some((existing) => pathsEqual(existing, resolved))) {
+    out.push(resolved);
+  }
+  if (!extraRootIsCanonical) {
+    const real = safeRealpath(resolved);
+    if (!out.some((existing) => pathsEqual(existing, real))) {
+      out.push(real);
+    }
+  }
   return out;
 }
 
 function findForbiddenSymlinkAncestor(
   targetPath: string,
   extraTrustedRoot?: string,
-  allowTargetIfTrustedRoot: boolean = false,
+  extraTrustedRootIsCanonical: boolean = false,
 ):
   | { readonly kind: 'ok' }
   | { readonly kind: 'symlink'; readonly ancestor: string }
   | { readonly kind: 'error'; readonly ancestor: string; readonly message: string } {
   const resolvedTarget = path.resolve(targetPath);
-  const trustedRoots = getTrustedAncestorRoots(extraTrustedRoot);
+  const trustedRoots = getTrustedAncestorRoots(extraTrustedRoot, extraTrustedRootIsCanonical);
   const containingTrustedRoots = trustedRoots.filter((root) =>
     isSameOrSubpath(root, resolvedTarget),
   );
 
-  let cursor = resolvedTarget;
-  for (;;) {
-    if (
-      (allowTargetIfTrustedRoot || !pathsEqual(cursor, resolvedTarget)) &&
-      containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))
-    ) {
-      return { kind: 'ok' };
+  // Collect strictly ancestor directories bottom-up as pure strings (zero fs I/O),
+  // stopping at any containing trusted root or filesystem root, then walk strictly top-down
+  // so no descendant behind a forbidden symlink/junction ancestor is ever lstatSync'd.
+  const ancestorsToCheck: string[] = [];
+  let cursor = path.dirname(resolvedTarget);
+  while (!pathsEqual(cursor, resolvedTarget)) {
+    if (containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))) {
+      break;
     }
+    const parent = path.dirname(cursor);
+    if (pathsEqual(parent, cursor)) {
+      break;
+    }
+    ancestorsToCheck.push(cursor);
+    cursor = parent;
+  }
+  ancestorsToCheck.reverse();
 
+  for (const ancestor of ancestorsToCheck) {
     let stat: fs.Stats;
     try {
-      stat = fs.lstatSync(cursor);
+      stat = fs.lstatSync(ancestor);
     } catch (err: unknown) {
-      return { kind: 'error', ancestor: cursor, message: formatUnknownError(err) };
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { kind: 'ok' };
+      }
+      return { kind: 'error', ancestor, message: formatUnknownError(err) };
     }
 
     if (stat.isSymbolicLink()) {
-      return { kind: 'symlink', ancestor: cursor };
+      return { kind: 'symlink', ancestor };
     }
-
-    const parent = path.dirname(cursor);
-    if (parent === cursor) {
+    if (!stat.isDirectory()) {
       return { kind: 'ok' };
     }
-    cursor = parent;
   }
-}
-
-function findClosestExistingAncestor(inputPath: string): string {
-  let cursor = path.resolve(inputPath);
-  for (;;) {
-    try {
-      fs.lstatSync(cursor);
-      return cursor;
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT') {
-        throw err;
-      }
-      const parent = path.dirname(cursor);
-      if (pathsEqual(parent, cursor)) {
-        return cursor;
-      }
-      cursor = parent;
-    }
-  }
+  return { kind: 'ok' };
 }
 
 function validateWindowsPathSegments(
@@ -588,20 +605,6 @@ function validateRegularDirectory(
     return { ok: false, error: resolvedWinErr };
   }
 
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(resolved);
-  } catch (err: unknown) {
-    return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${formatUnknownError(err)}` };
-  }
-
-  if (stat.isSymbolicLink()) {
-    return { ok: false, error: `${label} "${resolved}" must not be a symbolic link or junction.` };
-  }
-  if (!stat.isDirectory()) {
-    return { ok: false, error: `${label} "${resolved}" must be a regular directory.` };
-  }
-
   const ancestorCheck = findForbiddenSymlinkAncestor(resolved, extraTrustedRoot);
   if (ancestorCheck.kind === 'symlink') {
     return {
@@ -614,6 +617,20 @@ function validateRegularDirectory(
       ok: false,
       error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
     };
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err: unknown) {
+    return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${formatUnknownError(err)}` };
+  }
+
+  if (stat.isSymbolicLink()) {
+    return { ok: false, error: `${label} "${resolved}" must not be a symbolic link or junction.` };
+  }
+  if (!stat.isDirectory()) {
+    return { ok: false, error: `${label} "${resolved}" must be a regular directory.` };
   }
 
   let canonicalDir: string;
@@ -641,9 +658,17 @@ function readRegularFileSafe(params: {
   readonly minBytes: number;
   readonly maxBytes: number;
   readonly extraTrustedRoot?: string;
+  readonly extraTrustedRootIsCanonical?: boolean;
 }): SafeReadFileResult {
-  const { filePath, label, expectedParentCanonicalDir, minBytes, maxBytes, extraTrustedRoot } =
-    params;
+  const {
+    filePath,
+    label,
+    expectedParentCanonicalDir,
+    minBytes,
+    maxBytes,
+    extraTrustedRoot,
+    extraTrustedRootIsCanonical,
+  } = params;
 
   const rawWinErr = validateWindowsPathSegments(filePath, filePath, label);
   if (rawWinErr !== null) {
@@ -653,6 +678,24 @@ function readRegularFileSafe(params: {
   const resolvedWinErr = validateWindowsPathSegments(resolved, filePath, label);
   if (resolvedWinErr !== null) {
     return { ok: false, error: resolvedWinErr };
+  }
+
+  const ancestorCheck = findForbiddenSymlinkAncestor(
+    resolved,
+    extraTrustedRoot,
+    extraTrustedRootIsCanonical === true,
+  );
+  if (ancestorCheck.kind === 'symlink') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+    };
   }
 
   let bigStat: fs.BigIntStats;
@@ -667,20 +710,6 @@ function readRegularFileSafe(params: {
   }
   if (!bigStat.isFile()) {
     return { ok: false, error: `${label} "${resolved}" must be a regular file.` };
-  }
-
-  const ancestorCheck = findForbiddenSymlinkAncestor(resolved, extraTrustedRoot);
-  if (ancestorCheck.kind === 'symlink') {
-    return {
-      ok: false,
-      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
-    };
-  }
-  if (ancestorCheck.kind === 'error') {
-    return {
-      ok: false,
-      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
-    };
   }
 
   let canonicalPath: string;
@@ -801,6 +830,7 @@ function hashRegularFileSafe(params: {
   readonly minBytes: number;
   readonly maxBytes: number;
   readonly extraTrustedRoot?: string;
+  readonly extraTrustedRootIsCanonical?: boolean;
 }):
   | {
       readonly ok: true;
@@ -809,8 +839,15 @@ function hashRegularFileSafe(params: {
       readonly sha256: string;
     }
   | { readonly ok: false; readonly error: string } {
-  const { filePath, label, expectedParentCanonicalDir, minBytes, maxBytes, extraTrustedRoot } =
-    params;
+  const {
+    filePath,
+    label,
+    expectedParentCanonicalDir,
+    minBytes,
+    maxBytes,
+    extraTrustedRoot,
+    extraTrustedRootIsCanonical,
+  } = params;
 
   if (!isCleanNonEmptyString(filePath)) {
     return { ok: false, error: `${label} path must be a non-empty valid file path.` };
@@ -825,6 +862,24 @@ function hashRegularFileSafe(params: {
     return { ok: false, error: resolvedWinErr };
   }
 
+  const ancestorCheck = findForbiddenSymlinkAncestor(
+    resolved,
+    extraTrustedRoot,
+    extraTrustedRootIsCanonical === true,
+  );
+  if (ancestorCheck.kind === 'symlink') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+    };
+  }
+
   let bigStat: fs.BigIntStats;
   try {
     bigStat = fs.lstatSync(resolved, { bigint: true });
@@ -837,20 +892,6 @@ function hashRegularFileSafe(params: {
   }
   if (!bigStat.isFile()) {
     return { ok: false, error: `${label} "${resolved}" must be a regular file.` };
-  }
-
-  const ancestorCheck = findForbiddenSymlinkAncestor(resolved, extraTrustedRoot);
-  if (ancestorCheck.kind === 'symlink') {
-    return {
-      ok: false,
-      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
-    };
-  }
-  if (ancestorCheck.kind === 'error') {
-    return {
-      ok: false,
-      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
-    };
   }
 
   let canonicalPath: string;
@@ -1458,6 +1499,8 @@ function verifySha256SumsManifestWithDigest(
     expectedParentCanonicalDir: canonicalBundleDir,
     minBytes: 1,
     maxBytes: maxManifestBytes,
+    extraTrustedRoot: canonicalBundleDir,
+    extraTrustedRootIsCanonical: true,
   });
   if (!manifestRead.ok) {
     return failEarly(canonicalBundleDir, manifestPath, [manifestRead.error]);
@@ -1699,6 +1742,8 @@ function verifySha256SumsManifestWithDigest(
       expectedParentCanonicalDir: canonicalBundleDir,
       minBytes: 0,
       maxBytes: maxFileBytes,
+      extraTrustedRoot: canonicalBundleDir,
+      extraTrustedRootIsCanonical: true,
     });
     if (!fileHash.ok) {
       pushVerifyDiag(fileHash.error);
@@ -2110,6 +2155,8 @@ export function verifyReleaseBundle(
           expectedParentCanonicalDir: canonicalBundleDir,
           minBytes: 1,
           maxBytes: maxReceiptBytes,
+          extraTrustedRoot: canonicalBundleDir,
+          extraTrustedRootIsCanonical: true,
         });
         if (!postReceiptHash.ok) {
           pushError(postReceiptHash.error);
@@ -2447,6 +2494,11 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   assertValidWindowsPath(rawRepoRoot, rawRepoRoot, 'repoRoot');
   const resolvedRepoRoot = path.resolve(rawRepoRoot);
   assertValidWindowsPath(resolvedRepoRoot, rawRepoRoot, 'repoRoot');
+  if (pathsEqual(path.parse(resolvedRepoRoot).root, resolvedRepoRoot)) {
+    throw new Error(
+      `Refusing unsafe repoRoot "${resolvedRepoRoot}": cannot use a filesystem root as repository root.`,
+    );
+  }
 
   // Step 1: Validate CLI/API paths & --out-dir upfront BEFORE touching filesystem.
   if (!isCleanNonEmptyString(options.receiptPath)) {
@@ -2480,16 +2532,8 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
 
   const resolvedOutDir = path.resolve(resolvedRepoRoot, options.outDir);
   assertValidWindowsPath(resolvedOutDir, options.outDir, '--out-dir');
-  const canonicalOutDir = assertSafeOutDir(resolvedOutDir, resolvedRepoRoot);
-
-  // Ensure neither --out-dir nor its existing ancestors traverse a forbidden symlink/junction.
-  const existingOutAncestor = findClosestExistingAncestor(resolvedOutDir);
-  const outExistsAtTarget = pathsEqual(existingOutAncestor, resolvedOutDir);
-  const outAncestorCheck = findForbiddenSymlinkAncestor(
-    existingOutAncestor,
-    resolvedRepoRoot,
-    !outExistsAtTarget,
-  );
+  // Ensure existing ancestors of --out-dir do not traverse a forbidden symlink/junction BEFORE assertSafeOutDir.
+  const outAncestorCheck = findForbiddenSymlinkAncestor(resolvedOutDir, resolvedRepoRoot);
   if (outAncestorCheck.kind === 'symlink') {
     throw new Error(
       `Refusing --out-dir "${resolvedOutDir}": traverses forbidden symbolic link/junction ancestor "${outAncestorCheck.ancestor}".`,
@@ -2500,6 +2544,7 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
       `Refusing --out-dir "${resolvedOutDir}": failed ancestor inspection at "${outAncestorCheck.ancestor}": ${outAncestorCheck.message}`,
     );
   }
+  const canonicalOutDir = assertSafeOutDir(resolvedOutDir, resolvedRepoRoot);
 
   const outCandidates = [resolvedOutDir, canonicalOutDir];
   const resolvedReceiptInput = path.resolve(resolvedRepoRoot, options.receiptPath);
@@ -2902,7 +2947,7 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
         `Refusing --out-dir "${canonicalOutDir}": parent directory "${outParent}" resolved to unexpected canonical path "${verifiedOutParentReal}".`,
       );
     }
-    const postMkdirAncestorCheck = findForbiddenSymlinkAncestor(outParent, resolvedRepoRoot, true);
+    const postMkdirAncestorCheck = findForbiddenSymlinkAncestor(canonicalOutDir, resolvedRepoRoot);
     if (postMkdirAncestorCheck.kind === 'symlink') {
       throw new Error(
         `Refusing --out-dir "${canonicalOutDir}": parent directory traverses forbidden symbolic link/junction "${postMkdirAncestorCheck.ancestor}".`,
