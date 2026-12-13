@@ -4174,6 +4174,17 @@ export class BattleVfxDirector {
         );
         break;
       case 'miss':
+        if (!isMultiHitFollowUpTrigger) {
+          this.resetMultiHitShieldCastForPair(
+            safeSourceId,
+            sourcePos.x,
+            sourcePos.y,
+            safeTargetId,
+            targetPos.x,
+            targetPos.y,
+            isMultiHitCast,
+          );
+        }
         this.triggerMiss(event, targetPos, dir, rng, safeDelay);
         break;
       case 'shield_break':
@@ -11798,6 +11809,7 @@ export class BattleVfxDirector {
     const rs = !rm && this.isReducedStimulus();
     const calm = rm || rs;
     const e = calm ? 0.45 : easeOutCubic(t);
+    const geomT = calm ? 0.45 : t;
     const isCrit = effect.isCrit === true;
     const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
@@ -11861,13 +11873,13 @@ export class BattleVfxDirector {
 
             ctx.lineCap = 'round';
             ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (rm ? 0.45 : 0.88 * untypedAlphaScale));
-            ctx.lineWidth = Math.max(1.2, (effect.isHeavy ? 8.5 : 5.8) * (1 - t * 0.42));
+            ctx.lineWidth = Math.max(1.2, (effect.isHeavy ? 8.5 : 5.8) * (1 - geomT * 0.42));
             ctx.beginPath();
             ctx.arc(0, 0, radius, -sweep * 0.5, sweep * 0.5);
             ctx.stroke();
 
             ctx.strokeStyle = withAlpha(effect.color, alpha * (rm ? 0.5 : untypedAlphaScale));
-            ctx.lineWidth = Math.max(0.9, (effect.isHeavy ? 4.4 : 2.9) * (1 - t * 0.42));
+            ctx.lineWidth = Math.max(0.9, (effect.isHeavy ? 4.4 : 2.9) * (1 - geomT * 0.42));
             ctx.beginPath();
             ctx.arc(0, 0, radius, -sweep * 0.46, sweep * 0.46);
             ctx.stroke();
@@ -11993,6 +12005,7 @@ export class BattleVfxDirector {
             const arcEase = rs ? 0.45 : e;
             const arcR = (16 + 14 * arcEase) * s;
             const halfSweep = 0.31;
+            const calmContactWidth = 1.8 * (1 - (25 / 280) * 0.45);
             const drawContactNotch =
               !calm &&
               t < 0.55 &&
@@ -12030,7 +12043,7 @@ export class BattleVfxDirector {
                 tracePlainHitContactNotch(ctx, dirAngle, e, s, backRow);
               }
               ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
-              ctx.lineWidth = Math.max(1.1, (rs ? 1.8 : 2.0) * (1 - t * 0.45));
+              ctx.lineWidth = rs ? calmContactWidth : Math.max(1.1, 2.0 * (1 - t * 0.45));
               ctx.stroke();
             } else {
               ctx.lineCap = 'round';
@@ -12050,7 +12063,7 @@ export class BattleVfxDirector {
                 tracePlainHitContactNotch(ctx, dirAngle, e, s, backRow);
               }
               ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
-              ctx.lineWidth = Math.max(1.1, (rs ? 1.8 : 2.1) * (1 - t * 0.45));
+              ctx.lineWidth = rs ? calmContactWidth : Math.max(1.1, 2.1 * (1 - t * 0.45));
               ctx.stroke();
             }
           }
@@ -13569,6 +13582,7 @@ export class BattleVfxDirector {
 
     const alpha = rawAlpha * (rs ? 0.58 : 1);
     const suppressFlare = effect.suppressCoreFlare === true;
+    const geomT = rs ? 0.45 : t;
 
     // 1. Concentric plinth seal ellipses (static calm radii under reducedStimulus)
     const outerRx = 28 + 56 * e;
@@ -13578,13 +13592,13 @@ export class BattleVfxDirector {
     ctx.beginPath();
     traceEllipseSafe(ctx, 0, 0, outerRx, outerRx * 0.34);
     ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.9);
-    ctx.lineWidth = Math.max(1.1, 2.6 * (1 - t * 0.4));
+    ctx.lineWidth = Math.max(1.1, 2.6 * (1 - geomT * 0.4));
     ctx.stroke();
 
     ctx.beginPath();
     traceEllipseSafe(ctx, 0, 0, midRx, midRx * 0.34);
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.84);
-    ctx.lineWidth = Math.max(1, 1.9 * (1 - t * 0.35));
+    ctx.lineWidth = Math.max(1, 1.9 * (1 - geomT * 0.35));
     ctx.stroke();
 
     ctx.beginPath();
@@ -13622,14 +13636,14 @@ export class BattleVfxDirector {
       ctx.moveTo(innerX, 0);
       ctx.lineTo(innerX, -colH);
       ctx.strokeStyle = withAlpha(PALETTE.amberBright, innerColAlpha);
-      ctx.lineWidth = Math.max(1.2, 2.5 * (1 - t * 0.35));
+      ctx.lineWidth = Math.max(1.2, 2.5 * (1 - geomT * 0.35));
       ctx.stroke();
 
       ctx.beginPath();
       ctx.moveTo(outerX, 0);
       ctx.lineTo(outerX, -colH * 0.82);
       ctx.strokeStyle = withAlpha(PALETTE.jadeBright, outerColAlpha);
-      ctx.lineWidth = Math.max(1, 1.6 * (1 - t * 0.35));
+      ctx.lineWidth = Math.max(1, 1.6 * (1 - geomT * 0.35));
       ctx.stroke();
     }
 
@@ -13704,6 +13718,16 @@ export class BattleVfxDirector {
   }
 
   private drawMissGhost(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0
+    ) {
+      return;
+    }
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
@@ -13732,7 +13756,10 @@ export class BattleVfxDirector {
 
       // Subtle directional evade motion lines aligned with evade vector
       const slide = calm ? 10 : 10 + 10 * t;
-      const evadeAngle = Math.atan2(effect.auxY, effect.auxX);
+      const evadeAngle =
+        Number.isFinite(effect.auxX) && Number.isFinite(effect.auxY)
+          ? Math.atan2(effect.auxY, effect.auxX)
+          : 0;
       ctx.rotate(evadeAngle);
       ctx.strokeStyle = withAlpha(PALETTE.textMuted, ghostAlpha * 1.1);
       ctx.lineWidth = 1.25;
@@ -13792,8 +13819,8 @@ export class BattleVfxDirector {
     const e = rm || rs ? 0.48 : 0.22 + 0.78 * easeOutCubic(t);
     const hexR = Math.min(maxHexR, (30 + 22 * e) * s);
     const arcR = Math.min(maxArcR, (34 + 18 * e) * s);
-    const widthDecay = rs ? 0.82 : 1 - t * 0.45;
-    const innerWidthDecay = rs ? 0.82 : 1 - t * 0.4;
+    const widthDecay = rm || rs ? 0.82 : 1 - t * 0.45;
+    const innerWidthDecay = rm || rs ? 0.82 : 1 - t * 0.4;
 
     const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
@@ -13987,8 +14014,8 @@ export class BattleVfxDirector {
       : (rm || rs ? 5 : 4 + 14 * e) * s;
     const lanceHalf = Math.min(isAllyBackLower ? 44 : backRow ? 54 : 78, (44 + 24 * e) * s);
     const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
-    const widthDecay = rs ? 0.82 : 1 - t * 0.45;
-    const hexWidthDecay = rs ? 0.82 : 1 - t * 0.4;
+    const widthDecay = rm || rs ? 0.82 : 1 - t * 0.45;
+    const hexWidthDecay = rm || rs ? 0.82 : 1 - t * 0.4;
 
     ctx.save();
     try {
@@ -14052,6 +14079,18 @@ export class BattleVfxDirector {
   }
 
   private drawFrostRing(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = this.isReducedStimulus();
@@ -14063,11 +14102,14 @@ export class BattleVfxDirector {
     if (alpha <= 0.01) return;
 
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-    const maxOuterR = backRow ? 44 : 68;
-    const maxDomeR = backRow ? 34 : 52;
-    const maxInnerR = backRow ? 36 : 56;
+    const isAllyBackLower = backRow && effect.x < 340 && effect.y > 270;
+    const maxOuterR = isAllyBackLower ? 26 : backRow ? 44 : 68;
+    const maxDomeR = isAllyBackLower ? 20 : backRow ? 34 : 52;
+    const maxInnerR = isAllyBackLower ? 21 : backRow ? 36 : 56;
     const s = effect.scale;
     const e = calm ? 0.45 : easeOutCubic(t);
+    const geomT = calm ? 0.45 : t;
+    const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
     const outerR = Math.min(maxOuterR, (40 + 42 * e) * s);
     const domeR = Math.min(maxDomeR, (28 + 32 * e) * s);
     const innerR = Math.min(maxInnerR, (24 + 34 * e) * s);
@@ -14075,7 +14117,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.rotate(calm ? effect.angle : effect.angle + t * 0.35);
+      ctx.rotate(calm ? safeAngle : safeAngle + t * 0.35);
 
       // 1. Radial shatter dome wash (stroke-only in reducedMotion) + expanding outer frost shockwave ring
       ctx.beginPath();
@@ -14085,13 +14127,13 @@ export class BattleVfxDirector {
         ctx.fill();
       }
       ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.86);
-      ctx.lineWidth = Math.max(1.1, (rm ? 1.8 : 2.6) * (1 - t * 0.55));
+      ctx.lineWidth = Math.max(1.1, (rm ? 1.8 : 2.6) * (1 - geomT * 0.55));
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(0, 0, outerR, 0, Math.PI * 2);
       ctx.strokeStyle = withAlpha(effect.color, alpha * 0.96);
-      ctx.lineWidth = Math.max(1.2, (rm ? 2.2 : 4.2) * (1 - t * 0.6));
+      ctx.lineWidth = Math.max(1.2, (rm ? 2.2 : 4.2) * (1 - geomT * 0.6));
       ctx.stroke();
 
       // 2. Six jagged fracture lightning bolts radiating from center (skipped in reducedMotion: calm ring only)
@@ -14125,7 +14167,7 @@ export class BattleVfxDirector {
           ctx.lineTo(x2, y2);
           ctx.lineTo(x3, y3);
           ctx.strokeStyle = withAlpha(effect.color, alpha * 0.92);
-          ctx.lineWidth = Math.max(1.2, 3.2 * (1 - t * 0.5));
+          ctx.lineWidth = Math.max(1.2, 3.2 * (1 - geomT * 0.5));
           ctx.stroke();
 
           // Inner bright warm-ivory crack core (attenuated under reducedStimulus or governor-suppressed flare)
@@ -14137,7 +14179,7 @@ export class BattleVfxDirector {
             ctx.lineTo(x2, y2);
             ctx.lineTo(x3, y3);
             ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, boltIvoryAlpha);
-            ctx.lineWidth = Math.max(0.9, 1.5 * (1 - t * 0.5));
+            ctx.lineWidth = Math.max(0.9, 1.5 * (1 - geomT * 0.5));
             ctx.stroke();
           }
         }
@@ -14154,7 +14196,7 @@ export class BattleVfxDirector {
 
         if (!rm) {
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84);
-          ctx.lineWidth = Math.max(1.6, 4.4 * (1 - t * 0.45));
+          ctx.lineWidth = Math.max(1.6, 4.4 * (1 - geomT * 0.45));
           ctx.beginPath();
           ctx.moveTo(ox + Math.cos(a0) * innerR, oy + Math.sin(a0) * innerR);
           ctx.lineTo(ox + Math.cos(a1) * innerR, oy + Math.sin(a1) * innerR);
@@ -14170,7 +14212,7 @@ export class BattleVfxDirector {
               ? withAlpha(WARM_IVORY_GLOW, segIvory)
               : withAlpha(effect.color, alpha * 0.72);
         }
-        ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.4) * (1 - t * 0.45));
+        ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.4) * (1 - geomT * 0.45));
         ctx.beginPath();
         ctx.moveTo(ox + Math.cos(a0) * innerR, oy + Math.sin(a0) * innerR);
         ctx.lineTo(ox + Math.cos(a1) * innerR, oy + Math.sin(a1) * innerR);
@@ -14337,8 +14379,9 @@ export class BattleVfxDirector {
       ctx.lineCap = 'round';
 
       // Fractured twin C-crescent acid arcs echoing corrode clan silhouette
+      const geomT = calm ? 0.45 : t;
       ctx.strokeStyle = effect.color;
-      ctx.lineWidth = Math.max(1, outerArcWidth * (1 - t * 0.4));
+      ctx.lineWidth = Math.max(1, outerArcWidth * (1 - geomT * 0.4));
       ctx.beginPath();
       ctx.arc(0, 0, r, baseAngle + 0.35, baseAngle + Math.PI * 1.15);
       ctx.stroke();
@@ -15292,7 +15335,10 @@ export class BattleVfxDirector {
           ctx.lineWidth = 1.1;
           ctx.stroke();
         } else {
-          ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha);
+          ctx.fillStyle = withAlpha(
+            !calm && suppressFlare ? PALETTE.amberPrimary : PALETTE.amberBright,
+            alpha * (!calm && suppressFlare ? 0.72 : 1),
+          );
           ctx.fill();
         }
       }
@@ -15486,7 +15532,10 @@ export class BattleVfxDirector {
           ctx.lineWidth = 1.1;
           ctx.stroke();
         } else {
-          ctx.fillStyle = withAlpha(PALETTE.textPrimary, alpha);
+          ctx.fillStyle = withAlpha(
+            !calm && suppressFlare ? PALETTE.amberPrimary : PALETTE.textPrimary,
+            alpha * (!calm && suppressFlare ? 0.72 : 1),
+          );
           ctx.fill();
         }
       }
@@ -15633,16 +15682,17 @@ export class BattleVfxDirector {
         }
       }
 
+      const geomT = calm ? 0.45 : t;
       ctx.beginPath();
       ctx.arc(0, 0, outerRingR, 0, Math.PI * 2);
       ctx.strokeStyle = withAlpha(effect.color, (suppressWingFlare ? 0.88 : 0.96) * (1 - t * 0.52));
-      ctx.lineWidth = Math.max(1.2, (suppressWingFlare ? 3.0 : 3.2) * (1 - t * 0.45));
+      ctx.lineWidth = Math.max(1.2, (suppressWingFlare ? 3.0 : 3.2) * (1 - geomT * 0.45));
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(0, 0, jadeRingR, 0, Math.PI * 2);
       ctx.strokeStyle = withAlpha(PALETTE.jadeBright, (suppressWingFlare ? 0.86 : 0.94) * (1 - t * 0.48));
-      ctx.lineWidth = Math.max(1, (suppressWingFlare ? 2.2 : 2.5) * (1 - t * 0.42));
+      ctx.lineWidth = Math.max(1, (suppressWingFlare ? 2.2 : 2.5) * (1 - geomT * 0.42));
       ctx.stroke();
 
       ctx.save();
@@ -15904,6 +15954,16 @@ export class BattleVfxDirector {
   }
 
   private drawBindFailRage(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0
+    ) {
+      return;
+    }
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
@@ -15913,6 +15973,7 @@ export class BattleVfxDirector {
     const alpha = (1 - easeInOutQuad(t)) * alphaScale;
     if (alpha <= 0.01) return;
 
+    const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
@@ -15922,7 +15983,7 @@ export class BattleVfxDirector {
       const baseR = backRow ? 26 : 42;
       const toothOut = backRow ? 4 : 6;
       for (let i = 0; i < 3; i++) {
-        const centerAngle = effect.angle + (i * Math.PI * 2) / 3;
+        const centerAngle = safeAngle + (i * Math.PI * 2) / 3;
         const flyDist = backRow ? (calm ? 5 : 14 * e) : calm ? 8 : 20 * e;
         const spin = calm ? 0 : (i % 2 === 0 ? 1 : -1) * 0.45 * e;
         const ox = Math.cos(centerAngle) * flyDist;
@@ -15997,6 +16058,18 @@ export class BattleVfxDirector {
     width: number,
     height: number,
   ): void {
+    if (
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(width) ||
+      width <= 0 ||
+      !Number.isFinite(height) ||
+      height <= 0
+    ) {
+      return;
+    }
     const age = effect.ageMs;
     const total = effect.durationMs;
 
@@ -16140,8 +16213,9 @@ export class BattleVfxDirector {
       if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
         ctx.save();
         try {
+          const safeSeedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
           ctx.translate(cx, bandCenterY);
-          ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
+          ctx.rotate(calm ? safeSeedPhase : safeSeedPhase + (age / 1000) * 0.25);
           ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
           ctx.lineWidth = 1.2;
           ctx.beginPath();
