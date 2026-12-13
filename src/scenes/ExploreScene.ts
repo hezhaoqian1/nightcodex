@@ -1482,6 +1482,35 @@ const KEY_TO_DIR: Readonly<Record<string, Direction>> = {
 
 const SAVE_WRITE_FAILED_NOTICE_TEXT = '▲ 本地存储不可用 · 进度仅暂存内存';
 
+function shouldClearSaveNoticeAfterStep(
+  saveWriteFailed: boolean,
+  saveNotice: SaveNoticeView | null | undefined,
+  prevState: RunState,
+  nextState: RunState,
+): boolean {
+  if (saveWriteFailed || saveNotice == null) {
+    return false;
+  }
+  if (saveNotice.text === SAVE_WRITE_FAILED_NOTICE_TEXT) {
+    return true;
+  }
+  if (saveNotice.tone !== 'saved') {
+    return false;
+  }
+  const nextDispatchEvents = Array.isArray(nextState.lastEvents) ? nextState.lastEvents : null;
+  const isNoOpStep =
+    nextState === prevState ||
+    nextState.tick <= prevState.tick ||
+    (nextState.phase === prevState.phase &&
+      nextState.floor === prevState.floor &&
+      nextDispatchEvents !== null &&
+      nextDispatchEvents.length > 0 &&
+      nextDispatchEvents.every(
+        (ev) => ev != null && (ev.type === 'move_blocked' || ev.type === 'action_ignored'),
+      ));
+  return !isNoOpStep;
+}
+
 
 function resolvePreviewScenario(): PreviewScenario | null {
   if (typeof window === 'undefined') {
@@ -9322,8 +9351,11 @@ export class ExploreScene extends Phaser.Scene {
         this.metaSaveFailed = false;
         if (this.runSaveFailed !== true) {
           this.saveWriteFailed = false;
-          if (wasFailed) {
+          const clearedWriteWarn = this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT;
+          if (clearedWriteWarn) {
             this.saveNotice = null;
+          }
+          if (wasFailed || clearedWriteWarn) {
             if (typeof this.refreshViewModel === 'function') {
               this.refreshViewModel();
             }
@@ -9380,8 +9412,11 @@ export class ExploreScene extends Phaser.Scene {
           this.runSaveFailed = false;
           if (this.metaSaveFailed !== true) {
             this.saveWriteFailed = false;
-            if (wasFailed) {
+            const clearedWriteWarn = this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT;
+            if (clearedWriteWarn) {
               this.saveNotice = null;
+            }
+            if (wasFailed || clearedWriteWarn) {
               this.refreshViewModel();
             }
           }
@@ -9397,8 +9432,11 @@ export class ExploreScene extends Phaser.Scene {
         this.runSaveFailed = false;
         if (this.metaSaveFailed !== true) {
           this.saveWriteFailed = false;
-          if (wasFailed) {
+          const clearedWriteWarn = this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT;
+          if (clearedWriteWarn) {
             this.saveNotice = null;
+          }
+          if (wasFailed || clearedWriteWarn) {
             this.refreshViewModel();
           }
         }
@@ -9434,6 +9472,9 @@ export class ExploreScene extends Phaser.Scene {
           this.metaSaveFailed = false;
           if (!this.runSaveDirty && this.runSaveFailed !== true) {
             this.saveWriteFailed = false;
+            if (this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT) {
+              this.saveNotice = null;
+            }
           }
         } else {
           this.metaSaveDirty = true;
@@ -9489,6 +9530,9 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     this.saveWriteFailed = anyFailed;
+    if (!anyFailed && this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT) {
+      this.saveNotice = null;
+    }
   }
 
   private tryClearRunSave(): boolean {
@@ -10054,6 +10098,9 @@ export class ExploreScene extends Phaser.Scene {
         this.metaSaveFailed = false;
         if (!this.runSaveDirty && this.runSaveFailed !== true) {
           this.saveWriteFailed = false;
+          if (this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT) {
+            this.saveNotice = null;
+          }
         }
       } else {
         this.metaSaveDirty = true;
@@ -10417,7 +10464,14 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProtected = false;
       this.persistMeta = true;
       this.hasSavedProgress = true;
-      this.saveWriteFailed = false;
+      this.metaSaveDirty = false;
+      this.metaSaveFailed = false;
+      if (this.runSaveFailed !== true) {
+        this.saveWriteFailed = false;
+        if (this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT) {
+          this.saveNotice = null;
+        }
+      }
       this.lastRunPrevCodexCount = null;
       this.lastRunRelicsCollected = null;
       if (wasMetaProtected && !this.runProtected) {
@@ -11034,7 +11088,6 @@ export class ExploreScene extends Phaser.Scene {
         this.runSaveFailed = false;
         if (!this.metaSaveDirty && this.metaSaveFailed !== true) {
           this.saveWriteFailed = false;
-          this.saveNotice = null;
         }
       } else {
         this.runSaveDirty = true;
@@ -11044,6 +11097,22 @@ export class ExploreScene extends Phaser.Scene {
           tone: 'warn',
           text: SAVE_WRITE_FAILED_NOTICE_TEXT,
         };
+      }
+    }
+    if (!this.saveWriteFailed) {
+      if (this.metaProtected || this.runProtected) {
+        this.saveNotice = resolveBootSaveNotice(
+          'none',
+          this.metaProtected,
+          this.runProtected,
+          freshRun,
+          this.persistRun,
+        );
+      } else if (
+        this.saveNotice?.tone === 'saved' ||
+        this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT
+      ) {
+        this.saveNotice = null;
       }
     }
 
@@ -12082,6 +12151,17 @@ export class ExploreScene extends Phaser.Scene {
       this.clearDeferredBattleTurnAction(false);
       this.hud?.clearSkillInspect?.();
       this.dismissActiveBattleEntranceOnAction();
+      if (
+        !this.isPreview &&
+        this.battleOutroRemainingSec > 0 &&
+        this.runState?.phase === 'explore' &&
+        !this.isAnyModalOrPendingChoiceOpen()
+      ) {
+        this.clearPendingBossCeremonies({ flushVictoryCeremonies: true });
+        this.clearBattleOutroState();
+        this.vfx.clear();
+        this.refreshViewModel();
+      }
       this.stageDirty = true;
       return;
     }
@@ -12700,7 +12780,14 @@ export class ExploreScene extends Phaser.Scene {
         this.rearmDeferredMetaSaveIfNeeded();
       }
     }
-    if (!this.saveWriteFailed) {
+    if (
+      shouldClearSaveNoticeAfterStep(
+        this.saveWriteFailed,
+        this.saveNotice,
+        prevState,
+        nextState,
+      )
+    ) {
       this.saveNotice = null;
     }
     this.persistProgressAfterStep(prevState, nextState, input);
@@ -13010,7 +13097,9 @@ export class ExploreScene extends Phaser.Scene {
       };
     } else if (anyWriteSucceeded && this.runSaveFailed !== true && this.metaSaveFailed !== true) {
       this.saveWriteFailed = false;
-      this.saveNotice = null;
+      if (this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT) {
+        this.saveNotice = null;
+      }
     }
   }
 
@@ -13950,7 +14039,10 @@ export class ExploreScene extends Phaser.Scene {
           chasing: enc.aiState === 'chasing',
         });
       }
-      this.battleEntranceExploreVm = this.currentVm;
+      this.battleEntranceExploreVm =
+        this.currentVm != null && (this.currentVm.saveNotice ?? null) !== this.saveNotice
+          ? { ...this.currentVm, saveNotice: this.saveNotice }
+          : this.currentVm;
       this.battleEntranceExploreDungeonView = this.stageDungeonView;
       this.battleEntranceExploreSprites = exploreSprites;
       this.pendingBattleEntranceHudReveal = false;
