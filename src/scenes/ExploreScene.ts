@@ -11006,8 +11006,15 @@ export class ExploreScene extends Phaser.Scene {
         this.hasSavedProgress = true;
         this.runSaveFailed = false;
         if (!this.metaSaveDirty && this.metaSaveFailed !== true) {
+          const wasFailed = this.saveWriteFailed;
           this.saveWriteFailed = false;
-          this.saveNotice = null;
+          if (
+            wasFailed ||
+            this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT ||
+            this.saveNotice?.tone === 'saved'
+          ) {
+            this.saveNotice = null;
+          }
         }
       } else {
         this.runSaveDirty = true;
@@ -11018,6 +11025,8 @@ export class ExploreScene extends Phaser.Scene {
           text: SAVE_WRITE_FAILED_NOTICE_TEXT,
         };
       }
+    } else if (!this.saveWriteFailed && this.saveNotice?.tone === 'saved') {
+      this.saveNotice = null;
     }
 
     const effectiveMetaRuns = Math.max(
@@ -12055,6 +12064,17 @@ export class ExploreScene extends Phaser.Scene {
       this.clearDeferredBattleTurnAction(false);
       this.hud?.clearSkillInspect?.();
       this.dismissActiveBattleEntranceOnAction();
+      if (
+        !this.isPreview &&
+        this.battleOutroRemainingSec > 0 &&
+        this.runState?.phase === 'explore' &&
+        !this.isAnyModalOrPendingChoiceOpen()
+      ) {
+        this.clearPendingBossCeremonies({ flushVictoryCeremonies: true });
+        this.clearBattleOutroState();
+        this.vfx.clear();
+        this.refreshViewModel();
+      }
       this.stageDirty = true;
       return;
     }
@@ -12672,8 +12692,21 @@ export class ExploreScene extends Phaser.Scene {
         this.rearmDeferredMetaSaveIfNeeded();
       }
     }
-    if (!this.saveWriteFailed) {
-      this.saveNotice = null;
+    if (!this.saveWriteFailed && this.saveNotice?.tone === 'saved') {
+      const nextDispatchEvents = Array.isArray(nextState.lastEvents) ? nextState.lastEvents : null;
+      const isNoOpStep =
+        nextState === prevState ||
+        nextState.tick <= prevState.tick ||
+        (nextState.phase === prevState.phase &&
+          nextState.floor === prevState.floor &&
+          nextDispatchEvents !== null &&
+          nextDispatchEvents.length > 0 &&
+          nextDispatchEvents.every(
+            (ev) => ev != null && (ev.type === 'move_blocked' || ev.type === 'action_ignored'),
+          ));
+      if (!isNoOpStep) {
+        this.saveNotice = null;
+      }
     }
     this.persistProgressAfterStep(prevState, nextState, input);
     this.updatePresentationState(input, prevState, nextState, prevBattleView, glideCarryoverSec);
@@ -12978,8 +13011,11 @@ export class ExploreScene extends Phaser.Scene {
         text: SAVE_WRITE_FAILED_NOTICE_TEXT,
       };
     } else if (anyWriteSucceeded && this.runSaveFailed !== true && this.metaSaveFailed !== true) {
+      const wasFailed = this.saveWriteFailed;
       this.saveWriteFailed = false;
-      this.saveNotice = null;
+      if (wasFailed || this.saveNotice?.text === SAVE_WRITE_FAILED_NOTICE_TEXT) {
+        this.saveNotice = null;
+      }
     }
   }
 
@@ -13917,7 +13953,10 @@ export class ExploreScene extends Phaser.Scene {
           chasing: enc.aiState === 'chasing',
         });
       }
-      this.battleEntranceExploreVm = this.currentVm;
+      this.battleEntranceExploreVm =
+        this.saveNotice === null && this.currentVm?.saveNotice != null
+          ? { ...this.currentVm, saveNotice: null }
+          : this.currentVm;
       this.battleEntranceExploreDungeonView = this.stageDungeonView;
       this.battleEntranceExploreSprites = exploreSprites;
       this.pendingBattleEntranceHudReveal = false;
