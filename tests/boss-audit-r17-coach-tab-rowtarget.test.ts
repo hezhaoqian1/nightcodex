@@ -925,8 +925,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
         party: [neutralLead, lethalSilt],
         enemyIntents: [
           {
-            actorUid: 'boss_r17_0',
-            skillId: 'ember_kindle',
+            actorUid: 'add_r17_back_1',
+            skillId: 'corrode_briar',
             targetSide: 'player',
             targetRow: 'front',
             estimatedDamage: 40,
