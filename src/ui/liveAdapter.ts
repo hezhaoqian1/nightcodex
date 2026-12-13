@@ -21034,6 +21034,509 @@ export function projectRunStateToViewModel(
   );
 }
 
+/**
+ * Number of subsequent routine uneventful explore movement steps across which a
+ * high-priority explore whisper (trap damage, hostility spike, relic/node outcome,
+ * floor descent, flee disengagement, locked stairs) is held before routine
+ * movement coordinates (`#N 向东行至 (x, y)`) or repetitive same-distance chaser
+ * coordinates resume.
+ */
+export const EXPLORE_WHISPER_PRIORITY_HOLD_STEPS = 2;
+
+export interface ExploreWhisperPriorityHoldTracker {
+  resolve(
+    state: RunState,
+    rawWhisper: string | null,
+    hasPendingOfferOverride?: boolean,
+  ): string | null;
+  reset(): void;
+}
+
+const ROUTINE_EXPLORE_WHISPER_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'moved',
+  'encounter_moved',
+  'move_blocked',
+  'waited',
+  'interacted',
+]);
+
+function hasActiveExploreOfferModal(state: RunState): boolean {
+  if (!isRecord(state) || state.phase !== 'explore') {
+    return false;
+  }
+  if (
+    isRecord(state.pendingShrineOffer) &&
+    Array.isArray(state.pendingShrineOffer.relicIds) &&
+    state.pendingShrineOffer.relicIds.length > 0
+  ) {
+    return true;
+  }
+  if (
+    state.battleRewardMode === true &&
+    isRecord(state.pendingBattleReward) &&
+    typeof state.pendingBattleReward.encounterId === 'string' &&
+    state.pendingBattleReward.encounterId.trim().length > 0 &&
+    (state.pendingBattleReward.source === 'elite' || state.pendingBattleReward.source === 'boss') &&
+    Array.isArray(state.pendingBattleReward.relicIds) &&
+    state.pendingBattleReward.relicIds.some((id) => typeof id === 'string' && id.trim().length > 0)
+  ) {
+    return true;
+  }
+  const dungeon = isRecord(state.dungeon) ? state.dungeon : null;
+  if (
+    state.sanctuaryMode === true &&
+    typeof state.pendingSanctuaryId === 'string' &&
+    state.pendingSanctuaryId.trim().length > 0 &&
+    dungeon !== null &&
+    Array.isArray(dungeon.sanctuaries) &&
+    dungeon.sanctuaries.some(
+      (s) => isRecord(s) && s.id === state.pendingSanctuaryId && !s.used,
+    )
+  ) {
+    return true;
+  }
+  if (
+    state.vaultMode === true &&
+    typeof state.pendingVaultId === 'string' &&
+    state.pendingVaultId.trim().length > 0 &&
+    dungeon !== null &&
+    Array.isArray(dungeon.vaults) &&
+    dungeon.vaults.some(
+      (v) => isRecord(v) && v.id === state.pendingVaultId && !v.opened,
+    )
+  ) {
+    return true;
+  }
+  const trimmedPendingAltarId =
+    typeof state.pendingAltarId === 'string' ? state.pendingAltarId.trim() : '';
+  if (
+    state.altarMode === true &&
+    trimmedPendingAltarId.length > 0 &&
+    dungeon !== null &&
+    Array.isArray(dungeon.altars) &&
+    dungeon.altars.some(
+      (a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true,
+    )
+  ) {
+    return true;
+  }
+  const trimmedPendingEliteTrialId =
+    typeof state.pendingEliteTrialId === 'string' ? state.pendingEliteTrialId.trim() : '';
+  if (
+    state.eliteTrialMode === true &&
+    trimmedPendingEliteTrialId.length > 0 &&
+    dungeon !== null &&
+    Array.isArray(dungeon.eliteTrials) &&
+    dungeon.eliteTrials.some(
+      (t) => isRecord(t) && t.id === trimmedPendingEliteTrialId && t.resolved !== true,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isHighPriorityExploreEvent(ev: SimEvent, state: RunState): boolean {
+  if (!isRecord(ev) || typeof ev.type !== 'string') {
+    return false;
+  }
+  switch (ev.type) {
+    case 'trap_triggered':
+      return state.trapMode === true;
+    case 'corrode_tide_surge':
+    case 'stele_brazier_ignited':
+      return state.floorThemeMode === true;
+    case 'shrine_claimed':
+    case 'floor_descended':
+      return true;
+    case 'battle_reward_claimed':
+      return state.battleRewardMode === true;
+    case 'sanctuary_resolved':
+      return state.sanctuaryMode === true && ev.choice !== 'leave';
+    case 'vault_resolved':
+      return state.vaultMode === true && ev.choice !== 'leave';
+    case 'altar_resolved':
+      return state.altarMode === true && ev.choice !== 'leave' && ev.effect !== 'left';
+    case 'elite_trial_resolved':
+      return state.eliteTrialMode === true && ev.choice !== 'leave';
+    case 'secret_room_revealed':
+    case 'secret_room_claimed':
+      return state.secretRoomMode === true;
+    case 'fled':
+      return ev.succeeded === true;
+    case 'action_ignored':
+      return ev.reason === 'boss_locks_stairs';
+    default:
+      return false;
+  }
+}
+
+function isVisibleExploreGridTile(
+  width: number,
+  height: number,
+  visible: readonly unknown[],
+  pt: unknown,
+): pt is { readonly x: number; readonly y: number } {
+  if (
+    !isFinitePoint(pt) ||
+    !Number.isInteger(pt.x) ||
+    !Number.isInteger(pt.y) ||
+    pt.x < 0 ||
+    pt.x >= width ||
+    pt.y < 0 ||
+    pt.y >= height
+  ) {
+    return false;
+  }
+  const idx = pt.y * width + pt.x;
+  return idx >= 0 && idx < visible.length && visible[idx] === true;
+}
+
+function hasUrgentVisibleChaseAlert(
+  state: RunState,
+  lastEvents: readonly SimEvent[],
+  knownChasingIds: ReadonlySet<string>,
+  knownChaserDistById: ReadonlyMap<string, number>,
+): boolean {
+  const dungeon = isRecord(state.dungeon) ? state.dungeon : null;
+  if (
+    dungeon === null ||
+    typeof dungeon.width !== 'number' ||
+    !Number.isInteger(dungeon.width) ||
+    dungeon.width <= 0 ||
+    typeof dungeon.height !== 'number' ||
+    !Number.isInteger(dungeon.height) ||
+    dungeon.height <= 0 ||
+    !Array.isArray(dungeon.visible)
+  ) {
+    return false;
+  }
+  const encounters = Array.isArray(dungeon.encounters) ? dungeon.encounters : [];
+  const playerPos =
+    isFinitePoint(dungeon.playerPos) &&
+    Number.isInteger(dungeon.playerPos.x) &&
+    Number.isInteger(dungeon.playerPos.y)
+      ? dungeon.playerPos
+      : null;
+
+  for (let i = 0; i < lastEvents.length; i += 1) {
+    const ev = lastEvents[i];
+    if (!isRecord(ev) || ev.type !== 'encounter_moved' || ev.aiState !== 'chasing') {
+      continue;
+    }
+    if (!isVisibleExploreGridTile(dungeon.width, dungeon.height, dungeon.visible, ev.to)) {
+      continue;
+    }
+    const encId = isNonEmptyUid(ev.encounterId) ? ev.encounterId : '';
+    if (encId.length === 0) {
+      continue;
+    }
+    if (!knownChasingIds.has(encId)) {
+      return true;
+    }
+    if (playerPos !== null) {
+      const enc = encounters.find(
+        (e) => isRecord(e) && e.resolved !== true && e.id === encId,
+      );
+      const isBossEnc =
+        isRecord(enc) &&
+        (enc.tier === 'boss' || (enc as { readonly isBoss?: unknown }).isBoss === true);
+      if (isBossEnc) {
+        const dist = Math.abs(ev.to.x - playerPos.x) + Math.abs(ev.to.y - playerPos.y);
+        const prevDist = knownChaserDistById.get(encId) ?? Number.POSITIVE_INFINITY;
+        if (dist <= 1 && prevDist > 1) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function syncExploreChaserSnapshot(
+  state: RunState,
+  lastEvents: readonly SimEvent[],
+  knownChasingIds: Set<string>,
+  knownChaserDistById: Map<string, number>,
+): void {
+  knownChasingIds.clear();
+  knownChaserDistById.clear();
+  const dungeon = isRecord(state.dungeon) ? state.dungeon : null;
+  if (
+    dungeon === null ||
+    typeof dungeon.width !== 'number' ||
+    !Number.isInteger(dungeon.width) ||
+    dungeon.width <= 0 ||
+    typeof dungeon.height !== 'number' ||
+    !Number.isInteger(dungeon.height) ||
+    dungeon.height <= 0 ||
+    !Array.isArray(dungeon.visible)
+  ) {
+    return;
+  }
+  const playerPos =
+    isFinitePoint(dungeon.playerPos) &&
+    Number.isInteger(dungeon.playerPos.x) &&
+    Number.isInteger(dungeon.playerPos.y)
+      ? dungeon.playerPos
+      : null;
+  if (Array.isArray(dungeon.encounters)) {
+    for (let i = 0; i < dungeon.encounters.length; i += 1) {
+      const enc = dungeon.encounters[i];
+      if (
+        !isRecord(enc) ||
+        enc.resolved === true ||
+        enc.aiState !== 'chasing' ||
+        !isNonEmptyUid(enc.id) ||
+        !isVisibleExploreGridTile(dungeon.width, dungeon.height, dungeon.visible, enc.pos)
+      ) {
+        continue;
+      }
+      knownChasingIds.add(enc.id);
+      if (playerPos !== null) {
+        knownChaserDistById.set(
+          enc.id,
+          Math.abs(enc.pos.x - playerPos.x) + Math.abs(enc.pos.y - playerPos.y),
+        );
+      }
+    }
+  }
+  for (let i = 0; i < lastEvents.length; i += 1) {
+    const ev = lastEvents[i];
+    if (
+      !isRecord(ev) ||
+      ev.type !== 'encounter_moved' ||
+      ev.aiState !== 'chasing' ||
+      !isNonEmptyUid(ev.encounterId) ||
+      !isVisibleExploreGridTile(dungeon.width, dungeon.height, dungeon.visible, ev.to)
+    ) {
+      continue;
+    }
+    knownChasingIds.add(ev.encounterId);
+    if (playerPos !== null) {
+      knownChaserDistById.set(
+        ev.encounterId,
+        Math.abs(ev.to.x - playerPos.x) + Math.abs(ev.to.y - playerPos.y),
+      );
+    }
+  }
+}
+
+export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTracker {
+  interface TrackedRunContext {
+    readonly seedKey: number | null;
+    readonly floorKey: number | null;
+    readonly maxFloorsKey: number | null;
+    readonly difficultyKey: string | null;
+    readonly runIdKey: unknown;
+    readonly dungeonWidth: number | null;
+    readonly dungeonHeight: number | null;
+    lastObservedTick: number;
+    lastObservedStepsTaken: number;
+  }
+  interface HeldExploreWhisper {
+    readonly line: string;
+    routineStepsUsed: number;
+    lastObservedTick: number;
+    lastObservedStepsTaken: number;
+  }
+
+  let trackedContext: TrackedRunContext | null = null;
+  let held: HeldExploreWhisper | null = null;
+  let hasSeededChasers = false;
+  const knownChasingIds = new Set<string>();
+  const knownChaserDistById = new Map<string, number>();
+
+  const reset = (): void => {
+    trackedContext = null;
+    held = null;
+    hasSeededChasers = false;
+    knownChasingIds.clear();
+    knownChaserDistById.clear();
+  };
+
+  return {
+    reset,
+    resolve(
+      state: RunState,
+      rawWhisper: string | null,
+      hasPendingOfferOverride = false,
+    ): string | null {
+      if (!isRecord(state) || state.phase !== 'explore' || isRecord(state.battle)) {
+        reset();
+        return rawWhisper;
+      }
+
+      const seedKey =
+        typeof state.seed === 'number' && Number.isFinite(state.seed) ? state.seed : null;
+      const floorKey =
+        typeof state.floor === 'number' && Number.isFinite(state.floor)
+          ? Math.floor(state.floor)
+          : null;
+      const maxFloorsKey =
+        typeof state.maxFloors === 'number' && Number.isFinite(state.maxFloors)
+          ? Math.floor(state.maxFloors)
+          : null;
+      const difficultyKey = typeof state.difficultyId === 'string' ? state.difficultyId : null;
+      const runIdKey = Object.prototype.hasOwnProperty.call(state, 'runId')
+        ? (state as { readonly runId?: unknown }).runId
+        : undefined;
+      const dungeonRec = isRecord(state.dungeon) ? state.dungeon : null;
+      const dungeonWidth =
+        dungeonRec !== null &&
+        typeof dungeonRec.width === 'number' &&
+        Number.isInteger(dungeonRec.width) &&
+        dungeonRec.width > 0
+          ? dungeonRec.width
+          : null;
+      const dungeonHeight =
+        dungeonRec !== null &&
+        typeof dungeonRec.height === 'number' &&
+        Number.isInteger(dungeonRec.height) &&
+        dungeonRec.height > 0
+          ? dungeonRec.height
+          : null;
+      const currentTick = safeNonNegInt(state.tick, 0);
+      const currentStepsTaken = isRecord(state.stats)
+        ? safeNonNegInt(state.stats.stepsTaken, 0)
+        : 0;
+      const lastEvents: readonly SimEvent[] = Array.isArray(state.lastEvents)
+        ? state.lastEvents
+        : [];
+      const hasDisplayableRawWhisper =
+        typeof rawWhisper === 'string' && rawWhisper.trim().length > 0;
+
+      let hasRunBoundaryEvent = false;
+      let hasHighPriority = false;
+      let hasNonRoutineEvent = false;
+      let hasRoutineStepEvent = false;
+      let hasSilentActionIgnored = false;
+      for (let i = 0; i < lastEvents.length; i += 1) {
+        const ev = lastEvents[i];
+        if (!isRecord(ev) || typeof ev.type !== 'string') {
+          continue;
+        }
+        if (ev.type === 'run_started' || ev.type === 'run_restarted') {
+          hasRunBoundaryEvent = true;
+        }
+        if (isHighPriorityExploreEvent(ev, state)) {
+          hasHighPriority = true;
+        } else if (ROUTINE_EXPLORE_WHISPER_EVENT_TYPES.has(ev.type)) {
+          hasRoutineStepEvent = true;
+        } else if (ev.type === 'action_ignored' && !hasDisplayableRawWhisper) {
+          hasSilentActionIgnored = true;
+        } else {
+          hasNonRoutineEvent = true;
+        }
+      }
+
+      const sameRunContext =
+        trackedContext !== null &&
+        Object.is(trackedContext.seedKey, seedKey) &&
+        Object.is(trackedContext.floorKey, floorKey) &&
+        Object.is(trackedContext.maxFloorsKey, maxFloorsKey) &&
+        Object.is(trackedContext.difficultyKey, difficultyKey) &&
+        Object.is(trackedContext.runIdKey, runIdKey) &&
+        Object.is(trackedContext.dungeonWidth, dungeonWidth) &&
+        Object.is(trackedContext.dungeonHeight, dungeonHeight) &&
+        currentTick >= trackedContext.lastObservedTick &&
+        currentStepsTaken >= trackedContext.lastObservedStepsTaken;
+
+      if (hasRunBoundaryEvent || !sameRunContext) {
+        held = null;
+        hasSeededChasers = false;
+        knownChasingIds.clear();
+        knownChaserDistById.clear();
+        trackedContext = {
+          seedKey,
+          floorKey,
+          maxFloorsKey,
+          difficultyKey,
+          runIdKey,
+          dungeonWidth,
+          dungeonHeight,
+          lastObservedTick: currentTick,
+          lastObservedStepsTaken: currentStepsTaken,
+        };
+      }
+
+      const finalize = (result: string | null): string | null => {
+        syncExploreChaserSnapshot(state, lastEvents, knownChasingIds, knownChaserDistById);
+        hasSeededChasers = true;
+        if (trackedContext !== null) {
+          trackedContext.lastObservedTick = currentTick;
+          trackedContext.lastObservedStepsTaken = currentStepsTaken;
+        }
+        return result;
+      };
+
+      if (hasPendingOfferOverride === true || hasActiveExploreOfferModal(state)) {
+        held = null;
+        return finalize(rawWhisper);
+      }
+
+      if (hasHighPriority) {
+        if (hasDisplayableRawWhisper && rawWhisper !== null) {
+          held = {
+            line: rawWhisper,
+            routineStepsUsed: 0,
+            lastObservedTick: currentTick,
+            lastObservedStepsTaken: currentStepsTaken,
+          };
+        } else {
+          held = null;
+        }
+        return finalize(rawWhisper);
+      }
+
+      if (hasNonRoutineEvent) {
+        held = null;
+        return finalize(rawWhisper);
+      }
+
+      if (held === null) {
+        return finalize(rawWhisper);
+      }
+
+      if (hasSilentActionIgnored && !hasRoutineStepEvent && !hasDisplayableRawWhisper) {
+        const stepsDelta = Math.max(0, currentStepsTaken - held.lastObservedStepsTaken);
+        const nextStepsUsed = held.routineStepsUsed + stepsDelta;
+        if (nextStepsUsed <= EXPLORE_WHISPER_PRIORITY_HOLD_STEPS) {
+          held.routineStepsUsed = nextStepsUsed;
+          held.lastObservedTick = currentTick;
+          held.lastObservedStepsTaken = currentStepsTaken;
+          return finalize(held.line);
+        }
+        held = null;
+        return finalize(rawWhisper);
+      }
+
+      if (
+        hasSeededChasers &&
+        hasDisplayableRawWhisper &&
+        hasUrgentVisibleChaseAlert(state, lastEvents, knownChasingIds, knownChaserDistById)
+      ) {
+        held = null;
+        return finalize(rawWhisper);
+      }
+
+      const tickDelta = Math.max(0, currentTick - held.lastObservedTick);
+      const stepsDelta = Math.max(0, currentStepsTaken - held.lastObservedStepsTaken);
+      const advance = Math.max(tickDelta, stepsDelta);
+      const nextRoutineStepsUsed = held.routineStepsUsed + advance;
+      if (nextRoutineStepsUsed <= EXPLORE_WHISPER_PRIORITY_HOLD_STEPS) {
+        held.routineStepsUsed = nextRoutineStepsUsed;
+        held.lastObservedTick = currentTick;
+        held.lastObservedStepsTaken = currentStepsTaken;
+        return finalize(held.line);
+      }
+
+      held = null;
+      return finalize(rawWhisper);
+    },
+  };
+}
+
 export function createLiveViewModelSource(
   getState: () => RunState,
   options?: LiveAdapterOptions,
@@ -21103,6 +21606,7 @@ export function createLiveViewModelSource(
     indexRef: null as ContentIndex | null, relicsVersion: -1, activeIndex: -1,
     snap: null as readonly unknown[] | null, party: null as readonly UnitView[] | null,
   };
+  const exploreWhisperHold = createExploreWhisperPriorityHold();
 
   return Object.freeze({
     mode: 'live' as const,
@@ -21382,7 +21886,7 @@ export function createLiveViewModelSource(
         canCacheParty && explorePartyCache.party !== null &&
         relicCache.version === explorePartyCache.relicsVersion && index === explorePartyCache.indexRef &&
         Object.is(activePartyIndex, explorePartyCache.activeIndex) && walkExplorePartySnap(partyMembers, explorePartyCache.snap, null);
-      const nextVm = projectWithIndex(
+      const nextVmRaw = projectWithIndex(
         state,
         index,
         audioMuted,
@@ -21399,6 +21903,12 @@ export function createLiveViewModelSource(
         { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
         terminalBattleEnrageStacks,
       );
+      const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
+      const resolvedLatestEventLine = exploreWhisperHold.resolve(state, rawLatestEventLine);
+      const nextVm =
+        resolvedLatestEventLine === rawLatestEventLine
+          ? nextVmRaw
+          : { ...nextVmRaw, latestEventLine: resolvedLatestEventLine };
       if (canCacheParty && !partyHit) {
         const s: unknown[] = []; walkExplorePartySnap(partyMembers, null, s);
         explorePartyCache.party = nextVm.party; explorePartyCache.snap = s;
