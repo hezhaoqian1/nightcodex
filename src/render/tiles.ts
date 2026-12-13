@@ -297,8 +297,8 @@ const SEAL_COURT_EMBER_STRIDE = 5;
 const SCRATCH_SEAL_COURT_EMBERS: number[] = [];
 /** Reusable flat numeric scratch storage for 3F seal-court clip-rect filtering & horizontal run-merging. */
 const SCRATCH_SEAL_COURT_CLIP_CELLS: number[] = [];
-/** Flat stride per confirmed-visible walkable 3F patrol lantern in SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: [lgx, lgy, effectiveLightR, lightX, lightY]. */
-const SEAL_COURT_VISIBLE_LANTERN_STRIDE = 5;
+/** Flat stride per confirmed-visible walkable 3F patrol lantern in SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: [lgx, lgy, effectiveLightR, lightX, lightY, hoverFlags]. */
+const SEAL_COURT_VISIBLE_LANTERN_STRIDE = 6;
 /** Reusable flat numeric scratch storage for confirmed-visible walkable 3F patrol lanterns (prevents fog-of-war leaks). */
 const SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: number[] = [];
 /** Flat stride per cached cardinal patrol neighbor slot in SCRATCH_SEAL_COURT_PATROL_NEIGHBORS: [cellX, cellY, gx, gy] (4 directional slots W,E,N,S per visible lantern). */
@@ -1310,8 +1310,9 @@ function drawThemedRuinWall(
   }
 }
 
-function hasKnownRoomMarkerStyle(marker: RoomMarker): marker is ActiveRoomMarker {
+function hasKnownRoomMarkerStyle(marker: unknown): marker is ActiveRoomMarker {
   return (
+    typeof marker === 'string' &&
     marker !== 'none' &&
     Object.prototype.hasOwnProperty.call(MARKER_SEAL_STYLES, marker)
   );
@@ -1786,13 +1787,31 @@ export function drawFloorRoomSeal(
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
-    !hasSafeFiniteTileRect(x, y, size) ||
-    !hasKnownRoomMarkerStyle(tile.marker)
+    !hasSafeFiniteTileRect(x, y, size)
   ) {
     return;
   }
 
-  const style = MARKER_SEAL_STYLES[tile.marker];
+  let marker: ActiveRoomMarker;
+  let fog: unknown;
+  let gridX: number;
+  let gridY: number;
+  let floor: number | undefined;
+  try {
+    const rawMarker: unknown = tile.marker;
+    if (!hasKnownRoomMarkerStyle(rawMarker)) {
+      return;
+    }
+    marker = rawMarker;
+    fog = tile.fog;
+    gridX = tile.gridX;
+    gridY = tile.gridY;
+    floor = tile.floor;
+  } catch {
+    return;
+  }
+
+  const style = MARKER_SEAL_STYLES[marker];
   if (style === undefined) {
     return;
   }
@@ -1801,11 +1820,12 @@ export function drawFloorRoomSeal(
   const cx = x + size * 0.5;
   const cy = y + size * 0.5;
   const ringR = size * 0.34;
-  const isVisible = tile.fog === 'visible';
+  const isVisible = fog === 'visible';
   const pulses = style.glowColor !== undefined;
   const isPulsing = pulses && isVisible;
-  const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
+  const phase = getVisualPhase('marker', gridX, gridY);
   const pulse = isPulsing ? 0.5 + 0.5 * Math.sin(safeT * 2.2 + phase) : 0;
+  const theme = getFloorTheme(floor);
 
   const sealBaseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
@@ -1858,14 +1878,12 @@ export function drawFloorRoomSeal(
       }
     }
 
-    const theme = getFloorTheme(tile.floor);
-
     // Floor-coupled architectural stone pedestal framing special-room floor seals on Floors 2–5
     // (1F stays 0-ULP unchanged; boss/entrance/encounter/trap and <24px tiles are strictly 0-op).
     if (
       theme.floor !== 1 &&
       size >= FLOOR_SEAL_PEDESTAL_MIN_TILE_SIZE &&
-      isPedestalSpecialMarker(tile.marker)
+      isPedestalSpecialMarker(marker)
     ) {
       drawFloorCoupledSealPedestal(ctx, theme.floor, cx, cy, size);
     }
@@ -1929,7 +1947,7 @@ export function drawFloorRoomSeal(
     }
 
     // Boss seal gains an additional segmented amber outer crest ring.
-    if (tile.marker === 'boss') {
+    if (marker === 'boss') {
       const outerR = Math.min(size * 0.46, ringR * (1.16 + 0.04 * pulse));
       if (isPulsing) {
         writeSafeGlobalAlpha(ctx, sealBaseAlpha * (0.35 + 0.35 * pulse));
@@ -1968,9 +1986,9 @@ export function drawFloorRoomSeal(
           : Math.max(1.35, 1.7 * scale);
     if (
       typeof ctx.translate === 'function' &&
-      (tile.marker !== 'vault' || typeof ctx.strokeRect === 'function')
+      (marker !== 'vault' || typeof ctx.strokeRect === 'function')
     ) {
-      drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
+      drawRoomMarker(ctx, marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
     }
   } finally {
     writeSafeGlobalAlpha(ctx, sealBaseAlpha);
@@ -2029,13 +2047,31 @@ export function drawWallRoomSeal(
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
-    !hasSafeFiniteTileRect(x, y, size) ||
-    !hasKnownRoomMarkerStyle(tile.marker)
+    !hasSafeFiniteTileRect(x, y, size)
   ) {
     return;
   }
 
-  const style = MARKER_SEAL_STYLES[tile.marker];
+  let marker: ActiveRoomMarker;
+  let fog: unknown;
+  let gridX: number;
+  let gridY: number;
+  let floor: number | undefined;
+  try {
+    const rawMarker: unknown = tile.marker;
+    if (!hasKnownRoomMarkerStyle(rawMarker)) {
+      return;
+    }
+    marker = rawMarker;
+    fog = tile.fog;
+    gridX = tile.gridX;
+    gridY = tile.gridY;
+    floor = tile.floor;
+  } catch {
+    return;
+  }
+
+  const style = MARKER_SEAL_STYLES[marker];
   if (style === undefined) {
     return;
   }
@@ -2045,11 +2081,11 @@ export function drawWallRoomSeal(
   const cx = x + size * 0.5;
   const cy = y + size * 0.3;
   const r = size * 0.21;
-  const isVisible = tile.fog === 'visible';
+  const isVisible = fog === 'visible';
   const pulses = style.glowColor !== undefined;
-  const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
+  const phase = getVisualPhase('marker', gridX, gridY);
   const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(safeT * 2.2 + phase) : 0;
-  const theme = getFloorTheme(tile.floor);
+  const theme = getFloorTheme(floor);
 
   const baseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
@@ -2108,7 +2144,7 @@ export function drawWallRoomSeal(
 
     // Unrevealed cracked secret wall: widened dark masonry fracture cleft + luminous jade bevel glint
     // etched cleanly into the raised wall cap (strictly inside y <= 0.50*size, clearing sconce & cliff).
-    if (tile.marker === 'secret') {
+    if (marker === 'secret') {
       ctx.strokeStyle = withAlpha(theme.palette.crackInk, 0.94);
       ctx.lineWidth = Math.max(1.1, 1.65 * scale);
       traceWallSecretFissures(ctx, x, y, size, 0, 0);
@@ -2159,7 +2195,7 @@ export function drawWallRoomSeal(
       }
     }
 
-    if (tile.marker !== 'secret') {
+    if (marker !== 'secret') {
       // Four compact cardinal ticks for non-secret wall markers (strictly within cy +/- r*1.04 <= 0.52*size).
       const tickInner = r * 0.88;
       const tickOuter = r * 1.04;
@@ -2185,7 +2221,7 @@ export function drawWallRoomSeal(
       }
     }
 
-    if (tile.marker === 'boss') {
+    if (marker === 'boss') {
       const outerR = Math.min(size * 0.228, r * (1.06 + 0.02 * pulse));
       ctx.lineWidth = Math.max(0.65, 1.05 * scale);
       if (isVisible) {
@@ -2225,9 +2261,9 @@ export function drawWallRoomSeal(
       : Math.max(1.0, 1.4 * scale);
     if (
       typeof ctx.translate === 'function' &&
-      (tile.marker !== 'vault' || typeof ctx.strokeRect === 'function')
+      (marker !== 'vault' || typeof ctx.strokeRect === 'function')
     ) {
-      drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
+      drawRoomMarker(ctx, marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
     }
   } finally {
     writeSafeGlobalAlpha(ctx, baseAlpha);
@@ -2253,16 +2289,33 @@ export function drawLanternSconce(
     return;
   }
 
+  let rawFloor: number | undefined;
+  let rawMarker: unknown;
+  let walkable: boolean;
+  let fog: unknown;
+  let gridX: number;
+  let gridY: number;
+  try {
+    rawFloor = tile.floor;
+    rawMarker = tile.marker;
+    walkable = Boolean(tile.walkable);
+    fog = tile.fog;
+    gridX = tile.gridX;
+    gridY = tile.gridY;
+  } catch {
+    return;
+  }
+
   const safeT = normalizeTime(timeSec);
-  const floor = resolveFloorNumber(tile.floor);
+  const floor = resolveFloorNumber(rawFloor);
   const theme = getFloorTheme(floor);
   const p = theme.palette;
   const scale = size / TILE_METRICS.size;
-  const hasMarker = hasKnownRoomMarkerStyle(tile.marker);
-  const compactMarkedFloor = tile.walkable && hasMarker;
-  const anchor = getLanternAnchor(tile.walkable, x, y, size, hasMarker);
-  const isVisible = tile.fog === 'visible';
-  const phase = getVisualPhase('lantern', tile.gridX, tile.gridY);
+  const hasMarker = hasKnownRoomMarkerStyle(rawMarker);
+  const compactMarkedFloor = walkable && hasMarker;
+  const anchor = getLanternAnchor(walkable, x, y, size, hasMarker);
+  const isVisible = fog === 'visible';
+  const phase = getVisualPhase('lantern', gridX, gridY);
   const breath = isVisible ? Math.sin(safeT * 2.4 + phase) : 0;
 
   const lx = anchor.x;
@@ -13375,10 +13428,11 @@ function isSealCourtGlowingMarker(marker: RoomMarker | undefined): boolean {
  * Zero-allocation pre-pass confirming which 3F patrol lanterns currently sit on a visible walkable
  * cell across the full dungeon grid (`gridCells` / `cellLookup` / `allCells`, falling back to
  * `visibleWalkableCells` for standalone direct callers), recording
- * `[lgx, lgy, clampedRadius * 0.72, lx, ly]` (exact Pass 3 warm light reach & position) into
- * `SCRATCH_SEAL_COURT_VISIBLE_LANTERNS` so off-buffer visible lanterns stay synchronized with
- * Pass 2c/Pass 3 during static-cache pan while hidden/explored/wall/out-of-grid lanterns never
- * leak Fog-of-War state ([WORLD-AUD-23.1], [WORLD-AUD-25.1]).
+ * `[lgx, lgy, clampedRadius * 0.72, lightX, lightY, hoverFlags]` (exact Pass 3 warm light reach
+ * and hover-shifted center) into `SCRATCH_SEAL_COURT_VISIBLE_LANTERNS` so off-buffer visible
+ * lanterns stay synchronized with Pass 2c/Pass 3 during static-cache pan while hidden/explored/
+ * wall/out-of-grid lanterns never leak Fog-of-War state ([WORLD-AUD-23.1], [WORLD-AUD-25.1],
+ * [WORLD-AUD-28.2]).
  */
 function collectSealCourtVisiblePatrolLanterns(
   visibleWalkableCells: readonly DungeonRenderCell[],
@@ -13394,6 +13448,8 @@ function collectSealCourtVisiblePatrolLanterns(
   gridHeight: number,
   cellLookup: AnyCellLookup | null,
   allCells: readonly DungeonRenderCell[] | null,
+  playerGridX: number | undefined,
+  playerGridY: number | undefined,
 ): void {
   if (
     patrolLanterns === undefined ||
@@ -13403,6 +13459,13 @@ function collectSealCourtVisiblePatrolLanterns(
   ) {
     return;
   }
+  const hasPlayerGrid =
+    typeof playerGridX === 'number' &&
+    typeof playerGridY === 'number' &&
+    Number.isFinite(playerGridX) &&
+    Number.isFinite(playerGridY);
+  const resolvedPlayerGridX = hasPlayerGrid ? Math.round(playerGridX) : 0;
+  const resolvedPlayerGridY = hasPlayerGrid ? Math.round(playerGridY) : 0;
   const useGridLookup =
     gridCells !== null &&
     gridCells !== undefined &&
@@ -13470,8 +13533,7 @@ function collectSealCourtVisiblePatrolLanterns(
 
     const lgx = Math.round(lx);
     const lgy = Math.round(ly);
-    let duplicateIndex = -1;
-    let sameTileConfirmed = false;
+    let sameTileIndex = -1;
     for (
       let k = 0;
       k < SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length;
@@ -13481,25 +13543,18 @@ function collectSealCourtVisiblePatrolLanterns(
         SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k] === lgx &&
         SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 1] === lgy
       ) {
-        sameTileConfirmed = true;
-        if (
-          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 3] === lx &&
-          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 4] === ly
-        ) {
-          duplicateIndex = k;
-          break;
-        }
+        sameTileIndex = k;
+        break;
       }
-    }
-    if (duplicateIndex >= 0) {
-      const prevR = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] ?? 0;
-      if (effectiveR > prevR) {
-        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] = effectiveR;
-      }
-      continue;
     }
 
-    if (!sameTileConfirmed) {
+    let shouldHover = false;
+    let hasSconce = false;
+    if (sameTileIndex >= 0) {
+      const cachedFlags = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[sameTileIndex + 5] ?? 0;
+      shouldHover = (cachedFlags & 1) !== 0;
+      hasSconce = (cachedFlags & 2) !== 0;
+    } else {
       let cell: DungeonRenderCell | undefined;
       if (useGridLookup) {
         if (lgx >= 0 && lgx < gridWidth && lgy >= 0 && lgy < gridHeight) {
@@ -13536,8 +13591,52 @@ function collectSealCourtVisiblePatrolLanterns(
       ) {
         continue;
       }
+      const hasPlayer = hasPlayerGrid && lgx === resolvedPlayerGridX && lgy === resolvedPlayerGridY;
+      shouldHover = hasPlayer || hasKnownRoomMarkerStyle(cell.marker);
+      hasSconce = shouldHover && cell.hasLantern === true;
     }
-    SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.push(lgx, lgy, effectiveR, lx, ly);
+
+    const hoverWeight = computePatrolLanternHoverWeight(lx, ly, lgx, lgy, shouldHover);
+    let lightX = lx;
+    let lightY = ly;
+    if (hoverWeight > 0) {
+      const markerOffsetX = hasSconce
+        ? 1 - PATROL_LANTERN_MARKER_OFFSET_X
+        : PATROL_LANTERN_MARKER_OFFSET_X;
+      const baseX = lx + 0.5;
+      const baseY = ly + 0.5;
+      lightX = baseX + (lgx + markerOffsetX - baseX) * hoverWeight - 0.5;
+      lightY = baseY + (lgy + PATROL_LANTERN_MARKER_OFFSET_Y - baseY) * hoverWeight - 0.5;
+    }
+
+    if (sameTileIndex >= 0) {
+      let duplicateIndex = -1;
+      for (
+        let k = sameTileIndex;
+        k < SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length;
+        k += SEAL_COURT_VISIBLE_LANTERN_STRIDE
+      ) {
+        if (
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k] === lgx &&
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 1] === lgy &&
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 3] === lightX &&
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 4] === lightY
+        ) {
+          duplicateIndex = k;
+          break;
+        }
+      }
+      if (duplicateIndex >= 0) {
+        const prevR = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] ?? 0;
+        if (effectiveR > prevR) {
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] = effectiveR;
+        }
+        continue;
+      }
+    }
+
+    const hoverFlags = (shouldHover ? 1 : 0) | (hasSconce ? 2 : 0);
+    SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.push(lgx, lgy, effectiveR, lightX, lightY, hoverFlags);
   }
 }
 
@@ -14244,6 +14343,8 @@ function drawSealCourtAmbientOverlayInternal(
   gridHeight: number,
   cellLookup: AnyCellLookup | null,
   allCells: readonly DungeonRenderCell[] | null,
+  hoverPlayerGridX?: number,
+  hoverPlayerGridY?: number,
 ): void {
   if (
     !hasBasicCanvasCtx(ctx) ||
@@ -14354,6 +14455,8 @@ function drawSealCourtAmbientOverlayInternal(
       gridHeight,
       cellLookup,
       allCells,
+      hoverPlayerGridX !== undefined ? hoverPlayerGridX : hasValidPlayer ? pgx : undefined,
+      hoverPlayerGridY !== undefined ? hoverPlayerGridY : hasValidPlayer ? pgy : undefined,
     );
     precollectSealCourtPatrolNeighbors(visibleWalkableCells);
 
@@ -18346,6 +18449,8 @@ export function drawDungeonViewport(
       gridHeight,
       activeCellLookup,
       activeGridCells === null && activeCellLookup === null ? cells : null,
+      hasValidPlayer ? Math.round(rawPlayerTileX) : undefined,
+      hasValidPlayer ? Math.round(rawPlayerTileY) : undefined,
     );
   }
 
