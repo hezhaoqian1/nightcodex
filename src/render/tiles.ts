@@ -11714,13 +11714,25 @@ function populateApronAllCellsLookup(
   cellsLen: number,
 ): void {
   SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
-  for (let i = 0; i < cellsLen; i += 1) {
-    const candidate = cells[i];
-    if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+  const safeListLen = readSafeCellListLength(cells);
+  const safeLen =
+    Number.isSafeInteger(cellsLen) && cellsLen >= 0
+      ? Math.min(cellsLen, safeListLen)
+      : safeListLen;
+  for (let i = 0; i < safeLen; i += 1) {
+    let candidate: DungeonRenderCell | undefined;
+    let candX = Number.NaN;
+    let candY = Number.NaN;
+    try {
+      candidate = cells[i];
+      if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+        continue;
+      }
+      candX = candidate.x;
+      candY = candidate.y;
+    } catch {
       continue;
     }
-    const candX = candidate.x;
-    const candY = candidate.y;
     if (!Number.isFinite(candX) || !Number.isFinite(candY)) {
       continue;
     }
@@ -11729,6 +11741,78 @@ function populateApronAllCellsLookup(
       candidate,
     );
   }
+}
+
+function readSafeGridCell(
+  gridCells: readonly (DungeonRenderCell | undefined)[],
+  idx: number,
+): DungeonRenderCell | undefined {
+  try {
+    return gridCells[idx];
+  } catch {
+    return undefined;
+  }
+}
+
+function hasApronGridCell(
+  gridCells: readonly (DungeonRenderCell | undefined)[],
+  idx: number,
+): boolean {
+  const entry = readSafeGridCell(gridCells, idx);
+  return entry !== undefined && entry !== null;
+}
+
+function hasApronLookupCell(
+  safeCellLookup: AnyCellLookup,
+  gx: number,
+  gy: number,
+  cellX: number,
+  cellY: number,
+): boolean {
+  const byRounded = getCellFromLookup(safeCellLookup, gx, gy);
+  if (byRounded !== undefined && byRounded !== null) {
+    return true;
+  }
+  if (cellX !== gx || cellY !== gy) {
+    const byRaw = getCellFromLookup(safeCellLookup, cellX, cellY);
+    if (byRaw !== undefined && byRaw !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveApronFallbackCell(
+  cell: DungeonRenderCell,
+  safeCellLookup: AnyCellLookup | null,
+): DungeonRenderCell {
+  if (safeCellLookup === null) {
+    return cell;
+  }
+  let cellX = Number.NaN;
+  let cellY = Number.NaN;
+  try {
+    cellX = cell.x;
+    cellY = cell.y;
+  } catch {
+    return cell;
+  }
+  if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+    return cell;
+  }
+  const gx = Math.round(cellX);
+  const gy = Math.round(cellY);
+  const byRounded = getCellFromLookup(safeCellLookup, gx, gy);
+  if (byRounded !== undefined && byRounded !== null) {
+    return byRounded;
+  }
+  if (cellX !== gx || cellY !== gy) {
+    const byRaw = getCellFromLookup(safeCellLookup, cellX, cellY);
+    if (byRaw !== undefined && byRaw !== null) {
+      return byRaw;
+    }
+  }
+  return cell;
 }
 
 /**
@@ -11764,19 +11848,26 @@ function compactReachableSteleMistOffscreenStash(
   }
 
   if (remainingUnmarked > 0) {
-    for (let j = 0; j < visibleWalkableCells.length && remainingUnmarked > 0; j += 1) {
-      const cell = visibleWalkableCells[j];
-      if (
-        cell === undefined ||
-        cell === null ||
-        typeof cell !== 'object' ||
-        !cell.walkable ||
-        cell.fog !== 'visible'
-      ) {
+    const visLen = readSafeCellListLength(visibleWalkableCells);
+    for (let j = 0; j < visLen && remainingUnmarked > 0; j += 1) {
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        cellX = cell.x;
+        cellY = cell.y;
+      } catch {
         continue;
       }
-      const cellX = cell.x;
-      const cellY = cell.y;
       if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
         continue;
       }
@@ -11934,30 +12025,36 @@ function tryCollectSteleMistApronCell(
   maxOffscreenStashLen: number,
   confirmedReachableOffscreen: number,
 ): number {
-  if (
-    cell === undefined ||
-    cell === null ||
-    typeof cell !== 'object' ||
-    !cell.walkable ||
-    cell.fog !== 'visible'
-  ) {
-    return confirmedReachableOffscreen;
-  }
-  if (requireFocalMarker) {
-    const marker = cell.marker;
+  let cellX = Number.NaN;
+  let cellY = Number.NaN;
+  try {
     if (
-      marker !== 'sanctuary' &&
-      marker !== 'relic' &&
-      marker !== 'vault' &&
-      marker !== 'altar' &&
-      marker !== 'exit' &&
-      marker !== 'entrance'
+      cell === undefined ||
+      cell === null ||
+      typeof cell !== 'object' ||
+      !cell.walkable ||
+      cell.fog !== 'visible'
     ) {
       return confirmedReachableOffscreen;
     }
+    if (requireFocalMarker) {
+      const marker = cell.marker;
+      if (
+        marker !== 'sanctuary' &&
+        marker !== 'relic' &&
+        marker !== 'vault' &&
+        marker !== 'altar' &&
+        marker !== 'exit' &&
+        marker !== 'entrance'
+      ) {
+        return confirmedReachableOffscreen;
+      }
+    }
+    cellX = cell.x;
+    cellY = cell.y;
+  } catch {
+    return confirmedReachableOffscreen;
   }
-  const cellX = cell.x;
-  const cellY = cell.y;
   if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
     return confirmedReachableOffscreen;
   }
@@ -12063,6 +12160,7 @@ function scanSteleMistApronCells(
   innerMinGy: number,
   innerMaxGy: number,
   useCellLookup: boolean,
+  safeCellLookup: AnyCellLookup | null,
   safeLookupMap: ReadonlyMap<number | string, DungeonRenderCell> | null,
   useAllCells: boolean,
   allCells: readonly DungeonRenderCell[] | null,
@@ -12089,7 +12187,7 @@ function scanSteleMistApronCells(
             continue;
           }
           confirmed = tryCollectSteleMistApronCell(
-            gridCells[rowOff + gx],
+            readSafeGridCell(gridCells, rowOff + gx),
             requireFocalMarker,
             visibleWalkableCells,
             originX,
@@ -12150,7 +12248,7 @@ function scanSteleMistApronCells(
             break;
           }
           confirmed = tryCollectSteleMistApronCell(
-            cell,
+            cellLookupScanFailed ? resolveApronFallbackCell(cell, safeCellLookup) : cell,
             requireFocalMarker,
             visibleWalkableCells,
             originX,
@@ -12181,7 +12279,7 @@ function scanSteleMistApronCells(
               break;
             }
             confirmed = tryCollectSteleMistApronCell(
-              cell,
+              resolveApronFallbackCell(cell, safeCellLookup),
               requireFocalMarker,
               visibleWalkableCells,
               originX,
@@ -12309,45 +12407,59 @@ function tryCollectSteleMistCoordCell(
   allCellsLen: number,
 ): number {
   if (!useFullGridApron) {
-    for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-      const cell = visibleWalkableCells[j];
+    const visLen = readSafeCellListLength(visibleWalkableCells);
+    for (let j = visLen - 1; j >= 0; j -= 1) {
+      let cell: DungeonRenderCell | undefined;
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        cell = visibleWalkableCells[j];
+        if (cell === undefined || cell === null || typeof cell !== 'object') {
+          continue;
+        }
+        cellX = cell.x;
+        cellY = cell.y;
+      } catch {
+        continue;
+      }
       if (
-        cell === undefined ||
-        cell === null ||
-        typeof cell !== 'object' ||
-        !cell.walkable ||
-        cell.fog !== 'visible'
+        !Number.isFinite(cellX) ||
+        !Number.isFinite(cellY) ||
+        Math.round(cellX) !== targetGx ||
+        Math.round(cellY) !== targetGy
       ) {
         continue;
       }
-      const cellX = cell.x;
-      const cellY = cell.y;
-      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
-        continue;
+      let isVisibleWalkable = false;
+      try {
+        isVisibleWalkable = Boolean(cell.walkable) && cell.fog === 'visible';
+      } catch {
+        isVisibleWalkable = false;
       }
-      if (Math.round(cellX) === targetGx && Math.round(cellY) === targetGy) {
-        return tryEmitSteleMistMatchedCell(
-          cellX,
-          cellY,
-          targetGx,
-          targetGy,
-          midAlpha,
-          filAlpha,
-          visibleWalkableCells,
-          originX,
-          originY,
-          tileSize,
-          hasViewportBounds,
-          vpW,
-          vpH,
-          reachX,
-          cullReachY,
-          reachY,
-          steleBraziers,
-          maxOffscreenStashLen,
-          confirmedReachableOffscreen,
-        );
+      if (!isVisibleWalkable) {
+        return confirmedReachableOffscreen;
       }
+      return tryEmitSteleMistMatchedCell(
+        cellX,
+        cellY,
+        targetGx,
+        targetGy,
+        midAlpha,
+        filAlpha,
+        visibleWalkableCells,
+        originX,
+        originY,
+        tileSize,
+        hasViewportBounds,
+        vpW,
+        vpH,
+        reachX,
+        cullReachY,
+        reachY,
+        steleBraziers,
+        maxOffscreenStashLen,
+        confirmedReachableOffscreen,
+      );
     }
     return confirmedReachableOffscreen;
   }
@@ -12361,58 +12473,78 @@ function tryCollectSteleMistCoordCell(
       targetGy >= 0 &&
       targetGy < gridHeight
     ) {
-      directCell = gridCells[targetGy * gridWidth + targetGx];
+      directCell = readSafeGridCell(gridCells, targetGy * gridWidth + targetGx);
     }
   } else if (useCellLookup && safeCellLookup !== null && safeLookupMap !== null) {
     directCell = getCellFromLookup(safeCellLookup, targetGx, targetGy);
     if (directCell === undefined) {
       const iter = getSafeMapValuesIterable(safeLookupMap);
       if (iter !== null) {
+        let matchedCandidate: DungeonRenderCell | undefined;
+        let matchedX = Number.NaN;
+        let matchedY = Number.NaN;
         try {
           for (const candidate of iter) {
-            if (
-              candidate === undefined ||
-              candidate === null ||
-              typeof candidate !== 'object' ||
-              !candidate.walkable ||
-              candidate.fog !== 'visible'
-            ) {
+            if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
               continue;
             }
-            const candX = candidate.x;
-            const candY = candidate.y;
+            let candX = Number.NaN;
+            let candY = Number.NaN;
+            try {
+              candX = candidate.x;
+              candY = candidate.y;
+            } catch {
+              continue;
+            }
             if (
               Number.isFinite(candX) &&
               Number.isFinite(candY) &&
               Math.round(candX) === targetGx &&
               Math.round(candY) === targetGy
             ) {
-              return tryEmitSteleMistMatchedCell(
-                candX,
-                candY,
-                targetGx,
-                targetGy,
-                midAlpha,
-                filAlpha,
-                visibleWalkableCells,
-                originX,
-                originY,
-                tileSize,
-                hasViewportBounds,
-                vpW,
-                vpH,
-                reachX,
-                cullReachY,
-                reachY,
-                steleBraziers,
-                maxOffscreenStashLen,
-                confirmedReachableOffscreen,
-              );
+              matchedCandidate = candidate;
+              matchedX = candX;
+              matchedY = candY;
             }
           }
-          return confirmedReachableOffscreen;
         } catch {
           cellLookupFailed = true;
+        }
+        if (!cellLookupFailed) {
+          if (matchedCandidate === undefined) {
+            return confirmedReachableOffscreen;
+          }
+          let isVisibleWalkable = false;
+          try {
+            isVisibleWalkable =
+              Boolean(matchedCandidate.walkable) && matchedCandidate.fog === 'visible';
+          } catch {
+            isVisibleWalkable = false;
+          }
+          if (!isVisibleWalkable) {
+            return confirmedReachableOffscreen;
+          }
+          return tryEmitSteleMistMatchedCell(
+            matchedX,
+            matchedY,
+            targetGx,
+            targetGy,
+            midAlpha,
+            filAlpha,
+            visibleWalkableCells,
+            originX,
+            originY,
+            tileSize,
+            hasViewportBounds,
+            vpW,
+            vpH,
+            reachX,
+            cullReachY,
+            reachY,
+            steleBraziers,
+            maxOffscreenStashLen,
+            confirmedReachableOffscreen,
+          );
         }
       } else {
         cellLookupFailed = true;
@@ -12421,20 +12553,34 @@ function tryCollectSteleMistCoordCell(
   }
   if (!useGridLookup && directCell === undefined && (useAllCells || cellLookupFailed)) {
     if (allCells !== null && allCellsLen > 0) {
-      for (let j = allCellsLen - 1; j >= 0; j -= 1) {
-        const candidate = allCells[j];
-        if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+      const safeAllLen = Math.min(allCellsLen, readSafeCellListLength(allCells));
+      for (let j = safeAllLen - 1; j >= 0; j -= 1) {
+        let candidate: DungeonRenderCell | undefined;
+        let candX = Number.NaN;
+        let candY = Number.NaN;
+        try {
+          candidate = allCells[j];
+          if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+            continue;
+          }
+          candX = candidate.x;
+          candY = candidate.y;
+        } catch {
           continue;
         }
-        const candX = candidate.x;
-        const candY = candidate.y;
         if (
           Number.isFinite(candX) &&
           Number.isFinite(candY) &&
           Math.round(candX) === targetGx &&
           Math.round(candY) === targetGy
         ) {
-          if (!candidate.walkable || candidate.fog !== 'visible') {
+          let isVisibleWalkable = false;
+          try {
+            isVisibleWalkable = Boolean(candidate.walkable) && candidate.fog === 'visible';
+          } catch {
+            isVisibleWalkable = false;
+          }
+          if (!isVisibleWalkable) {
             return confirmedReachableOffscreen;
           }
           return tryEmitSteleMistMatchedCell(
@@ -12463,25 +12609,36 @@ function tryCollectSteleMistCoordCell(
       return confirmedReachableOffscreen;
     }
     if (cellLookupFailed) {
-      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-        const cell = visibleWalkableCells[j];
-        if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible'
-        ) {
+      const visLen = readSafeCellListLength(visibleWalkableCells);
+      for (let j = visLen - 1; j >= 0; j -= 1) {
+        let cell: DungeonRenderCell | undefined;
+        let cellX = Number.NaN;
+        let cellY = Number.NaN;
+        try {
+          cell = visibleWalkableCells[j];
+          if (cell === undefined || cell === null || typeof cell !== 'object') {
+            continue;
+          }
+          cellX = cell.x;
+          cellY = cell.y;
+        } catch {
           continue;
         }
-        const cellX = cell.x;
-        const cellY = cell.y;
         if (
           Number.isFinite(cellX) &&
           Number.isFinite(cellY) &&
           Math.round(cellX) === targetGx &&
           Math.round(cellY) === targetGy
         ) {
+          let isVisibleWalkable = false;
+          try {
+            isVisibleWalkable = Boolean(cell.walkable) && cell.fog === 'visible';
+          } catch {
+            isVisibleWalkable = false;
+          }
+          if (!isVisibleWalkable) {
+            return confirmedReachableOffscreen;
+          }
           return tryEmitSteleMistMatchedCell(
             cellX,
             cellY,
@@ -12509,18 +12666,23 @@ function tryCollectSteleMistCoordCell(
     }
   }
 
-  if (
-    directCell === undefined ||
-    directCell === null ||
-    typeof directCell !== 'object' ||
-    !directCell.walkable ||
-    directCell.fog !== 'visible'
-  ) {
+  if (directCell === undefined || directCell === null || typeof directCell !== 'object') {
     return confirmedReachableOffscreen;
   }
-  const cellX = directCell.x;
-  const cellY = directCell.y;
+  let isDirectVisibleWalkable = false;
+  let cellX = Number.NaN;
+  let cellY = Number.NaN;
+  try {
+    isDirectVisibleWalkable = Boolean(directCell.walkable) && directCell.fog === 'visible';
+    if (isDirectVisibleWalkable) {
+      cellX = directCell.x;
+      cellY = directCell.y;
+    }
+  } catch {
+    return confirmedReachableOffscreen;
+  }
   if (
+    !isDirectVisibleWalkable ||
     !Number.isFinite(cellX) ||
     !Number.isFinite(cellY) ||
     Math.round(cellX) !== targetGx ||
@@ -12864,34 +13026,41 @@ function drawSteleCloisterMistDriftOverlayInternal(
     }
 
     // 2. Visible walkable 2F focal landmark tiles ('sanctuary' | 'relic' | 'vault' | 'altar' | 'exit' | 'entrance').
+    const visLen = readSafeCellListLength(visibleWalkableCells);
     for (
       let i = 0;
-      i < visibleWalkableCells.length && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+      i < visLen && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
       i += 1
     ) {
-      const cell = visibleWalkableCells[i];
-      if (
-        cell === undefined ||
-        cell === null ||
-        typeof cell !== 'object' ||
-        !cell.walkable ||
-        cell.fog !== 'visible'
-      ) {
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        const cell = visibleWalkableCells[i];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const marker = cell.marker;
+        if (
+          marker !== 'sanctuary' &&
+          marker !== 'relic' &&
+          marker !== 'vault' &&
+          marker !== 'altar' &&
+          marker !== 'exit' &&
+          marker !== 'entrance'
+        ) {
+          continue;
+        }
+        cellX = cell.x;
+        cellY = cell.y;
+      } catch {
         continue;
       }
-      const marker = cell.marker;
-      if (
-        marker !== 'sanctuary' &&
-        marker !== 'relic' &&
-        marker !== 'vault' &&
-        marker !== 'altar' &&
-        marker !== 'exit' &&
-        marker !== 'entrance'
-      ) {
-        continue;
-      }
-      const cellX = cell.x;
-      const cellY = cell.y;
       if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
         continue;
       }
@@ -12943,10 +13112,10 @@ function drawSteleCloisterMistDriftOverlayInternal(
             gx < gridWidth &&
             gy >= 0 &&
             gy < gridHeight &&
-            gridCells[gy * gridWidth + gx] === cell) ||
+            hasApronGridCell(gridCells, gy * gridWidth + gx)) ||
             (useCellLookup &&
               safeCellLookup !== null &&
-              getCellFromLookup(safeCellLookup, cellX, cellY) === cell) ||
+              hasApronLookupCell(safeCellLookup, gx, gy, cellX, cellY)) ||
             (useAllCells && SCRATCH_APRON_ALL_CELLS_LOOKUP.has(packCellCoord(gx, gy))))
         ) {
           continue;
@@ -13042,6 +13211,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
         innerMinGy,
         innerMaxGy,
         useCellLookup,
+        safeCellLookup,
         safeLookupMap,
         useAllCells,
         allCells,
@@ -13119,21 +13289,27 @@ function drawSteleCloisterMistDriftOverlayInternal(
       const maxStashLen = MAX_STELE_MIST_EMITTERS * 2 * STELE_MIST_STASH_STRIDE;
       for (
         let i = 0;
-        i < visibleWalkableCells.length && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+        i < visLen && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
         i += 1
       ) {
-        const cell = visibleWalkableCells[i];
-        if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible'
-        ) {
+        let cellX = Number.NaN;
+        let cellY = Number.NaN;
+        try {
+          const cell = visibleWalkableCells[i];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible'
+          ) {
+            continue;
+          }
+          cellX = cell.x;
+          cellY = cell.y;
+        } catch {
           continue;
         }
-        const cellX = cell.x;
-        const cellY = cell.y;
         if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
           continue;
         }
@@ -13187,10 +13363,10 @@ function drawSteleCloisterMistDriftOverlayInternal(
                 gx < gridWidth &&
                 gy >= 0 &&
                 gy < gridHeight &&
-                gridCells[gy * gridWidth + gx] === cell) ||
+                hasApronGridCell(gridCells, gy * gridWidth + gx)) ||
                 (useCellLookup &&
                   safeCellLookup !== null &&
-                  getCellFromLookup(safeCellLookup, cellX, cellY) === cell) ||
+                  hasApronLookupCell(safeCellLookup, gx, gy, cellX, cellY)) ||
                 (useAllCells && SCRATCH_APRON_ALL_CELLS_LOOKUP.has(packCellCoord(gx, gy))))
             )
           ) {
@@ -13375,6 +13551,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
           innerMinGy,
           innerMaxGy,
           useCellLookup,
+          safeCellLookup,
           safeLookupMap,
           useAllCells,
           allCells,
@@ -13554,19 +13731,25 @@ function drawSteleCloisterMistDriftOverlayInternal(
     if (canClip) {
       const emitterLen = SCRATCH_STELE_MIST_EMITTERS.length;
       const singleEmitter = emitterLen === STELE_MIST_EMITTER_STRIDE;
-      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-        const cell = visibleWalkableCells[j];
-        if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible'
-        ) {
+      for (let j = 0; j < visLen; j += 1) {
+        let cellX = Number.NaN;
+        let cellY = Number.NaN;
+        try {
+          const cell = visibleWalkableCells[j];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible'
+          ) {
+            continue;
+          }
+          cellX = cell.x;
+          cellY = cell.y;
+        } catch {
           continue;
         }
-        const cellX = cell.x;
-        const cellY = cell.y;
         if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
           continue;
         }
@@ -15280,19 +15463,26 @@ function compactReachableBellOffscreenStash(
   if (remainingUnmarked > 0) {
     const reachSq = reach * reach;
     const hasFiniteReachSq = Number.isFinite(reachSq * 2);
-    for (let j = 0; j < visibleWalkableCells.length && remainingUnmarked > 0; j += 1) {
-      const cell = visibleWalkableCells[j];
-      if (
-        cell === undefined ||
-        cell === null ||
-        typeof cell !== 'object' ||
-        !cell.walkable ||
-        cell.fog !== 'visible'
-      ) {
+    const visLen = readSafeCellListLength(visibleWalkableCells);
+    for (let j = 0; j < visLen && remainingUnmarked > 0; j += 1) {
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        cellX = cell.x;
+        cellY = cell.y;
+      } catch {
         continue;
       }
-      const cellX = cell.x;
-      const cellY = cell.y;
       if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
         continue;
       }
@@ -15440,21 +15630,27 @@ function tryCollectBellResonanceApronFocalCell(
   maxOffscreenStashLen: number,
   confirmedReachableOffscreen: number,
 ): number {
-  if (
-    cell === undefined ||
-    cell === null ||
-    typeof cell !== 'object' ||
-    !cell.walkable ||
-    cell.fog !== 'visible'
-  ) {
+  let cellX = Number.NaN;
+  let cellY = Number.NaN;
+  try {
+    if (
+      cell === undefined ||
+      cell === null ||
+      typeof cell !== 'object' ||
+      !cell.walkable ||
+      cell.fog !== 'visible'
+    ) {
+      return confirmedReachableOffscreen;
+    }
+    const marker = cell.marker;
+    if (marker !== 'boss' && marker !== 'exit' && marker !== 'altar') {
+      return confirmedReachableOffscreen;
+    }
+    cellX = cell.x;
+    cellY = cell.y;
+  } catch {
     return confirmedReachableOffscreen;
   }
-  const marker = cell.marker;
-  if (marker !== 'boss' && marker !== 'exit' && marker !== 'altar') {
-    return confirmedReachableOffscreen;
-  }
-  const cellX = cell.x;
-  const cellY = cell.y;
   if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
     return confirmedReachableOffscreen;
   }
@@ -15610,41 +15806,55 @@ function tryCollectBellResonanceCoordCell(
   allCellsLen: number,
 ): number {
   if (!useFullGridApron) {
-    for (let i = 0; i < visibleWalkableCells.length; i += 1) {
-      const cell = visibleWalkableCells[i];
+    const visLen = readSafeCellListLength(visibleWalkableCells);
+    for (let i = visLen - 1; i >= 0; i -= 1) {
+      let cell: DungeonRenderCell | undefined;
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        cell = visibleWalkableCells[i];
+        if (cell === undefined || cell === null || typeof cell !== 'object') {
+          continue;
+        }
+        cellX = cell.x;
+        cellY = cell.y;
+      } catch {
+        continue;
+      }
       if (
-        cell === undefined ||
-        cell === null ||
-        typeof cell !== 'object' ||
-        !cell.walkable ||
-        cell.fog !== 'visible'
+        !Number.isFinite(cellX) ||
+        !Number.isFinite(cellY) ||
+        Math.round(cellX) !== targetGx ||
+        Math.round(cellY) !== targetGy
       ) {
         continue;
       }
-      const cellX = cell.x;
-      const cellY = cell.y;
-      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
-        continue;
+      let isVisibleWalkable = false;
+      try {
+        isVisibleWalkable = Boolean(cell.walkable) && cell.fog === 'visible';
+      } catch {
+        isVisibleWalkable = false;
       }
-      if (Math.round(cellX) === targetGx && Math.round(cellY) === targetGy) {
-        return tryEmitBellResonanceMatchedCell(
-          cellX,
-          cellY,
-          targetGx,
-          targetGy,
-          peakAlpha,
-          visibleWalkableCells,
-          originX,
-          originY,
-          tileSize,
-          hasViewportBounds,
-          vpW,
-          vpH,
-          reach,
-          maxOffscreenStashLen,
-          confirmedReachableOffscreen,
-        );
+      if (!isVisibleWalkable) {
+        return confirmedReachableOffscreen;
       }
+      return tryEmitBellResonanceMatchedCell(
+        cellX,
+        cellY,
+        targetGx,
+        targetGy,
+        peakAlpha,
+        visibleWalkableCells,
+        originX,
+        originY,
+        tileSize,
+        hasViewportBounds,
+        vpW,
+        vpH,
+        reach,
+        maxOffscreenStashLen,
+        confirmedReachableOffscreen,
+      );
     }
     return confirmedReachableOffscreen;
   }
@@ -15658,54 +15868,74 @@ function tryCollectBellResonanceCoordCell(
       targetGy >= 0 &&
       targetGy < gridHeight
     ) {
-      directCell = gridCells[targetGy * gridWidth + targetGx];
+      directCell = readSafeGridCell(gridCells, targetGy * gridWidth + targetGx);
     }
   } else if (useCellLookup && safeCellLookup !== null && safeLookupMap !== null) {
     directCell = getCellFromLookup(safeCellLookup, targetGx, targetGy);
     if (directCell === undefined) {
       const iter = getSafeMapValuesIterable(safeLookupMap);
       if (iter !== null) {
+        let matchedCandidate: DungeonRenderCell | undefined;
+        let matchedX = Number.NaN;
+        let matchedY = Number.NaN;
         try {
           for (const candidate of iter) {
-            if (
-              candidate === undefined ||
-              candidate === null ||
-              typeof candidate !== 'object' ||
-              !candidate.walkable ||
-              candidate.fog !== 'visible'
-            ) {
+            if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
               continue;
             }
-            const candX = candidate.x;
-            const candY = candidate.y;
+            let candX = Number.NaN;
+            let candY = Number.NaN;
+            try {
+              candX = candidate.x;
+              candY = candidate.y;
+            } catch {
+              continue;
+            }
             if (
               Number.isFinite(candX) &&
               Number.isFinite(candY) &&
               Math.round(candX) === targetGx &&
               Math.round(candY) === targetGy
             ) {
-              return tryEmitBellResonanceMatchedCell(
-                candX,
-                candY,
-                targetGx,
-                targetGy,
-                peakAlpha,
-                visibleWalkableCells,
-                originX,
-                originY,
-                tileSize,
-                hasViewportBounds,
-                vpW,
-                vpH,
-                reach,
-                maxOffscreenStashLen,
-                confirmedReachableOffscreen,
-              );
+              matchedCandidate = candidate;
+              matchedX = candX;
+              matchedY = candY;
             }
           }
-          return confirmedReachableOffscreen;
         } catch {
           cellLookupFailed = true;
+        }
+        if (!cellLookupFailed) {
+          if (matchedCandidate === undefined) {
+            return confirmedReachableOffscreen;
+          }
+          let isVisibleWalkable = false;
+          try {
+            isVisibleWalkable =
+              Boolean(matchedCandidate.walkable) && matchedCandidate.fog === 'visible';
+          } catch {
+            isVisibleWalkable = false;
+          }
+          if (!isVisibleWalkable) {
+            return confirmedReachableOffscreen;
+          }
+          return tryEmitBellResonanceMatchedCell(
+            matchedX,
+            matchedY,
+            targetGx,
+            targetGy,
+            peakAlpha,
+            visibleWalkableCells,
+            originX,
+            originY,
+            tileSize,
+            hasViewportBounds,
+            vpW,
+            vpH,
+            reach,
+            maxOffscreenStashLen,
+            confirmedReachableOffscreen,
+          );
         }
       } else {
         cellLookupFailed = true;
@@ -15714,20 +15944,34 @@ function tryCollectBellResonanceCoordCell(
   }
   if (!useGridLookup && directCell === undefined && (useAllCells || cellLookupFailed)) {
     if (allCells !== null && allCellsLen > 0) {
-      for (let i = allCellsLen - 1; i >= 0; i -= 1) {
-        const candidate = allCells[i];
-        if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+      const safeAllLen = Math.min(allCellsLen, readSafeCellListLength(allCells));
+      for (let i = safeAllLen - 1; i >= 0; i -= 1) {
+        let candidate: DungeonRenderCell | undefined;
+        let candX = Number.NaN;
+        let candY = Number.NaN;
+        try {
+          candidate = allCells[i];
+          if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+            continue;
+          }
+          candX = candidate.x;
+          candY = candidate.y;
+        } catch {
           continue;
         }
-        const candX = candidate.x;
-        const candY = candidate.y;
         if (
           Number.isFinite(candX) &&
           Number.isFinite(candY) &&
           Math.round(candX) === targetGx &&
           Math.round(candY) === targetGy
         ) {
-          if (!candidate.walkable || candidate.fog !== 'visible') {
+          let isVisibleWalkable = false;
+          try {
+            isVisibleWalkable = Boolean(candidate.walkable) && candidate.fog === 'visible';
+          } catch {
+            isVisibleWalkable = false;
+          }
+          if (!isVisibleWalkable) {
             return confirmedReachableOffscreen;
           }
           return tryEmitBellResonanceMatchedCell(
@@ -15752,25 +15996,36 @@ function tryCollectBellResonanceCoordCell(
       return confirmedReachableOffscreen;
     }
     if (cellLookupFailed) {
-      for (let i = 0; i < visibleWalkableCells.length; i += 1) {
-        const cell = visibleWalkableCells[i];
-        if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible'
-        ) {
+      const visLen = readSafeCellListLength(visibleWalkableCells);
+      for (let i = visLen - 1; i >= 0; i -= 1) {
+        let cell: DungeonRenderCell | undefined;
+        let cellX = Number.NaN;
+        let cellY = Number.NaN;
+        try {
+          cell = visibleWalkableCells[i];
+          if (cell === undefined || cell === null || typeof cell !== 'object') {
+            continue;
+          }
+          cellX = cell.x;
+          cellY = cell.y;
+        } catch {
           continue;
         }
-        const cellX = cell.x;
-        const cellY = cell.y;
         if (
           Number.isFinite(cellX) &&
           Number.isFinite(cellY) &&
           Math.round(cellX) === targetGx &&
           Math.round(cellY) === targetGy
         ) {
+          let isVisibleWalkable = false;
+          try {
+            isVisibleWalkable = Boolean(cell.walkable) && cell.fog === 'visible';
+          } catch {
+            isVisibleWalkable = false;
+          }
+          if (!isVisibleWalkable) {
+            return confirmedReachableOffscreen;
+          }
           return tryEmitBellResonanceMatchedCell(
             cellX,
             cellY,
@@ -15794,18 +16049,23 @@ function tryCollectBellResonanceCoordCell(
     }
   }
 
-  if (
-    directCell === undefined ||
-    directCell === null ||
-    typeof directCell !== 'object' ||
-    !directCell.walkable ||
-    directCell.fog !== 'visible'
-  ) {
+  if (directCell === undefined || directCell === null || typeof directCell !== 'object') {
     return confirmedReachableOffscreen;
   }
-  const cellX = directCell.x;
-  const cellY = directCell.y;
+  let isDirectVisibleWalkable = false;
+  let cellX = Number.NaN;
+  let cellY = Number.NaN;
+  try {
+    isDirectVisibleWalkable = Boolean(directCell.walkable) && directCell.fog === 'visible';
+    if (isDirectVisibleWalkable) {
+      cellX = directCell.x;
+      cellY = directCell.y;
+    }
+  } catch {
+    return confirmedReachableOffscreen;
+  }
   if (
+    !isDirectVisibleWalkable ||
     !Number.isFinite(cellX) ||
     !Number.isFinite(cellY) ||
     Math.round(cellX) !== targetGx ||
@@ -16042,24 +16302,31 @@ function drawBellGalleryResonanceOverlayInternal(
     // 1. Prioritize strictly on-screen visible walkable acoustic focal tiles ('boss' | 'exit' | 'altar'),
     //    deduplicated by integer (gx, gy). Off-screen apron spill-in candidates are stashed in
     //    SCRATCH_BELL_RESONANCE_WAVES so walled-off apron tiles can never starve on-screen emitters ([WORLD-AUD-23.4], [WORLD-AUD-27.1]).
+    const visLen = readSafeCellListLength(visibleWalkableCells);
     for (
       let i = 0;
-      i < visibleWalkableCells.length && SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen;
+      i < visLen && SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen;
       i += 1
     ) {
-      const cell = visibleWalkableCells[i];
-      if (
-        cell === undefined ||
-        cell === null ||
-        typeof cell !== 'object' ||
-        !cell.walkable ||
-        cell.fog !== 'visible' ||
-        (cell.marker !== 'boss' && cell.marker !== 'exit' && cell.marker !== 'altar')
-      ) {
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        const cell = visibleWalkableCells[i];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible' ||
+          (cell.marker !== 'boss' && cell.marker !== 'exit' && cell.marker !== 'altar')
+        ) {
+          continue;
+        }
+        cellX = cell.x;
+        cellY = cell.y;
+      } catch {
         continue;
       }
-      const cellX = cell.x;
-      const cellY = cell.y;
       if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
         continue;
       }
@@ -16105,10 +16372,10 @@ function drawBellGalleryResonanceOverlayInternal(
             gx < gridWidth &&
             gy >= 0 &&
             gy < gridHeight &&
-            gridCells[gy * gridWidth + gx] === cell) ||
+            hasApronGridCell(gridCells, gy * gridWidth + gx)) ||
             (useCellLookup &&
               safeCellLookup !== null &&
-              getCellFromLookup(safeCellLookup, cellX, cellY) === cell) ||
+              hasApronLookupCell(safeCellLookup, gx, gy, cellX, cellY)) ||
             (useAllCells && SCRATCH_APRON_ALL_CELLS_LOOKUP.has(packCellCoord(gx, gy))))
         ) {
           continue;
@@ -16186,7 +16453,7 @@ function drawBellGalleryResonanceOverlayInternal(
                 continue;
               }
               confirmedReachableOffscreen = tryCollectBellResonanceApronFocalCell(
-                gridCells[rowOff + gx],
+                readSafeGridCell(gridCells, rowOff + gx),
                 visibleWalkableCells,
                 originX,
                 originY,
@@ -16239,7 +16506,7 @@ function drawBellGalleryResonanceOverlayInternal(
                 break;
               }
               confirmedReachableOffscreen = tryCollectBellResonanceApronFocalCell(
-                cell,
+                cellLookupScanFailed ? resolveApronFallbackCell(cell, safeCellLookup) : cell,
                 visibleWalkableCells,
                 originX,
                 originY,
@@ -16266,7 +16533,7 @@ function drawBellGalleryResonanceOverlayInternal(
                   break;
                 }
                 confirmedReachableOffscreen = tryCollectBellResonanceApronFocalCell(
-                  cell,
+                  resolveApronFallbackCell(cell, safeCellLookup),
                   visibleWalkableCells,
                   originX,
                   originY,
@@ -16486,19 +16753,25 @@ function drawBellGalleryResonanceOverlayInternal(
     if (canClip) {
       const waveLen = SCRATCH_BELL_RESONANCE_WAVES.length;
       const singleEmitter = SCRATCH_BELL_RESONANCE_XY.length === BELL_RESONANCE_STRIDE;
-      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-        const cell = visibleWalkableCells[j];
-        if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible'
-        ) {
+      for (let j = 0; j < visLen; j += 1) {
+        let cellX = Number.NaN;
+        let cellY = Number.NaN;
+        try {
+          const cell = visibleWalkableCells[j];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible'
+          ) {
+            continue;
+          }
+          cellX = cell.x;
+          cellY = cell.y;
+        } catch {
           continue;
         }
-        const cellX = cell.x;
-        const cellY = cell.y;
         if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
           continue;
         }
@@ -17412,8 +17685,13 @@ export function drawCourtyardHearthGlowOverlay(
         if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
           continue;
         }
-        const rx = originX + cellX * tileSize;
-        const ry = originY + cellY * tileSize;
+        const gx = Math.round(cellX) + 0;
+        const gy = Math.round(cellY) + 0;
+        if (!Number.isSafeInteger(gx) || !Number.isSafeInteger(gy)) {
+          continue;
+        }
+        const rx = originX + gx * tileSize;
+        const ry = originY + gy * tileSize;
         if (!hasSafeFiniteTileRect(rx, ry, tileSize)) {
           continue;
         }
@@ -17447,7 +17725,7 @@ export function drawCourtyardHearthGlowOverlay(
         if (!hitsEmitter) {
           continue;
         }
-        SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.push(cellY, cellX, rx, ry);
+        SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.push(gy, gx, rx, ry);
       }
       if (SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length === 0) {
         return;
