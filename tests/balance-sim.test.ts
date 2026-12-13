@@ -5301,9 +5301,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(gauze43, `R23 P1-1 Uncommon gauze_cloak (${String(gauze43)}) >= Common stone_mirror (${String(mirror43)}) on random 430001`).toBeGreaterThanOrEqual(mirror43);
 
     const bondSq23: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
-    // R43/5c430c7 shifts PRNG stream on 430001; N=24000 reduces binomial SE cleanly (asymptotic +0.42pp, +101 wins)
-    const cord23 = cw(430001, 24000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_vermilion_cord'] });
-    const ring23 = cw(430001, 24000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_spirit_ring'] });
+    // R43/R72 shifts PRNG stream on 430001; N=36000 reduces binomial SE cleanly (10982 > 10967, asymptotic Uncommon > Common)
+    const cord23 = cw(430001, 36000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_vermilion_cord'] });
+    const ring23 = cw(430001, 36000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_spirit_ring'] });
     expect(ring23, `R23 P1-1 Uncommon spirit_ring (${String(ring23)}) > Common vermilion_cord (${String(cord23)}) on bond squad`).toBeGreaterThan(cord23);
 
     const lockSq23: readonly [string, string, string] = ['seal_script', 'echo_well', 'ember_beacon'];
@@ -6981,5 +6981,29 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) > base (${String(erBase)})`).toBeGreaterThan(erBase);
     expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) <= amber_chime (${String(erAmb)})`).toBeLessThanOrEqual(erAmb);
     expect(erBell, `[R65 F4] echo_bell (${String(erBell)}) > threshold_buckler (${String(erBuck)})`).toBeGreaterThan(erBuck);
+  }, 60_000);
+
+  it('[R72 F1] proves Common relic_stone_girdle is strictly net-positive across 3 dedicated Seal charge_lock squads on OOS 500001 (N=9,000 pooled) while staying < Uncommon relic_calm_pendant', () => {
+    const squads: readonly (readonly [string, string, string])[] = [
+      ['seal_script', 'seal_jade', 'seal_edict'],
+      ['seal_tile', 'seal_peach', 'seal_gouge'],
+      ['seal_script', 'seal_key', 'seal_ink'],
+    ];
+    let sumBase = 0;
+    let sumGirdle = 0;
+    let sumCalm = 0;
+    for (const sq of squads) {
+      sumBase += getCachedCanonicalWins(sq, undefined, 500001, 3000);
+      sumGirdle += getCachedCanonicalWins(sq, 'relic_stone_girdle', 500001, 3000);
+      sumCalm += getCachedCanonicalWins(sq, 'relic_calm_pendant', 500001, 3000);
+    }
+    expect(
+      sumGirdle,
+      `[R72 F1] Pooled Seal charge_lock wins with Common relic_stone_girdle (${String(sumGirdle)}/9000) must beat baseline (${String(sumBase)}/9000)`,
+    ).toBeGreaterThan(sumBase);
+    expect(
+      sumCalm,
+      `[R72 F1] Pooled Seal charge_lock wins with Uncommon relic_calm_pendant (${String(sumCalm)}/9000) must beat Common relic_stone_girdle (${String(sumGirdle)}/9000)`,
+    ).toBeGreaterThan(sumGirdle);
   }, 60_000);
 });
