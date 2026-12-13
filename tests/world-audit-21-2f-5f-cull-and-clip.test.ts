@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { TILE_METRICS, VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import {
+  STELE_MIST_FILAMENT_PIGMENT,
+  STELE_MIST_RIBBON_PIGMENT,
   disposeTileCaches,
   drawBellGalleryResonanceOverlay,
   drawDungeonViewport,
@@ -462,7 +464,6 @@ afterEach(() => {
 
 describe('[WORLD-AUD-21.1][P1] 2F「残碑回廊」exact reach pre-cull against off-screen row slot starvation', () => {
   const theme2 = FLOOR_THEMES[2];
-  const p2 = theme2.palette;
 
   it('1a. standalone Tier 1-4 repro: off-screen row y=0 (both candidatePad band cy=-48 and resting 1280x720 flush row cy=-24) steals 0 slots', () => {
     const ts = 48;
@@ -503,7 +504,7 @@ describe('[WORLD-AUD-21.1][P1] 2F「残碑回廊」exact reach pre-cull against 
       expect(rec.fills.length, `${mode}: on-screen mist fills NOT starved`).toBeGreaterThanOrEqual(2);
       expect(rec.strokes.length, `${mode}: matching filament strokes NOT starved`).toBe(rec.fills.length);
       for (const f of rec.fills) {
-        expect(f.style).toBe(p2.accentMid);
+        expect(f.style).toBe(STELE_MIST_RIBBON_PIGMENT);
         expect(f.bounds).not.toBeNull();
         if (f.bounds !== null) {
           expect(f.bounds.cy, `${mode}: zero fills emitted from off-screen y=0`).toBeGreaterThan(0);
@@ -631,11 +632,11 @@ describe('[WORLD-AUD-21.1][P1] 2F「残碑回廊」exact reach pre-cull against 
 
       const mistRibbons = rec.fills.filter(
         (f) =>
-          f.style === p2.accentMid &&
+          f.style === STELE_MIST_RIBBON_PIGMENT &&
           f.bounds !== null &&
           f.bounds.width / Math.max(1e-6, f.bounds.height) >= 2.5,
       );
-      const mistFilaments = rec.strokes.filter((s) => s.style === p2.accentBright && s.points.length === 5);
+      const mistFilaments = rec.strokes.filter((s) => s.style === STELE_MIST_FILAMENT_PIGMENT && s.points.length === 5);
       expect(mistRibbons.length, 'drawDungeonViewport 2F must render on-screen mist ribbons').toBeGreaterThanOrEqual(2);
       expect(mistFilaments.length, 'drawDungeonViewport 2F must render matching core filaments').toBe(mistRibbons.length);
       for (const f of mistRibbons) {
@@ -685,7 +686,7 @@ describe('[WORLD-AUD-21.1][P1] 2F「残碑回廊」exact reach pre-cull against 
 
       const mistRibbons = rec.fills.filter(
         (f) =>
-          f.style === p2.accentMid &&
+          f.style === STELE_MIST_RIBBON_PIGMENT &&
           f.bounds !== null &&
           f.bounds.width / Math.max(1e-6, f.bounds.height) >= 2.5,
       );

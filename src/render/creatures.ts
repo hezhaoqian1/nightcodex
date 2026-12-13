@@ -2605,22 +2605,22 @@ function drawAffixPips(
         // Strike / Break / Flame: Upward Barbed Spear / Fang (上指双倒刺锐矛符印)
         ctx.beginPath();
         ctx.moveTo(px, py - pipRadius * 1.24);
-        ctx.lineTo(px + pipRadius * 0.44, py - pipRadius * 0.28);
-        ctx.lineTo(px + pipRadius * 1.06, py + pipRadius * 0.52);
-        ctx.lineTo(px + pipRadius * 0.36, py + pipRadius * 0.32);
+        ctx.lineTo(px + pipRadius * 0.58, py - pipRadius * 0.26);
+        ctx.lineTo(px + pipRadius * 1.08, py + pipRadius * 0.52);
+        ctx.lineTo(px + pipRadius * 0.5, py + pipRadius * 0.34);
         ctx.lineTo(px, py + pipRadius * 1.08);
-        ctx.lineTo(px - pipRadius * 0.36, py + pipRadius * 0.32);
-        ctx.lineTo(px - pipRadius * 1.06, py + pipRadius * 0.52);
-        ctx.lineTo(px - pipRadius * 0.44, py - pipRadius * 0.28);
+        ctx.lineTo(px - pipRadius * 0.5, py + pipRadius * 0.34);
+        ctx.lineTo(px - pipRadius * 1.08, py + pipRadius * 0.52);
+        ctx.lineTo(px - pipRadius * 0.58, py - pipRadius * 0.26);
         ctx.closePath();
       } else if (role === 2) {
         // Swift / Echo / Initiative: Swept Wing Chevron (双掠飞翼折箭符印)
         ctx.beginPath();
         ctx.moveTo(px, py - pipRadius * 1.18);
         ctx.lineTo(px + pipRadius * 1.12, py + pipRadius * 0.12);
-        ctx.lineTo(px + pipRadius * 0.68, py + pipRadius * 0.86);
-        ctx.lineTo(px, py + pipRadius * 0.34);
-        ctx.lineTo(px - pipRadius * 0.68, py + pipRadius * 0.86);
+        ctx.lineTo(px + pipRadius * 0.68, py + pipRadius * 0.92);
+        ctx.lineTo(px, py + pipRadius * 0.44);
+        ctx.lineTo(px - pipRadius * 0.68, py + pipRadius * 0.92);
         ctx.lineTo(px - pipRadius * 1.12, py + pipRadius * 0.12);
         ctx.closePath();
       } else {
@@ -2640,17 +2640,17 @@ function drawAffixPips(
         ctx.fillStyle = PALETTE.allyTeal;
         ctx.fill();
       } else if (role === 1) {
-        traceDiamond(ctx, px, py - pipRadius * 0.08, pipRadius * 0.46, pipRadius * 0.72);
+        traceDiamond(ctx, px, py - pipRadius * 0.06, pipRadius * 0.44, pipRadius * 0.7);
         ctx.fillStyle = PALETTE.dangerCoral;
         ctx.fill();
       } else if (role === 2) {
         ctx.beginPath();
         ctx.moveTo(px, py - pipRadius * 0.66);
-        ctx.lineTo(px + pipRadius * 0.68, py + pipRadius * 0.24);
-        ctx.lineTo(px + pipRadius * 0.34, py + pipRadius * 0.48);
-        ctx.lineTo(px, py + pipRadius * 0.06);
-        ctx.lineTo(px - pipRadius * 0.34, py + pipRadius * 0.48);
-        ctx.lineTo(px - pipRadius * 0.68, py + pipRadius * 0.24);
+        ctx.lineTo(px + pipRadius * 0.64, py + pipRadius * 0.18);
+        ctx.lineTo(px + pipRadius * 0.34, py + pipRadius * 0.36);
+        ctx.lineTo(px, py + pipRadius * 0.02);
+        ctx.lineTo(px - pipRadius * 0.34, py + pipRadius * 0.36);
+        ctx.lineTo(px - pipRadius * 0.64, py + pipRadius * 0.18);
         ctx.closePath();
         ctx.fillStyle = PALETTE.jadeBright;
         ctx.fill();

@@ -32,6 +32,7 @@ import {
   type ViteServerHandle,
 } from './cdp';
 import {
+  collectHardUiLayoutFailures,
   configureMotionPreset,
   playRunOnPage,
   settlePreGameplayReady,
@@ -889,6 +890,7 @@ function compareDeterminism(
 
 export function validateCampaignCrossMotionBattleEntries(
   campaigns: ReadonlyArray<{
+    readonly environment?: { readonly rendererMode?: 'hardware-gpu' | 'software-60hz' };
     readonly run1: BattleEntryValidationTarget | null;
     readonly run2: BattleEntryValidationTarget | null;
   }>,
@@ -898,11 +900,19 @@ export function validateCampaignCrossMotionBattleEntries(
   if (motionOption !== 'both') {
     return [];
   }
+  const attachRenderer = (
+    run: BattleEntryValidationTarget | null,
+    envRenderer: 'hardware-gpu' | 'software-60hz' | undefined,
+  ): BattleEntryValidationTarget | null => {
+    if (run === null) return null;
+    if (run.rendererMode !== undefined || envRenderer === undefined) return run;
+    return { ...run, rendererMode: envRenderer };
+  };
   const run1Group = campaigns
-    .map((c) => c.run1)
+    .map((c) => attachRenderer(c.run1, c.environment?.rendererMode))
     .filter((r): r is BattleEntryValidationTarget => r !== null);
   const run2Group = campaigns
-    .map((c) => c.run2)
+    .map((c) => attachRenderer(c.run2, c.environment?.rendererMode))
     .filter((r): r is BattleEntryValidationTarget => r !== null);
 
   const rewriteCampaignError = (err: string, runTag: 'run1' | 'run2'): string | null => {
@@ -951,6 +961,7 @@ export function evaluatePlaythroughOutcomeFailures(
     | 'resumeTimeoutCount'
     | 'segmentHzDriftWarning'
     | 'reloadSegments'
+    | 'uiLayoutWarnings'
   >,
   options: {
     readonly maxSteps: number;
@@ -967,6 +978,7 @@ export function evaluatePlaythroughOutcomeFailures(
   if (run.battleChasePillLeaks > 0) {
     failures.push(`${run.runLabel}: ${run.battleChasePillLeaks} battle chase-pill leak(s)`);
   }
+  failures.push(...collectHardUiLayoutFailures(run.runLabel, run.uiLayoutWarnings));
   if (!run.motionVerification.passed) {
     failures.push(`${run.runLabel}: motion verification failed`);
   }
@@ -2202,7 +2214,13 @@ async function main(): Promise<void> {
       return;
     }
 
-    failureReasons.push(...validateBattleEntries(runs, opts.motion, { requireCanonical60Hz }));
+    failureReasons.push(
+      ...validateBattleEntries(
+        runs.map((r) => ({ ...r, rendererMode: environment.rendererMode })),
+        opts.motion,
+        { requireCanonical60Hz },
+      ),
+    );
 
     const suiteHzSamples = collectSuiteHzSamples(runs, walkBursts);
     failureReasons.push(

@@ -701,12 +701,6 @@ describe('[R120-1][P1 · Cat 2 Write→Read FSL] HUD update() pure-read dialog p
       expect(mixerToggleBtn).toBeDefined();
       expect(partySlotBtn).toBeDefined();
 
-      // Open mixer AND pin party slot 0 so BOTH update() dialog teardown guards are active
-      mixerToggleBtn.dispatch('click');
-      expect(mixerPopover.hidden).toBe(false);
-      partyStrip.dispatch('contextmenu', { target: partySlotBtn });
-      expect(partyAffixPopover.hidden).toBe(false);
-
       // Mount a sibling wrapper with a CSS-class-hidden dialog (no [hidden] attr, no inline style)
       // so isDialogElementHidden must reach Pass 2 (getComputedStyle) to verify it is hidden.
       const cssWrapper = env.createElement('div');
@@ -716,45 +710,88 @@ describe('[R120-1][P1 · Cat 2 Write→Read FSL] HUD update() pure-read dialog p
       cssWrapper.appendChild(cssClosedDialog);
       env.host.appendChild(cssWrapper);
 
-      // Mutate HUD state (turn advances) so hud.update() performs real DOM writes
-      env.resetTracking();
-      const nextTurnSnap: UiViewModel = {
-        ...baseSnap,
-        dungeon: { ...baseSnap.dungeon, turn: baseSnap.dungeon.turn + 1 },
-      };
-      hud.update(nextTurnSnap, { isPreview: false });
-
-      expect(env.getWriteCount(), 'test must actually exercise HUD DOM writes').toBeGreaterThan(0);
-      const postWriteReads = env.computedStyleLog.filter((rec) => rec.afterDomWrite);
-      expect(
-        postWriteReads.length,
-        'hud.update() must NOT call window.getComputedStyle after DOM writes (Write→Read FSL)',
-      ).toBe(0);
-      const dialogStyleReads = env.computedStyleLog.filter((rec) => rec.target === cssClosedDialog);
-      expect(
-        dialogStyleReads.length,
-        'hasOtherVisibleDialog() must be cached once in Phase 1 rather than called twice',
-      ).toBe(1);
-      // CSS-hidden dialog must NOT close mixer or pinned party affix popover
+      // Phase A: mixerOpen active (R29-1 enforces mutual exclusion with pinnedPartySlot) ->
+      // Phase-1 pure-read pre-measure with 0 post-write getComputedStyle calls
+      mixerToggleBtn.dispatch('click');
       expect(mixerPopover.hidden).toBe(false);
-      expect(partyAffixPopover.hidden).toBe(false);
 
-      // Now make the sibling dialog genuinely visible: next update() must close BOTH
-      // mixerPopover and partyAffixPopover with 0 post-write getComputedStyle calls!
+      env.resetTracking();
+      hud.update(
+        {
+          ...baseSnap,
+          dungeon: { ...baseSnap.dungeon, turn: baseSnap.dungeon.turn + 1 },
+        },
+        { isPreview: false },
+      );
+
+      expect(env.getWriteCount(), 'mixerOpen update must actually exercise HUD DOM writes').toBeGreaterThan(0);
+      expect(
+        env.computedStyleLog.filter((rec) => rec.afterDomWrite).length,
+        'hud.update() (mixerOpen) must NOT call window.getComputedStyle after DOM writes (Write→Read FSL)',
+      ).toBe(0);
+      expect(
+        env.computedStyleLog.filter((rec) => rec.target === cssClosedDialog).length,
+        'hasOtherVisibleDialog() must be cached once in Phase 1 for mixerOpen',
+      ).toBe(1);
+      expect(mixerPopover.hidden).toBe(false);
+
+      // Making sibling dialog visible closes mixerPopover with 0 post-write getComputedStyle calls
       cssClosedDialog.simulatedComputedDisplay = 'flex';
       env.resetTracking();
-      const nextTurnSnap2: UiViewModel = {
-        ...baseSnap,
-        dungeon: { ...baseSnap.dungeon, turn: baseSnap.dungeon.turn + 2 },
-      };
-      hud.update(nextTurnSnap2, { isPreview: false });
-
+      hud.update(
+        {
+          ...baseSnap,
+          dungeon: { ...baseSnap.dungeon, turn: baseSnap.dungeon.turn + 2 },
+        },
+        { isPreview: false },
+      );
       expect(env.getWriteCount()).toBeGreaterThan(0);
       expect(
         env.computedStyleLog.filter((rec) => rec.afterDomWrite).length,
-        'teardown update() with visible sibling dialog must perform 0 post-write getComputedStyle calls',
+        'mixerOpen teardown update() with visible sibling dialog must perform 0 post-write getComputedStyle calls',
       ).toBe(0);
       expect(mixerPopover.hidden).toBe(true);
+
+      // Phase B: pinnedPartySlot active (after mixer closed & sibling dialog hidden again) ->
+      // Phase-1 pure-read pre-measure with 0 post-write getComputedStyle calls
+      cssClosedDialog.simulatedComputedDisplay = 'none';
+      partyStrip.dispatch('contextmenu', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+
+      env.resetTracking();
+      hud.update(
+        {
+          ...baseSnap,
+          dungeon: { ...baseSnap.dungeon, turn: baseSnap.dungeon.turn + 3 },
+        },
+        { isPreview: false },
+      );
+      expect(env.getWriteCount(), 'pinnedPartySlot update must actually exercise HUD DOM writes').toBeGreaterThan(0);
+      expect(
+        env.computedStyleLog.filter((rec) => rec.afterDomWrite).length,
+        'hud.update() (pinnedPartySlot) must NOT call window.getComputedStyle after DOM writes (Write→Read FSL)',
+      ).toBe(0);
+      expect(
+        env.computedStyleLog.filter((rec) => rec.target === cssClosedDialog).length,
+        'hasOtherVisibleDialog() must be cached once in Phase 1 for pinnedPartySlot',
+      ).toBe(1);
+      expect(partyAffixPopover.hidden).toBe(false);
+
+      // Making sibling dialog visible closes pinnedPartySlot with 0 post-write getComputedStyle calls
+      cssClosedDialog.simulatedComputedDisplay = 'flex';
+      env.resetTracking();
+      hud.update(
+        {
+          ...baseSnap,
+          dungeon: { ...baseSnap.dungeon, turn: baseSnap.dungeon.turn + 4 },
+        },
+        { isPreview: false },
+      );
+      expect(env.getWriteCount()).toBeGreaterThan(0);
+      expect(
+        env.computedStyleLog.filter((rec) => rec.afterDomWrite).length,
+        'pinnedPartySlot teardown update() with visible sibling dialog must perform 0 post-write getComputedStyle calls',
+      ).toBe(0);
       expect(partyAffixPopover.hidden).toBe(true);
     } finally {
       hud.destroy();
