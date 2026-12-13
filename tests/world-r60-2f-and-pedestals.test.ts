@@ -833,8 +833,8 @@ describe('R6.0 Part 1: 2F「残碑回廊」ground carved stele & celadon-lichen 
     const upgradedHighWash = withAlpha(p2.floorWash, 0.98);
     const sharpenedBevel = withAlpha(p2.wallTrimSubtle, 0.56);
     const steleBezelCatchlight = withAlpha(p2.wallTrimSubtle, 0.22);
-    const seamMossDark = withAlpha(p2.accentDark, 0.16);
-    const seamMossMid = withAlpha(p2.accentMid, 0.08);
+    const seamMossDark = withAlpha('#1C2C21', 0.16);
+    const seamMossMid = withAlpha('#314939', 0.08);
     const plaqueFill = withAlpha(p2.floorWash, 0.84);
 
     let seenMidWash = 0;

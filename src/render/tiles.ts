@@ -2776,6 +2776,9 @@ function packCellCoord(x: number, y: number): number | string {
   return cellKey(x, y);
 }
 
+/** Cached intrinsic `Map.prototype.size` getter for O(1) zero-alloc `[[MapData]]` slot checks. */
+const MAP_PROTOTYPE_SIZE_GET = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get;
+
 function isValidLookupMap(
   candidate: unknown,
 ): candidate is ReadonlyMap<string | number, DungeonRenderCell> {
@@ -2783,8 +2786,14 @@ function isValidLookupMap(
     return false;
   }
   try {
-    const obj = candidate as { readonly get?: unknown; readonly values?: unknown };
-    return typeof obj.get === 'function' && typeof obj.values === 'function';
+    const getFn = (candidate as { readonly get?: unknown }).get;
+    if (typeof getFn !== 'function') {
+      return false;
+    }
+    if (getFn === Map.prototype.get && typeof MAP_PROTOTYPE_SIZE_GET === 'function') {
+      MAP_PROTOTYPE_SIZE_GET.call(candidate);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -2833,7 +2842,21 @@ function resolveSafeIterableLookupMap(
   if (isPackedCellLookup(lookup)) {
     return lookup.packed;
   }
-  return isValidLookupMap(lookup) ? lookup : null;
+  if (!isValidLookupMap(lookup)) {
+    return null;
+  }
+  try {
+    const valuesFn = (lookup as { readonly values?: unknown }).values;
+    if (typeof valuesFn !== 'function') {
+      return null;
+    }
+    if (valuesFn === Map.prototype.values && typeof MAP_PROTOTYPE_SIZE_GET === 'function') {
+      MAP_PROTOTYPE_SIZE_GET.call(lookup);
+    }
+    return lookup;
+  } catch {
+    return null;
+  }
 }
 
 function getSafeMapValuesIterable(
@@ -2908,10 +2931,15 @@ function getCellFromLookup(
     }
     if (
       lookup !== null &&
-      (typeof lookup === 'object' || typeof lookup === 'function') &&
-      typeof (lookup as { readonly get?: unknown }).get === 'function'
+      lookup !== undefined &&
+      (typeof lookup === 'object' || typeof lookup === 'function')
     ) {
-      return lookup.get(cellKey(x, y));
+      const directGet = (lookup as { readonly get?: unknown }).get;
+      if (typeof directGet === 'function') {
+        return (
+          directGet as (this: unknown, key: string) => DungeonRenderCell | undefined
+        ).call(lookup, cellKey(x, y));
+      }
     }
   } catch {
     return undefined;
@@ -3958,7 +3986,7 @@ export function drawCorridorDepthPass(
     gridCells,
     gridWidth,
     gridHeight,
-    cellLookup,
+    sanitizePublicCellLookup(cellLookup),
     originX,
     originY,
     tileSize,
@@ -6603,12 +6631,7 @@ export function drawStaticDungeonPass(
     gridCells !== null &&
     gridCells !== undefined &&
     typeof gridCells.length === 'number';
-  const validCellLookup =
-    cellLookup !== null &&
-    cellLookup !== undefined &&
-    typeof cellLookup.get === 'function'
-      ? cellLookup
-      : null;
+  const validCellLookup = sanitizePublicCellLookup(cellLookup);
   const validCorrodeTideMask =
     hasValidDims &&
     corrodeTideMask !== null &&
@@ -9017,7 +9040,7 @@ export function drawCorrodeTideOverlay(
       theme,
       t,
       gridCells,
-      cellLookup,
+      sanitizePublicCellLookup(cellLookup),
       allCells,
       null,
     );
@@ -13388,10 +13411,12 @@ function collectSealCourtVisiblePatrolLanterns(
     gridWidth > 0 &&
     gridHeight > 0 &&
     gridCells.length >= gridWidth * gridHeight;
-  const useCellLookup = !useGridLookup && cellLookup !== null && cellLookup !== undefined;
+  const validCellLookup: AnyCellLookup | null = !useGridLookup
+    ? resolveSafeCellLookup(cellLookup)
+    : null;
   const useAllCells =
     !useGridLookup &&
-    !useCellLookup &&
+    validCellLookup === null &&
     allCells !== null &&
     allCells !== undefined &&
     typeof allCells.length === 'number';
@@ -13446,6 +13471,7 @@ function collectSealCourtVisiblePatrolLanterns(
     const lgx = Math.round(lx);
     const lgy = Math.round(ly);
     let duplicateIndex = -1;
+    let sameTileConfirmed = false;
     for (
       let k = 0;
       k < SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length;
@@ -13455,55 +13481,61 @@ function collectSealCourtVisiblePatrolLanterns(
         SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k] === lgx &&
         SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 1] === lgy
       ) {
-        duplicateIndex = k;
-        break;
+        sameTileConfirmed = true;
+        if (
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 3] === lx &&
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 4] === ly
+        ) {
+          duplicateIndex = k;
+          break;
+        }
       }
     }
     if (duplicateIndex >= 0) {
       const prevR = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] ?? 0;
       if (effectiveR > prevR) {
         SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] = effectiveR;
-        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 3] = lx;
-        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 4] = ly;
       }
       continue;
     }
 
-    let cell: DungeonRenderCell | undefined;
-    if (useGridLookup) {
-      if (lgx >= 0 && lgx < gridWidth && lgy >= 0 && lgy < gridHeight) {
-        cell = gridCells[lgy * gridWidth + lgx];
-      }
-    } else if (useCellLookup) {
-      cell = getCellFromLookup(cellLookup, lgx, lgy);
-    } else {
-      const scanCells = useAllCells ? allCells : visibleWalkableCells;
-      for (let j = scanCells.length - 1; j >= 0; j -= 1) {
-        const candidate = scanCells[j];
-        if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
-          continue;
+    if (!sameTileConfirmed) {
+      let cell: DungeonRenderCell | undefined;
+      if (useGridLookup) {
+        if (lgx >= 0 && lgx < gridWidth && lgy >= 0 && lgy < gridHeight) {
+          cell = gridCells[lgy * gridWidth + lgx];
         }
-        const cellX = candidate.x;
-        const cellY = candidate.y;
-        if (
-          Number.isFinite(cellX) &&
-          Number.isFinite(cellY) &&
-          Math.round(cellX) === lgx &&
-          Math.round(cellY) === lgy
-        ) {
-          cell = candidate;
-          break;
+      } else if (validCellLookup !== null) {
+        cell = getCellFromLookup(validCellLookup, lgx, lgy);
+      } else {
+        const scanCells = useAllCells ? allCells : visibleWalkableCells;
+        for (let j = scanCells.length - 1; j >= 0; j -= 1) {
+          const candidate = scanCells[j];
+          if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+            continue;
+          }
+          const cellX = candidate.x;
+          const cellY = candidate.y;
+          if (
+            Number.isFinite(cellX) &&
+            Number.isFinite(cellY) &&
+            Math.round(cellX) === lgx &&
+            Math.round(cellY) === lgy
+          ) {
+            cell = candidate;
+            break;
+          }
         }
       }
-    }
-    if (
-      cell === undefined ||
-      cell === null ||
-      typeof cell !== 'object' ||
-      !cell.walkable ||
-      cell.fog !== 'visible'
-    ) {
-      continue;
+      if (
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog !== 'visible'
+      ) {
+        continue;
+      }
     }
     SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.push(lgx, lgy, effectiveR, lx, ly);
   }
@@ -13594,9 +13626,33 @@ function hasSealCourtEmitterCoord(gx: number, gy: number): boolean {
 }
 
 /**
+ * Zero-allocation integer-tile deduplication check returning true when an earlier entry
+ * `prev < lanternIndex` in `SCRATCH_SEAL_COURT_VISIBLE_LANTERNS` already occupies `(lgx, lgy)`.
+ * Keeps smoothly gliding patrol lanterns rounding to the same tile distinct for continuous
+ * light-disk checks while preventing double-counting in Pass 1a/1b/4c flank selection ([R127-3]).
+ */
+function isDuplicatePatrolLanternTile(
+  lanternIndex: number,
+  lgx: number,
+  lgy: number,
+): boolean {
+  const limit = lanternIndex * SEAL_COURT_VISIBLE_LANTERN_STRIDE;
+  for (let prev = 0; prev < limit; prev += SEAL_COURT_VISIBLE_LANTERN_STRIDE) {
+    if (
+      SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[prev] === lgx &&
+      SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[prev + 1] === lgy
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Single-pass zero-allocation pre-collector scanning `visibleWalkableCells` at most once per frame
- * to populate up to 4 cardinal flank slots (`W, E, N, S`) per confirmed-visible 3F patrol lantern
- * inside `SCRATCH_SEAL_COURT_PATROL_NEIGHBORS` (4-stride `[cellX, cellY, gx, gy]`, `NaN` when empty).
+ * to populate up to 4 cardinal flank slots (`W, E, N, S`) per unique integer tile of confirmed-visible
+ * 3F patrol lanterns inside `SCRATCH_SEAL_COURT_PATROL_NEIGHBORS` (4-stride `[cellX, cellY, gx, gy]`,
+ * `NaN` when empty, `+Infinity` sentinel for duplicate integer-tile gliding lanterns).
  * Reads `cell.marker` lazily ONLY on unfilled cardinal flank cells to preserve non-flank TOCTOU parity.
  */
 function precollectSealCourtPatrolNeighbors(
@@ -13616,13 +13672,21 @@ function precollectSealCourtPatrolNeighbors(
   let patrolMaxX = Number.NEGATIVE_INFINITY;
   let patrolMinY = Number.POSITIVE_INFINITY;
   let patrolMaxY = Number.NEGATIVE_INFINITY;
+  let uniqueLanternCount = 0;
   for (let li = 0; li < lanternCount; li += 1) {
     const base = li * SEAL_COURT_VISIBLE_LANTERN_STRIDE;
     const lgx = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[base];
     const lgy = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[base + 1];
-    if (lgx === undefined || lgy === undefined) {
+    const isDuplicate =
+      lgx === undefined || lgy === undefined || isDuplicatePatrolLanternTile(li, lgx, lgy);
+    const slotInitX = isDuplicate ? Number.POSITIVE_INFINITY : Number.NaN;
+    for (let dir = 0; dir < 4; dir += 1) {
+      SCRATCH_SEAL_COURT_PATROL_NEIGHBORS.push(slotInitX, 0, 0, 0);
+    }
+    if (isDuplicate) {
       continue;
     }
+    uniqueLanternCount += 1;
     const minX = lgx - 1;
     const maxX = lgx + 1;
     const minY = lgy - 1;
@@ -13633,12 +13697,11 @@ function precollectSealCourtPatrolNeighbors(
     if (maxY > patrolMaxY) patrolMaxY = maxY;
   }
 
-  const slotCount = lanternCount * 4;
-  for (let s = 0; s < slotCount; s += 1) {
-    SCRATCH_SEAL_COURT_PATROL_NEIGHBORS.push(Number.NaN, 0, 0, 0);
+  if (uniqueLanternCount === 0) {
+    return;
   }
 
-  let remainingSlots = slotCount;
+  let remainingSlots = uniqueLanternCount * 4;
   for (let j = 0; j < visibleWalkableCells.length && remainingSlots > 0; j += 1) {
     const cell = visibleWalkableCells[j];
     if (
@@ -13730,10 +13793,20 @@ function collectSealCourtPatrolNeighbors(
   }
   const lanternStride = 4 * SEAL_COURT_PATROL_NEIGHBOR_STRIDE;
   for (
-    let lOff = 0;
+    let li = 0, lOff = 0;
     lOff < neighborFlatLen && SCRATCH_SEAL_COURT_EMITTERS.length < maxTotalFlatLen;
-    lOff += lanternStride
+    li += 1, lOff += lanternStride
   ) {
+    const vBase = li * SEAL_COURT_VISIBLE_LANTERN_STRIDE;
+    const lgx = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[vBase];
+    const lgy = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[vBase + 1];
+    if (
+      lgx === undefined ||
+      lgy === undefined ||
+      isDuplicatePatrolLanternTile(li, lgx, lgy)
+    ) {
+      continue;
+    }
     let pickedForLantern = 0;
     for (
       let dir = 0;
@@ -13752,7 +13825,7 @@ function collectSealCourtPatrolNeighbors(
         cellY === undefined ||
         ngxCur === undefined ||
         ngyCur === undefined ||
-        cellX !== cellX
+        !Number.isFinite(cellX)
       ) {
         continue;
       }
@@ -14148,7 +14221,7 @@ export function drawSealCourtAmbientOverlay(
     gridCells ?? null,
     gridWidth ?? 0,
     gridHeight ?? 0,
-    cellLookup ?? null,
+    sanitizePublicCellLookup(cellLookup),
     allCells ?? null,
   );
 }

@@ -709,7 +709,7 @@ describe('[R69-B8K #1] [R132-1][R128-Play-1][R129-Play-4]: Boss [T] final-turn t
 
       const evDown = activeEnv.dispatchWindowKeyDown({ key: 'ArrowDown', code: 'ArrowDown' });
       expect(evDown.defaultPrevented).toBe(true);
-      expect(popover.scrollTop).toBe(36);
+      expect(popover.scrollTop).toBe(59); // Math.max(36, Math.round(130 * 0.45))
       expect(scrollCue.classList.contains('nc-target-pop-scroll-cue--reached')).toBe(false);
 
       const evPageDown = activeEnv.dispatchWindowKeyDown({ key: 'PageDown', code: 'PageDown' });
@@ -719,7 +719,7 @@ describe('[R69-B8K #1] [R132-1][R128-Play-1][R129-Play-4]: Boss [T] final-turn t
 
       const evUp = activeEnv.dispatchWindowKeyDown({ key: 'ArrowUp', code: 'ArrowUp' });
       expect(evUp.defaultPrevented).toBe(true);
-      expect(popover.scrollTop).toBe(84);
+      expect(popover.scrollTop).toBe(61); // 120 - 59
       expect(scrollCue.classList.contains('nc-target-pop-scroll-cue--reached')).toBe(false);
 
       const evPageUp = activeEnv.dispatchWindowKeyDown({ key: 'PageUp', code: 'PageUp' });

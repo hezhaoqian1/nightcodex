@@ -575,9 +575,9 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
     const p2 = theme2.palette;
     const backingStyle = withAlpha(p2.wallShadowInk, 0.42);
     const frameStyle = withAlpha(p2.wallShadowInk, 0.72);
-    const patinaWashStyle = withAlpha(p2.accentDark, 0.38);
-    const patinaMidStyle = withAlpha(p2.accentMid, 0.34);
-    const patinaBrightStyle = withAlpha(p2.accentBright, 0.28);
+    const patinaWashStyle = withAlpha('#1C2C21', 0.38);
+    const patinaMidStyle = withAlpha('#314939', 0.34);
+    const patinaBrightStyle = withAlpha('#506E5A', 0.28);
     const cleavageInkStyle = withAlpha(p2.crackInk, 0.52);
 
     const rec0 = createExactRecorder();
@@ -793,9 +793,9 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
     // 4. Visual luminance hierarchy & wallRim separation on wall-cap pediment.
     const capRgb = hexToRgb(p2.wallCap);
     const backingRgb = blendOverRgb(p2.wallShadowInk, capRgb, 0.42);
-    const washRgb = blendOverRgb(p2.accentDark, backingRgb, 0.38);
-    const midRgb = blendOverRgb(p2.accentMid, backingRgb, 0.34);
-    const brightRgb = blendOverRgb(p2.accentBright, backingRgb, 0.28);
+    const washRgb = blendOverRgb('#1C2C21', backingRgb, 0.38);
+    const midRgb = blendOverRgb('#314939', backingRgb, 0.34);
+    const brightRgb = blendOverRgb('#506E5A', backingRgb, 0.28);
     const rimLum = relativeLuminance(p2.wallRimColor);
     expect(rgbLuminance(backingRgb)).toBeLessThan(rgbLuminance(capRgb));
     expect(rgbLuminance(washRgb)).toBeLessThan(rimLum);
@@ -834,8 +834,8 @@ describe('Round 5.8-2: 2F room inlaid stele plaque & cloister corridor celadon-l
     const p2 = theme2.palette;
     const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
     const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
-    const accentDarkRgb = hexToRgb(p2.accentDark);
-    const accentMidRgb = hexToRgb(p2.accentMid);
+    const accentDarkRgb = hexToRgb('#1C2C21');
+    const accentMidRgb = hexToRgb('#314939');
     const celadonDarkPrefix = `rgba(${accentDarkRgb.r}, ${accentDarkRgb.g}, ${accentDarkRgb.b},`;
     const celadonMidPrefix = `rgba(${accentMidRgb.r}, ${accentMidRgb.g}, ${accentMidRgb.b},`;
 
@@ -1096,8 +1096,8 @@ describe('Round 5.8-2: 2F room inlaid stele plaque & cloister corridor celadon-l
   it('enriches 2F cloister corridors (H & V) with stacked celadon-lichen curb-seam mortar ticks strictly <= 0.022 L, >= 4.5:1 CVD, railStrong/fillet & doorway-sill safe across [1..64], and zero .xx5 drift across multi-tile 48..64px', () => {
     const theme2 = FLOOR_THEMES[2];
     const p2 = theme2.palette;
-    const accentDarkRgb = hexToRgb(p2.accentDark);
-    const accentMidRgb = hexToRgb(p2.accentMid);
+    const accentDarkRgb = hexToRgb('#1C2C21');
+    const accentMidRgb = hexToRgb('#314939');
     const celadonDarkPrefix = `rgba(${accentDarkRgb.r}, ${accentDarkRgb.g}, ${accentDarkRgb.b},`;
     const celadonMidPrefix = `rgba(${accentMidRgb.r}, ${accentMidRgb.g}, ${accentMidRgb.b},`;
     const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.4);

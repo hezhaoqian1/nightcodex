@@ -568,24 +568,34 @@ function collectLivingFoeEntries(battle: BattleView | null): readonly LivingFoeE
   return out;
 }
 
-function hasCastableBackSnipeForTargetPopover(
+function findDefaultBackSnipeTarget(
   battle: BattleView,
-  livingEntries: readonly LivingFoeEntry[],
+  foes: readonly UnitView[],
   lockedFoe: UnitView,
-): boolean {
-  if (lockedFoe.row !== 'front' || livingEntries.length < 2) {
-    return false;
+): UnitView | null {
+  if (lockedFoe.row !== 'front' || foes.length < 2) {
+    return null;
   }
-  let hasOtherBackFoe = false;
-  for (let i = 0; i < livingEntries.length; i += 1) {
-    const u = livingEntries[i]!.unit;
-    if (u !== lockedFoe && u.row === 'back') {
-      hasOtherBackFoe = true;
+  let firstBackFoe: UnitView | null = null;
+  for (let i = 0; i < foes.length; i += 1) {
+    const u = foes[i];
+    if (
+      u == null ||
+      typeof u !== 'object' ||
+      typeof u.hp !== 'number' ||
+      !Number.isFinite(u.hp) ||
+      Math.round(u.hp) <= 0 ||
+      u === lockedFoe
+    ) {
+      continue;
+    }
+    if (u.row === 'back') {
+      firstBackFoe = u;
       break;
     }
   }
-  if (!hasOtherBackFoe || !Array.isArray(battle.activeSkills)) {
-    return false;
+  if (firstBackFoe === null || !Array.isArray(battle.activeSkills)) {
+    return null;
   }
   const slotLimit = Math.min(3, battle.activeSkills.length);
   for (let i = 0; i < slotLimit; i += 1) {
@@ -603,9 +613,9 @@ function hasCastableBackSnipeForTargetPopover(
     if (typeof sk.blockedReason === 'string' && sk.blockedReason.trim().length > 0) {
       continue;
     }
-    return true;
+    return firstBackFoe;
   }
-  return false;
+  return null;
 }
 
 function resolveCurrentTargetFoe(battle: BattleView | null): UnitView | null {
@@ -1021,12 +1031,16 @@ function isExternalInteractiveFocusTarget(target: unknown): boolean {
     ) {
       return true;
     }
-    if (typeof rec.getAttribute === 'function') {
-      const rawRole = (rec.getAttribute as (name: string) => unknown)('role');
+    const getAttr = rec.getAttribute;
+    if (typeof getAttr === 'function') {
+      const rawRole = (getAttr as (this: unknown, name: string) => unknown).call(target, 'role');
       if (typeof rawRole === 'string' && EXTERNAL_INTERACTIVE_ROLES.has(rawRole.trim().toLowerCase())) {
         return true;
       }
-      const rawTabIndex = (rec.getAttribute as (name: string) => unknown)('tabindex');
+      const rawTabIndex = (getAttr as (this: unknown, name: string) => unknown).call(
+        target,
+        'tabindex',
+      );
       if (typeof rawTabIndex === 'string' && rawTabIndex.trim().length > 0) {
         const parsed = Number(rawTabIndex.trim());
         if (Number.isFinite(parsed) && parsed >= 0) {
@@ -5829,6 +5843,7 @@ export function mountHud(
   targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-prefix', '↓ '));
   targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-ext', '下滑'));
   targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-tail', '更多'));
+  targetPopScrollCue.title = '按 ↑/↓ 或 PageUp/PageDown 或滚轮浏览更多敌情';
   targetPopScrollCue.setAttribute('aria-hidden', 'true');
   targetPopScrollCue.hidden = true;
   targetPopTitleGroup.appendChild(targetPopTitle);
@@ -6249,7 +6264,7 @@ export function mountHud(
     livingEntries: readonly LivingFoeEntry[],
     lockedEntry: LivingFoeEntry,
     inspectedKey: string,
-    hasBackSnipe: boolean,
+    backSnipeTargetName: string,
   ): string {
     const safeHp = safeInt(unit.hp, 0);
     const safeMaxHp = safeInt(unit.maxHp, 1);
@@ -6301,7 +6316,7 @@ export function mountHud(
         const entry = livingEntries[i]!;
         switcherSig += `\u001e${entry.key}\u001d${resolveSafeTargetName(entry.unit)}\u001d${entry.unit.row}\u001d${entry.unit.isBoss ? 1 : 0}`;
       }
-      switcherSig += `\u001dL:${lockedEntry.key}\u001dI:${inspectedKey}\u001dE:${battle.hasExplicitTarget === true ? 1 : 0}\u001dS:${hasBackSnipe ? 1 : 0}\u001dB:${battle.isBoss === true ? 1 : 0}`;
+      switcherSig += `\u001dL:${lockedEntry.key}\u001dI:${inspectedKey}\u001dE:${battle.hasExplicitTarget === true ? 1 : 0}\u001dS:${backSnipeTargetName}\u001dB:${battle.isBoss === true ? 1 : 0}`;
     }
     return (
       `${inspectedKey}\u001f${safeName}\u001f${unit.element}\u001f${unit.clan}\u001f${unit.row}\u001f${unit.isBoss ? 1 : 0}` +
@@ -6363,11 +6378,14 @@ export function mountHud(
 
     const unit = inspectedEntry.unit;
     const isInspectingLocked = inspectedEntry.key === lockedEntry.key;
-    const hasBackSnipe = hasCastableBackSnipeForTargetPopover(
+    const backSnipeTarget = findDefaultBackSnipeTarget(
       battle,
-      livingEntries,
+      Array.isArray(battle.foes) ? battle.foes : [],
       lockedEntry.unit,
     );
+    const hasBackSnipe = backSnipeTarget !== null;
+    const backSnipeTargetName =
+      backSnipeTarget !== null ? resolveSafeTargetName(backSnipeTarget) : '';
     const explicitLock = battle.hasExplicitTarget === true;
 
     const intent = resolveTargetIntent(unit, battle);
@@ -6384,7 +6402,7 @@ export function mountHud(
       livingEntries,
       lockedEntry,
       inspectedEntry.key,
-      hasBackSnipe,
+      backSnipeTargetName,
     );
 
     const targetContentChanged = lastTargetPopoverKey !== nextKey;
@@ -6437,8 +6455,8 @@ export function mountHud(
               : `当前战斗锁定目标：${tabName}（${rowFull}），点击切回检视`
             : isDefaultFrontTab
               ? isInspectedTab
-                ? `当前默认前排目标（越排技默认击后排）：${tabName}（${rowFull}），首按 [Tab] 锁定前排`
-                : `默认前排目标（越排技默认击后排）：${tabName}（${rowFull}），点击切回检视，首按 [Tab] 锁定前排`
+                ? `当前默认前排目标（越排技默认击后排「${backSnipeTargetName}」）：${tabName}（${rowFull}），首按 [Tab] 锁定前排`
+                : `默认前排目标（越排技默认击后排「${backSnipeTargetName}」）：${tabName}（${rowFull}），点击切回检视，首按 [Tab] 锁定前排`
               : isInspectedTab
                 ? `当前仅检视此敌：${tabName}（${rowFull}），按 [Tab] 或点击敌兽可切换锁定`
                 : `点击切看 ${tabName}（${rowFull}）详情`;
@@ -6453,20 +6471,19 @@ export function mountHud(
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--preview nc-num';
           targetPopSwitchHint.textContent = !isEffectivelyLocked
-            ? `仅检视 · 越排默认击后排，首按 [Tab] 锁前排（◇${lockedName}）`
-            : `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），按 [Tab] 切目标`;
+            ? `仅检视 · 越排→后排「${backSnipeTargetName}」，首按 [Tab] 锁前排（◇${lockedName}）`
+            : `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），←/→ 切看或按 [Tab] 切目标`;
         } else if (hasBackSnipe && !explicitLock) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--snipe nc-num';
-          targetPopSwitchHint.textContent =
-            '越排默认击后排 · 首按 [Tab] 锁前排，点击页签可直看后排';
+          targetPopSwitchHint.textContent = `越排→后排「${backSnipeTargetName}」 · 首按 [Tab] 锁前排，←/→ 或点击页签切看`;
         } else if (hasBackSnipe && explicitLock) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--locked nc-num';
-          targetPopSwitchHint.textContent = `◎ 前排已锁 · 再按 [Tab] 切${nextRowLabel}，或点击页签切看`;
+          targetPopSwitchHint.textContent = `◎ 前排已锁 · 再按 [Tab] 切${nextRowLabel}，←/→ 或点击页签切看`;
         } else {
           targetPopSwitchHint.className = 'nc-target-pop-switch-hint nc-num';
-          targetPopSwitchHint.textContent = '◎ 当前锁定目标 · 点击页签切看或按 [Tab] 切换';
+          targetPopSwitchHint.textContent = '◎ 当前锁定目标 · ←/→ 或点击页签切看，按 [Tab] 切换';
         }
       } else if (!targetPopSwitcher.hidden || hasElementChildrenSafe(targetPopTabs)) {
         targetPopSwitcher.hidden = true;
@@ -10752,12 +10769,25 @@ export function mountHud(
         const fallbackFoe = foesList.find((f) => f != null && f.hp > 0);
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
-        const nextTargetBtnKey = `v\u0000${targetLabel}\u0000${rowTag}`;
+        const lockedFoeForBtn = resolveCurrentTargetFoe(battle);
+        const backSnipeForBtn =
+          rowTag === '·前' &&
+          lockedFoeForBtn !== null &&
+          battle.hasExplicitTarget !== true
+            ? findDefaultBackSnipeTarget(battle, foesList, lockedFoeForBtn)
+            : null;
+        const targetGlyph = backSnipeForBtn !== null ? '◇' : '◎';
+        const backSnipeBtnName =
+          backSnipeForBtn !== null ? resolveSafeTargetName(backSnipeForBtn) : '';
+        const nextTargetBtnKey = `v\u0000${targetGlyph}\u0000${targetLabel}\u0000${rowTag}\u0000${backSnipeBtnName}`;
         if (lastTargetBtnKey !== nextTargetBtnKey) {
           lastTargetBtnKey = nextTargetBtnKey;
           targetBtn.hidden = false;
-          targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-          targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
+          targetBtn.textContent = `[Tab] ${targetGlyph}${targetLabel}${rowTag}`;
+          targetBtn.title =
+            backSnipeForBtn !== null
+              ? `当前为默认前排（越排技默认击后排「${backSnipeBtnName}」），首按 [Tab] 或 [Q] 锁定前排，再按切换目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）`
+              : '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
         }
       } else if (lastTargetBtnKey !== 'hidden') {
         lastTargetBtnKey = 'hidden';
@@ -11608,22 +11638,24 @@ export function mountHud(
     }
     const rawKey = typeof event.key === 'string' ? event.key : '';
     const rawCode = typeof event.code === 'string' ? event.code : '';
-    const key =
-      rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'Home' || rawKey === 'End'
-        ? rawKey
-        : rawKey.length === 0 &&
-            (rawCode === 'ArrowLeft' || rawCode === 'ArrowRight' || rawCode === 'Home' || rawCode === 'End')
-          ? rawCode
-          : '';
+    const isTargetNavKey = (k: string): boolean =>
+      k === 'ArrowLeft' ||
+      k === 'ArrowRight' ||
+      k === 'Home' ||
+      k === 'End' ||
+      k === 'ArrowUp' ||
+      k === 'ArrowDown' ||
+      k === 'PageUp' ||
+      k === 'PageDown';
+    const key = isTargetNavKey(rawKey)
+      ? rawKey
+      : rawKey.length === 0 && isTargetNavKey(rawCode)
+        ? rawCode
+        : '';
     if (key.length === 0) {
       return false;
     }
-    if (
-      targetPopover.hidden ||
-      targetPopSwitcher.hidden ||
-      !isTargetInspectorOpen() ||
-      !canToggleTargetInspector()
-    ) {
+    if (targetPopover.hidden || !isTargetInspectorOpen() || !canToggleTargetInspector()) {
       return false;
     }
     const activeEl = getActiveElementSafe();
@@ -11649,6 +11681,58 @@ export function mountHud(
       }
     }
     if (hasVisibleBlockingModal() || (getOtherDialogOpen ? getOtherDialogOpen() : hasOtherVisibleDialog())) {
+      return false;
+    }
+
+    const isVerticalScrollKey =
+      key === 'ArrowUp' ||
+      key === 'ArrowDown' ||
+      key === 'PageUp' ||
+      key === 'PageDown' ||
+      ((key === 'Home' || key === 'End') && targetPopSwitcher.hidden);
+    if (isVerticalScrollKey) {
+      let sh = 0;
+      let ch = 0;
+      let st = 0;
+      try {
+        sh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+        ch = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
+        st = Number((targetPopover as { readonly scrollTop?: unknown }).scrollTop);
+      } catch {
+        return false;
+      }
+      if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0 || sh - ch <= 2) {
+        return false;
+      }
+      const maxScroll = Math.max(0, Math.ceil(sh - ch));
+      const curScroll = Math.min(maxScroll, Math.max(0, st));
+      const lineStep = Math.max(36, Math.round(ch * 0.45));
+      const pageStep = Math.max(56, Math.round(ch * 0.85));
+      const nextScrollTop =
+        key === 'Home'
+          ? 0
+          : key === 'End'
+            ? maxScroll
+            : key === 'ArrowDown'
+              ? Math.min(maxScroll, curScroll + lineStep)
+              : key === 'ArrowUp'
+                ? Math.max(0, curScroll - lineStep)
+                : key === 'PageDown'
+                  ? Math.min(maxScroll, curScroll + pageStep)
+                  : Math.max(0, curScroll - pageStep);
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      clearTargetInspectorHoverCloseTimer();
+      targetInspectorPinned = true;
+      runBestEffort(() => {
+        (targetPopover as { scrollTop: number }).scrollTop = nextScrollTop;
+      });
+      syncTargetPopoverScrollCue();
+      return true;
+    }
+
+    if (event.repeat || targetPopSwitcher.hidden) {
       return false;
     }
     const battle = currentInspectedBattle;
@@ -11712,120 +11796,8 @@ export function mountHud(
     return true;
   }
 
-  function handleTargetPopoverScrollKeyDown(
-    event: KeyboardEvent,
-    getOtherDialogOpen?: () => boolean,
-  ): boolean {
-    if (
-      destroyed ||
-      mixerOpen ||
-      event.defaultPrevented ||
-      event.isComposing === true ||
-      event.key === 'Process'
-    ) {
-      return false;
-    }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
-      return false;
-    }
-    const rawKey = typeof event.key === 'string' ? event.key : '';
-    const rawCode = typeof event.code === 'string' ? event.code : '';
-    const key =
-      rawKey === 'ArrowUp' || rawKey === 'ArrowDown' || rawKey === 'PageUp' || rawKey === 'PageDown'
-        ? rawKey
-        : rawKey.length === 0 &&
-            (rawCode === 'ArrowUp' ||
-              rawCode === 'ArrowDown' ||
-              rawCode === 'PageUp' ||
-              rawCode === 'PageDown')
-          ? rawCode
-          : '';
-    if (key.length === 0) {
-      return false;
-    }
-    if (targetPopover.hidden || !isTargetInspectorOpen() || !canToggleTargetInspector()) {
-      return false;
-    }
-    const activeEl = getActiveElementSafe();
-    const focusInTargetUi =
-      activeEl !== null &&
-      (isTargetContainedIn(targetPopover, activeEl) ||
-        isTargetContainedIn(targetInspectBtn, activeEl) ||
-        isTargetContainedIn(targetBtn, activeEl));
-    if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
-      return false;
-    }
-    if (!focusInTargetUi) {
-      if (
-        (activeEl !== null &&
-          (isTargetContainedIn(battleLogDrawer, activeEl) ||
-            isTargetContainedIn(mixerPopover, activeEl))) ||
-        isExternalInteractiveFocusTarget(activeEl) ||
-        isExternalInteractiveFocusTarget(event.target)
-      ) {
-        return false;
-      }
-    }
-    if (
-      hasVisibleBlockingModal() ||
-      (getOtherDialogOpen ? getOtherDialogOpen() : hasOtherVisibleDialog())
-    ) {
-      return false;
-    }
-    let scrollHeight = 0;
-    let clientHeight = 0;
-    let curScrollTop = 0;
-    try {
-      scrollHeight =
-        typeof targetPopover.scrollHeight === 'number' && Number.isFinite(targetPopover.scrollHeight)
-          ? targetPopover.scrollHeight
-          : 0;
-      clientHeight =
-        typeof targetPopover.clientHeight === 'number' && Number.isFinite(targetPopover.clientHeight)
-          ? targetPopover.clientHeight
-          : 0;
-      curScrollTop =
-        typeof targetPopover.scrollTop === 'number' && Number.isFinite(targetPopover.scrollTop)
-          ? targetPopover.scrollTop
-          : 0;
-    } catch {
-      return false;
-    }
-    const maxScroll = scrollHeight - clientHeight;
-    if (maxScroll <= 1) {
-      return false;
-    }
-    const pageStep = Math.max(48, Math.floor(clientHeight * 0.85));
-    const delta =
-      key === 'ArrowDown'
-        ? 36
-        : key === 'ArrowUp'
-          ? -36
-          : key === 'PageDown'
-            ? pageStep
-            : -pageStep;
-    const nextScrollTop = Math.max(0, Math.min(maxScroll, curScrollTop + delta));
-    try {
-      (targetPopover as { scrollTop: number }).scrollTop = nextScrollTop;
-    } catch {
-      // Ignore read-only scrollTop stubs in headless tests.
-    }
-    event.preventDefault?.();
-    event.stopPropagation?.();
-    event.stopImmediatePropagation?.();
-    syncTargetPopoverScrollCue();
-    return true;
-  }
-
   const onTargetPopTabsKeyDown = (event: KeyboardEvent): void => {
-    if (handleTargetPopTabsKeyDown(event)) {
-      return;
-    }
-    handleTargetPopoverScrollKeyDown(event);
-  };
-
-  const onTargetPopoverKeyDown = (event: KeyboardEvent): void => {
-    handleTargetPopoverScrollKeyDown(event);
+    handleTargetPopTabsKeyDown(event);
   };
 
   const onTargetPopTabsClick = (event: MouseEvent): void => {
@@ -12214,6 +12186,14 @@ export function mountHud(
       }
       return;
     }
+    if (
+      !mixerOpen &&
+      !isVisibleConnectedEditable(event.target) &&
+      !isVisibleConnectedEditable(activeEl) &&
+      handleTargetPopTabsKeyDown(event, isOtherDialogOpen)
+    ) {
+      return;
+    }
     if (event.repeat) {
       return;
     }
@@ -12262,12 +12242,6 @@ export function mountHud(
       }
     }
     if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
-      return;
-    }
-    if (handleTargetPopTabsKeyDown(event, isOtherDialogOpen)) {
-      return;
-    }
-    if (handleTargetPopoverScrollKeyDown(event, isOtherDialogOpen)) {
       return;
     }
 
@@ -12705,7 +12679,6 @@ export function mountHud(
   targetPopover.addEventListener('focusin', onTargetInspectFocusIn);
   targetPopover.addEventListener('focusout', onTargetInspectFocusOut);
   targetPopover.addEventListener('scroll', onTargetPopoverScroll, TARGET_POPOVER_SCROLL_OPTS);
-  targetPopover.addEventListener('keydown', onTargetPopoverKeyDown);
   targetPopTabs.addEventListener('click', onTargetPopTabsClick);
   targetPopTabs.addEventListener('keydown', onTargetPopTabsKeyDown);
   skillInspectBtn.addEventListener('click', onSkillInspectClick);
@@ -13606,7 +13579,6 @@ export function mountHud(
         TARGET_POPOVER_SCROLL_OPTS,
       ),
     );
-    runBestEffort(() => targetPopover.removeEventListener?.('keydown', onTargetPopoverKeyDown));
     cancelTargetPopoverScrollCueRaf();
     runBestEffort(() => {
       resetTargetPopoverScrollCue();
