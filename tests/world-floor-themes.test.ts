@@ -2821,12 +2821,33 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       .slice(pass2cPathStart + 1, pass2cClipIdx)
       .filter((o) => o.op === 'rect')
       .map((o) => o.geometry);
-    expect(pass2cClipRects.length).toBe(45); // 8x6 interior = 48 minus wall (4,3), hidden (1,1), explored (2,6)
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 2 * fracTileSize).toFixed(1)},${(fracOriginY + 1 * fracTileSize).toFixed(1)},`))).toBe(true);
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 3 * fracTileSize).toFixed(1)},${(fracOriginY + 3 * fracTileSize).toFixed(1)},`))).toBe(true);
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 1 * fracTileSize).toFixed(1)},${(fracOriginY + 1 * fracTileSize).toFixed(1)},`))).toBe(false);
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 2 * fracTileSize).toFixed(1)},${(fracOriginY + 6 * fracTileSize).toFixed(1)},`))).toBe(false);
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 4 * fracTileSize).toFixed(1)},${(fracOriginY + 3 * fracTileSize).toFixed(1)},`))).toBe(false);
+    // Bbox-filtered & horizontally run-merged Pass 2c clip emits strictly <= 6 rects (down from 45 unmerged)
+    // covering visible beacon tiles (2,1) & (3,3) while strictly excluding wall (4,3), hidden (1,1), explored (2,6)
+    // via full spatial rect parsing (catching any horizontally merged strip leak into adjacent walls/fog).
+    expect(pass2cClipRects.length).toBeGreaterThanOrEqual(2);
+    expect(pass2cClipRects.length).toBeLessThanOrEqual(6);
+    const parsedPass2cRects = pass2cClipRects.map((g) => {
+      const m = /^rect\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(g);
+      expect(m, `Pass 2c clip rect must match rect(x,y,w,h): ${g}`).not.toBeNull();
+      return {
+        x: Number(m?.[1] ?? Number.NaN),
+        y: Number(m?.[2] ?? Number.NaN),
+        w: Number(m?.[3] ?? Number.NaN),
+        h: Number(m?.[4] ?? Number.NaN),
+      };
+    });
+    const coversTile = (gx: number, gy: number): boolean => {
+      const cx = fracOriginX + (gx + 0.5) * fracTileSize;
+      const cy = fracOriginY + (gy + 0.5) * fracTileSize;
+      return parsedPass2cRects.some(
+        (r) => cx >= r.x - 0.1 && cx <= r.x + r.w + 0.1 && cy >= r.y - 0.1 && cy <= r.y + r.h + 0.1,
+      );
+    };
+    expect(coversTile(2, 1), 'Pass 2c clip must cover visible beacon tile (2,1)').toBe(true);
+    expect(coversTile(3, 3), 'Pass 2c clip must cover visible beacon tile (3,3)').toBe(true);
+    expect(coversTile(1, 1), 'Pass 2c clip must strictly exclude hidden tile (1,1)').toBe(false);
+    expect(coversTile(2, 6), 'Pass 2c clip must strictly exclude explored tile (2,6)').toBe(false);
+    expect(coversTile(4, 3), 'Pass 2c clip must strictly exclude adjacent wall tile (4,3)').toBe(false);
     // Both fractional beacons must be painted strictly inside the Pass 2c clip block (before Pass 3).
     const pass2cOps = fracRec.ops.slice(pass2cClipIdx + 1, pass3WalkClipIdx);
     expect(pass2cOps.filter((o) => o.op === 'fill' && o.style === PALETTE.textPrimary)).toHaveLength(2);
