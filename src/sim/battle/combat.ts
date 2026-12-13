@@ -5209,7 +5209,26 @@ export function resolveBossBattleDeathCause(
   }
   const bossLead =
     (bossUid !== undefined ? enemies.find((enemy) => enemy != null && enemy.uid === bossUid) : undefined) ?? enemies.find((enemy) => enemy != null);
-  const bossSpeciesId = bossLead?.speciesId;
+  if (bossLead == null) {
+    return fallbackCause;
+  }
+  const bossAlive = Number.isFinite(bossLead.hp) && bossLead.hp > 0;
+  if (!bossAlive) {
+    if (fallbackCause.length > 0 && fallbackCause !== 'party_defeated') {
+      return fallbackCause;
+    }
+    const livingAdd = enemies.find(
+      (enemy) =>
+        enemy != null &&
+        enemy.uid !== bossLead.uid &&
+        Number.isFinite(enemy.hp) &&
+        enemy.hp > 0 &&
+        typeof enemy.speciesId === 'string' &&
+        enemy.speciesId.trim().length > 0,
+    );
+    return livingAdd !== undefined ? livingAdd.speciesId : fallbackCause;
+  }
+  const bossSpeciesId = bossLead.speciesId;
   return typeof bossSpeciesId === 'string' && bossSpeciesId.trim().length > 0
     ? bossSpeciesId
     : fallbackCause;

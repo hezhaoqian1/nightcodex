@@ -6047,11 +6047,14 @@ export class ExploreScene extends Phaser.Scene {
               targetIndex,
               replaceSlotIndex,
             });
+          } else {
+            this.syncHudModalOverlayVisibility();
           }
         },
         onCancel: () => {
           this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.stageDirty = true;
+          this.syncHudModalOverlayVisibility();
         },
         onUiSound: (variant) => {
           this.unlockAudioIfNeeded();
@@ -6064,6 +6067,7 @@ export class ExploreScene extends Phaser.Scene {
         () => {
           this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.syncEliteTrialOverlay();
+          this.syncHudModalOverlayVisibility();
         },
         {
           onUiSound: (variant) => {
@@ -6081,6 +6085,7 @@ export class ExploreScene extends Phaser.Scene {
           this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.stageDirty = true;
           this.syncEliteTrialOverlay();
+          this.syncHudModalOverlayVisibility();
         },
         onUiSound: (variant) => {
           this.unlockAudioIfNeeded();
@@ -9890,6 +9895,15 @@ export class ExploreScene extends Phaser.Scene {
       this.clearExploreHoverPreview();
     }
     const forceInitialModalSync = !this.modalsInitialSynced;
+    const wasAnyVmModalOpen =
+      this.shrineOfferModal?.isOpen?.() === true ||
+      this.sanctuaryModal?.isOpen?.() === true ||
+      this.vaultOfferModal?.isOpen?.() === true ||
+      this.altarOfferModal?.isOpen?.() === true ||
+      this.eliteTrialModal?.isOpen?.() === true ||
+      this.settlementOverlay?.isOpen?.() === true ||
+      this.baseCampOpen === true ||
+      this.baseCampOverlay?.isOpen?.() === true;
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
     if (nextShrineOffer !== null) {
       this.clearHeldMovement();
@@ -10012,6 +10026,9 @@ export class ExploreScene extends Phaser.Scene {
           },
         );
       }
+    }
+    if (wasAnyVmModalOpen || this.baseCampOpen || this.baseCampOverlay?.isOpen?.() === true) {
+      this.syncHudModalOverlayVisibility();
     }
     this.modalsInitialSynced = true;
     if (this.codexModal !== null && this.currentVm?.codex != null) {
@@ -10349,7 +10366,24 @@ export class ExploreScene extends Phaser.Scene {
       speciesNameById: SPECIES_NAME_BY_ID,
     });
     this.syncEliteTrialOverlay();
+    this.syncHudModalOverlayVisibility();
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+  }
+
+  private syncHudModalOverlayVisibility(): void {
+    const hasOpenModal =
+      this.codexModal?.isOpen?.() === true ||
+      this.chronicleModal?.isOpen?.() === true ||
+      this.pactReplaceModal?.isOpen?.() === true ||
+      this.shrineOfferModal?.isOpen?.() === true ||
+      this.sanctuaryModal?.isOpen?.() === true ||
+      this.vaultOfferModal?.isOpen?.() === true ||
+      this.altarOfferModal?.isOpen?.() === true ||
+      this.eliteTrialModal?.isOpen?.() === true ||
+      this.settlementOverlay?.isOpen?.() === true ||
+      this.baseCampOpen === true ||
+      this.baseCampOverlay?.isOpen?.() === true;
+    this.hud?.syncModalOverlayVisibility?.(hasOpenModal);
   }
 
   private syncEliteTrialOverlay(): void {
@@ -11136,6 +11170,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.codexModal.isOpen()) {
       this.codexModal.close();
       this.syncEliteTrialOverlay();
+      this.syncHudModalOverlayVisibility();
       return;
     }
     if (
@@ -11166,6 +11201,7 @@ export class ExploreScene extends Phaser.Scene {
     this.cancelCodexIdlePrewarm();
     this.codexModal.open(this.currentVm.codex);
     this.syncEliteTrialOverlay();
+    this.syncHudModalOverlayVisibility();
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
   }
 
@@ -11381,6 +11417,7 @@ export class ExploreScene extends Phaser.Scene {
       slots,
       recommendedSlotIndex,
     });
+    this.syncHudModalOverlayVisibility();
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
   }
 

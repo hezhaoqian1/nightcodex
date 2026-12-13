@@ -21416,6 +21416,7 @@ const STATUS_DEATH_CAUSE_LABELS: Readonly<Record<string, string>> = {
 function resolveKnownBattleEnemyName(
   enemies: readonly CreatureInstance[] | undefined,
   index: ContentIndex,
+  excludeUid?: string | null,
 ): string | null {
   if (!Array.isArray(enemies) || enemies.length === 0) {
     return null;
@@ -21429,6 +21430,7 @@ function resolveKnownBattleEnemyName(
     if (
       enemy === undefined ||
       enemy === null ||
+      (excludeUid != null && enemy.uid === excludeUid) ||
       typeof enemy.speciesId !== 'string' ||
       enemy.speciesId.trim().length === 0
     ) {
@@ -21551,6 +21553,7 @@ function resolveDeathCauseLabel(
   state: RunState,
   index: ContentIndex,
   lastBattleEnemies?: readonly CreatureInstance[],
+  slainBossUid?: string | null,
 ): string | null {
   const rawDeathCause =
     isRecord(state.stats) && typeof state.stats.deathCause === 'string'
@@ -21564,10 +21567,11 @@ function resolveDeathCauseLabel(
   }
   if (Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause)) {
     const baseLabel = STATUS_DEATH_CAUSE_LABELS[rawDeathCause]!;
+    const excludeUid = rawDeathCause === 'boss_ultimate' ? null : (slainBossUid ?? null);
     const enemyName =
-      resolveKnownBattleEnemyName(state.battle?.enemies, index) ??
-      resolveKnownBattleEnemyName(lastBattleEnemies, index) ??
-      (hadBattleGameoverEvent(state.lastEvents)
+      resolveKnownBattleEnemyName(state.battle?.enemies, index, excludeUid) ??
+      resolveKnownBattleEnemyName(lastBattleEnemies, index, excludeUid) ??
+      (excludeUid === null && hadBattleGameoverEvent(state.lastEvents)
         ? resolveAdjacentEncounterEnemyName(state, index)
         : null);
     if (enemyName !== null && !baseLabel.includes(enemyName)) {
@@ -21588,6 +21592,9 @@ export interface DefeatPostmortemInput {
   readonly deathCauseName: string | null;
   readonly wasBossDefeat: boolean;
   readonly bossArchetypeId?: BossArchetypeId | null;
+  readonly bossAlreadySlain?: boolean;
+  readonly bossChargesInterrupted?: number;
+  readonly bossUltimatesUnleashed?: number;
   readonly codexBoundCount: number;
   readonly partySpeciesIds?: readonly string[];
   readonly availableSanctuaryCount?: number;
@@ -21767,6 +21774,17 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   void safeNonNegInt(input.battlesWon, 0);
   void safeNonNegInt(input.codexBoundCount, 0);
 
+  // Case 1A: Boss unit itself was already slain (defeated by surviving escorts / residual DOT)
+  if (input.bossAlreadySlain === true) {
+    const killerIsBoss =
+      enemyName !== null &&
+      resolveBossArchetypeForPostmortem(null, enemyName, floorReached) !== null;
+    if (enemyName !== null && !killerIsBoss) {
+      return `复盘：镇守虽已击破，仍倒于残余「${enemyName}」反扑；击破首领前宜先清护卫、留存回复或叠盾稳住残血。`;
+    }
+    return '复盘：镇守虽已击破，仍倒于残局护卫或持续余伤；决胜前宜先清护卫、留存回复或叠盾稳住残血。';
+  }
+
   // Case 1: Defeated by a floor Boss
   if (wasBossDefeat) {
     const bossArch = resolveBossArchetypeForPostmortem(
@@ -21774,6 +21792,29 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
       enemyName,
       floorReached,
     );
+    const bossChargesInterrupted = safeNonNegInt(input.bossChargesInterrupted ?? 0, 0);
+    const bossUltimatesUnleashed = safeNonNegInt(input.bossUltimatesUnleashed ?? 0, 0);
+    const killedByBossUltimate =
+      cleanCause === '镇守绝技' || cleanCause.startsWith('镇守绝技 ·');
+    if (
+      bossChargesInterrupted > 0 &&
+      bossUltimatesUnleashed === 0 &&
+      !killedByBossUltimate
+    ) {
+      const bossLabel =
+        bossArch === 'f3_abyss'
+          ? '「渊蚀兽」'
+          : bossArch === 'f3_kiln'
+            ? '「窑烬兽」'
+            : bossArch === 'f3_fume' || bossArch === 'f5_abyss_fume'
+              ? '「瘴蚀兽」'
+              : bossArch === 'f5_warden_brazier'
+                ? '「炉烬兽」'
+                : enemyName !== null
+                  ? `「${enemyName}」`
+                  : '强敌';
+      return `复盘：已化解镇守${bossLabel}蓄力攻势，仍难承持续消耗；下局宜先清护卫，留存回复叠盾并及时换阵止损。`;
+    }
     if (bossArch === 'f3_abyss') {
       return '复盘：遇镇守「渊蚀兽」时，先用破盾技或土行克制打断蓄力，身中多层侵蚀时按 [1/2/3] 换阵止损。';
     }
@@ -22111,6 +22152,111 @@ function countUnboundPartyStartersInMeta(
   return unbound;
 }
 
+function findBossLeadEnemy(
+  enemies: readonly CreatureInstance[] | undefined,
+  bossUid: string | null,
+): CreatureInstance | null {
+  if (!Array.isArray(enemies)) {
+    return null;
+  }
+  if (bossUid !== null) {
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i];
+      if (enemy != null && enemy.uid === bossUid) {
+        return enemy;
+      }
+    }
+  }
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    if (enemy != null) {
+      return enemy;
+    }
+  }
+  return null;
+}
+
+function detectSlainBossInFinalBattle(
+  state: RunState,
+  lastBattleEnemies: readonly CreatureInstance[] | undefined,
+  lastBattleWasBoss: boolean | undefined,
+  lastBattleBossUid: string | null | undefined,
+): { readonly bossAlreadySlain: boolean; readonly slainBossUid: string | null } {
+  const isBossContext =
+    (isRecord(state.battle) && (state.battle.isBoss === true || isRecord(state.battle.bossState))) ||
+    lastBattleWasBoss === true ||
+    (typeof lastBattleBossUid === 'string' && lastBattleBossUid.trim().length > 0);
+
+  let resolvedBossUid: string | null =
+    isRecord(state.battle) &&
+    isRecord(state.battle.bossState) &&
+    typeof state.battle.bossState.bossUid === 'string' &&
+    state.battle.bossState.bossUid.trim().length > 0
+      ? state.battle.bossState.bossUid.trim()
+      : typeof lastBattleBossUid === 'string' && lastBattleBossUid.trim().length > 0
+        ? lastBattleBossUid.trim()
+        : null;
+
+  let bossDefeatedEvUid: string | null = null;
+  let hasBossDefeatedEv = false;
+  if (Array.isArray(state.lastEvents)) {
+    for (let i = 0; i < state.lastEvents.length; i += 1) {
+      const ev = state.lastEvents[i];
+      if (!isRecord(ev) || typeof ev.type !== 'string') continue;
+      if (ev.type === 'boss_defeated') {
+        hasBossDefeatedEv = true;
+        if (typeof ev.bossUid === 'string' && ev.bossUid.trim().length > 0) {
+          bossDefeatedEvUid = ev.bossUid.trim();
+        }
+      }
+      if (
+        resolvedBossUid === null &&
+        (BOSS_DEFEAT_EVENT_TYPES.has(ev.type) || ev.type === 'boss_defeated') &&
+        typeof ev.bossUid === 'string' &&
+        ev.bossUid.trim().length > 0
+      ) {
+        resolvedBossUid = ev.bossUid.trim();
+      }
+    }
+  }
+
+  const candidateEnemies =
+    isRecord(state.battle) && Array.isArray(state.battle.enemies)
+      ? state.battle.enemies
+      : lastBattleEnemies;
+  const bossLead =
+    isBossContext || resolvedBossUid !== null
+      ? findBossLeadEnemy(candidateEnemies, resolvedBossUid)
+      : null;
+  const effectiveBossUid =
+    bossDefeatedEvUid ??
+    resolvedBossUid ??
+    (bossLead !== null && typeof bossLead.uid === 'string' && bossLead.uid.trim().length > 0
+      ? bossLead.uid.trim()
+      : null);
+
+  if (hasBossDefeatedEv) {
+    return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
+  }
+  if (bossLead !== null && (!Number.isFinite(bossLead.hp) || bossLead.hp <= 0)) {
+    return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
+  }
+  if (effectiveBossUid !== null && Array.isArray(state.lastEvents)) {
+    for (let i = 0; i < state.lastEvents.length; i += 1) {
+      const ev = state.lastEvents[i];
+      if (
+        isRecord(ev) &&
+        ev.type === 'unit_fainted' &&
+        ev.side === 'enemy' &&
+        ev.uid === effectiveBossUid
+      ) {
+        return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
+      }
+    }
+  }
+  return { bossAlreadySlain: false, slainBossUid: null };
+}
+
 function projectSettlement(
   state: RunState,
   codexView: CodexView,
@@ -22120,6 +22266,9 @@ function projectSettlement(
   lastBattleWasBoss?: boolean,
   lastBattleBossArchetypeId?: BossArchetypeId | null,
   lastBattleEnrageStacks?: number,
+  lastBattleBossUid?: string | null,
+  lastBattleBossChargesInterrupted?: number,
+  lastBattleBossUltimatesUnleashed?: number,
 ): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
@@ -22150,7 +22299,21 @@ function projectSettlement(
     });
   }
 
-  const deathCauseName = resolveDeathCauseLabel(state, index, lastBattleEnemies);
+  const slainBossInfo =
+    state.phase === 'victory'
+      ? { bossAlreadySlain: false, slainBossUid: null }
+      : detectSlainBossInFinalBattle(
+          state,
+          lastBattleEnemies,
+          lastBattleWasBoss,
+          lastBattleBossUid,
+        );
+  const deathCauseName = resolveDeathCauseLabel(
+    state,
+    index,
+    lastBattleEnemies,
+    slainBossInfo.slainBossUid,
+  );
 
   const boundCount = safeNonNegInt(codexView.boundSpeciesCount, 0);
   const discoveredCount = Math.max(boundCount, safeNonNegInt(codexView.discoveredCount, boundCount));
@@ -22373,6 +22536,29 @@ function projectSettlement(
     }
   }
   const effectiveEnrageStacks = Math.max(battleEnrageStacks, trackedEnrageStacks, eventEnrageCount);
+  let eventBossChargesInterrupted = 0;
+  let eventBossUltimatesUnleashed = 0;
+  if (Array.isArray(state.lastEvents)) {
+    for (let i = 0; i < state.lastEvents.length; i += 1) {
+      const ev = state.lastEvents[i];
+      if (!isRecord(ev)) continue;
+      if (ev.type === 'boss_charge_interrupted') {
+        eventBossChargesInterrupted += 1;
+      } else if (ev.type === 'boss_ultimate_unleashed') {
+        eventBossUltimatesUnleashed += 1;
+      }
+    }
+  }
+  const rawSettlementDeathCause =
+    rawStats !== null && typeof rawStats.deathCause === 'string'
+      ? rawStats.deathCause.trim()
+      : '';
+  const effectiveBossChargesInterrupted =
+    safeNonNegInt(lastBattleBossChargesInterrupted ?? 0, 0) + eventBossChargesInterrupted;
+  const effectiveBossUltimatesUnleashed =
+    safeNonNegInt(lastBattleBossUltimatesUnleashed ?? 0, 0) +
+    eventBossUltimatesUnleashed +
+    (rawSettlementDeathCause === 'boss_ultimate' ? 1 : 0);
   const defeatPostmortem = isVictoryOutcome
     ? null
     : buildDefeatPostmortemTip({
@@ -22385,6 +22571,9 @@ function projectSettlement(
         deathCauseName,
         wasBossDefeat,
         bossArchetypeId,
+        bossAlreadySlain: slainBossInfo.bossAlreadySlain,
+        bossChargesInterrupted: effectiveBossChargesInterrupted,
+        bossUltimatesUnleashed: effectiveBossUltimatesUnleashed,
         codexBoundCount: boundCount,
         partySpeciesIds,
         availableSanctuaryCount,
@@ -22664,6 +22853,9 @@ function projectWithIndex(
     readonly synergyEval: RelicSynergyEvaluation; readonly relicSynergies: readonly RelicSynergyBadgeView[] | undefined;
   },
   lastBattleEnrageStacks?: number,
+  lastBattleBossUid?: string | null,
+  lastBattleBossChargesInterrupted?: number,
+  lastBattleBossUltimatesUnleashed?: number,
 ): UiViewModel {
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const hasActiveSynergy =
@@ -22735,6 +22927,9 @@ function projectWithIndex(
       lastBattleWasBoss,
       lastBattleBossArchetypeId,
       lastBattleEnrageStacks,
+      lastBattleBossUid,
+      lastBattleBossChargesInterrupted,
+      lastBattleBossUltimatesUnleashed,
     ),
     audioMuted,
     ...(audioMixer !== undefined ? { audioMixer } : {}),
@@ -22759,6 +22954,9 @@ export function projectRunStateToViewModel(
     readonly lastBattleWasBoss?: boolean;
     readonly lastBattleBossArchetypeId?: BossArchetypeId | null;
     readonly lastBattleEnrageStacks?: number;
+    readonly lastBattleBossUid?: string | null;
+    readonly lastBattleBossChargesInterrupted?: number;
+    readonly lastBattleBossUltimatesUnleashed?: number;
   },
 ): UiViewModel {
   return projectWithIndex(
@@ -22777,6 +22975,9 @@ export function projectRunStateToViewModel(
     options?.lastBattleBossArchetypeId,
     undefined,
     options?.lastBattleEnrageStacks,
+    options?.lastBattleBossUid,
+    options?.lastBattleBossChargesInterrupted,
+    options?.lastBattleBossUltimatesUnleashed,
   );
 }
 
@@ -23324,15 +23525,24 @@ export function createLiveViewModelSource(
   let lastVmBattleWasBoss: boolean | undefined = undefined;
   let lastVmBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
   let lastVmBattleEnrageStacks: number | undefined = undefined;
+  let lastVmBattleBossUid: string | null | undefined = undefined;
+  let lastVmBattleBossChargesInterrupted: number | undefined = undefined;
+  let lastVmBattleBossUltimatesUnleashed: number | undefined = undefined;
   let lastPactPartyUnchanged = false;
   let cachedViewModel: UiViewModel | null = null;
 
   let lastBattleRunSeed: number | null = null;
   let lastBattleFloor = -1;
+  let lastBattleEncounterId: string | null = null;
+  let lastBattleObservedTurn = -1;
+  let lastBattleEventObservedTick = -1;
   let lastBattleEnemies: readonly CreatureInstance[] | undefined = undefined;
   let lastBattleWasBoss: boolean | undefined = undefined;
   let lastBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
   let lastBattleEnrageStacks: number | undefined = undefined;
+  let lastBattleBossUid: string | null | undefined = undefined;
+  let lastBattleBossChargesInterrupted: number | undefined = undefined;
+  let lastBattleBossUltimatesUnleashed: number | undefined = undefined;
 
   let lastSwitchSimBattleRef: BattleState | null = null;
   let lastSwitchSimPartyRef: RunState['party'] | null = null;
@@ -23396,8 +23606,23 @@ export function createLiveViewModelSource(
       const isTerminalPhase = state.phase === 'gameover' || state.phase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
       if (state.phase === 'battle' && isRecord(state.battle)) {
+        const nextEncounterId =
+          typeof state.battle.encounterId === 'string' ? state.battle.encounterId : null;
+        const nextTurn = safeNonNegInt(state.battle.turn, 0);
+        const isNewBattle =
+          state.seed !== lastBattleRunSeed ||
+          state.floor !== lastBattleFloor ||
+          nextEncounterId !== lastBattleEncounterId ||
+          nextTurn < lastBattleObservedTurn;
+        if (isNewBattle) {
+          lastBattleBossChargesInterrupted = 0;
+          lastBattleBossUltimatesUnleashed = 0;
+          lastBattleEventObservedTick = -1;
+        }
         lastBattleRunSeed = state.seed;
         lastBattleFloor = state.floor;
+        lastBattleEncounterId = nextEncounterId;
+        lastBattleObservedTurn = nextTurn;
         lastBattleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : undefined;
         lastBattleWasBoss = Boolean(state.battle.isBoss || isRecord(state.battle.bossState));
         lastBattleBossArchetypeId =
@@ -23406,16 +23631,40 @@ export function createLiveViewModelSource(
           KNOWN_BOSS_ARCHETYPE_IDS.has(state.battle.bossState.archetypeId)
             ? (state.battle.bossState.archetypeId as BossArchetypeId)
             : null;
+        lastBattleBossUid =
+          isRecord(state.battle.bossState) &&
+          typeof state.battle.bossState.bossUid === 'string' &&
+          state.battle.bossState.bossUid.trim().length > 0
+            ? state.battle.bossState.bossUid.trim()
+            : null;
         lastBattleEnrageStacks = safeNonNegInt(state.battle.enemyEnrageStacks, 0);
+        if (state.tick !== lastBattleEventObservedTick && Array.isArray(state.lastEvents)) {
+          lastBattleEventObservedTick = state.tick;
+          for (let i = 0; i < state.lastEvents.length; i += 1) {
+            const ev = state.lastEvents[i];
+            if (!isRecord(ev)) continue;
+            if (ev.type === 'boss_charge_interrupted') {
+              lastBattleBossChargesInterrupted = (lastBattleBossChargesInterrupted ?? 0) + 1;
+            } else if (ev.type === 'boss_ultimate_unleashed') {
+              lastBattleBossUltimatesUnleashed = (lastBattleBossUltimatesUnleashed ?? 0) + 1;
+            }
+          }
+        }
       } else if (
         state.phase === 'explore' ||
         state.seed !== lastBattleRunSeed ||
         state.floor !== lastBattleFloor
       ) {
+        lastBattleEncounterId = null;
+        lastBattleObservedTurn = -1;
+        lastBattleEventObservedTick = -1;
         lastBattleEnemies = undefined;
         lastBattleWasBoss = undefined;
         lastBattleBossArchetypeId = undefined;
         lastBattleEnrageStacks = undefined;
+        lastBattleBossUid = undefined;
+        lastBattleBossChargesInterrupted = undefined;
+        lastBattleBossUltimatesUnleashed = undefined;
       }
       const terminalBattleEnemies = isTerminalPhase ? lastBattleEnemies : undefined;
       const terminalBattleWasBoss = isTerminalPhase ? lastBattleWasBoss : undefined;
@@ -23423,6 +23672,13 @@ export function createLiveViewModelSource(
         ? lastBattleBossArchetypeId
         : undefined;
       const terminalBattleEnrageStacks = isTerminalPhase ? lastBattleEnrageStacks : undefined;
+      const terminalBattleBossUid = isTerminalPhase ? lastBattleBossUid : undefined;
+      const terminalBattleBossChargesInterrupted = isTerminalPhase
+        ? lastBattleBossChargesInterrupted
+        : undefined;
+      const terminalBattleBossUltimatesUnleashed = isTerminalPhase
+        ? lastBattleBossUltimatesUnleashed
+        : undefined;
       const effectiveTargetIndex =
         state.phase === 'battle' && isRecord(state.battle)
           ? rawSelectedTargetIndex === 0
@@ -23445,7 +23701,10 @@ export function createLiveViewModelSource(
             terminalBattleEnemies === lastVmBattleEnemiesRef &&
             terminalBattleWasBoss === lastVmBattleWasBoss &&
             terminalBattleBossArchetypeId === lastVmBattleBossArchetypeId &&
-            terminalBattleEnrageStacks === lastVmBattleEnrageStacks))
+            terminalBattleEnrageStacks === lastVmBattleEnrageStacks &&
+            terminalBattleBossUid === lastVmBattleBossUid &&
+            terminalBattleBossChargesInterrupted === lastVmBattleBossChargesInterrupted &&
+            terminalBattleBossUltimatesUnleashed === lastVmBattleBossUltimatesUnleashed))
       ) {
         if (audioMuted === lastVmAudioMuted && sameAudioMixer) {
           return cachedViewModel;
@@ -23648,6 +23907,9 @@ export function createLiveViewModelSource(
         terminalBattleBossArchetypeId,
         { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
         terminalBattleEnrageStacks,
+        terminalBattleBossUid,
+        terminalBattleBossChargesInterrupted,
+        terminalBattleBossUltimatesUnleashed,
       );
       const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
       const resolvedLatestEventLine = exploreWhisperHold.resolve(state, rawLatestEventLine);
@@ -23671,6 +23933,9 @@ export function createLiveViewModelSource(
       lastVmBattleWasBoss = terminalBattleWasBoss;
       lastVmBattleBossArchetypeId = terminalBattleBossArchetypeId;
       lastVmBattleEnrageStacks = terminalBattleEnrageStacks;
+      lastVmBattleBossUid = terminalBattleBossUid;
+      lastVmBattleBossChargesInterrupted = terminalBattleBossChargesInterrupted;
+      lastVmBattleBossUltimatesUnleashed = terminalBattleBossUltimatesUnleashed;
       cachedViewModel = nextVm;
       return nextVm;
     },
