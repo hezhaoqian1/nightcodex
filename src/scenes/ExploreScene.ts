@@ -2800,6 +2800,8 @@ export class ExploreScene extends Phaser.Scene {
   private fontAtlasPrewarmed = false;
   private deferredFloorPrewarmRafId: number | null = null;
   private deferredFloorPrewarmRafGen = 0;
+  private codexPrewarmTimerId: ReturnType<typeof setTimeout> | null = null;
+  private codexPrewarmIdleId: number | null = null;
   private pendingGpuWarmupStage = 0;
   private pendingCodexButtonPosResolve = false;
   private deferredWarmupStarveTicks = 0;
@@ -4745,6 +4747,7 @@ export class ExploreScene extends Phaser.Scene {
     const hidden = document.hidden === true || document.visibilityState === 'hidden';
     this.audio?.setBackgroundSuspended?.(hidden);
     if (hidden) {
+      this.cancelCodexIdlePrewarm();
       this.clearExploreAutoWalkPath();
       this.clearExploreHoverPreview();
       this.clearHeldMovement();
@@ -6139,6 +6142,7 @@ export class ExploreScene extends Phaser.Scene {
         this.stageDirty = true;
       }
     }
+    this.scheduleCodexIdlePrewarm();
   }
 
   private ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null {
@@ -6284,6 +6288,112 @@ export class ExploreScene extends Phaser.Scene {
         zeroCanvasSafe(canvas);
       }
     }
+  }
+
+  private cancelCodexIdlePrewarm(): void {
+    const timerId = this.codexPrewarmTimerId;
+    this.codexPrewarmTimerId = null;
+    if (timerId !== null && typeof clearTimeout === 'function') {
+      try {
+        clearTimeout(timerId);
+      } catch {
+        // Best-effort timer teardown.
+      }
+    }
+    const idleId = this.codexPrewarmIdleId;
+    this.codexPrewarmIdleId = null;
+    if (idleId !== null && typeof window !== 'undefined' && window !== null) {
+      const cancelIdle = (
+        window as Window & { readonly cancelIdleCallback?: (handle: number) => void }
+      ).cancelIdleCallback;
+      if (typeof cancelIdle === 'function') {
+        try {
+          cancelIdle.call(window, idleId);
+        } catch {
+          // Best-effort idle callback teardown.
+        }
+      }
+    }
+    try {
+      this.codexModal?.cancelPrewarm?.();
+    } catch {
+      // Best-effort prewarm rAF teardown.
+    }
+  }
+
+  private canRunCodexIdlePrewarm(): boolean {
+    if (
+      this.cleanedUp ||
+      !this.sceneCreated ||
+      this.codexModal === null ||
+      typeof this.codexModal.prewarm !== 'function' ||
+      this.codexModal.isOpen()
+    ) {
+      return false;
+    }
+    if (
+      this.battleEntrance?.isActive?.() === true ||
+      this.currentVm?.phase === 'battle' ||
+      this.runState?.phase === 'battle'
+    ) {
+      return false;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      document !== null &&
+      (document.hidden === true || document.visibilityState === 'hidden')
+    ) {
+      return false;
+    }
+    return this.currentVm?.codex != null;
+  }
+
+  private scheduleCodexIdlePrewarm(): void {
+    this.cancelCodexIdlePrewarm();
+    if (!this.canRunCodexIdlePrewarm() || typeof setTimeout !== 'function') {
+      return;
+    }
+    const runPrewarm = (): void => {
+      this.codexPrewarmIdleId = null;
+      if (!this.canRunCodexIdlePrewarm()) {
+        return;
+      }
+      this.codexModal?.prewarm?.(this.currentVm.codex);
+    };
+    this.codexPrewarmTimerId = setTimeout(() => {
+      this.codexPrewarmTimerId = null;
+      if (!this.canRunCodexIdlePrewarm()) {
+        return;
+      }
+      const win =
+        typeof window !== 'undefined' && window !== null
+          ? (window as Window & {
+              readonly requestIdleCallback?: (
+                cb: () => void,
+                opts?: { readonly timeout?: number },
+              ) => number;
+            })
+          : null;
+      if (win !== null && typeof win.requestIdleCallback === 'function') {
+        try {
+          let idleRanSync = false;
+          const id = win.requestIdleCallback(
+            () => {
+              idleRanSync = true;
+              runPrewarm();
+            },
+            { timeout: 1200 },
+          );
+          if (!idleRanSync) {
+            this.codexPrewarmIdleId = id;
+          }
+          return;
+        } catch {
+          this.codexPrewarmIdleId = null;
+        }
+      }
+      runPrewarm();
+    }, 450);
   }
 
   private cancelDeferredFloorPrewarm(): void {
@@ -6592,6 +6702,8 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private flushPendingPrewarmForBattle(state: RunState): void {
+    // Abort any pending/in-flight idle codex prewarm slices before battle entrance & combat hot frames.
+    this.cancelCodexIdlePrewarm();
     // Only synchronously prepare the lightweight battle surfaces and active combatants needed
     // for the immediate battle frame. Leave remaining deferred GPU warmup stages (CJK glyph atlas,
     // preview battle shader pass, boss stage director) and Stage 1 codex rect probe to idle ticks
@@ -7410,6 +7522,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private releaseFloorTransitionCaches(nextFloor?: number): void {
+    this.cancelCodexIdlePrewarm();
     this.codexModal?.releaseClosedCache?.();
     if (this.backFoeMiniLayoutCache instanceof Map) {
       this.backFoeMiniLayoutCache.clear();
@@ -10801,6 +10914,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.stageSwitchLockRemainingSec = 0;
+    this.cancelCodexIdlePrewarm();
     this.codexModal.open(this.currentVm.codex);
     this.syncEliteTrialOverlay();
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
@@ -13603,6 +13717,7 @@ export class ExploreScene extends Phaser.Scene {
       this.bossStageDirector.reset();
       this.vfx.clearPendingExternalFlashes?.();
       this.hud?.closeMixer?.();
+      this.cancelCodexIdlePrewarm();
       const fastNonBoss =
         !nextState.battle.isBoss && (nextState.stats?.battlesWon ?? 0) >= 1;
       this.battleEntrance.start({
@@ -24341,6 +24456,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => resetOffscreenBreaker(this.settlementBackdropBreaker));
     safeRun(() => this.invalidateSynergyHudBoundsCache(true));
     this.pendingResizeCodexButtonPosResolve = false;
+    safeRun(() => this.cancelCodexIdlePrewarm());
     safeRun(() => this.cancelDeferredFloorPrewarm());
     this.cachedSynergyDomContainer = null;
     this.cachedSynergyHudEl = null;
