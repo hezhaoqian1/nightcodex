@@ -1318,9 +1318,14 @@ function shuffleInPlace<T>(items: T[], rng: DungeonRng): void {
   }
 }
 
-/** Returns the tile at `(x, y)`, or `'wall'` when out of bounds or non-integer. */
+/** Returns the tile at `(x, y)`, or `'wall'` when out of bounds, non-integer, or malformed floor. */
 export function tileAt(floor: DungeonFloor, x: number, y: number): TileKind {
   if (
+    floor === null ||
+    floor === undefined ||
+    typeof floor !== 'object' ||
+    Array.isArray(floor) ||
+    !Array.isArray(floor.tiles) ||
     !Number.isInteger(floor.width) ||
     !Number.isInteger(floor.height) ||
     floor.width <= 0 ||
@@ -4790,6 +4795,23 @@ export function countRoomDoorways(
   return Math.min(totalExits, effectiveGlobalClusters);
 }
 
+function sanitizeSpeciesPool(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const result: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry: unknown = raw[i];
+    if (typeof entry === 'string') {
+      const trimmed = entry.trim();
+      if (trimmed.length > 0) {
+        result.push(trimmed);
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * Generates a deterministic procedural nocturnal ruin dungeon floor.
  */
@@ -4828,21 +4850,17 @@ export function generateDungeonFloor(
       : profile !== null
         ? profile.bossHall !== null
         : floorIndex % 3 === 0;
-  const sanitizedSpeciesPool =
-    config?.speciesPool?.filter(
-      (s): s is string => typeof s === 'string' && s.trim().length > 0,
-    ) ?? [];
+  const sanitizedSpeciesPool = sanitizeSpeciesPool(config?.speciesPool);
   const speciesPool: readonly string[] =
     sanitizedSpeciesPool.length > 0 ? sanitizedSpeciesPool : DEFAULT_SPECIES_POOL;
-  const sanitizedEliteSpeciesPool =
-    config?.eliteSpeciesPool?.filter(
-      (s): s is string => typeof s === 'string' && s.trim().length > 0,
-    ) ?? [];
+  const sanitizedEliteSpeciesPool = sanitizeSpeciesPool(config?.eliteSpeciesPool);
   const eliteSpeciesPool: readonly string[] =
     sanitizedEliteSpeciesPool.length > 0 ? sanitizedEliteSpeciesPool : speciesPool;
+  const trimmedBossSpeciesId =
+    typeof config?.bossSpeciesId === 'string' ? config.bossSpeciesId.trim() : '';
   const bossSpeciesId =
-    typeof config?.bossSpeciesId === 'string' && config.bossSpeciesId.trim().length > 0
-      ? config.bossSpeciesId
+    trimmedBossSpeciesId.length > 0
+      ? trimmedBossSpeciesId
       : DEFAULT_BOSS_SPECIES_ID;
 
   const tiles: TileKind[] = new Array<TileKind>(width * height).fill('wall');
