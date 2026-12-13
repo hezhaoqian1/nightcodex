@@ -2963,6 +2963,7 @@ function handleChooseAltar(
   };
 
   let revealedTraps = 0;
+  let revealedHiddenTraps = 0;
   let trapsChanged = false;
   const revealedTrapList =
     state.trapMode === true && Array.isArray(litFloor.traps)
@@ -2988,7 +2989,10 @@ function handleChooseAltar(
             trapIdx >= 0 &&
             trapIdx < totalTiles &&
             preExplored[trapIdx] !== true;
-          if (wasHiddenFlag || wasUnexploredActive) {
+          if (isActiveTrap && wasHiddenFlag) {
+            revealedHiddenTraps += 1;
+          }
+          if ((isActiveTrap && wasHiddenFlag) || wasUnexploredActive) {
             revealedTraps += 1;
           }
           if (isActiveTrap && hasValidPos) {
@@ -3039,6 +3043,7 @@ function handleChooseAltar(
     for (const shrine of litFloor.shrines) {
       if (
         shrine != null &&
+        shrine.claimed !== true &&
         shrine.pos != null &&
         Number.isInteger(shrine.pos.x) &&
         Number.isInteger(shrine.pos.y)
@@ -3051,6 +3056,7 @@ function handleChooseAltar(
     for (const sanctuary of litFloor.sanctuaries) {
       if (
         sanctuary != null &&
+        sanctuary.used !== true &&
         sanctuary.pos != null &&
         Number.isInteger(sanctuary.pos.x) &&
         Number.isInteger(sanctuary.pos.y)
@@ -3063,6 +3069,7 @@ function handleChooseAltar(
     for (const vault of litFloor.vaults) {
       if (
         vault != null &&
+        vault.opened !== true &&
         vault.pos != null &&
         Number.isInteger(vault.pos.x) &&
         Number.isInteger(vault.pos.y)
@@ -3075,6 +3082,8 @@ function handleChooseAltar(
     for (const altarNode of litFloor.altars) {
       if (
         altarNode != null &&
+        altarNode.used !== true &&
+        altarNode.id !== altar.id &&
         altarNode.pos != null &&
         Number.isInteger(altarNode.pos.x) &&
         Number.isInteger(altarNode.pos.y)
@@ -3087,6 +3096,7 @@ function handleChooseAltar(
     for (const trial of litFloor.eliteTrials) {
       if (
         trial != null &&
+        trial.resolved !== true &&
         trial.pos != null &&
         Number.isInteger(trial.pos.x) &&
         Number.isInteger(trial.pos.y)
@@ -3108,7 +3118,7 @@ function handleChooseAltar(
   }
 
   const visionGain = Math.max(0, boostedVision - currentVision);
-  if (visionGain === 0 && revealedTraps === 0 && revealedNodes === 0) {
+  if (visionGain === 0 && revealedHiddenTraps === 0 && revealedNodes === 0) {
     return withIgnored(state, nextTick, input, 'sight_pact_no_effect');
   }
 
@@ -5334,11 +5344,25 @@ interface DedupEncounterCandidate {
   readonly weight: number;
 }
 
+function pairKeyContainsSpecies(pairKey: string, speciesIds: ReadonlySet<string>): boolean {
+  if (pairKey.length === 0 || speciesIds.size === 0) {
+    return false;
+  }
+  const parts = pairKey.split('|');
+  for (const part of parts) {
+    if (speciesIds.has(part)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function pickWeightedDedupCandidate(
   candidates: readonly DedupEncounterCandidate[],
   seed: number,
   floor: number,
   encounterId: string,
+  tier: EncounterNode['tier'] = 'common',
 ): DedupEncounterCandidate | undefined {
   if (candidates.length === 0) {
     return undefined;
@@ -5354,7 +5378,7 @@ function pickWeightedDedupCandidate(
     return candidates[0];
   }
   const roll =
-    hashEncounterSelectionUint32(seed, floor, `${encounterId}:dedup`, 'common') % totalWeight;
+    hashEncounterSelectionUint32(seed, floor, `${encounterId}:dedup`, tier) % totalWeight;
   let cumulative = 0;
   for (const candidate of candidates) {
     cumulative += candidate.weight;
@@ -5389,61 +5413,154 @@ function dedupeFloorEncountersOnFloor(
     }
     commonWeightBySpecies.set(speciesId, (commonWeightBySpecies.get(speciesId) ?? 0) + weight);
   }
-  if (commonWeightBySpecies.size === 0) {
+
+  // Collect all boss lead species and seed usedPairKeys with boss encounters first (never altered).
+  const bossLeadSpeciesIds = new Set<string>();
+  const usedPairKeys = new Set<string>();
+  for (const enc of dungeon.encounters) {
+    if (enc == null || enc.tier !== 'boss') {
+      continue;
+    }
+    const trimmedSpeciesId = typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
+    if (trimmedSpeciesId.length > 0) {
+      bossLeadSpeciesIds.add(trimmedSpeciesId);
+    }
+    const resolvedBoss = resolveEncounterWithSlots(enc, floor, seed, content);
+    if (resolvedBoss !== undefined) {
+      const registeredLead = resolveRegisteredBossLeadSpeciesId(floor, resolvedBoss.entry);
+      if (registeredLead !== undefined && registeredLead.length > 0) {
+        bossLeadSpeciesIds.add(registeredLead);
+      }
+      const frontLead = resolvedBoss.slots[0]?.speciesId.trim();
+      if (frontLead !== undefined && frontLead.length > 0) {
+        bossLeadSpeciesIds.add(frontLead);
+      }
+    }
+    const key = resolveEncounterPairKey(enc, floor, seed, content);
+    if (key.length > 0) {
+      usedPairKeys.add(key);
+    }
+  }
+
+  if (commonWeightBySpecies.size === 0 && bossLeadSpeciesIds.size === 0) {
     return dungeon;
   }
 
   // Canonical UTF-16 code-unit sort ensures 100% entry-order invariance across candidate selection.
   const sortedCommonSpeciesIds = [...commonWeightBySpecies.keys()].sort(compareCodeUnits);
 
-  // Seed usedPairKeys with all boss and elite encounters (never altered so boss/elite guarantees stay intact).
-  const usedPairKeys = new Set<string>();
-  for (const enc of dungeon.encounters) {
-    if (enc != null && (enc.tier === 'boss' || enc.tier === 'elite')) {
-      const key = resolveEncounterPairKey(enc, floor, seed, content);
-      if (key.length > 0) {
-        usedPairKeys.add(key);
+  // On boss floors, collect canonicalized elite candidates so colliding elites can re-pick
+  // deterministically without breaking frontline lead alignment or 100% encounter reachability.
+  const eliteWeightBySpecies = new Map<string, number>();
+  if (bossLeadSpeciesIds.size > 0) {
+    let eliteEntries = content.encounters.filter(
+      (entry) =>
+        entry.tier === 'elite' &&
+        effectiveFloor >= entry.floorMin &&
+        effectiveFloor <= entry.floorMax &&
+        entry.speciesId.trim().length > 0 &&
+        clampEncounterEntryWeight(entry.weight) > 0,
+    );
+    if (eliteEntries.length === 0) {
+      const clampedEliteFloor = resolveEffectiveEncounterFloor(floor, content, 'elite');
+      if (clampedEliteFloor !== effectiveFloor) {
+        eliteEntries = content.encounters.filter(
+          (entry) =>
+            entry.tier === 'elite' &&
+            clampedEliteFloor >= entry.floorMin &&
+            clampedEliteFloor <= entry.floorMax &&
+            entry.speciesId.trim().length > 0 &&
+            clampEncounterEntryWeight(entry.weight) > 0,
+        );
+      }
+    }
+    if (eliteEntries.length > 0) {
+      const eliteIdentityFor = (entry: FloorEncounterEntry): string => {
+        const encId = entry.encounterId?.trim() ?? '';
+        return encId.length > 0
+          ? `id:${encId}`
+          : `slots:${encounterSlotsCanonicalKey(entry.enemySlots)}`;
+      };
+      const eliteIdentitiesBySpecies = new Map<string, Set<string>>();
+      for (const entry of eliteEntries) {
+        const sp = entry.speciesId.trim();
+        const idKey = eliteIdentityFor(entry);
+        let ids = eliteIdentitiesBySpecies.get(sp);
+        if (ids === undefined) {
+          ids = new Set<string>();
+          eliteIdentitiesBySpecies.set(sp, ids);
+        }
+        ids.add(idKey);
+      }
+      for (const entry of eliteEntries) {
+        const speciesId = entry.speciesId.trim();
+        const weight = clampEncounterEntryWeight(entry.weight);
+        const firstSlot =
+          entry.enemySlots !== undefined && entry.enemySlots.length > 0
+            ? entry.enemySlots[0]
+            : undefined;
+        const frontSpeciesId =
+          firstSlot !== undefined && firstSlot.row === 'front' ? firstSlot.speciesId.trim() : '';
+        const frontIds =
+          frontSpeciesId.length > 0 ? eliteIdentitiesBySpecies.get(frontSpeciesId) : undefined;
+        const poolSpeciesId =
+          frontSpeciesId.length > 0 &&
+          frontSpeciesId !== speciesId &&
+          frontIds !== undefined &&
+          frontIds.size === 1 &&
+          frontIds.has(eliteIdentityFor(entry))
+            ? frontSpeciesId
+            : speciesId;
+        eliteWeightBySpecies.set(
+          poolSpeciesId,
+          (eliteWeightBySpecies.get(poolSpeciesId) ?? 0) + weight,
+        );
       }
     }
   }
+  const sortedEliteSpeciesIds = [...eliteWeightBySpecies.keys()].sort(compareCodeUnits);
 
+  // Resolve elites before commons so all final elite pairKeys are registered in usedPairKeys
+  // prior to common deduplication. Non-boss floors keep elites 100% untouched.
   let changed = false;
-  const nextEncounters: EncounterNode[] = [];
-  for (const enc of dungeon.encounters) {
-    if (enc == null || enc.tier !== 'common') {
-      if (enc != null) {
-        nextEncounters.push(enc);
-      } else {
-        changed = true;
-      }
+  const resolvedElitesByIndex = new Map<number, EncounterNode>();
+  const collidingEliteIndices: number[] = [];
+  for (let i = 0; i < dungeon.encounters.length; i += 1) {
+    const enc = dungeon.encounters[i];
+    if (enc == null || enc.tier !== 'elite') {
       continue;
     }
-
+    const trimmedSpeciesId = typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
     const currentPairKey = resolveEncounterPairKey(enc, floor, seed, content);
-    const collidesOnFloor = currentPairKey.length > 0 && usedPairKeys.has(currentPairKey);
-    const repeatsPrevFloor =
-      prevFloorPairKeys !== undefined &&
-      currentPairKey.length > 0 &&
-      prevFloorPairKeys.has(currentPairKey);
-
-    if (!collidesOnFloor && !repeatsPrevFloor) {
+    const collidesWithBoss =
+      bossLeadSpeciesIds.size > 0 &&
+      (bossLeadSpeciesIds.has(trimmedSpeciesId) ||
+        pairKeyContainsSpecies(currentPairKey, bossLeadSpeciesIds));
+    if (collidesWithBoss && sortedEliteSpeciesIds.length > 0) {
+      collidingEliteIndices.push(i);
+    } else {
       if (currentPairKey.length > 0) {
         usedPairKeys.add(currentPairKey);
       }
-      nextEncounters.push(enc);
-      continue;
+      resolvedElitesByIndex.set(i, enc);
     }
+  }
 
-    const freshCandidates: DedupEncounterCandidate[] = [];
-    const floorOnlyCandidates: DedupEncounterCandidate[] = [];
-    for (const candidateSpeciesId of sortedCommonSpeciesIds) {
-      const candidateWeight = commonWeightBySpecies.get(candidateSpeciesId) ?? 0;
-      if (candidateWeight <= 0) {
+  for (const idx of collidingEliteIndices) {
+    const enc = dungeon.encounters[idx]!;
+    const currentPairKey = resolveEncounterPairKey(enc, floor, seed, content);
+    const freshBossFree: DedupEncounterCandidate[] = [];
+    const floorOnlyBossFree: DedupEncounterCandidate[] = [];
+    const anyBossFree: DedupEncounterCandidate[] = [];
+    const leadOnlyNonBoss: DedupEncounterCandidate[] = [];
+    for (const candidateSpeciesId of sortedEliteSpeciesIds) {
+      const candidateWeight = eliteWeightBySpecies.get(candidateSpeciesId) ?? 0;
+      if (candidateWeight <= 0 || bossLeadSpeciesIds.has(candidateSpeciesId)) {
         continue;
       }
       const candidateNode: EncounterNode = { ...enc, speciesId: candidateSpeciesId };
       const candidatePairKey = resolveEncounterPairKey(candidateNode, floor, seed, content);
-      if (candidatePairKey.length === 0 || usedPairKeys.has(candidatePairKey)) {
+      if (candidatePairKey.length === 0) {
         continue;
       }
       const candidate: DedupEncounterCandidate = {
@@ -5451,19 +5568,146 @@ function dedupeFloorEncountersOnFloor(
         pairKey: candidatePairKey,
         weight: candidateWeight,
       };
-      if (prevFloorPairKeys === undefined || !prevFloorPairKeys.has(candidatePairKey)) {
-        freshCandidates.push(candidate);
+      const containsBoss = pairKeyContainsSpecies(candidatePairKey, bossLeadSpeciesIds);
+      if (!containsBoss) {
+        if (!usedPairKeys.has(candidatePairKey)) {
+          if (prevFloorPairKeys === undefined || !prevFloorPairKeys.has(candidatePairKey)) {
+            freshBossFree.push(candidate);
+          } else {
+            floorOnlyBossFree.push(candidate);
+          }
+        } else {
+          anyBossFree.push(candidate);
+        }
       } else {
-        floorOnlyCandidates.push(candidate);
+        leadOnlyNonBoss.push(candidate);
       }
     }
 
+    const chosenElite =
+      freshBossFree.length > 0
+        ? pickWeightedDedupCandidate(freshBossFree, seed, floor, enc.id, 'elite')
+        : floorOnlyBossFree.length > 0
+          ? pickWeightedDedupCandidate(floorOnlyBossFree, seed, floor, enc.id, 'elite')
+          : anyBossFree.length > 0
+            ? pickWeightedDedupCandidate(anyBossFree, seed, floor, enc.id, 'elite')
+            : leadOnlyNonBoss.length > 0
+              ? pickWeightedDedupCandidate(leadOnlyNonBoss, seed, floor, enc.id, 'elite')
+              : undefined;
+
+    if (chosenElite !== undefined) {
+      if (chosenElite.speciesId !== enc.speciesId) {
+        changed = true;
+        resolvedElitesByIndex.set(idx, { ...enc, speciesId: chosenElite.speciesId });
+      } else {
+        resolvedElitesByIndex.set(idx, enc);
+      }
+      usedPairKeys.add(chosenElite.pairKey);
+    } else {
+      if (currentPairKey.length > 0) {
+        usedPairKeys.add(currentPairKey);
+      }
+      resolvedElitesByIndex.set(idx, enc);
+    }
+  }
+
+  const nextEncounters: EncounterNode[] = [];
+  for (let i = 0; i < dungeon.encounters.length; i += 1) {
+    const enc = dungeon.encounters[i];
+    if (enc == null) {
+      changed = true;
+      continue;
+    }
+    if (enc.tier === 'elite') {
+      nextEncounters.push(resolvedElitesByIndex.get(i) ?? enc);
+      continue;
+    }
+    if (enc.tier !== 'common' || commonWeightBySpecies.size === 0) {
+      nextEncounters.push(enc);
+      continue;
+    }
+
+    const trimmedSpeciesId = typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
+    const currentPairKey = resolveEncounterPairKey(enc, floor, seed, content);
+    const collidesOnFloor = currentPairKey.length > 0 && usedPairKeys.has(currentPairKey);
+    const repeatsPrevFloor =
+      prevFloorPairKeys !== undefined &&
+      currentPairKey.length > 0 &&
+      prevFloorPairKeys.has(currentPairKey);
+    const collidesWithBoss =
+      bossLeadSpeciesIds.size > 0 &&
+      (bossLeadSpeciesIds.has(trimmedSpeciesId) ||
+        pairKeyContainsSpecies(currentPairKey, bossLeadSpeciesIds));
+
+    if (!collidesOnFloor && !repeatsPrevFloor && !collidesWithBoss) {
+      if (currentPairKey.length > 0) {
+        usedPairKeys.add(currentPairKey);
+      }
+      nextEncounters.push(enc);
+      continue;
+    }
+
+    const freshBossFreeCandidates: DedupEncounterCandidate[] = [];
+    const floorOnlyBossFreeCandidates: DedupEncounterCandidate[] = [];
+    const anyBossFreeCandidates: DedupEncounterCandidate[] = [];
+    const freshAnyCandidates: DedupEncounterCandidate[] = [];
+    const floorOnlyAnyCandidates: DedupEncounterCandidate[] = [];
+    for (const candidateSpeciesId of sortedCommonSpeciesIds) {
+      const candidateWeight = commonWeightBySpecies.get(candidateSpeciesId) ?? 0;
+      if (candidateWeight <= 0) {
+        continue;
+      }
+      const candidateNode: EncounterNode = { ...enc, speciesId: candidateSpeciesId };
+      const candidatePairKey = resolveEncounterPairKey(candidateNode, floor, seed, content);
+      if (candidatePairKey.length === 0) {
+        continue;
+      }
+      const candidate: DedupEncounterCandidate = {
+        speciesId: candidateSpeciesId,
+        pairKey: candidatePairKey,
+        weight: candidateWeight,
+      };
+      const candidateHasBoss =
+        bossLeadSpeciesIds.size > 0 &&
+        (bossLeadSpeciesIds.has(candidateSpeciesId) ||
+          pairKeyContainsSpecies(candidatePairKey, bossLeadSpeciesIds));
+      if (usedPairKeys.has(candidatePairKey)) {
+        if (bossLeadSpeciesIds.size > 0 && !candidateHasBoss) {
+          anyBossFreeCandidates.push(candidate);
+        }
+        continue;
+      }
+      const isFresh = prevFloorPairKeys === undefined || !prevFloorPairKeys.has(candidatePairKey);
+      if (!candidateHasBoss) {
+        if (isFresh) {
+          freshBossFreeCandidates.push(candidate);
+        } else {
+          floorOnlyBossFreeCandidates.push(candidate);
+        }
+      }
+      if (isFresh) {
+        freshAnyCandidates.push(candidate);
+      } else {
+        floorOnlyAnyCandidates.push(candidate);
+      }
+    }
+
+    const hasBossFreeCommonPool =
+      freshBossFreeCandidates.length > 0 ||
+      floorOnlyBossFreeCandidates.length > 0 ||
+      anyBossFreeCandidates.length > 0;
     const chosen =
-      freshCandidates.length > 0
-        ? pickWeightedDedupCandidate(freshCandidates, seed, floor, enc.id)
-        : collidesOnFloor && floorOnlyCandidates.length > 0
-          ? pickWeightedDedupCandidate(floorOnlyCandidates, seed, floor, enc.id)
-          : undefined;
+      freshBossFreeCandidates.length > 0
+        ? pickWeightedDedupCandidate(freshBossFreeCandidates, seed, floor, enc.id)
+        : (collidesOnFloor || collidesWithBoss) && floorOnlyBossFreeCandidates.length > 0
+          ? pickWeightedDedupCandidate(floorOnlyBossFreeCandidates, seed, floor, enc.id)
+          : collidesWithBoss && anyBossFreeCandidates.length > 0
+            ? pickWeightedDedupCandidate(anyBossFreeCandidates, seed, floor, enc.id)
+            : !hasBossFreeCommonPool && collidesOnFloor && freshAnyCandidates.length > 0
+              ? pickWeightedDedupCandidate(freshAnyCandidates, seed, floor, enc.id)
+              : !hasBossFreeCommonPool && collidesOnFloor && floorOnlyAnyCandidates.length > 0
+                ? pickWeightedDedupCandidate(floorOnlyAnyCandidates, seed, floor, enc.id)
+                : undefined;
 
     if (chosen !== undefined) {
       if (chosen.speciesId !== enc.speciesId) {
