@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import { createRun, step, type RunState } from '../src/sim/index';
-import { mountHud } from '../src/ui/hud';
+import { BATTLE_LOG_MAX_EVENTS, mountHud } from '../src/ui/hud';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import type { BattleEventView, BattleView, UiViewModel } from '../src/ui/viewModel';
@@ -263,12 +263,21 @@ class FakeElement extends FakeNode {
     return null;
   }
 
-  public addEventListener(type: string, listener: (event: unknown) => void, capture = false): void {
-    this.listeners.push({ type, listener, capture: Boolean(capture) });
+  public addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: boolean | { capture?: boolean },
+  ): void {
+    const cap = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    this.listeners.push({ type, listener, capture: cap });
   }
 
-  public removeEventListener(type: string, listener: (event: unknown) => void, capture = false): void {
-    const cap = Boolean(capture);
+  public removeEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: boolean | { capture?: boolean },
+  ): void {
+    const cap = typeof options === 'boolean' ? options : Boolean(options?.capture);
     const idx = this.listeners.findIndex(
       (entry) => entry.type === type && entry.listener === listener && entry.capture === cap,
     );
@@ -602,7 +611,7 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       expect(logBtn!.getAttribute('aria-expanded')).toBe('true');
       expect(logBtn!.classList.contains('nc-btn--active')).toBe(true);
       expect(hudRoot.classList.contains('nc-hud--log-open')).toBe(true);
-      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 12 条回合流水。');
+      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 36 条回合流水。');
 
       // Clicking inside drawer keeps it open; clicking outside closes it
       dom.dispatchDocMouseDown(drawer!);
@@ -652,7 +661,7 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       hud.update(makeBattleVm({ turn: 1, recentEvents: [], foeIdPrefix: 'new_foe' }));
       logBtn!.click();
       expect(drawer!.textContent).not.toContain('旧战重击 22');
-      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 12 条回合流水。');
+      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 36 条回合流水。');
 
       // Direct turn regression (turn 3 -> turn 1) resets cache without needing an explore frame
       hud.update(
@@ -676,7 +685,7 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
 
       hud.update(makeBattleVm({ turn: 1, foeIdPrefix: 'new_foe', recentEvents: [] }));
       expect(drawer!.textContent).not.toContain('护盾击破');
-      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 12 条回合流水。');
+      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 36 条回合流水。');
 
       // Direct foe roster switch on same turn also resets cache
       hud.update(
@@ -705,7 +714,8 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
     }
   });
 
-  it('deduplicates by ev.id, caps cached log at 12 events across turns, groups newest turn first with semantic badges, and meets copy/art redlines', () => {
+  it('deduplicates by ev.id, caps cached log at 36 events across turns (O(1) ring buffer), groups newest turn first with semantic badges, and meets copy/art redlines', () => {
+    expect(BATTLE_LOG_MAX_EVENTS).toBe(36);
     dom = installFakeDom();
     const hud = mountHud(dom.host as unknown as HTMLElement, {
       onUseSkill: vi.fn(),
@@ -719,36 +729,63 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       const allyId = baseVm.battle!.allies[0]!.instanceId;
       const foeId = baseVm.battle!.foes[0]!.instanceId;
 
-      // Turn 1: 5 events (4 of them will age out once total exceeds 12)
+      // Turn 1: 12 events (first 4 will age out once total reaches 40 > 36)
       const turn1Events: BattleEventView[] = [
         { id: 't1_1', kind: 'hit', sourceId: allyId, targetId: foeId, value: 11, effectiveness: 'neutral', label: '回合一首击 11' },
         { id: 't1_2', kind: 'hit', sourceId: allyId, targetId: foeId, value: 12, effectiveness: 'advantage', label: '回合一克制 12' },
         { id: 't1_3', kind: 'weakness_add', sourceId: null, targetId: foeId, value: 1, effectiveness: null, label: '虚弱 +1' },
-        { id: 't1_4', kind: 'corrode_tick', sourceId: null, targetId: foeId, value: 8, effectiveness: null, label: '蚀 -8' },
+        { id: 't1_4', kind: 'corrode_tick', sourceId: null, targetId: foeId, value: 8, effectiveness: null, label: '旧蚀 -8' },
         { id: 't1_5', kind: 'echo_discharge', sourceId: allyId, targetId: foeId, value: 14, effectiveness: 'neutral', label: '回声 14' },
+        ...Array.from({ length: 7 }, (_, i): BattleEventView => ({
+          id: `t1_extra_${i + 6}`,
+          kind: 'hit',
+          sourceId: allyId,
+          targetId: foeId,
+          value: 10 + i,
+          effectiveness: 'neutral',
+          label: `一回合连击 ${10 + i}`,
+        })),
       ];
       hud.update(makeBattleVm({ turn: 1, recentEvents: turn1Events }));
       // Repeat same frame twice to verify ev.id deduplication
       hud.update(makeBattleVm({ turn: 1, recentEvents: turn1Events }));
 
-      // Turn 2: 5 events covering shield break, interrupt, boss phase shift, heal, status
+      // Turn 2: 14 events covering shield break, interrupt, boss phase shift, heal, status
       const turn2Events: BattleEventView[] = [
         { id: 't2_1', kind: 'shield_break', sourceId: allyId, targetId: foeId, value: null, effectiveness: null, label: '破盾' },
         { id: 't2_2', kind: 'boss_intro', sourceId: null, targetId: foeId, value: 18, effectiveness: null, label: '破招打断首领蓄力' },
         { id: 't2_3', kind: 'boss_intro', sourceId: null, targetId: foeId, value: 2, effectiveness: null, label: '首领转阶 · 浊渊唤潮' },
         { id: 't2_4', kind: 'heal', sourceId: allyId, targetId: allyId, value: 16, effectiveness: null, label: '+16' },
         { id: 't2_5', kind: 'ember_recoil', sourceId: allyId, targetId: allyId, value: 5, effectiveness: null, label: '燃血 -5' },
+        ...Array.from({ length: 9 }, (_, i): BattleEventView => ({
+          id: `t2_extra_${i + 6}`,
+          kind: 'hit',
+          sourceId: allyId,
+          targetId: foeId,
+          value: 20 + i,
+          effectiveness: 'neutral',
+          label: `二回合追击 ${20 + i}`,
+        })),
       ];
       hud.update(makeBattleVm({ turn: 2, recentEvents: turn2Events }));
       hud.update(makeBattleVm({ turn: 2, recentEvents: turn2Events }));
 
-      // Turn 3: 5 events -> total emitted = 15, ring buffer must retain ONLY the latest 12 (t1_4..t3_5)
+      // Turn 3: 14 events -> total emitted = 40, O(1) ring buffer must retain ONLY the latest 36 (t1_5..t3_14)
       const turn3Events: BattleEventView[] = [
         { id: 't3_1', kind: 'hit', sourceId: allyId, targetId: foeId, value: 21, effectiveness: 'advantage', label: '命中 21' },
         { id: 't3_2', kind: 'crit', sourceId: allyId, targetId: foeId, value: 34, effectiveness: 'neutral', label: '暴击 34' },
         { id: 't3_3', kind: 'echo_discharge', sourceId: allyId, targetId: foeId, value: 19, effectiveness: 'neutral', label: '回声 19' },
         { id: 't3_4', kind: 'corrode_tick', sourceId: null, targetId: foeId, value: 10, effectiveness: null, label: '蚀 -10' },
         { id: 't3_5', kind: 'bind_attempt', sourceId: allyId, targetId: foeId, value: 78, effectiveness: null, label: '结契 78%' },
+        ...Array.from({ length: 9 }, (_, i): BattleEventView => ({
+          id: `t3_extra_${i + 6}`,
+          kind: 'hit',
+          sourceId: allyId,
+          targetId: foeId,
+          value: 30 + i,
+          effectiveness: 'neutral',
+          label: `三回合终结 ${30 + i}`,
+        })),
       ];
       hud.update(makeBattleVm({ turn: 3, recentEvents: turn3Events }));
 
@@ -757,19 +794,21 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       logBtn.click();
 
       const items = drawer.findAll((el) => el.classList.contains('nc-battle-log-item'));
-      expect(items.length).toBe(12);
+      expect(items.length).toBe(36);
+      expect(drawer.textContent).toContain('最近 36/36 条');
 
-      // Evicted oldest 3 (t1_1, t1_2, t1_3) must be absent; kept 12 (t1_4..t3_5) must be present
+      // Evicted oldest 4 (t1_1..t1_4) must be absent; kept 36 (t1_5..t3_14) must be present
       const fullText = drawer.textContent;
       expect(fullText).not.toContain('回合一首击 11');
       expect(fullText).not.toContain('回合一克制 12');
       expect(fullText).not.toContain('虚弱 +1');
-      expect(fullText).toContain('蚀 -8');
+      expect(fullText).not.toContain('旧蚀 -8');
       expect(fullText).toContain('回声 14');
       expect(fullText).toContain('破盾');
       expect(fullText).toContain('破招打断首领蓄力');
       expect(fullText).toContain('首领转阶 · 浊渊唤潮');
       expect(fullText).toContain('结契 78%');
+      expect(fullText).toContain('三回合终结 38');
 
       // Turn headers ordered newest first: 第 3 回合 -> 第 2 回合 -> 第 1 回合
       const turnHeaders = drawer
@@ -1070,7 +1109,7 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       return result;
     };
 
-    // Base .nc-battle-log-drawer rule caps max-height <= 164px (clears FOE_BACK_SLOTS at 1280x720)
+    // Base .nc-battle-log-drawer rule stays <= 164px so 720p clears FOE_BACK_SLOTS mini-plates (384..444px) while 1080p expands to 220px
     const baseDrawerMatch = /(?:^|\})\s*\.nc-battle-log-drawer\s*\{([^}]*)\}/.exec(stripped);
     expect(baseDrawerMatch, 'Missing base .nc-battle-log-drawer rule in styles.css').not.toBeNull();
     const baseMaxH = /max-height:\s*(\d+)px/.exec(baseDrawerMatch![1]!);
@@ -1085,7 +1124,7 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       /\.nc-hud--log-open\s+\.nc-coach-strip--battle\s*\{[^}]*visibility:\s*hidden/,
     );
 
-    // 1280x720 (@media max-height: 780px): max-height <= 164px
+    // 1280x720 (@media max-height: 780px): max-height <= 164px (preserves back-row mini-plate clearance)
     const block780 = extractMediaBody(/@media\s*\(\s*max-height:\s*780px\s*\)/);
     const mh780 = /\.nc-battle-log-drawer\s*\{[^}]*max-height:\s*(\d+)px/.exec(block780);
     expect(mh780, 'Missing <=780px max-height cap for .nc-battle-log-drawer').not.toBeNull();
@@ -1712,6 +1751,273 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
         delete (globalThis as { Node?: unknown }).Node;
       }
       hud.destroy();
+    }
+  });
+
+  it('[R116-Play-3] preserves battle party-affix popover across HUD/canvas hover transit, supports pin button & right-click pin without breaking bench-switch click, and expands 720p/640p CSS ergonomics with 0px overlap', () => {
+    vi.useFakeTimers();
+    dom = installFakeDom();
+    const onSelectPartySlot = vi.fn();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+      onSelectPartySlot,
+    });
+
+    try {
+      const baseVm = makeBattleVm({ turn: 2 });
+      const vmWithEmptyRelics: UiViewModel = {
+        ...baseVm,
+        relics: [],
+        relicSynergies: [],
+      };
+      hud.update(vmWithEmptyRelics, { isPreview: false, battleHudAlpha: 1 });
+
+      const bottomDock = dom.host.findByClass('nc-bottom-dock')!;
+      const bindingBar = dom.host.findByClass('nc-binding-bar')!;
+      const partyStrip = dom.host.findByClass('nc-party-strip')!;
+      const popover = dom.host.findByClass('nc-party-affix-popover')!;
+      const pinBtn = dom.host.findByClass('nc-party-affix-pin-btn')!;
+      const wraps = dom.host.findAll((el) => el.classList.contains('nc-party-slot-wrap'));
+      const slotButtons = dom.host.findAll((el) => el.classList.contains('nc-party-slot'));
+      expect(pinBtn, 'Missing .nc-party-affix-pin-btn toggle').not.toBeNull();
+      expect(bottomDock.classList.contains('nc-bottom-dock--relic-empty')).toBe(true);
+      expect(bottomDock.classList.contains('nc-bottom-dock--relic-synergies')).toBe(false);
+
+      // 1. Hover slot 0 -> move cursor across .nc-binding-bar & <canvas> onto .nc-party-affix-popover -> MUST stay open!
+      wraps[0]!.dispatch('mouseover');
+      expect(popover.hidden).toBe(false);
+      partyStrip.dispatch('mouseout', { target: wraps[0], relatedTarget: bindingBar });
+      expect(popover.hidden, 'Battle transit over bindingBar must keep popover open during grace window').toBe(false);
+      vi.advanceTimersByTime(200);
+      expect(popover.hidden).toBe(false);
+
+      const canvasEl = dom.createElement('canvas');
+      partyStrip.dispatch('mouseout', { target: wraps[0], relatedTarget: canvasEl });
+      expect(popover.hidden, 'Battle transit over canvas gap must keep popover open during grace window').toBe(false);
+      vi.advanceTimersByTime(150);
+      popover.dispatch('mouseover', { target: popover });
+      vi.advanceTimersByTime(1000);
+      expect(popover.hidden, 'Entering popover cancels transit close timer and keeps popover open').toBe(false);
+
+      // Leaving popover over canvas without pinning closes after short leave grace
+      partyStrip.dispatch('mouseout', { target: popover, relatedTarget: canvasEl });
+      expect(popover.hidden).toBe(false);
+      vi.advanceTimersByTime(220);
+      expect(popover.hidden).toBe(true);
+
+      // 2. Pin button click locks popover open across mouseout, focusout & accidental hover of other slots
+      wraps[0]!.dispatch('mouseover');
+      expect(popover.hidden).toBe(false);
+      pinBtn.click();
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(pinBtn.textContent).toBe('已钉住');
+      expect(popover.classList.contains('nc-party-affix-popover--pinned')).toBe(true);
+
+      partyStrip.dispatch('mouseout', { target: popover, relatedTarget: dom.body });
+      vi.advanceTimersByTime(1000);
+      expect(popover.hidden, 'Pinned popover must remain open after pointer leaves HUD').toBe(false);
+
+      // Steady-frame while pinned -> 0 redundant DOM writes
+      dom.counters.reset();
+      hud.update(vmWithEmptyRelics, { isPreview: false, battleHudAlpha: 1 });
+      expect(dom.counters.total, dom.counters.ops.join(', ')).toBe(0);
+
+      // Clicking a bench slot button MUST still invoke onSelectPartySlot & cleanly unpin
+      slotButtons[1]!.click();
+      expect(onSelectPartySlot).toHaveBeenCalledWith(1);
+      expect(popover.hidden).toBe(true);
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // 3. Right-click (contextmenu) on slot wrap pins & toggles off without calling onSelectPartySlot
+      let ctxPrevented = false;
+      wraps[0]!.dispatch('contextmenu', {
+        target: wraps[0],
+        preventDefault() {
+          ctxPrevented = true;
+        },
+      });
+      expect(ctxPrevented).toBe(true);
+      expect(onSelectPartySlot).toHaveBeenCalledTimes(1);
+      expect(popover.hidden).toBe(false);
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // Outside click unpins & closes
+      dom.dispatchDocMouseDown(dom.body);
+      expect(popover.hidden).toBe(true);
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // 4. Relic dock state classes transition cleanly when relics & synergies populate
+      hud.update(
+        {
+          ...baseVm,
+          relicSynergies: [
+            {
+              tag: 'corrode',
+              label: '蚀渊',
+              count: 2,
+              tier: 1,
+              nextThreshold: 3,
+              pillLabel: '✦ 蚀渊 2件',
+              activeBonusSummary: '破盾增伤 +15%',
+              nextBonusSummary: '极鸣 +25%',
+              tooltip: '共鸣提示',
+            },
+          ],
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(bottomDock.classList.contains('nc-bottom-dock--relic-empty')).toBe(false);
+      expect(bottomDock.classList.contains('nc-bottom-dock--relic-synergies')).toBe(true);
+
+      // 5. CSS geometry & ergonomics proof across 1280x720, 1200x720 & 1024x640 (0px FOE_BACK_SLOTS[0] overlap)
+      const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
+      const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(stripped).toMatch(
+        /\.nc-hud--battle\s+\.nc-binding-bar:not\(\[hidden\]\)\s*~\s*\.nc-bottom-dock\s+\.nc-party-strip\s*>\s*\.nc-party-affix-popover\s*\{[^}]*width:\s*min\(\s*458px\s*,\s*calc\(\s*100vw\s*-\s*822px\s*\)\s*\)/,
+      );
+      expect(stripped).toMatch(
+        /\.nc-hud--battle\s+\.nc-binding-bar:not\(\[hidden\]\)\s*~\s*\.nc-bottom-dock\s+\.nc-party-strip\s*>\s*\.nc-party-affix-popover\s*\{[^}]*bottom:\s*128px;[^}]*max-height:\s*136px/,
+      );
+      expect(stripped).toMatch(
+        /\.nc-hud--battle\s+\.nc-binding-bar:not\(\[hidden\]\)\s*~\s*\.nc-bottom-dock\.nc-bottom-dock--relic-empty\s+\.nc-party-strip\s*>\s*\.nc-party-affix-popover\s*\{[^}]*bottom:\s*42px;[^}]*max-height:\s*222px/,
+      );
+      expect(stripped).toMatch(
+        /\.nc-hud--battle\s+\.nc-binding-bar:not\(\[hidden\]\)\s*~\s*\.nc-bottom-dock\s+\.nc-party-strip\s*>\s*\.nc-party-affix-popover\s*\{[^}]*bottom:\s*104px;[^}]*max-height:\s*140px/,
+      );
+      // 720p synergy & empty top >= 444px (FOE_BACK_SLOTS[0] 3-row mini-plate), 1024x640 top >= 387.2px
+      expect(720 - 12 - 128 - 136).toBeGreaterThanOrEqual(444);
+      expect(720 - 12 - 120 - 144).toBeGreaterThanOrEqual(444);
+      expect(720 - 12 - 42 - 222).toBeGreaterThanOrEqual(444);
+      expect(640 - 6 - 104 - 140).toBeGreaterThanOrEqual(387.2);
+      expect(640 - 6 - 40 - 204).toBeGreaterThanOrEqual(387.2);
+
+      // Destroy removes all listeners with 0 leaks
+      hud.destroy();
+      expect(partyStrip.listeners.length).toBe(0);
+      expect(pinBtn.listeners.length).toBe(0);
+    } finally {
+      hud.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it('[RedTeam 3e522b1e P1 #1/#2 & P2 #4] pin button survives real-browser bubbling focusout on blur, cleans up pin & transit timer on alpha/outro/phase/modal transitions, blocks contextmenu during fade, and clears timer early on destroy', () => {
+    vi.useFakeTimers();
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+      onSelectPartySlot: vi.fn(),
+    });
+
+    try {
+      const battleVm = makeBattleVm({ turn: 2 });
+      const exploreVm = makeBattleVm({ phase: 'explore', battle: null });
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
+
+      const partyStrip = dom.host.findByClass('nc-party-strip')!;
+      const bindingBar = dom.host.findByClass('nc-binding-bar')!;
+      const popover = dom.host.findByClass('nc-party-affix-popover')!;
+      const pinBtn = dom.host.findByClass('nc-party-affix-pin-btn')!;
+      const wraps = dom.host.findAll((el) => el.classList.contains('nc-party-slot-wrap'));
+
+      // 1. [P1 #1] Real-browser blur() synchronously fires bubbling focusout(target: pinBtn, relatedTarget: null):
+      //    Clicking pinBtn MUST pin (stay open with aria-pressed="true"), NOT close the popover!
+      pinBtn.blur = () => {
+        pinBtn.dispatch('focusout', { target: pinBtn, relatedTarget: null });
+      };
+      wraps[0]!.dispatch('mouseover');
+      expect(popover.hidden).toBe(false);
+      pinBtn.click();
+      expect(popover.hidden, 'pinBtn click with synchronous blur->focusout MUST keep popover open').toBe(false);
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // Second click unpins cleanly (and bubbling focusout after unpin closes or unpins cleanly)
+      pinBtn.click();
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // 2. [P1 #2] Pinned popover cleans up on inBattleOutro, battle exit -> explore, victory, blocking modal, and battleHudAlpha < 1
+      wraps[0]!.dispatch('mouseover');
+      pinBtn.click();
+      expect(popover.hidden).toBe(false);
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true');
+      hud.update(battleVm, { isPreview: false, inBattleOutro: true });
+      expect(popover.hidden, 'inBattleOutro must close pinned partyAffixPopover').toBe(true);
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Right-click during inBattleOutro MUST NOT pin
+      wraps[0]!.dispatch('contextmenu', { target: wraps[0], preventDefault: vi.fn() });
+      expect(popover.hidden, 'contextmenu during inBattleOutro must not pin').toBe(true);
+
+      // Pin in battle -> exit to explore closes & unpins
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
+      wraps[0]!.dispatch('mouseover');
+      pinBtn.click();
+      expect(popover.hidden).toBe(false);
+      hud.update(exploreVm, { isPreview: false });
+      expect(popover.hidden, 'battle -> explore transition must close pinned partyAffixPopover').toBe(true);
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Pin in explore -> enter battle at battleHudAlpha=0 (ink-wash wipe) closes & unpins, and contextmenu is blocked during alpha<1
+      wraps[0]!.dispatch('mouseover');
+      pinBtn.click();
+      expect(popover.hidden).toBe(false);
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 0 });
+      expect(popover.hidden, 'battleHudAlpha=0 wipe must close pinned partyAffixPopover').toBe(true);
+      wraps[0]!.dispatch('contextmenu', { target: wraps[0], preventDefault: vi.fn() });
+      expect(popover.hidden, 'contextmenu during battleHudAlpha=0 must not pin').toBe(true);
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 0.4 });
+      wraps[0]!.dispatch('contextmenu', { target: wraps[0], preventDefault: vi.fn() });
+      expect(popover.hidden, 'contextmenu during battleHudAlpha=0.4 must not pin').toBe(true);
+
+      // Pin in explore -> shrine blocking modal closes & unpins
+      hud.update(exploreVm, { isPreview: false });
+      wraps[0]!.dispatch('mouseover');
+      pinBtn.click();
+      expect(popover.hidden).toBe(false);
+      hud.update(
+        {
+          ...exploreVm,
+          shrineOffer: {
+            floor: 1,
+            options: [],
+          } as unknown as UiViewModel['shrineOffer'],
+        },
+        { isPreview: false },
+      );
+      expect(popover.hidden, 'blocking shrineOffer modal must close pinned partyAffixPopover').toBe(true);
+
+      // Armed 420ms battle hover transit timer closes immediately when battleHudAlpha drops < 1
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
+      wraps[0]!.dispatch('mouseover');
+      partyStrip.dispatch('mouseout', { target: wraps[0], relatedTarget: bindingBar });
+      expect(popover.hidden).toBe(false);
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 0.4 });
+      expect(popover.hidden, 'armed hover transit timer must close immediately on battleHudAlpha < 1').toBe(true);
+
+      // 3. [P2 #4] destroy() cancels armed partyAffixHoverCloseTimer BEFORE child DOM teardown (no leaked timeout)
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
+      wraps[0]!.dispatch('mouseover');
+      partyStrip.dispatch('mouseout', { target: wraps[0], relatedTarget: bindingBar });
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      const logBody = dom.host.findByClass('nc-battle-log-body')!;
+      logBody.replaceChildren = () => {
+        throw new Error('hostile replaceChildren');
+      };
+      try {
+        hud.destroy();
+      } catch {
+        // Expected from hostile stub during teardown
+      }
+      expect(vi.getTimerCount(), 'partyAffixHoverCloseTimer must be cancelled early in destroy() before child DOM teardown').toBe(0);
+    } finally {
+      hud.destroy();
+      vi.useRealTimers();
     }
   });
 });

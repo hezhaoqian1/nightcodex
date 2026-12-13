@@ -277,8 +277,12 @@ const VALID_STATUS_TONES: ReadonlySet<StatusTone> = new Set([
 ]);
 
 const TARGET_INSPECTOR_HOVER_CLOSE_MS = 160;
-const BATTLE_LOG_MAX_ENTRIES = 12;
-const BATTLE_LOG_EMPTY_TEXT = '尚无战报记录，出手后将在此留存最近 12 条回合流水。';
+const PARTY_AFFIX_HOVER_CLOSE_MS = 420;
+const PARTY_AFFIX_POPOVER_LEAVE_MS = 180;
+export const BATTLE_LOG_MAX_EVENTS = 36;
+const BATTLE_LOG_MAX_ENTRIES = BATTLE_LOG_MAX_EVENTS;
+const BATTLE_LOG_MAX_SEEN_IDS = 512;
+const BATTLE_LOG_EMPTY_TEXT = `尚无战报记录，出手后将在此留存最近 ${BATTLE_LOG_MAX_ENTRIES} 条回合流水。`;
 
 type BattleLogBadgeTone =
   | 'damage'
@@ -3891,6 +3895,10 @@ export function mountHud(
   let lastRelicToastKey = 'hidden';
   let lastCoachKey = 'hidden';
   let inspectedPartySlot: number | null = null;
+  let pinnedPartySlot: number | null = null;
+  let partyAffixHoverCloseTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let lastPartyAffixPinnedVisual = false;
+  let lastBottomDockRelicEmpty: boolean | null = null;
   let lastPartyAffixPopoverKey = '';
   let lastPartyAffixAnchorKey = '';
   let lastPartyAffixPopLeft = '';
@@ -5084,9 +5092,9 @@ export function mountHud(
   battleLogBtn.setAttribute('aria-controls', 'nc-battle-log-drawer');
   battleLogBtn.setAttribute(
     'aria-label',
-    '按 [H] 或点击展开或折叠最近 12 条战斗战报（按 [Esc] 关闭）',
+    `按 [H] 或点击展开或折叠最近 ${BATTLE_LOG_MAX_ENTRIES} 条战斗战报（按 [Esc] 关闭）`,
   );
-  battleLogBtn.title = '按 [H] 或点击展开/折叠最近 12 条战斗战报（按 [Esc] 关闭）';
+  battleLogBtn.title = `按 [H] 或点击展开/折叠最近 ${BATTLE_LOG_MAX_ENTRIES} 条战斗战报（按 [Esc] 关闭）`;
 
   const bindingChanceWrap = createEl('div', 'nc-binding-chance');
   const bindingChanceLabel = createEl('span', undefined, '结契成功率');
@@ -5289,7 +5297,11 @@ export function mountHud(
 
   const battleLogHead = createEl('div', 'nc-battle-log-head');
   const battleLogTitle = createEl('strong', 'nc-battle-log-title', '战斗战报');
-  const battleLogCount = createEl('span', 'nc-battle-log-count nc-num', '0/12 条 · [Esc] 关闭');
+  const battleLogCount = createEl(
+    'span',
+    'nc-battle-log-count nc-num',
+    `0/${BATTLE_LOG_MAX_ENTRIES} 条 · [Esc] 关闭`,
+  );
   battleLogHead.appendChild(battleLogTitle);
   battleLogHead.appendChild(battleLogCount);
 
@@ -5352,7 +5364,9 @@ export function mountHud(
   let lastBattleLogBtnVisible = false;
   let lastBattleLogBtnActive = false;
   let lastBattleLogDrawerKey = '';
-  const battleLogEntries: BattleLogEntry[] = [];
+  const battleLogRing: Array<BattleLogEntry | undefined> = new Array(BATTLE_LOG_MAX_ENTRIES);
+  let battleLogRingHead = 0;
+  let battleLogRingCount = 0;
   const battleLogSeenIds = new Set<string>();
   const battleLogFoeIds = new Set<string>();
   const battleLogAllyIds = new Set<string>();
@@ -6176,15 +6190,28 @@ export function mountHud(
     }
   }
 
+  function pushBattleLogEntry(entry: BattleLogEntry): void {
+    if (battleLogRingCount < BATTLE_LOG_MAX_ENTRIES) {
+      const idx = (battleLogRingHead + battleLogRingCount) % BATTLE_LOG_MAX_ENTRIES;
+      battleLogRing[idx] = entry;
+      battleLogRingCount += 1;
+    } else {
+      battleLogRing[battleLogRingHead] = entry;
+      battleLogRingHead = (battleLogRingHead + 1) % BATTLE_LOG_MAX_ENTRIES;
+    }
+  }
+
   function resetBattleLogCache(): void {
     const hadState =
-      battleLogEntries.length > 0 ||
+      battleLogRingCount > 0 ||
       battleLogSeenIds.size > 0 ||
       battleLogFoeIds.size > 0 ||
       battleLogAllyIds.size > 0 ||
       lastLoggedBattleTurn !== null ||
       lastBattleLogDrawerKey !== '';
-    battleLogEntries.length = 0;
+    battleLogRing.fill(undefined);
+    battleLogRingHead = 0;
+    battleLogRingCount = 0;
     battleLogSeenIds.clear();
     battleLogFoeIds.clear();
     battleLogAllyIds.clear();
@@ -6285,6 +6312,12 @@ export function mountHud(
         continue;
       }
       battleLogSeenIds.add(rawId);
+      if (battleLogSeenIds.size > BATTLE_LOG_MAX_SEEN_IDS) {
+        const oldestSeenId = battleLogSeenIds.values().next().value;
+        if (oldestSeenId !== undefined) {
+          battleLogSeenIds.delete(oldestSeenId);
+        }
+      }
 
       const rawLabel = typeof ev.label === 'string' ? ev.label.trim() : '';
       let safeLabel =
@@ -6304,7 +6337,7 @@ export function mountHud(
         typeof ev.turn === 'number' && Number.isFinite(ev.turn)
           ? safeInt(ev.turn, 1, safeTurn)
           : safeTurn;
-      battleLogEntries.push({
+      pushBattleLogEntry({
         id: rawId,
         turn: entryTurn,
         badgeTag: badge.tag,
@@ -6314,9 +6347,6 @@ export function mountHud(
       added = true;
     }
 
-    if (battleLogEntries.length > BATTLE_LOG_MAX_ENTRIES) {
-      battleLogEntries.splice(0, battleLogEntries.length - BATTLE_LOG_MAX_ENTRIES);
-    }
     if (added) {
       battleLogVersion += 1;
     }
@@ -6332,19 +6362,19 @@ export function mountHud(
     if (lastBattleLogDrawerKey !== nextKey) {
       lastBattleLogDrawerKey = nextKey;
       battleLogCount.textContent =
-        battleLogEntries.length > 0
-          ? `最近 ${battleLogEntries.length}/${BATTLE_LOG_MAX_ENTRIES} 条 · [Esc] 关闭`
+        battleLogRingCount > 0
+          ? `最近 ${battleLogRingCount}/${BATTLE_LOG_MAX_ENTRIES} 条 · [Esc] 关闭`
           : `0/${BATTLE_LOG_MAX_ENTRIES} 条 · [Esc] 关闭`;
 
-      if (battleLogEntries.length === 0) {
+      if (battleLogRingCount === 0) {
         battleLogBody.replaceChildren(
           createEl('div', 'nc-battle-log-empty', BATTLE_LOG_EMPTY_TEXT),
         );
       } else {
         const turnOrder: number[] = [];
         const entriesByTurn = new Map<number, BattleLogEntry[]>();
-        for (let i = 0; i < battleLogEntries.length; i += 1) {
-          const entry = battleLogEntries[i]!;
+        for (let i = 0; i < battleLogRingCount; i += 1) {
+          const entry = battleLogRing[(battleLogRingHead + i) % BATTLE_LOG_MAX_ENTRIES]!;
           let bucket = entriesByTurn.get(entry.turn);
           if (!bucket) {
             bucket = [];
@@ -6778,9 +6808,17 @@ export function mountHud(
   partyAffixPopover.hidden = true;
   const partyAffixPopHead = createEl('div', 'nc-party-affix-pop-head');
   const partyAffixPopTitle = createEl('strong', 'nc-party-affix-pop-title', '');
+  const partyAffixPopMeta = createEl('span', 'nc-party-affix-pop-meta');
   const partyAffixPopCount = createEl('span', 'nc-party-affix-pop-count nc-num', '');
+  const partyAffixPinBtn = createEl('button', 'nc-party-affix-pin-btn', '钉住');
+  partyAffixPinBtn.type = 'button';
+  partyAffixPinBtn.setAttribute('aria-pressed', 'false');
+  partyAffixPinBtn.setAttribute('aria-label', '钉住或取消钉住队伍详卡');
+  partyAffixPinBtn.title = '点击钉住详卡（或右键队伍卡），便于保持展开与滚动阅读';
+  partyAffixPopMeta.appendChild(partyAffixPopCount);
+  partyAffixPopMeta.appendChild(partyAffixPinBtn);
   partyAffixPopHead.appendChild(partyAffixPopTitle);
-  partyAffixPopHead.appendChild(partyAffixPopCount);
+  partyAffixPopHead.appendChild(partyAffixPopMeta);
   const partyAffixPopList = createEl('div', 'nc-party-affix-pop-list');
   partyAffixPopover.appendChild(partyAffixPopHead);
   partyAffixPopover.appendChild(partyAffixPopList);
@@ -6793,6 +6831,9 @@ export function mountHud(
         return;
       }
       slot.button.blur();
+      if (pinnedPartySlot !== null) {
+        closePartyAffixPopover();
+      }
       handlers?.onSelectPartySlot?.(idx);
     });
     partySlots.push(slot);
@@ -7073,8 +7114,30 @@ export function mountHud(
     }
   }
 
+  function clearPartyAffixHoverCloseTimer(): void {
+    if (partyAffixHoverCloseTimer !== null) {
+      globalThis.clearTimeout(partyAffixHoverCloseTimer);
+      partyAffixHoverCloseTimer = null;
+    }
+  }
+
+  function syncPartyAffixPinVisual(): void {
+    const isPinned = pinnedPartySlot !== null && inspectedPartySlot === pinnedPartySlot;
+    if (isPinned === lastPartyAffixPinnedVisual) {
+      return;
+    }
+    lastPartyAffixPinnedVisual = isPinned;
+    partyAffixPinBtn.textContent = isPinned ? '已钉住' : '钉住';
+    partyAffixPinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+    setElementClass(partyAffixPinBtn, 'nc-party-affix-pin-btn--active', isPinned);
+    setElementClass(partyAffixPopover, 'nc-party-affix-popover--pinned', isPinned);
+  }
+
   function closePartyAffixPopover(): void {
+    clearPartyAffixHoverCloseTimer();
     inspectedPartySlot = null;
+    pinnedPartySlot = null;
+    syncPartyAffixPinVisual();
     lastPartyAffixMemoSlot = null;
     lastPartyAffixMemoUnitRef = null;
     syncInspectedPartySlotClass(null);
@@ -7123,6 +7186,7 @@ export function mountHud(
           setCssCustomProperty(partyStrip, '--nc-party-pop-left', fastAnchor.left);
         }
       }
+      syncPartyAffixPinVisual();
       return;
     }
     const safeAffixes = getSafeUnitAffixes(unit.affixes);
@@ -7265,6 +7329,7 @@ export function mountHud(
       setElementClass(root, 'nc-hud--party-affix-open', true);
     }
     syncInspectedPartySlotClass(inspectedPartySlot);
+    syncPartyAffixPinVisual();
     if (anchorChanged) {
       lastPartyAffixAnchorKey = nextAnchorKey;
       if (lastPartyAffixPopLeft !== nextLeft) {
@@ -8254,6 +8319,7 @@ export function mountHud(
       lastMeasuredRelicScrollH = 0;
       lastAuthoritativeRelicHiddenCount = 0;
       setElementClass(relicPanel, 'nc-relic-panel--has-synergies', hasSynergies);
+      setElementClass(bottomDock, 'nc-bottom-dock--relic-synergies', hasSynergies);
       if (currentRelics.length > 0 && !relicList.hidden && (hasSynergies || lastRelicListOverflow)) {
         scheduleRelicListOverflowSync();
       }
@@ -8471,6 +8537,10 @@ export function mountHud(
 
     clearRelicList(skipOverflowSync);
     setElementClass(relicPanel, 'nc-relic-panel--empty', isEmpty);
+    if (lastBottomDockRelicEmpty !== isEmpty) {
+      lastBottomDockRelicEmpty = isEmpty;
+      setElementClass(bottomDock, 'nc-bottom-dock--relic-empty', isEmpty);
+    }
 
     if (isEmpty) {
       relicList.hidden = true;
@@ -10064,16 +10134,43 @@ export function mountHud(
   const isInsidePartyAffixPopover = (target: EventTarget | null): boolean =>
     isTargetContainedIn(partyAffixPopover, target);
 
+  const isBattleHoverTransitTarget = (target: EventTarget | null): boolean => {
+    if (target == null || typeof target !== 'object') {
+      return false;
+    }
+    if (isTargetContainedIn(bottomRegion, target)) {
+      return true;
+    }
+    try {
+      const tag = (target as { readonly tagName?: unknown }).tagName;
+      if (typeof tag === 'string' && tag.toUpperCase() === 'CANVAS') {
+        return true;
+      }
+    } catch {
+      // Ignore hostile tagName getter.
+    }
+    return false;
+  };
+
   const onPartyPointerOver = (event: MouseEvent): void => {
     if (destroyed) {
       return;
     }
+    clearPartyAffixHoverCloseTimer();
+    if (isInsidePartyAffixPopover(event.target)) {
+      return;
+    }
     if (isInsideBadgeTooltipTarget(event.target)) {
-      closePartyAffixPopover();
+      if (pinnedPartySlot === null) {
+        closePartyAffixPopover();
+      }
       return;
     }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
+      return;
+    }
+    if (pinnedPartySlot !== null) {
       return;
     }
     inspectedPartySlot = slotIdx;
@@ -10081,22 +10178,110 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    if (destroyed || isTargetContainedIn(partyStrip, event.relatedTarget)) {
+    if (destroyed) {
+      return;
+    }
+    if (isTargetContainedIn(partyStrip, event.relatedTarget)) {
+      clearPartyAffixHoverCloseTimer();
+      return;
+    }
+    if (pinnedPartySlot !== null) {
+      clearPartyAffixHoverCloseTimer();
+      return;
+    }
+    if (
+      !bindingBar.hidden &&
+      !partyAffixPopover.hidden &&
+      isBattleHoverTransitTarget(event.relatedTarget)
+    ) {
+      clearPartyAffixHoverCloseTimer();
+      const delayMs = isInsidePartyAffixPopover(event.target)
+        ? PARTY_AFFIX_POPOVER_LEAVE_MS
+        : PARTY_AFFIX_HOVER_CLOSE_MS;
+      partyAffixHoverCloseTimer = globalThis.setTimeout(() => {
+        partyAffixHoverCloseTimer = null;
+        if (!destroyed && pinnedPartySlot === null) {
+          closePartyAffixPopover();
+        }
+      }, delayMs);
       return;
     }
     closePartyAffixPopover();
+  };
+
+  const onPartyContextMenu = (event: MouseEvent): void => {
+    if (
+      destroyed ||
+      lastInBattleOutro ||
+      lastHasPartyBlockingModal ||
+      (lastIsLiveBattlePhase && currentBattleHudAlpha < 1) ||
+      isInsidePartyAffixPopover(event.target)
+    ) {
+      return;
+    }
+    const slotIdx = readInspectedPartySlot(event.target);
+    if (slotIdx === null) {
+      return;
+    }
+    const unit = Array.isArray(lastPartyUnits) ? lastPartyUnits[slotIdx] : undefined;
+    if (
+      !canInspectPartySlot(unit, lastIsPartyBattlePhase, currentBattleHudAlpha >= 1) ||
+      hasOtherVisibleDialog()
+    ) {
+      return;
+    }
+    event.preventDefault?.();
+    clearPartyAffixHoverCloseTimer();
+    if (pinnedPartySlot === slotIdx && !partyAffixPopover.hidden) {
+      closePartyAffixPopover();
+      return;
+    }
+    pinnedPartySlot = slotIdx;
+    inspectedPartySlot = slotIdx;
+    syncPartyAffixPopover();
+  };
+
+  const onPartyAffixPinClick = (event: MouseEvent): void => {
+    if (destroyed || inspectedPartySlot === null || partyAffixPopover.hidden) {
+      return;
+    }
+    event.stopPropagation?.();
+    clearPartyAffixHoverCloseTimer();
+    if (pinnedPartySlot === inspectedPartySlot) {
+      pinnedPartySlot = null;
+    } else if (
+      lastInBattleOutro ||
+      lastHasPartyBlockingModal ||
+      (lastIsLiveBattlePhase && currentBattleHudAlpha < 1)
+    ) {
+      blurSafe(partyAffixPinBtn);
+      return;
+    } else {
+      pinnedPartySlot = inspectedPartySlot;
+    }
+    syncPartyAffixPinVisual();
+    blurSafe(partyAffixPinBtn);
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
     if (destroyed) {
       return;
     }
+    clearPartyAffixHoverCloseTimer();
+    if (isInsidePartyAffixPopover(event.target)) {
+      return;
+    }
     if (isInsideBadgeTooltipTarget(event.target)) {
-      closePartyAffixPopover();
+      if (pinnedPartySlot === null) {
+        closePartyAffixPopover();
+      }
       return;
     }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
+      return;
+    }
+    if (pinnedPartySlot !== null) {
       return;
     }
     inspectedPartySlot = slotIdx;
@@ -10105,6 +10290,9 @@ export function mountHud(
 
   const onPartyFocusOut = (event: FocusEvent): void => {
     if (destroyed) {
+      return;
+    }
+    if (pinnedPartySlot !== null) {
       return;
     }
     const leftSlot = readInspectedPartySlot(event.target) !== null;
@@ -10482,6 +10670,11 @@ export function mountHud(
         isTargetContainedIn(pactPopover, event.target);
       if (!insidePactUi) {
         closePactPopover();
+      }
+    }
+    if (pinnedPartySlot !== null || !partyAffixPopover.hidden) {
+      if (!isTargetContainedIn(partyStrip, event.target)) {
+        closePartyAffixPopover();
       }
     }
     const hasPinnedRelicPopover =
@@ -11013,9 +11206,11 @@ export function mountHud(
   battleActions.addEventListener('focusout', onSkillFocusOut);
   partyStrip.addEventListener('mouseover', onPartyPointerOver);
   partyStrip.addEventListener('mouseout', onPartyPointerOut);
+  partyStrip.addEventListener('contextmenu', onPartyContextMenu);
   partyStrip.addEventListener('focusin', onPartyFocusIn);
   partyStrip.addEventListener('focusout', onPartyFocusOut);
   partyStrip.addEventListener('wheel', onPartyWheel, { passive: false });
+  partyAffixPinBtn.addEventListener('click', onPartyAffixPinClick);
   targetBtn.addEventListener('click', onTargetClick);
   targetInspectBtn.addEventListener('click', onTargetInspectClick);
   targetInspectBtn.addEventListener('mouseover', onTargetInspectPointerOver);
@@ -11053,6 +11248,8 @@ export function mountHud(
   // Controller API
   // =========================================================================
   let lastIsLiveBattlePhase = false;
+  let lastInBattleOutro = false;
+  let lastHasPartyBlockingModal = false;
   let lastBindingBaseVisible = false;
   let lastBattleCoachBaseVisible = false;
   let lastOnboardingHighlightAction: string | null = null;
@@ -11076,6 +11273,7 @@ export function mountHud(
     let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
     if (
       !deferPartyAffixSync &&
+      !(hudAlpha < 1 && (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null)) &&
       (nextBindingHidden !== prevBindingHidden || nextAlphaReady !== prevAlphaReady) &&
       inspectedPartySlot !== null
     ) {
@@ -11106,6 +11304,9 @@ export function mountHud(
       }
       if (isPactPopoverOpen() || !pactPopover.hidden) {
         closePactPopover();
+      }
+      if (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) {
+        closePartyAffixPopover();
       }
       if (lastBattleCoachBaseVisible && !coachStrip.hidden) {
         coachStrip.hidden = true;
@@ -11146,6 +11347,9 @@ export function mountHud(
       }
       if (isPactPopoverOpen() || !pactPopover.hidden) {
         closePactPopover();
+      }
+      if (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) {
+        closePartyAffixPopover();
       }
       if (lastBattleCoachBaseVisible) {
         if (coachStrip.hidden) {
@@ -11750,11 +11954,27 @@ export function mountHud(
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
     // and stays non-interactive while fading in during entrance arrival.
     lastIsLiveBattlePhase = nextIsLiveBattlePhase;
+    lastInBattleOutro = options?.inBattleOutro === true;
+    lastHasPartyBlockingModal =
+      hasExploreBlockingModal ||
+      vm.settlement != null ||
+      vm.phase === 'victory' ||
+      vm.phase === 'gameover' ||
+      vm.phase === 'base_camp';
     lastBindingBaseVisible = nextBindingBaseVisible;
     lastBattleCoachBaseVisible = isBattleCoach;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
     applyBattleHudAlpha(options?.battleHudAlpha, true);
+    if (
+      (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) &&
+      (lastInBattleOutro ||
+        inBattleChanged ||
+        lastHasPartyBlockingModal ||
+        hasOtherVisibleDialog())
+    ) {
+      closePartyAffixPopover();
+    }
     if (
       options?.isPreview === true ||
       options?.inBattleOutro === true ||
@@ -11815,6 +12035,7 @@ export function mountHud(
     cancelPendingSynergyOverflowRaf();
     clearTargetInspectorHoverCloseTimer();
     clearPactPopoverHoverCloseTimer();
+    clearPartyAffixHoverCloseTimer();
     const resizeRafId = pendingResizeRafId;
     pendingResizeRafId = null;
     if (resizeRafId !== null) {
@@ -11860,9 +12081,11 @@ export function mountHud(
     runBestEffort(() => battleActions.removeEventListener?.('focusout', onSkillFocusOut));
     runBestEffort(() => partyStrip.removeEventListener?.('mouseover', onPartyPointerOver));
     runBestEffort(() => partyStrip.removeEventListener?.('mouseout', onPartyPointerOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('contextmenu', onPartyContextMenu));
     runBestEffort(() => partyStrip.removeEventListener?.('focusin', onPartyFocusIn));
     runBestEffort(() => partyStrip.removeEventListener?.('focusout', onPartyFocusOut));
     runBestEffort(() => partyStrip.removeEventListener?.('wheel', onPartyWheel));
+    runBestEffort(() => partyAffixPinBtn.removeEventListener?.('click', onPartyAffixPinClick));
     runBestEffort(() => targetBtn.removeEventListener?.('click', onTargetClick));
     runBestEffort(() => targetInspectBtn.removeEventListener?.('click', onTargetInspectClick));
     runBestEffort(() =>
@@ -11948,7 +12171,10 @@ export function mountHud(
     });
     runBestEffort(() => {
       setElementClass(relicPanel, 'nc-relic-panel--has-synergies', false);
+      setElementClass(bottomDock, 'nc-bottom-dock--relic-synergies', false);
+      setElementClass(bottomDock, 'nc-bottom-dock--relic-empty', false);
     });
+    lastBottomDockRelicEmpty = null;
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
@@ -12077,6 +12303,8 @@ export function mountHud(
     lastBattleLogBtnActive = false;
     lastIsBattlePhase = false;
     lastIsPartyBattlePhase = false;
+    lastInBattleOutro = false;
+    lastHasPartyBlockingModal = false;
     currentBattleHudAlpha = 1;
     resetBattleLogCache();
     lastLoggedBattleRef = null;
