@@ -1039,7 +1039,11 @@ export function mountVaultOfferModal(
             }
             continue;
           }
-          if (cmp.otherZ > cmp.selfZ || (cmp.otherZ === cmp.selfZ && i > scan.selfIdx)) {
+          const selfWinsSameZ = allowSameZEarlierActive && activeDialog === dialog && cmp.otherZ > 0;
+          if (
+            cmp.otherZ > cmp.selfZ ||
+            (cmp.otherZ === cmp.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+          ) {
             return true;
           }
         }
@@ -1058,7 +1062,10 @@ export function mountVaultOfferModal(
             if (activeDialogCmp.relation === 'nested') {
               return activeDialogCmp.otherAbove;
             }
-            if (activeDialogCmp.otherZ >= activeDialogCmp.selfZ) {
+            if (
+              activeDialogCmp.otherZ > activeDialogCmp.selfZ ||
+              (activeDialogCmp.otherZ === activeDialogCmp.selfZ && activeDialogCmp.otherZ > 0)
+            ) {
               return true;
             }
           }
@@ -1130,7 +1137,7 @@ export function mountVaultOfferModal(
       eventTarget = null;
     }
     if (
-      isEditableEventTarget(eventTarget) ||
+      isVisibleConnectedEditableTarget(eventTarget) ||
       isVisibleConnectedEditableTarget(getActiveElementSafe()) ||
       hasHigherOpenDialog(true)
     ) {
@@ -1327,13 +1334,13 @@ export function mountVaultOfferModal(
     ): void => {
       const colonIdx = text.indexOf('：');
       if (colonIdx > 0) {
-        paragraph.appendChild(
-          createEl(
-            'span',
-            `nc-vault-effect-tag nc-vault-effect-tag--${variant}`,
-            text.slice(0, colonIdx + 1),
-          ),
+        const tagEl = createEl(
+          'span',
+          `nc-vault-effect-tag nc-vault-effect-tag--${variant}`,
         );
+        tagEl.appendChild(createEl('span', 'nc-vault-effect-tag-label', text.slice(0, colonIdx)));
+        tagEl.appendChild(createEl('span', 'nc-sr-only', '：'));
+        paragraph.appendChild(tagEl);
         const bodyEl = createEl('span', 'nc-vault-effect-body');
         populateVaultBodyText(bodyEl, text.slice(colonIdx + 1));
         paragraph.appendChild(bodyEl);

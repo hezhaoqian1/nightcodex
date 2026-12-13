@@ -18,7 +18,6 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
-import { isVisibleConnectedEditable } from './dialogLayering';
 import type { UnitView } from './viewModel';
 
 export interface PactReplaceTargetBaseStats {
@@ -409,14 +408,12 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
   if (target === root) {
     return true;
   }
-  if (typeof root.contains === 'function') {
-    try {
-      if (root.contains(target as Node)) {
-        return true;
-      }
-    } catch {
-      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+  try {
+    if (typeof root.contains === 'function' && root.contains(target as Node)) {
+      return true;
     }
+  } catch {
+    // Minimal headless stubs or hostile contains getters fall back to parentNode traversal.
   }
   let cur: unknown = getParentNodeSafe(target);
   let depth = 0;
@@ -640,6 +637,58 @@ function getHiDpiRatio(): number {
   return Math.min(raw, 2);
 }
 
+function zeroCanvasSafe(canvas: HTMLCanvasElement): void {
+  try {
+    canvas.width = 0;
+  } catch {
+    // Best-effort canvas width teardown.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Best-effort canvas height teardown.
+  }
+}
+
+function setDatasetSafe(
+  el: HTMLElement,
+  datasetKey: string,
+  attrName: string,
+  value: string | null,
+): void {
+  if (value === null) {
+    try {
+      const ds = (el as { readonly dataset?: Record<string, string | undefined> | null }).dataset;
+      if (ds != null && typeof ds === 'object') {
+        delete ds[datasetKey];
+        return;
+      }
+    } catch {
+      // Fall back to removeAttribute when dataset getter/delete throws.
+    }
+    try {
+      el.removeAttribute?.(attrName);
+    } catch {
+      // Ignore throwing/missing removeAttribute stub.
+    }
+    return;
+  }
+  try {
+    const ds = (el as { readonly dataset?: Record<string, string | undefined> | null }).dataset;
+    if (ds != null && typeof ds === 'object') {
+      ds[datasetKey] = value;
+      return;
+    }
+  } catch {
+    // Fall back to setAttribute when dataset getter/setter throws.
+  }
+  try {
+    el.setAttribute?.(attrName, value);
+  } catch {
+    // Ignore throwing/missing setAttribute stub.
+  }
+}
+
 function drawMiniSprite(
   canvas: HTMLCanvasElement,
   speciesId: string,
@@ -650,32 +699,47 @@ function drawMiniSprite(
   const cssSize = SPRITE_SIZES.icon;
   const dpr = getHiDpiRatio();
   const target = Math.max(1, Math.round(cssSize * dpr));
-  canvas.width = target;
-  canvas.height = target;
-  if (canvas.style) {
-    canvas.style.width = `${cssSize}px`;
-    canvas.style.height = `${cssSize}px`;
-  }
-
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
+  try {
+    canvas.width = target;
+    canvas.height = target;
+    if (canvas.style) {
+      canvas.style.width = `${cssSize}px`;
+      canvas.style.height = `${cssSize}px`;
+    }
+  } catch {
+    zeroCanvasSafe(canvas);
     return;
   }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, cssSize, cssSize);
-  drawCreature(
-    ctx,
-    {
-      speciesId,
-      clan,
-      element,
-      facing,
-    },
-    cssSize / 2,
-    cssSize / 2,
-    cssSize,
-    0,
-  );
+
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) {
+    zeroCanvasSafe(canvas);
+    return;
+  }
+  try {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssSize, cssSize);
+    drawCreature(
+      ctx,
+      {
+        speciesId,
+        clan,
+        element,
+        facing,
+      },
+      cssSize / 2,
+      cssSize / 2,
+      cssSize,
+      0,
+    );
+  } catch {
+    zeroCanvasSafe(canvas);
+  }
 }
 
 let nextPactReplaceId = 1;
@@ -1281,8 +1345,8 @@ export function mountPactReplaceModal(
     CODEX_ONLY_DEFAULT_LABEL,
   );
   codexOnlyBtn.type = 'button';
-  codexOnlyBtn.dataset.slotIndex = '-1';
-  codexOnlyBtn.dataset.action = 'codex-only';
+  setDatasetSafe(codexOnlyBtn, 'slotIndex', 'data-slot-index', '-1');
+  setDatasetSafe(codexOnlyBtn, 'action', 'data-action', 'codex-only');
   codexOnlyBtn.title = CODEX_ONLY_DEFAULT_TITLE;
   codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
@@ -1298,29 +1362,11 @@ export function mountPactReplaceModal(
   let renderedSlotCanvases: HTMLCanvasElement[] = [];
 
   function releaseRenderedCanvases(): void {
-    try {
-      targetSpriteCanvas.width = 0;
-    } catch {
-      // Best-effort canvas teardown.
-    }
-    try {
-      targetSpriteCanvas.height = 0;
-    } catch {
-      // Best-effort canvas teardown.
-    }
+    zeroCanvasSafe(targetSpriteCanvas);
     const canvases = renderedSlotCanvases;
     renderedSlotCanvases = [];
     for (const canvas of canvases) {
-      try {
-        canvas.width = 0;
-      } catch {
-        // Best-effort canvas teardown.
-      }
-      try {
-        canvas.height = 0;
-      } catch {
-        // Best-effort canvas teardown.
-      }
+      zeroCanvasSafe(canvas);
     }
     try {
       replaceElementChildren(slotsGrid, []);
@@ -1397,9 +1443,7 @@ export function mountPactReplaceModal(
       try {
         guidanceNoteEl.hidden = true;
         guidanceNoteEl.textContent = '';
-        if (guidanceNoteEl.dataset) {
-          delete guidanceNoteEl.dataset.guidanceTone;
-        }
+        setDatasetSafe(guidanceNoteEl, 'guidanceTone', 'data-guidance-tone', null);
         removeClassSafe(
           guidanceNoteEl,
           'nc-pact-replace-guidance--new-species',
@@ -1562,11 +1606,61 @@ export function mountPactReplaceModal(
   };
 
   function isVisibleConnectedEditableSafe(target: unknown): boolean {
-    try {
-      return isVisibleConnectedEditable(target);
-    } catch {
+    if (!isEditableEventTarget(target)) {
       return false;
     }
+    const el = target as {
+      readonly isConnected?: unknown;
+      readonly hidden?: unknown;
+    };
+    try {
+      if (el.isConnected === false) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing isConnected getter on stubs.
+    }
+    // Resolve nearest Element node (handling Text / non-Element targets inside [contenteditable])
+    let cur: unknown = target;
+    let firstElement: unknown = null;
+    let hops = 0;
+    const seen = new Set<unknown>();
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      if (!isNonElementNode(cur)) {
+        firstElement = cur;
+        break;
+      }
+      cur = getNextParent(cur);
+      hops += 1;
+    }
+    const inspectNode = (firstElement ?? target) as {
+      readonly isConnected?: unknown;
+      readonly hidden?: unknown;
+    };
+    if (firstElement !== null && firstElement !== target) {
+      try {
+        if (inspectNode.isConnected === false) {
+          return false;
+        }
+      } catch {
+        // Ignore restricted/throwing isConnected getter on stubs.
+      }
+    }
+    try {
+      if (inspectNode.hidden === true) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing hidden getter on stubs.
+    }
+    if (safeClosest(inspectNode, '[hidden]') != null) {
+      return false;
+    }
+    return true;
   }
 
   function getComputedStyleSafe(el: unknown): CSSStyleDeclaration | null {
@@ -2265,7 +2359,7 @@ export function mountPactReplaceModal(
     }
     const activeElement = getActiveElement();
     if (
-      isEditableEventTarget(event.target) ||
+      isVisibleConnectedEditableSafe(event.target) ||
       isVisibleConnectedEditableSafe(activeElement) ||
       hasHigherOpenDialog(true)
     ) {
@@ -2518,8 +2612,7 @@ export function mountPactReplaceModal(
       );
     } else {
       targetSpriteCanvas.hidden = true;
-      targetSpriteCanvas.width = 0;
-      targetSpriteCanvas.height = 0;
+      zeroCanvasSafe(targetSpriteCanvas);
     }
     const customRole =
       typeof request.targetRoleLabel === 'string' ? request.targetRoleLabel.trim() : '';
@@ -2606,9 +2699,7 @@ export function mountPactReplaceModal(
       recommendNoteEl.textContent = guidanceNote;
       guidanceNoteEl.hidden = true;
       guidanceNoteEl.textContent = '';
-      if (guidanceNoteEl.dataset) {
-        delete guidanceNoteEl.dataset.guidanceTone;
-      }
+      setDatasetSafe(guidanceNoteEl, 'guidanceTone', 'data-guidance-tone', null);
       removeClassSafe(
         guidanceNoteEl,
         'nc-pact-replace-guidance--new-species',
@@ -2624,21 +2715,23 @@ export function mountPactReplaceModal(
       guidanceNoteEl.hidden = guidanceNote.length === 0;
       guidanceNoteEl.textContent = guidanceNote;
       const isNewSpecies = request.targetAlreadyInCodex === false;
-      if (guidanceNoteEl.dataset) {
-        guidanceNoteEl.dataset.guidanceTone = isNewSpecies
+      setDatasetSafe(
+        guidanceNoteEl,
+        'guidanceTone',
+        'data-guidance-tone',
+        isNewSpecies
           ? 'new-species'
           : request.targetAlreadyInCodex === true
             ? 'already-bound'
-            : 'general';
-      }
+            : 'general',
+      );
       toggleClassSafe(guidanceNoteEl, 'nc-pact-replace-guidance--new-species', isNewSpecies);
       toggleClassSafe(guidanceNoteEl, 'nc-pact-replace-guidance--general', !isNewSpecies);
     }
 
     renderedSlotButtons = [];
     for (const canvas of renderedSlotCanvases) {
-      canvas.width = 0;
-      canvas.height = 0;
+      zeroCanvasSafe(canvas);
     }
     renderedSlotCanvases = [];
     const nextSlotButtons: HTMLButtonElement[] = [];
@@ -2670,7 +2763,7 @@ export function mountPactReplaceModal(
 
       const btn = createEl('button', 'nc-pact-replace-slot');
       btn.type = 'button';
-      btn.dataset.slotIndex = String(slotIndex);
+      setDatasetSafe(btn, 'slotIndex', 'data-slot-index', String(slotIndex));
 
       if (isLivingActive) {
         btn.disabled = true;
@@ -2890,7 +2983,7 @@ export function mountPactReplaceModal(
         : [];
       if (diffChips.length > 0) {
         const diffRow = createEl('div', 'nc-pact-replace-diff');
-        diffRow.dataset.section = 'tactical-diff';
+        setDatasetSafe(diffRow, 'section', 'data-section', 'tactical-diff');
         for (let i = 0; i < diffChips.length; i += 1) {
           const chip = diffChips[i]!;
           const chipEl = createEl(
@@ -2999,19 +3092,24 @@ export function mountPactReplaceModal(
     }
     const wasOpen = openState;
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
-    if (!wasOpen && !higherOpenOnEnter) {
-      const active: unknown = getActiveElement();
-      previouslyFocused =
-        isFocusableLike(active) &&
-        !isDocumentRootElement(active, ownerDoc) &&
-        !isNodeInside(backdrop, active)
-          ? active
-          : null;
+    let nextPreviouslyFocused: FocusableLike | null = previouslyFocused;
+    if (!wasOpen) {
+      if (!higherOpenOnEnter) {
+        const active: unknown = getActiveElement();
+        nextPreviouslyFocused =
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active, ownerDoc) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
+      } else {
+        nextPreviouslyFocused = null;
+      }
     }
-    currentRequest = request;
-    openState = true;
     const signature = buildPactRequestSignature(request);
     if (wasOpen && signature === lastRenderSignature) {
+      currentRequest = request;
+      openState = true;
       const active: unknown = getActiveElement();
       const needsRefocus = active === null || isDocumentRootElement(active, ownerDoc);
       const higherOpenOnNoop = needsRefocus && hasHigherOpenDialog(true);
@@ -3044,11 +3142,36 @@ export function mountPactReplaceModal(
     const higherOpenOnRefresh =
       wasOpen && !activeOwnedByExternal && hasHigherOpenDialog(true);
 
-    lastRenderSignature = signature;
-    renderSlots(request);
-    if (backdrop.hidden) {
-      backdrop.hidden = false;
+    try {
+      renderSlots(request);
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
+    } catch (err) {
+      openState = false;
+      currentRequest = null;
+      lastRenderSignature = null;
+      previouslyFocused = null;
+      effectiveRecommendedSlot = -1;
+      autoFocusedDefaultBtn = null;
+      renderedSlotButtons = [];
+      releaseRenderedCanvases();
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore restricted/throwing backdrop.hidden stub during rollback.
+      }
+      throw err;
     }
+
+    if (!wasOpen) {
+      previouslyFocused = nextPreviouslyFocused;
+    }
+    currentRequest = request;
+    lastRenderSignature = signature;
+    openState = true;
 
     if (!wasOpen) {
       if (!higherOpenOnEnter) {

@@ -15,7 +15,7 @@ function isDialogElementVisible(dlg: HTMLElement): boolean {
 }
 
 export function isVisibleConnectedEditable(target: unknown): boolean {
-  if (target === null || typeof target !== 'object') {
+  if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
   const el = target as {
@@ -23,22 +23,49 @@ export function isVisibleConnectedEditable(target: unknown): boolean {
     readonly isContentEditable?: unknown;
     readonly hidden?: unknown;
     readonly isConnected?: unknown;
-    readonly closest?: (selector: string) => Element | null;
+    readonly closest?: (selector: string) => unknown;
   };
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  const isEditable =
-    el.isContentEditable === true ||
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT';
+  let isEditable = false;
+  try {
+    if (el.isContentEditable === true) {
+      isEditable = true;
+    }
+  } catch {
+    // Continue checking tagName independently on hostile stubs.
+  }
+  if (!isEditable) {
+    try {
+      const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
+      isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    } catch {
+      return false;
+    }
+  }
   if (!isEditable) {
     return false;
   }
-  return (
-    el.isConnected !== false &&
-    !el.hidden &&
-    (typeof el.closest !== 'function' || el.closest('[hidden]') === null)
-  );
+  try {
+    if (el.isConnected === false) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing isConnected getter on stubs.
+  }
+  try {
+    if (el.hidden === true) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing hidden getter on stubs.
+  }
+  try {
+    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted/throwing closest() on stubs.
+  }
+  return true;
 }
 
 function hasVisibleDialogAfterSelf(root: ParentNode, selfDialog: HTMLElement): boolean {
@@ -106,10 +133,11 @@ export function hasHigherVisibleDialog(
   if (hasVisibleDialogAfterSelf(container, selfDialog)) {
     return true;
   }
-  if (typeof document !== 'undefined' && hasVisibleDialogAfterSelf(document, selfDialog)) {
+  const hasDoc = typeof document !== 'undefined' && document !== null;
+  if (hasDoc && hasVisibleDialogAfterSelf(document, selfDialog)) {
     return true;
   }
-  const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+  const active = hasDoc ? (document.activeElement ?? null) : null;
   if (active !== null && typeof (active as Element).closest === 'function') {
     const activeDialog = (active as Element).closest('[role="dialog"]') as HTMLElement | null;
     if (activeDialog !== null && activeDialog !== selfDialog && isDialogElementVisible(activeDialog)) {
@@ -126,9 +154,7 @@ export function hasHigherVisibleDialog(
       }
       const order =
         isOtherDialogStrictlyAfterSelf(container, selfDialog, activeDialog) ??
-        (typeof document !== 'undefined'
-          ? isOtherDialogStrictlyAfterSelf(document, selfDialog, activeDialog)
-          : null);
+        (hasDoc ? isOtherDialogStrictlyAfterSelf(document, selfDialog, activeDialog) : null);
       if (order === false) {
         return false;
       }

@@ -156,6 +156,8 @@ export interface UiLayoutOverflowSample {
     | 'relic_overflow_cue_missing'
     | 'coach_strip_overflow'
     | 'pact_replace_affix_clipped'
+    | 'pact_replace_diff_overflow'
+    | 'battle_popover_overflow'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
   readonly selector: string;
@@ -1319,6 +1321,12 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       window.innerWidth > 0
         ? window.innerWidth
         : 0;
+    const windowViewportBottom =
+      typeof window !== 'undefined' &&
+      Number.isFinite(window.innerHeight) &&
+      window.innerHeight > 0
+        ? window.innerHeight
+        : 0;
     const checkRelicHeaderOverflowCue = (
       kind,
       containerEl,
@@ -1407,10 +1415,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
       }
     };
-    const checkOverflowEl = (kind, selector, el, axis, sampleText) => {
+    const checkOverflowEl = (kind, selector, el, axis, sampleText, skipScrollable = true) => {
       if (!el || el.hidden) return;
       if (typeof el.closest === 'function' && el.closest('[hidden]')) return;
-      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      if (skipScrollable && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
         try {
           const cs = window.getComputedStyle(el);
           if (cs) {
@@ -1608,6 +1616,158 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const aEl = affixEls[i];
         checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'y', aEl.textContent);
         checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'x', aEl.textContent);
+      }
+      const diffRowEls = document.querySelectorAll('.nc-pact-replace-backdrop .nc-pact-replace-diff');
+      for (let i = 0; i < diffRowEls.length; i += 1) {
+        const dEl = diffRowEls[i];
+        checkOverflowEl('pact_replace_diff_overflow', '.nc-pact-replace-diff', dEl, 'x', dEl.textContent);
+        checkOverflowEl('pact_replace_diff_overflow', '.nc-pact-replace-diff', dEl, 'y', dEl.textContent);
+        if (
+          dEl &&
+          !dEl.hidden &&
+          !(typeof dEl.closest === 'function' && dEl.closest('[hidden]')) &&
+          typeof dEl.querySelectorAll === 'function'
+        ) {
+          let rowRect = null;
+          try {
+            rowRect =
+              typeof dEl.getBoundingClientRect === 'function' ? dEl.getBoundingClientRect() : null;
+          } catch {
+            rowRect = null;
+          }
+          const hasMeasuredRowRight = Boolean(
+            rowRect &&
+              Number.isFinite(rowRect.right) &&
+              Number.isFinite(rowRect.width) &&
+              rowRect.width > 0,
+          );
+          const rowVisibleRight =
+            hasMeasuredRowRight && rowRect.right > 0
+              ? windowViewportRight > 0
+                ? Math.min(rowRect.right, windowViewportRight)
+                : rowRect.right
+              : windowViewportRight;
+          const diffChipEls = dEl.querySelectorAll('.nc-pact-replace-diff-chip');
+          for (let j = 0; j < diffChipEls.length; j += 1) {
+            const chipEl = diffChipEls[j];
+            checkOverflowEl(
+              'pact_replace_diff_overflow',
+              '.nc-pact-replace-diff-chip',
+              chipEl,
+              'x',
+              chipEl.textContent,
+            );
+            if (
+              chipEl &&
+              !chipEl.hidden &&
+              !(typeof chipEl.closest === 'function' && chipEl.closest('[hidden]')) &&
+              typeof chipEl.getBoundingClientRect === 'function'
+            ) {
+              try {
+                const cr = chipEl.getBoundingClientRect();
+                if (
+                  cr &&
+                  Number.isFinite(cr.width) &&
+                  cr.width > 0 &&
+                  Number.isFinite(cr.right) &&
+                  rowVisibleRight > 0 &&
+                  cr.right > rowVisibleRight + 2
+                ) {
+                  uiLayoutOverflows.push({
+                    kind: 'pact_replace_diff_overflow',
+                    selector: '.nc-pact-replace-diff-chip',
+                    axis: 'x',
+                    scrollPx: Math.round(cr.right),
+                    clientPx: Math.round(rowVisibleRight),
+                    sampleText: String(chipEl.textContent || '').trim().slice(0, 48),
+                  });
+                }
+              } catch {
+                // Ignore rect read errors in minimal headless environments
+              }
+            }
+          }
+        }
+      }
+    }
+    const battlePopoverSelectors = [
+      '.nc-battle-log-drawer',
+      '.nc-target-popover',
+      '.nc-pact-popover',
+      '.nc-skill-popover',
+      '.nc-party-affix-popover',
+    ];
+    for (let i = 0; i < battlePopoverSelectors.length; i += 1) {
+      const sel = battlePopoverSelectors[i];
+      const popEl = document.querySelector(sel);
+      const popVisible = Boolean(
+        popEl &&
+          !popEl.hidden &&
+          !(typeof popEl.closest === 'function' && popEl.closest('[hidden]')),
+      );
+      if (!popVisible || !popEl) continue;
+      // Per CSS Overflow L3, declaring only overflow-y: auto promotes computed overflowX to 'auto';
+      // enforce horizontal overflow detection (skipScrollable=false) while still honoring intentional vertical scroll.
+      checkOverflowEl('battle_popover_overflow', sel, popEl, 'x', popEl.textContent, false);
+      checkOverflowEl('battle_popover_overflow', sel, popEl, 'y', popEl.textContent, true);
+      if (typeof popEl.getBoundingClientRect === 'function') {
+        try {
+          const pr = popEl.getBoundingClientRect();
+          if (
+            pr &&
+            Number.isFinite(pr.width) &&
+            pr.width > 0 &&
+            Number.isFinite(pr.height) &&
+            pr.height > 0
+          ) {
+            if (windowViewportRight > 0) {
+              if (Number.isFinite(pr.right) && pr.right > windowViewportRight + 2) {
+                uiLayoutOverflows.push({
+                  kind: 'battle_popover_overflow',
+                  selector: sel,
+                  axis: 'x',
+                  scrollPx: Math.round(pr.right),
+                  clientPx: Math.round(windowViewportRight),
+                  sampleText: 'viewport-right: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+              if (Number.isFinite(pr.left) && pr.left < -2) {
+                uiLayoutOverflows.push({
+                  kind: 'battle_popover_overflow',
+                  selector: sel,
+                  axis: 'x',
+                  scrollPx: Math.round(-pr.left),
+                  clientPx: 0,
+                  sampleText: 'viewport-left: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+            }
+            if (windowViewportBottom > 0) {
+              if (Number.isFinite(pr.bottom) && pr.bottom > windowViewportBottom + 2) {
+                uiLayoutOverflows.push({
+                  kind: 'battle_popover_overflow',
+                  selector: sel,
+                  axis: 'y',
+                  scrollPx: Math.round(pr.bottom),
+                  clientPx: Math.round(windowViewportBottom),
+                  sampleText: 'viewport-bottom: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+              if (Number.isFinite(pr.top) && pr.top < -2) {
+                uiLayoutOverflows.push({
+                  kind: 'battle_popover_overflow',
+                  selector: sel,
+                  axis: 'y',
+                  scrollPx: Math.round(-pr.top),
+                  clientPx: 0,
+                  sampleText: 'viewport-top: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+            }
+          }
+        } catch {
+          // Ignore rect read errors in minimal headless environments
+        }
       }
     }
     const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
