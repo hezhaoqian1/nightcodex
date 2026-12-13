@@ -1212,31 +1212,49 @@ export async function inspectBaseCampSubModals(
     }
   };
 
-  const startSubModalPerfProbe = async (selector: string): Promise<void> => {
+  const startSubModalPerfProbe = async (selector: string, keyCode: string): Promise<void> => {
     await page.evaluate<void>(
       `(() => {
         const prev = window.__ncSubModalPerf;
         if (prev && typeof prev.cleanup === 'function') prev.cleanup();
         const targetSel = ${JSON.stringify(selector)};
-        const startTs = performance.now();
+        const expectedKey = ${JSON.stringify(keyCode)};
+        const armedAtTs = performance.now();
+        const isTargetVisible = () => {
+          if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
+            return false;
+          }
+          const el = document.querySelector(targetSel);
+          return Boolean(
+            el && !el.hidden && !(typeof el.closest === 'function' && el.closest('[hidden]')),
+          );
+        };
         const state = {
-          startTs,
+          armedAtTs,
+          expectedKey,
+          keyAnchorTs: null,
+          visibleAtMs: null,
           firstRafMs: null,
           rafId: null,
           obs: null,
+          mutObs: null,
           disposed: false,
           longTasksSupported: false,
-          longTasksCount: 0,
-          longTasksMaxMs: 0,
+          rawEntries: [],
+          getAnchorTs() {
+            return typeof state.keyAnchorTs === 'number' &&
+              Number.isFinite(state.keyAnchorTs) &&
+              state.keyAnchorTs >= state.armedAtTs
+              ? state.keyAnchorTs
+              : state.armedAtTs;
+          },
           recordEntries(list) {
             if (!Array.isArray(list)) return;
             for (let i = 0; i < list.length; i += 1) {
               const e = list[i];
               if (!e || typeof e.startTime !== 'number' || typeof e.duration !== 'number') continue;
               if (!Number.isFinite(e.startTime) || !Number.isFinite(e.duration) || e.duration <= 0) continue;
-              if (e.startTime + e.duration <= startTs) continue;
-              state.longTasksCount += 1;
-              if (e.duration > state.longTasksMaxMs) state.longTasksMaxMs = e.duration;
+              state.rawEntries.push({ startTime: e.startTime, duration: e.duration });
             }
           },
           cleanup() {
@@ -1248,6 +1266,10 @@ export async function inspectBaseCampSubModals(
             if (state.obs !== null) {
               try { state.obs.disconnect(); } catch {}
               state.obs = null;
+            }
+            if (state.mutObs !== null) {
+              try { state.mutObs.disconnect(); } catch {}
+              state.mutObs = null;
             }
             if (window.__ncSubModalPerf === state) {
               delete window.__ncSubModalPerf;
@@ -1268,21 +1290,45 @@ export async function inspectBaseCampSubModals(
             state.longTasksSupported = false;
           }
         }
+        if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+          const root = document.documentElement || document.body;
+          if (root) {
+            try {
+              const mutObs = new MutationObserver(() => {
+                if (state.disposed || state.visibleAtMs !== null) return;
+                if (isTargetVisible()) {
+                  state.visibleAtMs = Math.max(0, performance.now() - state.getAnchorTs());
+                  try { mutObs.disconnect(); } catch {}
+                  if (state.mutObs === mutObs) state.mutObs = null;
+                }
+              });
+              mutObs.observe(root, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['hidden', 'class', 'style'],
+              });
+              state.mutObs = mutObs;
+            } catch {
+              state.mutObs = null;
+            }
+          }
+        }
         if (typeof requestAnimationFrame === 'function') {
           const onRaf = () => {
             state.rafId = null;
             if (state.disposed) return;
             if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-              const el = document.querySelector(targetSel);
-              const visible = Boolean(
-                el && !el.hidden && !(typeof el.closest === 'function' && el.closest('[hidden]')),
-              );
-              if (!visible) {
+              if (!isTargetVisible()) {
                 state.rafId = requestAnimationFrame(onRaf);
                 return;
               }
             }
-            state.firstRafMs = Math.max(0, performance.now() - state.startTs);
+            const elapsed = Math.max(0, performance.now() - state.getAnchorTs());
+            if (state.visibleAtMs === null) {
+              state.visibleAtMs = elapsed;
+            }
+            state.firstRafMs = elapsed;
           };
           state.rafId = requestAnimationFrame(onRaf);
         }
@@ -1298,17 +1344,32 @@ export async function inspectBaseCampSubModals(
         if (state.obs !== null && typeof state.obs.takeRecords === 'function') {
           try { state.recordEntries(state.obs.takeRecords()); } catch {}
         }
-        const openWallMs = Math.max(0, performance.now() - state.startTs);
+        const anchorTs = state.getAnchorTs();
+        let longTasksCount = 0;
+        let longTasksMaxMs = 0;
+        for (let i = 0; i < state.rawEntries.length; i += 1) {
+          const e = state.rawEntries[i];
+          if (!e || e.startTime < anchorTs - 2) continue;
+          longTasksCount += 1;
+          if (e.duration > longTasksMaxMs) longTasksMaxMs = e.duration;
+        }
+        const fallbackElapsedMs = Math.max(0, performance.now() - anchorTs);
         const firstRafMs =
           typeof state.firstRafMs === 'number' && Number.isFinite(state.firstRafMs) && state.firstRafMs >= 0
             ? state.firstRafMs
-            : openWallMs;
+            : typeof state.visibleAtMs === 'number' && Number.isFinite(state.visibleAtMs) && state.visibleAtMs >= 0
+              ? state.visibleAtMs
+              : fallbackElapsedMs;
+        const openWallMs =
+          typeof state.visibleAtMs === 'number' && Number.isFinite(state.visibleAtMs) && state.visibleAtMs >= 0
+            ? state.visibleAtMs
+            : firstRafMs;
         const result = {
           openWallMs,
           firstRafMs,
           longTasksSupported: state.longTasksSupported === true,
-          longTasksCount: state.longTasksCount,
-          longTasksMaxMs: state.longTasksMaxMs,
+          longTasksCount,
+          longTasksMaxMs,
         };
         state.cleanup();
         return result;
@@ -1318,10 +1379,13 @@ export async function inspectBaseCampSubModals(
   try {
     for (const spec of BASECAMP_SUBMODAL_SPECS) {
       await blurActive();
+      // Settle 1 rAF so prior captureShot('basecamp-initial') readback or previous modal Escape teardown
+      // finishes cleanly before arming the cold-open perf probe window.
+      await page.waitAnimationFrame();
       let opened = false;
       let rawPerf: unknown = null;
       try {
-        await startSubModalPerfProbe(spec.selector);
+        await startSubModalPerfProbe(spec.selector, spec.key);
         await page.pressKey(spec.key);
         await page.waitAnimationFrame();
         opened = await waitForVisibility(spec.selector, true);
@@ -1340,6 +1404,10 @@ export async function inspectBaseCampSubModals(
       const parsedPerf = parseBaseCampSubModalPerfSample(spec.checkpoint, spec.selector, rawPerf);
       if (parsedPerf !== null) {
         perfMetrics.push(parsedPerf);
+      } else {
+        errors.push(
+          `[${label}/${spec.checkpoint}] invalid or missing subModalPerf sample for ${spec.selector}`,
+        );
       }
       openedSelectors.push(spec.selector);
       const samples = await readUiLayoutOverflows(page);

@@ -914,11 +914,23 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   // Anchor battle-entry start strictly inside the browser on the triggering keydown event (t = 0ms,
   // zero Node<->Chrome CDP IPC skew, covering the full zoom + ink-wash + HUD fade-in + arrive phases),
   // with fallback to minimap hide / binding-bar unhide if triggered programmatically.
+  // Also stamps Base Camp sub-modal cold-open probe keyAnchorTs BEFORE baseCampOverlay.ts's later
+  // capture-phase stopImmediatePropagation() handler runs.
   window.addEventListener(
     'keydown',
-    () => {
+    (e) => {
       if (activeBattleEntry !== null && activeBattleEntry.entranceActualStartTs === null) {
         activeBattleEntry.entranceActualStartTs = performance.now();
+      }
+      const subPerf = window.__ncSubModalPerf;
+      if (
+        subPerf &&
+        !subPerf.disposed &&
+        subPerf.keyAnchorTs === null &&
+        e &&
+        e.code === subPerf.expectedKey
+      ) {
+        subPerf.keyAnchorTs = performance.now();
       }
     },
     true,
@@ -1212,7 +1224,50 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   };
   window.requestAnimationFrame(onRaf);
 
+  const round2PreserveInvalid = (v) =>
+    Number.isFinite(v) ? Math.round(v * 100) / 100 : Number.NaN;
+
   const summarizeFrames = () => {
+    let hasInvalidGameplayDelta = false;
+    for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
+      const d = gameplayFrameDeltas[i];
+      if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
+        hasInvalidGameplayDelta = true;
+        break;
+      }
+    }
+    let hasInvalidBootDelta = false;
+    let bootMaxFrameMs = 0;
+    for (let i = 0; i < bootFrameDeltas.length; i += 1) {
+      const bd = bootFrameDeltas[i];
+      if (typeof bd !== 'number' || !Number.isFinite(bd) || bd < 0) {
+        hasInvalidBootDelta = true;
+        bootMaxFrameMs = Number.NaN;
+        break;
+      }
+      if (bd > bootMaxFrameMs) bootMaxFrameMs = bd;
+    }
+    if (hasInvalidGameplayDelta) {
+      const summary = {
+        totalFrames: gameplayFrameDeltas.length,
+        medianMs: Number.NaN,
+        effectiveHz: 0,
+        maxFrameMs: Number.NaN,
+        p95Ms: Number.NaN,
+        p99Ms: Number.NaN,
+        over20ms: Number.NaN,
+        over33ms: Number.NaN,
+        over50ms: Number.NaN,
+        droppedFramesVsMedian: Number.NaN,
+        maxExcessOverMedianMs: Number.NaN,
+        bootFrames: bootFrameDeltas.length,
+        bootMaxFrameMs: round2PreserveInvalid(bootMaxFrameMs),
+      };
+      if (slowFramesOver50ms.length > 0) {
+        summary.slowFramesOver50ms = slowFramesOver50ms.slice();
+      }
+      return summary;
+    }
     const sorted = gameplayFrameDeltas.slice().sort((a, b) => a - b);
     const medianMs = percentile(sorted, 0.5);
     const effectiveHz =
@@ -1234,24 +1289,20 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const excess = Math.max(0, d - medianMs);
       if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
     }
-    let bootMaxFrameMs = 0;
-    for (let i = 0; i < bootFrameDeltas.length; i += 1) {
-      if (bootFrameDeltas[i] > bootMaxFrameMs) bootMaxFrameMs = bootFrameDeltas[i];
-    }
     const summary = {
       totalFrames: gameplayFrameDeltas.length,
-      medianMs: round2(medianMs),
+      medianMs: round2PreserveInvalid(medianMs),
       effectiveHz,
-      maxFrameMs: round2(maxFrameMs),
-      p95Ms: round2(percentile(sorted, 0.95)),
-      p99Ms: round2(percentile(sorted, 0.99)),
+      maxFrameMs: round2PreserveInvalid(maxFrameMs),
+      p95Ms: round2PreserveInvalid(percentile(sorted, 0.95)),
+      p99Ms: round2PreserveInvalid(percentile(sorted, 0.99)),
       over20ms,
       over33ms,
       over50ms,
       droppedFramesVsMedian,
-      maxExcessOverMedianMs: round2(maxExcessOverMedianMs),
+      maxExcessOverMedianMs: round2PreserveInvalid(maxExcessOverMedianMs),
       bootFrames: bootFrameDeltas.length,
-      bootMaxFrameMs: round2(bootMaxFrameMs),
+      bootMaxFrameMs: hasInvalidBootDelta ? Number.NaN : round2PreserveInvalid(bootMaxFrameMs),
     };
     if (slowFramesOver50ms.length > 0) {
       summary.slowFramesOver50ms = slowFramesOver50ms.slice();
@@ -3560,6 +3611,99 @@ export function aggregateProbeTelemetry(
     };
   }
 
+  const isNonNegIntMetric = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0;
+  const isNonNegFiniteMetric = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const isValidSegmentLongTasks = (lt: LongTaskSummary): boolean => {
+    if (
+      !isNonNegIntMetric(lt.bootCount) ||
+      !isNonNegIntMetric(lt.gameplayCount) ||
+      !isNonNegIntMetric(lt.totalCount) ||
+      !isNonNegFiniteMetric(lt.bootMaxMs) ||
+      !isNonNegFiniteMetric(lt.gameplayMaxMs) ||
+      !isNonNegFiniteMetric(lt.gameplayTotalMs) ||
+      !isNonNegFiniteMetric(lt.maxDurationMs)
+    ) {
+      return false;
+    }
+    if (lt.totalCount !== lt.bootCount + lt.gameplayCount) {
+      return false;
+    }
+    if (lt.bootCount === 0 ? lt.bootMaxMs > 0 : lt.bootMaxMs <= 0) {
+      return false;
+    }
+    if (
+      lt.gameplayCount === 0
+        ? lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0
+        : lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs
+    ) {
+      return false;
+    }
+    if (
+      lt.totalCount === 0
+        ? lt.maxDurationMs > 0
+        : lt.maxDurationMs <= 0 || lt.maxDurationMs < Math.max(lt.bootMaxMs, lt.gameplayMaxMs)
+    ) {
+      return false;
+    }
+    return true;
+  };
+  const isValidSegmentFramePacingAndRawFrames = (
+    fp: FramePacingSummary,
+    raw: ProbeTelemetrySegment['rawFrames'] | undefined,
+  ): boolean => {
+    if (
+      !raw ||
+      !Array.isArray(raw.gameplayFrameDeltas) ||
+      !Array.isArray(raw.bootFrameDeltas)
+    ) {
+      return false;
+    }
+    if (
+      !isNonNegIntMetric(fp.totalFrames) ||
+      !isNonNegFiniteMetric(fp.medianMs) ||
+      !isNonNegFiniteMetric(fp.effectiveHz) ||
+      !isNonNegFiniteMetric(fp.maxFrameMs) ||
+      !isNonNegFiniteMetric(fp.p95Ms) ||
+      !isNonNegFiniteMetric(fp.p99Ms) ||
+      !isNonNegIntMetric(fp.over20ms) ||
+      !isNonNegIntMetric(fp.over33ms) ||
+      !isNonNegIntMetric(fp.over50ms) ||
+      !isNonNegIntMetric(fp.droppedFramesVsMedian) ||
+      !isNonNegFiniteMetric(fp.maxExcessOverMedianMs) ||
+      !isNonNegIntMetric(fp.bootFrames) ||
+      !isNonNegFiniteMetric(fp.bootMaxFrameMs)
+    ) {
+      return false;
+    }
+    if (fp.bootFrames === 0 ? fp.bootMaxFrameMs > 0 : fp.bootMaxFrameMs <= 0) {
+      return false;
+    }
+    if (
+      raw.gameplayFrameDeltas.length !== fp.totalFrames ||
+      raw.bootFrameDeltas.length !== fp.bootFrames
+    ) {
+      return false;
+    }
+    const rawCheck = summarizeRawFrames(raw.gameplayFrameDeltas, raw.bootFrameDeltas);
+    if (
+      !Number.isFinite(rawCheck.maxFrameMs) ||
+      !Number.isFinite(rawCheck.over20ms) ||
+      !Number.isFinite(rawCheck.over33ms) ||
+      !Number.isFinite(rawCheck.over50ms) ||
+      !Number.isFinite(rawCheck.bootMaxFrameMs) ||
+      Math.abs(rawCheck.maxFrameMs - fp.maxFrameMs) > 0.1 ||
+      rawCheck.over20ms !== fp.over20ms ||
+      rawCheck.over33ms !== fp.over33ms ||
+      rawCheck.over50ms !== fp.over50ms ||
+      Math.abs(rawCheck.bootMaxFrameMs - fp.bootMaxFrameMs) > 0.1
+    ) {
+      return false;
+    }
+    return true;
+  };
+
   const errors: BrowserErrorEvent[] = [];
   const warnings: BrowserErrorEvent[] = [];
   const gameplayFrameDeltas: number[] = [];
@@ -3576,6 +3720,8 @@ export function aggregateProbeTelemetry(
   let totalCount = 0;
   let maxDurationMs = 0;
   let resumeTimeoutCount = 0;
+  let anySegmentLongTasksInvalid = false;
+  let anySegmentFramePacingInvalid = false;
 
   const positiveSegmentHz: number[] = [];
   const unmeasuredSegmentDetails: string[] = [];
@@ -3584,11 +3730,18 @@ export function aggregateProbeTelemetry(
     const segmentIndex = segIdx + 1;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
-    for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
-      gameplayFrameDeltas.push(seg.rawFrames.gameplayFrameDeltas[i]!);
+    if (!isValidSegmentFramePacingAndRawFrames(seg.framePacing, seg.rawFrames)) {
+      anySegmentFramePacingInvalid = true;
     }
-    for (let i = 0; i < seg.rawFrames.bootFrameDeltas.length; i += 1) {
-      bootFrameDeltas.push(seg.rawFrames.bootFrameDeltas[i]!);
+    if (seg.rawFrames && Array.isArray(seg.rawFrames.gameplayFrameDeltas)) {
+      for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
+        gameplayFrameDeltas.push(seg.rawFrames.gameplayFrameDeltas[i]!);
+      }
+    }
+    if (seg.rawFrames && Array.isArray(seg.rawFrames.bootFrameDeltas)) {
+      for (let i = 0; i < seg.rawFrames.bootFrameDeltas.length; i += 1) {
+        bootFrameDeltas.push(seg.rawFrames.bootFrameDeltas[i]!);
+      }
     }
     perSegmentSlowFrames.push(
       Array.isArray(seg.framePacing.slowFramesOver50ms) &&
@@ -3622,6 +3775,9 @@ export function aggregateProbeTelemetry(
     }
 
     if (!seg.longTasks.supported) supported = false;
+    if (!isValidSegmentLongTasks(seg.longTasks)) {
+      anySegmentLongTasksInvalid = true;
+    }
     const addNonNegMetric = (acc: number, raw: number): number =>
       !Number.isFinite(acc) || !Number.isFinite(raw) || raw < 0 ? Number.NaN : acc + raw;
     const maxNonNegMetric = (acc: number, raw: number): number =>
@@ -3704,7 +3860,20 @@ export function aggregateProbeTelemetry(
     (ev) => ev.durationMs,
     MAX_ATTRIBUTED_PERF_EVENTS,
   );
-  const mergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
+  const rawMergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
+  const mergedFramePacing: FramePacingSummary = anySegmentFramePacingInvalid
+    ? {
+        ...rawMergedFramePacing,
+        maxFrameMs: Number.NaN,
+        over20ms: Number.NaN,
+        over33ms: Number.NaN,
+        over50ms: Number.NaN,
+      }
+    : rawMergedFramePacing;
+  const finalTotalCount = anySegmentLongTasksInvalid ? Number.NaN : totalCount;
+  const finalMaxDurationMs = anySegmentLongTasksInvalid
+    ? Number.NaN
+    : round2PreserveInvalid(maxDurationMs);
   return {
     errors,
     warnings,
@@ -3719,8 +3888,8 @@ export function aggregateProbeTelemetry(
       gameplayCount,
       gameplayMaxMs: round2PreserveInvalid(gameplayMaxMs),
       gameplayTotalMs: round2PreserveInvalid(gameplayTotalMs),
-      totalCount,
-      maxDurationMs: round2PreserveInvalid(maxDurationMs),
+      totalCount: finalTotalCount,
+      maxDurationMs: finalMaxDurationMs,
       ...(mergedGameplayEvents.length > 0 ? { gameplayEvents: mergedGameplayEvents } : {}),
     },
     battleEntries,
