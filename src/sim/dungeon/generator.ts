@@ -4819,16 +4819,24 @@ export function countRoomDoorways(
   return Math.min(totalExits, effectiveGlobalClusters);
 }
 
+const MAX_SPECIES_POOL_LEN = 4096;
+
 function sanitizeSpeciesPool(raw: unknown): string[] {
   let len: number;
   try {
     if (!Array.isArray(raw)) {
       return [];
     }
-    len = raw.length;
-    if (!Number.isInteger(len) || len <= 0) {
+    const rawLen: unknown = raw.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isInteger(rawLen) ||
+      rawLen <= 0 ||
+      rawLen > MAX_SPECIES_POOL_LEN
+    ) {
       return [];
     }
+    len = rawLen;
   } catch {
     return [];
   }

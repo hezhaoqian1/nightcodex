@@ -22312,6 +22312,7 @@ export interface DefeatPostmortemInput {
   readonly wasBossDefeat: boolean;
   readonly wasEliteTrialDefeat?: boolean;
   readonly finalBattleAllowFlee?: boolean;
+  readonly finalBattleTier?: 'normal' | 'elite' | 'boss' | null;
   readonly bossArchetypeId?: BossArchetypeId | null;
   readonly bossAlreadySlain?: boolean;
   readonly bossChargesInterrupted?: number;
@@ -22503,6 +22504,13 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   const wasEliteTrialDefeat = input.wasEliteTrialDefeat === true;
   const fleeDisallowed =
     wasBossDefeat || wasEliteTrialDefeat || input.finalBattleAllowFlee === false;
+  const rawFinalBattleTier = input.finalBattleTier;
+  const finalBattleTier: 'normal' | 'elite' | 'boss' | null =
+    rawFinalBattleTier === 'normal' ||
+    rawFinalBattleTier === 'elite' ||
+    rawFinalBattleTier === 'boss'
+      ? rawFinalBattleTier
+      : null;
   const lastBattleEnrageStacks =
     typeof input.lastBattleEnrageStacks === 'number' &&
     Number.isFinite(input.lastBattleEnrageStacks)
@@ -22681,6 +22689,12 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
         return `复盘：面对「${enemyName}」此战无退路，宜借五行克制抢先手破盾，残血按 [1/2/3] 换阵止损。`;
       }
       return '复盘：此战无退路，遇强敌宜借五行克制抢先手破盾，残血或中减益时按 [1/2/3] 换阵止损。';
+    }
+    if (finalBattleTier === 'normal') {
+      if (enemyName !== null) {
+        return `复盘：面对「${enemyName}」借五行克制抢先手，残血按 [1/2/3] 换阵或 [F] 暂避。`;
+      }
+      return '复盘：遇敌可借五行克制抢先手，残血或中减益时按 [1/2/3] 换阵或 [F] 暂避。';
     }
     if (enemyName !== null) {
       return `复盘：面对「${enemyName}」借五行克制抢先手，避开高危精锐，残血按 [1/2/3] 换人或 [F] 暂避。`;
@@ -23051,6 +23065,407 @@ function detectFinalBattleAllowFlee(
   return true;
 }
 
+function mapEncounterTierToBattleTier(rawTier: unknown): 'normal' | 'elite' | 'boss' | null {
+  if (rawTier === 'common') {
+    return 'normal';
+  }
+  if (rawTier === 'elite') {
+    return 'elite';
+  }
+  if (rawTier === 'boss') {
+    return 'boss';
+  }
+  return null;
+}
+
+function mapContentEncounterTier(
+  rawTier: unknown,
+  rawKind: unknown,
+): 'normal' | 'elite' | 'boss' | null {
+  const mapped = mapEncounterTierToBattleTier(rawTier);
+  if (mapped !== null) {
+    return mapped;
+  }
+  if (rawKind === 'normal') {
+    return 'normal';
+  }
+  if (rawKind === 'elite') {
+    return 'elite';
+  }
+  if (rawKind === 'boss') {
+    return 'boss';
+  }
+  return null;
+}
+
+function detectFinalBattleTier(
+  state: RunState,
+  index: ContentIndex,
+  wasBossDefeat: boolean,
+  wasEliteTrialDefeat: boolean,
+  lastBattleEncounterId?: string | null,
+  lastBattleTier?: 'normal' | 'elite' | 'boss' | null,
+): 'normal' | 'elite' | 'boss' | null {
+  if (state.phase === 'victory') {
+    return null;
+  }
+  if (wasBossDefeat) {
+    return 'boss';
+  }
+  if (wasEliteTrialDefeat) {
+    return 'elite';
+  }
+  const rawBattle = state.battle;
+  let battleEncounterId: string | null = null;
+  if (isRecord(rawBattle)) {
+    if (rawBattle.isBoss === true || isRecord(rawBattle.bossState)) {
+      return 'boss';
+    }
+    if (isEliteTrialBattleState(rawBattle)) {
+      return 'elite';
+    }
+    const rawBattleEncId = rawBattle.encounterId;
+    if (typeof rawBattleEncId === 'string') {
+      const trimmed = rawBattleEncId.trim();
+      if (trimmed.length > 0) {
+        battleEncounterId = trimmed;
+      }
+    }
+  }
+  if (lastBattleTier === 'normal' || lastBattleTier === 'elite' || lastBattleTier === 'boss') {
+    return lastBattleTier;
+  }
+
+  const rawDungeon = state.dungeon;
+  const hasDungeonRecord = isRecord(rawDungeon);
+
+  interface EncounterTierSnap {
+    readonly id: string;
+    readonly tier: 'normal' | 'elite' | 'boss';
+    readonly resolved: boolean;
+    readonly speciesId: string;
+    readonly x: number;
+    readonly y: number;
+    readonly hasPos: boolean;
+  }
+  let encSnaps: EncounterTierSnap[] | null = null;
+  const ensureEncSnaps = (): readonly EncounterTierSnap[] => {
+    if (encSnaps !== null) {
+      return encSnaps;
+    }
+    encSnaps = [];
+    const rawEncountersCandidate = hasDungeonRecord ? rawDungeon.encounters : null;
+    if (!Array.isArray(rawEncountersCandidate)) {
+      return encSnaps;
+    }
+    const len = rawEncountersCandidate.length;
+    if (!Number.isSafeInteger(len) || len <= 0) {
+      return encSnaps;
+    }
+    for (let i = 0; i < len; i += 1) {
+      const enc = rawEncountersCandidate[i];
+      if (!isRecord(enc)) {
+        continue;
+      }
+      const rawId = enc.id;
+      const rawTier = enc.tier;
+      const rawResolved = enc.resolved;
+      const rawSpeciesId = enc.speciesId;
+      const rawPos = enc.pos;
+      const mappedTier = mapEncounterTierToBattleTier(rawTier);
+      if (mappedTier === null) {
+        continue;
+      }
+      const id = typeof rawId === 'string' ? rawId.trim() : '';
+      const speciesId = typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
+      const x = isRecord(rawPos) ? rawPos.x : NaN;
+      const y = isRecord(rawPos) ? rawPos.y : NaN;
+      const hasPos =
+        typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y);
+      encSnaps.push({
+        id,
+        tier: mappedTier,
+        resolved: rawResolved === true,
+        speciesId,
+        x: hasPos ? x : 0,
+        y: hasPos ? y : 0,
+        hasPos,
+      });
+    }
+    return encSnaps;
+  };
+
+  // 1. Exact match via active state.battle encounterId first
+  if (battleEncounterId !== null) {
+    const snaps = ensureEncSnaps();
+    for (let i = 0; i < snaps.length; i += 1) {
+      const snap = snaps[i]!;
+      if (snap.id === battleEncounterId) {
+        return snap.tier;
+      }
+    }
+  }
+
+  // 2. Single-read scan of lastEvents for encounter_triggered & gameover phase transition
+  const rawLastEvents = state.lastEvents;
+  let hasBattleGameover = false;
+  let hasExploreGameover = false;
+  let triggeredTier: 'normal' | 'elite' | 'boss' | null = null;
+  if (Array.isArray(rawLastEvents)) {
+    for (let i = rawLastEvents.length - 1; i >= 0; i -= 1) {
+      const ev = rawLastEvents[i];
+      if (!isRecord(ev)) {
+        continue;
+      }
+      const evType = ev.type;
+      if (evType === 'phase_changed') {
+        const evFrom = ev.from;
+        const evTo = ev.to;
+        if (evFrom === 'battle' && evTo === 'gameover') {
+          hasBattleGameover = true;
+        } else if (evFrom === 'explore' && evTo === 'gameover') {
+          hasExploreGameover = true;
+        }
+      } else if (evType === 'encounter_triggered' && triggeredTier === null) {
+        const evTier = mapEncounterTierToBattleTier(ev.tier);
+        if (evTier !== null) {
+          triggeredTier = evTier;
+        } else {
+          const rawEvEncId = ev.encounterId;
+          if (typeof rawEvEncId === 'string') {
+            const evEncId = rawEvEncId.trim();
+            if (evEncId.length > 0) {
+              const snaps = ensureEncSnaps();
+              for (let j = 0; j < snaps.length; j += 1) {
+                if (snaps[j]!.id === evEncId) {
+                  triggeredTier = snaps[j]!.tier;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (triggeredTier !== null) {
+    return triggeredTier;
+  }
+
+  // 2b. Cached lastBattleEncounterId (only when not an explore-trap gameover, and only unresolved nodes)
+  const cachedEncounterId =
+    typeof lastBattleEncounterId === 'string' && lastBattleEncounterId.trim().length > 0
+      ? lastBattleEncounterId.trim()
+      : null;
+  if (cachedEncounterId !== null && !hasExploreGameover) {
+    const snaps = ensureEncSnaps();
+    for (let i = 0; i < snaps.length; i += 1) {
+      const snap = snaps[i]!;
+      if (!snap.resolved && snap.id === cachedEncounterId) {
+        return snap.tier;
+      }
+    }
+  }
+
+  // 3. Stateless F5-reload fallback: inspect unresolved encounters at/adjacent to playerPos
+  if (!hasBattleGameover || !hasDungeonRecord) {
+    return null;
+  }
+  const rawPlayerPos = rawDungeon.playerPos;
+  const px = isRecord(rawPlayerPos) ? rawPlayerPos.x : NaN;
+  const py = isRecord(rawPlayerPos) ? rawPlayerPos.y : NaN;
+  if (
+    typeof px !== 'number' ||
+    !Number.isFinite(px) ||
+    typeof py !== 'number' ||
+    !Number.isFinite(py)
+  ) {
+    return null;
+  }
+  const snaps = ensureEncSnaps();
+  if (snaps.length === 0) {
+    return null;
+  }
+
+  const adjacent: Array<{ readonly snap: EncounterTierSnap; readonly dist: number }> = [];
+  for (let i = 0; i < snaps.length; i += 1) {
+    const snap = snaps[i]!;
+    if (snap.resolved || !snap.hasPos) {
+      continue;
+    }
+    const dist = Math.abs(snap.x - px) + Math.abs(snap.y - py);
+    if (dist <= 1) {
+      adjacent.push({ snap, dist });
+    }
+  }
+  if (adjacent.length === 0) {
+    return null;
+  }
+
+  // 3a. Unambiguous when all unresolved adjacent encounters share one tier
+  const firstTier = adjacent[0]!.snap.tier;
+  let allSameTier = true;
+  for (let i = 1; i < adjacent.length; i += 1) {
+    if (adjacent[i]!.snap.tier !== firstTier) {
+      allSameTier = false;
+      break;
+    }
+  }
+  if (allSameTier) {
+    return firstTier;
+  }
+
+  // 3b. Mixed adjacent tiers: exact playerPos (dist === 0) wins when unambiguous
+  let zeroDistTier: 'normal' | 'elite' | 'boss' | null = null;
+  let zeroDistMixed = false;
+  for (let i = 0; i < adjacent.length; i += 1) {
+    const item = adjacent[i]!;
+    if (item.dist !== 0) {
+      continue;
+    }
+    if (zeroDistTier === null) {
+      zeroDistTier = item.snap.tier;
+    } else if (zeroDistTier !== item.snap.tier) {
+      zeroDistMixed = true;
+      break;
+    }
+  }
+  if (zeroDistTier !== null && !zeroDistMixed) {
+    return zeroDistTier;
+  }
+
+  // 3c. Mixed adjacent tiers: disambiguate via lead speciesId OR floor-eligible content encounter partners
+  const rawStats = state.stats;
+  const rawDeathCauseVal = isRecord(rawStats) ? rawStats.deathCause : null;
+  const rawDeathCause = typeof rawDeathCauseVal === 'string' ? rawDeathCauseVal.trim() : '';
+  if (rawDeathCause.length > 0) {
+    const rawStateFloor = state.floor;
+    const rawDeathFloor = isRecord(rawStats) ? rawStats.deathFloor : undefined;
+    const safeFloor =
+      typeof rawStateFloor === 'number' && Number.isFinite(rawStateFloor)
+        ? Math.max(1, Math.floor(rawStateFloor))
+        : typeof rawDeathFloor === 'number' && Number.isFinite(rawDeathFloor)
+          ? Math.max(1, Math.floor(rawDeathFloor))
+          : 1;
+    const matchingLeadsByTier: Array<{
+      readonly tier: 'normal' | 'elite' | 'boss';
+      readonly leadSpeciesId: string;
+    }> = [];
+    const rawContent = index.content;
+    const rawContentEncounters = isRecord(rawContent) ? rawContent.encounters : null;
+    if (Array.isArray(rawContentEncounters)) {
+      const contentLen = rawContentEncounters.length;
+      if (Number.isSafeInteger(contentLen) && contentLen > 0) {
+        for (let i = 0; i < contentLen; i += 1) {
+          const entry = rawContentEncounters[i];
+          if (!isRecord(entry)) {
+            continue;
+          }
+          const rawFloorMin = entry.floorMin;
+          const rawFloorMax = entry.floorMax;
+          if (
+            typeof rawFloorMin !== 'number' ||
+            !Number.isFinite(rawFloorMin) ||
+            typeof rawFloorMax !== 'number' ||
+            !Number.isFinite(rawFloorMax) ||
+            safeFloor < rawFloorMin ||
+            safeFloor > rawFloorMax
+          ) {
+            continue;
+          }
+          const rawEntryTier = entry.tier;
+          const rawEntryKind =
+            rawEntryTier === undefined ? (entry as { readonly kind?: unknown }).kind : undefined;
+          const entryTier = mapContentEncounterTier(rawEntryTier, rawEntryKind);
+          if (entryTier === null) {
+            continue;
+          }
+          const rawEntrySpeciesId = entry.speciesId;
+          const entrySpeciesId =
+            typeof rawEntrySpeciesId === 'string' ? rawEntrySpeciesId.trim() : '';
+          const rawPartnerSpeciesId = entry.partnerSpeciesId;
+          const partnerSpeciesId =
+            typeof rawPartnerSpeciesId === 'string' ? rawPartnerSpeciesId.trim() : '';
+          const rawEnemySlots = entry.enemySlots;
+          const rawEntryEnemies =
+            rawEnemySlots === undefined
+              ? (entry as { readonly enemies?: unknown }).enemies
+              : undefined;
+          const slotList = Array.isArray(rawEnemySlots)
+            ? rawEnemySlots
+            : Array.isArray(rawEntryEnemies)
+              ? rawEntryEnemies
+              : null;
+          let hasCauseMember =
+            entrySpeciesId === rawDeathCause || partnerSpeciesId === rawDeathCause;
+          let firstSlotSpeciesId = '';
+          if (slotList !== null) {
+            const slotLen = slotList.length;
+            if (Number.isSafeInteger(slotLen) && slotLen > 0) {
+              for (let k = 0; k < slotLen; k += 1) {
+                const slot = slotList[k];
+                if (!isRecord(slot)) {
+                  continue;
+                }
+                const rawSlotSpeciesId = slot.speciesId;
+                if (typeof rawSlotSpeciesId !== 'string') {
+                  continue;
+                }
+                const slotSpeciesId = rawSlotSpeciesId.trim();
+                if (slotSpeciesId.length === 0) {
+                  continue;
+                }
+                if (firstSlotSpeciesId.length === 0) {
+                  firstSlotSpeciesId = slotSpeciesId;
+                }
+                if (slotSpeciesId === rawDeathCause) {
+                  hasCauseMember = true;
+                }
+              }
+            }
+          }
+          if (!hasCauseMember) {
+            continue;
+          }
+          const leadSpeciesId = entrySpeciesId.length > 0 ? entrySpeciesId : firstSlotSpeciesId;
+          if (leadSpeciesId.length > 0) {
+            matchingLeadsByTier.push({ tier: entryTier, leadSpeciesId });
+          }
+        }
+      }
+    }
+
+    let matchedTier: 'normal' | 'elite' | 'boss' | null = null;
+    let matchedMixed = false;
+    for (let i = 0; i < adjacent.length; i += 1) {
+      const snap = adjacent[i]!.snap;
+      let matches = snap.speciesId === rawDeathCause;
+      if (!matches && snap.speciesId.length > 0) {
+        for (let j = 0; j < matchingLeadsByTier.length; j += 1) {
+          const candidate = matchingLeadsByTier[j]!;
+          if (candidate.tier === snap.tier && candidate.leadSpeciesId === snap.speciesId) {
+            matches = true;
+            break;
+          }
+        }
+      }
+      if (matches) {
+        if (matchedTier === null) {
+          matchedTier = snap.tier;
+        } else if (matchedTier !== snap.tier) {
+          matchedMixed = true;
+          break;
+        }
+      }
+    }
+    if (matchedTier !== null && !matchedMixed) {
+      return matchedTier;
+    }
+  }
+
+  return null;
+}
+
 function resolveSettledSummaryPrevCodexBound(
   meta: SettlementUnlockGoalMeta | null | undefined,
   state: RunState,
@@ -23267,6 +23682,8 @@ function projectSettlement(
   lastBattleBossUltimatesUnleashed?: number,
   lastBattleWasEliteTrial?: boolean,
   lastBattleAllowFlee?: boolean,
+  lastBattleEncounterId?: string | null,
+  lastBattleTier?: 'normal' | 'elite' | 'boss' | null,
 ): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
@@ -23481,6 +23898,14 @@ function projectSettlement(
     wasEliteTrialDefeat,
     lastBattleAllowFlee,
   );
+  const finalBattleTier = detectFinalBattleTier(
+    state,
+    index,
+    wasBossDefeat,
+    wasEliteTrialDefeat,
+    lastBattleEncounterId,
+    lastBattleTier,
+  );
   const bossArchetypeId = wasBossDefeat
     ? resolveBossArchetypeFromState(state, lastBattleBossArchetypeId)
     : null;
@@ -23580,6 +24005,7 @@ function projectSettlement(
         wasBossDefeat,
         wasEliteTrialDefeat,
         finalBattleAllowFlee,
+        finalBattleTier,
         bossArchetypeId,
         bossAlreadySlain: slainBossInfo.bossAlreadySlain,
         bossChargesInterrupted: effectiveBossChargesInterrupted,
@@ -23868,6 +24294,8 @@ function projectWithIndex(
   lastBattleBossUltimatesUnleashed?: number,
   lastBattleWasEliteTrial?: boolean,
   lastBattleAllowFlee?: boolean,
+  lastBattleEncounterId?: string | null,
+  lastBattleTier?: 'normal' | 'elite' | 'boss' | null,
 ): UiViewModel {
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const hasActiveSynergy =
@@ -23944,6 +24372,8 @@ function projectWithIndex(
       lastBattleBossUltimatesUnleashed,
       lastBattleWasEliteTrial,
       lastBattleAllowFlee,
+      lastBattleEncounterId,
+      lastBattleTier,
     ),
     audioMuted,
     ...(audioMixer !== undefined ? { audioMixer } : {}),
@@ -23968,6 +24398,8 @@ export function projectRunStateToViewModel(
     readonly lastBattleWasBoss?: boolean;
     readonly lastBattleWasEliteTrial?: boolean;
     readonly lastBattleAllowFlee?: boolean;
+    readonly lastBattleEncounterId?: string | null;
+    readonly lastBattleTier?: 'normal' | 'elite' | 'boss' | null;
     readonly lastBattleBossArchetypeId?: BossArchetypeId | null;
     readonly lastBattleEnrageStacks?: number;
     readonly lastBattleBossUid?: string | null;
@@ -23996,6 +24428,8 @@ export function projectRunStateToViewModel(
     options?.lastBattleBossUltimatesUnleashed,
     options?.lastBattleWasEliteTrial,
     options?.lastBattleAllowFlee,
+    options?.lastBattleEncounterId,
+    options?.lastBattleTier,
   );
 }
 
@@ -24543,6 +24977,7 @@ export function createLiveViewModelSource(
   let lastVmBattleWasBoss: boolean | undefined = undefined;
   let lastVmBattleWasEliteTrial: boolean | undefined = undefined;
   let lastVmBattleAllowFlee: boolean | undefined = undefined;
+  let lastVmBattleEncounterId: string | null | undefined = undefined;
   let lastVmBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
   let lastVmBattleEnrageStacks: number | undefined = undefined;
   let lastVmBattleBossUid: string | null | undefined = undefined;
@@ -24709,6 +25144,7 @@ export function createLiveViewModelSource(
       const terminalBattleWasBoss = isTerminalPhase ? lastBattleWasBoss : undefined;
       const terminalBattleWasEliteTrial = isTerminalPhase ? lastBattleWasEliteTrial : undefined;
       const terminalBattleAllowFlee = isTerminalPhase ? lastBattleAllowFlee : undefined;
+      const terminalBattleEncounterId = isTerminalPhase ? lastBattleEncounterId : undefined;
       const terminalBattleBossArchetypeId = isTerminalPhase
         ? lastBattleBossArchetypeId
         : undefined;
@@ -24743,6 +25179,7 @@ export function createLiveViewModelSource(
             terminalBattleWasBoss === lastVmBattleWasBoss &&
             terminalBattleWasEliteTrial === lastVmBattleWasEliteTrial &&
             terminalBattleAllowFlee === lastVmBattleAllowFlee &&
+            terminalBattleEncounterId === lastVmBattleEncounterId &&
             terminalBattleBossArchetypeId === lastVmBattleBossArchetypeId &&
             terminalBattleEnrageStacks === lastVmBattleEnrageStacks &&
             terminalBattleBossUid === lastVmBattleBossUid &&
@@ -24964,6 +25401,7 @@ export function createLiveViewModelSource(
         terminalBattleBossUltimatesUnleashed,
         terminalBattleWasEliteTrial,
         terminalBattleAllowFlee,
+        terminalBattleEncounterId,
       );
       const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
       const resolvedLatestEventLine = exploreWhisperHold.resolve(state, rawLatestEventLine);
@@ -24987,6 +25425,7 @@ export function createLiveViewModelSource(
       lastVmBattleWasBoss = terminalBattleWasBoss;
       lastVmBattleWasEliteTrial = terminalBattleWasEliteTrial;
       lastVmBattleAllowFlee = terminalBattleAllowFlee;
+      lastVmBattleEncounterId = terminalBattleEncounterId;
       lastVmBattleBossArchetypeId = terminalBattleBossArchetypeId;
       lastVmBattleEnrageStacks = terminalBattleEnrageStacks;
       lastVmBattleBossUid = terminalBattleBossUid;
