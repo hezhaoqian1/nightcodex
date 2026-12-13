@@ -232,28 +232,81 @@ function isNonArrayObject(value: unknown): boolean {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isWallOrMissingTile(tile: TileKind | undefined): boolean {
-  return (tile ?? 'wall') === 'wall';
+interface ValidGridSnapshot {
+  readonly width: number;
+  readonly height: number;
+  readonly tiles: readonly TileKind[];
 }
 
-function hasValidGridDimensions(floor: DungeonFloor): boolean {
-  if (!isNonArrayObject(floor)) {
-    return false;
+function isWallOrMissingTile(tile: unknown): boolean {
+  return tile !== 'floor' && tile !== 'corridor' && tile !== 'stairs_down';
+}
+
+function readSafeTileAtIndex(
+  tiles: readonly TileKind[],
+  idx: number,
+): TileKind {
+  let raw: unknown;
+  try {
+    raw = tiles[idx];
+  } catch {
+    return 'wall';
+  }
+  return raw === 'floor' || raw === 'corridor' || raw === 'stairs_down'
+    ? raw
+    : 'wall';
+}
+
+function snapshotValidGrid(floor: DungeonFloor): ValidGridSnapshot | null {
+  if (floor === null || floor === undefined || typeof floor !== 'object') {
+    return null;
+  }
+  let width: number;
+  let height: number;
+  let tiles: readonly TileKind[];
+  let tilesLength: number;
+  try {
+    if (Array.isArray(floor)) {
+      return null;
+    }
+    width = floor.width;
+    height = floor.height;
+    tiles = floor.tiles;
+    if (!Array.isArray(tiles)) {
+      return null;
+    }
+    tilesLength = tiles.length;
+  } catch {
+    return null;
   }
   if (
-    !Number.isInteger(floor.width) ||
-    !Number.isInteger(floor.height) ||
-    floor.width <= 0 ||
-    floor.height <= 0
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0
   ) {
-    return false;
+    return null;
   }
-  const total = floor.width * floor.height;
-  return (
-    total <= 0xffffffff &&
-    Array.isArray(floor.tiles) &&
-    floor.tiles.length === total
-  );
+  const total = width * height;
+  if (total > 0xffffffff || tilesLength !== total) {
+    return null;
+  }
+  return { width, height, tiles };
+}
+
+function readSafeFloorIndex(floor: DungeonFloor): number {
+  if (floor === null || floor === undefined || typeof floor !== 'object') {
+    return 1;
+  }
+  try {
+    if (Array.isArray(floor)) {
+      return 1;
+    }
+    const raw: unknown = floor.floorIndex;
+    return typeof raw === 'number' ? raw : 1;
+  } catch {
+    return 1;
+  }
 }
 
 function isInBounds(width: number, height: number, x: number, y: number): boolean {
@@ -326,19 +379,30 @@ function isValidInBoundsRoom(
   );
 }
 
-function isWalkableAt(floor: DungeonFloor, x: number, y: number): boolean {
-  if (!hasValidGridDimensions(floor) || !isInBounds(floor.width, floor.height, x, y)) {
+function isWalkableAt(
+  floor: DungeonFloor,
+  x: number,
+  y: number,
+  gridSnapshot?: ValidGridSnapshot,
+): boolean {
+  const grid = gridSnapshot ?? snapshotValidGrid(floor);
+  if (grid === null || !isInBounds(grid.width, grid.height, x, y)) {
     return false;
   }
-  return !isWallOrMissingTile(floor.tiles[y * floor.width + x]);
+  return !isWallOrMissingTile(
+    readSafeTileAtIndex(grid.tiles, y * grid.width + x),
+  );
 }
 
-function buildUnrevealedSecretChamberMask(floor: DungeonFloor): Uint8Array | null {
+function buildUnrevealedSecretChamberMask(
+  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
+): Uint8Array | null {
   if (!Array.isArray(floor.secretRooms) || floor.secretRooms.length === 0) {
     return null;
   }
-  const width = floor.width;
-  const height = floor.height;
+  const width = grid.width;
+  const height = grid.height;
   let mask: Uint8Array | null = null;
   const markPoint = (pt: Point | undefined): void => {
     if (pt === undefined || !isPointInBounds(width, height, pt)) {
@@ -433,14 +497,13 @@ interface WeightedSearchTree {
 }
 
 function runWalkableWeightedSearch(
-  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   startIdx: number,
   penaltyTiles: Uint8Array,
   blockedMask?: Uint8Array,
   penaltyTileCost: number = OCCUPIED_PATROL_TILE_COST,
 ): WeightedSearchTree {
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   const total = width * height;
   const dist = new Int32Array(total).fill(-1);
   const steps = new Int32Array(total).fill(-1);
@@ -449,7 +512,7 @@ function runWalkableWeightedSearch(
   if (startIdx < 0 || startIdx >= total) {
     return { dist, steps, parent };
   }
-  const startTile = floor.tiles[startIdx];
+  const startTile = readSafeTileAtIndex(tiles, startIdx);
   if (isWallOrMissingTile(startTile)) {
     return { dist, steps, parent };
   }
@@ -513,7 +576,7 @@ function runWalkableWeightedSearch(
       if (blockedMask !== undefined && blockedMask[nextIdx] === 1) {
         continue;
       }
-      const tile = floor.tiles[nextIdx];
+      const tile = readSafeTileAtIndex(tiles, nextIdx);
       if (isWallOrMissingTile(tile)) {
         continue;
       }
@@ -540,12 +603,11 @@ function runWalkableWeightedSearch(
 }
 
 function runWalkableBfs(
-  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   startIdx: number,
   blockedMask?: Uint8Array,
 ): BfsTree {
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   const total = width * height;
   const dist = new Int32Array(total).fill(-1);
   const parent = new Int32Array(total).fill(-1);
@@ -553,7 +615,7 @@ function runWalkableBfs(
   if (startIdx < 0 || startIdx >= total) {
     return { dist, parent };
   }
-  const startTile = floor.tiles[startIdx];
+  const startTile = readSafeTileAtIndex(tiles, startIdx);
   if (isWallOrMissingTile(startTile)) {
     return { dist, parent };
   }
@@ -587,7 +649,7 @@ function runWalkableBfs(
       if (blockedMask !== undefined && blockedMask[nextIdx] === 1) {
         continue;
       }
-      const tile = floor.tiles[nextIdx];
+      const tile = readSafeTileAtIndex(tiles, nextIdx);
       if (isWallOrMissingTile(tile)) {
         continue;
       }
@@ -663,10 +725,12 @@ function addStaticPoiIndex(
   }
 }
 
-function collectStaticPoiIndices(floor: DungeonFloor): ReadonlySet<number> {
+function collectStaticPoiIndices(
+  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
+): ReadonlySet<number> {
   const occupied = new Set<number>();
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height } = grid;
 
   addStaticPoiIndex(occupied, width, height, floor.stairsPos);
 
@@ -718,6 +782,7 @@ function collectStaticPoiIndices(floor: DungeonFloor): ReadonlySet<number> {
 
 function findRoomWalkableAnchor(
   floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   room: Room,
   occupiedPoiIndices: ReadonlySet<number>,
   reachableDist: Int32Array | null = null,
@@ -727,6 +792,7 @@ function findRoomWalkableAnchor(
   if (!isNonArrayObject(room)) {
     return null;
   }
+  const { width, height, tiles } = grid;
   const isBlockedIdx = (idx: number): boolean =>
     blockedMask !== null && blockedMask[idx] === 1;
   const isReachableIdx = (idx: number): boolean =>
@@ -735,10 +801,10 @@ function findRoomWalkableAnchor(
     illuminatesBossOrSpawn !== undefined && illuminatesBossOrSpawn(idx);
 
   const hasValidCenter =
-    isPointInBounds(floor.width, floor.height, room.center) &&
-    isWalkableAt(floor, room.center.x, room.center.y);
+    isPointInBounds(width, height, room.center) &&
+    isWalkableAt(floor, room.center.x, room.center.y, grid);
   const rawCenterIdx = hasValidCenter
-    ? room.center.y * floor.width + room.center.x
+    ? room.center.y * width + room.center.x
     : -1;
   const hasWalkableCenter = hasValidCenter && !isBlockedIdx(rawCenterIdx);
   const centerIdx = hasWalkableCenter ? rawCenterIdx : -1;
@@ -746,7 +812,7 @@ function findRoomWalkableAnchor(
   const centerIsPoi =
     hasWalkableCenter &&
     (occupiedPoiIndices.has(centerIdx) ||
-      floor.tiles[centerIdx] === 'stairs_down');
+      readSafeTileAtIndex(tiles, centerIdx) === 'stairs_down');
   const centerIsLit = hasWalkableCenter && isLitIdx(centerIdx);
   if (hasWalkableCenter && !centerIsPoi && !centerIsLit && centerReachable) {
     return { x: room.center.x + 0, y: room.center.y + 0 };
@@ -758,9 +824,9 @@ function findRoomWalkableAnchor(
   }
 
   const minX = Math.max(0, Math.floor(room.x));
-  const maxX = Math.min(floor.width - 1, Math.floor(room.x + room.width) - 1);
+  const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
   const minY = Math.max(0, Math.floor(room.y));
-  const maxY = Math.min(floor.height - 1, Math.floor(room.y + room.height) - 1);
+  const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
   if (!(minX <= maxX && minY <= maxY)) {
     return hasWalkableCenter
       ? { x: room.center.x + 0, y: room.center.y + 0 }
@@ -802,16 +868,17 @@ function findRoomWalkableAnchor(
 
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
-      if (!isWalkableAt(floor, x, y)) {
+      if (!isWalkableAt(floor, x, y, grid)) {
         continue;
       }
-      const idx = y * floor.width + x;
+      const idx = y * width + x;
       if (isBlockedIdx(idx)) {
         continue;
       }
       const d = Math.abs(x - targetX) + Math.abs(y - targetY);
       const isPoi =
-        occupiedPoiIndices.has(idx) || floor.tiles[idx] === 'stairs_down';
+        occupiedPoiIndices.has(idx) ||
+        readSafeTileAtIndex(tiles, idx) === 'stairs_down';
       const reachable = isReachableIdx(idx);
       const isLit = isLitIdx(idx);
       const tier = computeTier(reachable, isPoi, isLit);
@@ -855,7 +922,7 @@ function countUniqueTilesAlongBfsPath(
 }
 
 function selectLongestConnectedAnchorPair(
-  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   anchorIndices: readonly number[],
   excludedIndices: ReadonlySet<number>,
   blockedMask?: Uint8Array,
@@ -869,7 +936,7 @@ function selectLongestConnectedAnchorPair(
     return null;
   }
 
-  const width = floor.width;
+  const width = grid.width;
   const useReferenceDist =
     occupiedRouteTiles === undefined && referenceDistMask !== undefined;
   let bestUnique = -1;
@@ -893,7 +960,7 @@ function selectLongestConnectedAnchorPair(
     const weighted =
       occupiedRouteTiles !== undefined
         ? runWalkableWeightedSearch(
-            floor,
+            grid,
             startIdx,
             occupiedRouteTiles,
             blockedMask,
@@ -901,7 +968,7 @@ function selectLongestConnectedAnchorPair(
         : null;
     const bfs =
       weighted === null
-        ? runWalkableBfs(floor, startIdx, blockedMask)
+        ? runWalkableBfs(grid, startIdx, blockedMask)
         : null;
     const stepLookup = weighted !== null ? weighted.steps : bfs?.dist;
     const parentLookup = weighted !== null ? weighted.parent : bfs?.parent;
@@ -940,7 +1007,7 @@ function selectLongestConnectedAnchorPair(
       if (useReferenceDist && referenceDistMask !== undefined) {
         if (refDistLookup === null) {
           refDistLookup = runWalkableBfs(
-            floor,
+            grid,
             startIdx,
             referenceDistMask,
           ).dist;
@@ -1066,10 +1133,10 @@ function isOrthogonallyAdjacentToMask(
 
 function buildNonSpawnBossRoomOwnerMap(
   floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   sortedRooms: readonly Room[],
 ): Int32Array {
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height } = grid;
   const total = width * height;
   const roomOwnerByTile = new Int32Array(total).fill(-1);
   for (let roomOrd = 0; roomOrd < sortedRooms.length; roomOrd++) {
@@ -1097,6 +1164,7 @@ function buildNonSpawnBossRoomOwnerMap(
 
 function selectSingleComponentNonSpawnRoute(
   floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   sortedRooms: readonly Room[],
   anchorPool: readonly number[],
   usedEndpoints: ReadonlySet<number>,
@@ -1117,10 +1185,13 @@ function selectSingleComponentNonSpawnRoute(
     return null;
   }
 
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   const total = width * height;
-  const roomOwnerByTile = buildNonSpawnBossRoomOwnerMap(floor, sortedRooms);
+  const roomOwnerByTile = buildNonSpawnBossRoomOwnerMap(
+    floor,
+    grid,
+    sortedRooms,
+  );
 
   const runStage = (
     searchBlockedMask: Uint8Array,
@@ -1135,7 +1206,7 @@ function selectSingleComponentNonSpawnRoute(
       if (reachableDist !== null && (reachableDist[idx] ?? -1) < 0) {
         continue;
       }
-      const tile = floor.tiles[idx];
+      const tile = readSafeTileAtIndex(tiles, idx);
       if (isWallOrMissingTile(tile) || tile === 'stairs_down') {
         continue;
       }
@@ -1173,7 +1244,7 @@ function selectSingleComponentNonSpawnRoute(
       if (searchBlockedMask[startIdx] === 1) {
         continue;
       }
-      const bfs = runWalkableBfs(floor, startIdx, searchBlockedMask);
+      const bfs = runWalkableBfs(grid, startIdx, searchBlockedMask);
       const startRoomOrd = roomOwnerByTile[startIdx] ?? -1;
       for (const goalIdx of candidateGoals) {
         if (goalIdx === startIdx) {
@@ -1232,7 +1303,7 @@ function selectSingleComponentNonSpawnRoute(
 }
 
 function selectSpawnPenalizedAnchorPair(
-  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   anchorIndices: readonly number[],
   excludedIndices: ReadonlySet<number>,
   spawnPenaltyMask: Uint8Array,
@@ -1246,7 +1317,7 @@ function selectSpawnPenalizedAnchorPair(
     return null;
   }
 
-  const width = floor.width;
+  const { width, height } = grid;
   const searchWithMask = (
     blockedMask: Uint8Array | undefined,
   ): AnchorPairSelection | null => {
@@ -1266,7 +1337,7 @@ function selectSpawnPenalizedAnchorPair(
         continue;
       }
       const weighted = runWalkableWeightedSearch(
-        floor,
+        grid,
         startIdx,
         spawnPenaltyMask,
         blockedMask,
@@ -1332,11 +1403,11 @@ function selectSpawnPenalizedAnchorPair(
     };
   };
 
-  if (playerPosIdx >= 0 && playerPosIdx < width * floor.height) {
+  if (playerPosIdx >= 0 && playerPosIdx < width * height) {
     const hardAndPlayerMask =
       hardBlockedMask !== undefined
         ? new Uint8Array(hardBlockedMask)
-        : new Uint8Array(width * floor.height);
+        : new Uint8Array(width * height);
     hardAndPlayerMask[playerPosIdx] = 1;
     const withoutPlayer = searchWithMask(hardAndPlayerMask);
     if (withoutPlayer !== null) {
@@ -1349,6 +1420,7 @@ function selectSpawnPenalizedAnchorPair(
 
 function selectSecondaryLanternRoute(
   floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   sortedRooms: readonly Room[],
   anchorPool: readonly number[],
   usedEndpoints: ReadonlySet<number>,
@@ -1361,6 +1433,7 @@ function selectSecondaryLanternRoute(
   reachableDist: Int32Array | null,
   illuminatesBossOrSpawn: (idx: number) => boolean,
 ): AnchorPairSelection | null {
+  const { width, height, tiles } = grid;
   const rawUnusedStarts = anchorPool
     .filter(
       (idx) =>
@@ -1382,9 +1455,9 @@ function selectSecondaryLanternRoute(
     if (
       hasFiniteRoomBounds(room) &&
       Math.max(0, Math.floor(room.x)) <=
-        Math.min(floor.width - 1, Math.floor(room.x + room.width) - 1) &&
+        Math.min(width - 1, Math.floor(room.x + room.width) - 1) &&
       Math.max(0, Math.floor(room.y)) <=
-        Math.min(floor.height - 1, Math.floor(room.y + room.height) - 1)
+        Math.min(height - 1, Math.floor(room.y + room.height) - 1)
     ) {
       validRoomCount += 1;
     }
@@ -1395,7 +1468,7 @@ function selectSecondaryLanternRoute(
     eligibleStarts = rawUnusedStarts;
   } else if (rawUnusedStarts.length === 2 && validRoomCount >= 6) {
     const l1CompDist = runWalkableBfs(
-      floor,
+      grid,
       firstSelectionStartIdx,
       baseBlockedMask,
     ).dist;
@@ -1413,10 +1486,12 @@ function selectSecondaryLanternRoute(
     return null;
   }
 
-  const width = floor.width;
-  const height = floor.height;
   const total = width * height;
-  const roomOwnerByTile = buildNonSpawnBossRoomOwnerMap(floor, sortedRooms);
+  const roomOwnerByTile = buildNonSpawnBossRoomOwnerMap(
+    floor,
+    grid,
+    sortedRooms,
+  );
   const anchorSet = new Set<number>(anchorPool);
 
   const searchWithMask = (
@@ -1433,7 +1508,7 @@ function selectSecondaryLanternRoute(
       if (reachableDist !== null && (reachableDist[idx] ?? -1) < 0) {
         continue;
       }
-      const tile = floor.tiles[idx];
+      const tile = readSafeTileAtIndex(tiles, idx);
       if (isWallOrMissingTile(tile) || tile === 'stairs_down') {
         continue;
       }
@@ -1474,7 +1549,7 @@ function selectSecondaryLanternRoute(
       }
       const startRoomOrd = roomOwnerByTile[startIdx] ?? -1;
       const weighted = runWalkableWeightedSearch(
-        floor,
+        grid,
         startIdx,
         occupiedRouteTiles,
         searchBlockedMask,
@@ -1549,15 +1624,16 @@ function selectSecondaryLanternRoute(
 
 function hasWalkableCardinalNeighbor(
   floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   x: number,
   y: number,
   blockedMask?: Uint8Array | null,
 ): boolean {
-  const width = floor.width;
+  const width = grid.width;
   for (const [dx, dy] of CARDINAL_DIRS) {
     const nx = x + dx;
     const ny = y + dy;
-    if (!isWalkableAt(floor, nx, ny)) {
+    if (!isWalkableAt(floor, nx, ny, grid)) {
       continue;
     }
     if (
@@ -1574,15 +1650,15 @@ function hasWalkableCardinalNeighbor(
 
 function findFallbackWalkableRoute(
   floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   precomputedUnrevealedSecretMask?: Uint8Array | null,
 ): readonly Point[] {
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   const total = width * height;
   const unrevealedSecretMask =
     precomputedUnrevealedSecretMask !== undefined
       ? precomputedUnrevealedSecretMask
-      : buildUnrevealedSecretChamberMask(floor);
+      : buildUnrevealedSecretChamberMask(floor, grid);
   const isUnrevealedSecret = (idx: number): boolean =>
     unrevealedSecretMask !== null && unrevealedSecretMask[idx] === 1;
 
@@ -1590,13 +1666,14 @@ function findFallbackWalkableRoute(
   let seedIdx = -1;
   if (
     isPointInBounds(width, height, floor.playerPos) &&
-    isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y)
+    isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y, grid)
   ) {
     const playerIdx = floor.playerPos.y * width + floor.playerPos.x;
     if (
       !isUnrevealedSecret(playerIdx) &&
       hasWalkableCardinalNeighbor(
         floor,
+        grid,
         floor.playerPos.x,
         floor.playerPos.y,
         unrevealedSecretMask,
@@ -1618,7 +1695,7 @@ function findFallbackWalkableRoute(
         if (visited[startIdx] === 1 || isUnrevealedSecret(startIdx)) {
           continue;
         }
-        const tile = floor.tiles[startIdx];
+        const tile = readSafeTileAtIndex(tiles, startIdx);
         if (isWallOrMissingTile(tile)) {
           continue;
         }
@@ -1643,7 +1720,7 @@ function findFallbackWalkableRoute(
             if (visited[nxt] === 1 || isUnrevealedSecret(nxt)) {
               continue;
             }
-            const nextTile = floor.tiles[nxt];
+            const nextTile = readSafeTileAtIndex(tiles, nxt);
             if (isWallOrMissingTile(nextTile)) {
               continue;
             }
@@ -1665,7 +1742,7 @@ function findFallbackWalkableRoute(
   }
 
   const bfsBlockedMask = unrevealedSecretMask ?? undefined;
-  const bfs1 = runWalkableBfs(floor, seedIdx, bfsBlockedMask);
+  const bfs1 = runWalkableBfs(grid, seedIdx, bfsBlockedMask);
   let endA = seedIdx;
   let maxDist1 = -1;
   for (let idx = 0; idx < total; idx++) {
@@ -1676,7 +1753,7 @@ function findFallbackWalkableRoute(
     }
   }
 
-  const bfs2 = runWalkableBfs(floor, endA, bfsBlockedMask);
+  const bfs2 = runWalkableBfs(grid, endA, bfsBlockedMask);
   let endB = endA;
   let maxDist2 = 0;
   for (let idx = 0; idx < total; idx++) {
@@ -1705,16 +1782,16 @@ function findFallbackWalkableRoute(
  *   always have Manhattan distance === 1.
  */
 export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanternNode[] {
-  if (!hasValidGridDimensions(floor)) {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
     return [];
   }
-  const profile = getFloorStructuralProfile(floor.floorIndex);
+  const profile = getFloorStructuralProfile(readSafeFloorIndex(floor));
   if (profile.patrolLanternLightRadius <= 0) {
     return [];
   }
 
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   const lightRadius = profile.patrolLanternLightRadius;
 
   // Deterministic room ordering independent of input array permutation.
@@ -1727,7 +1804,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   // Prefer room anchors reachable from `playerPos` so disconnected secret alcoves
   // or walled-off interior room pockets cannot hijack patrol lantern placement away
   // from the playable dungeon component.
-  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor);
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor, grid);
   const validPlayerPos = isPointInBounds(width, height, floor.playerPos)
     ? floor.playerPos
     : null;
@@ -1735,11 +1812,12 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     validPlayerPos !== null ? validPlayerPos.y * width + validPlayerPos.x : -1;
   const hasPlayablePlayerComponent =
     validPlayerPos !== null &&
-    isWalkableAt(floor, validPlayerPos.x, validPlayerPos.y) &&
+    isWalkableAt(floor, validPlayerPos.x, validPlayerPos.y, grid) &&
     (unrevealedSecretMask === null ||
       unrevealedSecretMask[validPlayerIdx] !== 1) &&
     hasWalkableCardinalNeighbor(
       floor,
+      grid,
       validPlayerPos.x,
       validPlayerPos.y,
       unrevealedSecretMask,
@@ -1747,7 +1825,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   const playerDist =
     sortedRooms.length > 0 && hasPlayablePlayerComponent && validPlayerPos !== null
       ? runWalkableBfs(
-          floor,
+          grid,
           validPlayerIdx,
           unrevealedSecretMask ?? undefined,
         ).dist
@@ -1814,7 +1892,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       illuminatesBossOrSpawnCache[idx] = 1;
       return true;
     }
-    if (isWallOrMissingTile(floor.tiles[idx])) {
+    if (isWallOrMissingTile(readSafeTileAtIndex(tiles, idx))) {
       illuminatesBossOrSpawnCache[idx] = 0;
       return false;
     }
@@ -1833,7 +1911,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       illuminatesBossOrSpawnCache[idx] = 0;
       return false;
     }
-    const vis = computeVisible(width, height, floor.tiles, { x, y }, lightRadius);
+    const vis = computeVisible(width, height, tiles, { x, y }, lightRadius);
     let lit = false;
     for (const box of bossAndSpawnBoxes) {
       for (let ry = box.minY; ry <= box.maxY && !lit; ry++) {
@@ -1853,7 +1931,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     return lit;
   };
 
-  const occupiedPoiIndices = collectStaticPoiIndices(floor);
+  const occupiedPoiIndices = collectStaticPoiIndices(floor, grid);
   const nonSpawnAnchors: number[] = [];
   const spawnAnchors: number[] = [];
   const seenAnchors = new Set<number>();
@@ -1864,6 +1942,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       (floor.isBossFloor === true && room.kind === 'stairs');
     const anchor = findRoomWalkableAnchor(
       floor,
+      grid,
       room,
       occupiedPoiIndices,
       playerDist,
@@ -1957,7 +2036,10 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         const rowOffset = y * width;
         for (let x = scanMinX; x <= scanMaxX; x++) {
           const idx = rowOffset + x;
-          if (mask[idx] === 1 || isWallOrMissingTile(floor.tiles[idx])) {
+          if (
+            mask[idx] === 1 ||
+            isWallOrMissingTile(readSafeTileAtIndex(tiles, idx))
+          ) {
             continue;
           }
           const dx =
@@ -1994,7 +2076,8 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     const oppLit = illuminatesBossOrSpawn(oppIdx);
 
     const isStaticPoiTile = (idx: number): boolean =>
-      occupiedPoiIndices.has(idx) || floor.tiles[idx] === 'stairs_down';
+      occupiedPoiIndices.has(idx) ||
+      readSafeTileAtIndex(tiles, idx) === 'stairs_down';
 
     const startPoi = isStaticPoiTile(startIdx);
     if (avoidOtherStart === undefined) {
@@ -2157,7 +2240,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     if (hasAvoidedBossAndSpawn) {
       const avoidBossAndSpawnOrSecretMask = getAvoidBossAndSpawnOrSecretMask();
       const avoidedLightAndRooms = selectLongestConnectedAnchorPair(
-        floor,
+        grid,
         pool,
         usedEndpoints,
         getAvoidBossSpawnAndLightMask(),
@@ -2170,7 +2253,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         return avoidedLightAndRooms;
       }
       const avoidedBoth = selectLongestConnectedAnchorPair(
-        floor,
+        grid,
         pool,
         usedEndpoints,
         avoidBossAndSpawnOrSecretMask,
@@ -2185,6 +2268,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       if (occupiedRouteTiles === undefined && allowSpawnFallback) {
         const singleComponentRoute = selectSingleComponentNonSpawnRoute(
           floor,
+          grid,
           sortedRooms,
           pool,
           usedEndpoints,
@@ -2206,7 +2290,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       occupiedRouteTiles === undefined
     ) {
       const spawnSkirted = selectSpawnPenalizedAnchorPair(
-        floor,
+        grid,
         pool,
         usedEndpoints,
         spawnOnlyMask,
@@ -2224,7 +2308,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       return null;
     }
     return selectLongestConnectedAnchorPair(
-      floor,
+      grid,
       pool,
       usedEndpoints,
       unrevealedSecretMask ?? undefined,
@@ -2244,7 +2328,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         playerDist,
       ) ??
       selectLongestConnectedAnchorPair(
-        floor,
+        grid,
         reachableAllAnchors,
         usedEndpoints,
         unrevealedSecretMask ?? undefined,
@@ -2254,7 +2338,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     ? reachableFirst
     : selectWithRoomAvoidance(nonSpawnAnchors) ??
       selectLongestConnectedAnchorPair(
-        floor,
+        grid,
         allAnchors,
         usedEndpoints,
         unrevealedSecretMask ?? undefined,
@@ -2293,6 +2377,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       ) ??
       selectSecondaryLanternRoute(
         floor,
+        grid,
         sortedRooms,
         secondPool,
         usedEndpoints,
@@ -2324,7 +2409,11 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     return lanterns;
   }
 
-  const fallbackRoute = findFallbackWalkableRoute(floor, unrevealedSecretMask);
+  const fallbackRoute = findFallbackWalkableRoute(
+    floor,
+    grid,
+    unrevealedSecretMask,
+  );
   if (fallbackRoute.length >= 2) {
     lanterns.push({
       id: 'patrol_lantern_1',
@@ -2420,19 +2509,19 @@ export function applyPatrolLanternVisibility(
   floor: DungeonFloor,
   lanterns: readonly PatrolLanternNode[],
 ): DungeonFloor {
-  if (!hasValidGridDimensions(floor)) {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
     return floor;
   }
 
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   const total = width * height;
-  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor);
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor, grid);
   const playerVisible = isPointInBounds(width, height, floor.playerPos)
     ? computeVisible(
         width,
         height,
-        floor.tiles,
+        tiles,
         floor.playerPos,
         floor.visionRadius,
       )
@@ -2450,7 +2539,7 @@ export function applyPatrolLanternVisibility(
         continue;
       }
       const pos = getPatrolLanternPosition(lantern);
-      if (pos === null || !isWalkableAt(floor, pos.x, pos.y)) {
+      if (pos === null || !isWalkableAt(floor, pos.x, pos.y, grid)) {
         continue;
       }
       const lIdx = pos.y * width + pos.x;
@@ -2460,7 +2549,7 @@ export function applyPatrolLanternVisibility(
       const lit = computeVisible(
         width,
         height,
-        floor.tiles,
+        tiles,
         pos,
         lantern.lightRadius,
       );
@@ -3643,16 +3732,23 @@ function findSpawnRoomProtectedTile(
  *      remain dry and trap-free when available).
  */
 export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
-  if (!hasValidGridDimensions(floor)) {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
     return [];
   }
+  return buildCorrodeTideMaskFromGrid(floor, grid, readSafeFloorIndex(floor));
+}
 
-  const width = floor.width;
-  const height = floor.height;
+function buildCorrodeTideMaskFromGrid(
+  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
+  floorIndex: number,
+): readonly boolean[] {
+  const { width, height, tiles } = grid;
   const total = width * height;
   const mask = new Array<boolean>(total).fill(false);
 
-  const profile = getFloorStructuralProfile(floor.floorIndex);
+  const profile = getFloorStructuralProfile(floorIndex);
   if (profile.corrodeTidePeriod <= 0) {
     return mask;
   }
@@ -3664,7 +3760,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   let totalWalkable = 0;
 
   for (let i = 0; i < total; i++) {
-    const tile = floor.tiles[i];
+    const tile = readSafeTileAtIndex(tiles, i);
     if (!isWallOrMissingTile(tile)) {
       dry[i] = 1;
       totalWalkable++;
@@ -3973,7 +4069,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
       const cwX = secretRoom.crackedWallPos.x + 0;
       const cwY = secretRoom.crackedWallPos.y + 0;
       const cwIdx = cwY * width + cwX;
-      if (!isWallOrMissingTile(floor.tiles[cwIdx])) {
+      if (tileKind[cwIdx] !== TIDE_TILE_WALL) {
         continue;
       }
 
@@ -4000,7 +4096,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
           continue;
         }
         const nIdx = ny * width + nx;
-        if (isWallOrMissingTile(floor.tiles[nIdx])) {
+        if (tileKind[nIdx] === TIDE_TILE_WALL) {
           continue;
         }
         if (ownChamberIndices.has(nIdx)) {
@@ -4603,7 +4699,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   // Pass 2: Local drainage trenches / grate bands inside rooms (preserving raised dry walkways).
   const tryFloodRoomFloorTile = (x: number, y: number): boolean => {
-    if (floor.tiles[y * width + x] !== 'floor') {
+    if (tileKind[y * width + x] !== TIDE_TILE_FLOOR) {
       return false;
     }
     return tryFloodTile(x, y);
@@ -4746,7 +4842,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
         const nx = x + dx;
         const ny = y + dy;
         if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-          if (floor.tiles[ny * width + nx] === 'corridor') {
+          if (tileKind[ny * width + nx] === TIDE_TILE_CORRIDOR) {
             return true;
           }
         }
@@ -4794,7 +4890,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
       const idx = y * width + x;
       if (
         roomIndexByTile[idx] !== -1 ||
-        floor.tiles[idx] !== 'floor' ||
+        tileKind[idx] !== TIDE_TILE_FLOOR ||
         dry[idx] !== 1
       ) {
         continue;
@@ -4824,25 +4920,26 @@ export function evaluateCorrodeTide(
   turn: number,
   existingMask?: readonly boolean[],
 ): CorrodeTideTileState {
-  const floorIndex =
-    isNonArrayObject(floor) && typeof floor.floorIndex === 'number'
-      ? floor.floorIndex
-      : 1;
+  const floorIndex = readSafeFloorIndex(floor);
   const profile = getFloorStructuralProfile(floorIndex);
   const period = profile.corrodeTidePeriod;
   const normalizedTurn = Number.isFinite(turn) ? Math.floor(turn) || 0 : 0;
   const phase = computeCorrodeTidePhase(normalizedTurn, period);
 
-  const validGrid = hasValidGridDimensions(floor);
-  const total = validGrid ? floor.width * floor.height : 0;
+  const grid = snapshotValidGrid(floor);
+  const total = grid !== null ? grid.width * grid.height : 0;
   const canReuseExisting =
-    validGrid &&
+    grid !== null &&
     period > 0 &&
     isStrictBooleanMask(existingMask, total);
 
   const floodedMask = canReuseExisting
     ? existingMask
-    : buildCorrodeTideMask(floor);
+    : grid !== null
+      ? period > 0
+        ? buildCorrodeTideMaskFromGrid(floor, grid, floorIndex)
+        : new Array<boolean>(total).fill(false)
+      : [];
 
   return {
     period,
@@ -5008,7 +5105,7 @@ function manhattanPoints(a: Point, b: Point): number {
 }
 
 function isRoomDoorwayOrSecretEntryTile(
-  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
   minX: number,
   maxX: number,
   minY: number,
@@ -5017,8 +5114,7 @@ function isRoomDoorwayOrSecretEntryTile(
   y: number,
   secretEntryMask: Uint8Array | null,
 ): boolean {
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   for (const [dx, dy] of CARDINAL_DIRS) {
     const nx = x + dx;
     const ny = y + dy;
@@ -5026,7 +5122,7 @@ function isRoomDoorwayOrSecretEntryTile(
       continue;
     }
     const nIdx = ny * width + nx;
-    const nTile = floor.tiles[nIdx];
+    const nTile = readSafeTileAtIndex(tiles, nIdx);
     if (nTile === 'corridor') {
       return true;
     }
@@ -5306,10 +5402,11 @@ function selectBestSteleBrazierSubset(
  * - Invariant to `floor.rooms` array ordering and never mutates `floor`.
  */
 export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierNode[] {
-  if (!hasValidGridDimensions(floor)) {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
     return [];
   }
-  const profile = getFloorStructuralProfile(floor.floorIndex);
+  const profile = getFloorStructuralProfile(readSafeFloorIndex(floor));
   if (profile.ruleId !== 'stele_mist') {
     return [];
   }
@@ -5317,20 +5414,19 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     return [];
   }
 
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   const total = width * height;
 
   if (
     !isPointInBounds(width, height, floor.playerPos) ||
-    !isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y)
+    !isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y, grid)
   ) {
     return [];
   }
 
   const playerX = floor.playerPos.x + 0;
   const playerY = floor.playerPos.y + 0;
-  const playerDist = runWalkableBfs(floor, playerY * width + playerX).dist;
+  const playerDist = runWalkableBfs(grid, playerY * width + playerX).dist;
 
   const sortedRooms = floor.rooms
     .filter((room) => isNonArrayObject(room))
@@ -5338,7 +5434,7 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
 
   let walkableCount = 0;
   for (let i = 0; i < total; i++) {
-    if (!isWallOrMissingTile(floor.tiles[i])) {
+    if (!isWallOrMissingTile(readSafeTileAtIndex(tiles, i))) {
       walkableCount += 1;
     }
   }
@@ -5487,6 +5583,7 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
           floor,
           candidatePos,
           maxAlertWalk,
+          grid,
         );
       }
       if (walkDistMap.length === 0) {
@@ -5556,7 +5653,7 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       for (let x = minX; x <= maxX; x++) {
         const idx = rowOffset + x;
         if (
-          floor.tiles[idx] !== 'floor' ||
+          readSafeTileAtIndex(tiles, idx) !== 'floor' ||
           occupiedMask[idx] === 1 ||
           usedTileIndices.has(idx) ||
           (playerDist[idx] ?? -1) < 0
@@ -5566,7 +5663,7 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
 
         const isInterior = x > minX && x < maxX && y > minY && y < maxY;
         const isDoorway = isRoomDoorwayOrSecretEntryTile(
-          floor,
+          grid,
           minX,
           maxX,
           minY,
@@ -5850,20 +5947,27 @@ export function applySteleBrazierVisibility(
   floor: DungeonFloor,
   braziers: readonly SteleBrazierNode[],
 ): DungeonFloor {
-  if (!hasValidGridDimensions(floor)) {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
     return floor;
   }
+  return applySteleBrazierVisibilityWithGrid(floor, braziers, grid);
+}
 
-  const width = floor.width;
-  const height = floor.height;
+function applySteleBrazierVisibilityWithGrid(
+  floor: DungeonFloor,
+  braziers: readonly SteleBrazierNode[],
+  grid: ValidGridSnapshot,
+): DungeonFloor {
+  const { width, height, tiles } = grid;
   const total = width * height;
-  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor);
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor, grid);
 
   const playerVisible = isPointInBounds(width, height, floor.playerPos)
     ? computeVisible(
         width,
         height,
-        floor.tiles,
+        tiles,
         floor.playerPos,
         floor.visionRadius,
       )
@@ -5883,7 +5987,7 @@ export function applySteleBrazierVisibility(
         !Number.isFinite(brazier.lightRadius) ||
         Math.floor(brazier.lightRadius) <= 0 ||
         !isPointInBounds(width, height, brazier.pos) ||
-        !isWalkableAt(floor, brazier.pos.x, brazier.pos.y)
+        !isWalkableAt(floor, brazier.pos.x, brazier.pos.y, grid)
       ) {
         continue;
       }
@@ -5898,7 +6002,7 @@ export function applySteleBrazierVisibility(
       const lit = computeVisible(
         width,
         height,
-        floor.tiles,
+        tiles,
         { x: bx, y: by },
         brazier.lightRadius,
       );
@@ -5974,9 +6078,9 @@ export function applySteleBrazierVisibility(
 function buildSteleAlertObstacleMask(
   floor: DungeonFloor,
   skipStartIdx: number,
+  grid: ValidGridSnapshot,
 ): Uint8Array | null {
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height } = grid;
   const total = width * height;
   let mask: Uint8Array | null = null;
 
@@ -6084,23 +6188,24 @@ function computeObstacleSafeAlertDistances(
   floor: DungeonFloor,
   origin: Point,
   maxDistance: number,
+  gridSnapshot?: ValidGridSnapshot,
 ): Int32Array {
-  const width = floor.width;
-  const height = floor.height;
+  const grid = gridSnapshot ?? snapshotValidGrid(floor);
   if (
-    !hasValidGridDimensions(floor) ||
-    !isPointInBounds(width, height, origin) ||
-    !isWalkableAt(floor, origin.x, origin.y)
+    grid === null ||
+    !isPointInBounds(grid.width, grid.height, origin) ||
+    !isWalkableAt(floor, origin.x, origin.y, grid)
   ) {
     return new Int32Array(0);
   }
 
+  const { width, height, tiles } = grid;
   const total = width * height;
   const dist = new Int32Array(total);
   dist.fill(-1);
 
   const startIdx = (origin.y + 0) * width + (origin.x + 0);
-  const blocked = buildSteleAlertObstacleMask(floor, startIdx);
+  const blocked = buildSteleAlertObstacleMask(floor, startIdx, grid);
 
   const queue = new Int32Array(total);
   const limit = Math.floor(maxDistance);
@@ -6131,7 +6236,7 @@ function computeObstacleSafeAlertDistances(
       if (dist[nIdx] !== -1) {
         continue;
       }
-      if (isWallOrMissingTile(floor.tiles[nIdx])) {
+      if (isWallOrMissingTile(readSafeTileAtIndex(tiles, nIdx))) {
         continue;
       }
       dist[nIdx] = curDist + 1;
@@ -6148,11 +6253,13 @@ function alertEncountersForSteleBrazier(
   floor: DungeonFloor,
   origin: Point,
   radius: number,
+  gridSnapshot?: ValidGridSnapshot,
 ): { readonly floor: DungeonFloor; readonly alertedIds: readonly string[] } {
+  const grid = gridSnapshot ?? snapshotValidGrid(floor);
   if (
-    !hasValidGridDimensions(floor) ||
+    grid === null ||
     !Array.isArray(floor.encounters) ||
-    !isPointInBounds(floor.width, floor.height, origin) ||
+    !isPointInBounds(grid.width, grid.height, origin) ||
     typeof radius !== 'number' ||
     !Number.isFinite(radius) ||
     radius < 0
@@ -6160,9 +6267,10 @@ function alertEncountersForSteleBrazier(
     return { floor, alertedIds: [] };
   }
 
+  const { width, height } = grid;
   const hasValidPlayerPos = isPointInBounds(
-    floor.width,
-    floor.height,
+    width,
+    height,
     floor.playerPos,
   );
   const maxWalkDistance = radius + STELE_BRAZIER_ALERT_WALK_SLACK;
@@ -6186,7 +6294,7 @@ function alertEncountersForSteleBrazier(
       continue;
     }
     if (
-      !isPointInBounds(floor.width, floor.height, enc.pos) ||
+      !isPointInBounds(width, height, enc.pos) ||
       !(manhattanPoints(enc.pos, origin) <= radius)
     ) {
       continue;
@@ -6205,13 +6313,14 @@ function alertEncountersForSteleBrazier(
         floor,
         origin,
         maxWalkDistance,
+        grid,
       );
     }
     if (walkDistMap.length === 0) {
       break;
     }
     const walkDist =
-      walkDistMap[(enc.pos.y + 0) * floor.width + (enc.pos.x + 0)] ?? -1;
+      walkDistMap[(enc.pos.y + 0) * width + (enc.pos.x + 0)] ?? -1;
     if (walkDist < 0 || walkDist > maxWalkDistance) {
       continue;
     }
@@ -6253,10 +6362,11 @@ export function igniteSteleBrazier(
   targetPos: Point,
 ): IgniteSteleBrazierResult {
   const safeBraziers = Array.isArray(braziers) ? braziers : [];
+  const grid = snapshotValidGrid(floor);
   if (
-    !hasValidGridDimensions(floor) ||
+    grid === null ||
     !Array.isArray(braziers) ||
-    !isPointInBounds(floor.width, floor.height, targetPos)
+    !isPointInBounds(grid.width, grid.height, targetPos)
   ) {
     return {
       floor,
@@ -6265,9 +6375,10 @@ export function igniteSteleBrazier(
     };
   }
 
+  const { width, height } = grid;
   const tx = targetPos.x + 0;
   const ty = targetPos.y + 0;
-  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor);
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor, grid);
   const idx = braziers.findIndex((b) => {
     if (
       !isNonArrayObject(b) ||
@@ -6279,14 +6390,14 @@ export function igniteSteleBrazier(
       typeof b.alertRadius !== 'number' ||
       !Number.isFinite(b.alertRadius) ||
       b.alertRadius < 0 ||
-      !isPointInBounds(floor.width, floor.height, b.pos) ||
+      !isPointInBounds(width, height, b.pos) ||
       b.pos.x !== tx ||
       b.pos.y !== ty ||
-      !isWalkableAt(floor, b.pos.x, b.pos.y)
+      !isWalkableAt(floor, b.pos.x, b.pos.y, grid)
     ) {
       return false;
     }
-    const bIdx = (b.pos.y + 0) * floor.width + (b.pos.x + 0);
+    const bIdx = (b.pos.y + 0) * width + (b.pos.x + 0);
     return unrevealedSecretMask === null || unrevealedSecretMask[bIdx] !== 1;
   });
 
@@ -6320,8 +6431,13 @@ export function igniteSteleBrazier(
     floor,
     ignitedBrazier.pos,
     ignitedBrazier.alertRadius,
+    grid,
   );
-  const litFloor = applySteleBrazierVisibility(alerted.floor, nextBraziers);
+  const litFloor = applySteleBrazierVisibilityWithGrid(
+    alerted.floor,
+    nextBraziers,
+    grid,
+  );
 
   return {
     floor: litFloor,
