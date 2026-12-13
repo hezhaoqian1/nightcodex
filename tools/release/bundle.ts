@@ -29,6 +29,8 @@ export const SCREENS_DIR_NAME = 'screens';
 
 export const DEFAULT_MAX_MANIFEST_BYTES = 1 * 1024 * 1024; // 1 MiB
 export const DEFAULT_MAX_BUNDLE_FILE_BYTES = 128 * 1024 * 1024; // 128 MiB
+export const MAX_RELEASE_NOTES_CHUNK_DIFFS = 64;
+export const MAX_RELEASE_NOTES_GATES = 32;
 const MAX_SHA256_SIDECAR_BYTES = 4096;
 const MAX_SCREENSHOT_FILE_BYTES = 32 * 1024 * 1024; // 32 MiB
 const MAX_MANIFEST_DIAGNOSTIC_ERRORS = 64;
@@ -116,6 +118,46 @@ export interface Sha256SumsVerifyResult {
   readonly errors: readonly string[];
 }
 
+export interface ReleaseNotesBudgetMetric {
+  readonly headDecimalKb: number;
+  readonly limitDecimalKb: number;
+  readonly headroomDecimalKb: number;
+  readonly utilizationPct: number | null;
+  readonly overBudget: boolean;
+}
+
+export interface ReleaseNotesBudgetHeadroomSummary {
+  readonly jsRaw: ReleaseNotesBudgetMetric;
+  readonly jsGzip: ReleaseNotesBudgetMetric;
+  readonly cssRaw: ReleaseNotesBudgetMetric;
+  readonly cssGzip: ReleaseNotesBudgetMetric;
+}
+
+export type ReleaseNotesChunkDiffStatus =
+  | 'added'
+  | 'removed'
+  | 'regressed'
+  | 'improved'
+  | 'unchanged';
+
+export interface ReleaseNotesChunkDiffEntry {
+  readonly chunkName: string;
+  readonly status: ReleaseNotesChunkDiffStatus;
+  readonly baseRawKb: number;
+  readonly headRawKb: number;
+  readonly deltaRawKb: number;
+  readonly deltaGzipKb: number;
+  readonly rawHeadroomKb: number;
+  readonly gzipHeadroomKb: number;
+  readonly overBudget: boolean;
+}
+
+export interface ReleaseNotesGateCheck {
+  readonly id: string;
+  readonly ok: boolean;
+  readonly message: string;
+}
+
 export interface ReleaseNotesDiffSummary {
   readonly basePackageName: string | null;
   readonly basePackageVersion: string | null;
@@ -132,6 +174,23 @@ export interface ReleaseNotesDiffSummary {
   readonly regressedChunks: number | null;
   readonly improvedChunks: number | null;
   readonly unchangedChunks: number | null;
+  readonly overBudgetChunks?: number | null;
+  readonly totalRawBaseKb?: number | null;
+  readonly totalRawHeadKb?: number | null;
+  readonly totalRawDeltaKb?: number | null;
+  readonly totalGzipBaseKb?: number | null;
+  readonly totalGzipHeadKb?: number | null;
+  readonly totalGzipDeltaKb?: number | null;
+  readonly cssRawBaseKb?: number | null;
+  readonly cssRawHeadKb?: number | null;
+  readonly cssRawDeltaKb?: number | null;
+  readonly cssGzipBaseKb?: number | null;
+  readonly cssGzipHeadKb?: number | null;
+  readonly cssGzipDeltaKb?: number | null;
+  readonly budgets?: ReleaseNotesBudgetHeadroomSummary | null;
+  readonly chunkDiffs?: readonly ReleaseNotesChunkDiffEntry[] | null;
+  readonly truncatedChunkDiffCount?: number | null;
+  readonly gates?: readonly ReleaseNotesGateCheck[] | null;
 }
 
 export interface ReleaseNotesScreenshotEntry {
@@ -316,6 +375,61 @@ function formatSignedKb(deltaKb: number): string {
 
 function sanitizeMarkdownInline(value: string): string {
   return value.replace(/[\x00-\x1f\x7f`]/g, ' ').trim();
+}
+
+const MD_TABLE_CONTROL_BIDI_RE =
+  /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+
+function stripMarkdownTableControls(value: string): string {
+  return value.replace(MD_TABLE_CONTROL_BIDI_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function sanitizeMarkdownTableText(value: string): string {
+  const escaped = stripMarkdownTableControls(value)
+    .replace(/\\/g, '\\\\')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\|/g, '\\|')
+    .replace(/`/g, '\\`')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]');
+  return escaped.length === 0 ? '-' : escaped;
+}
+
+function sanitizeMarkdownTableCode(value: string): string {
+  const cleaned = stripMarkdownTableControls(value)
+    .replace(/`/g, "'")
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\\+\|?|\|/g, (match) =>
+      match.endsWith('|') ? `${match.slice(0, -1)}${match.slice(0, -1)}\\|` : match,
+    );
+  if (cleaned.length === 0) {
+    return 'n/a';
+  }
+  return `\`${cleaned}\``;
+}
+
+const VALID_CHUNK_DIFF_STATUSES: ReadonlySet<string> = new Set([
+  'added',
+  'removed',
+  'regressed',
+  'improved',
+  'unchanged',
+]);
+
+function formatSignedKbBare(deltaKb: number): string {
+  const rounded = roundKb(deltaKb);
+  const sign = rounded > 0 ? '+' : '';
+  return `${sign}${rounded.toFixed(2)}`;
+}
+
+function formatUtilPct(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) {
+    return 'n/a';
+  }
+  return `${roundKb(pct).toFixed(2)}%`;
 }
 
 function normalizePathForCompare(inputPath: string): string {
@@ -1476,6 +1590,171 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       }
       return value;
     };
+    const assertOptionalNullableFiniteNum = (value: unknown, field: string): number | null => {
+      if (value === undefined || value === null) {
+        return null;
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error(
+          `Invalid diff.${field} "${formatUntrustedValue(value)}" (expected finite number or null).`,
+        );
+      }
+      return value;
+    };
+    const assertOptionalNullableNonNegInt = (value: unknown, field: string): number | null => {
+      if (value === undefined || value === null) {
+        return null;
+      }
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        throw new Error(
+          `Invalid diff.${field} "${formatUntrustedValue(value)}" (expected non-negative safe integer or null).`,
+        );
+      }
+      return value;
+    };
+    const validateBudgetMetric = (value: unknown, field: string): ReleaseNotesBudgetMetric => {
+      if (!isPlainObject(value)) {
+        throw new Error(
+          `Invalid diff.${field} "${formatUntrustedValue(value)}" (expected plain object).`,
+        );
+      }
+      const headDecimalKb = assertOptionalNullableFiniteNum(
+        value['headDecimalKb'],
+        `${field}.headDecimalKb`,
+      );
+      const limitDecimalKb = assertOptionalNullableFiniteNum(
+        value['limitDecimalKb'],
+        `${field}.limitDecimalKb`,
+      );
+      const headroomDecimalKb = assertOptionalNullableFiniteNum(
+        value['headroomDecimalKb'],
+        `${field}.headroomDecimalKb`,
+      );
+      if (headDecimalKb === null || limitDecimalKb === null || headroomDecimalKb === null) {
+        throw new Error(`Invalid diff.${field} (expected finite numeric budget fields).`);
+      }
+      const utilizationPct = assertOptionalNullableFiniteNum(
+        value['utilizationPct'],
+        `${field}.utilizationPct`,
+      );
+      if (typeof value['overBudget'] !== 'boolean') {
+        throw new Error(
+          `Invalid diff.${field}.overBudget "${formatUntrustedValue(value['overBudget'])}" (expected boolean).`,
+        );
+      }
+      return {
+        headDecimalKb,
+        limitDecimalKb,
+        headroomDecimalKb,
+        utilizationPct,
+        overBudget: value['overBudget'],
+      };
+    };
+
+    let validatedBudgets: ReleaseNotesBudgetHeadroomSummary | null = null;
+    if (rawDiff['budgets'] !== undefined && rawDiff['budgets'] !== null) {
+      const rawBudgets = rawDiff['budgets'];
+      if (!isPlainObject(rawBudgets)) {
+        throw new Error(
+          `Invalid diff.budgets "${formatUntrustedValue(rawBudgets)}" (expected plain object or null).`,
+        );
+      }
+      validatedBudgets = {
+        jsRaw: validateBudgetMetric(rawBudgets['jsRaw'], 'budgets.jsRaw'),
+        jsGzip: validateBudgetMetric(rawBudgets['jsGzip'], 'budgets.jsGzip'),
+        cssRaw: validateBudgetMetric(rawBudgets['cssRaw'], 'budgets.cssRaw'),
+        cssGzip: validateBudgetMetric(rawBudgets['cssGzip'], 'budgets.cssGzip'),
+      };
+    }
+
+    let validatedChunkDiffs: readonly ReleaseNotesChunkDiffEntry[] | null = null;
+    if (rawDiff['chunkDiffs'] !== undefined && rawDiff['chunkDiffs'] !== null) {
+      const rawChunkDiffs = rawDiff['chunkDiffs'];
+      if (!Array.isArray(rawChunkDiffs)) {
+        throw new Error(
+          `Invalid diff.chunkDiffs "${formatUntrustedValue(rawChunkDiffs)}" (expected array or null).`,
+        );
+      }
+      const chunksOut: ReleaseNotesChunkDiffEntry[] = [];
+      for (let i = 0; i < rawChunkDiffs.length; i += 1) {
+        if (!(i in rawChunkDiffs)) {
+          throw new Error(`Invalid diff.chunkDiffs[${i}] (sparse array hole is forbidden).`);
+        }
+        const entry: unknown = rawChunkDiffs[i];
+        if (!isPlainObject(entry)) {
+          throw new Error(
+            `Invalid diff.chunkDiffs[${i}] "${formatUntrustedValue(entry)}" (expected plain object).`,
+          );
+        }
+        const chunkName = assertNonEmptyStrField(entry['chunkName'], `diff.chunkDiffs[${i}].chunkName`);
+        const status = entry['status'];
+        if (typeof status !== 'string' || !VALID_CHUNK_DIFF_STATUSES.has(status)) {
+          throw new Error(
+            `Invalid diff.chunkDiffs[${i}].status "${formatUntrustedValue(status)}" (expected valid chunk diff status).`,
+          );
+        }
+        const requireFinite = (v: unknown, f: string): number => {
+          if (typeof v !== 'number' || !Number.isFinite(v)) {
+            throw new Error(`Invalid diff.chunkDiffs[${i}].${f} "${formatUntrustedValue(v)}" (expected finite number).`);
+          }
+          return v;
+        };
+        if (typeof entry['overBudget'] !== 'boolean') {
+          throw new Error(
+            `Invalid diff.chunkDiffs[${i}].overBudget "${formatUntrustedValue(entry['overBudget'])}" (expected boolean).`,
+          );
+        }
+        chunksOut.push({
+          chunkName,
+          status: status as ReleaseNotesChunkDiffStatus,
+          baseRawKb: requireFinite(entry['baseRawKb'], 'baseRawKb'),
+          headRawKb: requireFinite(entry['headRawKb'], 'headRawKb'),
+          deltaRawKb: requireFinite(entry['deltaRawKb'], 'deltaRawKb'),
+          deltaGzipKb: requireFinite(entry['deltaGzipKb'], 'deltaGzipKb'),
+          rawHeadroomKb: requireFinite(entry['rawHeadroomKb'], 'rawHeadroomKb'),
+          gzipHeadroomKb: requireFinite(entry['gzipHeadroomKb'], 'gzipHeadroomKb'),
+          overBudget: entry['overBudget'],
+        });
+      }
+      validatedChunkDiffs = chunksOut;
+    }
+
+    const validatedTruncatedChunkDiffCount = assertOptionalNullableNonNegInt(
+      rawDiff['truncatedChunkDiffCount'],
+      'truncatedChunkDiffCount',
+    );
+
+    let validatedGates: readonly ReleaseNotesGateCheck[] | null = null;
+    if (rawDiff['gates'] !== undefined && rawDiff['gates'] !== null) {
+      const rawGates = rawDiff['gates'];
+      if (!Array.isArray(rawGates)) {
+        throw new Error(
+          `Invalid diff.gates "${formatUntrustedValue(rawGates)}" (expected array or null).`,
+        );
+      }
+      const gatesOut: ReleaseNotesGateCheck[] = [];
+      for (let i = 0; i < rawGates.length; i += 1) {
+        if (!(i in rawGates)) {
+          throw new Error(`Invalid diff.gates[${i}] (sparse array hole is forbidden).`);
+        }
+        const entry: unknown = rawGates[i];
+        if (!isPlainObject(entry)) {
+          throw new Error(
+            `Invalid diff.gates[${i}] "${formatUntrustedValue(entry)}" (expected plain object).`,
+          );
+        }
+        const id = assertNonEmptyStrField(entry['id'], `diff.gates[${i}].id`);
+        if (typeof entry['ok'] !== 'boolean') {
+          throw new Error(
+            `Invalid diff.gates[${i}].ok "${formatUntrustedValue(entry['ok'])}" (expected boolean).`,
+          );
+        }
+        const message = assertNonEmptyStrField(entry['message'], `diff.gates[${i}].message`);
+        gatesOut.push({ id, ok: entry['ok'], message });
+      }
+      validatedGates = gatesOut;
+    }
+
     const headAggregateSha256 = assertNonEmptyStrField(
       rawDiff['headAggregateSha256'],
       'diff.headAggregateSha256',
@@ -1502,6 +1781,38 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       regressedChunks: assertNullableNonNegInt(rawDiff['regressedChunks'], 'regressedChunks'),
       improvedChunks: assertNullableNonNegInt(rawDiff['improvedChunks'], 'improvedChunks'),
       unchangedChunks: assertNullableNonNegInt(rawDiff['unchangedChunks'], 'unchangedChunks'),
+      overBudgetChunks: assertOptionalNullableNonNegInt(
+        rawDiff['overBudgetChunks'],
+        'overBudgetChunks',
+      ),
+      totalRawBaseKb: assertOptionalNullableFiniteNum(rawDiff['totalRawBaseKb'], 'totalRawBaseKb'),
+      totalRawHeadKb: assertOptionalNullableFiniteNum(rawDiff['totalRawHeadKb'], 'totalRawHeadKb'),
+      totalRawDeltaKb: assertOptionalNullableFiniteNum(
+        rawDiff['totalRawDeltaKb'],
+        'totalRawDeltaKb',
+      ),
+      totalGzipBaseKb: assertOptionalNullableFiniteNum(
+        rawDiff['totalGzipBaseKb'],
+        'totalGzipBaseKb',
+      ),
+      totalGzipHeadKb: assertOptionalNullableFiniteNum(
+        rawDiff['totalGzipHeadKb'],
+        'totalGzipHeadKb',
+      ),
+      totalGzipDeltaKb: assertOptionalNullableFiniteNum(
+        rawDiff['totalGzipDeltaKb'],
+        'totalGzipDeltaKb',
+      ),
+      cssRawBaseKb: assertOptionalNullableFiniteNum(rawDiff['cssRawBaseKb'], 'cssRawBaseKb'),
+      cssRawHeadKb: assertOptionalNullableFiniteNum(rawDiff['cssRawHeadKb'], 'cssRawHeadKb'),
+      cssRawDeltaKb: assertOptionalNullableFiniteNum(rawDiff['cssRawDeltaKb'], 'cssRawDeltaKb'),
+      cssGzipBaseKb: assertOptionalNullableFiniteNum(rawDiff['cssGzipBaseKb'], 'cssGzipBaseKb'),
+      cssGzipHeadKb: assertOptionalNullableFiniteNum(rawDiff['cssGzipHeadKb'], 'cssGzipHeadKb'),
+      cssGzipDeltaKb: assertOptionalNullableFiniteNum(rawDiff['cssGzipDeltaKb'], 'cssGzipDeltaKb'),
+      budgets: validatedBudgets,
+      chunkDiffs: validatedChunkDiffs,
+      truncatedChunkDiffCount: validatedTruncatedChunkDiffCount,
+      gates: validatedGates,
     };
   }
 
@@ -1557,6 +1868,61 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       lines.push(
         `- **Chunks**: added=\`${diff.addedChunks}\`, removed=\`${diff.removedChunks}\`, regressed=\`${diff.regressedChunks}\`, improved=\`${diff.improvedChunks}\`, unchanged=\`${diff.unchangedChunks}\``,
       );
+    }
+
+    if (diff.budgets !== undefined && diff.budgets !== null) {
+      lines.push('');
+      lines.push('### Budget Headroom');
+      lines.push('');
+      lines.push('| Category | Head (kB) | Limit (kB) | Headroom (kB) | Utilization | Status |');
+      lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
+      const budgetRows: readonly [string, ReleaseNotesBudgetMetric][] = [
+        ['JS Raw', diff.budgets.jsRaw],
+        ['JS Gzip9', diff.budgets.jsGzip],
+        ['CSS Raw', diff.budgets.cssRaw],
+        ['CSS Gzip9', diff.budgets.cssGzip],
+      ];
+      for (const [catLabel, m] of budgetRows) {
+        lines.push(
+          `| ${catLabel} | ${roundKb(m.headDecimalKb).toFixed(2)} | ${roundKb(m.limitDecimalKb).toFixed(2)} | ${formatSignedKbBare(m.headroomDecimalKb)} | ${formatUtilPct(m.utilizationPct)} | ${m.overBudget ? 'OVER' : 'OK'} |`,
+        );
+      }
+    }
+
+    if (diff.chunkDiffs !== undefined && diff.chunkDiffs !== null && diff.chunkDiffs.length > 0) {
+      lines.push('');
+      lines.push('### JS Chunk Breakdown');
+      lines.push('');
+      lines.push(
+        '| Chunk | Status | Base Raw (kB) | Head Raw (kB) | Delta Raw (kB) | Delta Gzip9 (kB) | Raw Headroom (kB) | Gzip9 Headroom (kB) | Budget |',
+      );
+      lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+      for (const chunk of diff.chunkDiffs) {
+        lines.push(
+          `| ${sanitizeMarkdownTableCode(chunk.chunkName)} | ${chunk.status} | ${roundKb(chunk.baseRawKb).toFixed(2)} | ${roundKb(chunk.headRawKb).toFixed(2)} | ${formatSignedKbBare(chunk.deltaRawKb)} | ${formatSignedKbBare(chunk.deltaGzipKb)} | ${formatSignedKbBare(chunk.rawHeadroomKb)} | ${formatSignedKbBare(chunk.gzipHeadroomKb)} | ${chunk.overBudget ? 'OVER' : 'OK'} |`,
+        );
+      }
+      if (
+        diff.truncatedChunkDiffCount !== undefined &&
+        diff.truncatedChunkDiffCount !== null &&
+        diff.truncatedChunkDiffCount > 0
+      ) {
+        lines.push('');
+        lines.push(`_... (${diff.truncatedChunkDiffCount} additional chunk(s) omitted)_`);
+      }
+    }
+
+    if (diff.gates !== undefined && diff.gates !== null && diff.gates.length > 0) {
+      lines.push('');
+      lines.push('### Diff Gates');
+      lines.push('');
+      lines.push('| Gate | Status | Details |');
+      lines.push('| --- | --- | --- |');
+      for (const gate of diff.gates) {
+        lines.push(
+          `| ${sanitizeMarkdownTableCode(gate.id)} | ${gate.ok ? 'PASS' : 'FAIL'} | ${sanitizeMarkdownTableText(gate.message)} |`,
+        );
+      }
     }
   }
 
@@ -2585,9 +2951,62 @@ function extractReleaseNotesDiffSummary(
   let jsGzipBaseKb: number | null = null;
   let jsGzipHeadKb: number | null = null;
   let jsGzipDeltaKb: number | null = null;
+  let totalRawBaseKb: number | null = null;
+  let totalRawHeadKb: number | null = null;
+  let totalRawDeltaKb: number | null = null;
+  let totalGzipBaseKb: number | null = null;
+  let totalGzipHeadKb: number | null = null;
+  let totalGzipDeltaKb: number | null = null;
+  let cssRawBaseKb: number | null = null;
+  let cssRawHeadKb: number | null = null;
+  let cssRawDeltaKb: number | null = null;
+  let cssGzipBaseKb: number | null = null;
+  let cssGzipHeadKb: number | null = null;
+  let cssGzipDeltaKb: number | null = null;
+  let budgets: ReleaseNotesBudgetHeadroomSummary | null = null;
+
+  const extractBudgetMetric = (
+    container: Readonly<Record<string, unknown>>,
+    key: string,
+  ): ReleaseNotesBudgetMetric | null => {
+    if (!hasOwn(container, key) || !isPlainObject(container[key])) {
+      return null;
+    }
+    const raw = container[key];
+    const headDecimalKb = readFiniteNumber(raw, 'headDecimalKb');
+    const limitDecimalKb = readFiniteNumber(raw, 'limitDecimalKb');
+    const headroomDecimalKb = readFiniteNumber(raw, 'headroomDecimalKb');
+    const utilizationPct = readFiniteNumber(raw, 'utilizationPct');
+    const overBudget = hasOwn(raw, 'overBudget') && typeof raw['overBudget'] === 'boolean' ? raw['overBudget'] : null;
+    if (
+      headDecimalKb === null ||
+      limitDecimalKb === null ||
+      headroomDecimalKb === null ||
+      overBudget === null
+    ) {
+      return null;
+    }
+    return {
+      headDecimalKb,
+      limitDecimalKb,
+      headroomDecimalKb,
+      utilizationPct,
+      overBudget,
+    };
+  };
 
   if (hasOwn(diff, 'totalsDiff') && isPlainObject(diff['totalsDiff'])) {
     const td = diff['totalsDiff'];
+    if (hasOwn(td, 'rawBytes') && isPlainObject(td['rawBytes'])) {
+      totalRawBaseKb = readFiniteNumber(td['rawBytes'], 'baseDecimalKb');
+      totalRawHeadKb = readFiniteNumber(td['rawBytes'], 'headDecimalKb');
+      totalRawDeltaKb = readFiniteNumber(td['rawBytes'], 'deltaDecimalKb');
+    }
+    if (hasOwn(td, 'gzipBytes') && isPlainObject(td['gzipBytes'])) {
+      totalGzipBaseKb = readFiniteNumber(td['gzipBytes'], 'baseDecimalKb');
+      totalGzipHeadKb = readFiniteNumber(td['gzipBytes'], 'headDecimalKb');
+      totalGzipDeltaKb = readFiniteNumber(td['gzipBytes'], 'deltaDecimalKb');
+    }
     if (hasOwn(td, 'jsRawBytes') && isPlainObject(td['jsRawBytes'])) {
       const jr = td['jsRawBytes'];
       jsRawBaseKb = readFiniteNumber(jr, 'baseDecimalKb');
@@ -2600,6 +3019,26 @@ function extractReleaseNotesDiffSummary(
       jsGzipHeadKb = readFiniteNumber(jg, 'headDecimalKb');
       jsGzipDeltaKb = readFiniteNumber(jg, 'deltaDecimalKb');
     }
+    if (hasOwn(td, 'cssRawBytes') && isPlainObject(td['cssRawBytes'])) {
+      cssRawBaseKb = readFiniteNumber(td['cssRawBytes'], 'baseDecimalKb');
+      cssRawHeadKb = readFiniteNumber(td['cssRawBytes'], 'headDecimalKb');
+      cssRawDeltaKb = readFiniteNumber(td['cssRawBytes'], 'deltaDecimalKb');
+    }
+    if (hasOwn(td, 'cssGzipBytes') && isPlainObject(td['cssGzipBytes'])) {
+      cssGzipBaseKb = readFiniteNumber(td['cssGzipBytes'], 'baseDecimalKb');
+      cssGzipHeadKb = readFiniteNumber(td['cssGzipBytes'], 'headDecimalKb');
+      cssGzipDeltaKb = readFiniteNumber(td['cssGzipBytes'], 'deltaDecimalKb');
+    }
+    if (hasOwn(td, 'budgets') && isPlainObject(td['budgets'])) {
+      const bObj = td['budgets'];
+      const jsRaw = extractBudgetMetric(bObj, 'jsRaw');
+      const jsGzip = extractBudgetMetric(bObj, 'jsGzip');
+      const cssRaw = extractBudgetMetric(bObj, 'cssRaw');
+      const cssGzip = extractBudgetMetric(bObj, 'cssGzip');
+      if (jsRaw !== null && jsGzip !== null && cssRaw !== null && cssGzip !== null) {
+        budgets = { jsRaw, jsGzip, cssRaw, cssGzip };
+      }
+    }
   }
 
   let addedChunks: number | null = null;
@@ -2607,6 +3046,7 @@ function extractReleaseNotesDiffSummary(
   let regressedChunks: number | null = null;
   let improvedChunks: number | null = null;
   let unchangedChunks: number | null = null;
+  let overBudgetChunks: number | null = null;
 
   if (hasOwn(diff, 'summary') && isPlainObject(diff['summary'])) {
     const sum = diff['summary'];
@@ -2615,6 +3055,106 @@ function extractReleaseNotesDiffSummary(
     regressedChunks = readSafeNonNegInt(sum, 'regressedChunks');
     improvedChunks = readSafeNonNegInt(sum, 'improvedChunks');
     unchangedChunks = readSafeNonNegInt(sum, 'unchangedChunks');
+    overBudgetChunks = readSafeNonNegInt(sum, 'overBudgetChunks');
+  }
+
+  let chunkDiffs: readonly ReleaseNotesChunkDiffEntry[] | null = null;
+  let truncatedChunkDiffCount: number | null = null;
+  if (hasOwn(diff, 'chunkDiffs') && Array.isArray(diff['chunkDiffs'])) {
+    const extracted: ReleaseNotesChunkDiffEntry[] = [];
+    for (let i = 0; i < diff['chunkDiffs'].length; i += 1) {
+      if (!(i in diff['chunkDiffs'])) {
+        continue;
+      }
+      const rawEntry: unknown = diff['chunkDiffs'][i];
+      if (!isPlainObject(rawEntry)) {
+        continue;
+      }
+      const rawName = hasOwn(rawEntry, 'chunkName') ? rawEntry['chunkName'] : null;
+      const rawStatus = hasOwn(rawEntry, 'status') ? rawEntry['status'] : null;
+      const baseRawBytes = readFiniteNumber(rawEntry, 'baseRawBytes');
+      const headRawBytes = readFiniteNumber(rawEntry, 'headRawBytes');
+      const deltaRawKb = readFiniteNumber(rawEntry, 'deltaRawDecimalKb');
+      const deltaGzipKb = readFiniteNumber(rawEntry, 'deltaGzipDecimalKb');
+      const rawHeadroomKb = readFiniteNumber(rawEntry, 'rawHeadroomDecimalKb');
+      const gzipHeadroomKb = readFiniteNumber(rawEntry, 'gzipHeadroomDecimalKb');
+      const overBudget =
+        hasOwn(rawEntry, 'overBudget') && typeof rawEntry['overBudget'] === 'boolean'
+          ? rawEntry['overBudget']
+          : null;
+      if (
+        typeof rawName !== 'string' ||
+        rawName.trim().length === 0 ||
+        typeof rawStatus !== 'string' ||
+        !VALID_CHUNK_DIFF_STATUSES.has(rawStatus) ||
+        baseRawBytes === null ||
+        headRawBytes === null ||
+        deltaRawKb === null ||
+        deltaGzipKb === null ||
+        rawHeadroomKb === null ||
+        gzipHeadroomKb === null ||
+        overBudget === null
+      ) {
+        continue;
+      }
+      extracted.push({
+        chunkName: rawName,
+        status: rawStatus as ReleaseNotesChunkDiffStatus,
+        baseRawKb: roundKb(bytesToDecimalKb(baseRawBytes)),
+        headRawKb: roundKb(bytesToDecimalKb(headRawBytes)),
+        deltaRawKb,
+        deltaGzipKb,
+        rawHeadroomKb,
+        gzipHeadroomKb,
+        overBudget,
+      });
+    }
+    if (extracted.length > 0) {
+      extracted.sort((a, b) => compareAscii(a.chunkName, b.chunkName));
+      if (extracted.length > MAX_RELEASE_NOTES_CHUNK_DIFFS) {
+        truncatedChunkDiffCount = extracted.length - MAX_RELEASE_NOTES_CHUNK_DIFFS;
+        chunkDiffs = extracted.slice(0, MAX_RELEASE_NOTES_CHUNK_DIFFS);
+      } else {
+        truncatedChunkDiffCount = 0;
+        chunkDiffs = extracted;
+      }
+    }
+  }
+
+  let gates: readonly ReleaseNotesGateCheck[] | null = null;
+  if (
+    hasOwn(diff, 'gates') &&
+    isPlainObject(diff['gates']) &&
+    hasOwn(diff['gates'], 'checks') &&
+    Array.isArray(diff['gates']['checks'])
+  ) {
+    const rawChecks = diff['gates']['checks'];
+    const extractedGates: ReleaseNotesGateCheck[] = [];
+    for (let i = 0; i < rawChecks.length && extractedGates.length < MAX_RELEASE_NOTES_GATES; i += 1) {
+      if (!(i in rawChecks)) {
+        continue;
+      }
+      const rawCheck: unknown = rawChecks[i];
+      if (!isPlainObject(rawCheck)) {
+        continue;
+      }
+      const id = hasOwn(rawCheck, 'id') ? rawCheck['id'] : null;
+      const ok = hasOwn(rawCheck, 'ok') ? rawCheck['ok'] : null;
+      const message = hasOwn(rawCheck, 'message') ? rawCheck['message'] : null;
+      if (
+        typeof id !== 'string' ||
+        id.trim().length === 0 ||
+        typeof ok !== 'boolean' ||
+        typeof message !== 'string' ||
+        message.trim().length === 0
+      ) {
+        continue;
+      }
+      extractedGates.push({ id, ok, message });
+    }
+    if (extractedGates.length > 0) {
+      gates = extractedGates;
+    }
   }
 
   return {
@@ -2633,6 +3173,23 @@ function extractReleaseNotesDiffSummary(
     regressedChunks,
     improvedChunks,
     unchangedChunks,
+    ...(overBudgetChunks !== null ? { overBudgetChunks } : {}),
+    ...(totalRawBaseKb !== null ? { totalRawBaseKb } : {}),
+    ...(totalRawHeadKb !== null ? { totalRawHeadKb } : {}),
+    ...(totalRawDeltaKb !== null ? { totalRawDeltaKb } : {}),
+    ...(totalGzipBaseKb !== null ? { totalGzipBaseKb } : {}),
+    ...(totalGzipHeadKb !== null ? { totalGzipHeadKb } : {}),
+    ...(totalGzipDeltaKb !== null ? { totalGzipDeltaKb } : {}),
+    ...(cssRawBaseKb !== null ? { cssRawBaseKb } : {}),
+    ...(cssRawHeadKb !== null ? { cssRawHeadKb } : {}),
+    ...(cssRawDeltaKb !== null ? { cssRawDeltaKb } : {}),
+    ...(cssGzipBaseKb !== null ? { cssGzipBaseKb } : {}),
+    ...(cssGzipHeadKb !== null ? { cssGzipHeadKb } : {}),
+    ...(cssGzipDeltaKb !== null ? { cssGzipDeltaKb } : {}),
+    ...(budgets !== null ? { budgets } : {}),
+    ...(chunkDiffs !== null ? { chunkDiffs } : {}),
+    ...(truncatedChunkDiffCount !== null ? { truncatedChunkDiffCount } : {}),
+    ...(gates !== null ? { gates } : {}),
   };
 }
 

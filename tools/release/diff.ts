@@ -230,12 +230,21 @@ export interface DiffManifestOptions {
   };
 }
 
+export type DiffOutputFormat = 'human' | 'json' | 'markdown';
+
+export interface FormatDiffMarkdownOptions {
+  readonly includeInputPaths?: boolean;
+  readonly includeUnchangedChunks?: boolean;
+  readonly includeNonJs?: boolean;
+}
+
 export interface DiffCliOptions {
   readonly basePath: string | null;
   readonly headPath: string;
   readonly failOnBudget: boolean;
   readonly maxJsRawDeltaKb: number | null;
   readonly maxJsGzipDeltaKb: number | null;
+  readonly format: DiffOutputFormat;
   readonly json: boolean;
   readonly help: boolean;
 }
@@ -2075,17 +2084,87 @@ function resolveSafeDiffRepoRoot(rawRepoRoot: unknown): string {
   return resolved;
 }
 
+function parseDiffFormatArg(raw: string): DiffOutputFormat {
+  if (raw === 'human' || raw === 'json' || raw === 'markdown') {
+    return raw;
+  }
+  throw new Error(
+    `Invalid --format "${formatUntrustedValue(raw)}" (expected "human", "json", or "markdown").`,
+  );
+}
+
+const VALUE_TAKING_DIFF_FLAGS: ReadonlySet<string> = new Set([
+  '--base',
+  '--head',
+  '--max-js-raw-delta-kb',
+  '--max-js-gzip-delta-kb',
+]);
+
+export function wantsJsonOutputFromRawArgs(rawArgs: readonly string[]): boolean {
+  if (!Array.isArray(rawArgs)) {
+    return false;
+  }
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    if (!(i in rawArgs)) {
+      continue;
+    }
+    const arg: unknown = rawArgs[i];
+    if (typeof arg !== 'string') {
+      continue;
+    }
+    if (arg === '--json' || arg === '--format=json') {
+      return true;
+    }
+    if (arg === '--format') {
+      const next: unknown = i + 1 < rawArgs.length && i + 1 in rawArgs ? rawArgs[i + 1] : undefined;
+      if (next === 'json') {
+        return true;
+      }
+      if (typeof next === 'string') {
+        i += 1;
+      }
+      continue;
+    }
+    if (VALUE_TAKING_DIFF_FLAGS.has(arg)) {
+      i += 1;
+    }
+  }
+  return false;
+}
+
 export function parseDiffCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): DiffCliOptions {
+  const rawArgv: unknown = argv;
+  if (!Array.isArray(rawArgv)) {
+    throw new Error(
+      `Invalid CLI arguments "${formatUntrustedValue(rawArgv)}" (expected array of strings).`,
+    );
+  }
+  const validatedArgv: string[] = [];
+  for (let i = 0; i < rawArgv.length; i += 1) {
+    if (!(i in rawArgv)) {
+      throw new Error(
+        `Invalid CLI argument at index ${i} (sparse array hole is forbidden; expected string).`,
+      );
+    }
+    const item: unknown = rawArgv[i];
+    if (typeof item !== 'string') {
+      throw new Error(
+        `Invalid CLI argument at index ${i} "${formatUntrustedValue(item)}" (expected string).`,
+      );
+    }
+    validatedArgv.push(item);
+  }
   const resolvedRepoRoot = resolveSafeDiffRepoRoot(repoRoot);
   let basePath: string | null = null;
   let headPath: string | null = null;
   let failOnBudget = false;
   let maxJsRawDeltaKb: number | null = null;
   let maxJsGzipDeltaKb: number | null = null;
-  let json = false;
+  let sawJson = false;
+  let parsedFormat: DiffOutputFormat | null = null;
   let help = false;
   const positionals: string[] = [];
 
@@ -2093,7 +2172,7 @@ export function parseDiffCliArgs(
     flag: string,
     idx: number,
   ): { readonly resolved: string; readonly nextIdx: number } => {
-    const next = argv[idx + 1];
+    const next = validatedArgv[idx + 1];
     if (
       next === undefined ||
       next.trim().length === 0 ||
@@ -2111,15 +2190,27 @@ export function parseDiffCliArgs(
     };
   };
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
+  for (let i = 0; i < validatedArgv.length; i += 1) {
+    const arg = validatedArgv[i]!;
     if (arg === '-h' || arg === '--help') {
       help = true;
     } else if (arg === '--json') {
-      json = true;
+      sawJson = true;
+    } else if (arg === '--format') {
+      if (parsedFormat !== null) {
+        throw new Error('Duplicate --format option.');
+      }
+      const next = validatedArgv[i + 1];
+      if (next === undefined) {
+        throw new Error('Option --format requires a value ("human", "json", or "markdown").');
+      }
+      parsedFormat = parseDiffFormatArg(next);
+      i += 1;
+    } else if (arg.startsWith('--format=')) {
+      if (parsedFormat !== null) {
+        throw new Error('Duplicate --format option.');
+      }
+      parsedFormat = parseDiffFormatArg(arg.slice('--format='.length));
     } else if (arg === '--fail-on-budget') {
       failOnBudget = true;
     } else if (arg === '--base') {
@@ -2150,7 +2241,7 @@ export function parseDiffCliArgs(
       if (maxJsRawDeltaKb !== null) {
         throw new Error('Duplicate --max-js-raw-delta-kb option.');
       }
-      const next = argv[i + 1];
+      const next = validatedArgv[i + 1];
       if (next === undefined) {
         throw new Error('Option --max-js-raw-delta-kb requires a finite number >= 0.');
       }
@@ -2168,7 +2259,7 @@ export function parseDiffCliArgs(
       if (maxJsGzipDeltaKb !== null) {
         throw new Error('Duplicate --max-js-gzip-delta-kb option.');
       }
-      const next = argv[i + 1];
+      const next = validatedArgv[i + 1];
       if (next === undefined) {
         throw new Error('Option --max-js-gzip-delta-kb requires a finite number >= 0.');
       }
@@ -2191,6 +2282,11 @@ export function parseDiffCliArgs(
       positionals.push(arg);
     }
   }
+
+  if (sawJson && parsedFormat !== null) {
+    throw new Error('Options --json and --format are mutually exclusive.');
+  }
+  const effectiveFormat: DiffOutputFormat = parsedFormat ?? (sawJson ? 'json' : 'human');
 
   if (positionals.length > 2) {
     throw new Error(`Unexpected positional argument: ${positionals[2] ?? ''}`);
@@ -2222,7 +2318,8 @@ export function parseDiffCliArgs(
     failOnBudget,
     maxJsRawDeltaKb,
     maxJsGzipDeltaKb,
-    json,
+    format: effectiveFormat,
+    json: effectiveFormat === 'json',
     help,
   };
 }
@@ -2381,7 +2478,8 @@ export function formatDiffUsage(): string {
     '  --fail-on-budget                 Exit 1 if head build violates any release size budget',
     '  --max-js-raw-delta-kb <kB>       Exit 1 if total JS raw delta exceeds <kB> (finite >= 0)',
     '  --max-js-gzip-delta-kb <kB>      Exit 1 if total JS gzip9 delta exceeds <kB> (finite >= 0)',
-    '  --json                           Emit machine-readable ReleaseDiffReport JSON to stdout',
+    '  --format <human|json|markdown>   Output format (default: human; mutually exclusive with --json)',
+    '  --json                           Emit machine-readable ReleaseDiffReport JSON to stdout (alias for --format json)',
     '  -h, --help                       Show this help message',
   ].join('\n');
 }
@@ -2529,6 +2627,395 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
   return lines.join('\n');
 }
 
+const MD_CONTROL_AND_BIDI_RE =
+  /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+
+function stripMdControls(raw: unknown): string {
+  const str = typeof raw === 'string' ? raw : formatUntrustedValue(raw);
+  return str.replace(MD_CONTROL_AND_BIDI_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function sanitizeMdPlainText(raw: unknown): string {
+  return stripMdControls(raw)
+    .replace(/\\/g, '\\\\')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\|/g, '\\|')
+    .replace(/`/g, '\\`')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]');
+}
+
+function sanitizeMdCodeSpan(raw: unknown): string {
+  const cleaned = stripMdControls(raw)
+    .replace(/`/g, "'")
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  if (cleaned.length === 0) {
+    return 'n/a';
+  }
+  return `\`${cleaned}\``;
+}
+
+function sanitizeMdTableCodeCell(raw: unknown): string {
+  const cleaned = stripMdControls(raw)
+    .replace(/`/g, "'")
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\\+\|?|\|/g, (match) =>
+      match.endsWith('|') ? `${match.slice(0, -1)}${match.slice(0, -1)}\\|` : match,
+    );
+  if (cleaned.length === 0) {
+    return 'n/a';
+  }
+  return `\`${cleaned}\``;
+}
+
+function sanitizeMdTableCell(raw: unknown): string {
+  const escaped = sanitizeMdPlainText(raw);
+  return escaped.length === 0 ? '-' : escaped;
+}
+
+function formatMdBytesAsKb(bytes: unknown): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes)) {
+    return 'n/a';
+  }
+  return formatMdKb(toDecimalKb(bytes));
+}
+
+function formatMdKb(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'n/a';
+  }
+  return normalizeZero(Math.round(value * 100) / 100).toFixed(2);
+}
+
+function formatMdSignedKb(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'n/a';
+  }
+  const rounded = normalizeZero(Math.round(value * 100) / 100);
+  return rounded > 0 ? `+${rounded.toFixed(2)}` : rounded.toFixed(2);
+}
+
+function formatMdSignedPct(value: unknown): string {
+  if (value === null || typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'n/a';
+  }
+  const rounded = normalizeZero(Math.round(value * 100) / 100);
+  return rounded > 0 ? `+${rounded.toFixed(2)}%` : `${rounded.toFixed(2)}%`;
+}
+
+function formatMdUtilPct(value: unknown): string {
+  if (value === null || typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'n/a';
+  }
+  return `${normalizeZero(Math.round(value * 100) / 100).toFixed(2)}%`;
+}
+
+function formatMdCount(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'n/a';
+  }
+  return String(normalizeZero(value));
+}
+
+function formatMdSignedCount(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'n/a';
+  }
+  const norm = normalizeZero(value);
+  return norm > 0 ? `+${norm}` : String(norm);
+}
+
+function formatMdInputKind(kind: unknown): string {
+  if (
+    kind === 'manifest-file' ||
+    kind === 'dist-dir' ||
+    kind === 'tar-gz' ||
+    kind === 'bundle-dir'
+  ) {
+    return kind;
+  }
+  return 'manifest';
+}
+
+function assertDensePlainArray(value: unknown, label: string): readonly Record<string, unknown>[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`Invalid ${label} "${formatUntrustedValue(value)}" (expected array).`);
+  }
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (!(i in value)) {
+      throw new Error(`Invalid ${label}[${i}] (sparse array hole is forbidden).`);
+    }
+    const item: unknown = value[i];
+    if (!isPlainObject(item)) {
+      throw new Error(
+        `Invalid ${label}[${i}] "${formatUntrustedValue(item)}" (expected plain object).`,
+      );
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+export function formatDiffMarkdownReport(
+  report: ReleaseDiffReport,
+  options?: FormatDiffMarkdownOptions,
+): string {
+  const rawReport: unknown = report;
+  if (!isPlainObject(rawReport)) {
+    throw new Error(
+      `Invalid release diff report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
+    );
+  }
+  if (typeof rawReport['ok'] !== 'boolean') {
+    throw new Error(
+      `Invalid release diff report.ok "${formatUntrustedValue(rawReport['ok'])}" (expected boolean).`,
+    );
+  }
+  for (const requiredObjKey of ['base', 'head', 'summary', 'totalsDiff', 'headBudgets', 'gates'] as const) {
+    if (!isPlainObject(rawReport[requiredObjKey])) {
+      throw new Error(
+        `Invalid release diff report.${requiredObjKey} "${formatUntrustedValue(rawReport[requiredObjKey])}" (expected plain object).`,
+      );
+    }
+  }
+  const totalsDiffRaw = rawReport['totalsDiff'] as Readonly<Record<string, unknown>>;
+  for (const tdKey of [
+    'fileCount',
+    'rawBytes',
+    'gzipBytes',
+    'jsRawBytes',
+    'jsGzipBytes',
+    'cssRawBytes',
+    'cssGzipBytes',
+    'htmlRawBytes',
+    'htmlGzipBytes',
+    'budgets',
+  ] as const) {
+    if (!isPlainObject(totalsDiffRaw[tdKey])) {
+      throw new Error(
+        `Invalid release diff report.totalsDiff.${tdKey} "${formatUntrustedValue(totalsDiffRaw[tdKey])}" (expected plain object).`,
+      );
+    }
+  }
+  const budgetsRaw = totalsDiffRaw['budgets'] as Readonly<Record<string, unknown>>;
+  for (const bKey of ['jsRaw', 'jsGzip', 'cssRaw', 'cssGzip'] as const) {
+    if (!isPlainObject(budgetsRaw[bKey])) {
+      throw new Error(
+        `Invalid release diff report.totalsDiff.budgets.${bKey} "${formatUntrustedValue(budgetsRaw[bKey])}" (expected plain object).`,
+      );
+    }
+  }
+  assertDensePlainArray(rawReport['chunkDiffs'], 'report.chunkDiffs');
+  assertDensePlainArray(rawReport['nonJsFileDiffs'], 'report.nonJsFileDiffs');
+  const headBudgetsRaw = rawReport['headBudgets'] as Readonly<Record<string, unknown>>;
+  assertDensePlainArray(headBudgetsRaw['violations'], 'report.headBudgets.violations');
+  const gatesRaw = rawReport['gates'] as Readonly<Record<string, unknown>>;
+  assertDensePlainArray(gatesRaw['checks'], 'report.gates.checks');
+
+  let includeInputPaths = false;
+  let includeUnchangedChunks = true;
+  let includeNonJs = true;
+  if (options !== undefined) {
+    const rawOptions: unknown = options;
+    if (!isPlainObject(rawOptions)) {
+      throw new Error(
+        `Invalid formatDiffMarkdownReport options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+      );
+    }
+    if (rawOptions['includeInputPaths'] !== undefined) {
+      if (typeof rawOptions['includeInputPaths'] !== 'boolean') {
+        throw new Error(
+          `Invalid includeInputPaths "${formatUntrustedValue(rawOptions['includeInputPaths'])}" (expected boolean).`,
+        );
+      }
+      includeInputPaths = rawOptions['includeInputPaths'];
+    }
+    if (rawOptions['includeUnchangedChunks'] !== undefined) {
+      if (typeof rawOptions['includeUnchangedChunks'] !== 'boolean') {
+        throw new Error(
+          `Invalid includeUnchangedChunks "${formatUntrustedValue(rawOptions['includeUnchangedChunks'])}" (expected boolean).`,
+        );
+      }
+      includeUnchangedChunks = rawOptions['includeUnchangedChunks'];
+    }
+    if (rawOptions['includeNonJs'] !== undefined) {
+      if (typeof rawOptions['includeNonJs'] !== 'boolean') {
+        throw new Error(
+          `Invalid includeNonJs "${formatUntrustedValue(rawOptions['includeNonJs'])}" (expected boolean).`,
+        );
+      }
+      includeNonJs = rawOptions['includeNonJs'];
+    }
+  }
+
+  const lines: string[] = [];
+  const overallStatus = report.ok ? 'PASS' : 'FAIL';
+  lines.push(`# Nightcodex Release Size & Budget Diff — ${overallStatus}`);
+  lines.push('');
+
+  const formatMetaLine = (label: string, meta: ManifestMetadataSummary): string => {
+    const cleanPkgName = stripMdControls(meta.packageName);
+    const cleanPkgVer = stripMdControls(meta.packageVersion);
+    const pkgTag =
+      cleanPkgName.length === 0 && cleanPkgVer.length === 0
+        ? 'n/a'
+        : sanitizeMdCodeSpan(`${cleanPkgName}@${cleanPkgVer}`);
+    const kindTag = sanitizeMdCodeSpan(formatMdInputKind(meta.inputKind));
+    const cleanSha = stripMdControls(meta.aggregateSha256).slice(0, 16);
+    const shaShort = cleanSha.length > 0 ? sanitizeMdCodeSpan(cleanSha) : 'n/a';
+    const cleanInputPath =
+      includeInputPaths && typeof meta.inputPath === 'string' ? stripMdControls(meta.inputPath) : '';
+    const pathPart = cleanInputPath.length > 0 ? `, ${sanitizeMdCodeSpan(cleanInputPath)}` : '';
+    return `- **${label}**: ${pkgTag} (${kindTag}${pathPart}) [${shaShort}]`;
+  };
+
+  lines.push(`- **Status**: \`${overallStatus}\``);
+  lines.push(formatMetaLine('Base', report.base));
+  lines.push(formatMetaLine('Head', report.head));
+
+  const { totalsDiff } = report;
+  lines.push('');
+  lines.push('## Totals & Budget Headroom');
+  lines.push('');
+  lines.push('| Metric | Base | Head | Delta | Delta % | Budget | Headroom | Util | Status |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+  lines.push(
+    `| Files | ${formatMdCount(totalsDiff.fileCount.base)} | ${formatMdCount(totalsDiff.fileCount.head)} | ${formatMdSignedCount(totalsDiff.fileCount.delta)} | ${formatMdSignedPct(totalsDiff.fileCount.deltaPct)} | - | - | - | - |`,
+  );
+
+  const pushByteMetricRow = (
+    metricLabel: string,
+    metric: ByteMetricDiff,
+    budget: TotalBudgetHeadroom | null,
+  ): void => {
+    const baseStr = `${formatMdKb(metric.baseDecimalKb)} kB`;
+    const headStr = `${formatMdKb(metric.headDecimalKb)} kB`;
+    const deltaStr = `${formatMdSignedKb(metric.deltaDecimalKb)} kB`;
+    const deltaPctStr = formatMdSignedPct(metric.deltaPct);
+    if (budget === null) {
+      lines.push(`| ${metricLabel} | ${baseStr} | ${headStr} | ${deltaStr} | ${deltaPctStr} | - | - | - | - |`);
+      return;
+    }
+    const budgetStr = `${formatMdKb(budget.limitDecimalKb)} kB`;
+    const headroomStr = `${formatMdSignedKb(budget.headroomDecimalKb)} kB`;
+    const utilStr = formatMdUtilPct(budget.utilizationPct);
+    const statusStr = budget.overBudget ? 'OVER' : 'OK';
+    lines.push(
+      `| ${metricLabel} | ${baseStr} | ${headStr} | ${deltaStr} | ${deltaPctStr} | ${budgetStr} | ${headroomStr} | ${utilStr} | ${statusStr} |`,
+    );
+  };
+
+  pushByteMetricRow('Total Raw', totalsDiff.rawBytes, null);
+  pushByteMetricRow('Total Gzip9', totalsDiff.gzipBytes, null);
+  pushByteMetricRow('JS Raw', totalsDiff.jsRawBytes, totalsDiff.budgets.jsRaw);
+  pushByteMetricRow('JS Gzip9', totalsDiff.jsGzipBytes, totalsDiff.budgets.jsGzip);
+  pushByteMetricRow('CSS Raw', totalsDiff.cssRawBytes, totalsDiff.budgets.cssRaw);
+  pushByteMetricRow('CSS Gzip9', totalsDiff.cssGzipBytes, totalsDiff.budgets.cssGzip);
+  pushByteMetricRow('HTML Raw', totalsDiff.htmlRawBytes, null);
+  pushByteMetricRow('HTML Gzip9', totalsDiff.htmlGzipBytes, null);
+
+  lines.push('');
+  lines.push('## JS Chunks');
+  lines.push('');
+  const visibleChunks = includeUnchangedChunks
+    ? report.chunkDiffs
+    : report.chunkDiffs.filter((chunk) => chunk.status !== 'unchanged');
+  const omittedUnchangedCount = report.chunkDiffs.length - visibleChunks.length;
+
+  if (visibleChunks.length > 0) {
+    lines.push(
+      '| Chunk | Status | Base Raw (kB) | Head Raw (kB) | Delta Raw (kB) | Delta Gzip9 (kB) | Raw Headroom (kB) | Gzip9 Headroom (kB) | Budget |',
+    );
+    lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+    for (const chunk of visibleChunks) {
+      const baseRawStr = formatMdBytesAsKb(chunk.baseRawBytes);
+      const headRawStr = formatMdBytesAsKb(chunk.headRawBytes);
+      const deltaRawStr = `${formatMdSignedKb(chunk.deltaRawDecimalKb)} (${formatMdSignedPct(chunk.deltaRawPct)})`;
+      const deltaGzipStr = `${formatMdSignedKb(chunk.deltaGzipDecimalKb)} (${formatMdSignedPct(chunk.deltaGzipPct)})`;
+      const rawHeadroomStr = formatMdSignedKb(chunk.rawHeadroomDecimalKb);
+      const gzipHeadroomStr = formatMdSignedKb(chunk.gzipHeadroomDecimalKb);
+      lines.push(
+        `| ${sanitizeMdTableCodeCell(chunk.chunkName)} | ${sanitizeMdTableCell(chunk.status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} | ${rawHeadroomStr} | ${gzipHeadroomStr} | ${chunk.overBudget ? 'OVER' : 'OK'} |`,
+      );
+    }
+  } else {
+    lines.push('_No changed JS chunks._');
+  }
+
+  if (omittedUnchangedCount > 0) {
+    lines.push('');
+    lines.push(`_${omittedUnchangedCount} unchanged chunk(s) omitted._`);
+  }
+
+  lines.push('');
+  lines.push(
+    `- **Chunk Summary**: added=\`${formatMdCount(report.summary.addedChunks)}\`, removed=\`${formatMdCount(report.summary.removedChunks)}\`, regressed=\`${formatMdCount(report.summary.regressedChunks)}\`, improved=\`${formatMdCount(report.summary.improvedChunks)}\`, unchanged=\`${formatMdCount(report.summary.unchangedChunks)}\`, overBudget=\`${formatMdCount(report.summary.overBudgetChunks)}\``,
+  );
+
+  if (includeNonJs && report.nonJsFileDiffs.length > 0) {
+    lines.push('');
+    lines.push('## Non-JS Artifacts');
+    lines.push('');
+    lines.push(
+      '| Path | Kind | Status | Base Raw (kB) | Head Raw (kB) | Delta Raw (kB) | Delta Gzip9 (kB) |',
+    );
+    lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
+    for (const file of report.nonJsFileDiffs) {
+      const baseRawStr = formatMdBytesAsKb(file.baseRawBytes);
+      const headRawStr = formatMdBytesAsKb(file.headRawBytes);
+      const deltaRawStr = `${formatMdSignedKb(file.deltaRawDecimalKb)} (${formatMdSignedPct(file.deltaRawPct)})`;
+      const deltaGzipStr = `${formatMdSignedKb(file.deltaGzipDecimalKb)} (${formatMdSignedPct(file.deltaGzipPct)})`;
+      lines.push(
+        `| ${sanitizeMdTableCodeCell(file.path)} | ${sanitizeMdTableCell(file.kind)} | ${sanitizeMdTableCell(file.status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} |`,
+      );
+    }
+  }
+
+  lines.push('');
+  lines.push('## Head Budgets & Gates');
+  lines.push('');
+  if (report.headBudgets.ok) {
+    lines.push(
+      `- **Head Budgets**: \`PASS\` (${formatMdCount(report.headBudgets.evaluatedChunkCount)} JS chunks + JS/CSS totals within ceilings)`,
+    );
+  } else {
+    lines.push(
+      `- **Head Budgets**: \`FAIL\` (${report.headBudgets.violations.length} violation(s))`,
+    );
+    for (const violation of report.headBudgets.violations) {
+      lines.push(`  - ${sanitizeMdPlainText(violation.message)}`);
+    }
+  }
+
+  if (report.gates.checks.length > 0) {
+    lines.push(`- **Gates**: \`${report.gates.ok ? 'PASS' : 'FAIL'}\``);
+    lines.push('');
+    lines.push('| Gate | Status | Actual | Limit | Message |');
+    lines.push('| --- | --- | ---: | ---: | --- |');
+    for (const check of report.gates.checks) {
+      const unitSuffix = check.unit === 'kB' ? ' kB' : '';
+      const actualStr =
+        check.unit === 'kB'
+          ? `${formatMdSignedKb(check.actual)}${unitSuffix}`
+          : formatMdCount(check.actual);
+      const limitStr =
+        check.unit === 'kB'
+          ? `${formatMdKb(check.limit)}${unitSuffix}`
+          : formatMdCount(check.limit);
+      lines.push(
+        `| ${sanitizeMdTableCodeCell(check.id)} | ${check.ok ? 'PASS' : 'FAIL'} | ${actualStr} | ${limitStr} | ${sanitizeMdTableCell(check.message)} |`,
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
 function isMainModule(): boolean {
   const entryArg = process.argv[1];
   if (entryArg === undefined) {
@@ -2539,7 +3026,7 @@ function isMainModule(): boolean {
 
 function runCli(): void {
   const rawArgs = process.argv.slice(2);
-  const wantsJson = rawArgs.includes('--json');
+  const wantsJson = wantsJsonOutputFromRawArgs(rawArgs);
   try {
     const options = parseDiffCliArgs(rawArgs, REPO_ROOT);
     if (options.help) {
@@ -2548,8 +3035,10 @@ function runCli(): void {
     }
 
     const report = runReleaseDiff(options, REPO_ROOT);
-    if (options.json) {
+    if (options.format === 'json') {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else if (options.format === 'markdown') {
+      process.stdout.write(`${formatDiffMarkdownReport(report)}\n`);
     } else {
       process.stdout.write(`${formatDiffHumanReport(report)}\n`);
     }

@@ -24,12 +24,14 @@ import {
   computeDeltaPct,
   diffReleaseManifests,
   formatDiffHumanReport,
+  formatDiffMarkdownReport,
   formatDiffUsage,
   loadManifestFromReleaseInput,
   parseDiffCliArgs,
   runReleaseDiff,
   toDecimalKb,
   validateBuildManifest,
+  wantsJsonOutputFromRawArgs,
 } from '../tools/release/diff';
 import type { ReleaseDiffReport } from '../tools/release/diff';
 import {
@@ -1319,6 +1321,7 @@ describe('parseDiffCliArgs, formatting & CLI subprocess behavior', () => {
       failOnBudget: false,
       maxJsRawDeltaKb: null,
       maxJsGzipDeltaKb: null,
+      format: 'human',
       json: false,
       help: true,
     });
@@ -1358,6 +1361,7 @@ describe('parseDiffCliArgs, formatting & CLI subprocess behavior', () => {
       failOnBudget: true,
       maxJsRawDeltaKb: 12.5,
       maxJsGzipDeltaKb: 0,
+      format: 'json',
       json: true,
       help: false,
     });
@@ -3159,6 +3163,343 @@ describe('Commit 18 — direct handoff bundle directory support (bundle-dir)', (
       } finally {
         growSpy.mockRestore();
       }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawArgs', () => {
+  it('parses --format human|json|markdown, rejects invalid/duplicate/conflicting --json combinations, guards hostile argv, and detects JSON intent accurately', () => {
+    const fakeRepo = path.join(os.tmpdir(), 'nightcodex-diff-c19-cli');
+
+    const mdSpace = parseDiffCliArgs(['base.json', '--format', 'markdown'], fakeRepo);
+    expect(mdSpace.format).toBe('markdown');
+    expect(mdSpace.json).toBe(false);
+
+    const mdEq = parseDiffCliArgs(['base.json', '--format=markdown'], fakeRepo);
+    expect(mdEq.format).toBe('markdown');
+    expect(mdEq.json).toBe(false);
+
+    const jsonFmt = parseDiffCliArgs(['base.json', '--format', 'json'], fakeRepo);
+    expect(jsonFmt.format).toBe('json');
+    expect(jsonFmt.json).toBe(true);
+
+    const humanFmt = parseDiffCliArgs(['base.json', '--format=human'], fakeRepo);
+    expect(humanFmt.format).toBe('human');
+    expect(humanFmt.json).toBe(false);
+
+    expect(formatDiffUsage()).toContain('--format');
+    expect(formatDiffUsage()).toContain('markdown');
+
+    // Mutual exclusion & validation errors
+    expect(() => parseDiffCliArgs(['base.json', '--json', '--format', 'json'], fakeRepo)).toThrow(
+      /mutually exclusive/i,
+    );
+    expect(() => parseDiffCliArgs(['base.json', '--format=markdown', '--json'], fakeRepo)).toThrow(
+      /mutually exclusive/i,
+    );
+    expect(() =>
+      parseDiffCliArgs(['base.json', '--format', 'human', '--format=markdown'], fakeRepo),
+    ).toThrow(/Duplicate --format/i);
+    for (const badArgs of [
+      ['base.json', '--format'],
+      ['base.json', '--format', ''],
+      ['base.json', '--format', 'JSON'],
+      ['base.json', '--format=md'],
+      ['base.json', '--format=--json'],
+      ['base.json', '--format=markdown\n'],
+    ]) {
+      expect(() => parseDiffCliArgs(badArgs, fakeRepo)).toThrow(/Invalid --format|Option --format/i);
+    }
+
+    // Hostile argv must throw Error (never TypeError)
+    const sparseArgv: unknown[] = [];
+    sparseArgv[1] = '--help';
+    for (const badArgv of [null, '--help', [null], [{ toString: null }], sparseArgv]) {
+      expect(() => {
+        try {
+          parseDiffCliArgs(badArgv as unknown as readonly string[], fakeRepo);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid CLI argument/i);
+    }
+
+    // wantsJsonOutputFromRawArgs must skip values of value-taking flags
+    expect(wantsJsonOutputFromRawArgs(['--json'])).toBe(true);
+    expect(wantsJsonOutputFromRawArgs(['--format', 'json', '--unknown'])).toBe(true);
+    expect(wantsJsonOutputFromRawArgs(['--format=json', '--unknown'])).toBe(true);
+    expect(wantsJsonOutputFromRawArgs(['--format', 'markdown', '--unknown'])).toBe(false);
+    expect(wantsJsonOutputFromRawArgs(['--base', '--json', '--unknown'])).toBe(false);
+    expect(wantsJsonOutputFromRawArgs(['--head', '--format=json', '--unknown'])).toBe(false);
+    expect(wantsJsonOutputFromRawArgs(null as unknown as readonly string[])).toBe(false);
+  });
+
+  it('formats deterministic LF-only GFM reports with inputKind parity, option toggles, safe numeric edge cases, GFM/HTML/BiDi escaping, and hostile input guards', () => {
+    const baseManifest = makeManifest({
+      packageVersion: '0.1.0',
+      chunkSizes: {
+        'sim-core': { rawBytes: 200_000, gzipBytes: 60_000 },
+        'ui-hud': { rawBytes: 80_000, gzipBytes: 25_000 },
+      },
+    });
+    const headManifest = makeManifest({
+      packageVersion: '0.2.0',
+      chunkSizes: {
+        'sim-core': { rawBytes: 205_000, gzipBytes: 61_500 },
+        'ui-hud': { rawBytes: 78_000, gzipBytes: 24_200 },
+      },
+    });
+
+    const report = diffReleaseManifests(baseManifest, headManifest, {
+      thresholds: { failOnBudget: true, maxJsRawDeltaKb: 10, maxJsGzipDeltaKb: 5 },
+      baseMeta: { inputPath: '/secret/base/handoff-v0.1.0', inputKind: 'bundle-dir' },
+      headMeta: { inputPath: '/secret/head/dist', inputKind: 'dist-dir' },
+    });
+
+    const mdDefault = formatDiffMarkdownReport(report);
+    expect(mdDefault).not.toContain('\r');
+    expect(mdDefault).toContain('# Nightcodex Release Size & Budget Diff — PASS');
+    expect(mdDefault).toContain('`bundle-dir`');
+    expect(mdDefault).toContain('`dist-dir`');
+    expect(mdDefault).not.toContain('/secret/base/handoff-v0.1.0');
+    expect(mdDefault).not.toContain('/secret/head/dist');
+    expect(mdDefault).toContain('## Totals & Budget Headroom');
+    expect(mdDefault).toContain('## JS Chunks');
+    expect(mdDefault).toContain('## Non-JS Artifacts');
+    expect(mdDefault).toContain('## Head Budgets & Gates');
+    expect(mdDefault).toContain('`sim-core`');
+    expect(mdDefault).toContain('`ui-hud`');
+    expect(mdDefault).toContain('`vendor-phaser`');
+    expect(mdDefault).toContain('`max-js-raw-delta-kb`');
+
+    const mdWithPathsAndFiltered = formatDiffMarkdownReport(report, {
+      includeInputPaths: true,
+      includeUnchangedChunks: false,
+      includeNonJs: false,
+    });
+    expect(mdWithPathsAndFiltered).toContain('/secret/base/handoff-v0.1.0');
+    expect(mdWithPathsAndFiltered).toContain('/secret/head/dist');
+    expect(mdWithPathsAndFiltered).not.toContain('`vendor-phaser`');
+    expect(mdWithPathsAndFiltered).toMatch(/unchanged chunk\(s\) omitted/i);
+    expect(mdWithPathsAndFiltered).not.toContain('## Non-JS Artifacts');
+
+    // Adversarial injection, BiDi, CRLF, -0, NaN, Infinity
+    const hostileReport: ReleaseDiffReport = {
+      ...report,
+      ok: false,
+      base: {
+        ...report.base,
+        inputKind: null,
+        inputPath: null,
+        packageName: 'evil|pkg`name<script>\u202e\r\n[x](https://evil.test)',
+      },
+      chunkDiffs: [
+        {
+          ...report.chunkDiffs[0]!,
+          chunkName: 'bad|chunk`name<img onerror=1>\u2066\r\n',
+          deltaRawDecimalKb: -0.004,
+          deltaGzipDecimalKb: -0,
+          deltaRawPct: Number.NaN,
+          rawHeadroomDecimalKb: Number.POSITIVE_INFINITY,
+        },
+      ],
+      gates: {
+        ok: false,
+        checks: [
+          {
+            id: 'max-js-raw-delta-kb',
+            ok: false,
+            actual: Number.NaN,
+            limit: 10,
+            unit: 'kB',
+            message: 'pipe | backtick ` <script> \u202e\nline2',
+          },
+        ],
+        failures: ['failed'],
+      },
+    };
+    const mdHostile = formatDiffMarkdownReport(hostileReport);
+    expect(mdHostile).not.toContain('\r');
+    expect(mdHostile).not.toContain('\u202e');
+    expect(mdHostile).not.toContain('\u2066');
+    expect(mdHostile).not.toContain('<script>');
+    expect(mdHostile).not.toContain('<img ');
+    expect(mdHostile).not.toContain('-0.00');
+    expect(mdHostile).toContain('`manifest`');
+    expect(mdHostile).toContain('n/a');
+    expect(mdHostile).toContain('\\|');
+    expect(mdHostile).toContain('# Nightcodex Release Size & Budget Diff — FAIL');
+
+    // Commit 19 R1 (P1 #1, P1 #2, P2 #3): non-numeric baseRawBytes/headRawBytes (zero TypeError & no 0.00 coercion),
+    // backslash-escape bypass prevention in plain/table/code cells, and zero empty `` code-span delimiters on BiDi-only strings
+    const r1EdgeReport: ReleaseDiffReport = {
+      ...report,
+      base: {
+        ...report.base,
+        inputPath: '\u202e',
+        aggregateSha256: '\u202e',
+      },
+      chunkDiffs: [
+        {
+          ...report.chunkDiffs[0]!,
+          chunkName: 'foo\\|bar',
+          baseRawBytes: { toString: null } as unknown as number,
+          headRawBytes: 1000n as unknown as number,
+        },
+        {
+          ...report.chunkDiffs[0]!,
+          chunkName: '\u202e',
+          baseRawBytes: null as unknown as number,
+          headRawBytes: '' as unknown as number,
+        },
+      ],
+      nonJsFileDiffs: [
+        {
+          ...report.nonJsFileDiffs[0]!,
+          path: 'dir\\|file.css',
+          baseRawBytes: Symbol('x') as unknown as number,
+          headRawBytes: false as unknown as number,
+        },
+      ],
+      gates: {
+        ok: false,
+        checks: [
+          {
+            id: 'gate\\|1' as unknown as ReleaseDiffReport['gates']['checks'][number]['id'],
+            ok: false,
+            actual: 1,
+            limit: 0,
+            unit: 'kB',
+            message: 'click \\[here\\](https://evil.test) or \\`code\\` or a\\|b',
+          },
+          {
+            id: '\u202e' as unknown as ReleaseDiffReport['gates']['checks'][number]['id'],
+            ok: true,
+            actual: 0,
+            limit: 0,
+            unit: 'kB',
+            message: '\u202e',
+          },
+        ],
+        failures: ['failed'],
+      },
+    };
+    const mdR1 = formatDiffMarkdownReport(r1EdgeReport, { includeInputPaths: true });
+    expect(mdR1).not.toContain('``');
+    // P1 #1: non-numeric bytes must render 'n/a', never throw TypeError or coerce to 0.00
+    expect(mdR1).toContain('| `foo\\\\\\|bar` |');
+    expect(mdR1).toMatch(/\| `foo\\\\\\\|bar` \| [^|]+ \| n\/a \| n\/a \|/);
+    expect(mdR1).toMatch(/\| n\/a \| [^|]+ \| n\/a \| n\/a \|/);
+    expect(mdR1).toMatch(/\| `dir\\\\\\\|file\.css` \| [^|]+ \| [^|]+ \| n\/a \| n\/a \|/);
+    // P1 #2: odd backslash counts before [, ], `, and | prevent link/code/table-split bypasses
+    expect(mdR1).toContain('click \\\\\\[here\\\\\\](https://evil.test) or \\\\\\`code\\\\\\` or a\\\\\\|b');
+    expect(mdR1).toContain('| `gate\\\\\\|1` |');
+    // P2 #3: BiDi-only inputPath must not append `, n/a` or `, `` `
+    expect(mdR1).toContain('- **Base**: `nightcodex@0.1.0` (`bundle-dir`) [n/a]');
+
+    // Commit 19 R2 (P1 #1): linear O(N) table code-cell pipe escaping (zero O(N^2) ReDoS on long backslash runs)
+    const backslashRun = `${'\\'.repeat(40_000)}x`;
+    const redosStart = performance.now();
+    const mdLinear = formatDiffMarkdownReport({
+      ...report,
+      chunkDiffs: [
+        { ...report.chunkDiffs[0]!, chunkName: backslashRun },
+        { ...report.chunkDiffs[0]!, chunkName: 'a\\|b\\\\|c|d' },
+      ],
+    });
+    const redosMs = performance.now() - redosStart;
+    expect(redosMs, `formatDiffMarkdownReport must scale linearly (took ${redosMs.toFixed(1)}ms)`).toBeLessThan(150);
+    expect(mdLinear).toContain(`| \`${backslashRun}\` |`);
+    expect(mdLinear).toContain('| `a\\\\\\|b\\\\\\\\\\|c\\|d` |');
+
+    // Hostile report/options must throw Error (zero TypeError)
+    for (const bad of [null, undefined, 'bad', [], Object.create(null), { toString: null }]) {
+      expect(() => {
+        try {
+          formatDiffMarkdownReport(bad as unknown as ReleaseDiffReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid/i);
+    }
+    for (const badOpts of [
+      null,
+      'bad',
+      { includeInputPaths: 'true' },
+      { includeUnchangedChunks: 1 },
+      { includeNonJs: 'false' },
+    ]) {
+      expect(() => {
+        try {
+          formatDiffMarkdownReport(report, badOpts as unknown as Parameters<typeof formatDiffMarkdownReport>[1]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid/i);
+    }
+  });
+
+  it('runs Node v26 strip-only CLI subprocess for --format markdown (PASS & gate FAIL), --format=json, and structured JSON errors on --format json + bad flag', () => {
+    const tmpRoot = makeTempDir('nightcodex-diff-c19-subproc-');
+    try {
+      const baseManifest = makeManifest({ packageVersion: '0.1.0' });
+      const headManifest = makeManifest({
+        packageVersion: '0.1.1',
+        chunkSizes: {
+          'sim-core': { rawBytes: 260_000, gzipBytes: 75_000 },
+        },
+      });
+      const baseFile = path.join(tmpRoot, 'base-manifest.json');
+      const headFile = path.join(tmpRoot, 'head-manifest.json');
+      fs.writeFileSync(baseFile, `${JSON.stringify(baseManifest, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(headFile, `${JSON.stringify(headManifest, null, 2)}\n`, 'utf8');
+
+      const runCli = (args: readonly string[]) =>
+        spawnSync(process.execPath, ['--import', './tools/balance/ts-loader.mjs', 'tools/release/diff.ts', ...args], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          windowsHide: true,
+        });
+
+      const mdPass = runCli([baseFile, headFile, '--format', 'markdown']);
+      expect(mdPass.status, mdPass.stderr).toBe(0);
+      expect(stripNodeExperimentalWarnings(mdPass.stderr)).toBe('');
+      expect(mdPass.stdout).toContain('# Nightcodex Release Size & Budget Diff — PASS');
+      expect(mdPass.stdout).toContain('## Totals & Budget Headroom');
+      expect(mdPass.stdout).not.toContain('\r');
+
+      const mdFail = runCli([baseFile, headFile, '--format=markdown', '--max-js-raw-delta-kb', '1']);
+      expect(mdFail.status).toBe(1);
+      expect(stripNodeExperimentalWarnings(mdFail.stderr)).toBe('');
+      expect(mdFail.stdout).toContain('# Nightcodex Release Size & Budget Diff — FAIL');
+      expect(mdFail.stdout).toContain('`max-js-raw-delta-kb`');
+
+      const jsonPass = runCli([baseFile, headFile, '--format=json']);
+      expect(jsonPass.status, jsonPass.stderr).toBe(0);
+      const parsedPass = JSON.parse(jsonPass.stdout) as ReleaseDiffReport;
+      expect(parsedPass.ok).toBe(true);
+
+      const jsonErr = runCli(['--format', 'json', '--no-such-flag']);
+      expect(jsonErr.status).toBe(1);
+      expect(stripNodeExperimentalWarnings(jsonErr.stderr)).toBe('');
+      const parsedErr = JSON.parse(jsonErr.stdout) as { ok: boolean; error: string; errors: string[] };
+      expect(parsedErr.ok).toBe(false);
+      expect(parsedErr.error).toMatch(/Unknown CLI flag/i);
+
+      const conflictErr = runCli([baseFile, headFile, '--json', '--format', 'json']);
+      expect(conflictErr.status).toBe(1);
+      expect(stripNodeExperimentalWarnings(conflictErr.stderr)).toBe('');
+      const parsedConflict = JSON.parse(conflictErr.stdout) as { ok: boolean; error: string };
+      expect(parsedConflict.ok).toBe(false);
+      expect(parsedConflict.error).toMatch(/mutually exclusive/i);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

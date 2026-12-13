@@ -9,6 +9,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { type BuildManifest } from '../tools/release/build';
 import { runReleaseCut } from '../tools/release/cut';
 import {
+  MAX_RELEASE_NOTES_CHUNK_DIFFS,
+  MAX_RELEASE_NOTES_GATES,
   NORMALIZED_RECEIPT_FILENAME,
   RELEASE_NOTES_FILENAME,
   SHA256SUMS_FILENAME,
@@ -22,7 +24,9 @@ import {
   verifySha256SumsManifest,
   type ReleaseBundleReport,
   type ReleaseBundleVerifyReport,
+  type ReleaseNotesDiffSummary,
 } from '../tools/release/bundle';
+import { diffReleaseManifests } from '../tools/release/diff';
 import {
   buildDeterministicTarGz,
   formatSha256FileLine,
@@ -3107,6 +3111,378 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
         expect(vr.ok, `verifyReleaseReceipt ${key}`).toBe(false);
         expect(vr.errors.some((e) => /expected boolean/i.test(e)), vr.errors.join('; ')).toBe(true);
       }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
+  it('preserves minimal legacy diff bullets verbatim (omitting empty ### subsections) and rejects malformed/sparse new diff fields without TypeError', () => {
+    const baseInput = {
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      mode: 'full' as const,
+      aggregateSha256: 'a'.repeat(64),
+      archiveSha256: 'b'.repeat(64),
+      archiveFilename: 'nightcodex-0.1.0.tar.gz',
+      sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+      archiveBytes: 24_500,
+      archiveFileCount: 16,
+      budgetsOk: true,
+      smoke: null,
+    };
+    const legacyDiff: ReleaseNotesDiffSummary = {
+      basePackageName: 'nightcodex',
+      basePackageVersion: '0.0.9',
+      baseAggregateSha256: 'c'.repeat(64),
+      headAggregateSha256: 'a'.repeat(64),
+      jsRawBaseKb: 2800,
+      jsRawHeadKb: 2808.38,
+      jsRawDeltaKb: 8.38,
+      jsGzipBaseKb: 750,
+      jsGzipHeadKb: 751.48,
+      jsGzipDeltaKb: 1.48,
+      addedChunks: 0,
+      removedChunks: 0,
+      regressedChunks: 1,
+      improvedChunks: 0,
+      unchangedChunks: 11,
+    };
+
+    const legacyNotes = renderReleaseNotesMarkdown({ ...baseInput, diff: legacyDiff });
+    expect(legacyNotes).toContain('## Diff Summary');
+    expect(legacyNotes).toContain('- **JS Raw**: `2800.00 kB` -> `2808.38 kB` (`+8.38 kB`)');
+    expect(legacyNotes).not.toContain('### Budget Headroom');
+    expect(legacyNotes).not.toContain('### JS Chunk Breakdown');
+    expect(legacyNotes).not.toContain('### Diff Gates');
+
+    const sparseChunks: unknown[] = [];
+    sparseChunks[1] = {
+      chunkName: 'sim-core',
+      status: 'unchanged',
+      baseRawKb: 100,
+      headRawKb: 100,
+      deltaRawKb: 0,
+      deltaGzipKb: 0,
+      rawHeadroomKb: 50,
+      gzipHeadroomKb: 20,
+      overBudget: false,
+    };
+    const sparseGates: unknown[] = [];
+    sparseGates[1] = { id: 'head-budget', ok: true, message: 'ok' };
+
+    for (const badDiffOverride of [
+      { overBudgetChunks: -1 },
+      { totalRawBaseKb: Number.NaN },
+      { budgets: 'bad' },
+      { budgets: { jsRaw: null, jsGzip: null, cssRaw: null, cssGzip: null } },
+      { chunkDiffs: 'bad' },
+      { chunkDiffs: sparseChunks },
+      { chunkDiffs: [{ chunkName: '', status: 'added', baseRawKb: 0, headRawKb: 1, deltaRawKb: 1, deltaGzipKb: 0.5, rawHeadroomKb: 10, gzipHeadroomKb: 5, overBudget: false }] },
+      { chunkDiffs: [{ chunkName: 'sim-core', status: 'bogus', baseRawKb: 0, headRawKb: 1, deltaRawKb: 1, deltaGzipKb: 0.5, rawHeadroomKb: 10, gzipHeadroomKb: 5, overBudget: false }] },
+      { truncatedChunkDiffCount: -1 },
+      { gates: 'bad' },
+      { gates: sparseGates },
+      { gates: [{ id: 'head-budget', ok: 'true', message: 'ok' }] },
+    ]) {
+      expect(() => {
+        try {
+          renderReleaseNotesMarkdown({
+            ...baseInput,
+            diff: { ...legacyDiff, ...(badDiffOverride as Record<string, unknown>) } as unknown as ReleaseNotesDiffSummary,
+          });
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid diff\./i);
+    }
+  });
+
+  it('extracts Budget Headroom, JS Chunk Breakdown (from live baseRawBytes/headRawBytes), and Diff Gates from real ReleaseDiffReport, remains byte-identical across --source-bundle-dir, and passes verifyReleaseBundle', () => {
+    const tmp = makeTempDir('nc-bundle-c19-rich-');
+    try {
+      const srcDir = path.join(tmp, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const parsedArch = parseAndValidateDeterministicTarGz(fs.readFileSync(archive.archivePath));
+      const manifestEntry = parsedArch.files.find((f) => f.path === 'build-manifest.json');
+      expect(manifestEntry).toBeDefined();
+      const headManifest = JSON.parse(manifestEntry!.content.toString('utf8')) as BuildManifest;
+      const baseManifest: BuildManifest = {
+        ...headManifest,
+        packageVersion: '0.0.9',
+      };
+      const realDiff = diffReleaseManifests(baseManifest, headManifest, {
+        thresholds: { failOnBudget: true, maxJsRawDeltaKb: 25, maxJsGzipDeltaKb: 10 },
+        baseMeta: { inputPath: '/machine-a/only/base-manifest.json', inputKind: 'manifest-file' },
+        headMeta: { inputPath: '/machine-a/only/dist', inputKind: 'dist-dir' },
+      });
+
+      const receiptObj = buildValidReceiptObject({
+        archive,
+        mode: 'full',
+        includeSmoke: false,
+        includeDiff: true,
+      });
+      (receiptObj as Record<string, unknown>)['diff'] = realDiff;
+      const receiptPath = writeReceipt(path.join(srcDir, 'receipt.json'), receiptObj);
+
+      const outA = path.join(tmp, 'handoff-a');
+      const reportA = bundleReleaseArtifacts({ receiptPath, outDir: outA });
+      expect(reportA.ok).toBe(true);
+
+      const notesA = fs.readFileSync(reportA.releaseNotesPath, 'utf8');
+      expect(notesA).not.toContain('\r');
+      expect(notesA).not.toContain('/machine-a/only/');
+      expect(notesA).toContain('### Budget Headroom');
+      expect(notesA).toContain('### JS Chunk Breakdown');
+      expect(notesA).toContain('### Diff Gates');
+      expect(notesA).toContain('`sim-core`');
+      expect(notesA).toContain('`max-js-raw-delta-kb`');
+      expect(notesA).toContain('| JS Raw |');
+      expect(notesA).toContain('| CSS Gzip9 |');
+
+      // Relocate via --source-bundle-dir to a completely different directory -> byte-identical RELEASE_NOTES.md & SHA256SUMS
+      const outB = path.join(tmp, 'nested', 'handoff-b');
+      const reportB = bundleReleaseArtifacts({
+        receiptPath: reportA.receiptPath,
+        sourceBundleDir: outA,
+        outDir: outB,
+      });
+      expect(reportB.ok).toBe(true);
+      expect(fs.readFileSync(reportB.releaseNotesPath).equals(fs.readFileSync(reportA.releaseNotesPath))).toBe(true);
+      expect(fs.readFileSync(reportB.sha256SumsPath).equals(fs.readFileSync(reportA.sha256SumsPath))).toBe(true);
+
+      const verifyRes = verifyReleaseBundle({ bundleDir: outB });
+      expect(verifyRes.ok, verifyRes.errors.join('\n')).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('sorts & caps >64 chunks and >32 gates deterministically, sanitizes GFM/HTML/BiDi injections in new tables, and keeps bundle.ts acyclic (zero ./diff import)', () => {
+    const tmp = makeTempDir('nc-bundle-c19-caps-');
+    try {
+      const srcDir = path.join(tmp, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const manyChunks = Array.from({ length: MAX_RELEASE_NOTES_CHUNK_DIFFS + 11 }, (_, idx) => {
+        const revIdx = MAX_RELEASE_NOTES_CHUNK_DIFFS + 10 - idx;
+        return {
+          chunkName:
+            revIdx === 0
+              ? 'chunk-000|evil`<script>\u202e\r\n'
+              : `chunk-${String(revIdx).padStart(3, '0')}`,
+          status: 'regressed',
+          baseRawBytes: 10_000,
+          headRawBytes: 12_000,
+          deltaRawDecimalKb: 2,
+          deltaGzipDecimalKb: 0.5,
+          rawHeadroomDecimalKb: 88,
+          gzipHeadroomDecimalKb: 29.5,
+          overBudget: false,
+        };
+      });
+      const manyGates = Array.from({ length: MAX_RELEASE_NOTES_GATES + 8 }, (_, idx) => ({
+        id: `gate-${String(idx).padStart(2, '0')}`,
+        ok: true,
+        message: idx === 0 ? 'msg | ` <script> \u202e\r\nnext' : `gate ${idx} ok`,
+      }));
+      const receiptObj = buildValidReceiptObject({
+        archive,
+        mode: 'full',
+        includeSmoke: false,
+        includeDiff: true,
+      });
+      (receiptObj as Record<string, unknown>)['diff'] = {
+        ok: true,
+        base: {
+          packageName: 'nightcodex',
+          packageVersion: '0.0.9',
+          aggregateSha256: 'c'.repeat(64),
+        },
+        head: {
+          packageName: 'nightcodex',
+          packageVersion: '0.1.0',
+          aggregateSha256: archive.aggregateSha256,
+        },
+        summary: {
+          addedChunks: 0,
+          removedChunks: 0,
+          regressedChunks: manyChunks.length,
+          improvedChunks: 0,
+          unchangedChunks: 0,
+          overBudgetChunks: 0,
+        },
+        totalsDiff: {
+          jsRawBytes: { baseDecimalKb: 100, headDecimalKb: 120, deltaDecimalKb: 20 },
+          jsGzipBytes: { baseDecimalKb: 30, headDecimalKb: 35, deltaDecimalKb: 5 },
+        },
+        chunkDiffs: manyChunks,
+        headBudgets: { ok: true, evaluatedChunkCount: manyChunks.length, violations: [] },
+        gates: { ok: true, checks: manyGates, failures: [] },
+      };
+      const receiptPath = writeReceipt(path.join(srcDir, 'receipt.json'), receiptObj);
+      const outDir = path.join(tmp, 'handoff-caps');
+      const report = bundleReleaseArtifacts({ receiptPath, outDir });
+      expect(report.ok).toBe(true);
+
+      const notes = fs.readFileSync(report.releaseNotesPath, 'utf8');
+      expect(notes).not.toContain('\r');
+      expect(notes).not.toContain('\u202e');
+      expect(notes).not.toContain('<script>');
+      expect(notes).toContain('\\|');
+      // Deterministic ASCII sort before cap: chunk-000*..chunk-063 present, chunk-064..074 omitted (11 omitted)
+      expect(notes).toContain('chunk-000');
+      expect(notes).toContain('`chunk-063`');
+      expect(notes).not.toContain('`chunk-064`');
+      expect(notes).toContain('11 additional chunk(s) omitted');
+      expect(notes).toContain('`gate-31`');
+      expect(notes).not.toContain('`gate-32`');
+
+      // Acyclic DAG check: bundle.ts MUST NOT import ./diff
+      const bundleSrc = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'release', 'bundle.ts'), 'utf8');
+      expect(bundleSrc).not.toMatch(/from\s+['"]\.\/diff['"]/);
+
+      // Commit 19 R1 (P1 #2 & P2 #3): backslash-escape neutralization & BiDi-only non-empty guard in renderReleaseNotesMarkdown
+      const r1Notes = renderReleaseNotesMarkdown({
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        mode: 'full',
+        aggregateSha256: 'a'.repeat(64),
+        archiveSha256: 'b'.repeat(64),
+        archiveFilename: 'nightcodex-0.1.0.tar.gz',
+        sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+        archiveBytes: 24_500,
+        archiveFileCount: 16,
+        budgetsOk: true,
+        smoke: null,
+        diff: {
+          basePackageName: 'nightcodex',
+          basePackageVersion: '0.0.9',
+          baseAggregateSha256: 'c'.repeat(64),
+          headAggregateSha256: 'a'.repeat(64),
+          jsRawBaseKb: 100,
+          jsRawHeadKb: 100,
+          jsRawDeltaKb: 0,
+          jsGzipBaseKb: 30,
+          jsGzipHeadKb: 30,
+          jsGzipDeltaKb: 0,
+          addedChunks: 0,
+          removedChunks: 0,
+          regressedChunks: 0,
+          improvedChunks: 0,
+          unchangedChunks: 2,
+          chunkDiffs: [
+            {
+              chunkName: 'foo\\|bar',
+              status: 'unchanged',
+              baseRawKb: 10,
+              headRawKb: 10,
+              deltaRawKb: 0,
+              deltaGzipKb: 0,
+              rawHeadroomKb: 50,
+              gzipHeadroomKb: 20,
+              overBudget: false,
+            },
+            {
+              chunkName: '\u202e',
+              status: 'unchanged',
+              baseRawKb: 10,
+              headRawKb: 10,
+              deltaRawKb: 0,
+              deltaGzipKb: 0,
+              rawHeadroomKb: 50,
+              gzipHeadroomKb: 20,
+              overBudget: false,
+            },
+          ],
+          gates: [
+            {
+              id: 'gate\\|1',
+              ok: false,
+              message: 'click \\[here\\](https://evil.test) or \\`code\\` or a\\|b',
+            },
+            {
+              id: '\u202e',
+              ok: true,
+              message: '\u202e',
+            },
+          ],
+        },
+      });
+      const diffSection = r1Notes.slice(
+        r1Notes.indexOf('## Diff Summary'),
+        r1Notes.indexOf('## Bundle Contents'),
+      );
+      expect(diffSection).not.toContain('``');
+      expect(diffSection).toContain('| `foo\\\\\\|bar` |');
+      expect(diffSection).toContain('| n/a | unchanged |');
+      expect(diffSection).toContain('| `gate\\\\\\|1` | FAIL | click \\\\\\[here\\\\\\](https://evil.test) or \\\\\\`code\\\\\\` or a\\\\\\|b |');
+      expect(diffSection).toContain('| n/a | PASS | - |');
+
+      // Commit 19 R2 (P1 #1): linear O(N) table code-cell pipe escaping (zero O(N^2) ReDoS on long backslash runs)
+      const backslashRun = `${'\\'.repeat(40_000)}x`;
+      const redosStart = performance.now();
+      const linearNotes = renderReleaseNotesMarkdown({
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        mode: 'full',
+        aggregateSha256: 'a'.repeat(64),
+        archiveSha256: 'b'.repeat(64),
+        archiveFilename: 'nightcodex-0.1.0.tar.gz',
+        sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+        archiveBytes: 24_500,
+        archiveFileCount: 16,
+        budgetsOk: true,
+        smoke: null,
+        diff: {
+          basePackageName: 'nightcodex',
+          basePackageVersion: '0.0.9',
+          baseAggregateSha256: 'c'.repeat(64),
+          headAggregateSha256: 'a'.repeat(64),
+          jsRawBaseKb: 100,
+          jsRawHeadKb: 100,
+          jsRawDeltaKb: 0,
+          jsGzipBaseKb: 30,
+          jsGzipHeadKb: 30,
+          jsGzipDeltaKb: 0,
+          addedChunks: 0,
+          removedChunks: 0,
+          regressedChunks: 0,
+          improvedChunks: 0,
+          unchangedChunks: 2,
+          chunkDiffs: [
+            {
+              chunkName: backslashRun,
+              status: 'unchanged',
+              baseRawKb: 10,
+              headRawKb: 10,
+              deltaRawKb: 0,
+              deltaGzipKb: 0,
+              rawHeadroomKb: 50,
+              gzipHeadroomKb: 20,
+              overBudget: false,
+            },
+            {
+              chunkName: 'a\\|b\\\\|c|d',
+              status: 'unchanged',
+              baseRawKb: 10,
+              headRawKb: 10,
+              deltaRawKb: 0,
+              deltaGzipKb: 0,
+              rawHeadroomKb: 50,
+              gzipHeadroomKb: 20,
+              overBudget: false,
+            },
+          ],
+        },
+      });
+      const redosMs = performance.now() - redosStart;
+      expect(redosMs, `renderReleaseNotesMarkdown must scale linearly (took ${redosMs.toFixed(1)}ms)`).toBeLessThan(150);
+      expect(linearNotes).toContain(`| \`${backslashRun}\` |`);
+      expect(linearNotes).toContain('| `a\\\\\\|b\\\\\\\\\\|c\\|d` |');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
