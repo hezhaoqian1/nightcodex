@@ -14,6 +14,7 @@ import {
   readRegularFileSafeBounded as readRegularFileSafeBoundedShared,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
+  validateCliArgv,
   validateWindowsPathPrefix,
   validateWindowsPathSegments,
   verifyBuildOutput,
@@ -318,6 +319,7 @@ export function parsePackCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): PackCliOptions {
+  const validatedArgv = validateCliArgv(argv);
   const resolvedRepoRoot = resolveSafePackRepoRoot(repoRoot);
   let distDir = path.join(resolvedRepoRoot, 'dist');
   let sawDistDir = false;
@@ -349,18 +351,15 @@ export function parsePackCliArgs(
     flag: string,
     idx: number,
   ): { readonly resolved: string; readonly nextIdx: number } => {
-    const next = argv[idx + 1];
+    const next = validatedArgv[idx + 1];
     if (next === undefined) {
       throw new Error(`Option ${flag} requires a non-empty path.`);
     }
     return { resolved: validateCliPath(next, flag), nextIdx: idx + 1 };
   };
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
+  for (let i = 0; i < validatedArgv.length; i += 1) {
+    const arg = validatedArgv[i]!;
     if (arg === '-h' || arg === '--help') {
       help = true;
     } else if (arg === '--json') {
@@ -2191,20 +2190,53 @@ export function packReleaseArchive(options: {
   }
 
   // Fast on-disk byte-for-byte confirmation against the already self-verified in-memory buffers
-  // (avoids redundant re-inflation and duplicate level-9 per-file re-compression).
-  const writtenArchiveStat = fs.lstatSync(archivePath);
+  // (avoids redundant re-inflation and duplicate level-9 per-file re-compression, while using
+  // O_NOFOLLOW + fstatSync + bounded read to prevent post-write symlink swap or memory spikes).
+  let writtenArchiveStat: fs.BigIntStats;
+  try {
+    writtenArchiveStat = fs.lstatSync(archivePath, { bigint: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    throw new Error(`Post-pack verification failed: cannot inspect "${archivePath}": ${msg}`);
+  }
   if (writtenArchiveStat.isSymbolicLink() || !writtenArchiveStat.isFile()) {
     throw new Error(`Post-pack verification failed: "${archivePath}" is not a regular file.`);
   }
-  const writtenShaStat = fs.lstatSync(sha256FilePath);
+  const diskArchiveRead = readRegularFileSafeBoundedShared({
+    filePath: archivePath,
+    maxBytes: gzBuffer.byteLength,
+    minBytes: 1,
+    label: `packed archive "${archivePath}"`,
+    expectedStat: writtenArchiveStat,
+  });
+  if (!diskArchiveRead.ok) {
+    throw new Error(`Post-pack verification failed: ${diskArchiveRead.error}`);
+  }
+  if (!diskArchiveRead.buffer.equals(gzBuffer)) {
+    throw new Error(`Post-pack verification failed: on-disk "${archivePath}" bytes differ from verified buffer.`);
+  }
+
+  let writtenShaStat: fs.BigIntStats;
+  try {
+    writtenShaStat = fs.lstatSync(sha256FilePath, { bigint: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    throw new Error(`Post-pack verification failed: cannot inspect "${sha256FilePath}": ${msg}`);
+  }
   if (writtenShaStat.isSymbolicLink() || !writtenShaStat.isFile()) {
     throw new Error(`Post-pack verification failed: "${sha256FilePath}" is not a regular file.`);
   }
-  const diskArchiveBuf = fs.readFileSync(archivePath);
-  if (!diskArchiveBuf.equals(gzBuffer)) {
-    throw new Error(`Post-pack verification failed: on-disk "${archivePath}" bytes differ from verified buffer.`);
+  const diskShaRead = readRegularFileSafeBoundedShared({
+    filePath: sha256FilePath,
+    maxBytes: MAX_SHA256_FILE_BYTES,
+    minBytes: 1,
+    label: `packed checksum "${sha256FilePath}"`,
+    expectedStat: writtenShaStat,
+  });
+  if (!diskShaRead.ok) {
+    throw new Error(`Post-pack verification failed: ${diskShaRead.error}`);
   }
-  const diskShaText = fs.readFileSync(sha256FilePath, 'utf8');
+  const diskShaText = decodeStrictUtf8(diskShaRead.buffer, `packed checksum "${sha256FilePath}"`);
   if (diskShaText !== sha256Text) {
     throw new Error(`Post-pack verification failed: on-disk "${sha256FilePath}" content differs from expected checksum.`);
   }

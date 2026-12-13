@@ -6802,4 +6802,71 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19b (F2/F3): parseCutCliArgs validates argv strictly and deriveExpectedArchivePathFromJsonMeta avoids raw fs.readFileSync', async () => {
+    // F2: malformed argv must throw clean Error (never silently return defaults or throw TypeError)
+    const sparse: unknown[] = new Array(2);
+    sparse[1] = '--json';
+    const badArgvs: unknown[] = [
+      {},
+      null,
+      undefined,
+      '--json',
+      [123],
+      [null],
+      [{ toString: null }],
+      sparse,
+    ];
+    for (const badArgv of badArgvs) {
+      expect(() => {
+        try {
+          parseCutCliArgs(badArgv as unknown as readonly string[], REPO_ROOT);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid CLI argument/i);
+    }
+
+    // F3: deriveExpectedArchivePathFromPackageJson in runReleaseCut must use O_NOFOLLOW bounded openSync (zero raw fs.readFileSync on package.json)
+    const tmpRepo = makeTempDir('nightcodex-cut-c19b-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, 'release');
+      const pkgPath = path.join(tmpRepo, 'package.json');
+      fs.writeFileSync(
+        pkgPath,
+        JSON.stringify({ name: 'nightcodex-c19b', version: '0.2.0' }),
+        'utf8',
+      );
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+      try {
+        // Predicted default archive is <relDir>/nightcodex-c19b-0.2.0.tar.gz; passing it as diffBase
+        // proves deriveExpectedArchivePathFromPackageJson parsed package.json via O_NOFOLLOW openSync
+        // (zero raw fs.readFileSync) AND detected the self-clobber collision upfront!
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: distDir,
+              releaseDir: relDir,
+              diffBase: path.join(relDir, 'nightcodex-c19b-0.2.0.tar.gz'),
+              runners: {
+                runPreflight: () => {
+                  throw new Error('preflight should not run when diffBase collides with predicted archive');
+                },
+              },
+            },
+            tmpRepo,
+          ),
+        ).rejects.toThrow(/predicted|diff-base|clobber|overlap|collide/i);
+        expect(readFileSpy).not.toHaveBeenCalled();
+      } finally {
+        readFileSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

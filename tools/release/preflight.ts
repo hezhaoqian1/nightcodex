@@ -11,6 +11,7 @@ import {
   compareAscii,
   findForbiddenSymlinkAncestor,
   readRegularFileSafeBounded,
+  validateCliArgv,
   runReleaseBuild,
   scanArtifactExternalUrls,
   validateWindowsPathSegments,
@@ -292,27 +293,7 @@ export function parsePreflightCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): PreflightCliOptions {
-  const rawArgv: unknown = argv;
-  if (!Array.isArray(rawArgv)) {
-    throw new Error(
-      `Invalid CLI arguments "${formatUntrustedValue(rawArgv)}" (expected array of strings).`,
-    );
-  }
-  const validatedArgv: string[] = [];
-  for (let i = 0; i < rawArgv.length; i += 1) {
-    if (!(i in rawArgv)) {
-      throw new Error(
-        `Invalid CLI argument at index ${i} (sparse array hole is forbidden; expected string).`,
-      );
-    }
-    const item: unknown = rawArgv[i];
-    if (typeof item !== 'string') {
-      throw new Error(
-        `Invalid CLI argument at index ${i} "${formatUntrustedValue(item)}" (expected string).`,
-      );
-    }
-    validatedArgv.push(item);
-  }
+  const validatedArgv = validateCliArgv(argv);
   const resolvedRepoRoot = resolveSafePreflightRepoRoot(repoRoot);
   let mode: PreflightMode = 'full';
   let sawFast = false;
@@ -1694,9 +1675,10 @@ export async function runReleasePreflight(
   assertSafePreflightOutDirSegments(requestedOutDir, rawOptions.outDir ?? requestedOutDir);
   const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
 
-  if (rawOptions.mode !== 'fast' && rawOptions.mode !== 'full') {
+  const mode = rawOptions.mode;
+  if (mode !== 'fast' && mode !== 'full') {
     throw new Error(
-      `Invalid preflight mode "${formatUntrustedValue(rawOptions.mode)}" (expected "fast" or "full").`,
+      `Invalid preflight mode "${formatUntrustedValue(mode)}" (expected "fast" or "full").`,
     );
   }
   const testWorkers = rawOptions.testWorkers ?? 2;
@@ -1733,7 +1715,7 @@ export async function runReleasePreflight(
       cwd: resolvedRepoRoot,
       args: [tscBin, '--noEmit'],
       timeoutMs: STEP_TIMEOUT_TYPECHECK_MS,
-      signal: rawOptions.signal,
+      signal: validatedSignal,
     }),
   );
   checkAborted();
@@ -1746,7 +1728,7 @@ export async function runReleasePreflight(
       cwd: resolvedRepoRoot,
       args: ['--import', './tools/balance/ts-loader.mjs', 'tools/balance/validate.ts'],
       timeoutMs: STEP_TIMEOUT_VALIDATE_MS,
-      signal: rawOptions.signal,
+      signal: validatedSignal,
     }),
   );
   checkAborted();
@@ -1759,7 +1741,7 @@ export async function runReleasePreflight(
       cwd: resolvedRepoRoot,
       args: ['--import', './tools/balance/ts-loader.mjs', 'tools/balance/parity-check.ts', '--strict'],
       timeoutMs: STEP_TIMEOUT_PARITY_MS,
-      signal: rawOptions.signal,
+      signal: validatedSignal,
     }),
   );
   checkAborted();
@@ -1775,7 +1757,7 @@ export async function runReleasePreflight(
         help: false,
       },
       resolvedRepoRoot,
-      rawOptions.signal,
+      validatedSignal,
     );
     const budgetsOk = buildReport.budgets?.ok === true;
     buildOk = buildReport.ok && buildReport.reproducible === true && budgetsOk;
@@ -1801,7 +1783,7 @@ export async function runReleasePreflight(
       errors: buildErrors,
     });
   } catch (err: unknown) {
-    if (rawOptions.signal?.aborted) {
+    if (validatedSignal?.aborted) {
       throw err;
     }
     const msg = formatUnknownError(err);
@@ -1875,7 +1857,7 @@ export async function runReleasePreflight(
 
   // 9. Automated tests (Vitest --maxWorkers=1|2; fast subset or full suite)
   const vitestBin = resolveToolBinary('vitest/vitest.mjs', path.join('vitest', 'vitest.mjs'), resolvedRepoRoot);
-  if (rawOptions.mode === 'fast') {
+  if (mode === 'fast') {
     const missingFastFiles = FAST_TEST_FILES.filter(
       (rel) => !fs.existsSync(path.join(resolvedRepoRoot, ...rel.split('/'))),
     );
@@ -1899,7 +1881,7 @@ export async function runReleasePreflight(
           args: [vitestBin, 'run', `--maxWorkers=${testWorkers}`, ...FAST_TEST_FILES],
           extraEnv: { NIGHTCODEX_PREFLIGHT_INNER: '1' },
           timeoutMs: STEP_TIMEOUT_TESTS_FAST_MS,
-          signal: rawOptions.signal,
+          signal: validatedSignal,
         }),
       );
     }
@@ -1912,7 +1894,7 @@ export async function runReleasePreflight(
         args: [vitestBin, 'run', `--maxWorkers=${testWorkers}`],
         extraEnv: { NIGHTCODEX_PREFLIGHT_INNER: '1' },
         timeoutMs: STEP_TIMEOUT_TESTS_FULL_MS,
-        signal: rawOptions.signal,
+        signal: validatedSignal,
       }),
     );
   }
@@ -1927,7 +1909,7 @@ export async function runReleasePreflight(
 
   return {
     ok: failureReasons.length === 0,
-    mode: rawOptions.mode,
+    mode,
     repoRoot: resolvedRepoRoot,
     outDir: safeOutDir,
     wallDurationMs: roundMs(performance.now() - wallStart),

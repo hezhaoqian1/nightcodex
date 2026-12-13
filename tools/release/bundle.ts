@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { assertSafeOutDir, bytesToDecimalKb, compareAscii } from './build';
+import { assertSafeOutDir, bytesToDecimalKb, compareAscii, validateCliArgv } from './build';
 import { parseSha256FileContent, type VerifiedArchiveManifestInfo } from './pack';
 import {
   DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
@@ -1132,6 +1132,7 @@ export function parseBundleCliArgs(
   argv: readonly string[],
   cwd: string = process.cwd(),
 ): BundleCliOptions {
+  const validatedArgv = validateCliArgv(argv);
   const resolvedCwd = resolveSafeBundleCwd(cwd);
   const resolveCheckedCliPath = (raw: string, flag: string): string => {
     assertValidWindowsPath(raw, raw, flag);
@@ -1169,7 +1170,7 @@ export function parseBundleCliArgs(
     flag: string,
     idx: number,
   ): { readonly raw: string; readonly nextIdx: number } => {
-    const next = argv[idx + 1];
+    const next = validatedArgv[idx + 1];
     if (next !== undefined && CONTROL_CHARS_RE.test(next)) {
       throw new Error('CLI arguments must not contain NUL or ASCII control characters.');
     }
@@ -1179,11 +1180,8 @@ export function parseBundleCliArgs(
     return { raw: next, nextIdx: idx + 1 };
   };
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
+  for (let i = 0; i < validatedArgv.length; i += 1) {
+    const arg = validatedArgv[i]!;
     if (CONTROL_CHARS_RE.test(arg)) {
       throw new Error('CLI arguments must not contain NUL or ASCII control characters.');
     }

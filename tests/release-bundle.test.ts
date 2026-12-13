@@ -3487,4 +3487,30 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19b (F2): parseBundleCliArgs rejects non-array, sparse, and non-string argv cleanly without TypeError', () => {
+    const sparse: unknown[] = new Array(2);
+    sparse[1] = '--json';
+    const badArgvs: unknown[] = [
+      {},
+      null,
+      undefined,
+      '--json',
+      [123],
+      [null],
+      [{ toString: null }],
+      sparse,
+    ];
+    for (const badArgv of badArgvs) {
+      expect(() => {
+        try {
+          parseBundleCliArgs(badArgv as unknown as readonly string[], REPO_ROOT);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid CLI argument/i);
+    }
+  });
 });

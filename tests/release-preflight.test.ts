@@ -2024,4 +2024,37 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19b (F6): runReleasePreflight reads options.signal strictly once upfront and never re-reads rawOptions.signal', async () => {
+    const tmpRepo = makeTempDir('nightcodex-preflight-c19b-');
+    const prevInner = process.env['NIGHTCODEX_PREFLIGHT_INNER'];
+    delete process.env['NIGHTCODEX_PREFLIGHT_INNER'];
+    try {
+      const controller = new AbortController();
+      let signalReads = 0;
+      const report = await runReleasePreflight({
+        mode: 'fast',
+        repoRoot: tmpRepo,
+        outDir: path.join(tmpRepo, 'dist'),
+        testWorkers: 1,
+        get signal(): AbortSignal {
+          signalReads += 1;
+          if (signalReads > 1) {
+            throw new Error('rawOptions.signal must not be re-read after upfront validation');
+          }
+          return controller.signal;
+        },
+      });
+      expect(signalReads).toBe(1);
+      expect(report.mode).toBe('fast');
+      expect(report.steps.length).toBe(9);
+    } finally {
+      if (prevInner === undefined) {
+        delete process.env['NIGHTCODEX_PREFLIGHT_INNER'];
+      } else {
+        process.env['NIGHTCODEX_PREFLIGHT_INNER'] = prevInner;
+      }
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

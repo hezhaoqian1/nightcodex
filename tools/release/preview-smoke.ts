@@ -62,6 +62,7 @@ import {
   assertOptionalAbortSignal,
   findForbiddenSymlinkAncestor,
   readRegularFileSafeBounded,
+  validateCliArgv,
   validateWindowsPathSegments,
 } from './build';
 import { verifyAndReadReleaseArchive } from './pack';
@@ -645,6 +646,7 @@ export function parsePreviewSmokeArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): PreviewSmokeOptions {
+  const validatedArgv = validateCliArgv(argv);
   const resolvedRepoRoot = resolveSafePreviewRepoRoot(repoRoot);
   const distDir = path.resolve(resolvedRepoRoot, 'dist');
   let port = DEFAULT_PREVIEW_SMOKE_PORT;
@@ -659,7 +661,7 @@ export function parsePreviewSmokeArgs(
   let help = false;
 
   const consumeValue = (flagName: string, index: number): { readonly value: string; readonly nextIndex: number } => {
-    const next = argv[index + 1];
+    const next = validatedArgv[index + 1];
     if (next === undefined) {
       throw new Error(`Option ${flagName} requires a value.`);
     }
@@ -690,11 +692,8 @@ export function parsePreviewSmokeArgs(
     return resolved;
   };
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
+  for (let i = 0; i < validatedArgv.length; i += 1) {
+    const arg = validatedArgv[i]!;
     if (arg === '--help' || arg === '-h') {
       help = true;
     } else if (arg === '--skip-dev-parity') {
@@ -935,7 +934,7 @@ export async function extractVerifiedReleaseArchiveToTempDir(
     );
   }
 
-  if (options.signal?.aborted) {
+  if (validatedSignal?.aborted) {
     throw new Error('Release archive extraction aborted after verification.');
   }
 
@@ -948,7 +947,7 @@ export async function extractVerifiedReleaseArchiveToTempDir(
     segments: validateExtractionRelPathSegments(entry.path),
   }));
 
-  if (options.signal?.aborted) {
+  if (validatedSignal?.aborted) {
     throw new Error('Release archive extraction aborted before creating temp directory.');
   }
 
@@ -966,14 +965,14 @@ export async function extractVerifiedReleaseArchiveToTempDir(
     cleanupTarget = realExtractedDir;
 
     for (const dirSegments of validatedDirSegments) {
-      if (options.signal?.aborted) {
+      if (validatedSignal?.aborted) {
         throw new Error('Release archive extraction aborted during directory creation.');
       }
       ensureSafeSubdirectory(realExtractedDir, dirSegments);
     }
 
     for (const { entry, segments } of validatedFileEntries) {
-      if (options.signal?.aborted) {
+      if (validatedSignal?.aborted) {
         throw new Error('Release archive extraction aborted during file extraction.');
       }
       const parentSegments = segments.slice(0, -1);
@@ -1009,7 +1008,7 @@ export async function extractVerifiedReleaseArchiveToTempDir(
       }
     }
 
-    if (options.signal?.aborted) {
+    if (validatedSignal?.aborted) {
       throw new Error('Release archive extraction aborted after file extraction.');
     }
   } catch (err: unknown) {
@@ -1827,21 +1826,26 @@ export async function startSubpathStaticServer(options: {
       return;
     }
 
-    try {
-      const body = fs.readFileSync(resolved.filePath);
-      res.writeHead(200, {
-        'Content-Type': resolved.contentType,
-        'Content-Length': String(body.byteLength),
-        'Cache-Control': 'no-store',
-      });
-      if (method === 'HEAD') {
-        res.end();
-      } else {
-        res.end(body);
-      }
-    } catch {
+    const readRes = readRegularFileSafeBounded({
+      filePath: resolved.filePath,
+      maxBytes: DEFAULT_MAX_ARTIFACT_READ_BYTES,
+      minBytes: 0,
+      label: `static asset "${rawPathname}"`,
+    });
+    if (!readRes.ok) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end('Not Found');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': resolved.contentType,
+      'Content-Length': String(readRes.buffer.byteLength),
+      'Cache-Control': 'no-store',
+    });
+    if (method === 'HEAD') {
+      res.end();
+    } else {
+      res.end(readRes.buffer);
     }
   });
 
@@ -1961,10 +1965,56 @@ export function extractAssetChunkUrls(
   readonly wrongPrefixAssetUrls: readonly string[];
   readonly non200AssetUrls: readonly string[];
 } {
+  const rawPrefix: unknown = expectedAssetUrlPrefix;
+  if (typeof rawPrefix !== 'string') {
+    throw new Error(
+      `Invalid expectedAssetUrlPrefix "${formatUntrustedValue(rawPrefix)}" (expected string).`,
+    );
+  }
+  const rawResponses: unknown = responses;
+  if (!Array.isArray(rawResponses)) {
+    throw new Error(
+      `Invalid responses "${formatUntrustedValue(rawResponses)}" (expected array of network response records).`,
+    );
+  }
+  const validatedResponses: NetworkResponseRecord[] = [];
+  for (let i = 0; i < rawResponses.length; i += 1) {
+    if (!(i in rawResponses)) {
+      throw new Error(
+        `Invalid responses[${i}] (sparse array hole is forbidden; expected network response record).`,
+      );
+    }
+    const item: unknown = rawResponses[i];
+    if (!isPlainObject(item)) {
+      throw new Error(
+        `Invalid responses[${i}] "${formatUntrustedValue(item)}" (expected plain object).`,
+      );
+    }
+    const url = item['url'];
+    const status = item['status'];
+    const mimeType = item['mimeType'];
+    if (typeof url !== 'string') {
+      throw new Error(
+        `Invalid responses[${i}].url "${formatUntrustedValue(url)}" (expected string).`,
+      );
+    }
+    if (typeof status !== 'number' || !Number.isFinite(status)) {
+      throw new Error(
+        `Invalid responses[${i}].status "${formatUntrustedValue(status)}" (expected finite number).`,
+      );
+    }
+    if (typeof mimeType !== 'string') {
+      throw new Error(
+        `Invalid responses[${i}].mimeType "${formatUntrustedValue(mimeType)}" (expected string).`,
+      );
+    }
+    validatedResponses.push({ url, status, mimeType });
+  }
+
   let expectedOrigin: string | null = null;
-  let normalizedExpectedPrefix = normalizePercentEncodingCase(expectedAssetUrlPrefix);
+  let normalizedExpectedPrefix = normalizePercentEncodingCase(rawPrefix);
   try {
-    const expParsed = new URL(expectedAssetUrlPrefix);
+    const expParsed = new URL(rawPrefix);
     expectedOrigin = expParsed.origin;
     normalizedExpectedPrefix = normalizePercentEncodingCase(`${expParsed.origin}${expParsed.pathname}`);
   } catch {
@@ -1980,7 +2030,7 @@ export function extractAssetChunkUrls(
   const wrongPrefixSet = new Set<string>();
   const non200Set = new Set<string>();
 
-  for (const res of responses) {
+  for (const res of validatedResponses) {
     if (!/^https?:\/\//i.test(res.url)) {
       continue;
     }
@@ -2781,8 +2831,13 @@ function pickFirstDistinctScreenshot(
     if (usedSourcePaths.has(normalizedPath)) {
       continue;
     }
-    if (fs.existsSync(candidatePath)) {
-      return { tag, sourcePath: candidatePath };
+    try {
+      const st = fs.lstatSync(candidatePath);
+      if (!st.isSymbolicLink() && st.isFile() && st.size > 0) {
+        return { tag, sourcePath: candidatePath };
+      }
+    } catch {
+      // Candidate missing or unreadable; try next fallback tag.
     }
   }
   return null;
@@ -2796,6 +2851,38 @@ export function selectCanonicalScreenshots(
   readonly selections: readonly CanonicalScreenshotSelection[];
   readonly missingReasons: readonly string[];
 } {
+  const rawTmpShotDir: unknown = tmpShotDir;
+  if (
+    typeof rawTmpShotDir !== 'string' ||
+    rawTmpShotDir.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawTmpShotDir)
+  ) {
+    throw new Error(
+      `Invalid tmpShotDir "${formatUntrustedValue(rawTmpShotDir)}" (expected non-empty directory path).`,
+    );
+  }
+  const rawSafeLabel: unknown = safeLabel;
+  if (
+    typeof rawSafeLabel !== 'string' ||
+    rawSafeLabel.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawSafeLabel) ||
+    /[/\\]/.test(rawSafeLabel)
+  ) {
+    throw new Error(
+      `Invalid safeLabel "${formatUntrustedValue(rawSafeLabel)}" (expected non-empty label without path separators).`,
+    );
+  }
+  const rawTimestamp: unknown = timestamp;
+  if (
+    typeof rawTimestamp !== 'string' ||
+    rawTimestamp.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawTimestamp) ||
+    /[/\\]/.test(rawTimestamp)
+  ) {
+    throw new Error(
+      `Invalid timestamp "${formatUntrustedValue(rawTimestamp)}" (expected non-empty timestamp string without path separators).`,
+    );
+  }
   const targets: ReadonlyArray<{
     readonly kind: 'explore' | 'battle' | 'final';
     readonly filename: string;
@@ -2966,7 +3053,7 @@ export function commitCanonicalScreenshots(options: {
   }[] = [];
 
   for (const { picked, resolvedSourcePath, destPath } of normalizedSelections) {
-    if (options.signal?.aborted) {
+    if (validatedSignal?.aborted) {
       throw new Error('Preview smoke aborted by signal while validating screenshots.');
     }
     const srcAncestorCheck = findForbiddenSymlinkAncestor(resolvedSourcePath);
@@ -3081,7 +3168,7 @@ export function commitCanonicalScreenshots(options: {
     existingDestFlags.push(destStat !== null);
   }
 
-  if (options.signal?.aborted) {
+  if (validatedSignal?.aborted) {
     throw new Error('Preview smoke aborted by signal before committing screenshots.');
   }
   fs.mkdirSync(resolvedOutputDir, { recursive: true });
@@ -3098,7 +3185,7 @@ export function commitCanonicalScreenshots(options: {
       fs.writeFileSync(tmpPath, item.buf, { flag: 'wx' });
       stagedTemps.push(tmpPath);
     }
-    if (options.signal?.aborted) {
+    if (validatedSignal?.aborted) {
       throw new Error('Preview smoke aborted by signal while committing screenshots.');
     }
     for (let i = 0; i < validatedPayloads.length; i += 1) {

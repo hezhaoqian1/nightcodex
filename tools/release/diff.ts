@@ -12,6 +12,7 @@ import {
   extractChunkNameFromPathWithSortedKnown,
   findForbiddenSymlinkAncestor,
   readRegularFileSafeBounded,
+  validateCliArgv,
   validateWindowsPathSegments,
 } from './build';
 import type {
@@ -2136,27 +2137,7 @@ export function parseDiffCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): DiffCliOptions {
-  const rawArgv: unknown = argv;
-  if (!Array.isArray(rawArgv)) {
-    throw new Error(
-      `Invalid CLI arguments "${formatUntrustedValue(rawArgv)}" (expected array of strings).`,
-    );
-  }
-  const validatedArgv: string[] = [];
-  for (let i = 0; i < rawArgv.length; i += 1) {
-    if (!(i in rawArgv)) {
-      throw new Error(
-        `Invalid CLI argument at index ${i} (sparse array hole is forbidden; expected string).`,
-      );
-    }
-    const item: unknown = rawArgv[i];
-    if (typeof item !== 'string') {
-      throw new Error(
-        `Invalid CLI argument at index ${i} "${formatUntrustedValue(item)}" (expected string).`,
-      );
-    }
-    validatedArgv.push(item);
-  }
+  const validatedArgv = validateCliArgv(argv);
   const resolvedRepoRoot = resolveSafeDiffRepoRoot(repoRoot);
   let basePath: string | null = null;
   let headPath: string | null = null;

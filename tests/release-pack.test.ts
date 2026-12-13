@@ -3150,4 +3150,50 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19b (F2/F3): parsePackCliArgs validates argv strictly and packReleaseArchive post-write verification avoids raw fs.readFileSync', () => {
+    // F2: malformed argv must throw clean Error (never silently return defaults or throw TypeError)
+    const sparse: unknown[] = new Array(2);
+    sparse[1] = '--json';
+    const badArgvs: unknown[] = [
+      {},
+      null,
+      undefined,
+      '--json',
+      [123],
+      [null],
+      [{ toString: null }],
+      sparse,
+    ];
+    for (const badArgv of badArgvs) {
+      expect(() => {
+        try {
+          parsePackCliArgs(badArgv as unknown as readonly string[], REPO_ROOT);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid CLI argument/i);
+    }
+
+    // F3: packReleaseArchive must not call raw fs.readFileSync during post-write confirmation
+    const tmpRoot = makeTempDir('nightcodex-pack-c19b-');
+    try {
+      const distDir = path.join(tmpRoot, 'dist');
+      const outDir = path.join(tmpRoot, 'release');
+      writeEntriesToDir(distDir, createSyntheticReleaseFiles());
+
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+      try {
+        const packReport = packReleaseArchive({ distDir, outDir });
+        expect(packReport.ok, packReport.errors.join('\n')).toBe(true);
+        expect(readFileSpy).not.toHaveBeenCalled();
+      } finally {
+        readFileSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -2166,8 +2166,9 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
           preVerifiedArchive: verifiedHint,
         });
         expect(badCapRes.ok, `invalid cap ${String(badCap)} must fail`).toBe(false);
+        expect(badCapRes.checks[0]?.summary).toBe('FAIL (invalid configuration)');
         expect(
-          badCapRes.errors.some((e) => /Invalid maxUncompressedBytes/i.test(e)),
+          badCapRes.errors.some((e) => /Invalid maxArchiveUncompressedBytes/i.test(e)),
           `invalid cap ${String(badCap)} errors: ${badCapRes.errors.join('\n')}`,
         ).toBe(true);
       }
@@ -2258,6 +2259,47 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       expect(badRes.verifiedArchiveManifest).toBeNull();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 19b (F2/F5): parseVerifyReceiptCliArgs validates argv strictly and verifyReleaseReceipt validates maxArchiveUncompressedBytes upfront', () => {
+    // F2: malformed argv must throw clean Error (zero TypeError)
+    const sparse: unknown[] = new Array(2);
+    sparse[1] = '--json';
+    const badArgvs: unknown[] = [
+      {},
+      null,
+      undefined,
+      '--json',
+      [123],
+      [null],
+      [{ toString: null }],
+      sparse,
+    ];
+    for (const badArgv of badArgvs) {
+      expect(() => {
+        try {
+          parseVerifyReceiptCliArgs(badArgv as unknown as readonly string[], REPO_ROOT);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid CLI argument/i);
+    }
+
+    // F5: invalid maxArchiveUncompressedBytes must fail upfront in configErrors even when receiptPath is missing
+    for (const badLimit of [-1, 0, Number.NaN, 1.5, '64mb' as unknown as number]) {
+      const report = verifyReleaseReceipt({
+        receiptPath: path.join(os.tmpdir(), 'definitely-missing-c19b-receipt.json'),
+        maxArchiveUncompressedBytes: badLimit,
+      });
+      expect(report.ok).toBe(false);
+      expect(report.checks[0]?.summary).toBe('FAIL (invalid configuration)');
+      expect(
+        report.errors.some((e) => /Invalid maxArchiveUncompressedBytes/i.test(e)),
+        report.errors.join('\n'),
+      ).toBe(true);
     }
   });
 });

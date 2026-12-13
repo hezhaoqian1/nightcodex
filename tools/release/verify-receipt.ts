@@ -5,6 +5,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { validateCliArgv } from './build';
 import {
   parseSha256FileContent,
   verifyAndReadReleaseArchive,
@@ -539,6 +540,7 @@ export function parseVerifyReceiptCliArgs(
   argv: readonly string[],
   cwd: string = process.cwd(),
 ): VerifyReceiptCliOptions {
+  const validatedArgv = validateCliArgv(argv);
   const resolvedCwd = resolveSafeVerifyReceiptCwd(cwd);
   const resolveCheckedCliPath = (raw: string, flag: string): string => {
     assertValidCliWindowsPath(raw, flag);
@@ -570,7 +572,7 @@ export function parseVerifyReceiptCliArgs(
     flag: string,
     idx: number,
   ): { readonly raw: string; readonly nextIdx: number } => {
-    const next = argv[idx + 1];
+    const next = validatedArgv[idx + 1];
     if (
       next === undefined ||
       next.trim().length === 0 ||
@@ -582,11 +584,8 @@ export function parseVerifyReceiptCliArgs(
     return { raw: next, nextIdx: idx + 1 };
   };
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
+  for (let i = 0; i < validatedArgv.length; i += 1) {
+    const arg = validatedArgv[i]!;
     if (CONTROL_CHARS_RE.test(arg)) {
       throw new Error('CLI arguments must not contain NUL or ASCII control characters.');
     }
@@ -2770,6 +2769,7 @@ function verifyReleaseReceiptInternal(
   const rawRequireFull: unknown = options.requireFull !== undefined ? options.requireFull : false;
   const rawRequireSmoke: unknown = options.requireSmoke !== undefined ? options.requireSmoke : false;
   const maxReceiptBytes = options.maxReceiptBytes ?? MAX_RECEIPT_FILE_BYTES;
+  const rawMaxArchiveUncompressedBytes: unknown = options.maxArchiveUncompressedBytes;
   const resolutionMode: ReceiptVerificationMode =
     rawBundleDir !== null || rawScreenshotsDir !== null ? 'relocated' : 'in-place';
 
@@ -2795,6 +2795,16 @@ function verifyReleaseReceiptInternal(
   if (!Number.isSafeInteger(maxReceiptBytes) || maxReceiptBytes <= 0) {
     configErrors.push(
       `Invalid maxReceiptBytes "${formatUntrustedValue(maxReceiptBytes)}" (expected positive safe integer).`,
+    );
+  }
+  if (
+    rawMaxArchiveUncompressedBytes !== undefined &&
+    (typeof rawMaxArchiveUncompressedBytes !== 'number' ||
+      !Number.isSafeInteger(rawMaxArchiveUncompressedBytes) ||
+      rawMaxArchiveUncompressedBytes <= 0)
+  ) {
+    configErrors.push(
+      `Invalid maxArchiveUncompressedBytes "${formatUntrustedValue(rawMaxArchiveUncompressedBytes)}" (expected positive safe integer).`,
     );
   }
   if (configErrors.length > 0) {
@@ -2838,6 +2848,7 @@ function verifyReleaseReceiptInternal(
   const requireScreenshots = rawRequireScreenshots as boolean;
   const requireFull = rawRequireFull as boolean;
   const requireSmoke = rawRequireSmoke as boolean;
+  const validatedMaxArchiveUncompressedBytes = rawMaxArchiveUncompressedBytes as number | undefined;
 
   // Stage 1: Receipt file inspection & JSON parsing.
   const readResult = readReceiptJsonFile(options.receiptPath, maxReceiptBytes);
@@ -3162,15 +3173,15 @@ function verifyReleaseReceiptInternal(
             resolvedArchivePath,
             resolvedSha256Path,
             options.preVerifiedArchive,
-            options.maxArchiveUncompressedBytes,
+            validatedMaxArchiveUncompressedBytes,
           )
         : null;
     if (archiveVerifyReport === null) {
       const archiveRes = verifyAndReadReleaseArchive({
         archivePath: resolvedArchivePath,
         sha256FilePath: resolvedSha256Path,
-        ...(options.maxArchiveUncompressedBytes !== undefined
-          ? { maxUncompressedBytes: options.maxArchiveUncompressedBytes }
+        ...(validatedMaxArchiveUncompressedBytes !== undefined
+          ? { maxUncompressedBytes: validatedMaxArchiveUncompressedBytes }
           : {}),
       });
       archiveVerifyReport = archiveRes.report;

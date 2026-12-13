@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_RELEASE_BUDGETS,
+  assertOptionalAbortSignal,
   assertSafeOutDir,
   buildArtifactManifest,
   bytesToDecimalKb,
@@ -4048,6 +4049,193 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 19b (F1/F3/F4): catches AbortSignal.prototype/throwing getters, reads package.json via O_NOFOLLOW bounded openSync, and guards configHasCustomPlugins/compareBuildPasses', async () => {
+    // F1: assertOptionalAbortSignal must catch prototype / throwing-getter AbortSignal objects cleanly (zero TypeError)
+    const throwingSignal = {
+      get aborted(): boolean {
+        throw new Error('aborted getter boom');
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const throwingAddSignal = {
+      aborted: false,
+      get addEventListener(): () => void {
+        throw new Error('addEventListener getter boom');
+      },
+      removeEventListener() {},
+    };
+    for (const badSignal of [
+      AbortSignal.prototype,
+      Object.create(AbortSignal.prototype),
+      throwingSignal,
+      throwingAddSignal,
+    ]) {
+      expect(() => {
+        try {
+          assertOptionalAbortSignal(badSignal);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid signal.*AbortSignal/i);
+    }
+
+    await expect(
+      (async () => {
+        try {
+          await runSingleCleanBuild(
+            REPO_ROOT,
+            path.join(REPO_ROOT, 'dist'),
+            AbortSignal.prototype as unknown as AbortSignal,
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      })(),
+    ).rejects.toThrow(/Invalid signal.*AbortSignal/i);
+
+    // F3: readReleasePackageMetadata via buildArtifactManifest must use O_NOFOLLOW openSync (zero fs.readFileSync) and reject symlinked package.json
+    const fakeRepo = makeTempDir('nightcodex-build-c19b-');
+    try {
+      const outDir = path.join(fakeRepo, 'dist');
+      writeValidFixture(outDir);
+      const verification = verifyBuildOutput(outDir);
+      expect(verification.ok).toBe(true);
+      const pkgPath = path.join(fakeRepo, 'package.json');
+      fs.writeFileSync(
+        pkgPath,
+        JSON.stringify({ name: 'c19b-demo', version: '1.0.0', dependencies: { phaser: '3.90.0' } }),
+        'utf8',
+      );
+
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+      try {
+        const manifest = buildArtifactManifest(fakeRepo, outDir, verification, './');
+        expect(manifest.packageName).toBe('c19b-demo');
+        expect(readFileSpy).not.toHaveBeenCalled();
+      } finally {
+        readFileSpy.mockRestore();
+      }
+
+      const realLstat = fs.lstatSync;
+      const symlinkSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((
+        p: fs.PathLike,
+        opts?: fs.StatOptions,
+      ) => {
+        const res = realLstat(p, opts as never);
+        if (path.resolve(String(p)) === path.resolve(pkgPath)) {
+          return Object.assign(Object.create(Object.getPrototypeOf(res)), res, {
+            isSymbolicLink: () => true,
+            isFile: () => false,
+          });
+        }
+        return res;
+      }) as typeof fs.lstatSync);
+      try {
+        expect(() => buildArtifactManifest(fakeRepo, outDir, verification, './')).toThrow(
+          /Invalid package\.json metadata.*regular file|symlink/i,
+        );
+      } finally {
+        symlinkSpy.mockRestore();
+      }
+
+      // F4: configHasCustomPlugins returns false cleanly on non-object inputs (zero TypeError)
+      for (const badCfg of [null, undefined, 'bad', 123, []]) {
+        expect(configHasCustomPlugins(badCfg as unknown as Record<string, unknown>)).toBe(false);
+      }
+
+      // F4: compareBuildPasses validates malformed inputs cleanly (zero TypeError)
+      const validManifest = buildArtifactManifest(fakeRepo, outDir, verification, './');
+      const validPass: ReleaseBuildPassResult = {
+        durationMs: 10,
+        manifest: validManifest,
+        manifestSha256: 'a'.repeat(64),
+      };
+      const sparseScripts = ['assets/index-AAA11111.js'];
+      delete sparseScripts[0];
+      const badPasses: unknown[] = [
+        null,
+        undefined,
+        'bad',
+        {},
+        { manifest: null },
+        { manifest: { entry: null, totals: {}, files: [] } },
+        { manifest: { entry: { scripts: sparseScripts, stylesheets: [] }, totals: {}, files: [] } },
+        { manifest: { entry: { scripts: [], stylesheets: [] }, totals: null, files: [] } },
+        { manifest: { entry: { scripts: [], stylesheets: [] }, totals: {}, files: [null] } },
+      ];
+      for (const badPass of badPasses) {
+        expect(() => {
+          try {
+            compareBuildPasses(badPass as unknown as ReleaseBuildPassResult, validPass);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid pass1/i);
+      }
+    } finally {
+      fs.rmSync(fakeRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 19b R1 (P2 #2): compareBuildPasses safely formats hostile { toString: null } / null-proto / Symbol scalar fields without throwing TypeError', () => {
+    const fakeRepo = makeTempDir('nightcodex-build-c19b-r1-');
+    try {
+      const outDir = path.join(fakeRepo, 'dist');
+      writeValidFixture(outDir);
+      const verification = verifyBuildOutput(outDir);
+      expect(verification.ok).toBe(true);
+      fs.writeFileSync(
+        path.join(fakeRepo, 'package.json'),
+        JSON.stringify({ name: 'c19b-r1', version: '1.0.0', dependencies: { phaser: '3.90.0' } }),
+        'utf8',
+      );
+      const validManifest = buildArtifactManifest(fakeRepo, outDir, verification, './');
+      const validPass: ReleaseBuildPassResult = {
+        durationMs: 10,
+        manifest: validManifest,
+        manifestSha256: 'a'.repeat(64),
+      };
+      const firstFile = validManifest.files[0]!;
+      const nullProto = Object.create(null) as unknown;
+      const hostilePass = {
+        durationMs: 10,
+        manifestSha256: Symbol('bad-sha'),
+        manifest: {
+          ...validManifest,
+          packageName: { toString: null },
+          base: nullProto,
+          totals: {
+            ...validManifest.totals,
+            rawBytes: { toString: null },
+          },
+          files: [
+            {
+              ...firstFile,
+              sha256: { toString: null },
+              rawBytes: Symbol('bad-bytes'),
+            },
+          ],
+        },
+      } as unknown as ReleaseBuildPassResult;
+
+      const diffs = compareBuildPasses(hostilePass, validPass);
+      expect(diffs.some((d) => d.includes('packageName mismatch: pass1=[Object]'))).toBe(true);
+      expect(diffs.some((d) => d.includes('base mismatch: pass1=[Object]'))).toBe(true);
+      expect(diffs.some((d) => d.includes('totals.rawBytes mismatch: pass1=[Object]'))).toBe(true);
+      expect(diffs.some((d) => d.includes(`SHA-256 mismatch for ${firstFile.path}: pass1=[Object]`))).toBe(true);
+      expect(diffs.some((d) => d.includes('build-manifest.json SHA-256 mismatch: pass1=[Object]'))).toBe(true);
+    } finally {
+      fs.rmSync(fakeRepo, { recursive: true, force: true });
     }
   });
 });

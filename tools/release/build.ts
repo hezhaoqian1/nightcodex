@@ -34,6 +34,30 @@ export type SafeBoundedReadResult =
   | { readonly ok: true; readonly buffer: Buffer; readonly stat: fs.BigIntStats }
   | { readonly ok: false; readonly error: string; readonly code?: string };
 
+export function validateCliArgv(argv: unknown): readonly string[] {
+  if (!Array.isArray(argv)) {
+    throw new Error(
+      `Invalid CLI arguments "${formatUntrustedValue(argv)}" (expected array of strings).`,
+    );
+  }
+  const validatedArgv: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (!(i in argv)) {
+      throw new Error(
+        `Invalid CLI argument at index ${i} (sparse array hole is forbidden; expected string).`,
+      );
+    }
+    const item: unknown = argv[i];
+    if (typeof item !== 'string') {
+      throw new Error(
+        `Invalid CLI argument at index ${i} "${formatUntrustedValue(item)}" (expected string).`,
+      );
+    }
+    validatedArgv.push(item);
+  }
+  return validatedArgv;
+}
+
 export function assertOptionalAbortSignal(
   signal: unknown,
   label = 'signal',
@@ -45,11 +69,23 @@ export function assertOptionalAbortSignal(
     typeof signal === 'object' && signal !== null
       ? (signal as Readonly<Record<string, unknown>>)
       : null;
+  if (sigObj === null) {
+    throw new Error(`Invalid ${label} "${formatUntrustedValue(signal)}" (expected AbortSignal).`);
+  }
+  let aborted: unknown;
+  let addEventListener: unknown;
+  let removeEventListener: unknown;
+  try {
+    aborted = sigObj['aborted'];
+    addEventListener = sigObj['addEventListener'];
+    removeEventListener = sigObj['removeEventListener'];
+  } catch {
+    throw new Error(`Invalid ${label} "${formatUntrustedValue(signal)}" (expected AbortSignal).`);
+  }
   if (
-    sigObj === null ||
-    typeof sigObj['aborted'] !== 'boolean' ||
-    typeof sigObj['addEventListener'] !== 'function' ||
-    typeof sigObj['removeEventListener'] !== 'function'
+    typeof aborted !== 'boolean' ||
+    typeof addEventListener !== 'function' ||
+    typeof removeEventListener !== 'function'
   ) {
     throw new Error(`Invalid ${label} "${formatUntrustedValue(signal)}" (expected AbortSignal).`);
   }
@@ -95,14 +131,20 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
       typeof rawExpectedStat === 'object' && rawExpectedStat !== null
         ? (rawExpectedStat as Readonly<Record<string, unknown>>)
         : null;
-    if (
-      statObj === null ||
-      typeof statObj['isSymbolicLink'] !== 'function' ||
-      typeof statObj['isFile'] !== 'function' ||
-      typeof statObj['size'] !== 'bigint' ||
-      typeof statObj['dev'] !== 'bigint' ||
-      typeof statObj['ino'] !== 'bigint'
-    ) {
+    let hasValidStatShape = false;
+    if (statObj !== null) {
+      try {
+        hasValidStatShape =
+          typeof statObj['isSymbolicLink'] === 'function' &&
+          typeof statObj['isFile'] === 'function' &&
+          typeof statObj['size'] === 'bigint' &&
+          typeof statObj['dev'] === 'bigint' &&
+          typeof statObj['ino'] === 'bigint';
+      } catch {
+        hasValidStatShape = false;
+      }
+    }
+    if (!hasValidStatShape) {
       return {
         ok: false,
         error: `Invalid expectedStat "${formatUntrustedValue(rawExpectedStat)}" for ${label} (expected fs.BigIntStats).`,
@@ -2281,27 +2323,7 @@ export function parseBuildCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): BuildCliOptions {
-  const rawArgv: unknown = argv;
-  if (!Array.isArray(rawArgv)) {
-    throw new Error(
-      `Invalid CLI arguments "${formatUntrustedValue(rawArgv)}" (expected array of strings).`,
-    );
-  }
-  const validatedArgv: string[] = [];
-  for (let i = 0; i < rawArgv.length; i += 1) {
-    if (!(i in rawArgv)) {
-      throw new Error(
-        `Invalid CLI argument at index ${i} (sparse array hole is forbidden; expected string).`,
-      );
-    }
-    const item: unknown = rawArgv[i];
-    if (typeof item !== 'string') {
-      throw new Error(
-        `Invalid CLI argument at index ${i} "${formatUntrustedValue(item)}" (expected string).`,
-      );
-    }
-    validatedArgv.push(item);
-  }
+  const validatedArgv = validateCliArgv(argv);
   let outDir = path.join(resolveSafeRepoRoot(repoRoot), 'dist');
   let verifyReproducible = false;
   let json = false;
@@ -3430,11 +3452,22 @@ function resolveVitePackageJsonPath(): string {
   return toolRequire.resolve('vite/package.json');
 }
 
+const MAX_METADATA_JSON_BYTES = 4 * 1024 * 1024; // 4 MiB safety cap for package.json metadata
+
 function readReleasePackageMetadata(repoRoot: string): ReleasePackageMetadata {
   const pkgPath = path.join(repoRoot, 'package.json');
+  const pkgRead = readRegularFileSafeBounded({
+    filePath: pkgPath,
+    maxBytes: MAX_METADATA_JSON_BYTES,
+    minBytes: 1,
+    label: `package.json "${pkgPath}"`,
+  });
+  if (!pkgRead.ok) {
+    throw new Error(`Invalid package.json metadata at "${pkgPath}": ${pkgRead.error}`);
+  }
   let rawPkg: unknown;
   try {
-    rawPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    rawPkg = JSON.parse(STRICT_UTF8_DECODER.decode(pkgRead.buffer));
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`Invalid package.json metadata at "${pkgPath}": ${msg}`);
@@ -3467,9 +3500,18 @@ function readReleasePackageMetadata(repoRoot: string): ReleasePackageMetadata {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`Invalid installed Vite package metadata: ${msg}`);
   }
+  const vitePkgRead = readRegularFileSafeBounded({
+    filePath: vitePkgPath,
+    maxBytes: MAX_METADATA_JSON_BYTES,
+    minBytes: 1,
+    label: `Vite package.json "${vitePkgPath}"`,
+  });
+  if (!vitePkgRead.ok) {
+    throw new Error(`Invalid installed Vite package metadata at "${vitePkgPath}": ${vitePkgRead.error}`);
+  }
   let rawVitePkg: unknown;
   try {
-    rawVitePkg = JSON.parse(fs.readFileSync(vitePkgPath, 'utf8'));
+    rawVitePkg = JSON.parse(STRICT_UTF8_DECODER.decode(vitePkgRead.buffer));
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`Invalid installed Vite package metadata at "${vitePkgPath}": ${msg}`);
@@ -3694,7 +3736,11 @@ function buildConfigHasBundlerPlugins(buildCfg: unknown): boolean {
 }
 
 export function configHasCustomPlugins(cfg: UserConfig | Readonly<Record<string, unknown>>): boolean {
-  const rawCfg = cfg as Readonly<Record<string, unknown>>;
+  const rawCfgInput: unknown = cfg;
+  if (!isPlainObject(rawCfgInput)) {
+    return false;
+  }
+  const rawCfg = rawCfgInput;
   if (hasPluginOption(rawCfg['plugins'])) {
     return true;
   }
@@ -4359,39 +4405,110 @@ function compareStringArrays(
   }
 }
 
+function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuildPassResult {
+  if (!isPlainObject(pass)) {
+    throw new Error(`Invalid ${label} "${formatUntrustedValue(pass)}" (expected plain object).`);
+  }
+  const manifest = pass['manifest'];
+  if (!isPlainObject(manifest)) {
+    throw new Error(
+      `Invalid ${label}.manifest "${formatUntrustedValue(manifest)}" (expected plain object).`,
+    );
+  }
+  const entry = manifest['entry'];
+  if (!isPlainObject(entry)) {
+    throw new Error(
+      `Invalid ${label}.manifest.entry "${formatUntrustedValue(entry)}" (expected plain object).`,
+    );
+  }
+  for (const arrKey of ['scripts', 'stylesheets'] as const) {
+    const arr = entry[arrKey];
+    if (!Array.isArray(arr)) {
+      throw new Error(
+        `Invalid ${label}.manifest.entry.${arrKey} "${formatUntrustedValue(arr)}" (expected string array).`,
+      );
+    }
+    for (let i = 0; i < arr.length; i += 1) {
+      if (!(i in arr) || typeof arr[i] !== 'string') {
+        throw new Error(
+          `Invalid ${label}.manifest.entry.${arrKey}[${i}] "${formatUntrustedValue(arr[i])}" (expected string).`,
+        );
+      }
+    }
+  }
+  const totals = manifest['totals'];
+  if (!isPlainObject(totals)) {
+    throw new Error(
+      `Invalid ${label}.manifest.totals "${formatUntrustedValue(totals)}" (expected plain object).`,
+    );
+  }
+  const files = manifest['files'];
+  if (!Array.isArray(files)) {
+    throw new Error(
+      `Invalid ${label}.manifest.files "${formatUntrustedValue(files)}" (expected array).`,
+    );
+  }
+  for (let i = 0; i < files.length; i += 1) {
+    if (!(i in files) || !isPlainObject(files[i])) {
+      throw new Error(
+        `Invalid ${label}.manifest.files[${i}] "${formatUntrustedValue(files[i])}" (expected plain object).`,
+      );
+    }
+    const fileEntry = files[i] as Readonly<Record<string, unknown>>;
+    if (typeof fileEntry['path'] !== 'string' || fileEntry['path'].length === 0) {
+      throw new Error(
+        `Invalid ${label}.manifest.files[${i}].path "${formatUntrustedValue(fileEntry['path'])}" (expected non-empty string).`,
+      );
+    }
+  }
+  return pass as unknown as ReleaseBuildPassResult;
+}
+
 export function compareBuildPasses(
   pass1: ReleaseBuildPassResult,
   pass2: ReleaseBuildPassResult,
 ): readonly string[] {
+  const validPass1 = validateBuildPassForCompare(pass1, 'pass1');
+  const validPass2 = validateBuildPassForCompare(pass2, 'pass2');
   const diffs: string[] = [];
-  const m1 = pass1.manifest;
-  const m2 = pass2.manifest;
+  const m1 = validPass1.manifest;
+  const m2 = validPass2.manifest;
 
   if (m1.schemaVersion !== m2.schemaVersion) {
-    diffs.push(`schemaVersion mismatch: pass1=${m1.schemaVersion} vs pass2=${m2.schemaVersion}`);
+    diffs.push(
+      `schemaVersion mismatch: pass1=${formatUntrustedValue(m1.schemaVersion)} vs pass2=${formatUntrustedValue(m2.schemaVersion)}`,
+    );
   }
   if (m1.packageName !== m2.packageName) {
-    diffs.push(`packageName mismatch: pass1=${m1.packageName} vs pass2=${m2.packageName}`);
+    diffs.push(
+      `packageName mismatch: pass1=${formatUntrustedValue(m1.packageName)} vs pass2=${formatUntrustedValue(m2.packageName)}`,
+    );
   }
   if (m1.packageVersion !== m2.packageVersion) {
     diffs.push(
-      `packageVersion mismatch: pass1=${m1.packageVersion} vs pass2=${m2.packageVersion}`,
+      `packageVersion mismatch: pass1=${formatUntrustedValue(m1.packageVersion)} vs pass2=${formatUntrustedValue(m2.packageVersion)}`,
     );
   }
   if (m1.base !== m2.base) {
-    diffs.push(`base mismatch: pass1=${m1.base} vs pass2=${m2.base}`);
+    diffs.push(
+      `base mismatch: pass1=${formatUntrustedValue(m1.base)} vs pass2=${formatUntrustedValue(m2.base)}`,
+    );
   }
   if (m1.phaserVersion !== m2.phaserVersion) {
     diffs.push(
-      `phaserVersion mismatch: pass1=${m1.phaserVersion} vs pass2=${m2.phaserVersion}`,
+      `phaserVersion mismatch: pass1=${formatUntrustedValue(m1.phaserVersion)} vs pass2=${formatUntrustedValue(m2.phaserVersion)}`,
     );
   }
   if (m1.viteVersion !== m2.viteVersion) {
-    diffs.push(`viteVersion mismatch: pass1=${m1.viteVersion} vs pass2=${m2.viteVersion}`);
+    diffs.push(
+      `viteVersion mismatch: pass1=${formatUntrustedValue(m1.viteVersion)} vs pass2=${formatUntrustedValue(m2.viteVersion)}`,
+    );
   }
 
   if (m1.entry.html !== m2.entry.html) {
-    diffs.push(`entry.html mismatch: pass1=${m1.entry.html} vs pass2=${m2.entry.html}`);
+    diffs.push(
+      `entry.html mismatch: pass1=${formatUntrustedValue(m1.entry.html)} vs pass2=${formatUntrustedValue(m2.entry.html)}`,
+    );
   }
   compareStringArrays('entry.scripts', m1.entry.scripts, m2.entry.scripts, diffs);
   compareStringArrays('entry.stylesheets', m1.entry.stylesheets, m2.entry.stylesheets, diffs);
@@ -4411,7 +4528,9 @@ export function compareBuildPasses(
   ] as const;
   for (const key of totalKeys) {
     if (m1.totals[key] !== m2.totals[key]) {
-      diffs.push(`totals.${key} mismatch: pass1=${m1.totals[key]} vs pass2=${m2.totals[key]}`);
+      diffs.push(
+        `totals.${key} mismatch: pass1=${formatUntrustedValue(m1.totals[key])} vs pass2=${formatUntrustedValue(m2.totals[key])}`,
+      );
     }
   }
 
@@ -4461,41 +4580,45 @@ export function compareBuildPasses(
       continue;
     }
     if (f1.kind !== f2.kind) {
-      diffs.push(`Artifact kind mismatch for ${relPath}: pass1=${f1.kind} vs pass2=${f2.kind}`);
+      diffs.push(
+        `Artifact kind mismatch for ${relPath}: pass1=${formatUntrustedValue(f1.kind)} vs pass2=${formatUntrustedValue(f2.kind)}`,
+      );
     }
     if (f1.rawBytes !== f2.rawBytes) {
       diffs.push(
-        `Byte size mismatch for ${relPath}: pass1=${f1.rawBytes}B vs pass2=${f2.rawBytes}B`,
+        `Byte size mismatch for ${relPath}: pass1=${formatUntrustedValue(f1.rawBytes)}B vs pass2=${formatUntrustedValue(f2.rawBytes)}B`,
       );
     }
     if (f1.decimalKb !== f2.decimalKb) {
       diffs.push(
-        `decimalKb mismatch for ${relPath}: pass1=${f1.decimalKb} vs pass2=${f2.decimalKb}`,
+        `decimalKb mismatch for ${relPath}: pass1=${formatUntrustedValue(f1.decimalKb)} vs pass2=${formatUntrustedValue(f2.decimalKb)}`,
       );
     }
     if (f1.gzipBytes !== f2.gzipBytes) {
       diffs.push(
-        `gzipBytes mismatch for ${relPath}: pass1=${f1.gzipBytes}B vs pass2=${f2.gzipBytes}B`,
+        `gzipBytes mismatch for ${relPath}: pass1=${formatUntrustedValue(f1.gzipBytes)}B vs pass2=${formatUntrustedValue(f2.gzipBytes)}B`,
       );
     }
     if (f1.gzipDecimalKb !== f2.gzipDecimalKb) {
       diffs.push(
-        `gzipDecimalKb mismatch for ${relPath}: pass1=${f1.gzipDecimalKb} vs pass2=${f2.gzipDecimalKb}`,
+        `gzipDecimalKb mismatch for ${relPath}: pass1=${formatUntrustedValue(f1.gzipDecimalKb)} vs pass2=${formatUntrustedValue(f2.gzipDecimalKb)}`,
       );
     }
     if (f1.sha256 !== f2.sha256) {
-      diffs.push(`SHA-256 mismatch for ${relPath}: pass1=${f1.sha256} vs pass2=${f2.sha256}`);
+      diffs.push(
+        `SHA-256 mismatch for ${relPath}: pass1=${formatUntrustedValue(f1.sha256)} vs pass2=${formatUntrustedValue(f2.sha256)}`,
+      );
     }
   }
 
   if (m1.aggregateSha256 !== m2.aggregateSha256) {
     diffs.push(
-      `aggregateSha256 mismatch: pass1=${m1.aggregateSha256} vs pass2=${m2.aggregateSha256}`,
+      `aggregateSha256 mismatch: pass1=${formatUntrustedValue(m1.aggregateSha256)} vs pass2=${formatUntrustedValue(m2.aggregateSha256)}`,
     );
   }
-  if (pass1.manifestSha256 !== pass2.manifestSha256) {
+  if (validPass1.manifestSha256 !== validPass2.manifestSha256) {
     diffs.push(
-      `build-manifest.json SHA-256 mismatch: pass1=${pass1.manifestSha256} vs pass2=${pass2.manifestSha256}`,
+      `build-manifest.json SHA-256 mismatch: pass1=${formatUntrustedValue(validPass1.manifestSha256)} vs pass2=${formatUntrustedValue(validPass2.manifestSha256)}`,
     );
   }
 

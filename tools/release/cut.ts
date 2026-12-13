@@ -8,6 +8,8 @@ import {
   assertOptionalAbortSignal,
   assertSafeOutDir,
   findForbiddenSymlinkAncestor,
+  readRegularFileSafeBounded,
+  validateCliArgv,
 } from './build';
 import {
   bundleReleaseArtifacts,
@@ -39,6 +41,7 @@ export const DEFAULT_CUT_SMOKE_FLOORS = 5;
 export const DEFAULT_CUT_SMOKE_SUBPATH = '/nightcodex/v0.1.0/';
 
 const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const WINDOWS_RESERVED_ARCHIVE_BASENAME_RE =
   /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
@@ -910,6 +913,7 @@ export function parseCutCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): CutCliOptions {
+  const validatedArgv = validateCliArgv(argv);
   const resolvedRepoRoot = resolveSafeCutRepoRoot(repoRoot);
 
   let mode: PreflightMode = 'full';
@@ -965,7 +969,7 @@ export function parseCutCliArgs(
     flag: string,
     idx: number,
   ): { readonly resolved: string; readonly nextIdx: number } => {
-    const next = argv[idx + 1];
+    const next = validatedArgv[idx + 1];
     if (
       next === undefined ||
       next.trim().length === 0 ||
@@ -988,18 +992,15 @@ export function parseCutCliArgs(
     idx: number,
     expectation: string,
   ): { readonly value: string; readonly nextIdx: number } => {
-    const next = argv[idx + 1];
+    const next = validatedArgv[idx + 1];
     if (next === undefined || next.trim().length === 0) {
       throw new Error(`Option ${flag} requires ${expectation}.`);
     }
     return { value: next, nextIdx: idx + 1 };
   };
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
+  for (let i = 0; i < validatedArgv.length; i += 1) {
+    const arg = validatedArgv[i]!;
 
     if (arg === '-h' || arg === '--help') {
       help = true;
@@ -1035,7 +1036,7 @@ export function parseCutCliArgs(
       if (sawReleaseDir) {
         throw new Error('Duplicate --release-dir option.');
       }
-      const nextRaw = argv[i + 1];
+      const nextRaw = validatedArgv[i + 1];
       if (
         nextRaw === undefined ||
         nextRaw.trim().length === 0 ||
@@ -1067,7 +1068,7 @@ export function parseCutCliArgs(
       if (sawOutFile) {
         throw new Error('Duplicate --out option.');
       }
-      const nextRaw = argv[i + 1];
+      const nextRaw = validatedArgv[i + 1];
       if (
         nextRaw === undefined ||
         nextRaw.trim().length === 0 ||
@@ -1105,7 +1106,7 @@ export function parseCutCliArgs(
       if (sawReportOut) {
         throw new Error('Duplicate --report-out option.');
       }
-      const nextRaw = argv[i + 1];
+      const nextRaw = validatedArgv[i + 1];
       if (
         nextRaw === undefined ||
         nextRaw.trim().length === 0 ||
@@ -1420,11 +1421,16 @@ function deriveExpectedArchivePathFromJsonMeta(
   releaseDir: string,
 ): string | null {
   try {
-    const stat = fs.lstatSync(jsonPath);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size <= 0 || stat.size > 4 * 1024 * 1024) {
+    const readRes = readRegularFileSafeBounded({
+      filePath: jsonPath,
+      maxBytes: 4 * 1024 * 1024,
+      minBytes: 1,
+      label: `metadata "${jsonPath}"`,
+    });
+    if (!readRes.ok) {
       return null;
     }
-    const parsed: unknown = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    const parsed: unknown = JSON.parse(STRICT_UTF8_DECODER.decode(readRes.buffer));
     if (!isPlainObject(parsed)) {
       return null;
     }

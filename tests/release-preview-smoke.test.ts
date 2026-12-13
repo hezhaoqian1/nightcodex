@@ -4428,4 +4428,213 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19b (F2/F3/F4/F6): validates preview CLI argv, serves static assets via O_NOFOLLOW bounded openSync, skips dir/empty/symlink screenshots, guards extractAssetChunkUrls, and reads options.signal once', async () => {
+    // F2: parsePreviewSmokeArgs rejects malformed argv cleanly (never silently returns defaults or throws TypeError)
+    const sparse: unknown[] = new Array(2);
+    sparse[1] = '--json';
+    for (const badArgv of [{}, null, undefined, '--json', [123], [null], [{ toString: null }], sparse]) {
+      expect(() => {
+        try {
+          parsePreviewSmokeArgs(badArgv as unknown as readonly string[], REPO_ROOT);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid CLI argument/i);
+    }
+
+    const tmp = makeTempDir('nightcodex-smoke-c19b-');
+    try {
+      // F3: startSubpathStaticServer serves GET/HEAD via O_NOFOLLOW openSync (zero fs.readFileSync) and 404s on fstatSync inode swap
+      const distDir = path.join(tmp, 'dist');
+      writeSyntheticDistFixture(distDir);
+      const port = 17931;
+      const server = await startSubpathStaticServer({
+        distDir,
+        port,
+        subpathPrefix: '/app/',
+      });
+      try {
+        const readFileSpy = vi.spyOn(fs, 'readFileSync');
+        try {
+          const getRes = await fetch(`http://127.0.0.1:${port}/app/index.html`);
+          expect(getRes.status).toBe(200);
+          const html = await getRes.text();
+          expect(html).toContain('<!doctype html>');
+          const headRes = await fetch(`http://127.0.0.1:${port}/app/index.html`, { method: 'HEAD' });
+          expect(headRes.status).toBe(200);
+          await headRes.body?.cancel();
+          expect(readFileSpy).not.toHaveBeenCalled();
+        } finally {
+          readFileSpy.mockRestore();
+        }
+
+        const realFstat = fs.fstatSync;
+        const swapSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((
+          fd: number,
+          opts?: fs.StatOptions,
+        ) => {
+          const st = realFstat(fd, opts as never) as unknown as fs.BigIntStats;
+          if (opts !== undefined && typeof st.ino === 'bigint') {
+            return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+              ino: st.ino + 999n,
+            });
+          }
+          return st;
+        }) as typeof fs.fstatSync);
+        try {
+          const swappedRes = await fetch(`http://127.0.0.1:${port}/app/index.html`);
+          expect(swappedRes.status).toBe(404);
+          await swappedRes.body?.cancel();
+        } finally {
+          swapSpy.mockRestore();
+        }
+      } finally {
+        await server.stop();
+      }
+
+      // F4a: selectCanonicalScreenshots skips directories & 0-byte files (and validates string args)
+      const shotDir = path.join(tmp, 'shots');
+      fs.mkdirSync(shotDir, { recursive: true });
+      const safeLabel = 'prod-c19b';
+      const ts = '20261214T000000Z';
+      fs.writeFileSync(path.join(shotDir, `${safeLabel}-explore-start.png`), Buffer.alloc(128, 1));
+      fs.mkdirSync(path.join(shotDir, `${safeLabel}-battle-ready.png`)); // directory decoy!
+      fs.writeFileSync(path.join(shotDir, `${safeLabel}-boss-battle.png`), Buffer.alloc(128, 2));
+      fs.writeFileSync(path.join(shotDir, `${safeLabel}-final.png`), Buffer.alloc(0)); // 0-byte decoy!
+      fs.writeFileSync(path.join(shotDir, `${safeLabel}-boss-battle-f5.png`), Buffer.alloc(128, 3));
+
+      const selected = selectCanonicalScreenshots(shotDir, safeLabel, ts);
+      expect(selected.missingReasons).toEqual([]);
+      expect(selected.selections.map((s) => `${s.kind}:${s.tag}`)).toEqual([
+        'explore:explore-start',
+        'battle:boss-battle',
+        'final:boss-battle-f5',
+      ]);
+
+      for (const [d, l, t] of [
+        [null, safeLabel, ts],
+        [shotDir, '../evil', ts],
+        [shotDir, safeLabel, 123],
+      ]) {
+        expect(() => {
+          try {
+            selectCanonicalScreenshots(
+              d as unknown as string,
+              l as unknown as string,
+              t as unknown as string,
+            );
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid (tmpShotDir|safeLabel|timestamp)/i);
+      }
+
+      // F4b: extractAssetChunkUrls validates responses & expectedAssetUrlPrefix cleanly (zero TypeError)
+      const sparseResponses: unknown[] = new Array(2);
+      sparseResponses[1] = { url: 'http://127.0.0.1:16780/app/assets/a.js', status: 200, mimeType: 'text/javascript' };
+      const badCalls: Array<() => unknown> = [
+        () => extractAssetChunkUrls([], null as unknown as string),
+        () => extractAssetChunkUrls(null as unknown as readonly [], 'http://127.0.0.1:16780/app/assets/'),
+        () => extractAssetChunkUrls(sparseResponses as unknown as readonly [], 'http://127.0.0.1:16780/app/assets/'),
+        () => extractAssetChunkUrls([null] as unknown as readonly [], 'http://127.0.0.1:16780/app/assets/'),
+        () =>
+          extractAssetChunkUrls(
+            [{ url: 123, status: 200, mimeType: 'text/javascript' }] as unknown as readonly [],
+            'http://127.0.0.1:16780/app/assets/',
+          ),
+      ];
+      for (const call of badCalls) {
+        expect(() => {
+          try {
+            call();
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid (expectedAssetUrlPrefix|responses)/i);
+      }
+
+      // F6: extractVerifiedReleaseArchiveToTempDir reads options.signal strictly once upfront
+      const archiveDir = path.join(tmp, 'archive');
+      const customTmp = path.join(tmp, 'extract-root');
+      fs.mkdirSync(archiveDir, { recursive: true });
+      fs.mkdirSync(customTmp, { recursive: true });
+      const { archivePath, sha256FilePath } = writeSyntheticReleaseArchive(archiveDir);
+      let signalReads = 0;
+      const singleReadOpts = {
+        archivePath,
+        sha256FilePath,
+        tmpRoot: customTmp,
+        get signal(): AbortSignal | undefined {
+          signalReads += 1;
+          if (signalReads > 1) {
+            throw new Error('options.signal must not be re-read after upfront validation');
+          }
+          return undefined;
+        },
+      };
+      const extracted = await extractVerifiedReleaseArchiveToTempDir(singleReadOpts);
+      try {
+        expect(signalReads).toBe(1);
+        expect(fs.existsSync(path.join(extracted.extractedDir, 'index.html'))).toBe(true);
+      } finally {
+        await extracted.cleanup();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 19b R1 (P2 #1): commitCanonicalScreenshots reads options.signal strictly once upfront', () => {
+    const tmp = makeTempDir('nightcodex-commit-shots-c19b-r1-');
+    try {
+      const srcDir = path.join(tmp, 'src');
+      const outDir = path.join(tmp, 'out');
+      fs.mkdirSync(srcDir, { recursive: true });
+      const pngPayload = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(12_000, 0x42),
+      ]);
+      const kinds: ReadonlyArray<readonly ['explore' | 'battle' | 'final', string]> = [
+        ['explore', 'explore-start'],
+        ['battle', 'battle-ready'],
+        ['final', 'final'],
+      ];
+      const selections = kinds.map(([kind, tag]) => {
+        const sourcePath = path.join(srcDir, `${tag}.png`);
+        fs.writeFileSync(sourcePath, pngPayload);
+        return {
+          kind,
+          filename: `prod-${kind}-20261214T000000Z.png`,
+          tag,
+          sourcePath,
+        };
+      });
+
+      let signalReads = 0;
+      const result = commitCanonicalScreenshots({
+        outputDir: outDir,
+        selections,
+        priorFailureCount: 0,
+        get signal(): AbortSignal | undefined {
+          signalReads += 1;
+          if (signalReads > 1) {
+            throw new Error('commitCanonicalScreenshots must not re-read options.signal');
+          }
+          return undefined;
+        },
+      });
+      expect(signalReads).toBe(1);
+      expect(result.failureReasons).toEqual([]);
+      expect(result.files).toHaveLength(3);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
