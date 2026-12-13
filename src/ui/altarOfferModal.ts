@@ -1572,6 +1572,21 @@ export function mountAltarOfferModal(
         '暂不启封本座血契古坛，稍后重返此格可按 [E] 再次抉择。',
       ),
     );
+    // R69-B8N (16781 R128 Ugliest #2): Symmetrical stay-intact status pills balancing left-card member strip & closing 70-80px hollow void
+    const leaveFacts = createEl('div', 'nc-altar-leave-facts nc-num');
+    const leaveFactPairs: ReadonlyArray<readonly [string, string]> = [
+      ['古坛印记', '保留'],
+      ['本层敌意', '+0'],
+      ['全员气血', '零损'],
+    ];
+    for (let i = 0; i < leaveFactPairs.length; i += 1) {
+      const [label, val] = leaveFactPairs[i]!;
+      const pill = createEl('span', 'nc-altar-leave-fact');
+      pill.appendChild(createEl('span', 'nc-altar-leave-fact-label', label));
+      pill.appendChild(createEl('span', 'nc-altar-leave-fact-val', val));
+      leaveFacts.appendChild(pill);
+    }
+    downsideBox.appendChild(leaveFacts);
     downsideBox.appendChild(
       createEl(
         'p',

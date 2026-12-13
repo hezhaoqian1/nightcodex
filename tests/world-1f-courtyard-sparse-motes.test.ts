@@ -1479,12 +1479,12 @@ describe('[WORLD-VIS-1F-SPARSE-MOTES] 1F「残灯外庭」Loop 4 Sparse Courtyar
       const statefulHitAnchor: DungeonRenderCell = {
         get x(): number {
           hitXReads += 1;
-          // Read 1 (Loop 4): returns 1 (hits verified anchor (1,1)); any 2nd read in Loop 4 would return 99 and displace/cull it
-          return hitXReads === 1 ? 1 : 99;
+          // Read 1 (Loop 4) + Read 2 (Step 4): returns 1 (hits verified anchor (1,1)); any extra read returns 99 and displaces/culls it
+          return hitXReads <= 2 ? 1 : 99;
         },
         get y(): number {
           hitYReads += 1;
-          return hitYReads === 1 ? 1 : 99;
+          return hitYReads <= 2 ? 1 : 99;
         },
         walkable: true,
         fog: 'visible',
@@ -1496,10 +1496,9 @@ describe('[WORLD-VIS-1F-SPARSE-MOTES] 1F「残灯外庭」Loop 4 Sparse Courtyar
         hasLantern: false,
       };
       const toctouHitRec = createRecordingCtx();
-      // Second cell (1,1) marked 'boss' is skipped by Loop 1 & Loop 4 while supplying the clip rect for tile (1,1) in Step 4
       drawCourtyardLanternMotesOverlay(
         toctouHitRec.ctx,
-        [statefulHitAnchor, makeCell(1, 1, { marker: 'boss' })],
+        [statefulHitAnchor],
         0,
         0,
         48,

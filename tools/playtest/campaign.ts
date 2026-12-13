@@ -1248,6 +1248,7 @@ export async function inspectBaseCampSubModals(
           mutObs: null,
           disposed: false,
           longTasksSupported: false,
+          hasCorruptLongTask: false,
           rawEntries: [],
           getAnchorTs() {
             return typeof state.keyAnchorTs === 'number' &&
@@ -1257,11 +1258,24 @@ export async function inspectBaseCampSubModals(
               : state.armedAtTs;
           },
           recordEntries(list) {
-            if (!Array.isArray(list)) return;
+            if (!Array.isArray(list)) {
+              state.hasCorruptLongTask = true;
+              return;
+            }
             for (let i = 0; i < list.length; i += 1) {
               const e = list[i];
-              if (!e || typeof e.startTime !== 'number' || typeof e.duration !== 'number') continue;
-              if (!Number.isFinite(e.startTime) || !Number.isFinite(e.duration) || e.duration <= 0) continue;
+              if (
+                !e ||
+                typeof e.startTime !== 'number' ||
+                typeof e.duration !== 'number' ||
+                !Number.isFinite(e.startTime) ||
+                !Number.isFinite(e.duration) ||
+                e.duration < 0
+              ) {
+                state.hasCorruptLongTask = true;
+                continue;
+              }
+              if (e.duration === 0) continue;
               state.rawEntries.push({ startTime: e.startTime, duration: e.duration });
             }
           },
@@ -1385,8 +1399,8 @@ export async function inspectBaseCampSubModals(
           keyAnchored,
           rafMeasured,
           longTasksSupported: state.longTasksSupported === true,
-          longTasksCount,
-          longTasksMaxMs,
+          longTasksCount: state.hasCorruptLongTask ? Math.max(1, longTasksCount) : longTasksCount,
+          longTasksMaxMs: state.hasCorruptLongTask ? Number.NaN : longTasksMaxMs,
         };
         state.cleanup();
         return result;

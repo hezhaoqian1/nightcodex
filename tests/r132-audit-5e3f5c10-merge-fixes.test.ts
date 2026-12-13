@@ -574,7 +574,7 @@ describe('R132 Audit 5e3f5c10 (3 P1 + 1 P2): merge-intersection & boundary fixes
 
   it('2b. [P1 #2b] bossUltOnHitDamagedActors skips bench ally KOed by enemy on_hit counter triggered by front ally on_hit', () => {
     // Switch to slot 1 -> Boss AoE ult hits [slot1 (front), slot0 (back, low HP)].
-    // Slot 1's on_hit pokes Boss -> Boss's on_hit AoE counter KOs slot 0 -> slot 0's lethal on_hit MUST NOT fire -> Boss survives!
+    // Slot 1's on_hit hits Boss -> Boss's on_hit AoE counter KOs slot 0 -> slot 0's lethal on_hit MUST NOT fire -> Boss survives!
     const slot0Probe = makeUnit(baseBattle.party.members[0]!, {
       uid: 'm2b_ally_0',
       element: 'earth',
@@ -682,7 +682,7 @@ describe('R132 Audit 5e3f5c10 (3 P1 + 1 P2): merge-intersection & boundary fixes
       },
     };
     const realAfter = step(state, { type: 'switch_active', memberIndex: 1 }, TEST_PACK);
-    // Slot 0 survived ult with 1 HP -> slot 1 poked Boss -> Boss counter KOed slot 0 -> slot 0's lethal on_hit did NOT fire -> Boss survives!
+    // Slot 0 survived ult with 1 HP -> slot 1 hit Boss -> Boss counter KOed slot 0 -> slot 0's lethal on_hit did NOT fire -> Boss survives!
     expect(realAfter.party.members[0]!.hp).toBe(0);
     expect(realAfter.battle!.enemies[0]!.hp).toBeGreaterThan(0);
 
