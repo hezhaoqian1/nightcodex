@@ -11847,6 +11847,46 @@ export class ExploreScene extends Phaser.Scene {
           return;
         }
       }
+      const isPactPopoverKey =
+        event.code === 'KeyB' ||
+        ((typeof event.code !== 'string' || event.code.length === 0) &&
+          typeof event.key === 'string' &&
+          event.key.toLowerCase() === 'b');
+      const isTargetPopoverKey =
+        event.code === 'KeyT' ||
+        ((typeof event.code !== 'string' || event.code.length === 0) &&
+          typeof event.key === 'string' &&
+          event.key.toLowerCase() === 't');
+      if (
+        (isPactPopoverKey || isTargetPopoverKey) &&
+        !event.shiftKey &&
+        !isInteractiveKeyTarget(event.target) &&
+        !isInteractiveKeyTarget(getActiveElementSafe()) &&
+        !this.isPreview &&
+        !this.isAnyModalOrPendingChoiceOpen() &&
+        this.runState?.phase === 'battle' &&
+        this.runState.battle !== null
+      ) {
+        const prevPhase =
+          typeof this.battleEntrance?.getSnapshot === 'function'
+            ? this.battleEntrance.getSnapshot().phase
+            : 'idle';
+        const popoverKind = isPactPopoverKey ? 'pact' : 'target';
+        if (
+          shouldForwardTargetCycleAfterEntranceSkip(prevPhase) &&
+          this.hud?.canToggleBattlePopoverAfterEntranceSkip?.(popoverKind) === true
+        ) {
+          event.preventDefault();
+          this.clearBufferedAndArmBossSkipGuard();
+          this.skipBattleEntrance();
+          if (isPactPopoverKey) {
+            this.hud?.togglePactPopover?.();
+          } else {
+            this.hud?.toggleTargetPopover?.();
+          }
+          return;
+        }
+      }
       const bufferedAction = this.resolveBufferedBattleEntranceAction(
         event.code,
         event.shiftKey === true,
