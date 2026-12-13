@@ -36,6 +36,7 @@ import {
   buildCorrodeTideSurgeVoice,
   buildDefeatStingerVoice,
   buildEliteTrialVoice,
+  buildEncounterDispersedVoice,
   buildEncounterStartVoice,
   buildEvadeWhooshVoice,
   buildFloorDescendVoice,
@@ -59,6 +60,7 @@ import {
   type DefeatStingerVoiceOptions,
   type EliteTrialVoiceKind,
   type EliteTrialVoiceOptions,
+  type EncounterDispersedVoiceOptions,
   type EncounterStartVoiceOptions,
   type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
@@ -95,6 +97,7 @@ export {
   type ElementalCombatSfxParams,
   type EliteTrialVoiceKind,
   type EliteTrialVoiceOptions,
+  type EncounterDispersedVoiceOptions,
   type EncounterStartVoiceOptions,
   type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
@@ -898,7 +901,8 @@ type EventThrottleKey =
   | 'floor-descend'
   | 'elite-trial'
   | 'relic-synergy'
-  | 'run-relight';
+  | 'run-relight'
+  | 'encounter-dispersed';
 
 type EventAntiStackKey =
   | 'victory-fanfare'
@@ -920,7 +924,8 @@ type EventAntiStackKey =
   | 'floor-descend'
   | 'elite-trial'
   | 'relic-synergy'
-  | 'run-relight';
+  | 'run-relight'
+  | 'encounter-dispersed';
 
 interface EventVoiceAntiStackPolicy {
   readonly collisionWindowSec: number;
@@ -971,6 +976,7 @@ const EVENT_THROTTLE_MS: Readonly<Record<EventThrottleKey, number>> = Object.fre
   'elite-trial': 65,
   'relic-synergy': 65,
   'run-relight': 65,
+  'encounter-dispersed': 65,
 });
 
 const REPEATABLE_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
@@ -1052,6 +1058,7 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'elite-trial': COORDINATED_EXPLORE_EVENT_POLICY,
   'relic-synergy': COORDINATED_EXPLORE_EVENT_POLICY,
   'run-relight': COORDINATED_EXPLORE_EVENT_POLICY,
+  'encounter-dispersed': COORDINATED_EXPLORE_EVENT_POLICY,
 });
 
 const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
@@ -3250,6 +3257,45 @@ export class NightcodexAudio {
       {
         throttleKey: 'run-relight',
         antiStackKey: 'run-relight',
+        duckRatio: EVENT_DUCK_GENTLE_RATIO,
+      },
+    );
+  }
+
+  /** Plays the 5F finale mist-clearing jade-chime chord when remaining wild encounters disperse (throttled 65ms + anti-stacked + gentle duck + dynamic filter pool). */
+  public playEncounterDispersedSfx(
+    options?: EncounterDispersedVoiceOptions,
+    delaySec?: number,
+  ): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownCount = readOwnOptionValue<EncounterDispersedVoiceOptions['count']>(options, 'count');
+    const ownGainScale = readOwnOptionValue<EncounterDispersedVoiceOptions['gainScale']>(
+      options,
+      'gainScale',
+    );
+    const ownReducedStimulus = readOwnOptionValue<
+      EncounterDispersedVoiceOptions['reducedStimulus']
+    >(options, 'reducedStimulus');
+    const voiceOpts: EncounterDispersedVoiceOptions = {
+      ...(ownCount !== undefined ? { count: ownCount } : {}),
+      ...(ownGainScale !== undefined ? { gainScale: ownGainScale } : {}),
+      reducedStimulus:
+        typeof ownReducedStimulus === 'boolean' ? ownReducedStimulus : this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      delaySec,
+      (resources) =>
+        buildEncounterDispersedVoice(resources, {
+          ...voiceOpts,
+          ...(resources.acquireDynamicFilter !== undefined
+            ? { acquireDynamicFilter: resources.acquireDynamicFilter }
+            : {}),
+        }),
+      {
+        throttleKey: 'encounter-dispersed',
+        antiStackKey: 'encounter-dispersed',
         duckRatio: EVENT_DUCK_GENTLE_RATIO,
       },
     );

@@ -185,6 +185,13 @@ export interface RunRelightVoiceOptions {
   readonly acquireDynamicFilter?: () => BiquadFilterNode;
 }
 
+export interface EncounterDispersedVoiceOptions {
+  readonly count?: number;
+  readonly gainScale?: number;
+  readonly reducedStimulus?: boolean;
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
+}
+
 // =============================================================================
 // Musical Tuning & WuXing Spectral Profiles
 // =============================================================================
@@ -373,7 +380,14 @@ function resolveEliteTrialKind(kind: EliteTrialVoiceKind | undefined): EliteTria
 }
 
 function isPlainOptionRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function readOwnOption<T>(opts: unknown, key: string): T | undefined {
@@ -4446,6 +4460,189 @@ export function buildRunRelightVoice(
     };
   } catch (error) {
     rollbackStandaloneVoice(sources, nodes);
+    throw error;
+  }
+}
+
+// =============================================================================
+// 23. 5F Finale Encounter Dispersal (`buildEncounterDispersedVoice`)
+// =============================================================================
+
+function resolveEncounterDispersedCount(rawCount: unknown): number {
+  if (typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount > 0) {
+    return Math.max(1, Math.floor(rawCount));
+  }
+  return 1;
+}
+
+/**
+ * 余孽散尽 (5F Finale Encounters Dispersed):
+ * Serene nocturnal mist-clearing jade-chime release chord (~0.46s normal, shorter in calm mode,
+ * instantaneous peak strictly `< 0.24`), using strictly dynamic filters (0 static filters) with
+ * optional `acquireDynamicFilter` pool participation and atomic zero-leak rollback on mid-voice
+ * throws:
+ * - Soft downward-swept breeze noise (`pinkNoiseBuffer` preferred, `whiteNoiseBuffer` fallback,
+ *   skipped cleanly when unusable/null).
+ * - Warm `D3` (146.83Hz) grounding cushion + descending D-minor pentatonic jade-chime release
+ *   (`A4 440Hz -> G4 392Hz -> D4 293.66Hz`) + delicate `D5` (587.33Hz) jade air halo.
+ * - `count >= 3`: gently brightens mist-breeze & air halo while keeping peak strictly `< 0.24`.
+ * - `reducedStimulus: true`: softens peak (`~0.55x–0.70x`), lowers cutoff (`< 0.8x`), deeply trims
+ *   `D5` halo (`< 0.5x`), and shortens total tail duration cleanly.
+ */
+export function buildEncounterDispersedVoice(
+  resources: ProceduralVoiceResources,
+  opts?: EncounterDispersedVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const count = resolveEncounterDispersedCount(readOwnOption<unknown>(opts, 'count'));
+  const isLargeDispersal = count >= 3;
+  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
+  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
+  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
+  const optAcquireDynamicFilter = readAcquireDynamicFilter(opts);
+  const effectiveAcquireDynamicFilter =
+    optAcquireDynamicFilter ?? readAcquireDynamicFilter(resources);
+
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(rawReduced, gainScale);
+  const durMul = isCalm ? 0.8 : 1.0;
+  const staggerMul = isCalm ? 0.88 : 1.0;
+
+  const localSources: AudioScheduledSourceNode[] = [];
+  const localNodes: AudioNode[] = [];
+  const voiceResources: ProceduralVoiceResources = {
+    ctx,
+    dest,
+    startTimeSec: t,
+    whiteNoiseBuffer,
+    pinkNoiseBuffer,
+    rng: resources.rng,
+    sources: localSources,
+    nodes: localNodes,
+    ...(effectiveAcquireDynamicFilter !== undefined
+      ? { acquireDynamicFilter: effectiveAcquireDynamicFilter }
+      : {}),
+  };
+
+  try {
+    const lpStartHz = (isLargeDispersal ? 2550 : 2150) * filterMul;
+    const lpEndHz = (isLargeDispersal ? 1050 : 880) * filterMul;
+    const dispersedLp = createResourceTrackedFilter(
+      voiceResources,
+      'lowpass',
+      lpStartHz,
+      isCalm ? 0.76 : isLargeDispersal ? 0.94 : 0.86,
+      t,
+    );
+    expRampParam(dispersedLp.frequency, sanitizeFrequency(lpEndHz, ctx.sampleRate), t + 0.44 * durMul);
+    dispersedLp.connect(dest);
+
+    let maxEnd = t;
+
+    // Soft downward-swept mist-clearing breeze (pinkNoiseBuffer preferred, graceful null fallback)
+    const breezeBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(voiceResources, {
+        buffer: breezeBuf,
+        startSec: t,
+        filterType: 'bandpass',
+        bpStartHz: (isLargeDispersal ? 1680 : 1380) * filterMul,
+        bpEndHz: (isLargeDispersal ? 460 : 380) * filterMul,
+        q: isCalm ? 1.35 : 1.75,
+        attackSec: 0.022 + atkPad,
+        decaySec: (isLargeDispersal ? 0.24 : 0.21) * durMul * noiseDurMul,
+        peakGain: (isLargeDispersal ? 0.04 : 0.03) * effGain * noiseGainMul * (isCalm ? 0.78 : 1.0),
+        output: dispersedLp,
+      }),
+    );
+
+    // Warm D3 (146.83Hz) grounding cushion
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(voiceResources, {
+        type: 'sine',
+        startSec: t + 0.012,
+        freqHz: PENTA_D.D3,
+        attackSec: 0.028 + atkPad,
+        decaySec: 0.38 * durMul,
+        peakGain: 0.048 * effGain,
+        output: dispersedLp,
+      }),
+    );
+
+    // Descending D-minor pentatonic jade-chime release: A4 (440Hz) -> G4 (392Hz) -> D4 (293.66Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(voiceResources, {
+        type: 'triangle',
+        startSec: t + 0.004,
+        freqHz: PENTA_D.A4,
+        attackSec: 0.01 + atkPad,
+        decaySec: 0.24 * durMul,
+        peakGain: 0.068 * effGain,
+        output: dispersedLp,
+      }),
+    );
+
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(voiceResources, {
+        type: 'sine',
+        startSec: t + 0.078 * staggerMul,
+        freqHz: PENTA_D.G4,
+        attackSec: 0.012 + atkPad,
+        decaySec: 0.27 * durMul,
+        peakGain: 0.072 * effGain,
+        output: dispersedLp,
+      }),
+    );
+
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(voiceResources, {
+        type: 'triangle',
+        startSec: t + 0.156 * staggerMul,
+        freqHz: PENTA_D.D4,
+        attackSec: 0.016 + atkPad,
+        decaySec: 0.274 * durMul,
+        peakGain: 0.076 * effGain,
+        output: dispersedLp,
+      }),
+    );
+
+    // Delicate D5 (587.33Hz) jade air halo (slightly brighter on count >= 3, deeply trimmed in calm)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(voiceResources, {
+        type: 'sine',
+        startSec: t + 0.008,
+        freqHz: PENTA_D.D5,
+        attackSec: 0.014 + atkPad,
+        decaySec: (isLargeDispersal ? 0.25 : 0.2) * durMul,
+        peakGain:
+          (isLargeDispersal ? 0.03 : 0.02) * effGain * highHarmMul * (isCalm ? 0.62 : 1.0),
+        output: dispersedLp,
+      }),
+    );
+
+    for (let i = 0; i < localSources.length; i += 1) {
+      const src = localSources[i];
+      if (src !== undefined) {
+        resources.sources.push(src);
+      }
+    }
+    for (let i = 0; i < localNodes.length; i += 1) {
+      const node = localNodes[i];
+      if (node !== undefined) {
+        resources.nodes.push(node);
+      }
+    }
+
+    return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+  } catch (error) {
+    rollbackStandaloneVoice(localSources, localNodes);
     throw error;
   }
 }

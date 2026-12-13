@@ -13275,11 +13275,13 @@ export class ExploreScene extends Phaser.Scene {
             ? '▲ 原兽谱与局内原槽已保护 · 临时记录无法覆写本地存档'
             : '▲ 无法读取兽谱（局内原槽已保护）· 临时记录无法覆写',
         };
+        this.audio?.playBlockedThudSfx?.({ kind: 'rejected' });
       } else {
         this.saveNotice = {
           tone: 'saved',
           text: '隔离试玩模式（?seed=/?fresh=1，不写本地存档）',
         };
+        this.audio?.playCue?.('ui-click', { variant: 'focus' });
       }
       this.refreshViewModel();
       return;
@@ -13292,8 +13294,10 @@ export class ExploreScene extends Phaser.Scene {
         if (write.ok) {
           this.hasSavedProgress = true;
           this.saveWriteFailed = false;
+          this.audio?.playCue?.('ui-click', { variant: 'confirm' });
         } else {
           this.saveWriteFailed = true;
+          this.audio?.playBlockedThudSfx?.({ kind: 'rejected' });
         }
       }
       this.refreshViewModel();
@@ -13361,12 +13365,14 @@ export class ExploreScene extends Phaser.Scene {
             tone: 'saved',
             text: '本局已结算（局内存档已清理，兽谱未覆写）',
           };
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
     } else {
       this.saveWriteFailed = true;
       this.saveNotice = {
         tone: 'warn',
         text: SAVE_WRITE_FAILED_NOTICE_TEXT,
       };
+      this.audio?.playBlockedThudSfx?.({ kind: 'rejected' });
     }
     this.refreshViewModel();
   }
@@ -17879,6 +17885,7 @@ export class ExploreScene extends Phaser.Scene {
       let playedShieldBreakInStep = false;
       let calledBeginTurnStep = false;
       let playedUnlockChimeInStep = false;
+      let playedBossDefeatInStep = false;
       let playedVictoryFanfare = false;
       let playedDefeatStinger = false;
       let clearedPendingBossCeremoniesInStep = false;
@@ -20839,6 +20846,7 @@ export class ExploreScene extends Phaser.Scene {
                 this.audio?.playCue?.('unlock-chime');
               }
               playedUnlockChimeInStep = true;
+              playedBossDefeatInStep = true;
               break;
             }
             default:
@@ -21206,6 +21214,30 @@ export class ExploreScene extends Phaser.Scene {
               this.audio?.playWaitSettleSfx?.();
             }
             break;
+          case 'interacted':
+            if (
+              state.phase === 'explore' &&
+              !lastEvents.some(
+                (e) =>
+                  e != null &&
+                  (e.type === 'shrine_claimed' ||
+                    e.type === 'sanctuary_entered' ||
+                    e.type === 'vault_entered' ||
+                    e.type === 'altar_entered' ||
+                    e.type === 'elite_trial_entered' ||
+                    e.type === 'secret_room_revealed' ||
+                    e.type === 'secret_room_claimed' ||
+                    e.type === 'stele_brazier_ignited' ||
+                    e.type === 'floor_descended' ||
+                    e.type === 'encounter_triggered' ||
+                    e.type === 'trap_triggered' ||
+                    e.type === 'corrode_tide_surge' ||
+                    e.type === 'phase_changed'),
+              )
+            ) {
+              this.audio?.playWaitSettleSfx?.();
+            }
+            break;
           case 'encounter_moved':
             if (
               ev.aiState === 'chasing' &&
@@ -21315,6 +21347,33 @@ export class ExploreScene extends Phaser.Scene {
                     state.dungeon.eliteTrials.some((t) => t != null && t.id === ev.encounterId)));
               if (hasAcceptedTrialBattle || hasInstantResolvedTrialAccept) {
                 this.audio?.playEliteTrialSfx?.({ kind: 'accept' });
+              }
+            }
+            break;
+          }
+          case 'encounters_dispersed': {
+            if (typeof ev.count === 'number' && Number.isFinite(ev.count) && ev.count > 0) {
+              const dispersedCount = ev.count;
+              const hasBossDefeatedInStep =
+                playedBossDefeatInStep ||
+                lastEvents.some((e) => e != null && e.type === 'boss_defeated');
+              if (hasBossDefeatedInStep) {
+                const dispersedDelaySec = Math.min(
+                  0.85,
+                  (Math.max(maxDefeatDelayMs, bindSuccessDelayMs) + 220) / 1000,
+                );
+                this.audio?.playEncounterDispersedSfx?.(
+                  { count: dispersedCount },
+                  dispersedDelaySec,
+                );
+                this.scheduleDelayedBossAudio(dispersedDelaySec, (nextDelaySec) => {
+                  this.audio?.playEncounterDispersedSfx?.(
+                    { count: dispersedCount },
+                    nextDelaySec,
+                  );
+                });
+              } else {
+                this.audio?.playEncounterDispersedSfx?.({ count: dispersedCount });
               }
             }
             break;
