@@ -439,6 +439,98 @@ function pointInPolygon(x: number, y: number, pts: ReadonlyArray<readonly [numbe
   return inside;
 }
 
+function pointToSegmentDistance(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function segmentsProperlyIntersect(
+  a: readonly [number, number],
+  b: readonly [number, number],
+  c: readonly [number, number],
+  d: readonly [number, number],
+): boolean {
+  const ccw = (
+    p: readonly [number, number],
+    q: readonly [number, number],
+    r: readonly [number, number],
+  ): number => (r[1] - p[1]) * (q[0] - p[0]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = ccw(a, b, c);
+  const d2 = ccw(a, b, d);
+  const d3 = ccw(c, d, a);
+  const d4 = ccw(c, d, b);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+function bidirectionalPolygonClearance(
+  innerPts: ReadonlyArray<readonly [number, number]>,
+  outerPts: ReadonlyArray<readonly [number, number]>,
+): {
+  readonly minInnerVertToOuterEdge: number;
+  readonly minOuterVertToInnerEdge: number;
+  readonly edgeCrossings: number;
+} {
+  let minInnerVertToOuterEdge = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < innerPts.length; i += 1) {
+    const [ix, iy] = innerPts[i]!;
+    for (let j = 0; j < outerPts.length; j += 1) {
+      const [x1, y1] = outerPts[j]!;
+      const [x2, y2] = outerPts[(j + 1) % outerPts.length]!;
+      const dist = pointToSegmentDistance(ix, iy, x1, y1, x2, y2);
+      if (dist < minInnerVertToOuterEdge) minInnerVertToOuterEdge = dist;
+    }
+  }
+
+  let minOuterVertToInnerEdge = Number.POSITIVE_INFINITY;
+  for (let j = 0; j < outerPts.length; j += 1) {
+    const [ox, oy] = outerPts[j]!;
+    for (let i = 0; i < innerPts.length; i += 1) {
+      const [x1, y1] = innerPts[i]!;
+      const [x2, y2] = innerPts[(i + 1) % innerPts.length]!;
+      const dist = pointToSegmentDistance(ox, oy, x1, y1, x2, y2);
+      if (dist < minOuterVertToInnerEdge) minOuterVertToInnerEdge = dist;
+    }
+  }
+
+  let edgeCrossings = 0;
+  for (let i = 0; i < innerPts.length; i += 1) {
+    const a = innerPts[i]!;
+    const b = innerPts[(i + 1) % innerPts.length]!;
+    for (let j = 0; j < outerPts.length; j += 1) {
+      const c = outerPts[j]!;
+      const d = outerPts[(j + 1) % outerPts.length]!;
+      if (segmentsProperlyIntersect(a, b, c, d)) edgeCrossings += 1;
+    }
+  }
+
+  return { minInnerVertToOuterEdge, minOuterVertToInnerEdge, edgeCrossings };
+}
+
+function minPointToPolygonBoundaryDistance(
+  cx: number,
+  cy: number,
+  polyPts: ReadonlyArray<readonly [number, number]>,
+): number {
+  let minDist = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < polyPts.length; i += 1) {
+    const [x1, y1] = polyPts[i]!;
+    const [x2, y2] = polyPts[(i + 1) % polyPts.length]!;
+    const dist = pointToSegmentDistance(cx, cy, x1, y1, x2, y2);
+    if (dist < minDist) minDist = dist;
+  }
+  return minDist;
+}
+
 function peakBobTimeSec(affixId: string, slotIndex: 0 | 1, sign: 1 | -1): number {
   const hashMod = hashVisualSeed(affixId) % 17;
   const targetPhase = sign === 1 ? Math.PI * 0.5 : -Math.PI * 0.5;
@@ -474,7 +566,7 @@ const ROLE_CASES = [
     affixId: 'affix_night_stride',
     role: 2 as const,
     coreColor: PALETTE.jadeBright,
-    outerHeightToR: 2.04, // 1.18 + 0.86
+    outerHeightToR: 2.1, // 1.18 + 0.92
   },
   {
     name: 'control',
@@ -541,19 +633,19 @@ describe('Stage 7 R24B: Elite Affix Pips 1x Crispness & Safe Geometry Contract',
             expect(pointInPolygon(x, y, outerFill.points)).toBe(true);
           }
         } else if (tc.role === 1) {
-          // Strike inner spear-diamond: width >= 2.8px & height >= 4.5px
+          // Strike inner spear-diamond: width >= 2.9px & height >= 4.7px
           const core = pipEvents[2]!;
           expect(core.kind).toBe('fill');
           expect(core.style).toBe(PALETTE.dangerCoral);
           const width = core.maxX - core.minX;
           const height = core.maxY - core.minY;
-          expect(width, `strike@${size}px inner diamond width >= 2.8px`).toBeGreaterThanOrEqual(2.8);
-          expect(height, `strike@${size}px inner diamond height >= 4.5px`).toBeGreaterThanOrEqual(4.5);
+          expect(width, `strike@${size}px inner diamond width >= 2.9px`).toBeGreaterThanOrEqual(2.9);
+          expect(height, `strike@${size}px inner diamond height >= 4.7px`).toBeGreaterThanOrEqual(4.7);
           for (const [x, y] of core.points) {
             expect(pointInPolygon(x, y, outerFill.points)).toBe(true);
           }
         } else if (tc.role === 2) {
-          // Swift inner wing chevron: centerline vertical thickness >= 1.8px & area >= 5.5px^2
+          // Swift inner wing chevron: centerline vertical thickness >= 2.0px & area >= 6.2px^2
           const core = pipEvents[2]!;
           expect(core.kind).toBe('fill');
           expect(core.style).toBe(PALETTE.jadeBright);
@@ -565,9 +657,9 @@ describe('Stage 7 R24B: Elite Affix Pips 1x Crispness & Safe Geometry Contract',
           const area = polygonArea(core.points);
           expect(
             centerThickness,
-            `swift@${size}px chevron vertical thickness >= 1.8px`,
-          ).toBeGreaterThanOrEqual(1.8);
-          expect(area, `swift@${size}px chevron area >= 5.5px^2`).toBeGreaterThanOrEqual(5.5);
+            `swift@${size}px chevron vertical thickness >= 2.0px`,
+          ).toBeGreaterThanOrEqual(2.0);
+          expect(area, `swift@${size}px chevron area >= 6.2px^2`).toBeGreaterThanOrEqual(6.2);
           for (const [x, y] of core.points) {
             expect(pointInPolygon(x, y, outerFill.points)).toBe(true);
           }
@@ -589,6 +681,73 @@ describe('Stage 7 R24B: Elite Affix Pips 1x Crispness & Safe Geometry Contract',
           expect(ring.strokeMaxX).toBeLessThan(outerFill.maxX);
           expect(ring.strokeMinY).toBeGreaterThan(outerFill.minY);
           expect(ring.strokeMaxY).toBeLessThan(outerFill.maxY);
+        }
+      }
+    });
+  }
+
+  for (const tc of ROLE_CASES) {
+    it(`enforces exact bidirectional inner-core to outer-border stroke clearance (>= borderHalf + 0.05px) for ${tc.name} across 64/84/96/128px`, () => {
+      const sizes = [64, 84, 96, 128] as const;
+
+      for (const size of sizes) {
+        const cx = size * 0.5;
+        const cy = size * 0.5;
+        const base = captureCreatureDraw(BASE_ELITE_SPEC, cx, cy, size, 0);
+        const elite = captureCreatureDraw(
+          { ...BASE_ELITE_SPEC, affixes: [tc.affixId] },
+          cx,
+          cy,
+          size,
+          0,
+        );
+        const pipEvents = elite.events.slice(base.events.length);
+        const outerFill = pipEvents[0]!;
+        const outerStroke = pipEvents[1]!;
+        const borderHalf = outerStroke.lineWidth * 0.5;
+        expect(borderHalf, `${tc.name}@${size}px borderHalf must be positive`).toBeGreaterThan(0);
+
+        if (tc.role === 3) {
+          // Control: outer edge of stroked inner ring must clear inner edge of chamfered outer border
+          const ring = pipEvents[2]!;
+          const dot = pipEvents[3]!;
+          const ringArc = ring.arcs[0]!;
+          const dotArc = dot.arcs[0]!;
+          const ringHalf = ring.lineWidth * 0.5;
+          const centerToOuterEdge = minPointToPolygonBoundaryDistance(
+            ringArc.cx,
+            ringArc.cy,
+            outerFill.points,
+          );
+          const ringOuterEdgeToOuterBorderCenterline = centerToOuterEdge - (ringArc.r + ringHalf);
+          expect(
+            ringOuterEdgeToOuterBorderCenterline,
+            `control@${size}px stroked ring-to-outer-border clearance (dist=${ringOuterEdgeToOuterBorderCenterline.toFixed(4)}px vs borderHalf=${borderHalf.toFixed(4)}px)`,
+          ).toBeGreaterThanOrEqual(borderHalf + 0.05);
+
+          const ringInnerGapToDot = ringArc.r - ringHalf - dotArc.r;
+          expect(
+            ringInnerGapToDot,
+            `control@${size}px inner ring-to-dot gap must remain cleanly positive`,
+          ).toBeGreaterThanOrEqual(0.2);
+        } else {
+          const core = pipEvents[2]!;
+          for (const [x, y] of core.points) {
+            expect(pointInPolygon(x, y, outerFill.points)).toBe(true);
+          }
+          const clearance = bidirectionalPolygonClearance(core.points, outerFill.points);
+          expect(
+            clearance.edgeCrossings,
+            `${tc.name}@${size}px inner core and outer border must not intersect`,
+          ).toBe(0);
+          expect(
+            clearance.minInnerVertToOuterEdge,
+            `${tc.name}@${size}px dist(innerVert, outerEdge)=${clearance.minInnerVertToOuterEdge.toFixed(4)}px must be >= borderHalf(${borderHalf.toFixed(4)}px) + 0.05px`,
+          ).toBeGreaterThanOrEqual(borderHalf + 0.05);
+          expect(
+            clearance.minOuterVertToInnerEdge,
+            `${tc.name}@${size}px dist(outerVert, innerEdge)=${clearance.minOuterVertToInnerEdge.toFixed(4)}px must be >= borderHalf(${borderHalf.toFixed(4)}px) + 0.05px`,
+          ).toBeGreaterThanOrEqual(borderHalf + 0.05);
         }
       }
     });
