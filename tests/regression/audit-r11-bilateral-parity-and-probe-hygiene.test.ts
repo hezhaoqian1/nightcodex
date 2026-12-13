@@ -79,6 +79,7 @@ import {
   MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   PASSIVE_PROBE_SCRIPT,
   aggregateProbeTelemetry,
+  collectProbeTelemetrySegment,
   isHardUiLayoutViolationKind,
   markGameplayReady,
   markGameplayReadyAndAnchor,
@@ -110,6 +111,7 @@ import {
   playRunOnPage,
   resolveBattleAutoScreenshotName,
   resolveBattleSameActionCadenceWaitMs,
+  resolveEligibleDeepBattlePopoverCheckpoints,
   resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
   serializeBattleTurnActionSignature,
@@ -13370,7 +13372,16 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         return undefined as unknown as T;
       },
     } as unknown as CdpPage;
-    const lazyRes = await inspectBaseCampSubModals(lazyPage, 'r48-3-lazy-open', { timeoutMs: 250 });
+    // [QA-R49-3] Use deterministic fake timers so real wall-clock scheduling stalls never flake poll #2!
+    vi.useFakeTimers();
+    let lazyRes: Awaited<ReturnType<typeof inspectBaseCampSubModals>>;
+    try {
+      const lazyPromise = inspectBaseCampSubModals(lazyPage, 'r48-3-lazy-open', { timeoutMs: 250 });
+      await vi.advanceTimersByTimeAsync(100);
+      lazyRes = await lazyPromise;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(lazyRes.errors).toEqual([]);
     expect(lazyRes.perfMetrics).toHaveLength(2);
     expect(lazyRes.perfMetrics?.every((m) => m.keyAnchored && m.rafMeasured && m.longTasksSupported)).toBe(true);
@@ -13567,5 +13578,382 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r42PlaytestMd).not.toContain('已另立现行跟踪单 **`[QA-Perf-F5BossGameover-60ms][P2]`** 推进根治（见上表）');
     expect(r42PlaytestMd).not.toContain('`@mon-core b406612e` 结算拆帧');
     expect(r42PlaytestMd).not.toContain('已由 `@mon-ui 4c43ab8c`（`R69-B8J R3` 7–8 共鸣超紧单行压缩）与 `6bd15567`（`R69-B8K` 教练条上抬保护）联合闭环；`1c833b38`');
+  });
+
+  it('34. Commit R43 (R49 4-Axis Audit Closure QA-R49-1..4 + [R134-1] R69-B8M [B] Pact Keyboard Toggle 13/13)', async () => {
+    // [QA-R49-1] collectProbeTelemetrySegment MUST NOT launder CDP JSON-serialized NaN (`null`) resumeTimeoutCount -> 0!
+    const cdpJsonPayload = JSON.parse(
+      JSON.stringify({
+        errors: [],
+        framePacing: {
+          totalFrames: 3,
+          medianMs: 16.7,
+          effectiveHz: 60,
+          maxFrameMs: 16.7,
+          p95Ms: 16.7,
+          p99Ms: 16.7,
+          over20ms: 0,
+          over33ms: 0,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 0,
+          bootFrames: 0,
+          bootMaxFrameMs: 0,
+        },
+        longTasks: {
+          supported: true,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 0,
+          maxDurationMs: 0,
+        },
+        battleEntries: [],
+        resumeTimeoutCount: Number.NaN, // JSON.stringify -> null!
+        rawFrames: { gameplayFrameDeltas: [16.7, 16.7, 16.7], bootFrameDeltas: [] },
+      }),
+    ) as unknown;
+    expect((cdpJsonPayload as { resumeTimeoutCount: unknown }).resumeTimeoutCount).toBeNull();
+    const fakeCdpPage = {
+      evaluate: async <T,>() => cdpJsonPayload as T,
+      getCdpErrors: () => [],
+      getCdpWarnings: () => [],
+    } as unknown as CdpPage;
+    const collectedSeg = await collectProbeTelemetrySegment(fakeCdpPage);
+    expect(Number.isNaN(collectedSeg.resumeTimeoutCount)).toBe(true);
+    const aggFromCdpNull = aggregateProbeTelemetry([collectedSeg]);
+    expect(Number.isNaN(aggFromCdpNull.resumeTimeoutCount)).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        {
+          runLabel: 'qa-r49-1-cdp-null-rtc',
+          framePacing: aggFromCdpNull.framePacing,
+          longTasks: aggFromCdpNull.longTasks,
+          resumeTimeoutCount: aggFromCdpNull.resumeTimeoutCount,
+        },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // Legacy undefined resumeTimeoutCount still defaults cleanly to 0
+    const legacyPayload = {
+      ...(cdpJsonPayload as Record<string, unknown>),
+    };
+    delete legacyPayload.resumeTimeoutCount;
+    const legacySeg = await collectProbeTelemetrySegment({
+      evaluate: async <T,>() => legacyPayload as T,
+      getCdpErrors: () => [],
+      getCdpWarnings: () => [],
+    } as unknown as CdpPage);
+    expect(legacySeg.resumeTimeoutCount).toBe(0);
+
+    // [QA-R49-2] inspectBaseCampSubModals MUST fail closed when PerformanceObserver emits corrupted LongTasks
+    //            (NaN startTime, Infinity duration, or negative duration) — even after CDP JSON serialization!
+    for (const [tag, badEntry] of [
+      ['nan-start', { startTime: Number.NaN, duration: 60 }],
+      ['inf-dur', { startTime: 8010, duration: Number.POSITIVE_INFINITY }],
+      ['neg-dur', { startTime: 8010, duration: -12 }],
+    ] as const) {
+      const cOpen = new Set<string>();
+      const cKeydowns: Array<(e: { code?: string }) => void> = [];
+      const cRafs = new Map<number, (ts: number) => void>();
+      let cClock = 8000;
+      let cRafSeq = 1;
+      const cDoc = {
+        documentElement: {},
+        body: {},
+        querySelector: (sel: string) => (cOpen.has(sel) ? { hidden: false, closest: () => null } : null),
+        querySelectorAll: () => [],
+      };
+      const cWin: Record<string, unknown> = {
+        addEventListener: (ev: string, fn: (e: { code?: string }) => void) => {
+          if (ev === 'keydown') cKeydowns.push(fn);
+        },
+        performance: { now: () => cClock },
+        console: { error: () => {}, warn: () => {} },
+        document: cDoc,
+        requestAnimationFrame: (cb: (ts: number) => void) => {
+          const id = cRafSeq++;
+          cRafs.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          cRafs.delete(id);
+        },
+        PerformanceObserver: class {
+          public observe(): void {}
+          public takeRecords(): Array<{ startTime: number; duration: number }> {
+            return [badEntry];
+          }
+          public disconnect(): void {}
+        },
+      };
+      cWin.window = cWin;
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        cWin,
+        cDoc,
+        cWin.performance,
+        cWin.console,
+      );
+      const cPage = {
+        pressKey: async (k: string) => {
+          cClock += 5;
+          for (const fn of cKeydowns) fn({ code: k });
+          if (k === 'KeyC') cOpen.add('.nc-codex-modal');
+          else if (k === 'KeyH') cOpen.add('.nc-chronicle-card');
+          else if (k === 'Escape') cOpen.clear();
+        },
+        waitAnimationFrame: async () => {
+          cClock += 16.7;
+          const cbs = Array.from(cRafs.values());
+          cRafs.clear();
+          for (const cb of cbs) cb(cClock);
+        },
+        evaluate: async <T,>(expr: string): Promise<T> => {
+          if (expr.includes('__ncSubModalPerf')) {
+            const rawVal = new Function(
+              'window',
+              'document',
+              'performance',
+              'PerformanceObserver',
+              'requestAnimationFrame',
+              'cancelAnimationFrame',
+              `return ${expr}`,
+            )(
+              cWin,
+              cDoc,
+              cWin.performance,
+              cWin.PerformanceObserver,
+              cWin.requestAnimationFrame,
+              cWin.cancelAnimationFrame,
+            );
+            // Simulate CDP Runtime.evaluate returnByValue JSON serialization (NaN -> null)!
+            return (rawVal === undefined ? undefined : JSON.parse(JSON.stringify(rawVal))) as T;
+          }
+          if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+          for (const spec of BASECAMP_SUBMODAL_SPECS) {
+            if (expr.includes(JSON.stringify(spec.selector))) {
+              return cOpen.has(spec.selector) as unknown as T;
+            }
+          }
+          return undefined as unknown as T;
+        },
+      } as unknown as CdpPage;
+      const cRes = await inspectBaseCampSubModals(cPage, `r49-2-${tag}`, { timeoutMs: 200 });
+      expect(
+        cRes.errors.some((e) => e.includes('basecamp-codex') && e.includes('invalid or missing subModalPerf')),
+        `expected corrupt LongTask (${tag}) to fail closed on codex`,
+      ).toBe(true);
+      expect(
+        cRes.errors.some((e) => e.includes('basecamp-chronicle') && e.includes('invalid or missing subModalPerf')),
+        `expected corrupt LongTask (${tag}) to fail closed on chronicle`,
+      ).toBe(true);
+    }
+
+    // [R134-1] R69-B8M [B] pact popover pure-keyboard toggle deep checkpoint (13/13 live battle popovers)
+    expect(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS).toContain('pact-keyboard-toggle');
+    const mkPactKeyBPage = (opts?: {
+      readonly hideBindingBar?: boolean;
+      readonly hideBonusChip?: boolean;
+      readonly brokenKeyBOpen?: boolean;
+      readonly brokenAriaExpanded?: boolean;
+      readonly brokenKeyBClose?: boolean;
+      readonly stuckEscape?: boolean;
+    }) => {
+      const keys: string[] = [];
+      let badgeClicked = false;
+      const bodyEl = { tag: 'BODY', blur: () => {} };
+      class PactEl {
+        public hidden = false;
+        public parent: PactEl | null = null;
+        public readonly children: PactEl[] = [];
+        public readonly classes = new Set<string>();
+        public readonly attrs = new Map<string, string>();
+        public onClick?: () => void;
+        public constructor(cls: readonly string[], attrs?: Readonly<Record<string, string>>) {
+          for (const c of cls) this.classes.add(c);
+          if (attrs) for (const [k, v] of Object.entries(attrs)) this.attrs.set(k, v);
+        }
+        public append(ch: PactEl): PactEl {
+          ch.parent = this;
+          this.children.push(ch);
+          return ch;
+        }
+        public getAttribute(k: string): string | null {
+          return this.attrs.get(k) ?? null;
+        }
+        public setAttribute(k: string, v: string): void {
+          this.attrs.set(k, v);
+        }
+        public closest(s: string): PactEl | null {
+          if (s !== '[hidden]') return null;
+          let cur: PactEl | null = this;
+          while (cur) {
+            if (cur.hidden) return cur;
+            cur = cur.parent;
+          }
+          return null;
+        }
+        public click(): void {
+          this.onClick?.();
+        }
+        public blur(): void {}
+        public matches(p: string): boolean {
+          for (const m of p.matchAll(/\[([^=\]]+)="([^"]*)"\]/g)) {
+            if (this.attrs.get(m[1]!) !== m[2]!) return false;
+          }
+          const req = p.replace(/\[[^\]]*\]/g, '').split('.').filter(Boolean);
+          return req.length > 0 && req.every((c) => this.classes.has(c));
+        }
+        public querySelectorAll(sel: string): PactEl[] {
+          const parts = sel.trim().split(/\s+/);
+          const out: PactEl[] = [];
+          const walk = (n: PactEl, d: number): void => {
+            for (const ch of n.children) {
+              if (ch.matches(parts[d]!)) {
+                if (d === parts.length - 1) out.push(ch);
+                else walk(ch, d + 1);
+              }
+              walk(ch, d);
+            }
+          };
+          walk(this, 0);
+          return out;
+        }
+        public querySelector(sel: string): PactEl | null {
+          return this.querySelectorAll(sel)[0] ?? null;
+        }
+      }
+      const root = new PactEl(['root']);
+      const bindingBar = root.append(new PactEl(['nc-binding-bar']));
+      bindingBar.hidden = opts?.hideBindingBar === true;
+      const bindingFactors = bindingBar.append(new PactEl(['nc-binding-factors']));
+      // [QA-R50-2/3] Mirror src/ui/hud.ts:5689-5740: visible non-interactive factorBaseChip/factorWeakChip
+      // precede factorBonusChip in DOM order without aria-expanded!
+      bindingFactors.append(new PactEl(['nc-factor-chip', 'nc-num']));
+      bindingFactors.append(new PactEl(['nc-factor-chip', 'nc-factor-chip--pos', 'nc-num']));
+      const bonusChip = bindingFactors.append(
+        new PactEl(['nc-factor-chip', 'nc-num'], {
+          role: 'button',
+          'aria-controls': 'nc-pact-popover',
+          'aria-expanded': 'false',
+        }),
+      );
+      bonusChip.hidden = opts?.hideBonusChip === true;
+      const pactPop = root.append(new PactEl(['nc-pact-popover']));
+      pactPop.hidden = true;
+      const badge = root.append(new PactEl(['nc-relic-downside-badge']));
+      badge.onClick = () => {
+        badgeClicked = true;
+      };
+      const syncExpanded = () => {
+        if (!bonusChip.hidden) {
+          bonusChip.setAttribute('aria-expanded', !pactPop.hidden && !opts?.brokenAriaExpanded ? 'true' : 'false');
+        }
+      };
+      const doc = {
+        body: bodyEl,
+        activeElement: bodyEl,
+        querySelector: (sel: string) => root.querySelector(sel),
+        querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+      };
+      const win = { __ncPlaytestProbe: { readUiLayoutOverflows: () => [] } };
+      const page = {
+        pressKey: async (k: string) => {
+          keys.push(k);
+          if (k === 'KeyB' && !bindingBar.hidden) {
+            if (pactPop.hidden) {
+              if (!opts?.brokenKeyBOpen) pactPop.hidden = false;
+            } else if (!opts?.brokenKeyBClose) {
+              pactPop.hidden = true;
+            }
+            syncExpanded();
+          } else if (k === 'Escape') {
+            if (!opts?.stuckEscape) pactPop.hidden = true;
+            syncExpanded();
+          }
+        },
+        waitAnimationFrame: async () => {},
+        evaluate: async <T,>(expr: string): Promise<T> =>
+          new Function('window', 'document', 'HTMLElement', `return ${expr}`)(win, doc, PactEl) as T,
+      } as unknown as CdpPage;
+      return { page, keys, wasBadgeClicked: () => badgeClicked };
+    };
+
+    const pactOk = mkPactKeyBPage();
+    const pactOkRes = await inspectDeepLiveBattlePopovers(
+      pactOk.page,
+      new Set(['pact-keyboard-toggle']),
+      { battleTurn: 1, livingEnemies: 1 },
+    );
+    expect(pactOkRes.errors).toEqual([]);
+    expect(pactOkRes.failedCheckpoints).toEqual([]);
+    expect(pactOkRes.completedCheckpoints).toEqual(['pact-keyboard-toggle']);
+    expect(pactOkRes.samplesByCheckpoint.map((s) => s.checkpoint)).toEqual(['battle-popover:.nc-pact-popover:keyb']);
+    expect(pactOk.keys).toEqual(['KeyB', 'KeyB', 'KeyB', 'Escape', 'Escape']);
+
+    // [QA-R50-1/3] Eligibility scheduling MUST include 'pact-keyboard-toggle' on Turn 1 (1 enemy, non-boss, 0 relics)
+    const eligibleT1 = resolveEligibleDeepBattlePopoverCheckpoints(
+      new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
+      { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: false, isBoss: false },
+    );
+    expect([...eligibleT1]).toEqual(['pact-keyboard-toggle']);
+
+    // [QA-R50-2/3] 0-modifier battle (visible factorBaseChip + hidden factorBonusChip) MUST pass cleanly!
+    const pactZeroMod = mkPactKeyBPage({ hideBonusChip: true });
+    const pactZeroModRes = await inspectDeepLiveBattlePopovers(
+      pactZeroMod.page,
+      new Set(['pact-keyboard-toggle']),
+      { battleTurn: 1, livingEnemies: 1 },
+    );
+    expect(pactZeroModRes.errors).toEqual([]);
+    expect(pactZeroModRes.failedCheckpoints).toEqual([]);
+    expect(pactZeroModRes.completedCheckpoints).toEqual(['pact-keyboard-toggle']);
+
+    // Fail-closed modes: broken KeyB open, aria-expanded drift, broken KeyB toggle-close, stuck Escape no-cascade
+    const pactNoOpen = await inspectDeepLiveBattlePopovers(
+      mkPactKeyBPage({ brokenKeyBOpen: true }).page,
+      new Set(['pact-keyboard-toggle']),
+      { battleTurn: 1, livingEnemies: 1 },
+    );
+    expect(pactNoOpen.failedCheckpoints).toEqual(['pact-keyboard-toggle']);
+    expect(pactNoOpen.errors.some((e) => e.includes('KeyB failed to open'))).toBe(true);
+
+    const pactAriaDrift = await inspectDeepLiveBattlePopovers(
+      mkPactKeyBPage({ brokenAriaExpanded: true }).page,
+      new Set(['pact-keyboard-toggle']),
+      { battleTurn: 1, livingEnemies: 1 },
+    );
+    expect(pactAriaDrift.failedCheckpoints).toEqual(['pact-keyboard-toggle']);
+    expect(pactAriaDrift.errors.some((e) => e.includes('aria-expanded'))).toBe(true);
+
+    const pactNoClose = await inspectDeepLiveBattlePopovers(
+      mkPactKeyBPage({ brokenKeyBClose: true }).page,
+      new Set(['pact-keyboard-toggle']),
+      { battleTurn: 1, livingEnemies: 1 },
+    );
+    expect(pactNoClose.failedCheckpoints).toEqual(['pact-keyboard-toggle']);
+    expect(pactNoClose.errors.some((e) => e.includes('second KeyB did not toggle'))).toBe(true);
+
+    const pactStuckEsc = mkPactKeyBPage({ stuckEscape: true });
+    const pactStuckRes = await inspectDeepLiveBattlePopovers(
+      pactStuckEsc.page,
+      new Set(['pact-keyboard-toggle', 'relic-downside-ledger']),
+      { battleTurn: 1, livingEnemies: 1, hasActiveDownsideRelic: true },
+    );
+    expect(pactStuckRes.errors.some((e) => e.includes('Escape failed to close pact popover'))).toBe(true);
+    expect(pactStuckEsc.wasBadgeClicked()).toBe(false);
+
+    // [QA-R49-4] docs/PLAYTEST.md accuracy & full Batch 10E/10F/10G/10H/10I (r70-r72) disclosure
+    const r43PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r43PlaytestMd).not.toContain('subModalPerf 双窗刷新全项目纪录');
+    expect(r43PlaytestMd).toContain('41e77927');
+    expect(r43PlaytestMd).toContain('001d8b91');
+    expect(r43PlaytestMd).toContain('adbdf0cc');
+    expect(r43PlaytestMd).toContain('43039704');
+    expect(r43PlaytestMd).toContain('332e1580');
   });
 });
