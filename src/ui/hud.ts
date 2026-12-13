@@ -5503,7 +5503,12 @@ export function mountHud(
   battleLogBtn.title = `按 [H] 或点击展开/折叠最近 ${BATTLE_LOG_MAX_ENTRIES} 条战斗战报（按 [Esc] 关闭）`;
 
   const bindingChanceWrap = createEl('div', 'nc-binding-chance');
-  const bindingChanceLabel = createEl('span', undefined, '结契成功率');
+  const bindingChanceLabel = createEl('span', 'nc-binding-chance-label');
+  const bindingChancePrefix = createEl('span', 'nc-binding-chance-prefix', '结契成功率');
+  const bindingChanceRem = createEl('span', 'nc-binding-chance-rem nc-num', '');
+  bindingChanceRem.hidden = true;
+  bindingChanceLabel.appendChild(bindingChancePrefix);
+  bindingChanceLabel.appendChild(bindingChanceRem);
   const bindingChanceVal = createEl('span', 'nc-binding-chance-value nc-num', '0%');
   bindingChanceWrap.appendChild(bindingChanceLabel);
   bindingChanceWrap.appendChild(bindingChanceVal);
@@ -9839,10 +9844,15 @@ export function mountHud(
       } else {
         bindingEnragePill.hidden = true;
       }
-      bindingChanceLabel.textContent =
-        attemptsRem !== undefined && maxAttempts !== undefined
-          ? `结契率（余 ${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}）`
-          : '结契成功率';
+      if (attemptsRem !== undefined && maxAttempts !== undefined) {
+        bindingChancePrefix.textContent = '结契率';
+        bindingChanceRem.textContent = `（余 ${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}）`;
+        bindingChanceRem.hidden = false;
+      } else {
+        bindingChancePrefix.textContent = '结契成功率';
+        bindingChanceRem.textContent = '';
+        bindingChanceRem.hidden = true;
+      }
       bindingChanceVal.textContent = `${chance}%`;
       bindingTrack.setAttribute('aria-valuenow', String(chance));
     }

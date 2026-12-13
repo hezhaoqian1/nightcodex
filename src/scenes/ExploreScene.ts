@@ -47,7 +47,7 @@ import {
 import { HaloTextAtlas, canUseRealCanvasHaloAtlas } from '../render/haloTextAtlas';
 import {
   buildCompactIntentPlateTiers,
-  resolveFittingPrimaryPlateText,
+  resolveCachedPrimaryPlateText,
   type IntentVisual,
 } from '../render/intentPlate';
 import {
@@ -22008,7 +22008,8 @@ export class ExploreScene extends Phaser.Scene {
         break;
     }
 
-    const { compactPlateText, ultraCompactPlateText } = buildCompactIntentPlateTiers(plateText, kind);
+    const { compactPlateText, ultraCompactPlateText, tacticalPlateText } =
+      buildCompactIntentPlateTiers(plateText, kind);
     const visual: IntentVisual = {
       fill,
       border,
@@ -22016,7 +22017,8 @@ export class ExploreScene extends Phaser.Scene {
       plateText,
       compactPlateText,
       ultraCompactPlateText,
-      miniText,
+      tacticalPlateText,
+      miniText: miniText.trim(),
     };
 
     if (entry === undefined) {
@@ -22577,6 +22579,14 @@ export class ExploreScene extends Phaser.Scene {
     this.clearExploreHoverPreview(false);
     this.suppressNextEliteTrialLeaveClick = false;
     this.suppressNextRewardSkipClick = false;
+  }
+
+  private static measurePrimaryPlateWidth(
+    host: ExploreScene,
+    ctx: CanvasRenderingContext2D,
+    text: string,
+  ): number {
+    return host.measureMono12CeilWidth(ctx, text);
   }
 
   private measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number {
@@ -23859,10 +23869,12 @@ export class ExploreScene extends Phaser.Scene {
         ctx.strokeRect(barX + 0.5, intentStripY + 0.5, barW - 1, intentStripH - 1);
 
         this.setCtxFont(ctx, FONT_MONO_12);
-        const plateIntentText = resolveFittingPrimaryPlateText(
-          (text) => this.measureMono12CeilWidth(ctx, text),
+        const plateIntentText = resolveCachedPrimaryPlateText(
           visual,
+          ctx,
           intentMaxW,
+          this,
+          ExploreScene.measurePrimaryPlateWidth,
         );
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';

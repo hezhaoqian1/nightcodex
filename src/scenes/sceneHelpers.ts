@@ -5879,7 +5879,13 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
     input.playerPos.y > input.roamerPos.y &&
     input.playerPos.y - input.roamerPos.y <= 1 &&
     Math.abs(input.playerPos.x - input.roamerPos.x) <= 1;
-  const statusPillAboveOffset = input.hasStatusPill && playerDirectlySouth ? 24 : 0;
+  // R69-B8F (16781 R124 Top-4): Add +5px extra upward breathing clearance whenever the roamer
+  // displays an encounter status pill (e.g. `追击 · 距N`), avoiding 1-2px tight kissing edges.
+  const statusPillAboveOffset = input.hasStatusPill
+    ? playerDirectlySouth
+      ? 29
+      : 5
+    : 0;
 
   const desiredY = Math.round(
     input.roamerCenterY - input.tileSize * 0.5 - statusPillAboveOffset - pillH - 6,
