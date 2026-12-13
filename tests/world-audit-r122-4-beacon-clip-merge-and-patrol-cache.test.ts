@@ -951,9 +951,9 @@ describe('Commit 184 — @mon-core [R122-4][P2] Pass 2c Beacon Clip-Merge & Sing
       ],
     );
     expect(recA.getSaveDepth()).toBe(0);
-    // Single patrol pre-collect (1) + Pass 4a (1) + Step 6 clip (1) = 3 reads (vs 6 pre-patch!)
-    expect(readsScenarioAX, 'Scenario A (Pass 1a + Pass 4c): cell.x must be read <= 3 times').toBe(3);
-    expect(readsScenarioAY, 'Scenario A (Pass 1a + Pass 4c): cell.y must be read <= 3 times').toBe(3);
+    // Standalone single-snapshot dedup reads probeCellA.x/y strictly once (0 patrol re-reads!)
+    expect(readsScenarioAX, 'Scenario A (Pass 1a + Pass 4c): cell.x must be read strictly once under standalone single-snapshot dedup').toBe(1);
+    expect(readsScenarioAY, 'Scenario A (Pass 1a + Pass 4c): cell.y must be read strictly once under standalone single-snapshot dedup').toBe(1);
     // Patrol pre-collect must NOT read cell.marker on non-flank tiles!
     // Pass 2 (1) + Pass 4a (1) + Pass 4b (1) = 3 marker reads (0 from patrol pre-collect).
     expect(readsScenarioAMarker).toBe(3);
@@ -1046,8 +1046,8 @@ describe('Commit 184 — @mon-core [R122-4][P2] Pass 2c Beacon Clip-Merge & Sing
     expect(recB.getSaveDepth()).toBe(0);
     expect(
       readsScenarioBX,
-      'Scenario B (Pass 1a + Pass 1b + Pass 4c all firing): cell.x must be read <= 4 times (only 1 patrol scan, not 6!)',
-    ).toBe(4);
+      'Scenario B (Pass 1a + Pass 1b + Pass 4c all firing): cell.x must be read strictly once under standalone single-snapshot dedup',
+    ).toBe(1);
     const runesB = recB.ops.filter(isSealCourtRuneStroke);
     expect(runesB).toHaveLength(5);
 

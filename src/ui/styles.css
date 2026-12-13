@@ -2165,6 +2165,29 @@
   color: var(--nc-jade-bright);
 }
 
+/* R69-B8P (16781 R130 Ugliest #2): Pair Boss phase + threshold on 1 horizontal row (saving ~18px so 1080p clears 214px with 0 scroll & 720p keeps Boss charge line above the 130px fold without half-glyph chop) */
+.nc-target-popover > .nc-target-pop-boss {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+
+.nc-target-popover > .nc-target-pop-boss > .nc-target-pop-boss-phase {
+  min-width: 0;
+}
+
+.nc-target-popover > .nc-target-pop-boss > .nc-target-pop-boss-threshold {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-target-popover > .nc-target-pop-boss > .nc-target-pop-boss-charge {
+  flex: 1 0 100%;
+}
+
 .nc-battle-log-btn {
   min-height: 24px;
   padding: 2px 7px;
@@ -6017,6 +6040,11 @@
     gap: 2px;
   }
 
+  .nc-binding-bar > .nc-target-popover > .nc-target-pop-boss {
+    column-gap: 8px;
+    row-gap: 2px;
+  }
+
   .nc-binding-bar > .nc-target-popover .nc-target-pop-switcher {
     gap: 2px;
     padding-bottom: 3px;
@@ -9027,6 +9055,57 @@
   line-height: 1.35;
 }
 
+/* R69-B8P (16781 R130 Ugliest #1): Unify Elite Trial with 11/12/13/14 3px left-rail tonal bands, cool nocturnal surfaces (WCAG AA + 3-CVD), bold amber numeric tokens & flat leave-note divider (preserves R54/R55 base selector locks above & downstream compact @media padding via :where) */
+.nc-elite-trial-options > .nc-elite-trial-option > .nc-elite-trial-upside {
+  border: none;
+  border-left: 3px solid var(--nc-amber-primary);
+  background: rgba(18, 22, 36, 0.72);
+}
+
+.nc-elite-trial-options > .nc-elite-trial-option > .nc-elite-trial-upside.nc-elite-trial-upside--leave {
+  border: none;
+  border-left: 3px solid var(--nc-ally-teal);
+  background: rgba(16, 40, 48, 0.56);
+}
+
+.nc-elite-trial-options > .nc-elite-trial-option > .nc-elite-trial-downside {
+  border: none;
+  border-left: 3px dashed var(--nc-danger-coral);
+  background: rgba(16, 20, 34, 0.76);
+}
+
+.nc-elite-trial-options > .nc-elite-trial-option > .nc-elite-trial-downside.nc-elite-trial-downside--leave {
+  border: none;
+  border-left: 3px solid var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.68);
+}
+
+:where(.nc-elite-trial-options > .nc-elite-trial-option) > .nc-elite-trial-upside,
+:where(.nc-elite-trial-options > .nc-elite-trial-option) > .nc-elite-trial-downside {
+  padding: 7px 10px;
+}
+
+.nc-elite-trial-options > .nc-elite-trial-option > .nc-elite-trial-downside > .nc-elite-trial-enemy-strip {
+  border: none;
+  border-left: 2px solid var(--nc-amber-primary);
+  background: rgba(11, 15, 26, 0.64);
+  padding: 4px 7px;
+}
+
+.nc-elite-trial-options > .nc-elite-trial-option > .nc-elite-trial-downside > .nc-elite-trial-leave-note {
+  border: none;
+  border-top: 1px solid rgba(101, 123, 168, 0.92);
+  border-radius: 0;
+  background: transparent;
+  padding: 5px 0 0;
+  margin-top: 2px;
+}
+
+.nc-elite-trial-card .nc-nowrap-token {
+  color: var(--nc-amber-bright);
+  font-weight: 700;
+}
+
 .nc-elite-trial-cta {
   margin-top: auto;
   width: 100%;
@@ -10438,6 +10517,11 @@
     line-height: 1.15;
   }
 
+  .nc-target-popover > .nc-target-pop-boss {
+    column-gap: 6px;
+    row-gap: 1px;
+  }
+
   /* R69-B8C (Audit-R122 #2): Keep multi-enemy .nc-target-pop-switcher single-row & compact at <=780px so Boss stage + intent fit above the 132px fold */
   .nc-target-pop-switcher {
     gap: 2px;
@@ -11391,6 +11475,11 @@
     right: 230px;
     width: min(680px, calc(100vw - 262px));
     max-height: 284px;
+  }
+
+  /* R69-B8P (16781 R130 Ugliest #3): Raise 720p downside-grid cap to 324px (+40px) via live DOM chain .nc-hud > .nc-bottom-region > .nc-binding-bar[hidden] eliminating 32px 6th-card truncation while preserving locked 284px rule above & >140px topbar headroom */
+  .nc-hud > .nc-bottom-region > .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-ledger.nc-relic-popover--downside-grid {
+    max-height: 324px;
   }
 
   .nc-hud--relic-open .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-panel:has(.nc-relic-popover--downside-grid:not([hidden]))::before {
@@ -12815,6 +12904,11 @@
   .nc-binding-bar > .nc-target-popover .nc-target-pop-boss {
     padding: 3px 7px;
     gap: 2px;
+  }
+
+  .nc-binding-bar > .nc-target-popover > .nc-target-pop-boss {
+    column-gap: 8px;
+    row-gap: 2px;
   }
 
   .nc-binding-bar > .nc-target-popover .nc-target-pop-switcher {
@@ -15156,6 +15250,18 @@
       rgba(11, 15, 26, 0) 0%,
       rgba(11, 15, 26, 0.18) 30%,
       rgba(11, 15, 26, 0.98) 58%,
+      #0B0F1A 100%
+    );
+  }
+
+  /* R69-B8P (@mon-qa [QA-Vis-BaseCampRow3VeilDip][P2]): Shift 32px steep veil ramp down 4.5px (45%->60%) so dual-banner Row-3 progress text (y=662..663) stays >=7.5:1 while Row-4 (y>=668) stays 94-100% concealed */
+  .nc-basecamp-shell > .nc-basecamp-body > .nc-basecamp-roster-col > .nc-basecamp-roster-scroll-cue::before {
+    height: 32px;
+    background-image: linear-gradient(
+      180deg,
+      rgba(11, 15, 26, 0) 0%,
+      rgba(11, 15, 26, 0.06) 45%,
+      rgba(11, 15, 26, 0.98) 60%,
       #0B0F1A 100%
     );
   }
