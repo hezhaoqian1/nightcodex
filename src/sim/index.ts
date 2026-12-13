@@ -3394,9 +3394,14 @@ function handleChooseEliteTrial(
     };
   }
 
+  const safeFloor = sanitizeFloorNumber(readOwnEnumerableDataProp(state, 'floor'));
+  const safeMaxFloors = Math.max(
+    safeFloor,
+    sanitizePositiveMaxFloors(readOwnEnumerableDataProp(state, 'maxFloors'), safeFloor),
+  );
   const [leadSpeciesId, partnerSpeciesId] = resolveEliteTrialEnemyPair(
     trial,
-    state.floor,
+    safeFloor,
     state.seed,
     content,
   );
@@ -3411,7 +3416,11 @@ function handleChooseEliteTrial(
   };
 
   return enterBattle(
-    omitPendingEliteTrialId(state),
+    {
+      ...omitPendingEliteTrialId(state),
+      floor: safeFloor,
+      maxFloors: safeMaxFloors,
+    },
     state.dungeon,
     state.rngState,
     nextTick,
@@ -5751,12 +5760,17 @@ function transitionExploreToPartyDefeated(
   dungeon: DungeonFloor = state.dungeon,
   nextStepsTaken: number = sanitizeSafeNonNegStatInt(state.stats.stepsTaken),
 ): RunState {
-  const safeFloor = sanitizeFloorNumber(state.floor);
+  const safeFloor = sanitizeFloorNumber(readOwnEnumerableDataProp(state, 'floor'));
+  const safeMaxFloors = Math.max(
+    safeFloor,
+    sanitizePositiveMaxFloors(readOwnEnumerableDataProp(state, 'maxFloors'), safeFloor),
+  );
   return {
     ...stripExplorePendingAndFalseFlags(state),
     tick: nextTick,
     phase: 'gameover',
     floor: safeFloor,
+    maxFloors: safeMaxFloors,
     dungeon,
     battle: null,
     stats: {
@@ -5765,7 +5779,10 @@ function transitionExploreToPartyDefeated(
       deathFloor: safeFloor,
       deathCause: 'party_defeated',
     },
-    lastEvents: [...priorEvents, { type: 'phase_changed', from: 'explore', to: 'gameover' }],
+    lastEvents: [
+      ...normalizePriorMovedEventsFloor(priorEvents, safeFloor),
+      { type: 'phase_changed', from: 'explore', to: 'gameover' },
+    ],
   };
 }
 
@@ -5781,17 +5798,22 @@ function enterBattle(
   content?: ContentPack,
   eliteTrialContext?: EliteTrialBattleContext,
 ): RunState {
+  const safeFloor = sanitizeFloorNumber(readOwnEnumerableDataProp(state, 'floor'));
+  const safeMaxFloors = Math.max(
+    safeFloor,
+    sanitizePositiveMaxFloors(readOwnEnumerableDataProp(state, 'maxFloors'), safeFloor),
+  );
+  const normalizedPriorEvents = normalizePriorMovedEventsFloor(priorEvents, safeFloor);
   const safeStepsTaken = sanitizeSafeNonNegStatInt(nextStepsTaken);
   if (!hasLivingPartyMember(state.party)) {
     return transitionExploreToPartyDefeated(
-      { ...state, rngState },
+      { ...state, floor: safeFloor, maxFloors: safeMaxFloors, rngState },
       nextTick,
-      priorEvents,
+      normalizedPriorEvents,
       dungeon,
       safeStepsTaken,
     );
   }
-  const safeFloor = sanitizeFloorNumber(state.floor);
   const cursor = createRngCursor(rngState);
   const isBoss = eliteTrialContext === undefined && encounter.tier === 'boss';
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
@@ -5918,7 +5940,7 @@ function enterBattle(
   }
 
   const events: SimEvent[] = [
-    ...priorEvents,
+    ...normalizedPriorEvents,
     {
       type: 'encounter_triggered',
       encounterId: encounter.id,
@@ -6192,6 +6214,7 @@ function enterBattle(
       rngState: cursor.getState(),
       phase: 'gameover',
       floor: safeFloor,
+      maxFloors: safeMaxFloors,
       dungeon: effectiveDungeon,
       party: nextParty,
       codex: nextCodex,
@@ -6227,7 +6250,7 @@ function enterBattle(
         relics: nextRelics,
         rngState: nextRngState,
         floor: safeFloor,
-        maxFloors: state.maxFloors,
+        maxFloors: safeMaxFloors,
         floorHostility: nextFloorHostility,
         bossPacted: bossState.bossPacted === true,
         standardHealAmount: sumHealEventsSince(events, recEvIdx),
@@ -6277,6 +6300,7 @@ function enterBattle(
       rngState: nextRngState,
       phase: 'explore',
       floor: safeFloor,
+      maxFloors: safeMaxFloors,
       floorHostility: nextFloorHostility,
       dungeon: resolvedDungeon,
       party: recoveredParty,
@@ -6395,6 +6419,7 @@ function enterBattle(
     rngState: cursor.getState(),
     phase: 'battle',
     floor: safeFloor,
+    maxFloors: safeMaxFloors,
     dungeon: effectiveDungeon,
     party: nextParty,
     codex: nextCodex,
@@ -6597,20 +6622,25 @@ function handleDescend(
   if (!state.dungeon.stairsUnlocked) {
     return withIgnored(state, nextTick, input, 'boss_locks_stairs');
   }
-  const safeCurrentFloor = sanitizeFloorNumber(state.floor);
-  const safeMaxFloors = sanitizeSafePosStatInt(state.maxFloors, safeCurrentFloor);
+  const safeCurrentFloor = sanitizeFloorNumber(readOwnEnumerableDataProp(state, 'floor'));
+  const safeMaxFloors = sanitizePositiveMaxFloors(
+    readOwnEnumerableDataProp(state, 'maxFloors'),
+    safeCurrentFloor,
+  );
   if (safeCurrentFloor >= safeMaxFloors) {
-    const safeMaxFloorReached = Math.max(
-      sanitizeSafePosStatInt(state.stats.maxFloorReached, safeCurrentFloor),
-      safeCurrentFloor,
+    const victoryFloor = safeMaxFloors;
+    const rawMaxFloorReached = readOwnEnumerableDataProp(state.stats, 'maxFloorReached');
+    const safeMaxFloorReached = Math.min(
+      safeMaxFloors,
+      Math.max(sanitizeSafePosStatInt(rawMaxFloorReached, victoryFloor), victoryFloor),
     );
     return {
       ...stripExplorePendingAndFalseFlags(state),
       tick: nextTick,
       phase: 'victory',
-      floor: safeCurrentFloor,
+      floor: victoryFloor,
       maxFloors: safeMaxFloors,
-      stats: Object.is(state.stats.maxFloorReached, safeMaxFloorReached)
+      stats: Object.is(rawMaxFloorReached, safeMaxFloorReached)
         ? state.stats
         : {
             ...state.stats,
@@ -6686,7 +6716,10 @@ function handleDescend(
     stats: {
       ...state.stats,
       maxFloorReached: Math.max(
-        sanitizeSafePosStatInt(state.stats.maxFloorReached, nextFloor),
+        sanitizeSafePosStatInt(
+          readOwnEnumerableDataProp(state.stats, 'maxFloorReached'),
+          nextFloor,
+        ),
         nextFloor,
       ),
     },
@@ -6885,6 +6918,38 @@ function sanitizeSafePosStatInt(raw: unknown, fallback: number): number {
   return typeof raw === 'number' && Number.isFinite(raw)
     ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(raw)))
     : fallback;
+}
+
+function sanitizePositiveMaxFloors(raw: unknown, fallback: number): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const floored = Math.floor(raw);
+    if (floored >= 1) {
+      return Math.min(Number.MAX_SAFE_INTEGER, floored);
+    }
+  }
+  return fallback;
+}
+
+function normalizePriorMovedEventsFloor(
+  priorEvents: readonly SimEvent[],
+  safeFloor: number,
+): readonly SimEvent[] {
+  let changed = false;
+  for (let i = 0; i < priorEvents.length; i += 1) {
+    const ev = priorEvents[i];
+    if (ev !== undefined && ev.type === 'moved' && !Object.is(ev.floor, safeFloor)) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) {
+    return priorEvents;
+  }
+  return priorEvents.map((ev) =>
+    ev.type === 'moved' && !Object.is(ev.floor, safeFloor)
+      ? { ...ev, floor: safeFloor }
+      : ev,
+  );
 }
 
 function sanitizeNewlyPactedSpeciesIds(raw: unknown): readonly string[] {
@@ -7188,11 +7253,12 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   const exploreState = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
   const sanitizedHostility = sanitizeFloorHostility(exploreState.floorHostility);
   const entryHostilitySanitized = !Object.is(exploreState.floorHostility, sanitizedHostility);
-  const sanitizedFloor = isBattleActionInput
-    ? sanitizeFloorNumber(exploreState.floor)
-    : exploreState.floor;
+  const rawEntryFloor = isBattleActionInput
+    ? readOwnEnumerableDataProp(exploreState, 'floor')
+    : undefined;
+  const sanitizedFloor = isBattleActionInput ? sanitizeFloorNumber(rawEntryFloor) : 1;
   const entryFloorSanitized =
-    isBattleActionInput && !Object.is(exploreState.floor, sanitizedFloor);
+    isBattleActionInput && !Object.is(rawEntryFloor, sanitizedFloor);
   const sanitizedStats = isBattleActionInput
     ? sanitizeBattleStatsObject(exploreState.stats, sanitizedFloor)
     : exploreState.stats;
@@ -7201,7 +7267,7 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     entryHostilitySanitized || entryFloorSanitized || entryStatsSanitized
       ? {
           ...exploreState,
-          floor: sanitizedFloor,
+          ...(isBattleActionInput ? { floor: sanitizedFloor } : {}),
           floorHostility: sanitizedHostility,
           stats: sanitizedStats,
         }
@@ -7247,26 +7313,39 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         return withIgnored(state, nextTick, input, 'invalid_direction');
       }
 
-      const fromPos = state.dungeon.playerPos;
-      const moveResult = movePlayer(state.dungeon, input.dir);
+      const rawMoveFloor = readOwnEnumerableDataProp(state, 'floor');
+      const safeMoveFloor = sanitizeFloorNumber(rawMoveFloor);
+      const rawMoveMaxFloors = readOwnEnumerableDataProp(state, 'maxFloors');
+      const safeMoveMaxFloors = Math.max(
+        safeMoveFloor,
+        sanitizePositiveMaxFloors(rawMoveMaxFloors, safeMoveFloor),
+      );
+      const moveState =
+        Object.is(rawMoveFloor, safeMoveFloor) &&
+        Object.is(rawMoveMaxFloors, safeMoveMaxFloors)
+          ? state
+          : { ...state, floor: safeMoveFloor, maxFloors: safeMoveMaxFloors };
+
+      const fromPos = moveState.dungeon.playerPos;
+      const moveResult = movePlayer(moveState.dungeon, input.dir);
       const nextStepsTaken = Math.min(
         Number.MAX_SAFE_INTEGER,
-        sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+        sanitizeSafeNonNegStatInt(moveState.stats.stepsTaken) + 1,
       );
 
       if (moveResult.outcome === 'blocked') {
         if (
-          state.secretRoomMode === true &&
-          Array.isArray(state.dungeon.secretRooms) &&
-          state.dungeon.secretRooms.length > 0
+          moveState.secretRoomMode === true &&
+          Array.isArray(moveState.dungeon.secretRooms) &&
+          moveState.dungeon.secretRooms.length > 0
         ) {
           const targetPos = stepPointInDirection(fromPos, input.dir);
           const candidateNode = findUnrevealedSecretRoomAtWallPos(
-            state.dungeon.secretRooms,
+            moveState.dungeon.secretRooms,
             targetPos,
           );
           if (candidateNode !== undefined) {
-            const revealResult = revealSecretRoom(state.dungeon, targetPos);
+            const revealResult = revealSecretRoom(moveState.dungeon, targetPos);
             if (revealResult.revealed && revealResult.secretRoomId !== undefined) {
               const revealedRoom = findSecretRoomById(
                 revealResult.floor.secretRooms,
@@ -7283,11 +7362,11 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
                   },
                   pos: { x: revealedRoom.pos.x, y: revealedRoom.pos.y },
                 };
-                const themeStep = advanceFloorThemeStep(state, revealResult.floor);
+                const themeStep = advanceFloorThemeStep(moveState, revealResult.floor);
                 return advanceEncountersAndMaybeEngage(
                   themeStep.state,
                   themeStep.dungeon,
-                  state.rngState,
+                  moveState.rngState,
                   nextTick,
                   nextStepsTaken,
                   [revealedEvent, ...themeStep.events],
@@ -7298,7 +7377,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           }
         }
         return {
-          ...state,
+          ...moveState,
           tick: nextTick,
           lastEvents: [{ type: 'move_blocked', dir: input.dir, pos: fromPos }],
         };
@@ -7309,14 +7388,14 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           (e) => e != null && e.id === moveResult.encounterId,
         );
         if (encounter === undefined) {
-          return withIgnored(state, nextTick, input, 'encounter_not_found');
+          return withIgnored(moveState, nextTick, input, 'encounter_not_found');
         }
         return enterBattle(
-          state,
+          moveState,
           moveResult.floor,
-          state.rngState,
+          moveState.rngState,
           nextTick,
-          sanitizeSafeNonNegStatInt(state.stats.stepsTaken),
+          sanitizeSafeNonNegStatInt(moveState.stats.stepsTaken),
           encounter,
           'player',
           [],
@@ -7330,9 +7409,9 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           dir: input.dir,
           from: fromPos,
           to: moveResult.floor.playerPos,
-          floor: state.floor,
+          floor: safeMoveFloor,
         };
-        const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+        const themeStep = advanceFloorThemeStep(moveState, moveResult.floor);
         const priorEvents: SimEvent[] = [movedEvent, ...themeStep.events];
         if (moveResult.shrineId !== undefined) {
           return claimShrine(
@@ -7348,7 +7427,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         return advanceEncountersAndMaybeEngage(
           themeStep.state,
           themeStep.dungeon,
-          state.rngState,
+          moveState.rngState,
           nextTick,
           nextStepsTaken,
           priorEvents,
@@ -7358,7 +7437,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       if (
         moveResult.outcome === 'sanctuary' &&
-        state.sanctuaryMode === true &&
+        moveState.sanctuaryMode === true &&
         moveResult.sanctuaryId !== undefined
       ) {
         const sanctuaryId = moveResult.sanctuaryId;
@@ -7367,9 +7446,9 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           dir: input.dir,
           from: fromPos,
           to: moveResult.floor.playerPos,
-          floor: state.floor,
+          floor: safeMoveFloor,
         };
-        const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+        const themeStep = advanceFloorThemeStep(moveState, moveResult.floor);
         return advanceEncountersOrOpenPending(
           themeStep.state,
           themeStep.dungeon,
@@ -7401,7 +7480,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       if (
         moveResult.outcome === 'vault' &&
-        state.vaultMode === true &&
+        moveState.vaultMode === true &&
         moveResult.vaultId !== undefined
       ) {
         const matchedVault = moveResult.floor.vaults?.find(
@@ -7413,9 +7492,9 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             dir: input.dir,
             from: fromPos,
             to: moveResult.floor.playerPos,
-            floor: state.floor,
+            floor: safeMoveFloor,
           };
-          const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+          const themeStep = advanceFloorThemeStep(moveState, moveResult.floor);
           return advanceEncountersOrOpenPending(
             themeStep.state,
             themeStep.dungeon,
@@ -7449,7 +7528,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       if (
         moveResult.outcome === 'altar' &&
-        state.altarMode === true &&
+        moveState.altarMode === true &&
         moveResult.altarId !== undefined
       ) {
         const matchedAltar = moveResult.floor.altars?.find(
@@ -7461,9 +7540,9 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             dir: input.dir,
             from: fromPos,
             to: moveResult.floor.playerPos,
-            floor: state.floor,
+            floor: safeMoveFloor,
           };
-          const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+          const themeStep = advanceFloorThemeStep(moveState, moveResult.floor);
           return advanceEncountersOrOpenPending(
             themeStep.state,
             themeStep.dungeon,
@@ -7498,7 +7577,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       if (
         moveResult.outcome === 'elite_trial' &&
-        state.eliteTrialMode === true &&
+        moveState.eliteTrialMode === true &&
         moveResult.eliteTrialId !== undefined
       ) {
         const matchedTrial = moveResult.floor.eliteTrials?.find(
@@ -7510,9 +7589,9 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             dir: input.dir,
             from: fromPos,
             to: moveResult.floor.playerPos,
-            floor: state.floor,
+            floor: safeMoveFloor,
           };
-          const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+          const themeStep = advanceFloorThemeStep(moveState, moveResult.floor);
           return advanceEncountersOrOpenPending(
             themeStep.state,
             themeStep.dungeon,
@@ -7547,7 +7626,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       if (
         moveResult.outcome === 'secret' &&
-        state.secretRoomMode === true &&
+        moveState.secretRoomMode === true &&
         moveResult.secretRoomId !== undefined
       ) {
         const matchedSecretRoom = findSecretRoomById(
@@ -7564,9 +7643,9 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             dir: input.dir,
             from: fromPos,
             to: moveResult.floor.playerPos,
-            floor: state.floor,
+            floor: safeMoveFloor,
           };
-          const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+          const themeStep = advanceFloorThemeStep(moveState, moveResult.floor);
           return claimSecretRoom(
             themeStep.state,
             themeStep.dungeon,
@@ -7581,7 +7660,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       if (
         moveResult.outcome === 'trap' &&
-        state.trapMode === true &&
+        moveState.trapMode === true &&
         moveResult.trapId !== undefined
       ) {
         const matchedTrap = moveResult.floor.traps?.find(
@@ -7593,30 +7672,30 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             dir: input.dir,
             from: fromPos,
             to: moveResult.floor.playerPos,
-            floor: state.floor,
+            floor: safeMoveFloor,
           };
-          const resolvedTrap = resolveTrapTrigger(state, moveResult.floor, matchedTrap);
+          const resolvedTrap = resolveTrapTrigger(moveState, moveResult.floor, matchedTrap);
           const trapState: RunState = {
-            ...state,
+            ...moveState,
             floorHostility: resolvedTrap.floorHostility,
             party: resolvedTrap.party,
             stats:
               resolvedTrap.damageTakenDelta > 0
                 ? {
-                    ...state.stats,
+                    ...moveState.stats,
                     damageTaken: Math.min(
                       Number.MAX_SAFE_INTEGER,
-                      sanitizeSafeNonNegStatInt(state.stats.damageTaken) +
+                      sanitizeSafeNonNegStatInt(moveState.stats.damageTaken) +
                         sanitizeSafeNonNegStatInt(resolvedTrap.damageTakenDelta),
                     ),
                   }
-                : state.stats,
+                : moveState.stats,
           };
           const themeStep = advanceFloorThemeStep(trapState, resolvedTrap.dungeon);
           return advanceEncountersAndMaybeEngage(
             themeStep.state,
             themeStep.dungeon,
-            state.rngState,
+            moveState.rngState,
             nextTick,
             nextStepsTaken,
             [movedEvent, resolvedTrap.event, ...themeStep.events],
@@ -7630,13 +7709,13 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         dir: input.dir,
         from: fromPos,
         to: moveResult.floor.playerPos,
-        floor: state.floor,
+        floor: safeMoveFloor,
       };
-      const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+      const themeStep = advanceFloorThemeStep(moveState, moveResult.floor);
       return advanceEncountersAndMaybeEngage(
         themeStep.state,
         themeStep.dungeon,
-        state.rngState,
+        moveState.rngState,
         nextTick,
         nextStepsTaken,
         [movedEvent, ...themeStep.events],
