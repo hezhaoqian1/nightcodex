@@ -11447,9 +11447,6 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
             y < height
           ) {
             const trapIdx = y * width + x;
-            // Mirror sim handleChooseAltar markTileExploredOnly before markNodeExplored:
-            // active traps and special nodes stay strictly mutually exclusive.
-            seenNodeIdx.add(trapIdx);
             if (explored[trapIdx] !== true) {
               wasUnexploredActive = true;
             }

@@ -557,6 +557,97 @@ describe('[WORLD-AUD-26.1] Zero-RNG-Drift Boss-Floor Encounter Deduplication', (
     }
     expect(verifiedEliteOnly).toBe(true);
   });
+
+  it('[R2-P2-2] falls back to already-used boss-free commons when a small boss-floor pack exhausts unique boss-free pairKeys so 0 boss-species commons leak', () => {
+    const smallBossPack = buildSyntheticPack([
+      {
+        floorMin: 1,
+        floorMax: 5,
+        speciesId: 'corrode_fume',
+        weight: 100,
+        tier: 'boss',
+        encounterId: 'syn_small_boss',
+        enemySlots: [
+          { speciesId: 'corrode_fume', row: 'front', levelScaleBp: 6200 },
+          { speciesId: 'corrode_abyss', row: 'back', levelScaleBp: 5200 },
+        ],
+      },
+      {
+        floorMin: 1,
+        floorMax: 5,
+        speciesId: 'ember_brazier',
+        weight: 50,
+        tier: 'elite',
+        encounterId: 'syn_small_elite',
+        enemySlots: [
+          { speciesId: 'ember_brazier', row: 'front', levelScaleBp: 5600 },
+          { speciesId: 'seal_edict', row: 'back', levelScaleBp: 5000 },
+        ],
+      },
+      {
+        floorMin: 1,
+        floorMax: 5,
+        speciesId: 'ember_candle',
+        weight: 10,
+        tier: 'common',
+        encounterId: 'syn_small_c1',
+        enemySlots: [{ speciesId: 'ember_candle', row: 'front', levelScaleBp: 4700 }],
+      },
+      {
+        floorMin: 1,
+        floorMax: 5,
+        speciesId: 'echo_eave',
+        weight: 10,
+        tier: 'common',
+        encounterId: 'syn_small_c2',
+        enemySlots: [{ speciesId: 'echo_eave', row: 'front', levelScaleBp: 4700 }],
+      },
+      {
+        floorMin: 1,
+        floorMax: 5,
+        speciesId: 'corrode_fume',
+        weight: 40,
+        tier: 'common',
+        encounterId: 'syn_small_c3_boss',
+        enemySlots: [{ speciesId: 'corrode_fume', row: 'front', levelScaleBp: 4700 }],
+      },
+    ]);
+
+    let verifiedSmallPack = 0;
+    for (let s = 1; s <= 60 && verifiedSmallPack < 10; s += 1) {
+      const offF3 = descendToFloor(
+        createRun(s, { starterParty: DEFAULT_STARTERS, content: smallBossPack, maxFloors: 5 }),
+        3,
+        smallBossPack,
+      );
+      const rawCommons = offF3.dungeon.encounters.filter((e) => e.tier === 'common');
+      const hasBossCommon = rawCommons.some((e) => e.speciesId === 'corrode_fume');
+      if (rawCommons.length < 3 || !hasBossCommon) continue;
+
+      const onF3 = descendToFloor(
+        createRun(s, {
+          starterParty: DEFAULT_STARTERS,
+          content: smallBossPack,
+          maxFloors: 5,
+          dedupeFloorEncounters: true,
+        }),
+        3,
+        smallBossPack,
+      );
+      expect(onF3.rngState).toEqual(offF3.rngState);
+      const dedupedCommons = onF3.dungeon.encounters.filter((e) => e.tier === 'common');
+      expect(dedupedCommons.length).toBe(rawCommons.length);
+      expect(
+        dedupedCommons.some((e) => e.speciesId === 'corrode_fume'),
+        `seed=${String(s)} F3 small pack must have 0 boss-species commons`,
+      ).toBe(false);
+      for (const enc of dedupedCommons) {
+        expect(['ember_candle', 'echo_eave']).toContain(enc.speciesId);
+      }
+      verifiedSmallPack += 1;
+    }
+    expect(verifiedSmallPack).toBeGreaterThanOrEqual(5);
+  });
 });
 
 describe('[WORLD-AUD-26.2] sight_pact Claimed/Used POI Filtering & Trap No-Effect Guard', () => {
@@ -841,6 +932,95 @@ describe('[WORLD-AUD-26.2] sight_pact Claimed/Used POI Filtering & Trap No-Effec
       expect(evLowVis.revealedNodes).toBe(0);
     }
     expect(offeredLowVis.dungeon.explored[targetTrapIdx]).toBe(true);
+  });
+
+  it('[R2-P2-1] aligns sim and liveAdapter when an active visible trap shares an unexplored POI tile at vision cap and skips triggered hidden traps in revealedTraps', () => {
+    const { entered } = findFullFeatureSightPactFloor(126_100);
+    const width = entered.dungeon.width;
+    const atCapBase = updateFloorVisibility({ ...entered.dungeon, visionRadius: 10 });
+
+    const targetShrineIdx = atCapBase.shrines.findIndex(
+      (s) => !s.claimed && atCapBase.visible[s.pos.y * width + s.pos.x] !== true,
+    );
+    expect(targetShrineIdx).toBeGreaterThanOrEqual(0);
+    const targetShrinePos = atCapBase.shrines[targetShrineIdx]!.pos;
+    const sharedIdx = targetShrinePos.y * width + targetShrinePos.x;
+
+    // Explore everything except the shared shrine+trap coordinate; put an active visible:true trap on that exact POI tile.
+    const customExplored = markAllTrackedTiles(atCapBase, true);
+    customExplored[sharedIdx] = false;
+
+    const colocatedState: RunState = deepFreeze({
+      ...entered,
+      dungeon: {
+        ...atCapBase,
+        explored: customExplored,
+        traps: [
+          {
+            id: 'trap_shared_with_shrine',
+            kind: 'spike_plate',
+            pos: { ...targetShrinePos },
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+        ],
+      },
+    });
+
+    const vmColocated = projectRunStateToViewModel(colocatedState, { content: CONTENT_PACK });
+    expect(vmColocated.altarOffer?.offerBlockedReason).toBeUndefined();
+    expect(vmColocated.altarOffer?.blessingDetail).toContain('显形 1 处未探节点');
+    expect(vmColocated.altarOffer?.blessingDetail).toContain('识破 1 处潜伏机关');
+
+    const offeredColocated = step(
+      colocatedState,
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    const evColocated = offeredColocated.lastEvents[0];
+    expect(evColocated?.type).toBe('altar_resolved');
+    if (evColocated?.type === 'altar_resolved') {
+      expect(evColocated.effect).toBe('sight_reveal');
+      expect(evColocated.revealedNodes).toBe(1);
+      expect(evColocated.revealedTraps).toBe(1);
+    }
+
+    // Corrupted spent trap (triggered: true, visible: false) when visionGain > 0 must yield revealedTraps: 0 in BOTH liveAdapter and sim
+    const spentHiddenTrapState: RunState = deepFreeze({
+      ...entered,
+      dungeon: {
+        ...atCapBase,
+        visionRadius: 8,
+        explored: markAllTrackedTiles(atCapBase, true),
+        traps: [
+          {
+            id: 'trap_corrupted_triggered_hidden',
+            kind: 'spike_plate',
+            pos: { ...targetShrinePos },
+            triggered: true,
+            disarmed: false,
+            visible: false,
+          },
+        ],
+      },
+    });
+    const vmSpentHidden = projectRunStateToViewModel(spentHiddenTrapState, {
+      content: CONTENT_PACK,
+    });
+    expect(vmSpentHidden.altarOffer?.offerBlockedReason).toBeUndefined();
+    expect(vmSpentHidden.altarOffer?.blessingDetail).not.toContain('潜伏机关');
+
+    const offeredSpentHidden = step(
+      spentHiddenTrapState,
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    const evSpentHidden = offeredSpentHidden.lastEvents[0];
+    expect(evSpentHidden?.type).toBe('altar_resolved');
+    if (evSpentHidden?.type === 'altar_resolved') {
+      expect(evSpentHidden.revealedTraps).toBe(0);
+    }
   });
 
   it('maintains strict sim runtime exports, purity, and zero forbidden terms', () => {

@@ -2992,7 +2992,7 @@ function handleChooseAltar(
           if (isActiveTrap && wasHiddenFlag) {
             revealedHiddenTraps += 1;
           }
-          if (wasHiddenFlag || wasUnexploredActive) {
+          if ((isActiveTrap && wasHiddenFlag) || wasUnexploredActive) {
             revealedTraps += 1;
           }
           if (isActiveTrap && hasValidPos) {
@@ -5649,6 +5649,7 @@ function dedupeFloorEncountersOnFloor(
 
     const freshBossFreeCandidates: DedupEncounterCandidate[] = [];
     const floorOnlyBossFreeCandidates: DedupEncounterCandidate[] = [];
+    const anyBossFreeCandidates: DedupEncounterCandidate[] = [];
     const freshAnyCandidates: DedupEncounterCandidate[] = [];
     const floorOnlyAnyCandidates: DedupEncounterCandidate[] = [];
     for (const candidateSpeciesId of sortedCommonSpeciesIds) {
@@ -5658,7 +5659,7 @@ function dedupeFloorEncountersOnFloor(
       }
       const candidateNode: EncounterNode = { ...enc, speciesId: candidateSpeciesId };
       const candidatePairKey = resolveEncounterPairKey(candidateNode, floor, seed, content);
-      if (candidatePairKey.length === 0 || usedPairKeys.has(candidatePairKey)) {
+      if (candidatePairKey.length === 0) {
         continue;
       }
       const candidate: DedupEncounterCandidate = {
@@ -5666,11 +5667,17 @@ function dedupeFloorEncountersOnFloor(
         pairKey: candidatePairKey,
         weight: candidateWeight,
       };
-      const isFresh = prevFloorPairKeys === undefined || !prevFloorPairKeys.has(candidatePairKey);
       const candidateHasBoss =
         bossLeadSpeciesIds.size > 0 &&
         (bossLeadSpeciesIds.has(candidateSpeciesId) ||
           pairKeyContainsSpecies(candidatePairKey, bossLeadSpeciesIds));
+      if (usedPairKeys.has(candidatePairKey)) {
+        if (bossLeadSpeciesIds.size > 0 && !candidateHasBoss) {
+          anyBossFreeCandidates.push(candidate);
+        }
+        continue;
+      }
+      const isFresh = prevFloorPairKeys === undefined || !prevFloorPairKeys.has(candidatePairKey);
       if (!candidateHasBoss) {
         if (isFresh) {
           freshBossFreeCandidates.push(candidate);
@@ -5685,16 +5692,22 @@ function dedupeFloorEncountersOnFloor(
       }
     }
 
+    const hasBossFreeCommonPool =
+      freshBossFreeCandidates.length > 0 ||
+      floorOnlyBossFreeCandidates.length > 0 ||
+      anyBossFreeCandidates.length > 0;
     const chosen =
       freshBossFreeCandidates.length > 0
         ? pickWeightedDedupCandidate(freshBossFreeCandidates, seed, floor, enc.id)
         : (collidesOnFloor || collidesWithBoss) && floorOnlyBossFreeCandidates.length > 0
           ? pickWeightedDedupCandidate(floorOnlyBossFreeCandidates, seed, floor, enc.id)
-          : collidesOnFloor && freshAnyCandidates.length > 0
-            ? pickWeightedDedupCandidate(freshAnyCandidates, seed, floor, enc.id)
-            : collidesOnFloor && floorOnlyAnyCandidates.length > 0
-              ? pickWeightedDedupCandidate(floorOnlyAnyCandidates, seed, floor, enc.id)
-              : undefined;
+          : collidesWithBoss && anyBossFreeCandidates.length > 0
+            ? pickWeightedDedupCandidate(anyBossFreeCandidates, seed, floor, enc.id)
+            : !hasBossFreeCommonPool && collidesOnFloor && freshAnyCandidates.length > 0
+              ? pickWeightedDedupCandidate(freshAnyCandidates, seed, floor, enc.id)
+              : !hasBossFreeCommonPool && collidesOnFloor && floorOnlyAnyCandidates.length > 0
+                ? pickWeightedDedupCandidate(floorOnlyAnyCandidates, seed, floor, enc.id)
+                : undefined;
 
     if (chosen !== undefined) {
       if (chosen.speciesId !== enc.speciesId) {
