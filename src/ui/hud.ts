@@ -348,7 +348,7 @@ function resolveBattleLogBadge(
         return { tag: '▲ 克制', tone: 'advantage' };
       }
       if (effectiveness === 'disadvantage') {
-        return { tag: '▼ 阻抑', tone: 'disadvantage' };
+        return { tag: '▼ 受阻', tone: 'disadvantage' };
       }
       return { tag: '◆ 伤害', tone: 'damage' };
     case 'heal':
@@ -356,16 +356,40 @@ function resolveBattleLogBadge(
     case 'bind_success':
       return { tag: '✦ 入谱', tone: 'pact' };
     case 'bind_fail_rage':
-      return { tag: '▲ 激怒', tone: 'pact' };
+      return label.includes('挣脱')
+        ? { tag: '◇ 未成', tone: 'pact' }
+        : { tag: '▲ 激怒', tone: 'pact' };
     case 'bind_attempt':
       return { tag: '◇ 结契', tone: 'pact' };
     case 'swap':
       return { tag: '⇄ 换阵', tone: 'neutral' };
     case 'miss':
       return { tag: '○ 闪避', tone: 'neutral' };
+    case 'faint':
+      return label.includes('击倒')
+        ? { tag: '✦ 击倒', tone: 'advantage' }
+        : { tag: '✕ 退场', tone: 'damage' };
     default:
       return { tag: '◇ 战报', tone: 'neutral' };
   }
+}
+
+const BATTLE_LOG_HIT_LABEL_RE = /^命中\s+(\d+)(?:\s*伤)?(\s*[（(].*)?$/;
+const BATTLE_LOG_CRIT_LABEL_RE = /^暴击\s+(\d+)(?:\s*伤)?(\s*[（(].*)?$/;
+
+function normalizeBattleLogLabel(kind: unknown, label: string): string {
+  if (kind === 'hit') {
+    const m = BATTLE_LOG_HIT_LABEL_RE.exec(label);
+    if (m !== null) {
+      return `造成 ${m[1]!} 伤${m[2] ?? ''}`;
+    }
+  } else if (kind === 'crit') {
+    const m = BATTLE_LOG_CRIT_LABEL_RE.exec(label);
+    if (m !== null) {
+      return `暴击 ${m[1]!} 伤${m[2] ?? ''}`;
+    }
+  }
+  return label;
 }
 
 function formatBattleLogFallbackLabel(kind: unknown, value: unknown): string {
@@ -373,9 +397,9 @@ function formatBattleLogFallbackLabel(kind: unknown, value: unknown): string {
   const safeVal = hasFiniteValue ? safeInt(value, 0) : null;
   switch (kind) {
     case 'hit':
-      return safeVal !== null ? `命中 ${safeVal}` : '造成伤害';
+      return safeVal !== null ? `造成 ${safeVal} 伤` : '造成伤害';
     case 'crit':
-      return safeVal !== null ? `暴击 ${safeVal}` : '触发暴击';
+      return safeVal !== null ? `暴击 ${safeVal} 伤` : '触发暴击';
     case 'miss':
       return '攻击落空';
     case 'shield_break':
@@ -400,6 +424,8 @@ function formatBattleLogFallbackLabel(kind: unknown, value: unknown): string {
       return '切换主战夜兽';
     case 'boss_intro':
       return '镇守首领现身';
+    case 'faint':
+      return '力竭退场';
     default:
       return '战斗动态';
   }
@@ -6587,12 +6613,15 @@ export function mountHud(
       ) {
         safeLabel = `结契 ${clampPct(safeInt(ev.value, 0))}%`;
       }
+      safeLabel = normalizeBattleLogLabel(ev.kind, safeLabel);
 
       const badge = resolveBattleLogBadge(ev.kind, ev.effectiveness, safeLabel);
       const text = formatBattleLogEntryText(battle, ev, safeLabel);
       const entryTurn =
         typeof ev.turn === 'number' && Number.isFinite(ev.turn)
-          ? safeInt(ev.turn, 1, safeTurn)
+          ? ev.turn === 0
+            ? 0
+            : safeInt(ev.turn, 1, safeTurn)
           : safeTurn;
       pushBattleLogEntry({
         id: rawId,
@@ -6650,7 +6679,8 @@ export function mountHud(
           }
           const groupEl = createEl('section', 'nc-battle-log-group');
           groupEl.dataset.turn = String(turnNum);
-          groupEl.appendChild(createEl('div', 'nc-battle-log-turn nc-num', `第 ${turnNum} 回合`));
+          const turnHeaderLabel = turnNum === 0 ? '开场遭追袭' : `第 ${turnNum} 回合`;
+          groupEl.appendChild(createEl('div', 'nc-battle-log-turn nc-num', turnHeaderLabel));
 
           const listEl = createEl('ul', 'nc-battle-log-list');
           for (let j = 0; j < bucket.length; j += 1) {
