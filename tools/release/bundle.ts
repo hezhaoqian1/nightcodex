@@ -47,7 +47,7 @@ const RESERVED_ROOT_BUNDLE_NAMES_LOWER: ReadonlySet<string> = new Set([
 
 const SCREENSHOT_KIND_ORDER: readonly ScreenshotKind[] = ['explore', 'battle', 'final'];
 
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const OPEN_READONLY_NOFOLLOW =
   fs.constants.O_RDONLY |
   (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
@@ -2016,9 +2016,7 @@ export function verifyReleaseBundle(
       }
 
       const screenshotsInventoryUnresolved =
-        receiptVerification.screenshots.checked &&
-        !receiptVerification.screenshots.ok &&
-        receiptVerification.screenshots.files.length === 0;
+        isScreenshotsInventoryUnresolved(receiptVerification);
 
       if (manifestVerification.entries.length > 0) {
         const sortedExpected = Array.from(expectedRelPaths).sort(compareAscii);
@@ -2035,7 +2033,10 @@ export function verifyReleaseBundle(
             screenshotsInventoryUnresolved &&
             entry.relativePath.startsWith(`${SCREENS_DIR_NAME}/`)
           ) {
-            continue;
+            const sub = entry.relativePath.slice(SCREENS_DIR_NAME.length + 1);
+            if (!sub.includes('/') && isCleanFilenameWithExt(sub, '.png')) {
+              continue;
+            }
           }
           if (!expectedRelPaths.has(entry.relativePath)) {
             if (extraDiagCount < MAX_MANIFEST_DIAGNOSTIC_ERRORS) {
@@ -2406,6 +2407,30 @@ function cleanupEmptyCreatedParents(leafDir: string, outermostCreated: string): 
   }
 }
 
+function isScreenshotsInventoryUnresolved(
+  receiptVerification: ReleaseReceiptVerifyReport,
+): boolean {
+  const sc = receiptVerification.screenshots;
+  if (!sc.checked || sc.ok || sc.files.length > 0) {
+    return false;
+  }
+  if (
+    sc.errors.some((e) =>
+      /does not contain.*screenshots|must declare exactly|has invalid filename|does not match filename|missing required canonical kind|duplicate kind|duplicate\/case-colliding filename/i.test(
+        e,
+      ),
+    )
+  ) {
+    return false;
+  }
+  // Screenshots inventory is unresolved only when the receipt declared valid screenshots
+  // but the screenshots directory itself could not be resolved or listed on disk.
+  return (
+    sc.resolvedDir === null ||
+    sc.errors.some((e) => /Failed to list screenshots directory/i.test(e))
+  );
+}
+
 export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBundleReport {
   const start = performance.now();
   const force = options.force ?? false;
@@ -2413,7 +2438,15 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   const requireSmoke = options.requireSmoke ?? false;
   const requireScreenshots = options.requireScreenshots ?? false;
   const maxReceiptBytes = options.maxReceiptBytes ?? MAX_RECEIPT_FILE_BYTES;
-  const resolvedRepoRoot = path.resolve(options.repoRoot ?? REPO_ROOT);
+  const rawRepoRoot: unknown = options.repoRoot !== undefined ? options.repoRoot : REPO_ROOT;
+  if (!isCleanNonEmptyString(rawRepoRoot)) {
+    throw new Error(
+      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertValidWindowsPath(rawRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolvedRepoRoot = path.resolve(rawRepoRoot);
+  assertValidWindowsPath(resolvedRepoRoot, rawRepoRoot, 'repoRoot');
 
   // Step 1: Validate CLI/API paths & --out-dir upfront BEFORE touching filesystem.
   if (!isCleanNonEmptyString(options.receiptPath)) {
@@ -3205,6 +3238,12 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
         id: 'inventory',
         tag: 'SKIP',
         summary: 'SKIPPED (receipt archive metadata unavailable)',
+      });
+    } else if (isScreenshotsInventoryUnresolved(report.receiptVerification)) {
+      rows.push({
+        id: 'inventory',
+        tag: 'SKIP',
+        summary: 'SKIPPED (screenshots inventory unavailable)',
       });
     } else {
       rows.push({

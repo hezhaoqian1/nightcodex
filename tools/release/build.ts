@@ -13,7 +13,7 @@ const THIS_DIR = path.dirname(THIS_FILE);
 export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
 
 const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const WINDOWS_ILLEGAL_SEGMENT_CHARS_RE = /[<>"|?*]/;
 

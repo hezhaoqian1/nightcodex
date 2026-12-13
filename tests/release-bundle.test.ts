@@ -2391,4 +2391,217 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 16c Spot-Check Audit (Findings #1, #2, #4): catches forged screens/* under --require-screenshots, reports [SKIP] inventory on missing screens/, rejects UTF-8 BOM SHA256SUMS, and validates repoRoot upfront', () => {
+    const tmp = makeTempDir('nc-bundle-c16c-');
+    try {
+      const srcDir = path.join(tmp, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const fastReceipt = writeReceipt(
+        path.join(srcDir, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+
+      // Finding #1 Repro A: 4-file fast bundle (receipt has NO screenshots) + forged screens/rogue.bin & screens/rogue.png + recomputed SHA256SUMS + requireScreenshots=true
+      const forgedFastDir = path.join(tmp, 'forged-fast-screens');
+      bundleReleaseArtifacts({ receiptPath: fastReceipt, outDir: forgedFastDir });
+      fs.mkdirSync(path.join(forgedFastDir, 'screens'), { recursive: true });
+      const rogueBytes = Buffer.from('forged-non-png-payload\n', 'utf8');
+      const roguePngBytes = makeSyntheticPng(320, 240);
+      fs.writeFileSync(path.join(forgedFastDir, 'screens', 'rogue.bin'), rogueBytes);
+      fs.writeFileSync(path.join(forgedFastDir, 'screens', 'rogue.png'), roguePngBytes);
+      // Recompute SHA256SUMS so manifestVerification itself passes
+      const origSumsLines = fs
+        .readFileSync(path.join(forgedFastDir, SHA256SUMS_FILENAME), 'utf8')
+        .trim()
+        .split('\n');
+      const forgedSumsLines = [
+        ...origSumsLines,
+        `${sha256Hex(rogueBytes)}  screens/rogue.bin`,
+        `${sha256Hex(roguePngBytes)}  screens/rogue.png`,
+      ].sort((a, b) => {
+        const pa = a.slice(66);
+        const pb = b.slice(66);
+        return pa < pb ? -1 : pa > pb ? 1 : 0;
+      });
+      fs.writeFileSync(
+        path.join(forgedFastDir, SHA256SUMS_FILENAME),
+        `${forgedSumsLines.join('\n')}\n`,
+        'utf8',
+      );
+
+      const forgedRes = verifyReleaseBundle({
+        bundleDir: forgedFastDir,
+        requireScreenshots: true,
+      });
+      expect(forgedRes.ok).toBe(false);
+      expect(
+        forgedRes.errors.some((e) => /unexpected artifact.*screens\/rogue\.bin/i.test(e)),
+        `Forged screens/rogue.bin must be flagged:\n${forgedRes.errors.join('\n')}`,
+      ).toBe(true);
+      expect(
+        forgedRes.errors.some((e) => /unexpected artifact.*screens\/rogue\.png/i.test(e)),
+        `Forged screens/rogue.png must be flagged:\n${forgedRes.errors.join('\n')}`,
+      ).toBe(true);
+      expect(
+        forgedRes.errors.some((e) => /unexpected directory.*"screens"/i.test(e)),
+        `Unexpected screens directory must be flagged:\n${forgedRes.errors.join('\n')}`,
+      ).toBe(true);
+      const forgedHuman = formatBundleVerifyHumanReport(forgedRes);
+      expect(forgedHuman).toContain('[FAIL] inventory');
+      expect(forgedHuman).not.toContain('[PASS] inventory');
+
+      // R1 Finding #1: Invalid 3-entry receipt screenshots list (non-.png filenames) + missing screens/ + forged screens/rogue.png in SHA256SUMS must NOT suppress forged PNG or print [SKIP] inventory
+      const invalid3Dir = path.join(tmp, 'invalid-3-shots');
+      bundleReleaseArtifacts({ receiptPath: fastReceipt, outDir: invalid3Dir });
+      const invalid3ReceiptObj = buildValidReceiptObject({
+        archive,
+        mode: 'full',
+        includeSmoke: true,
+        screenshots: null,
+      }) as Record<string, unknown>;
+      const smokeObj = invalid3ReceiptObj['smoke'] as Record<string, unknown>;
+      const rootPreviewObj = smokeObj['rootPreview'] as Record<string, unknown>;
+      rootPreviewObj['screenshots'] = {
+        passed: true,
+        outputDir: 'screens',
+        files: [
+          { kind: 'explore', filename: 'bad1.txt', filePath: 'bad1.txt', sourceTag: 'a', bytes: 10 },
+          { kind: 'battle', filename: 'bad2.txt', filePath: 'bad2.txt', sourceTag: 'b', bytes: 10 },
+          { kind: 'final', filename: 'bad3.txt', filePath: 'bad3.txt', sourceTag: 'c', bytes: 10 },
+        ],
+      };
+      const invalid3ReceiptBuf = Buffer.from(`${JSON.stringify(invalid3ReceiptObj, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(path.join(invalid3Dir, NORMALIZED_RECEIPT_FILENAME), invalid3ReceiptBuf);
+      const invalid3SumsLines = fs
+        .readFileSync(path.join(invalid3Dir, SHA256SUMS_FILENAME), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) =>
+          line.endsWith(`  ${NORMALIZED_RECEIPT_FILENAME}`)
+            ? `${sha256Hex(invalid3ReceiptBuf)}  ${NORMALIZED_RECEIPT_FILENAME}`
+            : line,
+        );
+      invalid3SumsLines.push(`${sha256Hex(roguePngBytes)}  screens/rogue.png`);
+      invalid3SumsLines.sort((a, b) => {
+        const pa = a.slice(66);
+        const pb = b.slice(66);
+        return pa < pb ? -1 : pa > pb ? 1 : 0;
+      });
+      fs.writeFileSync(
+        path.join(invalid3Dir, SHA256SUMS_FILENAME),
+        `${invalid3SumsLines.join('\n')}\n`,
+        'utf8',
+      );
+      const invalid3Res = verifyReleaseBundle({ bundleDir: invalid3Dir });
+      expect(invalid3Res.ok).toBe(false);
+      expect(
+        invalid3Res.errors.some((e) => /unexpected artifact.*screens\/rogue\.png/i.test(e)),
+        `Invalid 3-entry screenshots receipt must NOT suppress forged screens/rogue.png:\n${invalid3Res.errors.join('\n')}`,
+      ).toBe(true);
+      const invalid3Human = formatBundleVerifyHumanReport(invalid3Res);
+      expect(invalid3Human).toContain('[FAIL] inventory');
+      expect(invalid3Human).not.toContain('[SKIP] inventory');
+
+      // Finding #1 Repro B: 7-file bundle with deleted screens/ must emit [SKIP] inventory (NEVER [PASS] inventory)
+      // AND still flag forged non-png or nested screens/sub/evil.png entries in SHA256SUMS
+      const shotSrc = path.join(tmp, 'src-shots');
+      const shotArchive = createSyntheticArchive(shotSrc);
+      const shotFixtures = createSyntheticScreenshots(path.join(shotSrc, 'screens'));
+      const shotReceipt = writeReceipt(
+        path.join(shotSrc, 'receipt.json'),
+        buildValidReceiptObject({
+          archive: shotArchive,
+          mode: 'full',
+          includeSmoke: true,
+          screenshots: shotFixtures,
+        }),
+      );
+      const missingScreensDir = path.join(tmp, 'missing-screens');
+      bundleReleaseArtifacts({
+        receiptPath: shotReceipt,
+        outDir: missingScreensDir,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+      fs.rmSync(path.join(missingScreensDir, 'screens'), { recursive: true, force: true });
+      const missingScreensRes = verifyReleaseBundle({ bundleDir: missingScreensDir });
+      expect(missingScreensRes.ok).toBe(false);
+      const missingScreensHuman = formatBundleVerifyHumanReport(missingScreensRes);
+      expect(missingScreensHuman).toContain('[SKIP] inventory');
+      expect(missingScreensHuman).not.toContain('[PASS] inventory');
+
+      // Even when screens/ is genuinely missing, forged non-PNG or nested screens/sub/evil.png in SHA256SUMS must STILL be flagged!
+      const missingSumsPath = path.join(missingScreensDir, SHA256SUMS_FILENAME);
+      const missingOrigLines = fs.readFileSync(missingSumsPath, 'utf8').trim().split('\n');
+      const rogueNestedSums = [
+        ...missingOrigLines,
+        `${sha256Hex('rogue')}  screens/rogue.bin`,
+        `${sha256Hex('nested')}  screens/sub/evil.png`,
+      ].sort((a, b) => {
+        const pa = a.slice(66);
+        const pb = b.slice(66);
+        return pa < pb ? -1 : pa > pb ? 1 : 0;
+      });
+      fs.writeFileSync(missingSumsPath, `${rogueNestedSums.join('\n')}\n`, 'utf8');
+      const missingRogueRes = verifyReleaseBundle({ bundleDir: missingScreensDir });
+      expect(missingRogueRes.ok).toBe(false);
+      expect(
+        missingRogueRes.errors.some((e) => /unexpected artifact.*screens\/rogue\.bin/i.test(e)),
+        missingRogueRes.errors.join('\n'),
+      ).toBe(true);
+      expect(
+        missingRogueRes.errors.some((e) => /unexpected artifact.*screens\/sub\/evil\.png/i.test(e)),
+        missingRogueRes.errors.join('\n'),
+      ).toBe(true);
+
+      // Finding #2: UTF-8 BOM on SHA256SUMS must fail BOTH verifySha256SumsManifest and verifyReleaseBundle
+      const bomBundleDir = path.join(tmp, 'bom-sums-bundle');
+      bundleReleaseArtifacts({ receiptPath: fastReceipt, outDir: bomBundleDir });
+      const sumsPath = path.join(bomBundleDir, SHA256SUMS_FILENAME);
+      fs.writeFileSync(sumsPath, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), fs.readFileSync(sumsPath)]));
+      const bomManifestRes = verifySha256SumsManifest(bomBundleDir);
+      expect(bomManifestRes.ok, 'BOM-prefixed SHA256SUMS must fail verifySha256SumsManifest').toBe(false);
+      const bomVerifyRes = verifyReleaseBundle({ bundleDir: bomBundleDir });
+      expect(bomVerifyRes.ok, 'BOM-prefixed SHA256SUMS must fail verifyReleaseBundle').toBe(false);
+
+      // Finding #4 + R1 #2: bundleReleaseArtifacts validates options.repoRoot (including null!) BEFORE path.resolve & fs.lstatSync
+      const hostileA = Object.create(null) as unknown as string;
+      const hostileB = { toString: null } as unknown as string;
+      for (const badRoot of ['', '   ', 'repo\nbad', null as unknown as string, hostileA, hostileB]) {
+        expect(() =>
+          bundleReleaseArtifacts({
+            receiptPath: fastReceipt,
+            outDir: path.join(tmp, 'bad-root-out'),
+            repoRoot: badRoot,
+          }),
+        ).toThrow(/Invalid repoRoot/i);
+      }
+      if (process.platform === 'win32') {
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          expect(() =>
+            bundleReleaseArtifacts({
+              receiptPath: fastReceipt,
+              outDir: path.join(tmp, 'bad-win-root-out'),
+              repoRoot: 'D:rel-repo',
+            }),
+          ).toThrow(/drive-relative/i);
+          expect(() =>
+            bundleReleaseArtifacts({
+              receiptPath: fastReceipt,
+              outDir: path.join(tmp, 'bad-unc-root-out'),
+              repoRoot: '\\\\attacker\\share\\repo',
+            }),
+          ).toThrow(/UNC|device|forbidden/i);
+          expect(lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])))).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -2449,6 +2449,24 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
         badManifestSingleRes.errors.some((e) => /cdn\.evil\.test\/after-bad-manifest\.js/i.test(e)),
       ).toBe(true);
 
+      // Commit 16c Audit (Finding #2): UTF-8 BOM on .sha256 sidecar must fail verifyReleaseArchive (GNU sha256sum -c compatibility)
+      const bomShaArchivePath = path.join(tmpRoot, 'bom-sha-sidecar.tar.gz');
+      const bomShaPath = `${bomShaArchivePath}.sha256`;
+      fs.writeFileSync(bomShaArchivePath, validGz);
+      fs.writeFileSync(
+        bomShaPath,
+        Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          Buffer.from(formatSha256FileLine(sha256Hex(validGz), 'bom-sha-sidecar.tar.gz'), 'utf8'),
+        ]),
+      );
+      const bomShaRes = verifyReleaseArchive({
+        archivePath: bomShaArchivePath,
+        sha256FilePath: bomShaPath,
+      });
+      expect(bomShaRes.ok, 'BOM-prefixed .sha256 sidecar must fail verifyReleaseArchive').toBe(false);
+      expect(bomShaRes.errors.some((e) => /invalid format/i.test(e))).toBe(true);
+
       // F3 + F1: Hostile non-string inputs ({ toString: null }, Object.create(null)), invalid maxUncompressedBytes, and win32 UNC skip ALL fs I/O (including .sha256!)
       const hostileObj = Object.create(null) as unknown as string;
       const hostileNullToString = { toString: null } as unknown as string;

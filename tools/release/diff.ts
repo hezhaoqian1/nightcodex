@@ -433,7 +433,7 @@ function assertSafeDiffWindowsPath(
   }
 }
 
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function formatUntrustedValue(value: unknown): string {
   if (typeof value === 'string') {

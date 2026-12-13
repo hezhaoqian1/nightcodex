@@ -1877,4 +1877,56 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 16c Spot-Check Audit (Findings #2, #3): rejects UTF-8 BOM receipt.json and enforces exact "screens" directory casing on Windows --bundle-dir', () => {
+    const tmp = makeTempDir('nightcodex-vr-c16c-');
+    try {
+      // Finding #2: UTF-8 BOM on receipt.json must fail verifyReleaseReceipt (RFC 8259 §8.1)
+      const bomDir = path.join(tmp, 'bom-release');
+      const bomArchive = createSyntheticArchive(bomDir);
+      const bomReceiptPath = writeReceipt(
+        path.join(bomDir, 'receipt.json'),
+        buildValidReceiptObject({ archive: bomArchive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      fs.writeFileSync(
+        bomReceiptPath,
+        Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), fs.readFileSync(bomReceiptPath)]),
+      );
+      const bomRes = verifyReleaseReceipt({ receiptPath: bomReceiptPath });
+      expect(bomRes.ok, 'BOM-prefixed receipt.json must fail verifyReleaseReceipt').toBe(false);
+      expect(bomRes.errors.some((e) => /not valid JSON/i.test(e))).toBe(true);
+
+      // Finding #3: Relocated --bundle-dir must enforce exact "screens" casing on Windows NTFS
+      if (process.platform === 'win32') {
+        const caseDir = path.join(tmp, 'case-bundle');
+        const caseArchive = createSyntheticArchive(caseDir);
+        const caseScreens = createSyntheticScreenshots(path.join(caseDir, 'screens'));
+        const caseReceipt = writeReceipt(
+          path.join(caseDir, 'receipt.json'),
+          buildValidReceiptObject({
+            archive: caseArchive,
+            mode: 'full',
+            includeSmoke: true,
+            screenshots: caseScreens,
+          }),
+        );
+        // Two-step rename on case-insensitive NTFS: screens -> screens_tmp -> SCREENS
+        fs.renameSync(path.join(caseDir, 'screens'), path.join(caseDir, 'screens_tmp'));
+        fs.renameSync(path.join(caseDir, 'screens_tmp'), path.join(caseDir, 'SCREENS'));
+
+        const caseRes = verifyReleaseReceipt({
+          receiptPath: caseReceipt,
+          bundleDir: caseDir,
+          requireScreenshots: true,
+        });
+        expect(caseRes.ok, 'Mis-cased SCREENS/ directory must fail on Windows').toBe(false);
+        expect(
+          caseRes.errors.some((e) => /casing mismatch.*expected "screens".*"SCREENS"/i.test(e)),
+          `Expected casing mismatch error, got:\n${caseRes.errors.join('\n')}`,
+        ).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

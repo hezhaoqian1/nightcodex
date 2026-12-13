@@ -50,7 +50,7 @@ const ARCHIVE_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   '.txt',
 ]);
 
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeStrictUtf8(buf: Buffer, label: string): string {
   try {

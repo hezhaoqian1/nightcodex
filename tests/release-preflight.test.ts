@@ -1458,4 +1458,38 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       }
     }
   });
+
+  it('Commit 16c Spot-Check Audit (Finding #4 + R1 #2): validates repoRoot (including null!) BEFORE path.resolve & fs.lstatSync in parsePreflightCliArgs and runReleasePreflight', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const hostileA = Object.create(null) as unknown as string;
+    const hostileB = { toString: null } as unknown as string;
+    for (const badRoot of ['', '   ', 'repo\nbad', 'repo\x7fbad', null as unknown as string, hostileA, hostileB]) {
+      expect(() => parsePreflightCliArgs([], badRoot)).toThrow(/Invalid repoRoot/i);
+      await expect(
+        runReleasePreflight({ mode: 'fast', repoRoot: badRoot, signal: preAborted.signal }),
+      ).rejects.toThrow(/Invalid repoRoot/i);
+    }
+
+    if (process.platform === 'win32') {
+      for (const [badWin, expectedRe] of [
+        ['D:rel-repo', /drive-relative/i],
+        ['\\\\attacker\\share\\repo', /UNC|device|forbidden/i],
+        ['//attacker/share/repo', /UNC|device|forbidden/i],
+        ['bad*repo', /illegal Windows/i],
+      ] as const) {
+        expect(() => parsePreflightCliArgs([], badWin), `cli:${badWin}`).toThrow(expectedRe);
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          await expect(
+            runReleasePreflight({ mode: 'fast', repoRoot: badWin, signal: preAborted.signal }),
+            `run:${badWin}`,
+          ).rejects.toThrow(expectedRe);
+          expect(lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])))).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+    }
+  });
 });

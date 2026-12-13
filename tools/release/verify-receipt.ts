@@ -25,7 +25,7 @@ const INVALID_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
 const WINDOWS_RESERVED_BASENAME_RE =
   /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
 
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const OPEN_READONLY_NOFOLLOW =
   fs.constants.O_RDONLY |
   (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
@@ -2186,6 +2186,10 @@ function verifyScreenshotsSection(params: {
           } else if (!isStrictSubpath(canonicalBundleDir, dirCheck.canonicalDir)) {
             errors.push(
               `Relocated screenshots directory "${bundleScreensCandidate}" escapes --bundle-dir "${canonicalBundleDir}".`,
+            );
+          } else if (path.basename(dirCheck.canonicalDir) !== 'screens') {
+            errors.push(
+              `Relocated screenshots directory casing mismatch: expected "screens", on-disk is "${path.basename(dirCheck.canonicalDir)}".`,
             );
           } else {
             canonicalScreenshotsDir = dirCheck.canonicalDir;

@@ -9,6 +9,7 @@ import {
   compareAscii,
   runReleaseBuild,
   scanArtifactExternalUrls,
+  validateWindowsPathSegments,
   type ReleaseBuildReport,
 } from './build';
 
@@ -244,11 +245,33 @@ function parseTestWorkersValue(raw: string): number {
   return parsed;
 }
 
+function resolveSafePreflightRepoRoot(rawRepoRoot: unknown): string {
+  if (
+    typeof rawRepoRoot !== 'string' ||
+    rawRepoRoot.trim().length === 0 ||
+    /[\x00-\x1f\x7f]/.test(rawRepoRoot)
+  ) {
+    throw new Error(
+      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  const rawWinErr = validateWindowsPathSegments(rawRepoRoot, rawRepoRoot, 'repoRoot');
+  if (rawWinErr !== null) {
+    throw new Error(rawWinErr);
+  }
+  const resolved = path.resolve(rawRepoRoot);
+  const resolvedWinErr = validateWindowsPathSegments(resolved, rawRepoRoot, 'repoRoot');
+  if (resolvedWinErr !== null) {
+    throw new Error(resolvedWinErr);
+  }
+  return resolved;
+}
+
 export function parsePreflightCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): PreflightCliOptions {
-  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedRepoRoot = resolveSafePreflightRepoRoot(repoRoot);
   let mode: PreflightMode = 'full';
   let sawFast = false;
   let sawFull = false;
@@ -1344,7 +1367,9 @@ export async function runReleasePreflight(
   rawOptions: RunReleasePreflightOptions,
 ): Promise<ReleasePreflightReport> {
   const wallStart = performance.now();
-  const resolvedRepoRoot = path.resolve(rawOptions.repoRoot ?? REPO_ROOT);
+  const resolvedRepoRoot = resolveSafePreflightRepoRoot(
+    rawOptions.repoRoot !== undefined ? rawOptions.repoRoot : REPO_ROOT,
+  );
   if (
     rawOptions.outDir !== undefined &&
     (typeof rawOptions.outDir !== 'string' ||
