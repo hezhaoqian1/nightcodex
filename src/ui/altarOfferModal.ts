@@ -686,9 +686,15 @@ export function mountAltarOfferModal(
     const cleanedHeadline = sanitizeControlChars(offer.blessingHeadline)
       .replace(/\s+/g, ' ')
       .trim();
+    const cleanedFallback = sanitizeControlChars(offer.fallbackNote)
+      .replace(/\s+/g, ' ')
+      .trim();
     const offerSummaryParts: string[] = [`[1] 献血立契 · ${kindMeta.title}`];
     if (cleanedHeadline.length > 0) {
       offerSummaryParts.push(`契约赐福：${cleanedHeadline}`);
+    }
+    if (cleanedFallback.length > 0 && !cleanedHeadline.includes(cleanedFallback)) {
+      offerSummaryParts.push(cleanedFallback);
     }
     const clampSummaryNote =
       offer.anyClampedToOneHp === true ? '，已有夜兽触发 1 气血保底' : '';

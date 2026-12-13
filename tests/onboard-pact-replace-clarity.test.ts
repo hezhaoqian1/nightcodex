@@ -1737,6 +1737,137 @@ describe('W21: PactReplaceModal cancelBtn clarity & minimal-mock-DOM hardening',
     }
   });
 
+  it('[492b68d7 B-P2-1 & B-P2-2] handles dataset: null slot click fallback without TypeError and terminates safeClearChildren on stubborn no-op removeChild', () => {
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    const keysToSave = ['document', 'window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node'] as const;
+    for (const k of keysToSave) {
+      saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+    }
+
+    interface NullDatasetMockEl {
+      tagName: string;
+      className: string;
+      hidden: boolean;
+      disabled: boolean;
+      type: string;
+      title: string;
+      textContent: string;
+      dataset: null;
+      children: NullDatasetMockEl[];
+      parentNode: NullDatasetMockEl | null;
+      listeners: Array<{ type: string; listener: (ev: unknown) => void }>;
+      appendChild(child: NullDatasetMockEl): NullDatasetMockEl;
+      removeChild(child: NullDatasetMockEl): NullDatasetMockEl;
+      addEventListener(type: string, listener: (ev: unknown) => void): void;
+      removeEventListener(type: string, listener: (ev: unknown) => void): void;
+    }
+
+    const createNullDatasetEl = (tag: string, stubbornRemove = false): NullDatasetMockEl => {
+      const node: NullDatasetMockEl = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        hidden: false,
+        disabled: false,
+        type: '',
+        title: '',
+        textContent: '',
+        dataset: null,
+        children: [],
+        parentNode: null,
+        listeners: [],
+        appendChild(child) {
+          child.parentNode = node;
+          node.children.push(child);
+          return child;
+        },
+        removeChild(child) {
+          if (!stubbornRemove) {
+            const idx = node.children.indexOf(child);
+            if (idx >= 0) node.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener(type, listener) {
+          node.listeners.push({ type, listener });
+        },
+        removeEventListener(type, listener) {
+          const idx = node.listeners.findIndex((l) => l.type === type && l.listener === listener);
+          if (idx >= 0) node.listeners.splice(idx, 1);
+        },
+      };
+      return node;
+    };
+
+    const findAll = (root: NullDatasetMockEl, pred: (n: NullDatasetMockEl) => boolean): NullDatasetMockEl[] => {
+      const out: NullDatasetMockEl[] = [];
+      const walk = (n: NullDatasetMockEl) => {
+        if (pred(n)) out.push(n);
+        for (const c of n.children) walk(c);
+      };
+      walk(root);
+      return out;
+    };
+
+    try {
+      const host = createNullDatasetEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: { activeElement: null, createElement: (tag: string) => createNullDatasetEl(tag, false) },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const onSelectSlot = vi.fn();
+      const modal = mountPactReplaceModal(host as unknown as HTMLElement, { onSelectSlot });
+      const req = makeFirstNightRequest({
+        slots: makeStarterSlots(),
+        targetAlreadyInCodex: false,
+        recommendedSlotIndex: 2,
+      });
+      modal.open(req);
+      const slotsGrid = findAll(host, (n) => n.className.includes('nc-pact-replace-slots'))[0]!;
+      const benchSlotBtn = slotsGrid.children[1]!;
+      expect(() => {
+        for (const l of slotsGrid.listeners) {
+          if (l.type === 'click') l.listener({ target: benchSlotBtn });
+        }
+      }).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledWith(0, 1);
+      modal.destroy();
+
+      // Static prevLen check + stubborn removeChild termination check
+      const src = fs.readFileSync(
+        path.resolve(import.meta.dirname, '..', 'src/ui/pactReplaceModal.ts'),
+        'utf8',
+      );
+      expect(src).toMatch(/if\s*\(\s*el\.children\.length\s*>=\s*prevLen\s*\)\s*break\s*;/);
+
+      const stubbornHost = createNullDatasetEl('div', true);
+      Object.defineProperty(globalThis, 'document', {
+        value: { activeElement: null, createElement: (tag: string) => createNullDatasetEl(tag, true) },
+        configurable: true,
+        writable: true,
+      });
+      const stubbornModal = mountPactReplaceModal(stubbornHost as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+      });
+      expect(() => stubbornModal.open(req)).not.toThrow();
+      expect(() => stubbornModal.close()).not.toThrow();
+      expect(() => stubbornModal.destroy()).not.toThrow();
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
+
   it('enforces W21 static guardrails on src/ui/pactReplaceModal.ts (zero .title.length, zero bare setAttribute/removeAttribute/replaceChildren/remove/blur)', () => {
     const src = fs.readFileSync(
       path.resolve(import.meta.dirname, '..', 'src/ui/pactReplaceModal.ts'),
