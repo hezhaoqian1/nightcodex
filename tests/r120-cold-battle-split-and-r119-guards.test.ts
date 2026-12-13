@@ -595,6 +595,8 @@ interface ExploreSceneR120Access {
   runSaveDirty: boolean;
   metaSaveDirty: boolean;
   saveWriteFailed: boolean;
+  runSaveFailed: boolean;
+  metaSaveFailed: boolean;
   saveNotice: { readonly tone: string; readonly text: string } | null;
   baseCampOpen: boolean;
   openBaseCampOnCreate: boolean;
@@ -604,6 +606,11 @@ interface ExploreSceneR120Access {
   lastSyncedBattleHudAlpha: number;
   cachedCodexButtonPos: Point2D | null;
   pendingCodexButtonPosResolve: boolean;
+  battleSynergyHudBoundsDirty: boolean;
+  hasResolvedBattleSynergyHudBounds: boolean;
+  hasCachedBattleSynergyHudRect: boolean;
+  battleSynergyHudBoundsRafId: number | null;
+  pendingBattleEntranceHudReveal: boolean;
   pendingBattleStartFeedback: {
     readonly state: RunState;
     readonly vm: UiViewModel;
@@ -649,6 +656,8 @@ interface ExploreSceneR120Access {
     prevBattleView: BattleView | null,
     glideCarryoverSec?: number,
   ): void;
+  flushBattleRelicSynergyHudBoundsRefresh(allowImmediateRedraw: boolean): void;
+  scheduleBattleRelicSynergyHudBoundsRefresh(): boolean;
   handlePageHide: () => void;
   handleWindowResize: () => void;
   teardownResources(disposeAudio: boolean): void;
@@ -977,14 +986,124 @@ describe('[R118-Play-1][R120-Play-2][P1] Cold Battle #1 wipeEndMs:560 battle HUD
       scene.dispose();
     }
   });
+
+  it('[R123-1][P1] suppresses synergy-bounds rAF queueing on Frame N and blocks synchronous redrawStage() in flushBattleRelicSynergyHudBoundsRefresh while battleEntrance is active', () => {
+    const env = installTestEnv('?new=1&seed=12301');
+    phaserMockState.nextStageCtx = createMockCanvas2D();
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene({
+      uiContainer: env.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as ExploreSceneR120Access;
+
+    try {
+      const { preState, triggerDir } = findEncounterApproach(3);
+
+      let hudRectCalls = 0;
+      let curHudRect = makeDomRect(910, 62, 332, 144);
+      const synergyHudEl =
+        env.host.querySelector('.nc-relic-synergy-hud') ??
+        (() => {
+          const el = new FakeElement('div');
+          el.className = 'nc-relic-synergy-hud';
+          env.host.appendChild(el);
+          return el;
+        })();
+      synergyHudEl.getBoundingClientRect = () => {
+        hudRectCalls += 1;
+        return curHudRect;
+      };
+      phaserMockState.canvas = {
+        width: VIEWPORT.width,
+        height: VIEWPORT.height,
+        getBoundingClientRect: () => makeDomRect(0, 0, VIEWPORT.width, VIEWPORT.height),
+      };
+
+      // Use reduced motion so wipeMidMs (230ms) hits needsFullHudSync -> syncHudPresentation(0) on Frame N!
+      access.reducedMotion = true;
+      access.runState = preState;
+      access.refreshViewModel();
+      access.dispatch({ type: 'move', dir: triggerDir });
+      // Activate the synergy HUD compat attr after dispatch's refreshViewModel() so resolveBattleRelicSynergyHudBounds() measures it.
+      synergyHudEl.setAttribute('data-relic-synergy-hud', 'active');
+
+      let clockMs = 1000;
+      for (let f = 1; f <= 13; f += 1) {
+        clockMs += 16.67;
+        access.update(clockMs, 16.67);
+      }
+      expect(access.battleEntrance.getSnapshot().renderScene).toBe('explore');
+
+      // Seed a pre-existing queued synergy-bounds rAF right before Frame N to verify Frame N cancels it too!
+      access.battleSynergyHudBoundsDirty = true;
+      access.hasResolvedBattleSynergyHudBounds = true;
+      access.scheduleBattleRelicSynergyHudBoundsRefresh();
+      expect(access.battleSynergyHudBoundsRafId).not.toBeNull();
+      env.pendingRafs.clear();
+
+      // Frame N (~233.38ms): enters battle with deferred HUD reveal -> syncHudPresentation(0) + redrawStage().
+      // MUST NOT leave any synergy-bounds rAF queued to fire on Frame N+1!
+      const redrawSpy = vi.spyOn(access, 'redrawStage');
+      redrawSpy.mockClear();
+      hudRectCalls = 0;
+      clockMs += 16.67;
+      access.update(clockMs, 16.67);
+      expect(access.pendingBattleEntranceHudReveal).toBe(true);
+      expect(redrawSpy).toHaveBeenCalledTimes(1);
+      expect(
+        access.battleSynergyHudBoundsRafId,
+        'Frame N must NOT leave a synergy-bounds rAF queued for Frame N+1',
+      ).toBeNull();
+      expect(
+        env.pendingRafs.size,
+        'Frame N must queue 0 synergy-bounds rAFs while pendingBattleEntranceHudReveal is true',
+      ).toBe(0);
+
+      // Frame N+1 (~250.05ms): reveals Battle HUD, skips redrawStage(), AND re-arms synergy-bounds rAF for Frame N+2!
+      redrawSpy.mockClear();
+      clockMs += 16.67;
+      access.update(clockMs, 16.67);
+      expect(redrawSpy, 'Frame N+1 must skip redrawStage()').toHaveBeenCalledTimes(0);
+      expect(hudRectCalls, 'Frame N+1 update() must perform 0 sync getBoundingClientRect() calls').toBe(0);
+      expect(
+        access.battleSynergyHudBoundsRafId,
+        'Frame N+1 must re-arm synergy-bounds rAF for Frame N+2 once HUD reveal finishes',
+      ).not.toBeNull();
+
+      // Frame N+2 rAF flush while battleEntrance is still active: reads fresh bounds ONCE,
+      // marks stageDirty=true, and MUST NOT call redrawStage() synchronously during active battleEntrance!
+      redrawSpy.mockClear();
+      access.stageDirty = false;
+      env.flushAllRafs();
+      expect(hudRectCalls).toBe(1);
+      expect(access.stageDirty).toBe(true);
+      expect(
+        redrawSpy,
+        'flushBattleRelicSynergyHudBoundsRefresh(true) must NOT synchronously redrawStage() while battleEntrance.isActive()',
+      ).toHaveBeenCalledTimes(0);
+
+      // Once battleEntrance finishes, flushBattleRelicSynergyHudBoundsRefresh(true) on a rect change redraws cleanly!
+      access.battleEntrance.reset();
+      curHudRect = makeDomRect(900, 66, 340, 150);
+      access.battleSynergyHudBoundsDirty = true;
+      redrawSpy.mockClear();
+      access.flushBattleRelicSynergyHudBoundsRefresh(true);
+      expect(hudRectCalls).toBe(2);
+      expect(redrawSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
-// 2. [R119-3][P2] Zero Write->Read FSL in resolveCodexButtonCanvasPos()
+// 2. [R119-3][R123-4][P2] Zero Write->Read FSL in resolveCodexButtonCanvasPos()
 // =============================================================================
 
-describe('[R119-3][P2] resolveCodexButtonCanvasPos avoids synchronous Write->Read FSL after resize', () => {
-  it('schedules async rAF re-measure on resize, performs 0 sync getBoundingClientRect() during bind_success VFX write batch, and updates to exact post-resize coords on rAF flush', () => {
+describe('[R119-3][R123-4][P2] resolveCodexButtonCanvasPos avoids synchronous Write->Read FSL after resize & hud applyMinimapResize', () => {
+  it('invalidates on window/Scale RESIZE without queueing a trailing rAF after hud.ts applyMinimapResize(), performs 0 sync reads during bind_success VFX, and resolves in Phase 1 pre-write on next update()', () => {
     const env = installTestEnv('?new=1&seed=12021');
     phaserMockState.nextStageCtx = createMockCanvas2D();
     phaserMockState.loopRunning = true;
@@ -1001,15 +1120,12 @@ describe('[R119-3][P2] resolveCodexButtonCanvasPos avoids synchronous Write->Rea
       let curBtnRect = makeDomRect(1080, 12, 92, 28);
       let curCanvasRect = makeDomRect(0, 0, 1280, 720);
 
-      const fakeCodexBtn = new FakeElement('button');
-      fakeCodexBtn.className = 'nc-codex-btn';
-      fakeCodexBtn.getBoundingClientRect = () => {
+      const codexBtn = env.host.querySelector('.nc-codex-btn')!;
+      expect(codexBtn, 'mounted HUD must contain .nc-codex-btn').not.toBeNull();
+      codexBtn.getBoundingClientRect = () => {
         btnRectCalls += 1;
         return curBtnRect;
       };
-      const container = new FakeElement('div');
-      container.appendChild(fakeCodexBtn);
-      access.uiContainer = container;
       phaserMockState.canvas = {
         width: VIEWPORT.width,
         height: VIEWPORT.height,
@@ -1027,7 +1143,7 @@ describe('[R119-3][P2] resolveCodexButtonCanvasPos avoids synchronous Write->Rea
       expect(btnRectCalls).toBe(1);
       expect(canvasRectCalls).toBe(1);
 
-      // Resize invalidates cache & schedules async rAF (0 sync reads during resize!)
+      // Resize invalidates cache WITHOUT queueing a trailing codexButtonPosRaf after hud.ts's resize rAF!
       env.pendingRafs.clear();
       btnRectCalls = 0;
       canvasRectCalls = 0;
@@ -1038,14 +1154,20 @@ describe('[R119-3][P2] resolveCodexButtonCanvasPos avoids synchronous Write->Rea
       expect(access.cachedCodexButtonPos).toBeNull();
       expect(btnRectCalls, 'resize handler must not call getBoundingClientRect synchronously').toBe(0);
       expect(canvasRectCalls, 'resize handler must not call canvas.getBoundingClientRect synchronously').toBe(0);
-      expect(env.pendingRafs.size).toBe(1);
 
-      // Repeated resizes coalesce into the same rAF handle
-      env.dispatchWindowResize();
-      env.dispatchWindowResize();
-      expect(env.pendingRafs.size).toBe(1);
+      // Flush hud.ts's resize rAF (applyMinimapResize DOM writes): MUST execute 0 trailing codex button DOM reads (0 Write->Read FSL!)
+      env.flushAllRafs();
+      expect(
+        btnRectCalls,
+        'flushing window resize rAFs (hud.ts applyMinimapResize) must NOT trigger trailing codexButtonPos getBoundingClientRect() Write->Read FSL',
+      ).toBe(0);
+      expect(
+        canvasRectCalls,
+        'flushing window resize rAFs must NOT trigger trailing canvas getBoundingClientRect() Write->Read FSL',
+      ).toBe(0);
+      expect(access.cachedCodexButtonPos).toBeNull();
 
-      // Trigger bind_success VFX BEFORE resize rAF executes (simulates DOM-write phase right after hud.update):
+      // Trigger bind_success VFX BEFORE next update() (simulates DOM-write phase right after hud.update):
       // MUST perform ZERO sync getBoundingClientRect() calls (0 FSL!) and still pass a valid fallback pos!
       const vfxTriggerSpy = vi.spyOn(access.vfx, 'trigger');
       const previewBattle = createPreviewViewModelSource('battle').getSnapshot().battle!;
@@ -1085,11 +1207,28 @@ describe('[R119-3][P2] resolveCodexButtonCanvasPos avoids synchronous Write->Rea
       const firstCallOpts = vfxTriggerSpy.mock.calls[0]?.[1] as { codexButtonPos?: Point2D } | undefined;
       expect(firstCallOpts?.codexButtonPos).toEqual({ x: 1126, y: 26 });
 
-      // Flush async rAF (pure read phase) -> measures ONCE and caches exact post-resize coordinates
-      env.flushAllRafs();
+      // Next frame update(): Phase 1 pre-write measures ONCE BEFORE any HUD DOM write and caches exact post-resize coords!
+      const callOrder: string[] = [];
+      const origHudUpdate = access.hud!.update.bind(access.hud!);
+      vi.spyOn(access.hud!, 'update').mockImplementation((vm, opts) => {
+        callOrder.push('hudWrite');
+        origHudUpdate(vm, opts);
+      });
+      codexBtn.getBoundingClientRect = () => {
+        btnRectCalls += 1;
+        callOrder.push('codexRectRead');
+        return curBtnRect;
+      };
+      access.update(2000, 16.67);
       expect(btnRectCalls).toBe(1);
       expect(canvasRectCalls).toBe(1);
       expect(access.cachedCodexButtonPos).toEqual({ x: 1046, y: 38 });
+      const readIdx = callOrder.indexOf('codexRectRead');
+      const writeIdx = callOrder.indexOf('hudWrite');
+      expect(readIdx).toBe(0);
+      if (writeIdx >= 0) {
+        expect(readIdx).toBeLessThan(writeIdx);
+      }
 
       // Next bind_success VFX uses fresh exact post-resize cache with 0 DOM reads
       btnRectCalls = 0;
@@ -1109,31 +1248,20 @@ describe('[R119-3][P2] resolveCodexButtonCanvasPos avoids synchronous Write->Rea
       const secondCallOpts = vfxTriggerSpy.mock.calls[0]?.[1] as { codexButtonPos?: Point2D } | undefined;
       expect(secondCallOpts?.codexButtonPos).toEqual({ x: 1046, y: 38 });
 
-      // Phaser.Scale.Events.RESIZE ALSO invalidates & schedules coalesced async rAF with 0 sync reads
+      // Phaser.Scale.Events.RESIZE ALSO invalidates with 0 sync reads and resolves cleanly on next update() Phase 1
       const scaleResizeFns = [...(phaserMockState.scaleListeners.get('resize') ?? [])];
       expect(scaleResizeFns.length).toBe(1);
       curCanvasRect = makeDomRect(0, 0, 1280, 720);
       curBtnRect = makeDomRect(1100, 10, 80, 20); // center (1140, 20)
+      env.pendingRafs.clear();
       for (const fn of scaleResizeFns) {
         fn();
       }
       expect(access.cachedCodexButtonPos).toBeNull();
       expect(btnRectCalls).toBe(0);
-      expect(env.pendingRafs.size).toBe(1);
-      env.flushAllRafs();
+      expect(env.pendingRafs.size, 'Phaser Scale RESIZE must NOT queue a trailing standalone rAF').toBe(0);
+      access.update(2016.67, 16.67);
       expect(access.cachedCodexButtonPos).toEqual({ x: 1140, y: 20 });
-
-      // Teardown cancels any pending resize rAF cleanly
-      env.dispatchWindowResize();
-      expect(env.pendingRafs.size).toBe(1);
-      const staleCallbacks = [...env.pendingRafs.values()];
-      scene.dispose();
-      expect(env.cancelledRafIds.length).toBeGreaterThanOrEqual(1);
-      btnRectCalls = 0;
-      for (const cb of staleCallbacks) {
-        expect(() => cb(33.3)).not.toThrow();
-      }
-      expect(btnRectCalls, 'late-invoked rAF after dispose must be ignored').toBe(0);
     } finally {
       scene.dispose();
     }
@@ -1468,7 +1596,8 @@ describe('[R119-4][P2] Failed save restores dirty flags for pagehide/cleanup ret
         codex: baseRun.codex,
       };
 
-      // Simulate failed settlement meta write before entering Base Camp
+      // Simulate failed settlement meta write while storage is STILL failing before entering Base Camp
+      env.throwOnSetItem = true;
       scene.metaSaveDirty = true;
       scene.runSaveDirty = true;
       scene.saveWriteFailed = true;
@@ -1477,7 +1606,7 @@ describe('[R119-4][P2] Failed save restores dirty flags for pagehide/cleanup ret
       expect(scene.baseCampOpen).toBe(true);
       expect(
         scene.metaSaveDirty,
-        'openBaseCampFromSettlement() must NOT wipe metaSaveDirty when saveWriteFailed is true',
+        'openBaseCampFromSettlement() must NOT wipe metaSaveDirty when storage fails',
       ).toBe(true);
 
       // While in Base Camp with storage still failing, flushSaveSilently() must attempt meta save,
@@ -1592,6 +1721,175 @@ describe('[R119-4][P2] Failed save restores dirty flags for pagehide/cleanup ret
       expect(scene.saveWriteFailed).toBe(false);
     } finally {
       scene.dispose();
+    }
+  });
+
+  it('[R123-3][P1] keeps metaSaveFailed/runSaveFailed until write.ok, flushes dirty meta on Base Camp/launchHubRun instead of dropping, resets flags across scene restart, syncs boot failure flags, and flushes Base Camp meta in flushSaveManually even when runState === null', () => {
+    vi.useFakeTimers();
+    const env = installTestEnv('?new=1&seed=12303');
+    phaserMockState.nextStageCtx = createMockCanvas2D();
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene({
+      uiContainer: env.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as ExploreSceneR120Access;
+
+    try {
+      const baseRun = createRun(12303, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        content: CONTENT_PACK,
+      });
+      access.runState = baseRun;
+      access.isPreview = false;
+      access.persistRun = true;
+      access.persistMeta = true;
+      access.metaProgress = {
+        ...createDefaultMetaProgress(CONTENT_PACK),
+        bestFloor: 2,
+        codex: baseRun.codex,
+      };
+      access.saveWriteFailed = false;
+      access.runSaveFailed = false;
+      access.metaSaveFailed = false;
+      access.saveNotice = null;
+
+      // (a) Failed meta save -> re-scheduling debounced meta save MUST NOT prematurely clear metaSaveFailed
+      // before its 350ms write succeeds, so a concurrent run write.ok does NOT wipe saveWriteFailed/saveNotice!
+      env.throwOnMetaSetItem = true;
+      access.scheduleDebouncedMetaSave();
+      vi.advanceTimersByTime(400);
+      expect(access.metaSaveFailed).toBe(true);
+      expect(access.saveWriteFailed).toBe(true);
+
+      // Re-schedule debounced meta save (pending, not written yet!)
+      access.scheduleDebouncedMetaSave();
+      expect(
+        access.metaSaveFailed,
+        'scheduleDebouncedMetaSave() must NOT clear metaSaveFailed before write.ok',
+      ).toBe(true);
+
+      // Symmetric check: scheduleDebouncedRunSave() must NOT clear runSaveFailed before write.ok
+      access.runSaveFailed = true;
+      access.scheduleDebouncedRunSave();
+      expect(
+        access.runSaveFailed,
+        'scheduleDebouncedRunSave() must NOT clear runSaveFailed before write.ok',
+      ).toBe(true);
+      access.runSaveFailed = false;
+      vi.advanceTimersByTime(200); // neither fired yet; schedule run write explicitly via advance after meta reset
+      access.scheduleDebouncedMetaSave(); // push meta timer out +350ms while run fires at +150ms
+      vi.advanceTimersByTime(200);
+      expect(access.runSaveDirty).toBe(false);
+      expect(
+        access.saveWriteFailed,
+        'concurrent run write.ok must NOT wipe saveWriteFailed while prior metaSaveFailed is still unresolved',
+      ).toBe(true);
+      expect(
+        (access.saveNotice as { readonly tone: string } | null)?.tone,
+        'concurrent run write.ok must NOT wipe warn saveNotice while metaSaveFailed is still true',
+      ).toBe('warn');
+
+      // Now allow meta save and let its 350ms timer succeed -> clears metaSaveFailed & saveWriteFailed cleanly!
+      env.throwOnMetaSetItem = false;
+      vi.advanceTimersByTime(200);
+      expect(access.metaSaveFailed).toBe(false);
+      expect(access.saveWriteFailed).toBe(false);
+      expect(access.saveNotice).toBeNull();
+
+      // (b) openBaseCampFromSettlement() & launchHubRun() MUST FLUSH pending non-failed dirty meta instead of discarding!
+      access.metaProgress = { ...access.metaProgress!, bestFloor: 5 };
+      access.scheduleDebouncedMetaSave();
+      expect(access.metaSaveDirty).toBe(true);
+      expect(access.saveWriteFailed).toBe(false);
+      env.setItemCalls.length = 0;
+      access.openBaseCampFromSettlement();
+      expect(
+        env.setItemCalls.some((c) => c.key === META_STORAGE_KEY),
+        'openBaseCampFromSettlement() must flush pending metaSaveDirty instead of silently discarding',
+      ).toBe(true);
+      expect(access.metaSaveDirty).toBe(false);
+
+      access.metaProgress = { ...access.metaProgress!, bestFloor: 6 };
+      access.openBaseCampOnCreate = true;
+      access.scheduleDebouncedMetaSave();
+      expect(access.metaSaveDirty).toBe(true);
+      env.setItemCalls.length = 0;
+      access.launchHubRun({ ensureMeta: true });
+      expect(
+        env.setItemCalls.some((c) => c.key === META_STORAGE_KEY),
+        'launchHubRun() during Base Camp embark must flush pending metaSaveDirty instead of discarding',
+      ).toBe(true);
+      expect(access.metaSaveDirty).toBe(false);
+
+      // (c) flushSaveManually() in Base Camp with runState === null MUST flush Base Camp meta (not drop)!
+      access.baseCampOpen = true;
+      access.runState = null;
+      access.metaProgress = { ...access.metaProgress!, bestFloor: 7 };
+      access.metaSaveDirty = true;
+      env.setItemCalls.length = 0;
+      access.flushSaveManually();
+      expect(
+        env.setItemCalls.some((c) => c.key === META_STORAGE_KEY),
+        'flushSaveManually() in Base Camp with runState===null must flush metaProgress',
+      ).toBe(true);
+      expect(access.metaSaveDirty).toBe(false);
+      const loadedMeta = loadMetaSave(undefined, { content: CONTENT_PACK });
+      expect(loadedMeta.status).toBe('ok');
+      if (loadedMeta.status === 'ok') {
+        expect(loadedMeta.data.bestFloor).toBe(7);
+      }
+
+      // (d) teardownResources + scene restart (create()) resets stale runSaveFailed/metaSaveFailed cleanly!
+      access.runState = baseRun;
+      access.baseCampOpen = false;
+      access.runSaveFailed = true;
+      access.metaSaveFailed = true;
+      access.runSaveDirty = false;
+      access.metaSaveDirty = false;
+      access.teardownResources(false);
+      expect(access.runSaveFailed, 'teardownResources() must reset runSaveFailed').toBe(false);
+      expect(access.metaSaveFailed, 'teardownResources() must reset metaSaveFailed').toBe(false);
+    } finally {
+      scene.dispose();
+    }
+
+    // (e) Boot write failure sets matching runSaveFailed / metaSaveFailed alongside saveWriteFailed,
+    // initial create() preserves them, and scene restart (teardown + create()) resets them cleanly!
+    const bootEnv = installTestEnv('');
+    bootEnv.throwOnSetItem = true;
+    phaserMockState.nextStageCtx = createMockCanvas2D();
+    const bootSceneRaw = new ExploreScene({
+      uiContainer: bootEnv.host as unknown as HTMLElement,
+    });
+    const bootScene = bootSceneRaw as unknown as ExploreSceneR120Access;
+    try {
+      expect(bootScene.saveWriteFailed).toBe(true);
+      expect(
+        bootScene.runSaveFailed || bootScene.metaSaveFailed,
+        'boot write failure must set corresponding runSaveFailed/metaSaveFailed flag',
+      ).toBe(true);
+      // First create() preserves boot write failure flags
+      bootSceneRaw.create();
+      expect(bootScene.saveWriteFailed).toBe(true);
+      expect(bootScene.runSaveFailed || bootScene.metaSaveFailed).toBe(true);
+      // Scene restart (shutdown + create()) resets stale latches cleanly
+      bootEnv.throwOnSetItem = false;
+      bootScene.teardownResources(false);
+      bootScene.runSaveFailed = true;
+      bootScene.metaSaveFailed = true;
+      bootScene.saveWriteFailed = true;
+      bootSceneRaw.create();
+      expect(bootScene.runSaveFailed, 'restart create() must reset stale runSaveFailed').toBe(false);
+      expect(bootScene.metaSaveFailed, 'restart create() must reset stale metaSaveFailed').toBe(false);
+      expect(bootScene.saveWriteFailed, 'restart create() must reset stale saveWriteFailed').toBe(false);
+    } finally {
+      bootSceneRaw.dispose();
     }
   });
 });
