@@ -4376,7 +4376,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // [Q6 P1-3] Negative self-check: shared chain-tracking verifier must catch broken chained links, comma-separated second clauses, and unresolved peers
     const syntheticBrokenRows = [
       '| `relic_bronze_arrow` | 青铜战镞 | 战斗 | 普通 | +4% | +10 | （`< 罕见 素玉佩玦 +12% < 稀有 青铜兵符 +6%`） |',
-      '| `relic_basalt_cuirass` | 磐石护铠 | 地牢 | 罕见 | +13% | +37 | （`> 普通 负石行囊 +12%`，`< 罕见 负石行囊 +12%`） |',
+      '| `relic_basalt_cuirass` | 磐石护铠 | 地牢 | 罕见 | +13% | +39 | （`> 普通 负石行囊 +10%`，`< 罕见 负石行囊 +10%`） |',
       '| `relic_ash_tinder` | 残炭火折 | 战斗 | 普通 | +1 | -6% | （`< 稀有 虚构遗物 +2`） |',
     ];
     const syntheticResult = verifyCodexRelicLadderClaims(
@@ -4386,7 +4386,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       relicByName,
     );
     expect(syntheticResult.claimErrors.some((e) => e.includes('素玉佩玦(12) claims < 青铜兵符(6)'))).toBe(true);
-    expect(syntheticResult.claimErrors.some((e) => e.includes('relic_basalt_cuirass(13) claims < 负石行囊(12)'))).toBe(true);
+    expect(syntheticResult.claimErrors.some((e) => e.includes('relic_basalt_cuirass(13) claims < 负石行囊(10)'))).toBe(true);
     expect(syntheticResult.claimErrors.some((e) => e.includes('unresolved peer relic name "虚构遗物"'))).toBe(true);
   });
 
