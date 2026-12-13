@@ -7830,3 +7830,1561 @@ export function advanceSteleBraziers(
 
   return next ?? braziers;
 }
+
+// =============================================================================
+// 5. 1F "残灯石炉" Deterministic Courtyard Hearths (Single-Peak Relay)
+// =============================================================================
+
+export const COURTYARD_HEARTH_KINDLED_RADIUS = 5;
+export const COURTYARD_HEARTH_EMBER_RADIUS = 2;
+export const COURTYARD_HEARTH_KINDLED_TURNS = 8;
+export const COURTYARD_HEARTH_MAX_COUNT = 3;
+
+const COURTYARD_HEARTH_MIN_TRIPLE_SEPARATION = 7;
+const COURTYARD_HEARTH_EXACT_SUBSET_LIMIT = 24;
+
+const RING_3X3_DX: readonly number[] = Object.freeze([0, 1, 1, 1, 0, -1, -1, -1]);
+const RING_3X3_DY: readonly number[] = Object.freeze([-1, -1, 0, 1, 1, 1, 0, -1]);
+
+export type CourtyardHearthState = 'dim' | 'kindled' | 'embers';
+
+export interface CourtyardHearthNode {
+  readonly id: string;
+  readonly pos: Point;
+  readonly roomId: number;
+  readonly state: CourtyardHearthState;
+  readonly turnsRemaining: number;
+  readonly kindledRadius: number;
+  readonly emberRadius: number;
+}
+
+export interface KindleCourtyardHearthResult {
+  readonly floor: DungeonFloor;
+  readonly hearths: readonly CourtyardHearthNode[];
+  readonly kindledId?: string;
+  readonly bankedId?: string;
+  readonly newlyRevealedTiles: number;
+  readonly revealedCrackedWallIds: readonly string[];
+}
+
+interface CourtyardHearthRoomCandidate {
+  readonly roomId: number;
+  readonly pos: Point;
+  readonly tileIdx: number;
+  readonly inInitialFov: boolean;
+  readonly isSpecialRoom: boolean;
+  readonly isJunctionRoom: boolean;
+  readonly spawnDist: number;
+  readonly geoHash: number;
+}
+
+interface CourtyardHearthSubsetScore {
+  readonly inInitialFovCount: number;
+  readonly meetsTripleSep: number;
+  readonly specialRoomCount: number;
+  readonly junctionRoomCount: number;
+  readonly minSpread: number;
+  readonly minPairDist: number;
+  readonly sumPairDist: number;
+  readonly sumSpawnDist: number;
+  readonly geoHash: number;
+}
+
+interface SafeCourtyardHearthVisibilitySnapshot {
+  readonly pos: Point;
+  readonly radius: number;
+  readonly precomputedLit?: readonly boolean[];
+}
+
+interface KindledSiblingSnapshot {
+  readonly ok: boolean;
+  readonly index: number;
+  readonly raw: unknown;
+  readonly id: unknown;
+  readonly rawPos: unknown;
+  readonly pos: Point | null;
+  readonly roomId: unknown;
+  readonly kindledRadius: unknown;
+  readonly emberRadius: unknown;
+  readonly effectiveEmberRadius: number;
+}
+
+interface CourtyardVisibilityDiff {
+  readonly changed: boolean;
+  readonly nextVisible: readonly boolean[];
+  readonly nextExplored: readonly boolean[];
+  readonly newlyRevealedTiles: number;
+}
+
+function readPositiveSafeRadius(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 0;
+  }
+  const floored = Math.floor(raw);
+  return floored >= 1 && Number.isSafeInteger(floored) ? floored : 0;
+}
+
+function isLocalWalkableBottleneck(
+  grid: ValidGridSnapshot,
+  x: number,
+  y: number,
+): boolean {
+  const { width, height, tiles } = grid;
+  let ringMask = 0;
+  for (let i = 0; i < 8; i++) {
+    const nx = x + (RING_3X3_DX[i] ?? 0);
+    const ny = y + (RING_3X3_DY[i] ?? 0);
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    if (!isWallOrMissingTile(readSafeTileAtIndex(tiles, ny * width + nx))) {
+      ringMask |= 1 << i;
+    }
+  }
+  const cardinalMask = ringMask & 0b01010101;
+  if (cardinalMask === 0 || (cardinalMask & (cardinalMask - 1)) === 0) {
+    return false;
+  }
+  let startBit = 0;
+  while ((cardinalMask & (1 << startBit)) === 0) {
+    startBit += 2;
+  }
+  let visited = 1 << startBit;
+  for (let step = 1; step < 8; step++) {
+    const idx = (startBit + step) & 7;
+    if ((ringMask & (1 << idx)) === 0) {
+      break;
+    }
+    visited |= 1 << idx;
+  }
+  for (let step = 1; step < 8; step++) {
+    const idx = (startBit - step + 8) & 7;
+    if ((ringMask & (1 << idx)) === 0) {
+      break;
+    }
+    visited |= 1 << idx;
+  }
+  return (visited & cardinalMask) !== cardinalMask;
+}
+
+function scoreCourtyardHearthSubset(
+  subset: readonly CourtyardHearthRoomCandidate[],
+  enforceTripleSep: boolean,
+): CourtyardHearthSubsetScore {
+  let inInitialFovCount = 0;
+  let specialRoomCount = 0;
+  let junctionRoomCount = 0;
+  let minSpawnDist = Number.MAX_SAFE_INTEGER;
+  let sumSpawnDist = 0;
+  let geoHash = 0;
+
+  for (let i = 0; i < subset.length; i++) {
+    const item = subset[i];
+    if (item === undefined) {
+      continue;
+    }
+    if (item.inInitialFov) {
+      inInitialFovCount += 1;
+    }
+    if (item.isSpecialRoom) {
+      specialRoomCount += 1;
+    }
+    if (item.isJunctionRoom) {
+      junctionRoomCount += 1;
+    }
+    if (item.spawnDist < minSpawnDist) {
+      minSpawnDist = item.spawnDist;
+    }
+    sumSpawnDist += item.spawnDist;
+    geoHash = mixSteleHash(geoHash ^ Math.imul(item.geoHash + 1, 2654435761));
+  }
+
+  let minPairDist = Number.MAX_SAFE_INTEGER;
+  let sumPairDist = 0;
+  if (subset.length < 2) {
+    minPairDist = minSpawnDist;
+  } else {
+    for (let i = 0; i < subset.length - 1; i++) {
+      const a = subset[i];
+      if (a === undefined) {
+        continue;
+      }
+      for (let j = i + 1; j < subset.length; j++) {
+        const b = subset[j];
+        if (b === undefined) {
+          continue;
+        }
+        const d = manhattanPoints(a.pos, b.pos);
+        if (d < minPairDist) {
+          minPairDist = d;
+        }
+        sumPairDist += d;
+      }
+    }
+  }
+
+  const meetsTripleSep =
+    enforceTripleSep && subset.length >= 2
+      ? minPairDist >= COURTYARD_HEARTH_MIN_TRIPLE_SEPARATION
+        ? 0
+        : 1
+      : 0;
+  const minSpread = Math.min(minPairDist, minSpawnDist);
+
+  return {
+    inInitialFovCount,
+    meetsTripleSep,
+    specialRoomCount,
+    junctionRoomCount,
+    minSpread,
+    minPairDist,
+    sumPairDist,
+    sumSpawnDist,
+    geoHash,
+  };
+}
+
+function isBetterCourtyardHearthSubset(
+  candidate: CourtyardHearthSubsetScore,
+  best: CourtyardHearthSubsetScore,
+): boolean {
+  if (candidate.inInitialFovCount !== best.inInitialFovCount) {
+    return candidate.inInitialFovCount < best.inInitialFovCount;
+  }
+  if (candidate.meetsTripleSep !== best.meetsTripleSep) {
+    return candidate.meetsTripleSep < best.meetsTripleSep;
+  }
+  if (candidate.specialRoomCount !== best.specialRoomCount) {
+    return candidate.specialRoomCount < best.specialRoomCount;
+  }
+  if (candidate.junctionRoomCount !== best.junctionRoomCount) {
+    return candidate.junctionRoomCount > best.junctionRoomCount;
+  }
+  if (candidate.minSpread !== best.minSpread) {
+    return candidate.minSpread > best.minSpread;
+  }
+  if (candidate.minPairDist !== best.minPairDist) {
+    return candidate.minPairDist > best.minPairDist;
+  }
+  if (candidate.sumPairDist !== best.sumPairDist) {
+    return candidate.sumPairDist > best.sumPairDist;
+  }
+  if (candidate.sumSpawnDist !== best.sumSpawnDist) {
+    return candidate.sumSpawnDist > best.sumSpawnDist;
+  }
+  return candidate.geoHash < best.geoHash;
+}
+
+function selectBestCourtyardHearthSubset(
+  candidates: readonly CourtyardHearthRoomCandidate[],
+  count: number,
+): readonly CourtyardHearthRoomCandidate[] {
+  const n = candidates.length;
+  if (!Number.isInteger(count) || count <= 0 || n === 0) {
+    return [];
+  }
+  if (n <= count) {
+    return candidates.slice();
+  }
+
+  if (count === 1) {
+    let bestCandidate: CourtyardHearthRoomCandidate | null = null;
+    let bestScore: CourtyardHearthSubsetScore | null = null;
+    for (let i = 0; i < n; i++) {
+      const c = candidates[i];
+      if (c === undefined) continue;
+      const score = scoreCourtyardHearthSubset([c], false);
+      if (bestScore === null || isBetterCourtyardHearthSubset(score, bestScore)) {
+        bestScore = score;
+        bestCandidate = c;
+      }
+    }
+    return bestCandidate !== null ? [bestCandidate] : [];
+  }
+
+  const enforceTripleSep = count === COURTYARD_HEARTH_MAX_COUNT;
+
+  if (
+    n <= COURTYARD_HEARTH_EXACT_SUBSET_LIMIT &&
+    (count === 2 || count === 3)
+  ) {
+    let bestSubset: readonly CourtyardHearthRoomCandidate[] | null = null;
+    let bestScore: CourtyardHearthSubsetScore | null = null;
+
+    if (count === 2) {
+      for (let i = 0; i < n - 1; i++) {
+        const a = candidates[i];
+        if (a === undefined) continue;
+        for (let j = i + 1; j < n; j++) {
+          const b = candidates[j];
+          if (b === undefined) continue;
+          const pair: readonly CourtyardHearthRoomCandidate[] = [a, b];
+          const score = scoreCourtyardHearthSubset(pair, enforceTripleSep);
+          if (
+            bestScore === null ||
+            isBetterCourtyardHearthSubset(score, bestScore)
+          ) {
+            bestScore = score;
+            bestSubset = pair;
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < n - 2; i++) {
+        const a = candidates[i];
+        if (a === undefined) continue;
+        for (let j = i + 1; j < n - 1; j++) {
+          const b = candidates[j];
+          if (b === undefined) continue;
+          for (let k = j + 1; k < n; k++) {
+            const c = candidates[k];
+            if (c === undefined) continue;
+            const triple: readonly CourtyardHearthRoomCandidate[] = [a, b, c];
+            const score = scoreCourtyardHearthSubset(triple, enforceTripleSep);
+            if (
+              bestScore === null ||
+              isBetterCourtyardHearthSubset(score, bestScore)
+            ) {
+              bestScore = score;
+              bestSubset = triple;
+            }
+          }
+        }
+      }
+    }
+
+    return bestSubset ?? [];
+  }
+
+  // Deterministic farthest-point greedy fallback for oversized synthetic room arrays.
+  const picked: CourtyardHearthRoomCandidate[] = [];
+  const used = new Uint8Array(n);
+  for (let step = 0; step < count; step++) {
+    let bestIdx = -1;
+    let bestScore: CourtyardHearthSubsetScore | null = null;
+    for (let i = 0; i < n; i++) {
+      if (used[i] === 1) continue;
+      const c = candidates[i];
+      if (c === undefined) continue;
+      const trial = [...picked, c];
+      const score = scoreCourtyardHearthSubset(trial, enforceTripleSep);
+      if (bestScore === null || isBetterCourtyardHearthSubset(score, bestScore)) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) {
+      break;
+    }
+    const chosen = candidates[bestIdx];
+    if (chosen !== undefined) {
+      used[bestIdx] = 1;
+      picked.push(chosen);
+    }
+  }
+  return picked;
+}
+
+/**
+ * Deterministically creates 2 to 3 (or fewer when eligible rooms are scarce)
+ * `'dim'` Courtyard Hearth nodes on Floor 1 (`standard_lantern`), or an empty
+ * array on Floors 2–5 and invalid inputs.
+ *
+ * Strictly pure and zero-RNG:
+ * - Selects distinct non-`spawn`, non-`stairs` rooms maximizing Turn-0 FOV
+ *   avoidance, triple separation (`>= 7`), non-special junction rooms, and
+ *   spatial spread away from spawn.
+ * - Hard-rejects doorway/secret-entry tiles, 1-tile local bottlenecks, tiles
+ *   overlapping POIs/traps/secret rooms/unresolved encounters, and tiles with
+ *   `manhattan(tile, encPos) < 2` from any unresolved encounter.
+ * - Strictly invariant to `floor.rooms` ordering and reads every `floor.*`
+ *   property at most once.
+ */
+export function createCourtyardHearths(
+  floor: DungeonFloor,
+): readonly CourtyardHearthNode[] {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
+    return [];
+  }
+  const floorIndexRead = tryReadProp(floor, 'floorIndex');
+  if (
+    !floorIndexRead.ok ||
+    typeof floorIndexRead.value !== 'number' ||
+    !Number.isInteger(floorIndexRead.value) ||
+    floorIndexRead.value < 1
+  ) {
+    return [];
+  }
+  const profile = getFloorStructuralProfile(floorIndexRead.value);
+  if (profile.ruleId !== 'standard_lantern') {
+    return [];
+  }
+
+  const { width, height, tiles } = grid;
+  const total = width * height;
+
+  const roomsSnap = snapshotSafeRoomsProp(floor);
+  if (!roomsSnap.ok || !roomsSnap.hasArray || roomsSnap.rawLength === 0) {
+    return [];
+  }
+  const playerPosSnap = snapshotOptionalPointProp(
+    floor,
+    'playerPos',
+    width,
+    height,
+  );
+  if (
+    !playerPosSnap.ok ||
+    playerPosSnap.point === null ||
+    !isWalkableAt(floor, playerPosSnap.point.x, playerPosSnap.point.y, grid)
+  ) {
+    return [];
+  }
+  const stairsPosSnap = snapshotOptionalPointProp(
+    floor,
+    'stairsPos',
+    width,
+    height,
+  );
+  if (!stairsPosSnap.ok) {
+    return [];
+  }
+  const visionRadiusRead = tryReadProp(floor, 'visionRadius');
+  if (!visionRadiusRead.ok) {
+    return [];
+  }
+  const shrinesSnap = snapshotSafePoiProp(floor, 'shrines', width, height);
+  if (!shrinesSnap.ok) {
+    return [];
+  }
+  const sanctuariesSnap = snapshotSafePoiProp(
+    floor,
+    'sanctuaries',
+    width,
+    height,
+  );
+  if (!sanctuariesSnap.ok) {
+    return [];
+  }
+  const vaultsSnap = snapshotSafePoiProp(floor, 'vaults', width, height);
+  if (!vaultsSnap.ok) {
+    return [];
+  }
+  const altarsSnap = snapshotSafePoiProp(floor, 'altars', width, height);
+  if (!altarsSnap.ok) {
+    return [];
+  }
+  const eliteTrialsSnap = snapshotSafePoiProp(
+    floor,
+    'eliteTrials',
+    width,
+    height,
+  );
+  if (!eliteTrialsSnap.ok) {
+    return [];
+  }
+  const trapsSnap = snapshotSafePoiProp(floor, 'traps', width, height);
+  if (!trapsSnap.ok) {
+    return [];
+  }
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return [];
+  }
+  const encountersSnap = snapshotOptionalArrayProp(floor, 'encounters');
+  if (!encountersSnap.ok) {
+    return [];
+  }
+
+  const playerX = playerPosSnap.point.x;
+  const playerY = playerPosSnap.point.y;
+  const playerDist = runWalkableBfs(grid, playerY * width + playerX).dist;
+  const initialVisionRadius =
+    typeof visionRadiusRead.value === 'number' &&
+    Number.isFinite(visionRadiusRead.value) &&
+    visionRadiusRead.value >= 1
+      ? visionRadiusRead.value
+      : profile.baseVisionRadius;
+  const initialVisible = computeVisible(
+    width,
+    height,
+    tiles,
+    playerPosSnap.point,
+    initialVisionRadius,
+  );
+
+  const sortedRooms = roomsSnap.rooms.slice().sort(compareRoomsDeterministic);
+
+  let walkableCount = 0;
+  for (let i = 0; i < total; i++) {
+    if (!isWallOrMissingTile(readSafeTileAtIndex(tiles, i))) {
+      walkableCount += 1;
+    }
+  }
+
+  let floorGeoHash = mixSteleHash(
+    Math.imul(width + 1, 73856093) ^
+      Math.imul(height + 1, 19349663) ^
+      Math.imul(walkableCount + 1, 83492791) ^
+      Math.imul(sortedRooms.length + 1, 2971215073),
+  );
+  for (const room of sortedRooms) {
+    if (!isValidInBoundsRoom(room, width, height)) {
+      continue;
+    }
+    floorGeoHash = mixSteleHash(
+      floorGeoHash ^
+        Math.imul(room.x + 1, 73856093) ^
+        Math.imul(room.y + 1, 19349663) ^
+        Math.imul(room.width + 1, 83492791) ^
+        Math.imul(room.height + 1, 2654435761),
+    );
+  }
+
+  let spawnRef: Point = { x: playerX, y: playerY };
+  for (const room of sortedRooms) {
+    if (
+      room.kind === 'spawn' &&
+      isValidInBoundsRoom(room, width, height) &&
+      room.center !== null &&
+      isPointInBounds(width, height, room.center)
+    ) {
+      spawnRef = { x: room.center.x + 0, y: room.center.y + 0 };
+      break;
+    }
+  }
+
+  const occupiedMask = new Uint8Array(total);
+  const markOccupied = (pt: Point | null | undefined): void => {
+    if (pt !== null && pt !== undefined && isPointInBounds(width, height, pt)) {
+      occupiedMask[(pt.y + 0) * width + (pt.x + 0)] = 1;
+    }
+  };
+
+  markOccupied(playerPosSnap.point);
+  markOccupied(stairsPosSnap.point);
+
+  for (const poiList of [
+    shrinesSnap.items,
+    sanctuariesSnap.items,
+    vaultsSnap.items,
+    altarsSnap.items,
+    eliteTrialsSnap.items,
+    trapsSnap.items,
+  ]) {
+    for (let i = 0; i < poiList.length; i++) {
+      markOccupied(poiList[i]?.pos);
+    }
+  }
+
+  let secretEntryMask: Uint8Array | null = null;
+  for (let i = 0; i < secretRoomsSnap.items.length; i++) {
+    const sr: SafeSecretRoomSnapshot | undefined = secretRoomsSnap.items[i];
+    if (sr === undefined) {
+      continue;
+    }
+    markOccupied(sr.pos);
+    markOccupied(sr.crackedWallPos);
+    if (sr.crackedWallPos !== null) {
+      if (secretEntryMask === null) {
+        secretEntryMask = new Uint8Array(total);
+      }
+      secretEntryMask[sr.crackedWallPos.y * width + sr.crackedWallPos.x] = 1;
+    }
+    for (let j = 0; j < sr.chamberTiles.length; j++) {
+      markOccupied(sr.chamberTiles[j]);
+    }
+  }
+
+  const unresolvedEncounterPositions: Point[] = [];
+  if (encountersSnap.items !== null) {
+    for (let i = 0; i < encountersSnap.items.length; i++) {
+      const enc = encountersSnap.items[i];
+      if (enc === undefined || enc === null || typeof enc !== 'object') {
+        continue;
+      }
+      let isArr: boolean;
+      try {
+        isArr = Array.isArray(enc);
+      } catch {
+        return [];
+      }
+      if (isArr) {
+        continue;
+      }
+      const resolvedRead = tryReadProp(enc, 'resolved');
+      if (!resolvedRead.ok) {
+        return [];
+      }
+      if (resolvedRead.value === true) {
+        continue;
+      }
+      const posSnap = snapshotOptionalPointProp(enc, 'pos', width, height);
+      if (!posSnap.ok) {
+        return [];
+      }
+      if (posSnap.point === null) {
+        continue;
+      }
+      const pt = posSnap.point;
+      occupiedMask[pt.y * width + pt.x] = 1;
+      unresolvedEncounterPositions.push(pt);
+    }
+  }
+
+  const roomCandidates: CourtyardHearthRoomCandidate[] = [];
+  const seenRoomIds = new Set<number>();
+  const usedTileIndices = new Set<number>();
+
+  for (const room of sortedRooms) {
+    if (
+      room.kind === 'spawn' ||
+      room.kind === 'stairs' ||
+      !Number.isInteger(room.id) ||
+      seenRoomIds.has(room.id) ||
+      !isValidInBoundsRoom(room, width, height)
+    ) {
+      continue;
+    }
+
+    const minX = room.x + 0;
+    const maxX = minX + room.width - 1;
+    const minY = room.y + 0;
+    const maxY = minY + room.height - 1;
+    const validCenter =
+      room.center !== null && isPointInBounds(width, height, room.center)
+        ? room.center
+        : null;
+    const targetX =
+      validCenter !== null
+        ? validCenter.x + 0
+        : minX + Math.floor((maxX - minX) / 2);
+    const targetY =
+      validCenter !== null
+        ? validCenter.y + 0
+        : minY + Math.floor((maxY - minY) / 2);
+
+    let doorwayCount = 0;
+    let bestTileIdx = -1;
+    let bestTileX = -1;
+    let bestTileY = -1;
+    let bestPerimeterRank = 99;
+    let bestFovRank = 99;
+    let bestCenterDist = Number.POSITIVE_INFINITY;
+    let bestTileHash = 0xffffffff;
+
+    for (let y = minY; y <= maxY; y++) {
+      const rowOffset = y * width;
+      for (let x = minX; x <= maxX; x++) {
+        const idx = rowOffset + x;
+        const tile = readSafeTileAtIndex(tiles, idx);
+        if (
+          !isWallOrMissingTile(tile) &&
+          isRoomDoorwayOrSecretEntryTile(
+            grid,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            x,
+            y,
+            null,
+          )
+        ) {
+          doorwayCount += 1;
+        }
+
+        if (
+          tile !== 'floor' ||
+          occupiedMask[idx] === 1 ||
+          usedTileIndices.has(idx) ||
+          (playerDist[idx] ?? -1) < 0
+        ) {
+          continue;
+        }
+
+        if (
+          isRoomDoorwayOrSecretEntryTile(
+            grid,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            x,
+            y,
+            secretEntryMask,
+          ) ||
+          isLocalWalkableBottleneck(grid, x, y)
+        ) {
+          continue;
+        }
+
+        let safeFromEncounters = true;
+        for (let e = 0; e < unresolvedEncounterPositions.length; e++) {
+          const ep = unresolvedEncounterPositions[e];
+          if (ep !== undefined && Math.abs(ep.x - x) + Math.abs(ep.y - y) < 2) {
+            safeFromEncounters = false;
+            break;
+          }
+        }
+        if (!safeFromEncounters) {
+          continue;
+        }
+
+        const isInterior = x > minX && x < maxX && y > minY && y < maxY;
+        const perimeterRank = isInterior ? 0 : 1;
+        const fovRank = initialVisible[idx] === true ? 1 : 0;
+        const centerDist = Math.abs(x - targetX) + Math.abs(y - targetY);
+        const tileHash = mixSteleHash(
+          floorGeoHash ^
+            Math.imul(x + 1, 73856093) ^
+            Math.imul(y + 1, 19349663),
+        );
+
+        if (
+          perimeterRank < bestPerimeterRank ||
+          (perimeterRank === bestPerimeterRank &&
+            (fovRank < bestFovRank ||
+              (fovRank === bestFovRank &&
+                (centerDist < bestCenterDist ||
+                  (centerDist === bestCenterDist && tileHash < bestTileHash)))))
+        ) {
+          bestPerimeterRank = perimeterRank;
+          bestFovRank = fovRank;
+          bestCenterDist = centerDist;
+          bestTileHash = tileHash;
+          bestTileIdx = idx;
+          bestTileX = x;
+          bestTileY = y;
+        }
+      }
+    }
+
+    if (bestTileIdx === -1) {
+      continue;
+    }
+
+    seenRoomIds.add(room.id);
+    usedTileIndices.add(bestTileIdx);
+
+    const roomContainsPoint = (pt: Point | null | undefined): boolean =>
+      pt !== null &&
+      pt !== undefined &&
+      isPointInBounds(width, height, pt) &&
+      pt.x >= minX &&
+      pt.x <= maxX &&
+      pt.y >= minY &&
+      pt.y <= maxY;
+
+    const hasSanctuary = sanctuariesSnap.items.some((s) =>
+      roomContainsPoint(s.pos),
+    );
+    const hasVault = vaultsSnap.items.some((v) => roomContainsPoint(v.pos));
+    const hasAltar = altarsSnap.items.some((a) => roomContainsPoint(a.pos));
+    const hasEliteTrial = eliteTrialsSnap.items.some((t) =>
+      roomContainsPoint(t.pos),
+    );
+
+    const isSpecialRoom =
+      room.kind === 'vault' ||
+      room.kind === 'altar' ||
+      room.kind === 'elite' ||
+      hasSanctuary ||
+      hasVault ||
+      hasAltar ||
+      hasEliteTrial;
+
+    const pos: Point = { x: bestTileX + 0, y: bestTileY + 0 };
+    roomCandidates.push({
+      roomId: room.id + 0,
+      pos,
+      tileIdx: bestTileIdx,
+      inInitialFov: bestFovRank === 1,
+      isSpecialRoom,
+      isJunctionRoom: doorwayCount >= 2,
+      spawnDist: manhattanPoints(pos, spawnRef),
+      geoHash: bestTileHash,
+    });
+  }
+
+  if (roomCandidates.length === 0) {
+    return [];
+  }
+
+  let selected: readonly CourtyardHearthRoomCandidate[];
+  if (roomCandidates.length >= COURTYARD_HEARTH_MAX_COUNT) {
+    const bestTriple = selectBestCourtyardHearthSubset(
+      roomCandidates,
+      COURTYARD_HEARTH_MAX_COUNT,
+    );
+    const tripleScore = scoreCourtyardHearthSubset(bestTriple, true);
+    if (
+      bestTriple.length === COURTYARD_HEARTH_MAX_COUNT &&
+      tripleScore.minPairDist >= COURTYARD_HEARTH_MIN_TRIPLE_SEPARATION
+    ) {
+      selected = bestTriple;
+    } else {
+      selected = selectBestCourtyardHearthSubset(roomCandidates, 2);
+    }
+  } else {
+    selected = selectBestCourtyardHearthSubset(
+      roomCandidates,
+      roomCandidates.length,
+    );
+  }
+
+  const ordered = selected.slice().sort(
+    (a, b) =>
+      a.pos.y - b.pos.y || a.pos.x - b.pos.x || a.roomId - b.roomId,
+  );
+
+  return ordered.map((item, idx) => ({
+    id: `courtyard_hearth_f${profile.floor}_${idx}`,
+    pos: { x: item.pos.x + 0, y: item.pos.y + 0 },
+    roomId: item.roomId,
+    state: 'dim',
+    turnsRemaining: 0,
+    kindledRadius: COURTYARD_HEARTH_KINDLED_RADIUS,
+    emberRadius: COURTYARD_HEARTH_EMBER_RADIUS,
+  }));
+}
+
+/**
+ * Returns the effective light radius of a Courtyard Hearth.
+ * - `'dim'` -> `0`
+ * - `'kindled'` with positive safe integer `turnsRemaining` -> `kindledRadius`
+ * - `'kindled'` with expired/invalid `turnsRemaining <= 0` -> falls back to `emberRadius`
+ * - `'embers'` -> `emberRadius`
+ * Fails closed to `0` on invalid/throwing/revoked inputs, reading each property `<= 1x`.
+ */
+export function getCourtyardHearthLightRadius(
+  hearth: CourtyardHearthNode,
+): number {
+  if (!isNonArrayObject(hearth)) {
+    return 0;
+  }
+  const stateRead = tryReadProp(hearth, 'state');
+  if (!stateRead.ok) {
+    return 0;
+  }
+  if (stateRead.value === 'dim') {
+    return 0;
+  }
+  if (stateRead.value === 'kindled') {
+    const turnsRead = tryReadProp(hearth, 'turnsRemaining');
+    if (!turnsRead.ok) {
+      return 0;
+    }
+    const rawTurns = turnsRead.value;
+    const activeKindled =
+      typeof rawTurns === 'number' &&
+      Number.isFinite(rawTurns) &&
+      Math.floor(rawTurns) > 0 &&
+      Number.isSafeInteger(Math.floor(rawTurns));
+    if (activeKindled) {
+      const kindledRead = tryReadProp(hearth, 'kindledRadius');
+      return kindledRead.ok ? readPositiveSafeRadius(kindledRead.value) : 0;
+    }
+    const emberRead = tryReadProp(hearth, 'emberRadius');
+    return emberRead.ok ? readPositiveSafeRadius(emberRead.value) : 0;
+  }
+  if (stateRead.value === 'embers') {
+    const emberRead = tryReadProp(hearth, 'emberRadius');
+    return emberRead.ok ? readPositiveSafeRadius(emberRead.value) : 0;
+  }
+  return 0;
+}
+
+function snapshotActiveHearthForVisibility(
+  hearth: unknown,
+  width: number,
+  height: number,
+  preReadState?: SafeReadResult,
+): SafeCourtyardHearthVisibilitySnapshot | null {
+  if (!isNonArrayObject(hearth)) {
+    return null;
+  }
+  const stateRead = preReadState ?? tryReadProp(hearth, 'state');
+  if (!stateRead.ok) {
+    return null;
+  }
+  let radius = 0;
+  if (stateRead.value === 'kindled') {
+    const turnsRead = tryReadProp(hearth, 'turnsRemaining');
+    if (!turnsRead.ok) {
+      return null;
+    }
+    const rawTurns = turnsRead.value;
+    const activeKindled =
+      typeof rawTurns === 'number' &&
+      Number.isFinite(rawTurns) &&
+      Math.floor(rawTurns) > 0 &&
+      Number.isSafeInteger(Math.floor(rawTurns));
+    if (activeKindled) {
+      const kindledRead = tryReadProp(hearth, 'kindledRadius');
+      radius = kindledRead.ok ? readPositiveSafeRadius(kindledRead.value) : 0;
+    } else {
+      const emberRead = tryReadProp(hearth, 'emberRadius');
+      radius = emberRead.ok ? readPositiveSafeRadius(emberRead.value) : 0;
+    }
+  } else if (stateRead.value === 'embers') {
+    const emberRead = tryReadProp(hearth, 'emberRadius');
+    radius = emberRead.ok ? readPositiveSafeRadius(emberRead.value) : 0;
+  } else {
+    return null;
+  }
+  if (radius <= 0) {
+    return null;
+  }
+  const posSnap = snapshotOptionalPointProp(hearth, 'pos', width, height);
+  if (!posSnap.ok || posSnap.point === null) {
+    return null;
+  }
+  return { pos: posSnap.point, radius };
+}
+
+function computeCourtyardHearthVisibilityFromSnapshots(
+  floor: DungeonFloor,
+  grid: ValidGridSnapshot,
+  unrevealedSecretMask: Uint8Array | null,
+  playerPos: Point | null,
+  visionRadius: number,
+  hearths: readonly SafeCourtyardHearthVisibilitySnapshot[] | null,
+  prevVisMask: SafeVisibilityMaskSnapshot,
+  prevExpMask: SafeVisibilityMaskSnapshot,
+): CourtyardVisibilityDiff {
+  const { width, height, tiles } = grid;
+  const total = width * height;
+
+  const playerVisible =
+    playerPos !== null
+      ? computeVisible(width, height, tiles, playerPos, visionRadius)
+      : null;
+
+  let mergedHearthLit: Uint8Array | null = null;
+  if (hearths !== null) {
+    for (let hi = 0; hi < hearths.length; hi++) {
+      const hearth: SafeCourtyardHearthVisibilitySnapshot | undefined =
+        hearths[hi];
+      if (hearth === undefined || hearth.radius <= 0) {
+        continue;
+      }
+      const pos: Point = hearth.pos;
+      const hx: number = pos.x;
+      const hy: number = pos.y;
+      if (!isWalkableAt(floor, hx, hy, grid)) {
+        continue;
+      }
+      const hIdx = hy * width + hx;
+      if (unrevealedSecretMask !== null && unrevealedSecretMask[hIdx] === 1) {
+        continue;
+      }
+      const lit =
+        hearth.precomputedLit ??
+        computeVisible(width, height, tiles, { x: hx, y: hy }, hearth.radius);
+      if (mergedHearthLit === null) {
+        mergedHearthLit = new Uint8Array(total);
+      }
+      for (let i = 0; i < total; i++) {
+        if (
+          lit[i] === true &&
+          (unrevealedSecretMask === null || unrevealedSecretMask[i] !== 1)
+        ) {
+          mergedHearthLit[i] = 1;
+        }
+      }
+    }
+  }
+
+  const prevVisCodes = prevVisMask.codes;
+  const prevExpCodes = prevExpMask.codes;
+  let changed = !prevVisMask.exactDense || !prevExpMask.exactDense;
+  if (!changed && prevVisCodes !== null && prevExpCodes !== null) {
+    for (let i = 0; i < total; i++) {
+      const maskedSecret =
+        unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
+      const nextVis = maskedSecret
+        ? false
+        : (playerVisible !== null && playerVisible[i] === true) ||
+          (mergedHearthLit !== null && mergedHearthLit[i] === 1);
+      const prevVisCode = prevVisCodes[i] ?? 2;
+      const prevExpCode = prevExpCodes[i] ?? 2;
+      const nextExp = prevExpCode === 1 || nextVis;
+      if (
+        prevVisCode !== (nextVis ? 1 : 0) ||
+        prevExpCode !== (nextExp ? 1 : 0)
+      ) {
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  if (!changed) {
+    return {
+      changed: false,
+      nextVisible: [],
+      nextExplored: [],
+      newlyRevealedTiles: 0,
+    };
+  }
+
+  const nextVisible = new Array<boolean>(total);
+  const nextExplored = new Array<boolean>(total);
+  let newlyRevealedTiles = 0;
+  for (let i = 0; i < total; i++) {
+    const maskedSecret =
+      unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
+    const vis = maskedSecret
+      ? false
+      : (playerVisible !== null && playerVisible[i] === true) ||
+        (mergedHearthLit !== null && mergedHearthLit[i] === 1);
+    const wasExplored = prevExpCodes !== null && prevExpCodes[i] === 1;
+    const exp = wasExplored || vis;
+    nextVisible[i] = vis;
+    nextExplored[i] = exp;
+    if (!wasExplored && exp) {
+      newlyRevealedTiles += 1;
+    }
+  }
+
+  return { changed: true, nextVisible, nextExplored, newlyRevealedTiles };
+}
+
+/**
+ * Purely recomputes clean player shadowcast FOV unioned with all active
+ * Courtyard Hearths (`'kindled'` at `kindledRadius`, expired `'kindled'` and
+ * `'embers'` at `emberRadius`), masking out unrevealed `secretRooms` interior
+ * chamber tiles while preserving main-side `crackedWallPos`.
+ *
+ * Returns `floor` unchanged (by reference) when `visible` and `explored`
+ * already match element-by-element.
+ */
+export function applyCourtyardHearthVisibility(
+  floor: DungeonFloor,
+  hearths: readonly CourtyardHearthNode[],
+): DungeonFloor {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
+    return floor;
+  }
+  const { width, height, tiles } = grid;
+  const total = width * height;
+
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return floor;
+  }
+  const playerPosSnap = snapshotOptionalPointProp(
+    floor,
+    'playerPos',
+    width,
+    height,
+  );
+  if (!playerPosSnap.ok) {
+    return floor;
+  }
+  const visionRadiusRead = tryReadProp(floor, 'visionRadius');
+  if (!visionRadiusRead.ok) {
+    return floor;
+  }
+  const prevVisSnap = snapshotVisibilityMaskProp(floor, 'visible', total, false);
+  if (!prevVisSnap.ok) {
+    return floor;
+  }
+  const prevExpSnap = snapshotVisibilityMaskProp(
+    floor,
+    'explored',
+    total,
+    false,
+  );
+  if (!prevExpSnap.ok) {
+    return floor;
+  }
+
+  let hearthsVisList: SafeCourtyardHearthVisibilitySnapshot[] | null = null;
+  const hearthsLen = tryReadArrayLength(hearths);
+  if (hearthsLen !== null && safeIsArray(hearths)) {
+    hearthsVisList = [];
+    for (let i = 0; i < hearthsLen; i++) {
+      const elem = tryReadArrayElement(hearths, i);
+      if (!elem.ok) {
+        continue;
+      }
+      const snap = snapshotActiveHearthForVisibility(elem.value, width, height);
+      if (snap !== null) {
+        hearthsVisList.push(snap);
+      }
+    }
+  }
+
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMaskFromSnapshots(
+    secretRoomsSnap.items,
+    width,
+    height,
+  );
+  const visionRadius =
+    typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
+
+  const diff = computeCourtyardHearthVisibilityFromSnapshots(
+    floor,
+    grid,
+    unrevealedSecretMask,
+    playerPosSnap.point,
+    visionRadius,
+    hearthsVisList,
+    prevVisSnap.mask,
+    prevExpSnap.mask,
+  );
+  if (!diff.changed) {
+    return floor;
+  }
+
+  const cloned = cloneFloorSafe(
+    floor,
+    {
+      visible: diff.nextVisible,
+      explored: diff.nextExplored,
+    },
+    {
+      width,
+      height,
+      tiles,
+      secretRooms: secretRoomsSnap.raw,
+      playerPos: playerPosSnap.raw,
+      visionRadius: visionRadiusRead.value,
+    },
+  );
+  return cloned ?? floor;
+}
+
+/**
+ * Purely kindles a `'dim'` Courtyard Hearth at `targetPos` ("一火传薪"
+ * Single-Peak Relay):
+ * - Transitions the matching `'dim'` hearth to `'kindled'` (`turnsRemaining = 8`,
+ *   radius 5, zero encounter aggro pull).
+ * - Atomically banks any earlier `'kindled'` sibling hearth into `'embers'`
+ *   (`turnsRemaining = 0`, permanent radius 2, recording `bankedId`).
+ * - Stepping onto `'kindled'` or `'embers'`, OOB/wall tiles, or unrevealed
+ *   secret chamber tiles fails closed as an idempotent no-op.
+ * - Single-pass sibling snapshot guarantees every property on `floor`, each
+ *   hearth, and `targetPos` is read `<= 1x`.
+ */
+export function kindleCourtyardHearth(
+  floor: DungeonFloor,
+  hearths: readonly CourtyardHearthNode[],
+  targetPos: Point,
+): KindleCourtyardHearthResult {
+  const safeHearths = safeIsArray(hearths) ? hearths : [];
+  const failClosed = (): KindleCourtyardHearthResult => ({
+    floor,
+    hearths: safeHearths,
+    newlyRevealedTiles: 0,
+    revealedCrackedWallIds: [],
+  });
+
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
+    return failClosed();
+  }
+  const hearthsArrSnap = snapshotOptionalArrayValue(hearths);
+  if (!hearthsArrSnap.ok || hearthsArrSnap.items === null) {
+    return failClosed();
+  }
+
+  const { width, height, tiles } = grid;
+  const total = width * height;
+  const targetPosSnap = snapshotOptionalPoint(width, height, targetPos);
+  if (!targetPosSnap.ok || targetPosSnap.point === null) {
+    return failClosed();
+  }
+  const tx = targetPosSnap.point.x;
+  const ty = targetPosSnap.point.y;
+
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return failClosed();
+  }
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMaskFromSnapshots(
+    secretRoomsSnap.items,
+    width,
+    height,
+  );
+
+  let matchedIdx = -1;
+  let kindledHearth: CourtyardHearthNode | null = null;
+  let kindledPos: Point | null = null;
+  let kindledEffectiveRadius = 0;
+  const otherHearthVisSnapshots: SafeCourtyardHearthVisibilitySnapshot[] = [];
+  const kindledSiblings: KindledSiblingSnapshot[] = [];
+
+  // Single-pass scan over hearths: every sibling's properties are read at most
+  // once, capturing 'embers' siblings for visibility, 'kindled' siblings for
+  // atomic banking, and locating the first matching valid 'dim' target.
+  for (let i = 0; i < hearthsArrSnap.items.length; i++) {
+    const h = hearthsArrSnap.items[i];
+    if (!isNonArrayObject(h)) {
+      continue;
+    }
+    const stateRead = tryReadProp(h, 'state');
+    if (!stateRead.ok) {
+      continue;
+    }
+    if (stateRead.value === 'embers') {
+      const emberSnap = snapshotActiveHearthForVisibility(
+        h,
+        width,
+        height,
+        stateRead,
+      );
+      if (emberSnap !== null) {
+        otherHearthVisSnapshots.push(emberSnap);
+      }
+      continue;
+    }
+    if (stateRead.value === 'kindled') {
+      const idRead = tryReadProp(h, 'id');
+      const posSnap = snapshotOptionalPointProp(h, 'pos', width, height);
+      const roomIdRead = tryReadProp(h, 'roomId');
+      const turnsRead = tryReadProp(h, 'turnsRemaining');
+      const kRadRead = tryReadProp(h, 'kindledRadius');
+      const eRadRead = tryReadProp(h, 'emberRadius');
+      if (
+        !idRead.ok ||
+        !posSnap.ok ||
+        !roomIdRead.ok ||
+        !turnsRead.ok ||
+        !kRadRead.ok ||
+        !eRadRead.ok
+      ) {
+        kindledSiblings.push({
+          ok: false,
+          index: i,
+          raw: h,
+          id: undefined,
+          rawPos: undefined,
+          pos: null,
+          roomId: undefined,
+          kindledRadius: undefined,
+          emberRadius: undefined,
+          effectiveEmberRadius: 0,
+        });
+      } else {
+        kindledSiblings.push({
+          ok: true,
+          index: i,
+          raw: h,
+          id: idRead.value,
+          rawPos: posSnap.raw,
+          pos: posSnap.point,
+          roomId: roomIdRead.value,
+          kindledRadius: kRadRead.value,
+          emberRadius: eRadRead.value,
+          effectiveEmberRadius: readPositiveSafeRadius(eRadRead.value),
+        });
+      }
+      continue;
+    }
+    if (stateRead.value !== 'dim' || matchedIdx !== -1) {
+      continue;
+    }
+
+    const posSnap = snapshotOptionalPointProp(h, 'pos', width, height);
+    if (!posSnap.ok || posSnap.point === null) {
+      continue;
+    }
+    const hPos = posSnap.point;
+    if (
+      hPos.x !== tx ||
+      hPos.y !== ty ||
+      !isWalkableAt(floor, hPos.x, hPos.y, grid)
+    ) {
+      continue;
+    }
+    const hIdx = hPos.y * width + hPos.x;
+    if (unrevealedSecretMask !== null && unrevealedSecretMask[hIdx] === 1) {
+      continue;
+    }
+
+    const idRead = tryReadProp(h, 'id');
+    if (
+      !idRead.ok ||
+      typeof idRead.value !== 'string' ||
+      idRead.value.length === 0
+    ) {
+      continue;
+    }
+    const kindledRadiusRead = tryReadProp(h, 'kindledRadius');
+    const emberRadiusRead = tryReadProp(h, 'emberRadius');
+    if (!kindledRadiusRead.ok || !emberRadiusRead.ok) {
+      continue;
+    }
+    const effKindled = readPositiveSafeRadius(kindledRadiusRead.value);
+    const effEmber = readPositiveSafeRadius(emberRadiusRead.value);
+    if (effEmber < 1 || effKindled <= effEmber) {
+      continue;
+    }
+
+    const roomIdRead = tryReadProp(h, 'roomId');
+    const turnsRead = tryReadProp(h, 'turnsRemaining');
+    if (!roomIdRead.ok || !turnsRead.ok) {
+      return failClosed();
+    }
+
+    const clonedHearth = cloneObjectSafe<CourtyardHearthNode>(h, {
+      id: idRead.value,
+      pos: { x: hPos.x, y: hPos.y },
+      roomId: roomIdRead.value,
+      state: 'kindled',
+      turnsRemaining: COURTYARD_HEARTH_KINDLED_TURNS,
+      kindledRadius: kindledRadiusRead.value,
+      emberRadius: emberRadiusRead.value,
+    });
+    if (clonedHearth === null) {
+      return failClosed();
+    }
+
+    matchedIdx = i;
+    kindledHearth = clonedHearth;
+    kindledPos = { x: hPos.x, y: hPos.y };
+    kindledEffectiveRadius = effKindled;
+  }
+
+  if (matchedIdx === -1 || kindledHearth === null || kindledPos === null) {
+    return failClosed();
+  }
+
+  const nextHearths =
+    hearthsArrSnap.items.slice() as unknown as CourtyardHearthNode[];
+  nextHearths[matchedIdx] = kindledHearth;
+
+  let bankedId: string | undefined;
+  for (let i = 0; i < kindledSiblings.length; i++) {
+    const ks = kindledSiblings[i];
+    if (ks === undefined) {
+      continue;
+    }
+    if (!ks.ok) {
+      return failClosed();
+    }
+    const bankOverrides: Record<string, unknown> = {
+      state: 'embers',
+      turnsRemaining: 0,
+    };
+    const bankPresnap: Record<string, unknown> = {
+      id: ks.id,
+      roomId: ks.roomId,
+      kindledRadius: ks.kindledRadius,
+      emberRadius: ks.emberRadius,
+    };
+    if (ks.pos !== null) {
+      bankOverrides['pos'] = { x: ks.pos.x, y: ks.pos.y };
+    } else {
+      bankPresnap['pos'] = ks.rawPos;
+    }
+    const bankedHearth = cloneObjectSafe<CourtyardHearthNode>(
+      ks.raw,
+      bankOverrides,
+      bankPresnap,
+    );
+    if (bankedHearth === null) {
+      return failClosed();
+    }
+    nextHearths[ks.index] = bankedHearth;
+    if (bankedId === undefined && typeof ks.id === 'string' && ks.id.length > 0) {
+      bankedId = ks.id;
+    }
+    if (ks.pos !== null && ks.effectiveEmberRadius > 0) {
+      otherHearthVisSnapshots.push({
+        pos: ks.pos,
+        radius: ks.effectiveEmberRadius,
+      });
+    }
+  }
+
+  const playerPosSnap = snapshotOptionalPointProp(
+    floor,
+    'playerPos',
+    width,
+    height,
+  );
+  if (!playerPosSnap.ok) {
+    return failClosed();
+  }
+  const visionRadiusRead = tryReadProp(floor, 'visionRadius');
+  if (!visionRadiusRead.ok) {
+    return failClosed();
+  }
+  const prevVisSnap = snapshotVisibilityMaskProp(floor, 'visible', total, false);
+  if (!prevVisSnap.ok) {
+    return failClosed();
+  }
+  const prevExpSnap = snapshotVisibilityMaskProp(
+    floor,
+    'explored',
+    total,
+    false,
+  );
+  if (!prevExpSnap.ok) {
+    return failClosed();
+  }
+
+  const kindledLit = computeVisible(
+    width,
+    height,
+    tiles,
+    kindledPos,
+    kindledEffectiveRadius,
+  );
+
+  const revealedCrackedWallSet = new Set<string>();
+  for (let i = 0; i < secretRoomsSnap.items.length; i++) {
+    const sr: SafeSecretRoomSnapshot | undefined = secretRoomsSnap.items[i];
+    if (
+      sr === undefined ||
+      sr.revealed !== false ||
+      typeof sr.id !== 'string' ||
+      sr.id.length === 0 ||
+      sr.crackedWallPos === null
+    ) {
+      continue;
+    }
+    const cwIdx = sr.crackedWallPos.y * width + sr.crackedWallPos.x;
+    if (
+      (unrevealedSecretMask === null || unrevealedSecretMask[cwIdx] !== 1) &&
+      kindledLit[cwIdx] === true
+    ) {
+      revealedCrackedWallSet.add(sr.id);
+    }
+  }
+  const revealedCrackedWallIds = Array.from(revealedCrackedWallSet).sort(
+    (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+  );
+
+  otherHearthVisSnapshots.push({
+    pos: kindledPos,
+    radius: kindledEffectiveRadius,
+    precomputedLit: kindledLit,
+  });
+
+  const visionRadius =
+    typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
+  const visDiff = computeCourtyardHearthVisibilityFromSnapshots(
+    floor,
+    grid,
+    unrevealedSecretMask,
+    playerPosSnap.point,
+    visionRadius,
+    otherHearthVisSnapshots,
+    prevVisSnap.mask,
+    prevExpSnap.mask,
+  );
+
+  let nextFloor = floor;
+  if (visDiff.changed) {
+    const clonedFloor = cloneFloorSafe(
+      floor,
+      {
+        visible: visDiff.nextVisible,
+        explored: visDiff.nextExplored,
+      },
+      {
+        width,
+        height,
+        tiles,
+        secretRooms: secretRoomsSnap.raw,
+        playerPos: playerPosSnap.raw,
+        visionRadius: visionRadiusRead.value,
+      },
+    );
+    if (clonedFloor === null) {
+      return failClosed();
+    }
+    nextFloor = clonedFloor;
+  }
+
+  return {
+    floor: nextFloor,
+    hearths: nextHearths,
+    kindledId: kindledHearth.id,
+    ...(bankedId !== undefined ? { bankedId } : {}),
+    newlyRevealedTiles: visDiff.newlyRevealedTiles,
+    revealedCrackedWallIds,
+  };
+}
+
+/**
+ * Purely advances all Courtyard Hearths by 1 turn:
+ * - Decrements `turnsRemaining` by `1` on every `'kindled'` hearth.
+ * - Transitions any `'kindled'` hearth whose remaining turns reach `<= 0` to
+ *   permanent `'embers'` (`turnsRemaining: 0`).
+ * - Leaves `'dim'` and `'embers'` hearths untouched and returns the input array
+ *   unchanged (by reference) when no hearth is `'kindled'`.
+ */
+export function advanceCourtyardHearths(
+  hearths: readonly CourtyardHearthNode[],
+): readonly CourtyardHearthNode[] {
+  if (!safeIsArray(hearths)) {
+    return [];
+  }
+  const arrSnap = snapshotOptionalArrayValue(hearths);
+  if (!arrSnap.ok || arrSnap.items === null) {
+    return [];
+  }
+
+  const items = arrSnap.items;
+  let next: CourtyardHearthNode[] | null = null;
+
+  for (let i = 0; i < items.length; i++) {
+    const h = items[i];
+    if (h === undefined || h === null || typeof h !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(h);
+    } catch {
+      return hearths;
+    }
+    if (isArr) {
+      continue;
+    }
+
+    const stateRead = tryReadProp(h, 'state');
+    if (!stateRead.ok) {
+      return hearths;
+    }
+    if (stateRead.value !== 'kindled') {
+      continue;
+    }
+
+    const turnsRead = tryReadProp(h, 'turnsRemaining');
+    if (!turnsRead.ok) {
+      return hearths;
+    }
+    const rawTurns = turnsRead.value;
+    const floored =
+      typeof rawTurns === 'number' && Number.isFinite(rawTurns)
+        ? Math.floor(rawTurns)
+        : 0;
+    const current = Number.isSafeInteger(floored) ? floored : 0;
+    const nextRemaining = current - 1;
+
+    const cloned = cloneObjectSafe<CourtyardHearthNode>(
+      h,
+      nextRemaining <= 0
+        ? { state: 'embers', turnsRemaining: 0 }
+        : { state: 'kindled', turnsRemaining: nextRemaining },
+    );
+    if (cloned === null) {
+      return hearths;
+    }
+    if (next === null) {
+      next = items.slice() as unknown as CourtyardHearthNode[];
+    }
+    next[i] = cloned;
+  }
+
+  return next ?? hearths;
+}
