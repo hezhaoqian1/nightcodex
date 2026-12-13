@@ -10225,7 +10225,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    codexBtn.blur();
+    blurSafe(codexBtn);
     if (mixerOpen) {
       setMixerOpen(false);
     }
@@ -10236,7 +10236,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    saveBtn.blur();
+    blurSafe(saveBtn);
     if (mixerOpen) {
       setMixerOpen(false);
     }
@@ -10543,6 +10543,7 @@ export function mountHud(
   const onPartyContextMenu = (event: MouseEvent): void => {
     if (
       destroyed ||
+      mixerOpen ||
       lastInBattleOutro ||
       lastHasPartyBlockingModal ||
       (lastIsLiveBattlePhase && currentBattleHudAlpha < 1) ||
@@ -10723,7 +10724,7 @@ export function mountHud(
     if (mixerOpen) {
       setMixerOpen(false);
     }
-    skillInspectBtn.blur();
+    blurSafe(skillInspectBtn);
     const hasSkills =
       countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
     cycleSkillInspect();
@@ -11139,7 +11140,9 @@ export function mountHud(
           isTargetContainedIn(codexBtn, event.target) ||
           isTargetContainedIn(motionBtn, event.target) ||
           isTargetContainedIn(muteBtn, event.target) ||
-          isTargetContainedIn(saveBtn, event.target);
+          isTargetContainedIn(saveBtn, event.target) ||
+          isTargetContainedIn(targetInspectBtn, event.target) ||
+          isTargetContainedIn(skillInspectBtn, event.target);
         setMixerOpen(false, {
           playSound: !clickedOwnSoundTopbarBtn && !hasOtherVisibleDialog(),
         });
@@ -11623,7 +11626,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    motionBtn.blur();
+    blurSafe(motionBtn);
     handlers?.onToggleMotionMode?.();
   };
 

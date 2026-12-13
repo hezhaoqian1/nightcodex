@@ -2113,7 +2113,7 @@ export class NightcodexAudio {
           break;
         }
         case 'ui-click':
-          this.playUiClick(this.ctx, this.sfxGain, effectiveSec, variant, isCalm);
+          this.playUiClick(ctx, sfxGain, effectiveSec, variant, isCalm);
           break;
         case 'hit-light': {
           const onset = this.resolveCombatOnsetMicroStagger(effectiveSec, nowCtx);
@@ -2125,8 +2125,8 @@ export class NightcodexAudio {
             ? stackPlan.gainScale * HORIZON_COLLISION_GAIN_SCALE
             : stackPlan.gainScale;
           this.playHitLight(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             onset.effectiveSec,
             element,
             hitLightGainScale,
@@ -2138,8 +2138,8 @@ export class NightcodexAudio {
         }
         case 'hit-heavy':
           this.playHitHeavy(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             element,
@@ -2149,8 +2149,8 @@ export class NightcodexAudio {
           break;
         case 'hit-crit':
           this.playHitCrit(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2160,8 +2160,8 @@ export class NightcodexAudio {
           break;
         case 'shield-break':
           this.playShieldBreak(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2172,8 +2172,8 @@ export class NightcodexAudio {
           break;
         case 'weakness-add':
           this.playWeaknessAdd(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2183,8 +2183,8 @@ export class NightcodexAudio {
           break;
         case 'heal':
           this.playHeal(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2194,8 +2194,8 @@ export class NightcodexAudio {
           break;
         case 'unit-swap':
           this.playUnitSwap(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2205,8 +2205,8 @@ export class NightcodexAudio {
           break;
         case 'unit-defeat':
           this.playUnitDefeat(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2216,8 +2216,8 @@ export class NightcodexAudio {
           break;
         case 'bind-cast':
           this.playBindCast(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2226,8 +2226,8 @@ export class NightcodexAudio {
           break;
         case 'bind-success':
           this.playBindSuccess(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2238,8 +2238,8 @@ export class NightcodexAudio {
           break;
         case 'bind-fail':
           this.playBindFail(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2248,8 +2248,8 @@ export class NightcodexAudio {
           break;
         case 'boss-gong':
           this.playBossGong(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2259,8 +2259,8 @@ export class NightcodexAudio {
           break;
         case 'card-flip':
           this.playCardFlip(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2269,8 +2269,8 @@ export class NightcodexAudio {
           break;
         case 'unlock-chime':
           this.playUnlockChime(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
