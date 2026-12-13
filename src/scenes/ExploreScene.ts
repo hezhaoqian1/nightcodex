@@ -1659,47 +1659,62 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
+  try {
+    if (typeof document !== 'undefined' && document !== null && target === document) {
+      return false;
+    }
+  } catch {
+    // Ignore restricted document access.
+  }
+
+  const MAX_ANCESTOR_HOPS = 64;
 
   let cur: unknown = target;
   let firstElement: unknown = null;
-  let isEditable = false;
-  let explicitlyNotEditable = false;
+  let targetContentEditable = false;
+  let resolvedEditable: boolean | null = null;
   let hops = 0;
+  let firstParent: unknown = null;
   let seen: Set<unknown> | null = null;
 
-  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
-    if (hops > 0 && cur === target) {
-      break;
-    }
-    if (seen !== null) {
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops <= MAX_ANCESTOR_HOPS) {
+    if (hops === 1) {
+      if (cur === target) {
+        break;
+      }
+      firstParent = cur;
+    } else if (seen !== null) {
       if (seen.has(cur)) {
         break;
       }
       seen.add(cur);
     } else if (hops >= 2) {
-      seen = new Set<unknown>([target, cur]);
+      if (cur === target || cur === firstParent) {
+        break;
+      }
+      seen = new Set<unknown>([target, firstParent, cur]);
     }
 
     const nonElement = isNonElementDomNode(cur);
-    if (!nonElement && firstElement === null) {
-      firstElement = cur;
-    }
-
-    try {
-      if ((cur as { readonly isContentEditable?: unknown }).isContentEditable === true) {
-        isEditable = true;
-        break;
+    if (nonElement) {
+      if (cur === target) {
+        try {
+          if ((cur as { readonly isContentEditable?: unknown }).isContentEditable === true) {
+            targetContentEditable = true;
+          }
+        } catch {
+          // Ignore throwing isContentEditable getter.
+        }
       }
-    } catch {
-      // Continue checking tagName and contenteditable attribute independently.
-    }
-
-    if (!nonElement) {
+    } else {
+      if (firstElement === null) {
+        firstElement = cur;
+      }
       try {
         const rawTag = (cur as { readonly tagName?: unknown }).tagName;
         const tag = typeof rawTag === 'string' ? rawTag.trim().toUpperCase() : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-          isEditable = true;
+          resolvedEditable = true;
           break;
         }
       } catch {
@@ -1710,13 +1725,22 @@ function isEditableTarget(target: EventTarget | null): boolean {
       if (ceAttr !== null) {
         const norm = ceAttr.trim().toLowerCase();
         if (norm === '' || norm === 'true' || norm === 'plaintext-only') {
-          isEditable = true;
+          resolvedEditable = true;
           break;
         }
         if (norm === 'false') {
-          explicitlyNotEditable = true;
+          resolvedEditable = false;
           break;
         }
+      }
+
+      try {
+        if ((cur as { readonly isContentEditable?: unknown }).isContentEditable === true) {
+          resolvedEditable = true;
+          break;
+        }
+      } catch {
+        // Ignore throwing isContentEditable getter.
       }
     }
 
@@ -1728,7 +1752,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
     hops += 1;
   }
 
-  if (!isEditable && !explicitlyNotEditable && firstElement !== null) {
+  if (resolvedEditable === null && firstElement !== null) {
     const nearestCe = safeClosestDomNode(
       firstElement,
       '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable="false"]',
@@ -1737,23 +1761,25 @@ function isEditableTarget(target: EventTarget | null): boolean {
       const nearestAttr = safeGetDomAttr(nearestCe, 'contenteditable');
       if (nearestAttr !== null) {
         const norm = nearestAttr.trim().toLowerCase();
-        isEditable = norm === '' || norm === 'true' || norm === 'plaintext-only';
+        resolvedEditable = norm === '' || norm === 'true' || norm === 'plaintext-only';
       } else {
         try {
-          isEditable =
+          resolvedEditable =
             (nearestCe as { readonly isContentEditable?: unknown }).isContentEditable === true;
         } catch {
-          isEditable = false;
+          resolvedEditable = false;
         }
       }
     }
   }
 
+  const isEditable = resolvedEditable !== null ? resolvedEditable : targetContentEditable;
   if (!isEditable) {
     return false;
   }
 
-  // [R120-2]: Reject detached or hidden editable targets (including hidden ancestors and Text nodes
+  // [R120-2][R124-5]: Reject detached or hidden editable targets (including hidden="until-found"
+  // string properties, disconnected ancestors, deep ancestor chains up to 64 hops, and Text nodes
   // inside hidden contenteditable containers) so stale focus never deadlocks keyboard controls.
   try {
     if ((target as { readonly isConnected?: unknown }).isConnected === false) {
@@ -1767,7 +1793,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
     let elCur: unknown = getNextParentDomNode(target);
     let elHops = 0;
     const elSeen = new Set<unknown>([target]);
-    while (elCur !== null && elCur !== undefined && typeof elCur === 'object' && elHops < 16) {
+    while (
+      elCur !== null &&
+      elCur !== undefined &&
+      typeof elCur === 'object' &&
+      elHops < MAX_ANCESTOR_HOPS
+    ) {
       if (elSeen.has(elCur)) {
         break;
       }
@@ -1785,52 +1816,79 @@ function isEditableTarget(target: EventTarget | null): boolean {
     readonly isConnected?: unknown;
     readonly hidden?: unknown;
   };
-  if (firstElement !== null && firstElement !== target) {
-    try {
-      if (inspectNode.isConnected === false) {
-        return false;
-      }
-    } catch {
-      // Ignore restricted/throwing isConnected getter on stubs.
-    }
-  }
   try {
-    if (inspectNode.hidden === true) {
+    if (typeof document !== 'undefined' && document !== null && inspectNode === document) {
       return false;
     }
   } catch {
-    // Ignore restricted/throwing hidden getter on stubs.
-  }
-  if (safeGetDomAttr(inspectNode, 'hidden') !== null) {
-    return false;
+    // Ignore restricted document access.
   }
   if (safeClosestDomNode(inspectNode, '[hidden]') != null) {
     return false;
   }
 
-  let visCur: unknown = getNextParentDomNode(inspectNode);
-  let visHops = 0;
-  let visSeen: Set<unknown> | null = null;
-  while (visCur !== null && visCur !== undefined && typeof visCur === 'object' && visHops < 16) {
-    if (visCur === inspectNode) {
-      break;
+  let docBody: unknown = null;
+  let docElement: unknown = null;
+  try {
+    if (typeof document !== 'undefined' && document !== null) {
+      docBody = document.body ?? null;
+      docElement = document.documentElement ?? null;
     }
-    if (visSeen !== null) {
+  } catch {
+    // Ignore restricted document root getters on stubs.
+  }
+
+  let visCur: unknown = inspectNode;
+  let visHops = 0;
+  let visFirstParent: unknown = null;
+  let visSeen: Set<unknown> | null = null;
+  while (
+    visCur !== null &&
+    visCur !== undefined &&
+    typeof visCur === 'object' &&
+    visHops <= MAX_ANCESTOR_HOPS
+  ) {
+    if (visHops === 1) {
+      if (visCur === inspectNode) {
+        break;
+      }
+      visFirstParent = visCur;
+    } else if (visSeen !== null) {
       if (visSeen.has(visCur)) {
         break;
       }
       visSeen.add(visCur);
     } else if (visHops >= 2) {
-      visSeen = new Set<unknown>([inspectNode, visCur]);
+      if (visCur === inspectNode || visCur === visFirstParent) {
+        break;
+      }
+      visSeen = new Set<unknown>([inspectNode, visFirstParent, visCur]);
+    }
+    if (visCur !== inspectNode && isNonElementDomNode(visCur)) {
+      // Stop before Document / DocumentFragment so Document.hidden (Page Visibility API) is never misread.
+      break;
+    }
+    const isDocRootElement =
+      (docBody !== null && visCur === docBody) ||
+      (docElement !== null && visCur === docElement);
+    if (!isDocRootElement) {
+      try {
+        if ((visCur as { readonly isConnected?: unknown }).isConnected === false) {
+          return false;
+        }
+      } catch {
+        // Ignore restricted/throwing isConnected getter on stubs.
+      }
     }
     try {
-      if ((visCur as { readonly hidden?: unknown }).hidden === true) {
+      const rawHidden = (visCur as { readonly hidden?: unknown }).hidden;
+      if (rawHidden === true || (typeof rawHidden === 'string' && rawHidden.length > 0)) {
         return false;
       }
     } catch {
-      // Ignore throwing hidden getter.
+      // Ignore restricted/throwing hidden getter on stubs.
     }
-    if (!isNonElementDomNode(visCur) && safeGetDomAttr(visCur, 'hidden') !== null) {
+    if (safeGetDomAttr(visCur, 'hidden') !== null) {
       return false;
     }
     const nextVis = getNextParentDomNode(visCur);
@@ -1908,6 +1966,10 @@ export const BATTLE_TURN_CADENCE_SEC = 0.18;
 export const BATTLE_TURN_CADENCE_REDUCED_SEC = 0.08;
 export const BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_SEC = 0.032;
 export const BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_REDUCED_SEC = 0.03;
+export const BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_SEC = 0.045;
+export const BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_REDUCED_SEC = 0.04;
+export const BATTLE_TURN_SAME_SKILL_BUFFER_TAIL_SEC = 0.135;
+export const BATTLE_TURN_SAME_SKILL_BUFFER_TAIL_REDUCED_SEC = 0.04;
 export const BATTLE_ENTRANCE_NON_BOSS_CONFIRM_BUFFER_MS = 250;
 
 export type BufferedBattleEntranceAction =
@@ -2328,6 +2390,7 @@ export class ExploreScene extends Phaser.Scene {
   private bufferedBattleEntranceAction: BufferedBattleEntranceAction | null = null;
   private battleEntranceSameFrameSkipMode: 'none' | 'normal' | 'boss' = 'none';
   private battleTurnCadenceRemainingSec = 0;
+  private battleTurnCadenceArmedSec = 0;
   private battleTurnCadenceStateKey: string | null = null;
   private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
   private lastDispatchedBattleTurnAction: DeferredBattleTurnAction | null = null;
@@ -3071,10 +3134,38 @@ export class ExploreScene extends Phaser.Scene {
     return this.reducedMotion ? BATTLE_TURN_CADENCE_REDUCED_SEC : BATTLE_TURN_CADENCE_SEC;
   }
 
-  private getBattleTurnSameActionBufferTailSec(): number {
+  private getBattleTurnSameActionBufferTailSec(
+    actionKind?: DeferredBattleTurnAction['kind'],
+  ): number {
+    if (actionKind === 'skill') {
+      return this.reducedMotion === true
+        ? BATTLE_TURN_SAME_SKILL_BUFFER_TAIL_REDUCED_SEC
+        : BATTLE_TURN_SAME_SKILL_BUFFER_TAIL_SEC;
+    }
     return this.reducedMotion === true
       ? BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_REDUCED_SEC
       : BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_SEC;
+  }
+
+  private isWithinSameActionBufferTail(actionKind: DeferredBattleTurnAction['kind']): boolean {
+    const remainingSec = this.battleTurnCadenceRemainingSec;
+    if (!Number.isFinite(remainingSec) || remainingSec <= 0) {
+      return false;
+    }
+    const tailSec = this.getBattleTurnSameActionBufferTailSec(actionKind);
+    if (actionKind === 'skill') {
+      const bounceGuardSec =
+        this.reducedMotion === true
+          ? BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_REDUCED_SEC
+          : BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_SEC;
+      const armedSec = this.battleTurnCadenceArmedSec;
+      const effectiveTailSec =
+        Number.isFinite(armedSec) && armedSec > 0
+          ? Math.min(tailSec, Math.max(0, armedSec - bounceGuardSec))
+          : tailSec;
+      return remainingSec < effectiveTailSec - 1e-6;
+    }
+    return remainingSec <= tailSec + 1e-6;
   }
 
   private getBattleTurnCadenceStateKey(state: RunState | null = this.runState): string | null {
@@ -3115,6 +3206,7 @@ export class ExploreScene extends Phaser.Scene {
   private syncBattleTurnCadenceStateValidity(): void {
     if (
       !(this.battleTurnCadenceRemainingSec > 0) &&
+      !(this.battleTurnCadenceArmedSec > 0) &&
       this.deferredBattleTurnAction == null &&
       this.lastDispatchedBattleTurnAction == null &&
       this.lastDispatchedBattleActorUid == null &&
@@ -3168,7 +3260,9 @@ export class ExploreScene extends Phaser.Scene {
     dispatchedActorUid: string | null = this.getActiveLivingBattleActorUid(),
     pactAttemptConsumed = false,
   ): void {
-    this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
+    const cadenceSec = this.getBattleTurnCadenceSec();
+    this.battleTurnCadenceRemainingSec = cadenceSec;
+    this.battleTurnCadenceArmedSec = cadenceSec;
     this.deferredBattleTurnAction = null;
     this.lastDispatchedBattleTurnAction = dispatchedAction;
     this.lastDispatchedBattleActorUid = dispatchedAction !== null ? dispatchedActorUid : null;
@@ -3183,6 +3277,7 @@ export class ExploreScene extends Phaser.Scene {
     this.deferredBattleTurnAction = null;
     if (resetCadence) {
       this.battleTurnCadenceRemainingSec = 0;
+      this.battleTurnCadenceArmedSec = 0;
       this.battleTurnCadenceStateKey = null;
       this.lastDispatchedBattleTurnAction = null;
       this.lastDispatchedBattleActorUid = null;
@@ -3271,18 +3366,16 @@ export class ExploreScene extends Phaser.Scene {
           switchTarget.hp <= 0);
       const isConsumedPactBounce =
         action.kind === 'pact' && this.lastDispatchedPactAttemptConsumed === true;
-      const inSameActionBufferTail =
-        this.battleTurnCadenceRemainingSec <=
-        this.getBattleTurnSameActionBufferTailSec() + 1e-6;
+      const inSameActionBufferTail = this.isWithinSameActionBufferTail(action.kind);
       if (
         this.deferredBattleTurnAction == null &&
         isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction) &&
         (isDuplicateSwitchBounce ||
           (!inSameActionBufferTail && (!actorSubstituted || isConsumedPactBounce)))
       ) {
-        // Absorb accidental duplicate bounce inside the guard window so double-tap / double-click
-        // never auto-replays a surprise 2nd attack or burns a 2nd scarce pact attempt, while still
-        // buffering intentional follow-up presses in the final pre-ready tail before cadence unlock.
+        // Absorb accidental duplicate bounce inside the guard window (<=45ms full / <=40ms reduced
+        // for skills; 148ms full / 50ms reduced for scarce pact attempts; full window for already-active
+        // switches) while buffering intentional follow-up skill presses into the 1-slot cadence queue.
         return;
       }
       // 1-slot latest-wins cadence deferral: protects each turn's visual beat, damage floaters,
@@ -4842,6 +4935,15 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.battleTurnCadenceRemainingSec = Math.min(
         this.battleTurnCadenceRemainingSec,
+        this.getBattleTurnCadenceSec(),
+      );
+    }
+    if (
+      Number.isFinite(this.battleTurnCadenceArmedSec) &&
+      this.battleTurnCadenceArmedSec > 0
+    ) {
+      this.battleTurnCadenceArmedSec = Math.min(
+        this.battleTurnCadenceArmedSec,
         this.getBattleTurnCadenceSec(),
       );
     }
@@ -7992,6 +8094,7 @@ export class ExploreScene extends Phaser.Scene {
     let splitDeferredBattleExitRedraw = false;
     if (
       this.battleTurnCadenceRemainingSec > 0 ||
+      this.battleTurnCadenceArmedSec > 0 ||
       this.deferredBattleTurnAction != null ||
       this.lastDispatchedBattleTurnAction != null ||
       this.lastDispatchedBattleActorUid != null ||
@@ -8013,6 +8116,7 @@ export class ExploreScene extends Phaser.Scene {
           this.battleTurnCadenceRemainingSec = nextRemainingSec <= 1e-6 ? 0 : nextRemainingSec;
         }
         if (this.battleTurnCadenceRemainingSec <= 0) {
+          this.battleTurnCadenceArmedSec = 0;
           this.lastDispatchedBattleTurnAction = null;
           this.lastDispatchedBattleActorUid = null;
           this.lastDispatchedPactAttemptConsumed = false;

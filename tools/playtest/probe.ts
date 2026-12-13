@@ -1799,6 +1799,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       '.nc-pact-popover',
       '.nc-skill-popover',
       '.nc-party-affix-popover',
+      '.nc-relic-popover',
     ];
     for (let i = 0; i < battlePopoverSelectors.length; i += 1) {
       const sel = battlePopoverSelectors[i];
@@ -3156,6 +3157,10 @@ function round2(v: number): number {
   return Number.isFinite(v) ? Math.round(v * 100) / 100 : 0;
 }
 
+function round2PreserveInvalid(v: number): number {
+  return Number.isFinite(v) ? round2(v) : Number.NaN;
+}
+
 function percentileSorted(sorted: readonly number[], q: number): number {
   if (sorted.length === 0) {
     return 0;
@@ -3168,6 +3173,44 @@ function summarizeRawFrames(
   gameplayFrameDeltas: readonly number[],
   bootFrameDeltas: readonly number[],
 ): FramePacingSummary {
+  let hasInvalidGameplayDelta = false;
+  for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
+    const d = gameplayFrameDeltas[i]!;
+    if (!Number.isFinite(d) || d < 0) {
+      hasInvalidGameplayDelta = true;
+      break;
+    }
+  }
+  let hasInvalidBootDelta = false;
+  let bootMaxFrameMs = 0;
+  for (let i = 0; i < bootFrameDeltas.length; i += 1) {
+    const d = bootFrameDeltas[i]!;
+    if (!Number.isFinite(d) || d < 0) {
+      hasInvalidBootDelta = true;
+      break;
+    }
+    if (d > bootMaxFrameMs) bootMaxFrameMs = d;
+  }
+  const finalBootMaxFrameMs = hasInvalidBootDelta
+    ? Number.NaN
+    : round2PreserveInvalid(bootMaxFrameMs);
+  if (hasInvalidGameplayDelta) {
+    return {
+      totalFrames: gameplayFrameDeltas.length,
+      medianMs: Number.NaN,
+      effectiveHz: 0,
+      maxFrameMs: Number.NaN,
+      p95Ms: Number.NaN,
+      p99Ms: Number.NaN,
+      over20ms: Number.NaN,
+      over33ms: Number.NaN,
+      over50ms: Number.NaN,
+      droppedFramesVsMedian: Number.NaN,
+      maxExcessOverMedianMs: Number.NaN,
+      bootFrames: bootFrameDeltas.length,
+      bootMaxFrameMs: finalBootMaxFrameMs,
+    };
+  }
   const sorted = [...gameplayFrameDeltas].sort((a, b) => a - b);
   const medianMs = percentileSorted(sorted, 0.5);
   const effectiveHz =
@@ -3189,25 +3232,20 @@ function summarizeRawFrames(
     const excess = Math.max(0, d - medianMs);
     if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
   }
-  let bootMaxFrameMs = 0;
-  for (let i = 0; i < bootFrameDeltas.length; i += 1) {
-    const d = bootFrameDeltas[i]!;
-    if (d > bootMaxFrameMs) bootMaxFrameMs = d;
-  }
   return {
     totalFrames: gameplayFrameDeltas.length,
-    medianMs: round2(medianMs),
+    medianMs: round2PreserveInvalid(medianMs),
     effectiveHz,
-    maxFrameMs: round2(maxFrameMs),
-    p95Ms: round2(percentileSorted(sorted, 0.95)),
-    p99Ms: round2(percentileSorted(sorted, 0.99)),
+    maxFrameMs: round2PreserveInvalid(maxFrameMs),
+    p95Ms: round2PreserveInvalid(percentileSorted(sorted, 0.95)),
+    p99Ms: round2PreserveInvalid(percentileSorted(sorted, 0.99)),
     over20ms,
     over33ms,
     over50ms,
     droppedFramesVsMedian,
-    maxExcessOverMedianMs: round2(maxExcessOverMedianMs),
+    maxExcessOverMedianMs: round2PreserveInvalid(maxExcessOverMedianMs),
     bootFrames: bootFrameDeltas.length,
-    bootMaxFrameMs: round2(bootMaxFrameMs),
+    bootMaxFrameMs: finalBootMaxFrameMs,
   };
 }
 
@@ -3402,42 +3440,81 @@ export function aggregateProbeTelemetry(
   }
   if (segments.length === 1) {
     const sole = segments[0]!;
+    const soleRawGameplay = Array.isArray(sole.rawFrames?.gameplayFrameDeltas)
+      ? sole.rawFrames.gameplayFrameDeltas
+      : [];
+    const soleRawBoot = Array.isArray(sole.rawFrames?.bootFrameDeltas)
+      ? sole.rawFrames.bootFrameDeltas
+      : [];
+    const hasInvalidRawGameplay = soleRawGameplay.some((d) => !Number.isFinite(d) || d < 0);
+    const hasInvalidRawBoot = soleRawBoot.some((d) => !Number.isFinite(d) || d < 0);
+    const baseSoleFramePacing: FramePacingSummary =
+      hasInvalidRawGameplay || hasInvalidRawBoot
+        ? {
+            ...sole.framePacing,
+            ...summarizeRawFrames(
+              hasInvalidRawGameplay ? soleRawGameplay : [],
+              hasInvalidRawBoot ? soleRawBoot : [],
+            ),
+            ...(hasInvalidRawGameplay
+              ? {}
+              : {
+                  totalFrames: sole.framePacing.totalFrames,
+                  medianMs: sole.framePacing.medianMs,
+                  effectiveHz: sole.framePacing.effectiveHz,
+                  maxFrameMs: sole.framePacing.maxFrameMs,
+                  p95Ms: sole.framePacing.p95Ms,
+                  p99Ms: sole.framePacing.p99Ms,
+                  over20ms: sole.framePacing.over20ms,
+                  over33ms: sole.framePacing.over33ms,
+                  over50ms: sole.framePacing.over50ms,
+                  droppedFramesVsMedian: sole.framePacing.droppedFramesVsMedian,
+                  maxExcessOverMedianMs: sole.framePacing.maxExcessOverMedianMs,
+                }),
+            ...(hasInvalidRawBoot
+              ? {}
+              : {
+                  bootFrames: sole.framePacing.bootFrames,
+                  bootMaxFrameMs: sole.framePacing.bootMaxFrameMs,
+                }),
+          }
+        : sole.framePacing;
     const segMedianMs =
-      Number.isFinite(sole.framePacing.medianMs) && sole.framePacing.medianMs > 0
-        ? sole.framePacing.medianMs
+      Number.isFinite(baseSoleFramePacing.medianMs) && baseSoleFramePacing.medianMs > 0
+        ? baseSoleFramePacing.medianMs
         : undefined;
     const segEffectiveHz =
-      Number.isFinite(sole.framePacing.effectiveHz) && sole.framePacing.effectiveHz > 0
-        ? sole.framePacing.effectiveHz
+      Number.isFinite(baseSoleFramePacing.effectiveHz) && baseSoleFramePacing.effectiveHz > 0
+        ? baseSoleFramePacing.effectiveHz
         : undefined;
-    const soleResolvedHz = resolveEffectiveMeasuredHz(sole.framePacing);
+    const soleResolvedHz = resolveEffectiveMeasuredHz(baseSoleFramePacing);
     const soleUnmeasured =
-      !Number.isFinite(sole.framePacing.totalFrames) ||
-      sole.framePacing.totalFrames <= 0 ||
+      !Number.isFinite(baseSoleFramePacing.totalFrames) ||
+      baseSoleFramePacing.totalFrames <= 0 ||
       segMedianMs === undefined ||
       segEffectiveHz === undefined ||
       soleResolvedHz <= 0;
     const soleWarning = soleUnmeasured
-      ? `Segment telemetry incomplete: 1/1 segment recorded ${sole.framePacing.totalFrames} frames / ${Number.isFinite(sole.framePacing.effectiveHz) ? `${sole.framePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${sole.framePacing.medianMs}ms)`
+      ? `Segment telemetry incomplete: 1/1 segment recorded ${baseSoleFramePacing.totalFrames} frames / ${Number.isFinite(baseSoleFramePacing.effectiveHz) ? `${baseSoleFramePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${baseSoleFramePacing.medianMs}ms)`
       : undefined;
     const soleSlowFrames =
-      Array.isArray(sole.framePacing.slowFramesOver50ms) &&
-      sole.framePacing.slowFramesOver50ms.length > 0
+      Array.isArray(baseSoleFramePacing.slowFramesOver50ms) &&
+      baseSoleFramePacing.slowFramesOver50ms.length > 0
         ? mergeCappedAttributedEvents(
-            [sole.framePacing.slowFramesOver50ms],
+            [baseSoleFramePacing.slowFramesOver50ms],
             (ev) => ev.deltaMs,
             MAX_ATTRIBUTED_PERF_EVENTS,
           )
         : undefined;
     const soleFramePacing: FramePacingSummary =
-      sole.framePacing.slowFramesOver50ms !== undefined
+      baseSoleFramePacing.slowFramesOver50ms !== undefined
         ? (() => {
-            const { slowFramesOver50ms: _omitSlowFrames, ...rest } = sole.framePacing;
+            const { slowFramesOver50ms: _omitSlowFrames, ...rest } = baseSoleFramePacing;
             return soleSlowFrames !== undefined
               ? { ...rest, slowFramesOver50ms: soleSlowFrames }
               : rest;
           })()
-        : sole.framePacing;
+        : baseSoleFramePacing;
     const soleGameplayEvents =
       Array.isArray(sole.longTasks.gameplayEvents) && sole.longTasks.gameplayEvents.length > 0
         ? mergeCappedAttributedEvents(
@@ -3627,8 +3704,6 @@ export function aggregateProbeTelemetry(
     (ev) => ev.durationMs,
     MAX_ATTRIBUTED_PERF_EVENTS,
   );
-  const round2PreserveInvalid = (v: number): number =>
-    Number.isFinite(v) ? round2(v) : Number.NaN;
   const mergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
   return {
     errors,
