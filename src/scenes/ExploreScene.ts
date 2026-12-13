@@ -11861,6 +11861,7 @@ export class ExploreScene extends Phaser.Scene {
         (isPactPopoverKey || isTargetPopoverKey) &&
         !event.shiftKey &&
         !isInteractiveKeyTarget(event.target) &&
+        !isInteractiveKeyTarget(getActiveElementSafe()) &&
         !this.isPreview &&
         !this.isAnyModalOrPendingChoiceOpen() &&
         this.runState?.phase === 'battle' &&
@@ -11870,7 +11871,11 @@ export class ExploreScene extends Phaser.Scene {
           typeof this.battleEntrance?.getSnapshot === 'function'
             ? this.battleEntrance.getSnapshot().phase
             : 'idle';
-        if (shouldForwardTargetCycleAfterEntranceSkip(prevPhase)) {
+        const popoverKind = isPactPopoverKey ? 'pact' : 'target';
+        if (
+          shouldForwardTargetCycleAfterEntranceSkip(prevPhase) &&
+          this.hud?.canToggleBattlePopoverAfterEntranceSkip?.(popoverKind) === true
+        ) {
           event.preventDefault();
           this.clearBufferedAndArmBossSkipGuard();
           this.skipBattleEntrance();

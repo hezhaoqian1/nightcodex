@@ -3,18 +3,26 @@
  *
  * Strict TDD regression suite covering:
  * (a) During `hud_fade` (`battleEntrance.isActive() === true`, `phase === 'arrive'`,
- *     `shouldForwardTargetCycleAfterEntranceSkip(phase) === true`, `currentBattleHudAlpha < 1`),
- *     pressing `KeyB` skips entrance (`currentBattleHudAlpha === 1`) and opens `#nc-pact-popover`
- *     in a single keypress (zero double-toggle, zero swallowed press, works in both normal and
- *     Boss battles, and works in BOTH `hud -> ExploreScene` and `ExploreScene -> hud` listener orders).
- * (b) Same for `KeyT` opening `#nc-target-popover` during `hud_fade` in a single keypress.
+ *     `shouldForwardTargetCycleAfterEntranceSkip(phase) === true`, `currentBattleHudAlpha < 1`,
+ *     including Cold Battle Entrance Frame N where `hudAlpha === 0` and `bindingBar.hidden === true`),
+ *     pressing `KeyB` (or empty-`code` fallback `{ code: '', key: 'b' }`) skips entrance
+ *     (`currentBattleHudAlpha === 1`) and opens `#nc-pact-popover` in a single keypress
+ *     (zero double-toggle, zero swallowed press, normal & Boss battles, both listener orders).
+ * (b) Same for `KeyT` (and empty-`code` fallback `{ code: '', key: 't' }`) opening `#nc-target-popover`
+ *     during `hud_fade` in a single keypress.
  * (c) During locked earlier ceremony phases (`alert` and `wipe`, where
  *     `shouldForwardTargetCycleAfterEntranceSkip === false`), `KeyB` and `KeyT` do NOT abort
  *     normal or Boss entrance ceremonies or open popovers (`[R102-Play-1]` preserved).
- * (d) With modifier keys (`ctrlKey`/`altKey`/`metaKey`/`shiftKey`), `event.repeat: true`,
- *     editable targets (`<input>`/`<textarea>`), interactive targets (`<button>`), preview mode,
- *     or an open modal (`codexModal`), `KeyB`/`KeyT` during `hud_fade` do NOT trigger.
- * (e) Protected static anchors in `ExploreScene.ts`, zero forbidden terms, and zero literal star glyphs.
+ * (d) During `hud_fade`, modifier keys (`ctrlKey`/`altKey`/`metaKey`/`shiftKey`), `event.repeat: true`,
+ *     IME (`isComposing: true` / `key: 'Process'`), editable targets (`<input>`/`<textarea>`),
+ *     interactive targets (`<button>` as `event.target` OR `document.activeElement` with `target: null`),
+ *     preview mode, and open modals (`codexModal`) do NOT trigger `KeyB`/`KeyT`.
+ * (e) [R138-R2 P1/P2] Pre-flight check (`canToggleBattlePopoverAfterEntranceSkip`) gates BEFORE
+ *     `preventDefault()` / `skipBattleEntrance()` so `mixerOpen`, visible external `[role="dialog"]`,
+ *     `battle.binding === null`, zero living foes (`KeyT`), or `hud === null` never skip entrance or
+ *     consume the key; plus `KeyT` `isGlobalHotkeyBlocked('m')` parity with `KeyB`.
+ * (f) Protected static anchors in `ExploreScene.ts` (including R63 `this.currentVm.codex.entries`
+ *     within `[openIdx - 600, openIdx]`), zero forbidden terms, and zero literal star glyphs.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -62,7 +70,7 @@ import {
   type Input,
   type RunState,
 } from '../src/sim/index';
-import type { HudController } from '../src/ui/hud';
+import { mountHud, type HudController } from '../src/ui/hud';
 import type { UiViewModel } from '../src/ui/viewModel';
 
 interface ExploreSceneR138Access {
@@ -79,6 +87,7 @@ interface ExploreSceneR138Access {
   update(time: number, delta: number): void;
   dispatch(input: Input, isRepeat?: boolean, glideCarryoverSec?: number): void;
   skipBattleEntrance(redrawNow?: boolean): void;
+  syncHudPresentation(battleHudAlphaOverride?: number): void;
   toggleCodex(): void;
   create(): void;
   dispose(): void;
@@ -106,20 +115,29 @@ interface KeyEventOpts {
   readonly altKey?: boolean;
   readonly metaKey?: boolean;
   readonly shiftKey?: boolean;
+  readonly isComposing?: boolean;
   readonly target?: EventTarget | null;
 }
 
 function makeTrackedKey(code: string, opts?: KeyEventOpts): TrackedKeyEvent {
   let prevented = false;
+  const resolvedKey =
+    opts?.key !== undefined
+      ? opts.key
+      : code === 'KeyB'
+        ? 'b'
+        : code === 'KeyT'
+          ? 't'
+          : code;
   const event = {
     code,
-    key: opts?.key ?? (code === 'KeyB' ? 'b' : code === 'KeyT' ? 't' : code),
+    key: resolvedKey,
     repeat: opts?.repeat === true,
     ctrlKey: opts?.ctrlKey === true,
     altKey: opts?.altKey === true,
     metaKey: opts?.metaKey === true,
     shiftKey: opts?.shiftKey === true,
-    isComposing: false,
+    isComposing: opts?.isComposing === true,
     target: opts?.target ?? null,
     get defaultPrevented(): boolean {
       return prevented;
@@ -193,6 +211,44 @@ function findEncounterApproach(seed = 3): {
     st = next;
   }
   throw new Error('Failed to reach battle trigger step');
+}
+
+function matchesSimpleSelector(el: FakeEl, rawSelector: string): boolean {
+  const parts = rawSelector.split(',');
+  for (const rawPart of parts) {
+    const sel = rawPart.trim();
+    if (sel.length === 0) continue;
+    if (sel === '[role="dialog"]') {
+      if (el.getAttribute('role') === 'dialog') return true;
+      continue;
+    }
+    if (sel === '[aria-modal="true"]') {
+      if (el.getAttribute('aria-modal') === 'true') return true;
+      continue;
+    }
+    const attrMatch = /^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/.exec(sel);
+    if (attrMatch !== null) {
+      const attrName = attrMatch[1]!;
+      const expected = attrMatch[2];
+      const actual = el.getAttribute(attrName);
+      if (expected === undefined ? actual !== null : actual === expected) {
+        return true;
+      }
+      continue;
+    }
+    if (sel.startsWith('.')) {
+      if (el.classList.contains(sel.slice(1))) return true;
+      continue;
+    }
+    if (sel.startsWith('#')) {
+      if (el.id === sel.slice(1)) return true;
+      continue;
+    }
+    if (el.tagName === sel.toUpperCase()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 class FakeEl {
@@ -345,10 +401,40 @@ class FakeEl {
     const idx = arr.indexOf(fn);
     if (idx >= 0) arr.splice(idx, 1);
   }
-  public querySelectorAll(): FakeEl[] {
-    return [];
+  public dispatch(type: string, ev: unknown = {}): void {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) {
+      fn(ev);
+    }
   }
-  public closest(): null {
+  public click(): void {
+    this.dispatch('click', {
+      target: this,
+      detail: 1,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    });
+  }
+  public querySelectorAll(selector = ''): FakeEl[] {
+    const out: FakeEl[] = [];
+    const visit = (node: FakeEl): void => {
+      for (const child of node.children) {
+        if (selector.length > 0 && matchesSimpleSelector(child, selector)) {
+          out.push(child);
+        }
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
+  }
+  public closest(selector: string): FakeEl | null {
+    let cur: FakeEl | null = this;
+    while (cur !== null) {
+      if (matchesSimpleSelector(cur, selector)) {
+        return cur;
+      }
+      cur = cur.parentNode;
+    }
     return null;
   }
   public getBoundingClientRect() {
@@ -398,7 +484,7 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
       visibilityState: string;
       createElement: (tag: string) => FakeEl;
       getElementById: (id: string) => FakeEl | null;
-      querySelectorAll: () => FakeEl[];
+      querySelectorAll: (sel: string) => FakeEl[];
       addEventListener: () => void;
       removeEventListener: () => void;
     } = {
@@ -407,11 +493,19 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
       visibilityState: 'visible',
       createElement: (tag: string) => new FakeEl(tag, fakeDoc),
       getElementById: (id: string) => body.findById(id),
-      querySelectorAll: () => [],
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
       addEventListener: () => {},
       removeEventListener: () => {},
     };
     body.ownerDocument = fakeDoc;
+
+    const computedStyleFn = (el?: unknown) => {
+      const fe = el instanceof FakeEl ? el : null;
+      const hidden = fe?.hidden === true;
+      const display = hidden ? 'none' : fe?.style.display || 'block';
+      const visibility = fe?.style.visibility || 'visible';
+      return { display, visibility };
+    };
 
     (globalThis as { window?: unknown }).window = {
       innerWidth: 1280,
@@ -444,7 +538,7 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
         const idx = arr.indexOf(fn);
         if (idx >= 0) arr.splice(idx, 1);
       },
-      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+      getComputedStyle: computedStyleFn,
     };
     (globalThis as { document?: unknown }).document = fakeDoc;
     (globalThis as { Node?: unknown }).Node = FakeEl;
@@ -452,10 +546,7 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
     (globalThis as { HTMLElement?: unknown }).HTMLElement = FakeEl;
     (globalThis as { HTMLButtonElement?: unknown }).HTMLButtonElement = FakeEl;
     (globalThis as { HTMLCanvasElement?: unknown }).HTMLCanvasElement = FakeEl;
-    (globalThis as { getComputedStyle?: unknown }).getComputedStyle = () => ({
-      display: 'block',
-      visibility: 'visible',
-    });
+    (globalThis as { getComputedStyle?: unknown }).getComputedStyle = computedStyleFn;
 
     return {
       body,
@@ -580,7 +671,7 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
     expect(shouldForwardTargetCycleAfterEntranceSkip(snap.phase)).toBe(false);
   }
 
-  it('(a) KeyB during `hud_fade` skips entrance (hudAlpha -> 1) and opens #nc-pact-popover in a single keypress (normal & Boss, both listener orders)', () => {
+  it('(a) KeyB during `hud_fade` skips entrance (hudAlpha -> 1) and opens #nc-pact-popover in a single keypress (normal & Boss, both listener orders, Cold Frame N & empty-code fallback)', () => {
     for (const isBoss of [false, true] as const) {
       for (const reverseOrder of [false, true] as const) {
         const { env, uiContainer, scene } = setupBattleScene({ isBoss });
@@ -631,9 +722,30 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
         }
       }
     }
+
+    // Empty-code fallback (`code: ''`, `key: 'b'`) + Cold Battle Entrance Frame N (`hudAlpha === 0`, `bindingBar.hidden === true`)
+    const { env, uiContainer, scene } = setupBattleScene({ isBoss: false });
+    try {
+      advanceToHudFade(scene);
+      scene.syncHudPresentation(0);
+      const bindingBar = uiContainer.findByClass('nc-binding-bar')!;
+      const pactPopover = uiContainer.findById('nc-pact-popover')!;
+      expect(bindingBar.hidden).toBe(true);
+      expect(scene.lastSyncedBattleHudAlpha).toBe(0);
+      expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('pact')).toBe(true);
+
+      const fallbackPress = env.fireWindowKey('', { key: 'b' });
+      expect(fallbackPress.isDefaultPrevented()).toBe(true);
+      expect(scene.battleEntrance.isActive()).toBe(false);
+      expect(scene.lastSyncedBattleHudAlpha).toBe(1);
+      expect(bindingBar.hidden).toBe(false);
+      expect(pactPopover.hidden).toBe(false);
+    } finally {
+      scene.dispose();
+    }
   });
 
-  it('(b) KeyT during `hud_fade` skips entrance (hudAlpha -> 1) and opens #nc-target-popover in a single keypress (normal & Boss, both listener orders)', () => {
+  it('(b) KeyT during `hud_fade` skips entrance (hudAlpha -> 1) and opens #nc-target-popover in a single keypress (normal & Boss, both listener orders, Cold Frame N & empty-code fallback)', () => {
     for (const isBoss of [false, true] as const) {
       for (const reverseOrder of [false, true] as const) {
         const { env, uiContainer, scene } = setupBattleScene({ isBoss });
@@ -684,6 +796,27 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
         }
       }
     }
+
+    // Empty-code fallback (`code: ''`, `key: 't'`) + Cold Battle Entrance Frame N (`hudAlpha === 0`, `bindingBar.hidden === true`)
+    const { env, uiContainer, scene } = setupBattleScene({ isBoss: false });
+    try {
+      advanceToHudFade(scene);
+      scene.syncHudPresentation(0);
+      const bindingBar = uiContainer.findByClass('nc-binding-bar')!;
+      const targetPopover = uiContainer.findById('nc-target-popover')!;
+      expect(bindingBar.hidden).toBe(true);
+      expect(scene.lastSyncedBattleHudAlpha).toBe(0);
+      expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('target')).toBe(true);
+
+      const fallbackPress = env.fireWindowKey('', { key: 't' });
+      expect(fallbackPress.isDefaultPrevented()).toBe(true);
+      expect(scene.battleEntrance.isActive()).toBe(false);
+      expect(scene.lastSyncedBattleHudAlpha).toBe(1);
+      expect(bindingBar.hidden).toBe(false);
+      expect(targetPopover.hidden).toBe(false);
+    } finally {
+      scene.dispose();
+    }
   });
 
   it('(c) [R102-Play-1] during locked `alert` and `wipe` phases, KeyB and KeyT NEVER abort entrance ceremony or open popovers (normal & Boss)', () => {
@@ -722,7 +855,7 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
     }
   });
 
-  it('(d) during `hud_fade`, modifier keys (ctrl/alt/meta/shift), repeat:true, <input>/<textarea>, interactive <button>, preview mode, and open modals do NOT trigger KeyB/KeyT', () => {
+  it('(d) during `hud_fade`, modifiers, repeat, IME (isComposing/Process), <input>/<textarea>, interactive <button> (target OR activeElement), preview mode, and open modals do NOT trigger KeyB/KeyT', () => {
     const { env, uiContainer, scene } = setupBattleScene({ isBoss: false });
     try {
       advanceToHudFade(scene);
@@ -743,6 +876,8 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
         { label: 'metaKey', opts: { metaKey: true } },
         { label: 'shiftKey', opts: { shiftKey: true } },
         { label: 'repeat', opts: { repeat: true } },
+        { label: 'isComposing', opts: { isComposing: true } },
+        { label: 'IME Process key', opts: { key: 'Process' } },
         { label: 'input target', opts: { target: inputEl as unknown as EventTarget } },
         { label: 'textarea target', opts: { target: textareaEl as unknown as EventTarget } },
         { label: 'button interactive target', opts: { target: buttonEl as unknown as EventTarget } },
@@ -753,7 +888,10 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
           ['KeyB', 'b'],
           ['KeyT', 't'],
         ] as const) {
-          env.fireWindowKey(code, { key, ...tc.opts });
+          const press = env.fireWindowKey(code, { key, ...tc.opts });
+          expect(press.isDefaultPrevented(), `${tc.label} ${code} must NOT preventDefault`).toBe(
+            false,
+          );
           expect(
             scene.battleEntrance.isActive(),
             `${tc.label} ${code} must NOT skip hud_fade`,
@@ -766,15 +904,24 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
         }
       }
 
-      // Active element inside <input> / <textarea> (even when event.target is null/window)
-      for (const activeEditable of [inputEl, textareaEl]) {
-        env.setActiveElement(activeEditable);
+      // Active element inside <input>, <textarea>, or interactive <button> even when event.target is null
+      for (const [label, activeEl] of [
+        ['activeElement <input>', inputEl],
+        ['activeElement <textarea>', textareaEl],
+        ['activeElement <button>', buttonEl],
+      ] as const) {
+        env.setActiveElement(activeEl);
         for (const [code, key] of [
           ['KeyB', 'b'],
           ['KeyT', 't'],
         ] as const) {
-          env.fireWindowKey(code, { key, target: null });
-          expect(scene.battleEntrance.isActive()).toBe(true);
+          const press = env.fireWindowKey(code, { key, target: null });
+          expect(press.isDefaultPrevented(), `${label} ${code} must NOT preventDefault`).toBe(
+            false,
+          );
+          expect(scene.battleEntrance.isActive(), `${label} ${code} must NOT skip hud_fade`).toBe(
+            true,
+          );
           expect(pactPopover.hidden).toBe(true);
           expect(targetPopover.hidden).toBe(true);
         }
@@ -783,8 +930,8 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
 
       // Preview mode must NOT trigger
       scene.isPreview = true;
-      env.fireWindowKey('KeyB', { key: 'b' });
-      env.fireWindowKey('KeyT', { key: 't' });
+      expect(env.fireWindowKey('KeyB', { key: 'b' }).isDefaultPrevented()).toBe(false);
+      expect(env.fireWindowKey('KeyT', { key: 't' }).isDefaultPrevented()).toBe(false);
       expect(scene.battleEntrance.isActive()).toBe(true);
       expect(pactPopover.hidden).toBe(true);
       expect(targetPopover.hidden).toBe(true);
@@ -793,8 +940,8 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
       // Open modal (codex) must NOT trigger
       scene.toggleCodex();
       expect(scene.codexModal?.isOpen()).toBe(true);
-      env.fireWindowKey('KeyB', { key: 'b' });
-      env.fireWindowKey('KeyT', { key: 't' });
+      expect(env.fireWindowKey('KeyB', { key: 'b' }).isDefaultPrevented()).toBe(false);
+      expect(env.fireWindowKey('KeyT', { key: 't' }).isDefaultPrevented()).toBe(false);
       expect(scene.battleEntrance.isActive()).toBe(true);
       expect(pactPopover.hidden).toBe(true);
       expect(targetPopover.hidden).toBe(true);
@@ -807,7 +954,224 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
     }
   });
 
-  it('(e) preserves protected ExploreScene.ts static anchors, zero forbidden terms, and zero literal star glyphs', () => {
+  it('(e) [R138-R2 P1/P2] pre-flight guard prevents skipBattleEntrance/preventDefault when mixerOpen, visible external [role="dialog"], battle.binding===null, zero living foes, or hud===null; and KeyT honors isGlobalHotkeyBlocked("m")', () => {
+    // 1. mixerOpen === true during hud_fade
+    {
+      const { env, uiContainer, scene } = setupBattleScene({ isBoss: false });
+      try {
+        advanceToHudFade(scene);
+        const mixerBtn = uiContainer.findByClass('nc-audio-mixer-toggle')!;
+        expect(mixerBtn).not.toBeNull();
+        // Temporarily allow opening the real mixer popover, then restore entrance lock
+        const lockSpy = vi.spyOn(scene.battleEntrance, 'isInputLocked').mockReturnValue(false);
+        mixerBtn.click();
+        lockSpy.mockRestore();
+        const mixerPopover = uiContainer.findByClass('nc-audio-mixer-popover')!;
+        expect(mixerPopover.hidden).toBe(false);
+
+        const skipSpy = vi.spyOn(scene, 'skipBattleEntrance');
+        expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('pact')).toBe(false);
+        expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('target')).toBe(false);
+
+        for (const [code, key] of [
+          ['KeyB', 'b'],
+          ['KeyT', 't'],
+        ] as const) {
+          const press = env.fireWindowKey(code, { key });
+          expect(press.isDefaultPrevented(), `mixerOpen ${code} must NOT preventDefault`).toBe(
+            false,
+          );
+          expect(scene.battleEntrance.isActive()).toBe(true);
+          expect(scene.battleEntrance.isInputLocked()).toBe(true);
+        }
+        expect(skipSpy).not.toHaveBeenCalled();
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // 2. Visible external [role="dialog"] attached to document.body (outside ExploreScene modal tracking)
+    {
+      const { env, uiContainer, scene } = setupBattleScene({ isBoss: false });
+      try {
+        advanceToHudFade(scene);
+        const externalDialog = new FakeEl('div', env.body.ownerDocument);
+        externalDialog.setAttribute('role', 'dialog');
+        externalDialog.hidden = false;
+        env.body.appendChild(externalDialog);
+        expect(env.body.querySelectorAll('[role="dialog"]').includes(externalDialog)).toBe(true);
+
+        const pactPopover = uiContainer.findById('nc-pact-popover')!;
+        const targetPopover = uiContainer.findById('nc-target-popover')!;
+        const skipSpy = vi.spyOn(scene, 'skipBattleEntrance');
+
+        expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('pact')).toBe(false);
+        expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('target')).toBe(false);
+
+        for (const [code, key] of [
+          ['KeyB', 'b'],
+          ['KeyT', 't'],
+        ] as const) {
+          const press = env.fireWindowKey(code, { key });
+          expect(
+            press.isDefaultPrevented(),
+            `external [role="dialog"] ${code} must NOT preventDefault`,
+          ).toBe(false);
+          expect(scene.battleEntrance.isActive()).toBe(true);
+          expect(pactPopover.hidden).toBe(true);
+          expect(targetPopover.hidden).toBe(true);
+        }
+        expect(skipSpy).not.toHaveBeenCalled();
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // 3. battle.binding === null during hud_fade
+    {
+      const { env, uiContainer, scene } = setupBattleScene({ isBoss: false });
+      try {
+        advanceToHudFade(scene);
+        const noBindingVm: UiViewModel = {
+          ...scene.currentVm,
+          battle:
+            scene.currentVm.battle != null
+              ? {
+                  ...scene.currentVm.battle,
+                  binding: null,
+                }
+              : null,
+        };
+        scene.hud!.update(noBindingVm, { battleHudAlpha: scene.lastSyncedBattleHudAlpha });
+
+        const pactPopover = uiContainer.findById('nc-pact-popover')!;
+        const targetPopover = uiContainer.findById('nc-target-popover')!;
+        const skipSpy = vi.spyOn(scene, 'skipBattleEntrance');
+
+        expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('pact')).toBe(false);
+        expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('target')).toBe(false);
+
+        for (const [code, key] of [
+          ['KeyB', 'b'],
+          ['KeyT', 't'],
+        ] as const) {
+          const press = env.fireWindowKey(code, { key });
+          expect(press.isDefaultPrevented(), `binding=null ${code} must NOT preventDefault`).toBe(
+            false,
+          );
+          expect(scene.battleEntrance.isActive()).toBe(true);
+          expect(pactPopover.hidden).toBe(true);
+          expect(targetPopover.hidden).toBe(true);
+        }
+        expect(skipSpy).not.toHaveBeenCalled();
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // 4. Zero living foes during hud_fade -> KeyT pre-flight returns false (no skip / no preventDefault)
+    {
+      const { env, uiContainer, scene } = setupBattleScene({ isBoss: false });
+      try {
+        advanceToHudFade(scene);
+        const deadFoesVm: UiViewModel = {
+          ...scene.currentVm,
+          battle:
+            scene.currentVm.battle != null
+              ? {
+                  ...scene.currentVm.battle,
+                  foes: scene.currentVm.battle.foes.map((foe) => ({
+                    ...foe,
+                    hp: 0,
+                  })),
+                }
+              : null,
+        };
+        scene.hud!.update(deadFoesVm, { battleHudAlpha: scene.lastSyncedBattleHudAlpha });
+
+        const targetPopover = uiContainer.findById('nc-target-popover')!;
+        const skipSpy = vi.spyOn(scene, 'skipBattleEntrance');
+
+        expect(scene.hud?.canToggleBattlePopoverAfterEntranceSkip?.('target')).toBe(false);
+        const press = env.fireWindowKey('KeyT', { key: 't' });
+        expect(press.isDefaultPrevented()).toBe(false);
+        expect(scene.battleEntrance.isActive()).toBe(true);
+        expect(targetPopover.hidden).toBe(true);
+        expect(skipSpy).not.toHaveBeenCalled();
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // 5. hud === null during hud_fade -> neither KeyB nor KeyT skips or preventsDefault
+    {
+      const { env, scene } = setupBattleScene({ isBoss: false });
+      const origHud = scene.hud;
+      try {
+        advanceToHudFade(scene);
+        scene.hud = null;
+        const skipSpy = vi.spyOn(scene, 'skipBattleEntrance');
+
+        for (const [code, key] of [
+          ['KeyB', 'b'],
+          ['KeyT', 't'],
+        ] as const) {
+          const press = env.fireWindowKey(code, { key });
+          expect(press.isDefaultPrevented(), `hud=null ${code} must NOT preventDefault`).toBe(
+            false,
+          );
+          expect(scene.battleEntrance.isActive()).toBe(true);
+        }
+        expect(skipSpy).not.toHaveBeenCalled();
+      } finally {
+        scene.hud = origHud;
+        scene.dispose();
+      }
+    }
+
+    // 6. [R138-R2 P2] KeyT parity with KeyB: isGlobalHotkeyBlocked('m') === true blocks KeyT & toggleTargetPopover()
+    {
+      const { env, scene } = setupBattleScene({ isBoss: false });
+      try {
+        const vm = scene.currentVm;
+        const standaloneHost = new FakeEl('div', env.body.ownerDocument);
+        env.body.appendChild(standaloneHost);
+        let blocked = true;
+        const hud = mountHud(standaloneHost as unknown as HTMLElement, {
+          isGlobalHotkeyBlocked: (k) => k === 'm' && blocked,
+        });
+        try {
+          hud.update(vm, { battleHudAlpha: 1 });
+          const targetPopover = standaloneHost.findById('nc-target-popover')!;
+          expect(targetPopover.hidden).toBe(true);
+
+          // Blocked via isGlobalHotkeyBlocked('m') -> both controller method and window KeyT stay blocked
+          expect(hud.toggleTargetPopover?.()).toBe(false);
+          expect(targetPopover.hidden).toBe(true);
+
+          const blockedPress = makeTrackedKey('KeyT', { key: 't' });
+          const lastListener = env.winListeners.get('keydown')?.at(-1);
+          expect(lastListener).toBeDefined();
+          lastListener!(blockedPress.event);
+          expect(blockedPress.isDefaultPrevented()).toBe(false);
+          expect(targetPopover.hidden).toBe(true);
+
+          // Once unblocked -> KeyT toggles open cleanly
+          blocked = false;
+          const openPress = makeTrackedKey('KeyT', { key: 't' });
+          lastListener!(openPress.event);
+          expect(openPress.isDefaultPrevented()).toBe(true);
+          expect(targetPopover.hidden).toBe(false);
+        } finally {
+          hud.destroy();
+        }
+      } finally {
+        scene.dispose();
+      }
+    }
+  });
+
+  it('(f) preserves protected ExploreScene.ts static anchors (including R63 codex.entries), zero forbidden terms, and zero literal star glyphs', () => {
     const sceneSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/scenes/ExploreScene.ts'),
       'utf8',
@@ -828,10 +1192,12 @@ describe('[R138-Play-1][P2] Battle Entrance `hud_fade` Popover Keys (`KeyB` / `K
       'settlementOverlay?.isOpen()',
     );
 
-    // Protected anchor: R63 pactReplaceModal.open({ within openIdx - 600
+    // Protected anchor: R63 canonical `this.currentVm.codex.entries` within [openIdx - 600, openIdx]
     const openIdx = sceneSrc.indexOf('pactReplaceModal.open({');
     expect(openIdx).toBeGreaterThan(-1);
-    expect(sceneSrc.slice(Math.max(0, openIdx - 600), openIdx)).toContain('pactReplaceModal');
+    expect(sceneSrc.slice(Math.max(0, openIdx - 600), openIdx)).toContain(
+      'this.currentVm.codex.entries',
+    );
 
     // Zero forbidden terms or literal U+2605 in modified sources
     for (const [label, src] of [
