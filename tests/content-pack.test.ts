@@ -3752,7 +3752,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/144-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '02467316', 'f962f64f', '2fa9a6a5c8ebd505', '6536879eb95cbe2c', '53f2dba6721e0fde', 'dd3c0f201ef79c16'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '02467316', 'f962f64f', '66923c360a2a87be', 'c66252a222584212', 'a7f00d1d7b9b3515', '94a4f2594b668b11'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
