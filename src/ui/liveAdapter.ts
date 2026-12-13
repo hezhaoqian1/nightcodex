@@ -17443,30 +17443,41 @@ function collectRelicAndAffixPactBonusDetailsView(
   battle?: BattleState | null,
 ): readonly string[] {
   const details: string[] = [];
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const rawRelics = state.relics;
+  const safeRelics = Array.isArray(rawRelics) ? rawRelics : [];
   for (let i = 0; i < safeRelics.length; i += 1) {
     const relic = safeRelics[i];
-    if (!isRecord(relic) || !relic.active) {
+    if (!isRecord(relic) || relic.active !== true) {
       continue;
     }
-    const def = index.relicsById.get(relic.id);
+    const relicId = relic.id;
+    if (typeof relicId !== 'string') {
+      continue;
+    }
+    const def = index.relicsById.get(relicId);
     if (!def) {
       continue;
     }
     let relicBp = 0;
-    const preTriggers = index.relicTriggersById.get(relic.id);
+    const preTriggers = index.relicTriggersById.get(relicId);
     if (preTriggers !== undefined) {
       for (let j = 0; j < preTriggers.length; j += 1) {
         const trig = preTriggers[j]!.trig;
-        if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
-          const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
-          relicBp += Math.max(-MAX_PACT_BONUS_BP_VIEW, Math.min(MAX_PACT_BONUS_BP_VIEW, val));
+        if (trig.hook === 'on_pact_calc') {
+          const rawOp = trig.op;
+          if (isRecord(rawOp) && rawOp.op === 'modify_pact_bp') {
+            const rawOpVal = rawOp.value;
+            const val =
+              typeof rawOpVal === 'number' && Number.isFinite(rawOpVal) ? Math.floor(rawOpVal) : 0;
+            relicBp += Math.max(-MAX_PACT_BONUS_BP_VIEW, Math.min(MAX_PACT_BONUS_BP_VIEW, val));
+          }
         }
       }
     }
     if (relicBp !== 0) {
-      const safeRelicName =
-        typeof def.name === 'string' && def.name.trim().length > 0 ? def.name.trim() : def.id;
+      const rawRelicName = def.name;
+      const trimmedRelicName = typeof rawRelicName === 'string' ? rawRelicName.trim() : '';
+      const safeRelicName = trimmedRelicName.length > 0 ? trimmedRelicName : relicId;
       details.push(`遗物「${safeRelicName}」${formatSignedPactBonusPctView(relicBp)}`);
     }
   }
@@ -17486,8 +17497,8 @@ function collectRelicAndAffixPactBonusDetailsView(
   }
 
   const rawParty = state.party;
-  const safeMembers =
-    isRecord(rawParty) && Array.isArray(rawParty.members) ? rawParty.members : null;
+  const rawMembers = isRecord(rawParty) ? rawParty.members : null;
+  const safeMembers = Array.isArray(rawMembers) ? rawMembers : null;
   const rawActiveIdx = isRecord(rawParty) ? rawParty.activeIndex : -1;
   const activeMember =
     safeMembers !== null &&
@@ -17512,8 +17523,8 @@ function collectRelicAndAffixPactBonusDetailsView(
         const affixId = rawAffixes[i];
         if (typeof affixId !== 'string') continue;
         const affixDef = index.affixesById.get(affixId);
-        const rawStatMod =
-          affixDef !== undefined && isRecord(affixDef.statMod) ? affixDef.statMod : undefined;
+        const rawStatModCandidate = affixDef !== undefined ? affixDef.statMod : undefined;
+        const rawStatMod = isRecord(rawStatModCandidate) ? rawStatModCandidate : undefined;
         const rawVal = rawStatMod?.pactBonusBp;
         if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
           const clamped = Math.max(
@@ -17525,10 +17536,8 @@ function collectRelicAndAffixPactBonusDetailsView(
               bearerTag = resolvePactAffixBearerTagView(activeMember.speciesId, index);
             }
             const rawAffixName = affixDef.name;
-            const safeAffixName =
-              typeof rawAffixName === 'string' && rawAffixName.trim().length > 0
-                ? rawAffixName.trim()
-                : affixId;
+            const trimmedAffixName = typeof rawAffixName === 'string' ? rawAffixName.trim() : '';
+            const safeAffixName = trimmedAffixName.length > 0 ? trimmedAffixName : affixId;
             const displayName =
               clamped < 0 && !safeAffixName.startsWith('▼') ? `▼${safeAffixName}` : safeAffixName;
             details.push(

@@ -10,6 +10,8 @@ import {
   type ContentPack,
   type CreatureInstance,
   type Direction,
+  type RelicDef,
+  type RelicInstance,
   type RunState,
   type SpeciesDef,
 } from '../src/sim/index';
@@ -159,6 +161,7 @@ describe('[R137-Play-1][P2] Active pact-bonus affix bearer clarity in relicAffix
     expect(details).toEqual(['词条「符骨」(烛烬兽出战)+5%']);
     for (const line of details!) {
       expect(findForbiddenTerm(line)).toBeNull();
+      expect(line).not.toContain('\u2605');
     }
 
     // Fallback starter alias (`starter_ember`) also resolves to `烛烬兽出战`
@@ -202,6 +205,7 @@ describe('[R137-Play-1][P2] Active pact-bonus affix bearer clarity in relicAffix
     ]);
     for (const line of details!) {
       expect(line).not.toContain('▼▼');
+      expect(line).not.toContain('\u2605');
       expect(findForbiddenTerm(line)).toBeNull();
     }
   });
@@ -351,6 +355,7 @@ describe('[R137-Play-1][P2] Active pact-bonus affix bearer clarity in relicAffix
       expect(details![0]).not.toContain('出战兽出战');
       expect(details![0]).not.toContain('未知异兽出战');
       expect(details![0]).not.toContain('corrupted_unknown_species_999');
+      expect(details![0]).not.toContain('\u2605');
       expect(findForbiddenTerm(details![0]!)).toBeNull();
     }
   });
@@ -436,5 +441,366 @@ describe('[R137-Play-1][P2] Active pact-bonus affix bearer clarity in relicAffix
     expect(() => projectRunStateToViewModel(emptyPartyState, { content: CONTENT_PACK })).not.toThrow();
     const emptyPartyVm = projectRunStateToViewModel(emptyPartyState, { content: CONTENT_PACK });
     expect(emptyPartyVm.battle?.binding?.breakdown.relicAffixBonusDetails).toBeUndefined();
+  });
+
+  it('(f) [R2 P2-3] preserves legitimate custom/ASCII/id===name species, falls back via SPECIES_BY_ID when content.species omits built-ins, and rejects corrupted SpeciesDef.name values', () => {
+    const asciiSpecies: SpeciesDef = {
+      ...CONTENT_PACK.species[0]!,
+      id: 'r137_ascii_species',
+      name: 'CinderFox',
+    };
+    const sameIdNameSpecies: SpeciesDef = {
+      ...CONTENT_PACK.species[0]!,
+      id: '青焰狐',
+      name: '青焰狐',
+    };
+    const corruptedNameCases: ReadonlyArray<{ id: string; rawName: unknown }> = [
+      { id: 'r137_bad_name_null', rawName: null },
+      { id: 'r137_bad_name_num', rawName: 123 },
+      { id: 'r137_bad_name_proto', rawName: '__proto__' },
+      { id: 'r137_bad_name_tostring', rawName: 'toString' },
+      { id: 'r137_bad_name_undef', rawName: 'undefined' },
+      { id: 'r137_bad_name_nan', rawName: 'NaN' },
+    ];
+    const corruptedSpeciesDefs: SpeciesDef[] = corruptedNameCases.map(({ id, rawName }) => ({
+      ...CONTENT_PACK.species[0]!,
+      id,
+      name: rawName as string,
+    }));
+
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: [...CONTENT_PACK.species, asciiSpecies, sameIdNameSpecies, ...corruptedSpeciesDefs],
+    };
+
+    const activeBase = makeUnit(baseBattle.party.members[0]!, {
+      hp: 80,
+      maxHp: 84,
+      affixes: ['affix_seal_talisman'],
+    });
+
+    // 1. Custom species in index.speciesById with legitimate ASCII/English name & id === name
+    for (const [speciesId, expectedTag] of [
+      [asciiSpecies.id, '(CinderFox出战)'],
+      [sameIdNameSpecies.id, '(青焰狐出战)'],
+    ] as const) {
+      const state: RunState = {
+        ...baseBattle,
+        relics: [],
+        party: {
+          ...baseBattle.party,
+          activeIndex: 0,
+          members: [makeUnit(activeBase, { speciesId })],
+        },
+      };
+      const vm = projectRunStateToViewModel(state, { content: customPack });
+      const details = vm.battle?.binding?.breakdown.relicAffixBonusDetails;
+      expect(details).toEqual([`词条「符骨」${expectedTag}+5%`]);
+      expect(details![0]).not.toContain('\u2605');
+      expect(findForbiddenTerm(details![0]!)).toBeNull();
+    }
+
+    // 2. SPECIES_BY_ID fallback when content.species omits a built-in species (`species: []`)
+    const omittedSpeciesPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: [],
+    };
+    const omittedState: RunState = {
+      ...baseBattle,
+      relics: [],
+      party: {
+        ...baseBattle.party,
+        activeIndex: 0,
+        members: [makeUnit(activeBase, { speciesId: 'ember_candle' })],
+      },
+    };
+    const omittedVm = projectRunStateToViewModel(omittedState, { content: omittedSpeciesPack });
+    const omittedDetails = omittedVm.battle?.binding?.breakdown.relicAffixBonusDetails;
+    expect(omittedDetails).toEqual(['词条「符骨」(烛烬兽出战)+5%']);
+    expect(omittedDetails![0]).not.toContain('\u2605');
+    expect(findForbiddenTerm(omittedDetails![0]!)).toBeNull();
+
+    // 3. Corrupted SpeciesDef.name values in index.speciesById fall back cleanly to (出战兽)
+    for (const { id, rawName } of corruptedNameCases) {
+      const state: RunState = {
+        ...baseBattle,
+        relics: [],
+        party: {
+          ...baseBattle.party,
+          activeIndex: 0,
+          members: [makeUnit(activeBase, { speciesId: id })],
+        },
+      };
+      expect(
+        () => projectRunStateToViewModel(state, { content: customPack }),
+        `SpeciesDef.name=${String(rawName)} must not throw`,
+      ).not.toThrow();
+      const vm = projectRunStateToViewModel(state, { content: customPack });
+      const details = vm.battle?.binding?.breakdown.relicAffixBonusDetails;
+      expect(
+        details,
+        `SpeciesDef.name=${String(rawName)} must fall back to (出战兽)`,
+      ).toEqual(['词条「符骨」(出战兽)+5%']);
+      expect(details![0]).not.toContain('\u2605');
+      expect(findForbiddenTerm(details![0]!)).toBeNull();
+    }
+  });
+
+  it('(g) [R2 P2-2] enforces strict relic.active === true parity against computeRelicCombatProfile (truthy active: 1 ignored)', () => {
+    const emberWick = CONTENT_PACK.relics.find((r) => r.id === 'relic_ember_wick')!;
+    const activeEmber = makeUnit(baseBattle.party.members[0]!, {
+      speciesId: 'ember_candle',
+      hp: 84,
+      maxHp: 84,
+      affixes: [],
+    });
+
+    const truthyRelicState: RunState = {
+      ...baseBattle,
+      relics: [
+        {
+          id: emberWick.id,
+          active: 1 as unknown as boolean,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+      party: {
+        ...baseBattle.party,
+        activeIndex: 0,
+        members: [activeEmber],
+      },
+    };
+    const truthySim = computeRelicCombatProfile(
+      truthyRelicState.relics,
+      truthyRelicState.party,
+      CONTENT_PACK,
+      truthyRelicState.relicSynergyMode,
+    );
+    expect(truthySim.pactBonusBp).toBe(0);
+    const truthyVm = projectRunStateToViewModel(truthyRelicState, { content: CONTENT_PACK });
+    expect(truthyVm.battle?.binding?.breakdown.relicAffixBonusDetails).toBeUndefined();
+  });
+
+  it('(h) [R2 P2-2] enforces single-read TOCTOU snapshots on state.relics, relic.id, def.name, and trig.op', () => {
+    const emberWick = CONTENT_PACK.relics.find((r) => r.id === 'relic_ember_wick')!;
+    const activeEmber = makeUnit(baseBattle.party.members[0]!, {
+      speciesId: 'ember_candle',
+      hp: 84,
+      maxHp: 84,
+      affixes: [],
+    });
+    const inDetailsHelper = (): boolean =>
+      new Error().stack?.includes('collectRelicAndAffixPactBonusDetailsView') === true;
+
+    // 1. Hostile flipping getter on `state.relics`
+    const validRelicInst: RelicInstance = {
+      id: emberWick.id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    };
+    let relicsDetailsReads = 0;
+    const toctouRelicsState: RunState = {
+      ...baseBattle,
+      party: { ...baseBattle.party, activeIndex: 0, members: [activeEmber] },
+    };
+    Object.defineProperty(toctouRelicsState, 'relics', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (inDetailsHelper()) {
+          relicsDetailsReads += 1;
+          if (relicsDetailsReads >= 2) {
+            return null;
+          }
+        }
+        return [validRelicInst];
+      },
+    });
+    const toctouRelicsVm = projectRunStateToViewModel(toctouRelicsState, { content: CONTENT_PACK });
+    expect(toctouRelicsVm.battle?.binding?.breakdown.relicAffixBonusDetails).toEqual([
+      `遗物「${emberWick.name}」-24%`,
+    ]);
+    expect(relicsDetailsReads).toBe(1);
+
+    // 2. Hostile flipping getter on `relic.id`
+    let relicIdDetailsReads = 0;
+    const toctouRelicInst = {
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    } as RelicInstance;
+    Object.defineProperty(toctouRelicInst, 'id', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (inDetailsHelper()) {
+          relicIdDetailsReads += 1;
+          if (relicIdDetailsReads >= 2) {
+            return 'r137_nonexistent_relic_id';
+          }
+        }
+        return emberWick.id;
+      },
+    });
+    const toctouRelicIdState: RunState = {
+      ...baseBattle,
+      relics: [toctouRelicInst],
+      party: { ...baseBattle.party, activeIndex: 0, members: [activeEmber] },
+    };
+    const toctouRelicIdVm = projectRunStateToViewModel(toctouRelicIdState, { content: CONTENT_PACK });
+    expect(toctouRelicIdVm.battle?.binding?.breakdown.relicAffixBonusDetails).toEqual([
+      `遗物「${emberWick.name}」-24%`,
+    ]);
+    expect(relicIdDetailsReads).toBe(1);
+
+    // 3. Hostile flipping getters on `def.name` and `trig.op`
+    let defNameDetailsReads = 0;
+    let trigOpDetailsReads = 0;
+    const baseTrigger = emberWick.downside!;
+    const baseTriggerOp = baseTrigger.op;
+    const toctouTrig = { ...baseTrigger };
+    Object.defineProperty(toctouTrig, 'op', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (inDetailsHelper()) {
+          trigOpDetailsReads += 1;
+          if (trigOpDetailsReads >= 2) {
+            return null;
+          }
+        }
+        return baseTriggerOp;
+      },
+    });
+    const toctouRelicDef: RelicDef = {
+      ...emberWick,
+      id: 'r137_toctou_relic',
+      effects: [toctouTrig],
+      downside: undefined,
+    };
+    Object.defineProperty(toctouRelicDef, 'name', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (inDetailsHelper()) {
+          defNameDetailsReads += 1;
+          if (defNameDetailsReads >= 2) {
+            return null;
+          }
+        }
+        return '灼灯残芯';
+      },
+    });
+    const toctouRelicPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [...CONTENT_PACK.relics, toctouRelicDef],
+    };
+    const toctouDefState: RunState = {
+      ...baseBattle,
+      relics: [
+        {
+          id: toctouRelicDef.id,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+      party: { ...baseBattle.party, activeIndex: 0, members: [activeEmber] },
+    };
+    const toctouDefVm = projectRunStateToViewModel(toctouDefState, { content: toctouRelicPack });
+    const toctouDefDetails = toctouDefVm.battle?.binding?.breakdown.relicAffixBonusDetails;
+    expect(toctouDefDetails).toEqual(['遗物「灼灯残芯」-24%']);
+    expect(toctouDefDetails![0]).not.toContain('\u2605');
+    expect(findForbiddenTerm(toctouDefDetails![0]!)).toBeNull();
+    expect(defNameDetailsReads).toBe(1);
+    expect(trigOpDetailsReads).toBe(1);
+  });
+
+  it('(i) [R2 P2-1] enforces single-read TOCTOU snapshots on party.members and affixDef.statMod', () => {
+    const activeEmber = makeUnit(baseBattle.party.members[0]!, {
+      speciesId: 'ember_candle',
+      hp: 84,
+      maxHp: 84,
+      affixes: ['affix_seal_talisman'],
+    });
+    const inDetailsHelper = (): boolean =>
+      new Error().stack?.includes('collectRelicAndAffixPactBonusDetailsView') === true;
+
+    // 1. Hostile flipping getter on `party.members`
+    let partyMembersDetailsReads = 0;
+    const toctouParty = { ...baseBattle.party, activeIndex: 0 };
+    Object.defineProperty(toctouParty, 'members', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (inDetailsHelper()) {
+          partyMembersDetailsReads += 1;
+          if (partyMembersDetailsReads >= 2) {
+            return null;
+          }
+        }
+        return [activeEmber];
+      },
+    });
+    const toctouPartyState: RunState = {
+      ...baseBattle,
+      relics: [],
+      party: toctouParty,
+    };
+    const toctouPartyVm = projectRunStateToViewModel(toctouPartyState, { content: CONTENT_PACK });
+    expect(toctouPartyVm.battle?.binding?.breakdown.relicAffixBonusDetails).toEqual([
+      '词条「符骨」(烛烬兽出战)+5%',
+    ]);
+    expect(partyMembersDetailsReads).toBe(1);
+
+    // 2. Hostile flipping getter on `affixDef.statMod`
+    let statModDetailsReads = 0;
+    const toctouAffixDef: AffixDef = {
+      id: 'r137_toctou_statmod_affix',
+      name: '灵符',
+      rarity: 'uncommon',
+      description: '单次快照测试词条。',
+      statMod: { pactBonusBp: 500 },
+    };
+    Object.defineProperty(toctouAffixDef, 'statMod', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (inDetailsHelper()) {
+          statModDetailsReads += 1;
+          if (statModDetailsReads >= 2) {
+            return null;
+          }
+        }
+        return { pactBonusBp: 500 };
+      },
+    });
+    const toctouAffixPack: ContentPack = {
+      ...CONTENT_PACK,
+      affixes: [...CONTENT_PACK.affixes, toctouAffixDef],
+    };
+    const toctouAffixState: RunState = {
+      ...baseBattle,
+      relics: [],
+      party: {
+        ...baseBattle.party,
+        activeIndex: 0,
+        members: [makeUnit(activeEmber, { affixes: [toctouAffixDef.id] })],
+      },
+    };
+    const toctouAffixVm = projectRunStateToViewModel(toctouAffixState, {
+      content: toctouAffixPack,
+    });
+    const toctouAffixDetails = toctouAffixVm.battle?.binding?.breakdown.relicAffixBonusDetails;
+    expect(toctouAffixDetails).toEqual(['词条「灵符」(烛烬兽出战)+5%']);
+    expect(toctouAffixDetails![0]).not.toContain('\u2605');
+    expect(findForbiddenTerm(toctouAffixDetails![0]!)).toBeNull();
+    expect(statModDetailsReads).toBe(1);
   });
 });
