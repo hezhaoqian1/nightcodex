@@ -205,13 +205,10 @@ function truncateTextWithHost<THost, TCtx>(
   preserveReleaseTail: boolean,
   preserveCountdownTail: boolean,
 ): string {
-  if (!Number.isFinite(maxWidth)) {
-    return text;
-  }
-  if (maxWidth <= 0 || text.length === 0) {
+  if (typeof maxWidth !== 'number' || !Number.isFinite(maxWidth) || maxWidth <= 0 || text.length === 0) {
     return '';
   }
-  if (measureWidth(host, ctx, text) <= maxWidth) {
+  if (safeMeasureWithHost(measureWidth, host, ctx, text) <= maxWidth) {
     return text;
   }
 
@@ -221,30 +218,30 @@ function truncateTextWithHost<THost, TCtx>(
   const countdownMatch = preserveCountdownTail ? /·余\d+回$/.exec(text) : null;
   if (preserveReleaseTail && text.endsWith(releaseTail)) {
     const releaseSuffix = `…${releaseTail}`;
-    if (measureWidth(host, ctx, releaseSuffix) <= maxWidth) {
+    if (safeMeasureWithHost(measureWidth, host, ctx, releaseSuffix) <= maxWidth) {
       suffix = releaseSuffix;
       body = text.slice(0, text.length - releaseTail.length);
     }
   } else if (countdownMatch !== null) {
     const countdownTail = countdownMatch[0];
     const countdownSuffix = `…${countdownTail}`;
-    if (measureWidth(host, ctx, countdownSuffix) <= maxWidth) {
+    if (safeMeasureWithHost(measureWidth, host, ctx, countdownSuffix) <= maxWidth) {
       suffix = countdownSuffix;
       body = text.slice(0, text.length - countdownTail.length);
     }
   }
-  if (suffix.length > 0 && measureWidth(host, ctx, suffix) > maxWidth) {
+  if (suffix.length > 0 && safeMeasureWithHost(measureWidth, host, ctx, suffix) > maxWidth) {
     suffix = '';
   }
 
   let lo = 0;
   let hi = body.length;
-  let best = suffix.length > 0 && measureWidth(host, ctx, suffix) <= maxWidth ? suffix : '';
+  let best = suffix.length > 0 && safeMeasureWithHost(measureWidth, host, ctx, suffix) <= maxWidth ? suffix : '';
   while (lo <= hi) {
     const rawMid = (lo + hi) >>> 1;
     const mid = clampSliceEnd(body, rawMid);
     const candidate = `${body.slice(0, mid)}${suffix}`;
-    if (measureWidth(host, ctx, candidate) <= maxWidth) {
+    if (safeMeasureWithHost(measureWidth, host, ctx, candidate) <= maxWidth) {
       best = candidate;
       lo = rawMid + 1;
     } else {
@@ -284,7 +281,14 @@ function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
   visual: IntentVisual,
   maxWidth: number,
 ): string {
-  if (visual == null || typeof visual !== 'object' || typeof measureWidth !== 'function') {
+  if (
+    visual == null ||
+    typeof visual !== 'object' ||
+    typeof measureWidth !== 'function' ||
+    typeof maxWidth !== 'number' ||
+    !Number.isFinite(maxWidth) ||
+    maxWidth <= 0
+  ) {
     return '';
   }
   const plateText = readSafeVisualString(visual, 'plateText');
@@ -344,12 +348,10 @@ function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
   if (fallbackSource.length === 0) {
     return '';
   }
-  const guardedMeasure = (h: THost, c: TCtx, t: string): number =>
-    safeMeasureWithHost(measureWidth, h, c, t);
   return truncateTextWithHost(
     host,
     ctx,
-    guardedMeasure,
+    measureWidth,
     fallbackSource,
     maxWidth,
     requiresReleaseTag,
