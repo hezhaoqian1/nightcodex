@@ -1996,7 +1996,7 @@ function resolveSpeedOrderedBattleTurn(
   let partyMembers: readonly CreatureInstance[] = compactedTurn.members, activeIndex = compactedTurn.activeIndex;
   const compactedEnemies = compactSparseEnemies(battle.enemies, playerAction.kind === 'switch_active' ? undefined : playerAction.targetIdx); let enemies: readonly CreatureInstance[] = compactedEnemies.enemies;
   let rngState: RngState = state.rngState; const safeTurn = Number.isFinite(battle.turn) ? Math.max(1, Math.floor(battle.turn)) : 1; const safeMaxPactAttempts = Number.isFinite(battle.maxPactAttempts) ? Math.max(0, Math.floor(battle.maxPactAttempts)) : 0; const safeBattlesWon = Number.isFinite(state.stats.battlesWon) ? Math.max(0, Math.floor(state.stats.battlesWon)) : 0;
-  let floorHostility = Number.isFinite(state.floorHostility) ? Math.max(0, Math.floor(state.floorHostility)) : 0;
+  let floorHostility = Number.isFinite(state.floorHostility) ? Math.min(1_000_000, Math.max(0, Math.floor(state.floorHostility))) : 0;
   let enemyEnrageStacks = Number.isFinite(battle.enemyEnrageStacks) ? Math.max(0, Math.floor(battle.enemyEnrageStacks)) : 0;
   let enemyShieldBroken = battle.enemyShieldBroken === true;
   let enemyAdvantageHits = Number.isFinite(battle.enemyAdvantageHits) ? Math.max(0, Math.floor(battle.enemyAdvantageHits)) : 0;
@@ -2071,7 +2071,7 @@ function resolveSpeedOrderedBattleTurn(
         damageDealt,
         damageTaken,
         creaturesLost,
-        deathFloor: Number.isFinite(state.floor) ? Math.max(1, Math.floor(state.floor)) : 1,
+        deathFloor: Number.isFinite(state.floor) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(state.floor))) : 1,
         deathCause: resolveBossBattleDeathCause(battle.isBoss, enemies, deathCause, bossState?.bossUid),
       },
       lastEvents: events,
@@ -2874,7 +2874,7 @@ function resolveSpeedOrderedBattleTurn(
         }, PACT_FAIL_ENEMY_HOSTILITY_DELTA, hostilityReliefByUid);
         // Banked relief absorbs pact-fail hostility before enemy hostility rises.
         enemies = enemies.map((enemy, idx) => (idx === targetIdx ? enragedTarget : enemy));
-        floorHostility += PACT_FAIL_FLOOR_HOSTILITY_DELTA;
+        floorHostility = Math.min(1_000_000, floorHostility + PACT_FAIL_FLOOR_HOSTILITY_DELTA);
         enemyEnrageStacks += 1;
         rngState = cursor.getState();
 
@@ -3839,7 +3839,7 @@ function transitionBattleToPartyDefeated(rawState: RunState, nextTick: number): 
     battle: null,
     stats: {
       ...state.stats,
-      deathFloor: Number.isFinite(state.floor) ? Math.max(1, Math.floor(state.floor)) : 1,
+      deathFloor: Number.isFinite(state.floor) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(state.floor))) : 1,
       deathCause: 'party_defeated',
     },
     lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
@@ -4080,7 +4080,7 @@ export function handleBattleSwitch(
     let creaturesLost = Number.isFinite(state.stats.creaturesLost) ? Math.max(0, Math.floor(state.stats.creaturesLost)) : 0;
     let bossState: BossBattleState | undefined = state.battle.bossState ?? undefined;
     let rngState: RngState = state.rngState;
-    let floorHostility = Number.isFinite(state.floorHostility) ? Math.max(0, Math.floor(state.floorHostility)) : 0;
+    let floorHostility = Number.isFinite(state.floorHostility) ? Math.min(1_000_000, Math.max(0, Math.floor(state.floorHostility))) : 0;
     let codex: CodexSnapshot = state.codex;
     let nextRelics: readonly RelicInstance[] = state.relics;
     const switchWeaknessAttemptedUids = new Set<string>();
@@ -4150,7 +4150,7 @@ export function handleBattleSwitch(
               damageDealt,
               damageTaken,
               creaturesLost,
-              deathFloor: Number.isFinite(state.floor) ? Math.max(1, Math.floor(state.floor)) : 1,
+              deathFloor: Number.isFinite(state.floor) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(state.floor))) : 1,
               deathCause: resolveBossBattleDeathCause(state.battle.isBoss, enemies, 'passive_counter', bossState?.bossUid),
             },
             lastEvents: events,
@@ -5616,18 +5616,95 @@ function isBossStateRecord(bossState: unknown): bossState is BossBattleState {
   return bossState != null && typeof bossState === 'object' && !Array.isArray(bossState);
 }
 
+const INVALID_OWN_STAT_PROP = Symbol('invalid_own_stat_prop');
+const MAX_BATTLE_ENTRY_HOSTILITY = 1_000_000;
+
+function readOwnEnumerableDataProp(obj: object, key: string): unknown {
+  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  if (desc !== undefined && 'value' in desc && desc.enumerable === true) {
+    return desc.value;
+  }
+  return INVALID_OWN_STAT_PROP;
+}
+
+function isCanonicalArrayIndexKey(key: string, length: number): boolean {
+  if (key.length === 0 || (key.length > 1 && key.charCodeAt(0) === 48)) {
+    return false;
+  }
+  const num = Number(key);
+  return Number.isInteger(num) && num >= 0 && num < length && String(num) === key;
+}
+
+function sanitizeSafeNonNegStatInt(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(raw)))
+    : 0;
+}
+
+function sanitizeSafePosStatInt(raw: unknown, fallback: number): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(raw)))
+    : fallback;
+}
+
+function sanitizeNewlyPactedSpeciesIds(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const len = raw.length;
+  const ownKeys = Object.keys(raw);
+  if (
+    Object.getPrototypeOf(raw) === Array.prototype &&
+    ownKeys.length === len &&
+    Object.getOwnPropertyNames(raw).length === len + 1
+  ) {
+    let clean = true;
+    for (let i = 0; i < len; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(raw, i);
+      if (
+        desc === undefined ||
+        !('value' in desc) ||
+        desc.enumerable !== true ||
+        typeof desc.value !== 'string'
+      ) {
+        clean = false;
+        break;
+      }
+    }
+    if (clean) {
+      return raw;
+    }
+  }
+  const cleaned: string[] = [];
+  for (let k = 0; k < ownKeys.length; k += 1) {
+    const key = ownKeys[k]!;
+    if (!isCanonicalArrayIndexKey(key, len)) {
+      continue;
+    }
+    const desc = Object.getOwnPropertyDescriptor(raw, key);
+    if (
+      desc !== undefined &&
+      'value' in desc &&
+      desc.enumerable === true &&
+      typeof desc.value === 'string'
+    ) {
+      cleaned.push(desc.value);
+    }
+  }
+  return cleaned;
+}
+
 function sanitizeBattleActionEntryState(state: RunState): RunState {
   if (state == null || typeof state !== 'object') {
     return state;
   }
-  const safeFloor = Number.isFinite(state.floor)
-    ? Math.max(1, Math.floor(state.floor))
-    : 1;
+  const safeFloor = sanitizeSafePosStatInt(state.floor, 1);
   const floorChanged = !Object.is(safeFloor, state.floor);
 
-  const safeHostility = Number.isFinite(state.floorHostility)
-    ? Math.max(0, Math.floor(state.floorHostility))
-    : 0;
+  const safeHostility =
+    typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
+      ? Math.min(MAX_BATTLE_ENTRY_HOSTILITY, Math.max(0, Math.floor(state.floorHostility)))
+      : 0;
   const hostilityChanged = !Object.is(safeHostility, state.floorHostility);
 
   let nextStats: RunState['stats'] = state.stats;
@@ -5637,64 +5714,56 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
       : undefined;
   if (statsProto === Object.prototype || statsProto === null) {
     const s = state.stats;
-    const stepsTaken = Number.isFinite(s.stepsTaken) ? Math.max(0, Math.floor(s.stepsTaken)) : 0;
-    const battlesWon = Number.isFinite(s.battlesWon) ? Math.max(0, Math.floor(s.battlesWon)) : 0;
-    const pactsAttempted = Number.isFinite(s.pactsAttempted)
-      ? Math.max(0, Math.floor(s.pactsAttempted))
-      : 0;
-    const pactsSucceeded = Number.isFinite(s.pactsSucceeded)
-      ? Math.max(0, Math.floor(s.pactsSucceeded))
-      : 0;
-    let newlyPactedSpeciesIds: readonly string[] = [];
-    if (Array.isArray(s.newlyPactedSpeciesIds)) {
-      let allStrings = true;
-      for (let i = 0; i < s.newlyPactedSpeciesIds.length; i += 1) {
-        if (typeof s.newlyPactedSpeciesIds[i] !== 'string') {
-          allStrings = false;
-          break;
-        }
-      }
-      newlyPactedSpeciesIds = allStrings
-        ? s.newlyPactedSpeciesIds
-        : s.newlyPactedSpeciesIds.filter((id): id is string => typeof id === 'string');
-    }
-    const encountersAvoided = Number.isFinite(s.encountersAvoided)
-      ? Math.max(0, Math.floor(s.encountersAvoided))
-      : 0;
-    const creaturesLost = Number.isFinite(s.creaturesLost)
-      ? Math.max(0, Math.floor(s.creaturesLost))
-      : 0;
-    const damageDealt = Number.isFinite(s.damageDealt) ? Math.max(0, Math.floor(s.damageDealt)) : 0;
-    const damageTaken = Number.isFinite(s.damageTaken) ? Math.max(0, Math.floor(s.damageTaken)) : 0;
-    const maxFloorReached = Number.isFinite(s.maxFloorReached)
-      ? Math.max(1, Math.floor(s.maxFloorReached))
-      : safeFloor;
+    const rawStepsTaken = readOwnEnumerableDataProp(s, 'stepsTaken');
+    const rawBattlesWon = readOwnEnumerableDataProp(s, 'battlesWon');
+    const rawPactsAttempted = readOwnEnumerableDataProp(s, 'pactsAttempted');
+    const rawPactsSucceeded = readOwnEnumerableDataProp(s, 'pactsSucceeded');
+    const rawNewlyPacted = readOwnEnumerableDataProp(s, 'newlyPactedSpeciesIds');
+    const rawEncountersAvoided = readOwnEnumerableDataProp(s, 'encountersAvoided');
+    const rawCreaturesLost = readOwnEnumerableDataProp(s, 'creaturesLost');
+    const rawDamageDealt = readOwnEnumerableDataProp(s, 'damageDealt');
+    const rawDamageTaken = readOwnEnumerableDataProp(s, 'damageTaken');
+    const rawMaxFloorReached = readOwnEnumerableDataProp(s, 'maxFloorReached');
+    const rawDeathFloor = readOwnEnumerableDataProp(s, 'deathFloor');
+    const rawDeathCause = readOwnEnumerableDataProp(s, 'deathCause');
+
+    const stepsTaken = sanitizeSafeNonNegStatInt(rawStepsTaken);
+    const battlesWon = sanitizeSafeNonNegStatInt(rawBattlesWon);
+    const pactsAttempted = sanitizeSafeNonNegStatInt(rawPactsAttempted);
+    const pactsSucceeded = sanitizeSafeNonNegStatInt(rawPactsSucceeded);
+    const newlyPactedSpeciesIds = sanitizeNewlyPactedSpeciesIds(rawNewlyPacted);
+    const encountersAvoided = sanitizeSafeNonNegStatInt(rawEncountersAvoided);
+    const creaturesLost = sanitizeSafeNonNegStatInt(rawCreaturesLost);
+    const damageDealt = sanitizeSafeNonNegStatInt(rawDamageDealt);
+    const damageTaken = sanitizeSafeNonNegStatInt(rawDamageTaken);
+    const maxFloorReached = sanitizeSafePosStatInt(rawMaxFloorReached, safeFloor);
     const deathFloor =
-      s.deathFloor === null
+      rawDeathFloor === null
         ? null
-        : Number.isFinite(s.deathFloor)
-          ? Math.max(1, Math.floor(s.deathFloor))
+        : typeof rawDeathFloor === 'number' && Number.isFinite(rawDeathFloor)
+          ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(rawDeathFloor)))
           : null;
     const deathCause =
-      s.deathCause === null || typeof s.deathCause === 'string'
-        ? s.deathCause
+      rawDeathCause === null || typeof rawDeathCause === 'string'
+        ? rawDeathCause
         : null;
     if (
-      !Object.is(stepsTaken, s.stepsTaken) ||
-      !Object.is(battlesWon, s.battlesWon) ||
-      !Object.is(pactsAttempted, s.pactsAttempted) ||
-      !Object.is(pactsSucceeded, s.pactsSucceeded) ||
-      newlyPactedSpeciesIds !== s.newlyPactedSpeciesIds ||
-      !Object.is(encountersAvoided, s.encountersAvoided) ||
-      !Object.is(creaturesLost, s.creaturesLost) ||
-      !Object.is(damageDealt, s.damageDealt) ||
-      !Object.is(damageTaken, s.damageTaken) ||
-      !Object.is(maxFloorReached, s.maxFloorReached) ||
-      !Object.is(deathFloor, s.deathFloor) ||
-      !Object.is(deathCause, s.deathCause)
+      Object.keys(s).length !== 12 ||
+      Object.getOwnPropertyNames(s).length !== 12 ||
+      !Object.is(stepsTaken, rawStepsTaken) ||
+      !Object.is(battlesWon, rawBattlesWon) ||
+      !Object.is(pactsAttempted, rawPactsAttempted) ||
+      !Object.is(pactsSucceeded, rawPactsSucceeded) ||
+      newlyPactedSpeciesIds !== rawNewlyPacted ||
+      !Object.is(encountersAvoided, rawEncountersAvoided) ||
+      !Object.is(creaturesLost, rawCreaturesLost) ||
+      !Object.is(damageDealt, rawDamageDealt) ||
+      !Object.is(damageTaken, rawDamageTaken) ||
+      !Object.is(maxFloorReached, rawMaxFloorReached) ||
+      !Object.is(deathFloor, rawDeathFloor) ||
+      !Object.is(deathCause, rawDeathCause)
     ) {
       nextStats = {
-        ...s,
         stepsTaken,
         battlesWon,
         pactsAttempted,

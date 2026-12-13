@@ -605,3 +605,445 @@ describe('R123 Strict Redlines (0-line shift & strict sim exports)', () => {
     expect(Object.keys(simApi).sort()).toEqual(['createRun', 'stateHash', 'step']);
   });
 });
+
+describe('[R123-R2] Red-Team Defects 1, 2, 3 hardening regressions', () => {
+  it('[Defect 1][P1] strips extra corrupt own keys (NaN, Date, null-proto bad key) from state.stats across battle handlers and flee', () => {
+    const inBattle = enterFirstBattle(12340);
+    const beefyEnemies = inBattle.battle!.enemies.map((e) => ({ ...e, hp: 400, maxHp: 400 }));
+    const battleBase: RunState = {
+      ...inBattle,
+      battle: { ...inBattle.battle!, enemies: beefyEnemies },
+    };
+
+    const extraNanStats = { ...inBattle.stats, extra: Number.NaN };
+    const extraDateStats = { ...inBattle.stats, extra: new Date(0) };
+    const nullProtoBadStats = Object.assign(Object.create(null), inBattle.stats, {
+      bad: Number.NaN,
+    });
+    const extraArrayKey = ['echo_eave'] as string[] & { extra?: unknown };
+    extraArrayKey.extra = Number.NaN;
+    const statsWithExtraArrProp = { ...inBattle.stats, newlyPactedSpeciesIds: extraArrayKey };
+
+    for (const badStats of [
+      extraNanStats,
+      extraDateStats,
+      nullProtoBadStats,
+      statsWithExtraArrProp,
+    ]) {
+      const nextSkill = handleUseSkill(
+        { ...battleBase, stats: badStats as unknown as RunStats },
+        { type: 'use_skill', skillIndex: 0 },
+        battleBase.tick + 1,
+        CONTENT_PACK,
+      );
+      expect(Object.keys(nextSkill.stats).sort()).toHaveLength(12);
+      expect('extra' in nextSkill.stats).toBe(false);
+      expect('bad' in nextSkill.stats).toBe(false);
+      expect(() => stateHash(nextSkill)).not.toThrow();
+
+      const nextFlee = step(
+        { ...battleBase, stats: badStats as unknown as RunStats },
+        { type: 'flee' },
+        CONTENT_PACK,
+      );
+      expect(nextFlee.phase).toBe('explore');
+      expect(Object.keys(nextFlee.stats).sort()).toHaveLength(12);
+      expect('extra' in nextFlee.stats).toBe(false);
+      expect('bad' in nextFlee.stats).toBe(false);
+      expect(() => stateHash(nextFlee)).not.toThrow();
+    }
+  });
+
+  it('[Defect 1][P1] rejects throwing getters, TOCTOU getters, element getters, and Array.prototype/Object.prototype pollution without invoking getters', () => {
+    const inBattle = enterFirstBattle(12341);
+    const beefyEnemies = inBattle.battle!.enemies.map((e) => ({ ...e, hp: 400, maxHp: 400 }));
+    const battleBase: RunState = {
+      ...inBattle,
+      battle: { ...inBattle.battle!, enemies: beefyEnemies },
+    };
+
+    // 1) Throwing own getter on stepsTaken
+    let throwingGetterCalls = 0;
+    const throwingStats = { ...inBattle.stats };
+    Object.defineProperty(throwingStats, 'stepsTaken', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throwingGetterCalls += 1;
+        throw new Error('throwing stepsTaken getter');
+      },
+    });
+    const resThrowSkill = handleUseSkill(
+      { ...battleBase, stats: throwingStats },
+      { type: 'use_skill', skillIndex: 0 },
+      battleBase.tick + 1,
+      CONTENT_PACK,
+    );
+    const resThrowFlee = step(
+      { ...battleBase, stats: throwingStats },
+      { type: 'flee' },
+      CONTENT_PACK,
+    );
+    expect(throwingGetterCalls).toBe(0);
+    expect(resThrowSkill.stats.stepsTaken).toBe(0);
+    expect(resThrowFlee.stats.stepsTaken).toBe(0);
+    expect(() => stateHash(resThrowSkill)).not.toThrow();
+    expect(() => stateHash(resThrowFlee)).not.toThrow();
+
+    // 2) Non-idempotent TOCTOU getter on stepsTaken (0 then NaN) and newlyPactedSpeciesIds (['echo_eave'] then null)
+    let toctouStepCalls = 0;
+    let toctouArrCalls = 0;
+    const toctouStats = { ...inBattle.stats };
+    Object.defineProperty(toctouStats, 'stepsTaken', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        toctouStepCalls += 1;
+        return toctouStepCalls === 1 ? 0 : Number.NaN;
+      },
+    });
+    Object.defineProperty(toctouStats, 'newlyPactedSpeciesIds', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        toctouArrCalls += 1;
+        return toctouArrCalls === 1 ? ['echo_eave'] : null;
+      },
+    });
+    const resToctouSkill = handleUseSkill(
+      { ...battleBase, stats: toctouStats },
+      { type: 'use_skill', skillIndex: 0 },
+      battleBase.tick + 1,
+      CONTENT_PACK,
+    );
+    const resToctouFlee = step(
+      { ...battleBase, stats: toctouStats },
+      { type: 'flee' },
+      CONTENT_PACK,
+    );
+    expect(toctouStepCalls).toBe(0);
+    expect(toctouArrCalls).toBe(0);
+    expect(resToctouSkill.stats.stepsTaken).toBe(0);
+    expect(resToctouSkill.stats.newlyPactedSpeciesIds).toEqual([]);
+    expect(resToctouFlee.stats.stepsTaken).toBe(0);
+    expect(resToctouFlee.stats.newlyPactedSpeciesIds).toEqual([]);
+    expect(() => stateHash(resToctouSkill)).not.toThrow();
+    expect(() => stateHash(resToctouFlee)).not.toThrow();
+
+    // 3) Element getter + sparse hole with Array.prototype[1] polluted
+    let elemGetterCalls = 0;
+    const arrWithGetter: unknown[] = ['echo_eave', undefined, 'ember_candle'];
+    Object.defineProperty(arrWithGetter, 1, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        elemGetterCalls += 1;
+        throw new Error('throwing element getter');
+      },
+    });
+    const resElemGetterSkill = handleUseSkill(
+      {
+        ...battleBase,
+        stats: {
+          ...inBattle.stats,
+          newlyPactedSpeciesIds: arrWithGetter as unknown as readonly string[],
+        },
+      },
+      { type: 'use_skill', skillIndex: 0 },
+      battleBase.tick + 1,
+      CONTENT_PACK,
+    );
+    const resElemGetterFlee = step(
+      {
+        ...battleBase,
+        stats: {
+          ...inBattle.stats,
+          newlyPactedSpeciesIds: arrWithGetter as unknown as readonly string[],
+        },
+      },
+      { type: 'flee' },
+      CONTENT_PACK,
+    );
+    expect(elemGetterCalls).toBe(0);
+    expect(resElemGetterSkill.stats.newlyPactedSpeciesIds).toEqual(['echo_eave', 'ember_candle']);
+    expect(resElemGetterFlee.stats.newlyPactedSpeciesIds).toEqual(['echo_eave', 'ember_candle']);
+    expect(() => stateHash(resElemGetterSkill)).not.toThrow();
+    expect(() => stateHash(resElemGetterFlee)).not.toThrow();
+
+    const sparseArr: unknown[] = [];
+    sparseArr[0] = 'echo_eave';
+    sparseArr[2] = 'ember_candle';
+    Object.defineProperty(Array.prototype, 1, {
+      value: Number.NaN,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    try {
+      const resSparseSkill = handleUseSkill(
+        {
+          ...battleBase,
+          stats: {
+            ...inBattle.stats,
+            newlyPactedSpeciesIds: sparseArr as unknown as readonly string[],
+          },
+        },
+        { type: 'use_skill', skillIndex: 0 },
+        battleBase.tick + 1,
+        CONTENT_PACK,
+      );
+      const resSparseFlee = step(
+        {
+          ...battleBase,
+          stats: {
+            ...inBattle.stats,
+            newlyPactedSpeciesIds: sparseArr as unknown as readonly string[],
+          },
+        },
+        { type: 'flee' },
+        CONTENT_PACK,
+      );
+      expect(resSparseSkill.stats.newlyPactedSpeciesIds).toEqual(['echo_eave', 'ember_candle']);
+      expect(resSparseFlee.stats.newlyPactedSpeciesIds).toEqual(['echo_eave', 'ember_candle']);
+      expect(() => stateHash(resSparseSkill)).not.toThrow();
+      expect(() => stateHash(resSparseFlee)).not.toThrow();
+    } finally {
+      delete (Array.prototype as unknown as Record<number, unknown>)[1];
+    }
+
+    // 4) Inherited-only Object.prototype.stepsTaken must NOT be accepted
+    const { stepsTaken: _omitSteps, ...missingStepsStats } = inBattle.stats;
+    void _omitSteps;
+    Object.defineProperty(Object.prototype, 'stepsTaken', {
+      value: 777,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    try {
+      const resProtoSkill = handleUseSkill(
+        { ...battleBase, stats: missingStepsStats as unknown as RunStats },
+        { type: 'use_skill', skillIndex: 0 },
+        battleBase.tick + 1,
+        CONTENT_PACK,
+      );
+      const resProtoFlee = step(
+        { ...battleBase, stats: missingStepsStats as unknown as RunStats },
+        { type: 'flee' },
+        CONTENT_PACK,
+      );
+      expect(Object.prototype.hasOwnProperty.call(resProtoSkill.stats, 'stepsTaken')).toBe(true);
+      expect(resProtoSkill.stats.stepsTaken).toBe(0);
+      expect(Object.prototype.hasOwnProperty.call(resProtoFlee.stats, 'stepsTaken')).toBe(true);
+      expect(resProtoFlee.stats.stepsTaken).toBe(0);
+      expect(() => stateHash(resProtoSkill)).not.toThrow();
+      expect(() => stateHash(resProtoFlee)).not.toThrow();
+    } finally {
+      delete (Object.prototype as unknown as Record<string, unknown>).stepsTaken;
+    }
+  });
+
+  it('[Defect 2][P1] clamps extreme floorHostility (1e307, Number.MAX_VALUE) to [0, 1_000_000] across handleUseSkill, handleAttemptPact, and handleBattleSwitch so computePactFactors never overflows to Infinity', () => {
+    const ready = makePactReadyBattleState(12342);
+    const beefyEnemies = ready.battle!.enemies.map((e) => ({ ...e, hp: 400, maxHp: 400 }));
+    const faintedLead: CreatureInstance = { ...ready.party.members[0]!, hp: 0, shield: 0 };
+    const bench: CreatureInstance = { ...ready.party.members[1]!, hp: 60, maxHp: 60 };
+
+    for (const extremeHostility of [1e307, Number.MAX_VALUE]) {
+      const skillRes = handleUseSkill(
+        {
+          ...ready,
+          floorHostility: extremeHostility,
+          battle: { ...ready.battle!, enemies: beefyEnemies },
+        },
+        { type: 'use_skill', skillIndex: 0 },
+        ready.tick + 1,
+        CONTENT_PACK,
+      );
+      expect(skillRes.floorHostility).toBeLessThanOrEqual(1_000_000);
+      expect(Number.isFinite(skillRes.battle!.pactFactors.breakdown.hostilityPenaltyBp)).toBe(true);
+      expect(() => stateHash(skillRes)).not.toThrow();
+
+      const pactRes = handleAttemptPact(
+        { ...ready, floorHostility: extremeHostility },
+        { type: 'attempt_pact' },
+        ready.tick + 1,
+        CONTENT_PACK,
+      );
+      expect(pactRes.floorHostility).toBeLessThanOrEqual(1_000_000);
+      expect(() => stateHash(pactRes)).not.toThrow();
+
+      const switchLivingRes = handleBattleSwitch(
+        {
+          ...ready,
+          floorHostility: extremeHostility,
+          battle: { ...ready.battle!, enemies: beefyEnemies },
+        },
+        1,
+        ready.tick + 1,
+        CONTENT_PACK,
+      );
+      expect(switchLivingRes.floorHostility).toBeLessThanOrEqual(1_000_000);
+      expect(() => stateHash(switchLivingRes)).not.toThrow();
+
+      const switchFaintedRes = handleBattleSwitch(
+        {
+          ...ready,
+          floorHostility: extremeHostility,
+          party: { ...ready.party, activeIndex: 0, members: [faintedLead, bench] },
+          battle: { ...ready.battle!, enemies: beefyEnemies },
+        },
+        1,
+        ready.tick + 1,
+        CONTENT_PACK,
+      );
+      expect(switchFaintedRes.floorHostility).toBeLessThanOrEqual(1_000_000);
+      expect(
+        Number.isFinite(switchFaintedRes.battle!.pactFactors.breakdown.hostilityPenaltyBp),
+      ).toBe(true);
+      expect(() => stateHash(switchFaintedRes)).not.toThrow();
+    }
+  });
+
+  it('[Defect 3][P2] clamps floor and stats.* counters to Number.MAX_SAFE_INTEGER and saturates flee encountersAvoided increment', () => {
+    const inBattle = enterFirstBattle(12343);
+    const deadParty = inBattle.party.members.map((m) => ({ ...m, hp: 0, shield: 0 }));
+    const hugeValues: readonly number[] = [Number.MAX_SAFE_INTEGER + 2, Number.MAX_VALUE];
+
+    for (const huge of hugeValues) {
+      const hugeStats: RunStats = {
+        ...inBattle.stats,
+        stepsTaken: huge,
+        battlesWon: huge,
+        pactsAttempted: huge,
+        pactsSucceeded: huge,
+        encountersAvoided: Number.MAX_SAFE_INTEGER,
+        creaturesLost: huge,
+        damageDealt: huge,
+        damageTaken: huge,
+        maxFloorReached: huge,
+        deathFloor: huge,
+      };
+
+      const nextOver = handleUseSkill(
+        {
+          ...inBattle,
+          floor: huge,
+          party: { ...inBattle.party, members: deadParty },
+          stats: hugeStats,
+        },
+        { type: 'use_skill', skillIndex: 0 },
+        inBattle.tick + 1,
+        CONTENT_PACK,
+      );
+      expect(nextOver.phase).toBe('gameover');
+      expect(nextOver.floor).toBe(Number.MAX_SAFE_INTEGER);
+      expect(Number.isSafeInteger(nextOver.floor)).toBe(true);
+      expect(nextOver.stats.deathFloor).toBe(Number.MAX_SAFE_INTEGER);
+      expect(nextOver.stats.maxFloorReached).toBe(Number.MAX_SAFE_INTEGER);
+      expect(nextOver.stats.stepsTaken).toBe(Number.MAX_SAFE_INTEGER);
+      expect(nextOver.stats.battlesWon).toBe(Number.MAX_SAFE_INTEGER);
+      expect(nextOver.stats.encountersAvoided).toBe(Number.MAX_SAFE_INTEGER);
+      expect(() => stateHash(nextOver)).not.toThrow();
+
+      const nextFlee = step(
+        {
+          ...inBattle,
+          floor: huge,
+          stats: hugeStats,
+        },
+        { type: 'flee' },
+        CONTENT_PACK,
+      );
+      expect(nextFlee.phase).toBe('explore');
+      expect(nextFlee.floor).toBe(Number.MAX_SAFE_INTEGER);
+      expect(Number.isSafeInteger(nextFlee.floor)).toBe(true);
+      expect(nextFlee.stats.encountersAvoided).toBe(Number.MAX_SAFE_INTEGER);
+      expect(Number.isSafeInteger(nextFlee.stats.encountersAvoided)).toBe(true);
+      expect(nextFlee.stats.stepsTaken).toBe(Number.MAX_SAFE_INTEGER);
+      expect(nextFlee.stats.maxFloorReached).toBe(Number.MAX_SAFE_INTEGER);
+      expect(() => stateHash(nextFlee)).not.toThrow();
+    }
+  });
+
+  it('covers flee not_in_battle_phase, eliteTrialId, allowEvade=false branches and preserves r65 explore wait/move stats=null reference identity', () => {
+    const exploreBase = createRun(12344, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const inBattle = enterFirstBattle(12345);
+
+    // 1) flee in explore phase -> not_in_battle_phase with sanitized floor/stats
+    const fleeNotInBattle = step(
+      {
+        ...exploreBase,
+        floor: Number.NaN,
+        floorHostility: Number.NaN,
+        stats: null as unknown as RunStats,
+      },
+      { type: 'flee' },
+      CONTENT_PACK,
+    );
+    expect(fleeNotInBattle.floor).toBe(1);
+    expect(fleeNotInBattle.floorHostility).toBe(0);
+    assertValidStatsShape(fleeNotInBattle.stats);
+    expect(fleeNotInBattle.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'flee',
+      reason: 'not_in_battle_phase',
+    });
+    expect(() => stateHash(fleeNotInBattle)).not.toThrow();
+
+    // 2) flee blocked by eliteTrialId
+    const fleeElite = step(
+      {
+        ...inBattle,
+        floor: Number.NaN,
+        floorHostility: Number.NaN,
+        battle: { ...inBattle.battle!, eliteTrialId: 'trial_r123' },
+        stats: null as unknown as RunStats,
+      },
+      { type: 'flee' },
+      CONTENT_PACK,
+    );
+    expect(fleeElite.floor).toBe(1);
+    expect(fleeElite.floorHostility).toBe(0);
+    assertValidStatsShape(fleeElite.stats);
+    expect(fleeElite.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'flee',
+      reason: 'cannot_flee_elite_trial',
+    });
+    expect(() => stateHash(fleeElite)).not.toThrow();
+
+    // 3) flee blocked by allowEvade: false
+    const fleeNoEvade = step(
+      {
+        ...inBattle,
+        floor: Number.NaN,
+        floorHostility: Number.NaN,
+        battle: { ...inBattle.battle!, allowEvade: false },
+        stats: null as unknown as RunStats,
+      },
+      { type: 'flee' },
+      CONTENT_PACK,
+    );
+    expect(fleeNoEvade.floor).toBe(1);
+    expect(fleeNoEvade.floorHostility).toBe(0);
+    assertValidStatsShape(fleeNoEvade.stats);
+    expect(fleeNoEvade.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'flee',
+      reason: 'cannot_flee_encounter',
+    });
+    expect(() => stateHash(fleeNoEvade)).not.toThrow();
+
+    // 4) r65-core-audit-fixes contract: explore wait/move with stats: null returns exact same reference
+    const nullExploreStats: RunState = { ...exploreBase, stats: null as unknown as RunStats };
+    expect(step(nullExploreStats, { type: 'wait' }, CONTENT_PACK)).toBe(nullExploreStats);
+    expect(step(nullExploreStats, { type: 'move', dir: 'right' }, CONTENT_PACK)).toBe(
+      nullExploreStats,
+    );
+  });
+});

@@ -6572,10 +6572,87 @@ function sanitizeFloorHostility(value: unknown): number {
   return safeFiniteInt(typeof value === 'number' ? value : undefined, 0, MAX_SAFE_STAT);
 }
 
+const INVALID_OWN_STAT_PROP = Symbol('invalid_own_stat_prop');
+
+function readOwnEnumerableDataProp(obj: object, key: string): unknown {
+  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  if (desc !== undefined && 'value' in desc && desc.enumerable === true) {
+    return desc.value;
+  }
+  return INVALID_OWN_STAT_PROP;
+}
+
+function isCanonicalArrayIndexKey(key: string, length: number): boolean {
+  if (key.length === 0 || (key.length > 1 && key.charCodeAt(0) === 48)) {
+    return false;
+  }
+  const num = Number(key);
+  return Number.isInteger(num) && num >= 0 && num < length && String(num) === key;
+}
+
 function sanitizeFloorNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(1, Math.floor(value))
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(value)))
     : 1;
+}
+
+function sanitizeSafeNonNegStatInt(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(raw)))
+    : 0;
+}
+
+function sanitizeSafePosStatInt(raw: unknown, fallback: number): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(raw)))
+    : fallback;
+}
+
+function sanitizeNewlyPactedSpeciesIds(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const len = raw.length;
+  const ownKeys = Object.keys(raw);
+  if (
+    Object.getPrototypeOf(raw) === Array.prototype &&
+    ownKeys.length === len &&
+    Object.getOwnPropertyNames(raw).length === len + 1
+  ) {
+    let clean = true;
+    for (let i = 0; i < len; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(raw, i);
+      if (
+        desc === undefined ||
+        !('value' in desc) ||
+        desc.enumerable !== true ||
+        typeof desc.value !== 'string'
+      ) {
+        clean = false;
+        break;
+      }
+    }
+    if (clean) {
+      return raw;
+    }
+  }
+  const cleaned: string[] = [];
+  for (let k = 0; k < ownKeys.length; k += 1) {
+    const key = ownKeys[k]!;
+    if (!isCanonicalArrayIndexKey(key, len)) {
+      continue;
+    }
+    const desc = Object.getOwnPropertyDescriptor(raw, key);
+    if (
+      desc !== undefined &&
+      'value' in desc &&
+      desc.enumerable === true &&
+      typeof desc.value === 'string'
+    ) {
+      cleaned.push(desc.value);
+    }
+  }
+  return cleaned;
 }
 
 function sanitizeBattleStatsObject(stats: unknown, safeFloor: number): RunStats {
@@ -6599,67 +6676,59 @@ function sanitizeBattleStatsObject(stats: unknown, safeFloor: number): RunStats 
       deathCause: null,
     };
   }
-  const s = stats as RunStats;
-  const stepsTaken = Number.isFinite(s.stepsTaken) ? Math.max(0, Math.floor(s.stepsTaken)) : 0;
-  const battlesWon = Number.isFinite(s.battlesWon) ? Math.max(0, Math.floor(s.battlesWon)) : 0;
-  const pactsAttempted = Number.isFinite(s.pactsAttempted)
-    ? Math.max(0, Math.floor(s.pactsAttempted))
-    : 0;
-  const pactsSucceeded = Number.isFinite(s.pactsSucceeded)
-    ? Math.max(0, Math.floor(s.pactsSucceeded))
-    : 0;
-  let newlyPactedSpeciesIds: readonly string[] = [];
-  if (Array.isArray(s.newlyPactedSpeciesIds)) {
-    let allStrings = true;
-    for (let i = 0; i < s.newlyPactedSpeciesIds.length; i += 1) {
-      if (typeof s.newlyPactedSpeciesIds[i] !== 'string') {
-        allStrings = false;
-        break;
-      }
-    }
-    newlyPactedSpeciesIds = allStrings
-      ? s.newlyPactedSpeciesIds
-      : s.newlyPactedSpeciesIds.filter((id): id is string => typeof id === 'string');
-  }
-  const encountersAvoided = Number.isFinite(s.encountersAvoided)
-    ? Math.max(0, Math.floor(s.encountersAvoided))
-    : 0;
-  const creaturesLost = Number.isFinite(s.creaturesLost)
-    ? Math.max(0, Math.floor(s.creaturesLost))
-    : 0;
-  const damageDealt = Number.isFinite(s.damageDealt) ? Math.max(0, Math.floor(s.damageDealt)) : 0;
-  const damageTaken = Number.isFinite(s.damageTaken) ? Math.max(0, Math.floor(s.damageTaken)) : 0;
-  const maxFloorReached = Number.isFinite(s.maxFloorReached)
-    ? Math.max(1, Math.floor(s.maxFloorReached))
-    : safeFloor;
+  const s = stats as object;
+  const rawStepsTaken = readOwnEnumerableDataProp(s, 'stepsTaken');
+  const rawBattlesWon = readOwnEnumerableDataProp(s, 'battlesWon');
+  const rawPactsAttempted = readOwnEnumerableDataProp(s, 'pactsAttempted');
+  const rawPactsSucceeded = readOwnEnumerableDataProp(s, 'pactsSucceeded');
+  const rawNewlyPacted = readOwnEnumerableDataProp(s, 'newlyPactedSpeciesIds');
+  const rawEncountersAvoided = readOwnEnumerableDataProp(s, 'encountersAvoided');
+  const rawCreaturesLost = readOwnEnumerableDataProp(s, 'creaturesLost');
+  const rawDamageDealt = readOwnEnumerableDataProp(s, 'damageDealt');
+  const rawDamageTaken = readOwnEnumerableDataProp(s, 'damageTaken');
+  const rawMaxFloorReached = readOwnEnumerableDataProp(s, 'maxFloorReached');
+  const rawDeathFloor = readOwnEnumerableDataProp(s, 'deathFloor');
+  const rawDeathCause = readOwnEnumerableDataProp(s, 'deathCause');
+
+  const stepsTaken = sanitizeSafeNonNegStatInt(rawStepsTaken);
+  const battlesWon = sanitizeSafeNonNegStatInt(rawBattlesWon);
+  const pactsAttempted = sanitizeSafeNonNegStatInt(rawPactsAttempted);
+  const pactsSucceeded = sanitizeSafeNonNegStatInt(rawPactsSucceeded);
+  const newlyPactedSpeciesIds = sanitizeNewlyPactedSpeciesIds(rawNewlyPacted);
+  const encountersAvoided = sanitizeSafeNonNegStatInt(rawEncountersAvoided);
+  const creaturesLost = sanitizeSafeNonNegStatInt(rawCreaturesLost);
+  const damageDealt = sanitizeSafeNonNegStatInt(rawDamageDealt);
+  const damageTaken = sanitizeSafeNonNegStatInt(rawDamageTaken);
+  const maxFloorReached = sanitizeSafePosStatInt(rawMaxFloorReached, safeFloor);
   const deathFloor =
-    s.deathFloor === null
+    rawDeathFloor === null
       ? null
-      : Number.isFinite(s.deathFloor)
-        ? Math.max(1, Math.floor(s.deathFloor))
+      : typeof rawDeathFloor === 'number' && Number.isFinite(rawDeathFloor)
+        ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(rawDeathFloor)))
         : null;
   const deathCause =
-    s.deathCause === null || typeof s.deathCause === 'string'
-      ? s.deathCause
+    rawDeathCause === null || typeof rawDeathCause === 'string'
+      ? rawDeathCause
       : null;
   if (
-    Object.is(stepsTaken, s.stepsTaken) &&
-    Object.is(battlesWon, s.battlesWon) &&
-    Object.is(pactsAttempted, s.pactsAttempted) &&
-    Object.is(pactsSucceeded, s.pactsSucceeded) &&
-    newlyPactedSpeciesIds === s.newlyPactedSpeciesIds &&
-    Object.is(encountersAvoided, s.encountersAvoided) &&
-    Object.is(creaturesLost, s.creaturesLost) &&
-    Object.is(damageDealt, s.damageDealt) &&
-    Object.is(damageTaken, s.damageTaken) &&
-    Object.is(maxFloorReached, s.maxFloorReached) &&
-    Object.is(deathFloor, s.deathFloor) &&
-    Object.is(deathCause, s.deathCause)
+    Object.keys(s).length === 12 &&
+    Object.getOwnPropertyNames(s).length === 12 &&
+    Object.is(stepsTaken, rawStepsTaken) &&
+    Object.is(battlesWon, rawBattlesWon) &&
+    Object.is(pactsAttempted, rawPactsAttempted) &&
+    Object.is(pactsSucceeded, rawPactsSucceeded) &&
+    newlyPactedSpeciesIds === rawNewlyPacted &&
+    Object.is(encountersAvoided, rawEncountersAvoided) &&
+    Object.is(creaturesLost, rawCreaturesLost) &&
+    Object.is(damageDealt, rawDamageDealt) &&
+    Object.is(damageTaken, rawDamageTaken) &&
+    Object.is(maxFloorReached, rawMaxFloorReached) &&
+    Object.is(deathFloor, rawDeathFloor) &&
+    Object.is(deathCause, rawDeathCause)
   ) {
-    return s;
+    return s as RunStats;
   }
   return {
-    ...s,
     stepsTaken,
     battlesWon,
     pactsAttempted,
@@ -7770,7 +7839,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         battle: null,
         stats: {
           ...safeStats,
-          encountersAvoided: safeEncountersAvoided + 1,
+          encountersAvoided: Math.min(Number.MAX_SAFE_INTEGER, safeEncountersAvoided + 1),
         },
         lastEvents: fleeEvents,
       };
