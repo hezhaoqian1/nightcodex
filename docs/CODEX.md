@@ -1136,19 +1136,19 @@ finalChance = clamp(rawChance, 5%, 95%)
 
 | ID | 名称 | 层段 | 定位 | 权重 | 前排敌兽（缩放 / 额外盾） | 后排敌兽（缩放 / 额外盾） | 撤退 / 遗物选数（sim.ts 口径；实机普通房不掉落） |
 |---|---|---|---|---:|---|---|---|
-| `enc_f2_key_rill` | 铜钥暗涧 | F2 | 普通 | 8 | `seal_key` (`0.51` / +4) | `corrode_rill` (`0.47` / +0) | 可撤退 / 1 |
-| `enc_f2_mound_xiao` | 烽墩竹箫 | F2 | 普通 | 8 | `ember_mound` (`0.51` / +4) | `echo_xiao` (`0.47` / +0) | 可撤退 / 1 |
-| `enc_f2_niter_xiao` | 赤硝幽箫 | F2 | 普通 | 8 | `corrode_niter` (`0.51` / +4) | `echo_xiao` (`0.47` / +0) | 可撤退 / 1 |
-| `enc_f2_anvil_niter` | 寒砧赤硝 | F2 | 普通 | 8 | `corrode_niter` (`0.51` / +4) | `echo_anvil` (`0.47` / +0) | 可撤退 / 1 |
-| `enc_f23_hook_rill` | 炽钩寒涧 | F2–F3 | 普通 | 8 | `corrode_rill` (`0.51` / +4) | `ember_hook` (`0.47` / +0) | 可撤退 / 1 |
-| `enc_f3_key_mound` | 锈钥夯墩 | F3 | 普通 | 9 | `seal_key` (`0.52` / +4) | `ember_mound` (`0.49` / +0) | 可撤退 / 1 |
-| `enc_f34_anvil_rill` | 石砧暗涧 | F3–F4 | 普通 | 8 | `echo_anvil` (`0.52` / +2) | `corrode_rill` (`0.49` / +0) | 可撤退 / 1 |
-| `enc_f3_xiao_inkstone` | 寒箫石砚 | F3 | 普通 | 8 | `seal_inkstone` (`0.52` / +4) | `echo_xiao` (`0.49` / +0) | 可撤退 / 1 |
+| `enc_f2_key_rill` | 铜钥暗涧 | F2 | 普通 | 8 | `seal_key` (`0.51` / +12) | `corrode_rill` (`0.47` / +4) | 可撤退 / 1 |
+| `enc_f2_mound_xiao` | 烽墩竹箫 | F2 | 普通 | 8 | `ember_mound` (`0.51` / +10) | `echo_xiao` (`0.47` / +3) | 可撤退 / 1 |
+| `enc_f2_niter_xiao` | 赤硝幽箫 | F2 | 普通 | 8 | `corrode_niter` (`0.51` / +12) | `echo_xiao` (`0.47` / +4) | 可撤退 / 1 |
+| `enc_f2_anvil_niter` | 寒砧赤硝 | F2 | 普通 | 8 | `corrode_niter` (`0.51` / +7) | `echo_anvil` (`0.47` / +0) | 可撤退 / 1 |
+| `enc_f23_hook_rill` | 炽钩寒涧 | F2–F3 | 普通 | 8 | `corrode_rill` (`0.51` / +12) | `ember_hook` (`0.47` / +4) | 可撤退 / 1 |
+| `enc_f3_key_mound` | 锈钥夯墩 | F3 | 普通 | 9 | `seal_key` (`0.52` / +18) | `ember_mound` (`0.49` / +6) | 可撤退 / 1 |
+| `enc_f34_anvil_rill` | 石砧暗涧 | F3–F4 | 普通 | 8 | `echo_anvil` (`0.52` / +12) | `corrode_rill` (`0.49` / +4) | 可撤退 / 1 |
+| `enc_f3_xiao_inkstone` | 寒箫石砚 | F3 | 普通 | 8 | `seal_inkstone` (`0.52` / +18) | `echo_xiao` (`0.49` / +6) | 可撤退 / 1 |
 | `enc_f4_hook_inkstone` | 铁钩墨砚 | F4 | 普通 | 8 | `seal_inkstone` (`0.54` / +4) | `ember_hook` (`0.49` / +0) | 可撤退 / 0 |
-| `enc_f3_fungus_mound` | 朽菌烽墩 | F3 | 普通 | 8 | `corrode_fungus` (`0.52` / +4) | `ember_mound` (`0.49` / +0) | 可撤退 / 1 |
-| `enc_f3_elite_fungus_cresset` | 幽菌火燎 | F3 | 精锐 | 14 | `corrode_fungus` (`0.58` / +18) | `echo_cresset` (`0.50` / +0) | 可撤退 / 2 |
+| `enc_f3_fungus_mound` | 朽菌烽墩 | F3 | 普通 | 8 | `corrode_fungus` (`0.52` / +10) | `ember_mound` (`0.49` / +4) | 可撤退 / 1 |
+| `enc_f3_elite_fungus_cresset` | 幽菌火燎 | F3 | 精锐 | 14 | `corrode_fungus` (`0.58` / +24) | `echo_cresset` (`0.50` / +8) | 可撤退 / 2 |
 | `enc_f4_billow_inkstone` | 沧澜墨砚 | F4 | 普通 | 8 | `seal_inkstone` (`0.54` / +0) | `ember_billow` (`0.49` / +0) | 可撤退 / 0 |
-| `enc_f34_key_cresset` | 铜钥炽燎 | F3–F4 | 普通 | 8 | `seal_key` (`0.52` / +4) | `echo_cresset` (`0.49` / +0) | 可撤退 / 1 |
+| `enc_f34_key_cresset` | 铜钥炽燎 | F3–F4 | 普通 | 8 | `seal_key` (`0.52` / +11) | `echo_cresset` (`0.49` / +4) | 可撤退 / 1 |
 | `enc_f34_billow_fungus` | 沧澜幽菌 | F3–F4 | 普通 | 8 | `ember_billow` (`0.52` / +0) | `corrode_fungus` (`0.46` / +0) | 可撤退 / 1 |
 | `enc_f34_hook_gate` | 炽钩古阙 | F3–F4 | 普通 | 8 | `seal_gate` (`0.52` / +0) | `ember_hook` (`0.48` / +0) | 可撤退 / 1 |
 | `enc_f4_elite_gate_anvil` | 古阙冷砧 | F4 | 精锐 | 18 | `seal_gate` (`0.58` / +2) | `echo_anvil` (`0.50` / +0) | 可撤退 / 2 |

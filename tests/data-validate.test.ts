@@ -7419,8 +7419,8 @@ describe('CodexDataset static validation', () => {
       }, 0);
     for (const enc of batch8c) {
       if (enc.kind !== 'normal') continue;
-      expect(enc.enemies[0]?.extraShield ?? 0, `${enc.id} front extraShield <= 4`).toBeLessThanOrEqual(4);
-      expect(enc.enemies[1]?.extraShield ?? 0, `${enc.id} back extraShield === 0`).toBe(0);
+      expect(enc.enemies[0]?.extraShield ?? 0, `${enc.id} front extraShield <= 18`).toBeLessThanOrEqual(18);
+      expect(enc.enemies[1]?.extraShield ?? 0, `${enc.id} back extraShield <= 6`).toBeLessThanOrEqual(6);
       const eh = liveEncounterEffHp(enc);
       for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
         const minEl = Math.min(
