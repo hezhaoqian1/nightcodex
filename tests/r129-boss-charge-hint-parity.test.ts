@@ -2053,8 +2053,8 @@ describe('R129 R2: Red-team b4723dfd 5-defect closure (live step() parity)', () 
   });
 
   it('R2-P2-2: malformed remainingTurns<=0 clamped 0->1 on cast-triggered phase transition only unleashes when bossEffSpd <= casterEffSpd', () => {
-    const pokeWeakSkill: SkillDef = {
-      id: 'r129_r2_p22_poke_weak',
+    const tapWeakSkill: SkillDef = {
+      id: 'r129_r2_p22_tap_weak',
       name: '轻击抑威',
       description: '轻击目标并施加两层虚弱。',
       clan: 'seal',
@@ -2069,10 +2069,10 @@ describe('R129 R2: Red-team b4723dfd 5-defect closure (live step() parity)', () 
         { kind: 'apply_status', target: 'target', statusId: 'weakness', stacks: 2 },
       ],
     };
-    const content = withExtraSkills([pokeWeakSkill]);
+    const content = withExtraSkills([tapWeakSkill]);
 
     // f5_abyss_fume P2 at hp=46/100 (P3 threshold=45) with malformed remainingTurns=0.
-    // Casting pokeWeakSkill drops boss 46->45 -> transitions P2->P3 clamping remainingTurns 0->1!
+    // Casting tapWeakSkill drops boss 46->45 -> transitions P2->P3 clamping remainingTurns 0->1!
     const makeClampState = (bossSpd: number, casterSpd: number): RunState => {
       const caster = makeCreature('seal_stele', 'r129_r2_p22_caster', 'front', {
         element: 'earth',
@@ -2082,7 +2082,7 @@ describe('R129 R2: Red-team b4723dfd 5-defect closure (live step() parity)', () 
         maxHp: 200,
         shield: 0,
         spd: casterSpd,
-        skillIds: [pokeWeakSkill.id],
+        skillIds: [tapWeakSkill.id],
       });
       const boss = makeCreature('corrode_fume', 'r129_r2_p22_boss', 'front', {
         element: 'water',
