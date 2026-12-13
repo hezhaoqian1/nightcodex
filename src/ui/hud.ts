@@ -476,6 +476,82 @@ function getSafeStatusTone(tone: unknown): StatusTone {
     : 'debuff';
 }
 
+interface LivingFoeEntry {
+  readonly key: string;
+  readonly unit: UnitView;
+}
+
+function resolveSafeTargetName(unit: UnitView): string {
+  return typeof unit.name === 'string' && unit.name.trim().length > 0
+    ? unit.name.trim()
+    : '未知目标';
+}
+
+function collectLivingFoeEntries(battle: BattleView | null): readonly LivingFoeEntry[] {
+  if (!battle || !Array.isArray(battle.foes) || battle.foes.length === 0) {
+    return [];
+  }
+  const seenKeys = new Set<string>();
+  const out: LivingFoeEntry[] = [];
+  for (let i = 0; i < battle.foes.length; i += 1) {
+    const foe = battle.foes[i];
+    if (
+      foe == null ||
+      typeof foe !== 'object' ||
+      typeof foe.hp !== 'number' ||
+      !Number.isFinite(foe.hp) ||
+      Math.round(foe.hp) <= 0
+    ) {
+      continue;
+    }
+    const rawId = typeof foe.instanceId === 'string' ? foe.instanceId.trim() : '';
+    const key = rawId.length > 0 && !seenKeys.has(rawId) ? rawId : `__idx_${i}`;
+    seenKeys.add(key);
+    out.push({ key, unit: foe });
+  }
+  return out;
+}
+
+function hasCastableBackSnipeForTargetPopover(
+  battle: BattleView,
+  livingEntries: readonly LivingFoeEntry[],
+  lockedFoe: UnitView,
+): boolean {
+  if (lockedFoe.row !== 'front' || livingEntries.length < 2) {
+    return false;
+  }
+  let hasOtherBackFoe = false;
+  for (let i = 0; i < livingEntries.length; i += 1) {
+    const u = livingEntries[i]!.unit;
+    if (u !== lockedFoe && u.row === 'back') {
+      hasOtherBackFoe = true;
+      break;
+    }
+  }
+  if (!hasOtherBackFoe || !Array.isArray(battle.activeSkills)) {
+    return false;
+  }
+  const slotLimit = Math.min(3, battle.activeSkills.length);
+  for (let i = 0; i < slotLimit; i += 1) {
+    const sk = battle.activeSkills[i];
+    if (sk == null || typeof sk !== 'object' || sk.rowTarget !== 'back' || sk.castable === false) {
+      continue;
+    }
+    if (
+      typeof sk.cooldownRemaining === 'number' &&
+      Number.isFinite(sk.cooldownRemaining) &&
+      Math.floor(sk.cooldownRemaining) > 0
+    ) {
+      continue;
+    }
+    if (typeof sk.blockedReason === 'string' && sk.blockedReason.trim().length > 0) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function resolveCurrentTargetFoe(battle: BattleView | null): UnitView | null {
   if (!battle || !Array.isArray(battle.foes) || battle.foes.length === 0) {
     return null;
@@ -5090,7 +5166,7 @@ export function mountHud(
   const targetInspectBtn = createEl(
     'button',
     'nc-btn nc-target-inspect-btn nc-num',
-    '✦ 敌情',
+    '[T] 敌情',
   );
   targetInspectBtn.type = 'button';
   targetInspectBtn.hidden = true;
@@ -5098,9 +5174,9 @@ export function mountHud(
   targetInspectBtn.setAttribute('aria-controls', 'nc-target-popover');
   targetInspectBtn.setAttribute(
     'aria-label',
-    '查看当前锁定目标详情（悬停预览，点击固定，按 [Esc] 关闭）',
+    '按 [T] 或点击查看敌情详情（悬停预览，点击或按 [T] 固定，按 [Esc] 关闭）',
   );
-  targetInspectBtn.title = '查看当前锁定目标详情（悬停预览，点击固定，按 [Esc] 关闭）';
+  targetInspectBtn.title = '按 [T] 或点击查看当前锁定敌兽详情（悬停预览，点击或按 [T] 固定，按 [Esc] 关闭）';
 
   const skillInspectBtn = createEl(
     'button',
@@ -5292,6 +5368,15 @@ export function mountHud(
   targetPopover.tabIndex = 0;
   targetPopover.hidden = true;
 
+  const targetPopSwitcher = createEl('div', 'nc-target-pop-switcher');
+  targetPopSwitcher.hidden = true;
+  const targetPopTabs = createEl('div', 'nc-target-pop-tabs');
+  targetPopTabs.setAttribute('role', 'tablist');
+  targetPopTabs.setAttribute('aria-label', '切换检视敌兽');
+  const targetPopSwitchHint = createEl('div', 'nc-target-pop-switch-hint nc-num', '');
+  targetPopSwitcher.appendChild(targetPopTabs);
+  targetPopSwitcher.appendChild(targetPopSwitchHint);
+
   const targetPopHead = createEl('div', 'nc-target-pop-head');
   const targetPopTitle = createEl('strong', 'nc-target-pop-title', '');
   const targetPopBadges = createEl('div', 'nc-target-pop-badges');
@@ -5311,6 +5396,7 @@ export function mountHud(
   const targetPopBoss = createEl('div', 'nc-target-pop-boss nc-num');
   targetPopBoss.hidden = true;
 
+  targetPopover.appendChild(targetPopSwitcher);
   targetPopover.appendChild(targetPopHead);
   targetPopover.appendChild(targetPopStats);
   targetPopover.appendChild(targetPopIntent);
@@ -5376,6 +5462,9 @@ export function mountHud(
   let lastTargetInspectBtnActive = false;
   let lastTargetPopoverKey = '';
   let lastTargetMemoBattleRef: BattleView | null = null;
+  let lastTargetMemoOverrideKey: string | null = null;
+  let inspectedTargetOverrideKey: string | null = null;
+  let lastTrackedLockedTargetSig = '';
   let lastPartyAffixMemoSlot: number | null = null;
   let lastPartyAffixMemoUnitRef: UnitView | null = null;
   let lastPartyAffixMemoBattlePhase = false;
@@ -5496,8 +5585,20 @@ export function mountHud(
     return targetInspectorPinned || targetInspectorHovered || targetInspectorFocused;
   }
 
+  function canToggleTargetInspector(): boolean {
+    return (
+      !destroyed &&
+      lastIsBattlePhase &&
+      !bindingBar.hidden &&
+      !targetInspectBtn.hidden &&
+      bindingBar.style.pointerEvents !== 'none' &&
+      currentBattleHudAlpha >= 1 &&
+      resolveCurrentTargetFoe(currentInspectedBattle) !== null
+    );
+  }
+
   function syncTargetInspectButtonState(): void {
-    const hasTarget = resolveCurrentTargetFoe(currentInspectedBattle) !== null;
+    const hasTarget = lastIsBattlePhase && resolveCurrentTargetFoe(currentInspectedBattle) !== null;
     const nextVisible = !bindingBar.hidden && hasTarget;
     if (nextVisible !== lastTargetInspectBtnVisible) {
       lastTargetInspectBtnVisible = nextVisible;
@@ -5523,7 +5624,14 @@ export function mountHud(
     targetInspectorPinned = false;
     targetInspectorHovered = false;
     targetInspectorFocused = false;
+    inspectedTargetOverrideKey = null;
     lastTargetMemoBattleRef = null;
+    lastTargetMemoOverrideKey = null;
+    if (!targetPopSwitcher.hidden || targetPopTabs.children.length > 0) {
+      targetPopSwitcher.hidden = true;
+      targetPopTabs.replaceChildren();
+      targetPopSwitchHint.textContent = '';
+    }
     if (!targetPopover.hidden || lastTargetPopoverKey !== '') {
       lastTargetPopoverKey = '';
       targetPopover.hidden = true;
@@ -5539,6 +5647,10 @@ export function mountHud(
     atk: number | null,
     def: number | null,
     spd: number | null,
+    livingEntries: readonly LivingFoeEntry[],
+    lockedEntry: LivingFoeEntry,
+    inspectedKey: string,
+    hasBackSnipe: boolean,
   ): string {
     const safeHp = safeInt(unit.hp, 0);
     const safeMaxHp = safeInt(unit.maxHp, 1);
@@ -5583,55 +5695,199 @@ export function mountHud(
             : ''
         }`
       : '';
-    const safeName =
-      typeof unit.name === 'string' && unit.name.trim().length > 0 ? unit.name.trim() : '未知目标';
+    const safeName = resolveSafeTargetName(unit);
+    let switcherSig = '';
+    if (livingEntries.length >= 2) {
+      for (let i = 0; i < livingEntries.length; i += 1) {
+        const entry = livingEntries[i]!;
+        switcherSig += `\u001e${entry.key}\u001d${resolveSafeTargetName(entry.unit)}\u001d${entry.unit.row}\u001d${entry.unit.isBoss ? 1 : 0}`;
+      }
+      switcherSig += `\u001dL:${lockedEntry.key}\u001dI:${inspectedKey}\u001dE:${battle.hasExplicitTarget === true ? 1 : 0}\u001dS:${hasBackSnipe ? 1 : 0}\u001dB:${battle.isBoss === true ? 1 : 0}`;
+    }
     return (
-      `${unit.instanceId}\u001f${safeName}\u001f${unit.element}\u001f${unit.clan}\u001f${unit.row}\u001f${unit.isBoss ? 1 : 0}` +
+      `${inspectedKey}\u001f${safeName}\u001f${unit.element}\u001f${unit.clan}\u001f${unit.row}\u001f${unit.isBoss ? 1 : 0}` +
       `\u001f${safeHp}/${safeMaxHp}+${safeShield}|w${safeWeak}|a${atk ?? ''}|d${def ?? ''}|s${spd ?? ''}` +
-      `\u001f${intentSig}\u001f${statusSig}\u001f${telSig}\u001f${affixSig}\u001f${bossSig}`
+      `\u001f${intentSig}\u001f${statusSig}\u001f${telSig}\u001f${affixSig}\u001f${bossSig}\u001f${switcherSig}`
     );
   }
 
   function syncTargetPopover(): void {
     if (
+      !lastIsBattlePhase ||
       bindingBar.hidden ||
       bindingBar.style.pointerEvents === 'none' ||
+      currentBattleHudAlpha < 1 ||
       !isTargetInspectorOpen()
     ) {
       closeTargetPopover();
       return;
     }
     const battle = currentInspectedBattle;
-    const unit = resolveCurrentTargetFoe(battle);
-    if (!battle || !unit) {
+    const lockedFoe = resolveCurrentTargetFoe(battle);
+    if (!battle || !lockedFoe) {
       closeTargetPopover();
       return;
     }
     if (
       !targetPopover.hidden &&
       lastTargetPopoverKey !== '' &&
-      lastTargetMemoBattleRef === battle
+      lastTargetMemoBattleRef === battle &&
+      lastTargetMemoOverrideKey === inspectedTargetOverrideKey
     ) {
       syncTargetInspectButtonState();
       return;
     }
 
+    const livingEntries = collectLivingFoeEntries(battle);
+    const lockedEntry =
+      livingEntries.find((entry) => entry.unit === lockedFoe) ?? livingEntries[0] ?? null;
+    if (!lockedEntry) {
+      closeTargetPopover();
+      return;
+    }
+
+    let inspectedEntry = lockedEntry;
+    if (inspectedTargetOverrideKey !== null) {
+      if (livingEntries.length < 2 || inspectedTargetOverrideKey === lockedEntry.key) {
+        inspectedTargetOverrideKey = null;
+      } else {
+        const overrideMatch = livingEntries.find(
+          (entry) => entry.key === inspectedTargetOverrideKey,
+        );
+        if (overrideMatch !== undefined) {
+          inspectedEntry = overrideMatch;
+        } else {
+          inspectedTargetOverrideKey = null;
+        }
+      }
+    }
+
+    const unit = inspectedEntry.unit;
+    const isInspectingLocked = inspectedEntry.key === lockedEntry.key;
+    const hasBackSnipe = hasCastableBackSnipeForTargetPopover(
+      battle,
+      livingEntries,
+      lockedEntry.unit,
+    );
+    const explicitLock = battle.hasExplicitTarget === true;
+
     const intent = resolveTargetIntent(unit, battle);
     const atk = readOptionalUnitCombatStat(unit, 'atk');
     const def = readOptionalUnitCombatStat(unit, 'def');
     const spd = resolveTargetSpd(unit, battle);
-    const nextKey = buildTargetPopoverKey(unit, battle, intent, atk, def, spd);
+    const nextKey = buildTargetPopoverKey(
+      unit,
+      battle,
+      intent,
+      atk,
+      def,
+      spd,
+      livingEntries,
+      lockedEntry,
+      inspectedEntry.key,
+      hasBackSnipe,
+    );
 
     if (lastTargetPopoverKey !== nextKey) {
       lastTargetPopoverKey = nextKey;
 
-      // 1. Header: Name + Element / Clan / Row / Boss badges
-      const safeTargetName =
-        typeof unit.name === 'string' && unit.name.trim().length > 0
-          ? unit.name.trim()
-          : '未知目标';
+      // 0. Multi-foe target switcher tabs & front-lock/inspected-vs-locked clarity cue
+      if (livingEntries.length >= 2) {
+        targetPopSwitcher.hidden = false;
+        const tabButtons: HTMLButtonElement[] = [];
+        for (let i = 0; i < livingEntries.length; i += 1) {
+          const entry = livingEntries[i]!;
+          const foe = entry.unit;
+          const isInspectedTab = entry.key === inspectedEntry.key;
+          const isLockedTab = entry.key === lockedEntry.key;
+          const rowShort = foe.row === 'back' ? '后' : '前';
+          const rowFull = foe.row === 'back' ? '后排' : '前排';
+          const tabName = resolveSafeTargetName(foe);
+          const tabClasses = [
+            'nc-target-pop-tab',
+            'nc-num',
+            isInspectedTab ? 'nc-target-pop-tab--active' : '',
+            isLockedTab ? 'nc-target-pop-tab--locked' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const tabBtn = createEl(
+            'button',
+            tabClasses,
+            isLockedTab ? `◎ ${rowShort}·${tabName}` : `${rowShort}·${tabName}`,
+          );
+          tabBtn.type = 'button';
+          tabBtn.dataset.targetKey = entry.key;
+          tabBtn.setAttribute('role', 'tab');
+          tabBtn.setAttribute('aria-selected', isInspectedTab ? 'true' : 'false');
+          tabBtn.title = isLockedTab
+            ? isInspectedTab
+              ? `当前检视且为战斗锁定目标：${tabName}（${rowFull}）`
+              : `当前战斗锁定目标：${tabName}（${rowFull}），点击切回检视`
+            : isInspectedTab
+              ? `当前仅检视此敌：${tabName}（${rowFull}），按 [Tab] 或点击敌兽可切换锁定`
+              : `点击切看 ${tabName}（${rowFull}）详情`;
+          tabButtons.push(tabBtn);
+        }
+        targetPopTabs.replaceChildren(...tabButtons);
+
+        const lockedName = resolveSafeTargetName(lockedEntry.unit);
+        const lockedRowFull = lockedEntry.unit.row === 'back' ? '后排' : '前排';
+        const nextRowLabel = battle.isBoss === true ? '护卫' : '后排';
+        if (!isInspectingLocked) {
+          targetPopSwitchHint.className =
+            'nc-target-pop-switch-hint nc-target-pop-switch-hint--preview nc-num';
+          targetPopSwitchHint.textContent = `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），按 [Tab] 切目标`;
+        } else if (hasBackSnipe && !explicitLock) {
+          targetPopSwitchHint.className =
+            'nc-target-pop-switch-hint nc-target-pop-switch-hint--snipe nc-num';
+          targetPopSwitchHint.textContent =
+            '越排默认击后排 · 首按 [Tab] 锁前排，点击页签可直看后排';
+        } else if (hasBackSnipe && explicitLock) {
+          targetPopSwitchHint.className =
+            'nc-target-pop-switch-hint nc-target-pop-switch-hint--locked nc-num';
+          targetPopSwitchHint.textContent = `◎ 前排已锁 · 再按 [Tab] 切${nextRowLabel}，或点击页签切看`;
+        } else {
+          targetPopSwitchHint.className = 'nc-target-pop-switch-hint nc-num';
+          targetPopSwitchHint.textContent = '◎ 当前锁定目标 · 点击页签切看或按 [Tab] 切换';
+        }
+      } else if (!targetPopSwitcher.hidden || targetPopTabs.children.length > 0) {
+        targetPopSwitcher.hidden = true;
+        targetPopTabs.replaceChildren();
+        targetPopSwitchHint.textContent = '';
+      }
+
+      // 1. Header: Name + Role / Element / Clan / Row / Boss badges
+      const safeTargetName = resolveSafeTargetName(unit);
       targetPopTitle.textContent = safeTargetName;
       const headBadges: HTMLSpanElement[] = [];
+      if (livingEntries.length >= 2) {
+        if (!isInspectingLocked) {
+          headBadges.push(
+            createEl(
+              'span',
+              'nc-skill-pop-badge nc-target-pop-role-badge nc-target-pop-role-badge--inspect',
+              '仅检视',
+            ),
+          );
+        } else if (hasBackSnipe && !explicitLock) {
+          headBadges.push(
+            createEl(
+              'span',
+              'nc-skill-pop-badge nc-target-pop-role-badge nc-target-pop-role-badge--default',
+              '默认前排',
+            ),
+          );
+        } else {
+          headBadges.push(
+            createEl(
+              'span',
+              'nc-skill-pop-badge nc-target-pop-role-badge nc-target-pop-role-badge--locked',
+              '◎ 已锁目标',
+            ),
+          );
+        }
+      }
       if (unit.isBoss) {
         headBadges.push(
           createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost', '✦ 镇守'),
@@ -5992,6 +6248,7 @@ export function mountHud(
       setElementClass(root, 'nc-hud--target-open', true);
     }
     lastTargetMemoBattleRef = battle;
+    lastTargetMemoOverrideKey = inspectedTargetOverrideKey;
     syncTargetInspectButtonState();
   }
 
@@ -6865,7 +7122,7 @@ export function mountHud(
       if (destroyed) {
         return;
       }
-      slot.button.blur();
+      blurSafe(slot.button);
       if (pinnedPartySlot !== null) {
         closePartyAffixPopover();
       }
@@ -9030,6 +9287,7 @@ export function mountHud(
         battleActionHint.title = '';
       }
       currentInspectedBattle = null;
+      lastTrackedLockedTargetSig = '';
       closeSkillPopover();
       closeTargetPopover();
       resetBattleLogCache();
@@ -9912,7 +10170,20 @@ export function mountHud(
     }
     syncSkillPopover();
     currentInspectedBattle = battle;
-    if (resolveCurrentTargetFoe(battle) === null) {
+    const lockedTargetFoe = resolveCurrentTargetFoe(battle);
+    const lockedTargetIdx =
+      lockedTargetFoe !== null && Array.isArray(battle.foes)
+        ? battle.foes.indexOf(lockedTargetFoe)
+        : -1;
+    const nextLockedTargetSig =
+      lockedTargetFoe !== null
+        ? `${lockedTargetIdx}\u001f${typeof lockedTargetFoe.instanceId === 'string' ? lockedTargetFoe.instanceId : ''}\u001f${resolveSafeTargetName(lockedTargetFoe)}\u001f${lockedTargetFoe.row}\u001f${battle.hasExplicitTarget === true ? 1 : 0}`
+        : '';
+    if (nextLockedTargetSig !== lastTrackedLockedTargetSig) {
+      lastTrackedLockedTargetSig = nextLockedTargetSig;
+      inspectedTargetOverrideKey = null;
+    }
+    if (!lastIsBattlePhase || lockedTargetFoe === null) {
       closeTargetPopover();
     } else if (isTargetInspectorOpen()) {
       syncTargetPopover();
@@ -10295,17 +10566,22 @@ export function mountHud(
     event.stopPropagation?.();
     clearPartyAffixHoverCloseTimer();
     if (pinnedPartySlot === inspectedPartySlot) {
+      blurSafe(partyAffixPinBtn);
       pinnedPartySlot = null;
-    } else if (
+      syncPartyAffixPinVisual();
+      return;
+    }
+    if (
       lastInBattleOutro ||
       lastHasPartyBlockingModal ||
-      (lastIsLiveBattlePhase && currentBattleHudAlpha < 1)
+      (lastIsLiveBattlePhase && currentBattleHudAlpha < 1) ||
+      hasOtherVisibleDialog() ||
+      hasVisibleBlockingModal()
     ) {
       blurSafe(partyAffixPinBtn);
       return;
-    } else {
-      pinnedPartySlot = inspectedPartySlot;
     }
+    pinnedPartySlot = inspectedPartySlot;
     syncPartyAffixPinVisual();
     blurSafe(partyAffixPinBtn);
   };
@@ -10454,7 +10730,7 @@ export function mountHud(
     toggleBattleLogDrawer();
   };
 
-  const onTargetInspectClick = (): void => {
+  function toggleTargetInspectorPinned(): void {
     if (destroyed) {
       return;
     }
@@ -10462,13 +10738,8 @@ export function mountHud(
       setMixerOpen(false);
     }
     clearTargetInspectorHoverCloseTimer();
-    if (
-      bindingBar.hidden ||
-      bindingBar.style.pointerEvents === 'none' ||
-      targetInspectBtn.hidden
-    ) {
+    if (!canToggleTargetInspector()) {
       closeTargetPopover();
-      blurSafe(targetInspectBtn);
       return;
     }
     if (targetInspectorPinned) {
@@ -10479,7 +10750,128 @@ export function mountHud(
       targetInspectorPinned = true;
     }
     syncTargetPopover();
+    handlers?.onUiSound?.('focus');
+  }
+
+  const onTargetInspectClick = (): void => {
+    if (destroyed) {
+      return;
+    }
+    toggleTargetInspectorPinned();
     blurSafe(targetInspectBtn);
+  };
+
+  const onTargetPopTabsClick = (event: MouseEvent): void => {
+    if (destroyed || !canToggleTargetInspector()) {
+      return;
+    }
+    const rawTarget = event.target;
+    let tabBtn: HTMLElement | null = null;
+    if (rawTarget != null && typeof rawTarget === 'object') {
+      let cur: unknown = rawTarget;
+      for (let hops = 0; cur != null && typeof cur === 'object' && hops < 64; hops += 1) {
+        if (cur === targetPopTabs) {
+          break;
+        }
+        try {
+          if (hasElementClass(cur as HTMLElement, 'nc-target-pop-tab')) {
+            tabBtn = cur as HTMLElement;
+            break;
+          }
+          const rec = cur as { readonly parentElement?: unknown; readonly parentNode?: unknown };
+          cur = rec.parentElement ?? rec.parentNode ?? null;
+        } catch {
+          cur = null;
+        }
+      }
+      if (tabBtn === null) {
+        try {
+          const closestFn = (rawTarget as { readonly closest?: unknown }).closest;
+          if (typeof closestFn === 'function') {
+            const matched = (closestFn as (sel: string) => unknown).call(
+              rawTarget,
+              '.nc-target-pop-tab',
+            );
+            if (
+              matched != null &&
+              typeof matched === 'object' &&
+              hasElementClass(matched as HTMLElement, 'nc-target-pop-tab')
+            ) {
+              tabBtn = matched as HTMLElement;
+            }
+          }
+        } catch {
+          // Ignore hostile closest() stub.
+        }
+      }
+    }
+    if (tabBtn === null || !isTargetContainedIn(targetPopTabs, tabBtn)) {
+      return;
+    }
+    const nextKey =
+      typeof tabBtn.dataset?.targetKey === 'string' && tabBtn.dataset.targetKey.length > 0
+        ? tabBtn.dataset.targetKey
+        : (tabBtn.getAttribute?.('data-target-key') ?? '');
+    if (typeof nextKey !== 'string' || nextKey.length === 0) {
+      return;
+    }
+    const battle = currentInspectedBattle;
+    const lockedFoe = resolveCurrentTargetFoe(battle);
+    if (!battle || !lockedFoe) {
+      return;
+    }
+    const livingEntries = collectLivingFoeEntries(battle);
+    const lockedEntry =
+      livingEntries.find((entry) => entry.unit === lockedFoe) ?? livingEntries[0] ?? null;
+    if (!lockedEntry || !livingEntries.some((entry) => entry.key === nextKey)) {
+      return;
+    }
+    const wasPinned = targetInspectorPinned;
+    const prevOverrideKey = inspectedTargetOverrideKey;
+    const nextOverrideKey = nextKey === lockedEntry.key ? null : nextKey;
+    const isPointerClick = typeof event.detail === 'number' && event.detail > 0;
+    const activeEl = getActiveElementSafe();
+    const wasFocusInTabs = activeEl !== null && isTargetContainedIn(targetPopTabs, activeEl);
+    const shouldRestoreTabFocus = !isPointerClick && wasFocusInTabs;
+
+    clearTargetInspectorHoverCloseTimer();
+    targetInspectorPinned = true;
+    inspectedTargetOverrideKey = nextOverrideKey;
+    syncTargetPopover();
+
+    if (shouldRestoreTabFocus && !targetPopover.hidden) {
+      const tabChildren = targetPopTabs.children;
+      let nextActiveTab: HTMLElement | null = null;
+      if (tabChildren != null && typeof tabChildren.length === 'number') {
+        for (let i = 0; i < tabChildren.length; i += 1) {
+          const child = tabChildren[i] as HTMLElement | undefined;
+          if (
+            child != null &&
+            typeof child === 'object' &&
+            hasElementClass(child, 'nc-target-pop-tab--active')
+          ) {
+            nextActiveTab = child;
+            break;
+          }
+        }
+      }
+      if (nextActiveTab !== null) {
+        focusSafe(nextActiveTab);
+      }
+    } else {
+      blurSafe(tabBtn);
+      const postActiveEl = getActiveElementSafe();
+      if (
+        postActiveEl !== null &&
+        postActiveEl !== tabBtn &&
+        isTargetContainedIn(targetPopTabs, postActiveEl)
+      ) {
+        blurSafe(postActiveEl);
+      }
+    }
+    if (prevOverrideKey !== nextOverrideKey || !wasPinned) {
+      handlers?.onUiSound?.('focus');
+    }
   };
 
   const onTargetInspectPointerOver = (): void => {
@@ -10487,11 +10879,7 @@ export function mountHud(
       return;
     }
     clearTargetInspectorHoverCloseTimer();
-    if (
-      bindingBar.hidden ||
-      bindingBar.style.pointerEvents === 'none' ||
-      targetInspectBtn.hidden
-    ) {
+    if (!canToggleTargetInspector()) {
       return;
     }
     targetInspectorHovered = true;
@@ -10503,12 +10891,7 @@ export function mountHud(
       return;
     }
     clearTargetInspectorHoverCloseTimer();
-    if (
-      bindingBar.hidden ||
-      bindingBar.style.pointerEvents === 'none' ||
-      targetInspectBtn.hidden ||
-      targetPopover.hidden
-    ) {
+    if (!canToggleTargetInspector() || targetPopover.hidden) {
       return;
     }
     targetInspectorHovered = true;
@@ -10553,11 +10936,7 @@ export function mountHud(
       clearTargetInspectorHoverCloseTimer();
       targetInspectorHovered = false;
     }
-    if (
-      bindingBar.hidden ||
-      bindingBar.style.pointerEvents === 'none' ||
-      targetInspectBtn.hidden
-    ) {
+    if (!canToggleTargetInspector()) {
       return;
     }
     targetInspectorFocused = true;
@@ -10923,8 +11302,17 @@ export function mountHud(
       return;
     }
 
-    if (keyLower === 'h') {
-      if (hasVisibleBlockingModal() || isOtherDialogOpen() || !canToggleBattleLog()) {
+    const isTargetInspectKey =
+      event.code === 'KeyT' ||
+      ((typeof event.code !== 'string' || event.code.length === 0) && keyLower === 't');
+    if (isTargetInspectKey) {
+      if (mixerOpen || hasVisibleBlockingModal() || isOtherDialogOpen() || !canToggleTargetInspector()) {
+        return;
+      }
+      event.preventDefault();
+      toggleTargetInspectorPinned();
+    } else if (keyLower === 'h') {
+      if (mixerOpen || hasVisibleBlockingModal() || isOtherDialogOpen() || !canToggleBattleLog()) {
         return;
       }
       event.preventDefault();
@@ -11278,6 +11666,7 @@ export function mountHud(
   targetPopover.addEventListener('mouseout', onTargetInspectPointerOut);
   targetPopover.addEventListener('focusin', onTargetInspectFocusIn);
   targetPopover.addEventListener('focusout', onTargetInspectFocusOut);
+  targetPopTabs.addEventListener('click', onTargetPopTabsClick);
   skillInspectBtn.addEventListener('click', onSkillInspectClick);
   battleLogBtn.addEventListener('click', onBattleLogClick);
   pactBtn.addEventListener('click', onPactClick);
@@ -12164,6 +12553,7 @@ export function mountHud(
     runBestEffort(() => targetPopover.removeEventListener?.('mouseout', onTargetInspectPointerOut));
     runBestEffort(() => targetPopover.removeEventListener?.('focusin', onTargetInspectFocusIn));
     runBestEffort(() => targetPopover.removeEventListener?.('focusout', onTargetInspectFocusOut));
+    runBestEffort(() => targetPopTabs.removeEventListener?.('click', onTargetPopTabsClick));
     runBestEffort(() => skillInspectBtn.removeEventListener?.('click', onSkillInspectClick));
     runBestEffort(() => battleLogBtn.removeEventListener?.('click', onBattleLogClick));
     runBestEffort(() => pactBtn.removeEventListener?.('click', onPactClick));
@@ -12347,6 +12737,9 @@ export function mountHud(
     lastTargetInspectBtnVisible = false;
     lastTargetInspectBtnActive = false;
     lastTargetMemoBattleRef = null;
+    lastTargetMemoOverrideKey = null;
+    inspectedTargetOverrideKey = null;
+    lastTrackedLockedTargetSig = '';
     lastPartyAffixMemoSlot = null;
     lastPartyAffixMemoUnitRef = null;
     lastPartyAffixMemoBattlePhase = false;

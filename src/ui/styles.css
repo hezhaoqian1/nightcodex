@@ -1812,6 +1812,101 @@
   outline-offset: 2px;
 }
 
+.nc-target-pop-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-target-pop-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.nc-target-pop-tab {
+  appearance: none;
+  min-height: 22px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.nc-target-pop-tab:hover {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-tab:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 1px;
+}
+
+.nc-target-pop-tab--locked {
+  border-color: var(--nc-jade-mid);
+  color: var(--nc-jade-bright);
+}
+
+.nc-target-pop-tab--active,
+.nc-target-pop-tab--active:hover {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-target-pop-switch-hint {
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-switch-hint--snipe,
+.nc-target-pop-switch-hint--preview {
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-switch-hint--locked {
+  color: var(--nc-jade-bright);
+}
+
+.nc-target-pop-role-badge--locked {
+  border-color: var(--nc-jade-mid);
+  background: var(--nc-jade-dark);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-role-badge--inspect {
+  border-color: var(--nc-amber-primary);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-role-badge--default {
+  border-color: var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-secondary);
+}
+
 .nc-target-pop-head {
   display: flex;
   align-items: center;
