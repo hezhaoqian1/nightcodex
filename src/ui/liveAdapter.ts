@@ -232,7 +232,8 @@ function bpToDisplayPct(bp: number): number {
   if (!Number.isFinite(bp)) {
     return 0;
   }
-  return Math.round(bp / 100);
+  const rounded = Math.round(bp / 100);
+  return rounded === 0 ? 0 : rounded;
 }
 
 type NarrowRecord<T> = unknown extends T
@@ -244,8 +245,10 @@ function isRecord<T>(value: T): value is T & NarrowRecord<T> {
 }
 
 function safeNonNegInt(value: number, fallback = 0): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return typeof fallback === 'number' && Number.isFinite(fallback)
+      ? Math.max(0, Math.floor(fallback))
+      : 0;
   }
   return Math.max(0, Math.floor(value));
 }
@@ -1137,6 +1140,7 @@ export function computeEnemyBondProgress(
   species: SpeciesDef | undefined,
   battle: BondProgressBattleSlice,
   conditionOverride?: PactConditionDef | null,
+  knownWeakness?: number,
 ): EnemyBondProgress | null {
   if (!isRecord(enemy) || !Number.isFinite(enemy.hp) || enemy.hp <= 0) {
     return null;
@@ -1172,7 +1176,8 @@ export function computeEnemyBondProgress(
         condition.value !== undefined && Number.isFinite(condition.value)
           ? Math.max(1, Math.floor(condition.value))
           : 1;
-      const cur = Number.isFinite(enemy.weakness) ? Math.max(0, Math.floor(enemy.weakness)) : 0;
+      const rawWeakness = knownWeakness !== undefined ? knownWeakness : enemy.weakness;
+      const cur = clampIntView(rawWeakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
       const met = cur >= req;
       return {
         badge: { label: met ? `弱${cur}/${req}✓` : `弱${cur}/${req}`, met },
@@ -1767,6 +1772,9 @@ const EMBER_STACK_BP_VIEW = 600;
 const MAX_EMBER_DAMAGE_STACKS_VIEW = 5;
 const STRIP_SHIELD_MULT_BP_VIEW = 15000;
 const MAX_SAFE_STAT_VIEW = 1000000;
+const MAX_SAFE_HOSTILITY_VIEW = MAX_SAFE_STAT_VIEW;
+const MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW = MAX_SAFE_HOSTILITY_VIEW * 2;
+const MAX_WEAKNESS_STACKS_VIEW = 5;
 const MAX_SAFE_BP_VIEW = 100000;
 const MAX_SCALED_BP_VIEW = 90000000000;
 const MIN_RELIC_MULT_BP_VIEW = 2500;
@@ -1775,7 +1783,9 @@ const MAX_STATUS_BONUS_VIEW = 10;
 
 function clampIntView(value: number | undefined, min: number, max: number, fallback = min): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    const fb = fallback < min ? min : fallback > max ? max : fallback;
+    const safeFb =
+      typeof fallback === 'number' && Number.isFinite(fallback) ? Math.floor(fallback) : min;
+    const fb = safeFb < min ? min : safeFb > max ? max : safeFb;
     return fb === 0 ? 0 : fb;
   }
   const floored = Math.floor(value);
@@ -10477,6 +10487,7 @@ function projectUnit(
   selectedEnemyForSwitch?: CreatureInstance | null,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
   relicSynergyMode?: boolean,
+  foeScalarOverrides?: { readonly weakness: number; readonly hostility: number },
 ): UnitView {
   const skills =
     side === 'ally'
@@ -10527,8 +10538,8 @@ function projectUnit(
     hp: unit.hp,
     maxHp: unit.maxHp,
     shield: unit.shield,
-    weakness: unit.weakness,
-    hostility: unit.hostility,
+    weakness: foeScalarOverrides !== undefined ? foeScalarOverrides.weakness : unit.weakness,
+    hostility: foeScalarOverrides !== undefined ? foeScalarOverrides.hostility : unit.hostility,
     charge: unit.charge,
     maxCharge: Number.isFinite(unit.maxCharge) ? unit.maxCharge : null,
     spd: resolveEffectiveSpd(unit),
@@ -11068,9 +11079,10 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     statsRec !== null && typeof statsRec.stepsTaken === 'number' && Number.isFinite(statsRec.stepsTaken)
       ? statsRec.stepsTaken
       : 0;
+  const rawFloorHostility = state.floorHostility;
   const floorHostility =
-    typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
-      ? state.floorHostility
+    typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
+      ? rawFloorHostility
       : 0;
   const stairsUnlocked = rawDungeon !== null ? Boolean(rawDungeon.stairsUnlocked) : false;
 
@@ -17794,7 +17806,8 @@ function materializeSimEnemies(allEnemySims: readonly TargetPreviewSim[]): Creat
     }
     const nextHostility = Math.max(
       0,
-      safeNonNegInt(eSim.unit.hostility, 0) - safeNonNegInt(eSim.simCalmAmount, 0),
+      clampNonNegIntView(eSim.unit.hostility, MAX_SAFE_HOSTILITY_VIEW) -
+        clampNonNegIntView(eSim.simCalmAmount, MAX_SAFE_HOSTILITY_VIEW),
     );
     if (eSim.statusesMut === null) {
       const weakness = clampIntView(eSim.unit.weakness, 0, 5, 0);
@@ -20319,6 +20332,11 @@ function computePactSetupHint(
   hasExplicitTarget: boolean,
   index: ContentIndex,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
+  preReadPactScalars?: {
+    readonly floorHostility: number;
+    readonly targetHostility: number;
+    readonly targetWeakness: number;
+  },
 ): string | null {
   if (
     rawPactTarget === null ||
@@ -20331,7 +20349,7 @@ function computePactSetupHint(
     return null;
   }
 
-  const currentChanceBp = effectivePactFactors.chanceBp;
+  const currentChanceBp = clampIntView(effectivePactFactors.chanceBp, 0, BP_UNIT_VIEW, 500);
   const currentChancePct = bpToDisplayPct(currentChanceBp);
   if (currentChancePct >= 55) {
     return null;
@@ -20392,13 +20410,24 @@ function computePactSetupHint(
     return undefined;
   };
 
-  const targetCurWeak = clampIntView(rawPactTarget.weakness, 0, 5, 0);
-  const targetCurHostility = safeNonNegInt(rawPactTarget.hostility, 0);
+  const targetCurWeak =
+    preReadPactScalars !== undefined
+      ? preReadPactScalars.targetWeakness
+      : clampIntView(rawPactTarget.weakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
+  const targetCurHostility =
+    preReadPactScalars !== undefined
+      ? preReadPactScalars.targetHostility
+      : clampNonNegIntView(rawPactTarget.hostility, MAX_SAFE_HOSTILITY_VIEW);
   const initialSameClanCount = countLivingSameClanMembers(safePartyMembers, rawPactTarget.clan);
   const floorHostility =
-    typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
-      ? Math.floor(state.floorHostility)
-      : 0;
+    preReadPactScalars !== undefined
+      ? preReadPactScalars.floorHostility
+      : clampIntView(
+          state.floorHostility,
+          -MAX_SAFE_HOSTILITY_VIEW,
+          MAX_SAFE_HOSTILITY_VIEW,
+          0,
+        );
   const curEffectiveHostility = Math.max(0, floorHostility + targetCurHostility);
 
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
@@ -20426,10 +20455,10 @@ function computePactSetupHint(
   const breakdown = effectivePactFactors.breakdown;
   const rawBreakdownSum =
     breakdown !== undefined
-      ? breakdown.baseBp +
-        breakdown.weaknessBp +
-        breakdown.sameClanBp -
-        breakdown.hostilityPenaltyBp +
+      ? clampIntView(breakdown.baseBp, 0, MAX_SAFE_BP_VIEW, 0) +
+        clampIntView(breakdown.weaknessBp, 0, MAX_SAFE_BP_VIEW, 0) +
+        clampIntView(breakdown.sameClanBp, 0, MAX_SAFE_BP_VIEW, 0) -
+        clampIntView(breakdown.hostilityPenaltyBp, 0, MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW * 50, 0) +
         currentPactBonusBp
       : currentChanceBp;
   const unclampedBaseBp =
@@ -20939,7 +20968,10 @@ function computePactSetupHint(
     }
     const simBackRowTarget =
       simLivingEnemies.find((e) => e.row === 'back') ?? simPactTarget;
-    const preCastTargetWeak = clampIntView(simPactTarget.weakness, 0, 5, 0);
+    const preCastTargetWeak =
+      simPactTarget === rawPactTarget
+        ? targetCurWeak
+        : clampIntView(simPactTarget.weakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
 
     const rawSkillIds =
       Array.isArray(member.skillIds) && member.skillIds.length > 0
@@ -21321,7 +21353,10 @@ function computePactSetupHint(
       const projectedWeak = clampIntView(postEotTarget.weakness, 0, 5, targetCurWeak);
       const weakGainBp = Math.max(0, projectedWeak - targetCurWeak) * 800;
 
-      const nextTargetHostility = safeNonNegInt(postEotTarget.hostility, 0);
+      const nextTargetHostility = clampNonNegIntView(
+        postEotTarget.hostility,
+        MAX_SAFE_HOSTILITY_VIEW,
+      );
       const nextEffectiveHostility = Math.max(0, floorHostility + nextTargetHostility);
       const hostilityDrop = Math.max(0, curEffectiveHostility - nextEffectiveHostility);
       const calmGainBp = hostilityDrop * 50;
@@ -21462,6 +21497,8 @@ function projectBattle(
 
   const pactFactors = battle.pactFactors;
 
+  const foeRawWeakness: number[] = [];
+  const foeRawHostility: number[] = [];
   const foes: UnitView[] = rawEnemies.map((enemy, idx) => {
     const isBossUnit = isBossEnemy(enemy);
     const speciesDef = index.speciesById.get(enemy.speciesId);
@@ -21474,7 +21511,18 @@ function projectBattle(
         : undefined) ??
       speciesDef?.bondCondition ??
       (isBossUnit ? { kind: 'shield_broken' } : undefined);
-    const bondProgress = computeEnemyBondProgress(enemy, speciesDef, battle, effectiveCondition);
+    const rawEnemyWeakness = enemy.weakness;
+    const rawEnemyHostility = enemy.hostility;
+    foeRawWeakness.push(rawEnemyWeakness);
+    foeRawHostility.push(rawEnemyHostility);
+    const safeEnemyWeakness = clampIntView(rawEnemyWeakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
+    const bondProgress = computeEnemyBondProgress(
+      enemy,
+      speciesDef,
+      battle,
+      effectiveCondition,
+      safeEnemyWeakness,
+    );
     const enemyPhaseLocked = isEnemyPhaseLocked(enemy);
     const effectiveBondBadge = enemyPhaseLocked
       ? { label: `待入终阶`, met: false }
@@ -21492,6 +21540,12 @@ function projectBattle(
       undefined,
       undefined,
       effectiveBondBadge,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { weakness: rawEnemyWeakness, hostility: rawEnemyHostility },
     );
   });
 
@@ -21505,45 +21559,66 @@ function projectBattle(
 
   const usingDefaultPactTarget = isSameEnemy(rawPactTarget, defaultRawPactTarget);
   const rawFloorHostility = state.floorHostility;
-  const rawTargetHostility = rawPactTarget !== null ? rawPactTarget.hostility : 0;
-  const finiteFloorHostility =
-    typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
-      ? rawFloorHostility
-      : 0;
-  const finiteTargetHostility =
-    typeof rawTargetHostility === 'number' && Number.isFinite(rawTargetHostility)
-      ? rawTargetHostility
-      : 0;
+  const rawTargetHostility =
+    rawPactTargetIdx >= 0
+      ? foeRawHostility[rawPactTargetIdx]!
+      : rawPactTarget !== null
+        ? rawPactTarget.hostility
+        : 0;
+  const rawTargetWeakness =
+    rawPactTargetIdx >= 0
+      ? foeRawWeakness[rawPactTargetIdx]!
+      : rawPactTarget !== null
+        ? rawPactTarget.weakness
+        : 0;
+  const finiteFloorHostility = clampIntView(
+    rawFloorHostility,
+    -MAX_SAFE_HOSTILITY_VIEW,
+    MAX_SAFE_HOSTILITY_VIEW,
+    0,
+  );
+  const finiteTargetHostility = clampIntView(
+    rawTargetHostility,
+    -MAX_SAFE_HOSTILITY_VIEW,
+    MAX_SAFE_HOSTILITY_VIEW,
+    0,
+  );
+  const safeTargetWeakness = clampIntView(rawTargetWeakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
   const effectiveSignedHostility = Math.max(0, finiteFloorHostility + finiteTargetHostility);
-  const safeFloorHostilityForBinding = safeNonNegInt(rawFloorHostility, 0);
-  const safeTargetHostilityForBinding = safeNonNegInt(rawTargetHostility, 0);
+  const safeFloorHostilityForBinding = Math.max(0, finiteFloorHostility);
+  const safeTargetHostilityForBinding = Math.max(0, finiteTargetHostility);
 
   let effectivePactFactors = pactFactors;
   if (!usingDefaultPactTarget && rawPactTarget !== null && pactFactors) {
     const speciesDef = index.speciesById.get(rawPactTarget.speciesId);
     const isTargetBoss = isBossEnemy(rawPactTarget);
     const rawBasePactBp = speciesDef?.basePactBp;
-    const baseBp =
-      rawBasePactBp !== undefined && Number.isFinite(rawBasePactBp)
-        ? Math.max(0, Math.floor(rawBasePactBp))
-        : 2500;
-    const weakness = safeNonNegInt(rawPactTarget.weakness, 0);
+    const baseBp = clampIntView(rawBasePactBp, 0, MAX_SAFE_BP_VIEW, 2500);
+    const weakness = safeTargetWeakness;
     let sameClanCount = 0;
     const safePartyMembers =
       isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
     for (const member of safePartyMembers) {
-      if (isRecord(member) && member.hp > 0 && member.clan === rawPactTarget.clan) {
+      if (
+        isRecord(member) &&
+        Number.isFinite(member.hp) &&
+        member.hp > 0 &&
+        member.clan === rawPactTarget.clan
+      ) {
         sameClanCount += 1;
       }
     }
+    sameClanCount = Math.min(MAX_SAFE_STAT_VIEW, sameClanCount);
     const hostility = effectiveSignedHostility;
     const weaknessBp = weakness * 800;
     const sameClanBp = sameClanCount * 800;
     const hostilityPenaltyBp = hostility * 50;
     const pactBonusBp = computeRelicAndAffixPactBonusBpView(state, index, battle);
-    const chanceBp = Math.max(
+    const chanceBp = clampIntView(
+      baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp,
       500,
-      Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp),
+      9500,
+      500,
     );
     const bondCondition: PactConditionDef | null =
       speciesDef?.bondCondition !== undefined
@@ -21553,7 +21628,13 @@ function projectBattle(
           : null;
     const altProgress =
       bondCondition !== null
-        ? computeEnemyBondProgress(rawPactTarget, speciesDef, battle, bondCondition)
+        ? computeEnemyBondProgress(
+            rawPactTarget,
+            speciesDef,
+            battle,
+            bondCondition,
+            safeTargetWeakness,
+          )
         : null;
     const pactTargetPhaseLocked = isEnemyPhaseLocked(rawPactTarget);
     const conditionMet =
@@ -21587,13 +21668,14 @@ function projectBattle(
           index.speciesById.get(rawPactTarget.speciesId),
           battle,
           effectivePactFactors.bondCondition,
+          safeTargetWeakness,
         )
       : null;
 
   const breakdown = effectivePactFactors?.breakdown;
   const rawBonusBp =
-    breakdown?.bonusBp !== undefined && Number.isFinite(breakdown.bonusBp)
-      ? breakdown.bonusBp
+    breakdown !== undefined
+      ? clampIntView(breakdown.bonusBp, -MAX_PACT_BONUS_BP_VIEW, MAX_PACT_BONUS_BP_VIEW, 0)
       : 0;
   const relicAffixBonusPct =
     rawBonusBp > 0
@@ -21619,6 +21701,11 @@ function projectBattle(
           selectedLivingEnemy !== null,
           index,
           switchIncomingSimCache,
+          {
+            floorHostility: finiteFloorHostility,
+            targetHostility: safeTargetHostilityForBinding,
+            targetWeakness: safeTargetWeakness,
+          },
         )
       : null;
   const isPactTargetPhaseLocked = isEnemyPhaseLocked(rawPactTarget);
@@ -21664,11 +21751,11 @@ function projectBattle(
           targetShield: safeNonNegInt(pactTarget.shield, 0),
           targetHp: safeNonNegInt(pactTarget.hp, 0),
           targetMaxHp: Math.max(1, safeNonNegInt(pactTarget.maxHp, 1)),
-          chancePct: bpToDisplayPct(effectivePactFactors.chanceBp),
+          chancePct: bpToDisplayPct(clampIntView(effectivePactFactors.chanceBp, 0, BP_UNIT_VIEW, 500)),
           breakdown: {
             basePct: bpToDisplayPct(breakdown?.baseBp ?? 0),
             weaknessBonusPct: bpToDisplayPct(breakdown?.weaknessBp ?? 0),
-            sameClanCount: effectivePactFactors.sameClanCount,
+            sameClanCount: safeNonNegInt(effectivePactFactors.sameClanCount, 0),
             sameClanBonusPct: bpToDisplayPct(breakdown?.sameClanBp ?? 0),
             hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
             floorHostility: safeFloorHostilityForBinding,
@@ -21684,9 +21771,11 @@ function projectBattle(
           attemptsRemaining,
           maxAttempts: safeMaxPactAttempts,
           enrageStacks: safeEnemyEnrageStacks,
-          effectiveHostility: safeNonNegInt(
+          effectiveHostility: clampIntView(
             effectivePactFactors.hostility,
-            Math.floor(effectiveSignedHostility),
+            0,
+            MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW,
+            effectiveSignedHostility,
           ),
           pactSetupHint,
         }
@@ -21929,6 +22018,9 @@ function projectBossStageView(
   const bossFoeView = foes.find(
     (f) => isRecord(f) && isNonEmptyUid(f.instanceId) && f.instanceId === bossUid,
   );
+  const rawBossWeakness = bossFoeView !== undefined ? bossFoeView.weakness : bossEnemy.weakness;
+  const rawBossHostility = bossFoeView !== undefined ? bossFoeView.hostility : bossEnemy.hostility;
+  const safeBossWeakness = clampIntView(rawBossWeakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
   const safeBossClan = sanitizeClan(bossEnemy.clan, bossEnemy.speciesId, index);
   const safeBossElement = sanitizeElement(bossEnemy.element, bossEnemy.speciesId, index);
   const rawCharge = isRecord(bossState.charge) ? bossState.charge : null;
@@ -22015,7 +22107,7 @@ function projectBossStageView(
           rowWeightBp: BP_UNIT_VIEW,
           defenderCorrodeStacks: readClampedStatusStacks(previewTarget, 'corrode', 99),
           defenderVulnerableStacks: readClampedStatusStacks(previewTarget, 'vulnerable', 99),
-          attackerWeaknessStacks: clampIntView(bossEnemy.weakness, 0, 5, 0),
+          attackerWeaknessStacks: safeBossWeakness,
           attackerClan: safeBossClan,
           attackerHp: bossEnemy.hp,
           attackerMaxHp: bossEnemy.maxHp,
@@ -22055,7 +22147,7 @@ function projectBossStageView(
       ),
       rawCharge.interruptKinds,
       rawCharge.interruptMinWeakness,
-      bossEnemy.weakness,
+      safeBossWeakness,
     );
   }
   const charge: BossStageChargeView | null =
@@ -22103,11 +22195,12 @@ function projectBossStageView(
     maxPhases: safeMaxPhases,
     phaseTitle: meta.phaseTitle,
     phaseThresholdsBp: safePhaseThresholdsBp,
-    weakness: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.weakness, 0),
+    weakness: isBossDefeated ? 0 : safeBossWeakness,
     enrageStacks: isBossDefeated ? 0 : safeNonNegInt(enrageStacks, 0),
     effectiveHostility: Math.max(
       0,
-      safeNonNegInt(floorHostility, 0) + safeNonNegInt(bossEnemy.hostility, 0),
+      clampNonNegIntView(floorHostility, MAX_SAFE_HOSTILITY_VIEW) +
+        clampNonNegIntView(rawBossHostility, MAX_SAFE_HOSTILITY_VIEW),
     ),
     ...(isBossDefeated ? { statuses: [] as const } : statuses.length > 0 ? { statuses } : {}),
     isSelectedTarget:
