@@ -2314,6 +2314,7 @@ interface SimulatedSkillImpact {
   readonly enemyStatusApplied: ReadonlyMap<string, number>;
   readonly selfStatusApplied: ReadonlyMap<string, number>;
   readonly detonateMissingStatusId: string | null;
+  readonly pureDetonateDamageStatusId: string | null;
 }
 
 function findEnemySimByUid(
@@ -2665,6 +2666,9 @@ function simulateSkillImpact(
   let enemyStatusAppliedMut: Map<string, number> | null = null;
   let selfStatusAppliedMut: Map<string, number> | null = null;
   let detonateMissingStatusId: string | null = null;
+  let hadNonDetonateDamage = false;
+  let detonateDamageStatusId: string | null = null;
+  let hadMultipleDetonateStatuses = false;
 
   const recordSelfStatusApplied = (statusId: string, added: number): void => {
     if (selfStatusAppliedMut === null) {
@@ -2823,12 +2827,13 @@ function simulateSkillImpact(
       t: TargetPreviewSim,
       basePower: number,
       pierceShield: boolean,
-      isDetonate: boolean,
+      detonateStatusId: string | null,
       waveHasLivingFront: boolean,
     ): number => {
       if (t.simHp <= 0) {
         return 0;
       }
+      const isDetonate = detonateStatusId !== null;
       const rowBp = resolvePreviewRowWeightBp(
         t.unit.row,
         activeSkillTarget,
@@ -2891,9 +2896,20 @@ function simulateSkillImpact(
         undefined,
       );
       t.totalRawDamage += totalDamage;
-      if (depth === 0 && totalDamage > 0) {
-        t.hitCount += 1;
-        t.primaryHit = true;
+      if (totalDamage > 0) {
+        if (detonateStatusId !== null) {
+          if (detonateDamageStatusId === null) {
+            detonateDamageStatusId = detonateStatusId;
+          } else if (detonateDamageStatusId !== detonateStatusId) {
+            hadMultipleDetonateStatuses = true;
+          }
+        } else {
+          hadNonDetonateDamage = true;
+        }
+        if (depth === 0) {
+          t.hitCount += 1;
+          t.primaryHit = true;
+        }
       }
       if (relation === 'advantage') {
         t.counterElementHit = true;
@@ -2948,7 +2964,7 @@ function simulateSkillImpact(
             let totalDealt = 0;
             for (let h = 0; h < hits; h += 1) {
               if (t.simHp <= 0) break;
-              totalDealt += applyHitToSimTarget(t, basePower, pierceShield, false, waveHasLivingFront);
+              totalDealt += applyHitToSimTarget(t, basePower, pierceShield, null, waveHasLivingFront);
             }
             if (echoRatioBp > 0 && totalDealt > 0) {
               const safeDealt = clampIntView(totalDealt, 0, MAX_PENDING_ECHO_STACKS_VIEW, 0);
@@ -2995,6 +3011,7 @@ function simulateSkillImpact(
           const powerPerStack = clampIntView(eff.powerPerStack, 1, 10000, 1);
           const bonus = eff.bonusEffect ?? 'damage';
           const waveHasLivingFront = hasLivingFrontEnemySimView(allEnemySims);
+          const detonateStatusKey = typeof eff.statusId === 'string' ? eff.statusId : '';
           if (eff.from === 'self') {
             const stacks = casterStatusesView.get(eff.statusId) ?? 0;
             if (stacks <= 0) {
@@ -3023,7 +3040,7 @@ function simulateSkillImpact(
               for (let ti = 0; ti < activeTargets.length; ti += 1) {
                 const t = activeTargets[ti]!;
                 if (t.simHp <= 0) continue;
-                const dealt = applyHitToSimTarget(t, totalPower, false, true, waveHasLivingFront);
+                const dealt = applyHitToSimTarget(t, totalPower, false, detonateStatusKey, waveHasLivingFront);
                 if (dealt > 0 && bonus === 'weakness' && t.simHp > 0) {
                   if (detWeakBonus === undefined) {
                     detWeakBonus = consumePreviewStatusBonusCow(
@@ -3057,7 +3074,7 @@ function simulateSkillImpact(
               if (bonus === 'shield') {
                 selfShieldGain += scaleSupportAmountView(unit, totalPower);
               } else {
-                const dealt = applyHitToSimTarget(t, totalPower, false, true, waveHasLivingFront);
+                const dealt = applyHitToSimTarget(t, totalPower, false, detonateStatusKey, waveHasLivingFront);
                 if (dealt > 0 && bonus === 'weakness' && t.simHp > 0) {
                   if (detWeakBonus === undefined) {
                     detWeakBonus = consumePreviewStatusBonusCow(
@@ -3261,6 +3278,7 @@ function simulateSkillImpact(
       t.totalRawDamage += totalDamage;
       if (totalDamage > 0) {
         t.hitCount += 1;
+        hadNonDetonateDamage = true;
       }
       if (t.relation === 'advantage') {
         t.counterElementHit = true;
@@ -3342,6 +3360,13 @@ function simulateSkillImpact(
     }
   }
 
+  const pureDetonateDamageStatusId: string | null =
+    !hadNonDetonateDamage && detonateDamageStatusId !== null
+      ? hadMultipleDetonateStatuses
+        ? ''
+        : detonateDamageStatusId
+      : null;
+
   return {
     skillTarget,
     allEnemySims,
@@ -3357,6 +3382,7 @@ function simulateSkillImpact(
     enemyStatusApplied: enemyStatusAppliedMut ?? EMPTY_STATUS_NUM_MAP_VIEW,
     selfStatusApplied: selfStatusAppliedMut ?? EMPTY_STATUS_NUM_MAP_VIEW,
     detonateMissingStatusId,
+    pureDetonateDamageStatusId,
   };
 }
 
@@ -3480,6 +3506,7 @@ function formatSkillImpactPreview(
     enemyStatusApplied,
     selfStatusApplied,
     detonateMissingStatusId,
+    pureDetonateDamageStatusId,
   } = sim;
 
   let anyDamage = false;
@@ -3587,23 +3614,82 @@ function formatSkillImpactPreview(
       }
       appendPart(note.length > 0 ? `约 ${t0.totalRawDamage} 伤（${note}）` : `约 ${t0.totalRawDamage} 伤`);
     } else {
+      let damagedCount = 0;
+      let zeroCount = 0;
+      let onlyHit: TargetPreviewSim | undefined;
+      let frontRowCount = 0;
+      let backRowCount = 0;
       let dmgList = '';
       let maxHits = 0;
       let anyShieldBroken = false;
       for (let i = 0; i < targetSims.length; i += 1) {
         const t = targetSims[i]!;
-        dmgList = i === 0 ? String(t.totalRawDamage) : `${dmgList}+${t.totalRawDamage}`;
-        if (t.hitCount > maxHits) maxHits = t.hitCount;
+        if (t.unit.row === 'back') backRowCount += 1;
+        else frontRowCount += 1;
+        if (t.totalRawDamage > 0) {
+          damagedCount += 1;
+          onlyHit = t;
+          dmgList = dmgList.length === 0 ? String(t.totalRawDamage) : `${dmgList}+${t.totalRawDamage}`;
+          if (t.hitCount > maxHits) maxHits = t.hitCount;
+        } else {
+          zeroCount += 1;
+        }
         if (t.shieldBroken) anyShieldBroken = true;
       }
-      let note = '';
-      const appendNote = (n: string): void => {
-        note = note.length === 0 ? n : `${note} · ${n}`;
-      };
-      if (maxHits >= 2) appendNote(`×${maxHits}段`);
-      if (anyShieldBroken) appendNote('破盾');
-      if (anyHitsPhaseFloor) appendNote('触转阶线');
-      appendPart(note.length > 0 ? `约 ${dmgList} 伤（${note}）` : `约 ${dmgList} 伤`);
+      if (zeroCount === 0) {
+        let note = '';
+        if (maxHits >= 2) note = `×${maxHits}段`;
+        if (anyShieldBroken) note = note.length === 0 ? '破盾' : `${note} · 破盾`;
+        if (anyHitsPhaseFloor) note = note.length === 0 ? '触转阶线' : `${note} · 触转阶线`;
+        appendPart(note.length > 0 ? `约 ${dmgList} 伤（${note}）` : `约 ${dmgList} 伤`);
+      } else {
+        const dmgLabel =
+          pureDetonateDamageStatusId === 'echo'
+            ? '余震伤'
+            : pureDetonateDamageStatusId !== null
+              ? '引爆伤'
+              : '伤';
+        if (damagedCount === 1 && onlyHit !== undefined) {
+          const scopeTag =
+            onlyHit.unit.row === 'back'
+              ? backRowCount === 1
+                ? '仅后排'
+                : '仅1敌'
+              : frontRowCount === 1
+                ? '仅前排'
+                : '仅1敌';
+          let note = scopeTag;
+          if (onlyHit.hitCount >= 2) {
+            note = `${note} · ×${onlyHit.hitCount}段`;
+          }
+          if (onlyHit.initialShield > 0) {
+            if (onlyHit.shieldBroken) {
+              note = `${note} · 破盾 ${onlyHit.initialShield}→0`;
+            } else if (onlyHit.piercingDamage > 0 && onlyHit.simShield === onlyHit.initialShield) {
+              note = `${note} · 穿盾 ${onlyHit.piercingDamage}`;
+            } else if (onlyHit.piercingDamage > 0 && onlyHit.simShield < onlyHit.initialShield) {
+              note = `${note} · 穿盾 ${onlyHit.piercingDamage} · 盾 ${onlyHit.initialShield}→${onlyHit.simShield}`;
+            } else if (onlyHit.simShield < onlyHit.initialShield) {
+              note = `${note} · 削盾 ${onlyHit.initialShield}→${onlyHit.simShield}`;
+            }
+          }
+          if (!onlyHit.shieldBroken && anyShieldBroken) {
+            note = `${note} · 破盾`;
+          }
+          if (targetHitsPhaseFloorView(onlyHit, bossInterruptBacklash)) {
+            note = `${note} · 触转阶线`;
+          } else if (anyHitsPhaseFloor) {
+            note = `${note} · 首领触转阶线`;
+          }
+          appendPart(`约 ${onlyHit.totalRawDamage} ${dmgLabel}（${note}）`);
+        } else {
+          let note = `仅${damagedCount}/${targetSims.length}敌`;
+          if (maxHits >= 2) note = `${note} · ×${maxHits}段`;
+          if (anyShieldBroken) note = `${note} · 破盾`;
+          if (anyHitsPhaseFloor) note = `${note} · 触转阶线`;
+          appendPart(`约 ${dmgList} ${dmgLabel}（${note}）`);
+        }
+      }
     }
   } else if (skillTarget === 'enemy_active' || skillTarget === 'enemy_all') {
     let zeroNote = '';
