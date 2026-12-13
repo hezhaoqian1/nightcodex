@@ -1288,8 +1288,8 @@ export function selectGuardedCompactVaultInteriorMove(params: {
   return null;
 }
 
-function safeInt(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value)) {
+function safeInt(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.floor(value);
@@ -4820,12 +4820,26 @@ export function countRoomDoorways(
 }
 
 function sanitizeSpeciesPool(raw: unknown): string[] {
-  if (!Array.isArray(raw)) {
+  let len: number;
+  try {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    len = raw.length;
+    if (!Number.isInteger(len) || len <= 0) {
+      return [];
+    }
+  } catch {
     return [];
   }
   const result: string[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const entry: unknown = raw[i];
+  for (let i = 0; i < len; i++) {
+    let entry: unknown;
+    try {
+      entry = raw[i];
+    } catch {
+      continue;
+    }
     if (typeof entry === 'string') {
       const trimmed = entry.trim();
       if (trimmed.length > 0) {
@@ -4836,6 +4850,31 @@ function sanitizeSpeciesPool(raw: unknown): string[] {
   return result;
 }
 
+function isConfigObject(config: unknown): config is DungeonConfig {
+  if (config === null || config === undefined || typeof config !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(config);
+  } catch {
+    return false;
+  }
+}
+
+function readConfigProp<K extends keyof DungeonConfig>(
+  config: DungeonConfig | null,
+  key: K,
+): unknown {
+  if (config === null) {
+    return undefined;
+  }
+  try {
+    return config[key];
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Generates a deterministic procedural nocturnal ruin dungeon floor.
  */
@@ -4843,59 +4882,70 @@ export function generateDungeonFloor(
   rng: DungeonRng,
   config?: DungeonConfig,
 ): DungeonFloor {
+  const safeConfig = isConfigObject(config) ? config : null;
   const width = clamp(
-    safeInt(config?.width, DEFAULT_WIDTH),
+    safeInt(readConfigProp(safeConfig, 'width'), DEFAULT_WIDTH),
     MIN_WIDTH,
     MAX_WIDTH,
   );
   const height = clamp(
-    safeInt(config?.height, DEFAULT_HEIGHT),
+    safeInt(readConfigProp(safeConfig, 'height'), DEFAULT_HEIGHT),
     MIN_HEIGHT,
     MAX_HEIGHT,
   );
-  const floorIndex = Math.max(1, safeInt(config?.floorIndex, DEFAULT_FLOOR_INDEX));
-  const useFloorProfile = config?.useFloorProfile === true;
+  const floorIndex = Math.max(
+    1,
+    safeInt(readConfigProp(safeConfig, 'floorIndex'), DEFAULT_FLOOR_INDEX),
+  );
+  const useFloorProfile = readConfigProp(safeConfig, 'useFloorProfile') === true;
   const profile = useFloorProfile ? getFloorStructuralProfile(floorIndex) : null;
+  const rawVisionRadius = readConfigProp(safeConfig, 'visionRadius');
   const visionRadius =
-    config?.visionRadius !== undefined && Number.isFinite(config.visionRadius)
-      ? Math.max(1, Math.floor(config.visionRadius))
+    typeof rawVisionRadius === 'number' && Number.isFinite(rawVisionRadius)
+      ? Math.max(1, Math.floor(rawVisionRadius))
       : profile !== null
         ? computeFloorVisionRadius(floorIndex)
         : DEFAULT_VISION_RADIUS;
+  const rawTargetRooms = readConfigProp(safeConfig, 'targetRooms');
   const targetRooms =
-    config?.targetRooms !== undefined && Number.isFinite(config.targetRooms)
-      ? clamp(Math.floor(config.targetRooms), 5, 16)
+    typeof rawTargetRooms === 'number' && Number.isFinite(rawTargetRooms)
+      ? clamp(Math.floor(rawTargetRooms), 5, 16)
       : profile !== null
         ? randInt(rng, profile.roomCountRange[0], profile.roomCountRange[1])
         : randInt(rng, 7, 9);
-  let rawIsBossFloor: unknown;
-  if (config !== null && config !== undefined && typeof config === 'object') {
-    try {
-      if (!Array.isArray(config)) {
-        rawIsBossFloor = config.isBossFloor;
-      }
-    } catch {
-      rawIsBossFloor = undefined;
-    }
-  }
+  const rawIsBossFloor = readConfigProp(safeConfig, 'isBossFloor');
   const isBossFloor =
     typeof rawIsBossFloor === 'boolean'
       ? rawIsBossFloor
       : profile !== null
         ? profile.bossHall !== null
         : floorIndex % 3 === 0;
-  const sanitizedSpeciesPool = sanitizeSpeciesPool(config?.speciesPool);
+  const sanitizedSpeciesPool = sanitizeSpeciesPool(
+    readConfigProp(safeConfig, 'speciesPool'),
+  );
   const speciesPool: readonly string[] =
     sanitizedSpeciesPool.length > 0 ? sanitizedSpeciesPool : DEFAULT_SPECIES_POOL;
-  const sanitizedEliteSpeciesPool = sanitizeSpeciesPool(config?.eliteSpeciesPool);
+  const sanitizedEliteSpeciesPool = sanitizeSpeciesPool(
+    readConfigProp(safeConfig, 'eliteSpeciesPool'),
+  );
   const eliteSpeciesPool: readonly string[] =
     sanitizedEliteSpeciesPool.length > 0 ? sanitizedEliteSpeciesPool : speciesPool;
+  const rawBossSpeciesId = readConfigProp(safeConfig, 'bossSpeciesId');
   const trimmedBossSpeciesId =
-    typeof config?.bossSpeciesId === 'string' ? config.bossSpeciesId.trim() : '';
+    typeof rawBossSpeciesId === 'string' ? rawBossSpeciesId.trim() : '';
   const bossSpeciesId =
     trimmedBossSpeciesId.length > 0
       ? trimmedBossSpeciesId
       : DEFAULT_BOSS_SPECIES_ID;
+  const includeSanctuary =
+    readConfigProp(safeConfig, 'includeSanctuary') === true;
+  const includeVault = readConfigProp(safeConfig, 'includeVault') === true;
+  const includeAltar = readConfigProp(safeConfig, 'includeAltar') === true;
+  const includeEliteTrial =
+    readConfigProp(safeConfig, 'includeEliteTrial') === true;
+  const includeTraps = readConfigProp(safeConfig, 'includeTraps') === true;
+  const includeSecretRoom =
+    readConfigProp(safeConfig, 'includeSecretRoom') === true;
 
   const tiles: TileKind[] = new Array<TileKind>(width * height).fill('wall');
 
@@ -6158,10 +6208,10 @@ export function generateDungeonFloor(
   let eliteTrials: readonly EliteTrialNode[] | undefined;
 
   const needsOptionalChamberCheck =
-    (config?.includeSanctuary === true && floorIndex >= 2) ||
-    config?.includeVault === true ||
-    config?.includeAltar === true ||
-    config?.includeEliteTrial === true;
+    (includeSanctuary && floorIndex >= 2) ||
+    includeVault ||
+    includeAltar ||
+    includeEliteTrial;
   const optTotalTiles = needsOptionalChamberCheck ? width * height : 0;
   const optVisited: Uint8Array | null = needsOptionalChamberCheck
     ? new Uint8Array(optTotalTiles)
@@ -7257,7 +7307,7 @@ export function generateDungeonFloor(
     );
 
   // 8. Optional deterministic rest sanctuary placement (zero extra RNG; omitted unless opted in).
-  if (config?.includeSanctuary === true) {
+  if (includeSanctuary) {
     if (floorIndex < 2) {
       sanctuaries = [];
     } else {
@@ -8058,7 +8108,7 @@ export function generateDungeonFloor(
   };
 
   // 9. Optional deterministic treasure vault placement (zero extra RNG; omitted unless opted in).
-  if (config?.includeVault === true) {
+  if (includeVault) {
     const isFreeVaultTile = (p: Point): boolean => {
       if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) {
         return false;
@@ -10314,7 +10364,7 @@ export function generateDungeonFloor(
   };
 
   // 9.5. Optional deterministic Blood-Pact Altar placement (zero extra RNG; omitted unless opted in).
-  if (config?.includeAltar === true) {
+  if (includeAltar) {
     const isFreeAltarTile = (p: Point): boolean => {
       if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) {
         return false;
@@ -10742,7 +10792,7 @@ export function generateDungeonFloor(
   // 9.6. Optional deterministic Elite Trial Chamber placement (zero extra RNG; omitted unless opted in).
   // Strictly optional side-chamber invariant: removing all interior tiles of the chosen room
   // must keep playerPos connected to stairsPos, all shrines/sanctuaries/vaults/altars, and all other rooms.
-  if (config?.includeEliteTrial === true) {
+  if (includeEliteTrial) {
     const isFreeEliteTrialTile = (p: Point): boolean => {
       if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) {
         return false;
@@ -11089,7 +11139,7 @@ export function generateDungeonFloor(
 
   // 10. Optional deterministic risk-choice trap corridor placement (zero extra RNG; omitted unless opted in).
   let traps: readonly TrapNode[] | undefined;
-  if (config?.includeTraps === true) {
+  if (includeTraps) {
     traps = placeStep10CorridorTraps({
       width,
       height,
@@ -11121,7 +11171,7 @@ export function generateDungeonFloor(
   // (zero extra RNG; omitted unless opted in). Runs after Step 10 so traps retain
   // 100% toggle parity and crackedWallPos is verified jointly trap-free & non-elite.
   let secretRooms: readonly SecretRoomNode[] | undefined;
-  if (config?.includeSecretRoom === true) {
+  if (includeSecretRoom) {
     secretRooms = placeStep97SecretRooms({
       width,
       height,
