@@ -16,6 +16,7 @@ import {
   parseAndValidateDeterministicTarGz,
   parsePackCliArgs,
   parseSha256FileContent,
+  verifyAndReadReleaseArchive,
   verifyReleaseArchive,
   type TarInputEntry,
 } from '../tools/release/pack';
@@ -2606,6 +2607,72 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
           res.errors.some((e) => /not valid JSON/i.test(e)),
           `${bomTarget} errors: ${res.errors.join('\n')}`,
         ).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17c Deep Spot-Check (Findings #1 & #3): guards non-object options without TypeError and enforces strict single-line LF format in parseSha256FileContent / verifyReleaseArchive', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c17c-');
+    try {
+      // Finding #1: verifyReleaseArchive / verifyAndReadReleaseArchive return { ok: false } without throwing;
+      // packReleaseArchive throws Error (never TypeError) on non-object options
+      for (const badOpts of [null, undefined, 'bad', 123, []] as unknown[]) {
+        const vRes = verifyReleaseArchive(badOpts as Parameters<typeof verifyReleaseArchive>[0]);
+        expect(vRes.ok).toBe(false);
+        expect(vRes.errors.length).toBeGreaterThan(0);
+
+        const vrRes = verifyAndReadReleaseArchive(
+          badOpts as Parameters<typeof verifyAndReadReleaseArchive>[0],
+        );
+        expect(vrRes.report.ok).toBe(false);
+        expect(vrRes.parsedArchive).toBeNull();
+
+        expect(() => {
+          try {
+            packReleaseArchive(badOpts as Parameters<typeof packReleaseArchive>[0]);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/options/i);
+      }
+
+      // Finding #3: parseSha256FileContent must reject CRLF, blank lines, and missing trailing LF (GNU sha256sum -c parity)
+      const hex = 'a'.repeat(64);
+      expect(parseSha256FileContent(`${hex}  nightcodex-0.1.0.tar.gz\n`)).toEqual({
+        sha256: hex,
+        filename: 'nightcodex-0.1.0.tar.gz',
+      });
+      for (const badSidecar of [
+        `${hex}  nightcodex-0.1.0.tar.gz\r\n`,
+        `${hex}  nightcodex-0.1.0.tar.gz`,
+        `\n${hex}  nightcodex-0.1.0.tar.gz\n`,
+        `${hex}  nightcodex-0.1.0.tar.gz\n\n`,
+        `${hex}  nightcodex-0.1.0.tar.gz\r`,
+      ]) {
+        expect(
+          parseSha256FileContent(badSidecar),
+          `must reject ${JSON.stringify(badSidecar)}`,
+        ).toBeNull();
+      }
+
+      const validGz = buildDeterministicTarGz(createSyntheticReleaseFiles());
+      const validHex = sha256Hex(validGz);
+      for (const [label, content] of [
+        ['crlf', `${validHex}  crlf.tar.gz\r\n`],
+        ['no-lf', `${validHex}  no-lf.tar.gz`],
+        ['blank-line', `\n${validHex}  blank-line.tar.gz\n`],
+      ] as const) {
+        const archPath = path.join(tmpRoot, `${label}.tar.gz`);
+        const shaPath = `${archPath}.sha256`;
+        fs.writeFileSync(archPath, validGz);
+        fs.writeFileSync(shaPath, content, 'utf8');
+        const res = verifyReleaseArchive({ archivePath: archPath, sha256FilePath: shaPath });
+        expect(res.ok, `verifyReleaseArchive must reject ${label} .sha256`).toBe(false);
+        expect(res.errors.some((e) => /invalid format/i.test(e))).toBe(true);
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -4978,15 +4978,16 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       const symlinkTarget = path.join(tmpRepo, '.vite', 'sym-target');
       fs.symlinkSync(realLinkTarget, symlinkTarget, dirLinkType);
 
-      for (const unsafeTarget of [
-        tmpRepo,
-        path.join(tmpRepo, 'src'),
-        path.join(tmpRepo, 'docs'),
-        os.tmpdir(),
-        path.parse(tmpRepo).root,
-        regularFileTarget,
-        symlinkTarget,
-      ]) {
+      const unsafeTargetCases: ReadonlyArray<readonly [string, boolean, RegExp]> = [
+        [tmpRepo, false, /Refusing unsafe outDir/i],
+        [path.join(tmpRepo, 'src'), false, /protected repository entry/i],
+        [path.join(tmpRepo, 'docs'), false, /protected repository entry/i],
+        [os.tmpdir(), false, /Refusing unsafe outDir/i],
+        [path.parse(tmpRepo).root, false, /filesystem root/i],
+        [regularFileTarget, true, /existing target is not a directory/i],
+        [symlinkTarget, true, /must not be a symbolic link/i],
+      ];
+      for (const [unsafeTarget, bundleForce, expectedRe] of unsafeTargetCases) {
         await expect(
           runReleaseCut(
             {
@@ -4994,12 +4995,13 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
               outDir: distDir,
               releaseDir: relDir,
               bundleOut: unsafeTarget,
+              bundleForce,
               runners: { runPreflight: spyPreflight },
             },
             tmpRepo,
           ),
-          `unsafe:${unsafeTarget}`,
-        ).rejects.toThrow(/Refusing/i);
+          `unsafe:${unsafeTarget} (force=${String(bundleForce)})`,
+        ).rejects.toThrow(expectedRe);
       }
 
       // 2. Symlink/junction ancestor (including DANGLING junction) rejected top-down BEFORE preflight & WITHOUT traversing descendant
@@ -6257,6 +6259,123 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
           expectedRe,
         );
       }
+    }
+  });
+
+  it('Commit 17c Deep Spot-Check (Findings #1, #5, #6): guards non-object options in runReleaseCut, avoids 4x redundant archive gzip9 sweeps across Stages 3/6/7, includes Stages 6-7 in wallDurationMs, and validates resolved --release-dir on Windows', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c17c-');
+    try {
+      // Finding #1: runReleaseCut rejects non-object options with Error (never TypeError)
+      for (const badOpts of [null, 'bad', 123, []] as unknown[]) {
+        try {
+          await runReleaseCut(badOpts as Parameters<typeof runReleaseCut>[0], tmpRepo);
+          expect.unreachable('runReleaseCut should reject non-object options');
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          expect((err as Error).message).toMatch(/options/i);
+        }
+      }
+
+      // Finding #6: wallDurationMs must include Stage 6 (--verify-receipt) and Stage 7 (--bundle-out)
+      const distDir = path.join(tmpRepo, 'custom-dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const reportOut = path.join(tmpRepo, '.vite', 'release', 'receipt.json');
+      const bundleDir = path.join(tmpRepo, '.vite', 'handoff-c17c');
+      const { manifest } = writeSyntheticValidDist(distDir);
+      const manifestSha = sha256Hex(fs.readFileSync(path.join(distDir, 'build-manifest.json')));
+
+      // Finding #5: With real default pack/verifyArchive/verifyReceipt/bundleArtifacts, gzip9 verification runs once in Stage 3 (NOT 4x!)
+      const gzipSpy = vi.spyOn(zlib, 'gzipSync');
+      let cutRes: ReleaseCutReport;
+      try {
+        cutRes = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            reportOut,
+            verifyReceipt: true,
+            bundleOut: bundleDir,
+            runners: {
+              runPreflight: async (opts) =>
+                makeStubPreflightReport(opts.outDir ?? distDir, {
+                  ok: true,
+                  mode: opts.mode,
+                  aggregateSha256: manifest.aggregateSha256,
+                  manifestSha256: manifestSha,
+                }),
+            },
+          },
+          tmpRepo,
+        );
+      } finally {
+        gzipSpy.mockRestore();
+      }
+      expect(cutRes.ok, cutRes.failureReasons.join('\n')).toBe(true);
+      expect(cutRes.receiptVerification?.ok).toBe(true);
+      expect(cutRes.bundle?.ok).toBe(true);
+
+      // pack runs 1x per payload file + 1x full archive gzip; Stage 3 verify runs 1x per payload file;
+      // Stages 6, 7a, 7b reuse Stage 3 verified archive provenance -> total gzipSync calls = 2 * payloadFiles + 1 (NOT 5 * payloadFiles + 1!)
+      const payloadFiles = manifest.files.length;
+      expect(
+        gzipSpy.mock.calls.length,
+        `Expected at most ${2 * payloadFiles + 2} gzipSync calls (pack + 1x Stage 3 verify), got ${gzipSpy.mock.calls.length}`,
+      ).toBeLessThanOrEqual(2 * payloadFiles + 2);
+
+      // wallDurationMs must cover Stages 6 + 7! Verify explicitly with a 25ms busy-wait inside bundleArtifacts
+      const timedBundleDir = path.join(tmpRepo, '.vite', 'handoff-c17c-timed');
+      const timedReportOut = path.join(tmpRepo, '.vite', 'release', 'receipt-timed.json');
+      const timedRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: timedReportOut,
+          verifyReceipt: true,
+          bundleOut: timedBundleDir,
+          runners: {
+            runPreflight: async (opts) =>
+              makeStubPreflightReport(opts.outDir ?? distDir, {
+                ok: true,
+                mode: opts.mode,
+                aggregateSha256: manifest.aggregateSha256,
+                manifestSha256: manifestSha,
+              }),
+            bundleArtifacts: (opts) => {
+              const waitUntil = performance.now() + 25;
+              while (performance.now() < waitUntil) {
+                // deterministic >=25ms Stage 7 duration
+              }
+              return bundleReleaseArtifacts(opts);
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(timedRes.ok, timedRes.failureReasons.join('\n')).toBe(true);
+      expect(timedRes.bundle).not.toBeNull();
+      expect(timedRes.wallDurationMs).toBeGreaterThanOrEqual(
+        (timedRes.receiptVerification?.durationMs ?? 0) + (timedRes.bundle?.durationMs ?? 0),
+      );
+
+      // Finding #6 (R1 P2): parseCutCliArgs validates post-resolve --release-dir / --release-dir= on Windows
+      if (process.platform === 'win32') {
+        const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue('\\\\attacker\\share');
+        try {
+          expect(() => parseCutCliArgs(['--release-dir', 'rel'], tmpRepo)).toThrow(
+            /Refusing --release-dir.*UNC|device|forbidden/i,
+          );
+          expect(() => parseCutCliArgs(['--release-dir=rel'], tmpRepo)).toThrow(
+            /Refusing --release-dir.*UNC|device|forbidden/i,
+          );
+        } finally {
+          cwdSpy.mockRestore();
+        }
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
 });

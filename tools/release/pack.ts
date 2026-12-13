@@ -1761,11 +1761,14 @@ export function formatSha256FileLine(archiveSha256: string, archiveBasename: str
 export function parseSha256FileContent(
   raw: string,
 ): { readonly sha256: string; readonly filename: string } | null {
-  const lines = raw.split(/\r?\n/).filter((line) => line.length > 0);
-  if (lines.length !== 1) {
+  if (typeof raw !== 'string' || raw.includes('\r') || !raw.endsWith('\n')) {
     return null;
   }
-  const match = /^([0-9a-f]{64})  ([^\x00-\x1f\x7f/\\]+)$/.exec(lines[0]!);
+  const body = raw.slice(0, -1);
+  if (body.length === 0 || body.includes('\n')) {
+    return null;
+  }
+  const match = /^([0-9a-f]{64})  ([^\x00-\x1f\x7f/\\]+)$/.exec(body);
   if (match === null || match[1] === undefined || match[2] === undefined) {
     return null;
   }
@@ -1787,6 +1790,12 @@ export function packReleaseArchive(options: {
   readonly repoRoot?: string;
 }): ReleasePackReport {
   const start = performance.now();
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid pack options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
   const resolvedRepoRoot = resolveSafePackRepoRoot(
     options.repoRoot !== undefined ? options.repoRoot : REPO_ROOT,
   );
@@ -2128,6 +2137,28 @@ export function verifyAndReadReleaseArchive(options: {
   readonly maxUncompressedBytes?: number;
 }): VerifiedReleaseArchiveReadResult {
   const start = performance.now();
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    const label = formatUntrustedValue(rawOptions);
+    return {
+      report: {
+        ok: false,
+        mode: 'verify',
+        archivePath: label,
+        sha256FilePath: '',
+        archiveBytes: 0,
+        archiveSha256: '',
+        packageName: null,
+        packageVersion: null,
+        fileCount: 0,
+        aggregateSha256: null,
+        budgetsOk: false,
+        durationMs: roundMs(performance.now() - start),
+        errors: [`Invalid verify options "${label}" (expected plain object).`],
+      },
+      parsedArchive: null,
+    };
+  }
   const errors: string[] = [];
 
   const rawArchivePath: unknown = options.archivePath;

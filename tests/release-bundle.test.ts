@@ -1520,7 +1520,7 @@ describe('Release tool hygiene, sim import purity, and originality redline compl
           screenshotsDir: extShotsDir,
           outDir: path.join(extShotsDir, 'nested-out'),
         }),
-      ).toThrow(/overlap|--screenshots-dir/i);
+      ).toThrow(/Refusing.*overlap.*--screenshots-dir/i);
 
       const handoffDir = path.join(tmp, 'handoff-reloc-shots');
       const relocRes = bundleReleaseArtifacts({
@@ -1610,7 +1610,7 @@ describe('Release tool hygiene, sim import purity, and originality redline compl
           outDir: path.join(tmp, 'should-not-exist-smoke'),
           requireSmoke: true,
         }),
-      ).toThrow(/require-smoke|smoke/i);
+      ).toThrow(/Policy gate --require-smoke failed/i);
       expect(fs.existsSync(path.join(tmp, 'should-not-exist-smoke'))).toBe(false);
       expect(() =>
         bundleReleaseArtifacts({
@@ -1618,7 +1618,7 @@ describe('Release tool hygiene, sim import purity, and originality redline compl
           outDir: path.join(tmp, 'should-not-exist-shots'),
           requireScreenshots: true,
         }),
-      ).toThrow(/require-screenshots|screenshot/i);
+      ).toThrow(/Policy gate --require-screenshots failed/i);
       expect(fs.existsSync(path.join(tmp, 'should-not-exist-shots'))).toBe(false);
 
       // Finding #4: non-existent direct-child --out-dir under a symlinked/junctioned trusted repoRoot MUST succeed
@@ -2026,6 +2026,7 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
       const strayDiskRes = verifyReleaseBundle({ bundleDir: strayDiskDir });
       expect(strayDiskRes.ok).toBe(false);
       expect(strayDiskRes.errors.some((e) => /unexpected file.*rogue\.txt/i.test(e))).toBe(true);
+      expect(formatBundleVerifyHumanReport(strayDiskRes)).not.toContain('[PASS] inventory');
 
       // 5. Stray file injected into BOTH disk AND SHA256SUMS
       const forgedStrayDir = makeCleanBundle('forged-stray');
@@ -2708,6 +2709,181 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
         );
       } finally {
         danglingLstatSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17c Deep Spot-Check (Findings #1, #2a, #2b, #3, #5): guards non-object options/cwd, catches forged screens/*.png & 0-byte RELEASE_NOTES & false [PASS] inventory, rejects CRLF .sha256, and avoids duplicate staged gzip9 sweeps', () => {
+    const tmp = makeTempDir('nc-bundle-c17c-');
+    try {
+      const realBase = fs.realpathSync.native(tmp);
+      const srcDir = path.join(realBase, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const shots = createSyntheticScreenshots(path.join(srcDir, 'screens'));
+      const fullReceipt = writeReceipt(
+        path.join(srcDir, 'receipt-full.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: true, screenshots: shots }),
+      );
+      const fastReceipt = writeReceipt(
+        path.join(srcDir, 'receipt-fast.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+
+      // Finding #1: verifyReleaseBundle returns { ok: false } without throwing TypeError on non-object options;
+      // bundleReleaseArtifacts & parseBundleCliArgs throw Error (never TypeError) and reject unsafe cwd
+      for (const badOpts of [null, undefined, 'bad', 123, []] as unknown[]) {
+        const res = verifyReleaseBundle(badOpts as Parameters<typeof verifyReleaseBundle>[0]);
+        expect(res.ok).toBe(false);
+        expect(res.errors.length).toBeGreaterThan(0);
+
+        expect(() => {
+          try {
+            bundleReleaseArtifacts(badOpts as Parameters<typeof bundleReleaseArtifacts>[0]);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/options/i);
+      }
+
+      const hostileNullProto = Object.create(null) as unknown as string;
+      const hostileNullToString = { toString: null } as unknown as string;
+      for (const badCwd of [
+        null as unknown as string,
+        hostileNullProto,
+        hostileNullToString,
+        '',
+        '   ',
+        'cwd\nbad',
+        'cwd\x7fbad',
+      ]) {
+        expect(() => {
+          try {
+            parseBundleCliArgs(['--verify', 'handoff'], badCwd);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/cwd/i);
+      }
+      if (process.platform === 'win32') {
+        expect(() => parseBundleCliArgs(['--verify', 'handoff'], '\\\\attacker\\share')).toThrow(
+          /UNC|device|forbidden/i,
+        );
+        expect(() => parseBundleCliArgs(['--verify', 'handoff'], 'C:rel')).toThrow(
+          /drive-relative/i,
+        );
+        expect(() => parseBundleCliArgs(['--verify', 'handoff'], 'D:\\bad*dir')).toThrow(
+          /illegal Windows/i,
+        );
+      }
+
+      // Finding #2(a): deleted screens/ + forged screens/forged-extra.png in SHA256SUMS MUST NOT be suppressed!
+      const forgedPngBundle = path.join(realBase, 'forged-png-missing-screens');
+      bundleReleaseArtifacts({
+        receiptPath: fullReceipt,
+        outDir: forgedPngBundle,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+      fs.rmSync(path.join(forgedPngBundle, 'screens'), { recursive: true, force: true });
+      const forgedSumsPath = path.join(forgedPngBundle, SHA256SUMS_FILENAME);
+      const origSumsLines = fs.readFileSync(forgedSumsPath, 'utf8').trim().split('\n');
+      const withForgedExtra = [
+        ...origSumsLines,
+        `${sha256Hex('forged-png')}  screens/forged-extra.png`,
+      ].sort((a, b) => (a.slice(66) < b.slice(66) ? -1 : a.slice(66) > b.slice(66) ? 1 : 0));
+      fs.writeFileSync(forgedSumsPath, `${withForgedExtra.join('\n')}\n`, 'utf8');
+      const forgedMissingRes = verifyReleaseBundle({ bundleDir: forgedPngBundle });
+      expect(forgedMissingRes.ok).toBe(false);
+      expect(
+        forgedMissingRes.errors.some((e) =>
+          /unexpected artifact.*screens\/forged-extra\.png/i.test(e),
+        ),
+        `Expected forged screens/forged-extra.png to be flagged, got:\n${forgedMissingRes.errors.join('\n')}`,
+      ).toBe(true);
+
+      // Finding #2(a) part 2: screenshots.passed === false + missing screens/ + forged screens/evil.png
+      const failedShotBundle = path.join(realBase, 'failed-shot-missing-screens');
+      fs.cpSync(forgedPngBundle, failedShotBundle, { recursive: true });
+      const failedReceiptPath = path.join(failedShotBundle, NORMALIZED_RECEIPT_FILENAME);
+      const parsedFailedReceipt = JSON.parse(fs.readFileSync(failedReceiptPath, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      const smokeObj = parsedFailedReceipt['smoke'] as Record<string, unknown>;
+      const rootPreviewObj = smokeObj['rootPreview'] as Record<string, unknown>;
+      const scObj = rootPreviewObj['screenshots'] as Record<string, unknown>;
+      scObj['passed'] = false;
+      fs.writeFileSync(failedReceiptPath, `${JSON.stringify(parsedFailedReceipt, null, 2)}\n`, 'utf8');
+      const failedShotRes = verifyReleaseBundle({ bundleDir: failedShotBundle });
+      expect(failedShotRes.ok).toBe(false);
+      expect(
+        failedShotRes.errors.some((e) =>
+          /unexpected artifact.*screens\/forged-extra\.png/i.test(e),
+        ),
+        `Expected forged PNG flagged even with screenshots.passed=false:\n${failedShotRes.errors.join('\n')}`,
+      ).toBe(true);
+
+      // Finding #2(b): truncated 0-byte RELEASE_NOTES.md (without updating SHA256SUMS) must be flagged non-empty AND never print [PASS] inventory
+      const truncNotesBundle = path.join(realBase, 'trunc-notes-bundle');
+      bundleReleaseArtifacts({ receiptPath: fastReceipt, outDir: truncNotesBundle });
+      fs.writeFileSync(path.join(truncNotesBundle, RELEASE_NOTES_FILENAME), '', 'utf8');
+      const truncNotesRes = verifyReleaseBundle({ bundleDir: truncNotesBundle });
+      expect(truncNotesRes.ok).toBe(false);
+      expect(
+        truncNotesRes.errors.some((e) => /RELEASE_NOTES\.md.*non-empty/i.test(e)),
+        `Expected 0-byte RELEASE_NOTES.md diagnostic, got:\n${truncNotesRes.errors.join('\n')}`,
+      ).toBe(true);
+      expect(formatBundleVerifyHumanReport(truncNotesRes)).not.toContain('[PASS] inventory');
+
+      // Finding #3: CRLF, blank lines, and missing trailing LF in .sha256 sidecar MUST fail bundleReleaseArtifacts
+      for (const [label, transform] of [
+        ['CRLF', (s: string) => s.replace(/\n/g, '\r\n')],
+        ['blank-lines', (s: string) => `\n${s}\n`],
+        ['missing-trailing-lf', (s: string) => s.replace(/\n$/, '')],
+      ] as const) {
+        const badShaSrc = path.join(realBase, `bad-sha-${label}`);
+        const badArch = createSyntheticArchive(badShaSrc);
+        const badRec = writeReceipt(
+          path.join(badShaSrc, 'receipt.json'),
+          buildValidReceiptObject({ archive: badArch, mode: 'fast', includeSmoke: false, screenshots: null }),
+        );
+        const origShaText = fs.readFileSync(badArch.sha256FilePath, 'utf8');
+        fs.writeFileSync(badArch.sha256FilePath, transform(origShaText), 'utf8');
+        expect(
+          () =>
+            bundleReleaseArtifacts({
+              receiptPath: badRec,
+              outDir: path.join(realBase, `bad-sha-out-${label}`),
+            }),
+          `bundleReleaseArtifacts must reject ${label} .sha256 sidecar`,
+        ).toThrow(/Checksum file.*invalid format/i);
+      }
+
+      // Finding #5: bundleReleaseArtifacts reuses verified archive provenance for stagedVerification (1x gzip9 sweep, NOT 2x!)
+      const parsedTar = parseAndValidateDeterministicTarGz(fs.readFileSync(archive.archivePath));
+      const payloadFileCount = parsedTar.files.length - 1; // excluding build-manifest.json
+      const gzipSpy = vi.spyOn(zlib, 'gzipSync');
+      try {
+        const perfBundleOut = path.join(realBase, 'perf-single-gzip-bundle');
+        const perfRes = bundleReleaseArtifacts({
+          receiptPath: fastReceipt,
+          outDir: perfBundleOut,
+        });
+        expect(perfRes.ok).toBe(true);
+        expect(perfRes.stagedVerification.ok).toBe(true);
+        expect(
+          gzipSpy.mock.calls.length,
+          `Expected 1x payload gzip9 sweep (${payloadFileCount} calls), got ${gzipSpy.mock.calls.length}`,
+        ).toBe(payloadFileCount);
+      } finally {
+        gzipSpy.mockRestore();
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

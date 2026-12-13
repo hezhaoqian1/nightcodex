@@ -1041,7 +1041,9 @@ export function parseCutCliArgs(
         throw new Error('Option --release-dir requires a non-empty valid path.');
       }
       assertSafeWindowsDirSegments(nextRaw, nextRaw, '--release-dir');
-      releaseDir = path.resolve(process.cwd(), nextRaw);
+      const resolvedReleaseDir = path.resolve(process.cwd(), nextRaw);
+      assertSafeWindowsDirSegments(resolvedReleaseDir, nextRaw, '--release-dir');
+      releaseDir = resolvedReleaseDir;
       sawReleaseDir = true;
       i += 1;
     } else if (arg.startsWith('--release-dir=')) {
@@ -1053,7 +1055,9 @@ export function parseCutCliArgs(
         throw new Error('Option --release-dir requires a non-empty valid path.');
       }
       assertSafeWindowsDirSegments(rawVal, rawVal, '--release-dir');
-      releaseDir = path.resolve(process.cwd(), rawVal);
+      const resolvedReleaseDir = path.resolve(process.cwd(), rawVal);
+      assertSafeWindowsDirSegments(resolvedReleaseDir, rawVal, '--release-dir');
+      releaseDir = resolvedReleaseDir;
       sawReleaseDir = true;
     } else if (arg === '--out') {
       if (sawOutFile) {
@@ -1465,6 +1469,12 @@ export async function runReleaseCut(
   signal?: AbortSignal,
 ): Promise<ReleaseCutReport> {
   const wallStart = performance.now();
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid cut options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
   const resolvedRepoRoot = resolveSafeCutRepoRoot(repoRoot);
   const runners: ReleaseCutRunners = 'runners' in options && options.runners !== undefined ? options.runners : {};
 
@@ -2154,12 +2164,24 @@ export async function runReleaseCut(
       }
     };
 
+    const stage3VerifiedArchiveHint =
+      runners.verifyArchive === undefined &&
+      verifiedVerify !== null &&
+      verifiedVerify.ok &&
+      verifiedVerify.budgetsOk
+        ? {
+            archiveSha256: verifiedVerify.archiveSha256,
+            archiveVerify: verifiedVerify,
+          }
+        : undefined;
+
     let currentReport: ReleaseCutReport = report;
 
     if (verifyReceipt && effectiveReportOut !== null && canonicalReportOut !== null && !reportOutConflictBlocked) {
       if (!report.ok) {
         return {
           ...report,
+          wallDurationMs: roundMs(performance.now() - wallStart),
           receiptVerification: null,
         };
       }
@@ -2172,6 +2194,9 @@ export async function runReleaseCut(
           requireFull: mode === 'full',
           requireSmoke: smoke,
           requireScreenshots: effectiveSmokeScreenshotsDir !== null,
+          ...(runners.verifyReceipt === undefined && stage3VerifiedArchiveHint !== undefined
+            ? { preVerifiedArchive: stage3VerifiedArchiveHint }
+            : {}),
         });
         checkAborted();
 
@@ -2310,6 +2335,7 @@ export async function runReleaseCut(
           if (verifyProvenanceErrors.length === 0) {
             currentReport = {
               ...report,
+              wallDurationMs: roundMs(performance.now() - wallStart),
               receiptVerification,
             };
           } else {
@@ -2324,6 +2350,7 @@ export async function runReleaseCut(
               {
                 ...report,
                 ok: false,
+                wallDurationMs: roundMs(performance.now() - wallStart),
                 bundleOut: effectiveBundleOut,
                 bundle: null,
                 receiptVerification: normalizedVerification,
@@ -2342,6 +2369,7 @@ export async function runReleaseCut(
             {
               ...report,
               ok: false,
+              wallDurationMs: roundMs(performance.now() - wallStart),
               bundleOut: effectiveBundleOut,
               bundle: null,
               receiptVerification,
@@ -2362,6 +2390,7 @@ export async function runReleaseCut(
           {
             ...report,
             ok: false,
+            wallDurationMs: roundMs(performance.now() - wallStart),
             bundleOut: effectiveBundleOut,
             bundle: null,
             receiptVerification: null,
@@ -2504,6 +2533,9 @@ export async function runReleaseCut(
           requireScreenshots: smoke && effectiveSmokeScreenshotsDir !== null,
           force: bundleForce,
           repoRoot: resolvedRepoRoot,
+          ...(runners.bundleArtifacts === undefined && stage3VerifiedArchiveHint !== undefined
+            ? { preVerifiedArchive: stage3VerifiedArchiveHint }
+            : {}),
         });
         checkAborted();
 
@@ -2943,6 +2975,7 @@ export async function runReleaseCut(
             const summary = toCutBundleSummary(bundleReport);
             return {
               ...currentReport,
+              wallDurationMs: roundMs(performance.now() - wallStart),
               bundleOut: summary.outDir,
               bundle: summary,
             };
@@ -2955,6 +2988,7 @@ export async function runReleaseCut(
             {
               ...currentReport,
               ok: false,
+              wallDurationMs: roundMs(performance.now() - wallStart),
               bundleOut: effectiveBundleOut,
               bundle: normalizedSummary,
               failureReasons: [
@@ -2972,6 +3006,7 @@ export async function runReleaseCut(
           {
             ...currentReport,
             ok: false,
+            wallDurationMs: roundMs(performance.now() - wallStart),
             bundleOut: effectiveBundleOut,
             bundle: failedSummary,
             failureReasons: [
@@ -2990,6 +3025,7 @@ export async function runReleaseCut(
           {
             ...currentReport,
             ok: false,
+            wallDurationMs: roundMs(performance.now() - wallStart),
             bundleOut: effectiveBundleOut,
             bundle: null,
             failureReasons: [...currentReport.failureReasons, `[bundle] FAIL: ${msg}`],

@@ -1413,17 +1413,18 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
 
   it('Finding 3 (P1): blocks Windows drive-relative paths (C:foo, C:..\\foo), NT \\\\??\\\\ prefixes, and UNC \\\\server\\share paths in CLI & receipts', () => {
     if (process.platform === 'win32') {
-      for (const badCliPath of [
-        'C:receipt.json',
-        'C:..\\bundle\\receipt.json',
-        '\\\\??\\D:\\bundle\\receipt.json',
-        '\\\\attacker\\share\\receipt.json',
-        '//attacker/share/receipt.json',
-        'CON\\..\\receipt.json',
-        'foo.\\..\\receipt.json',
-      ]) {
+      const badCliCases: ReadonlyArray<readonly [string, RegExp]> = [
+        ['C:receipt.json', /drive-relative/i],
+        ['C:..\\bundle\\receipt.json', /drive-relative/i],
+        ['\\\\??\\D:\\bundle\\receipt.json', /device|NT|extended-length|UNC/i],
+        ['\\\\attacker\\share\\receipt.json', /device|NT|extended-length|UNC/i],
+        ['//attacker/share/receipt.json', /device|NT|extended-length|UNC/i],
+        ['CON\\..\\receipt.json', /reserved device name/i],
+        ['foo.\\..\\receipt.json', /dot or whitespace/i],
+      ];
+      for (const [badCliPath, expectedRe] of badCliCases) {
         expect(() => parseVerifyReceiptCliArgs([badCliPath], 'D:\\work'), badCliPath).toThrow(
-          /Refusing/i,
+          expectedRe,
         );
       }
 
@@ -2038,6 +2039,140 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       } finally {
         singleStatSpy.mockRestore();
       }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17c Deep Spot-Check (Findings #1 & #5): guards non-object options/cwd without TypeError and cryptographically gates preVerifiedArchive fast-path', () => {
+    const tmp = makeTempDir('nightcodex-vr-c17c-');
+    try {
+      // Finding #1: verifyReleaseReceipt returns { ok: false } without throwing TypeError on non-object options
+      for (const badOpts of [null, undefined, 'bad', 123, []] as unknown[]) {
+        const res = verifyReleaseReceipt(badOpts as Parameters<typeof verifyReleaseReceipt>[0]);
+        expect(res.ok).toBe(false);
+        expect(res.errors.length).toBeGreaterThan(0);
+      }
+
+      // Finding #1: parseVerifyReceiptCliArgs validates cwd upfront (no raw TypeError, no Windows UNC bypass)
+      const hostileA = Object.create(null) as unknown as string;
+      const hostileB = { toString: null } as unknown as string;
+      for (const badCwd of [
+        null as unknown as string,
+        hostileA,
+        hostileB,
+        '',
+        '   ',
+        'cwd\nbad',
+        'cwd\x7fbad',
+      ]) {
+        expect(() => {
+          try {
+            parseVerifyReceiptCliArgs(['r.json'], badCwd);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/cwd/i);
+      }
+      if (process.platform === 'win32') {
+        expect(() => parseVerifyReceiptCliArgs(['r.json'], '\\\\attacker\\share')).toThrow(
+          /UNC|device|forbidden/i,
+        );
+        expect(() => parseVerifyReceiptCliArgs(['r.json'], 'C:rel')).toThrow(/drive-relative/i);
+        expect(() => parseVerifyReceiptCliArgs(['r.json'], 'D:\\bad*dir')).toThrow(
+          /illegal Windows/i,
+        );
+      }
+
+      // Finding #5: preVerifiedArchive skips redundant gzip9 re-compression when on-disk archive & .sha256 match,
+      // and STILL fails closed when on-disk archive or .sha256 sidecar is tampered!
+      const relDir = path.join(tmp, 'release');
+      const archive = createSyntheticArchive(relDir);
+      const validReceipt = writeReceipt(
+        path.join(relDir, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const baseline = verifyReleaseReceipt({ receiptPath: validReceipt });
+      expect(baseline.ok, baseline.errors.join('\n')).toBe(true);
+      expect(baseline.archiveVerify).not.toBeNull();
+      const verifiedHint = {
+        archiveSha256: baseline.archiveSha256 as string,
+        archiveVerify: baseline.archiveVerify as NonNullable<typeof baseline.archiveVerify>,
+      };
+
+      const gzipSpy = vi.spyOn(zlib, 'gzipSync');
+      try {
+        const fastRes = verifyReleaseReceipt({
+          receiptPath: validReceipt,
+          preVerifiedArchive: verifiedHint,
+        });
+        expect(fastRes.ok, fastRes.errors.join('\n')).toBe(true);
+        expect(gzipSpy.mock.calls.length).toBe(0);
+      } finally {
+        gzipSpy.mockRestore();
+      }
+
+      // Tampering 1 byte of the archive on disk MUST STILL fail closed even with preVerifiedArchive!
+      const origArchBuf = fs.readFileSync(archive.archivePath);
+      const tamperedBuf = Buffer.from(origArchBuf);
+      tamperedBuf[tamperedBuf.byteLength - 1] = (tamperedBuf[tamperedBuf.byteLength - 1] ?? 0) ^ 0xff;
+      fs.writeFileSync(archive.archivePath, tamperedBuf);
+      const tamperedRes = verifyReleaseReceipt({
+        receiptPath: validReceipt,
+        preVerifiedArchive: verifiedHint,
+      });
+      expect(tamperedRes.ok).toBe(false);
+
+      // Restore archive and tamper .sha256 sidecar -> MUST STILL fail closed even with preVerifiedArchive!
+      fs.writeFileSync(archive.archivePath, origArchBuf);
+      fs.writeFileSync(
+        archive.sha256FilePath,
+        `${'0'.repeat(64)}  ${path.basename(archive.archivePath)}\n`,
+        'utf8',
+      );
+      const badShaRes = verifyReleaseReceipt({
+        receiptPath: validReceipt,
+        preVerifiedArchive: verifiedHint,
+      });
+      expect(badShaRes.ok).toBe(false);
+
+      // R1 P1: invalid maxArchiveUncompressedBytes (NaN/Infinity/float/string) AND tighter uncompressed cap
+      // between compressed archiveBytes and uncompressed tar size MUST fail closed even with preVerifiedArchive!
+      fs.writeFileSync(
+        archive.sha256FilePath,
+        `${archive.archiveSha256}  ${path.basename(archive.archivePath)}\n`,
+        'utf8',
+      );
+      for (const badCap of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        100_000.5,
+        '99999999' as unknown as number,
+      ]) {
+        const badCapRes = verifyReleaseReceipt({
+          receiptPath: validReceipt,
+          maxArchiveUncompressedBytes: badCap,
+          preVerifiedArchive: verifiedHint,
+        });
+        expect(badCapRes.ok, `invalid cap ${String(badCap)} must fail`).toBe(false);
+        expect(
+          badCapRes.errors.some((e) => /Invalid maxUncompressedBytes/i.test(e)),
+          `invalid cap ${String(badCap)} errors: ${badCapRes.errors.join('\n')}`,
+        ).toBe(true);
+      }
+
+      const tighterUncompressedCap = verifiedHint.archiveVerify.archiveBytes + 128;
+      const tightCapRes = verifyReleaseReceipt({
+        receiptPath: validReceipt,
+        maxArchiveUncompressedBytes: tighterUncompressedCap,
+        preVerifiedArchive: verifiedHint,
+      });
+      expect(
+        tightCapRes.ok,
+        `tighter uncompressed cap (${tighterUncompressedCap} B) must NOT be bypassed by preVerifiedArchive`,
+      ).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

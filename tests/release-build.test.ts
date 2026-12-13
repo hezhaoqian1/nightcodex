@@ -3490,4 +3490,59 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17c Deep Spot-Check (Finding #4): formatHumanReport handles 150k manifest files without Math.max spread RangeError', () => {
+    const sampleEntry = {
+      path: 'assets/chunk-000000.js',
+      kind: 'js' as const,
+      rawBytes: 100,
+      decimalKb: 0.1,
+      gzipBytes: 50,
+      gzipDecimalKb: 0.05,
+      sha256: 'a'.repeat(64),
+    };
+    const hugeFiles = Array.from({ length: 150_000 }, () => sampleEntry);
+    const hugeReport = {
+      ok: true,
+      outDir: '/tmp/dist',
+      reproducibleVerified: false,
+      reproducible: null,
+      diffSummary: [],
+      pass1: {
+        durationMs: 10,
+        manifestSha256: 'b'.repeat(64),
+        manifest: {
+          schemaVersion: 1 as const,
+          packageName: 'nightcodex',
+          packageVersion: '0.1.0',
+          viteVersion: '8.4.0',
+          phaserVersion: '3.90.0',
+          base: './',
+          entry: { html: 'index.html' as const, scripts: [], stylesheets: [] },
+          files: hugeFiles,
+          totals: {
+            fileCount: hugeFiles.length,
+            rawBytes: hugeFiles.length * 100,
+            decimalKb: hugeFiles.length * 0.1,
+            gzipBytes: hugeFiles.length * 50,
+            gzipDecimalKb: hugeFiles.length * 0.05,
+            jsRawBytes: hugeFiles.length * 100,
+            jsGzipBytes: hugeFiles.length * 50,
+            cssRawBytes: 0,
+            cssGzipBytes: 0,
+            htmlRawBytes: 0,
+            htmlGzipBytes: 0,
+          },
+          aggregateSha256: 'c'.repeat(64),
+        },
+      },
+      pass2: null,
+      budgets: {
+        ok: true,
+        evaluatedChunkCount: 0,
+        violations: [],
+      },
+    };
+    expect(() => formatHumanReport(hugeReport)).not.toThrow();
+  });
 });

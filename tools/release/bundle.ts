@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { assertSafeOutDir, bytesToDecimalKb, compareAscii } from './build';
 import { parseSha256FileContent } from './pack';
 import {
+  DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
   MAX_RECEIPT_FILE_BYTES,
   inspectPngHeaderBuffer,
   verifyReleaseReceipt,
+  type PreVerifiedArchiveHint,
   type ReleaseReceiptVerifyReport,
   type ScreenshotKind,
   type VerifiedScreenshotRecord,
@@ -83,6 +85,7 @@ export interface BundleReleaseOptions {
   readonly repoRoot?: string;
   readonly maxReceiptBytes?: number;
   readonly maxArchiveUncompressedBytes?: number;
+  readonly preVerifiedArchive?: PreVerifiedArchiveHint;
 }
 
 export interface BundledArtifactRecord {
@@ -226,6 +229,7 @@ interface InternalSha256SumsVerifyResult {
   readonly result: Sha256SumsVerifyResult;
   readonly manifestSha256: string | null;
   readonly verifiedBytesByPath: ReadonlyMap<string, number>;
+  readonly actualBytesByPath: ReadonlyMap<string, number>;
   readonly diskDirs: readonly string[];
 }
 
@@ -997,11 +1001,29 @@ function hashRegularFileSafe(params: {
   }
 }
 
+function resolveSafeBundleCwd(rawCwd: unknown): string {
+  if (!isCleanNonEmptyString(rawCwd)) {
+    throw new Error(
+      `Invalid cwd "${formatUntrustedValue(rawCwd)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertValidWindowsPath(rawCwd, rawCwd, 'cwd');
+  const resolved = path.resolve(rawCwd);
+  assertValidWindowsPath(resolved, rawCwd, 'cwd');
+  return resolved;
+}
+
 export function parseBundleCliArgs(
   argv: readonly string[],
   cwd: string = process.cwd(),
 ): BundleCliOptions {
-  const resolvedCwd = path.resolve(cwd);
+  const resolvedCwd = resolveSafeBundleCwd(cwd);
+  const resolveCheckedCliPath = (raw: string, flag: string): string => {
+    assertValidWindowsPath(raw, raw, flag);
+    const resolved = path.resolve(resolvedCwd, raw);
+    assertValidWindowsPath(resolved, raw, flag);
+    return resolved;
+  };
 
   let verifyBundleDir: string | null = null;
   let sawVerify = false;
@@ -1068,8 +1090,7 @@ export function parseBundleCliArgs(
         throw new Error('Duplicate --verify option.');
       }
       const { raw, nextIdx } = consumePathArg('--verify', i);
-      assertValidWindowsPath(raw, raw, '--verify');
-      verifyBundleDir = path.resolve(resolvedCwd, raw);
+      verifyBundleDir = resolveCheckedCliPath(raw, '--verify');
       sawVerify = true;
       i = nextIdx;
     } else if (arg.startsWith('--verify=')) {
@@ -1077,8 +1098,7 @@ export function parseBundleCliArgs(
         throw new Error('Duplicate --verify option.');
       }
       const raw = validateCliPathValue(arg.slice('--verify='.length), '--verify');
-      assertValidWindowsPath(raw, raw, '--verify');
-      verifyBundleDir = path.resolve(resolvedCwd, raw);
+      verifyBundleDir = resolveCheckedCliPath(raw, '--verify');
       sawVerify = true;
     } else if (arg === '--force') {
       if (sawForce) {
@@ -1110,8 +1130,7 @@ export function parseBundleCliArgs(
       }
       const { raw, nextIdx } = consumePathArg('--receipt', i);
       assertRawFileNotDirPath(raw, '--receipt path');
-      assertValidWindowsPath(raw, raw, '--receipt');
-      receiptFromFlag = path.resolve(resolvedCwd, raw);
+      receiptFromFlag = resolveCheckedCliPath(raw, '--receipt');
       sawReceiptFlag = true;
       i = nextIdx;
     } else if (arg.startsWith('--receipt=')) {
@@ -1120,16 +1139,14 @@ export function parseBundleCliArgs(
       }
       const raw = validateCliPathValue(arg.slice('--receipt='.length), '--receipt');
       assertRawFileNotDirPath(raw, '--receipt path');
-      assertValidWindowsPath(raw, raw, '--receipt');
-      receiptFromFlag = path.resolve(resolvedCwd, raw);
+      receiptFromFlag = resolveCheckedCliPath(raw, '--receipt');
       sawReceiptFlag = true;
     } else if (arg === '--out-dir') {
       if (sawOutDir) {
         throw new Error('Duplicate --out-dir option.');
       }
       const { raw, nextIdx } = consumePathArg('--out-dir', i);
-      assertValidWindowsPath(raw, raw, '--out-dir');
-      outDir = path.resolve(resolvedCwd, raw);
+      outDir = resolveCheckedCliPath(raw, '--out-dir');
       sawOutDir = true;
       i = nextIdx;
     } else if (arg.startsWith('--out-dir=')) {
@@ -1137,16 +1154,14 @@ export function parseBundleCliArgs(
         throw new Error('Duplicate --out-dir option.');
       }
       const raw = validateCliPathValue(arg.slice('--out-dir='.length), '--out-dir');
-      assertValidWindowsPath(raw, raw, '--out-dir');
-      outDir = path.resolve(resolvedCwd, raw);
+      outDir = resolveCheckedCliPath(raw, '--out-dir');
       sawOutDir = true;
     } else if (arg === '--source-bundle-dir') {
       if (sawSourceBundleDir) {
         throw new Error('Duplicate --source-bundle-dir option.');
       }
       const { raw, nextIdx } = consumePathArg('--source-bundle-dir', i);
-      assertValidWindowsPath(raw, raw, '--source-bundle-dir');
-      sourceBundleDir = path.resolve(resolvedCwd, raw);
+      sourceBundleDir = resolveCheckedCliPath(raw, '--source-bundle-dir');
       sawSourceBundleDir = true;
       i = nextIdx;
     } else if (arg.startsWith('--source-bundle-dir=')) {
@@ -1157,16 +1172,14 @@ export function parseBundleCliArgs(
         arg.slice('--source-bundle-dir='.length),
         '--source-bundle-dir',
       );
-      assertValidWindowsPath(raw, raw, '--source-bundle-dir');
-      sourceBundleDir = path.resolve(resolvedCwd, raw);
+      sourceBundleDir = resolveCheckedCliPath(raw, '--source-bundle-dir');
       sawSourceBundleDir = true;
     } else if (arg === '--screenshots-dir') {
       if (sawScreenshotsDir) {
         throw new Error('Duplicate --screenshots-dir option.');
       }
       const { raw, nextIdx } = consumePathArg('--screenshots-dir', i);
-      assertValidWindowsPath(raw, raw, '--screenshots-dir');
-      screenshotsDir = path.resolve(resolvedCwd, raw);
+      screenshotsDir = resolveCheckedCliPath(raw, '--screenshots-dir');
       sawScreenshotsDir = true;
       i = nextIdx;
     } else if (arg.startsWith('--screenshots-dir=')) {
@@ -1177,8 +1190,7 @@ export function parseBundleCliArgs(
         arg.slice('--screenshots-dir='.length),
         '--screenshots-dir',
       );
-      assertValidWindowsPath(raw, raw, '--screenshots-dir');
-      screenshotsDir = path.resolve(resolvedCwd, raw);
+      screenshotsDir = resolveCheckedCliPath(raw, '--screenshots-dir');
       sawScreenshotsDir = true;
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown CLI flag: ${arg}`);
@@ -1243,8 +1255,7 @@ export function parseBundleCliArgs(
       );
     }
     assertRawFileNotDirPath(rawPos, 'positional receipt path');
-    assertValidWindowsPath(rawPos, rawPos, 'positional receipt path');
-    receiptPath = path.resolve(resolvedCwd, rawPos);
+    receiptPath = resolveCheckedCliPath(rawPos, 'positional receipt path');
   }
 
   if (!help) {
@@ -1451,6 +1462,7 @@ function verifySha256SumsManifestWithDigest(
     },
     manifestSha256: mSha256,
     verifiedBytesByPath: emptyBytes,
+    actualBytesByPath: emptyBytes,
     diskDirs: [],
   });
 
@@ -1716,6 +1728,7 @@ function verifySha256SumsManifestWithDigest(
 
   let verifiedFileCount = 0;
   const verifiedBytesByPath = new Map<string, number>();
+  const actualBytesByPath = new Map<string, number>();
   let verifyDiagCount = 0;
   let suppressedVerifyDiags = 0;
   const pushVerifyDiag = (msg: string): void => {
@@ -1749,6 +1762,7 @@ function verifySha256SumsManifestWithDigest(
       pushVerifyDiag(fileHash.error);
       continue;
     }
+    actualBytesByPath.set(entry.relativePath, fileHash.bytes);
     if (fileHash.sha256 !== entry.sha256) {
       pushVerifyDiag(
         `SHA-256 mismatch for "${entry.relativePath}": expected ${entry.sha256}, actual ${fileHash.sha256}.`,
@@ -1794,6 +1808,7 @@ function verifySha256SumsManifestWithDigest(
     },
     manifestSha256: manifestRead.sha256,
     verifiedBytesByPath,
+    actualBytesByPath,
     diskDirs: actualDiskDirs,
   };
 }
@@ -1809,6 +1824,29 @@ export function verifyReleaseBundle(
   options: VerifyReleaseBundleOptions,
 ): ReleaseBundleVerifyReport {
   const start = performance.now();
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    const label = formatUntrustedValue(rawOptions);
+    return {
+      ok: false,
+      bundleDir: label,
+      receiptPath: `${label}/${NORMALIZED_RECEIPT_FILENAME}`,
+      manifestPath: `${label}/${SHA256SUMS_FILENAME}`,
+      releaseNotesPath: `${label}/${RELEASE_NOTES_FILENAME}`,
+      packageName: null,
+      packageVersion: null,
+      receiptMode: null,
+      archiveSha256: null,
+      aggregateSha256: null,
+      sha256SumsSha256: null,
+      verifiedFileCount: 0,
+      screenshotCount: 0,
+      manifestVerification: null,
+      receiptVerification: null,
+      durationMs: roundMs(performance.now() - start),
+      errors: [`Invalid verify options "${label}" (expected plain object).`],
+    };
+  }
   const requireFull = options.requireFull ?? false;
   const requireSmoke = options.requireSmoke ?? false;
   const requireScreenshots = options.requireScreenshots ?? false;
@@ -1961,7 +1999,7 @@ export function verifyReleaseBundle(
     }
     if (!manifestEntryByPath.has(RELEASE_NOTES_FILENAME)) {
       pushError(`SHA256SUMS is missing required bundle artifact "${RELEASE_NOTES_FILENAME}".`);
-    } else if (manifestWithDigest.verifiedBytesByPath.get(RELEASE_NOTES_FILENAME) === 0) {
+    } else if (manifestWithDigest.actualBytesByPath.get(RELEASE_NOTES_FILENAME) === 0) {
       pushError(`Bundled "${RELEASE_NOTES_FILENAME}" must be non-empty.`);
     }
   }
@@ -2020,6 +2058,7 @@ export function verifyReleaseBundle(
       ]);
 
       let expectScreensDir = false;
+      let hasDeclaredScreenshotNames = false;
       if (receiptVerification.screenshots.checked) {
         const expectedScreensDir = path.join(canonicalBundleDir, SCREENS_DIR_NAME);
         const seenKinds = new Set<ScreenshotKind>();
@@ -2029,6 +2068,7 @@ export function verifyReleaseBundle(
             const shotRel = `${SCREENS_DIR_NAME}/${shot.filename}`;
             expectedRelPaths.add(shotRel);
             expectScreensDir = true;
+            hasDeclaredScreenshotNames = true;
             if (shot.ok) {
               if (!pathsEqual(path.dirname(shot.resolvedPath), expectedScreensDir)) {
                 pushError(
@@ -2041,6 +2081,19 @@ export function verifyReleaseBundle(
                   `Bundled screenshot "${shotRel}" byte size changed between SHA256SUMS verification (${manifestShotBytes} B) and receipt verification (${shot.actualBytes} B).`,
                 );
               }
+            }
+          }
+        }
+        if (
+          receiptVerification.screenshots.files.length === 0 &&
+          receiptVerification.screenshots.declaredFilenames !== undefined &&
+          receiptVerification.screenshots.declaredFilenames.length > 0
+        ) {
+          for (const declaredName of receiptVerification.screenshots.declaredFilenames) {
+            if (isCleanFilenameWithExt(declaredName, '.png')) {
+              expectedRelPaths.add(`${SCREENS_DIR_NAME}/${declaredName}`);
+              expectScreensDir = true;
+              hasDeclaredScreenshotNames = true;
             }
           }
         }
@@ -2061,7 +2114,7 @@ export function verifyReleaseBundle(
       }
 
       const screenshotsInventoryUnresolved =
-        isScreenshotsInventoryUnresolved(receiptVerification);
+        !hasDeclaredScreenshotNames && isScreenshotsInventoryUnresolved(receiptVerification);
 
       if (manifestVerification.entries.length > 0) {
         const sortedExpected = Array.from(expectedRelPaths).sort(compareAscii);
@@ -2463,7 +2516,7 @@ function isScreenshotsInventoryUnresolved(
   }
   if (
     sc.errors.some((e) =>
-      /does not contain.*screenshots|must declare exactly|has invalid filename|does not match filename|missing required canonical kind|duplicate kind|duplicate\/case-colliding filename/i.test(
+      /does not contain.*screenshots|screenshots\.passed is false|must declare exactly|has invalid filename|does not match filename|missing required canonical kind|duplicate kind|duplicate\/case-colliding filename/i.test(
         e,
       ),
     )
@@ -2480,6 +2533,12 @@ function isScreenshotsInventoryUnresolved(
 
 export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBundleReport {
   const start = performance.now();
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid bundle options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
   const force = options.force ?? false;
   const requireFull = options.requireFull ?? false;
   const requireSmoke = options.requireSmoke ?? false;
@@ -2594,6 +2653,9 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     ...(options.maxReceiptBytes !== undefined ? { maxReceiptBytes: options.maxReceiptBytes } : {}),
     ...(options.maxArchiveUncompressedBytes !== undefined
       ? { maxArchiveUncompressedBytes: options.maxArchiveUncompressedBytes }
+      : {}),
+    ...(options.preVerifiedArchive !== undefined
+      ? { preVerifiedArchive: options.preVerifiedArchive }
       : {}),
   });
 
@@ -2985,6 +3047,7 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     fs.writeFileSync(path.join(stageDir, SHA256SUMS_FILENAME), sha256SumsBuffer, { flag: 'wx' });
 
     // Post-stage self-verification #1: full offline receipt & archive & PNG verification on staged bundle.
+    // Reuses verified source archiveVerify ONLY after on-disk O_NOFOLLOW SHA-256 + .sha256 sidecar verification passes.
     const stagedVerification = verifyReleaseReceipt({
       receiptPath: path.join(stageDir, NORMALIZED_RECEIPT_FILENAME),
       bundleDir: stageDir,
@@ -2995,6 +3058,12 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
       ...(options.maxArchiveUncompressedBytes !== undefined
         ? { maxArchiveUncompressedBytes: options.maxArchiveUncompressedBytes }
         : {}),
+      preVerifiedArchive: {
+        archiveSha256,
+        archiveVerify,
+        verifiedMaxUncompressedBytes:
+          options.maxArchiveUncompressedBytes ?? DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+      },
     });
     if (!stagedVerification.ok) {
       const detail =
@@ -3283,6 +3352,12 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
         id: 'inventory',
         tag: 'SKIP',
         summary: 'SKIPPED (receipt archive metadata unavailable)',
+      });
+    } else if (!report.manifestVerification.ok) {
+      rows.push({
+        id: 'inventory',
+        tag: 'SKIP',
+        summary: 'SKIPPED (SHA256SUMS manifest verification failed)',
       });
     } else if (isScreenshotsInventoryUnresolved(report.receiptVerification)) {
       rows.push({

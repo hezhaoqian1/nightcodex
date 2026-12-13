@@ -4006,10 +4006,12 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
   );
   lines.push('');
 
-  const pathWidth = Math.max(
-    4,
-    ...manifest.files.map((entry) => entry.path.length),
-  );
+  let pathWidth = 4;
+  for (const entry of manifest.files) {
+    if (entry.path.length > pathWidth) {
+      pathWidth = entry.path.length;
+    }
+  }
   const header = [
     'Path'.padEnd(pathWidth),
     'Kind'.padEnd(8),
