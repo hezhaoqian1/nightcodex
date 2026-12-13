@@ -2258,24 +2258,32 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
 
   it('Commit 16b Audit (F1-F4): enforces Windows/control/dir-like CLI & API guards, strict UTF-8 on .sha256/license/text scan, hostile-input/invalid-cap I/O guards, and repoRoot-relative packing', () => {
     // F1: parsePackCliArgs rejects '=' values starting with '-', control chars, dir-like --out, and win32 UNC/drive-rel/illegal chars
-    for (const badArgs of [
-      ['--dist-dir=--json'],
-      ['--dist-dir= --json'],
-      ['--out-dir=--json'],
-      ['--out=--json'],
-      ['--verify=--json'],
-      ['--verify', 'a.tar.gz', '--sha256-file=--json'],
-      ['--dist-dir', 'dist\nbad'],
-      ['--out-dir=out\tbad'],
-      ['--out=a\x07.tar.gz'],
-      ['--out', 'dir/'],
-      ['--out', 'dir\\'],
-      ['--out', '.'],
-      ['--out', '..'],
-      ['--out=sub/..'],
-      ['--out=sub/a.tar.gz/'],
-    ]) {
-      expect(() => parsePackCliArgs(badArgs, REPO_ROOT), badArgs.join(' ')).toThrow();
+    for (const [badArgs, expectedRe] of [
+      [['--dist-dir=--json'], /Option --dist-dir requires a non-empty path/i],
+      [['--dist-dir= --json'], /Option --dist-dir requires a non-empty path/i],
+      [['--out-dir=--json'], /Option --out-dir requires a non-empty path/i],
+      [['--out=--json'], /Option --out requires a non-empty path/i],
+      [['--verify=--json'], /Option --verify requires a non-empty path/i],
+      [['--verify', 'a.tar.gz', '--sha256-file=--json'], /Option --sha256-file requires a non-empty path/i],
+      [['--dist-dir', 'dist\nbad'], /Option --dist-dir requires a non-empty path/i],
+      [['--out-dir=out\tbad'], /Option --out-dir requires a non-empty path/i],
+      [['--out=a\x07.tar.gz'], /Option --out requires a non-empty path/i],
+      [['--out', 'dir/'], /must target a "\.tar\.gz" file, not a directory/i],
+      [['--out', 'dir\\'], /must target a "\.tar\.gz" file, not a directory/i],
+      [['--out', '.'], /must target a "\.tar\.gz" file, not a directory/i],
+      [['--out', '..'], /must target a "\.tar\.gz" file, not a directory/i],
+      [['--out=sub/..'], /must target a "\.tar\.gz" file, not a directory/i],
+      [['--out=sub/a.tar.gz/'], /must target a "\.tar\.gz" file, not a directory/i],
+    ] as const) {
+      expect(() => {
+        try {
+          parsePackCliArgs(badArgs, REPO_ROOT);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }, badArgs.join(' ')).toThrow(expectedRe);
     }
 
     if (process.platform === 'win32') {
@@ -2673,6 +2681,161 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
         const res = verifyReleaseArchive({ archivePath: archPath, sha256FilePath: shaPath });
         expect(res.ok, `verifyReleaseArchive must reject ${label} .sha256`).toBe(false);
         expect(res.errors.some((e) => /invalid format/i.test(e))).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17d Audit (F1, F4, F5): verifyReleaseArchive rejects symlink/junction ancestors top-down and Windows filename casing mismatches; packReleaseArchive guards hostile expectedAggregateSha256 and outDir+outFile mutual exclusion', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c17d-');
+    try {
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+
+      // F1a: live symlink/junction ancestor on archivePath and sha256FilePath
+      const realDir = path.join(tmpRoot, 'real-dir');
+      fs.mkdirSync(realDir, { recursive: true });
+      const validArchiveGz = buildDeterministicTarGz(createSyntheticReleaseFiles());
+      const { archivePath: realArchive, sha256FilePath: realSha } = writeArchiveWithSha256(
+        realDir,
+        'nightcodex-0.1.0.tar.gz',
+        validArchiveGz,
+      );
+      expect(verifyReleaseArchive({ archivePath: realArchive, sha256FilePath: realSha }).ok).toBe(true);
+
+      const linkDir = path.join(tmpRoot, 'link-dir');
+      fs.symlinkSync(realDir, linkDir, dirLinkType);
+
+      const viaLinkedArchive = verifyReleaseArchive({
+        archivePath: path.join(linkDir, 'nightcodex-0.1.0.tar.gz'),
+      });
+      expect(viaLinkedArchive.ok).toBe(false);
+      expect(
+        viaLinkedArchive.errors.some((e) => /Archive path.*forbidden symlink ancestor/i.test(e)),
+        viaLinkedArchive.errors.join('\n'),
+      ).toBe(true);
+      expect(
+        viaLinkedArchive.errors.some((e) => /Checksum file.*forbidden symlink ancestor/i.test(e)),
+        viaLinkedArchive.errors.join('\n'),
+      ).toBe(true);
+
+      const viaLinkedShaOnly = verifyReleaseArchive({
+        archivePath: realArchive,
+        sha256FilePath: path.join(linkDir, 'nightcodex-0.1.0.tar.gz.sha256'),
+      });
+      expect(viaLinkedShaOnly.ok).toBe(false);
+      expect(
+        viaLinkedShaOnly.errors.some((e) => /Checksum file.*forbidden symlink ancestor/i.test(e)),
+        viaLinkedShaOnly.errors.join('\n'),
+      ).toBe(true);
+
+      // F1a (top-down order): dangling symlink/junction ancestor must be caught BEFORE lstatSync ever touches children inside it
+      const victimDir = path.join(tmpRoot, 'dangling-victim');
+      fs.mkdirSync(victimDir, { recursive: true });
+      const danglingLink = path.join(tmpRoot, 'dangling-link');
+      fs.symlinkSync(victimDir, danglingLink, dirLinkType);
+      fs.rmSync(victimDir, { recursive: true, force: true });
+
+      const deepChildArchive = path.join(danglingLink, 'nested-sub', 'nightcodex-0.1.0.tar.gz');
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        const danglingRes = verifyReleaseArchive({ archivePath: deepChildArchive });
+        expect(danglingRes.ok).toBe(false);
+        expect(
+          danglingRes.errors.some((e) => /forbidden symlink ancestor/i.test(e)),
+          danglingRes.errors.join('\n'),
+        ).toBe(true);
+        const probedInsideDangling = lstatSpy.mock.calls.some((args) =>
+          String(args[0]).includes('nested-sub'),
+        );
+        expect(
+          probedInsideDangling,
+          'Top-down ancestor check must never lstatSync descendants behind a symlink/junction ancestor',
+        ).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      // F1b: Windows on-disk filename casing mismatch (archive AND .sha256 sidecar)
+      if (process.platform === 'win32') {
+        const caseArchDir = path.join(tmpRoot, 'case-arch');
+        fs.mkdirSync(caseArchDir, { recursive: true });
+        const { archivePath: lowerArch } = writeArchiveWithSha256(
+          caseArchDir,
+          'nightcodex-0.1.0.tar.gz',
+          validArchiveGz,
+        );
+        const tmpRename = path.join(caseArchDir, 'tmp-rename.tar.gz');
+        const upperArch = path.join(caseArchDir, 'NIGHTCODEX-0.1.0.TAR.GZ');
+        fs.renameSync(lowerArch, tmpRename);
+        fs.renameSync(tmpRename, upperArch);
+
+        const misCasedArchRes = verifyReleaseArchive({ archivePath: lowerArch });
+        expect(misCasedArchRes.ok, 'Mis-cased archive on disk must fail on Windows').toBe(false);
+        expect(
+          misCasedArchRes.errors.some((e) => /casing mismatch|Checksum filename mismatch/i.test(e)),
+          misCasedArchRes.errors.join('\n'),
+        ).toBe(true);
+
+        const caseShaDir = path.join(tmpRoot, 'case-sha');
+        fs.mkdirSync(caseShaDir, { recursive: true });
+        const { archivePath: validArch, sha256FilePath: lowerSha } = writeArchiveWithSha256(
+          caseShaDir,
+          'nightcodex-0.1.0.tar.gz',
+          validArchiveGz,
+        );
+        const tmpShaRename = path.join(caseShaDir, 'tmp-rename.sha256');
+        const upperSha = path.join(caseShaDir, 'NIGHTCODEX-0.1.0.TAR.GZ.SHA256');
+        fs.renameSync(lowerSha, tmpShaRename);
+        fs.renameSync(tmpShaRename, upperSha);
+
+        const misCasedShaRes = verifyReleaseArchive({ archivePath: validArch });
+        expect(misCasedShaRes.ok, 'Mis-cased .sha256 sidecar on disk must fail on Windows').toBe(false);
+        expect(
+          misCasedShaRes.errors.some((e) => /Checksum filename casing mismatch/i.test(e)),
+          misCasedShaRes.errors.join('\n'),
+        ).toBe(true);
+      }
+
+      // F4 + F5: packReleaseArchive rejects hostile expectedAggregateSha256 (no TypeError) and mutually exclusive outDir + outFile
+      const distDir = path.join(tmpRoot, 'dist');
+      writeEntriesToDir(distDir, createSyntheticReleaseFiles());
+
+      const hostileA = Object.create(null) as unknown as string;
+      const hostileB = { toString: null } as unknown as string;
+      for (const badExpected of [hostileA, hostileB]) {
+        expect(() => {
+          try {
+            packReleaseArchive({
+              distDir,
+              outDir: path.join(tmpRoot, 'out-hostile'),
+              repoRoot: tmpRoot,
+              expectedAggregateSha256: badExpected,
+            });
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/expectedAggregateSha256|aggregateSha256 mismatch/i);
+      }
+
+      // F5: outDir and outFile are mutually exclusive (even when outDir is a Windows UNC path)
+      const mutExLstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        expect(() =>
+          packReleaseArchive({
+            distDir,
+            outDir: process.platform === 'win32' ? '\\\\attacker\\share\\bad' : path.join(tmpRoot, 'both-dir'),
+            outFile: path.join(tmpRoot, 'both-out', 'a.tar.gz'),
+            repoRoot: tmpRoot,
+          }),
+        ).toThrow(/outDir and outFile are mutually exclusive/i);
+        expect(
+          mutExLstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+        ).toBe(false);
+      } finally {
+        mutExLstatSpy.mockRestore();
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });

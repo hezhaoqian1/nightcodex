@@ -2365,7 +2365,35 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
   const stylesheets: string[] = [];
   const modulePreloads: string[] = [];
 
+  if (typeof outDir !== 'string' || outDir.trim().length === 0 || CONTROL_CHARS_RE.test(outDir)) {
+    return {
+      ok: false,
+      errors: [
+        `Invalid outDir "${formatUntrustedValue(outDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+      ],
+      scripts,
+      stylesheets,
+    };
+  }
+  const rawWinErr = validateWindowsPathSegments(outDir, outDir, 'outDir');
+  if (rawWinErr !== null) {
+    return {
+      ok: false,
+      errors: [rawWinErr],
+      scripts,
+      stylesheets,
+    };
+  }
   const resolvedOutDir = path.resolve(outDir);
+  const resolvedWinErr = validateWindowsPathSegments(resolvedOutDir, outDir, 'outDir');
+  if (resolvedWinErr !== null) {
+    return {
+      ok: false,
+      errors: [resolvedWinErr],
+      scripts,
+      stylesheets,
+    };
+  }
   let rootStat: fs.Stats;
   try {
     rootStat = fs.lstatSync(resolvedOutDir);
@@ -2998,8 +3026,20 @@ export function buildArtifactManifest(
   base: string = './',
   preloadedMeta?: ReleasePackageMetadata,
 ): BuildManifest {
-  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedRepoRoot = resolveSafeRepoRoot(repoRoot);
+  if (typeof outDir !== 'string' || outDir.trim().length === 0 || CONTROL_CHARS_RE.test(outDir)) {
+    throw new Error(
+      `Invalid outDir "${formatUntrustedValue(outDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertSafeWindowsPathSegments(outDir, outDir, 'outDir');
   const resolvedOutDir = path.resolve(outDir);
+  assertSafeWindowsPathSegments(resolvedOutDir, outDir, 'outDir');
+  if (!isPlainObject(verification)) {
+    throw new Error(
+      `Invalid verification "${formatUntrustedValue(verification)}" (expected BuildVerificationResult object).`,
+    );
+  }
   let outDirStat: fs.Stats;
   try {
     outDirStat = fs.lstatSync(resolvedOutDir);
@@ -3939,6 +3979,12 @@ export async function runReleaseBuild(
   repoRoot: string = REPO_ROOT,
   signal?: AbortSignal,
 ): Promise<ReleaseBuildReport> {
+  const rawOpts: unknown = options;
+  if (!isPlainObject(rawOpts)) {
+    throw new Error(
+      `Invalid build options "${formatUntrustedValue(rawOpts)}" (expected plain object).`,
+    );
+  }
   const resolvedRepoRoot = resolveSafeRepoRoot(repoRoot);
   const safeOutDir = resolveSafeProgrammaticOutDir(options.outDir, resolvedRepoRoot);
   assertBuildNotAborted(signal, 'before pass 1 config load');

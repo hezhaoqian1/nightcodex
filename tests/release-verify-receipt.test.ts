@@ -2124,6 +2124,10 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
         preVerifiedArchive: verifiedHint,
       });
       expect(tamperedRes.ok).toBe(false);
+      expect(
+        tamperedRes.errors.some((e) => /Archive SHA-256 mismatch|corrupt|invalid/i.test(e)),
+        tamperedRes.errors.join('\n'),
+      ).toBe(true);
 
       // Restore archive and tamper .sha256 sidecar -> MUST STILL fail closed even with preVerifiedArchive!
       fs.writeFileSync(archive.archivePath, origArchBuf);
@@ -2137,6 +2141,10 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
         preVerifiedArchive: verifiedHint,
       });
       expect(badShaRes.ok).toBe(false);
+      expect(
+        badShaRes.errors.some((e) => /Archive SHA-256 mismatch/i.test(e)),
+        badShaRes.errors.join('\n'),
+      ).toBe(true);
 
       // R1 P1: invalid maxArchiveUncompressedBytes (NaN/Infinity/float/string) AND tighter uncompressed cap
       // between compressed archiveBytes and uncompressed tar size MUST fail closed even with preVerifiedArchive!
@@ -2173,6 +2181,10 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
         tightCapRes.ok,
         `tighter uncompressed cap (${tighterUncompressedCap} B) must NOT be bypassed by preVerifiedArchive`,
       ).toBe(false);
+      expect(
+        tightCapRes.errors.some((e) => /safety cap|exceeds.*cap|uncompressed/i.test(e)),
+        tightCapRes.errors.join('\n'),
+      ).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

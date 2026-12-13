@@ -2564,8 +2564,16 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
       fs.writeFileSync(sumsPath, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), fs.readFileSync(sumsPath)]));
       const bomManifestRes = verifySha256SumsManifest(bomBundleDir);
       expect(bomManifestRes.ok, 'BOM-prefixed SHA256SUMS must fail verifySha256SumsManifest').toBe(false);
+      expect(
+        bomManifestRes.errors.some((e) => /Manifest line 1 does not match/i.test(e)),
+        bomManifestRes.errors.join('\n'),
+      ).toBe(true);
       const bomVerifyRes = verifyReleaseBundle({ bundleDir: bomBundleDir });
       expect(bomVerifyRes.ok, 'BOM-prefixed SHA256SUMS must fail verifyReleaseBundle').toBe(false);
+      expect(
+        bomVerifyRes.errors.some((e) => /Manifest line 1 does not match/i.test(e)),
+        bomVerifyRes.errors.join('\n'),
+      ).toBe(true);
 
       // Finding #4 + R1 #2: bundleReleaseArtifacts validates options.repoRoot (including null!) BEFORE path.resolve & fs.lstatSync
       const hostileA = Object.create(null) as unknown as string;
@@ -2884,6 +2892,37 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
         ).toBe(payloadFileCount);
       } finally {
         gzipSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17d Audit (F6): verifySha256SumsManifest fails closed on non-plain options', () => {
+    const tmp = makeTempDir('nightcodex-bundle-c17d-');
+    try {
+      const realBase = fs.realpathSync(tmp);
+      const srcDir = path.join(realBase, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const fastReceipt = writeReceipt(
+        path.join(srcDir, 'receipt-fast.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const validBundleDir = path.join(realBase, 'valid-bundle');
+      const bundled = bundleReleaseArtifacts({ receiptPath: fastReceipt, outDir: validBundleDir });
+      expect(bundled.ok).toBe(true);
+      expect(verifySha256SumsManifest(validBundleDir).ok).toBe(true);
+
+      for (const badOpts of [null, 'invalid', 123, []]) {
+        const res = verifySha256SumsManifest(
+          validBundleDir,
+          badOpts as unknown as Parameters<typeof verifySha256SumsManifest>[1],
+        );
+        expect(res.ok, `verifySha256SumsManifest must fail closed on ${JSON.stringify(badOpts)}`).toBe(false);
+        expect(
+          res.errors.some((e) => /Invalid SHA256SUMS verify options/i.test(e)),
+          res.errors.join('\n'),
+        ).toBe(true);
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

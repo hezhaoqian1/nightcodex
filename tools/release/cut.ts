@@ -1476,7 +1476,15 @@ export async function runReleaseCut(
     );
   }
   const resolvedRepoRoot = resolveSafeCutRepoRoot(repoRoot);
-  const runners: ReleaseCutRunners = 'runners' in options && options.runners !== undefined ? options.runners : {};
+  let runners: ReleaseCutRunners = {};
+  if ('runners' in options && options.runners !== undefined) {
+    if (!isPlainObject(options.runners)) {
+      throw new Error(
+        `Invalid runners option "${formatUntrustedValue(options.runners)}" (expected plain object).`,
+      );
+    }
+    runners = options.runners as ReleaseCutRunners;
+  }
 
   const mode: PreflightMode = options.mode ?? 'full';
   if (mode !== 'fast' && mode !== 'full') {

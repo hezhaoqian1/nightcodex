@@ -1433,6 +1433,30 @@ function verifySha256SumsManifestWithDigest(
   options?: VerifySha256SumsOptions,
 ): InternalSha256SumsVerifyResult {
   const emptyBytes = new Map<string, number>();
+  const rawOptions: unknown = options;
+  if (rawOptions !== undefined && !isPlainObject(rawOptions)) {
+    const isStringBundleDir = typeof bundleDir === 'string';
+    const fallbackBundleDir = isStringBundleDir ? bundleDir : formatUntrustedValue(bundleDir);
+    const fallbackManifestPath = isStringBundleDir
+      ? path.join(bundleDir.trim().length > 0 ? path.resolve(bundleDir) : bundleDir, SHA256SUMS_FILENAME)
+      : `${fallbackBundleDir}/${SHA256SUMS_FILENAME}`;
+    return {
+      result: {
+        ok: false,
+        bundleDir: fallbackBundleDir,
+        manifestPath: fallbackManifestPath,
+        entries: [],
+        verifiedFileCount: 0,
+        errors: [
+          `Invalid SHA256SUMS verify options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+        ],
+      },
+      manifestSha256: null,
+      verifiedBytesByPath: emptyBytes,
+      actualBytesByPath: emptyBytes,
+      diskDirs: [],
+    };
+  }
   const manifestFilename = options?.manifestFilename ?? SHA256SUMS_FILENAME;
   const maxManifestBytes = options?.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
   const maxFileBytes = options?.maxFileBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES;

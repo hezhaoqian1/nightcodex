@@ -6378,4 +6378,31 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17d Audit (F4): runReleaseCut rejects non-plain options.runners without TypeError', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c17d-');
+    try {
+      for (const badRunners of [null, 'bad', 123, []]) {
+        await expect(
+          (async () => {
+            try {
+              await runReleaseCut(
+                {
+                  mode: 'fast',
+                  runners: badRunners as unknown as ReleaseCutRunners,
+                },
+                tmpRepo,
+              );
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid runners option/i);
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

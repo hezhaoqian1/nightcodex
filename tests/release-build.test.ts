@@ -3545,4 +3545,119 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     };
     expect(() => formatHumanReport(hugeReport)).not.toThrow();
   });
+
+  it('Commit 17d Audit (F4): runReleaseBuild, verifyBuildOutput, and buildArtifactManifest guard non-object options and unsafe/hostile/UNC paths before fs.lstatSync', async () => {
+    const tmp = makeTempDir('nightcodex-build-c17d-');
+    try {
+      const validDist = path.join(tmp, 'dist');
+      writeValidFixture(validDist);
+      const validVer = verifyBuildOutput(validDist);
+      expect(validVer.ok).toBe(true);
+
+      // runReleaseBuild rejects non-plain options without TypeError
+      for (const badOpts of [null, undefined, 'bad', 42, []]) {
+        await expect(
+          (async () => {
+            try {
+              await runReleaseBuild(
+                badOpts as unknown as Parameters<typeof runReleaseBuild>[0],
+                tmp,
+              );
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid build options/i);
+      }
+
+      // verifyBuildOutput fails closed (returns { ok: false }, never TypeError) on non-string/hostile/control-char/UNC outDir
+      const hostileA = Object.create(null) as unknown as string;
+      const hostileB = { toString: null } as unknown as string;
+      for (const badOut of [
+        null as unknown as string,
+        undefined as unknown as string,
+        hostileA,
+        hostileB,
+        '',
+        '   ',
+        'dist\nbad',
+      ]) {
+        const res = verifyBuildOutput(badOut);
+        expect(res.ok).toBe(false);
+        expect(res.errors.some((e) => /Invalid outDir/i.test(e)), res.errors.join('\n')).toBe(true);
+      }
+
+      if (process.platform === 'win32') {
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          const uncRes = verifyBuildOutput('\\\\attacker\\share\\dist');
+          expect(uncRes.ok).toBe(false);
+          expect(
+            uncRes.errors.some((e) => /Refusing|UNC|device/i.test(e)),
+            uncRes.errors.join('\n'),
+          ).toBe(true);
+          expect(
+            lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+            'verifyBuildOutput must never lstatSync Windows UNC paths',
+          ).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+
+      // buildArtifactManifest rejects hostile/invalid repoRoot, outDir, and verification without TypeError or UNC lstatSync
+      for (const badRoot of [null as unknown as string, hostileA, hostileB, '', 'repo\nbad']) {
+        expect(() => {
+          try {
+            buildArtifactManifest(badRoot, validDist, validVer);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/repoRoot/i);
+      }
+
+      for (const badOut of [null as unknown as string, hostileA, hostileB, '', 'dist\nbad']) {
+        expect(() => {
+          try {
+            buildArtifactManifest(tmp, badOut, validVer);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid outDir/i);
+      }
+
+      expect(() => {
+        try {
+          buildArtifactManifest(tmp, validDist, null as unknown as Parameters<typeof buildArtifactManifest>[2]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid verification/i);
+
+      if (process.platform === 'win32') {
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          expect(() => buildArtifactManifest(tmp, '\\\\attacker\\share\\dist', validVer)).toThrow(
+            /Refusing|UNC|device/i,
+          );
+          expect(
+            lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+            'buildArtifactManifest must never lstatSync Windows UNC outDir',
+          ).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

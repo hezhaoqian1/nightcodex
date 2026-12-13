@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -178,6 +179,93 @@ function safeRealpath(inputPath: string): string {
       return resolved;
     }
   }
+}
+
+function resolveStrictRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync.native(targetPath);
+  } catch {
+    return fs.realpathSync(targetPath);
+  }
+}
+
+let cachedTrustedAncestorRoots: readonly string[] | null = null;
+
+function getTrustedAncestorRoots(): readonly string[] {
+  if (cachedTrustedAncestorRoots !== null) {
+    return cachedTrustedAncestorRoots;
+  }
+  const rawRoots: readonly string[] =
+    process.platform === 'darwin'
+      ? [os.tmpdir(), REPO_ROOT, '/tmp', '/var/tmp']
+      : [os.tmpdir(), REPO_ROOT];
+  const out: string[] = [];
+  for (const r of rawRoots) {
+    const resolved = path.resolve(r);
+    if (!out.some((existing) => pathsEqual(existing, resolved))) {
+      out.push(resolved);
+    }
+    const real = safeRealpath(resolved);
+    if (!out.some((existing) => pathsEqual(existing, real))) {
+      out.push(real);
+    }
+  }
+  cachedTrustedAncestorRoots = out;
+  return out;
+}
+
+function findForbiddenSymlinkAncestor(
+  targetPath: string,
+):
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'symlink'; readonly ancestor: string }
+  | { readonly kind: 'error'; readonly ancestor: string; readonly message: string } {
+  const resolvedTarget = path.resolve(targetPath);
+  const trustedRoots = getTrustedAncestorRoots();
+  const containingTrustedRoots = trustedRoots.filter((root) =>
+    isSameOrSubpath(root, resolvedTarget),
+  );
+
+  // Collect strictly ancestor directories bottom-up as pure strings (zero fs I/O),
+  // stopping at any containing trusted root or filesystem root, then walk strictly top-down
+  // so no descendant behind a forbidden symlink/junction ancestor is ever lstatSync'd.
+  const ancestorsToCheck: string[] = [];
+  let cursor = path.dirname(resolvedTarget);
+  while (!pathsEqual(cursor, resolvedTarget)) {
+    if (containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))) {
+      break;
+    }
+    const parent = path.dirname(cursor);
+    if (pathsEqual(parent, cursor)) {
+      break;
+    }
+    ancestorsToCheck.push(cursor);
+    cursor = parent;
+  }
+  ancestorsToCheck.reverse();
+
+  for (const ancestor of ancestorsToCheck) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(ancestor);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { kind: 'ok' };
+      }
+      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      return { kind: 'error', ancestor, message: msg };
+    }
+
+    if (stat.isSymbolicLink()) {
+      return { kind: 'symlink', ancestor };
+    }
+    if (!stat.isDirectory()) {
+      return { kind: 'ok' };
+    }
+  }
+
+  return { kind: 'ok' };
 }
 
 function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
@@ -1816,6 +1904,23 @@ export function packReleaseArchive(options: {
 
   let preResolvedOutFile: string | null = null;
   let preResolvedOutDir: string | null = null;
+  if (
+    options.outFile !== undefined &&
+    options.outFile !== null &&
+    options.outDir !== undefined &&
+    options.outDir !== null
+  ) {
+    throw new Error('Options outDir and outFile are mutually exclusive.');
+  }
+  if (
+    options.expectedAggregateSha256 !== undefined &&
+    options.expectedAggregateSha256 !== null &&
+    typeof options.expectedAggregateSha256 !== 'string'
+  ) {
+    throw new Error(
+      `Invalid expectedAggregateSha256 "${formatUntrustedValue(options.expectedAggregateSha256)}" (expected 64-character lowercase hex string).`,
+    );
+  }
   if (options.outFile !== undefined && options.outFile !== null) {
     const rawOutFile: unknown = options.outFile;
     if (
@@ -1902,7 +2007,7 @@ export function packReleaseArchive(options: {
     manifest.aggregateSha256 !== options.expectedAggregateSha256
   ) {
     throw new Error(
-      `Packed build aggregateSha256 mismatch vs expected provenance: expected=${options.expectedAggregateSha256}, manifest=${manifest.aggregateSha256}.`,
+      `Packed build aggregateSha256 mismatch vs expected provenance: expected=${formatUntrustedValue(options.expectedAggregateSha256)}, manifest=${manifest.aggregateSha256}.`,
     );
   }
 
@@ -2262,76 +2367,116 @@ export function verifyAndReadReleaseArchive(options: {
   let parsedArchive: ParsedDeterministicArchive | null = null;
 
   let archiveBuf: Buffer | null = null;
+  let canonicalArchiveBasename: string | null = null;
   if (upfrontConfigValid) {
-    try {
-      const stat = fs.lstatSync(archivePath);
-      if (stat.isSymbolicLink() || !stat.isFile()) {
-        errors.push(`Archive path "${archivePath}" must be a regular file (symlinks/dirs forbidden).`);
-      } else if (stat.size <= 0) {
-        errors.push(`Archive file "${archivePath}" is empty.`);
-      } else if (stat.size > maxUncompressedBytes) {
-        errors.push(
-          `Archive file "${archivePath}" (${stat.size} B) exceeds safety size cap (${maxUncompressedBytes} B).`,
-        );
-      } else {
-        archiveBuf = fs.readFileSync(archivePath);
-        archiveBytes = archiveBuf.byteLength;
-        archiveSha256 = sha256Hex(archiveBuf);
+    const archiveAncestorCheck = findForbiddenSymlinkAncestor(archivePath);
+    if (archiveAncestorCheck.kind === 'symlink') {
+      errors.push(
+        `Archive path "${archivePath}" traverses forbidden symlink ancestor "${archiveAncestorCheck.ancestor}".`,
+      );
+    } else if (archiveAncestorCheck.kind === 'error') {
+      errors.push(
+        `Failed to inspect archive ancestor "${archiveAncestorCheck.ancestor}": ${archiveAncestorCheck.message}`,
+      );
+    } else {
+      try {
+        const stat = fs.lstatSync(archivePath);
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+          errors.push(`Archive path "${archivePath}" must be a regular file (symlinks/dirs forbidden).`);
+        } else if (stat.size <= 0) {
+          errors.push(`Archive file "${archivePath}" is empty.`);
+        } else if (stat.size > maxUncompressedBytes) {
+          errors.push(
+            `Archive file "${archivePath}" (${stat.size} B) exceeds safety size cap (${maxUncompressedBytes} B).`,
+          );
+        } else {
+          const canonicalArchivePath = resolveStrictRealpath(archivePath);
+          const callerArchiveBasename = path.basename(archivePath);
+          canonicalArchiveBasename = path.basename(canonicalArchivePath);
+          if (canonicalArchiveBasename !== callerArchiveBasename) {
+            errors.push(
+              `Archive filename casing mismatch: requested "${callerArchiveBasename}", on-disk is "${canonicalArchiveBasename}".`,
+            );
+          }
+          archiveBuf = fs.readFileSync(canonicalArchivePath);
+          archiveBytes = archiveBuf.byteLength;
+          archiveSha256 = sha256Hex(archiveBuf);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+        errors.push(`Failed to read archive "${archivePath}": ${msg}`);
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      errors.push(`Failed to read archive "${archivePath}": ${msg}`);
     }
   }
 
   if (upfrontConfigValid) {
-    try {
-      const shaStat = fs.lstatSync(sha256FilePath);
-      if (shaStat.isSymbolicLink() || !shaStat.isFile()) {
-        errors.push(`Checksum file "${sha256FilePath}" must be a regular file.`);
-      } else if (shaStat.size <= 0 || shaStat.size > MAX_SHA256_FILE_BYTES) {
-        errors.push(
-          `Checksum file "${sha256FilePath}" size ${shaStat.size} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
-        );
-      } else {
-        const shaBuf = fs.readFileSync(sha256FilePath);
-        if (shaBuf.byteLength <= 0 || shaBuf.byteLength > MAX_SHA256_FILE_BYTES) {
+    const shaAncestorCheck = findForbiddenSymlinkAncestor(sha256FilePath);
+    if (shaAncestorCheck.kind === 'symlink') {
+      errors.push(
+        `Checksum file "${sha256FilePath}" traverses forbidden symlink ancestor "${shaAncestorCheck.ancestor}".`,
+      );
+    } else if (shaAncestorCheck.kind === 'error') {
+      errors.push(
+        `Failed to inspect checksum file ancestor "${shaAncestorCheck.ancestor}": ${shaAncestorCheck.message}`,
+      );
+    } else {
+      try {
+        const shaStat = fs.lstatSync(sha256FilePath);
+        if (shaStat.isSymbolicLink() || !shaStat.isFile()) {
+          errors.push(`Checksum file "${sha256FilePath}" must be a regular file.`);
+        } else if (shaStat.size <= 0 || shaStat.size > MAX_SHA256_FILE_BYTES) {
           errors.push(
-            `Checksum file "${sha256FilePath}" size ${shaBuf.byteLength} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
+            `Checksum file "${sha256FilePath}" size ${shaStat.size} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
           );
         } else {
-          let shaRaw: string | null = null;
-          try {
-            shaRaw = decodeStrictUtf8(shaBuf, `Checksum file "${sha256FilePath}"`);
-          } catch (decodeErr: unknown) {
-            const msg = decodeErr instanceof Error ? decodeErr.message : String(decodeErr);
-            errors.push(msg);
+          const canonicalShaPath = resolveStrictRealpath(sha256FilePath);
+          const callerShaBasename = path.basename(sha256FilePath);
+          const canonicalShaBasename = path.basename(canonicalShaPath);
+          if (canonicalShaBasename !== callerShaBasename) {
+            errors.push(
+              `Checksum filename casing mismatch: requested "${callerShaBasename}", on-disk is "${canonicalShaBasename}".`,
+            );
           }
-          if (shaRaw !== null) {
-            const parsedSha = parseSha256FileContent(shaRaw);
-            if (parsedSha === null) {
-              errors.push(
-                `Checksum file "${sha256FilePath}" has invalid format (expected "<64-hex>  <filename>").`,
-              );
-            } else {
-              const expectedBasename = path.basename(archivePath);
-              if (parsedSha.filename !== expectedBasename) {
+          const shaBuf = fs.readFileSync(canonicalShaPath);
+          if (shaBuf.byteLength <= 0 || shaBuf.byteLength > MAX_SHA256_FILE_BYTES) {
+            errors.push(
+              `Checksum file "${sha256FilePath}" size ${shaBuf.byteLength} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
+            );
+          } else {
+            let shaRaw: string | null = null;
+            try {
+              shaRaw = decodeStrictUtf8(shaBuf, `Checksum file "${sha256FilePath}"`);
+            } catch (decodeErr: unknown) {
+              const msg =
+                decodeErr instanceof Error ? decodeErr.message : formatUntrustedValue(decodeErr);
+              errors.push(msg);
+            }
+            if (shaRaw !== null) {
+              const parsedSha = parseSha256FileContent(shaRaw);
+              if (parsedSha === null) {
                 errors.push(
-                  `Checksum filename mismatch: file declares "${parsedSha.filename}", expected "${expectedBasename}".`,
+                  `Checksum file "${sha256FilePath}" has invalid format (expected "<64-hex>  <filename>").`,
                 );
-              }
-              if (archiveSha256.length > 0 && parsedSha.sha256 !== archiveSha256) {
-                errors.push(
-                  `Archive SHA-256 mismatch: checksum file=${parsedSha.sha256}, actual=${archiveSha256}.`,
-                );
+              } else {
+                const expectedBasename = canonicalArchiveBasename ?? path.basename(archivePath);
+                if (parsedSha.filename !== expectedBasename) {
+                  errors.push(
+                    `Checksum filename mismatch: file declares "${parsedSha.filename}", expected "${expectedBasename}".`,
+                  );
+                }
+                if (archiveSha256.length > 0 && parsedSha.sha256 !== archiveSha256) {
+                  errors.push(
+                    `Archive SHA-256 mismatch: checksum file=${parsedSha.sha256}, actual=${archiveSha256}.`,
+                  );
+                }
               }
             }
           }
         }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+        errors.push(`Failed to read checksum file "${sha256FilePath}": ${msg}`);
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      errors.push(`Failed to read checksum file "${sha256FilePath}": ${msg}`);
     }
   }
 

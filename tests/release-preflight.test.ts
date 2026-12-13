@@ -1536,4 +1536,113 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17d Audit (F2, F4): auditDistExternalUrls enforces strict UTF-8 and guards non-string/hostile/UNC distDir; runReleasePreflight and runNodeCommandStep reject non-plain options without TypeError', async () => {
+    const tmp = makeTempDir('nightcodex-preflight-c17d-');
+    try {
+      // F2a: invalid UTF-8 bytes in dist JS/CSS/HTML must fail closed (never U+FFFD-replaced pass)
+      const badUtf8Dist = path.join(tmp, 'bad-utf8-dist');
+      fs.mkdirSync(path.join(badUtf8Dist, 'assets'), { recursive: true });
+      fs.writeFileSync(
+        path.join(badUtf8Dist, 'index.html'),
+        '<!doctype html><html><body><script type="module" src="./assets/app.js"></script></body></html>\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(badUtf8Dist, 'assets', 'app.js'),
+        Buffer.concat([Buffer.from('export const ok = 1;\n', 'utf8'), Buffer.from([0xff, 0xfe])]),
+      );
+      const utf8Res = auditDistExternalUrls(badUtf8Dist);
+      expect(utf8Res.ok, 'Invalid UTF-8 dist artifact must fail auditDistExternalUrls').toBe(false);
+      expect(
+        utf8Res.violations.some((v) => /assets\/app\.js.*not valid UTF-8/i.test(v)),
+        utf8Res.violations.join('\n'),
+      ).toBe(true);
+
+      // F2b: non-string / hostile / control-char distDir returns { ok: false } without TypeError or fs.lstatSync
+      const hostileA = Object.create(null) as unknown as string;
+      const hostileB = { toString: null } as unknown as string;
+      for (const badDist of [
+        null as unknown as string,
+        undefined as unknown as string,
+        hostileA,
+        hostileB,
+        '',
+        '   ',
+        'dist\nbad',
+      ]) {
+        const res = auditDistExternalUrls(badDist);
+        expect(res.ok).toBe(false);
+        expect(
+          res.violations.some((v) => /Invalid distDir/i.test(v)),
+          res.violations.join('\n'),
+        ).toBe(true);
+      }
+
+      if (process.platform === 'win32') {
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          const uncRes = auditDistExternalUrls('\\\\attacker\\share\\dist');
+          expect(uncRes.ok).toBe(false);
+          expect(
+            uncRes.violations.some((v) => /Refusing|UNC|device/i.test(v)),
+            uncRes.violations.join('\n'),
+          ).toBe(true);
+          expect(
+            lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+            'Windows UNC distDir must never reach fs.lstatSync',
+          ).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+
+      // F4: runReleasePreflight and runNodeCommandStep reject non-plain options & hostile fields without TypeError
+      for (const badOpts of [null, undefined, 'bad', 123, []]) {
+        await expect(
+          (async () => {
+            try {
+              await runReleasePreflight(badOpts as unknown as Parameters<typeof runReleasePreflight>[0]);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid preflight options/i);
+
+        await expect(
+          (async () => {
+            try {
+              await runNodeCommandStep(badOpts as unknown as Parameters<typeof runNodeCommandStep>[0]);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid step options/i);
+      }
+
+      await expect(
+        (async () => {
+          try {
+            await runNodeCommandStep({
+              id: Object.create(null) as unknown as string,
+              label: 'Hostile id step',
+              cwd: REPO_ROOT,
+              args: ['-v'],
+              timeoutMs: -1,
+            });
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        })(),
+      ).rejects.toThrow(/Invalid step id|Invalid timeoutMs/i);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

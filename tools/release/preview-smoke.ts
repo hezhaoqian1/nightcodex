@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import {
@@ -487,8 +488,9 @@ function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*m/g, '');
 }
 
-function isValidSubpathPrefix(subpath: string): boolean {
+function isValidSubpathPrefix(subpath: unknown): subpath is string {
   if (
+    typeof subpath !== 'string' ||
     subpath.length <= 1 ||
     !subpath.startsWith('/') ||
     !subpath.endsWith('/') ||
@@ -568,6 +570,14 @@ function parseStrictNonNegSeed(raw: string): number {
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function roundMs(ms: number): number {
+  return Math.round(ms * 100) / 100;
+}
+
 function formatUntrustedValue(value: unknown): string {
   if (typeof value === 'string') {
     return value;
@@ -581,6 +591,10 @@ function formatUntrustedValue(value: unknown): string {
     return String(value);
   }
   return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+function formatUnknownError(err: unknown): string {
+  return err instanceof Error ? err.message : formatUntrustedValue(err);
 }
 
 function assertSafePreviewPath(
@@ -850,6 +864,12 @@ function ensureSafeSubdirectory(realRootDir: string, dirSegments: readonly strin
 export async function extractVerifiedReleaseArchiveToTempDir(
   options: ExtractVerifiedReleaseArchiveOptions,
 ): Promise<ExtractedReleaseArchiveHandle> {
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid archive extraction options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
   if (options.signal?.aborted) {
     throw new Error('Release archive extraction aborted before verification.');
   }
@@ -866,7 +886,7 @@ export async function extractVerifiedReleaseArchiveToTempDir(
   try {
     canonicalTmpRoot = resolveCanonicalThroughExistingAncestor(resolvedTmpRoot);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`Invalid tmpRoot "${resolvedTmpRoot}": ${msg}`);
   }
   let canonicalTmpStat: fs.Stats | null = null;
@@ -875,7 +895,7 @@ export async function extractVerifiedReleaseArchiveToTempDir(
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT') {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       throw new Error(`Invalid tmpRoot "${resolvedTmpRoot}": ${msg}`);
     }
   }
@@ -1075,7 +1095,8 @@ export function resolveSubpathStaticFile(
   if (
     typeof distDir !== 'string' ||
     distDir.trim().length === 0 ||
-    distDir.includes('\0') ||
+    CONTROL_CHARS_RE.test(distDir) ||
+    validateWindowsPathSegments(distDir, distDir, 'distDir') !== null ||
     !isValidSubpathPrefix(subpathPrefix) ||
     typeof requestPathname !== 'string' ||
     requestPathname.includes('\0') ||
@@ -1131,13 +1152,18 @@ export function resolveSubpathStaticFile(
       seg.endsWith(' ') ||
       seg.trim() !== seg ||
       seg.includes(':') ||
-      /[\x00-\x1f\x7f]/.test(seg)
+      /[<>:"/\\|?*]/.test(seg) ||
+      WINDOWS_RESERVED_EXTRACT_SEGMENT_RE.test(seg) ||
+      CONTROL_CHARS_RE.test(seg)
     ) {
       return { status: 404 };
     }
   }
 
   const resolvedDistDir = path.resolve(distDir);
+  if (validateWindowsPathSegments(resolvedDistDir, distDir, 'distDir') !== null) {
+    return { status: 404 };
+  }
   let distLstat: fs.Stats;
   try {
     distLstat = fs.lstatSync(resolvedDistDir);
@@ -1341,12 +1367,16 @@ export async function waitForPortFree(
   signal?: AbortSignal,
 ): Promise<void> {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
-    throw new Error(`Invalid port "${String(port)}" (expected integer in [1, 65535]).`);
+    throw new Error(
+      `Invalid port "${formatUntrustedValue(port)}" (expected integer in [1, 65535]).`,
+    );
   }
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
-    throw new Error(`Invalid timeoutMs "${String(timeoutMs)}" (expected finite number >= 0).`);
+    throw new Error(
+      `Invalid timeoutMs "${formatUntrustedValue(timeoutMs)}" (expected finite number >= 0).`,
+    );
   }
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   let lastError: Error | null = null;
   do {
     if (signal?.aborted) {
@@ -1356,7 +1386,7 @@ export async function waitForPortFree(
       await assertPortAvailable(port);
       return;
     } catch (err: unknown) {
-      const normalizedErr = err instanceof Error ? err : new Error(String(err));
+      const normalizedErr = err instanceof Error ? err : new Error(formatUntrustedValue(err));
       const code = (err as { readonly code?: unknown } | null)?.code;
       if (
         code === 'EACCES' ||
@@ -1367,7 +1397,7 @@ export async function waitForPortFree(
         throw normalizedErr;
       }
       lastError = normalizedErr;
-      const remaining = deadline - Date.now();
+      const remaining = deadline - performance.now();
       if (remaining <= 0) {
         break;
       }
@@ -1377,7 +1407,7 @@ export async function waitForPortFree(
         throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
       }
     }
-  } while (Date.now() < deadline);
+  } while (performance.now() < deadline);
   if (signal?.aborted) {
     throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
   }
@@ -1434,9 +1464,25 @@ async function startViteCliServer(options: {
   readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<ViteServerHandle> {
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid Vite server options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
   const label = options.kind === 'preview' ? 'Vite preview' : 'Vite dev';
   const timeoutMs = options.timeoutMs ?? 20000;
-  const viteBin = path.resolve(options.repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(
+      `Invalid timeoutMs "${formatUntrustedValue(timeoutMs)}" (expected positive finite number).`,
+    );
+  }
+  const resolvedRepoRoot = resolveSafePreviewRepoRoot(options.repoRoot);
+  const resolvedDistDir =
+    options.kind === 'preview' && options.distDir !== undefined
+      ? assertSafePreviewPath(options.distDir, 'distDir', 'directory path', resolvedRepoRoot)
+      : undefined;
+  const viteBin = path.resolve(resolvedRepoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
   if (!fs.existsSync(viteBin)) {
     throw new Error(`Vite binary not found at "${viteBin}".`);
   }
@@ -1450,7 +1496,7 @@ async function startViteCliServer(options: {
     throw new Error(`${label} startup aborted after port availability check.`);
   }
 
-  const defaultDistDir = path.resolve(options.repoRoot, 'dist');
+  const defaultDistDir = path.resolve(resolvedRepoRoot, 'dist');
   const args = [
     viteBin,
     ...(options.kind === 'preview' ? ['preview'] : []),
@@ -1461,9 +1507,9 @@ async function startViteCliServer(options: {
     '--strictPort',
     '--bypass-lock',
     ...(options.kind === 'preview' &&
-    options.distDir !== undefined &&
-    !pathsEqual(options.distDir, defaultDistDir)
-      ? ['--outDir', options.distDir]
+    resolvedDistDir !== undefined &&
+    !pathsEqual(resolvedDistDir, defaultDistDir)
+      ? ['--outDir', resolvedDistDir]
       : []),
   ];
 
@@ -1472,7 +1518,7 @@ async function startViteCliServer(options: {
   let readyLineSeen = false;
 
   const child: ChildProcess = spawn(process.execPath, args, {
-    cwd: options.repoRoot,
+    cwd: resolvedRepoRoot,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -1512,8 +1558,8 @@ async function startViteCliServer(options: {
   };
 
   try {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline) {
       if (options.signal?.aborted) {
         throw new Error(`${label} startup aborted on port ${options.port}.`);
       }
@@ -1574,6 +1620,12 @@ export async function startVitePreviewServer(options: {
   readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<ViteServerHandle> {
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid Vite preview server options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
   return startViteCliServer({ ...options, kind: 'preview' });
 }
 
@@ -1584,6 +1636,12 @@ export async function startViteDevServer(options: {
   readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<ViteServerHandle> {
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid Vite dev server options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
   return startViteCliServer({ ...options, kind: 'dev' });
 }
 
@@ -1594,12 +1652,21 @@ export async function startSubpathStaticServer(options: {
   readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<SubpathServerHandle> {
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid subpath static server options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
+  const resolvedDistDir = assertSafePreviewPath(options.distDir, 'distDir', 'directory path');
   if (!Number.isSafeInteger(options.port) || options.port < 1024 || options.port > 65535) {
-    throw new Error(`Invalid port "${String(options.port)}" (expected integer in [1024, 65535]).`);
+    throw new Error(
+      `Invalid port "${formatUntrustedValue(options.port)}" (expected integer in [1024, 65535]).`,
+    );
   }
   if (!isValidSubpathPrefix(options.subpathPrefix)) {
     throw new Error(
-      `Invalid subpath "${options.subpathPrefix}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+      `Invalid subpath "${formatUntrustedValue(options.subpathPrefix)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
     );
   }
   if (options.signal?.aborted) {
@@ -1622,7 +1689,7 @@ export async function startSubpathStaticServer(options: {
 
     const rawUrl = req.url ?? '/';
     const rawPathname = rawUrl.split('?', 1)[0]?.split('#', 1)[0] ?? '/';
-    const resolved = resolveSubpathStaticFile(options.distDir, options.subpathPrefix, rawPathname);
+    const resolved = resolveSubpathStaticFile(resolvedDistDir, options.subpathPrefix, rawPathname);
     if (resolved.status !== 200) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end('Not Found');
@@ -2037,8 +2104,8 @@ async function waitForAppReadyAbortable(
   signal: AbortSignal | undefined,
   timeoutMs: number = 15_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     if (signal?.aborted) {
       throw new Error('Preview smoke aborted by signal while waiting for app ready.');
     }
@@ -3194,7 +3261,13 @@ function findFirstDistAssetFilename(distDir: string, emittedChunkUrls: readonly 
 export async function runPreviewSmoke(
   rawOptions: PreviewSmokeRunOptions,
 ): Promise<PreviewSmokeReport> {
-  const wallStart = Date.now();
+  const wallStart = performance.now();
+  const rawOpts: unknown = rawOptions;
+  if (!isPlainObject(rawOpts)) {
+    throw new Error(
+      `Invalid preview smoke options "${formatUntrustedValue(rawOpts)}" (expected plain object).`,
+    );
+  }
   const repoRoot =
     rawOptions.repoRoot !== undefined
       ? resolveSafePreviewRepoRoot(rawOptions.repoRoot)
@@ -3330,17 +3403,23 @@ export async function runPreviewSmoke(
   };
 
   if (!Number.isSafeInteger(options.port) || options.port < 1024 || options.port > 65535) {
-    throw new Error(`Invalid port "${String(options.port)}" (expected integer in [1024, 65535]).`);
+    throw new Error(
+      `Invalid port "${formatUntrustedValue(options.port)}" (expected integer in [1024, 65535]).`,
+    );
   }
   if (!Number.isSafeInteger(options.seed) || options.seed < 0) {
-    throw new Error(`Invalid seed "${String(options.seed)}" (expected non-negative safe integer).`);
+    throw new Error(
+      `Invalid seed "${formatUntrustedValue(options.seed)}" (expected non-negative safe integer).`,
+    );
   }
   if (!Number.isSafeInteger(options.floors) || options.floors < 1 || options.floors > 5) {
-    throw new Error(`Invalid floors "${String(options.floors)}" (expected integer in [1, 5]).`);
+    throw new Error(
+      `Invalid floors "${formatUntrustedValue(options.floors)}" (expected integer in [1, 5]).`,
+    );
   }
   if (!isValidSubpathPrefix(options.subpath)) {
     throw new Error(
-      `Invalid subpath "${options.subpath}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+      `Invalid subpath "${formatUntrustedValue(options.subpath)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
     );
   }
 
@@ -3970,7 +4049,7 @@ export async function runPreviewSmoke(
       subpath: subpathReport,
       devParitySkipped: options.skipDevParity,
       devParity: devParityReport,
-      wallDurationMs: Date.now() - wallStart,
+      wallDurationMs: roundMs(performance.now() - wallStart),
       failureReasons: allFailureReasons,
     };
   } catch (err: unknown) {

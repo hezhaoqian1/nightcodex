@@ -193,9 +193,14 @@ const BANNED_DIRECTIVE_PATTERNS: readonly { readonly label: string; readonly reg
 ];
 
 const DEEP_SIM_SUBPATH_RE = /(?:^|\/)sim\/(.+)$/i;
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null;
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function roundMs(ms: number): number {
@@ -848,7 +853,39 @@ export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): Stat
 }
 
 export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
+  if (
+    typeof distDir !== 'string' ||
+    distDir.trim().length === 0 ||
+    /[\x00-\x1f\x7f]/.test(distDir)
+  ) {
+    return {
+      ok: false,
+      scannedFiles: 0,
+      allowlistedCount: 0,
+      violations: [
+        `Invalid distDir "${formatUntrustedValue(distDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+      ],
+    };
+  }
+  const rawWinErr = validateWindowsPathSegments(distDir, distDir, 'distDir');
+  if (rawWinErr !== null) {
+    return {
+      ok: false,
+      scannedFiles: 0,
+      allowlistedCount: 0,
+      violations: [rawWinErr],
+    };
+  }
   const resolvedDist = path.resolve(distDir);
+  const resolvedWinErr = validateWindowsPathSegments(resolvedDist, distDir, 'distDir');
+  if (resolvedWinErr !== null) {
+    return {
+      ok: false,
+      scannedFiles: 0,
+      allowlistedCount: 0,
+      violations: [resolvedWinErr],
+    };
+  }
   const violations: string[] = [];
   let allowlistedCount = 0;
 
@@ -884,12 +921,21 @@ export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
     }
     scannedFiles += 1;
 
-    let content: string;
+    let rawBuf: Buffer;
     try {
-      content = fs.readFileSync(filePath, 'utf8');
+      rawBuf = fs.readFileSync(filePath);
     } catch (err: unknown) {
       const msg = formatUnknownError(err);
       violations.push(`${relPosix}: failed to read file (${msg}).`);
+      continue;
+    }
+
+    let content: string;
+    try {
+      content = STRICT_UTF8_DECODER.decode(rawBuf);
+    } catch (decodeErr: unknown) {
+      const msg = formatUnknownError(decodeErr);
+      violations.push(`${relPosix}: file is not valid UTF-8 (${msg}).`);
       continue;
     }
 
@@ -1163,6 +1209,40 @@ export async function runNodeCommandStep(options: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<PreflightStepResult> {
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid step options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
+  if (typeof options.id !== 'string' || options.id.trim().length === 0) {
+    throw new Error(
+      `Invalid step id "${formatUntrustedValue(options.id)}" (expected non-empty string).`,
+    );
+  }
+  if (typeof options.label !== 'string' || options.label.trim().length === 0) {
+    throw new Error(
+      `Invalid step label "${formatUntrustedValue(options.label)}" (expected non-empty string).`,
+    );
+  }
+  if (
+    typeof options.cwd !== 'string' ||
+    options.cwd.trim().length === 0 ||
+    /[\x00-\x1f\x7f]/.test(options.cwd)
+  ) {
+    throw new Error(
+      `Invalid step cwd "${formatUntrustedValue(options.cwd)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  const rawCwdWinErr = validateWindowsPathSegments(options.cwd, options.cwd, 'cwd');
+  if (rawCwdWinErr !== null) {
+    throw new Error(rawCwdWinErr);
+  }
+  if (!Array.isArray(options.args) || options.args.some((arg) => typeof arg !== 'string')) {
+    throw new Error(
+      `Invalid step args "${formatUntrustedValue(options.args)}" (expected array of strings).`,
+    );
+  }
   if (
     options.timeoutMs !== undefined &&
     (!Number.isFinite(options.timeoutMs) ||
@@ -1170,7 +1250,7 @@ export async function runNodeCommandStep(options: {
       options.timeoutMs > MAX_STEP_TIMEOUT_MS)
   ) {
     throw new Error(
-      `Invalid timeoutMs "${formatUntrustedValue(options.timeoutMs)}" for step "${options.id}" (expected positive finite number <= ${MAX_STEP_TIMEOUT_MS}).`,
+      `Invalid timeoutMs "${formatUntrustedValue(options.timeoutMs)}" for step "${formatUntrustedValue(options.id)}" (expected positive finite number <= ${MAX_STEP_TIMEOUT_MS}).`,
     );
   }
   const start = performance.now();
@@ -1373,6 +1453,12 @@ export async function runReleasePreflight(
   rawOptions: RunReleasePreflightOptions,
 ): Promise<ReleasePreflightReport> {
   const wallStart = performance.now();
+  const rawOpts: unknown = rawOptions;
+  if (!isPlainObject(rawOpts)) {
+    throw new Error(
+      `Invalid preflight options "${formatUntrustedValue(rawOpts)}" (expected plain object).`,
+    );
+  }
   const resolvedRepoRoot = resolveSafePreflightRepoRoot(
     rawOptions.repoRoot !== undefined ? rawOptions.repoRoot : REPO_ROOT,
   );

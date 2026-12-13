@@ -3466,4 +3466,275 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       }
     }
   });
+
+  it('Commit 17d Audit (F3, F4, F7): hardens resolveSubpathStaticFile, startViteCliServer, non-object/hostile-object entrypoints, and monotonic performance.now() timing', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-smoke-c17d-'));
+    try {
+      const validDist = path.join(tmp, 'dist');
+      fs.mkdirSync(validDist, { recursive: true });
+      fs.writeFileSync(path.join(validDist, 'index.html'), '<!doctype html><html></html>\n', 'utf8');
+
+      // F3a: resolveSubpathStaticFile blocks control chars, Windows UNC distDir, and Windows reserved device segments BEFORE fs.lstatSync
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        expect(resolveSubpathStaticFile('dist\nbad', '/app/', '/app/')).toEqual({ status: 404 });
+        expect(lstatSpy).not.toHaveBeenCalled();
+
+        if (process.platform === 'win32') {
+          expect(resolveSubpathStaticFile('\\\\attacker\\share\\dist', '/app/', '/app/')).toEqual({
+            status: 404,
+          });
+          expect(
+            lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+            'UNC distDir must never reach fs.lstatSync',
+          ).toBe(false);
+        }
+
+        lstatSpy.mockClear();
+        for (const reservedReq of ['/app/CON', '/app/NUL.txt', '/app/sub/PRN', '/app/COM1']) {
+          expect(resolveSubpathStaticFile(validDist, '/app/', reservedReq), reservedReq).toEqual({
+            status: 404,
+          });
+        }
+        expect(
+          lstatSpy.mock.calls.some((args) => /(?:^|[\\/])(?:CON|NUL\.txt|PRN|COM1)$/i.test(String(args[0]))),
+          'Windows reserved device name must never reach fs.lstatSync',
+        ).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      // F3b: startVitePreviewServer / startViteDevServer reject non-plain options and Windows UNC paths BEFORE fs.existsSync
+      for (const badOpts of [null, undefined, 'bad', []]) {
+        await expect(
+          (async () => {
+            try {
+              await startVitePreviewServer(badOpts as unknown as Parameters<typeof startVitePreviewServer>[0]);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid Vite .* options/i);
+
+        await expect(
+          (async () => {
+            try {
+              await startViteDevServer(badOpts as unknown as Parameters<typeof startViteDevServer>[0]);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid Vite .* options/i);
+      }
+
+      if (process.platform === 'win32') {
+        const existsSpy = vi.spyOn(fs, 'existsSync');
+        try {
+          await expect(
+            startVitePreviewServer({
+              repoRoot: '\\\\attacker\\share\\repo',
+              distDir: 'dist',
+              port: 16780,
+            }),
+          ).rejects.toThrow(/Invalid repoRoot.*Refusing|UNC/i);
+          await expect(
+            startVitePreviewServer({
+              repoRoot: tmp,
+              distDir: '\\\\attacker\\share\\dist',
+              port: 16780,
+            }),
+          ).rejects.toThrow(/Invalid distDir.*Refusing|UNC/i);
+          await expect(
+            startViteDevServer({
+              repoRoot: '\\\\attacker\\share\\repo',
+              port: 16780,
+            }),
+          ).rejects.toThrow(/Invalid repoRoot.*Refusing|UNC/i);
+          expect(
+            existsSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+            'UNC path in startVite*Server must never reach fs.existsSync',
+          ).toBe(false);
+        } finally {
+          existsSpy.mockRestore();
+        }
+      }
+
+      // F4: extractVerifiedReleaseArchiveToTempDir, waitForPortFree, startSubpathStaticServer, and runPreviewSmoke reject non-plain & hostile objects cleanly (zero TypeError)
+      const hostileA = Object.create(null);
+      const hostileB = { toString: null };
+
+      for (const badOpts of [null, undefined, 'bad', []]) {
+        await expect(
+          (async () => {
+            try {
+              await extractVerifiedReleaseArchiveToTempDir(
+                badOpts as unknown as Parameters<typeof extractVerifiedReleaseArchiveToTempDir>[0],
+              );
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid archive extraction options/i);
+
+        await expect(
+          (async () => {
+            try {
+              await startSubpathStaticServer(
+                badOpts as unknown as Parameters<typeof startSubpathStaticServer>[0],
+              );
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid subpath static server options/i);
+
+        await expect(
+          (async () => {
+            try {
+              await runPreviewSmoke(badOpts as unknown as Parameters<typeof runPreviewSmoke>[0]);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid preview smoke options/i);
+      }
+
+      for (const hostile of [hostileA, hostileB]) {
+        await expect(
+          (async () => {
+            try {
+              await waitForPortFree(hostile as unknown as number);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid port/i);
+
+        await expect(
+          (async () => {
+            try {
+              await waitForPortFree(16780, hostile as unknown as number);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid timeoutMs/i);
+
+        await expect(
+          (async () => {
+            try {
+              await startSubpathStaticServer({
+                distDir: validDist,
+                subpathPrefix: '/app/',
+                port: hostile as unknown as number,
+              });
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid port/i);
+
+        await expect(
+          (async () => {
+            try {
+              await startSubpathStaticServer({
+                distDir: validDist,
+                subpathPrefix: hostile as unknown as string,
+                port: 16780,
+              });
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid subpath/i);
+
+        for (const [field, expectedRe] of [
+          ['port', /Invalid port/i],
+          ['seed', /Invalid seed/i],
+          ['floors', /Invalid floors/i],
+          ['subpath', /Invalid subpath/i],
+        ] as const) {
+          const baseOpts = {
+            repoRoot: tmp,
+            distDir: validDist,
+            port: 16780,
+            seed: 42,
+            floors: 1,
+            subpath: '/app/',
+            screenshotsDir: null,
+            skipDevParity: true,
+            [field]: hostile,
+          };
+          await expect(
+            (async () => {
+              try {
+                await runPreviewSmoke(baseOpts as unknown as Parameters<typeof runPreviewSmoke>[0]);
+              } catch (err: unknown) {
+                expect(err).toBeInstanceOf(Error);
+                expect(err).not.toBeInstanceOf(TypeError);
+                throw err;
+              }
+            })(),
+            `runPreviewSmoke hostile ${field}`,
+          ).rejects.toThrow(expectedRe);
+        }
+      }
+
+      // F7: waitForPortFree and runPreviewSmoke use monotonic performance.now() (immune to backward Date.now() jumps)
+      const blocker = net.createServer();
+      await new Promise<void>((resolve, reject) => {
+        blocker.once('error', reject);
+        blocker.listen(0, '127.0.0.1', () => resolve());
+      });
+      const busyAddr = blocker.address();
+      if (busyAddr === null || typeof busyAddr === 'string') {
+        throw new Error('Failed to bind ephemeral TCP port.');
+      }
+      const busyPort = busyAddr.port;
+      const realDateNow = Date.now;
+      let dateNowCalls = 0;
+      const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+        dateNowCalls += 1;
+        // Jump backward by 5 seconds after initial call to catch non-monotonic Date.now() deadline stalls
+        return dateNowCalls === 1 ? realDateNow() : realDateNow() - 5_000;
+      });
+      try {
+        const t0 = performance.now();
+        await expect(waitForPortFree(busyPort, 80)).rejects.toThrow(/in use|busy|EADDRINUSE/i);
+        const elapsed = performance.now() - t0;
+        expect(
+          elapsed,
+          `waitForPortFree stalled (${elapsed.toFixed(1)}ms) when Date.now() jumped backward by 5000ms`,
+        ).toBeLessThan(1500);
+      } finally {
+        dateNowSpy.mockRestore();
+        await new Promise<void>((resolve) => blocker.close(() => resolve()));
+      }
+
+      const smokeSrc = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'release', 'preview-smoke.ts'), 'utf8');
+      expect(smokeSrc).toMatch(/const wallStart = performance\.now\(\);/);
+      expect(smokeSrc).toMatch(/wallDurationMs:\s*roundMs\(performance\.now\(\) - wallStart\)/);
+      expect(smokeSrc).not.toMatch(/Date\.now\(\)\s*\+\s*timeoutMs/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
