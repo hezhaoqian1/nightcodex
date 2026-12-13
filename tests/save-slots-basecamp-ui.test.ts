@@ -2020,6 +2020,64 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     const delOrphanBakBtn = section.findOne((el) => el.dataset.saveSlotAction === 'delete')!;
     expect(delOrphanBakBtn.disabled).toBe(false);
 
+    // [Stage 16.3] Coherent tooltips & armed delete warnings for active/inactive empty+backupChars>0 and active pendingTxn slots
+    const inactiveOrphanBakSlotBtn = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'switch' && el.dataset.saveSlotId === '1',
+    )!;
+    // Currently active slot 1 is empty + backupChars=500
+    expect(inactiveOrphanBakSlotBtn.title).toContain('含残留影备数据');
+    expect(inactiveOrphanBakSlotBtn.title).not.toContain('空槽，点击可切换');
+    // Arming delete on active empty+backupChars>0 MUST accurately mention 残留影备数据 (NOT 异常存档)
+    delOrphanBakBtn.click();
+    const delBakWarn = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(delBakWarn).not.toBeNull();
+    expect(delBakWarn!.textContent).toContain('档位 2 含残留影备数据');
+    expect(delBakWarn!.textContent).not.toContain('异常存档');
+
+    // Switch active back to slot 0 -> inactive slot 1 tooltip ALSO coherently mentions 含残留影备数据
+    ctrl.update(makeBaseCampView({ saveSlots: bakSlots, activeSaveSlotId: 0, saveStorageUsage: bakUsage }), {
+      isPreview: false,
+      reducedMotion: true,
+    });
+    const inactiveSlot1Btn = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'switch' && el.dataset.saveSlotId === '1',
+    )!;
+    expect(inactiveSlot1Btn.title).toContain('含残留影备数据');
+    expect(inactiveSlot1Btn.title).not.toContain('空槽，点击可切换');
+
+    // Active slot with pending WAL txn (empty + txnChars > 0) -> coherent tooltip + delete warning explicitly warns about 未完成结算日志!
+    const activePendingTxnUsage: SaveStorageUsageReport = {
+      available: true,
+      activeSlotId: 1,
+      activeSlotKeyChars: 1,
+      totalChars: 1300,
+      totalKeyCount: 2,
+      slots: [
+        { slotId: 0, metaChars: 900, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 900, keyCount: 1 },
+        { slotId: 1, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 400, replayChars: 0, totalChars: 400, keyCount: 1 },
+        { slotId: 2, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 0, keyCount: 0 },
+      ],
+    };
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: activeEmptyBakSlots,
+        activeSaveSlotId: 1,
+        saveStorageUsage: activePendingTxnUsage,
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const activePendingSlotBtn = section.findOne(
+      (el) => el.dataset.saveSlotAction === 'switch' && el.dataset.saveSlotId === '1',
+    )!;
+    expect(activePendingSlotBtn.title).toContain('未完成结算日志');
+    expect(activePendingSlotBtn.title).not.toContain('空槽，点击可切换');
+    const delPendingTxnBtn = section.findOne((el) => el.dataset.saveSlotAction === 'delete')!;
+    expect(delPendingTxnBtn.disabled).toBe(false);
+    delPendingTxnBtn.click();
+    const delTxnWarn = section.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(delTxnWarn).not.toBeNull();
+    expect(delTxnWarn!.textContent).toContain('未完成结算日志');
+
     ctrl.destroy();
   });
 

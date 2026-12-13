@@ -1995,6 +1995,14 @@ export function mountBaseCampOverlay(
     );
   }
 
+  function hasSlotBackupData(slotUsage?: SaveSlotStorageUsage): boolean {
+    return (
+      slotUsage !== undefined &&
+      Number.isFinite(slotUsage.backupChars) &&
+      slotUsage.backupChars > 0
+    );
+  }
+
   function formatSaveSlotMetaLabel(
     slot: SaveSlotSummary,
     isActive = false,
@@ -2104,8 +2112,17 @@ export function mountBaseCampOverlay(
         ? '（切入将自动前滚恢复未完成结算）'
         : '';
     if (slot.status === 'empty') {
-      if (!isActive && hasSlotPendingTxn(slot, slotUsage)) {
-        return `${slotTitle}：检测到未完成结算日志（主档待建），切入将自动前滚恢复未完成结算。${usageSuffix}`;
+      if (hasSlotPendingTxn(slot, slotUsage)) {
+        if (!isActive) {
+          return `${slotTitle}：检测到未完成结算日志（主档待建），切入将自动前滚恢复未完成结算。${usageSuffix}`;
+        }
+        return `${slotTitle}：检测到未完成结算日志（主档待建），刷新或重试保存后将尝试恢复；若持续失败可点击「清空档位 ${slot.slotId + 1}」。${usageSuffix}`;
+      }
+      if (hasSlotBackupData(slotUsage)) {
+        if (isActive) {
+          return `${slotTitle}：主档为空（含残留影备数据），可直接启程或点击「清空档位 ${slot.slotId + 1}」清理残留影备。${usageSuffix}`;
+        }
+        return `${slotTitle}：主档为空（含残留影备数据），点击可切换至此槽位开启独立进度或清理残留影备。${usageSuffix}`;
       }
       return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。${usageSuffix}`;
     }
@@ -2185,9 +2202,6 @@ export function mountBaseCampOverlay(
         }
       }
     }
-
-    const hasSlotBackupData = (slotUsage?: SaveSlotStorageUsage): boolean =>
-      slotUsage !== undefined && Number.isFinite(slotUsage.backupChars) && slotUsage.backupChars > 0;
 
     const isSlotOccupied = (slot: SaveSlotSummary): boolean => {
       const slotUsage = usageBySlotId.get(slot.slotId);
@@ -2344,8 +2358,14 @@ export function mountBaseCampOverlay(
         }
       } else {
         const slotNum = pendingSaveSlotConfirm.slotId + 1;
+        const activeUsage = usageBySlotId.get(activeSummary.slotId);
         const runDetail = formatActiveRunDetailForWarning(activeSummary);
-        if (activeSummary.status === 'version_mismatch') {
+        if (hasSlotPendingTxn(activeSummary, activeUsage)) {
+          armedConfirmNotice = {
+            tone: 'warn',
+            text: `▲ 档位 ${slotNum} 含未完成结算日志：再次点击「确认清空档位 ${slotNum}」将永久清除并丢弃该日志（按 Esc 取消）。`,
+          };
+        } else if (activeSummary.status === 'version_mismatch') {
           armedConfirmNotice = {
             tone: 'warn',
             text: `▲ 档位 ${slotNum} 为高版本受保护存档：再次点击「确认清空档位 ${slotNum}」将永久清除并不可恢复（按 Esc 取消）。`,
@@ -2362,6 +2382,11 @@ export function mountBaseCampOverlay(
           armedConfirmNotice = {
             tone: 'warn',
             text: `▲ 再次点击「确认清空档位 ${slotNum}」将永久清除全部进度（兽谱 ${pacted}/${total} · 已潜 ${attempted} 局，按 Esc 取消）。`,
+          };
+        } else if (activeSummary.status === 'empty' && hasSlotBackupData(activeUsage)) {
+          armedConfirmNotice = {
+            tone: 'warn',
+            text: `▲ 档位 ${slotNum} 含残留影备数据：再次点击「确认清空档位 ${slotNum}」将清理该残留影备（按 Esc 取消）。`,
           };
         } else {
           armedConfirmNotice = {
