@@ -20,6 +20,7 @@ import {
   type DungeonFloor,
   type Element,
   type EliteTrialNode,
+  type EncounterNode,
   type Input as SimInput,
   type PactConditionDef,
   type PactFactors,
@@ -3026,6 +3027,24 @@ function pointKey(p: Point): string {
   return `${p.x},${p.y}`;
 }
 
+/**
+ * Mirrors `src/sim/dungeon/movement.ts:30-42` (`getActiveDisengageGraceSteps`).
+ * While `>= 2`, stepping directly onto a non-boss encounter tile passes through without engaging.
+ */
+function getActiveDisengageGraceSteps(enc: EncounterNode): number {
+  const raw = enc.disengageGraceSteps;
+  if (
+    enc.resolved === false &&
+    enc.tier !== 'boss' &&
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw > 0
+  ) {
+    return Math.min(raw, 3);
+  }
+  return 0;
+}
+
 export function bfsPath(
   floor: DungeonFloor,
   from: Point,
@@ -3053,12 +3072,24 @@ export function bfsPath(
   }
 
   const blocked = new Set<string>();
+  const firstStepPassThrough = new Set<string>();
   if (avoidEncounters && Array.isArray(floor.encounters)) {
     for (const enc of floor.encounters) {
       if (enc != null && !enc.resolved && hasValidPoint(enc.pos)) {
         const key = pointKey(enc.pos);
         if (!targets.has(key)) {
           blocked.add(key);
+          // Only step 0 (`cur.path.length === 0`) may pass through an adjacent disengaged COMMON encounter
+          // (`grace >= 2` per `movement.ts:368`): elites stay blocked under `avoidEncounters=true` so a
+          // wounded party never traps itself behind a just-fled elite, and step >= 1 detours stay blocked
+          // because `disengageGraceSteps` decrements on every move.
+          if (
+            enc.tier === 'common' &&
+            Math.abs(from.x - enc.pos.x) + Math.abs(from.y - enc.pos.y) === 1 &&
+            getActiveDisengageGraceSteps(enc) >= 2
+          ) {
+            firstStepPassThrough.add(key);
+          }
         }
       }
     }
@@ -3075,6 +3106,7 @@ export function bfsPath(
         const key = pointKey(trap.pos);
         if (!targets.has(key)) {
           blocked.add(key);
+          firstStepPassThrough.delete(key);
         }
       }
     }
@@ -3103,7 +3135,9 @@ export function bfsPath(
       ) {
         continue;
       }
-      if (visited.has(nKey) || blocked.has(nKey)) {
+      const isBlockedHere =
+        blocked.has(nKey) && !(cur.path.length === 0 && firstStepPassThrough.has(nKey));
+      if (visited.has(nKey) || isBlockedHere) {
         continue;
       }
       const nextPath = [...cur.path, dir];
@@ -4374,7 +4408,7 @@ export function decideExploreAction(
   }
 
   // 6c. Unused blood-pact altars when altarMode is active (seek/interact ONLY when acceptable -> ZERO leave loop)
-  if (state.altarMode === true) {
+  if (!finalFloorVictoryUnlocked && state.altarMode === true) {
     const acceptableAltars = (Array.isArray(dungeon.altars) ? dungeon.altars : []).filter(
       (a) => a != null && !a.used && hasValidPoint(a.pos) && shouldAcceptBloodPactAltar(state, a),
     );
@@ -4398,7 +4432,7 @@ export function decideExploreAction(
   }
 
   // 6d. Unresolved Elite Trials when eliteTrialMode is active (seek/interact ONLY when acceptable -> ZERO leave loop)
-  if (state.eliteTrialMode === true) {
+  if (!finalFloorVictoryUnlocked && state.eliteTrialMode === true) {
     const acceptableTrials = (Array.isArray(dungeon.eliteTrials) ? dungeon.eliteTrials : []).filter(
       (t) => t != null && !t.resolved && hasValidPoint(t.pos) && shouldAcceptEliteTrial(state, t),
     );
@@ -4436,9 +4470,17 @@ export function decideExploreAction(
   // 8. Guarantee at least 1 battle on Floor 1 (so Floor 1 telemetry always includes real combat & battle entry)
   if (needFloor1Battle) {
     const commons = unresolvedEncounters.filter((e) => e.tier === 'common');
-    const encTargets = new Set(
-      (commons.length > 0 ? commons : unresolvedEncounters).map((e) => pointKey(e.pos)),
-    );
+    const engageableCommons = commons.filter((e) => getActiveDisengageGraceSteps(e) < 2);
+    const engageableAny = unresolvedEncounters.filter((e) => getActiveDisengageGraceSteps(e) < 2);
+    const chosenTargets =
+      engageableCommons.length > 0
+        ? engageableCommons
+        : engageableAny.length > 0
+          ? engageableAny
+          : commons.length > 0
+            ? commons
+            : unresolvedEncounters;
+    const encTargets = new Set(chosenTargets.map((e) => pointKey(e.pos)));
     const path = bfsPath(dungeon, pos, encTargets, false);
     if (path !== null && path.length > 0) {
       return moveStepFromPath(path, 'seek_floor1_encounter');
@@ -4454,7 +4496,9 @@ export function decideExploreAction(
     battlesOnFloor < 2 &&
     unresolvedEncounters.length > 0
   ) {
-    const commons = unresolvedEncounters.filter((e) => e.tier === 'common');
+    const commons = unresolvedEncounters.filter(
+      (e) => e.tier === 'common' && getActiveDisengageGraceSteps(e) < 2,
+    );
     const encTargets = new Set(commons.map((e) => pointKey(e.pos)));
     const avoidTrapsForOptional = state.trapMode === true;
     const path =

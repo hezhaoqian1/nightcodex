@@ -807,10 +807,18 @@ export function validateCrossRunPerfComparability(
   }>,
   scopeLabel: string,
 ): readonly string[] {
-  if (runs.length < 2) {
-    return [];
-  }
   const errors: string[] = [];
+  const invalidFloorRuns = runs.filter(
+    (r) =>
+      r.floors !== undefined &&
+      (!Number.isInteger(r.floors) || r.floors <= 0),
+  );
+  for (const r of invalidFloorRuns) {
+    errors.push(`${scopeLabel}: ${r.runLabel} has invalid floors=${String(r.floors)}`);
+  }
+  if (runs.length < 2) {
+    return errors;
+  }
   const withShots = runs.filter((r) => r.screenshotsEnabled);
   const withoutShots = runs.filter((r) => !r.screenshotsEnabled);
   if (withShots.length > 0 && withoutShots.length > 0) {
@@ -818,14 +826,8 @@ export function validateCrossRunPerfComparability(
       `${scopeLabel}: mixed screenshotsEnabled runs ([ON: ${withShots.map((r) => r.runLabel).join(', ')}] vs [OFF: ${withoutShots.map((r) => r.runLabel).join(', ')}]) — separate clean perf benchmarks from screenshot capture runs`,
     );
   }
-  const invalidFloorRuns = runs.filter(
-    (r) => r.floors !== undefined && (!Number.isFinite(r.floors) || r.floors <= 0),
-  );
-  for (const r of invalidFloorRuns) {
-    errors.push(`${scopeLabel}: ${r.runLabel} has invalid floors=${String(r.floors)}`);
-  }
   const validFloorRuns = runs.filter(
-    (r) => typeof r.floors === 'number' && Number.isFinite(r.floors) && r.floors > 0,
+    (r) => typeof r.floors === 'number' && Number.isInteger(r.floors) && r.floors > 0,
   );
   const missingFloorRuns = runs.filter((r) => r.floors === undefined);
   const distinctFloors = new Set(validFloorRuns.map((r) => r.floors as number));
@@ -891,10 +893,45 @@ export const LIVE_BATTLE_POPOVER_SELECTORS = [
   '.nc-skill-popover',
   '.nc-pact-popover',
   '.nc-party-affix-popover',
+  '.nc-relic-popover',
   '.nc-audio-mixer-popover',
 ] as const;
 
 export type LiveBattlePopoverSelector = (typeof LIVE_BATTLE_POPOVER_SELECTORS)[number];
+
+/**
+ * Subset of `LIVE_BATTLE_POPOVER_SELECTORS` that MUST open unconditionally during any real battle
+ * (`.nc-pact-popover`, `.nc-party-affix-popover`, and `.nc-relic-popover` are conditional on battle/party/relic state).
+ */
+export const REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS = [
+  '.nc-battle-log-drawer',
+  '.nc-target-popover',
+  '.nc-skill-popover',
+  '.nc-audio-mixer-popover',
+] as const satisfies readonly LiveBattlePopoverSelector[];
+
+export function collectUnopenedRequiredBattlePopoverErrors(
+  runLabel: string,
+  pendingSelectors: ReadonlySet<LiveBattlePopoverSelector>,
+  opts: {
+    readonly screenshotsEnabled: boolean;
+    readonly battlesEntered: number;
+    readonly outcome: PlaythroughSummary['outcome'];
+  },
+): readonly string[] {
+  if (!opts.screenshotsEnabled || opts.battlesEntered <= 0 || opts.outcome === 'desync_aborted') {
+    return [];
+  }
+  const errors: string[] = [];
+  for (const sel of REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS) {
+    if (pendingSelectors.has(sel)) {
+      errors.push(
+        `[${runLabel}/battle-popovers] Required live battle popover ${sel} never opened across ${opts.battlesEntered} battle(s)`,
+      );
+    }
+  }
+  return errors;
+}
 
 export interface LiveBattlePopoverInspectionResult {
   readonly openedSelectors: readonly LiveBattlePopoverSelector[];
@@ -1008,6 +1045,11 @@ export async function inspectLiveBattlePopovers(
       needsBlur: true,
     },
     {
+      selector: '.nc-relic-popover',
+      open: async () => dispatchDirectDomClick(page, '.nc-relic-slot'),
+      needsBlur: true,
+    },
+    {
       selector: '.nc-audio-mixer-popover',
       open: async () => dispatchDirectDomClick(page, '.nc-audio-mixer-toggle'),
       needsBlur: true,
@@ -1062,6 +1104,10 @@ export async function inspectLiveBattlePopovers(
   return { openedSelectors, samplesByCheckpoint, errors };
 }
 
+function isFiniteNonNeg(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
 export function validateRunPerfBudget(
   run: Pick<
     PlaythroughSummary,
@@ -1101,22 +1147,33 @@ export function validateRunPerfBudget(
       `${run.runLabel}: LongTask observer unsupported or failed (supported=${String(run.longTasks.supported)}) — cannot verify 0 gameplay LongTasks`,
     );
   }
+  const lt = run.longTasks;
   if (
-    !Number.isFinite(run.longTasks.gameplayCount) ||
-    run.longTasks.gameplayCount < 0 ||
-    !Number.isFinite(run.longTasks.gameplayMaxMs) ||
-    run.longTasks.gameplayMaxMs < 0 ||
-    !Number.isFinite(run.longTasks.gameplayTotalMs) ||
-    run.longTasks.gameplayTotalMs < 0 ||
-    (run.longTasks.gameplayCount === 0 &&
-      (run.longTasks.gameplayMaxMs > 0 || run.longTasks.gameplayTotalMs > 0))
+    !isFiniteNonNeg(lt.gameplayCount) ||
+    !isFiniteNonNeg(lt.gameplayMaxMs) ||
+    !isFiniteNonNeg(lt.gameplayTotalMs) ||
+    (lt.gameplayCount === 0 && (lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0))
   ) {
     errors.push(
-      `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(run.longTasks.gameplayCount)}, max=${String(run.longTasks.gameplayMaxMs)}ms, total=${String(run.longTasks.gameplayTotalMs)}ms)`,
+      `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms)`,
     );
-  } else if (run.longTasks.gameplayCount > 0) {
+  } else if (lt.gameplayCount > 0) {
     errors.push(
-      `${run.runLabel}: had ${run.longTasks.gameplayCount} gameplay LongTask(s) (max=${run.longTasks.gameplayMaxMs}ms, total=${run.longTasks.gameplayTotalMs}ms)`,
+      `${run.runLabel}: had ${lt.gameplayCount} gameplay LongTask(s) (max=${lt.gameplayMaxMs}ms, total=${lt.gameplayTotalMs}ms)`,
+    );
+  }
+  if (
+    !isFiniteNonNeg(lt.bootCount) ||
+    !isFiniteNonNeg(lt.bootMaxMs) ||
+    !isFiniteNonNeg(lt.totalCount) ||
+    !isFiniteNonNeg(lt.maxDurationMs) ||
+    (lt.bootCount === 0 && lt.bootMaxMs > 0) ||
+    (lt.totalCount === 0 && lt.maxDurationMs > 0) ||
+    (isFiniteNonNeg(lt.gameplayCount) && lt.totalCount !== lt.bootCount + lt.gameplayCount) ||
+    (isFiniteNonNeg(lt.gameplayMaxMs) && lt.maxDurationMs < Math.max(lt.bootMaxMs, lt.gameplayMaxMs))
+  ) {
+    errors.push(
+      `${run.runLabel}: invalid LongTask summary metrics (bootCount=${String(lt.bootCount)}, bootMax=${String(lt.bootMaxMs)}ms, totalCount=${String(lt.totalCount)}, maxDuration=${String(lt.maxDurationMs)}ms, gameplayCount=${String(lt.gameplayCount)})`,
     );
   }
   const fp = run.framePacing;
@@ -1134,6 +1191,21 @@ export function validateRunPerfBudget(
       `${run.runLabel}: unmeasured frame pacing (frames=${fp.totalFrames}, medianMs=${fp.medianMs}ms, effectiveHz=${fp.effectiveHz}Hz)`,
     );
   } else {
+    if (
+      !isFiniteNonNeg(fp.p95Ms) ||
+      !isFiniteNonNeg(fp.p99Ms) ||
+      !isFiniteNonNeg(fp.over20ms) ||
+      !isFiniteNonNeg(fp.over33ms) ||
+      !isFiniteNonNeg(fp.over50ms) ||
+      !isFiniteNonNeg(fp.droppedFramesVsMedian) ||
+      !isFiniteNonNeg(fp.maxExcessOverMedianMs) ||
+      !isFiniteNonNeg(fp.bootFrames) ||
+      !isFiniteNonNeg(fp.bootMaxFrameMs)
+    ) {
+      errors.push(
+        `${run.runLabel}: invalid framePacing metrics (p95=${String(fp.p95Ms)}ms, p99=${String(fp.p99Ms)}ms, over20=${String(fp.over20ms)}, over33=${String(fp.over33ms)}, over50=${String(fp.over50ms)}, dropped=${String(fp.droppedFramesVsMedian)}, excess=${String(fp.maxExcessOverMedianMs)}ms, bootFrames=${String(fp.bootFrames)}, bootMax=${String(fp.bootMaxFrameMs)}ms)`,
+      );
+    }
     const measuredLowHz = isLowHzFramePacing(fp);
     if (requireCanonical60Hz && measuredLowHz) {
       errors.push(
@@ -1199,6 +1271,18 @@ export function validateRunPerfBudget(
         errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
       }
       if (!unmeasured) {
+        if (
+          !isFiniteNonNeg(seg.p95Ms) ||
+          !isFiniteNonNeg(seg.p99Ms) ||
+          !isFiniteNonNeg(seg.over50ms) ||
+          !isFiniteNonNeg(seg.droppedFramesVsMedian) ||
+          !isFiniteNonNeg(seg.bootMaxFrameMs) ||
+          !isFiniteNonNeg(seg.bootLongTasks)
+        ) {
+          errors.push(
+            `${segLabel}: invalid reload segment metrics (p95=${String(seg.p95Ms)}ms, p99=${String(seg.p99Ms)}ms, over50ms=${String(seg.over50ms)}, dropped=${String(seg.droppedFramesVsMedian)}, bootMax=${String(seg.bootMaxFrameMs)}ms, bootLT=${String(seg.bootLongTasks)})`,
+          );
+        }
         const segBelowCanonical = isLowHzFramePacing(seg);
         if (requireCanonical60Hz && segBelowCanonical) {
           errors.push(
@@ -1246,7 +1330,7 @@ export function validateBattleEntries(
     if (run.seed !== undefined && !Number.isFinite(run.seed)) {
       errors.push(`${prefix}: ${run.runLabel} has non-finite seed=${String(run.seed)}`);
     }
-    if (run.floors !== undefined && (!Number.isFinite(run.floors) || run.floors <= 0)) {
+    if (run.floors !== undefined && (!Number.isInteger(run.floors) || run.floors <= 0)) {
       errors.push(`${prefix}: ${run.runLabel} has invalid floors=${String(run.floors)}`);
     }
   }
@@ -1259,7 +1343,7 @@ export function validateBattleEntries(
       );
     }
     const validFloorRuns = runs.filter(
-      (r) => typeof r.floors === 'number' && Number.isFinite(r.floors) && r.floors > 0,
+      (r) => typeof r.floors === 'number' && Number.isInteger(r.floors) && r.floors > 0,
     );
     const missingFloorRuns = runs.filter((r) => r.floors === undefined);
     const distinctFloors = new Set(validFloorRuns.map((r) => r.floors as number));
@@ -1320,6 +1404,43 @@ export function validateBattleEntries(
 
     for (const entry of run.battleEntries) {
       runRawEntries += 1;
+      if (
+        entry.effectiveHz !== undefined &&
+        (!Number.isFinite(entry.effectiveHz) || entry.effectiveHz <= 0)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid effectiveHz=${String(entry.effectiveHz)}`,
+        );
+      }
+      if (
+        entry.segmentMedianMs !== undefined &&
+        (!Number.isFinite(entry.segmentMedianMs) || entry.segmentMedianMs <= 0)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid segmentMedianMs=${String(entry.segmentMedianMs)}`,
+        );
+      }
+      if (
+        entry.segmentEffectiveHz !== undefined &&
+        (!Number.isFinite(entry.segmentEffectiveHz) || entry.segmentEffectiveHz <= 0)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid segmentEffectiveHz=${String(entry.segmentEffectiveHz)}`,
+        );
+      }
+      if (
+        !isFiniteNonNeg(entry.hudVisibleMs) ||
+        !isFiniteNonNeg(entry.p95FrameMs) ||
+        !isFiniteNonNeg(entry.framesOver20ms) ||
+        !isFiniteNonNeg(entry.framesOver33ms) ||
+        !isFiniteNonNeg(entry.framesOver50ms) ||
+        !isFiniteNonNeg(entry.droppedFramesVsMedian) ||
+        !isFiniteNonNeg(entry.maxExcessOverMedianMs)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid battle-entry metrics (hudVisibleMs=${String(entry.hudVisibleMs)}, p95=${String(entry.p95FrameMs)}, over20=${String(entry.framesOver20ms)}, over33=${String(entry.framesOver33ms)}, over50=${String(entry.framesOver50ms)}, dropped=${String(entry.droppedFramesVsMedian)}, excess=${String(entry.maxExcessOverMedianMs)}ms)`,
+        );
+      }
       const hasSegmentMedian =
         entry.segmentMedianMs !== undefined &&
         Number.isFinite(entry.segmentMedianMs) &&
@@ -3152,6 +3273,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       outcome = 'stopped_at_floor';
     }
   }
+
+  desyncErrors.push(
+    ...collectUnopenedRequiredBattlePopoverErrors(options.runLabel, pendingBattlePopoverSelectors, {
+      screenshotsEnabled: options.screenshotsDir !== null,
+      battlesEntered,
+      outcome,
+    }),
+  );
 
   await sleep(60);
   const finalDom = await readDomSnapshot(page);

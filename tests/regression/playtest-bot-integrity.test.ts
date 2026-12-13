@@ -95,6 +95,7 @@ import {
 } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
+  bfsPath,
   chooseBestShrineOptionIndex,
   createShadowRun,
   createShadowRunFromMeta,
@@ -9576,6 +9577,8 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         sanctuaryMode: true,
         vaultMode: true,
         shrineChoiceMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
         party: { ...raw5.party, members: hurtMembers },
         dungeon: {
           ...raw5.dungeon,
@@ -9589,8 +9592,16 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           stairsUnlocked: true,
           encounters: [],
           traps: [],
-          altars: [],
-          eliteTrials: [],
+          altars: [{ id: 'altar_f5_post', pos: { x: 5, y: 2 }, kind: 'vitality_pact', used: false, hpCostPct: 15 }],
+          eliteTrials: [
+            {
+              id: 'trial_f5_post',
+              pos: { x: 6, y: 2 },
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+              resolved: false,
+            },
+          ],
           secretRooms: [],
           sanctuaries: [{ id: 'sanc_f5_post', pos: { x: 2, y: 2 }, used: false }],
           shrines: [{ id: 'shrine_f5_post', pos: { x: 3, y: 2 }, claimed: false }],
@@ -9599,11 +9610,13 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       };
       const f5Plan = decideExploreAction(postBossF5Base, { stepsOnFloor: 10, battlesOnFloor: 4 });
       expect(f5Plan.reason).toBe('seek_stairs');
-      // Even when standing directly on a sanctuary/shrine/vault tile after 5F boss victory, walk to stairs!
+      // Even when standing directly on a sanctuary/shrine/vault/altar/elite-trial tile after 5F boss victory, walk to stairs!
       for (const poiPos of [
         { x: 2, y: 2 },
         { x: 3, y: 2 },
         { x: 4, y: 2 },
+        { x: 5, y: 2 },
+        { x: 6, y: 2 },
       ]) {
         const onPoi = {
           ...postBossF5Base,
@@ -9621,6 +9634,35 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(decideExploreAction(f4HurtControl, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason).toBe(
         'seek_sanctuary',
       );
+      // Defense-in-depth R39 #6: even with a full-HP 3-member party (where Blood-Pact Altar & Elite Trial are
+      // acceptable on Floor 4), post-5F-boss MUST still walk straight to `seek_stairs`!
+      const fullHpMembers = raw5.party.members.map((m) => ({ ...m, hp: m.maxHp }));
+      const healthyPostBossF5: RunState = {
+        ...postBossF5Base,
+        party: { ...raw5.party, members: fullHpMembers },
+        dungeon: {
+          ...postBossF5Base.dungeon,
+          sanctuaries: [],
+          shrines: [],
+          vaults: [],
+        },
+      };
+      expect(decideExploreAction(healthyPostBossF5, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason).toBe(
+        'seek_stairs',
+      );
+      expect(
+        decideExploreAction({ ...healthyPostBossF5, floor: 4 }, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason,
+      ).toBe('seek_altar');
+      expect(
+        decideExploreAction(
+          {
+            ...healthyPostBossF5,
+            floor: 4,
+            dungeon: { ...healthyPostBossF5.dungeon, altars: [] },
+          },
+          { stepsOnFloor: 10, battlesOnFloor: 4 },
+        ).reason,
+      ).toBe('seek_elite_trial');
 
       // (2) R28 StrictAudit #4 [P1]: shouldSampleMidRunLayoutCheckpoint fires ONLY on modal-open
       //     transitions (false -> true) incl. sanctuaryOpen & pactReplaceOpen — NEVER on steady intra-battle turns!
@@ -9800,6 +9842,189 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           { pactReplaceOpen: false },
         ),
       ).toBe(false);
+    });
+
+    it('R39 #5 [BotDrift][P2]: strategy bfsPath & encounter seeking respect disengageGraceSteps >= 2 pass-through contract', () => {
+      const base = createShadowRun(42, 5);
+      // Narrow 1-tile corridor: player(1,1) -> disengaged elite(2,1) -> shrine(3,1) -> stairs(4,1)
+      const w = 6;
+      const h = 3;
+      const tiles: TileKind[] = [];
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          tiles.push(y === 1 && x >= 1 && x <= 4 ? 'floor' : 'wall');
+        }
+      }
+      const explored = Array.from({ length: w * h }, () => true);
+      const visible = Array.from({ length: w * h }, () => true);
+
+      const corridorFloor: DungeonFloor = {
+        ...base.dungeon,
+        width: w,
+        height: h,
+        tiles,
+        explored,
+        visible,
+        playerPos: { x: 1, y: 1 },
+        stairsPos: { x: 4, y: 1 },
+        stairsUnlocked: true,
+        traps: [],
+        sanctuaries: [],
+        vaults: [],
+        altars: [],
+        eliteTrials: [],
+        secretRooms: [],
+        shrines: [{ id: 'shrine_behind_fled', pos: { x: 3, y: 1 }, claimed: false }],
+        encounters: [
+          {
+            id: 'enc_fled_corridor',
+            speciesId: 'seal_ink',
+            pos: { x: 2, y: 1 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 3,
+            resolved: false,
+            disengageGraceSteps: 2,
+          },
+        ],
+      };
+
+      // (a) Adjacent (manhattan=1, step 0) disengaged COMMON encounter (grace>=2) is pass-through in `movement.ts:368` -> bfsPath(avoidEncounters=true) MUST pass through!
+      expect(bfsPath(corridorFloor, { x: 1, y: 1 }, new Set(['3,1']), true)).toEqual(['right', 'right']);
+
+      // (a2) Elite tier stays blocked under `avoidEncounters=true` (prevents trapping a wounded party behind a just-fled corridor elite)
+      const eliteGraceFloor: DungeonFloor = {
+        ...corridorFloor,
+        encounters: [{ ...corridorFloor.encounters[0]!, tier: 'elite', disengageGraceSteps: 3 }],
+      };
+      expect(bfsPath(eliteGraceFloor, { x: 1, y: 1 }, new Set(['3,1']), true)).toBeNull();
+
+      // (a3) Step >= 1 detour reaching an adjacent disengaged common MUST stay blocked because grace decrements on every move!
+      const detourTiles: TileKind[] = [];
+      for (let y = 0; y < 4; y += 1) {
+        for (let x = 0; x < 5; x += 1) {
+          detourTiles.push(x >= 1 && x <= 3 && y >= 1 && y <= 2 ? 'floor' : 'wall');
+        }
+      }
+      const detourFloor: DungeonFloor = {
+        ...corridorFloor,
+        width: 5,
+        height: 4,
+        tiles: detourTiles,
+        explored: Array.from({ length: 20 }, () => true),
+        visible: Array.from({ length: 20 }, () => true),
+        playerPos: { x: 1, y: 1 },
+        encounters: [{ ...corridorFloor.encounters[0]!, pos: { x: 2, y: 1 }, disengageGraceSteps: 2 }],
+      };
+      // Blocking direct step-0 `(2,1)` via `avoidFirstStepCoords` forces any path through `(2,1)` to take >=2 steps,
+      // by which time `grace=2` has expired -> bfsPath MUST route around `(2,1)` via `(1,2)->(2,2)->(3,2)->(3,1)`!
+      expect(
+        bfsPath(detourFloor, { x: 1, y: 1 }, new Set(['3,1']), true, false, new Set(['2,1'])),
+      ).toEqual(['down', 'right', 'right', 'up']);
+
+      // (b) grace=1 STILL engages on bump -> MUST remain blocked!
+      const grace1Floor: DungeonFloor = {
+        ...corridorFloor,
+        encounters: [{ ...corridorFloor.encounters[0]!, disengageGraceSteps: 1 }],
+      };
+      expect(bfsPath(grace1Floor, { x: 1, y: 1 }, new Set(['3,1']), true)).toBeNull();
+
+      // (c) Boss tier NEVER has pass-through grace -> MUST remain blocked!
+      const bossFloor: DungeonFloor = {
+        ...corridorFloor,
+        encounters: [{ ...corridorFloor.encounters[0]!, tier: 'boss', disengageGraceSteps: 3 }],
+      };
+      expect(bfsPath(bossFloor, { x: 1, y: 1 }, new Set(['3,1']), true)).toBeNull();
+
+      // (d) Non-adjacent (manhattan=2) grace=2 encounter drops to grace=1 before arrival -> MUST remain blocked!
+      const farGrace2Floor: DungeonFloor = {
+        ...corridorFloor,
+        encounters: [{ ...corridorFloor.encounters[0]!, pos: { x: 3, y: 1 }, disengageGraceSteps: 2 }],
+      };
+      expect(bfsPath(farGrace2Floor, { x: 1, y: 1 }, new Set(['4,1']), true)).toBeNull();
+
+      // (e) `seek_nearby_encounter` MUST NOT walk onto a pass-through disengaged common encounter; `seek_floor1_encounter` prefers engageable common over disengaged common!
+      const commonOnlyState: RunState = {
+        ...base,
+        phase: 'explore',
+        floor: 2,
+        maxFloors: 5,
+        dungeon: {
+          ...corridorFloor,
+          shrines: [],
+          encounters: [
+            {
+              id: 'enc_disengaged_common',
+              speciesId: 'seal_ink',
+              pos: { x: 2, y: 1 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 3,
+              resolved: false,
+              disengageGraceSteps: 3,
+            },
+          ],
+        },
+      };
+      expect(
+        decideExploreAction(commonOnlyState, { stepsOnFloor: 2, battlesOnFloor: 0 }).reason,
+      ).toBe('seek_stairs');
+
+      // Floor 1 with an adjacent disengaged common (x=2) AND an engageable common (x=4): MUST prefer engageable common!
+      const f1MixTiles: TileKind[] = [];
+      for (let y = 0; y < 5; y += 1) {
+        for (let x = 0; x < 7; x += 1) {
+          f1MixTiles.push(x >= 1 && x <= 5 && y >= 1 && y <= 3 ? 'floor' : 'wall');
+        }
+      }
+      const f1MixState: RunState = {
+        ...base,
+        phase: 'explore',
+        floor: 1,
+        maxFloors: 5,
+        dungeon: {
+          ...base.dungeon,
+          width: 7,
+          height: 5,
+          tiles: f1MixTiles,
+          explored: Array.from({ length: 35 }, () => true),
+          visible: Array.from({ length: 35 }, () => true),
+          playerPos: { x: 3, y: 2 },
+          stairsPos: { x: 5, y: 3 },
+          stairsUnlocked: true,
+          shrines: [],
+          sanctuaries: [],
+          vaults: [],
+          traps: [],
+          altars: [],
+          eliteTrials: [],
+          secretRooms: [],
+          encounters: [
+            {
+              id: 'enc_f1_disengaged',
+              speciesId: 'seal_ink',
+              pos: { x: 2, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 3,
+              resolved: false,
+              disengageGraceSteps: 3,
+            },
+            {
+              id: 'enc_f1_active',
+              speciesId: 'seal_ink',
+              pos: { x: 5, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 3,
+              resolved: false,
+            },
+          ],
+        },
+      };
+      const f1MixPlan = decideExploreAction(f1MixState, { stepsOnFloor: 2, battlesOnFloor: 0 });
+      expect(f1MixPlan.reason).toBe('seek_floor1_encounter');
+      expect(f1MixPlan.simInput).toEqual({ type: 'move', dir: 'right' });
     });
   });
 });
