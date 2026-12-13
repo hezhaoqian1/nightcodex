@@ -1256,6 +1256,47 @@ export function hasActiveDownsideRelicInShadow(shadow: RunState): boolean {
   return false;
 }
 
+export function resolveBattleTargetPactUnlockState(
+  battle: RunState['battle'] | null | undefined,
+  selectedTargetIndex?: number,
+): { readonly unlocked: boolean; readonly targetUid: string | null } {
+  if (battle == null || !Array.isArray(battle.enemies) || battle.enemies.length === 0) {
+    return { unlocked: false, targetUid: null };
+  }
+  const indexed =
+    selectedTargetIndex !== undefined &&
+    Number.isInteger(selectedTargetIndex) &&
+    selectedTargetIndex >= 0
+      ? battle.enemies[selectedTargetIndex]
+      : undefined;
+  const target =
+    indexed != null && indexed.hp > 0
+      ? indexed
+      : (battle.enemies.find((e) => e != null && e.hp > 0 && e.row === 'front') ??
+        battle.enemies.find((e) => e != null && e.hp > 0) ??
+        null);
+  if (target === null) {
+    return { unlocked: false, targetUid: null };
+  }
+  const bossState = battle.bossState;
+  // Mirrors src/sim/boss/mechanics.ts isBossPhaseLockedForPact without violating
+  // tests/sim-core.test.ts's no-deep-sim-import architecture boundary.
+  const bossPhaseLocked =
+    bossState != null &&
+    typeof bossState === 'object' &&
+    !Array.isArray(bossState) &&
+    typeof bossState.bossUid === 'string' &&
+    bossState.bossUid.trim().length > 0 &&
+    bossState.bossUid === target.uid &&
+    Number.isFinite(bossState.phase) &&
+    Number.isFinite(bossState.maxPhases) &&
+    bossState.phase < bossState.maxPhases;
+  return {
+    unlocked: !bossPhaseLocked,
+    targetUid: typeof target.uid === 'string' && target.uid.length > 0 ? target.uid : null,
+  };
+}
+
 export function resolveEligibleDeepBattlePopoverCheckpoints(
   pendingCheckpoints: ReadonlySet<LiveBattlePopoverDeepCheckpoint>,
   context: {
@@ -1263,6 +1304,8 @@ export function resolveEligibleDeepBattlePopoverCheckpoints(
     readonly livingEnemies: number;
     readonly allowRelicLedgerCheck: boolean;
     readonly isBoss: boolean;
+    readonly bossPactUnlocked?: boolean;
+    readonly pactOverflowAlreadyProbedThisBoss?: boolean;
   },
 ): Set<LiveBattlePopoverDeepCheckpoint> {
   const eligible = new Set<LiveBattlePopoverDeepCheckpoint>();
@@ -1280,8 +1323,8 @@ export function resolveEligibleDeepBattlePopoverCheckpoints(
   }
   if (
     context.isBoss &&
-    context.battleTurn >= 1 &&
-    context.battleTurn <= 2 &&
+    context.bossPactUnlocked !== false &&
+    context.pactOverflowAlreadyProbedThisBoss !== true &&
     pendingCheckpoints.has('pact-overflow-keyboard-scroll')
   ) {
     eligible.add('pact-overflow-keyboard-scroll');
@@ -3499,6 +3542,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const pendingDeepBattlePopoverCheckpoints = new Set<LiveBattlePopoverDeepCheckpoint>(
     LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS,
   );
+  const pactOverflowProbedBossTargetKeys = new Set<string>();
   const sampleBattlePopoversOnce = async (): Promise<void> => {
     if (options.screenshotsDir === null || pendingBattlePopoverSelectors.size === 0) {
       return;
@@ -3542,18 +3586,26 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     livingEnemies: number,
     allowRelicLedgerCheck: boolean,
     isBoss = false,
+    bossPactUnlocked = true,
+    pactTargetUid: string | null = null,
   ): Promise<void> => {
     if (options.screenshotsDir === null || pendingDeepBattlePopoverCheckpoints.size === 0) {
       return;
     }
+    const pactTargetProbeKey = `${battlesEntered}:${pactTargetUid ?? 'primary'}`;
     const eligible = resolveEligibleDeepBattlePopoverCheckpoints(pendingDeepBattlePopoverCheckpoints, {
       battleTurn,
       livingEnemies,
       allowRelicLedgerCheck,
       isBoss,
+      bossPactUnlocked,
+      pactOverflowAlreadyProbedThisBoss: pactOverflowProbedBossTargetKeys.has(pactTargetProbeKey),
     });
     if (eligible.size === 0) {
       return;
+    }
+    if (eligible.has('pact-overflow-keyboard-scroll')) {
+      pactOverflowProbedBossTargetKeys.add(pactTargetProbeKey);
     }
     const start = Date.now();
     let paused = false;
@@ -3981,12 +4033,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       await sampleBattlePopoversOnce();
       if (shadow.battle !== null) {
         const livingOnEnter = shadow.battle.enemies.filter((e) => e.hp > 0).length;
+        const enterPactUnlock = resolveBattleTargetPactUnlockState(shadow.battle);
         await sampleDeepBattlePopoversOnce(
           `battle-enter#${battlesEntered}`,
           shadow.battle.turn,
           livingOnEnter,
           hasActiveDownsideRelicInShadow(shadow),
           shadow.battle.isBoss === true,
+          enterPactUnlock.unlocked,
+          enterPactUnlock.targetUid,
         );
       }
       prevModalFlags = extractMidRunModalOpenFlags(battleSync.dom);
@@ -4145,12 +4200,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         }
         if (shadow.battle !== null && pendingDeepBattlePopoverCheckpoints.size > 0) {
           const livingNow = shadow.battle.enemies.filter((e) => e.hp > 0).length;
+          const turnPactUnlock = resolveBattleTargetPactUnlockState(shadow.battle, selectedTargetIdx);
           await sampleDeepBattlePopoversOnce(
             `battle#${battlesEntered}/T${shadow.battle.turn}`,
             shadow.battle.turn,
             livingNow,
             false,
             shadow.battle.isBoss === true,
+            turnPactUnlock.unlocked,
+            turnPactUnlock.targetUid,
           );
         }
       }
