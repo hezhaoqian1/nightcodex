@@ -13,7 +13,6 @@ import type {
   DungeonFloor,
   EncounterNode,
   Point,
-  Room,
   TileKind,
 } from './types';
 
@@ -228,8 +227,151 @@ const CARDINAL_DIRS: readonly (readonly [number, number])[] = Object.freeze([
   Object.freeze([-1, 0] as const),
 ]);
 
+type SafeReadResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false };
+
 function isNonArrayObject(value: unknown): boolean {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function tryReadProp(target: unknown, key: string): SafeReadResult {
+  if (!isNonArrayObject(target)) {
+    return { ok: false };
+  }
+  try {
+    return { ok: true, value: (target as Record<string, unknown>)[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function tryReadArrayLength(value: unknown): number | null {
+  if (!safeIsArray(value)) {
+    return null;
+  }
+  try {
+    const len: unknown = value.length;
+    return typeof len === 'number' &&
+      Number.isInteger(len) &&
+      len >= 0 &&
+      len <= 0xffffffff
+      ? len
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function tryReadArrayElement(
+  arr: readonly unknown[],
+  index: number,
+): SafeReadResult {
+  try {
+    return { ok: true, value: arr[index] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function setOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
+function cloneObjectSafe<T>(
+  source: unknown,
+  overrides: Readonly<Record<string, unknown>>,
+  presnapshotted?: Readonly<Record<string, unknown>>,
+): T | null {
+  if (!isNonArrayObject(source)) {
+    return null;
+  }
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(source as object);
+  } catch {
+    return null;
+  }
+  const cloned: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key === undefined) {
+      continue;
+    }
+    let isEnum = false;
+    try {
+      isEnum = Object.prototype.propertyIsEnumerable.call(source, key);
+    } catch {
+      return null;
+    }
+    if (!isEnum) {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+      setOwnProperty(cloned, key, overrides[key]);
+      continue;
+    }
+    if (
+      presnapshotted !== undefined &&
+      Object.prototype.hasOwnProperty.call(presnapshotted, key)
+    ) {
+      setOwnProperty(cloned, key, presnapshotted[key]);
+      continue;
+    }
+    const read = tryReadProp(source, key);
+    if (!read.ok) {
+      return null;
+    }
+    setOwnProperty(cloned, key, read.value);
+  }
+  for (const key in overrides) {
+    if (
+      Object.prototype.hasOwnProperty.call(overrides, key) &&
+      !Object.prototype.hasOwnProperty.call(cloned, key)
+    ) {
+      setOwnProperty(cloned, key, overrides[key]);
+    }
+  }
+  return cloned as unknown as T;
+}
+
+function cloneFloorSafe(
+  floor: DungeonFloor,
+  overrides: Readonly<Record<string, unknown>>,
+  presnapshotted?: Readonly<Record<string, unknown>>,
+): DungeonFloor | null {
+  return cloneObjectSafe<DungeonFloor>(floor, overrides, presnapshotted);
 }
 
 interface ValidGridSnapshot {
@@ -323,17 +465,536 @@ function isInBounds(width: number, height: number, x: number, y: number): boolea
 function isPointInBounds(
   width: number,
   height: number,
-  point: Point,
+  point: Point | null | undefined,
 ): boolean {
-  if (!isNonArrayObject(point)) {
+  if (point === null || point === undefined || !isNonArrayObject(point)) {
     return false;
   }
   return isInBounds(width, height, point.x, point.y);
 }
 
-function hasFiniteRoomBounds(room: Room): boolean {
+type OptionalPointSnapshot =
+  | { readonly ok: true; readonly point: Point | null }
+  | { readonly ok: false };
+
+function snapshotOptionalPoint(
+  width: number,
+  height: number,
+  raw: unknown,
+): OptionalPointSnapshot {
+  if (raw === undefined || raw === null || typeof raw !== 'object') {
+    return { ok: true, point: null };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(raw);
+  } catch {
+    return { ok: false };
+  }
+  if (isArr) {
+    return { ok: true, point: null };
+  }
+  const obj = raw as Record<string, unknown>;
+  let x: unknown;
+  let y: unknown;
+  try {
+    x = obj['x'];
+    y = obj['y'];
+  } catch {
+    return { ok: false };
+  }
+  if (
+    typeof x === 'number' &&
+    typeof y === 'number' &&
+    isInBounds(width, height, x, y)
+  ) {
+    return { ok: true, point: { x: x + 0, y: y + 0 } };
+  }
+  return { ok: true, point: null };
+}
+
+type OptionalPointPropSnapshot =
+  | { readonly ok: true; readonly raw: unknown; readonly point: Point | null }
+  | { readonly ok: false };
+
+function snapshotOptionalPointProp(
+  target: unknown,
+  key: string,
+  width: number,
+  height: number,
+): OptionalPointPropSnapshot {
+  const read = tryReadProp(target, key);
+  if (!read.ok) {
+    return { ok: false };
+  }
+  const pt = snapshotOptionalPoint(width, height, read.value);
+  if (!pt.ok) {
+    return { ok: false };
+  }
+  return { ok: true, raw: read.value, point: pt.point };
+}
+
+type OptionalArrayPropSnapshot =
+  | {
+      readonly ok: true;
+      readonly raw: unknown;
+      readonly items: readonly unknown[] | null;
+    }
+  | { readonly ok: false };
+
+function snapshotOptionalArrayProp(
+  target: unknown,
+  key: string,
+): OptionalArrayPropSnapshot {
+  const read = tryReadProp(target, key);
+  if (!read.ok) {
+    return { ok: false };
+  }
+  return snapshotOptionalArrayValue(read.value);
+}
+
+function snapshotOptionalArrayValue(raw: unknown): OptionalArrayPropSnapshot {
+  if (raw === undefined || raw === null || typeof raw !== 'object') {
+    return { ok: true, raw, items: null };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(raw);
+  } catch {
+    return { ok: false };
+  }
+  if (!isArr) {
+    return { ok: true, raw, items: null };
+  }
+  const arr = raw as readonly unknown[];
+  const len = tryReadArrayLength(arr);
+  if (len === null) {
+    return { ok: false };
+  }
+  const items = new Array<unknown>(len);
+  for (let i = 0; i < len; i++) {
+    const elem = tryReadArrayElement(arr, i);
+    if (!elem.ok) {
+      return { ok: false };
+    }
+    items[i] = elem.value;
+  }
+  return { ok: true, raw, items };
+}
+
+interface SafeRoomSnapshot {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly kind: string;
+  readonly center: Point | null;
+}
+
+type SafeRoomsPropSnapshot =
+  | {
+      readonly ok: true;
+      readonly raw: unknown;
+      readonly hasArray: boolean;
+      readonly rawLength: number;
+      readonly rooms: readonly SafeRoomSnapshot[];
+    }
+  | { readonly ok: false };
+
+function snapshotSafeRoomsProp(floor: DungeonFloor): SafeRoomsPropSnapshot {
+  const arrSnap = snapshotOptionalArrayProp(floor, 'rooms');
+  if (!arrSnap.ok) {
+    return { ok: false };
+  }
+  if (arrSnap.items === null) {
+    return {
+      ok: true,
+      raw: arrSnap.raw,
+      hasArray: false,
+      rawLength: 0,
+      rooms: [],
+    };
+  }
+  const rooms: SafeRoomSnapshot[] = [];
+  for (let i = 0; i < arrSnap.items.length; i++) {
+    const rawRoom = arrSnap.items[i];
+    if (rawRoom === undefined || rawRoom === null || typeof rawRoom !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(rawRoom);
+    } catch {
+      return { ok: false };
+    }
+    if (isArr) {
+      continue;
+    }
+    const idRead = tryReadProp(rawRoom, 'id');
+    const xRead = tryReadProp(rawRoom, 'x');
+    const yRead = tryReadProp(rawRoom, 'y');
+    const wRead = tryReadProp(rawRoom, 'width');
+    const hRead = tryReadProp(rawRoom, 'height');
+    const kindRead = tryReadProp(rawRoom, 'kind');
+    const centerRead = tryReadProp(rawRoom, 'center');
+    if (
+      !idRead.ok ||
+      !xRead.ok ||
+      !yRead.ok ||
+      !wRead.ok ||
+      !hRead.ok ||
+      !kindRead.ok ||
+      !centerRead.ok
+    ) {
+      return { ok: false };
+    }
+    let center: Point | null = null;
+    const rawCenter = centerRead.value;
+    if (
+      rawCenter !== undefined &&
+      rawCenter !== null &&
+      typeof rawCenter === 'object'
+    ) {
+      let centerIsArr: boolean;
+      try {
+        centerIsArr = Array.isArray(rawCenter);
+      } catch {
+        return { ok: false };
+      }
+      if (!centerIsArr) {
+        const cxRead = tryReadProp(rawCenter, 'x');
+        const cyRead = tryReadProp(rawCenter, 'y');
+        if (!cxRead.ok || !cyRead.ok) {
+          return { ok: false };
+        }
+        center = {
+          x: typeof cxRead.value === 'number' ? cxRead.value : Number.NaN,
+          y: typeof cyRead.value === 'number' ? cyRead.value : Number.NaN,
+        };
+      }
+    }
+    rooms.push({
+      id: typeof idRead.value === 'number' ? idRead.value : Number.NaN,
+      x: typeof xRead.value === 'number' ? xRead.value : Number.NaN,
+      y: typeof yRead.value === 'number' ? yRead.value : Number.NaN,
+      width: typeof wRead.value === 'number' ? wRead.value : Number.NaN,
+      height: typeof hRead.value === 'number' ? hRead.value : Number.NaN,
+      kind: typeof kindRead.value === 'string' ? kindRead.value : '',
+      center,
+    });
+  }
+  return {
+    ok: true,
+    raw: arrSnap.raw,
+    hasArray: true,
+    rawLength: arrSnap.items.length,
+    rooms,
+  };
+}
+
+interface SafeSecretRoomSnapshot {
+  readonly id: unknown;
+  readonly revealed: unknown;
+  readonly claimed: unknown;
+  readonly pos: Point | null;
+  readonly crackedWallPos: Point | null;
+  readonly chamberTiles: readonly Point[];
+}
+
+type SafeSecretRoomsPropSnapshot =
+  | {
+      readonly ok: true;
+      readonly raw: unknown;
+      readonly items: readonly SafeSecretRoomSnapshot[];
+    }
+  | { readonly ok: false };
+
+function snapshotSafeSecretRoomsProp(
+  floor: DungeonFloor,
+  width: number,
+  height: number,
+): SafeSecretRoomsPropSnapshot {
+  const arrSnap = snapshotOptionalArrayProp(floor, 'secretRooms');
+  if (!arrSnap.ok) {
+    return { ok: false };
+  }
+  if (arrSnap.items === null) {
+    return { ok: true, raw: arrSnap.raw, items: [] };
+  }
+  const items: SafeSecretRoomSnapshot[] = [];
+  for (let i = 0; i < arrSnap.items.length; i++) {
+    const rawSr = arrSnap.items[i];
+    if (rawSr === undefined || rawSr === null || typeof rawSr !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(rawSr);
+    } catch {
+      return { ok: false };
+    }
+    if (isArr) {
+      continue;
+    }
+    const idRead = tryReadProp(rawSr, 'id');
+    const revealedRead = tryReadProp(rawSr, 'revealed');
+    const claimedRead = tryReadProp(rawSr, 'claimed');
+    const posSnap = snapshotOptionalPointProp(rawSr, 'pos', width, height);
+    const cwSnap = snapshotOptionalPointProp(
+      rawSr,
+      'crackedWallPos',
+      width,
+      height,
+    );
+    const chamberSnap = snapshotOptionalArrayProp(rawSr, 'chamberTiles');
+    if (
+      !idRead.ok ||
+      !revealedRead.ok ||
+      !claimedRead.ok ||
+      !posSnap.ok ||
+      !cwSnap.ok ||
+      !chamberSnap.ok
+    ) {
+      return { ok: false };
+    }
+    const chamberTiles: Point[] = [];
+    if (chamberSnap.items !== null) {
+      for (let j = 0; j < chamberSnap.items.length; j++) {
+        const ctSnap = snapshotOptionalPoint(width, height, chamberSnap.items[j]);
+        if (!ctSnap.ok) {
+          return { ok: false };
+        }
+        if (ctSnap.point !== null) {
+          chamberTiles.push(ctSnap.point);
+        }
+      }
+    }
+    items.push({
+      id: idRead.value,
+      revealed: revealedRead.value,
+      claimed: claimedRead.value,
+      pos: posSnap.point,
+      crackedWallPos: cwSnap.point,
+      chamberTiles,
+    });
+  }
+  return { ok: true, raw: arrSnap.raw, items };
+}
+
+interface SafePoiSnapshotItem {
+  readonly id: unknown;
+  readonly flag: unknown;
+  readonly pos: Point | null;
+}
+
+type SafePoiPropSnapshot =
+  | {
+      readonly ok: true;
+      readonly raw: unknown;
+      readonly items: readonly SafePoiSnapshotItem[];
+    }
+  | { readonly ok: false };
+
+function snapshotSafePoiProp(
+  floor: DungeonFloor,
+  key: string,
+  width: number,
+  height: number,
+  flagKey?: string,
+): SafePoiPropSnapshot {
+  const arrSnap = snapshotOptionalArrayProp(floor, key);
+  if (!arrSnap.ok) {
+    return { ok: false };
+  }
+  if (arrSnap.items === null) {
+    return { ok: true, raw: arrSnap.raw, items: [] };
+  }
+  const items: SafePoiSnapshotItem[] = [];
+  for (let i = 0; i < arrSnap.items.length; i++) {
+    const rawItem = arrSnap.items[i];
+    if (rawItem === undefined || rawItem === null || typeof rawItem !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(rawItem);
+    } catch {
+      return { ok: false };
+    }
+    if (isArr) {
+      continue;
+    }
+    let idVal: unknown = undefined;
+    let flagVal: unknown = undefined;
+    if (flagKey !== undefined) {
+      const idRead = tryReadProp(rawItem, 'id');
+      const flagRead = tryReadProp(rawItem, flagKey);
+      if (!idRead.ok || !flagRead.ok) {
+        return { ok: false };
+      }
+      idVal = idRead.value;
+      flagVal = flagRead.value;
+    }
+    const posSnap = snapshotOptionalPointProp(rawItem, 'pos', width, height);
+    if (!posSnap.ok) {
+      return { ok: false };
+    }
+    items.push({
+      id: idVal,
+      flag: flagVal,
+      pos: posSnap.point,
+    });
+  }
+  return { ok: true, raw: arrSnap.raw, items };
+}
+
+interface SafeTrapSnapshotItem {
+  readonly id: unknown;
+  readonly triggered: unknown;
+  readonly disarmed: unknown;
+  readonly pos: Point | null;
+}
+
+type SafeTrapsPropSnapshot =
+  | {
+      readonly ok: true;
+      readonly raw: unknown;
+      readonly items: readonly SafeTrapSnapshotItem[];
+    }
+  | { readonly ok: false };
+
+function snapshotSafeTrapsProp(
+  floor: DungeonFloor,
+  width: number,
+  height: number,
+  includeId: boolean,
+): SafeTrapsPropSnapshot {
+  const arrSnap = snapshotOptionalArrayProp(floor, 'traps');
+  if (!arrSnap.ok) {
+    return { ok: false };
+  }
+  if (arrSnap.items === null) {
+    return { ok: true, raw: arrSnap.raw, items: [] };
+  }
+  const items: SafeTrapSnapshotItem[] = [];
+  for (let i = 0; i < arrSnap.items.length; i++) {
+    const rawTrap = arrSnap.items[i];
+    if (rawTrap === undefined || rawTrap === null || typeof rawTrap !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(rawTrap);
+    } catch {
+      return { ok: false };
+    }
+    if (isArr) {
+      continue;
+    }
+    let idVal: unknown = undefined;
+    if (includeId) {
+      const idRead = tryReadProp(rawTrap, 'id');
+      if (!idRead.ok) {
+        return { ok: false };
+      }
+      idVal = idRead.value;
+    }
+    const triggeredRead = tryReadProp(rawTrap, 'triggered');
+    const disarmedRead = tryReadProp(rawTrap, 'disarmed');
+    const posSnap = snapshotOptionalPointProp(rawTrap, 'pos', width, height);
+    if (!triggeredRead.ok || !disarmedRead.ok || !posSnap.ok) {
+      return { ok: false };
+    }
+    items.push({
+      id: idVal,
+      triggered: triggeredRead.value,
+      disarmed: disarmedRead.value,
+      pos: posSnap.point,
+    });
+  }
+  return { ok: true, raw: arrSnap.raw, items };
+}
+
+interface SafeVisibilityMaskSnapshot {
+  readonly exactDense: boolean;
+  // 0 = false, 1 = true, 2 = non-boolean / missing / threw
+  readonly codes: Uint8Array | null;
+}
+
+type VisibilityMaskPropSnapshot =
+  | {
+      readonly ok: true;
+      readonly raw: unknown;
+      readonly mask: SafeVisibilityMaskSnapshot;
+    }
+  | { readonly ok: false };
+
+function snapshotVisibilityMaskProp(
+  floor: DungeonFloor,
+  key: 'visible' | 'explored',
+  total: number,
+  checkExtraKeys: boolean,
+): VisibilityMaskPropSnapshot {
+  const read = tryReadProp(floor, key);
+  if (!read.ok) {
+    return { ok: false };
+  }
+  const raw = read.value;
+  if (raw === undefined || raw === null || typeof raw !== 'object') {
+    return { ok: true, raw, mask: { exactDense: false, codes: null } };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(raw);
+  } catch {
+    return { ok: false };
+  }
+  if (!isArr) {
+    return { ok: true, raw, mask: { exactDense: false, codes: null } };
+  }
+  const arr = raw as readonly unknown[];
+  const len = tryReadArrayLength(arr);
+  if (len === null) {
+    return { ok: false };
+  }
+  const codes = new Uint8Array(total);
+  let exactDense = len === total;
+  const copyLen = Math.min(len, total);
+  for (let i = 0; i < copyLen; i++) {
+    let hasOwn = true;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(arr, i);
+    } catch {
+      hasOwn = false;
+    }
+    const elem = tryReadArrayElement(arr, i);
+    if (!elem.ok || !hasOwn) {
+      exactDense = false;
+      codes[i] = 2;
+    } else if (elem.value === true) {
+      codes[i] = 1;
+    } else if (elem.value === false) {
+      codes[i] = 0;
+    } else {
+      exactDense = false;
+      codes[i] = 2;
+    }
+  }
+  if (checkExtraKeys && exactDense) {
+    try {
+      if (Object.keys(arr).length !== total) {
+        exactDense = false;
+      }
+    } catch {
+      exactDense = false;
+    }
+  }
+  return { ok: true, raw, mask: { exactDense, codes } };
+}
+
+function hasFiniteRoomBounds(room: SafeRoomSnapshot): boolean {
   return (
-    isNonArrayObject(room) &&
     Number.isFinite(room.x) &&
     Number.isFinite(room.y) &&
     Number.isFinite(room.width) &&
@@ -345,25 +1006,29 @@ function isStrictBooleanMask(
   mask: readonly boolean[] | undefined,
   expectedLength: number,
 ): mask is readonly boolean[] {
-  if (!Array.isArray(mask) || mask.length !== expectedLength) {
+  const len = tryReadArrayLength(mask);
+  if (len === null || len !== expectedLength || !safeIsArray(mask)) {
     return false;
   }
   for (let i = 0; i < expectedLength; i++) {
-    const value = mask[i];
-    if (value !== true && value !== false) {
+    const elem = tryReadArrayElement(mask, i);
+    if (!elem.ok || (elem.value !== true && elem.value !== false)) {
       return false;
     }
   }
-  return Object.keys(mask).length === expectedLength;
+  try {
+    return Object.keys(mask).length === expectedLength;
+  } catch {
+    return false;
+  }
 }
 
 function isValidInBoundsRoom(
-  room: Room,
+  room: SafeRoomSnapshot,
   width: number,
   height: number,
 ): boolean {
   return (
-    isNonArrayObject(room) &&
     Number.isInteger(room.x) &&
     Number.isInteger(room.y) &&
     Number.isInteger(room.width) &&
@@ -394,33 +1059,34 @@ function isWalkableAt(
   );
 }
 
-function buildUnrevealedSecretChamberMask(
-  floor: DungeonFloor,
-  grid: ValidGridSnapshot,
+function buildUnrevealedSecretChamberMaskFromSnapshots(
+  secretRooms: readonly SafeSecretRoomSnapshot[],
+  width: number,
+  height: number,
 ): Uint8Array | null {
-  if (!Array.isArray(floor.secretRooms) || floor.secretRooms.length === 0) {
+  if (secretRooms.length === 0) {
     return null;
   }
-  const width = grid.width;
-  const height = grid.height;
   let mask: Uint8Array | null = null;
-  const markPoint = (pt: Point | undefined): void => {
-    if (pt === undefined || !isPointInBounds(width, height, pt)) {
+  const markPoint = (pt: Point | null): void => {
+    if (pt === null) {
       return;
     }
     if (mask === null) {
       mask = new Uint8Array(width * height);
     }
-    mask[(pt.y + 0) * width + (pt.x + 0)] = 1;
+    mask[pt.y * width + pt.x] = 1;
   };
 
-  for (const sr of floor.secretRooms) {
-    if (!isNonArrayObject(sr) || sr.revealed === true) {
+  for (let i = 0; i < secretRooms.length; i++) {
+    const sr = secretRooms[i];
+    if (sr === undefined || sr.revealed === true) {
       continue;
     }
     markPoint(sr.pos);
-    if (Array.isArray(sr.chamberTiles)) {
-      for (const ct of sr.chamberTiles) {
+    for (let j = 0; j < sr.chamberTiles.length; j++) {
+      const ct = sr.chamberTiles[j];
+      if (ct !== undefined) {
         markPoint(ct);
       }
     }
@@ -448,25 +1114,14 @@ function compareFiniteNum(a: number, b: number): number {
   return 0;
 }
 
-function compareRoomsDeterministic(a: Room, b: Room): number {
-  const aCenterY =
-    isNonArrayObject(a.center) && typeof a.center.y === 'number'
-      ? a.center.y
-      : Number.NaN;
-  const bCenterY =
-    isNonArrayObject(b.center) && typeof b.center.y === 'number'
-      ? b.center.y
-      : Number.NaN;
-  const aCenterX =
-    isNonArrayObject(a.center) && typeof a.center.x === 'number'
-      ? a.center.x
-      : Number.NaN;
-  const bCenterX =
-    isNonArrayObject(b.center) && typeof b.center.x === 'number'
-      ? b.center.x
-      : Number.NaN;
-  const aKind = typeof a.kind === 'string' ? a.kind : '';
-  const bKind = typeof b.kind === 'string' ? b.kind : '';
+function compareRoomsDeterministic(
+  a: SafeRoomSnapshot,
+  b: SafeRoomSnapshot,
+): number {
+  const aCenterY = a.center !== null ? a.center.y : Number.NaN;
+  const bCenterY = b.center !== null ? b.center.y : Number.NaN;
+  const aCenterX = a.center !== null ? a.center.x : Number.NaN;
+  const bCenterX = b.center !== null ? b.center.x : Number.NaN;
   return (
     compareFiniteNum(a.id, b.id) ||
     compareFiniteNum(a.y, b.y) ||
@@ -475,7 +1130,7 @@ function compareRoomsDeterministic(a: Room, b: Room): number {
     compareFiniteNum(a.width, b.width) ||
     compareFiniteNum(aCenterY, bCenterY) ||
     compareFiniteNum(aCenterX, bCenterX) ||
-    (aKind < bKind ? -1 : aKind > bKind ? 1 : 0)
+    (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)
   );
 }
 
@@ -718,62 +1373,50 @@ function addStaticPoiIndex(
   occupied: Set<number>,
   width: number,
   height: number,
-  point: Point | undefined,
+  point: Point | null | undefined,
 ): void {
-  if (point !== undefined && isPointInBounds(width, height, point)) {
+  if (point !== null && point !== undefined && isPointInBounds(width, height, point)) {
     occupied.add(point.y * width + point.x);
   }
 }
 
-function collectStaticPoiIndices(
+function collectStaticPoiIndicesSafe(
   floor: DungeonFloor,
   grid: ValidGridSnapshot,
-): ReadonlySet<number> {
+  secretRooms: readonly SafeSecretRoomSnapshot[],
+): ReadonlySet<number> | null {
   const occupied = new Set<number>();
   const { width, height } = grid;
 
-  addStaticPoiIndex(occupied, width, height, floor.stairsPos);
+  const stairsSnap = snapshotOptionalPointProp(floor, 'stairsPos', width, height);
+  if (!stairsSnap.ok) {
+    return null;
+  }
+  addStaticPoiIndex(occupied, width, height, stairsSnap.point);
 
-  if (Array.isArray(floor.shrines)) {
-    for (const shrine of floor.shrines) {
-      if (isNonArrayObject(shrine)) {
-        addStaticPoiIndex(occupied, width, height, shrine.pos);
+  for (const key of [
+    'shrines',
+    'sanctuaries',
+    'vaults',
+    'altars',
+    'eliteTrials',
+  ] as const) {
+    const poiSnap = snapshotSafePoiProp(floor, key, width, height);
+    if (!poiSnap.ok) {
+      return null;
+    }
+    for (let i = 0; i < poiSnap.items.length; i++) {
+      const item = poiSnap.items[i];
+      if (item !== undefined) {
+        addStaticPoiIndex(occupied, width, height, item.pos);
       }
     }
   }
-  if (Array.isArray(floor.sanctuaries)) {
-    for (const sanctuary of floor.sanctuaries) {
-      if (isNonArrayObject(sanctuary)) {
-        addStaticPoiIndex(occupied, width, height, sanctuary.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.vaults)) {
-    for (const vault of floor.vaults) {
-      if (isNonArrayObject(vault)) {
-        addStaticPoiIndex(occupied, width, height, vault.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.altars)) {
-    for (const altar of floor.altars) {
-      if (isNonArrayObject(altar)) {
-        addStaticPoiIndex(occupied, width, height, altar.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.eliteTrials)) {
-    for (const trial of floor.eliteTrials) {
-      if (isNonArrayObject(trial)) {
-        addStaticPoiIndex(occupied, width, height, trial.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.secretRooms)) {
-    for (const secretRoom of floor.secretRooms) {
-      if (isNonArrayObject(secretRoom)) {
-        addStaticPoiIndex(occupied, width, height, secretRoom.pos);
-      }
+
+  for (let i = 0; i < secretRooms.length; i++) {
+    const sr = secretRooms[i];
+    if (sr !== undefined) {
+      addStaticPoiIndex(occupied, width, height, sr.pos);
     }
   }
 
@@ -783,15 +1426,12 @@ function collectStaticPoiIndices(
 function findRoomWalkableAnchor(
   floor: DungeonFloor,
   grid: ValidGridSnapshot,
-  room: Room,
+  room: SafeRoomSnapshot,
   occupiedPoiIndices: ReadonlySet<number>,
   reachableDist: Int32Array | null = null,
   illuminatesBossOrSpawn?: (idx: number) => boolean,
   blockedMask: Uint8Array | null = null,
 ): Point | null {
-  if (!isNonArrayObject(room)) {
-    return null;
-  }
   const { width, height, tiles } = grid;
   const isBlockedIdx = (idx: number): boolean =>
     blockedMask !== null && blockedMask[idx] === 1;
@@ -800,13 +1440,15 @@ function findRoomWalkableAnchor(
   const isLitIdx = (idx: number): boolean =>
     illuminatesBossOrSpawn !== undefined && illuminatesBossOrSpawn(idx);
 
-  const hasValidCenter =
+  const validCenter =
+    room.center !== null &&
     isPointInBounds(width, height, room.center) &&
-    isWalkableAt(floor, room.center.x, room.center.y, grid);
-  const rawCenterIdx = hasValidCenter
-    ? room.center.y * width + room.center.x
-    : -1;
-  const hasWalkableCenter = hasValidCenter && !isBlockedIdx(rawCenterIdx);
+    isWalkableAt(floor, room.center.x, room.center.y, grid)
+      ? room.center
+      : null;
+  const rawCenterIdx =
+    validCenter !== null ? validCenter.y * width + validCenter.x : -1;
+  const hasWalkableCenter = validCenter !== null && !isBlockedIdx(rawCenterIdx);
   const centerIdx = hasWalkableCenter ? rawCenterIdx : -1;
   const centerReachable = hasWalkableCenter && isReachableIdx(centerIdx);
   const centerIsPoi =
@@ -814,12 +1456,18 @@ function findRoomWalkableAnchor(
     (occupiedPoiIndices.has(centerIdx) ||
       readSafeTileAtIndex(tiles, centerIdx) === 'stairs_down');
   const centerIsLit = hasWalkableCenter && isLitIdx(centerIdx);
-  if (hasWalkableCenter && !centerIsPoi && !centerIsLit && centerReachable) {
-    return { x: room.center.x + 0, y: room.center.y + 0 };
+  if (
+    hasWalkableCenter &&
+    validCenter !== null &&
+    !centerIsPoi &&
+    !centerIsLit &&
+    centerReachable
+  ) {
+    return { x: validCenter.x + 0, y: validCenter.y + 0 };
   }
   if (!hasFiniteRoomBounds(room)) {
-    return hasWalkableCenter
-      ? { x: room.center.x + 0, y: room.center.y + 0 }
+    return hasWalkableCenter && validCenter !== null
+      ? { x: validCenter.x + 0, y: validCenter.y + 0 }
       : null;
   }
 
@@ -828,19 +1476,13 @@ function findRoomWalkableAnchor(
   const minY = Math.max(0, Math.floor(room.y));
   const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
   if (!(minX <= maxX && minY <= maxY)) {
-    return hasWalkableCenter
-      ? { x: room.center.x + 0, y: room.center.y + 0 }
+    return hasWalkableCenter && validCenter !== null
+      ? { x: validCenter.x + 0, y: validCenter.y + 0 }
       : null;
   }
 
-  const centerX =
-    isNonArrayObject(room.center) && typeof room.center.x === 'number'
-      ? room.center.x
-      : Number.NaN;
-  const centerY =
-    isNonArrayObject(room.center) && typeof room.center.y === 'number'
-      ? room.center.y
-      : Number.NaN;
+  const centerX = room.center !== null ? room.center.x : Number.NaN;
+  const centerY = room.center !== null ? room.center.y : Number.NaN;
   const targetX = Number.isFinite(centerX)
     ? centerX
     : minX + Math.floor((maxX - minX) / 2);
@@ -858,9 +1500,10 @@ function findRoomWalkableAnchor(
     isLit: boolean,
   ): number => (reachable ? 0 : 4) + (isPoi ? 2 : 0) + (isLit ? 1 : 0);
 
-  let bestPoint: Point | null = hasWalkableCenter
-    ? { x: room.center.x + 0, y: room.center.y + 0 }
-    : null;
+  let bestPoint: Point | null =
+    hasWalkableCenter && validCenter !== null
+      ? { x: validCenter.x + 0, y: validCenter.y + 0 }
+      : null;
   let bestTier = hasWalkableCenter
     ? computeTier(centerReachable, centerIsPoi, centerIsLit)
     : 8;
@@ -1132,9 +1775,9 @@ function isOrthogonallyAdjacentToMask(
 }
 
 function buildNonSpawnBossRoomOwnerMap(
-  floor: DungeonFloor,
+  isBossFloor: boolean,
   grid: ValidGridSnapshot,
-  sortedRooms: readonly Room[],
+  sortedRooms: readonly SafeRoomSnapshot[],
 ): Int32Array {
   const { width, height } = grid;
   const total = width * height;
@@ -1144,7 +1787,7 @@ function buildNonSpawnBossRoomOwnerMap(
     if (room === undefined) {
       continue;
     }
-    const isBossRoom = floor.isBossFloor === true && room.kind === 'stairs';
+    const isBossRoom = isBossFloor && room.kind === 'stairs';
     if (room.kind === 'spawn' || isBossRoom || !hasFiniteRoomBounds(room)) {
       continue;
     }
@@ -1163,9 +1806,9 @@ function buildNonSpawnBossRoomOwnerMap(
 }
 
 function selectSingleComponentNonSpawnRoute(
-  floor: DungeonFloor,
+  isBossFloor: boolean,
   grid: ValidGridSnapshot,
-  sortedRooms: readonly Room[],
+  sortedRooms: readonly SafeRoomSnapshot[],
   anchorPool: readonly number[],
   usedEndpoints: ReadonlySet<number>,
   occupiedPoiIndices: ReadonlySet<number>,
@@ -1188,7 +1831,7 @@ function selectSingleComponentNonSpawnRoute(
   const { width, height, tiles } = grid;
   const total = width * height;
   const roomOwnerByTile = buildNonSpawnBossRoomOwnerMap(
-    floor,
+    isBossFloor,
     grid,
     sortedRooms,
   );
@@ -1419,9 +2062,9 @@ function selectSpawnPenalizedAnchorPair(
 }
 
 function selectSecondaryLanternRoute(
-  floor: DungeonFloor,
+  isBossFloor: boolean,
   grid: ValidGridSnapshot,
-  sortedRooms: readonly Room[],
+  sortedRooms: readonly SafeRoomSnapshot[],
   anchorPool: readonly number[],
   usedEndpoints: ReadonlySet<number>,
   firstSelectionStartIdx: number,
@@ -1488,7 +2131,7 @@ function selectSecondaryLanternRoute(
 
   const total = width * height;
   const roomOwnerByTile = buildNonSpawnBossRoomOwnerMap(
-    floor,
+    isBossFloor,
     grid,
     sortedRooms,
   );
@@ -1651,31 +2294,28 @@ function hasWalkableCardinalNeighbor(
 function findFallbackWalkableRoute(
   floor: DungeonFloor,
   grid: ValidGridSnapshot,
-  precomputedUnrevealedSecretMask?: Uint8Array | null,
+  validPlayerPos: Point | null,
+  unrevealedSecretMask: Uint8Array | null,
 ): readonly Point[] {
   const { width, height, tiles } = grid;
   const total = width * height;
-  const unrevealedSecretMask =
-    precomputedUnrevealedSecretMask !== undefined
-      ? precomputedUnrevealedSecretMask
-      : buildUnrevealedSecretChamberMask(floor, grid);
   const isUnrevealedSecret = (idx: number): boolean =>
     unrevealedSecretMask !== null && unrevealedSecretMask[idx] === 1;
 
   // Prefer the connected walkable component containing `playerPos` (when valid, non-secret, and non-isolated).
   let seedIdx = -1;
   if (
-    isPointInBounds(width, height, floor.playerPos) &&
-    isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y, grid)
+    validPlayerPos !== null &&
+    isWalkableAt(floor, validPlayerPos.x, validPlayerPos.y, grid)
   ) {
-    const playerIdx = floor.playerPos.y * width + floor.playerPos.x;
+    const playerIdx = validPlayerPos.y * width + validPlayerPos.x;
     if (
       !isUnrevealedSecret(playerIdx) &&
       hasWalkableCardinalNeighbor(
         floor,
         grid,
-        floor.playerPos.x,
-        floor.playerPos.y,
+        validPlayerPos.x,
+        validPlayerPos.y,
         unrevealedSecretMask,
       )
     ) {
@@ -1794,20 +2434,42 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   const { width, height, tiles } = grid;
   const lightRadius = profile.patrolLanternLightRadius;
 
+  // Single-snapshot all floor metadata upfront so throwing/flipping getters fail closed cleanly.
+  const roomsSnap = snapshotSafeRoomsProp(floor);
+  if (!roomsSnap.ok) {
+    return [];
+  }
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return [];
+  }
+  const playerPosSnap = snapshotOptionalPointProp(
+    floor,
+    'playerPos',
+    width,
+    height,
+  );
+  if (!playerPosSnap.ok) {
+    return [];
+  }
+  const isBossRead = tryReadProp(floor, 'isBossFloor');
+  if (!isBossRead.ok) {
+    return [];
+  }
+  const isBossFloor = isBossRead.value === true;
+
   // Deterministic room ordering independent of input array permutation.
-  const sortedRooms = Array.isArray(floor.rooms)
-    ? floor.rooms
-        .filter((room) => isNonArrayObject(room))
-        .sort(compareRoomsDeterministic)
-    : [];
+  const sortedRooms = roomsSnap.rooms.slice().sort(compareRoomsDeterministic);
 
   // Prefer room anchors reachable from `playerPos` so disconnected secret alcoves
   // or walled-off interior room pockets cannot hijack patrol lantern placement away
   // from the playable dungeon component.
-  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor, grid);
-  const validPlayerPos = isPointInBounds(width, height, floor.playerPos)
-    ? floor.playerPos
-    : null;
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMaskFromSnapshots(
+    secretRoomsSnap.items,
+    width,
+    height,
+  );
+  const validPlayerPos = playerPosSnap.point;
   const validPlayerIdx =
     validPlayerPos !== null ? validPlayerPos.y * width + validPlayerPos.x : -1;
   const hasPlayablePlayerComponent =
@@ -1848,7 +2510,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   let hasAvoidedBossOnly = false;
   let hasAvoidedSpawn = false;
   for (const room of sortedRooms) {
-    const isBossRoom = floor.isBossFloor === true && room.kind === 'stairs';
+    const isBossRoom = isBossFloor && room.kind === 'stairs';
     const isSpawnRoom = room.kind === 'spawn';
     if ((!isBossRoom && !isSpawnRoom) || !hasFiniteRoomBounds(room)) {
       continue;
@@ -1931,15 +2593,21 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     return lit;
   };
 
-  const occupiedPoiIndices = collectStaticPoiIndices(floor, grid);
+  const occupiedPoiIndices = collectStaticPoiIndicesSafe(
+    floor,
+    grid,
+    secretRoomsSnap.items,
+  );
+  if (occupiedPoiIndices === null) {
+    return [];
+  }
   const nonSpawnAnchors: number[] = [];
   const spawnAnchors: number[] = [];
   const seenAnchors = new Set<number>();
 
   for (const room of sortedRooms) {
     const isAvoidedRoom =
-      room.kind === 'spawn' ||
-      (floor.isBossFloor === true && room.kind === 'stairs');
+      room.kind === 'spawn' || (isBossFloor && room.kind === 'stairs');
     const anchor = findRoomWalkableAnchor(
       floor,
       grid,
@@ -2267,7 +2935,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       // route before relaxing `avoidBossAndSpawnMask` to traverse Spawn Room.
       if (occupiedRouteTiles === undefined && allowSpawnFallback) {
         const singleComponentRoute = selectSingleComponentNonSpawnRoute(
-          floor,
+          isBossFloor,
           grid,
           sortedRooms,
           pool,
@@ -2376,7 +3044,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         false,
       ) ??
       selectSecondaryLanternRoute(
-        floor,
+        isBossFloor,
         grid,
         sortedRooms,
         secondPool,
@@ -2412,6 +3080,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   const fallbackRoute = findFallbackWalkableRoute(
     floor,
     grid,
+    validPlayerPos,
     unrevealedSecretMask,
   );
   if (fallbackRoute.length >= 2) {
@@ -2442,29 +3111,60 @@ export function advancePatrolLanterns(
   lanterns: readonly PatrolLanternNode[],
   steps = 1,
 ): readonly PatrolLanternNode[] {
-  if (!Array.isArray(lanterns)) {
+  if (!safeIsArray(lanterns)) {
+    return [];
+  }
+  const arrSnap = snapshotOptionalArrayValue(lanterns);
+  if (!arrSnap.ok || arrSnap.items === null) {
     return [];
   }
   const safeSteps =
-    Number.isFinite(steps) && steps > 0 ? Math.floor(steps) : 0;
+    typeof steps === 'number' && Number.isFinite(steps) && steps > 0
+      ? Math.floor(steps)
+      : 0;
 
-  return lanterns.map((lantern) => {
-    if (!isNonArrayObject(lantern) || !Array.isArray(lantern.route)) {
-      return lantern;
+  const items = arrSnap.items;
+  const result = new Array<PatrolLanternNode>(items.length);
+
+  for (let i = 0; i < items.length; i++) {
+    const lantern = items[i];
+    if (!isNonArrayObject(lantern)) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
     }
-    const len = lantern.route.length;
-    if (len === 0) {
-      return lantern;
+    const routeRead = tryReadProp(lantern, 'route');
+    if (!routeRead.ok) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
     }
-    const baseIndex = normalizeRouteIndex(lantern.routeIndex, len);
+    const rawRoute = routeRead.value;
+    const len = tryReadArrayLength(rawRoute);
+    if (len === null || len === 0 || !safeIsArray(rawRoute)) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+    const routeIndexRead = tryReadProp(lantern, 'routeIndex');
+    const idRead = tryReadProp(lantern, 'id');
+    const lightRadiusRead = tryReadProp(lantern, 'lightRadius');
+    if (!routeIndexRead.ok || !idRead.ok || !lightRadiusRead.ok) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+    const rawRouteIndex = routeIndexRead.value;
+    const baseIndex = normalizeRouteIndex(
+      typeof rawRouteIndex === 'number' ? rawRouteIndex : Number.NaN,
+      len,
+    );
     const nextIndex = (baseIndex + (safeSteps % len)) % len;
-    return {
-      id: lantern.id,
-      route: lantern.route,
+    result[i] = {
+      id: idRead.value as string,
+      route: rawRoute as readonly Point[],
       routeIndex: nextIndex,
-      lightRadius: lantern.lightRadius,
+      lightRadius: lightRadiusRead.value as number,
     };
-  });
+  }
+
+  return result;
 }
 
 /**
@@ -2472,24 +3172,43 @@ export function advancePatrolLanterns(
  * route is empty or its route index is non-finite.
  */
 export function getPatrolLanternPosition(lantern: PatrolLanternNode): Point | null {
-  if (!isNonArrayObject(lantern) || !Array.isArray(lantern.route)) {
+  if (!isNonArrayObject(lantern)) {
     return null;
   }
-  const len = lantern.route.length;
-  if (len === 0 || !Number.isFinite(lantern.routeIndex)) {
+  const routeRead = tryReadProp(lantern, 'route');
+  if (!routeRead.ok) {
     return null;
   }
-  const idx = normalizeRouteIndex(lantern.routeIndex, len);
-  const pt = lantern.route[idx];
+  const len = tryReadArrayLength(routeRead.value);
+  if (len === null || len === 0 || !safeIsArray(routeRead.value)) {
+    return null;
+  }
+  const idxRead = tryReadProp(lantern, 'routeIndex');
   if (
-    pt === undefined ||
-    !isNonArrayObject(pt) ||
-    !Number.isInteger(pt.x) ||
-    !Number.isInteger(pt.y)
+    !idxRead.ok ||
+    typeof idxRead.value !== 'number' ||
+    !Number.isFinite(idxRead.value)
   ) {
     return null;
   }
-  return { x: pt.x + 0, y: pt.y + 0 };
+  const idx = normalizeRouteIndex(idxRead.value, len);
+  const ptRead = tryReadArrayElement(routeRead.value, idx);
+  if (!ptRead.ok || !isNonArrayObject(ptRead.value)) {
+    return null;
+  }
+  const xRead = tryReadProp(ptRead.value, 'x');
+  const yRead = tryReadProp(ptRead.value, 'y');
+  if (
+    !xRead.ok ||
+    !yRead.ok ||
+    typeof xRead.value !== 'number' ||
+    typeof yRead.value !== 'number' ||
+    !Number.isInteger(xRead.value) ||
+    !Number.isInteger(yRead.value)
+  ) {
+    return null;
+  }
+  return { x: xRead.value + 0, y: yRead.value + 0 };
 }
 
 /**
@@ -2516,29 +3235,64 @@ export function applyPatrolLanternVisibility(
 
   const { width, height, tiles } = grid;
   const total = width * height;
-  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor, grid);
-  const playerVisible = isPointInBounds(width, height, floor.playerPos)
-    ? computeVisible(
-        width,
-        height,
-        tiles,
-        floor.playerPos,
-        floor.visionRadius,
-      )
-    : null;
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return floor;
+  }
+  const playerPosSnap = snapshotOptionalPointProp(
+    floor,
+    'playerPos',
+    width,
+    height,
+  );
+  if (!playerPosSnap.ok) {
+    return floor;
+  }
+  const visionRadiusRead = tryReadProp(floor, 'visionRadius');
+  if (!visionRadiusRead.ok) {
+    return floor;
+  }
+  const prevVisSnap = snapshotVisibilityMaskProp(floor, 'visible', total, true);
+  if (!prevVisSnap.ok) {
+    return floor;
+  }
+  const prevExpSnap = snapshotVisibilityMaskProp(floor, 'explored', total, true);
+  if (!prevExpSnap.ok) {
+    return floor;
+  }
+
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMaskFromSnapshots(
+    secretRoomsSnap.items,
+    width,
+    height,
+  );
+  const visionRadius =
+    typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
+  const playerVisible =
+    playerPosSnap.point !== null
+      ? computeVisible(width, height, tiles, playerPosSnap.point, visionRadius)
+      : null;
 
   let mergedLanternLit: Uint8Array | null = null;
-
-  if (Array.isArray(lanterns)) {
-    for (const lantern of lanterns) {
+  const lanternsLen = tryReadArrayLength(lanterns);
+  if (lanternsLen !== null && safeIsArray(lanterns)) {
+    for (let li = 0; li < lanternsLen; li++) {
+      const elem = tryReadArrayElement(lanterns, li);
+      if (!elem.ok || !isNonArrayObject(elem.value)) {
+        continue;
+      }
+      const lrRead = tryReadProp(elem.value, 'lightRadius');
       if (
-        !isNonArrayObject(lantern) ||
-        !Number.isFinite(lantern.lightRadius) ||
-        Math.floor(lantern.lightRadius) <= 0
+        !lrRead.ok ||
+        typeof lrRead.value !== 'number' ||
+        !Number.isFinite(lrRead.value) ||
+        Math.floor(lrRead.value) <= 0
       ) {
         continue;
       }
-      const pos = getPatrolLanternPosition(lantern);
+      const pos = getPatrolLanternPosition(
+        elem.value as unknown as PatrolLanternNode,
+      );
       if (pos === null || !isWalkableAt(floor, pos.x, pos.y, grid)) {
         continue;
       }
@@ -2546,13 +3300,7 @@ export function applyPatrolLanternVisibility(
       if (unrevealedSecretMask !== null && unrevealedSecretMask[lIdx] === 1) {
         continue;
       }
-      const lit = computeVisible(
-        width,
-        height,
-        tiles,
-        pos,
-        lantern.lightRadius,
-      );
+      const lit = computeVisible(width, height, tiles, pos, lrRead.value);
       if (mergedLanternLit === null) {
         mergedLanternLit = new Uint8Array(total);
       }
@@ -2567,38 +3315,27 @@ export function applyPatrolLanternVisibility(
     }
   }
 
-  const prevVisible = Array.isArray(floor.visible) ? floor.visible : null;
-  const prevExplored = Array.isArray(floor.explored) ? floor.explored : null;
-  const prevVisibleLen = prevVisible !== null ? prevVisible.length : 0;
-  const prevExploredLen = prevExplored !== null ? prevExplored.length : 0;
-
-  let changed =
-    prevVisible === null ||
-    prevExplored === null ||
-    prevVisibleLen !== total ||
-    prevExploredLen !== total;
-  if (!changed && prevVisible !== null && prevExplored !== null) {
+  const prevVisCodes = prevVisSnap.mask.codes;
+  const prevExpCodes = prevExpSnap.mask.codes;
+  let changed = !prevVisSnap.mask.exactDense || !prevExpSnap.mask.exactDense;
+  if (!changed && prevVisCodes !== null && prevExpCodes !== null) {
     for (let i = 0; i < total; i++) {
-      const rawPrevVis = prevVisible[i];
-      const rawPrevExp = prevExplored[i];
       const maskedSecret =
         unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
       const nextVis = maskedSecret
         ? false
         : (playerVisible !== null && playerVisible[i] === true) ||
           (mergedLanternLit !== null && mergedLanternLit[i] === 1);
-      const nextExp = rawPrevExp === true || nextVis;
-      if (rawPrevVis !== nextVis || rawPrevExp !== nextExp) {
+      const prevVisCode = prevVisCodes[i] ?? 2;
+      const prevExpCode = prevExpCodes[i] ?? 2;
+      const nextExp = prevExpCode === 1 || nextVis;
+      if (
+        prevVisCode !== (nextVis ? 1 : 0) ||
+        prevExpCode !== (nextExp ? 1 : 0)
+      ) {
         changed = true;
         break;
       }
-    }
-    if (
-      !changed &&
-      (Object.keys(prevVisible).length !== total ||
-        Object.keys(prevExplored).length !== total)
-    ) {
-      changed = true;
     }
   }
 
@@ -2616,16 +3353,25 @@ export function applyPatrolLanternVisibility(
       : (playerVisible !== null && playerVisible[i] === true) ||
         (mergedLanternLit !== null && mergedLanternLit[i] === 1);
     nextVisible[i] = vis;
-    nextExplored[i] =
-      (prevExplored !== null && i < prevExploredLen && prevExplored[i] === true) ||
-      vis;
+    nextExplored[i] = (prevExpCodes !== null && prevExpCodes[i] === 1) || vis;
   }
 
-  return {
-    ...floor,
-    visible: nextVisible,
-    explored: nextExplored,
-  };
+  const cloned = cloneFloorSafe(
+    floor,
+    {
+      visible: nextVisible,
+      explored: nextExplored,
+    },
+    {
+      width,
+      height,
+      tiles,
+      secretRooms: secretRoomsSnap.raw,
+      playerPos: playerPosSnap.raw,
+      visionRadius: visionRadiusRead.value,
+    },
+  );
+  return cloned ?? floor;
 }
 
 // =============================================================================
@@ -2815,9 +3561,9 @@ function markProtectedPoint(
   protectedMask: Uint8Array,
   width: number,
   height: number,
-  point: Point | undefined,
+  point: Point | null | undefined,
 ): void {
-  if (point !== undefined && isPointInBounds(width, height, point)) {
+  if (point !== null && point !== undefined && isPointInBounds(width, height, point)) {
     protectedMask[point.y * width + point.x] = 1;
   }
 }
@@ -3667,13 +4413,11 @@ function checkTrackerAllowsRemoval(
 function findSpawnRoomProtectedTile(
   width: number,
   height: number,
-  room: Room,
+  room: SafeRoomSnapshot,
   dry: Uint8Array,
 ): Point | null {
-  if (!isNonArrayObject(room)) {
-    return null;
-  }
   if (
+    room.center !== null &&
     isPointInBounds(width, height, room.center) &&
     dry[room.center.y * width + room.center.x] === 1
   ) {
@@ -3783,80 +4527,157 @@ function buildCorrodeTideMaskFromGrid(
     return mask;
   }
 
+  // Single-snapshot all floor metadata upfront so throwing/flipping getters fail closed
+  // with an all-false (dry) mask and every floor.* property is read at most once.
+  const roomsSnap = snapshotSafeRoomsProp(floor);
+  if (!roomsSnap.ok) {
+    return mask;
+  }
+  const stairsPosSnap = snapshotOptionalPointProp(
+    floor,
+    'stairsPos',
+    width,
+    height,
+  );
+  if (!stairsPosSnap.ok) {
+    return mask;
+  }
+  const playerPosSnap = snapshotOptionalPointProp(
+    floor,
+    'playerPos',
+    width,
+    height,
+  );
+  if (!playerPosSnap.ok) {
+    return mask;
+  }
+  const encountersSnap = snapshotOptionalArrayProp(floor, 'encounters');
+  if (!encountersSnap.ok) {
+    return mask;
+  }
+  const shrinesSnap = snapshotSafePoiProp(floor, 'shrines', width, height);
+  if (!shrinesSnap.ok) {
+    return mask;
+  }
+  const sanctuariesSnap = snapshotSafePoiProp(
+    floor,
+    'sanctuaries',
+    width,
+    height,
+  );
+  if (!sanctuariesSnap.ok) {
+    return mask;
+  }
+  const vaultsSnap = snapshotSafePoiProp(floor, 'vaults', width, height);
+  if (!vaultsSnap.ok) {
+    return mask;
+  }
+  const altarsSnap = snapshotSafePoiProp(floor, 'altars', width, height);
+  if (!altarsSnap.ok) {
+    return mask;
+  }
+  const eliteTrialsSnap = snapshotSafePoiProp(
+    floor,
+    'eliteTrials',
+    width,
+    height,
+  );
+  if (!eliteTrialsSnap.ok) {
+    return mask;
+  }
+  const trapsSnap = snapshotSafeTrapsProp(floor, width, height, false);
+  if (!trapsSnap.ok) {
+    return mask;
+  }
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return mask;
+  }
+
   // Sort rooms deterministically up front so spawn protection and room drainage are
   // completely invariant to `floor.rooms` array order.
-  const sortedRooms = Array.isArray(floor.rooms)
-    ? floor.rooms
-        .filter((room) => isNonArrayObject(room))
-        .sort(compareRoomsDeterministic)
-    : [];
+  const sortedRooms = roomsSnap.rooms.slice().sort(compareRoomsDeterministic);
 
-  markProtectedPoint(protectedMask, width, height, floor.stairsPos);
-  if (Array.isArray(floor.encounters)) {
-    for (const encounter of floor.encounters) {
+  markProtectedPoint(protectedMask, width, height, stairsPosSnap.point);
+  if (encountersSnap.items !== null) {
+    for (let i = 0; i < encountersSnap.items.length; i++) {
+      const encounter = encountersSnap.items[i];
       if (
-        isNonArrayObject(encounter) &&
-        !encounter.resolved &&
-        encounter.aiState === 'idle'
+        encounter === undefined ||
+        encounter === null ||
+        typeof encounter !== 'object'
       ) {
-        markProtectedPoint(protectedMask, width, height, encounter.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.shrines)) {
-    for (const shrine of floor.shrines) {
-      if (isNonArrayObject(shrine)) {
-        markProtectedPoint(protectedMask, width, height, shrine.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.sanctuaries)) {
-    for (const sanctuary of floor.sanctuaries) {
-      if (isNonArrayObject(sanctuary)) {
-        markProtectedPoint(protectedMask, width, height, sanctuary.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.vaults)) {
-    for (const vault of floor.vaults) {
-      if (isNonArrayObject(vault)) {
-        markProtectedPoint(protectedMask, width, height, vault.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.altars)) {
-    for (const altar of floor.altars) {
-      if (isNonArrayObject(altar)) {
-        markProtectedPoint(protectedMask, width, height, altar.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.eliteTrials)) {
-    for (const trial of floor.eliteTrials) {
-      if (isNonArrayObject(trial)) {
-        markProtectedPoint(protectedMask, width, height, trial.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.traps)) {
-    for (const trap of floor.traps) {
-      if (isNonArrayObject(trap) && !trap.triggered && !trap.disarmed) {
-        markProtectedPoint(protectedMask, width, height, trap.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.secretRooms)) {
-    for (const secretRoom of floor.secretRooms) {
-      if (!isNonArrayObject(secretRoom)) {
         continue;
       }
-      markProtectedPoint(protectedMask, width, height, secretRoom.pos);
-      markProtectedPoint(protectedMask, width, height, secretRoom.crackedWallPos);
-      if (Array.isArray(secretRoom.chamberTiles)) {
-        for (const tilePos of secretRoom.chamberTiles) {
-          markProtectedPoint(protectedMask, width, height, tilePos);
-        }
+      let isArr: boolean;
+      try {
+        isArr = Array.isArray(encounter);
+      } catch {
+        return mask;
       }
+      if (isArr) {
+        continue;
+      }
+      const resolvedRead = tryReadProp(encounter, 'resolved');
+      if (!resolvedRead.ok) {
+        return mask;
+      }
+      if (resolvedRead.value) {
+        continue;
+      }
+      const aiStateRead = tryReadProp(encounter, 'aiState');
+      if (!aiStateRead.ok) {
+        return mask;
+      }
+      if (aiStateRead.value !== 'idle') {
+        continue;
+      }
+      const posSnap = snapshotOptionalPointProp(
+        encounter,
+        'pos',
+        width,
+        height,
+      );
+      if (!posSnap.ok) {
+        return mask;
+      }
+      markProtectedPoint(protectedMask, width, height, posSnap.point);
+    }
+  }
+  for (const poiList of [
+    shrinesSnap.items,
+    sanctuariesSnap.items,
+    vaultsSnap.items,
+    altarsSnap.items,
+    eliteTrialsSnap.items,
+  ]) {
+    for (let i = 0; i < poiList.length; i++) {
+      const item = poiList[i];
+      if (item !== undefined) {
+        markProtectedPoint(protectedMask, width, height, item.pos);
+      }
+    }
+  }
+  for (let i = 0; i < trapsSnap.items.length; i++) {
+    const trap = trapsSnap.items[i];
+    if (trap !== undefined && !trap.triggered && !trap.disarmed) {
+      markProtectedPoint(protectedMask, width, height, trap.pos);
+    }
+  }
+  for (let i = 0; i < secretRoomsSnap.items.length; i++) {
+    const secretRoom = secretRoomsSnap.items[i];
+    if (secretRoom === undefined) {
+      continue;
+    }
+    markProtectedPoint(protectedMask, width, height, secretRoom.pos);
+    markProtectedPoint(protectedMask, width, height, secretRoom.crackedWallPos);
+    for (let j = 0; j < secretRoom.chamberTiles.length; j++) {
+      markProtectedPoint(
+        protectedMask,
+        width,
+        height,
+        secretRoom.chamberTiles[j],
+      );
     }
   }
 
@@ -3897,24 +4718,25 @@ function buildCorrodeTideMaskFromGrid(
   // so flooding never maroons an active trap tile or collapses dry flanking loops
   // in G \ floodedTiles.
   let walkableDry: Uint8Array | null = null;
-  if (Array.isArray(floor.traps)) {
-    for (const trap of floor.traps) {
-      if (!isNonArrayObject(trap) || trap.triggered || trap.disarmed) {
-        continue;
+  for (let i = 0; i < trapsSnap.items.length; i++) {
+    const trap: SafeTrapSnapshotItem | undefined = trapsSnap.items[i];
+    if (
+      trap === undefined ||
+      trap.triggered ||
+      trap.disarmed ||
+      trap.pos === null
+    ) {
+      continue;
+    }
+    const idx = trap.pos.y * width + trap.pos.x;
+    if (dry[idx] === 1) {
+      if (walkableDry === null) {
+        walkableDry = dry.slice();
       }
-      if (!isPointInBounds(width, height, trap.pos)) {
-        continue;
-      }
-      const idx = trap.pos.y * width + trap.pos.x;
-      if (dry[idx] === 1) {
-        if (walkableDry === null) {
-          walkableDry = dry.slice();
-        }
-        dry[idx] = 0;
-        const r = roomIndexByTile[idx] ?? -1;
-        if (r !== -1) {
-          roomDryCount[r] = (roomDryCount[r] ?? 0) - 1;
-        }
+      dry[idx] = 0;
+      const r = roomIndexByTile[idx] ?? -1;
+      if (r !== -1) {
+        roomDryCount[r] = (roomDryCount[r] ?? 0) - 1;
       }
     }
   }
@@ -3925,7 +4747,7 @@ function buildCorrodeTideMaskFromGrid(
   // `'elite'` rooms 100% bit-identical. When 2+ distinct `'elite'` rooms exist, also track
   // per-elite-room dry masks (G \ (activeTraps U E_i U floodedTiles) and G \ (E_i U floodedTiles))
   // so flooding never forces traversal through one elite room to reach another.
-  const validEliteRooms: Room[] = [];
+  const validEliteRooms: SafeRoomSnapshot[] = [];
   const seenEliteBounds = new Set<string>();
   for (const room of sortedRooms) {
     if (room.kind === 'elite' && isValidInBoundsRoom(room, width, height)) {
@@ -4013,7 +4835,7 @@ function buildCorrodeTideMaskFromGrid(
   // never encounters a flooded cut-vertex or loses a trap-free / non-elite bypass.
   const doorwayNeighborGroups: MaskNeighborGroup[] = [];
   let unrevealedDoorwayNeighborMask: Uint8Array | null = null;
-  if (Array.isArray(floor.secretRooms) && floor.secretRooms.length > 0) {
+  if (secretRoomsSnap.items.length > 0) {
     const connectivityMasks: Uint8Array[] = [dry];
     if (walkableDry !== null) {
       connectivityMasks.push(walkableDry);
@@ -4032,26 +4854,23 @@ function buildCorrodeTideMaskFromGrid(
     }
 
     const allSecretTileIndices = new Set<number>();
-    for (const secretRoom of floor.secretRooms) {
-      if (!isNonArrayObject(secretRoom)) {
+    for (let i = 0; i < secretRoomsSnap.items.length; i++) {
+      const secretRoom = secretRoomsSnap.items[i];
+      if (secretRoom === undefined) {
         continue;
       }
-      if (isPointInBounds(width, height, secretRoom.pos)) {
+      if (secretRoom.pos !== null) {
+        allSecretTileIndices.add(secretRoom.pos.y * width + secretRoom.pos.x);
+      }
+      if (secretRoom.crackedWallPos !== null) {
         allSecretTileIndices.add(
-          (secretRoom.pos.y + 0) * width + (secretRoom.pos.x + 0),
+          secretRoom.crackedWallPos.y * width + secretRoom.crackedWallPos.x,
         );
       }
-      if (isPointInBounds(width, height, secretRoom.crackedWallPos)) {
-        allSecretTileIndices.add(
-          (secretRoom.crackedWallPos.y + 0) * width +
-            (secretRoom.crackedWallPos.x + 0),
-        );
-      }
-      if (Array.isArray(secretRoom.chamberTiles)) {
-        for (const tilePos of secretRoom.chamberTiles) {
-          if (isPointInBounds(width, height, tilePos)) {
-            allSecretTileIndices.add((tilePos.y + 0) * width + (tilePos.x + 0));
-          }
+      for (let j = 0; j < secretRoom.chamberTiles.length; j++) {
+        const tilePos = secretRoom.chamberTiles[j];
+        if (tilePos !== undefined) {
+          allSecretTileIndices.add(tilePos.y * width + tilePos.x);
         }
       }
     }
@@ -4059,31 +4878,27 @@ function buildCorrodeTideMaskFromGrid(
     let doorwayVisitedStamp: Int32Array | null = null;
     const doorwayStampState = { value: 0 };
 
-    for (const secretRoom of floor.secretRooms) {
-      if (
-        !isNonArrayObject(secretRoom) ||
-        !isPointInBounds(width, height, secretRoom.crackedWallPos)
-      ) {
+    for (let i = 0; i < secretRoomsSnap.items.length; i++) {
+      const secretRoom: SafeSecretRoomSnapshot | undefined =
+        secretRoomsSnap.items[i];
+      if (secretRoom === undefined || secretRoom.crackedWallPos === null) {
         continue;
       }
-      const cwX = secretRoom.crackedWallPos.x + 0;
-      const cwY = secretRoom.crackedWallPos.y + 0;
+      const cwX: number = secretRoom.crackedWallPos.x;
+      const cwY: number = secretRoom.crackedWallPos.y;
       const cwIdx = cwY * width + cwX;
       if (tileKind[cwIdx] !== TIDE_TILE_WALL) {
         continue;
       }
 
       const ownChamberIndices = new Set<number>();
-      if (isPointInBounds(width, height, secretRoom.pos)) {
-        ownChamberIndices.add(
-          (secretRoom.pos.y + 0) * width + (secretRoom.pos.x + 0),
-        );
+      if (secretRoom.pos !== null) {
+        ownChamberIndices.add(secretRoom.pos.y * width + secretRoom.pos.x);
       }
-      if (Array.isArray(secretRoom.chamberTiles)) {
-        for (const tilePos of secretRoom.chamberTiles) {
-          if (isPointInBounds(width, height, tilePos)) {
-            ownChamberIndices.add((tilePos.y + 0) * width + (tilePos.x + 0));
-          }
+      for (let j = 0; j < secretRoom.chamberTiles.length; j++) {
+        const tilePos = secretRoom.chamberTiles[j];
+        if (tilePos !== undefined) {
+          ownChamberIndices.add(tilePos.y * width + tilePos.x);
         }
       }
 
@@ -4170,7 +4985,7 @@ function buildCorrodeTideMaskFromGrid(
     }
   }
   if (!hasValidSpawnRoom) {
-    markProtectedPoint(protectedMask, width, height, floor.playerPos);
+    markProtectedPoint(protectedMask, width, height, playerPosSnap.point);
   }
 
   const loopScratch: TacticalLoopScratch = {
@@ -4651,9 +5466,10 @@ function buildCorrodeTideMaskFromGrid(
       lastSeg !== undefined && lastSeg.length > 0
         ? (lastSeg[lastSeg.length - 1] ?? 0)
         : 0;
-    const stairsKey = isPointInBounds(width, height, floor.stairsPos)
-      ? (floor.stairsPos.y + 0) * width + (floor.stairsPos.x + 0)
-      : 0;
+    const stairsKey =
+      stairsPosSnap.point !== null
+        ? stairsPosSnap.point.y * width + stairsPosSnap.point.x
+        : 0;
     let parityHash =
       (Math.imul(width + 1, 73856093) ^
         Math.imul(height + 1, 19349663) ^
@@ -4960,27 +5776,44 @@ export function advanceCorrodeTide(
   prev: CorrodeTideTileState,
   nextTurn: number,
 ): CorrodeTideTileState {
-  const normalizedTurn = Number.isFinite(nextTurn) ? Math.floor(nextTurn) || 0 : 0;
-  if (!isNonArrayObject(prev)) {
-    return {
-      period: 0,
-      turn: normalizedTurn,
-      phase: 'calm',
-      floodedMask: [],
-    };
-  }
-  const period =
-    typeof prev.period === 'number' && Number.isFinite(prev.period)
-      ? prev.period
+  const normalizedTurn =
+    typeof nextTurn === 'number' && Number.isFinite(nextTurn)
+      ? Math.floor(nextTurn) || 0
       : 0;
+  const failClosed = (): CorrodeTideTileState => ({
+    period: 0,
+    turn: normalizedTurn,
+    phase: 'calm',
+    floodedMask: [],
+  });
+  if (!isNonArrayObject(prev)) {
+    return failClosed();
+  }
+  const periodRead = tryReadProp(prev, 'period');
+  const turnRead = tryReadProp(prev, 'turn');
+  const phaseRead = tryReadProp(prev, 'phase');
+  const maskRead = tryReadProp(prev, 'floodedMask');
+  if (!periodRead.ok || !turnRead.ok || !phaseRead.ok || !maskRead.ok) {
+    return failClosed();
+  }
+  const rawPeriod = periodRead.value;
+  const rawTurn = turnRead.value;
+  const rawPhase = phaseRead.value;
+  const rawMask = maskRead.value;
+
+  const period =
+    typeof rawPeriod === 'number' && Number.isFinite(rawPeriod) ? rawPeriod : 0;
   const phase = computeCorrodeTidePhase(normalizedTurn, period);
-  const floodedMask = Array.isArray(prev.floodedMask) ? prev.floodedMask : [];
+  const floodedMask: readonly boolean[] =
+    safeIsArray(rawMask) && tryReadArrayLength(rawMask) !== null
+      ? (rawMask as readonly boolean[])
+      : [];
 
   if (
-    Object.is(normalizedTurn, prev.turn) &&
-    phase === prev.phase &&
-    Object.is(period, prev.period) &&
-    floodedMask === prev.floodedMask
+    Object.is(normalizedTurn, rawTurn) &&
+    phase === rawPhase &&
+    Object.is(period, rawPeriod) &&
+    floodedMask === rawMask
   ) {
     return prev;
   }
@@ -5003,26 +5836,42 @@ export function isTileUnderCorrodeTide(
   y: number,
   width: number,
 ): boolean {
-  if (!isNonArrayObject(state) || state.phase !== 'surge') {
+  if (!isNonArrayObject(state)) {
     return false;
   }
-  if (!Array.isArray(state.floodedMask)) {
+  if (
+    typeof width !== 'number' ||
+    !Number.isInteger(width) ||
+    width <= 0 ||
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    x < 0 ||
+    x >= width ||
+    y < 0
+  ) {
     return false;
   }
-  if (!Number.isInteger(width) || width <= 0) {
+  const phaseRead = tryReadProp(state, 'phase');
+  if (!phaseRead.ok || phaseRead.value !== 'surge') {
     return false;
   }
-  if (!Number.isInteger(x) || !Number.isInteger(y)) {
+  const maskRead = tryReadProp(state, 'floodedMask');
+  if (!maskRead.ok || !safeIsArray(maskRead.value)) {
     return false;
   }
-  if (x < 0 || x >= width || y < 0) {
+  const mask = maskRead.value;
+  const len = tryReadArrayLength(mask);
+  if (len === null) {
     return false;
   }
   const idx = y * width + x;
-  if (idx < 0 || idx >= state.floodedMask.length) {
+  if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) {
     return false;
   }
-  return state.floodedMask[idx] === true;
+  const elem = tryReadArrayElement(mask, idx);
+  return elem.ok && elem.value === true;
 }
 
 // =============================================================================
@@ -5410,27 +6259,88 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
   if (profile.ruleId !== 'stele_mist') {
     return [];
   }
-  if (!Array.isArray(floor.rooms) || floor.rooms.length === 0) {
-    return [];
-  }
 
   const { width, height, tiles } = grid;
   const total = width * height;
 
+  // Single-snapshot all floor metadata upfront so throwing/flipping getters fail closed
+  // cleanly and every floor.* property is read at most once.
+  const roomsSnap = snapshotSafeRoomsProp(floor);
+  if (!roomsSnap.ok || !roomsSnap.hasArray || roomsSnap.rawLength === 0) {
+    return [];
+  }
+  const playerPosSnap = snapshotOptionalPointProp(
+    floor,
+    'playerPos',
+    width,
+    height,
+  );
   if (
-    !isPointInBounds(width, height, floor.playerPos) ||
-    !isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y, grid)
+    !playerPosSnap.ok ||
+    playerPosSnap.point === null ||
+    !isWalkableAt(floor, playerPosSnap.point.x, playerPosSnap.point.y, grid)
   ) {
     return [];
   }
+  const stairsPosSnap = snapshotOptionalPointProp(
+    floor,
+    'stairsPos',
+    width,
+    height,
+  );
+  if (!stairsPosSnap.ok) {
+    return [];
+  }
+  const shrinesSnap = snapshotSafePoiProp(floor, 'shrines', width, height, 'claimed');
+  if (!shrinesSnap.ok) {
+    return [];
+  }
+  const sanctuariesSnap = snapshotSafePoiProp(
+    floor,
+    'sanctuaries',
+    width,
+    height,
+    'used',
+  );
+  if (!sanctuariesSnap.ok) {
+    return [];
+  }
+  const vaultsSnap = snapshotSafePoiProp(floor, 'vaults', width, height, 'opened');
+  if (!vaultsSnap.ok) {
+    return [];
+  }
+  const altarsSnap = snapshotSafePoiProp(floor, 'altars', width, height, 'used');
+  if (!altarsSnap.ok) {
+    return [];
+  }
+  const eliteTrialsSnap = snapshotSafePoiProp(
+    floor,
+    'eliteTrials',
+    width,
+    height,
+    'resolved',
+  );
+  if (!eliteTrialsSnap.ok) {
+    return [];
+  }
+  const trapsSnap = snapshotSafeTrapsProp(floor, width, height, true);
+  if (!trapsSnap.ok) {
+    return [];
+  }
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return [];
+  }
+  const encountersSnap = snapshotOptionalArrayProp(floor, 'encounters');
+  if (!encountersSnap.ok) {
+    return [];
+  }
 
-  const playerX = floor.playerPos.x + 0;
-  const playerY = floor.playerPos.y + 0;
+  const playerX = playerPosSnap.point.x;
+  const playerY = playerPosSnap.point.y;
   const playerDist = runWalkableBfs(grid, playerY * width + playerX).dist;
 
-  const sortedRooms = floor.rooms
-    .filter((room) => isNonArrayObject(room))
-    .sort(compareRoomsDeterministic);
+  const sortedRooms = roomsSnap.rooms.slice().sort(compareRoomsDeterministic);
 
   let walkableCount = 0;
   for (let i = 0; i < total; i++) {
@@ -5464,6 +6374,7 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     if (
       room.kind === 'spawn' &&
       isValidInBoundsRoom(room, width, height) &&
+      room.center !== null &&
       isPointInBounds(width, height, room.center)
     ) {
       spawnRef = { x: room.center.x + 0, y: room.center.y + 0 };
@@ -5474,95 +6385,119 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
   // Build hard exclusion mask: playerPos, stairsPos, all POIs, all traps, all secret rooms,
   // and all unresolved encounters.
   const occupiedMask = new Uint8Array(total);
-  const markOccupied = (pt: Point | undefined): void => {
-    if (pt !== undefined && isPointInBounds(width, height, pt)) {
+  const markOccupied = (pt: Point | null | undefined): void => {
+    if (pt !== null && pt !== undefined && isPointInBounds(width, height, pt)) {
       occupiedMask[(pt.y + 0) * width + (pt.x + 0)] = 1;
     }
   };
 
-  markOccupied(floor.playerPos);
-  markOccupied(floor.stairsPos);
+  markOccupied(playerPosSnap.point);
+  markOccupied(stairsPosSnap.point);
 
-  if (Array.isArray(floor.shrines)) {
-    for (const s of floor.shrines) {
-      if (isNonArrayObject(s)) markOccupied(s.pos);
+  for (const poiList of [
+    shrinesSnap.items,
+    sanctuariesSnap.items,
+    vaultsSnap.items,
+    altarsSnap.items,
+    eliteTrialsSnap.items,
+  ]) {
+    for (let i = 0; i < poiList.length; i++) {
+      markOccupied(poiList[i]?.pos);
     }
   }
-  if (Array.isArray(floor.sanctuaries)) {
-    for (const s of floor.sanctuaries) {
-      if (isNonArrayObject(s)) markOccupied(s.pos);
-    }
-  }
-  if (Array.isArray(floor.vaults)) {
-    for (const v of floor.vaults) {
-      if (isNonArrayObject(v)) markOccupied(v.pos);
-    }
-  }
-  if (Array.isArray(floor.altars)) {
-    for (const a of floor.altars) {
-      if (isNonArrayObject(a)) markOccupied(a.pos);
-    }
-  }
-  if (Array.isArray(floor.eliteTrials)) {
-    for (const t of floor.eliteTrials) {
-      if (isNonArrayObject(t)) markOccupied(t.pos);
-    }
-  }
-  if (Array.isArray(floor.traps)) {
-    for (const t of floor.traps) {
-      if (isNonArrayObject(t)) markOccupied(t.pos);
-    }
+  for (let i = 0; i < trapsSnap.items.length; i++) {
+    markOccupied(trapsSnap.items[i]?.pos);
   }
 
   let secretEntryMask: Uint8Array | null = null;
-  if (Array.isArray(floor.secretRooms)) {
-    for (const sr of floor.secretRooms) {
-      if (!isNonArrayObject(sr)) {
-        continue;
+  for (let i = 0; i < secretRoomsSnap.items.length; i++) {
+    const sr = secretRoomsSnap.items[i];
+    if (sr === undefined) {
+      continue;
+    }
+    markOccupied(sr.pos);
+    markOccupied(sr.crackedWallPos);
+    if (sr.crackedWallPos !== null) {
+      if (secretEntryMask === null) {
+        secretEntryMask = new Uint8Array(total);
       }
-      markOccupied(sr.pos);
-      markOccupied(sr.crackedWallPos);
-      if (isPointInBounds(width, height, sr.crackedWallPos)) {
-        if (secretEntryMask === null) {
-          secretEntryMask = new Uint8Array(total);
-        }
-        secretEntryMask[
-          (sr.crackedWallPos.y + 0) * width + (sr.crackedWallPos.x + 0)
-        ] = 1;
-      }
-      if (Array.isArray(sr.chamberTiles)) {
-        for (const ct of sr.chamberTiles) {
-          markOccupied(ct);
-        }
-      }
+      secretEntryMask[sr.crackedWallPos.y * width + sr.crackedWallPos.x] = 1;
+    }
+    for (let j = 0; j < sr.chamberTiles.length; j++) {
+      markOccupied(sr.chamberTiles[j]);
     }
   }
 
   const unresolvedEncounterPositions: Point[] = [];
   const alertableEncounterPositions: Point[] = [];
-  if (Array.isArray(floor.encounters)) {
-    for (const enc of floor.encounters) {
+  if (encountersSnap.items !== null) {
+    for (let i = 0; i < encountersSnap.items.length; i++) {
+      const enc = encountersSnap.items[i];
+      if (enc === undefined || enc === null || typeof enc !== 'object') {
+        continue;
+      }
+      let isArr: boolean;
+      try {
+        isArr = Array.isArray(enc);
+      } catch {
+        return [];
+      }
+      if (isArr) {
+        continue;
+      }
+      const resolvedRead = tryReadProp(enc, 'resolved');
+      if (!resolvedRead.ok) {
+        return [];
+      }
+      if (resolvedRead.value === true) {
+        continue;
+      }
+      const posSnap = snapshotOptionalPointProp(enc, 'pos', width, height);
+      if (!posSnap.ok) {
+        return [];
+      }
+      if (posSnap.point === null) {
+        continue;
+      }
+      const pt = posSnap.point;
+      occupiedMask[pt.y * width + pt.x] = 1;
+      unresolvedEncounterPositions.push(pt);
+
+      const idRead = tryReadProp(enc, 'id');
+      const aiStateRead = tryReadProp(enc, 'aiState');
+      const tierRead = tryReadProp(enc, 'tier');
+      if (!idRead.ok || !aiStateRead.ok || !tierRead.ok) {
+        return [];
+      }
       if (
-        isNonArrayObject(enc) &&
-        enc.resolved !== true &&
-        isPointInBounds(width, height, enc.pos)
+        typeof idRead.value === 'string' &&
+        resolvedRead.value === false &&
+        aiStateRead.value === 'idle' &&
+        tierRead.value !== 'boss'
       ) {
-        const ex = enc.pos.x + 0;
-        const ey = enc.pos.y + 0;
-        occupiedMask[ey * width + ex] = 1;
-        const pt: Point = { x: ex, y: ey };
-        unresolvedEncounterPositions.push(pt);
-        if (
-          typeof enc.id === 'string' &&
-          enc.resolved === false &&
-          enc.aiState === 'idle' &&
-          enc.tier !== 'boss'
-        ) {
-          alertableEncounterPositions.push(pt);
-        }
+        alertableEncounterPositions.push(pt);
       }
     }
   }
+
+  let cachedObstacleMask: Uint8Array | null | undefined = undefined;
+  const getObstacleMask = (): Uint8Array | null => {
+    if (cachedObstacleMask === undefined) {
+      cachedObstacleMask = buildSteleAlertObstacleMaskFromSnapshots(
+        width,
+        height,
+        stairsPosSnap.point,
+        trapsSnap.items,
+        shrinesSnap.items,
+        sanctuariesSnap.items,
+        vaultsSnap.items,
+        altarsSnap.items,
+        eliteTrialsSnap.items,
+        secretRoomsSnap.items,
+      );
+    }
+    return cachedObstacleMask;
+  };
 
   const maxAlertWalk =
     STELE_BRAZIER_ALERT_RADIUS + STELE_BRAZIER_ALERT_WALK_SLACK;
@@ -5579,11 +6514,12 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
         continue;
       }
       if (walkDistMap === null) {
-        walkDistMap = computeObstacleSafeAlertDistances(
+        walkDistMap = computeObstacleSafeAlertDistancesWithMask(
           floor,
           candidatePos,
           maxAlertWalk,
           grid,
+          getObstacleMask(),
         );
       }
       if (walkDistMap.length === 0) {
@@ -5616,12 +6552,18 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     const maxX = minX + room.width - 1;
     const minY = room.y + 0;
     const maxY = minY + room.height - 1;
-    const targetX = isPointInBounds(width, height, room.center)
-      ? room.center.x + 0
-      : minX + Math.floor((maxX - minX) / 2);
-    const targetY = isPointInBounds(width, height, room.center)
-      ? room.center.y + 0
-      : minY + Math.floor((maxY - minY) / 2);
+    const validCenter =
+      room.center !== null && isPointInBounds(width, height, room.center)
+        ? room.center
+        : null;
+    const targetX =
+      validCenter !== null
+        ? validCenter.x + 0
+        : minX + Math.floor((maxX - minX) / 2);
+    const targetY =
+      validCenter !== null
+        ? validCenter.y + 0
+        : minY + Math.floor((maxY - minY) / 2);
 
     let roomHasNearbyAlertable = false;
     for (let e = 0; e < alertableEncounterPositions.length; e++) {
@@ -5799,7 +6741,8 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     seenRoomIds.add(room.id);
     usedTileIndices.add(bestTileIdx);
 
-    const roomContainsPoint = (pt: Point | undefined): boolean =>
+    const roomContainsPoint = (pt: Point | null | undefined): boolean =>
+      pt !== null &&
       pt !== undefined &&
       isPointInBounds(width, height, pt) &&
       pt.x >= minX &&
@@ -5807,26 +6750,14 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       pt.y >= minY &&
       pt.y <= maxY;
 
-    const hasSanctuary =
-      Array.isArray(floor.sanctuaries) &&
-      floor.sanctuaries.some(
-        (s) => isNonArrayObject(s) && roomContainsPoint(s.pos),
-      );
-    const hasVault =
-      Array.isArray(floor.vaults) &&
-      floor.vaults.some(
-        (v) => isNonArrayObject(v) && roomContainsPoint(v.pos),
-      );
-    const hasAltar =
-      Array.isArray(floor.altars) &&
-      floor.altars.some(
-        (a) => isNonArrayObject(a) && roomContainsPoint(a.pos),
-      );
-    const hasEliteTrial =
-      Array.isArray(floor.eliteTrials) &&
-      floor.eliteTrials.some(
-        (t) => isNonArrayObject(t) && roomContainsPoint(t.pos),
-      );
+    const hasSanctuary = sanctuariesSnap.items.some((s) =>
+      roomContainsPoint(s.pos),
+    );
+    const hasVault = vaultsSnap.items.some((v) => roomContainsPoint(v.pos));
+    const hasAltar = altarsSnap.items.some((a) => roomContainsPoint(a.pos));
+    const hasEliteTrial = eliteTrialsSnap.items.some((t) =>
+      roomContainsPoint(t.pos),
+    );
 
     const isSpecialRoom =
       room.kind === 'vault' ||
@@ -5943,57 +6874,70 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
  * Returns `floor` unchanged (by reference) when `visible` and `explored`
  * already match the recomputed masks element-by-element.
  */
-export function applySteleBrazierVisibility(
-  floor: DungeonFloor,
-  braziers: readonly SteleBrazierNode[],
-): DungeonFloor {
-  const grid = snapshotValidGrid(floor);
-  if (grid === null) {
-    return floor;
-  }
-  return applySteleBrazierVisibilityWithGrid(floor, braziers, grid);
+interface ComputedVisibilityDiff {
+  readonly changed: boolean;
+  readonly nextVisible: readonly boolean[];
+  readonly nextExplored: readonly boolean[];
 }
 
-function applySteleBrazierVisibilityWithGrid(
+function computeSteleBrazierVisibilityFromSnapshots(
   floor: DungeonFloor,
-  braziers: readonly SteleBrazierNode[],
   grid: ValidGridSnapshot,
-): DungeonFloor {
+  unrevealedSecretMask: Uint8Array | null,
+  playerPos: Point | null,
+  visionRadius: number,
+  braziers: readonly unknown[] | null,
+  prevVisMask: SafeVisibilityMaskSnapshot,
+  prevExpMask: SafeVisibilityMaskSnapshot,
+): ComputedVisibilityDiff {
   const { width, height, tiles } = grid;
   const total = width * height;
-  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor, grid);
 
-  const playerVisible = isPointInBounds(width, height, floor.playerPos)
-    ? computeVisible(
-        width,
-        height,
-        tiles,
-        floor.playerPos,
-        floor.visionRadius,
-      )
-    : null;
+  const playerVisible =
+    playerPos !== null
+      ? computeVisible(width, height, tiles, playerPos, visionRadius)
+      : null;
 
   let mergedBrazierLit: Uint8Array | null = null;
-
-  if (Array.isArray(braziers)) {
-    for (const brazier of braziers) {
+  if (braziers !== null) {
+    for (let bi = 0; bi < braziers.length; bi++) {
+      const brazier = braziers[bi];
+      if (!isNonArrayObject(brazier)) {
+        continue;
+      }
+      const stateRead = tryReadProp(brazier, 'state');
+      if (!stateRead.ok || stateRead.value !== 'lit') {
+        continue;
+      }
+      const turnsRead = tryReadProp(brazier, 'turnsRemaining');
       if (
-        !isNonArrayObject(brazier) ||
-        brazier.state !== 'lit' ||
-        typeof brazier.turnsRemaining !== 'number' ||
-        !Number.isFinite(brazier.turnsRemaining) ||
-        Math.floor(brazier.turnsRemaining) <= 0 ||
-        typeof brazier.lightRadius !== 'number' ||
-        !Number.isFinite(brazier.lightRadius) ||
-        Math.floor(brazier.lightRadius) <= 0 ||
-        !isPointInBounds(width, height, brazier.pos) ||
-        !isWalkableAt(floor, brazier.pos.x, brazier.pos.y, grid)
+        !turnsRead.ok ||
+        typeof turnsRead.value !== 'number' ||
+        !Number.isFinite(turnsRead.value) ||
+        Math.floor(turnsRead.value) <= 0
+      ) {
+        continue;
+      }
+      const lightRead = tryReadProp(brazier, 'lightRadius');
+      if (
+        !lightRead.ok ||
+        typeof lightRead.value !== 'number' ||
+        !Number.isFinite(lightRead.value) ||
+        Math.floor(lightRead.value) <= 0
+      ) {
+        continue;
+      }
+      const posSnap = snapshotOptionalPointProp(brazier, 'pos', width, height);
+      if (
+        !posSnap.ok ||
+        posSnap.point === null ||
+        !isWalkableAt(floor, posSnap.point.x, posSnap.point.y, grid)
       ) {
         continue;
       }
 
-      const bx = brazier.pos.x + 0;
-      const by = brazier.pos.y + 0;
+      const bx = posSnap.point.x;
+      const by = posSnap.point.y;
       const bIdx = by * width + bx;
       if (unrevealedSecretMask !== null && unrevealedSecretMask[bIdx] === 1) {
         continue;
@@ -6004,7 +6948,7 @@ function applySteleBrazierVisibilityWithGrid(
         height,
         tiles,
         { x: bx, y: by },
-        brazier.lightRadius,
+        lightRead.value,
       );
       if (mergedBrazierLit === null) {
         mergedBrazierLit = new Uint8Array(total);
@@ -6020,29 +6964,24 @@ function applySteleBrazierVisibilityWithGrid(
     }
   }
 
-  const prevVisible = Array.isArray(floor.visible) ? floor.visible : null;
-  const prevExplored = Array.isArray(floor.explored) ? floor.explored : null;
-  const prevVisibleLen = prevVisible !== null ? prevVisible.length : 0;
-  const prevExploredLen = prevExplored !== null ? prevExplored.length : 0;
-
-  let changed =
-    prevVisible === null ||
-    prevExplored === null ||
-    prevVisibleLen !== total ||
-    prevExploredLen !== total;
-
-  if (!changed && prevVisible !== null && prevExplored !== null) {
+  const prevVisCodes = prevVisMask.codes;
+  const prevExpCodes = prevExpMask.codes;
+  let changed = !prevVisMask.exactDense || !prevExpMask.exactDense;
+  if (!changed && prevVisCodes !== null && prevExpCodes !== null) {
     for (let i = 0; i < total; i++) {
-      const rawPrevVis = prevVisible[i];
-      const rawPrevExp = prevExplored[i];
       const maskedSecret =
         unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
       const nextVis = maskedSecret
         ? false
         : (playerVisible !== null && playerVisible[i] === true) ||
           (mergedBrazierLit !== null && mergedBrazierLit[i] === 1);
-      const nextExp = rawPrevExp === true || nextVis;
-      if (rawPrevVis !== nextVis || rawPrevExp !== nextExp) {
+      const prevVisCode = prevVisCodes[i] ?? 2;
+      const prevExpCode = prevExpCodes[i] ?? 2;
+      const nextExp = prevExpCode === 1 || nextVis;
+      if (
+        prevVisCode !== (nextVis ? 1 : 0) ||
+        prevExpCode !== (nextExp ? 1 : 0)
+      ) {
         changed = true;
         break;
       }
@@ -6050,7 +6989,7 @@ function applySteleBrazierVisibilityWithGrid(
   }
 
   if (!changed) {
-    return floor;
+    return { changed: false, nextVisible: [], nextExplored: [] };
   }
 
   const nextVisible = new Array<boolean>(total);
@@ -6063,136 +7002,175 @@ function applySteleBrazierVisibilityWithGrid(
       : (playerVisible !== null && playerVisible[i] === true) ||
         (mergedBrazierLit !== null && mergedBrazierLit[i] === 1);
     nextVisible[i] = vis;
-    nextExplored[i] =
-      (prevExplored !== null && i < prevExploredLen && prevExplored[i] === true) ||
-      vis;
+    nextExplored[i] = (prevExpCodes !== null && prevExpCodes[i] === 1) || vis;
   }
 
-  return {
-    ...floor,
-    visible: nextVisible,
-    explored: nextExplored,
-  };
+  return { changed: true, nextVisible, nextExplored };
 }
 
-function buildSteleAlertObstacleMask(
+export function applySteleBrazierVisibility(
   floor: DungeonFloor,
-  skipStartIdx: number,
-  grid: ValidGridSnapshot,
+  braziers: readonly SteleBrazierNode[],
+): DungeonFloor {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
+    return floor;
+  }
+  const { width, height, tiles } = grid;
+  const total = width * height;
+
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return floor;
+  }
+  const playerPosSnap = snapshotOptionalPointProp(
+    floor,
+    'playerPos',
+    width,
+    height,
+  );
+  if (!playerPosSnap.ok) {
+    return floor;
+  }
+  const visionRadiusRead = tryReadProp(floor, 'visionRadius');
+  if (!visionRadiusRead.ok) {
+    return floor;
+  }
+  const prevVisSnap = snapshotVisibilityMaskProp(floor, 'visible', total, false);
+  if (!prevVisSnap.ok) {
+    return floor;
+  }
+  const prevExpSnap = snapshotVisibilityMaskProp(floor, 'explored', total, false);
+  if (!prevExpSnap.ok) {
+    return floor;
+  }
+
+  let braziersList: readonly unknown[] | null = null;
+  const braziersLen = tryReadArrayLength(braziers);
+  if (braziersLen !== null && safeIsArray(braziers)) {
+    const items = new Array<unknown>(braziersLen);
+    for (let i = 0; i < braziersLen; i++) {
+      const elem = tryReadArrayElement(braziers, i);
+      items[i] = elem.ok ? elem.value : undefined;
+    }
+    braziersList = items;
+  }
+
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMaskFromSnapshots(
+    secretRoomsSnap.items,
+    width,
+    height,
+  );
+  const visionRadius =
+    typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
+
+  const diff = computeSteleBrazierVisibilityFromSnapshots(
+    floor,
+    grid,
+    unrevealedSecretMask,
+    playerPosSnap.point,
+    visionRadius,
+    braziersList,
+    prevVisSnap.mask,
+    prevExpSnap.mask,
+  );
+  if (!diff.changed) {
+    return floor;
+  }
+
+  const cloned = cloneFloorSafe(
+    floor,
+    {
+      visible: diff.nextVisible,
+      explored: diff.nextExplored,
+    },
+    {
+      width,
+      height,
+      tiles,
+      secretRooms: secretRoomsSnap.raw,
+      playerPos: playerPosSnap.raw,
+      visionRadius: visionRadiusRead.value,
+    },
+  );
+  return cloned ?? floor;
+}
+
+function buildSteleAlertObstacleMaskFromSnapshots(
+  width: number,
+  height: number,
+  stairsPos: Point | null,
+  traps: readonly SafeTrapSnapshotItem[],
+  shrines: readonly SafePoiSnapshotItem[],
+  sanctuaries: readonly SafePoiSnapshotItem[],
+  vaults: readonly SafePoiSnapshotItem[],
+  altars: readonly SafePoiSnapshotItem[],
+  eliteTrials: readonly SafePoiSnapshotItem[],
+  secretRooms: readonly SafeSecretRoomSnapshot[],
 ): Uint8Array | null {
-  const { width, height } = grid;
   const total = width * height;
   let mask: Uint8Array | null = null;
 
-  const markPoint = (pos: Point | undefined): void => {
-    if (pos === undefined || !isPointInBounds(width, height, pos)) {
-      return;
-    }
-    const idx = (pos.y + 0) * width + (pos.x + 0);
-    if (idx === skipStartIdx) {
+  const markPoint = (pos: Point | null): void => {
+    if (pos === null) {
       return;
     }
     if (mask === null) {
       mask = new Uint8Array(total);
     }
-    mask[idx] = 1;
+    mask[pos.y * width + pos.x] = 1;
   };
 
-  if (Array.isArray(floor.traps)) {
-    for (const trap of floor.traps) {
+  for (let i = 0; i < traps.length; i++) {
+    const trap = traps[i];
+    if (
+      trap !== undefined &&
+      typeof trap.id === 'string' &&
+      trap.triggered === false &&
+      trap.disarmed === false
+    ) {
+      markPoint(trap.pos);
+    }
+  }
+
+  markPoint(stairsPos);
+
+  for (const poiList of [shrines, sanctuaries, vaults, altars, eliteTrials]) {
+    for (let i = 0; i < poiList.length; i++) {
+      const item = poiList[i];
       if (
-        isNonArrayObject(trap) &&
-        typeof trap.id === 'string' &&
-        trap.triggered === false &&
-        trap.disarmed === false
+        item !== undefined &&
+        typeof item.id === 'string' &&
+        item.flag === false
       ) {
-        markPoint(trap.pos);
+        markPoint(item.pos);
       }
     }
   }
 
-  markPoint(floor.stairsPos);
-
-  if (Array.isArray(floor.shrines)) {
-    for (const shrine of floor.shrines) {
-      if (
-        isNonArrayObject(shrine) &&
-        typeof shrine.id === 'string' &&
-        shrine.claimed === false
-      ) {
-        markPoint(shrine.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.sanctuaries)) {
-    for (const sanctuary of floor.sanctuaries) {
-      if (
-        isNonArrayObject(sanctuary) &&
-        typeof sanctuary.id === 'string' &&
-        sanctuary.used === false
-      ) {
-        markPoint(sanctuary.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.vaults)) {
-    for (const vault of floor.vaults) {
-      if (
-        isNonArrayObject(vault) &&
-        typeof vault.id === 'string' &&
-        vault.opened === false
-      ) {
-        markPoint(vault.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.altars)) {
-    for (const altar of floor.altars) {
-      if (
-        isNonArrayObject(altar) &&
-        typeof altar.id === 'string' &&
-        altar.used === false
-      ) {
-        markPoint(altar.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.eliteTrials)) {
-    for (const trial of floor.eliteTrials) {
-      if (
-        isNonArrayObject(trial) &&
-        typeof trial.id === 'string' &&
-        trial.resolved === false
-      ) {
-        markPoint(trial.pos);
-      }
-    }
-  }
-  if (Array.isArray(floor.secretRooms)) {
-    for (const secretRoom of floor.secretRooms) {
-      if (
-        isNonArrayObject(secretRoom) &&
-        typeof secretRoom.id === 'string' &&
-        secretRoom.revealed === true &&
-        secretRoom.claimed === false
-      ) {
-        markPoint(secretRoom.pos);
-      }
+  for (let i = 0; i < secretRooms.length; i++) {
+    const secretRoom = secretRooms[i];
+    if (
+      secretRoom !== undefined &&
+      typeof secretRoom.id === 'string' &&
+      secretRoom.revealed === true &&
+      secretRoom.claimed === false
+    ) {
+      markPoint(secretRoom.pos);
     }
   }
 
   return mask;
 }
 
-function computeObstacleSafeAlertDistances(
+function computeObstacleSafeAlertDistancesWithMask(
   floor: DungeonFloor,
   origin: Point,
   maxDistance: number,
-  gridSnapshot?: ValidGridSnapshot,
+  grid: ValidGridSnapshot,
+  blocked: Uint8Array | null,
 ): Int32Array {
-  const grid = gridSnapshot ?? snapshotValidGrid(floor);
   if (
-    grid === null ||
     !isPointInBounds(grid.width, grid.height, origin) ||
     !isWalkableAt(floor, origin.x, origin.y, grid)
   ) {
@@ -6205,7 +7183,6 @@ function computeObstacleSafeAlertDistances(
   dist.fill(-1);
 
   const startIdx = (origin.y + 0) * width + (origin.x + 0);
-  const blocked = buildSteleAlertObstacleMask(floor, startIdx, grid);
 
   const queue = new Int32Array(total);
   const limit = Math.floor(maxDistance);
@@ -6249,99 +7226,237 @@ function computeObstacleSafeAlertDistances(
   return dist;
 }
 
-function alertEncountersForSteleBrazier(
+type AlertEncountersSnapshotResult =
+  | {
+      readonly ok: true;
+      readonly nextEncounters: readonly EncounterNode[] | null;
+      readonly alertedIds: readonly string[];
+    }
+  | { readonly ok: false };
+
+function alertEncountersForSteleBrazierFromSnapshots(
   floor: DungeonFloor,
+  grid: ValidGridSnapshot,
+  rawEncounterItems: readonly unknown[] | null,
+  playerPos: Point | null,
   origin: Point,
   radius: number,
-  gridSnapshot?: ValidGridSnapshot,
-): { readonly floor: DungeonFloor; readonly alertedIds: readonly string[] } {
-  const grid = gridSnapshot ?? snapshotValidGrid(floor);
+  secretRooms: readonly SafeSecretRoomSnapshot[],
+  presnapshotted: Record<string, unknown>,
+): AlertEncountersSnapshotResult {
   if (
-    grid === null ||
-    !Array.isArray(floor.encounters) ||
+    rawEncounterItems === null ||
     !isPointInBounds(grid.width, grid.height, origin) ||
     typeof radius !== 'number' ||
     !Number.isFinite(radius) ||
     radius < 0
   ) {
-    return { floor, alertedIds: [] };
+    return { ok: true, nextEncounters: null, alertedIds: [] };
   }
 
   const { width, height } = grid;
-  const hasValidPlayerPos = isPointInBounds(
-    width,
-    height,
-    floor.playerPos,
-  );
   const maxWalkDistance = radius + STELE_BRAZIER_ALERT_WALK_SLACK;
   const alertedIds: string[] = [];
   let nextEncounters: EncounterNode[] | null = null;
   let walkDistMap: Int32Array | null = null;
 
-  for (let i = 0; i < floor.encounters.length; i++) {
-    const enc = floor.encounters[i];
+  for (let i = 0; i < rawEncounterItems.length; i++) {
+    const enc = rawEncounterItems[i];
+    if (enc === undefined || enc === null || typeof enc !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(enc);
+    } catch {
+      return { ok: false };
+    }
+    if (isArr) {
+      continue;
+    }
+
+    const idRead = tryReadProp(enc, 'id');
+    const resolvedRead = tryReadProp(enc, 'resolved');
+    const aiStateRead = tryReadProp(enc, 'aiState');
+    const tierRead = tryReadProp(enc, 'tier');
+    const graceRead = tryReadProp(enc, 'disengageGraceSteps');
     if (
-      enc === undefined ||
-      !isNonArrayObject(enc) ||
-      typeof enc.id !== 'string' ||
-      enc.resolved !== false ||
-      enc.aiState !== 'idle' ||
-      enc.tier === 'boss' ||
-      (typeof enc.disengageGraceSteps === 'number' &&
-        Number.isInteger(enc.disengageGraceSteps) &&
-        enc.disengageGraceSteps > 0)
+      !idRead.ok ||
+      !resolvedRead.ok ||
+      !aiStateRead.ok ||
+      !tierRead.ok ||
+      !graceRead.ok
+    ) {
+      return { ok: false };
+    }
+
+    const encId = idRead.value;
+    const encResolved = resolvedRead.value;
+    const encAiState = aiStateRead.value;
+    const encTier = tierRead.value;
+    const encGrace = graceRead.value;
+
+    if (
+      typeof encId !== 'string' ||
+      encResolved !== false ||
+      encAiState !== 'idle' ||
+      encTier === 'boss' ||
+      (typeof encGrace === 'number' &&
+        Number.isInteger(encGrace) &&
+        encGrace > 0)
     ) {
       continue;
     }
-    if (
-      !isPointInBounds(width, height, enc.pos) ||
-      !(manhattanPoints(enc.pos, origin) <= radius)
-    ) {
+
+    // Snapshot enc.pos strictly ONCE into plain coordinates before range,
+    // blind-corner telegraph, walk-distance, and encounter cloning.
+    const posSnap = snapshotOptionalPointProp(enc, 'pos', width, height);
+    if (!posSnap.ok) {
+      return { ok: false };
+    }
+    const encPos = posSnap.point;
+    if (encPos === null || !(manhattanPoints(encPos, origin) <= radius)) {
       continue;
     }
+
     // Preserve 1-turn blind-corner telegraph: never flip an idle encounter at
     // manhattan <= 1 from playerPos straight to 'chasing', which would cause
     // advanceEncounters Pass 1 to trigger a zero-telegraph same-turn ambush.
-    if (
-      hasValidPlayerPos &&
-      manhattanPoints(enc.pos, floor.playerPos) <= 1
-    ) {
+    if (playerPos !== null && manhattanPoints(encPos, playerPos) <= 1) {
       continue;
     }
+
     if (walkDistMap === null) {
-      walkDistMap = computeObstacleSafeAlertDistances(
+      const stairsPosSnap = snapshotOptionalPointProp(
+        floor,
+        'stairsPos',
+        width,
+        height,
+      );
+      if (!stairsPosSnap.ok) {
+        return { ok: false };
+      }
+      presnapshotted['stairsPos'] = stairsPosSnap.raw;
+
+      const trapsSnap = snapshotSafeTrapsProp(floor, width, height, true);
+      if (!trapsSnap.ok) {
+        return { ok: false };
+      }
+      presnapshotted['traps'] = trapsSnap.raw;
+
+      const shrinesSnap = snapshotSafePoiProp(
+        floor,
+        'shrines',
+        width,
+        height,
+        'claimed',
+      );
+      if (!shrinesSnap.ok) {
+        return { ok: false };
+      }
+      presnapshotted['shrines'] = shrinesSnap.raw;
+
+      const sanctuariesSnap = snapshotSafePoiProp(
+        floor,
+        'sanctuaries',
+        width,
+        height,
+        'used',
+      );
+      if (!sanctuariesSnap.ok) {
+        return { ok: false };
+      }
+      presnapshotted['sanctuaries'] = sanctuariesSnap.raw;
+
+      const vaultsSnap = snapshotSafePoiProp(
+        floor,
+        'vaults',
+        width,
+        height,
+        'opened',
+      );
+      if (!vaultsSnap.ok) {
+        return { ok: false };
+      }
+      presnapshotted['vaults'] = vaultsSnap.raw;
+
+      const altarsSnap = snapshotSafePoiProp(
+        floor,
+        'altars',
+        width,
+        height,
+        'used',
+      );
+      if (!altarsSnap.ok) {
+        return { ok: false };
+      }
+      presnapshotted['altars'] = altarsSnap.raw;
+
+      const eliteTrialsSnap = snapshotSafePoiProp(
+        floor,
+        'eliteTrials',
+        width,
+        height,
+        'resolved',
+      );
+      if (!eliteTrialsSnap.ok) {
+        return { ok: false };
+      }
+      presnapshotted['eliteTrials'] = eliteTrialsSnap.raw;
+
+      const obstacleMask = buildSteleAlertObstacleMaskFromSnapshots(
+        width,
+        height,
+        stairsPosSnap.point,
+        trapsSnap.items,
+        shrinesSnap.items,
+        sanctuariesSnap.items,
+        vaultsSnap.items,
+        altarsSnap.items,
+        eliteTrialsSnap.items,
+        secretRooms,
+      );
+      walkDistMap = computeObstacleSafeAlertDistancesWithMask(
         floor,
         origin,
         maxWalkDistance,
         grid,
+        obstacleMask,
       );
     }
+
     if (walkDistMap.length === 0) {
       break;
     }
-    const walkDist =
-      walkDistMap[(enc.pos.y + 0) * width + (enc.pos.x + 0)] ?? -1;
+    const walkDist = walkDistMap[encPos.y * width + encPos.x] ?? -1;
     if (walkDist < 0 || walkDist > maxWalkDistance) {
       continue;
     }
-    if (nextEncounters === null) {
-      nextEncounters = floor.encounters.slice();
+
+    const clonedEnc = cloneObjectSafe<EncounterNode>(
+      enc,
+      {
+        id: encId,
+        resolved: encResolved,
+        aiState: 'chasing',
+        tier: encTier,
+        pos: { x: encPos.x, y: encPos.y },
+      },
+      {
+        disengageGraceSteps: encGrace,
+      },
+    );
+    if (clonedEnc === null) {
+      return { ok: false };
     }
-    nextEncounters[i] = { ...enc, aiState: 'chasing' };
-    alertedIds.push(enc.id);
+    if (nextEncounters === null) {
+      nextEncounters = rawEncounterItems.slice() as unknown as EncounterNode[];
+    }
+    nextEncounters[i] = clonedEnc;
+    alertedIds.push(encId);
   }
 
-  if (nextEncounters === null) {
-    return { floor, alertedIds };
-  }
-
-  return {
-    floor: {
-      ...floor,
-      encounters: nextEncounters,
-    },
-    alertedIds,
-  };
+  return { ok: true, nextEncounters, alertedIds };
 }
 
 /**
@@ -6361,86 +7476,213 @@ export function igniteSteleBrazier(
   braziers: readonly SteleBrazierNode[],
   targetPos: Point,
 ): IgniteSteleBrazierResult {
-  const safeBraziers = Array.isArray(braziers) ? braziers : [];
-  const grid = snapshotValidGrid(floor);
-  if (
-    grid === null ||
-    !Array.isArray(braziers) ||
-    !isPointInBounds(grid.width, grid.height, targetPos)
-  ) {
-    return {
-      floor,
-      braziers: safeBraziers,
-      alertedIds: [],
-    };
-  }
-
-  const { width, height } = grid;
-  const tx = targetPos.x + 0;
-  const ty = targetPos.y + 0;
-  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor, grid);
-  const idx = braziers.findIndex((b) => {
-    if (
-      !isNonArrayObject(b) ||
-      typeof b.id !== 'string' ||
-      b.state !== 'unlit' ||
-      typeof b.lightRadius !== 'number' ||
-      !Number.isFinite(b.lightRadius) ||
-      Math.floor(b.lightRadius) <= 0 ||
-      typeof b.alertRadius !== 'number' ||
-      !Number.isFinite(b.alertRadius) ||
-      b.alertRadius < 0 ||
-      !isPointInBounds(width, height, b.pos) ||
-      b.pos.x !== tx ||
-      b.pos.y !== ty ||
-      !isWalkableAt(floor, b.pos.x, b.pos.y, grid)
-    ) {
-      return false;
-    }
-    const bIdx = (b.pos.y + 0) * width + (b.pos.x + 0);
-    return unrevealedSecretMask === null || unrevealedSecretMask[bIdx] !== 1;
+  const safeBraziers = safeIsArray(braziers) ? braziers : [];
+  const failClosed = (): IgniteSteleBrazierResult => ({
+    floor,
+    braziers: safeBraziers,
+    alertedIds: [],
   });
 
-  if (idx === -1) {
-    return {
-      floor,
-      braziers,
-      alertedIds: [],
-    };
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
+    return failClosed();
+  }
+  const braziersArrSnap = snapshotOptionalArrayValue(braziers);
+  if (!braziersArrSnap.ok || braziersArrSnap.items === null) {
+    return failClosed();
   }
 
-  const target = braziers[idx];
-  if (target === undefined) {
-    return {
-      floor,
-      braziers,
-      alertedIds: [],
-    };
+  const { width, height, tiles } = grid;
+  const total = width * height;
+  const targetPosSnap = snapshotOptionalPoint(width, height, targetPos);
+  if (!targetPosSnap.ok || targetPosSnap.point === null) {
+    return failClosed();
   }
+  const tx = targetPosSnap.point.x;
+  const ty = targetPosSnap.point.y;
 
-  const ignitedBrazier: SteleBrazierNode = {
-    ...target,
-    state: 'lit',
-    turnsRemaining: STELE_BRAZIER_DURATION_TURNS,
-  };
-  const nextBraziers = braziers.map((b, i) =>
-    i === idx ? ignitedBrazier : b,
+  const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
+  if (!secretRoomsSnap.ok) {
+    return failClosed();
+  }
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMaskFromSnapshots(
+    secretRoomsSnap.items,
+    width,
+    height,
   );
 
-  const alerted = alertEncountersForSteleBrazier(
+  let matchedIdx = -1;
+  let ignitedBrazier: SteleBrazierNode | null = null;
+
+  for (let i = 0; i < braziersArrSnap.items.length; i++) {
+    const b = braziersArrSnap.items[i];
+    if (!isNonArrayObject(b)) {
+      continue;
+    }
+    const idRead = tryReadProp(b, 'id');
+    if (!idRead.ok || typeof idRead.value !== 'string') {
+      continue;
+    }
+    const stateRead = tryReadProp(b, 'state');
+    if (!stateRead.ok || stateRead.value !== 'unlit') {
+      continue;
+    }
+    const lightRead = tryReadProp(b, 'lightRadius');
+    if (
+      !lightRead.ok ||
+      typeof lightRead.value !== 'number' ||
+      !Number.isFinite(lightRead.value) ||
+      Math.floor(lightRead.value) <= 0
+    ) {
+      continue;
+    }
+    const alertRead = tryReadProp(b, 'alertRadius');
+    if (
+      !alertRead.ok ||
+      typeof alertRead.value !== 'number' ||
+      !Number.isFinite(alertRead.value) ||
+      alertRead.value < 0
+    ) {
+      continue;
+    }
+    // Snapshot b.pos strictly ONCE into plain coordinates before matching,
+    // cloning, alerting, and visibility application.
+    const posSnap = snapshotOptionalPointProp(b, 'pos', width, height);
+    if (!posSnap.ok || posSnap.point === null) {
+      continue;
+    }
+    const bPos = posSnap.point;
+    if (
+      bPos.x !== tx ||
+      bPos.y !== ty ||
+      !isWalkableAt(floor, bPos.x, bPos.y, grid)
+    ) {
+      continue;
+    }
+    const bIdx = bPos.y * width + bPos.x;
+    if (unrevealedSecretMask !== null && unrevealedSecretMask[bIdx] === 1) {
+      continue;
+    }
+
+    const roomIdRead = tryReadProp(b, 'roomId');
+    const turnsRead = tryReadProp(b, 'turnsRemaining');
+    if (!roomIdRead.ok || !turnsRead.ok) {
+      return failClosed();
+    }
+
+    const clonedBrazier = cloneObjectSafe<SteleBrazierNode>(b, {
+      id: idRead.value,
+      pos: { x: bPos.x, y: bPos.y },
+      roomId: roomIdRead.value,
+      state: 'lit',
+      turnsRemaining: STELE_BRAZIER_DURATION_TURNS,
+      lightRadius: lightRead.value,
+      alertRadius: alertRead.value,
+    });
+    if (clonedBrazier === null) {
+      return failClosed();
+    }
+
+    matchedIdx = i;
+    ignitedBrazier = clonedBrazier;
+    break;
+  }
+
+  if (matchedIdx === -1 || ignitedBrazier === null) {
+    return failClosed();
+  }
+
+  const playerPosSnap = snapshotOptionalPointProp(
     floor,
+    'playerPos',
+    width,
+    height,
+  );
+  if (!playerPosSnap.ok) {
+    return failClosed();
+  }
+  const visionRadiusRead = tryReadProp(floor, 'visionRadius');
+  if (!visionRadiusRead.ok) {
+    return failClosed();
+  }
+  const encountersSnap = snapshotOptionalArrayProp(floor, 'encounters');
+  if (!encountersSnap.ok) {
+    return failClosed();
+  }
+  const prevVisSnap = snapshotVisibilityMaskProp(floor, 'visible', total, false);
+  if (!prevVisSnap.ok) {
+    return failClosed();
+  }
+  const prevExpSnap = snapshotVisibilityMaskProp(floor, 'explored', total, false);
+  if (!prevExpSnap.ok) {
+    return failClosed();
+  }
+
+  const presnapshotted: Record<string, unknown> = {
+    width,
+    height,
+    tiles,
+    secretRooms: secretRoomsSnap.raw,
+    playerPos: playerPosSnap.raw,
+    visionRadius: visionRadiusRead.value,
+    encounters: encountersSnap.raw,
+    visible: prevVisSnap.raw,
+    explored: prevExpSnap.raw,
+  };
+
+  const nextBraziers = braziersArrSnap.items.slice() as unknown as SteleBrazierNode[];
+  nextBraziers[matchedIdx] = ignitedBrazier;
+
+  const alerted = alertEncountersForSteleBrazierFromSnapshots(
+    floor,
+    grid,
+    encountersSnap.items,
+    playerPosSnap.point,
     ignitedBrazier.pos,
     ignitedBrazier.alertRadius,
-    grid,
+    secretRoomsSnap.items,
+    presnapshotted,
   );
-  const litFloor = applySteleBrazierVisibilityWithGrid(
-    alerted.floor,
-    nextBraziers,
+  if (!alerted.ok) {
+    return failClosed();
+  }
+
+  const visionRadius =
+    typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
+  const visDiff = computeSteleBrazierVisibilityFromSnapshots(
+    floor,
     grid,
+    unrevealedSecretMask,
+    playerPosSnap.point,
+    visionRadius,
+    nextBraziers,
+    prevVisSnap.mask,
+    prevExpSnap.mask,
   );
 
+  const overrides: Record<string, unknown> = {};
+  let hasOverrides = false;
+  if (alerted.nextEncounters !== null) {
+    overrides['encounters'] = alerted.nextEncounters;
+    hasOverrides = true;
+  }
+  if (visDiff.changed) {
+    overrides['visible'] = visDiff.nextVisible;
+    overrides['explored'] = visDiff.nextExplored;
+    hasOverrides = true;
+  }
+
+  let nextFloor = floor;
+  if (hasOverrides) {
+    const clonedFloor = cloneFloorSafe(floor, overrides, presnapshotted);
+    if (clonedFloor === null) {
+      return failClosed();
+    }
+    nextFloor = clonedFloor;
+  }
+
   return {
-    floor: litFloor,
+    floor: nextFloor,
     braziers: nextBraziers,
     ignitedId: ignitedBrazier.id,
     alertedIds: alerted.alertedIds,
@@ -6457,42 +7699,66 @@ export function igniteSteleBrazier(
 export function advanceSteleBraziers(
   braziers: readonly SteleBrazierNode[],
 ): readonly SteleBrazierNode[] {
-  if (!Array.isArray(braziers)) {
+  if (!safeIsArray(braziers)) {
+    return [];
+  }
+  const arrSnap = snapshotOptionalArrayValue(braziers);
+  if (!arrSnap.ok || arrSnap.items === null) {
     return [];
   }
 
-  let hasLit = false;
-  for (let i = 0; i < braziers.length; i++) {
-    const b = braziers[i];
-    if (isNonArrayObject(b) && b.state === 'lit') {
-      hasLit = true;
-      break;
-    }
-  }
-  if (!hasLit) {
-    return braziers;
-  }
+  const items = arrSnap.items;
+  let next: SteleBrazierNode[] | null = null;
 
-  return braziers.map((b) => {
-    if (!isNonArrayObject(b) || b.state !== 'lit') {
-      return b;
+  for (let i = 0; i < items.length; i++) {
+    const b = items[i];
+    if (b === undefined || b === null || typeof b !== 'object') {
+      continue;
     }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(b);
+    } catch {
+      return braziers;
+    }
+    if (isArr) {
+      continue;
+    }
+
+    const stateRead = tryReadProp(b, 'state');
+    if (!stateRead.ok) {
+      return braziers;
+    }
+    if (stateRead.value !== 'lit') {
+      continue;
+    }
+
+    const turnsRead = tryReadProp(b, 'turnsRemaining');
+    if (!turnsRead.ok) {
+      return braziers;
+    }
+    const rawTurns = turnsRead.value;
     const floored =
-      typeof b.turnsRemaining === 'number' && Number.isFinite(b.turnsRemaining)
-        ? Math.floor(b.turnsRemaining)
+      typeof rawTurns === 'number' && Number.isFinite(rawTurns)
+        ? Math.floor(rawTurns)
         : 0;
     const current = Number.isSafeInteger(floored) ? floored : 0;
     const nextRemaining = current - 1;
-    if (nextRemaining <= 0) {
-      return {
-        ...b,
-        state: 'spent',
-        turnsRemaining: 0,
-      };
+
+    const cloned = cloneObjectSafe<SteleBrazierNode>(
+      b,
+      nextRemaining <= 0
+        ? { state: 'spent', turnsRemaining: 0 }
+        : { state: 'lit', turnsRemaining: nextRemaining },
+    );
+    if (cloned === null) {
+      return braziers;
     }
-    return {
-      ...b,
-      turnsRemaining: nextRemaining,
-    };
-  });
+    if (next === null) {
+      next = items.slice() as unknown as SteleBrazierNode[];
+    }
+    next[i] = cloned;
+  }
+
+  return next ?? braziers;
 }
