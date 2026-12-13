@@ -608,15 +608,28 @@ function drawPill(
   bg: string, border: string | null, text: string, fg: string, font: string, halo: boolean, dashed = false,
 ): void {
   traceChamfer(ctx, x, y, w, h, 2);
-  if (dashed && border !== null) {
-    setDash(ctx, DASH_SUMMON);
-    try {
-      paint(ctx, bg, border, 1);
-    } finally {
-      setDash(ctx, DASH_EMPTY);
+  paint(ctx, bg, null);
+  if (border !== null) {
+    // Pixel-align 1px chamfer border (+0.5px inset) so Canvas2D does not 50%-smear
+    // borderStrong (#657BA8, 3.81:1 on #182036) into #3E4D6F (1.92:1).
+    const finiteBox = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(w) && Number.isFinite(h);
+    const rx0 = finiteBox ? Math.round(x) : x;
+    const ry0 = finiteBox ? Math.round(y) : y;
+    const rw = finiteBox ? Math.max(0, Math.round(x + w) - rx0 - 1) : w;
+    const rh = finiteBox ? Math.max(0, Math.round(y + h) - ry0 - 1) : h;
+    if (!finiteBox || (rw > 0 && rh > 0)) {
+      traceChamfer(ctx, finiteBox ? rx0 + 0.5 : x, finiteBox ? ry0 + 0.5 : y, rw, rh, 2);
+      if (dashed) {
+        setDash(ctx, DASH_SUMMON);
+        try {
+          paint(ctx, null, border, 1);
+        } finally {
+          setDash(ctx, DASH_EMPTY);
+        }
+      } else {
+        paint(ctx, null, border, 1);
+      }
     }
-  } else {
-    paint(ctx, bg, border, 1);
   }
   drawText(ctx, font, text, x + w * 0.5, y + h * 0.5 + 0.5, fg, 'center', halo ? 1.8 : 0, Math.max(8, w - 6));
 }
