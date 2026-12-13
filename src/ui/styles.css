@@ -2270,11 +2270,53 @@
   border-bottom: 1px solid var(--nc-border-strong);
 }
 
+.nc-pact-pop-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
 .nc-pact-pop-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--nc-font-serif);
   font-size: var(--nc-fs-base);
   font-weight: 700;
   color: var(--nc-amber-bright);
+}
+
+.nc-pact-pop-scroll-cue {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.14);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.nc-pact-pop-scroll-cue .nc-scroll-cue-prefix {
+  white-space: pre;
+}
+
+.nc-pact-pop-scroll-cue[hidden] {
+  display: none;
+}
+
+.nc-pact-pop-scroll-cue--reached {
+  visibility: hidden;
+  opacity: 0;
 }
 
 .nc-pact-pop-meta {
@@ -10455,10 +10497,34 @@
     gap: 4px;
   }
 
+  /* R69-B8O (@mon-core [R135-Play-1][P2]): Tighten 720p internal cadence inside locked 132px cap so standard full-party [B] pact popover fits without clipping ◇ [Shift+P], paired with ↓ 下滑更多 cue + keyboard scroll */
   .nc-pact-popover {
     max-height: 132px;
-    padding: 6px 9px;
+    padding: 4px 8px;
+    gap: 3px;
+    line-height: 1.25;
+  }
+
+  .nc-pact-pop-head {
+    padding-bottom: 2px;
     gap: 4px;
+  }
+
+  .nc-pact-pop-scroll-cue {
+    padding: 0 5px;
+    line-height: 1.15;
+  }
+
+  .nc-pact-pop-body {
+    gap: 2px;
+  }
+
+  .nc-pact-pop-status {
+    padding: 2px 6px;
+  }
+
+  .nc-pact-pop-chip {
+    padding: 0 5px;
   }
 
   .nc-skill-popover--has-impact .nc-skill-pop-head {
@@ -15548,7 +15614,8 @@
 
 /* R69-B8J ([R129-2][P1]): Keep target popover title row strictly single-line at 1024x640 (300px) & 1200x720 (354px) even with 5 Boss badges by collapsing '下滑' to sr-only (↓ 更多) and tightening head/badge spacing */
 @media screen and (max-width: 1220px), screen and (max-height: 680px) {
-  .nc-target-pop-scroll-cue .nc-scroll-cue-ext {
+  .nc-target-pop-scroll-cue .nc-scroll-cue-ext,
+  .nc-pact-pop-scroll-cue .nc-scroll-cue-ext {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -15560,17 +15627,24 @@
     border: 0;
   }
 
-  .nc-target-pop-title-group {
+  .nc-target-pop-title-group,
+  .nc-pact-pop-title-group {
     gap: 2px;
   }
 
-  .nc-target-pop-scroll-cue {
+  .nc-target-pop-scroll-cue,
+  .nc-pact-pop-scroll-cue {
     padding: 0 3px;
     letter-spacing: -0.03em;
   }
 
-  .nc-target-pop-head {
+  .nc-target-pop-head,
+  .nc-pact-pop-head {
     gap: 2px;
+  }
+
+  .nc-pact-pop-meta {
+    gap: 4px;
   }
 
   .nc-target-pop-badges {
@@ -15582,7 +15656,8 @@
     letter-spacing: -0.04em;
   }
 
-  .nc-target-pop-title {
+  .nc-target-pop-title,
+  .nc-pact-pop-title {
     font-size: 12px;
     letter-spacing: -0.02em;
   }
