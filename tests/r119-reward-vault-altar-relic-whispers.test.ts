@@ -35,6 +35,14 @@ function countCloseParens(text: string): number {
   return (text.match(/）/g) ?? []).length;
 }
 
+function countOpenQuotes(text: string): number {
+  return (text.match(/「/g) ?? []).length;
+}
+
+function countCloseQuotes(text: string): number {
+  return (text.match(/」/g) ?? []).length;
+}
+
 function assertNumericRelicCue(
   line: string,
   upsideSummary: string,
@@ -746,5 +754,461 @@ describe('[R119-Play-3][P2] altar_resolved condenses charge_and_relic whisper fr
     );
     expect(redosVm.latestEventLine).toContain('▼');
     expect(redosVm.latestEventLine).toContain('5%');
+  });
+});
+
+// =============================================================================
+// 4. [R119-RedTeam-R1] Pixel-Width Bound (<= 554px), Sanitization & Extreme-Tick Zero-Ellipsis
+// =============================================================================
+
+describe('[R119-RedTeam-R1] Hardening: vault_resolved <= 554px width bound, bracket/name sanitization, and extreme-tick zero-ellipsis', () => {
+  it('[P1] enforces <= 554px (5540 tenths) on relic_serrated_pike & all 120 relics across extreme ticks, hostility, and alert counts', () => {
+    const base = createExploreBase(16780);
+    const adjBoss = makeAdjacentEncounter('enc_adj_boss', 'boss', 5, 4);
+    const pike = CONTENT_PACK.relics.find((r) => r.id === 'relic_serrated_pike');
+    expect(pike).toBeDefined();
+
+    // Concrete P1 repros: relic_serrated_pike at (tick=1000, hd=8, al=2) and (tick=120, hd=8, al=10)
+    const reproCases: ReadonlyArray<{
+      readonly label: string;
+      readonly tick: number;
+      readonly hd: number;
+      readonly al: number;
+    }> = [
+      { label: 'pike tick=1000 hd=8 al=2', tick: 1000, hd: 8, al: 2 },
+      { label: 'pike tick=120 hd=8 al=10', tick: 120, hd: 8, al: 10 },
+      { label: 'pike tick=999999 hd=8 al=2', tick: 999999, hd: 8, al: 2 },
+    ];
+    for (const rc of reproCases) {
+      const alertIds = Array.from({ length: rc.al }, (_, idx) =>
+        idx === 0 ? 'enc_adj_boss' : `enc_far_${idx}`,
+      );
+      const vm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: rc.tick,
+          dungeon: { ...base.dungeon, encounters: [adjBoss] },
+          lastEvents: [
+            {
+              type: 'vault_resolved',
+              vaultId: 'v_p1_repro',
+              choice: 'plunder',
+              relicId: pike!.id,
+              hostilityDelta: rc.hd,
+              alertedEncounterIds: alertIds,
+            },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      const line = vm.latestEventLine ?? '';
+      assertCleanCopy(line, rc.label);
+      expect(line, rc.label).toContain(`敌意+${rc.hd}`);
+      expect(line, rc.label).not.toMatch(BARE_PLUS_HOSTILITY_RE);
+      expect(line.length, `${rc.label}: "${line}"`).toBeLessThanOrEqual(56);
+      expect(estimateMono12WidthPx(line), `${rc.label}: "${line}"`).toBeLessThanOrEqual(554);
+      assertNumericRelicCue(line, pike!.upsideSummary, pike!.downsideSummary, rc.label);
+    }
+
+    // Full 120-relic extreme matrix: ticks [0, 15, 120, 1000, 999999] x hd [8, 20, 9999] x al [0, 1, 2, 10]
+    for (const tick of [0, 15, 120, 1000, 999999] as const) {
+      for (const hd of [8, 20, 9999] as const) {
+        for (const al of [0, 1, 2, 10] as const) {
+          const alertIds = Array.from({ length: al }, (_, idx) =>
+            idx === 0 ? 'enc_adj_boss' : `enc_far_${idx}`,
+          );
+          for (const relic of CONTENT_PACK.relics) {
+            const vm = projectRunStateToViewModel(
+              {
+                ...base,
+                tick,
+                dungeon: { ...base.dungeon, encounters: [adjBoss] },
+                lastEvents: [
+                  {
+                    type: 'vault_resolved',
+                    vaultId: 'v_p1_sweep',
+                    choice: 'plunder',
+                    relicId: relic.id,
+                    hostilityDelta: hd,
+                    alertedEncounterIds: alertIds,
+                  },
+                ],
+              },
+              { content: CONTENT_PACK },
+            );
+            const line = vm.latestEventLine ?? '';
+            const label = `vault adj ${relic.id} tick=${tick} hd=${hd} al=${al}`;
+            expect(line.length, `${label}: "${line}"`).toBeLessThanOrEqual(56);
+            expect(estimateMono12WidthPx(line), `${label}: "${line}"`).toBeLessThanOrEqual(554);
+            expect(line, label).toContain(`敌意+${hd}`);
+            expect(line, label).not.toMatch(BARE_PLUS_HOSTILITY_RE);
+            expect(countOpenParens(line), label).toBe(countCloseParens(line));
+            expect(countOpenQuotes(line), label).toBe(countCloseQuotes(line));
+            if (hd <= 20) {
+              assertNumericRelicCue(line, relic.upsideSummary, relic.downsideSummary, label);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('[P2-1] bounds/sanitizes unknown relicId, rejects blank relicDef.name, strips stray brackets in cues, and prevents spaced-fallback overflow', () => {
+    const base = createExploreBase(16780);
+    const longUnknownId = 'unknown_extremely_long_vault_relic_id_999999';
+
+    // 1. Long unknown relicId stays strictly within <= 42 (battle_reward) and <= 58 (altar)
+    const brLongVm = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 120,
+        lastEvents: [
+          {
+            type: 'battle_reward_claimed',
+            encounterId: 'enc_long_unk',
+            source: 'boss',
+            relicId: longUnknownId,
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanCopy(brLongVm.latestEventLine, 'battle_reward long unknown relicId');
+    expect(brLongVm.latestEventLine!.length, `"${brLongVm.latestEventLine}"`).toBeLessThanOrEqual(
+      42,
+    );
+    expect(brLongVm.latestEventLine).not.toContain('unknown_extremely_long');
+    expect(countOpenQuotes(brLongVm.latestEventLine!)).toBe(
+      countCloseQuotes(brLongVm.latestEventLine!),
+    );
+
+    const altarLongVm = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 124,
+        lastEvents: [
+          {
+            type: 'altar_resolved',
+            altarId: 'altar_long_unk',
+            kind: 'charge_pact',
+            choice: 'offer',
+            hpSacrificed: 34,
+            effect: 'charge_and_relic',
+            relicId: longUnknownId,
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanCopy(altarLongVm.latestEventLine, 'altar long unknown relicId');
+    expect(
+      altarLongVm.latestEventLine!.length,
+      `"${altarLongVm.latestEventLine}"`,
+    ).toBeLessThanOrEqual(58);
+    expect(altarLongVm.latestEventLine).not.toContain('unknown_extremely_long');
+    expect(countOpenQuotes(altarLongVm.latestEventLine!)).toBe(
+      countCloseQuotes(altarLongVm.latestEventLine!),
+    );
+
+    // 2. Malformed bracket/paren unknown relicIds never leave unbalanced 「」/（） or leak __proto__
+    const hostileIds = ['「abc', '（abc', '」)(', '「__proto__」'] as const;
+    for (const badId of hostileIds) {
+      const brVm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 15,
+          lastEvents: [
+            { type: 'battle_reward_claimed', encounterId: 'e_b', source: 'elite', relicId: badId },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      const vpVm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 15,
+          lastEvents: [
+            {
+              type: 'vault_resolved',
+              vaultId: 'v_b',
+              choice: 'plunder',
+              relicId: badId,
+              hostilityDelta: 8,
+              alertedEncounterIds: [],
+            },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      const vsVm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 15,
+          lastEvents: [
+            {
+              type: 'vault_resolved',
+              vaultId: 'v_s',
+              choice: 'skim',
+              relicId: badId,
+              hostilityDelta: 0,
+            },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      const alVm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 15,
+          lastEvents: [
+            {
+              type: 'altar_resolved',
+              altarId: 'a_b',
+              kind: 'charge_pact',
+              choice: 'offer',
+              hpSacrificed: 12,
+              effect: 'charge_and_relic',
+              relicId: badId,
+            },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      for (const [tag, line] of [
+        ['br', brVm.latestEventLine ?? ''],
+        ['vp', vpVm.latestEventLine ?? ''],
+        ['vs', vsVm.latestEventLine ?? ''],
+        ['al', alVm.latestEventLine ?? ''],
+      ] as const) {
+        assertCleanCopy(line, `${tag} hostile id ${badId}`);
+        expect(countOpenQuotes(line), `${tag} balanced quotes: "${line}"`).toBe(
+          countCloseQuotes(line),
+        );
+        expect(countOpenParens(line), `${tag} balanced parens: "${line}"`).toBe(
+          countCloseParens(line),
+        );
+        expect(line, `${tag} no __proto__ leak: "${line}"`).not.toContain('__proto__');
+        expect(line, `${tag} no empty quotes: "${line}"`).not.toContain('「」');
+      }
+    }
+
+    // 3. Blank/whitespace relicDef.name never emits 获「」 across battle_reward, vault, and altar
+    const blankNameRelic = {
+      ...CONTENT_PACK.relics[0]!,
+      id: 'relic_r119_blank_name',
+      name: '   ',
+    };
+    // 4. Short malformed upsideSummary with stray 「 never leaks unbalanced 「」
+    const strayQuoteCueRelic = {
+      ...CONTENT_PACK.relics[0]!,
+      id: 'relic_r119_stray_quote_cue',
+      name: '断纹小佩',
+      upsideSummary: '「残缺+10%',
+      downsideSummary: '「过损-5%',
+    };
+    // 5. Long custom name with empty summaries must NOT overflow via spacedHead fallback
+    const longFallbackBrRelic = {
+      ...CONTENT_PACK.relics[0]!,
+      id: 'relic_r119_long_br_fallback',
+      name: '古'.repeat(25),
+      upsideSummary: '',
+      downsideSummary: '',
+    };
+    const longFallbackAltarRelic = {
+      ...CONTENT_PACK.relics[0]!,
+      id: 'relic_r119_long_altar_fallback',
+      name: '坛'.repeat(28),
+      upsideSummary: '',
+      downsideSummary: '',
+    };
+    const customPack = {
+      ...CONTENT_PACK,
+      relics: [
+        ...CONTENT_PACK.relics,
+        blankNameRelic,
+        strayQuoteCueRelic,
+        longFallbackBrRelic,
+        longFallbackAltarRelic,
+      ],
+    };
+
+    for (const ev of [
+      {
+        type: 'battle_reward_claimed' as const,
+        encounterId: 'e_blank',
+        source: 'elite' as const,
+        relicId: blankNameRelic.id,
+      },
+      {
+        type: 'vault_resolved' as const,
+        vaultId: 'v_blank',
+        choice: 'plunder' as const,
+        relicId: blankNameRelic.id,
+        hostilityDelta: 8,
+        alertedEncounterIds: [],
+      },
+      {
+        type: 'vault_resolved' as const,
+        vaultId: 'v_blank_skim',
+        choice: 'skim' as const,
+        relicId: blankNameRelic.id,
+        hostilityDelta: 0,
+      },
+      {
+        type: 'altar_resolved' as const,
+        altarId: 'a_blank',
+        kind: 'charge_pact' as const,
+        choice: 'offer' as const,
+        hpSacrificed: 10,
+        effect: 'charge_and_relic' as const,
+        relicId: blankNameRelic.id,
+      },
+    ]) {
+      const vm = projectRunStateToViewModel(
+        { ...base, tick: 15, lastEvents: [ev] },
+        { content: customPack },
+      );
+      const line = vm.latestEventLine ?? '';
+      assertCleanCopy(line, `blank name ${ev.type}`);
+      expect(line, `blank name ${ev.type}: "${line}"`).not.toContain('「」');
+      expect(line, `blank name ${ev.type}: "${line}"`).not.toContain('「   」');
+      expect(line, `blank name ${ev.type}: "${line}"`).not.toContain('relic_r119_blank_name');
+    }
+
+    for (const ev of [
+      {
+        type: 'battle_reward_claimed' as const,
+        encounterId: 'e_q',
+        source: 'elite' as const,
+        relicId: strayQuoteCueRelic.id,
+      },
+      {
+        type: 'vault_resolved' as const,
+        vaultId: 'v_q',
+        choice: 'skim' as const,
+        relicId: strayQuoteCueRelic.id,
+        hostilityDelta: 0,
+      },
+      {
+        type: 'altar_resolved' as const,
+        altarId: 'a_q',
+        kind: 'charge_pact' as const,
+        choice: 'offer' as const,
+        hpSacrificed: 10,
+        effect: 'charge_and_relic' as const,
+        relicId: strayQuoteCueRelic.id,
+      },
+    ]) {
+      const vm = projectRunStateToViewModel(
+        { ...base, tick: 15, lastEvents: [ev] },
+        { content: customPack },
+      );
+      const line = vm.latestEventLine ?? '';
+      assertCleanCopy(line, `stray quote cue ${ev.type}`);
+      expect(countOpenQuotes(line), `stray quote cue ${ev.type}: "${line}"`).toBe(
+        countCloseQuotes(line),
+      );
+      expect(line).toContain('10%');
+      expect(line).toContain('5%');
+    }
+
+    const brLongFallbackVm = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 120,
+        lastEvents: [
+          {
+            type: 'battle_reward_claimed',
+            encounterId: 'e_lf',
+            source: 'boss',
+            relicId: longFallbackBrRelic.id,
+          },
+        ],
+      },
+      { content: customPack },
+    );
+    expect(
+      brLongFallbackVm.latestEventLine!.length,
+      `"${brLongFallbackVm.latestEventLine}"`,
+    ).toBeLessThanOrEqual(42);
+
+    const altarLongFallbackVm = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 124,
+        lastEvents: [
+          {
+            type: 'altar_resolved',
+            altarId: 'a_lf',
+            kind: 'charge_pact',
+            choice: 'offer',
+            hpSacrificed: 34,
+            effect: 'charge_and_relic',
+            relicId: longFallbackAltarRelic.id,
+          },
+        ],
+      },
+      { content: customPack },
+    );
+    expect(
+      altarLongFallbackVm.latestEventLine!.length,
+      `"${altarLongFallbackVm.latestEventLine}"`,
+    ).toBeLessThanOrEqual(58);
+  });
+
+  it('[P2-2] emits ZERO ellipsis across ALL 120 real relics on battle_reward_claimed even at extreme tick 999999 (boss & elite)', () => {
+    const base = createExploreBase(16780);
+    const sevenRelicIds = [
+      'relic_cold_iron_awl',
+      'relic_bronze_clepsydra',
+      'relic_jade_bi',
+      'relic_dark_iron_bell',
+      'relic_obsidian_jade',
+      'relic_dew_flask',
+      'relic_basalt_cuirass',
+    ] as const;
+
+    // Explicit check on the 7 previously-ellipsized relics at tick=999999 boss
+    for (const id of sevenRelicIds) {
+      const relic = CONTENT_PACK.relics.find((r) => r.id === id)!;
+      const vm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 999999,
+          lastEvents: [
+            { type: 'battle_reward_claimed', encounterId: 'enc_999999', source: 'boss', relicId: id },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      const line = vm.latestEventLine ?? '';
+      assertCleanCopy(line, `battle_reward boss ${id} @ 999999`);
+      expect(line.length, `${id}: "${line}"`).toBeLessThanOrEqual(42);
+      assertNumericRelicCue(line, relic.upsideSummary, relic.downsideSummary, `${id} @ 999999`);
+    }
+
+    // Full 120-relic sweep across ticks [0, 15, 120, 1000, 999999] x {elite, boss}
+    for (const source of ['elite', 'boss'] as const) {
+      for (const tick of [0, 15, 120, 1000, 999999] as const) {
+        for (const relic of CONTENT_PACK.relics) {
+          const vm = projectRunStateToViewModel(
+            {
+              ...base,
+              tick,
+              lastEvents: [
+                { type: 'battle_reward_claimed', encounterId: `enc_${tick}`, source, relicId: relic.id },
+              ],
+            },
+            { content: CONTENT_PACK },
+          );
+          const line = vm.latestEventLine ?? '';
+          const label = `battle_reward ${source} ${relic.id} @ ${tick}`;
+          assertCleanCopy(line, label);
+          expect(line.length, `${label}: "${line}"`).toBeLessThanOrEqual(42);
+          expect(countOpenQuotes(line), label).toBe(countCloseQuotes(line));
+          assertNumericRelicCue(line, relic.upsideSummary, relic.downsideSummary, label);
+        }
+      }
+    }
   });
 });

@@ -1050,8 +1050,8 @@ describe('[R109-Play-2] Vault alarm whisper honesty when threatened at md <= 1 &
     expect(adjEliteVm.latestEventLine!.length).toBeLessThanOrEqual(56);
     expect(estimateMono12WidthPx(adjEliteVm.latestEventLine!)).toBeLessThanOrEqual(554);
 
-    // Case B2 [R2 P1-1]: All 6 close-range combinations ({4-char relic, +36 heal} x {common, elite, boss})
-    // for BOTH alertCount > 0 and alertCount === 0 at #99 AND #120 MUST stay <= 277px!
+    // Case B2 [R2 P1-1 / R119-Play-2]: All close-range combinations ({4-char relic, +36 heal, long_unknown_relic} x {common, elite, boss})
+    // for BOTH alertCount > 0 and alertCount === 0 at #99 AND #120: non-relic cases stay <= 277px, relic-bearing cases stay <= 56 chars & <= 554px!
     const closeTiers: ReadonlyArray<{
       readonly tier: 'common' | 'elite' | 'boss';
       readonly expectedTag: string;
