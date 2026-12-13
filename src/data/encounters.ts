@@ -2333,7 +2333,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 3,
     floorMax: 3,
     kind: 'normal',
-    weight: 8,
+    weight: 9,
     enemies: [
       { speciesId: 'seal_key', row: 'front', levelScale: 0.52 },
       { speciesId: 'ember_mound', row: 'back', levelScale: 0.49 },
@@ -2475,8 +2475,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 10,
     enemies: [
-      { speciesId: 'seal_gate', row: 'front', levelScale: 0.6 },
-      { speciesId: 'echo_anvil', row: 'back', levelScale: 0.52 },
+      { speciesId: 'seal_gate', row: 'front', levelScale: 0.58 },
+      { speciesId: 'echo_anvil', row: 'back', levelScale: 0.5 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -2489,8 +2489,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'corrode_niter', row: 'front', levelScale: 0.54 },
-      { speciesId: 'ember_billow', row: 'back', levelScale: 0.5 },
+      { speciesId: 'corrode_niter', row: 'front', levelScale: 0.53 },
+      { speciesId: 'ember_billow', row: 'back', levelScale: 0.47 },
     ],
     allowEvade: true,
     rewardRelicChoices: 0,

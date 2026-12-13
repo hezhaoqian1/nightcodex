@@ -2182,20 +2182,20 @@ export const RELICS: readonly RelicDef[] = [
     name: '缺锋短锥',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['breaker', 'burst'],
+    synergyTags: ['breaker', 'detonate'],
     benefit: {
       type: 'clan_status_bonus',
       statusId: 'vulnerable',
       value: 1,
     },
     drawback: {
-      type: 'max_hp_mult',
-      value: 0.96,
+      type: 'damage_mult',
+      value: 0.97,
     },
     benefitText:
-      '任意夜兽每次施加「易伤」时额外 +1 层（4 层封顶易伤增幅 +48%，余层可叠至 99 层延长回合末衰减续航）且保留完整直伤、结契率与过层休整，补足前期破甲集火输出',
+      '任意夜兽每次施加「易伤」时额外 +1 层（4 层封顶易伤增幅 +48%，余层可叠至 99 层延长回合末衰减续航）且保留完整血池、结契率与过层休整，补足前期破甲集火输出',
     drawbackText:
-      '缺锋锥寒反伤持器者气脉，全队最大气血上限降低 4%，更宜凭先手破甲集火速决战局',
+      '缺锋短锥微敛正面直击，全队直接伤害降低 3%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25），更宜凭高频易伤与引爆结算收割',
     lore: '石阶缝间拾得的缺刃铁锥，锥锋虽已崩损，专刺甲隙却仍能撕开一层脆弱破口。',
   },
   {
