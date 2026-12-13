@@ -8011,7 +8011,6 @@ function projectDungeon(state: RunState, cellCache?: DungeonCellCache): DungeonV
       outCodes = prevCodes!;
     } else {
       outCodes = totalCells > 0 ? new Uint16Array(totalCells) : EMPTY_DUNGEON_U16;
-      cellCache.codes = outCodes;
     }
   }
 
@@ -8101,6 +8100,9 @@ function projectDungeon(state: RunState, cellCache?: DungeonCellCache): DungeonV
     }
     if (cells === null) {
       cells = prevCells!.slice(0);
+      if (canReusePrev && outCodes === prevCodes) {
+        outCodes = prevCodes!.slice(0);
+      }
     }
     if (outCodes !== null) {
       outCodes[idx] = code;
@@ -8123,11 +8125,17 @@ function projectDungeon(state: RunState, cellCache?: DungeonCellCache): DungeonV
     cellCache.width = width;
     cellCache.height = height;
     cellCache.cells = finalCells;
+    cellCache.codes = outCodes!;
   }
 
   let floorTelemetry: FloorTelemetryView;
   if (!validDims) {
-    floorTelemetry = computeFloorTelemetry(null);
+    floorTelemetry = computeFloorTelemetry(rawDungeon, {
+      sanctuaryMode: state.sanctuaryMode === true,
+      vaultMode: state.vaultMode === true,
+      trapMode: state.trapMode === true,
+      altarMode: state.altarMode === true,
+    });
   } else {
     const exploredPct =
       totalWalkable === 0

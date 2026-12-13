@@ -763,6 +763,20 @@ describe('Entrance, BossStage, & VFX Text-Measure and Hot-Path Optimizations', (
     expect(shardRec.restoreCount).toBe(0);
   });
 
+  it('[Audit-N3] cold drawBossEntranceWarning with empty archetypeId renders FALLBACK_ENTRY copy instead of blank strings', async () => {
+    vi.resetModules();
+    const freshBossStage = await import('../src/render/bossStage');
+    const rec = createInstrumentedCanvas({ throwOnFontGet: true });
+    freshBossStage.drawBossEntranceWarning(rec.ctx, '', 0, false, VIEWPORT.width, VIEWPORT.height, 1);
+    const hasFallbackTag = rec.paintOps.some((op) => op.includes('镇守首领'));
+    const hasFallbackWarn = rec.paintOps.some((op) => op.includes('蓄力蓄势'));
+    expect(
+      hasFallbackTag,
+      '[N3] cold strCache.entArch sentinel must not match empty archetypeId ""',
+    ).toBe(true);
+    expect(hasFallbackWarn).toBe(true);
+  });
+
   it('3. enforces bounded eviction at cap (256), distinct-font isolation, distinct-ctx WeakMap isolation, and throwing/non-finite/missing measureText fallback across all 3 modules', () => {
     // --- Part A: battleEntrance.ts ---
     const entDir = new BattleEntranceDirector();

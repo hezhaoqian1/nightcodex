@@ -21,6 +21,7 @@ import {
   type SimEvent,
   type StarterCreatureSpec,
 } from '../src/sim/index';
+import { computeFloorTelemetry } from '../src/ui/floorTelemetry';
 import {
   createLiveViewModelSource,
   projectRunStateToViewModel,
@@ -1396,6 +1397,108 @@ describe('LiveAdapter Snapshot & Projection Hotpath Optimization', () => {
       sinkDirectBattle += vmDirect.party.length + (vmDirect.battle?.foes.length ?? 0);
     }
     expect(sinkLiveBattle).toBe(sinkDirectBattle);
+  });
+
+  it('[Audit-N1 & N2] preserves canonical computeFloorTelemetry on !validDims and avoids cellCache.codes corruption on mid-loop throw', () => {
+    // [N1] !validDims (width=0, fractional 12.5, >128) must match canonical computeFloorTelemetry(rawDungeon, modes)
+    const base = makeFullModeRun(2025);
+    const liveChasing = {
+      id: 'enc-n1',
+      speciesId: 'echo_eave',
+      pos: { x: 0, y: 0 },
+      tier: 'common' as const,
+      aiState: 'chasing' as const,
+      resolved: false,
+      enemyParty: [],
+      guardRadius: 2,
+      aggroRadius: 3,
+      stepsSinceSeen: 0,
+    };
+    const invalidDimsCases = [
+      { width: 0, height: 0, tiles: [], explored: [], visible: [] },
+      { width: 12.5, height: 10, tiles: base.dungeon.tiles, explored: base.dungeon.explored, visible: base.dungeon.visible },
+      { width: 130, height: 10, tiles: base.dungeon.tiles, explored: base.dungeon.explored, visible: base.dungeon.visible },
+    ];
+    for (const dimOverride of invalidDimsCases) {
+      const state: RunState = {
+        ...base,
+        dungeon: {
+          ...base.dungeon,
+          ...dimOverride,
+          encounters: [liveChasing as unknown as DungeonFloor['encounters'][number]],
+        },
+      };
+      const modes = {
+        sanctuaryMode: state.sanctuaryMode === true,
+        vaultMode: state.vaultMode === true,
+        trapMode: state.trapMode === true,
+        altarMode: state.altarMode === true,
+      };
+      const expectedTelemetry = computeFloorTelemetry(state.dungeon, modes);
+      const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+      expect(
+        vm.dungeon.floorTelemetry,
+        `[N1] width=${dimOverride.width} must match canonical computeFloorTelemetry`,
+      ).toEqual(expectedTelemetry);
+      expect(vm.dungeon.floorTelemetry?.remainingRoamers).toBe(1);
+    }
+
+    // [N2] Mid-loop throw on index 1 must NOT leave cellCache.codes[0] mutated so next clean frame serves stale cell 0
+    const tinyDungeonBase: DungeonFloor = {
+      ...base.dungeon,
+      width: 2,
+      height: 1,
+      tiles: ['floor', 'floor'],
+      explored: [false, false],
+      visible: [false, false],
+      encounters: [],
+      shrines: [],
+      sanctuaries: [],
+      vaults: [],
+      traps: [],
+      altars: [],
+      eliteTrials: [],
+      secretRooms: [],
+      rooms: [],
+      stairsPos: { x: 1, y: 0 },
+      playerPos: { x: 0, y: 0 },
+    };
+    let curState: RunState = { ...base, dungeon: tinyDungeonBase };
+    const liveSrc = createLiveViewModelSource(() => curState, { content: CONTENT_PACK });
+    const coldVm = liveSrc.getSnapshot();
+    expect(coldVm.dungeon.cells[0]?.fog).toBe('hidden');
+
+    // Frame 2: index 0 transitions hidden -> explored, index 1 throws mid-loop!
+    const throwingExplored = new Proxy([true, false], {
+      get(target, prop, receiver) {
+        if (prop === '1') {
+          throw new Error('injected mid-loop explored[1] failure');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    curState = {
+      ...base,
+      dungeon: {
+        ...tinyDungeonBase,
+        explored: throwingExplored,
+      },
+    };
+    expect(() => liveSrc.getSnapshot()).toThrow('injected mid-loop explored[1] failure');
+
+    // Frame 3: clean state with explored=[true, false] MUST rebuild cell 0 as 'explored' (NOT stale 'unseen')
+    curState = {
+      ...base,
+      dungeon: {
+        ...tinyDungeonBase,
+        explored: [true, false],
+      },
+    };
+    const recoveredVm = liveSrc.getSnapshot();
+    expect(
+      recoveredVm.dungeon.cells[0]?.fog,
+      '[N2] cellCache.codes must be copy-on-write and committed atomically after loop success',
+    ).toBe('explored');
   });
 
   it('enforces full static redline compliance across liveAdapter.ts and perf-live-adapter-hotpath.test.ts', () => {

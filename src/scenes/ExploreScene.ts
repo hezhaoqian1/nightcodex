@@ -3511,6 +3511,48 @@ interface CachedBattlePlinthSprite {
   readonly canvas: HTMLCanvasElement;
   readonly anchorX: number;
   readonly anchorY: number;
+  lastUsedTick: number;
+}
+
+const CANONICAL_OCT_FRONT_RX = SPRITE_SIZES.portrait * 0.56;
+const CANONICAL_OCT_FRONT_RY = SPRITE_SIZES.portrait * 0.19;
+const CANONICAL_OCT_BACK_RX = BATTLE_BACK_SPRITE_SIZE * 0.56;
+const CANONICAL_OCT_BACK_RY = BATTLE_BACK_SPRITE_SIZE * 0.19;
+const CANONICAL_DIA_FRONT_RX = SPRITE_SIZES.portrait * 0.62;
+const CANONICAL_DIA_FRONT_RY = SPRITE_SIZES.portrait * 0.21;
+const CANONICAL_DIA_BACK_RX = BATTLE_BACK_SPRITE_SIZE * 0.62;
+const CANONICAL_DIA_BACK_RY = BATTLE_BACK_SPRITE_SIZE * 0.21;
+
+const CANONICAL_PLINTH_KEY_OCT_FRONT = `oct|${CANONICAL_OCT_FRONT_RX}|${CANONICAL_OCT_FRONT_RY}|1|0`;
+const CANONICAL_PLINTH_KEY_OCT_BACK = `oct|${CANONICAL_OCT_BACK_RX}|${CANONICAL_OCT_BACK_RY}|0|0`;
+const CANONICAL_PLINTH_KEY_DIA_FRONT = `dia|${CANONICAL_DIA_FRONT_RX}|${CANONICAL_DIA_FRONT_RY}|1|0`;
+const CANONICAL_PLINTH_KEY_DIA_FRONT_BOSS = `dia|${CANONICAL_DIA_FRONT_RX}|${CANONICAL_DIA_FRONT_RY}|1|1`;
+const CANONICAL_PLINTH_KEY_DIA_BACK = `dia|${CANONICAL_DIA_BACK_RX}|${CANONICAL_DIA_BACK_RY}|0|0`;
+const CANONICAL_PLINTH_KEY_DIA_BACK_BOSS = `dia|${CANONICAL_DIA_BACK_RX}|${CANONICAL_DIA_BACK_RY}|0|1`;
+
+function resolveBattlePlinthCacheKey(
+  kind: 'oct' | 'dia',
+  rx: number,
+  ry: number,
+  isFront: boolean,
+  isBoss: boolean,
+): string {
+  if (kind === 'oct') {
+    if (isFront && rx === CANONICAL_OCT_FRONT_RX && ry === CANONICAL_OCT_FRONT_RY) {
+      return CANONICAL_PLINTH_KEY_OCT_FRONT;
+    }
+    if (!isFront && rx === CANONICAL_OCT_BACK_RX && ry === CANONICAL_OCT_BACK_RY) {
+      return CANONICAL_PLINTH_KEY_OCT_BACK;
+    }
+    return `oct|${rx}|${ry}|${isFront ? 1 : 0}|0`;
+  }
+  if (isFront && rx === CANONICAL_DIA_FRONT_RX && ry === CANONICAL_DIA_FRONT_RY) {
+    return isBoss ? CANONICAL_PLINTH_KEY_DIA_FRONT_BOSS : CANONICAL_PLINTH_KEY_DIA_FRONT;
+  }
+  if (!isFront && rx === CANONICAL_DIA_BACK_RX && ry === CANONICAL_DIA_BACK_RY) {
+    return isBoss ? CANONICAL_PLINTH_KEY_DIA_BACK_BOSS : CANONICAL_PLINTH_KEY_DIA_BACK;
+  }
+  return `dia|${rx}|${ry}|${isFront ? 1 : 0}|${isBoss ? 1 : 0}`;
 }
 
 function setOffscreenCtxFontSafe(ctx: CanvasRenderingContext2D, font: string): void {
@@ -3828,9 +3870,14 @@ function drawDiamondPlinth(
       traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
       ctx.strokeStyle = FOE_PLINTH_BOSS_AURA_STROKE;
       ctx.lineWidth = 1.5;
-      ctx.setLineDash(DASH_RETICLE_WIDE);
+      const hasSetLineDash = typeof ctx.setLineDash === 'function';
+      if (hasSetLineDash) {
+        ctx.setLineDash(DASH_RETICLE_WIDE);
+      }
       ctx.stroke();
-      ctx.setLineDash(DASH_EMPTY);
+      if (hasSetLineDash) {
+        ctx.setLineDash(DASH_EMPTY);
+      }
     }
 
     // Stone base thickness
@@ -5122,6 +5169,7 @@ export class ExploreScene extends Phaser.Scene {
   private enemyStatusPlateDrawX = 0;
   private enemyStatusPlateDrawY = 0;
   private readonly battlePlinthSpriteCache = new Map<string, CachedBattlePlinthSprite>();
+  private battlePlinthCacheTick = 0;
 
   private elapsedSec = 0;
   private frameAccumSec = 0;
@@ -19639,13 +19687,16 @@ export class ExploreScene extends Phaser.Scene {
       ry > 0;
 
     if (canCache) {
-      const bossFlag = kind === 'dia' && isBoss ? 1 : 0;
-      const cacheKey = `${kind}|${rx}|${ry}|${isFront ? 1 : 0}|${bossFlag}`;
+      const cacheKey = resolveBattlePlinthCacheKey(kind, rx, ry, isFront, isBoss);
       let cached = this.battlePlinthSpriteCache.get(cacheKey);
       if (cached !== undefined && (cached.canvas.width <= 0 || cached.canvas.height <= 0)) {
         this.battlePlinthSpriteCache.delete(cacheKey);
         safeZeroCanvas(cached.canvas);
         cached = undefined;
+      }
+      if (cached !== undefined) {
+        this.battlePlinthCacheTick += 1;
+        cached.lastUsedTick = this.battlePlinthCacheTick;
       }
       if (cached === undefined) {
         let anchorX: number;
@@ -19705,15 +19756,22 @@ export class ExploreScene extends Phaser.Scene {
                 }
                 if (canvas.width > 0 && canvas.height > 0) {
                   while (this.battlePlinthSpriteCache.size >= MAX_BATTLE_PLINTH_SPRITE_CACHE) {
-                    const oldest = this.battlePlinthSpriteCache.entries().next();
-                    if (oldest.done) {
+                    let lruKey: string | undefined;
+                    let lruEntry: CachedBattlePlinthSprite | undefined;
+                    for (const [k, entry] of this.battlePlinthSpriteCache) {
+                      if (lruEntry === undefined || entry.lastUsedTick < lruEntry.lastUsedTick) {
+                        lruKey = k;
+                        lruEntry = entry;
+                      }
+                    }
+                    if (lruKey === undefined || lruEntry === undefined) {
                       break;
                     }
-                    const [oldKey, oldEntry] = oldest.value;
-                    this.battlePlinthSpriteCache.delete(oldKey);
-                    safeZeroCanvas(oldEntry.canvas);
+                    this.battlePlinthSpriteCache.delete(lruKey);
+                    safeZeroCanvas(lruEntry.canvas);
                   }
-                  cached = { canvas, anchorX, anchorY };
+                  this.battlePlinthCacheTick += 1;
+                  cached = { canvas, anchorX, anchorY, lastUsedTick: this.battlePlinthCacheTick };
                   this.battlePlinthSpriteCache.set(cacheKey, cached);
                 } else {
                   safeZeroCanvas(canvas);
@@ -20409,6 +20467,7 @@ export class ExploreScene extends Phaser.Scene {
       canvases.push(entry.canvas);
     }
     this.battlePlinthSpriteCache.clear();
+    this.battlePlinthCacheTick = 0;
     for (let i = 0; i < canvases.length; i += 1) {
       safeZeroCanvas(canvases[i]);
     }

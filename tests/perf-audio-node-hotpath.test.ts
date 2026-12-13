@@ -569,6 +569,25 @@ describe('Audio Synth WebAudio Node & Hotpath Allocation Optimization', () => {
     expect(ctx.filters.length).toBe(f0);
     expect(ctx.gains.length).toBe(g0);
 
+    // [Audit-N4] Ambience guqin harmonic loop must also allocate 0 WebAudio nodes when masterVolume <= 0
+    vi.useFakeTimers();
+    try {
+      audio.startAmbience('normal');
+      const ambO0 = ctx.oscillators.length;
+      const ambF0 = ctx.filters.length;
+      const ambG0 = ctx.gains.length;
+      vi.advanceTimersByTime(30_000);
+      expect(
+        ctx.oscillators.length,
+        '[N4] ambience guqin timer must allocate 0 oscillators when masterVolume <= 0',
+      ).toBe(ambO0);
+      expect(ctx.filters.length).toBe(ambF0);
+      expect(ctx.gains.length).toBe(ambG0);
+    } finally {
+      audio.stopAmbience();
+      vi.useRealTimers();
+    }
+
     // Restoring masterVolume > 0 resumes normal audio scheduling immediately
     audio.setMasterVolume(0.75);
     expect(audio.playCue('bind-cast')).toBe(true);

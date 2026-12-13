@@ -5539,7 +5539,13 @@ export class NightcodexAudio {
         ctxState === 'interrupted' ||
         (ctxState !== 'running' && (this.hasObservedRunning || this.ambienceVoices.size >= 1));
 
-      if (this.unlocked && !this.muted && !isPausedForPlayback && this.ambienceGain !== null) {
+      if (
+        this.unlocked &&
+        !this.muted &&
+        this.masterVolume > 0 &&
+        !isPausedForPlayback &&
+        this.ambienceGain !== null
+      ) {
         try {
           this.playAmbienceGuqinHarmonic(this.ctx, this.ambienceGain);
         } catch {

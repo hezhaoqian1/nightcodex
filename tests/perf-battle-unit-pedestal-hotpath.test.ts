@@ -1128,6 +1128,61 @@ describe('ExploreScene drawBattleUnitWithPedestal hotpath: plinth sprite cache, 
     }
   });
 
+  it('[Audit-N5 & N6] guards missing ctx.setLineDash on boss diamond plinths and enforces true LRU eviction preserving canonical sprites', () => {
+    activeDom = installMockDom();
+    const stageRec = createPedestalRecorder();
+    const access = createBoundScene(stageRec.ctx);
+    const entries = buildRichBattleEntries();
+    const allyFront = entries[0]!;
+    const bossFront = entries[3]!;
+
+    // [N5] Boss diamond plinth degrades cleanly when ctx lacks setLineDash (both warmup & direct fallback)
+    const noDashCtx = { ...stageRec.ctx } as Record<string, unknown>;
+    delete noDashCtx.setLineDash;
+    expect(
+      () =>
+        access.drawBattleUnitWithPedestal(
+          noDashCtx as unknown as CanvasRenderingContext2D,
+          bossFront,
+          null,
+          true,
+        ),
+      '[N5] boss diamond plinth must guard typeof ctx.setLineDash === function',
+    ).not.toThrow();
+
+    // [N6] True LRU eviction preserves recently-hit canonical battle plinth sprites under custom-size bursts
+    const canonicalEntries = [entries[0]!, entries[1]!, entries[3]!, entries[4]!];
+    for (const e of canonicalEntries) {
+      access.drawBattleUnitWithPedestal(stageRec.ctx, e, null, false);
+    }
+    expect(access.battlePlinthSpriteCache.size).toBe(4);
+    const canonicalCanvases = [...access.battlePlinthSpriteCache.values()].map((entry) => entry.canvas);
+
+    for (let i = 0; i < 14; i += 1) {
+      if (i === 7) {
+        for (const e of canonicalEntries) {
+          access.drawBattleUnitWithPedestal(stageRec.ctx, e, null, false);
+        }
+      }
+      access.drawBattleUnitWithPedestal(
+        stageRec.ctx,
+        { ...allyFront, size: 40 + i * 3 },
+        null,
+        false,
+      );
+    }
+    const survivingCanvases = new Set(
+      [...access.battlePlinthSpriteCache.values()].map((entry) => entry.canvas),
+    );
+    for (const c of canonicalCanvases) {
+      expect(
+        survivingCanvases.has(c),
+        '[N6] true LRU eviction must preserve recently-hit canonical plinth sprites instead of FIFO eviction',
+      ).toBe(true);
+    }
+    access.dispose();
+  });
+
   it('enforces static redlines across ExploreScene.ts and this test suite', () => {
     const anyRe = new RegExp(':\\s*an' + 'y\\b|\\bas\\s+an' + 'y\\b|<an' + 'y>');
     const explorePath = path.resolve(__dirname, '../src/scenes/ExploreScene.ts');

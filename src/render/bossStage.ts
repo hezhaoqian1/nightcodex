@@ -485,7 +485,7 @@ const strCache = {
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
   ultName: '', rem: -1, pow: -1, chgL: '', chgCompactL: '', rawTgt: null as string | null, tgtT: '',
   rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制',
-  entArch: '', entTag: '', entWarn: '',
+  entArch: null as string | null, entTag: '', entWarn: '',
 };
 
 function compactMultiRouteInterruptLabel(label: string): string {
