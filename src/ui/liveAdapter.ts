@@ -17400,6 +17400,43 @@ function formatSignedPactBonusPctView(bp: number): string {
   return bp > 0 ? `+${bpToDisplayPct(bp)}%` : `-${bpToDisplayPct(-bp)}%`;
 }
 
+function resolvePactAffixBearerTagView(rawSpeciesId: unknown, index: ContentIndex): string {
+  if (typeof rawSpeciesId !== 'string') {
+    return '(出战兽)';
+  }
+  const trimmedSpeciesId = rawSpeciesId.trim();
+  if (
+    trimmedSpeciesId.length === 0 ||
+    isUnsafeWhisperIdKey(trimmedSpeciesId) ||
+    UNSAFE_WHISPER_LITERAL_LABELS.has(trimmedSpeciesId)
+  ) {
+    return '(出战兽)';
+  }
+  const fromPack = index.speciesById.get(trimmedSpeciesId);
+  const rawPackName = fromPack !== undefined ? fromPack.name : undefined;
+  const packName = typeof rawPackName === 'string' ? rawPackName.trim() : '';
+  let resolvedName: string;
+  if (packName.length > 0) {
+    resolvedName = packName;
+  } else {
+    const candidate = resolveSpeciesDisplayName(trimmedSpeciesId).trim();
+    if (candidate === trimmedSpeciesId) {
+      return '(出战兽)';
+    }
+    resolvedName = candidate;
+  }
+  if (
+    resolvedName.length === 0 ||
+    resolvedName === '未知异兽' ||
+    resolvedName === '出战兽' ||
+    isUnsafeWhisperIdKey(resolvedName) ||
+    UNSAFE_WHISPER_LITERAL_LABELS.has(resolvedName)
+  ) {
+    return '(出战兽)';
+  }
+  return `(${resolvedName}出战)`;
+}
+
 function collectRelicAndAffixPactBonusDetailsView(
   state: RunState,
   index: ContentIndex,
@@ -17448,37 +17485,56 @@ function collectRelicAndAffixPactBonusDetailsView(
     }
   }
 
+  const rawParty = state.party;
   const safeMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-  const activeIdx =
-    isRecord(state.party) && typeof state.party.activeIndex === 'number'
-      ? state.party.activeIndex
-      : -1;
-  const activeMember = safeMembers[activeIdx];
-  if (
-    isRecord(activeMember) &&
-    Number.isFinite(activeMember.hp) &&
-    activeMember.hp > 0 &&
-    Array.isArray(activeMember.affixes)
-  ) {
-    for (let i = 0; i < activeMember.affixes.length; i += 1) {
-      const affixId = activeMember.affixes[i];
-      if (typeof affixId !== 'string') continue;
-      const affixDef = index.affixesById.get(affixId);
-      const rawVal = affixDef?.statMod?.pactBonusBp;
-      if (rawVal !== undefined && Number.isFinite(rawVal)) {
-        const clamped = Math.max(
-          -MAX_PACT_BONUS_BP_VIEW,
-          Math.min(MAX_PACT_BONUS_BP_VIEW, Math.floor(rawVal)),
-        );
-        if (clamped !== 0 && affixDef !== undefined) {
-          const safeAffixName =
-            typeof affixDef.name === 'string' && affixDef.name.trim().length > 0
-              ? affixDef.name.trim()
-              : affixId;
-          const displayName =
-            clamped < 0 && !safeAffixName.startsWith('▼') ? `▼${safeAffixName}` : safeAffixName;
-          details.push(`词条「${displayName}」${formatSignedPactBonusPctView(clamped)}`);
+    isRecord(rawParty) && Array.isArray(rawParty.members) ? rawParty.members : null;
+  const rawActiveIdx = isRecord(rawParty) ? rawParty.activeIndex : -1;
+  const activeMember =
+    safeMembers !== null &&
+    typeof rawActiveIdx === 'number' &&
+    Number.isInteger(rawActiveIdx) &&
+    rawActiveIdx >= 0 &&
+    rawActiveIdx < safeMembers.length
+      ? safeMembers[rawActiveIdx]
+      : undefined;
+  if (isRecord(activeMember)) {
+    const rawHp = activeMember.hp;
+    const rawAffixes = activeMember.affixes;
+    if (
+      typeof rawHp === 'number' &&
+      Number.isFinite(rawHp) &&
+      rawHp > 0 &&
+      Array.isArray(rawAffixes) &&
+      rawAffixes.length > 0
+    ) {
+      let bearerTag: string | null = null;
+      for (let i = 0; i < rawAffixes.length; i += 1) {
+        const affixId = rawAffixes[i];
+        if (typeof affixId !== 'string') continue;
+        const affixDef = index.affixesById.get(affixId);
+        const rawStatMod =
+          affixDef !== undefined && isRecord(affixDef.statMod) ? affixDef.statMod : undefined;
+        const rawVal = rawStatMod?.pactBonusBp;
+        if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+          const clamped = Math.max(
+            -MAX_PACT_BONUS_BP_VIEW,
+            Math.min(MAX_PACT_BONUS_BP_VIEW, Math.floor(rawVal)),
+          );
+          if (clamped !== 0 && affixDef !== undefined) {
+            if (bearerTag === null) {
+              bearerTag = resolvePactAffixBearerTagView(activeMember.speciesId, index);
+            }
+            const rawAffixName = affixDef.name;
+            const safeAffixName =
+              typeof rawAffixName === 'string' && rawAffixName.trim().length > 0
+                ? rawAffixName.trim()
+                : affixId;
+            const displayName =
+              clamped < 0 && !safeAffixName.startsWith('▼') ? `▼${safeAffixName}` : safeAffixName;
+            details.push(
+              `词条「${displayName}」${bearerTag}${formatSignedPactBonusPctView(clamped)}`,
+            );
+          }
         }
       }
     }
