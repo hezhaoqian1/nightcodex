@@ -6514,7 +6514,8 @@ export function mountHud(
     if (sh - ch <= 2) {
       return TARGET_POPOVER_NO_OVERFLOW;
     }
-    return sh - st - ch > 2 ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
+    const bottomTol = Math.min(6, Math.max(2, Math.floor((sh - ch) * 0.5)));
+    return sh - st - ch > bottomTol ? TARGET_POPOVER_MORE_BELOW : TARGET_POPOVER_AT_BOTTOM;
   }
 
   function measureTargetPopoverOverflow(): TargetPopoverOverflowState {

@@ -7,12 +7,14 @@ import { mountHud } from '../src/ui/hud';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import { mountSanctuaryModal } from '../src/ui/sanctuaryModal';
 import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
+import { mountShrineOfferModal } from '../src/ui/shrineOfferModal';
 import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
 import type {
   AltarOfferView,
   CodexEntryView,
   SanctuaryPromptView,
   SettlementView,
+  ShrineOfferView,
   UiViewModel,
   VaultPromptView,
 } from '../src/ui/viewModel';
@@ -545,6 +547,146 @@ describe('[R69-B8R #1] [R139 New P2-1]: schedulePactPopoverScrollCue & scheduleT
       expect(pactCue.classList.contains('nc-pact-pop-scroll-cue--reached')).toBe(true);
     } finally {
       hud.destroy();
+    }
+  });
+
+  it('snapshots preview.tag, preview.tagLabel & preview.willActivateTier (plus collapsed previews) once per pass in shrineOfferModal (@mon-core [AUD-10X-1][P2], [R140c-1/2])', () => {
+    activeEnv = installFakeEnv();
+    const modal = mountShrineOfferModal(activeEnv.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+    });
+    try {
+      const makeCountingPreview = (
+        label: string,
+        fields: {
+          tag: NonNullable<ShrineOfferView['options'][number]['synergyPreviews']>[number]['tag'];
+          tagLabel: string;
+          currentCount: number;
+          nextCount: number;
+          currentTier: 0 | 1 | 2;
+          nextTier: 0 | 1 | 2;
+          willActivateTier: 1 | 2 | null;
+          threshold: 2 | 3;
+          chipLabel: string;
+          bonusSummary: string;
+          teaserBonusSummary?: string;
+        },
+      ) => {
+        const counts: Record<string, number> = {};
+        const track = <K extends keyof typeof fields>(key: K): (typeof fields)[K] => {
+          counts[key] = (counts[key] ?? 0) + 1;
+          // buildSignature may read each field at most once + render pass at most once => <= 2 total reads
+          if (counts[key]! > 2) {
+            throw new Error(`TOCTOU re-read of ${label}.${key} (read #${counts[key]})`);
+          }
+          return fields[key];
+        };
+        return {
+          get tag() { return track('tag'); },
+          get tagLabel() { return track('tagLabel'); },
+          get currentCount() { return track('currentCount'); },
+          get nextCount() { return track('nextCount'); },
+          get currentTier() { return track('currentTier'); },
+          get nextTier() { return track('nextTier'); },
+          get willActivateTier() { return track('willActivateTier'); },
+          get threshold() { return track('threshold'); },
+          get chipLabel() { return track('chipLabel'); },
+          get bonusSummary() { return track('bonusSummary'); },
+          get teaserBonusSummary() { return track('teaserBonusSummary'); },
+        };
+      };
+
+      const activatingPreview = makeCountingPreview('activatingPreview', {
+        tag: 'echo_chord' as unknown as NonNullable<ShrineOfferView['options'][number]['synergyPreviews']>[number]['tag'],
+        tagLabel: '幽鸣',
+        currentCount: 1,
+        nextCount: 2,
+        currentTier: 0,
+        nextTier: 1,
+        willActivateTier: 1,
+        threshold: 2,
+        chipLabel: '幽鸣 1→2',
+        bonusSummary: '回响 +20%',
+      });
+      const teaserPreview = makeCountingPreview('teaserPreview', {
+        tag: 'ember_ash' as unknown as NonNullable<ShrineOfferView['options'][number]['synergyPreviews']>[number]['tag'],
+        tagLabel: '残薪',
+        currentCount: 0,
+        nextCount: 1,
+        currentTier: 0,
+        nextTier: 0,
+        willActivateTier: null,
+        threshold: 2,
+        chipLabel: '残薪 0→1',
+        bonusSummary: '灼烧 +1',
+        teaserBonusSummary: '灼烧 +1',
+      });
+      // 4th preview enters the `collapsed` branch (> MAX_VISIBLE_SYNERGY_CHIPS = 3)
+      const collapsedPreview = makeCountingPreview('collapsedPreview', {
+        tag: 'ward_seal' as unknown as NonNullable<ShrineOfferView['options'][number]['synergyPreviews']>[number]['tag'],
+        tagLabel: '护印',
+        currentCount: 1,
+        nextCount: 2,
+        currentTier: 0,
+        nextTier: 1,
+        willActivateTier: 2,
+        threshold: 3,
+        chipLabel: '',
+        bonusSummary: '护盾 +6',
+      });
+      const fillerPreview = (idx: number) =>
+        makeCountingPreview(`filler${idx}`, {
+          tag: 'ember_ash' as unknown as NonNullable<ShrineOfferView['options'][number]['synergyPreviews']>[number]['tag'],
+          tagLabel: `词${idx}`,
+          currentCount: 0,
+          nextCount: 1,
+          currentTier: 0,
+          nextTier: 0,
+          willActivateTier: null,
+          threshold: 2,
+          chipLabel: `词${idx} 0→1`,
+          bonusSummary: '',
+          teaserBonusSummary: '2件增益',
+        });
+
+      const offer: ShrineOfferView = {
+        shrineId: 'shrine_aud10x1',
+        source: 'shrine',
+        options: [
+          {
+            id: 'r_act_toctou',
+            name: '玄铃残片',
+            category: 'combat',
+            upside: '增伤 +10%',
+            downside: '受击 +5%',
+            charges: null,
+            active: true,
+            synergyPreviews: [activatingPreview, fillerPreview(1), fillerPreview(2), collapsedPreview],
+          },
+          {
+            id: 'r_teaser_toctou',
+            name: '古窑碎瓦',
+            category: 'dungeon',
+            upside: '灼烧 +1',
+            downside: '首回合失血 2 点',
+            charges: null,
+            active: true,
+            synergyPreviews: [teaserPreview],
+          },
+        ],
+      };
+      expect(() => modal.update(offer)).not.toThrow();
+      const bonusEl = activeEnv.host.findByClass('nc-shrine-synergy-bonus--activate');
+      const teaserEl = activeEnv.host.findByClass('nc-shrine-synergy-bonus--teaser');
+      const teaserItem = activeEnv.host.findByClass('nc-shrine-synergy-teaser-item');
+      const moreChip = activeEnv.host.findByClass('nc-shrine-synergy-chip--more');
+      expect(bonusEl?.dataset.synergyTag).toBe('echo_chord');
+      expect(teaserEl?.dataset.synergyTag).toBe('ember_ash');
+      expect(teaserItem?.dataset.synergyTag).toBe('ember_ash');
+      expect(moreChip?.title).toContain('护印 1→2：护盾 +6');
+    } finally {
+      modal.destroy();
     }
   });
 
