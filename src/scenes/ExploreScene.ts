@@ -3125,6 +3125,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (action.kind === 'flee') {
+      this.dismissHudBattleActionPopovers();
       this.dispatch({ type: 'flee' });
       return;
     }
@@ -3339,6 +3340,11 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private dismissHudBattleActionPopovers(): void {
+    this.hud?.clearSkillInspect?.();
+    this.hud?.dismissBattleActionPopovers?.();
+  }
+
   private dispatchOrDeferInteractiveBattleAction(action: DeferredBattleTurnAction): void {
     if (
       this.isPreview ||
@@ -3352,7 +3358,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.dismissActiveBattleEntranceOnAction(false);
     this.syncBattleTurnCadenceStateValidity();
-    this.hud?.clearSkillInspect?.();
+    this.dismissHudBattleActionPopovers();
     if (this.battleTurnCadenceRemainingSec > 0) {
       const currentActorUid = this.getActiveLivingBattleActorUid();
       const actorSubstituted =
@@ -5597,17 +5603,7 @@ export class ExploreScene extends Phaser.Scene {
             this.handleLockedBattleEntranceBufferedAction({ kind: 'skill', skillIndex });
             return;
           }
-          if (
-            !this.isPreview &&
-            !this.isBaseCampBlocking() &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.vaultOfferModal?.isOpen() &&
-            !this.altarOfferModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
+          if (!this.isPreview && !this.isAnyModalOrPendingChoiceOpen()) {
             const skillAction: BufferedBattleEntranceAction = { kind: 'skill', skillIndex };
             if (this.tryHandleSameFrameEntranceBattleAction(skillAction)) {
               return;
@@ -5632,18 +5628,7 @@ export class ExploreScene extends Phaser.Scene {
               this.handleLockedBattleEntranceBufferedAction({ kind: 'tab' });
             }
           }
-          if (
-            forwardTargetCycle &&
-            !this.isPreview &&
-            !this.isBaseCampBlocking() &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.vaultOfferModal?.isOpen() &&
-            !this.altarOfferModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
+          if (forwardTargetCycle && !this.isPreview && !this.isAnyModalOrPendingChoiceOpen()) {
             if (!wasEntranceLocked && this.tryHandleSameFrameEntranceBattleAction({ kind: 'tab' })) {
               return;
             }
@@ -5659,17 +5644,7 @@ export class ExploreScene extends Phaser.Scene {
             this.handleLockedBattleEntranceBufferedAction({ kind: 'pact' });
             return;
           }
-          if (
-            !this.isPreview &&
-            !this.isBaseCampBlocking() &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.vaultOfferModal?.isOpen() &&
-            !this.altarOfferModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
+          if (!this.isPreview && !this.isAnyModalOrPendingChoiceOpen()) {
             if (this.tryHandleSameFrameEntranceBattleAction({ kind: 'pact' })) {
               return;
             }
@@ -5691,6 +5666,7 @@ export class ExploreScene extends Phaser.Scene {
             }
             this.dismissActiveBattleEntranceOnAction(false);
             this.clearDeferredBattleTurnAction(true);
+            this.dismissHudBattleActionPopovers();
             this.dispatch({ type: 'flee' });
           }
         },
@@ -12027,6 +12003,7 @@ export class ExploreScene extends Phaser.Scene {
           }
           this.dismissActiveBattleEntranceOnAction(false);
           this.clearDeferredBattleTurnAction(true);
+          this.dismissHudBattleActionPopovers();
           this.dispatch(input, event.repeat);
           return;
         }
@@ -12446,7 +12423,17 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState == null) {
       return;
     }
-    this.hud?.clearSkillInspect?.();
+    if (
+      this.runState.phase === 'battle' &&
+      (input.type === 'use_skill' ||
+        input.type === 'attempt_pact' ||
+        input.type === 'switch_active' ||
+        input.type === 'flee')
+    ) {
+      this.dismissHudBattleActionPopovers();
+    } else {
+      this.hud?.clearSkillInspect?.();
+    }
 
     const prevState = this.runState;
     const prevBattleView = this.currentVm?.battle ?? null;
