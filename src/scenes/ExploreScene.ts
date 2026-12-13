@@ -3128,6 +3128,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (action.kind === 'flee') {
+      this.dismissHudBattleActionPopovers();
       this.dispatch({ type: 'flee' });
       return;
     }
@@ -3342,6 +3343,25 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private dismissHudBattleActionPopovers(): void {
+    this.hud?.clearSkillInspect?.();
+    this.hud?.dismissBattleActionPopovers?.();
+  }
+
+  private dismissHudPopoversForDispatch(inputType: Input['type']): void {
+    if (
+      this.runState?.phase === 'battle' &&
+      (inputType === 'use_skill' ||
+        inputType === 'attempt_pact' ||
+        inputType === 'switch_active' ||
+        inputType === 'flee')
+    ) {
+      this.dismissHudBattleActionPopovers();
+    } else {
+      this.hud?.clearSkillInspect?.();
+    }
+  }
+
   private dispatchOrDeferInteractiveBattleAction(action: DeferredBattleTurnAction): void {
     if (
       this.isPreview ||
@@ -3355,7 +3375,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.dismissActiveBattleEntranceOnAction(false);
     this.syncBattleTurnCadenceStateValidity();
-    this.hud?.clearSkillInspect?.();
+    this.dismissHudBattleActionPopovers();
     if (this.battleTurnCadenceRemainingSec > 0) {
       const currentActorUid = this.getActiveLivingBattleActorUid();
       const actorSubstituted =
@@ -5464,7 +5484,12 @@ export class ExploreScene extends Phaser.Scene {
       this.hud = mountHud(this.uiContainer, {
         onSelectPartySlot: (slotIndex: number) => {
           this.unlockAudioIfNeeded();
-          if (this.isBaseCampBlocking()) {
+          if (
+            this.isPreview ||
+            this.isBaseCampBlocking() ||
+            this.settlementOverlay?.isOpen() ||
+            this.isAnyModalOrPendingChoiceOpen()
+          ) {
             return;
           }
           if (this.isBattleEntranceInputLocked()) {
@@ -5595,34 +5620,32 @@ export class ExploreScene extends Phaser.Scene {
         },
         onUseSkill: (skillIndex: number) => {
           this.unlockAudioIfNeeded();
-          if (this.isBaseCampBlocking()) {
+          if (
+            this.isPreview ||
+            this.isBaseCampBlocking() ||
+            this.settlementOverlay?.isOpen() ||
+            this.isAnyModalOrPendingChoiceOpen()
+          ) {
             return;
           }
           if (this.isBattleEntranceInputLocked()) {
             this.handleLockedBattleEntranceBufferedAction({ kind: 'skill', skillIndex });
             return;
           }
-          if (
-            !this.isPreview &&
-            !this.isBaseCampBlocking() &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.vaultOfferModal?.isOpen() &&
-            !this.altarOfferModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
-            const skillAction: BufferedBattleEntranceAction = { kind: 'skill', skillIndex };
-            if (this.tryHandleSameFrameEntranceBattleAction(skillAction)) {
-              return;
-            }
-            this.dispatchOrDeferInteractiveBattleAction(skillAction);
+          const skillAction: BufferedBattleEntranceAction = { kind: 'skill', skillIndex };
+          if (this.tryHandleSameFrameEntranceBattleAction(skillAction)) {
+            return;
           }
+          this.dispatchOrDeferInteractiveBattleAction(skillAction);
         },
         onCycleTarget: () => {
           this.unlockAudioIfNeeded();
-          if (this.isBaseCampBlocking()) {
+          if (
+            this.isPreview ||
+            this.isBaseCampBlocking() ||
+            this.settlementOverlay?.isOpen() ||
+            this.isAnyModalOrPendingChoiceOpen()
+          ) {
             return;
           }
           let forwardTargetCycle = true;
@@ -5637,18 +5660,7 @@ export class ExploreScene extends Phaser.Scene {
               this.handleLockedBattleEntranceBufferedAction({ kind: 'tab' });
             }
           }
-          if (
-            forwardTargetCycle &&
-            !this.isPreview &&
-            !this.isBaseCampBlocking() &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.vaultOfferModal?.isOpen() &&
-            !this.altarOfferModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
+          if (forwardTargetCycle) {
             if (!wasEntranceLocked && this.tryHandleSameFrameEntranceBattleAction({ kind: 'tab' })) {
               return;
             }
@@ -5657,47 +5669,44 @@ export class ExploreScene extends Phaser.Scene {
         },
         onAttemptPact: () => {
           this.unlockAudioIfNeeded();
-          if (this.isBaseCampBlocking()) {
+          if (
+            this.isPreview ||
+            this.isBaseCampBlocking() ||
+            this.settlementOverlay?.isOpen() ||
+            this.isAnyModalOrPendingChoiceOpen()
+          ) {
             return;
           }
           if (this.isBattleEntranceInputLocked()) {
             this.handleLockedBattleEntranceBufferedAction({ kind: 'pact' });
             return;
           }
-          if (
-            !this.isPreview &&
-            !this.isBaseCampBlocking() &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.vaultOfferModal?.isOpen() &&
-            !this.altarOfferModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
-            if (this.tryHandleSameFrameEntranceBattleAction({ kind: 'pact' })) {
-              return;
-            }
-            this.dispatchOrDeferInteractiveBattleAction({ kind: 'pact' });
+          if (this.tryHandleSameFrameEntranceBattleAction({ kind: 'pact' })) {
+            return;
           }
+          this.dispatchOrDeferInteractiveBattleAction({ kind: 'pact' });
         },
         onFlee: () => {
           this.unlockAudioIfNeeded();
-          if (this.isBaseCampBlocking()) {
+          if (
+            this.isPreview ||
+            this.isBaseCampBlocking() ||
+            this.settlementOverlay?.isOpen() ||
+            this.isAnyModalOrPendingChoiceOpen()
+          ) {
             return;
           }
           if (this.isBattleEntranceInputLocked()) {
             this.handleLockedBattleEntranceBufferedAction({ kind: 'flee' });
             return;
           }
-          if (!this.isPreview && !this.isAnyModalOrPendingChoiceOpen()) {
-            if (this.tryHandleSameFrameEntranceBattleAction({ kind: 'flee' })) {
-              return;
-            }
-            this.dismissActiveBattleEntranceOnAction(false);
-            this.clearDeferredBattleTurnAction(true);
-            this.dispatch({ type: 'flee' });
+          if (this.tryHandleSameFrameEntranceBattleAction({ kind: 'flee' })) {
+            return;
           }
+          this.dismissActiveBattleEntranceOnAction(false);
+          this.clearDeferredBattleTurnAction(true);
+          this.dismissHudBattleActionPopovers();
+          this.dispatch({ type: 'flee' });
         },
         onSkipBattleEntrance: () => {
           this.unlockAudioIfNeeded();
@@ -10279,7 +10288,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
-    this.hud?.clearSkillInspect?.();
+    this.dismissHudBattleActionPopovers();
     this.hud?.closeMixer?.();
     this.clearExploreAutoWalkPath();
     this.clearExploreHoverPreview();
@@ -11076,7 +11085,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
-    this.hud?.clearSkillInspect?.();
+    this.dismissHudBattleActionPopovers();
     this.hud?.closeMixer?.();
     this.clearExploreAutoWalkPath();
     this.clearExploreHoverPreview();
@@ -11280,7 +11289,7 @@ export class ExploreScene extends Phaser.Scene {
     const targetAlreadyInCodex =
       codexTargetEntry !== undefined ? codexTargetEntry.boundCount > 0 : undefined;
 
-    this.hud?.clearSkillInspect?.();
+    this.dismissHudBattleActionPopovers();
     this.hud?.closeMixer?.();
     this.clearHeldMovement();
     this.clearBattleStageHover();
@@ -12188,6 +12197,7 @@ export class ExploreScene extends Phaser.Scene {
           }
           this.dismissActiveBattleEntranceOnAction(false);
           this.clearDeferredBattleTurnAction(true);
+          this.dismissHudBattleActionPopovers();
           this.dispatch(input, event.repeat);
           return;
         }
@@ -12607,7 +12617,6 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState == null) {
       return;
     }
-    this.hud?.clearSkillInspect?.();
 
     const prevState = this.runState;
     const prevBattleView = this.currentVm?.battle ?? null;
@@ -12627,6 +12636,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.vfx.clear();
     }
+    this.dismissHudPopoversForDispatch(input.type);
 
     if (input.type === 'restart') {
       this.launchHubRun({
