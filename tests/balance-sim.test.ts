@@ -2099,7 +2099,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     }
   });
 
-  it('guarantees fresh-run solvability across 25 fixed seeds without making random drafts free wins', () => {
+  it('guarantees fresh-run solvability across 50 fixed seeds (10001..10050) without making random drafts free wins', () => {
     // Ship #7 (150->168 encounters) shifts PRNG stream on 10001..10025 (0 blind clears at N=25); N=50 on exact seedStart=10001 yields 4 blind clears (>= 1) & 50/50 solvable
     const seeds = createSeedRange(10001, 50);
     const counterSquads: readonly (readonly [string, string, string])[] = [
