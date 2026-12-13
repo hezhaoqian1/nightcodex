@@ -229,7 +229,7 @@ function isFocusableLike(value: unknown): value is FocusableLike {
 }
 
 const SHRINE_NUM_RE =
-  /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|×\d+(?:\.\d+)?|\d+\/\d+|\d+(?:\.\d+)?[–~-]\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能))|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))/g;
+  /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:\/\d+|(?:\.\d+)?(?:%|(?:[–~-]\d+(?:\.\d+)?)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))))/g;
 
 function populateShrineEffectText(targetEl: HTMLElement, text: unknown): void {
   const safeText = typeof text === 'string' ? text : '';
@@ -1603,7 +1603,7 @@ export function mountShrineOfferModal(
                 : 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--activate nc-num',
               isTier2 ? `✦ 极鸣：${bonusText}` : `▸ 共鸣：${bonusText}`,
             );
-            setDatasetValue(bonusEl, 'synergyTag', preview.tag);
+            setDatasetValue(bonusEl, 'synergyTag', typeof preview.tag === 'string' ? preview.tag : '');
             setDatasetValue(bonusEl, 'activateTier', String(preview.willActivateTier));
             const bonusStyle = getWritableStyle(bonusEl);
             if (bonusStyle !== null) {
@@ -1643,7 +1643,7 @@ export function mountShrineOfferModal(
                 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
                 `2件：${teaserText}`,
               );
-              setDatasetValue(teaserEl, 'synergyTag', preview.tag);
+              setDatasetValue(teaserEl, 'synergyTag', typeof preview.tag === 'string' ? preview.tag : '');
               setDatasetValue(teaserEl, 'teaserTier', '1');
               const fullTeaserTitle = needsTagPrefix
                 ? `${cleanTagLabel} 2件：${teaserText}`
