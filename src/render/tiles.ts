@@ -620,6 +620,20 @@ function hasPathArcCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   return typeof c.closePath === 'function' && typeof c.arc === 'function';
 }
 
+function hasSafeFiniteTileRect(x: number, y: number, size: number): boolean {
+  return (
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(size) &&
+    size > 0 &&
+    Number.isFinite(x * 2) &&
+    Number.isFinite(y * 2) &&
+    Number.isFinite(size * 100) &&
+    Number.isFinite(x + size) &&
+    Number.isFinite(y + size)
+  );
+}
+
 function strokeRectOrPath(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1731,15 +1745,22 @@ export function drawFloorCoupledSealPedestal(
   }
 }
 
-function drawFloorRoomSeal(
+export function drawFloorRoomSeal(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
   x: number,
   y: number,
   size: number,
-  timeSec: number,
+  timeSec: number = 0,
 ): void {
-  if (!hasKnownRoomMarkerStyle(tile.marker)) {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    tile === null ||
+    tile === undefined ||
+    typeof tile !== 'object' ||
+    !hasSafeFiniteTileRect(x, y, size) ||
+    !hasKnownRoomMarkerStyle(tile.marker)
+  ) {
     return;
   }
 
@@ -1747,6 +1768,7 @@ function drawFloorRoomSeal(
   if (style === undefined) {
     return;
   }
+  const safeT = normalizeTime(timeSec);
   const scale = size / TILE_METRICS.size;
   const cx = x + size * 0.5;
   const cy = y + size * 0.5;
@@ -1755,7 +1777,7 @@ function drawFloorRoomSeal(
   const pulses = style.glowColor !== undefined;
   const isPulsing = pulses && isVisible;
   const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
-  const pulse = isPulsing ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
+  const pulse = isPulsing ? 0.5 + 0.5 * Math.sin(safeT * 2.2 + phase) : 0;
 
   const sealBaseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
@@ -1966,15 +1988,22 @@ function traceWallSecretFissures(
   ctx.stroke();
 }
 
-function drawWallRoomSeal(
+export function drawWallRoomSeal(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
   x: number,
   y: number,
   size: number,
-  timeSec: number,
+  timeSec: number = 0,
 ): void {
-  if (!hasKnownRoomMarkerStyle(tile.marker)) {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    tile === null ||
+    tile === undefined ||
+    typeof tile !== 'object' ||
+    !hasSafeFiniteTileRect(x, y, size) ||
+    !hasKnownRoomMarkerStyle(tile.marker)
+  ) {
     return;
   }
 
@@ -1983,6 +2012,7 @@ function drawWallRoomSeal(
     return;
   }
 
+  const safeT = normalizeTime(timeSec);
   const scale = size / TILE_METRICS.size;
   const cx = x + size * 0.5;
   const cy = y + size * 0.3;
@@ -1990,7 +2020,7 @@ function drawWallRoomSeal(
   const isVisible = tile.fog === 'visible';
   const pulses = style.glowColor !== undefined;
   const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
-  const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
+  const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(safeT * 2.2 + phase) : 0;
   const theme = getFloorTheme(tile.floor);
 
   const baseAlpha = readSafeGlobalAlpha(ctx);
@@ -2177,14 +2207,25 @@ function drawWallRoomSeal(
   }
 }
 
-function drawLanternSconce(
+export function drawLanternSconce(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
   x: number,
   y: number,
   size: number,
-  timeSec: number,
+  timeSec: number = 0,
 ): void {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    tile === null ||
+    tile === undefined ||
+    typeof tile !== 'object' ||
+    !hasSafeFiniteTileRect(x, y, size)
+  ) {
+    return;
+  }
+
+  const safeT = normalizeTime(timeSec);
   const floor = resolveFloorNumber(tile.floor);
   const theme = getFloorTheme(floor);
   const p = theme.palette;
@@ -2194,7 +2235,7 @@ function drawLanternSconce(
   const anchor = getLanternAnchor(tile.walkable, x, y, size, hasMarker);
   const isVisible = tile.fog === 'visible';
   const phase = getVisualPhase('lantern', tile.gridX, tile.gridY);
-  const breath = isVisible ? Math.sin(timeSec * 2.4 + phase) : 0;
+  const breath = isVisible ? Math.sin(safeT * 2.4 + phase) : 0;
 
   const lx = anchor.x;
   const ly = anchor.y;
@@ -2301,15 +2342,7 @@ function drawDungeonTileInternal(
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(size) ||
-    size <= 0 ||
-    !Number.isFinite(x * 2) ||
-    !Number.isFinite(y * 2) ||
-    !Number.isFinite(size * 100) ||
-    !Number.isFinite(x + size) ||
-    !Number.isFinite(y + size)
+    !hasSafeFiniteTileRect(x, y, size)
   ) {
     return;
   }
@@ -6044,16 +6077,20 @@ function isDynamicWallSealCell(cell: DungeonRenderCell): boolean {
   );
 }
 
+function shouldDeferFloorAmbientStaticSeals(floor: FloorNumber): boolean {
+  return floor === 2 || floor === 3;
+}
+
 function isWalkableAnimatedFloorSealCell(
   cell: DungeonRenderCell,
-  deferSealCourtFloorSeals = false,
+  deferOverlayFloorSeals = false,
 ): boolean {
   return (
     cell.walkable &&
     cell.fog === 'visible' &&
     (cell.marker === 'exit' ||
       cell.marker === 'boss' ||
-      (deferSealCourtFloorSeals && hasKnownRoomMarkerStyle(cell.marker)))
+      (deferOverlayFloorSeals && hasKnownRoomMarkerStyle(cell.marker)))
   );
 }
 
@@ -6062,10 +6099,10 @@ function isDeferredDynamicFloorSealCell(
   corrodeTideMask: readonly boolean[] | null,
   gridWidth: number,
   gridHeight: number,
-  deferSealCourtFloorSeals = false,
+  deferOverlayFloorSeals = false,
 ): boolean {
   return (
-    isWalkableAnimatedFloorSealCell(cell, deferSealCourtFloorSeals) ||
+    isWalkableAnimatedFloorSealCell(cell, deferOverlayFloorSeals) ||
     shouldDeferFloodedFloorSeal(cell, corrodeTideMask, gridWidth, gridHeight)
   );
 }
@@ -6091,7 +6128,8 @@ export function drawStaticDungeonPass(
     !Number.isFinite(drawOriginX) ||
     !Number.isFinite(drawOriginY) ||
     !Number.isFinite(tileSize) ||
-    tileSize <= 0
+    tileSize <= 0 ||
+    !Number.isFinite(tileSize * 100)
   ) {
     return;
   }
@@ -6146,13 +6184,14 @@ function renderStaticTilesToContext(
   tileSize: number,
   floor: FloorNumber,
   corrodeTideMask: readonly boolean[] | null = null,
-  deferSealCourtFloorSeals = false,
+  deferOverlayFloorSeals = false,
 ): void {
   // Pass 1: Render static terrain & explored sconces (hidden tiles already backed by floor abyssBg).
   // All floor seals and non-walkable wall seals are deferred past Pass 2 (static floor & wall seals in
-  // Pass 2a below; dynamic visible 'exit'/'boss', flooded visible static floor seals, 3F visible floor
-  // seals above Pass 2a-seal, and dynamic wall seals in viewport Pass 2a/2b) so Pass 2 wall shadows,
-  // fog feathers, rims, and high-alpha 3F Pass A verdigris contours never obscure pedestals or seals.
+  // Pass 2a below; dynamic visible 'exit'/'boss', flooded visible static floor seals, 2F/3F visible
+  // floor seals above Pass 2a-mist/Pass 2a-seal, and dynamic wall seals in viewport Pass 2a/2b) so
+  // Pass 2 wall shadows, fog feathers, rims, 2F mist ribbons, and 3F verdigris contours never obscure
+  // pedestals or seals.
   let hasStaticFloorSeal = false;
   let hasStaticWallSeal = false;
   for (let i = 0; i < cellsToDraw.length; i += 1) {
@@ -6162,7 +6201,7 @@ function renderStaticTilesToContext(
     }
     const tx = drawOriginX + cell.x * tileSize;
     const ty = drawOriginY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
       continue;
     }
     const hasWallSeal = !cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
@@ -6177,7 +6216,7 @@ function renderStaticTilesToContext(
         corrodeTideMask,
         gridWidth,
         gridHeight,
-        deferSealCourtFloorSeals,
+        deferOverlayFloorSeals,
       )
     ) {
       hasStaticFloorSeal = true;
@@ -6237,14 +6276,14 @@ function renderStaticTilesToContext(
           corrodeTideMask,
           gridWidth,
           gridHeight,
-          deferSealCourtFloorSeals,
+          deferOverlayFloorSeals,
         )
       ) {
         continue;
       }
       const tx = drawOriginX + cell.x * tileSize;
       const ty = drawOriginY + cell.y * tileSize;
-      if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
         continue;
       }
       const isExploredSeal = cell.fog === 'explored';
@@ -6291,7 +6330,7 @@ function renderStaticTilesToContext(
       }
       const tx = drawOriginX + cell.x * tileSize;
       const ty = drawOriginY + cell.y * tileSize;
-      if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
         continue;
       }
       const isExploredSeal = cell.fog === 'explored';
@@ -6365,7 +6404,7 @@ function tryIncrementalStaticPatch(
   sameContentRef: boolean,
 ): IncrementalStaticPatchResult {
   const floor = prevCache.floor;
-  const deferSealCourtFloorSeals = floor === 3;
+  const deferOverlayFloorSeals = shouldDeferFloorAmbientStaticSeals(floor);
   const gridWidth = prevCache.gridWidth;
   const gridHeight = prevCache.gridHeight;
   const totalGridCells = gridWidth * gridHeight;
@@ -6466,7 +6505,7 @@ function tryIncrementalStaticPatch(
             if (cell.fog === 'visible') {
               if (cell.walkable) {
                 visWalk.push(cell);
-                if (isWalkableAnimatedFloorSealCell(cell, deferSealCourtFloorSeals)) {
+                if (isWalkableAnimatedFloorSealCell(cell, deferOverlayFloorSeals)) {
                   animSeals.push(cell);
                 }
               } else {
@@ -6581,7 +6620,7 @@ function tryIncrementalStaticPatch(
               tileSize,
               floor,
               corrodeTideMask,
-              deferSealCourtFloorSeals,
+              deferOverlayFloorSeals,
             );
           }
         } finally {
@@ -6722,7 +6761,7 @@ function tryIncrementalStaticPatch(
         if (fogCode === 2) {
           if (cell.walkable) {
             visWalk.push(cell);
-            if (isWalkableAnimatedFloorSealCell(cell, deferSealCourtFloorSeals)) {
+            if (isWalkableAnimatedFloorSealCell(cell, deferOverlayFloorSeals)) {
               animSeals.push(cell);
             }
           } else {
@@ -7344,7 +7383,7 @@ function tryIncrementalStaticPatch(
             tileSize,
             floor,
             corrodeTideMask,
-            deferSealCourtFloorSeals,
+            deferOverlayFloorSeals,
           );
         }
       } finally {
@@ -15010,7 +15049,7 @@ function pushCellToRenderBuckets(
   actLantern: DungeonRenderCell[],
   animSeals: DungeonRenderCell[],
   animSconces: DungeonRenderCell[],
-  deferSealCourtFloorSeals = false,
+  deferOverlayFloorSeals = false,
 ): void {
   const tx = drawOriginX + cell.x * tileSize;
   const ty = drawOriginY + cell.y * tileSize;
@@ -15021,7 +15060,7 @@ function pushCellToRenderBuckets(
     if (cell.fog === 'visible') {
       if (cell.walkable) {
         visWalk.push(cell);
-        if (isWalkableAnimatedFloorSealCell(cell, deferSealCourtFloorSeals)) {
+        if (isWalkableAnimatedFloorSealCell(cell, deferOverlayFloorSeals)) {
           animSeals.push(cell);
         }
       } else {
@@ -15080,7 +15119,7 @@ export function drawDungeonViewport(
 
   const t = normalizeTime(timeSec);
   const resolvedFloor = resolveFloorNumber(dungeon.floor);
-  const deferSealCourtFloorSeals = resolvedFloor === 3;
+  const deferOverlayFloorSeals = shouldDeferFloorAmbientStaticSeals(resolvedFloor);
   const theme = getFloorTheme(resolvedFloor);
 
   ctx.save();
@@ -15698,7 +15737,7 @@ export function drawDungeonViewport(
               actLantern,
               animSeals,
               animSconces,
-              deferSealCourtFloorSeals,
+              deferOverlayFloorSeals,
             );
           }
         } else if (cellLookup !== null) {
@@ -15723,7 +15762,7 @@ export function drawDungeonViewport(
             actLantern,
             animSeals,
             animSconces,
-            deferSealCourtFloorSeals,
+            deferOverlayFloorSeals,
           );
         }
       }
@@ -15763,7 +15802,7 @@ export function drawDungeonViewport(
             tileSize,
             resolvedFloor,
             activeCorrodeTideMask,
-            deferSealCourtFloorSeals,
+            deferOverlayFloorSeals,
           );
         } finally {
           targetCtx.restore();
@@ -15864,7 +15903,7 @@ export function drawDungeonViewport(
                 tileSize,
                 resolvedFloor,
                 activeCorrodeTideMask,
-                deferSealCourtFloorSeals,
+                deferOverlayFloorSeals,
               );
             } finally {
               ctx.restore();
@@ -15922,10 +15961,10 @@ export function drawDungeonViewport(
       // warning/surge while preserving exact tile-rect clipping and 0 static rebakes on phase flips.
       // Explored room seals are already baked once at 0.78 alpha in StaticDungeonCache and remain
       // strictly disjoint from outer explored corner L-ticks (>= 0.41 * tileSize across all edgeMasks).
-      // Animated 'exit'/'boss' seals (and all visible walkable 3F floor seals) render immediately
-      // next in Pass 2b across all phases; skip this Pass 2a redraw on 3F so synthetic floor: 3 +
+      // Animated 'exit'/'boss' seals (and all visible walkable 2F/3F floor seals) render immediately
+      // next in Pass 2b across all phases; skip this Pass 2a redraw on 2F/3F so synthetic floor: 2/3 +
       // corrodeTide views never double-composite a flooded visible static floor seal.
-      if (resolvedFloor !== 3) {
+      if (!deferOverlayFloorSeals) {
         let hasFloodedStaticSeal = false;
         for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
           const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
@@ -15958,7 +15997,7 @@ export function drawDungeonViewport(
               ) {
                 const tx = originX + cell.x * tileSize;
                 const ty = originY + cell.y * tileSize;
-                if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+                if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
                   continue;
                 }
                 ctx.save();
@@ -16043,8 +16082,8 @@ export function drawDungeonViewport(
     );
   }
 
-  // Dynamic Pass 2b: Animated room floor seals (plus visible walkable 3F floor seals deferred
-  // above Pass 2a-seal), wall sconces, and dynamic wall-mounted seals on currently visible tiles only
+  // Dynamic Pass 2b: Animated room floor seals (plus visible walkable 2F/3F floor seals deferred
+  // above Pass 2a-mist/Pass 2a-seal), wall sconces, and dynamic wall-mounted seals on currently visible tiles only
   for (let i = 0; i < animatedSealCells.length; i += 1) {
     const cell = animatedSealCells[i];
     if (cell === undefined || cell === null || !cell.walkable) {
@@ -16052,7 +16091,7 @@ export function drawDungeonViewport(
     }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
       continue;
     }
     ctx.save();
@@ -16085,7 +16124,7 @@ export function drawDungeonViewport(
     }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
       continue;
     }
     ctx.save();
@@ -16114,7 +16153,7 @@ export function drawDungeonViewport(
     }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
       continue;
     }
     ctx.save();
