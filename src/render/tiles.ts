@@ -16,6 +16,7 @@ import {
 } from './coords';
 import { drawRoomMarker } from './emblems';
 import {
+  STELE_LIMESTONE_COPING_LIGHT,
   drawSpecialRoomSurroundingInlay,
   drawThemedFloorSurface,
   drawThemedWallCapRelief,
@@ -593,6 +594,14 @@ const WALL_SEED_PREFIX_HASHES: Readonly<Record<ThemedWallFloor, number>> = Objec
 
 function buildThemedWallFaceStops(floor: ThemedWallFloor): LinearGradientStops {
   const p = getFloorTheme(floor).palette;
+  if (floor === 2) {
+    return Object.freeze([
+      Object.freeze([0, withAlpha(p.abyssBg, 0.38)] as const),
+      Object.freeze([0.28, withAlpha(p.wallFace, 0)] as const),
+      Object.freeze([0.72, withAlpha(p.wallShadowInk, 0.2)] as const),
+      Object.freeze([1, withAlpha(p.abyssBg, 0.68)] as const),
+    ]);
+  }
   return Object.freeze([
     Object.freeze([0, withAlpha(p.abyssBg, 0.44)] as const),
     Object.freeze([0.28, withAlpha(p.wallFace, 0)] as const),
@@ -603,6 +612,14 @@ function buildThemedWallFaceStops(floor: ThemedWallFloor): LinearGradientStops {
 
 function buildThemedWallCapStops(floor: ThemedWallFloor): LinearGradientStops {
   const p = getFloorTheme(floor).palette;
+  if (floor === 2) {
+    return Object.freeze([
+      Object.freeze([0, withAlpha(STELE_LIMESTONE_COPING_LIGHT, 0.25)] as const),
+      Object.freeze([0.62, withAlpha(STELE_LIMESTONE_COPING_LIGHT, 0.26)] as const),
+      Object.freeze([0.88, withAlpha(STELE_LIMESTONE_COPING_LIGHT, 0.27)] as const),
+      Object.freeze([1, withAlpha(p.wallShadowInk, 0.06)] as const),
+    ]);
+  }
   return Object.freeze([
     Object.freeze([0, withAlpha(p.wallTrimStrong, 0.16)] as const),
     Object.freeze([0.45, withAlpha(p.wallCap, 0)] as const),
@@ -1218,6 +1235,7 @@ function drawThemedRuinWall(
 
   // Recessed vertical masonry under-coping shading band separating the south wall face from adjacent floor slabs.
   const recessedBandH = Math.min(faceH * 0.4, Math.max(2, Math.round(faceH * 0.25)));
+  const plinthH = Math.min(faceH * 0.4, Math.max(2, Math.round(scale * 2)));
   ctx.fillStyle = withAlpha(p.wallShadowInk, 0.36);
   ctx.fillRect(x, faceY, size, recessedBandH);
 
@@ -1246,6 +1264,44 @@ function drawThemedRuinWall(
   ctx.moveTo(botBrickX2, faceMidY);
   ctx.lineTo(botBrickX2, y + size);
   ctx.stroke();
+
+  // Pass C (2F only, >= 24px): carved south wall-face stele-colonnade frieze lintel & twin fluted pilasters,
+  // strictly framed between recessedBand@0.36 and plinth@0.78 with zero .xx5 centipixel ties across [48..64].
+  if (themedFloor === 2 && size >= 24) {
+    const pilTop = faceY + recessedBandH + scale * 0.55;
+    const pilBot = y + size - plinthH - scale * 0.53;
+    if (pilBot > pilTop + 0.5) {
+      const lintelY = faceY + recessedBandH + scale * 0.83;
+      const lintelInset = size * 0.02;
+      ctx.strokeStyle = withAlpha(STELE_LIMESTONE_COPING_LIGHT, 0.22);
+      ctx.lineWidth = Math.max(0.75, 0.84 * scale);
+      ctx.beginPath();
+      ctx.moveTo(x + lintelInset, lintelY);
+      ctx.lineTo(x + size - lintelInset, lintelY);
+      ctx.stroke();
+
+      const pilL = x + size * 0.22;
+      const pilR = x + size * 0.78;
+      ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.56);
+      ctx.lineWidth = Math.max(0.84, 1.06 * scale);
+      ctx.beginPath();
+      ctx.moveTo(pilL, pilTop);
+      ctx.lineTo(pilL, pilBot);
+      ctx.moveTo(pilR, pilTop);
+      ctx.lineTo(pilR, pilBot);
+      ctx.stroke();
+
+      const lipOff = scale * 0.95;
+      ctx.strokeStyle = withAlpha(STELE_LIMESTONE_COPING_LIGHT, 0.18);
+      ctx.lineWidth = Math.max(0.7, 0.84 * scale);
+      ctx.beginPath();
+      ctx.moveTo(pilL + lipOff, pilTop);
+      ctx.lineTo(pilL + lipOff, pilBot);
+      ctx.moveTo(pilR + lipOff, pilTop);
+      ctx.lineTo(pilR + lipOff, pilBot);
+      ctx.stroke();
+    }
+  }
 
   // 2. Raised top stone coping cap.
   ctx.fillStyle = p.wallCap;
@@ -1285,10 +1341,35 @@ function drawThemedRuinWall(
   }
   ctx.stroke();
 
+  // Pass A (2F only, >= 24px, unmarked/non-deferred): stepped limestone parapet cornice frame
+  // strictly outside drawThemedWallCapRelief's [0.16..0.84] x [0.22..0.78] relief panel and clear of upperY/edgeW.
+  const hasWallMarker = hasKnownRoomMarkerStyle(tile.marker);
+  if (themedFloor === 2 && size >= 24 && !suppressCapRelief && !hasWallMarker) {
+    const cx0 = x + size * 0.08;
+    const cx1 = x + size * 0.92;
+    const cy0 = y + capH * 0.11;
+    const cy1 = y + capH * 0.89;
+    ctx.strokeStyle = withAlpha(p.wallRimColor, 0.28);
+    ctx.lineWidth = Math.max(0.76, 0.96 * scale);
+    ctx.beginPath();
+    ctx.moveTo(cx0, cy1);
+    ctx.lineTo(cx0, cy0);
+    ctx.lineTo(cx1, cy0);
+    ctx.stroke();
+
+    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.44);
+    ctx.lineWidth = Math.max(0.84, 1.06 * scale);
+    ctx.beginPath();
+    ctx.moveTo(cx0, cy1);
+    ctx.lineTo(cx1, cy1);
+    ctx.lineTo(cx1, cy0);
+    ctx.stroke();
+  }
+
   // Floor-specific carved architectural relief on coping caps (distinct from 1F's cartouche).
   const reliefRoll = nextWallRng();
   const reliefVariant = nextWallRng() < 0.55 ? 0 : 1;
-  if (!suppressCapRelief && !hasKnownRoomMarkerStyle(tile.marker) && reliefRoll < 0.58) {
+  if (!suppressCapRelief && !hasWallMarker && reliefRoll < 0.58) {
     drawThemedWallCapRelief(ctx, theme, x, y, size, capH, scale, reliefVariant);
   }
 
@@ -1327,8 +1408,18 @@ function drawThemedRuinWall(
   ctx.lineTo(x + size, faceY + scale * 0.8);
   ctx.stroke();
 
+  // Pass B (2F only, >= 40px): front cornice moonlit overhang glaze disjoint from Pass A cornice & front lip.
+  if (themedFloor === 2 && size >= 40) {
+    const glazeY = faceY - scale * 1.97;
+    ctx.strokeStyle = withAlpha(p.wallRimColor, 0.42);
+    ctx.lineWidth = Math.max(0.8, 0.96 * scale);
+    ctx.beginPath();
+    ctx.moveTo(x, glazeY);
+    ctx.lineTo(x + size, glazeY);
+    ctx.stroke();
+  }
+
   // Crisp south base plinth shadow bar + grounding drop shadow anchoring wallFace above walkable floor slabs.
-  const plinthH = Math.min(faceH * 0.4, Math.max(2, Math.round(scale * 2)));
   ctx.fillStyle = withAlpha(p.wallShadowInk, 0.78);
   ctx.fillRect(x, y + size - plinthH, size, plinthH);
 
