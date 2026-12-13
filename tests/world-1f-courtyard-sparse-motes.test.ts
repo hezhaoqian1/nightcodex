@@ -1614,4 +1614,337 @@ describe('[WORLD-VIS-1F-SPARSE-MOTES] 1F「残灯外庭」Loop 4 Sparse Courtyar
     expect(codeOnly).not.toContain('Math.random');
     expect(codeOnly).not.toContain('Date.now');
   });
+
+  it('6. [WORLD-VIS-1F3F-DARK-HALL-ANCHORS / WORLD-AUD-23.3] reserves >= 2 far dark-courtyard plinth slots behind 7+ sconces/landmarks (with 8-sconce backfill parity) and applies anisotropic X/Y pre-cull at tileSize=15 with 0 off-screen draws', () => {
+    const theme1 = FLOOR_THEMES[1];
+    const p1 = theme1.palette;
+    const tileSize = 48;
+
+    // 6a. Exact R19 seed=41 f1.png reproduction:
+    //     7 priority emitters near player (2 landmarks + 5 wall sconces + player) + upper-row lit plinths
+    //     placed AHEAD of genuinely dark far-courtyard plain plinths (strictly outside player warm light
+    //     pool 3.536 tiles AND every sconce/lantern warm light pool 3.4 tiles).
+    const playerX = 6;
+    const playerY = 3;
+    const playerLightR = TILE_METRICS.lanternRadiusTiles * 1.04;
+    const lanternLightR = TILE_METRICS.lanternRadiusTiles;
+
+    const sconces: readonly DungeonRenderCell[] = [
+      makeCell(3, 1, { walkable: false, hasLantern: true }),
+      makeCell(5, 1, { walkable: false, hasLantern: true }),
+      makeCell(7, 1, { walkable: false, hasLantern: true }),
+      makeCell(9, 1, { walkable: false, hasLantern: true }),
+      makeCell(11, 1, { walkable: false, hasLantern: true }),
+    ];
+
+    const isOutsideAll1fLights = (gx: number, gy: number): boolean => {
+      const padX = Math.max(0, Math.abs(gx - playerX) - 0.5);
+      const padY = Math.max(0, Math.abs(gy - playerY) - 0.5);
+      if (padX * padX + padY * padY <= playerLightR * playerLightR) {
+        return false;
+      }
+      for (const s of sconces) {
+        const sadX = Math.max(0, Math.abs(gx - s.x) - 0.5);
+        const sadY = Math.max(0, Math.abs(gy - (s.y + 0.4)) - 0.5);
+        if (sadX * sadX + sadY * sadY <= lanternLightR * lanternLightR) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const courtyardCells: DungeonRenderCell[] = [
+      // 2 landmarks (Loop 1)
+      makeCell(2, 2, { marker: 'entrance' }),
+      makeCell(4, 2, { marker: 'sanctuary' }),
+      // 5 wall-sconce target south floor tiles (Loop 1b -> combined 7 focal emitters!)
+      makeCell(3, 2),
+      makeCell(5, 2),
+      makeCell(7, 2),
+      makeCell(9, 2),
+      makeCell(11, 2),
+      // Player tile (Loop 2)
+      makeCell(playerX, playerY),
+    ];
+
+    // Add near/lit plinth anchors AHEAD of far dark courtyard plinths
+    const nearLitPlinths: string[] = [];
+    for (let y = 3; y <= 5; y += 1) {
+      for (let x = 3; x <= 10; x += 1) {
+        if (x === playerX && y === playerY) continue;
+        courtyardCells.push(makeCell(x, y));
+        if (refIsCourtyardPlinthAnchor(x, y) && !isOutsideAll1fLights(x, y)) {
+          nearLitPlinths.push(`${x},${y}`);
+        }
+      }
+    }
+    expect(nearLitPlinths.length).toBeGreaterThanOrEqual(4);
+
+    // Add far dark courtyard chamber (rows y = 9..12, x = 1..15) strictly outside ALL light pools
+    const farDarkPlinthSet = new Set<string>();
+    for (let y = 9; y <= 12; y += 1) {
+      for (let x = 1; x <= 15; x += 1) {
+        courtyardCells.push(makeCell(x, y));
+        if (refIsCourtyardPlinthAnchor(x, y) && isOutsideAll1fLights(x, y)) {
+          farDarkPlinthSet.add(`${x},${y}`);
+        }
+      }
+    }
+    expect(farDarkPlinthSet.size).toBeGreaterThanOrEqual(5);
+
+    const reservedRec = createRecordingCtx();
+    drawCourtyardLanternMotesOverlay(
+      reservedRec.ctx,
+      courtyardCells,
+      0,
+      0,
+      tileSize,
+      theme1,
+      0.72,
+      playerX,
+      playerY,
+      1280,
+      720,
+      sconces,
+    );
+    expect(reservedRec.getSaveDepth()).toBe(0);
+    expect(reservedRec.fillStyleWrites.length).toBeLessThanOrEqual(2);
+    expect(reservedRec.fillStyleWrites).toEqual([p1.lanternCorePrimary, p1.lanternCoreBright]);
+    expect(extractUniqueRgba(reservedRec.styles)).toEqual([]);
+
+    const emittedCoreTiles = new Set(
+      reservedRec.fills
+        .filter((f) => f.style === p1.lanternCoreBright)
+        .map((f) => tileKeyOfFill(f, 0, 0, tileSize)),
+    );
+    expect(emittedCoreTiles.size, 'strictly respects MAX_COURTYARD_MOTE_EMITTERS = 8').toBe(8);
+
+    const emittedFarDark = Array.from(emittedCoreTiles).filter((k) => farDarkPlinthSet.has(k));
+    expect(
+      emittedFarDark.length,
+      '1F far dark courtyard plinths must reserve >= 2 emitter slots even behind 7 sconces/landmarks + player',
+    ).toBeGreaterThanOrEqual(2);
+    for (const darkKey of emittedFarDark) {
+      const darkHalos = reservedRec.fills.filter(
+        (f) => f.style === p1.lanternCorePrimary && tileKeyOfFill(f, 0, 0, tileSize) === darkKey,
+      );
+      expect(darkHalos.length).toBeGreaterThanOrEqual(2);
+      for (const h of darkHalos) {
+        expect(h.alpha, `far dark plinth ${darkKey} stays in ambient tier <= 0.048`).toBeLessThanOrEqual(
+          0.048 + 1e-6,
+        );
+      }
+    }
+
+    // 6b. Compact-room backfill parity: 8 sconces/landmarks with 0 far dark plinths MUST backfill all 8/8!
+    const compactEightCells: DungeonRenderCell[] = [
+      makeCell(2, 2, { marker: 'entrance' }),
+      makeCell(4, 2, { marker: 'sanctuary' }),
+      makeCell(6, 2, { marker: 'relic' }),
+      makeCell(3, 2),
+      makeCell(5, 2),
+      makeCell(7, 2),
+      makeCell(9, 2),
+      makeCell(11, 2),
+      makeCell(playerX, playerY),
+      // Near-lit plinths only (0 far dark plinths!)
+      makeCell(4, 4),
+      makeCell(6, 4),
+      makeCell(8, 4),
+    ];
+    const compactRec = createRecordingCtx();
+    drawCourtyardLanternMotesOverlay(
+      compactRec.ctx,
+      compactEightCells,
+      0,
+      0,
+      tileSize,
+      theme1,
+      0.72,
+      playerX,
+      playerY,
+      1280,
+      720,
+      sconces,
+    );
+    expect(compactRec.getSaveDepth()).toBe(0);
+    const compactTiles = new Set(
+      compactRec.fills
+        .filter((f) => f.style === p1.lanternCoreBright)
+        .map((f) => tileKeyOfFill(f, 0, 0, tileSize)),
+    );
+    expect(compactTiles, 'compact room with 0 far dark plinths backfills all 8 sconces/landmarks').toEqual(
+      new Set(['2,2', '4,2', '6,2', '3,2', '5,2', '7,2', '9,2', '11,2']),
+    );
+
+    // 6c. [WORLD-AUD-23.3][P2] Clamped anisotropic X/Y pre-cull across small tile sizes ts = 12, 13, 15:
+    //     cullReachX <= halfTile and cullReachY <= halfTile so flush x=-1/rightCol AND y=-1/bottomRow
+    //     apron tiles steal 0 slots and emit 0 invisible off-screen draws at ts = 12, 13, and 15, while
+    //     on-screen vaults (4,2)/(5,2) stay 100% rendered on-screen!
+    for (const smallTs of [12, 13, 15] as const) {
+      const vpW = 20 * smallTs;
+      const vpH = 16 * smallTs;
+      const rightCol = 20;
+      const bottomRow = 16;
+
+      const flushXApron: DungeonRenderCell[] = [];
+      for (let y = 0; y < 12; y += 1) {
+        flushXApron.push(makeCell(-1, y, { marker: y % 2 === 0 ? 'vault' : 'none', hasLantern: y % 3 === 0 }));
+        flushXApron.push(makeCell(rightCol, y, { marker: y % 2 === 0 ? 'relic' : 'none' }));
+      }
+
+      const apronOnlyRec = createRecordingCtx();
+      drawCourtyardLanternMotesOverlay(
+        apronOnlyRec.ctx,
+        flushXApron,
+        0,
+        0,
+        smallTs,
+        theme1,
+        0.72,
+        undefined,
+        undefined,
+        vpW,
+        vpH,
+      );
+      expect(apronOnlyRec.fills, `ts=${smallTs} flush x=-1/rightCol apron emits 0 invisible off-screen fills`).toHaveLength(0);
+      expect(apronOnlyRec.counts.save, `ts=${smallTs} flush x=-1/rightCol apron skips ctx.save`).toBe(0);
+      expect(apronOnlyRec.counts.clip, `ts=${smallTs} flush x=-1/rightCol apron skips ctx.clip`).toBe(0);
+
+      const flushYApron: DungeonRenderCell[] = [];
+      for (let x = 0; x < 16; x += 1) {
+        flushYApron.push(makeCell(x, -1, { marker: 'vault' }));
+        flushYApron.push(makeCell(x, bottomRow, { marker: 'relic' }));
+      }
+      const apronYRec = createRecordingCtx();
+      drawCourtyardLanternMotesOverlay(
+        apronYRec.ctx,
+        flushYApron,
+        0,
+        0,
+        smallTs,
+        theme1,
+        0.72,
+        undefined,
+        undefined,
+        vpW,
+        vpH,
+      );
+      expect(apronYRec.fills, `ts=${smallTs} flush y=-1/bottomRow apron emits 0 invisible off-screen fills`).toHaveLength(0);
+      expect(apronYRec.counts.save, `ts=${smallTs} flush y=-1/bottomRow apron skips ctx.save`).toBe(0);
+
+      const combinedCells: DungeonRenderCell[] = [
+        ...flushXApron,
+        ...flushYApron,
+        makeCell(0, 2, { marker: 'none' }),
+        makeCell(4, 2, { marker: 'vault' }),
+        makeCell(5, 2, { marker: 'vault' }),
+      ];
+      const combinedRec = createRecordingCtx();
+      drawCourtyardLanternMotesOverlay(
+        combinedRec.ctx,
+        combinedCells,
+        0,
+        0,
+        smallTs,
+        theme1,
+        0.72,
+        undefined,
+        undefined,
+        vpW,
+        vpH,
+      );
+      expect(combinedRec.getSaveDepth(), `ts=${smallTs}`).toBe(0);
+      const emittedTiles = new Set(
+        combinedRec.fills
+          .filter((f) => f.style === p1.lanternCoreBright)
+          .map((f) => tileKeyOfFill(f, 0, 0, smallTs)),
+      );
+      expect(emittedTiles.has('4,2'), `ts=${smallTs} on-screen vault (4,2) MUST NOT be starved by apron`).toBe(true);
+      expect(emittedTiles.has('5,2'), `ts=${smallTs} on-screen vault (5,2) MUST NOT be starved by apron`).toBe(true);
+      expect(emittedTiles.has('-1,0'), `ts=${smallTs} off-screen (-1,0) must not emit`).toBe(false);
+      for (const f of combinedRec.fills) {
+        const a = f.arcs[0];
+        expect(a).toBeDefined();
+        if (a !== undefined) {
+          expect(a.x + a.r, `ts=${smallTs} every emitted arc must intersect viewport X > 0`).toBeGreaterThan(0);
+          expect(a.x - a.r, `ts=${smallTs} every emitted arc must intersect viewport X < vpW`).toBeLessThan(vpW);
+          expect(a.y + a.r, `ts=${smallTs} every emitted arc must intersect viewport Y > 0`).toBeGreaterThan(0);
+          expect(a.y - a.r, `ts=${smallTs} every emitted arc must intersect viewport Y < vpH`).toBeLessThan(vpH);
+        }
+      }
+    }
+
+    // 6d. Off-buffer visible ground lantern present ONLY in activeLanternCells (absent from visibleWalkableCells):
+    //     Must still be recorded into SCRATCH_COURTYARD_LIGHT_SOURCES so edge plinths lit by it (e.g. x=0..2, y=3
+    //     within 3.4 tiles of (-1, 3)) are NOT misclassified as far dark plinths ahead of genuinely dark x=10..15!
+    {
+      const offBufferGroundLantern = makeCell(-1, 3, { walkable: true, fog: 'visible', hasLantern: true });
+      const edgeLitPlinths: string[] = [];
+      const edgeCells: DungeonRenderCell[] = [
+        // 6 priority landmarks (fills pre-ambient cap = 6, reserving 2 slots for genuinely far dark plinths!)
+        makeCell(1, 0, { marker: 'entrance' }),
+        makeCell(3, 0, { marker: 'sanctuary' }),
+        makeCell(5, 0, { marker: 'relic' }),
+        makeCell(7, 0, { marker: 'vault' }),
+        makeCell(9, 0, { marker: 'sanctuary' }),
+        makeCell(11, 0, { marker: 'relic' }),
+      ];
+      // Edge plinths at x=0..2, y=2..4 lit ONLY by off-buffer ground lantern (-1, 3) (placed AHEAD of far dark hall!)
+      for (let y = 2; y <= 4; y += 1) {
+        for (let x = 0; x <= 2; x += 1) {
+          edgeCells.push(makeCell(x, y));
+          if (refIsCourtyardPlinthAnchor(x, y)) {
+            edgeLitPlinths.push(`${x},${y}`);
+          }
+        }
+      }
+      expect(edgeLitPlinths.length).toBeGreaterThanOrEqual(2);
+      // Genuinely far dark plinths at x=10..15, y=9..12 strictly outside (-1, 3) light pool
+      const trulyDarkPlinths = new Set<string>();
+      for (let y = 9; y <= 12; y += 1) {
+        for (let x = 10; x <= 15; x += 1) {
+          edgeCells.push(makeCell(x, y));
+          if (refIsCourtyardPlinthAnchor(x, y)) {
+            trulyDarkPlinths.add(`${x},${y}`);
+          }
+        }
+      }
+      expect(trulyDarkPlinths.size).toBeGreaterThanOrEqual(3);
+
+      const offBufRec = createRecordingCtx();
+      drawCourtyardLanternMotesOverlay(
+        offBufRec.ctx,
+        edgeCells,
+        0,
+        0,
+        tileSize,
+        theme1,
+        0.72,
+        undefined,
+        undefined,
+        1280,
+        720,
+        [offBufferGroundLantern],
+      );
+      expect(offBufRec.getSaveDepth()).toBe(0);
+      const emittedKeys = new Set(
+        offBufRec.fills
+          .filter((f) => f.style === p1.lanternCoreBright)
+          .map((f) => tileKeyOfFill(f, 0, 0, tileSize)),
+      );
+      expect(emittedKeys.size).toBe(8);
+      for (const litEdgeKey of edgeLitPlinths) {
+        expect(
+          emittedKeys.has(litEdgeKey),
+          `edge plinth ${litEdgeKey} lit by off-buffer ground lantern (-1,3) must NOT consume reserved far-dark slots`,
+        ).toBe(false);
+      }
+      const pickedDark = Array.from(emittedKeys).filter((k) => trulyDarkPlinths.has(k));
+      expect(
+        pickedDark.length,
+        'reserved >= 2 slots must go to genuinely dark plinths outside off-buffer ground lantern (-1,3)',
+      ).toBeGreaterThanOrEqual(2);
+    }
+  });
 });
