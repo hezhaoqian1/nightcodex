@@ -227,6 +227,12 @@ export type SwitchSaveSlotResult =
       readonly reason: SwitchSaveSlotErrorReason;
     };
 
+export type CrossTabStorageEventEffect =
+  | { readonly kind: 'ignore' }
+  | { readonly kind: 'active_slot_pointer_changed' }
+  | { readonly kind: 'active_slot_mutated'; readonly key: string | null }
+  | { readonly kind: 'other_slot_mutated'; readonly slotId: SaveSlotId; readonly key: string };
+
 function buildSlotStorageKeys(slotId: SaveSlotId): SaveSlotStorageKeys {
   if (slotId === 0) {
     return Object.freeze({
@@ -1567,4 +1573,49 @@ export function formatSaveHealthDiagnosticText(report: SaveHealthDiagnosticRepor
     );
   }
   return lines.join('\n');
+}
+
+const SLOT_STORAGE_KEY_OWNER_MAP: ReadonlyMap<string, SaveSlotId> = (() => {
+  const map = new Map<string, SaveSlotId>();
+  for (let i = 0; i < SAVE_SLOT_IDS.length; i += 1) {
+    const slotId = SAVE_SLOT_IDS[i]!;
+    const keys = SLOT_STORAGE_KEYS_MAP.get(slotId)!;
+    map.set(keys.metaKey, slotId);
+    map.set(keys.runKey, slotId);
+    map.set(keys.metaBackupKey, slotId);
+    map.set(keys.runBackupKey, slotId);
+    map.set(keys.txnKey, slotId);
+    map.set(resolveSlotStorageKey(slotId, REPLAY_SLOT_STORAGE_KEY), slotId);
+  }
+  return map;
+})();
+
+/**
+ * Classifies a cross-tab storage event key against the currently active save slot.
+ * Pure, deterministic, and zero-DOM: safely ignores unrelated keys and `undefined`/empty keys,
+ * treats `null` (`clear()`) or any key of the active slot as `active_slot_mutated`,
+ * and distinguishes non-active slot mutations and active-slot pointer changes.
+ */
+export function classifyCrossTabStorageEvent(
+  key: string | null | undefined,
+  activeSlotId: SaveSlotId,
+): CrossTabStorageEventEffect {
+  const safeActiveSlot: SaveSlotId = isValidSaveSlotId(activeSlotId) ? activeSlotId : 0;
+  if (key === null) {
+    return { kind: 'active_slot_mutated', key: null };
+  }
+  if (typeof key !== 'string' || key.length === 0) {
+    return { kind: 'ignore' };
+  }
+  if (key === ACTIVE_SAVE_SLOT_KEY) {
+    return { kind: 'active_slot_pointer_changed' };
+  }
+  const ownerSlotId = SLOT_STORAGE_KEY_OWNER_MAP.get(key);
+  if (ownerSlotId === undefined) {
+    return { kind: 'ignore' };
+  }
+  if (ownerSlotId === safeActiveSlot) {
+    return { kind: 'active_slot_mutated', key };
+  }
+  return { kind: 'other_slot_mutated', slotId: ownerSlotId, key };
 }

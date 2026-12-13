@@ -19,6 +19,7 @@ import {
   SAVE_STORAGE_SOFT_WARN_CHARS,
   TXN_STORAGE_KEY,
   buildSaveHealthDiagnosticReport,
+  classifyCrossTabStorageEvent,
   copySaveSlot,
   createSlotScopedStorage,
   deleteSaveSlot,
@@ -32,6 +33,7 @@ import {
   resolveSlotStorageKey,
   setActiveSaveSlot,
   switchSaveSlot,
+  type CrossTabStorageEventEffect,
   type SaveHealthDiagnosticReport,
   type SaveSlotId,
 } from '../src/save/slots';
@@ -2727,6 +2729,85 @@ describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
       const buggyUnified = inspectSaveSlotsWithUsage(buggyStorage, { content: CONTENT_PACK });
       expect(buggyUnified.usage.available).toBe(true);
       expect(buggyUnified.usage.totalChars).toBe(0);
+    });
+  });
+
+  describe('Stage 17.2 classifyCrossTabStorageEvent', () => {
+    it('classifies null clear(), undefined, empty string, active pointer, all 6 keys per slot, unrelated keys, and invalid activeSlotId', () => {
+      // 1. localStorage.clear() emits key: null -> active_slot_mutated
+      for (const activeId of SAVE_SLOT_IDS) {
+        const res: CrossTabStorageEventEffect = classifyCrossTabStorageEvent(null, activeId);
+        expect(res).toEqual({ kind: 'active_slot_mutated', key: null });
+      }
+
+      // 2. undefined / empty string -> ignore
+      expect(classifyCrossTabStorageEvent(undefined, 0)).toEqual({ kind: 'ignore' });
+      expect(classifyCrossTabStorageEvent('', 0)).toEqual({ kind: 'ignore' });
+      expect(classifyCrossTabStorageEvent(undefined, 2)).toEqual({ kind: 'ignore' });
+      expect(classifyCrossTabStorageEvent('', 2)).toEqual({ kind: 'ignore' });
+
+      // 3. ACTIVE_SAVE_SLOT_KEY -> active_slot_pointer_changed
+      expect(classifyCrossTabStorageEvent(ACTIVE_SAVE_SLOT_KEY, 0)).toEqual({
+        kind: 'active_slot_pointer_changed',
+      });
+      expect(classifyCrossTabStorageEvent(ACTIVE_SAVE_SLOT_KEY, 2)).toEqual({
+        kind: 'active_slot_pointer_changed',
+      });
+
+      // 4. All 6 keys of each slot across all activeSlotIds
+      const getSixKeysForSlot = (slotId: SaveSlotId): readonly string[] => {
+        const keys = getSlotStorageKeys(slotId);
+        return [
+          keys.metaKey,
+          keys.runKey,
+          keys.metaBackupKey,
+          keys.runBackupKey,
+          keys.txnKey,
+          resolveSlotStorageKey(slotId, REPLAY_SLOT_STORAGE_KEY),
+        ];
+      };
+
+      for (const activeId of SAVE_SLOT_IDS) {
+        for (const keySlotId of SAVE_SLOT_IDS) {
+          for (const key of getSixKeysForSlot(keySlotId)) {
+            const effect = classifyCrossTabStorageEvent(key, activeId);
+            if (keySlotId === activeId) {
+              expect(effect).toEqual({ kind: 'active_slot_mutated', key });
+            } else {
+              expect(effect).toEqual({ kind: 'other_slot_mutated', slotId: keySlotId, key });
+            }
+          }
+        }
+      }
+
+      // 5. Unrelated keys -> ignore
+      expect(classifyCrossTabStorageEvent('nightcodex.motion', 0)).toEqual({ kind: 'ignore' });
+      expect(classifyCrossTabStorageEvent('nightcodex.motion', 1)).toEqual({ kind: 'ignore' });
+      expect(classifyCrossTabStorageEvent('foo', 0)).toEqual({ kind: 'ignore' });
+      expect(classifyCrossTabStorageEvent('nightcodex.slot9.meta.v1', 0)).toEqual({
+        kind: 'ignore',
+      });
+
+      // 6. Invalid activeSlotId falls back safely to slot 0
+      const slot0Meta = getSlotStorageKeys(0).metaKey;
+      const slot1Meta = getSlotStorageKeys(1).metaKey;
+      expect(classifyCrossTabStorageEvent(slot0Meta, -1 as SaveSlotId)).toEqual({
+        kind: 'active_slot_mutated',
+        key: slot0Meta,
+      });
+      expect(classifyCrossTabStorageEvent(slot0Meta, -0 as SaveSlotId)).toEqual({
+        kind: 'active_slot_mutated',
+        key: slot0Meta,
+      });
+      expect(classifyCrossTabStorageEvent(slot1Meta, 3 as SaveSlotId)).toEqual({
+        kind: 'other_slot_mutated',
+        slotId: 1,
+        key: slot1Meta,
+      });
+      expect(classifyCrossTabStorageEvent(slot0Meta, '1' as unknown as SaveSlotId)).toEqual({
+        kind: 'active_slot_mutated',
+        key: slot0Meta,
+      });
     });
   });
 });

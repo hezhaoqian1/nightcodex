@@ -233,6 +233,8 @@ class FakeEl {
 
 interface TestBrowserEnv {
   readonly storage: TrackedStorage;
+  dispatchWindowEvent(type: string, event: unknown): void;
+  getWindowListenerCount(type: string): number;
   restore(): void;
 }
 
@@ -246,6 +248,7 @@ function installBrowserEnv(search = ''): TestBrowserEnv {
   const prevHTMLCanvasElement = (globalThis as Record<string, unknown>).HTMLCanvasElement;
 
   const storage = new TrackedStorage();
+  const windowListeners = new Map<string, Set<(ev: unknown) => void>>();
   const body = new FakeEl('body');
   const root = new FakeEl('div');
   root.id = 'app';
@@ -268,8 +271,17 @@ function installBrowserEnv(search = ''): TestBrowserEnv {
     innerWidth: 1280,
     innerHeight: 800,
     devicePixelRatio: 1,
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (type: string, fn: (ev: unknown) => void) => {
+      let set = windowListeners.get(type);
+      if (!set) {
+        set = new Set();
+        windowListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+      windowListeners.get(type)?.delete(fn);
+    },
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
     requestAnimationFrame: () => 0,
@@ -289,6 +301,15 @@ function installBrowserEnv(search = ''): TestBrowserEnv {
 
   const env: TestBrowserEnv = {
     storage,
+    dispatchWindowEvent(type: string, event: unknown): void {
+      const listeners = [...(windowListeners.get(type) ?? [])];
+      for (const fn of listeners) {
+        fn(event);
+      }
+    },
+    getWindowListenerCount(type: string): number {
+      return windowListeners.get(type)?.size ?? 0;
+    },
     restore() {
       (globalThis as Record<string, unknown>).window = prevWindow;
       (globalThis as Record<string, unknown>).document = prevDocument;
@@ -306,14 +327,22 @@ interface ExploreSceneSlotPriv {
   metaProgress: MetaProgress | null;
   persistRun: boolean;
   persistMeta: boolean;
+  crossTabConflictDetected: boolean;
   baseCampOpen: boolean;
   saveNotice: { tone: 'saved' | 'warn'; text: string } | null;
+  baseCampSaveSlotNotice: { tone: 'saved' | 'warn'; text: string } | null;
+  cachedBaseCampSaveSlots: unknown;
+  cachedBaseCampStorageUsage: unknown;
   currentVm: { saveStatusLabel?: string };
   saveWriteFailed: boolean;
   settlementCleanupBlocked: boolean;
   persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void;
   launchHubRun(opts?: { ensureMeta?: boolean; seedOverride?: number }): void;
   flushSaveManually(): void;
+  flushSaveSilently(lifecycleEvent?: string): void;
+  refreshViewModel(): void;
+  settlementOverlay: { update: (...args: unknown[]) => void } | null;
+  buildCurrentBaseCampView(): { saveSlotNotice?: { tone: 'saved' | 'warn'; text: string } | null };
 }
 
 function makeOneExploreStep(start: RunState): { prev: RunState; next: RunState; input: Input } {
@@ -1051,6 +1080,179 @@ describe('Stage 5.2A — 3-Slot Save Manager Wiring into ExploreScene', () => {
         expect(priv.currentVm.saveStatusLabel).toBeUndefined();
       } finally {
         scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
+  it('[Stage 17.2] freezes writes on active-slot cross-tab storage mutation, prevents pagehide/manual overwrite, recovers on slot switch, and removes listener on dispose', () => {
+    const env = installBrowserEnv('');
+    const slot1Storage = createSlotScopedStorage(env.storage, 1);
+    const slot1Keys = getSlotStorageKeys(1);
+    const run0 = createRun(17201, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const stepped = makeOneExploreStep(run0).next;
+    const meta1 = mergeMetaFromRun(createDefaultMetaProgress(CONTENT_PACK), stepped, {
+      authoritativeTotalSpecies: CONTENT_PACK.species.length,
+    });
+    expect(saveMetaProgress(meta1, slot1Storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+    expect(saveRunState(stepped, slot1Storage).ok).toBe(true);
+    env.storage.setItem(ACTIVE_SAVE_SLOT_KEY, '1');
+
+    const scene = new ExploreScene();
+    scene.create();
+    const priv = scene as unknown as ExploreSceneSlotPriv;
+    try {
+      expect(env.getWindowListenerCount('storage')).toBe(1);
+      expect(scene.getActiveSaveSlotId()).toBe(1);
+      expect(priv.persistRun).toBe(true);
+      expect(priv.persistMeta).toBe(true);
+      expect(priv.currentVm.saveStatusLabel).toBe('✓ 档位 2 已保存');
+
+      // Simulate another tab updating Slot 2's meta payload
+      const newerMeta: MetaProgress = { ...meta1, bestFloor: 9, runsCompleted: 5 };
+      expect(
+        saveMetaProgress(newerMeta, slot1Storage, undefined, { content: CONTENT_PACK }).ok,
+      ).toBe(true);
+      const newerRawMeta = env.storage.store.get(slot1Keys.metaKey);
+      const newerRawRun = env.storage.store.get(slot1Keys.runKey);
+
+      env.dispatchWindowEvent('storage', {
+        key: slot1Keys.metaKey,
+        storageArea: env.storage,
+      });
+
+      expect(priv.crossTabConflictDetected).toBe(true);
+      expect(priv.persistRun).toBe(false);
+      expect(priv.persistMeta).toBe(false);
+      expect(priv.saveNotice?.tone).toBe('warn');
+      expect(priv.saveNotice?.text).toContain('检测到其他标签页');
+      expect(priv.saveNotice?.text).toContain('档位 2');
+      expect(priv.baseCampSaveSlotNotice?.tone).toBe('warn');
+      expect(priv.baseCampSaveSlotNotice?.text).toContain('检测到其他标签页');
+      expect(priv.baseCampSaveSlotNotice?.text).toContain('档位 2');
+      expect(priv.currentVm.saveStatusLabel).toBe('⚠ 档位 2 存档异常');
+
+      // Ensure pagehide, gameplay step, and manual save perform 0 storage writes
+      const opsBefore = env.storage.ops.length;
+      const stepOutcome = makeOneExploreStep(priv.runState!);
+      priv.runState = stepOutcome.next;
+      priv.persistProgressAfterStep(stepOutcome.prev, stepOutcome.next, stepOutcome.input);
+      env.dispatchWindowEvent('pagehide', {});
+      priv.flushSaveManually();
+      const opsDuringFreeze = env.storage.ops.slice(opsBefore);
+      expect(opsDuringFreeze.filter((op) => op.startsWith('set:') || op.startsWith('rm:'))).toEqual(
+        [],
+      );
+      expect(env.storage.store.get(slot1Keys.metaKey)).toBe(newerRawMeta);
+      expect(env.storage.store.get(slot1Keys.runKey)).toBe(newerRawRun);
+      expect(priv.saveNotice?.tone).toBe('warn');
+      expect(priv.saveNotice?.text).toContain('检测到其他标签页');
+      expect(priv.saveNotice?.text).toContain('档位 2');
+      expect(priv.saveNotice?.text).not.toContain('隔离试玩模式');
+
+      // SettlementOverlay must report meta_protected (never 'saved') when crossTabConflictDetected
+      if (priv.settlementOverlay !== null) {
+        const updateSpy = vi.spyOn(priv.settlementOverlay, 'update');
+        priv.runState = { ...priv.runState!, phase: 'victory' };
+        priv.refreshViewModel();
+        const lastCall = updateSpy.mock.calls[updateSpy.mock.calls.length - 1];
+        expect(lastCall?.[3]).toMatchObject({ settlementSaveState: 'meta_protected' });
+        updateSpy.mockRestore();
+      }
+
+      // Switching slots clears crossTabConflictDetected and restores normal persistence
+      const switchRes = scene.handleSwitchSaveSlot(0);
+      expect(switchRes.ok).toBe(true);
+      expect(scene.getActiveSaveSlotId()).toBe(0);
+      expect(priv.crossTabConflictDetected).toBe(false);
+      expect(priv.persistRun).toBe(true);
+      expect(priv.persistMeta).toBe(true);
+    } finally {
+      scene.dispose();
+      expect(env.getWindowListenerCount('storage')).toBe(0);
+      env.restore();
+      activeEnv = null;
+    }
+  });
+
+  it('[Stage 17.2] invalidates Base Camp cache on non-active slot mutation without freezing active slot, and ignores unrelated keys / non-localStorage / ?seed= mode', () => {
+    // Case A: non-active slot mutation invalidates cache without freezing active slot 0; unrelated/foreign events ignored
+    {
+      const env = installBrowserEnv('');
+      const slot2Keys = getSlotStorageKeys(2);
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        expect(scene.getActiveSaveSlotId()).toBe(0);
+        priv.buildCurrentBaseCampView();
+        expect(priv.cachedBaseCampSaveSlots).not.toBeNull();
+        expect(priv.cachedBaseCampStorageUsage).not.toBeNull();
+
+        // Unrelated key -> 100% ignored, cache stays intact
+        env.dispatchWindowEvent('storage', {
+          key: 'nightcodex.motion',
+          storageArea: env.storage,
+        });
+        expect(priv.cachedBaseCampSaveSlots).not.toBeNull();
+        expect(priv.crossTabConflictDetected).toBe(false);
+
+        // key: undefined -> ignored
+        env.dispatchWindowEvent('storage', {
+          key: undefined,
+          storageArea: env.storage,
+        });
+        expect(priv.cachedBaseCampSaveSlots).not.toBeNull();
+
+        // Different storageArea (e.g. sessionStorage) -> ignored even for active slot key
+        env.dispatchWindowEvent('storage', {
+          key: getSlotStorageKeys(0).metaKey,
+          storageArea: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        });
+        expect(priv.cachedBaseCampSaveSlots).not.toBeNull();
+        expect(priv.crossTabConflictDetected).toBe(false);
+        expect(priv.persistRun).toBe(true);
+        expect(priv.persistMeta).toBe(true);
+
+        // Non-active slot (slot 2) mutated -> invalidates cache, does NOT freeze slot 0
+        env.dispatchWindowEvent('storage', {
+          key: slot2Keys.metaKey,
+          storageArea: env.storage,
+        });
+        expect(priv.cachedBaseCampSaveSlots).toBeNull();
+        expect(priv.cachedBaseCampStorageUsage).toBeNull();
+        expect(priv.crossTabConflictDetected).toBe(false);
+        expect(priv.persistRun).toBe(true);
+        expect(priv.persistMeta).toBe(true);
+      } finally {
+        scene.dispose();
+        expect(env.getWindowListenerCount('storage')).toBe(0);
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // Case B: ?seed= isolated mode ignores storage events completely
+    {
+      const env = installBrowserEnv('?seed=20260915');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        env.dispatchWindowEvent('storage', {
+          key: getSlotStorageKeys(0).metaKey,
+          storageArea: env.storage,
+        });
+        expect(priv.crossTabConflictDetected).toBe(false);
+        expect(priv.saveNotice).toBeNull();
+      } finally {
+        scene.dispose();
+        expect(env.getWindowListenerCount('storage')).toBe(0);
         env.restore();
         activeEnv = null;
       }

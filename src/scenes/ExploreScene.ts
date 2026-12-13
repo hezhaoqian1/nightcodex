@@ -140,6 +140,7 @@ import {
 } from '../save/replay';
 import {
   buildSaveHealthDiagnosticReport,
+  classifyCrossTabStorageEvent,
   copySaveSlot,
   createSlotScopedStorage,
   deleteSaveSlot,
@@ -4957,6 +4958,7 @@ export class ExploreScene extends Phaser.Scene {
   private pendingTerminalSettlementBaseline: MetaProgress | null = null;
   private activeSaveSlotId: SaveSlotId = 0;
   private isIsolatedBootMode = false;
+  private crossTabConflictDetected = false;
   private replayRecorder: ReplayRecorder | null = null;
   private replayUnavailableReason: RunReplayUnavailableReason | null = null;
   private lastSyncedReplayRef: {
@@ -6545,6 +6547,61 @@ export class ExploreScene extends Phaser.Scene {
     this.flushSaveSilently('beforeunload');
   };
 
+  private readonly handleWindowStorage = (event: StorageEvent): void => {
+    if (this.cleanedUp || this.isPreview || this.isIsolatedBootMode) {
+      return;
+    }
+    if (event == null || typeof event !== 'object') {
+      return;
+    }
+    if (event.storageArea != null) {
+      let local: Storage | null = null;
+      let readable = false;
+      try {
+        if (typeof window !== 'undefined' && window.localStorage != null) {
+          local = window.localStorage;
+          readable = true;
+        }
+      } catch {
+        readable = false;
+      }
+      if (!readable || event.storageArea !== local) {
+        return;
+      }
+    }
+    const effect = classifyCrossTabStorageEvent(event.key, this.activeSaveSlotId);
+    if (effect.kind === 'ignore') {
+      return;
+    }
+    this.invalidateBaseCampSaveSlotsCache();
+    if (effect.kind === 'other_slot_mutated' || effect.kind === 'active_slot_pointer_changed') {
+      if (this.baseCampOpen || this.chronicleModal?.isOpen()) {
+        this.refreshViewModel();
+      }
+      return;
+    }
+    this.crossTabConflictDetected = true;
+    this.persistRun = false;
+    this.persistMeta = false;
+    this.cancelPendingRunSave();
+    this.runSaveDirty = false;
+    this.autosaveController?.reset();
+    this.pendingTerminalSettlementBaseline = null;
+    this.lastSyncedReplayRef = null;
+    this.saveNotice = withSlotNoticePrefix(
+      {
+        tone: 'warn',
+        text: '▲ 检测到其他标签页已修改当前存档：已暂停本页自动保存以防覆盖新进度，请刷新页面同步',
+      },
+      this.activeSaveSlotId,
+    );
+    this.baseCampSaveSlotNotice = {
+      tone: 'warn',
+      text: `▲ 检测到其他标签页已修改档位 ${this.activeSaveSlotId + 1}：已暂停本页自动保存以防覆盖，请刷新页面或切换档位同步。`,
+    };
+    this.refreshViewModel();
+  };
+
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.flushSaveSilently('visibility_hidden');
@@ -7108,6 +7165,7 @@ export class ExploreScene extends Phaser.Scene {
       this.handleSceneShutdown();
     }
     this.cleanedUp = false;
+    this.crossTabConflictDetected = false;
     this.sceneCreated = true;
     this.autosaveController?.reset();
     this.runSaveDirty = false;
@@ -7665,8 +7723,10 @@ export class ExploreScene extends Phaser.Scene {
     if (!this.isPreview && typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.handlePageHide);
       window.removeEventListener('beforeunload', this.handleBeforeUnload);
+      window.removeEventListener('storage', this.handleWindowStorage);
       window.addEventListener('pagehide', this.handlePageHide);
       window.addEventListener('beforeunload', this.handleBeforeUnload);
+      window.addEventListener('storage', this.handleWindowStorage);
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('blur', this.handleWindowBlur);
@@ -8906,7 +8966,10 @@ export class ExploreScene extends Phaser.Scene {
     const rawSaveStatusLabel =
       this.saveWriteFailed
         ? '⚠ 存储异常'
-        : this.metaProtected || this.runProtected || this.saveNotice?.tone === 'warn'
+        : this.crossTabConflictDetected ||
+            this.metaProtected ||
+            this.runProtected ||
+            this.saveNotice?.tone === 'warn'
           ? '⚠ 存档异常'
           : this.hasSavedProgress && (this.persistRun || this.persistMeta)
             ? '✓ 进度已保存'
@@ -9261,7 +9324,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     try {
       const log = this.replayRecorder.finalize();
-      const write = saveRunReplayLog(log, storage);
+      const write = saveRunReplayLog(log, storage, { preserveFutureVersion: true });
       this.cachedBaseCampStorageUsage = null;
       if (write.ok) {
         this.lastSyncedReplayRef = {
@@ -9593,6 +9656,7 @@ export class ExploreScene extends Phaser.Scene {
   private reloadActiveSaveSlotFromStorage(options?: {
     readonly stayInBaseCampWhenFresh?: boolean;
   }): void {
+    this.crossTabConflictDetected = false;
     const slotStorage = this.resolveActiveSlotStorage();
     this.cancelPendingRunSave();
     this.autosaveController?.reset();
@@ -10426,7 +10490,15 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (!this.persistRun && !this.persistMeta) {
-      if (this.metaProtected || this.runProtected) {
+      if (this.crossTabConflictDetected) {
+        this.saveNotice = withSlotNoticePrefix(
+          {
+            tone: 'warn',
+            text: '▲ 检测到其他标签页已修改当前存档：本页已暂停覆写以防丢失新进度，请刷新页面或切换档位同步',
+          },
+          !this.isIsolatedBootMode ? this.activeSaveSlotId : undefined,
+        );
+      } else if (this.metaProtected || this.runProtected) {
         this.saveNotice = withSlotNoticePrefix(
           {
             tone: 'warn',
@@ -10850,7 +10922,7 @@ export class ExploreScene extends Phaser.Scene {
               this.settlementCleanupBlocked ||
               this.settlementMetaBlocked
             ? 'write_failed'
-            : this.metaProtected || !this.persistMeta
+            : this.crossTabConflictDetected || this.metaProtected || !this.persistMeta
               ? 'meta_protected'
               : 'saved';
       this.settlementOverlay?.update(
@@ -21668,6 +21740,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.cleanedUp = true;
+    this.crossTabConflictDetected = false;
     this.sceneCreated = false;
 
     this.input?.off('pointerdown', this.handleStagePointerDown);
@@ -21678,6 +21751,7 @@ export class ExploreScene extends Phaser.Scene {
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.handlePageHide);
       window.removeEventListener('beforeunload', this.handleBeforeUnload);
+      window.removeEventListener('storage', this.handleWindowStorage);
       window.removeEventListener('blur', this.handleWindowBlur);
       window.removeEventListener('contextmenu', this.handleWindowBlur);
       window.removeEventListener('resize', this.handleWindowResize);
