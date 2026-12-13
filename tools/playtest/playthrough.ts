@@ -1075,24 +1075,23 @@ export async function inspectLiveBattlePopovers(
           samples,
         });
       }
-      if (step.needsBlur) {
-        await blurActive();
-      }
       await page.pressKey('Escape');
-      if (step.needsBlur) {
-        await blurActive();
-      }
       await page.waitAnimationFrame();
       if (visible && (await isVisible(step.selector))) {
         errors.push(
           `battle-popover:${step.selector}: Escape failed to close popover cleanly`,
         );
+        if (step.needsBlur) {
+          await blurActive();
+        }
         break;
+      }
+      if (step.needsBlur) {
+        await blurActive();
       }
     }
   } finally {
     try {
-      await blurActive();
       await page.pressKey('Escape');
       await blurActive();
       await page.waitAnimationFrame();
@@ -1104,8 +1103,271 @@ export async function inspectLiveBattlePopovers(
   return { openedSelectors, samplesByCheckpoint, errors };
 }
 
+export const LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS = [
+  'battle-log-filter',
+  'target-multi-enemy-tabs',
+  'relic-downside-ledger',
+] as const;
+
+export type LiveBattlePopoverDeepCheckpoint =
+  (typeof LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS)[number];
+
+export interface DeepLiveBattlePopoverInspectionResult {
+  readonly completedCheckpoints: readonly LiveBattlePopoverDeepCheckpoint[];
+  readonly failedCheckpoints: readonly LiveBattlePopoverDeepCheckpoint[];
+  readonly samplesByCheckpoint: ReadonlyArray<{
+    readonly checkpoint: string;
+    readonly samples: readonly UiLayoutOverflowSample[];
+  }>;
+  readonly errors: readonly string[];
+}
+
+export async function inspectDeepLiveBattlePopovers(
+  page: CdpPage,
+  pendingCheckpoints: ReadonlySet<LiveBattlePopoverDeepCheckpoint>,
+  context: { readonly battleTurn: number; readonly livingEnemies: number },
+): Promise<DeepLiveBattlePopoverInspectionResult> {
+  const completedCheckpoints: LiveBattlePopoverDeepCheckpoint[] = [];
+  const failedCheckpoints: LiveBattlePopoverDeepCheckpoint[] = [];
+  const samplesByCheckpoint: Array<{
+    readonly checkpoint: string;
+    readonly samples: readonly UiLayoutOverflowSample[];
+  }> = [];
+  const errors: string[] = [];
+  if (pendingCheckpoints.size === 0) {
+    return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
+  }
+
+  const isVisible = async (selector: string): Promise<boolean> =>
+    page.evaluate<boolean>(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el || el.hidden) return false;
+        if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+        return true;
+      })()`,
+    );
+
+  const blurActive = async (): Promise<void> => {
+    await page.evaluate<void>(
+      `(() => {
+        const active = document.activeElement;
+        if (active && typeof active.blur === 'function') {
+          active.blur();
+        }
+      })()`,
+    );
+  };
+
+  try {
+    // 1. Populated [H] battle log drawer + `全部`/`关键` filter pill toggle (`974ec363`)
+    if (pendingCheckpoints.has('battle-log-filter') && context.battleTurn >= 2) {
+      let failed = false;
+      await page.pressKey('KeyH');
+      await page.waitAnimationFrame();
+      if (!(await isVisible('.nc-battle-log-drawer'))) {
+        failed = true;
+        errors.push('battle-popover:.nc-battle-log-drawer:filtered: KeyH failed to open battle log drawer');
+      } else {
+        const clickedKey = await dispatchDirectDomClick(
+          page,
+          '.nc-battle-log-filter[data-log-filter="key"]',
+        );
+        if (!clickedKey) {
+          failed = true;
+          errors.push('battle-popover:.nc-battle-log-drawer:filtered: failed to click key filter pill');
+        } else {
+          await page.waitAnimationFrame();
+          const keyActive = await page.evaluate<boolean>(
+            `(() => {
+              const btn = document.querySelector('.nc-battle-log-filter[data-log-filter="key"]');
+              if (!btn) return false;
+              return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('nc-battle-log-filter--active');
+            })()`,
+          );
+          if (!keyActive) {
+            failed = true;
+            errors.push('battle-popover:.nc-battle-log-drawer:filtered: key filter pill did not activate');
+          } else {
+            const samples = await readUiLayoutOverflows(page);
+            samplesByCheckpoint.push({
+              checkpoint: 'battle-popover:.nc-battle-log-drawer:filtered',
+              samples,
+            });
+          }
+          const clickedAll = await dispatchDirectDomClick(
+            page,
+            '.nc-battle-log-filter[data-log-filter="all"]',
+          );
+          if (!clickedAll) {
+            failed = true;
+            errors.push('battle-popover:.nc-battle-log-drawer:filtered: failed to click all filter pill to restore');
+          } else {
+            await page.waitAnimationFrame();
+            const allActive = await page.evaluate<boolean>(
+              `(() => {
+                const btn = document.querySelector('.nc-battle-log-filter[data-log-filter="all"]');
+                if (!btn) return false;
+                return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('nc-battle-log-filter--active');
+              })()`,
+            );
+            if (!allActive) {
+              failed = true;
+              errors.push('battle-popover:.nc-battle-log-drawer:filtered: all filter pill did not restore active state');
+            }
+          }
+        }
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+        if (await isVisible('.nc-battle-log-drawer')) {
+          failed = true;
+          errors.push('battle-popover:.nc-battle-log-drawer:filtered: Escape failed to close drawer');
+        }
+      }
+      if (failed) {
+        failedCheckpoints.push('battle-log-filter');
+      } else {
+        completedCheckpoints.push('battle-log-filter');
+      }
+    }
+
+    // 2. Multi-enemy [T] target inspector tabs (`>= 2` tabs) + WAI-ARIA ArrowRight tab nav (`974ec363`)
+    if (pendingCheckpoints.has('target-multi-enemy-tabs') && context.livingEnemies >= 2) {
+      let failed = false;
+      await page.pressKey('KeyT');
+      await page.waitAnimationFrame();
+      if (!(await isVisible('.nc-target-popover'))) {
+        failed = true;
+        errors.push('battle-popover:.nc-target-popover:multi-enemy: KeyT failed to open target popover');
+      } else {
+        const tabInfo = await page.evaluate<{ readonly visible: boolean; readonly count: number; readonly activeIndex: number }>(
+          `(() => {
+            const tabsWrap = document.querySelector('.nc-target-pop-tabs');
+            if (!tabsWrap || tabsWrap.hidden || (typeof tabsWrap.closest === 'function' && tabsWrap.closest('[hidden]'))) {
+              return { visible: false, count: 0, activeIndex: -1 };
+            }
+            const tabs = Array.from(tabsWrap.querySelectorAll('.nc-target-pop-tab'));
+            const activeIndex = tabs.findIndex(
+              (t) => t.getAttribute('aria-selected') === 'true' || t.classList.contains('nc-target-pop-tab--active'),
+            );
+            return { visible: tabs.length >= 2, count: tabs.length, activeIndex };
+          })()`,
+        );
+        if (!tabInfo || !tabInfo.visible || tabInfo.count < 2) {
+          failed = true;
+          errors.push(
+            `battle-popover:.nc-target-popover:multi-enemy: expected >=2 visible target tabs for ${context.livingEnemies} living enemies (got visible=${String(tabInfo?.visible)}, count=${String(tabInfo?.count)})`,
+          );
+        } else {
+          const initialSamples = await readUiLayoutOverflows(page);
+          samplesByCheckpoint.push({
+            checkpoint: 'battle-popover:.nc-target-popover:multi-enemy',
+            samples: initialSamples,
+          });
+          const focused = await page.evaluate<boolean>(
+            `(() => {
+              const active = document.querySelector('.nc-target-pop-tab[aria-selected="true"], .nc-target-pop-tab--active');
+              if (!active || typeof active.focus !== 'function') return false;
+              active.focus();
+              return true;
+            })()`,
+          );
+          if (!focused) {
+            failed = true;
+            errors.push('battle-popover:.nc-target-popover:multi-enemy: failed to focus active target tab');
+          } else {
+            await page.pressKey('ArrowRight');
+            await page.waitAnimationFrame();
+            const nextActiveIndex = await page.evaluate<number>(
+              `(() => {
+                const tabs = Array.from(document.querySelectorAll('.nc-target-pop-tabs .nc-target-pop-tab'));
+                return tabs.findIndex(
+                  (t) => t.getAttribute('aria-selected') === 'true' || t.classList.contains('nc-target-pop-tab--active'),
+                );
+              })()`,
+            );
+            if (nextActiveIndex < 0 || nextActiveIndex === tabInfo.activeIndex) {
+              failed = true;
+              errors.push(
+                `battle-popover:.nc-target-popover:multi-enemy: ArrowRight did not advance active tab (before=${tabInfo.activeIndex}, after=${nextActiveIndex})`,
+              );
+            } else {
+              const navSamples = await readUiLayoutOverflows(page);
+              samplesByCheckpoint.push({
+                checkpoint: 'battle-popover:.nc-target-popover:multi-enemy-nav',
+                samples: navSamples,
+              });
+            }
+          }
+        }
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+        if (await isVisible('.nc-target-popover')) {
+          failed = true;
+          errors.push('battle-popover:.nc-target-popover:multi-enemy: Escape failed to close popover');
+        }
+        await blurActive();
+      }
+      if (failed) {
+        failedCheckpoints.push('target-multi-enemy-tabs');
+      } else {
+        completedCheckpoints.push('target-multi-enemy-tabs');
+      }
+    }
+
+    // 3. Downside relic ledger popover via `.nc-relic-downside-badge`
+    if (pendingCheckpoints.has('relic-downside-ledger') && (await isVisible('.nc-relic-downside-badge'))) {
+      let failed = false;
+      const clickedBadge = await dispatchDirectDomClick(page, '.nc-relic-downside-badge');
+      if (!clickedBadge) {
+        failed = true;
+        errors.push('battle-popover:.nc-relic-popover:downside-ledger: failed to click visible downside badge');
+      } else {
+        await page.waitAnimationFrame();
+        const ledgerVisible = await isVisible('.nc-relic-popover.nc-relic-popover--downside-ledger');
+        if (!ledgerVisible) {
+          failed = true;
+          errors.push('battle-popover:.nc-relic-popover:downside-ledger: downside badge click did not open downside ledger popover');
+        } else {
+          const ledgerSamples = await readUiLayoutOverflows(page);
+          samplesByCheckpoint.push({
+            checkpoint: 'battle-popover:.nc-relic-popover:downside-ledger',
+            samples: ledgerSamples,
+          });
+        }
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+        if (ledgerVisible && (await isVisible('.nc-relic-popover'))) {
+          failed = true;
+          errors.push('battle-popover:.nc-relic-popover:downside-ledger: Escape failed to close ledger');
+        }
+        await blurActive();
+      }
+      if (failed) {
+        failedCheckpoints.push('relic-downside-ledger');
+      } else {
+        completedCheckpoints.push('relic-downside-ledger');
+      }
+    }
+  } finally {
+    try {
+      await page.pressKey('Escape');
+      await blurActive();
+      await page.waitAnimationFrame();
+    } catch {
+      // Ignore cleanup errors on closed/navigating page
+    }
+  }
+
+  return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
+}
+
 function isFiniteNonNeg(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+function isNonNegInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0;
 }
 
 export function validateRunPerfBudget(
@@ -1127,9 +1389,7 @@ export function validateRunPerfBudget(
   }
   if (
     run.resumeTimeoutCount !== undefined &&
-    (typeof run.resumeTimeoutCount !== 'number' ||
-      !Number.isFinite(run.resumeTimeoutCount) ||
-      run.resumeTimeoutCount < 0)
+    !isNonNegInt(run.resumeTimeoutCount)
   ) {
     errors.push(
       `${run.runLabel}: invalid resumeTimeoutCount=${String(run.resumeTimeoutCount)}`,
@@ -1149,10 +1409,11 @@ export function validateRunPerfBudget(
   }
   const lt = run.longTasks;
   if (
-    !isFiniteNonNeg(lt.gameplayCount) ||
+    !isNonNegInt(lt.gameplayCount) ||
     !isFiniteNonNeg(lt.gameplayMaxMs) ||
     !isFiniteNonNeg(lt.gameplayTotalMs) ||
-    (lt.gameplayCount === 0 && (lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0))
+    (lt.gameplayCount === 0 && (lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0)) ||
+    (lt.gameplayCount > 0 && (lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs))
   ) {
     errors.push(
       `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms)`,
@@ -1163,13 +1424,15 @@ export function validateRunPerfBudget(
     );
   }
   if (
-    !isFiniteNonNeg(lt.bootCount) ||
+    !isNonNegInt(lt.bootCount) ||
     !isFiniteNonNeg(lt.bootMaxMs) ||
-    !isFiniteNonNeg(lt.totalCount) ||
+    !isNonNegInt(lt.totalCount) ||
     !isFiniteNonNeg(lt.maxDurationMs) ||
     (lt.bootCount === 0 && lt.bootMaxMs > 0) ||
+    (lt.bootCount > 0 && lt.bootMaxMs <= 0) ||
     (lt.totalCount === 0 && lt.maxDurationMs > 0) ||
-    (isFiniteNonNeg(lt.gameplayCount) && lt.totalCount !== lt.bootCount + lt.gameplayCount) ||
+    (lt.totalCount > 0 && lt.maxDurationMs <= 0) ||
+    (isNonNegInt(lt.gameplayCount) && lt.totalCount !== lt.bootCount + lt.gameplayCount) ||
     (isFiniteNonNeg(lt.gameplayMaxMs) && lt.maxDurationMs < Math.max(lt.bootMaxMs, lt.gameplayMaxMs))
   ) {
     errors.push(
@@ -1179,7 +1442,7 @@ export function validateRunPerfBudget(
   const fp = run.framePacing;
   const fpResolvedHz = resolveEffectiveMeasuredHz(fp);
   const fpUnmeasured =
-    !Number.isFinite(fp.totalFrames) ||
+    !isNonNegInt(fp.totalFrames) ||
     fp.totalFrames <= 0 ||
     !Number.isFinite(fp.medianMs) ||
     fp.medianMs <= 0 ||
@@ -1194,13 +1457,15 @@ export function validateRunPerfBudget(
     if (
       !isFiniteNonNeg(fp.p95Ms) ||
       !isFiniteNonNeg(fp.p99Ms) ||
-      !isFiniteNonNeg(fp.over20ms) ||
-      !isFiniteNonNeg(fp.over33ms) ||
-      !isFiniteNonNeg(fp.over50ms) ||
-      !isFiniteNonNeg(fp.droppedFramesVsMedian) ||
+      !isNonNegInt(fp.over20ms) ||
+      !isNonNegInt(fp.over33ms) ||
+      !isNonNegInt(fp.over50ms) ||
+      !isNonNegInt(fp.droppedFramesVsMedian) ||
       !isFiniteNonNeg(fp.maxExcessOverMedianMs) ||
-      !isFiniteNonNeg(fp.bootFrames) ||
-      !isFiniteNonNeg(fp.bootMaxFrameMs)
+      !isNonNegInt(fp.bootFrames) ||
+      !isFiniteNonNeg(fp.bootMaxFrameMs) ||
+      (fp.bootFrames === 0 && fp.bootMaxFrameMs > 0) ||
+      (fp.bootFrames > 0 && fp.bootMaxFrameMs <= 0)
     ) {
       errors.push(
         `${run.runLabel}: invalid framePacing metrics (p95=${String(fp.p95Ms)}ms, p99=${String(fp.p99Ms)}ms, over20=${String(fp.over20ms)}, over33=${String(fp.over33ms)}, over50=${String(fp.over50ms)}, dropped=${String(fp.droppedFramesVsMedian)}, excess=${String(fp.maxExcessOverMedianMs)}ms, bootFrames=${String(fp.bootFrames)}, bootMax=${String(fp.bootMaxFrameMs)}ms)`,
@@ -1222,8 +1487,7 @@ export function validateRunPerfBudget(
         );
       }
     } else if (
-      !Number.isFinite(fp.over50ms) ||
-      fp.over50ms < 0 ||
+      !isNonNegInt(fp.over50ms) ||
       !Number.isFinite(fp.maxFrameMs) ||
       fp.maxFrameMs < 0
     ) {
@@ -1246,7 +1510,7 @@ export function validateRunPerfBudget(
       const segLabel = `${run.runLabel}/${segName}`;
       const segResolvedHz = resolveEffectiveMeasuredHz(seg);
       const unmeasured =
-        !Number.isFinite(seg.frames) ||
+        !isNonNegInt(seg.frames) ||
         seg.frames <= 0 ||
         !Number.isFinite(seg.medianMs) ||
         seg.medianMs <= 0 ||
@@ -1263,7 +1527,7 @@ export function validateRunPerfBudget(
           `${segLabel}: LongTask observer unsupported or failed on reload segment (longTasksSupported=${String(seg.longTasksSupported)})`,
         );
       }
-      if (!Number.isFinite(seg.gameplayLongTasks) || seg.gameplayLongTasks < 0) {
+      if (!isNonNegInt(seg.gameplayLongTasks)) {
         errors.push(
           `${segLabel}: invalid gameplayLongTasks=${String(seg.gameplayLongTasks)}`,
         );
@@ -1274,10 +1538,10 @@ export function validateRunPerfBudget(
         if (
           !isFiniteNonNeg(seg.p95Ms) ||
           !isFiniteNonNeg(seg.p99Ms) ||
-          !isFiniteNonNeg(seg.over50ms) ||
-          !isFiniteNonNeg(seg.droppedFramesVsMedian) ||
+          !isNonNegInt(seg.over50ms) ||
+          !isNonNegInt(seg.droppedFramesVsMedian) ||
           !isFiniteNonNeg(seg.bootMaxFrameMs) ||
-          !isFiniteNonNeg(seg.bootLongTasks)
+          !isNonNegInt(seg.bootLongTasks)
         ) {
           errors.push(
             `${segLabel}: invalid reload segment metrics (p95=${String(seg.p95Ms)}ms, p99=${String(seg.p99Ms)}ms, over50ms=${String(seg.over50ms)}, dropped=${String(seg.droppedFramesVsMedian)}, bootMax=${String(seg.bootMaxFrameMs)}ms, bootLT=${String(seg.bootLongTasks)})`,
@@ -1431,10 +1695,10 @@ export function validateBattleEntries(
       if (
         !isFiniteNonNeg(entry.hudVisibleMs) ||
         !isFiniteNonNeg(entry.p95FrameMs) ||
-        !isFiniteNonNeg(entry.framesOver20ms) ||
-        !isFiniteNonNeg(entry.framesOver33ms) ||
-        !isFiniteNonNeg(entry.framesOver50ms) ||
-        !isFiniteNonNeg(entry.droppedFramesVsMedian) ||
+        !isNonNegInt(entry.framesOver20ms) ||
+        !isNonNegInt(entry.framesOver33ms) ||
+        !isNonNegInt(entry.framesOver50ms) ||
+        !isNonNegInt(entry.droppedFramesVsMedian) ||
         !isFiniteNonNeg(entry.maxExcessOverMedianMs)
       ) {
         errors.push(
@@ -1556,7 +1820,7 @@ export function validateBattleEntries(
       const maxWallScale = isLowHz ? entryMedianMs / 16.67 : 1;
       const stallThresholdMs = isLowHzForStall ? Math.max(50, stallMedianMs * 2.5) : 50;
 
-      if (!Number.isFinite(entry.frameCount) || entry.frameCount <= 0) {
+      if (!isNonNegInt(entry.frameCount) || entry.frameCount <= 0) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) captured ${entry.frameCount} frames during battle entrance`,
         );
@@ -1569,8 +1833,7 @@ export function validateBattleEntries(
           );
         }
       } else if (
-        !Number.isFinite(entry.framesOver50ms) ||
-        entry.framesOver50ms < 0 ||
+        !isNonNegInt(entry.framesOver50ms) ||
         !Number.isFinite(entry.maxFrameMs) ||
         entry.maxFrameMs < 0
       ) {
@@ -1583,11 +1846,11 @@ export function validateBattleEntries(
         );
       }
       if (
-        !Number.isFinite(entry.longTasksCount) ||
-        entry.longTasksCount < 0 ||
+        !isNonNegInt(entry.longTasksCount) ||
         !Number.isFinite(entry.longTasksMaxMs) ||
         entry.longTasksMaxMs < 0 ||
-        (entry.longTasksCount === 0 && entry.longTasksMaxMs > 0)
+        (entry.longTasksCount === 0 && entry.longTasksMaxMs > 0) ||
+        (entry.longTasksCount > 0 && entry.longTasksMaxMs <= 0)
       ) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid LongTask metrics (count=${entry.longTasksCount}, max=${entry.longTasksMaxMs}ms) during battle entrance`,
@@ -2581,6 +2844,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const pendingBattlePopoverSelectors = new Set<LiveBattlePopoverSelector>(
     LIVE_BATTLE_POPOVER_SELECTORS,
   );
+  const pendingDeepBattlePopoverCheckpoints = new Set<LiveBattlePopoverDeepCheckpoint>(
+    LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS,
+  );
   const sampleBattlePopoversOnce = async (): Promise<void> => {
     if (options.screenshotsDir === null || pendingBattlePopoverSelectors.size === 0) {
       return;
@@ -2606,6 +2872,70 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       const msg = err instanceof Error ? err.message : String(err);
       desyncErrors.push(
         `[${options.runLabel}/battle-enter#${battlesEntered}] inspectLiveBattlePopovers failed: ${msg}`,
+      );
+    } finally {
+      if (paused) {
+        try {
+          await resumePerfRecording(page);
+        } catch {
+          // Ignore resume errors on closed/navigating page
+        }
+      }
+      layoutCheckPausedMs += Math.max(0, Date.now() - start);
+    }
+  };
+  const sampleDeepBattlePopoversOnce = async (
+    contextTag: string,
+    battleTurn: number,
+    livingEnemies: number,
+    allowRelicLedgerCheck: boolean,
+  ): Promise<void> => {
+    if (options.screenshotsDir === null || pendingDeepBattlePopoverCheckpoints.size === 0) {
+      return;
+    }
+    const eligible = new Set<LiveBattlePopoverDeepCheckpoint>();
+    if (pendingDeepBattlePopoverCheckpoints.has('battle-log-filter') && battleTurn >= 2) {
+      eligible.add('battle-log-filter');
+    }
+    if (pendingDeepBattlePopoverCheckpoints.has('target-multi-enemy-tabs') && livingEnemies >= 2) {
+      eligible.add('target-multi-enemy-tabs');
+    }
+    if (
+      allowRelicLedgerCheck &&
+      pendingDeepBattlePopoverCheckpoints.has('relic-downside-ledger')
+    ) {
+      eligible.add('relic-downside-ledger');
+    }
+    if (eligible.size === 0) {
+      return;
+    }
+    const start = Date.now();
+    let paused = false;
+    try {
+      await pausePerfRecording(page);
+      paused = true;
+      const result = await inspectDeepLiveBattlePopovers(page, eligible, {
+        battleTurn,
+        livingEnemies,
+      });
+      for (const doneCp of result.completedCheckpoints) {
+        pendingDeepBattlePopoverCheckpoints.delete(doneCp);
+      }
+      for (const failedCp of result.failedCheckpoints) {
+        pendingDeepBattlePopoverCheckpoints.delete(failedCp);
+      }
+      for (const entry of result.samplesByCheckpoint) {
+        recordUiLayoutOverflows(entry.checkpoint, entry.samples);
+      }
+      if (result.errors.length > 0) {
+        for (const err of result.errors) {
+          desyncErrors.push(`[${options.runLabel}/${contextTag}] ${err}`);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      desyncErrors.push(
+        `[${options.runLabel}/${contextTag}] inspectDeepLiveBattlePopovers failed: ${msg}`,
       );
     } finally {
       if (paused) {
@@ -3001,6 +3331,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       desyncErrors.push(...battleSync.errors);
       await sampleVisualCheckpointLayout(`battle-enter#${battlesEntered}`);
       await sampleBattlePopoversOnce();
+      if (shadow.battle !== null) {
+        const livingOnEnter = shadow.battle.enemies.filter((e) => e.hp > 0).length;
+        await sampleDeepBattlePopoversOnce(
+          `battle-enter#${battlesEntered}`,
+          shadow.battle.turn,
+          livingOnEnter,
+          shadow.relics.length > 0,
+        );
+      }
       prevModalFlags = extractMidRunModalOpenFlags(battleSync.dom);
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
@@ -3154,6 +3493,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         }
         if (isR48PactSetupHint(stepSync.dom)) {
           pactHintSeenCount += 1;
+        }
+        if (shadow.battle !== null && pendingDeepBattlePopoverCheckpoints.size > 0) {
+          const livingNow = shadow.battle.enemies.filter((e) => e.hp > 0).length;
+          await sampleDeepBattlePopoversOnce(
+            `battle#${battlesEntered}/T${shadow.battle.turn}`,
+            shadow.battle.turn,
+            livingNow,
+            false,
+          );
         }
       }
       const curModalFlags = extractMidRunModalOpenFlags(stepSync.dom);
