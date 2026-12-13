@@ -1091,6 +1091,7 @@ export interface TransactionalSettlementResult<TMeta = undefined> {
   readonly metaWritten: boolean;
   readonly rotatedMetaBackup: boolean;
   readonly reclaimedBackupOnQuota: boolean;
+  readonly reclaimedOptionalKeysOnQuota?: readonly string[];
   readonly clearedRunEarlyForQuota: boolean;
   readonly runCleared: boolean;
   readonly txnCleared: boolean;
@@ -1233,8 +1234,20 @@ export function executeTransactionalSettlement<TMeta = undefined>(
       : undefined;
 
   // Step 2: Atomic write `metaKey` with shadow backup + safe multi-stage quota recovery.
-  const attemptMetaWrite = (): AtomicWriteResult =>
-    atomicWriteWithShadowBackup({
+  const reclaimedOptionalKeysList: string[] = [];
+  const recordReclaimedOptionalKeys = (result: AtomicWriteResult): void => {
+    if (!result.ok || result.reclaimedOptionalKeysOnQuota === undefined) {
+      return;
+    }
+    for (let i = 0; i < result.reclaimedOptionalKeysOnQuota.length; i += 1) {
+      const key = result.reclaimedOptionalKeysOnQuota[i]!;
+      if (!reclaimedOptionalKeysList.includes(key)) {
+        reclaimedOptionalKeysList.push(key);
+      }
+    }
+  };
+  const attemptMetaWrite = (): AtomicWriteResult => {
+    const res = atomicWriteWithShadowBackup({
       storage,
       primaryKey: metaKey,
       nextPayload: metaPayload,
@@ -1244,6 +1257,9 @@ export function executeTransactionalSettlement<TMeta = undefined>(
         ? { reclaimOptionalKeysOnQuota: safeOptionalReclaimTargets }
         : {}),
     });
+    recordReclaimedOptionalKeys(res);
+    return res;
+  };
 
   let metaWrite = attemptMetaWrite();
   let reclaimedBackupOnQuota = metaWrite.ok && metaWrite.reclaimedBackupOnQuota === true;
@@ -1444,6 +1460,9 @@ export function executeTransactionalSettlement<TMeta = undefined>(
     metaWritten: true,
     rotatedMetaBackup: metaWrite.rotatedBackup,
     reclaimedBackupOnQuota,
+    ...(reclaimedOptionalKeysList.length > 0
+      ? { reclaimedOptionalKeysOnQuota: reclaimedOptionalKeysList }
+      : {}),
     clearedRunEarlyForQuota,
     runCleared,
     txnCleared,

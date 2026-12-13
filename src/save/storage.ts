@@ -241,6 +241,7 @@ export interface SaveWriteResult {
     | 'invalid_phase'
     | 'invalid_meta_fields'
     | 'invalid_run_fields';
+  readonly reclaimedReplayOnQuota?: true;
 }
 
 export interface BootQueryOptions {
@@ -9673,13 +9674,27 @@ function buildSerializedMetaPayload(
   }
 }
 
+const REPLAY_QUOTA_RECLAIM_KEY = 'nightcodex.replay.v1' as const;
+
 const OPTIONAL_REPLAY_QUOTA_RECLAIM_TARGETS: readonly OptionalQuotaReclaimTarget[] = Object.freeze([
   Object.freeze({
-    key: 'nightcodex.replay.v1',
+    key: REPLAY_QUOTA_RECLAIM_KEY,
     // Only reclaim current-version or malformed replay sidecars; NEVER delete future-version `NCR2+` replays!
     canReclaim: (raw: string): boolean => !/^\s*NCR([2-9]|\d{2,})-/i.test(raw),
   }),
 ]);
+
+function buildSuccessfulSaveWriteResult(
+  reclaimedOptionalKeysOnQuota?: readonly string[],
+): SaveWriteResult {
+  if (
+    reclaimedOptionalKeysOnQuota !== undefined &&
+    reclaimedOptionalKeysOnQuota.includes(REPLAY_QUOTA_RECLAIM_KEY)
+  ) {
+    return { ok: true, reclaimedReplayOnQuota: true };
+  }
+  return { ok: true };
+}
 
 export function saveMetaProgress(
   meta: MetaProgress,
@@ -9707,7 +9722,9 @@ export function saveMetaProgress(
     reclaimBackupOnQuota: true,
     reclaimOptionalKeysOnQuota: OPTIONAL_REPLAY_QUOTA_RECLAIM_TARGETS,
   });
-  return writeRes.ok ? { ok: true } : { ok: false, reason: 'quota_or_write_error' };
+  return writeRes.ok
+    ? buildSuccessfulSaveWriteResult(writeRes.reclaimedOptionalKeysOnQuota)
+    : { ok: false, reason: 'quota_or_write_error' };
 }
 
 function canonicalizeCodexEntriesPreservingTotals(codex: CodexSnapshot): CodexSnapshot {
@@ -10418,7 +10435,7 @@ export function commitSettledRunToStorage(
     return {
       meta: settled,
       metaWrite: txnRes.ok
-        ? { ok: true }
+        ? buildSuccessfulSaveWriteResult(txnRes.reclaimedOptionalKeysOnQuota)
         : {
             ok: false,
             reason: txnRes.reason === 'unavailable' ? 'unavailable' : 'quota_or_write_error',
@@ -10453,8 +10470,11 @@ export function commitSettledRunToStorage(
       nextPayload: built.serialized,
       validateExistingPrimary: validateExistingMeta,
       reclaimBackupOnQuota: true,
+      reclaimOptionalKeysOnQuota: OPTIONAL_REPLAY_QUOTA_RECLAIM_TARGETS,
     });
-    return wr.ok ? { ok: true } : { ok: false, reason: 'quota_or_write_error' };
+    return wr.ok
+      ? buildSuccessfulSaveWriteResult(wr.reclaimedOptionalKeysOnQuota)
+      : { ok: false, reason: 'quota_or_write_error' };
   };
   let metaWrite = writeMetaOnce();
   if (!metaWrite.ok && metaWrite.reason === 'quota_or_write_error' && shouldClearRun) {
@@ -10688,7 +10708,9 @@ export function saveRunState(
       reclaimBackupOnQuota: true,
       reclaimOptionalKeysOnQuota: OPTIONAL_REPLAY_QUOTA_RECLAIM_TARGETS,
     });
-    return writeRes.ok ? { ok: true } : { ok: false, reason: 'quota_or_write_error' };
+    return writeRes.ok
+      ? buildSuccessfulSaveWriteResult(writeRes.reclaimedOptionalKeysOnQuota)
+      : { ok: false, reason: 'quota_or_write_error' };
   } catch {
     return { ok: false, reason: 'quota_or_write_error' };
   }

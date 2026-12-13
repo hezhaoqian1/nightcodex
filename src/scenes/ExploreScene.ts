@@ -186,6 +186,7 @@ import {
   type MetaBackupStorageImportResult,
   type MetaProgress,
   type RunPreRunBaseline,
+  type SaveWriteResult,
   type StorageLike,
 } from '../save/storage';
 import {
@@ -4970,6 +4971,7 @@ export class ExploreScene extends Phaser.Scene {
   private autosaveController: AutosaveController | null = null;
   private inPersistStep = false;
   private deferTerminalRunClearToWal = false;
+  private lastAutosaveRunReclaimedReplay = false;
 
   private uiContainer: HTMLElement | null = null;
   private cachedCodexButtonPos: Point2D | null = null;
@@ -6850,7 +6852,9 @@ export class ExploreScene extends Phaser.Scene {
           const healedRunWrite = saveRunState(this.runState, bootStorage, undefined, {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
-          if (!healedRunWrite.ok) {
+          if (healedRunWrite.ok) {
+            this.noteQuotaReplayReclaimed(healedRunWrite);
+          } else {
             this.runWriteFailed = true;
             this.syncAggregateSaveWriteFailed();
           }
@@ -6873,7 +6877,9 @@ export class ExploreScene extends Phaser.Scene {
           const metaWrite = saveMetaProgress(this.metaProgress, bootStorage, undefined, {
             content: CONTENT_PACK,
           });
-          if (!metaWrite.ok) {
+          if (metaWrite.ok) {
+            this.noteQuotaReplayReclaimed(metaWrite);
+          } else {
             this.metaWriteFailed = true;
             this.syncAggregateSaveWriteFailed();
           }
@@ -6952,7 +6958,9 @@ export class ExploreScene extends Phaser.Scene {
                 const metaWrite = saveMetaProgress(this.metaProgress, bootStorage, undefined, {
                   content: CONTENT_PACK,
                 });
-                if (!metaWrite.ok) {
+                if (metaWrite.ok) {
+                  this.noteQuotaReplayReclaimed(metaWrite);
+                } else {
                   this.metaWriteFailed = true;
                   this.syncAggregateSaveWriteFailed();
                 }
@@ -6967,7 +6975,9 @@ export class ExploreScene extends Phaser.Scene {
               preRunBaseline: this.getRunPreRunBaseline(),
             });
             if (runWrite.ok) {
-              this.syncPersistedReplayForCurrentRun(bootStorage, this.runState);
+              if (!this.noteQuotaReplayReclaimed(runWrite)) {
+                this.syncPersistedReplayForCurrentRun(bootStorage, this.runState);
+              }
               this.hasSavedProgress = true;
             } else {
               this.runWriteFailed = true;
@@ -6999,6 +7009,7 @@ export class ExploreScene extends Phaser.Scene {
               content: CONTENT_PACK,
             });
             if (metaWrite.ok) {
+              this.noteQuotaReplayReclaimed(metaWrite);
               this.hasSavedProgress = true;
             } else {
               this.metaWriteFailed = true;
@@ -9405,6 +9416,15 @@ export class ExploreScene extends Phaser.Scene {
     this.cachedBaseCampStorageUsage = null;
   }
 
+  private noteQuotaReplayReclaimed(write: SaveWriteResult | null | undefined): boolean {
+    if (write != null && write.ok && write.reclaimedReplayOnQuota === true) {
+      this.lastSyncedReplayRef = null;
+      this.invalidateBaseCampSaveSlotsCache();
+      return true;
+    }
+    return false;
+  }
+
   private flushActiveSlotBeforeSlotOp(): boolean {
     if (this.cleanedUp) {
       this.cancelPendingRunSave();
@@ -9430,7 +9450,9 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (write.ok) {
         this.invalidateBaseCampSaveSlotsCache();
-        this.syncPersistedReplayForCurrentRun(activeStorage, state);
+        if (!this.noteQuotaReplayReclaimed(write)) {
+          this.syncPersistedReplayForCurrentRun(activeStorage, state);
+        }
         this.autosaveController?.reset();
         this.runSaveDirty = false;
         this.runWriteFailed = false;
@@ -9688,7 +9710,9 @@ export class ExploreScene extends Phaser.Scene {
         const healedRunWrite = saveRunState(this.runState, slotStorage, undefined, {
           preRunBaseline: this.getRunPreRunBaseline(),
         });
-        if (!healedRunWrite.ok) {
+        if (healedRunWrite.ok) {
+          this.noteQuotaReplayReclaimed(healedRunWrite);
+        } else {
           this.runWriteFailed = true;
           this.syncAggregateSaveWriteFailed();
         }
@@ -9711,7 +9735,9 @@ export class ExploreScene extends Phaser.Scene {
         const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
           content: CONTENT_PACK,
         });
-        if (!metaWrite.ok) {
+        if (metaWrite.ok) {
+          this.noteQuotaReplayReclaimed(metaWrite);
+        } else {
           this.metaWriteFailed = true;
           this.syncAggregateSaveWriteFailed();
         }
@@ -9786,7 +9812,9 @@ export class ExploreScene extends Phaser.Scene {
               const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
                 content: CONTENT_PACK,
               });
-              if (!metaWrite.ok) {
+              if (metaWrite.ok) {
+                this.noteQuotaReplayReclaimed(metaWrite);
+              } else {
                 this.metaWriteFailed = true;
                 this.syncAggregateSaveWriteFailed();
               }
@@ -9804,7 +9832,9 @@ export class ExploreScene extends Phaser.Scene {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
           if (runWrite.ok) {
-            this.syncPersistedReplayForCurrentRun(slotStorage, this.runState);
+            if (!this.noteQuotaReplayReclaimed(runWrite)) {
+              this.syncPersistedReplayForCurrentRun(slotStorage, this.runState);
+            }
             this.hasSavedProgress = true;
           } else {
             this.runWriteFailed = true;
@@ -9834,6 +9864,7 @@ export class ExploreScene extends Phaser.Scene {
             content: CONTENT_PACK,
           });
           if (metaWrite.ok) {
+            this.noteQuotaReplayReclaimed(metaWrite);
             this.hasSavedProgress = true;
           } else {
             this.metaWriteFailed = true;
@@ -10051,9 +10082,13 @@ export class ExploreScene extends Phaser.Scene {
           const write = saveRunState(state, slotStorage, undefined, {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
+          this.lastAutosaveRunReclaimedReplay =
+            write.ok && write.reclaimedReplayOnQuota === true;
           if (write.ok) {
             this.invalidateBaseCampSaveSlotsCache();
-            this.syncPersistedReplayForCurrentRun(slotStorage, state);
+            if (!this.noteQuotaReplayReclaimed(write)) {
+              this.syncPersistedReplayForCurrentRun(slotStorage, state);
+            }
           }
           this.handleControllerRunWriteOutcome(write.ok, trigger);
           return write.ok;
@@ -10162,7 +10197,9 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (write.ok) {
         this.invalidateBaseCampSaveSlotsCache();
-        this.syncPersistedReplayForCurrentRun(slotStorage, state);
+        if (!this.noteQuotaReplayReclaimed(write)) {
+          this.syncPersistedReplayForCurrentRun(slotStorage, state);
+        }
         const wasFailed = this.saveWriteFailed;
         this.hasSavedProgress = true;
         this.runWriteFailed = false;
@@ -10215,6 +10252,7 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = committed.meta;
         if (committed.metaWrite.ok) {
           this.invalidateBaseCampSaveSlotsCache();
+          this.noteQuotaReplayReclaimed(committed.metaWrite);
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -10224,7 +10262,11 @@ export class ExploreScene extends Phaser.Scene {
         }
       } else if (this.persistMeta && this.metaProgress !== null && this.metaWriteFailed === true) {
         mutatedStorage = true;
-        if (saveMetaProgress(this.metaProgress, slotStorage, undefined, { content: CONTENT_PACK }).ok) {
+        const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
+          content: CONTENT_PACK,
+        });
+        if (metaWrite.ok) {
+          this.noteQuotaReplayReclaimed(metaWrite);
           this.metaWriteFailed = false;
           this.hasSavedProgress = true;
         } else {
@@ -10270,6 +10312,7 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = committed.meta;
         if (committed.metaWrite.ok) {
           this.invalidateBaseCampSaveSlotsCache();
+          this.noteQuotaReplayReclaimed(committed.metaWrite);
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -10278,7 +10321,11 @@ export class ExploreScene extends Phaser.Scene {
           this.metaWriteFailed = true;
         }
       } else if (this.metaProgress !== null && this.metaWriteFailed === true) {
-        if (saveMetaProgress(this.metaProgress, slotStorage, undefined, { content: CONTENT_PACK }).ok) {
+        const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
+          content: CONTENT_PACK,
+        });
+        if (metaWrite.ok) {
+          this.noteQuotaReplayReclaimed(metaWrite);
           this.metaWriteFailed = false;
           this.hasSavedProgress = true;
         } else {
@@ -10313,7 +10360,9 @@ export class ExploreScene extends Phaser.Scene {
           preRunBaseline: this.getRunPreRunBaseline(),
         });
         if (write.ok) {
-          this.syncPersistedReplayForCurrentRun(slotStorage, state);
+          if (!this.noteQuotaReplayReclaimed(write)) {
+            this.syncPersistedReplayForCurrentRun(slotStorage, state);
+          }
           this.hasSavedProgress = true;
           this.runSaveDirty = false;
           this.runWriteFailed = false;
@@ -10337,7 +10386,11 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
           authoritativeTotalSpecies: CONTENT_PACK.species.length,
         });
-        if (saveMetaProgress(this.metaProgress, slotStorage, undefined, { content: CONTENT_PACK }).ok) {
+        const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
+          content: CONTENT_PACK,
+        });
+        if (metaWrite.ok) {
+          this.noteQuotaReplayReclaimed(metaWrite);
           this.hasSavedProgress = true;
           this.metaWriteFailed = false;
         } else {
@@ -10398,6 +10451,7 @@ export class ExploreScene extends Phaser.Scene {
       const baseCampState = this.runState;
       const baseCampTerminal =
         baseCampState.phase === 'victory' || baseCampState.phase === 'gameover';
+      let baseCampReclaimedReplay = false;
       if (
         baseCampTerminal &&
         this.persistMeta &&
@@ -10414,6 +10468,7 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = committed.meta;
         if (committed.metaWrite.ok) {
           this.invalidateBaseCampSaveSlotsCache();
+          baseCampReclaimedReplay = this.noteQuotaReplayReclaimed(committed.metaWrite);
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -10424,12 +10479,18 @@ export class ExploreScene extends Phaser.Scene {
         const stillFailed = this.syncAggregateSaveWriteFailed();
         this.saveNotice = stillFailed
           ? { tone: 'warn', text: SAVE_WRITE_FAILED_NOTICE_TEXT }
-          : null;
+          : baseCampReclaimedReplay
+            ? withSlotNoticePrefix(
+                { tone: 'saved', text: '✓ 进度已保存（空间紧张，已释放回放缓存保主档）' },
+                !this.isIsolatedBootMode ? this.activeSaveSlotId : undefined,
+              )
+            : null;
       } else if (this.persistMeta && this.metaProgress !== null) {
         const write = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
           content: CONTENT_PACK,
         });
         if (write.ok) {
+          baseCampReclaimedReplay = this.noteQuotaReplayReclaimed(write);
           this.hasSavedProgress = true;
           this.metaWriteFailed = false;
         } else {
@@ -10439,7 +10500,12 @@ export class ExploreScene extends Phaser.Scene {
         if (!write.ok) {
           this.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_NOTICE_TEXT };
         } else if (!stillFailed) {
-          this.saveNotice = null;
+          this.saveNotice = baseCampReclaimedReplay
+            ? withSlotNoticePrefix(
+                { tone: 'saved', text: '✓ 进度已保存（空间紧张，已释放回放缓存保主档）' },
+                !this.isIsolatedBootMode ? this.activeSaveSlotId : undefined,
+              )
+            : null;
         }
       }
       this.invalidateBaseCampSaveSlotsCache();
@@ -10454,13 +10520,18 @@ export class ExploreScene extends Phaser.Scene {
     let runOk = true;
     let metaAttempted = false;
     let metaOk = true;
+    let reclaimedReplayOnQuota = false;
 
     if (isTerminal && this.persistMeta) {
       if (this.autosaveController != null && this.autosaveController.getSnapshot().dirty) {
         const prevDefer = this.deferTerminalRunClearToWal;
         this.deferTerminalRunClearToWal = true;
         try {
+          this.lastAutosaveRunReclaimedReplay = false;
           this.autosaveController.flushManual(state);
+          if (this.lastAutosaveRunReclaimedReplay) {
+            reclaimedReplayOnQuota = true;
+          }
         } finally {
           this.deferTerminalRunClearToWal = prevDefer;
           this.syncAutosaveDirtyFlag();
@@ -10481,6 +10552,9 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = committed.meta;
         metaOk = committed.metaWrite.ok;
         if (metaOk) {
+          if (this.noteQuotaReplayReclaimed(committed.metaWrite)) {
+            reclaimedReplayOnQuota = true;
+          }
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           runOk = this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -10489,9 +10563,13 @@ export class ExploreScene extends Phaser.Scene {
         }
       } else if (this.metaProgress !== null) {
         metaAttempted = true;
-        metaOk = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
+        const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
           content: CONTENT_PACK,
-        }).ok;
+        });
+        metaOk = metaWrite.ok;
+        if (metaOk && this.noteQuotaReplayReclaimed(metaWrite)) {
+          reclaimedReplayOnQuota = true;
+        }
         this.metaWriteFailed = !metaOk;
         if (metaOk && this.persistRun) {
           runOk = this.tryClearRunSave();
@@ -10510,7 +10588,11 @@ export class ExploreScene extends Phaser.Scene {
           if (!isTerminal) {
             runAttempted = true;
           }
+          this.lastAutosaveRunReclaimedReplay = false;
           runOk = controller.flushManual(state);
+          if (runOk && this.lastAutosaveRunReclaimedReplay) {
+            reclaimedReplayOnQuota = true;
+          }
           this.runWriteFailed = !runOk;
         } finally {
           this.inPersistStep = prevInPersistStep;
@@ -10524,9 +10606,13 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
           authoritativeTotalSpecies: CONTENT_PACK.species.length,
         });
-        metaOk = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
+        const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
           content: CONTENT_PACK,
-        }).ok;
+        });
+        metaOk = metaWrite.ok;
+        if (metaOk && this.noteQuotaReplayReclaimed(metaWrite)) {
+          reclaimedReplayOnQuota = true;
+        }
         this.metaWriteFailed = !metaOk;
       }
     }
@@ -10534,6 +10620,15 @@ export class ExploreScene extends Phaser.Scene {
     const anyWriteAttempted = runAttempted || metaAttempted;
     const stillFailed = this.syncAggregateSaveWriteFailed();
     const allWritesOk = runOk && metaOk && !stillFailed;
+    const appendReclaimNotice = (notice: SaveNoticeView): SaveNoticeView => {
+      if (!reclaimedReplayOnQuota) {
+        return notice;
+      }
+      const text = notice.text.endsWith('）')
+        ? `${notice.text.slice(0, -1)} · 空间紧张已释放回放缓存保主档）`
+        : `${notice.text}（空间紧张，已释放回放缓存保主档）`;
+      return { tone: notice.tone, text };
+    };
 
     if (anyWriteAttempted && allWritesOk) {
       this.hasSavedProgress = true;
@@ -10557,7 +10652,10 @@ export class ExploreScene extends Phaser.Scene {
               tone: 'saved',
               text: `✓ 进度已保存 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
             };
-      this.saveNotice = withSlotNoticePrefix(rawNotice, activeNoticeSlotId);
+      this.saveNotice = withSlotNoticePrefix(
+        appendReclaimNotice(rawNotice),
+        activeNoticeSlotId,
+      );
       this.audio.playCue('ui-click', { variant: 'confirm' });
     } else if (
       !anyWriteAttempted &&
@@ -10584,7 +10682,10 @@ export class ExploreScene extends Phaser.Scene {
               tone: 'saved',
               text: '本局已结算（局内存档已清理）',
             };
-      this.saveNotice = withSlotNoticePrefix(rawNotice, activeNoticeSlotId);
+      this.saveNotice = withSlotNoticePrefix(
+        appendReclaimNotice(rawNotice),
+        activeNoticeSlotId,
+      );
     } else {
       this.saveWriteFailed = true;
       this.saveNotice = {
@@ -10842,6 +10943,7 @@ export class ExploreScene extends Phaser.Scene {
         content: CONTENT_PACK,
       });
       if (write.ok) {
+        this.noteQuotaReplayReclaimed(write);
         this.hasSavedProgress = true;
         this.metaWriteFailed = false;
         if (this.pendingTerminalSettlementBaseline != null) {
@@ -11545,6 +11647,7 @@ export class ExploreScene extends Phaser.Scene {
         },
       );
       if (metaWrite.ok) {
+        this.noteQuotaReplayReclaimed(metaWrite);
         this.hasSavedProgress = true;
         this.metaWriteFailed = false;
         anyLaunchWriteSucceeded = true;
@@ -11690,7 +11793,9 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (runWrite.ok) {
         this.invalidateBaseCampSaveSlotsCache();
-        this.syncPersistedReplayForCurrentRun(slotStorage, freshRun);
+        if (!this.noteQuotaReplayReclaimed(runWrite)) {
+          this.syncPersistedReplayForCurrentRun(slotStorage, freshRun);
+        }
         this.hasSavedProgress = true;
         this.runWriteFailed = false;
         anyLaunchWriteSucceeded = true;
@@ -13095,6 +13200,7 @@ export class ExploreScene extends Phaser.Scene {
         this.preRunUnboundStarterIds = [];
         if (committed.metaWrite.ok) {
           this.invalidateBaseCampSaveSlotsCache();
+          this.noteQuotaReplayReclaimed(committed.metaWrite);
           this.pendingTerminalSettlementBaseline = null;
           this.metaWriteFailed = false;
           const cleanupOk = this.applyTransactionalSettlementCleanupOutcome(committed);
@@ -13127,6 +13233,7 @@ export class ExploreScene extends Phaser.Scene {
           });
           if (metaWrite.ok) {
             this.invalidateBaseCampSaveSlotsCache();
+            this.noteQuotaReplayReclaimed(metaWrite);
             this.metaWriteFailed = false;
             this.hasSavedProgress = true;
             anyWriteSucceeded = true;

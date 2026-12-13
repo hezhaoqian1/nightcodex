@@ -168,6 +168,17 @@ class MemoryStorage implements StorageLike {
   public readonly store = new Map<string, string>();
   public readonly ops: string[] = [];
   public failOnSetKey: string | null = null;
+  public maxBytes: number | null = null;
+  public failSetKeyIfPresent: { readonly targetKey: string; readonly whileKeyPresent: string } | null =
+    null;
+
+  public totalChars(): number {
+    let total = 0;
+    for (const [k, v] of this.store.entries()) {
+      total += k.length + v.length;
+    }
+    return total;
+  }
 
   public getItem(key: string): string | null {
     this.ops.push(`get:${key}`);
@@ -178,6 +189,24 @@ class MemoryStorage implements StorageLike {
     this.ops.push(`set:${key}`);
     if (this.failOnSetKey === key) {
       throw new Error(`QuotaExceededError: setItem(${key})`);
+    }
+    if (
+      this.failSetKeyIfPresent !== null &&
+      this.failSetKeyIfPresent.targetKey === key &&
+      this.store.has(this.failSetKeyIfPresent.whileKeyPresent)
+    ) {
+      throw new Error(`QuotaExceededError: setItem(${key})`);
+    }
+    if (this.maxBytes !== null) {
+      let nextTotal = key.length + value.length;
+      for (const [k, v] of this.store.entries()) {
+        if (k !== key) {
+          nextTotal += k.length + v.length;
+        }
+      }
+      if (nextTotal > this.maxBytes) {
+        throw new Error(`QuotaExceededError: setItem(${key})`);
+      }
     }
     this.store.set(key, value);
   }
@@ -258,13 +287,17 @@ function installBrowserEnv(search = ''): TestEnv {
 
 interface ExploreSceneReplayPriv {
   runState: RunState | null;
+  metaProgress: unknown;
   baseCampOpen: boolean;
   saveWriteFailed: boolean;
+  saveNotice: { readonly tone: string; readonly text: string } | null;
+  cachedBaseCampStorageUsage: unknown;
   lastSyncedReplayRef: unknown;
   dispatch(input: Input, isRepeat?: boolean): void;
   launchHubRun(opts?: { ensureMeta?: boolean; seedOverride?: number }): void;
   flushSaveSilently(event?: 'pagehide' | 'beforeunload' | 'visibility_hidden' | 'dispose'): void;
   flushSaveManually(): void;
+  getBaseCampStorageUsageReport?(): unknown;
 }
 
 function findWalkableDirections(state: RunState, count: number): Direction[] {
@@ -828,6 +861,155 @@ describe('Stage 5.3A — Deterministic Replay Recorder & NCR1 Wiring in ExploreS
         expect(scene.handleSwitchSaveSlot(1).ok).toBe(true);
         expect(priv.baseCampOpen).toBe(true);
         expect(priv.lastSyncedReplayRef).toBeNull();
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
+  it('[Stage 16.1] invalidates replay/usage cache and surfaces honest tight-quota manual-save notices when saveRunState or saveMetaProgress reclaims replay', () => {
+    // (a) Tight-quota saveRunState via flushSaveManually() on Slot 2 (slotId=1):
+    //     reclaims nightcodex.slot1.replay.v1, skips immediate wasteful replay re-write,
+    //     clears lastSyncedReplayRef, and preserves Slot 2 prefix in saveNotice.
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneReplayPriv;
+      try {
+        expect(scene.handleSwitchSaveSlot(1).ok).toBe(true);
+        priv.dispatch({ type: 'wait' });
+        priv.flushSaveManually();
+        expect(priv.lastSyncedReplayRef).not.toBeNull();
+
+        const slot1ReplayKey = resolveSlotStorageKey(1, REPLAY_STORAGE_KEY);
+        const hugeSlot1Replay = `NCR1-0123456789abcdef-${'Q'.repeat(16_000)}`;
+        env.storage.store.set(slot1ReplayKey, hugeSlot1Replay);
+
+        priv.dispatch({ type: 'wait' });
+        env.storage.maxBytes = env.storage.totalChars() - 100;
+        env.storage.ops.length = 0;
+
+        priv.flushSaveManually();
+
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(env.storage.store.has(slot1ReplayKey)).toBe(false);
+        expect(env.storage.ops.filter((op) => op === `set:${slot1ReplayKey}`)).toHaveLength(0);
+        expect(priv.lastSyncedReplayRef).toBeNull();
+        expect(priv.saveNotice?.text).toContain('档位 2 ·');
+        expect(priv.saveNotice?.text).toContain('已释放回放缓存');
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // (b) Tight-quota saveMetaProgress during flushSaveManually() (after saveRunState + replay sync already ran!):
+    //     reclaims nightcodex.replay.v1, resets lastSyncedReplayRef to null, displays 已释放回放缓存,
+    //     AND when quota is freed and flushSaveManually() runs again on the SAME frame (no movement!),
+    //     nightcodex.replay.v1 IS re-persisted cleanly without the reclaimed suffix.
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneReplayPriv;
+      try {
+        // Two manual saves so both run.bak and meta.bak already exist on disk
+        priv.dispatch({ type: 'wait' });
+        priv.flushSaveManually();
+        priv.dispatch({ type: 'wait' });
+        priv.flushSaveManually();
+        expect(priv.lastSyncedReplayRef).not.toBeNull();
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(true);
+
+        // Step forward so saveRunState + replay sync both run first, then saveMetaProgress hits
+        // tight quota while nightcodex.replay.v1 is still present and reclaims it.
+        priv.dispatch({ type: 'wait' });
+        env.storage.failSetKeyIfPresent = {
+          targetKey: 'nightcodex.meta.v1',
+          whileKeyPresent: REPLAY_STORAGE_KEY,
+        };
+
+        priv.flushSaveManually();
+
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(false);
+        expect(priv.lastSyncedReplayRef).toBeNull();
+        expect(priv.saveNotice?.text).toContain('已释放回放缓存');
+
+        // Free quota and call flushSaveManually() again on the SAME frame (zero movement!)
+        env.storage.failSetKeyIfPresent = null;
+        priv.flushSaveManually();
+
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(true);
+        expect(priv.lastSyncedReplayRef).not.toBeNull();
+        expect(priv.saveNotice?.text).not.toContain('已释放回放缓存');
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // (c) Base Camp manual save under tight quota surfaces 已释放回放缓存 notice and invalidates caches
+    {
+      const env = installBrowserEnv('');
+      const starterRun = createRun(16102, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const baseCampMeta = {
+        ...mergeMetaFromRun(null, starterRun, { authoritativeTotalSpecies: CONTENT_PACK.species.length }),
+        runsAttempted: 1,
+        runsCompleted: 1,
+        bestFloor: 2,
+        lastRunSummary: {
+          outcome: 'victory' as const,
+          floorReached: 2,
+          maxFloors: 5,
+          battlesWon: 4,
+          newlyPactedSpeciesIds: [],
+          difficultyId: 'standard',
+          deathCause: null,
+        },
+      };
+      expect(saveMetaProgress(baseCampMeta, env.storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneReplayPriv;
+      try {
+        expect(priv.baseCampOpen).toBe(true);
+        // Seed a large stale replay sidecar and populate usage cache
+        env.storage.store.set(REPLAY_STORAGE_KEY, `NCR1-0123456789abcdef-${'B'.repeat(12_000)}`);
+        priv.cachedBaseCampStorageUsage = { cached: true };
+        priv.lastSyncedReplayRef = { fake: true };
+        priv.metaProgress = {
+          ...(priv.metaProgress as Record<string, unknown>),
+          bestFloor: 4,
+        };
+        env.storage.maxBytes = env.storage.totalChars() - 100;
+
+        priv.flushSaveManually();
+
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(false);
+        expect(priv.lastSyncedReplayRef).toBeNull();
+        expect(priv.cachedBaseCampStorageUsage).not.toEqual({ cached: true });
+        if (priv.cachedBaseCampStorageUsage !== null) {
+          expect(
+            (priv.cachedBaseCampStorageUsage as { slots: Array<{ replayChars: number }> }).slots[0]
+              ?.replayChars,
+          ).toBe(0);
+        }
+        expect(priv.saveNotice?.tone).toBe('saved');
+        expect(priv.saveNotice?.text).toContain('✓ 进度已保存');
+        expect(priv.saveNotice?.text).toContain('已释放回放缓存');
       } finally {
         scene.dispose();
         env.restore();

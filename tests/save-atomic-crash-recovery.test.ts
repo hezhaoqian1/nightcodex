@@ -4074,4 +4074,156 @@ describe('Stage 2 Atomic Storage — Static Architecture & Originality Redline G
       expect(s.store.get(replayKey)).toBe(ncr1Blob);
     }
   });
+
+  it('[Stage 16.1] propagates reclaimedOptionalKeysOnQuota and reclaimedReplayOnQuota on tight-quota reclamation while keeping normal writes plain { ok: true }', async () => {
+    const {
+      commitSettledRunToStorage,
+      createDefaultMetaProgress,
+      saveMetaProgress,
+      saveRunState,
+    } = await import('../src/save/storage');
+    const { CONTENT_PACK } = await import('../src/data/content-pack');
+    const { createRun } = await import('../src/sim/index');
+
+    const replayKey = 'nightcodex.replay.v1';
+    const ncr1Blob = `NCR1-0123456789abcdef-${'R'.repeat(16_000)}`;
+    const m0 = makeMockMetaJson(1, 0, 2);
+    const m1 = makeMockMetaJson(2, 1, 5);
+
+    // 1. executeTransactionalSettlement: normal write omits reclaimedOptionalKeysOnQuota; tight-quota write includes it
+    {
+      const normalStorage = new FaultyStorage();
+      normalStorage.store.set(TEST_META_KEY, m0.json);
+      normalStorage.store.set(TEST_RUN_KEY, JSON.stringify({ schemaVersion: 1, stateHash: '1234abcd' }));
+      const normalTxn = executeTransactionalSettlement({
+        storage: normalStorage,
+        metaKey: TEST_META_KEY,
+        runKey: TEST_RUN_KEY,
+        txnId: '1111222233334444',
+        runStateHash: '1234abcd',
+        metaHashBefore: m0.hash,
+        metaHashAfter: m1.hash,
+        metaPayload: m1.json,
+        createdAt: 1_799_600_000_000,
+        reclaimOptionalKeysOnQuota: [{ key: replayKey }],
+      });
+      expect(normalTxn.ok).toBe(true);
+      expect(normalTxn.reclaimedOptionalKeysOnQuota).toBeUndefined();
+      expect('reclaimedOptionalKeysOnQuota' in normalTxn).toBe(false);
+
+      const tightStorage = new FaultyStorage();
+      tightStorage.store.set(TEST_META_KEY, m0.json);
+      tightStorage.store.set(TEST_RUN_KEY, JSON.stringify({ schemaVersion: 1, stateHash: '1234abcd' }));
+      tightStorage.store.set(replayKey, ncr1Blob);
+      tightStorage.maxBytes =
+        TEST_META_KEY.length +
+        m1.json.length +
+        getBackupStorageKey(TEST_META_KEY).length +
+        m0.json.length +
+        1024;
+      const tightTxn = executeTransactionalSettlement({
+        storage: tightStorage,
+        metaKey: TEST_META_KEY,
+        runKey: TEST_RUN_KEY,
+        txnId: '5555666677778888',
+        runStateHash: '1234abcd',
+        metaHashBefore: m0.hash,
+        metaHashAfter: m1.hash,
+        metaPayload: m1.json,
+        createdAt: 1_799_600_001_000,
+        reclaimOptionalKeysOnQuota: [{ key: replayKey }],
+      });
+      expect(tightTxn.ok).toBe(true);
+      expect(tightTxn.reclaimedOptionalKeysOnQuota).toEqual([replayKey]);
+      expect(tightStorage.store.has(replayKey)).toBe(false);
+    }
+
+    // 2. saveMetaProgress, saveRunState, and commitSettledRunToStorage (WAL & non-WAL)
+    const rawStorage = new FaultyStorage();
+    const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+    expect(saveMetaProgress(baseMeta, rawStorage, undefined, { content: CONTENT_PACK })).toEqual({
+      ok: true,
+    });
+    const runState = createRun(16101, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    expect(saveRunState(runState, rawStorage)).toEqual({ ok: true });
+
+    // 2a. Tight-quota saveMetaProgress -> { ok: true, reclaimedReplayOnQuota: true }
+    rawStorage.store.set(replayKey, ncr1Blob);
+    rawStorage.maxBytes = rawStorage.totalChars() + 5;
+    const upgradedMeta = {
+      ...baseMeta,
+      bestFloor: 4,
+      runsAttempted: 2,
+      unlockedRelicIds: ['relic_night_lantern', 'relic_ash_bell'],
+    };
+    const metaTightRes = saveMetaProgress(upgradedMeta, rawStorage, undefined, {
+      content: CONTENT_PACK,
+    });
+    expect(metaTightRes).toEqual({ ok: true, reclaimedReplayOnQuota: true });
+    expect(rawStorage.store.has(replayKey)).toBe(false);
+
+    // 2b. Tight-quota saveRunState -> { ok: true, reclaimedReplayOnQuota: true }
+    rawStorage.maxBytes = null;
+    rawStorage.store.set(replayKey, ncr1Blob);
+    rawStorage.maxBytes = rawStorage.totalChars() - 100;
+    const progressedRun = { ...runState, tick: runState.tick + 1 };
+    const runTightRes = saveRunState(progressedRun, rawStorage);
+    expect(runTightRes).toEqual({ ok: true, reclaimedReplayOnQuota: true });
+    expect(rawStorage.store.has(replayKey)).toBe(false);
+
+    // 2c. WAL commitSettledRunToStorage -> plain { ok: true } when normal, { ok: true, reclaimedReplayOnQuota: true } on tight quota
+    const victoryRun = { ...progressedRun, phase: 'victory' as const, floor: 5 };
+    rawStorage.maxBytes = null;
+    const normalWalCommit = commitSettledRunToStorage(
+      upgradedMeta,
+      victoryRun,
+      CONTENT_PACK,
+      rawStorage,
+      undefined,
+      { useTransactionLog: true, clearRun: true },
+    );
+    expect(normalWalCommit.metaWrite).toEqual({ ok: true });
+
+    rawStorage.store.set(replayKey, ncr1Blob);
+    rawStorage.maxBytes = rawStorage.totalChars() - 100;
+    const tightWalCommit = commitSettledRunToStorage(
+      upgradedMeta,
+      victoryRun,
+      CONTENT_PACK,
+      rawStorage,
+      undefined,
+      { useTransactionLog: true, clearRun: true },
+    );
+    expect(tightWalCommit.metaWrite).toEqual({ ok: true, reclaimedReplayOnQuota: true });
+    expect(rawStorage.store.has(replayKey)).toBe(false);
+
+    // 2d. Non-WAL commitSettledRunToStorage -> plain { ok: true } when normal, { ok: true, reclaimedReplayOnQuota: true } on tight quota
+    rawStorage.maxBytes = null;
+    const normalNonWalCommit = commitSettledRunToStorage(
+      upgradedMeta,
+      victoryRun,
+      CONTENT_PACK,
+      rawStorage,
+      undefined,
+      { useTransactionLog: false, clearRun: true },
+    );
+    expect(normalNonWalCommit.metaWrite).toEqual({ ok: true });
+
+    rawStorage.store.set(replayKey, ncr1Blob);
+    rawStorage.maxBytes = rawStorage.totalChars() - 100;
+    const tightNonWalCommit = commitSettledRunToStorage(
+      upgradedMeta,
+      victoryRun,
+      CONTENT_PACK,
+      rawStorage,
+      undefined,
+      { useTransactionLog: false, clearRun: true },
+    );
+    expect(tightNonWalCommit.metaWrite).toEqual({ ok: true, reclaimedReplayOnQuota: true });
+    expect(rawStorage.store.has(replayKey)).toBe(false);
+  });
 });
