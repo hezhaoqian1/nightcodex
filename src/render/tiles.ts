@@ -85,8 +85,15 @@ type ActiveRoomMarker = Exclude<RoomMarker, 'none'>;
 
 interface MarkerSealStyle {
   readonly ringAccent: string;
+  readonly floorRingStatic: string;
+  readonly floorTickStatic: string;
+  readonly wallRingStatic: string;
+  readonly wallTickStatic: string;
   /** Present only on seals that emit a pulsing nocturnal floor aura (`exit`, `boss`). */
   readonly glowColor?: string;
+  readonly glowStop0?: string;
+  readonly glowStop1?: string;
+  readonly glowStop2?: string;
 }
 
 interface Anchor2D {
@@ -194,6 +201,13 @@ const SCRATCH_LIGHT_X: number[] = [];
 const SCRATCH_LIGHT_Y: number[] = [];
 const SCRATCH_LIGHT_R: number[] = [];
 const SCRATCH_LIGHT_A: number[] = [];
+/** Reusable stack-disciplined scratch parallel arrays for frame-shared Pass-3 candidate lights (computed once for walkable + wall passes). */
+const SCRATCH_FRAME_LIGHT_X: number[] = [];
+const SCRATCH_FRAME_LIGHT_Y: number[] = [];
+const SCRATCH_FRAME_LIGHT_R: number[] = [];
+const SCRATCH_FRAME_LIGHT_A: number[] = [];
+/** Reusable stack-disciplined 4-float-per-frame scratch stack for emitted Pass-3 clip bounds (minX, minY, maxX, maxY). */
+const SCRATCH_CLIP_BOUNDS: number[] = [];
 /** Reusable scratch buffers for Pass-3 light-pool 2D clip-span coalescing (zero steady-state heap allocations). */
 const SCRATCH_CLIP_CELL_X: number[] = [];
 const SCRATCH_CLIP_CELL_Y: number[] = [];
@@ -213,6 +227,126 @@ type LinearGradientStops = readonly (readonly [number, string])[];
 
 const WALL_SEED_PREFIX_FLOOR_1_STR = 'wall:f1:';
 const WALL_SEED_PREFIX_FLOOR_1_HASH = hashVisualSeed(WALL_SEED_PREFIX_FLOOR_1_STR);
+const FOG_SEED_PREFIX_STR = 'fog:';
+const FOG_SEED_PREFIX_HASH = hashVisualSeed(FOG_SEED_PREFIX_STR);
+
+const FLOOR1_WALL_COLORS = Object.freeze({
+  reliefFill: withAlpha(PALETTE.bgElevated, 0.42),
+  reliefOuter: withAlpha(PALETTE.borderStrong, 0.36),
+  reliefInner: withAlpha(PALETTE.borderSubtle, 0.46),
+  reliefGroove: withAlpha(PALETTE.inkDeep, 0.68),
+  recessedBand: withAlpha(PALETTE.inkDeep, 0.36),
+  faceBrickHi: withAlpha(PALETTE.borderSubtle, 0.28),
+  faceBrickSeam: withAlpha(PALETTE.bgAbyss, 0.66),
+  capBrow: withAlpha(PALETTE.borderSubtle, 0.38),
+  capJointHi: withAlpha(PALETTE.borderStrong, 0.3),
+  capJointSeam: withAlpha(PALETTE.inkDeep, 0.66),
+  fluteHi: withAlpha(PALETTE.borderStrong, 0.2),
+  fluteSeam: withAlpha(PALETTE.bgAbyss, 0.54),
+  sideEdge: withAlpha(PALETTE.borderSubtle, 0.55),
+  upperBase: withAlpha(PALETTE.borderStrong, 0.72),
+  upperAccent: withAlpha(PALETTE.textMuted, 0.78),
+  overhangShadow: withAlpha(PALETTE.bgAbyss, 0.78),
+  plinth: withAlpha(PALETTE.inkDeep, 0.78),
+  moss: withAlpha(PALETTE.jadeDark, 0.36),
+});
+
+function buildThemedWallColors(floor: ThemedWallFloor) {
+  const p = getFloorTheme(floor).palette;
+  return Object.freeze({
+    recessedBand: withAlpha(p.wallShadowInk, 0.36),
+    faceBrickHi: withAlpha(p.wallTrimSubtle, 0.28),
+    faceBrickSeam: withAlpha(p.abyssBg, 0.66),
+    capJointHi: withAlpha(p.wallTrimSubtle, 0.34),
+    capJointSeam: withAlpha(p.wallShadowInk, 0.58),
+    sideEdge: withAlpha(p.wallTrimSubtle, 0.58),
+    upperEdge: withAlpha(p.wallTrimStrong, 0.96),
+    overhangHi: withAlpha(p.wallTrimStrong, 0.94),
+    overhangShadow: withAlpha(p.abyssBg, 0.8),
+    plinth: withAlpha(p.wallShadowInk, 0.78),
+    accentDark: withAlpha(p.accentDark, 0.38),
+    accentMid: withAlpha(p.accentMid, 0.24),
+  });
+}
+
+const THEMED_WALL_COLORS = Object.freeze({
+  2: buildThemedWallColors(2),
+  3: buildThemedWallColors(3),
+  4: buildThemedWallColors(4),
+  5: buildThemedWallColors(5),
+});
+
+function buildFloorFogAndTideColors(floor: FloorNumber) {
+  const p = getFloorTheme(floor).palette;
+  return Object.freeze({
+    abyssGlintHex: p.abyssGlint,
+    hiddenGlint: withAlpha(p.abyssGlint, 0.22),
+    exploredWallFog: withAlpha(p.abyssBg, EXPLORED_WALL_FOG_ALPHA),
+    exploredFloorFog: withAlpha(p.abyssBg, EXPLORED_FLOOR_FOG_ALPHA),
+    accentBrightHex: p.accentBright,
+    accentMidHex: p.accentMid,
+    corrodeExploredStroke: withAlpha(p.accentBright, 0.5),
+    corrodeSurgeFill: withAlpha(p.accentMid, 0.2),
+    corrodeSurgeRimStroke: withAlpha(p.accentBright, 0.82),
+  });
+}
+
+const FLOOR_FOG_TIDE_COLORS = Object.freeze({
+  1: buildFloorFogAndTideColors(1),
+  2: buildFloorFogAndTideColors(2),
+  3: buildFloorFogAndTideColors(3),
+  4: buildFloorFogAndTideColors(4),
+  5: buildFloorFogAndTideColors(5),
+});
+
+interface VignetteStopSpec {
+  readonly stop0: string;
+  readonly stop1Offset: number;
+  readonly stop1Color: string;
+  readonly stop2Offset: number;
+  readonly stop2Color: string;
+  readonly stop3Color: string;
+}
+
+function buildViewportVignetteStops(floor: FloorNumber): VignetteStopSpec {
+  const p = getFloorTheme(floor).palette;
+  if (floor === 2) {
+    return Object.freeze({
+      stop0: withAlpha(p.abyssBg, 0),
+      stop1Offset: 0.58,
+      stop1Color: withAlpha(p.wallFace, 0.14),
+      stop2Offset: 0.82,
+      stop2Color: withAlpha(p.abyssBg, 0.36),
+      stop3Color: withAlpha(p.abyssBg, 0.62),
+    });
+  }
+  if (floor === 5) {
+    return Object.freeze({
+      stop0: withAlpha(p.abyssBg, 0),
+      stop1Offset: 0.64,
+      stop1Color: withAlpha(p.wallFace, 0.14),
+      stop2Offset: 0.86,
+      stop2Color: withAlpha(p.abyssBg, 0.38),
+      stop3Color: withAlpha(p.abyssBg, 0.66),
+    });
+  }
+  return Object.freeze({
+    stop0: withAlpha(p.abyssBg, 0),
+    stop1Offset: 0.62,
+    stop1Color: withAlpha(p.abyssBg, 0.08),
+    stop2Offset: 0.86,
+    stop2Color: withAlpha(p.abyssBg, 0.34),
+    stop3Color: withAlpha(p.abyssBg, 0.62),
+  });
+}
+
+const VIEWPORT_VIGNETTE_STOPS: Readonly<Record<FloorNumber, VignetteStopSpec>> = Object.freeze({
+  1: buildViewportVignetteStops(1),
+  2: buildViewportVignetteStops(2),
+  3: buildViewportVignetteStops(3),
+  4: buildViewportVignetteStops(4),
+  5: buildViewportVignetteStops(5),
+});
 
 const FLOOR1_WALL_FACE_STOPS: LinearGradientStops = Object.freeze([
   Object.freeze([0, withAlpha(PALETTE.bgAbyss, 0.42)] as const),
@@ -232,12 +366,6 @@ const FLOOR1_WALL_DROP_STOPS: LinearGradientStops = Object.freeze([
   Object.freeze([1, withAlpha(PALETTE.bgAbyss, 0.8)] as const),
 ]);
 
-const FLOOR_KEY_PREFIXES: Readonly<Record<ThemedWallFloor, string>> = Object.freeze({
-  2: 'f2',
-  3: 'f3',
-  4: 'f4',
-  5: 'f5',
-});
 const WALL_SEED_PREFIX_STRS: Readonly<Record<ThemedWallFloor, string>> = Object.freeze({
   2: 'wall:f2:',
   3: 'wall:f3:',
@@ -377,19 +505,38 @@ function nextWallRng(): number {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
 
-const MARKER_SEAL_STYLES: Readonly<Record<ActiveRoomMarker, MarkerSealStyle>> = {
-  entrance: { ringAccent: PALETTE.borderStrong },
-  encounter: { ringAccent: PALETTE.foeOchre },
-  relic: { ringAccent: PALETTE.jadeBright },
-  sanctuary: { ringAccent: PALETTE.jadeBright },
-  exit: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
-  boss: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
-  vault: { ringAccent: PALETTE.amberBright },
-  trap: { ringAccent: PALETTE.dangerCoral },
-  altar: { ringAccent: PALETTE.weaknessViolet },
-  elite: { ringAccent: PALETTE.foeOchre },
-  secret: { ringAccent: PALETTE.jadeBright },
-};
+function buildMarkerSealStyle(ringAccent: string, glowColor?: string): MarkerSealStyle {
+  const pulses = glowColor !== undefined;
+  return Object.freeze({
+    ringAccent,
+    floorRingStatic: withAlpha(ringAccent, pulses ? 0.44 : 0.48),
+    floorTickStatic: withAlpha(ringAccent, pulses ? 0.56 : 0.42),
+    wallRingStatic: withAlpha(ringAccent, pulses ? 0.44 : 0.56),
+    wallTickStatic: withAlpha(ringAccent, pulses ? 0.56 : 0.44),
+    ...(glowColor !== undefined
+      ? {
+          glowColor,
+          glowStop0: withAlpha(glowColor, 0.3),
+          glowStop1: withAlpha(glowColor, 0.12),
+          glowStop2: withAlpha(glowColor, 0),
+        }
+      : {}),
+  });
+}
+
+const MARKER_SEAL_STYLES: Readonly<Record<ActiveRoomMarker, MarkerSealStyle>> = Object.freeze({
+  entrance: buildMarkerSealStyle(PALETTE.borderStrong),
+  encounter: buildMarkerSealStyle(PALETTE.foeOchre),
+  relic: buildMarkerSealStyle(PALETTE.jadeBright),
+  sanctuary: buildMarkerSealStyle(PALETTE.jadeBright),
+  exit: buildMarkerSealStyle(PALETTE.amberBright, PALETTE.amberPrimary),
+  boss: buildMarkerSealStyle(PALETTE.amberBright, PALETTE.amberPrimary),
+  vault: buildMarkerSealStyle(PALETTE.amberBright),
+  trap: buildMarkerSealStyle(PALETTE.dangerCoral),
+  altar: buildMarkerSealStyle(PALETTE.weaknessViolet),
+  elite: buildMarkerSealStyle(PALETTE.foeOchre),
+  secret: buildMarkerSealStyle(PALETTE.jadeBright),
+});
 
 function normalizeTime(timeSec?: number): number {
   return typeof timeSec === 'number' && Number.isFinite(timeSec) ? timeSec : 0;
@@ -453,12 +600,16 @@ function drawHiddenTile(
   ctx.fillRect(x, y, size, size);
 
   // Zero-gradient deterministic ink-dust micro-glint so unexplored abyss stays atmospheric at 60 FPS.
-  const h = hashVisualSeed(`fog:${tile.gridX}:${tile.gridY}`);
+  const h = hashGridSeed(FOG_SEED_PREFIX_HASH, FOG_SEED_PREFIX_STR, tile.gridX, tile.gridY);
   if ((h & 3) === 0) {
     const gx = x + Math.round(((h >>> 2) % 60 + 20) * size * 0.01);
     const gy = y + Math.round(((h >>> 9) % 60 + 20) * size * 0.01);
     const r = Math.max(1, Math.round(size * 0.05));
-    ctx.fillStyle = withAlpha(theme.palette.abyssGlint, 0.22);
+    const fogColors = FLOOR_FOG_TIDE_COLORS[resolveFloorNumber(theme.floor)];
+    ctx.fillStyle =
+      theme.palette.abyssGlint === fogColors.abyssGlintHex
+        ? fogColors.hiddenGlint
+        : withAlpha(theme.palette.abyssGlint, 0.22);
     ctx.fillRect(gx, gy, r, r);
   }
 }
@@ -547,7 +698,7 @@ function drawWallCapRelief(
   const nh = rh * 0.84;
   if (nw > 3 && nh > 3) {
     const nc = Math.min(nw, nh) * 0.26;
-    ctx.fillStyle = withAlpha(PALETTE.bgElevated, 0.42);
+    ctx.fillStyle = FLOOR1_WALL_COLORS.reliefFill;
     ctx.beginPath();
     traceChamferedRect(ctx, nx, ny, nw, nh, nc);
     ctx.fill();
@@ -561,14 +712,14 @@ function drawWallCapRelief(
   ctx.lineWidth = grooveWidth;
 
   // Double-bevel highlight shoulder (outer moonlit rim + secondary inner chamfer lip).
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.36);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.reliefOuter;
   traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, 0.85 * scale);
 
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.46);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.reliefInner;
   traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, 0.4 * scale);
 
   // Deep incised parapet masonry groove.
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.68);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.reliefGroove;
   traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, 0);
 
   ctx.lineCap = prevLineCap;
@@ -608,7 +759,7 @@ function drawCarvedRuinWall(
   const sizeKey = Math.round(size * 10);
   const faceShade = getCachedTileLinearGradient(
     ctx,
-    `wallFace:${sizeKey}`,
+    packWallGradKey(1, 0, sizeKey),
     0,
     capH,
     0,
@@ -619,7 +770,7 @@ function drawCarvedRuinWall(
 
   // Recessed vertical masonry under-coping shading band separating the south wall face from adjacent floor slabs.
   const recessedBandH = Math.min(faceH * 0.4, Math.max(2, Math.round(faceH * 0.25)));
-  ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.36);
+  ctx.fillStyle = FLOOR1_WALL_COLORS.recessedBand;
   ctx.fillRect(x, faceY, size, recessedBandH);
 
   // Seeded carved brick seams across the wall face.
@@ -628,14 +779,14 @@ function drawCarvedRuinWall(
   const botBrickX1 = x + size * (0.18 + nextWallRng() * 0.2);
   const botBrickX2 = x + size * (0.62 + nextWallRng() * 0.2);
 
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.28);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.faceBrickHi;
   ctx.lineWidth = Math.max(0.75, 0.85 * scale);
   ctx.beginPath();
   ctx.moveTo(x + scale, faceMidY + scale);
   ctx.lineTo(x + size - scale, faceMidY + scale);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.66);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.faceBrickSeam;
   ctx.lineWidth = Math.max(1, 1.15 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceMidY);
@@ -654,7 +805,7 @@ function drawCarvedRuinWall(
 
   const capShade = getCachedTileLinearGradient(
     ctx,
-    `wallCap:${sizeKey}`,
+    packWallGradKey(1, 1, sizeKey),
     0,
     0,
     0,
@@ -669,7 +820,7 @@ function drawCarvedRuinWall(
   const secondarySeamY = y + capH * (0.4 + nextWallRng() * 0.22);
   const browY = y + capH * 0.15;
 
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.38);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.capBrow;
   ctx.lineWidth = Math.max(0.75, 0.9 * scale);
   ctx.beginPath();
   ctx.moveTo(x + scale, browY);
@@ -677,7 +828,7 @@ function drawCarvedRuinWall(
   ctx.stroke();
 
   // Double-bevel ashlar block joint highlight + incised seam.
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.3);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.capJointHi;
   ctx.lineWidth = Math.max(0.75, 0.9 * scale);
   ctx.beginPath();
   ctx.moveTo(capSplitX + scale, y + scale);
@@ -688,7 +839,7 @@ function drawCarvedRuinWall(
   }
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.66);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.capJointSeam;
   ctx.lineWidth = Math.max(1, 1.15 * scale);
   ctx.beginPath();
   ctx.moveTo(capSplitX, y);
@@ -719,7 +870,7 @@ function drawCarvedRuinWall(
       const fluteTop = faceY + scale * 1.4;
       const fluteBot = y + size - scale * 1.6;
       if (fluteBot > fluteTop + 2) {
-        ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.2);
+        ctx.strokeStyle = FLOOR1_WALL_COLORS.fluteHi;
         ctx.lineWidth = Math.max(0.75, 0.85 * scale);
         ctx.beginPath();
         ctx.moveTo(fluteL + scale * 0.75, fluteTop);
@@ -728,7 +879,7 @@ function drawCarvedRuinWall(
         ctx.lineTo(fluteR + scale * 0.75, fluteBot);
         ctx.stroke();
 
-        ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.54);
+        ctx.strokeStyle = FLOOR1_WALL_COLORS.fluteSeam;
         ctx.lineWidth = Math.max(0.85, 1.0 * scale);
         ctx.beginPath();
         ctx.moveTo(fluteL, fluteTop);
@@ -742,7 +893,7 @@ function drawCarvedRuinWall(
 
   // Crisp upper & side moonlit stone highlight edges for unmistakable 2.5D depth.
   const edgeW = Math.max(1, 1.25 * scale);
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.55);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.sideEdge;
   ctx.lineWidth = edgeW;
   ctx.beginPath();
   ctx.moveTo(x + edgeW * 0.5, y);
@@ -753,7 +904,7 @@ function drawCarvedRuinWall(
 
   const upperBaseLw = Math.min(capH * 0.45, Math.max(1.2, 1.6 * scale));
   const upperY = y + Math.max(upperBaseLw * 0.5 + Math.min(capH * 0.05, 0.04), 0.96 * scale);
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.72);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.upperBase;
   ctx.lineWidth = upperBaseLw;
   ctx.beginPath();
   ctx.moveTo(x, upperY);
@@ -762,7 +913,7 @@ function drawCarvedRuinWall(
 
   // High-contrast moonlit upper coping highlight accent (>= 2.8:1 over Floor 1 wallCap while preserving locked PALETTE tokens).
   const upperAccentLw = Math.min(upperBaseLw, Math.max(1.0, 1.28 * scale));
-  ctx.strokeStyle = withAlpha(PALETTE.textMuted, 0.78);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.upperAccent;
   ctx.lineWidth = upperAccentLw;
   ctx.beginPath();
   ctx.moveTo(x, upperY);
@@ -770,14 +921,14 @@ function drawCarvedRuinWall(
   ctx.stroke();
 
   // Front coping overhang highlight lip + crisp underside shadow line.
-  ctx.strokeStyle = withAlpha(PALETTE.textMuted, 0.78);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.upperAccent;
   ctx.lineWidth = Math.max(1.1, 1.25 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceY - scale * 0.65);
   ctx.lineTo(x + size, faceY - scale * 0.65);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+  ctx.strokeStyle = FLOOR1_WALL_COLORS.overhangShadow;
   ctx.lineWidth = Math.max(1.3, 1.75 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceY + scale * 0.8);
@@ -786,13 +937,13 @@ function drawCarvedRuinWall(
 
   // Crisp south base plinth shadow bar + grounding drop shadow anchoring wallFace above walkable floor flagstones.
   const plinthH = Math.min(faceH * 0.4, Math.max(2, Math.round(scale * 2)));
-  ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.78);
+  ctx.fillStyle = FLOOR1_WALL_COLORS.plinth;
   ctx.fillRect(x, y + size - plinthH, size, plinthH);
 
   const shadowH = Math.max(2, Math.min(faceH * 0.55, bevelH * 0.75));
   const dropShadow = getCachedTileLinearGradient(
     ctx,
-    `wallDrop:${sizeKey}`,
+    packWallGradKey(1, 2, sizeKey),
     0,
     size - shadowH,
     0,
@@ -803,7 +954,7 @@ function drawCarvedRuinWall(
 
   // Subtle weathered jade moss fleck tucked into brick mortar (~14%).
   if (nextWallRng() < 0.14) {
-    ctx.fillStyle = withAlpha(PALETTE.jadeDark, 0.36);
+    ctx.fillStyle = FLOOR1_WALL_COLORS.moss;
     fillScaledEllipse(
       ctx,
       topBrickX + (nextWallRng() - 0.5) * size * 0.08,
@@ -825,6 +976,7 @@ function drawThemedRuinWall(
 ): void {
   const p = theme.palette;
   const themedFloor: ThemedWallFloor = theme.floor === 1 ? 2 : theme.floor;
+  const wc = THEMED_WALL_COLORS[themedFloor];
   const scale = size / TILE_METRICS.size;
   const bevelH = TILE_METRICS.bevelHeight * scale;
   ctx.lineCap = 'butt';
@@ -842,7 +994,6 @@ function drawThemedRuinWall(
   const faceY = y + capH;
   const faceH = size - capH;
   const sizeKey = Math.round(size * 10);
-  const fKey = FLOOR_KEY_PREFIXES[themedFloor];
 
   // 1. South-facing floor-themed masonry wall face.
   ctx.fillStyle = p.wallFace;
@@ -850,7 +1001,7 @@ function drawThemedRuinWall(
 
   const faceShade = getCachedTileLinearGradient(
     ctx,
-    `wallFace:${fKey}:${sizeKey}`,
+    packWallGradKey(themedFloor, 0, sizeKey),
     0,
     capH,
     0,
@@ -861,7 +1012,7 @@ function drawThemedRuinWall(
 
   // Recessed vertical masonry under-coping shading band separating the south wall face from adjacent floor slabs.
   const recessedBandH = Math.min(faceH * 0.4, Math.max(2, Math.round(faceH * 0.25)));
-  ctx.fillStyle = withAlpha(p.wallShadowInk, 0.36);
+  ctx.fillStyle = wc.recessedBand;
   ctx.fillRect(x, faceY, size, recessedBandH);
 
   // Seeded masonry courses on the south wall face.
@@ -870,14 +1021,14 @@ function drawThemedRuinWall(
   const botBrickX1 = x + size * (0.16 + nextWallRng() * 0.22);
   const botBrickX2 = x + size * (0.62 + nextWallRng() * 0.22);
 
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+  ctx.strokeStyle = wc.faceBrickHi;
   ctx.lineWidth = Math.max(0.75, 0.85 * scale);
   ctx.beginPath();
   ctx.moveTo(x + scale, faceMidY + scale);
   ctx.lineTo(x + size - scale, faceMidY + scale);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(p.abyssBg, 0.66);
+  ctx.strokeStyle = wc.faceBrickSeam;
   ctx.lineWidth = Math.max(1, 1.15 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceMidY);
@@ -896,7 +1047,7 @@ function drawThemedRuinWall(
 
   const capShade = getCachedTileLinearGradient(
     ctx,
-    `wallCap:${fKey}:${sizeKey}`,
+    packWallGradKey(themedFloor, 1, sizeKey),
     0,
     0,
     0,
@@ -910,14 +1061,14 @@ function drawThemedRuinWall(
   const hasSecondarySeam = nextWallRng() < 0.5;
   const secondarySeamY = y + capH * (0.36 + nextWallRng() * 0.26);
 
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.34);
+  ctx.strokeStyle = wc.capJointHi;
   ctx.lineWidth = Math.max(0.75, 0.9 * scale);
   ctx.beginPath();
   ctx.moveTo(capSplitX + scale, y + scale);
   ctx.lineTo(capSplitX + scale, faceY - scale);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.58);
+  ctx.strokeStyle = wc.capJointSeam;
   ctx.lineWidth = Math.max(1, 1.15 * scale);
   ctx.beginPath();
   ctx.moveTo(capSplitX, y);
@@ -937,7 +1088,7 @@ function drawThemedRuinWall(
 
   // Crisp upper & side stone highlight edges for 2.5D readability.
   const edgeW = Math.max(1, 1.25 * scale);
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.58);
+  ctx.strokeStyle = wc.sideEdge;
   ctx.lineWidth = edgeW;
   ctx.beginPath();
   ctx.moveTo(x + edgeW * 0.5, y);
@@ -948,7 +1099,7 @@ function drawThemedRuinWall(
 
   const upperLw = Math.min(capH * 0.45, Math.max(1.2, 1.6 * scale));
   const upperY = y + Math.max(upperLw * 0.5 + Math.min(capH * 0.05, 0.04), 0.96 * scale);
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.96);
+  ctx.strokeStyle = wc.upperEdge;
   ctx.lineWidth = upperLw;
   ctx.beginPath();
   ctx.moveTo(x, upperY);
@@ -956,14 +1107,14 @@ function drawThemedRuinWall(
   ctx.stroke();
 
   // Front coping overhang highlight lip + crisp underside shadow line.
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.94);
+  ctx.strokeStyle = wc.overhangHi;
   ctx.lineWidth = Math.max(1.1, 1.25 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceY - scale * 0.65);
   ctx.lineTo(x + size, faceY - scale * 0.65);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(p.abyssBg, 0.8);
+  ctx.strokeStyle = wc.overhangShadow;
   ctx.lineWidth = Math.max(1.3, 1.75 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceY + scale * 0.8);
@@ -972,13 +1123,13 @@ function drawThemedRuinWall(
 
   // Crisp south base plinth shadow bar + grounding drop shadow anchoring wallFace above walkable floor slabs.
   const plinthH = Math.min(faceH * 0.4, Math.max(2, Math.round(scale * 2)));
-  ctx.fillStyle = withAlpha(p.wallShadowInk, 0.78);
+  ctx.fillStyle = wc.plinth;
   ctx.fillRect(x, y + size - plinthH, size, plinthH);
 
   const shadowH = Math.max(2, Math.min(faceH * 0.55, bevelH * 0.75));
   const dropShadow = getCachedTileLinearGradient(
     ctx,
-    `wallDrop:${fKey}:${sizeKey}`,
+    packWallGradKey(themedFloor, 2, sizeKey),
     0,
     size - shadowH,
     0,
@@ -990,7 +1141,7 @@ function drawThemedRuinWall(
   // Floor-themed lichen / mineral patina tucked into wall mortar.
   const accentChance = themedFloor === 2 || themedFloor === 4 ? 0.22 : 0.14;
   if (nextWallRng() < accentChance) {
-    ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+    ctx.fillStyle = wc.accentDark;
     fillScaledEllipse(
       ctx,
       topBrickX + (nextWallRng() - 0.5) * size * 0.08,
@@ -999,7 +1150,7 @@ function drawThemedRuinWall(
       Math.max(0.7, size * 0.019),
     );
     if (nextWallRng() < 0.5) {
-      ctx.fillStyle = withAlpha(p.accentMid, 0.24);
+      ctx.fillStyle = wc.accentMid;
       fillScaledEllipse(
         ctx,
         topBrickX + size * 0.02,
@@ -1062,9 +1213,9 @@ function drawFloorRoomSeal(
         ctx.globalAlpha = sealBaseAlpha;
       } else {
         const aura = ctx.createRadialGradient(cx, cy, ringR * 0.25, cx, cy, auraR);
-        aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
-        aura.addColorStop(0.65, withAlpha(style.glowColor, 0.12));
-        aura.addColorStop(1, withAlpha(style.glowColor, 0));
+        aura.addColorStop(0, style.glowStop0 ?? withAlpha(style.glowColor, 0.3));
+        aura.addColorStop(0.65, style.glowStop1 ?? withAlpha(style.glowColor, 0.12));
+        aura.addColorStop(1, style.glowStop2 ?? withAlpha(style.glowColor, 0));
         ctx.globalAlpha = sealBaseAlpha * (0.52 + 0.48 * pulse);
         ctx.fillStyle = aura;
         ctx.beginPath();
@@ -1100,7 +1251,7 @@ function drawFloorRoomSeal(
       ctx.globalAlpha = sealBaseAlpha * (0.44 + 0.38 * pulse);
       ctx.strokeStyle = style.ringAccent;
     } else {
-      ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.44 : 0.48);
+      ctx.strokeStyle = style.floorRingStatic;
     }
     ctx.lineWidth = Math.max(1, 1.15 * scale);
     ctx.beginPath();
@@ -1117,7 +1268,7 @@ function drawFloorRoomSeal(
       ctx.globalAlpha = sealBaseAlpha * (0.56 + 0.32 * pulse);
       ctx.strokeStyle = style.ringAccent;
     } else {
-      ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.56 : 0.42);
+      ctx.strokeStyle = style.floorTickStatic;
     }
     ctx.lineWidth = Math.max(1, 1.15 * scale);
     ctx.beginPath();
@@ -1252,9 +1403,9 @@ function drawWallRoomSeal(
           ctx.globalAlpha = baseAlpha;
         } else {
           const aura = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, auraR);
-          aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
-          aura.addColorStop(0.65, withAlpha(style.glowColor, 0.12));
-          aura.addColorStop(1, withAlpha(style.glowColor, 0));
+          aura.addColorStop(0, style.glowStop0 ?? withAlpha(style.glowColor, 0.3));
+          aura.addColorStop(0.65, style.glowStop1 ?? withAlpha(style.glowColor, 0.12));
+          aura.addColorStop(1, style.glowStop2 ?? withAlpha(style.glowColor, 0));
           ctx.globalAlpha = baseAlpha * (0.52 + 0.48 * pulse);
           ctx.fillStyle = aura;
           ctx.beginPath();
@@ -1308,7 +1459,7 @@ function drawWallRoomSeal(
         ctx.strokeStyle = style.ringAccent;
         ctx.globalAlpha = baseAlpha * (0.44 + 0.38 * pulse);
       } else {
-        ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.44 : 0.56);
+        ctx.strokeStyle = style.wallRingStatic;
       }
       ctx.beginPath();
       ctx.arc(cx, cy, inlayR, 0, Math.PI * 2);
@@ -1327,7 +1478,7 @@ function drawWallRoomSeal(
         ctx.strokeStyle = style.ringAccent;
         ctx.globalAlpha = baseAlpha * (0.56 + 0.32 * pulse);
       } else {
-        ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.56 : 0.44);
+        ctx.strokeStyle = style.wallTickStatic;
       }
       ctx.beginPath();
       ctx.moveTo(cx, cy - tickOuter);
@@ -1522,7 +1673,7 @@ function drawDungeonTileInternal(
         drawLanternSconce(ctx, tile, x, y, size, t);
       }
       if (tile.fog === 'explored') {
-        ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_WALL_FOG_ALPHA);
+        ctx.fillStyle = FLOOR_FOG_TIDE_COLORS[floor].exploredWallFog;
         ctx.fillRect(x, y, size, size);
         if (hasMarker) {
           ctx.save();
@@ -1542,7 +1693,7 @@ function drawDungeonTileInternal(
       if (tile.hasLantern) {
         drawLanternSconce(ctx, tile, x, y, size, t);
       }
-      ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_FLOOR_FOG_ALPHA);
+      ctx.fillStyle = FLOOR_FOG_TIDE_COLORS[floor].exploredFloorFog;
       ctx.fillRect(x, y, size, size);
       if (tile.marker !== 'none') {
         ctx.save();
@@ -1726,10 +1877,9 @@ export function drawPlayerToken(
     const coreGlowR = Math.max(1, radius * 0.44 * corePulse);
 
     if (glowSprite !== null && typeof ctx.drawImage === 'function') {
-      const prevAlpha = ctx.globalAlpha;
-      ctx.globalAlpha = prevAlpha * 0.95;
+      ctx.globalAlpha = tokenBaseAlpha * 0.95;
       ctx.drawImage(glowSprite, cx - coreGlowR, coreY - coreGlowR, coreGlowR * 2, coreGlowR * 2);
-      ctx.globalAlpha = prevAlpha;
+      ctx.globalAlpha = tokenBaseAlpha;
     } else {
       const coreGlow = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, coreGlowR);
       coreGlow.addColorStop(0, PLAYER_TOKEN_COLORS.coreStop0);
@@ -3030,6 +3180,13 @@ let cachedViewportVignette: {
   height: number;
   floor: FloorNumber;
   canvas: HTMLCanvasElement;
+  vigW: number;
+  vigH: number;
+  useBorderStrips: boolean;
+  holeLeft: number;
+  holeTop: number;
+  holeRight: number;
+  holeBottom: number;
 } | null = null;
 let reusableVignetteCanvas: HTMLCanvasElement | null = null;
 
@@ -3116,39 +3273,27 @@ function drawLanternLightPool(
   }
 }
 
+function getViewportVignetteInnerRatio(floor: FloorNumber): number {
+  return floor === 2 ? 0.3 : floor === 5 ? 0.34 : 0.36;
+}
+
 function fillViewportVignetteGradient(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   floor: FloorNumber,
 ): void {
-  const palette = getFloorTheme(floor).palette;
-  const abyssBg = palette.abyssBg;
   const cx = width * 0.5;
   const cy = height * 0.5;
-  const isCloisterMist = floor === 2;
-  const isBellGallery = floor === 5;
-  const innerRatio = isCloisterMist ? 0.3 : isBellGallery ? 0.34 : 0.36;
-  const innerR = Math.max(1, Math.min(width, height) * innerRatio);
+  const innerR = Math.max(1, Math.min(width, height) * getViewportVignetteInnerRatio(floor));
   const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
+  const stops = VIEWPORT_VIGNETTE_STOPS[floor];
 
   const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-  if (isCloisterMist) {
-    vignette.addColorStop(0, withAlpha(abyssBg, 0));
-    vignette.addColorStop(0.58, withAlpha(palette.wallFace, 0.14));
-    vignette.addColorStop(0.82, withAlpha(abyssBg, 0.36));
-    vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
-  } else if (isBellGallery) {
-    vignette.addColorStop(0, withAlpha(abyssBg, 0));
-    vignette.addColorStop(0.64, withAlpha(palette.wallFace, 0.14));
-    vignette.addColorStop(0.86, withAlpha(abyssBg, 0.38));
-    vignette.addColorStop(1, withAlpha(abyssBg, 0.66));
-  } else {
-    vignette.addColorStop(0, withAlpha(abyssBg, 0));
-    vignette.addColorStop(0.62, withAlpha(abyssBg, 0.08));
-    vignette.addColorStop(0.86, withAlpha(abyssBg, 0.34));
-    vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
-  }
+  vignette.addColorStop(0, stops.stop0);
+  vignette.addColorStop(stops.stop1Offset, stops.stop1Color);
+  vignette.addColorStop(stops.stop2Offset, stops.stop2Color);
+  vignette.addColorStop(1, stops.stop3Color);
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, width, height);
 }
@@ -3222,7 +3367,44 @@ function drawViewportVignette(
           if (vCtx !== null) {
             vCtx.clearRect(0, 0, vigW, vigH);
             fillViewportVignetteGradient(vCtx, width, height, floor);
-            cachedViewportVignette = { width, height, floor, canvas };
+            const innerR = Math.max(
+              1,
+              Math.min(width, height) * getViewportVignetteInnerRatio(floor),
+            );
+            const halfHole = Math.floor(innerR * Math.SQRT1_2) - 1;
+            const cx = width * 0.5;
+            const cy = height * 0.5;
+            const holeLeft = Math.ceil(cx - halfHole);
+            const holeTop = Math.ceil(cy - halfHole);
+            const holeRight = Math.floor(cx + halfHole);
+            const holeBottom = Math.floor(cy + halfHole);
+            const useBorderStrips =
+              Number.isSafeInteger(vigW) &&
+              Number.isSafeInteger(vigH) &&
+              vigW <= 16384 &&
+              vigH <= 16384 &&
+              canvas.width === vigW &&
+              canvas.height === vigH &&
+              halfHole > 0 &&
+              holeLeft > 0 &&
+              holeTop > 0 &&
+              holeRight < vigW &&
+              holeBottom < vigH &&
+              holeRight > holeLeft &&
+              holeBottom > holeTop;
+            cachedViewportVignette = {
+              width,
+              height,
+              floor,
+              canvas,
+              vigW,
+              vigH,
+              useBorderStrips,
+              holeLeft,
+              holeTop,
+              holeRight,
+              holeBottom,
+            };
           } else {
             safeZeroCanvas(canvas);
           }
@@ -3238,7 +3420,21 @@ function drawViewportVignette(
       cachedViewportVignette.height === height &&
       cachedViewportVignette.floor === floor
     ) {
-      ctx.drawImage(cachedViewportVignette.canvas, 0, 0);
+      if (cachedViewportVignette.useBorderStrips && canUseIntegerAlignedBorderStrips(ctx)) {
+        const vigCanvas = cachedViewportVignette.canvas;
+        const { vigW, vigH, holeLeft, holeTop, holeRight, holeBottom } = cachedViewportVignette;
+        const holeH = holeBottom - holeTop;
+        const bottomH = vigH - holeBottom;
+        const rightW = vigW - holeRight;
+        // Blit 4 pairwise-disjoint integer-aligned border strips, skipping the center square strictly
+        // inside innerR where radial gradient alpha === 0 (100% pixel-identical, ~10–14.4% less overdraw).
+        ctx.drawImage(vigCanvas, 0, 0, vigW, holeTop, 0, 0, vigW, holeTop);
+        ctx.drawImage(vigCanvas, 0, holeBottom, vigW, bottomH, 0, holeBottom, vigW, bottomH);
+        ctx.drawImage(vigCanvas, 0, holeTop, holeLeft, holeH, 0, holeTop, holeLeft, holeH);
+        ctx.drawImage(vigCanvas, holeRight, holeTop, rightW, holeH, holeRight, holeTop, rightW, holeH);
+      } else {
+        ctx.drawImage(cachedViewportVignette.canvas, 0, 0);
+      }
       return;
     }
   }
@@ -3246,20 +3442,55 @@ function drawViewportVignette(
   fillViewportVignetteGradient(ctx, width, height, floor);
 }
 
+function canUseIntegerAlignedBorderStrips(ctx: CanvasRenderingContext2D): boolean {
+  if (typeof ctx.getTransform !== 'function') {
+    return true;
+  }
+  try {
+    const m = ctx.getTransform();
+    if (m == null) {
+      return false;
+    }
+    return (
+      m.a === 1 &&
+      m.b === 0 &&
+      m.c === 0 &&
+      m.d === 1 &&
+      Number.isInteger(m.e) &&
+      Number.isInteger(m.f)
+    );
+  } catch {
+    return false;
+  }
+}
+
 const MAX_PLAYER_CLOAK_GRADIENTS_PER_CTX = 16;
-let playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+const PLAYER_CLOAK_KEY_BIAS = 0x100000;
+const PLAYER_CLOAK_KEY_SPAN = 0x200000;
+let playerCloakGradByCtx = new WeakMap<
+  CanvasRenderingContext2D,
+  Map<number | string, CanvasGradient>
+>();
 
 function getCachedPlayerCloakGradient(
   ctx: CanvasRenderingContext2D,
   topRelY: number,
   botRelY: number,
 ): CanvasGradient {
+  const topKey = Math.round(topRelY * 2);
+  const botKey = Math.round(botRelY * 2);
+  const key: number | string =
+    topKey >= -PLAYER_CLOAK_KEY_BIAS &&
+    topKey < PLAYER_CLOAK_KEY_BIAS &&
+    botKey >= -PLAYER_CLOAK_KEY_BIAS &&
+    botKey < PLAYER_CLOAK_KEY_BIAS
+      ? (topKey + PLAYER_CLOAK_KEY_BIAS) * PLAYER_CLOAK_KEY_SPAN + (botKey + PLAYER_CLOAK_KEY_BIAS)
+      : `${topKey}:${botKey}`;
   let cache = playerCloakGradByCtx.get(ctx);
   if (cache === undefined) {
-    cache = new Map<string, CanvasGradient>();
+    cache = new Map<number | string, CanvasGradient>();
     playerCloakGradByCtx.set(ctx, cache);
   }
-  const key = `${Math.round(topRelY * 2)}:${Math.round(botRelY * 2)}`;
   const existing = cache.get(key);
   if (existing !== undefined) {
     return existing;
@@ -3279,11 +3510,22 @@ function getCachedPlayerCloakGradient(
 }
 
 const MAX_TILE_LINEAR_GRADIENTS_PER_CTX = 128;
-let tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+const WALL_GRAD_SIZE_SPAN = 0x1000000;
+let tileLinearGradByCtx = new WeakMap<
+  CanvasRenderingContext2D,
+  Map<number | string, CanvasGradient>
+>();
+
+function packWallGradKey(floor: FloorNumber, kind: 0 | 1 | 2, sizeKey: number): number | string {
+  if (Number.isInteger(sizeKey) && sizeKey >= 0 && sizeKey < WALL_GRAD_SIZE_SPAN) {
+    return (floor * 3 + kind) * WALL_GRAD_SIZE_SPAN + sizeKey;
+  }
+  return `w:${floor}:${kind}:${sizeKey}`;
+}
 
 function getCachedTileLinearGradient(
   ctx: CanvasRenderingContext2D,
-  key: string,
+  key: number | string,
   x0: number,
   y0: number,
   x1: number,
@@ -3292,7 +3534,7 @@ function getCachedTileLinearGradient(
 ): CanvasGradient {
   let cache = tileLinearGradByCtx.get(ctx);
   if (cache === undefined) {
-    cache = new Map<string, CanvasGradient>();
+    cache = new Map<number | string, CanvasGradient>();
     tileLinearGradByCtx.set(ctx, cache);
   }
   const existing = cache.get(key);
@@ -3589,7 +3831,59 @@ interface StaticDungeonCache {
   readonly activeLanternCells: DungeonRenderCell[];
   readonly animatedSealCells: DungeonRenderCell[];
   readonly animatedLanternSconceCells: DungeonRenderCell[];
+  visWalkMinGx: number;
+  visWalkMinGy: number;
+  visWalkMaxGx: number;
+  visWalkMaxGy: number;
+  visWallMinGx: number;
+  visWallMinGy: number;
+  visWallMaxGx: number;
+  visWallMaxGy: number;
   showPlayerLight: boolean;
+}
+
+function updateStaticBucketBounds(cache: StaticDungeonCache): void {
+  let wMinX = Number.POSITIVE_INFINITY;
+  let wMinY = Number.POSITIVE_INFINITY;
+  let wMaxX = Number.NEGATIVE_INFINITY;
+  let wMaxY = Number.NEGATIVE_INFINITY;
+  const visWalk = cache.visibleWalkableCells;
+  for (let i = 0; i < visWalk.length; i += 1) {
+    const cell = visWalk[i];
+    if (cell === undefined || cell === null) continue;
+    const cx = cell.x;
+    const cy = cell.y;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue;
+    if (cx < wMinX) wMinX = cx;
+    if (cy < wMinY) wMinY = cy;
+    if (cx > wMaxX) wMaxX = cx;
+    if (cy > wMaxY) wMaxY = cy;
+  }
+  cache.visWalkMinGx = wMinX;
+  cache.visWalkMinGy = wMinY;
+  cache.visWalkMaxGx = wMaxX;
+  cache.visWalkMaxGy = wMaxY;
+
+  let bMinX = Number.POSITIVE_INFINITY;
+  let bMinY = Number.POSITIVE_INFINITY;
+  let bMaxX = Number.NEGATIVE_INFINITY;
+  let bMaxY = Number.NEGATIVE_INFINITY;
+  const visWall = cache.visibleWallCells;
+  for (let i = 0; i < visWall.length; i += 1) {
+    const cell = visWall[i];
+    if (cell === undefined || cell === null) continue;
+    const cx = cell.x;
+    const cy = cell.y;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue;
+    if (cx < bMinX) bMinX = cx;
+    if (cy < bMinY) bMinY = cy;
+    if (cx > bMaxX) bMaxX = cx;
+    if (cy > bMaxY) bMaxY = cy;
+  }
+  cache.visWallMinGx = bMinX;
+  cache.visWallMinGy = bMinY;
+  cache.visWallMaxGx = bMaxX;
+  cache.visWallMaxGy = bMaxY;
 }
 
 export interface ReleaseTileFloorCacheOptions {
@@ -3767,6 +4061,11 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_LIGHT_Y.length = 0;
   SCRATCH_LIGHT_R.length = 0;
   SCRATCH_LIGHT_A.length = 0;
+  SCRATCH_FRAME_LIGHT_X.length = 0;
+  SCRATCH_FRAME_LIGHT_Y.length = 0;
+  SCRATCH_FRAME_LIGHT_R.length = 0;
+  SCRATCH_FRAME_LIGHT_A.length = 0;
+  SCRATCH_CLIP_BOUNDS.length = 0;
   SCRATCH_CLIP_CELL_X.length = 0;
   SCRATCH_CLIP_CELL_Y.length = 0;
   SCRATCH_SPAN_A.length = 0;
@@ -3780,8 +4079,14 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
  */
 export function disposeTileCaches(): void {
   releaseTileFloorCache();
-  playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
-  tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+  playerCloakGradByCtx = new WeakMap<
+    CanvasRenderingContext2D,
+    Map<number | string, CanvasGradient>
+  >();
+  tileLinearGradByCtx = new WeakMap<
+    CanvasRenderingContext2D,
+    Map<number | string, CanvasGradient>
+  >();
   CORRIDOR_DEPTH_KEY_CACHES[1].clear();
   CORRIDOR_DEPTH_KEY_CACHES[2].clear();
   CORRIDOR_DEPTH_KEY_CACHES[3].clear();
@@ -6302,6 +6607,9 @@ function drawCorrodeTideOverlayInternal(
   }
 
   const p = theme.palette;
+  const tideColors = FLOOR_FOG_TIDE_COLORS[resolveFloorNumber(theme.floor)];
+  const usePresetBright = p.accentBright === tideColors.accentBrightHex;
+  const usePresetMid = p.accentMid === tideColors.accentMidHex;
   const safeT = Number.isFinite(t) ? t : 0;
   const scale = tileSize / TILE_METRICS.size;
   const sillClearBase = tileSize * 0.14;
@@ -6322,7 +6630,9 @@ function drawCorrodeTideOverlayInternal(
       const tick = tileSize * 0.14;
       const exploredLw = Math.max(1.0, 1.28 * scale);
       const sillInset = sillClearBase + exploredLw * 0.5;
-      ctx.strokeStyle = withAlpha(p.accentBright, 0.5);
+      ctx.strokeStyle = usePresetBright
+        ? tideColors.corrodeExploredStroke
+        : withAlpha(p.accentBright, 0.5);
       ctx.lineWidth = exploredLw;
       ctx.lineCap = 'square';
       ctx.lineJoin = 'miter';
@@ -6366,43 +6676,37 @@ function drawCorrodeTideOverlayInternal(
       const tick = tileSize * 0.14;
       const calmLw = Math.max(1.1, 1.35 * scale);
       const sillInset = sillClearBase + calmLw * 0.5;
-      ctx.save();
-      try {
-        ctx.globalAlpha = baseAlpha * 0.58;
-        ctx.strokeStyle = p.accentBright;
-        ctx.lineWidth = calmLw;
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
-        ctx.beginPath();
-        for (let i = 0; i < floodedCount; i += 1) {
-          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-          if (cell === undefined) continue;
-          const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-          const tx = originX + cell.x * tileSize;
-          const ty = originY + cell.y * tileSize;
-          const x0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : inset);
-          const y0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset);
-          const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
-          const y1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset);
-          if (x1 > x0 && y1 > y0) {
-            traceCorrodeTideCornerTicks(
-              ctx,
-              tx,
-              ty,
-              tileSize,
-              inset,
-              tick,
-              sillInset,
-              calmLw * 0.5,
-              edgeMask,
-            );
-          }
+      ctx.globalAlpha = baseAlpha * 0.58;
+      ctx.strokeStyle = p.accentBright;
+      ctx.lineWidth = calmLw;
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      for (let i = 0; i < floodedCount; i += 1) {
+        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+        if (cell === undefined) continue;
+        const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+        const tx = originX + cell.x * tileSize;
+        const ty = originY + cell.y * tileSize;
+        const x0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : inset);
+        const y0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset);
+        const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
+        const y1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset);
+        if (x1 > x0 && y1 > y0) {
+          traceCorrodeTideCornerTicks(
+            ctx,
+            tx,
+            ty,
+            tileSize,
+            inset,
+            tick,
+            sillInset,
+            calmLw * 0.5,
+            edgeMask,
+          );
         }
-        ctx.stroke();
-      } finally {
-        ctx.restore();
       }
-      ctx.globalAlpha = baseAlpha;
+      ctx.stroke();
     } else if (phase === 'warning') {
       const pulse = 0.5 + 0.5 * Math.sin(safeT * 5.2);
       const inset = tileSize * 0.08;
@@ -6413,80 +6717,68 @@ function drawCorrodeTideOverlayInternal(
       const bracketSillInset = sillClearBase + warnLw * 0.5;
 
       // Layer 1: Lighter pulsing caution wash (peak 0.12 -> strictly dimmer than active 'surge' fill).
-      ctx.save();
-      try {
-        ctx.globalAlpha = baseAlpha * (0.07 + 0.05 * pulse);
-        ctx.fillStyle = p.accentMid;
-        ctx.beginPath();
-        for (let i = 0; i < floodedCount; i += 1) {
-          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-          if (cell === undefined) continue;
-          const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-          const tx = originX + cell.x * tileSize;
-          const ty = originY + cell.y * tileSize;
-          if (edgeMask === 0) {
-            ctx.rect(tx + inset, ty + inset, innerSize, innerSize);
-          } else {
-            const wx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillClearBase : inset);
-            const wy0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillClearBase : inset);
-            const wx1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillClearBase : inset);
-            const wy1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillClearBase : inset);
-            if (wx1 > wx0 && wy1 > wy0) {
-              ctx.rect(wx0, wy0, wx1 - wx0, wy1 - wy0);
-            }
+      ctx.globalAlpha = baseAlpha * (0.07 + 0.05 * pulse);
+      ctx.fillStyle = p.accentMid;
+      ctx.beginPath();
+      for (let i = 0; i < floodedCount; i += 1) {
+        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+        if (cell === undefined) continue;
+        const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+        const tx = originX + cell.x * tileSize;
+        const ty = originY + cell.y * tileSize;
+        if (edgeMask === 0) {
+          ctx.rect(tx + inset, ty + inset, innerSize, innerSize);
+        } else {
+          const wx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillClearBase : inset);
+          const wy0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillClearBase : inset);
+          const wx1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillClearBase : inset);
+          const wy1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillClearBase : inset);
+          if (wx1 > wx0 && wy1 > wy0) {
+            ctx.rect(wx0, wy0, wx1 - wx0, wy1 - wy0);
           }
         }
-        ctx.fill();
-      } finally {
-        ctx.restore();
       }
-      ctx.globalAlpha = baseAlpha;
+      ctx.fill();
 
       // Layer 2: Pulsing broken corner L-brackets ONLY (no solid perimeter box; trough 0.60 clears >= 3.7:1,
       // peak 0.80 clears >= 5.2:1 while staying strictly < 'surge' solid rim 0.82).
-      ctx.save();
-      try {
-        ctx.globalAlpha = baseAlpha * (0.6 + 0.2 * pulse);
-        ctx.strokeStyle = p.accentBright;
-        ctx.lineWidth = warnLw;
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
-        ctx.beginPath();
-        for (let i = 0; i < floodedCount; i += 1) {
-          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-          if (cell === undefined) continue;
-          const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-          const tx = originX + cell.x * tileSize;
-          const ty = originY + cell.y * tileSize;
-          const bx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? bracketSillInset : bracketInset);
-          const by0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? bracketSillInset : bracketInset);
-          const bx1 =
-            tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? bracketSillInset : bracketInset);
-          const by1 =
-            ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? bracketSillInset : bracketInset);
-          if (bx1 > bx0 && by1 > by0) {
-            traceCorrodeTideCornerTicks(
-              ctx,
-              tx,
-              ty,
-              tileSize,
-              bracketInset,
-              bracketLen,
-              bracketSillInset,
-              warnLw * 0.5,
-              edgeMask,
-            );
-          }
+      ctx.globalAlpha = baseAlpha * (0.6 + 0.2 * pulse);
+      ctx.strokeStyle = p.accentBright;
+      ctx.lineWidth = warnLw;
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      for (let i = 0; i < floodedCount; i += 1) {
+        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+        if (cell === undefined) continue;
+        const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+        const tx = originX + cell.x * tileSize;
+        const ty = originY + cell.y * tileSize;
+        const bx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? bracketSillInset : bracketInset);
+        const by0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? bracketSillInset : bracketInset);
+        const bx1 =
+          tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? bracketSillInset : bracketInset);
+        const by1 =
+          ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? bracketSillInset : bracketInset);
+        if (bx1 > bx0 && by1 > by0) {
+          traceCorrodeTideCornerTicks(
+            ctx,
+            tx,
+            ty,
+            tileSize,
+            bracketInset,
+            bracketLen,
+            bracketSillInset,
+            warnLw * 0.5,
+            edgeMask,
+          );
         }
-        ctx.stroke();
-      } finally {
-        ctx.restore();
       }
-      ctx.globalAlpha = baseAlpha;
+      ctx.stroke();
     } else {
       // 'surge': active corrosive sheen (strictly brighter than 'warning' while preserving >= 4.5:1 AA foreground contrast)
       // + full solid brighter luminous rim + stronger animated horizontal ripples.
-      ctx.fillStyle = withAlpha(p.accentMid, 0.2);
+      ctx.fillStyle = usePresetMid ? tideColors.corrodeSurgeFill : withAlpha(p.accentMid, 0.2);
       ctx.beginPath();
       for (let i = 0; i < floodedCount; i += 1) {
         const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
@@ -6514,7 +6806,9 @@ function drawCorrodeTideOverlayInternal(
       const surgeRimLw = Math.max(1.5, 1.85 * scale);
       const rimHalfLw = surgeRimLw * 0.5;
       const rimSillInset = sillClearBase + rimHalfLw;
-      ctx.strokeStyle = withAlpha(p.accentBright, 0.82);
+      ctx.strokeStyle = usePresetBright
+        ? tideColors.corrodeSurgeRimStroke
+        : withAlpha(p.accentBright, 0.82);
       ctx.lineWidth = surgeRimLw;
       ctx.lineCap = 'square';
       ctx.lineJoin = 'miter';
@@ -6555,68 +6849,83 @@ function drawCorrodeTideOverlayInternal(
         const rippleClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
         const rippleHalfTile = tileSize * 0.5;
         const rippleSillPad = rimSillInset + surgeRimLw * 0.5 + rippleHalfLw;
-        ctx.save();
-        try {
-          ctx.globalAlpha = baseAlpha * (0.4 + 0.16 * ripplePulse);
-          ctx.strokeStyle = p.accentBright;
-          ctx.lineWidth = rippleLw;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          for (let i = 0; i < floodedCount; i += 1) {
-            const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-            if (cell === undefined) continue;
-            const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-            const tx = originX + cell.x * tileSize;
-            const ty = originY + cell.y * tileSize;
-            const innerLeft =
-              edgeMask === 0
-                ? tx + pad
-                : tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? rippleSillPad : pad);
-            const innerRight =
-              edgeMask === 0
-                ? tx + tileSize - pad
-                : tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? rippleSillPad : pad);
-            const cellSpan = edgeMask === 0 ? span : innerRight - innerLeft;
-            if (cellSpan <= 2) {
-              continue;
-            }
-            const minRippleY =
-              edgeMask === 0
-                ? ty
-                : ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? rippleSillPad : pad);
-            const maxRippleY =
-              edgeMask === 0
-                ? ty + tileSize
-                : ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? rippleSillPad : pad);
-            const tilePhase = cell.x * 0.9 + cell.y * 1.3;
-            const hasRoomSeal =
-              typeof cell.marker === 'string' && hasKnownRoomMarkerStyle(cell.marker);
-            const cx = tx + rippleHalfTile;
-            const cy = ty + rippleHalfTile;
+        ctx.globalAlpha = baseAlpha * (0.4 + 0.16 * ripplePulse);
+        ctx.strokeStyle = p.accentBright;
+        ctx.lineWidth = rippleLw;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < floodedCount; i += 1) {
+          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+          if (cell === undefined) continue;
+          const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+          const tx = originX + cell.x * tileSize;
+          const ty = originY + cell.y * tileSize;
+          const innerLeft =
+            edgeMask === 0
+              ? tx + pad
+              : tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? rippleSillPad : pad);
+          const innerRight =
+            edgeMask === 0
+              ? tx + tileSize - pad
+              : tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? rippleSillPad : pad);
+          const cellSpan = edgeMask === 0 ? span : innerRight - innerLeft;
+          if (cellSpan <= 2) {
+            continue;
+          }
+          const minRippleY =
+            edgeMask === 0
+              ? ty
+              : ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? rippleSillPad : pad);
+          const maxRippleY =
+            edgeMask === 0
+              ? ty + tileSize
+              : ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? rippleSillPad : pad);
+          const tilePhase = cell.x * 0.9 + cell.y * 1.3;
+          const hasRoomSeal =
+            typeof cell.marker === 'string' && hasKnownRoomMarkerStyle(cell.marker);
+          const cx = tx + rippleHalfTile;
+          const cy = ty + rippleHalfTile;
 
-            for (let r = 0; r < 3; r += 1) {
-              const rowFrac = r === 0 ? 0.28 : r === 1 ? 0.52 : 0.74;
-              const rawRy = ty + tileSize * rowFrac;
-              const ry =
-                edgeMask === 0
-                  ? rawRy
-                  : rawRy < minRippleY
-                    ? minRippleY
-                    : rawRy > maxRippleY
-                      ? maxRippleY
-                      : rawRy;
-              const barLen = cellSpan * (r === 1 ? 0.44 : 0.34);
-              const rawNorm = (safeT * 0.32 + tilePhase * 0.17 + r * 0.37) % 1;
-              const shifted = rawNorm < 0 ? rawNorm + 1 : rawNorm;
-              const norm = shifted >= 1 ? 0 : shifted;
-              const x0 = innerLeft + norm * cellSpan;
-              const x1 = x0 + barLen;
-              if (x1 <= innerRight) {
+          for (let r = 0; r < 3; r += 1) {
+            const rowFrac = r === 0 ? 0.28 : r === 1 ? 0.52 : 0.74;
+            const rawRy = ty + tileSize * rowFrac;
+            const ry =
+              edgeMask === 0
+                ? rawRy
+                : rawRy < minRippleY
+                  ? minRippleY
+                  : rawRy > maxRippleY
+                    ? maxRippleY
+                    : rawRy;
+            const barLen = cellSpan * (r === 1 ? 0.44 : 0.34);
+            const rawNorm = (safeT * 0.32 + tilePhase * 0.17 + r * 0.37) % 1;
+            const shifted = rawNorm < 0 ? rawNorm + 1 : rawNorm;
+            const norm = shifted >= 1 ? 0 : shifted;
+            const x0 = innerLeft + norm * cellSpan;
+            const x1 = x0 + barLen;
+            if (x1 <= innerRight) {
+              if (hasRoomSeal) {
+                traceCorrodeSurgeHorizEdge(
+                  ctx,
+                  x0,
+                  x1,
+                  ry,
+                  cx,
+                  cy,
+                  rippleHalfLw,
+                  rippleClearRadius,
+                );
+              } else {
+                ctx.moveTo(x0, ry);
+                ctx.lineTo(x1, ry);
+              }
+            } else {
+              if (innerRight - x0 > 0.5) {
                 if (hasRoomSeal) {
                   traceCorrodeSurgeHorizEdge(
                     ctx,
                     x0,
-                    x1,
+                    innerRight,
                     ry,
                     cx,
                     cy,
@@ -6625,52 +6934,31 @@ function drawCorrodeTideOverlayInternal(
                   );
                 } else {
                   ctx.moveTo(x0, ry);
-                  ctx.lineTo(x1, ry);
+                  ctx.lineTo(innerRight, ry);
                 }
-              } else {
-                if (innerRight - x0 > 0.5) {
-                  if (hasRoomSeal) {
-                    traceCorrodeSurgeHorizEdge(
-                      ctx,
-                      x0,
-                      innerRight,
-                      ry,
-                      cx,
-                      cy,
-                      rippleHalfLw,
-                      rippleClearRadius,
-                    );
-                  } else {
-                    ctx.moveTo(x0, ry);
-                    ctx.lineTo(innerRight, ry);
-                  }
-                }
-                const wrapEnd = Math.min(innerRight, innerLeft + (x1 - innerRight));
-                if (wrapEnd - innerLeft > 0.5) {
-                  if (hasRoomSeal) {
-                    traceCorrodeSurgeHorizEdge(
-                      ctx,
-                      innerLeft,
-                      wrapEnd,
-                      ry,
-                      cx,
-                      cy,
-                      rippleHalfLw,
-                      rippleClearRadius,
-                    );
-                  } else {
-                    ctx.moveTo(innerLeft, ry);
-                    ctx.lineTo(wrapEnd, ry);
-                  }
+              }
+              const wrapEnd = Math.min(innerRight, innerLeft + (x1 - innerRight));
+              if (wrapEnd - innerLeft > 0.5) {
+                if (hasRoomSeal) {
+                  traceCorrodeSurgeHorizEdge(
+                    ctx,
+                    innerLeft,
+                    wrapEnd,
+                    ry,
+                    cx,
+                    cy,
+                    rippleHalfLw,
+                    rippleClearRadius,
+                  );
+                } else {
+                  ctx.moveTo(innerLeft, ry);
+                  ctx.lineTo(wrapEnd, ry);
                 }
               }
             }
           }
-          ctx.stroke();
-        } finally {
-          ctx.restore();
         }
-        ctx.globalAlpha = baseAlpha;
+        ctx.stroke();
       }
     }
   } finally {
@@ -7086,6 +7374,7 @@ function emitClipSpanRect(
  * Filters `cells` to tiles overlapping `[clipMinX, clipMinY, clipMaxX, clipMaxY]` and coalesces them into
  * pairwise interior-disjoint, 2D axis-aligned rectangles (horizontal runs merged vertically across consecutive rows)
  * using zero-alloc module scratch buffers (with automatic local fallback on re-entrancy).
+ * Returns the number of overlapping cells emitted and records their tight pixel bounds in `SCRATCH_CLIP_BOUNDS[boundsBase..boundsBase+3]`.
  */
 function traceCoalescedCellClipRects(
   ctx: CanvasRenderingContext2D,
@@ -7097,7 +7386,8 @@ function traceCoalescedCellClipRects(
   clipMinY: number,
   clipMaxX: number,
   clipMaxY: number,
-): void {
+  boundsBase: number,
+): number {
   const useScratch = !clipCoalesceInUse;
   if (useScratch) {
     clipCoalesceInUse = true;
@@ -7115,6 +7405,10 @@ function traceCoalescedCellClipRects(
     let prevY = Number.NEGATIVE_INFINITY;
     let prevX = Number.NEGATIVE_INFINITY;
     let isSorted = true;
+    let emitMinX = Number.POSITIVE_INFINITY;
+    let emitMinY = Number.POSITIVE_INFINITY;
+    let emitMaxX = Number.NEGATIVE_INFINITY;
+    let emitMaxY = Number.NEGATIVE_INFINITY;
     for (let i = 0; i < cells.length; i += 1) {
       const cell = cells[i];
       if (cell === undefined || cell === null) continue;
@@ -7132,6 +7426,10 @@ function traceCoalescedCellClipRects(
       ) {
         continue;
       }
+      if (tx < emitMinX) emitMinX = tx;
+      if (ty < emitMinY) emitMinY = ty;
+      if (tx + tileSize > emitMaxX) emitMaxX = tx + tileSize;
+      if (ty + tileSize > emitMaxY) emitMaxY = ty + tileSize;
       if (cy < prevY || (cy === prevY && cx < prevX)) {
         isSorted = false;
       }
@@ -7143,13 +7441,17 @@ function traceCoalescedCellClipRects(
 
     const cellCount = cellX.length;
     if (cellCount === 0) {
-      return;
+      return 0;
     }
+    SCRATCH_CLIP_BOUNDS[boundsBase] = emitMinX;
+    SCRATCH_CLIP_BOUNDS[boundsBase + 1] = emitMinY;
+    SCRATCH_CLIP_BOUNDS[boundsBase + 2] = emitMaxX;
+    SCRATCH_CLIP_BOUNDS[boundsBase + 3] = emitMaxY;
     if (cellCount === 1) {
       const onlyX = cellX[0] ?? 0;
       const onlyY = cellY[0] ?? 0;
       ctx.rect(originX + onlyX * tileSize, originY + onlyY * tileSize, tileSize, tileSize);
-      return;
+      return 1;
     }
     if (!isSorted) {
       sortClipCellsInPlace(cellX, cellY, cellCount);
@@ -7258,6 +7560,7 @@ function traceCoalescedCellClipRects(
         activeSpans[k + 3] ?? 0,
       );
     }
+    return cellCount;
   } finally {
     if (useScratch) {
       SCRATCH_CLIP_CELL_X.length = 0;
@@ -7279,14 +7582,26 @@ function openLightPoolClip(
   clipMinY: number,
   clipMaxX: number,
   clipMaxY: number,
-): boolean {
+  boundsBase: number,
+): number {
   ctx.save();
   try {
     ctx.beginPath();
-    traceCoalescedCellClipRects(ctx, cells, originX, originY, tileSize, clipMinX, clipMinY, clipMaxX, clipMaxY);
+    const emittedCount = traceCoalescedCellClipRects(
+      ctx,
+      cells,
+      originX,
+      originY,
+      tileSize,
+      clipMinX,
+      clipMinY,
+      clipMaxX,
+      clipMaxY,
+      boundsBase,
+    );
     ctx.clip();
     ctx.globalCompositeOperation = 'lighter';
-    return true;
+    return emittedCount;
   } catch (err) {
     ctx.restore();
     throw err;
@@ -7296,34 +7611,57 @@ function openLightPoolClip(
 function drawLightPoolsForClip(
   ctx: CanvasRenderingContext2D,
   cells: readonly DungeonRenderCell[],
-  activeLanternCells: readonly DungeonRenderCell[],
-  visiblePatrolLanterns: readonly ResolvedPatrolLantern[],
+  frameLightBase: number,
+  frameLightEnd: number,
   originX: number,
   originY: number,
   tileSize: number,
   viewportWidth: number,
   viewportHeight: number,
-  t: number,
-  showPlayerLight: boolean,
-  playerCx: number,
-  playerCy: number,
   intensityScale: number,
+  cachedMinGx: number,
+  cachedMinGy: number,
+  cachedMaxGx: number,
+  cachedMaxGy: number,
 ): void {
-  if (cells.length === 0 || !Number.isFinite(intensityScale) || intensityScale <= 0) return;
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  for (let i = 0; i < cells.length; i += 1) {
-    const cell = cells[i];
-    if (cell === undefined || cell === null) continue;
-    const tx = originX + cell.x * tileSize;
-    const ty = originY + cell.y * tileSize;
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
-    if (tx < minX) minX = tx;
-    if (ty < minY) minY = ty;
-    if (tx + tileSize > maxX) maxX = tx + tileSize;
-    if (ty + tileSize > maxY) maxY = ty + tileSize;
+  if (
+    cells.length === 0 ||
+    frameLightEnd <= frameLightBase ||
+    !Number.isFinite(intensityScale) ||
+    intensityScale <= 0
+  ) {
+    return;
+  }
+  let minX: number;
+  let minY: number;
+  let maxX: number;
+  let maxY: number;
+  if (
+    Number.isFinite(cachedMinGx) &&
+    Number.isFinite(cachedMinGy) &&
+    cachedMaxGx >= cachedMinGx &&
+    cachedMaxGy >= cachedMinGy
+  ) {
+    minX = originX + cachedMinGx * tileSize;
+    minY = originY + cachedMinGy * tileSize;
+    maxX = originX + (cachedMaxGx + 1) * tileSize;
+    maxY = originY + (cachedMaxGy + 1) * tileSize;
+  } else {
+    minX = Number.POSITIVE_INFINITY;
+    minY = Number.POSITIVE_INFINITY;
+    maxX = Number.NEGATIVE_INFINITY;
+    maxY = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < cells.length; i += 1) {
+      const cell = cells[i];
+      if (cell === undefined || cell === null) continue;
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+      if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+      if (tx < minX) minX = tx;
+      if (ty < minY) minY = ty;
+      if (tx + tileSize > maxX) maxX = tx + tileSize;
+      if (ty + tileSize > maxY) maxY = ty + tileSize;
+    }
   }
   if (minX < 0) minX = 0;
   if (minY < 0) minY = 0;
@@ -7332,25 +7670,19 @@ function drawLightPoolsForClip(
   if (minX >= maxX || minY >= maxY) return;
 
   const baseIdx = SCRATCH_LIGHT_X.length;
+  const boundsBase = SCRATCH_CLIP_BOUNDS.length;
   let lightMinX = Number.POSITIVE_INFINITY;
   let lightMinY = Number.POSITIVE_INFINITY;
   let lightMaxX = Number.NEGATIVE_INFINITY;
   let lightMaxY = Number.NEGATIVE_INFINITY;
   let clipped = false;
   try {
-    for (let i = 0; i < activeLanternCells.length; i += 1) {
-      const lanternCell = activeLanternCells[i];
-      if (lanternCell === undefined || lanternCell === null) continue;
-      const tx = originX + lanternCell.x * tileSize;
-      const ty = originY + lanternCell.y * tileSize;
-      const anchor = getLanternAnchor(lanternCell.walkable, tx, ty, tileSize);
-      const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
-      const breath = Math.sin(t * 2.4 + phase);
-      const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
-      if (!overlapsLightPoolBounds(anchor.x, anchor.y, radius, minX, minY, maxX, maxY)) continue;
-      const peakAlpha = (0.145 + 0.024 * breath) * intensityScale;
-      const lx = anchor.x;
-      const ly = anchor.y;
+    for (let i = frameLightBase; i < frameLightEnd; i += 1) {
+      const lx = SCRATCH_FRAME_LIGHT_X[i] ?? 0;
+      const ly = SCRATCH_FRAME_LIGHT_Y[i] ?? 0;
+      const radius = SCRATCH_FRAME_LIGHT_R[i] ?? 0;
+      if (!overlapsLightPoolBounds(lx, ly, radius, minX, minY, maxX, maxY)) continue;
+      const peakAlpha = (SCRATCH_FRAME_LIGHT_A[i] ?? 0) * intensityScale;
       SCRATCH_LIGHT_X.push(lx);
       SCRATCH_LIGHT_Y.push(ly);
       SCRATCH_LIGHT_R.push(radius);
@@ -7365,52 +7697,6 @@ function drawLightPoolsForClip(
       if (lMaxY > lightMaxY) lightMaxY = lMaxY;
     }
 
-    for (let i = 0; i < visiblePatrolLanterns.length; i += 1) {
-      const lantern = visiblePatrolLanterns[i];
-      if (lantern === undefined) {
-        continue;
-      }
-      const lcx = originX + lantern.renderX * tileSize;
-      const lcy = originY + lantern.renderY * tileSize;
-      const breath = Math.sin(t * 2.4 + lantern.phaseIndex * 1.9);
-      const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
-      if (!overlapsLightPoolBounds(lcx, lcy, radius, minX, minY, maxX, maxY)) continue;
-      const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
-      SCRATCH_LIGHT_X.push(lcx);
-      SCRATCH_LIGHT_Y.push(lcy);
-      SCRATCH_LIGHT_R.push(radius);
-      SCRATCH_LIGHT_A.push(peakAlpha);
-      const lMinX = lcx - radius;
-      const lMinY = lcy - radius;
-      const lMaxX = lcx + radius;
-      const lMaxY = lcy + radius;
-      if (lMinX < lightMinX) lightMinX = lMinX;
-      if (lMinY < lightMinY) lightMinY = lMinY;
-      if (lMaxX > lightMaxX) lightMaxX = lMaxX;
-      if (lMaxY > lightMaxY) lightMaxY = lMaxY;
-    }
-
-    if (showPlayerLight) {
-      const playerBreath = Math.sin(t * 2.4);
-      const playerLightR =
-        tileSize * (TILE_METRICS.lanternRadiusTiles * 0.94) * (0.96 + 0.04 * playerBreath);
-      if (overlapsLightPoolBounds(playerCx, playerCy, playerLightR, minX, minY, maxX, maxY)) {
-        const playerPeakAlpha = (0.165 + 0.025 * playerBreath) * intensityScale;
-        SCRATCH_LIGHT_X.push(playerCx);
-        SCRATCH_LIGHT_Y.push(playerCy);
-        SCRATCH_LIGHT_R.push(playerLightR);
-        SCRATCH_LIGHT_A.push(playerPeakAlpha);
-        const lMinX = playerCx - playerLightR;
-        const lMinY = playerCy - playerLightR;
-        const lMaxX = playerCx + playerLightR;
-        const lMaxY = playerCy + playerLightR;
-        if (lMinX < lightMinX) lightMinX = lMinX;
-        if (lMinY < lightMinY) lightMinY = lMinY;
-        if (lMaxX > lightMaxX) lightMaxX = lMaxX;
-        if (lMaxY > lightMaxY) lightMaxY = lMaxY;
-      }
-    }
-
     const endIdx = SCRATCH_LIGHT_X.length;
     if (endIdx === baseIdx) return;
 
@@ -7419,17 +7705,68 @@ function drawLightPoolsForClip(
     if (lightMaxX > maxX) lightMaxX = maxX;
     if (lightMaxY > maxY) lightMaxY = maxY;
 
-    clipped = openLightPoolClip(ctx, cells, originX, originY, tileSize, lightMinX, lightMinY, lightMaxX, lightMaxY);
-    for (let i = baseIdx; i < endIdx; i += 1) {
-      drawLanternLightPool(
-        ctx,
-        SCRATCH_LIGHT_X[i] ?? 0,
-        SCRATCH_LIGHT_Y[i] ?? 0,
-        SCRATCH_LIGHT_R[i] ?? 0,
-        SCRATCH_LIGHT_A[i] ?? 0,
-      );
+    SCRATCH_CLIP_BOUNDS.push(0, 0, 0, 0);
+    const emittedCount = openLightPoolClip(
+      ctx,
+      cells,
+      originX,
+      originY,
+      tileSize,
+      lightMinX,
+      lightMinY,
+      lightMaxX,
+      lightMaxY,
+      boundsBase,
+    );
+    clipped = true;
+
+    const sprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
+    if (sprite !== null) {
+      const hasEmittedBounds = emittedCount > 0;
+      const eMinX = hasEmittedBounds ? (SCRATCH_CLIP_BOUNDS[boundsBase] ?? lightMinX) : 0;
+      const eMinY = hasEmittedBounds ? (SCRATCH_CLIP_BOUNDS[boundsBase + 1] ?? lightMinY) : 0;
+      const eMaxX = hasEmittedBounds ? (SCRATCH_CLIP_BOUNDS[boundsBase + 2] ?? lightMaxX) : 0;
+      const eMaxY = hasEmittedBounds ? (SCRATCH_CLIP_BOUNDS[boundsBase + 3] ?? lightMaxY) : 0;
+      const baseAlpha =
+        typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+          ? ctx.globalAlpha
+          : 1;
+      try {
+        for (let i = baseIdx; i < endIdx; i += 1) {
+          const lx = SCRATCH_LIGHT_X[i] ?? 0;
+          const ly = SCRATCH_LIGHT_Y[i] ?? 0;
+          const lr = SCRATCH_LIGHT_R[i] ?? 0;
+          const la = SCRATCH_LIGHT_A[i] ?? 0;
+          if (
+            !Number.isFinite(lr) ||
+            !Number.isFinite(la) ||
+            lr <= 0 ||
+            la <= 0 ||
+            (hasEmittedBounds &&
+              !overlapsLightPoolBounds(lx, ly, lr, eMinX, eMinY, eMaxX, eMaxY))
+          ) {
+            continue;
+          }
+          const clampedPeakAlpha = la > 1 ? 1 : la;
+          ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
+          ctx.drawImage(sprite, lx - lr, ly - lr, lr * 2, lr * 2);
+        }
+      } finally {
+        ctx.globalAlpha = baseAlpha;
+      }
+    } else {
+      for (let i = baseIdx; i < endIdx; i += 1) {
+        drawLanternLightPool(
+          ctx,
+          SCRATCH_LIGHT_X[i] ?? 0,
+          SCRATCH_LIGHT_Y[i] ?? 0,
+          SCRATCH_LIGHT_R[i] ?? 0,
+          SCRATCH_LIGHT_A[i] ?? 0,
+        );
+      }
     }
   } finally {
+    SCRATCH_CLIP_BOUNDS.length = boundsBase;
     SCRATCH_LIGHT_X.length = baseIdx;
     SCRATCH_LIGHT_Y.length = baseIdx;
     SCRATCH_LIGHT_R.length = baseIdx;
@@ -7583,6 +7920,14 @@ export function drawDungeonViewport(
   let activeGridCells: readonly (DungeonRenderCell | undefined)[] | null;
   let activeCellLookup: AnyCellLookup | null = null;
   let showPlayerLight: boolean;
+  let visWalkMinGx = Number.NaN;
+  let visWalkMinGy = Number.NaN;
+  let visWalkMaxGx = Number.NaN;
+  let visWalkMaxGy = Number.NaN;
+  let visWallMinGx = Number.NaN;
+  let visWallMinGy = Number.NaN;
+  let visWallMaxGx = Number.NaN;
+  let visWallMaxGy = Number.NaN;
 
   const useCache = canUseStaticViewportCache(ctx);
   const gridWidth = dungeon.width;
@@ -7677,6 +8022,14 @@ export function drawDungeonViewport(
     activeGridCells = cachedStaticDungeon.hasValidGrid ? cachedStaticDungeon.gridCells : null;
     activeCellLookup = cachedStaticDungeon.hasValidGrid ? null : cachedStaticDungeon.cellLookup;
     showPlayerLight = cachedStaticDungeon.showPlayerLight;
+    visWalkMinGx = cachedStaticDungeon.visWalkMinGx;
+    visWalkMinGy = cachedStaticDungeon.visWalkMinGy;
+    visWalkMaxGx = cachedStaticDungeon.visWalkMaxGx;
+    visWalkMaxGy = cachedStaticDungeon.visWalkMaxGy;
+    visWallMinGx = cachedStaticDungeon.visWallMinGx;
+    visWallMinGy = cachedStaticDungeon.visWallMinGy;
+    visWallMaxGx = cachedStaticDungeon.visWallMaxGx;
+    visWallMaxGy = cachedStaticDungeon.visWallMaxGy;
   } else {
     const prevCache = cachedStaticDungeon;
     const cacheOriginX = Math.round(rawOriginX);
@@ -7879,6 +8232,7 @@ export function drawDungeonViewport(
     }
 
     if (patchedCache !== null) {
+      updateStaticBucketBounds(patchedCache);
       ctx.drawImage(
         patchedCache.canvas,
         originX - patchedCache.originX - pad,
@@ -7892,6 +8246,14 @@ export function drawDungeonViewport(
       animatedLanternSconceCells = patchedCache.animatedLanternSconceCells;
       activeGridCells = patchedCache.hasValidGrid ? patchedCache.gridCells : null;
       showPlayerLight = patchedCache.showPlayerLight;
+      visWalkMinGx = patchedCache.visWalkMinGx;
+      visWalkMinGy = patchedCache.visWalkMinGy;
+      visWalkMaxGx = patchedCache.visWalkMaxGx;
+      visWalkMaxGy = patchedCache.visWalkMaxGy;
+      visWallMinGx = patchedCache.visWallMinGx;
+      visWallMinGy = patchedCache.visWallMinGy;
+      visWallMaxGx = patchedCache.visWallMaxGx;
+      visWallMaxGy = patchedCache.visWallMaxGy;
     } else {
       let committedOffscreenCache = false;
       try {
@@ -8123,8 +8485,25 @@ export function drawDungeonViewport(
           activeLanternCells: actLantern,
           animatedSealCells: animSeals,
           animatedLanternSconceCells: animSconces,
+          visWalkMinGx: Number.POSITIVE_INFINITY,
+          visWalkMinGy: Number.POSITIVE_INFINITY,
+          visWalkMaxGx: Number.NEGATIVE_INFINITY,
+          visWalkMaxGy: Number.NEGATIVE_INFINITY,
+          visWallMinGx: Number.POSITIVE_INFINITY,
+          visWallMinGy: Number.POSITIVE_INFINITY,
+          visWallMaxGx: Number.NEGATIVE_INFINITY,
+          visWallMaxGy: Number.NEGATIVE_INFINITY,
           showPlayerLight,
         };
+        updateStaticBucketBounds(cachedStaticDungeon);
+        visWalkMinGx = cachedStaticDungeon.visWalkMinGx;
+        visWalkMinGy = cachedStaticDungeon.visWalkMinGy;
+        visWalkMaxGx = cachedStaticDungeon.visWalkMaxGx;
+        visWalkMaxGy = cachedStaticDungeon.visWalkMaxGy;
+        visWallMinGx = cachedStaticDungeon.visWallMinGx;
+        visWallMinGy = cachedStaticDungeon.visWallMinGy;
+        visWallMaxGx = cachedStaticDungeon.visWallMaxGx;
+        visWallMaxGy = cachedStaticDungeon.visWallMaxGy;
         committedOffscreenCache = true;
         ctx.drawImage(staticCanvas, originX - cacheOriginX - pad, originY - cacheOriginY - pad);
       }
@@ -8230,13 +8609,21 @@ export function drawDungeonViewport(
   }
 
   // Dynamic Pass 2b: Animated room floor seals, wall sconces, and dynamic wall-mounted seals on currently visible tiles only
+  let hasAnimatedWallSeal = false;
   for (let i = 0; i < animatedSealCells.length; i += 1) {
     const cell = animatedSealCells[i];
-    if (cell === undefined || cell === null || !cell.walkable) {
+    if (cell === undefined || cell === null) {
+      continue;
+    }
+    if (!cell.walkable) {
+      hasAnimatedWallSeal = true;
       continue;
     }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
+    if (tx + tileSize <= 0 || tx >= width || ty + tileSize <= 0 || ty >= height) {
+      continue;
+    }
     SCRATCH_TILE_INPUT.floor = resolvedFloor;
     SCRATCH_TILE_INPUT.gridX = cell.x;
     SCRATCH_TILE_INPUT.gridY = cell.y;
@@ -8253,6 +8640,9 @@ export function drawDungeonViewport(
     }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
+    if (tx + tileSize <= 0 || tx >= width || ty + tileSize <= 0 || ty >= height) {
+      continue;
+    }
     ctx.save();
     try {
       ctx.beginPath();
@@ -8270,28 +8660,33 @@ export function drawDungeonViewport(
       ctx.restore();
     }
   }
-  for (let i = 0; i < animatedSealCells.length; i += 1) {
-    const cell = animatedSealCells[i];
-    if (cell === undefined || cell === null || cell.walkable) {
-      continue;
-    }
-    const tx = originX + cell.x * tileSize;
-    const ty = originY + cell.y * tileSize;
-    ctx.save();
-    try {
-      ctx.beginPath();
-      ctx.rect(tx, ty, tileSize, tileSize);
-      ctx.clip();
-      SCRATCH_TILE_INPUT.floor = resolvedFloor;
-      SCRATCH_TILE_INPUT.gridX = cell.x;
-      SCRATCH_TILE_INPUT.gridY = cell.y;
-      SCRATCH_TILE_INPUT.walkable = cell.walkable;
-      SCRATCH_TILE_INPUT.fog = cell.fog;
-      SCRATCH_TILE_INPUT.marker = cell.marker;
-      SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
-      drawWallRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
-    } finally {
-      ctx.restore();
+  if (hasAnimatedWallSeal) {
+    for (let i = 0; i < animatedSealCells.length; i += 1) {
+      const cell = animatedSealCells[i];
+      if (cell === undefined || cell === null || cell.walkable) {
+        continue;
+      }
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+      if (tx + tileSize <= 0 || tx >= width || ty + tileSize <= 0 || ty >= height) {
+        continue;
+      }
+      ctx.save();
+      try {
+        ctx.beginPath();
+        ctx.rect(tx, ty, tileSize, tileSize);
+        ctx.clip();
+        SCRATCH_TILE_INPUT.floor = resolvedFloor;
+        SCRATCH_TILE_INPUT.gridX = cell.x;
+        SCRATCH_TILE_INPUT.gridY = cell.y;
+        SCRATCH_TILE_INPUT.walkable = cell.walkable;
+        SCRATCH_TILE_INPUT.fog = cell.fog;
+        SCRATCH_TILE_INPUT.marker = cell.marker;
+        SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+        drawWallRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
+      } finally {
+        ctx.restore();
+      }
     }
   }
 
@@ -8374,44 +8769,101 @@ export function drawDungeonViewport(
   }
 
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
+  // Precompute candidate light positions, radii, and base alphas ONCE per frame across both walkable & wall passes.
   if (
-    activeLanternCells.length > 0 ||
-    showPlayerLight ||
-    SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0
+    (visibleWalkableCells.length > 0 || visibleWallCells.length > 0) &&
+    (activeLanternCells.length > 0 ||
+      showPlayerLight ||
+      SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0)
   ) {
-    // Full warm lantern pool on walkable stone; restrained 0.34x graze on wall caps to prevent grey blowout.
-    drawLightPoolsForClip(
-      ctx,
-      visibleWalkableCells,
-      activeLanternCells,
-      SCRATCH_VISIBLE_PATROL_LANTERNS,
-      originX,
-      originY,
-      tileSize,
-      width,
-      height,
-      t,
-      showPlayerLight,
-      playerCx,
-      playerCy,
-      1.0,
-    );
-    drawLightPoolsForClip(
-      ctx,
-      visibleWallCells,
-      activeLanternCells,
-      SCRATCH_VISIBLE_PATROL_LANTERNS,
-      originX,
-      originY,
-      tileSize,
-      width,
-      height,
-      t,
-      showPlayerLight,
-      playerCx,
-      playerCy,
-      0.34,
-    );
+    const frameLightBase = SCRATCH_FRAME_LIGHT_X.length;
+    try {
+      const lanternBaseR = tileSize * TILE_METRICS.lanternRadiusTiles;
+      const tBreath = t * 2.4;
+      for (let i = 0; i < activeLanternCells.length; i += 1) {
+        const lanternCell = activeLanternCells[i];
+        if (lanternCell === undefined || lanternCell === null) continue;
+        const tx = originX + lanternCell.x * tileSize;
+        const ty = originY + lanternCell.y * tileSize;
+        const anchor = getLanternAnchor(lanternCell.walkable, tx, ty, tileSize);
+        const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
+        const breath = Math.sin(tBreath + phase);
+        const radius = lanternBaseR * (0.96 + 0.04 * breath);
+        if (!overlapsLightPoolBounds(anchor.x, anchor.y, radius, 0, 0, width, height)) continue;
+        SCRATCH_FRAME_LIGHT_X.push(anchor.x);
+        SCRATCH_FRAME_LIGHT_Y.push(anchor.y);
+        SCRATCH_FRAME_LIGHT_R.push(radius);
+        SCRATCH_FRAME_LIGHT_A.push(0.145 + 0.024 * breath);
+      }
+
+      for (let i = 0; i < SCRATCH_VISIBLE_PATROL_LANTERNS.length; i += 1) {
+        const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i];
+        if (lantern === undefined) continue;
+        const lcx = originX + lantern.renderX * tileSize;
+        const lcy = originY + lantern.renderY * tileSize;
+        const breath = Math.sin(tBreath + lantern.phaseIndex * 1.9);
+        const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
+        if (!overlapsLightPoolBounds(lcx, lcy, radius, 0, 0, width, height)) continue;
+        SCRATCH_FRAME_LIGHT_X.push(lcx);
+        SCRATCH_FRAME_LIGHT_Y.push(lcy);
+        SCRATCH_FRAME_LIGHT_R.push(radius);
+        SCRATCH_FRAME_LIGHT_A.push(0.155 + 0.024 * breath);
+      }
+
+      if (showPlayerLight) {
+        const playerBreath = Math.sin(tBreath);
+        const playerLightR =
+          tileSize * (TILE_METRICS.lanternRadiusTiles * 0.94) * (0.96 + 0.04 * playerBreath);
+        if (overlapsLightPoolBounds(playerCx, playerCy, playerLightR, 0, 0, width, height)) {
+          SCRATCH_FRAME_LIGHT_X.push(playerCx);
+          SCRATCH_FRAME_LIGHT_Y.push(playerCy);
+          SCRATCH_FRAME_LIGHT_R.push(playerLightR);
+          SCRATCH_FRAME_LIGHT_A.push(0.165 + 0.025 * playerBreath);
+        }
+      }
+
+      const frameLightEnd = SCRATCH_FRAME_LIGHT_X.length;
+      if (frameLightEnd > frameLightBase) {
+        // Full warm lantern pool on walkable stone; restrained 0.34x graze on wall caps to prevent grey blowout.
+        drawLightPoolsForClip(
+          ctx,
+          visibleWalkableCells,
+          frameLightBase,
+          frameLightEnd,
+          originX,
+          originY,
+          tileSize,
+          width,
+          height,
+          1.0,
+          visWalkMinGx,
+          visWalkMinGy,
+          visWalkMaxGx,
+          visWalkMaxGy,
+        );
+        drawLightPoolsForClip(
+          ctx,
+          visibleWallCells,
+          frameLightBase,
+          frameLightEnd,
+          originX,
+          originY,
+          tileSize,
+          width,
+          height,
+          0.34,
+          visWallMinGx,
+          visWallMinGy,
+          visWallMaxGx,
+          visWallMaxGy,
+        );
+      }
+    } finally {
+      SCRATCH_FRAME_LIGHT_X.length = frameLightBase;
+      SCRATCH_FRAME_LIGHT_Y.length = frameLightBase;
+      SCRATCH_FRAME_LIGHT_R.length = frameLightBase;
+      SCRATCH_FRAME_LIGHT_A.length = frameLightBase;
+    }
   }
 
   // Pass 4: Soft nocturnal edge vignette framing the stage.
