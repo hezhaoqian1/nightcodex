@@ -9851,6 +9851,15 @@ export class ExploreScene extends Phaser.Scene {
       this.clearExploreHoverPreview();
     }
     const forceInitialModalSync = !this.modalsInitialSynced;
+    const wasAnyVmModalOpen =
+      this.shrineOfferModal?.isOpen?.() === true ||
+      this.sanctuaryModal?.isOpen?.() === true ||
+      this.vaultOfferModal?.isOpen?.() === true ||
+      this.altarOfferModal?.isOpen?.() === true ||
+      this.eliteTrialModal?.isOpen?.() === true ||
+      this.settlementOverlay?.isOpen?.() === true ||
+      this.baseCampOpen === true ||
+      this.baseCampOverlay?.isOpen?.() === true;
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
     if (nextShrineOffer !== null) {
       this.clearHeldMovement();
@@ -9936,7 +9945,6 @@ export class ExploreScene extends Phaser.Scene {
         isPreview: this.isPreview,
         reducedMotion: this.reducedMotion,
       });
-      this.syncHudModalOverlayVisibility();
     } else {
       if (
         this.baseCampOverlay != null &&
@@ -9944,13 +9952,7 @@ export class ExploreScene extends Phaser.Scene {
           typeof this.baseCampOverlay.isOpen !== 'function' ||
           this.baseCampOverlay.isOpen())
       ) {
-        const wasBaseCampOpen =
-          typeof this.baseCampOverlay.isOpen === 'function' &&
-          this.baseCampOverlay.isOpen() === true;
         this.baseCampOverlay.update(null);
-        if (wasBaseCampOpen) {
-          this.syncHudModalOverlayVisibility();
-        }
       }
       const nextSettlement = this.currentVm.settlement;
       const wasSettlementOpen =
@@ -9980,6 +9982,9 @@ export class ExploreScene extends Phaser.Scene {
           },
         );
       }
+    }
+    if (wasAnyVmModalOpen || this.baseCampOpen || this.baseCampOverlay?.isOpen?.() === true) {
+      this.syncHudModalOverlayVisibility();
     }
     this.modalsInitialSynced = true;
     if (this.codexModal !== null && this.currentVm?.codex != null) {
@@ -10329,7 +10334,8 @@ export class ExploreScene extends Phaser.Scene {
       this.altarOfferModal?.isOpen?.() === true ||
       this.eliteTrialModal?.isOpen?.() === true ||
       this.settlementOverlay?.isOpen?.() === true ||
-      this.baseCampOpen === true;
+      this.baseCampOpen === true ||
+      this.baseCampOverlay?.isOpen?.() === true;
     this.hud?.syncModalOverlayVisibility?.(hasOpenModal);
   }
 

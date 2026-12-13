@@ -788,6 +788,145 @@ describe('[R134-Play-1][P1] Pure-UI modals (codex, chronicle, pact_replace) hide
       scene.dispose();
     }
   });
+
+  it('[R134-RT P1-1] closing VM-driven modals (shrineOfferModal, sanctuaryModal, settlementOverlay) via refreshViewModel() immediately restores .nc-whisper-bar with reward/choice/restart confirmation whispers', () => {
+    activeHarness = installBrowserHarness();
+    const uiContainer = new FakeEl('div');
+    activeHarness.body.appendChild(uiContainer);
+
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      refreshViewModel(): void;
+      runState: RunState | null;
+      shrineOfferModal: { isOpen(): boolean } | null;
+      sanctuaryModal: { isOpen(): boolean } | null;
+      settlementOverlay: { isOpen(): boolean } | null;
+      saveNotice: { readonly tone: 'saved' | 'warn'; readonly text: string } | null;
+    };
+
+    try {
+      scene.create();
+      const baseExplore = buildExploreRunWithCorridor(20270160);
+      const relic0 = CONTENT_PACK.relics[0]!.id;
+      const relic1 = CONTENT_PACK.relics[1]!.id;
+      const sanctuaryRun: RunState = {
+        ...baseExplore,
+        sanctuaryMode: true,
+        dungeon: {
+          ...baseExplore.dungeon,
+          sanctuaries: [
+            {
+              id: 'sanc_r134',
+              pos: { x: 2, y: 3 },
+              used: false,
+            },
+          ],
+        },
+      };
+
+      const whisperBar = uiContainer.findByClass('nc-whisper-bar')!;
+      expect(whisperBar).not.toBeNull();
+
+      // 1) Open shrineOfferModal -> whisper hidden; close shrineOfferModal with reward event -> whisper IMMEDIATELY visible
+      scene.runState = {
+        ...sanctuaryRun,
+        pendingShrineOffer: { shrineId: 'shrine_r134', relicIds: [relic0, relic1] },
+      };
+      scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(true);
+      expect(whisperBar.hidden).toBe(true);
+
+      scene.runState = {
+        ...sanctuaryRun,
+        tick: sanctuaryRun.tick + 1,
+        pendingShrineOffer: null,
+        lastEvents: [
+          { type: 'shrine_claimed', shrineId: 'shrine_r134', pos: { x: 2, y: 3 } },
+          { type: 'moved', dir: 'right', from: { x: 2, y: 3 }, to: { x: 3, y: 3 }, floor: 1 },
+        ],
+      };
+      scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(false);
+      expect(whisperBar.hidden).toBe(false);
+      expect(whisperBar.textContent.length).toBeGreaterThan(0);
+
+      // 2) Chained modal transition: shrineOfferModal closes into sanctuaryModal -> whisper STAYS hidden,
+      //    then closing sanctuaryModal with sanctuary_resolved event IMMEDIATELY restores whisper!
+      scene.runState = {
+        ...sanctuaryRun,
+        tick: sanctuaryRun.tick + 2,
+        pendingShrineOffer: { shrineId: 'shrine_r134_b', relicIds: [relic0, relic1] },
+      };
+      scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(true);
+      expect(whisperBar.hidden).toBe(true);
+
+      scene.runState = {
+        ...sanctuaryRun,
+        tick: sanctuaryRun.tick + 3,
+        pendingShrineOffer: null,
+        pendingSanctuaryId: 'sanc_r134',
+      };
+      scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(false);
+      expect(scene.sanctuaryModal?.isOpen()).toBe(true);
+      expect(whisperBar.hidden).toBe(true);
+
+      scene.runState = {
+        ...sanctuaryRun,
+        tick: sanctuaryRun.tick + 4,
+        pendingSanctuaryId: undefined,
+        lastEvents: [
+          {
+            type: 'sanctuary_resolved',
+            sanctuaryId: 'sanc_r134',
+            choice: 'rest',
+            hostilityDelta: -8,
+          },
+        ],
+      };
+      scene.refreshViewModel();
+      expect(scene.sanctuaryModal?.isOpen()).toBe(false);
+      expect(whisperBar.hidden).toBe(false);
+      expect(whisperBar.textContent.length).toBeGreaterThan(0);
+
+      // 3) Open settlementOverlay (gameover) -> whisper hidden; restart into explore with notice -> whisper IMMEDIATELY visible
+      scene.runState = {
+        ...sanctuaryRun,
+        tick: sanctuaryRun.tick + 5,
+        phase: 'gameover',
+        party: {
+          ...sanctuaryRun.party,
+          members: sanctuaryRun.party.members.map((m) => ({ ...m, hp: 0 })),
+        },
+        stats: {
+          ...sanctuaryRun.stats,
+          deathFloor: 1,
+          deathCause: 'party_defeated',
+        },
+        lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+      };
+      scene.refreshViewModel();
+      expect(scene.settlementOverlay?.isOpen()).toBe(true);
+      expect(whisperBar.hidden).toBe(true);
+
+      scene.saveNotice = { tone: 'saved', text: '已开启新一轮潜行' };
+      scene.runState = {
+        ...baseExplore,
+        tick: sanctuaryRun.tick + 6,
+        phase: 'explore',
+      };
+      scene.refreshViewModel();
+      expect(scene.settlementOverlay?.isOpen()).toBe(false);
+      expect(whisperBar.hidden).toBe(false);
+      expect(whisperBar.textContent).toBe('已开启新一轮潜行');
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
