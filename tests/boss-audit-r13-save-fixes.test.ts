@@ -950,8 +950,8 @@ describe('R13 Save Validation & Capture Hotfix Regressions (#1, #3, #4, #8, R78-
       'boss-capture.ts diagnostic error must include turnsSinceCharge',
     ).toBe(true);
 
-    // Runtime end-to-end check: prepareFloor3BossCheckpoint(1, 'f5_abyss_fume') must succeed with per-turn save/load validation enabled!
-    const cp = prepareFloor3BossCheckpoint(1, 'f5_abyss_fume');
+    // Runtime end-to-end check: prepareFloor3BossCheckpoint(null, 'f5_abyss_fume') must succeed with per-turn save/load validation enabled!
+    const cp = prepareFloor3BossCheckpoint(null, 'f5_abyss_fume');
     expect(cp.dryRunMilestones.sawPhase2).toBe(true);
     expect(cp.dryRunMilestones.sawPhase3).toBe(true);
     expect(cp.dryRunMilestones.sawDefeat).toBe(true);

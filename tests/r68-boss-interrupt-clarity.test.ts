@@ -386,13 +386,16 @@ describe('R68-A: Boss Interrupt Coaching Clarity (OR vs Mandatory Guard Clear)',
   });
 
   it('Case 5: Bench switch and fallback hints stay coherent with boss weakness and multi-guard count', () => {
-    // 5a. Active corrode_rust (front-only skills cannot hit back-row guards), bench corrode_moss can interrupt next turn
+    // 5a. Active corrode_rust (front-only skills cannot hit back-row guards; bossShield=0 so
+    // uni_iron_break on-break passive cannot trigger a direct active interrupt per [R132-Play-1]),
+    // bench corrode_moss can interrupt next turn.
     const { state: sBenchWeak2, vm: vmBenchWeak2 } = makeFumePhase2ChargingScenario({
       starterParty: [
         { speciesId: 'corrode_rust' },
         { speciesId: 'corrode_moss' },
         { speciesId: 'ember_candle' },
       ],
+      bossShield: 0,
       bossWeakness: 2,
       remainingTurns: 2,
       selectedTargetIndex: 0,
@@ -421,6 +424,7 @@ describe('R68-A: Boss Interrupt Coaching Clarity (OR vs Mandatory Guard Clear)',
         { speciesId: 'corrode_moss' },
         { speciesId: 'ember_candle' },
       ],
+      bossShield: 0,
       bossWeakness: 0,
       remainingTurns: 2,
       selectedTargetIndex: 0,
@@ -436,12 +440,13 @@ describe('R68-A: Boss Interrupt Coaching Clarity (OR vs Mandatory Guard Clear)',
     expect(hintBenchWeak0!.text).toContain('叠满虚弱');
     assertCleanCopy(hintBenchWeak0!.text, 'Case 5b bench switch weakness=0');
 
-    // 5c. Fallback hint (remainingTurns=1, front-only active cannot hit back guards) with 2 guards & weakness=2
+    // 5c. Fallback hint (remainingTurns=1, front-only active cannot hit back guards, bossShield=0) with 2 guards & weakness=2
     const { state: sFallback, vm: vmFallback } = makeFumePhase2ChargingScenario({
       starterParty: [
         { speciesId: 'corrode_rust' },
         { speciesId: 'ember_candle' },
       ],
+      bossShield: 0,
       bossWeakness: 2,
       remainingTurns: 1,
       selectedTargetIndex: 0,

@@ -10575,6 +10575,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingBattleBackdropPrebake = false;
     this.pendingBattleEntranceHudReveal = false;
     this.pendingBattleEntranceFeedbackFlush = false;
+    this.pendingTerminalSettlementRedrawSplit = false;
     this.cancelPendingMetaSave();
     if (
       this.metaSaveDirty === true &&
@@ -10934,6 +10935,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingBattleBackdropPrebake = false;
     this.pendingBattleEntranceHudReveal = false;
     this.pendingBattleEntranceFeedbackFlush = false;
+    this.pendingTerminalSettlementRedrawSplit = false;
     this.cancelPendingMetaSave();
     if (
       !attemptedMetaWriteInLaunch &&
@@ -13183,6 +13185,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntrance.reset();
       this.pendingBattleEntranceHudReveal = false;
       this.pendingBattleEntranceFeedbackFlush = false;
+      this.pendingTerminalSettlementRedrawSplit = false;
       if (typeof this.rearmDeferredMetaSaveIfNeeded === 'function') {
         this.rearmDeferredMetaSaveIfNeeded();
       }

@@ -4279,6 +4279,7 @@ export function mountHud(
   let needsRelicOverflowSync = false;
   let needsDownsideLedgerOverflowSync = false;
   let lastDownsideLedgerWasUnmeasured = false;
+  let lastDownsideLedgerFadeBottom = false;
   let lastRelicListWasUnmeasured = false;
   let hasRenderedMinimap = false;
   let lastMinimapFloor = -1;
@@ -8478,7 +8479,7 @@ export function mountHud(
   // Relic Inspection & Popover Rendering (event-delegated, zero listener leaks)
   // =========================================================================
   const DOWNSIDE_NUM_RE =
-    /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步)))/g;
+    /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|×\d+(?:\.\d+)?|\d+\/\d+|\d+(?:\.\d+)?[–~-]\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能))|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))/g;
 
   function populateDownsideDesc(descEl: HTMLElement, text: string): void {
     DOWNSIDE_NUM_RE.lastIndex = 0;
@@ -8598,6 +8599,8 @@ export function mountHud(
     if (relic) {
       needsDownsideLedgerOverflowSync = false;
       lastDownsideLedgerWasUnmeasured = false;
+      setDownsideLedgerFadeBottom(false);
+      resetDownsideLedgerScrollTopSafe();
       if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
         cancelPendingSynergyOverflowRaf();
       }
@@ -8656,6 +8659,8 @@ export function mountHud(
     if (synergy) {
       needsDownsideLedgerOverflowSync = false;
       lastDownsideLedgerWasUnmeasured = false;
+      setDownsideLedgerFadeBottom(false);
+      resetDownsideLedgerScrollTopSafe();
       if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
         cancelPendingSynergyOverflowRaf();
       }
@@ -8759,6 +8764,8 @@ export function mountHud(
 
     needsDownsideLedgerOverflowSync = false;
     lastDownsideLedgerWasUnmeasured = false;
+    setDownsideLedgerFadeBottom(false);
+    resetDownsideLedgerScrollTopSafe();
     if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
       cancelPendingSynergyOverflowRaf();
     }
@@ -9002,7 +9009,12 @@ export function mountHud(
     return scrollable ? `已生效双刃遗物：${count} 件 · 可上下滚` : `已生效双刃遗物：${count} 件`;
   }
 
-  function measureDownsideLedgerOverflow(): boolean | undefined {
+  interface DownsideLedgerOverflowMeasurement {
+    readonly scrollable: boolean;
+    readonly fadeBottom: boolean;
+  }
+
+  function measureDownsideLedgerOverflow(): DownsideLedgerOverflowMeasurement | undefined {
     if (
       destroyed ||
       !lastRenderedDownsideLedger ||
@@ -9016,17 +9028,78 @@ export function mountHud(
       return undefined;
     }
     lastDownsideLedgerWasUnmeasured = false;
-    const rawScrollH = popDownsideLedgerList.scrollHeight;
-    const rawClientH = popDownsideLedgerList.clientHeight;
-    const scrollH = typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
-    const clientH = typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
-    if (scrollH === 0 && clientH === 0) {
-      return currentActiveDownsides.length >= 7;
+    let scrollH = 0;
+    let clientH = 0;
+    let scrollT = 0;
+    try {
+      const rawScrollH = popDownsideLedgerList.scrollHeight;
+      const rawClientH = popDownsideLedgerList.clientHeight;
+      const rawScrollT = popDownsideLedgerList.scrollTop;
+      scrollH = typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+      clientH = typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+      scrollT = typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+    } catch {
+      return { scrollable: false, fadeBottom: false };
     }
-    return scrollH - clientH > 2;
+    if (scrollH === 0 && clientH === 0) {
+      const fallback = currentActiveDownsides.length >= 7;
+      return { scrollable: fallback, fadeBottom: fallback };
+    }
+    const scrollable = scrollH - clientH > 2;
+    const fadeBottom = scrollable && scrollH - clientH - scrollT > 4;
+    return { scrollable, fadeBottom };
   }
 
-  function applyDownsideLedgerOverflow(scrollable: boolean): void {
+  function setDownsideLedgerFadeBottom(next: boolean): void {
+    if (lastDownsideLedgerFadeBottom === next) {
+      return;
+    }
+    lastDownsideLedgerFadeBottom = next;
+    setElementClass(popDownsideLedgerList, 'nc-downside-ledger-list--fade-bottom', next);
+  }
+
+  function resetDownsideLedgerScrollTopSafe(): void {
+    try {
+      (popDownsideLedgerList as { scrollTop: number }).scrollTop = 0;
+    } catch {
+      // Ignore read-only scrollTop stubs in headless tests.
+    }
+  }
+
+  function syncDownsideLedgerFadeBottom(): void {
+    if (
+      destroyed ||
+      !lastRenderedDownsideLedger ||
+      relicPopover.hidden ||
+      popDownsideLedgerList.hidden
+    ) {
+      setDownsideLedgerFadeBottom(false);
+      return;
+    }
+    let scrollH = 0;
+    let clientH = 0;
+    let scrollT = 0;
+    try {
+      const rawSh = popDownsideLedgerList.scrollHeight;
+      const rawCh = popDownsideLedgerList.clientHeight;
+      const rawSt = popDownsideLedgerList.scrollTop;
+      scrollH = typeof rawSh === 'number' && Number.isFinite(rawSh) ? rawSh : 0;
+      clientH = typeof rawCh === 'number' && Number.isFinite(rawCh) ? rawCh : 0;
+      scrollT = typeof rawSt === 'number' && Number.isFinite(rawSt) ? rawSt : 0;
+    } catch {
+      setDownsideLedgerFadeBottom(false);
+      return;
+    }
+    if (scrollH === 0 && clientH === 0) {
+      setDownsideLedgerFadeBottom(currentActiveDownsides.length >= 7);
+      return;
+    }
+    const overflow = scrollH - clientH > 2;
+    const moreBelow = overflow && scrollH - clientH - scrollT > 4;
+    setDownsideLedgerFadeBottom(moreBelow);
+  }
+
+  function applyDownsideLedgerOverflow(measured: DownsideLedgerOverflowMeasurement): void {
     needsDownsideLedgerOverflowSync = false;
     if (!needsSynergyOverflowSync && !needsRelicOverflowSync) {
       cancelPendingSynergyOverflowRaf();
@@ -9037,12 +9110,14 @@ export function mountHud(
       relicPopover.hidden ||
       popDownsideLedgerList.hidden
     ) {
+      setDownsideLedgerFadeBottom(false);
       return;
     }
-    const nextText = formatDownsideLedgerChargeInfo(currentActiveDownsides.length, scrollable);
+    const nextText = formatDownsideLedgerChargeInfo(currentActiveDownsides.length, measured.scrollable);
     if (popChargeInfo.textContent !== nextText) {
       popChargeInfo.textContent = nextText;
     }
+    setDownsideLedgerFadeBottom(measured.fadeBottom);
   }
 
   function scheduleDownsideLedgerOverflowSync(): void {
@@ -9894,6 +9969,10 @@ export function mountHud(
     syncRelicPopover();
   };
 
+  const onDownsideLedgerScroll = (): void => {
+    syncDownsideLedgerFadeBottom();
+  };
+
   const onRelicListScroll = (): void => {
     if (destroyed || currentRelics.length === 0 || relicList.hidden) {
       return;
@@ -9956,6 +10035,7 @@ export function mountHud(
   relicList.addEventListener('click', onRelicClick);
   relicList.addEventListener('mouseover', onRelicPointerOver);
   relicList.addEventListener('scroll', onRelicListScroll, { passive: true });
+  popDownsideLedgerList.addEventListener('scroll', onDownsideLedgerScroll, TARGET_POPOVER_SCROLL_OPTS);
   synergyStrip.addEventListener('click', onSynergyClick);
   synergyStrip.addEventListener('mouseover', onSynergyPointerOver);
   synergyStrip.addEventListener('focusin', onSynergyFocusIn);
@@ -12173,6 +12253,7 @@ export function mountHud(
       const insidePactUi =
         isTargetContainedIn(pactSlot, event.target) ||
         isTargetContainedIn(bindingChanceWrap, event.target) ||
+        isTargetContainedIn(bindingFactors, event.target) ||
         isTargetContainedIn(pactPopover, event.target);
       if (!insidePactUi) {
         closePactPopover();
@@ -12590,13 +12671,13 @@ export function mountHud(
         premeasuredRelicOverflow = measureRelicListOverflow();
       }
     }
-    let premeasuredDownsideScrollable: boolean | undefined;
+    let premeasuredDownsideOverflow: DownsideLedgerOverflowMeasurement | undefined;
     needsDownsideLedgerOverflowSync = false;
     if (lastRenderedDownsideLedger && !relicPopover.hidden && !popDownsideLedgerList.hidden) {
       if (isSynergyStripAncestorHidden()) {
         lastDownsideLedgerWasUnmeasured = true;
       } else {
-        premeasuredDownsideScrollable = measureDownsideLedgerOverflow();
+        premeasuredDownsideOverflow = measureDownsideLedgerOverflow();
       }
     }
     let premeasuredTargetPopoverOverflow: TargetPopoverOverflowState | undefined;
@@ -12613,8 +12694,8 @@ export function mountHud(
     if (premeasuredRelicOverflow !== undefined) {
       applyRelicListOverflow(premeasuredRelicOverflow);
     }
-    if (premeasuredDownsideScrollable !== undefined) {
-      applyDownsideLedgerOverflow(premeasuredDownsideScrollable);
+    if (premeasuredDownsideOverflow !== undefined) {
+      applyDownsideLedgerOverflow(premeasuredDownsideOverflow);
     }
     if (premeasuredTargetPopoverOverflow !== undefined) {
       applyTargetPopoverScrollCue(premeasuredTargetPopoverOverflow);
@@ -13145,12 +13226,19 @@ export function mountHud(
     const inBattleNow = vm.phase === 'battle' || vm.battle != null;
     const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
     const nextInBattleOutro = options?.inBattleOutro === true;
+    const saveNoticeText = vm.saveNotice != null ? safeTrim(vm.saveNotice.text) : '';
+    const latestEventText = safeTrim(vm.latestEventLine);
     const needsOtherDialogCheckForMixer = mixerOpen && !nextHasPartyBlockingModal;
     const needsOtherDialogCheckForPartyAffix =
       (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) &&
       !(nextInBattleOutro || inBattleChanged || nextHasPartyBlockingModal);
+    const needsOtherDialogCheckForWhisper =
+      !nextHasPartyBlockingModal &&
+      (lastWhisperKey !== 'hidden' || saveNoticeText.length > 0 || latestEventText.length > 0);
     const premeasuredHasOtherVisibleDialog =
-      needsOtherDialogCheckForMixer || needsOtherDialogCheckForPartyAffix
+      needsOtherDialogCheckForMixer ||
+      needsOtherDialogCheckForPartyAffix ||
+      needsOtherDialogCheckForWhisper
         ? hasOtherVisibleDialog()
         : false;
     let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
@@ -13306,9 +13394,7 @@ export function mountHud(
     let nextWhisperKey: string;
     let nextWhisperText = '';
     let nextWhisperClass = 'nc-whisper-bar';
-    const saveNoticeText = vm.saveNotice != null ? safeTrim(vm.saveNotice.text) : '';
-    const latestEventText = safeTrim(vm.latestEventLine);
-    if (hasExploreBlockingModal) {
+    if (hasExploreBlockingModal || nextHasPartyBlockingModal || premeasuredHasOtherVisibleDialog) {
       nextWhisperKey = 'hidden';
     } else if (vm.saveNotice != null && saveNoticeText.length > 0) {
       nextWhisperText = vm.saveNotice.text;
@@ -13771,6 +13857,14 @@ export function mountHud(
     runBestEffort(() => relicList.removeEventListener?.('click', onRelicClick));
     runBestEffort(() => relicList.removeEventListener?.('mouseover', onRelicPointerOver));
     runBestEffort(() => relicList.removeEventListener?.('scroll', onRelicListScroll));
+    runBestEffort(() =>
+      popDownsideLedgerList.removeEventListener?.(
+        'scroll',
+        onDownsideLedgerScroll,
+        TARGET_POPOVER_SCROLL_OPTS,
+      ),
+    );
+    runBestEffort(() => setDownsideLedgerFadeBottom(false));
     runBestEffort(() => synergyStrip.removeEventListener?.('click', onSynergyClick));
     runBestEffort(() => synergyStrip.removeEventListener?.('mouseover', onSynergyPointerOver));
     runBestEffort(() => synergyStrip.removeEventListener?.('focusin', onSynergyFocusIn));
