@@ -6554,7 +6554,15 @@ export class ExploreScene extends Phaser.Scene {
     if (event == null || typeof event !== 'object') {
       return;
     }
-    if (event.storageArea != null) {
+    let eventArea: Storage | null | undefined;
+    let eventKey: string | null | undefined;
+    try {
+      eventArea = event.storageArea;
+      eventKey = event.key;
+    } catch {
+      return;
+    }
+    if (eventArea != null) {
       let local: Storage | null = null;
       let readable = false;
       try {
@@ -6565,11 +6573,11 @@ export class ExploreScene extends Phaser.Scene {
       } catch {
         readable = false;
       }
-      if (!readable || event.storageArea !== local) {
+      if (!readable || eventArea !== local) {
         return;
       }
     }
-    const effect = classifyCrossTabStorageEvent(event.key, this.activeSaveSlotId);
+    const effect = classifyCrossTabStorageEvent(eventKey, this.activeSaveSlotId);
     if (effect.kind === 'ignore') {
       return;
     }
@@ -6588,6 +6596,11 @@ export class ExploreScene extends Phaser.Scene {
     this.autosaveController?.reset();
     this.pendingTerminalSettlementBaseline = null;
     this.lastSyncedReplayRef = null;
+    this.runWriteFailed = false;
+    this.metaWriteFailed = false;
+    this.saveWriteFailed = false;
+    this.settlementCleanupBlocked = false;
+    this.settlementMetaBlocked = false;
     this.saveNotice = withSlotNoticePrefix(
       {
         tone: 'warn',
@@ -9493,6 +9506,10 @@ export class ExploreScene extends Phaser.Scene {
       this.cancelPendingRunSave();
       return false;
     }
+    if (this.crossTabConflictDetected === true) {
+      this.cancelPendingRunSave();
+      return true;
+    }
     const hadDirtyAutosave = this.autosaveController?.getSnapshot().dirty === true;
     const state = this.runState;
     const isTerminal =
@@ -11007,7 +11024,9 @@ export class ExploreScene extends Phaser.Scene {
 
   private persistHubMetaIfAllowed(nextMeta: MetaProgress): void {
     this.metaProgress = nextMeta;
-    this.baseCampSaveSlotNotice = null;
+    if (!this.crossTabConflictDetected) {
+      this.baseCampSaveSlotNotice = null;
+    }
     this.invalidateBaseCampSaveSlotsCache();
     if (this.persistMeta && !this.isPreview) {
       const wasFailed = this.saveWriteFailed;
@@ -11415,7 +11434,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview) {
       return { ok: false, reason: 'storage_unavailable' };
     }
-    if (this.settlementMetaBlocked === true) {
+    if (this.crossTabConflictDetected === true || this.settlementMetaBlocked === true) {
       this.audio.playCue('ui-click', { variant: 'focus' });
       return { ok: false, reason: 'storage_unavailable' };
     }
@@ -11439,7 +11458,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview) {
       return { ok: false, reason: 'storage_unavailable' };
     }
-    if (this.settlementMetaBlocked === true) {
+    if (this.crossTabConflictDetected === true || this.settlementMetaBlocked === true) {
       this.audio.playCue('ui-click', { variant: 'focus' });
       return { ok: false, reason: 'storage_unavailable' };
     }
@@ -11536,7 +11555,9 @@ export class ExploreScene extends Phaser.Scene {
     this.stageSwitchLockRemainingSec = 0;
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
-    this.baseCampSaveSlotNotice = null;
+    if (!this.crossTabConflictDetected) {
+      this.baseCampSaveSlotNotice = null;
+    }
     this.invalidateBaseCampSaveSlotsCache();
     this.baseCampOpen = true;
     this.audio.playCue('ui-click', { variant: 'confirm' });

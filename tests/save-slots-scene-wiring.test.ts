@@ -1259,6 +1259,198 @@ describe('Stage 5.2A — 3-Slot Save Manager Wiring into ExploreScene', () => {
     }
   });
 
+  it('[Stage 17.5 Red-Team Audit] unblocks slot switch/copy after prior write failure, blocks Chronicle backup import under metaProtected+conflict, survives hostile StorageEvent getters, and preserves Base Camp conflict banner', () => {
+    // Defect #1 [P2]: Prior runWriteFailed/metaWriteFailed MUST NOT deadlock handleSwitchSaveSlot or handleCopySaveSlot after cross-tab conflict
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv & {
+        runWriteFailed: boolean;
+        metaWriteFailed: boolean;
+        saveWriteFailed: boolean;
+        syncAggregateSaveWriteFailed(): boolean;
+        readSnapshot(): { readonly saveStatusLabel?: string | null };
+      };
+      try {
+        expect(scene.getActiveSaveSlotId()).toBe(0);
+        // Simulate prior transient write failure before cross-tab event arrives
+        priv.runWriteFailed = true;
+        priv.metaWriteFailed = true;
+        priv.syncAggregateSaveWriteFailed();
+        expect(priv.saveWriteFailed).toBe(true);
+
+        // Tab B writes Slot 0 -> Tab A receives cross-tab conflict
+        const slot0Keys = getSlotStorageKeys(0);
+        const tabBMeta = { ...createDefaultMetaProgress(CONTENT_PACK), bestFloor: 5, runsAttempted: 4 };
+        expect(
+          saveMetaProgress(tabBMeta, createSlotScopedStorage(env.storage, 0), undefined, {
+            content: CONTENT_PACK,
+          }).ok,
+        ).toBe(true);
+        const tabBRawMeta = env.storage.store.get(slot0Keys.metaKey)!;
+
+        env.dispatchWindowEvent('storage', {
+          key: slot0Keys.metaKey,
+          storageArea: env.storage,
+        });
+        expect(priv.crossTabConflictDetected).toBe(true);
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(priv.readSnapshot().saveStatusLabel).toBe('⚠ 存档异常');
+
+        // Copy Slot 0 -> Slot 2 succeeds cleanly (copies Tab B's fresh storage, never deadlocks!)
+        const copyRes = scene.handleCopySaveSlot(0, 2);
+        expect(copyRes.ok).toBe(true);
+        expect(env.storage.store.get(slot0Keys.metaKey)).toBe(tabBRawMeta);
+
+        // Switch Slot 0 -> Slot 1 succeeds cleanly and recovers from cross-tab conflict!
+        const swRes = scene.handleSwitchSaveSlot(1);
+        expect(swRes.ok).toBe(true);
+        expect(scene.getActiveSaveSlotId()).toBe(1);
+        expect(priv.crossTabConflictDetected).toBe(false);
+        expect(env.storage.store.get(slot0Keys.metaKey)).toBe(tabBRawMeta);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // Defect #2 [P2]: handleInspectMetaBackup & handleImportMetaBackup MUST fail closed when metaProtected===true AND crossTabConflictDetected===true
+    {
+      const env = installBrowserEnv('');
+      const slot0Keys = getSlotStorageKeys(0);
+      // Boot Tab A with corrupted Slot 0 meta -> metaProtected=true, persistMeta=false
+      env.storage.store.set(slot0Keys.metaKey, '{corrupted_meta_json');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv & {
+        metaProtected: boolean;
+      };
+      try {
+        expect(priv.metaProtected).toBe(true);
+        expect(priv.persistMeta).toBe(false);
+
+        // Tab B repairs/writes Slot 0 in localStorage
+        const tabBMeta = {
+          ...createDefaultMetaProgress(CONTENT_PACK),
+          bestFloor: 5,
+          runsAttempted: 7,
+          runsCompleted: 3,
+        };
+        expect(
+          saveMetaProgress(tabBMeta, createSlotScopedStorage(env.storage, 0), undefined, {
+            content: CONTENT_PACK,
+          }).ok,
+        ).toBe(true);
+        const tabBRaw = env.storage.store.get(slot0Keys.metaKey)!;
+
+        env.dispatchWindowEvent('storage', {
+          key: slot0Keys.metaKey,
+          storageArea: env.storage,
+        });
+        expect(priv.crossTabConflictDetected).toBe(true);
+
+        const olderCode = exportMetaBackupCode(createDefaultMetaProgress(CONTENT_PACK), {
+          content: CONTENT_PACK,
+        });
+        expect(olderCode.ok).toBe(true);
+        if (olderCode.ok) {
+          expect(scene.handleInspectMetaBackup(olderCode.code)).toEqual({
+            ok: false,
+            reason: 'storage_unavailable',
+          });
+          expect(scene.handleImportMetaBackup(olderCode.code, 'replace')).toEqual({
+            ok: false,
+            reason: 'storage_unavailable',
+          });
+          // Tab B's Slot 0 meta is 100% preserved and persistMeta stays false!
+          expect(env.storage.store.get(slot0Keys.metaKey)).toBe(tabBRaw);
+          expect(priv.persistMeta).toBe(false);
+        }
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // Defect #3 [P3]: Hostile StorageEvent getters on storageArea or key MUST NOT throw uncaught exceptions
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        const hostileAreaEvent = Object.defineProperty({}, 'storageArea', {
+          get() {
+            throw new Error('HostileStorageAreaGetter');
+          },
+          enumerable: true,
+        });
+        const hostileKeyEvent = Object.defineProperty(
+          { storageArea: env.storage },
+          'key',
+          {
+            get() {
+              throw new Error('HostileKeyGetter');
+            },
+            enumerable: true,
+          },
+        );
+        expect(() => env.dispatchWindowEvent('storage', hostileAreaEvent)).not.toThrow();
+        expect(() => env.dispatchWindowEvent('storage', hostileKeyEvent)).not.toThrow();
+        expect(priv.crossTabConflictDetected).toBe(false);
+        expect(priv.persistRun).toBe(true);
+        expect(priv.persistMeta).toBe(true);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // Defect #4 [P3]: openBaseCampFromSettlement & persistHubMetaIfAllowed MUST preserve baseCampSaveSlotNotice during crossTabConflictDetected
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv & {
+        openBaseCampFromSettlement(): void;
+        persistHubMetaIfAllowed(nextMeta: MetaProgress): void;
+      };
+      try {
+        env.dispatchWindowEvent('storage', {
+          key: getSlotStorageKeys(0).metaKey,
+          storageArea: env.storage,
+        });
+        expect(priv.crossTabConflictDetected).toBe(true);
+        expect(priv.baseCampSaveSlotNotice?.text).toContain('检测到其他标签页已修改档位 1');
+
+        // Transitioning from Settlement to Base Camp preserves the conflict warning banner
+        priv.openBaseCampFromSettlement();
+        expect(priv.baseCampSaveSlotNotice?.text).toContain('检测到其他标签页已修改档位 1');
+        expect(priv.buildCurrentBaseCampView().saveSlotNotice?.text).toContain(
+          '检测到其他标签页已修改档位 1',
+        );
+
+        // Toggling hub loadout (which calls persistHubMetaIfAllowed) preserves the conflict warning banner
+        priv.persistHubMetaIfAllowed({
+          ...priv.metaProgress!,
+          selectedDifficultyId: 'standard',
+        });
+        expect(priv.baseCampSaveSlotNotice?.text).toContain('检测到其他标签页已修改档位 1');
+        expect(priv.buildCurrentBaseCampView().saveSlotNotice?.text).toContain(
+          '检测到其他标签页已修改档位 1',
+        );
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
   it('contains zero originality redline terms in tests/save-slots-scene-wiring.test.ts', () => {
     const decode = (codes: readonly number[]): string => String.fromCharCode(...codes);
     const forbidden = new RegExp(
