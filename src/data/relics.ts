@@ -975,19 +975,19 @@ export const RELICS: readonly RelicDef[] = [
     name: '冷灰铜勺',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['ember', 'self_damage', 'low_hp', 'detonate'],
+    synergyTags: ['ember', 'self_damage', 'low_hp', 'burst'],
     benefit: {
       type: 'self_hp_cost_mult',
       value: 0.65,
     },
     drawback: {
-      type: 'damage_mult',
-      value: 0.97,
+      type: 'heal_between_floors',
+      value: -0.03,
     },
     benefitText:
       '所有消耗自身气血比例的技能血耗降低 35%（×0.65；多件血耗减免叠加至多 -75% / ×0.25，至少耗 1 血），让前期燃血起手与控血续航更从容可控',
     drawbackText:
-      '冷灰敛焰微抑常规直锋，全队常规技能直伤降低 3%（引爆不受减成；多件直伤减成叠加至多 -75% / ×0.25），更宜以高频燃血叠薪引爆推进',
+      '冷灰敛息略滞沿途休养，每推进一层时的休整回血削减 3%，更宜以高频燃血与战内护盾推进（存活基础 20%、下限 0% 不扣血；倒地复苏同受影响，基础 25%、钳制 5%–75%）',
     lore: '古窑炉膛边遗落的短柄铜灰勺，勺腹久经炭火炙烤，可替持器者分去逾三成燃血反噬。',
   },
   {
@@ -1252,13 +1252,13 @@ export const RELICS: readonly RelicDef[] = [
       value: 2,
     },
     drawback: {
-      type: 'hostility_delta',
-      value: 50,
+      type: 'damage_mult',
+      value: 0.95,
     },
     benefitText: '残薪族每次叠「薪火」额外 +2 层，单发蓄薪技即可一步跨过 3 层「薪尽爆燃」门槛并极速叠满 5 层薪火增伤与放大炼盾转化（薪火被动增伤 5 层封顶 +30%，余层可叠至 99 层供引爆）',
     drawbackText:
-      '风箱急鼓炽浪惊兽，敌方开场初始敌意提高 50 点（未安抚折抵 -25% 结契率，严于余烬灯芯 -24% 常驻结契折损），与余烬灯芯常驻结契代价及残炭火折回血代价正交分轨，更宜走纯战叠薪引爆推进',
-    lore: '崩塌龙窑侧室掘出的包铜厚木风箱，推拉一息便激起冲天炽火，热浪轰鸣极易惊起暗廊兽群敌意。',
+      '风箱急鼓散焰耗势，全队常规技能直伤降低 5%（引爆不受减成；多件直伤减成叠加至多 -75% / ×0.25），与余烬灯芯结契代价及残炭火折回血代价正交分轨，更宜走叠薪引爆推进',
+    lore: '崩塌龙窑侧室掘出的包铜厚木风箱，推拉一息便激起冲天炽火，唯风势过猛令寻常招式略显散乱。',
   },
   {
     id: 'relic_abyss_halberd',
@@ -1293,10 +1293,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 14,
+      value: 15,
     },
     benefitText: '石镜聚光化卸直锋，全队承受的敌方攻击与回声伤害降低 6%（多件减伤叠加至多 -75% / ×0.25，涵盖敌技、首领绝技与回声，不含腐蚀结算），稳步放大战内护盾与回复的实际承伤价值',
-    drawbackText: '寒石反光微扰夜兽心神，敌方开场初始敌意提高 14 点，须借叠弱或安抚稳控结契节奏',
+    drawbackText: '寒石反光微扰夜兽心神，敌方开场初始敌意提高 15 点，须借叠弱或安抚稳控结契节奏',
     lore: '残甲胸前卸下的青灰护心石镜，虽微引敌意戒备，却能在暗廊交锋间稳稳化去来袭锐劲。',
   },
   {

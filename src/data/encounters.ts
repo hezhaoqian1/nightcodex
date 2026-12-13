@@ -2279,7 +2279,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'ember_mound', row: 'front', levelScale: 0.51, extraShield: 10 },
+      { speciesId: 'ember_mound', row: 'front', levelScale: 0.51, extraShield: 11 },
       { speciesId: 'echo_xiao', row: 'back', levelScale: 0.47, extraShield: 3 },
     ],
     allowEvade: true,
@@ -2319,7 +2319,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 2,
     floorMax: 3,
     kind: 'normal',
-    weight: 11,
+    weight: 10,
     enemies: [
       { speciesId: 'corrode_rill', row: 'front', levelScale: 0.51, extraShield: 13 },
       { speciesId: 'ember_hook', row: 'back', levelScale: 0.47, extraShield: 4 },
@@ -2403,7 +2403,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 3,
     floorMax: 3,
     kind: 'elite',
-    weight: 21,
+    weight: 19,
     enemies: [
       { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.58, extraShield: 24 },
       { speciesId: 'echo_cresset', row: 'back', levelScale: 0.5, extraShield: 8 },
@@ -2473,7 +2473,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 4,
     floorMax: 4,
     kind: 'elite',
-    weight: 20,
+    weight: 21,
     enemies: [
       { speciesId: 'seal_gate', row: 'front', levelScale: 0.58, extraShield: 6 },
       { speciesId: 'echo_anvil', row: 'back', levelScale: 0.5, extraShield: 2 },
