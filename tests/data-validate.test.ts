@@ -7088,6 +7088,162 @@ describe('CodexDataset static validation', () => {
     expect(censerUnlockRow, '[R72 F4/P2] docs/UNLOCKS.md relic_start_incense_censer row must disclose +7% net').toMatch(/净\s*\+7%/);
   });
 
+  it('[R73] closes 619f63ae 3xP1+1xP2 (zero heal_between_floors<0 sustain relics via watch_buckler/gauze_cloak->seal + live synergy/profile proof, corrode_seep live player-before-enemy EOT 0-corrode proof & copy, echo_snap/20x enemy_back live manual front-row step() proof & CODEX §2.2, and 96/96 CODEX affix scope/cap parity)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+
+    // 1. [R73 F1/P1] Universal guard: ZERO heal_between_floors < 0 relics may carry contradictory 'sustain' synergyTag
+    const contradictorySustain = CODEX_DATASET.relics
+      .filter((r) => r.drawback.type === 'heal_between_floors' && r.drawback.value < 0 && r.synergyTags.includes('sustain'))
+      .map((r) => r.id);
+    expect(
+      contradictorySustain,
+      '[R73 F1/P1] Zero heal_between_floors < 0 relics may carry contradictory sustain synergyTag',
+    ).toEqual([]);
+    const watchBuckler = CODEX_DATASET.relics.find((r) => r.id === 'relic_watch_buckler')!;
+    const gauzeCloak = CODEX_DATASET.relics.find((r) => r.id === 'relic_gauze_cloak')!;
+    expect(watchBuckler.synergyTags, '[R73 F1/P1] relic_watch_buckler replaces sustain with seal').toEqual([
+      'dungeon',
+      'shield',
+      'tempo',
+      'seal',
+    ]);
+    expect(gauzeCloak.synergyTags, '[R73 F1/P1] relic_gauze_cloak replaces sustain with seal').toEqual([
+      'dungeon',
+      'tank',
+      'seal',
+      'scout',
+    ]);
+    const pairInstances = [
+      { id: 'relic_watch_buckler', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: 'relic_gauze_cloak', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+    ] as const;
+    const synPair = evaluateRelicSynergies(pairInstances, CONTENT_PACK);
+    expect(
+      synPair.activeTiers.some((t) => t.tag === 'sustain'),
+      '[R73 F1/P1] watch_buckler + gauze_cloak must NOT activate sustain synergy tier',
+    ).toBe(false);
+    expect(
+      synPair.activeTiers.some((t) => t.tag === 'seal'),
+      '[R73 F1/P1] watch_buckler + gauze_cloak must activate seal Tier-1 synergy',
+    ).toBe(true);
+    const profPair = computeRelicCombatProfile(pairInstances, undefined, CONTENT_PACK, true);
+    expect(profPair.battleStartShieldActive, '[R73 F1/P1] seal Tier-1 grants +5 bonus start shield on top of 10').toBe(15);
+    expect(profPair.defenseBp, '[R73 F1/P1] seal Tier-1 grants -500 bp incoming dmg reduction on top of gauze_cloak 9000').toBe(8500);
+
+    // Helper: enter a clean deterministic 2-enemy battle via live step()
+    const enterControlledBattle = (seed: number, starterIds: readonly string[], frontSpecies: string, backSpecies: string) => {
+      const run = createRun(seed, {
+        starterParty: starterIds.map((speciesId) => ({ speciesId })),
+        content: CONTENT_PACK,
+      });
+      const enc = run.dungeon.encounters[0]!;
+      const dirs: readonly { readonly dir: 'up' | 'down' | 'left' | 'right'; readonly dx: number; readonly dy: number }[] = [
+        { dir: 'right', dx: -1, dy: 0 },
+        { dir: 'left', dx: 1, dy: 0 },
+        { dir: 'down', dx: 0, dy: -1 },
+        { dir: 'up', dx: 0, dy: 1 },
+      ];
+      let entered = run;
+      for (const d of dirs) {
+        const cand = step(
+          { ...run, dungeon: { ...run.dungeon, playerPos: { x: enc.pos.x + d.dx, y: enc.pos.y + d.dy } } },
+          { type: 'move', dir: d.dir },
+          CONTENT_PACK,
+        );
+        if (cand.phase === 'battle') {
+          entered = cand;
+          break;
+        }
+      }
+      expect(entered.phase).toBe('battle');
+      const frontEnemy = {
+        ...createEnemyCreatureFromSlot({ speciesId: frontSpecies, row: 'front', levelScaleBp: 10000, extraShield: 0 }, 1, seed + 1, CONTENT_PACK),
+        hp: 150,
+        maxHp: 150,
+        shield: 0,
+      };
+      const backEnemy = {
+        ...createEnemyCreatureFromSlot({ speciesId: backSpecies, row: 'back', levelScaleBp: 10000, extraShield: 0 }, 1, seed + 2, CONTENT_PACK),
+        hp: 150,
+        maxHp: 150,
+        shield: 0,
+      };
+      return { ...entered, battle: { ...entered.battle!, enemies: [frontEnemy, backEnemy] } };
+    };
+
+    // 2. [R73 F2/P1] Live step() proof: corrode_seep runs BEFORE enemy applyCorrodeEndOfTurn -> 0-corrode enemy takes 3 EOT DoT & decays back to 0 stacks
+    const seepBase = enterControlledBattle(73001, ['seal_stele', 'corrode_abyss', 'echo_eave'], 'seal_stele', 'echo_eave');
+    expect(getStatusStacks(seepBase.battle!.enemies[0]!, STATUS_CORRODE)).toBe(0);
+    const afterSeep = step(seepBase, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const seepEnemy0 = afterSeep.battle!.enemies[0]!;
+    const seepCorrodeTick = afterSeep.lastEvents.find(
+      (e) => e.type === 'status_damage' && e.statusId === STATUS_CORRODE && e.targetUid === seepEnemy0.uid,
+    );
+    expect(seepCorrodeTick, '[R73 F2/P1] 0-corrode enemy takes immediate corrode EOT tick from corrode_seep').toBeDefined();
+    if (seepCorrodeTick && seepCorrodeTick.type === 'status_damage') {
+      expect(seepCorrodeTick.damage + seepCorrodeTick.blockedByShield, '[R73 F2/P1] 1-stack corrode_seep ticks 3 DoT on same EOT').toBe(3);
+    }
+    expect(
+      getStatusStacks(seepEnemy0, STATUS_CORRODE),
+      '[R73 F2/P1] 0-corrode enemy decays back to 0 stacks after same-turn corrode_seep tick (no persistent stack)',
+    ).toBe(0);
+    const corrodeSeep = CODEX_DATASET.skills.find((s) => s.id === 'corrode_seep')!;
+    expect(
+      corrodeSeep.description,
+      '[R73 F2/P1] corrode_seep.description must disclose player-before-enemy EOT tick & 0-corrode returning to 0 stacks',
+    ).toMatch(/先于敌方腐蚀结算[^\n]*(?:原\s*0\s*蚀|0\s*蚀)[^\n]*(?:归\s*0|归零|清零|不留层)/);
+    const seepRow = codexLines.find((l) => l.startsWith('| `corrode_seep` |')) ?? '';
+    expect(
+      seepRow,
+      '[R73 F2/P1] CODEX §7 corrode_seep row must disclose player-before-enemy EOT tick & 0-corrode returning to 0 stacks',
+    ).toMatch(/先于敌方腐蚀结算[^\n]*(?:原\s*0\s*蚀|0\s*蚀)[^\n]*(?:归\s*0|归零|清零|不留层)/);
+
+    // 3. [R73 F3/P1] Live step() proof: enemy_back skills (echo_bell / echo_snap) CAN manually target living front row (targetIndex=0) at 1.00x
+    const backBattle = enterControlledBattle(73011, ['echo_eave', 'seal_stele', 'corrode_moss'], 'seal_stele', 'corrode_moss');
+    const frontHpBefore = backBattle.battle!.enemies[0]!.hp;
+    const afterExplicitFront = step(backBattle, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(
+      afterExplicitFront.battle!.enemies[0]!.hp,
+      '[R73 F3/P1] enemy_back skill with explicit targetIndex=0 damages living front-row enemy',
+    ).toBeLessThan(frontHpBefore);
+    const enemyBackSkills = CODEX_DATASET.skills.filter((s) => s.target === 'enemy_back');
+    expect(enemyBackSkills.length).toBeGreaterThanOrEqual(20);
+    for (const sk of enemyBackSkills) {
+      expect(sk.description, `[R73 F3/P1] ${sk.id} must not falsely claim hard-locked to back row`).not.toMatch(
+        /越排锁定|锁定敌后排|仅打后排|只能打后排/,
+      );
+    }
+    const echoSnapRow = codexLines.find((l) => l.startsWith('| `echo_snap` |')) ?? '';
+    expect(echoSnapRow, '[R73 F3/P1] CODEX §7 echo_snap must drop 越排锁定/锁定目标 wording').not.toMatch(/越排锁定|锁定目标/);
+    expect(codexDoc, '[R73 F3/P1] CODEX §2.2 must disclose enemy_back manual front-row targeting at 1.00x').toMatch(
+      /enemy_back[^\n]*手动选打前排/,
+    );
+
+    // 4. [R73 F4/P2] All 96/96 CODEX.md affix rows (§9.6 / §10.2 / §12.2 / §14.2) must disclose live scope & cap rules
+    const missingAffixScope: string[] = [];
+    for (const af of CODEX_DATASET.affixes) {
+      const row = codexLines.find((l) => l.startsWith(`| \`${af.id}\` |`)) ?? '';
+      if (!row) {
+        missingAffixScope.push(`${af.id}:missing_row`);
+        continue;
+      }
+      if (af.bonusTag === 'guard' && !/含备战/.test(row)) {
+        missingAffixScope.push(`${af.id}:missing_guard_bench`);
+      }
+      if (af.bonusTag === 'bond' && !/在场[^\n]*50%/.test(row)) {
+        missingAffixScope.push(`${af.id}:missing_bond_cap`);
+      }
+      if (af.bonusStatus && !/每战(?:首次|限\s*1\s*次)/.test(row)) {
+        missingAffixScope.push(`${af.id}:missing_once_per_battle`);
+      }
+    }
+    expect(
+      missingAffixScope,
+      '[R73 F4/P2] All 96/96 CODEX.md affix rows must disclose guard (含备战席), bond (在场 + ±50% cap), and bonusStatus (每战首次)',
+    ).toEqual([]);
+  });
+
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
     // 1. Sparse skill.effects at index 50_000_000
     const sparseEffDs = cloneDataset(CODEX_DATASET);
