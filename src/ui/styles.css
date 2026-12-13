@@ -1886,6 +1886,19 @@
   border-left: 3px double var(--nc-ally-teal);
 }
 
+.nc-target-pop-tab--default {
+  border-style: dashed;
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-tab--default:hover {
+  border-style: dashed;
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
 .nc-target-pop-tab--active {
   border-color: var(--nc-amber-bright);
   background: var(--nc-amber-primary);
@@ -1897,6 +1910,15 @@
   border-color: var(--nc-text-primary);
   background: var(--nc-amber-bright);
   color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-target-pop-tab--default.nc-target-pop-tab--active,
+.nc-target-pop-tab--default.nc-target-pop-tab--active:hover {
+  border-style: dashed;
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
   font-weight: 700;
 }
 
@@ -2290,7 +2312,54 @@
   color: var(--nc-amber-bright);
 }
 
+.nc-battle-log-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.nc-battle-log-filter {
+  appearance: none;
+  min-height: 22px;
+  padding: 1px 8px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.nc-battle-log-filter:hover {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-text-primary);
+}
+
+.nc-battle-log-filter:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 1px;
+}
+
+.nc-battle-log-filter--active,
+.nc-battle-log-filter--active:hover {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
 .nc-battle-log-count {
+  margin-left: auto;
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   white-space: nowrap;
@@ -5831,6 +5900,7 @@
 
 [data-nc-motion="reduced"] .nc-btn,
 [data-nc-motion="reduced"] .nc-target-pop-tab,
+[data-nc-motion="reduced"] .nc-battle-log-filter,
 [data-nc-motion="reduced"] .nc-filter-chip,
 [data-nc-motion="reduced"] .nc-codex-card,
 [data-nc-motion="reduced"] .nc-shrine-card,
@@ -5852,6 +5922,7 @@
 [data-nc-motion="reduced"] .nc-bar-shield,
 .nc-hud--reduced-motion .nc-btn,
 .nc-hud--reduced-motion .nc-target-pop-tab,
+.nc-hud--reduced-motion .nc-battle-log-filter,
 .nc-hud--reduced-motion .nc-party-slot,
 .nc-hud--reduced-motion .nc-relic-slot,
 .nc-hud--reduced-motion .nc-binding-meter-fill,
@@ -5860,6 +5931,7 @@
 .nc-hud--reduced-motion .nc-bar-shield,
 .nc-motion--reduced .nc-btn,
 .nc-motion--reduced .nc-target-pop-tab,
+.nc-motion--reduced .nc-battle-log-filter,
 .nc-motion--reduced .nc-filter-chip,
 .nc-motion--reduced .nc-codex-card,
 .nc-motion--reduced .nc-shrine-card,
@@ -5968,6 +6040,7 @@
 
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-target-pop-tab,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-battle-log-filter,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-btn,
