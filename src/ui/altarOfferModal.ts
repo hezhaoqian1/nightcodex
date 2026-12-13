@@ -1261,21 +1261,22 @@ export function mountAltarOfferModal(
 
     btn.appendChild(createEl('div', 'nc-altar-option-name', `献血立契 · ${kindMeta.title}`));
 
-    const populateAltarNowrapText = (target: HTMLElement, text: string): void => {
+    const populateAltarNowrapText = (target: HTMLElement, text: unknown): void => {
+      const safeText = typeof text === 'string' ? text : '';
       const tokenRe = /(（(?:合计|保底|最多|至少)\s*[+-]?\d+[^）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
       let lastIdx = 0;
       let match: RegExpExecArray | null;
-      while ((match = tokenRe.exec(text)) !== null) {
+      while ((match = tokenRe.exec(safeText)) !== null) {
         if (match.index > lastIdx) {
-          target.appendChild(createEl('span', 'nc-altar-text-seg', text.slice(lastIdx, match.index)));
+          target.appendChild(createEl('span', 'nc-altar-text-seg', safeText.slice(lastIdx, match.index)));
         }
         target.appendChild(createEl('span', 'nc-nowrap-token', match[0]));
         lastIdx = match.index + match[0].length;
       }
       if (lastIdx === 0) {
-        target.textContent = text;
-      } else if (lastIdx < text.length) {
-        target.appendChild(createEl('span', 'nc-altar-text-seg', text.slice(lastIdx)));
+        target.textContent = safeText;
+      } else if (lastIdx < safeText.length) {
+        target.appendChild(createEl('span', 'nc-altar-text-seg', safeText.slice(lastIdx)));
       }
     };
 

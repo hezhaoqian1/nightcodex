@@ -740,6 +740,7 @@ function extractInteriorOps(
 ): {
   readonly halfW: number;
   readonly halfH: number;
+  readonly innerHairline: RecordedBannerPathOp;
   readonly interiorOps: readonly RecordedBannerPathOp[];
 } {
   // Identify outer tablet rim stroke (symmetric horizontally around x=0 with width >= 110 and bottom edge halfH >= 25;
@@ -768,11 +769,12 @@ function extractInteriorOps(
     outerRimIdx + 1,
   );
 
+  const innerHairline = rec.pathOps[innerHairlineIdx]!;
   const postHairlineOps = rec.pathOps.slice(innerHairlineIdx + 1);
   const interiorOps = isBoss
     ? postHairlineOps.filter((o) => o.localBounds.maxY > -halfH + 0.5)
     : postHairlineOps;
-  return { halfW, halfH, interiorOps };
+  return { halfW, halfH, innerHairline, interiorOps };
 }
 
 describe('Stage 7 R24A — Normal Arrive Banner 1F–5F Interior Divider & Top-Rail Micro-Crests', () => {
@@ -1072,11 +1074,15 @@ describe('Stage 7 R24A — Normal Arrive Banner 1F–5F Interior Divider & Top-R
             expect(wb.minY, `${vpW}x${vpH} F${floor} sub=${hasSubtitle} minY`).toBeGreaterThanOrEqual(0);
             expect(wb.maxY, `${vpW}x${vpH} F${floor} sub=${hasSubtitle} maxY`).toBeLessThanOrEqual(vpH);
 
-            const { halfW, halfH, interiorOps } = extractInteriorOps(rec);
+            const { halfW, halfH, innerHairline, interiorOps } = extractInteriorOps(rec);
             expect(
               interiorOps.length,
               `${vpW}x${vpH} F${floor} sub=${hasSubtitle}: exact post-hairline op count`,
             ).toBe(expectedInteriorOpCountByFloor[floor]);
+
+            const worldHairlineMaxY =
+              innerHairline.worldBounds.minY +
+              innerHairline.lineWidth * 0.5 * Math.abs(innerHairline.scaleY);
 
             for (const op of interiorOps) {
               const sb = op.localStrokeBounds;
@@ -1109,15 +1115,23 @@ describe('Stage 7 R24A — Normal Arrive Banner 1F–5F Interior Divider & Top-R
                   `${vpW}x${vpH} F${floor} divider maxY <= 10.5`,
                 ).toBeLessThanOrEqual(10.5);
               } else {
-                // Subtitle-less top-rail crest strictly above title band (title at y=1, 24px outline top ~ -13.1)
+                // Subtitle-less top-rail crest strictly below inner hairline (-24.45) with >= 1.0px AA margin
+                // and strictly above title band (title at y=1, 24px outline top ~ -13.1)
                 expect(
                   sb.minY,
-                  `${vpW}x${vpH} F${floor} top-rail minY clears inner hairline (-24.45)`,
-                ).toBeGreaterThan(-halfH + 4.55);
+                  `${vpW}x${vpH} F${floor} top-rail minY clears inner hairline (-24.45) by >= 1.0px AA margin`,
+                ).toBeGreaterThanOrEqual(-halfH + 5.55);
                 expect(
                   sb.maxY,
                   `${vpW}x${vpH} F${floor} top-rail maxY clears title outline (-13.1)`,
                 ).toBeLessThan(-14.0);
+                if (vpW >= 320) {
+                  const worldCrestMinY = op.worldStrokeBounds.minY;
+                  expect(
+                    Math.floor(worldCrestMinY),
+                    `${vpW}x${vpH} t=${advanceSec} F${floor} top-rail world pixel row (${worldCrestMinY.toFixed(2)}) must be strictly below inner hairline row (${worldHairlineMaxY.toFixed(2)})`,
+                  ).toBeGreaterThan(Math.floor(worldHairlineMaxY));
+                }
               }
             }
           }
@@ -1155,6 +1169,38 @@ describe('Stage 7 R24A — Normal Arrive Banner 1F–5F Interior Divider & Top-R
             expect(rec.getArcCalls()).toBe(0);
             const { interiorOps } = extractInteriorOps(rec);
             expect(interiorOps).toHaveLength(hasSubtitle ? 1 : 0);
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps subtitle-less 1F–5F top-rail crest world pixel rows strictly disjoint from inner hairline across 1280x720, 360x640, and 320x480', () => {
+    const targetViewports: ReadonlyArray<readonly [number, number]> = [
+      [VIEWPORT.width, VIEWPORT.height],
+      [360, 640],
+      [320, 480],
+    ];
+    for (const advanceSec of [0.72, 0.59]) {
+      for (const [vpW, vpH] of targetViewports) {
+        for (const floor of floors) {
+          const rec = renderArriveBanner(
+            { isBoss: false, floor, enemyName: '' },
+            vpW,
+            vpH,
+            advanceSec,
+          );
+          const { innerHairline, interiorOps } = extractInteriorOps(rec);
+          const worldHairlineMaxY =
+            innerHairline.worldBounds.minY +
+            innerHairline.lineWidth * 0.5 * Math.abs(innerHairline.scaleY);
+          expect(interiorOps.length).toBeGreaterThanOrEqual(2);
+          for (const op of interiorOps) {
+            const worldCrestMinY = op.worldStrokeBounds.minY;
+            expect(
+              Math.floor(worldCrestMinY),
+              `${vpW}x${vpH} t=${advanceSec} F${floor} top-rail crest minY (${worldCrestMinY.toFixed(4)}) must occupy a strictly lower world pixel row than inner hairline bottom (${worldHairlineMaxY.toFixed(4)})`,
+            ).toBeGreaterThan(Math.floor(worldHairlineMaxY));
           }
         }
       }

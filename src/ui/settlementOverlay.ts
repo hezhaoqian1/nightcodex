@@ -1329,6 +1329,20 @@ export function mountSettlementOverlay(
 
     pactVal.textContent = `结契 ${pactsSucc}/${pactsAtt}`;
     pactSub.textContent = `新入谱 ${newlyBoundCount} 种 · 遗物 ${relics} 件`;
+    const pactSubDetail =
+      starterNewlyBound > 0
+        ? `本局野生结契新入谱 ${newlyBoundCount} 种（另含首发首次入谱 ${starterNewlyBound} 种，共 +${totalCodexDelta} 种）· 遗物 ${relics} 件`
+        : '';
+    pactSub.title = pactSubDetail;
+    if (pactSubDetail.length > 0) {
+      safeSetAttr(pactSub, 'aria-label', pactSubDetail);
+    } else {
+      try {
+        pactSub.removeAttribute?.('aria-label');
+      } catch {
+        // Ignore throwing removeAttribute on minimal DOM stubs.
+      }
+    }
 
     const headlineBonusLabel = formatSettlementBonusHeadline(bonusLabel);
     const fullPowerLabel =
@@ -1422,7 +1436,10 @@ export function mountSettlementOverlay(
       let displayedCardCount = 0;
 
       if (richBeasts.length > 0) {
-        boundHead.textContent = `本局新入谱之兽（+${richBeasts.length} 种，永久保留）`;
+        boundHead.textContent =
+          starterNewlyBound > 0
+            ? `本局野生新契之兽（+${richBeasts.length} 种，另含首发首次入谱 ${starterNewlyBound} 种）`
+            : `本局新入谱之兽（+${richBeasts.length} 种，永久保留）`;
         const shownBeasts = richBeasts.slice(0, 6);
         displayedCardCount = shownBeasts.length;
         for (let idx = 0; idx < shownBeasts.length; idx += 1) {
@@ -1502,7 +1519,10 @@ export function mountSettlementOverlay(
           boundList.appendChild(overflowPill);
         }
       } else if (fallbackNames.length > 0) {
-        boundHead.textContent = `本局新入谱之兽（+${fallbackNames.length} 种，永久保留）`;
+        boundHead.textContent =
+          starterNewlyBound > 0
+            ? `本局野生新契之兽（+${fallbackNames.length} 种，另含首发首次入谱 ${starterNewlyBound} 种）`
+            : `本局新入谱之兽（+${fallbackNames.length} 种，永久保留）`;
         const shownNames = fallbackNames.slice(0, 6);
         displayedCardCount = shownNames.length;
         for (let idx = 0; idx < shownNames.length; idx += 1) {

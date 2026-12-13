@@ -1289,6 +1289,44 @@ describe('ExploreScene `case "moved"` — 5-Floor Footstep Forwarding', () => {
       ).toBe(false);
       expect(ctx.oscillators.length).toBe(oscBeforeSuspend);
       audio.setBackgroundSuspended(false);
+
+      // R29-3: Re-entrant ctx.suspend() and audio.dispose() inside own getters must also abort with 0 nodes
+      const mutatingCtxSuspendOpts: Record<string, unknown> = {};
+      Object.defineProperty(mutatingCtxSuspendOpts, 'element', {
+        enumerable: true,
+        get() {
+          ctx.state = 'suspended';
+          return 'metal';
+        },
+      });
+      ctx.advanceTime(0.2);
+      const oscBeforeCtxSuspend = ctx.oscillators.length;
+      expect(
+        audio.playCue(
+          'ui-click',
+          mutatingCtxSuspendOpts as unknown as Parameters<NightcodexAudio['playCue']>[1],
+        ),
+      ).toBe(false);
+      expect(ctx.oscillators.length).toBe(oscBeforeCtxSuspend);
+      ctx.state = 'running';
+
+      const mutatingDisposeOpts: Record<string, unknown> = {};
+      Object.defineProperty(mutatingDisposeOpts, 'floorTheme', {
+        enumerable: true,
+        get() {
+          audio.dispose();
+          return 'bell_echo';
+        },
+      });
+      ctx.advanceTime(0.2);
+      const oscBeforeDispose = ctx.oscillators.length;
+      expect(
+        audio.playCue(
+          'footstep',
+          mutatingDisposeOpts as unknown as Parameters<NightcodexAudio['playCue']>[1],
+        ),
+      ).toBe(false);
+      expect(ctx.oscillators.length).toBe(oscBeforeDispose);
     } finally {
       delete proto.reducedStimulus;
       delete proto.delaySec;

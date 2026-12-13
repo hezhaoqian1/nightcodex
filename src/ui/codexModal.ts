@@ -41,7 +41,7 @@ type StatusFilter = 'all' | 'bound' | 'unbound' | 'skipped';
 
 const SKIP_STORAGE_KEY = 'nightcodex.codex_skip.v1';
 const CODEX_SYNC_PORTRAIT_LIMIT = 20;
-const CODEX_DEFERRED_PORTRAIT_BATCH_SIZE = 12;
+const CODEX_DEFERRED_PORTRAIT_BATCH_SIZE = 10;
 const CODEX_CLOSED_RELEASE_DELAY_MS = 1500;
 const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 
@@ -1695,6 +1695,7 @@ export function mountCodexModal(
 
   const DETAIL_RESTING_BOTTOM_PAD_PX = 12;
   const DETAIL_ACTIVE_CUE_HEIGHT_PX = 34;
+  const DETAIL_ACTIVE_VEIL_HEIGHT_PX = 40;
   const DETAIL_ACTIVE_BOTTOM_PAD_PX = 48;
   const DETAIL_ACTIVE_PAD_DELTA_PX = DETAIL_ACTIVE_BOTTOM_PAD_PX - DETAIL_RESTING_BOTTOM_PAD_PX;
 
@@ -1812,7 +1813,7 @@ export function mountCodexModal(
         const lastRect = readBoundingRectSafe(lastSkillCardEl);
         const cueRect = !detailScrollCue.hidden ? readBoundingRectSafe(detailScrollCue) : null;
         const measuredCueH = cueRect != null ? cueRect.height : 0;
-        const defaultCueH = DETAIL_ACTIVE_CUE_HEIGHT_PX;
+        const defaultCueH = DETAIL_ACTIVE_VEIL_HEIGHT_PX;
         const cueHeight =
           Number.isFinite(measuredCueH) && measuredCueH > 0 ? measuredCueH : defaultCueH;
         if (
@@ -4347,20 +4348,42 @@ export function mountCodexModal(
           ? activeBeforeOpen
           : null;
       openState = true;
-      backdrop.hidden = false;
       invalidateCardGeometryCache();
     }
     if (lastCodexSignature === '' || codexChanged) {
+      const prevSig = lastCodexSignature;
       lastCodexSignature = nextSig;
-      renderCodexView();
-    } else if (wasClosed) {
+      try {
+        renderCodexView();
+      } catch (err) {
+        if (wasClosed) {
+          openState = false;
+          previouslyFocused = null;
+          lastCodexSignature = prevSig;
+          cancelPortraitBatchRaf();
+          cancelDetailScrollRaf();
+          try {
+            backdrop.hidden = true;
+          } catch {
+            // Ignore throwing backdrop.hidden stub during rollback.
+          }
+        }
+        throw err;
+      }
+      if (wasClosed && openState && !destroyed) {
+        backdrop.hidden = false;
+      }
+    } else if (wasClosed && openState && !destroyed) {
+      backdrop.hidden = false;
       resumePendingRenderedPortraits();
       scheduleDetailScrollCue();
     }
-    const activeAfterOpen = getActiveElement();
-    const focusInsideModal = isNodeInside(modal, activeAfterOpen);
-    if ((wasClosed || !focusInsideModal) && !higherOnOpen) {
-      focusElementSafely(closeBtn);
+    if (openState && !destroyed) {
+      const activeAfterOpen = getActiveElement();
+      const focusInsideModal = isNodeInside(modal, activeAfterOpen);
+      if ((wasClosed || !focusInsideModal) && !higherOnOpen) {
+        focusElementSafely(closeBtn);
+      }
     }
   }
 

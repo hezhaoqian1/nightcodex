@@ -1748,11 +1748,11 @@ describe('M5-C Slice C2 — Battle Current Target Inspector Popover (HUD)', () =
 
       let tabs = tabsWrap!.findAll((el) => el.classList.contains('nc-target-pop-tab'));
       expect(tabs).toHaveLength(2);
-      expect(tabs[0]!.textContent).toBe('◎ 前·渊蚀兽');
+      expect(tabs[0]!.textContent).toBe('◇ 前·渊蚀兽');
       expect(tabs[0]!.getAttribute('role')).toBe('tab');
       expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
       expect(tabs[0]!.classList.contains('nc-target-pop-tab--active')).toBe(true);
-      expect(tabs[0]!.classList.contains('nc-target-pop-tab--locked')).toBe(true);
+      expect(tabs[0]!.classList.contains('nc-target-pop-tab--locked')).toBe(false);
       expect(tabs[1]!.textContent).toBe('后·简印兽');
       expect(tabs[1]!.getAttribute('aria-selected')).toBe('false');
       expect(tabs[1]!.classList.contains('nc-target-pop-tab--active')).toBe(false);

@@ -1434,10 +1434,10 @@ describe('Stage 7 R23C — Clan (4) & Relic Category (3) Micro-HUD (12-16px) Cri
     }
     expect(directOverflows, 'All 29 emblems must stay inside [-size/2, +size/2] for direct size < 8').toEqual([]);
 
-    // Also verify cached offscreen rasterizations for half-integer/integer tiny sizes stay within [-size/2, +size/2]
+    // Also verify cached offscreen rasterizations for half-integer/integer tiny sizes >= 1 stay within [-size/2, +size/2]
     activeStub = installOffscreenStub();
     const cachedOverflows: string[] = [];
-    for (const size of [0.5, 1, 2, 4, 5, 6, 7, 7.5] as const) {
+    for (const size of [1, 1.5, 2, 4, 5, 6, 7, 7.5] as const) {
       const half = size * 0.5;
       disposeEmblemCaches();
       for (const emblem of allEmblems) {
@@ -1454,18 +1454,19 @@ describe('Stage 7 R23C — Clan (4) & Relic Category (3) Micro-HUD (12-16px) Cri
         }
       }
     }
-    expect(cachedOverflows, 'All 29 cached emblems must stay inside [-size/2, +size/2] for size in [0.5, 7.5]').toEqual([]);
+    expect(cachedOverflows, 'All 29 cached emblems must stay inside [-size/2, +size/2] for size in [1, 7.5]').toEqual([]);
   });
 
-  it('5b. [A6-4] falls back directly to renderVector for sub-half-pixel sizes (0.1, 0.2) so cached vs bypassCache geometry matches 1:1 with zero 5x size distortion and stays inside [-size/2, +size/2]', () => {
+  it('5b. [A6-4 / W24 P1-2] falls back directly to renderVector for sub-1px sizes (0.1, 0.2, 0.5, 0.74, 0.75) including fractional (6.25, 6.25) and tiny lw=0.004 so cached vs bypassCache geometry matches 1:1 with zero cache bleed or renderLw floor inflation', () => {
     activeStub = installOffscreenStub();
-    const cx = 64;
-    const cy = 64;
 
-    const samples: ReadonlyArray<{
+    const makeSamples = (
+      cx: number,
+      cy: number,
+    ): ReadonlyArray<{
       readonly label: string;
       readonly draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) => void;
-    }> = [
+    }> => [
       ...ALL_CLANS.map((id) => ({
         label: `clan:${id}`,
         draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
@@ -1493,37 +1494,69 @@ describe('Stage 7 R23C — Clan (4) & Relic Category (3) Micro-HUD (12-16px) Cri
       })),
     ];
 
-    for (const size of [0.1, 0.2] as const) {
-      const half = size * 0.5;
-      for (const sample of samples) {
-        const cachedRec = createGeometricRecorder();
-        const directRec = createGeometricRecorder();
+    for (const [cx, cy] of [
+      [64, 64],
+      [6.25, 6.25],
+    ] as const) {
+      const samples = makeSamples(cx, cy);
+      for (const size of [0.1, 0.2, 0.5, 0.74, 0.75] as const) {
+        const half = size * 0.5;
+        for (const sample of samples) {
+          const cachedRec = createGeometricRecorder();
+          const directRec = createGeometricRecorder();
 
-        sample.draw(cachedRec.ctx, size);
-        sample.draw(directRec.ctx, size, { bypassCache: true });
+          sample.draw(cachedRec.ctx, size);
+          sample.draw(directRec.ctx, size, { bypassCache: true });
 
-        expect(
-          cachedRec.drawImages.length,
-          `${sample.label}@${size} must skip 0.5px clamped cache bucket and render directly`,
-        ).toBe(0);
-        expect(cachedRec.getSaveDepth(), `${sample.label}@${size} saveDepth`).toBe(0);
-        expect(cachedRec.nonFiniteArgs, `${sample.label}@${size} finite`).toEqual([]);
-        expect(cachedRec.negativeArcRadii, `${sample.label}@${size} positive radii`).toEqual([]);
-        expect(cachedRec.ops, `${sample.label}@${size} exact op stream parity`).toEqual(directRec.ops);
-        expect(cachedRec.paints, `${sample.label}@${size} exact paint geometry parity`).toEqual(
-          directRec.paints,
-        );
-        expect(
-          cachedRec.getMaxExtent(cx, cy),
-          `${sample.label}@${size} extent must stay inside [-size/2, +size/2]`,
-        ).toBeLessThanOrEqual(half + 1e-4);
+          expect(
+            cachedRec.drawImages.length,
+            `${sample.label}@${size}@(${cx},${cy}) must skip OffscreenCanvas cache and render directly`,
+          ).toBe(0);
+          expect(cachedRec.getSaveDepth(), `${sample.label}@${size}@(${cx},${cy}) saveDepth`).toBe(0);
+          expect(cachedRec.nonFiniteArgs, `${sample.label}@${size}@(${cx},${cy}) finite`).toEqual([]);
+          expect(cachedRec.negativeArcRadii, `${sample.label}@${size}@(${cx},${cy}) positive radii`).toEqual([]);
+          expect(cachedRec.ops, `${sample.label}@${size}@(${cx},${cy}) exact op stream parity`).toEqual(directRec.ops);
+          expect(cachedRec.paints, `${sample.label}@${size}@(${cx},${cy}) exact paint geometry parity`).toEqual(
+            directRec.paints,
+          );
+          expect(
+            cachedRec.getMaxExtent(cx, cy),
+            `${sample.label}@${size}@(${cx},${cy}) extent must stay inside [-size/2, +size/2]`,
+          ).toBeLessThanOrEqual(half + 1e-4);
+        }
       }
     }
 
-    expect(
-      getEmblemCacheStats().size,
-      'sub-half-pixel (< 0.5) draws must not populate clamped 0.5px cache entries',
-    ).toBe(0);
+    // Zero renderLw floor inflation (e.g. lw=0.004 must NOT inflate 12.5x to 0.05) at size=0.5 & 0.75 on fractional (6.25, 6.25)
+    const fracSamples = makeSamples(6.25, 6.25);
+    for (const size of [0.5, 0.75] as const) {
+      for (const sample of fracSamples) {
+        const cachedRec = createGeometricRecorder();
+        const directRec = createGeometricRecorder();
+        sample.draw(cachedRec.ctx, size, { lineWidth: 0.004 });
+        sample.draw(directRec.ctx, size, { lineWidth: 0.004, bypassCache: true });
+
+        expect(
+          cachedRec.drawImages.length,
+          `${sample.label}@${size} lw=0.004@(6.25,6.25) bypasses cache`,
+        ).toBe(0);
+        expect(
+          cachedRec.paints,
+          `${sample.label}@${size} lw=0.004@(6.25,6.25) exact 1:1 paint parity`,
+        ).toEqual(directRec.paints);
+        for (const stroke of cachedRec.paints.filter((p) => p.kind === 'stroke')) {
+          expect(
+            stroke.lineWidth,
+            `${sample.label}@${size} lw=0.004 must not inflate to 0.05 floor`,
+          ).toBeLessThan(0.01);
+        }
+      }
+    }
+
+    const stats = getEmblemCacheStats();
+    expect(stats.misses, 'sub-1px (< 1) draws must record 0 cache misses').toBe(0);
+    expect(stats.hits, 'sub-1px (< 1) draws must record 0 cache hits').toBe(0);
+    expect(stats.size, 'sub-1px (< 1) draws must populate 0 cache entries').toBe(0);
   });
 
   it('5c. [A6-4-R2] isolates size < 7 (e.g. 6.9 -> 6.75) from size >= 7 (7.0) across default and custom lineWidth=0.6 without branch crossover or cache-key collision', () => {

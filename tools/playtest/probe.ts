@@ -158,6 +158,7 @@ export interface UiLayoutOverflowSample {
     | 'pact_replace_affix_clipped'
     | 'pact_replace_diff_overflow'
     | 'battle_popover_overflow'
+    | 'modal_card_overflow'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
   readonly selector: string;
@@ -165,6 +166,37 @@ export interface UiLayoutOverflowSample {
   readonly scrollPx: number;
   readonly clientPx: number;
   readonly sampleText: string;
+}
+
+/**
+ * Classifies whether a `UiLayoutOverflowSample['kind']` represents a hard UI layout contract
+ * violation that MUST fail automated playtest gates (`EXIT=1`).
+ *
+ * Only `synergy_pill_clipped` is informational (horizontal scroll via `overflow-x: auto` is
+ * intentional as long as `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught
+ * separately by `synergy_overflow_cue_missing`).
+ */
+export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
+  switch (kind) {
+    case 'synergy_pill_clipped':
+      return false;
+    case 'whisper_overflow':
+    case 'synergy_strip_overflow':
+    case 'synergy_overflow_cue_missing':
+    case 'relic_overflow_cue_missing':
+    case 'coach_strip_overflow':
+    case 'pact_replace_affix_clipped':
+    case 'pact_replace_diff_overflow':
+    case 'battle_popover_overflow':
+    case 'modal_card_overflow':
+    case 'floor_chip_overflow':
+    case 'topbar_overflow':
+      return true;
+    default: {
+      const _exhaustive: never = kind;
+      return Boolean(_exhaustive);
+    }
+  }
 }
 
 export interface DomSnapshot {
@@ -1690,29 +1722,20 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
       }
     }
-    const battlePopoverSelectors = [
-      '.nc-battle-log-drawer',
-      '.nc-target-popover',
-      '.nc-pact-popover',
-      '.nc-skill-popover',
-      '.nc-party-affix-popover',
-    ];
-    for (let i = 0; i < battlePopoverSelectors.length; i += 1) {
-      const sel = battlePopoverSelectors[i];
-      const popEl = document.querySelector(sel);
-      const popVisible = Boolean(
-        popEl &&
-          !popEl.hidden &&
-          !(typeof popEl.closest === 'function' && popEl.closest('[hidden]')),
+    const checkOverlaySurfaceOverflow = (kind, sel, surfaceEl) => {
+      const surfaceVisible = Boolean(
+        surfaceEl &&
+          !surfaceEl.hidden &&
+          !(typeof surfaceEl.closest === 'function' && surfaceEl.closest('[hidden]')),
       );
-      if (!popVisible || !popEl) continue;
+      if (!surfaceVisible || !surfaceEl) return;
       // Per CSS Overflow L3, declaring only overflow-y: auto promotes computed overflowX to 'auto';
       // enforce horizontal overflow detection (skipScrollable=false) while still honoring intentional vertical scroll.
-      checkOverflowEl('battle_popover_overflow', sel, popEl, 'x', popEl.textContent, false);
-      checkOverflowEl('battle_popover_overflow', sel, popEl, 'y', popEl.textContent, true);
-      if (typeof popEl.getBoundingClientRect === 'function') {
+      checkOverflowEl(kind, sel, surfaceEl, 'x', surfaceEl.textContent, false);
+      checkOverflowEl(kind, sel, surfaceEl, 'y', surfaceEl.textContent, true);
+      if (typeof surfaceEl.getBoundingClientRect === 'function') {
         try {
-          const pr = popEl.getBoundingClientRect();
+          const pr = surfaceEl.getBoundingClientRect();
           if (
             pr &&
             Number.isFinite(pr.width) &&
@@ -1723,44 +1746,44 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             if (windowViewportRight > 0) {
               if (Number.isFinite(pr.right) && pr.right > windowViewportRight + 2) {
                 uiLayoutOverflows.push({
-                  kind: 'battle_popover_overflow',
+                  kind,
                   selector: sel,
                   axis: 'x',
                   scrollPx: Math.round(pr.right),
                   clientPx: Math.round(windowViewportRight),
-                  sampleText: 'viewport-right: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                  sampleText: 'viewport-right: ' + String(surfaceEl.textContent || '').trim().slice(0, 32),
                 });
               }
               if (Number.isFinite(pr.left) && pr.left < -2) {
                 uiLayoutOverflows.push({
-                  kind: 'battle_popover_overflow',
+                  kind,
                   selector: sel,
                   axis: 'x',
                   scrollPx: Math.round(-pr.left),
                   clientPx: 0,
-                  sampleText: 'viewport-left: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                  sampleText: 'viewport-left: ' + String(surfaceEl.textContent || '').trim().slice(0, 32),
                 });
               }
             }
             if (windowViewportBottom > 0) {
               if (Number.isFinite(pr.bottom) && pr.bottom > windowViewportBottom + 2) {
                 uiLayoutOverflows.push({
-                  kind: 'battle_popover_overflow',
+                  kind,
                   selector: sel,
                   axis: 'y',
                   scrollPx: Math.round(pr.bottom),
                   clientPx: Math.round(windowViewportBottom),
-                  sampleText: 'viewport-bottom: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                  sampleText: 'viewport-bottom: ' + String(surfaceEl.textContent || '').trim().slice(0, 32),
                 });
               }
               if (Number.isFinite(pr.top) && pr.top < -2) {
                 uiLayoutOverflows.push({
-                  kind: 'battle_popover_overflow',
+                  kind,
                   selector: sel,
                   axis: 'y',
                   scrollPx: Math.round(-pr.top),
                   clientPx: 0,
-                  sampleText: 'viewport-top: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                  sampleText: 'viewport-top: ' + String(surfaceEl.textContent || '').trim().slice(0, 32),
                 });
               }
             }
@@ -1769,6 +1792,34 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           // Ignore rect read errors in minimal headless environments
         }
       }
+    };
+    const battlePopoverSelectors = [
+      '.nc-battle-log-drawer',
+      '.nc-target-popover',
+      '.nc-pact-popover',
+      '.nc-skill-popover',
+      '.nc-party-affix-popover',
+    ];
+    for (let i = 0; i < battlePopoverSelectors.length; i += 1) {
+      const sel = battlePopoverSelectors[i];
+      checkOverlaySurfaceOverflow('battle_popover_overflow', sel, document.querySelector(sel));
+    }
+    const modalCardSelectors = [
+      '.nc-basecamp-shell',
+      '.nc-codex-modal',
+      '.nc-chronicle-card',
+      '.nc-shrine-modal',
+      '.nc-sanctuary-modal',
+      '.nc-vault-card',
+      '.nc-altar-card',
+      '.nc-elite-trial-card',
+      '.nc-settlement-card',
+      '.nc-pact-replace-card',
+      '.nc-audio-mixer-popover',
+    ];
+    for (let i = 0; i < modalCardSelectors.length; i += 1) {
+      const sel = modalCardSelectors[i];
+      checkOverlaySurfaceOverflow('modal_card_overflow', sel, document.querySelector(sel));
     }
     const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
     const floorTelemetryVisible = Boolean(
@@ -3494,13 +3545,21 @@ export function aggregateProbeTelemetry(
     }
 
     if (!seg.longTasks.supported) supported = false;
-    bootCount += seg.longTasks.bootCount;
-    if (seg.longTasks.bootMaxMs > bootMaxMs) bootMaxMs = seg.longTasks.bootMaxMs;
-    gameplayCount += seg.longTasks.gameplayCount;
-    if (seg.longTasks.gameplayMaxMs > gameplayMaxMs) gameplayMaxMs = seg.longTasks.gameplayMaxMs;
-    gameplayTotalMs += seg.longTasks.gameplayTotalMs;
-    totalCount += seg.longTasks.totalCount;
-    if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
+    const addNonNegMetric = (acc: number, raw: number): number =>
+      !Number.isFinite(acc) || !Number.isFinite(raw) || raw < 0 ? Number.NaN : acc + raw;
+    const maxNonNegMetric = (acc: number, raw: number): number =>
+      !Number.isFinite(acc) || !Number.isFinite(raw) || raw < 0
+        ? Number.NaN
+        : raw > acc
+          ? raw
+          : acc;
+    bootCount = addNonNegMetric(bootCount, seg.longTasks.bootCount);
+    bootMaxMs = maxNonNegMetric(bootMaxMs, seg.longTasks.bootMaxMs);
+    gameplayCount = addNonNegMetric(gameplayCount, seg.longTasks.gameplayCount);
+    gameplayMaxMs = maxNonNegMetric(gameplayMaxMs, seg.longTasks.gameplayMaxMs);
+    gameplayTotalMs = addNonNegMetric(gameplayTotalMs, seg.longTasks.gameplayTotalMs);
+    totalCount = addNonNegMetric(totalCount, seg.longTasks.totalCount);
+    maxDurationMs = maxNonNegMetric(maxDurationMs, seg.longTasks.maxDurationMs);
     perSegmentGameplayEvents.push(
       Array.isArray(seg.longTasks.gameplayEvents) && seg.longTasks.gameplayEvents.length > 0
         ? seg.longTasks.gameplayEvents.map((ev) => ({ ...ev, segmentIndex }))
@@ -3568,6 +3627,8 @@ export function aggregateProbeTelemetry(
     (ev) => ev.durationMs,
     MAX_ATTRIBUTED_PERF_EVENTS,
   );
+  const round2PreserveInvalid = (v: number): number =>
+    Number.isFinite(v) ? round2(v) : Number.NaN;
   const mergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
   return {
     errors,
@@ -3579,12 +3640,12 @@ export function aggregateProbeTelemetry(
     longTasks: {
       supported,
       bootCount,
-      bootMaxMs: round2(bootMaxMs),
+      bootMaxMs: round2PreserveInvalid(bootMaxMs),
       gameplayCount,
-      gameplayMaxMs: round2(gameplayMaxMs),
-      gameplayTotalMs: round2(gameplayTotalMs),
+      gameplayMaxMs: round2PreserveInvalid(gameplayMaxMs),
+      gameplayTotalMs: round2PreserveInvalid(gameplayTotalMs),
       totalCount,
-      maxDurationMs: round2(maxDurationMs),
+      maxDurationMs: round2PreserveInvalid(maxDurationMs),
       ...(mergedGameplayEvents.length > 0 ? { gameplayEvents: mergedGameplayEvents } : {}),
     },
     battleEntries,

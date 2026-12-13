@@ -348,7 +348,7 @@ function resolveBattleLogBadge(
         return { tag: '▲ 克制', tone: 'advantage' };
       }
       if (effectiveness === 'disadvantage') {
-        return { tag: '▼ 阻抑', tone: 'disadvantage' };
+        return { tag: '▼ 受阻', tone: 'disadvantage' };
       }
       return { tag: '◆ 伤害', tone: 'damage' };
     case 'heal':
@@ -356,16 +356,40 @@ function resolveBattleLogBadge(
     case 'bind_success':
       return { tag: '✦ 入谱', tone: 'pact' };
     case 'bind_fail_rage':
-      return { tag: '▲ 激怒', tone: 'pact' };
+      return label.includes('挣脱')
+        ? { tag: '◇ 未成', tone: 'neutral' }
+        : { tag: '▲ 激怒', tone: 'phase' };
     case 'bind_attempt':
       return { tag: '◇ 结契', tone: 'pact' };
     case 'swap':
       return { tag: '⇄ 换阵', tone: 'neutral' };
     case 'miss':
       return { tag: '○ 闪避', tone: 'neutral' };
+    case 'faint':
+      return label.includes('击倒')
+        ? { tag: '✦ 击倒', tone: 'advantage' }
+        : { tag: '✕ 退场', tone: 'damage' };
     default:
       return { tag: '◇ 战报', tone: 'neutral' };
   }
+}
+
+const BATTLE_LOG_HIT_LABEL_RE = /^命中\s+(\d+)(?:\s*伤)?(\s*[（(].*)?$/;
+const BATTLE_LOG_CRIT_LABEL_RE = /^暴击\s+(\d+)(?:\s*伤)?(\s*[（(].*)?$/;
+
+function normalizeBattleLogLabel(kind: unknown, label: string): string {
+  if (kind === 'hit') {
+    const m = BATTLE_LOG_HIT_LABEL_RE.exec(label);
+    if (m !== null) {
+      return `造成 ${m[1]!} 伤${m[2] ?? ''}`;
+    }
+  } else if (kind === 'crit') {
+    const m = BATTLE_LOG_CRIT_LABEL_RE.exec(label);
+    if (m !== null) {
+      return `暴击 ${m[1]!} 伤${m[2] ?? ''}`;
+    }
+  }
+  return label;
 }
 
 function formatBattleLogFallbackLabel(kind: unknown, value: unknown): string {
@@ -373,9 +397,9 @@ function formatBattleLogFallbackLabel(kind: unknown, value: unknown): string {
   const safeVal = hasFiniteValue ? safeInt(value, 0) : null;
   switch (kind) {
     case 'hit':
-      return safeVal !== null ? `命中 ${safeVal}` : '造成伤害';
+      return safeVal !== null ? `造成 ${safeVal} 伤` : '造成伤害';
     case 'crit':
-      return safeVal !== null ? `暴击 ${safeVal}` : '触发暴击';
+      return safeVal !== null ? `暴击 ${safeVal} 伤` : '触发暴击';
     case 'miss':
       return '攻击落空';
     case 'shield_break':
@@ -400,6 +424,8 @@ function formatBattleLogFallbackLabel(kind: unknown, value: unknown): string {
       return '切换主战夜兽';
     case 'boss_intro':
       return '镇守首领现身';
+    case 'faint':
+      return '力竭退场';
     default:
       return '战斗动态';
   }
@@ -639,24 +665,6 @@ function resolveTargetIntent(unit: UnitView, battle: BattleView): EnemyIntentVie
   return null;
 }
 
-function hasVisibleBlockingModal(): boolean {
-  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
-    return false;
-  }
-  const dialogs = document.querySelectorAll('[role="dialog"]');
-  for (let i = 0; i < dialogs.length; i += 1) {
-    const dlg = dialogs[i] as HTMLElement | undefined;
-    if (!dlg || dlg.isConnected === false || dlg.hidden) {
-      continue;
-    }
-    if (typeof dlg.closest === 'function' && dlg.closest('[hidden]') !== null) {
-      continue;
-    }
-    return true;
-  }
-  return false;
-}
-
 function getSafeAffixPolarityGlyph(polarity: unknown): string {
   if (
     typeof polarity === 'string' &&
@@ -852,56 +860,233 @@ function safeTrim(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+const HUD_CONTENTEDITABLE_SELECTOR =
+  '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable="false"]';
+
+function safeHudClosest(el: unknown, selector: string): unknown {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return null;
+  }
+  try {
+    const fn = (el as { readonly closest?: unknown }).closest;
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    return (fn as (sel: string) => unknown).call(el, selector) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function safeHudGetAttribute(el: unknown, name: string): string | null {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return null;
+  }
+  try {
+    const fn = (el as { readonly getAttribute?: unknown }).getAttribute;
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    const val = (fn as (attr: string) => unknown).call(el, name);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function isHudNonElementNodeSafe(node: unknown): boolean {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return true;
+  }
+  if (typeof document !== 'undefined' && document !== null && node === document) {
+    return true;
+  }
+  try {
+    const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+    if (typeof nodeType === 'number') {
+      return nodeType !== 1;
+    }
+  } catch {
+    // Fall through to duck-typed element detection.
+  }
+  let hasTagName = false;
+  try {
+    hasTagName = typeof (node as { readonly tagName?: unknown }).tagName === 'string';
+  } catch {
+    return false;
+  }
+  let hasClosest = false;
+  try {
+    hasClosest = typeof (node as { readonly closest?: unknown }).closest === 'function';
+  } catch {
+    return false;
+  }
+  let hasGetAttribute = false;
+  try {
+    hasGetAttribute =
+      typeof (node as { readonly getAttribute?: unknown }).getAttribute === 'function';
+  } catch {
+    return false;
+  }
+  let hasHidden = false;
+  try {
+    const rawHidden = (node as { readonly hidden?: unknown }).hidden;
+    hasHidden = typeof rawHidden === 'boolean' || typeof rawHidden === 'string';
+  } catch {
+    return false;
+  }
+  if (!hasTagName && !hasClosest && !hasGetAttribute && !hasHidden) {
+    return getHudParentNodeSafe(node) !== null;
+  }
+  return false;
+}
+
 function isVisibleConnectedEditable(target: unknown): boolean {
   if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
-  const el = target as {
-    readonly tagName?: unknown;
-    readonly isContentEditable?: unknown;
-    readonly hidden?: unknown;
-    readonly isConnected?: unknown;
-    readonly closest?: (selector: string) => unknown;
-  };
-  let isEditable = false;
-  try {
-    if (el.isContentEditable === true) {
-      isEditable = true;
-    }
-  } catch {
-    // Continue checking tagName independently.
+  if (typeof document !== 'undefined' && document !== null && target === document) {
+    return false;
   }
-  if (!isEditable) {
+
+  let cur: unknown = target;
+  let firstElement: unknown = null;
+  let targetContentEditable = false;
+  let resolvedEditable: boolean | null = null;
+  let hops = 0;
+  const seen = new Set<unknown>();
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
+    if (isHudNonElementNodeSafe(cur)) {
+      if (cur === target) {
+        try {
+          if ((cur as { readonly isContentEditable?: unknown }).isContentEditable === true) {
+            targetContentEditable = true;
+          }
+        } catch {
+          // Ignore throwing isContentEditable getter.
+        }
+      }
+      cur = getHudParentNodeSafe(cur);
+      hops += 1;
+      continue;
+    }
+    if (firstElement === null) {
+      firstElement = cur;
+    }
     try {
-      const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
-      isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const rawTag = (cur as { readonly tagName?: unknown }).tagName;
+      const tag = typeof rawTag === 'string' ? rawTag.trim().toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        resolvedEditable = true;
+        break;
+      }
     } catch {
-      return false;
+      // Continue checking contenteditable independently on hostile stubs.
+    }
+    const ceAttr = safeHudGetAttribute(cur, 'contenteditable');
+    if (ceAttr !== null) {
+      const norm = ceAttr.trim().toLowerCase();
+      if (norm === '' || norm === 'true' || norm === 'plaintext-only') {
+        resolvedEditable = true;
+        break;
+      }
+      if (norm === 'false') {
+        resolvedEditable = false;
+        break;
+      }
+    }
+    try {
+      if ((cur as { readonly isContentEditable?: unknown }).isContentEditable === true) {
+        resolvedEditable = true;
+        break;
+      }
+    } catch {
+      // Ignore throwing isContentEditable getter.
+    }
+    cur = getHudParentNodeSafe(cur);
+    hops += 1;
+  }
+
+  if (resolvedEditable === null && firstElement !== null) {
+    const nearestCe = safeHudClosest(firstElement, HUD_CONTENTEDITABLE_SELECTOR);
+    if (nearestCe !== null && nearestCe !== undefined) {
+      const nearestAttr = safeHudGetAttribute(nearestCe, 'contenteditable');
+      if (nearestAttr !== null) {
+        const norm = nearestAttr.trim().toLowerCase();
+        resolvedEditable = norm === '' || norm === 'true' || norm === 'plaintext-only';
+      } else {
+        try {
+          resolvedEditable =
+            (nearestCe as { readonly isContentEditable?: unknown }).isContentEditable === true;
+        } catch {
+          resolvedEditable = false;
+        }
+      }
     }
   }
+
+  const isEditable = resolvedEditable !== null ? resolvedEditable : targetContentEditable;
   if (!isEditable) {
     return false;
   }
+
   try {
-    if (el.isConnected === false) {
+    if ((target as { readonly isConnected?: unknown }).isConnected === false) {
       return false;
     }
   } catch {
     // Ignore restricted/throwing isConnected getter on stubs.
   }
-  try {
-    if (el.hidden === true) {
-      return false;
-    }
-  } catch {
-    // Ignore restricted/throwing hidden getter on stubs.
+
+  const inspectNode = firstElement ?? target;
+  if (typeof document !== 'undefined' && document !== null && inspectNode === document) {
+    return false;
   }
-  try {
-    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+  if (safeHudClosest(inspectNode, '[hidden]') != null) {
+    return false;
+  }
+
+  let visCur: unknown = inspectNode;
+  let visHops = 0;
+  const visSeen = new Set<unknown>();
+  while (visCur !== null && visCur !== undefined && typeof visCur === 'object' && visHops < 32) {
+    if (visSeen.has(visCur)) {
+      break;
+    }
+    visSeen.add(visCur);
+    if (visCur !== inspectNode && isHudNonElementNodeSafe(visCur)) {
+      break;
+    }
+    const nodeObj = visCur as {
+      readonly isConnected?: unknown;
+      readonly hidden?: unknown;
+    };
+    try {
+      if (nodeObj.isConnected === false) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing isConnected getter on stubs.
+    }
+    try {
+      if (
+        nodeObj.hidden === true ||
+        (typeof nodeObj.hidden === 'string' && nodeObj.hidden.length > 0)
+      ) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing hidden getter on stubs.
+    }
+    if (safeHudGetAttribute(visCur, 'hidden') !== null) {
       return false;
     }
-  } catch {
-    // Ignore restricted/throwing closest() on stubs.
+    visCur = getHudParentNodeSafe(visCur);
+    visHops += 1;
   }
   return true;
 }
@@ -990,6 +1175,39 @@ function readHudDataAttrSafe(el: unknown, datasetKey: string, attrName: string):
     // Ignore hostile getAttribute.
   }
   return null;
+}
+
+function setHudDataAttrSafe(
+  el: HTMLElement,
+  datasetKey: string,
+  attrName: string,
+  value: string,
+): void {
+  try {
+    const ds = (el as { readonly dataset?: Record<string, string> | null }).dataset;
+    if (ds !== null && ds !== undefined && typeof ds === 'object') {
+      ds[datasetKey] = value;
+    }
+  } catch {
+    // Fall back to setAttribute when dataset is missing or restricted.
+  }
+  try {
+    el.setAttribute?.(attrName, value);
+  } catch {
+    // Ignore hostile setAttribute stub.
+  }
+}
+
+function hasElementChildrenSafe(el: unknown): boolean {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return false;
+  }
+  try {
+    const ch = (el as { readonly children?: { readonly length?: unknown } | null }).children;
+    return ch != null && typeof ch.length === 'number' && ch.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function hasClosestMethodSafe(value: unknown): boolean {
@@ -1882,6 +2100,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const header = createEl('div', 'nc-slot-header');
   const portraitWrap = createEl('div', 'nc-slot-portrait');
   const portraitCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(portraitCanvas);
   portraitWrap.appendChild(portraitCanvas);
   header.appendChild(portraitWrap);
 
@@ -1899,12 +2118,14 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
 
   const elTag = createEl('span', 'nc-emblem-tag');
   const elementCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(elementCanvas);
   const elementLabel = createEl('span');
   elTag.appendChild(elementCanvas);
   elTag.appendChild(elementLabel);
 
   const clanTag = createEl('span', 'nc-emblem-tag');
   const clanCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(clanCanvas);
   const clanLabel = createEl('span');
   clanTag.appendChild(clanCanvas);
   clanTag.appendChild(clanLabel);
@@ -1926,6 +2147,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const shieldWrap = createEl('span', 'nc-emblem-tag nc-shield-text');
   shieldWrap.hidden = true;
   const shieldCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(shieldCanvas);
   const shieldText = createEl('span');
   shieldWrap.appendChild(shieldCanvas);
   shieldWrap.appendChild(shieldText);
@@ -1953,12 +2175,14 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const weaknessBadge = createEl('span', 'nc-status-badge nc-num');
   weaknessBadge.hidden = true;
   const weaknessCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(weaknessCanvas);
   const weaknessText = createEl('span');
   weaknessBadge.appendChild(weaknessCanvas);
   weaknessBadge.appendChild(weaknessText);
 
   const chargeBadge = createEl('span', 'nc-status-badge nc-num');
   const chargeCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(chargeCanvas);
   const chargeText = createEl('span');
   chargeBadge.appendChild(chargeCanvas);
   chargeBadge.appendChild(chargeText);
@@ -4423,12 +4647,34 @@ export function mountHud(
     return raw.trim().toLowerCase() === keyword;
   }
 
+  function isNodeComputedHidden(node: unknown): boolean {
+    const computed = getComputedStyleSafe(node);
+    if (computed !== null) {
+      try {
+        if (isCssHiddenKeyword(computed.display, 'none')) {
+          return true;
+        }
+      } catch {
+        // Continue checking computed visibility independently.
+      }
+      try {
+        if (isCssHiddenKeyword(computed.visibility, 'hidden')) {
+          return true;
+        }
+      } catch {
+        // Ignore hostile computed visibility getter.
+      }
+    }
+    return false;
+  }
+
   function isNodeSelfHidden(node: unknown, checkComputed = true): boolean {
     if (node === null || node === undefined || typeof node !== 'object') {
       return true;
     }
     try {
-      if ((node as { readonly hidden?: unknown }).hidden === true) {
+      const rawHidden = (node as { readonly hidden?: unknown }).hidden;
+      if (rawHidden === true || (typeof rawHidden === 'string' && rawHidden.length > 0)) {
         return true;
       }
     } catch {
@@ -4467,24 +4713,8 @@ export function mountHud(
         // Ignore hostile inline visibility getter.
       }
     }
-    if (checkComputed) {
-      const computed = getComputedStyleSafe(node);
-      if (computed !== null) {
-        try {
-          if (isCssHiddenKeyword(computed.display, 'none')) {
-            return true;
-          }
-        } catch {
-          // Continue checking computed visibility independently.
-        }
-        try {
-          if (isCssHiddenKeyword(computed.visibility, 'hidden')) {
-            return true;
-          }
-        } catch {
-          // Ignore hostile computed visibility getter.
-        }
-      }
+    if (checkComputed && isNodeComputedHidden(node)) {
+      return true;
     }
     return false;
   }
@@ -4502,7 +4732,16 @@ export function mountHud(
     if (isNonElementNode(el)) {
       return true;
     }
-    if (isNodeSelfHidden(el, true)) {
+    // Pass 1 (pure DOM / inline only — zero window.getComputedStyle calls):
+    // Short-circuit disconnected, self-hidden, or ancestor-[hidden]/inline-hidden dialogs first.
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected === false) {
+        return true;
+      }
+    } catch {
+      // Ignore hostile isConnected getter.
+    }
+    if (isNodeSelfHidden(el, false)) {
       return true;
     }
     if (safeClosest(el, '[hidden]') != null) {
@@ -4517,7 +4756,26 @@ export function mountHud(
       !isNonElementNode(cur) &&
       hops < 64
     ) {
-      if (isNodeSelfHidden(cur, true)) {
+      if (isNodeSelfHidden(cur, false)) {
+        return true;
+      }
+      cur = getNextParentSafe(cur);
+      hops += 1;
+    }
+    // Pass 2 (computed style only if Pass 1 did not already prove the dialog hidden):
+    if (isNodeComputedHidden(el)) {
+      return true;
+    }
+    cur = getNextParentSafe(el);
+    hops = 0;
+    while (
+      cur !== null &&
+      cur !== undefined &&
+      cur !== stopAt &&
+      !isNonElementNode(cur) &&
+      hops < 64
+    ) {
+      if (isNodeComputedHidden(cur)) {
         return true;
       }
       cur = getNextParentSafe(cur);
@@ -4527,16 +4785,6 @@ export function mountHud(
   }
 
   function isExternalDialogHidden(el: unknown): boolean {
-    if (isNonElementNode(el)) {
-      return true;
-    }
-    try {
-      if ((el as { readonly isConnected?: unknown }).isConnected === false) {
-        return true;
-      }
-    } catch {
-      // Ignore hostile isConnected getter.
-    }
     return isDialogElementHidden(el, null);
   }
 
@@ -4681,14 +4929,64 @@ export function mountHud(
     return false;
   }
 
+  function resolveNearestElementSafe(node: unknown): unknown {
+    let cur: unknown = node;
+    let hops = 0;
+    const seen = new Set<unknown>();
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
+      if (seen.has(cur)) {
+        return null;
+      }
+      seen.add(cur);
+      if (!isNonElementNode(cur) && !isHudNonElementNodeSafe(cur)) {
+        return cur;
+      }
+      cur = getNextParentSafe(cur);
+      hops += 1;
+    }
+    return null;
+  }
+
   function hasOtherVisibleDialog(): boolean {
     if (hasInContainerVisibleDialog()) {
       return true;
     }
     const activeEl = getActiveElementSafe();
-    const activeDlg = safeClosest(activeEl, '[role="dialog"]');
+    const activeElementNode = resolveNearestElementSafe(activeEl);
+    const activeDlg = safeClosest(activeElementNode, '[role="dialog"]');
     if (activeDlg !== null && activeDlg !== mixerPopover && !isExternalDialogHidden(activeDlg)) {
       return true;
+    }
+    return false;
+  }
+
+  function hasVisibleBlockingModal(): boolean {
+    if (typeof document === 'undefined' || document === null) {
+      return false;
+    }
+    let dialogs: unknown = null;
+    try {
+      const qsa = (document as { readonly querySelectorAll?: unknown }).querySelectorAll;
+      if (typeof qsa === 'function') {
+        dialogs = (qsa as (sel: string) => unknown).call(document, '[role="dialog"]');
+      }
+    } catch {
+      return false;
+    }
+    if (dialogs === null || dialogs === undefined || typeof dialogs !== 'object') {
+      return false;
+    }
+    const len = safeGetCollectionLength(dialogs as ArrayLike<unknown>);
+    for (let i = 0; i < len; i += 1) {
+      const dlg = safeGetCollectionItem(dialogs as ArrayLike<unknown>, i);
+      if (
+        dlg !== null &&
+        dlg !== undefined &&
+        typeof dlg === 'object' &&
+        !isDialogElementHidden(dlg, null)
+      ) {
+        return true;
+      }
     }
     return false;
   }
@@ -5233,6 +5531,7 @@ export function mountHud(
 
   const factorWeakChip = createEl('span', 'nc-factor-chip nc-factor-chip--pos nc-num');
   const factorWeakCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(factorWeakCanvas);
   const factorWeakText = createEl('span');
   factorWeakChip.appendChild(factorWeakCanvas);
   factorWeakChip.appendChild(factorWeakText);
@@ -5243,6 +5542,7 @@ export function mountHud(
 
   const factorHostChip = createEl('span', 'nc-factor-chip nc-factor-chip--neg nc-num');
   const factorHostCanvas = createEl('canvas', 'nc-canvas-icon');
+  releaseCanvas(factorHostCanvas);
   const factorHostText = createEl('span');
   factorHostChip.appendChild(factorHostCanvas);
   factorHostChip.appendChild(factorHostText);
@@ -5400,10 +5700,10 @@ export function mountHud(
   targetPopover.appendChild(targetPopHead);
   targetPopover.appendChild(targetPopStats);
   targetPopover.appendChild(targetPopIntent);
+  targetPopover.appendChild(targetPopBoss);
   targetPopover.appendChild(targetPopStatuses);
   targetPopover.appendChild(targetPopClan);
   targetPopover.appendChild(targetPopAffixes);
-  targetPopover.appendChild(targetPopBoss);
 
   // On-demand Collapsible Battle Combat Log Drawer (collapsed by default, responsive via styles.css)
   const battleLogDrawer = createEl('div', 'nc-battle-log-drawer nc-panel-frame');
@@ -5627,7 +5927,7 @@ export function mountHud(
     inspectedTargetOverrideKey = null;
     lastTargetMemoBattleRef = null;
     lastTargetMemoOverrideKey = null;
-    if (!targetPopSwitcher.hidden || targetPopTabs.children.length > 0) {
+    if (!targetPopSwitcher.hidden || hasElementChildrenSafe(targetPopTabs)) {
       targetPopSwitcher.hidden = true;
       targetPopTabs.replaceChildren();
       targetPopSwitchHint.textContent = '';
@@ -5794,12 +6094,14 @@ export function mountHud(
       // 0. Multi-foe target switcher tabs & front-lock/inspected-vs-locked clarity cue
       if (livingEntries.length >= 2) {
         targetPopSwitcher.hidden = false;
+        const isEffectivelyLocked = !(hasBackSnipe && !explicitLock);
         const tabButtons: HTMLButtonElement[] = [];
         for (let i = 0; i < livingEntries.length; i += 1) {
           const entry = livingEntries[i]!;
           const foe = entry.unit;
           const isInspectedTab = entry.key === inspectedEntry.key;
-          const isLockedTab = entry.key === lockedEntry.key;
+          const isLockedTab = isEffectivelyLocked && entry.key === lockedEntry.key;
+          const isDefaultFrontTab = !isEffectivelyLocked && entry.key === lockedEntry.key;
           const rowShort = foe.row === 'back' ? '后' : '前';
           const rowFull = foe.row === 'back' ? '后排' : '前排';
           const tabName = resolveSafeTargetName(foe);
@@ -5814,19 +6116,27 @@ export function mountHud(
           const tabBtn = createEl(
             'button',
             tabClasses,
-            isLockedTab ? `◎ ${rowShort}·${tabName}` : `${rowShort}·${tabName}`,
+            isLockedTab
+              ? `◎ ${rowShort}·${tabName}`
+              : isDefaultFrontTab
+                ? `◇ ${rowShort}·${tabName}`
+                : `${rowShort}·${tabName}`,
           );
           tabBtn.type = 'button';
-          tabBtn.dataset.targetKey = entry.key;
+          setHudDataAttrSafe(tabBtn, 'targetKey', 'data-target-key', entry.key);
           tabBtn.setAttribute('role', 'tab');
           tabBtn.setAttribute('aria-selected', isInspectedTab ? 'true' : 'false');
           tabBtn.title = isLockedTab
             ? isInspectedTab
               ? `当前检视且为战斗锁定目标：${tabName}（${rowFull}）`
               : `当前战斗锁定目标：${tabName}（${rowFull}），点击切回检视`
-            : isInspectedTab
-              ? `当前仅检视此敌：${tabName}（${rowFull}），按 [Tab] 或点击敌兽可切换锁定`
-              : `点击切看 ${tabName}（${rowFull}）详情`;
+            : isDefaultFrontTab
+              ? isInspectedTab
+                ? `当前默认前排目标（越排技默认击后排）：${tabName}（${rowFull}），首按 [Tab] 锁定前排`
+                : `默认前排目标（越排技默认击后排）：${tabName}（${rowFull}），点击切回检视，首按 [Tab] 锁定前排`
+              : isInspectedTab
+                ? `当前仅检视此敌：${tabName}（${rowFull}），按 [Tab] 或点击敌兽可切换锁定`
+                : `点击切看 ${tabName}（${rowFull}）详情`;
           tabButtons.push(tabBtn);
         }
         targetPopTabs.replaceChildren(...tabButtons);
@@ -5837,7 +6147,9 @@ export function mountHud(
         if (!isInspectingLocked) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--preview nc-num';
-          targetPopSwitchHint.textContent = `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），按 [Tab] 切目标`;
+          targetPopSwitchHint.textContent = !isEffectivelyLocked
+            ? `仅检视 · 越排默认击后排，首按 [Tab] 锁前排（◇${lockedName}）`
+            : `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），按 [Tab] 切目标`;
         } else if (hasBackSnipe && !explicitLock) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--snipe nc-num';
@@ -5851,7 +6163,7 @@ export function mountHud(
           targetPopSwitchHint.className = 'nc-target-pop-switch-hint nc-num';
           targetPopSwitchHint.textContent = '◎ 当前锁定目标 · 点击页签切看或按 [Tab] 切换';
         }
-      } else if (!targetPopSwitcher.hidden || targetPopTabs.children.length > 0) {
+      } else if (!targetPopSwitcher.hidden || hasElementChildrenSafe(targetPopTabs)) {
         targetPopSwitcher.hidden = true;
         targetPopTabs.replaceChildren();
         targetPopSwitchHint.textContent = '';
@@ -6095,7 +6407,7 @@ export function mountHud(
           clanChildren.push(createEl('div', 'nc-target-pop-clan-line nc-num', clanLines[i]!));
         }
         targetPopClan.replaceChildren(...clanChildren);
-      } else if (!targetPopClan.hidden || targetPopClan.children.length > 0) {
+      } else if (!targetPopClan.hidden || hasElementChildrenSafe(targetPopClan)) {
         targetPopClan.hidden = true;
         targetPopClan.replaceChildren();
       }
@@ -6135,7 +6447,7 @@ export function mountHud(
           createEl('span', 'nc-target-pop-section-label', '词条效果'),
           ...affixRows,
         );
-      } else if (!targetPopAffixes.hidden || targetPopAffixes.children.length > 0) {
+      } else if (!targetPopAffixes.hidden || hasElementChildrenSafe(targetPopAffixes)) {
         targetPopAffixes.hidden = true;
         targetPopAffixes.replaceChildren();
       }
@@ -6151,13 +6463,15 @@ export function mountHud(
           typeof bossStage.phaseTitle === 'string' && bossStage.phaseTitle.trim().length > 0
             ? ` · ${bossStage.phaseTitle.trim()}`
             : '';
-        bossChildren.push(
-          createEl(
-            'div',
-            'nc-target-pop-boss-phase',
-            `✦ 镇守阶段 P${safePhase}/${safeMaxPhases}${phaseTitle}`,
-          ),
+        const bossPhaseEl = createEl(
+          'div',
+          'nc-target-pop-boss-phase',
+          `✦ 镇守阶段 · 第 ${safePhase}/${safeMaxPhases} 阶${phaseTitle}`,
         );
+        bossPhaseEl.appendChild(
+          createEl('span', 'nc-sr-only', ` P${safePhase}/${safeMaxPhases}`),
+        );
+        bossChildren.push(bossPhaseEl);
 
         if (
           safePhase < safeMaxPhases &&
@@ -6208,7 +6522,7 @@ export function mountHud(
           }
         }
         targetPopBoss.replaceChildren(...bossChildren);
-      } else if (!targetPopBoss.hidden || targetPopBoss.children.length > 0) {
+      } else if (!targetPopBoss.hidden || hasElementChildrenSafe(targetPopBoss)) {
         targetPopBoss.hidden = true;
         targetPopBoss.replaceChildren();
       }
@@ -6511,7 +6825,7 @@ export function mountHud(
     }
     if (lastBattleLogDrawerKey !== '') {
       lastBattleLogDrawerKey = '';
-      if (battleLogBody.children.length > 0) {
+      if (hasElementChildrenSafe(battleLogBody)) {
         battleLogBody.replaceChildren();
       }
     }
@@ -6619,12 +6933,15 @@ export function mountHud(
       ) {
         safeLabel = `结契 ${clampPct(safeInt(ev.value, 0))}%`;
       }
+      safeLabel = normalizeBattleLogLabel(ev.kind, safeLabel);
 
       const badge = resolveBattleLogBadge(ev.kind, ev.effectiveness, safeLabel);
       const text = formatBattleLogEntryText(battle, ev, safeLabel);
       const entryTurn =
         typeof ev.turn === 'number' && Number.isFinite(ev.turn)
-          ? safeInt(ev.turn, 1, safeTurn)
+          ? ev.turn === 0
+            ? 0
+            : safeInt(ev.turn, 1, safeTurn)
           : safeTurn;
       pushBattleLogEntry({
         id: rawId,
@@ -6681,8 +6998,9 @@ export function mountHud(
             continue;
           }
           const groupEl = createEl('section', 'nc-battle-log-group');
-          groupEl.dataset.turn = String(turnNum);
-          groupEl.appendChild(createEl('div', 'nc-battle-log-turn nc-num', `第 ${turnNum} 回合`));
+          setHudDataAttrSafe(groupEl, 'turn', 'data-turn', String(turnNum));
+          const turnHeaderLabel = turnNum === 0 ? '开场遭追袭' : `第 ${turnNum} 回合`;
+          groupEl.appendChild(createEl('div', 'nc-battle-log-turn nc-num', turnHeaderLabel));
 
           const listEl = createEl('ul', 'nc-battle-log-list');
           for (let j = 0; j < bucket.length; j += 1) {
@@ -6840,7 +7158,10 @@ export function mountHud(
       typeof binding.bondConditionLabel === 'string' ? binding.bondConditionLabel.trim() : '';
     const rawCondProgress =
       typeof binding.bondConditionProgress === 'string' ? binding.bondConditionProgress.trim() : '';
-    const progressSuffix = rawCondProgress.length > 0 ? `（${rawCondProgress}）` : '';
+    const progressSuffix =
+      rawCondProgress.length > 0 && !hasEmbeddedBondProgress(rawCondLabel, rawCondProgress)
+        ? `（${rawCondProgress}）`
+        : '';
 
     let statusText: string;
     let statusLocked = false;
@@ -8654,7 +8975,9 @@ export function mountHud(
     let nextSig = String(active.length);
     for (let i = 0; i < active.length; i += 1) {
       const b = active[i]!;
-      nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
+      const safeLabelForSig =
+        typeof b.label === 'string' && b.label.trim().length > 0 ? b.label.trim() : b.tag;
+      nextSig += `\u001e${b.tag}\u001f${safeLabelForSig}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
     }
     if (nextSig === lastRelicSynergySignature) {
       if (
@@ -8673,18 +8996,28 @@ export function mountHud(
     synergyStrip.hidden = false;
     synergyButtonByTag.clear();
 
+    const isCrowdedSynergies = active.length >= 5;
     const pills: HTMLButtonElement[] = [];
     for (let i = 0; i < active.length; i += 1) {
       const badge = active[i]!;
       const isTier2 = badge.tier === 2;
       const safeCount = safeInt(badge.count, isTier2 ? 3 : 2);
+      const safeLabel =
+        typeof badge.label === 'string' && badge.label.trim().length > 0
+          ? badge.label.trim()
+          : badge.tag;
       const fallbackLabel = isTier2
-        ? `❖ ${badge.label} ${safeCount}件·极鸣`
-        : `✦ ${badge.label} ${safeCount}件`;
-      const labelText =
+        ? `❖ ${safeLabel} ${safeCount}件·极鸣`
+        : `✦ ${safeLabel} ${safeCount}件`;
+      const fullLabelText =
         typeof badge.pillLabel === 'string' && badge.pillLabel.trim().length > 0
           ? badge.pillLabel.trim()
           : fallbackLabel;
+      const labelText = isCrowdedSynergies
+        ? isTier2
+          ? `❖ ${safeLabel}${safeCount}·极`
+          : `✦ ${safeLabel}${safeCount}`
+        : fullLabelText;
       const pill = createEl(
         'button',
         isTier2 ? 'nc-synergy-pill nc-synergy-pill--tier2 nc-num' : 'nc-synergy-pill nc-num',
@@ -8697,7 +9030,7 @@ export function mountHud(
       const tipText =
         typeof badge.tooltip === 'string' && badge.tooltip.trim().length > 0
           ? badge.tooltip.trim()
-          : `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`;
+          : `${safeLabel} ${safeCount}件：${badge.activeBonusSummary}`;
       pill.title = tipText;
       pill.setAttribute('aria-label', tipText);
       synergyButtonByTag.set(badge.tag, pill);
@@ -10212,7 +10545,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    codexBtn.blur();
+    blurSafe(codexBtn);
     if (mixerOpen) {
       setMixerOpen(false);
     }
@@ -10223,7 +10556,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    saveBtn.blur();
+    blurSafe(saveBtn);
     if (mixerOpen) {
       setMixerOpen(false);
     }
@@ -10530,6 +10863,7 @@ export function mountHud(
   const onPartyContextMenu = (event: MouseEvent): void => {
     if (
       destroyed ||
+      mixerOpen ||
       lastInBattleOutro ||
       lastHasPartyBlockingModal ||
       (lastIsLiveBattlePhase && currentBattleHudAlpha < 1) ||
@@ -10710,7 +11044,7 @@ export function mountHud(
     if (mixerOpen) {
       setMixerOpen(false);
     }
-    skillInspectBtn.blur();
+    blurSafe(skillInspectBtn);
     const hasSkills =
       countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
     cycleSkillInspect();
@@ -10808,11 +11142,8 @@ export function mountHud(
     if (tabBtn === null || !isTargetContainedIn(targetPopTabs, tabBtn)) {
       return;
     }
-    const nextKey =
-      typeof tabBtn.dataset?.targetKey === 'string' && tabBtn.dataset.targetKey.length > 0
-        ? tabBtn.dataset.targetKey
-        : (tabBtn.getAttribute?.('data-target-key') ?? '');
-    if (typeof nextKey !== 'string' || nextKey.length === 0) {
+    const nextKey = readHudDataAttrSafe(tabBtn, 'targetKey', 'data-target-key') ?? '';
+    if (nextKey.length === 0) {
       return;
     }
     const battle = currentInspectedBattle;
@@ -10840,17 +11171,23 @@ export function mountHud(
     syncTargetPopover();
 
     if (shouldRestoreTabFocus && !targetPopover.hidden) {
-      const tabChildren = targetPopTabs.children;
+      let tabChildren: unknown = null;
+      try {
+        tabChildren = (targetPopTabs as { readonly children?: unknown }).children;
+      } catch {
+        tabChildren = null;
+      }
       let nextActiveTab: HTMLElement | null = null;
-      if (tabChildren != null && typeof tabChildren.length === 'number') {
-        for (let i = 0; i < tabChildren.length; i += 1) {
-          const child = tabChildren[i] as HTMLElement | undefined;
+      if (tabChildren !== null && tabChildren !== undefined && typeof tabChildren === 'object') {
+        const tabChildrenLen = safeGetCollectionLength(tabChildren as ArrayLike<unknown>);
+        for (let i = 0; i < tabChildrenLen; i += 1) {
+          const child = safeGetCollectionItem(tabChildren as ArrayLike<unknown>, i);
           if (
             child != null &&
             typeof child === 'object' &&
-            hasElementClass(child, 'nc-target-pop-tab--active')
+            hasHudCssClassSafe(child, 'nc-target-pop-tab--active')
           ) {
-            nextActiveTab = child;
+            nextActiveTab = child as HTMLElement;
             break;
           }
         }
@@ -11126,7 +11463,9 @@ export function mountHud(
           isTargetContainedIn(codexBtn, event.target) ||
           isTargetContainedIn(motionBtn, event.target) ||
           isTargetContainedIn(muteBtn, event.target) ||
-          isTargetContainedIn(saveBtn, event.target);
+          isTargetContainedIn(saveBtn, event.target) ||
+          isTargetContainedIn(targetInspectBtn, event.target) ||
+          isTargetContainedIn(skillInspectBtn, event.target);
         setMixerOpen(false, {
           playSound: !clickedOwnSoundTopbarBtn && !hasOtherVisibleDialog(),
         });
@@ -11206,9 +11545,10 @@ export function mountHud(
       return;
     }
     const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+    const isSkillInspectKey = keyLower === 'i' || event.code === 'KeyI';
     if (
       mixerOpen &&
-      (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c') &&
+      (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c' || isSkillInspectKey) &&
       !targetExternalEditable &&
       !activeExternalEditable &&
       !isOtherDialogOpen()
@@ -11239,6 +11579,12 @@ export function mountHud(
         event.stopImmediatePropagation?.();
         setMixerOpen(false);
         handlers?.onOpenCodex?.();
+        return;
+      }
+      if (isSkillInspectKey) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         return;
       }
     }
@@ -11610,7 +11956,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    motionBtn.blur();
+    blurSafe(motionBtn);
     handlers?.onToggleMotionMode?.();
   };
 
@@ -11918,7 +12264,7 @@ export function mountHud(
   }
 
   function cycleSkillInspect(): number | null {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return null;
     }
     if (
@@ -11952,8 +12298,8 @@ export function mountHud(
       return;
     }
 
-    // Phase 1 (Pure Reads): pre-measure party affix anchor BEFORE any update() DOM writes
-    // whenever the popover is open and the anchor state (docked/viewport) may change.
+    // Phase 1 (Pure Reads): pre-measure party affix anchor & external dialog visibility BEFORE any
+    // update() DOM writes so neither check can trigger a Write→Read Forced Synchronous Layout (FSL).
     const nextPartyUnits: readonly UnitView[] = Array.isArray(vm.party) ? vm.party : [];
     const nextIsLiveBattlePhase =
       vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
@@ -11967,6 +12313,29 @@ export function mountHud(
     const nextBindingHidden = nextHudAlpha <= 0.01 ? true : !nextBindingBaseVisible;
     const nextIsPartyBattlePhase =
       vm.phase === 'battle' && vm.battle != null && options?.inBattleOutro !== true;
+    const hasExploreBlockingModal =
+      vm.shrineOffer != null ||
+      vm.sanctuaryPrompt != null ||
+      vm.pendingVault != null ||
+      vm.altarOffer != null ||
+      vm.eliteTrialOffer != null;
+    const nextHasPartyBlockingModal =
+      hasExploreBlockingModal ||
+      vm.settlement != null ||
+      vm.phase === 'victory' ||
+      vm.phase === 'gameover' ||
+      vm.phase === 'base_camp';
+    const inBattleNow = vm.phase === 'battle' || vm.battle != null;
+    const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
+    const nextInBattleOutro = options?.inBattleOutro === true;
+    const needsOtherDialogCheckForMixer = mixerOpen && !nextHasPartyBlockingModal;
+    const needsOtherDialogCheckForPartyAffix =
+      (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) &&
+      !(nextInBattleOutro || inBattleChanged || nextHasPartyBlockingModal);
+    const premeasuredHasOtherVisibleDialog =
+      needsOtherDialogCheckForMixer || needsOtherDialogCheckForPartyAffix
+        ? hasOtherVisibleDialog()
+        : false;
     let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
     if (
       inspectedPartySlot !== null &&
@@ -12100,22 +12469,7 @@ export function mountHud(
       muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
     }
 
-    const hasExploreBlockingModal =
-      vm.shrineOffer != null ||
-      vm.sanctuaryPrompt != null ||
-      vm.pendingVault != null ||
-      vm.altarOffer != null ||
-      vm.eliteTrialOffer != null;
-
-    if (
-      mixerOpen &&
-      (hasExploreBlockingModal ||
-        vm.settlement != null ||
-        vm.phase === 'victory' ||
-        vm.phase === 'gameover' ||
-        vm.phase === 'base_camp' ||
-        hasOtherVisibleDialog())
-    ) {
+    if (mixerOpen && (nextHasPartyBlockingModal || premeasuredHasOtherVisibleDialog)) {
       setMixerOpen(false);
     }
 
@@ -12289,8 +12643,6 @@ export function mountHud(
       isReducedMode ||
       options?.reducedStimulus === true ||
       (resolvedOsReduced && options?.reducedStimulus !== false);
-    const inBattleNow = vm.phase === 'battle' || vm.battle != null;
-    const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
     lastInBattleForParty = inBattleNow;
     lastSuppressHitFeedback = suppressHitFeedback;
     const activeMatchupCtx = resolveBattleMatchupContext(vm.phase, vm.battle);
@@ -12403,13 +12755,8 @@ export function mountHud(
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
     // and stays non-interactive while fading in during entrance arrival.
     lastIsLiveBattlePhase = nextIsLiveBattlePhase;
-    lastInBattleOutro = options?.inBattleOutro === true;
-    lastHasPartyBlockingModal =
-      hasExploreBlockingModal ||
-      vm.settlement != null ||
-      vm.phase === 'victory' ||
-      vm.phase === 'gameover' ||
-      vm.phase === 'base_camp';
+    lastInBattleOutro = nextInBattleOutro;
+    lastHasPartyBlockingModal = nextHasPartyBlockingModal;
     lastBindingBaseVisible = nextBindingBaseVisible;
     lastBattleCoachBaseVisible = isBattleCoach;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
@@ -12420,7 +12767,7 @@ export function mountHud(
       (lastInBattleOutro ||
         inBattleChanged ||
         lastHasPartyBlockingModal ||
-        hasOtherVisibleDialog())
+        premeasuredHasOtherVisibleDialog)
     ) {
       closePartyAffixPopover();
     }
@@ -12759,7 +13106,7 @@ export function mountHud(
     lastInBattleOutro = false;
     lastHasPartyBlockingModal = false;
     currentBattleHudAlpha = 1;
-    resetBattleLogCache();
+    runBestEffort(() => resetBattleLogCache());
     lastLoggedBattleRef = null;
     battleLogVersion = 0;
     releaseCanvas(minimapCanvas);

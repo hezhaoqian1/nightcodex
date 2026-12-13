@@ -540,7 +540,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 8 },
     ],
     tags: ['universal', 'generator', 'shield', 'earth'],
-    description: '【无耗·+1充能·盾攻稳场】踏稳石阶重撞敌方前排造成 12 点土行伤害并自凝 8 点护盾；攻守扎实且稳攒充能，但无法越排打击后排。',
+    description: '【无耗·+1充能·盾攻稳场】踏稳石阶优先重撞敌方前排（前排空时顺延后排；前排尚存时手动选打后排受 40% 掩护减伤），造成 12 点土行伤害并自凝 8 点护盾，攻守扎实。',
   },
 
   // ==================== 蚀渊族扩充 (corrode) — 新增 6 技 ====================
@@ -1021,7 +1021,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'shield_break', 'shield', 'vulnerable', 'ember', 'metal'],
-    description: '耗 2 充能：优先敌前排剥 16 盾、24 点金伤，先清全薪再按原层每层追 11 金伤（引爆无层增伤；0 薪无追伤），自凝 9 盾并挂 2 易伤（回合末 -1）。',
+    description: '耗 2 充能：优先敌前排（空顺延后排）剥 16 盾、24 点金伤，先清全薪再按原层每层追 11 金伤（引爆无层增伤；0 薪无追伤），自凝 9 盾并挂 2 易伤（回合末 -1）。',
   },
 
   // ==================== 通用战术技扩充 (universal) — 新增 6 技 ====================
@@ -1529,7 +1529,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 6 },
     ],
     tags: ['payoff', 'shield_break', 'detonate', 'self_damage', 'shield', 'weakness', 'bond_setup', 'ember', 'metal'],
-    description: '自损 10% 最大气血（不蓄能）：剥敌前排 12 盾打 14 金伤，先耗 1 薪再按原层每层 +6 伤转虚弱（至多 3 层、余薪计增伤），自凝 6 盾；气血≤消耗值禁放。',
+    description: '自损 10% 最大气血（不蓄能）：剥敌前排（空顺延后排）12 盾打 14 金伤，先耗 1 薪再按原层每层 +6 伤转虚弱（至多 3 层、余薪计增伤），自凝 6 盾；气血≤消耗值禁放。',
   },
   {
     id: 'ember_signal',
@@ -2067,7 +2067,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'breaker', 'shield_break', 'detonate', 'self_damage', 'vulnerable', 'shield', 'ember', 'wood'],
     description:
-      '自损10%最大气血（不蓄能）：敌前排剥22盾、14木伤，先清全薪按原层每层+8伤（引爆无层增伤）挂2易伤（次轮留1层）并自凝12盾；0薪无追伤，血≤耗禁放。',
+      '自损10%最大气血（不蓄能）：敌前排（空顺延后排）剥22盾、14木伤，先清全薪按原层每层+8伤（引爆无层增伤）挂2易伤（次轮留1层）并自凝12盾；0薪无追伤，血≤耗禁放。',
   },
 
   // =========================================================================
@@ -3015,7 +3015,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'breaker', 'shield_break', 'detonate', 'self_damage', 'vulnerable', 'ember', 'wood'],
     description:
-      '自损 8% 最大气血（不蓄能）：敌前排剥 14 盾打 20 木伤，先耗 1 薪再按原层每层追 5 伤（余薪计增伤；0 薪无追）挂 2 易伤（次轮留 1 层）；血≤耗禁放。',
+      '自损 8% 最大气血（不蓄能）：敌前排（空顺延后排）剥 14 盾打 20 木伤，先耗 1 薪再按原层每层追 5 伤（余薪计增伤；0 薪无追）挂 2 易伤（次轮留 1 层）；血≤耗禁放。',
   },
   {
     id: 'ember_ash_trail',
