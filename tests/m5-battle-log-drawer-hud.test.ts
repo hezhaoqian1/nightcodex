@@ -2020,4 +2020,59 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       vi.useRealTimers();
     }
   });
+
+  it('[RedTeam af5a498c P2 #5] unpinning partyAffixPinBtn with real-browser synchronous blur->focusout keeps hovered popover open (unpinned), blocks pinning while external dialog is visible, and survives throwing party slot blur()', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+      onSelectPartySlot: vi.fn(),
+    });
+
+    try {
+      hud.update(makeBattleVm({ turn: 2 }), { isPreview: false, battleHudAlpha: 1 });
+      const popover = dom.host.findByClass('nc-party-affix-popover')!;
+      const pinBtn = dom.host.findByClass('nc-party-affix-pin-btn')!;
+      const wraps = dom.host.findAll((el) => el.classList.contains('nc-party-slot-wrap'));
+      const slotButtons = dom.host.findAll((el) => el.classList.contains('nc-party-slot'));
+
+      // 1. Real-browser synchronous blur() -> focusout(relatedTarget: null):
+      //    Click #1 pins (stays open, aria-pressed="true"); Click #2 unpins (stays open while cursor is inside, aria-pressed="false"!)
+      pinBtn.blur = () => {
+        pinBtn.dispatch('focusout', { target: pinBtn, relatedTarget: null });
+      };
+      wraps[0]!.dispatch('mouseover');
+      pinBtn.click();
+      expect(popover.hidden).toBe(false);
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true');
+
+      pinBtn.click();
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(
+        popover.hidden,
+        'unpinning via pinBtn with synchronous blur->focusout must keep hovered popover open instead of slamming it shut',
+      ).toBe(false);
+
+      // 2. External visible [role="dialog"] blocks pinning via partyAffixPinBtn
+      const extDialog = globalThis.document.createElement('div');
+      extDialog.setAttribute('role', 'dialog');
+      dom.host.appendChild(extDialog as unknown as FakeElement);
+      pinBtn.click();
+      expect(
+        pinBtn.getAttribute('aria-pressed'),
+        'partyAffixPinBtn must not pin while an external [role="dialog"] is visible',
+      ).toBe('false');
+      extDialog.remove();
+
+      // 3. Throwing slot.button.blur() does not crash party slot click
+      slotButtons[0]!.blur = () => {
+        throw new Error('hostile blur');
+      };
+      expect(() => slotButtons[0]!.click()).not.toThrow();
+    } finally {
+      hud.destroy();
+    }
+  });
 });
