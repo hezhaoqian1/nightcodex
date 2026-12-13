@@ -3351,13 +3351,14 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 7, echoRatio: 0.35 },
+      { kind: 'shield', power: 4 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
       { kind: 'calm_hostility', hostilityDelta: -4 },
     ],
-    tags: ['generator', 'weakness', 'calm', 'bond_setup', 'echo', 'wood'],
+    tags: ['generator', 'shield', 'weakness', 'calm', 'bond_setup', 'echo', 'wood'],
     description:
-      '无耗、+1 充能：轻吹寒箫击单体 7 木伤（蓄 35% 余响），叠 1 层「回声」、挂 1 虚弱并平息目标 4 点敌意。',
+      '无耗、+1 充能：轻吹寒箫击单体 7 木伤（蓄 35% 余响），自凝 4 点护盾，叠 1 层「回声」、挂 1 虚弱并平息目标 4 点敌意。',
   },
   {
     id: 'echo_xiao_lull',

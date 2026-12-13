@@ -6673,4 +6673,64 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       }
     }
   }, 60_000);
+
+  // =========================================================================
+  // [Track A J5-a] Batch 8B Exclusive echo_xiao_note Shield Rescue Guard (Zero Extra Sims)
+  // =========================================================================
+  it('[Track A J5-a] locks exclusive echo_xiao_note (+4 shield), clears 12/12 Batch 8B species across dual-4K, and tightens Pooled 8K 5-element floor >= 19.2% on cached reports', () => {
+    const xiaoNote = CODEX_DATASET.skills.find((s) => s.id === 'echo_xiao_note')!;
+    const owners = CODEX_DATASET.species.filter((sp) => sp.skillIds.includes('echo_xiao_note')).map((sp) => sp.id);
+    expect(owners, '[Track A J5-a] echo_xiao_note must remain strictly exclusive to echo_xiao').toEqual(['echo_xiao']);
+    expect(xiaoNote.effects).toContainEqual({ kind: 'shield', power: 4 });
+    expect(xiaoNote.tags).toContain('shield');
+    expect(xiaoNote.description).toContain('自凝 4 点护盾');
+
+    const xiaoSp = CODEX_DATASET.species.find((sp) => sp.id === 'echo_xiao')!;
+    expect(xiaoSp.playstyleTip).toContain('自凝 4 盾');
+
+    // Zero extra sims: reuse cached canonical 4K@10001 and 4K@50001 batch reports
+    const rep4kA = getCanonicalBatchReport(10001, 4000);
+    const rep4kB = getCanonicalBatchReport(50001, 4000);
+    expect(rep4kA.clearRate, '[Track A J5-a] 4K@10001 clearRate must stay <= 20.0%').toBeLessThanOrEqual(0.2);
+    expect(
+      rep4kA.flags.filter((f) => f.kind === 'dominant_relic' || f.kind === 'weak_relic'),
+      '[Track A J5-a] 4K@10001 must preserve 0 relic flags',
+    ).toEqual([]);
+
+    const batch8bIds = CODEX_DATASET.species.slice(72, 84).map((sp) => sp.id);
+    expect(batch8bIds).toHaveLength(12);
+    for (const [label, rep] of [
+      ['4K@10001', rep4kA],
+      ['4K@50001', rep4kB],
+    ] as const) {
+      for (const spId of batch8bIds) {
+        expect(
+          rep.flags.some((f) => f.kind === 'weak_species' && f.message.includes(`(${spId})`)),
+          `[Track A J5-a] Batch 8B species ${spId} must not trigger [weak_species] on ${label}`,
+        ).toBe(false);
+      }
+    }
+
+    const elemRates: number[] = [];
+    for (const elem of ['metal', 'wood', 'water', 'fire', 'earth'] as const) {
+      const ids = new Set(CODEX_DATASET.species.filter((s) => s.element === elem).map((s) => s.id));
+      let wins = 0;
+      let picks = 0;
+      for (const rep of [rep4kA, rep4kB]) {
+        for (const row of rep.speciesStats) {
+          if (ids.has(row.id)) {
+            wins += row.wins;
+            picks += row.picks;
+          }
+        }
+      }
+      const rate = wins / picks;
+      elemRates.push(rate);
+      expect(rate, `[Track A J5-a] Pooled 8K element ${elem} must stay >= 19.2%`).toBeGreaterThanOrEqual(0.192);
+    }
+    expect(
+      Math.max(...elemRates) - Math.min(...elemRates),
+      '[Track A J5-a] Pooled 8K 5-element spread must stay <= 2.25pp',
+    ).toBeLessThanOrEqual(0.0225);
+  }, 60_000);
 });
