@@ -625,6 +625,11 @@
   font-weight: 700;
 }
 
+/* R69-B8B (V12-R119 Top-1): Balance optical left indent of full-width CJK middle dot · on skill buttons */
+.nc-battle-action-btn > .nc-skill-el-tag {
+  padding: 0 4px 0 2px;
+}
+
 /* R69-B7Y (@mon-core [R111-Play-2][P2]): Add crisp separation between WuXing element badge and disabled ✕ pill */
 .nc-skill-el-tag + .nc-skill-blocked-mark {
   margin-left: 6px;
@@ -1693,8 +1698,8 @@
   max-width: 100%;
   padding: 1px 7px;
   border-radius: var(--nc-radius);
-  border: 1px solid var(--nc-border-strong);
-  background: var(--nc-bg-panel);
+  border: 1px solid rgba(101, 123, 168, 0.56);
+  background: rgba(14, 20, 34, 0.62);
   color: var(--nc-text-primary);
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -1745,7 +1750,7 @@
 
 .nc-btn.nc-skill-inspect-btn.nc-btn--active:hover:not(:disabled) {
   background: var(--nc-amber-bright);
-  border-color: var(--nc-amber-bright);
+  border-color: var(--nc-text-primary);
   color: var(--nc-text-on-amber);
 }
 
@@ -1754,7 +1759,8 @@
   padding: 2px 7px;
   border-radius: var(--nc-radius);
   border: 1px solid var(--nc-border-strong);
-  background: var(--nc-ink-deep);
+  background: var(--nc-bg-elevated);
+  box-shadow: inset 0 -1px 0 rgba(11, 15, 26, 0.72);
   color: var(--nc-text-primary);
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -1778,7 +1784,7 @@
 
 .nc-btn.nc-target-inspect-btn.nc-btn--active:hover:not(:disabled) {
   background: var(--nc-amber-bright);
-  border-color: var(--nc-amber-bright);
+  border-color: var(--nc-text-primary);
   color: var(--nc-text-on-amber);
 }
 
@@ -1810,6 +1816,101 @@
 .nc-target-popover:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
+}
+
+.nc-target-pop-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-target-pop-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.nc-target-pop-tab {
+  appearance: none;
+  min-height: 22px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.nc-target-pop-tab:hover {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-tab:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 1px;
+}
+
+.nc-target-pop-tab--locked {
+  border-color: var(--nc-jade-mid);
+  color: var(--nc-jade-bright);
+}
+
+.nc-target-pop-tab--active,
+.nc-target-pop-tab--active:hover {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-target-pop-switch-hint {
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-switch-hint--snipe,
+.nc-target-pop-switch-hint--preview {
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-switch-hint--locked {
+  color: var(--nc-jade-bright);
+}
+
+.nc-target-pop-role-badge--locked {
+  border-color: var(--nc-jade-mid);
+  background: var(--nc-jade-dark);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-role-badge--inspect {
+  border-color: var(--nc-amber-primary);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-role-badge--default {
+  border-color: var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-secondary);
 }
 
 .nc-target-pop-head {
@@ -1967,7 +2068,8 @@
   padding: 2px 7px;
   border-radius: var(--nc-radius);
   border: 1px solid var(--nc-border-strong);
-  background: var(--nc-ink-deep);
+  background: var(--nc-bg-elevated);
+  box-shadow: inset 0 -1px 0 rgba(11, 15, 26, 0.72);
   color: var(--nc-text-primary);
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -1991,7 +2093,7 @@
 
 .nc-btn.nc-battle-log-btn.nc-btn--active:hover:not(:disabled) {
   background: var(--nc-amber-bright);
-  border-color: var(--nc-amber-bright);
+  border-color: var(--nc-text-primary);
   color: var(--nc-text-on-amber);
 }
 
@@ -4240,6 +4342,10 @@
 /* R67-A Finding #4 & #5: Shared dark nocturnal thin scrollbars across modals, popovers & ledgers */
 .nc-relic-popover,
 .nc-skill-popover,
+.nc-target-popover,
+.nc-battle-log-drawer,
+.nc-pact-popover,
+.nc-party-affix-popover,
 .nc-shrine-modal,
 .nc-sanctuary-modal,
 .nc-vault-card,
@@ -4260,6 +4366,10 @@
 
 .nc-relic-popover::-webkit-scrollbar,
 .nc-skill-popover::-webkit-scrollbar,
+.nc-target-popover::-webkit-scrollbar,
+.nc-battle-log-drawer::-webkit-scrollbar,
+.nc-pact-popover::-webkit-scrollbar,
+.nc-party-affix-popover::-webkit-scrollbar,
 .nc-shrine-modal::-webkit-scrollbar,
 .nc-sanctuary-modal::-webkit-scrollbar,
 .nc-vault-card::-webkit-scrollbar,
@@ -4274,12 +4384,16 @@
 .nc-chronicle-card::-webkit-scrollbar,
 .nc-chronicle-ledger::-webkit-scrollbar,
 .nc-downside-ledger-list::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 .nc-relic-popover::-webkit-scrollbar-track,
 .nc-skill-popover::-webkit-scrollbar-track,
+.nc-target-popover::-webkit-scrollbar-track,
+.nc-battle-log-drawer::-webkit-scrollbar-track,
+.nc-pact-popover::-webkit-scrollbar-track,
+.nc-party-affix-popover::-webkit-scrollbar-track,
 .nc-shrine-modal::-webkit-scrollbar-track,
 .nc-sanctuary-modal::-webkit-scrollbar-track,
 .nc-vault-card::-webkit-scrollbar-track,
@@ -4300,6 +4414,10 @@
 
 .nc-relic-popover::-webkit-scrollbar-thumb,
 .nc-skill-popover::-webkit-scrollbar-thumb,
+.nc-target-popover::-webkit-scrollbar-thumb,
+.nc-battle-log-drawer::-webkit-scrollbar-thumb,
+.nc-pact-popover::-webkit-scrollbar-thumb,
+.nc-party-affix-popover::-webkit-scrollbar-thumb,
 .nc-shrine-modal::-webkit-scrollbar-thumb,
 .nc-sanctuary-modal::-webkit-scrollbar-thumb,
 .nc-vault-card::-webkit-scrollbar-thumb,
@@ -4318,8 +4436,27 @@
   border-radius: 3px;
 }
 
+/* R69-B8B ([R119-3][P1]): Lift effective scrollbar thumb contrast from 2.08:1 (#3A4A6B) to 4.34:1 (var(--nc-border-strong) >= 3.0:1 WCAG 1.4.11) while preserving R67/R69-B7Y baseline block above */
+.nc-relic-popover::-webkit-scrollbar-thumb,
+.nc-skill-popover::-webkit-scrollbar-thumb,
+.nc-shrine-modal::-webkit-scrollbar-thumb,
+.nc-sanctuary-modal::-webkit-scrollbar-thumb,
+.nc-vault-card::-webkit-scrollbar-thumb,
+.nc-altar-card::-webkit-scrollbar-thumb,
+.nc-elite-trial-card::-webkit-scrollbar-thumb,
+.nc-settlement-card::-webkit-scrollbar-thumb,
+.nc-pact-replace-card::-webkit-scrollbar-thumb,
+.nc-chronicle-card::-webkit-scrollbar-thumb,
+.nc-chronicle-ledger::-webkit-scrollbar-thumb {
+  background: var(--nc-border-strong);
+}
+
 .nc-relic-popover::-webkit-scrollbar-thumb:hover,
 .nc-skill-popover::-webkit-scrollbar-thumb:hover,
+.nc-target-popover::-webkit-scrollbar-thumb:hover,
+.nc-battle-log-drawer::-webkit-scrollbar-thumb:hover,
+.nc-pact-popover::-webkit-scrollbar-thumb:hover,
+.nc-party-affix-popover::-webkit-scrollbar-thumb:hover,
 .nc-shrine-modal::-webkit-scrollbar-thumb:hover,
 .nc-sanctuary-modal::-webkit-scrollbar-thumb:hover,
 .nc-vault-card::-webkit-scrollbar-thumb:hover,
@@ -4334,13 +4471,20 @@
 .nc-chronicle-card::-webkit-scrollbar-thumb:hover,
 .nc-chronicle-ledger::-webkit-scrollbar-thumb:hover,
 .nc-downside-ledger-list::-webkit-scrollbar-thumb:hover {
-  background: var(--nc-border-strong);
+  background: var(--nc-amber-primary);
 }
 
-/* R69-B7Y Top #1/#3 + R69-B7Z (V8-R114 #4): Unified 6px high-contrast amber scrollbar thumbs across downside ledger, Codex, and BaseCamp scrollable panes */
+/* R69-B7Y Top #1/#3 + R69-B7Z (V8-R114 #4) + R69-B8B ([R119-3]): Unified 6px high-contrast amber scrollbar thumbs across downside ledger, battle popovers, Codex, and BaseCamp scrollable panes */
 .nc-downside-ledger-list {
   padding-bottom: 10px;
   scroll-padding-bottom: 10px;
+  scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
+}
+
+.nc-target-popover,
+.nc-battle-log-drawer,
+.nc-pact-popover,
+.nc-party-affix-popover {
   scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
 }
 
@@ -4350,6 +4494,10 @@
 }
 
 .nc-downside-ledger-list::-webkit-scrollbar-thumb,
+.nc-target-popover::-webkit-scrollbar-thumb,
+.nc-battle-log-drawer::-webkit-scrollbar-thumb,
+.nc-pact-popover::-webkit-scrollbar-thumb,
+.nc-party-affix-popover::-webkit-scrollbar-thumb,
 .nc-codex-grid-pane::-webkit-scrollbar-thumb,
 .nc-codex-detail-pane::-webkit-scrollbar-thumb,
 .nc-basecamp-roster-grid::-webkit-scrollbar-thumb,
@@ -4358,6 +4506,10 @@
 }
 
 .nc-downside-ledger-list::-webkit-scrollbar-thumb:hover,
+.nc-target-popover::-webkit-scrollbar-thumb:hover,
+.nc-battle-log-drawer::-webkit-scrollbar-thumb:hover,
+.nc-pact-popover::-webkit-scrollbar-thumb:hover,
+.nc-party-affix-popover::-webkit-scrollbar-thumb:hover,
 .nc-codex-grid-pane::-webkit-scrollbar-thumb:hover,
 .nc-codex-detail-pane::-webkit-scrollbar-thumb:hover,
 .nc-basecamp-roster-grid::-webkit-scrollbar-thumb:hover,
@@ -8722,6 +8874,18 @@
   opacity: 1;
 }
 
+/* R69-B8B ([R119-7][P2]): Trailing cascade lift for preview-locked backup textarea/placeholder from #7E8999 (4.98:1) to var(--nc-text-muted) (#93A4C2, 6.81:1) while preserving R61 baseline lock above */
+.nc-chronicle-backup-input:disabled,
+.nc-chronicle-backup--preview-locked .nc-chronicle-backup-input {
+  color: var(--nc-text-muted);
+  -webkit-text-fill-color: var(--nc-text-muted);
+}
+
+.nc-chronicle-backup-input:disabled::placeholder,
+.nc-chronicle-backup--preview-locked .nc-chronicle-backup-input::placeholder {
+  color: var(--nc-text-muted);
+}
+
 .nc-chronicle-backup--preview-locked .nc-btn:disabled {
   background: #10141B;
   border-color: rgba(148, 163, 184, 0.62);
@@ -9108,13 +9272,6 @@
   font-size: var(--nc-fs-base);
 }
 
-@media (max-width: 1120px), (max-height: 680px) {
-  .nc-codex-guide-bar {
-    padding: 6px 14px;
-    gap: 8px;
-  }
-}
-
 /* 1280x720 desktop density: popover clearance above back-row mini-plate + compact party cards + Codex inspector skills above the fold (all fonts >= 12px) */
 @media (max-height: 780px) {
   .nc-minimap-panel {
@@ -9148,6 +9305,40 @@
   .nc-binding-bar {
     padding: 5px 10px;
     gap: 3px;
+  }
+
+  /* R69-B8B ([R119-1][P1] + V12-R119 Top-1 + @mon-qa [06:11]): Recover ~112px in 720p .nc-binding-top so target element/shield & enrage pills never truncate to 盾... */
+  .nc-binding-top {
+    gap: 5px;
+  }
+
+  .nc-binding-target {
+    gap: 4px;
+  }
+
+  .nc-binding-target > span:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .nc-binding-target .nc-meta-pill {
+    padding: 1px 5px;
+  }
+
+  .nc-binding-top .nc-target-inspect-btn,
+  .nc-binding-top .nc-skill-inspect-btn,
+  .nc-binding-top .nc-battle-log-btn {
+    min-height: 22px;
+    padding: 1px 5px;
+  }
+
+  .nc-binding-chance {
+    padding: 2px 7px;
+    gap: 4px;
   }
 
   .nc-binding-factors {
@@ -9294,6 +9485,14 @@
   .nc-slot-status-row {
     max-height: 40px;
     gap: 2px 4px;
+    padding-bottom: 2px;
+  }
+
+  .nc-slot-status-row .nc-status-badge,
+  .nc-slot-status-row .nc-switch-badge,
+  .nc-slot-status-row .nc-eot-badge {
+    padding: 0 4px;
+    line-height: 1.2;
   }
 
   .nc-coach-strip--explore {
@@ -9340,19 +9539,19 @@
   }
 
   .nc-target-popover {
-    max-height: 164px;
+    max-height: 132px;
     padding: 6px 9px;
     gap: 4px;
   }
 
   .nc-battle-log-drawer {
-    max-height: 164px;
+    max-height: 132px;
     padding: 6px 9px;
     gap: 4px;
   }
 
   .nc-pact-popover {
-    max-height: 164px;
+    max-height: 132px;
     padding: 6px 9px;
     gap: 4px;
   }
@@ -9480,6 +9679,11 @@
      so blocked/multi-effect active skills never clip mid-sentence while preserving baseline rules above. */
   .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
     max-height: 152px;
+  }
+
+  /* R69-B8B ([R119-2][P1]): When active synergy strip expands bottom dock to 124px at <=780px, cap impact skill popover to 132px (576 - 132 = 444px, 0px overlap on back-row mini-plates) */
+  .nc-hud:has(.nc-synergy-strip:not([hidden])) .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
+    max-height: 132px;
   }
 
   .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact .nc-skill-pop-desc,
@@ -12828,9 +13032,9 @@
 .nc-btn.nc-basecamp-loadout-chip--locked:hover,
 .nc-btn.nc-basecamp-loadout-chip:disabled:not(.nc-basecamp-loadout-chip--selected) {
   border-style: dashed;
-  border-color: var(--nc-border-strong);
-  background: var(--nc-ink-deep);
-  color: var(--nc-text-secondary);
+  border-color: rgba(101, 123, 168, 0.78);
+  background: rgba(11, 15, 25, 0.90);
+  color: var(--nc-text-muted);
   box-shadow: none;
   cursor: not-allowed;
   transform: none;
@@ -14029,6 +14233,11 @@
     padding: 6px 14px;
   }
 
+  /* R69-B8B ([R119-4][P1]): Preserve R26 baseline match above while effectively enforcing 3px vertical compact padding inside <=1120px / <=680px */
+  .nc-codex-modal .nc-codex-guide-bar {
+    padding: 3px 14px;
+  }
+
   .nc-bottom-region {
     bottom: 6px;
     gap: 8px;
@@ -14170,6 +14379,14 @@
   .nc-slot-status-row {
     max-height: 40px;
     gap: 2px 4px;
+    padding-bottom: 2px;
+  }
+
+  .nc-slot-status-row .nc-status-badge,
+  .nc-slot-status-row .nc-switch-badge,
+  .nc-slot-status-row .nc-eot-badge {
+    padding: 0 4px;
+    line-height: 1.2;
   }
 
   .nc-relic-list {
@@ -14418,10 +14635,6 @@
     max-height: 118px;
   }
 
-  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
-    max-height: 118px;
-  }
-
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 150px;
   }
@@ -14441,6 +14654,11 @@
   .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
     max-height: 112px;
     padding: 4px 8px;
+  }
+
+  /* R69-B8B R2 ([P1-1]): Match (0,6,0) specificity of <=780px synergy cap so <=680px strictly enforces 112px */
+  .nc-hud:has(.nc-synergy-strip:not([hidden])) .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
+    max-height: 112px;
   }
 
   .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact .nc-skill-pop-desc {
@@ -14500,6 +14718,11 @@
 }
 
 @media (max-height: 660px) {
+  .nc-pact-hint-strip {
+    padding: 1px 6px;
+    line-height: 1.18;
+  }
+
   .nc-relic-panel--has-synergies {
     max-height: 98px;
     gap: 2px;
@@ -14521,7 +14744,7 @@
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
-    max-height: 150px;
+    max-height: 146px;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-ledger {
@@ -14539,6 +14762,11 @@
   .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
     max-height: 112px;
     padding: 4px 8px;
+  }
+
+  /* R69-B8B R2 ([P1-1]): Match (0,6,0) specificity of <=780px synergy cap so <=660px strictly enforces 112px */
+  .nc-hud:has(.nc-synergy-strip:not([hidden])) .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
+    max-height: 112px;
   }
 
   .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact .nc-skill-pop-desc {

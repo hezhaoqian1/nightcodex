@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { createEnemyCreatureFromSlot, createInitialBattleState } from '../src/sim/battle/combat';
+import { computePactFactors, createEnemyCreatureFromSlot, createInitialBattleState } from '../src/sim/battle/combat';
 import { computeIntegerSkillDamage } from '../src/sim/battle/damage';
 import { dischargePendingEcho } from '../src/sim/battle/effects';
 import {
@@ -6859,6 +6859,125 @@ describe('CodexDataset static validation', () => {
     expect(codexDoc, '[R70 P2-2] docs/CODEX.md must disclose preferredRow is non-runtime reference metadata').toMatch(
       /preferredRow[^\n]*(?:参考元数据|不覆写)/,
     );
+  });
+
+  it('[R71] closes daeef932 2xP1+1xP2 (zero contradictory burst tag on multi-canonical damage_mult<1 relics including kiln_bellows, BALANCE §0.3 live pact parity with computePactFactors proofs, and 60/60 verbatim CODEX §9.5 relic sync)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    const canonicalSet = new Set<string>(RELIC_SYNERGY_TAGS);
+
+    // 1. [R71 F1/P1] Universal guard: no damage_mult < 1 relic with >= 2 canonical synergyTags may carry contradictory 'burst'
+    const contradictoryBurst = CODEX_DATASET.relics
+      .filter((r) => {
+        if (r.drawback.type !== 'damage_mult' || r.drawback.value >= 1) return false;
+        const canonicalCount = r.synergyTags.filter((t) => canonicalSet.has(t)).length;
+        return canonicalCount >= 2 && r.synergyTags.includes('burst');
+      })
+      .map((r) => r.id);
+    expect(
+      contradictoryBurst,
+      '[R71 F1/P1] Multi-canonical damage_mult < 1 relics must not carry contradictory burst synergyTag',
+    ).toEqual([]);
+    const kilnBellows = CODEX_DATASET.relics.find((r) => r.id === 'relic_kiln_bellows')!;
+    expect(kilnBellows.synergyTags, '[R71 F1/P1] relic_kiln_bellows must drop burst while preserving ember & detonate').toEqual([
+      'ember',
+      'detonate',
+    ]);
+
+    // 2. [R71 F2/P1] Live computePactFactors proofs + docs/BALANCE.md §0.3 parity
+    const pactRun = createRun(71001, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }, { speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const bossEnemy = {
+      ...createEnemyCreatureFromSlot(
+        { speciesId: 'corrode_abyss', row: 'front', levelScaleBp: 10000, extraShield: 0 },
+        3,
+        71001,
+        CONTENT_PACK,
+      ),
+      weakness: 3,
+    };
+    const livingParty = {
+      ...pactRun.party,
+      members: pactRun.party.members.map((m) => ({ ...m, hp: m.maxHp })),
+    };
+    const deadCorrodeParty = {
+      ...pactRun.party,
+      members: pactRun.party.members.map((m) => (m.clan === 'corrode' ? { ...m, hp: 0 } : { ...m, hp: m.maxHp })),
+    };
+    const unlockedBoss = computePactFactors(
+      bossEnemy,
+      livingParty,
+      0,
+      true,
+      true,
+      1,
+      CONTENT_PACK,
+      0,
+      9000,
+      [bossEnemy.uid],
+      undefined,
+      false,
+    );
+    const lockedBoss = computePactFactors(
+      bossEnemy,
+      livingParty,
+      0,
+      true,
+      true,
+      1,
+      CONTENT_PACK,
+      0,
+      -9000,
+      [bossEnemy.uid],
+      undefined,
+      true,
+    );
+    const deadSameClan = computePactFactors(
+      bossEnemy,
+      deadCorrodeParty,
+      0,
+      false,
+      true,
+      1,
+      CONTENT_PACK,
+      0,
+      0,
+      [bossEnemy.uid],
+      undefined,
+      false,
+    );
+    expect(unlockedBoss.conditionMet, '[R71 F2/P1] boss pact conditionMet is true when final phase unlocked & condition satisfied').toBe(true);
+    expect(lockedBoss.conditionMet, '[R71 F2/P1] bossPhaseLockedForPact=true blocks pact even when bondCondition is satisfied').toBe(false);
+    expect(unlockedBoss.sameClanCount, '[R71 F2/P1] living same-clan ally counts toward sameClanCount').toBe(1);
+    expect(deadSameClan.sameClanCount, '[R71 F2/P1] downed same-clan ally (hp=0) must not count toward sameClanCount').toBe(0);
+    expect(unlockedBoss.breakdown.bonusBp, '[R71 F2/P1] shared relic+affix pact bonus clamps upward at +5000 bp (+50%)').toBe(5000);
+    expect(lockedBoss.breakdown.bonusBp, '[R71 F2/P1] shared relic+affix pact bonus clamps downward at -5000 bp (-50%)').toBe(-5000);
+
+    const sec03Match = balanceDoc.match(/### 0\.3[\s\S]*?(?=### 0\.4)/);
+    expect(sec03Match, '[R71 F2/P1] docs/BALANCE.md must contain §0.3').not.toBeNull();
+    const sec03 = sec03Match![0];
+    expect(sec03, '[R71 F2/P1] BALANCE §0.3 must disclose living-only same-clan count').toMatch(/存活[^\n]*同族/);
+    expect(sec03, '[R71 F2/P1] BALANCE §0.3 must disclose shared ±50% relic/affix pact bonus cap').toMatch(/±50%/);
+    expect(sec03, '[R71 F2/P1] BALANCE §0.3 must disclose failed-pact floorHostility +5').toMatch(/本层敌意\s*`?\+5`?/);
+    expect(sec03, '[R71 F2/P1] BALANCE §0.3 must disclose boss final-phase pact lock (F3 P2 / F5 P3)').toMatch(/最终阶段[^\n]*P2[^\n]*P3/);
+
+    // 3. [R71 F3/P2] 60/60 verbatim sync of docs/CODEX.md §9.5 (benefitText, drawbackText, synergyTags) & zero truncated incoming_damage_mult suffix
+    const mismatched95: string[] = [];
+    for (const rel of CODEX_DATASET.relics.slice(0, 60)) {
+      const row = codexLines.find((l) => l.startsWith(`| \`${rel.id}\` |`)) ?? '';
+      const cols = row.split('|').map((c) => c.trim());
+      if (cols[5] !== rel.benefitText || cols[6] !== rel.drawbackText || cols[7] !== `\`${rel.synergyTags.join(', ')}\``) {
+        mismatched95.push(rel.id);
+      }
+    }
+    expect(mismatched95, '[R71 F3/P2] All 60 rows in CODEX §9.5 must match src/data/relics.ts verbatim').toEqual([]);
+    expect(
+      codexDoc,
+      '[R71 F3/P2] docs/CODEX.md must not retain truncated incoming_damage_mult suffix omitting 敌技/结算',
+    ).not.toContain('含首领绝技与回声，不含腐蚀）');
   });
 
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {

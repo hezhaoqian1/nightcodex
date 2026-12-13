@@ -1244,7 +1244,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '古窑风箱',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['ember', 'detonate', 'burst'],
+    synergyTags: ['ember', 'detonate'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'ember',
