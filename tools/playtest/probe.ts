@@ -2171,7 +2171,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const sel = modalCardSelectors[i];
       checkOverlaySurfaceOverflow('modal_card_overflow', sel, document.querySelector(sel));
     }
-    const readRenderedBoxHeight = (el) => {
+    const readRenderedBoxHeight = (el, allowZeroOpacity) => {
       if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) {
         return 0;
       }
@@ -2182,7 +2182,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (
             cs?.display === 'none' ||
             cs?.visibility === 'hidden' ||
-            (Number.isFinite(op) && op <= 0)
+            (!allowZeroOpacity && Number.isFinite(op) && op <= 0)
           ) {
             return 0;
           }
@@ -2212,14 +2212,16 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     let openBlockingModalSel = '';
     for (let i = 0; i < blockingModalSelectors.length; i += 1) {
       const sel = blockingModalSelectors[i];
-      if (readRenderedBoxHeight(document.querySelector(sel)) > 0) {
+      // [QA-R55-1] 8/10 blocking modals animate in via nc-panel-enter starting at opacity: 0
+      // while their backdrop is immediately opaque — ignore transient opacity: 0 on modal cards!
+      if (readRenderedBoxHeight(document.querySelector(sel), true) > 0) {
         openBlockingModalSel = sel;
         break;
       }
     }
     if (openBlockingModalSel.length > 0) {
       const modalWhisperEl = document.querySelector('.nc-whisper-bar');
-      const modalWhisperH = readRenderedBoxHeight(modalWhisperEl);
+      const modalWhisperH = readRenderedBoxHeight(modalWhisperEl, false);
       if (modalWhisperH > 0) {
         const modalWhisperText = String(modalWhisperEl?.textContent || '').trim();
         uiLayoutOverflows.push({

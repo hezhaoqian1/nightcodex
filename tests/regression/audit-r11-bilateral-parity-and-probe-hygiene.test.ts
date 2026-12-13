@@ -53,6 +53,7 @@ import {
   ExploreScene,
   resolveDuplicateAwarePactReplaceSlot,
 } from '../../src/scenes/ExploreScene';
+import { isBossPhaseLockedForPact } from '../../src/sim/boss';
 import { getBossArchetypeSpec } from '../../src/sim/boss/registry';
 import {
   type BossChargeState,
@@ -111,6 +112,7 @@ import {
   playRunOnPage,
   resolveBattleAutoScreenshotName,
   resolveBattleSameActionCadenceWaitMs,
+  resolveBattleTargetPactUnlockState,
   resolveEligibleDeepBattlePopoverCheckpoints,
   resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
@@ -14358,7 +14360,13 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalHidden: true })).toEqual([]);
     expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalDisplay: 'none' })).toEqual([]);
     expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalVisibility: 'hidden' })).toEqual([]);
-    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalOpacity: '0' })).toEqual([]);
+    // [QA-R55-1] 8/10 blocking modals animate in via nc-panel-enter starting at opacity: 0 while backdrop is opaque;
+    // modal opacity: 0 on frame 0 MUST still detect visible .nc-whisper-bar bleed (no fail-open!).
+    expect(
+      runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalOpacity: '0' }).some(
+        (s) => s.kind === 'whisper_bar_modal_bleed',
+      ),
+    ).toBe(true);
     expect(
       runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalRect: { width: 0, height: 0 } }),
     ).toEqual([]);
@@ -14378,33 +14386,76 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(isHardUiLayoutViolationKind('pact_popover_overflow_uncued')).toBe(true);
     expect(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS).toContain('pact-overflow-keyboard-scroll');
 
-    // (2) Scheduling parity ([QA-R53-1] + R47 live Boss T2 unlock): eligible strictly on Boss T1..T2
-    //     (zero non-boss polling & zero T3..TN polling, while catching Phase-1-pact-locked Boss T2 unlock)
+    // (2) Scheduling parity ([QA-R53-1] + [QA-R55-2]): phase-driven bossPactUnlocked + <=1 probe per Boss fight
+    //     (zero non-boss polling, zero wasted Phase-1 locked pause, works even if Phase 2/3 unlocks on T3..T5!)
     const eligibleNoRelicT1 = resolveEligibleDeepBattlePopoverCheckpoints(
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
-      { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: false, isBoss: false },
+      { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: false, isBoss: false, bossPactUnlocked: true },
     );
     expect(eligibleNoRelicT1.has('pact-overflow-keyboard-scroll')).toBe(false);
     const eligibleNonBossRelic = resolveEligibleDeepBattlePopoverCheckpoints(
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
-      { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: false },
+      { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: false, bossPactUnlocked: true },
     );
     expect(eligibleNonBossRelic.has('pact-overflow-keyboard-scroll')).toBe(false);
-    const eligibleBossT1 = resolveEligibleDeepBattlePopoverCheckpoints(
+    const eligibleBossPhase1Locked = resolveEligibleDeepBattlePopoverCheckpoints(
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
-      { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: false, isBoss: true },
+      { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: true, bossPactUnlocked: false },
     );
-    expect(eligibleBossT1.has('pact-overflow-keyboard-scroll')).toBe(true);
-    const eligibleBossT2 = resolveEligibleDeepBattlePopoverCheckpoints(
+    expect(eligibleBossPhase1Locked.has('pact-overflow-keyboard-scroll')).toBe(false);
+    const eligibleBossT1Unlocked = resolveEligibleDeepBattlePopoverCheckpoints(
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
-      { battleTurn: 2, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: true },
+      { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: false, isBoss: true, bossPactUnlocked: true },
     );
-    expect(eligibleBossT2.has('pact-overflow-keyboard-scroll')).toBe(true);
-    const eligibleBossT3 = resolveEligibleDeepBattlePopoverCheckpoints(
+    expect(eligibleBossT1Unlocked.has('pact-overflow-keyboard-scroll')).toBe(true);
+    const eligibleBossT4Unlocked = resolveEligibleDeepBattlePopoverCheckpoints(
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
-      { battleTurn: 3, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: true },
+      { battleTurn: 4, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: true, bossPactUnlocked: true },
     );
-    expect(eligibleBossT3.has('pact-overflow-keyboard-scroll')).toBe(false);
+    expect(eligibleBossT4Unlocked.has('pact-overflow-keyboard-scroll')).toBe(true);
+    const eligibleBossAlreadyProbed = resolveEligibleDeepBattlePopoverCheckpoints(
+      new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
+      {
+        battleTurn: 5,
+        livingEnemies: 1,
+        allowRelicLedgerCheck: true,
+        isBoss: true,
+        bossPactUnlocked: true,
+        pactOverflowAlreadyProbedThisBoss: true,
+      },
+    );
+    expect(eligibleBossAlreadyProbed.has('pact-overflow-keyboard-scroll')).toBe(false);
+
+    // [QA-R55-2] Bilateral engine-parity check: resolveBattleTargetPactUnlockState === !isBossPhaseLockedForPact
+    const mkBossBattle = (phase: number, maxPhases: number, escortHp = 30) =>
+      ({
+        enemies: [
+          { uid: 'boss-1', hp: 100, row: 'front' },
+          { uid: 'escort-1', hp: escortHp, row: 'back' },
+        ],
+        bossState: { bossUid: 'boss-1', phase, maxPhases },
+      }) as unknown as NonNullable<RunState['battle']>;
+    expect(resolveBattleTargetPactUnlockState(null)).toEqual({ unlocked: false, targetUid: null });
+    const parityCases: ReadonlyArray<{
+      readonly battle: NonNullable<RunState['battle']>;
+      readonly selectedIdx?: number;
+      readonly expectedTargetIdx: number;
+      readonly expectedUnlocked: boolean;
+    }> = [
+      { battle: mkBossBattle(1, 2), expectedTargetIdx: 0, expectedUnlocked: false },
+      { battle: mkBossBattle(1, 2), selectedIdx: 1, expectedTargetIdx: 1, expectedUnlocked: true },
+      { battle: mkBossBattle(1, 2, 0), selectedIdx: 1, expectedTargetIdx: 0, expectedUnlocked: false },
+      { battle: mkBossBattle(2, 2), expectedTargetIdx: 0, expectedUnlocked: true },
+      { battle: mkBossBattle(2, 3), expectedTargetIdx: 0, expectedUnlocked: false },
+      { battle: mkBossBattle(3, 3), expectedTargetIdx: 0, expectedUnlocked: true },
+    ];
+    for (const c of parityCases) {
+      const target = c.battle.enemies[c.expectedTargetIdx]!;
+      const got = resolveBattleTargetPactUnlockState(c.battle, c.selectedIdx);
+      const engineUnlocked = !isBossPhaseLockedForPact(c.battle.bossState, target);
+      expect(got).toEqual({ unlocked: c.expectedUnlocked, targetUid: target.uid });
+      expect(got.unlocked).toBe(engineUnlocked);
+    }
 
     // (3) Live pact-overflow-keyboard-scroll state machine (real-DOM parity with src/ui/hud.ts:6186, 6486-6498, 7863-7935, 12479-12602)
     const mkPactScrollPage = (opts?: {
@@ -14717,5 +14768,13 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r46PlaytestMd).toContain('R77');
     expect(r46PlaytestMd).toContain('r78-vis');
     expect(r46PlaytestMd).toContain('pact-overflow-keyboard-scroll');
+    // [QA-R55-3] docs/PLAYTEST.md synced through Batch 10T-10X (d910250c / 8ca66465 / 13ce54f5 / 1664dcc8 / eee95209) + r78b-vis attribution
+    expect(r46PlaytestMd).toContain('d910250c');
+    expect(r46PlaytestMd).toContain('8ca66465');
+    expect(r46PlaytestMd).toContain('13ce54f5');
+    expect(r46PlaytestMd).toContain('1664dcc8');
+    expect(r46PlaytestMd).toContain('eee95209');
+    expect(r46PlaytestMd).toContain('r78b-vis');
+    expect(r46PlaytestMd).toContain('R81');
   });
 });
