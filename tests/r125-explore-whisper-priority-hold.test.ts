@@ -693,16 +693,63 @@ describe('[R124-Play-3 / R125] Explore Whisper Priority Hold', () => {
         ...seededBase.dungeon,
         visible: fogVisible,
         playerPos: { x: 7, y: 3 },
+        encounters: [
+          ...seededBase.dungeon.encounters,
+          {
+            id: 'enc_hidden_in_fog',
+            speciesId: 'corrode_bronze',
+            tier: 'elite',
+            pos: { x: 9, y: 3 },
+            aiState: 'chasing',
+            aggroRadius: 4,
+            resolved: false,
+          },
+        ],
       },
     };
     expect(source.getSnapshot().latestEventLine).toBe(fogTrapLine);
 
+    // [R125-R2 P1 Case B] Step +2: enc_hidden_in_fog steps OUT of fog onto visible tile (8, 3) -> MUST break held trap whisper!
+    current = {
+      ...makeMovedState(seededBase, 16, 16, 7, 3, 'right', [
+        {
+          type: 'encounter_moved',
+          encounterId: 'enc_hidden_in_fog',
+          from: { x: 9, y: 3 },
+          to: { x: 8, y: 3 },
+          aiState: 'chasing',
+        },
+      ]),
+      dungeon: {
+        ...seededBase.dungeon,
+        visible: fogVisible,
+        playerPos: { x: 7, y: 3 },
+        encounters: [
+          ...seededBase.dungeon.encounters,
+          {
+            id: 'enc_hidden_in_fog',
+            speciesId: 'corrode_bronze',
+            tier: 'elite',
+            pos: { x: 8, y: 3 },
+            aiState: 'chasing',
+            aggroRadius: 4,
+            resolved: false,
+          },
+        ],
+      },
+    };
+    const emergedFromFogLine = source.getSnapshot().latestEventLine;
+    assertCleanWhisper(emergedFromFogLine, 'fog mover emerges into visibility');
+    expect(emergedFromFogLine).toContain('精锐·铜蚀兽');
+    expect(emergedFromFogLine).toContain('追击至');
+    expect(emergedFromFogLine).toContain('距1格');
+
     // Direct tracker contract: EXPLORE_WHISPER_PRIORITY_HOLD_STEPS === 2 and reset() clears held state
     expect(EXPLORE_WHISPER_PRIORITY_HOLD_STEPS).toBe(2);
     const tracker = createExploreWhisperPriorityHold();
-    expect(tracker.resolve(current, '#15 向东行至 (7, 3)')).toBe('#15 向东行至 (7, 3)');
+    expect(tracker.resolve(current, '#16 向东行至 (7, 3)')).toBe('#16 向东行至 (7, 3)');
     tracker.reset();
-    expect(tracker.resolve(current, '#15 向东行至 (7, 3)')).toBe('#15 向东行至 (7, 3)');
+    expect(tracker.resolve(current, '#16 向东行至 (7, 3)')).toBe('#16 向东行至 (7, 3)');
   });
 
   it('immediately supersedes a held whisper when a second high-priority event, relic claim, floor descent, modal open, or battle entry occurs', () => {
@@ -1158,5 +1205,265 @@ describe('[R124-Play-3 / R125] Explore Whisper Priority Hold', () => {
     } finally {
       scene.dispose();
     }
+  });
+
+  it('[R125-R2 P1 Case A] does not poison knownChasingIds with fog-hidden vault-alerted chasers so their first-ever visible emergence breaks the held whisper', () => {
+    const base = buildOpenCorridorRun(16789);
+    const relicId = CONTENT_PACK.relics[0]!.id;
+    const fogVisible = base.dungeon.visible.slice();
+    // Hide (6, 3) in fog while (5, 3) is visible (player at (4, 3))
+    fogVisible[3 * base.dungeon.width + 6] = false;
+
+    const fogElite: EncounterNode = {
+      id: 'enc_vault_fog_elite',
+      speciesId: 'corrode_bronze',
+      tier: 'elite',
+      pos: { x: 6, y: 3 },
+      aiState: 'chasing',
+      aggroRadius: 5,
+      resolved: false,
+    };
+
+    const codexKnown: RunState['codex'] = {
+      ...base.codex,
+      entries: {
+        ...base.codex.entries,
+        corrode_bronze: {
+          speciesId: 'corrode_bronze',
+          seenCount: 1,
+          pactedCount: 0,
+          discoveredAffixes: [],
+        },
+      },
+    };
+
+    // Tick 10: vault_resolved(plunder) alerts fog-hidden chasing elite at (6, 3)
+    let current: RunState = {
+      ...base,
+      codex: codexKnown,
+      tick: 10,
+      stats: { ...base.stats, stepsTaken: 10 },
+      dungeon: {
+        ...base.dungeon,
+        visible: fogVisible,
+        playerPos: { x: 4, y: 3 },
+        encounters: [fogElite],
+      },
+      lastEvents: [
+        {
+          type: 'vault_resolved',
+          vaultId: 'vault_fog_1',
+          choice: 'plunder',
+          relicId,
+          hostilityDelta: 8,
+          alertedEncounterIds: [fogElite.id],
+        },
+      ],
+    };
+
+    const source = createLiveViewModelSource(() => current, { content: CONTENT_PACK });
+    const vaultLine = source.getSnapshot().latestEventLine;
+    assertCleanWhisper(vaultLine, 'vault plunder with fog-alerted elite');
+    expect(vaultLine).toContain('破印夺珍');
+
+    // Tick 11: the fog-hidden chasing elite steps OUT of fog onto visible tile (5, 3) at dist 1 -> MUST break held vault whisper!
+    current = {
+      ...base,
+      codex: codexKnown,
+      tick: 11,
+      stats: { ...base.stats, stepsTaken: 11 },
+      dungeon: {
+        ...base.dungeon,
+        visible: fogVisible,
+        playerPos: { x: 4, y: 3 },
+        encounters: [{ ...fogElite, pos: { x: 5, y: 3 }, aiState: 'chasing' }],
+      },
+      lastEvents: [
+        {
+          type: 'moved',
+          dir: 'right',
+          from: { x: 3, y: 3 },
+          to: { x: 4, y: 3 },
+          floor: 1,
+        },
+        {
+          type: 'encounter_moved',
+          encounterId: fogElite.id,
+          from: { x: 6, y: 3 },
+          to: { x: 5, y: 3 },
+          aiState: 'chasing',
+        },
+      ],
+    };
+
+    const firstSightingLine = source.getSnapshot().latestEventLine;
+    assertCleanWhisper(firstSightingLine, 'vault fog elite first visible sighting');
+    expect(firstSightingLine).not.toBe(vaultLine);
+    expect(firstSightingLine).toContain('精锐·铜蚀兽');
+    expect(firstSightingLine).toContain('追击至');
+    expect(firstSightingLine).toContain('距1格');
+  });
+
+  it('[R125-R2 P2] preserves held whisper without burning hold steps on silent action_ignored keypresses, while clearing held whisper on non-silent action_ignored errors', () => {
+    let current = buildOpenCorridorRun(16790, {
+      traps: [
+        {
+          id: 'trap_p2_1',
+          kind: 'spike_plate',
+          pos: { x: 3, y: 3 },
+          triggered: false,
+          disarmed: false,
+          visible: true,
+        },
+      ],
+    });
+    const source = createLiveViewModelSource(() => current, { content: CONTENT_PACK });
+    source.getSnapshot();
+
+    // Step 1: trigger spike_plate trap at (3, 3)
+    current = step(current, { type: 'move', dir: 'right' }, CONTENT_PACK);
+    const trapLine = source.getSnapshot().latestEventLine;
+    assertCleanWhisper(trapLine, 'p2 trap trigger');
+    expect(trapLine).toContain('踏中断刃石板');
+
+    // Silent action_ignored #1: pressing [1] on already-active lead (member_already_active -> formatLatestWhisper === null)
+    current = step(current, { type: 'switch_active', memberIndex: 0 }, CONTENT_PACK);
+    expect(
+      current.lastEvents.some(
+        (ev) => ev.type === 'action_ignored' && ev.reason === 'member_already_active',
+      ),
+    ).toBe(true);
+    expect(projectRunStateToViewModel(current, { content: CONTENT_PACK }).latestEventLine).toBeNull();
+    // Held whisper MUST be preserved!
+    expect(source.getSnapshot().latestEventLine).toBe(trapLine);
+
+    // Silent action_ignored #2: pressing descend off-stairs (not_on_stairs -> formatLatestWhisper === null)
+    current = step(current, { type: 'descend' }, CONTENT_PACK);
+    expect(
+      current.lastEvents.some((ev) => ev.type === 'action_ignored' && ev.reason === 'not_on_stairs'),
+    ).toBe(true);
+    expect(source.getSnapshot().latestEventLine).toBe(trapLine);
+
+    // Neither silent action_ignored burned a routine movement hold step: BOTH move +1 AND move +2 still hold trapLine!
+    current = step(current, { type: 'move', dir: 'right' }, CONTENT_PACK);
+    expect(source.getSnapshot().latestEventLine).toBe(trapLine);
+
+    current = step(current, { type: 'move', dir: 'right' }, CONTENT_PACK);
+    expect(source.getSnapshot().latestEventLine).toBe(trapLine);
+
+    // Routine move +3 finally expires the 2-step hold and resumes movement text
+    current = step(current, { type: 'move', dir: 'right' }, CONTENT_PACK);
+    expect(source.getSnapshot().latestEventLine).toContain('向东行至 (6, 3)');
+
+    // Non-silent action_ignored (e.g. sight_pact_no_effect or insufficient_hp with real error text) MUST clear hold and show error whisper
+    const base = buildOpenCorridorRun(16791);
+    current = {
+      ...base,
+      tick: 10,
+      stats: { ...base.stats, stepsTaken: 10 },
+      lastEvents: [
+        {
+          type: 'trap_triggered',
+          trapId: 'trap_p2_2',
+          kind: 'spike_plate',
+          pos: { x: 3, y: 3 },
+          actorUid: base.party.members[0]!.uid,
+          damage: 6,
+          chargeGained: 0,
+          hostilityDelta: 0,
+        },
+      ],
+    };
+    const trap2Line = source.getSnapshot().latestEventLine;
+    expect(trap2Line).toContain('#10 踏中断刃石板');
+
+    current = {
+      ...base,
+      tick: 11,
+      stats: { ...base.stats, stepsTaken: 10 },
+      lastEvents: [
+        {
+          type: 'action_ignored',
+          inputType: 'choose_altar',
+          reason: 'sight_pact_no_effect',
+        },
+      ],
+    };
+    const errorLine = source.getSnapshot().latestEventLine;
+    assertCleanWhisper(errorLine, 'non-silent action_ignored sight_pact_no_effect');
+    expect(errorLine).toContain('视野已满且全层探明，无需献血');
+
+    // Subsequent routine move shows normal movement (prior trap hold was cleared, never resurrected)
+    current = makeMovedState(base, 12, 11, 4, 3);
+    expect(source.getSnapshot().latestEventLine).toContain('向东行至 (4, 3)');
+
+    // Also verify insufficient_hp clears a held whisper and surfaces the HP error
+    current = {
+      ...base,
+      tick: 13,
+      stats: { ...base.stats, stepsTaken: 12 },
+      lastEvents: [
+        {
+          type: 'trap_triggered',
+          trapId: 'trap_p2_3',
+          kind: 'corrode_snare',
+          pos: { x: 4, y: 3 },
+          actorUid: base.party.members[0]!.uid,
+          damage: 2,
+          chargeGained: 0,
+          hostilityDelta: 4,
+        },
+      ],
+    };
+    expect(source.getSnapshot().latestEventLine).toContain('#13 踏中蚀雾机关');
+
+    current = {
+      ...base,
+      tick: 14,
+      stats: { ...base.stats, stepsTaken: 12 },
+      lastEvents: [
+        {
+          type: 'action_ignored',
+          inputType: 'choose_altar',
+          reason: 'insufficient_hp',
+        },
+      ],
+    };
+    const hpErrorLine = source.getSnapshot().latestEventLine;
+    assertCleanWhisper(hpErrorLine, 'non-silent action_ignored insufficient_hp');
+    expect(hpErrorLine).toContain('气血不足全额血祭，无法献血立契');
+
+    // Direct tracker check: whitespace-only rawWhisper on urgent chase alert must NOT break held whisper
+    const tracker = createExploreWhisperPriorityHold();
+    const trapState: RunState = {
+      ...base,
+      tick: 20,
+      stats: { ...base.stats, stepsTaken: 20 },
+      lastEvents: [
+        {
+          type: 'trap_triggered',
+          trapId: 't_ws',
+          kind: 'spike_plate',
+          pos: { x: 3, y: 3 },
+          actorUid: base.party.members[0]!.uid,
+          damage: 5,
+          chargeGained: 0,
+          hostilityDelta: 0,
+        },
+      ],
+    };
+    expect(tracker.resolve(trapState, '#20 踏中断刃石板 · 檐鸣兽损血 -5')).toBe(
+      '#20 踏中断刃石板 · 檐鸣兽损血 -5',
+    );
+    const wsChaseState = makeMovedState(base, 21, 21, 4, 3, 'right', [
+      {
+        type: 'encounter_moved',
+        encounterId: 'enc_ws_new',
+        from: { x: 6, y: 3 },
+        to: { x: 5, y: 3 },
+        aiState: 'chasing',
+      },
+    ]);
+    expect(tracker.resolve(wsChaseState, '   ')).toBe('#20 踏中断刃石板 · 檐鸣兽损血 -5');
   });
 });

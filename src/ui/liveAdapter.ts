@@ -21151,6 +21151,27 @@ function isHighPriorityExploreEvent(ev: SimEvent, state: RunState): boolean {
   }
 }
 
+function isVisibleExploreGridTile(
+  width: number,
+  height: number,
+  visible: readonly unknown[],
+  pt: unknown,
+): pt is { readonly x: number; readonly y: number } {
+  if (
+    !isFinitePoint(pt) ||
+    !Number.isInteger(pt.x) ||
+    !Number.isInteger(pt.y) ||
+    pt.x < 0 ||
+    pt.x >= width ||
+    pt.y < 0 ||
+    pt.y >= height
+  ) {
+    return false;
+  }
+  const idx = pt.y * width + pt.x;
+  return idx >= 0 && idx < visible.length && visible[idx] === true;
+}
+
 function hasUrgentVisibleChaseAlert(
   state: RunState,
   lastEvents: readonly SimEvent[],
@@ -21183,19 +21204,7 @@ function hasUrgentVisibleChaseAlert(
     if (!isRecord(ev) || ev.type !== 'encounter_moved' || ev.aiState !== 'chasing') {
       continue;
     }
-    if (
-      !isFinitePoint(ev.to) ||
-      !Number.isInteger(ev.to.x) ||
-      !Number.isInteger(ev.to.y) ||
-      ev.to.x < 0 ||
-      ev.to.x >= dungeon.width ||
-      ev.to.y < 0 ||
-      ev.to.y >= dungeon.height
-    ) {
-      continue;
-    }
-    const toIdx = ev.to.y * dungeon.width + ev.to.x;
-    if (toIdx < 0 || toIdx >= dungeon.visible.length || dungeon.visible[toIdx] !== true) {
+    if (!isVisibleExploreGridTile(dungeon.width, dungeon.height, dungeon.visible, ev.to)) {
       continue;
     }
     const encId = isNonEmptyUid(ev.encounterId) ? ev.encounterId : '';
@@ -21233,7 +21242,16 @@ function syncExploreChaserSnapshot(
   knownChasingIds.clear();
   knownChaserDistById.clear();
   const dungeon = isRecord(state.dungeon) ? state.dungeon : null;
-  if (dungeon === null) {
+  if (
+    dungeon === null ||
+    typeof dungeon.width !== 'number' ||
+    !Number.isInteger(dungeon.width) ||
+    dungeon.width <= 0 ||
+    typeof dungeon.height !== 'number' ||
+    !Number.isInteger(dungeon.height) ||
+    dungeon.height <= 0 ||
+    !Array.isArray(dungeon.visible)
+  ) {
     return;
   }
   const playerPos =
@@ -21249,17 +21267,13 @@ function syncExploreChaserSnapshot(
         !isRecord(enc) ||
         enc.resolved === true ||
         enc.aiState !== 'chasing' ||
-        !isNonEmptyUid(enc.id)
+        !isNonEmptyUid(enc.id) ||
+        !isVisibleExploreGridTile(dungeon.width, dungeon.height, dungeon.visible, enc.pos)
       ) {
         continue;
       }
       knownChasingIds.add(enc.id);
-      if (
-        playerPos !== null &&
-        isFinitePoint(enc.pos) &&
-        Number.isInteger(enc.pos.x) &&
-        Number.isInteger(enc.pos.y)
-      ) {
+      if (playerPos !== null) {
         knownChaserDistById.set(
           enc.id,
           Math.abs(enc.pos.x - playerPos.x) + Math.abs(enc.pos.y - playerPos.y),
@@ -21273,17 +21287,13 @@ function syncExploreChaserSnapshot(
       !isRecord(ev) ||
       ev.type !== 'encounter_moved' ||
       ev.aiState !== 'chasing' ||
-      !isNonEmptyUid(ev.encounterId)
+      !isNonEmptyUid(ev.encounterId) ||
+      !isVisibleExploreGridTile(dungeon.width, dungeon.height, dungeon.visible, ev.to)
     ) {
       continue;
     }
     knownChasingIds.add(ev.encounterId);
-    if (
-      playerPos !== null &&
-      isFinitePoint(ev.to) &&
-      Number.isInteger(ev.to.x) &&
-      Number.isInteger(ev.to.y)
-    ) {
+    if (playerPos !== null) {
       knownChaserDistById.set(
         ev.encounterId,
         Math.abs(ev.to.x - playerPos.x) + Math.abs(ev.to.y - playerPos.y),
@@ -21373,10 +21383,14 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
       const lastEvents: readonly SimEvent[] = Array.isArray(state.lastEvents)
         ? state.lastEvents
         : [];
+      const hasDisplayableRawWhisper =
+        typeof rawWhisper === 'string' && rawWhisper.trim().length > 0;
 
       let hasRunBoundaryEvent = false;
       let hasHighPriority = false;
       let hasNonRoutineEvent = false;
+      let hasRoutineStepEvent = false;
+      let hasSilentActionIgnored = false;
       for (let i = 0; i < lastEvents.length; i += 1) {
         const ev = lastEvents[i];
         if (!isRecord(ev) || typeof ev.type !== 'string') {
@@ -21387,7 +21401,11 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
         }
         if (isHighPriorityExploreEvent(ev, state)) {
           hasHighPriority = true;
-        } else if (!ROUTINE_EXPLORE_WHISPER_EVENT_TYPES.has(ev.type)) {
+        } else if (ROUTINE_EXPLORE_WHISPER_EVENT_TYPES.has(ev.type)) {
+          hasRoutineStepEvent = true;
+        } else if (ev.type === 'action_ignored' && !hasDisplayableRawWhisper) {
+          hasSilentActionIgnored = true;
+        } else {
           hasNonRoutineEvent = true;
         }
       }
@@ -21438,8 +21456,7 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
       }
 
       if (hasHighPriority) {
-        const trimmed = typeof rawWhisper === 'string' ? rawWhisper.trim() : '';
-        if (trimmed.length > 0 && rawWhisper !== null) {
+        if (hasDisplayableRawWhisper && rawWhisper !== null) {
           held = {
             line: rawWhisper,
             routineStepsUsed: 0,
@@ -21461,9 +21478,22 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
         return finalize(rawWhisper);
       }
 
+      if (hasSilentActionIgnored && !hasRoutineStepEvent && !hasDisplayableRawWhisper) {
+        const stepsDelta = Math.max(0, currentStepsTaken - held.lastObservedStepsTaken);
+        const nextStepsUsed = held.routineStepsUsed + stepsDelta;
+        if (nextStepsUsed <= EXPLORE_WHISPER_PRIORITY_HOLD_STEPS) {
+          held.routineStepsUsed = nextStepsUsed;
+          held.lastObservedTick = currentTick;
+          held.lastObservedStepsTaken = currentStepsTaken;
+          return finalize(held.line);
+        }
+        held = null;
+        return finalize(rawWhisper);
+      }
+
       if (
         hasSeededChasers &&
-        rawWhisper !== null &&
+        hasDisplayableRawWhisper &&
         hasUrgentVisibleChaseAlert(state, lastEvents, knownChasingIds, knownChaserDistById)
       ) {
         held = null;
