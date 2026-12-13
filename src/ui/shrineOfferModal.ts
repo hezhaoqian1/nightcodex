@@ -8,9 +8,24 @@
  * - Cleans up every DOM node and event listener deterministically in `destroy()`.
  */
 
-import type { RelicCategory } from '../sim/index';
+import type { RelicCategory, RelicSynergyTag } from '../sim/index';
 import { getRelicSynergyTier1BonusSummary } from './liveAdapter';
 import type { ShrineOfferView } from './viewModel';
+
+const CANONICAL_RELIC_SYNERGY_TAGS: ReadonlySet<string> = new Set<RelicSynergyTag>([
+  'bond',
+  'breaker',
+  'burst',
+  'corrode',
+  'echo',
+  'ember',
+  'seal',
+  'sustain',
+]);
+
+function isRelicSynergyTag(value: unknown): value is RelicSynergyTag {
+  return typeof value === 'string' && CANONICAL_RELIC_SYNERGY_TAGS.has(value);
+}
 
 export interface ShrineOfferModalCallbacks {
   readonly onPick: (index: number) => void;
@@ -1300,36 +1315,47 @@ export function mountShrineOfferModal(
         if (preview === undefined || preview === null || typeof preview !== 'object') {
           continue;
         }
-        const sigTag = typeof preview.tag === 'string' ? preview.tag : '';
-        const sigTagLabel = typeof preview.tagLabel === 'string' ? preview.tagLabel : '';
+        const rawSigTag = preview.tag;
+        const sigTag = typeof rawSigTag === 'string' ? rawSigTag : '';
+        const rawSigTagLabel = preview.tagLabel;
+        const sigTagLabel = typeof rawSigTagLabel === 'string' ? rawSigTagLabel : '';
+        const rawSigWillAct = preview.willActivateTier;
         const sigWillAct =
-          typeof preview.willActivateTier === 'number' && Number.isFinite(preview.willActivateTier)
-            ? preview.willActivateTier
+          typeof rawSigWillAct === 'number' && Number.isFinite(rawSigWillAct)
+            ? rawSigWillAct
             : 0;
+        const rawSigCurTier = preview.currentTier;
         const sigCurTier =
-          typeof preview.currentTier === 'number' && Number.isFinite(preview.currentTier)
-            ? String(preview.currentTier)
+          typeof rawSigCurTier === 'number' && Number.isFinite(rawSigCurTier)
+            ? String(rawSigCurTier)
             : 'u';
+        const rawSigNextTier = preview.nextTier;
         const sigNextTier =
-          typeof preview.nextTier === 'number' && Number.isFinite(preview.nextTier)
-            ? String(preview.nextTier)
+          typeof rawSigNextTier === 'number' && Number.isFinite(rawSigNextTier)
+            ? String(rawSigNextTier)
             : 'u';
+        const rawSigCurCnt = preview.currentCount;
         const sigCurCnt =
-          typeof preview.currentCount === 'number' && Number.isFinite(preview.currentCount)
-            ? preview.currentCount
+          typeof rawSigCurCnt === 'number' && Number.isFinite(rawSigCurCnt)
+            ? rawSigCurCnt
             : 0;
+        const rawSigNextCnt = preview.nextCount;
         const sigNextCnt =
-          typeof preview.nextCount === 'number' && Number.isFinite(preview.nextCount)
-            ? preview.nextCount
+          typeof rawSigNextCnt === 'number' && Number.isFinite(rawSigNextCnt)
+            ? rawSigNextCnt
             : 0;
+        const rawSigThresh = preview.threshold;
         const sigThresh =
-          typeof preview.threshold === 'number' && Number.isFinite(preview.threshold)
-            ? preview.threshold
+          typeof rawSigThresh === 'number' && Number.isFinite(rawSigThresh)
+            ? rawSigThresh
             : 0;
-        const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
-        const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
+        const rawSigChip = preview.chipLabel;
+        const sigChip = typeof rawSigChip === 'string' ? rawSigChip.trim() : '';
+        const rawSigBonus = preview.bonusSummary;
+        const sigBonus = typeof rawSigBonus === 'string' ? rawSigBonus.trim() : '';
+        const rawSigTeaser = preview.teaserBonusSummary;
         const sigTeaser =
-          typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
+          typeof rawSigTeaser === 'string' ? rawSigTeaser.trim() : '';
         signature += `${SIG_FIELD}${sigTag}:${sigTagLabel}:${sigWillAct}:${sigCurTier}:${sigNextTier}:${sigCurCnt}:${sigNextCnt}:${sigThresh}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
@@ -1418,7 +1444,9 @@ export function mountShrineOfferModal(
           const synergyRow = createEl('div', 'nc-shrine-synergy-row');
           const visibleCount = Math.min(validPreviews.length, MAX_VISIBLE_SYNERGY_CHIPS);
           interface VisiblePreviewMeta {
-            readonly preview: NonNullable<(typeof previews)[number]>;
+            readonly safeTag: string;
+            readonly safeTagLabel: string;
+            readonly activateTier: 0 | 1 | 2;
             readonly isActivating: boolean;
             readonly bonusText: string;
             readonly teaserText: string;
@@ -1429,61 +1457,71 @@ export function mountShrineOfferModal(
 
           for (let j = 0; j < visibleCount; j += 1) {
             const preview = validPreviews[j]!;
-            const isActivating = preview.willActivateTier === 1 || preview.willActivateTier === 2;
+            const rawActivateTier = preview.willActivateTier;
+            const activateTier: 0 | 1 | 2 =
+              rawActivateTier === 2 ? 2 : rawActivateTier === 1 ? 1 : 0;
+            const isActivating = activateTier === 1 || activateTier === 2;
             const modifierClass =
-              preview.willActivateTier === 2
+              activateTier === 2
                 ? ' nc-shrine-synergy-chip--max'
-                : preview.willActivateTier === 1
+                : activateTier === 1
                   ? ' nc-shrine-synergy-chip--activate'
                   : '';
+            const rawCurrentCount = preview.currentCount;
             const safeCurrentCount =
-              typeof preview.currentCount === 'number' && Number.isFinite(preview.currentCount)
-                ? Math.max(0, Math.floor(preview.currentCount))
+              typeof rawCurrentCount === 'number' && Number.isFinite(rawCurrentCount)
+                ? Math.max(0, Math.floor(rawCurrentCount))
                 : 0;
+            const rawNextCount = preview.nextCount;
             const safeNextCount =
-              typeof preview.nextCount === 'number' && Number.isFinite(preview.nextCount)
-                ? Math.max(0, Math.floor(preview.nextCount))
+              typeof rawNextCount === 'number' && Number.isFinite(rawNextCount)
+                ? Math.max(0, Math.floor(rawNextCount))
                 : 0;
+            const rawThreshold = preview.threshold;
             const safeThreshold =
-              typeof preview.threshold === 'number' && Number.isFinite(preview.threshold)
-                ? Math.max(0, Math.floor(preview.threshold))
+              typeof rawThreshold === 'number' && Number.isFinite(rawThreshold)
+                ? Math.max(0, Math.floor(rawThreshold))
                 : 0;
+            const rawCurrentTier = preview.currentTier;
+            const rawNextTier = preview.nextTier;
             let remainingSuffix = '';
             if (safeThreshold > 0) {
               const rem = Math.max(0, safeThreshold - safeNextCount);
               if (rem > 0) {
                 const isTargetingTier2 =
-                  preview.nextTier === 2 ||
-                  preview.currentTier === 1 ||
-                  preview.nextTier === 1 ||
-                  (preview.currentTier === undefined &&
-                    preview.nextTier === undefined &&
+                  rawNextTier === 2 ||
+                  rawCurrentTier === 1 ||
+                  rawNextTier === 1 ||
+                  (rawCurrentTier === undefined &&
+                    rawNextTier === undefined &&
                     (safeThreshold >= 4 || (safeThreshold >= 3 && safeNextCount >= 2)));
                 const tierWord = isTargetingTier2 ? '极鸣' : '共鸣';
                 remainingSuffix = `（差${rem}${tierWord}）`;
               } else {
                 const isTier1OnlyCap =
-                  preview.nextTier === 1 ||
-                  (preview.nextTier === undefined &&
-                    preview.currentTier === 1 &&
+                  rawNextTier === 1 ||
+                  (rawNextTier === undefined &&
+                    rawCurrentTier === 1 &&
                     safeThreshold === 2);
                 remainingSuffix =
-                  preview.nextTier === 0 ? '' : isTier1OnlyCap ? '（已共鸣）' : '（已极鸣）';
+                  rawNextTier === 0 ? '' : isTier1OnlyCap ? '（已共鸣）' : '（已极鸣）';
               }
             }
-            const safeTag = typeof preview.tag === 'string' ? preview.tag : '';
-            const safeTagLabel =
-              typeof preview.tagLabel === 'string' ? preview.tagLabel.trim() : '';
+            const rawTag = preview.tag;
+            const safeTag = typeof rawTag === 'string' ? rawTag : '';
+            const rawTagLabel = preview.tagLabel;
+            const safeTagLabel = typeof rawTagLabel === 'string' ? rawTagLabel.trim() : '';
             const labelPrefix = safeTagLabel.length > 0 ? `${safeTagLabel} ` : '';
             const fallbackLabel =
-              preview.willActivateTier === 2
+              activateTier === 2
                 ? `${labelPrefix}${safeCurrentCount}→${safeNextCount} · 升格极鸣`
-                : preview.willActivateTier === 1
+                : activateTier === 1
                   ? `${labelPrefix}${safeCurrentCount}→${safeNextCount} · 激活共鸣`
                   : `${labelPrefix}${safeCurrentCount}→${safeNextCount}${remainingSuffix}`;
+            const rawChipLabel = preview.chipLabel;
             const chipText =
-              typeof preview.chipLabel === 'string' && preview.chipLabel.trim().length > 0
-                ? preview.chipLabel.trim()
+              typeof rawChipLabel === 'string' && rawChipLabel.trim().length > 0
+                ? rawChipLabel.trim()
                 : fallbackLabel;
             const chip = createEl(
               'span',
@@ -1492,24 +1530,28 @@ export function mountShrineOfferModal(
             );
             setDatasetValue(chip, 'synergyTag', safeTag);
             if (isActivating) {
-              setDatasetValue(chip, 'activateTier', String(preview.willActivateTier));
+              setDatasetValue(chip, 'activateTier', String(activateTier));
             }
+            const rawBonusSummary = preview.bonusSummary;
             const bonusText =
-              typeof preview.bonusSummary === 'string' && preview.bonusSummary.trim().length > 0
-                ? preview.bonusSummary.trim()
+              typeof rawBonusSummary === 'string' && rawBonusSummary.trim().length > 0
+                ? rawBonusSummary.trim()
                 : '';
             const isZeroToOneTeaserEligible =
               !isActivating &&
-              (preview.nextTier === 0 || preview.nextTier === undefined) &&
-              preview.currentCount === 0 &&
-              preview.nextCount === 1;
+              (rawNextTier === 0 || rawNextTier === undefined) &&
+              rawCurrentCount === 0 &&
+              rawNextCount === 1;
+            const rawTeaserBonusSummary = isZeroToOneTeaserEligible
+              ? preview.teaserBonusSummary
+              : undefined;
             const explicitTeaser =
-              isZeroToOneTeaserEligible && typeof preview.teaserBonusSummary === 'string'
-                ? preview.teaserBonusSummary.trim()
+              isZeroToOneTeaserEligible && typeof rawTeaserBonusSummary === 'string'
+                ? rawTeaserBonusSummary.trim()
                 : '';
             const bonusFallbackTeaser =
               isZeroToOneTeaserEligible &&
-              preview.nextTier === undefined &&
+              rawNextTier === undefined &&
               explicitTeaser.length === 0
                 ? bonusText
                 : '';
@@ -1517,8 +1559,8 @@ export function mountShrineOfferModal(
               isZeroToOneTeaserEligible &&
               explicitTeaser.length === 0 &&
               bonusText.length === 0 &&
-              safeTag.length > 0
-                ? getRelicSynergyTier1BonusSummary(safeTag)
+              isRelicSynergyTag(rawTag)
+                ? getRelicSynergyTier1BonusSummary(rawTag)
                 : '';
             const teaserText =
               explicitTeaser.length > 0
@@ -1538,7 +1580,7 @@ export function mountShrineOfferModal(
 
             if (isActivating && bonusText.length > 0) {
               activatingAriaSummaries.push(`${chipText}（${bonusText}）`);
-              const tierRank = preview.willActivateTier === 2 ? 2 : 1;
+              const tierRank = activateTier === 2 ? 2 : 1;
               if (tierRank > primaryActivatingTier) {
                 primaryActivatingTier = tierRank;
                 primaryActivatingIdx = j;
@@ -1547,7 +1589,14 @@ export function mountShrineOfferModal(
               teaserAriaSummaries.push(`${chipText}（2件：${teaserText}）`);
             }
 
-            visibleMetas.push({ preview, isActivating, bonusText, teaserText });
+            visibleMetas.push({
+              safeTag,
+              safeTagLabel,
+              activateTier,
+              isActivating,
+              bonusText,
+              teaserText,
+            });
           }
 
           if (validPreviews.length > MAX_VISIBLE_SYNERGY_CHIPS) {
@@ -1555,30 +1604,35 @@ export function mountShrineOfferModal(
             const collapsedDetails: string[] = [];
             for (let j = 0; j < collapsed.length; j += 1) {
               const p = collapsed[j]!;
-              const pBonus =
-                typeof p.bonusSummary === 'string' && p.bonusSummary.trim().length > 0
-                  ? p.bonusSummary.trim()
-                  : typeof p.teaserBonusSummary === 'string' &&
-                      p.teaserBonusSummary.trim().length > 0
-                    ? `2件：${p.teaserBonusSummary.trim()}`
-                    : '';
-              const pSafeTagLabel =
-                typeof p.tagLabel === 'string' ? p.tagLabel.trim() : '';
+              const rawPBonus = p.bonusSummary;
+              const pTrimmedBonus = typeof rawPBonus === 'string' ? rawPBonus.trim() : '';
+              let pBonus = pTrimmedBonus;
+              if (pBonus.length === 0) {
+                const rawPTeaser = p.teaserBonusSummary;
+                const pTrimmedTeaser = typeof rawPTeaser === 'string' ? rawPTeaser.trim() : '';
+                if (pTrimmedTeaser.length > 0) {
+                  pBonus = `2件：${pTrimmedTeaser}`;
+                }
+              }
+              const rawPTagLabel = p.tagLabel;
+              const pSafeTagLabel = typeof rawPTagLabel === 'string' ? rawPTagLabel.trim() : '';
+              const rawPCur = p.currentCount;
               const pCur =
-                typeof p.currentCount === 'number' && Number.isFinite(p.currentCount)
-                  ? Math.max(0, Math.floor(p.currentCount))
+                typeof rawPCur === 'number' && Number.isFinite(rawPCur)
+                  ? Math.max(0, Math.floor(rawPCur))
                   : 0;
+              const rawPNext = p.nextCount;
               const pNext =
-                typeof p.nextCount === 'number' && Number.isFinite(p.nextCount)
-                  ? Math.max(0, Math.floor(p.nextCount))
+                typeof rawPNext === 'number' && Number.isFinite(rawPNext)
+                  ? Math.max(0, Math.floor(rawPNext))
                   : 0;
               const pPrefix = pSafeTagLabel.length > 0 ? `${pSafeTagLabel} ` : '';
-              const pLabel =
-                typeof p.chipLabel === 'string' && p.chipLabel.trim().length > 0
-                  ? p.chipLabel.trim()
-                  : `${pPrefix}${pCur}→${pNext}`;
+              const rawPChipLabel = p.chipLabel;
+              const pTrimmedChip = typeof rawPChipLabel === 'string' ? rawPChipLabel.trim() : '';
+              const pLabel = pTrimmedChip.length > 0 ? pTrimmedChip : `${pPrefix}${pCur}→${pNext}`;
               collapsedDetails.push(pBonus.length > 0 ? `${pLabel}：${pBonus}` : pLabel);
-              if ((p.willActivateTier === 1 || p.willActivateTier === 2) && pBonus.length > 0) {
+              const rawPWillAct = p.willActivateTier;
+              if ((rawPWillAct === 1 || rawPWillAct === 2) && pBonus.length > 0) {
                 activatingAriaSummaries.push(`${pLabel}（${pBonus}）`);
               }
             }
@@ -1594,8 +1648,8 @@ export function mountShrineOfferModal(
           // render at most the single highest-priority activating inline bonus (Tier-2 > Tier-1),
           // keeping full details in every chip's tooltip & card aria-label.
           if (primaryActivatingIdx >= 0) {
-            const { preview, bonusText } = visibleMetas[primaryActivatingIdx]!;
-            const isTier2 = preview.willActivateTier === 2;
+            const { safeTag, activateTier, bonusText } = visibleMetas[primaryActivatingIdx]!;
+            const isTier2 = activateTier === 2;
             const bonusEl = createEl(
               'span',
               isTier2
@@ -1603,8 +1657,8 @@ export function mountShrineOfferModal(
                 : 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--activate nc-num',
               isTier2 ? `✦ 极鸣：${bonusText}` : `▸ 共鸣：${bonusText}`,
             );
-            setDatasetValue(bonusEl, 'synergyTag', typeof preview.tag === 'string' ? preview.tag : '');
-            setDatasetValue(bonusEl, 'activateTier', String(preview.willActivateTier));
+            setDatasetValue(bonusEl, 'synergyTag', safeTag);
+            setDatasetValue(bonusEl, 'activateTier', String(activateTier));
             const bonusStyle = getWritableStyle(bonusEl);
             if (bonusStyle !== null) {
               bonusStyle.fontSize = 'var(--nc-fs-xs)';
@@ -1630,9 +1684,7 @@ export function mountShrineOfferModal(
             }
             const isMultiTeaser = teaserMetas.length > 1;
             for (let j = 0; j < teaserMetas.length; j += 1) {
-              const { preview, teaserText } = teaserMetas[j]!;
-              const cleanTagLabel =
-                typeof preview.tagLabel === 'string' ? preview.tagLabel.trim() : '';
+              const { safeTag, safeTagLabel: cleanTagLabel, teaserText } = teaserMetas[j]!;
               const needsTagPrefix =
                 cleanTagLabel.length > 0 &&
                 !teaserText.startsWith(`${cleanTagLabel} `) &&
@@ -1643,7 +1695,7 @@ export function mountShrineOfferModal(
                 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
                 `2件：${teaserText}`,
               );
-              setDatasetValue(teaserEl, 'synergyTag', typeof preview.tag === 'string' ? preview.tag : '');
+              setDatasetValue(teaserEl, 'synergyTag', safeTag);
               setDatasetValue(teaserEl, 'teaserTier', '1');
               const fullTeaserTitle = needsTagPrefix
                 ? `${cleanTagLabel} 2件：${teaserText}`
@@ -1658,7 +1710,7 @@ export function mountShrineOfferModal(
               }
               if (needsTagPrefix) {
                 const teaserItem = createEl('span', 'nc-shrine-synergy-teaser-item');
-                setDatasetValue(teaserItem, 'synergyTag', typeof preview.tag === 'string' ? preview.tag : '');
+                setDatasetValue(teaserItem, 'synergyTag', safeTag);
                 teaserItem.title = fullTeaserTitle;
                 const teaserItemStyle = getWritableStyle(teaserItem);
                 if (teaserItemStyle !== null) {

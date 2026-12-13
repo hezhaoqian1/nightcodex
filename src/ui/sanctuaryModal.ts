@@ -249,6 +249,9 @@ let nextSanctuaryModalTitleId = 1;
 
 const SIG_FIELD = '\u001f';
 
+const SANCTUARY_TOKEN_RE =
+  /(?:（\d+\s*→\s*\d+）|\+\d+\s*气血|充能\s*\+\d+|敌意\s*[+-]\d+|(?<!\d)\d+(?:%\s*(?:最大)?气血|\s*→\s*\d+))/g;
+
 export function mountSanctuaryModal(
   container: HTMLElement,
   callbacks: SanctuaryModalCallbacks,
@@ -1201,12 +1204,11 @@ export function mountSanctuaryModal(
     card.appendChild(createEl('div', 'nc-sanctuary-name', config.name));
 
     const populateSanctuaryEffectText = (paragraph: HTMLParagraphElement, text: string): void => {
-      const tokenRe =
-        /(\d+%\s*最大气血|\d+%\s*气血|\+\d+\s*气血|充能\s*\+\d+|敌意\s*[+\-]\d+|（\d+\s*→\s*\d+）|\d+\s*→\s*\d+)/g;
+      SANCTUARY_TOKEN_RE.lastIndex = 0;
       let lastIdx = 0;
       let match: RegExpExecArray | null;
       let matchedAny = false;
-      while ((match = tokenRe.exec(text)) !== null) {
+      while ((match = SANCTUARY_TOKEN_RE.exec(text)) !== null) {
         matchedAny = true;
         if (match.index > lastIdx) {
           paragraph.appendChild(
