@@ -6572,6 +6572,109 @@ function sanitizeFloorHostility(value: unknown): number {
   return safeFiniteInt(typeof value === 'number' ? value : undefined, 0, MAX_SAFE_STAT);
 }
 
+function sanitizeFloorNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(1, Math.floor(value))
+    : 1;
+}
+
+function sanitizeBattleStatsObject(stats: unknown, safeFloor: number): RunStats {
+  const proto: unknown =
+    stats !== null && typeof stats === 'object' && !Array.isArray(stats)
+      ? Object.getPrototypeOf(stats)
+      : undefined;
+  if (proto !== Object.prototype && proto !== null) {
+    return {
+      stepsTaken: 0,
+      battlesWon: 0,
+      pactsAttempted: 0,
+      pactsSucceeded: 0,
+      newlyPactedSpeciesIds: [],
+      encountersAvoided: 0,
+      creaturesLost: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      maxFloorReached: safeFloor,
+      deathFloor: null,
+      deathCause: null,
+    };
+  }
+  const s = stats as RunStats;
+  const stepsTaken = Number.isFinite(s.stepsTaken) ? Math.max(0, Math.floor(s.stepsTaken)) : 0;
+  const battlesWon = Number.isFinite(s.battlesWon) ? Math.max(0, Math.floor(s.battlesWon)) : 0;
+  const pactsAttempted = Number.isFinite(s.pactsAttempted)
+    ? Math.max(0, Math.floor(s.pactsAttempted))
+    : 0;
+  const pactsSucceeded = Number.isFinite(s.pactsSucceeded)
+    ? Math.max(0, Math.floor(s.pactsSucceeded))
+    : 0;
+  let newlyPactedSpeciesIds: readonly string[] = [];
+  if (Array.isArray(s.newlyPactedSpeciesIds)) {
+    let allStrings = true;
+    for (let i = 0; i < s.newlyPactedSpeciesIds.length; i += 1) {
+      if (typeof s.newlyPactedSpeciesIds[i] !== 'string') {
+        allStrings = false;
+        break;
+      }
+    }
+    newlyPactedSpeciesIds = allStrings
+      ? s.newlyPactedSpeciesIds
+      : s.newlyPactedSpeciesIds.filter((id): id is string => typeof id === 'string');
+  }
+  const encountersAvoided = Number.isFinite(s.encountersAvoided)
+    ? Math.max(0, Math.floor(s.encountersAvoided))
+    : 0;
+  const creaturesLost = Number.isFinite(s.creaturesLost)
+    ? Math.max(0, Math.floor(s.creaturesLost))
+    : 0;
+  const damageDealt = Number.isFinite(s.damageDealt) ? Math.max(0, Math.floor(s.damageDealt)) : 0;
+  const damageTaken = Number.isFinite(s.damageTaken) ? Math.max(0, Math.floor(s.damageTaken)) : 0;
+  const maxFloorReached = Number.isFinite(s.maxFloorReached)
+    ? Math.max(1, Math.floor(s.maxFloorReached))
+    : safeFloor;
+  const deathFloor =
+    s.deathFloor === null
+      ? null
+      : Number.isFinite(s.deathFloor)
+        ? Math.max(1, Math.floor(s.deathFloor))
+        : null;
+  const deathCause =
+    s.deathCause === null || typeof s.deathCause === 'string'
+      ? s.deathCause
+      : null;
+  if (
+    Object.is(stepsTaken, s.stepsTaken) &&
+    Object.is(battlesWon, s.battlesWon) &&
+    Object.is(pactsAttempted, s.pactsAttempted) &&
+    Object.is(pactsSucceeded, s.pactsSucceeded) &&
+    newlyPactedSpeciesIds === s.newlyPactedSpeciesIds &&
+    Object.is(encountersAvoided, s.encountersAvoided) &&
+    Object.is(creaturesLost, s.creaturesLost) &&
+    Object.is(damageDealt, s.damageDealt) &&
+    Object.is(damageTaken, s.damageTaken) &&
+    Object.is(maxFloorReached, s.maxFloorReached) &&
+    Object.is(deathFloor, s.deathFloor) &&
+    Object.is(deathCause, s.deathCause)
+  ) {
+    return s;
+  }
+  return {
+    ...s,
+    stepsTaken,
+    battlesWon,
+    pactsAttempted,
+    pactsSucceeded,
+    newlyPactedSpeciesIds,
+    encountersAvoided,
+    creaturesLost,
+    damageDealt,
+    damageTaken,
+    maxFloorReached,
+    deathFloor,
+    deathCause,
+  };
+}
+
 function reconcileBattlePactFactorsForHostility(
   state: RunState,
   sanitizedHostility: number,
@@ -6716,9 +6819,14 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     }
     return sanitizeStepOutput(stepInternal(rawState, input, safeContent));
   }
+  const isBattleActionInput =
+    input.type === 'use_skill' ||
+    input.type === 'attempt_pact' ||
+    input.type === 'flee' ||
+    (input.type === 'switch_active' && rawState.phase === 'battle');
   if (
     !hasValidDungeonCore(rawState.dungeon) ||
-    !hasValidStatsCore(rawState.stats) ||
+    (!isBattleActionInput && !hasValidStatsCore(rawState.stats)) ||
     !isValidRngState(rawState.rngState) ||
     !hasValidCodexCore(rawState.codex)
   ) {
@@ -6730,9 +6838,24 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   const exploreState = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
   const sanitizedHostility = sanitizeFloorHostility(exploreState.floorHostility);
   const entryHostilitySanitized = !Object.is(exploreState.floorHostility, sanitizedHostility);
-  const state = entryHostilitySanitized
-    ? { ...exploreState, floorHostility: sanitizedHostility }
-    : exploreState;
+  const sanitizedFloor = isBattleActionInput
+    ? sanitizeFloorNumber(exploreState.floor)
+    : exploreState.floor;
+  const entryFloorSanitized =
+    isBattleActionInput && !Object.is(exploreState.floor, sanitizedFloor);
+  const sanitizedStats = isBattleActionInput
+    ? sanitizeBattleStatsObject(exploreState.stats, sanitizedFloor)
+    : exploreState.stats;
+  const entryStatsSanitized = sanitizedStats !== exploreState.stats;
+  const state =
+    entryHostilitySanitized || entryFloorSanitized || entryStatsSanitized
+      ? {
+          ...exploreState,
+          floor: sanitizedFloor,
+          floorHostility: sanitizedHostility,
+          stats: sanitizedStats,
+        }
+      : exploreState;
   return sanitizeStepOutput(stepInternal(state, input, safeContent), entryHostilitySanitized);
 }
 
@@ -7552,44 +7675,64 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
     }
 
     case 'flee': {
-      if (state.phase !== 'battle' || !isValidBattleObject(state.battle)) {
-        return withIgnored(state, nextTick, input, 'not_in_battle_phase');
+      const safeFloor = sanitizeFloorNumber(state.floor);
+      const safeHostility = sanitizeFloorHostility(state.floorHostility);
+      const safeStats = sanitizeBattleStatsObject(state.stats, safeFloor);
+      const fleeState =
+        Object.is(safeFloor, state.floor) &&
+        Object.is(safeHostility, state.floorHostility) &&
+        safeStats === state.stats
+          ? state
+          : {
+              ...state,
+              floor: safeFloor,
+              floorHostility: safeHostility,
+              stats: safeStats,
+            };
+      if (fleeState.phase !== 'battle' || !isValidBattleObject(fleeState.battle)) {
+        return withIgnored(fleeState, nextTick, input, 'not_in_battle_phase');
       }
-      if (!hasLivingPartyMember(state.party)) {
+      if (!hasLivingPartyMember(fleeState.party)) {
         return {
-          ...stripExplorePendingAndFalseFlags(state),
+          ...stripExplorePendingAndFalseFlags(fleeState),
           tick: nextTick,
           phase: 'gameover',
+          floor: safeFloor,
+          floorHostility: safeHostility,
           battle: null,
           stats: {
-            ...state.stats,
-            deathFloor: state.floor,
+            ...safeStats,
+            deathFloor: safeFloor,
             deathCause: 'party_defeated',
           },
           lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
         };
       }
-      if (state.battle.isBoss) {
+      if (fleeState.battle.isBoss) {
         return {
-          ...state,
+          ...fleeState,
           tick: nextTick,
           lastEvents: [{ type: 'fled', succeeded: false, hostilityDelta: 0 }],
         };
       }
-      if (state.battle.eliteTrialId !== undefined) {
-        return withIgnored(state, nextTick, input, 'cannot_flee_elite_trial');
+      if (fleeState.battle.eliteTrialId !== undefined) {
+        return withIgnored(fleeState, nextTick, input, 'cannot_flee_elite_trial');
       }
-      if (state.battle.allowEvade === false) {
-        return withIgnored(state, nextTick, input, 'cannot_flee_encounter');
+      if (fleeState.battle.allowEvade === false) {
+        return withIgnored(fleeState, nextTick, input, 'cannot_flee_encounter');
       }
       const fleeHostilityDelta = computeFleeHostilityDelta(
         FLEE_HOSTILITY_DELTA,
-        state.relics,
+        fleeState.relics,
         content,
       );
-      const compactedFlee = compactSparseParty(state.party.members, state.party.activeIndex);
+      const compactedFlee = compactSparseParty(
+        fleeState.party.members,
+        fleeState.party.activeIndex,
+      );
       let nextActiveIndex = compactedFlee.activeIndex;
-      let cleanedMembers: readonly CreatureInstance[] = compactedFlee.members.map(clearBattleStatuses);
+      let cleanedMembers: readonly CreatureInstance[] =
+        compactedFlee.members.map(clearBattleStatuses);
       const fleeEvents: SimEvent[] = [
         { type: 'fled', succeeded: true, hostilityDelta: fleeHostilityDelta },
       ];
@@ -7607,25 +7750,27 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             fleeEvents.push({ type: 'active_switched', fromIndex, toIndex: nextActiveIndex });
           }
         }
-      } else if (compactedFlee.members !== state.party.members) {
+      } else if (compactedFlee.members !== fleeState.party.members) {
         cleanedMembers = syncPartyRows(cleanedMembers, nextActiveIndex);
       }
       fleeEvents.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
+      const safeEncountersAvoided = safeStats.encountersAvoided;
       return {
-        ...stripExplorePendingAndFalseFlags(state),
+        ...stripExplorePendingAndFalseFlags(fleeState),
         tick: nextTick,
         phase: 'explore',
-        floorHostility: state.floorHostility + fleeHostilityDelta,
-        dungeon: calmFledEncounter(state.dungeon, state.battle.encounterId),
+        floor: safeFloor,
+        floorHostility: sanitizeFloorHostility(safeHostility + fleeHostilityDelta),
+        dungeon: calmFledEncounter(fleeState.dungeon, fleeState.battle.encounterId),
         party: {
-          ...state.party,
+          ...fleeState.party,
           activeIndex: nextActiveIndex,
           members: cleanedMembers,
         },
         battle: null,
         stats: {
-          ...state.stats,
-          encountersAvoided: state.stats.encountersAvoided + 1,
+          ...safeStats,
+          encountersAvoided: safeEncountersAvoided + 1,
         },
         lastEvents: fleeEvents,
       };

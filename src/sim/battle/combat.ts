@@ -2071,7 +2071,7 @@ function resolveSpeedOrderedBattleTurn(
         damageDealt,
         damageTaken,
         creaturesLost,
-        deathFloor: state.floor,
+        deathFloor: Number.isFinite(state.floor) ? Math.max(1, Math.floor(state.floor)) : 1,
         deathCause: resolveBossBattleDeathCause(battle.isBoss, enemies, deathCause, bossState?.bossUid),
       },
       lastEvents: events,
@@ -4150,7 +4150,7 @@ export function handleBattleSwitch(
               damageDealt,
               damageTaken,
               creaturesLost,
-              deathFloor: state.floor,
+              deathFloor: Number.isFinite(state.floor) ? Math.max(1, Math.floor(state.floor)) : 1,
               deathCause: resolveBossBattleDeathCause(state.battle.isBoss, enemies, 'passive_counter', bossState?.bossUid),
             },
             lastEvents: events,
@@ -5620,13 +5620,22 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
   if (state == null || typeof state !== 'object') {
     return state;
   }
+  const safeFloor = Number.isFinite(state.floor)
+    ? Math.max(1, Math.floor(state.floor))
+    : 1;
+  const floorChanged = !Object.is(safeFloor, state.floor);
+
   const safeHostility = Number.isFinite(state.floorHostility)
     ? Math.max(0, Math.floor(state.floorHostility))
     : 0;
   const hostilityChanged = !Object.is(safeHostility, state.floorHostility);
 
-  let nextStats = state.stats;
-  if (state.stats != null && typeof state.stats === 'object' && !Array.isArray(state.stats)) {
+  let nextStats: RunState['stats'] = state.stats;
+  const statsProto: unknown =
+    state.stats != null && typeof state.stats === 'object' && !Array.isArray(state.stats)
+      ? Object.getPrototypeOf(state.stats)
+      : undefined;
+  if (statsProto === Object.prototype || statsProto === null) {
     const s = state.stats;
     const stepsTaken = Number.isFinite(s.stepsTaken) ? Math.max(0, Math.floor(s.stepsTaken)) : 0;
     const battlesWon = Number.isFinite(s.battlesWon) ? Math.max(0, Math.floor(s.battlesWon)) : 0;
@@ -5636,9 +5645,19 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
     const pactsSucceeded = Number.isFinite(s.pactsSucceeded)
       ? Math.max(0, Math.floor(s.pactsSucceeded))
       : 0;
-    const newlyPactedSpeciesIds = Array.isArray(s.newlyPactedSpeciesIds)
-      ? s.newlyPactedSpeciesIds
-      : [];
+    let newlyPactedSpeciesIds: readonly string[] = [];
+    if (Array.isArray(s.newlyPactedSpeciesIds)) {
+      let allStrings = true;
+      for (let i = 0; i < s.newlyPactedSpeciesIds.length; i += 1) {
+        if (typeof s.newlyPactedSpeciesIds[i] !== 'string') {
+          allStrings = false;
+          break;
+        }
+      }
+      newlyPactedSpeciesIds = allStrings
+        ? s.newlyPactedSpeciesIds
+        : s.newlyPactedSpeciesIds.filter((id): id is string => typeof id === 'string');
+    }
     const encountersAvoided = Number.isFinite(s.encountersAvoided)
       ? Math.max(0, Math.floor(s.encountersAvoided))
       : 0;
@@ -5649,13 +5668,17 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
     const damageTaken = Number.isFinite(s.damageTaken) ? Math.max(0, Math.floor(s.damageTaken)) : 0;
     const maxFloorReached = Number.isFinite(s.maxFloorReached)
       ? Math.max(1, Math.floor(s.maxFloorReached))
-      : 1;
+      : safeFloor;
     const deathFloor =
       s.deathFloor === null
         ? null
         : Number.isFinite(s.deathFloor)
           ? Math.max(1, Math.floor(s.deathFloor))
           : null;
+    const deathCause =
+      s.deathCause === null || typeof s.deathCause === 'string'
+        ? s.deathCause
+        : null;
     if (
       !Object.is(stepsTaken, s.stepsTaken) ||
       !Object.is(battlesWon, s.battlesWon) ||
@@ -5667,7 +5690,8 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
       !Object.is(damageDealt, s.damageDealt) ||
       !Object.is(damageTaken, s.damageTaken) ||
       !Object.is(maxFloorReached, s.maxFloorReached) ||
-      !Object.is(deathFloor, s.deathFloor)
+      !Object.is(deathFloor, s.deathFloor) ||
+      !Object.is(deathCause, s.deathCause)
     ) {
       nextStats = {
         ...s,
@@ -5682,8 +5706,24 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
         damageTaken,
         maxFloorReached,
         deathFloor,
+        deathCause,
       };
     }
+  } else {
+    nextStats = {
+      stepsTaken: 0,
+      battlesWon: 0,
+      pactsAttempted: 0,
+      pactsSucceeded: 0,
+      newlyPactedSpeciesIds: [],
+      encountersAvoided: 0,
+      creaturesLost: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      maxFloorReached: safeFloor,
+      deathFloor: null,
+      deathCause: null,
+    };
   }
 
   let nextBattle = state.battle;
@@ -5723,11 +5763,12 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
     }
   }
 
-  if (!hostilityChanged && nextStats === state.stats && nextBattle === state.battle) {
+  if (!floorChanged && !hostilityChanged && nextStats === state.stats && nextBattle === state.battle) {
     return state;
   }
   return {
     ...state,
+    floor: safeFloor,
     floorHostility: safeHostility,
     stats: nextStats,
     battle: nextBattle,
