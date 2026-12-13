@@ -1833,13 +1833,13 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
       const row2Rects = (recClipToctou.clips[0]?.rects ?? []).filter((r) => r.y === 96);
       expect(row2Rects).toEqual([{ x: 48, y: 96, w: 144, h: 48 }]);
 
-      // (ii) Landmark cell with < 8 emitters -> read strictly once in Loop 2 (landmark), once in Loop 4 (sparse),
-      //      and once in Step 6 (clip) = 3 total reads; any extra read returns NaN and would poison sort!
+      // (ii) Landmark cell with < 8 emitters -> standalone last-wins dedup ([WORLD-AUD-34.4]) snapshots cell.x
+      //      strictly ONCE across Loop 2 (landmark), Loop 4 (sparse), and Step 6 (clip); any extra read returns NaN!
       let readsMultiPass = 0;
       const landmarkToctouCell: DungeonRenderCell = {
         get x() {
           readsMultiPass += 1;
-          return readsMultiPass <= 3 ? 2 : Number.NaN;
+          return readsMultiPass === 1 ? 2 : Number.NaN;
         },
         y: 2,
         walkable: true,
@@ -1861,7 +1861,7 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
         640,
         480,
       );
-      expect(readsMultiPass).toBe(3);
+      expect(readsMultiPass).toBe(1);
       expect(recMultiPass.getSaveDepth()).toBe(0);
       expect(recMultiPass.clips).toHaveLength(1);
       expect(recMultiPass.clips[0]?.rects ?? []).toEqual([{ x: 48, y: 96, w: 144, h: 48 }]);

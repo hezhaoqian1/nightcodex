@@ -1072,9 +1072,9 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
     //     + non-overlapping visible player at (1, 4) -> capped strictly at 6 focal emitters,
     //     non-overlapping player excluded (focal priority proven), ZERO duplicate rings.
     const tenFocalCells: DungeonRenderCell[] = [
-      // Duplicate focal cell at integer (2, 1) with fractional offset to exercise Loop 1 dedup directly
-      makeCell(2, 1, { marker: 'boss' }),
+      // Duplicate focal cell at integer (2, 1) with fractional offset (last-wins dedup selects (2, 1) cleanly)
       makeCell(2.04, 1.02, { marker: 'altar' }),
+      makeCell(2, 1, { marker: 'boss' }),
     ];
     const markers: readonly RoomMarker[] = ['boss', 'exit', 'altar'];
     for (let i = 0; i < 9; i += 1) {
