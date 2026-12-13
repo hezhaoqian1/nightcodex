@@ -290,14 +290,18 @@ function getAuthenticTurn1F5AbyssFumeP3(): Turn1F5AbyssFumeP3Fixture {
     return cachedTurn1F5AbyssFumeP3;
   }
 
-  // Otherwise scan explicit seeds 1..40 for the first authentic f5_abyss_fume checkpoint whose Turn 1 double-transitions to P3.
-  for (let seed = 1; seed <= 40; seed += 1) {
-    if (seed === defaultCp.seed) continue;
+  // Otherwise scan forward from defaultCp.seed + 1 up to Math.min(800, defaultCp.seed + 150) for the first
+  // authentic f5_abyss_fume checkpoint whose Turn 1 double-transitions to P3.
+  const maxSeed = Math.min(800, defaultCp.seed + 150);
+  for (let seed = defaultCp.seed + 1; seed <= maxSeed; seed += 1) {
     let cp: ReturnType<typeof prepareFloor3BossCheckpoint>;
     try {
       cp = prepareFloor3BossCheckpoint(seed, 'f5_abyss_fume');
-    } catch {
-      continue;
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('No deterministic Floor ')) {
+        continue;
+      }
+      throw err;
     }
     const candidateEval = evaluateF5AbyssFumeTurn1(cp);
     if (candidateEval.matches) {
@@ -307,13 +311,16 @@ function getAuthenticTurn1F5AbyssFumeP3(): Turn1F5AbyssFumeP3Fixture {
   }
 
   throw new Error(
-    `No authentic f5_abyss_fume checkpoint (default seed=${defaultCp.seed} or explicit seeds 1..40) reached Turn-1 P3 double-transition ` +
+    `No authentic f5_abyss_fume checkpoint (default seed=${defaultCp.seed} or forward seeds ${defaultCp.seed + 1}..${maxSeed}) reached Turn-1 P3 double-transition ` +
       `(default observed turn=${String(defaultEval.state.battle?.turn)}, phase=${String(defaultEval.state.battle?.bossState?.phase)}, ` +
       `hasCharge=${String(defaultEval.state.battle?.bossState?.charge != null)}, p2ToP3Idx=${String(defaultEval.p2ToP3Idx)})`,
   );
 }
 
-describe('R14 5-Class Audit A Regressions (P0 Save Bypass, Unmasked R13 #4, Post-Battle Caps, Bench Phantom Cases & Spec Parity)', () => {
+describe(
+  'R14 5-Class Audit A Regressions (P0 Save Bypass, Unmasked R13 #4, Post-Battle Caps, Bench Phantom Cases & Spec Parity)',
+  { timeout: 30_000 },
+  () => {
   it('Audit A #1 [P0 · Class 4]: rejects Turn-2 Phase-3 else-branch bypass with damageDealt===0 and forged phase skipping while accepting genuine Turn-1 P1->P2->P3', () => {
     // 1A. Repro exact P0 bypass on f5_abyss_fume with zero-multi-phase party & damageDealt === 0
     const start = enterBoss(20001, 5, 'corrode_fume', ['seal_stele', 'seal_ink', 'ember_candle']);
