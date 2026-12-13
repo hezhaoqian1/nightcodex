@@ -5019,30 +5019,23 @@ function simulateUnitSwitchIncoming(
         const hasDirectDamage =
           isPlayerTargeted && Number.isFinite(intent.estimatedDamage) && intent.estimatedDamage > 0;
         const skillDef = index.skillsById.get(intent.skillId);
+        const isActiveBossChargeActor =
+          activeBossCharge !== null && intent.actorUid === activeBossCharge.bossUid;
         const isActiveBossChargeIntent =
-          activeBossCharge !== null &&
-          intent.actorUid === activeBossCharge.bossUid &&
-          intent.skillId === activeBossCharge.charge.ultimateId;
-        const isChannelingBossUlt =
-          isActiveBossChargeIntent && activeBossCharge.charge.remainingTurns > 1;
-        if (isChannelingBossUlt) {
-          continue;
-        }
+          isActiveBossChargeActor && intent.skillId === activeBossCharge.charge.ultimateId;
         const isReleaseBossUlt =
           releaseBossCharge !== null &&
           intent.actorUid === releaseBossCharge.bossUid &&
           intent.skillId === releaseBossCharge.charge.ultimateId;
-        // Mirror combat.ts:2027,2897-2900: on a release turn (remainingTurns === 1), skip any stale
-        // non-ultimate boss intent so switchSim and applyBossUltimateForPactHint never double-count.
-        if (
-          releaseBossCharge !== null &&
-          intent.actorUid === releaseBossCharge.bossUid &&
-          !isReleaseBossUlt
-        ) {
-          continue;
-        }
         const isZeroRemBossChargeIntent =
           isActiveBossChargeIntent && activeBossCharge.charge.remainingTurns <= 0;
+        // Mirror combat.ts:2027,2897-2900: whenever bossChargingAtStart is true (activeBossCharge !== null),
+        // skip the charging boss's normal speed-slot intent across all charging turns (channeling, release,
+        // and <= 0 / malformed turns); only an ultimate intent on a release turn or a <= 0 phase-clamp turn
+        // proceeds to deferred boss-ultimate resolution.
+        if (isActiveBossChargeActor && !isReleaseBossUlt && !isZeroRemBossChargeIntent) {
+          continue;
+        }
         const hasHostileEffect = isPlayerTargeted && skillDefHasHostileCorrodeOrVuln(skillDef);
         const isLiveOwned = simEnemy?.isLiveOwnedIntent === true;
         if (
@@ -18233,15 +18226,20 @@ function applyBossUltimateForPactHint(
   hasOtherLivingAlly: boolean,
   defenseBp: number,
   applyOntoCaster: boolean,
-): { readonly caster: CreatureInstance; readonly livingEnemies: CreatureInstance[] } {
-  const nextEnemies = [...livingEnemies];
-  if (bossUid === undefined || bossUid.length === 0) {
-    return { caster, livingEnemies: nextEnemies };
+): { readonly caster: CreatureInstance; readonly livingEnemies: readonly CreatureInstance[] } {
+  if (bossUid === undefined || bossUid.length === 0 || !isRecord(charge)) {
+    return { caster, livingEnemies };
   }
-  const bossIdx = nextEnemies.findIndex((enemy) => enemy.uid === bossUid);
-  const bossNow = bossIdx >= 0 ? nextEnemies[bossIdx] : undefined;
+  let bossIdx = -1;
+  for (let i = 0; i < livingEnemies.length; i += 1) {
+    if (livingEnemies[i]!.uid === bossUid) {
+      bossIdx = i;
+      break;
+    }
+  }
+  const bossNow = bossIdx >= 0 ? livingEnemies[bossIdx] : undefined;
   if (bossNow === undefined || !Number.isFinite(bossNow.hp) || bossNow.hp <= 0) {
-    return { caster, livingEnemies: nextEnemies };
+    return { caster, livingEnemies };
   }
 
   let nextCaster = caster;
@@ -18315,6 +18313,7 @@ function applyBossUltimateForPactHint(
     }
   }
 
+  let nextEnemies: readonly CreatureInstance[] = livingEnemies;
   if (
     charge.applySelfEmber !== undefined &&
     Number.isFinite(charge.applySelfEmber) &&
@@ -18328,10 +18327,12 @@ function applyBossUltimateForPactHint(
         Math.min(MAX_CORRODE_STACKS_VIEW, (bossStatusMap.get('ember') ?? 0) + emberDelta),
       );
       const { statuses: nextBossStatuses } = materializeUnitStatusesFromMap(bossNow, bossStatusMap);
-      nextEnemies[bossIdx] = {
+      const clonedEnemies = livingEnemies.slice();
+      clonedEnemies[bossIdx] = {
         ...bossNow,
         statuses: nextBossStatuses,
       };
+      nextEnemies = clonedEnemies;
     }
   }
 
@@ -18533,6 +18534,7 @@ function computePactSetupHint(
 
   let activeBest: PactSetupCandidate | null = null;
   let benchBest: PactSetupCandidate | null = null;
+  let cachedUltDefenseBp: number | undefined;
 
   for (let memberIdx = 0; memberIdx < safePartyMembers.length; memberIdx += 1) {
     const member = safePartyMembers[memberIdx];
@@ -18695,21 +18697,31 @@ function computePactSetupHint(
         const switchSimCoveredBossUlt =
           hasSwitchSimPreTurnEnd && switchSim !== undefined && switchSim.bossUltSimulated;
         if (switchBossUnleashes && simBossCharge !== null) {
-          const hasOtherLivingAlly = safePartyMembers.some(
-            (m, idx) => idx !== memberIdx && isRecord(m) && Number.isFinite(m.hp) && m.hp > 0,
-          );
-          const ultDefenseBp = computePlayerDefenseBpView(
-            safeRelics,
-            index,
-            state.relicSynergyMode,
-          );
+          let hasOtherLivingAlly = false;
+          for (let i = 0; i < safePartyMembers.length; i += 1) {
+            if (i === memberIdx) {
+              continue;
+            }
+            const m = safePartyMembers[i];
+            if (isRecord(m) && Number.isFinite(m.hp) && m.hp > 0) {
+              hasOtherLivingAlly = true;
+              break;
+            }
+          }
+          if (cachedUltDefenseBp === undefined) {
+            cachedUltDefenseBp = computePlayerDefenseBpView(
+              safeRelics,
+              index,
+              state.relicSynergyMode,
+            );
+          }
           const ultRes = applyBossUltimateForPactHint(
             simCaster,
             simLivingEnemies,
             bossUidForHint,
             simBossCharge,
             hasOtherLivingAlly,
-            ultDefenseBp,
+            cachedUltDefenseBp,
             !switchSimCoveredBossUlt,
           );
           simCaster = ultRes.caster;
@@ -18983,7 +18995,8 @@ function computePactSetupHint(
       }
 
       // 施法回合末结算（含镇守未被打断且剩余 1 回合的绝技倾泻、回合末打断反噬与换阶转化）
-      const postCastCaster = updateSimCasterAfterSkill(simCaster, def, sim);
+      let postUltCaster = updateSimCasterAfterSkill(simCaster, def, sim);
+      let postUltEnemies = postCastEnemies;
       const totalCasterPendingEcho = Math.min(
         MAX_PENDING_ECHO_STACKS_VIEW,
         pendingEchoBeforeCast + sim.generatedPendingEcho,
@@ -18991,17 +19004,54 @@ function computePactSetupHint(
       const castBossUnleashes = postCastCharge !== null && postCastCharge.remainingTurns === 1;
       const castEotCharge: BossChargeState | null = castBossUnleashes ? null : postCastCharge;
       const castEotTurnsSinceCharge = castBossUnleashes ? 0 : postCastTurnsSinceCharge;
+      if (castBossUnleashes && postCastCharge !== null) {
+        let hasOtherLivingAlly = false;
+        for (let i = 0; i < safePartyMembers.length; i += 1) {
+          if (i === memberIdx) {
+            continue;
+          }
+          const m = safePartyMembers[i];
+          if (isRecord(m) && Number.isFinite(m.hp) && m.hp > 0) {
+            hasOtherLivingAlly = true;
+            break;
+          }
+        }
+        if (cachedUltDefenseBp === undefined) {
+          cachedUltDefenseBp = computePlayerDefenseBpView(
+            safeRelics,
+            index,
+            state.relicSynergyMode,
+          );
+        }
+        const ultRes = applyBossUltimateForPactHint(
+          postUltCaster,
+          postUltEnemies,
+          bossUidForHint,
+          postCastCharge,
+          hasOtherLivingAlly,
+          cachedUltDefenseBp,
+          true,
+        );
+        postUltCaster = ultRes.caster;
+        postUltEnemies = ultRes.livingEnemies;
+        if (!Number.isFinite(postUltCaster.hp) || postUltCaster.hp <= 0) {
+          continue;
+        }
+      }
       const castEotBossState: BossBattleState | undefined =
         postCastBossState !== undefined
-          ? {
-              ...postCastBossState,
-              charge: castEotCharge,
-              turnsSinceCharge: castEotTurnsSinceCharge,
-            }
+          ? postCastBossState.charge === castEotCharge &&
+            postCastBossState.turnsSinceCharge === castEotTurnsSinceCharge
+            ? postCastBossState
+            : {
+                ...postCastBossState,
+                charge: castEotCharge,
+                turnsSinceCharge: castEotTurnsSinceCharge,
+              }
           : undefined;
       const castEotRes = simulateEndOfTurnOnEnemies(
-        postCastCaster,
-        postCastEnemies,
+        postUltCaster,
+        postUltEnemies,
         totalCasterPendingEcho,
         safeRelics,
         sim.consumedOnceKeys,
@@ -19015,6 +19065,12 @@ function computePactSetupHint(
         initialBattleEnemyCount,
         initialBossSummonCount,
       );
+      if (
+        castBossUnleashes &&
+        (!Number.isFinite(castEotRes.caster.hp) || castEotRes.caster.hp <= 0)
+      ) {
+        continue;
+      }
       const postEotTarget = castEotRes.livingEnemies.find((e) => e.uid === rawPactTarget.uid);
       if (postEotTarget === undefined || postEotTarget.hp <= 0) {
         continue;
