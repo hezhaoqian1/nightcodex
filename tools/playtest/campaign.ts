@@ -33,10 +33,12 @@ import {
   MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   deduplicateBrowserErrors,
   installPassiveProbe,
+  isHardUiLayoutViolationKind,
   markGameplayReadyAndAnchor,
   pausePerfRecording,
   readBaseCampSnapshot,
   readDomSnapshot,
+  readUiLayoutOverflows,
   resetPerfBuffers,
   resumePerfRecording,
   type BaseCampSnapshot,
@@ -45,6 +47,7 @@ import {
 } from './probe';
 import {
   captureTaggedScreenshot,
+  collectHardUiLayoutFailures,
   configureMotionPreset,
   dispatchDirectDomClick,
   playRunOnPage,
@@ -1216,6 +1219,7 @@ export async function runBaseCampCampaign(
         `${run1.runLabel}: .nc-chasing-pill leaked during ${run1.battleChasePillLeaks} battle checkpoint(s)`,
       );
     }
+    failureReasons.push(...collectHardUiLayoutFailures(run1.runLabel, run1.uiLayoutWarnings));
     if (!run1.motionVerification.passed) {
       failureReasons.push(`${run1.runLabel}: motion verification failed`);
     }
@@ -1233,6 +1237,25 @@ export async function runBaseCampCampaign(
       return buildFinalReport();
     }
 
+    const checkInterPhaseLayout = async (checkpoint: string): Promise<void> => {
+      if (options.screenshotsDir === null) {
+        return;
+      }
+      try {
+        const samples = await readUiLayoutOverflows(page);
+        for (const s of samples) {
+          if (!isHardUiLayoutViolationKind(s.kind)) {
+            continue;
+          }
+          failureReasons.push(
+            `${label}/${checkpoint}: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
+          );
+        }
+      } catch {
+        // Ignore layout check errors on closed/navigating page
+      }
+    };
+
     // =========================================================================
     // Step 2: Run 1 Settlement & Persistent Storage Check
     // =========================================================================
@@ -1244,6 +1267,7 @@ export async function runBaseCampCampaign(
       `${label}/run1-settlement`,
     );
     await sleep(60);
+    await checkInterPhaseLayout('run1-settlement');
     await captureShot('run1-settlement');
     if (!run1Settlement.passed) {
       failureReasons.push(...run1Settlement.errors);
@@ -1314,6 +1338,7 @@ export async function runBaseCampCampaign(
     if (initialSnap.hasEmojiLock) {
       bcErrors.push(`[${label}/basecamp] Found forbidden lock emoji in Base Camp DOM before F5`);
     }
+    await checkInterPhaseLayout('basecamp-initial');
     await captureShot('basecamp-initial');
 
     // Locked loadout chip click verification (find by .locked alone so removing aria-disabled fails loudly)
@@ -1495,6 +1520,7 @@ export async function runBaseCampCampaign(
     }
 
     await sleep(100);
+    await checkInterPhaseLayout('basecamp-configured');
     await captureShot('basecamp-configured');
 
     // Verify customized meta persisted cleanly before F5
@@ -1550,6 +1576,7 @@ export async function runBaseCampCampaign(
       bcErrors.push(`[${label}/basecamp-f5] Base Camp failed to reopen after F5 reload: ${msg}`);
     }
 
+    await checkInterPhaseLayout('basecamp-after-f5');
     await captureShot('basecamp-after-f5');
 
     const postF5Slots = await readBrowserStorageSlots(page);
@@ -2020,6 +2047,7 @@ export async function runBaseCampCampaign(
         `${run2.runLabel}: .nc-chasing-pill leaked during ${run2.battleChasePillLeaks} battle checkpoint(s)`,
       );
     }
+    failureReasons.push(...collectHardUiLayoutFailures(run2.runLabel, run2.uiLayoutWarnings));
     if (!run2.motionVerification.passed) {
       failureReasons.push(`${run2.runLabel}: motion verification failed after Base Camp F5`);
     }
@@ -2104,6 +2132,7 @@ export async function runBaseCampCampaign(
       `${label}/run2-settlement`,
     );
     await sleep(60);
+    await checkInterPhaseLayout('run2-settlement');
     await captureShot('run2-settlement');
     if (!run2Settlement.passed) {
       failureReasons.push(...run2Settlement.errors);

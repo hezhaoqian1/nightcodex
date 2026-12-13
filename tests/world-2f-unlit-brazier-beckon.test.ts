@@ -928,4 +928,55 @@ describe('Commit 164 [WORLD-VIS-2F-BRAZIER-IDLE] — 2F unlit stele brazier cool
       }
     }
   });
+
+  it('6. [WORLD-VIS-2F-MIST-POP] upgrades visible unlit beckon crispness (outer arcs, shoulder ticks, inner rim, hearth glow, pilot spark) while tightening outer halo to <= 0.026 for 2F mist Protanopia budget and keeping explored 100% static', () => {
+    const theme2 = FLOOR_THEMES[2];
+    const p2 = theme2.palette;
+    const tileSize = 48;
+    const r = tileSize * 0.25;
+
+    const trough = createRecordingCtx();
+    drawSteleBrazierBeacon(trough.ctx, 120, 120, tileSize, theme2, 'unlit', 2.14, 0, 'visible');
+    const peak = createRecordingCtx();
+    drawSteleBrazierBeacon(peak.ctx, 120, 120, tileSize, theme2, 'unlit', 0.72, 0, 'visible');
+
+    const outerHaloPeak = peak.ops.find(
+      (o) => o.op === 'fill' && o.style === p2.accentMid && (o.radius ?? 0) > r * 1.05,
+    );
+    expect(outerHaloPeak?.alpha ?? 0).toBeGreaterThan(0.02);
+    expect(outerHaloPeak?.alpha ?? 1).toBeLessThanOrEqual(0.026);
+
+    const outerArcsTrough = trough.ops.filter(
+      (o) => o.op === 'stroke' && o.style === p2.accentBright && (o.radius ?? 0) > r * 1.05,
+    );
+    const outerArcsPeak = peak.ops.filter(
+      (o) => o.op === 'stroke' && o.style === p2.accentBright && (o.radius ?? 0) > r * 1.05,
+    );
+    expect(outerArcsTrough).toHaveLength(2);
+    expect(outerArcsPeak).toHaveLength(2);
+    expect(outerArcsPeak[0]?.alpha ?? 0, 'crisp 1x beckon contour arcs peak >= 0.65').toBeGreaterThanOrEqual(0.65);
+    expect((outerArcsPeak[0]?.alpha ?? 0) - (outerArcsTrough[0]?.alpha ?? 0), 'strong beckon pulse delta >= 0.30').toBeGreaterThanOrEqual(0.3);
+    expect(outerArcsPeak[0]?.lineWidth ?? 0, 'crisp outer beckon arc stroke >= 1.35px at ts=48').toBeGreaterThanOrEqual(1.35);
+
+    // Inner fire-bowl frost-jade rim arcs (radius ~ 0.54*r) breathe visibly between trough and peak
+    const innerArcsTrough = trough.ops.filter(
+      (o) => o.op === 'stroke' && o.style === p2.accentBright && (o.radius ?? 0) > 0 && (o.radius ?? 0) < r * 0.8,
+    );
+    const innerArcsPeak = peak.ops.filter(
+      (o) => o.op === 'stroke' && o.style === p2.accentBright && (o.radius ?? 0) > 0 && (o.radius ?? 0) < r * 0.8,
+    );
+    expect(innerArcsTrough).toHaveLength(2);
+    expect(innerArcsPeak).toHaveLength(2);
+    expect(innerArcsPeak[0]?.alpha ?? 0).toBeGreaterThan((innerArcsTrough[0]?.alpha ?? 0) + 0.18);
+
+    // Hearth glow & pilot spark breathe noticeably stronger at 1x
+    const hearthPeak = peak.ops.find(
+      (o) => o.op === 'fill' && o.style === p2.accentMid && (o.radius ?? 999) < r * 0.6,
+    );
+    expect(hearthPeak?.alpha ?? 0).toBeGreaterThanOrEqual(0.6);
+
+    const sparkTrough = trough.ops.find((o) => o.op === 'fill' && o.style === PALETTE.textPrimary);
+    const sparkPeak = peak.ops.find((o) => o.op === 'fill' && o.style === PALETTE.textPrimary);
+    expect((sparkPeak?.radius ?? 0) - (sparkTrough?.radius ?? 0)).toBeGreaterThanOrEqual(r * 0.05);
+  });
 });

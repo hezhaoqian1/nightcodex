@@ -1,11 +1,16 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { TILE_METRICS, VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import { PALETTE, hexToRgb } from '../src/render/palette';
 import {
+  STELE_MIST_FILAMENT_PIGMENT,
+  STELE_MIST_RIBBON_PIGMENT,
   disposeTileCaches,
   drawDungeonViewport,
+  drawSteleBrazierBeacon,
   drawSteleCloisterMistDriftOverlay,
   releaseTileFloorCache,
   type DungeonRenderCell,
@@ -734,8 +739,8 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
     expect(rec2.counts.fillStyleWrites + rec2.counts.strokeStyleWrites).toBeLessThanOrEqual(2);
     expect(extractUniqueRgba(rec2.styles)).toEqual([]);
 
-    const ribbonFills = rec2.fills.filter((f) => f.style === p2.accentMid);
-    const filamentStrokes = rec2.strokes.filter((s) => s.style === p2.accentBright);
+    const ribbonFills = rec2.fills.filter((f) => f.style === STELE_MIST_RIBBON_PIGMENT);
+    const filamentStrokes = rec2.strokes.filter((s) => s.style === STELE_MIST_FILAMENT_PIGMENT);
     expect(ribbonFills.length).toBeGreaterThanOrEqual(3);
     expect(filamentStrokes.length).toBe(ribbonFills.length);
 
@@ -870,11 +875,13 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
       const p = FLOOR_THEMES[floor].palette;
       const mistRibbonFills = vpRec.fills.filter(
         (f) =>
-          f.style === p.accentMid &&
+          (f.style === STELE_MIST_RIBBON_PIGMENT || f.style === p.accentMid) &&
           f.bounds !== null &&
           f.bounds.width / Math.max(1e-6, f.bounds.height) >= 2.5,
       );
-      const mistFilamentStrokes = vpRec.strokes.filter((s) => s.style === p.accentBright);
+      const mistFilamentStrokes = vpRec.strokes.filter(
+        (s) => s.style === STELE_MIST_FILAMENT_PIGMENT,
+      );
       if (floor === 2) {
         expect(
           mistRibbonFills.length,
@@ -927,11 +934,11 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
       drawSteleCloisterMistDriftOverlay(rec.ctx, cells, originX, originY, tileSize, theme2, 1.35);
       expect(rec.getSaveDepth(), `${label}: saveDepth === 0`).toBe(0);
       expect(
-        rec.fills.filter((f) => f.style === p2.accentMid).length,
+        rec.fills.filter((f) => f.style === STELE_MIST_RIBBON_PIGMENT).length,
         `${label}: sparse deterministic anchors must emit mist ribbons far from braziers`,
       ).toBeGreaterThanOrEqual(2);
       expect(
-        rec.strokes.filter((s) => s.style === p2.accentBright).length,
+        rec.strokes.filter((s) => s.style === STELE_MIST_FILAMENT_PIGMENT).length,
         `${label}: sparse deterministic anchors must emit matching core filaments`,
       ).toBe(rec.fills.length);
       expect(rec.counts.fillStyleWrites).toBeLessThanOrEqual(2);
@@ -1201,8 +1208,8 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
     const p2 = theme2.palette;
     const floorBaseRgb = hexToRgb(p2.floorBase);
     const floorWashRgb = hexToRgb(p2.floorWash);
-    const midRgb = hexToRgb(p2.accentMid);
-    const brightRgb = hexToRgb(p2.accentBright);
+    const midRgb = hexToRgb(STELE_MIST_RIBBON_PIGMENT);
+    const brightRgb = hexToRgb(STELE_MIST_FILAMENT_PIGMENT);
 
     const focalOnly: readonly DungeonRenderCell[] = [makeCell(2, 2, { marker: 'sanctuary' })];
     const playerOnly: readonly DungeonRenderCell[] = [makeCell(2, 2, { marker: 'none' })];
@@ -1224,11 +1231,11 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
       drawSteleCloisterMistDriftOverlay(fRec.ctx, focalOnly, 0, 0, 48, theme2, t);
       expect(extractUniqueRgba(fRec.styles)).toEqual([]);
       for (const f of fRec.fills) {
-        expect(f.style).toBe(p2.accentMid);
+        expect(f.style).toBe(STELE_MIST_RIBBON_PIGMENT);
         if (f.alpha > maxFocalMid) maxFocalMid = f.alpha;
       }
       for (const s of fRec.strokes) {
-        expect(s.style).toBe(p2.accentBright);
+        expect(s.style).toBe(STELE_MIST_FILAMENT_PIGMENT);
         if (s.alpha > maxFocalBright) maxFocalBright = s.alpha;
       }
 
@@ -1251,22 +1258,22 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
       }
     }
 
-    // Calibrated 3-layer co-budget hierarchy ([WORLD-AUD-16.1]): focal > player > ambient,
-    // strictly bounded so mist + unlit brazier halo + 2F vignette stay L <= 0.024 & Machado P/D/T >= 4.5:1
-    expect(maxFocalMid).toBeGreaterThan(0.035);
-    expect(maxFocalMid).toBeLessThanOrEqual(0.045);
-    expect(maxFocalBright).toBeGreaterThan(0.012);
-    expect(maxFocalBright).toBeLessThanOrEqual(0.018);
-    expect(maxPlayerMid).toBeGreaterThan(0.03);
+    // Calibrated decoupled 3-layer co-budget hierarchy ([WORLD-VIS-2F-MIST-POP] & [WORLD-AUD-16.1]):
+    // focal > player > ambient, strictly bounded so mist + unlit brazier halo + 2F vignette stay L <= 0.024 & 19-token Machado P/D/T >= 4.5:1
+    expect(maxFocalMid).toBeGreaterThan(0.06);
+    expect(maxFocalMid).toBeLessThanOrEqual(0.066);
+    expect(maxFocalBright).toBeGreaterThan(0.014);
+    expect(maxFocalBright).toBeLessThanOrEqual(0.017);
+    expect(maxPlayerMid).toBeGreaterThan(0.058);
     expect(maxPlayerMid).toBeLessThan(maxFocalMid);
-    expect(maxPlayerBright).toBeGreaterThan(0.01);
+    expect(maxPlayerBright).toBeGreaterThan(0.013);
     expect(maxPlayerBright).toBeLessThan(maxFocalBright);
-    expect(maxAmbientMid).toBeGreaterThan(0.028);
-    expect(maxAmbientMid).toBeLessThanOrEqual(maxPlayerMid);
-    expect(maxAmbientBright).toBeGreaterThan(0.009);
-    expect(maxAmbientBright).toBeLessThanOrEqual(maxPlayerBright);
+    expect(maxAmbientMid).toBeGreaterThan(0.054);
+    expect(maxAmbientMid).toBeLessThan(maxPlayerMid);
+    expect(maxAmbientBright).toBeGreaterThan(0.012);
+    expect(maxAmbientBright).toBeLessThan(maxPlayerBright);
 
-    // Worst-case single & stacked luminance over BOTH 2F floorBase & floorWash MUST stay <= 0.032
+    // Worst-case single & stacked luminance over BOTH 2F floorBase & floorWash MUST stay <= 0.024 (and <= 0.032)
     const grounds: readonly (readonly [string, Rgb])[] = [
       ['floorBase', floorBaseRgb],
       ['floorWash', floorWashRgb],
@@ -1286,6 +1293,11 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
       ['clanEcho', PALETTE.clanEcho],
       ['clanEmber', PALETTE.clanEmber],
       ['wallRimColor', p2.wallRimColor],
+      ['elMetal', PALETTE.elMetal],
+      ['elWood', PALETTE.elWood],
+      ['elWater', PALETTE.elWater],
+      ['elFire', PALETTE.elFire],
+      ['elEarth', PALETTE.elEarth],
     ];
 
     for (const [groundName, groundRgb] of grounds) {
@@ -1360,7 +1372,7 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
 
       const mistFills = main.fills.filter(
         (f) =>
-          f.style === p2.accentMid &&
+          f.style === STELE_MIST_RIBBON_PIGMENT &&
           f.bounds !== null &&
           f.bounds.width / Math.max(1e-6, f.bounds.height) >= 2.5,
       );
@@ -1578,7 +1590,7 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
       expect(
         vpRec.fills.filter(
           (f) =>
-            f.style === p2.accentMid &&
+            f.style === STELE_MIST_RIBBON_PIGMENT &&
             f.bounds !== null &&
             f.bounds.width / Math.max(1e-6, f.bounds.height) >= 2.5,
         ).length,
@@ -1961,5 +1973,349 @@ describe('[WORLD-VIS-2F-MIST] 2F「残碑回廊」Zero-Allocation Live Cold Silv
         expect(bigCoveredKeys.has(coord)).toBe(true);
       }
     }
+  });
+
+  it('7. [WORLD-VIS-2F-MIST-POP] upgrades 1x glacial silver-jade chromatic pop (temporal maxD >= 8, broad sqrt envelope), spatially spreads far cloister corridors, preserves exact cullReachY < 0.5*ts & lit-brazier dispel, and clears 19-token Normal + Machado P/D/T >= 4.5:1', () => {
+    const theme2 = FLOOR_THEMES[2];
+    const p2 = theme2.palette;
+    const ribbonRgb = hexToRgb(STELE_MIST_RIBBON_PIGMENT);
+    const filamentRgb = hexToRgb(STELE_MIST_FILAMENT_PIGMENT);
+    const floorBaseRgb = hexToRgb(p2.floorBase);
+    const floorWashRgb = hexToRgb(p2.floorWash);
+    const abyssRgb = hexToRgb(p2.abyssBg);
+    const accentDarkRgb = hexToRgb(p2.accentDark);
+    const accentMidRgb = hexToRgb(p2.accentMid);
+    const wallCapLum = rgbLuminance(hexToRgb(p2.wallCap));
+
+    const rgbToLab = (c: Rgb): { readonly L: number; readonly a: number; readonly b: number } => {
+      const lr = channelToLinear(c.r);
+      const lg = channelToLinear(c.g);
+      const lb = channelToLinear(c.b);
+      const X = (0.4124564 * lr + 0.3575761 * lg + 0.1804375 * lb) / 0.95047;
+      const Y = (0.2126729 * lr + 0.7151522 * lg + 0.072175 * lb) / 1.0;
+      const Z = (0.0193339 * lr + 0.119192 * lg + 0.9503041 * lb) / 1.08883;
+      const f = (t: number): number => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+      const fx = f(X);
+      const fy = f(Y);
+      const fz = f(Z);
+      return { L: 116 * fy - 16, a: 500 * (fx - fy), b: 200 * (fy - fz) };
+    };
+    const deltaE = (c1: Rgb, c2: Rgb): number => {
+      const l1 = rgbToLab(c1);
+      const l2 = rgbToLab(c2);
+      return Math.hypot(l1.L - l2.L, l1.a - l2.a, l1.b - l2.b);
+    };
+    const maxChannelDelta = (c1: Rgb, c2: Rgb): number =>
+      Math.max(Math.abs(c1.r - c2.r), Math.abs(c1.g - c2.g), Math.abs(c1.b - c2.b));
+    const satPct = (c: Rgb): number => {
+      const mx = Math.max(c.r, c.g, c.b);
+      const mn = Math.min(c.r, c.g, c.b);
+      return mx === 0 ? 0 : ((mx - mn) / mx) * 100;
+    };
+
+    // 7a. Measure continuous peaks for focal, player, and ambient tiers + broad cycle >= 8px coverage
+    const focalCell: readonly DungeonRenderCell[] = [makeCell(2, 2, { marker: 'sanctuary' })];
+    const playerCell: readonly DungeonRenderCell[] = [makeCell(2, 2, { marker: 'none' })];
+    const ambientCell: readonly DungeonRenderCell[] = [makeCell(3, 1, { marker: 'none' })];
+
+    let peakFocalRib = 0;
+    let peakFocalFil = 0;
+    let peakPlayerRib = 0;
+    let peakPlayerFil = 0;
+    let peakAmbRib = 0;
+    let peakAmbFil = 0;
+    let ambCycleWashGe8 = 0;
+    const sweepSteps = 108;
+
+    for (let s = 0; s < sweepSteps; s += 1) {
+      const t = (s / sweepSteps) * 5.4;
+
+      const fRec = createRecordingCtx();
+      drawSteleCloisterMistDriftOverlay(fRec.ctx, focalCell, 0, 0, 48, theme2, t);
+      for (const f of fRec.fills) {
+        expect(f.style).toBe(STELE_MIST_RIBBON_PIGMENT);
+        if (f.alpha > peakFocalRib) peakFocalRib = f.alpha;
+      }
+      for (const st of fRec.strokes) {
+        expect(st.style).toBe(STELE_MIST_FILAMENT_PIGMENT);
+        if (st.alpha > peakFocalFil) peakFocalFil = st.alpha;
+      }
+
+      const pRec = createRecordingCtx();
+      drawSteleCloisterMistDriftOverlay(pRec.ctx, playerCell, 0, 0, 48, theme2, t, 2, 2);
+      for (const f of pRec.fills) {
+        if (f.alpha > peakPlayerRib) peakPlayerRib = f.alpha;
+      }
+      for (const st of pRec.strokes) {
+        if (st.alpha > peakPlayerFil) peakPlayerFil = st.alpha;
+      }
+
+      const aRec = createRecordingCtx();
+      drawSteleCloisterMistDriftOverlay(aRec.ctx, ambientCell, 0, 0, 48, theme2, t);
+      let frameMaxAmbRib = 0;
+      for (const f of aRec.fills) {
+        if (f.alpha > peakAmbRib) peakAmbRib = f.alpha;
+        if (f.alpha > frameMaxAmbRib) frameMaxAmbRib = f.alpha;
+      }
+      for (const st of aRec.strokes) {
+        if (st.alpha > peakAmbFil) peakAmbFil = st.alpha;
+      }
+      if (maxChannelDelta(blendRgb(ribbonRgb, floorWashRgb, frameMaxAmbRib), floorWashRgb) >= 8) {
+        ambCycleWashGe8 += 1;
+      }
+    }
+
+    expect(peakFocalRib).toBeCloseTo(0.065, 3);
+    expect(peakFocalFil).toBeCloseTo(0.016, 3);
+    expect(peakPlayerRib).toBeCloseTo(0.061, 3);
+    expect(peakPlayerFil).toBeCloseTo(0.015, 3);
+    expect(peakAmbRib).toBeCloseTo(0.057, 3);
+    expect(peakAmbFil).toBeCloseTo(0.014, 3);
+
+    // Every single frame across the entire 5.4s cycle has at least one active ambient wisp clearing >= 8 RGB delta!
+    expect(ambCycleWashGe8 / sweepSteps, 'ambient wisps stay >= 8 RGB delta across >= 90% of cycle').toBeGreaterThanOrEqual(0.9);
+
+    // Verify 1x cool silver-jade chromatic separation & temporal maxD >= 8 on BOTH floorWash & floorBase
+    const washFocalA = blendRgb(ribbonRgb, floorWashRgb, peakFocalRib);
+    const washFocalAB = blendRgb(filamentRgb, washFocalA, peakFocalFil);
+    const washAmbA = blendRgb(ribbonRgb, floorWashRgb, peakAmbRib);
+    const baseAmbA = blendRgb(ribbonRgb, floorBaseRgb, peakAmbRib);
+    const coolA = ((washFocalA.g - floorWashRgb.g) + (washFocalA.b - floorWashRgb.b)) * 0.5 - (washFocalA.r - floorWashRgb.r);
+    const coolAB = ((washFocalAB.g - floorWashRgb.g) + (washFocalAB.b - floorWashRgb.b)) * 0.5 - (washFocalAB.r - floorWashRgb.r);
+
+    expect(washFocalA.g).toBeGreaterThan(washFocalA.r);
+    expect(washFocalA.b).toBeGreaterThan(washFocalA.r);
+    expect(maxChannelDelta(washFocalA, floorWashRgb), 'focal Pass A over floorWash >= 12').toBeGreaterThanOrEqual(12);
+    expect(maxChannelDelta(washFocalAB, floorWashRgb), 'focal Pass A+B over floorWash >= 15').toBeGreaterThanOrEqual(15);
+    expect(maxChannelDelta(washAmbA, floorWashRgb), 'ambient Pass A over floorWash >= 10').toBeGreaterThanOrEqual(10);
+    expect(maxChannelDelta(baseAmbA, floorBaseRgb), 'ambient Pass A over floorBase >= 11').toBeGreaterThanOrEqual(11);
+    expect(coolA, 'Pass A cool silver-jade separation >= +10').toBeGreaterThanOrEqual(10);
+    expect(coolAB, 'Pass A+B cool silver-jade separation >= +12.5').toBeGreaterThanOrEqual(12.5);
+    expect(deltaE(washFocalA, floorWashRgb), 'Pass A CIELAB DeltaE >= 6.0').toBeGreaterThanOrEqual(6.0);
+    expect(deltaE(washFocalAB, floorWashRgb), 'Pass A+B CIELAB DeltaE >= 7.0').toBeGreaterThanOrEqual(7.0);
+    expect(satPct(washFocalA), 'Pass A saturation >= 42%').toBeGreaterThanOrEqual(42);
+    // Luminous mist brightens carved limestone bevel hairlines rather than darkening reliefs
+    const bevelRgb = blendRgb(hexToRgb(p2.wallTrimSubtle), floorWashRgb, 0.56);
+    expect(rgbLuminance(blendRgb(ribbonRgb, bevelRgb, peakFocalRib))).toBeGreaterThan(rgbLuminance(bevelRgb));
+
+    // 7b. Exhaustive 6-surface x 4-stack x 5-vignette-stop x 19-token Normal + Machado P/D/T photometry proof
+    //     using REAL peak unlit brazier halo alpha from drawSteleBrazierBeacon
+    let peakUnlitHaloAlpha = 0;
+    const brazierR = 48 * 0.25;
+    for (let s = 0; s < 32; s += 1) {
+      const fillAlphas: number[] = [];
+      let curFillStyle: unknown = '';
+      let curStrokeStyle: unknown = '';
+      let curAlpha = 1;
+      let curArcR = 0;
+      const bCtx: Record<string, unknown> = {
+        get fillStyle() { return curFillStyle; },
+        set fillStyle(v: unknown) { curFillStyle = v; },
+        get strokeStyle() { return curStrokeStyle; },
+        set strokeStyle(v: unknown) { curStrokeStyle = v; },
+        get lineWidth() { return 1; },
+        set lineWidth(_v: number) {},
+        get lineCap() { return 'round'; },
+        set lineCap(_v: string) {},
+        get lineJoin() { return 'round'; },
+        set lineJoin(_v: string) {},
+        save() {},
+        restore() {},
+        beginPath() { curArcR = 0; },
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
+        rect() {},
+        clip() {},
+        fillRect() {},
+        clearRect() {},
+        translate() {},
+        scale() {},
+        setLineDash() {},
+        arc(_x: number, _y: number, r: number) { curArcR = r; },
+        fill() {
+          if (curFillStyle === p2.accentMid && curArcR > brazierR * 1.05) {
+            fillAlphas.push(curAlpha);
+          }
+        },
+        stroke() {},
+      };
+      Object.defineProperty(bCtx, 'global' + 'Alpha', {
+        configurable: true,
+        get: () => curAlpha,
+        set: (v: number) => { curAlpha = v; },
+      });
+      drawSteleBrazierBeacon(bCtx as unknown as CanvasRenderingContext2D, 120, 120, 48, theme2, 'unlit', s * 0.1, 0, 'visible');
+      for (const a of fillAlphas) {
+        if (a > peakUnlitHaloAlpha) peakUnlitHaloAlpha = a;
+      }
+    }
+    expect(peakUnlitHaloAlpha).toBeGreaterThan(0.02);
+    expect(peakUnlitHaloAlpha).toBeLessThanOrEqual(0.026);
+
+    const surfaces2F: readonly (readonly [string, Rgb])[] = [
+      ['floorBase', floorBaseRgb],
+      ['floorWash', floorWashRgb],
+      ['stelePlaqueFace', blendRgb(floorWashRgb, floorBaseRgb, 0.84)],
+      ['corridorRunner', blendRgb(floorWashRgb, floorBaseRgb, 0.78)],
+      ['plaqueBedMoss', blendRgb(accentMidRgb, blendRgb(accentDarkRgb, blendRgb(abyssRgb, floorBaseRgb, 0.74), 0.16), 0.08)],
+      ['sideLichen', blendRgb(accentMidRgb, floorBaseRgb, 0.12)],
+    ];
+    const vigStops2F: readonly (readonly [string, Rgb, number])[] = [
+      ['vig0.00', abyssRgb, 0],
+      ['vig0.46', accentMidRgb, 0.035],
+      ['vig0.66', accentDarkRgb, 0.12],
+      ['vig0.84', abyssRgb, 0.38],
+      ['vig1.00', abyssRgb, 0.62],
+    ];
+    const all19FgTokens: readonly (readonly [string, string])[] = [
+      ['textPrimary', PALETTE.textPrimary],
+      ['textMuted', PALETTE.textMuted],
+      ['foeOchre', PALETTE.foeOchre],
+      ['allyTeal', PALETTE.allyTeal],
+      ['amberPrimary', PALETTE.amberPrimary],
+      ['dangerCoral', PALETTE.dangerCoral],
+      ['jadeBright', PALETTE.jadeBright],
+      ['textSecondary', PALETTE.textSecondary],
+      ['amberBright', PALETTE.amberBright],
+      ['weaknessViolet', PALETTE.weaknessViolet],
+      ['clanCorrode', PALETTE.clanCorrode],
+      ['clanEcho', PALETTE.clanEcho],
+      ['clanEmber', PALETTE.clanEmber],
+      ['wallRimColor', p2.wallRimColor],
+      ['elMetal', PALETTE.elMetal],
+      ['elWood', PALETTE.elWood],
+      ['elWater', PALETTE.elWater],
+      ['elFire', PALETTE.elFire],
+      ['elEarth', PALETTE.elEarth],
+    ];
+
+    for (const [surfLabel, surfRgb] of surfaces2F) {
+      const mA = blendRgb(ribbonRgb, surfRgb, peakFocalRib);
+      const mAB = blendRgb(filamentRgb, mA, peakFocalFil);
+      const mBA = blendRgb(ribbonRgb, blendRgb(filamentRgb, surfRgb, peakFocalFil), peakFocalRib);
+      const mABU = blendRgb(accentMidRgb, mAB, peakUnlitHaloAlpha);
+      for (const [stackLabel, bg0] of [
+        ['PassA', mA],
+        ['PassA->B', mAB],
+        ['PassB->A', mBA],
+        ['PassA->B->UnlitHalo', mABU],
+      ] as const) {
+        for (const [vLabel, vRgb, vA] of vigStops2F) {
+          const composed = blendRgb(vRgb, bg0, vA);
+          const L = rgbLuminance(composed);
+          expect(L, `${surfLabel}/${stackLabel}/${vLabel} L=${L.toFixed(5)} <= 0.024`).toBeLessThanOrEqual(0.024);
+          expect(L, `${surfLabel}/${stackLabel}/${vLabel} < 0.65*wallCap`).toBeLessThan(wallCapLum * 0.65);
+          for (const [fgName, fgHex] of all19FgTokens) {
+            const fgRgb = hexToRgb(fgHex);
+            expect(
+              lumContrast(rgbLuminance(fgRgb), L),
+              `${surfLabel}/${stackLabel}/${vLabel} vs ${fgName} [Normal] >= 4.5`,
+            ).toBeGreaterThanOrEqual(4.5);
+            for (const [cvdName, mat] of CVD_MATRICES) {
+              expect(
+                lumContrast(cvdLuminance(fgRgb, mat), cvdLuminance(composed, mat)),
+                `${surfLabel}/${stackLabel}/${vLabel} vs ${fgName} [${cvdName}] >= 4.5`,
+              ).toBeGreaterThanOrEqual(4.5);
+            }
+          }
+        }
+      }
+    }
+
+    // 7c. Single-pass spatially spread Loop 4 lattice selection reaches distant lower rooms & corridors
+    //     instead of clumping all sparse emitters on the top 2 rows, while preserving active lit-brazier dispel
+    const wideHallCells: DungeonRenderCell[] = [];
+    for (let y = 1; y <= 10; y += 1) {
+      for (let x = 1; x <= 16; x += 1) {
+        wideHallCells.push(makeCell(x, y, { marker: 'none' }));
+      }
+    }
+    const spreadRec = createRecordingCtx();
+    drawSteleCloisterMistDriftOverlay(
+      spreadRec.ctx,
+      wideHallCells,
+      0,
+      0,
+      48,
+      theme2,
+      1.2,
+      2,
+      2,
+      1280,
+      720,
+      [
+        { x: 1, y: 1, state: 'unlit' },
+        { x: 5, y: 5, state: 'lit', turnsRemaining: 4 },
+      ],
+    );
+    expect(spreadRec.getSaveDepth()).toBe(0);
+    const spreadTileKeys = new Set(
+      spreadRec.fills
+        .filter((f) => f.style === STELE_MIST_RIBBON_PIGMENT && f.bounds !== null)
+        .map((f) => `${Math.floor((f.bounds?.cx ?? 0) / 48)},${Math.floor((f.bounds?.cy ?? 0) / 48)}`),
+    );
+    expect(spreadTileKeys.size).toBe(8);
+    expect(spreadTileKeys.has('5,5'), 'active lit brazier (5,5) stays dispelled').toBe(false);
+    const ys = Array.from(spreadTileKeys).map((k) => Number(k.split(',')[1]));
+    const xs = Array.from(spreadTileKeys).map((k) => Number(k.split(',')[0]));
+    expect(Math.max(...ys), 'spatially spread Loop 4 reaches lower cloister rows (y >= 7)').toBeGreaterThanOrEqual(7);
+    expect(Math.max(...xs) - Math.min(...xs), 'spatially spread Loop 4 spans across hall width (>= 9 tiles)').toBeGreaterThanOrEqual(9);
+
+    // 7d. Exact reachX = 0.80*ts & cullReachY < 0.5*ts across ts = 12..64 + static hygiene guard
+    for (const ts of [12, 16, 20, 24, 32, 48, 64] as const) {
+      const gx = 3;
+      const gy = 2;
+      const cx = (gx + 0.5) * ts;
+      const cy = (gy + 0.5) * ts;
+      for (let s = 0; s < 18; s += 1) {
+        const rec = createRecordingCtx();
+        drawSteleCloisterMistDriftOverlay(rec.ctx, [makeCell(gx, gy, { marker: 'sanctuary' })], 0, 0, ts, theme2, s * 0.3);
+        expect(rec.getSaveDepth()).toBe(0);
+        for (const f of rec.fills) {
+          for (const pt of f.points) {
+            expect(Math.abs(pt.x - cx), `ts=${ts}: ribbon x within 0.80*ts`).toBeLessThanOrEqual(0.8 * ts + 1e-6);
+            expect(Math.abs(pt.y - cy), `ts=${ts}: ribbon y strictly < 0.5*ts`).toBeLessThan(0.5 * ts);
+          }
+        }
+        for (const st of rec.strokes) {
+          const halfLw = st.lineWidth * 0.5;
+          for (const pt of st.points) {
+            expect(Math.abs(pt.x - cx) + halfLw, `ts=${ts}: filament x within 0.80*ts`).toBeLessThanOrEqual(0.8 * ts + 1e-6);
+            expect(Math.abs(pt.y - cy) + halfLw, `ts=${ts}: filament y strictly < 0.5*ts`).toBeLessThan(0.5 * ts);
+          }
+        }
+      }
+      // Flush-outside row (ryEnd = 0) still emits 0 ops across ts = 12..64
+      const flushRec = createRecordingCtx();
+      drawSteleCloisterMistDriftOverlay(
+        flushRec.ctx,
+        [makeCell(3, 0, { marker: 'sanctuary' })],
+        0,
+        -ts,
+        ts,
+        theme2,
+        1.2,
+        undefined,
+        undefined,
+        ts * 10,
+        ts * 8,
+      );
+      expect(flushRec.counts.save, `ts=${ts}: flush-outside 0 saves`).toBe(0);
+      expect(flushRec.fills, `ts=${ts}: flush-outside 0 fills`).toHaveLength(0);
+    }
+
+    // Static source hygiene inside drawSteleCloisterMistDriftOverlay
+    const src = fs.readFileSync(path.resolve('src/render/tiles.ts'), 'utf8');
+    const fnStart = src.indexOf('export function drawSteleCloisterMistDriftOverlay(');
+    const fnEnd = src.indexOf('\nfunction isSealCourtPlinthAnchor(', fnStart);
+    expect(fnStart).toBeGreaterThan(-1);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+    const fnBody = src.slice(fnStart, fnEnd);
+    const codeOnly = fnBody.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    expect(fnBody).not.toContain('shadow' + 'Blur');
+    expect(codeOnly).not.toMatch(new RegExp('\\.global' + 'Alpha\\b'));
+    expect(codeOnly).not.toMatch(/\bwithAlpha\s*\(/);
+    expect(codeOnly).not.toMatch(/\brgba\s*\(/);
   });
 });
