@@ -175,12 +175,14 @@ export interface RelicSynergyVoiceOptions {
   readonly reducedStimulus?: boolean;
   readonly gainScale?: number;
   readonly getStaticFilter?: StaticFilterGetter;
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
 }
 
 export interface RunRelightVoiceOptions {
   readonly reducedStimulus?: boolean;
   readonly gainScale?: number;
   readonly getStaticFilter?: StaticFilterGetter;
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
 }
 
 // =============================================================================
@@ -378,10 +380,14 @@ function readOwnOption<T>(opts: unknown, key: string): T | undefined {
   if (!isPlainOptionRecord(opts)) {
     return undefined;
   }
-  if (!Object.prototype.hasOwnProperty.call(opts, key)) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(opts, key)) {
+      return undefined;
+    }
+    return opts[key] as T;
+  } catch {
     return undefined;
   }
-  return opts[key] as T;
 }
 
 function resolveRelicSynergyTier(rawTier: unknown): RelicSynergyTierKind {
@@ -396,6 +402,13 @@ function readStaticFilterGetter(opts: unknown): StaticFilterGetter | undefined {
   return typeof candidate === 'function' ? (candidate as StaticFilterGetter) : undefined;
 }
 
+function readAcquireDynamicFilter(
+  source: unknown,
+): (() => BiquadFilterNode) | undefined {
+  const candidate = readOwnOption<unknown>(source, 'acquireDynamicFilter');
+  return typeof candidate === 'function' ? (candidate as () => BiquadFilterNode) : undefined;
+}
+
 function createStaticOutputFilter(
   ctx: AudioContext,
   dest: AudioNode,
@@ -405,13 +418,14 @@ function createStaticOutputFilter(
   frequencyHz: number,
   q: number,
   t: number,
+  acquireDynamicFilter?: () => BiquadFilterNode,
 ): BiquadFilterNode {
   const safeHz = sanitizeFrequency(frequencyHz, ctx.sampleRate);
   const safeQ = sanitizeQ(q);
   if (getStaticFilter !== undefined) {
     return getStaticFilter(type, safeHz, safeQ, t);
   }
-  const filter = createTrackedFilter(ctx, nodes, type, safeHz, safeQ, t);
+  const filter = createTrackedFilter(ctx, nodes, type, safeHz, safeQ, t, acquireDynamicFilter);
   filter.connect(dest);
   return filter;
 }
@@ -432,6 +446,7 @@ function createResourceStaticOutputFilter(
     frequencyHz,
     q,
     t,
+    readAcquireDynamicFilter(resources),
   );
 }
 
@@ -471,6 +486,7 @@ interface StandaloneNoiseLayerConfig {
   readonly sources: AudioScheduledSourceNode[];
   readonly nodes: AudioNode[];
   readonly getStaticFilter: StaticFilterGetter | undefined;
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
   readonly buffer: AudioBuffer | null;
   readonly startSec: number;
   readonly filterType: 'bandpass' | 'highpass' | 'lowpass';
@@ -491,7 +507,7 @@ function scheduleStandaloneNoiseLayer(config: StandaloneNoiseLayerConfig): numbe
   if (!hasUsableBuffer(config.buffer)) {
     return sanitizeTime(config.startSec);
   }
-  const { ctx, dest, sources, nodes, getStaticFilter } = config;
+  const { ctx, dest, sources, nodes, getStaticFilter, acquireDynamicFilter } = config;
   const tStart = sanitizeTime(config.startSec);
   const rawAtk = Math.max(0.001, Number.isFinite(config.attackSec) ? config.attackSec : 0.003);
   const rawDec = Math.max(0.006, Number.isFinite(config.decaySec) ? config.decaySec : 0.03);
@@ -512,6 +528,7 @@ function scheduleStandaloneNoiseLayer(config: StandaloneNoiseLayerConfig): numbe
     config.freqHz,
     config.q,
     tStart,
+    acquireDynamicFilter,
   );
 
   const source = ctx.createBufferSource();
@@ -643,8 +660,12 @@ function createTrackedFilter(
   frequencyHz: number,
   q: number,
   t: number,
+  acquireDynamicFilter?: () => BiquadFilterNode,
 ): BiquadFilterNode {
-  const filter = ctx.createBiquadFilter();
+  const filter =
+    typeof acquireDynamicFilter === 'function'
+      ? acquireDynamicFilter()
+      : ctx.createBiquadFilter();
   nodes.push(filter);
   filter.type = type;
   const safeHz = sanitizeFrequency(frequencyHz, ctx.sampleRate);
@@ -652,6 +673,24 @@ function createTrackedFilter(
   setParamValue(filter.frequency, safeHz, t);
   filter.Q.value = sanitizeQ(q);
   return filter;
+}
+
+function createResourceTrackedFilter(
+  resources: ProceduralVoiceResources,
+  type: BiquadFilterType,
+  frequencyHz: number,
+  q: number,
+  t: number,
+): BiquadFilterNode {
+  return createTrackedFilter(
+    resources.ctx,
+    resources.nodes,
+    type,
+    frequencyHz,
+    q,
+    t,
+    readAcquireDynamicFilter(resources),
+  );
 }
 
 function createTrackedEnvelopeGain(
@@ -774,7 +813,7 @@ function scheduleFilteredNoiseLayer(
 
   const bufDur = config.buffer.duration;
   const duration = Math.min(desiredDur, bufDur);
-  if (duration <= 0) {
+  if (duration < MIN_STANDALONE_NOISE_SEC) {
     return tStart;
   }
 
@@ -786,42 +825,16 @@ function scheduleFilteredNoiseLayer(
   sources.push(source);
   source.buffer = config.buffer;
 
-  const isStaticDirectToDest =
-    config.output === resources.dest &&
-    config.bpMidHz === undefined &&
-    config.bpEndHz === undefined;
-  const safeAtk = Math.min(rawAtk, Math.max(0.001, duration * 0.35));
-  const safeDec = Math.max(0.002, Math.min(rawDec, duration - safeAtk));
-  const envEnd = tStart + safeAtk + safeDec;
+  const safeAtk = Math.min(rawAtk, Math.max(0.0005, duration * 0.35));
+  const safeDec = Math.max(0.0005, Math.min(rawDec, duration - safeAtk));
+  const envEnd = Math.min(tStart + duration, tStart + safeAtk + safeDec);
   const safePeak = Math.max(
     MIN_EXP_GAIN * 2,
     Number.isFinite(config.peakGain) ? config.peakGain : MIN_EXP_GAIN * 2,
   );
 
-  if (isStaticDirectToDest) {
-    const staticFilter = createResourceStaticOutputFilter(
-      resources,
-      config.filterType ?? 'bandpass',
-      config.bpStartHz,
-      config.q,
-      tStart,
-    );
-    const gainNode = ctx.createGain();
-    nodes.push(gainNode);
-    gainNode.gain.value = MIN_EXP_GAIN;
-    setParamValue(gainNode.gain, MIN_EXP_GAIN, tStart);
-    linearRampParam(gainNode.gain, safePeak, tStart + safeAtk);
-    expRampParam(gainNode.gain, MIN_EXP_GAIN, envEnd);
-
-    source.connect(gainNode);
-    gainNode.connect(staticFilter);
-    source.start(tStart, offset, duration);
-    return tStart + duration;
-  }
-
-  const filter = createTrackedFilter(
-    ctx,
-    nodes,
+  const filter = createResourceTrackedFilter(
+    resources,
     config.filterType ?? 'bandpass',
     config.bpStartHz,
     config.q,
@@ -832,16 +845,24 @@ function scheduleFilteredNoiseLayer(
     config.bpMidHz !== undefined &&
     config.bpMidTimeOffsetSec !== undefined &&
     Number.isFinite(config.bpMidTimeOffsetSec) &&
-    config.bpMidTimeOffsetSec > 0.002
+    config.bpMidTimeOffsetSec > 0.002 &&
+    duration > 0.001
   ) {
-    const midTime = tStart + Math.min(config.bpMidTimeOffsetSec, Math.max(0.003, duration * 0.5));
-    expRampParam(filter.frequency, sanitizeFrequency(config.bpMidHz, ctx.sampleRate), midTime);
-    if (config.bpEndHz !== undefined && envEnd > midTime + 0.002) {
-      expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), envEnd);
+    const midTime = Math.min(
+      tStart + duration,
+      tStart + Math.min(config.bpMidTimeOffsetSec, Math.max(0.0005, duration * 0.5)),
+    );
+    if (midTime > tStart + 0.0004) {
+      expRampParam(filter.frequency, sanitizeFrequency(config.bpMidHz, ctx.sampleRate), midTime);
+      if (config.bpEndHz !== undefined && envEnd > midTime + 0.0004) {
+        expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), envEnd);
+      }
     }
   } else if (config.bpEndHz !== undefined) {
-    const sweepEnd = Math.max(tStart + 0.003, envEnd);
-    expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), sweepEnd);
+    const sweepEnd = Math.min(tStart + duration, Math.max(tStart + 0.0005, envEnd));
+    if (sweepEnd > tStart + 0.0004) {
+      expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), sweepEnd);
+    }
   }
 
   const gainNode = ctx.createGain();
@@ -910,9 +931,8 @@ export function buildVictoryFanfareVoice(
   const strikeBuf = pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer);
   const shimmerBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
 
-  const masterLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const masterLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     (isFinalBoss ? 3600 : 3300) * filterMul,
     isCalm ? 0.78 : 0.88,
@@ -1118,9 +1138,8 @@ export function buildDefeatStingerVoice(
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
-  const veilLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const veilLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     1250 * filterMul,
     isCalm ? 0.78 : 0.9,
@@ -1259,7 +1278,7 @@ export function buildShieldGainVoice(
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
   const lpStartHz = Math.min(4200, 3000 * profile.filterBias) * filterMul;
-  const wardLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.08, t);
+  const wardLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.08, t);
   expRampParam(wardLp.frequency, sanitizeFrequency(lpStartHz * 0.76, ctx.sampleRate), t + 0.26);
   wardLp.connect(dest);
 
@@ -1353,9 +1372,8 @@ export function buildBuffGainVoice(
       : profile.buffTriadHz;
 
   const baseLpHz = Math.min(3400, (isEmberBuff ? 2550 : 2350) * profile.filterBias) * filterMul;
-  const hearthLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const hearthLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     baseLpHz * 0.8,
     isCalm ? 0.8 : 0.95,
@@ -1448,7 +1466,7 @@ export function buildBossChargeVoice(
 
   const lpStartHz = 440 * profile.filterBias * filterMul;
   const lpPeakHz = Math.min(3200, 1960 * profile.filterBias) * filterMul;
-  const tensionLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.95 : 1.28, t);
+  const tensionLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.95 : 1.28, t);
   expRampParam(tensionLp.frequency, sanitizeFrequency(lpPeakHz, ctx.sampleRate), t + 0.44);
   tensionLp.connect(dest);
 
@@ -1527,7 +1545,7 @@ export function buildBossElementShiftVoice(
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
   const lpStartHz = Math.min(4400, 2900 * profile.filterBias) * filterMul;
-  const shiftLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.05, t);
+  const shiftLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.05, t);
   expRampParam(shiftLp.frequency, sanitizeFrequency(lpStartHz * 0.68, ctx.sampleRate), t + 0.39);
   shiftLp.connect(dest);
 
@@ -1603,7 +1621,7 @@ export function buildBossInterruptPayoffVoice(
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
   const lpStartHz = Math.min(4800, 3600 * profile.filterBias) * filterMul;
-  const payoffLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.8 : 0.95, t);
+  const payoffLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.8 : 0.95, t);
   expRampParam(payoffLp.frequency, sanitizeFrequency(lpStartHz * 0.62, ctx.sampleRate), t + 0.42);
   payoffLp.connect(dest);
 
@@ -1846,9 +1864,8 @@ export function buildEncounterStartVoice(
     (tier === 'boss' ? 740 : tier === 'elite' ? 920 : 1280) * filterMul;
   const lpDur = tier === 'boss' ? 0.39 : tier === 'elite' ? 0.34 : isAmbush ? 0.3 : 0.24;
 
-  const stingerLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const stingerLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     baseLpHz,
     isCalm ? 0.85 : 1.05,
@@ -2063,7 +2080,7 @@ export function buildVaultAlarmVoice(
   const clapperBuf = pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer);
   const lpStartHz = (isChase ? 3100 : 2600) * filterMul;
   const lpEndHz = (isChase ? 1550 : 1200) * filterMul;
-  const bellLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.12, t);
+  const bellLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.12, t);
   expRampParam(bellLp.frequency, sanitizeFrequency(lpEndHz, ctx.sampleRate), t + (isChase ? 0.22 : 0.4));
   bellLp.connect(dest);
 
@@ -2196,9 +2213,8 @@ export function buildCorrodeTideSurgeVoice(
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
-  const tideLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const tideLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     1380 * filterMul,
     isCalm ? 0.9 : 1.25,
@@ -2387,9 +2403,8 @@ export function buildTrapTriggerVoice(
   let maxEnd = t;
 
   if (kind === 'spike_plate') {
-    const trapLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const trapLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       4200 * filterMul,
       isCalm ? 0.85 : 1.05,
@@ -2462,9 +2477,8 @@ export function buildTrapTriggerVoice(
       }),
     );
   } else if (kind === 'ember_vent') {
-    const ventLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const ventLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2400 * filterMul,
       isCalm ? 0.85 : 1.05,
@@ -2522,9 +2536,8 @@ export function buildTrapTriggerVoice(
     );
   } else {
     // `corrode_snare`: wet corrosive snare clamp
-    const snareLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const snareLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       1950 * filterMul,
       isCalm ? 0.88 : 1.15,
@@ -2608,9 +2621,8 @@ export function buildEvadeWhooshVoice(
 
   const lpStartHz = isCalm ? Math.min(645, 570 * elementBias) : 1600 * elementBias;
   const lpEndHz = isCalm ? Math.min(360, 320 * elementBias) : 720 * elementBias;
-  const whooshLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const whooshLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     lpStartHz,
     isCalm ? 0.78 : 0.92,
@@ -2725,9 +2737,8 @@ export function buildLandmarkRitualVoice(
   let maxEnd = t;
 
   if (kind === 'sanctuary_enter') {
-    const lanternLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const lanternLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2750 * filterMul,
       isCalm ? 0.78 : 0.9,
@@ -2794,9 +2805,8 @@ export function buildLandmarkRitualVoice(
       }),
     );
   } else if (kind === 'sanctuary_kindle') {
-    const hearthLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const hearthLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2950 * filterMul,
       isCalm ? 0.8 : 0.94,
@@ -2862,9 +2872,8 @@ export function buildLandmarkRitualVoice(
       }),
     );
   } else if (kind === 'sanctuary_meditate') {
-    const bowlLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const bowlLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2100 * filterMul,
       isCalm ? 0.76 : 0.88,
@@ -2947,9 +2956,8 @@ export function buildLandmarkRitualVoice(
       }),
     );
   } else if (kind === 'vault_enter') {
-    const vaultLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const vaultLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2350 * filterMul,
       isCalm ? 0.82 : 1.04,
@@ -3032,9 +3040,8 @@ export function buildLandmarkRitualVoice(
       }),
     );
   } else if (kind === 'altar_enter') {
-    const altarLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const altarLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       1320 * filterMul,
       isCalm ? 0.82 : 1.02,
@@ -3106,9 +3113,8 @@ export function buildLandmarkRitualVoice(
     );
   } else {
     // `altar_blood_pact`: dark weighty blood-ritual pulse (distinct from bright unlock-chime)
-    const pactLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const pactLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       1620 * filterMul,
       isCalm ? 0.85 : 1.15,
@@ -3222,9 +3228,8 @@ export function buildLoreVaultChimeVoice(
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
-  const jadeLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const jadeLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     2450 * filterMul,
     isCalm ? 0.78 : 0.92,
@@ -3325,9 +3330,8 @@ export function buildBossSummonVoice(
 
   const lpStartHz = Math.min(2400, 1520 * profile.filterBias) * filterMul;
   const lpEndHz = Math.min(1000, 620 * profile.filterBias) * filterMul;
-  const summonLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const summonLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     lpStartHz,
     isCalm ? 0.84 : 1.06,
@@ -3452,9 +3456,8 @@ export function buildSteleBrazierIgniteVoice(
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
-  const brazierLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const brazierLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     (alertedEnemies ? 2920 : 2550) * filterMul,
     isCalm ? (alertedEnemies ? 0.82 : 0.78) : alertedEnemies ? 1.04 : 0.94,
@@ -3661,9 +3664,8 @@ export function buildFloorDescendVoice(
 
   const lpStartHz = (isBossFloor ? 1920 - depthStep * 110 : 2480 - depthStep * 140) * filterMul;
   const lpEndHz = (isBossFloor ? 820 - depthStep * 50 : 1160 - depthStep * 70) * filterMul;
-  const descendLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const descendLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     lpStartHz,
     isCalm ? 0.8 : isBossFloor ? 1.04 : 0.92,
@@ -3806,9 +3808,8 @@ export function buildEliteTrialVoice(
   let maxEnd = t;
 
   if (kind === 'accept') {
-    const trialLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const trialLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2850 * filterMul,
       isCalm ? 0.84 : 1.08,
@@ -3889,9 +3890,8 @@ export function buildEliteTrialVoice(
       }),
     );
   } else if (kind === 'decline') {
-    const trialLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const trialLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       1280 * filterMul,
       isCalm ? 0.74 : 0.84,
@@ -3963,9 +3963,8 @@ export function buildEliteTrialVoice(
     );
   } else {
     // `enter`: solemn bronze gauntlet bell (A3 220Hz + 2.14x inharmonic partial + warm chamber brush)
-    const trialLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const trialLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2150 * filterMul,
       isCalm ? 0.84 : 1.06,
@@ -4092,6 +4091,7 @@ export function buildRelicSynergyVoice(
   const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
   const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const getStaticFilter = readStaticFilterGetter(opts);
+  const acquireDynamicFilter = readAcquireDynamicFilter(opts);
 
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
     resolveCalmEnvelope(rawReduced, gainScale);
@@ -4122,6 +4122,7 @@ export function buildRelicSynergyVoice(
       (isPeakTier ? 4400 : 3200) * filterMul,
       isCalm ? (isPeakTier ? 0.8 : 0.78) : isPeakTier ? 0.92 : 0.85,
       t,
+      acquireDynamicFilter,
     );
 
     let maxEnd = t;
@@ -4206,6 +4207,7 @@ export function buildRelicSynergyVoice(
           sources,
           nodes,
           getStaticFilter,
+          ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
           buffer: safeNoiseBuf,
           startSec: t + 0.02,
           filterType: 'bandpass',
@@ -4268,6 +4270,7 @@ export function buildRelicSynergyVoice(
           sources,
           nodes,
           getStaticFilter,
+          ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
           buffer: safeNoiseBuf,
           startSec: t + 0.016,
           filterType: 'bandpass',
@@ -4319,6 +4322,7 @@ export function buildRunRelightVoice(
   const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
   const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const getStaticFilter = readStaticFilterGetter(opts);
+  const acquireDynamicFilter = readAcquireDynamicFilter(opts);
 
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
     resolveCalmEnvelope(rawReduced, gainScale);
@@ -4349,6 +4353,7 @@ export function buildRunRelightVoice(
       2400 * filterMul,
       isCalm ? 0.78 : 0.86,
       t,
+      acquireDynamicFilter,
     );
 
     let maxEnd = t;
@@ -4362,6 +4367,7 @@ export function buildRunRelightVoice(
         sources,
         nodes,
         getStaticFilter,
+        ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
         buffer: safeNoiseBuf,
         startSec: t,
         filterType: 'bandpass',

@@ -94,6 +94,7 @@ import {
   dispatchDirectDomClick,
   extractEnemySpeciesIds,
   playRunOnPage,
+  resolveBattleAutoScreenshotName,
   resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
   settlePreGameplayReady,
@@ -115,6 +116,7 @@ import {
   collectCampaignHzSamples,
   collectSuiteHzSamples,
   evaluatePlaythroughOutcomeFailures,
+  formatCampaignSuiteHeaderLines,
   formatFramePacingLine,
   formatPerfAttributionLines,
   formatPlaythroughIntegrityLine,
@@ -1138,6 +1140,384 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(mirrorClearWithDiv.hasManualTargetSelection).toBe(true);
       expect(replayTabsOnLiveScene(clearAddsWithDivState, 0, false, clearDivTabs)).toEqual({
         selectedTargetIndex: 0,
+        hasManualTargetSelection: true,
+      });
+
+      // Cases H–L (`@mon-core [R113-1][P1]` / `[R110-5]` `b5401963`):
+      // `hasAutoBackRowSnipeDivergence` & `computeBattleTabPresses` MUST match live `ExploreScene.ts`
+      // 3-active-slot cap (`MAX_PLAYER_ACTIVE_SKILL_SLOTS=3`) AND `isActiveBackSnipeSkillCastableNow`
+      // (cooldowns, charge, stacks, hp_pct) 1:1 on live `ExploreScene.cycleBattleTarget()`!
+      // Case H: charge-gated `uni_jade_bolt` (`cost: { type: 'charge', amount: 1 }`)
+      const makeUnitCycleState = (
+        activeUnit: CreatureInstance,
+        overrides?: {
+          readonly skillCooldowns?: Readonly<Record<string, number>>;
+          readonly frontStatuses?: ReadonlyArray<{ readonly id: 'echo' | 'corrode' | 'seal' | 'ember' | 'vulnerable'; readonly stacks: number; readonly duration: number }>;
+          readonly backStatuses?: ReadonlyArray<{ readonly id: 'echo' | 'corrode' | 'seal' | 'ember' | 'vulnerable'; readonly stacks: number; readonly duration: number }>;
+          readonly frontBoundBackUnbound?: boolean;
+        },
+      ): RunState => {
+        const base = overrides?.frontBoundBackUnbound ? frontBoundBackUnbound : cycleState;
+        const frontEnemyBase = base.battle!.enemies[0]!;
+        const backEnemyBase = base.battle!.enemies[2]!;
+        const enemies: CreatureInstance[] = [
+          {
+            ...frontEnemyBase,
+            ...(overrides?.frontStatuses !== undefined ? { statuses: [...overrides.frontStatuses] } : {}),
+          },
+          base.battle!.enemies[1]!,
+          {
+            ...backEnemyBase,
+            ...(overrides?.backStatuses !== undefined ? { statuses: [...overrides.backStatuses] } : {}),
+          },
+        ];
+        return {
+          ...base,
+          party: { ...base.party, activeIndex: 0, members: [activeUnit] },
+          battle: {
+            ...base.battle!,
+            enemies,
+            ...(overrides?.skillCooldowns !== undefined
+              ? { skillCooldowns: overrides.skillCooldowns }
+              : {}),
+          },
+        };
+      };
+
+      const chargeUnreadyState = makeUnitCycleState(
+        mkUnit('a_jade_0', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          charge: 0,
+          skillIds: ['seal_etch', 'uni_jade_bolt'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(chargeUnreadyState, chargeUnreadyState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const charge0Tabs = computeBattleTabPresses(
+        chargeUnreadyState,
+        chargeUnreadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(charge0Tabs).toBe(1);
+      expect(replayTabsOnLiveScene(chargeUnreadyState, 0, false, charge0Tabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const chargeReadyState = makeUnitCycleState(
+        mkUnit('a_jade_1', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          charge: 1,
+          skillIds: ['seal_etch', 'uni_jade_bolt'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(chargeReadyState, chargeReadyState.battle!.enemies, 0, false),
+      ).toBe(true);
+      const charge1Tabs = computeBattleTabPresses(
+        chargeReadyState,
+        chargeReadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(charge1Tabs).toBe(2);
+      expect(replayTabsOnLiveScene(chargeReadyState, 0, false, charge1Tabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case I: stacks-gated `echo_snap` (`cost: { type: 'stacks', amount: 2, statusId: 'echo', from: 'target' }`)
+      // Front enemy having `echo: 3` MUST NOT satisfy `firstLivingBackEnemy` having only `echo: 1`!
+      const stacksUnreadyState = makeUnitCycleState(
+        mkUnit('a_snap_0', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_snap'],
+        }),
+        {
+          frontStatuses: [{ id: 'echo', stacks: 3, duration: 2 }],
+          backStatuses: [{ id: 'echo', stacks: 1, duration: 2 }],
+        },
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(stacksUnreadyState, stacksUnreadyState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const snapUnreadyTabs = computeBattleTabPresses(
+        stacksUnreadyState,
+        stacksUnreadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(snapUnreadyTabs).toBe(1);
+      expect(replayTabsOnLiveScene(stacksUnreadyState, 0, false, snapUnreadyTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const stacksReadyState = makeUnitCycleState(
+        mkUnit('a_snap_2', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_snap'],
+        }),
+        { backStatuses: [{ id: 'echo', stacks: 2, duration: 2 }] },
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(stacksReadyState, stacksReadyState.battle!.enemies, 0, false),
+      ).toBe(true);
+      const snapReadyTabs = computeBattleTabPresses(
+        stacksReadyState,
+        stacksReadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(snapReadyTabs).toBe(2);
+      expect(replayTabsOnLiveScene(stacksReadyState, 0, false, snapReadyTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case J: cooldown-gated `echo_bell` via `battle.skillCooldowns`
+      const cdBlockedState = makeUnitCycleState(
+        mkUnit('a_cd_block', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: { 'a_cd_block:echo_bell': 2 } },
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(cdBlockedState, cdBlockedState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const cdBlockedTabs = computeBattleTabPresses(
+        cdBlockedState,
+        cdBlockedState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(cdBlockedTabs).toBe(1);
+      expect(replayTabsOnLiveScene(cdBlockedState, 0, false, cdBlockedTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const cdReadyState = makeUnitCycleState(
+        mkUnit('a_cd_ready', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: { 'a_cd_ready:echo_bell': 0 } },
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(cdReadyState, cdReadyState.battle!.enemies, 0, false),
+      ).toBe(true);
+      const cdReadyTabs = computeBattleTabPresses(
+        cdReadyState,
+        cdReadyState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(cdReadyTabs).toBe(2);
+      expect(replayTabsOnLiveScene(cdReadyState, 0, false, cdReadyTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case J edge guards (R31 StrictAudit #4): NaN cooldown blocks (`false`/1 Tab),
+      // fractional `0.9` floors to `0` (`true`/2 Tabs), and prototype-inherited cooldown does NOT block (`true`/2 Tabs)!
+      const cdNanState = makeUnitCycleState(
+        mkUnit('a_cd_nan', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: { 'a_cd_nan:echo_bell': Number.NaN } },
+      );
+      expect(hasAutoBackRowSnipeDivergence(cdNanState, cdNanState.battle!.enemies, 0, false)).toBe(false);
+      const cdNanTabs = computeBattleTabPresses(cdNanState, cdNanState.battle!.enemies, 0, 2, false);
+      expect(cdNanTabs).toBe(1);
+      expect(replayTabsOnLiveScene(cdNanState, 0, false, cdNanTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const cdFracState = makeUnitCycleState(
+        mkUnit('a_cd_frac', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: { 'a_cd_frac:echo_bell': 0.9 } },
+      );
+      expect(hasAutoBackRowSnipeDivergence(cdFracState, cdFracState.battle!.enemies, 0, false)).toBe(true);
+      const cdFracTabs = computeBattleTabPresses(cdFracState, cdFracState.battle!.enemies, 0, 2, false);
+      expect(cdFracTabs).toBe(2);
+      expect(replayTabsOnLiveScene(cdFracState, 0, false, cdFracTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const protoCdMap = Object.create({ 'a_cd_proto:echo_bell': 2 }) as Readonly<Record<string, number>>;
+      const cdProtoState = makeUnitCycleState(
+        mkUnit('a_cd_proto', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_etch', 'echo_bell'],
+        }),
+        { skillCooldowns: protoCdMap },
+      );
+      expect(hasAutoBackRowSnipeDivergence(cdProtoState, cdProtoState.battle!.enemies, 0, false)).toBe(true);
+      const cdProtoTabs = computeBattleTabPresses(cdProtoState, cdProtoState.battle!.enemies, 0, 2, false);
+      expect(cdProtoTabs).toBe(2);
+      expect(replayTabsOnLiveScene(cdProtoState, 0, false, cdProtoTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case K: 4th active slot overflow (`MAX_PLAYER_ACTIVE_SKILL_SLOTS = 3`) vs skipped passive (`seal_rebound`)
+      const nonSnipeActives = CONTENT_PACK.skills
+        .filter((sk) => sk.trigger === 'active' && sk.rowTarget !== 'back')
+        .slice(0, 3)
+        .map((sk) => sk.id);
+      expect(nonSnipeActives).toHaveLength(3);
+      const fourthSlotState = makeUnitCycleState(
+        mkUnit('a_slot4', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: [nonSnipeActives[0]!, nonSnipeActives[1]!, nonSnipeActives[2]!, 'echo_bell'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(fourthSlotState, fourthSlotState.battle!.enemies, 0, false),
+      ).toBe(false);
+      const slot4Tabs = computeBattleTabPresses(
+        fourthSlotState,
+        fourthSlotState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(slot4Tabs).toBe(1);
+      expect(replayTabsOnLiveScene(fourthSlotState, 0, false, slot4Tabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const passiveSkippedThirdSlotState = makeUnitCycleState(
+        mkUnit('a_slot3_passive', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['seal_rebound', nonSnipeActives[0]!, nonSnipeActives[1]!, 'echo_bell'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(
+          passiveSkippedThirdSlotState,
+          passiveSkippedThirdSlotState.battle!.enemies,
+          0,
+          false,
+        ),
+      ).toBe(true);
+      const passiveSlot3Tabs = computeBattleTabPresses(
+        passiveSkippedThirdSlotState,
+        passiveSkippedThirdSlotState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(passiveSlot3Tabs).toBe(2);
+      expect(replayTabsOnLiveScene(passiveSkippedThirdSlotState, 0, false, passiveSlot3Tabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case K edge guards (R31 StrictAudit #4): unknown `skillId` (`def === undefined`) MUST consume an
+      // active slot (`echo_bell` pushed to slot 4 -> `false`/1 Tab), while blank `'   '` is skipped (`true`/2 Tabs)!
+      const unknownSlotConsumedState = makeUnitCycleState(
+        mkUnit('a_slot_unknown', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['unknown_custom_skill', nonSnipeActives[0]!, nonSnipeActives[1]!, 'echo_bell'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(
+          unknownSlotConsumedState,
+          unknownSlotConsumedState.battle!.enemies,
+          0,
+          false,
+        ),
+      ).toBe(false);
+      const unknownSlotTabs = computeBattleTabPresses(
+        unknownSlotConsumedState,
+        unknownSlotConsumedState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(unknownSlotTabs).toBe(1);
+      expect(replayTabsOnLiveScene(unknownSlotConsumedState, 0, false, unknownSlotTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      const blankSkippedSlotState = makeUnitCycleState(
+        mkUnit('a_slot_blank', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          skillIds: ['   ', nonSnipeActives[0]!, nonSnipeActives[1]!, 'echo_bell'],
+        }),
+      );
+      expect(
+        hasAutoBackRowSnipeDivergence(
+          blankSkippedSlotState,
+          blankSkippedSlotState.battle!.enemies,
+          0,
+          false,
+        ),
+      ).toBe(true);
+      const blankSlotTabs = computeBattleTabPresses(
+        blankSkippedSlotState,
+        blankSkippedSlotState.battle!.enemies,
+        0,
+        2,
+        false,
+      );
+      expect(blankSlotTabs).toBe(2);
+      expect(replayTabsOnLiveScene(blankSkippedSlotState, 0, false, blankSlotTabs)).toEqual({
+        selectedTargetIndex: 2,
+        hasManualTargetSelection: true,
+      });
+
+      // Case L: end-to-end `decideBattleAction` with uncastable `uni_jade_bolt` (`charge: 0`) facing
+      // `[frontBound, dead, backUnbound]` MUST emit 1 `'Tab'` (NOT 2!) so live `ExploreScene` lands on 2!
+      const e2eUncastableState = makeUnitCycleState(
+        mkUnit('a_e2e_jade0', 'seal_stele', 'front', {
+          hp: 80,
+          maxHp: 80,
+          charge: 0,
+          skillIds: ['seal_etch', 'uni_jade_bolt'],
+        }),
+        { frontBoundBackUnbound: true },
+      );
+      const mirrorE2eUncast = new BattleUiMirror();
+      const planE2eUncast = decideBattleAction(e2eUncastableState, mirrorE2eUncast);
+      const e2eUncastTabs = planE2eUncast.keys.filter((k) => k === 'Tab').length;
+      expect(e2eUncastTabs).toBe(1);
+      expect(mirrorE2eUncast.selectedTargetIndex).toBe(2);
+      expect(replayTabsOnLiveScene(e2eUncastableState, 0, false, e2eUncastTabs)).toEqual({
+        selectedTargetIndex: 2,
         hasManualTargetSelection: true,
       });
 
@@ -7432,73 +7812,110 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(mixedZeroAndLowErrs.some((e) => e.includes('canonical 60Hz requirement violated') && e.includes('runB=24Hz'))).toBe(true);
     expect(mixedZeroAndLowErrs.some((e) => e.includes('24Hz..60Hz'))).toBe(true);
 
-    // (4f) @mon-core [R107-Play-1][P1] + R28 StrictAudit #4: readUiLayoutOverflows MUST catch
-    //      right-edge clipped `.nc-synergy-pill` inside `overflow-x: auto` `.nc-synergy-strip` AND
-    //      overflowing `.nc-coach-strip`!
+    // (4f) @mon-core [R107-Play-1][P1] + R28 StrictAudit #4 + R29 (`R69-B7W` 113ac1e9 cue contract):
+    //      readUiLayoutOverflows MUST catch right-edge clipped `.nc-synergy-pill` inside `overflow-x: auto`
+    //      `.nc-synergy-strip`, catch `.nc-coach-strip` overflow, AND verify `.nc-synergy-strip--overflow` +
+    //      visible unclipped `.nc-relic-header .nc-synergy-overflow-cue` (emitting `synergy_overflow_cue_missing`
+    //      whenever pills are clipped without a valid visible unclipped cue!).
     {
-      const clippedPill = {
-        hidden: false,
-        textContent: '❖ 破盾 3件 · 极鸣',
-        closest: () => null,
-        getBoundingClientRect: () => ({ left: 1166, right: 1295, width: 129, height: 22 }),
+      const runSynergyCueCase = (opts: {
+        readonly hasOverflowClass: boolean;
+        readonly staleClassName?: string;
+        readonly cueEl: Record<string, unknown> | null;
+        readonly innerWidth?: number;
+        readonly stripDims?: { readonly clientWidth: number; readonly scrollWidth: number };
+        readonly stripRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+        readonly fittedPillRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+        readonly clippedPillRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+        readonly headerRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+      }): readonly UiLayoutOverflowSample[] => {
+        const clippedPill = {
+          hidden: false,
+          textContent: '❖ 破盾 3件 · 极鸣',
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.clippedPillRect ?? { left: 1166, right: 1295, width: 129, height: 22 },
+        };
+        const fittedPill = {
+          hidden: false,
+          textContent: '❖ 灵契 5件 · 极鸣',
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.fittedPillRect ?? { left: 730, right: 860, width: 130, height: 22 },
+        };
+        const stripEl = {
+          hidden: false,
+          clientWidth: opts.stripDims?.clientWidth ?? 526,
+          scrollWidth: opts.stripDims?.scrollWidth ?? 620,
+          clientHeight: 24,
+          scrollHeight: 24,
+          className:
+            opts.staleClassName ??
+            (opts.hasOverflowClass
+              ? 'nc-synergy-strip nc-synergy-strip--overflow'
+              : 'nc-synergy-strip'),
+          classList: { contains: (cls: string) => opts.hasOverflowClass && cls === 'nc-synergy-strip--overflow' },
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.stripRect ?? { left: 728, right: 1254, width: 526, height: 24 },
+          querySelectorAll: (sel: string) => (sel === '.nc-synergy-pill' ? [fittedPill, clippedPill] : []),
+        };
+        const headerEl = {
+          hidden: false,
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.headerRect ?? { left: 728, right: 1254, width: 526, height: 20 },
+          querySelector: (sel: string) => (sel === '.nc-synergy-overflow-cue' ? opts.cueEl : null),
+        };
+        const coachEl = {
+          hidden: false,
+          clientWidth: 440,
+          scrollWidth: 492,
+          clientHeight: 60,
+          scrollHeight: 60,
+          textContent: '镇守破盾 · 请切排破盾',
+          closest: () => null,
+        };
+        const layoutWin: Record<string, unknown> = {
+          innerWidth: opts.innerWidth ?? 1280,
+          performance: { now: () => 0 },
+          requestAnimationFrame: () => 0,
+          addEventListener: () => {},
+          getComputedStyle: (el: unknown) =>
+            el === stripEl
+              ? { overflowX: 'auto', overflowY: 'hidden' }
+              : { overflowX: 'hidden', overflowY: 'hidden' },
+        };
+        const layoutDoc = {
+          querySelector: (sel: string) => {
+            if (sel === '.nc-synergy-strip') return stripEl;
+            if (sel === '.nc-relic-header') return headerEl;
+            if (sel === '.nc-relic-header .nc-synergy-overflow-cue') return opts.cueEl;
+            if (sel === '.nc-coach-strip') return coachEl;
+            return null;
+          },
+          querySelectorAll: () => [],
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+        const probeApi = layoutWin.__ncPlaytestProbe as {
+          readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+        };
+        return probeApi.readUiLayoutOverflows();
       };
-      const fittedPill = {
-        hidden: false,
-        textContent: '❖ 灵契 5件 · 极鸣',
-        closest: () => null,
-        getBoundingClientRect: () => ({ left: 730, right: 860, width: 130, height: 22 }),
-      };
-      const stripEl = {
-        hidden: false,
-        clientWidth: 526,
-        scrollWidth: 620,
-        clientHeight: 24,
-        scrollHeight: 24,
-        closest: () => null,
-        getBoundingClientRect: () => ({ left: 728, right: 1254, width: 526, height: 24 }),
-        querySelectorAll: (sel: string) => (sel === '.nc-synergy-pill' ? [fittedPill, clippedPill] : []),
-      };
-      const coachEl = {
-        hidden: false,
-        clientWidth: 440,
-        scrollWidth: 492,
-        clientHeight: 60,
-        scrollHeight: 60,
-        textContent: '镇守破盾 · 请切排破盾',
-        closest: () => null,
-      };
-      const layoutWin: Record<string, unknown> = {
-        innerWidth: 1280,
-        performance: { now: () => 0 },
-        requestAnimationFrame: () => 0,
-        addEventListener: () => {},
-        getComputedStyle: (el: unknown) =>
-          el === stripEl ? { overflowX: 'auto', overflowY: 'hidden' } : { overflowX: 'hidden', overflowY: 'hidden' },
-      };
-      const layoutDoc = {
-        querySelector: (sel: string) => {
-          if (sel === '.nc-synergy-strip') return stripEl;
-          if (sel === '.nc-coach-strip') return coachEl;
-          return null;
-        },
-        querySelectorAll: () => [],
-      };
-      new Function(
-        'window',
-        'document',
-        'performance',
-        'MutationObserver',
-        'PerformanceObserver',
-        'CanvasRenderingContext2D',
-        PASSIVE_PROBE_SCRIPT,
-      )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
-      const probeApi = layoutWin.__ncPlaytestProbe as {
-        readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
-      };
-      const layoutSamples = probeApi.readUiLayoutOverflows();
-      expect(layoutSamples.some((s) => s.kind === 'synergy_strip_overflow')).toBe(false);
+
+      // Sub-case 1: missing cue & missing --overflow class -> flags BOTH `synergy_pill_clipped` & `synergy_overflow_cue_missing`
+      const missingCueSamples = runSynergyCueCase({ hasOverflowClass: false, cueEl: null });
+      expect(missingCueSamples.some((s) => s.kind === 'synergy_strip_overflow')).toBe(false);
       expect(
-        layoutSamples.some(
+        missingCueSamples.some(
           (s) =>
             s.kind === 'synergy_pill_clipped' &&
             s.scrollPx === 1295 &&
@@ -7506,9 +7923,767 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
             s.sampleText.includes('破盾'),
         ),
       ).toBe(true);
-      expect(layoutSamples.some((s) => s.kind === 'coach_strip_overflow' && s.axis === 'x')).toBe(
+      expect(
+        missingCueSamples.some((s) => s.kind === 'synergy_overflow_cue_missing'),
+      ).toBe(true);
+      expect(missingCueSamples.some((s) => s.kind === 'coach_strip_overflow' && s.axis === 'x')).toBe(
         true,
       );
+
+      // Sub-case 2: R69-B7W healthy cue (`--overflow` class + visible unclipped `▸ +2 共鸣`) -> 0 `synergy_overflow_cue_missing`
+      const healthyCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(healthyCueSamples.some((s) => s.kind === 'synergy_pill_clipped')).toBe(true);
+      expect(healthyCueSamples.some((s) => s.kind === 'synergy_overflow_cue_missing')).toBe(false);
+
+      // Sub-case 3: cue is visible & `--overflow` set, BUT cue itself is clipped past `.nc-relic-header` right edge -> flags `synergy_overflow_cue_missing`
+      const clippedCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1210, right: 1290, width: 80, height: 17 }),
+        },
+      });
+      expect(
+        clippedCueSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.scrollPx === 1290 &&
+            s.clientPx === 1254 &&
+            s.sampleText.includes('clipped'),
+        ),
+      ).toBe(true);
+
+      // Sub-case 4: `--overflow` set, BUT cue is hidden, ancestor-hidden, blank text, or zero-width -> flags `synergy_overflow_cue_missing`
+      const hiddenCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: true,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        hiddenCueSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('hidden'),
+        ),
+      ).toBe(true);
+
+      const ancestorHiddenCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: (sel: string) => (sel === '[hidden]' ? { hidden: true } : null),
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        ancestorHiddenCueSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('hidden'),
+        ),
+      ).toBe(true);
+
+      const blankCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '   ',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        blankCueSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('blank'),
+        ),
+      ).toBe(true);
+
+      const zeroWidthCueSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1105, width: 0, height: 17 }),
+        },
+      });
+      expect(
+        zeroWidthCueSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('zero-width'),
+        ),
+      ).toBe(true);
+
+      // Sub-case 5: cue visible & unclipped, BUT strip lacks `.nc-synergy-strip--overflow` class -> flags `synergy_overflow_cue_missing`
+      const missingClassSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        missingClassSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.sampleText.includes('nc-synergy-strip--overflow'),
+        ),
+      ).toBe(true);
+
+      // Sub-case 6 (R29 StrictAudit #4 [P2]): when `classList.contains` exists and returns false,
+      // a stale `className` string MUST NOT override `classList`!
+      const staleClassNameSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        staleClassName: 'nc-synergy-strip nc-synergy-strip--overflow',
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1105, right: 1178, width: 73, height: 17 }),
+        },
+      });
+      expect(
+        staleClassNameSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.sampleText.includes('nc-synergy-strip--overflow'),
+        ),
+      ).toBe(true);
+
+      // Sub-case 7 (@mon-core [R115-6][P2]): split viewport clipping (`visibleRight`) from strip-internal
+      // overflow (`stripRect.right`, matching `src/ui/hud.ts:5491-5506` `pillRect.right - stripRect.right > 2`):
+      // (7a) Pill fits inside `stripRect.right` (1310 <= 1350, and boundary 1352 <= 1350+2) while protruding
+      //      past narrow `viewportRight` (1280) -> MUST flag `synergy_pill_clipped` (clientPx=1280) WITHOUT
+      //      false-positive `synergy_overflow_cue_missing`!
+      for (const pillRight of [1310, 1352]) {
+        const viewportOnlyClipSamples = runSynergyCueCase({
+          hasOverflowClass: false,
+          cueEl: null,
+          innerWidth: 1280,
+          stripRect: { left: 824, right: 1350, width: 526, height: 24 },
+          clippedPillRect: { left: pillRight - 130, right: pillRight, width: 130, height: 22 },
+        });
+        expect(
+          viewportOnlyClipSamples.some(
+            (s) =>
+              s.kind === 'synergy_pill_clipped' &&
+              s.scrollPx === pillRight &&
+              s.clientPx === 1280,
+          ),
+        ).toBe(true);
+        expect(
+          viewportOnlyClipSamples.some((s) => s.kind === 'synergy_overflow_cue_missing'),
+        ).toBe(false);
+      }
+
+      // (7b) Pill overflows BOTH `stripRect.right` (1350) AND `viewportRight` (1280) without `--overflow` ->
+      //      MUST flag `synergy_pill_clipped` against `visibleRight` (1280) AND `synergy_overflow_cue_missing`
+      //      against `stripRect.right` (1350)!
+      const bothClipSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        cueEl: null,
+        innerWidth: 1280,
+        stripRect: { left: 824, right: 1350, width: 526, height: 24 },
+        clippedPillRect: { left: 1240, right: 1370, width: 130, height: 22 },
+      });
+      expect(
+        bothClipSamples.some(
+          (s) =>
+            s.kind === 'synergy_pill_clipped' &&
+            s.scrollPx === 1370 &&
+            s.clientPx === 1280,
+        ),
+      ).toBe(true);
+      expect(
+        bothClipSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.scrollPx === 1370 &&
+            s.clientPx === 1350 &&
+            s.sampleText.includes('nc-synergy-strip--overflow'),
+        ),
+      ).toBe(true);
+
+      // (7c) Truly unmeasured `stripRect` (`width: 0, right: 0`, `clientWidth: 0, scrollWidth: 0`,
+      //      matching `src/ui/hud.ts:5548` `isHeadlessUnmeasured`) while pill protrudes past
+      //      `viewportRight` (1280) -> preserves `synergy_pill_clipped` (clientPx=1280) WITHOUT bogus
+      //      `synergy_overflow_cue_missing`!
+      const unmeasuredStripSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        cueEl: null,
+        innerWidth: 1280,
+        stripDims: { clientWidth: 0, scrollWidth: 0 },
+        stripRect: { left: 0, right: 0, width: 0, height: 0 },
+        clippedPillRect: { left: 1180, right: 1310, width: 130, height: 22 },
+      });
+      expect(
+        unmeasuredStripSamples.some(
+          (s) =>
+            s.kind === 'synergy_pill_clipped' &&
+            s.scrollPx === 1310 &&
+            s.clientPx === 1280,
+        ),
+      ).toBe(true);
+      expect(
+        unmeasuredStripSamples.some((s) => s.kind === 'synergy_overflow_cue_missing'),
+      ).toBe(false);
+
+      // (7d) R32 StrictAudit edge guards:
+      //  - `innerWidth: 0` with wider `.nc-relic-header` (`1254 > stripRect.right 1180`) & healthy cue
+      //    at `right: 1250` MUST NOT falsely clamp `headerVisibleRight` to `stripRect.right`!
+      const widerHeaderNoViewportSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        innerWidth: 0,
+        stripRect: { left: 654, right: 1180, width: 526, height: 24 },
+        clippedPillRect: { left: 1090, right: 1220, width: 130, height: 22 },
+        headerRect: { left: 654, right: 1254, width: 600, height: 20 },
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1175, right: 1250, width: 75, height: 17 }),
+        },
+      });
+      expect(
+        widerHeaderNoViewportSamples.some((s) => s.kind === 'synergy_overflow_cue_missing'),
+      ).toBe(false);
+
+      //  - Negative-coordinate off-screen-left strip (`stripRect.right = -74`) with overflowing pill
+      //    (`pr.right = -10`) MUST report exact `scrollPx: -10, clientPx: -74` (NOT `scrollPx: 0`)!
+      const negativeStripSamples = runSynergyCueCase({
+        hasOverflowClass: false,
+        cueEl: null,
+        innerWidth: 1280,
+        stripRect: { left: -600, right: -74, width: 526, height: 24 },
+        fittedPillRect: { left: -590, right: -460, width: 130, height: 22 },
+        clippedPillRect: { left: -120, right: -10, width: 110, height: 22 },
+      });
+      expect(
+        negativeStripSamples.some(
+          (s) =>
+            s.kind === 'synergy_overflow_cue_missing' &&
+            s.scrollPx === -10 &&
+            s.clientPx === -74,
+        ),
+      ).toBe(true);
+
+      //  - `cueEl.getBoundingClientRect()` returning `null` MUST emit `zero-width cue` cleanly without throwing!
+      const nullCueRectSamples = runSynergyCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▸ +2 共鸣',
+          closest: () => null,
+          getBoundingClientRect: () => null,
+        },
+      });
+      expect(
+        nullCueRectSamples.some(
+          (s) => s.kind === 'synergy_overflow_cue_missing' && s.sampleText.includes('zero-width'),
+        ),
+      ).toBe(true);
+    }
+
+    // (4g) Commit R32: `.nc-relic-list` vertical overflow cue contract (`relic_overflow_cue_missing`),
+    //      1:1 aligned with `src/ui/hud.ts:5721-5849` (`measureRelicListOverflow` / `commitRelicListOverflowDom`):
+    //      whenever visible `.nc-relic-list` has >=1 `.nc-relic-slot` and `scrollH - clientH - scrollT > 2`,
+    //      `.nc-relic-list--overflow` AND a visible, non-empty, non-zero-width, unclipped
+    //      `.nc-relic-header .nc-relic-overflow-cue` MUST be active!
+    {
+      const runRelicCueCase = (opts: {
+        readonly hasOverflowClass: boolean;
+        readonly omitClassList?: boolean;
+        readonly rawClassName?: string;
+        readonly cueEl: Record<string, unknown> | null;
+        readonly innerWidth?: number;
+        readonly clientHeight?: number;
+        readonly scrollHeight?: number;
+        readonly scrollTop?: number;
+        readonly slotCount?: number;
+        readonly listHidden?: boolean;
+        readonly listAncestorHidden?: boolean;
+        readonly headerRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+      }): readonly UiLayoutOverflowSample[] => {
+        const slotEls = Array.from({ length: opts.slotCount ?? 14 }, (_, idx) => ({
+          hidden: false,
+          dataset: { relicId: `relic_${idx}` },
+        }));
+        const relicListEl: Record<string, unknown> = {
+          hidden: opts.listHidden ?? false,
+          clientHeight: opts.clientHeight ?? 56,
+          scrollHeight: opts.scrollHeight ?? 120,
+          scrollTop: opts.scrollTop ?? 0,
+          className:
+            opts.rawClassName ??
+            (opts.hasOverflowClass ? 'nc-relic-list nc-relic-list--overflow' : 'nc-relic-list'),
+          closest: (sel: string) =>
+            opts.listAncestorHidden && sel === '[hidden]' ? { hidden: true } : null,
+          querySelectorAll: (sel: string) => (sel === '.nc-relic-slot' ? slotEls : []),
+        };
+        if (!opts.omitClassList) {
+          relicListEl.classList = {
+            contains: (cls: string) => opts.hasOverflowClass && cls === 'nc-relic-list--overflow',
+          };
+        }
+        const headerEl = {
+          hidden: false,
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.headerRect ?? { left: 728, right: 1254, width: 526, height: 20 },
+          querySelector: (sel: string) => (sel === '.nc-relic-overflow-cue' ? opts.cueEl : null),
+        };
+        const layoutWin: Record<string, unknown> = {
+          innerWidth: opts.innerWidth ?? 1280,
+          performance: { now: () => 0 },
+          requestAnimationFrame: () => 0,
+          addEventListener: () => {},
+          getComputedStyle: () => ({ overflowX: 'hidden', overflowY: 'auto' }),
+        };
+        const layoutDoc = {
+          querySelector: (sel: string) => {
+            if (sel === '.nc-relic-list') return relicListEl;
+            if (sel === '.nc-relic-header') return headerEl;
+            if (sel === '.nc-relic-header .nc-relic-overflow-cue') return opts.cueEl;
+            return null;
+          },
+          querySelectorAll: () => [],
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+        const probeApi = layoutWin.__ncPlaytestProbe as {
+          readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+        };
+        return probeApi.readUiLayoutOverflows();
+      };
+
+      const healthyRelicCue = {
+        hidden: false,
+        textContent: '▾ +4 可滚',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1182, right: 1248, width: 66, height: 17 }),
+      };
+
+      // (a) Missing class & cue on vertically overflowing `.nc-relic-list` -> flags `relic_overflow_cue_missing`
+      const missingRelicClass = runRelicCueCase({ hasOverflowClass: false, cueEl: null });
+      expect(
+        missingRelicClass.some(
+          (s) =>
+            s.kind === 'relic_overflow_cue_missing' &&
+            s.axis === 'y' &&
+            s.scrollPx === 120 &&
+            s.clientPx === 56 &&
+            s.sampleText.includes('nc-relic-list--overflow'),
+        ),
+      ).toBe(true);
+
+      // (b) Healthy `.nc-relic-list--overflow` + visible unclipped `▾ +4 可滚` -> 0 issues
+      expect(
+        runRelicCueCase({ hasOverflowClass: true, cueEl: healthyRelicCue }).some(
+          (s) => s.kind === 'relic_overflow_cue_missing',
+        ),
+      ).toBe(false);
+
+      // (c) Clipped cue past `.nc-relic-header` right edge (1290 > 1254+2) -> flags `axis: 'x'`
+      const clippedRelicCue = runRelicCueCase({
+        hasOverflowClass: true,
+        cueEl: {
+          hidden: false,
+          textContent: '▾ +4 可滚',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 1220, right: 1290, width: 70, height: 17 }),
+        },
+      });
+      expect(
+        clippedRelicCue.some(
+          (s) =>
+            s.kind === 'relic_overflow_cue_missing' &&
+            s.axis === 'x' &&
+            s.scrollPx === 1290 &&
+            s.clientPx === 1254 &&
+            s.sampleText.includes('clipped'),
+        ),
+      ).toBe(true);
+
+      // (d) Hidden / ancestor-hidden / blank / zero-width / null-rect cue -> all caught
+      for (const [label, cueEl] of [
+        ['hidden', { ...healthyRelicCue, hidden: true }],
+        ['hidden', { ...healthyRelicCue, closest: (sel: string) => (sel === '[hidden]' ? { hidden: true } : null) }],
+        ['blank', { ...healthyRelicCue, textContent: '   ' }],
+        ['zero-width', { ...healthyRelicCue, getBoundingClientRect: () => ({ left: 1182, right: 1182, width: 0, height: 17 }) }],
+        ['zero-width', { ...healthyRelicCue, getBoundingClientRect: () => null }],
+      ] as const) {
+        const res = runRelicCueCase({ hasOverflowClass: true, cueEl });
+        expect(
+          res.some((s) => s.kind === 'relic_overflow_cue_missing' && s.sampleText.includes(label)),
+        ).toBe(true);
+      }
+
+      // (e) `classList.contains` precedence over stale `className` + fallback exact-token boundary check
+      expect(
+        runRelicCueCase({
+          hasOverflowClass: false,
+          rawClassName: 'nc-relic-list nc-relic-list--overflow',
+          cueEl: healthyRelicCue,
+        }).some(
+          (s) =>
+            s.kind === 'relic_overflow_cue_missing' &&
+            s.sampleText.includes('nc-relic-list--overflow'),
+        ),
+      ).toBe(true);
+      expect(
+        runRelicCueCase({
+          hasOverflowClass: false,
+          omitClassList: true,
+          rawClassName: 'nc-relic-list nc-relic-list--overflow-fake',
+          cueEl: healthyRelicCue,
+        }).some((s) => s.kind === 'relic_overflow_cue_missing'),
+      ).toBe(true);
+      expect(
+        runRelicCueCase({
+          hasOverflowClass: false,
+          omitClassList: true,
+          rawClassName: 'nc-relic-list\tnc-relic-list--overflow\n',
+          cueEl: healthyRelicCue,
+        }).some((s) => s.kind === 'relic_overflow_cue_missing'),
+      ).toBe(false);
+
+      // (f) Scrolled to bottom (64) or exact 2px boundary (62), unmeasured (0/0), empty slots (0), or hidden -> 0 issues
+      for (const noOverflowOpts of [
+        { scrollTop: 64 },
+        { scrollTop: 62 },
+        { clientHeight: 0, scrollHeight: 0 },
+        { slotCount: 0 },
+        { listHidden: true },
+        { listAncestorHidden: true },
+      ]) {
+        expect(
+          runRelicCueCase({ hasOverflowClass: false, cueEl: null, ...noOverflowOpts }).some(
+            (s) => s.kind === 'relic_overflow_cue_missing',
+          ),
+        ).toBe(false);
+      }
+
+      // (g) Partial scroll still overflowing (`120 - 56 - 30 = 34 > 2`) without cue -> reports `scrollPx: 90, clientPx: 56`
+      expect(
+        runRelicCueCase({ hasOverflowClass: true, cueEl: null, scrollTop: 30 }).some(
+          (s) =>
+            s.kind === 'relic_overflow_cue_missing' &&
+            s.axis === 'y' &&
+            s.scrollPx === 90 &&
+            s.clientPx === 56 &&
+            s.sampleText.includes('missing .nc-relic-overflow-cue'),
+        ),
+      ).toBe(true);
+
+      // (h) `innerWidth: 0` with healthy cue inside `.nc-relic-header` -> 0 false-positive clipping
+      expect(
+        runRelicCueCase({ hasOverflowClass: true, innerWidth: 0, cueEl: healthyRelicCue }).some(
+          (s) => s.kind === 'relic_overflow_cue_missing',
+        ),
+      ).toBe(false);
+    }
+
+    // (4h) Commit R34: Mega-Batch 8J `dev-combat` interactive overlay probes —
+    //      `pact_replace_diff_overflow` (.nc-pact-replace-diff / .nc-pact-replace-diff-chip) &
+    //      `battle_popover_overflow` (.nc-battle-log-drawer / .nc-target-popover / .nc-pact-popover /
+    //      .nc-skill-popover / .nc-party-affix-popover) horizontal/vertical/viewport-clip parity.
+    {
+      const runCombatOverlayCase = (opts: {
+        readonly pactOpen?: boolean;
+        readonly diffRowDims?: { readonly clientWidth: number; readonly scrollWidth: number; readonly clientHeight: number; readonly scrollHeight: number };
+        readonly diffChipRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+        readonly diffChipDims?: { readonly clientWidth: number; readonly scrollWidth: number };
+        readonly popovers?: Readonly<Record<string, Record<string, unknown>>>;
+        readonly innerWidth?: number;
+        readonly innerHeight?: number;
+      }): readonly UiLayoutOverflowSample[] => {
+        const diffChipEl = {
+          hidden: false,
+          clientWidth: opts.diffChipDims?.clientWidth ?? 110,
+          scrollWidth: opts.diffChipDims?.scrollWidth ?? 110,
+          textContent: '▲ 补火行克制',
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.diffChipRect ?? { left: 420, right: 530, width: 110, height: 20 },
+        };
+        const diffRowEl = {
+          hidden: false,
+          clientWidth: opts.diffRowDims?.clientWidth ?? 240,
+          scrollWidth: opts.diffRowDims?.scrollWidth ?? 240,
+          clientHeight: opts.diffRowDims?.clientHeight ?? 28,
+          scrollHeight: opts.diffRowDims?.scrollHeight ?? 28,
+          textContent: '▲ 补火行克制',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 410, right: 650, width: 240, height: 28 }),
+          querySelectorAll: (sel: string) => (sel === '.nc-pact-replace-diff-chip' ? [diffChipEl] : []),
+        };
+        const pactBackdropEl = {
+          hidden: opts.pactOpen === false,
+          closest: () => null,
+        };
+        const popovers = opts.popovers ?? {};
+        const layoutWin: Record<string, unknown> = {
+          innerWidth: opts.innerWidth ?? 1280,
+          innerHeight: opts.innerHeight ?? 720,
+          performance: { now: () => 0 },
+          requestAnimationFrame: () => 0,
+          addEventListener: () => {},
+          getComputedStyle: (el: Record<string, unknown>) =>
+            (el && (el._computedStyle as Record<string, string>)) || {
+              overflowX: 'hidden',
+              overflowY: 'hidden',
+            },
+        };
+        const layoutDoc = {
+          querySelector: (sel: string) => {
+            if (sel === '.nc-pact-replace-backdrop') return pactBackdropEl;
+            if (sel in popovers) return popovers[sel] ?? null;
+            return null;
+          },
+          querySelectorAll: (sel: string) => {
+            if (sel === '.nc-pact-replace-backdrop .nc-pact-replace-diff') return [diffRowEl];
+            return [];
+          },
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+        const probeApi = layoutWin.__ncPlaytestProbe as {
+          readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+        };
+        return probeApi.readUiLayoutOverflows();
+      };
+
+      // (a) Healthy PactReplace diff chips & hidden popovers -> 0 overflows
+      expect(runCombatOverlayCase({ pactOpen: true })).toEqual([]);
+
+      // (b) Right-clipped `.nc-pact-replace-diff-chip` past row right edge (680 > 650+2), PLUS
+      //     container x/y overflow (`diffRowDims`) and chip internal x overflow (`diffChipDims`) -> all flagged
+      const clippedDiffChip = runCombatOverlayCase({
+        pactOpen: true,
+        diffRowDims: { clientWidth: 240, scrollWidth: 290, clientHeight: 28, scrollHeight: 44 },
+        diffChipDims: { clientWidth: 110, scrollWidth: 145 },
+        diffChipRect: { left: 560, right: 680, width: 120, height: 20 },
+      });
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff' &&
+            s.axis === 'x' &&
+            s.scrollPx === 290 &&
+            s.clientPx === 240,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff' &&
+            s.axis === 'y' &&
+            s.scrollPx === 44 &&
+            s.clientPx === 28,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff-chip' &&
+            s.scrollPx === 145 &&
+            s.clientPx === 110,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff-chip' &&
+            s.scrollPx === 680 &&
+            s.clientPx === 650,
+        ),
+      ).toBe(true);
+
+      // (c) Hidden backdrop skips diff checks
+      expect(
+        runCombatOverlayCase({
+          pactOpen: false,
+          diffChipRect: { left: 560, right: 680, width: 120, height: 20 },
+        }),
+      ).toEqual([]);
+
+      // (d) Open `.nc-battle-log-drawer` with realistic Chromium CSS Overflow L3 `{ overflowX: 'auto', overflowY: 'auto' }`:
+      //     vertical scroll (`320 > 164`) stays allowed, while internal horizontal overflow (`510 > 458`) AND viewport-right
+      //     clipping (`1310 > 1280+2`) are BOTH caught!
+      const logDrawerSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-battle-log-drawer': {
+            hidden: false,
+            clientWidth: 458,
+            scrollWidth: 510,
+            clientHeight: 164,
+            scrollHeight: 320,
+            textContent: '第 1 回合 战报',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 852, right: 1310, top: 410, bottom: 574, width: 458, height: 164 }),
+          },
+        },
+      });
+      expect(
+        logDrawerSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-battle-log-drawer' &&
+            s.axis === 'x' &&
+            s.scrollPx === 510 &&
+            s.clientPx === 458,
+        ),
+      ).toBe(true);
+      expect(
+        logDrawerSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-battle-log-drawer' &&
+            s.axis === 'x' &&
+            s.scrollPx === 1310 &&
+            s.clientPx === 1280,
+        ),
+      ).toBe(true);
+      expect(logDrawerSamples.some((s) => s.axis === 'y')).toBe(false);
+
+      // (e) Open `.nc-skill-popover` (`overflow: hidden`) vertically clipped (scrollHeight 180 > clientHeight 126) -> flags `axis: 'y'`
+      const skillPopSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-skill-popover': {
+            hidden: false,
+            clientWidth: 458,
+            scrollWidth: 458,
+            clientHeight: 126,
+            scrollHeight: 180,
+            textContent: '薪尽爆燃 预计伤害 64',
+            closest: () => null,
+            _computedStyle: { overflowX: 'hidden', overflowY: 'hidden' },
+            getBoundingClientRect: () => ({ left: 790, right: 1248, top: 440, bottom: 566, width: 458, height: 126 }),
+          },
+        },
+      });
+      expect(
+        skillPopSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-skill-popover' &&
+            s.axis === 'y' &&
+            s.scrollPx === 180 &&
+            s.clientPx === 126,
+        ),
+      ).toBe(true);
+
+      // (f) Open `.nc-party-affix-popover` / `.nc-target-popover` / `.nc-pact-popover` (realistic `{ overflowX: 'auto', overflowY: 'auto' }`):
+      //     catches top/left/bottom viewport clipping, ignores hidden/ancestor-hidden popovers, and skips viewport checks when innerWidth/innerHeight === 0
+      const multiClipSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-target-popover': {
+            hidden: false,
+            clientWidth: 380,
+            scrollWidth: 380,
+            clientHeight: 164,
+            scrollHeight: 164,
+            textContent: '敌情详情',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: -12, right: 368, top: -8, bottom: 156, width: 380, height: 164 }),
+          },
+          '.nc-pact-popover': {
+            hidden: false,
+            clientWidth: 380,
+            scrollWidth: 380,
+            clientHeight: 164,
+            scrollHeight: 164,
+            textContent: '灵契拆解',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 790, right: 1170, top: 580, bottom: 744, width: 380, height: 164 }),
+          },
+          '.nc-party-affix-popover': {
+            hidden: false,
+            clientWidth: 368,
+            scrollWidth: 420,
+            clientHeight: 120,
+            scrollHeight: 120,
+            textContent: '隐藏态不报',
+            closest: (sel: string) => (sel === '[hidden]' ? { hidden: true } : null),
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 950, right: 1318, top: 450, bottom: 570, width: 368, height: 120 }),
+          },
+        },
+      });
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-target-popover' && s.sampleText.includes('viewport-left'),
+        ),
+      ).toBe(true);
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-target-popover' && s.sampleText.includes('viewport-top'),
+        ),
+      ).toBe(true);
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-pact-popover' && s.sampleText.includes('viewport-bottom'),
+        ),
+      ).toBe(true);
+      expect(multiClipSamples.some((s) => s.selector === '.nc-party-affix-popover')).toBe(false);
+
+      // Unmeasured viewport (`innerWidth: 0, innerHeight: 0`) must not fabricate viewport-clip errors
+      expect(
+        runCombatOverlayCase({
+          pactOpen: false,
+          innerWidth: 0,
+          innerHeight: 0,
+          popovers: {
+            '.nc-target-popover': {
+              hidden: false,
+              clientWidth: 380,
+              scrollWidth: 380,
+              clientHeight: 164,
+              scrollHeight: 164,
+              textContent: '敌情详情',
+              closest: () => null,
+              _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+              getBoundingClientRect: () => ({ left: -12, right: 368, top: -8, bottom: 156, width: 380, height: 164 }),
+            },
+          },
+        }),
+      ).toEqual([]);
     }
 
     // (4d) R25 RedTeam P2-4: formatWalkBurstHeaderLine surfaces (UNSUPPORTED) when longTasks.supported !== true
@@ -7576,5 +8751,435 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       'Valid file+chained symbols: `src/sim/index.ts` `hasPendingAltar` / `hasPendingEliteTrial`',
     ].join('\n');
     expect(auditPlaytestDocSyntax(goodDoc, [], { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Red-Team [P1] playthrough.ts: F5 first boss battle captures boss-battle-f5 immediately on entry without skipping or mislabeling', () => {
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle-f5');
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: true },
+      }),
+    ).toBeNull();
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: false,
+        floor: 1,
+        flags: { capturedBattleShot: false, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('battle-ready');
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 3,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle');
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: true, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle-f5');
+  });
+
+  it('25. R34 QualityRetro Audit (#1/#3): fail-closed NaN/negative perf & battle-entry budgets + 0448cb26 cancelActiveResumeWait / formatCampaignSuiteHeaderLines / aggregateProbeTelemetry guards', async () => {
+    const cleanFp: FramePacingSummary = {
+      totalFrames: 600,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 33.3,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 1,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 16.6,
+      bootFrames: 10,
+      bootMaxFrameMs: 50,
+    };
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const cleanSeg = {
+      frames: 300,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      maxFrameMs: 33.3,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      bootMaxFrameMs: 50,
+      bootLongTasks: 0,
+      gameplayLongTasks: 0,
+      longTasksSupported: true,
+    };
+
+    // (1a) validateRunPerfBudget MUST fail closed on NaN / Infinity / negative metrics (60Hz & low-Hz)
+    expect(
+      validateRunPerfBudget({ runLabel: 'clean', framePacing: cleanFp, longTasks: cleanLt }),
+    ).toEqual([]);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-frames',
+        framePacing: { ...cleanFp, totalFrames: Number.NaN },
+        longTasks: cleanLt,
+      }).some((e) => e.includes('unmeasured frame pacing')),
+    ).toBe(true);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-lt',
+        framePacing: cleanFp,
+        longTasks: { ...cleanLt, gameplayCount: Number.NaN },
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-lt',
+        framePacing: cleanFp,
+        longTasks: { ...cleanLt, gameplayCount: -1 },
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-resume-timeout',
+        framePacing: cleanFp,
+        longTasks: cleanLt,
+        resumeTimeoutCount: Number.NaN,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-over50',
+        framePacing: { ...cleanFp, over50ms: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-max-60hz',
+        framePacing: { ...cleanFp, maxFrameMs: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-max-lowhz',
+        framePacing: { ...cleanFp, medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-max-60hz',
+        framePacing: { ...cleanFp, maxFrameMs: -5 },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-max-lowhz',
+        framePacing: { ...cleanFp, medianMs: 41.7, effectiveHz: 24, maxFrameMs: -5 },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-frames', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, frames: Number.NaN } },
+      ).some((e) => e.includes('unmeasured reload segment')),
+    ).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-lt', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, gameplayLongTasks: Number.NaN } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-over50', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, over50ms: Number.NaN } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-lowhz', framePacing: cleanFp, longTasks: cleanLt },
+        {
+          preReload: cleanSeg,
+          postReload: { ...cleanSeg, medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+        },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-neg-max-60hz', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, maxFrameMs: -1 } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-neg-max-lowhz', framePacing: cleanFp, longTasks: cleanLt },
+        {
+          preReload: cleanSeg,
+          postReload: { ...cleanSeg, medianMs: 41.7, effectiveHz: 24, maxFrameMs: -1 },
+        },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // (1b) validateBattleEntries MUST fail closed on NaN / <=0 frameCount and non-finite stall/duration metrics
+    const cleanEntry = {
+      battleIndex: 2,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'seal_ink',
+      expectedTotalMs: 420,
+      expectedInputUnlockMs: 280,
+      hudVisibleMs: 274,
+      entranceDurationMs: 288,
+      frameCount: 17,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+    const mkBattleTarget = (entryOverride: Partial<typeof cleanEntry>, fpOverride?: Partial<FramePacingSummary>) => [
+      {
+        runLabel: 'be-check',
+        motion: 'normal' as const,
+        framePacing: { ...cleanFp, ...fpOverride },
+        battleEntries: [{ ...cleanEntry, ...entryOverride }],
+      },
+    ];
+    expect(validateBattleEntries(mkBattleTarget({}), 'normal')).toEqual([]);
+    expect(validateBattleEntries(mkBattleTarget({ frameCount: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ frameCount: -3 }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ framesOver50ms: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ maxFrameMs: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        mkBattleTarget(
+          { medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+          { medianMs: 41.7, effectiveHz: 24 },
+        ),
+        'normal',
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ longTasksCount: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ entranceDurationMs: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ maxFrameMs: -2 }), 'normal').length).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        mkBattleTarget(
+          { medianMs: 41.7, effectiveHz: 24, maxFrameMs: -2 },
+          { medianMs: 41.7, effectiveHz: 24 },
+        ),
+        'normal',
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(mkBattleTarget({ entranceDurationMs: -10, expectedInputUnlockMs: 0 }), 'normal').length,
+    ).toBeGreaterThan(0);
+    // Non-finite / negative entranceDurationMs MUST NOT poison cross-motion `mean()` under `motionOption === 'both'`
+    const crossMotionBadErrors = validateBattleEntries(
+      [
+        {
+          runLabel: 'cm-normal',
+          seed: 42,
+          motion: 'normal',
+          framePacing: cleanFp,
+          battleEntries: [
+            { ...cleanEntry, battleIndex: 2, entranceDurationMs: 288 },
+            { ...cleanEntry, battleIndex: 3, entranceDurationMs: Number.NaN },
+            { ...cleanEntry, battleIndex: 4, entranceDurationMs: -10 },
+          ],
+        },
+        {
+          runLabel: 'cm-reduced',
+          seed: 42,
+          motion: 'os-reduced',
+          framePacing: cleanFp,
+          battleEntries: [{ ...cleanEntry, battleIndex: 2, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+        },
+      ],
+      'both',
+    );
+    expect(crossMotionBadErrors.some((e) => e.includes('invalid entranceDurationMs=NaN'))).toBe(true);
+    expect(crossMotionBadErrors.some((e) => e.includes('invalid entranceDurationMs=-10'))).toBe(true);
+    expect(
+      crossMotionBadErrors.some((e) => !e.includes('invalid entranceDurationMs') && e.includes('NaN')),
+    ).toBe(false);
+
+    // (2a) formatCampaignSuiteHeaderLines (`0448cb26`) emits LOW_HZ tag + ordered PerfNote lines
+    const lowHzEnv = {
+      gitSha: 'e83ef2bd',
+      chromeVersion: 'Chrome/158',
+      rendererMode: 'hardware-gpu' as const,
+      gpuDisabled: false,
+      measuredHz: 24,
+      viewport: '1280x720',
+      devicePixelRatio: 1,
+    };
+    const headerLines = formatCampaignSuiteHeaderLines(lowHzEnv, ['note-alpha', 'note-beta']);
+    expect(headerLines).toHaveLength(3);
+    expect(headerLines[0]).toContain(LOW_HZ_NON_COMPARABLE_TAG);
+    expect(headerLines[0]).toContain('measuredHz=24Hz');
+    expect(headerLines[1]).toBe('PerfNote: note-alpha');
+    expect(headerLines[2]).toBe('PerfNote: note-beta');
+    expect(formatCampaignSuiteHeaderLines({ ...lowHzEnv, measuredHz: 60 }, [])).toHaveLength(1);
+    expect(formatCampaignSuiteHeaderLines({ ...lowHzEnv, measuredHz: 60 })[0]).not.toContain(
+      LOW_HZ_NON_COMPARABLE_TAG,
+    );
+
+    // (2b) cancelActiveResumeWait (`0448cb26`): both pausePerfRecording() and resetPerfBuffers()
+    //      immediately cancel pending waitResumeSettled timer & pollRafId, resolve to true, and keep resumeTimeoutCount === 0
+    for (const cancelMode of ['pause', 'reset'] as const) {
+      let nowMs = 100;
+      let nextRafId = 1;
+      const rafCallbacks = new Map<number, (ts: number) => void>();
+      const cancelledRafIds: number[] = [];
+      let nextTimerId = 1;
+      const timers = new Map<number, () => void>();
+      const clearedTimerIds: number[] = [];
+      const probeWin: Record<string, unknown> = {
+        performance: { now: () => nowMs },
+        requestAnimationFrame: (cb: (ts: number) => void) => {
+          const id = nextRafId++;
+          rafCallbacks.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          cancelledRafIds.push(id);
+          rafCallbacks.delete(id);
+        },
+        setTimeout: (cb: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, cb);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          clearedTimerIds.push(id);
+          timers.delete(id);
+        },
+        addEventListener: () => {},
+      };
+      const probeDoc = {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        'setTimeout',
+        'clearTimeout',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        PASSIVE_PROBE_SCRIPT,
+      )(
+        probeWin,
+        probeDoc,
+        probeWin.performance,
+        undefined,
+        undefined,
+        undefined,
+        probeWin.setTimeout,
+        probeWin.clearTimeout,
+        probeWin.requestAnimationFrame,
+        probeWin.cancelAnimationFrame,
+      );
+      const api = probeWin.__ncPlaytestProbe as {
+        readonly pausePerfRecording: () => number | null;
+        readonly resumePerfRecording: () => number;
+        readonly resetPerfBuffers: () => void;
+        readonly waitResumeSettled: (maxWaitMs?: number) => Promise<boolean>;
+        readonly getPerfPauseState: () => { readonly resumeTimeoutCount: number };
+      };
+      // Fire 1 initial rAF so prevRafTs is populated (causing resumePerfRecording to enter drain wait)
+      const firstRafEntry = [...rafCallbacks.entries()][0];
+      expect(firstRafEntry).toBeDefined();
+      rafCallbacks.delete(firstRafEntry![0]);
+      firstRafEntry![1](nowMs);
+
+      nowMs += 16.7;
+      api.pausePerfRecording();
+      nowMs += 10;
+      api.resumePerfRecording();
+
+      const waitPromise = api.waitResumeSettled(600);
+      expect(timers.size).toBe(1);
+      const pendingTimerId = [...timers.keys()][0]!;
+      const pendingPollRafId = [...rafCallbacks.keys()].at(-1)!;
+
+      if (cancelMode === 'pause') {
+        api.pausePerfRecording();
+      } else {
+        api.resetPerfBuffers();
+      }
+
+      const settled = await waitPromise;
+      expect(settled).toBe(true);
+      expect(clearedTimerIds).toContain(pendingTimerId);
+      expect(cancelledRafIds).toContain(pendingPollRafId);
+      expect(api.getPerfPauseState().resumeTimeoutCount).toBe(0);
+    }
+
+    // (2c) aggregateProbeTelemetry (`0448cb26`): totalFrames 0 / NaN (despite finite medianMs/effectiveHz)
+    //      emits segmentHzDriftWarning on both single-segment and multi-segment aggregation (and multi-segment
+    //      recomputes totalFrames=0, medianMs=0, effectiveHz=0), failing closed in validateRunPerfBudget!
+    for (const badFrames of [0, Number.NaN]) {
+      const badSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: { ...cleanFp, totalFrames: badFrames, medianMs: 16.7, effectiveHz: 60 },
+        longTasks: cleanLt,
+        battleEntries: [],
+        rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
+      };
+      const singleAgg = aggregateProbeTelemetry([badSeg]);
+      expect(singleAgg.segmentHzDriftWarning).toContain('Segment telemetry incomplete: 1/1 segment recorded');
+      expect(
+        validateRunPerfBudget({
+          runLabel: `agg-single-${String(badFrames)}`,
+          framePacing: singleAgg.framePacing,
+          longTasks: singleAgg.longTasks,
+          segmentHzDriftWarning: singleAgg.segmentHzDriftWarning,
+        }).length,
+      ).toBeGreaterThanOrEqual(2);
+
+      const multiAgg = aggregateProbeTelemetry([badSeg, badSeg]);
+      expect(multiAgg.segmentHzDriftWarning).toContain('seg#1');
+      expect(multiAgg.segmentHzDriftWarning).toContain('seg#2');
+      expect(multiAgg.framePacing.totalFrames).toBe(0);
+      expect(multiAgg.framePacing.medianMs).toBe(0);
+      expect(multiAgg.framePacing.effectiveHz).toBe(0);
+    }
   });
 });

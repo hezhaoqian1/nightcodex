@@ -848,8 +848,16 @@ export function validateRunPerfBudget(
     errors.push(`${run.runLabel}: ${run.segmentHzDriftWarning}`);
   }
   if (
+    run.resumeTimeoutCount !== undefined &&
+    (typeof run.resumeTimeoutCount !== 'number' ||
+      !Number.isFinite(run.resumeTimeoutCount) ||
+      run.resumeTimeoutCount < 0)
+  ) {
+    errors.push(
+      `${run.runLabel}: invalid resumeTimeoutCount=${String(run.resumeTimeoutCount)}`,
+    );
+  } else if (
     typeof run.resumeTimeoutCount === 'number' &&
-    Number.isFinite(run.resumeTimeoutCount) &&
     run.resumeTimeoutCount > 0
   ) {
     errors.push(
@@ -861,7 +869,14 @@ export function validateRunPerfBudget(
       `${run.runLabel}: LongTask observer unsupported or failed (supported=${String(run.longTasks.supported)}) — cannot verify 0 gameplay LongTasks`,
     );
   }
-  if (run.longTasks.gameplayCount > 0) {
+  if (
+    !Number.isFinite(run.longTasks.gameplayCount) ||
+    run.longTasks.gameplayCount < 0
+  ) {
+    errors.push(
+      `${run.runLabel}: invalid gameplay LongTask count (gameplayCount=${String(run.longTasks.gameplayCount)})`,
+    );
+  } else if (run.longTasks.gameplayCount > 0) {
     errors.push(
       `${run.runLabel}: had ${run.longTasks.gameplayCount} gameplay LongTask(s) (max=${run.longTasks.gameplayMaxMs}ms, total=${run.longTasks.gameplayTotalMs}ms)`,
     );
@@ -869,6 +884,7 @@ export function validateRunPerfBudget(
   const fp = run.framePacing;
   const fpResolvedHz = resolveEffectiveMeasuredHz(fp);
   const fpUnmeasured =
+    !Number.isFinite(fp.totalFrames) ||
     fp.totalFrames <= 0 ||
     !Number.isFinite(fp.medianMs) ||
     fp.medianMs <= 0 ||
@@ -889,12 +905,21 @@ export function validateRunPerfBudget(
     const allowLowHzRelaxation = !requireCanonical60Hz && measuredLowHz;
     if (allowLowHzRelaxation) {
       const rawThresholdMs = Math.max(50, fp.medianMs * 2.5);
-      if (fp.maxFrameMs > rawThresholdMs) {
+      if (!Number.isFinite(fp.maxFrameMs) || fp.maxFrameMs < 0 || fp.maxFrameMs > rawThresholdMs) {
         const stallThresholdMs = Math.round(rawThresholdMs * 100) / 100;
         errors.push(
           `${run.runLabel}: gameplay maxFrameMs=${fp.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${fp.medianMs}ms, ${fpResolvedHz}Hz)`,
         );
       }
+    } else if (
+      !Number.isFinite(fp.over50ms) ||
+      fp.over50ms < 0 ||
+      !Number.isFinite(fp.maxFrameMs) ||
+      fp.maxFrameMs < 0
+    ) {
+      errors.push(
+        `${run.runLabel}: invalid gameplay frame stall metrics at ${fpResolvedHz}Hz (over50ms=${fp.over50ms}, max=${fp.maxFrameMs}ms)`,
+      );
     } else if (fp.over50ms > 0) {
       errors.push(
         `${run.runLabel}: had ${fp.over50ms} gameplay frame(s) > 50ms at ${fpResolvedHz}Hz (max=${fp.maxFrameMs}ms)`,
@@ -911,6 +936,7 @@ export function validateRunPerfBudget(
       const segLabel = `${run.runLabel}/${segName}`;
       const segResolvedHz = resolveEffectiveMeasuredHz(seg);
       const unmeasured =
+        !Number.isFinite(seg.frames) ||
         seg.frames <= 0 ||
         !Number.isFinite(seg.medianMs) ||
         seg.medianMs <= 0 ||
@@ -927,7 +953,11 @@ export function validateRunPerfBudget(
           `${segLabel}: LongTask observer unsupported or failed on reload segment (longTasksSupported=${String(seg.longTasksSupported)})`,
         );
       }
-      if (seg.gameplayLongTasks > 0) {
+      if (!Number.isFinite(seg.gameplayLongTasks) || seg.gameplayLongTasks < 0) {
+        errors.push(
+          `${segLabel}: invalid gameplayLongTasks=${String(seg.gameplayLongTasks)}`,
+        );
+      } else if (seg.gameplayLongTasks > 0) {
         errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
       }
       if (!unmeasured) {
@@ -940,12 +970,21 @@ export function validateRunPerfBudget(
         const allowLowHzRelaxation = !requireCanonical60Hz && segBelowCanonical;
         if (allowLowHzRelaxation) {
           const rawThresholdMs = Math.max(50, seg.medianMs * 2.5);
-          if (seg.maxFrameMs > rawThresholdMs) {
+          if (!Number.isFinite(seg.maxFrameMs) || seg.maxFrameMs < 0 || seg.maxFrameMs > rawThresholdMs) {
             const stallThresholdMs = Math.round(rawThresholdMs * 100) / 100;
             errors.push(
               `${segLabel}: gameplay maxFrameMs=${seg.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${seg.medianMs}ms, ${segResolvedHz}Hz)`,
             );
           }
+        } else if (
+          !Number.isFinite(seg.over50ms) ||
+          seg.over50ms < 0 ||
+          !Number.isFinite(seg.maxFrameMs) ||
+          seg.maxFrameMs < 0
+        ) {
+          errors.push(
+            `${segLabel}: invalid reload segment stall metrics at ${segResolvedHz}Hz (over50ms=${seg.over50ms}, max=${seg.maxFrameMs}ms)`,
+          );
         } else if (seg.over50ms > 0) {
           errors.push(
             `${segLabel}: had ${seg.over50ms} gameplay frame(s) > 50ms at ${segResolvedHz}Hz (max=${seg.maxFrameMs}ms)`,
@@ -1125,24 +1164,37 @@ export function validateBattleEntries(
       const maxWallScale = isLowHz ? entryMedianMs / 16.67 : 1;
       const stallThresholdMs = isLowHzForStall ? Math.max(50, stallMedianMs * 2.5) : 50;
 
-      if (entry.frameCount === 0) {
+      if (!Number.isFinite(entry.frameCount) || entry.frameCount <= 0) {
         errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) captured 0 frames during battle entrance`,
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) captured ${entry.frameCount} frames during battle entrance`,
         );
       }
       if (isLowHzForStall) {
-        if (entry.maxFrameMs > stallThresholdMs) {
+        if (!Number.isFinite(entry.maxFrameMs) || entry.maxFrameMs < 0 || entry.maxFrameMs > stallThresholdMs) {
           const medianLabel = hasSegmentMedian ? 'segmentMedian' : 'runMedian';
           errors.push(
             `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) exceeded low-Hz stall threshold ${round2(stallThresholdMs)}ms (max=${entry.maxFrameMs}ms, ${medianLabel}=${round2(stallMedianMs)}ms)`,
           );
         }
+      } else if (
+        !Number.isFinite(entry.framesOver50ms) ||
+        entry.framesOver50ms < 0 ||
+        !Number.isFinite(entry.maxFrameMs) ||
+        entry.maxFrameMs < 0
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid battle-entry stall metrics (framesOver50ms=${entry.framesOver50ms}, max=${entry.maxFrameMs}ms)`,
+        );
       } else if (entry.framesOver50ms > 0) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.framesOver50ms} battle-entry frame(s) > 50ms (max=${entry.maxFrameMs}ms)`,
         );
       }
-      if (entry.longTasksCount > 0) {
+      if (!Number.isFinite(entry.longTasksCount) || entry.longTasksCount < 0) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid longTasksCount=${entry.longTasksCount} during battle entrance`,
+        );
+      } else if (entry.longTasksCount > 0) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.longTasksCount} LongTask(s) during battle entrance (max=${entry.longTasksMaxMs}ms)`,
         );
@@ -1150,15 +1202,28 @@ export function validateBattleEntries(
       const targetUnlockMs = entry.expectedInputUnlockMs ?? entry.expectedTotalMs;
       const upperBudgetMs = targetUnlockMs * maxWallScale + 600;
       const lowerBudgetMs = targetUnlockMs * minWallScale * 0.7;
-      if (entry.entranceDurationMs > upperBudgetMs) {
+      if (
+        !Number.isFinite(entry.entranceDurationMs) ||
+        entry.entranceDurationMs < 0 ||
+        !Number.isFinite(targetUnlockMs) ||
+        targetUnlockMs <= 0 ||
+        !Number.isFinite(upperBudgetMs) ||
+        !Number.isFinite(lowerBudgetMs)
+      ) {
         errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms exceeded budget ${round2(upperBudgetMs)}ms (expected=${targetUnlockMs}ms, maxWallScale=${round2(maxWallScale)})`,
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid entranceDurationMs=${entry.entranceDurationMs}ms or budget (expected=${targetUnlockMs}ms)`,
         );
-      }
-      if (entry.entranceDurationMs < lowerBudgetMs) {
-        errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms fell below lower bound ${round2(lowerBudgetMs)}ms (expected=${targetUnlockMs}ms, minWallScale=${round2(minWallScale)})`,
-        );
+      } else {
+        if (entry.entranceDurationMs > upperBudgetMs) {
+          errors.push(
+            `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms exceeded budget ${round2(upperBudgetMs)}ms (expected=${targetUnlockMs}ms, maxWallScale=${round2(maxWallScale)})`,
+          );
+        }
+        if (entry.entranceDurationMs < lowerBudgetMs) {
+          errors.push(
+            `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms fell below lower bound ${round2(lowerBudgetMs)}ms (expected=${targetUnlockMs}ms, minWallScale=${round2(minWallScale)})`,
+          );
+        }
       }
       // At low-Hz (e.g. --gpu 24Hz), Battle #1 of each browser load segment overlaps Phaser's
       // 120-frame startup cooldown; ALWAYS exclude `(segmentBattleIndex ?? battleIndex) === 1`
@@ -1167,10 +1232,12 @@ export function validateBattleEntries(
         runLowHzFiltered += 1;
         continue;
       }
-      if (entry.isBoss) {
-        runBossDurations.push(entry.entranceDurationMs);
-      } else {
-        runNonBossDurations.push(entry.entranceDurationMs);
+      if (Number.isFinite(entry.entranceDurationMs) && entry.entranceDurationMs >= 0) {
+        if (entry.isBoss) {
+          runBossDurations.push(entry.entranceDurationMs);
+        } else {
+          runNonBossDurations.push(entry.entranceDurationMs);
+        }
       }
     }
 
@@ -1793,6 +1860,34 @@ export async function waitForDomSync(
   return { dom: lastDom, errors: lastErrors };
 }
 
+export type BattleAutoScreenshotTag = 'boss-battle-f5' | 'boss-battle' | 'battle-ready';
+
+export interface BattleAutoScreenshotFlags {
+  readonly capturedBattleShot: boolean;
+  readonly capturedBossShot: boolean;
+  readonly capturedFinalBossShot: boolean;
+}
+
+export function resolveBattleAutoScreenshotName(params: {
+  readonly isBossBattle: boolean;
+  readonly floor: number;
+  readonly flags: BattleAutoScreenshotFlags;
+}): BattleAutoScreenshotTag | null {
+  if (params.isBossBattle) {
+    if (params.floor >= 5 && !params.flags.capturedFinalBossShot) {
+      return 'boss-battle-f5';
+    }
+    if (params.floor < 5 && !params.flags.capturedBossShot) {
+      return 'boss-battle';
+    }
+    return null;
+  }
+  if (!params.flags.capturedBattleShot) {
+    return 'battle-ready';
+  }
+  return null;
+}
+
 export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
   const slots = dom.partySlots
     .map(
@@ -2413,13 +2508,22 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
 
       const isBossBattle = shadow.battle?.isBoss === true;
-      if (isBossBattle && !capturedBossShot) {
-        capturedBossShot = true;
-        await maybeShot('boss-battle');
-      } else if (isBossBattle && shadow.floor >= 5 && !capturedFinalBossShot) {
+      const battleShotTag = resolveBattleAutoScreenshotName({
+        isBossBattle,
+        floor: shadow.floor,
+        flags: {
+          capturedBattleShot,
+          capturedBossShot,
+          capturedFinalBossShot,
+        },
+      });
+      if (battleShotTag === 'boss-battle-f5') {
         capturedFinalBossShot = true;
         await maybeShot('boss-battle-f5');
-      } else if (!isBossBattle && !capturedBattleShot) {
+      } else if (battleShotTag === 'boss-battle') {
+        capturedBossShot = true;
+        await maybeShot('boss-battle');
+      } else if (battleShotTag === 'battle-ready') {
         capturedBattleShot = true;
         await maybeShot('battle-ready');
       }

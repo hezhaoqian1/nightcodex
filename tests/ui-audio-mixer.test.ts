@@ -4069,6 +4069,7 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(muteBtn3).toBeDefined();
       expect(saveBtn3).toBeDefined();
       expect(skillBtn3).toBeDefined();
+      expect(relicBtn3, 'R24-5: fixture must include a rendered relic button').not.toBeNull();
       window.removeEventListener = () => {
         throw new Error('window.removeEventListener boom');
       };
@@ -4097,9 +4098,7 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       muteBtn3.dispatch('click');
       saveBtn3.dispatch('click');
       skillBtn3.dispatch('click');
-      if (relicBtn3 !== null) {
-        relicList3.dispatch('click', { target: relicBtn3 });
-      }
+      relicList3.dispatch('click', { target: relicBtn3! });
       expect(onOpenCodex3).not.toHaveBeenCalled();
       expect(onToggleMute3).not.toHaveBeenCalled();
       expect(onManualSave3).not.toHaveBeenCalled();
@@ -4362,6 +4361,204 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
         partyAffixPopover.hidden,
         'mouseout to parentElement-only stub inside partyStrip must stay open via isTargetContainedIn',
       ).toBe(false);
+
+      // 3f. R24-1: detached non-badge DOM child whose closest() returns a detached badge, external throwing-parent
+      //     stub, and closest() returning a non-badge DOM element inside partyStrip must ALL stay rejected!
+      const detachedChildIcon = new FakeElement('i');
+      (detachedChildIcon as unknown as { closest: (sel: string) => unknown }).closest = (sel) =>
+        sel === '.nc-eot-badge' ? detachedBadge : null;
+      partyStrip.dispatch('mouseover', { target: detachedChildIcon });
+      expect(
+        partyAffixPopover.hidden,
+        'R24-1 Repro A: detached DOM child with closest()->detachedBadge must NOT close partyAffixPopover',
+      ).toBe(false);
+
+      const throwingParentMatch = {
+        get parentElement(): never {
+          throw new Error('hostile parentElement');
+        },
+        get parentNode(): never {
+          throw new Error('hostile parentNode');
+        },
+      };
+      const throwingParentTarget = {
+        get parentElement(): never {
+          throw new Error('hostile parentElement');
+        },
+        get parentNode(): never {
+          throw new Error('hostile parentNode');
+        },
+        closest: (sel: string) => (sel === '.nc-eot-badge' ? throwingParentMatch : null),
+      };
+      partyStrip.dispatch('mouseover', { target: throwingParentTarget });
+      expect(
+        partyAffixPopover.hidden,
+        'R24-1 Repro B: throwing parentElement/parentNode stub must NOT bypass partyStrip containment',
+      ).toBe(false);
+
+      partyStrip.dispatch('mouseover', {
+        target: { closest: (sel: string) => (sel === '.nc-eot-badge' ? partySlotBtn : null) },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R24-1 Repro C: closest(.nc-eot-badge) returning non-badge DOM element inside partyStrip must NOT close popover',
+      ).toBe(false);
+
+      // 3g. R24-4: no duplicate ancestor re-walk on detached targets & single classList read per hasElementClass check
+      let detachedParentReads = 0;
+      const countedDetachedBtn = new FakeElement('button');
+      countedDetachedBtn.dataset.relicId = 'detached_counted';
+      countedDetachedBtn.setAttribute('data-relic-id', 'detached_counted');
+      Object.defineProperty(countedDetachedBtn, 'parentElement', {
+        get: () => {
+          detachedParentReads += 1;
+          return null;
+        },
+        configurable: true,
+      });
+      Object.defineProperty(countedDetachedBtn, 'parentNode', {
+        get: () => {
+          detachedParentReads += 1;
+          return null;
+        },
+        configurable: true,
+      });
+      onSelectRelic.mockClear();
+      relicList.dispatch('click', { target: countedDetachedBtn });
+      expect(onSelectRelic).not.toHaveBeenCalled();
+      expect(
+        detachedParentReads,
+        'R24-4: naturally terminated walk on detached button must not re-walk via isTargetContainedIn (at most 2 reads: parentElement + parentNode once)',
+      ).toBeLessThanOrEqual(2);
+
+      let classListReads = 0;
+      const origBadgeEl = new FakeElement('span');
+      origBadgeEl.className = 'nc-eot-badge';
+      partySlotBtn.appendChild(origBadgeEl);
+      const savedClassList = origBadgeEl.classList;
+      Object.defineProperty(origBadgeEl, 'classList', {
+        get: () => {
+          classListReads += 1;
+          return savedClassList;
+        },
+        configurable: true,
+      });
+      partyStrip.dispatch('mouseover', { target: origBadgeEl });
+      expect(partyAffixPopover.hidden).toBe(true);
+      expect(
+        classListReads,
+        'R24-4: hasElementClass must read el.classList once (not twice via hasFullClassList + el.classList.contains)',
+      ).toBe(1);
+      partySlotBtn.children.pop();
+
+      // 3h. R25-5: Text nodes (nodeType: 3) and classList-only stubs must be treated as DOM-like and require badge class
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      partyStrip.dispatch('mouseover', {
+        target: { closest: (sel: string) => (sel === '.nc-eot-badge' ? { nodeType: 3, parentElement: partySlotBtn } : null) },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R25-5: closest() returning contained Text node (nodeType: 3) must NOT bypass badge class check',
+      ).toBe(false);
+
+      partyStrip.dispatch('mouseover', {
+        target: {
+          closest: (sel: string) =>
+            sel === '.nc-eot-badge'
+              ? { parentElement: partySlotBtn, classList: { contains: () => false, add: () => {}, remove: () => {} } }
+              : null,
+        },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R25-5: closest() returning contained classList-only non-badge stub must NOT close popover',
+      ).toBe(false);
+
+      partyStrip.dispatch('mouseover', {
+        target: {
+          closest: (sel: string) =>
+            sel === '.nc-eot-badge'
+              ? { classList: { contains: () => false, add: () => {}, remove: () => {} } }
+              : null,
+        },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R25-5: closest() returning detached classList-only stub must NOT close popover',
+      ).toBe(false);
+
+      // 3i. R25-6: hasCssClassToken must NOT treat non-whitespace ASCII control chars (\x00, \x0b, \x1f) as delimiters
+      const ctrlClassEl = new FakeElement('span');
+      (ctrlClassEl as unknown as { classList: unknown }).classList = undefined;
+      partySlotBtn.appendChild(ctrlClassEl);
+      for (const badClassName of ['foo\x00nc-eot-badge', 'foo\x0bnc-eot-badge', 'foo\x1fnc-eot-badge']) {
+        ctrlClassEl.className = badClassName;
+        partyStrip.dispatch('mouseover', { target: ctrlClassEl });
+        expect(
+          partyAffixPopover.hidden,
+          `R25-6: control-char separated className ${JSON.stringify(badClassName)} must NOT match nc-eot-badge`,
+        ).toBe(false);
+      }
+      ctrlClassEl.className = 'foo\tnc-eot-badge\n';
+      partyStrip.dispatch('mouseover', { target: ctrlClassEl });
+      expect(
+        partyAffixPopover.hidden,
+        'R25-6: genuine ASCII whitespace (\\t, \\n) delimited className MUST match nc-eot-badge',
+      ).toBe(true);
+      partySlotBtn.children.pop();
+
+      // 3j. R26-3: non-DOM objects carrying parentElement/parentNode into partyStrip MUST NOT bypass badge class check
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      partyStrip.dispatch('mouseover', {
+        target: {
+          closest: (sel: string) =>
+            sel === '.nc-eot-badge' ? { parentElement: partySlotBtn } : null,
+        },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R26-3: closest() returning contained { parentElement } object without badge class must NOT close popover',
+      ).toBe(false);
+      partyStrip.dispatch('mouseover', {
+        target: {
+          closest: (sel: string) =>
+            sel === '.nc-switch-badge' ? { parentNode: partySlotBtn } : null,
+        },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'R26-3: closest() returning contained { parentNode } object without badge class must NOT close popover',
+      ).toBe(false);
+
+      // 3k. R26-4: setElementClass without classList must split ONLY on HTML ASCII whitespace (not \x0b / \u00a0)
+      const hudRoot = activeDom.host.findByClass('nc-hud')!;
+      const mixerToggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const savedRootClassList = hudRoot.classList;
+      const savedRootClassName = hudRoot.className;
+      try {
+        (hudRoot as unknown as { classList: unknown }).classList = undefined;
+        for (const nonAsciiWs of ['\x0b', '\u00a0']) {
+          const gluedToken = `nc-hud${nonAsciiWs}nc-hud--mixer-open`;
+          hudRoot.className = gluedToken;
+          // Open mixer -> must ADD real space-delimited 'nc-hud--mixer-open' instead of early-returning
+          mixerToggleBtn.dispatch('click');
+          expect(
+            hudRoot.className.split(/[ \t\n\f\r]+/).includes('nc-hud--mixer-open'),
+            `R26-4: opening mixer on ${JSON.stringify(gluedToken)} must add genuine ASCII-delimited nc-hud--mixer-open`,
+          ).toBe(true);
+          // Close mixer -> must remove ONLY the genuine token and preserve gluedToken intact
+          mixerToggleBtn.dispatch('click');
+          expect(
+            hudRoot.className,
+            `R26-4: closing mixer must preserve non-ASCII-whitespace glued token ${JSON.stringify(gluedToken)}`,
+          ).toBe(gluedToken);
+        }
+      } finally {
+        (hudRoot as unknown as { classList: unknown }).classList = savedRootClassList;
+        hudRoot.className = savedRootClassName;
+      }
 
       // 4. R23-5: cycleSkillInspect() after destroy() must return null WITHOUT calling closeSkillPopover / mutating DOM
       hud.destroy();

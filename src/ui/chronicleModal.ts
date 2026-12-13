@@ -25,6 +25,7 @@ import {
   type MetaChronicleSummary,
   type RunChronicleEntry,
 } from '../save/chronicle';
+import { isVisibleConnectedEditable } from './dialogLayering';
 
 export type ChronicleImportCallbackResult =
   | { readonly ok: true; readonly mode: MetaBackupImportMode }
@@ -463,26 +464,6 @@ function buildChronicleSignature(
   return parts.join(SIG_FIELD);
 }
 
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (target === null || typeof target !== 'object') {
-    return false;
-  }
-  const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
-  try {
-    if (el.isContentEditable === true) {
-      return true;
-    }
-  } catch {
-    // Ignore restricted/throwing isContentEditable getter and continue checking tagName.
-  }
-  try {
-    const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-  } catch {
-    return false;
-  }
-}
-
 export function mountChronicleModal(
   container: HTMLElement,
   callbacks: ChronicleModalCallbacks,
@@ -512,7 +493,7 @@ export function mountChronicleModal(
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
-    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    if (typeof window === 'undefined' || window === null || typeof window.getComputedStyle !== 'function') {
       return null;
     }
     try {
@@ -650,9 +631,44 @@ export function mountChronicleModal(
     return false;
   };
 
+  const isNodeDetached = (el: unknown): boolean => {
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected !== false) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const seen = new Set<unknown>();
+    let cur: unknown = getNextParent(el);
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      if (typeof document !== 'undefined' && cur === document) {
+        return false;
+      }
+      try {
+        if ((cur as { readonly nodeType?: unknown }).nodeType === 9) {
+          return false;
+        }
+        if ((cur as { readonly isConnected?: unknown }).isConnected === true) {
+          return false;
+        }
+      } catch {
+        // Ignore throwing getters on restricted stubs.
+      }
+      cur = getNextParent(cur);
+      depth += 1;
+    }
+    return true;
+  };
+
   const isElementVisible = (el: unknown): boolean => {
     try {
-      if (isNonElementNode(el)) {
+      if (isNonElementNode(el) || isNodeDetached(el)) {
         return false;
       }
       const start = el as {
@@ -834,17 +850,28 @@ export function mountChronicleModal(
     }
   };
 
+  const blurIfInsideModal = (): void => {
+    const active = getActiveElementSafe();
+    if (active !== null && isNodeInside(backdrop, active)) {
+      try {
+        (active as { readonly blur?: () => void }).blur?.();
+      } catch {
+        // Ignore restricted/detached DOM blur errors.
+      }
+    }
+  };
+
   const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (!shouldRestore || target === null) {
-      return;
+    if (shouldRestore && target !== null) {
+      try {
+        focusElementSafely(target);
+      } catch {
+        // Ignore restricted/detached DOM focus errors.
+      }
     }
-    try {
-      focusElementSafely(target);
-    } catch {
-      // Ignore restricted/detached DOM focus errors.
-    }
+    blurIfInsideModal();
   };
 
   // =========================================================================
@@ -1338,94 +1365,155 @@ export function mountChronicleModal(
         }
       }
 
+      type DialogRelation =
+        | { readonly kind: 'nested'; readonly otherAbove: boolean }
+        | { readonly kind: 'sibling'; readonly selfZ: number; readonly otherZ: number };
+
       const compareAgainstDialog = (
         other: unknown,
         fallbackBoundary: unknown,
-      ): { readonly selfZ: number; readonly otherZ: number } => {
-        const stopBoundary = findLowestCommonAncestor(dialog, other) ?? fallbackBoundary;
+      ): DialogRelation => {
+        const lca = findLowestCommonAncestor(dialog, other);
+        if (lca === other) {
+          const selfRelZ = getEffectiveZIndex(dialog, lca) ?? 0;
+          return { kind: 'nested', otherAbove: selfRelZ < 0 };
+        }
+        if (lca === dialog) {
+          const otherRelZ = getEffectiveZIndex(other, lca) ?? 0;
+          return { kind: 'nested', otherAbove: otherRelZ >= 0 };
+        }
+        const stopBoundary = lca ?? fallbackBoundary;
         return {
+          kind: 'sibling',
           selfZ: getEffectiveZIndex(dialog, stopBoundary) ?? 0,
           otherZ: getEffectiveZIndex(other, stopBoundary) ?? 0,
         };
       };
 
-      let dialogs: ArrayLike<Element> | null = null;
-      try {
-        if (typeof container.querySelectorAll === 'function') {
-          dialogs = container.querySelectorAll('[role="dialog"]');
+      const scanDialogList = (
+        root: unknown,
+        fallbackBoundary: unknown,
+      ): {
+        readonly foundSelf: boolean;
+        readonly selfIdx: number;
+        readonly activeDialogIdx: number;
+        readonly snapshot: readonly (HTMLElement | undefined)[];
+        readonly boundary: unknown;
+      } | null => {
+        if (root === null || root === undefined || typeof root !== 'object') {
+          return null;
         }
-      } catch {
-        dialogs = null;
-      }
-
-      if (dialogs != null) {
+        let dialogs: ArrayLike<Element> | null | undefined = null;
+        try {
+          const qsa = (
+            root as { readonly querySelectorAll?: (selector: string) => ArrayLike<Element> }
+          ).querySelectorAll;
+          if (typeof qsa === 'function') {
+            dialogs = qsa.call(root, '[role="dialog"]');
+          }
+        } catch {
+          dialogs = null;
+        }
+        if (dialogs === null || dialogs === undefined) {
+          return null;
+        }
         let rawLength: unknown = 0;
         try {
           rawLength = dialogs.length;
         } catch {
           rawLength = 0;
         }
-        if (typeof rawLength === 'number' && Number.isFinite(rawLength) && rawLength > 0) {
-          const scanLen = Math.min(Math.floor(rawLength), MAX_DIALOG_SCAN);
-          let selfIdx = -1;
-          let activeDialogIdx = -1;
-          const snapshot: Array<HTMLElement | undefined> = [];
-          for (let i = 0; i < scanLen; i += 1) {
-            let dlg: HTMLElement | undefined;
-            try {
-              dlg = dialogs[i] as HTMLElement | undefined;
-            } catch {
-              dlg = undefined;
-            }
-            snapshot.push(dlg);
-            if (!dlg) {
-              continue;
-            }
-            if (dlg === dialog) {
-              selfIdx = i;
-            }
-            if (activeDialog !== null && dlg === activeDialog) {
-              activeDialogIdx = i;
-            }
+        const scanLen =
+          typeof rawLength === 'number' && Number.isFinite(rawLength) && rawLength > 0
+            ? Math.min(Math.floor(rawLength), MAX_DIALOG_SCAN)
+            : 0;
+        let selfIdx = -1;
+        let activeDialogIdx = -1;
+        const snapshot: Array<HTMLElement | undefined> = [];
+        for (let i = 0; i < scanLen; i += 1) {
+          let dlg: HTMLElement | undefined;
+          try {
+            dlg = dialogs[i] as HTMLElement | undefined;
+          } catch {
+            dlg = undefined;
           }
-          if (selfIdx >= 0) {
-            let activeDialogCompared: { readonly selfZ: number; readonly otherZ: number } | null =
-              null;
-            for (let i = 0; i < snapshot.length; i += 1) {
-              const dlg = snapshot[i];
-              if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
-                continue;
-              }
-              const compared = compareAgainstDialog(dlg, container);
-              if (i === activeDialogIdx) {
-                activeDialogCompared = compared;
-              }
-              if (
-                compared.otherZ > compared.selfZ ||
-                (compared.otherZ === compared.selfZ && i > selfIdx)
-              ) {
-                return true;
-              }
-            }
-            if (activeDialog !== null && activeDialog !== dialog) {
-              if (activeDialogIdx < 0) {
-                if (isElementVisible(activeDialog)) {
-                  const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
-                  return otherZ >= selfZ;
-                }
-              } else if (allowSameZEarlierActive && activeDialogCompared !== null) {
-                if (activeDialogCompared.otherZ >= activeDialogCompared.selfZ) {
-                  return true;
-                }
-              }
-            }
-            return false;
+          snapshot.push(dlg);
+          if (!dlg) {
+            continue;
+          }
+          if (dlg === dialog) {
+            selfIdx = i;
+          }
+          if (activeDialog !== null && dlg === activeDialog) {
+            activeDialogIdx = i;
           }
         }
+        return {
+          foundSelf: selfIdx >= 0,
+          selfIdx,
+          activeDialogIdx,
+          snapshot,
+          boundary: fallbackBoundary,
+        };
+      };
+
+      const docScan =
+        typeof document !== 'undefined' && document !== null
+          ? scanDialogList(document, null)
+          : null;
+      const scan =
+        docScan !== null && docScan.foundSelf
+          ? docScan
+          : scanDialogList(container, container);
+
+      if (scan !== null && scan.foundSelf) {
+        let activeDialogRel: DialogRelation | null = null;
+        for (let i = 0; i < scan.snapshot.length; i += 1) {
+          const dlg = scan.snapshot[i];
+          if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
+            continue;
+          }
+          const rel = compareAgainstDialog(dlg, scan.boundary);
+          if (i === scan.activeDialogIdx) {
+            activeDialogRel = rel;
+          }
+          if (rel.kind === 'nested') {
+            if (rel.otherAbove) {
+              return true;
+            }
+          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
+            return true;
+          }
+        }
+        if (activeDialog !== null && activeDialog !== dialog) {
+          if (scan.activeDialogIdx < 0) {
+            if (isElementVisible(activeDialog)) {
+              const rel = compareAgainstDialog(activeDialog, null);
+              if (rel.kind === 'nested') {
+                return rel.otherAbove;
+              }
+              return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
+            }
+          } else if (allowSameZEarlierActive && activeDialogRel !== null) {
+            if (activeDialogRel.kind === 'nested') {
+              return activeDialogRel.otherAbove;
+            }
+            if (
+              activeDialogRel.otherZ > activeDialogRel.selfZ ||
+              (activeDialogRel.otherZ === activeDialogRel.selfZ && activeDialogRel.otherZ > 0)
+            ) {
+              return true;
+            }
+          }
+        }
+        return false;
       }
       if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
-        const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
-        return otherZ >= selfZ;
+        const rel = compareAgainstDialog(activeDialog, null);
+        if (rel.kind === 'nested') {
+          return rel.otherAbove;
+        }
+        return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
       }
       return false;
     } catch {
@@ -1514,7 +1602,10 @@ export function mountChronicleModal(
         }
         return;
       }
-      if (isEditableEventTarget(event.target) || isEditableEventTarget(active as EventTarget | null)) {
+      if (
+        isVisibleConnectedEditable(event.target) ||
+        isVisibleConnectedEditable(active)
+      ) {
         return;
       }
       event.preventDefault();
@@ -1627,7 +1718,7 @@ export function mountChronicleModal(
     if (destroyed) {
       return;
     }
-    if (summary === null) {
+    if (summary == null) {
       currentSummary = null;
       lastRenderSignature = null;
       hideSilently();
@@ -1726,6 +1817,13 @@ export function mountChronicleModal(
         // Ignore restricted window teardown errors.
       }
 
+      if (wasOpen) {
+        restoreFocus(shouldRestore);
+      } else {
+        previouslyFocused = null;
+        blurIfInsideModal();
+      }
+
       try {
         clearElementChildren(diffGridEl);
       } catch {
@@ -1750,11 +1848,6 @@ export function mountChronicleModal(
           // Ignore restricted DOM removal errors.
         }
       }
-    }
-    if (wasOpen) {
-      restoreFocus(shouldRestore);
-    } else {
-      previouslyFocused = null;
     }
   }
 

@@ -1379,6 +1379,89 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
         });
         const shortResult = entry.invoke(shortHarness.resources);
         assertVoiceSpecCompliance(shortHarness, shortResult, entry.maxPeakGain);
+
+        // R24-3: sub-1ms buffers must skip noise allocation entirely; 2ms buffers must keep envelopes <= start + dur
+        const sub1msHarness = createHarness({
+          whiteNoiseDurationSec: 0.0005,
+          pinkNoiseDurationSec: 0.0005,
+          startTimeSec: 0.25,
+        });
+        const sub1msResult = entry.invoke(sub1msHarness.resources);
+        assertVoiceSpecCompliance(sub1msHarness, sub1msResult, entry.maxPeakGain);
+        expect(
+          sub1msHarness.ctx.createdBufferSources,
+          `${entry.name} R24-3: sub-1ms noise buffers must allocate 0 buffer sources`,
+        ).toHaveLength(0);
+
+        const twoMsHarness = createHarness({
+          whiteNoiseDurationSec: 0.002,
+          pinkNoiseDurationSec: 0.002,
+          startTimeSec: 0.25,
+        });
+        const twoMsResult = entry.invoke(twoMsHarness.resources);
+        assertVoiceSpecCompliance(twoMsHarness, twoMsResult, entry.maxPeakGain);
+        if (shortHarness.ctx.createdBufferSources.length > 0) {
+          expect(
+            twoMsHarness.ctx.createdBufferSources.length,
+            `${entry.name} R25-7: 2ms buffer must actually allocate noise sources when 15ms buffer does`,
+          ).toBeGreaterThan(0);
+        }
+        let checkedGainEvents = 0;
+        let checkedFilterEvents = 0;
+        for (const bufSrc of twoMsHarness.ctx.createdBufferSources) {
+          const bufEnd = (bufSrc.startTime ?? 0.25) + (bufSrc.startDuration ?? 0.002) + 1e-6;
+          for (const target of bufSrc.connections) {
+            if (target instanceof MockBiquadFilterNode) {
+              for (const ev of target.frequency.events) {
+                checkedFilterEvents += 1;
+                expect(
+                  ev.time,
+                  `${entry.name} R24-3: 2ms buffer filter sweep must not exceed buffer end`,
+                ).toBeLessThanOrEqual(bufEnd);
+              }
+              for (const gainTarget of target.connections) {
+                if (gainTarget instanceof MockGainNode) {
+                  for (const ev of gainTarget.gain.events) {
+                    checkedGainEvents += 1;
+                    expect(
+                      ev.time,
+                      `${entry.name} R24-3: 2ms buffer gain ramp must not exceed buffer end`,
+                    ).toBeLessThanOrEqual(bufEnd);
+                  }
+                }
+              }
+            } else if (target instanceof MockGainNode) {
+              for (const ev of target.gain.events) {
+                checkedGainEvents += 1;
+                expect(
+                  ev.time,
+                  `${entry.name} R24-3: 2ms buffer direct gain ramp must not exceed buffer end`,
+                ).toBeLessThanOrEqual(bufEnd);
+              }
+              for (const filterTarget of target.connections) {
+                if (filterTarget instanceof MockBiquadFilterNode) {
+                  for (const ev of filterTarget.frequency.events) {
+                    checkedFilterEvents += 1;
+                    expect(
+                      ev.time,
+                      `${entry.name} R24-3: 2ms buffer post-gain filter sweep must not exceed buffer end`,
+                    ).toBeLessThanOrEqual(bufEnd);
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (twoMsHarness.ctx.createdBufferSources.length > 0) {
+          expect(
+            checkedGainEvents,
+            `${entry.name} R25-7: 2ms buffer verification must inspect >= 1 gain envelope event (no vacuous pass)`,
+          ).toBeGreaterThan(0);
+          expect(
+            checkedFilterEvents,
+            `${entry.name} R25-7: 2ms buffer verification must inspect >= 1 filter frequency event (no vacuous pass)`,
+          ).toBeGreaterThan(0);
+        }
       });
 
       it(`${entry.name}: sanitizes non-finite gainScale, -0, startTimeSec, and extreme rng values safely`, () => {
@@ -4549,7 +4632,9 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
         for (const badScale of extremeGainScales) {
           const h = createStandaloneHarness();
           const res = builder.invoke(h, 0.1, { gainScale: badScale });
-          assertStandaloneVoiceCompliance(h, 0.1, res, 0.28 * 1.5);
+          const strictCap =
+            Number.isFinite(badScale) && badScale <= 0 ? 0.28 * 0.08 : 0.28;
+          assertStandaloneVoiceCompliance(h, 0.1, res, strictCap);
         }
         for (const badBuf of unusableNoiseBufs) {
           const h = createStandaloneHarness({ noiseBuffer: badBuf });
@@ -4557,6 +4642,73 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
           assertStandaloneVoiceCompliance(h, 0.1, res, 0.28);
           expect(h.ctx.createdBufferSources).toHaveLength(0);
         }
+      }
+    });
+
+    it('[R26-2] degrades safely without throwing when direct voice builders receive throwing own getters or hostile Proxy opts', () => {
+      const throwingOpts: Record<string, unknown> = {};
+      for (const prop of [
+        'floor',
+        'isBossFloor',
+        'kind',
+        'tier',
+        'gainScale',
+        'reducedStimulus',
+        'getStaticFilter',
+      ]) {
+        Object.defineProperty(throwingOpts, prop, {
+          enumerable: true,
+          get() {
+            throw new Error(`hostile getter on ${prop}`);
+          },
+        });
+      }
+      const throwingProxy = new Proxy(
+        {},
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error('hostile proxy getOwnPropertyDescriptor');
+          },
+          get() {
+            throw new Error('hostile proxy get');
+          },
+        },
+      );
+
+      for (const hostile of [throwingOpts, throwingProxy]) {
+        const h1 = createHarness({ startTimeSec: 0.25 });
+        const r1 = buildFloorDescendVoice(
+          h1.resources,
+          hostile as unknown as Parameters<typeof buildFloorDescendVoice>[1],
+        );
+        assertVoiceSpecCompliance(h1, r1, 0.28);
+
+        const h2 = createHarness({ startTimeSec: 0.25 });
+        const r2 = buildEliteTrialVoice(
+          h2.resources,
+          hostile as unknown as Parameters<typeof buildEliteTrialVoice>[1],
+        );
+        assertVoiceSpecCompliance(h2, r2, 0.28);
+
+        const h3 = createStandaloneHarness();
+        const r3 = buildRelicSynergyVoice(
+          h3.audioCtx,
+          h3.audioDest,
+          h3.audioNoiseBuf,
+          0.25,
+          hostile as unknown as Parameters<typeof buildRelicSynergyVoice>[4],
+        );
+        assertStandaloneVoiceCompliance(h3, 0.25, r3, 0.28);
+
+        const h4 = createStandaloneHarness();
+        const r4 = buildRunRelightVoice(
+          h4.audioCtx,
+          h4.audioDest,
+          h4.audioNoiseBuf,
+          0.25,
+          hostile as unknown as Parameters<typeof buildRunRelightVoice>[4],
+        );
+        assertStandaloneVoiceCompliance(h4, 0.25, r4, 0.28);
       }
     });
   });

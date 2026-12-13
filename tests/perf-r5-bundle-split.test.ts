@@ -97,6 +97,7 @@ describe('R5-A: Vite 8 / Rolldown bundle splitting & cold-load configuration', (
       'save-layer',
       'render-stage',
       'render-fx',
+      'ui-adapter',
       'ui-core',
       'ui-modals',
     ]);
@@ -273,6 +274,7 @@ describe('R5-A: Vite 8 / Rolldown bundle splitting & cold-load configuration', (
       'save-layer',
       'render-stage',
       'render-fx',
+      'ui-adapter',
       'ui-core',
       'ui-modals',
     ]) {

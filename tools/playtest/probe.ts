@@ -152,8 +152,12 @@ export interface UiLayoutOverflowSample {
     | 'whisper_overflow'
     | 'synergy_strip_overflow'
     | 'synergy_pill_clipped'
+    | 'synergy_overflow_cue_missing'
+    | 'relic_overflow_cue_missing'
     | 'coach_strip_overflow'
     | 'pact_replace_affix_clipped'
+    | 'pact_replace_diff_overflow'
+    | 'battle_popover_overflow'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
   readonly selector: string;
@@ -367,6 +371,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   let pauseEpoch = 0;
   let activeResumeWaitEpoch = -1;
   let activeResumeWaitPromise = null;
+  let cancelActiveResumeWait = null;
   let activePerfPauseStart = null;
   let activePerfResumeTs = null;
   let skipGameplayRafRemaining = 0;
@@ -1310,10 +1315,110 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
   const readUiLayoutOverflows = () => {
     const uiLayoutOverflows = [];
-    const checkOverflowEl = (kind, selector, el, axis, sampleText) => {
+    const windowViewportRight =
+      typeof window !== 'undefined' &&
+      Number.isFinite(window.innerWidth) &&
+      window.innerWidth > 0
+        ? window.innerWidth
+        : 0;
+    const windowViewportBottom =
+      typeof window !== 'undefined' &&
+      Number.isFinite(window.innerHeight) &&
+      window.innerHeight > 0
+        ? window.innerHeight
+        : 0;
+    const checkRelicHeaderOverflowCue = (
+      kind,
+      containerEl,
+      containerSelector,
+      overflowClassName,
+      cueClassName,
+      overflowAxis,
+      overflowScrollPx,
+      overflowClientPx,
+    ) => {
+      const hasOverflowClass =
+        containerEl.classList && typeof containerEl.classList.contains === 'function'
+          ? Boolean(containerEl.classList.contains(overflowClassName))
+          : typeof containerEl.className === 'string' &&
+            (' ' + containerEl.className + ' ')
+              .replace(/\\s+/g, ' ')
+              .indexOf(' ' + overflowClassName + ' ') !== -1;
+      const relicHeaderEl = document.querySelector('.nc-relic-header');
+      const cueSelector = '.nc-relic-header .' + cueClassName;
+      const cueEl =
+        (relicHeaderEl && typeof relicHeaderEl.querySelector === 'function'
+          ? relicHeaderEl.querySelector('.' + cueClassName)
+          : null) || document.querySelector(cueSelector);
+      const cueVisible = Boolean(
+        cueEl &&
+          !cueEl.hidden &&
+          !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+      );
+      const cueText = cueVisible ? String(cueEl.textContent || '').trim() : '';
+      if (!hasOverflowClass) {
+        uiLayoutOverflows.push({
+          kind,
+          selector: containerSelector,
+          axis: overflowAxis,
+          scrollPx: Math.round(overflowScrollPx),
+          clientPx: Math.round(overflowClientPx),
+          sampleText: 'missing ' + overflowClassName + ' class',
+        });
+      } else if (!cueVisible || cueText.length === 0) {
+        uiLayoutOverflows.push({
+          kind,
+          selector: cueSelector,
+          axis: overflowAxis,
+          scrollPx: Math.round(overflowScrollPx),
+          clientPx: Math.round(overflowClientPx),
+          sampleText: !cueEl
+            ? 'missing .' + cueClassName
+            : !cueVisible
+              ? 'hidden .' + cueClassName
+              : 'blank .' + cueClassName,
+        });
+      } else if (typeof cueEl.getBoundingClientRect === 'function') {
+        const cueRect = cueEl.getBoundingClientRect();
+        const headerRect =
+          relicHeaderEl && typeof relicHeaderEl.getBoundingClientRect === 'function'
+            ? relicHeaderEl.getBoundingClientRect()
+            : null;
+        const headerVisibleRight =
+          headerRect && Number.isFinite(headerRect.right) && headerRect.right > 0
+            ? windowViewportRight > 0
+              ? Math.min(headerRect.right, windowViewportRight)
+              : headerRect.right
+            : windowViewportRight;
+        if (!cueRect || !Number.isFinite(cueRect.width) || cueRect.width <= 0) {
+          uiLayoutOverflows.push({
+            kind,
+            selector: cueSelector,
+            axis: 'x',
+            scrollPx: 0,
+            clientPx: Math.round(headerVisibleRight),
+            sampleText: 'zero-width cue: ' + cueText.slice(0, 32),
+          });
+        } else if (
+          Number.isFinite(cueRect.right) &&
+          headerVisibleRight > 0 &&
+          cueRect.right > headerVisibleRight + 2
+        ) {
+          uiLayoutOverflows.push({
+            kind,
+            selector: cueSelector,
+            axis: 'x',
+            scrollPx: Math.round(cueRect.right),
+            clientPx: Math.round(headerVisibleRight),
+            sampleText: 'clipped cue: ' + cueText.slice(0, 36),
+          });
+        }
+      }
+    };
+    const checkOverflowEl = (kind, selector, el, axis, sampleText, skipScrollable = true) => {
       if (!el || el.hidden) return;
       if (typeof el.closest === 'function' && el.closest('[hidden]')) return;
-      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      if (skipScrollable && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
         try {
           const cs = window.getComputedStyle(el);
           if (cs) {
@@ -1378,15 +1483,21 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (typeof synergyStripEl.getBoundingClientRect === 'function') {
           try {
             const stripRect = synergyStripEl.getBoundingClientRect();
-            const viewportRight =
-              typeof window !== 'undefined' &&
-              Number.isFinite(window.innerWidth) &&
-              window.innerWidth > 0
-                ? window.innerWidth
-                : stripRect.right;
+            const hasMeasuredStripRect = Boolean(
+              stripRect &&
+                Number.isFinite(stripRect.right) &&
+                Number.isFinite(stripRect.width) &&
+                stripRect.width > 0,
+            );
             const visibleRight =
-              stripRect.right > 0 ? Math.min(stripRect.right, viewportRight) : viewportRight;
-            if (visibleRight > 0) {
+              hasMeasuredStripRect && stripRect.right > 0
+                ? windowViewportRight > 0
+                  ? Math.min(stripRect.right, windowViewportRight)
+                  : stripRect.right
+                : windowViewportRight;
+            if (visibleRight > 0 || hasMeasuredStripRect) {
+              let stripClippedPillCount = 0;
+              let maxStripClippedPillRight = -Infinity;
               for (let i = 0; i < activePillEls.length; i += 1) {
                 const pEl = activePillEls[i];
                 if (
@@ -1398,7 +1509,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                   continue;
                 }
                 const pr = pEl.getBoundingClientRect();
-                if (pr.width > 0 && pr.right > visibleRight + 2) {
+                if (!pr || !Number.isFinite(pr.width) || pr.width <= 0 || !Number.isFinite(pr.right)) {
+                  continue;
+                }
+                if (visibleRight > 0 && pr.right > visibleRight + 2) {
                   uiLayoutOverflows.push({
                     kind: 'synergy_pill_clipped',
                     selector: '.nc-synergy-strip .nc-synergy-pill',
@@ -1408,8 +1522,72 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     sampleText: String(pEl.textContent || '').trim().slice(0, 48),
                   });
                 }
+                if (hasMeasuredStripRect && pr.right > stripRect.right + 2) {
+                  stripClippedPillCount += 1;
+                  if (pr.right > maxStripClippedPillRight) {
+                    maxStripClippedPillRight = pr.right;
+                  }
+                }
+              }
+              // @mon-ui R69-B7W (113ac1e9) [R107-Play-1] + @mon-core [R115-6] overflow cue contract:
+              // whenever >=1 synergy pill overflows the strip itself (pr.right > stripRect.right + 2,
+              // matching src/ui/hud.ts syncSynergyStripOverflow), .nc-synergy-strip--overflow AND a
+              // visible, non-empty, unclipped .nc-relic-header .nc-synergy-overflow-cue MUST be active!
+              if (stripClippedPillCount > 0) {
+                checkRelicHeaderOverflowCue(
+                  'synergy_overflow_cue_missing',
+                  synergyStripEl,
+                  '.nc-synergy-strip',
+                  'nc-synergy-strip--overflow',
+                  'nc-synergy-overflow-cue',
+                  'x',
+                  maxStripClippedPillRight,
+                  stripRect.right,
+                );
               }
             }
+          } catch {
+            // Ignore rect read errors in minimal headless environments
+          }
+        }
+      }
+    }
+    // Commit R32: @mon-ui R69-B7Q/B7U .nc-relic-list vertical overflow cue contract (1:1 aligned
+    // with src/ui/hud.ts measureRelicListOverflow / commitRelicListOverflowDom): whenever visible
+    // .nc-relic-list has >=1 .nc-relic-slot and scrollH - clientH - scrollT > 2, .nc-relic-list--overflow
+    // AND a visible, non-empty, unclipped .nc-relic-header .nc-relic-overflow-cue MUST be active!
+    const relicListEl = document.querySelector('.nc-relic-list');
+    if (relicListEl) {
+      const relicListHidden = Boolean(
+        relicListEl.hidden ||
+          (typeof relicListEl.closest === 'function' && relicListEl.closest('[hidden]')),
+      );
+      const relicSlotEls =
+        !relicListHidden && typeof relicListEl.querySelectorAll === 'function'
+          ? relicListEl.querySelectorAll('.nc-relic-slot')
+          : [];
+      if (!relicListHidden && relicSlotEls.length > 0) {
+        const rawClientH = relicListEl.clientHeight;
+        const rawScrollH = relicListEl.scrollHeight;
+        const rawScrollT = relicListEl.scrollTop;
+        const clientH =
+          typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+        const scrollH =
+          typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+        const scrollT =
+          typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+        if (clientH > 0 && scrollH > 0 && scrollH - clientH - scrollT > 2) {
+          try {
+            checkRelicHeaderOverflowCue(
+              'relic_overflow_cue_missing',
+              relicListEl,
+              '.nc-relic-list',
+              'nc-relic-list--overflow',
+              'nc-relic-overflow-cue',
+              'y',
+              scrollH - scrollT,
+              clientH,
+            );
           } catch {
             // Ignore rect read errors in minimal headless environments
           }
@@ -1438,6 +1616,158 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const aEl = affixEls[i];
         checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'y', aEl.textContent);
         checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'x', aEl.textContent);
+      }
+      const diffRowEls = document.querySelectorAll('.nc-pact-replace-backdrop .nc-pact-replace-diff');
+      for (let i = 0; i < diffRowEls.length; i += 1) {
+        const dEl = diffRowEls[i];
+        checkOverflowEl('pact_replace_diff_overflow', '.nc-pact-replace-diff', dEl, 'x', dEl.textContent);
+        checkOverflowEl('pact_replace_diff_overflow', '.nc-pact-replace-diff', dEl, 'y', dEl.textContent);
+        if (
+          dEl &&
+          !dEl.hidden &&
+          !(typeof dEl.closest === 'function' && dEl.closest('[hidden]')) &&
+          typeof dEl.querySelectorAll === 'function'
+        ) {
+          let rowRect = null;
+          try {
+            rowRect =
+              typeof dEl.getBoundingClientRect === 'function' ? dEl.getBoundingClientRect() : null;
+          } catch {
+            rowRect = null;
+          }
+          const hasMeasuredRowRight = Boolean(
+            rowRect &&
+              Number.isFinite(rowRect.right) &&
+              Number.isFinite(rowRect.width) &&
+              rowRect.width > 0,
+          );
+          const rowVisibleRight =
+            hasMeasuredRowRight && rowRect.right > 0
+              ? windowViewportRight > 0
+                ? Math.min(rowRect.right, windowViewportRight)
+                : rowRect.right
+              : windowViewportRight;
+          const diffChipEls = dEl.querySelectorAll('.nc-pact-replace-diff-chip');
+          for (let j = 0; j < diffChipEls.length; j += 1) {
+            const chipEl = diffChipEls[j];
+            checkOverflowEl(
+              'pact_replace_diff_overflow',
+              '.nc-pact-replace-diff-chip',
+              chipEl,
+              'x',
+              chipEl.textContent,
+            );
+            if (
+              chipEl &&
+              !chipEl.hidden &&
+              !(typeof chipEl.closest === 'function' && chipEl.closest('[hidden]')) &&
+              typeof chipEl.getBoundingClientRect === 'function'
+            ) {
+              try {
+                const cr = chipEl.getBoundingClientRect();
+                if (
+                  cr &&
+                  Number.isFinite(cr.width) &&
+                  cr.width > 0 &&
+                  Number.isFinite(cr.right) &&
+                  rowVisibleRight > 0 &&
+                  cr.right > rowVisibleRight + 2
+                ) {
+                  uiLayoutOverflows.push({
+                    kind: 'pact_replace_diff_overflow',
+                    selector: '.nc-pact-replace-diff-chip',
+                    axis: 'x',
+                    scrollPx: Math.round(cr.right),
+                    clientPx: Math.round(rowVisibleRight),
+                    sampleText: String(chipEl.textContent || '').trim().slice(0, 48),
+                  });
+                }
+              } catch {
+                // Ignore rect read errors in minimal headless environments
+              }
+            }
+          }
+        }
+      }
+    }
+    const battlePopoverSelectors = [
+      '.nc-battle-log-drawer',
+      '.nc-target-popover',
+      '.nc-pact-popover',
+      '.nc-skill-popover',
+      '.nc-party-affix-popover',
+    ];
+    for (let i = 0; i < battlePopoverSelectors.length; i += 1) {
+      const sel = battlePopoverSelectors[i];
+      const popEl = document.querySelector(sel);
+      const popVisible = Boolean(
+        popEl &&
+          !popEl.hidden &&
+          !(typeof popEl.closest === 'function' && popEl.closest('[hidden]')),
+      );
+      if (!popVisible || !popEl) continue;
+      // Per CSS Overflow L3, declaring only overflow-y: auto promotes computed overflowX to 'auto';
+      // enforce horizontal overflow detection (skipScrollable=false) while still honoring intentional vertical scroll.
+      checkOverflowEl('battle_popover_overflow', sel, popEl, 'x', popEl.textContent, false);
+      checkOverflowEl('battle_popover_overflow', sel, popEl, 'y', popEl.textContent, true);
+      if (typeof popEl.getBoundingClientRect === 'function') {
+        try {
+          const pr = popEl.getBoundingClientRect();
+          if (
+            pr &&
+            Number.isFinite(pr.width) &&
+            pr.width > 0 &&
+            Number.isFinite(pr.height) &&
+            pr.height > 0
+          ) {
+            if (windowViewportRight > 0) {
+              if (Number.isFinite(pr.right) && pr.right > windowViewportRight + 2) {
+                uiLayoutOverflows.push({
+                  kind: 'battle_popover_overflow',
+                  selector: sel,
+                  axis: 'x',
+                  scrollPx: Math.round(pr.right),
+                  clientPx: Math.round(windowViewportRight),
+                  sampleText: 'viewport-right: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+              if (Number.isFinite(pr.left) && pr.left < -2) {
+                uiLayoutOverflows.push({
+                  kind: 'battle_popover_overflow',
+                  selector: sel,
+                  axis: 'x',
+                  scrollPx: Math.round(-pr.left),
+                  clientPx: 0,
+                  sampleText: 'viewport-left: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+            }
+            if (windowViewportBottom > 0) {
+              if (Number.isFinite(pr.bottom) && pr.bottom > windowViewportBottom + 2) {
+                uiLayoutOverflows.push({
+                  kind: 'battle_popover_overflow',
+                  selector: sel,
+                  axis: 'y',
+                  scrollPx: Math.round(pr.bottom),
+                  clientPx: Math.round(windowViewportBottom),
+                  sampleText: 'viewport-bottom: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+              if (Number.isFinite(pr.top) && pr.top < -2) {
+                uiLayoutOverflows.push({
+                  kind: 'battle_popover_overflow',
+                  selector: sel,
+                  axis: 'y',
+                  scrollPx: Math.round(-pr.top),
+                  clientPx: 0,
+                  sampleText: 'viewport-top: ' + String(popEl.textContent || '').trim().slice(0, 32),
+                });
+              }
+            }
+          }
+        } catch {
+          // Ignore rect read errors in minimal headless environments
+        }
       }
     }
     const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
@@ -1887,6 +2217,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     pausePerfRecording() {
       pauseDepth += 1;
       if (pauseDepth === 1) {
+        if (cancelActiveResumeWait !== null) {
+          const cancel = cancelActiveResumeWait;
+          cancelActiveResumeWait = null;
+          cancel();
+        }
         pauseEpoch += 1;
         activeResumeWaitEpoch = -1;
         activeResumeWaitPromise = null;
@@ -1965,6 +2300,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         return activeResumeWaitPromise;
       }
       let settled = false;
+      let finishRef = null;
       const waitPromise = new Promise((resolve) => {
         let timerId = null;
         let pollRafId = null;
@@ -1974,6 +2310,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (activeResumeWaitEpoch === myEpoch) {
             activeResumeWaitEpoch = -1;
             activeResumeWaitPromise = null;
+          }
+          if (cancelActiveResumeWait === cancelThisWait) {
+            cancelActiveResumeWait = null;
           }
           if (timerId !== null) {
             clearTimeout(timerId);
@@ -1999,6 +2338,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           }
           resolve(pauseEpoch !== myEpoch ? true : drainedByRaf);
         };
+        const cancelThisWait = () => finish(true);
+        finishRef = cancelThisWait;
         if (typeof setTimeout === 'function') {
           timerId = setTimeout(() => finish(false), limitMs);
         }
@@ -2025,6 +2366,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       if (!settled) {
         activeResumeWaitEpoch = myEpoch;
         activeResumeWaitPromise = waitPromise;
+        cancelActiveResumeWait = finishRef;
       }
       return waitPromise;
     },
@@ -2302,6 +2644,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       recentKeys.length = 0;
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
+      if (cancelActiveResumeWait !== null) {
+        const cancel = cancelActiveResumeWait;
+        cancelActiveResumeWait = null;
+        cancel();
+      }
       pauseDepth = 0;
       pauseEpoch += 1;
       activeResumeWaitEpoch = -1;
@@ -3014,6 +3361,7 @@ export function aggregateProbeTelemetry(
         : undefined;
     const soleResolvedHz = resolveEffectiveMeasuredHz(sole.framePacing);
     const soleUnmeasured =
+      !Number.isFinite(sole.framePacing.totalFrames) ||
       sole.framePacing.totalFrames <= 0 ||
       segMedianMs === undefined ||
       segEffectiveHz === undefined ||
@@ -3108,8 +3456,12 @@ export function aggregateProbeTelemetry(
     const segmentIndex = segIdx + 1;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
-    gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
-    bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+    for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
+      gameplayFrameDeltas.push(seg.rawFrames.gameplayFrameDeltas[i]!);
+    }
+    for (let i = 0; i < seg.rawFrames.bootFrameDeltas.length; i += 1) {
+      bootFrameDeltas.push(seg.rawFrames.bootFrameDeltas[i]!);
+    }
     perSegmentSlowFrames.push(
       Array.isArray(seg.framePacing.slowFramesOver50ms) &&
         seg.framePacing.slowFramesOver50ms.length > 0
@@ -3122,6 +3474,7 @@ export function aggregateProbeTelemetry(
       Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0;
     const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
     if (
+      Number.isFinite(seg.framePacing.totalFrames) &&
       seg.framePacing.totalFrames > 0 &&
       segMedianValid &&
       segEffectiveValid &&

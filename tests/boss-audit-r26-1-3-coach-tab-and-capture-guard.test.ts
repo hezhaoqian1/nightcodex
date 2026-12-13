@@ -332,11 +332,25 @@ function replayPlanOnLiveExploreScene(
 }
 
 describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe divergence', () => {
-  it('1a (clear_adds): unlocked seal_jade (charge=0, owns uni_jade_bolt) targeting front Boss needs 2 Tabs to reach back add and emits multi-[Tab] guidance (matches live ExploreScene + computeBattleTabPresses)', () => {
-    const sealJade = mkUnit('p_seal_jade', 'seal_jade', 'front', {
+  it('1a (clear_adds): unlocked unit matches [R110-5] castability gate (charge=0 uncastable -> 1 Tab; charge=1 castable -> 0-Tab back-snipe on sole back add & 2-Tab multi-[Tab] on 2-add front guard) across live ExploreScene, computeBattleTabPresses, and coach', () => {
+    // [J] corrode_rend (Metal, single-target) + [K] uni_jade_bolt (Wood, rowTarget='back', charge=1):
+    // when charge=0, [K] is uncastable -> coach falls back to [J] (1 Tab straight to guard).
+    // when charge=1 on sole back add, coach prefers direct 0-Tab back-snipe [K]; when a front guard (idx 1)
+    // is the lowest-HP target alongside a back add (idx 2), coach targets front guard (idx 1) via [J] while
+    // castable [K] triggers [R110-5] divergence on front Boss(0) -> 2 Tabs (先点击或连按 [Tab])!
+    const sealJadeUncastable = mkUnit('p_seal_jade', 'seal_jade', 'front', {
       hp: 140,
       maxHp: 140,
-      charge: 0, // [L] uni_jade_bolt uncastable -> coach recommends [J] seal_vine (rowTarget='front')
+      atk: 30,
+      charge: 0, // [K] uni_jade_bolt uncastable under [R110-5] -> 1st Tab cycles 0 -> 1 directly
+      skillIds: ['corrode_rend', 'uni_jade_bolt'],
+    });
+    const sealJadeCastable = mkUnit('p_seal_jade', 'seal_jade', 'front', {
+      hp: 140,
+      maxHp: 140,
+      atk: 30,
+      charge: 1, // [K] uni_jade_bolt castable -> 1st Tab locks front Boss(0), 2nd Tab cycles 0 -> 1
+      skillIds: ['corrode_rend', 'uni_jade_bolt'],
     });
     const bench = mkUnit('p_bench', 'seal_stele', 'back', {
       hp: 140,
@@ -350,31 +364,72 @@ describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe dive
       element: 'fire',
     });
     const backAdd = mkUnit('add_moss_1', 'corrode_moss', 'back', {
-      hp: 40,
+      hp: 22,
       maxHp: 60,
       shield: 0,
     });
+    const clearAddsCharge = {
+      ultimateId: 'fume_blight',
+      element: 'fire' as const,
+      targetRow: 'all' as const,
+      basePower: 42,
+      pierceShield: true,
+      remainingTurns: 1,
+      totalTurns: 2,
+      interruptKinds: ['clear_adds' as const],
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+    };
 
-    const { state, vm } = buildBossStateAndVm({
+    // [R110-5] Case 0: charge=0 -> [K] uni_jade_bolt uncastable -> 1 Tab straight to guard
+    const uncastableFix = buildBossStateAndVm({
       archetypeId: 'f3_fume',
-      party: [sealJade, bench],
+      party: [sealJadeUncastable, bench],
       enemies: [boss, backAdd],
       bossUid: 'boss_fume_0',
       phase: 2,
       maxPhases: 2,
-      charge: {
-        ultimateId: 'fume_blight',
-        element: 'fire',
-        targetRow: 'all',
-        basePower: 42,
-        pierceShield: true,
-        remainingTurns: 1,
-        totalTurns: 2,
-        interruptKinds: ['clear_adds'],
-        backlashDamageBp: 800,
-        backlashWeakness: 2,
-        backlashVulnerable: 1,
-      },
+      charge: clearAddsCharge,
+      selectedTargetIndex: 0,
+      hasManualTargetSelection: false,
+    });
+    expect(
+      hasAutoBackRowSnipeDivergence(uncastableFix.state, uncastableFix.state.battle!.enemies, 0, false),
+    ).toBe(false);
+    expect(
+      computeBattleTabPresses(uncastableFix.state, uncastableFix.state.battle!.enemies, 0, 1, false),
+    ).toBe(1);
+    expect(countLiveSceneTabsToTarget(uncastableFix.state, 0, false, 1)).toBe(1);
+    const hintUncastable = resolveBossBattleTacticalHint(
+      uncastableFix.state,
+      uncastableFix.vm,
+      CONTENT_PACK,
+      false,
+    );
+    expect(hintUncastable).not.toBeNull();
+    expect(hintUncastable!.text).toContain('先按 [Tab] 切至护卫「苔蚀兽」');
+    expect(hintUncastable!.text).not.toContain('连按 [Tab]');
+    const hintUncastableNoPack = resolveBossBattleTacticalHint(
+      uncastableFix.state,
+      uncastableFix.vm,
+      undefined,
+      false,
+    );
+    expect(hintUncastableNoPack).not.toBeNull();
+    expect(hintUncastableNoPack!.text).toContain('先按 [Tab] 切至护卫「苔蚀兽」');
+    expect(hintUncastableNoPack!.text).not.toContain('连按 [Tab]');
+
+    // [R110-5] Case 1: charge=1 -> [K] uni_jade_bolt castable -> ExploreScene/strategy have back-snipe divergence (2 Tabs to cycle),
+    // while Coach smartly recommends 0-Tab direct back-snipe [K] without requiring [Tab]!
+    const { state, vm } = buildBossStateAndVm({
+      archetypeId: 'f3_fume',
+      party: [sealJadeCastable, bench],
+      enemies: [boss, backAdd],
+      bossUid: 'boss_fume_0',
+      phase: 2,
+      maxPhases: 2,
+      charge: clearAddsCharge,
       selectedTargetIndex: 0,
       hasManualTargetSelection: false,
     });
@@ -387,17 +442,100 @@ describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe dive
     const hintUnlocked = resolveBossBattleTacticalHint(state, vm, CONTENT_PACK, false);
     expect(hintUnlocked).not.toBeNull();
     expect(hintUnlocked!.stepTag).toBe('蓄力打断');
-    expect(hintUnlocked!.highlightAction).toBeNull();
-    expect(hintUnlocked!.text).toContain('先点击或连按 [Tab] 切至护卫「苔蚀兽」');
-    expect(hintUnlocked!.text).toContain('藤篆缠石');
-    assertCleanCoachCopy(hintUnlocked!.stepTag, hintUnlocked!.text, 'R26-1a seal_jade unlocked');
+    expect(hintUnlocked!.highlightAction).toBe('skill1');
+    expect(hintUnlocked!.text).not.toContain('[Tab]');
+    assertCleanCoachCopy(hintUnlocked!.stepTag, hintUnlocked!.text, 'R26-1a seal_jade castable 0-tab');
 
-    // Omitted-ContentPack fallback must also detect back-snipe divergence via SkillSlotView.rowTarget
-    const hintNoPack = resolveBossBattleTacticalHint(state, vm, undefined, false);
-    expect(hintNoPack).not.toBeNull();
-    expect(hintNoPack!.highlightAction).toBeNull();
-    expect(hintNoPack!.text).toContain('先点击或连按 [Tab] 切至护卫「苔蚀兽」');
-    assertCleanCoachCopy(hintNoPack!.stepTag, hintNoPack!.text, 'R26-1a seal_jade no-pack');
+    // [R110-5] Case 1b (2-add clear_adds positive multi-[Tab] coverage):
+    // [frontBoss(0), frontAdd(1, hp=20), backAdd(2, hp=80)] -> coach targets frontAdd(1) via [J] (cyclicDelta=1).
+    // charge=0 ([K] uncastable) -> 1 Tab -> 先按 [Tab] 切至护卫;
+    // charge=1 ([K] castable)   -> 2 Tabs (1st Tab locks Boss 0, 2nd Tab -> frontAdd 1) -> 先点击或连按 [Tab] 切至护卫!
+    const frontAddLow = mkUnit('add_front_low_1', 'corrode_rust', 'front', {
+      hp: 20,
+      maxHp: 70,
+      shield: 0,
+    });
+    const backAddHeavy = mkUnit('add_back_heavy_2', 'corrode_moss', 'back', {
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+    });
+    const twoAddUncastable = buildBossStateAndVm({
+      archetypeId: 'f3_fume',
+      party: [sealJadeUncastable, bench],
+      enemies: [boss, frontAddLow, backAddHeavy],
+      bossUid: 'boss_fume_0',
+      phase: 2,
+      maxPhases: 2,
+      charge: clearAddsCharge,
+      selectedTargetIndex: 0,
+      hasManualTargetSelection: false,
+    });
+    expect(
+      computeBattleTabPresses(
+        twoAddUncastable.state,
+        twoAddUncastable.state.battle!.enemies,
+        0,
+        1,
+        false,
+      ),
+    ).toBe(1);
+    expect(countLiveSceneTabsToTarget(twoAddUncastable.state, 0, false, 1)).toBe(1);
+    for (const pack of [CONTENT_PACK, undefined] as const) {
+      const h = resolveBossBattleTacticalHint(
+        twoAddUncastable.state,
+        twoAddUncastable.vm,
+        pack,
+        false,
+      );
+      expect(h).not.toBeNull();
+      expect(h!.highlightAction).toBeNull();
+      expect(h!.text).toContain('先按 [Tab] 切至护卫');
+      expect(h!.text).not.toContain('连按 [Tab]');
+    }
+
+    const twoAddCastable = buildBossStateAndVm({
+      archetypeId: 'f3_fume',
+      party: [sealJadeCastable, bench],
+      enemies: [boss, frontAddLow, backAddHeavy],
+      bossUid: 'boss_fume_0',
+      phase: 2,
+      maxPhases: 2,
+      charge: clearAddsCharge,
+      selectedTargetIndex: 0,
+      hasManualTargetSelection: false,
+    });
+    expect(
+      hasAutoBackRowSnipeDivergence(
+        twoAddCastable.state,
+        twoAddCastable.state.battle!.enemies,
+        0,
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      computeBattleTabPresses(
+        twoAddCastable.state,
+        twoAddCastable.state.battle!.enemies,
+        0,
+        1,
+        false,
+      ),
+    ).toBe(2);
+    expect(countLiveSceneTabsToTarget(twoAddCastable.state, 0, false, 1)).toBe(2);
+    for (const pack of [CONTENT_PACK, undefined] as const) {
+      const h = resolveBossBattleTacticalHint(
+        twoAddCastable.state,
+        twoAddCastable.vm,
+        pack,
+        false,
+      );
+      expect(h).not.toBeNull();
+      expect(h!.stepTag).toBe('蓄力打断');
+      expect(h!.highlightAction).toBeNull();
+      expect(h!.text).toContain('先点击或连按 [Tab] 切至护卫');
+      assertCleanCoachCopy(h!.stepTag, h!.text, `R26-1a 2-add castable pack=${String(pack !== undefined)}`);
+    }
 
     // Control 1: once manually locked on Boss(0), only 1 Tab is needed -> singular 先按 [Tab]
     expect(computeBattleTabPresses(state, state.battle!.enemies, 0, 1, true)).toBe(1);
@@ -431,6 +569,55 @@ describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe dive
     expect(hintPassive).not.toBeNull();
     expect(hintPassive!.text).toContain('先按 [Tab] 切至护卫「苔蚀兽」');
     expect(hintPassive!.text).not.toContain('连按 [Tab]');
+
+    // Control 3 ([R110-5] 3-slot boundary + cooldown): back-snipe in 4th active slot OR on active cooldown -> 1 Tab
+    const fourthSlotLead = mkUnit('p_slot4', 'corrode_moss', 'front', {
+      hp: 140,
+      maxHp: 140,
+      skillIds: ['corrode_spore', 'corrode_rend', 'seal_vine', 'echo_bell'],
+    });
+    const slot4Fix = buildBossStateAndVm({
+      archetypeId: 'f3_fume',
+      party: [fourthSlotLead, bench],
+      enemies: [boss, backAdd],
+      bossUid: 'boss_fume_0',
+      phase: 2,
+      maxPhases: 2,
+      charge: clearAddsCharge,
+      selectedTargetIndex: 0,
+      hasManualTargetSelection: false,
+    });
+    expect(hasAutoBackRowSnipeDivergence(slot4Fix.state, slot4Fix.state.battle!.enemies, 0, false)).toBe(false);
+    expect(countLiveSceneTabsToTarget(slot4Fix.state, 0, false, 1)).toBe(1);
+    const hintSlot4 = resolveBossBattleTacticalHint(slot4Fix.state, slot4Fix.vm, CONTENT_PACK, false);
+    expect(hintSlot4).not.toBeNull();
+    expect(hintSlot4!.text).toContain('先按 [Tab] 切至护卫「苔蚀兽」');
+    expect(hintSlot4!.text).not.toContain('连按 [Tab]');
+
+    const cdBlockedState: RunState = {
+      ...state,
+      battle: {
+        ...state.battle!,
+        skillCooldowns: { [`${sealJadeCastable.uid}:uni_jade_bolt`]: 2 },
+      },
+    };
+    const cdBlockedVm = projectRunStateToViewModel(cdBlockedState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    expect(
+      hasAutoBackRowSnipeDivergence(cdBlockedState, cdBlockedState.battle!.enemies, 0, false),
+    ).toBe(false);
+    expect(countLiveSceneTabsToTarget(cdBlockedState, 0, false, 1)).toBe(1);
+    const hintCdBlocked = resolveBossBattleTacticalHint(
+      cdBlockedState,
+      cdBlockedVm,
+      CONTENT_PACK,
+      false,
+    );
+    expect(hintCdBlocked).not.toBeNull();
+    expect(hintCdBlocked!.text).toContain('先按 [Tab] 切至护卫「苔蚀兽」');
+    expect(hintCdBlocked!.text).not.toContain('连按 [Tab]');
   });
 
   it('1b (unlocked front add before back Boss): [frontAdd(0), backBoss(1)] with back-snipe unit emits multi-[Tab] 切回镇守 across P0.5/P1/P3, while locked or non-back-snipe unit stays single [Tab]', () => {
@@ -445,11 +632,11 @@ describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe dive
       skillIds: ['seal_bulwark'],
     });
 
-    // Case A (P1 intact shield): seal_jade (owns uni_jade_bolt) casting [J] seal_vine against back-row Boss
+    // Case A (P1 intact shield): seal_jade (charge=1 so uni_jade_bolt castable) against back-row Boss
     const sealJade = mkUnit('p_seal_jade', 'seal_jade', 'front', {
       hp: 140,
       maxHp: 140,
-      charge: 0,
+      charge: 1,
     });
     const backBossShielded = mkUnit('boss_back_1', 'seal_edict', 'back', {
       hp: 180,
@@ -477,8 +664,47 @@ describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe dive
     expect(hP1Unlocked!.stepTag).toBe('镇守破盾');
     expect(hP1Unlocked!.highlightAction).toBeNull();
     expect(hP1Unlocked!.text).toContain('先点击镇守或连按 [Tab] 切回镇守');
-    expect(hP1Unlocked!.text).toContain('藤篆缠石');
     assertCleanCoachCopy(hP1Unlocked!.stepTag, hP1Unlocked!.text, 'R26-1b P1 frontAdd->backBoss unlocked');
+
+    // Omitted-ContentPack fallback must also detect castable back-snipe divergence via SkillSlotView.rowTarget & castable
+    const hP1UnlockedNoPack = resolveBossBattleTacticalHint(p1Fix.state, p1Fix.vm, undefined, false);
+    expect(hP1UnlockedNoPack).not.toBeNull();
+    expect(hP1UnlockedNoPack!.highlightAction).toBeNull();
+    expect(hP1UnlockedNoPack!.text).toContain('先点击镇守或连按 [Tab] 切回镇守');
+    assertCleanCoachCopy(
+      hP1UnlockedNoPack!.stepTag,
+      hP1UnlockedNoPack!.text,
+      'R26-1b P1 frontAdd->backBoss no-pack',
+    );
+
+    // [R110-5] Control: same seal_jade at charge=0 (uni_jade_bolt uncastable) -> 1 Tab -> singular 先按 [Tab] 切回镇守
+    const sealJadeZeroCharge = mkUnit('p_seal_jade', 'seal_jade', 'front', {
+      hp: 140,
+      maxHp: 140,
+      charge: 0,
+    });
+    const p1ZeroFix = buildBossStateAndVm({
+      archetypeId: 'f3_abyss',
+      party: [sealJadeZeroCharge, bench],
+      enemies: [frontAdd, backBossShielded],
+      bossUid: 'boss_back_1',
+      phase: 2,
+      maxPhases: 2,
+      bossShieldBroken: false,
+      selectedTargetIndex: 0,
+      hasManualTargetSelection: false,
+    });
+    expect(hasAutoBackRowSnipeDivergence(p1ZeroFix.state, p1ZeroFix.state.battle!.enemies, 0, false)).toBe(false);
+    expect(computeBattleTabPresses(p1ZeroFix.state, p1ZeroFix.state.battle!.enemies, 0, 1, false)).toBe(1);
+    expect(countLiveSceneTabsToTarget(p1ZeroFix.state, 0, false, 1)).toBe(1);
+    const hP1Zero = resolveBossBattleTacticalHint(p1ZeroFix.state, p1ZeroFix.vm, CONTENT_PACK, false);
+    expect(hP1Zero).not.toBeNull();
+    expect(hP1Zero!.text).toContain('先按 [Tab] 切回镇守');
+    expect(hP1Zero!.text).not.toContain('连按 [Tab]');
+    const hP1ZeroNoPack = resolveBossBattleTacticalHint(p1ZeroFix.state, p1ZeroFix.vm, undefined, false);
+    expect(hP1ZeroNoPack).not.toBeNull();
+    expect(hP1ZeroNoPack!.text).toContain('先按 [Tab] 切回镇守');
+    expect(hP1ZeroNoPack!.text).not.toContain('连按 [Tab]');
 
     // Control: locked on frontAdd -> 1 Tab -> singular 先按 [Tab] 切回镇守
     expect(computeBattleTabPresses(p1Fix.state, p1Fix.state.battle!.enemies, 0, 1, true)).toBe(1);
@@ -567,7 +793,7 @@ describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe dive
     const jadeBench = mkUnit('p_jade_bench', 'seal_jade', 'back', {
       hp: 140,
       maxHp: 140,
-      charge: 0,
+      charge: 1,
     });
     const toBackSnipeFix = buildBossStateAndVm({
       archetypeId: 'f3_abyss',
@@ -594,6 +820,89 @@ describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe dive
     expect(hToJade).not.toBeNull();
     expect(hToJade!.text).toContain('后点击镇守或连按 [Tab] 切回镇守，');
     assertCleanCoachCopy(hToJade!.stepTag, hToJade!.text, 'R26-1c bench switch to seal_jade');
+
+    // [R110-5] Bench switch negative + turnAdvanceOnSwitch cooldown parity (both CONTENT_PACK and omitted pack):
+    // 1) jadeBench charge=0 -> post-switch uni_jade_bolt uncastable -> 1 Tab
+    const jadeBenchZero = mkUnit('p_jade_bench', 'seal_jade', 'back', {
+      hp: 140,
+      maxHp: 140,
+      charge: 0,
+    });
+    const toJadeZero = buildBossStateAndVm({
+      archetypeId: 'f3_abyss',
+      party: [steleLead, jadeBenchZero],
+      enemies: [frontAdd, backBossShielded],
+      bossUid: 'boss_back_1',
+      phase: 2,
+      maxPhases: 2,
+      bossShieldBroken: false,
+      selectedTargetIndex: 0,
+      hasManualTargetSelection: false,
+    });
+    for (const pack of [CONTENT_PACK, undefined] as const) {
+      const h = resolveBossBattleTacticalHint(toJadeZero.state, toJadeZero.vm, pack, false);
+      expect(h).not.toBeNull();
+      expect(h!.text).toContain('后按 [Tab] 切回镇守，');
+      expect(h!.text).not.toContain('连按 [Tab]');
+    }
+
+    // 2) Living switch with bench cd=1 -> turnAdvanceOnSwitch decays cd 1->0 -> castable -> 2 Tabs (CONTENT_PACK & no-pack!)
+    const cd1State: RunState = {
+      ...toBackSnipeFix.state,
+      battle: {
+        ...toBackSnipeFix.state.battle!,
+        skillCooldowns: { [`${jadeBench.uid}:uni_jade_bolt`]: 1 },
+      },
+    };
+    const cd1Vm = projectRunStateToViewModel(cd1State, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    for (const pack of [CONTENT_PACK, undefined] as const) {
+      const h = resolveBossBattleTacticalHint(cd1State, cd1Vm, pack, false);
+      expect(h).not.toBeNull();
+      expect(h!.text).toContain('后点击镇守或连按 [Tab] 切回镇守，');
+    }
+
+    // 3) Living switch with bench cd=2 (stays 1 after turn advance) or NaN cooldown -> uncastable -> 1 Tab (CONTENT_PACK & no-pack!)
+    for (const badCd of [2, Number.NaN] as const) {
+      const badCdState: RunState = {
+        ...toBackSnipeFix.state,
+        battle: {
+          ...toBackSnipeFix.state.battle!,
+          skillCooldowns: { [`${jadeBench.uid}:uni_jade_bolt`]: badCd },
+        },
+      };
+      const badCdVm = projectRunStateToViewModel(badCdState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 0,
+      });
+      for (const pack of [CONTENT_PACK, undefined] as const) {
+        const h = resolveBossBattleTacticalHint(badCdState, badCdVm, pack, false);
+        expect(h).not.toBeNull();
+        expect(h!.text).toContain('后按 [Tab] 切回镇守，');
+        expect(h!.text).not.toContain('连按 [Tab]');
+      }
+    }
+
+    // 4) Fainted lead forced switch (hp=0 -> turnAdvanceOnSwitch=false) with bench cd=1 -> cd does NOT decay -> 1 Tab!
+    const deadLeadCd1State: RunState = {
+      ...cd1State,
+      party: {
+        ...cd1State.party,
+        members: cd1State.party.members.map((m, idx) => (idx === 0 ? { ...m, hp: 0 } : m)),
+      },
+    };
+    const deadLeadCd1Vm = projectRunStateToViewModel(deadLeadCd1State, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    for (const pack of [CONTENT_PACK, undefined] as const) {
+      const h = resolveBossBattleTacticalHint(deadLeadCd1State, deadLeadCd1Vm, pack, false);
+      expect(h).not.toBeNull();
+      expect(h!.text).toContain('后按 [Tab] 切回镇守，');
+      expect(h!.text).not.toContain('连按 [Tab]');
+    }
 
     // Outgoing active echo_eave HAS back-snipe, bench [2] corrode_rust does NOT -> post-switch takes 1 Tab!
     const eaveLead = mkUnit('p_eave', 'echo_eave', 'front', {
@@ -636,7 +945,7 @@ describe('[R26-1][P1] Coach [Tab] count under [R105-Play-1] auto-back-snipe dive
 });
 
 describe('[R26-3][P1] boss-capture decideBossBattleAction isSameTargetBackLock guard', () => {
-  it('2a (echo_snap solo ally): allows 1-Tab front-lock when 0-Tab auto-back-snipe fails with action_ignored (Boss echo:3, Add echo:0) instead of looping cast_fallback', () => {
+  it('2a (echo_snap solo ally): allows 2-Tab wrap front-lock when 0-Tab auto-back-snipe fails with action_ignored (Boss echo:3, Add echo:0) instead of looping cast_fallback', () => {
     const snapSolo = mkUnit('p_snap_solo', 'echo_chime', 'front', {
       hp: 120,
       maxHp: 120,
@@ -676,11 +985,12 @@ describe('[R26-3][P1] boss-capture decideBossBattleAction isSameTargetBackLock g
     const replay = replayPlanOnLiveExploreScene(scene, state, 0, false, plan);
 
     expect(plan.reason).not.toContain('cast_fallback');
-    expect(plan.keys).toEqual(['Tab', 'KeyJ']);
+    // Under [R110-5], echo_snap is uncastable on backAdd (echo:0 < 2), so 1st Tab cycles 0->1 and 2nd Tab wraps 1->0 (locked)
+    expect(plan.keys).toEqual(['Tab', 'Tab', 'KeyJ']);
     expect(plan.simInput).toEqual({ type: 'use_skill', skillIndex: 0, targetIndex: 0 });
     expect(mirror.selectedTargetIndex).toBe(0);
     expect(mirror.hasManualTargetSelection).toBe(true);
-    expect(replay.tabCount).toBe(1);
+    expect(replay.tabCount).toBe(2);
     expect(replay.sceneSelectedTargetIndex).toBe(0);
     expect(replay.sceneHasManualTargetSelection).toBe(true);
     expect(replay.domInput).toEqual(plan.simInput);
@@ -689,7 +999,7 @@ describe('[R26-3][P1] boss-capture decideBossBattleAction isSameTargetBackLock g
     expect(replay.domNextState.battle!.enemies[0]!.hp).toBeLessThan(frontBoss.hp);
   });
 
-  it('2b (phase-transitioning illegal-zero-tab front-lock): allows 1-Tab echo_snap front-lock to trigger boss_phase_changed despite bossHpFloor keeping targetHp > 0 when 0-Tab back-snipe fails insufficient_stacks', () => {
+  it('2b (phase-transitioning illegal-zero-tab front-lock): allows 2-Tab echo_snap wrap front-lock to trigger boss_phase_changed despite bossHpFloor keeping targetHp > 0 when 0-Tab back-snipe fails insufficient_stacks', () => {
     const snapLead = mkUnit('p_snap_p2', 'echo_eave', 'front', {
       hp: 120,
       maxHp: 120,
@@ -698,7 +1008,7 @@ describe('[R26-3][P1] boss-capture decideBossBattleAction isSameTargetBackLock g
       skillIds: ['echo_snap'],
     });
     // Phase 1/2 with 50% threshold (floor = 150 HP): 155 HP with echo:3 -> 0-Tab hits add (echo:0 -> action_ignored),
-    // while 1-Tab front-lock hits front Boss, triggers boss_phase_changed, and clamps at 150 HP (> 0).
+    // while 2-Tab wrap front-lock hits front Boss, triggers boss_phase_changed, and clamps at 150 HP (> 0).
     const frontBoss = mkUnit('boss_abyss_0', 'corrode_abyss', 'front', {
       hp: 155,
       maxHp: 300,
@@ -740,11 +1050,11 @@ describe('[R26-3][P1] boss-capture decideBossBattleAction isSameTargetBackLock g
     const scene = createHeadlessExploreScene();
     const replay = replayPlanOnLiveExploreScene(scene, state, 0, false, plan);
 
-    expect(plan.keys).toEqual(['Tab', 'KeyJ']);
+    expect(plan.keys).toEqual(['Tab', 'Tab', 'KeyJ']);
     expect(plan.simInput).toEqual({ type: 'use_skill', skillIndex: 0, targetIndex: 0 });
     expect(mirror.selectedTargetIndex).toBe(0);
     expect(mirror.hasManualTargetSelection).toBe(true);
-    expect(replay.tabCount).toBe(1);
+    expect(replay.tabCount).toBe(2);
     expect(replay.domInput).toEqual(plan.simInput);
     expect(stateHash(replay.domNextState)).toBe(stateHash(replay.shadowNextState));
     expect(replay.domNextState.lastEvents.some((ev) => ev.type === 'boss_phase_changed')).toBe(true);

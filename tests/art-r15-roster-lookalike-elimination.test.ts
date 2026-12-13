@@ -2925,4 +2925,409 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
       }
     }
   });
+
+  it('[Stage 7 R20B] eliminates horizontal x=0/x=27 rimBacker micro-halo across all 84 species x 6 breath frames x [full, undiscovered, flash] at 28x28 (minStrokeX >= 0.9, maxStrokeX <= 27.1)', () => {
+    const captureFullStrokeBounds28 = (
+      spec: CreatureRenderSpec,
+      timeSec: number,
+    ): {
+      minStrokeX: number;
+      maxStrokeX: number;
+      minStrokeY: number;
+      maxStrokeY: number;
+    } => {
+      let m: Matrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      let lineWidth = 1;
+      let lineJoin = 'miter';
+      let miterLimit = 10;
+      const stack: Array<{ m: Matrix2D; lineWidth: number; lineJoin: string; miterLimit: number }> = [];
+      let curPoints: Array<readonly [number, number]> = [];
+      let curSegs: Array<{
+        p0: readonly [number, number];
+        t0: readonly [number, number];
+        p1: readonly [number, number];
+        t1: readonly [number, number];
+      }> = [];
+      let curClosed = false;
+      let curEllipseOnly = false;
+      let curOps = 0;
+      let startX = 0;
+      let startY = 0;
+      let lastX = 0;
+      let lastY = 0;
+
+      let minStrokeX = Number.POSITIVE_INFINITY;
+      let maxStrokeX = Number.NEGATIVE_INFINITY;
+      let minStrokeY = Number.POSITIVE_INFINITY;
+      let maxStrokeY = Number.NEGATIVE_INFINITY;
+
+      const toWorld = (lx: number, ly: number): readonly [number, number] => [
+        m.a * lx + m.c * ly + m.e,
+        m.b * lx + m.d * ly + m.f,
+      ];
+      const pushPt = (lx: number, ly: number): void => {
+        curPoints.push(toWorld(lx, ly));
+      };
+      const recordBounds = (padX: number, padY: number, withMiter: boolean): void => {
+        if (curEllipseOnly) return;
+        for (const [px, py] of curPoints) {
+          if (px - padX < minStrokeX) minStrokeX = px - padX;
+          if (px + padX > maxStrokeX) maxStrokeX = px + padX;
+          if (py - padY < minStrokeY) minStrokeY = py - padY;
+          if (py + padY > maxStrokeY) maxStrokeY = py + padY;
+        }
+        if (withMiter && lineJoin === 'miter' && curSegs.length >= 2) {
+          const n = curSegs.length;
+          for (let i = 0; i < n; i += 1) {
+            if (!curClosed && i === n - 1) continue;
+            const segA = curSegs[i]!;
+            const segB = curSegs[(i + 1) % n]!;
+            const curr = segA.p1;
+            const v1x = segA.t1[0] - curr[0];
+            const v1y = segA.t1[1] - curr[1];
+            const v2x = segB.t0[0] - curr[0];
+            const v2y = segB.t0[1] - curr[1];
+            const l1 = Math.hypot(v1x, v1y);
+            const l2 = Math.hypot(v2x, v2y);
+            if (l1 <= 1e-4 || l2 <= 1e-4) continue;
+            const u1x = v1x / l1;
+            const u1y = v1y / l1;
+            const u2x = v2x / l2;
+            const u2y = v2y / l2;
+            const dot = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
+            const sinHalf = Math.sqrt(Math.max(1e-6, (1 - dot) * 0.5));
+            const miterRatio = 1 / sinHalf;
+            if (miterRatio <= miterLimit) {
+              const bx = -(u1x + u2x);
+              const by = -(u1y + u2y);
+              const bl = Math.hypot(bx, by);
+              if (bl > 1e-4) {
+                const spikeX = curr[0] + (bx / bl) * padX * miterRatio;
+                const spikeY = curr[1] + (by / bl) * padY * miterRatio;
+                if (spikeX < minStrokeX) minStrokeX = spikeX;
+                if (spikeX > maxStrokeX) maxStrokeX = spikeX;
+                if (spikeY < minStrokeY) minStrokeY = spikeY;
+                if (spikeY > maxStrokeY) maxStrokeY = spikeY;
+              }
+            }
+          }
+        }
+      };
+
+      const noop = (): void => {};
+      const ctx = {
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        lineCap: 'butt',
+        get lineWidth(): number {
+          return lineWidth;
+        },
+        set lineWidth(v: number) {
+          lineWidth = v;
+        },
+        get lineJoin(): string {
+          return lineJoin;
+        },
+        set lineJoin(v: string) {
+          lineJoin = v;
+        },
+        get miterLimit(): number {
+          return miterLimit;
+        },
+        set miterLimit(v: number) {
+          miterLimit = v;
+        },
+        save(): void {
+          stack.push({ m: { ...m }, lineWidth, lineJoin, miterLimit });
+        },
+        restore(): void {
+          const prev = stack.pop();
+          if (prev) {
+            m = prev.m;
+            lineWidth = prev.lineWidth;
+            lineJoin = prev.lineJoin;
+            miterLimit = prev.miterLimit;
+          }
+        },
+        translate(tx: number, ty: number): void {
+          m = {
+            a: m.a,
+            b: m.b,
+            c: m.c,
+            d: m.d,
+            e: m.a * tx + m.c * ty + m.e,
+            f: m.b * tx + m.d * ty + m.f,
+          };
+        },
+        scale(sx: number, sy: number): void {
+          m = { a: m.a * sx, b: m.b * sx, c: m.c * sy, d: m.d * sy, e: m.e, f: m.f };
+        },
+        rotate(rad: number): void {
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          m = {
+            a: m.a * cos + m.c * sin,
+            b: m.b * cos + m.d * sin,
+            c: -m.a * sin + m.c * cos,
+            d: -m.b * sin + m.d * cos,
+            e: m.e,
+            f: m.f,
+          };
+        },
+        setLineDash: noop,
+        beginPath(): void {
+          curPoints = [];
+          curSegs = [];
+          curClosed = false;
+          curEllipseOnly = false;
+          curOps = 0;
+        },
+        closePath(): void {
+          if (Math.hypot(lastX - startX, lastY - startY) > 1e-4) {
+            const p0 = toWorld(lastX, lastY);
+            const p1 = toWorld(startX, startY);
+            curSegs.push({ p0, t0: p1, p1, t1: p0 });
+          }
+          curClosed = true;
+        },
+        moveTo(x: number, y: number): void {
+          curOps += 1;
+          startX = x;
+          startY = y;
+          lastX = x;
+          lastY = y;
+          pushPt(x, y);
+        },
+        lineTo(x: number, y: number): void {
+          curOps += 1;
+          const p0 = toWorld(lastX, lastY);
+          const p1 = toWorld(x, y);
+          if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-4) {
+            curSegs.push({ p0, t0: p1, p1, t1: p0 });
+          }
+          lastX = x;
+          lastY = y;
+          pushPt(x, y);
+        },
+        quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+          curOps += 2;
+          const x0 = lastX;
+          const y0 = lastY;
+          const p0 = toWorld(x0, y0);
+          const cp = toWorld(cpx, cpy);
+          const p1 = toWorld(x, y);
+          curSegs.push({ p0, t0: cp, p1, t1: cp });
+          const ts = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1];
+          const denomX = x0 - 2 * cpx + x;
+          if (Math.abs(denomX) > 1e-6) {
+            const tx = (x0 - cpx) / denomX;
+            if (tx > 0 && tx < 1) ts.push(tx);
+          }
+          const denomY = y0 - 2 * cpy + y;
+          if (Math.abs(denomY) > 1e-6) {
+            const ty = (y0 - cpy) / denomY;
+            if (ty > 0 && ty < 1) ts.push(ty);
+          }
+          for (const t of ts) {
+            const mt = 1 - t;
+            pushPt(
+              mt * mt * x0 + 2 * mt * t * cpx + t * t * x,
+              mt * mt * y0 + 2 * mt * t * cpy + t * t * y,
+            );
+          }
+          lastX = x;
+          lastY = y;
+        },
+        bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void {
+          curOps += 3;
+          const x0 = lastX;
+          const y0 = lastY;
+          const p0 = toWorld(x0, y0);
+          const cp1 = toWorld(cp1x, cp1y);
+          const cp2 = toWorld(cp2x, cp2y);
+          const p1 = toWorld(x, y);
+          curSegs.push({ p0, t0: cp1, p1, t1: cp2 });
+          for (let i = 1; i <= 16; i += 1) {
+            const t = i / 16;
+            const mt = 1 - t;
+            pushPt(
+              mt * mt * mt * x0 + 3 * mt * mt * t * cp1x + 3 * mt * t * t * cp2x + t * t * t * x,
+              mt * mt * mt * y0 + 3 * mt * mt * t * cp1y + 3 * mt * t * t * cp2y + t * t * t * y,
+            );
+          }
+          lastX = x;
+          lastY = y;
+        },
+        arc(x: number, y: number, r: number, sa: number, ea: number, ccw = false): void {
+          curOps += 1;
+          const sweep = ccw ? sa - ea : ea - sa;
+          const eff = Math.abs(sweep) < 1e-6 ? Math.PI * 2 : sweep;
+          for (let i = 0; i <= 32; i += 1) {
+            const ang = ccw ? sa - (eff * i) / 32 : sa + (eff * i) / 32;
+            pushPt(x + Math.cos(ang) * r, y + Math.sin(ang) * r);
+          }
+          lastX = x + Math.cos(ea) * r;
+          lastY = y + Math.sin(ea) * r;
+        },
+        ellipse(): void {
+          if (curOps === 0) curEllipseOnly = true;
+          curOps += 1;
+        },
+        fill(): void {
+          recordBounds(0, 0, false);
+        },
+        stroke(): void {
+          const sx = Math.hypot(m.a, m.b);
+          const sy = Math.hypot(m.c, m.d);
+          recordBounds(lineWidth * Math.max(0.001, sx) * 0.5, lineWidth * Math.max(0.001, sy) * 0.5, true);
+        },
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ ...m }),
+      } as unknown as CanvasRenderingContext2D;
+
+      drawCreature(ctx, spec, 14, 14, 28, timeSec);
+      return { minStrokeX, maxStrokeX, minStrokeY, maxStrokeY };
+    };
+
+    const failures: string[] = [];
+    const worstPerSpecies: string[] = [];
+    for (const sp of CONTENT_PACK.species) {
+      const phase = createVisualRng(hashVisualSeed(sp.id))() * Math.PI * 2;
+      const twoPi = Math.PI * 2;
+      const tBreathPos = ((((Math.PI * 0.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
+      const tBreathNeg = ((((Math.PI * 1.5 - phase) % twoPi) + twoPi) % twoPi) / 2.1;
+      const tDriftPos = ((((-phase) % twoPi) + twoPi) % twoPi) / 1.9;
+      const tDriftNeg = ((((Math.PI - phase) % twoPi) + twoPi) % twoPi) / 1.9;
+      const tWavePos = ((((Math.PI * 0.5 - phase) % twoPi) + twoPi) % twoPi) / 2.8;
+      const frames: ReadonlyArray<readonly [string, number]> = [
+        ['t=0', 0],
+        ['breath+1', tBreathPos],
+        ['breath-1', tBreathNeg],
+        ['drift+1', tDriftPos],
+        ['drift-1', tDriftNeg],
+        ['wave+1', tWavePos],
+      ];
+
+      let spMinX = Number.POSITIVE_INFINITY;
+      let spMaxX = Number.NEGATIVE_INFINITY;
+      let spMinTag = '';
+      let spMaxTag = '';
+
+      for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+        const spec: CreatureRenderSpec =
+          pass === 'undiscovered'
+            ? { speciesId: sp.id, clan: sp.clan, element: sp.element, undiscovered: true }
+            : pass === 'flash'
+              ? { speciesId: sp.id, clan: sp.clan, element: sp.element, hitFlash: 0.8 }
+              : { speciesId: sp.id, clan: sp.clan, element: sp.element };
+        for (const [label, t] of frames) {
+          const b = captureFullStrokeBounds28(spec, t);
+          if (b.minStrokeX < spMinX) {
+            spMinX = b.minStrokeX;
+            spMinTag = `${pass}@${label}`;
+          }
+          if (b.maxStrokeX > spMaxX) {
+            spMaxX = b.maxStrokeX;
+            spMaxTag = `${pass}@${label}`;
+          }
+          if (b.minStrokeX < 0.9 || b.maxStrokeX > 27.1) {
+            failures.push(
+              `${sp.id} (${sp.clan}/${pass}@${label}): minStrokeX=${b.minStrokeX.toFixed(3)}, maxStrokeX=${b.maxStrokeX.toFixed(3)}`,
+            );
+          }
+          if (b.minStrokeY < 0.5 || b.maxStrokeY > 26.8) {
+            failures.push(
+              `${sp.id} (${sp.clan}/${pass}@${label}): minStrokeY=${b.minStrokeY.toFixed(3)}, maxStrokeY=${b.maxStrokeY.toFixed(3)}`,
+            );
+          }
+        }
+      }
+      if (spMinX < 0.9 || spMaxX > 27.1) {
+        worstPerSpecies.push(
+          `${sp.id} (${sp.clan}): minX=${spMinX.toFixed(3)}(${spMinTag}), maxX=${spMaxX.toFixed(3)}(${spMaxTag})`,
+        );
+      }
+    }
+
+    expect(
+      worstPerSpecies,
+      `All 84 species must keep >= 0.9px clean left/right stroke clearance inside [0, 28] (minStrokeX >= 0.9, maxStrokeX <= 27.1) across 6 breath/drift/wave frames x [full, undiscovered, flash]. Offenders (${worstPerSpecies.length}): ${worstPerSpecies.join('; ')}`,
+    ).toEqual([]);
+    expect(failures).toEqual([]);
+
+    // Also verify hostile ctx.miterLimit getter/setter on tiny ember flankVariant === 1 (ember_beacon) degrades cleanly with saveDepth === 0
+    for (const mode of ['get', 'set', 'both'] as const) {
+      for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+        let saveDepth = 0;
+        let minSaveDepth = 0;
+        let paints = 0;
+        const noop = (): void => {};
+        const raw: Record<string, unknown> = {
+          fillStyle: PALETTE.inkDeep,
+          strokeStyle: PALETTE.inkDeep,
+          lineWidth: 1,
+          lineCap: 'butt',
+          lineJoin: 'miter',
+          globalAlpha: 1,
+          globalCompositeOperation: 'source-over',
+          save(): void {
+            saveDepth += 1;
+          },
+          restore(): void {
+            saveDepth -= 1;
+            if (saveDepth < minSaveDepth) minSaveDepth = saveDepth;
+          },
+          translate: noop,
+          scale: noop,
+          rotate: noop,
+          setLineDash: noop,
+          beginPath: noop,
+          closePath: noop,
+          moveTo: noop,
+          lineTo: noop,
+          quadraticCurveTo: noop,
+          bezierCurveTo: noop,
+          arc: noop,
+          ellipse: noop,
+          rect: noop,
+          fill(): void {
+            paints += 1;
+          },
+          stroke(): void {
+            paints += 1;
+          },
+          createLinearGradient: () => ({ addColorStop: noop }),
+          createRadialGradient: () => ({ addColorStop: noop }),
+          getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+        };
+        Object.defineProperty(raw, 'miterLimit', {
+          configurable: true,
+          enumerable: true,
+          get(): unknown {
+            if (mode === 'get' || mode === 'both') throw new Error('hostile getter on miterLimit');
+            return 10;
+          },
+          set(): void {
+            if (mode === 'set' || mode === 'both') throw new Error('hostile setter on miterLimit');
+          },
+        });
+        const spec: CreatureRenderSpec =
+          pass === 'undiscovered'
+            ? { speciesId: 'ember_beacon', clan: 'ember', element: 'fire', undiscovered: true }
+            : pass === 'flash'
+              ? { speciesId: 'ember_beacon', clan: 'ember', element: 'fire', hitFlash: 0.8 }
+              : { speciesId: 'ember_beacon', clan: 'ember', element: 'fire' };
+        expect(
+          () => drawCreature(raw as unknown as CanvasRenderingContext2D, spec, 14, 14, 28, 0),
+          `ember_beacon@28px(${pass}) hostile ${mode} ctx.miterLimit`,
+        ).not.toThrow();
+        expect(saveDepth).toBe(0);
+        expect(minSaveDepth).toBe(0);
+        expect(paints).toBeGreaterThan(0);
+      }
+    }
+  });
 });

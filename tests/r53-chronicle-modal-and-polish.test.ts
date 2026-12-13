@@ -972,6 +972,7 @@ describe('R53-A Task 1: Chronicle & NC1 Portable Backup Modal (夜行志与跨�
 
     // 2. Respects external editable input target & higher open dialog
     const extInput = new FakeElement('input');
+    activeDom.host.appendChild(extInput);
     activeDom.dispatchWindowKeyDown({
       code: 'Escape',
       key: 'Escape',

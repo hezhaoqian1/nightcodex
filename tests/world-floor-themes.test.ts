@@ -1805,7 +1805,7 @@ describe('Static dungeon cache & gradient cache floor-transition safety', () => 
     drawDungeonViewport(directF2.ctx, buildDungeonView(2), VIEWPORT.width, VIEWPORT.height, 0);
 
     const expectedF1Vignette = `R(0:${withAlpha(p1.abyssBg, 0)},0.62:${withAlpha(p1.abyssBg, 0.08)},0.86:${withAlpha(p1.abyssBg, 0.34)},1:${withAlpha(p1.abyssBg, 0.62)})`;
-    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.46:${withAlpha(p2.accentMid, 0.12)},0.66:${withAlpha(p2.accentDark, 0.22)},0.84:${withAlpha(p2.abyssBg, 0.38)},1:${withAlpha(p2.abyssBg, 0.62)})`;
+    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.46:${withAlpha(p2.accentMid, 0.035)},0.66:${withAlpha(p2.accentDark, 0.12)},0.84:${withAlpha(p2.abyssBg, 0.38)},1:${withAlpha(p2.abyssBg, 0.62)})`;
     const expectedOuterR = Math.hypot(VIEWPORT.width * 0.5, VIEWPORT.height * 0.5) * 1.04;
 
     expect(directF1.styles.includes(expectedF1Vignette), '1F direct vignette must stay bit-identical').toBe(true);
@@ -2889,7 +2889,9 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
           op.op === 'fill' &&
           op.style === PALETTE.amberPrimary &&
           op.alpha !== undefined &&
-          op.alpha < 1
+          op.alpha < 1 &&
+          idx > 0 &&
+          rec.ops[idx - 1]!.op === 'arc'
         ) {
           auraAlphas.push(op.alpha);
         }

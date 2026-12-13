@@ -247,6 +247,8 @@ function buildPromptSignature(prompt: VaultPromptView): string {
   const safePlunderHostilityAfter = safeInt(prompt.plunderHostilityAfter, 0, safeFloorHostility);
   const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
   const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+  const safeChasingCount = safeInt(prompt.nearbyChasingCount ?? 0, 0, 0);
+  const hasChasingBoss = safeChasingCount > 0 && Boolean(prompt.nearbyChasingHasBoss);
   const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
   const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
   return [
@@ -256,6 +258,8 @@ function buildPromptSignature(prompt: VaultPromptView): string {
     String(safePlunderHostilityAfter),
     String(safeAlertRadius),
     String(safeNearbyCount),
+    String(safeChasingCount),
+    hasChasingBoss ? '1' : '0',
     prompt.hasUnownedHighTierRelic ? '1' : '0',
     prompt.hasUnownedUncommonRelic === undefined ? '' : prompt.hasUnownedUncommonRelic ? '1' : '0',
     prompt.hasUnownedCommonRelic ? '1' : '0',
@@ -269,14 +273,30 @@ function buildVaultSubtitle(params: {
   readonly hasCommon: boolean;
   readonly hasSkimFallbackRelic: boolean;
   readonly nearbyCount: number;
+  readonly chasingCount: number;
   readonly hostilityDelta: number;
 }): string {
-  const { hasHighTier, hasCommon, hasSkimFallbackRelic, nearbyCount, hostilityDelta } = params;
+  const {
+    hasHighTier,
+    hasCommon,
+    hasSkimFallbackRelic,
+    nearbyCount,
+    chasingCount,
+    hostilityDelta,
+  } = params;
   const allRelicsOwned = !hasHighTier && !hasCommon && !hasSkimFallbackRelic;
 
   if (allRelicsOwned) {
+    if (nearbyCount > 0 && chasingCount > 0) {
+      return '近邻已有追兵逼近，本局遗物已尽数收入囊中，破印夺珍可转为全队回血并充能却还将惊动周边异兽，慎启偏匣则稳健休整而无敌意之虞。';
+    }
     if (nearbyCount > 0) {
       return '本局遗物已尽数收入囊中，破印夺珍可转为全队回血并充能却惊动周边异兽，慎启偏匣则稳健休整而无敌意之虞。';
+    }
+    if (chasingCount > 0) {
+      return hostilityDelta > 0
+        ? '近邻已有追兵逼近，本局遗物已尽数收入囊中，破印夺珍可转为全队回血并充能（另增本层敌意），慎启偏匣则稳健休整而无敌意之虞。'
+        : '近邻已有追兵逼近，本局遗物已尽数收入囊中且本层敌意已达上限，破印夺珍可转为全队回血并充能，慎启偏匣则稳健休整。';
     }
     return hostilityDelta > 0
       ? '本局遗物已尽数收入囊中，破印夺珍可不惊动追击转为全队回血并充能（仅增本层敌意），慎启偏匣则稳健休整而无敌意之虞。'
@@ -284,8 +304,16 @@ function buildVaultSubtitle(params: {
   }
 
   if (hasHighTier && !hasCommon && !hasSkimFallbackRelic) {
+    if (nearbyCount > 0 && chasingCount > 0) {
+      return '近邻已有追兵逼近，偏匣常品已尽，破印夺珍仍可求主匣稀珍却还将惊动周边异兽，慎启偏匣则改为主战稳健休整而无敌意之虞。';
+    }
     if (nearbyCount > 0) {
       return '偏匣常品已尽，破印夺珍仍可求主匣稀珍却惊动周边异兽，慎启偏匣则改为主战稳健休整而无敌意之虞。';
+    }
+    if (chasingCount > 0) {
+      return hostilityDelta > 0
+        ? '近邻已有追兵逼近，偏匣常品已尽，破印夺珍仍可求主匣稀珍但须防合围（另增本层敌意），慎启偏匣则改为主战稳健休整而无敌意之虞。'
+        : '近邻已有追兵逼近，偏匣常品已尽且本层敌意已达上限，破印夺珍仍可求主匣稀珍但须防合围，慎启偏匣则改为主战稳健休整。';
     }
     return hostilityDelta > 0
       ? '偏匣常品已尽，破印夺珍可不惊动追击仍求主匣稀珍（仅增本层敌意），慎启偏匣则改为主战稳健休整而无敌意之虞。'
@@ -295,8 +323,16 @@ function buildVaultSubtitle(params: {
   if (!hasHighTier) {
     const plunderGoal = hasCommon ? '改启常品' : '转为全队回血并充能';
     const skimGoal = hasCommon ? '稳取常品' : '稳取未持遗物';
+    if (nearbyCount > 0 && chasingCount > 0) {
+      return `近邻已有追兵逼近，主匣高阶遗物已尽，破印夺珍${plunderGoal}却还将惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+    }
     if (nearbyCount > 0) {
       return `主匣高阶遗物已尽，破印夺珍${plunderGoal}却惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+    }
+    if (chasingCount > 0) {
+      return hostilityDelta > 0
+        ? `近邻已有追兵逼近，主匣高阶遗物已尽，破印夺珍${plunderGoal}但须防合围（另增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
+        : `近邻已有追兵逼近，主匣高阶遗物已尽且本层敌意已达上限，破印夺珍${plunderGoal}但须防合围，慎启偏匣则${skimGoal}。`;
     }
     return hostilityDelta > 0
       ? `主匣高阶遗物已尽，破印夺珍可不惊动追击${plunderGoal}（仅增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
@@ -304,8 +340,16 @@ function buildVaultSubtitle(params: {
   }
 
   const skimGoal = hasCommon ? '稳取常品' : '稳取未持遗物';
+  if (nearbyCount > 0 && chasingCount > 0) {
+    return `近邻已有追兵逼近，青铜宝匣封印犹存，破印夺珍可求稀珍却还将惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+  }
   if (nearbyCount > 0) {
     return `青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+  }
+  if (chasingCount > 0) {
+    return hostilityDelta > 0
+      ? `近邻已有追兵逼近，青铜宝匣封印犹存，破印夺珍可求稀珍但须防合围（另增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
+      : `近邻已有追兵逼近，本层敌意已达上限，破印夺珍可求稀珍但须防合围，慎启偏匣则${skimGoal}。`;
   }
   return hostilityDelta > 0
     ? `青铜宝匣封印犹存，破印夺珍可求稀珍且不惊动追击（仅增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
@@ -409,17 +453,24 @@ export function mountVaultOfferModal(
     return normalized.includes('flex') || normalized.includes('grid');
   };
 
+  const isCssWideKeyword = (value: string): boolean =>
+    value === 'inherit' ||
+    value === 'initial' ||
+    value === 'unset' ||
+    value === 'revert' ||
+    value === 'revert-layer';
+
   const isStaticNonFlexGridItem = (
     el: unknown,
     inlineStyle: unknown,
     computed: CSSStyleDeclaration | null,
   ): boolean => {
     const inlinePos = normalizeStyleString(readStylePropSafe(inlineStyle, 'position'));
-    if (inlinePos !== '' && inlinePos !== 'static') {
+    if (inlinePos !== '' && inlinePos !== 'static' && !isCssWideKeyword(inlinePos)) {
       return false;
     }
     let effectivePos = inlinePos;
-    if (effectivePos === '') {
+    if (effectivePos === '' || isCssWideKeyword(effectivePos)) {
       const resolvedComputed = computed ?? getComputedStyleSafe(el);
       effectivePos = normalizeStyleString(readStylePropSafe(resolvedComputed, 'position'));
     }
@@ -439,7 +490,7 @@ export function mountVaultOfferModal(
     const parentInlineDisplay = normalizeStyleString(
       readStylePropSafe(parentInlineStyle, 'display'),
     );
-    if (parentInlineDisplay !== '') {
+    if (parentInlineDisplay !== '' && !isCssWideKeyword(parentInlineDisplay)) {
       return !isFlexOrGridDisplay(parentInlineDisplay);
     }
     const parentComputed = getComputedStyleSafe(parent);
@@ -478,8 +529,44 @@ export function mountVaultOfferModal(
     return null;
   };
 
+  const isNodeDetached = (el: unknown): boolean => {
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected !== false) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const doc = getDocumentSafe();
+    const seen = new Set<unknown>();
+    let cur: unknown = getNextParent(el);
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      if (doc !== null && cur === doc) {
+        return false;
+      }
+      try {
+        if ((cur as { readonly nodeType?: unknown }).nodeType === 9) {
+          return false;
+        }
+        if ((cur as { readonly isConnected?: unknown }).isConnected === true) {
+          return false;
+        }
+      } catch {
+        // Ignore throwing getters on restricted stubs.
+      }
+      cur = getNextParent(cur);
+      depth += 1;
+    }
+    return true;
+  };
+
   const isElementVisible = (el: unknown): boolean => {
-    if (isNonElementNode(el)) {
+    if (isNonElementNode(el) || isNodeDetached(el)) {
       return false;
     }
     try {
@@ -619,6 +706,22 @@ export function mountVaultOfferModal(
     }
   };
 
+  const canRestorePreviousFocusBeforeClose = (): boolean => {
+    const target = previouslyFocused;
+    if (target === null) {
+      return false;
+    }
+    try {
+      return (
+        !isDocumentRootElement(target) &&
+        captureShouldRestoreFocusBeforeClose() &&
+        isElementVisible(target)
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
@@ -626,7 +729,7 @@ export function mountVaultOfferModal(
       return;
     }
     try {
-      if (!isDocumentRootElement(target) && isElementVisible(target)) {
+      if (!isDocumentRootElement(target)) {
         focusElementSafely(target);
       }
     } catch {
@@ -770,6 +873,39 @@ export function mountVaultOfferModal(
     return false;
   }
 
+  function isVisibleConnectedEditableTarget(target: unknown): boolean {
+    if (!isEditableEventTarget(target as EventTarget | null)) {
+      return false;
+    }
+    const el = target as {
+      readonly isConnected?: unknown;
+      readonly hidden?: unknown;
+      readonly closest?: (selector: string) => unknown;
+    };
+    try {
+      if (el.isConnected === false) {
+        return false;
+      }
+    } catch {
+      // Ignore throwing isConnected getter on restricted stubs.
+    }
+    try {
+      if (el.hidden === true) {
+        return false;
+      }
+    } catch {
+      // Ignore throwing hidden getter on restricted stubs.
+    }
+    try {
+      if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+        return false;
+      }
+    } catch {
+      // Ignore throwing closest() on restricted stubs.
+    }
+    return true;
+  }
+
   function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
     try {
       const active = getActiveElementSafe();
@@ -789,8 +925,7 @@ export function mountVaultOfferModal(
       }
 
       type DialogCompareResult =
-        | { readonly relation: 'other-is-child' }
-        | { readonly relation: 'self-is-child' }
+        | { readonly relation: 'nested'; readonly otherAbove: boolean }
         | { readonly relation: 'disjoint'; readonly selfZ: number; readonly otherZ: number };
 
       const compareAgainstDialog = (
@@ -799,10 +934,12 @@ export function mountVaultOfferModal(
       ): DialogCompareResult => {
         const lca = findLowestCommonAncestor(dialog, other);
         if (lca === dialog) {
-          return { relation: 'other-is-child' };
+          const otherRelZ = getEffectiveZIndex(other, lca) ?? 0;
+          return { relation: 'nested', otherAbove: otherRelZ >= 0 };
         }
         if (lca === other) {
-          return { relation: 'self-is-child' };
+          const selfRelZ = getEffectiveZIndex(dialog, lca) ?? 0;
+          return { relation: 'nested', otherAbove: selfRelZ < 0 };
         }
         const stopBoundary = lca ?? fallbackBoundary;
         return {
@@ -896,10 +1033,10 @@ export function mountVaultOfferModal(
           if (i === scan.activeDialogIdx) {
             activeDialogCmp = cmp;
           }
-          if (cmp.relation === 'other-is-child') {
-            return true;
-          }
-          if (cmp.relation === 'self-is-child') {
+          if (cmp.relation === 'nested') {
+            if (cmp.otherAbove) {
+              return true;
+            }
             continue;
           }
           if (cmp.otherZ > cmp.selfZ || (cmp.otherZ === cmp.selfZ && i > scan.selfIdx)) {
@@ -910,22 +1047,16 @@ export function mountVaultOfferModal(
           if (scan.activeDialogIdx < 0) {
             if (isElementVisible(activeDialog)) {
               const cmp = compareAgainstDialog(activeDialog, null);
-              if (cmp.relation === 'other-is-child') {
-                return true;
-              }
-              if (cmp.relation === 'self-is-child') {
-                return false;
+              if (cmp.relation === 'nested') {
+                return cmp.otherAbove;
               }
               return allowSameZEarlierActive
                 ? cmp.otherZ >= cmp.selfZ
                 : cmp.otherZ > cmp.selfZ;
             }
           } else if (allowSameZEarlierActive && activeDialogCmp !== null) {
-            if (activeDialogCmp.relation === 'other-is-child') {
-              return true;
-            }
-            if (activeDialogCmp.relation === 'self-is-child') {
-              return false;
+            if (activeDialogCmp.relation === 'nested') {
+              return activeDialogCmp.otherAbove;
             }
             if (activeDialogCmp.otherZ >= activeDialogCmp.selfZ) {
               return true;
@@ -936,11 +1067,8 @@ export function mountVaultOfferModal(
       }
       if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
         const cmp = compareAgainstDialog(activeDialog, null);
-        if (cmp.relation === 'other-is-child') {
-          return true;
-        }
-        if (cmp.relation === 'self-is-child') {
-          return false;
+        if (cmp.relation === 'nested') {
+          return cmp.otherAbove;
         }
         return allowSameZEarlierActive ? cmp.otherZ >= cmp.selfZ : cmp.otherZ > cmp.selfZ;
       }
@@ -1001,7 +1129,11 @@ export function mountVaultOfferModal(
     } catch {
       eventTarget = null;
     }
-    if (isEditableEventTarget(eventTarget) || hasHigherOpenDialog(true)) {
+    if (
+      isVisibleConnectedEditableTarget(eventTarget) ||
+      isVisibleConnectedEditableTarget(getActiveElementSafe()) ||
+      hasHigherOpenDialog(true)
+    ) {
       return;
     }
 
@@ -1163,13 +1295,63 @@ export function mountVaultOfferModal(
     head.appendChild(createEl('span', 'nc-vault-option-tag', config.tag));
     btn.appendChild(head);
 
+    const populateVaultBodyText = (bodyEl: HTMLSpanElement, bodyText: string): void => {
+      const tokenRe =
+        /(（\d+\s*→\s*\d+）|\d+\s*→\s*\d+|敌意\s*[+\-]\d+|\+\d+\s*气血|\+\d+%|直距\s*\d+\s*格内|≤\s*\d+\s*格)/g;
+      let lastIdx = 0;
+      let match: RegExpExecArray | null;
+      let matchedAny = false;
+      while ((match = tokenRe.exec(bodyText)) !== null) {
+        matchedAny = true;
+        if (match.index > lastIdx) {
+          bodyEl.appendChild(
+            createEl('span', 'nc-vault-text-seg', bodyText.slice(lastIdx, match.index)),
+          );
+        }
+        bodyEl.appendChild(createEl('span', 'nc-nowrap-token', match[0]));
+        lastIdx = match.index + match[0].length;
+      }
+      if (!matchedAny) {
+        bodyEl.textContent = bodyText;
+        return;
+      }
+      if (lastIdx < bodyText.length) {
+        bodyEl.appendChild(createEl('span', 'nc-vault-text-seg', bodyText.slice(lastIdx)));
+      }
+    };
+
+    const populateVaultEffectParagraph = (
+      paragraph: HTMLParagraphElement,
+      text: string,
+      variant: 'upside' | 'downside',
+    ): void => {
+      const colonIdx = text.indexOf('：');
+      if (colonIdx > 0) {
+        const tagEl = createEl(
+          'span',
+          `nc-vault-effect-tag nc-vault-effect-tag--${variant}`,
+        );
+        tagEl.appendChild(createEl('span', 'nc-vault-effect-tag-label', text.slice(0, colonIdx)));
+        tagEl.appendChild(createEl('span', 'nc-sr-only', '：'));
+        paragraph.appendChild(tagEl);
+        const bodyEl = createEl('span', 'nc-vault-effect-body');
+        populateVaultBodyText(bodyEl, text.slice(colonIdx + 1));
+        paragraph.appendChild(bodyEl);
+      } else {
+        paragraph.textContent = text;
+      }
+    };
+
     btn.appendChild(createEl('div', 'nc-vault-option-name', config.name));
-    const upsideEl = createEl('p', 'nc-vault-upside', config.upsideText);
+    const upsideEl = createEl('p', 'nc-vault-upside');
+    populateVaultEffectParagraph(upsideEl, config.upsideText, 'upside');
     if (config.upsideTitle) {
       upsideEl.title = config.upsideTitle;
     }
     btn.appendChild(upsideEl);
-    btn.appendChild(createEl('p', 'nc-vault-downside', config.downsideText));
+    const downsideEl = createEl('p', 'nc-vault-downside');
+    populateVaultEffectParagraph(downsideEl, config.downsideText, 'downside');
+    btn.appendChild(downsideEl);
     btn.appendChild(createEl('div', 'nc-vault-cta nc-num', config.cta));
 
     const handleClick = (): void => {
@@ -1199,7 +1381,7 @@ export function mountVaultOfferModal(
       let shouldRestore = false;
       try {
         shouldRestore =
-          wasOpen && !hasHigherOpenDialog(true) && captureShouldRestoreFocusBeforeClose();
+          wasOpen && !hasHigherOpenDialog(true) && canRestorePreviousFocusBeforeClose();
       } catch {
         shouldRestore = false;
       } finally {
@@ -1273,6 +1455,11 @@ export function mountVaultOfferModal(
     const walkLimit = safeAlertRadius + 4;
     const actualHostilityDelta = Math.max(0, safePlunderHostilityAfter - safeFloorHostility);
     const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+    const safeChasingCount = safeInt(prompt.nearbyChasingCount ?? 0, 0, 0);
+    const hasChasingBoss = safeChasingCount > 0 && Boolean(prompt.nearbyChasingHasBoss);
+    const chasingLabel = hasChasingBoss
+      ? `${safeChasingCount} 股追兵（含镇守）`
+      : `${safeChasingCount} 股追兵`;
     const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
     const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
     const hasHighTier = Boolean(prompt.hasUnownedHighTierRelic);
@@ -1300,9 +1487,13 @@ export function mountVaultOfferModal(
         ? `仅本层敌意 +${actualHostilityDelta}（${safeFloorHostility} → ${safePlunderHostilityAfter}）`
         : `且本层敌意维持 ${safePlunderHostilityAfter}（已达宝库上限）`;
     const plunderDownside =
-      safeNearbyCount > 0
-        ? `▼ 风险：惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
-        : `▼ 权衡：近邻无游荡敌兽，开启不会引动追击，${calmHostilityNote}；启封后宝匣即空。`;
+      safeNearbyCount > 0 && safeChasingCount > 0
+        ? `▼ 风险：近邻已有 ${chasingLabel}，破印还将惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
+        : safeNearbyCount > 0
+          ? `▼ 风险：惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
+          : safeChasingCount > 0
+            ? `▼ 风险：近邻已有 ${chasingLabel}，开启亦须防范合围，${hostilityNote}；启封后宝匣即空。`
+            : `▼ 权衡：近邻无游荡敌兽，开启不会引动追击，${calmHostilityNote}；启封后宝匣即空。`;
 
     const skimHealNote =
       safeSkimHeal > 0
@@ -1357,17 +1548,26 @@ export function mountVaultOfferModal(
           choice: 'plunder',
           modifierClass: 'nc-vault-option--plunder',
           shortcut: '[1]',
-          tag: hasHighTier
-            ? safeNearbyCount > 0
-              ? '高险稀珍'
-              : '静谧夺珍'
-            : hasCommon
+          tag:
+            safeChasingCount > 0
               ? safeNearbyCount > 0
-                ? '高险取器'
-                : '静谧取器'
-              : safeNearbyCount > 0
-                ? '高险回元'
-                : '静谧回元',
+                ? hasChasingBoss
+                  ? '镇守合围'
+                  : '追兵合围'
+                : hasChasingBoss
+                  ? '镇守临近'
+                  : '追兵临近'
+              : hasHighTier
+                ? safeNearbyCount > 0
+                  ? '高险稀珍'
+                  : '静谧夺珍'
+                : hasCommon
+                  ? safeNearbyCount > 0
+                    ? '高险取器'
+                    : '静谧取器'
+                  : safeNearbyCount > 0
+                    ? '高险回元'
+                    : '静谧回元',
           name: '破印夺珍',
           upsideText: plunderUpside,
           downsideText: plunderDownside,
@@ -1397,12 +1597,17 @@ export function mountVaultOfferModal(
         hasCommon,
         hasSkimFallbackRelic,
         nearbyCount: safeNearbyCount,
+        chasingCount: safeChasingCount,
         hostilityDelta: actualHostilityDelta,
       });
       metaEl.textContent =
-        safeNearbyCount > 0
-          ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
-          : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
+        safeNearbyCount > 0 && safeChasingCount > 0
+          ? `本层敌意 ${safeFloorHostility} · 近邻已有 ${chasingLabel} · 还将惊动直距 ${safeAlertRadius} 格内（步距上限 ${walkLimit} 格）非首领异兽 ${safeNearbyCount} 只`
+          : safeNearbyCount > 0
+            ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
+            : safeChasingCount > 0
+              ? `本层敌意 ${safeFloorHostility} · 近邻已有 ${chasingLabel} · 开启亦须防范合围`
+              : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
 
       const nextButtons = [plunderBtn, skimBtn];
       clearedPreviousListeners = true;
@@ -1465,7 +1670,7 @@ export function mountVaultOfferModal(
     let shouldRestore = false;
     try {
       shouldRestore =
-        wasOpen && !hasHigherOpenDialog(true) && captureShouldRestoreFocusBeforeClose();
+        wasOpen && !hasHigherOpenDialog(true) && canRestorePreviousFocusBeforeClose();
     } catch {
       shouldRestore = false;
     } finally {

@@ -46,6 +46,7 @@ export interface PassiveExecutionState {
   readonly enemyAdvantageHitsByUid?: Map<string, number>;
   readonly hostilityReliefByUid?: Map<string, number>;
   readonly weaknessAttemptedUids?: Set<string>;
+  readonly weaknessAttemptedTargetUids?: Set<string>;
   readonly bossHpFloor?: BossHpFloor;
   readonly relicSynergyMode?: boolean;
 }
@@ -125,12 +126,14 @@ function passiveStacksConsumedByDetonate(skillDef: SkillDef): boolean {
     cost.type !== 'stacks' ||
     cost.from === undefined ||
     cost.statusId === undefined ||
-    skillDef.effects === undefined
+    !Array.isArray(skillDef.effects)
   ) {
     return false;
   }
   return skillDef.effects.some(
     (eff) =>
+      eff != null &&
+      typeof eff === 'object' &&
       eff.kind === 'detonate_status' &&
       eff.statusId === cost.statusId &&
       eff.from === cost.from,
@@ -175,7 +178,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     if (
       skillDef === undefined ||
       skillDef.trigger !== params.trigger ||
-      skillDef.effects === undefined ||
+      !Array.isArray(skillDef.effects) ||
       skillDef.effects.length === 0
     ) {
       continue;
@@ -319,6 +322,9 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       ...(cur.weaknessAttemptedUids !== undefined
         ? { weaknessAttemptedUids: cur.weaknessAttemptedUids }
         : {}),
+      ...(params.ownerSide === 'player' && cur.weaknessAttemptedTargetUids !== undefined
+        ? { weaknessAttemptedTargetUids: cur.weaknessAttemptedTargetUids }
+        : {}),
       ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
       ...(passiveAttackerMod !== undefined
         ? {
@@ -373,6 +379,9 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
               : {}),
             ...(cur.weaknessAttemptedUids !== undefined
               ? { weaknessAttemptedUids: cur.weaknessAttemptedUids }
+              : {}),
+            ...(cur.weaknessAttemptedTargetUids !== undefined
+              ? { weaknessAttemptedTargetUids: cur.weaknessAttemptedTargetUids }
               : {}),
             ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
             ...(cur.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
