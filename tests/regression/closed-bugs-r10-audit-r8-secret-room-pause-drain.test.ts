@@ -4440,17 +4440,17 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       errors: [],
       warnings: [],
       framePacing: {
-        totalFrames: 60,
+        totalFrames: 3,
         medianMs: 16.67,
         effectiveHz: 60,
-        maxFrameMs: 18,
-        p95Ms: 17.5,
-        p99Ms: 17.8,
+        maxFrameMs: 16.67,
+        p95Ms: 16.67,
+        p99Ms: 16.67,
         over20ms: 0,
         over33ms: 0,
         over50ms: 0,
         droppedFramesVsMedian: 0,
-        maxExcessOverMedianMs: 1.33,
+        maxExcessOverMedianMs: 0,
         bootFrames: 0,
         bootMaxFrameMs: 0,
         ...overrides?.framePacing,
@@ -4473,12 +4473,20 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       },
     });
 
-    // Single-segment NaN / negative / Infinity resumeTimeoutCount MUST sanitize to 0 (matching multi-segment)
-    expect(aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: Number.NaN })]).resumeTimeoutCount).toBe(0);
-    expect(aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: -4 })]).resumeTimeoutCount).toBe(0);
+    // [QA-R44-1] Single-segment & multi-segment NaN / negative / Infinity resumeTimeoutCount MUST
+    // preserve NaN fail-closed (never silently coercing corrupted telemetry to 0)
+    expect(Number.isNaN(aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: Number.NaN })]).resumeTimeoutCount)).toBe(true);
+    expect(Number.isNaN(aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: -4 })]).resumeTimeoutCount)).toBe(true);
     expect(
-      aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: Number.POSITIVE_INFINITY })]).resumeTimeoutCount,
-    ).toBe(0);
+      Number.isNaN(
+        aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: Number.POSITIVE_INFINITY })]).resumeTimeoutCount,
+      ),
+    ).toBe(true);
+    expect(
+      Number.isNaN(
+        aggregateProbeTelemetry([mkSeg({ resumeTimeoutCount: Number.NaN }), mkSeg()]).resumeTimeoutCount,
+      ),
+    ).toBe(true);
 
     // Single-segment NaN / non-finite / negative totalFrames & invalid medianMs MUST emit segmentHzDriftWarning
     expect(

@@ -1085,6 +1085,7 @@ export interface BaseCampSubModalPerfMetric {
   readonly selector: string;
   readonly openWallMs: number;
   readonly firstRafMs: number;
+  readonly keyAnchored: boolean;
   readonly longTasksSupported: boolean;
   readonly longTasksCount: number;
   readonly longTasksMaxMs: number;
@@ -1111,6 +1112,7 @@ export function parseBaseCampSubModalPerfSample(
   const obj = raw as Record<string, unknown>;
   const openWallMs = obj.openWallMs;
   const firstRafMs = obj.firstRafMs;
+  const keyAnchored = obj.keyAnchored;
   const longTasksSupported = obj.longTasksSupported;
   const longTasksCount = obj.longTasksCount;
   const longTasksMaxMs = obj.longTasksMaxMs;
@@ -1121,6 +1123,7 @@ export function parseBaseCampSubModalPerfSample(
     typeof firstRafMs !== 'number' ||
     !Number.isFinite(firstRafMs) ||
     firstRafMs < 0 ||
+    typeof keyAnchored !== 'boolean' ||
     typeof longTasksSupported !== 'boolean' ||
     typeof longTasksCount !== 'number' ||
     !Number.isInteger(longTasksCount) ||
@@ -1140,6 +1143,7 @@ export function parseBaseCampSubModalPerfSample(
     selector,
     openWallMs: round2(openWallMs),
     firstRafMs: round2(firstRafMs),
+    keyAnchored,
     longTasksSupported,
     longTasksCount,
     longTasksMaxMs: round2(longTasksMaxMs),
@@ -1344,12 +1348,18 @@ export async function inspectBaseCampSubModals(
         if (state.obs !== null && typeof state.obs.takeRecords === 'function') {
           try { state.recordEntries(state.obs.takeRecords()); } catch {}
         }
+        const keyAnchored =
+          typeof state.keyAnchorTs === 'number' &&
+          Number.isFinite(state.keyAnchorTs) &&
+          state.keyAnchorTs >= state.armedAtTs;
         const anchorTs = state.getAnchorTs();
         let longTasksCount = 0;
         let longTasksMaxMs = 0;
         for (let i = 0; i < state.rawEntries.length; i += 1) {
           const e = state.rawEntries[i];
-          if (!e || e.startTime < anchorTs - 2) continue;
+          // Single-threaded Blink WillProcessTask lead is 0.05..16ms (probe.ts:582-586):
+          // reject finished pre-keydown tasks (end <= anchorTs) and entries predating the 16ms lead window.
+          if (!e || e.startTime + e.duration <= anchorTs || e.startTime < anchorTs - 16) continue;
           longTasksCount += 1;
           if (e.duration > longTasksMaxMs) longTasksMaxMs = e.duration;
         }
@@ -1367,6 +1377,7 @@ export async function inspectBaseCampSubModals(
         const result = {
           openWallMs,
           firstRafMs,
+          keyAnchored,
           longTasksSupported: state.longTasksSupported === true,
           longTasksCount,
           longTasksMaxMs,
@@ -1404,6 +1415,11 @@ export async function inspectBaseCampSubModals(
       const parsedPerf = parseBaseCampSubModalPerfSample(spec.checkpoint, spec.selector, rawPerf);
       if (parsedPerf !== null) {
         perfMetrics.push(parsedPerf);
+        if (!parsedPerf.keyAnchored) {
+          errors.push(
+            `[${label}/${spec.checkpoint}] subModalPerf probe was not keydown-anchored for ${spec.key} (possible CDP IPC skew)`,
+          );
+        }
       } else {
         errors.push(
           `[${label}/${spec.checkpoint}] invalid or missing subModalPerf sample for ${spec.selector}`,

@@ -3141,6 +3141,62 @@ describe('[Guard #2][R85] Blood Pact Altar & Vault Skim bot-vs-sim integration p
     const vmBlockedSight = projectRunStateToViewModel(cappedSightState, { content: CONTENT_PACK });
     expect(vmBlockedSight.altarOffer?.offerBlockedReason).toBeTruthy();
 
+    // [QA-R44-6] @mon-core ec0f2e30 + 7c099cec 4-layer parity:
+    // At visionRadius === 10 with ONLY spent/already-visible features sitting on UNEXPLORED tiles
+    // (claimed: true shrine, visible: true active trap, AND unexplored self-altar tile),
+    // sim MUST still reject offer with `sight_pact_no_effect`, liveAdapter MUST expose truthy
+    // `offerBlockedReason`, and strategy MUST decline & plan `'leave'`!
+    const spentAndVisibleTrapExplored = [...cappedSightState.dungeon.explored];
+    const width = cappedSightState.dungeon.width;
+    const altarTileIdx = altar.pos.y * width + altar.pos.x;
+    spentAndVisibleTrapExplored[altarTileIdx] = false;
+    const spentShrines = (cappedSightState.dungeon.shrines ?? []).map((s, idx) => {
+      if (idx === 0) {
+        spentAndVisibleTrapExplored[s.pos.y * width + s.pos.x] = false;
+        return { ...s, claimed: true };
+      }
+      return s;
+    });
+    expect(spentShrines.some((s) => s.claimed)).toBe(true);
+    const firstActiveTrapForR44 = (cappedSightState.dungeon.traps ?? []).find(
+      (t) => !t.triggered && !t.disarmed,
+    );
+    expect(firstActiveTrapForR44).toBeDefined();
+    spentAndVisibleTrapExplored[firstActiveTrapForR44!.pos.y * width + firstActiveTrapForR44!.pos.x] = false;
+    const spentPoiUnexploredTrapState: RunState = {
+      ...cappedSightState,
+      dungeon: {
+        ...cappedSightState.dungeon,
+        visionRadius: 10,
+        explored: spentAndVisibleTrapExplored,
+        shrines: spentShrines,
+        traps: (cappedSightState.dungeon.traps ?? []).map((t) => ({ ...t, visible: true })),
+      },
+    };
+    expect(shouldAcceptBloodPactAltar(spentPoiUnexploredTrapState, altar)).toBe(false);
+    const spentLeavePlan = decideExploreAction(spentPoiUnexploredTrapState, {
+      stepsOnFloor: 1,
+      battlesOnFloor: 0,
+    });
+    expect(spentLeavePlan.simInput).toEqual({ type: 'choose_altar', choice: 'leave' });
+    const forcedSpentOffer = step(
+      spentPoiUnexploredTrapState,
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    expect(forcedSpentOffer.pendingAltarId).toBe(altar.id);
+    expect(forcedSpentOffer.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'action_ignored',
+        inputType: 'choose_altar',
+        reason: 'sight_pact_no_effect',
+      }),
+    );
+    const vmSpentBlocked = projectRunStateToViewModel(spentPoiUnexploredTrapState, {
+      content: CONTENT_PACK,
+    });
+    expect(vmSpentBlocked.altarOffer?.offerBlockedReason).toBeTruthy();
+
     // Paired positive control: flipping a single active trap to `visible: false` keeps sight_pact
     // eligible in UI (`offerBlockedReason === undefined`) and succeeds in sim by revealing that trap!
     const firstActiveTrapIdx = (cappedSightState.dungeon.traps ?? []).findIndex(

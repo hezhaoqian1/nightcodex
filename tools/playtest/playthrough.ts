@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { CONTENT_PACK } from '../../src/data/content-pack';
 import {
   BATTLE_ENTRANCE_FAST_NON_BOSS_MS,
   BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS,
@@ -1122,10 +1123,51 @@ export interface DeepLiveBattlePopoverInspectionResult {
   readonly errors: readonly string[];
 }
 
+const RELIC_DEF_BY_ID = new Map(CONTENT_PACK.relics.map((r) => [r.id, r] as const));
+const NO_DOWNSIDE_RELIC_MARKERS: ReadonlySet<string> = new Set([
+  '无',
+  '无代价',
+  '无额外代价',
+  '暂无',
+  '暂无代价',
+  '无负效',
+  '无负面效果',
+  '无副作用',
+  '—',
+  '-',
+  'none',
+  'n/a',
+]);
+
+export function hasActiveDownsideRelicInShadow(shadow: RunState): boolean {
+  const relics = Array.isArray(shadow?.relics) ? shadow.relics : [];
+  for (const inst of relics) {
+    if (!inst || !inst.active) continue;
+    const def = RELIC_DEF_BY_ID.get(inst.id);
+    if (!def) continue;
+    const chargesNum =
+      typeof inst.charges === 'number' && Number.isFinite(inst.charges)
+        ? Math.max(0, Math.floor(inst.charges))
+        : 0;
+    const hasMaxCharges = typeof inst.maxCharges === 'number' && Number.isFinite(inst.maxCharges);
+    const effectiveCharges = hasMaxCharges ? chargesNum : chargesNum > 0 ? chargesNum : null;
+    if (effectiveCharges !== null && effectiveCharges <= 0) continue;
+    const raw = typeof def.downsideSummary === 'string' ? def.downsideSummary.trim() : '';
+    if (raw.length > 0 && !NO_DOWNSIDE_RELIC_MARKERS.has(raw.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function inspectDeepLiveBattlePopovers(
   page: CdpPage,
   pendingCheckpoints: ReadonlySet<LiveBattlePopoverDeepCheckpoint>,
-  context: { readonly battleTurn: number; readonly livingEnemies: number },
+  context: {
+    readonly battleTurn: number;
+    readonly livingEnemies: number;
+    readonly hasActiveDownsideRelic?: boolean;
+  },
 ): Promise<DeepLiveBattlePopoverInspectionResult> {
   const completedCheckpoints: LiveBattlePopoverDeepCheckpoint[] = [];
   const failedCheckpoints: LiveBattlePopoverDeepCheckpoint[] = [];
@@ -1163,6 +1205,7 @@ export async function inspectDeepLiveBattlePopovers(
     // 1. Populated [H] battle log drawer + `全部`/`关键` filter pill toggle (`974ec363`)
     if (pendingCheckpoints.has('battle-log-filter') && context.battleTurn >= 2) {
       let failed = false;
+      let stuckOpen = false;
       await page.pressKey('KeyH');
       await page.waitAnimationFrame();
       if (!(await isVisible('.nc-battle-log-drawer'))) {
@@ -1182,7 +1225,7 @@ export async function inspectDeepLiveBattlePopovers(
             `(() => {
               const btn = document.querySelector('.nc-battle-log-filter[data-log-filter="key"]');
               if (!btn) return false;
-              return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('nc-battle-log-filter--active');
+              return btn.getAttribute('aria-pressed') === 'true' && btn.classList.contains('nc-battle-log-filter--active');
             })()`,
           );
           if (!keyActive) {
@@ -1208,7 +1251,7 @@ export async function inspectDeepLiveBattlePopovers(
               `(() => {
                 const btn = document.querySelector('.nc-battle-log-filter[data-log-filter="all"]');
                 if (!btn) return false;
-                return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('nc-battle-log-filter--active');
+                return btn.getAttribute('aria-pressed') === 'true' && btn.classList.contains('nc-battle-log-filter--active');
               })()`,
             );
             if (!allActive) {
@@ -1221,6 +1264,7 @@ export async function inspectDeepLiveBattlePopovers(
         await page.waitAnimationFrame();
         if (await isVisible('.nc-battle-log-drawer')) {
           failed = true;
+          stuckOpen = true;
           errors.push('battle-popover:.nc-battle-log-drawer:filtered: Escape failed to close drawer');
         }
       }
@@ -1229,11 +1273,16 @@ export async function inspectDeepLiveBattlePopovers(
       } else {
         completedCheckpoints.push('battle-log-filter');
       }
+      if (stuckOpen) {
+        return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
+      }
     }
 
-    // 2. Multi-enemy [T] target inspector tabs (`>= 2` tabs) + WAI-ARIA ArrowRight tab nav (`974ec363`)
+    // 2. Multi-enemy [T] target inspector tabs (`>= 2` tabs) + body-focused ArrowRight nav (`e1987aa6` [R126-Play-1])
     if (pendingCheckpoints.has('target-multi-enemy-tabs') && context.livingEnemies >= 2) {
       let failed = false;
+      let stuckOpen = false;
+      await blurActive();
       await page.pressKey('KeyT');
       await page.waitAnimationFrame();
       if (!(await isVisible('.nc-target-popover'))) {
@@ -1248,15 +1297,15 @@ export async function inspectDeepLiveBattlePopovers(
             }
             const tabs = Array.from(tabsWrap.querySelectorAll('.nc-target-pop-tab'));
             const activeIndex = tabs.findIndex(
-              (t) => t.getAttribute('aria-selected') === 'true' || t.classList.contains('nc-target-pop-tab--active'),
+              (t) => t.getAttribute('aria-selected') === 'true' && t.classList.contains('nc-target-pop-tab--active'),
             );
             return { visible: tabs.length >= 2, count: tabs.length, activeIndex };
           })()`,
         );
-        if (!tabInfo || !tabInfo.visible || tabInfo.count < 2) {
+        if (!tabInfo || !tabInfo.visible || tabInfo.count < 2 || tabInfo.activeIndex < 0) {
           failed = true;
           errors.push(
-            `battle-popover:.nc-target-popover:multi-enemy: expected >=2 visible target tabs for ${context.livingEnemies} living enemies (got visible=${String(tabInfo?.visible)}, count=${String(tabInfo?.count)})`,
+            `battle-popover:.nc-target-popover:multi-enemy: expected >=2 visible target tabs with active aria-selected for ${context.livingEnemies} living enemies (got visible=${String(tabInfo?.visible)}, count=${String(tabInfo?.count)}, activeIndex=${String(tabInfo?.activeIndex)})`,
           );
         } else {
           const initialSamples = await readUiLayoutOverflows(page);
@@ -1264,46 +1313,35 @@ export async function inspectDeepLiveBattlePopovers(
             checkpoint: 'battle-popover:.nc-target-popover:multi-enemy',
             samples: initialSamples,
           });
-          const focused = await page.evaluate<boolean>(
+          // Exercise body-focused [T] -> ArrowRight without artificially calling active.focus() (e1987aa6 [R126-Play-1])
+          await page.pressKey('ArrowRight');
+          await page.waitAnimationFrame();
+          const nextActiveIndex = await page.evaluate<number>(
             `(() => {
-              const active = document.querySelector('.nc-target-pop-tab[aria-selected="true"], .nc-target-pop-tab--active');
-              if (!active || typeof active.focus !== 'function') return false;
-              active.focus();
-              return true;
+              const tabs = Array.from(document.querySelectorAll('.nc-target-pop-tabs .nc-target-pop-tab'));
+              return tabs.findIndex(
+                (t) => t.getAttribute('aria-selected') === 'true' && t.classList.contains('nc-target-pop-tab--active'),
+              );
             })()`,
           );
-          if (!focused) {
+          if (nextActiveIndex < 0 || nextActiveIndex === tabInfo.activeIndex) {
             failed = true;
-            errors.push('battle-popover:.nc-target-popover:multi-enemy: failed to focus active target tab');
-          } else {
-            await page.pressKey('ArrowRight');
-            await page.waitAnimationFrame();
-            const nextActiveIndex = await page.evaluate<number>(
-              `(() => {
-                const tabs = Array.from(document.querySelectorAll('.nc-target-pop-tabs .nc-target-pop-tab'));
-                return tabs.findIndex(
-                  (t) => t.getAttribute('aria-selected') === 'true' || t.classList.contains('nc-target-pop-tab--active'),
-                );
-              })()`,
+            errors.push(
+              `battle-popover:.nc-target-popover:multi-enemy: ArrowRight did not advance active tab (before=${tabInfo.activeIndex}, after=${nextActiveIndex})`,
             );
-            if (nextActiveIndex < 0 || nextActiveIndex === tabInfo.activeIndex) {
-              failed = true;
-              errors.push(
-                `battle-popover:.nc-target-popover:multi-enemy: ArrowRight did not advance active tab (before=${tabInfo.activeIndex}, after=${nextActiveIndex})`,
-              );
-            } else {
-              const navSamples = await readUiLayoutOverflows(page);
-              samplesByCheckpoint.push({
-                checkpoint: 'battle-popover:.nc-target-popover:multi-enemy-nav',
-                samples: navSamples,
-              });
-            }
+          } else {
+            const navSamples = await readUiLayoutOverflows(page);
+            samplesByCheckpoint.push({
+              checkpoint: 'battle-popover:.nc-target-popover:multi-enemy-nav',
+              samples: navSamples,
+            });
           }
         }
         await page.pressKey('Escape');
         await page.waitAnimationFrame();
         if (await isVisible('.nc-target-popover')) {
           failed = true;
+          stuckOpen = true;
           errors.push('battle-popover:.nc-target-popover:multi-enemy: Escape failed to close popover');
         }
         await blurActive();
@@ -1313,40 +1351,53 @@ export async function inspectDeepLiveBattlePopovers(
       } else {
         completedCheckpoints.push('target-multi-enemy-tabs');
       }
+      if (stuckOpen) {
+        return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
+      }
     }
 
     // 3. Downside relic ledger popover via `.nc-relic-downside-badge`
-    if (pendingCheckpoints.has('relic-downside-ledger') && (await isVisible('.nc-relic-downside-badge'))) {
-      let failed = false;
-      const clickedBadge = await dispatchDirectDomClick(page, '.nc-relic-downside-badge');
-      if (!clickedBadge) {
-        failed = true;
-        errors.push('battle-popover:.nc-relic-popover:downside-ledger: failed to click visible downside badge');
+    if (pendingCheckpoints.has('relic-downside-ledger')) {
+      const badgeVisible = await isVisible('.nc-relic-downside-badge');
+      if (!badgeVisible) {
+        if (context.hasActiveDownsideRelic === true) {
+          errors.push(
+            'battle-popover:.nc-relic-popover:downside-ledger: expected visible .nc-relic-downside-badge for active downside relic',
+          );
+          failedCheckpoints.push('relic-downside-ledger');
+        }
       } else {
-        await page.waitAnimationFrame();
-        const ledgerVisible = await isVisible('.nc-relic-popover.nc-relic-popover--downside-ledger');
-        if (!ledgerVisible) {
+        let failed = false;
+        const clickedBadge = await dispatchDirectDomClick(page, '.nc-relic-downside-badge');
+        if (!clickedBadge) {
           failed = true;
-          errors.push('battle-popover:.nc-relic-popover:downside-ledger: downside badge click did not open downside ledger popover');
+          errors.push('battle-popover:.nc-relic-popover:downside-ledger: failed to click visible downside badge');
         } else {
-          const ledgerSamples = await readUiLayoutOverflows(page);
-          samplesByCheckpoint.push({
-            checkpoint: 'battle-popover:.nc-relic-popover:downside-ledger',
-            samples: ledgerSamples,
-          });
+          await page.waitAnimationFrame();
+          const ledgerVisible = await isVisible('.nc-relic-popover.nc-relic-popover--downside-ledger');
+          if (!ledgerVisible) {
+            failed = true;
+            errors.push('battle-popover:.nc-relic-popover:downside-ledger: downside badge click did not open downside ledger popover');
+          } else {
+            const ledgerSamples = await readUiLayoutOverflows(page);
+            samplesByCheckpoint.push({
+              checkpoint: 'battle-popover:.nc-relic-popover:downside-ledger',
+              samples: ledgerSamples,
+            });
+          }
+          await page.pressKey('Escape');
+          await page.waitAnimationFrame();
+          if (ledgerVisible && (await isVisible('.nc-relic-popover'))) {
+            failed = true;
+            errors.push('battle-popover:.nc-relic-popover:downside-ledger: Escape failed to close ledger');
+          }
+          await blurActive();
         }
-        await page.pressKey('Escape');
-        await page.waitAnimationFrame();
-        if (ledgerVisible && (await isVisible('.nc-relic-popover'))) {
-          failed = true;
-          errors.push('battle-popover:.nc-relic-popover:downside-ledger: Escape failed to close ledger');
+        if (failed) {
+          failedCheckpoints.push('relic-downside-ledger');
+        } else {
+          completedCheckpoints.push('relic-downside-ledger');
         }
-        await blurActive();
-      }
-      if (failed) {
-        failedCheckpoints.push('relic-downside-ledger');
-      } else {
-        completedCheckpoints.push('relic-downside-ledger');
       }
     }
   } finally {
@@ -2917,6 +2968,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       const result = await inspectDeepLiveBattlePopovers(page, eligible, {
         battleTurn,
         livingEnemies,
+        hasActiveDownsideRelic: allowRelicLedgerCheck,
       });
       for (const doneCp of result.completedCheckpoints) {
         pendingDeepBattlePopoverCheckpoints.delete(doneCp);
@@ -3337,7 +3389,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           `battle-enter#${battlesEntered}`,
           shadow.battle.turn,
           livingOnEnter,
-          shadow.relics.length > 0,
+          hasActiveDownsideRelicInShadow(shadow),
         );
       }
       prevModalFlags = extractMidRunModalOpenFlags(battleSync.dom);

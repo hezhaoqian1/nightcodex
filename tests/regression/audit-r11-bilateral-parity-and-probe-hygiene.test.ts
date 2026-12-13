@@ -104,6 +104,7 @@ import {
   configureMotionPreset,
   dispatchDirectDomClick,
   extractEnemySpeciesIds,
+  hasActiveDownsideRelicInShadow,
   inspectDeepLiveBattlePopovers,
   inspectLiveBattlePopovers,
   playRunOnPage,
@@ -2990,22 +2991,23 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(finishedEntry.frameCount).toBe(0);
     expect(finishedEntry.maxFrameMs).toBe(0);
 
-    // 2. [R76-4][P2]: aggregateProbeTelemetry single-segment fast path sanitizes non-finite & negative resumeTimeoutCount.
+    // 2. [R76-4][P2] + [QA-R44-1][P1]: aggregateProbeTelemetry single-segment preserves non-finite & negative
+    //    resumeTimeoutCount as NaN fail-closed (never silently coercing corrupted telemetry to 0).
     const mkSeg = (rtc: number): ProbeTelemetrySegment => ({
       errors: [],
       warnings: [],
       framePacing: {
-        totalFrames: 10,
+        totalFrames: 3,
         medianMs: 16.7,
         effectiveHz: 60,
-        maxFrameMs: 16.8,
-        p95Ms: 16.8,
-        p99Ms: 16.8,
+        maxFrameMs: 16.7,
+        p95Ms: 16.7,
+        p99Ms: 16.7,
         over20ms: 0,
         over33ms: 0,
         over50ms: 0,
         droppedFramesVsMedian: 0,
-        maxExcessOverMedianMs: 0.1,
+        maxExcessOverMedianMs: 0,
         bootFrames: 0,
         bootMaxFrameMs: 0,
       },
@@ -3023,10 +3025,18 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       resumeTimeoutCount: rtc,
       rawFrames: { gameplayFrameDeltas: [16.7, 16.7, 16.7], bootFrameDeltas: [] },
     });
-    expect(aggregateProbeTelemetry([mkSeg(Number.NaN)]).resumeTimeoutCount).toBe(0);
-    expect(aggregateProbeTelemetry([mkSeg(-3)]).resumeTimeoutCount).toBe(0);
-    expect(aggregateProbeTelemetry([mkSeg(Number.POSITIVE_INFINITY)]).resumeTimeoutCount).toBe(0);
-    expect(aggregateProbeTelemetry([mkSeg(Number.NEGATIVE_INFINITY)]).resumeTimeoutCount).toBe(0);
+    for (const badRtc of [Number.NaN, -3, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const aggBad = aggregateProbeTelemetry([mkSeg(badRtc)]);
+      expect(Number.isNaN(aggBad.resumeTimeoutCount)).toBe(true);
+      expect(
+        validateRunPerfBudget({
+          runLabel: 'r76-4-bad-rtc',
+          framePacing: aggBad.framePacing,
+          longTasks: aggBad.longTasks,
+          resumeTimeoutCount: aggBad.resumeTimeoutCount,
+        }).length,
+      ).toBeGreaterThan(0);
+    }
     expect(aggregateProbeTelemetry([mkSeg(2)]).resumeTimeoutCount).toBe(2);
 
     // 3. [R76-2][P1] & [R76-3][P2]: battle.bossState=null, state.codex=null / entries=null / entries=[], sparse enemies,
@@ -10043,6 +10053,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           return {
             openWallMs: 18.5,
             firstRafMs: 22.4,
+            keyAnchored: true,
             longTasksSupported: true,
             longTasksCount: 0,
             longTasksMaxMs: 0,
@@ -10665,8 +10676,23 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     let nextRafId = 1;
     const pendingRafs = new Map<number, (ts: number) => void>();
     const pendingLtEntries: Array<{ startTime: number; duration: number }> = [];
+    const mockKeydowns: Array<(e: { code?: string }) => void> = [];
+    const mockMutObservers: Array<{ cb: () => void; disconnected: boolean }> = [];
+    const subOpen = new Set<string>();
+    const mockDoc = {
+      documentElement: {},
+      body: {},
+      querySelector: (sel: string) =>
+        subOpen.has(sel) ? { hidden: false, closest: () => null } : null,
+      querySelectorAll: () => [],
+    };
     const mockWin: Record<string, unknown> = {
+      addEventListener: (ev: string, fn: (e: { code?: string }) => void) => {
+        if (ev === 'keydown') mockKeydowns.push(fn);
+      },
       performance: { now: () => fakeNowMs },
+      console: { error: () => {}, warn: () => {} },
+      document: mockDoc,
       requestAnimationFrame: (cb: (ts: number) => void) => {
         const id = nextRafId++;
         pendingRafs.set(id, cb);
@@ -10696,12 +10722,27 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           if (batch.length > 0) this.cb({ getEntries: () => batch });
         }
       },
+      MutationObserver: class MockMutObserver {
+        private readonly rec: { cb: () => void; disconnected: boolean };
+        public constructor(cb: () => void) {
+          this.rec = { cb, disconnected: false };
+          mockMutObservers.push(this.rec);
+        }
+        public observe(): void {}
+        public disconnect(): void {
+          this.rec.disconnected = true;
+        }
+      },
     };
-    const subOpen = new Set<string>();
-    const mockDoc = {
-      querySelector: (sel: string) =>
-        subOpen.has(sel) ? { hidden: false, closest: () => null } : null,
-    };
+    mockWin.window = mockWin;
+    // Install REAL PASSIVE_PROBE_SCRIPT so capture keydown listener stamps __ncSubModalPerf.keyAnchorTs
+    new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+      mockWin,
+      mockDoc,
+      mockWin.performance,
+      mockWin.console,
+    );
+    const observeBaseline = observerObserveCount;
     const perfPage = {
       pressKey: async (k: string) => {
         // Simulate a pre-keypress 60Hz VSync tick firing during CDP round-trip BEFORE modal mounts!
@@ -10709,6 +10750,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         const preKeyCbs = Array.from(pendingRafs.values());
         pendingRafs.clear();
         for (const cb of preKeyCbs) cb(fakeNowMs);
+        for (const fn of mockKeydowns) fn({ code: k });
 
         if (k === 'KeyC') {
           // Simulate [R124-Play-2] 63.4ms cold Codex LongTask + 0ms bogus entry on KeyC
@@ -10716,9 +10758,11 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           pendingLtEntries.push({ startTime: fakeNowMs + 2, duration: 0 });
           fakeNowMs += 66.2;
           subOpen.add('.nc-codex-modal');
+          for (const m of mockMutObservers) if (!m.disconnected) m.cb();
         } else if (k === 'KeyH') {
           fakeNowMs += 14.5;
           subOpen.add('.nc-chronicle-card');
+          for (const m of mockMutObservers) if (!m.disconnected) m.cb();
         } else if (k === 'Escape') {
           subOpen.clear();
         }
@@ -10736,11 +10780,12 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
             // Advance fake clock +20ms before endSubModalPerfProbe so any regression falling back to endWallMs fails!
             fakeNowMs += 20;
           }
-          return new Function('window', 'document', 'performance', 'PerformanceObserver', 'requestAnimationFrame', 'cancelAnimationFrame', `return ${expr}`)(
+          return new Function('window', 'document', 'performance', 'PerformanceObserver', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame', `return ${expr}`)(
             mockWin,
             mockDoc,
             mockWin.performance,
             mockWin.PerformanceObserver,
+            mockWin.MutationObserver,
             mockWin.requestAnimationFrame,
             mockWin.cancelAnimationFrame,
           ) as T;
@@ -10761,16 +10806,18 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const codexPerf = perfRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-codex');
     const chronPerf = perfRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-chronicle');
     expect(codexPerf).toBeDefined();
+    expect(codexPerf?.keyAnchored).toBe(true);
     expect(codexPerf?.longTasksSupported).toBe(true);
     expect(codexPerf?.longTasksCount).toBe(1);
     expect(codexPerf?.longTasksMaxMs).toBe(63.4);
-    expect(codexPerf?.openWallMs).toBeGreaterThanOrEqual(66);
-    expect(codexPerf?.firstRafMs).toBeCloseTo(91.4, 1);
-    expect(codexPerf!.firstRafMs).toBeLessThan(105);
+    expect(codexPerf?.openWallMs).toBeCloseTo(66.2, 1);
+    expect(codexPerf?.firstRafMs).toBeCloseTo(82.9, 1);
+    expect(codexPerf!.firstRafMs).toBeLessThan(95);
     expect(chronPerf).toBeDefined();
+    expect(chronPerf?.keyAnchored).toBe(true);
     expect(chronPerf?.longTasksCount).toBe(0);
     expect(chronPerf?.longTasksMaxMs).toBe(0);
-    expect(observerObserveCount).toBe(2);
+    expect(observerObserveCount - observeBaseline).toBe(2);
     expect(observerDisconnectCount).toBe(2);
     expect(mockWin.__ncSubModalPerf).toBeUndefined();
     expect(cancelledRafCount).toBe(0);
@@ -10822,6 +10869,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       parseBaseCampSubModalPerfSample('basecamp-codex', '.nc-codex-modal', {
         openWallMs: 82.456,
         firstRafMs: 66.123,
+        keyAnchored: true,
         longTasksSupported: true,
         longTasksCount: 1,
         longTasksMaxMs: 63.449,
@@ -10831,6 +10879,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       selector: '.nc-codex-modal',
       openWallMs: 82.46,
       firstRafMs: 66.12,
+      keyAnchored: true,
       longTasksSupported: true,
       longTasksCount: 1,
       longTasksMaxMs: 63.45,
@@ -10838,16 +10887,18 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     for (const badSample of [
       null,
       undefined,
-      { openWallMs: Number.NaN, firstRafMs: 10, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
-      { openWallMs: -1, firstRafMs: 10, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
-      { openWallMs: 10, firstRafMs: Number.POSITIVE_INFINITY, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
-      { openWallMs: 10, firstRafMs: 10, longTasksSupported: 'yes', longTasksCount: 0, longTasksMaxMs: 0 },
-      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: 1.5, longTasksMaxMs: 55 },
-      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 55 },
-      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: -1, longTasksMaxMs: 0 },
-      { openWallMs: 10, firstRafMs: 10, longTasksSupported: false, longTasksCount: 1, longTasksMaxMs: 63.4 },
-      { openWallMs: 10, firstRafMs: 10, longTasksSupported: false, longTasksCount: 0, longTasksMaxMs: 50 },
-      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: 1, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: 10, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: 10, keyAnchored: 'yes', longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: Number.NaN, firstRafMs: 10, keyAnchored: true, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: -1, firstRafMs: 10, keyAnchored: true, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: Number.POSITIVE_INFINITY, keyAnchored: true, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: 10, keyAnchored: true, longTasksSupported: 'yes', longTasksCount: 0, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: 10, keyAnchored: true, longTasksSupported: true, longTasksCount: 1.5, longTasksMaxMs: 55 },
+      { openWallMs: 10, firstRafMs: 10, keyAnchored: true, longTasksSupported: true, longTasksCount: 0, longTasksMaxMs: 55 },
+      { openWallMs: 10, firstRafMs: 10, keyAnchored: true, longTasksSupported: true, longTasksCount: -1, longTasksMaxMs: 0 },
+      { openWallMs: 10, firstRafMs: 10, keyAnchored: true, longTasksSupported: false, longTasksCount: 1, longTasksMaxMs: 63.4 },
+      { openWallMs: 10, firstRafMs: 10, keyAnchored: true, longTasksSupported: false, longTasksCount: 0, longTasksMaxMs: 50 },
+      { openWallMs: 10, firstRafMs: 10, keyAnchored: true, longTasksSupported: true, longTasksCount: 1, longTasksMaxMs: 0 },
     ]) {
       expect(parseBaseCampSubModalPerfSample('basecamp-codex', '.nc-codex-modal', badSample)).toBeNull();
     }
@@ -10891,11 +10942,14 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(badPerfRes.errors.some((e) => e.includes('basecamp-codex') && e.includes('subModalPerf'))).toBe(true);
     expect(badPerfRes.errors.some((e) => e.includes('basecamp-chronicle') && e.includes('subModalPerf'))).toBe(true);
 
-    // [QA-AUD-1] (b) Pre-window LongTask starting before keydown (e.g. captureShot readback) MUST NOT bleed into modal open LT,
-    //                and in-browser keyAnchorTs + MutationObserver visibleAtMs + onRaf firstRafMs MUST NOT be inflated by CDP delay!
+    // [QA-AUD-1] (b) + [QA-R44-4] Execute REAL PASSIVE_PROBE_SCRIPT on shared winStub:
+    //   Pre-window LongTask starting before keydown MUST NOT bleed into modal open LT,
+    //   and PASSIVE_PROBE_SCRIPT's capture keydown hook + MutationObserver visibleAtMs + onRaf firstRafMs
+    //   MUST NOT be inflated by CDP delay!
     let clockMs = 2000;
     let nextRaf = 1;
     const rafs = new Map<number, (ts: number) => void>();
+    const preciseKeydowns: Array<(e: { code?: string }) => void> = [];
     const ltQueue: Array<{ startTime: number; duration: number }> = [];
     const mutObservers: Array<{ cb: () => void; disconnected: boolean }> = [];
     const openModals = new Set<string>();
@@ -10903,9 +10957,15 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       documentElement: {},
       body: {},
       querySelector: (sel: string) => (openModals.has(sel) ? { hidden: false, closest: () => null } : null),
+      querySelectorAll: () => [],
     };
     const winStub: Record<string, unknown> = {
+      addEventListener: (ev: string, fn: (e: { code?: string }) => void) => {
+        if (ev === 'keydown') preciseKeydowns.push(fn);
+      },
       performance: { now: () => clockMs },
+      console: { error: () => {}, warn: () => {} },
+      document: docStub,
       requestAnimationFrame: (cb: (ts: number) => void) => {
         const id = nextRaf++;
         rafs.set(id, cb);
@@ -10933,6 +10993,13 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         }
       },
     };
+    winStub.window = winStub;
+    new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+      winStub,
+      docStub,
+      winStub.performance,
+      winStub.console,
+    );
     const flushMutObservers = () => {
       for (const m of mutObservers) {
         if (!m.disconnected) m.cb();
@@ -10940,22 +11007,19 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     };
     const precisePage = {
       pressKey: async (k: string) => {
-        // Pre-keydown CDP travel + pre-window LongTask from captureShot readback starting 40ms before keydown and ending 15ms after!
+        // Pre-keydown CDP travel + pre-window LongTask from captureShot readback starting 40ms before keydown!
         clockMs += 10;
         const keyTs = clockMs;
-        // Simulate PASSIVE_PROBE_SCRIPT's early capture keydown anchor stamping keyAnchorTs before baseCampOverlay runs
-        const st = winStub.__ncSubModalPerf as { disposed?: boolean; keyAnchorTs?: number | null; expectedKey?: string } | undefined;
-        if (st && !st.disposed && st.keyAnchorTs === null && st.expectedKey === k) {
-          st.keyAnchorTs = keyTs;
-        }
+        // Fire REAL PASSIVE_PROBE_SCRIPT capture keydown listener (stamps __ncSubModalPerf.keyAnchorTs)
+        for (const fn of preciseKeydowns) fn({ code: k });
         if (k === 'KeyC') {
-          ltQueue.push({ startTime: keyTs - 40, duration: 55 }); // pre-window readback LT -> MUST be excluded!
-          ltQueue.push({ startTime: keyTs - 1, duration: 63.4 }); // real modal open LT (<=2ms WillProcessTask lead) -> MUST count!
+          ltQueue.push({ startTime: keyTs - 40, duration: 55 }); // pre-window readback LT (>16ms lead) -> MUST be excluded!
+          ltQueue.push({ startTime: keyTs - 1, duration: 63.4 }); // real modal open LT -> MUST count!
           clockMs += 66.2;
           openModals.add('.nc-codex-modal');
           flushMutObservers(); // DOM visible at +66.2ms
         } else if (k === 'KeyH') {
-          ltQueue.push({ startTime: keyTs - 35, duration: 52 }); // pre-window Escape teardown LT -> MUST be excluded!
+          ltQueue.push({ startTime: keyTs - 35, duration: 52 }); // pre-window Escape teardown LT (>16ms lead) -> MUST be excluded!
           clockMs += 14.5;
           openModals.add('.nc-chronicle-card');
           flushMutObservers(); // DOM visible at +14.5ms
@@ -11196,74 +11260,248 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(brokenEscRes.errors.some((e) => e.includes('Escape failed to close'))).toBe(true);
     expect(pactEscapeTrace.indexOf('key:Escape')).toBeLessThan(pactEscapeTrace.indexOf('blur'));
 
-    // [QA-AUD-3] (b) inspectDeepLiveBattlePopovers covers populated [H] filter toggle, multi-enemy [T] tabs + ArrowRight, and downside relic ledger
-    const deepOpen = new Set<string>();
-    let logFilterMode: 'all' | 'key' = 'all';
-    let activeTargetTab = 0;
-    const deepPage = {
-      pressKey: async (k: string) => {
-        if (k === 'KeyH') deepOpen.add('.nc-battle-log-drawer');
-        else if (k === 'KeyT') deepOpen.add('.nc-target-popover');
-        else if (k === 'ArrowRight' && deepOpen.has('.nc-target-popover')) activeTargetTab = (activeTargetTab + 1) % 2;
-        else if (k === 'Escape') {
-          deepOpen.delete('.nc-battle-log-drawer');
-          deepOpen.delete('.nc-target-popover');
-          deepOpen.delete('.nc-relic-popover');
-          deepOpen.delete('.nc-relic-popover.nc-relic-popover--downside-ledger');
-        }
-      },
-      waitAnimationFrame: async () => {},
-      evaluate: async <T,>(expr: string): Promise<T> => {
-        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
-        if (expr.includes('active.blur')) return undefined as unknown as T;
-        if (expr.includes('data-log-filter=\\"key\\"') && expr.includes('el.click()')) {
-          logFilterMode = 'key';
-          return true as unknown as T;
-        }
-        if (expr.includes('data-log-filter=\\"all\\"') && expr.includes('el.click()')) {
-          logFilterMode = 'all';
-          return true as unknown as T;
-        }
-        if (expr.includes('.nc-battle-log-filter[data-log-filter="key"]') && expr.includes('aria-pressed')) {
-          return (logFilterMode === 'key') as unknown as T;
-        }
-        if (expr.includes('.nc-battle-log-filter[data-log-filter="all"]') && expr.includes('aria-pressed')) {
-          return (logFilterMode === 'all') as unknown as T;
-        }
-        if (expr.includes('.nc-target-pop-tabs') && expr.includes('activeIndex')) {
-          return { visible: true, count: 2, activeIndex: activeTargetTab } as unknown as T;
-        }
-        if (expr.includes('.nc-target-pop-tab[aria-selected="true"]') && expr.includes('.focus')) {
-          return true as unknown as T;
-        }
-        if (expr.includes('.nc-target-pop-tabs .nc-target-pop-tab')) {
-          return activeTargetTab as unknown as T;
-        }
-        if (expr.includes('.nc-relic-downside-badge') && expr.includes('el.click()')) {
-          deepOpen.add('.nc-relic-popover');
-          deepOpen.add('.nc-relic-popover.nc-relic-popover--downside-ledger');
-          return true as unknown as T;
-        }
-        if (expr.includes(JSON.stringify('.nc-relic-downside-badge'))) {
-          return true as unknown as T;
-        }
-        for (const sel of [
-          '.nc-battle-log-drawer',
-          '.nc-target-popover',
-          '.nc-relic-popover.nc-relic-popover--downside-ledger',
-          '.nc-relic-popover',
-        ]) {
-          if (expr.includes(JSON.stringify(sel))) {
-            return deepOpen.has(sel) as unknown as T;
+    // [QA-AUD-3] (b)/(c) + [QA-R44-4] Execute REAL inline JS expressions via `new Function` against a real DOM stub
+    //            (ZERO substring-matching `expr.includes` shortcuts!) AND assert live `src/ui/hud.ts` selector coupling.
+    const hudSrcForDeep = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/hud.ts'), 'utf8');
+    for (const requiredHudToken of [
+      'nc-battle-log-filter',
+      'nc-battle-log-filter--active',
+      'nc-target-pop-tabs',
+      'nc-target-pop-tab',
+      'nc-target-pop-tab--active',
+      'nc-relic-downside-badge',
+      'nc-relic-popover--downside-ledger',
+      'nc-target-popover--overflow',
+      'nc-target-pop-scroll-cue',
+    ]) {
+      expect(hudSrcForDeep, `src/ui/hud.ts must contain ${requiredHudToken}`).toContain(requiredHudToken);
+    }
+
+    const createDeepBattlePopoverDomPage = (opts?: {
+      readonly keyBtnDisabled?: boolean;
+      readonly hideTargetTabs?: boolean;
+      readonly ledgerFailsToOpen?: boolean;
+      readonly allRestoreFails?: boolean;
+      readonly arrowRightStuck?: boolean;
+      readonly hideDownsideBadge?: boolean;
+      readonly stuckLogEscape?: boolean;
+      readonly stuckTargetEscape?: boolean;
+      readonly logAriaDrift?: boolean;
+      readonly targetAriaDrift?: boolean;
+    }) => {
+      const pressedKeys: string[] = [];
+      let tabFocusCalls = 0;
+      let logFilterMode: 'all' | 'key' = 'all';
+      let activeTargetTab = 0;
+      const bodyEl = { tag: 'BODY', blur: () => {} };
+      let activeEl: unknown = bodyEl;
+
+      class MiniEl {
+        public hidden = false;
+        public disabled = false;
+        public parent: MiniEl | null = null;
+        public readonly children: MiniEl[] = [];
+        public readonly classes = new Set<string>();
+        public readonly attrs = new Map<string, string>();
+        public onClick?: () => void;
+        public onFocus?: () => void;
+        public readonly classList = {
+          contains: (cls: string) => this.classes.has(cls),
+          add: (cls: string) => this.classes.add(cls),
+          remove: (cls: string) => this.classes.delete(cls),
+        };
+        public constructor(initClasses: readonly string[], initAttrs?: Readonly<Record<string, string>>) {
+          for (const c of initClasses) this.classes.add(c);
+          if (initAttrs) {
+            for (const [k, v] of Object.entries(initAttrs)) this.attrs.set(k, v);
           }
         }
-        return false as unknown as T;
-      },
-    } as unknown as CdpPage;
+        public append(child: MiniEl): MiniEl {
+          child.parent = this;
+          this.children.push(child);
+          return child;
+        }
+        public getAttribute(name: string): string | null {
+          return this.attrs.get(name) ?? null;
+        }
+        public setAttribute(name: string, val: string): void {
+          this.attrs.set(name, val);
+        }
+        public closest(sel: string): MiniEl | null {
+          if (sel !== '[hidden]') return null;
+          let cur: MiniEl | null = this;
+          while (cur) {
+            if (cur.hidden) return cur;
+            cur = cur.parent;
+          }
+          return null;
+        }
+        public click(): void {
+          if (!this.disabled) {
+            activeEl = this;
+            this.onClick?.();
+          }
+        }
+        public focus(): void {
+          activeEl = this;
+          this.onFocus?.();
+        }
+        public blur(): void {
+          if (activeEl === this) activeEl = bodyEl;
+        }
+        public matchesSingle(part: string): boolean {
+          const attrMatches = [...part.matchAll(/\[([^=\]]+)="([^"]*)"\]/g)];
+          for (const m of attrMatches) {
+            if (this.attrs.get(m[1]!) !== m[2]!) return false;
+          }
+          const stripped = part.replace(/\[[^\]]*\]/g, '');
+          const reqClasses = stripped.split('.').filter(Boolean);
+          for (const cls of reqClasses) {
+            if (!this.classes.has(cls)) return false;
+          }
+          return reqClasses.length > 0 || attrMatches.length > 0;
+        }
+        public querySelectorAll(sel: string): MiniEl[] {
+          const parts = sel.trim().split(/\s+/);
+          const collect = (node: MiniEl, depth: number, out: MiniEl[]): void => {
+            for (const ch of node.children) {
+              const matched = ch.matchesSingle(parts[depth]!);
+              if (matched) {
+                if (depth === parts.length - 1) out.push(ch);
+                else collect(ch, depth + 1, out);
+              }
+              collect(ch, depth, out);
+            }
+          };
+          const out: MiniEl[] = [];
+          collect(this, 0, out);
+          return out;
+        }
+        public querySelector(sel: string): MiniEl | null {
+          return this.querySelectorAll(sel)[0] ?? null;
+        }
+      }
+
+      const root = new MiniEl(['nc-root']);
+      const logDrawer = root.append(new MiniEl(['nc-battle-log-drawer']));
+      logDrawer.hidden = true;
+      const keyBtn = logDrawer.append(
+        new MiniEl(['nc-battle-log-filter'], { 'data-log-filter': 'key', 'aria-pressed': 'false' }),
+      );
+      keyBtn.disabled = opts?.keyBtnDisabled === true;
+      const allBtn = logDrawer.append(
+        new MiniEl(['nc-battle-log-filter', 'nc-battle-log-filter--active'], {
+          'data-log-filter': 'all',
+          'aria-pressed': 'true',
+        }),
+      );
+      const syncLogBtns = () => {
+        const isAll = logFilterMode === 'all';
+        allBtn.classList[isAll ? 'add' : 'remove']('nc-battle-log-filter--active');
+        keyBtn.classList[!isAll ? 'add' : 'remove']('nc-battle-log-filter--active');
+        allBtn.setAttribute('aria-pressed', isAll ? 'true' : 'false');
+        keyBtn.setAttribute('aria-pressed', !isAll && !opts?.logAriaDrift ? 'true' : 'false');
+      };
+      keyBtn.onClick = () => {
+        logFilterMode = 'key';
+        syncLogBtns();
+      };
+      allBtn.onClick = () => {
+        if (!opts?.allRestoreFails) {
+          logFilterMode = 'all';
+          syncLogBtns();
+        }
+      };
+
+      const targetPop = root.append(new MiniEl(['nc-target-popover']));
+      targetPop.hidden = true;
+      const targetTabsWrap = targetPop.append(new MiniEl(['nc-target-pop-tabs']));
+      targetTabsWrap.hidden = opts?.hideTargetTabs === true;
+      const tab0 = targetTabsWrap.append(
+        new MiniEl(['nc-target-pop-tab', 'nc-target-pop-tab--active'], {
+          'aria-selected': opts?.targetAriaDrift ? 'false' : 'true',
+        }),
+      );
+      const tab1 = targetTabsWrap.append(
+        new MiniEl(['nc-target-pop-tab'], { 'aria-selected': 'false' }),
+      );
+      tab0.onFocus = () => {
+        tabFocusCalls += 1;
+      };
+      tab1.onFocus = () => {
+        tabFocusCalls += 1;
+      };
+      const syncTabs = () => {
+        for (const [idx, t] of [tab0, tab1].entries()) {
+          const isAct = idx === activeTargetTab;
+          t.classList[isAct ? 'add' : 'remove']('nc-target-pop-tab--active');
+          t.setAttribute('aria-selected', isAct && !opts?.targetAriaDrift ? 'true' : 'false');
+        }
+      };
+
+      const downsideBadge = root.append(new MiniEl(['nc-relic-downside-badge']));
+      downsideBadge.hidden = opts?.hideDownsideBadge === true;
+      const relicPop = root.append(new MiniEl(['nc-relic-popover']));
+      relicPop.hidden = true;
+      downsideBadge.onClick = () => {
+        if (!opts?.ledgerFailsToOpen) {
+          relicPop.hidden = false;
+          relicPop.classList.add('nc-relic-popover--downside-ledger');
+        }
+      };
+
+      const doc = {
+        body: bodyEl,
+        get activeElement() {
+          return activeEl;
+        },
+        querySelector: (sel: string) => root.querySelector(sel),
+        querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+      };
+      const win = {
+        __ncPlaytestProbe: { readUiLayoutOverflows: () => [] },
+      };
+
+      const page = {
+        pressKey: async (k: string) => {
+          pressedKeys.push(k);
+          if (k === 'KeyH') {
+            logDrawer.hidden = false;
+          } else if (k === 'KeyT') {
+            targetPop.hidden = false;
+            syncTabs();
+          } else if (k === 'ArrowRight' && !targetPop.hidden && !opts?.arrowRightStuck) {
+            // Mirrors ExploreScene e1987aa6: works directly when body is focused (no tab.focus() needed)
+            activeTargetTab = (activeTargetTab + 1) % 2;
+            syncTabs();
+          } else if (k === 'Escape') {
+            if (!opts?.stuckLogEscape) logDrawer.hidden = true;
+            if (!opts?.stuckTargetEscape) targetPop.hidden = true;
+            relicPop.hidden = true;
+            relicPop.classList.remove('nc-relic-popover--downside-ledger');
+          }
+        },
+        waitAnimationFrame: async () => {},
+        evaluate: async <T,>(expr: string): Promise<T> =>
+          new Function('window', 'document', 'HTMLElement', `return ${expr}`)(win, doc, MiniEl) as T,
+      } as unknown as CdpPage;
+
+      return {
+        page,
+        pressedKeys,
+        getLogFilterMode: () => logFilterMode,
+        getActiveTargetTab: () => activeTargetTab,
+        getTabFocusCalls: () => tabFocusCalls,
+        getActiveElement: () => activeEl,
+        bodyEl,
+      };
+    };
+
+    const deepHarness = createDeepBattlePopoverDomPage();
     const deepRes = await inspectDeepLiveBattlePopovers(
-      deepPage,
+      deepHarness.page,
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
-      { battleTurn: 2, livingEnemies: 2 },
+      { battleTurn: 2, livingEnemies: 2, hasActiveDownsideRelic: true },
     );
     expect(deepRes.errors).toEqual([]);
     expect(deepRes.failedCheckpoints).toEqual([]);
@@ -11272,8 +11510,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       'target-multi-enemy-tabs',
       'relic-downside-ledger',
     ]);
-    expect(logFilterMode).toBe('all');
-    expect(activeTargetTab).toBe(1);
+    expect(deepHarness.getLogFilterMode()).toBe('all');
+    expect(deepHarness.getActiveTargetTab()).toBe(1);
+    expect(deepHarness.getTabFocusCalls()).toBe(0);
+    expect(deepHarness.getActiveElement()).toBe(deepHarness.bodyEl);
     expect(deepRes.samplesByCheckpoint.map((s) => s.checkpoint)).toEqual([
       'battle-popover:.nc-battle-log-drawer:filtered',
       'battle-popover:.nc-target-popover:multi-enemy',
@@ -11281,47 +11521,17 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       'battle-popover:.nc-relic-popover:downside-ledger',
     ]);
 
-    // [QA-AUD-3] (c) inspectDeepLiveBattlePopovers MUST fail closed on all 3 prerequisite-met regression modes:
-    //            missing/broken filter click or restore, missing/hidden multi-enemy tabs or stuck ArrowRight,
-    //            and visible downside badge failing to open downside ledger!
-    const brokenDeepOpen = new Set<string>();
-    const brokenDeepPage = {
-      pressKey: async (k: string) => {
-        if (k === 'KeyH') brokenDeepOpen.add('.nc-battle-log-drawer');
-        else if (k === 'KeyT') brokenDeepOpen.add('.nc-target-popover');
-        else if (k === 'Escape') brokenDeepOpen.clear();
-      },
-      waitAnimationFrame: async () => {},
-      evaluate: async <T,>(expr: string): Promise<T> => {
-        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
-        if (expr.includes('active.blur')) return undefined as unknown as T;
-        // 1) battle-log-filter: key click returns false (missing/disabled pill)
-        if (expr.includes('data-log-filter=\\"key\\"') && expr.includes('el.click()')) {
-          return false as unknown as T;
-        }
-        // 2) target-multi-enemy-tabs: tabs regressed to hidden (count=0)
-        if (expr.includes('.nc-target-pop-tabs') && expr.includes('activeIndex')) {
-          return { visible: false, count: 0, activeIndex: -1 } as unknown as T;
-        }
-        // 3) relic-downside-ledger: badge visible & clickable, but ledger fails to open!
-        if (expr.includes('.nc-relic-downside-badge') && expr.includes('el.click()')) {
-          return true as unknown as T;
-        }
-        if (expr.includes(JSON.stringify('.nc-relic-downside-badge'))) {
-          return true as unknown as T;
-        }
-        for (const sel of ['.nc-battle-log-drawer', '.nc-target-popover', '.nc-relic-popover.nc-relic-popover--downside-ledger', '.nc-relic-popover']) {
-          if (expr.includes(JSON.stringify(sel))) {
-            return brokenDeepOpen.has(sel) as unknown as T;
-          }
-        }
-        return false as unknown as T;
-      },
-    } as unknown as CdpPage;
+    // [QA-AUD-3] (c) inspectDeepLiveBattlePopovers MUST fail closed on all 3 prerequisite-met regression modes
+    //            when executing real inline DOM expressions!
+    const brokenDeepHarness = createDeepBattlePopoverDomPage({
+      keyBtnDisabled: true,
+      hideTargetTabs: true,
+      ledgerFailsToOpen: true,
+    });
     const brokenDeepRes = await inspectDeepLiveBattlePopovers(
-      brokenDeepPage,
+      brokenDeepHarness.page,
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
-      { battleTurn: 2, livingEnemies: 2 },
+      { battleTurn: 2, livingEnemies: 2, hasActiveDownsideRelic: true },
     );
     expect(brokenDeepRes.completedCheckpoints).toEqual([]);
     expect(brokenDeepRes.failedCheckpoints).toEqual([
@@ -11333,33 +11543,13 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(brokenDeepRes.errors.some((e) => e.includes('expected >=2 visible target tabs'))).toBe(true);
     expect(brokenDeepRes.errors.some((e) => e.includes('did not open downside ledger'))).toBe(true);
 
-    // Also verify failed 'all' restore & stuck ArrowRight fail closed
-    const restoreStuckOpen = new Set<string>();
-    const restoreStuckPage = {
-      pressKey: async (k: string) => {
-        if (k === 'KeyH') restoreStuckOpen.add('.nc-battle-log-drawer');
-        else if (k === 'KeyT') restoreStuckOpen.add('.nc-target-popover');
-        else if (k === 'Escape') restoreStuckOpen.clear();
-      },
-      waitAnimationFrame: async () => {},
-      evaluate: async <T,>(expr: string): Promise<T> => {
-        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
-        if (expr.includes('active.blur')) return undefined as unknown as T;
-        if (expr.includes('data-log-filter=\\"key\\"') && expr.includes('el.click()')) return true as unknown as T;
-        if (expr.includes('.nc-battle-log-filter[data-log-filter="key"]') && expr.includes('aria-pressed')) return true as unknown as T;
-        if (expr.includes('data-log-filter=\\"all\\"') && expr.includes('el.click()')) return true as unknown as T;
-        if (expr.includes('.nc-battle-log-filter[data-log-filter="all"]') && expr.includes('aria-pressed')) return false as unknown as T;
-        if (expr.includes('.nc-target-pop-tabs') && expr.includes('activeIndex')) return { visible: true, count: 2, activeIndex: 0 } as unknown as T;
-        if (expr.includes('.nc-target-pop-tab[aria-selected="true"]') && expr.includes('.focus')) return true as unknown as T;
-        if (expr.includes('.nc-target-pop-tabs .nc-target-pop-tab')) return 0 as unknown as T; // ArrowRight stuck at 0!
-        for (const sel of ['.nc-battle-log-drawer', '.nc-target-popover']) {
-          if (expr.includes(JSON.stringify(sel))) return restoreStuckOpen.has(sel) as unknown as T;
-        }
-        return false as unknown as T;
-      },
-    } as unknown as CdpPage;
+    // Also verify failed 'all' restore & stuck ArrowRight fail closed on real DOM execution
+    const restoreStuckHarness = createDeepBattlePopoverDomPage({
+      allRestoreFails: true,
+      arrowRightStuck: true,
+    });
     const restoreStuckRes = await inspectDeepLiveBattlePopovers(
-      restoreStuckPage,
+      restoreStuckHarness.page,
       new Set(['battle-log-filter', 'target-multi-enemy-tabs']),
       { battleTurn: 2, livingEnemies: 2 },
     );
@@ -11564,5 +11754,693 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const lineLowHz = formatBaseCampSubModalPerfLine(preciseRes.perfMetrics, { lowHz: true });
     expect(lineLowHz).toContain(SHOTS_ON_NON_COMPARABLE_TAG);
     expect(lineLowHz).toContain(LOW_HZ_NON_COMPARABLE_TAG);
+  });
+
+  it('31. Commit R40 (R44 4-Axis Audit Closure: QA-R44-1 through QA-R44-6 & 720p HUD contact probe)', async () => {
+    // [QA-R44-1] (a) aggregateProbeTelemetry MUST NOT wipe NaN/negative/Infinity resumeTimeoutCount to 0
+    //                in either single-segment OR multi-segment branches!
+    const mkSegR40 = (overrides?: {
+      framePacing?: Partial<FramePacingSummary>;
+      longTasks?: Partial<LongTaskSummary>;
+      gameplayFrameDeltas?: number[];
+      bootFrameDeltas?: number[];
+      resumeTimeoutCount?: number;
+    }): ProbeTelemetrySegment => {
+      const gp = overrides?.gameplayFrameDeltas ?? [16.7, 16.7, 16.7];
+      const bf = overrides?.bootFrameDeltas ?? [];
+      return {
+        errors: [],
+        warnings: [],
+        framePacing: {
+          totalFrames: gp.length,
+          medianMs: 16.7,
+          effectiveHz: 60,
+          maxFrameMs: 16.7,
+          p95Ms: 16.7,
+          p99Ms: 16.7,
+          over20ms: 0,
+          over33ms: 0,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 0,
+          bootFrames: bf.length,
+          bootMaxFrameMs: bf.length > 0 ? Math.max(...bf) : 0,
+          ...overrides?.framePacing,
+        },
+        longTasks: {
+          supported: true,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 0,
+          maxDurationMs: 0,
+          ...overrides?.longTasks,
+        },
+        battleEntries: [],
+        ...(overrides?.resumeTimeoutCount !== undefined
+          ? { resumeTimeoutCount: overrides.resumeTimeoutCount }
+          : {}),
+        rawFrames: { gameplayFrameDeltas: gp, bootFrameDeltas: bf },
+      };
+    };
+    const nanRtcSingle = aggregateProbeTelemetry([mkSegR40({ resumeTimeoutCount: Number.NaN })]);
+    expect(Number.isNaN(nanRtcSingle.resumeTimeoutCount)).toBe(true);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'r44-1-nan-rtc-single',
+        framePacing: nanRtcSingle.framePacing,
+        longTasks: nanRtcSingle.longTasks,
+        resumeTimeoutCount: nanRtcSingle.resumeTimeoutCount,
+      }).length,
+    ).toBeGreaterThan(0);
+    const negRtcMulti = aggregateProbeTelemetry([mkSegR40({ resumeTimeoutCount: -2 }), mkSegR40()]);
+    expect(Number.isNaN(negRtcMulti.resumeTimeoutCount)).toBe(true);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'r44-1-neg-rtc-multi',
+        framePacing: negRtcMulti.framePacing,
+        longTasks: negRtcMulti.longTasks,
+        resumeTimeoutCount: negRtcMulti.resumeTimeoutCount,
+      }).length,
+    ).toBeGreaterThan(0);
+
+    // [QA-R44-1] (b) Single-segment branch MUST enforce rawFrames <-> framePacing & longTasks integrity
+    const hiddenStallSingle = aggregateProbeTelemetry([
+      mkSegR40({
+        framePacing: { totalFrames: 3, maxFrameMs: 16.7, over20ms: 0, over33ms: 0, over50ms: 0 },
+        gameplayFrameDeltas: [16.7, 120.5, 16.7],
+      }),
+    ]);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r44-1-single-hidden-stall', framePacing: hiddenStallSingle.framePacing, longTasks: hiddenStallSingle.longTasks },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+    const nullRawSingle = aggregateProbeTelemetry([
+      { ...mkSegR40(), rawFrames: null as unknown as ProbeTelemetrySegment['rawFrames'] },
+    ]);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r44-1-single-null-raw', framePacing: nullRawSingle.framePacing, longTasks: nullRawSingle.longTasks },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // [QA-R44-1] (c) Multi-segment MUST reject spoofed 60Hz framePacing masking true 24Hz rawFrames!
+    const spoofed24HzSeg = mkSegR40({
+      gameplayFrameDeltas: Array.from({ length: 50 }, () => 41.7),
+      framePacing: {
+        totalFrames: 50,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 41.7,
+        p95Ms: 41.7,
+        p99Ms: 41.7,
+        over20ms: 50,
+        over33ms: 50,
+        over50ms: 0,
+        droppedFramesVsMedian: 50,
+        maxExcessOverMedianMs: 25,
+      },
+    });
+    const clean60HzLongSeg = mkSegR40({
+      gameplayFrameDeltas: Array.from({ length: 200 }, () => 16.7),
+      framePacing: { totalFrames: 200 },
+    });
+    const spoofedAgg = aggregateProbeTelemetry([spoofed24HzSeg, clean60HzLongSeg]);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r44-1-spoofed-24hz', framePacing: spoofedAgg.framePacing, longTasks: spoofedAgg.longTasks },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // [QA-R44-2] & [QA-R44-4] Execute REAL PASSIVE_PROBE_SCRIPT on shared winStub:
+    //   - Finished pre-window captureShot LT (end <= keyTs) MUST be excluded
+    //   - Real Blink WillProcessTask 5ms-lead LT (start = keyTs - 5, duration = 63.4) MUST be captured!
+    //   - Unanchored keyAnchorTs === null MUST fail closed!
+    let r40Clock = 3000;
+    let r40RafId = 1;
+    const r40Rafs = new Map<number, (ts: number) => void>();
+    const r40Keydowns: Array<(e: { code?: string }) => void> = [];
+    const r40LtQueue: Array<{ startTime: number; duration: number }> = [];
+    const r40MutObs: Array<{ cb: () => void; disconnected: boolean }> = [];
+    const r40Open = new Set<string>();
+    const r40Doc = {
+      documentElement: {},
+      body: {},
+      querySelector: (sel: string) => (r40Open.has(sel) ? { hidden: false, closest: () => null } : null),
+      querySelectorAll: () => [],
+    };
+    const r40Win: Record<string, unknown> = {
+      addEventListener: (ev: string, fn: (e: { code?: string }) => void) => {
+        if (ev === 'keydown') r40Keydowns.push(fn);
+      },
+      performance: { now: () => r40Clock },
+      console: { error: () => {}, warn: () => {} },
+      document: r40Doc,
+      requestAnimationFrame: (cb: (ts: number) => void) => {
+        const id = r40RafId++;
+        r40Rafs.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => {
+        r40Rafs.delete(id);
+      },
+      PerformanceObserver: class R40MockPerfObs {
+        public observe(): void {}
+        public takeRecords(): Array<{ startTime: number; duration: number }> {
+          return r40LtQueue.splice(0, r40LtQueue.length);
+        }
+        public disconnect(): void {}
+      },
+      MutationObserver: class R40MockMutObs {
+        private readonly rec: { cb: () => void; disconnected: boolean };
+        public constructor(cb: () => void) {
+          this.rec = { cb, disconnected: false };
+          r40MutObs.push(this.rec);
+        }
+        public observe(): void {}
+        public disconnect(): void {
+          this.rec.disconnected = true;
+        }
+      },
+    };
+    r40Win.window = r40Win;
+    // Install REAL PASSIVE_PROBE_SCRIPT so its capture keydown listener stamps __ncSubModalPerf.keyAnchorTs!
+    new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+      r40Win,
+      r40Doc,
+      r40Win.performance,
+      r40Win.console,
+    );
+    const r40Page = {
+      pressKey: async (k: string) => {
+        r40Clock += 10;
+        const keyTs = r40Clock;
+        for (const fn of r40Keydowns) fn({ code: k });
+        if (k === 'KeyC') {
+          r40LtQueue.push({ startTime: keyTs - 60, duration: 55 }); // finished before keydown -> MUST exclude!
+          r40LtQueue.push({ startTime: keyTs - 5, duration: 63.4 }); // Blink 5ms WillProcessTask lead -> MUST capture!
+          r40Clock += 66.2;
+          r40Open.add('.nc-codex-modal');
+          for (const m of r40MutObs) if (!m.disconnected) m.cb();
+        } else if (k === 'KeyH') {
+          r40Clock += 12.0;
+          r40Open.add('.nc-chronicle-card');
+          for (const m of r40MutObs) if (!m.disconnected) m.cb();
+        } else if (k === 'Escape') {
+          r40Open.clear();
+        }
+      },
+      waitAnimationFrame: async () => {
+        r40Clock += 16.7;
+        const cbs = Array.from(r40Rafs.values());
+        r40Rafs.clear();
+        for (const cb of cbs) cb(r40Clock);
+      },
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('__ncSubModalPerf')) {
+          if (expr.includes('openWallMs')) r40Clock += 20;
+          return new Function(
+            'window',
+            'document',
+            'performance',
+            'PerformanceObserver',
+            'MutationObserver',
+            'requestAnimationFrame',
+            'cancelAnimationFrame',
+            `return ${expr}`,
+          )(
+            r40Win,
+            r40Doc,
+            r40Win.performance,
+            r40Win.PerformanceObserver,
+            r40Win.MutationObserver,
+            r40Win.requestAnimationFrame,
+            r40Win.cancelAnimationFrame,
+          ) as T;
+        }
+        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+        for (const spec of BASECAMP_SUBMODAL_SPECS) {
+          if (expr.includes(JSON.stringify(spec.selector))) {
+            return r40Open.has(spec.selector) as unknown as T;
+          }
+        }
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+    const r40SubRes = await inspectBaseCampSubModals(r40Page, 'r44-2-blink-lead', { timeoutMs: 200 });
+    expect(r40SubRes.errors).toEqual([]);
+    const r40Codex = r40SubRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-codex');
+    expect(r40Codex?.keyAnchored).toBe(true);
+    expect(r40Codex?.longTasksCount).toBe(1);
+    expect(r40Codex?.longTasksMaxMs).toBe(63.4);
+    expect(r40Codex?.openWallMs).toBeCloseTo(66.2, 1);
+
+    // [QA-R44-2] (b) Unanchored subModalPerf (keyAnchorTs === null, e.g. PASSIVE_PROBE_SCRIPT hook missing)
+    //                MUST fail closed instead of silently falling back to CDP-skewed startWallMs!
+    const unanchoredOpen = new Set<string>();
+    let unanchoredClock = 4000;
+    let unanchoredRafSeq = 1;
+    const unanchoredRafs = new Map<number, (ts: number) => void>();
+    const unanchoredWin: Record<string, unknown> = {
+      performance: { now: () => unanchoredClock },
+      requestAnimationFrame: (cb: (ts: number) => void) => {
+        const id = unanchoredRafSeq++;
+        unanchoredRafs.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => {
+        unanchoredRafs.delete(id);
+      },
+      PerformanceObserver: class {
+        public observe(): void {}
+        public takeRecords(): Array<{ startTime: number; duration: number }> {
+          return [];
+        }
+        public disconnect(): void {}
+      },
+    };
+    const unanchoredDoc = {
+      querySelector: (sel: string) =>
+        unanchoredOpen.has(sel) ? { hidden: false, closest: () => null } : null,
+    };
+    const unanchoredPage = {
+      pressKey: async (k: string) => {
+        unanchoredClock += 12;
+        if (k === 'KeyC') unanchoredOpen.add('.nc-codex-modal');
+        else if (k === 'KeyH') unanchoredOpen.add('.nc-chronicle-card');
+        else if (k === 'Escape') unanchoredOpen.clear();
+      },
+      waitAnimationFrame: async () => {
+        unanchoredClock += 16.7;
+        const cbs = Array.from(unanchoredRafs.values());
+        unanchoredRafs.clear();
+        for (const cb of cbs) cb(unanchoredClock);
+      },
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('__ncSubModalPerf')) {
+          return new Function(
+            'window',
+            'document',
+            'performance',
+            'PerformanceObserver',
+            'requestAnimationFrame',
+            'cancelAnimationFrame',
+            `return ${expr}`,
+          )(
+            unanchoredWin,
+            unanchoredDoc,
+            unanchoredWin.performance,
+            unanchoredWin.PerformanceObserver,
+            unanchoredWin.requestAnimationFrame,
+            unanchoredWin.cancelAnimationFrame,
+          ) as T;
+        }
+        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+        for (const spec of BASECAMP_SUBMODAL_SPECS) {
+          if (expr.includes(JSON.stringify(spec.selector))) {
+            return unanchoredOpen.has(spec.selector) as unknown as T;
+          }
+        }
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+    const unanchoredRes = await inspectBaseCampSubModals(unanchoredPage, 'r44-2-unanchored', { timeoutMs: 200 });
+    expect(unanchoredRes.errors.some((e) => e.includes('basecamp-codex') && e.includes('not keydown-anchored'))).toBe(true);
+    expect(unanchoredRes.errors.some((e) => e.includes('basecamp-chronicle') && e.includes('not keydown-anchored'))).toBe(true);
+
+    // [QA-R44-3] inspectDeepLiveBattlePopovers real-DOM failure & parity checks:
+    //   1) Stuck Escape on battle-log-drawer returns early without cascading KeyT
+    //   2) Stuck Escape on target-popover returns early without cascading downside badge click
+    //   3) WAI-ARIA drift (CSS --active present but aria-pressed/aria-selected="false") fails closed (&&)
+    //   4) hasActiveDownsideRelic: true with hidden .nc-relic-downside-badge fails closed
+    //   5) hasActiveDownsideRelicInShadow 1:1 matches CONTENT_PACK.relics + charge exhaustion
+    const mkR40DomPage = (opts: {
+      readonly stuckLogEscape?: boolean;
+      readonly stuckTargetEscape?: boolean;
+      readonly logAriaDrift?: boolean;
+      readonly targetAriaDrift?: boolean;
+      readonly hideDownsideBadge?: boolean;
+    }) => {
+      const keys: string[] = [];
+      let badgeClicked = false;
+      class El {
+        public hidden = false;
+        public disabled = false;
+        public parent: El | null = null;
+        public readonly children: El[] = [];
+        public readonly classes = new Set<string>();
+        public readonly attrs = new Map<string, string>();
+        public onClick?: () => void;
+        public readonly classList = {
+          contains: (c: string) => this.classes.has(c),
+          add: (c: string) => this.classes.add(c),
+          remove: (c: string) => this.classes.delete(c),
+        };
+        public constructor(cls: readonly string[], attrs?: Readonly<Record<string, string>>) {
+          for (const c of cls) this.classes.add(c);
+          if (attrs) for (const [k, v] of Object.entries(attrs)) this.attrs.set(k, v);
+        }
+        public append(ch: El): El {
+          ch.parent = this;
+          this.children.push(ch);
+          return ch;
+        }
+        public getAttribute(k: string): string | null {
+          return this.attrs.get(k) ?? null;
+        }
+        public setAttribute(k: string, v: string): void {
+          this.attrs.set(k, v);
+        }
+        public closest(s: string): El | null {
+          if (s !== '[hidden]') return null;
+          let cur: El | null = this;
+          while (cur) {
+            if (cur.hidden) return cur;
+            cur = cur.parent;
+          }
+          return null;
+        }
+        public click(): void {
+          this.onClick?.();
+        }
+        public blur(): void {}
+        public matches(p: string): boolean {
+          for (const m of p.matchAll(/\[([^=\]]+)="([^"]*)"\]/g)) {
+            if (this.attrs.get(m[1]!) !== m[2]!) return false;
+          }
+          const req = p.replace(/\[[^\]]*\]/g, '').split('.').filter(Boolean);
+          return req.every((c) => this.classes.has(c));
+        }
+        public querySelectorAll(sel: string): El[] {
+          const parts = sel.trim().split(/\s+/);
+          const out: El[] = [];
+          const walk = (n: El, d: number): void => {
+            for (const ch of n.children) {
+              if (ch.matches(parts[d]!)) {
+                if (d === parts.length - 1) out.push(ch);
+                else walk(ch, d + 1);
+              }
+              walk(ch, d);
+            }
+          };
+          walk(this, 0);
+          return out;
+        }
+        public querySelector(sel: string): El | null {
+          return this.querySelectorAll(sel)[0] ?? null;
+        }
+      }
+      const root = new El(['root']);
+      const drawer = root.append(new El(['nc-battle-log-drawer']));
+      drawer.hidden = true;
+      const kBtn = drawer.append(new El(['nc-battle-log-filter'], { 'data-log-filter': 'key', 'aria-pressed': 'false' }));
+      const aBtn = drawer.append(new El(['nc-battle-log-filter', 'nc-battle-log-filter--active'], { 'data-log-filter': 'all', 'aria-pressed': 'true' }));
+      kBtn.onClick = () => {
+        kBtn.classList.add('nc-battle-log-filter--active');
+        aBtn.classList.remove('nc-battle-log-filter--active');
+        kBtn.setAttribute('aria-pressed', opts.logAriaDrift ? 'false' : 'true');
+        aBtn.setAttribute('aria-pressed', 'false');
+      };
+      aBtn.onClick = () => {
+        aBtn.classList.add('nc-battle-log-filter--active');
+        kBtn.classList.remove('nc-battle-log-filter--active');
+        aBtn.setAttribute('aria-pressed', 'true');
+        kBtn.setAttribute('aria-pressed', 'false');
+      };
+      const tPop = root.append(new El(['nc-target-popover']));
+      tPop.hidden = true;
+      const tabs = tPop.append(new El(['nc-target-pop-tabs']));
+      const t0 = tabs.append(new El(['nc-target-pop-tab', 'nc-target-pop-tab--active'], { 'aria-selected': opts.targetAriaDrift ? 'false' : 'true' }));
+      const t1 = tabs.append(new El(['nc-target-pop-tab'], { 'aria-selected': 'false' }));
+      let tabIdx = 0;
+      const badge = root.append(new El(['nc-relic-downside-badge']));
+      badge.hidden = opts.hideDownsideBadge === true;
+      const rPop = root.append(new El(['nc-relic-popover']));
+      rPop.hidden = true;
+      badge.onClick = () => {
+        badgeClicked = true;
+        rPop.hidden = false;
+        rPop.classList.add('nc-relic-popover--downside-ledger');
+      };
+      const doc = {
+        activeElement: null,
+        querySelector: (sel: string) => root.querySelector(sel),
+        querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+      };
+      const win = { __ncPlaytestProbe: { readUiLayoutOverflows: () => [] } };
+      const page = {
+        pressKey: async (k: string) => {
+          keys.push(k);
+          if (k === 'KeyH') drawer.hidden = false;
+          else if (k === 'KeyT') tPop.hidden = false;
+          else if (k === 'ArrowRight' && !tPop.hidden) {
+            tabIdx = (tabIdx + 1) % 2;
+            t0.classList[tabIdx === 0 ? 'add' : 'remove']('nc-target-pop-tab--active');
+            t1.classList[tabIdx === 1 ? 'add' : 'remove']('nc-target-pop-tab--active');
+            t0.setAttribute('aria-selected', tabIdx === 0 && !opts.targetAriaDrift ? 'true' : 'false');
+            t1.setAttribute('aria-selected', tabIdx === 1 && !opts.targetAriaDrift ? 'true' : 'false');
+          } else if (k === 'Escape') {
+            if (!opts.stuckLogEscape) drawer.hidden = true;
+            if (!opts.stuckTargetEscape) tPop.hidden = true;
+            rPop.hidden = true;
+            rPop.classList.remove('nc-relic-popover--downside-ledger');
+          }
+        },
+        waitAnimationFrame: async () => {},
+        evaluate: async <T,>(expr: string): Promise<T> =>
+          new Function('window', 'document', 'HTMLElement', `return ${expr}`)(win, doc, El) as T,
+      } as unknown as CdpPage;
+      return { page, keys, wasBadgeClicked: () => badgeClicked };
+    };
+
+    const stuckLog = mkR40DomPage({ stuckLogEscape: true });
+    const stuckLogRes = await inspectDeepLiveBattlePopovers(
+      stuckLog.page,
+      new Set(['battle-log-filter', 'target-multi-enemy-tabs']),
+      { battleTurn: 2, livingEnemies: 2 },
+    );
+    expect(stuckLogRes.errors.some((e) => e.includes('Escape failed to close drawer'))).toBe(true);
+    expect(stuckLog.keys).not.toContain('KeyT');
+
+    const stuckTarget = mkR40DomPage({ stuckTargetEscape: true });
+    const stuckTargetRes = await inspectDeepLiveBattlePopovers(
+      stuckTarget.page,
+      new Set(['target-multi-enemy-tabs', 'relic-downside-ledger']),
+      { battleTurn: 2, livingEnemies: 2, hasActiveDownsideRelic: true },
+    );
+    expect(stuckTargetRes.errors.some((e) => e.includes('Escape failed to close popover'))).toBe(true);
+    expect(stuckTarget.wasBadgeClicked()).toBe(false);
+
+    const ariaDrift = mkR40DomPage({ logAriaDrift: true, targetAriaDrift: true, hideDownsideBadge: true });
+    const ariaDriftRes = await inspectDeepLiveBattlePopovers(
+      ariaDrift.page,
+      new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
+      { battleTurn: 2, livingEnemies: 2, hasActiveDownsideRelic: true },
+    );
+    expect(ariaDriftRes.failedCheckpoints).toEqual([
+      'battle-log-filter',
+      'target-multi-enemy-tabs',
+      'relic-downside-ledger',
+    ]);
+    expect(ariaDriftRes.errors.some((e) => e.includes('key filter pill did not activate'))).toBe(true);
+    expect(ariaDriftRes.errors.some((e) => e.includes('expected >=2 visible target tabs'))).toBe(true);
+    expect(ariaDriftRes.errors.some((e) => e.includes('expected visible .nc-relic-downside-badge'))).toBe(true);
+
+    const downsideRelicDef = CONTENT_PACK.relics.find(
+      (r) => typeof r.downsideSummary === 'string' && r.downsideSummary.trim().length > 0 && r.downsideSummary.trim() !== '无额外代价',
+    );
+    expect(downsideRelicDef).toBeDefined();
+    const baseRelicShadow = createShadowRun(401, 5);
+    expect(
+      hasActiveDownsideRelicInShadow({
+        ...baseRelicShadow,
+        relics: [{ id: downsideRelicDef!.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+      }),
+    ).toBe(true);
+    expect(
+      hasActiveDownsideRelicInShadow({
+        ...baseRelicShadow,
+        relics: [{ id: downsideRelicDef!.id, active: true, charges: 0, maxCharges: 1, triggeredCount: 1 }],
+      }),
+    ).toBe(false);
+    expect(
+      hasActiveDownsideRelicInShadow({
+        ...baseRelicShadow,
+        relics: [{ id: downsideRelicDef!.id, active: false, charges: 0, maxCharges: null, triggeredCount: 0 }],
+      }),
+    ).toBe(false);
+    expect(
+      hasActiveDownsideRelicInShadow({
+        ...baseRelicShadow,
+        relics: [],
+      }),
+    ).toBe(false);
+    expect(
+      hasActiveDownsideRelicInShadow({
+        ...baseRelicShadow,
+        relics: [{ id: 'unknown_non_pack_relic', active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+      }),
+    ).toBe(false);
+
+    // [QA-R44-6] & 720p HUD contact probe: real PASSIVE_PROBE_SCRIPT.readUiLayoutOverflows() checks
+    //   - target_popover_overflow_cue_missing (hard violation, >6px threshold matching src/ui/hud.ts:6178-6181)
+    //   - coach_relic_overlap (hard violation when gap < -1px)
+    //   - coach_relic_flush_contact (informational warning when -1px <= gap < 2px, silent when >= 2px)
+    expect(isHardUiLayoutViolationKind('target_popover_overflow_cue_missing')).toBe(true);
+    expect(isHardUiLayoutViolationKind('coach_relic_overlap')).toBe(true);
+    expect(isHardUiLayoutViolationKind('coach_relic_flush_contact')).toBe(false);
+
+    const runLayoutProbeWithDom = (cfg: {
+      readonly targetScrollH: number;
+      readonly targetClientH: number;
+      readonly targetScrollT?: number;
+      readonly hasOverflowClass: boolean;
+      readonly cueVisible: boolean;
+      readonly coachBottom: number;
+      readonly relicTop: number;
+    }): readonly UiLayoutOverflowSample[] => {
+      const cueEl = {
+        hidden: !cfg.cueVisible,
+        textContent: '↓ 下滑',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 860, right: 920, top: 120, bottom: 136, width: 60, height: 16 }),
+      };
+      const targetPopEl = {
+        hidden: false,
+        scrollHeight: cfg.targetScrollH,
+        clientHeight: cfg.targetClientH,
+        scrollTop: cfg.targetScrollT ?? 0,
+        scrollWidth: 320,
+        clientWidth: 320,
+        textContent: '5F Boss Inspector',
+        classList: { contains: (c: string) => c === 'nc-target-popover--overflow' && cfg.hasOverflowClass },
+        closest: () => null,
+        querySelector: (s: string) => (s === '.nc-target-pop-scroll-cue' ? cueEl : null),
+        getBoundingClientRect: () => ({ left: 620, right: 940, top: 100, bottom: 420, width: 320, height: 320 }),
+      };
+      const coachEl = {
+        hidden: false,
+        scrollWidth: 480,
+        clientWidth: 480,
+        scrollHeight: 28,
+        clientHeight: 28,
+        textContent: 'Coach Tip',
+        classList: { contains: (c: string) => c === 'nc-coach-strip--battle' },
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          left: 340,
+          right: 840,
+          top: cfg.coachBottom - 28,
+          bottom: cfg.coachBottom,
+          width: 500,
+          height: 28,
+        }),
+      };
+      const relicPanelEl = {
+        hidden: false,
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          left: 340,
+          right: 840,
+          top: cfg.relicTop,
+          bottom: cfg.relicTop + 114,
+          width: 500,
+          height: 114,
+        }),
+      };
+      const lpDoc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-target-popover') return targetPopEl;
+          if (sel === '.nc-coach-strip') return coachEl;
+          if (sel === '.nc-relic-panel') return relicPanelEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const lpWin: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        document: lpDoc,
+        getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'auto' }),
+      };
+      lpWin.window = lpWin;
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        lpWin,
+        lpDoc,
+        lpWin.performance,
+        lpWin.console,
+      );
+      return (lpWin.__ncPlaytestProbe as { readUiLayoutOverflows: () => UiLayoutOverflowSample[] }).readUiLayoutOverflows();
+    };
+
+    const toWarnings = (samples: readonly UiLayoutOverflowSample[]) =>
+      samples.map((s) => ({
+        kind: s.kind,
+        selector: s.selector,
+        axis: s.axis,
+        maxScrollPx: s.scrollPx,
+        minClientPx: s.clientPx,
+        count: 1,
+        firstCheckpoint: 'r44-6',
+        sampleText: s.sampleText,
+      }));
+    const brokenLayoutSamples = runLayoutProbeWithDom({
+      targetScrollH: 360,
+      targetClientH: 300,
+      hasOverflowClass: false,
+      cueVisible: false,
+      coachBottom: 586,
+      relicTop: 583, // -3px overlap!
+    });
+    expect(brokenLayoutSamples.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(true);
+    expect(brokenLayoutSamples.some((s) => s.kind === 'coach_relic_overlap')).toBe(true);
+    expect(collectHardUiLayoutFailures('r44-6-broken', toWarnings(brokenLayoutSamples)).length).toBeGreaterThanOrEqual(2);
+
+    const flushContactSamples = runLayoutProbeWithDom({
+      targetScrollH: 360,
+      targetClientH: 300,
+      hasOverflowClass: true,
+      cueVisible: true,
+      coachBottom: 583,
+      relicTop: 584, // +1px flush contact (<2px)
+    });
+    expect(flushContactSamples.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(false);
+    expect(flushContactSamples.some((s) => s.kind === 'coach_relic_overlap')).toBe(false);
+    expect(flushContactSamples.some((s) => s.kind === 'coach_relic_flush_contact')).toBe(true);
+    expect(collectHardUiLayoutFailures('r44-6-flush', toWarnings(flushContactSamples))).toEqual([]);
+
+    const cleanLayoutSamples = runLayoutProbeWithDom({
+      targetScrollH: 306, // delta === 6 (<= 6 threshold -> NOT overflow)
+      targetClientH: 300,
+      hasOverflowClass: false,
+      cueVisible: false,
+      coachBottom: 583,
+      relicTop: 594, // +11px breathing room (R69-B8J)
+    });
+    expect(cleanLayoutSamples).toEqual([]);
+
+    // [QA-R44-5] docs/PLAYTEST.md report-evidence hygiene:
+    //   - Disclaims pre-R39 CDP-skewed subModalPerf (openWallMs > firstRafMs)
+    //   - Removes unverified "GC LT" attribution
+    //   - Tracks active [QA-Perf-F5BossGameover-60ms] & latest main verification
+    const latestPlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(latestPlaytestMd).toContain('[PRE-R39 CDP-SKEWED / NON-COMPARABLE WITH R39+]');
+    expect(latestPlaytestMd).not.toContain('55ms GC LT');
+    expect(latestPlaytestMd).toContain('[QA-Perf-F5BossGameover-60ms]');
+    expect(latestPlaytestMd).toContain('1c833b38');
   });
 });
