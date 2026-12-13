@@ -1204,10 +1204,11 @@ describe('[WORLD-VIS-1F] 1F「残灯外庭」Live Warm Courtyard Lantern-Mote & 
     expect(fillsByTile.has('1,4')).toBe(false);
 
     // 6b. 2 lantern/landmark tiles + overlapping player tile vs non-overlapping player tile
+    //     Use an odd-parity plain floor tile (2, 3) (non-plinth anchor) to isolate Loop 2 player behavior.
     const twoLandmarksPlusFloor: readonly DungeonRenderCell[] = [
       makeCell(1, 1, { hasLantern: true }),
       makeCell(4, 1, { marker: 'entrance' }),
-      makeCell(2, 2, { marker: 'none' }),
+      makeCell(2, 3, { marker: 'none' }),
     ];
     const noPlayerRefRec = createRecordingCtx();
     drawCourtyardLanternMotesOverlay(noPlayerRefRec.ctx, twoLandmarksPlusFloor, 0, 0, tileSize, theme1, 0.72, undefined, undefined, 640, 480);
@@ -1226,9 +1227,9 @@ describe('[WORLD-VIS-1F] 1F「残灯外庭」Live Warm Courtyard Lantern-Mote & 
     expect(overlapRec.fills).toHaveLength(noPlayerRefRec.fills.length);
 
     const distinctRec = createRecordingCtx();
-    drawCourtyardLanternMotesOverlay(distinctRec.ctx, twoLandmarksPlusFloor, 0, 0, tileSize, theme1, 0.72, 2, 2, 640, 480);
+    drawCourtyardLanternMotesOverlay(distinctRec.ctx, twoLandmarksPlusFloor, 0, 0, tileSize, theme1, 0.72, 2, 3, 640, 480);
     const distinctTiles = new Set(distinctRec.fills.map(tileKeyOfFill));
-    expect(distinctTiles).toEqual(new Set(['1,1', '4,1', '2,2']));
+    expect(distinctTiles).toEqual(new Set(['1,1', '4,1', '2,3']));
     expect(distinctRec.fills.length).toBeGreaterThan(noPlayerRefRec.fills.length);
 
     // 6c. Pre-cap off-screen culling: 9 (>= MAX_COURTYARD_MOTE_EMITTERS = 8) off-screen tiles placed AHEAD

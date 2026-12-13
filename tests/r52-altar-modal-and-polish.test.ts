@@ -760,11 +760,13 @@ describe('R52-A Task 1: Blood-Pact Altar Modal (血契古坛) DOM, Copy, Flat Si
     activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1', altKey: true });
     activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1', isComposing: true });
     const fakeInput = new FakeElement('input');
+    activeDom.host.appendChild(fakeInput);
     activeDom.dispatchWindowKeyDown({
       code: 'Digit2',
       key: '2',
       target: fakeInput as unknown as EventTarget,
     });
+    fakeInput.remove();
     const higherDialog = new FakeElement('section');
     higherDialog.setAttribute('role', 'dialog');
     activeDom.host.appendChild(higherDialog);

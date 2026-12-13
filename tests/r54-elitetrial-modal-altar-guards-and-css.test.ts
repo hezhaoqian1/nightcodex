@@ -803,11 +803,13 @@ describe('R54-B Deliverable 2: Bespoke Elite Trial Modal (精锐试炼坛)', () 
     activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1', altKey: true });
     activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1', isComposing: true });
     const extInput = new FakeElement('input');
+    activeDom.host.appendChild(extInput);
     activeDom.dispatchWindowKeyDown({
       code: 'Digit2',
       key: '2',
       target: extInput as unknown as EventTarget,
     });
+    extInput.remove();
     const higherDialog = new FakeElement('section');
     higherDialog.setAttribute('role', 'dialog');
     activeDom.host.appendChild(higherDialog);

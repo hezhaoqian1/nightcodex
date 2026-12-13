@@ -6,6 +6,7 @@ import { TILE_METRICS, VIEWPORT, type FogState, type RoomMarker } from '../src/r
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import { PALETTE, hexToRgb } from '../src/render/palette';
 import {
+  SEAL_COURT_VERDIGRIS_PATINA,
   disposeTileCaches,
   drawDungeonViewport,
   drawSealCourtAmbientOverlay,
@@ -718,8 +719,8 @@ function extractUniqueRgba(styles: readonly string[]): string[] {
 
 function isSealCourtRuneStroke(s: RecordedStrokeOp): boolean {
   return (
-    s.style === PALETTE.jadeMid &&
-    s.points.length === 8 &&
+    s.style === SEAL_COURT_VERDIGRIS_PATINA &&
+    s.points.length === 16 &&
     s.arcs.length === 0 &&
     s.bounds !== null &&
     Math.abs(s.bounds.width - s.bounds.height) <= 1e-4
@@ -832,7 +833,8 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       makeCell(4, 2, { marker: 'vault' }),
     ];
 
-    // 1a. Direct helper emits 8-vertex chamfered PALETTE.jadeMid rune strokes (Pass A)
+    // 1a. Direct helper emits 16-vertex batched chamfered SEAL_COURT_VERDIGRIS_PATINA rune strokes
+    //     (8 outer octagon vertices + 4 inlaid 45-degree inner bronze corner tenons, Pass A)
     //     + 4-vertex vertical accentBright diamond ember fills (Pass B) on Floor 3
     const rec3 = createRecordingCtx();
     drawSealCourtAmbientOverlay(rec3.ctx, sealCells, 40, 40, 48, theme3, 0.85, 2, 2, 640, 480);
@@ -852,10 +854,10 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
 
     // Every chamfered octagon rune stroke is square-proportioned inside single tile bounds (0.72..0.82 * tileSize)
     for (const s of runeStrokes) {
-      expect(s.style).toBe(PALETTE.jadeMid);
+      expect(s.style).toBe(SEAL_COURT_VERDIGRIS_PATINA);
       expect(s.lineCap).toBe('butt');
       expect(s.lineJoin).toBe('miter');
-      expect(s.lineWidth).toBeGreaterThanOrEqual(1);
+      expect(s.lineWidth).toBeCloseTo(1.75, 4);
       expect(s.bounds).not.toBeNull();
       if (s.bounds !== null) {
         expect(s.bounds.width).toBeGreaterThanOrEqual(48 * 0.719);
@@ -1425,7 +1427,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         expect(embers.length, `ts=${ts}, t=${sampleT}: 1..2 embers`).toBeGreaterThanOrEqual(1);
 
         for (const s of runes) {
-          expect(s.points).toHaveLength(8);
+          expect(s.points).toHaveLength(16);
           expect(s.bounds).not.toBeNull();
           const halfLw = s.lineWidth * 0.5;
           if (s.bounds !== null) {
@@ -1708,7 +1710,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     const wallShadowInkRgb = hexToRgb(p3.wallShadowInk);
     const wallCapLum = rgbLuminance(hexToRgb(p3.wallCap));
     const accentMidRgb = hexToRgb(p3.accentMid);
-    const runeRgb = hexToRgb(PALETTE.jadeMid);
+    const runeRgb = hexToRgb(SEAL_COURT_VERDIGRIS_PATINA);
     const emberRgb = hexToRgb(p3.accentBright);
 
     // 4a. Find TRUE continuous analytic peaks (96-step coarse scan + 28-step golden-section refinement)
@@ -1777,7 +1779,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       let runeA = 0;
       let emberA = 0;
       for (const s of rec.strokes) {
-        expect(s.style).toBe(PALETTE.jadeMid);
+        expect(s.style).toBe(SEAL_COURT_VERDIGRIS_PATINA);
         if (s.alpha > runeA) runeA = s.alpha;
       }
       for (const f of rec.fills) {
@@ -1800,18 +1802,18 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
     const maxAmbientRune = findContinuousPeak((t) => measureAlphasAt(ambientOnly, t).runeA);
     const maxAmbientEmber = findContinuousPeak((t) => measureAlphasAt(ambientOnly, t).emberA);
 
-    // Calibrated visual hierarchy: focal (landmark & patrol-lantern neighbor) > player > ambient
-    expect(maxFocalRune).toBeCloseTo(0.094, 5);
+    // Calibrated decoupled visual hierarchy: focal (landmark & patrol-lantern neighbor) > player > ambient
+    expect(maxFocalRune).toBeCloseTo(0.118, 5);
     expect(maxLanternNeighborRune).toBeCloseTo(maxFocalRune, 5);
-    expect(maxFocalEmber).toBeCloseTo(0.094 * 0.35, 5);
+    expect(maxFocalEmber).toBeCloseTo(0.0365, 5);
     expect(maxLanternNeighborEmber).toBeCloseTo(maxFocalEmber, 5);
-    expect(maxPlayerRune).toBeCloseTo(0.074, 5);
+    expect(maxPlayerRune).toBeCloseTo(0.1, 5);
     expect(maxPlayerRune).toBeLessThan(maxFocalRune);
-    expect(maxPlayerEmber).toBeCloseTo(0.074 * 0.35, 5);
+    expect(maxPlayerEmber).toBeCloseTo(0.0295, 5);
     expect(maxPlayerEmber).toBeLessThan(maxFocalEmber);
-    expect(maxAmbientRune).toBeCloseTo(0.062, 5);
+    expect(maxAmbientRune).toBeCloseTo(0.088, 5);
     expect(maxAmbientRune).toBeLessThan(maxPlayerRune);
-    expect(maxAmbientEmber).toBeCloseTo(0.062 * 0.35, 5);
+    expect(maxAmbientEmber).toBeCloseTo(0.022, 5);
     expect(maxAmbientEmber).toBeLessThan(maxPlayerEmber);
 
     // 4b. Capture REAL 3F vignette radial gradient addColorStop parameters from drawDungeonViewport (zero hardcoding!)
@@ -2397,6 +2399,12 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       'function isSealCourtPlinthAnchor(',
       'function isSealCourtGlowingMarker(',
       'function isTileOccupiedByPatrolLantern(',
+      'function isOutsidePatrolLanternLight(',
+      'function hasSealCourtEmitterCoord(',
+      'function collectSealCourtPatrolNeighbors(',
+      'function collectSealCourtLandmarkEmitters(',
+      'function collectSealCourtPlayerEmitter(',
+      'function collectSealCourtPlinthEmitters(',
       'export function drawSealCourtAmbientOverlay(',
     ] as const) {
       const start = tilesSrc.indexOf(fnSig);
@@ -2771,6 +2779,336 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       for (const [x, y] of eightCoords) {
         expect(bigCoveredKeys.has(`${x},${y}`)).toBe(true);
       }
+    }
+  });
+
+  it('7. [WORLD-VIS-3F-PATINA-POP] reserves >= 2 unlit far-hall bronze plinth emitters under 2+ patrol lanterns & multiple landmarks (fixes noLight=0/0), verifies 1x cool-verdigris chromatic pop, and validates batched inner 45-degree corner tenons & single-tile pre-cull bounds across ts ∈ [12..64]', () => {
+    const theme3 = FLOOR_THEMES[3];
+    const p3 = theme3.palette;
+    const tileSize = 48;
+
+    // 7a. Main-frame multi-lantern + multi-landmark hall with distant unlit bronze plinth chamber:
+    //     2 visible patrol lanterns at (2,3) and (6,3) (8 total cardinal neighbors!) + 3 visible
+    //     non-glowing landmarks at (4,1), (4,5), (8,2) + player at (4,3) + far unlit chamber x=10..15.
+    const hallCells: DungeonRenderCell[] = [];
+    for (let y = 1; y <= 5; y += 1) {
+      for (let x = 1; x <= 15; x += 1) {
+        let marker: RoomMarker = 'none';
+        if (x === 4 && y === 1) marker = 'altar';
+        else if (x === 4 && y === 5) marker = 'vault';
+        else if (x === 8 && y === 2) marker = 'relic';
+        hallCells.push(makeCell(x, y, { marker }));
+      }
+    }
+    const twoLanterns: readonly PatrolLanternRenderItem[] = [
+      { x: 2, y: 3, lightRadius: 3 },
+      { x: 6, y: 3, lightRadius: 3 },
+    ];
+
+    const hallRec = createRecordingCtx();
+    drawSealCourtAmbientOverlay(
+      hallRec.ctx,
+      hallCells,
+      0,
+      0,
+      tileSize,
+      theme3,
+      1.15,
+      4,
+      3,
+      1280,
+      720,
+      twoLanterns,
+    );
+    expect(hallRec.getSaveDepth()).toBe(0);
+    expect(hallRec.counts.strokeStyleWrites).toBeLessThanOrEqual(1);
+    expect(hallRec.counts.fillStyleWrites).toBeLessThanOrEqual(1);
+    expect(extractUniqueRgba(hallRec.styles)).toEqual([]);
+
+    const hallRunes = hallRec.strokes.filter(isSealCourtRuneStroke);
+    const hallEmbers = hallRec.fills.filter(isSealCourtEmberFill);
+    expect(hallRunes, 'respects MAX_SEAL_COURT_EMITTERS = 8').toHaveLength(8);
+    expect(hallEmbers.length).toBeGreaterThanOrEqual(8);
+
+    const emittedCoords = hallRunes.map((s) => ({
+      gx: s.bounds !== null ? Math.floor(s.bounds.cx / tileSize) : -1,
+      gy: s.bounds !== null ? Math.floor(s.bounds.cy / tileSize) : -1,
+    }));
+    const coordKeys = new Set(emittedCoords.map((c) => `${c.gx},${c.gy}`));
+    expect(coordKeys.size).toBe(8);
+    // Patrol lantern center tiles stay strictly unstacked (+0% lift)
+    expect(coordKeys.has('2,3')).toBe(false);
+    expect(coordKeys.has('6,3')).toBe(false);
+
+    // Both patrol lanterns receive balanced flanking verdigris frames (2 each = 4 patrol-ring emitters)
+    const lantern1Neighbors = emittedCoords.filter(
+      (c) => Math.abs(c.gx - 2) + Math.abs(c.gy - 3) === 1,
+    );
+    const lantern2Neighbors = emittedCoords.filter(
+      (c) => Math.abs(c.gx - 6) + Math.abs(c.gy - 3) === 1,
+    );
+    expect(lantern1Neighbors, 'Lantern #1 gets balanced 2-flank framing').toHaveLength(2);
+    expect(lantern2Neighbors, 'Lantern #2 gets balanced 2-flank framing').toHaveLength(2);
+
+    // Distant unlit far-hall chamber (strictly outside both lanterns' lightRadius = 3) receives >= 2 reserved
+    // even-parity bronze plinth emitters (permanently eliminating noLight = 0/0!)
+    const unlitFarPlinths = emittedCoords.filter((c) => {
+      const d1 = Math.hypot(c.gx - 2, c.gy - 3);
+      const d2 = Math.hypot(c.gx - 6, c.gy - 3);
+      return d1 > 3 && d2 > 3;
+    });
+    expect(
+      unlitFarPlinths.length,
+      'distant unlit far-hall bronze plinths must reserve >= 2 emitter slots even with 2 lanterns + 3 landmarks',
+    ).toBeGreaterThanOrEqual(2);
+    for (const p of unlitFarPlinths) {
+      expect(((p.gx + p.gy) & 1), `unlit far plinth (${p.gx},${p.gy}) is even parity`).toBe(0);
+    }
+
+    // Compact 2-lantern chamber with 0 landmarks, 0 player, and 0 extra plinths backfills all 8 patrol neighbors
+    const compactTwoLanternCells: DungeonRenderCell[] = [
+      makeCell(2, 2),
+      makeCell(1, 2),
+      makeCell(3, 2),
+      makeCell(2, 1),
+      makeCell(2, 3),
+      makeCell(7, 2),
+      makeCell(6, 2),
+      makeCell(8, 2),
+      makeCell(7, 1),
+      makeCell(7, 3),
+    ];
+    const compactRec = createRecordingCtx();
+    drawSealCourtAmbientOverlay(
+      compactRec.ctx,
+      compactTwoLanternCells,
+      0,
+      0,
+      tileSize,
+      theme3,
+      1.15,
+      undefined,
+      undefined,
+      1280,
+      720,
+      [
+        { x: 2, y: 2, lightRadius: 3 },
+        { x: 7, y: 2, lightRadius: 3 },
+      ],
+    );
+    expect(compactRec.getSaveDepth()).toBe(0);
+    expect(compactRec.strokes.filter(isSealCourtRuneStroke)).toHaveLength(8);
+
+    // 7b. 1x crispness, batched inner 45-degree bronze corner tenons, recessed plinth well clearance,
+    //     and exact single-tile pre-cull reach (< 0.5*ts) across ts ∈ [12, 16, 20, 24, 32, 48, 64]
+    for (const ts of [12, 16, 20, 24, 32, 48, 64] as const) {
+      const rec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(
+        rec.ctx,
+        [makeCell(3, 1, { marker: 'none' })],
+        0,
+        0,
+        ts,
+        theme3,
+        1.2,
+      );
+      expect(rec.getSaveDepth()).toBe(0);
+      const runes = rec.strokes.filter(isSealCourtRuneStroke);
+      expect(runes, `ts=${ts}: emits 1 batched rune stroke`).toHaveLength(1);
+      const rune = runes[0];
+      expect(rune).toBeDefined();
+      if (rune !== undefined && rune.bounds !== null) {
+        const expectedLw = Math.min(ts * 0.085, Math.max(1.0, (1.75 * ts) / TILE_METRICS.size));
+        expect(rune.lineWidth, `ts=${ts}: crisp scaled lineWidth`).toBeCloseTo(expectedLw, 5);
+        expect(
+          ts * 0.41 + rune.lineWidth,
+          `ts=${ts}: maxRuneHalf + runeLineWidth stays strictly < 0.5*ts for R19 19.2 pre-cull`,
+        ).toBeLessThan(0.5 * ts);
+        expect(rune.points, `ts=${ts}: 8 octagon + 8 inner corner tenon points`).toHaveLength(16);
+
+        const cx = (3 + 0.5) * ts;
+        const cy = (1 + 0.5) * ts;
+        const halfExt = rune.bounds.width * 0.5;
+        // Verify all 4 inner 45-degree corner tenon segments (points[8..15]) stay inside the outer
+        // octagon and strictly clear the recessed plinth well (±0.28*ts)
+        for (let seg = 0; seg < 4; seg += 1) {
+          const a = rune.points[8 + seg * 2];
+          const b = rune.points[9 + seg * 2];
+          expect(a !== undefined && b !== undefined).toBe(true);
+          if (a !== undefined && b !== undefined) {
+            expect(Math.abs(a.x - cx)).toBeLessThan(halfExt);
+            expect(Math.abs(a.y - cy)).toBeLessThan(halfExt);
+            expect(Math.abs(b.x - cx)).toBeLessThan(halfExt);
+            expect(Math.abs(b.y - cy)).toBeLessThan(halfExt);
+            const midDx = Math.abs((a.x + b.x) * 0.5 - cx);
+            const midDy = Math.abs((a.y + b.y) * 0.5 - cy);
+            expect(
+              Math.max(midDx, midDy),
+              `ts=${ts}, tenon=${seg}: clears ±0.28*ts recessed plinth well`,
+            ).toBeGreaterThan(0.28 * ts);
+          }
+        }
+      }
+    }
+
+    // 7c. Quantitative 1x cool-verdigris chromatic pop verification over 3F floorWash (#251911)
+    //     and warm patrol-lantern glow rgb(70, 50, 28)
+    const washRgb = hexToRgb(p3.floorWash);
+    const warmLanternRgb: Rgb = { r: 70, g: 50, b: 28 };
+    const patinaRgb = hexToRgb(SEAL_COURT_VERDIGRIS_PATINA);
+    const washBlended = blendRgb(patinaRgb, washRgb, 0.118);
+    const warmBlended = blendRgb(patinaRgb, warmLanternRgb, 0.118);
+    const washTealDelta =
+      ((washBlended.g - washRgb.g) + (washBlended.b - washRgb.b)) * 0.5 -
+      (washBlended.r - washRgb.r);
+    const warmTealDelta =
+      ((warmBlended.g - warmLanternRgb.g) + (warmBlended.b - warmLanternRgb.b)) * 0.5 -
+      (warmBlended.r - warmLanternRgb.r);
+    expect(washBlended.g, 'floorWash flips to true cool verdigris (G > R)').toBeGreaterThan(
+      washBlended.r,
+    );
+    expect(washBlended.b, 'floorWash flips to true cool verdigris (B > R)').toBeGreaterThan(
+      washBlended.r,
+    );
+    expect(washBlended.g - washRgb.g).toBeGreaterThan(12);
+    expect(washBlended.b - washRgb.b).toBeGreaterThan(17);
+    expect(washTealDelta, 'floorWash cool-teal delta > +19 (vs old +7.6)').toBeGreaterThan(19);
+    expect(warmTealDelta, 'lanternWarm cool-teal delta > +21 (vs old +9.0)').toBeGreaterThan(21);
+
+    // 7d. [Red Team R2 hardening] (1) Even-parity patrol-lantern cardinal flank (7,1) in compactTwoLanternCells
+    //     must receive FOCAL peak alpha (0.118) via Pass 4c patrol backfill rather than AMBIENT (0.088);
+    //     (2) Pass 4a (farDarkOnly) snapshots cell.marker once per cell so a stateful 'altar'->'none' getter
+    //     cannot leak into AMBIENT tier under active patrolLanterns.
+    const compactRunes = compactRec.strokes.filter(isSealCourtRuneStroke);
+    const northFlank71 = compactRunes.find((s) => {
+      if (s.bounds === null) return false;
+      const gx = Math.floor((s.bounds.minX + s.bounds.maxX) * 0.5 / tileSize);
+      const gy = Math.floor((s.bounds.minY + s.bounds.maxY) * 0.5 / tileSize);
+      return gx === 7 && gy === 1;
+    });
+    expect(northFlank71, 'even-parity patrol flank (7,1) must be emitted').toBeDefined();
+    if (northFlank71 !== undefined) {
+      // At timeSec = 1.15, check that (7,1) alpha matches FOCAL (0.118) vs AMBIENT (0.088):
+      // compare against exact breath envelope using ratio > 0.118 / 0.088 midpoint (1.15x).
+      // Run identical single-cell FOCAL altar vs AMBIENT plinth at (7,1) for exact alpha equality!
+      const refFocalRec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(
+        refFocalRec.ctx,
+        [makeCell(7, 1, { marker: 'altar' })],
+        0,
+        0,
+        tileSize,
+        theme3,
+        1.15,
+        undefined,
+        undefined,
+        1280,
+        720,
+      );
+      const refAmbientRec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(
+        refAmbientRec.ctx,
+        [makeCell(7, 1, { marker: 'none' })],
+        0,
+        0,
+        tileSize,
+        theme3,
+        1.15,
+        undefined,
+        undefined,
+        1280,
+        720,
+      );
+      const refFocalAlpha = refFocalRec.strokes.filter(isSealCourtRuneStroke)[0]?.alpha ?? -1;
+      const refAmbientAlpha = refAmbientRec.strokes.filter(isSealCourtRuneStroke)[0]?.alpha ?? -1;
+      expect(refFocalAlpha).toBeGreaterThan(refAmbientAlpha * 1.25);
+      expect(
+        northFlank71.alpha,
+        'even-parity patrol flank (7,1) must match FOCAL alpha (0.118), never downgraded to AMBIENT (0.088)',
+      ).toBeCloseTo(refFocalAlpha, 6);
+    }
+
+    // TOCTOU single-read check in Pass 4a (farDarkOnly = true) under active patrolLanterns:
+    // Probe 3 genuine far unlit plinth anchors (strictly outside lantern (2,2) lightRadius=3).
+    // Loop 1a/1b claims 4 patrol flanks; Loop 2a claims relic(4,5) & sanctuary(5,5) -> hits pre-plinth cap=6
+    // before reaching toctouFarCell (farA0). Pass 4a then inspects farA0 first:
+    // - Single-read snapshot reads 'altar' once (farMarkerReads === 1), skips farA0, and fills slots 7 & 8 with farA1 & farA2.
+    // - Double-read bug reads 'altar' then 'none' (farMarkerReads === 2) and wrongly claims farA0 at AMBIENT tier!
+    const farPlinthAnchors: { readonly gx: number; readonly gy: number }[] = [];
+    for (let gx = 8; gx <= 24 && farPlinthAnchors.length < 3; gx += 1) {
+      for (let gy = 0; gy <= 12 && farPlinthAnchors.length < 3; gy += 1) {
+        if (((gx + gy) & 1) !== 0) continue;
+        const probeRec = createRecordingCtx();
+        drawSealCourtAmbientOverlay(
+          probeRec.ctx,
+          [makeCell(gx, gy)],
+          0,
+          0,
+          tileSize,
+          theme3,
+          1.15,
+          undefined,
+          undefined,
+          1280,
+          720,
+        );
+        if (probeRec.strokes.filter(isSealCourtRuneStroke).length === 1) {
+          farPlinthAnchors.push({ gx, gy });
+        }
+      }
+    }
+    expect(farPlinthAnchors).toHaveLength(3);
+    const farA0 = farPlinthAnchors[0];
+    const farA1 = farPlinthAnchors[1];
+    const farA2 = farPlinthAnchors[2];
+    expect(farA0 !== undefined && farA1 !== undefined && farA2 !== undefined).toBe(true);
+    if (farA0 !== undefined && farA1 !== undefined && farA2 !== undefined) {
+      let farMarkerReads = 0;
+      const toctouFarCell: DungeonRenderCell = {
+        ...makeCell(farA0.gx, farA0.gy),
+        get marker() {
+          farMarkerReads += 1;
+          return farMarkerReads === 1 ? 'altar' : 'none';
+        },
+      };
+      const toctouCells: DungeonRenderCell[] = [
+        makeCell(2, 2),
+        makeCell(1, 2),
+        makeCell(3, 2),
+        makeCell(2, 1),
+        makeCell(2, 3),
+        makeCell(4, 5, { marker: 'relic' }),
+        makeCell(5, 5, { marker: 'sanctuary' }),
+        toctouFarCell,
+        makeCell(farA1.gx, farA1.gy),
+        makeCell(farA2.gx, farA2.gy),
+      ];
+      const toctouRec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(
+        toctouRec.ctx,
+        toctouCells,
+        0,
+        0,
+        tileSize,
+        theme3,
+        1.15,
+        undefined,
+        undefined,
+        1280,
+        720,
+        [{ x: 2, y: 2, lightRadius: 3 }],
+      );
+      const farRune = toctouRec.strokes.filter(isSealCourtRuneStroke).find((s) => {
+        if (s.bounds === null) return false;
+        const gx = Math.floor((s.bounds.minX + s.bounds.maxX) * 0.5 / tileSize);
+        const gy = Math.floor((s.bounds.minY + s.bounds.maxY) * 0.5 / tileSize);
+        return gx === farA0.gx && gy === farA0.gy;
+      });
+      expect(farMarkerReads, 'Pass 4a must snapshot cell.marker exactly once').toBe(1);
+      expect(
+        farRune,
+        'Pass 4a single-read snapshot must skip altar cell instead of admitting it at AMBIENT',
+      ).toBeUndefined();
     }
   });
 });

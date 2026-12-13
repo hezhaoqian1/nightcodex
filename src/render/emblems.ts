@@ -507,6 +507,9 @@ function resolveLineWidth(size: number, options?: EmblemOptions): number {
       return raw;
     }
   }
+  if (size < 7) {
+    return size * 0.08;
+  }
   return size < 12 ? Math.max(1.0, size * 0.115) : Math.max(1.5, size * 0.095);
 }
 
@@ -695,7 +698,7 @@ function drawCachedEmblem<T extends string>(
   bypassCache: boolean,
   renderVector: EmblemVectorRenderer<T>,
 ): void {
-  if (bypassCache || typeof OffscreenCanvas !== 'function') {
+  if (bypassCache || size < 0.5 || typeof OffscreenCanvas !== 'function') {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
@@ -713,25 +716,40 @@ function drawCachedEmblem<T extends string>(
 
   const sizeBucket = Math.round(size * 2);
   const lodTier =
-    size < 8 ? 0 : size < 12 ? 1 : size <= 16 ? 2 : size * 0.42 < 7.8 ? 3 : size < 24 ? 4 : 5;
+    size < 7
+      ? 0
+      : size < 8
+        ? 1
+        : size < 12
+          ? 2
+          : size <= 16
+            ? 3
+            : size * 0.42 < 7.8
+              ? 4
+              : size < 24
+                ? 5
+                : 6;
   const rawBucketSize = Math.max(0.5, sizeBucket * 0.5);
   // Clamp boundary-crossing buckets to exact binary quarter-pixel values inside their lodTier so
-  // |renderSize - size| <= 0.25 for all size >= 0.25 while keeping all half/integer sizes exact.
+  // |renderSize - size| <= 0.25 for all size >= 0.5 while keeping all half/integer sizes exact.
   const renderSize =
     lodTier === 0
-      ? Math.min(7.75, rawBucketSize)
+      ? Math.min(6.75, rawBucketSize)
       : lodTier === 1
-        ? Math.min(11.75, Math.max(8, rawBucketSize))
+        ? Math.min(7.75, Math.max(7, rawBucketSize))
         : lodTier === 2
-          ? Math.min(16, Math.max(12, rawBucketSize))
+          ? Math.min(11.75, Math.max(8, rawBucketSize))
           : lodTier === 3
-            ? Math.min(18.5, Math.max(16.25, rawBucketSize))
+            ? Math.min(16, Math.max(12, rawBucketSize))
             : lodTier === 4
-              ? Math.min(23.75, Math.max(18.75, rawBucketSize))
-              : Math.max(24, rawBucketSize);
+              ? Math.min(18.5, Math.max(16.25, rawBucketSize))
+              : lodTier === 5
+                ? Math.min(23.75, Math.max(18.75, rawBucketSize))
+                : Math.max(24, rawBucketSize);
   const renderSizeKey = Math.round(renderSize * 4);
-  const renderLwKey = Math.max(1, Math.round(lw * 10));
-  const renderLw = renderLwKey / 10;
+  const renderLwScale = lodTier === 0 ? 20 : 10;
+  const renderLwKey = Math.max(1, Math.round(lw * renderLwScale));
+  const renderLw = renderLwKey / renderLwScale;
 
   const pad = Math.ceil(renderLw * 1.35 + Math.max(2, renderSize * 0.16));
   const halfBox = Math.ceil(renderSize * 0.5) + pad;
@@ -981,6 +999,7 @@ function renderClanEmblemVector(
   hasCustomColor: boolean,
 ): void {
   const r = size * 0.42;
+  const isMicro = size <= 16;
   const useLayeredDepth = !monochrome && !hasCustomColor && size >= 24;
 
   ctx.save();
@@ -990,10 +1009,10 @@ function renderClanEmblemVector(
       case 'corrode': {
         // Split opposing crescent arcs with a wide erosion cleft on the right
         // and 2 offset erosion beads floating outside the breach.
-        const ox = -0.16 * r;
-        const arcR = 0.78 * r;
+        const ox = (isMicro ? -0.24 : -0.16) * r;
+        const arcR = (isMicro ? 0.74 : 0.78) * r;
         writeLineCapSafe(ctx, 'butt');
-        ctx.lineWidth = lw * 1.12;
+        ctx.lineWidth = isMicro ? lw : lw * 1.12;
 
         if (useLayeredDepth) {
           ctx.fillStyle = INK_BACKING_FILL;
@@ -1008,26 +1027,64 @@ function renderClanEmblemVector(
           ctx.fillStyle = primary;
         }
 
-        // Upper opposing crescent arc (left split at ~198 deg, right cleft at ~-40 deg)
+        // Upper opposing crescent arc (wider cleft & left split at <= 16px so crescent stays crisp)
         ctx.beginPath();
-        ctx.arc(ox, 0, arcR, Math.PI * 1.10, -Math.PI * 0.22, false);
+        ctx.arc(
+          ox,
+          0,
+          arcR,
+          isMicro ? Math.PI * 1.12 : Math.PI * 1.10,
+          isMicro ? -Math.PI * 0.28 : -Math.PI * 0.22,
+          false,
+        );
         ctx.stroke();
 
-        // Lower opposing crescent arc (right cleft at ~+40 deg, left split at ~162 deg)
+        // Lower opposing crescent arc
         ctx.beginPath();
-        ctx.arc(ox, 0, arcR, Math.PI * 0.22, Math.PI * 0.90, false);
+        ctx.arc(
+          ox,
+          0,
+          arcR,
+          isMicro ? Math.PI * 0.28 : Math.PI * 0.22,
+          isMicro ? Math.PI * 0.88 : Math.PI * 0.90,
+          false,
+        );
         ctx.stroke();
 
         // Two offset floating erosion beads outside the right cleft
-        const beadLargeR = Math.max(1.25, 0.21 * r);
-        const beadSmallR = Math.max(1.05, 0.15 * r);
+        const beadLargeR = isMicro
+          ? size < 7
+            ? 0.20 * r
+            : size < 12
+              ? Math.max(0.55, 0.20 * r)
+              : Math.max(1.05, 0.20 * r)
+          : Math.max(1.25, 0.21 * r);
+        const beadSmallR = isMicro
+          ? size < 7
+            ? 0.15 * r
+            : size < 12
+              ? Math.max(0.45, 0.15 * r)
+              : Math.max(0.85, 0.15 * r)
+          : Math.max(1.05, 0.15 * r);
 
         ctx.beginPath();
-        ctx.arc(ox + 0.94 * r, -0.26 * r, beadLargeR, 0, Math.PI * 2);
+        ctx.arc(
+          ox + (isMicro ? 1.12 : 0.94) * r,
+          (isMicro ? -0.34 : -0.26) * r,
+          beadLargeR,
+          0,
+          Math.PI * 2,
+        );
         ctx.fill();
 
         ctx.beginPath();
-        ctx.arc(ox + 0.72 * r, 0.30 * r, beadSmallR, 0, Math.PI * 2);
+        ctx.arc(
+          ox + (isMicro ? 0.96 : 0.72) * r,
+          (isMicro ? 0.36 : 0.30) * r,
+          beadSmallR,
+          0,
+          Math.PI * 2,
+        );
         ctx.fill();
 
         if (useLayeredDepth) {
@@ -1051,7 +1108,7 @@ function renderClanEmblemVector(
         writeLineJoinSafe(ctx, 'miter');
         const isSmall = r < 7.8;
 
-        const outerHalf = (isSmall ? 0.48 : 0.56) * r;
+        const outerHalf = (isMicro ? 0.55 : isSmall ? 0.48 : 0.56) * r;
         if (useLayeredDepth) {
           ctx.fillStyle = INK_BACKING_FILL;
           ctx.beginPath();
@@ -1067,15 +1124,15 @@ function renderClanEmblemVector(
 
         strokeRectSafe(ctx, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
-        // Inner concentric square stamp
-        const innerHalf = (isSmall ? 0.19 : 0.22) * r;
+        // Inner concentric square stamp (opened "回" negative-space moat at <= 16px)
+        const innerHalf = (isMicro ? 0.15 : isSmall ? 0.19 : 0.22) * r;
         fillRectSafe(ctx, -innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
 
         // Left & right vertical tablet marks (crisp straight bars at <= 18px to avoid blur)
-        const tabX = (isSmall ? 0.96 : 0.94) * r;
+        const tabX = (isMicro ? (size < 12 ? 0.98 : 1.04) : isSmall ? 0.96 : 0.94) * r;
         const tabHalfH = 0.52 * r;
         ctx.lineWidth =
-          size < 12 ? Math.max(0.85, lw * 0.85) : Math.max(1.2, lw * 0.85);
+          size < 7 ? lw * 0.85 : size < 12 ? Math.max(0.85, lw * 0.85) : Math.max(1.2, lw * 0.85);
 
         if (isSmall) {
           for (const dir of SIGN_PAIR) {
@@ -1115,8 +1172,8 @@ function renderClanEmblemVector(
         // Twin offset crescent resonance rings cradling a small centered diamond core
         // + 2 symmetrical horizontal chime ticks at top and bottom.
         writeLineCapSafe(ctx, 'round');
-        const ringR = 0.86 * r;
-        const offsetX = 0.14 * r;
+        const ringR = (isMicro ? 0.96 : 0.86) * r;
+        const offsetX = (isMicro ? 0.06 : 0.14) * r;
 
         if (useLayeredDepth) {
           ctx.fillStyle = INK_BACKING_FILL;
@@ -1131,24 +1188,38 @@ function renderClanEmblemVector(
           ctx.fillStyle = primary;
         }
 
-        // Left crescent resonance arc (center offset right)
+        // Left crescent resonance arc (wider outer span & trimmed sweep at <= 16px to clear chime ticks)
         ctx.beginPath();
-        ctx.arc(offsetX, 0, ringR, Math.PI * 0.74, Math.PI * 1.26, false);
+        ctx.arc(
+          offsetX,
+          0,
+          ringR,
+          isMicro ? Math.PI * 0.78 : Math.PI * 0.74,
+          isMicro ? Math.PI * 1.22 : Math.PI * 1.26,
+          false,
+        );
         ctx.stroke();
 
-        // Right crescent resonance arc (center offset left)
+        // Right crescent resonance arc
         ctx.beginPath();
-        ctx.arc(-offsetX, 0, ringR, -Math.PI * 0.26, Math.PI * 0.26, false);
+        ctx.arc(
+          -offsetX,
+          0,
+          ringR,
+          isMicro ? -Math.PI * 0.22 : -Math.PI * 0.26,
+          isMicro ? Math.PI * 0.22 : Math.PI * 0.26,
+          false,
+        );
         ctx.stroke();
 
         // Centered solid diamond core
         ctx.beginPath();
-        traceDiamond(ctx, 0, 0, 0.27 * r, 0.34 * r);
+        traceDiamond(ctx, 0, 0, (isMicro ? 0.24 : 0.27) * r, (isMicro ? 0.32 : 0.34) * r);
         ctx.fill();
 
         // Two symmetrical top & bottom chime ticks
-        const tickW = 0.28 * r;
-        const tickY = 0.86 * r;
+        const tickW = (isMicro ? 0.24 : 0.28) * r;
+        const tickY = (isMicro ? 0.92 : 0.86) * r;
         ctx.beginPath();
         ctx.moveTo(-tickW, -tickY);
         ctx.lineTo(tickW, -tickY);
@@ -1193,41 +1264,44 @@ function renderClanEmblemVector(
           ctx.fillStyle = primary;
         }
 
-        // Floating diamond spark above center peak (scaled up at <= 18px for crisp 1-bit weight)
+        // Floating diamond spark above center peak (lifted & separated cleanly at <= 16px)
         ctx.beginPath();
         traceDiamond(
           ctx,
           0,
-          (isSmall ? -0.86 : -0.82) * r,
-          (isSmall ? 0.23 : 0.17) * r,
-          (isSmall ? 0.27 : 0.22) * r,
+          (isMicro ? -0.92 : isSmall ? -0.86 : -0.82) * r,
+          (isMicro ? 0.20 : isSmall ? 0.23 : 0.17) * r,
+          (isMicro ? 0.22 : isSmall ? 0.27 : 0.22) * r,
         );
         ctx.fill();
 
-        // Three-pointed upward triangular brazier/flame crown
-        const sideW = (isSmall ? 0.86 : 0.76) * r;
-        const tipX = (isSmall ? 0.78 : 0.68) * r;
-        const centerPeakY = (isSmall ? -0.46 : -0.40) * r;
-        const sidePeakY = (isSmall ? -0.28 : -0.22) * r;
-        const baseY = (isSmall ? 0.48 : 0.44) * r;
+        // Three-pointed upward triangular brazier/flame crown (wider open valleys at <= 16px)
+        const sideW = (isMicro ? 0.96 : isSmall ? 0.86 : 0.76) * r;
+        const tipX = (isMicro ? 0.90 : isSmall ? 0.78 : 0.68) * r;
+        const centerPeakY = (isMicro ? -0.44 : isSmall ? -0.46 : -0.40) * r;
+        const sidePeakY = (isMicro ? -0.26 : isSmall ? -0.28 : -0.22) * r;
+        const valleyX = (isMicro ? 0.34 : 0.28) * r;
+        const valleyY = (isMicro ? 0.18 : 0.08) * r;
+        const baseY = (isMicro ? 0.46 : isSmall ? 0.48 : 0.44) * r;
         ctx.beginPath();
         ctx.moveTo(-sideW, baseY);
         ctx.lineTo(-tipX, sidePeakY);
-        ctx.lineTo(-0.28 * r, 0.08 * r);
+        ctx.lineTo(-valleyX, valleyY);
         ctx.lineTo(0, centerPeakY);
-        ctx.lineTo(0.28 * r, 0.08 * r);
+        ctx.lineTo(valleyX, valleyY);
         ctx.lineTo(tipX, sidePeakY);
         ctx.lineTo(sideW, baseY);
         ctx.closePath();
         ctx.fill();
 
         // Horizontal ember base bar
-        const barY = 0.82 * r;
+        const barY = (isMicro ? 0.94 : 0.82) * r;
+        const barHalfW = (isMicro ? 0.92 : 0.88) * r;
         ctx.lineWidth =
-          size < 12 ? Math.max(1.1, lw * 1.1) : Math.max(1.5, lw * 1.1);
+          size < 7 ? lw * 1.1 : size < 12 ? Math.max(1.1, lw * 1.1) : Math.max(1.5, lw * 1.1);
         ctx.beginPath();
-        ctx.moveTo(-0.88 * r, barY);
-        ctx.lineTo(0.88 * r, barY);
+        ctx.moveTo(-barHalfW, barY);
+        ctx.lineTo(barHalfW, barY);
         ctx.stroke();
 
         if (useLayeredDepth) {
@@ -1371,7 +1445,7 @@ function renderElementEmblemVector(
 
       case 'wood': {
         // Central vertical bamboo/sprout spine with two symmetrical upward angled leaf-chevrons.
-        writeLineCapSafe(ctx, 'round');
+        writeLineCapSafe(ctx, isMicro ? 'butt' : 'round');
         writeLineJoinSafe(ctx, 'miter');
 
         if (useLayeredDepth) {
@@ -1387,25 +1461,64 @@ function renderElementEmblemVector(
           ctx.fillStyle = primary;
         }
 
-        // Vertical spine
-        ctx.beginPath();
-        ctx.moveTo(0, -0.92 * r);
-        ctx.lineTo(0, 0.92 * r);
-        ctx.stroke();
+        if (isMicro) {
+          // Micro-HUD (<=16px): sleek non-bleeding stem + widened twin V-chevrons so
+          // spine-to-arm negative-space pockets & 2-tier separation stay crisp at 12-16px.
+          const spineLw =
+            size < 7
+              ? lw * 0.85
+              : size < 12
+                ? Math.max(0.85, lw * 0.78)
+                : Math.max(1.06, lw * 0.72);
+          const chevronLw =
+            size < 7
+              ? lw * 0.82
+              : size < 12
+                ? Math.max(0.82, lw * 0.76)
+                : Math.max(1.04, lw * 0.70);
 
-        // Upper symmetrical upward leaf-chevron
-        ctx.beginPath();
-        ctx.moveTo(-0.60 * r, -0.56 * r);
-        ctx.lineTo(0, -0.08 * r);
-        ctx.lineTo(0.60 * r, -0.56 * r);
-        ctx.stroke();
+          // Vertical spine
+          ctx.lineWidth = spineLw;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.98 * r);
+          ctx.lineTo(0, 0.98 * r);
+          ctx.stroke();
 
-        // Lower symmetrical upward leaf-chevron
-        ctx.beginPath();
-        ctx.moveTo(-0.82 * r, 0.04 * r);
-        ctx.lineTo(0, 0.56 * r);
-        ctx.lineTo(0.82 * r, 0.04 * r);
-        ctx.stroke();
+          ctx.lineWidth = chevronLw;
+          // Upper symmetrical upward leaf-chevron
+          ctx.beginPath();
+          ctx.moveTo(-0.90 * r, -0.78 * r);
+          ctx.lineTo(0, -0.16 * r);
+          ctx.lineTo(0.90 * r, -0.78 * r);
+          ctx.stroke();
+
+          // Lower symmetrical upward leaf-chevron
+          ctx.beginPath();
+          ctx.moveTo(-1.04 * r, 0.06 * r);
+          ctx.lineTo(0, 0.74 * r);
+          ctx.lineTo(1.04 * r, 0.06 * r);
+          ctx.stroke();
+        } else {
+          // Vertical spine
+          ctx.beginPath();
+          ctx.moveTo(0, -0.92 * r);
+          ctx.lineTo(0, 0.92 * r);
+          ctx.stroke();
+
+          // Upper symmetrical upward leaf-chevron
+          ctx.beginPath();
+          ctx.moveTo(-0.60 * r, -0.56 * r);
+          ctx.lineTo(0, -0.08 * r);
+          ctx.lineTo(0.60 * r, -0.56 * r);
+          ctx.stroke();
+
+          // Lower symmetrical upward leaf-chevron
+          ctx.beginPath();
+          ctx.moveTo(-0.82 * r, 0.04 * r);
+          ctx.lineTo(0, 0.56 * r);
+          ctx.lineTo(0.82 * r, 0.04 * r);
+          ctx.stroke();
+        }
 
         if (useLayeredDepth) {
           ctx.fillStyle = SPECULAR_JADE_GLINT;
@@ -1572,94 +1685,186 @@ function renderElementEmblemVector(
         let drewBezier = false;
         if (bezierCurveTo !== null) {
           try {
-            // Outer double-tongue lantern flame contour
-            ctx.moveTo(0.06 * r, -0.96 * r);
-            bezierCurveTo.call(
-              ctx,
-              0.42 * r,
-              -0.56 * r,
-              0.84 * r,
-              -0.16 * r,
-              0.76 * r,
-              0.34 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              0.68 * r,
-              0.78 * r,
-              0.34 * r,
-              0.96 * r,
-              0,
-              0.96 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.44 * r,
-              0.96 * r,
-              -0.82 * r,
-              0.68 * r,
-              -0.82 * r,
-              0.22 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.82 * r,
-              -0.06 * r,
-              -0.74 * r,
-              -0.28 * r,
-              -0.56 * r,
-              -0.50 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.48 * r,
-              -0.28 * r,
-              -0.36 * r,
-              -0.16 * r,
-              -0.24 * r,
-              -0.20 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.14 * r,
-              -0.50 * r,
-              -0.08 * r,
-              -0.76 * r,
-              0.06 * r,
-              -0.96 * r,
-            );
-            ctx.closePath();
+            if (isMicro) {
+              // Micro-HUD (<=16px): deeper upper-left cleft & larger hollow lantern core
+              // so twin-tongue silhouette & inner cutout stay unmistakable at 12-16px.
+              ctx.moveTo(0.14 * r, -0.98 * r);
+              bezierCurveTo.call(
+                ctx,
+                0.50 * r,
+                -0.58 * r,
+                0.86 * r,
+                -0.16 * r,
+                0.78 * r,
+                0.34 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                0.70 * r,
+                0.78 * r,
+                0.36 * r,
+                0.98 * r,
+                0,
+                0.98 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.46 * r,
+                0.98 * r,
+                -0.86 * r,
+                0.68 * r,
+                -0.86 * r,
+                0.18 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.86 * r,
+                -0.16 * r,
+                -0.84 * r,
+                -0.40 * r,
+                -0.68 * r,
+                -0.60 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.52 * r,
+                -0.34 * r,
+                -0.46 * r,
+                -0.06 * r,
+                -0.32 * r,
+                -0.04 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.12 * r,
+                -0.34 * r,
+                -0.02 * r,
+                -0.68 * r,
+                0.14 * r,
+                -0.98 * r,
+              );
+              ctx.closePath();
 
-            // Inner hollow cutout flame contour
-            ctx.moveTo(0.04 * r, -0.14 * r);
-            bezierCurveTo.call(
-              ctx,
-              0.32 * r,
-              0.12 * r,
-              0.38 * r,
-              0.42 * r,
-              0.24 * r,
-              0.56 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              0.14 * r,
-              0.66 * r,
-              -0.12 * r,
-              0.66 * r,
-              -0.24 * r,
-              0.56 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.38 * r,
-              0.42 * r,
-              -0.28 * r,
-              0.12 * r,
-              0.04 * r,
-              -0.14 * r,
-            );
-            ctx.closePath();
+              // Enlarged micro inner hollow cutout flame contour
+              ctx.moveTo(0.10 * r, -0.32 * r);
+              bezierCurveTo.call(
+                ctx,
+                0.42 * r,
+                -0.02 * r,
+                0.46 * r,
+                0.38 * r,
+                0.28 * r,
+                0.56 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                0.14 * r,
+                0.68 * r,
+                -0.12 * r,
+                0.68 * r,
+                -0.26 * r,
+                0.54 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.38 * r,
+                0.36 * r,
+                -0.12 * r,
+                0.02 * r,
+                0.10 * r,
+                -0.32 * r,
+              );
+              ctx.closePath();
+            } else {
+              // Outer double-tongue lantern flame contour
+              ctx.moveTo(0.06 * r, -0.96 * r);
+              bezierCurveTo.call(
+                ctx,
+                0.42 * r,
+                -0.56 * r,
+                0.84 * r,
+                -0.16 * r,
+                0.76 * r,
+                0.34 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                0.68 * r,
+                0.78 * r,
+                0.34 * r,
+                0.96 * r,
+                0,
+                0.96 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.44 * r,
+                0.96 * r,
+                -0.82 * r,
+                0.68 * r,
+                -0.82 * r,
+                0.22 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.82 * r,
+                -0.06 * r,
+                -0.74 * r,
+                -0.28 * r,
+                -0.56 * r,
+                -0.50 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.48 * r,
+                -0.28 * r,
+                -0.36 * r,
+                -0.16 * r,
+                -0.24 * r,
+                -0.20 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.14 * r,
+                -0.50 * r,
+                -0.08 * r,
+                -0.76 * r,
+                0.06 * r,
+                -0.96 * r,
+              );
+              ctx.closePath();
+
+              // Inner hollow cutout flame contour
+              ctx.moveTo(0.04 * r, -0.14 * r);
+              bezierCurveTo.call(
+                ctx,
+                0.32 * r,
+                0.12 * r,
+                0.38 * r,
+                0.42 * r,
+                0.24 * r,
+                0.56 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                0.14 * r,
+                0.66 * r,
+                -0.12 * r,
+                0.66 * r,
+                -0.24 * r,
+                0.56 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.38 * r,
+                0.42 * r,
+                -0.28 * r,
+                0.12 * r,
+                0.04 * r,
+                -0.14 * r,
+              );
+              ctx.closePath();
+            }
             drewBezier = true;
           } catch {
             ctx.beginPath();
@@ -1667,22 +1872,46 @@ function renderElementEmblemVector(
         }
         if (!drewBezier) {
           // Polygonal double-tongue flame fallback for minimal mocks lacking bezierCurveTo
-          ctx.moveTo(0.06 * r, -0.96 * r);
-          ctx.lineTo(0.58 * r, -0.28 * r);
-          ctx.lineTo(0.76 * r, 0.34 * r);
-          ctx.lineTo(0.46 * r, 0.80 * r);
-          ctx.lineTo(0, 0.96 * r);
-          ctx.lineTo(-0.56 * r, 0.78 * r);
-          ctx.lineTo(-0.82 * r, 0.22 * r);
-          ctx.lineTo(-0.56 * r, -0.50 * r);
-          ctx.lineTo(-0.24 * r, -0.20 * r);
-          ctx.closePath();
+          if (isMicro) {
+            ctx.moveTo(0.14 * r, -0.98 * r);
+            ctx.lineTo(0.64 * r, -0.26 * r);
+            ctx.lineTo(0.78 * r, 0.34 * r);
+            ctx.lineTo(0.48 * r, 0.82 * r);
+            ctx.lineTo(0, 0.98 * r);
+            ctx.lineTo(-0.58 * r, 0.80 * r);
+            ctx.lineTo(-0.86 * r, 0.18 * r);
+            ctx.lineTo(-0.68 * r, -0.60 * r);
+            ctx.lineTo(-0.32 * r, -0.04 * r);
+            ctx.lineTo(-0.08 * r, -0.42 * r);
+            ctx.closePath();
 
-          ctx.moveTo(0.04 * r, -0.14 * r);
-          ctx.lineTo(0.24 * r, 0.56 * r);
-          ctx.lineTo(0, 0.64 * r);
-          ctx.lineTo(-0.24 * r, 0.56 * r);
-          ctx.closePath();
+            ctx.moveTo(0.10 * r, -0.32 * r);
+            ctx.lineTo(0.36 * r, 0.06 * r);
+            ctx.lineTo(0.40 * r, 0.34 * r);
+            ctx.lineTo(0.28 * r, 0.56 * r);
+            ctx.lineTo(0, 0.66 * r);
+            ctx.lineTo(-0.26 * r, 0.54 * r);
+            ctx.lineTo(-0.32 * r, 0.30 * r);
+            ctx.lineTo(-0.12 * r, 0.00 * r);
+            ctx.closePath();
+          } else {
+            ctx.moveTo(0.06 * r, -0.96 * r);
+            ctx.lineTo(0.58 * r, -0.28 * r);
+            ctx.lineTo(0.76 * r, 0.34 * r);
+            ctx.lineTo(0.46 * r, 0.80 * r);
+            ctx.lineTo(0, 0.96 * r);
+            ctx.lineTo(-0.56 * r, 0.78 * r);
+            ctx.lineTo(-0.82 * r, 0.22 * r);
+            ctx.lineTo(-0.56 * r, -0.50 * r);
+            ctx.lineTo(-0.24 * r, -0.20 * r);
+            ctx.closePath();
+
+            ctx.moveTo(0.04 * r, -0.14 * r);
+            ctx.lineTo(0.24 * r, 0.56 * r);
+            ctx.lineTo(0, 0.64 * r);
+            ctx.lineTo(-0.24 * r, 0.56 * r);
+            ctx.closePath();
+          }
         }
 
         ctx.fill('evenodd');
@@ -1716,13 +1945,15 @@ function renderElementEmblemVector(
           ctx.fillStyle = primary;
         }
 
-        const t1TopY = (isMicro ? 0.52 : 0.44) * r;
-        const t1BotY = (isMicro ? 0.94 : 0.86) * r;
-        const t2TopY = (isMicro ? -0.18 : -0.20) * r;
-        const t2BotY = (isMicro ? 0.26 : 0.22) * r;
-        const capBottomY = (isMicro ? -0.44 : -0.42) * r;
+        // Micro-HUD (<=16px): symmetric 0.40*r upper & lower terrace gaps guarantee
+        // a full clean a=0 separator row between every tier at 12x12, 13x13, 14x14, and 16x16.
+        const t1TopY = (isMicro ? 0.59 : 0.44) * r;
+        const t1BotY = (isMicro ? 0.99 : 0.86) * r;
+        const t2TopY = (isMicro ? -0.19 : -0.20) * r;
+        const t2BotY = (isMicro ? 0.19 : 0.22) * r;
+        const capBottomY = (isMicro ? -0.59 : -0.42) * r;
         const capH = Math.max(lw, (isMicro ? 0.40 : 0.36) * r);
-        const capTopY = Math.max((isMicro ? -0.92 : -0.88) * r, capBottomY - capH);
+        const capTopY = Math.max((isMicro ? -0.99 : -0.88) * r, capBottomY - capH);
 
         // Tier 1: wide base slab
         ctx.beginPath();
@@ -1883,7 +2114,7 @@ function renderRoomMarkerVector(
 
         // Crossed upper blades forming a notched combat silhouette
         ctx.lineWidth =
-          isCompact ? Math.max(0.9, lw * 0.9) : Math.max(1.3, lw * 0.9);
+          size < 7 ? lw * 0.9 : isCompact ? Math.max(0.9, lw * 0.9) : Math.max(1.3, lw * 0.9);
         if (isCompact) {
           writeLineCapSafe(ctx, 'butt');
         }
@@ -1911,7 +2142,8 @@ function renderRoomMarkerVector(
         traceDiamond(ctx, 0, 0, 0.90 * r, 0.90 * r);
         ctx.stroke();
 
-        const dotR = size < 12 ? Math.max(0.72, 0.21 * r) : Math.max(1.4, 0.21 * r);
+        const dotR =
+          size < 7 ? 0.21 * r : size < 12 ? Math.max(0.72, 0.21 * r) : Math.max(1.4, 0.21 * r);
         if (!monochrome) {
           const precomputedHalo = RELIC_PALETTE_HALO_STYLES[primary];
           if (precomputedHalo !== undefined) {
@@ -1980,7 +2212,7 @@ function renderRoomMarkerVector(
 
         // 3-step descending staircase inside the arch
         ctx.lineWidth =
-          isCompact ? Math.max(0.86, lw * 0.86) : Math.max(1.3, lw * 0.86);
+          size < 7 ? lw * 0.86 : isCompact ? Math.max(0.86, lw * 0.86) : Math.max(1.3, lw * 0.86);
         if (isCompact) {
           writeLineCapSafe(ctx, 'butt');
         }
@@ -2068,7 +2300,8 @@ function renderRoomMarkerVector(
         // Inner horizontal lid clasp bar flush against the outer frame (leaves crisp open upper chamber at 9..11px)
         const claspY = (isCompact ? -0.22 : -0.14) * r;
         writeLineCapSafe(ctx, 'butt');
-        ctx.lineWidth = isCompact ? Math.max(0.9, lw * 0.78) : Math.max(1.0, lw * 0.68);
+        ctx.lineWidth =
+          size < 7 ? lw * 0.78 : isCompact ? Math.max(0.9, lw * 0.78) : Math.max(1.0, lw * 0.68);
         ctx.beginPath();
         ctx.moveTo(-outerHalf, claspY);
         ctx.lineTo(outerHalf, claspY);
@@ -2207,7 +2440,8 @@ function renderRoomMarkerVector(
         }
 
         // Tall steep crossed halberd shafts below with clean open X legs
-        ctx.lineWidth = isCompact ? Math.max(0.85, lw * 0.84) : Math.max(1.25, lw * 0.86);
+        ctx.lineWidth =
+          size < 7 ? lw * 0.84 : isCompact ? Math.max(0.85, lw * 0.84) : Math.max(1.25, lw * 0.86);
         ctx.beginPath();
         for (const dir of SIGN_PAIR) {
           if (isCompact) {
@@ -2398,7 +2632,7 @@ function renderStatusGlyphVector(
 
         // Central ward ridge (butt cap & crisp negative-space clearance at <= 16px)
         ctx.lineWidth =
-          size < 12 ? Math.max(0.88, lw * 0.88) : Math.max(1.3, lw * 0.88);
+          size < 7 ? lw * 0.88 : size < 12 ? Math.max(0.88, lw * 0.88) : Math.max(1.3, lw * 0.88);
         if (isMicro) {
           writeLineCapSafe(ctx, 'butt');
           ctx.beginPath();
@@ -2460,7 +2694,7 @@ function renderStatusGlyphVector(
         if (isMicro) {
           writeLineJoinSafe(ctx, 'round');
           ctx.lineWidth =
-            size < 12 ? Math.max(0.85, lw * 0.85) : Math.max(1.15, lw * 0.82);
+            size < 7 ? lw * 0.85 : size < 12 ? Math.max(0.85, lw * 0.85) : Math.max(1.15, lw * 0.82);
           ctx.beginPath();
           ctx.moveTo(-0.34 * r, -0.14 * r);
           ctx.lineTo(0, 0.34 * r);
@@ -2675,7 +2909,7 @@ function renderStatusGlyphVector(
           writeLineCapSafe(ctx, 'round');
           writeLineJoinSafe(ctx, 'round');
           ctx.lineWidth =
-            size < 12 ? Math.max(0.90, lw * 0.86) : Math.max(1.25, lw * 0.86);
+            size < 7 ? lw * 0.86 : size < 12 ? Math.max(0.90, lw * 0.86) : Math.max(1.25, lw * 0.86);
           ctx.beginPath();
           ctx.moveTo(-0.94 * r, -0.74 * r);
           ctx.lineTo(-0.38 * r, -0.74 * r);
@@ -2775,6 +3009,7 @@ function renderRelicCategoryEmblemVector(
   hasCustomColor: boolean,
 ): void {
   const r = size * 0.42;
+  const isMicro = size <= 16;
   const useLayeredDepth = !monochrome && !hasCustomColor && size >= 24;
 
   ctx.save();
@@ -2783,7 +3018,7 @@ function renderRelicCategoryEmblemVector(
     switch (category) {
       case 'combat': {
         // Upright carved ritual blade with crossguard (1-bit clear weapon silhouette, never mistaken for "×")
-        writeLineCapSafe(ctx, 'square');
+        writeLineCapSafe(ctx, isMicro ? 'butt' : 'square');
         writeLineJoinSafe(ctx, 'miter');
 
         if (useLayeredDepth) {
@@ -2799,21 +3034,40 @@ function renderRelicCategoryEmblemVector(
           ctx.fillStyle = primary;
         }
 
-        ctx.beginPath();
-        ctx.moveTo(0, -0.94 * r);
-        ctx.lineTo(0.34 * r, -0.22 * r);
-        ctx.lineTo(0.14 * r, 0.36 * r);
-        ctx.lineTo(-0.14 * r, 0.36 * r);
-        ctx.lineTo(-0.34 * r, -0.22 * r);
-        ctx.closePath();
-        ctx.fill();
+        if (isMicro) {
+          // Crisp carved blade separated cleanly above a butt-capped wide crossguard & pommel shaft
+          ctx.beginPath();
+          ctx.moveTo(0, -1.04 * r);
+          ctx.lineTo(0.42 * r, -0.32 * r);
+          ctx.lineTo(0.16 * r, 0.10 * r);
+          ctx.lineTo(-0.16 * r, 0.10 * r);
+          ctx.lineTo(-0.42 * r, -0.32 * r);
+          ctx.closePath();
+          ctx.fill();
 
-        ctx.beginPath();
-        ctx.moveTo(-0.56 * r, 0.38 * r);
-        ctx.lineTo(0.56 * r, 0.38 * r);
-        ctx.moveTo(0, 0.38 * r);
-        ctx.lineTo(0, 0.90 * r);
-        ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(-0.82 * r, 0.48 * r);
+          ctx.lineTo(0.82 * r, 0.48 * r);
+          ctx.moveTo(0, 0.48 * r);
+          ctx.lineTo(0, 1.04 * r);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(0, -0.94 * r);
+          ctx.lineTo(0.34 * r, -0.22 * r);
+          ctx.lineTo(0.14 * r, 0.36 * r);
+          ctx.lineTo(-0.14 * r, 0.36 * r);
+          ctx.lineTo(-0.34 * r, -0.22 * r);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.moveTo(-0.56 * r, 0.38 * r);
+          ctx.lineTo(0.56 * r, 0.38 * r);
+          ctx.moveTo(0, 0.38 * r);
+          ctx.lineTo(0, 0.90 * r);
+          ctx.stroke();
+        }
 
         if (useLayeredDepth) {
           ctx.fillStyle = SPECULAR_AMBER_GLINT;
@@ -2830,52 +3084,82 @@ function renderRelicCategoryEmblemVector(
       }
 
       case 'dungeon': {
-        writeLineCapSafe(ctx, 'square');
-        writeLineJoinSafe(ctx, 'miter');
-
-        if (useLayeredDepth) {
-          ctx.fillStyle = INK_BACKING_FILL;
+        if (isMicro) {
+          // Open pitched stone-lantern eaves chevron (round cap/join avoids sharp acute miter spikes)
+          writeLineCapSafe(ctx, 'round');
+          writeLineJoinSafe(ctx, 'round');
           ctx.beginPath();
-          traceChamferedSealPlate(ctx, 1.08 * r, 0.24 * r);
+          ctx.moveTo(-0.92 * r, -0.60 * r);
+          ctx.lineTo(0, -0.96 * r);
+          ctx.lineTo(0.92 * r, -0.60 * r);
+          ctx.stroke();
+
+          // Wide lantern chamber with crisp negative-space moat around the centered flame core
+          writeLineCapSafe(ctx, 'square');
+          writeLineJoinSafe(ctx, 'miter');
+          ctx.lineWidth =
+            size < 7 ? lw * 0.85 : size < 12 ? Math.max(0.85, lw * 0.85) : Math.max(1.15, lw * 0.78);
+          strokeRectSafe(ctx, -0.64 * r, -0.52 * r, 1.28 * r, 0.98 * r);
+
+          ctx.beginPath();
+          traceDiamond(ctx, 0, -0.03 * r, 0.17 * r, 0.17 * r);
           ctx.fill();
 
-          ctx.fillStyle = INK_INNER_WASH_FILL;
+          // Base plinth bar cleanly separated below the lantern chamber
+          writeLineCapSafe(ctx, 'butt');
+          ctx.lineWidth = size < 7 ? lw : size < 12 ? Math.max(1.0, lw) : Math.max(1.3, lw);
           ctx.beginPath();
-          ctx.moveTo(-0.44 * r, -0.38 * r);
-          ctx.lineTo(0.44 * r, -0.38 * r);
-          ctx.lineTo(0.44 * r, 0.46 * r);
-          ctx.lineTo(-0.44 * r, 0.46 * r);
+          ctx.moveTo(-0.84 * r, 0.96 * r);
+          ctx.lineTo(0.84 * r, 0.96 * r);
+          ctx.stroke();
+        } else {
+          writeLineCapSafe(ctx, 'square');
+          writeLineJoinSafe(ctx, 'miter');
+
+          if (useLayeredDepth) {
+            ctx.fillStyle = INK_BACKING_FILL;
+            ctx.beginPath();
+            traceChamferedSealPlate(ctx, 1.08 * r, 0.24 * r);
+            ctx.fill();
+
+            ctx.fillStyle = INK_INNER_WASH_FILL;
+            ctx.beginPath();
+            ctx.moveTo(-0.44 * r, -0.38 * r);
+            ctx.lineTo(0.44 * r, -0.38 * r);
+            ctx.lineTo(0.44 * r, 0.46 * r);
+            ctx.lineTo(-0.44 * r, 0.46 * r);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = primary;
+          }
+
+          // Stone lantern eaves + rectangular lantern body + base plinth
+          ctx.beginPath();
+          ctx.moveTo(-0.82 * r, -0.44 * r);
+          ctx.lineTo(0, -0.88 * r);
+          ctx.lineTo(0.82 * r, -0.44 * r);
           ctx.closePath();
-          ctx.fill();
-          ctx.fillStyle = primary;
-        }
+          ctx.stroke();
 
-        // Stone lantern eaves + rectangular lantern body + base plinth
-        ctx.beginPath();
-        ctx.moveTo(-0.82 * r, -0.44 * r);
-        ctx.lineTo(0, -0.88 * r);
-        ctx.lineTo(0.82 * r, -0.44 * r);
-        ctx.closePath();
-        ctx.stroke();
+          strokeRectSafe(ctx, -0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
 
-        strokeRectSafe(ctx, -0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
-
-        ctx.beginPath();
-        traceDiamond(ctx, 0, 0.04 * r, 0.22 * r, 0.24 * r);
-        ctx.fill();
-
-        ctx.lineWidth = size < 12 ? Math.max(1.0, lw) : Math.max(1.3, lw);
-        ctx.beginPath();
-        ctx.moveTo(-0.72 * r, 0.80 * r);
-        ctx.lineTo(0.72 * r, 0.80 * r);
-        ctx.stroke();
-
-        if (useLayeredDepth) {
-          ctx.fillStyle = SPECULAR_JADE_GLINT;
           ctx.beginPath();
-          traceDiamond(ctx, 0, 0.02 * r, 0.11 * r, 0.13 * r);
+          traceDiamond(ctx, 0, 0.04 * r, 0.22 * r, 0.24 * r);
           ctx.fill();
-          ctx.fillStyle = primary;
+
+          ctx.lineWidth = size < 12 ? Math.max(1.0, lw) : Math.max(1.3, lw);
+          ctx.beginPath();
+          ctx.moveTo(-0.72 * r, 0.80 * r);
+          ctx.lineTo(0.72 * r, 0.80 * r);
+          ctx.stroke();
+
+          if (useLayeredDepth) {
+            ctx.fillStyle = SPECULAR_JADE_GLINT;
+            ctx.beginPath();
+            traceDiamond(ctx, 0, 0.02 * r, 0.11 * r, 0.13 * r);
+            ctx.fill();
+            ctx.fillStyle = primary;
+          }
         }
         break;
       }
@@ -2894,18 +3178,30 @@ function renderRelicCategoryEmblemVector(
           ctx.fillStyle = primary;
         }
 
+        const outerR = (isMicro ? (size < 12 ? 0.98 : 1.02) : 0.86) * r;
         ctx.beginPath();
-        ctx.arc(0, 0, 0.86 * r, 0, Math.PI * 2);
+        ctx.arc(0, 0, outerR, 0, Math.PI * 2);
         ctx.stroke();
 
+        if (isMicro) {
+          writeLineCapSafe(ctx, 'butt');
+        }
         ctx.lineWidth =
-          size < 12 ? Math.max(0.82, lw * 0.82) : Math.max(1.2, lw * 0.82);
+          size < 7 ? lw * 0.82 : size < 12 ? Math.max(0.82, lw * 0.82) : Math.max(1.2, lw * 0.82);
         ctx.beginPath();
-        ctx.arc(0, 0, 0.44 * r, -Math.PI * 0.85, Math.PI * 0.65, false);
+        ctx.arc(
+          0,
+          0,
+          (isMicro ? 0.50 : 0.44) * r,
+          isMicro ? -Math.PI * 0.80 : -Math.PI * 0.85,
+          isMicro ? Math.PI * 0.60 : Math.PI * 0.65,
+          false,
+        );
         ctx.stroke();
 
+        const coreHalf = (isMicro ? 0.16 : 0.18) * r;
         ctx.beginPath();
-        traceDiamond(ctx, 0, 0, 0.18 * r, 0.18 * r);
+        traceDiamond(ctx, 0, 0, coreHalf, coreHalf);
         ctx.fill();
 
         if (useLayeredDepth) {

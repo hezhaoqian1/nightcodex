@@ -247,6 +247,8 @@ function buildPromptSignature(prompt: VaultPromptView): string {
   const safePlunderHostilityAfter = safeInt(prompt.plunderHostilityAfter, 0, safeFloorHostility);
   const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
   const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+  const safeChasingCount = safeInt(prompt.nearbyChasingCount ?? 0, 0, 0);
+  const hasChasingBoss = safeChasingCount > 0 && Boolean(prompt.nearbyChasingHasBoss);
   const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
   const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
   return [
@@ -256,6 +258,8 @@ function buildPromptSignature(prompt: VaultPromptView): string {
     String(safePlunderHostilityAfter),
     String(safeAlertRadius),
     String(safeNearbyCount),
+    String(safeChasingCount),
+    hasChasingBoss ? '1' : '0',
     prompt.hasUnownedHighTierRelic ? '1' : '0',
     prompt.hasUnownedUncommonRelic === undefined ? '' : prompt.hasUnownedUncommonRelic ? '1' : '0',
     prompt.hasUnownedCommonRelic ? '1' : '0',
@@ -269,14 +273,30 @@ function buildVaultSubtitle(params: {
   readonly hasCommon: boolean;
   readonly hasSkimFallbackRelic: boolean;
   readonly nearbyCount: number;
+  readonly chasingCount: number;
   readonly hostilityDelta: number;
 }): string {
-  const { hasHighTier, hasCommon, hasSkimFallbackRelic, nearbyCount, hostilityDelta } = params;
+  const {
+    hasHighTier,
+    hasCommon,
+    hasSkimFallbackRelic,
+    nearbyCount,
+    chasingCount,
+    hostilityDelta,
+  } = params;
   const allRelicsOwned = !hasHighTier && !hasCommon && !hasSkimFallbackRelic;
 
   if (allRelicsOwned) {
+    if (nearbyCount > 0 && chasingCount > 0) {
+      return '近邻已有追兵逼近，本局遗物已尽数收入囊中，破印夺珍可转为全队回血并充能却还将惊动周边异兽，慎启偏匣则稳健休整而无敌意之虞。';
+    }
     if (nearbyCount > 0) {
       return '本局遗物已尽数收入囊中，破印夺珍可转为全队回血并充能却惊动周边异兽，慎启偏匣则稳健休整而无敌意之虞。';
+    }
+    if (chasingCount > 0) {
+      return hostilityDelta > 0
+        ? '近邻已有追兵逼近，本局遗物已尽数收入囊中，破印夺珍可转为全队回血并充能（另增本层敌意），慎启偏匣则稳健休整而无敌意之虞。'
+        : '近邻已有追兵逼近，本局遗物已尽数收入囊中且本层敌意已达上限，破印夺珍可转为全队回血并充能，慎启偏匣则稳健休整。';
     }
     return hostilityDelta > 0
       ? '本局遗物已尽数收入囊中，破印夺珍可不惊动追击转为全队回血并充能（仅增本层敌意），慎启偏匣则稳健休整而无敌意之虞。'
@@ -284,8 +304,16 @@ function buildVaultSubtitle(params: {
   }
 
   if (hasHighTier && !hasCommon && !hasSkimFallbackRelic) {
+    if (nearbyCount > 0 && chasingCount > 0) {
+      return '近邻已有追兵逼近，偏匣常品已尽，破印夺珍仍可求主匣稀珍却还将惊动周边异兽，慎启偏匣则改为主战稳健休整而无敌意之虞。';
+    }
     if (nearbyCount > 0) {
       return '偏匣常品已尽，破印夺珍仍可求主匣稀珍却惊动周边异兽，慎启偏匣则改为主战稳健休整而无敌意之虞。';
+    }
+    if (chasingCount > 0) {
+      return hostilityDelta > 0
+        ? '近邻已有追兵逼近，偏匣常品已尽，破印夺珍仍可求主匣稀珍但须防合围（另增本层敌意），慎启偏匣则改为主战稳健休整而无敌意之虞。'
+        : '近邻已有追兵逼近，偏匣常品已尽且本层敌意已达上限，破印夺珍仍可求主匣稀珍但须防合围，慎启偏匣则改为主战稳健休整。';
     }
     return hostilityDelta > 0
       ? '偏匣常品已尽，破印夺珍可不惊动追击仍求主匣稀珍（仅增本层敌意），慎启偏匣则改为主战稳健休整而无敌意之虞。'
@@ -295,8 +323,16 @@ function buildVaultSubtitle(params: {
   if (!hasHighTier) {
     const plunderGoal = hasCommon ? '改启常品' : '转为全队回血并充能';
     const skimGoal = hasCommon ? '稳取常品' : '稳取未持遗物';
+    if (nearbyCount > 0 && chasingCount > 0) {
+      return `近邻已有追兵逼近，主匣高阶遗物已尽，破印夺珍${plunderGoal}却还将惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+    }
     if (nearbyCount > 0) {
       return `主匣高阶遗物已尽，破印夺珍${plunderGoal}却惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+    }
+    if (chasingCount > 0) {
+      return hostilityDelta > 0
+        ? `近邻已有追兵逼近，主匣高阶遗物已尽，破印夺珍${plunderGoal}但须防合围（另增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
+        : `近邻已有追兵逼近，主匣高阶遗物已尽且本层敌意已达上限，破印夺珍${plunderGoal}但须防合围，慎启偏匣则${skimGoal}。`;
     }
     return hostilityDelta > 0
       ? `主匣高阶遗物已尽，破印夺珍可不惊动追击${plunderGoal}（仅增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
@@ -304,8 +340,16 @@ function buildVaultSubtitle(params: {
   }
 
   const skimGoal = hasCommon ? '稳取常品' : '稳取未持遗物';
+  if (nearbyCount > 0 && chasingCount > 0) {
+    return `近邻已有追兵逼近，青铜宝匣封印犹存，破印夺珍可求稀珍却还将惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+  }
   if (nearbyCount > 0) {
     return `青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+  }
+  if (chasingCount > 0) {
+    return hostilityDelta > 0
+      ? `近邻已有追兵逼近，青铜宝匣封印犹存，破印夺珍可求稀珍但须防合围（另增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
+      : `近邻已有追兵逼近，本层敌意已达上限，破印夺珍可求稀珍但须防合围，慎启偏匣则${skimGoal}。`;
   }
   return hostilityDelta > 0
     ? `青铜宝匣封印犹存，破印夺珍可求稀珍且不惊动追击（仅增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
@@ -995,7 +1039,11 @@ export function mountVaultOfferModal(
             }
             continue;
           }
-          if (cmp.otherZ > cmp.selfZ || (cmp.otherZ === cmp.selfZ && i > scan.selfIdx)) {
+          const selfWinsSameZ = allowSameZEarlierActive && activeDialog === dialog && cmp.otherZ > 0;
+          if (
+            cmp.otherZ > cmp.selfZ ||
+            (cmp.otherZ === cmp.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+          ) {
             return true;
           }
         }
@@ -1014,7 +1062,10 @@ export function mountVaultOfferModal(
             if (activeDialogCmp.relation === 'nested') {
               return activeDialogCmp.otherAbove;
             }
-            if (activeDialogCmp.otherZ >= activeDialogCmp.selfZ) {
+            if (
+              activeDialogCmp.otherZ > activeDialogCmp.selfZ ||
+              (activeDialogCmp.otherZ === activeDialogCmp.selfZ && activeDialogCmp.otherZ > 0)
+            ) {
               return true;
             }
           }
@@ -1086,7 +1137,7 @@ export function mountVaultOfferModal(
       eventTarget = null;
     }
     if (
-      isEditableEventTarget(eventTarget) ||
+      isVisibleConnectedEditableTarget(eventTarget) ||
       isVisibleConnectedEditableTarget(getActiveElementSafe()) ||
       hasHigherOpenDialog(true)
     ) {
@@ -1283,13 +1334,13 @@ export function mountVaultOfferModal(
     ): void => {
       const colonIdx = text.indexOf('：');
       if (colonIdx > 0) {
-        paragraph.appendChild(
-          createEl(
-            'span',
-            `nc-vault-effect-tag nc-vault-effect-tag--${variant}`,
-            text.slice(0, colonIdx + 1),
-          ),
+        const tagEl = createEl(
+          'span',
+          `nc-vault-effect-tag nc-vault-effect-tag--${variant}`,
         );
+        tagEl.appendChild(createEl('span', 'nc-vault-effect-tag-label', text.slice(0, colonIdx)));
+        tagEl.appendChild(createEl('span', 'nc-sr-only', '：'));
+        paragraph.appendChild(tagEl);
         const bodyEl = createEl('span', 'nc-vault-effect-body');
         populateVaultBodyText(bodyEl, text.slice(colonIdx + 1));
         paragraph.appendChild(bodyEl);
@@ -1411,6 +1462,11 @@ export function mountVaultOfferModal(
     const walkLimit = safeAlertRadius + 4;
     const actualHostilityDelta = Math.max(0, safePlunderHostilityAfter - safeFloorHostility);
     const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+    const safeChasingCount = safeInt(prompt.nearbyChasingCount ?? 0, 0, 0);
+    const hasChasingBoss = safeChasingCount > 0 && Boolean(prompt.nearbyChasingHasBoss);
+    const chasingLabel = hasChasingBoss
+      ? `${safeChasingCount} 股追兵（含镇守）`
+      : `${safeChasingCount} 股追兵`;
     const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
     const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
     const hasHighTier = Boolean(prompt.hasUnownedHighTierRelic);
@@ -1438,9 +1494,13 @@ export function mountVaultOfferModal(
         ? `仅本层敌意 +${actualHostilityDelta}（${safeFloorHostility} → ${safePlunderHostilityAfter}）`
         : `且本层敌意维持 ${safePlunderHostilityAfter}（已达宝库上限）`;
     const plunderDownside =
-      safeNearbyCount > 0
-        ? `▼ 风险：惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
-        : `▼ 权衡：近邻无游荡敌兽，开启不会引动追击，${calmHostilityNote}；启封后宝匣即空。`;
+      safeNearbyCount > 0 && safeChasingCount > 0
+        ? `▼ 风险：近邻已有 ${chasingLabel}，破印还将惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
+        : safeNearbyCount > 0
+          ? `▼ 风险：惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
+          : safeChasingCount > 0
+            ? `▼ 风险：近邻已有 ${chasingLabel}，开启亦须防范合围，${hostilityNote}；启封后宝匣即空。`
+            : `▼ 权衡：近邻无游荡敌兽，开启不会引动追击，${calmHostilityNote}；启封后宝匣即空。`;
 
     const skimHealNote =
       safeSkimHeal > 0
@@ -1495,17 +1555,26 @@ export function mountVaultOfferModal(
           choice: 'plunder',
           modifierClass: 'nc-vault-option--plunder',
           shortcut: '[1]',
-          tag: hasHighTier
-            ? safeNearbyCount > 0
-              ? '高险稀珍'
-              : '静谧夺珍'
-            : hasCommon
+          tag:
+            safeChasingCount > 0
               ? safeNearbyCount > 0
-                ? '高险取器'
-                : '静谧取器'
-              : safeNearbyCount > 0
-                ? '高险回元'
-                : '静谧回元',
+                ? hasChasingBoss
+                  ? '镇守合围'
+                  : '追兵合围'
+                : hasChasingBoss
+                  ? '镇守临近'
+                  : '追兵临近'
+              : hasHighTier
+                ? safeNearbyCount > 0
+                  ? '高险稀珍'
+                  : '静谧夺珍'
+                : hasCommon
+                  ? safeNearbyCount > 0
+                    ? '高险取器'
+                    : '静谧取器'
+                  : safeNearbyCount > 0
+                    ? '高险回元'
+                    : '静谧回元',
           name: '破印夺珍',
           upsideText: plunderUpside,
           downsideText: plunderDownside,
@@ -1535,12 +1604,17 @@ export function mountVaultOfferModal(
         hasCommon,
         hasSkimFallbackRelic,
         nearbyCount: safeNearbyCount,
+        chasingCount: safeChasingCount,
         hostilityDelta: actualHostilityDelta,
       });
       metaEl.textContent =
-        safeNearbyCount > 0
-          ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
-          : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
+        safeNearbyCount > 0 && safeChasingCount > 0
+          ? `本层敌意 ${safeFloorHostility} · 近邻已有 ${chasingLabel} · 还将惊动直距 ${safeAlertRadius} 格内（步距上限 ${walkLimit} 格）非首领异兽 ${safeNearbyCount} 只`
+          : safeNearbyCount > 0
+            ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
+            : safeChasingCount > 0
+              ? `本层敌意 ${safeFloorHostility} · 近邻已有 ${chasingLabel} · 开启亦须防范合围`
+              : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
 
       const nextButtons = [plunderBtn, skimBtn];
       clearedPreviousListeners = true;

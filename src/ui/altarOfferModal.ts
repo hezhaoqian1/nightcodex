@@ -992,8 +992,14 @@ export function mountAltarOfferModal(
             if (rel.otherAbove) {
               return true;
             }
-          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
-            return true;
+          } else {
+            const selfWinsSameZ = allowSameZEarlierActive && activeDialog === dialog && rel.otherZ > 0;
+            if (
+              rel.otherZ > rel.selfZ ||
+              (rel.otherZ === rel.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+            ) {
+              return true;
+            }
           }
         }
         if (activeDialog !== null && activeDialog !== dialog) {
@@ -1009,7 +1015,10 @@ export function mountAltarOfferModal(
             if (activeDialogRel.kind === 'nested') {
               return activeDialogRel.otherAbove;
             }
-            if (activeDialogRel.otherZ >= activeDialogRel.selfZ) {
+            if (
+              activeDialogRel.otherZ > activeDialogRel.selfZ ||
+              (activeDialogRel.otherZ === activeDialogRel.selfZ && activeDialogRel.otherZ > 0)
+            ) {
               return true;
             }
           }
@@ -1079,7 +1088,7 @@ export function mountAltarOfferModal(
       return;
     }
     if (
-      isEditableEventTarget(event.target) ||
+      isVisibleConnectedEditableTarget(event.target) ||
       isVisibleConnectedEditableTarget(getActiveElementSafe()) ||
       hasHigherOpenDialog(true)
     ) {
@@ -1207,7 +1216,11 @@ export function mountAltarOfferModal(
   leaveBtn.addEventListener('click', onLeaveClick);
   container.appendChild(backdrop);
 
-  function bindOptionClick(btn: HTMLButtonElement, choice: 'offer' | 'leave'): void {
+  function bindOptionClick(
+    btn: HTMLButtonElement,
+    choice: 'offer' | 'leave',
+    targetCleanups: Array<() => void> = optionListenerCleanups,
+  ): void {
     const handleClick = (): void => {
       if (destroyed || !openState) {
         return;
@@ -1216,12 +1229,16 @@ export function mountAltarOfferModal(
       invokeChoice(choice);
     };
     btn.addEventListener('click', handleClick);
-    optionListenerCleanups.push(() => {
+    targetCleanups.push(() => {
       btn.removeEventListener?.('click', handleClick);
     });
   }
 
-  function buildOfferCard(offer: AltarOfferModalView, kindMeta: AltarKindMeta): HTMLButtonElement {
+  function buildOfferCard(
+    offer: AltarOfferModalView,
+    kindMeta: AltarKindMeta,
+    targetCleanups: Array<() => void>,
+  ): HTMLButtonElement {
     const blockedReason =
       typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '';
     const isBlocked = blockedReason.length > 0;
@@ -1230,7 +1247,11 @@ export function mountAltarOfferModal(
     setDatasetValue(btn, 'choice', 'offer');
     if (isBlocked) {
       btn.disabled = true;
-      btn.setAttribute('aria-disabled', 'true');
+      try {
+        btn.setAttribute?.('aria-disabled', 'true');
+      } catch {
+        // Ignore throwing/restricted setAttribute stub.
+      }
     }
 
     const head = createEl('div', 'nc-altar-option-head');
@@ -1240,16 +1261,34 @@ export function mountAltarOfferModal(
 
     btn.appendChild(createEl('div', 'nc-altar-option-name', `献血立契 · ${kindMeta.title}`));
 
+    const populateAltarNowrapText = (target: HTMLElement, text: string): void => {
+      const tokenRe = /(（(?:合计|保底|最多|至少)\s*[+-]?\d+[^）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
+      let lastIdx = 0;
+      let match: RegExpExecArray | null;
+      while ((match = tokenRe.exec(text)) !== null) {
+        if (match.index > lastIdx) {
+          target.appendChild(createEl('span', 'nc-altar-text-seg', text.slice(lastIdx, match.index)));
+        }
+        target.appendChild(createEl('span', 'nc-nowrap-token', match[0]));
+        lastIdx = match.index + match[0].length;
+      }
+      if (lastIdx === 0) {
+        target.textContent = text;
+      } else if (lastIdx < text.length) {
+        target.appendChild(createEl('span', 'nc-altar-text-seg', text.slice(lastIdx)));
+      }
+    };
+
     const upsideBox = createEl('div', 'nc-altar-upside');
     upsideBox.appendChild(
       createEl('span', 'nc-altar-section-label nc-altar-section-label--upside', '▲ 契约赐福'),
     );
-    upsideBox.appendChild(
-      createEl('p', 'nc-altar-blessing-headline', offer.blessingHeadline),
-    );
-    upsideBox.appendChild(
-      createEl('p', 'nc-altar-blessing-detail', offer.blessingDetail),
-    );
+    const headlineEl = createEl('p', 'nc-altar-blessing-headline');
+    populateAltarNowrapText(headlineEl, offer.blessingHeadline);
+    upsideBox.appendChild(headlineEl);
+    const detailEl = createEl('p', 'nc-altar-blessing-detail');
+    populateAltarNowrapText(detailEl, offer.blessingDetail);
+    upsideBox.appendChild(detailEl);
     const trimmedFallback =
       typeof offer.fallbackNote === 'string' ? offer.fallbackNote.trim() : '';
     if (trimmedFallback.length > 0) {
@@ -1317,7 +1356,10 @@ export function mountAltarOfferModal(
         const stripRowStyle = getWritableStyle(stripRowEl);
         if (stripRowStyle !== null) {
           try {
-            stripRowStyle.display = 'block';
+            stripRowStyle.display = 'flex';
+            stripRowStyle.flexWrap = 'wrap';
+            stripRowStyle.alignItems = 'baseline';
+            stripRowStyle.gap = '2px 10px';
             stripRowStyle.padding = '4px 7px';
             stripRowStyle.borderRadius = '2px';
             stripRowStyle.background = 'var(--nc-ink-deep)';
@@ -1342,7 +1384,7 @@ export function mountAltarOfferModal(
         for (let i = 0; i < stripEntries.length; i += 1) {
           const entry = stripEntries[i]!;
           if (i > 0) {
-            stripEl.appendChild(createEl('span', 'nc-altar-member-sep', ' · '));
+            stripEl.appendChild(createEl('span', 'nc-altar-member-sep nc-sr-only', ' · '));
           }
           const tokenEl = createEl('span', 'nc-altar-member-token');
           tokenEl.appendChild(createEl('span', 'nc-altar-member-name', `${entry.name} `));
@@ -1352,7 +1394,7 @@ export function mountAltarOfferModal(
         const stripStyle = getWritableStyle(stripEl);
         if (stripStyle !== null) {
           try {
-            stripStyle.display = 'inline';
+            stripStyle.display = 'contents';
             stripStyle.margin = '0';
             stripStyle.padding = '0';
             stripStyle.border = 'none';
@@ -1405,12 +1447,12 @@ export function mountAltarOfferModal(
       createEl('div', 'nc-altar-cta nc-num', isBlocked ? blockedReason : '按 [1] 或点击献血立契'),
     );
     if (!isBlocked) {
-      bindOptionClick(btn, 'offer');
+      bindOptionClick(btn, 'offer', targetCleanups);
     }
     return btn;
   }
 
-  function buildLeaveCard(): HTMLButtonElement {
+  function buildLeaveCard(targetCleanups: Array<() => void>): HTMLButtonElement {
     const btn = createEl('button', 'nc-altar-option nc-altar-option--leave');
     btn.type = 'button';
     setDatasetValue(btn, 'choice', 'leave');
@@ -1463,7 +1505,7 @@ export function mountAltarOfferModal(
     btn.appendChild(downsideBox);
 
     btn.appendChild(createEl('div', 'nc-altar-cta nc-num', '按 [2] 或点击暂离保留'));
-    bindOptionClick(btn, 'leave');
+    bindOptionClick(btn, 'leave', targetCleanups);
     return btn;
   }
 
@@ -1510,31 +1552,33 @@ export function mountAltarOfferModal(
 
     const signature = buildOfferSignature(offer);
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
-
+    let nextPreviouslyFocused: FocusableLike | null = previouslyFocused;
     if (!wasOpen) {
       if (typeof document !== 'undefined') {
         const active = getActiveElementSafe();
-        previouslyFocused =
+        nextPreviouslyFocused =
           !higherOpenOnEnter &&
           isFocusableLike(active) &&
           !isDocumentRootElement(active) &&
           !isNodeInside(backdrop, active)
             ? active
             : null;
+      } else {
+        nextPreviouslyFocused = null;
       }
     }
 
-    openState = true;
-    currentOfferBlocked =
+    const nextOfferBlocked =
       typeof offer.offerBlockedReason === 'string' && offer.offerBlockedReason.trim().length > 0;
 
-    if (signature === lastRenderSignature) {
+    if (wasOpen && signature === lastRenderSignature) {
+      currentOfferBlocked = nextOfferBlocked;
+      openState = true;
       if (backdrop.hidden) {
         backdrop.hidden = false;
       }
       return;
     }
-    lastRenderSignature = signature;
 
     const activeBeforeRender = getActiveElementSafe();
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
@@ -1560,18 +1604,60 @@ export function mountAltarOfferModal(
     const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
     const clampMeta = offer.anyClampedToOneHp ? ' · 含保底留 1 血' : '';
 
-    titleEl.textContent = `第 ${safeFloor} 层 · 血契古坛（${kindMeta.title}）`;
-    metaEl.textContent = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
+    const nextCleanups: Array<() => void> = [];
+    let offerBtn: HTMLButtonElement;
+    let leaveCardBtn: HTMLButtonElement;
+    try {
+      titleEl.textContent = `第 ${safeFloor} 层 · 血契古坛（${kindMeta.title}）`;
+      metaEl.textContent = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
 
-    clearOptionListeners();
-
-    const offerBtn = buildOfferCard(offer, kindMeta);
-    const leaveCardBtn = buildLeaveCard();
-    currentOptionButtons = [offerBtn, leaveCardBtn];
-    replaceElementChildren(optionsWrap, currentOptionButtons);
-    if (backdrop.hidden) {
-      backdrop.hidden = false;
+      offerBtn = buildOfferCard(offer, kindMeta, nextCleanups);
+      leaveCardBtn = buildLeaveCard(nextCleanups);
+      const nextButtons = [offerBtn, leaveCardBtn];
+      replaceElementChildren(optionsWrap, nextButtons);
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
+      clearOptionListeners();
+      for (const cleanup of nextCleanups) {
+        optionListenerCleanups.push(cleanup);
+      }
+      currentOptionButtons = nextButtons;
+    } catch (err) {
+      for (const cleanup of nextCleanups) {
+        try {
+          cleanup();
+        } catch {
+          // Ignore cleanup failure during rollback.
+        }
+      }
+      clearOptionListeners();
+      currentOptionButtons = [];
+      try {
+        replaceElementChildren(optionsWrap, []);
+      } catch {
+        // Ignore restricted DOM teardown errors during rollback.
+      }
+      openState = false;
+      currentOfferBlocked = false;
+      lastRenderSignature = null;
+      previouslyFocused = null;
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore throwing backdrop.hidden stub during rollback.
+      }
+      throw err;
     }
+
+    if (!wasOpen) {
+      previouslyFocused = nextPreviouslyFocused;
+    }
+    currentOfferBlocked = nextOfferBlocked;
+    lastRenderSignature = signature;
+    openState = true;
 
     const defaultFocusBtn = offerBtn.disabled ? leaveCardBtn : offerBtn;
     if (!higherOpen) {
