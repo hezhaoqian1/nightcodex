@@ -269,6 +269,18 @@ const HERO_ANTI_STACK_KEYS: readonly AntiStackCueKey[] = Object.freeze([
   'unit-defeat',
 ]);
 
+const HERO_STACK_RETENTION_WINDOW_SEC = 0.26 + 2e-6;
+
+function isHeroAntiStackKey(cue: AntiStackCueKey): boolean {
+  return (
+    cue === 'boss-gong' ||
+    cue === 'level-up' ||
+    cue === 'bind-success' ||
+    cue === 'unlock-chime' ||
+    cue === 'unit-defeat'
+  );
+}
+
 const CLAN_PAYOFF_ANTI_STACK_POLICY: CueAntiStackPolicy = Object.freeze({
   collisionWindowSec: 0.045,
   capWindowSec: 0.18,
@@ -871,6 +883,7 @@ interface AmbienceDuckKnot {
   readonly time: number;
   readonly value: number;
   readonly kind: 'set' | 'linear';
+  readonly isVolumeRampAnchor?: boolean;
 }
 
 interface BusVolumeRamp {
@@ -2824,6 +2837,7 @@ export class NightcodexAudio {
       this.ambienceVolumeRamp = null;
       this.clearRecentDeepDucks();
       this.recentElementalDuckTimesSec.length = 0;
+      this.clearActiveVoiceDuckMetadata();
     }
 
     const prunedDeepDuckSec = this.pruneRecentDeepDucksAfter(cancelCutoffSec);
@@ -2906,15 +2920,22 @@ export class NightcodexAudio {
     }
 
     let hasImmediateKnot = false;
+    let earliestNonAnchorKnotSec: number | null = null;
     for (let i = 0; i < knots.length; i++) {
       const knot = knots[i];
-      if (knot !== undefined && knot.time <= cancelCutoffSec + 1e-6) {
+      if (knot === undefined || knot.isVolumeRampAnchor === true) {
+        continue;
+      }
+      if (earliestNonAnchorKnotSec === null) {
+        earliestNonAnchorKnotSec = knot.time;
+      }
+      if (knot.time <= cancelCutoffSec + 1e-6) {
         hasImmediateKnot = true;
         break;
       }
     }
-    if (earliestPrunedDuckSec === null && knots.length > 0 && !hasImmediateKnot) {
-      earliestPrunedDuckSec = knots[0]!.time;
+    if (earliestPrunedDuckSec === null && earliestNonAnchorKnotSec !== null && !hasImmediateKnot) {
+      earliestPrunedDuckSec = earliestNonAnchorKnotSec;
     }
 
     if (earliestPrunedDuckSec === null && !this.ambienceGainDesynced && !clockRegressed) {
@@ -3200,6 +3221,7 @@ export class NightcodexAudio {
             time: splicedRamp.startSec,
             value: splicedRamp.startGain,
             kind: 'set',
+            isVolumeRampAnchor: true,
           });
         }
         this.ambienceVolumeRamp = null;
@@ -3348,6 +3370,7 @@ export class NightcodexAudio {
       this.ambienceVolumeRamp = null;
       this.clearRecentDeepDucks();
       this.recentElementalDuckTimesSec.length = 0;
+      this.clearActiveVoiceDuckMetadata();
     }
 
     const futureKnots: AmbienceDuckKnot[] = [];
@@ -4509,6 +4532,7 @@ export class NightcodexAudio {
     if (this.hasAmbienceClockRegressed(ctxNow)) {
       this.ambienceDuckKnots.length = 0;
       this.ambienceVolumeRamp = null;
+      this.clearActiveVoiceDuckMetadata();
     }
     this.lastDuckCtxSec = ctxNow;
 
@@ -4680,6 +4704,7 @@ export class NightcodexAudio {
             time: splicedRamp.startSec,
             value: splicedRamp.startGain,
             kind: 'set',
+            isVolumeRampAnchor: true,
           });
         }
         this.ambienceVolumeRamp = null;
@@ -5242,9 +5267,12 @@ export class NightcodexAudio {
     this.lastCueStackCtxSec = nowCtx;
     this.syncAndPruneCombatOnsets(nowCtx, scheduledSec);
 
+    const pruneWindowSec = isHeroAntiStackKey(cue)
+      ? Math.max(policy.capWindowSec, HERO_STACK_RETENTION_WINDOW_SEC)
+      : policy.capWindowSec;
     const entries = this.cueStackEntries.get(cue);
     if (entries !== undefined) {
-      this.pruneCueStackEntries(entries, Math.min(scheduledSec, nowCtx), policy.capWindowSec);
+      this.pruneCueStackEntries(entries, Math.min(scheduledSec, nowCtx), pruneWindowSec);
     }
 
     let totalInWindow = 0;
@@ -5297,7 +5325,11 @@ export class NightcodexAudio {
     const pairedHeroEntries =
       pairedHeroKey !== null ? this.cueStackEntries.get(pairedHeroKey) : undefined;
     if (pairedHeroEntries !== undefined && pairedHeroEntries.length > 0) {
-      this.pruneCueStackEntries(pairedHeroEntries, Math.min(scheduledSec, nowCtx), 0.26 + 2e-6);
+      this.pruneCueStackEntries(
+        pairedHeroEntries,
+        Math.min(scheduledSec, nowCtx),
+        HERO_STACK_RETENTION_WINDOW_SEC,
+      );
     }
     if (pairedHeroEntries !== undefined && pairedHeroEntries.length > 0) {
       let maxPairedTargetSec = effectiveSec;
@@ -5508,13 +5540,7 @@ export class NightcodexAudio {
     if (bindStaggered) {
       gainScale *= 0.85;
     }
-    if (
-      cue === 'boss-gong' ||
-      cue === 'level-up' ||
-      cue === 'bind-success' ||
-      cue === 'unlock-chime' ||
-      cue === 'unit-defeat'
-    ) {
+    if (isHeroAntiStackKey(cue)) {
       if (
         this.countConcurrentOtherHeroVoices(cue, null, scheduledSec, effectiveSec, nowCtx) >= 2
       ) {
@@ -5555,10 +5581,13 @@ export class NightcodexAudio {
       entries = [];
       this.cueStackEntries.set(cue, entries);
     } else {
+      const pruneWindowSec = isHeroAntiStackKey(cue)
+        ? Math.max(policy.capWindowSec, HERO_STACK_RETENTION_WINDOW_SEC)
+        : policy.capWindowSec;
       this.pruneCueStackEntries(
         entries,
         Math.min(plan.requestedSec, plan.effectiveSec, nowCtx),
-        policy.capWindowSec,
+        pruneWindowSec,
       );
     }
     entries.push({
@@ -5623,9 +5652,12 @@ export class NightcodexAudio {
     this.lastEventStackCtxSec = nowCtx;
     this.syncAndPruneCombatOnsets(nowCtx, scheduledSec);
 
+    const pruneWindowSec = isClimaxHeroEventKey(key)
+      ? Math.max(policy.capWindowSec, HERO_STACK_RETENTION_WINDOW_SEC)
+      : policy.capWindowSec;
     const entries = this.eventVoiceStackEntries.get(key);
     if (entries !== undefined) {
-      this.pruneEventVoiceStackEntries(entries, Math.min(scheduledSec, nowCtx), policy.capWindowSec);
+      this.pruneEventVoiceStackEntries(entries, Math.min(scheduledSec, nowCtx), pruneWindowSec);
     }
 
     let totalInWindow = 0;
@@ -5787,13 +5819,7 @@ export class NightcodexAudio {
           : this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx);
       gainScale = Math.min(sameKeyScale, burstScale);
     }
-    if (
-      key === 'boss-charge' ||
-      key === 'boss-element-shift' ||
-      key === 'boss-interrupt-payoff' ||
-      key === 'victory-fanfare' ||
-      key === 'defeat-stinger'
-    ) {
+    if (isClimaxHeroEventKey(key)) {
       if (
         this.countConcurrentOtherHeroVoices(null, key, scheduledSec, effectiveSec, nowCtx) >= 2
       ) {
@@ -5857,10 +5883,13 @@ export class NightcodexAudio {
       entries = [];
       this.eventVoiceStackEntries.set(key, entries);
     } else {
+      const pruneWindowSec = isClimaxHeroEventKey(key)
+        ? Math.max(policy.capWindowSec, HERO_STACK_RETENTION_WINDOW_SEC)
+        : policy.capWindowSec;
       this.pruneEventVoiceStackEntries(
         entries,
         Math.min(plan.requestedSec, plan.effectiveSec, nowCtx),
-        policy.capWindowSec,
+        pruneWindowSec,
       );
     }
     entries.push({
@@ -6159,7 +6188,7 @@ export class NightcodexAudio {
     let hasImmediateKnot = false;
     for (let i = 0; i < knots.length; i++) {
       const knot = knots[i];
-      if (knot !== undefined && knot.time <= nowCtx + 1e-3) {
+      if (knot !== undefined && knot.isVolumeRampAnchor !== true && knot.time <= nowCtx + 1e-3) {
         hasImmediateKnot = true;
         break;
       }
