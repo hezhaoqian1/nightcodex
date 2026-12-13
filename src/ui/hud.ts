@@ -568,24 +568,34 @@ function collectLivingFoeEntries(battle: BattleView | null): readonly LivingFoeE
   return out;
 }
 
-function hasCastableBackSnipeForTargetPopover(
+function findDefaultBackSnipeTarget(
   battle: BattleView,
-  livingEntries: readonly LivingFoeEntry[],
+  foes: readonly UnitView[],
   lockedFoe: UnitView,
-): boolean {
-  if (lockedFoe.row !== 'front' || livingEntries.length < 2) {
-    return false;
+): UnitView | null {
+  if (lockedFoe.row !== 'front' || foes.length < 2) {
+    return null;
   }
-  let hasOtherBackFoe = false;
-  for (let i = 0; i < livingEntries.length; i += 1) {
-    const u = livingEntries[i]!.unit;
-    if (u !== lockedFoe && u.row === 'back') {
-      hasOtherBackFoe = true;
+  let firstBackFoe: UnitView | null = null;
+  for (let i = 0; i < foes.length; i += 1) {
+    const u = foes[i];
+    if (
+      u == null ||
+      typeof u !== 'object' ||
+      typeof u.hp !== 'number' ||
+      !Number.isFinite(u.hp) ||
+      Math.round(u.hp) <= 0 ||
+      u === lockedFoe
+    ) {
+      continue;
+    }
+    if (u.row === 'back') {
+      firstBackFoe = u;
       break;
     }
   }
-  if (!hasOtherBackFoe || !Array.isArray(battle.activeSkills)) {
-    return false;
+  if (firstBackFoe === null || !Array.isArray(battle.activeSkills)) {
+    return null;
   }
   const slotLimit = Math.min(3, battle.activeSkills.length);
   for (let i = 0; i < slotLimit; i += 1) {
@@ -603,9 +613,9 @@ function hasCastableBackSnipeForTargetPopover(
     if (typeof sk.blockedReason === 'string' && sk.blockedReason.trim().length > 0) {
       continue;
     }
-    return true;
+    return firstBackFoe;
   }
-  return false;
+  return null;
 }
 
 function resolveCurrentTargetFoe(battle: BattleView | null): UnitView | null {
@@ -6243,7 +6253,7 @@ export function mountHud(
     livingEntries: readonly LivingFoeEntry[],
     lockedEntry: LivingFoeEntry,
     inspectedKey: string,
-    hasBackSnipe: boolean,
+    backSnipeTargetName: string,
   ): string {
     const safeHp = safeInt(unit.hp, 0);
     const safeMaxHp = safeInt(unit.maxHp, 1);
@@ -6295,7 +6305,7 @@ export function mountHud(
         const entry = livingEntries[i]!;
         switcherSig += `\u001e${entry.key}\u001d${resolveSafeTargetName(entry.unit)}\u001d${entry.unit.row}\u001d${entry.unit.isBoss ? 1 : 0}`;
       }
-      switcherSig += `\u001dL:${lockedEntry.key}\u001dI:${inspectedKey}\u001dE:${battle.hasExplicitTarget === true ? 1 : 0}\u001dS:${hasBackSnipe ? 1 : 0}\u001dB:${battle.isBoss === true ? 1 : 0}`;
+      switcherSig += `\u001dL:${lockedEntry.key}\u001dI:${inspectedKey}\u001dE:${battle.hasExplicitTarget === true ? 1 : 0}\u001dS:${backSnipeTargetName}\u001dB:${battle.isBoss === true ? 1 : 0}`;
     }
     return (
       `${inspectedKey}\u001f${safeName}\u001f${unit.element}\u001f${unit.clan}\u001f${unit.row}\u001f${unit.isBoss ? 1 : 0}` +
@@ -6357,11 +6367,14 @@ export function mountHud(
 
     const unit = inspectedEntry.unit;
     const isInspectingLocked = inspectedEntry.key === lockedEntry.key;
-    const hasBackSnipe = hasCastableBackSnipeForTargetPopover(
+    const backSnipeTarget = findDefaultBackSnipeTarget(
       battle,
-      livingEntries,
+      Array.isArray(battle.foes) ? battle.foes : [],
       lockedEntry.unit,
     );
+    const hasBackSnipe = backSnipeTarget !== null;
+    const backSnipeTargetName =
+      backSnipeTarget !== null ? resolveSafeTargetName(backSnipeTarget) : '';
     const explicitLock = battle.hasExplicitTarget === true;
 
     const intent = resolveTargetIntent(unit, battle);
@@ -6378,7 +6391,7 @@ export function mountHud(
       livingEntries,
       lockedEntry,
       inspectedEntry.key,
-      hasBackSnipe,
+      backSnipeTargetName,
     );
 
     const targetContentChanged = lastTargetPopoverKey !== nextKey;
@@ -6431,8 +6444,8 @@ export function mountHud(
               : `当前战斗锁定目标：${tabName}（${rowFull}），点击切回检视`
             : isDefaultFrontTab
               ? isInspectedTab
-                ? `当前默认前排目标（越排技默认击后排）：${tabName}（${rowFull}），首按 [Tab] 锁定前排`
-                : `默认前排目标（越排技默认击后排）：${tabName}（${rowFull}），点击切回检视，首按 [Tab] 锁定前排`
+                ? `当前默认前排目标（越排技默认击后排「${backSnipeTargetName}」）：${tabName}（${rowFull}），首按 [Tab] 锁定前排`
+                : `默认前排目标（越排技默认击后排「${backSnipeTargetName}」）：${tabName}（${rowFull}），点击切回检视，首按 [Tab] 锁定前排`
               : isInspectedTab
                 ? `当前仅检视此敌：${tabName}（${rowFull}），按 [Tab] 或点击敌兽可切换锁定`
                 : `点击切看 ${tabName}（${rowFull}）详情`;
@@ -6447,20 +6460,19 @@ export function mountHud(
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--preview nc-num';
           targetPopSwitchHint.textContent = !isEffectivelyLocked
-            ? `仅检视 · 越排默认击后排，首按 [Tab] 锁前排（◇${lockedName}）`
-            : `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），按 [Tab] 切目标`;
+            ? `仅检视 · 越排→后排「${backSnipeTargetName}」，首按 [Tab] 锁前排（◇${lockedName}）`
+            : `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），←/→ 切看或按 [Tab] 切目标`;
         } else if (hasBackSnipe && !explicitLock) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--snipe nc-num';
-          targetPopSwitchHint.textContent =
-            '越排默认击后排 · 首按 [Tab] 锁前排，点击页签可直看后排';
+          targetPopSwitchHint.textContent = `越排→后排「${backSnipeTargetName}」 · 首按 [Tab] 锁前排，←/→ 或点击页签切看`;
         } else if (hasBackSnipe && explicitLock) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--locked nc-num';
-          targetPopSwitchHint.textContent = `◎ 前排已锁 · 再按 [Tab] 切${nextRowLabel}，或点击页签切看`;
+          targetPopSwitchHint.textContent = `◎ 前排已锁 · 再按 [Tab] 切${nextRowLabel}，←/→ 或点击页签切看`;
         } else {
           targetPopSwitchHint.className = 'nc-target-pop-switch-hint nc-num';
-          targetPopSwitchHint.textContent = '◎ 当前锁定目标 · 点击页签切看或按 [Tab] 切换';
+          targetPopSwitchHint.textContent = '◎ 当前锁定目标 · ←/→ 或点击页签切看，按 [Tab] 切换';
         }
       } else if (!targetPopSwitcher.hidden || hasElementChildrenSafe(targetPopTabs)) {
         targetPopSwitcher.hidden = true;
@@ -10726,12 +10738,25 @@ export function mountHud(
         const fallbackFoe = foesList.find((f) => f != null && f.hp > 0);
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
-        const nextTargetBtnKey = `v\u0000${targetLabel}\u0000${rowTag}`;
+        const lockedFoeForBtn = resolveCurrentTargetFoe(battle);
+        const backSnipeForBtn =
+          rowTag === '·前' &&
+          lockedFoeForBtn !== null &&
+          battle.hasExplicitTarget !== true
+            ? findDefaultBackSnipeTarget(battle, foesList, lockedFoeForBtn)
+            : null;
+        const targetGlyph = backSnipeForBtn !== null ? '◇' : '◎';
+        const backSnipeBtnName =
+          backSnipeForBtn !== null ? resolveSafeTargetName(backSnipeForBtn) : '';
+        const nextTargetBtnKey = `v\u0000${targetGlyph}\u0000${targetLabel}\u0000${rowTag}\u0000${backSnipeBtnName}`;
         if (lastTargetBtnKey !== nextTargetBtnKey) {
           lastTargetBtnKey = nextTargetBtnKey;
           targetBtn.hidden = false;
-          targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-          targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
+          targetBtn.textContent = `[Tab] ${targetGlyph}${targetLabel}${rowTag}`;
+          targetBtn.title =
+            backSnipeForBtn !== null
+              ? `当前为默认前排（越排技默认击后排「${backSnipeBtnName}」），首按 [Tab] 或 [Q] 锁定前排，再按切换目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）`
+              : '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
         }
       } else if (lastTargetBtnKey !== 'hidden') {
         lastTargetBtnKey = 'hidden';
