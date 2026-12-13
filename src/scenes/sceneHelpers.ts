@@ -814,6 +814,18 @@ function sanitizeLiveInterruptReason(raw: unknown): string {
   return codePoints.length > 16 ? `${codePoints.slice(0, 15).join('')}…` : stripped;
 }
 
+function readSkillCostRecord(
+  skill: SkillDef | null | undefined,
+): SkillDef['cost'] | undefined {
+  if (skill == null) {
+    return undefined;
+  }
+  const rawCost: unknown = skill.cost;
+  return rawCost !== null && typeof rawCost === 'object' && !Array.isArray(rawCost)
+    ? (rawCost as SkillDef['cost'])
+    : undefined;
+}
+
 function evaluateWeaknessSkillGate(
   unit: CreatureInstance,
   skill: SkillDef,
@@ -856,23 +868,7 @@ function evaluateWeaknessSkillGate(
     return { castable: false, gate: 'cooldown' };
   }
 
-  const cost =
-    skill.cost != null && typeof skill.cost === 'object' ? skill.cost : undefined;
-  if (
-    cost !== undefined &&
-    cost.type !== 'none' &&
-    (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount))
-  ) {
-    const reqStatus =
-      cost.type === 'stacks' && typeof cost.statusId === 'string' && cost.statusId.trim().length > 0
-        ? cost.statusId.trim()
-        : undefined;
-    return {
-      castable: false,
-      gate: inferGateFromBlockedReason(undefined, cost.type),
-      ...(reqStatus !== undefined ? { requiredStatusId: reqStatus } : {}),
-    };
-  }
+  const cost = readSkillCostRecord(skill);
   const amount =
     cost !== undefined &&
     typeof cost.amount === 'number' &&
@@ -2031,17 +2027,14 @@ export function resolveBossBattleTacticalHint(
         }
       }
     }
-    const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
-    if (cost === undefined || cost.type === 'none') {
+    const cost = readSkillCostRecord(def);
+    if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') {
       return true;
     }
-    if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
-      return false;
-    }
-    if (cost.type === 'cooldown') {
-      return true;
-    }
-    const costAmount = cost.amount > 0 ? Math.floor(cost.amount) : 0;
+    const costAmount =
+      typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount > 0
+        ? Math.floor(cost.amount)
+        : 0;
     if (costAmount <= 0) {
       return true;
     }
@@ -2407,7 +2400,7 @@ export function resolveBossBattleTacticalHint(
     const manualTargetOnBoss =
       hasManualTargetSelection && bindingView !== null && bindingView.targetInstanceId === boss.uid;
     const unitMeetsTargetStackCost = (target: CreatureInstance, def: SkillDef): boolean => {
-      const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
+      const cost = readSkillCostRecord(def);
       if (
         cost !== undefined &&
         cost.type === 'stacks' &&
@@ -2415,10 +2408,10 @@ export function resolveBossBattleTacticalHint(
         typeof cost.statusId === 'string' &&
         cost.statusId.trim().length > 0
       ) {
-        if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
-          return false;
-        }
-        const required = Math.floor(cost.amount);
+        const required =
+          typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount > 0
+            ? Math.floor(cost.amount)
+            : 0;
         if (required > 0 && getUnitStatusStacks(target, cost.statusId.trim()) < required) {
           return false;
         }
@@ -2433,12 +2426,13 @@ export function resolveBossBattleTacticalHint(
       if (slot.castable !== false) {
         return def === undefined || unitMeetsTargetStackCost(boss, def);
       }
+      const bossSkillCost = readSkillCostRecord(def);
       if (
         def === undefined ||
         def.trigger !== 'active' ||
-        def.cost == null ||
-        def.cost.type !== 'stacks' ||
-        def.cost.from !== 'target' ||
+        bossSkillCost === undefined ||
+        bossSkillCost.type !== 'stacks' ||
+        bossSkillCost.from !== 'target' ||
         typeof slot.blockedReason !== 'string' ||
         !slot.blockedReason.startsWith('需目标「') ||
         (typeof slot.cooldownRemaining === 'number' && slot.cooldownRemaining > 0)
@@ -2536,12 +2530,12 @@ export function resolveBossBattleTacticalHint(
       }
       const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
       if (cd > 1) return false;
-      const cost =
-        def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
-      if (cost === undefined || cost.type === 'none') return true;
-      if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) return false;
-      if (cost.type === 'cooldown') return true;
-      const amount = Math.floor(cost.amount);
+      const cost = readSkillCostRecord(def);
+      if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') return true;
+      const amount =
+        typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount > 0
+          ? Math.floor(cost.amount)
+          : 0;
       if (amount <= 0) return true;
       if (cost.type === 'charge') {
         return (
@@ -3232,13 +3226,14 @@ export function resolveBossBattleTacticalHint(
             unitMeetsTargetStackCost(livingAdd, def)
           );
         }
+        const addSkillCost = readSkillCostRecord(def);
         if (
           def === undefined ||
           def.trigger !== 'active' ||
           def.target === 'enemy_all' ||
-          def.cost == null ||
-          def.cost.type !== 'stacks' ||
-          def.cost.from !== 'target' ||
+          addSkillCost === undefined ||
+          addSkillCost.type !== 'stacks' ||
+          addSkillCost.from !== 'target' ||
           typeof slot.blockedReason !== 'string' ||
           !slot.blockedReason.startsWith('需目标「') ||
           (typeof slot.cooldownRemaining === 'number' && slot.cooldownRemaining > 0)
@@ -5020,14 +5015,35 @@ export function resolveExploreOnboardingHint(
       if (isUntouched) {
         const battleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
         let livingFoeCount = 0;
+        let firstLivingEnemyIdx = -1;
+        let matchedBindingTargetIdx = -1;
+        const bindingTargetUid =
+          typeof bindingView?.targetInstanceId === 'string' && bindingView.targetInstanceId.length > 0
+            ? bindingView.targetInstanceId
+            : null;
         for (let i = 0; i < battleEnemies.length; i += 1) {
           const foe = battleEnemies[i];
           if (foe != null && Number.isFinite(foe.hp) && foe.hp > 0) {
             livingFoeCount += 1;
+            if (firstLivingEnemyIdx === -1) {
+              firstLivingEnemyIdx = i;
+            }
+            if (
+              matchedBindingTargetIdx === -1 &&
+              bindingTargetUid !== null &&
+              typeof foe.uid === 'string' &&
+              foe.uid === bindingTargetUid
+            ) {
+              matchedBindingTargetIdx = i;
+            }
           }
         }
         hasMultiLivingFoes = livingFoeCount >= 2;
-        if (hasMultiLivingFoes && snapshot?.battle?.hasExplicitTarget !== true) {
+        const defaultTargetIdx =
+          matchedBindingTargetIdx >= 0 ? matchedBindingTargetIdx : firstLivingEnemyIdx;
+        const defaultTargetIsFront =
+          defaultTargetIdx >= 0 && battleEnemies[defaultTargetIdx]?.row === 'front';
+        if (hasMultiLivingFoes && defaultTargetIsFront && snapshot?.battle?.hasExplicitTarget !== true) {
           let primarySkillRowTarget: 'front' | 'back' | undefined;
           if (skillById !== null) {
             const effectiveSkillIds = getEffectiveSkillIds(activeMember);
@@ -5037,12 +5053,15 @@ export function resolveExploreOnboardingHint(
                 continue;
               }
               const def = skillById.get(sid);
-              if (def !== undefined && def.trigger !== 'active') {
+              if (def !== undefined && def.trigger !== undefined && def.trigger !== 'active') {
                 continue;
               }
               if (def !== undefined) {
                 primarySkillRowTarget =
-                  def.target === 'enemy_all' || def.target === 'self' || def.target === 'ally_all'
+                  def.target === 'enemy_all' ||
+                  def.target === 'self' ||
+                  def.target === 'ally_all' ||
+                  def.target === 'ally_active'
                     ? undefined
                     : def.rowTarget;
               }
@@ -5058,6 +5077,7 @@ export function resolveExploreOnboardingHint(
                   enemies: battleEnemies,
                   primarySkillRowTarget,
                   hasManualTargetSelection: false,
+                  selectedTargetIndex: defaultTargetIdx,
                 })
               : null;
           if (autoBackSnipeIdx !== null) {

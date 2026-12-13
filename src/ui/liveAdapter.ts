@@ -905,6 +905,11 @@ const EXECUTABLE_STRUCTURED_TRIGGERS: ReadonlySet<string> = new Set([
   'on_break',
 ]);
 
+function safeRepairedMaxCharge(raw: unknown): number {
+  // Mirror statuses.ts:370-372 repairCreature: maxCharge <= 0 or non-finite repairs to 3.
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 3;
+}
+
 function isSkillCostUnconditionallyImpossible(
   member: CreatureInstance,
   cost: SkillDef['cost'] | undefined,
@@ -930,12 +935,7 @@ function isSkillCostUnconditionallyImpossible(
       typeof member.charge === 'number' && Number.isFinite(member.charge)
         ? Math.max(0, Math.floor(member.charge))
         : 0;
-    const safeMaxCharge =
-      typeof member.maxCharge === 'number' &&
-      Number.isFinite(member.maxCharge) &&
-      member.maxCharge > 0
-        ? Math.floor(member.maxCharge)
-        : 3;
+    const safeMaxCharge = safeRepairedMaxCharge(member.maxCharge);
     return rawAmt > Math.max(safeCurCharge, safeMaxCharge);
   }
   if (isRealStackCost) {
@@ -1582,6 +1582,15 @@ function projectUnitSkills(
         ? formatSkillImpactPreview(skillSim, index, bossInterruptBacklash)
         : undefined;
 
+    const effectiveRowTarget =
+      def !== undefined &&
+      def.target !== 'enemy_all' &&
+      def.target !== 'self' &&
+      def.target !== 'ally_all' &&
+      def.target !== 'ally_active'
+        ? def.rowTarget
+        : undefined;
+
     slots.push({
       id: skillId,
       name: resolveSkillDisplayName(skillId, index),
@@ -1592,7 +1601,7 @@ function projectUnitSkills(
       castable,
       blockedReason,
       ...(description !== null ? { description } : {}),
-      ...(def?.rowTarget !== undefined ? { rowTarget: def.rowTarget } : {}),
+      ...(effectiveRowTarget !== undefined ? { rowTarget: effectiveRowTarget } : {}),
       ...(impactPreview !== undefined ? { impactPreview } : {}),
       ...(bossInterrupt !== null
         ? {
@@ -2802,7 +2811,7 @@ function simulateSkillImpact(
     hpCost > 0
       ? Math.max(1, safeNonNegInt(unit.hp, 1) - hpCost)
       : safeNonNegInt(unit.hp, 1);
-  const maxSimCasterCharge = Math.max(1, safeNonNegInt(unit.maxCharge, 4));
+  const maxSimCasterCharge = safeRepairedMaxCharge(unit.maxCharge);
   let simCasterCharge = safeNonNegInt(unit.charge, 0);
   const topCostStatusId =
     topCost !== undefined && topCost.type === 'stacks' && typeof topCost.statusId === 'string'
@@ -4908,6 +4917,14 @@ interface SwitchIncomingSimResult {
   readonly bossUltOnHitDamagedActors?: readonly BossUltDamagedActorSnapshot[];
   readonly postTurnPartySnapshots?: readonly (CreatureInstance | null)[];
   readonly bossChargeInterruptedBySwitch: boolean;
+  readonly bossInterruptPreTurnEndSnapshot?: {
+    readonly livingEnemies: readonly CreatureInstance[];
+    readonly phase: 1 | 2 | 3;
+    readonly summonCount: number;
+    readonly charge: BossChargeState | null;
+    readonly protectedVulnerable: number;
+    readonly consumedOnceKeys: ReadonlySet<string>;
+  };
   readonly hasOtherLivingAllyPreTurnEnd: boolean;
   readonly hasOtherLivingAllyPostTurn: boolean;
   readonly forcedPostEnterSnapshot?: ForcedPostEnterSnapshot;
@@ -5298,6 +5315,7 @@ function simulateUnitSwitchIncoming(
   let benchEotEchoDamage = 0;
   let benchEotPassiveDamage = 0;
   let bossChargeInterruptedBySwitch = false;
+  let bossInterruptPreTurnEndSnapshot: SwitchIncomingSimResult['bossInterruptPreTurnEndSnapshot'];
   let forcedPostEnterSnapshot: ForcedPostEnterSnapshot | undefined;
 
   const benchShield = safeNonNegInt(benchUnit.shield, 0);
@@ -5849,14 +5867,16 @@ function simulateUnitSwitchIncoming(
     };
 
     const isSimRealStackCost = (cost: SkillDef['cost']): boolean =>
-      cost != null &&
+      isRecord(cost) &&
       cost.type === 'stacks' &&
       typeof cost.statusId === 'string' &&
       cost.statusId.trim().length > 0 &&
       cost.from !== undefined;
 
-    const simPassiveStacksConsumedByDetonate = (skillDef: SkillDef): boolean => {
-      const cost = skillDef.cost;
+    const simPassiveStacksConsumedByDetonate = (
+      skillDef: SkillDef,
+      cost: SkillDef['cost'],
+    ): boolean => {
       if (!isSimRealStackCost(cost) || !Array.isArray(skillDef.effects)) {
         return false;
       }
@@ -6458,7 +6478,10 @@ function simulateUnitSwitchIncoming(
                   : [];
             for (const recipient of recipients) {
               if ((recipient.statuses.get('charge_lock') ?? 0) === 0) {
-                recipient.charge = Math.min(recipient.unit.maxCharge, recipient.charge + gain);
+                recipient.charge = Math.min(
+                  safeRepairedMaxCharge(recipient.unit.maxCharge),
+                  recipient.charge + gain,
+                );
               }
             }
             break;
@@ -6613,11 +6636,11 @@ function simulateUnitSwitchIncoming(
         }
         const cost = pDef.cost;
         const realStackCost = isSimRealStackCost(cost);
-        const deferToDetonate = realStackCost && simPassiveStacksConsumedByDetonate(pDef);
+        const deferToDetonate = realStackCost && simPassiveStacksConsumedByDetonate(pDef, cost);
         const costStatusId = realStackCost ? cost.statusId!.trim() : '';
-        if (cost != null && (cost.type === 'charge' || (cost.type === 'stacks' && !realStackCost))) {
+        if (isRecord(cost) && (cost.type === 'charge' || (cost.type === 'stacks' && !realStackCost))) {
           simEnemy.charge = Math.max(0, simEnemy.charge - clampIntView(cost.amount, 0, 100, 0));
-        } else if (cost != null && cost.type === 'hp_pct' && simEnemy.maxHp > 0) {
+        } else if (isRecord(cost) && cost.type === 'hp_pct' && simEnemy.maxHp > 0) {
           const bp = clampIntView(cost.amount, 0, BP_UNIT_VIEW, 0);
           if (bp > 0) {
             const hpCost = Math.max(1, Math.floor((simEnemy.maxHp * bp) / BP_UNIT_VIEW));
@@ -6678,7 +6701,10 @@ function simulateUnitSwitchIncoming(
         ) {
           const gain = clampIntView(pDef.chargeGain, 0, 10, 0);
           if (gain > 0) {
-            simEnemy.charge = Math.min(simEnemy.unit.maxCharge, simEnemy.charge + gain);
+            simEnemy.charge = Math.min(
+              safeRepairedMaxCharge(simEnemy.unit.maxCharge),
+              simEnemy.charge + gain,
+            );
           }
         }
       }
@@ -7106,14 +7132,14 @@ function simulateUnitSwitchIncoming(
                   (simMemberStatuses[idx]?.get('charge_lock') ?? 0) === 0
                 ) {
                   simMemberCharge[idx] = Math.min(
-                    member.maxCharge,
+                    safeRepairedMaxCharge(member.maxCharge),
                     (simMemberCharge[idx] ?? 0) + gain,
                   );
                 }
               }
             } else if ((simMemberHp[ownerIdx] ?? 0) > 0 && (ownerStatuses.get('charge_lock') ?? 0) === 0) {
               simMemberCharge[ownerIdx] = Math.min(
-                owner.maxCharge,
+                safeRepairedMaxCharge(owner.maxCharge),
                 (simMemberCharge[ownerIdx] ?? 0) + gain,
               );
             }
@@ -7181,14 +7207,14 @@ function simulateUnitSwitchIncoming(
         }
         const cost = pDef.cost;
         const realStackCost = isSimRealStackCost(cost);
-        const deferToDetonate = realStackCost && simPassiveStacksConsumedByDetonate(pDef);
+        const deferToDetonate = realStackCost && simPassiveStacksConsumedByDetonate(pDef, cost);
         const costStatusId = realStackCost ? cost.statusId!.trim() : '';
-        if (cost != null && (cost.type === 'charge' || (cost.type === 'stacks' && !realStackCost))) {
+        if (isRecord(cost) && (cost.type === 'charge' || (cost.type === 'stacks' && !realStackCost))) {
           simMemberCharge[ownerIdx] = Math.max(
             0,
             (simMemberCharge[ownerIdx] ?? 0) - clampIntView(cost.amount, 0, 100, 0),
           );
-        } else if (cost != null && cost.type === 'hp_pct') {
+        } else if (isRecord(cost) && cost.type === 'hp_pct') {
           const safeMaxHp = safeNonNegInt(owner.maxHp, 0);
           const bp = clampIntView(cost.amount, 0, BP_UNIT_VIEW, 0);
           if (safeMaxHp > 0 && bp > 0) {
@@ -7245,7 +7271,7 @@ function simulateUnitSwitchIncoming(
           const gain = clampIntView(pDef.chargeGain, 0, 10, 0);
           if (gain > 0) {
             simMemberCharge[ownerIdx] = Math.min(
-              owner.maxCharge,
+              safeRepairedMaxCharge(owner.maxCharge),
               (simMemberCharge[ownerIdx] ?? 0) + gain,
             );
           }
@@ -7963,7 +7989,10 @@ function simulateUnitSwitchIncoming(
       if (gain <= 0 || (simEnemy.statuses.get('charge_lock') ?? 0) > 0) {
         return;
       }
-      simEnemy.charge = Math.min(simEnemy.unit.maxCharge, simEnemy.charge + gain);
+      simEnemy.charge = Math.min(
+        safeRepairedMaxCharge(simEnemy.unit.maxCharge),
+        simEnemy.charge + gain,
+      );
     };
 
     const resolveSimEnemyPrimaryTargetIdx = (skillDef: SkillDef | undefined): number => {
@@ -8218,7 +8247,7 @@ function simulateUnitSwitchIncoming(
           } else if (eff.kind === 'gain_charge') {
             score +=
               (simEnemy.statuses.get('charge_lock') ?? 0) === 0 &&
-              simEnemy.charge < simEnemy.unit.maxCharge
+              simEnemy.charge < safeRepairedMaxCharge(simEnemy.unit.maxCharge)
                 ? 110
                 : 10;
           } else if (eff.kind === 'calm_hostility') {
@@ -8242,7 +8271,7 @@ function simulateUnitSwitchIncoming(
         if (
           chargeGain > 0 &&
           (simEnemy.statuses.get('charge_lock') ?? 0) === 0 &&
-          simEnemy.charge < simEnemy.unit.maxCharge
+          simEnemy.charge < safeRepairedMaxCharge(simEnemy.unit.maxCharge)
         ) {
           score += chargeGain * (needsChargeForFinisher ? 40 : 10);
         }
@@ -8344,7 +8373,7 @@ function simulateUnitSwitchIncoming(
       if (
         resolveSkillChargeGainView(skillDef) > 0 &&
         (simEnemy.statuses.get('charge_lock') ?? 0) === 0 &&
-        simEnemy.charge < simEnemy.unit.maxCharge
+        simEnemy.charge < safeRepairedMaxCharge(simEnemy.unit.maxCharge)
       ) {
         score += needsChargeForFinisher ? 40 : 10;
       }
@@ -9329,6 +9358,37 @@ function simulateUnitSwitchIncoming(
       };
     };
 
+    const snapshotLivingSimEnemies = (): CreatureInstance[] => {
+      const out: CreatureInstance[] = [];
+      for (const simEnemy of simEnemies) {
+        if (simEnemy.hp <= 0) {
+          continue;
+        }
+        const nextStatuses: StatusEffectState[] = [];
+        for (const [stId, stStacks] of simEnemy.statuses) {
+          if (stId !== 'weakness' && stStacks > 0) {
+            nextStatuses.push({ id: stId, stacks: stStacks, duration: -1 });
+          }
+        }
+        if (simEnemy.pendingEcho > 0) {
+          nextStatuses.push({ id: 'pending_echo', stacks: simEnemy.pendingEcho, duration: 1 });
+        }
+        out.push({
+          ...simEnemy.unit,
+          hp: simEnemy.hp,
+          shield: simEnemy.shield,
+          def: simEnemy.def,
+          element: simEnemy.element,
+          row: simEnemy.row,
+          charge: simEnemy.charge,
+          skillIds: simEnemy.skillIds,
+          weakness: clampIntView(simEnemy.statuses.get('weakness') ?? 0, 0, 5, 0),
+          statuses: nextStatuses,
+        });
+      }
+      return out;
+    };
+
     if (isForcedSwitch) {
       // Forced switch (combat.ts:4057-4214): no enemy actions or end-of-turn run, but entering benchUnit's
       // `on_enter` passive chain (plus any break/counter cascades) still executes and resolves boss
@@ -9357,33 +9417,7 @@ function simulateUnitSwitchIncoming(
           simBossUid !== null &&
           (simEnemyByUid.get(simBossUid)?.hp ?? 0) > 0
         ) {
-          const postEnterLivingEnemies: CreatureInstance[] = [];
-          for (const simEnemy of simEnemies) {
-            if (simEnemy.hp <= 0) {
-              continue;
-            }
-            const nextStatuses: StatusEffectState[] = [];
-            for (const [stId, stStacks] of simEnemy.statuses) {
-              if (stId !== 'weakness' && stStacks > 0) {
-                nextStatuses.push({ id: stId, stacks: stStacks, duration: -1 });
-              }
-            }
-            if (simEnemy.pendingEcho > 0) {
-              nextStatuses.push({ id: 'pending_echo', stacks: simEnemy.pendingEcho, duration: 1 });
-            }
-            postEnterLivingEnemies.push({
-              ...simEnemy.unit,
-              hp: simEnemy.hp,
-              shield: simEnemy.shield,
-              def: simEnemy.def,
-              element: simEnemy.element,
-              row: simEnemy.row,
-              charge: simEnemy.charge,
-              skillIds: simEnemy.skillIds,
-              weakness: clampIntView(simEnemy.statuses.get('weakness') ?? 0, 0, 5, 0),
-              statuses: nextStatuses,
-            });
-          }
+          const postEnterLivingEnemies = snapshotLivingSimEnemies();
           if (postEnterLivingEnemies.length > 0) {
             const benchStatusesAfter: StatusEffectState[] = [];
             const benchStatusMap = simMemberStatuses[benchIndex];
@@ -9744,6 +9778,16 @@ function simulateUnitSwitchIncoming(
     };
 
     bossUltSimulated = bossChargeConsumed;
+    if (bossChargeInterruptedBySwitch) {
+      bossInterruptPreTurnEndSnapshot = {
+        livingEnemies: snapshotLivingSimEnemies(),
+        phase: simBossPhase,
+        summonCount: simBossSummonCount,
+        charge: simBossCharge,
+        protectedVulnerable: bossInterruptVulnProtected,
+        consumedOnceKeys: new Set<string>(simConsumedOnce),
+      };
+    }
     if (benchIndex >= 0) {
       benchPreTurnEndHp = simMemberHp[benchIndex] ?? 0;
       benchPreTurnEndShield = simMemberShield[benchIndex] ?? 0;
@@ -9985,6 +10029,7 @@ function simulateUnitSwitchIncoming(
     ...(bossUltOnHitDamagedActors !== undefined ? { bossUltOnHitDamagedActors } : {}),
     ...(postTurnPartySnapshots !== undefined ? { postTurnPartySnapshots } : {}),
     bossChargeInterruptedBySwitch,
+    ...(bossInterruptPreTurnEndSnapshot !== undefined ? { bossInterruptPreTurnEndSnapshot } : {}),
     hasOtherLivingAllyPreTurnEnd,
     hasOtherLivingAllyPostTurn,
     ...(forcedPostEnterSnapshot !== undefined ? { forcedPostEnterSnapshot } : {}),
@@ -16659,6 +16704,42 @@ interface EnemyIntentEffectTagsResult {
   readonly fallbackDetonateDamage: number;
 }
 
+function addEnemyIntentStatusStack(
+  map: Map<string, number> | null,
+  id: string,
+  amount: number | undefined,
+): Map<string, number> | null {
+  if (amount === undefined || !Number.isFinite(amount) || amount <= 0) {
+    return map;
+  }
+  const floored = Math.floor(amount);
+  if (floored <= 0) {
+    return map;
+  }
+  const target = map ?? new Map<string, number>();
+  target.set(id, (target.get(id) ?? 0) + floored);
+  return target;
+}
+
+function formatEnemyIntentStatusTags(
+  map: ReadonlyMap<string, number> | null,
+): readonly string[] {
+  if (map === null) {
+    return EMPTY_ENEMY_INTENT_TAGS;
+  }
+  let tags: string[] | null = null;
+  for (const entry of ENEMY_INTENT_STATUS_TAGS) {
+    const stacks = map.get(entry.id) ?? 0;
+    if (stacks > 0) {
+      if (tags === null) {
+        tags = [];
+      }
+      tags.push(`+${stacks}${entry.label}`);
+    }
+  }
+  return tags !== null ? tags : EMPTY_ENEMY_INTENT_TAGS;
+}
+
 function collectEnemyIntentEffectTags(
   def: SkillDef | undefined,
   matchingBossCharge: BossChargeState | null,
@@ -16666,17 +16747,11 @@ function collectEnemyIntentEffectTags(
   intent?: EnemyIntent,
   actor?: CreatureInstance,
   partyMembers?: readonly CreatureInstance[],
+  defenseBp?: number,
 ): EnemyIntentEffectTagsResult {
-  const statusStacks = new Map<string, number>();
+  let statusStacks: Map<string, number> | null = null;
   const addStacks = (id: string, amount: number | undefined): void => {
-    if (amount === undefined || !Number.isFinite(amount) || amount <= 0) {
-      return;
-    }
-    const floored = Math.floor(amount);
-    if (floored <= 0) {
-      return;
-    }
-    statusStacks.set(id, (statusStacks.get(id) ?? 0) + floored);
+    statusStacks = addEnemyIntentStatusStack(statusStacks, id, amount);
   };
 
   let detonateShortTags: string[] | null = null;
@@ -16719,6 +16794,29 @@ function collectEnemyIntentEffectTags(
         hasAnyDetonate &&
         Array.isArray(partyMembers) &&
         partyMembers.some((m) => isRecord(m) && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'front');
+
+      // Mirror combat.ts:542-544: deduct hp_pct recoil before Ember missing-hp detonate damage preview.
+      let simActorHp = isRecord(actor) ? actor.hp : 0;
+      if (estDmg === 0 && hasAnyDetonate && isRecord(actor)) {
+        const rawSkillCost = def.cost;
+        if (
+          isRecord(rawSkillCost) &&
+          rawSkillCost.type === 'hp_pct' &&
+          Number.isFinite(actor.maxHp) &&
+          actor.maxHp > 0 &&
+          Number.isFinite(actor.hp) &&
+          actor.hp > 0
+        ) {
+          const clampedBp = clampIntView(rawSkillCost.amount, 0, BP_UNIT_VIEW, 0);
+          if (clampedBp > 0) {
+            const safeMaxHp = clampIntView(actor.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
+            const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
+            if (actor.hp > hpCost) {
+              simActorHp = actor.hp - hpCost;
+            }
+          }
+        }
+      }
 
       for (let i = 0; i < def.effects.length; i += 1) {
         const eff = def.effects[i];
@@ -16817,12 +16915,13 @@ function collectEnemyIntentEffectTags(
                     : clampIntentStatusStacks('weakness', readUnitStatusStacks(actor, 'weakness')),
                 attackerClan: actor.clan,
                 ...(def.clan !== undefined ? { skillClan: def.clan } : {}),
-                attackerHp: actor.hp,
+                attackerHp: simActorHp,
                 attackerMaxHp: actor.maxHp,
                 attackerEmberStacks:
                   trackedSelfEmber !== undefined
                     ? trackedSelfEmber
                     : clampIntentStatusStacks('ember', readUnitStatusStacks(actor, 'ember')),
+                ...(defenseBp !== undefined ? { defenseBp } : {}),
               });
               fallbackDetonateDamage += calc.totalDamage;
             }
@@ -16842,15 +16941,8 @@ function collectEnemyIntentEffectTags(
     }
   }
 
-  const tags: string[] = [];
-  for (const entry of ENEMY_INTENT_STATUS_TAGS) {
-    const stacks = statusStacks.get(entry.id) ?? 0;
-    if (stacks > 0) {
-      tags.push(`+${stacks}${entry.label}`);
-    }
-  }
   return {
-    statusTags: tags.length > 0 ? tags : EMPTY_ENEMY_INTENT_TAGS,
+    statusTags: formatEnemyIntentStatusTags(statusStacks),
     detonateShortTags: detonateShortTags ?? EMPTY_ENEMY_INTENT_TAGS,
     detonateLabelTags: detonateLabelTags ?? EMPTY_ENEMY_INTENT_TAGS,
     fallbackDetonateDamage,
@@ -16922,6 +17014,7 @@ function projectEnemyIntent(
   bossState?: BossBattleState,
   actor?: CreatureInstance,
   actsFirst?: boolean,
+  defenseBp?: number,
 ): EnemyIntentView {
   const def = index.skillsById.get(intent.skillId);
   const bossUid = resolveBossUid(bossState);
@@ -16954,6 +17047,7 @@ function projectEnemyIntent(
     intent,
     actor,
     partyMembers,
+    defenseBp,
   );
   const statusTags = effectTags.statusTags;
   const statusShortTags = statusTags.slice(0, 2);
@@ -17646,7 +17740,7 @@ function updateSimCasterAfterSkill(
   const maxHp = Math.max(1, safeNonNegInt(caster.maxHp, 1));
   const nextHp = Math.min(maxHp, sim.simCasterHp);
   const nextShield = safeNonNegInt(caster.shield, 0) + safeNonNegInt(sim.selfShieldGain, 0);
-  const maxCharge = Math.max(1, safeNonNegInt(caster.maxCharge, 4));
+  const maxCharge = safeRepairedMaxCharge(caster.maxCharge);
   const nextCharge = Math.min(maxCharge, safeNonNegInt(sim.simCasterCharge, 0));
   const { weakness, statuses } = materializeUnitStatusesFromMap(caster, sim.casterStatuses);
   return {
@@ -19611,7 +19705,7 @@ function applyAllyAllHealAndShieldToParty(
       healAmount > 0 ? Math.min(maxHp, safeNonNegInt(m.hp, 0) + healAmount) : m.hp;
     const nextShield =
       shieldGain > 0 ? safeNonNegInt(m.shield, 0) + shieldGain : m.shield;
-    const maxCharge = safeNonNegInt(m.maxCharge, 4);
+    const maxCharge = safeRepairedMaxCharge(m.maxCharge);
     const nextCharge =
       chargeGain > 0 && readUnitStatusStacks(m, 'charge_lock') === 0
         ? Math.min(maxCharge, safeNonNegInt(m.charge, 0) + chargeGain)
@@ -20097,7 +20191,7 @@ function buildPartyAfterSkillForBossUlt(
       allyShield > 0 ? safeNonNegInt(member.shield, 0) + allyShield : member.shield;
     let nextCharge = safeNonNegInt(member.charge, 0);
     if (allyCharge > 0 && readUnitStatusStacks(member, 'charge_lock') === 0) {
-      nextCharge = Math.min(safeNonNegInt(member.maxCharge, 4), nextCharge + allyCharge);
+      nextCharge = Math.min(safeRepairedMaxCharge(member.maxCharge), nextCharge + allyCharge);
     }
     let nextWeakness = member.weakness;
     let nextStatuses = member.statuses;
@@ -20521,16 +20615,36 @@ function computePactSetupHint(
           };
         }
 
-        // 主动换阵回合若镇守蓄力剩余 1 回合且未被换阵打断，则于回合末前倾泻绝技（补齐承伤、受击反制、状态与镇守余烬）并清空蓄力归零计次
+        // 主动换阵回合若敌方行动触发我方受击反制打断镇守蓄力（无论剩余回合数），同步打断后状态、反噬与阶段转换并清蓄力归零计次
         const bossInterruptedPreUlt =
           hasSwitchSimPreTurnEnd &&
           switchSim !== undefined &&
           switchSim.bossChargeInterruptedBySwitch &&
           simBossCharge !== null &&
-          simBossCharge.remainingTurns === 1 &&
           initialBossCharge !== null;
         if (bossInterruptedPreUlt) {
           simTurnsSinceCharge = 0;
+          const interruptSnap = switchSim.bossInterruptPreTurnEndSnapshot;
+          if (interruptSnap !== undefined) {
+            simLivingEnemies = interruptSnap.livingEnemies;
+            simBossCharge = interruptSnap.charge;
+            switchProtectedBossVuln = interruptSnap.protectedVulnerable;
+            simTriggeredOnceKeys = interruptSnap.consumedOnceKeys;
+            if (simBossState !== undefined) {
+              simBossState = {
+                ...simBossState,
+                phase: interruptSnap.phase,
+                summonCount: interruptSnap.summonCount,
+                charge: interruptSnap.charge,
+                turnsSinceCharge: 0,
+              };
+            }
+            if (!simLivingEnemies.some((e) => e.uid === rawPactTarget.uid)) {
+              continue;
+            }
+          } else {
+            simBossCharge = null;
+          }
         }
         let switchBossUnleashes = false;
         if (
@@ -20556,8 +20670,7 @@ function computePactSetupHint(
             }
           }
         }
-        const switchEotCharge: BossChargeState | null =
-          switchBossUnleashes || bossInterruptedPreUlt ? null : simBossCharge;
+        const switchEotCharge: BossChargeState | null = switchBossUnleashes ? null : simBossCharge;
         const switchSimCoveredBossUlt =
           hasSwitchSimPreTurnEnd && switchSim !== undefined && switchSim.bossUltSimulated;
         if (switchBossUnleashes && simBossCharge !== null) {
@@ -21582,6 +21695,11 @@ function projectBattle(
 
   const safePartyMembersForBattle =
     isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const enemyIntentDefenseBp = computePlayerDefenseBpView(
+    Array.isArray(state.relics) ? state.relics : [],
+    index,
+    state.relicSynergyMode,
+  );
   const rawIntents = battle.enemyIntents;
   const enemyIntents: EnemyIntentView[] = (Array.isArray(rawIntents) ? rawIntents : [])
     .filter((intent): intent is EnemyIntent => isRecord(intent))
@@ -21593,6 +21711,7 @@ function projectBattle(
         battle.bossState,
         rawEnemyByUid.get(intent.actorUid),
         actsFirstUids.has(intent.actorUid),
+        enemyIntentDefenseBp,
       ),
     );
 

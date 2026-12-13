@@ -581,17 +581,18 @@ export function isActiveBackSnipeSkillCastableNow(
     }
   }
 
-  const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
-  if (cost === undefined || cost.type === 'none') {
+  const rawCost: unknown = def.cost;
+  const cost =
+    rawCost !== null && typeof rawCost === 'object' && !Array.isArray(rawCost)
+      ? (rawCost as SkillDef['cost'])
+      : undefined;
+  if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') {
     return true;
   }
-  if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
-    return false;
-  }
-  if (cost.type === 'cooldown') {
-    return true;
-  }
-  const costAmount = cost.amount > 0 ? Math.floor(cost.amount) : 0;
+  const costAmount =
+    typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount > 0
+      ? Math.floor(cost.amount)
+      : 0;
   if (costAmount <= 0) {
     return true;
   }
