@@ -2016,9 +2016,11 @@ async function main(): Promise<void> {
       }
 
       const requireCanonical60Hz = environment.gpuDisabled === true;
-      const allCampaignRuns = campaigns
-        .flatMap((c) => [c.run1, c.run2])
-        .filter((r): r is PlaythroughSummary => r !== null);
+      const allCampaignRuns = campaigns.flatMap((c) =>
+        [c.run1, c.run2]
+          .filter((r): r is PlaythroughSummary => r !== null)
+          .map((r) => ({ ...r, rendererMode: c.environment.rendererMode })),
+      );
       const campaignPerfComparabilityErrors =
         campaigns.length > 1
           ? validateCrossRunPerfComparability(allCampaignRuns, 'campaign-suite (cross-motion)')
@@ -2228,7 +2230,10 @@ async function main(): Promise<void> {
         requireCanonical60Hz,
       }),
     );
-    const runPerfComparabilityErrors = validateCrossRunPerfComparability(runs, 'playtest-suite');
+    const runPerfComparabilityErrors = validateCrossRunPerfComparability(
+      runs.map((r) => ({ ...r, rendererMode: environment.rendererMode })),
+      'playtest-suite',
+    );
     failureReasons.push(...runPerfComparabilityErrors);
     const perfComparabilityNotes: string[] = [...runPerfComparabilityErrors];
     if (opts.screenshotsDir !== null) {
