@@ -7681,7 +7681,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         const themeStep = advanceFloorThemeStep(state, state.dungeon);
         const nextStepsTaken = Math.min(
           Number.MAX_SAFE_INTEGER,
-          safeFiniteInt(state.stats.stepsTaken, 0, MAX_SAFE_STAT) + 1,
+          sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
         );
         return claimShrine(
           themeStep.state,
@@ -7811,7 +7811,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           const themeStep = advanceFloorThemeStep(state, state.dungeon);
           const nextStepsTaken = Math.min(
             Number.MAX_SAFE_INTEGER,
-            safeFiniteInt(state.stats.stepsTaken, 0, MAX_SAFE_STAT) + 1,
+            sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
           );
           return claimSecretRoom(
             themeStep.state,
@@ -7846,12 +7846,16 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
                 pos: { x: revealedRoom.pos.x, y: revealedRoom.pos.y },
               };
               const themeStep = advanceFloorThemeStep(state, revealResult.floor);
+              const nextStepsTaken = Math.min(
+                Number.MAX_SAFE_INTEGER,
+                sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+              );
               return advanceEncountersAndMaybeEngage(
                 themeStep.state,
                 themeStep.dungeon,
                 state.rngState,
                 nextTick,
-                state.stats.stepsTaken + 1,
+                nextStepsTaken,
                 [revealedEvent, ...themeStep.events],
                 content,
               );
@@ -7874,12 +7878,16 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         );
         if (unlitBrazierHere !== undefined) {
           const themeStep = advanceFloorThemeStep(state, state.dungeon);
+          const nextStepsTaken = Math.min(
+            Number.MAX_SAFE_INTEGER,
+            sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+          );
           return advanceEncountersAndMaybeEngage(
             themeStep.state,
             themeStep.dungeon,
             state.rngState,
             nextTick,
-            state.stats.stepsTaken + 1,
+            nextStepsTaken,
             [...themeStep.events],
             content,
           );

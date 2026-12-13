@@ -802,7 +802,7 @@ function buildSyntheticF5BossRun(options: {
 }
 
 function buildInteractFloorRun(
-  mode: 'shrine' | 'secret',
+  mode: 'shrine' | 'secret' | 'secret_reveal' | 'brazier',
   stepsTaken: number,
   options: { readonly shrineChoiceMode?: boolean; readonly floorThemeTurn?: number } = {},
 ): RunState {
@@ -825,6 +825,10 @@ function buildInteractFloorRun(
   }
   const targetPos: Point = { x: 4, y: 3 };
   tiles[1 * width + 7] = 'stairs_down';
+  if (mode === 'secret_reveal') {
+    // Cracked wall directly east of targetPos leading to a hidden chamber tile
+    tiles[3 * width + 5] = 'wall';
+  }
 
   const dungeon: DungeonFloor = {
     width,
@@ -854,7 +858,19 @@ function buildInteractFloorRun(
               claimed: false,
             },
           ]
-        : [],
+        : mode === 'secret_reveal'
+          ? [
+              {
+                id: 'secret_reveal_r133',
+                kind: 'relic_cache',
+                pos: { x: 6, y: 3 },
+                crackedWallPos: { x: 5, y: 3 },
+                chamberTiles: [{ x: 6, y: 3 }],
+                revealed: false,
+                claimed: false,
+              },
+            ]
+          : [],
   };
 
   return {
@@ -873,6 +889,21 @@ function buildInteractFloorRun(
     floorTheme: {
       ruleId: 'stele_mist',
       turn: options.floorThemeTurn ?? 2,
+      ...(mode === 'brazier'
+        ? {
+            steleBraziers: [
+              {
+                id: 'brazier_r133',
+                pos: targetPos,
+                roomId: 0,
+                state: 'unlit' as const,
+                turnsRemaining: 0,
+                lightRadius: 5,
+                alertRadius: 4,
+              },
+            ],
+          }
+        : {}),
     },
     lastEvents: [],
   };
@@ -1469,13 +1500,14 @@ describe('[R132-4][P2] step() sanitizes state.stats.stepsTaken + 1 on interact s
     { label: 'Infinity', inputSteps: Number.POSITIVE_INFINITY, floorThemeTurn: Number.POSITIVE_INFINITY, expectedSteps: 1, expectedThemeTurn: 1 },
     { label: '-Infinity', inputSteps: Number.NEGATIVE_INFINITY, floorThemeTurn: -10, expectedSteps: 1, expectedThemeTurn: 1 },
     { label: 'negative (-5)', inputSteps: -5, floorThemeTurn: -5, expectedSteps: 1, expectedThemeTurn: 1 },
-    { label: 'MAX_SAFE_INTEGER', inputSteps: Number.MAX_SAFE_INTEGER, floorThemeTurn: Number.MAX_SAFE_INTEGER, expectedSteps: 1_000_001, expectedThemeTurn: 1_000_001 },
+    { label: 'high valid counter (5_000_000, monotonic)', inputSteps: 5_000_000, floorThemeTurn: 10, expectedSteps: 5_000_001, expectedThemeTurn: 11 },
+    { label: 'MAX_SAFE_INTEGER', inputSteps: Number.MAX_SAFE_INTEGER, floorThemeTurn: Number.MAX_SAFE_INTEGER, expectedSteps: Number.MAX_SAFE_INTEGER, expectedThemeTurn: 1_000_001 },
     { label: 'normal (7)', inputSteps: 7, floorThemeTurn: 4, expectedSteps: 8, expectedThemeTurn: 5 },
   ];
 
-  for (const mode of ['shrine', 'secret'] as const) {
+  for (const mode of ['shrine', 'secret', 'secret_reveal', 'brazier'] as const) {
     for (const c of cases) {
-      it(`sanitizes stepsTaken=${c.label} on interact ${mode} claim`, () => {
+      it(`sanitizes stepsTaken=${c.label} on interact ${mode}`, () => {
         const state = buildInteractFloorRun(mode, c.inputSteps, {
           shrineChoiceMode: true,
           floorThemeTurn: c.floorThemeTurn,
