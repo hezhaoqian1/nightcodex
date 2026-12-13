@@ -139,26 +139,46 @@ function isDialogElementVisible(dlg: unknown): boolean {
   if (dlg === null || dlg === undefined || typeof dlg !== 'object') {
     return false;
   }
-  const candidate = dlg as {
-    readonly isConnected?: unknown;
-    readonly hidden?: unknown;
-  };
-  try {
-    if (candidate.isConnected === false) {
+  let cur: unknown = dlg;
+  let hops = 0;
+  const seen = new Set<unknown>();
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
+    if (cur !== dlg && isNonElementNodeSafe(cur)) {
+      break;
+    }
+    const candidate = cur as {
+      readonly isConnected?: unknown;
+      readonly hidden?: unknown;
+    };
+    try {
+      if (candidate.isConnected === false) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing isConnected getter on stubs.
+    }
+    try {
+      if (
+        candidate.hidden === true ||
+        (typeof candidate.hidden === 'string' && candidate.hidden.length > 0)
+      ) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/throwing hidden getter on stubs.
+    }
+    if (safeGetAttribute(cur, 'hidden') !== null) {
       return false;
     }
-  } catch {
-    // Ignore restricted/throwing isConnected getter on stubs.
-  }
-  try {
-    if (Boolean(candidate.hidden)) {
+    if (safeClosest(cur, '[hidden]') != null) {
       return false;
     }
-  } catch {
-    // Ignore restricted/throwing hidden getter on stubs.
-  }
-  if (safeClosest(candidate, '[hidden]') != null) {
-    return false;
+    cur = getNextParentSafe(cur);
+    hops += 1;
   }
   return true;
 }
@@ -296,7 +316,10 @@ export function isVisibleConnectedEditable(target: unknown): boolean {
       // Ignore restricted/throwing isConnected getter on stubs.
     }
     try {
-      if (nodeObj.hidden === true) {
+      if (
+        nodeObj.hidden === true ||
+        (typeof nodeObj.hidden === 'string' && nodeObj.hidden.length > 0)
+      ) {
         return false;
       }
     } catch {
