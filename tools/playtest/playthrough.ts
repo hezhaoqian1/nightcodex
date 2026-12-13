@@ -796,6 +796,99 @@ export function shouldCaptureBossChargeShot(
 }
 
 /**
+ * Pure `shots=ON`-only predicate for capturing a non-modalized frame approaching an unopened vault
+ * (`vault-approach`, Chebyshev distance 1..2 while visible in FoW) so VisualQA can inspect live
+ * `[WORLD-LIVE-27.1]` (`50aec011` + `52c8b841`) 3×3 architectural floor inlays before the opaque
+ * vault modal covers the center tiles.
+ */
+export function shouldCaptureVaultApproachShot(
+  state: RunState,
+  dom:
+    | Partial<
+        Pick<
+          DomSnapshot,
+          | 'shrineOpen'
+          | 'sanctuaryOpen'
+          | 'vaultOpen'
+          | 'altarOpen'
+          | 'eliteTrialOpen'
+          | 'pactReplaceOpen'
+          | 'baseCampOpen'
+          | 'settlementOpen'
+        >
+      >
+    | null
+    | undefined,
+): boolean {
+  if (
+    state == null ||
+    dom == null ||
+    state.phase !== 'explore' ||
+    state.vaultMode !== true ||
+    hasActivePendingExploreOffer(state) ||
+    dom.shrineOpen === true ||
+    dom.sanctuaryOpen === true ||
+    dom.vaultOpen === true ||
+    dom.altarOpen === true ||
+    dom.eliteTrialOpen === true ||
+    dom.pactReplaceOpen === true ||
+    dom.baseCampOpen === true ||
+    dom.settlementOpen === true
+  ) {
+    return false;
+  }
+  const dungeon = state.dungeon;
+  if (dungeon == null || !Array.isArray(dungeon.vaults) || dungeon.vaults.length === 0) {
+    return false;
+  }
+  const width =
+    typeof dungeon.width === 'number' && Number.isInteger(dungeon.width) && dungeon.width > 0
+      ? dungeon.width
+      : 0;
+  const height =
+    typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
+      ? dungeon.height
+      : 0;
+  const px = dungeon.playerPos?.x;
+  const py = dungeon.playerPos?.y;
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    typeof px !== 'number' ||
+    typeof py !== 'number' ||
+    !Number.isInteger(px) ||
+    !Number.isInteger(py) ||
+    !Array.isArray(dungeon.visible)
+  ) {
+    return false;
+  }
+  for (const vault of dungeon.vaults) {
+    if (vault == null || vault.opened === true || vault.pos == null) {
+      continue;
+    }
+    const vx = vault.pos.x;
+    const vy = vault.pos.y;
+    if (
+      typeof vx !== 'number' ||
+      typeof vy !== 'number' ||
+      !Number.isInteger(vx) ||
+      !Number.isInteger(vy) ||
+      vx < 0 ||
+      vx >= width ||
+      vy < 0 ||
+      vy >= height
+    ) {
+      continue;
+    }
+    const cheb = Math.max(Math.abs(vx - px), Math.abs(vy - py));
+    if (cheb >= 1 && cheb <= 2 && dungeon.visible[vy * width + vx] === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Flags mixed `screenshotsEnabled=true` vs `false` across a set of runs compared side-by-side
  * for performance metrics (Chromium PNG capture readback adds compositor/GC overhead).
  */
@@ -3227,6 +3320,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedShrineShot = false;
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
+  let capturedVaultApproachShot = false;
   let capturedAltarShot = false;
   let capturedEliteTrialShot = false;
   let capturedSecretRoomRevealShot = false;
@@ -3993,6 +4087,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           capturedBossChargeShot = true;
           await sampleVisualCheckpointLayout('boss-charge');
           await maybeShot('boss-charge', 60);
+        }
+        if (!capturedVaultApproachShot && shouldCaptureVaultApproachShot(shadow, stepSync.dom)) {
+          capturedVaultApproachShot = true;
+          await maybeShot('vault-approach', 60);
         }
       }
     }
