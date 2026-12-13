@@ -41,7 +41,7 @@ npm run release:cut -- --smoke --smoke-port 16796 --smoke-screenshots-dir docs/s
 1. `preflight`：调用 `runReleasePreflight`（支持 `--fast` / `--full`、`--test-workers <1|2>`、`--out-dir <dir>`）；
 2. `pack`：对已通过预检的 `--out-dir` 调用 `packReleaseArchive` 产出 `.tar.gz` 与 `.sha256`（支持 `--release-dir <dir>` 或互斥参数 `--out <file.tar.gz>`）；
 3. `verify-archive`：独立调用 `verifyReleaseArchive` 复核落盘归档校验和、USTAR/Gzip 确定性头、清单与预算，并核对 SHA-256 与 `pack` 输出一致；
-4. `diff`（可选，传入 `--diff-base <path>` 时触发）：对比基线与**实际打包出的新 `.tar.gz` 归档**，支持 `--fail-on-budget`、`--max-js-raw-delta-kb <kB>`、`--max-js-gzip-delta-kb <kB>`（三项均要求配合 `--diff-base`，且预检与打包阶段始终默认强制体积预算）；
+4. `diff`（可选，传入 `--diff-base <path>` 时触发）：支持直接传入上一版的 `build-manifest.json`、`dist/`、`.tar.gz` 或 `bundle:release` 便携交接目录（含 `receipt.json`），与**实际打包出的新 `.tar.gz` 归档**执行体积回归对比；支持 `--fail-on-budget`、`--max-js-raw-delta-kb <kB>`、`--max-js-gzip-delta-kb <kB>`（三项均要求配合 `--diff-base`，且预检与打包阶段始终默认强制体积预算）；
 5. `smoke`（可选，传入 `--smoke` 时懒加载触发）：直接对已验包的 `.tar.gz` 离线归档本体（`--archive` 模式）执行真机预览冒烟并核对归档哈希溯源，支持 `--smoke-port`、`--smoke-seed`、`--smoke-floors`、`--smoke-subpath`、`--smoke-screenshots-dir <dir>`（允许 `docs/screens` 或隔离目录，拒绝符号链接及 `repoRoot`/`src`/`.git` 等受保护路径）、`--skip-dev-parity`（未传 `--smoke` 时传入任意冒烟子参数均直接报错防静默跳过）；
 6. **持久化原子回执（可选，`--report-out <file.json>` 与 `--verify-receipt`）**：前置校验 `.json` 文件名（拦截非法字符与 Windows 保留设备名）、安全父目录（`assertSafeOutDir`）、非符号链接常规文件目标与全路径双向防重叠；阶段执行结束后经同目录临时文件 `flag: 'wx'` 写入并原子 `rename` 落盘（PASS/FAIL 均落盘供 CI 审计，`AbortSignal` 中止时不写入）；若同时传入 `--verify-receipt`，在切包 PASS 落盘后即时调用离线 `verifyReleaseReceipt` 完成端到端闭环与溯源交叉自验真（自验真失败时自动以 `ok: false` 原子覆盖更新磁盘回执，防止陈旧 `ok: true` 误导上游发布流水线）。
 7. **一键便携离线交接目录（可选，`--bundle-out <dir>` 与 `--bundle-force`）**：在 Stages 1–5 与可选 `--verify-receipt` 全部 PASS 后直接调用 `bundleReleaseArtifacts`（未传 `--report-out` 时在 `os.tmpdir()` 下临时生成并在 `finally` 中无条件清理瞬态 `receipt.json`），对 `--bundle-out` 施加自顶向下非遍历祖先符号链接守卫、`assertSafeOutDir` 与全路径双向防重叠（含 `--out-dir`/`--release-dir`/`--out`/`--diff-base`/`--smoke-screenshots-dir`/`--report-out`），默认拒绝覆盖已有目录（`--bundle-force` 必须配对 `--bundle-out` 启用原子替换）；打包后逐字段核对产物清单、哈希、预算与暂存自验真溯源，任何异常均将磁盘 `--report-out` 原子回写为 `ok: false` 并保留原有目标目录无损。
@@ -125,14 +125,15 @@ npm run smoke:preview -- --archive .vite/release/nightcodex-0.1.0.tar.gz [--sha2
 
 ### 第 4.5 步（推荐）：跨版本体积回归与预算余量对比（`diff:release`）
 
-在替换上一版本前，可对任意两个版本产物（支持 `build-manifest.json`、`dist/` 目录或 `.tar.gz` 归档任意组合，并在读取目录/归档时自动交叉核验真实文件载荷与清单一致性）执行增量与预算余量分析：
+在替换上一版本前，可对任意两个版本产物（支持 `build-manifest.json`、`dist/` 目录、`.tar.gz` 归档或 `bundle:release` 便携交接目录 `receipt.json` 四源任意组合；读取目录时零歧义严格校验，对便携交接目录自动触发 `verifyReleaseBundle` / `verifyReleaseReceipt` 离线验真与防篡改 `O_NOFOLLOW` 归档哈希锁定）执行增量与预算余量分析：
 
 ```bash
-# 将上一版离线归档与当前 dist/ 对比，并启用预算与总 JS 增量硬门禁
+# 将上一版离线归档或便携交接目录与当前 dist/ 对比，并启用预算与总 JS 增量硬门禁
 npm run diff:release -- --base .vite/release/nightcodex-0.1.0.tar.gz --head dist --fail-on-budget --max-js-raw-delta-kb 20 --max-js-gzip-delta-kb 8
+npm run diff:release -- --base /srv/handoff/v0.1.0 --head dist --fail-on-budget --max-js-raw-delta-kb 20 --max-js-gzip-delta-kb 8
 
 # 机器可读 JSON 输出（供 CI 评论或发布日志自动抓取）
-npm run diff:release -- .vite/release/nightcodex-0.1.0.tar.gz dist --json
+npm run diff:release -- /srv/handoff/v0.1.0 dist --json
 ```
 
 ### 第 4.6 步（推荐）：离线交付包与发版回执一键验真（`verify:receipt`）

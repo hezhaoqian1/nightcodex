@@ -1682,8 +1682,8 @@ export async function runReleaseCut(
     }
     if (effectiveOutFile !== null && canonicalOutFile !== null && canonicalOutSha !== null) {
       if (
-        isSameOrSubpath(canonicalDiffBase, canonicalOutFile) ||
-        isSameOrSubpath(canonicalDiffBase, canonicalOutSha)
+        pathsOverlap(canonicalDiffBase, canonicalOutFile) ||
+        pathsOverlap(canonicalDiffBase, canonicalOutSha)
       ) {
         throw new Error(
           `Refusing --diff-base "${resolvedDiffBase}" because it collides with archive output --out "${effectiveOutFile}".`,
@@ -1701,8 +1701,8 @@ export async function runReleaseCut(
         canonicalPredictedSha !== null
       ) {
         if (
-          pathsEqual(canonicalDiffBase, canonicalPredictedArchive) ||
-          pathsEqual(canonicalDiffBase, canonicalPredictedSha)
+          pathsOverlap(canonicalDiffBase, canonicalPredictedArchive) ||
+          pathsOverlap(canonicalDiffBase, canonicalPredictedSha)
         ) {
           throw new Error(
             `Refusing --diff-base "${resolvedDiffBase}" because it collides with expected archive output "${predictedDefaultArchive}". Specify a different --out or --release-dir, or copy the baseline archive first.`,
@@ -3195,8 +3195,8 @@ export async function runReleaseCut(
           if (resolvedDiffBase !== null) {
             const stage2DiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
             if (
-              pathsEqual(stage2DiffBase, canonicalExpectedArchive) ||
-              pathsEqual(stage2DiffBase, canonicalExpectedSha)
+              pathsOverlap(stage2DiffBase, canonicalExpectedArchive) ||
+              pathsOverlap(stage2DiffBase, canonicalExpectedSha)
             ) {
               throw new Error(
                 `Refusing to overwrite --diff-base "${resolvedDiffBase}" with newly packed archive "${expectedArchivePath}". Specify a different --out or --release-dir, or copy the baseline archive first.`,
@@ -3784,7 +3784,7 @@ export function formatCutUsage(): string {
     '  --bundle-force                   Atomically replace an existing non-symlink --bundle-out directory (requires --bundle-out)',
     '',
     'Diff Options (all gate flags require --diff-base):',
-    '  --diff-base <path>               Baseline release input (build-manifest.json, dist dir, or .tar.gz)',
+    '  --diff-base <path>               Baseline release input (build-manifest.json, dist dir, .tar.gz, or handoff bundle dir)',
     '  --fail-on-budget                 Assert head build size budget gate inside diff report (requires --diff-base)',
     '  --max-js-raw-delta-kb <kB>       Fail if total JS raw delta exceeds <kB> (finite >= 0; requires --diff-base)',
     '  --max-js-gzip-delta-kb <kB>      Fail if total JS gzip9 delta exceeds <kB> (finite >= 0; requires --diff-base)',

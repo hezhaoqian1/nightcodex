@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -11,6 +10,7 @@ import {
   evaluateBuildBudgets,
   extractChunkNameFromPath,
   extractChunkNameFromPathWithSortedKnown,
+  findForbiddenSymlinkAncestor,
   validateWindowsPathSegments,
 } from './build';
 import type {
@@ -21,15 +21,30 @@ import type {
   ChunkSizeBudget,
   ReleaseBudgetConfig,
 } from './build';
+import {
+  DEFAULT_MAX_BUNDLE_FILE_BYTES,
+  SHA256SUMS_FILENAME,
+  verifyReleaseBundle,
+} from './bundle';
 import { parseAndValidateDeterministicTarGz } from './pack';
+import { MAX_RECEIPT_FILE_BYTES, verifyReleaseReceipt } from './verify-receipt';
+import type { ReleaseReceiptVerifyReport } from './verify-receipt';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_DIR = path.dirname(THIS_FILE);
 export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
 
 const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
+const BUNDLE_RECEIPT_FILENAME = 'receipt.json';
+const BUNDLE_SCREENS_DIR_NAME = 'screens';
+const SHA256SUMS_FILENAME_LOWER = SHA256SUMS_FILENAME.toLowerCase();
 export const MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024; // 4 MiB
 export const MAX_ARCHIVE_FILE_BYTES = 64 * 1024 * 1024; // 64 MiB
+export { MAX_RECEIPT_FILE_BYTES };
+
+const OPEN_READONLY_NOFOLLOW =
+  fs.constants.O_RDONLY |
+  (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
 
 const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
   'html',
@@ -43,11 +58,12 @@ const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
-export type ReleaseInputKind = 'manifest-file' | 'dist-dir' | 'tar-gz';
+export type ReleaseInputKind = 'manifest-file' | 'dist-dir' | 'tar-gz' | 'bundle-dir';
 
 export interface LoadManifestOptions {
   readonly maxManifestBytes?: number;
   readonly maxArchiveBytes?: number;
+  readonly maxReceiptBytes?: number;
 }
 
 export interface LoadedReleaseInput {
@@ -233,6 +249,7 @@ export interface RunReleaseDiffOptions {
   readonly budgets?: ReleaseBudgetConfig;
   readonly maxManifestBytes?: number;
   readonly maxArchiveBytes?: number;
+  readonly maxReceiptBytes?: number;
 }
 
 interface AggregatedJsChunk {
@@ -321,14 +338,21 @@ function pathsEqual(a: string, b: string): boolean {
   return normalizePathForCompare(a) === normalizePathForCompare(b);
 }
 
-function isSameOrSubpath(parent: string, candidate: string): boolean {
+function isStrictSubpath(parent: string, child: string): boolean {
   const normParent = normalizePathForCompare(parent);
-  const normCandidate = normalizePathForCompare(candidate);
-  if (normParent === normCandidate) {
-    return true;
+  const normChild = normalizePathForCompare(child);
+  if (normParent === normChild) {
+    return false;
   }
   const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
-  return normCandidate.startsWith(prefix);
+  return normChild.startsWith(prefix);
+}
+
+function resolveStrictRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(resolved)
+    : fs.realpathSync(resolved);
 }
 
 function safeRealpath(inputPath: string): string {
@@ -342,84 +366,6 @@ function safeRealpath(inputPath: string): string {
       return resolved;
     }
   }
-}
-
-let cachedTrustedAncestorRoots: readonly string[] | null = null;
-
-function getTrustedAncestorRoots(): readonly string[] {
-  if (cachedTrustedAncestorRoots !== null) {
-    return cachedTrustedAncestorRoots;
-  }
-  const rawRoots =
-    process.platform === 'darwin'
-      ? [os.tmpdir(), REPO_ROOT, '/tmp', '/var/tmp']
-      : [os.tmpdir(), REPO_ROOT];
-  const out: string[] = [];
-  for (const r of rawRoots) {
-    const resolved = path.resolve(r);
-    if (!out.some((existing) => pathsEqual(existing, resolved))) {
-      out.push(resolved);
-    }
-    const real = safeRealpath(resolved);
-    if (!out.some((existing) => pathsEqual(existing, real))) {
-      out.push(real);
-    }
-  }
-  cachedTrustedAncestorRoots = out;
-  return out;
-}
-
-function findForbiddenSymlinkAncestor(
-  targetPath: string,
-):
-  | { readonly kind: 'ok' }
-  | { readonly kind: 'symlink'; readonly ancestor: string }
-  | { readonly kind: 'error'; readonly ancestor: string; readonly message: string } {
-  const resolvedTarget = path.resolve(targetPath);
-  const trustedRoots = getTrustedAncestorRoots();
-  const containingTrustedRoots = trustedRoots.filter((root) =>
-    isSameOrSubpath(root, resolvedTarget),
-  );
-
-  // Collect strictly ancestor directories bottom-up as pure strings (zero fs I/O),
-  // stopping at any containing trusted root or filesystem root, then walk strictly top-down
-  // so no descendant behind a forbidden symlink/junction ancestor is ever lstatSync'd.
-  const ancestorsToCheck: string[] = [];
-  let cursor = path.dirname(resolvedTarget);
-  while (!pathsEqual(cursor, resolvedTarget)) {
-    if (containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))) {
-      break;
-    }
-    const parent = path.dirname(cursor);
-    if (pathsEqual(parent, cursor)) {
-      break;
-    }
-    ancestorsToCheck.push(cursor);
-    cursor = parent;
-  }
-  ancestorsToCheck.reverse();
-
-  for (const ancestor of ancestorsToCheck) {
-    let stat: fs.Stats;
-    try {
-      stat = fs.lstatSync(ancestor);
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        return { kind: 'ok' };
-      }
-      return { kind: 'error', ancestor, message: formatUnknownError(err) };
-    }
-
-    if (stat.isSymbolicLink()) {
-      return { kind: 'symlink', ancestor };
-    }
-    if (!stat.isDirectory()) {
-      return { kind: 'ok' };
-    }
-  }
-
-  return { kind: 'ok' };
 }
 
 function assertSafeDiffWindowsPath(
@@ -747,7 +693,9 @@ function verifyActualEntriesAgainstManifest(
   manifest: BuildManifest,
   actualByPath: ReadonlyMap<string, ActualPayloadEntry>,
   sourceLabel: string,
+  options?: { readonly skipGzipRecheck?: boolean },
 ): void {
+  const skipGzipRecheck = options?.skipGzipRecheck === true;
   const declaredPaths = new Set<string>();
   let prevPath: string | null = null;
 
@@ -783,11 +731,13 @@ function verifyActualEntriesAgainstManifest(
         `${sourceLabel}: SHA-256 mismatch for "${normPath}": manifest=${file.sha256}, actual=${actualSha}.`,
       );
     }
-    const actualGzipBytes = zlib.gzipSync(actual.content, { level: 9 }).byteLength;
-    if (actualGzipBytes !== file.gzipBytes) {
-      throw new Error(
-        `${sourceLabel}: gzip9 byte size mismatch for "${normPath}": manifest=${file.gzipBytes}, actual=${actualGzipBytes}.`,
-      );
+    if (!skipGzipRecheck) {
+      const actualGzipBytes = zlib.gzipSync(actual.content, { level: 9 }).byteLength;
+      if (actualGzipBytes !== file.gzipBytes) {
+        throw new Error(
+          `${sourceLabel}: gzip9 byte size mismatch for "${normPath}": manifest=${file.gzipBytes}, actual=${actualGzipBytes}.`,
+        );
+      }
     }
   }
 
@@ -898,6 +848,509 @@ function parseBuildManifestJson(rawJson: string, label: string): BuildManifest {
   return validateBuildManifest(parsed, label);
 }
 
+function extractAndVerifyManifestFromTarGzBuffer(
+  gzBuffer: Buffer,
+  archiveLabel: string,
+  maxManifestBytes: number,
+  maxArchiveBytes: number,
+  options?: { readonly skipGzipRecheck?: boolean },
+): { readonly manifest: BuildManifest; readonly archivedFileCount: number } {
+  const parsedArchive = parseAndValidateDeterministicTarGz(gzBuffer, maxArchiveBytes);
+  const actualByPath = new Map<string, ActualPayloadEntry>();
+  let manifestEntry: (typeof parsedArchive.files)[number] | undefined;
+
+  for (const entry of parsedArchive.files) {
+    if (entry.path.toLowerCase() === BUILD_MANIFEST_FILENAME) {
+      if (entry.path !== BUILD_MANIFEST_FILENAME) {
+        throw new Error(
+          `Release archive "${archiveLabel}" contains mis-cased "${entry.path}" (expected exact "${BUILD_MANIFEST_FILENAME}").`,
+        );
+      }
+      manifestEntry = entry;
+      continue;
+    }
+    actualByPath.set(entry.path, {
+      path: entry.path,
+      rawBytes: entry.rawBytes,
+      content: entry.content,
+      sha256: entry.sha256,
+    });
+  }
+
+  if (manifestEntry === undefined) {
+    throw new Error(
+      `Release archive "${archiveLabel}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
+    );
+  }
+  if (manifestEntry.rawBytes <= 0 || manifestEntry.rawBytes > maxManifestBytes) {
+    throw new Error(
+      `Archived "${BUILD_MANIFEST_FILENAME}" inside "${archiveLabel}" size ${manifestEntry.rawBytes} B is outside allowed bounds (1..${maxManifestBytes} B).`,
+    );
+  }
+  const manifestLabel = `${archiveLabel}::${BUILD_MANIFEST_FILENAME}`;
+  const manifest = parseBuildManifestJson(
+    decodeStrictUtf8(manifestEntry.content, manifestLabel),
+    manifestLabel,
+  );
+  verifyActualEntriesAgainstManifest(manifest, actualByPath, archiveLabel, options);
+  return { manifest, archivedFileCount: parsedArchive.files.length };
+}
+
+function readRegularArchiveBufferSafe(
+  archivePath: string,
+  expectedParentCanonicalDir: string,
+  maxArchiveBytes: number,
+): Buffer {
+  let bigStat: fs.BigIntStats;
+  try {
+    bigStat = fs.lstatSync(archivePath, { bigint: true });
+  } catch (err: unknown) {
+    throw new Error(
+      `Release bundle archive "${archivePath}" cannot be inspected: ${formatUnknownError(err)}`,
+    );
+  }
+  if (bigStat.isSymbolicLink() || !bigStat.isFile()) {
+    throw new Error(
+      `Release bundle archive "${archivePath}" must be a regular file (symlinks are forbidden).`,
+    );
+  }
+
+  let canonicalArchivePath: string;
+  try {
+    canonicalArchivePath = resolveStrictRealpath(archivePath);
+  } catch (err: unknown) {
+    throw new Error(
+      `Failed to resolve canonical path for release bundle archive "${archivePath}": ${formatUnknownError(err)}`,
+    );
+  }
+  if (
+    !isStrictSubpath(expectedParentCanonicalDir, canonicalArchivePath) ||
+    !pathsEqual(path.dirname(canonicalArchivePath), expectedParentCanonicalDir)
+  ) {
+    throw new Error(
+      `Release bundle archive "${archivePath}" escapes bundle directory "${expectedParentCanonicalDir}".`,
+    );
+  }
+
+  const preSize = Number(bigStat.size);
+  if (!Number.isSafeInteger(preSize) || preSize <= 0 || preSize > maxArchiveBytes) {
+    throw new Error(
+      `Release bundle archive "${canonicalArchivePath}" size ${bigStat.size.toString()} B is outside allowed bounds (1..${maxArchiveBytes} B).`,
+    );
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(canonicalArchivePath, OPEN_READONLY_NOFOLLOW);
+    const fdStat = fs.fstatSync(fd, { bigint: true });
+    if (!fdStat.isFile()) {
+      throw new Error(`Release bundle archive "${canonicalArchivePath}" is no longer a regular file.`);
+    }
+    if (
+      bigStat.ino !== 0n &&
+      fdStat.ino !== 0n &&
+      (fdStat.dev !== bigStat.dev || fdStat.ino !== bigStat.ino)
+    ) {
+      throw new Error(
+        `Release bundle archive "${canonicalArchivePath}" was replaced on disk between inspection and open.`,
+      );
+    }
+    const fdSize = Number(fdStat.size);
+    if (!Number.isSafeInteger(fdSize) || fdSize <= 0 || fdSize > maxArchiveBytes) {
+      throw new Error(
+        `Release bundle archive "${canonicalArchivePath}" size ${fdStat.size.toString()} B is outside allowed bounds (1..${maxArchiveBytes} B).`,
+      );
+    }
+
+    const readBuf = Buffer.allocUnsafe(fdSize + 1);
+    let totalRead = 0;
+    while (totalRead < readBuf.byteLength) {
+      const chunkRead = fs.readSync(
+        fd,
+        readBuf,
+        totalRead,
+        readBuf.byteLength - totalRead,
+        totalRead,
+      );
+      if (chunkRead === 0) {
+        break;
+      }
+      totalRead += chunkRead;
+    }
+    if (totalRead > maxArchiveBytes) {
+      throw new Error(
+        `Release bundle archive "${canonicalArchivePath}" grew past maximum allowed size (${maxArchiveBytes} B) during read.`,
+      );
+    }
+    if (totalRead !== fdSize) {
+      throw new Error(
+        `Release bundle archive "${canonicalArchivePath}" size changed during read (expected ${fdSize} B, read ${totalRead} B).`,
+      );
+    }
+    return readBuf.subarray(0, totalRead);
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
+}
+
+interface RootDirClassification {
+  readonly hasExactBuildManifest: boolean;
+  readonly miscasedBuildManifestName: string | null;
+  readonly hasExactReceipt: boolean;
+  readonly miscasedReceiptName: string | null;
+  readonly hasExactSha256Sums: boolean;
+  readonly miscasedSha256SumsName: string | null;
+}
+
+function classifyReleaseDirRootEntries(entries: readonly string[]): RootDirClassification {
+  let hasExactBuildManifest = false;
+  let miscasedBuildManifestName: string | null = null;
+  let hasExactReceipt = false;
+  let miscasedReceiptName: string | null = null;
+  let hasExactSha256Sums = false;
+  let miscasedSha256SumsName: string | null = null;
+
+  for (const name of entries) {
+    const lower = name.toLowerCase();
+    if (lower === BUILD_MANIFEST_FILENAME) {
+      if (name === BUILD_MANIFEST_FILENAME) {
+        hasExactBuildManifest = true;
+      } else if (miscasedBuildManifestName === null) {
+        miscasedBuildManifestName = name;
+      }
+    } else if (lower === BUNDLE_RECEIPT_FILENAME) {
+      if (name === BUNDLE_RECEIPT_FILENAME) {
+        hasExactReceipt = true;
+      } else if (miscasedReceiptName === null) {
+        miscasedReceiptName = name;
+      }
+    } else if (lower === SHA256SUMS_FILENAME_LOWER) {
+      if (name === SHA256SUMS_FILENAME) {
+        hasExactSha256Sums = true;
+      } else if (miscasedSha256SumsName === null) {
+        miscasedSha256SumsName = name;
+      }
+    }
+  }
+
+  return {
+    hasExactBuildManifest,
+    miscasedBuildManifestName,
+    hasExactReceipt,
+    miscasedReceiptName,
+    hasExactSha256Sums,
+    miscasedSha256SumsName,
+  };
+}
+
+function loadManifestFromBundleDir(params: {
+  readonly inputPath: string;
+  readonly resolvedPath: string;
+  readonly hasExactSha256Sums: boolean;
+  readonly miscasedSha256SumsName: string | null;
+  readonly maxManifestBytes: number;
+  readonly maxArchiveBytes: number;
+  readonly maxReceiptBytes: number;
+}): LoadedReleaseInput {
+  const {
+    inputPath,
+    resolvedPath,
+    hasExactSha256Sums,
+    miscasedSha256SumsName,
+    maxManifestBytes,
+    maxArchiveBytes,
+    maxReceiptBytes,
+  } = params;
+
+  // Step B1: Strict directory canonicalization & Windows path verification.
+  let canonicalBundleDir: string;
+  try {
+    canonicalBundleDir = resolveStrictRealpath(resolvedPath);
+  } catch (err: unknown) {
+    throw new Error(
+      `Failed to resolve canonical path for release bundle directory "${resolvedPath}": ${formatUnknownError(err)}`,
+    );
+  }
+  assertSafeDiffWindowsPath(canonicalBundleDir, inputPath, 'release bundle directory');
+
+  let canonicalDirStat: fs.Stats;
+  try {
+    canonicalDirStat = fs.lstatSync(canonicalBundleDir);
+  } catch (err: unknown) {
+    throw new Error(
+      `Release bundle directory "${canonicalBundleDir}" cannot be inspected: ${formatUnknownError(err)}`,
+    );
+  }
+  if (canonicalDirStat.isSymbolicLink() || !canonicalDirStat.isDirectory()) {
+    throw new Error(
+      `Release bundle directory "${canonicalBundleDir}" must be a regular non-symlink directory.`,
+    );
+  }
+
+  if (miscasedSha256SumsName !== null) {
+    throw new Error(
+      `Release bundle directory "${canonicalBundleDir}" contains mis-cased "${miscasedSha256SumsName}" (expected exact "${SHA256SUMS_FILENAME}").`,
+    );
+  }
+
+  // Step B2: Exact-case receipt.json pre-check & strict containment.
+  const receiptPath = path.join(canonicalBundleDir, BUNDLE_RECEIPT_FILENAME);
+  let receiptStat: fs.Stats;
+  try {
+    receiptStat = fs.lstatSync(receiptPath);
+  } catch (err: unknown) {
+    throw new Error(
+      `Failed to inspect "${receiptPath}" inside release bundle directory: ${formatUnknownError(err)}`,
+    );
+  }
+  if (receiptStat.isSymbolicLink() || !receiptStat.isFile()) {
+    throw new Error(
+      `"${receiptPath}" inside release bundle directory must be a regular file (symlinks are forbidden).`,
+    );
+  }
+
+  let canonicalReceiptPath: string;
+  try {
+    canonicalReceiptPath = resolveStrictRealpath(receiptPath);
+  } catch (err: unknown) {
+    throw new Error(
+      `Failed to resolve canonical path for "${receiptPath}": ${formatUnknownError(err)}`,
+    );
+  }
+  if (
+    !isStrictSubpath(canonicalBundleDir, canonicalReceiptPath) ||
+    !pathsEqual(path.dirname(canonicalReceiptPath), canonicalBundleDir) ||
+    path.basename(canonicalReceiptPath) !== BUNDLE_RECEIPT_FILENAME
+  ) {
+    throw new Error(
+      `Receipt "${receiptPath}" escapes or mismatches exact filename inside release bundle directory "${canonicalBundleDir}".`,
+    );
+  }
+
+  // Step B3: Full offline bundle verification (single-pass verifyReleaseBundle when SHA256SUMS is present;
+  // relocated verifyReleaseReceipt otherwise).
+  let receiptReport: ReleaseReceiptVerifyReport;
+  if (hasExactSha256Sums) {
+    const bundleReport = verifyReleaseBundle({
+      bundleDir: canonicalBundleDir,
+      maxFileBytes: Math.max(DEFAULT_MAX_BUNDLE_FILE_BYTES, maxArchiveBytes, maxReceiptBytes),
+      maxReceiptBytes,
+      maxArchiveUncompressedBytes: maxArchiveBytes,
+    });
+    if (
+      !bundleReport.ok ||
+      bundleReport.errors.length > 0 ||
+      bundleReport.manifestVerification === null ||
+      !bundleReport.manifestVerification.ok ||
+      bundleReport.receiptVerification === null
+    ) {
+      const detail =
+        bundleReport.errors.length > 0
+          ? bundleReport.errors.join('; ')
+          : 'verifyReleaseBundle reported ok=false.';
+      throw new Error(
+        `Release bundle "${canonicalBundleDir}" failed bundle verification (${bundleReport.errors.length} error(s)): ${detail}`,
+      );
+    }
+    if (
+      !pathsEqual(bundleReport.bundleDir, canonicalBundleDir) ||
+      !pathsEqual(bundleReport.receiptPath, canonicalReceiptPath)
+    ) {
+      throw new Error(
+        `Release bundle "${canonicalBundleDir}" verification returned mismatched canonical paths.`,
+      );
+    }
+    receiptReport = bundleReport.receiptVerification;
+    if (
+      bundleReport.archiveSha256 !== receiptReport.archiveSha256 ||
+      bundleReport.aggregateSha256 !== receiptReport.aggregateSha256
+    ) {
+      throw new Error(
+        `Release bundle "${canonicalBundleDir}" bundle verification digests diverge from receipt verification.`,
+      );
+    }
+  } else {
+    receiptReport = verifyReleaseReceipt({
+      receiptPath: canonicalReceiptPath,
+      bundleDir: canonicalBundleDir,
+      maxReceiptBytes,
+      maxArchiveUncompressedBytes: maxArchiveBytes,
+    });
+  }
+
+  if (!receiptReport.ok || receiptReport.errors.length > 0) {
+    const detail =
+      receiptReport.errors.length > 0
+        ? receiptReport.errors.join('; ')
+        : 'verifyReleaseReceipt reported ok=false.';
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" failed receipt verification (${receiptReport.errors.length} error(s)): ${detail}`,
+    );
+  }
+
+  const verifiedArchivePath = receiptReport.archivePath;
+  const verifiedSha256Path = receiptReport.sha256FilePath;
+  const verifiedArchiveSha = receiptReport.archiveSha256;
+  const verifiedAggregateSha = receiptReport.aggregateSha256;
+  const verifiedPkgName = receiptReport.packageName;
+  const verifiedPkgVer = receiptReport.packageVersion;
+  const verifiedArchiveSummary = receiptReport.archiveVerify;
+
+  if (
+    receiptReport.resolutionMode !== 'relocated' ||
+    receiptReport.bundleDir === null ||
+    !pathsEqual(receiptReport.bundleDir, canonicalBundleDir) ||
+    !pathsEqual(receiptReport.receiptPath, canonicalReceiptPath) ||
+    verifiedArchivePath === null ||
+    verifiedSha256Path === null ||
+    verifiedArchiveSha === null ||
+    verifiedAggregateSha === null ||
+    verifiedPkgName === null ||
+    verifiedPkgVer === null ||
+    verifiedArchiveSummary === null ||
+    !verifiedArchiveSummary.ok ||
+    !verifiedArchiveSummary.budgetsOk ||
+    verifiedArchiveSummary.archiveSha256 !== verifiedArchiveSha ||
+    verifiedArchiveSummary.aggregateSha256 !== verifiedAggregateSha
+  ) {
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" receipt verification returned incomplete or inconsistent provenance metadata.`,
+    );
+  }
+
+  // Step B4: Strict containment & exact-case live root listing defense-in-depth (including concurrent SHA256SUMS changes).
+  if (
+    pathsEqual(verifiedArchivePath, verifiedSha256Path) ||
+    !isStrictSubpath(canonicalBundleDir, verifiedArchivePath) ||
+    !pathsEqual(path.dirname(verifiedArchivePath), canonicalBundleDir) ||
+    !isStrictSubpath(canonicalBundleDir, verifiedSha256Path) ||
+    !pathsEqual(path.dirname(verifiedSha256Path), canonicalBundleDir)
+  ) {
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" resolved archive or checksum path outside bundle root.`,
+    );
+  }
+
+  const archiveBasename = path.basename(verifiedArchivePath);
+  const sha256Basename = path.basename(verifiedSha256Path);
+
+  let liveRootEntries: string[];
+  try {
+    liveRootEntries = fs.readdirSync(canonicalBundleDir);
+  } catch (err: unknown) {
+    throw new Error(
+      `Failed to re-read release bundle directory "${canonicalBundleDir}": ${formatUnknownError(err)}`,
+    );
+  }
+  const liveRootClass = classifyReleaseDirRootEntries(liveRootEntries);
+  if (liveRootClass.hasExactBuildManifest || liveRootClass.miscasedBuildManifestName !== null) {
+    throw new Error(
+      `Release directory "${canonicalBundleDir}" is ambiguous: contains both "${BUILD_MANIFEST_FILENAME}" and "${BUNDLE_RECEIPT_FILENAME}".`,
+    );
+  }
+  if (liveRootClass.miscasedReceiptName !== null) {
+    throw new Error(
+      `Release bundle directory "${canonicalBundleDir}" contains mis-cased "${liveRootClass.miscasedReceiptName}" (expected exact "${BUNDLE_RECEIPT_FILENAME}").`,
+    );
+  }
+  if (liveRootClass.miscasedSha256SumsName !== null) {
+    throw new Error(
+      `Release bundle directory "${canonicalBundleDir}" contains mis-cased "${liveRootClass.miscasedSha256SumsName}" (expected exact "${SHA256SUMS_FILENAME}").`,
+    );
+  }
+  if (!hasExactSha256Sums && liveRootClass.hasExactSha256Sums) {
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" gained "${SHA256SUMS_FILENAME}" concurrently during verification; retry against a stable bundle directory.`,
+    );
+  }
+  if (hasExactSha256Sums && !liveRootClass.hasExactSha256Sums) {
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" lost "${SHA256SUMS_FILENAME}" concurrently during verification.`,
+    );
+  }
+
+  const liveRootSet = new Set<string>(liveRootEntries);
+  if (
+    !liveRootSet.has(BUNDLE_RECEIPT_FILENAME) ||
+    !liveRootSet.has(archiveBasename) ||
+    !liveRootSet.has(sha256Basename)
+  ) {
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" is missing exact-case required files ("${BUNDLE_RECEIPT_FILENAME}", "${archiveBasename}", "${sha256Basename}").`,
+    );
+  }
+
+  if (receiptReport.screenshots.checked) {
+    const resolvedScreensDir = receiptReport.screenshots.resolvedDir;
+    if (
+      !receiptReport.screenshots.ok ||
+      resolvedScreensDir === null ||
+      !isStrictSubpath(canonicalBundleDir, resolvedScreensDir) ||
+      !pathsEqual(path.dirname(resolvedScreensDir), canonicalBundleDir) ||
+      !liveRootSet.has(BUNDLE_SCREENS_DIR_NAME)
+    ) {
+      throw new Error(
+        `Release bundle "${canonicalBundleDir}" screenshots directory failed exact-case containment check (expected "${BUNDLE_SCREENS_DIR_NAME}").`,
+      );
+    }
+  }
+
+  // Step B6: TOCTOU-safe O_NOFOLLOW archive read, SHA-256 pin, BuildManifest extraction & provenance parity.
+  const gzBuffer = readRegularArchiveBufferSafe(
+    verifiedArchivePath,
+    canonicalBundleDir,
+    maxArchiveBytes,
+  );
+  const actualArchiveSha = sha256Hex(gzBuffer);
+  if (
+    gzBuffer.byteLength !== verifiedArchiveSummary.archiveBytes ||
+    actualArchiveSha !== verifiedArchiveSha
+  ) {
+    throw new Error(
+      `Release bundle archive "${verifiedArchivePath}" changed on disk during verification (expected ${verifiedArchiveSummary.archiveBytes} B / ${verifiedArchiveSha}, read ${gzBuffer.byteLength} B / ${actualArchiveSha}).`,
+    );
+  }
+
+  // Archive bytes are cryptographically pinned to verifiedArchiveSha (already level-9 gzip9-checked by
+  // verifyReleaseArchive in Step B3), so skip duplicate per-file zlib.gzipSync recompression here.
+  const { manifest, archivedFileCount } = extractAndVerifyManifestFromTarGzBuffer(
+    gzBuffer,
+    verifiedArchivePath,
+    maxManifestBytes,
+    maxArchiveBytes,
+    { skipGzipRecheck: true },
+  );
+
+  if (manifest.aggregateSha256 !== verifiedAggregateSha) {
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" manifest aggregateSha256 mismatch vs receipt: receipt=${verifiedAggregateSha}, archive=${manifest.aggregateSha256}.`,
+    );
+  }
+  if (manifest.packageName !== verifiedPkgName || manifest.packageVersion !== verifiedPkgVer) {
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" package identity mismatch vs receipt: receipt="${verifiedPkgName}@${verifiedPkgVer}", archive="${manifest.packageName}@${manifest.packageVersion}".`,
+    );
+  }
+  if (archivedFileCount !== verifiedArchiveSummary.fileCount) {
+    throw new Error(
+      `Release bundle "${canonicalBundleDir}" archive file count mismatch vs receipt verification: verified=${verifiedArchiveSummary.fileCount}, extracted=${archivedFileCount}.`,
+    );
+  }
+
+  return {
+    inputPath,
+    resolvedPath,
+    inputKind: 'bundle-dir',
+    manifest,
+  };
+}
+
 export function loadManifestFromReleaseInput(
   inputPath: string,
   options?: LoadManifestOptions,
@@ -925,6 +1378,10 @@ export function loadManifestFromReleaseInput(
     options?.maxArchiveBytes !== undefined
       ? assertPositiveSafeInt(options.maxArchiveBytes, 'maxArchiveBytes')
       : MAX_ARCHIVE_FILE_BYTES;
+  const maxReceiptBytes =
+    options?.maxReceiptBytes !== undefined
+      ? assertPositiveSafeInt(options.maxReceiptBytes, 'maxReceiptBytes')
+      : MAX_RECEIPT_FILE_BYTES;
 
   const resolvedPath = path.resolve(inputPath);
   assertSafeDiffWindowsPath(resolvedPath, inputPath, 'release input');
@@ -954,7 +1411,7 @@ export function loadManifestFromReleaseInput(
   }
 
   if (stat.isDirectory()) {
-    // Check root directory listing first for exact manifest casing (O(root entries), before reading any payload files).
+    // Check root directory listing first for zero-ambiguity classification & exact casing (before reading payload files).
     let rootEntries: string[];
     try {
       rootEntries = fs.readdirSync(resolvedPath);
@@ -962,21 +1419,42 @@ export function loadManifestFromReleaseInput(
       const msg = formatUnknownError(err);
       throw new Error(`Failed to read release directory "${resolvedPath}": ${msg}`);
     }
-    let hasRootExactManifest = false;
-    for (const rootName of rootEntries) {
-      if (rootName.toLowerCase() === BUILD_MANIFEST_FILENAME) {
-        if (rootName !== BUILD_MANIFEST_FILENAME) {
-          throw new Error(
-            `Release directory "${resolvedPath}" contains mis-cased "${rootName}" (expected exact "${BUILD_MANIFEST_FILENAME}").`,
-          );
-        }
-        hasRootExactManifest = true;
-      }
-    }
-    if (!hasRootExactManifest) {
+    const rootClass = classifyReleaseDirRootEntries(rootEntries);
+
+    if (rootClass.miscasedBuildManifestName !== null) {
       throw new Error(
-        `Release directory "${resolvedPath}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
+        `Release directory "${resolvedPath}" contains mis-cased "${rootClass.miscasedBuildManifestName}" (expected exact "${BUILD_MANIFEST_FILENAME}").`,
       );
+    }
+    if (
+      rootClass.hasExactBuildManifest &&
+      (rootClass.hasExactReceipt || rootClass.miscasedReceiptName !== null)
+    ) {
+      throw new Error(
+        `Release directory "${resolvedPath}" is ambiguous: contains both "${BUILD_MANIFEST_FILENAME}" and "${rootClass.miscasedReceiptName ?? BUNDLE_RECEIPT_FILENAME}". Pass either a dist directory or a release handoff bundle directory.`,
+      );
+    }
+
+    if (!rootClass.hasExactBuildManifest) {
+      if (rootClass.miscasedReceiptName !== null) {
+        throw new Error(
+          `Release directory "${resolvedPath}" contains mis-cased "${rootClass.miscasedReceiptName}" (expected exact "${BUNDLE_RECEIPT_FILENAME}").`,
+        );
+      }
+      if (!rootClass.hasExactReceipt) {
+        throw new Error(
+          `Release directory "${resolvedPath}" is missing required "${BUILD_MANIFEST_FILENAME}" (or "${BUNDLE_RECEIPT_FILENAME}" for a release handoff bundle directory).`,
+        );
+      }
+      return loadManifestFromBundleDir({
+        inputPath,
+        resolvedPath,
+        hasExactSha256Sums: rootClass.hasExactSha256Sums,
+        miscasedSha256SumsName: rootClass.miscasedSha256SumsName,
+        maxManifestBytes,
+        maxArchiveBytes,
+        maxReceiptBytes,
+      });
     }
 
     const manifestPath = path.join(resolvedPath, BUILD_MANIFEST_FILENAME);
@@ -1038,44 +1516,12 @@ export function loadManifestFromReleaseInput(
       );
     }
     const gzBuffer = fs.readFileSync(resolvedPath);
-    const parsedArchive = parseAndValidateDeterministicTarGz(gzBuffer, maxArchiveBytes);
-    const actualByPath = new Map<string, ActualPayloadEntry>();
-    let manifestEntry: (typeof parsedArchive.files)[number] | undefined;
-
-    for (const entry of parsedArchive.files) {
-      if (entry.path.toLowerCase() === BUILD_MANIFEST_FILENAME) {
-        if (entry.path !== BUILD_MANIFEST_FILENAME) {
-          throw new Error(
-            `Release archive "${resolvedPath}" contains mis-cased "${entry.path}" (expected exact "${BUILD_MANIFEST_FILENAME}").`,
-          );
-        }
-        manifestEntry = entry;
-        continue;
-      }
-      actualByPath.set(entry.path, {
-        path: entry.path,
-        rawBytes: entry.rawBytes,
-        content: entry.content,
-        sha256: entry.sha256,
-      });
-    }
-
-    if (manifestEntry === undefined) {
-      throw new Error(
-        `Release archive "${resolvedPath}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
-      );
-    }
-    if (manifestEntry.rawBytes <= 0 || manifestEntry.rawBytes > maxManifestBytes) {
-      throw new Error(
-        `Archived "${BUILD_MANIFEST_FILENAME}" inside "${resolvedPath}" size ${manifestEntry.rawBytes} B is outside allowed bounds (1..${maxManifestBytes} B).`,
-      );
-    }
-    const manifestLabel = `${resolvedPath}::${BUILD_MANIFEST_FILENAME}`;
-    const manifest = parseBuildManifestJson(
-      decodeStrictUtf8(manifestEntry.content, manifestLabel),
-      manifestLabel,
+    const { manifest } = extractAndVerifyManifestFromTarGzBuffer(
+      gzBuffer,
+      resolvedPath,
+      maxManifestBytes,
+      maxArchiveBytes,
     );
-    verifyActualEntriesAgainstManifest(manifest, actualByPath, resolvedPath);
     return {
       inputPath,
       resolvedPath,
@@ -1344,9 +1790,14 @@ export function diffReleaseManifests(
         `Invalid ${label}.inputPath "${formatUntrustedValue(metaPath)}" (expected non-empty string without control characters).`,
       );
     }
-    if (metaKind !== 'manifest-file' && metaKind !== 'dist-dir' && metaKind !== 'tar-gz') {
+    if (
+      metaKind !== 'manifest-file' &&
+      metaKind !== 'dist-dir' &&
+      metaKind !== 'tar-gz' &&
+      metaKind !== 'bundle-dir'
+    ) {
       throw new Error(
-        `Invalid ${label}.inputKind "${formatUntrustedValue(metaKind)}" (expected "manifest-file", "dist-dir", or "tar-gz").`,
+        `Invalid ${label}.inputKind "${formatUntrustedValue(metaKind)}" (expected "manifest-file", "dist-dir", "tar-gz", or "bundle-dir").`,
       );
     }
     return { inputPath: metaPath, inputKind: metaKind };
@@ -1886,6 +2337,8 @@ export function runReleaseDiff(
     'maxManifestBytes' in options ? options.maxManifestBytes : undefined;
   const maxArchiveBytes =
     'maxArchiveBytes' in options ? options.maxArchiveBytes : undefined;
+  const maxReceiptBytes =
+    'maxReceiptBytes' in options ? options.maxReceiptBytes : undefined;
   let budgets: ReleaseBudgetConfig = DEFAULT_RELEASE_BUDGETS;
   if ('budgets' in options && options.budgets !== undefined) {
     if (!isPlainObject(options.budgets)) {
@@ -1898,6 +2351,7 @@ export function runReleaseDiff(
   const loadOpts: LoadManifestOptions = {
     ...(maxManifestBytes !== undefined ? { maxManifestBytes } : {}),
     ...(maxArchiveBytes !== undefined ? { maxArchiveBytes } : {}),
+    ...(maxReceiptBytes !== undefined ? { maxReceiptBytes } : {}),
   };
 
   if (options.failOnBudget !== undefined && typeof options.failOnBudget !== 'boolean') {
@@ -1978,9 +2432,10 @@ export function formatDiffUsage(): string {
     '  - Regular build-manifest.json file (<= 4 MiB)',
     '  - Regular release directory containing build-manifest.json (e.g. ./dist)',
     '  - Regular deterministic .tar.gz release archive (<= 64 MiB)',
+    '  - Regular release handoff bundle directory containing receipt.json (e.g. .vite/release/handoff-v0.1.0)',
     '',
     'Options:',
-    '  --base <path>                    Baseline release input (manifest JSON, dist dir, or .tar.gz)',
+    '  --base <path>                    Baseline release input (manifest JSON, dist dir, .tar.gz, or handoff bundle dir)',
     '  --head <path>                    Target release input (default: <repoRoot>/dist)',
     '  --fail-on-budget                 Exit 1 if head build violates any release size budget',
     '  --max-js-raw-delta-kb <kB>       Exit 1 if total JS raw delta exceeds <kB> (finite >= 0)',

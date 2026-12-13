@@ -6405,4 +6405,208 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18: runReleaseCut supports direct handoff bundle-dir as --diff-base (even nested inside --release-dir), enforces symmetric overlap guards before Stage 1, and updates formatCutUsage', async () => {
+    expect(formatCutUsage()).toMatch(/--diff-base.*handoff bundle dir/i);
+
+    const tmpRepo = makeTempDir('nightcodex-cut-c18-');
+    try {
+      const distDir = path.join(tmpRepo, 'custom-dist');
+      const relDirV1 = path.join(tmpRepo, '.vite', 'release-v1');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const handoffV1 = path.join(relDir, 'handoff-v0.1.0');
+      const { manifest } = writeSyntheticValidDist(distDir);
+      const manifestSha = sha256Hex(fs.readFileSync(path.join(distDir, 'build-manifest.json')));
+
+      // Cut #1: create a real portable handoff bundle located inside Cut #2's relDir
+      const cut1 = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDirV1,
+          bundleOut: handoffV1,
+          runners: {
+            runPreflight: async (opts) =>
+              makeStubPreflightReport(opts.outDir ?? distDir, {
+                ok: true,
+                mode: opts.mode,
+                aggregateSha256: manifest.aggregateSha256,
+                manifestSha256: manifestSha,
+              }),
+          },
+        },
+        tmpRepo,
+      );
+      expect(cut1.ok, cut1.failureReasons.join('\n')).toBe(true);
+      expect(verifyReleaseBundle({ bundleDir: handoffV1 }).ok).toBe(true);
+
+      // Cut #2: use handoffV1 (inside relDir!) directly as --diff-base and emit a new handoffV2
+      const handoffV2 = path.join(tmpRepo, '.vite', 'handoff-v0.1.0-next');
+      const cut2 = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          diffBase: handoffV1,
+          failOnBudget: true,
+          maxJsRawDeltaKb: 0,
+          maxJsGzipDeltaKb: 0,
+          bundleOut: handoffV2,
+          runners: {
+            runPreflight: async (opts) =>
+              makeStubPreflightReport(opts.outDir ?? distDir, {
+                ok: true,
+                mode: opts.mode,
+                aggregateSha256: manifest.aggregateSha256,
+                manifestSha256: manifestSha,
+              }),
+          },
+        },
+        tmpRepo,
+      );
+      expect(cut2.ok, cut2.failureReasons.join('\n')).toBe(true);
+      expect(cut2.diff).not.toBeNull();
+      expect(cut2.diff?.base.inputKind).toBe('bundle-dir');
+      expect(cut2.diff?.head.inputKind).toBe('tar-gz');
+      expect(cut2.diff?.totalsDiff.jsRawBytes.deltaBytes).toBe(0);
+      expect(verifySha256SumsManifest(handoffV1).ok).toBe(true);
+      expect(verifyReleaseBundle({ bundleDir: handoffV2 }).ok).toBe(true);
+
+      // Symmetric overlap guards BEFORE Stage 1 preflight:
+      const preflightSpy = vi.fn(async (opts: { readonly outDir?: string; readonly mode: 'fast' | 'full' }) =>
+        makeStubPreflightReport(opts.outDir ?? distDir, {
+          ok: true,
+          mode: opts.mode,
+          aggregateSha256: manifest.aggregateSha256,
+          manifestSha256: manifestSha,
+        }),
+      );
+      for (const [label, overlapOpts, expectedRe] of [
+        [
+          'diffBase === releaseDir',
+          { mode: 'fast' as const, outDir: distDir, releaseDir: handoffV1, diffBase: handoffV1 },
+          /Refusing --diff-base.*--release-dir/i,
+        ],
+        [
+          'out inside diffBase',
+          {
+            mode: 'fast' as const,
+            outDir: distDir,
+            outFile: path.join(handoffV1, 'head.tar.gz'),
+            diffBase: handoffV1,
+          },
+          /Refusing --diff-base.*--out/i,
+        ],
+        [
+          'reportOut inside diffBase',
+          {
+            mode: 'fast' as const,
+            outDir: distDir,
+            releaseDir: path.join(tmpRepo, '.vite', 'rel-alt'),
+            reportOut: path.join(handoffV1, 'receipt.json'),
+            diffBase: handoffV1,
+          },
+          /Refusing .*--report-out.*--diff-base/i,
+        ],
+        [
+          'smokeScreenshotsDir inside diffBase',
+          {
+            mode: 'fast' as const,
+            outDir: distDir,
+            releaseDir: path.join(tmpRepo, '.vite', 'rel-alt'),
+            smoke: true,
+            smokeScreenshotsDir: path.join(handoffV1, 'screens'),
+            diffBase: handoffV1,
+          },
+          /Refusing --smoke-screenshots-dir.*--diff-base/i,
+        ],
+        [
+          'bundleOut overlaps diffBase',
+          {
+            mode: 'fast' as const,
+            outDir: distDir,
+            releaseDir: path.join(tmpRepo, '.vite', 'rel-alt'),
+            bundleOut: handoffV1,
+            diffBase: handoffV1,
+          },
+          /Refusing --bundle-out.*overlapping --diff-base/i,
+        ],
+      ] as const) {
+        preflightSpy.mockClear();
+        await expect(
+          runReleaseCut({ ...overlapOpts, runners: { runPreflight: preflightSpy } }, tmpRepo),
+          label,
+        ).rejects.toThrow(expectedRe);
+        expect(preflightSpy, `${label} must fail BEFORE Stage 1 preflight`).not.toHaveBeenCalled();
+      }
+
+      // Commit 18 R1 Audit (P2 #4): Stage 0 predicted-archive symmetric pathsOverlap (regular file & nested subpath under predictedDefaultArchive)
+      const pkgRepo = path.join(tmpRepo, 'pkg-repo');
+      const pkgRelDir = path.join(pkgRepo, '.vite', 'release');
+      fs.mkdirSync(pkgRelDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(pkgRepo, 'package.json'),
+        `${JSON.stringify({ name: 'nightcodex', version: '0.1.0' }, null, 2)}\n`,
+        'utf8',
+      );
+      const predictedArchivePath = path.join(pkgRelDir, 'nightcodex-0.1.0.tar.gz');
+      const nestedUnderPredicted = path.join(predictedArchivePath, 'nested-base');
+      preflightSpy.mockClear();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: 'dist',
+            releaseDir: pkgRelDir,
+            diffBase: nestedUnderPredicted,
+            runners: {
+              runPreflight: preflightSpy,
+              runDiff: () => {
+                throw new Error('should not reach diff');
+              },
+            },
+          },
+          pkgRepo,
+        ),
+        'Stage 0 diffBase nested inside predictedDefaultArchive',
+      ).rejects.toThrow(/Refusing --diff-base.*expected archive output/i);
+      expect(preflightSpy, 'Stage 0 predicted-archive overlap must fail BEFORE Stage 1 preflight').not.toHaveBeenCalled();
+
+      // Commit 18 R1 Audit (P2 #4): Stage 2 post-preflight expected-archive symmetric pathsOverlap (no package.json in repoRoot)
+      const noPkgRepo = path.join(tmpRepo, 'no-pkg-stage2');
+      const noPkgRelDir = path.join(noPkgRepo, '.vite', 'release');
+      fs.mkdirSync(noPkgRelDir, { recursive: true });
+      const nestedUnderExpected = path.join(noPkgRelDir, 'custompkg-9.9.9.tar.gz', 'nested-base');
+      const stage2Overlap = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'dist',
+          releaseDir: noPkgRelDir,
+          diffBase: nestedUnderExpected,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!, {
+                packageName: 'custompkg',
+                packageVersion: '9.9.9',
+              });
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            runDiff: () => {
+              throw new Error('should not reach diff');
+            },
+          },
+        },
+        noPkgRepo,
+      );
+      expect(stage2Overlap.ok).toBe(false);
+      expect(stage2Overlap.steps.find((s) => s.id === 'pack')?.status).toBe('failed');
+      expect(stage2Overlap.failureReasons[0]).toMatch(/Refusing to overwrite --diff-base/i);
+      expect(fs.existsSync(path.join(noPkgRelDir, 'custompkg-9.9.9.tar.gz'))).toBe(false);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });
