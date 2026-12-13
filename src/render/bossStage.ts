@@ -373,6 +373,8 @@ const PANEL_BG = withAlpha(PALETTE.bgPanel, 0.94); const CHIP_BG = withAlpha(PAL
 const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
 const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
 const THRESHOLD_PILL_BG = withAlpha(PALETTE.inkDeep, 0.88);
+/** Matches DOM `.nc-status-badge--weakness` (`#D8C2FA`) for >= 9.7:1 WCAG AAA + CVD contrast on Boss HUD panel/inkDeep. */
+const BOSS_WEAKNESS_TEXT = '#D8C2FA';
 const SEAL_INSET = withAlpha(PALETTE.inkDeep, 0.55); const AMBER_INNER = withAlpha(PALETTE.amberPrimary, 0.60);
 const CORAL_INNER = withAlpha(PALETTE.dangerCoral, 0.68); const CHARGE_TINT = withAlpha(PALETTE.dangerCoral, 0.10);
 const SUMMON_FILL = withAlpha(PALETTE.foeOchre, 0.18); const JADE_GLOW = withAlpha(PALETTE.jadeBright, 0.16);
@@ -1167,8 +1169,8 @@ export function drawBossHudBar(
       const usedAfterWk = usedAfterSh + (showWk ? gap + wkTW : 0);
       const showHs = usedAfterWk + gap + hsTW <= availStatW;
       let statR = contentRight;
-      if (showHs) { drawText(ctx, FONT_MONO_12, strCache.hsT, statR, statY, PALETTE.textMuted, 'right', 2.0, hsTW); statR -= hsTW + gap; }
-      if (showWk) { drawText(ctx, FONT_MONO_12, strCache.wkT, statR, statY, PALETTE.weaknessViolet, 'right', 2.0, wkTW); statR -= wkTW + gap; }
+      if (showHs) { drawText(ctx, FONT_MONO_12, strCache.hsT, statR, statY, PALETTE.textSecondary, 'right', 2.0, hsTW); statR -= hsTW + gap; }
+      if (showWk) { drawText(ctx, FONT_MONO_12, strCache.wkT, statR, statY, BOSS_WEAKNESS_TEXT, 'right', 2.0, wkTW); statR -= wkTW + gap; }
       if (showSh) { drawText(ctx, FONT_MONO_12, strCache.shT, statR, statY, PALETTE.jadeBright, 'right', 2.0, shTW); statR -= shTW + gap; }
       drawText(ctx, FONT_MONO_12, strCache.hpT, statR, statY, PALETTE.textPrimary, 'right', 2.2, Math.min(hpTW, Math.max(48, statR - minStatX)));
     }

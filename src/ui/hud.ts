@@ -8894,7 +8894,9 @@ export function mountHud(
     let nextSig = String(active.length);
     for (let i = 0; i < active.length; i += 1) {
       const b = active[i]!;
-      nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
+      const safeLabelForSig =
+        typeof b.label === 'string' && b.label.trim().length > 0 ? b.label.trim() : b.tag;
+      nextSig += `\u001e${b.tag}\u001f${safeLabelForSig}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
     }
     if (nextSig === lastRelicSynergySignature) {
       if (
@@ -8913,18 +8915,28 @@ export function mountHud(
     synergyStrip.hidden = false;
     synergyButtonByTag.clear();
 
+    const isCrowdedSynergies = active.length >= 5;
     const pills: HTMLButtonElement[] = [];
     for (let i = 0; i < active.length; i += 1) {
       const badge = active[i]!;
       const isTier2 = badge.tier === 2;
       const safeCount = safeInt(badge.count, isTier2 ? 3 : 2);
+      const safeLabel =
+        typeof badge.label === 'string' && badge.label.trim().length > 0
+          ? badge.label.trim()
+          : badge.tag;
       const fallbackLabel = isTier2
-        ? `❖ ${badge.label} ${safeCount}件·极鸣`
-        : `✦ ${badge.label} ${safeCount}件`;
-      const labelText =
+        ? `❖ ${safeLabel} ${safeCount}件·极鸣`
+        : `✦ ${safeLabel} ${safeCount}件`;
+      const fullLabelText =
         typeof badge.pillLabel === 'string' && badge.pillLabel.trim().length > 0
           ? badge.pillLabel.trim()
           : fallbackLabel;
+      const labelText = isCrowdedSynergies
+        ? isTier2
+          ? `❖ ${safeLabel}${safeCount}·极`
+          : `✦ ${safeLabel}${safeCount}`
+        : fullLabelText;
       const pill = createEl(
         'button',
         isTier2 ? 'nc-synergy-pill nc-synergy-pill--tier2 nc-num' : 'nc-synergy-pill nc-num',
@@ -8937,7 +8949,7 @@ export function mountHud(
       const tipText =
         typeof badge.tooltip === 'string' && badge.tooltip.trim().length > 0
           ? badge.tooltip.trim()
-          : `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`;
+          : `${safeLabel} ${safeCount}件：${badge.activeBonusSummary}`;
       pill.title = tipText;
       pill.setAttribute('aria-label', tipText);
       synergyButtonByTag.set(badge.tag, pill);
