@@ -2790,6 +2790,7 @@ export class ExploreScene extends Phaser.Scene {
   private pendingBattleBackdropPrebake = false;
   private pendingBattleEntranceHudReveal = false;
   private pendingBattleEntranceFeedbackFlush = false;
+  private pendingTerminalSettlementRedrawSplit = false;
   private battleSpotlightCanvas: HTMLCanvasElement | null = null;
   private gpuWarmupCanvas: HTMLCanvasElement | null = null;
   private gpuWarmupReleaseFrames = 0;
@@ -8390,8 +8391,12 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    const splitTerminalSettlementRedraw = this.pendingTerminalSettlementRedrawSplit;
+    this.pendingTerminalSettlementRedrawSplit = false;
     const splitStageRedraw =
-      splitDeferredBattleExitRedraw || splitBattleEntranceHudRevealRedraw;
+      splitDeferredBattleExitRedraw ||
+      splitBattleEntranceHudRevealRedraw ||
+      splitTerminalSettlementRedraw;
     if (splitStageRedraw) {
       this.stageDirty = true;
     }
@@ -9853,6 +9858,7 @@ export class ExploreScene extends Phaser.Scene {
           this.isPreview,
           {
             reducedMotion: this.reducedMotion,
+            deferInitialFocus: this.isLiveRafLoopRunning(),
             ...(unlockNoticeTitles !== undefined ? { unlockNoticeTitles } : {}),
           },
         );
@@ -12545,6 +12551,13 @@ export class ExploreScene extends Phaser.Scene {
     );
     this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
     this.syncAmbience();
+    if (
+      prevState.phase !== nextState.phase &&
+      (nextState.phase === 'gameover' || nextState.phase === 'victory') &&
+      this.isLiveRafLoopRunning()
+    ) {
+      this.pendingTerminalSettlementRedrawSplit = true;
+    }
     this.requestStageRedraw(isRepeat);
   }
 
@@ -24220,9 +24233,16 @@ export class ExploreScene extends Phaser.Scene {
         if (this.settlementBackdropCanvas != null) {
           this.releaseSettlementBackdropCanvas();
         }
-        drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
-        ctx.fillStyle = SETTLEMENT_VEIL_FILL;
-        ctx.fillRect(0, 0, width, height);
+        if (liveRaf && this.settlementOverlay?.isOpen() === true) {
+          ctx.fillStyle = '#0B0F1A';
+          ctx.fillRect(0, 0, width, height);
+          ctx.fillStyle = SETTLEMENT_VEIL_FILL;
+          ctx.fillRect(0, 0, width, height);
+        } else {
+          drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
+          ctx.fillStyle = SETTLEMENT_VEIL_FILL;
+          ctx.fillRect(0, 0, width, height);
+        }
         blittedBackdrop = true;
       }
     }
@@ -24543,6 +24563,7 @@ export class ExploreScene extends Phaser.Scene {
     this.lastKnownCodexButtonPos = null;
     this.pendingBattleEntranceHudReveal = false;
     this.pendingBattleEntranceFeedbackFlush = false;
+    this.pendingTerminalSettlementRedrawSplit = false;
     if (typeof document !== 'undefined' && document !== null) {
       safeRun(() => document.removeEventListener('visibilitychange', this.handleVisibilityChange));
     }

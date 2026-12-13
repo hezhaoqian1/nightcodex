@@ -502,7 +502,7 @@
 
 .nc-battle-actions.is-cadence-locked .nc-battle-action-btn:not(:disabled),
 .nc-battle-actions[data-cadence-locked="true"] .nc-battle-action-btn:not(:disabled) {
-  opacity: 0.76;
+  opacity: 0.86;
 }
 
 .nc-battle-actions.is-cadence-locked .nc-battle-action-btn--target:not(:disabled),
@@ -2644,6 +2644,17 @@
   border-style: dashed;
   border-color: var(--nc-danger-coral);
   color: #F4B8AE;
+}
+
+.nc-factor-chip--interactive {
+  cursor: help;
+  text-decoration: underline dotted rgba(226, 164, 79, 0.76);
+  text-underline-offset: 2px;
+}
+
+.nc-factor-chip--interactive:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 1px;
 }
 
 /* R69-B7M Top #1: Brighten negative binding-factor chip & add subtle dark-crimson fill + left breathing room (preserves R68-B1 baseline above) */
@@ -8263,6 +8274,11 @@
   background: rgba(25, 34, 56, 0.78);
 }
 
+/* R69-B8K ([R132-4] WCAG 2.1 SC 1.4.11 >= 3.0:1 across Normal + 3-CVD; preserves R69-B8I baseline selector above) */
+.nc-altar-downside > .nc-altar-member-strip-row > .nc-altar-member-strip > .nc-altar-member-token {
+  border-color: var(--nc-border-strong);
+}
+
 .nc-altar-member-strip-row .nc-altar-member-name {
   color: var(--nc-text-primary);
 }
@@ -11054,10 +11070,17 @@
   }
 }
 
-/* R69-B8J (@mon-core [R127-Play-1][P1]): Expand 720p synergy-active relic panel up to min(552px, calc(100% - 704px)) (544px at 1280x720: 1248px dock - 692px party strip - 12px gap, zero flex-shrink overshoot; 8/8 ultra-dense synergies <= 502px <= 522px inner width) */
+/* R69-B8J (@mon-core [R127-Play-1][P1]): Expand 720p synergy-active relic panel to min(552px, calc(100% - 704px)) (544px at 1280x720) */
 @media (min-width: 1121px) and (max-width: 1439px) and (max-height: 780px) {
   .nc-bottom-dock > .nc-relic-panel.nc-relic-panel--has-synergies {
     max-width: min(552px, calc(100% - 704px));
+  }
+}
+
+/* R69-B8K R2 ([R132-2][R132-R2-3][QA-Vis-720pCoachRelicZeroGap]): Lift 720p battle coach strip +8px (136 -> 144px) for clean vertical separation above 124px synergy relic panel while strictly excluding <=680px compact viewports */
+@media (min-width: 1121px) and (max-width: 1439px) and (min-height: 681px) and (max-height: 780px) {
+  .nc-hud--battle.nc-hud--synergies-active > .nc-coach-strip--battle {
+    bottom: 144px;
   }
 }
 
@@ -14565,10 +14588,10 @@
   }
 }
 
-/* R69-B8I R2 (16781 R126 Ugliest #1 / Audit R130-B8I P1/P2): Desktop (>=1121x681) loadout tray framing & relics top divider (strictly excluded from 1024x640 compact budget & post-run harvest) */
+/* R69-B8I R2 + R69-B8K ([R132-4] WCAG 1.4.11 >=3.0:1 across Normal + 3-CVD): Desktop (>=1121x681) loadout tray framing & relics top divider */
 @media (min-width: 1121px) and (min-height: 681px) {
   .nc-basecamp-loadout-group--relics {
-    border-top: 1px solid rgba(50, 66, 100, 0.56);
+    border-top: 1px solid rgba(101, 123, 168, 0.78);
     padding-top: 4px;
   }
 
@@ -14577,7 +14600,7 @@
     margin-bottom: 3px;
     padding: 7px 9px;
     gap: 5px;
-    border: 1px solid rgba(50, 66, 100, 0.84);
+    border: 1px solid rgba(101, 123, 168, 0.84);
     border-radius: var(--nc-radius);
     background: rgba(16, 22, 38, 0.84);
   }
