@@ -1451,7 +1451,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'breaker',
     preferredRow: 'front',
     stats: { hp: 94, atk: 17, def: 11, spd: 10 },
-    startingShield: 9,
+    startingShield: 10,
     skillIds: ['ember_splinter', 'ember_bark_burst', 'ember_char'],
     weaknessNote: '惧金行伐桑（1.35 倍）；行速仅 10 且护甲 11 偏浅，崩枝留薪追伤须自损 8% 气血，遭金行抢攻易失血过快。',
     weaknessTags: ['metal_weak', 'low_def', 'low_spd', 'self_damage'],
@@ -1459,7 +1459,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 25,
     lore: '生自古村枯桑焦桩的粗甲木兽，燃枝劈盾蓄满薪火后，既可自损血留薪追斩，又能借焦木续烬回血炼盾。',
     playstyleTip:
-      '木烬前排拆盾续航锋：开场 9 盾，起手 [J]「焦桑剔甲」无损剥 12 盾打 11 木伤凝 6 盾蓄 2 薪攒能；有薪血足按 [K]「燃桑崩枝」自损 8% 血剥 14 盾打 20 木伤留薪每层追 5 伤挂 2 易伤；1 充能按 [L]「焦木续烬」15 木伤回 10 血炼薪成盾。忌金。',
+      '木烬前排拆盾续航锋：开场 10 盾，起手 [J]「焦桑剔甲」无损剥 12 盾打 11 木伤凝 6 盾蓄 2 薪攒能；有薪血足按 [K]「燃桑崩枝」自损 8% 血剥 14 盾打 20 木伤留薪每层追 5 伤挂 2 易伤；1 充能按 [L]「焦木续烬」15 木伤回 10 血炼薪成盾。忌金。',
   },
   {
     id: 'ember_incense',

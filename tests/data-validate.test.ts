@@ -5129,9 +5129,9 @@ describe('CodexDataset static validation', () => {
     const bambooReed = relicById.get('relic_bamboo_reed')!;
     expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade while preserving boss-audit-r9 wood breakpoint').toBeGreaterThanOrEqual(0.04 - 1e-9);
     expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
-    expect(notchedAwl.drawback, '[R59 P1-4 + Track B + R74] relic_notched_awl must use orthogonal max_hp_mult=0.97 drawback').toEqual({
+    expect(notchedAwl.drawback, '[R59 P1-4 + Track B + R74/R75] relic_notched_awl must use orthogonal max_hp_mult=0.96 drawback').toEqual({
       type: 'max_hp_mult',
-      value: 0.97,
+      value: 0.96,
     });
     expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');
 
@@ -6247,7 +6247,7 @@ describe('CodexDataset static validation', () => {
     );
     const codexAlkaliRow = codexLines.find((l) => l.startsWith('| `relic_alkali_spike` |')) ?? '';
     expect(codexAlkaliRow, '[R68 F4 + R74 F1] CODEX §20.1 relic_alkali_spike must reference relic_serrated_pike orthogonality').toMatch(
-      /错锋铜矛.*(?:\+14|-4%)|relic_serrated_pike/,
+      /错锋铜矛.*(?:\+10|-4%)|relic_serrated_pike/,
     );
 
     // 5. [R68 F5/P2] All 96/96 affixes in docs/CODEX.md must include their exact bonusTag (closing 8 missing non-clan bonusStatus rows in §10.2 / §12.2 / §14.2)
@@ -7256,9 +7256,9 @@ describe('CodexDataset static validation', () => {
       type: 'hostility_delta',
       value: 10,
     });
-    expect(notchedAwl.drawback, '[R74 F1/P1] relic_notched_awl uses orthogonal max_hp_mult=0.97').toEqual({
+    expect(notchedAwl.drawback, '[R74 F1/P1 + R75] relic_notched_awl uses orthogonal max_hp_mult=0.96').toEqual({
       type: 'max_hp_mult',
-      value: 0.97,
+      value: 0.96,
     });
     const breakerPair = [
       { id: 'relic_serrated_pike', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
@@ -7272,13 +7272,14 @@ describe('CodexDataset static validation', () => {
       '[R74 F1/P1] 2pc breaker (serrated_pike + alkali_spike) must yield net positive offenseBp > 10000',
     ).toBeGreaterThan(10000);
 
-    // 2. [R74 F2/P1] Universal guard: ZERO pure start_shield relics with incoming_damage_mult>1 or max_hp_mult<1 may carry 'sustain'
+    // 2. [R74 F2/P1] Universal guard: ZERO pure start_shield relics with incoming_damage_mult>1, max_hp_mult<1, or heal_between_floors<0 may carry 'sustain'
     const badShieldSustain = CODEX_DATASET.relics
       .filter(
         (r) =>
           r.benefit.type === 'start_shield' &&
           ((r.drawback.type === 'incoming_damage_mult' && r.drawback.value > 1) ||
-            (r.drawback.type === 'max_hp_mult' && r.drawback.value < 1)) &&
+            (r.drawback.type === 'max_hp_mult' && r.drawback.value < 1) ||
+            (r.drawback.type === 'heal_between_floors' && r.drawback.value < 0)) &&
           r.synergyTags.includes('sustain'),
       )
       .map((r) => r.id);
@@ -7906,5 +7907,67 @@ describe('CodexDataset static validation', () => {
         (e) => e.code === 'UNSOLVABLE_NON_BOSS_CHOICE' && e.message.includes('enc_sole_f5_bridge'),
       ),
     ).toBe(true);
+  });
+
+  it('[R75] enforces CODEX §4.1 total-hostility formula (floorHostility + targetEnemy.hostility) & exact species baseHostility range (16~52), plus synced R75 relic copy across relics.ts / unlocks.ts / CODEX.md / UNLOCKS.md', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+
+    // 1. [R75 F4/P2] Exact live species baseHostility bounds & CODEX §4.1 formula disclosure
+    const baseHostilities = CODEX_DATASET.species.map((s) => s.baseHostility);
+    const minH = Math.min(...baseHostilities);
+    const maxH = Math.max(...baseHostilities);
+    expect(minH, '[R75 F4] min species baseHostility').toBe(16);
+    expect(maxH, '[R75 F4] max species baseHostility').toBe(52);
+
+    const hostilityLine = codexDoc.split('\n').find((l) => l.startsWith('3. ') && l.includes('hostility')) ?? '';
+    expect(hostilityLine, '[R75 F4] CODEX §4.1 must not label combined hostility solely as 本层敌意值 or cite stale 10~60 range').not.toContain('本层敌意值');
+    expect(hostilityLine, '[R75 F4] CODEX §4.1 must not cite stale 10~60 range').not.toContain('10~60');
+    expect(hostilityLine, '[R75 F4] CODEX §4.1 must disclose floorHostility + targetEnemy hostility and exact 16~52 range').toMatch(
+      /总敌意.*floorHostility.*16~52/,
+    );
+
+    // 2. [R75 F1/F2/F3] Synced drawback/benefit copy across relics.ts, unlocks.ts, CODEX.md, UNLOCKS.md
+    const byId = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    expect(byId.get('relic_bronze_tally')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.06 });
+    expect(byId.get('relic_bronze_tally')!.drawbackText).toContain('6%');
+    expect(byId.get('relic_bone_harpoon')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.93 });
+    expect(byId.get('relic_bone_harpoon')!.drawbackText).toContain('7%');
+    expect(byId.get('relic_shatter_net')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.12 });
+    expect(byId.get('relic_shatter_net')!.drawbackText).toContain('12%');
+    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.26 });
+    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('26%');
+    expect(byId.get('relic_bastion_mail')!.benefit).toEqual({ type: 'max_hp_mult', value: 1.18 });
+    expect(byId.get('relic_bastion_mail')!.benefitText).toContain('18%');
+    expect(byId.get('relic_bastion_mail')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
+    expect(byId.get('relic_bastion_mail')!.drawbackText).toContain('24%');
+    expect(byId.get('relic_basalt_cuirass')!.benefit).toEqual({ type: 'max_hp_mult', value: 1.13 });
+    expect(byId.get('relic_basalt_cuirass')!.benefitText).toContain('13%');
+    expect(byId.get('relic_basalt_cuirass')!.drawback).toEqual({ type: 'hostility_delta', value: 39 });
+    expect(byId.get('relic_basalt_cuirass')!.drawbackText).toContain('39');
+    expect(byId.get('relic_notched_awl')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.96 });
+    expect(byId.get('relic_notched_awl')!.drawbackText).toContain('4%');
+
+    const bastionUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_bastion_mail')!;
+    expect(bastionUnlock.detail, '[R75 F3] unlocks.ts relic_start_bastion_mail detail must match +18% / -24%').toContain('18%');
+    expect(bastionUnlock.detail, '[R75 F3] unlocks.ts relic_start_bastion_mail detail must keep locked -24%').toContain('24%');
+    const bastionUnlockRow = unlocksDoc.split('\n').find((l) => l.includes('`relic_start_bastion_mail`')) ?? '';
+    expect(bastionUnlockRow, '[R75 F3] UNLOCKS.md relic_start_bastion_mail row must match +18%').toContain('+18%');
+    expect(bastionUnlockRow, '[R75 F3] UNLOCKS.md relic_start_bastion_mail row must keep locked -24%').toContain('-24%');
+
+    const codexLines = codexDoc.split('\n');
+    expect(codexLines.find((l) => l.startsWith('| `relic_bronze_tally` |')) ?? '').toContain('-6%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_bone_harpoon` |')) ?? '').toContain('7%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_shatter_net` |')) ?? '').toContain('12%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('26%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('+18%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('-24%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+13%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+39');
+    expect(codexLines.find((l) => l.startsWith('| `relic_notched_awl` |')) ?? '').toContain('-4%');
+    const mulberry = CODEX_DATASET.species.find((s) => s.id === 'ember_mulberry')!;
+    expect(mulberry.startingShield, '[R75 R4] ember_mulberry startingShield calibrated to 10').toBe(10);
+    expect(mulberry.playstyleTip, '[R75 R4] ember_mulberry playstyleTip must sync 开场 10 盾').toContain('开场 10 盾');
+    expect(codexLines.find((l) => l.startsWith('| `ember_mulberry` |')) ?? '').toContain('| 95 | 10 |');
   });
 });
