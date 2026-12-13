@@ -743,6 +743,19 @@ function keyHintToHighlightAction(keyHint: string): OnboardingHintView['highligh
   return 'skill0';
 }
 
+function resolveNormalizedSkillKeyHint(
+  rawKeyHint: unknown,
+  slotIdx: number,
+): (typeof ACTIVE_SKILL_KEY_HINTS)[number] {
+  if (typeof rawKeyHint === 'string') {
+    const upper = rawKeyHint.trim().toUpperCase();
+    if (upper === 'J' || upper === 'K' || upper === 'L') {
+      return upper;
+    }
+  }
+  return ACTIVE_SKILL_KEY_HINTS[slotIdx] ?? 'J';
+}
+
 const UNSAFE_LIVE_INTERRUPT_REASON_LITERALS: ReadonlySet<string> = new Set([
   'undefined',
   'null',
@@ -772,21 +785,33 @@ function sanitizeLiveInterruptReason(raw: unknown): string {
   ) {
     return '';
   }
-  const stripped = normalized
+  let stripped = normalized
     .replace(/^[✦★☆•·\s]+/, '')
-    .replace(/^可打断[:：·\-\s]*/, '')
-    .replace(/可打断/g, '')
+    .replace(/^可打断[:：·\-\s]*/, '');
+  let prev = '';
+  while (stripped !== prev) {
+    prev = stripped;
+    stripped = stripped.replace(/可打断/g, '');
+  }
+  stripped = stripped
+    .replace(/^[✦★☆•·:：\-]+/, '')
+    .replace(/[✦★☆•·:：\-]+$/, '')
     .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[✦★☆•·:：\-]+/, '')
+    .replace(/[✦★☆•·:：\-]+$/, '')
     .trim();
   if (
     stripped.length === 0 ||
     stripped === '打断' ||
+    stripped === '直接打断' ||
     UNSAFE_LIVE_INTERRUPT_REASON_LITERALS.has(stripped) ||
     stripped in Object.prototype
   ) {
     return '';
   }
-  return stripped.length > 16 ? `${stripped.slice(0, 15)}…` : stripped;
+  const codePoints = Array.from(stripped);
+  return codePoints.length > 16 ? `${codePoints.slice(0, 15).join('')}…` : stripped;
 }
 
 function evaluateWeaknessSkillGate(
@@ -2613,21 +2638,37 @@ export function resolveBossBattleTacticalHint(
       // the back add (only clear_adds is reachable without [Tab], never boss-targeted interrupts).
       return !isClearAddsReason;
     };
-    const liveInterruptSlot = activeSkillSlots.find(
-      (slot): slot is SkillSlotView =>
+    let liveInterruptEntry:
+      | {
+          readonly slot: SkillSlotView;
+          readonly keyHint: (typeof ACTIVE_SKILL_KEY_HINTS)[number];
+        }
+      | undefined;
+    for (let idx = 0; idx < activeSkillSlots.length; idx += 1) {
+      const slot = activeSkillSlots[idx];
+      if (
         slot != null &&
         slot.castable !== false &&
         slot.interruptsBossCharge === true &&
-        typeof slot.keyHint === 'string' &&
-        slot.keyHint.trim().length > 0 &&
         typeof slot.name === 'string' &&
         slot.name.trim().length > 0 &&
-        !isStaleBackRowLiveInterrupt(slot),
-    );
-    const buildLiveInterruptHint = (slot: SkillSlotView): OnboardingHintView => {
-      const slotKeyHint = slot.keyHint.trim();
-      const slotName = slot.name.trim();
-      const reason = sanitizeLiveInterruptReason(slot.interruptReason);
+        !isStaleBackRowLiveInterrupt(slot)
+      ) {
+        liveInterruptEntry = {
+          slot,
+          keyHint: resolveNormalizedSkillKeyHint(slot.keyHint, idx),
+        };
+        break;
+      }
+    }
+    const liveInterruptSlot = liveInterruptEntry?.slot;
+    const buildLiveInterruptHint = (entry: {
+      readonly slot: SkillSlotView;
+      readonly keyHint: (typeof ACTIVE_SKILL_KEY_HINTS)[number];
+    }): OnboardingHintView => {
+      const slotKeyHint = entry.keyHint;
+      const slotName = entry.slot.name.trim();
+      const reason = sanitizeLiveInterruptReason(entry.slot.interruptReason);
       const liveShieldClause =
         wantsShieldBreak && bossShield > 0 && !bossCharge.pierceShield
           ? `（余盾 ${bossShield}）`
@@ -2793,6 +2834,12 @@ export function resolveBossBattleTacticalHint(
             slot != null &&
             (slot.id === activeCastableStrip.skillId || slot.keyHint === activeCastableStrip.keyHint),
         );
+        const stripReason =
+          typeof stripSlot?.interruptReason === 'string' ? stripSlot.interruptReason.trim() : '';
+        const stripBreaksShield =
+          stripSlot?.interruptsBossCharge === true &&
+          (stripReason.includes('破盾') ||
+            (stripReason.length === 0 && safeInterruptKinds.length === 1 && wantsShieldBreak));
         if (targetingOtherFoe && !activeCastableStrip.isAoe) {
           if (liveInterruptSlot === undefined) {
             return {
@@ -2811,7 +2858,7 @@ export function resolveBossBattleTacticalHint(
               highlightAction: null,
             };
           }
-        } else if (liveInterruptSlot === undefined || stripSlot?.interruptsBossCharge === true) {
+        } else if (liveInterruptSlot === undefined || stripBreaksShield) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
@@ -2911,6 +2958,16 @@ export function resolveBossBattleTacticalHint(
         const shieldClause = bossShield > 0 && !bossCharge.pierceShield ? `（余盾 ${bossShield}）` : '';
         const chargeHeadline = bossCharge.pierceShield ? `${chargeModeTag}${pierceWarn}` : `${chargeModeTag}${shieldClause}`;
         const actionPhrase = `施放克制技「${counterShieldSlot.name}」优先压盾破壁`;
+        const counterShieldReason =
+          typeof counterShieldSlot.interruptReason === 'string'
+            ? counterShieldSlot.interruptReason.trim()
+            : '';
+        const counterShieldBreaksShield =
+          counterShieldSlot.interruptsBossCharge === true &&
+          (counterShieldReason.includes('破盾') ||
+            (counterShieldReason.length === 0 &&
+              safeInterruptKinds.length === 1 &&
+              wantsShieldBreak));
         if (targetingOtherFoe && !isAoe) {
           if (liveInterruptSlot === undefined) {
             return {
@@ -2929,7 +2986,7 @@ export function resolveBossBattleTacticalHint(
               highlightAction: null,
             };
           }
-        } else if (liveInterruptSlot === undefined || counterShieldSlot.interruptsBossCharge === true) {
+        } else if (liveInterruptSlot === undefined || counterShieldBreaksShield) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
@@ -3302,9 +3359,17 @@ export function resolveBossBattleTacticalHint(
                   ? `先行击破护卫「${addName}」！`
                   : `先行击破护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
             : `清除护卫「${addName}」打断蓄力！`;
+        const chosenReason =
+          typeof chosenSlot.interruptReason === 'string' ? chosenSlot.interruptReason.trim() : '';
+        const chosenClearsAdds =
+          chosenReason.includes('清卫') ||
+          (chosenReason.length === 0 && safeInterruptKinds.length === 1 && wantsClearAdds);
         const allowClearAddsReturn =
           liveInterruptSlot === undefined ||
-          (livingAddsCount === 1 && !chosenNeedsTab && chosenSlot.interruptsBossCharge === true);
+          (livingAddsCount === 1 &&
+            !chosenNeedsTab &&
+            chosenSlot.interruptsBossCharge === true &&
+            chosenClearsAdds);
         if (allowClearAddsReturn) {
           if (chosenNeedsTab) {
             const tabsToAdd = computeTabPressesToTarget(livingAdd.uid);
@@ -3345,8 +3410,8 @@ export function resolveBossBattleTacticalHint(
       return deferredControlHint;
     }
 
-    if (liveInterruptSlot !== undefined) {
-      return buildLiveInterruptHint(liveInterruptSlot);
+    if (liveInterruptEntry !== undefined) {
+      return buildLiveInterruptHint(liveInterruptEntry);
     }
 
     if (bossCharge.remainingTurns >= 2) {

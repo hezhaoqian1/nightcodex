@@ -20273,14 +20273,6 @@ export interface DefeatPostmortemInput {
   readonly lastBattleEnrageStacks?: number;
 }
 
-const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'toString',
-  'valueOf',
-]);
-
 const PURE_STATUS_CAUSE_LABELS: ReadonlySet<string> = new Set(
   Object.values(STATUS_DEATH_CAUSE_LABELS),
 );
@@ -20303,7 +20295,6 @@ function sanitizePostmortemCauseName(raw: string | null | undefined): string {
   if (
     cleaned.length === 0 ||
     cleaned === '全队力竭' ||
-    UNSAFE_POSTMORTEM_CAUSE_KEYS.has(cleaned) ||
     isUnsafeWhisperIdKey(cleaned)
   ) {
     return '';
@@ -20321,16 +20312,16 @@ function extractPostmortemEnemyName(cleanCause: string, maxLen = 16): string | n
     if (
       enemyPart.length === 0 ||
       enemyPart === '全队力竭' ||
-      UNSAFE_POSTMORTEM_CAUSE_KEYS.has(enemyPart) ||
+      isUnsafeWhisperIdKey(enemyPart) ||
       PURE_STATUS_CAUSE_LABELS.has(enemyPart)
     ) {
       return null;
     }
     const bounded = enemyPart.slice(0, maxLen).trim();
-    return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
+    return bounded.length > 0 && !isUnsafeWhisperIdKey(bounded) ? bounded : null;
   }
   const bounded = cleanCause.slice(0, maxLen).trim();
-  return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
+  return bounded.length > 0 && !isUnsafeWhisperIdKey(bounded) ? bounded : null;
 }
 
 const KNOWN_BOSS_ARCHETYPE_IDS: ReadonlySet<string> = new Set([

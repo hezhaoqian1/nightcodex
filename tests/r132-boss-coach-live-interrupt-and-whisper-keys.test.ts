@@ -777,6 +777,214 @@ describe('[R132-Play-1][P1] resolveBossBattleTacticalHint respects live sim-veri
     expect(longHint!.text).toContain('…）直接打断触发反噬！');
     assertCleanCoachCopy(longHint!.stepTag, longHint!.text, 'overly long reason');
   });
+
+  it('7. [P1-1] wantsClearAdds (1 surviving add) never lets non-add-clearing AoE hijack 0-cost [J] or emit false 清除护卫 copy', () => {
+    // Repro #1: f3_fume + relic_shatter_net + 1 surviving add (72 HP) + ember_candle (3 ember)
+    // Both [J] 挑灯引薪 and [L] 薪尽爆燃 break 8 shield -> 叠弱打断, while add survives!
+    const repro1 = buildChargingBossScenario({
+      relics: ['relic_shatter_net'],
+      bossShield: 8,
+      bossWeakness: 5,
+      livingAdds: 1,
+      add1Hp: 72,
+      remainingTurns: 1,
+      interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+      selectedTargetIndex: 0,
+      modifyParty: (members) =>
+        members.map((m, idx) =>
+          idx === 0 ? { ...m, statuses: [{ id: 'ember', stacks: 3, duration: 3 }] } : m,
+        ),
+    });
+    expect(repro1.vm.battle?.activeSkills?.[0]?.id).toBe('ember_kindle');
+    expect(repro1.vm.battle?.activeSkills?.[0]?.interruptsBossCharge).toBe(true);
+    expect(repro1.vm.battle?.activeSkills?.[0]?.interruptReason).toBe('叠弱打断');
+    expect(repro1.vm.battle?.activeSkills?.[2]?.id).toBe('ember_pyre');
+    expect(repro1.vm.battle?.activeSkills?.[2]?.interruptsBossCharge).toBe(true);
+    expect(repro1.vm.battle?.activeSkills?.[2]?.interruptReason).toBe('叠弱打断');
+
+    const hint1 = resolveBossBattleTacticalHint(repro1.state, repro1.vm, CONTENT_PACK, false);
+    expect(hint1).not.toBeNull();
+    expect(hint1!.highlightAction).toBe('skill0');
+    expect(hint1!.text).toContain('[J]');
+    expect(hint1!.text).toContain('挑灯引薪');
+    expect(hint1!.text).toContain('叠弱打断');
+    expect(hint1!.text).not.toContain('清除护卫');
+    expect(hint1!.text).not.toContain('薪尽爆燃');
+    assertCleanCoachCopy(hint1!.stepTag, hint1!.text, 'P1-1 repro #1 relic_shatter_net');
+
+    // Repro #2: zero relics, ['clear_adds', 'shield_break'], bossShield=8, 1 add (72 HP), 3 ember
+    // Both [J] and [L] interrupt via 破盾打断 while add survives at >0 HP!
+    const repro2 = buildChargingBossScenario({
+      bossElement: 'fire',
+      bossShield: 8,
+      bossWeakness: 0,
+      livingAdds: 1,
+      add1Hp: 72,
+      remainingTurns: 1,
+      interruptKinds: ['clear_adds', 'shield_break'],
+      selectedTargetIndex: 0,
+      modifyParty: (members) =>
+        members.map((m, idx) =>
+          idx === 0 ? { ...m, statuses: [{ id: 'ember', stacks: 3, duration: 3 }] } : m,
+        ),
+    });
+    expect(repro2.vm.battle?.activeSkills?.[0]?.interruptsBossCharge).toBe(true);
+    expect(repro2.vm.battle?.activeSkills?.[0]?.interruptReason).toBe('破盾打断');
+    expect(repro2.vm.battle?.activeSkills?.[2]?.interruptsBossCharge).toBe(true);
+    expect(repro2.vm.battle?.activeSkills?.[2]?.interruptReason).toBe('破盾打断');
+
+    const hint2 = resolveBossBattleTacticalHint(repro2.state, repro2.vm, CONTENT_PACK, false);
+    expect(hint2).not.toBeNull();
+    expect(hint2!.highlightAction).toBe('skill0');
+    expect(hint2!.text).toContain('[J]');
+    expect(hint2!.text).toContain('挑灯引薪');
+    expect(hint2!.text).toContain('破盾打断');
+    expect(hint2!.text).not.toContain('清除护卫');
+    expect(hint2!.text).not.toContain('薪尽爆燃');
+    assertCleanCoachCopy(hint2!.stepTag, hint2!.text, 'P1-1 repro #2 shield_break');
+  });
+
+  it('8. [P2-2] liveInterruptSlot normalizes malformed/lowercase/empty keyHint to J|K|L aligned with highlightAction', () => {
+    const base = buildChargingBossScenario({
+      bossShield: 40,
+      bossWeakness: 5,
+      livingAdds: 2,
+      remainingTurns: 1,
+      interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+      selectedTargetIndex: 0,
+    });
+
+    const cases: ReadonlyArray<{
+      readonly slotIdx: number;
+      readonly rawKeyHint: string;
+      readonly expectedKey: 'J' | 'K' | 'L';
+      readonly expectedHighlight: 'skill0' | 'skill1' | 'skill2';
+      readonly label: string;
+    }> = [
+      { slotIdx: 1, rawKeyHint: 'k', expectedKey: 'K', expectedHighlight: 'skill1', label: 'lowercase k' },
+      { slotIdx: 1, rawKeyHint: '2', expectedKey: 'K', expectedHighlight: 'skill1', label: 'numeric 2' },
+      { slotIdx: 2, rawKeyHint: '__proto__', expectedKey: 'L', expectedHighlight: 'skill2', label: '__proto__' },
+      { slotIdx: 1, rawKeyHint: '', expectedKey: 'K', expectedHighlight: 'skill1', label: 'empty keyHint' },
+      { slotIdx: 0, rawKeyHint: 'undefined', expectedKey: 'J', expectedHighlight: 'skill0', label: 'undefined literal' },
+    ];
+
+    for (const c of cases) {
+      const vm = patchActiveSkillSlot(base.vm, c.slotIdx, {
+        castable: true,
+        keyHint: c.rawKeyHint,
+        interruptsBossCharge: true,
+        interruptReason: '叠弱打断',
+      });
+      const hint = resolveBossBattleTacticalHint(base.state, vm, CONTENT_PACK, false);
+      expect(hint, c.label).not.toBeNull();
+      expect(hint!.highlightAction, c.label).toBe(c.expectedHighlight);
+      expect(hint!.text, c.label).toContain(`[${c.expectedKey}]`);
+      if (c.rawKeyHint.length > 0 && c.rawKeyHint !== c.expectedKey) {
+        expect(hint!.text, `${c.label} must not leak raw keyHint`).not.toContain(`[${c.rawKeyHint}]`);
+      }
+      assertCleanCoachCopy(hint!.stepTag, hint!.text, `P2-2 ${c.label}`);
+    }
+  });
+
+  it('9. [P2-3] hybrid strip+control seal_lock_bolt on 80-shield f3_abyss avoids false 破盾打断 copy, and sanitizeLiveInterruptReason handles trailing separators, nested 可打断, 直接打断 dedup, and surrogate pairs', () => {
+    // 9a. Hybrid seal_lock_bolt (strip_shield 13 + charge_lock 2) on 80-shield f3_abyss (['shield_break', 'charge_lock'])
+    const abyssHybrid = buildChargingBossScenario({
+      archetypeId: 'f3_abyss',
+      bossSpeciesId: 'corrode_abyss',
+      bossElement: 'water',
+      bossShield: 80,
+      bossWeakness: 0,
+      livingAdds: 0,
+      remainingTurns: 1,
+      interruptKinds: ['shield_break', 'charge_lock'],
+      selectedTargetIndex: 0,
+      starterParty: [{ speciesId: 'seal_jade' }, { speciesId: 'ember_candle' }],
+      modifyParty: (members) =>
+        members.map((m, idx) =>
+          idx === 0 ? { ...m, skillIds: ['seal_lock_bolt', 'ember_kindle'] } : m,
+        ),
+    });
+    expect(abyssHybrid.vm.battle?.activeSkills?.[0]?.id).toBe('seal_lock_bolt');
+    expect(abyssHybrid.vm.battle?.activeSkills?.[0]?.interruptsBossCharge).toBe(true);
+    expect(abyssHybrid.vm.battle?.activeSkills?.[0]?.interruptReason).toBe('封能打断');
+
+    const hybridHint = resolveBossBattleTacticalHint(
+      abyssHybrid.state,
+      abyssHybrid.vm,
+      CONTENT_PACK,
+      false,
+    );
+    expect(hybridHint).not.toBeNull();
+    expect(hybridHint!.highlightAction).toBe('skill0');
+    expect(hybridHint!.text).toContain('[J]');
+    expect(hybridHint!.text).toContain('寒钥锁机');
+    expect(hybridHint!.text).not.toContain('优先破盾打断');
+    assertCleanCoachCopy(hybridHint!.stepTag, hybridHint!.text, 'P2-3a seal_lock_bolt hybrid');
+
+    // 9b. sanitizeLiveInterruptReason edge cases
+    const base = buildChargingBossScenario({
+      bossShield: 40,
+      bossWeakness: 5,
+      livingAdds: 2,
+      remainingTurns: 1,
+      interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+      selectedTargetIndex: 0,
+    });
+
+    // Trailing separator after removing 可打断: '破盾 · 可打断' -> '（破盾）直接打断触发反噬！'
+    const trailingVm = patchActiveSkillSlot(base.vm, 0, {
+      castable: true,
+      interruptsBossCharge: true,
+      interruptReason: '破盾 · 可打断',
+    });
+    const trailingHint = resolveBossBattleTacticalHint(base.state, trailingVm, CONTENT_PACK, false);
+    expect(trailingHint!.text).toContain('（破盾）直接打断触发反噬！');
+    expect(trailingHint!.text).not.toContain('·）');
+
+    // Nested '可可打断打断' -> stripped completely to empty fallback
+    const nestedVm = patchActiveSkillSlot(base.vm, 0, {
+      castable: true,
+      interruptsBossCharge: true,
+      interruptReason: '可可打断打断',
+    });
+    const nestedHint = resolveBossBattleTacticalHint(base.state, nestedVm, CONTENT_PACK, false);
+    expect(nestedHint!.text).toContain('直接打断蓄力触发反噬！');
+    expect(nestedHint!.text).not.toContain('可打断');
+
+    // Duplicate '直接打断' -> empty fallback (never '（直接打断）直接打断触发反噬！')
+    const directDupVm = patchActiveSkillSlot(base.vm, 0, {
+      castable: true,
+      interruptsBossCharge: true,
+      interruptReason: '直接打断',
+    });
+    const directDupHint = resolveBossBattleTacticalHint(base.state, directDupVm, CONTENT_PACK, false);
+    expect(directDupHint!.text).toContain('直接打断蓄力触发反噬！');
+    expect(directDupHint!.text).not.toContain('（直接打断）');
+
+    // Surrogate-pair safe truncation: '🔥'.repeat(20) produces valid UTF-16 (zero lone surrogates)
+    const emojiVm = patchActiveSkillSlot(base.vm, 0, {
+      castable: true,
+      interruptsBossCharge: true,
+      interruptReason: '🔥'.repeat(20),
+    });
+    const emojiHint = resolveBossBattleTacticalHint(base.state, emojiVm, CONTENT_PACK, false);
+    expect(emojiHint).not.toBeNull();
+    expect(emojiHint!.text).toContain(`${'🔥'.repeat(15)}…）直接打断触发反噬！`);
+    // Verify well-formed UTF-16 (no unpaired high/low surrogates)
+    let hasLoneSurrogate = false;
+    for (let i = 0; i < emojiHint!.text.length; i += 1) {
+      const code = emojiHint!.text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = i + 1 < emojiHint!.text.length ? emojiHint!.text.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) hasLoneSurrogate = true;
+        else i += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        hasLoneSurrogate = true;
+      }
+    }
+    expect(hasLoneSurrogate).toBe(false);
+    assertCleanCoachCopy(emojiHint!.stepTag, emojiHint!.text, 'P2-3b surrogate-safe emoji');
+  });
 });
 
 // =============================================================================
@@ -1048,19 +1256,103 @@ describe('[R130-7][P2] Hardened UNSAFE_WHISPER_ID_KEYS blocks ALL Object.prototy
     expect(koVm.latestEventLine ?? '').toContain('烛烬兽');
     expect(koVm.latestEventLine ?? '').toContain('挑灯引薪');
 
-    // Postmortem deathCauseName also strips newly hardened Object.prototype keys
-    for (const unsafeKey of NEWLY_HARDENED_PROTO_KEYS) {
-      const tip = buildDefeatPostmortemTip({
+    // [P2-1] Postmortem enemyName-interpolating branches reject ALL Object.prototype keys
+    // (bare, 镇守·<key>, 精锐·<key>, and truncated <key>extra across both normal & boss defeat)
+    const controlNormalTip = buildDefeatPostmortemTip({
+      floorReached: 2,
+      battlesWon: 4,
+      pactsAttempted: 1,
+      pactsSucceeded: 1,
+      relicsCollected: 3,
+      deathCauseName: '精锐·古碑兽',
+      wasBossDefeat: false,
+      codexBoundCount: 2,
+    });
+    expect(controlNormalTip).toContain('「古碑兽」');
+
+    const controlBossTip = buildDefeatPostmortemTip({
+      floorReached: 1,
+      battlesWon: 2,
+      pactsAttempted: 1,
+      pactsSucceeded: 1,
+      relicsCollected: 3,
+      deathCauseName: '镇守·古铜灵',
+      wasBossDefeat: true,
+      codexBoundCount: 2,
+    });
+    expect(controlBossTip).toContain('「古铜灵」');
+
+    const truncatedProtoSuffixCauses = [
+      '__defineGetter__extra',
+      '__defineSetter__extra',
+      '__lookupGetter__extra',
+      '__lookupSetter__extra',
+      '镇守·__defineGetter__extra',
+      '精锐·__lookupSetter__extra',
+    ];
+    for (const unsafeKey of ALL_UNSAFE_PROTOTYPE_KEYS) {
+      const candidates = [unsafeKey, `镇守·${unsafeKey}`, `精锐·${unsafeKey}`];
+      for (const cause of candidates) {
+        const normalTip = buildDefeatPostmortemTip({
+          floorReached: 2,
+          battlesWon: 4,
+          pactsAttempted: 1,
+          pactsSucceeded: 1,
+          relicsCollected: 3,
+          deathCauseName: cause,
+          wasBossDefeat: false,
+          codexBoundCount: 2,
+        });
+        expect(normalTip, `normal postmortem(${cause}) must not leak ${unsafeKey}`).not.toContain(
+          unsafeKey,
+        );
+        expect(normalTip, `normal postmortem(${cause}) must not interpolate unsafe enemy`).not.toContain(
+          '「',
+        );
+
+        const bossTip = buildDefeatPostmortemTip({
+          floorReached: 1,
+          battlesWon: 2,
+          pactsAttempted: 1,
+          pactsSucceeded: 1,
+          relicsCollected: 3,
+          deathCauseName: cause,
+          wasBossDefeat: true,
+          codexBoundCount: 2,
+        });
+        expect(bossTip, `boss postmortem(${cause}) must not leak ${unsafeKey}`).not.toContain(
+          unsafeKey,
+        );
+        expect(bossTip, `boss postmortem(${cause}) must fall back to 强敌时`).toContain('遇镇守强敌时');
+      }
+    }
+    for (const cause of truncatedProtoSuffixCauses) {
+      const normalTip = buildDefeatPostmortemTip({
         floorReached: 2,
+        battlesWon: 4,
+        pactsAttempted: 1,
+        pactsSucceeded: 1,
+        relicsCollected: 3,
+        deathCauseName: cause,
+        wasBossDefeat: false,
+        codexBoundCount: 2,
+      });
+      expect(normalTip, `truncated normal postmortem(${cause}) must not interpolate`).not.toContain(
+        '「',
+      );
+      const bossTip = buildDefeatPostmortemTip({
+        floorReached: 1,
         battlesWon: 2,
         pactsAttempted: 1,
         pactsSucceeded: 1,
-        relicsCollected: 1,
-        deathCauseName: unsafeKey,
-        wasBossDefeat: false,
-        codexBoundCount: 1,
+        relicsCollected: 3,
+        deathCauseName: cause,
+        wasBossDefeat: true,
+        codexBoundCount: 2,
       });
-      expect(tip, `postmortem tip must not leak ${unsafeKey}`).not.toContain(unsafeKey);
+      expect(bossTip, `truncated boss postmortem(${cause}) must fall back to 强敌时`).toContain(
+        '遇镇守强敌时',
+      );
     }
   });
 });
