@@ -286,17 +286,17 @@ describe('R136 [R136-1][P2] SkillDef.cost === null & single-snapshot hardening a
     //  - Slot 1 has NO weakness-applying active skill, ONLY an on_turn_end skill applying +0? Even cleaner:
     //    interruptMinWeakness: 1, backlashWeakness: 2, slot 1 on_hit applies +1 weakness -> interrupts Boss (+1 + 2 backlash = 3 total!).
     //    If switchEotCharge stayed non-null, slot 1's on_turn_end (+1 weakness) triggers a SECOND phantom interrupt (+2 MORE backlash = 5 total instead of 4)!
-    const allyOnHitWeak1: SkillDef = {
-      id: 'r136_p1_on_hit_weak1',
-      name: '反震施弱',
-      description: '受击给全体敌兽+1虚弱',
+    const allyOnHitLock: SkillDef = {
+      id: 'r136_p1_on_hit_lock',
+      name: '反震封能',
+      description: '受击给全体敌兽+1封能打断蓄力',
       element: 'earth',
       trigger: 'on_hit',
       target: 'enemy_all',
-      effect: 'apply_weakness',
+      effect: 'apply_status',
       power: 0,
       cost: { type: 'none', amount: 0 },
-      effects: [{ kind: 'apply_status', statusId: 'weakness', stacks: 1, target: 'enemy_all' }],
+      effects: [{ kind: 'apply_status', statusId: 'charge_lock', stacks: 1, target: 'enemy_all' }],
     };
     const allyEotWeak1: SkillDef = {
       id: 'r136_p1_eot_weak1',
@@ -351,7 +351,7 @@ describe('R136 [R136-1][P2] SkillDef.cost === null & single-snapshot hardening a
       ...CONTENT_PACK,
       skills: [
         ...CONTENT_PACK.skills,
-        allyOnHitWeak1,
+        allyOnHitLock,
         allyEotWeak1,
         activeNoop,
         activeWeak1,
@@ -378,7 +378,7 @@ describe('R136 [R136-1][P2] SkillDef.cost === null & single-snapshot hardening a
       def: 10,
       spd: 20,
       shield: 0,
-      skillIds: [activeWeak1.id, allyOnHitWeak1.id, allyEotWeak1.id],
+      skillIds: [activeWeak1.id, allyOnHitLock.id, allyEotWeak1.id],
     });
     const boss = makeUnit(baseBattle.battle!.enemies[0]!, {
       uid: 'p1_boss',
@@ -461,28 +461,31 @@ describe('R136 [R136-1][P2] SkillDef.cost === null & single-snapshot hardening a
             targetRow: 'all',
             remainingTurns: 1,
             totalTurns: 2,
-            interruptKinds: ['min_weakness'],
+            interruptKinds: ['charge_lock', 'min_weakness'],
             interruptMinWeakness: 1,
             backlashDamageBp: 1200,
-            backlashWeakness: 2,
+            backlashWeakness: 1,
             backlashVulnerable: 2,
           },
         },
       },
     };
-    // Real sim: switch to slot 1 -> fastAdd hits slot 1 -> on_hit (+1 weak) interrupts Boss (+2 backlash = 3) -> EoT (+1 weak = 4, NOT 5!)
+    // Real sim Turn 1: switch to slot 1 -> fastAdd hits slot 1 -> on_hit (charge_lock) interrupts Boss (+1 backlash weak) -> Turn-1 EoT (+1 weak = 2, NOT 3!).
+    // Real sim Turn 2: slot 1 casts activeWeak1 (+1 weak = 3) -> Turn-2 EoT (+1 weak = 4 -> +32% pact chance, NOT +40% from phantom EoT backlash!).
     const afterSwitch = step(state, { type: 'switch_active', memberIndex: 1 }, customPack);
     expect(afterSwitch.battle!.bossState?.charge).toBeNull();
-    expect(afterSwitch.battle!.enemies[0]!.weakness).toBe(4);
+    expect(afterSwitch.battle!.enemies[0]!.weakness).toBe(2);
     expect(afterSwitch.battle!.bossState?.turnsSinceCharge).toBe(1);
+    const afterTurn2 = step(afterSwitch, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, customPack);
+    expect(afterTurn2.battle!.enemies[0]!.weakness).toBe(4);
 
     const vm = projectRunStateToViewModel(state, { content: customPack });
     expect(vm.party[1]?.switchForecast?.interruptsBossCharge).toBe(true);
     const hint = vm.battle?.binding?.pactSetupHint ?? '';
-    // Turn-1 EoT (+1) + Turn-2 active (+1) + Turn-2 EoT (+1) = +3 weakness (+24%).
-    // Before [P1 #1] fix, zombie switchEotCharge fires phantom EoT backlash (+2 weakness -> +40%)!
+    // Real sim total weakness gain = +1 (Turn-1 interrupt backlash) + +1 (Turn-1 EoT) + +1 (Turn-2 active) + +1 (Turn-2 EoT) = +4 (+32%).
+    // Without bossInterruptedPreUlt clearing switchEotCharge, Turn-1 EoT would trigger a phantom second backlash (+1 -> +5 = +40%)!
     expect(hint).toContain('轻压破绽');
-    expect(hint).toContain('+24%');
+    expect(hint).toContain('+32%');
     expect(hint).not.toContain('+40%');
   });
 });

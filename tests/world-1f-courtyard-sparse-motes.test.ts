@@ -1509,8 +1509,8 @@ describe('[WORLD-VIS-1F-SPARSE-MOTES] 1F「残灯外庭」Loop 4 Sparse Courtyar
         640,
         480,
       );
-      expect(hitXReads, 'Loop 4 hit-anchor reads cell.x once (+ once in Step 4)').toBe(2);
-      expect(hitYReads, 'Loop 4 hit-anchor reads cell.y once (+ once in Step 4)').toBe(2);
+      expect(hitXReads, 'Loop 4 hit-anchor reads cell.x strictly once via upfront dedup snapshot').toBe(1);
+      expect(hitYReads, 'Loop 4 hit-anchor reads cell.y strictly once via upfront dedup snapshot').toBe(1);
       expect(hitMarkerReads, 'Loop 1 & Loop 4 each read cell.marker once').toBe(2);
       const toctouHitTiles = new Set(
         toctouHitRec.fills
@@ -1553,7 +1553,7 @@ describe('[WORLD-VIS-1F-SPARSE-MOTES] 1F「残灯外庭」Loop 4 Sparse Courtyar
         480,
       );
       expect(bossFlipMarkerReads, 'Loop 1 & Loop 4 single-snapshot marker reads total 2').toBe(2);
-      expect(bossFlipXReads, 'boss snapshot short-circuits before reading cell.x').toBe(0);
+      expect(bossFlipXReads, 'upfront single-snapshot reads cell.x strictly once and boss check never re-reads').toBe(1);
       expect(bossFlipRec.fills, 'single-snapshot boss marker prevents TOCTOU leak').toHaveLength(0);
     }
 
