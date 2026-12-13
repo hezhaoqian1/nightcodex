@@ -550,12 +550,15 @@ describe('R138 Strict Audit c7d03fa3 Findings F1-F6', () => {
       },
     };
 
-    expect(() => {
-      const vm = projectRunStateToViewModel(bossState, { content: pack });
-      resolveBossBattleTacticalHint(bossState, vm, pack, false);
-      resolveExploreOnboardingHint(bossState, vm, 0, false, pack);
-      isActiveBackSnipeSkillCastableNow(ally0, flipActive, bossState.battle!.skillCooldowns, backAdd);
-    }).not.toThrow();
+    const vm = projectRunStateToViewModel(bossState, { content: pack });
+    expect(vm.battle?.activeSkills?.[0]?.id).toBe(flipActive.id);
+    expect(vm.battle?.activeSkills?.[0]?.castable).toBe(true);
+    const bossHint = resolveBossBattleTacticalHint(bossState, vm, pack, false);
+    expect(bossHint).not.toBeNull();
+    resolveExploreOnboardingHint(bossState, vm, 0, false, pack);
+    expect(
+      isActiveBackSnipeSkillCastableNow(ally0, flipActive, bossState.battle!.skillCooldowns, backAdd),
+    ).toBe(true);
 
     // Non-finite cost.amount aligns with combat.ts sanitizeSkillCost (0 cost -> castable)!
     expect(
@@ -1065,14 +1068,51 @@ describe('R138 Strict Audit c7d03fa3 Findings F1-F6', () => {
       },
     };
 
-    expect(() => {
-      const vm = projectRunStateToViewModel(state, { content: pack });
-      resolveBossBattleTacticalHint(state, vm, pack, false);
-      resolveExploreOnboardingHint(state, vm, 0, false, pack);
-      isActiveBackSnipeSkillCastableNow(ally0, innerFlipActive, state.battle!.skillCooldowns, backAdd);
-    }).not.toThrow();
+    const vm = projectRunStateToViewModel(state, { content: pack });
+    expect(vm.battle?.activeSkills?.[0]?.id).toBe(innerFlipActive.id);
+    expect(vm.battle?.activeSkills?.[0]?.castable).toBe(true);
+    expect(resolveBossBattleTacticalHint(state, vm, pack, false)).not.toBeNull();
+    resolveExploreOnboardingHint(state, vm, 0, false, pack);
+    expect(
+      isActiveBackSnipeSkillCastableNow(ally0, innerFlipActive, state.battle!.skillCooldowns, backAdd),
+    ).toBe(true);
 
-    // Also exhaustively check phase offsets [0, 1, 2] for cost.statusId + single-read amount in exploreSceneHelpers
+    // Exhaustively check 2nd-read-flipping getters for ALL 4 inner fields (type, from, statusId, amount)
+    let fTypeReads = 0;
+    let fFromReads = 0;
+    let fStatusReads = 0;
+    let fAmtReads = 0;
+    const allFieldsFlipSkill: SkillDef = {
+      ...innerFlipActive,
+      id: 'r138_977f_f2_all_fields_flip',
+      cost: {
+        get type(): SkillDef['cost']['type'] {
+          fTypeReads += 1;
+          return fTypeReads === 1 ? 'stacks' : ('none' as SkillDef['cost']['type']);
+        },
+        get from(): SkillDef['cost']['from'] {
+          fFromReads += 1;
+          return fFromReads === 1 ? 'target' : ('self' as SkillDef['cost']['from']);
+        },
+        get statusId(): string {
+          fStatusReads += 1;
+          return fStatusReads === 1 ? 'seal' : (null as unknown as string);
+        },
+        get amount(): number {
+          fAmtReads += 1;
+          return fAmtReads === 1 ? 1 : Number.NaN;
+        },
+      },
+    };
+    expect(
+      isActiveBackSnipeSkillCastableNow(ally0, allFieldsFlipSkill, state.battle!.skillCooldowns, backAdd),
+    ).toBe(true);
+    expect(fTypeReads).toBe(1);
+    expect(fFromReads).toBe(1);
+    expect(fStatusReads).toBe(1);
+    expect(fAmtReads).toBe(1);
+
+    // Also exhaustively check phase offsets [0, 1, 2] for cost.statusId in liveAdapter + sceneHelpers
     for (const statusOffset of [0, 1, 2]) {
       let sReads = statusOffset;
       const directFlipSkill: SkillDef = {
@@ -1094,10 +1134,9 @@ describe('R138 Strict Audit c7d03fa3 Findings F1-F6', () => {
         ...state,
         party: { ...state.party, members: [directAlly0, ally1] },
       };
-      expect(() => {
-        const directVm = projectRunStateToViewModel(directState, { content: directPack });
-        resolveBossBattleTacticalHint(directState, directVm, directPack, false);
-      }).not.toThrow();
+      const directVm = projectRunStateToViewModel(directState, { content: directPack });
+      expect(directVm.battle?.activeSkills?.[0]?.id).toBe(directFlipSkill.id);
+      expect(resolveBossBattleTacticalHint(directState, directVm, directPack, false)).not.toBeNull();
     }
 
     let amtReads = 0;
@@ -1269,5 +1308,130 @@ describe('R138 Strict Audit c7d03fa3 Findings F1-F6', () => {
     expect(hpPctSingle.hpReads - freeSingle.hpReads).toBe(0);
     expect(hpPctSingle.maxHpReads - freeSingle.maxHpReads).toBe(0);
     expect(hpPctDouble.maxHpReads - hpPctSingle.maxHpReads).toBe(0);
+
+    // Also verify 2-ally switchForecast -> resolveEnemySimActorHpView + estimateEnemyStructuredDamageView single-read parity
+    const ally1 = makeUnit(baseBattle.party.members[1]!, {
+      uid: 'r138_977f_f3_a1',
+      element: 'earth',
+      row: 'back',
+      hp: 300,
+      maxHp: 300,
+      def: 10,
+      spd: 5,
+      shield: 0,
+      statuses: [{ id: 'corrode', stacks: 2, duration: -1 }],
+      skillIds: ['basic_strike'],
+    });
+    const singleSwitchStrike: SkillDef = {
+      ...enemyHpPctDetonate,
+      id: 'r138_977f_f3_sw_single',
+      effects: [{ kind: 'damage', power: 20 }],
+    };
+    const doubleSwitchStrike: SkillDef = {
+      ...enemyHpPctDetonate,
+      id: 'r138_977f_f3_sw_double',
+      effects: [
+        { kind: 'damage', power: 20 },
+        { kind: 'damage', power: 20 },
+      ],
+    };
+    const switchPack: ContentPack = {
+      ...packReads,
+      skills: [...packReads.skills, singleSwitchStrike, doubleSwitchStrike],
+    };
+    const measureSwitchHpReads = (skillId: string, estDamage: number) => {
+      let hpReads = 0;
+      let maxHpReads = 0;
+      const countedFoe: CreatureInstance = {
+        ...stableFoe,
+        spd: 1,
+        skillIds: ['basic_strike'],
+        get hp(): number {
+          hpReads += 1;
+          return 200;
+        },
+        get maxHp(): number {
+          maxHpReads += 1;
+          return 200;
+        },
+      };
+      const swVm = projectRunStateToViewModel(
+        {
+          ...baseBattle,
+          relics: [],
+          party: {
+            ...baseBattle.party,
+            activeIndex: 0,
+            members: [
+              makeUnit(ally0, { spd: 20, statuses: [{ id: 'corrode', stacks: 2, duration: -1 }] }),
+              makeUnit(ally1, { spd: 20 }),
+            ],
+          },
+          battle: {
+            ...baseBattle.battle!,
+            isBoss: false,
+            bossState: undefined,
+            pactFactors: { ...baseBattle.battle!.pactFactors!, conditionMet: false },
+            enemies: [countedFoe],
+            enemyIntents: [
+              {
+                actorUid: stableFoe.uid,
+                skillId,
+                targetSide: 'player',
+                targetRow: 'front',
+                estimatedDamage: estDamage,
+              },
+            ],
+          },
+        },
+        { content: switchPack },
+      );
+      return { hpReads, maxHpReads, incoming: swVm.party[1]?.switchForecast?.estimatedIncomingDamage ?? 0 };
+    };
+    const computeExactSkillDmg = (skillId: string): number => {
+      const probeRes = step(
+        {
+          ...baseBattle,
+          relics: [],
+          party: {
+            ...baseBattle.party,
+            activeIndex: 0,
+            members: [
+              makeUnit(ally0, { spd: 20, statuses: [{ id: 'corrode', stacks: 2, duration: -1 }] }),
+            ],
+          },
+          battle: {
+            ...baseBattle.battle!,
+            isBoss: false,
+            bossState: undefined,
+            enemies: [makeUnit(stableFoe, { spd: 1, skillIds: [skillId] })],
+            enemyIntents: [
+              {
+                actorUid: stableFoe.uid,
+                skillId,
+                targetSide: 'player',
+                targetRow: 'front',
+                estimatedDamage: 1,
+              },
+            ],
+          },
+        },
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        switchPack,
+      );
+      return probeRes.lastEvents
+        .filter((ev) => ev.type === 'attack_resolved' && ev.actorUid === stableFoe.uid)
+        .reduce((sum, ev) => (ev.type === 'attack_resolved' ? sum + ev.damage : sum), 0);
+    };
+    const sExact = computeExactSkillDmg(singleSwitchStrike.id);
+    const dExact = computeExactSkillDmg(doubleSwitchStrike.id);
+    expect(sExact).toBeGreaterThan(0);
+    expect(dExact).toBeGreaterThan(sExact);
+    const sRes = measureSwitchHpReads(singleSwitchStrike.id, sExact);
+    const dRes = measureSwitchHpReads(doubleSwitchStrike.id, dExact);
+    expect(sRes.incoming).toBeGreaterThan(0);
+    expect(dRes.incoming).toBeGreaterThan(sRes.incoming);
+    expect(dRes.hpReads - sRes.hpReads).toBe(0);
+    expect(dRes.maxHpReads - sRes.maxHpReads).toBe(0);
   });
 });
