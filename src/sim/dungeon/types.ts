@@ -256,6 +256,22 @@ export interface FindPathOptions {
   /** Optional encounter ID to ignore when avoidEncounters is true (e.g. the moving beast itself). */
   readonly ignoreEncounterId?: string;
   /**
+   * When true (and `avoidEncounters === true`), unresolved encounters occupying
+   * the `to` goal tile are not treated as impassable (mirroring `avoidTraps` and
+   * `avoidStaticPois` endpoint passability) while all intermediate unresolved
+   * encounters remain impassable. Used by `advanceEncounters` so chasing beasts
+   * can flank around intervening beasts toward a player standing on a disengaged
+   * encounter without stacking onto another beast. Defaults to `false`.
+   */
+  readonly allowGoalEncounter?: boolean;
+  /**
+   * When true (and `avoidEncounters === true`), unresolved non-boss encounters
+   * with active pass-through disengage grace (`disengageGraceSteps >= 2`,
+   * matching `movePlayer`) are treated as passable. Defaults to `false` so
+   * beast-to-beast routing still treats disengaged encounters as impassable.
+   */
+  readonly allowDisengagedPassThrough?: boolean;
+  /**
    * When true, active traps (`triggered === false && disarmed === false`) are
    * treated as impassable (except the `from`/`to` endpoints so chasing
    * encounters can still approach a player standing on a trap to adjacent

@@ -210,6 +210,7 @@ const KEY_DESCRIPTORS: Readonly<Record<string, KeyDescriptor>> = {
   KeyQ: { key: 'q', code: 'KeyQ', windowsVirtualKeyCode: 81, text: 'q' },
   KeyR: { key: 'r', code: 'KeyR', windowsVirtualKeyCode: 82, text: 'r' },
   KeyS: { key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, text: 's' },
+  KeyT: { key: 't', code: 'KeyT', windowsVirtualKeyCode: 84, text: 't' },
 };
 
 export function resolveKeyDescriptor(keyName: string): KeyDescriptor | null {

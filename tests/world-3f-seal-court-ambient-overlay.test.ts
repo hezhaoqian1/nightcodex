@@ -2398,6 +2398,8 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       'function emitMergedFlatClipRects4(',
       'function isSealCourtPlinthAnchor(',
       'function isSealCourtGlowingMarker(',
+      'function collectSealCourtVisiblePatrolLanterns(',
+      'function isOutsidePlayerLanternLight(',
       'function isTileOccupiedByPatrolLantern(',
       'function isOutsidePatrolLanternLight(',
       'function hasSealCourtEmitterCoord(',
@@ -3110,5 +3112,432 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         'Pass 4a single-read snapshot must skip altar cell instead of admitting it at AMBIENT',
       ).toBeUndefined();
     }
+  });
+
+  it('8. [WORLD-VIS-1F3F-DARK-HALL-ANCHORS / WORLD-AUD-23.1] excludes player warm light pool in Pass 4a so dark (17,13) emits, prevents hidden patrol-lantern FoW leaks, and matches Pass 3 0.72x patrol light radius', () => {
+    const theme3 = FLOOR_THEMES[3];
+    const tileSize = 48;
+
+    const probeIs3fPlinthAnchor = (gx: number, gy: number): boolean => {
+      if (((gx + gy) & 1) !== 0) return false;
+      const probeRec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(
+        probeRec.ctx,
+        [makeCell(gx, gy)],
+        0,
+        0,
+        tileSize,
+        theme3,
+        1.15,
+        undefined,
+        undefined,
+        1600,
+        1000,
+      );
+      return probeRec.strokes.filter(isSealCourtRuneStroke).length === 1;
+    };
+
+    const runeTileKey = (s: RecordedStrokeOp, originX = 0, originY = 0, ts = tileSize): string => {
+      if (s.bounds === null) return 'none';
+      const gx = Math.floor((s.bounds.cx - originX) / ts);
+      const gy = Math.floor((s.bounds.cy - originY) / ts);
+      return `${gx},${gy}`;
+    };
+
+    // 8a. Exact R19 seed=41 f3.png reproduction:
+    //     Player at (14, 9), verified dark plinth anchor (17, 13) (d = 5.0 from player),
+    //     with upper-row plinth anchors inside player's warm light pool (R = 3.4 * 1.04 = 3.536 tiles,
+    //     tile-AABB overlap) placed AHEAD of (17, 13) + active visible patrol lantern + landmarks.
+    expect(probeIs3fPlinthAnchor(17, 13), 'R19 seed=41 anchor (17,13) must be a valid 3F plinth anchor').toBe(true);
+
+    const playerX = 14;
+    const playerY = 9;
+    const playerLightR = TILE_METRICS.lanternRadiusTiles * 1.04;
+    const isInsidePlayerPool = (gx: number, gy: number): boolean => {
+      const adx = Math.max(0, Math.abs(gx - playerX) - 0.5);
+      const ady = Math.max(0, Math.abs(gy - playerY) - 0.5);
+      return adx * adx + ady * ady <= playerLightR * playerLightR;
+    };
+
+    // Collect >= 4 verified even-parity plinth anchors strictly inside player's warm light pool
+    // on upper rows (y < 13) AND outside the patrol lantern at (6, 9).
+    const upperPlayerLitPlinths: { readonly gx: number; readonly gy: number }[] = [];
+    for (let gy = 5; gy <= 11; gy += 1) {
+      for (let gx = 10; gx <= 18; gx += 1) {
+        if (gx === playerX && gy === playerY) continue;
+        if (!isInsidePlayerPool(gx, gy)) continue;
+        if (Math.hypot(gx - 6, gy - 9) <= 3) continue;
+        if (probeIs3fPlinthAnchor(gx, gy)) {
+          upperPlayerLitPlinths.push({ gx, gy });
+        }
+      }
+    }
+    expect(
+      upperPlayerLitPlinths.length,
+      'must place >= 4 player-lit upper-row plinth anchors ahead of (17,13)',
+    ).toBeGreaterThanOrEqual(4);
+
+    // Also find a second genuinely dark plinth strictly outside both player light pool and patrol lantern (6, 9)
+    let secondDarkPlinth: { readonly gx: number; readonly gy: number } | null = null;
+    for (let gy = 13; gy <= 15 && secondDarkPlinth === null; gy += 1) {
+      for (let gx = 15; gx <= 21 && secondDarkPlinth === null; gx += 1) {
+        if (gx === 17 && gy === 13) continue;
+        if (isInsidePlayerPool(gx, gy)) continue;
+        if (Math.hypot(gx - 6, gy - 9) <= 3) continue;
+        if (probeIs3fPlinthAnchor(gx, gy)) {
+          secondDarkPlinth = { gx, gy };
+        }
+      }
+    }
+    expect(secondDarkPlinth).not.toBeNull();
+
+    const r19Cells: DungeonRenderCell[] = [
+      // Visible patrol lantern at (6, 9) + 4 cardinal flanks (takes 4 slots in Loop 1)
+      makeCell(6, 9),
+      makeCell(5, 9),
+      makeCell(7, 9),
+      makeCell(6, 8),
+      makeCell(6, 10),
+      // 2 landmarks (fills pre-plinth cap = 6 slots)
+      makeCell(10, 9, { marker: 'altar' }),
+      makeCell(11, 9, { marker: 'vault' }),
+      // Player tile (14, 9)
+      makeCell(playerX, playerY),
+      // Upper-row player-lit plinth anchors placed AHEAD of genuinely dark (17, 13)!
+      ...upperPlayerLitPlinths.map((p) => makeCell(p.gx, p.gy)),
+      // Genuinely dark plinth (17, 13) + second dark plinth AFTER all player-lit plinths
+      makeCell(17, 13),
+      ...(secondDarkPlinth !== null ? [makeCell(secondDarkPlinth.gx, secondDarkPlinth.gy)] : []),
+    ];
+
+    const r19Rec = createRecordingCtx();
+    drawSealCourtAmbientOverlay(
+      r19Rec.ctx,
+      r19Cells,
+      0,
+      0,
+      tileSize,
+      theme3,
+      1.15,
+      playerX,
+      playerY,
+      1280,
+      960,
+      [{ x: 6, y: 9, lightRadius: 3 }],
+    );
+    expect(r19Rec.getSaveDepth()).toBe(0);
+    const r19RuneKeys = new Set(r19Rec.strokes.filter(isSealCourtRuneStroke).map((s) => runeTileKey(s)));
+    expect(r19RuneKeys.size).toBe(8);
+    expect(
+      r19RuneKeys.has('17,13'),
+      'R19 seed=41 genuinely dark plinth (17,13) MUST be emitted ahead of player-lit upper-row plinths',
+    ).toBe(true);
+    if (secondDarkPlinth !== null) {
+      expect(
+        r19RuneKeys.has(`${secondDarkPlinth.gx},${secondDarkPlinth.gy}`),
+        'second genuinely dark plinth MUST fill the 2nd reserved Pass 4a slot',
+      ).toBe(true);
+    }
+
+    // Compact single-room backfill invariant: when 0 far dark plinths exist, Pass 4d STILL fills all 8 slots
+    // using near-player plinths (no dark-hall starvation of compact rooms!)
+    const compactNearCells: DungeonRenderCell[] = [
+      makeCell(6, 9),
+      makeCell(5, 9),
+      makeCell(7, 9),
+      makeCell(6, 8),
+      makeCell(6, 10),
+      makeCell(playerX, playerY),
+      ...upperPlayerLitPlinths.slice(0, 4).map((p) => makeCell(p.gx, p.gy)),
+    ];
+    const compactNearRec = createRecordingCtx();
+    drawSealCourtAmbientOverlay(
+      compactNearRec.ctx,
+      compactNearCells,
+      0,
+      0,
+      tileSize,
+      theme3,
+      1.15,
+      playerX,
+      playerY,
+      1280,
+      960,
+      [{ x: 6, y: 9, lightRadius: 3 }],
+    );
+    expect(compactNearRec.getSaveDepth()).toBe(0);
+    expect(
+      compactNearRec.strokes.filter(isSealCourtRuneStroke),
+      'compact room with 0 far dark plinths still backfills all 8 emitter slots via Pass 4d',
+    ).toHaveLength(8);
+
+    // 8b. [WORLD-AUD-23.1][P1] Non-vacuous Fog-of-War leak regression end-to-end via drawDungeonViewport
+    //     + direct drawSealCourtAmbientOverlay checks for hidden, explored, and non-walkable lanterns:
+    //     Western corridor x=2..12, y=4..6 is 100% lit by visible patrol lantern (3,5) [r=4 -> 2.88] +
+    //     player (9,5) [r=3.536]; ONLY eastern dark hall x=13..14, y=1..9 contains unlit dark-hall plinths,
+    //     ALL of which sit strictly inside hidden lanterns at x=16 behind solid divider wall x=15 (r=5 -> 3.60)!
+    activeDom = installSpyDom();
+    const fowWidth = 21;
+    const fowHeight = 11;
+    const fowCells: DungeonRenderCell[] = [];
+    for (let y = 0; y < fowHeight; y += 1) {
+      for (let x = 0; x < fowWidth; x += 1) {
+        const isOuterWall = x === 0 || y === 0 || x === fowWidth - 1 || y === fowHeight - 1;
+        const isDividerWall = x === 15;
+        const isHiddenRoom = x > 15;
+        const isWestLitCorridor = x >= 2 && x <= 12 && y >= 4 && y <= 6;
+        const isEastDarkHall = x >= 13 && x <= 14 && y >= 1 && y <= 9;
+        const isWalkable = !isOuterWall && !isDividerWall && (isHiddenRoom || isWestLitCorridor || isEastDarkHall);
+        let marker: RoomMarker = 'none';
+        if (x === 7 && y === 4) marker = 'altar';
+        else if (x === 7 && y === 6) marker = 'vault';
+        fowCells.push(
+          makeCell(x, y, {
+            walkable: isWalkable,
+            fog: isHiddenRoom ? 'hidden' : 'visible',
+            marker,
+          }),
+        );
+      }
+    }
+    const hiddenLanternSpecs = [
+      { x: 16, y: 2, lightRadius: 5 },
+      { x: 16, y: 5, lightRadius: 5 },
+      { x: 16, y: 8, lightRadius: 5 },
+    ] as const;
+    const baseFowView: DungeonRenderView = {
+      floor: 3,
+      width: fowWidth,
+      height: fowHeight,
+      playerX: 9,
+      playerY: 5,
+      cells: fowCells,
+      patrolLanterns: [{ x: 3, y: 5, lightRadius: 4 }],
+    };
+    const hiddenLanternFowView: DungeonRenderView = {
+      ...baseFowView,
+      patrolLanterns: [
+        { x: 3, y: 5, lightRadius: 4 },
+        // Hidden patrol lanterns behind solid divider wall x=15 whose 0.72*5 = 3.60 radius covers ALL x=13..14!
+        ...hiddenLanternSpecs,
+      ],
+    };
+
+    disposeTileCaches();
+    const baseFowRec = createRecordingCtx();
+    drawDungeonViewport(baseFowRec.ctx, baseFowView, VIEWPORT.width, VIEWPORT.height, 1.15, {
+      skipPlayerToken: true,
+      cameraX: 10,
+      cameraY: 5,
+    });
+    disposeTileCaches();
+    const hiddenLanternRec = createRecordingCtx();
+    drawDungeonViewport(hiddenLanternRec.ctx, hiddenLanternFowView, VIEWPORT.width, VIEWPORT.height, 1.15, {
+      skipPlayerToken: true,
+      cameraX: 10,
+      cameraY: 5,
+    });
+
+    // Non-vacuous precondition: prove baseFowRec ACTUALLY emitted >= 1 Pass 4a dark-hall rune strictly
+    // within hiddenR * 0.72 of a hidden lantern so removing the FoW filter is guaranteed to break this test!
+    // Viewport cameraX=10, cameraY=5 at 1280x720 ts=48 -> originX = 640 - 10.5*48 = 136, originY = 360 - 5.5*48 = 96.
+    const fowOriginX = VIEWPORT.width * 0.5 - (10 + 0.5) * tileSize;
+    const fowOriginY = VIEWPORT.height * 0.5 - (5 + 0.5) * tileSize;
+    const baseRuneTiles = baseFowRec.strokes
+      .filter(isSealCourtRuneStroke)
+      .map((s) => {
+        const gx = s.bounds !== null ? Math.floor((s.bounds.cx - fowOriginX) / tileSize) : -999;
+        const gy = s.bounds !== null ? Math.floor((s.bounds.cy - fowOriginY) / tileSize) : -999;
+        return { gx, gy };
+      });
+    const baseRunesNearHidden = baseRuneTiles.filter(({ gx, gy }) =>
+      hiddenLanternSpecs.some((h) => Math.hypot(gx - h.x, gy - h.y) <= h.lightRadius * 0.72),
+    );
+    expect(
+      baseRunesNearHidden.length,
+      'non-vacuous precondition: baseFowRec must emit >= 2 dark-hall runes inside hidden lantern 0.72x radius',
+    ).toBeGreaterThanOrEqual(2);
+
+    const serializeRunes = (rec: RecordingCtxHandle): string[] =>
+      rec.strokes
+        .filter(isSealCourtRuneStroke)
+        .map((s) => `${s.bounds?.cx.toFixed(1)},${s.bounds?.cy.toFixed(1)}:${s.alpha.toFixed(5)}`)
+        .sort();
+    const baseRunesSig = serializeRunes(baseFowRec);
+    const hiddenRunesSig = serializeRunes(hiddenLanternRec);
+    expect(baseRunesSig.length).toBe(8);
+    expect(
+      hiddenRunesSig,
+      'hidden patrol lanterns behind solid divider wall must produce 0 diff in visible 3F runes (leakedDiff === false)',
+    ).toEqual(baseRunesSig);
+
+    // Direct drawSealCourtAmbientOverlay FoW filter checks: 'hidden', 'explored', and walkable:false lanterns
+    // placed at d = 2.0 <= 2.16 (0.72 * 3) from visible dark plinth (17, 13) MUST NEVER suppress (17, 13)!
+    for (const [label, maskedCell] of [
+      ['hidden lantern', makeCell(17, 11, { walkable: true, fog: 'hidden' })],
+      ['explored lantern', makeCell(17, 11, { walkable: true, fog: 'explored' })],
+      ['non-walkable wall lantern', makeCell(17, 11, { walkable: false, fog: 'visible' })],
+    ] as const) {
+      const directFowCells: DungeonRenderCell[] = [
+        // Visible lantern at (6, 9) + 4 flanks + 2 landmarks -> 6 pre-plinth slots
+        makeCell(6, 9),
+        makeCell(5, 9),
+        makeCell(7, 9),
+        makeCell(6, 8),
+        makeCell(6, 10),
+        makeCell(10, 9, { marker: 'altar' }),
+        makeCell(11, 9, { marker: 'vault' }),
+        // Player at (14, 9) + player-lit upper plinths ahead of (17, 13)
+        makeCell(playerX, playerY),
+        ...upperPlayerLitPlinths.slice(0, 2).map((p) => makeCell(p.gx, p.gy)),
+        // Masked lantern tile at (17, 11) (d = 2.0 from (17, 13)) + visible dark plinth (17, 13)
+        maskedCell,
+        makeCell(17, 13),
+        ...(secondDarkPlinth !== null ? [makeCell(secondDarkPlinth.gx, secondDarkPlinth.gy)] : []),
+      ];
+      const directRec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(
+        directRec.ctx,
+        directFowCells,
+        0,
+        0,
+        tileSize,
+        theme3,
+        1.15,
+        playerX,
+        playerY,
+        1280,
+        960,
+        [
+          { x: 6, y: 9, lightRadius: 3 },
+          { x: 17, y: 11, lightRadius: 3 },
+        ],
+      );
+      const directKeys = new Set(directRec.strokes.filter(isSealCourtRuneStroke).map((s) => runeTileKey(s)));
+      expect(
+        directKeys.has('17,13'),
+        `direct FoW check (${label}): non-visible/non-walkable lantern at d=2.0 must NEVER suppress dark plinth (17,13)`,
+      ).toBe(true);
+    }
+
+    // 8c. [WORLD-AUD-23.1] Exact Pass 3 0.72x patrol light radius parity:
+    //     With lightRadius=3, effective light reach is 3 * 0.72 = 2.16 tiles:
+    //     - Tile at d = 2.0 (<= 2.16) is excluded by Pass 4a (farDarkOnly = true).
+    //     - Tile at 2.16 < d <= 3.0 (e.g. d = hypot(2, 1) = 2.236 or d = 3.0) IS eligible in Pass 4a!
+    let innerLitPlinth: { readonly gx: number; readonly gy: number } | null = null;
+    let ringBandPlinth: { readonly gx: number; readonly gy: number } | null = null;
+    let farBackupPlinthA: { readonly gx: number; readonly gy: number } | null = null;
+    let farBackupPlinthB: { readonly gx: number; readonly gy: number } | null = null;
+    const lx = 5;
+    const ly = 5;
+    for (let gy = 1; gy <= 11; gy += 1) {
+      for (let gx = 1; gx <= 15; gx += 1) {
+        if (Math.abs(gx - lx) + Math.abs(gy - ly) <= 1) continue; // skip lantern center & cardinal flanks
+        if (!probeIs3fPlinthAnchor(gx, gy)) continue;
+        const d = Math.hypot(gx - lx, gy - ly);
+        if (d <= 2.16 && innerLitPlinth === null) {
+          innerLitPlinth = { gx, gy };
+        } else if (d > 2.16 && d <= 3.0 && ringBandPlinth === null) {
+          ringBandPlinth = { gx, gy };
+        } else if (d > 5.0) {
+          if (farBackupPlinthA === null) farBackupPlinthA = { gx, gy };
+          else if (farBackupPlinthB === null) farBackupPlinthB = { gx, gy };
+        }
+      }
+    }
+    expect(innerLitPlinth).not.toBeNull();
+    expect(ringBandPlinth).not.toBeNull();
+    expect(farBackupPlinthA).not.toBeNull();
+    expect(farBackupPlinthB).not.toBeNull();
+
+    if (
+      innerLitPlinth !== null &&
+      ringBandPlinth !== null &&
+      farBackupPlinthA !== null &&
+      farBackupPlinthB !== null
+    ) {
+      const radiusCheckCells: DungeonRenderCell[] = [
+        // Visible patrol lantern at (5,5) + 4 cardinal flanks (4 slots)
+        makeCell(lx, ly),
+        makeCell(lx - 1, ly),
+        makeCell(lx + 1, ly),
+        makeCell(lx, ly - 1),
+        makeCell(lx, ly + 1),
+        // 2 landmarks -> hits pre-plinth cap = 6 slots
+        makeCell(1, 10, { marker: 'altar' }),
+        makeCell(2, 10, { marker: 'vault' }),
+        // Candidate order for Pass 4a (2 reserved slots):
+        // 1) innerLitPlinth (d <= 2.16 -> MUST be skipped!)
+        // 2) ringBandPlinth (2.16 < d <= 3.0 -> MUST be admitted under 0.72x!)
+        // 3) farBackupPlinthA (d > 5.0 -> takes 2nd reserved slot)
+        // 4) farBackupPlinthB (d > 5.0 -> unused because 8 slots full)
+        makeCell(innerLitPlinth.gx, innerLitPlinth.gy),
+        makeCell(ringBandPlinth.gx, ringBandPlinth.gy),
+        makeCell(farBackupPlinthA.gx, farBackupPlinthA.gy),
+        makeCell(farBackupPlinthB.gx, farBackupPlinthB.gy),
+      ];
+      const radiusRec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(
+        radiusRec.ctx,
+        radiusCheckCells,
+        0,
+        0,
+        tileSize,
+        theme3,
+        1.15,
+        undefined,
+        undefined,
+        1280,
+        720,
+        [{ x: lx, y: ly, lightRadius: 3 }],
+      );
+      const radiusKeys = new Set(radiusRec.strokes.filter(isSealCourtRuneStroke).map((s) => runeTileKey(s)));
+      expect(radiusKeys.size).toBe(8);
+      expect(
+        radiusKeys.has(`${innerLitPlinth.gx},${innerLitPlinth.gy}`),
+        `plinth (${innerLitPlinth.gx},${innerLitPlinth.gy}) at d <= 2.16 (0.72 * 3) MUST be excluded by Pass 4a`,
+      ).toBe(false);
+      expect(
+        radiusKeys.has(`${ringBandPlinth.gx},${ringBandPlinth.gy}`),
+        `plinth (${ringBandPlinth.gx},${ringBandPlinth.gy}) at 2.16 < d <= 3.0 MUST be admitted under Pass 3 0.72x radius`,
+      ).toBe(true);
+      expect(radiusKeys.has(`${farBackupPlinthA.gx},${farBackupPlinthA.gy}`)).toBe(true);
+
+      // 8d. Overlapping visible patrol lanterns on the SAME tile (5,5) with [lightRadius=1, lightRadius=6]:
+      //     collectSealCourtVisiblePatrolLanterns must retain max(1, 6) * 0.72 = 4.32 tiles so
+      //     ringBandPlinth (d <= 3.0 <= 4.32) is treated as lit and excluded in Pass 4a in favor of farBackupPlinthB!
+      const dupLanternRec = createRecordingCtx();
+      drawSealCourtAmbientOverlay(
+        dupLanternRec.ctx,
+        radiusCheckCells,
+        0,
+        0,
+        tileSize,
+        theme3,
+        1.15,
+        undefined,
+        undefined,
+        1280,
+        720,
+        [
+          { x: lx, y: ly, lightRadius: 1 },
+          { x: lx, y: ly, lightRadius: 6 },
+        ],
+      );
+      const dupKeys = new Set(dupLanternRec.strokes.filter(isSealCourtRuneStroke).map((s) => runeTileKey(s)));
+      expect(dupKeys.size).toBe(8);
+      expect(
+        dupKeys.has(`${ringBandPlinth.gx},${ringBandPlinth.gy}`),
+        'same-tile duplicate lantern with larger lightRadius=6 (4.32 effective) must exclude ringBandPlinth in Pass 4a',
+      ).toBe(false);
+      expect(dupKeys.has(`${farBackupPlinthA.gx},${farBackupPlinthA.gy}`)).toBe(true);
+      expect(dupKeys.has(`${farBackupPlinthB.gx},${farBackupPlinthB.gy}`)).toBe(true);
+    }
+
+    // Ensure releaseTileFloorCache cleanly resets the visible-lantern scratch buffer without side effects
+    releaseTileFloorCache();
+    const postCleanRec = createRecordingCtx();
+    drawSealCourtAmbientOverlay(postCleanRec.ctx, [makeCell(3, 1)], 0, 0, tileSize, theme3, 1.15);
+    expect(postCleanRec.strokes.filter(isSealCourtRuneStroke)).toHaveLength(1);
   });
 });

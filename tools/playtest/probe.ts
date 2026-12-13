@@ -3545,13 +3545,21 @@ export function aggregateProbeTelemetry(
     }
 
     if (!seg.longTasks.supported) supported = false;
-    bootCount += seg.longTasks.bootCount;
-    if (seg.longTasks.bootMaxMs > bootMaxMs) bootMaxMs = seg.longTasks.bootMaxMs;
-    gameplayCount += seg.longTasks.gameplayCount;
-    if (seg.longTasks.gameplayMaxMs > gameplayMaxMs) gameplayMaxMs = seg.longTasks.gameplayMaxMs;
-    gameplayTotalMs += seg.longTasks.gameplayTotalMs;
-    totalCount += seg.longTasks.totalCount;
-    if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
+    const addNonNegMetric = (acc: number, raw: number): number =>
+      !Number.isFinite(acc) || !Number.isFinite(raw) || raw < 0 ? Number.NaN : acc + raw;
+    const maxNonNegMetric = (acc: number, raw: number): number =>
+      !Number.isFinite(acc) || !Number.isFinite(raw) || raw < 0
+        ? Number.NaN
+        : raw > acc
+          ? raw
+          : acc;
+    bootCount = addNonNegMetric(bootCount, seg.longTasks.bootCount);
+    bootMaxMs = maxNonNegMetric(bootMaxMs, seg.longTasks.bootMaxMs);
+    gameplayCount = addNonNegMetric(gameplayCount, seg.longTasks.gameplayCount);
+    gameplayMaxMs = maxNonNegMetric(gameplayMaxMs, seg.longTasks.gameplayMaxMs);
+    gameplayTotalMs = addNonNegMetric(gameplayTotalMs, seg.longTasks.gameplayTotalMs);
+    totalCount = addNonNegMetric(totalCount, seg.longTasks.totalCount);
+    maxDurationMs = maxNonNegMetric(maxDurationMs, seg.longTasks.maxDurationMs);
     perSegmentGameplayEvents.push(
       Array.isArray(seg.longTasks.gameplayEvents) && seg.longTasks.gameplayEvents.length > 0
         ? seg.longTasks.gameplayEvents.map((ev) => ({ ...ev, segmentIndex }))
@@ -3619,6 +3627,8 @@ export function aggregateProbeTelemetry(
     (ev) => ev.durationMs,
     MAX_ATTRIBUTED_PERF_EVENTS,
   );
+  const round2PreserveInvalid = (v: number): number =>
+    Number.isFinite(v) ? round2(v) : Number.NaN;
   const mergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
   return {
     errors,
@@ -3630,12 +3640,12 @@ export function aggregateProbeTelemetry(
     longTasks: {
       supported,
       bootCount,
-      bootMaxMs: round2(bootMaxMs),
+      bootMaxMs: round2PreserveInvalid(bootMaxMs),
       gameplayCount,
-      gameplayMaxMs: round2(gameplayMaxMs),
-      gameplayTotalMs: round2(gameplayTotalMs),
+      gameplayMaxMs: round2PreserveInvalid(gameplayMaxMs),
+      gameplayTotalMs: round2PreserveInvalid(gameplayTotalMs),
       totalCount,
-      maxDurationMs: round2(maxDurationMs),
+      maxDurationMs: round2PreserveInvalid(maxDurationMs),
       ...(mergedGameplayEvents.length > 0 ? { gameplayEvents: mergedGameplayEvents } : {}),
     },
     battleEntries,

@@ -799,20 +799,53 @@ export function shouldCaptureBossChargeShot(
  * for performance metrics (Chromium PNG capture readback adds compositor/GC overhead).
  */
 export function validateCrossRunPerfComparability(
-  runs: ReadonlyArray<{ readonly runLabel: string; readonly screenshotsEnabled: boolean }>,
+  runs: ReadonlyArray<{
+    readonly runLabel: string;
+    readonly screenshotsEnabled: boolean;
+    readonly floors?: number;
+    readonly rendererMode?: 'hardware-gpu' | 'software-60hz';
+  }>,
   scopeLabel: string,
 ): readonly string[] {
   if (runs.length < 2) {
     return [];
   }
+  const errors: string[] = [];
   const withShots = runs.filter((r) => r.screenshotsEnabled);
   const withoutShots = runs.filter((r) => !r.screenshotsEnabled);
   if (withShots.length > 0 && withoutShots.length > 0) {
-    return [
+    errors.push(
       `${scopeLabel}: mixed screenshotsEnabled runs ([ON: ${withShots.map((r) => r.runLabel).join(', ')}] vs [OFF: ${withoutShots.map((r) => r.runLabel).join(', ')}]) — separate clean perf benchmarks from screenshot capture runs`,
-    ];
+    );
   }
-  return [];
+  const invalidFloorRuns = runs.filter(
+    (r) => r.floors !== undefined && (!Number.isFinite(r.floors) || r.floors <= 0),
+  );
+  for (const r of invalidFloorRuns) {
+    errors.push(`${scopeLabel}: ${r.runLabel} has invalid floors=${String(r.floors)}`);
+  }
+  const validFloorRuns = runs.filter(
+    (r) => typeof r.floors === 'number' && Number.isFinite(r.floors) && r.floors > 0,
+  );
+  const missingFloorRuns = runs.filter((r) => r.floors === undefined);
+  const distinctFloors = new Set(validFloorRuns.map((r) => r.floors as number));
+  if (distinctFloors.size >= 2 || (validFloorRuns.length > 0 && missingFloorRuns.length > 0)) {
+    errors.push(
+      `${scopeLabel}: mixed floor targets ([${[...distinctFloors].sort((a, b) => a - b).join(', ')}]${missingFloorRuns.length > 0 ? `, missing: ${missingFloorRuns.map((r) => r.runLabel).join(', ')}` : ''}) — cannot compare runs with different floor counts`,
+    );
+  }
+  const definedRendererRuns = runs.filter((r) => r.rendererMode !== undefined);
+  const missingRendererRuns = runs.filter((r) => r.rendererMode === undefined);
+  const distinctRenderers = new Set(definedRendererRuns.map((r) => r.rendererMode as string));
+  if (
+    distinctRenderers.size >= 2 ||
+    (definedRendererRuns.length > 0 && missingRendererRuns.length > 0)
+  ) {
+    errors.push(
+      `${scopeLabel}: mixed renderer modes ([${[...distinctRenderers].sort().join(', ')}]${missingRendererRuns.length > 0 ? `, missing: ${missingRendererRuns.map((r) => r.runLabel).join(', ')}` : ''}) — cannot compare runs across different renderer modes`,
+    );
+  }
+  return errors;
 }
 
 /**
@@ -869,13 +902,14 @@ export interface LiveBattlePopoverInspectionResult {
     readonly checkpoint: string;
     readonly samples: readonly UiLayoutOverflowSample[];
   }>;
+  readonly errors: readonly string[];
 }
 
 /**
  * Pure-presentation `shots=ON`-only live popover inspection pass (caller MUST wrap inside
  * `pausePerfRecording` / `resumePerfRecording`). Opens each pending battle/HUD popover using
- * zero-sim-mutation triggers (`KeyH`, `.nc-target-inspect-btn`, `.nc-skill-inspect-btn`,
- * focus on `.nc-battle-action-btn--pact` / `.nc-party-slot`, `.nc-audio-mixer-toggle`), runs
+ * zero-sim-mutation triggers (`KeyH`, `KeyT`, `.nc-skill-inspect-btn`, focus on
+ * `.nc-battle-action-btn--pact` / `.nc-party-slot`, `.nc-audio-mixer-toggle`), runs
  * `readUiLayoutOverflows()`, and restores clean closed state via `Escape` + blur before returning.
  */
 export async function inspectLiveBattlePopovers(
@@ -887,8 +921,9 @@ export async function inspectLiveBattlePopovers(
     readonly checkpoint: string;
     readonly samples: readonly UiLayoutOverflowSample[];
   }> = [];
+  const errors: string[] = [];
   if (pendingSelectors.size === 0) {
-    return { openedSelectors, samplesByCheckpoint };
+    return { openedSelectors, samplesByCheckpoint, errors };
   }
 
   const isVisible = async (selector: string): Promise<boolean> =>
@@ -947,7 +982,10 @@ export async function inspectLiveBattlePopovers(
     },
     {
       selector: '.nc-target-popover',
-      open: async () => dispatchDirectDomClick(page, '.nc-target-inspect-btn'),
+      open: async () => {
+        await page.pressKey('KeyT');
+        return true;
+      },
       needsBlur: false,
     },
     {
@@ -1003,6 +1041,12 @@ export async function inspectLiveBattlePopovers(
         await blurActive();
       }
       await page.waitAnimationFrame();
+      if (visible && (await isVisible(step.selector))) {
+        errors.push(
+          `battle-popover:${step.selector}: Escape failed to close popover cleanly`,
+        );
+        break;
+      }
     }
   } finally {
     try {
@@ -1015,7 +1059,7 @@ export async function inspectLiveBattlePopovers(
     }
   }
 
-  return { openedSelectors, samplesByCheckpoint };
+  return { openedSelectors, samplesByCheckpoint, errors };
 }
 
 export function validateRunPerfBudget(
@@ -2432,8 +2476,16 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       for (const entry of result.samplesByCheckpoint) {
         recordUiLayoutOverflows(entry.checkpoint, entry.samples);
       }
-    } catch {
-      // Ignore popover inspection errors on closed/navigating page
+      if (result.errors.length > 0) {
+        for (const err of result.errors) {
+          desyncErrors.push(`[${options.runLabel}/battle-enter#${battlesEntered}] ${err}`);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      desyncErrors.push(
+        `[${options.runLabel}/battle-enter#${battlesEntered}] inspectLiveBattlePopovers failed: ${msg}`,
+      );
     } finally {
       if (paused) {
         try {
