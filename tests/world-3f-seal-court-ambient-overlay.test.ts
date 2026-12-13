@@ -2540,15 +2540,16 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       const ts = 48;
 
       // (i) Non-landmark cell at player tile (2, 2) positioned AFTER an earlier (2, 2) entry with 7 non-glowing
-      //     landmarks: Loop 2 skips marker==='none', Loop 3 matches the first (2, 2) entry as emitter #8 and breaks
-      //     before clipToctouCell, Loop 4 skips because 8 emitters are saturated, so clipToctouCell is read
-      //     EXACTLY ONCE in Step 6 where it genuinely hits emitter (2, 2) -> push -> sortFlatClipCells4 ->
-      //     emitMergedFlatClipRects4! Any rogue 2nd read flips 2 -> 99 and breaks row-2 horizontal merge/dedup.
+      //     landmarks: Loop 2 caps at 6 pre-plinth slots ([WORLD-AUD-25.3]), Pass 4a (farDarkOnly) reads
+      //     clipToctouCell.x once and skips it (inside player light), Pass 4b fills landmark #7 + player
+      //     (breaking on the first (2, 2) entry before clipToctouCell), and Step 6 reads clipToctouCell.x
+      //     once where it genuinely hits emitter (2, 2) -> push -> sortFlatClipCells4 -> emitMergedFlatClipRects4
+      //     = 2 total reads (strictly 1 per visiting pass). Any rogue extra read flips 2 -> 99 and breaks row-2 merge!
       let readsClipOnly = 0;
       const clipToctouCell: DungeonRenderCell = {
         get x() {
           readsClipOnly += 1;
-          return readsClipOnly === 1 ? 2 : 99;
+          return readsClipOnly <= 2 ? 2 : 99;
         },
         y: 2,
         walkable: true,
@@ -2581,19 +2582,20 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         640,
         480,
       );
-      expect(readsClipOnly).toBe(1);
+      expect(readsClipOnly).toBe(2);
       expect(recClipToctou.getSaveDepth()).toBe(0);
       expect(recClipToctou.clips).toHaveLength(1);
       const row2Rects = (recClipToctou.clips[0]?.rects ?? []).filter((r) => r.y === 96);
       expect(row2Rects).toEqual([{ x: 48, y: 96, w: 144, h: 48 }]);
 
-      // (ii) Sole non-landmark player tile at (2, 2) with 7 other landmarks -> read strictly once in Loop 3
-      //      (emitter #8) and once in Step 6 (clip) = 2 total reads; bridges (1, 2)-(2, 2)-(3, 2) into w=144.
+      // (ii) Sole non-landmark player tile at (2, 2) with 7 other landmarks -> read strictly once in Pass 4a
+      //      (farDarkOnly), once in Pass 4b Loop 3 (emitter #8), and once in Step 6 (clip) = 3 total reads;
+      //      bridges (1, 2)-(2, 2)-(3, 2) into w=144.
       let readsSolePlayer = 0;
       const solePlayerToctouCell: DungeonRenderCell = {
         get x() {
           readsSolePlayer += 1;
-          return readsSolePlayer <= 2 ? 2 : Number.NaN;
+          return readsSolePlayer <= 3 ? 2 : Number.NaN;
         },
         y: 2,
         walkable: true,
@@ -2624,7 +2626,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         640,
         480,
       );
-      expect(readsSolePlayer).toBe(2);
+      expect(readsSolePlayer).toBe(3);
       expect(recSolePlayer.getSaveDepth()).toBe(0);
       expect(recSolePlayer.clips).toHaveLength(1);
       expect((recSolePlayer.clips[0]?.rects ?? []).filter((r) => r.y === 96)).toEqual([
@@ -3420,10 +3422,10 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       ).toBe(true);
     }
 
-    // 8c. [WORLD-AUD-23.1] Exact Pass 3 0.72x patrol light radius parity:
-    //     With lightRadius=3, effective light reach is 3 * 0.72 = 2.16 tiles:
-    //     - Tile at d = 2.0 (<= 2.16) is excluded by Pass 4a (farDarkOnly = true).
-    //     - Tile at 2.16 < d <= 3.0 (e.g. d = hypot(2, 1) = 2.236 or d = 3.0) IS eligible in Pass 4a!
+    // 8c. [WORLD-AUD-23.1 / WORLD-AUD-25.2] Exact Pass 3 0.72x patrol light radius + tile-AABB parity:
+    //     With lightRadius=3, effective light reach is 3 * 0.72 = 2.16 tiles (measured to nearest tile-AABB point):
+    //     - Tile with aabbDist <= 2.16 (e.g. (±2, 0) at 1.50 or (±2, ±2) corner at 2.121) is excluded by Pass 4a.
+    //     - Tile with 2.16 < aabbDist <= 3.0 (e.g. (±3, ±1) at hypot(2.5, 0.5) = 2.550) IS eligible in Pass 4a!
     let innerLitPlinth: { readonly gx: number; readonly gy: number } | null = null;
     let ringBandPlinth: { readonly gx: number; readonly gy: number } | null = null;
     let farBackupPlinthA: { readonly gx: number; readonly gy: number } | null = null;
@@ -3434,7 +3436,9 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       for (let gx = 1; gx <= 15; gx += 1) {
         if (Math.abs(gx - lx) + Math.abs(gy - ly) <= 1) continue; // skip lantern center & cardinal flanks
         if (!probeIs3fPlinthAnchor(gx, gy)) continue;
-        const d = Math.hypot(gx - lx, gy - ly);
+        const adx = Math.max(0, Math.abs(gx - lx) - 0.5);
+        const ady = Math.max(0, Math.abs(gy - ly) - 0.5);
+        const d = Math.hypot(adx, ady);
         if (d <= 2.16 && innerLitPlinth === null) {
           innerLitPlinth = { gx, gy };
         } else if (d > 2.16 && d <= 3.0 && ringBandPlinth === null) {
