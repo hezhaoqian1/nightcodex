@@ -345,7 +345,7 @@ describe('R108 [R107-Play-4][P2] — Battle Same-Key Tail Buffer & Non-Boss Fast
     expect(fastNonBossMs!.totalMs).toBeLessThan(BATTLE_ENTRANCE_MS.normalTotal);
   });
 
-  it('buffers intentional same-key [J]/[K]/[L]/[P] presses in the final pre-ready cadence tail (148..180ms full, 50..80ms reduced) and executes ONCE on unlock while keeping <=145ms double-tap drop intact', () => {
+  it('buffers intentional same-key [J]/[K]/[L]/[P] presses after bounce guard (45..180ms skills / 148..180ms pact full, 40..80ms skills / 50..80ms pact reduced) and executes ONCE on unlock while keeping double-tap drop intact', () => {
     installGlobals();
     const threeSkillStarter: readonly StarterCreatureSpec[] = [
       { speciesId: findThreeActiveSkillStarter() },
@@ -357,17 +357,17 @@ describe('R108 [R107-Play-4][P2] — Battle Same-Key Tail Buffer & Non-Boss Fast
       enterUnlockedBattle(scene, threeSkillStarter);
       const dispatchSpy = vi.spyOn(scene, 'dispatch');
 
-      // 1. Same-key [J] -> [J]: dropped at +140ms (accidental guard), BUFFERED at +150ms (30ms before unlock) -> flushes at 180ms!
+      // 1. Same-key [J] -> [J]: dropped at +40ms (<=45ms accidental bounce guard), BUFFERED at +150ms (30ms before unlock) -> flushes at 180ms!
       const skill0Idx = scene.currentVm.battle!.activeSkills![0]!.skillIndex;
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
-      stepFrames(scene, 140, 20);
+      stepFrames(scene, 40, 20);
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.deferredBattleTurnAction).toBeNull();
 
-      stepFrames(scene, 10, 10); // t = +150ms (remaining = 30ms)
+      stepFrames(scene, 110, 10); // t = +150ms (remaining = 30ms)
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.deferredBattleTurnAction).toEqual({ kind: 'skill', skillIndex: skill0Idx });

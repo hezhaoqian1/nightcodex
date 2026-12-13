@@ -1008,7 +1008,7 @@ describe('R107 [R105-Play-1][P1] — First-Press [Tab] Target Lock for Back-Row-
     }
 
     // 2. Control A: echo_bamboo (`[J]` echo_flute is non-back-snipe, `[K]` uni_jade_bolt IS back-snipe):
-    //    unlocked [J] ALREADY hit front(0) -> +40ms 1st [Tab] locks front(0) -> duplicate [J] at +80ms MUST still be dropped!
+    //    unlocked [J] ALREADY hit front(0) -> +20ms 1st [Tab] locks front(0) -> duplicate [J] bounce at +40ms (<=45ms guard) MUST still be dropped!
     {
       const { scene } = setupBattleScene({
         starterParty: [
@@ -1035,17 +1035,17 @@ describe('R107 [R105-Play-1][P1] — First-Press [Tab] Target Lock for Back-Row-
         expect(scene.runState!.battle!.turn).toBe(2);
         expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
 
-        stepFrames(scene, 40, 20);
+        stepFrames(scene, 20, 20);
         scene.onKeyDown(makeKey('Tab'));
         expect(scene.selectedTargetIndex).toBe(0);
         expect(scene.hasManualTargetSelection).toBe(true);
         // Non-back-snipe [J] already hit front(0), so same-target dedup MUST stay armed!
         expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
 
-        stepFrames(scene, 40, 20);
+        stepFrames(scene, 20, 20); // t=+40ms (<=45ms bounce guard)
         scene.onKeyDown(makeKey('KeyJ'));
         expect(scene.deferredBattleTurnAction).toBeNull();
-        stepFrames(scene, 120, 20);
+        stepFrames(scene, 160, 20);
         expect(scene.runState!.battle!.turn).toBe(2);
       } finally {
         scene.dispose();
