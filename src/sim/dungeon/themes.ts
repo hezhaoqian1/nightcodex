@@ -6880,13 +6880,63 @@ interface ComputedVisibilityDiff {
   readonly nextExplored: readonly boolean[];
 }
 
+interface SafeSteleBrazierVisibilitySnapshot {
+  readonly state: unknown;
+  readonly turnsRemaining: unknown;
+  readonly lightRadius: unknown;
+  readonly pos: Point | null;
+}
+
+function snapshotLitBrazierForVisibility(
+  brazier: unknown,
+  width: number,
+  height: number,
+  preReadState?: SafeReadResult,
+): SafeSteleBrazierVisibilitySnapshot | null {
+  if (!isNonArrayObject(brazier)) {
+    return null;
+  }
+  const stateRead = preReadState ?? tryReadProp(brazier, 'state');
+  if (!stateRead.ok || stateRead.value !== 'lit') {
+    return null;
+  }
+  const turnsRead = tryReadProp(brazier, 'turnsRemaining');
+  if (
+    !turnsRead.ok ||
+    typeof turnsRead.value !== 'number' ||
+    !Number.isFinite(turnsRead.value) ||
+    Math.floor(turnsRead.value) <= 0
+  ) {
+    return null;
+  }
+  const lightRead = tryReadProp(brazier, 'lightRadius');
+  if (
+    !lightRead.ok ||
+    typeof lightRead.value !== 'number' ||
+    !Number.isFinite(lightRead.value) ||
+    Math.floor(lightRead.value) <= 0
+  ) {
+    return null;
+  }
+  const posSnap = snapshotOptionalPointProp(brazier, 'pos', width, height);
+  if (!posSnap.ok || posSnap.point === null) {
+    return null;
+  }
+  return {
+    state: 'lit',
+    turnsRemaining: turnsRead.value,
+    lightRadius: lightRead.value,
+    pos: posSnap.point,
+  };
+}
+
 function computeSteleBrazierVisibilityFromSnapshots(
   floor: DungeonFloor,
   grid: ValidGridSnapshot,
   unrevealedSecretMask: Uint8Array | null,
   playerPos: Point | null,
   visionRadius: number,
-  braziers: readonly unknown[] | null,
+  braziers: readonly SafeSteleBrazierVisibilitySnapshot[] | null,
   prevVisMask: SafeVisibilityMaskSnapshot,
   prevExpMask: SafeVisibilityMaskSnapshot,
 ): ComputedVisibilityDiff {
@@ -6901,43 +6951,32 @@ function computeSteleBrazierVisibilityFromSnapshots(
   let mergedBrazierLit: Uint8Array | null = null;
   if (braziers !== null) {
     for (let bi = 0; bi < braziers.length; bi++) {
-      const brazier = braziers[bi];
-      if (!isNonArrayObject(brazier)) {
+      const brazier: SafeSteleBrazierVisibilitySnapshot | undefined =
+        braziers[bi];
+      if (brazier === undefined || brazier.state !== 'lit') {
         continue;
       }
-      const stateRead = tryReadProp(brazier, 'state');
-      if (!stateRead.ok || stateRead.value !== 'lit') {
-        continue;
-      }
-      const turnsRead = tryReadProp(brazier, 'turnsRemaining');
       if (
-        !turnsRead.ok ||
-        typeof turnsRead.value !== 'number' ||
-        !Number.isFinite(turnsRead.value) ||
-        Math.floor(turnsRead.value) <= 0
+        typeof brazier.turnsRemaining !== 'number' ||
+        !Number.isFinite(brazier.turnsRemaining) ||
+        Math.floor(brazier.turnsRemaining) <= 0
       ) {
         continue;
       }
-      const lightRead = tryReadProp(brazier, 'lightRadius');
       if (
-        !lightRead.ok ||
-        typeof lightRead.value !== 'number' ||
-        !Number.isFinite(lightRead.value) ||
-        Math.floor(lightRead.value) <= 0
+        typeof brazier.lightRadius !== 'number' ||
+        !Number.isFinite(brazier.lightRadius) ||
+        Math.floor(brazier.lightRadius) <= 0
       ) {
         continue;
       }
-      const posSnap = snapshotOptionalPointProp(brazier, 'pos', width, height);
-      if (
-        !posSnap.ok ||
-        posSnap.point === null ||
-        !isWalkableAt(floor, posSnap.point.x, posSnap.point.y, grid)
-      ) {
+      const pos: Point | null = brazier.pos;
+      if (pos === null || !isWalkableAt(floor, pos.x, pos.y, grid)) {
         continue;
       }
 
-      const bx = posSnap.point.x;
-      const by = posSnap.point.y;
+      const bx: number = pos.x;
+      const by: number = pos.y;
       const bIdx = by * width + bx;
       if (unrevealedSecretMask !== null && unrevealedSecretMask[bIdx] === 1) {
         continue;
@@ -6948,7 +6987,7 @@ function computeSteleBrazierVisibilityFromSnapshots(
         height,
         tiles,
         { x: bx, y: by },
-        lightRead.value,
+        brazier.lightRadius,
       );
       if (mergedBrazierLit === null) {
         mergedBrazierLit = new Uint8Array(total);
@@ -7045,15 +7084,20 @@ export function applySteleBrazierVisibility(
     return floor;
   }
 
-  let braziersList: readonly unknown[] | null = null;
+  let braziersVisList: SafeSteleBrazierVisibilitySnapshot[] | null = null;
   const braziersLen = tryReadArrayLength(braziers);
   if (braziersLen !== null && safeIsArray(braziers)) {
-    const items = new Array<unknown>(braziersLen);
+    braziersVisList = [];
     for (let i = 0; i < braziersLen; i++) {
       const elem = tryReadArrayElement(braziers, i);
-      items[i] = elem.ok ? elem.value : undefined;
+      if (!elem.ok) {
+        continue;
+      }
+      const snap = snapshotLitBrazierForVisibility(elem.value, width, height);
+      if (snap !== null) {
+        braziersVisList.push(snap);
+      }
     }
-    braziersList = items;
   }
 
   const unrevealedSecretMask = buildUnrevealedSecretChamberMaskFromSnapshots(
@@ -7070,7 +7114,7 @@ export function applySteleBrazierVisibility(
     unrevealedSecretMask,
     playerPosSnap.point,
     visionRadius,
-    braziersList,
+    braziersVisList,
     prevVisSnap.mask,
     prevExpSnap.mask,
   );
@@ -7513,18 +7557,37 @@ export function igniteSteleBrazier(
 
   let matchedIdx = -1;
   let ignitedBrazier: SteleBrazierNode | null = null;
+  const brazierVisSnapshots: SafeSteleBrazierVisibilitySnapshot[] = [];
 
+  // Single-pass scan over braziers: every sibling brazier's properties are read
+  // at most once, capturing already-'lit' siblings into immutable visibility
+  // snapshots while locating and igniting the first matching 'unlit' target.
   for (let i = 0; i < braziersArrSnap.items.length; i++) {
     const b = braziersArrSnap.items[i];
     if (!isNonArrayObject(b)) {
       continue;
     }
-    const idRead = tryReadProp(b, 'id');
-    if (!idRead.ok || typeof idRead.value !== 'string') {
+    const stateRead = tryReadProp(b, 'state');
+    if (!stateRead.ok) {
       continue;
     }
-    const stateRead = tryReadProp(b, 'state');
-    if (!stateRead.ok || stateRead.value !== 'unlit') {
+    if (stateRead.value === 'lit') {
+      const litSnap = snapshotLitBrazierForVisibility(
+        b,
+        width,
+        height,
+        stateRead,
+      );
+      if (litSnap !== null) {
+        brazierVisSnapshots.push(litSnap);
+      }
+      continue;
+    }
+    if (stateRead.value !== 'unlit' || matchedIdx !== -1) {
+      continue;
+    }
+    const idRead = tryReadProp(b, 'id');
+    if (!idRead.ok || typeof idRead.value !== 'string') {
       continue;
     }
     const lightRead = tryReadProp(b, 'lightRadius');
@@ -7585,7 +7648,12 @@ export function igniteSteleBrazier(
 
     matchedIdx = i;
     ignitedBrazier = clonedBrazier;
-    break;
+    brazierVisSnapshots.push({
+      state: 'lit',
+      turnsRemaining: STELE_BRAZIER_DURATION_TURNS,
+      lightRadius: lightRead.value,
+      pos: { x: bPos.x, y: bPos.y },
+    });
   }
 
   if (matchedIdx === -1 || ignitedBrazier === null) {
@@ -7655,7 +7723,7 @@ export function igniteSteleBrazier(
     unrevealedSecretMask,
     playerPosSnap.point,
     visionRadius,
-    nextBraziers,
+    brazierVisSnapshots,
     prevVisSnap.mask,
     prevExpSnap.mask,
   );
