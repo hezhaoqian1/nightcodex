@@ -889,11 +889,20 @@ export function mountPactReplaceModal(
     if (!btn || btn.disabled) {
       return;
     }
-    const rawIdx = btn.dataset?.slotIndex;
-    if (rawIdx === undefined || !STRICT_NON_NEG_INT_RE.test(rawIdx)) {
-      return;
+    let slotIdx: number;
+    if (btn.dataset !== undefined) {
+      const rawIdx = btn.dataset.slotIndex;
+      if (rawIdx === undefined || !STRICT_NON_NEG_INT_RE.test(rawIdx)) {
+        return;
+      }
+      slotIdx = Number(rawIdx);
+    } else {
+      const matched = renderedSlotButtons.find((entry) => entry.button === btn);
+      if (!matched) {
+        return;
+      }
+      slotIdx = matched.slotIndex;
     }
-    const slotIdx = Number(rawIdx);
     if (Number.isInteger(slotIdx) && slotIdx >= 0 && slotIdx <= MAX_PACT_REPLACE_SLOT_INDEX) {
       btn.blur?.();
       confirmSlot(slotIdx);

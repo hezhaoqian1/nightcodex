@@ -1705,9 +1705,22 @@ describe('W21: PactReplaceModal cancelBtn clarity & minimal-mock-DOM hardening',
       expect(() => codexBtn.click()).not.toThrow();
       expect(onSelectSlot).toHaveBeenCalledWith(0, -1);
 
-      // Reopen normal -> close -> verify safeClearChildren drained slotsGrid via removeChild -> destroy removes backdrop via safeRemoveNode
+      // Reopen normal -> click bench slot on dataset-less BareMockEl (W21 P2-1) -> verify onSelectSlot(0, 1) fires
       expect(() => modal.open(normalReq)).not.toThrow();
       const slotsGrid = findAllBare(host, (n) => n.className.includes('nc-pact-replace-slots'))[0]!;
+      expect(slotsGrid.children.length).toBe(3);
+      const benchSlotBtn = slotsGrid.children[1]!;
+      expect(() => {
+        for (const l of slotsGrid.listeners) {
+          if (l.type === 'click') {
+            l.listener({ target: benchSlotBtn });
+          }
+        }
+      }).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledWith(0, 1);
+
+      // Reopen normal -> close -> verify safeClearChildren drained slotsGrid via removeChild -> destroy removes backdrop via safeRemoveNode
+      expect(() => modal.open(normalReq)).not.toThrow();
       expect(slotsGrid.children.length).toBe(3);
       expect(() => modal.close()).not.toThrow();
       expect(slotsGrid.children.length).toBe(0);
