@@ -1722,7 +1722,11 @@ function advanceFloorThemeStep(
         damage > 0
           ? {
               ...state.stats,
-              damageTaken: state.stats.damageTaken + damage,
+              damageTaken: Math.min(
+                Number.MAX_SAFE_INTEGER,
+                sanitizeSafeNonNegStatInt(state.stats.damageTaken) +
+                  sanitizeSafeNonNegStatInt(damage),
+              ),
             }
           : state.stats;
 
@@ -2754,7 +2758,11 @@ function handleChooseAltar(
     hpSacrificed > 0
       ? {
           ...state.stats,
-          damageTaken: state.stats.damageTaken + hpSacrificed,
+          damageTaken: Math.min(
+            Number.MAX_SAFE_INTEGER,
+            sanitizeSafeNonNegStatInt(state.stats.damageTaken) +
+              sanitizeSafeNonNegStatInt(hpSacrificed),
+          ),
         }
       : state.stats;
   const usedDungeon = markAltarUsed(state.dungeon, altarId);
@@ -3407,7 +3415,7 @@ function handleChooseEliteTrial(
     state.dungeon,
     state.rngState,
     nextTick,
-    state.stats.stepsTaken,
+    sanitizeSafeNonNegStatInt(state.stats.stepsTaken),
     trialEncounter,
     'player',
     [],
@@ -5741,7 +5749,7 @@ function transitionExploreToPartyDefeated(
   nextTick: number,
   priorEvents: readonly SimEvent[] = [],
   dungeon: DungeonFloor = state.dungeon,
-  nextStepsTaken: number = state.stats.stepsTaken,
+  nextStepsTaken: number = sanitizeSafeNonNegStatInt(state.stats.stepsTaken),
 ): RunState {
   return {
     ...stripExplorePendingAndFalseFlags(state),
@@ -5751,7 +5759,7 @@ function transitionExploreToPartyDefeated(
     battle: null,
     stats: {
       ...state.stats,
-      stepsTaken: nextStepsTaken,
+      stepsTaken: sanitizeSafeNonNegStatInt(nextStepsTaken),
       deathFloor: state.floor,
       deathCause: 'party_defeated',
     },
@@ -5771,13 +5779,14 @@ function enterBattle(
   content?: ContentPack,
   eliteTrialContext?: EliteTrialBattleContext,
 ): RunState {
+  const safeStepsTaken = sanitizeSafeNonNegStatInt(nextStepsTaken);
   if (!hasLivingPartyMember(state.party)) {
     return transitionExploreToPartyDefeated(
       { ...state, rngState },
       nextTick,
       priorEvents,
       dungeon,
-      nextStepsTaken,
+      safeStepsTaken,
     );
   }
   const cursor = createRngCursor(rngState);
@@ -5987,9 +5996,9 @@ function enterBattle(
   // Trigger battle-start structured `on_enter` passives (active starter first, then spawned enemies).
   let enterShieldBroken = false;
   let enterAdvantageHits = 0;
-  let enterDamageDealt = state.stats.damageDealt;
-  let enterDamageTaken = state.stats.damageTaken;
-  let enterCreaturesLost = state.stats.creaturesLost;
+  let enterDamageDealt = sanitizeSafeNonNegStatInt(state.stats.damageDealt);
+  let enterDamageTaken = sanitizeSafeNonNegStatInt(state.stats.damageTaken);
+  let enterCreaturesLost = sanitizeSafeNonNegStatInt(state.stats.creaturesLost);
   const enterTriggeredOnceKeys = new Set<string>();
   const enterBrokenEnemyUids = new Set<string>();
   const enterAdvantageHitsByUid = new Map<string, number>();
@@ -6186,7 +6195,7 @@ function enterBattle(
       battle: null,
       stats: {
         ...state.stats,
-        stepsTaken: nextStepsTaken,
+        stepsTaken: safeStepsTaken,
         damageDealt: enterDamageDealt,
         damageTaken: enterDamageTaken,
         creaturesLost: enterCreaturesLost,
@@ -6272,8 +6281,11 @@ function enterBattle(
       battle: null,
       stats: {
         ...state.stats,
-        stepsTaken: nextStepsTaken,
-        battlesWon: state.stats.battlesWon + 1,
+        stepsTaken: safeStepsTaken,
+        battlesWon: Math.min(
+          Number.MAX_SAFE_INTEGER,
+          sanitizeSafeNonNegStatInt(state.stats.battlesWon) + 1,
+        ),
         damageDealt: enterDamageDealt,
         damageTaken: enterDamageTaken,
         creaturesLost: enterCreaturesLost,
@@ -6384,7 +6396,7 @@ function enterBattle(
     battle,
     stats: {
       ...state.stats,
-      stepsTaken: nextStepsTaken,
+      stepsTaken: safeStepsTaken,
       damageDealt: enterDamageDealt,
       damageTaken: enterDamageTaken,
       creaturesLost: enterCreaturesLost,
@@ -7214,6 +7226,10 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       const fromPos = state.dungeon.playerPos;
       const moveResult = movePlayer(state.dungeon, input.dir);
+      const nextStepsTaken = Math.min(
+        Number.MAX_SAFE_INTEGER,
+        sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+      );
 
       if (moveResult.outcome === 'blocked') {
         if (
@@ -7250,7 +7266,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
                   themeStep.dungeon,
                   state.rngState,
                   nextTick,
-                  state.stats.stepsTaken + 1,
+                  nextStepsTaken,
                   [revealedEvent, ...themeStep.events],
                   content,
                 );
@@ -7277,7 +7293,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           moveResult.floor,
           state.rngState,
           nextTick,
-          state.stats.stepsTaken,
+          sanitizeSafeNonNegStatInt(state.stats.stepsTaken),
           encounter,
           'player',
           [],
@@ -7301,7 +7317,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             themeStep.dungeon,
             moveResult.shrineId,
             nextTick,
-            state.stats.stepsTaken + 1,
+            nextStepsTaken,
             priorEvents,
             content,
           );
@@ -7311,7 +7327,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           themeStep.dungeon,
           state.rngState,
           nextTick,
-          state.stats.stepsTaken + 1,
+          nextStepsTaken,
           priorEvents,
           content,
         );
@@ -7336,7 +7352,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           themeStep.dungeon,
           themeStep.state.rngState,
           nextTick,
-          state.stats.stepsTaken + 1,
+          nextStepsTaken,
           [movedEvent, ...themeStep.events],
           content,
           (floor, events) => ({
@@ -7346,7 +7362,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             pendingSanctuaryId: sanctuaryId,
             stats: {
               ...themeStep.state.stats,
-              stepsTaken: state.stats.stepsTaken + 1,
+              stepsTaken: nextStepsTaken,
             },
             lastEvents: [
               ...events,
@@ -7382,7 +7398,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             themeStep.dungeon,
             themeStep.state.rngState,
             nextTick,
-            state.stats.stepsTaken + 1,
+            nextStepsTaken,
             [movedEvent, ...themeStep.events],
             content,
             (floor, events) => ({
@@ -7392,7 +7408,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               pendingVaultId: matchedVault.id,
               stats: {
                 ...themeStep.state.stats,
-                stepsTaken: state.stats.stepsTaken + 1,
+                stepsTaken: nextStepsTaken,
               },
               lastEvents: [
                 ...events,
@@ -7430,7 +7446,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             themeStep.dungeon,
             themeStep.state.rngState,
             nextTick,
-            state.stats.stepsTaken + 1,
+            nextStepsTaken,
             [movedEvent, ...themeStep.events],
             content,
             (floor, events) => ({
@@ -7440,7 +7456,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               pendingAltarId: matchedAltar.id,
               stats: {
                 ...themeStep.state.stats,
-                stepsTaken: state.stats.stepsTaken + 1,
+                stepsTaken: nextStepsTaken,
               },
               lastEvents: [
                 ...events,
@@ -7479,7 +7495,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             themeStep.dungeon,
             themeStep.state.rngState,
             nextTick,
-            state.stats.stepsTaken + 1,
+            nextStepsTaken,
             [movedEvent, ...themeStep.events],
             content,
             (floor, events) => ({
@@ -7489,7 +7505,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               pendingEliteTrialId: matchedTrial.id,
               stats: {
                 ...themeStep.state.stats,
-                stepsTaken: state.stats.stepsTaken + 1,
+                stepsTaken: nextStepsTaken,
               },
               lastEvents: [
                 ...events,
@@ -7533,7 +7549,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             themeStep.dungeon,
             matchedSecretRoom,
             nextTick,
-            state.stats.stepsTaken + 1,
+            nextStepsTaken,
             [movedEvent, ...themeStep.events],
             content,
           );
@@ -7565,7 +7581,11 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               resolvedTrap.damageTakenDelta > 0
                 ? {
                     ...state.stats,
-                    damageTaken: state.stats.damageTaken + resolvedTrap.damageTakenDelta,
+                    damageTaken: Math.min(
+                      Number.MAX_SAFE_INTEGER,
+                      sanitizeSafeNonNegStatInt(state.stats.damageTaken) +
+                        sanitizeSafeNonNegStatInt(resolvedTrap.damageTakenDelta),
+                    ),
                   }
                 : state.stats,
           };
@@ -7575,7 +7595,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             themeStep.dungeon,
             state.rngState,
             nextTick,
-            state.stats.stepsTaken + 1,
+            nextStepsTaken,
             [movedEvent, resolvedTrap.event, ...themeStep.events],
             content,
           );
@@ -7595,7 +7615,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         themeStep.dungeon,
         state.rngState,
         nextTick,
-        state.stats.stepsTaken + 1,
+        nextStepsTaken,
         [movedEvent, ...themeStep.events],
         content,
       );
@@ -7628,12 +7648,16 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       }
       const rngAdvance = nextUint32(state.rngState);
       const themeStep = advanceFloorThemeStep(state, state.dungeon);
+      const nextStepsTaken = Math.min(
+        Number.MAX_SAFE_INTEGER,
+        sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+      );
       return advanceEncountersAndMaybeEngage(
         themeStep.state,
         themeStep.dungeon,
         rngAdvance.state,
         nextTick,
-        state.stats.stepsTaken + 1,
+        nextStepsTaken,
         [{ type: 'waited', tick: nextTick }, ...themeStep.events],
         content,
       );
