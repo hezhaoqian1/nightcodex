@@ -575,8 +575,18 @@ const MARKER_SEAL_STYLES: Readonly<Record<ActiveRoomMarker, MarkerSealStyle>> = 
   secret: { ringAccent: PALETTE.jadeBright },
 };
 
+const MAX_SAFE_RENDER_TIME_SEC = 1e12;
+
 function normalizeTime(timeSec?: number): number {
-  return typeof timeSec === 'number' && Number.isFinite(timeSec) ? timeSec : 0;
+  if (
+    typeof timeSec !== 'number' ||
+    !Number.isFinite(timeSec) ||
+    Math.abs(timeSec) > MAX_SAFE_RENDER_TIME_SEC ||
+    timeSec === 0
+  ) {
+    return 0;
+  }
+  return timeSec;
 }
 
 function hasBasicCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
@@ -8605,7 +8615,7 @@ function drawCorrodeTideOverlayInternal(
   }
 
   const p = theme.palette;
-  const safeT = Number.isFinite(t) ? t : 0;
+  const safeT = normalizeTime(t);
   const scale = tileSize / TILE_METRICS.size;
   const sillClearBase = tileSize * 0.14;
   const baseAlpha = readSafeGlobalAlpha(ctx);
@@ -9725,7 +9735,8 @@ function readSafeGlobalAlpha(ctx: CanvasRenderingContext2D): number {
   }
 }
 
-function writeSafeGlobalAlpha(ctx: CanvasRenderingContext2D, alpha: number): void {
+function writeSafeGlobalAlpha(ctx: CanvasRenderingContext2D, rawAlpha: number): void {
+  const alpha = Number.isFinite(rawAlpha) ? Math.max(0, Math.min(1, rawAlpha)) : 0;
   try {
     ctx.globalAlpha = alpha;
   } catch {
@@ -10539,8 +10550,7 @@ export function drawSteleCloisterMistDriftOverlay(
     return;
   }
 
-  const rawT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
-  const safeT = rawT === 0 ? 0 : rawT;
+  const safeT = normalizeTime(t);
   const vpW =
     typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
       ? viewportWidth
@@ -12300,8 +12310,7 @@ export function drawSealCourtAmbientOverlay(
     return;
   }
 
-  const rawT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
-  const safeT = rawT === 0 ? 0 : rawT;
+  const safeT = normalizeTime(t);
   const vpW =
     typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
       ? viewportWidth
@@ -12870,8 +12879,7 @@ export function drawBellGalleryResonanceOverlay(
     return;
   }
 
-  const rawT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
-  const safeT = rawT === 0 ? 0 : rawT;
+  const safeT = normalizeTime(t);
   const vpW =
     typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
       ? viewportWidth
@@ -13598,8 +13606,7 @@ export function drawCourtyardLanternMotesOverlay(
     return;
   }
 
-  const rawT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
-  const safeT = rawT === 0 ? 0 : rawT;
+  const safeT = normalizeTime(t);
   const vpW =
     typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
       ? viewportWidth
@@ -14407,6 +14414,7 @@ function drawLightPoolsForClip(
   intensityScale: number,
 ): void {
   if (cells.length === 0) return;
+  const safeT = normalizeTime(t);
   const prevCompositeOp = ctx.globalCompositeOperation;
   ctx.save();
   try {
@@ -14478,7 +14486,7 @@ function drawLightPoolsForClip(
         hasKnownRoomMarkerStyle(lanternCell.marker),
       );
       const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
-      const breath = Math.sin(t * 2.4 + phase);
+      const breath = Math.sin(safeT * 2.4 + phase);
       const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
       const isWallSconce = !lanternCell.walkable;
       const poolCy =
@@ -14496,7 +14504,7 @@ function drawLightPoolsForClip(
       const lcx = originX + lantern.renderX * tileSize;
       const lcy = originY + lantern.renderY * tileSize;
       if (!Number.isFinite(lcx) || !Number.isFinite(lcy)) continue;
-      const breath = Math.sin(t * 2.4 + lantern.phaseIndex * 1.9);
+      const breath = Math.sin(safeT * 2.4 + lantern.phaseIndex * 1.9);
       const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
       const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
       drawLanternLightPool(ctx, lcx, lcy, radius, peakAlpha);
@@ -14510,14 +14518,14 @@ function drawLightPoolsForClip(
       const bcx = originX + (brazier.x + 0.5) * tileSize;
       const bcy = originY + (brazier.y + 0.5) * tileSize;
       if (!Number.isFinite(bcx) || !Number.isFinite(bcy)) continue;
-      const breath = Math.sin(t * 2.4 + brazier.phaseIndex * 1.73);
+      const breath = Math.sin(safeT * 2.4 + brazier.phaseIndex * 1.73);
       const radius = tileSize * (brazier.lightRadius * 0.72) * (0.96 + 0.04 * breath);
       const peakAlpha = (0.175 + 0.024 * breath) * intensityScale;
       drawLanternLightPool(ctx, bcx, bcy, radius, peakAlpha);
     }
 
     if (showPlayerLight && Number.isFinite(playerCx) && Number.isFinite(playerCy)) {
-      const playerBreath = Math.sin(t * 2.4);
+      const playerBreath = Math.sin(safeT * 2.4);
       const playerLightR =
         tileSize * (TILE_METRICS.lanternRadiusTiles * 1.04) * (0.96 + 0.04 * playerBreath);
       if (Number.isFinite(playerLightR)) {

@@ -1204,6 +1204,14 @@ export function alertEncountersNear(
  * Deterministic 4-directional shortest-path BFS with fixed neighbor order
  * (`up`, `right`, `down`, `left`).
  *
+ * When `options?.avoidEncounters === true`, unresolved encounters (other than
+ * `options?.ignoreEncounterId`) are treated as impassable. Passing
+ * `options?.allowGoalEncounter === true` exempts encounters on the `to` goal
+ * tile (including when `from` equals `to`) while keeping all intermediate
+ * encounters impassable. Passing `options?.allowDisengagedPassThrough === true`
+ * exempts unresolved non-boss encounters with active pass-through disengage
+ * grace (`disengageGraceSteps >= 2`, matching `movePlayer`).
+ *
  * When `options?.avoidTraps === true`, active traps
  * (`triggered === false && disarmed === false`) on intermediate tiles are treated
  * as impassable while leaving `from` and `to` passable so chasing encounters
@@ -1230,38 +1238,54 @@ export function findPath(
 
   const width = floor.width;
   const height = floor.height;
+  const fromPos = snapshotIntegerPointInBounds(from, width, height);
+  const toPos = snapshotIntegerPointInBounds(to, width, height);
   if (
-    !isIntegerPointInBounds(from, width, height) ||
-    !isIntegerPointInBounds(to, width, height) ||
-    !isWalkable(floor, from.x, from.y) ||
-    !isWalkable(floor, to.x, to.y)
+    fromPos === null ||
+    toPos === null ||
+    !isWalkable(floor, fromPos.x, fromPos.y) ||
+    !isWalkable(floor, toPos.x, toPos.y)
   ) {
     return null;
   }
 
   const safeOptions = isPlainObject(options) ? options : undefined;
+  const allowGoalEncounter = safeOptions?.allowGoalEncounter === true;
+  const allowDisengagedPassThrough =
+    safeOptions?.allowDisengagedPassThrough === true;
   const total = width * height;
-  const startIdx = from.y * width + from.x + 0;
-  const goalIdx = to.y * width + to.x + 0;
+  const startIdx = fromPos.y * width + fromPos.x;
+  const goalIdx = toPos.y * width + toPos.x;
 
   if (startIdx === goalIdx) {
-    if (safeOptions?.avoidEncounters === true && Array.isArray(floor.encounters)) {
+    if (
+      safeOptions?.avoidEncounters === true &&
+      !allowGoalEncounter &&
+      Array.isArray(floor.encounters)
+    ) {
       const ignoreId = safeOptions.ignoreEncounterId;
       for (const enc of floor.encounters) {
         if (
-          isPlainObject(enc) &&
-          typeof enc.id === 'string' &&
-          enc.resolved === false &&
-          enc.id !== ignoreId &&
-          isIntegerPointInBounds(enc.pos, width, height) &&
-          enc.pos.x === to.x &&
-          enc.pos.y === to.y
+          !isPlainObject(enc) ||
+          typeof enc.id !== 'string' ||
+          enc.resolved !== false ||
+          enc.id === ignoreId
+        ) {
+          continue;
+        }
+        const encPos = snapshotIntegerPointInBounds(enc.pos, width, height);
+        if (
+          encPos !== null &&
+          encPos.x === toPos.x &&
+          encPos.y === toPos.y &&
+          (!allowDisengagedPassThrough ||
+            getActiveDisengageGraceSteps(enc) < 2)
         ) {
           return null;
         }
       }
     }
-    return [{ x: from.x + 0, y: from.y + 0 }];
+    return [{ x: fromPos.x, y: fromPos.y }];
   }
 
   let blocked: Uint8Array | null = null;
@@ -1270,15 +1294,28 @@ export function findPath(
     blocked = new Uint8Array(total);
     for (const enc of floor.encounters) {
       if (
-        isPlainObject(enc) &&
-        typeof enc.id === 'string' &&
-        enc.resolved === false &&
-        enc.id !== ignoreId &&
-        isIntegerPointInBounds(enc.pos, width, height)
+        !isPlainObject(enc) ||
+        typeof enc.id !== 'string' ||
+        enc.resolved !== false ||
+        enc.id === ignoreId
       ) {
-        const eIdx = enc.pos.y * width + enc.pos.x;
-        blocked[eIdx] = 1;
+        continue;
       }
+      const encPos = snapshotIntegerPointInBounds(enc.pos, width, height);
+      if (encPos === null) {
+        continue;
+      }
+      const eIdx = encPos.y * width + encPos.x;
+      if (allowGoalEncounter && eIdx === goalIdx) {
+        continue;
+      }
+      if (
+        allowDisengagedPassThrough &&
+        getActiveDisengageGraceSteps(enc) >= 2
+      ) {
+        continue;
+      }
+      blocked[eIdx] = 1;
     }
     if (blocked[goalIdx] === 1) {
       return null;
@@ -1773,27 +1810,41 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       const primaryOptions: FindPathOptions = {
         avoidEncounters: true,
         ignoreEncounterId: enc.id,
+        allowGoalEncounter: true,
         ...(fallbackOptions ?? {}),
       };
 
       let path: readonly Point[] | null;
       if (precomputedFallbackPath !== null) {
         // Reuse the static obstacle-safe path directly when no other unresolved
-        // encounter sits along it (identical BFS result, zero extra BFS);
-        // otherwise try routing around other encounters first and fall back.
+        // encounter sits on an intermediate step (identical BFS result, zero
+        // extra BFS; goalIdx is allowed via allowGoalEncounter); otherwise try
+        // routing around other encounters first and fall back.
+        const lastStepIdx = precomputedFallbackPath.length - 1;
         const blockedByOtherEncounter = precomputedFallbackPath.some(
           (step, stepIdx) =>
             stepIdx > 0 &&
-            nextEncounters.some(
-              (other) =>
-                isPlainObject(other) &&
-                typeof other.id === 'string' &&
-                other.resolved === false &&
-                other.id !== enc.id &&
-                isIntegerPointInBounds(other.pos, floor.width, floor.height) &&
-                other.pos.x === step.x &&
-                other.pos.y === step.y,
-            ),
+            stepIdx < lastStepIdx &&
+            nextEncounters.some((other) => {
+              if (
+                !isPlainObject(other) ||
+                typeof other.id !== 'string' ||
+                other.resolved !== false ||
+                other.id === enc.id
+              ) {
+                return false;
+              }
+              const otherPos = snapshotIntegerPointInBounds(
+                other.pos,
+                floor.width,
+                floor.height,
+              );
+              return (
+                otherPos !== null &&
+                otherPos.x === step.x &&
+                otherPos.y === step.y
+              );
+            }),
         );
         path = blockedByOtherEncounter
           ? (findPath(workingFloor, enc.pos, floor.playerPos, primaryOptions) ??
