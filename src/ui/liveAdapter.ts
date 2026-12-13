@@ -13153,7 +13153,19 @@ const UNSAFE_WHISPER_ID_KEYS: ReadonlySet<string> = new Set([
   'prototype',
   'toString',
   'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
 ]);
+
+function isUnsafeWhisperIdKey(key: string): boolean {
+  return UNSAFE_WHISPER_ID_KEYS.has(key) || key in Object.prototype;
+}
 
 const UNSAFE_WHISPER_LITERAL_LABELS: ReadonlySet<string> = new Set([
   'undefined',
@@ -13171,7 +13183,7 @@ function formatSafeEncounterDisplayName(
   const maskedName =
     tier === 'boss' ? '未知镇守' : tier === 'elite' ? '未知精锐' : '未知夜兽';
   const trimmed = typeof speciesKey === 'string' ? speciesKey.trim() : '';
-  if (trimmed.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(trimmed)) {
+  if (trimmed.length === 0 || isUnsafeWhisperIdKey(trimmed)) {
     return maskedName;
   }
   const resolved = resolveNameWithIndex(trimmed, index).trim();
@@ -13179,7 +13191,7 @@ function formatSafeEncounterDisplayName(
     resolved.length === 0 ||
     resolved === trimmed ||
     resolved === '未知异兽' ||
-    UNSAFE_WHISPER_ID_KEYS.has(resolved)
+    isUnsafeWhisperIdKey(resolved)
   ) {
     return maskedName;
   }
@@ -13206,7 +13218,7 @@ function resolveSafeVaultRelicName(
   fallbackLabel = '稀珍',
 ): string {
   const trimmed = typeof relicId === 'string' ? relicId.trim() : '';
-  if (trimmed.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(trimmed)) {
+  if (trimmed.length === 0 || isUnsafeWhisperIdKey(trimmed)) {
     return fallbackLabel;
   }
   const relicDef = index.relicsById.get(trimmed);
@@ -13221,7 +13233,7 @@ function resolveSafeVaultRelicName(
         ? defName
         : fallbackLabel
       : sanitizeRelicWhisperLabel(trimmed);
-  if (rawName.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(rawName)) {
+  if (rawName.length === 0 || isUnsafeWhisperIdKey(rawName)) {
     return fallbackLabel;
   }
   if (rawName.length <= safeMax) {
@@ -13290,7 +13302,7 @@ function resolveEncounterMoveCandidate(
     isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
   const maskedName = isBossEnc ? '未知镇守' : isEliteEnc ? '未知精锐' : '未知夜兽';
   let displayName = maskedName;
-  if (speciesKey.length > 0 && !UNSAFE_WHISPER_ID_KEYS.has(speciesKey)) {
+  if (speciesKey.length > 0 && !isUnsafeWhisperIdKey(speciesKey)) {
     const codexEntries =
       isRecord(state.codex) && isRecord(state.codex.entries) ? state.codex.entries : null;
     let discovered = true;
@@ -13502,7 +13514,7 @@ function sanitizeWhisperDisplayLabel(raw: unknown): string | null {
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/[「」『』（）()]/g, '')
     .trim();
-  if (cleaned.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(cleaned)) {
+  if (cleaned.length === 0 || isUnsafeWhisperIdKey(cleaned)) {
     return null;
   }
   return cleaned;
@@ -13527,7 +13539,7 @@ function resolvePartyMemberDisplayName(
       typeof member.speciesId === 'string'
     ) {
       const trimmedSpeciesId = member.speciesId.trim();
-      if (trimmedSpeciesId.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(trimmedSpeciesId)) {
+      if (trimmedSpeciesId.length === 0 || isUnsafeWhisperIdKey(trimmedSpeciesId)) {
         return null;
       }
       return sanitizeWhisperDisplayLabel(resolveNameWithIndex(trimmedSpeciesId, index));
@@ -13639,7 +13651,7 @@ function resolveAllyFaintLethalCause(
           ? sanitizeBossPhase(battleBossState.phase)
           : undefined;
       const rawSkillId = typeof prev.skillId === 'string' ? prev.skillId.trim() : '';
-      if (rawSkillId.length === 0 || UNSAFE_WHISPER_ID_KEYS.has(rawSkillId)) {
+      if (rawSkillId.length === 0 || isUnsafeWhisperIdKey(rawSkillId)) {
         return null;
       }
       const skillName = sanitizeWhisperDisplayLabel(
@@ -13749,7 +13761,7 @@ function formatWhisperForEvent(
       const rawSpeciesId = typeof ev.speciesId === 'string' ? ev.speciesId.trim() : '';
       const resolvedSpeciesName =
         rawSpeciesId.length > 0 &&
-        !UNSAFE_WHISPER_ID_KEYS.has(rawSpeciesId) &&
+        !isUnsafeWhisperIdKey(rawSpeciesId) &&
         !UNSAFE_WHISPER_LITERAL_LABELS.has(rawSpeciesId)
           ? resolveNameWithIndex(rawSpeciesId, index)
           : '';
@@ -20261,14 +20273,6 @@ export interface DefeatPostmortemInput {
   readonly lastBattleEnrageStacks?: number;
 }
 
-const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'toString',
-  'valueOf',
-]);
-
 const PURE_STATUS_CAUSE_LABELS: ReadonlySet<string> = new Set(
   Object.values(STATUS_DEATH_CAUSE_LABELS),
 );
@@ -20291,7 +20295,7 @@ function sanitizePostmortemCauseName(raw: string | null | undefined): string {
   if (
     cleaned.length === 0 ||
     cleaned === '全队力竭' ||
-    UNSAFE_POSTMORTEM_CAUSE_KEYS.has(cleaned)
+    isUnsafeWhisperIdKey(cleaned)
   ) {
     return '';
   }
@@ -20308,16 +20312,16 @@ function extractPostmortemEnemyName(cleanCause: string, maxLen = 16): string | n
     if (
       enemyPart.length === 0 ||
       enemyPart === '全队力竭' ||
-      UNSAFE_POSTMORTEM_CAUSE_KEYS.has(enemyPart) ||
+      isUnsafeWhisperIdKey(enemyPart) ||
       PURE_STATUS_CAUSE_LABELS.has(enemyPart)
     ) {
       return null;
     }
     const bounded = enemyPart.slice(0, maxLen).trim();
-    return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
+    return bounded.length > 0 && !isUnsafeWhisperIdKey(bounded) ? bounded : null;
   }
   const bounded = cleanCause.slice(0, maxLen).trim();
-  return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
+  return bounded.length > 0 && !isUnsafeWhisperIdKey(bounded) ? bounded : null;
 }
 
 const KNOWN_BOSS_ARCHETYPE_IDS: ReadonlySet<string> = new Set([
