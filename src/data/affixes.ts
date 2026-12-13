@@ -1148,12 +1148,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_bell_rime',
     name: '铎霜',
     rarity: 'uncommon',
-    statMods: { hp: -8, atk: 2, def: 3, spd: 2 },
+    statMods: { hp: -6, atk: 2, def: 3, spd: 2 },
     statPctMods: { def: 0.07 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
     description:
-      '铎霜镇音厚甲回荡，攻击 +2、防御 +3 且 +7%、速度 +2，最大气血 -8；每战首次施加「回声」额外 +1 层。',
+      '铎霜镇音厚甲回荡，攻击 +2、防御 +3 且 +7%、速度 +2，最大气血 -6；每战首次施加「回声」额外 +1 层。',
   },
   {
     id: 'affix_char_spark',
