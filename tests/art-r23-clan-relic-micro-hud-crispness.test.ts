@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { RoomMarker } from '../src/render/coords';
 import {
   disposeEmblemCaches,
   drawClanEmblem,
@@ -9,9 +10,10 @@ import {
   drawStatusGlyph,
   getEmblemCacheStats,
   type EmblemOptions,
+  type StatusGlyphKind,
 } from '../src/render/emblems';
 import * as paletteModule from '../src/render/palette';
-import { CLAN_COLORS, PALETTE, type ClanId } from '../src/render/palette';
+import { CLAN_COLORS, PALETTE, type ClanId, type ElementId } from '../src/render/palette';
 import type { RelicCategory } from '../src/sim/index';
 
 interface Pt {
@@ -380,6 +382,44 @@ function createGeometricRecorder(): GeometricRecorder {
       }
       ops.push('arc');
     },
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number) {
+      checkFinite('quadraticCurveTo', cpx, cpy, x, y);
+      recordRawLocal(cpx, cpy);
+      recordRawLocal(x, y);
+      if (!active || active.pts.length === 0) return;
+      const p0 = active.pts[active.pts.length - 1]!;
+      const p1 = toWorld(cpx, cpy);
+      const p2 = toWorld(x, y);
+      for (let i = 1; i <= 24; i += 1) {
+        const t = i / 24;
+        const u = 1 - t;
+        active.pts.push({
+          x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
+          y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y,
+        });
+      }
+      ops.push('quadraticCurveTo');
+    },
+    bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number) {
+      checkFinite('bezierCurveTo', cp1x, cp1y, cp2x, cp2y, x, y);
+      recordRawLocal(cp1x, cp1y);
+      recordRawLocal(cp2x, cp2y);
+      recordRawLocal(x, y);
+      if (!active || active.pts.length === 0) return;
+      const p0 = active.pts[active.pts.length - 1]!;
+      const p1 = toWorld(cp1x, cp1y);
+      const p2 = toWorld(cp2x, cp2y);
+      const p3 = toWorld(x, y);
+      for (let i = 1; i <= 24; i += 1) {
+        const t = i / 24;
+        const u = 1 - t;
+        active.pts.push({
+          x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+          y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y,
+        });
+      }
+      ops.push('bezierCurveTo');
+    },
     fill() {
       if (firstPaintAlpha === null) firstPaintAlpha = globalAlpha;
       for (const sp of subpaths) {
@@ -604,6 +644,28 @@ function distPointToButtArcStroke(px: number, py: number, arc: RecordedArc, lw: 
 }
 
 const ALL_CLANS: readonly ClanId[] = ['corrode', 'seal', 'echo', 'ember'];
+const ALL_ELEMENTS: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+const ALL_ROOM_MARKERS: readonly Exclude<RoomMarker, 'none'>[] = [
+  'entrance',
+  'encounter',
+  'relic',
+  'sanctuary',
+  'exit',
+  'boss',
+  'vault',
+  'trap',
+  'altar',
+  'elite',
+  'secret',
+];
+const ALL_STATUS_GLYPHS: readonly StatusGlyphKind[] = [
+  'shield',
+  'weakness',
+  'hostility',
+  'charge',
+  'ally',
+  'foe',
+];
 const ALL_RELIC_CATS: readonly RelicCategory[] = ['combat', 'dungeon', 'pact'];
 const RELIC_DEFAULT_COLORS: Readonly<Record<RelicCategory, string>> = {
   combat: PALETTE.amberPrimary,
@@ -1310,5 +1372,239 @@ describe('Stage 7 R23C — Clan (4) & Relic Category (3) Micro-HUD (12-16px) Cri
     drawRoomMarker(smokeRec.ctx, 'boss', 32, 32, 13, { bypassCache: true });
     drawStatusGlyph(smokeRec.ctx, 'shield', 32, 32, 13, { bypassCache: true });
     expect(smokeRec.getSaveDepth()).toBe(0);
+  });
+
+  it('5a. [A6-4] keeps all 29 emblems (4 clans, 5 elements, 11 room markers, 6 status glyphs, 3 relic categories) strictly inside [-size/2, +size/2] with miter-aware stroke bounds at tiny sizes < 8px', () => {
+    const cx = 64;
+    const cy = 64;
+    const tinySizes = [0.5, 1, 2, 3, 4, 5, 6, 7, 7.5] as const;
+
+    const allEmblems: ReadonlyArray<{
+      readonly label: string;
+      readonly draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) => void;
+    }> = [
+      ...ALL_CLANS.map((id) => ({
+        label: `clan:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawClanEmblem(ctx, id, cx, cy, size, opts),
+      })),
+      ...ALL_ELEMENTS.map((id) => ({
+        label: `elem:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawElementEmblem(ctx, id, cx, cy, size, opts),
+      })),
+      ...ALL_ROOM_MARKERS.map((id) => ({
+        label: `room:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawRoomMarker(ctx, id, cx, cy, size, opts),
+      })),
+      ...ALL_STATUS_GLYPHS.map((id) => ({
+        label: `status:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawStatusGlyph(ctx, id, cx, cy, size, opts),
+      })),
+      ...ALL_RELIC_CATS.map((id) => ({
+        label: `relic:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawRelicCategoryEmblem(ctx, id, cx, cy, size, opts),
+      })),
+    ];
+
+    expect(allEmblems.length).toBe(29);
+
+    const directOverflows: string[] = [];
+    for (const size of tinySizes) {
+      const half = size * 0.5;
+      for (const monochrome of [false, true]) {
+        for (const emblem of allEmblems) {
+          const rec = createGeometricRecorder();
+          emblem.draw(rec.ctx, size, { monochrome, bypassCache: true });
+          expect(rec.getSaveDepth(), `${emblem.label}@${size} mono=${monochrome} saveDepth`).toBe(0);
+          expect(rec.nonFiniteArgs, `${emblem.label}@${size} mono=${monochrome} finite`).toEqual([]);
+          expect(rec.negativeArcRadii, `${emblem.label}@${size} mono=${monochrome} positive radii`).toEqual([]);
+          expect(rec.paints.length, `${emblem.label}@${size} mono=${monochrome} painted`).toBeGreaterThan(0);
+          const extent = rec.getMaxExtent(cx, cy);
+          if (extent > half + 1e-4) {
+            directOverflows.push(
+              `${emblem.label}@${size} mono=${monochrome}: ${extent.toFixed(3)} > ${half.toFixed(3)}`,
+            );
+          }
+        }
+      }
+    }
+    expect(directOverflows, 'All 29 emblems must stay inside [-size/2, +size/2] for direct size < 8').toEqual([]);
+
+    // Also verify cached offscreen rasterizations for half-integer/integer tiny sizes stay within [-size/2, +size/2]
+    activeStub = installOffscreenStub();
+    const cachedOverflows: string[] = [];
+    for (const size of [0.5, 1, 2, 4, 5, 6, 7, 7.5] as const) {
+      const half = size * 0.5;
+      disposeEmblemCaches();
+      for (const emblem of allEmblems) {
+        const dest = createGeometricRecorder();
+        emblem.draw(dest.ctx, size);
+        expect(dest.drawImages.length, `cached ${emblem.label}@${size} drawImage`).toBe(1);
+        const img = dest.drawImages[0]!.image;
+        const offCenter = img.rec.translates[0]!;
+        const extent = img.rec.getMaxExtent(offCenter.x, offCenter.y);
+        if (extent > half + 1e-4) {
+          cachedOverflows.push(
+            `cached ${emblem.label}@${size}: ${extent.toFixed(3)} > ${half.toFixed(3)}`,
+          );
+        }
+      }
+    }
+    expect(cachedOverflows, 'All 29 cached emblems must stay inside [-size/2, +size/2] for size in [0.5, 7.5]').toEqual([]);
+  });
+
+  it('5b. [A6-4] falls back directly to renderVector for sub-half-pixel sizes (0.1, 0.2) so cached vs bypassCache geometry matches 1:1 with zero 5x size distortion and stays inside [-size/2, +size/2]', () => {
+    activeStub = installOffscreenStub();
+    const cx = 64;
+    const cy = 64;
+
+    const samples: ReadonlyArray<{
+      readonly label: string;
+      readonly draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) => void;
+    }> = [
+      ...ALL_CLANS.map((id) => ({
+        label: `clan:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawClanEmblem(ctx, id, cx, cy, size, opts),
+      })),
+      ...ALL_ELEMENTS.map((id) => ({
+        label: `elem:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawElementEmblem(ctx, id, cx, cy, size, opts),
+      })),
+      ...ALL_ROOM_MARKERS.map((id) => ({
+        label: `room:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawRoomMarker(ctx, id, cx, cy, size, opts),
+      })),
+      ...ALL_STATUS_GLYPHS.map((id) => ({
+        label: `status:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawStatusGlyph(ctx, id, cx, cy, size, opts),
+      })),
+      ...ALL_RELIC_CATS.map((id) => ({
+        label: `relic:${id}`,
+        draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) =>
+          drawRelicCategoryEmblem(ctx, id, cx, cy, size, opts),
+      })),
+    ];
+
+    for (const size of [0.1, 0.2] as const) {
+      const half = size * 0.5;
+      for (const sample of samples) {
+        const cachedRec = createGeometricRecorder();
+        const directRec = createGeometricRecorder();
+
+        sample.draw(cachedRec.ctx, size);
+        sample.draw(directRec.ctx, size, { bypassCache: true });
+
+        expect(
+          cachedRec.drawImages.length,
+          `${sample.label}@${size} must skip 0.5px clamped cache bucket and render directly`,
+        ).toBe(0);
+        expect(cachedRec.getSaveDepth(), `${sample.label}@${size} saveDepth`).toBe(0);
+        expect(cachedRec.nonFiniteArgs, `${sample.label}@${size} finite`).toEqual([]);
+        expect(cachedRec.negativeArcRadii, `${sample.label}@${size} positive radii`).toEqual([]);
+        expect(cachedRec.ops, `${sample.label}@${size} exact op stream parity`).toEqual(directRec.ops);
+        expect(cachedRec.paints, `${sample.label}@${size} exact paint geometry parity`).toEqual(
+          directRec.paints,
+        );
+        expect(
+          cachedRec.getMaxExtent(cx, cy),
+          `${sample.label}@${size} extent must stay inside [-size/2, +size/2]`,
+        ).toBeLessThanOrEqual(half + 1e-4);
+      }
+    }
+
+    expect(
+      getEmblemCacheStats().size,
+      'sub-half-pixel (< 0.5) draws must not populate clamped 0.5px cache entries',
+    ).toBe(0);
+  });
+
+  it('5c. [A6-4-R2] isolates size < 7 (e.g. 6.9 -> 6.75) from size >= 7 (7.0) across default and custom lineWidth=0.6 without branch crossover or cache-key collision', () => {
+    activeStub = installOffscreenStub();
+    const cx = 32;
+    const cy = 32;
+
+    const boundaryEmblems: ReadonlyArray<{
+      readonly label: string;
+      readonly draw: (ctx: CanvasRenderingContext2D, size: number, opts?: EmblemOptions) => void;
+      readonly getTargetStrokeLw: (rec: GeometricRecorder) => number;
+      readonly expectedFactorBelow7: number;
+      readonly expectedFloorAt7: number;
+    }> = [
+      {
+        label: 'clan:ember',
+        draw: (ctx, size, opts) => drawClanEmblem(ctx, 'ember', cx, cy, size, opts),
+        getTargetStrokeLw: (rec) => rec.paints.filter((p) => p.kind === 'stroke')[0]!.lineWidth,
+        expectedFactorBelow7: 1.1,
+        expectedFloorAt7: 1.1,
+      },
+      {
+        label: 'clan:seal',
+        draw: (ctx, size, opts) => drawClanEmblem(ctx, 'seal', cx, cy, size, opts),
+        getTargetStrokeLw: (rec) => rec.paints.filter((p) => p.kind === 'stroke')[1]!.lineWidth,
+        expectedFactorBelow7: 0.85,
+        expectedFloorAt7: 0.85,
+      },
+      {
+        label: 'relic:dungeon',
+        draw: (ctx, size, opts) => drawRelicCategoryEmblem(ctx, 'dungeon', cx, cy, size, opts),
+        getTargetStrokeLw: (rec) => rec.paints.filter((p) => p.kind === 'stroke')[2]!.lineWidth,
+        expectedFactorBelow7: 1.0,
+        expectedFloorAt7: 1.0,
+      },
+    ];
+
+    for (const item of boundaryEmblems) {
+      // 1) Default lineWidth: cached @ 6.9 stays in size < 7 branch (no +81% jump to >=7 floor) and stays close to direct @ 6.9
+      disposeEmblemCaches();
+      const cachedDest = createGeometricRecorder();
+      const directRec = createGeometricRecorder();
+      item.draw(cachedDest.ctx, 6.9);
+      item.draw(directRec.ctx, 6.9, { bypassCache: true });
+
+      expect(cachedDest.drawImages.length, `${item.label}@6.9 cached drawImage`).toBe(1);
+      const cachedLw69 = item.getTargetStrokeLw(cachedDest.drawImages[0]!.image.rec);
+      const directLw69 = item.getTargetStrokeLw(directRec);
+      expect(
+        Math.abs(cachedLw69 - directLw69),
+        `${item.label}@6.9 cached (${cachedLw69.toFixed(4)}) vs direct (${directLw69.toFixed(4)}) must not jump to >=7 floor`,
+      ).toBeLessThan(0.08);
+      expect(
+        cachedLw69,
+        `${item.label}@6.9 cached lw stays strictly below >=7 floor (${item.expectedFloorAt7})`,
+      ).toBeLessThan(item.expectedFloorAt7 - 0.15);
+
+      // 2) Custom lineWidth=0.6: 6.9 vs 7.0 MUST NOT collide on the same OffscreenCanvas cache key
+      disposeEmblemCaches();
+      const collisionDest = createGeometricRecorder();
+      item.draw(collisionDest.ctx, 6.9, { lineWidth: 0.6 });
+      item.draw(collisionDest.ctx, 7.0, { lineWidth: 0.6 });
+
+      expect(collisionDest.drawImages.length, `${item.label} 6.9 vs 7.0 drawImages`).toBe(2);
+      expect(
+        collisionDest.drawImages[0]!.image,
+        `${item.label} 6.9 vs 7.0 with { lineWidth: 0.6 } must NOT share cache entry`,
+      ).not.toBe(collisionDest.drawImages[1]!.image);
+      expect(getEmblemCacheStats().misses, `${item.label} 6.9 vs 7.0 misses`).toBe(2);
+      expect(getEmblemCacheStats().hits, `${item.label} 6.9 vs 7.0 hits`).toBe(0);
+
+      const lw69Custom = item.getTargetStrokeLw(collisionDest.drawImages[0]!.image.rec);
+      const lw70Custom = item.getTargetStrokeLw(collisionDest.drawImages[1]!.image.rec);
+      expect(lw69Custom, `${item.label}@6.9 lw=0.6 proportional branch`).toBeCloseTo(
+        0.6 * item.expectedFactorBelow7,
+        5,
+      );
+      expect(lw70Custom, `${item.label}@7.0 lw=0.6 >=7 floor branch`).toBeCloseTo(
+        item.expectedFloorAt7,
+        5,
+      );
+    }
   });
 });

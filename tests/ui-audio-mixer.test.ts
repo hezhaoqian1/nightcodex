@@ -4581,4 +4581,145 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud.destroy();
     }
   });
+
+  it('[R27-4 & R27-6] guards M5 target/pact handlers when global Node is absent & after destroy(), and enforces mutual exclusion between audio mixer and HUD popovers/battle log', () => {
+    activeDom = installFakeDom();
+    const origNode = (globalThis as unknown as { Node?: unknown }).Node;
+    (globalThis as unknown as { Node?: unknown }).Node = undefined;
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    try {
+      const battleSnap = createPreviewViewModelSource('battle').getSnapshot();
+      hud.update(battleSnap, { isPreview: false });
+
+      const targetInspectBtn = activeDom.host.findByClass('nc-target-inspect-btn')!;
+      const targetPopover = activeDom.host.findByClass('nc-target-popover')!;
+      const battleLogBtn = activeDom.host.findByClass('nc-battle-log-btn')!;
+      const battleLogDrawer = activeDom.host.findByClass('nc-battle-log-drawer')!;
+      const pactPopover = activeDom.host.findByClass('nc-pact-popover')!;
+      const pactSlot = activeDom.host.findByClass('nc-pact-slot')!;
+      const mixerToggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const mixerPopover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const partyStrip = activeDom.host.findByClass('nc-party-strip')!;
+      const partyAffixPopover = activeDom.host.findByClass('nc-party-affix-popover')!;
+
+      // R27-4a: mouseout / focusout on targetInspectBtn & pactSlot with global Node === undefined MUST NOT throw ReferenceError
+      expect(() => {
+        targetInspectBtn.dispatch('mouseover');
+        targetInspectBtn.dispatch('mouseout', { relatedTarget: targetPopover });
+        targetInspectBtn.dispatch('focusin');
+        targetInspectBtn.dispatch('focusout', { relatedTarget: targetPopover });
+        pactSlot.dispatch('mouseover');
+        pactSlot.dispatch('mouseout', { relatedTarget: pactPopover });
+        pactSlot.dispatch('focusin');
+        pactSlot.dispatch('focusout', { relatedTarget: pactPopover });
+      }).not.toThrow();
+      expect(pactPopover.hidden).toBe(false);
+
+      // R27-6a: opening mixer via button click (keyboard Enter/Space path bypassing document pointerdown) closes open battleLogDrawer / targetPopover / pactPopover
+      battleLogBtn.dispatch('click');
+      expect(battleLogDrawer.hidden).toBe(false);
+      mixerToggleBtn.dispatch('click');
+      expect(mixerPopover.hidden).toBe(false);
+      expect(
+        battleLogDrawer.hidden,
+        'R27-6a: opening mixer must close already-open battleLogDrawer',
+      ).toBe(true);
+
+      // R27-6b: while mixerOpen === true, background hover on targetInspectBtn / pactSlot / partyStrip MUST NOT pop tooltips behind mixer
+      targetInspectBtn.dispatch('mouseover');
+      expect(
+        targetPopover.hidden,
+        'R27-6b: targetPopover must NOT open on hover while audio mixer is open',
+      ).toBe(true);
+      pactSlot.dispatch('mouseover');
+      expect(
+        pactPopover.hidden,
+        'R27-6b: pactPopover must NOT open on hover while audio mixer is open',
+      ).toBe(true);
+      const firstSlotBtn = partyStrip.findAll((el) => el.dataset.slotIndex === '0')[0]!;
+      partyStrip.dispatch('mouseover', { target: firstSlotBtn });
+      expect(
+        partyAffixPopover.hidden,
+        'R27-6b: partyAffixPopover must NOT open on hover while audio mixer is open',
+      ).toBe(true);
+
+      // R27-6c: explicit click on battleLogBtn while mixer is open closes mixer cleanly and opens battleLogDrawer
+      battleLogBtn.dispatch('click');
+      expect(
+        mixerPopover.hidden,
+        'R27-6c: explicit click on battleLogBtn must close audio mixer',
+      ).toBe(true);
+      expect(battleLogDrawer.hidden).toBe(false);
+
+      // R27-4b: after hud.destroy(), late events on battleLogBtn / targetInspectBtn / pactSlot MUST be pure no-ops
+      hud.destroy();
+      expect(battleLogDrawer.hidden).toBe(true);
+      expect(targetPopover.hidden).toBe(true);
+      expect(pactPopover.hidden).toBe(true);
+      battleLogBtn.dispatch('click');
+      targetInspectBtn.dispatch('click');
+      targetInspectBtn.dispatch('mouseover');
+      pactSlot.dispatch('mouseover');
+      expect(
+        battleLogDrawer.hidden && targetPopover.hidden && pactPopover.hidden,
+        'R27-4b: M5 handlers must ignore late events after hud.destroy()',
+      ).toBe(true);
+    } finally {
+      (globalThis as unknown as { Node?: unknown }).Node = origNode;
+      hud.destroy();
+    }
+  });
+
+  it('R28-4 (P1): clicking saveBtn while mixer is open closes mixer without stealing focus ui-click sound, and keyboard-activating saveBtn also closes mixer', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const onManualSave = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound,
+      onManualSave,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const mixerToggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const mixerPopover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const saveBtn = activeDom.host.findByClass('nc-save-pill')!;
+      expect(saveBtn).toBeDefined();
+
+      // 1. Pointer click path: open mixer -> mousedown(saveBtn) -> click(saveBtn)
+      mixerToggleBtn.dispatch('click');
+      expect(mixerPopover.hidden).toBe(false);
+      onUiSound.mockClear();
+      onManualSave.mockClear();
+
+      activeDom.dispatchDocumentPointerDown(saveBtn);
+      expect(mixerPopover.hidden).toBe(true);
+      expect(
+        onUiSound,
+        'R28-4: mousedown on saveBtn must NOT fire onUiSound("focus") that would throttle save confirm chime',
+      ).not.toHaveBeenCalled();
+
+      saveBtn.dispatch('click');
+      expect(onManualSave).toHaveBeenCalledTimes(1);
+
+      // 2. Keyboard activation path: open mixer -> direct click(saveBtn) without mousedown must also close mixer
+      mixerToggleBtn.dispatch('click');
+      expect(mixerPopover.hidden).toBe(false);
+      onManualSave.mockClear();
+
+      saveBtn.dispatch('click');
+      expect(
+        mixerPopover.hidden,
+        'R28-4: keyboard click on saveBtn must close open audio mixer popover',
+      ).toBe(true);
+      expect(onManualSave).toHaveBeenCalledTimes(1);
+    } finally {
+      hud.destroy();
+    }
+  });
 });
