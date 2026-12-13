@@ -499,7 +499,13 @@ function safeGridSeedToken(value: unknown): string {
  * string allocations for safe integer grid coordinates.
  */
 export function hashGridSeed(prefixSeed: number, prefixStr: string, a: number, b: number): number {
-  if (typeof prefixSeed === 'number' && Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
+  if (
+    Number.isInteger(prefixSeed) &&
+    prefixSeed >= 0 &&
+    prefixSeed <= 0xffffffff &&
+    Number.isSafeInteger(a) &&
+    Number.isSafeInteger(b)
+  ) {
     let h = hashFnvInt(prefixSeed, a);
     h ^= 58; // ':'
     h = Math.imul(h, 0x01000193);
@@ -6934,6 +6940,140 @@ function hasBasicWallCapCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D
   );
 }
 
+const SCRATCH_CUSTOM_FLOOR_PALETTE: { -readonly [K in keyof FloorThemePalette]: string } = {
+  abyssBg: '',
+  abyssGlint: '',
+  floorBase: '',
+  floorWash: '',
+  wallFace: '',
+  wallCap: '',
+  wallShadowInk: '',
+  wallTrimSubtle: '',
+  wallTrimStrong: '',
+  wallRimColor: '',
+  accentDark: '',
+  accentMid: '',
+  accentBright: '',
+  crackInk: '',
+  lanternCorePrimary: '',
+  lanternCoreBright: '',
+  lanternCoreMuted: '',
+};
+
+const SCRATCH_CUSTOM_FLOOR_THEME: { -readonly [K in keyof FloorThemeSpec]: FloorThemeSpec[K] } = {
+  floor: 1,
+  id: 'courtyard',
+  title: '',
+  englishTitle: '',
+  motif: 'flagstone',
+  palette: SCRATCH_CUSTOM_FLOOR_PALETTE,
+};
+
+/**
+ * Validates and single-reads `theme.motif`, `theme.palette`, and every palette token once
+ * inside `try/catch` into a zero-allocation scratch snapshot (with O(1) identity fast path
+ * for canonical frozen `FLOOR_THEMES[1..5]`), eliminating throwing-getter crashes and TOCTOU
+ * drift across `drawThemedFloorSurface` and `drawThemedWallCapRelief`.
+ */
+function resolveSafeFloorThemeSnapshot(theme: unknown): FloorThemeSpec | null {
+  if (theme === FLOOR_THEMES[1]) return FLOOR_THEMES[1];
+  if (theme === FLOOR_THEMES[2]) return FLOOR_THEMES[2];
+  if (theme === FLOOR_THEMES[3]) return FLOOR_THEMES[3];
+  if (theme === FLOOR_THEMES[4]) return FLOOR_THEMES[4];
+  if (theme === FLOOR_THEMES[5]) return FLOOR_THEMES[5];
+  if (theme === null || theme === undefined || typeof theme !== 'object') {
+    return null;
+  }
+  try {
+    const candidate = theme as Partial<FloorThemeSpec>;
+    const motif: unknown = candidate.motif;
+    if (typeof motif !== 'string') {
+      return null;
+    }
+    const palette: unknown = candidate.palette;
+    if (palette === null || palette === undefined || typeof palette !== 'object') {
+      return null;
+    }
+    const p = palette as Partial<FloorThemePalette>;
+    const abyssBg: unknown = p.abyssBg;
+    const abyssGlint: unknown = p.abyssGlint;
+    const floorBase: unknown = p.floorBase;
+    const floorWash: unknown = p.floorWash;
+    const wallFace: unknown = p.wallFace;
+    const wallCap: unknown = p.wallCap;
+    const wallShadowInk: unknown = p.wallShadowInk;
+    const wallTrimSubtle: unknown = p.wallTrimSubtle;
+    const wallTrimStrong: unknown = p.wallTrimStrong;
+    const wallRimColor: unknown = p.wallRimColor;
+    const accentDark: unknown = p.accentDark;
+    const accentMid: unknown = p.accentMid;
+    const accentBright: unknown = p.accentBright;
+    const crackInk: unknown = p.crackInk;
+    const lanternCorePrimary: unknown = p.lanternCorePrimary;
+    const lanternCoreBright: unknown = p.lanternCoreBright;
+    const lanternCoreMuted: unknown = p.lanternCoreMuted;
+    if (
+      typeof abyssBg !== 'string' ||
+      abyssBg.length === 0 ||
+      typeof abyssGlint !== 'string' ||
+      abyssGlint.length === 0 ||
+      typeof floorBase !== 'string' ||
+      floorBase.length === 0 ||
+      typeof floorWash !== 'string' ||
+      floorWash.length === 0 ||
+      typeof wallFace !== 'string' ||
+      wallFace.length === 0 ||
+      typeof wallCap !== 'string' ||
+      wallCap.length === 0 ||
+      typeof wallShadowInk !== 'string' ||
+      wallShadowInk.length === 0 ||
+      typeof wallTrimSubtle !== 'string' ||
+      wallTrimSubtle.length === 0 ||
+      typeof wallTrimStrong !== 'string' ||
+      wallTrimStrong.length === 0 ||
+      typeof wallRimColor !== 'string' ||
+      wallRimColor.length === 0 ||
+      typeof accentDark !== 'string' ||
+      accentDark.length === 0 ||
+      typeof accentMid !== 'string' ||
+      accentMid.length === 0 ||
+      typeof accentBright !== 'string' ||
+      accentBright.length === 0 ||
+      typeof crackInk !== 'string' ||
+      crackInk.length === 0 ||
+      typeof lanternCorePrimary !== 'string' ||
+      lanternCorePrimary.length === 0 ||
+      typeof lanternCoreBright !== 'string' ||
+      lanternCoreBright.length === 0 ||
+      typeof lanternCoreMuted !== 'string' ||
+      lanternCoreMuted.length === 0
+    ) {
+      return null;
+    }
+    SCRATCH_CUSTOM_FLOOR_PALETTE.abyssBg = abyssBg;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.abyssGlint = abyssGlint;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.floorBase = floorBase;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.floorWash = floorWash;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallFace = wallFace;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallCap = wallCap;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallShadowInk = wallShadowInk;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallTrimSubtle = wallTrimSubtle;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallTrimStrong = wallTrimStrong;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallRimColor = wallRimColor;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.accentDark = accentDark;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.accentMid = accentMid;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.accentBright = accentBright;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.crackInk = crackInk;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCorePrimary = lanternCorePrimary;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCoreBright = lanternCoreBright;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCoreMuted = lanternCoreMuted;
+    SCRATCH_CUSTOM_FLOOR_THEME.motif = motif as FloorSurfaceMotif;
+    return SCRATCH_CUSTOM_FLOOR_THEME;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Draws the floor-themed walkable surface for Floors 1–5.
  * Optional `corridorAxis` switches all 5 floors between open room paving (`'none'`)
@@ -6951,7 +7091,6 @@ export function drawThemedFloorSurface(
 ): void {
   if (
     !hasBasicFloorCanvasCtx(ctx) ||
-    !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(size) ||
@@ -6959,6 +7098,10 @@ export function drawThemedFloorSurface(
     !Number.isFinite(gridY) ||
     size <= 0
   ) {
+    return;
+  }
+  const safeTheme = resolveSafeFloorThemeSnapshot(theme);
+  if (safeTheme === null) {
     return;
   }
   const scale = size / TILE_METRICS.size;
@@ -6977,22 +7120,22 @@ export function drawThemedFloorSurface(
   ) {
     return;
   }
-  switch (theme.motif) {
+  switch (safeTheme.motif) {
     case 'stele_slab':
-      drawSteleCloisterFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawSteleCloisterFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'seal_grid':
-      drawSealCourtFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawSealCourtFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'aqueduct_grate':
-      drawAqueductFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawAqueductFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'bell_arc':
-      drawBellGalleryFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawBellGalleryFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'flagstone':
     default:
-      drawCourtyardFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawCourtyardFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
   }
 }
 
@@ -7521,7 +7664,6 @@ export function drawThemedWallCapRelief(
 ): void {
   if (
     !hasBasicWallCapCanvasCtx(ctx) ||
-    !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(size) ||
@@ -7548,6 +7690,10 @@ export function drawThemedWallCapRelief(
   ) {
     return;
   }
+  const safeTheme = resolveSafeFloorThemeSnapshot(theme);
+  if (safeTheme === null) {
+    return;
+  }
   const padX = size * 0.16;
   const padY = capH * 0.22;
   const rx = x + padX;
@@ -7558,20 +7704,21 @@ export function drawThemedWallCapRelief(
     return;
   }
 
-  const p = theme.palette;
+  const motif = safeTheme.motif;
+  const p = safeTheme.palette;
   const grooveW = Math.max(0.9, 1.05 * scale);
   const offset = 0.8 * scale;
   const prevLineCap = ctx.lineCap;
   const prevLineJoin = ctx.lineJoin;
 
   try {
-    if (theme.motif === 'flagstone' && variant !== 0) {
+    if (motif === 'flagstone' && variant !== 0) {
       // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
       // preserving bit-for-bit StaticDungeonCache scroll-shift parity regardless of canvas origin offset.
       drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, Math.max(0.9, 1.06 * scale));
       return;
     }
-    if (theme.motif === 'stele_slab' && variant !== 0) {
+    if (motif === 'stele_slab' && variant !== 0) {
       drawSteleCloisterWallCapPedimentRelief(ctx, p, rx, ry, rw, rh, scale);
       return;
     }
@@ -7580,10 +7727,10 @@ export function drawThemedWallCapRelief(
     ctx.lineJoin = 'miter';
     ctx.lineWidth = grooveW;
     ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
-    traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, offset, offset);
+    traceThemedWallCapReliefPath(ctx, motif, rx, ry, rw, rh, variant, offset, offset);
 
     ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
-    traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, 0, 0);
+    traceThemedWallCapReliefPath(ctx, motif, rx, ry, rw, rh, variant, 0, 0);
   } finally {
     ctx.lineCap = prevLineCap;
     ctx.lineJoin = prevLineJoin;
