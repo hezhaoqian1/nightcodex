@@ -37,7 +37,7 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import type { BattleEntranceDirector } from '../src/render/battleEntrance';
 import { exportMetaBackupCode } from '../src/save/chronicle';
-import { createDefaultMetaProgress } from '../src/save/progression';
+import { createDefaultMetaProgress, type MetaProgress } from '../src/save/progression';
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
@@ -57,13 +57,19 @@ import type { BattleView, SaveNoticeView, UiViewModel } from '../src/ui/viewMode
 
 interface ExploreSceneR134Access {
   runState: RunState | null;
+  metaProgress: MetaProgress | null;
   currentVm: UiViewModel;
   saveNotice: SaveNoticeView | null;
   saveWriteFailed: boolean;
+  runSaveFailed: boolean;
+  metaSaveFailed: boolean;
+  runSaveDirty: boolean;
+  metaSaveDirty: boolean;
   metaProtected: boolean;
   runProtected: boolean;
   persistRun: boolean;
   persistMeta: boolean;
+  baseCampOpen: boolean;
   battleEntrance: BattleEntranceDirector;
   battleEntranceExploreVm: UiViewModel | null;
   battleOutroView: BattleView | null;
@@ -83,6 +89,10 @@ interface ExploreSceneR134Access {
   update(time: number, delta: number): void;
   refreshViewModel(): void;
   flushSaveManually(): void;
+  flushSaveSilently(): void;
+  scheduleDebouncedRunSave(): void;
+  scheduleDebouncedMetaSave(): void;
+  persistHubMetaIfAllowed(nextMeta: MetaProgress): void;
   launchHubRun(options?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
   handleImportMetaBackup(code: string, mode: 'replace' | 'merge'): { readonly ok: boolean };
   canInteractWithExploreStage(): boolean;
@@ -298,6 +308,7 @@ function installTestEnv(search = ''): InstalledTestEnv {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   activeEnv?.restore();
   activeEnv = null;
 });
@@ -834,6 +845,279 @@ describe('[R134][R133-Play-2] Transient saveNotice auto-clear, sticky warn prese
     }
   });
 
+  it('[R134-R2][P1-1] clears stale SAVE_WRITE_FAILED_NOTICE_TEXT across all storage recovery paths and on explore dispatch once !saveWriteFailed without wiping protection warns', () => {
+    const SAVE_WRITE_FAILED_TEXT = '▲ 本地存储不可用 · 进度仅暂存内存';
+
+    // (a) flushSaveSilently (normal + Base Camp), persistHubMetaIfAllowed, handleImportMetaBackup (!wasMetaProtected), and dispatch fallback
+    {
+      const env = installTestEnv('');
+      expect(
+        saveMetaProgress(createDefaultMetaProgress(CONTENT_PACK), undefined, undefined, {
+          content: CONTENT_PACK,
+        }).ok,
+      ).toBe(true);
+      const scene = new ExploreScene() as unknown as ExploreSceneR134Access;
+      try {
+        // 1. flushSaveSilently main branch recovery clears SAVE_WRITE_FAILED_NOTICE_TEXT
+        scene.saveWriteFailed = true;
+        scene.runSaveFailed = true;
+        scene.metaSaveFailed = false;
+        scene.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_TEXT };
+        scene.flushSaveSilently();
+        expect(scene.saveWriteFailed).toBe(false);
+        expect(scene.saveNotice).toBeNull();
+
+        // 2. flushSaveSilently Base Camp branch recovery clears SAVE_WRITE_FAILED_NOTICE_TEXT
+        scene.baseCampOpen = true;
+        scene.saveWriteFailed = true;
+        scene.runSaveDirty = false;
+        scene.runSaveFailed = false;
+        scene.metaSaveFailed = true;
+        scene.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_TEXT };
+        scene.flushSaveSilently();
+        expect(scene.saveWriteFailed).toBe(false);
+        expect(scene.saveNotice).toBeNull();
+
+        // 3. persistHubMetaIfAllowed recovery clears SAVE_WRITE_FAILED_NOTICE_TEXT
+        scene.saveWriteFailed = true;
+        scene.metaSaveFailed = true;
+        scene.runSaveDirty = false;
+        scene.runSaveFailed = false;
+        scene.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_TEXT };
+        scene.persistHubMetaIfAllowed(scene.metaProgress ?? createDefaultMetaProgress(CONTENT_PACK));
+        expect(scene.saveWriteFailed).toBe(false);
+        expect(scene.saveNotice).toBeNull();
+
+        // 4. handleImportMetaBackup (!wasMetaProtected) recovery clears SAVE_WRITE_FAILED_NOTICE_TEXT
+        scene.baseCampOpen = false;
+        scene.metaProtected = false;
+        scene.runProtected = false;
+        scene.runSaveFailed = false;
+        scene.saveWriteFailed = true;
+        scene.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_TEXT };
+        const validBackup = exportMetaBackupCode(createDefaultMetaProgress(CONTENT_PACK), {
+          content: CONTENT_PACK,
+        });
+        expect(validBackup.ok).toBe(true);
+        if (!validBackup.ok) throw new Error('Expected valid backup code');
+        const imported = scene.handleImportMetaBackup(validBackup.code, 'replace');
+        expect(imported.ok).toBe(true);
+        expect(scene.saveWriteFailed).toBe(false);
+        expect(scene.saveNotice).toBeNull();
+
+        // 5. Defensive dispatch fallback: if saveWriteFailed is already false while stale SAVE_WRITE_FAILED_NOTICE_TEXT lingers, explore move clears it
+        scene.saveWriteFailed = false;
+        scene.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_TEXT };
+        const openDir = findSafeExploreMoveDir(scene.runState!);
+        scene.dispatch({ type: 'move', dir: openDir });
+        expect(scene.saveNotice).toBeNull();
+        expect(scene.currentVm.saveNotice).toBeUndefined();
+      } finally {
+        scene.dispose();
+        void env;
+      }
+    }
+
+    // (b) scheduleDebouncedRunSave & scheduleDebouncedMetaSave clear stale SAVE_WRITE_FAILED_NOTICE_TEXT even if wasFailed === false, while NEVER wiping metaProtected warn
+    {
+      vi.useFakeTimers();
+      installTestEnv('');
+      expect(
+        saveMetaProgress(createDefaultMetaProgress(CONTENT_PACK), undefined, undefined, {
+          content: CONTENT_PACK,
+        }).ok,
+      ).toBe(true);
+      const scene = new ExploreScene() as unknown as ExploreSceneR134Access;
+      try {
+        // Debounced run save (non-terminal) with wasFailed === false & stale SAVE_WRITE_FAILED_NOTICE_TEXT
+        scene.saveWriteFailed = false;
+        scene.runSaveFailed = false;
+        scene.metaSaveFailed = false;
+        scene.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_TEXT };
+        scene.scheduleDebouncedRunSave();
+        vi.advanceTimersByTime(400);
+        expect(scene.saveNotice).toBeNull();
+
+        // Debounced run save (terminal) with wasFailed === false & stale SAVE_WRITE_FAILED_NOTICE_TEXT
+        const savedExploreState = scene.runState!;
+        scene.runState = { ...savedExploreState, phase: 'gameover' };
+        scene.saveWriteFailed = false;
+        scene.runSaveFailed = false;
+        scene.metaSaveFailed = false;
+        scene.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_TEXT };
+        scene.scheduleDebouncedRunSave();
+        vi.advanceTimersByTime(400);
+        expect(scene.saveNotice).toBeNull();
+        scene.runState = savedExploreState;
+
+        // Debounced meta save with wasFailed === false & stale SAVE_WRITE_FAILED_NOTICE_TEXT
+        scene.saveWriteFailed = false;
+        scene.runSaveFailed = false;
+        scene.metaSaveFailed = false;
+        scene.saveNotice = { tone: 'warn', text: SAVE_WRITE_FAILED_TEXT };
+        scene.scheduleDebouncedMetaSave();
+        vi.advanceTimersByTime(400);
+        expect(scene.saveNotice).toBeNull();
+
+        // Control: metaProtected warn MUST NEVER be wiped by debounced run save recovery!
+        const protectedNotice: SaveNoticeView = {
+          tone: 'warn',
+          text: '▲ 兽谱存档异常（原槽已保护）· 已开新夜潜并仅存局内',
+        };
+        scene.metaProtected = true;
+        scene.saveWriteFailed = true;
+        scene.runSaveFailed = true;
+        scene.metaSaveFailed = false;
+        scene.saveNotice = protectedNotice;
+        scene.scheduleDebouncedRunSave();
+        vi.advanceTimersByTime(400);
+        expect(scene.saveWriteFailed).toBe(false);
+        expect(scene.saveNotice).toEqual(protectedNotice);
+      } finally {
+        scene.dispose();
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('[R134-R2][P2-1] battleEntranceExploreVm syncs to new warn saveNotice instead of leaking stale saved notice when step-1 encounter save fails', () => {
+    const SAVE_WRITE_FAILED_TEXT = '▲ 本地存储不可用 · 进度仅暂存内存';
+    installTestEnv('?resume=1');
+    expect(
+      saveMetaProgress(createDefaultMetaProgress(CONTENT_PACK), undefined, undefined, {
+        content: CONTENT_PACK,
+      }).ok,
+    ).toBe(true);
+    const { preState, triggerDir } = findEncounterApproach(13405);
+    expect(saveRunState(preState).ok).toBe(true);
+
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR134Access;
+    try {
+      scene.create();
+      expect(scene.saveNotice?.tone).toBe('saved');
+      expect(scene.saveNotice?.text).toContain('已续接存档');
+
+      // Fail RUN_STORAGE_KEY on the critical battle-entry save!
+      const origSetItem = globalThis.localStorage.setItem;
+      globalThis.localStorage.setItem = (key: string, value: string): void => {
+        if (key === RUN_STORAGE_KEY) {
+          throw new Error('QuotaExceededError on RUN battle entry');
+        }
+        origSetItem(key, value);
+      };
+
+      scene.dispatch({ type: 'move', dir: triggerDir });
+      expect(scene.runState?.phase).toBe('battle');
+      expect(scene.saveWriteFailed).toBe(true);
+      expect(scene.saveNotice).toEqual({ tone: 'warn', text: SAVE_WRITE_FAILED_TEXT });
+      expect(scene.battleEntrance.isActive()).toBe(true);
+      expect(scene.battleEntranceExploreVm).not.toBeNull();
+      expect(scene.battleEntranceExploreVm?.saveNotice).toEqual({
+        tone: 'warn',
+        text: SAVE_WRITE_FAILED_TEXT,
+      });
+
+      const whisperBar = uiContainer.findByClass('nc-whisper-bar');
+      expect(whisperBar).not.toBeNull();
+      expect(whisperBar!.textContent).toBe(SAVE_WRITE_FAILED_TEXT);
+      expect(whisperBar!.textContent).not.toContain('已续接存档');
+      expect(whisperBar!.classList.contains('nc-whisper-bar--warn')).toBe(true);
+      expect(whisperBar!.classList.contains('nc-whisper-bar--saved')).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R134-R2][P2-2] launchHubRun refreshes stale prior-run/settlement metaProtected and runProtected warn notices into accurate fresh-run notices', () => {
+    // (a) metaProtected + persistRun=true: mid-run manual save & settled manual save must refresh cleanly on launchHubRun
+    {
+      const env = installTestEnv('');
+      env.storage.set(META_STORAGE_KEY, '{corrupted-meta-r134-p2-2');
+      const scene = new ExploreScene() as unknown as ExploreSceneR134Access;
+      try {
+        expect(scene.metaProtected).toBe(true);
+        expect(scene.persistRun).toBe(true);
+        const expectedFreshNotice: SaveNoticeView = {
+          tone: 'warn',
+          text: '▲ 兽谱存档异常（原槽已保护）· 已开新夜潜并仅存局内',
+        };
+        expect(scene.saveNotice).toEqual(expectedFreshNotice);
+
+        // Advance genuine steps and click manual save -> step-specific warn notice
+        const stepDir1 = findSafeExploreMoveDir(scene.runState!);
+        scene.dispatch({ type: 'move', dir: stepDir1 });
+        const stepDir2 = findSafeExploreMoveDir(scene.runState!);
+        scene.dispatch({ type: 'move', dir: stepDir2 });
+        const expectedSteps = scene.runState!.stats.stepsTaken;
+        expect(expectedSteps).toBeGreaterThanOrEqual(2);
+        scene.flushSaveManually();
+        expect(scene.saveNotice?.tone).toBe('warn');
+        expect(scene.saveNotice?.text).toContain(`局内已保存 · 第1/5层 ${expectedSteps}步`);
+
+        // Restart into brand-new Floor 1 step 0 run -> MUST refresh to fresh-run notice, never leaking prior steps or '局内已保存'!
+        scene.launchHubRun({ seedOverride: 13420 });
+        expect(scene.saveNotice).toEqual(expectedFreshNotice);
+        expect(scene.currentVm.saveNotice).toEqual(expectedFreshNotice);
+        expect(scene.saveNotice?.text).not.toContain('局内已保存');
+
+        // Simulate settled run manual save -> '本局已结算（原兽谱槽已保护）'
+        scene.runState = { ...scene.runState!, phase: 'gameover' };
+        scene.flushSaveManually();
+        expect(scene.saveNotice).toEqual({
+          tone: 'warn',
+          text: '本局已结算（原兽谱槽已保护）',
+        });
+
+        // Launch new run -> MUST refresh to fresh-run notice, never leaking '本局已结算'!
+        scene.launchHubRun({ seedOverride: 13421 });
+        expect(scene.saveNotice).toEqual(expectedFreshNotice);
+        expect(scene.currentVm.saveNotice).toEqual(expectedFreshNotice);
+        expect(scene.saveNotice?.text).not.toContain('本局已结算');
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // (b) Dual-protected (metaProtected && runProtected, !persistRun): stale manual-save warn refreshes to fresh-run dual-protected notice
+    {
+      const env = installTestEnv('');
+      const nonStandardRun = createRun(13422, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        difficultyId: 'abyssal',
+        startingRelicIds: ['relic_night_lantern'],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      expect(saveRunState(nonStandardRun).ok).toBe(true);
+      env.storage.set(META_STORAGE_KEY, '{corrupted-meta-dual-p2-2');
+
+      const scene = new ExploreScene() as unknown as ExploreSceneR134Access;
+      try {
+        expect(scene.metaProtected).toBe(true);
+        expect(scene.runProtected).toBe(true);
+        expect(scene.persistRun).toBe(false);
+        const expectedDualFreshNotice: SaveNoticeView = {
+          tone: 'warn',
+          text: '▲ 兽谱异常（原兽谱与局内原槽已保护）· 临时记录启程',
+        };
+        expect(scene.saveNotice).toEqual(expectedDualFreshNotice);
+
+        scene.flushSaveManually();
+        expect(scene.saveNotice?.text).toContain('无法覆写本地存档');
+
+        scene.launchHubRun({ seedOverride: 13423 });
+        expect(scene.saveNotice).toEqual(expectedDualFreshNotice);
+        expect(scene.currentVm.saveNotice).toEqual(expectedDualFreshNotice);
+        expect(scene.saveNotice?.text).not.toContain('无法覆写');
+      } finally {
+        scene.dispose();
+      }
+    }
+  });
+
   it('preserves protected ExploreScene.ts static anchors, zero forbidden terms, and zero literal star glyphs', () => {
     const sceneSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/scenes/ExploreScene.ts'),
@@ -841,9 +1125,12 @@ describe('[R134][R133-Play-2] Transient saveNotice auto-clear, sticky warn prese
     );
     const testSrc = fs.readFileSync(__filename, 'utf8');
 
-    // Protected anchor: boundOutroUnitIds.clear() within dispatchStart + 500
+    // Protected anchor: boundOutroUnitIds.clear() within dispatchStart + 470 (strictly <= 500)
     const dispatchStart = sceneSrc.indexOf('private dispatch(');
     expect(dispatchStart).toBeGreaterThan(-1);
+    const boundClearIdx = sceneSrc.indexOf('this.boundOutroUnitIds.clear();', dispatchStart);
+    expect(boundClearIdx).toBeGreaterThan(dispatchStart);
+    expect(boundClearIdx - dispatchStart).toBeLessThanOrEqual(470);
     expect(sceneSrc.slice(dispatchStart, dispatchStart + 500)).toContain(
       'this.boundOutroUnitIds.clear();',
     );
