@@ -93,6 +93,7 @@ import {
   drawBossHudBar,
   getBossPresentationMeta,
   prewarmBossStageGraphics,
+  prewarmBossStageMetrics,
   releaseBossStageContextCaches,
   resolveBossHudLayout,
   type BossHudHpTrail,
@@ -6725,6 +6726,13 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.stageCtx != null) {
       this.lastFlushedBattleCombatantSig = this.buildBattleCombatantPrewarmSig(state);
+      if (state.battle.isBoss === true) {
+        try {
+          prewarmBossStageMetrics(this.stageCtx);
+        } catch {
+          // Degrade cleanly on restricted/detached live stage context.
+        }
+      }
     } else {
       this.lastFlushedBattleCombatantSig = '';
     }
@@ -7405,6 +7413,14 @@ export class ExploreScene extends Phaser.Scene {
         }
         // Release any text/layout cache references to detached warmup wCtx so warmCanvas can be GC'd cleanly
         this.releaseCachedTextMetricsForCtx(wCtx);
+      }
+    }
+
+    if (stage === 26 && this.stageCtx != null) {
+      try {
+        prewarmBossStageMetrics(this.stageCtx);
+      } catch {
+        // Degrade cleanly on restricted/detached live stage context.
       }
     }
 

@@ -835,15 +835,21 @@ describe('R125-Play-3 [P2]: AOE partial-zero damage preview clarity in liveAdapt
     assertCleanPreviewCopy(pMixed!.effectSummary);
     expect(pMixed!.effectSummary).toBe(`约 ${mixedActual} 引爆伤（仅后排 · ×2段）`);
 
-    // [Audit 4d95cf1f P2-1] Malformed apply_status + detonate_status with statusId: null must keep
-    // isDetonate=true (never flipping to direct non-detonate offense multipliers like global penalty relics)
-    const makeNullStatusDetonateSkill = (id: string, statusId: unknown): SkillDef => ({
+    // [Audit a347843b P2 / #5a] Malformed apply_status + detonate_status with null / '' / '   ' must safely
+    // no-op ('零伤', never inserting/detonating a null or blank map key, never mislabeling partial-zero damage
+    // as '引爆伤'), while a valid custom non-echo statusId ('custom_mark') keeps isDetonate=true, matches
+    // detonate offense multipliers under global direct penalty relics, and emits '引爆伤' on partial-zero hits.
+    const makeStatusDetonateSkill = (
+      id: string,
+      statusId: unknown,
+      target: SkillDef['target'] = 'enemy_active',
+    ): SkillDef => ({
       id,
-      name: '空印爆裂',
+      name: '印记爆裂',
       clan: 'echo',
       element: 'earth',
       trigger: 'active',
-      target: 'enemy_active',
+      target,
       effect: 'damage',
       power: 0,
       cost: { type: 'none', amount: 0 },
@@ -863,7 +869,29 @@ describe('R125-Play-3 [P2]: AOE partial-zero damage preview clarity in liveAdapt
           bonusEffect: 'damage',
         },
       ],
-      description: '测试非法空印记引爆',
+      description: '测试印记施加与引爆行为',
+    });
+    const makeTargetDetonateAoeSkill = (id: string, statusId: unknown): SkillDef => ({
+      id,
+      name: '群印爆裂',
+      clan: 'echo',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        {
+          kind: 'detonate_status',
+          statusId: statusId as 'echo',
+          from: 'target',
+          consumeAll: true,
+          powerPerStack: 12,
+          bonusEffect: 'damage',
+        },
+      ],
+      description: '测试多敌偏零引爆文案',
     });
     const penaltyRelicId = 'r125_global_direct_penalty_relic';
     const penaltyRelic = {
@@ -877,21 +905,52 @@ describe('R125-Play-3 [P2]: AOE partial-zero damage preview clarity in liveAdapt
       ],
       downside: undefined,
     };
-    const nullStatusSkill = makeNullStatusDetonateSkill('r125_null_status_detonate', null);
-    const emptyStrStatusSkill = makeNullStatusDetonateSkill('r125_empty_str_status_detonate', '');
+    const nullStatusSkill = makeStatusDetonateSkill('r125_null_status_detonate', null);
+    const emptyStrStatusSkill = makeStatusDetonateSkill('r125_empty_str_status_detonate', '');
+    const blankStrStatusSkill = makeStatusDetonateSkill('r125_blank_str_status_detonate', '   ');
+    const customMarkSelfSkill = makeStatusDetonateSkill('r125_custom_mark_self_detonate', 'custom_mark');
+    const echoSelfSkill = makeStatusDetonateSkill('r125_echo_self_detonate', 'echo');
+    const directEqualPowerSkill: SkillDef = {
+      id: 'r125_direct_equal_power',
+      name: '同倍率直击',
+      clan: 'echo',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 24,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 24, hits: 1 }],
+      description: '对比全局直伤减益遗物',
+    };
+    const blankTargetAoeSkill = makeTargetDetonateAoeSkill('r125_blank_target_aoe_detonate', '   ');
+    const customMarkTargetAoeSkill = makeTargetDetonateAoeSkill(
+      'r125_custom_mark_target_aoe_detonate',
+      'custom_mark',
+    );
     const nullStatusPack: ContentPack = {
       ...CONTENT_PACK,
       relics: [...CONTENT_PACK.relics, penaltyRelic],
-      skills: [...CONTENT_PACK.skills, nullStatusSkill, emptyStrStatusSkill],
+      skills: [
+        ...CONTENT_PACK.skills,
+        nullStatusSkill,
+        emptyStrStatusSkill,
+        blankStrStatusSkill,
+        customMarkSelfSkill,
+        echoSelfSkill,
+        directEqualPowerSkill,
+        blankTargetAoeSkill,
+        customMarkTargetAoeSkill,
+      ],
     };
-    const nullStatusState: RunState = {
+    const malformedStatusState: RunState = {
       ...makeBattleState(
         baseBattle,
         {
           clan: 'echo',
           element: 'earth',
           atk: 24,
-          skillIds: [nullStatusSkill.id, emptyStrStatusSkill.id],
+          skillIds: [nullStatusSkill.id, emptyStrStatusSkill.id, blankStrStatusSkill.id],
         },
         [
           { uid: 'foe_front', row: 'front', element: 'earth', def: 12, hp: 180, maxHp: 180, shield: 0, statuses: [] },
@@ -899,14 +958,74 @@ describe('R125-Play-3 [P2]: AOE partial-zero damage preview clarity in liveAdapt
       ),
       relics: [{ id: penaltyRelicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
     };
-    const nullStatusVm = projectRunStateToViewModel(nullStatusState, { content: nullStatusPack });
-    const nullStatusSummary = nullStatusVm.battle!.activeSkills![0]!.impactPreview!.effectSummary;
-    const emptyStrStatusSummary = nullStatusVm.battle!.activeSkills![1]!.impactPreview!.effectSummary;
-    assertCleanPreviewCopy(nullStatusSummary);
+    const malformedVm = projectRunStateToViewModel(malformedStatusState, { content: nullStatusPack });
+    for (let idx = 0; idx < 3; idx += 1) {
+      const summary = malformedVm.battle!.activeSkills![idx]!.impactPreview!.effectSummary;
+      assertCleanPreviewCopy(summary);
+      expect(summary).toBe('零伤');
+      expect(summary).not.toContain('引爆伤');
+    }
+
+    const customVsEchoState: RunState = {
+      ...makeBattleState(
+        baseBattle,
+        {
+          clan: 'echo',
+          element: 'earth',
+          atk: 24,
+          skillIds: [customMarkSelfSkill.id, echoSelfSkill.id, directEqualPowerSkill.id],
+        },
+        [
+          { uid: 'foe_front', row: 'front', element: 'earth', def: 12, hp: 180, maxHp: 180, shield: 0, statuses: [] },
+        ],
+      ),
+      relics: [{ id: penaltyRelicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+    };
+    const customVsEchoVm = projectRunStateToViewModel(customVsEchoState, { content: nullStatusPack });
+    const customSelfSummary = customVsEchoVm.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+    const echoSelfSummary = customVsEchoVm.battle!.activeSkills![1]!.impactPreview!.effectSummary;
+    const directPenalizedSummary = customVsEchoVm.battle!.activeSkills![2]!.impactPreview!.effectSummary;
+    assertCleanPreviewCopy(customSelfSummary);
     expect(
-      nullStatusSummary,
-      'statusId: null detonate_status must keep isDetonate=true and match string detonate offense multipliers',
-    ).toBe(emptyStrStatusSummary);
+      customSelfSummary,
+      'valid custom non-echo statusId must keep isDetonate=true and match echo detonate offense multipliers',
+    ).toBe(echoSelfSummary);
+    expect(customSelfSummary).not.toBe(directPenalizedSummary);
+    expect(customSelfSummary).not.toBe('零伤');
+
+    const partialZeroCustomState = makeBattleState(
+      baseBattle,
+      {
+        clan: 'echo',
+        element: 'earth',
+        atk: 24,
+        skillIds: [customMarkTargetAoeSkill.id, blankTargetAoeSkill.id],
+      },
+      [
+        { uid: 'foe_front', row: 'front', element: 'earth', def: 12, hp: 180, maxHp: 180, shield: 0, statuses: [] },
+        {
+          uid: 'foe_back',
+          row: 'back',
+          element: 'water',
+          def: 12,
+          hp: 180,
+          maxHp: 180,
+          shield: 0,
+          statuses: [
+            { id: 'custom_mark', stacks: 2, duration: 3 },
+            { id: '   ', stacks: 2, duration: 3 },
+          ],
+        },
+      ],
+    );
+    const partialZeroCustomVm = projectRunStateToViewModel(partialZeroCustomState, { content: nullStatusPack });
+    const customAoeSummary = partialZeroCustomVm.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+    const blankAoeSummary = partialZeroCustomVm.battle!.activeSkills![1]!.impactPreview!.effectSummary;
+    assertCleanPreviewCopy(customAoeSummary);
+    assertCleanPreviewCopy(blankAoeSummary);
+    expect(customAoeSummary).toMatch(/^约 \d+ 引爆伤（仅后排）$/);
+    expect(blankAoeSummary).toBe('零伤');
+    expect(blankAoeSummary).not.toContain('引爆伤');
   });
 
   it('7. [Audit de0c9cc0 P1] survives malformed non-string/empty statusId on detonate_status miss-path without crashing or corrupting copy', () => {
@@ -1059,6 +1178,485 @@ describe('R125-Play-3 [P2]: AOE partial-zero damage preview clarity in liveAdapt
         () => projectRunStateToViewModel(st, { content: pack }),
         `apply_status with malformed statusId #${i} and active status-bonus relic must NOT throw`,
       ).not.toThrow();
+    }
+  });
+
+  it('9. [Audit a347843b P1 #4a] survives malformed trig.op (undefined / null / primitive) across active relics, downsides, pact calc, and attacker affixes', () => {
+    const baseRelic = CONTENT_PACK.relics[0]!;
+    const baseAffix = CONTENT_PACK.affixes[0]!;
+    const malformedRelicA = {
+      ...baseRelic,
+      id: 'r125_malformed_relic_missing_op',
+      effects: [
+        { hook: 'on_break' } as unknown as (typeof baseRelic.effects)[number],
+        { hook: 'on_pact_calc', op: null } as unknown as (typeof baseRelic.effects)[number],
+        { hook: 'on_floor_enter', op: 42 } as unknown as (typeof baseRelic.effects)[number],
+        { hook: 'on_damaged', op: 'bad_op' } as unknown as (typeof baseRelic.effects)[number],
+      ],
+      downside: { hook: 'on_hit', op: null } as unknown as typeof baseRelic.downside,
+    };
+    const malformedRelicB = {
+      ...baseRelic,
+      id: 'r125_malformed_relic_pact_downside',
+      effects: [
+        { hook: 'on_hit', op: undefined } as unknown as (typeof baseRelic.effects)[number],
+      ],
+      downside: { hook: 'on_pact_calc', op: null } as unknown as typeof baseRelic.downside,
+    };
+    const malformedAffix = {
+      ...baseAffix,
+      id: 'r125_malformed_affix_null_op',
+      effects: [
+        { hook: 'on_hit', op: null } as unknown as NonNullable<typeof baseAffix.effects>[number],
+        { hook: 'on_hit', op: 'prim_op' } as unknown as NonNullable<typeof baseAffix.effects>[number],
+      ],
+    };
+    const bloodCostSkill: SkillDef = {
+      id: 'r125_blood_cost_check_4a',
+      name: '燃血试击',
+      clan: 'ember',
+      element: 'fire',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 16,
+      cost: { type: 'hp_pct', amount: 1000 },
+      effects: [{ kind: 'damage', power: 16, hits: 1 }],
+      description: '测试血耗与畸形遗物触发器兼容性',
+    };
+    const scenarios: readonly { readonly label: string; readonly relics: readonly (typeof baseRelic)[]; readonly affixes: readonly (typeof baseAffix)[] }[] = [
+      {
+        label: 'relic effects missing op (on_break)',
+        relics: [
+          {
+            ...baseRelic,
+            id: 'r125_4a_on_break_missing_op',
+            effects: [{ hook: 'on_break' } as unknown as (typeof baseRelic.effects)[number]],
+            downside: undefined,
+          },
+        ],
+        affixes: [],
+      },
+      {
+        label: 'relic downside on_hit op: null',
+        relics: [
+          {
+            ...baseRelic,
+            id: 'r125_4a_downside_on_hit_null',
+            effects: [],
+            downside: { hook: 'on_hit', op: null } as unknown as typeof baseRelic.downside,
+          },
+        ],
+        affixes: [],
+      },
+      {
+        label: 'relic on_pact_calc op: null (effects + downside)',
+        relics: [
+          {
+            ...baseRelic,
+            id: 'r125_4a_pact_calc_null',
+            effects: [{ hook: 'on_pact_calc', op: null } as unknown as (typeof baseRelic.effects)[number]],
+            downside: { hook: 'on_pact_calc', op: null } as unknown as typeof baseRelic.downside,
+          },
+        ],
+        affixes: [],
+      },
+      {
+        label: 'relic on_floor_enter & on_damaged primitive op',
+        relics: [
+          {
+            ...baseRelic,
+            id: 'r125_4a_prim_ops',
+            effects: [
+              { hook: 'on_floor_enter', op: 42 } as unknown as (typeof baseRelic.effects)[number],
+              { hook: 'on_damaged', op: 'bad_op' } as unknown as (typeof baseRelic.effects)[number],
+            ],
+            downside: undefined,
+          },
+        ],
+        affixes: [],
+      },
+      {
+        label: 'attacker affix on_hit op: null & primitive',
+        relics: [],
+        affixes: [
+          {
+            ...baseAffix,
+            id: 'r125_4a_affix_null_op',
+            effects: [
+              { hook: 'on_hit', op: null } as unknown as NonNullable<typeof baseAffix.effects>[number],
+              { hook: 'on_hit', op: 'prim_op' } as unknown as NonNullable<typeof baseAffix.effects>[number],
+            ],
+          },
+        ],
+      },
+      {
+        label: 'combined malformed relics + downsides + pact calc + attacker affix',
+        relics: [malformedRelicA, malformedRelicB],
+        affixes: [malformedAffix],
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const pack: ContentPack = {
+        ...CONTENT_PACK,
+        relics: [...CONTENT_PACK.relics, ...sc.relics],
+        affixes: [...CONTENT_PACK.affixes, ...sc.affixes],
+        skills: [...CONTENT_PACK.skills, bloodCostSkill],
+      };
+      const st: RunState = {
+        ...makeBattleState(
+          baseBattle,
+          {
+            clan: 'ember',
+            element: 'fire',
+            atk: 24,
+            affixes: sc.affixes.map((a) => a.id),
+            skillIds: [bloodCostSkill.id, 'basic_strike'],
+          },
+          [
+            { uid: 'foe_front', row: 'front', element: 'earth', def: 12, hp: 180, maxHp: 180, shield: 15, statuses: [] },
+          ],
+        ),
+        relics: sc.relics.map((r) => ({
+          id: r.id,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        })),
+      };
+      let vm: ReturnType<typeof projectRunStateToViewModel> | undefined;
+      expect(
+        () => {
+          vm = projectRunStateToViewModel(st, { content: pack });
+        },
+        `malformed trig.op scenario (${sc.label}) must NOT throw during battle projection`,
+      ).not.toThrow();
+      expect(vm?.battle?.activeSkills?.[0]?.impactPreview?.effectSummary).toBeTruthy();
+      assertCleanPreviewCopy(vm!.battle!.activeSkills![0]!.impactPreview!.effectSummary);
+    }
+  });
+
+  it('10. [Audit a347843b P1 #4b] survives non-string SkillDef.cost.statusId (number / Symbol / null-proto) and emits clean fallback copy 层×1', () => {
+    const malformedCostStatusIds: unknown[] = [
+      123,
+      Symbol('hostile-cost-status'),
+      Object.create(null),
+      '   ',
+    ];
+    for (let i = 0; i < malformedCostStatusIds.length; i += 1) {
+      const badCostStatusId = malformedCostStatusIds[i];
+      const skill: SkillDef = {
+        id: `r125_malformed_cost_status_${i}`,
+        name: '畸形层耗击',
+        clan: 'corrode',
+        element: 'wood',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 14,
+        cost: {
+          type: 'stacks',
+          statusId: badCostStatusId as 'corrode',
+          from: 'self',
+          amount: 1,
+        },
+        effects: [{ kind: 'damage', power: 14, hits: 1 }],
+        description: '测试非字符串层数消耗防崩',
+      };
+      const baseSpecies = CONTENT_PACK.species.find((sp) => sp.id === 'echo_eave')!;
+      const updatedSpecies = {
+        ...baseSpecies,
+        skillIds: [...baseSpecies.skillIds, skill.id],
+      };
+      const pack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, skill],
+        species: CONTENT_PACK.species.map((sp) => (sp.id === updatedSpecies.id ? updatedSpecies : sp)),
+      };
+      const st = makeBattleState(
+        baseBattle,
+        {
+          speciesId: 'echo_eave',
+          clan: 'corrode',
+          element: 'wood',
+          atk: 24,
+          charge: 2,
+          skillIds: [skill.id, 'probe_weakness'],
+        },
+        [
+          {
+            uid: 'foe_front',
+            row: 'front',
+            element: 'earth',
+            def: 12,
+            hp: 180,
+            maxHp: 180,
+            shield: 0,
+            charge: 2,
+            statuses: [],
+            skillIds: [skill.id],
+          },
+        ],
+      );
+      let vm: ReturnType<typeof projectRunStateToViewModel> | undefined;
+      expect(
+        () => {
+          vm = projectRunStateToViewModel(st, { content: pack });
+        },
+        `non-string cost.statusId #${i} must NOT throw in battle, codex, or castability projection`,
+      ).not.toThrow();
+      const slot = vm!.battle!.activeSkills![0]!;
+      expect(slot.costTag).toBe('层×1');
+      assertCleanPreviewCopy(slot.impactPreview!.effectSummary);
+      const codexEntry = vm!.codex.entries.find((e) => e.speciesId === 'echo_eave');
+      const codexSkill = codexEntry?.skills?.find((s) => s.id === skill.id);
+      expect(codexSkill?.costTag).toBe('层×1');
+    }
+  });
+
+  it('11. [Audit a347843b P2 #5a] malformed apply_status + detonate_status on active skills, partial-zero multi-foe, and on_turn_end passives never corrupt statuses or mislabel 引爆伤', () => {
+    const malformedIds: unknown[] = [
+      null,
+      '',
+      '   ',
+      Symbol('hostile-5a-status'),
+      Object.create(null),
+    ];
+
+    const calmEnemySkill: SkillDef = {
+      id: 'r125_5a_enemy_noop',
+      name: '静守',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 5,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'shield', power: 5 }],
+      description: '测试敌方非直伤回合',
+    };
+
+    // Baseline switch forecast WITHOUT malformed on_turn_end passive (enemy pendingEcho is lethal to 20-vitality bench unit)
+    const benchBase = baseBattle.party.members[1]!;
+    const baselinePack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, calmEnemySkill],
+    };
+    const buildBenchSwitchState = (benchSkillIds: readonly string[]): RunState => {
+      const baseState = makeBattleState(
+        baseBattle,
+        {
+          clan: 'echo',
+          element: 'metal',
+          atk: 18,
+          hp: 140,
+          maxHp: 140,
+          skillIds: ['basic_strike'],
+        },
+        [
+          {
+            uid: 'foe_front',
+            row: 'front',
+            element: 'earth',
+            def: 12,
+            hp: 180,
+            maxHp: 180,
+            shield: 0,
+            statuses: [{ id: 'pending_echo', stacks: 35, duration: 1 }],
+            skillIds: [calmEnemySkill.id],
+          },
+        ],
+      );
+      return {
+        ...baseState,
+        party: {
+          ...baseState.party,
+          members: [
+            baseState.party.members[0]!,
+            {
+              ...benchBase,
+              hp: 20,
+              maxHp: 100,
+              shield: 0,
+              statuses: [],
+              skillIds: [...benchSkillIds],
+            },
+            ...baseState.party.members.slice(2),
+          ],
+        },
+      };
+    };
+    const baselineVm = projectRunStateToViewModel(buildBenchSwitchState(['basic_strike']), {
+      content: baselinePack,
+    });
+    const baselineForecast = baselineVm.party[1]!.switchForecast;
+    expect(baselineForecast).toBeDefined();
+    expect(baselineForecast!.badgeTone).toBe('lethal');
+
+    for (let i = 0; i < malformedIds.length; i += 1) {
+      const badId = malformedIds[i];
+      const activeMalformedSkill: SkillDef = {
+        id: `r125_5a_active_malformed_${i}`,
+        name: '空印群爆',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'active',
+        target: 'enemy_all',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'apply_status',
+            statusId: badId as 'echo',
+            target: 'self',
+            stacks: 2,
+          },
+          {
+            kind: 'detonate_status',
+            statusId: badId as 'echo',
+            from: 'self',
+            consumeAll: true,
+            powerPerStack: 12,
+            bonusEffect: 'damage',
+          },
+        ],
+        description: '测试主动畸形状态施爆静默跳过',
+      };
+      const partialZeroEchoPlusMalformed: SkillDef = {
+        id: `r125_5a_partial_zero_plus_malformed_${i}`,
+        name: '余震夹畸形印',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'active',
+        target: 'enemy_all',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            statusId: 'echo',
+            from: 'target',
+            consumeAll: true,
+            powerPerStack: 10,
+            bonusEffect: 'damage',
+          },
+          {
+            kind: 'apply_status',
+            statusId: badId as 'echo',
+            target: 'self',
+            stacks: 2,
+          },
+          {
+            kind: 'detonate_status',
+            statusId: badId as 'echo',
+            from: 'self',
+            consumeAll: true,
+            powerPerStack: 10,
+            bonusEffect: 'damage',
+          },
+        ],
+        description: '测试偏零多敌不被畸形引爆污染为引爆伤',
+      };
+      const turnEndMalformedPassive: SkillDef = {
+        id: `r125_5a_eot_malformed_passive_${i}`,
+        name: '回合末畸形印盾',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'apply_status',
+            statusId: badId as 'echo',
+            target: 'self',
+            stacks: 2,
+          },
+          {
+            kind: 'detonate_status',
+            statusId: badId as 'echo',
+            from: 'self',
+            consumeAll: true,
+            powerPerStack: 40,
+            bonusEffect: 'shield',
+          },
+        ],
+        description: '测试回合末被动畸形状态不产生幽灵护盾',
+      };
+
+      const pack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [
+          ...CONTENT_PACK.skills,
+          calmEnemySkill,
+          activeMalformedSkill,
+          partialZeroEchoPlusMalformed,
+          turnEndMalformedPassive,
+        ],
+      };
+
+      // (a) Active skill + partial-zero multi-foe check
+      const activeState = makeBattleState(
+        baseBattle,
+        {
+          clan: 'echo',
+          element: 'metal',
+          atk: 18,
+          skillIds: [activeMalformedSkill.id, partialZeroEchoPlusMalformed.id],
+        },
+        [
+          { uid: 'foe_front', row: 'front', element: 'earth', def: 12, hp: 180, maxHp: 180, shield: 0, statuses: [] },
+          {
+            uid: 'foe_back',
+            row: 'back',
+            element: 'water',
+            def: 12,
+            hp: 180,
+            maxHp: 180,
+            shield: 0,
+            statuses: [{ id: 'echo', stacks: 2, duration: 3 }],
+          },
+        ],
+      );
+      let activeVm: ReturnType<typeof projectRunStateToViewModel> | undefined;
+      expect(
+        () => {
+          activeVm = projectRunStateToViewModel(activeState, { content: pack });
+        },
+        `active malformed apply_status/detonate_status #${i} must NOT throw`,
+      ).not.toThrow();
+      const malformedOnlySummary = activeVm!.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+      const echoPlusMalformedSummary = activeVm!.battle!.activeSkills![1]!.impactPreview!.effectSummary;
+      assertCleanPreviewCopy(malformedOnlySummary);
+      assertCleanPreviewCopy(echoPlusMalformedSummary);
+      expect(malformedOnlySummary).toBe('零伤');
+      expect(malformedOnlySummary).not.toContain('引爆伤');
+      expect(echoPlusMalformedSummary).toMatch(/^约 \d+ 余震伤（仅后排）$/);
+      expect(echoPlusMalformedSummary).not.toContain('引爆伤');
+
+      // (b) on_turn_end passive twin simulator check
+      const passiveState = buildBenchSwitchState(['basic_strike', turnEndMalformedPassive.id]);
+      let passiveVm: ReturnType<typeof projectRunStateToViewModel> | undefined;
+      expect(
+        () => {
+          passiveVm = projectRunStateToViewModel(passiveState, { content: pack });
+        },
+        `on_turn_end malformed apply_status/detonate_status #${i} must NOT throw`,
+      ).not.toThrow();
+      const passiveForecast = passiveVm!.party[1]!.switchForecast;
+      expect(passiveForecast).toBeDefined();
+      expect(
+        passiveForecast!.badgeTone,
+        `on_turn_end passive with malformed statusId #${i} must not synthesize phantom shield/survival`,
+      ).toBe(baselineForecast!.badgeTone);
+      expect(passiveForecast!.tooltip).toBe(baselineForecast!.tooltip);
     }
   });
 });
