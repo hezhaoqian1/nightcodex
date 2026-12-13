@@ -116,6 +116,7 @@ import {
   resolveReloadPausedMs,
   serializeBattleTurnActionSignature,
   settlePreGameplayReady,
+  shouldCaptureVaultApproachShot,
   summarizeBattleEntryMetrics,
   toReloadSegmentMetrics,
   validateBattleEntries,
@@ -13955,5 +13956,250 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r43PlaytestMd).toContain('adbdf0cc');
     expect(r43PlaytestMd).toContain('43039704');
     expect(r43PlaytestMd).toContain('332e1580');
+  });
+
+  it('35. Commit R44 ([R135-Play-1] pact_popover_overflow_uncued informational probe & [WORLD-LIVE-27.1] pre-modal vault-approach capture)', () => {
+    // (1) [R135-Play-1] Real PASSIVE_PROBE_SCRIPT.readUiLayoutOverflows() detects uncued .nc-pact-popover vertical overflow (>6px)
+    const runPactOverflowProbe = (cfg: {
+      readonly scrollH: number;
+      readonly clientH: number;
+      readonly scrollT?: number;
+      readonly hasOverflowClass?: boolean;
+      readonly cueVisible?: boolean;
+      readonly cueDisplay?: string;
+      readonly cueVisibility?: string;
+      readonly cueOpacity?: string;
+      readonly cueTop?: number;
+      readonly cueBottom?: number;
+      readonly popDisplay?: string;
+      readonly popVisibility?: string;
+      readonly popOpacity?: string;
+    }): readonly UiLayoutOverflowSample[] => {
+      const cueTop = cfg.cueTop ?? 610;
+      const cueBottom = cfg.cueBottom ?? cueTop + 16;
+      const cueEl = cfg.cueVisible
+        ? {
+            hidden: false,
+            textContent: '↓ 下滑',
+            closest: () => null,
+            getBoundingClientRect: () => ({
+              left: 860,
+              right: 920,
+              top: cueTop,
+              bottom: cueBottom,
+              width: 60,
+              height: Math.max(0, cueBottom - cueTop),
+            }),
+          }
+        : null;
+      const pactPopEl = {
+        hidden: false,
+        scrollHeight: cfg.scrollH,
+        clientHeight: cfg.clientH,
+        scrollTop: cfg.scrollT ?? 0,
+        scrollWidth: 420,
+        clientWidth: 420,
+        textContent: '结契明细 ◇ 满编按 [Shift+P]',
+        classList: {
+          contains: (c: string) => c === 'nc-pact-popover--overflow' && cfg.hasOverflowClass === true,
+        },
+        closest: () => null,
+        querySelector: (s: string) =>
+          s === '.nc-pact-pop-scroll-cue' || s === '[class*="scroll-cue"]' ? cueEl : null,
+        getBoundingClientRect: () => ({ left: 500, right: 920, top: 500, bottom: 630, width: 420, height: 130 }),
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        querySelector: (sel: string) => (sel === '.nc-pact-popover' ? pactPopEl : null),
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        document: doc,
+        getComputedStyle: (el: unknown) => {
+          if (el === cueEl) {
+            return {
+              display: cfg.cueDisplay ?? 'flex',
+              visibility: cfg.cueVisibility ?? 'visible',
+              opacity: cfg.cueOpacity ?? '1',
+            };
+          }
+          if (el === pactPopEl) {
+            return {
+              display: cfg.popDisplay ?? 'block',
+              visibility: cfg.popVisibility ?? 'visible',
+              opacity: cfg.popOpacity ?? '1',
+              overflowX: 'visible',
+              overflowY: 'auto',
+            };
+          }
+          return { display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible', overflowY: 'auto' };
+        },
+      };
+      win.window = win;
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => UiLayoutOverflowSample[] }).readUiLayoutOverflows();
+    };
+
+    const uncuedOverflow = runPactOverflowProbe({ scrollH: 147, clientH: 130 });
+    expect(uncuedOverflow.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(true);
+    expect(
+      collectHardUiLayoutFailures(
+        'r44-pact-uncued',
+        uncuedOverflow.map((s) => ({
+          kind: s.kind,
+          selector: s.selector,
+          axis: s.axis,
+          maxScrollPx: s.scrollPx,
+          minClientPx: s.clientPx,
+          count: 1,
+          firstCheckpoint: 'battle-popover:.nc-pact-popover:keyb',
+          sampleText: s.sampleText,
+        })),
+      ),
+    ).toEqual([]);
+    // Visible in-bounds cue clears overflow even without speculative container class (QA-R51-1b)
+    expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, hasOverflowClass: true, cueVisible: true })).toEqual([]);
+    expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, hasOverflowClass: false, cueVisible: true })).toEqual([]);
+    // CSS-hidden or below-fold cues must NOT silence uncued overflow (QA-R51-1a)
+    expect(
+      runPactOverflowProbe({ scrollH: 147, clientH: 130, cueVisible: true, cueVisibility: 'hidden' }).some(
+        (s) => s.kind === 'pact_popover_overflow_uncued',
+      ),
+    ).toBe(true);
+    expect(
+      runPactOverflowProbe({ scrollH: 147, clientH: 130, cueVisible: true, cueOpacity: '0' }).some(
+        (s) => s.kind === 'pact_popover_overflow_uncued',
+      ),
+    ).toBe(true);
+    expect(
+      runPactOverflowProbe({ scrollH: 147, clientH: 130, cueVisible: true, cueDisplay: 'none' }).some(
+        (s) => s.kind === 'pact_popover_overflow_uncued',
+      ),
+    ).toBe(true);
+    expect(
+      runPactOverflowProbe({ scrollH: 147, clientH: 130, cueVisible: true, cueTop: 632, cueBottom: 648 }).some(
+        (s) => s.kind === 'pact_popover_overflow_uncued',
+      ),
+    ).toBe(true);
+    // CSS-hidden popover itself must not emit spurious overflow warnings (QA-R51-1a)
+    expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, popDisplay: 'none' })).toEqual([]);
+    expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, popVisibility: 'hidden' })).toEqual([]);
+    expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, popOpacity: '0' })).toEqual([]);
+    // Tolerance <=6px and scrolled-to-bottom stay clean
+    expect(runPactOverflowProbe({ scrollH: 136, clientH: 130 })).toEqual([]);
+    expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, scrollT: 17 })).toEqual([]);
+    expect(isHardUiLayoutViolationKind('pact_popover_overflow_uncued')).toBe(false);
+
+    // (2) [WORLD-LIVE-27.1] shouldCaptureVaultApproachShot pure predicate: captures strictly when
+    //     non-modalized, vaultMode=true, and approaching (Chebyshev dist 1..2) an unopened visible vault.
+    const baseVaultRun = createShadowRun(77, 5);
+    const vw = baseVaultRun.dungeon.width;
+    const vh = baseVaultRun.dungeon.height;
+    const clearDom = {
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      baseCampOpen: false,
+      settlementOpen: false,
+    };
+    const px = Math.min(vw - 2, Math.max(1, baseVaultRun.dungeon.playerPos.x));
+    const py = Math.min(vh - 2, Math.max(1, baseVaultRun.dungeon.playerPos.y));
+    const adjVaultPos = { x: px + 1, y: py };
+    const visWithVault = new Array<boolean>(vw * vh).fill(false);
+    visWithVault[adjVaultPos.y * vw + adjVaultPos.x] = true;
+    const mkVaultApproachState = (overrides?: Partial<RunState> & {
+      readonly vaultPos?: { readonly x: number; readonly y: number };
+      readonly vaultOpened?: boolean;
+      readonly vaultVisible?: boolean;
+      readonly truncatedVisible?: boolean;
+    }): RunState => {
+      const vp = overrides?.vaultPos ?? adjVaultPos;
+      const vis = overrides?.truncatedVisible ? [] : [...visWithVault];
+      if (!overrides?.truncatedVisible) {
+        if (overrides?.vaultVisible === false) {
+          vis[vp.y * vw + vp.x] = false;
+        } else if (vp.y >= 0 && vp.y < vh && vp.x >= 0 && vp.x < vw) {
+          vis[vp.y * vw + vp.x] = true;
+        }
+      }
+      return {
+        ...baseVaultRun,
+        phase: 'explore',
+        vaultMode: true,
+        pendingVaultId: undefined,
+        pendingAltarId: undefined,
+        pendingShrineOffer: undefined,
+        pendingSanctuaryId: undefined,
+        pendingEliteTrialId: undefined,
+        pendingBattleReward: undefined,
+        ...overrides,
+        dungeon: {
+          ...baseVaultRun.dungeon,
+          playerPos: { x: px, y: py },
+          visible: vis,
+          vaults: [
+            {
+              id: 'r44_vault_1',
+              pos: vp,
+              opened: overrides?.vaultOpened === true,
+              alertRadius: 4,
+            },
+          ],
+        },
+      };
+    };
+    // Positive: Chebyshev distance 1 & true Chebyshev distance 2 (QA-R51-2), visible, unopened, no open modal
+    const vx2 = px + 2 < vw ? px + 2 : px - 2;
+    expect(Math.max(Math.abs(vx2 - px), 0)).toBe(2);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState(), clearDom)).toBe(true);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ vaultPos: { x: vx2, y: py } }), clearDom)).toBe(true);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ vaultPos: { x: vx2, y: py + 1 } }), clearDom)).toBe(
+      true,
+    );
+    // Negatives: all 8 DomSnapshot modal/backdrop flags (QA-R51-4), pendingVaultId, vaultMode off, opened, dist=0, dist>=3, hidden/truncated visible, battle phase
+    const domBaseCamp = { ...clearDom, baseCampOpen: true };
+    const domSettlement = { ...clearDom, settlementOpen: true };
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState(), { ...clearDom, vaultOpen: true })).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState(), { ...clearDom, shrineOpen: true })).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState(), domBaseCamp)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState(), domSettlement)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState(), null)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState(), undefined)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ pendingVaultId: 'r44_vault_1' }), clearDom)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ vaultMode: false }), clearDom)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ vaultOpened: true }), clearDom)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ vaultPos: { x: px, y: py } }), clearDom)).toBe(false);
+    expect(
+      shouldCaptureVaultApproachShot(
+        mkVaultApproachState({ vaultPos: { x: px + 3 < vw ? px + 3 : 0, y: py } }),
+        clearDom,
+      ),
+    ).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ vaultVisible: false }), clearDom)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ truncatedVisible: true }), clearDom)).toBe(false);
+    expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ phase: 'battle' }), clearDom)).toBe(false);
+
+    // (3) docs/PLAYTEST.md includes Batch 10C-10K heading, accurate 80fd655d build chunk sizes (404.05 kB), and R72+R74 visual signoffs (QA-R51-3/5)
+    const r44PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r44PlaytestMd).toContain('404.05 kB');
+    expect(r44PlaytestMd).toContain('Batch 10C–10K');
+    expect(r44PlaytestMd).toContain('9769d193');
+    expect(r44PlaytestMd).toContain('80fd655d');
+    expect(r44PlaytestMd).toContain('R72');
+    expect(r44PlaytestMd).toContain('R74');
   });
 });
