@@ -1192,6 +1192,7 @@ describe('3. Exhaustive mapBattleEventToSfx and all 13 procedural SfxCueIds', ()
       bind_fail_rage: 'bind-fail',
       swap: 'unit-swap',
       boss_intro: 'boss-gong',
+      faint: null,
     };
 
     for (const [kind, expectedCue] of Object.entries(simpleMappings) as [

@@ -1603,6 +1603,8 @@ export function mapBattleEventToSfx(
       return 'unit-swap';
     case 'boss_intro':
       return 'boss-gong';
+    case 'faint':
+      return null;
     default: {
       const exhaustiveCheck: never = kind;
       void exhaustiveCheck;
