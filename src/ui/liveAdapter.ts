@@ -12616,6 +12616,238 @@ function formatCollapsedEncounterMovesWhisper(
   return `${prefix}${primaryIdle.displayName} 等 ${candidates.length} 处游荡`;
 }
 
+function resolveSafeBattleEnrageStacks(state: RunState, eventIndex?: number): number {
+  const rawStacks = isRecord(state.battle) ? state.battle.enemyEnrageStacks : undefined;
+  const battleStacks =
+    typeof rawStacks === 'number' && Number.isFinite(rawStacks)
+      ? Math.max(0, Math.floor(rawStacks))
+      : 0;
+  let eventEnrageCount = 0;
+  if (Array.isArray(state.lastEvents)) {
+    const endIdx =
+      typeof eventIndex === 'number' &&
+      Number.isInteger(eventIndex) &&
+      eventIndex >= 0 &&
+      eventIndex < state.lastEvents.length
+        ? eventIndex
+        : state.lastEvents.length - 1;
+    for (let i = 0; i <= endIdx; i += 1) {
+      const candidate = state.lastEvents[i];
+      if (isRecord(candidate) && candidate.type === 'pact_resolved' && candidate.enraged === true) {
+        eventEnrageCount += 1;
+      }
+    }
+  }
+  return Math.max(1, Math.min(99, Math.max(battleStacks, eventEnrageCount)));
+}
+
+function formatEnrageStatBoostDetail(enrageStacks: number): string {
+  return enrageStacks >= 2 ? '每层攻+25%/防+15%' : '攻+25%/防+15%';
+}
+
+function resolvePartyMemberDisplayName(
+  uid: unknown,
+  state: RunState,
+  index: ContentIndex,
+): string | null {
+  if (!isNonEmptyUid(uid)) {
+    return null;
+  }
+  const members =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  for (let i = 0; i < members.length; i += 1) {
+    const member = members[i];
+    if (
+      isRecord(member) &&
+      isNonEmptyUid(member.uid) &&
+      member.uid === uid &&
+      typeof member.speciesId === 'string'
+    ) {
+      const trimmedSpeciesId = member.speciesId.trim();
+      if (trimmedSpeciesId.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(trimmedSpeciesId)) {
+        return resolveNameWithIndex(trimmedSpeciesId, index);
+      }
+    }
+  }
+  return null;
+}
+
+interface PlayerFaintedEntry {
+  readonly idx: number;
+  readonly uid: string | null;
+}
+
+function collectPlayerFaintedEntries(
+  lastEvents: readonly SimEvent[],
+  startIndexExclusive = -1,
+): readonly PlayerFaintedEntry[] {
+  if (!Array.isArray(lastEvents) || lastEvents.length === 0) {
+    return [];
+  }
+  const start = Math.max(0, startIndexExclusive + 1);
+  const entries: PlayerFaintedEntry[] = [];
+  const seenUids = new Set<string>();
+  let hasAnonymousEntry = false;
+  for (let i = start; i < lastEvents.length; i += 1) {
+    const candidate = lastEvents[i];
+    if (!isRecord(candidate) || candidate.type !== 'unit_fainted' || candidate.side !== 'player') {
+      continue;
+    }
+    if (isNonEmptyUid(candidate.uid)) {
+      if (seenUids.has(candidate.uid)) {
+        continue;
+      }
+      seenUids.add(candidate.uid);
+      entries.push({ idx: i, uid: candidate.uid });
+    } else if (!hasAnonymousEntry) {
+      hasAnonymousEntry = true;
+      entries.push({ idx: i, uid: null });
+    }
+  }
+  return entries;
+}
+
+function formatPartyFaintedSubject(
+  entries: readonly PlayerFaintedEntry[],
+  state: RunState,
+  index: ContentIndex,
+): string {
+  const resolvedNames: Array<string | null> = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    resolvedNames.push(resolvePartyMemberDisplayName(entries[i]!.uid, state, index));
+  }
+  if (entries.length === 1) {
+    return resolvedNames[0] !== null ? `「${resolvedNames[0]}」` : '我方夜兽';
+  }
+  const named = resolvedNames.filter((n): n is string => n !== null);
+  if (entries.length === 2) {
+    if (named.length === 2) {
+      return `「${named[0]}」「${named[1]}」`;
+    }
+    if (named.length === 1) {
+      return `「${named[0]}」等 2 兽`;
+    }
+    return '我方 2 兽';
+  }
+  if (named.length >= 1) {
+    return `「${named[0]}」等 ${entries.length} 兽`;
+  }
+  return `我方 ${entries.length} 兽`;
+}
+
+function resolveAllyFaintLethalCause(
+  lastEvents: readonly SimEvent[],
+  faintIdx: number,
+  allyUid: string | null,
+  state: RunState,
+  index: ContentIndex,
+  includeDamage: boolean,
+): string | null {
+  if (allyUid === null || faintIdx <= 0) {
+    return null;
+  }
+  const battleBossState =
+    isRecord(state.battle) && isRecord(state.battle.bossState) ? state.battle.bossState : undefined;
+  const battleBossUid = resolveBossUid(battleBossState);
+  for (let j = faintIdx - 1; j >= 0; j -= 1) {
+    const prev = lastEvents[j];
+    if (!isRecord(prev)) {
+      continue;
+    }
+    if (
+      prev.type === 'attack_resolved' &&
+      isNonEmptyUid(prev.targetUid) &&
+      prev.targetUid === allyUid
+    ) {
+      const safeDmg = safeNonNegInt(prev.damage, 0);
+      if (safeDmg <= 0) {
+        continue;
+      }
+      const bossPhase: 1 | 2 | 3 | undefined =
+        battleBossState !== undefined &&
+        battleBossUid !== null &&
+        isNonEmptyUid(prev.actorUid) &&
+        prev.actorUid === battleBossUid
+          ? sanitizeBossPhase(battleBossState.phase)
+          : undefined;
+      const rawSkillId = typeof prev.skillId === 'string' ? prev.skillId.trim() : '';
+      if (rawSkillId.length === 0 || UNSAFE_POSTMORTEM_CAUSE_KEYS.has(rawSkillId)) {
+        continue;
+      }
+      const skillName = resolveSkillDisplayName(rawSkillId, index, bossPhase);
+      return includeDamage ? `遭「${skillName}」${safeDmg}伤` : `遭「${skillName}」`;
+    }
+    if (
+      prev.type === 'status_damage' &&
+      isNonEmptyUid(prev.targetUid) &&
+      prev.targetUid === allyUid
+    ) {
+      const safeDmg = safeNonNegInt(prev.damage, 0);
+      if (safeDmg <= 0) {
+        continue;
+      }
+      if (prev.statusId === 'corrode') {
+        return includeDamage ? `遭蚀毒${safeDmg}伤` : '遭蚀毒';
+      }
+      if (prev.statusId === 'ember_recoil') {
+        return includeDamage ? `燃血反噬${safeDmg}伤` : '燃血反噬';
+      }
+    }
+  }
+  return null;
+}
+
+function formatPartyFaintedWhisper(
+  lastEvents: readonly SimEvent[],
+  state: RunState,
+  index: ContentIndex,
+  prefix: string,
+): string | null {
+  if (state.phase === 'victory') {
+    return null;
+  }
+  const entries = collectPlayerFaintedEntries(lastEvents, -1);
+  if (entries.length === 0) {
+    return null;
+  }
+  const subject = formatPartyFaintedSubject(entries, state, index);
+  const lastEntry = entries[entries.length - 1]!;
+  const cause = resolveAllyFaintLethalCause(
+    lastEvents,
+    lastEntry.idx,
+    lastEntry.uid,
+    state,
+    index,
+    entries.length === 1,
+  );
+  const isWipe = state.phase === 'gameover';
+  const tail = isWipe ? '全队力竭' : '力竭退阵';
+  if (cause !== null) {
+    return `${prefix}${subject}${cause}·${tail}`;
+  }
+  return isWipe ? `${prefix}${subject}退阵·全队力竭` : `${prefix}${subject}力竭退阵`;
+}
+
+function formatTrailingAllyKoClause(
+  state: RunState,
+  index: ContentIndex,
+  pactEventIndex?: number,
+): string | null {
+  if (state.phase === 'victory' || !Array.isArray(state.lastEvents)) {
+    return null;
+  }
+  const startIdx =
+    typeof pactEventIndex === 'number' && Number.isInteger(pactEventIndex) && pactEventIndex >= 0
+      ? pactEventIndex
+      : -1;
+  const entries = collectPlayerFaintedEntries(state.lastEvents, startIdx);
+  if (entries.length === 0) {
+    return null;
+  }
+  const subject = formatPartyFaintedSubject(entries, state, index);
+  return state.phase === 'gameover' ? `${subject}全队力竭` : `${subject}力竭退阵`;
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -12644,12 +12876,20 @@ function formatWhisperForEvent(
     case 'pact_resolved': {
       const name = resolveNameWithIndex(ev.speciesId, index);
       const pct = bpToDisplayPct(ev.chanceBp);
+      const trailingAllyKo = formatTrailingAllyKoClause(state, index, eventIndex);
+      const koSuffix = trailingAllyKo !== null ? `·${trailingAllyKo}` : '';
       if (ev.succeeded) {
-        return isCodexOnlyPactResolved(ev, state, partyUnchangedOnPact)
+        const baseSuccess = isCodexOnlyPactResolved(ev, state, partyUnchangedOnPact)
           ? `${prefix}结契成功！${name} 结契入谱 · 保留当前三兽（${pct}%）`
           : `${prefix}结契成功！${name} 已结契入谱（${pct}%）`;
+        return `${baseSuccess}${koSuffix}`;
       }
-      return `${prefix}结契未果（${pct}%）· ${name}${ev.enraged ? ' 陷入激怒！攻防跃升' : ' 挣脱封印'}`;
+      if (ev.enraged) {
+        const enrageStacks = resolveSafeBattleEnrageStacks(state, eventIndex);
+        const boostDetail = formatEnrageStatBoostDetail(enrageStacks);
+        return `${prefix}结契未果（${pct}%）· ${name}陷入激怒×${enrageStacks}（${boostDetail}）${koSuffix}`;
+      }
+      return `${prefix}结契未果（${pct}%）· ${name} 挣脱封印${koSuffix}`;
     }
     case 'boss_appeared': {
       const name = resolveNameWithIndex(ev.speciesId, index);
@@ -14443,6 +14683,10 @@ function formatLatestWhisper(
     }
     const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
     if (line !== null) return line;
+  }
+  const partyFaintedLine = formatPartyFaintedWhisper(lastEvents, state, index, prefix);
+  if (partyFaintedLine !== null) {
+    return partyFaintedLine;
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
@@ -18383,6 +18627,7 @@ export interface DefeatPostmortemInput {
   readonly codexBoundCount: number;
   readonly partySpeciesIds?: readonly string[];
   readonly availableSanctuaryCount?: number;
+  readonly lastBattleEnrageStacks?: number;
 }
 
 const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = new Set([
@@ -18632,17 +18877,45 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
     return '复盘：本局未拾取遗物。下探石阶前可先探索发光祭坛与神龛拿遗物，并借石阶下层自动回血与升级续航。';
   }
 
-  // Case 5: Defeated on Floor 2 escalation
-  if (floorReached === 2) {
-    return '复盘：第 2 层敌兽攻势陡增。建议第 1 层拿齐遗物再踩石阶升级回血，战中留意五行克制并用 [1/2/3] 换阵避开重击。';
-  }
-
-  // Case 6: Fallback defeat on Floor 1 or Floor 3+
   const availableSanctuaryCount =
     typeof input.availableSanctuaryCount === 'number' &&
     Number.isFinite(input.availableSanctuaryCount)
       ? Math.max(0, Math.floor(input.availableSanctuaryCount))
       : null;
+  const lastBattleEnrageStacks =
+    typeof input.lastBattleEnrageStacks === 'number' &&
+    Number.isFinite(input.lastBattleEnrageStacks)
+      ? Math.max(0, Math.floor(input.lastBattleEnrageStacks))
+      : 0;
+
+  // Case 5a: Reached Floor 2+ with >= 3 relics already collected — avoid stale 1F relic advice
+  if (floorReached >= 2 && relicsCollected >= 3) {
+    if (lastBattleEnrageStacks > 0) {
+      if (enemyName !== null) {
+        return `复盘：「${enemyName}」激怒后攻防骤增，强契前宜先叠虚弱，危急时按 [1/2/3] 换阵或 [F] 暂避。`;
+      }
+      return '复盘：敌兽激怒后攻防骤增，强契前先叠足虚弱再试，危急时按 [1/2/3] 换阵或 [F] 暂避。';
+    }
+    if (floorReached === 2) {
+      if (availableSanctuaryCount !== null && availableSanctuaryCount > 0) {
+        if (enemyName !== null) {
+          return `复盘：第 2 层遇「${enemyName}」先破盾并借五行克制，残血按 [1/2/3] 换阵并借憩息火盆续航。`;
+        }
+        return '复盘：第 2 层强敌攻防皆厚，先破盾并借五行克制，残血按 [1/2/3] 换阵并借憩息火盆续航。';
+      }
+      if (enemyName !== null) {
+        return `复盘：第 2 层遇「${enemyName}」先破盾并借五行克制，危急时按 [1/2/3] 换阵或 [F] 暂避。`;
+      }
+      return '复盘：第 2 层强敌护盾与反攻更猛，宜先破盾并借五行克制，危急时按 [1/2/3] 换阵或 [F] 暂避。';
+    }
+  }
+
+  // Case 5b: Defeated on Floor 2 escalation with fewer than 3 relics
+  if (floorReached === 2) {
+    return '复盘：第 2 层敌兽攻势陡增。建议第 1 层拿齐遗物再踩石阶升级回血，战中留意五行克制并用 [1/2/3] 换阵避开重击。';
+  }
+
+  // Case 6: Fallback defeat on Floor 1 or Floor 3+
   const noSanctuaryAvailable =
     availableSanctuaryCount === 0 || (availableSanctuaryCount === null && floorReached <= 1);
   if (noSanctuaryAvailable) {
@@ -18890,6 +19163,7 @@ function projectSettlement(
   lastBattleEnemies?: readonly CreatureInstance[],
   lastBattleWasBoss?: boolean,
   lastBattleBossArchetypeId?: BossArchetypeId | null,
+  lastBattleEnrageStacks?: number,
 ): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
@@ -19126,6 +19400,23 @@ function projectSettlement(
       availableSanctuaryCount += 1;
     }
   }
+  const battleEnrageStacks = isRecord(state.battle)
+    ? safeNonNegInt(state.battle.enemyEnrageStacks, 0)
+    : 0;
+  const trackedEnrageStacks =
+    typeof lastBattleEnrageStacks === 'number' && Number.isFinite(lastBattleEnrageStacks)
+      ? safeNonNegInt(lastBattleEnrageStacks, 0)
+      : 0;
+  let eventEnrageCount = 0;
+  if (Array.isArray(state.lastEvents)) {
+    for (let i = 0; i < state.lastEvents.length; i += 1) {
+      const ev = state.lastEvents[i];
+      if (isRecord(ev) && ev.type === 'pact_resolved' && ev.enraged === true) {
+        eventEnrageCount += 1;
+      }
+    }
+  }
+  const effectiveEnrageStacks = Math.max(battleEnrageStacks, trackedEnrageStacks, eventEnrageCount);
   const defeatPostmortem = isVictoryOutcome
     ? null
     : buildDefeatPostmortemTip({
@@ -19141,6 +19432,7 @@ function projectSettlement(
         codexBoundCount: boundCount,
         partySpeciesIds,
         availableSanctuaryCount,
+        lastBattleEnrageStacks: effectiveEnrageStacks,
       });
 
   return {
@@ -19415,6 +19707,7 @@ function projectWithIndex(
     readonly party?: readonly UnitView[]; readonly relics: readonly RelicView[];
     readonly synergyEval: RelicSynergyEvaluation; readonly relicSynergies: readonly RelicSynergyBadgeView[] | undefined;
   },
+  lastBattleEnrageStacks?: number,
 ): UiViewModel {
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   if (state.relicSynergyMode === true && safeRelics.length > 0 && index.synergyDefsById.size > 0) {
@@ -19446,6 +19739,7 @@ function projectWithIndex(
       lastBattleEnemies,
       lastBattleWasBoss,
       lastBattleBossArchetypeId,
+      lastBattleEnrageStacks,
     ),
     audioMuted,
     ...(audioMixer !== undefined ? { audioMixer } : {}),
@@ -19469,6 +19763,7 @@ export function projectRunStateToViewModel(
     readonly lastBattleEnemies?: readonly CreatureInstance[];
     readonly lastBattleWasBoss?: boolean;
     readonly lastBattleBossArchetypeId?: BossArchetypeId | null;
+    readonly lastBattleEnrageStacks?: number;
   },
 ): UiViewModel {
   return projectWithIndex(
@@ -19485,6 +19780,8 @@ export function projectRunStateToViewModel(
     normalizeAudioMixer(options?.audioMixer),
     options?.lastBattleWasBoss,
     options?.lastBattleBossArchetypeId,
+    undefined,
+    options?.lastBattleEnrageStacks,
   );
 }
 
@@ -19528,6 +19825,7 @@ export function createLiveViewModelSource(
   let lastVmBattleEnemiesRef: readonly CreatureInstance[] | undefined = undefined;
   let lastVmBattleWasBoss: boolean | undefined = undefined;
   let lastVmBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
+  let lastVmBattleEnrageStacks: number | undefined = undefined;
   let lastPactPartyUnchanged = false;
   let cachedViewModel: UiViewModel | null = null;
 
@@ -19536,6 +19834,7 @@ export function createLiveViewModelSource(
   let lastBattleEnemies: readonly CreatureInstance[] | undefined = undefined;
   let lastBattleWasBoss: boolean | undefined = undefined;
   let lastBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
+  let lastBattleEnrageStacks: number | undefined = undefined;
 
   let lastSwitchSimBattleRef: BattleState | null = null;
   let lastSwitchSimPartyRef: RunState['party'] | null = null;
@@ -19608,6 +19907,7 @@ export function createLiveViewModelSource(
           KNOWN_BOSS_ARCHETYPE_IDS.has(state.battle.bossState.archetypeId)
             ? (state.battle.bossState.archetypeId as BossArchetypeId)
             : null;
+        lastBattleEnrageStacks = safeNonNegInt(state.battle.enemyEnrageStacks, 0);
       } else if (
         state.phase === 'explore' ||
         state.seed !== lastBattleRunSeed ||
@@ -19616,12 +19916,14 @@ export function createLiveViewModelSource(
         lastBattleEnemies = undefined;
         lastBattleWasBoss = undefined;
         lastBattleBossArchetypeId = undefined;
+        lastBattleEnrageStacks = undefined;
       }
       const terminalBattleEnemies = isTerminalPhase ? lastBattleEnemies : undefined;
       const terminalBattleWasBoss = isTerminalPhase ? lastBattleWasBoss : undefined;
       const terminalBattleBossArchetypeId = isTerminalPhase
         ? lastBattleBossArchetypeId
         : undefined;
+      const terminalBattleEnrageStacks = isTerminalPhase ? lastBattleEnrageStacks : undefined;
       const effectiveTargetIndex =
         state.phase === 'battle' && isRecord(state.battle)
           ? rawSelectedTargetIndex === 0
@@ -19643,7 +19945,8 @@ export function createLiveViewModelSource(
           (currentMeta === lastVmMetaRef &&
             terminalBattleEnemies === lastVmBattleEnemiesRef &&
             terminalBattleWasBoss === lastVmBattleWasBoss &&
-            terminalBattleBossArchetypeId === lastVmBattleBossArchetypeId))
+            terminalBattleBossArchetypeId === lastVmBattleBossArchetypeId &&
+            terminalBattleEnrageStacks === lastVmBattleEnrageStacks))
       ) {
         if (audioMuted === lastVmAudioMuted && sameAudioMixer) {
           return cachedViewModel;
@@ -19845,6 +20148,7 @@ export function createLiveViewModelSource(
         terminalBattleWasBoss,
         terminalBattleBossArchetypeId,
         { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
+        terminalBattleEnrageStacks,
       );
       if (canCacheParty && !partyHit) {
         const s: unknown[] = []; walkExplorePartySnap(partyMembers, null, s);
@@ -19861,6 +20165,7 @@ export function createLiveViewModelSource(
       lastVmBattleEnemiesRef = terminalBattleEnemies;
       lastVmBattleWasBoss = terminalBattleWasBoss;
       lastVmBattleBossArchetypeId = terminalBattleBossArchetypeId;
+      lastVmBattleEnrageStacks = terminalBattleEnrageStacks;
       cachedViewModel = nextVm;
       return nextVm;
     },
