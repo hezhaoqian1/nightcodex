@@ -112,6 +112,12 @@ const STELE_STONE_MOSS = Object.freeze({
   mid: '#314939',
   bright: '#506E5A',
 });
+/**
+ * Moonlit weathered-limestone coping highlight pigment (H ≈ 88.4°, S ≈ 22.6%, G > R > B,
+ * 97.8° separated from 2F frost-aqua `#5CD6E4`), lifting 2F wall coping caps & carved south
+ * stele-colonnade relief above dark cloister flagstones while keeping `FLOOR_THEMES[2].palette` locked.
+ */
+export const STELE_LIMESTONE_COPING_LIGHT = '#96A882';
 const BELL_CORRIDOR_WAVE_SWEEP = Math.PI * 0.4;
 const BELL_CORRIDOR_WAVE_COS = Math.cos(BELL_CORRIDOR_WAVE_SWEEP);
 const BELL_CORRIDOR_WAVE_SIN = Math.sin(BELL_CORRIDOR_WAVE_SWEEP);
@@ -337,6 +343,7 @@ export const COURTYARD_SPECIAL_ROOM_PIGMENTS = Object.freeze({
   uniqueThemeHexes.add(STELE_STONE_MOSS.dark);
   uniqueThemeHexes.add(STELE_STONE_MOSS.mid);
   uniqueThemeHexes.add(STELE_STONE_MOSS.bright);
+  uniqueThemeHexes.add(STELE_LIMESTONE_COPING_LIGHT);
   const courtyardInlayHexes = Object.values(COURTYARD_SPECIAL_ROOM_PIGMENTS);
   for (let i = 0; i < courtyardInlayHexes.length; i += 1) {
     const hex = courtyardInlayHexes[i];
@@ -2006,6 +2013,11 @@ function drawSteleCloisterFloor(
     const by0 = row1Y + bezelPadY;
     const by1 = row2Y - bezelPadY;
     if (bx1 > bx0 + 2 && by1 > by0 + 1.4) {
+      // Recessed dark basalt depression well (solid hex adds zero extra rgba() strings) deepens
+      // plain 2F flagstones beneath the carved bezel and lifts wall-vs-floor figure-ground separation.
+      ctx.fillStyle = p.floorBase;
+      ctx.fillRect(bx0, by0, bx1 - bx0, by1 - by0);
+
       const bezelLipOff = Math.min(0.75 * scale, (by1 - by0) * 0.25);
       ctx.lineCap = 'butt';
       ctx.lineJoin = 'miter';

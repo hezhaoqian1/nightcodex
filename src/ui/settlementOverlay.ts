@@ -384,8 +384,11 @@ export function mountSettlementOverlay(
   pactCard.appendChild(createEl('span', 'nc-settlement-metric-label', '本局结契与收获'));
   const pactVal = createEl('strong', 'nc-settlement-metric-val nc-num', '0/0');
   const pactSub = createEl('span', 'nc-settlement-metric-sub nc-num', '');
+  const pactStarterNote = createEl('span', 'nc-settlement-metric-note nc-num', '');
+  pactStarterNote.hidden = true;
   pactCard.appendChild(pactVal);
   pactCard.appendChild(pactSub);
+  pactCard.appendChild(pactStarterNote);
 
   const powerCard = createEl('div', 'nc-settlement-metric nc-settlement-metric--highlight');
   powerCard.appendChild(createEl('span', 'nc-settlement-metric-label', '下局永久变强'));
@@ -1262,6 +1265,12 @@ export function mountSettlementOverlay(
       if (postmortemEl.textContent !== '') {
         postmortemEl.textContent = '';
       }
+      if (!pactStarterNote.hidden) {
+        pactStarterNote.hidden = true;
+      }
+      if (pactStarterNote.textContent !== '') {
+        pactStarterNote.textContent = '';
+      }
       lastRenderSignature = null;
       lastBoundSignature = null;
       unlockHighlightFiredForOpen = false;
@@ -1451,6 +1460,23 @@ export function mountSettlementOverlay(
 
     pactVal.textContent = `结契 ${pactsSucc}/${pactsAtt}`;
     pactSub.textContent = `新入谱 ${newlyBoundCount} 种 · 遗物 ${relics} 件`;
+    const starterNoteText =
+      starterNewlyBound > 0 ? `含首发首次入谱 +${starterNewlyBound}（共 +${totalCodexDelta}）` : '';
+    if (starterNoteText.length > 0) {
+      if (pactStarterNote.textContent !== starterNoteText) {
+        pactStarterNote.textContent = starterNoteText;
+      }
+      if (pactStarterNote.hidden) {
+        pactStarterNote.hidden = false;
+      }
+    } else {
+      if (!pactStarterNote.hidden) {
+        pactStarterNote.hidden = true;
+      }
+      if (pactStarterNote.textContent !== '') {
+        pactStarterNote.textContent = '';
+      }
+    }
     const pactSubDetail =
       starterNewlyBound > 0
         ? `本局野生结契新入谱 ${newlyBoundCount} 种（另含首发首次入谱 ${starterNewlyBound} 种，共 +${totalCodexDelta} 种）· 遗物 ${relics} 件`

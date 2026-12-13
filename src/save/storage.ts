@@ -15662,58 +15662,72 @@ function sanitizeRunPreRunBaseline(
   allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
   allowedSpeciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): RunPreRunBaseline | undefined {
-  if (baseline === undefined || !isPlainRecord(baseline)) {
+  try {
+    if (baseline === undefined || !isPlainRecord(baseline)) {
+      return undefined;
+    }
+    const rawBestFloor: unknown = baseline.bestFloor;
+    const rawUnlockedRelics: unknown = baseline.unlockedRelicIds;
+    const rawUnboundStarters: unknown = baseline.unboundStarterIds;
+    const bestFloor = Math.min(1000, safeNonNegInt(rawBestFloor));
+    const unlockedRelicIds: string[] = [];
+    if (Array.isArray(rawUnlockedRelics)) {
+      const relicLen = rawUnlockedRelics.length;
+      if (Number.isSafeInteger(relicLen) && relicLen >= 0 && relicLen <= MAX_RELICS) {
+        for (let i = 0; i < relicLen; i += 1) {
+          if (!Object.prototype.hasOwnProperty.call(rawUnlockedRelics, i)) continue;
+          const raw: unknown = rawUnlockedRelics[i];
+          if (typeof raw !== 'string') continue;
+          const trimmed = raw.trim();
+          if (
+            trimmed.length > 0 &&
+            !isUnsafeKey(trimmed) &&
+            allowedRelicIds.has(trimmed) &&
+            !unlockedRelicIds.includes(trimmed) &&
+            unlockedRelicIds.length < MAX_RELICS
+          ) {
+            unlockedRelicIds.push(trimmed);
+          }
+        }
+      }
+    }
+    const codexEntries = state.codex?.entries;
+    const unboundStarterIds: string[] = [];
+    if (Array.isArray(rawUnboundStarters)) {
+      const starterLen = rawUnboundStarters.length;
+      if (Number.isSafeInteger(starterLen) && starterLen >= 0 && starterLen <= MAX_ID_ARRAY_LEN) {
+        for (let i = 0; i < starterLen; i += 1) {
+          if (!Object.prototype.hasOwnProperty.call(rawUnboundStarters, i)) continue;
+          const raw: unknown = rawUnboundStarters[i];
+          if (typeof raw !== 'string') continue;
+          const trimmed = raw.trim();
+          if (
+            trimmed.length > 0 &&
+            !isUnsafeKey(trimmed) &&
+            (allowedSpeciesById.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
+            codexEntries !== undefined &&
+            Object.prototype.hasOwnProperty.call(codexEntries, trimmed)
+          ) {
+            const codexEntry = codexEntries[trimmed];
+            if (
+              (codexEntry?.pactedCount ?? 0) >= 1 &&
+              !unboundStarterIds.includes(trimmed) &&
+              unboundStarterIds.length < 3
+            ) {
+              unboundStarterIds.push(trimmed);
+            }
+          }
+        }
+      }
+    }
+    return {
+      bestFloor,
+      unlockedRelicIds,
+      unboundStarterIds,
+    };
+  } catch {
     return undefined;
   }
-  const bestFloor = Math.min(1000, safeNonNegInt(baseline.bestFloor));
-  const unlockedRelicIds: string[] = [];
-  if (Array.isArray(baseline.unlockedRelicIds) && baseline.unlockedRelicIds.length <= MAX_RELICS) {
-    for (let i = 0; i < baseline.unlockedRelicIds.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(baseline.unlockedRelicIds, i)) continue;
-      const raw = baseline.unlockedRelicIds[i];
-      if (typeof raw !== 'string') continue;
-      const trimmed = raw.trim();
-      if (
-        trimmed.length > 0 &&
-        !isUnsafeKey(trimmed) &&
-        allowedRelicIds.has(trimmed) &&
-        !unlockedRelicIds.includes(trimmed) &&
-        unlockedRelicIds.length < MAX_RELICS
-      ) {
-        unlockedRelicIds.push(trimmed);
-      }
-    }
-  }
-  const codexEntries = state.codex?.entries;
-  const unboundStarterIds: string[] = [];
-  if (
-    Array.isArray(baseline.unboundStarterIds) &&
-    baseline.unboundStarterIds.length <= MAX_ID_ARRAY_LEN
-  ) {
-    for (let i = 0; i < baseline.unboundStarterIds.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(baseline.unboundStarterIds, i)) continue;
-      const raw = baseline.unboundStarterIds[i];
-      if (typeof raw !== 'string') continue;
-      const trimmed = raw.trim();
-      if (
-        trimmed.length > 0 &&
-        !isUnsafeKey(trimmed) &&
-        (allowedSpeciesById.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
-        codexEntries !== undefined &&
-        Object.prototype.hasOwnProperty.call(codexEntries, trimmed) &&
-        (codexEntries[trimmed]?.pactedCount ?? 0) >= 1 &&
-        !unboundStarterIds.includes(trimmed) &&
-        unboundStarterIds.length < 3
-      ) {
-        unboundStarterIds.push(trimmed);
-      }
-    }
-  }
-  return {
-    bestFloor,
-    unlockedRelicIds,
-    unboundStarterIds,
-  };
 }
 
 export function saveRunState(
@@ -15780,10 +15794,16 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
+    let rawPreRunBaseline: RunPreRunBaseline | undefined;
+    try {
+      rawPreRunBaseline = options?.preRunBaseline;
+    } catch {
+      rawPreRunBaseline = undefined;
+    }
     const cleanBaseline =
-      options?.preRunBaseline !== undefined
+      rawPreRunBaseline !== undefined
         ? sanitizeRunPreRunBaseline(
-            options.preRunBaseline,
+            rawPreRunBaseline,
             state,
             lookups.knownRelicIds,
             lookups.speciesById,

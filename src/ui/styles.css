@@ -2270,11 +2270,53 @@
   border-bottom: 1px solid var(--nc-border-strong);
 }
 
+.nc-pact-pop-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
 .nc-pact-pop-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--nc-font-serif);
   font-size: var(--nc-fs-base);
   font-weight: 700;
   color: var(--nc-amber-bright);
+}
+
+.nc-pact-pop-scroll-cue {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.14);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.nc-pact-pop-scroll-cue .nc-scroll-cue-prefix {
+  white-space: pre;
+}
+
+.nc-pact-pop-scroll-cue[hidden] {
+  display: none;
+}
+
+.nc-pact-pop-scroll-cue--reached {
+  visibility: hidden;
+  opacity: 0;
 }
 
 .nc-pact-pop-meta {
@@ -7560,6 +7602,26 @@
   color: var(--nc-text-primary);
 }
 
+/* R69-B8N (16781 R128 Ugliest #3): Match 11-shrine-modal 3px jade/crimson left-rail surfaces & bold amber numeric anchors (preserves R13 standalone .nc-sanctuary-effect--upside/--downside baselines above) */
+.nc-sanctuary-effects > .nc-sanctuary-effect--upside {
+  border: none;
+  border-left: 3px solid var(--nc-ally-teal);
+  background: rgba(16, 40, 48, 0.56);
+  padding: 7px 10px;
+}
+
+.nc-sanctuary-effects > .nc-sanctuary-effect--downside {
+  border: none;
+  border-left: 3px dashed var(--nc-danger-coral);
+  background: rgba(50, 22, 34, 0.54);
+  padding: 7px 10px;
+}
+
+.nc-sanctuary-effect-text > .nc-nowrap-token {
+  color: var(--nc-amber-bright);
+  font-weight: 700;
+}
+
 .nc-sanctuary-card-cta {
   padding-top: 8px;
   border-top: 1px solid var(--nc-border-strong);
@@ -7844,6 +7906,26 @@
 .nc-vault-option > .nc-vault-upside,
 .nc-vault-option > .nc-vault-downside {
   flex: 1 1 0;
+}
+
+/* R69-B8N (16781 R128 Ugliest #3): Match 11-shrine-modal 3px jade/crimson left-rail surfaces & bold amber numeric anchors (preserves R45/R54 standalone baselines above) */
+.nc-vault-options > .nc-vault-option > .nc-vault-upside {
+  border: none;
+  border-left: 3px solid var(--nc-ally-teal);
+  background: rgba(16, 40, 48, 0.56);
+  padding: 7px 10px;
+}
+
+.nc-vault-options > .nc-vault-option > .nc-vault-downside {
+  border: none;
+  border-left: 3px dashed var(--nc-danger-coral);
+  background: rgba(50, 22, 34, 0.54);
+  padding: 7px 10px;
+}
+
+.nc-vault-effect-body > .nc-nowrap-token {
+  color: var(--nc-amber-bright);
+  font-weight: 700;
 }
 
 /* R69-B7Y Top #2 (V5-R108-B High): Standalone colored ▲/▼ semantic headings inside Vault modal matching Shrine/Sanctuary/Altar/EliteTrial hierarchy */
@@ -8425,6 +8507,44 @@
   background: rgba(11, 15, 26, 0.48);
   padding: 5px 8px;
   margin-top: auto;
+}
+
+/* R69-B8N (16781 R128 Ugliest #2): Eliminate 70-80px hollow void inside right-card ▼ 权衡 via symmetrical stay-intact status pills & compact note spacing (preserves R69-B8I baseline above) */
+.nc-altar-downside.nc-altar-downside--leave > .nc-altar-leave-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  padding: 5px 8px;
+  border-radius: 2px;
+  border-left: 2px solid var(--nc-ally-teal);
+  background: rgba(11, 15, 26, 0.54);
+}
+
+.nc-altar-leave-facts > .nc-altar-leave-fact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: rgba(25, 34, 56, 0.84);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.nc-altar-leave-fact > .nc-altar-leave-fact-label {
+  color: var(--nc-text-primary);
+}
+
+.nc-altar-leave-fact > .nc-altar-leave-fact-val {
+  color: var(--nc-jade-bright);
+  font-weight: 700;
+}
+
+.nc-altar-downside.nc-altar-downside--leave > .nc-altar-leave-note {
+  margin-top: 4px;
 }
 
 .nc-altar-options > .nc-altar-option > .nc-altar-cta {
@@ -9660,6 +9780,18 @@
   color: var(--nc-text-secondary);
 }
 
+/* R69-B8N R2 (@mon-core [R133-Play-1] / [R135-3]): Dedicated starter-inclusive breakdown line preserving R46/R60/R69-B8C pactSub contract */
+.nc-settlement-metric-note {
+  font-size: var(--nc-fs-xs);
+  line-height: 1.25;
+  color: var(--nc-amber-bright);
+  font-weight: 600;
+}
+
+.nc-settlement-metric-note[hidden] {
+  display: none;
+}
+
 /* [R66-4][P2 Visual]: Keep full-width delta clause `（+N，含首发首次入谱 M 种）` balanced without leaving a dangling `（+N，` at line end */
 .nc-settlement-sub-clause {
   display: inline-block;
@@ -10365,10 +10497,34 @@
     gap: 4px;
   }
 
+  /* R69-B8O (@mon-core [R135-Play-1][P2]): Tighten 720p internal cadence inside locked 132px cap so standard full-party [B] pact popover fits without clipping ◇ [Shift+P], paired with ↓ 下滑更多 cue + keyboard scroll */
   .nc-pact-popover {
     max-height: 132px;
-    padding: 6px 9px;
+    padding: 4px 8px;
+    gap: 3px;
+    line-height: 1.25;
+  }
+
+  .nc-pact-pop-head {
+    padding-bottom: 2px;
     gap: 4px;
+  }
+
+  .nc-pact-pop-scroll-cue {
+    padding: 0 5px;
+    line-height: 1.15;
+  }
+
+  .nc-pact-pop-body {
+    gap: 2px;
+  }
+
+  .nc-pact-pop-status {
+    padding: 2px 6px;
+  }
+
+  .nc-pact-pop-chip {
+    padding: 0 5px;
   }
 
   .nc-skill-popover--has-impact .nc-skill-pop-head {
@@ -14618,6 +14774,36 @@
   }
 }
 
+/* R69-B8N R3 (16781 R129 Top #3 + [R135-R2-1]): On >=1680x1040 (1680x1040 / 1680x1050 / 1920x1080), returning-state compensates vertical rhythm (+67px total across harvest/col/slots without touching pre-run, 44px avatars, or 1680x940) so single-harvest chips expand to 132px (all starter relics scrollH=124px -> 0 scrollbar) while dual-banner caps at 100px -> strict positive clearance on every viewport */
+@media (min-width: 1680px) and (min-height: 1040px) {
+  .nc-basecamp-harvest:not([hidden]) {
+    padding: 7px 20px;
+    gap: 6px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-squad-col {
+    padding-top: 10px;
+    gap: 6px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-squad-slots {
+    gap: 6px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-slot {
+    padding: 5px 11px;
+    gap: 3px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-chips {
+    max-height: 132px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-chips {
+    max-height: 100px;
+  }
+}
+
 /* Base Camp Responsive Proportions: 1280x720 Desktop Height */
 @media (max-width: 1600px) and (max-height: 780px) {
   .nc-basecamp-harvest {
@@ -14823,10 +15009,10 @@
   }
 }
 
-/* R69-B8I R2 + R69-B8K ([R132-4] WCAG 1.4.11 >=3.0:1 across Normal + 3-CVD): Desktop (>=1121x681) loadout tray framing & relics top divider */
+/* R69-B8I R2 + R69-B8K + R69-B8N R2 ([R135-4] WCAG 1.4.11 >=3.0:1 across Normal + all Vienot/Machado 3-CVD): Desktop (>=1121x681) loadout tray framing & relics top divider */
 @media (min-width: 1121px) and (min-height: 681px) {
   .nc-basecamp-loadout-group--relics {
-    border-top: 1px solid rgba(101, 123, 168, 0.78);
+    border-top: 1px solid rgba(101, 123, 168, 0.84);
     padding-top: 4px;
   }
 
@@ -14853,6 +15039,33 @@
     gap: 2px;
     min-height: 48px;
     justify-content: center;
+  }
+
+  /* R69-B8N (16781 R128 Ugliest #1): Frame returning-state (harvest visible) desktop loadout tray identically & collapse 72-130px hollow gap between chips and detail card (preserves R69-B8I base selectors above) */
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-squad-col > .nc-basecamp-loadout-section {
+    margin-top: 1px;
+    margin-bottom: 3px;
+    padding: 7px 9px;
+    gap: 5px;
+    border: 1px solid rgba(101, 123, 168, 0.84);
+    border-radius: var(--nc-radius);
+    background: rgba(16, 22, 38, 0.84);
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-group {
+    gap: 3px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-group--relics {
+    padding-top: 6px;
+  }
+
+  .nc-basecamp-body .nc-basecamp-squad-col > .nc-basecamp-loadout-section {
+    flex: 0 0 auto;
+  }
+
+  .nc-basecamp-body .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail {
+    margin-top: 4px;
   }
 }
 
@@ -14889,6 +15102,62 @@
   .nc-basecamp-harvest[hidden] ~ .nc-basecamp-body .nc-basecamp-loadout-chip {
     min-height: 22px;
     padding: 1px 7px;
+  }
+
+  /* R69-B8N R3 ([R135-1], [R135-2] & [R135-R2-2]): Compact 720p returning & dual-banner tray cadence (+2..+27px positive vertical clearance including 1280x720 worst-case & 1121x681 lower bound) + steep 32px Row-4 opaque veil (>=98% at 12px stub, <=18% at 24px Row-3 text -> >=4.70:1 WCAG AA across all 12 vision models) */
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-squad-col > .nc-basecamp-loadout-section {
+    margin-top: 0;
+    margin-bottom: 0;
+    padding: 3px 7px;
+    gap: 2px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-group {
+    gap: 2px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-group--relics {
+    padding-top: 3px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail {
+    margin-top: 2px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-chips {
+    max-height: 88px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-squad-col > .nc-basecamp-loadout-section {
+    padding: 2px 7px;
+    gap: 2px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-group {
+    gap: 1px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-group--relics {
+    padding-top: 2px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail {
+    margin-top: 0;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-chips {
+    max-height: 66px;
+  }
+
+  .nc-basecamp-body > .nc-basecamp-roster-col > .nc-basecamp-roster-scroll-cue::before {
+    height: 32px;
+    background-image: linear-gradient(
+      180deg,
+      rgba(11, 15, 26, 0) 0%,
+      rgba(11, 15, 26, 0.18) 30%,
+      rgba(11, 15, 26, 0.98) 58%,
+      #0B0F1A 100%
+    );
   }
 }
 
@@ -15345,7 +15614,8 @@
 
 /* R69-B8J ([R129-2][P1]): Keep target popover title row strictly single-line at 1024x640 (300px) & 1200x720 (354px) even with 5 Boss badges by collapsing '下滑' to sr-only (↓ 更多) and tightening head/badge spacing */
 @media screen and (max-width: 1220px), screen and (max-height: 680px) {
-  .nc-target-pop-scroll-cue .nc-scroll-cue-ext {
+  .nc-target-pop-scroll-cue .nc-scroll-cue-ext,
+  .nc-pact-pop-scroll-cue .nc-scroll-cue-ext {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -15357,17 +15627,24 @@
     border: 0;
   }
 
-  .nc-target-pop-title-group {
+  .nc-target-pop-title-group,
+  .nc-pact-pop-title-group {
     gap: 2px;
   }
 
-  .nc-target-pop-scroll-cue {
+  .nc-target-pop-scroll-cue,
+  .nc-pact-pop-scroll-cue {
     padding: 0 3px;
     letter-spacing: -0.03em;
   }
 
-  .nc-target-pop-head {
+  .nc-target-pop-head,
+  .nc-pact-pop-head {
     gap: 2px;
+  }
+
+  .nc-pact-pop-meta {
+    gap: 4px;
   }
 
   .nc-target-pop-badges {
@@ -15379,7 +15656,8 @@
     letter-spacing: -0.04em;
   }
 
-  .nc-target-pop-title {
+  .nc-target-pop-title,
+  .nc-pact-pop-title {
     font-size: 12px;
     letter-spacing: -0.02em;
   }

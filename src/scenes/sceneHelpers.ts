@@ -1862,6 +1862,9 @@ function formatNonShieldBossBondGuidance(
     return `先清除随从满足结契条件（${bondConditionLabel}）`;
   }
   if (condition.kind === 'advantage_hits' || bondConditionLabel.includes('克制')) {
+    if (bondConditionLabel.includes('无法解锁')) {
+      return `当前队伍无法满足其结契条件（${bondConditionLabel}），专注击破即可`;
+    }
     return `先以五行克制命中满足结契条件（${bondConditionLabel}）`;
   }
   if (
@@ -4056,10 +4059,19 @@ export function resolveBossBattleTacticalHint(
       ? activeMember.hp * 100 <= activeMember.maxHp * 35
       : activeMember.hp / activeMember.maxHp <= 0.35);
   if (activeCorrode >= 3 || (activeCorrode >= 2 && isLowHpForCorrode)) {
+    const hasLivingBenchAlly = members.some(
+      (m, idx) =>
+        idx !== activePartyIndex &&
+        m != null &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0,
+    );
     return {
       mode: 'battle_attack',
       stepTag: '镇守腐毒',
-      text: `当前主战身中 ${activeCorrode} 层「腐蚀」，回合末将受重创并削甲，注意回复、叠盾或按 [1/2/3] 换阵止损！`,
+      text: hasLivingBenchAlly
+        ? `当前主战身中 ${activeCorrode} 层「腐蚀」，回合末将受重创并削甲，注意回复、叠盾或按 [1/2/3] 换阵止损！`
+        : `当前主战身中 ${activeCorrode} 层「腐蚀」且已无替补存活，回合末将受重创并削甲，注意回复、叠盾或尽快击破收尾！`,
       highlightAction: null,
     };
   }
@@ -4321,7 +4333,7 @@ function readNonNegativeInt(value: unknown): number {
     : 0;
 }
 
-const MAX_RARE_BOND_CONDITION_LABEL_LEN = 28;
+const MAX_RARE_BOND_CONDITION_LABEL_LEN = 36;
 
 function stripWrappingParens(text: string): string {
   if (text.length < 2) {
@@ -4992,7 +5004,9 @@ export function resolveExploreOnboardingHint(
         stepTag: battleAttackTag,
         text:
           sanitizedCondLabel.length > 0
-            ? `此兽有稀有结契条件（${sanitizedCondLabel}）：先达成条件并叠高虚弱（每层 +8%），再按 [P] 结契。`
+            ? sanitizedCondLabel.includes('无法解锁')
+              ? `此兽稀有结契条件（${sanitizedCondLabel}），直接击破即可，无需为结契叠弱。`
+              : `此兽有稀有结契条件（${sanitizedCondLabel}）：先达成条件并叠高虚弱（每层 +8%），再按 [P] 结契。`
             : '此兽有稀有结契条件：先达成左侧条件并用挂弱技叠高虚弱（每层 +8%），再按 [P] 结契。',
         highlightAction,
       };
