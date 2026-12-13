@@ -321,7 +321,14 @@ interface CueAntiStackPolicy {
   readonly participatesInCrossCueStagger: boolean;
 }
 
-type ClanPayoffCueKey = 'clan-echo' | 'clan-ember' | 'clan-corrode' | 'clan-seal';
+type ClanPayoffCueKey =
+  | 'clan-echo'
+  | 'clan-ember'
+  | 'clan-corrode'
+  | 'clan-seal'
+  | 'status-echo'
+  | 'status-corrode'
+  | 'status-charge-lock';
 
 type AntiStackCueKey = SfxCueId | 'level-up' | 'clan-payoff';
 
@@ -1108,6 +1115,13 @@ const CLAN_CORRODE_BASE_LP_HZ = 980;
 const CLAN_CORRODE_MAX_LP_HZ = 1150;
 const CLAN_SEAL_BASE_LP_HZ = 1100;
 const CLAN_SEAL_MAX_LP_HZ = 1280;
+/** WuXing-tinted lowpass base cutoffs & hard ceilings for status-application voices (鸣 / 蚀 / 封能). */
+const STATUS_ECHO_BASE_LP_HZ = 1850;
+const STATUS_ECHO_MAX_LP_HZ = 2250;
+const STATUS_CORRODE_BASE_LP_HZ = 860;
+const STATUS_CORRODE_MAX_LP_HZ = 1050;
+const STATUS_CHARGE_LOCK_BASE_LP_HZ = 640;
+const STATUS_CHARGE_LOCK_MAX_LP_HZ = 780;
 const CALM_ELEMENTAL_LOWPASS_HZ: Readonly<Record<ElementId, number>> = Object.freeze({
   metal: 2400,
   wood: 1150,
@@ -1538,28 +1552,35 @@ function generatePinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioB
 export function mapBattleEventToSfx(
   event: Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'>,
 ): SfxCueId | null {
-  if (event == null || typeof event !== 'object') {
+  const rawKind = readOwnOptionValue<unknown>(event, 'kind');
+  if (typeof rawKind !== 'string') {
     return null;
   }
-  const kind: BattleEventKind = event.kind;
+  const kind = rawKind as BattleEventKind;
   switch (kind) {
     case 'crit':
       return 'hit-crit';
-    case 'hit':
-      if (event.effectiveness === 'advantage') {
+    case 'hit': {
+      const effectiveness = readOwnOptionValue<BattleEventView['effectiveness']>(
+        event,
+        'effectiveness',
+      );
+      if (effectiveness === 'advantage') {
         return 'hit-crit';
       }
-      if (event.effectiveness === 'disadvantage') {
+      if (effectiveness === 'disadvantage') {
         return 'hit-light';
       }
+      const value = readOwnOptionValue<BattleEventView['value']>(event, 'value');
       if (
-        event.value !== null &&
-        Number.isFinite(event.value) &&
-        event.value >= HEAVY_HIT_VALUE_THRESHOLD
+        typeof value === 'number' &&
+        Number.isFinite(value) &&
+        value >= HEAVY_HIT_VALUE_THRESHOLD
       ) {
         return 'hit-heavy';
       }
       return 'hit-light';
+    }
     case 'miss':
       return null;
     case 'shield_break':
@@ -1593,20 +1614,37 @@ export function mapBattleEventToSfx(
 function resolveClanPayoffCueKey(
   event: (Pick<BattleEventView, 'kind'> & { readonly label?: string | null }) | null | undefined,
 ): ClanPayoffCueKey | null {
-  if (event == null || typeof event !== 'object') {
+  const rawKind = readOwnOptionValue<unknown>(event, 'kind');
+  if (typeof rawKind !== 'string') {
     return null;
   }
-  switch (event.kind) {
+  switch (rawKind as BattleEventView['kind']) {
     case 'echo_discharge':
       return 'clan-echo';
     case 'ember_recoil':
       return 'clan-ember';
     case 'corrode_tick':
       return 'clan-corrode';
-    case 'weakness_add':
-      return typeof event.label === 'string' && event.label.trimStart().startsWith('印')
-        ? 'clan-seal'
-        : null;
+    case 'weakness_add': {
+      const label = readOwnOptionValue<unknown>(event, 'label');
+      if (typeof label !== 'string') {
+        return null;
+      }
+      const trimmed = label.trimStart();
+      if (trimmed.startsWith('印')) {
+        return 'clan-seal';
+      }
+      if (trimmed.startsWith('鸣')) {
+        return 'status-echo';
+      }
+      if (trimmed.startsWith('蚀')) {
+        return 'status-corrode';
+      }
+      if (trimmed.startsWith('封能')) {
+        return 'status-charge-lock';
+      }
+      return null;
+    }
     default:
       return null;
   }
@@ -8608,7 +8646,7 @@ export class NightcodexAudio {
 
     this.runTrackedVoice((sources, nodes) => {
       const lpQ =
-        clanKey === 'clan-corrode'
+        clanKey === 'clan-corrode' || clanKey === 'status-corrode'
           ? reducedStimulus
             ? 0.85
             : 1.1
@@ -8616,9 +8654,13 @@ export class NightcodexAudio {
             ? reducedStimulus
               ? 0.78
               : 0.9
-            : reducedStimulus
-              ? 0.82
-              : 1.0;
+            : clanKey === 'status-echo'
+              ? reducedStimulus
+                ? 0.8
+                : 1.0
+              : reducedStimulus
+                ? 0.82
+                : 1.0;
       let lp: BiquadFilterNode;
       if (clanKey === 'clan-ember') {
         const baseLpFreq = Math.min(CLAN_EMBER_MAX_LP_HZ, CLAN_EMBER_BASE_LP_HZ * elMul);
@@ -8642,6 +8684,15 @@ export class NightcodexAudio {
           t,
           nodes,
         );
+      } else if (
+        clanKey === 'status-echo' ||
+        clanKey === 'status-corrode' ||
+        clanKey === 'status-charge-lock'
+      ) {
+        lp = this.acquireTrackedDynamicSfxFilter(ctx, nodes);
+        lp.type = 'lowpass';
+        lp.Q.value = lpQ;
+        lp.connect(dest);
       } else {
         lp = ctx.createBiquadFilter();
         nodes.push(lp);
@@ -8893,6 +8944,194 @@ export class NightcodexAudio {
           oGain.connect(lp);
           overtone.start(tOver);
           overtone.stop(tOver + 0.1);
+          break;
+        }
+        case 'status-echo': {
+          // Light bronze-overtone resonance mark (`鸣 +N`): D5 -> A4 gentle chime + optional D6 shimmer.
+          // Static parallel peak sum: 0.046 + 0.026 + 0.011 = 0.083 <= 0.095.
+          const baseLpFreq = Math.min(STATUS_ECHO_MAX_LP_HZ, STATUS_ECHO_BASE_LP_HZ * elMul);
+          const lpFreq = clampFilterHz(ctx, baseLpFreq * filterCalmMul);
+          const lpTailFreq = clampFilterHz(ctx, lpFreq * 0.62);
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+          setParamValue(lp.frequency, lpFreq, t + 0.028);
+          expRampParam(lp.frequency, lpTailFreq, t + 0.145);
+
+          const mark = ctx.createOscillator();
+          sources.push(mark);
+          const mGain = ctx.createGain();
+          nodes.push(mGain);
+          mark.type = 'sine';
+          const markFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D5 * detuneRatio);
+          mark.frequency.value = markFreq;
+          setParamValue(mark.frequency, markFreq, t);
+          mGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(mGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(
+            mGain.gain,
+            Math.max(MIN_EXP_GAIN, 0.046 * effectiveGainScale),
+            t + 0.003,
+          );
+          expRampParam(mGain.gain, MIN_EXP_GAIN, t + 0.095);
+          mark.connect(mGain);
+          mGain.connect(lp);
+          mark.start(t);
+          mark.stop(t + 0.105);
+
+          const tTail = t + 0.028;
+          const tailOsc = ctx.createOscillator();
+          sources.push(tailOsc);
+          const tailGain = ctx.createGain();
+          nodes.push(tailGain);
+          tailOsc.type = 'sine';
+          const tailFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.A4 * detuneRatio);
+          tailOsc.frequency.value = tailFreq;
+          setParamValue(tailOsc.frequency, tailFreq, tTail);
+          tailGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(tailGain.gain, MIN_EXP_GAIN, tTail);
+          linearRampParam(
+            tailGain.gain,
+            Math.max(MIN_EXP_GAIN, 0.026 * effectiveGainScale),
+            tTail + 0.004,
+          );
+          expRampParam(tailGain.gain, MIN_EXP_GAIN, tTail + 0.11);
+          tailOsc.connect(tailGain);
+          tailGain.connect(lp);
+          tailOsc.start(tTail);
+          tailOsc.stop(tTail + 0.12);
+
+          const shimmerBuf = this.whiteNoiseBuffer ?? this.pinkNoiseBuffer;
+          if (!reducedStimulus && shimmerBuf !== null) {
+            const bufDur =
+              Number.isFinite(shimmerBuf.duration) && shimmerBuf.duration > 0
+                ? shimmerBuf.duration
+                : 0.075;
+            const shimmerDur = Math.min(0.075, bufDur);
+            const tShimmer = t + 0.024;
+            const { source, offset } = this.createNoiseSource(ctx, shimmerBuf, shimmerDur);
+            sources.push(source);
+
+            const shimmerBp = this.acquireTrackedDynamicSfxFilter(ctx, nodes);
+            const shimmerGain = ctx.createGain();
+            nodes.push(shimmerGain);
+
+            shimmerBp.type = 'bandpass';
+            shimmerBp.Q.value = 7;
+            const shimmerBpHz = clampFilterHz(
+              ctx,
+              UNLOCK_CHIME_D6_HZ * detuneRatio * elMul * filterCalmMul,
+            );
+            shimmerBp.frequency.value = shimmerBpHz;
+            setParamValue(shimmerBp.frequency, shimmerBpHz, tShimmer);
+
+            const shimmerAttackSec = Math.min(0.006, shimmerDur * 0.25);
+            const shimmerReleaseSec = Math.max(shimmerAttackSec + 0.01, shimmerDur - 0.006);
+            shimmerGain.gain.value = MIN_EXP_GAIN;
+            setParamValue(shimmerGain.gain, MIN_EXP_GAIN, tShimmer);
+            linearRampParam(
+              shimmerGain.gain,
+              Math.max(MIN_EXP_GAIN, 0.011 * effectiveGainScale),
+              tShimmer + shimmerAttackSec,
+            );
+            expRampParam(shimmerGain.gain, MIN_EXP_GAIN, tShimmer + shimmerReleaseSec);
+
+            source.connect(shimmerBp);
+            shimmerBp.connect(shimmerGain);
+            shimmerGain.connect(lp);
+            source.start(tShimmer, offset, shimmerDur);
+          }
+          break;
+        }
+        case 'status-corrode': {
+          // Damp acid-stain brush (`蚀 +N`): pink-noise 760Hz BP + F3 -> D3 damp triangle seep.
+          // Static parallel peak sum: 0.032 + 0.044 = 0.076 <= 0.095.
+          const baseLpFreq = Math.min(STATUS_CORRODE_MAX_LP_HZ, STATUS_CORRODE_BASE_LP_HZ * elMul);
+          const lpFreq = clampFilterHz(ctx, baseLpFreq * filterCalmMul);
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+
+          attachFilteredNoise(this.pinkNoiseBuffer ?? this.whiteNoiseBuffer, 760, 1.9, 0.038, 0.032);
+
+          const tSeep = t + 0.008;
+          const osc = ctx.createOscillator();
+          sources.push(osc);
+          const gain = ctx.createGain();
+          nodes.push(gain);
+          osc.type = 'triangle';
+          const startFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.F3 * detuneRatio);
+          const endFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D3 * detuneRatio);
+          osc.frequency.value = startFreq;
+          setParamValue(osc.frequency, startFreq, tSeep);
+          expRampParam(osc.frequency, endFreq, tSeep + 0.095);
+          gain.gain.value = MIN_EXP_GAIN;
+          setParamValue(gain.gain, MIN_EXP_GAIN, tSeep);
+          linearRampParam(
+            gain.gain,
+            Math.max(MIN_EXP_GAIN, 0.044 * effectiveGainScale),
+            tSeep + 0.004,
+          );
+          expRampParam(gain.gain, MIN_EXP_GAIN, tSeep + 0.105);
+          osc.connect(gain);
+          gain.connect(lp);
+          osc.start(tSeep);
+          osc.stop(tSeep + 0.115);
+          break;
+        }
+        case 'status-charge-lock': {
+          // Heavy bronze deadbolt latch (`封能 +N`): 520Hz dry click + D3 triangle + A2 sine lock-down.
+          // Static parallel peak sum: 0.020 + 0.044 + 0.030 = 0.094 <= 0.095.
+          const baseLpFreq = Math.min(
+            STATUS_CHARGE_LOCK_MAX_LP_HZ,
+            STATUS_CHARGE_LOCK_BASE_LP_HZ * elMul,
+          );
+          const lpFreq = clampFilterHz(ctx, baseLpFreq * filterCalmMul);
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+
+          attachFilteredNoise(this.whiteNoiseBuffer ?? this.pinkNoiseBuffer, 520, 2.2, 0.018, 0.02);
+
+          const latch = ctx.createOscillator();
+          sources.push(latch);
+          const lGain = ctx.createGain();
+          nodes.push(lGain);
+          latch.type = 'triangle';
+          const latchFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D3 * detuneRatio);
+          latch.frequency.value = latchFreq;
+          setParamValue(latch.frequency, latchFreq, t);
+          lGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(lGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(
+            lGain.gain,
+            Math.max(MIN_EXP_GAIN, 0.044 * effectiveGainScale),
+            t + 0.003,
+          );
+          expRampParam(lGain.gain, MIN_EXP_GAIN, t + 0.095);
+          latch.connect(lGain);
+          lGain.connect(lp);
+          latch.start(t);
+          latch.stop(t + 0.105);
+
+          const tBolt = t + 0.018;
+          const bolt = ctx.createOscillator();
+          sources.push(bolt);
+          const bGain = ctx.createGain();
+          nodes.push(bGain);
+          bolt.type = 'sine';
+          const boltFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.A2 * detuneRatio);
+          bolt.frequency.value = boltFreq;
+          setParamValue(bolt.frequency, boltFreq, tBolt);
+          bGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(bGain.gain, MIN_EXP_GAIN, tBolt);
+          linearRampParam(
+            bGain.gain,
+            Math.max(MIN_EXP_GAIN, 0.03 * effectiveGainScale),
+            tBolt + 0.004,
+          );
+          expRampParam(bGain.gain, MIN_EXP_GAIN, tBolt + 0.11);
+          bolt.connect(bGain);
+          bGain.connect(lp);
+          bolt.start(tBolt);
+          bolt.stop(tBolt + 0.12);
           break;
         }
         default: {
