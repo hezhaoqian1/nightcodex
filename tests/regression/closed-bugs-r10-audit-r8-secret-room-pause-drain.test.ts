@@ -4146,12 +4146,16 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
         slots: modalSlots,
         recommendedSlotIndex: -1,
       });
+      // Positive control ([R134-Play-1] / R45): unsynced visible .nc-whisper-bar behind open modal is caught!
+      expect(mountedEnv.readUiLayoutOverflows().some((o) => o.kind === 'whisper_bar_modal_bleed')).toBe(true);
+      // Mirror ExploreScene.ts: sync HUD modal overlay visibility so .nc-whisper-bar hides cleanly
+      hud.syncModalOverlayVisibility?.(true);
       const domNeg1 = mountedEnv.readDom();
       expect(domNeg1.pactReplaceOpen).toBe(true);
       expect(domNeg1.pactReplaceRecommendedSlot).toBe(-1);
       // Default hot-polling readDom() MUST NOT compute layout overflows (zero forced reflows)
       expect(domNeg1.uiLayoutOverflows).toBeUndefined();
-      // Opt-in readUiLayoutOverflows() with default MiniElement dimensions (0x0) -> zero false positives
+      // Opt-in readUiLayoutOverflows() with synced hidden whisper & default dimensions -> zero false positives
       expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
 
       // (4b) recommendedSlotIndex === 1 -> DOM reads pactReplaceRecommendedSlot === 1
@@ -4167,7 +4171,8 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       });
       expect(mountedEnv.readDom().pactReplaceRecommendedSlot).toBe(1);
 
-      // (4c) Inject realistic overflow dimensions on whisper bar, synergy strip, pact-replace affix summary, and floor chip
+      // (4c) Inject realistic overflow dimensions on pact-replace affix summary while modal is open,
+      //      then close modal + restore whisper ([R134-Play-1]) and test whisper/synergy/floor-chip overflows!
       const whisperEl = mountedEnv.root.querySelector('.nc-whisper-bar');
       const synergyEl = mountedEnv.root.querySelector('.nc-synergy-strip');
       const affixEl = mountedEnv.root.querySelector('.nc-pact-replace-affix-summary');
@@ -4176,7 +4181,17 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       expect(synergyEl).not.toBeNull();
       expect(affixEl).not.toBeNull();
       expect(chipEl).not.toBeNull();
-      whisperEl!.hidden = false;
+      affixEl!.clientHeight = 28;
+      affixEl!.scrollHeight = 46;
+      expect(mountedEnv.readDom().uiLayoutOverflows).toBeUndefined();
+      expect(mountedEnv.readUiLayoutOverflows().map((o) => o.kind)).toContain('pact_replace_affix_clipped');
+      affixEl!.scrollHeight = 30;
+      expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
+
+      // Close pact-replace modal and restore HUD whisper bar (verifying [R134-Play-1] post-close restoration)
+      pactModal.close();
+      hud.syncModalOverlayVisibility?.(false);
+      expect(whisperEl!.hidden).toBe(false);
       whisperEl!.clientWidth = 369;
       whisperEl!.scrollWidth = 453;
       synergyEl!.hidden = false;
@@ -4184,8 +4199,6 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       synergyEl!.scrollWidth = 486;
       // Intentional horizontal scroll (`overflow-x: auto` in styles.css:2069) MUST NOT false-alarm on X
       synergyEl!.style.overflowX = 'auto';
-      affixEl!.clientHeight = 28;
-      affixEl!.scrollHeight = 46;
       chipEl!.clientWidth = 52;
       chipEl!.scrollWidth = 68;
 
@@ -4196,7 +4209,6 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       const autoKinds = autoScrollSamples.map((o) => o.kind);
       expect(autoKinds).toContain('whisper_overflow');
       expect(autoKinds).not.toContain('synergy_strip_overflow');
-      expect(autoKinds).toContain('pact_replace_affix_clipped');
       expect(autoKinds).toContain('floor_chip_overflow');
 
       // Vertical clipping on .nc-synergy-strip (or non-auto overflow-x) IS still flagged!
@@ -4216,7 +4228,6 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       // Negative control: within <= 2px tolerance -> zero overflow alerts!
       whisperEl!.scrollWidth = 371;
       synergyEl!.scrollWidth = 412;
-      affixEl!.scrollHeight = 30;
       chipEl!.scrollWidth = 54;
       expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
 
