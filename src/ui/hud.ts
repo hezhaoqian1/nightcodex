@@ -357,7 +357,7 @@ function resolveBattleLogBadge(
       return { tag: '✦ 入谱', tone: 'pact' };
     case 'bind_fail_rage':
       return label.includes('挣脱')
-        ? { tag: '◇ 未成', tone: 'pact' }
+        ? { tag: '◇ 未成', tone: 'neutral' }
         : { tag: '▲ 激怒', tone: 'phase' };
     case 'bind_attempt':
       return { tag: '◇ 结契', tone: 'pact' };
@@ -663,24 +663,6 @@ function resolveTargetIntent(unit: UnitView, battle: BattleView): EnemyIntentVie
     }
   }
   return null;
-}
-
-function hasVisibleBlockingModal(): boolean {
-  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
-    return false;
-  }
-  const dialogs = document.querySelectorAll('[role="dialog"]');
-  for (let i = 0; i < dialogs.length; i += 1) {
-    const dlg = dialogs[i] as HTMLElement | undefined;
-    if (!dlg || dlg.isConnected === false || dlg.hidden) {
-      continue;
-    }
-    if (typeof dlg.closest === 'function' && dlg.closest('[hidden]') !== null) {
-      continue;
-    }
-    return true;
-  }
-  return false;
 }
 
 function getSafeAffixPolarityGlyph(polarity: unknown): string {
@@ -1091,7 +1073,10 @@ function isVisibleConnectedEditable(target: unknown): boolean {
       // Ignore restricted/throwing isConnected getter on stubs.
     }
     try {
-      if (nodeObj.hidden === true) {
+      if (
+        nodeObj.hidden === true ||
+        (typeof nodeObj.hidden === 'string' && nodeObj.hidden.length > 0)
+      ) {
         return false;
       }
     } catch {
@@ -1190,6 +1175,39 @@ function readHudDataAttrSafe(el: unknown, datasetKey: string, attrName: string):
     // Ignore hostile getAttribute.
   }
   return null;
+}
+
+function setHudDataAttrSafe(
+  el: HTMLElement,
+  datasetKey: string,
+  attrName: string,
+  value: string,
+): void {
+  try {
+    const ds = (el as { readonly dataset?: Record<string, string> | null }).dataset;
+    if (ds !== null && ds !== undefined && typeof ds === 'object') {
+      ds[datasetKey] = value;
+    }
+  } catch {
+    // Fall back to setAttribute when dataset is missing or restricted.
+  }
+  try {
+    el.setAttribute?.(attrName, value);
+  } catch {
+    // Ignore hostile setAttribute stub.
+  }
+}
+
+function hasElementChildrenSafe(el: unknown): boolean {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return false;
+  }
+  try {
+    const ch = (el as { readonly children?: { readonly length?: unknown } | null }).children;
+    return ch != null && typeof ch.length === 'number' && ch.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function hasClosestMethodSafe(value: unknown): boolean {
@@ -4655,7 +4673,8 @@ export function mountHud(
       return true;
     }
     try {
-      if ((node as { readonly hidden?: unknown }).hidden === true) {
+      const rawHidden = (node as { readonly hidden?: unknown }).hidden;
+      if (rawHidden === true || (typeof rawHidden === 'string' && rawHidden.length > 0)) {
         return true;
       }
     } catch {
@@ -4910,14 +4929,64 @@ export function mountHud(
     return false;
   }
 
+  function resolveNearestElementSafe(node: unknown): unknown {
+    let cur: unknown = node;
+    let hops = 0;
+    const seen = new Set<unknown>();
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
+      if (seen.has(cur)) {
+        return null;
+      }
+      seen.add(cur);
+      if (!isNonElementNode(cur) && !isHudNonElementNodeSafe(cur)) {
+        return cur;
+      }
+      cur = getNextParentSafe(cur);
+      hops += 1;
+    }
+    return null;
+  }
+
   function hasOtherVisibleDialog(): boolean {
     if (hasInContainerVisibleDialog()) {
       return true;
     }
     const activeEl = getActiveElementSafe();
-    const activeDlg = safeClosest(activeEl, '[role="dialog"]');
+    const activeElementNode = resolveNearestElementSafe(activeEl);
+    const activeDlg = safeClosest(activeElementNode, '[role="dialog"]');
     if (activeDlg !== null && activeDlg !== mixerPopover && !isExternalDialogHidden(activeDlg)) {
       return true;
+    }
+    return false;
+  }
+
+  function hasVisibleBlockingModal(): boolean {
+    if (typeof document === 'undefined' || document === null) {
+      return false;
+    }
+    let dialogs: unknown = null;
+    try {
+      const qsa = (document as { readonly querySelectorAll?: unknown }).querySelectorAll;
+      if (typeof qsa === 'function') {
+        dialogs = (qsa as (sel: string) => unknown).call(document, '[role="dialog"]');
+      }
+    } catch {
+      return false;
+    }
+    if (dialogs === null || dialogs === undefined || typeof dialogs !== 'object') {
+      return false;
+    }
+    const len = safeGetCollectionLength(dialogs as ArrayLike<unknown>);
+    for (let i = 0; i < len; i += 1) {
+      const dlg = safeGetCollectionItem(dialogs as ArrayLike<unknown>, i);
+      if (
+        dlg !== null &&
+        dlg !== undefined &&
+        typeof dlg === 'object' &&
+        !isDialogElementHidden(dlg, null)
+      ) {
+        return true;
+      }
     }
     return false;
   }
@@ -5858,7 +5927,7 @@ export function mountHud(
     inspectedTargetOverrideKey = null;
     lastTargetMemoBattleRef = null;
     lastTargetMemoOverrideKey = null;
-    if (!targetPopSwitcher.hidden || targetPopTabs.children.length > 0) {
+    if (!targetPopSwitcher.hidden || hasElementChildrenSafe(targetPopTabs)) {
       targetPopSwitcher.hidden = true;
       targetPopTabs.replaceChildren();
       targetPopSwitchHint.textContent = '';
@@ -6025,12 +6094,14 @@ export function mountHud(
       // 0. Multi-foe target switcher tabs & front-lock/inspected-vs-locked clarity cue
       if (livingEntries.length >= 2) {
         targetPopSwitcher.hidden = false;
+        const isEffectivelyLocked = !(hasBackSnipe && !explicitLock);
         const tabButtons: HTMLButtonElement[] = [];
         for (let i = 0; i < livingEntries.length; i += 1) {
           const entry = livingEntries[i]!;
           const foe = entry.unit;
           const isInspectedTab = entry.key === inspectedEntry.key;
-          const isLockedTab = entry.key === lockedEntry.key;
+          const isLockedTab = isEffectivelyLocked && entry.key === lockedEntry.key;
+          const isDefaultFrontTab = !isEffectivelyLocked && entry.key === lockedEntry.key;
           const rowShort = foe.row === 'back' ? '后' : '前';
           const rowFull = foe.row === 'back' ? '后排' : '前排';
           const tabName = resolveSafeTargetName(foe);
@@ -6045,19 +6116,27 @@ export function mountHud(
           const tabBtn = createEl(
             'button',
             tabClasses,
-            isLockedTab ? `◎ ${rowShort}·${tabName}` : `${rowShort}·${tabName}`,
+            isLockedTab
+              ? `◎ ${rowShort}·${tabName}`
+              : isDefaultFrontTab
+                ? `◇ ${rowShort}·${tabName}`
+                : `${rowShort}·${tabName}`,
           );
           tabBtn.type = 'button';
-          tabBtn.dataset.targetKey = entry.key;
+          setHudDataAttrSafe(tabBtn, 'targetKey', 'data-target-key', entry.key);
           tabBtn.setAttribute('role', 'tab');
           tabBtn.setAttribute('aria-selected', isInspectedTab ? 'true' : 'false');
           tabBtn.title = isLockedTab
             ? isInspectedTab
               ? `当前检视且为战斗锁定目标：${tabName}（${rowFull}）`
               : `当前战斗锁定目标：${tabName}（${rowFull}），点击切回检视`
-            : isInspectedTab
-              ? `当前仅检视此敌：${tabName}（${rowFull}），按 [Tab] 或点击敌兽可切换锁定`
-              : `点击切看 ${tabName}（${rowFull}）详情`;
+            : isDefaultFrontTab
+              ? isInspectedTab
+                ? `当前默认前排目标（越排技默认击后排）：${tabName}（${rowFull}），首按 [Tab] 锁定前排`
+                : `默认前排目标（越排技默认击后排）：${tabName}（${rowFull}），点击切回检视，首按 [Tab] 锁定前排`
+              : isInspectedTab
+                ? `当前仅检视此敌：${tabName}（${rowFull}），按 [Tab] 或点击敌兽可切换锁定`
+                : `点击切看 ${tabName}（${rowFull}）详情`;
           tabButtons.push(tabBtn);
         }
         targetPopTabs.replaceChildren(...tabButtons);
@@ -6068,7 +6147,9 @@ export function mountHud(
         if (!isInspectingLocked) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--preview nc-num';
-          targetPopSwitchHint.textContent = `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），按 [Tab] 切目标`;
+          targetPopSwitchHint.textContent = !isEffectivelyLocked
+            ? `仅检视 · 越排默认击后排，首按 [Tab] 锁前排（◇${lockedName}）`
+            : `仅检视 · 当前锁定 ◎${lockedName}（${lockedRowFull}），按 [Tab] 切目标`;
         } else if (hasBackSnipe && !explicitLock) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--snipe nc-num';
@@ -6082,7 +6163,7 @@ export function mountHud(
           targetPopSwitchHint.className = 'nc-target-pop-switch-hint nc-num';
           targetPopSwitchHint.textContent = '◎ 当前锁定目标 · 点击页签切看或按 [Tab] 切换';
         }
-      } else if (!targetPopSwitcher.hidden || targetPopTabs.children.length > 0) {
+      } else if (!targetPopSwitcher.hidden || hasElementChildrenSafe(targetPopTabs)) {
         targetPopSwitcher.hidden = true;
         targetPopTabs.replaceChildren();
         targetPopSwitchHint.textContent = '';
@@ -6326,7 +6407,7 @@ export function mountHud(
           clanChildren.push(createEl('div', 'nc-target-pop-clan-line nc-num', clanLines[i]!));
         }
         targetPopClan.replaceChildren(...clanChildren);
-      } else if (!targetPopClan.hidden || targetPopClan.children.length > 0) {
+      } else if (!targetPopClan.hidden || hasElementChildrenSafe(targetPopClan)) {
         targetPopClan.hidden = true;
         targetPopClan.replaceChildren();
       }
@@ -6366,7 +6447,7 @@ export function mountHud(
           createEl('span', 'nc-target-pop-section-label', '词条效果'),
           ...affixRows,
         );
-      } else if (!targetPopAffixes.hidden || targetPopAffixes.children.length > 0) {
+      } else if (!targetPopAffixes.hidden || hasElementChildrenSafe(targetPopAffixes)) {
         targetPopAffixes.hidden = true;
         targetPopAffixes.replaceChildren();
       }
@@ -6441,7 +6522,7 @@ export function mountHud(
           }
         }
         targetPopBoss.replaceChildren(...bossChildren);
-      } else if (!targetPopBoss.hidden || targetPopBoss.children.length > 0) {
+      } else if (!targetPopBoss.hidden || hasElementChildrenSafe(targetPopBoss)) {
         targetPopBoss.hidden = true;
         targetPopBoss.replaceChildren();
       }
@@ -6744,7 +6825,7 @@ export function mountHud(
     }
     if (lastBattleLogDrawerKey !== '') {
       lastBattleLogDrawerKey = '';
-      if (battleLogBody.children.length > 0) {
+      if (hasElementChildrenSafe(battleLogBody)) {
         battleLogBody.replaceChildren();
       }
     }
@@ -6917,7 +6998,7 @@ export function mountHud(
             continue;
           }
           const groupEl = createEl('section', 'nc-battle-log-group');
-          groupEl.dataset.turn = String(turnNum);
+          setHudDataAttrSafe(groupEl, 'turn', 'data-turn', String(turnNum));
           const turnHeaderLabel = turnNum === 0 ? '开场遭追袭' : `第 ${turnNum} 回合`;
           groupEl.appendChild(createEl('div', 'nc-battle-log-turn nc-num', turnHeaderLabel));
 
@@ -11049,11 +11130,8 @@ export function mountHud(
     if (tabBtn === null || !isTargetContainedIn(targetPopTabs, tabBtn)) {
       return;
     }
-    const nextKey =
-      typeof tabBtn.dataset?.targetKey === 'string' && tabBtn.dataset.targetKey.length > 0
-        ? tabBtn.dataset.targetKey
-        : (tabBtn.getAttribute?.('data-target-key') ?? '');
-    if (typeof nextKey !== 'string' || nextKey.length === 0) {
+    const nextKey = readHudDataAttrSafe(tabBtn, 'targetKey', 'data-target-key') ?? '';
+    if (nextKey.length === 0) {
       return;
     }
     const battle = currentInspectedBattle;
@@ -11081,17 +11159,23 @@ export function mountHud(
     syncTargetPopover();
 
     if (shouldRestoreTabFocus && !targetPopover.hidden) {
-      const tabChildren = targetPopTabs.children;
+      let tabChildren: unknown = null;
+      try {
+        tabChildren = (targetPopTabs as { readonly children?: unknown }).children;
+      } catch {
+        tabChildren = null;
+      }
       let nextActiveTab: HTMLElement | null = null;
-      if (tabChildren != null && typeof tabChildren.length === 'number') {
-        for (let i = 0; i < tabChildren.length; i += 1) {
-          const child = tabChildren[i] as HTMLElement | undefined;
+      if (tabChildren !== null && tabChildren !== undefined && typeof tabChildren === 'object') {
+        const tabChildrenLen = safeGetCollectionLength(tabChildren as ArrayLike<unknown>);
+        for (let i = 0; i < tabChildrenLen; i += 1) {
+          const child = safeGetCollectionItem(tabChildren as ArrayLike<unknown>, i);
           if (
             child != null &&
             typeof child === 'object' &&
-            hasElementClass(child, 'nc-target-pop-tab--active')
+            hasHudCssClassSafe(child, 'nc-target-pop-tab--active')
           ) {
-            nextActiveTab = child;
+            nextActiveTab = child as HTMLElement;
             break;
           }
         }
@@ -11449,9 +11533,10 @@ export function mountHud(
       return;
     }
     const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+    const isSkillInspectKey = keyLower === 'i' || event.code === 'KeyI';
     if (
       mixerOpen &&
-      (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c') &&
+      (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c' || isSkillInspectKey) &&
       !targetExternalEditable &&
       !activeExternalEditable &&
       !isOtherDialogOpen()
@@ -11482,6 +11567,12 @@ export function mountHud(
         event.stopImmediatePropagation?.();
         setMixerOpen(false);
         handlers?.onOpenCodex?.();
+        return;
+      }
+      if (isSkillInspectKey) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         return;
       }
     }
@@ -12161,7 +12252,7 @@ export function mountHud(
   }
 
   function cycleSkillInspect(): number | null {
-    if (destroyed) {
+    if (destroyed || mixerOpen) {
       return null;
     }
     if (
@@ -13003,7 +13094,7 @@ export function mountHud(
     lastInBattleOutro = false;
     lastHasPartyBlockingModal = false;
     currentBattleHudAlpha = 1;
-    resetBattleLogCache();
+    runBestEffort(() => resetBattleLogCache());
     lastLoggedBattleRef = null;
     battleLogVersion = 0;
     releaseCanvas(minimapCanvas);
