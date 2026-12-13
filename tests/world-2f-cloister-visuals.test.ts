@@ -604,8 +604,10 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
     expect(rec1.styles.includes(patinaBrightStyle), '2F v1 must draw subtle celadon catchlight (accentBright@0.28)').toBe(true);
     expect(rec1.styles.includes(cleavageInkStyle), '2F v1 must carve upper-right cleavage notch (crackInk@0.52)').toBe(true);
     expect(rec1.styles.includes(frameStyle), '2F v1 must carve outer pediment relief frame (wallShadowInk@0.72)').toBe(true);
+    const trimSubtleRgb = hexToRgb(p2.wallTrimSubtle);
+    const trimSubtlePrefix = `rgba(${trimSubtleRgb.r}, ${trimSubtleRgb.g}, ${trimSubtleRgb.b},`;
     expect(
-      rec1.styles.some((s) => s.startsWith('rgba(74, 79, 86,')),
+      rec1.styles.some((s) => s.startsWith(trimSubtlePrefix)),
       '2F v1 must pair cleavage notch with subtle wallTrimSubtle bevel',
     ).toBe(true);
     expect(rec1.arcs.some((a) => a.mode === 'fill' && a.style === backingStyle), '2F v1 recessed backing must include arched stele crown').toBe(true);
@@ -832,8 +834,10 @@ describe('Round 5.8-2: 2F room inlaid stele plaque & cloister corridor celadon-l
     const p2 = theme2.palette;
     const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
     const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
-    const celadonDarkPrefix = 'rgba(44, 66, 59,';
-    const celadonMidPrefix = 'rgba(88, 122, 109,';
+    const accentDarkRgb = hexToRgb(p2.accentDark);
+    const accentMidRgb = hexToRgb(p2.accentMid);
+    const celadonDarkPrefix = `rgba(${accentDarkRgb.r}, ${accentDarkRgb.g}, ${accentDarkRgb.b},`;
+    const celadonMidPrefix = `rgba(${accentMidRgb.r}, ${accentMidRgb.g}, ${accentMidRgb.b},`;
 
     let sampleA: readonly [number, number] | null = null;
     let sampleB: readonly [number, number] | null = null;
@@ -1092,8 +1096,10 @@ describe('Round 5.8-2: 2F room inlaid stele plaque & cloister corridor celadon-l
   it('enriches 2F cloister corridors (H & V) with stacked celadon-lichen curb-seam mortar ticks strictly <= 0.022 L, >= 4.5:1 CVD, railStrong/fillet & doorway-sill safe across [1..64], and zero .xx5 drift across multi-tile 48..64px', () => {
     const theme2 = FLOOR_THEMES[2];
     const p2 = theme2.palette;
-    const celadonDarkPrefix = 'rgba(44, 66, 59,';
-    const celadonMidPrefix = 'rgba(88, 122, 109,';
+    const accentDarkRgb = hexToRgb(p2.accentDark);
+    const accentMidRgb = hexToRgb(p2.accentMid);
+    const celadonDarkPrefix = `rgba(${accentDarkRgb.r}, ${accentDarkRgb.g}, ${accentDarkRgb.b},`;
+    const celadonMidPrefix = `rgba(${accentMidRgb.r}, ${accentMidRgb.g}, ${accentMidRgb.b},`;
     const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.4);
     const filletStyle = withAlpha(p2.wallTrimSubtle, 0.58);
     const floorBaseRgb = hexToRgb(p2.floorBase);
