@@ -584,7 +584,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1300 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1400 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -3222,8 +3222,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale ed13e124ec4231d7 Part 1 hash').not.toContain('ed13e124ec4231d7');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 546/546 Part 1 frame count').not.toContain('546/546');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 871a7590f2eb721c Part 1 hash').not.toContain('871a7590f2eb721c');
-    expect(parityDoc, 'docs/PARITY.md must cite current 524/524 Part 1 frame count').toContain('524/524');
-    expect(parityDoc, 'docs/PARITY.md must cite current 573775ecfc00c6ae Part 1 hash').toContain('573775ecfc00c6ae');
+    expect(parityDoc, 'docs/PARITY.md must cite current 526/526 Part 1 frame count').toContain('526/526');
+    expect(parityDoc, 'docs/PARITY.md must cite current 20d8b34ef4c14b54 Part 1 hash').toContain('20d8b34ef4c14b54');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3684,8 +3684,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('aa25a8b0');
-    expect(parityDoc).toContain('aa25a8b0');
+    expect(balanceDoc).toContain('cc99281f');
+    expect(parityDoc).toContain('cc99281f');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3762,7 +3762,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/168-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['573775ecfc00c6ae', '253a4a01b3122e4e', 'aa25a8b0', '124a6120', '16022613f0a3ed43', '865a3fd242150802', '29f7d4cc3af0a5de', '1f8e31762315e790'] as const) {
+    for (const hash of ['20d8b34ef4c14b54', '253a4a01b3122e4e', 'cc99281f', 'e8a0999c', '38da11200ddf18ea', '2183159c2c6e46fa', '148e2806eb00d1c8', 'c70c8eec9650b9ee'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3855,8 +3855,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('124a6120');
-    expect(parityDoc).toContain('124a6120');
+    expect(balanceDoc).toContain('e8a0999c');
+    expect(parityDoc).toContain('e8a0999c');
     expect(parityDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4326,7 +4326,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const ironSash = relicById.get('relic_iron_sash')!;
     const darkBell = relicById.get('relic_dark_iron_bell')!;
     const bastionMail = relicById.get('relic_bastion_mail')!;
-    expect(basalt.benefit.value, 'Uncommon relic_basalt_cuirass must strictly beat Common relic_stone_pack (+12%)').toBeGreaterThan(stonePack.benefit.value);
+    expect(basalt.benefit.value, 'Uncommon relic_basalt_cuirass must strictly beat Common relic_stone_pack (+10%)').toBeGreaterThan(stonePack.benefit.value);
     expect(basalt.benefit.value, 'Uncommon relic_basalt_cuirass must sit < Uncommon relic_iron_sash (+15%)').toBeLessThan(ironSash.benefit.value);
     expect(basalt.benefit.value).toBeLessThan(darkBell.benefit.value);
     expect(basalt.benefit.value).toBeLessThan(bastionMail.benefit.value);

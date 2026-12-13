@@ -2265,7 +2265,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'seal_key', row: 'front', levelScale: 0.51 },
+      { speciesId: 'seal_key', row: 'front', levelScale: 0.51, extraShield: 4 },
       { speciesId: 'corrode_rill', row: 'back', levelScale: 0.48 },
     ],
     allowEvade: true,
@@ -2279,7 +2279,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'ember_mound', row: 'front', levelScale: 0.51 },
+      { speciesId: 'ember_mound', row: 'front', levelScale: 0.51, extraShield: 4 },
       { speciesId: 'echo_xiao', row: 'back', levelScale: 0.48 },
     ],
     allowEvade: true,
@@ -2321,7 +2321,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'corrode_rill', row: 'front', levelScale: 0.51 },
+      { speciesId: 'corrode_rill', row: 'front', levelScale: 0.51, extraShield: 4 },
       { speciesId: 'ember_hook', row: 'back', levelScale: 0.48 },
     ],
     allowEvade: true,
@@ -2335,7 +2335,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 9,
     enemies: [
-      { speciesId: 'seal_key', row: 'front', levelScale: 0.52 },
+      { speciesId: 'seal_key', row: 'front', levelScale: 0.52, extraShield: 6 },
       { speciesId: 'ember_mound', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,
@@ -2349,7 +2349,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'echo_anvil', row: 'front', levelScale: 0.52 },
+      { speciesId: 'echo_anvil', row: 'front', levelScale: 0.52, extraShield: 4 },
       { speciesId: 'corrode_rill', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,
@@ -2363,7 +2363,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'seal_inkstone', row: 'front', levelScale: 0.52 },
+      { speciesId: 'seal_inkstone', row: 'front', levelScale: 0.52, extraShield: 6 },
       { speciesId: 'echo_xiao', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,
@@ -2391,7 +2391,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.52 },
+      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.52, extraShield: 6 },
       { speciesId: 'ember_mound', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,
@@ -2405,7 +2405,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 10,
     enemies: [
-      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.58, extraShield: 4 },
+      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.58, extraShield: 12 },
       { speciesId: 'echo_cresset', row: 'back', levelScale: 0.52 },
     ],
     allowEvade: true,
@@ -2433,7 +2433,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'seal_key', row: 'front', levelScale: 0.52 },
+      { speciesId: 'seal_key', row: 'front', levelScale: 0.52, extraShield: 4 },
       { speciesId: 'echo_cresset', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,

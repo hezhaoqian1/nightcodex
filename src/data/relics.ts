@@ -148,10 +148,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.13,
+      value: -0.14,
     },
     benefitText: '全队任意夜兽施加「虚弱」时额外 +3 层，单发挂弱技即可直逼 5 层封顶减攻压制敌阵火力',
-    drawbackText: '裂镜映煞扰乱灵息，全队结契成功率降低 13%，须舍弃频繁结契、转向强控压攻推进（多件结契减成叠加至多 -50%，最终结契率保底 5%）',
+    drawbackText: '裂镜映煞扰乱灵息，全队结契成功率降低 14%，须舍弃频繁结契、转向强控压攻推进（多件结契减成叠加至多 -50%，最终结契率保底 5%）',
     lore: '半面龟裂的青铜古镜，能照见敌势虚实放大其破绽，镜面裂纹却会惊散灵兽亲和。',
   },
   // ==================== 扩充遗物池 (全池 120 件：combat 69 / dungeon 26 / bond 25) ====================
@@ -713,10 +713,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.86,
+      value: 0.87,
     },
     benefitText: '结契成功率提高 20%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%）且保留满额火力，可凭高额直伤快速压低状态并高频结契强敌',
-    drawbackText: '以血通契耗损根基，全队最大气血上限降低 14%，须借高频结契速结战局与护盾控场对冲脆身风险',
+    drawbackText: '以血通契耗损根基，全队最大气血上限降低 13%，须借高频结契速结战局与护盾控场对冲脆身风险',
     lore: '缠绕旧红线的青铜双耳契环，轻摇即与夜兽神息相通，却须分出持环者一缕精气。',
   },
   {
@@ -862,13 +862,13 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'tank', 'bruiser', 'detonate', 'sustain'],
     benefit: {
       type: 'max_hp_mult',
-      value: 1.12,
+      value: 1.1,
     },
     drawback: {
       type: 'damage_mult',
       value: 0.89,
     },
-    benefitText: '全队最大气血上限提高 12% 且保留完整过层休整，显著抬高前期容错与持久战血池',
+    benefitText: '全队最大气血上限提高 10% 且保留完整过层休整，显著抬高前期容错与持久战血池',
     drawbackText: '负石沉肩滞缓挥锋，全队直接伤害降低 11%（引爆结算不受此减成），更宜搭配腐蚀、引爆与盾防耗战（多件直伤减成叠加至多 -75% / ×0.25）',
     lore: '旧守夜人装满镇石与干药的粗麻行囊，背之气血充沛，却令出招难展凌厉疾势。',
   },
