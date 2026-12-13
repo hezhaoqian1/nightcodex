@@ -447,18 +447,36 @@ function hashFnvInt(hash: number, value: number): number {
   return h >>> 0;
 }
 
+function safeGridSeedToken(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value);
+  }
+  if (value === null) {
+    return 'null';
+  }
+  if (value === undefined) {
+    return 'undefined';
+  }
+  return '';
+}
+
 /**
  * Computes the bit-exact FNV-1a 32-bit hash of `${prefixStr}${a}:${b}` with zero
  * string allocations for safe integer grid coordinates.
  */
 export function hashGridSeed(prefixSeed: number, prefixStr: string, a: number, b: number): number {
-  if (Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
+  if (typeof prefixSeed === 'number' && Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
     let h = hashFnvInt(prefixSeed, a);
     h ^= 58; // ':'
     h = Math.imul(h, 0x01000193);
     return hashFnvInt(h, b);
   }
-  return hashVisualSeed(`${prefixStr}${a}:${b}`);
+  return hashVisualSeed(
+    `${safeGridSeedToken(prefixStr)}${safeGridSeedToken(a)}:${safeGridSeedToken(b)}`,
+  );
 }
 
 function pickWashAlpha(): number {
