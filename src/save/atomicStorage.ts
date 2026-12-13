@@ -303,12 +303,18 @@ function ensureBackupKeyAbsent(storage: AtomicStorageLike, primaryKey: string): 
 // 1. Rotate-Only-On-Overwrite Atomic Write Engine
 // ---------------------------------------------------------------------------
 
+export interface OptionalQuotaReclaimTarget {
+  readonly key: string;
+  readonly canReclaim?: (raw: string) => boolean;
+}
+
 export interface AtomicWriteOptions {
   readonly storage: AtomicStorageLike | null | undefined;
   readonly primaryKey: string;
   readonly nextPayload: string;
   readonly validateExistingPrimary?: (raw: string) => boolean;
   readonly reclaimBackupOnQuota?: boolean;
+  readonly reclaimOptionalKeysOnQuota?: readonly OptionalQuotaReclaimTarget[];
 }
 
 export type AtomicWriteResult =
@@ -316,6 +322,7 @@ export type AtomicWriteResult =
       readonly ok: true;
       readonly rotatedBackup: boolean;
       readonly reclaimedBackupOnQuota?: true;
+      readonly reclaimedOptionalKeysOnQuota?: readonly string[];
     }
   | {
       readonly ok: false;
@@ -379,10 +386,76 @@ export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): Atomic
   // Primary write failed. Inspect whether `primaryKey` stayed intact (atomic quota error)
   // vs was mutated/torn before throwing.
   const afterFailPrimaryRead = safeGetStorageItem(storage, primaryKey);
-  const primaryStillIntact =
-    existingPrimaryValid &&
-    afterFailPrimaryRead.ok &&
-    afterFailPrimaryRead.value === existingPrimary;
+  const primaryUntouchedOnFail =
+    afterFailPrimaryRead.ok && afterFailPrimaryRead.value === existingPrimary;
+  let primaryStillIntact = existingPrimaryValid && primaryUntouchedOnFail;
+
+  // Stage A quota reclamation: ONLY on non-torn failures (where `primaryKey` stayed untouched),
+  // try reclaiming eligible optional non-critical sidecar keys (e.g. `nightcodex.replay.v1`)
+  // BEFORE sacrificing `.bak` shadow backups or failing critical primary persistence.
+  // Never delete optional sidecars or retry over a torn primary write; restored best-effort if retry still fails.
+  const reclaimedOptionalEntries: Array<{ readonly key: string; readonly previous: string }> = [];
+  const restoreReclaimedOptionalEntries = (): void => {
+    for (let i = reclaimedOptionalEntries.length - 1; i >= 0; i -= 1) {
+      const entry = reclaimedOptionalEntries[i]!;
+      safeSetStorageItem(storage, entry.key, entry.previous);
+    }
+  };
+  if (
+    primaryUntouchedOnFail &&
+    Array.isArray(options.reclaimOptionalKeysOnQuota) &&
+    options.reclaimOptionalKeysOnQuota.length > 0
+  ) {
+    const seenOptionalKeys = new Set<string>();
+    for (let i = 0; i < options.reclaimOptionalKeysOnQuota.length; i += 1) {
+      const candidate = options.reclaimOptionalKeysOnQuota[i];
+      if (candidate == null || typeof candidate !== 'object') {
+        continue;
+      }
+      const key = candidate.key;
+      if (
+        !isValidStorageKey(key) ||
+        key === primaryKey ||
+        key === backupKey ||
+        key === SETTLEMENT_TXN_STORAGE_KEY ||
+        seenOptionalKeys.has(key)
+      ) {
+        continue;
+      }
+      seenOptionalKeys.add(key);
+      const readOpt = safeGetStorageItem(storage, key);
+      if (!readOpt.ok || readOpt.value === null) {
+        continue;
+      }
+      const canReclaim = candidate.canReclaim;
+      if (typeof canReclaim === 'function' && !safeCallValidator(canReclaim, readOpt.value)) {
+        continue;
+      }
+      if (safeRemoveStorageItem(storage, key)) {
+        reclaimedOptionalEntries.push({ key, previous: readOpt.value });
+      }
+    }
+
+    if (reclaimedOptionalEntries.length > 0) {
+      if (existingPrimaryValid && existingPrimary !== nextPayload && !rotatedBackup) {
+        rotatedBackup = safeSetStorageItem(storage, backupKey, existingPrimary);
+      }
+      if (safeSetStorageItem(storage, primaryKey, nextPayload)) {
+        return {
+          ok: true,
+          rotatedBackup,
+          reclaimedOptionalKeysOnQuota: reclaimedOptionalEntries.map((e) => e.key),
+        };
+      }
+      // Re-evaluate primary integrity after Stage A retry so Stage B never deletes valid `.bak`
+      // if the Stage A retry itself suffered a torn write.
+      const afterStageAPrimaryRead = safeGetStorageItem(storage, primaryKey);
+      primaryStillIntact =
+        existingPrimaryValid &&
+        afterStageAPrimaryRead.ok &&
+        afterStageAPrimaryRead.value === existingPrimary;
+    }
+  }
 
   // Safe quota reclamation:
   // ONLY remove `.bak` to retry primary write if we will NOT destroy the sole intact copy:
@@ -409,9 +482,13 @@ export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): Atomic
             ok: true,
             rotatedBackup: false,
             reclaimedBackupOnQuota: true,
+            ...(reclaimedOptionalEntries.length > 0
+              ? { reclaimedOptionalKeysOnQuota: reclaimedOptionalEntries.map((e) => e.key) }
+              : {}),
           };
         }
-        // Retry still failed: re-evaluate whether existing primary survived.
+        // Retry still failed: restore optional sidecars best-effort and re-evaluate primary survival.
+        restoreReclaimedOptionalEntries();
         const afterRetryPrimaryRead = safeGetStorageItem(storage, primaryKey);
         const preservedAfterRetry =
           existingPrimaryValid &&
@@ -425,6 +502,8 @@ export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): Atomic
       }
     }
   }
+
+  restoreReclaimedOptionalEntries();
 
   // Verify whether valid `existingPrimary` is still preserved in primary OR in `.bak`.
   let backupHoldsExisting = false;
@@ -993,6 +1072,7 @@ export interface ExecuteTransactionalSettlementOptions<TMeta = undefined> {
   readonly embedPendingMetaPayload?: boolean;
   readonly reclaimBackupOnQuota?: boolean;
   readonly allowRunEvictionOnQuota?: boolean;
+  readonly reclaimOptionalKeysOnQuota?: readonly OptionalQuotaReclaimTarget[];
 }
 
 export type TransactionalSettlementWriteReason =
@@ -1134,6 +1214,24 @@ export function executeTransactionalSettlement<TMeta = undefined>(
     txnEmbeddedPayload = false;
   }
 
+  // Filter optional quota reclaim candidates so settlement critical keys are never eligible.
+  const metaBackupKeyForFilter = getBackupStorageKey(metaKey);
+  const runBackupKeyForFilter = getBackupStorageKey(runKey);
+  const safeOptionalReclaimTargets: readonly OptionalQuotaReclaimTarget[] | undefined =
+    Array.isArray(options.reclaimOptionalKeysOnQuota) &&
+    options.reclaimOptionalKeysOnQuota.length > 0
+      ? options.reclaimOptionalKeysOnQuota.filter(
+          (t) =>
+            t != null &&
+            typeof t === 'object' &&
+            t.key !== metaKey &&
+            t.key !== runKey &&
+            t.key !== txnKey &&
+            t.key !== metaBackupKeyForFilter &&
+            t.key !== runBackupKeyForFilter,
+        )
+      : undefined;
+
   // Step 2: Atomic write `metaKey` with shadow backup + safe multi-stage quota recovery.
   const attemptMetaWrite = (): AtomicWriteResult =>
     atomicWriteWithShadowBackup({
@@ -1142,6 +1240,9 @@ export function executeTransactionalSettlement<TMeta = undefined>(
       nextPayload: metaPayload,
       validateExistingPrimary: options.validateExistingMeta,
       reclaimBackupOnQuota,
+      ...(safeOptionalReclaimTargets !== undefined && safeOptionalReclaimTargets.length > 0
+        ? { reclaimOptionalKeysOnQuota: safeOptionalReclaimTargets }
+        : {}),
     });
 
   let metaWrite = attemptMetaWrite();

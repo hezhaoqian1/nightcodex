@@ -3839,4 +3839,239 @@ describe('Stage 2 Atomic Storage — Static Architecture & Originality Redline G
       reason: 'storage_unavailable',
     });
   });
+
+  it('[Stage 15.1] reclaims optional NCR1 replay sidecar on quota BEFORE sacrificing .bak or failing critical meta/run/WAL writes, protects NCR2+ future replays, and restores on non-quota failures', async () => {
+    const {
+      commitSettledRunToStorage,
+      createDefaultMetaProgress,
+      saveMetaProgress,
+      saveRunState,
+    } = await import('../src/save/storage');
+    const { createSlotScopedStorage, getSlotStorageKeys } = await import('../src/save/slots');
+    const { CONTENT_PACK } = await import('../src/data/content-pack');
+    const { createRun } = await import('../src/sim/index');
+
+    const replayKey = 'nightcodex.replay.v1';
+    const ncr1Blob = `NCR1-0123456789abcdef-${'A'.repeat(12_000)}`;
+    const ncr2Blob = `NCR2-0123456789abcdef-${'B'.repeat(12_000)}`;
+    const m0 = makeMockMetaJson(1, 0, 2);
+    const m1 = makeMockMetaJson(2, 1, 5);
+
+    // 1. Atomic write under tight quota: reclaiming optional replay sidecar rescues BOTH primary AND .bak!
+    {
+      const s = new FaultyStorage();
+      s.store.set(TEST_META_KEY, m0.json);
+      s.store.set(replayKey, ncr1Blob);
+      // Quota fits m0 (.bak) + m1 (primary) with keys, NOT m0 + m1 + 12KB replay!
+      s.maxBytes =
+        TEST_META_KEY.length +
+        m1.json.length +
+        getBackupStorageKey(TEST_META_KEY).length +
+        m0.json.length +
+        64;
+
+      const res = atomicWriteWithShadowBackup({
+        storage: s,
+        primaryKey: TEST_META_KEY,
+        nextPayload: m1.json,
+        validateExistingPrimary: isValidMockMetaRaw,
+        reclaimBackupOnQuota: true,
+        reclaimOptionalKeysOnQuota: [
+          { key: replayKey, canReclaim: (raw) => !/^\s*NCR([2-9]|\d{2,})-/i.test(raw) },
+        ],
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.rotatedBackup).toBe(true);
+        expect(res.reclaimedOptionalKeysOnQuota).toEqual([replayKey]);
+      }
+      expect(s.store.get(TEST_META_KEY)).toBe(m1.json);
+      expect(s.store.get(getBackupStorageKey(TEST_META_KEY))).toBe(m0.json);
+      expect(s.store.has(replayKey)).toBe(false);
+    }
+
+    // 2. Future-version NCR2+ replay sidecar is NEVER deleted even under quota failure!
+    {
+      const s = new FaultyStorage();
+      s.store.set(TEST_META_KEY, m0.json);
+      s.store.set(replayKey, ncr2Blob);
+      s.maxBytes = s.totalChars() + 1; // strictly too tight for larger m1 or .bak
+
+      const res = atomicWriteWithShadowBackup({
+        storage: s,
+        primaryKey: TEST_META_KEY,
+        nextPayload: `${m1.json}${' '.repeat(100)}`,
+        validateExistingPrimary: isValidMockMetaRaw,
+        reclaimBackupOnQuota: true,
+        reclaimOptionalKeysOnQuota: [
+          { key: replayKey, canReclaim: (raw) => !/^\s*NCR([2-9]|\d{2,})-/i.test(raw) },
+        ],
+      });
+      expect(res.ok).toBe(false);
+      expect(s.store.get(replayKey)).toBe(ncr2Blob);
+    }
+
+    // 3. Permanent non-quota write error restores optional sidecar best-effort (never drops replay on SecurityError!)
+    {
+      const s = new FaultyStorage();
+      s.store.set(TEST_META_KEY, m0.json);
+      s.store.set(replayKey, ncr1Blob);
+      s.failSetKeys.add(TEST_META_KEY);
+
+      const res = atomicWriteWithShadowBackup({
+        storage: s,
+        primaryKey: TEST_META_KEY,
+        nextPayload: m1.json,
+        validateExistingPrimary: isValidMockMetaRaw,
+        reclaimOptionalKeysOnQuota: [{ key: replayKey }],
+      });
+      expect(res.ok).toBe(false);
+      expect(s.store.get(replayKey)).toBe(ncr1Blob);
+    }
+
+    // 4. Safety guard: passing primaryKey, backupKey, or SETTLEMENT_TXN_STORAGE_KEY in reclaimOptionalKeysOnQuota is ignored
+    {
+      const s = new FaultyStorage();
+      const bakKey = getBackupStorageKey(TEST_META_KEY);
+      s.store.set(TEST_META_KEY, m0.json);
+      s.store.set(bakKey, m0.json);
+      s.store.set(SETTLEMENT_TXN_STORAGE_KEY, '{"schemaVersion":1,"txnId":"abcd"}');
+      s.maxBytes = s.totalChars() + 1;
+
+      const res = atomicWriteWithShadowBackup({
+        storage: s,
+        primaryKey: TEST_META_KEY,
+        nextPayload: `${m1.json}${' '.repeat(100)}`,
+        validateExistingPrimary: isValidMockMetaRaw,
+        reclaimBackupOnQuota: false,
+        reclaimOptionalKeysOnQuota: [
+          { key: TEST_META_KEY },
+          { key: bakKey },
+          { key: SETTLEMENT_TXN_STORAGE_KEY },
+        ],
+      });
+      expect(res.ok).toBe(false);
+      expect(s.store.get(SETTLEMENT_TXN_STORAGE_KEY)).toBe('{"schemaVersion":1,"txnId":"abcd"}');
+      expect(s.store.get(bakKey)).toBe(m0.json);
+    }
+
+    // 5. End-to-end Slot 2 scoped saveMetaProgress, saveRunState, and WAL commitSettledRunToStorage rescue on quota
+    //    while keeping Slot 1's replay sidecar 100% untouched!
+    {
+      const rawStorage = new FaultyStorage();
+      const slot1Storage = createSlotScopedStorage(rawStorage, 1);
+      const slot1Keys = getSlotStorageKeys(1);
+      const slot1ReplayKey = 'nightcodex.slot1.replay.v1';
+
+      // Seed Slot 1 (slotId=0) replay sidecar to verify cross-slot isolation
+      rawStorage.store.set(replayKey, 'NCR1-slot0keep-eyJ2IjoxfQ');
+
+      const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+      expect(saveMetaProgress(baseMeta, slot1Storage, undefined, { content: CONTENT_PACK }).ok).toBe(
+        true,
+      );
+      const runState = createRun(15101, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      expect(saveRunState(runState, slot1Storage).ok).toBe(true);
+
+      // Add large 20KB Slot 2 replay sidecar and cap quota right at current usage so next larger save MUST reclaim it
+      const hugeSlot2Replay = `NCR1-0123456789abcdef-${'R'.repeat(20_000)}`;
+      rawStorage.store.set(slot1ReplayKey, hugeSlot2Replay);
+      rawStorage.maxBytes = rawStorage.totalChars() + 5;
+
+      // 5a. saveMetaProgress on Slot 2 succeeds by reclaiming nightcodex.slot1.replay.v1
+      const updatedMeta = {
+        ...baseMeta,
+        bestFloor: 4,
+        runsAttempted: 2,
+        unlockedRelicIds: ['relic_night_lantern', 'relic_ash_bell'],
+      };
+      const metaRes = saveMetaProgress(updatedMeta, slot1Storage, undefined, {
+        content: CONTENT_PACK,
+      });
+      expect(metaRes.ok).toBe(true);
+      expect(rawStorage.store.has(slot1ReplayKey)).toBe(false);
+      expect(rawStorage.store.has(slot1Keys.metaKey)).toBe(true);
+      expect(rawStorage.store.has(slot1Keys.metaBackupKey)).toBe(true);
+      expect(rawStorage.store.get(replayKey)).toBe('NCR1-slot0keep-eyJ2IjoxfQ');
+
+      // 5b. WAL Victory settlement on Slot 2 ALSO reclaims Slot 2 replay sidecar under tight quota!
+      rawStorage.maxBytes = null;
+      rawStorage.store.set(slot1ReplayKey, hugeSlot2Replay);
+      rawStorage.maxBytes = rawStorage.totalChars() + 5;
+
+      const victoryRun = { ...runState, phase: 'victory' as const, floor: 5 };
+      const walCommit = commitSettledRunToStorage(
+        updatedMeta,
+        victoryRun,
+        CONTENT_PACK,
+        slot1Storage,
+        undefined,
+        { useTransactionLog: true, clearRun: true },
+      );
+      expect(walCommit.metaWrite.ok).toBe(true);
+      expect(rawStorage.store.has(slot1ReplayKey)).toBe(false);
+      expect(rawStorage.store.has(slot1Keys.runKey)).toBe(false);
+      expect(rawStorage.store.get(replayKey)).toBe('NCR1-slot0keep-eyJ2IjoxfQ');
+    }
+
+    // 6. Torn primary write NEVER triggers optional sidecar reclamation or masks the crash!
+    {
+      const s = new FaultyStorage();
+      const bakKey = getBackupStorageKey(TEST_META_KEY);
+      s.store.set(TEST_META_KEY, m0.json);
+      s.store.set(replayKey, ncr1Blob);
+      s.tornWriteOnKeyOnce.set(TEST_META_KEY, 16);
+
+      const res = atomicWriteWithShadowBackup({
+        storage: s,
+        primaryKey: TEST_META_KEY,
+        nextPayload: m1.json,
+        validateExistingPrimary: isValidMockMetaRaw,
+        reclaimBackupOnQuota: true,
+        reclaimOptionalKeysOnQuota: [{ key: replayKey }],
+      });
+      expect(res).toEqual({
+        ok: false,
+        reason: 'quota_or_write_error',
+        preservedExistingPrimary: true,
+      });
+      // Torn primary + intact `.bak` + untouched optional replay sidecar!
+      expect(s.store.get(TEST_META_KEY)).toBe(m1.json.slice(0, 16));
+      expect(s.store.get(bakKey)).toBe(m0.json);
+      expect(s.store.get(replayKey)).toBe(ncr1Blob);
+    }
+
+    // 7. If Stage A retry itself suffers a torn write after reclaiming optional replay, Stage B MUST NOT delete valid `.bak`!
+    {
+      const s = new FaultyStorage();
+      const bakKey = getBackupStorageKey(TEST_META_KEY);
+      s.store.set(TEST_META_KEY, m0.json);
+      s.store.set(replayKey, ncr1Blob);
+      // Call 1 = rotate m0 -> .bak (succeeds); Call 2 = atomic quota fail on primary;
+      // Stage A removes replayKey; Call 3 = torn write on primary retry!
+      s.failSetOnCall.add(2);
+      s.tornWriteOnCall.set(3, 18);
+
+      const res = atomicWriteWithShadowBackup({
+        storage: s,
+        primaryKey: TEST_META_KEY,
+        nextPayload: m1.json,
+        validateExistingPrimary: isValidMockMetaRaw,
+        reclaimBackupOnQuota: true,
+        reclaimOptionalKeysOnQuota: [{ key: replayKey }],
+      });
+      expect(res).toEqual({
+        ok: false,
+        reason: 'quota_or_write_error',
+        preservedExistingPrimary: true,
+      });
+      expect(s.store.get(TEST_META_KEY)).toBe(m1.json.slice(0, 18));
+      expect(s.store.get(bakKey)).toBe(m0.json);
+      expect(s.store.get(replayKey)).toBe(ncr1Blob);
+    }
+  });
 });

@@ -138,6 +138,7 @@ import {
   safeGetStorageItem,
   safeRemoveStorageItem,
   type MetaInspection,
+  type OptionalQuotaReclaimTarget,
   type PendingMetaValidationResult,
   type RunInspection,
   type SettlementRecoveryResult,
@@ -9672,6 +9673,14 @@ function buildSerializedMetaPayload(
   }
 }
 
+const OPTIONAL_REPLAY_QUOTA_RECLAIM_TARGETS: readonly OptionalQuotaReclaimTarget[] = Object.freeze([
+  Object.freeze({
+    key: 'nightcodex.replay.v1',
+    // Only reclaim current-version or malformed replay sidecars; NEVER delete future-version `NCR2+` replays!
+    canReclaim: (raw: string): boolean => !/^\s*NCR([2-9]|\d{2,})-/i.test(raw),
+  }),
+]);
+
 export function saveMetaProgress(
   meta: MetaProgress,
   storage?: StorageLike | null,
@@ -9696,6 +9705,7 @@ export function saveMetaProgress(
       built.lookups.knownRelicIds,
     ),
     reclaimBackupOnQuota: true,
+    reclaimOptionalKeysOnQuota: OPTIONAL_REPLAY_QUOTA_RECLAIM_TARGETS,
   });
   return writeRes.ok ? { ok: true } : { ok: false, reason: 'quota_or_write_error' };
 }
@@ -10402,6 +10412,7 @@ export function commitSettledRunToStorage(
         lookups.knownAffixIds,
         lookups.knownRelicIds,
       ),
+      reclaimOptionalKeysOnQuota: OPTIONAL_REPLAY_QUOTA_RECLAIM_TARGETS,
       meta: settled,
     });
     return {
@@ -10675,6 +10686,7 @@ export function saveRunState(
       nextPayload: serialized,
       validateExistingPrimary: isValidExistingRunPrimaryForBackup,
       reclaimBackupOnQuota: true,
+      reclaimOptionalKeysOnQuota: OPTIONAL_REPLAY_QUOTA_RECLAIM_TARGETS,
     });
     return writeRes.ok ? { ok: true } : { ok: false, reason: 'quota_or_write_error' };
   } catch {
