@@ -26,12 +26,25 @@ export interface IntentVisual {
 }
 
 interface PrimaryPlateFitCacheEntry {
-  ctx: CanvasRenderingContext2D;
   maxWidth: number;
+  font: string;
+  measureWidth: unknown;
+  host: unknown;
   text: string;
 }
 
-const PRIMARY_PLATE_FIT_CACHE = new WeakMap<IntentVisual, PrimaryPlateFitCacheEntry>();
+const PRIMARY_PLATE_FIT_CACHE = new WeakMap<
+  CanvasRenderingContext2D,
+  WeakMap<IntentVisual, PrimaryPlateFitCacheEntry>
+>();
+
+export function releaseIntentPlateContextCache(
+  ctx: CanvasRenderingContext2D | null | undefined,
+): void {
+  if (ctx != null && typeof ctx === 'object') {
+    PRIMARY_PLATE_FIT_CACHE.delete(ctx);
+  }
+}
 
 function buildTacticalIntentPlateText(ultra: string, kind: IntentPlateKind): string {
   if (kind === 'shield' || kind === 'heal') {
@@ -72,7 +85,9 @@ function buildTacticalIntentPlateText(ultra: string, kind: IntentPlateKind): str
     if (m !== null) {
       const glyph = m[1] ?? '';
       const first = m[2] ?? '';
-      const inner = (m[3] ?? '').replace(/本回(?:合)?释放/g, '本回释');
+      const inner = (m[3] ?? '')
+        .replace(/本回(?:合)?释放/g, '本回释')
+        .replace(/剩余\s*(\d+)\s*回合/g, '余$1回');
       return `${glyph}${first}蓄力·${inner}`;
     }
   }
@@ -80,6 +95,10 @@ function buildTacticalIntentPlateText(ultra: string, kind: IntentPlateKind): str
   return ultra
     .replace(/·本回(?:合)?释放/g, '·本回释')
     .replace(/本回(?:合)?释放/g, '本回释')
+    .replace(
+      /\s*·\s*(?:剩余\s*(\d+)\s*回合|余(\d+)回)/g,
+      (_m, a: string | undefined, b: string | undefined) => `·余${a ?? b ?? ''}回`,
+    )
     .replace(/群攻穿盾\s*/g, '穿群')
     .replace(/群攻\s*/g, '群')
     .replace(/袭后排/g, '袭后')
@@ -111,6 +130,7 @@ export function buildCompactIntentPlateTiers(
     .replace(/袭后排\(转前锋\)/g, '袭后→前锋')
     .replace(/ · 预计 (\d+) 伤/g, ' 预计$1伤')
     .replace(/ · 本回合释放/g, ' · 本回释放')
+    .replace(/\s*·\s*剩余\s*(\d+)\s*回合/g, ' · 余$1回')
     .replace(/\(剩余 (\d+) 回合\)/g, '(余$1回)');
 
   if (kind === 'shield') {
@@ -183,6 +203,7 @@ function truncateTextWithHost<THost, TCtx>(
   text: string,
   maxWidth: number,
   preserveReleaseTail: boolean,
+  preserveCountdownTail: boolean,
 ): string {
   if (!Number.isFinite(maxWidth)) {
     return text;
@@ -197,11 +218,19 @@ function truncateTextWithHost<THost, TCtx>(
   const releaseTail = '·本回释';
   let suffix = '…';
   let body = text;
+  const countdownMatch = preserveCountdownTail ? /·余\d+回$/.exec(text) : null;
   if (preserveReleaseTail && text.endsWith(releaseTail)) {
     const releaseSuffix = `…${releaseTail}`;
     if (measureWidth(host, ctx, releaseSuffix) <= maxWidth) {
       suffix = releaseSuffix;
       body = text.slice(0, text.length - releaseTail.length);
+    }
+  } else if (countdownMatch !== null) {
+    const countdownTail = countdownMatch[0];
+    const countdownSuffix = `…${countdownTail}`;
+    if (measureWidth(host, ctx, countdownSuffix) <= maxWidth) {
+      suffix = countdownSuffix;
+      body = text.slice(0, text.length - countdownTail.length);
     }
   }
   if (suffix.length > 0 && measureWidth(host, ctx, suffix) > maxWidth) {
@@ -232,6 +261,9 @@ function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
   visual: IntentVisual,
   maxWidth: number,
 ): string {
+  if (visual == null || typeof visual !== 'object') {
+    return '';
+  }
   const plateText = typeof visual.plateText === 'string' ? visual.plateText : '';
   const compactPlateText = typeof visual.compactPlateText === 'string' ? visual.compactPlateText : '';
   const ultraCompactPlateText =
@@ -249,9 +281,19 @@ function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
 
   const trimmedMini = typeof visual.miniText === 'string' ? visual.miniText.trim() : '';
   const requiresReleaseTag = plateText.includes('本回合释放');
+  const requiresCountdownTag = /(?:剩余\s*\d+\s*回合|余\d+回)/.test(plateText);
+  const requiresBackScaleTag = /后排?60%/.test(plateText);
   const miniPreservesRelease =
     !requiresReleaseTag || trimmedMini.includes('释放') || trimmedMini.includes('本回');
-  if (trimmedMini.length > 0 && miniPreservesRelease) {
+  const miniPreservesCountdown =
+    !requiresCountdownTag || /(?:剩余\s*\d+\s*回合|余\d+回)/.test(trimmedMini);
+  const miniPreservesBackScale = !requiresBackScaleTag || /后排?60%/.test(trimmedMini);
+  if (
+    trimmedMini.length > 0 &&
+    miniPreservesRelease &&
+    miniPreservesCountdown &&
+    miniPreservesBackScale
+  ) {
     const miniW = measureWidth(host, ctx, trimmedMini);
     if (miniW > 0 && miniW <= maxWidth) {
       return trimmedMini;
@@ -269,7 +311,15 @@ function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
       : ultraCompactPlateText.length > 0
         ? ultraCompactPlateText
         : plateText;
-  return truncateTextWithHost(host, ctx, measureWidth, fallbackSource, maxWidth, requiresReleaseTag);
+  return truncateTextWithHost(
+    host,
+    ctx,
+    measureWidth,
+    fallbackSource,
+    maxWidth,
+    requiresReleaseTag,
+    requiresCountdownTag,
+  );
 }
 
 function invokeDirectMeasure(
@@ -301,17 +351,43 @@ export function resolveCachedPrimaryPlateText<THost>(
   host: THost,
   measureWidth: (host: THost, ctx: CanvasRenderingContext2D, text: string) => number,
 ): string {
-  const cached = PRIMARY_PLATE_FIT_CACHE.get(visual);
-  if (cached !== undefined && cached.ctx === ctx && Object.is(cached.maxWidth, maxWidth)) {
+  if (visual == null || typeof visual !== 'object') {
+    return '';
+  }
+  if (ctx == null || typeof ctx !== 'object') {
+    return resolveFittingPrimaryPlateTextCore(host, ctx, measureWidth, visual, maxWidth);
+  }
+  let font = '';
+  try {
+    const rawFont = ctx.font;
+    font = typeof rawFont === 'string' ? rawFont : '';
+  } catch {
+    return resolveFittingPrimaryPlateTextCore(host, ctx, measureWidth, visual, maxWidth);
+  }
+  let perVisual = PRIMARY_PLATE_FIT_CACHE.get(ctx);
+  const cached = perVisual?.get(visual);
+  if (
+    cached !== undefined &&
+    Object.is(cached.maxWidth, maxWidth) &&
+    cached.font === font &&
+    cached.measureWidth === measureWidth &&
+    cached.host === host
+  ) {
     return cached.text;
   }
   const text = resolveFittingPrimaryPlateTextCore(host, ctx, measureWidth, visual, maxWidth);
+  if (perVisual === undefined) {
+    perVisual = new WeakMap<IntentVisual, PrimaryPlateFitCacheEntry>();
+    PRIMARY_PLATE_FIT_CACHE.set(ctx, perVisual);
+  }
   if (cached !== undefined) {
-    cached.ctx = ctx;
     cached.maxWidth = maxWidth;
+    cached.font = font;
+    cached.measureWidth = measureWidth;
+    cached.host = host;
     cached.text = text;
   } else {
-    PRIMARY_PLATE_FIT_CACHE.set(visual, { ctx, maxWidth, text });
+    perVisual.set(visual, { maxWidth, font, measureWidth, host, text });
   }
   return text;
 }

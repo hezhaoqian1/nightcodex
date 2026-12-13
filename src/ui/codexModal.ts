@@ -1743,8 +1743,12 @@ export function mountCodexModal(
   const DETAIL_ACTIVE_CUE_HEIGHT_PX = 34;
   const DETAIL_ACTIVE_VEIL_HEIGHT_PX = 52;
   const DETAIL_ACTIVE_SOLID_VEIL_PX = 28;
+  const DETAIL_ACTIVE_OCCLUDING_VEIL_PX = 31;
   const DETAIL_ACTIVE_BOTTOM_PAD_PX = 48;
+  const DETAIL_ACTIVE_EFFECTIVE_BOTTOM_PAD_PX = 56;
   const DETAIL_ACTIVE_PAD_DELTA_PX = DETAIL_ACTIVE_BOTTOM_PAD_PX - DETAIL_RESTING_BOTTOM_PAD_PX;
+  const DETAIL_ACTIVE_EFFECTIVE_PAD_DELTA_PX =
+    DETAIL_ACTIVE_EFFECTIVE_BOTTOM_PAD_PX - DETAIL_RESTING_BOTTOM_PAD_PX;
 
   function findLastVisibleDetailChild(): HTMLElement | null {
     const children = detailPane.children;
@@ -1832,7 +1836,8 @@ export function mountCodexModal(
     if (
       hasMoreBelow &&
       lastDetailHasMoreBelow &&
-      maxScroll - detailPane.scrollTop <= DETAIL_ACTIVE_PAD_DELTA_PX + 4 &&
+      maxScroll - detailPane.scrollTop <=
+        Math.max(DETAIL_ACTIVE_PAD_DELTA_PX, DETAIL_ACTIVE_EFFECTIVE_PAD_DELTA_PX) + 4 &&
       paneRect != null &&
       paneRect.height > 0 &&
       Math.abs(paneRect.height - detailPane.clientHeight) <= 4
@@ -1862,8 +1867,8 @@ export function mountCodexModal(
         const measuredCueH = cueRect != null ? cueRect.height : 0;
         const occludingVeilH =
           Number.isFinite(measuredCueH) && measuredCueH > 0
-            ? Math.min(measuredCueH, DETAIL_ACTIVE_SOLID_VEIL_PX)
-            : DETAIL_ACTIVE_SOLID_VEIL_PX;
+            ? Math.min(measuredCueH, DETAIL_ACTIVE_OCCLUDING_VEIL_PX)
+            : DETAIL_ACTIVE_OCCLUDING_VEIL_PX;
         if (
           paneRect.height > 0 &&
           lastRect != null &&
@@ -4357,6 +4362,9 @@ export function mountCodexModal(
   }
 
   function pruneBoundFromSkipped(codex: CodexView): boolean {
+    if (skippedSpeciesIds.size === 0) {
+      return false;
+    }
     let pruned = false;
     for (const e of getSafeCodexEntries(codex)) {
       if (safeInt(e.boundCount, 0) > 0 && skippedSpeciesIds.delete(e.speciesId)) {
@@ -4385,7 +4393,7 @@ export function mountCodexModal(
     return null;
   }
 
-  function cancelPrewarm(): void {
+  function cancelPrewarmInternal(scheduleReleaseOnDirty: boolean): void {
     const rafId = prewarmRafId;
     const dirtyJob = prewarmJob !== null && prewarmJob.cursor > 0;
     prewarmRafId = null;
@@ -4409,10 +4417,18 @@ export function mountCodexModal(
         // Best-effort prewarm RAF teardown.
       }
     }
+    if (scheduleReleaseOnDirty && !destroyed && !openState && dirtyJob) {
+      scheduleClosedRelease();
+    }
+  }
+
+  function cancelPrewarm(): void {
+    cancelPrewarmInternal(true);
   }
 
   function rollbackPrewarmOnError(): void {
-    cancelPrewarm();
+    cancelPrewarmInternal(false);
+    cancelClosedReleaseTimer();
     if (destroyed || openState) {
       return;
     }
@@ -4543,7 +4559,7 @@ export function mountCodexModal(
         return;
       }
       cancelClosedReleaseTimer();
-      cancelPrewarm();
+      cancelPrewarmInternal(false);
       cancelPortraitBatchRaf();
       // Invalidate any prior warm signature before slicing begins so preemption by open()/update()
       // never unhides a live gridContainer whose cached buttons were detached or canvases zeroed.
@@ -4615,7 +4631,7 @@ export function mountCodexModal(
     if (destroyed || openState) {
       return;
     }
-    cancelPrewarm();
+    cancelPrewarmInternal(false);
     cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     releaseCanvases(detailCanvases);
@@ -4721,7 +4737,7 @@ export function mountCodexModal(
     const shouldRestore = canRestorePreviousFocusBeforeClose();
     openState = false;
     invalidateCardGeometryCache();
-    cancelPrewarm();
+    cancelPrewarmInternal(false);
     cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     cachedComputedActiveExtraBottomPadPx = null;
@@ -4735,7 +4751,7 @@ export function mountCodexModal(
       return;
     }
     cancelClosedReleaseTimer();
-    cancelPrewarm();
+    cancelPrewarmInternal(false);
     const wasClosed = !openState;
     const wasOpen = openState;
     const pruned = pruneBoundFromSkipped(codex);
@@ -4883,7 +4899,7 @@ export function mountCodexModal(
         // Best-effort global listener teardown.
       }
       cancelClosedReleaseTimer();
-      cancelPrewarm();
+      cancelPrewarmInternal(false);
       cancelPortraitBatchRaf();
       // Invalidate any prior warm signature before slicing begins so preemption by open()/update()
       // never unhides a live gridContainer whose cached buttons were detached or canvases zeroed.
