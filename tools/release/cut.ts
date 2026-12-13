@@ -1,9 +1,15 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { assertSafeOutDir } from './build';
+import {
+  bundleReleaseArtifacts,
+  type BundledArtifactRecord,
+  type ReleaseBundleReport,
+} from './bundle';
 import { runReleaseDiff, type ReleaseDiffReport } from './diff';
 import {
   packReleaseArchive,
@@ -58,6 +64,8 @@ export interface CutCliOptions {
   readonly outFile: string | null;
   readonly reportOut: string | null;
   readonly verifyReceipt: boolean;
+  readonly bundleOut: string | null;
+  readonly bundleForce: boolean;
   readonly testWorkers: number;
   readonly diffBase: string | null;
   readonly failOnBudget: boolean;
@@ -81,6 +89,7 @@ export interface ReleaseCutRunners {
   readonly runDiff?: typeof runReleaseDiff;
   readonly runSmoke?: (options: PreviewSmokeRunOptions) => Promise<PreviewSmokeReport>;
   readonly verifyReceipt?: typeof verifyReleaseReceipt;
+  readonly bundleArtifacts?: typeof bundleReleaseArtifacts;
 }
 
 export interface RunReleaseCutOptions {
@@ -90,6 +99,8 @@ export interface RunReleaseCutOptions {
   readonly outFile?: string | null;
   readonly reportOut?: string | null;
   readonly verifyReceipt?: boolean;
+  readonly bundleOut?: string | null;
+  readonly bundleForce?: boolean;
   readonly testWorkers?: number;
   readonly diffBase?: string | null;
   readonly failOnBudget?: boolean;
@@ -115,6 +126,33 @@ export interface CutStepRecord {
   readonly errors: readonly string[];
 }
 
+export interface ReleaseCutBundleSummary {
+  readonly ok: boolean;
+  readonly outDir: string;
+  readonly receiptPath: string;
+  readonly archivePath: string;
+  readonly sha256FilePath: string;
+  readonly releaseNotesPath: string;
+  readonly sha256SumsPath: string;
+  readonly screensDir: string | null;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly receiptMode: PreflightMode;
+  readonly archiveSha256: string;
+  readonly aggregateSha256: string;
+  readonly archiveBytes: number;
+  readonly archiveFileCount: number;
+  readonly budgetsOk: boolean;
+  readonly smokeIncluded: boolean;
+  readonly screenshotCount: number;
+  readonly sha256SumsSha256: string;
+  readonly artifactCount: number;
+  readonly verifiedManifestFileCount: number;
+  readonly artifacts: readonly BundledArtifactRecord[];
+  readonly durationMs: number;
+  readonly errors: readonly string[];
+}
+
 export interface ReleaseCutReport {
   readonly ok: boolean;
   readonly mode: PreflightMode;
@@ -123,6 +161,7 @@ export interface ReleaseCutReport {
   readonly releaseDir: string | null;
   readonly outFile: string | null;
   readonly reportOutPath: string | null;
+  readonly bundleOut?: string | null;
   readonly archivePath: string | null;
   readonly sha256FilePath: string | null;
   readonly archiveSha256: string | null;
@@ -137,6 +176,7 @@ export interface ReleaseCutReport {
   readonly diff: ReleaseDiffReport | null;
   readonly smoke: PreviewSmokeReport | null;
   readonly receiptVerification?: ReleaseReceiptVerifyReport | null;
+  readonly bundle?: ReleaseCutBundleSummary | null;
   readonly failureReasons: readonly string[];
 }
 
@@ -511,6 +551,132 @@ function assertSafeSmokeScreenshotsDir(rawDir: string, resolvedRepoRoot: string)
   return canonicalDir;
 }
 
+function getTrustedBundleAncestorRoots(extraRoot?: string): readonly string[] {
+  const rawRoots: string[] =
+    process.platform === 'darwin'
+      ? [os.tmpdir(), REPO_ROOT, '/tmp', '/var/tmp']
+      : [os.tmpdir(), REPO_ROOT];
+  if (extraRoot !== undefined) {
+    rawRoots.push(extraRoot);
+  }
+  const out: string[] = [];
+  for (const r of rawRoots) {
+    const resolved = path.resolve(r);
+    if (!out.some((existing) => pathsEqual(existing, resolved))) {
+      out.push(resolved);
+    }
+    const real = safeRealpath(resolved);
+    if (!out.some((existing) => pathsEqual(existing, real))) {
+      out.push(real);
+    }
+  }
+  return out;
+}
+
+function assertNoForbiddenSymlinkAncestorForBundleOut(
+  resolvedBundleOut: string,
+  resolvedRepoRoot: string,
+): void {
+  const resolvedTarget = path.resolve(resolvedBundleOut);
+  const trustedRoots = getTrustedBundleAncestorRoots(resolvedRepoRoot);
+  const containingTrustedRoots = trustedRoots.filter((root) =>
+    isSameOrSubpath(root, resolvedTarget),
+  );
+
+  // Collect strictly ancestor directories bottom-up as pure strings (zero fs I/O),
+  // stopping at any containing trusted root or filesystem root, then inspect top-down
+  // so no descendant behind a forbidden symlink/junction ancestor is ever lstatSync'd.
+  const ancestorsToCheck: string[] = [];
+  let cursor = path.dirname(resolvedTarget);
+  while (!pathsEqual(cursor, resolvedTarget)) {
+    if (containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))) {
+      break;
+    }
+    const parent = path.dirname(cursor);
+    if (pathsEqual(parent, cursor)) {
+      break;
+    }
+    ancestorsToCheck.push(cursor);
+    cursor = parent;
+  }
+  ancestorsToCheck.reverse();
+
+  for (const ancestor of ancestorsToCheck) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(ancestor);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        return;
+      }
+      if (code === 'ENOTDIR') {
+        throw new Error(
+          `Refusing --bundle-out "${resolvedBundleOut}": ancestor "${ancestor}" traverses a non-directory entry.`,
+        );
+      }
+      throw new Error(
+        `Refusing --bundle-out "${resolvedBundleOut}": failed ancestor inspection at "${ancestor}": ${formatUnknownError(err)}`,
+      );
+    }
+
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        `Refusing --bundle-out "${resolvedBundleOut}": traverses forbidden symbolic link/junction ancestor "${ancestor}".`,
+      );
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(
+        `Refusing --bundle-out "${resolvedBundleOut}": ancestor "${ancestor}" is not a directory.`,
+      );
+    }
+  }
+}
+
+function anyPathsOverlap(aList: readonly string[], bList: readonly string[]): boolean {
+  for (const a of aList) {
+    for (const b of bList) {
+      if (pathsOverlap(a, b)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function toCutBundleSummary(
+  bundleReport: ReleaseBundleReport,
+  overrideOk?: boolean,
+  overrideErrors?: readonly string[],
+): ReleaseCutBundleSummary {
+  return {
+    ok: overrideOk ?? bundleReport.ok,
+    outDir: bundleReport.outDir,
+    receiptPath: bundleReport.receiptPath,
+    archivePath: bundleReport.archivePath,
+    sha256FilePath: bundleReport.sha256FilePath,
+    releaseNotesPath: bundleReport.releaseNotesPath,
+    sha256SumsPath: bundleReport.sha256SumsPath,
+    screensDir: bundleReport.screensDir,
+    packageName: bundleReport.packageName,
+    packageVersion: bundleReport.packageVersion,
+    receiptMode: bundleReport.receiptMode,
+    archiveSha256: bundleReport.archiveSha256,
+    aggregateSha256: bundleReport.aggregateSha256,
+    archiveBytes: bundleReport.archiveBytes,
+    archiveFileCount: bundleReport.archiveFileCount,
+    budgetsOk: bundleReport.budgetsOk,
+    smokeIncluded: bundleReport.smokeIncluded,
+    screenshotCount: bundleReport.screenshotCount,
+    sha256SumsSha256: bundleReport.sha256SumsSha256,
+    artifactCount: bundleReport.artifacts.length,
+    verifiedManifestFileCount: bundleReport.manifestVerification.verifiedFileCount,
+    artifacts: bundleReport.artifacts,
+    durationMs: bundleReport.durationMs,
+    errors: overrideErrors ?? bundleReport.errors,
+  };
+}
+
 function writeCutReportAtomic(
   targetPath: string,
   expectedCanonicalParent: string,
@@ -738,6 +904,10 @@ export function parseCutCliArgs(
   let sawReportOut = false;
   let verifyReceipt = false;
   let sawVerifyReceipt = false;
+  let bundleOut: string | null = null;
+  let sawBundleOut = false;
+  let bundleForce = false;
+  let sawBundleForce = false;
 
   let testWorkers = 2;
   let sawTestWorkers = false;
@@ -950,6 +1120,26 @@ export function parseCutCliArgs(
       }
       verifyReceipt = true;
       sawVerifyReceipt = true;
+    } else if (arg === '--bundle-out') {
+      if (sawBundleOut) {
+        throw new Error('Duplicate --bundle-out option.');
+      }
+      const { resolved, nextIdx } = consumePathArg('--bundle-out', i);
+      bundleOut = resolved;
+      sawBundleOut = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--bundle-out=')) {
+      if (sawBundleOut) {
+        throw new Error('Duplicate --bundle-out option.');
+      }
+      bundleOut = validatePathValue(arg.slice('--bundle-out='.length), '--bundle-out');
+      sawBundleOut = true;
+    } else if (arg === '--bundle-force') {
+      if (sawBundleForce) {
+        throw new Error('Duplicate --bundle-force option.');
+      }
+      bundleForce = true;
+      sawBundleForce = true;
     } else if (arg === '--test-workers') {
       if (sawTestWorkers) {
         throw new Error('Duplicate --test-workers option.');
@@ -1126,6 +1316,9 @@ export function parseCutCliArgs(
   if (verifyReceipt && reportOut === null) {
     throw new Error('Option --verify-receipt requires --report-out <file.json>.');
   }
+  if (bundleForce && bundleOut === null) {
+    throw new Error('Option --bundle-force requires --bundle-out <dir>.');
+  }
   if (diffBase === null) {
     if (failOnBudget) {
       throw new Error(
@@ -1167,6 +1360,8 @@ export function parseCutCliArgs(
     outFile,
     reportOut,
     verifyReceipt,
+    bundleOut,
+    bundleForce,
     testWorkers,
     diffBase,
     failOnBudget,
@@ -1659,6 +1854,124 @@ export async function runReleaseCut(
     effectiveReportOut = canonicalReportOut;
   }
 
+  const rawBundleOut: unknown = options.bundleOut !== undefined ? options.bundleOut : null;
+  const rawBundleForce: unknown = options.bundleForce !== undefined ? options.bundleForce : false;
+  if (typeof rawBundleForce !== 'boolean') {
+    throw new Error(
+      `Invalid --bundle-force="${formatUntrustedValue(rawBundleForce)}" (expected boolean).`,
+    );
+  }
+  const bundleForce = rawBundleForce;
+  if (bundleForce && rawBundleOut === null) {
+    throw new Error('Option --bundle-force requires --bundle-out <dir>.');
+  }
+
+  let resolvedBundleOut: string | null = null;
+  let effectiveBundleOut: string | null = null;
+  let canonicalBundleOut: string | null = null;
+  if (rawBundleOut !== null) {
+    if (
+      typeof rawBundleOut !== 'string' ||
+      rawBundleOut.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawBundleOut)
+    ) {
+      throw new Error('Option --bundle-out requires a non-empty valid path.');
+    }
+    assertSafeWindowsDirSegments(rawBundleOut, rawBundleOut, '--bundle-out');
+    resolvedBundleOut = path.resolve(resolvedRepoRoot, rawBundleOut);
+    assertSafeWindowsDirSegments(resolvedBundleOut, resolvedBundleOut, '--bundle-out');
+    assertNoForbiddenSymlinkAncestorForBundleOut(resolvedBundleOut, resolvedRepoRoot);
+    canonicalBundleOut = assertSafeOutDir(resolvedBundleOut, resolvedRepoRoot);
+    assertSafeWindowsDirSegments(canonicalBundleOut, resolvedBundleOut, '--bundle-out');
+
+    let existingBundleStat: fs.Stats | null = null;
+    try {
+      existingBundleStat = fs.lstatSync(canonicalBundleOut);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw new Error(
+          `Refusing --bundle-out "${canonicalBundleOut}": cannot inspect target (${formatUnknownError(err)}).`,
+        );
+      }
+    }
+    if (existingBundleStat !== null) {
+      if (existingBundleStat.isSymbolicLink()) {
+        throw new Error(
+          `Refusing --bundle-out "${canonicalBundleOut}": target must not be a symbolic link.`,
+        );
+      }
+      if (!existingBundleStat.isDirectory()) {
+        throw new Error(
+          `Refusing --bundle-out "${canonicalBundleOut}": existing target is not a directory.`,
+        );
+      }
+    }
+
+    const bundleCandidates = [resolvedBundleOut, canonicalBundleOut];
+    if (anyPathsOverlap(bundleCandidates, [safeOutDir, canonicalOutDir])) {
+      throw new Error(
+        `Refusing --bundle-out "${canonicalBundleOut}" overlapping build --out-dir "${safeOutDir}".`,
+      );
+    }
+    if (effectiveOutFile !== null && canonicalOutFile !== null && canonicalOutSha !== null) {
+      if (anyPathsOverlap(bundleCandidates, [effectiveOutFile, canonicalOutFile, canonicalOutSha])) {
+        throw new Error(
+          `Refusing --bundle-out "${canonicalBundleOut}" overlapping archive output --out "${effectiveOutFile}".`,
+        );
+      }
+    } else if (effectiveReleaseDir !== null && canonicalReleaseDir !== null) {
+      if (anyPathsOverlap(bundleCandidates, [effectiveReleaseDir, canonicalReleaseDir])) {
+        throw new Error(
+          `Refusing --bundle-out "${canonicalBundleOut}" overlapping archive output --release-dir "${effectiveReleaseDir}".`,
+        );
+      }
+      if (
+        predictedDefaultArchive !== null &&
+        canonicalPredictedArchive !== null &&
+        canonicalPredictedSha !== null &&
+        anyPathsOverlap(bundleCandidates, [canonicalPredictedArchive, canonicalPredictedSha])
+      ) {
+        throw new Error(
+          `Refusing --bundle-out "${canonicalBundleOut}" overlapping expected archive output "${predictedDefaultArchive}".`,
+        );
+      }
+    }
+    if (
+      resolvedDiffBase !== null &&
+      canonicalDiffBase !== null &&
+      anyPathsOverlap(bundleCandidates, [resolvedDiffBase, canonicalDiffBase])
+    ) {
+      throw new Error(
+        `Refusing --bundle-out "${canonicalBundleOut}" overlapping --diff-base "${resolvedDiffBase}".`,
+      );
+    }
+    if (
+      effectiveSmokeScreenshotsDir !== null &&
+      canonicalSmokeScreenshotsDir !== null &&
+      anyPathsOverlap(bundleCandidates, [effectiveSmokeScreenshotsDir, canonicalSmokeScreenshotsDir])
+    ) {
+      throw new Error(
+        `Refusing --bundle-out "${canonicalBundleOut}" overlapping --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}".`,
+      );
+    }
+    if (
+      effectiveReportOut !== null &&
+      canonicalReportOut !== null &&
+      anyPathsOverlap(bundleCandidates, [effectiveReportOut, canonicalReportOut])
+    ) {
+      throw new Error(
+        `Refusing --bundle-out "${canonicalBundleOut}" overlapping release report --report-out "${effectiveReportOut}".`,
+      );
+    }
+    if (existingBundleStat !== null && !bundleForce) {
+      throw new Error(
+        `Refusing to overwrite existing --bundle-out directory "${canonicalBundleOut}" (pass --bundle-force to replace it atomically).`,
+      );
+    }
+    effectiveBundleOut = canonicalBundleOut;
+  }
+
   const checkAborted = (): void => {
     if (signal?.aborted) {
       throw new Error('Release cut aborted by signal.');
@@ -1720,6 +2033,7 @@ export async function runReleaseCut(
       releaseDir: effectiveReleaseDir,
       outFile: effectiveOutFile,
       reportOutPath: reportOutConflictBlocked ? null : effectiveReportOut,
+      bundleOut: effectiveBundleOut,
       archivePath: verifiedPack !== null ? nonEmptyString(verifiedPack.archivePath) : null,
       sha256FilePath: verifiedPack !== null ? nonEmptyString(verifiedPack.sha256FilePath) : null,
       archiveSha256: verifiedPack !== null ? nonEmptyString(verifiedPack.archiveSha256) : null,
@@ -1740,6 +2054,7 @@ export async function runReleaseCut(
       verifyArchive: verifyReport,
       diff: diffReport,
       smoke: smokeReport,
+      ...(effectiveBundleOut === null || failureReasons.length > 0 ? { bundle: null } : {}),
       failureReasons,
     };
 
@@ -1779,6 +2094,47 @@ export async function runReleaseCut(
       );
     }
 
+    const tryCanonical = (targetPath: string | null): string | null => {
+      const clean = nonEmptyString(targetPath);
+      if (clean === null) {
+        return null;
+      }
+      try {
+        return resolveCanonicalThroughExistingAncestor(clean);
+      } catch {
+        return null;
+      }
+    };
+
+    const persistFailedReportOnDisk = (
+      failedReport: ReleaseCutReport,
+      stageTag: 'verify-receipt' | 'bundle',
+    ): ReleaseCutReport => {
+      if (effectiveReportOut === null || canonicalReportOut === null || reportOutConflictBlocked) {
+        return failedReport;
+      }
+      try {
+        writeCutReportAtomic(
+          effectiveReportOut,
+          path.dirname(canonicalReportOut),
+          failedReport,
+          resolvedRepoRoot,
+        );
+        return failedReport;
+      } catch (writeErr: unknown) {
+        const writeMsg = formatUnknownError(writeErr);
+        return {
+          ...failedReport,
+          failureReasons: [
+            ...failedReport.failureReasons,
+            `[${stageTag}] FAIL (failed to update receipt on disk): ${writeMsg}`,
+          ],
+        };
+      }
+    };
+
+    let currentReport: ReleaseCutReport = report;
+
     if (verifyReceipt && effectiveReportOut !== null && canonicalReportOut !== null && !reportOutConflictBlocked) {
       if (!report.ok) {
         return {
@@ -1786,37 +2142,6 @@ export async function runReleaseCut(
           receiptVerification: null,
         };
       }
-      const tryCanonical = (targetPath: string | null): string | null => {
-        const clean = nonEmptyString(targetPath);
-        if (clean === null) {
-          return null;
-        }
-        try {
-          return resolveCanonicalThroughExistingAncestor(clean);
-        } catch {
-          return null;
-        }
-      };
-      const persistFailedVerifyReceipt = (failedReport: ReleaseCutReport): ReleaseCutReport => {
-        try {
-          writeCutReportAtomic(
-            effectiveReportOut,
-            path.dirname(canonicalReportOut),
-            failedReport,
-            resolvedRepoRoot,
-          );
-          return failedReport;
-        } catch (writeErr: unknown) {
-          const writeMsg = formatUnknownError(writeErr);
-          return {
-            ...failedReport,
-            failureReasons: [
-              ...failedReport.failureReasons,
-              `[verify-receipt] FAIL (failed to update receipt on disk): ${writeMsg}`,
-            ],
-          };
-        }
-      };
 
       checkAborted();
       const verifyReceiptFn = runners.verifyReceipt ?? verifyReleaseReceipt;
@@ -1962,56 +2287,706 @@ export async function runReleaseCut(
           }
 
           if (verifyProvenanceErrors.length === 0) {
-            return {
+            currentReport = {
               ...report,
               receiptVerification,
             };
+          } else {
+            const combinedErrors = [...receiptVerification.errors, ...verifyProvenanceErrors];
+            const normalizedVerification: ReleaseReceiptVerifyReport = {
+              ...receiptVerification,
+              ok: false,
+              errors: combinedErrors,
+            };
+            const firstMismatch = combinedErrors[0] ?? 'verifyReceipt provenance mismatch.';
+            return persistFailedReportOnDisk(
+              {
+                ...report,
+                ok: false,
+                bundleOut: effectiveBundleOut,
+                bundle: null,
+                receiptVerification: normalizedVerification,
+                failureReasons: [
+                  ...report.failureReasons,
+                  `[verify-receipt] FAIL (${combinedErrors.length} error(s)): ${firstMismatch}`,
+                ],
+              },
+              'verify-receipt',
+            );
           }
-
-          const combinedErrors = [...receiptVerification.errors, ...verifyProvenanceErrors];
-          const normalizedVerification: ReleaseReceiptVerifyReport = {
-            ...receiptVerification,
-            ok: false,
-            errors: combinedErrors,
-          };
-          const firstMismatch = combinedErrors[0] ?? 'verifyReceipt provenance mismatch.';
-          return persistFailedVerifyReceipt({
-            ...report,
-            ok: false,
-            receiptVerification: normalizedVerification,
-            failureReasons: [
-              ...report.failureReasons,
-              `[verify-receipt] FAIL (${combinedErrors.length} error(s)): ${firstMismatch}`,
-            ],
-          });
+        } else {
+          const firstErr =
+            receiptVerification.errors[0] ?? 'Receipt verification reported ok=false.';
+          return persistFailedReportOnDisk(
+            {
+              ...report,
+              ok: false,
+              bundleOut: effectiveBundleOut,
+              bundle: null,
+              receiptVerification,
+              failureReasons: [
+                ...report.failureReasons,
+                `[verify-receipt] FAIL (${receiptVerification.errors.length} error(s)): ${firstErr}`,
+              ],
+            },
+            'verify-receipt',
+          );
         }
-
-        const firstErr =
-          receiptVerification.errors[0] ?? 'Receipt verification reported ok=false.';
-        return persistFailedVerifyReceipt({
-          ...report,
-          ok: false,
-          receiptVerification,
-          failureReasons: [
-            ...report.failureReasons,
-            `[verify-receipt] FAIL (${receiptVerification.errors.length} error(s)): ${firstErr}`,
-          ],
-        });
       } catch (err: unknown) {
         if (signal?.aborted) {
           throw err;
         }
         const msg = formatUnknownError(err);
-        return persistFailedVerifyReceipt({
-          ...report,
-          ok: false,
-          receiptVerification: null,
-          failureReasons: [...report.failureReasons, `[verify-receipt] FAIL: ${msg}`],
-        });
+        return persistFailedReportOnDisk(
+          {
+            ...report,
+            ok: false,
+            bundleOut: effectiveBundleOut,
+            bundle: null,
+            receiptVerification: null,
+            failureReasons: [...report.failureReasons, `[verify-receipt] FAIL: ${msg}`],
+          },
+          'verify-receipt',
+        );
       }
     }
 
-    return report;
+    if (
+      effectiveBundleOut !== null &&
+      canonicalBundleOut !== null &&
+      resolvedBundleOut !== null
+    ) {
+      if (!currentReport.ok) {
+        return {
+          ...currentReport,
+          bundleOut: effectiveBundleOut,
+          bundle: null,
+        };
+      }
+
+      checkAborted();
+      let tempReceiptDir: string | null = null;
+      try {
+        // Pre-bundle TOCTOU & dynamic overlap guards (strictly top-down ancestor check + live target check).
+        assertNoForbiddenSymlinkAncestorForBundleOut(resolvedBundleOut, resolvedRepoRoot);
+        const liveCanonicalBundleOut = assertSafeOutDir(resolvedBundleOut, resolvedRepoRoot);
+        assertSafeWindowsDirSegments(liveCanonicalBundleOut, resolvedBundleOut, '--bundle-out');
+        if (!pathsEqual(liveCanonicalBundleOut, canonicalBundleOut)) {
+          throw new Error(
+            `Refusing --bundle-out "${effectiveBundleOut}": canonical target changed during cut.`,
+          );
+        }
+
+        // Re-check live target before creating ephemeral temp receipt dir (closes mid-flight creation TOCTOU!).
+        let liveBundleStat: fs.Stats | null = null;
+        try {
+          liveBundleStat = fs.lstatSync(liveCanonicalBundleOut);
+        } catch (err: unknown) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code !== 'ENOENT') {
+            throw new Error(
+              `Refusing --bundle-out "${effectiveBundleOut}": cannot inspect target (${formatUnknownError(err)}).`,
+            );
+          }
+        }
+        if (liveBundleStat !== null) {
+          if (liveBundleStat.isSymbolicLink() || !liveBundleStat.isDirectory()) {
+            throw new Error(
+              `Refusing --bundle-out "${effectiveBundleOut}": target is no longer a regular directory.`,
+            );
+          }
+          if (!bundleForce) {
+            throw new Error(
+              `Refusing to overwrite existing --bundle-out directory "${effectiveBundleOut}" created during cut (pass --bundle-force to replace it atomically).`,
+            );
+          }
+        }
+
+        const packedArchivePath = nonEmptyString(packReport?.archivePath);
+        const packedShaPath = nonEmptyString(packReport?.sha256FilePath);
+        if (
+          packedArchivePath !== null &&
+          pathsOverlap(
+            resolveCanonicalThroughExistingAncestor(packedArchivePath),
+            liveCanonicalBundleOut,
+          )
+        ) {
+          throw new Error(
+            `Refusing --bundle-out "${effectiveBundleOut}" overlapping packed archive "${packedArchivePath}".`,
+          );
+        }
+        if (
+          packedShaPath !== null &&
+          pathsOverlap(
+            resolveCanonicalThroughExistingAncestor(packedShaPath),
+            liveCanonicalBundleOut,
+          )
+        ) {
+          throw new Error(
+            `Refusing --bundle-out "${effectiveBundleOut}" overlapping packed checksum "${packedShaPath}".`,
+          );
+        }
+        const liveShots = smokeReport?.rootPreview.screenshots ?? null;
+        if (liveShots !== null) {
+          const shotDir = nonEmptyString(liveShots.outputDir);
+          if (
+            shotDir !== null &&
+            pathsOverlap(resolveCanonicalThroughExistingAncestor(shotDir), liveCanonicalBundleOut)
+          ) {
+            throw new Error(
+              `Refusing --bundle-out "${effectiveBundleOut}" overlapping smoke screenshots directory "${shotDir}".`,
+            );
+          }
+          for (const shotFile of liveShots.files) {
+            const shotPath = nonEmptyString(shotFile.filePath);
+            if (
+              shotPath !== null &&
+              pathsOverlap(resolveCanonicalThroughExistingAncestor(shotPath), liveCanonicalBundleOut)
+            ) {
+              throw new Error(
+                `Refusing --bundle-out "${effectiveBundleOut}" overlapping smoke screenshot "${shotPath}".`,
+              );
+            }
+          }
+        }
+
+        let sourceReceiptPath: string;
+        let canonicalSourceReceiptPath: string;
+        if (effectiveReportOut !== null && canonicalReportOut !== null && !reportOutConflictBlocked) {
+          sourceReceiptPath = effectiveReportOut;
+          canonicalSourceReceiptPath = canonicalReportOut;
+        } else {
+          checkAborted();
+          const canonicalTmpRoot = safeRealpath(os.tmpdir());
+          tempReceiptDir = fs.mkdtempSync(
+            path.join(canonicalTmpRoot, 'nightcodex-cut-bundle-receipt-'),
+          );
+          const canonicalTempDir = resolveStrictRealpath(tempReceiptDir);
+          if (pathsOverlap(canonicalTempDir, liveCanonicalBundleOut)) {
+            throw new Error(
+              `Refusing ephemeral receipt directory "${canonicalTempDir}" overlapping --bundle-out "${effectiveBundleOut}".`,
+            );
+          }
+          const tempReceiptPath = path.join(canonicalTempDir, 'receipt.json');
+          writeCutReportAtomic(tempReceiptPath, canonicalTempDir, report, resolvedRepoRoot);
+          sourceReceiptPath = tempReceiptPath;
+          canonicalSourceReceiptPath = resolveStrictRealpath(tempReceiptPath);
+        }
+
+        checkAborted();
+        const bundleArtifactsFn = runners.bundleArtifacts ?? bundleReleaseArtifacts;
+        const bundleReport = bundleArtifactsFn({
+          receiptPath: sourceReceiptPath,
+          outDir: canonicalBundleOut,
+          requireFull: mode === 'full',
+          requireSmoke: smoke,
+          requireScreenshots: smoke && effectiveSmokeScreenshotsDir !== null,
+          force: bundleForce,
+          repoRoot: resolvedRepoRoot,
+        });
+        checkAborted();
+
+        if (bundleReport.ok) {
+          const bundleProvenanceErrors: string[] = [];
+          if (bundleReport.errors.length > 0) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts returned ok=true with ${bundleReport.errors.length} error(s).`,
+            );
+          }
+          const reportedBundleOutCanonical = tryCanonical(bundleReport.outDir);
+          if (
+            reportedBundleOutCanonical === null ||
+            !pathsEqual(reportedBundleOutCanonical, canonicalBundleOut)
+          ) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts outDir mismatch: expected "${canonicalBundleOut}", got "${formatUntrustedValue(bundleReport.outDir)}".`,
+            );
+          }
+          const reportedSourceReceiptCanonical = tryCanonical(bundleReport.sourceReceiptPath);
+          if (
+            reportedSourceReceiptCanonical === null ||
+            !pathsEqual(reportedSourceReceiptCanonical, canonicalSourceReceiptPath)
+          ) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts sourceReceiptPath mismatch: expected "${canonicalSourceReceiptPath}", got "${formatUntrustedValue(bundleReport.sourceReceiptPath)}".`,
+            );
+          }
+
+          const expectedArchiveBase =
+            currentReport.archivePath !== null ? path.basename(currentReport.archivePath) : null;
+          const expectedShaBase =
+            currentReport.sha256FilePath !== null
+              ? path.basename(currentReport.sha256FilePath)
+              : null;
+          const bundledFileChecks: readonly {
+            readonly label: string;
+            readonly value: string;
+            readonly expectedBasename: string | null;
+          }[] = [
+            { label: 'receiptPath', value: bundleReport.receiptPath, expectedBasename: 'receipt.json' },
+            { label: 'archivePath', value: bundleReport.archivePath, expectedBasename: expectedArchiveBase },
+            { label: 'sha256FilePath', value: bundleReport.sha256FilePath, expectedBasename: expectedShaBase },
+            { label: 'releaseNotesPath', value: bundleReport.releaseNotesPath, expectedBasename: 'RELEASE_NOTES.md' },
+            { label: 'sha256SumsPath', value: bundleReport.sha256SumsPath, expectedBasename: 'SHA256SUMS' },
+          ];
+          for (const check of bundledFileChecks) {
+            const canonicalFile = tryCanonical(check.value);
+            if (
+              canonicalFile === null ||
+              !isStrictSubpath(canonicalBundleOut, canonicalFile) ||
+              !pathsEqual(path.dirname(canonicalFile), canonicalBundleOut) ||
+              (check.expectedBasename !== null &&
+                path.basename(canonicalFile) !== check.expectedBasename)
+            ) {
+              bundleProvenanceErrors.push(
+                `bundleArtifacts ${check.label} "${formatUntrustedValue(check.value)}" does not match expected file directly inside "${canonicalBundleOut}".`,
+              );
+            }
+          }
+
+          if (bundleReport.receiptMode !== mode) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts receiptMode mismatch: expected "${mode}", got "${formatUntrustedValue(bundleReport.receiptMode)}".`,
+            );
+          }
+          if (
+            currentReport.packageName === null ||
+            currentReport.packageVersion === null ||
+            bundleReport.packageName !== currentReport.packageName ||
+            bundleReport.packageVersion !== currentReport.packageVersion
+          ) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts package identity mismatch: expected "${String(currentReport.packageName)}@${String(currentReport.packageVersion)}", got "${formatUntrustedValue(bundleReport.packageName)}@${formatUntrustedValue(bundleReport.packageVersion)}".`,
+            );
+          }
+          if (
+            currentReport.archiveSha256 === null ||
+            !SHA256_HEX_RE.test(bundleReport.archiveSha256) ||
+            bundleReport.archiveSha256 !== currentReport.archiveSha256
+          ) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts archiveSha256 mismatch: expected "${String(currentReport.archiveSha256)}", got "${formatUntrustedValue(bundleReport.archiveSha256)}".`,
+            );
+          }
+          if (
+            currentReport.aggregateSha256 === null ||
+            !SHA256_HEX_RE.test(bundleReport.aggregateSha256) ||
+            bundleReport.aggregateSha256 !== currentReport.aggregateSha256
+          ) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts aggregateSha256 mismatch: expected "${String(currentReport.aggregateSha256)}", got "${formatUntrustedValue(bundleReport.aggregateSha256)}".`,
+            );
+          }
+          if (
+            verifiedPack === null ||
+            bundleReport.archiveBytes !== verifiedPack.archiveBytes ||
+            (verifiedVerify !== null && bundleReport.archiveBytes !== verifiedVerify.archiveBytes)
+          ) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts archiveBytes mismatch: expected ${String(verifiedPack?.archiveBytes)}, got ${formatUntrustedValue(bundleReport.archiveBytes)}.`,
+            );
+          }
+          if (
+            verifiedPack === null ||
+            bundleReport.archiveFileCount !== verifiedPack.fileCount ||
+            (verifiedVerify !== null && bundleReport.archiveFileCount !== verifiedVerify.fileCount)
+          ) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts archiveFileCount mismatch: expected ${String(verifiedPack?.fileCount)}, got ${formatUntrustedValue(bundleReport.archiveFileCount)}.`,
+            );
+          }
+          if (bundleReport.budgetsOk !== true) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts reported budgetsOk=${formatUntrustedValue(bundleReport.budgetsOk)}.`,
+            );
+          }
+          if (bundleReport.smokeIncluded !== smoke) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts smokeIncluded mismatch: expected ${String(smoke)}, got ${formatUntrustedValue(bundleReport.smokeIncluded)}.`,
+            );
+          }
+
+          const smokeHasScreenshots =
+            smoke &&
+            smokeReport !== null &&
+            smokeReport.rootPreview.screenshots !== null;
+          const expectedScreenshotCount =
+            smoke && (effectiveSmokeScreenshotsDir !== null || smokeHasScreenshots) ? 3 : 0;
+          if (bundleReport.screenshotCount !== expectedScreenshotCount) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts screenshotCount mismatch: expected ${expectedScreenshotCount}, got ${formatUntrustedValue(bundleReport.screenshotCount)}.`,
+            );
+          }
+          if (expectedScreenshotCount === 3) {
+            const canonicalScreensDir = tryCanonical(bundleReport.screensDir);
+            const expectedScreensDir = path.join(canonicalBundleOut, 'screens');
+            if (
+              canonicalScreensDir === null ||
+              !pathsEqual(canonicalScreensDir, expectedScreensDir)
+            ) {
+              bundleProvenanceErrors.push(
+                `bundleArtifacts screensDir mismatch: expected "${expectedScreensDir}", got "${formatUntrustedValue(bundleReport.screensDir)}".`,
+              );
+            }
+          } else if (bundleReport.screensDir !== null) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts returned unexpected screensDir "${formatUntrustedValue(bundleReport.screensDir)}" when no screenshots were captured.`,
+            );
+          }
+
+          if (!SHA256_HEX_RE.test(bundleReport.sha256SumsSha256)) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts sha256SumsSha256 must be a 64-character lowercase hex string (got "${formatUntrustedValue(bundleReport.sha256SumsSha256)}").`,
+            );
+          }
+
+          const expectedArtifactCount = 4 + expectedScreenshotCount;
+          const expectedSmokeShotByKind = new Map<
+            'explore' | 'battle' | 'final',
+            { readonly filename: string; readonly bytes: number }
+          >();
+          const expectedSmokeShotBytesByRel = new Map<string, number>();
+          if (expectedScreenshotCount === 3 && liveShots !== null) {
+            for (const sf of liveShots.files) {
+              expectedSmokeShotByKind.set(sf.kind, { filename: sf.filename, bytes: sf.bytes });
+              expectedSmokeShotBytesByRel.set(`screens/${sf.filename}`, sf.bytes);
+            }
+          }
+
+          if (bundleReport.artifacts.length !== expectedArtifactCount) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts artifact count mismatch: expected ${expectedArtifactCount}, got ${bundleReport.artifacts.length}.`,
+            );
+          } else {
+            const archiveArtifacts = bundleReport.artifacts.filter((a) => a.kind === 'archive');
+            const checksumArtifacts = bundleReport.artifacts.filter((a) => a.kind === 'checksum');
+            const receiptArtifacts = bundleReport.artifacts.filter((a) => a.kind === 'receipt');
+            const notesArtifacts = bundleReport.artifacts.filter((a) => a.kind === 'notes');
+            const shotArtifacts = bundleReport.artifacts.filter((a) => a.kind === 'screenshot');
+            const firstArchiveArtifact = archiveArtifacts[0];
+            const firstChecksumArtifact = checksumArtifacts[0];
+            const firstReceiptArtifact = receiptArtifacts[0];
+            const firstNotesArtifact = notesArtifacts[0];
+            const seenArtifactLower = new Set<string>();
+            let allArtifactsWellFormed = true;
+            for (const a of bundleReport.artifacts) {
+              const lowerRel = a.relativePath.toLowerCase();
+              if (
+                a.relativePath.length === 0 ||
+                seenArtifactLower.has(lowerRel) ||
+                !SHA256_HEX_RE.test(a.sha256) ||
+                !Number.isSafeInteger(a.bytes) ||
+                a.bytes <= 0
+              ) {
+                allArtifactsWellFormed = false;
+                break;
+              }
+              seenArtifactLower.add(lowerRel);
+            }
+            const seenShotBaseLower = new Set<string>();
+            let allShotPathsValid = true;
+            for (const a of shotArtifacts) {
+              if (!a.relativePath.startsWith('screens/')) {
+                allShotPathsValid = false;
+                break;
+              }
+              const shotBase = a.relativePath.slice('screens/'.length);
+              const lowerBase = shotBase.toLowerCase();
+              if (!isCleanPngFilename(shotBase) || seenShotBaseLower.has(lowerBase)) {
+                allShotPathsValid = false;
+                break;
+              }
+              seenShotBaseLower.add(lowerBase);
+              if (expectedSmokeShotBytesByRel.size > 0) {
+                const expectedShotBytes = expectedSmokeShotBytesByRel.get(a.relativePath);
+                if (expectedShotBytes === undefined || a.bytes !== expectedShotBytes) {
+                  allShotPathsValid = false;
+                  break;
+                }
+              }
+            }
+            if (
+              expectedSmokeShotBytesByRel.size > 0 &&
+              shotArtifacts.length !== expectedSmokeShotBytesByRel.size
+            ) {
+              allShotPathsValid = false;
+            }
+            if (
+              !allArtifactsWellFormed ||
+              !allShotPathsValid ||
+              archiveArtifacts.length !== 1 ||
+              firstArchiveArtifact === undefined ||
+              expectedArchiveBase === null ||
+              firstArchiveArtifact.relativePath !== expectedArchiveBase ||
+              firstArchiveArtifact.sha256 !== currentReport.archiveSha256 ||
+              (verifiedPack !== null && firstArchiveArtifact.bytes !== verifiedPack.archiveBytes) ||
+              checksumArtifacts.length !== 1 ||
+              firstChecksumArtifact === undefined ||
+              expectedShaBase === null ||
+              firstChecksumArtifact.relativePath !== expectedShaBase ||
+              receiptArtifacts.length !== 1 ||
+              firstReceiptArtifact === undefined ||
+              firstReceiptArtifact.relativePath !== 'receipt.json' ||
+              notesArtifacts.length !== 1 ||
+              firstNotesArtifact === undefined ||
+              firstNotesArtifact.relativePath !== 'RELEASE_NOTES.md' ||
+              shotArtifacts.length !== expectedScreenshotCount
+            ) {
+              bundleProvenanceErrors.push(
+                'bundleArtifacts artifact inventory is incomplete or mismatched with verified cut outputs.',
+              );
+            }
+          }
+
+          const mv = bundleReport.manifestVerification;
+          let manifestEntriesMatch =
+            mv.ok &&
+            mv.errors.length === 0 &&
+            nonEmptyString(mv.bundleDir) !== null &&
+            mv.verifiedFileCount === expectedArtifactCount &&
+            mv.entries.length === expectedArtifactCount &&
+            bundleReport.artifacts.length === expectedArtifactCount;
+          if (manifestEntriesMatch) {
+            const entryByExact = new Map<string, string>();
+            const seenEntryLower = new Set<string>();
+            for (const entry of mv.entries) {
+              const lowerPath = entry.relativePath.toLowerCase();
+              if (
+                entry.relativePath.length === 0 ||
+                seenEntryLower.has(lowerPath) ||
+                !SHA256_HEX_RE.test(entry.sha256)
+              ) {
+                manifestEntriesMatch = false;
+                break;
+              }
+              seenEntryLower.add(lowerPath);
+              entryByExact.set(entry.relativePath, entry.sha256);
+            }
+            if (manifestEntriesMatch) {
+              for (const artifact of bundleReport.artifacts) {
+                if (entryByExact.get(artifact.relativePath) !== artifact.sha256) {
+                  manifestEntriesMatch = false;
+                  break;
+                }
+              }
+            }
+          }
+          if (!manifestEntriesMatch) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts manifestVerification failed or diverged from artifact inventory (${mv.verifiedFileCount}/${expectedArtifactCount} file(s), ${mv.entries.length} entries).`,
+            );
+          }
+
+          const expectedSourceArchiveCanonical =
+            currentReport.archivePath !== null ? tryCanonical(currentReport.archivePath) : null;
+          const expectedSourceShaCanonical =
+            currentReport.sha256FilePath !== null ? tryCanonical(currentReport.sha256FilePath) : null;
+
+          const srcv = bundleReport.sourceVerification;
+          const srcvReceiptCanonical = tryCanonical(srcv.receiptPath);
+          const srcvArchiveCanonical =
+            srcv.archivePath !== null ? tryCanonical(srcv.archivePath) : null;
+          const srcvShaCanonical =
+            srcv.sha256FilePath !== null ? tryCanonical(srcv.sha256FilePath) : null;
+          if (
+            !srcv.ok ||
+            srcv.errors.length > 0 ||
+            srcv.resolutionMode !== 'in-place' ||
+            srcv.bundleDir !== null ||
+            srcvReceiptCanonical === null ||
+            !pathsEqual(srcvReceiptCanonical, canonicalSourceReceiptPath) ||
+            srcv.receiptMode !== mode ||
+            srcv.packageName !== currentReport.packageName ||
+            srcv.packageVersion !== currentReport.packageVersion ||
+            srcv.smokeIncluded !== smoke ||
+            srcv.archiveSha256 !== currentReport.archiveSha256 ||
+            srcv.aggregateSha256 !== currentReport.aggregateSha256 ||
+            expectedSourceArchiveCanonical === null ||
+            srcvArchiveCanonical === null ||
+            !pathsEqual(srcvArchiveCanonical, expectedSourceArchiveCanonical) ||
+            expectedSourceShaCanonical === null ||
+            srcvShaCanonical === null ||
+            !pathsEqual(srcvShaCanonical, expectedSourceShaCanonical) ||
+            srcv.archiveVerify === null ||
+            !srcv.archiveVerify.ok ||
+            !srcv.archiveVerify.budgetsOk ||
+            srcv.archiveVerify.archiveSha256 !== currentReport.archiveSha256 ||
+            srcv.archiveVerify.aggregateSha256 !== currentReport.aggregateSha256 ||
+            verifiedPack === null ||
+            srcv.archiveVerify.archiveBytes !== verifiedPack.archiveBytes ||
+            srcv.archiveVerify.fileCount !== verifiedPack.fileCount
+          ) {
+            bundleProvenanceErrors.push(
+              'bundleArtifacts sourceVerification failed or diverged from verified release cut provenance.',
+            );
+          }
+          if (!srcv.screenshots.ok || srcv.screenshots.errors.length > 0) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts sourceVerification screenshots reported ok=${String(srcv.screenshots.ok)} with ${srcv.screenshots.errors.length} error(s).`,
+            );
+          } else if (expectedScreenshotCount === 3) {
+            const hasAllThreeSourceKinds =
+              srcv.screenshots.files.length === 3 &&
+              (['explore', 'battle', 'final'] as const).every((kind) => {
+                const f = srcv.screenshots.files.find((entry) => entry.kind === kind && entry.ok);
+                if (f === undefined || !isCleanPngFilename(f.filename)) {
+                  return false;
+                }
+                const expectedShot = expectedSmokeShotByKind.get(kind);
+                return (
+                  expectedShot === undefined ||
+                  (f.filename === expectedShot.filename && f.actualBytes === expectedShot.bytes)
+                );
+              });
+            if (
+              !srcv.screenshots.checked ||
+              (effectiveSmokeScreenshotsDir !== null && !srcv.screenshots.required) ||
+              !hasAllThreeSourceKinds
+            ) {
+              bundleProvenanceErrors.push(
+                'bundleArtifacts sourceVerification screenshots provenance mismatch with smoke capture.',
+              );
+            }
+          } else if (srcv.screenshots.checked) {
+            bundleProvenanceErrors.push(
+              'bundleArtifacts sourceVerification screenshots unexpectedly checked when none were captured.',
+            );
+          }
+
+          const sv = bundleReport.stagedVerification;
+          if (
+            !sv.ok ||
+            sv.errors.length > 0 ||
+            sv.resolutionMode !== 'relocated' ||
+            nonEmptyString(sv.bundleDir) === null ||
+            path.basename(sv.receiptPath) !== 'receipt.json' ||
+            sv.archivePath === null ||
+            expectedArchiveBase === null ||
+            path.basename(sv.archivePath) !== expectedArchiveBase ||
+            sv.sha256FilePath === null ||
+            expectedShaBase === null ||
+            path.basename(sv.sha256FilePath) !== expectedShaBase ||
+            sv.receiptMode !== mode ||
+            sv.packageName !== currentReport.packageName ||
+            sv.packageVersion !== currentReport.packageVersion ||
+            sv.smokeIncluded !== smoke ||
+            sv.archiveSha256 !== currentReport.archiveSha256 ||
+            sv.aggregateSha256 !== currentReport.aggregateSha256 ||
+            sv.archiveVerify === null ||
+            !sv.archiveVerify.ok ||
+            !sv.archiveVerify.budgetsOk ||
+            sv.archiveVerify.archiveSha256 !== currentReport.archiveSha256 ||
+            sv.archiveVerify.aggregateSha256 !== currentReport.aggregateSha256 ||
+            verifiedPack === null ||
+            sv.archiveVerify.archiveBytes !== verifiedPack.archiveBytes ||
+            sv.archiveVerify.fileCount !== verifiedPack.fileCount
+          ) {
+            bundleProvenanceErrors.push(
+              'bundleArtifacts stagedVerification failed or diverged from verified release cut provenance.',
+            );
+          }
+          if (!sv.screenshots.ok || sv.screenshots.errors.length > 0) {
+            bundleProvenanceErrors.push(
+              `bundleArtifacts stagedVerification screenshots reported ok=${String(sv.screenshots.ok)} with ${sv.screenshots.errors.length} error(s).`,
+            );
+          } else if (expectedScreenshotCount === 3) {
+            const hasAllThreeStagedKinds =
+              sv.screenshots.files.length === 3 &&
+              (['explore', 'battle', 'final'] as const).every((kind) => {
+                const f = sv.screenshots.files.find((entry) => entry.kind === kind && entry.ok);
+                if (f === undefined || !isCleanPngFilename(f.filename)) {
+                  return false;
+                }
+                const expectedShot = expectedSmokeShotByKind.get(kind);
+                return (
+                  expectedShot === undefined ||
+                  (f.filename === expectedShot.filename && f.actualBytes === expectedShot.bytes)
+                );
+              });
+            if (
+              !sv.screenshots.checked ||
+              (effectiveSmokeScreenshotsDir !== null && !sv.screenshots.required) ||
+              !hasAllThreeStagedKinds
+            ) {
+              bundleProvenanceErrors.push(
+                'bundleArtifacts stagedVerification screenshots provenance mismatch for bundled screens/.',
+              );
+            }
+          } else if (sv.screenshots.checked) {
+            bundleProvenanceErrors.push(
+              'bundleArtifacts stagedVerification screenshots unexpectedly checked when none were captured.',
+            );
+          }
+
+          if (bundleProvenanceErrors.length === 0) {
+            const summary = toCutBundleSummary(bundleReport);
+            return {
+              ...currentReport,
+              bundleOut: summary.outDir,
+              bundle: summary,
+            };
+          }
+
+          const combinedErrors = [...bundleProvenanceErrors, ...bundleReport.errors];
+          const normalizedSummary = toCutBundleSummary(bundleReport, false, combinedErrors);
+          const firstMismatch = combinedErrors[0] ?? 'bundleArtifacts provenance mismatch.';
+          return persistFailedReportOnDisk(
+            {
+              ...currentReport,
+              ok: false,
+              bundleOut: effectiveBundleOut,
+              bundle: normalizedSummary,
+              failureReasons: [
+                ...currentReport.failureReasons,
+                `[bundle] FAIL (${combinedErrors.length} error(s)): ${firstMismatch}`,
+              ],
+            },
+            'bundle',
+          );
+        }
+
+        const failedSummary = toCutBundleSummary(bundleReport, false);
+        const firstErr = bundleReport.errors[0] ?? 'Release bundling reported ok=false.';
+        return persistFailedReportOnDisk(
+          {
+            ...currentReport,
+            ok: false,
+            bundleOut: effectiveBundleOut,
+            bundle: failedSummary,
+            failureReasons: [
+              ...currentReport.failureReasons,
+              `[bundle] FAIL (${bundleReport.errors.length} error(s)): ${firstErr}`,
+            ],
+          },
+          'bundle',
+        );
+      } catch (err: unknown) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        const msg = formatUnknownError(err);
+        return persistFailedReportOnDisk(
+          {
+            ...currentReport,
+            ok: false,
+            bundleOut: effectiveBundleOut,
+            bundle: null,
+            failureReasons: [...currentReport.failureReasons, `[bundle] FAIL: ${msg}`],
+          },
+          'bundle',
+        );
+      } finally {
+        if (tempReceiptDir !== null) {
+          try {
+            fs.rmSync(tempReceiptDir, { recursive: true, force: true });
+          } catch {
+            // Best-effort cleanup of ephemeral bundle receipt directory.
+          }
+        }
+      }
+    }
+
+    return currentReport;
   };
 
   // Stage 1: Release preflight (typecheck, data validation, strict parity, reproducible build, 4 audits, tests)
@@ -2182,6 +3157,16 @@ export async function runReleaseCut(
           ) {
             throw new Error(
               `Refusing expected archive output "${expectedArchivePath}" overlapping --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}".`,
+            );
+          }
+          if (
+            effectiveBundleOut !== null &&
+            canonicalBundleOut !== null &&
+            (pathsOverlap(canonicalExpectedArchive, canonicalBundleOut) ||
+              pathsOverlap(canonicalExpectedSha, canonicalBundleOut))
+          ) {
+            throw new Error(
+              `Refusing expected archive output "${expectedArchivePath}" overlapping --bundle-out "${effectiveBundleOut}".`,
             );
           }
         }
@@ -2730,6 +3715,8 @@ export function formatCutUsage(): string {
     '  --out <file.tar.gz>              Explicit output .tar.gz path (mutually exclusive with --release-dir)',
     '  --report-out <file.json>         Atomically write persistent ReleaseCutReport JSON receipt (PASS or FAIL)',
     '  --verify-receipt                 Re-verify the written receipt & bundle offline via verify:receipt (requires --report-out)',
+    '  --bundle-out <dir>               Atomically stage a self-contained handoff bundle via bundle:release on PASS',
+    '  --bundle-force                   Atomically replace an existing non-symlink --bundle-out directory (requires --bundle-out)',
     '',
     'Diff Options (all gate flags require --diff-base):',
     '  --diff-base <path>               Baseline release input (build-manifest.json, dist dir, or .tar.gz)',
@@ -2775,6 +3762,9 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   }
   if (report.reportOutPath !== null) {
     lines.push(`Report     : ${report.reportOutPath}`);
+  }
+  if (report.bundleOut !== undefined && report.bundleOut !== null) {
+    lines.push(`Bundle Out : ${report.bundleOut}`);
   }
   lines.push('');
 
@@ -2840,6 +3830,18 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
     lines.push(
       `ReceiptVerify: ${rv.ok ? 'PASS' : 'FAIL'} (${rv.durationMs.toFixed(2)} ms, mode=${rv.resolutionMode}${shotInfo})`,
     );
+  }
+
+  if (report.bundle !== undefined && report.bundle !== null) {
+    const b = report.bundle;
+    const shotInfo = b.screenshotCount > 0 ? `, screenshots=${b.screenshotCount}/3` : '';
+    const shaSuffix =
+      b.sha256SumsSha256.length >= 12 ? `, sha256sums=${b.sha256SumsSha256.slice(0, 12)}` : '';
+    lines.push('');
+    lines.push(
+      `Bundle       : ${b.ok ? 'PASS' : 'FAIL'} (${b.durationMs.toFixed(2)} ms, files=${b.artifactCount}${shotInfo}${shaSuffix})`,
+    );
+    lines.push(`  Bundle Dir : ${b.outDir}`);
   }
 
   if (report.failureReasons.length > 0) {

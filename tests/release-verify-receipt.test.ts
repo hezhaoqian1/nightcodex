@@ -1929,4 +1929,45 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17 compatibility: accepts valid ReleaseCutReport receipts carrying bundleOut / bundle metadata while still rejecting failed-bundle receipts (ok: false)', () => {
+    const tmp = makeTempDir('nightcodex-vr-c17-compat-');
+    try {
+      const relDir = path.join(tmp, 'release');
+      const archive = createSyntheticArchive(relDir);
+      const baseObj = buildValidReceiptObject({
+        archive,
+        mode: 'fast',
+        includeSmoke: false,
+        screenshots: null,
+      });
+
+      const withBundleOutPath = writeReceipt(path.join(relDir, 'receipt-bundle-out.json'), {
+        ...baseObj,
+        bundleOut: path.join(tmp, 'handoff'),
+      });
+      const resWithBundleOut = verifyReleaseReceipt({ receiptPath: withBundleOutPath });
+      expect(resWithBundleOut.ok, resWithBundleOut.errors.join('\n')).toBe(true);
+
+      const withNullBundlePath = writeReceipt(path.join(relDir, 'receipt-null-bundle.json'), {
+        ...baseObj,
+        bundleOut: null,
+        bundle: null,
+      });
+      const resWithNullBundle = verifyReleaseReceipt({ receiptPath: withNullBundlePath });
+      expect(resWithNullBundle.ok, resWithNullBundle.errors.join('\n')).toBe(true);
+
+      const failedBundleReceiptPath = writeReceipt(path.join(relDir, 'receipt-failed-bundle.json'), {
+        ...baseObj,
+        ok: false,
+        bundleOut: path.join(tmp, 'handoff'),
+        bundle: null,
+        failureReasons: ['[bundle] FAIL: disk full'],
+      });
+      const resFailedBundle = verifyReleaseReceipt({ receiptPath: failedBundleReceiptPath });
+      expect(resFailedBundle.ok).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

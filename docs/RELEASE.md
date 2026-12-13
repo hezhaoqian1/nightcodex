@@ -32,9 +32,9 @@ npm run release:cut
 #    注意：--diff-base / --report-out / --smoke-screenshots-dir 均受双向路径防重叠守卫保护
 npm run release:cut -- --fast --out .vite/release/nightcodex-0.1.0-rc1.tar.gz --report-out .vite/release/receipt-rc1.json --diff-base .vite/release/nightcodex-0.1.0.tar.gz --fail-on-budget --max-js-raw-delta-kb 20 --max-js-gzip-delta-kb 8 --json
 
-# 3. 含真机 Chrome 三路冒烟、关键帧截图与持久化回执的完整发版交付包
-#    仅在传入 --smoke 时按需懒加载 preview-smoke 模块；--smoke-screenshots-dir 必须与 --smoke 同用
-npm run release:cut -- --smoke --smoke-port 16796 --smoke-screenshots-dir docs/screens --report-out .vite/release/receipt.json
+# 3. 含真机 Chrome 三路冒烟、关键帧截图、持久化回执并一键原子产出便携交接目录的完整发版命令
+#    仅在传入 --smoke 时按需懒加载 preview-smoke 模块；--smoke-screenshots-dir 必须与 --smoke 同用；--bundle-out 可独立使用或与 --report-out/--verify-receipt 联用
+npm run release:cut -- --smoke --smoke-port 16796 --smoke-screenshots-dir docs/screens --report-out .vite/release/receipt.json --verify-receipt --bundle-out .vite/release-handoff --bundle-force
 ```
 
 `release:cut` 严格按以下 5 阶段 fail-fast 顺序推进，任一前置阶段失败立即中止（绝不打包未通过预检的产物）：
@@ -44,6 +44,7 @@ npm run release:cut -- --smoke --smoke-port 16796 --smoke-screenshots-dir docs/s
 4. `diff`（可选，传入 `--diff-base <path>` 时触发）：对比基线与**实际打包出的新 `.tar.gz` 归档**，支持 `--fail-on-budget`、`--max-js-raw-delta-kb <kB>`、`--max-js-gzip-delta-kb <kB>`（三项均要求配合 `--diff-base`，且预检与打包阶段始终默认强制体积预算）；
 5. `smoke`（可选，传入 `--smoke` 时懒加载触发）：直接对已验包的 `.tar.gz` 离线归档本体（`--archive` 模式）执行真机预览冒烟并核对归档哈希溯源，支持 `--smoke-port`、`--smoke-seed`、`--smoke-floors`、`--smoke-subpath`、`--smoke-screenshots-dir <dir>`（允许 `docs/screens` 或隔离目录，拒绝符号链接及 `repoRoot`/`src`/`.git` 等受保护路径）、`--skip-dev-parity`（未传 `--smoke` 时传入任意冒烟子参数均直接报错防静默跳过）；
 6. **持久化原子回执（可选，`--report-out <file.json>` 与 `--verify-receipt`）**：前置校验 `.json` 文件名（拦截非法字符与 Windows 保留设备名）、安全父目录（`assertSafeOutDir`）、非符号链接常规文件目标与全路径双向防重叠；阶段执行结束后经同目录临时文件 `flag: 'wx'` 写入并原子 `rename` 落盘（PASS/FAIL 均落盘供 CI 审计，`AbortSignal` 中止时不写入）；若同时传入 `--verify-receipt`，在切包 PASS 落盘后即时调用离线 `verifyReleaseReceipt` 完成端到端闭环与溯源交叉自验真（自验真失败时自动以 `ok: false` 原子覆盖更新磁盘回执，防止陈旧 `ok: true` 误导上游发布流水线）。
+7. **一键便携离线交接目录（可选，`--bundle-out <dir>` 与 `--bundle-force`）**：在 Stages 1–5 与可选 `--verify-receipt` 全部 PASS 后直接调用 `bundleReleaseArtifacts`（未传 `--report-out` 时在 `os.tmpdir()` 下临时生成并在 `finally` 中无条件清理瞬态 `receipt.json`），对 `--bundle-out` 施加自顶向下非遍历祖先符号链接守卫、`assertSafeOutDir` 与全路径双向防重叠（含 `--out-dir`/`--release-dir`/`--out`/`--diff-base`/`--smoke-screenshots-dir`/`--report-out`），默认拒绝覆盖已有目录（`--bundle-force` 必须配对 `--bundle-out` 启用原子替换）；打包后逐字段核对产物清单、哈希、预算与暂存自验真溯源，任何异常均将磁盘 `--report-out` 原子回写为 `ok: false` 并保留原有目标目录无损。
 
 ---
 
