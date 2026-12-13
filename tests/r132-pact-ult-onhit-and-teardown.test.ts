@@ -1304,9 +1304,41 @@ describe('storage.ts sanitizeRunPreRunBaseline pre-loop length cap against hosti
       });
     }
 
-    // Hostile 5M sparse arrays MUST be rejected pre-loop in <10ms!
-    const hugeSparseRelics = new Array<string>(5_000_000);
-    const hugeSparseStarters = new Array<string>(5_000_000);
+    // Hostile 5M sparse arrays MUST be rejected pre-loop in O(1) with ZERO indexed element accesses!
+    let relicIndexReads = 0;
+    let starterIndexReads = 0;
+    const isNumericIndex = (prop: PropertyKey): boolean =>
+      typeof prop === 'string' && /^\d+$/.test(prop);
+    const wrapWithIndexTrap = (
+      arr: string[],
+      onIndexAccess: () => void,
+    ): string[] =>
+      new Proxy(arr, {
+        get(target, prop, receiver) {
+          if (isNumericIndex(prop)) {
+            onIndexAccess();
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+        has(target, prop) {
+          if (isNumericIndex(prop)) {
+            onIndexAccess();
+          }
+          return Reflect.has(target, prop);
+        },
+        getOwnPropertyDescriptor(target, prop) {
+          if (isNumericIndex(prop)) {
+            onIndexAccess();
+          }
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+      });
+    const hugeSparseRelics = wrapWithIndexTrap(new Array<string>(5_000_000), () => {
+      relicIndexReads += 1;
+    });
+    const hugeSparseStarters = wrapWithIndexTrap(new Array<string>(5_000_000), () => {
+      starterIndexReads += 1;
+    });
     const hostileBaseline: RunPreRunBaseline = {
       bestFloor: 3,
       unlockedRelicIds: hugeSparseRelics,
@@ -1320,7 +1352,10 @@ describe('storage.ts sanitizeRunPreRunBaseline pre-loop length cap against hosti
     const elapsedMs = performance.now() - t0;
 
     expect(hostileRes).toEqual({ ok: true });
-    expect(elapsedMs).toBeLessThan(10);
+    expect(relicIndexReads).toBe(0);
+    expect(starterIndexReads).toBe(0);
+    // Upper-bound sanity guard: catches any accidental 5M loop (>500ms) while avoiding 15.6ms Windows quantum flakes.
+    expect(elapsedMs).toBeLessThan(100);
 
     const loadedHostile = loadRunSave(storage);
     expect(loadedHostile.status).toBe('ok');
