@@ -1446,10 +1446,10 @@ function projectUnitSkills(
 
     const cost = def?.cost;
     const costAmount =
-      cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+      isRecord(cost) && Number.isFinite(cost.amount) && cost.amount > 0
         ? Math.floor(cost.amount)
         : 0;
-    if (cost !== undefined && costAmount > 0) {
+    if (isRecord(cost) && costAmount > 0) {
       if (cost.type === 'charge') {
         costTag = `充${costAmount}`;
         if (castable && unit.charge < costAmount) {
@@ -2563,7 +2563,8 @@ function resolvePostCastChargeGainView(def: SkillDef | undefined): number {
   if (def.chargeGain !== undefined && Number.isFinite(def.chargeGain) && def.chargeGain >= 0) {
     return clampIntView(def.chargeGain, 0, 10, 0);
   }
-  return !isRecord(def.cost) || def.cost.type === 'none' ? 1 : 0;
+  const cost = def.cost;
+  return !isRecord(cost) || cost.type === 'none' ? 1 : 0;
 }
 
 function findEnemySimByUid(
@@ -2780,9 +2781,11 @@ function simulateSkillImpact(
   // Mirror combat.ts:2235 & passives.ts:95-104,260-307: hp_pct recoil scales by selfHpCostDeltaBp ONLY for active skills,
   // and top-level charge/hp_pct costs are deducted BEFORE executing effects (affects Ember bonus & on_break affordability).
   const safeUnitMaxHp = Math.max(1, safeNonNegInt(unit.maxHp, 1));
+  const topCostRaw = def?.cost;
+  const topCost = isRecord(topCostRaw) ? topCostRaw : undefined;
   let hpCost = 0;
-  if (def?.cost?.type === 'hp_pct' && Number.isFinite(unit.maxHp) && unit.maxHp > 0) {
-    const clampedBp = clampIntView(def.cost.amount, 0, BP_UNIT_VIEW, 0);
+  if (topCost?.type === 'hp_pct' && Number.isFinite(unit.maxHp) && unit.maxHp > 0) {
+    const clampedBp = clampIntView(topCost.amount, 0, BP_UNIT_VIEW, 0);
     if (clampedBp > 0) {
       const safeMaxHp = clampIntView(unit.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
       const baseCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
@@ -2801,7 +2804,6 @@ function simulateSkillImpact(
       : safeNonNegInt(unit.hp, 1);
   const maxSimCasterCharge = Math.max(1, safeNonNegInt(unit.maxCharge, 4));
   let simCasterCharge = safeNonNegInt(unit.charge, 0);
-  const topCost = isRecord(def?.cost) ? def.cost : undefined;
   const topCostStatusId =
     topCost !== undefined && topCost.type === 'stacks' && typeof topCost.statusId === 'string'
       ? topCost.statusId.trim()
@@ -3003,7 +3005,8 @@ function simulateSkillImpact(
         break;
       }
       const passiveTargets = resolvePassiveOnBreakTargetsView(allEnemySims, passiveDef, brokenTarget);
-      const pCost = isRecord(passiveDef.cost) ? passiveDef.cost : undefined;
+      const pCostRaw = passiveDef.cost;
+      const pCost = isRecord(pCostRaw) ? pCostRaw : undefined;
       const pCostStatusId =
         pCost !== undefined && pCost.type === 'stacks' && typeof pCost.statusId === 'string'
           ? pCost.statusId.trim()
@@ -4481,14 +4484,16 @@ function resolveEnemySimActorHpView(
   minHpFloor = 1,
 ): number {
   const safeHp = safeNonNegInt(actor.hp, 0);
+  const cost = skillDef.cost;
   if (
-    skillDef.cost?.type !== 'hp_pct' ||
+    !isRecord(cost) ||
+    cost.type !== 'hp_pct' ||
     !Number.isFinite(actor.maxHp) ||
     actor.maxHp <= 0
   ) {
     return safeHp;
   }
-  const clampedBp = clampIntView(skillDef.cost.amount, 0, BP_UNIT_VIEW, 0);
+  const clampedBp = clampIntView(cost.amount, 0, BP_UNIT_VIEW, 0);
   if (clampedBp <= 0) {
     return safeHp;
   }
@@ -5393,10 +5398,10 @@ function simulateUnitSwitchIncoming(
       }
       const cost = def.cost;
       const costAmount =
-        cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+        isRecord(cost) && Number.isFinite(cost.amount) && cost.amount > 0
           ? Math.floor(cost.amount)
           : 0;
-      if (cost !== undefined && costAmount > 0) {
+      if (isRecord(cost) && costAmount > 0) {
         const costStatusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
         const isRealStack =
           cost.type === 'stacks' && cost.from !== undefined && costStatusId.length > 0;
@@ -6078,8 +6083,9 @@ function simulateUnitSwitchIncoming(
           immediateBroken: deferredCascade?.immediateBroken ?? new Set<number>(),
         };
       }
-      if (opts?.skipHpPctRecoil !== true && skillDef.cost?.type === 'hp_pct' && simEnemy.maxHp > 0) {
-        const clampedBp = clampIntView(skillDef.cost.amount, 0, BP_UNIT_VIEW, 0);
+      const cost = skillDef.cost;
+      if (opts?.skipHpPctRecoil !== true && isRecord(cost) && cost.type === 'hp_pct' && simEnemy.maxHp > 0) {
+        const clampedBp = clampIntView(cost.amount, 0, BP_UNIT_VIEW, 0);
         if (clampedBp > 0) {
           const hpCost = Math.max(1, Math.floor((simEnemy.maxHp * clampedBp) / BP_UNIT_VIEW));
           if (simEnemy.hp > hpCost) {
@@ -7989,10 +7995,10 @@ function simulateUnitSwitchIncoming(
       }
       const cost = skillDef?.cost;
       const costAmount =
-        cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+        isRecord(cost) && Number.isFinite(cost.amount) && cost.amount > 0
           ? Math.floor(cost.amount)
           : 0;
-      if (cost !== undefined && costAmount > 0) {
+      if (isRecord(cost) && costAmount > 0) {
         const costStatusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
         const isRealStack =
           cost.type === 'stacks' && cost.from !== undefined && costStatusId.length > 0;
@@ -8362,7 +8368,7 @@ function simulateUnitSwitchIncoming(
           return false;
         }
         const c = def.cost;
-        if (c === undefined) return false;
+        if (!isRecord(c)) return false;
         const amt = Number.isFinite(c.amount) && c.amount > 0 ? Math.floor(c.amount) : 0;
         const isRealStack =
           c.type === 'stacks' &&
@@ -8599,18 +8605,18 @@ function simulateUnitSwitchIncoming(
       const primaryTargetIdx = resolveSimEnemyPrimaryTargetIdx(skillDef);
       const cost = skillDef?.cost;
       const costAmount =
-        cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+        isRecord(cost) && Number.isFinite(cost.amount) && cost.amount > 0
           ? Math.floor(cost.amount)
           : 0;
-      const costStatusId = typeof cost?.statusId === 'string' ? cost.statusId.trim() : '';
+      const costStatusId = isRecord(cost) && typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
       const isRealStack =
-        cost !== undefined &&
+        isRecord(cost) &&
         cost.type === 'stacks' &&
         cost.from !== undefined &&
         costStatusId.length > 0 &&
         costAmount > 0;
       const chargeCost =
-        cost !== undefined && (cost.type === 'charge' || (cost.type === 'stacks' && !isRealStack))
+        isRecord(cost) && (cost.type === 'charge' || (cost.type === 'stacks' && !isRealStack))
           ? costAmount
           : 0;
       if (chargeCost > 0) {
@@ -19300,10 +19306,10 @@ function isSkillImmediatelyCastable(
   }
   const cost = def?.cost;
   const costAmount =
-    cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+    isRecord(cost) && Number.isFinite(cost.amount) && cost.amount > 0
       ? Math.floor(cost.amount)
       : 0;
-  if (cost === undefined || costAmount <= 0) {
+  if (!isRecord(cost) || costAmount <= 0) {
     return true;
   }
   if (cost.type === 'charge') {
@@ -20516,8 +20522,19 @@ function computePactSetupHint(
         }
 
         // 主动换阵回合若镇守蓄力剩余 1 回合且未被换阵打断，则于回合末前倾泻绝技（补齐承伤、受击反制、状态与镇守余烬）并清空蓄力归零计次
+        const bossInterruptedPreUlt =
+          hasSwitchSimPreTurnEnd &&
+          switchSim !== undefined &&
+          switchSim.bossChargeInterruptedBySwitch &&
+          simBossCharge !== null &&
+          simBossCharge.remainingTurns === 1 &&
+          initialBossCharge !== null;
+        if (bossInterruptedPreUlt) {
+          simTurnsSinceCharge = 0;
+        }
         let switchBossUnleashes = false;
         if (
+          !bossInterruptedPreUlt &&
           simBossCharge !== null &&
           simBossCharge.remainingTurns === 1 &&
           initialBossCharge !== null
@@ -20539,7 +20556,8 @@ function computePactSetupHint(
             }
           }
         }
-        const switchEotCharge: BossChargeState | null = switchBossUnleashes ? null : simBossCharge;
+        const switchEotCharge: BossChargeState | null =
+          switchBossUnleashes || bossInterruptedPreUlt ? null : simBossCharge;
         const switchSimCoveredBossUlt =
           hasSwitchSimPreTurnEnd && switchSim !== undefined && switchSim.bossUltSimulated;
         if (switchBossUnleashes && simBossCharge !== null) {
