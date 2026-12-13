@@ -251,6 +251,11 @@ const SCRATCH_STANDALONE_TIDE_CELLS_VIEW: PackedCellLookup = {
   [PACKED_CELL_LOOKUP_BRAND]: true,
   packed: SCRATCH_STANDALONE_TIDE_CELLS,
 };
+/**
+ * Reusable zero-alloc last-wins coordinate lookup for 2F/5F `allCells` apron scans and
+ * `cellLookup.values()` fallback recovery ([WORLD-AUD-29.1]); always cleared in `finally`.
+ */
+const SCRATCH_APRON_ALL_CELLS_LOOKUP = new Map<number | string, DungeonRenderCell>();
 
 /** Reusable scratch indices of changed cells during incremental static cache patching. */
 const SCRATCH_CHANGED_INDICES: number[] = [];
@@ -297,8 +302,8 @@ const SEAL_COURT_EMBER_STRIDE = 5;
 const SCRATCH_SEAL_COURT_EMBERS: number[] = [];
 /** Reusable flat numeric scratch storage for 3F seal-court clip-rect filtering & horizontal run-merging. */
 const SCRATCH_SEAL_COURT_CLIP_CELLS: number[] = [];
-/** Flat stride per confirmed-visible walkable 3F patrol lantern in SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: [lgx, lgy, effectiveLightR, lightX, lightY]. */
-const SEAL_COURT_VISIBLE_LANTERN_STRIDE = 5;
+/** Flat stride per confirmed-visible walkable 3F patrol lantern in SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: [lgx, lgy, effectiveLightR, lightX, lightY, hoverFlags]. */
+const SEAL_COURT_VISIBLE_LANTERN_STRIDE = 6;
 /** Reusable flat numeric scratch storage for confirmed-visible walkable 3F patrol lanterns (prevents fog-of-war leaks). */
 const SCRATCH_SEAL_COURT_VISIBLE_LANTERNS: number[] = [];
 /** Flat stride per cached cardinal patrol neighbor slot in SCRATCH_SEAL_COURT_PATROL_NEIGHBORS: [cellX, cellY, gx, gy] (4 directional slots W,E,N,S per visible lantern). */
@@ -1310,8 +1315,9 @@ function drawThemedRuinWall(
   }
 }
 
-function hasKnownRoomMarkerStyle(marker: RoomMarker): marker is ActiveRoomMarker {
+function hasKnownRoomMarkerStyle(marker: unknown): marker is ActiveRoomMarker {
   return (
+    typeof marker === 'string' &&
     marker !== 'none' &&
     Object.prototype.hasOwnProperty.call(MARKER_SEAL_STYLES, marker)
   );
@@ -1786,13 +1792,31 @@ export function drawFloorRoomSeal(
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
-    !hasSafeFiniteTileRect(x, y, size) ||
-    !hasKnownRoomMarkerStyle(tile.marker)
+    !hasSafeFiniteTileRect(x, y, size)
   ) {
     return;
   }
 
-  const style = MARKER_SEAL_STYLES[tile.marker];
+  let marker: ActiveRoomMarker;
+  let fog: unknown;
+  let gridX: number;
+  let gridY: number;
+  let floor: number | undefined;
+  try {
+    const rawMarker: unknown = tile.marker;
+    if (!hasKnownRoomMarkerStyle(rawMarker)) {
+      return;
+    }
+    marker = rawMarker;
+    fog = tile.fog;
+    gridX = tile.gridX;
+    gridY = tile.gridY;
+    floor = tile.floor;
+  } catch {
+    return;
+  }
+
+  const style = MARKER_SEAL_STYLES[marker];
   if (style === undefined) {
     return;
   }
@@ -1801,11 +1825,12 @@ export function drawFloorRoomSeal(
   const cx = x + size * 0.5;
   const cy = y + size * 0.5;
   const ringR = size * 0.34;
-  const isVisible = tile.fog === 'visible';
+  const isVisible = fog === 'visible';
   const pulses = style.glowColor !== undefined;
   const isPulsing = pulses && isVisible;
-  const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
+  const phase = getVisualPhase('marker', gridX, gridY);
   const pulse = isPulsing ? 0.5 + 0.5 * Math.sin(safeT * 2.2 + phase) : 0;
+  const theme = getFloorTheme(floor);
 
   const sealBaseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
@@ -1858,14 +1883,12 @@ export function drawFloorRoomSeal(
       }
     }
 
-    const theme = getFloorTheme(tile.floor);
-
     // Floor-coupled architectural stone pedestal framing special-room floor seals on Floors 2–5
     // (1F stays 0-ULP unchanged; boss/entrance/encounter/trap and <24px tiles are strictly 0-op).
     if (
       theme.floor !== 1 &&
       size >= FLOOR_SEAL_PEDESTAL_MIN_TILE_SIZE &&
-      isPedestalSpecialMarker(tile.marker)
+      isPedestalSpecialMarker(marker)
     ) {
       drawFloorCoupledSealPedestal(ctx, theme.floor, cx, cy, size);
     }
@@ -1929,7 +1952,7 @@ export function drawFloorRoomSeal(
     }
 
     // Boss seal gains an additional segmented amber outer crest ring.
-    if (tile.marker === 'boss') {
+    if (marker === 'boss') {
       const outerR = Math.min(size * 0.46, ringR * (1.16 + 0.04 * pulse));
       if (isPulsing) {
         writeSafeGlobalAlpha(ctx, sealBaseAlpha * (0.35 + 0.35 * pulse));
@@ -1968,9 +1991,9 @@ export function drawFloorRoomSeal(
           : Math.max(1.35, 1.7 * scale);
     if (
       typeof ctx.translate === 'function' &&
-      (tile.marker !== 'vault' || typeof ctx.strokeRect === 'function')
+      (marker !== 'vault' || typeof ctx.strokeRect === 'function')
     ) {
-      drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
+      drawRoomMarker(ctx, marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
     }
   } finally {
     writeSafeGlobalAlpha(ctx, sealBaseAlpha);
@@ -2029,13 +2052,31 @@ export function drawWallRoomSeal(
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
-    !hasSafeFiniteTileRect(x, y, size) ||
-    !hasKnownRoomMarkerStyle(tile.marker)
+    !hasSafeFiniteTileRect(x, y, size)
   ) {
     return;
   }
 
-  const style = MARKER_SEAL_STYLES[tile.marker];
+  let marker: ActiveRoomMarker;
+  let fog: unknown;
+  let gridX: number;
+  let gridY: number;
+  let floor: number | undefined;
+  try {
+    const rawMarker: unknown = tile.marker;
+    if (!hasKnownRoomMarkerStyle(rawMarker)) {
+      return;
+    }
+    marker = rawMarker;
+    fog = tile.fog;
+    gridX = tile.gridX;
+    gridY = tile.gridY;
+    floor = tile.floor;
+  } catch {
+    return;
+  }
+
+  const style = MARKER_SEAL_STYLES[marker];
   if (style === undefined) {
     return;
   }
@@ -2045,11 +2086,11 @@ export function drawWallRoomSeal(
   const cx = x + size * 0.5;
   const cy = y + size * 0.3;
   const r = size * 0.21;
-  const isVisible = tile.fog === 'visible';
+  const isVisible = fog === 'visible';
   const pulses = style.glowColor !== undefined;
-  const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
+  const phase = getVisualPhase('marker', gridX, gridY);
   const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(safeT * 2.2 + phase) : 0;
-  const theme = getFloorTheme(tile.floor);
+  const theme = getFloorTheme(floor);
 
   const baseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
@@ -2108,7 +2149,7 @@ export function drawWallRoomSeal(
 
     // Unrevealed cracked secret wall: widened dark masonry fracture cleft + luminous jade bevel glint
     // etched cleanly into the raised wall cap (strictly inside y <= 0.50*size, clearing sconce & cliff).
-    if (tile.marker === 'secret') {
+    if (marker === 'secret') {
       ctx.strokeStyle = withAlpha(theme.palette.crackInk, 0.94);
       ctx.lineWidth = Math.max(1.1, 1.65 * scale);
       traceWallSecretFissures(ctx, x, y, size, 0, 0);
@@ -2159,7 +2200,7 @@ export function drawWallRoomSeal(
       }
     }
 
-    if (tile.marker !== 'secret') {
+    if (marker !== 'secret') {
       // Four compact cardinal ticks for non-secret wall markers (strictly within cy +/- r*1.04 <= 0.52*size).
       const tickInner = r * 0.88;
       const tickOuter = r * 1.04;
@@ -2185,7 +2226,7 @@ export function drawWallRoomSeal(
       }
     }
 
-    if (tile.marker === 'boss') {
+    if (marker === 'boss') {
       const outerR = Math.min(size * 0.228, r * (1.06 + 0.02 * pulse));
       ctx.lineWidth = Math.max(0.65, 1.05 * scale);
       if (isVisible) {
@@ -2225,9 +2266,9 @@ export function drawWallRoomSeal(
       : Math.max(1.0, 1.4 * scale);
     if (
       typeof ctx.translate === 'function' &&
-      (tile.marker !== 'vault' || typeof ctx.strokeRect === 'function')
+      (marker !== 'vault' || typeof ctx.strokeRect === 'function')
     ) {
-      drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
+      drawRoomMarker(ctx, marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
     }
   } finally {
     writeSafeGlobalAlpha(ctx, baseAlpha);
@@ -2253,16 +2294,33 @@ export function drawLanternSconce(
     return;
   }
 
+  let rawFloor: number | undefined;
+  let rawMarker: unknown;
+  let walkable: boolean;
+  let fog: unknown;
+  let gridX: number;
+  let gridY: number;
+  try {
+    rawFloor = tile.floor;
+    rawMarker = tile.marker;
+    walkable = Boolean(tile.walkable);
+    fog = tile.fog;
+    gridX = tile.gridX;
+    gridY = tile.gridY;
+  } catch {
+    return;
+  }
+
   const safeT = normalizeTime(timeSec);
-  const floor = resolveFloorNumber(tile.floor);
+  const floor = resolveFloorNumber(rawFloor);
   const theme = getFloorTheme(floor);
   const p = theme.palette;
   const scale = size / TILE_METRICS.size;
-  const hasMarker = hasKnownRoomMarkerStyle(tile.marker);
-  const compactMarkedFloor = tile.walkable && hasMarker;
-  const anchor = getLanternAnchor(tile.walkable, x, y, size, hasMarker);
-  const isVisible = tile.fog === 'visible';
-  const phase = getVisualPhase('lantern', tile.gridX, tile.gridY);
+  const hasMarker = hasKnownRoomMarkerStyle(rawMarker);
+  const compactMarkedFloor = walkable && hasMarker;
+  const anchor = getLanternAnchor(walkable, x, y, size, hasMarker);
+  const isVisible = fog === 'visible';
+  const phase = getVisualPhase('lantern', gridX, gridY);
   const breath = isVisible ? Math.sin(safeT * 2.4 + phase) : 0;
 
   const lx = anchor.x;
@@ -5447,6 +5505,7 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
   SCRATCH_CORRODE_CELL_LOOKUP.clear();
   SCRATCH_STANDALONE_TIDE_CELLS.clear();
+  SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
   SCRATCH_CHANGED_INDICES.length = 0;
   SCRATCH_DIRTY_CLIP_XY.length = 0;
   SCRATCH_STELE_MIST_EMITTERS.length = 0;
@@ -6610,9 +6669,7 @@ export function drawStaticDungeonPass(
 ): void {
   if (
     !hasPathArcCanvasCtx(ctx) ||
-    cellsToDraw === null ||
-    cellsToDraw === undefined ||
-    typeof cellsToDraw.length !== 'number' ||
+    readSafeCellListLength(cellsToDraw) === 0 ||
     !Number.isFinite(drawOriginX) ||
     !Number.isFinite(drawOriginY) ||
     !Number.isFinite(tileSize) ||
@@ -6622,24 +6679,33 @@ export function drawStaticDungeonPass(
     return;
   }
   const hasValidDims =
-    Number.isInteger(gridWidth) &&
-    Number.isInteger(gridHeight) &&
+    Number.isSafeInteger(gridWidth) &&
+    Number.isSafeInteger(gridHeight) &&
     gridWidth > 0 &&
-    gridHeight > 0;
-  const hasValidGrid =
-    hasValidDims &&
-    gridCells !== null &&
-    gridCells !== undefined &&
-    typeof gridCells.length === 'number';
+    gridHeight > 0 &&
+    Number.isSafeInteger(gridWidth * gridHeight);
+  const hasValidGrid = hasSafeGridCells(gridCells, gridWidth, gridHeight);
   const validCellLookup = sanitizePublicCellLookup(cellLookup);
-  const validCorrodeTideMask =
+  let validCorrodeTideMask: readonly boolean[] | null = null;
+  if (
     hasValidDims &&
     corrodeTideMask !== null &&
     corrodeTideMask !== undefined &&
-    typeof corrodeTideMask.length === 'number' &&
-    corrodeTideMask.length >= gridWidth * gridHeight
-      ? corrodeTideMask
-      : null;
+    typeof corrodeTideMask === 'object'
+  ) {
+    try {
+      const maskLen: unknown = corrodeTideMask.length;
+      if (
+        typeof maskLen === 'number' &&
+        Number.isSafeInteger(maskLen) &&
+        maskLen >= gridWidth * gridHeight
+      ) {
+        validCorrodeTideMask = corrodeTideMask;
+      }
+    } catch {
+      validCorrodeTideMask = null;
+    }
+  }
   renderStaticTilesToContext(
     ctx,
     cellsToDraw,
@@ -8050,15 +8116,33 @@ function clampCorrodeTickArm(
   halfLw: number,
   clearRadius: number,
 ): number {
+  if (
+    !Number.isFinite(baseArm) ||
+    !Number.isFinite(distAlong) ||
+    !Number.isFinite(distPerp) ||
+    !Number.isFinite(halfLw) ||
+    !Number.isFinite(clearRadius) ||
+    baseArm <= 0
+  ) {
+    return 0;
+  }
   const perp = distPerp - halfLw;
   if (clearRadius <= 0 || perp >= clearRadius) {
     return baseArm;
   }
   const safePerp = perp > 0 ? perp : 0;
-  const radSq = clearRadius * clearRadius - safePerp * safePerp;
-  const minAlong = radSq > 0 ? Math.sqrt(radSq) : 0;
+  const clearSq = clearRadius * clearRadius;
+  let minAlong = 0;
+  if (Number.isFinite(clearSq)) {
+    const radSq = clearSq - safePerp * safePerp;
+    minAlong = radSq > 0 ? Math.sqrt(radSq) : 0;
+  } else {
+    const ratio = safePerp / clearRadius;
+    const radTerm = 1 - ratio * ratio;
+    minAlong = radTerm > 0 ? clearRadius * Math.sqrt(radTerm) : 0;
+  }
   const maxArm = distAlong - halfLw - minAlong;
-  if (maxArm <= 0) {
+  if (!Number.isFinite(maxArm) || maxArm <= 0) {
     return 0;
   }
   return maxArm < baseArm ? maxArm : baseArm;
@@ -8110,6 +8194,12 @@ export function traceCorrodeTideCornerTicks(
   ) {
     return false;
   }
+  const xEnd = tx + tileSize;
+  const yEnd = ty + tileSize;
+  const halfTile = tileSize * 0.5;
+  if (!Number.isFinite(xEnd) || !Number.isFinite(yEnd) || !Number.isFinite(halfTile)) {
+    return false;
+  }
   const baseClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
   const clearRadius =
     clearRadiusOverride === 0
@@ -8123,14 +8213,31 @@ export function traceCorrodeTideCornerTicks(
   if (activeMask === 0) {
     const x0 = tx + effInset;
     const y0 = ty + effInset;
-    const x1 = tx + tileSize - effInset;
-    const y1 = ty + tileSize - effInset;
-    if (x1 > x0 && y1 > y0) {
+    const x1 = xEnd - effInset;
+    const y1 = yEnd - effInset;
+    if (
+      Number.isFinite(x0) &&
+      Number.isFinite(y0) &&
+      Number.isFinite(x1) &&
+      Number.isFinite(y1) &&
+      x1 > x0 &&
+      y1 > y0
+    ) {
       const span = x1 - x0;
+      const spanY = y1 - y0;
+      const dist = halfTile - effInset;
+      if (!Number.isFinite(span) || !Number.isFinite(spanY) || !Number.isFinite(dist)) {
+        return false;
+      }
       const maxSpanTick = tick <= span ? tick : span;
-      const dist = tileSize * 0.5 - effInset;
       const arm = clampCorrodeTickArm(maxSpanTick, dist, dist, halfLw, clearRadius);
-      if (arm > 0) {
+      if (
+        arm > 0 &&
+        Number.isFinite(x0 + arm) &&
+        Number.isFinite(x1 - arm) &&
+        Number.isFinite(y0 + arm) &&
+        Number.isFinite(y1 - arm)
+      ) {
         ctx.moveTo(x0, y0 + arm);
         ctx.lineTo(x0, y0);
         ctx.lineTo(x0 + arm, y0);
@@ -8155,12 +8262,23 @@ export function traceCorrodeTideCornerTicks(
   const insetS = (activeMask & DOORWAY_EDGE_SOUTH) !== 0 ? effSillInset : effInset;
   const x0 = tx + insetW;
   const y0 = ty + insetN;
-  const x1 = tx + tileSize - insetE;
-  const y1 = ty + tileSize - insetS;
-  if (x1 > x0 && y1 > y0) {
-    const tickX = Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
-    const tickY = Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
-    const halfTile = tileSize * 0.5;
+  const x1 = xEnd - insetE;
+  const y1 = yEnd - insetS;
+  if (
+    Number.isFinite(x0) &&
+    Number.isFinite(y0) &&
+    Number.isFinite(x1) &&
+    Number.isFinite(y1) &&
+    x1 > x0 &&
+    y1 > y0
+  ) {
+    const spanX = x1 - x0;
+    const spanY = y1 - y0;
+    if (!Number.isFinite(spanX) || !Number.isFinite(spanY)) {
+      return false;
+    }
+    const tickX = Math.min(tick, Math.max(0, spanX * 0.36));
+    const tickY = Math.min(tick, Math.max(0, spanY * 0.36));
     const dxL = halfTile - insetW;
     const dxR = halfTile - insetE;
     const dyT = halfTile - insetN;
@@ -8175,59 +8293,68 @@ export function traceCorrodeTideCornerTicks(
     const brX = clampCorrodeTickArm(tickX, dxR, dyB, halfLw, clearRadius);
     const brY = clampCorrodeTickArm(tickY, dyB, dxR, halfLw, clearRadius);
 
+    const hasTlX = tlX > 0 && Number.isFinite(x0 + tlX);
+    const hasTlY = tlY > 0 && Number.isFinite(y0 + tlY);
+    const hasTrX = trX > 0 && Number.isFinite(x1 - trX);
+    const hasTrY = trY > 0 && Number.isFinite(y0 + trY);
+    const hasBlX = blX > 0 && Number.isFinite(x0 + blX);
+    const hasBlY = blY > 0 && Number.isFinite(y1 - blY);
+    const hasBrX = brX > 0 && Number.isFinite(x1 - brX);
+    const hasBrY = brY > 0 && Number.isFinite(y1 - brY);
+
     let emitted = false;
-    if (tlX > 0 && tlY > 0) {
+    if (hasTlX && hasTlY) {
       ctx.moveTo(x0, y0 + tlY);
       ctx.lineTo(x0, y0);
       ctx.lineTo(x0 + tlX, y0);
       emitted = true;
-    } else if (tlY > 0) {
+    } else if (hasTlY) {
       ctx.moveTo(x0, y0 + tlY);
       ctx.lineTo(x0, y0);
       emitted = true;
-    } else if (tlX > 0) {
+    } else if (hasTlX) {
       ctx.moveTo(x0, y0);
       ctx.lineTo(x0 + tlX, y0);
       emitted = true;
     }
-    if (trX > 0 && trY > 0) {
+    if (hasTrX && hasTrY) {
       ctx.moveTo(x1 - trX, y0);
       ctx.lineTo(x1, y0);
       ctx.lineTo(x1, y0 + trY);
       emitted = true;
-    } else if (trX > 0) {
+    } else if (hasTrX) {
       ctx.moveTo(x1 - trX, y0);
       ctx.lineTo(x1, y0);
       emitted = true;
-    } else if (trY > 0) {
+    } else if (hasTrY) {
       ctx.moveTo(x1, y0);
       ctx.lineTo(x1, y0 + trY);
       emitted = true;
     }
-    if (blX > 0 && blY > 0) {
+    if (hasBlX && hasBlY) {
       ctx.moveTo(x0, y1 - blY);
       ctx.lineTo(x0, y1);
       ctx.lineTo(x0 + blX, y1);
       emitted = true;
-    } else if (blY > 0) {
+    } else if (hasBlY) {
       ctx.moveTo(x0, y1 - blY);
       ctx.lineTo(x0, y1);
       emitted = true;
-    } else if (blX > 0) {
+    } else if (hasBlX) {
       ctx.moveTo(x0, y1);
       ctx.lineTo(x0 + blX, y1);
       emitted = true;
     }
-    if (brX > 0 && brY > 0) {
+    if (hasBrX && hasBrY) {
       ctx.moveTo(x1 - brX, y1);
       ctx.lineTo(x1, y1);
       ctx.lineTo(x1, y1 - brY);
       emitted = true;
-    } else if (brX > 0) {
+    } else if (hasBrX) {
       ctx.moveTo(x1 - brX, y1);
       ctx.lineTo(x1, y1);
       emitted = true;
-    } else if (brY > 0) {
+    } else if (hasBrY) {
       ctx.moveTo(x1, y1);
       ctx.lineTo(x1, y1 - brY);
       emitted = true;
@@ -11396,6 +11523,28 @@ function isTileDispelledByLitBrazier(
   return false;
 }
 
+function populateApronAllCellsLookup(
+  cells: readonly DungeonRenderCell[],
+  cellsLen: number,
+): void {
+  SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
+  for (let i = 0; i < cellsLen; i += 1) {
+    const candidate = cells[i];
+    if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
+      continue;
+    }
+    const candX = candidate.x;
+    const candY = candidate.y;
+    if (!Number.isFinite(candX) || !Number.isFinite(candY)) {
+      continue;
+    }
+    SCRATCH_APRON_ALL_CELLS_LOOKUP.set(
+      packCellCoord(Math.round(candX), Math.round(candY)),
+      candidate,
+    );
+  }
+}
+
 /**
  * Evaluates unchecked (`flag === 0`) off-screen apron candidates stashed in
  * `SCRATCH_STELE_MIST_WISPS` (stride 8: `[cx, cy, seedFrac, midAlpha, filAlpha, gx, gy, flag]`)
@@ -11804,33 +11953,68 @@ function scanSteleMistApronCells(
       cellLookupScanFailed = true;
     }
   }
-  if (
-    !useGridLookup &&
-    (useAllCells || cellLookupScanFailed) &&
-    allCells !== null &&
-    allCellsLen > 0
-  ) {
-    for (
-      let i = 0;
-      i < allCellsLen && confirmed < MAX_STELE_MIST_EMITTERS;
-      i += 1
-    ) {
-      confirmed = tryCollectSteleMistApronCell(
-        allCells[i],
-        requireFocalMarker,
-        visibleWalkableCells,
-        originX,
-        originY,
-        tileSize,
-        vpW,
-        vpH,
-        reachX,
-        cullReachY,
-        reachY,
-        steleBraziers,
-        maxOffscreenStashLen,
-        confirmed,
-      );
+  if (!useGridLookup && (useAllCells || cellLookupScanFailed)) {
+    if (allCells !== null && allCellsLen > 0) {
+      if (!useAllCells) {
+        populateApronAllCellsLookup(allCells, allCellsLen);
+      }
+      try {
+        for (const cell of SCRATCH_APRON_ALL_CELLS_LOOKUP.values()) {
+          if (confirmed >= MAX_STELE_MIST_EMITTERS) {
+            break;
+          }
+          confirmed = tryCollectSteleMistApronCell(
+            cell,
+            requireFocalMarker,
+            visibleWalkableCells,
+            originX,
+            originY,
+            tileSize,
+            vpW,
+            vpH,
+            reachX,
+            cullReachY,
+            reachY,
+            steleBraziers,
+            maxOffscreenStashLen,
+            confirmed,
+          );
+        }
+      } finally {
+        if (!useAllCells) {
+          SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
+        }
+      }
+    } else if (cellLookupScanFailed) {
+      const visLen = readSafeCellListLength(visibleWalkableCells);
+      if (visLen > 0) {
+        populateApronAllCellsLookup(visibleWalkableCells, visLen);
+        try {
+          for (const cell of SCRATCH_APRON_ALL_CELLS_LOOKUP.values()) {
+            if (confirmed >= MAX_STELE_MIST_EMITTERS) {
+              break;
+            }
+            confirmed = tryCollectSteleMistApronCell(
+              cell,
+              requireFocalMarker,
+              visibleWalkableCells,
+              originX,
+              originY,
+              tileSize,
+              vpW,
+              vpH,
+              reachX,
+              cullReachY,
+              reachY,
+              steleBraziers,
+              maxOffscreenStashLen,
+              confirmed,
+            );
+          }
+        } finally {
+          SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
+        }
+      }
     }
   }
   return confirmed;
@@ -12399,6 +12583,9 @@ function drawSteleCloisterMistDriftOverlayInternal(
   SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
 
   try {
+    if (useFullGridApron && useAllCells && allCells !== null) {
+      populateApronAllCellsLookup(allCells, allCellsLen);
+    }
     // 1. Collect visible non-burning stele braziers first ('unlit' / 'spent' / expired 'lit' with turnsRemaining <= 0).
     //    Active burning ('lit') braziers dispel cold mist with warm flame and are skipped across all emitter tiers ([WORLD-AUD-16.1]).
     //    Strictly on-screen tiles fill SCRATCH_STELE_MIST_EMITTERS directly; off-screen apron spill-in candidates
@@ -12573,7 +12760,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
             gridCells[gy * gridWidth + gx] === cell) ||
             (useCellLookup &&
               safeCellLookup !== null &&
-              getCellFromLookup(safeCellLookup, cellX, cellY) === cell))
+              getCellFromLookup(safeCellLookup, cellX, cellY) === cell) ||
+            (useAllCells && SCRATCH_APRON_ALL_CELLS_LOOKUP.has(packCellCoord(gx, gy))))
         ) {
           continue;
         }
@@ -12816,7 +13004,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
                 gridCells[gy * gridWidth + gx] === cell) ||
                 (useCellLookup &&
                   safeCellLookup !== null &&
-                  getCellFromLookup(safeCellLookup, cellX, cellY) === cell))
+                  getCellFromLookup(safeCellLookup, cellX, cellY) === cell) ||
+                (useAllCells && SCRATCH_APRON_ALL_CELLS_LOOKUP.has(packCellCoord(gx, gy))))
             )
           ) {
             let duplicate = false;
@@ -13340,6 +13529,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
     SCRATCH_STELE_MIST_EMITTERS.length = 0;
     SCRATCH_STELE_MIST_WISPS.length = 0;
     SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
+    SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
   }
 }
 
@@ -13375,10 +13565,11 @@ function isSealCourtGlowingMarker(marker: RoomMarker | undefined): boolean {
  * Zero-allocation pre-pass confirming which 3F patrol lanterns currently sit on a visible walkable
  * cell across the full dungeon grid (`gridCells` / `cellLookup` / `allCells`, falling back to
  * `visibleWalkableCells` for standalone direct callers), recording
- * `[lgx, lgy, clampedRadius * 0.72, lx, ly]` (exact Pass 3 warm light reach & position) into
- * `SCRATCH_SEAL_COURT_VISIBLE_LANTERNS` so off-buffer visible lanterns stay synchronized with
- * Pass 2c/Pass 3 during static-cache pan while hidden/explored/wall/out-of-grid lanterns never
- * leak Fog-of-War state ([WORLD-AUD-23.1], [WORLD-AUD-25.1]).
+ * `[lgx, lgy, clampedRadius * 0.72, lightX, lightY, hoverFlags]` (exact Pass 3 warm light reach
+ * and hover-shifted center) into `SCRATCH_SEAL_COURT_VISIBLE_LANTERNS` so off-buffer visible
+ * lanterns stay synchronized with Pass 2c/Pass 3 during static-cache pan while hidden/explored/
+ * wall/out-of-grid lanterns never leak Fog-of-War state ([WORLD-AUD-23.1], [WORLD-AUD-25.1],
+ * [WORLD-AUD-28.2]).
  */
 function collectSealCourtVisiblePatrolLanterns(
   visibleWalkableCells: readonly DungeonRenderCell[],
@@ -13394,6 +13585,8 @@ function collectSealCourtVisiblePatrolLanterns(
   gridHeight: number,
   cellLookup: AnyCellLookup | null,
   allCells: readonly DungeonRenderCell[] | null,
+  playerGridX: number | undefined,
+  playerGridY: number | undefined,
 ): void {
   if (
     patrolLanterns === undefined ||
@@ -13403,6 +13596,13 @@ function collectSealCourtVisiblePatrolLanterns(
   ) {
     return;
   }
+  const hasPlayerGrid =
+    typeof playerGridX === 'number' &&
+    typeof playerGridY === 'number' &&
+    Number.isFinite(playerGridX) &&
+    Number.isFinite(playerGridY);
+  const resolvedPlayerGridX = hasPlayerGrid ? Math.round(playerGridX) : 0;
+  const resolvedPlayerGridY = hasPlayerGrid ? Math.round(playerGridY) : 0;
   const useGridLookup =
     gridCells !== null &&
     gridCells !== undefined &&
@@ -13470,8 +13670,7 @@ function collectSealCourtVisiblePatrolLanterns(
 
     const lgx = Math.round(lx);
     const lgy = Math.round(ly);
-    let duplicateIndex = -1;
-    let sameTileConfirmed = false;
+    let sameTileIndex = -1;
     for (
       let k = 0;
       k < SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length;
@@ -13481,25 +13680,18 @@ function collectSealCourtVisiblePatrolLanterns(
         SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k] === lgx &&
         SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 1] === lgy
       ) {
-        sameTileConfirmed = true;
-        if (
-          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 3] === lx &&
-          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 4] === ly
-        ) {
-          duplicateIndex = k;
-          break;
-        }
+        sameTileIndex = k;
+        break;
       }
-    }
-    if (duplicateIndex >= 0) {
-      const prevR = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] ?? 0;
-      if (effectiveR > prevR) {
-        SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] = effectiveR;
-      }
-      continue;
     }
 
-    if (!sameTileConfirmed) {
+    let shouldHover = false;
+    let hasSconce = false;
+    if (sameTileIndex >= 0) {
+      const cachedFlags = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[sameTileIndex + 5] ?? 0;
+      shouldHover = (cachedFlags & 1) !== 0;
+      hasSconce = (cachedFlags & 2) !== 0;
+    } else {
       let cell: DungeonRenderCell | undefined;
       if (useGridLookup) {
         if (lgx >= 0 && lgx < gridWidth && lgy >= 0 && lgy < gridHeight) {
@@ -13536,8 +13728,52 @@ function collectSealCourtVisiblePatrolLanterns(
       ) {
         continue;
       }
+      const hasPlayer = hasPlayerGrid && lgx === resolvedPlayerGridX && lgy === resolvedPlayerGridY;
+      shouldHover = hasPlayer || hasKnownRoomMarkerStyle(cell.marker);
+      hasSconce = shouldHover && cell.hasLantern === true;
     }
-    SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.push(lgx, lgy, effectiveR, lx, ly);
+
+    const hoverWeight = computePatrolLanternHoverWeight(lx, ly, lgx, lgy, shouldHover);
+    let lightX = lx;
+    let lightY = ly;
+    if (hoverWeight > 0) {
+      const markerOffsetX = hasSconce
+        ? 1 - PATROL_LANTERN_MARKER_OFFSET_X
+        : PATROL_LANTERN_MARKER_OFFSET_X;
+      const baseX = lx + 0.5;
+      const baseY = ly + 0.5;
+      lightX = baseX + (lgx + markerOffsetX - baseX) * hoverWeight - 0.5;
+      lightY = baseY + (lgy + PATROL_LANTERN_MARKER_OFFSET_Y - baseY) * hoverWeight - 0.5;
+    }
+
+    if (sameTileIndex >= 0) {
+      let duplicateIndex = -1;
+      for (
+        let k = sameTileIndex;
+        k < SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.length;
+        k += SEAL_COURT_VISIBLE_LANTERN_STRIDE
+      ) {
+        if (
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k] === lgx &&
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 1] === lgy &&
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 3] === lightX &&
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[k + 4] === lightY
+        ) {
+          duplicateIndex = k;
+          break;
+        }
+      }
+      if (duplicateIndex >= 0) {
+        const prevR = SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] ?? 0;
+        if (effectiveR > prevR) {
+          SCRATCH_SEAL_COURT_VISIBLE_LANTERNS[duplicateIndex + 2] = effectiveR;
+        }
+        continue;
+      }
+    }
+
+    const hoverFlags = (shouldHover ? 1 : 0) | (hasSconce ? 2 : 0);
+    SCRATCH_SEAL_COURT_VISIBLE_LANTERNS.push(lgx, lgy, effectiveR, lightX, lightY, hoverFlags);
   }
 }
 
@@ -14244,6 +14480,8 @@ function drawSealCourtAmbientOverlayInternal(
   gridHeight: number,
   cellLookup: AnyCellLookup | null,
   allCells: readonly DungeonRenderCell[] | null,
+  hoverPlayerGridX?: number,
+  hoverPlayerGridY?: number,
 ): void {
   if (
     !hasBasicCanvasCtx(ctx) ||
@@ -14354,6 +14592,8 @@ function drawSealCourtAmbientOverlayInternal(
       gridHeight,
       cellLookup,
       allCells,
+      hoverPlayerGridX !== undefined ? hoverPlayerGridX : hasValidPlayer ? pgx : undefined,
+      hoverPlayerGridY !== undefined ? hoverPlayerGridY : hasValidPlayer ? pgy : undefined,
     );
     precollectSealCourtPatrolNeighbors(visibleWalkableCells);
 
@@ -15611,6 +15851,9 @@ function drawBellGalleryResonanceOverlayInternal(
   SCRATCH_BELL_RESONANCE_CLIP_CELLS.length = 0;
 
   try {
+    if (useFullGridApron && useAllCells && allCells !== null) {
+      populateApronAllCellsLookup(allCells, allCellsLen);
+    }
     // 1. Prioritize strictly on-screen visible walkable acoustic focal tiles ('boss' | 'exit' | 'altar'),
     //    deduplicated by integer (gx, gy). Off-screen apron spill-in candidates are stashed in
     //    SCRATCH_BELL_RESONANCE_WAVES so walled-off apron tiles can never starve on-screen emitters ([WORLD-AUD-23.4], [WORLD-AUD-27.1]).
@@ -15680,7 +15923,8 @@ function drawBellGalleryResonanceOverlayInternal(
             gridCells[gy * gridWidth + gx] === cell) ||
             (useCellLookup &&
               safeCellLookup !== null &&
-              getCellFromLookup(safeCellLookup, cellX, cellY) === cell))
+              getCellFromLookup(safeCellLookup, cellX, cellY) === cell) ||
+            (useAllCells && SCRATCH_APRON_ALL_CELLS_LOOKUP.has(packCellCoord(gx, gy))))
         ) {
           continue;
         }
@@ -15799,29 +16043,60 @@ function drawBellGalleryResonanceOverlayInternal(
           cellLookupScanFailed = true;
         }
       }
-      if (
-        !useGridLookup &&
-        (useAllCells || cellLookupScanFailed) &&
-        allCells !== null &&
-        allCellsLen > 0
-      ) {
-        for (
-          let i = 0;
-          i < allCellsLen && confirmedReachableOffscreen < MAX_BELL_RESONANCE_EMITTERS;
-          i += 1
-        ) {
-          confirmedReachableOffscreen = tryCollectBellResonanceApronFocalCell(
-            allCells[i],
-            visibleWalkableCells,
-            originX,
-            originY,
-            tileSize,
-            vpW,
-            vpH,
-            reach,
-            maxOffscreenStashLen,
-            confirmedReachableOffscreen,
-          );
+      if (!useGridLookup && (useAllCells || cellLookupScanFailed)) {
+        if (allCells !== null && allCellsLen > 0) {
+          if (!useAllCells) {
+            populateApronAllCellsLookup(allCells, allCellsLen);
+          }
+          try {
+            for (const cell of SCRATCH_APRON_ALL_CELLS_LOOKUP.values()) {
+              if (confirmedReachableOffscreen >= MAX_BELL_RESONANCE_EMITTERS) {
+                break;
+              }
+              confirmedReachableOffscreen = tryCollectBellResonanceApronFocalCell(
+                cell,
+                visibleWalkableCells,
+                originX,
+                originY,
+                tileSize,
+                vpW,
+                vpH,
+                reach,
+                maxOffscreenStashLen,
+                confirmedReachableOffscreen,
+              );
+            }
+          } finally {
+            if (!useAllCells) {
+              SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
+            }
+          }
+        } else if (cellLookupScanFailed) {
+          const visLen = readSafeCellListLength(visibleWalkableCells);
+          if (visLen > 0) {
+            populateApronAllCellsLookup(visibleWalkableCells, visLen);
+            try {
+              for (const cell of SCRATCH_APRON_ALL_CELLS_LOOKUP.values()) {
+                if (confirmedReachableOffscreen >= MAX_BELL_RESONANCE_EMITTERS) {
+                  break;
+                }
+                confirmedReachableOffscreen = tryCollectBellResonanceApronFocalCell(
+                  cell,
+                  visibleWalkableCells,
+                  originX,
+                  originY,
+                  tileSize,
+                  vpW,
+                  vpH,
+                  reach,
+                  maxOffscreenStashLen,
+                  confirmedReachableOffscreen,
+                );
+              }
+            } finally {
+              SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
+            }
+          }
         }
       }
     }
@@ -16186,6 +16461,7 @@ function drawBellGalleryResonanceOverlayInternal(
     SCRATCH_BELL_RESONANCE_XY.length = 0;
     SCRATCH_BELL_RESONANCE_WAVES.length = 0;
     SCRATCH_BELL_RESONANCE_CLIP_CELLS.length = 0;
+    SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
   }
 }
 
@@ -18346,6 +18622,8 @@ export function drawDungeonViewport(
       gridHeight,
       activeCellLookup,
       activeGridCells === null && activeCellLookup === null ? cells : null,
+      hasValidPlayer ? Math.round(rawPlayerTileX) : undefined,
+      hasValidPlayer ? Math.round(rawPlayerTileY) : undefined,
     );
   }
 
