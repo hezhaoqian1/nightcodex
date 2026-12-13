@@ -695,7 +695,6 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
         { type: 'attempt_pact', targetIndex: 0 },
         { pactAttempts: 0, leadShield: 1 },
       );
-      const leadAlly = battle.party.members[battle.party.activeIndex]!;
       scene.runState = battle;
       scene.selectedTargetIndex = 0;
       scene.refreshViewModel();
@@ -707,28 +706,36 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
       expect(scene.pactCodexRetryHintActive).toBe(false);
       expect(scene.pactCodexFailedNoAttemptsLeft).toBe(false);
 
+      const baseFailedEvents = scene.runState!.lastEvents;
       const rawSnapshot = projectRunStateToViewModel(scene.runState!, {
         content: CONTENT_PACK,
         selectedTargetIndex: 0,
       });
-      if (
-        typeof rawSnapshot.latestEventLine === 'string' &&
-        rawSnapshot.latestEventLine.includes('结契未果')
-      ) {
-        appendTrailingHeadlineEvent(
-          scene,
-          { type: 'shield_broken', targetUid: leadAlly.uid },
-          scene.runState!.tick,
-        );
-      }
+      // [R90-Play-2]: trailing shield_broken no longer overwrites pact_resolved in liveAdapter
+      expect(rawSnapshot.latestEventLine ?? '').toContain('结契未果');
+      expect(rawSnapshot.latestEventLine ?? '').not.toContain('护盾碎裂');
+      appendTrailingHeadlineEvent(
+        scene,
+        {
+          type: 'boss_charge_started',
+          bossUid: 'foe_r49_stele',
+          ultimateId: 'kiln_inferno',
+          element: 'fire',
+          remainingTurns: 2,
+          shieldGained: 12,
+          interruptKinds: ['shield_break'],
+        },
+        scene.runState!.tick,
+      );
 
       const whisper = scene.currentVm.latestEventLine ?? '';
       expect(whisper).toMatch(/^#\d+\s+结契未果 · /);
-      expect(whisper).toContain('护盾碎裂');
+      expect(whisper).toContain('首领开始蓄力');
       expect(whisper).not.toContain('Shift+P');
       expect(whisper).not.toContain('次数已尽');
 
       // Trailing boss_phase_changed overwrite also preserves 结契未果 · <phase change>
+      scene.runState = { ...scene.runState!, lastEvents: baseFailedEvents };
       appendTrailingHeadlineEvent(
         scene,
         {
@@ -762,7 +769,6 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
           nonFullInput,
           { pactAttempts: 0, leadShield: 1 },
         );
-        const freshLead = freshBattle.party.members[freshBattle.party.activeIndex]!;
         scene.runState = freshBattle;
         scene.selectedTargetIndex = 0;
         scene.refreshViewModel();
@@ -775,19 +781,24 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
           content: CONTENT_PACK,
           selectedTargetIndex: 0,
         });
-        if (
-          typeof rawAfter.latestEventLine === 'string' &&
-          rawAfter.latestEventLine.includes('结契未果')
-        ) {
-          appendTrailingHeadlineEvent(
-            scene,
-            { type: 'shield_broken', targetUid: freshLead.uid },
-            scene.runState!.tick,
-          );
-        }
+        expect(rawAfter.latestEventLine ?? '').toContain('结契未果');
+        expect(rawAfter.latestEventLine ?? '').not.toContain('护盾碎裂');
+        appendTrailingHeadlineEvent(
+          scene,
+          {
+            type: 'boss_charge_started',
+            bossUid: 'foe_r49_stele',
+            ultimateId: 'kiln_inferno',
+            element: 'fire',
+            remainingTurns: 2,
+            shieldGained: 12,
+            interruptKinds: ['shield_break'],
+          },
+          scene.runState!.tick,
+        );
         const nonFullWhisper = scene.currentVm.latestEventLine ?? '';
         expect(nonFullWhisper).toMatch(/^#\d+\s+结契未果 · /);
-        expect(nonFullWhisper).toContain('护盾碎裂');
+        expect(nonFullWhisper).toContain('首领开始蓄力');
         expect(nonFullWhisper).not.toContain('Shift+P');
         expect(nonFullWhisper).not.toContain('次数已尽');
       }
@@ -810,7 +821,6 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
         { type: 'attempt_pact', targetIndex: 0 },
         { pactAttempts: 2, leadShield: 1 },
       );
-      const regularLead = regularFinalBattle.party.members[regularFinalBattle.party.activeIndex]!;
       scene.runState = regularFinalBattle;
       scene.selectedTargetIndex = 0;
       scene.refreshViewModel();
@@ -824,19 +834,24 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
         content: CONTENT_PACK,
         selectedTargetIndex: 0,
       });
-      if (
-        typeof rawRegularFinal.latestEventLine === 'string' &&
-        rawRegularFinal.latestEventLine.includes('结契未果')
-      ) {
-        appendTrailingHeadlineEvent(
-          scene,
-          { type: 'shield_broken', targetUid: regularLead.uid },
-          scene.runState!.tick,
-        );
-      }
+      expect(rawRegularFinal.latestEventLine ?? '').toContain('结契未果');
+      expect(rawRegularFinal.latestEventLine ?? '').not.toContain('护盾碎裂');
+      appendTrailingHeadlineEvent(
+        scene,
+        {
+          type: 'boss_charge_started',
+          bossUid: 'foe_r49_stele',
+          ultimateId: 'kiln_inferno',
+          element: 'fire',
+          remainingTurns: 2,
+          shieldGained: 12,
+          interruptKinds: ['shield_break'],
+        },
+        scene.runState!.tick,
+      );
       const regularFinalWhisper = scene.currentVm.latestEventLine ?? '';
       expect(regularFinalWhisper).toMatch(/^#\d+\s+结契未果（次数已尽）· /);
-      expect(regularFinalWhisper).toContain('护盾碎裂');
+      expect(regularFinalWhisper).toContain('首领开始蓄力');
       expect(regularFinalWhisper).not.toContain('Shift+P');
 
       // Case B: 3/3 full party bench-slot replace (replaceSlotIndex: 1) on final attempt (2/3 -> 3/3)
@@ -845,7 +860,6 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
         { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: 1 },
         { pactAttempts: 2, leadShield: 1 },
       );
-      const replaceLead = replaceFinalBattle.party.members[replaceFinalBattle.party.activeIndex]!;
       scene.runState = replaceFinalBattle;
       scene.selectedTargetIndex = 0;
       scene.refreshViewModel();
@@ -859,19 +873,24 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
         content: CONTENT_PACK,
         selectedTargetIndex: 0,
       });
-      if (
-        typeof rawReplaceFinal.latestEventLine === 'string' &&
-        rawReplaceFinal.latestEventLine.includes('结契未果')
-      ) {
-        appendTrailingHeadlineEvent(
-          scene,
-          { type: 'shield_broken', targetUid: replaceLead.uid },
-          scene.runState!.tick,
-        );
-      }
+      expect(rawReplaceFinal.latestEventLine ?? '').toContain('结契未果');
+      expect(rawReplaceFinal.latestEventLine ?? '').not.toContain('护盾碎裂');
+      appendTrailingHeadlineEvent(
+        scene,
+        {
+          type: 'boss_charge_started',
+          bossUid: 'foe_r49_stele',
+          ultimateId: 'kiln_inferno',
+          element: 'fire',
+          remainingTurns: 2,
+          shieldGained: 12,
+          interruptKinds: ['shield_break'],
+        },
+        scene.runState!.tick,
+      );
       const replaceFinalWhisper = scene.currentVm.latestEventLine ?? '';
       expect(replaceFinalWhisper).toMatch(/^#\d+\s+结契未果（次数已尽）· /);
-      expect(replaceFinalWhisper).toContain('护盾碎裂');
+      expect(replaceFinalWhisper).toContain('首领开始蓄力');
       expect(replaceFinalWhisper).not.toContain('Shift+P');
 
       // Case C: 3/3 full party bench-slot replace (replaceSlotIndex: 1) with attempts remaining (0/3 -> 1/3)
@@ -925,7 +944,6 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
         { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: -1 },
         { pactAttempts: 0, leadShield: 1 },
       );
-      const leadAlly = battle.party.members[battle.party.activeIndex]!;
       scene.runState = battle;
       scene.selectedTargetIndex = 0;
       scene.refreshViewModel();
@@ -939,17 +957,25 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
         content: CONTENT_PACK,
         selectedTargetIndex: 0,
       });
-      if (typeof raw.latestEventLine === 'string' && raw.latestEventLine.includes('结契未果')) {
-        appendTrailingHeadlineEvent(
-          scene,
-          { type: 'shield_broken', targetUid: leadAlly.uid },
-          scene.runState!.tick,
-        );
-      }
+      expect(raw.latestEventLine ?? '').toContain('结契未果');
+      expect(raw.latestEventLine ?? '').not.toContain('护盾碎裂');
+      appendTrailingHeadlineEvent(
+        scene,
+        {
+          type: 'boss_charge_started',
+          bossUid: 'foe_r49_stele',
+          ultimateId: 'kiln_inferno',
+          element: 'fire',
+          remainingTurns: 2,
+          shieldGained: 12,
+          interruptKinds: ['shield_break'],
+        },
+        scene.runState!.tick,
+      );
 
       const whisper = scene.currentVm.latestEventLine ?? '';
       expect(whisper).toMatch(/^#\d+\s+结契未果（按 \[Shift\+P\] 仅入谱再试）· /);
-      expect(whisper).toContain('护盾碎裂');
+      expect(whisper).toContain('首领开始蓄力');
     } finally {
       scene.dispose();
     }
@@ -968,7 +994,6 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
         { type: 'attempt_pact', targetIndex: 0 },
         { pactAttempts: 0, leadShield: 1 },
       );
-      const leadAlly = battle.party.members[battle.party.activeIndex]!;
       scene.runState = battle;
       scene.selectedTargetIndex = 0;
       scene.refreshViewModel();
@@ -977,7 +1002,15 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
       activeEnv.dispatchWindowKeyDown({ code: 'KeyP', key: 'p', shiftKey: false });
       appendTrailingHeadlineEvent(
         scene,
-        { type: 'shield_broken', targetUid: leadAlly.uid },
+        {
+          type: 'boss_charge_started',
+          bossUid: 'foe_r49_stele',
+          ultimateId: 'kiln_inferno',
+          element: 'fire',
+          remainingTurns: 2,
+          shieldGained: 12,
+          interruptKinds: ['shield_break'],
+        },
         scene.runState!.tick,
       );
       expect(scene.currentVm.latestEventLine ?? '').toMatch(/^#\d+\s+结契未果 · /);
@@ -985,6 +1018,7 @@ describe('[R49-3][P2] ExploreScene preserves overwritten 结契未果 whisper ac
       // Next non-pact battle input (skill 1) MUST clear failed-pact whisper mode completely
       scene.dispatch({ type: 'use_skill', skillIndex: 0, targetIndex: 0 });
       if (scene.runState!.phase === 'battle') {
+        const leadAlly = battle.party.members[battle.party.activeIndex]!;
         appendTrailingHeadlineEvent(
           scene,
           { type: 'shield_broken', targetUid: leadAlly.uid },

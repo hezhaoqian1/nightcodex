@@ -49,6 +49,12 @@ export interface EncounterNode {
   readonly aiState: EncounterAiState;
   readonly aggroRadius: number;
   readonly resolved: boolean;
+  /**
+   * Optional remaining explore-step disengage grace after fleeing this non-boss
+   * encounter (positive integer `1..3`; strictly omitted when `0`/inactive so
+   * non-fled and post-grace states have zero `stateHash` drift).
+   */
+  readonly disengageGraceSteps?: number;
 }
 
 export interface ShrineNode {
@@ -249,6 +255,22 @@ export interface FindPathOptions {
   readonly avoidEncounters?: boolean;
   /** Optional encounter ID to ignore when avoidEncounters is true (e.g. the moving beast itself). */
   readonly ignoreEncounterId?: string;
+  /**
+   * When true (and `avoidEncounters === true`), unresolved encounters occupying
+   * the `to` goal tile are not treated as impassable (mirroring `avoidTraps` and
+   * `avoidStaticPois` endpoint passability) while all intermediate unresolved
+   * encounters remain impassable. Used by `advanceEncounters` so chasing beasts
+   * can flank around intervening beasts toward a player standing on a disengaged
+   * encounter without stacking onto another beast. Defaults to `false`.
+   */
+  readonly allowGoalEncounter?: boolean;
+  /**
+   * When true (and `avoidEncounters === true`), unresolved non-boss encounters
+   * with active pass-through disengage grace (`disengageGraceSteps >= 2`,
+   * matching `movePlayer`) are treated as passable. Defaults to `false` so
+   * beast-to-beast routing still treats disengaged encounters as impassable.
+   */
+  readonly allowDisengagedPassThrough?: boolean;
   /**
    * When true, active traps (`triggered === false && disarmed === false`) are
    * treated as impassable (except the `from`/`to` endpoints so chasing

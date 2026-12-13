@@ -316,12 +316,87 @@ function formatSynergyChipText(
   };
 }
 
-function tryFocus(el: unknown): void {
-  if (el != null && typeof (el as { focus?: unknown }).focus === 'function') {
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = Object.freeze({ preventScroll: true });
+
+interface FocusableLike {
+  focus?: (options?: FocusOptions) => void;
+  readonly isConnected?: boolean;
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
+}
+
+function isDocumentRootElement(
+  value: unknown,
+  ownerDoc?: { readonly body?: unknown; readonly documentElement?: unknown } | null,
+): boolean {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  const docRef = ownerDoc ?? (typeof document !== 'undefined' ? document : null);
+  if (docRef === null) {
+    return false;
+  }
+  return (
+    (docRef.body != null && value === docRef.body) ||
+    (docRef.documentElement != null && value === docRef.documentElement)
+  );
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
     try {
-      (el as { focus: () => void }).focus();
+      return root.contains(target as Node);
     } catch {
-      // Ignore detached or non-focusable mock elements
+      // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
+function focusElementSafely(
+  target: unknown,
+  ownerDoc?: { readonly activeElement?: unknown } | null,
+): boolean {
+  if (!isFocusableLike(target) || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  const docRef = ownerDoc ?? (typeof document !== 'undefined' ? document : null);
+  if (docRef !== null && docRef.activeElement === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
     }
   }
 }
@@ -434,7 +509,7 @@ export function mountEliteTrialAndSynergyOverlay(
   let openTrialSig = '';
   let synergySig = '';
   let keyListenerAttached = false;
-  let previouslyFocused: unknown = null;
+  let previouslyFocused: FocusableLike | null = null;
   let destroyed = false;
 
   const choose = (choice: EliteTrialChoice): void => {
@@ -447,17 +522,21 @@ export function mountEliteTrialAndSynergyOverlay(
     callbacks.onChooseEliteTrial(choice);
   };
 
-  const restoreFocus = (): void => {
+  const captureShouldRestoreFocusBeforeClose = (): boolean => {
+    const active: unknown = doc.activeElement ?? null;
+    return active === null || isDocumentRootElement(active, doc) || isNodeInside(backdrop, active);
+  };
+
+  const restoreFocus = (shouldRestore: boolean): void => {
     const prev = previouslyFocused;
     previouslyFocused = null;
-    if (prev == null || prev === acceptBtn || prev === leaveBtn) {
+    if (!shouldRestore || !isFocusableLike(prev) || isDocumentRootElement(prev, doc)) {
       return;
     }
-    const isConnected = (prev as { isConnected?: unknown }).isConnected;
-    if (isConnected === false) {
+    if (prev === acceptBtn || prev === leaveBtn || isNodeInside(backdrop, prev)) {
       return;
     }
-    tryFocus(prev);
+    focusElementSafely(prev, doc);
   };
 
   const onAcceptClick = (): void => choose('accept');
@@ -495,9 +574,9 @@ export function mountEliteTrialAndSynergyOverlay(
       if (!event.repeat) {
         const activeEl = doc.activeElement;
         if (event.shiftKey) {
-          tryFocus(activeEl === acceptBtn ? leaveBtn : acceptBtn);
+          focusElementSafely(activeEl === acceptBtn ? leaveBtn : acceptBtn, doc);
         } else {
-          tryFocus(activeEl === leaveBtn ? acceptBtn : leaveBtn);
+          focusElementSafely(activeEl === leaveBtn ? acceptBtn : leaveBtn, doc);
         }
       }
       return;
@@ -571,18 +650,25 @@ export function mountEliteTrialAndSynergyOverlay(
         const wasOpen = openTrialSig.length > 0;
         openTrialSig = nextTrialSig;
         if (pendingNode === null) {
+          const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
           backdrop.hidden = true;
           backdrop.style.display = 'none';
           backdrop.setAttribute('data-elite-trial-modal', 'closed');
           syncKeyListener(false);
           if (wasOpen) {
-            restoreFocus();
+            restoreFocus(shouldRestore);
           }
         } else {
           if (!wasOpen) {
-            const activeEl = doc.activeElement;
+            const activeEl: unknown = doc.activeElement ?? null;
             previouslyFocused =
-              activeEl != null && activeEl !== acceptBtn && activeEl !== leaveBtn ? activeEl : null;
+              isFocusableLike(activeEl) &&
+              !isDocumentRootElement(activeEl, doc) &&
+              activeEl !== acceptBtn &&
+              activeEl !== leaveBtn &&
+              !isNodeInside(backdrop, activeEl)
+                ? activeEl
+                : null;
           }
           const kindCopy = resolveTrialKindCopy(pendingNode.kind);
           const rewardCopy = resolveRewardKindCopy(pendingNode.rewardKind);
@@ -603,7 +689,7 @@ export function mountEliteTrialAndSynergyOverlay(
           backdrop.setAttribute('data-elite-trial-modal', 'open');
           syncKeyListener(true);
           if (!wasOpen) {
-            tryFocus(acceptBtn);
+            focusElementSafely(acceptBtn, doc);
           }
         }
       }
@@ -681,16 +767,12 @@ export function mountEliteTrialAndSynergyOverlay(
         return;
       }
       const wasOpen = openTrialSig.length > 0;
+      const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
       destroyed = true;
       openTrialSig = '';
       synergySig = '';
       backdrop.hidden = true;
       syncKeyListener(false);
-      if (wasOpen) {
-        restoreFocus();
-      } else {
-        previouslyFocused = null;
-      }
       if (typeof acceptBtn.removeEventListener === 'function') {
         acceptBtn.removeEventListener('click', onAcceptClick);
       }
@@ -706,6 +788,11 @@ export function mountEliteTrialAndSynergyOverlay(
         synergyHost.remove();
       } else if (synergyHost.parentNode != null && typeof synergyHost.parentNode.removeChild === 'function') {
         synergyHost.parentNode.removeChild(synergyHost);
+      }
+      if (wasOpen) {
+        restoreFocus(shouldRestore);
+      } else {
+        previouslyFocused = null;
       }
     },
   };

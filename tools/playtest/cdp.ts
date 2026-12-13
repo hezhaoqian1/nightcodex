@@ -29,7 +29,7 @@ export function effectiveHzFromMedianMs(medianMs: number): number {
   if (!Number.isFinite(medianMs) || medianMs <= 0) {
     return 0;
   }
-  return Math.round(1000 / medianMs);
+  return Math.max(1, Math.round(1000 / medianMs));
 }
 
 export function isLowHzMedianMs(medianMs: number): boolean {
@@ -41,21 +41,18 @@ export function resolveEffectiveMeasuredHz(fp: {
   readonly medianMs?: number;
   readonly effectiveHz?: number;
 }): number {
-  if (fp.medianMs !== undefined && (!Number.isFinite(fp.medianMs) || fp.medianMs <= 0)) {
-    return 0;
-  }
-  const hzFromMedian =
-    typeof fp.medianMs === 'number' && Number.isFinite(fp.medianMs) && fp.medianMs > 0
-      ? effectiveHzFromMedianMs(fp.medianMs)
-      : 0;
   const reportedHz =
     typeof fp.effectiveHz === 'number' && Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0
-      ? Math.round(fp.effectiveHz)
+      ? Math.max(1, Math.round(fp.effectiveHz))
       : 0;
-  if (hzFromMedian > 0 && reportedHz > 0) {
-    return Math.min(hzFromMedian, reportedHz);
+  if (fp.medianMs !== undefined) {
+    if (!Number.isFinite(fp.medianMs) || fp.medianMs <= 0) {
+      return 0;
+    }
+    const hzFromMedian = effectiveHzFromMedianMs(fp.medianMs);
+    return hzFromMedian > 0 && reportedHz > 0 ? Math.min(hzFromMedian, reportedHz) : hzFromMedian;
   }
-  return hzFromMedian > 0 ? hzFromMedian : reportedHz;
+  return reportedHz;
 }
 
 export function isLowHzFramePacing(fp: {
@@ -100,7 +97,7 @@ export function attachMeasuredHzToEnvironment(
   ) {
     return env;
   }
-  const roundedHz = Math.round(measuredHz);
+  const roundedHz = Math.max(1, Math.round(measuredHz));
   const base: PlaytestEnvironmentInfo = {
     gitSha: env.gitSha,
     chromeVersion: env.chromeVersion,
@@ -203,6 +200,7 @@ const KEY_DESCRIPTORS: Readonly<Record<string, KeyDescriptor>> = {
   KeyC: { key: 'c', code: 'KeyC', windowsVirtualKeyCode: 67, text: 'c' },
   KeyE: { key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69, text: 'e' },
   KeyF: { key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70, text: 'f' },
+  KeyH: { key: 'h', code: 'KeyH', windowsVirtualKeyCode: 72, text: 'h' },
   KeyI: { key: 'i', code: 'KeyI', windowsVirtualKeyCode: 73, text: 'i' },
   KeyJ: { key: 'j', code: 'KeyJ', windowsVirtualKeyCode: 74, text: 'j' },
   KeyK: { key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, text: 'k' },
@@ -212,7 +210,14 @@ const KEY_DESCRIPTORS: Readonly<Record<string, KeyDescriptor>> = {
   KeyQ: { key: 'q', code: 'KeyQ', windowsVirtualKeyCode: 81, text: 'q' },
   KeyR: { key: 'r', code: 'KeyR', windowsVirtualKeyCode: 82, text: 'r' },
   KeyS: { key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, text: 's' },
+  KeyT: { key: 't', code: 'KeyT', windowsVirtualKeyCode: 84, text: 't' },
 };
+
+export function resolveKeyDescriptor(keyName: string): KeyDescriptor | null {
+  return Object.prototype.hasOwnProperty.call(KEY_DESCRIPTORS, keyName)
+    ? (KEY_DESCRIPTORS[keyName] ?? null)
+    : null;
+}
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -781,7 +786,13 @@ export class CdpBrowserClient {
 }
 
 export interface BrowserErrorEvent {
-  readonly source: 'runtime-exception' | 'console-error' | 'log-error' | 'window-error' | 'unhandledrejection';
+  readonly source:
+    | 'runtime-exception'
+    | 'console-error'
+    | 'log-error'
+    | 'window-error'
+    | 'unhandledrejection'
+    | 'probe-error';
   readonly message: string;
   readonly detail?: string;
   readonly timestampMs: number;

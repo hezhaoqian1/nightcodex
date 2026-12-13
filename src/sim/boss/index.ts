@@ -33,6 +33,7 @@ export {
   type ApplyBossPhaseTransitionParams,
   type ApplyBossPhaseTransitionResult,
   type BossHpFloor,
+  type BossTurnEndSimEvent,
   type BossUltimateSimEvent,
   type ClampBossHpResult,
   type EvaluateBossChargeInterruptParams,

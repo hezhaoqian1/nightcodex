@@ -50,10 +50,15 @@ import {
   isLowHzMedianMs,
   type PlaytestEnvironmentInfo,
 } from '../../tools/playtest/cdp';
+import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import {
   evaluateMotionPresetVerification,
   resolveBattleEntranceTimings,
   serializeDomCheckpoint,
+  shouldCaptureBossChargeShot,
+  shouldCaptureLanternLitShot,
+  shouldCaptureTideSurgeShot,
+  shouldSampleMidRunLayoutCheckpoint,
   toReloadSegmentMetrics,
   validateBattleEntries,
   validateCrossRunHzComparability,
@@ -90,6 +95,7 @@ import {
 } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
+  bfsPath,
   chooseBestShrineOptionIndex,
   createShadowRun,
   createShadowRunFromMeta,
@@ -3084,6 +3090,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         bootMaxFrameMs: 42.5,
         gameplayLongTasks: 0,
         bootLongTasks: 1,
+        longTasksSupported: true,
       });
 
       // Behavioral formatter checks for #14 (integrity line), #15 (reloadSegments low-Hz tag), & #16 (walkBurst header)
@@ -7331,13 +7338,17 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(
         canTriggerMidRunReload({
           ...baseExplore,
-          pendingBattleReward: { encounterId: 'enc_f1_elite_rust', source: 'elite', relicIds: [] },
+          pendingBattleReward: {
+            encounterId: 'enc_f1_elite_rust',
+            source: 'elite',
+            relicIds: [CONTENT_PACK.relics[0]!.id],
+          },
         }),
       ).toBe(false);
       expect(
         canTriggerMidRunReload({
           ...baseExplore,
-          pendingShrineOffer: { shrineId: 'shrine_1', relicIds: [] },
+          pendingShrineOffer: { shrineId: 'shrine_1', relicIds: [CONTENT_PACK.relics[0]!.id] },
         }),
       ).toBe(false);
       expect(
@@ -7396,6 +7407,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           bootMaxFrameMs: 20.8,
           gameplayLongTasks: 0,
           bootLongTasks: 0,
+          longTasksSupported: true,
         },
         postReload: {
           frames: 1493,
@@ -7409,6 +7421,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           bootMaxFrameMs: 50,
           gameplayLongTasks: 0,
           bootLongTasks: 0,
+          longTasksSupported: true,
         },
       };
       const pooledFp40: FramePacingSummary = {
@@ -7490,10 +7503,11 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         },
       });
 
-      // Finding #1 [P0]: Charging front boss at bossIndex===0 + living back add + active holding
-      // `rowTarget: 'back'` skill (`ember_wisp`, water) starting at `hasManualTargetSelection=false`:
-      // MUST emit `['Tab', 'Tab', 'KeyJ']` and dispatch `{ type: 'use_skill', skillIndex: 0, targetIndex: 0 }`
-      // so `ember_wisp` hits & interrupts/KOs `f3_kiln` instead of auto-sniping the back add!
+      // Finding #1 [P0] + [R105-Play-1] (`ed948057`): Charging front boss at bossIndex===0 + living back
+      // add + active holding `rowTarget: 'back'` skill (`ember_wisp`, water) starting at
+      // `hasManualTargetSelection=false`: 1st `'Tab'` now locks the highlighted front boss directly,
+      // so bot MUST emit `['Tab', 'KeyJ']` (NOT 2 wrap-Tabs which would overshoot onto back add!)
+      // and dispatch `{ type: 'use_skill', skillIndex: 0, targetIndex: 0 }`!
       const kilnP2Front = makeEnemy('ember_kiln', 'boss-f3-kiln-p2', 'front', {
         element: 'fire',
         hp: 28,
@@ -7541,7 +7555,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(autoSnipeRes.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
       const mirrorF1 = new BattleUiMirror();
       const planF1 = decideBattleAction(f1State, mirrorF1);
-      expect(planF1.keys).toEqual(['Tab', 'Tab', 'KeyJ']);
+      expect(planF1.keys).toEqual(['Tab', 'KeyJ']);
       expect(planF1.simInput).toEqual({ type: 'use_skill', skillIndex: 0, targetIndex: 0 });
       expect(mirrorF1.hasManualTargetSelection).toBe(true);
       const afterF1 = stepShadow(f1State, planF1.simInput);
@@ -7938,7 +7952,20 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(
         canTriggerMidRunReload({
           ...altarSeedState!,
+          eliteTrialMode: true,
           pendingEliteTrialId: 'trial_f1_0',
+          dungeon: {
+            ...altarSeedState!.dungeon,
+            eliteTrials: [
+              {
+                id: 'trial_f1_0',
+                pos: { x: 1, y: 1 },
+                kind: 'ember_crucible',
+                rewardKind: 'rare_relic',
+                resolved: false,
+              },
+            ],
+          },
         }),
       ).toBe(false);
       // Healthy party accepts altar (`Digit1` / `'offer'`) -> resolves cleanly with ZERO action_ignored
@@ -9008,6 +9035,996 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           compatChipsCount: 2,
         }).relicSynergyActiveCount,
       ).toBe(2);
+    });
+
+    it('[R21-AuditFix #5a] decideExploreAction matches src/sim/index.ts drainable pairs (BattleReward/ShrineOffer + Altar/EliteTrial/Vault/Sanctuary & single modals with zero action_ignored)', () => {
+      const validRelicIds = CONTENT_PACK.relics.slice(0, 5).map((r) => r.id);
+      expect(validRelicIds).toHaveLength(5);
+
+      const base = createShadowRun(42, 5);
+      const altarNode = {
+        id: 'altar_dual_0',
+        pos: { ...base.dungeon.playerPos },
+        kind: 'vitality_pact' as const,
+        hpCostPct: 25,
+        used: false,
+      };
+      const trialNode = {
+        id: 'trial_dual_0',
+        pos: { ...base.dungeon.playerPos },
+        kind: 'ember_crucible' as const,
+        rewardKind: 'rare_relic' as const,
+        resolved: false,
+      };
+      const vaultNode = {
+        id: 'vault_dual_0',
+        pos: { ...base.dungeon.playerPos },
+        opened: false,
+        rarity: 'rare' as const,
+        alertRadius: 4,
+      };
+      const sanctuaryNode = {
+        id: 'sanctuary_dual_0',
+        pos: { ...base.dungeon.playerPos },
+        used: false,
+      };
+      const baseWithNodes: RunState = {
+        ...base,
+        phase: 'explore',
+        altarMode: true,
+        eliteTrialMode: true,
+        vaultMode: true,
+        sanctuaryMode: true,
+        battleRewardMode: true,
+        shrineChoiceMode: true,
+        dungeon: {
+          ...base.dungeon,
+          altars: [altarNode],
+          eliteTrials: [trialNode],
+          vaults: [vaultNode],
+          sanctuaries: [sanctuaryNode],
+        },
+      };
+
+      // (a) BattleReward (2 relics) + ShrineOffer (3 relics):
+      // src/sim/index.ts:7356-7470 consumes pendingBattleReward BEFORE pendingShrineOffer!
+      // Before R21-AuditFix, strategy.ts checked ShrineOffer first and could pick optionIndex=2 -> invalid_reward_option!
+      const battleRewardAndShrine: RunState = {
+        ...baseWithNodes,
+        pendingBattleReward: {
+          encounterId: 'enc_dual_a',
+          source: 'elite',
+          relicIds: [validRelicIds[0]!, validRelicIds[1]!],
+        },
+        pendingShrineOffer: {
+          shrineId: 'shrine_dual_a',
+          relicIds: [validRelicIds[2]!, validRelicIds[3]!, validRelicIds[4]!],
+        },
+      };
+      const planA1 = decideExploreAction(battleRewardAndShrine, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planA1.simInput.type).toBe('choose_reward');
+      expect(planA1.reason.startsWith('battle_reward_')).toBe(true);
+      if (planA1.simInput.type === 'choose_reward') {
+        expect(planA1.simInput.optionIndex).toBeLessThan(2);
+      }
+      const afterA1 = stepShadow(battleRewardAndShrine, planA1.simInput);
+      expect(afterA1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterA1.pendingBattleReward).toBeUndefined();
+      expect(afterA1.pendingShrineOffer).toBeDefined();
+
+      const planA2 = decideExploreAction(afterA1, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planA2.simInput.type).toBe('choose_reward');
+      expect(planA2.reason.startsWith('shrine_')).toBe(true);
+      const afterA2 = stepShadow(afterA1, planA2.simInput);
+      expect(afterA2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterA2.pendingShrineOffer).toBeUndefined();
+
+      // (b) BattleReward + Vault: handleChooseVault rejects battle_reward_pending, while choose_reward drains BattleReward first -> Vault drains cleanly next!
+      const rewardAndVault: RunState = {
+        ...baseWithNodes,
+        pendingBattleReward: {
+          encounterId: 'enc_dual_b',
+          source: 'elite',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingVaultId: vaultNode.id,
+      };
+      const planB1 = decideExploreAction(rewardAndVault, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planB1.simInput.type).toBe('choose_reward');
+      const afterB1 = stepShadow(rewardAndVault, planB1.simInput);
+      expect(afterB1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterB1.pendingBattleReward).toBeUndefined();
+      expect(afterB1.pendingVaultId).toBe(vaultNode.id);
+
+      const planB2 = decideExploreAction(afterB1, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planB2.simInput.type).toBe('choose_vault');
+      const afterB2 = stepShadow(afterB1, planB2.simInput);
+      expect(afterB2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterB2.pendingVaultId).toBeUndefined();
+
+      // (c) ShrineOffer + Sanctuary: handleChooseSanctuary rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> Sanctuary drains cleanly next!
+      const shrineAndSanctuary: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_dual_c',
+          relicIds: validRelicIds.slice(0, 3),
+        },
+        pendingSanctuaryId: sanctuaryNode.id,
+      };
+      const planC1 = decideExploreAction(shrineAndSanctuary, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planC1.simInput.type).toBe('choose_reward');
+      const afterC1 = stepShadow(shrineAndSanctuary, planC1.simInput);
+      expect(afterC1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterC1.pendingShrineOffer).toBeUndefined();
+      expect(afterC1.pendingSanctuaryId).toBe(sanctuaryNode.id);
+
+      const planC2 = decideExploreAction(afterC1, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planC2.simInput.type).toBe('choose_sanctuary');
+      const afterC2 = stepShadow(afterC1, planC2.simInput);
+      expect(afterC2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterC2.pendingSanctuaryId).toBeUndefined();
+
+      // (d) Single-modal Altar, EliteTrial, Vault, Sanctuary all align with ExploreScene.onKeyDown & drain with zero action_ignored
+      for (const singleCase of [
+        { patch: { pendingAltarId: altarNode.id }, expectedType: 'choose_altar' },
+        { patch: { pendingEliteTrialId: trialNode.id }, expectedType: 'choose_elite_trial' },
+        { patch: { pendingVaultId: vaultNode.id }, expectedType: 'choose_vault' },
+        { patch: { pendingSanctuaryId: sanctuaryNode.id }, expectedType: 'choose_sanctuary' },
+      ] as const) {
+        const st: RunState = { ...baseWithNodes, ...singleCase.patch };
+        const plan = decideExploreAction(st, { stepsOnFloor: 5, battlesOnFloor: 0 });
+        expect(plan.simInput.type).toBe(singleCase.expectedType);
+        const after = stepShadow(st, plan.simInput);
+        expect(after.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      }
+
+      // (e) ExploreScene.handleKeyDown non-reward tie-break (Altar > EliteTrial > Vault > Sanctuary)
+      // PLUS real `stepShadow()` verification of remaining non-reward mutual-rejection pairs
+      // (`R26 Audit #6 [P2]`: `src/sim/index.ts` `2247-2255`, `2490-2498`, `3131-3139`, `3228-3236`)
+      // AND [QA-Sim-RewardAltarMutualDeadlock] clean 2-step drain verification (choose_reward now
+      // drains ShrineOffer / BattleReward FIRST ahead of Altar / EliteTrial, while choose_altar /
+      // choose_elite_trial still reject while reward/shrine is pending).
+      const nonRewardPairs = [
+        {
+          patch: { pendingAltarId: altarNode.id, pendingEliteTrialId: trialNode.id },
+          expectedBotType: 'choose_altar' as const,
+          firstInput: { type: 'choose_altar' as const, choice: 'leave' as const },
+          firstRejectReason: 'pending_elite_trial_choice',
+          secondInput: { type: 'choose_elite_trial' as const, choice: 'leave' as const },
+          secondRejectReason: 'altar_choice_pending',
+        },
+        {
+          patch: { pendingEliteTrialId: trialNode.id, pendingVaultId: vaultNode.id },
+          expectedBotType: 'choose_elite_trial' as const,
+          firstInput: { type: 'choose_elite_trial' as const, choice: 'leave' as const },
+          firstRejectReason: 'vault_choice_pending',
+          secondInput: { type: 'choose_vault' as const, choice: 'leave' as const },
+          secondRejectReason: 'pending_elite_trial_choice',
+        },
+        {
+          patch: { pendingVaultId: vaultNode.id, pendingSanctuaryId: sanctuaryNode.id },
+          expectedBotType: 'choose_vault' as const,
+          firstInput: { type: 'choose_vault' as const, choice: 'leave' as const },
+          firstRejectReason: 'sanctuary_choice_pending',
+          secondInput: { type: 'choose_sanctuary' as const, choice: 'leave' as const },
+          secondRejectReason: 'vault_choice_pending',
+        },
+      ] as const;
+
+      for (const pair of nonRewardPairs) {
+        const st: RunState = { ...baseWithNodes, ...pair.patch };
+        expect(decideExploreAction(st, { stepsOnFloor: 5, battlesOnFloor: 0 }).simInput.type).toBe(
+          pair.expectedBotType,
+        );
+        expect(
+          stepShadow(st, pair.firstInput).lastEvents.some(
+            (ev) => ev.type === 'action_ignored' && ev.reason === pair.firstRejectReason,
+          ),
+        ).toBe(true);
+        expect(
+          stepShadow(st, pair.secondInput).lastEvents.some(
+            (ev) => ev.type === 'action_ignored' && ev.reason === pair.secondRejectReason,
+          ),
+        ).toBe(true);
+      }
+
+      // ShrineOffer + Altar: handleChooseAltar rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> Altar drains cleanly next!
+      const shrineAndAltar: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_deadlock',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingAltarId: altarNode.id,
+      };
+      expect(
+        stepShadow(shrineAndAltar, { type: 'choose_altar', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
+        ),
+      ).toBe(true);
+      const planE1 = decideExploreAction(shrineAndAltar, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planE1.simInput.type).toBe('choose_reward');
+      const afterE1 = stepShadow(shrineAndAltar, planE1.simInput);
+      expect(afterE1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterE1.pendingShrineOffer).toBeUndefined();
+      expect(afterE1.pendingAltarId).toBe(altarNode.id);
+      const planE2 = decideExploreAction(afterE1, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planE2.simInput.type).toBe('choose_altar');
+      const afterE2 = stepShadow(afterE1, planE2.simInput);
+      expect(afterE2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterE2.pendingAltarId).toBeUndefined();
+
+      // ShrineOffer + EliteTrial: handleChooseEliteTrial rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> EliteTrial drains cleanly next!
+      const shrineAndTrial: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_trial_deadlock',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingEliteTrialId: trialNode.id,
+      };
+      expect(
+        stepShadow(shrineAndTrial, { type: 'choose_elite_trial', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
+        ),
+      ).toBe(true);
+      const planS1 = decideExploreAction(shrineAndTrial, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planS1.simInput.type).toBe('choose_reward');
+      const afterS1 = stepShadow(shrineAndTrial, planS1.simInput);
+      expect(afterS1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterS1.pendingShrineOffer).toBeUndefined();
+      expect(afterS1.pendingEliteTrialId).toBe(trialNode.id);
+      const planS2 = decideExploreAction(afterS1, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planS2.simInput.type).toBe('choose_elite_trial');
+      const afterS2 = stepShadow(afterS1, planS2.simInput);
+      expect(afterS2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterS2.pendingEliteTrialId).toBeUndefined();
+
+      // BattleReward + EliteTrial: handleChooseEliteTrial rejects battle_reward_pending, while choose_reward drains BattleReward first -> EliteTrial drains cleanly next!
+      const rewardAndTrial: RunState = {
+        ...baseWithNodes,
+        pendingBattleReward: {
+          encounterId: 'enc_dual_trial',
+          source: 'elite',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingEliteTrialId: trialNode.id,
+      };
+      expect(
+        stepShadow(rewardAndTrial, { type: 'choose_elite_trial', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'battle_reward_pending',
+        ),
+      ).toBe(true);
+      const planF1 = decideExploreAction(rewardAndTrial, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planF1.simInput.type).toBe('choose_reward');
+      const afterF1 = stepShadow(rewardAndTrial, planF1.simInput);
+      expect(afterF1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterF1.pendingBattleReward).toBeUndefined();
+      expect(afterF1.pendingEliteTrialId).toBe(trialNode.id);
+      const planF2 = decideExploreAction(afterF1, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planF2.simInput.type).toBe('choose_elite_trial');
+      const afterF2 = stepShadow(afterF1, planF2.simInput);
+      expect(afterF2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterF2.pendingEliteTrialId).toBeUndefined();
+    });
+
+    it('#35 (R26-AuditFix / R27 DeepAudit #1 & #6: verifyDomMatchesShadow suppresses lower explore modals while shrine/reward is open, and validateRunPerfBudget fails closed on omitted reloadSegment longTasksSupported)', () => {
+      // (1) R27 DeepAudit #1 [P1]: ExploreScene.refreshViewModel & syncEliteTrialOverlay suppress
+      //     sanctuary/vault/altar/eliteTrial modals while pendingShrineOffer or pendingBattleReward
+      //     is active (eaf0eb8c). verifyDomMatchesShadow MUST expect lower modals false while
+      //     expectShrine is true, reject any lower modal leaking true, and still enforce lower
+      //     modals once expectShrine clears.
+      const base = createShadowRun(2601, 5);
+      const validRelicIds = CONTENT_PACK.relics.slice(0, 3).map((r) => r.id);
+      const sanctuaryNode = { id: 'sanc_sup_1', pos: { x: 1, y: 1 }, used: false };
+      const vaultNode = {
+        id: 'vault_sup_1',
+        pos: { x: 2, y: 1 },
+        alertRadius: 4,
+        opened: false,
+      };
+      const altarNode = {
+        id: 'altar_sup_1',
+        pos: { x: 3, y: 1 },
+        kind: 'sight_pact' as const,
+        used: false,
+        hpCostPct: 25,
+      };
+      const trialNode = {
+        id: 'trial_sup_1',
+        pos: { x: 4, y: 1 },
+        kind: 'ember_crucible' as const,
+        rewardKind: 'rare_relic' as const,
+        resolved: false,
+      };
+      const baseConcurrent: RunState = {
+        ...base,
+        sanctuaryMode: true,
+        vaultMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        floorThemeMode: false,
+        relicSynergyMode: false,
+        dungeon: {
+          ...base.dungeon,
+          sanctuaries: [sanctuaryNode],
+          vaults: [vaultNode],
+          altars: [altarNode],
+          eliteTrials: [trialNode],
+        },
+      };
+      const buildExploreDom = (
+        state: RunState,
+        overrides: Partial<DomSnapshot> = {},
+      ): DomSnapshot => ({
+        ready: true,
+        floorBadgeText: `第 ${state.floor}/${state.maxFloors} 层`,
+        floor: state.floor,
+        maxFloors: state.maxFloors,
+        stepCount: state.stats.stepsTaken,
+        relicCount: state.relics.length,
+        relicIds: state.relics.map((r) => r.id),
+        codexPactedCount: state.codex.pactedSpeciesCount,
+        minimapHidden: false,
+        playerX: state.dungeon.playerPos.x,
+        playerY: state.dungeon.playerPos.y,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '切换动画',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        battleFleeDisabled: false,
+        battleTurn: null,
+        whisperBarVisible: false,
+        whisperTick: null,
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: state.party.members.map((m, idx) => ({
+          index: idx,
+          empty: false,
+          active: idx === state.party.activeIndex,
+          name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+        ...overrides,
+      });
+
+      const rewardStates: ReadonlyArray<{ readonly label: string; readonly state: RunState }> = [
+        {
+          label: 'shrine+all4',
+          state: {
+            ...baseConcurrent,
+            pendingShrineOffer: { shrineId: 'shrine_sup_1', relicIds: validRelicIds },
+            pendingSanctuaryId: sanctuaryNode.id,
+            pendingVaultId: vaultNode.id,
+            pendingAltarId: altarNode.id,
+            pendingEliteTrialId: trialNode.id,
+          },
+        },
+        {
+          label: 'battleReward+all4',
+          state: {
+            ...baseConcurrent,
+            pendingBattleReward: {
+              encounterId: 'enc_rew_sup',
+              source: 'elite',
+              relicIds: validRelicIds,
+            },
+            pendingSanctuaryId: sanctuaryNode.id,
+            pendingVaultId: vaultNode.id,
+            pendingAltarId: altarNode.id,
+            pendingEliteTrialId: trialNode.id,
+          },
+        },
+      ];
+
+      for (const { label, state } of rewardStates) {
+        // Bilateral check (R28 StrictAudit #2): real projectRunStateToViewModel keeps the reward
+        // modal populated while ExploreScene suppresses lower modals in DOM.
+        const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+        expect(vm.shrineOffer).not.toBeNull();
+        // Live ExploreScene suppresses all 4 lower modals while shrine/reward is open -> MUST pass!
+        const suppressedDom = buildExploreDom(state, {
+          shrineOpen: true,
+          sanctuaryOpen: false,
+          vaultOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        });
+        expect(verifyDomMatchesShadow(suppressedDom, state, { context: label })).toEqual([]);
+
+        // Negative control: any lower modal leaking `true` while shrine/reward is open MUST fail!
+        for (const [field, expectedMsg] of [
+          ['sanctuaryOpen', 'sanctuary modal mismatch'],
+          ['vaultOpen', 'vault modal mismatch'],
+          ['altarOpen', 'altar modal mismatch'],
+          ['eliteTrialOpen', 'elite trial modal mismatch'],
+        ] as const) {
+          const leakedDom = { ...suppressedDom, [field]: true };
+          const leakErrs = verifyDomMatchesShadow(leakedDom, state, { context: `${label}/${field}` });
+          expect(leakErrs.some((e) => e.includes(expectedMsg))).toBe(true);
+        }
+      }
+
+      // Non-concurrent control: once shrine/reward is absent, lower modals MUST still be checked!
+      const vaultOnlyState: RunState = {
+        ...baseConcurrent,
+        pendingVaultId: vaultNode.id,
+      };
+      expect(
+        verifyDomMatchesShadow(
+          buildExploreDom(vaultOnlyState, { vaultOpen: true, vaultOptionCount: 2 }),
+          vaultOnlyState,
+        ),
+      ).toEqual([]);
+      expect(
+        verifyDomMatchesShadow(
+          buildExploreDom(vaultOnlyState, { vaultOpen: false }),
+          vaultOnlyState,
+        ).some((e) => e.includes('vault modal mismatch')),
+      ).toBe(true);
+
+      // (2) R27 DeepAudit #6 [P2]: validateRunPerfBudget MUST fail closed when reloadSegment
+      //     `longTasksSupported` is omitted (`undefined`) instead of only rejecting `=== false`!
+      const cleanFp: FramePacingSummary = {
+        totalFrames: 120,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        bootFrames: 5,
+        bootMaxFrameMs: 16.8,
+      };
+      const cleanLt = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      };
+      const baseSeg: ReloadSegmentMetrics = {
+        frames: 60,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        bootMaxFrameMs: 16.8,
+        gameplayLongTasks: 0,
+        bootLongTasks: 0,
+        longTasksSupported: true,
+      };
+      const segMissingLt = {
+        ...baseSeg,
+        longTasksSupported: undefined as unknown as boolean,
+      };
+      const missingPreErrs = validateRunPerfBudget(
+        { runLabel: 'r27-missing-seg-lt', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: segMissingLt, postReload: baseSeg },
+      );
+      expect(
+        missingPreErrs.some(
+          (e) => e.includes('preReload') && e.includes('LongTask observer unsupported'),
+        ),
+      ).toBe(true);
+      const missingPostErrs = validateRunPerfBudget(
+        { runLabel: 'r27-missing-seg-lt-post', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: baseSeg, postReload: segMissingLt },
+      );
+      expect(
+        missingPostErrs.some(
+          (e) => e.includes('postReload') && e.includes('LongTask observer unsupported'),
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r27-supported-seg-lt', framePacing: cleanFp, longTasks: cleanLt },
+          { preReload: baseSeg, postReload: baseSeg },
+        ),
+      ).toEqual([]);
+    });
+
+    it('#36 (R27-AuditFix / R28 StrictAudit #1, #4 & Visual Hooks: 5F post-boss direct exit stairs, transition-only layout checkpoint sampling, and 2F lantern / 4F dry-dodge tide-surge / boss-charge shot predicates)', () => {
+      // (1) R28 StrictAudit #1 [P1]: After 8bf71856 disperses 5F wild encounters on final-boss
+      //     victory (`floor === maxFloors && stairsUnlocked`), decideExploreAction MUST head straight
+      //     to unlocked 5F stairs (`seek_stairs`) instead of detouring to unused Sanctuary / Shrine / Vault!
+      const raw5 = createShadowRun(2701, 5);
+      // Build a clean 9x5 open corridor: player at (1,2), Sanctuary at (2,2), Shrine at (3,2),
+      // Vault at (4,2), Stairs at (7,2) — all closer than stairs!
+      const w = 9;
+      const h = 5;
+      const tiles: TileKind[] = [];
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          tiles.push(x === 0 || y === 0 || x === w - 1 || y === h - 1 ? 'wall' : 'floor');
+        }
+      }
+      const explored = Array.from({ length: w * h }, () => true);
+      const visible = Array.from({ length: w * h }, () => true);
+      const hurtMembers = raw5.party.members.map((m, idx) => ({
+        ...m,
+        hp: idx === 0 ? Math.max(1, Math.floor(m.maxHp * 0.4)) : Math.max(1, Math.floor(m.maxHp * 0.5)),
+      }));
+      const postBossF5Base: RunState = {
+        ...raw5,
+        phase: 'explore',
+        floor: 5,
+        maxFloors: 5,
+        sanctuaryMode: true,
+        vaultMode: true,
+        shrineChoiceMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        party: { ...raw5.party, members: hurtMembers },
+        dungeon: {
+          ...raw5.dungeon,
+          width: w,
+          height: h,
+          tiles,
+          explored,
+          visible,
+          playerPos: { x: 1, y: 2 },
+          stairsPos: { x: 7, y: 2 },
+          stairsUnlocked: true,
+          encounters: [],
+          traps: [],
+          altars: [{ id: 'altar_f5_post', pos: { x: 5, y: 2 }, kind: 'vitality_pact', used: false, hpCostPct: 15 }],
+          eliteTrials: [
+            {
+              id: 'trial_f5_post',
+              pos: { x: 6, y: 2 },
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+              resolved: false,
+            },
+          ],
+          secretRooms: [],
+          sanctuaries: [{ id: 'sanc_f5_post', pos: { x: 2, y: 2 }, used: false }],
+          shrines: [{ id: 'shrine_f5_post', pos: { x: 3, y: 2 }, claimed: false }],
+          vaults: [{ id: 'vault_f5_post', pos: { x: 4, y: 2 }, opened: false, alertRadius: 4 }],
+        },
+      };
+      const f5Plan = decideExploreAction(postBossF5Base, { stepsOnFloor: 10, battlesOnFloor: 4 });
+      expect(f5Plan.reason).toBe('seek_stairs');
+      // Even when standing directly on a sanctuary/shrine/vault/altar/elite-trial tile after 5F boss victory, walk to stairs!
+      for (const poiPos of [
+        { x: 2, y: 2 },
+        { x: 3, y: 2 },
+        { x: 4, y: 2 },
+        { x: 5, y: 2 },
+        { x: 6, y: 2 },
+      ]) {
+        const onPoi = {
+          ...postBossF5Base,
+          dungeon: { ...postBossF5Base.dungeon, playerPos: poiPos },
+        };
+        expect(decideExploreAction(onPoi, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason).toBe(
+          'seek_stairs',
+        );
+      }
+      // Control: on Floor 4 (`floor < maxFloors`), hurt party DOES still seek Sanctuary first!
+      const f4HurtControl: RunState = {
+        ...postBossF5Base,
+        floor: 4,
+      };
+      expect(decideExploreAction(f4HurtControl, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason).toBe(
+        'seek_sanctuary',
+      );
+      // Defense-in-depth R39 #6: even with a full-HP 3-member party (where Blood-Pact Altar & Elite Trial are
+      // acceptable on Floor 4), post-5F-boss MUST still walk straight to `seek_stairs`!
+      const fullHpMembers = raw5.party.members.map((m) => ({ ...m, hp: m.maxHp }));
+      const healthyPostBossF5: RunState = {
+        ...postBossF5Base,
+        party: { ...raw5.party, members: fullHpMembers },
+        dungeon: {
+          ...postBossF5Base.dungeon,
+          sanctuaries: [],
+          shrines: [],
+          vaults: [],
+        },
+      };
+      expect(decideExploreAction(healthyPostBossF5, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason).toBe(
+        'seek_stairs',
+      );
+      expect(
+        decideExploreAction({ ...healthyPostBossF5, floor: 4 }, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason,
+      ).toBe('seek_altar');
+      expect(
+        decideExploreAction(
+          {
+            ...healthyPostBossF5,
+            floor: 4,
+            dungeon: { ...healthyPostBossF5.dungeon, altars: [] },
+          },
+          { stepsOnFloor: 10, battlesOnFloor: 4 },
+        ).reason,
+      ).toBe('seek_elite_trial');
+
+      // (2) R28 StrictAudit #4 [P1]: shouldSampleMidRunLayoutCheckpoint fires ONLY on modal-open
+      //     transitions (false -> true) incl. sanctuaryOpen & pactReplaceOpen — NEVER on steady intra-battle turns!
+      const closedFlags = {
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        pactReplaceOpen: false,
+      };
+      expect(shouldSampleMidRunLayoutCheckpoint(closedFlags, closedFlags)).toBe(false);
+      for (const modalKey of [
+        'shrineOpen',
+        'sanctuaryOpen',
+        'vaultOpen',
+        'altarOpen',
+        'eliteTrialOpen',
+        'pactReplaceOpen',
+      ] as const) {
+        const opened = { ...closedFlags, [modalKey]: true };
+        expect(shouldSampleMidRunLayoutCheckpoint(closedFlags, opened)).toBe(true);
+        // Already-open steady turn MUST NOT re-sample!
+        expect(shouldSampleMidRunLayoutCheckpoint(opened, opened)).toBe(false);
+      }
+
+      // (3) R27 Visual Hooks (shots=ON only): 2F lantern-lit, 4F dry-dodge visible tide-surge, boss-charge
+      const f2LitState: RunState = {
+        ...postBossF5Base,
+        floor: 2,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          steleBraziers: [
+            {
+              id: 'b1',
+              pos: { x: 2, y: 2 },
+              state: 'lit',
+              turnsRemaining: 8,
+              lightRadius: 4,
+              alertRadius: 4,
+            },
+          ],
+        } as unknown as NonNullable<RunState['floorTheme']>,
+      };
+      expect(shouldCaptureLanternLitShot(f2LitState, false)).toBe(true);
+      expect(
+        shouldCaptureLanternLitShot(
+          { ...f2LitState, pendingVaultId: 'vault_f5_post' },
+          true,
+        ),
+      ).toBe(false);
+      const f2UnlitState: RunState = {
+        ...f2LitState,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          steleBraziers: [
+            {
+              id: 'b1',
+              pos: { x: 2, y: 2 },
+              state: 'unlit',
+              turnsRemaining: 0,
+              lightRadius: 4,
+              alertRadius: 4,
+            },
+          ],
+        } as unknown as NonNullable<RunState['floorTheme']>,
+      };
+      expect(shouldCaptureLanternLitShot(f2UnlitState, false)).toBe(false);
+      expect(shouldCaptureLanternLitShot(f2UnlitState, true)).toBe(true);
+
+      const floodMask = Array.from({ length: w * h }, (_, idx) => idx === 2 * w + 3);
+      const f4SurgeVisible: RunState = {
+        ...postBossF5Base,
+        floor: 4,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          corrodeTide: {
+            phase: 'surge',
+            turnsUntilShift: 1,
+            floodedMask: floodMask,
+            surgeDamage: 6,
+          },
+        } as unknown as NonNullable<RunState['floorTheme']>,
+      };
+      // Dry-dodge (triggeredDamageThisStep=false) with >=1 visible flooded tile -> captures tide-surge!
+      expect(shouldCaptureTideSurgeShot(f4SurgeVisible, false)).toBe(true);
+      // Zero visible flooded tiles (all hidden) -> skips empty shot!
+      const f4SurgeInvisible: RunState = {
+        ...f4SurgeVisible,
+        dungeon: {
+          ...f4SurgeVisible.dungeon,
+          visible: Array.from({ length: w * h }, () => false),
+        },
+      };
+      expect(shouldCaptureTideSurgeShot(f4SurgeInvisible, false)).toBe(false);
+      // Pending explore offer suppresses world-canvas tide shot!
+      expect(
+        shouldCaptureTideSurgeShot(
+          { ...f4SurgeVisible, pendingVaultId: 'vault_f5_post' },
+          true,
+        ),
+      ).toBe(false);
+
+      // Boss charge shot: fires ONLY on boss battle turn with active bossState.charge and !pactReplaceOpen
+      const bossChargingState: RunState = {
+        ...postBossF5Base,
+        phase: 'battle',
+        battle: {
+          encounterId: 'enc_boss_charge',
+          turn: 2,
+          isBoss: true,
+          enemies: [],
+          pactTargetUid: 'b0',
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          brokenEnemyUids: [],
+          enemyAdvantageHits: 0,
+          enemyAdvantageHitsByUid: {},
+          enemyIntents: [],
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2000,
+            breakdown: {
+              baseBp: 2000,
+              weaknessBp: 0,
+              sameClanBp: 0,
+              hostilityPenaltyBp: 0,
+            },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          awaitingAction: 'player',
+          skillCooldowns: {},
+          triggeredOnceKeys: [],
+          bossState: {
+            archetypeId: 'f5_abyss_fume',
+            bossUid: 'b0',
+            phase: 2,
+            maxPhases: 3,
+            phaseThresholdsBp: [7000, 3500],
+            summonCount: 1,
+            turnsSinceCharge: 0,
+            charge: {
+              ultimateId: 'boss_ult_fume',
+              element: 'water',
+              targetRow: 'all',
+              basePower: 30,
+              pierceShield: false,
+              remainingTurns: 2,
+              totalTurns: 2,
+              interruptKinds: ['min_weakness'],
+              interruptMinWeakness: 2,
+              backlashDamageBp: 1000,
+              backlashWeakness: 1,
+              backlashVulnerable: 1,
+            },
+          },
+        },
+      };
+      expect(shouldCaptureBossChargeShot(bossChargingState, { pactReplaceOpen: false })).toBe(true);
+      expect(shouldCaptureBossChargeShot(bossChargingState, { pactReplaceOpen: true })).toBe(false);
+      expect(
+        shouldCaptureBossChargeShot(
+          {
+            ...bossChargingState,
+            battle: {
+              ...bossChargingState.battle!,
+              bossState: { ...bossChargingState.battle!.bossState!, charge: null },
+            },
+          },
+          { pactReplaceOpen: false },
+        ),
+      ).toBe(false);
+    });
+
+    it('R39 #5 [BotDrift][P2]: strategy bfsPath & encounter seeking respect disengageGraceSteps >= 2 pass-through contract', () => {
+      const base = createShadowRun(42, 5);
+      // Narrow 1-tile corridor: player(1,1) -> disengaged common(2,1) -> shrine(3,1) -> stairs(4,1)
+      const w = 6;
+      const h = 3;
+      const tiles: TileKind[] = [];
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          tiles.push(y === 1 && x >= 1 && x <= 4 ? 'floor' : 'wall');
+        }
+      }
+      const explored = Array.from({ length: w * h }, () => true);
+      const visible = Array.from({ length: w * h }, () => true);
+
+      const corridorFloor: DungeonFloor = {
+        ...base.dungeon,
+        width: w,
+        height: h,
+        tiles,
+        explored,
+        visible,
+        playerPos: { x: 1, y: 1 },
+        stairsPos: { x: 4, y: 1 },
+        stairsUnlocked: true,
+        traps: [],
+        sanctuaries: [],
+        vaults: [],
+        altars: [],
+        eliteTrials: [],
+        secretRooms: [],
+        shrines: [{ id: 'shrine_behind_fled', pos: { x: 3, y: 1 }, claimed: false }],
+        encounters: [
+          {
+            id: 'enc_fled_corridor',
+            speciesId: 'seal_ink',
+            pos: { x: 2, y: 1 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 3,
+            resolved: false,
+            disengageGraceSteps: 2,
+          },
+        ],
+      };
+
+      // (a) Adjacent (manhattan=1, step 0) disengaged COMMON encounter (grace>=2) is pass-through in `movement.ts:368` -> bfsPath(avoidEncounters=true) MUST pass through!
+      expect(bfsPath(corridorFloor, { x: 1, y: 1 }, new Set(['3,1']), true)).toEqual(['right', 'right']);
+
+      // (a2) Elite tier stays blocked under `avoidEncounters=true` (prevents trapping a wounded party behind a just-fled corridor elite)
+      const eliteGraceFloor: DungeonFloor = {
+        ...corridorFloor,
+        encounters: [{ ...corridorFloor.encounters[0]!, tier: 'elite', disengageGraceSteps: 3 }],
+      };
+      expect(bfsPath(eliteGraceFloor, { x: 1, y: 1 }, new Set(['3,1']), true)).toBeNull();
+
+      // (a3) Step >= 1 detour reaching an adjacent disengaged common MUST stay blocked because grace decrements on every move!
+      const detourTiles: TileKind[] = [];
+      for (let y = 0; y < 4; y += 1) {
+        for (let x = 0; x < 5; x += 1) {
+          detourTiles.push(x >= 1 && x <= 3 && y >= 1 && y <= 2 ? 'floor' : 'wall');
+        }
+      }
+      const detourFloor: DungeonFloor = {
+        ...corridorFloor,
+        width: 5,
+        height: 4,
+        tiles: detourTiles,
+        explored: Array.from({ length: 20 }, () => true),
+        visible: Array.from({ length: 20 }, () => true),
+        playerPos: { x: 1, y: 1 },
+        encounters: [{ ...corridorFloor.encounters[0]!, pos: { x: 2, y: 1 }, disengageGraceSteps: 2 }],
+      };
+      // Blocking direct step-0 `(2,1)` via `avoidFirstStepCoords` forces any path through `(2,1)` to take >=2 steps,
+      // by which time `grace=2` has expired -> bfsPath MUST route around `(2,1)` via `(1,2)->(2,2)->(3,2)->(3,1)`!
+      expect(
+        bfsPath(detourFloor, { x: 1, y: 1 }, new Set(['3,1']), true, false, new Set(['2,1'])),
+      ).toEqual(['down', 'right', 'right', 'up']);
+
+      // (b) grace=1 STILL engages on bump -> MUST remain blocked!
+      const grace1Floor: DungeonFloor = {
+        ...corridorFloor,
+        encounters: [{ ...corridorFloor.encounters[0]!, disengageGraceSteps: 1 }],
+      };
+      expect(bfsPath(grace1Floor, { x: 1, y: 1 }, new Set(['3,1']), true)).toBeNull();
+
+      // (c) Boss tier NEVER has pass-through grace -> MUST remain blocked!
+      const bossFloor: DungeonFloor = {
+        ...corridorFloor,
+        encounters: [{ ...corridorFloor.encounters[0]!, tier: 'boss', disengageGraceSteps: 3 }],
+      };
+      expect(bfsPath(bossFloor, { x: 1, y: 1 }, new Set(['3,1']), true)).toBeNull();
+
+      // (d) Non-adjacent (manhattan=2) grace=2 encounter drops to grace=1 before arrival -> MUST remain blocked!
+      const farGrace2Floor: DungeonFloor = {
+        ...corridorFloor,
+        encounters: [{ ...corridorFloor.encounters[0]!, pos: { x: 3, y: 1 }, disengageGraceSteps: 2 }],
+      };
+      expect(bfsPath(farGrace2Floor, { x: 1, y: 1 }, new Set(['4,1']), true)).toBeNull();
+
+      // (e) `seek_nearby_encounter` MUST NOT walk onto a pass-through disengaged common encounter; `seek_floor1_encounter` prefers engageable common over disengaged common!
+      const commonOnlyState: RunState = {
+        ...base,
+        phase: 'explore',
+        floor: 2,
+        maxFloors: 5,
+        dungeon: {
+          ...corridorFloor,
+          shrines: [],
+          encounters: [
+            {
+              id: 'enc_disengaged_common',
+              speciesId: 'seal_ink',
+              pos: { x: 2, y: 1 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 3,
+              resolved: false,
+              disengageGraceSteps: 3,
+            },
+          ],
+        },
+      };
+      expect(
+        decideExploreAction(commonOnlyState, { stepsOnFloor: 2, battlesOnFloor: 0 }).reason,
+      ).toBe('seek_stairs');
+
+      // Floor 1 with an adjacent disengaged common (x=2) AND an engageable common (x=4): MUST prefer engageable common!
+      const f1MixTiles: TileKind[] = [];
+      for (let y = 0; y < 5; y += 1) {
+        for (let x = 0; x < 7; x += 1) {
+          f1MixTiles.push(x >= 1 && x <= 5 && y >= 1 && y <= 3 ? 'floor' : 'wall');
+        }
+      }
+      const f1MixState: RunState = {
+        ...base,
+        phase: 'explore',
+        floor: 1,
+        maxFloors: 5,
+        dungeon: {
+          ...base.dungeon,
+          width: 7,
+          height: 5,
+          tiles: f1MixTiles,
+          explored: Array.from({ length: 35 }, () => true),
+          visible: Array.from({ length: 35 }, () => true),
+          playerPos: { x: 3, y: 2 },
+          stairsPos: { x: 5, y: 3 },
+          stairsUnlocked: true,
+          shrines: [],
+          sanctuaries: [],
+          vaults: [],
+          traps: [],
+          altars: [],
+          eliteTrials: [],
+          secretRooms: [],
+          encounters: [
+            {
+              id: 'enc_f1_disengaged',
+              speciesId: 'seal_ink',
+              pos: { x: 2, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 3,
+              resolved: false,
+              disengageGraceSteps: 3,
+            },
+            {
+              id: 'enc_f1_active',
+              speciesId: 'seal_ink',
+              pos: { x: 5, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 3,
+              resolved: false,
+            },
+          ],
+        },
+      };
+      const f1MixPlan = decideExploreAction(f1MixState, { stepsOnFloor: 2, battlesOnFloor: 0 });
+      expect(f1MixPlan.reason).toBe('seek_floor1_encounter');
+      expect(f1MixPlan.simInput).toEqual({ type: 'move', dir: 'right' });
     });
   });
 });

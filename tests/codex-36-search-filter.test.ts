@@ -981,6 +981,10 @@ describe('Track D: 36→48 Species Codex Quick Search, Weakness-Skill Filter & W
     const externalSelect = new FakeElement('select');
     const externalEditable = new FakeElement('div');
     externalEditable.isContentEditable = true;
+    activeDom.host.appendChild(externalTextarea);
+    activeDom.host.appendChild(externalInput);
+    activeDom.host.appendChild(externalSelect);
+    activeDom.host.appendChild(externalEditable);
     const selectedBefore = activeDom.host.findByClass('nc-codex-card--selected')?.dataset.speciesId;
 
     for (const editable of [externalTextarea, externalInput, externalSelect, externalEditable]) {

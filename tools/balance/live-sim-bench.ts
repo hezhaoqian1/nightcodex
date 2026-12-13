@@ -2011,7 +2011,19 @@ const KNOWN_PREFIX_LIVE_BENCH_FLAGS = [
   '--starters=',
 ] as const;
 
+function assertValidLiveBenchCliArgs(args: unknown): asserts args is readonly string[] {
+  if (!Array.isArray(args) || args.length > 1024) {
+    throw new RangeError('Invalid args: expected a dense array of string arguments.');
+  }
+  for (let i = 0; i < args.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(args, i) || typeof args[i] !== 'string') {
+      throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
+    }
+  }
+}
+
 export function findUnknownLiveBenchFlags(args: readonly string[]): readonly string[] {
+  assertValidLiveBenchCliArgs(args);
   const unknown: string[] = [];
   for (const arg of args) {
     if (KNOWN_EXACT_LIVE_BENCH_FLAGS.has(arg)) {
@@ -2026,6 +2038,7 @@ export function findUnknownLiveBenchFlags(args: readonly string[]): readonly str
 }
 
 export function parseLiveBenchCliArgs(args: readonly string[]): LiveBenchCliParseResult {
+  assertValidLiveBenchCliArgs(args);
   if (args.includes('--help') || args.includes('-h')) {
     return { kind: 'help' };
   }

@@ -575,9 +575,9 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
     const p2 = theme2.palette;
     const backingStyle = withAlpha(p2.wallShadowInk, 0.42);
     const frameStyle = withAlpha(p2.wallShadowInk, 0.72);
-    const patinaWashStyle = withAlpha(p2.accentDark, 0.38);
-    const patinaMidStyle = withAlpha(p2.accentMid, 0.34);
-    const patinaBrightStyle = withAlpha(p2.accentBright, 0.28);
+    const patinaWashStyle = withAlpha('#1C2C21', 0.38);
+    const patinaMidStyle = withAlpha('#314939', 0.34);
+    const patinaBrightStyle = withAlpha('#506E5A', 0.28);
     const cleavageInkStyle = withAlpha(p2.crackInk, 0.52);
 
     const rec0 = createExactRecorder();
@@ -604,8 +604,10 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
     expect(rec1.styles.includes(patinaBrightStyle), '2F v1 must draw subtle celadon catchlight (accentBright@0.28)').toBe(true);
     expect(rec1.styles.includes(cleavageInkStyle), '2F v1 must carve upper-right cleavage notch (crackInk@0.52)').toBe(true);
     expect(rec1.styles.includes(frameStyle), '2F v1 must carve outer pediment relief frame (wallShadowInk@0.72)').toBe(true);
+    const trimSubtleRgb = hexToRgb(p2.wallTrimSubtle);
+    const trimSubtlePrefix = `rgba(${trimSubtleRgb.r}, ${trimSubtleRgb.g}, ${trimSubtleRgb.b},`;
     expect(
-      rec1.styles.some((s) => s.startsWith('rgba(74, 79, 86,')),
+      rec1.styles.some((s) => s.startsWith(trimSubtlePrefix)),
       '2F v1 must pair cleavage notch with subtle wallTrimSubtle bevel',
     ).toBe(true);
     expect(rec1.arcs.some((a) => a.mode === 'fill' && a.style === backingStyle), '2F v1 recessed backing must include arched stele crown').toBe(true);
@@ -791,9 +793,9 @@ describe('Round 5.8-1: 2F wall-cap variant=1 carved celadon-lichen broken-stele 
     // 4. Visual luminance hierarchy & wallRim separation on wall-cap pediment.
     const capRgb = hexToRgb(p2.wallCap);
     const backingRgb = blendOverRgb(p2.wallShadowInk, capRgb, 0.42);
-    const washRgb = blendOverRgb(p2.accentDark, backingRgb, 0.38);
-    const midRgb = blendOverRgb(p2.accentMid, backingRgb, 0.34);
-    const brightRgb = blendOverRgb(p2.accentBright, backingRgb, 0.28);
+    const washRgb = blendOverRgb('#1C2C21', backingRgb, 0.38);
+    const midRgb = blendOverRgb('#314939', backingRgb, 0.34);
+    const brightRgb = blendOverRgb('#506E5A', backingRgb, 0.28);
     const rimLum = relativeLuminance(p2.wallRimColor);
     expect(rgbLuminance(backingRgb)).toBeLessThan(rgbLuminance(capRgb));
     expect(rgbLuminance(washRgb)).toBeLessThan(rimLum);
@@ -832,8 +834,10 @@ describe('Round 5.8-2: 2F room inlaid stele plaque & cloister corridor celadon-l
     const p2 = theme2.palette;
     const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
     const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
-    const celadonDarkPrefix = 'rgba(44, 66, 59,';
-    const celadonMidPrefix = 'rgba(88, 122, 109,';
+    const accentDarkRgb = hexToRgb('#1C2C21');
+    const accentMidRgb = hexToRgb('#314939');
+    const celadonDarkPrefix = `rgba(${accentDarkRgb.r}, ${accentDarkRgb.g}, ${accentDarkRgb.b},`;
+    const celadonMidPrefix = `rgba(${accentMidRgb.r}, ${accentMidRgb.g}, ${accentMidRgb.b},`;
 
     let sampleA: readonly [number, number] | null = null;
     let sampleB: readonly [number, number] | null = null;
@@ -1092,8 +1096,10 @@ describe('Round 5.8-2: 2F room inlaid stele plaque & cloister corridor celadon-l
   it('enriches 2F cloister corridors (H & V) with stacked celadon-lichen curb-seam mortar ticks strictly <= 0.022 L, >= 4.5:1 CVD, railStrong/fillet & doorway-sill safe across [1..64], and zero .xx5 drift across multi-tile 48..64px', () => {
     const theme2 = FLOOR_THEMES[2];
     const p2 = theme2.palette;
-    const celadonDarkPrefix = 'rgba(44, 66, 59,';
-    const celadonMidPrefix = 'rgba(88, 122, 109,';
+    const accentDarkRgb = hexToRgb('#1C2C21');
+    const accentMidRgb = hexToRgb('#314939');
+    const celadonDarkPrefix = `rgba(${accentDarkRgb.r}, ${accentDarkRgb.g}, ${accentDarkRgb.b},`;
+    const celadonMidPrefix = `rgba(${accentMidRgb.r}, ${accentMidRgb.g}, ${accentMidRgb.b},`;
     const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.4);
     const filletStyle = withAlpha(p2.wallTrimSubtle, 0.58);
     const floorBaseRgb = hexToRgb(p2.floorBase);

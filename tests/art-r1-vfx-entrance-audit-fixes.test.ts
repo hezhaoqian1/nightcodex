@@ -39,6 +39,7 @@ interface MockCanvasOptions {
   readonly omitSave?: boolean;
   readonly omitRestore?: boolean;
   readonly omitSetLineDash?: boolean;
+  readonly omitArc?: boolean;
   readonly omitEllipse?: boolean;
   readonly omitQuadraticCurveTo?: boolean;
   readonly omitClearRect?: boolean;
@@ -70,6 +71,7 @@ interface RecordingMock {
   getMeasureTextCalls: () => number;
   getStrokeCount: () => number;
   getFillCount: () => number;
+  getEllipseCalls: () => number;
   setReadOnlyFont: (readOnly: boolean) => void;
 }
 
@@ -96,6 +98,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   let dashedStrokeCount = 0;
   let strokeCount = 0;
   let fillCount = 0;
+  let ellipseCalls = 0;
 
   const stack: Array<{ alpha: number; dash: number[]; font: string }> = [];
   const noop = (): void => {};
@@ -162,7 +165,6 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     moveTo: noop,
     lineTo: noop,
     bezierCurveTo: noop,
-    arc: noop,
     rect: noop,
     clip: noop,
     drawImage: () => {
@@ -271,8 +273,13 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
       lastDash = Array.isArray(segs) ? segs.slice() : [];
     };
   }
+  if (!options.omitArc) {
+    raw.arc = noop;
+  }
   if (!options.omitEllipse) {
-    raw.ellipse = noop;
+    raw.ellipse = () => {
+      ellipseCalls += 1;
+    };
   }
   if (!options.omitQuadraticCurveTo) {
     raw.quadraticCurveTo = noop;
@@ -293,6 +300,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     getMeasureTextCalls: () => measureTextCalls,
     getStrokeCount: () => strokeCount,
     getFillCount: () => fillCount,
+    getEllipseCalls: () => ellipseCalls,
     setReadOnlyFont: (next: boolean) => {
       readOnlyFont = next;
     },
@@ -2722,6 +2730,300 @@ describe('Deep Audit f3be14ab Fixes — vfx.ts, battleEntrance.ts, statusAura.ts
         }
         expect(saveCalls, 'invalid partial ctx must not trigger ctx.save()').toBe(0);
         expect(restoreCalls, 'invalid partial ctx must not trigger ctx.restore()').toBe(0);
+      });
+    });
+
+    describe('[A9B-2.3][P1] vfx.ts hasVfxCanvasContext single-missing-primitive guards (arc / fillRect)', () => {
+      it('safely no-ops with 0 save() calls when ctx omits arc on world/all hit and arc-dependent stage effects', () => {
+        const dir = new BattleVfxDirector();
+        dir.trigger(
+          {
+            id: 'ev_a9b_missing_arc_hit',
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 32,
+            effectiveness: 'advantage',
+            label: '',
+          },
+          makeVfxContext({ element: 'fire', skillTier: 'heavy' }),
+        );
+        dir.trigger(
+          {
+            id: 'ev_a9b_missing_arc_corrode',
+            kind: 'corrode_tick',
+            sourceId: 'foe_1',
+            targetId: 'foe_1',
+            value: 10,
+            effectiveness: 'neutral',
+            label: '蚀',
+          },
+          makeVfxContext({ element: 'water' }),
+        );
+        dir.trigger(
+          {
+            id: 'ev_a9b_missing_arc_echo',
+            kind: 'echo_discharge',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 16,
+            effectiveness: 'neutral',
+            label: '余响',
+          },
+          makeVfxContext({ element: 'water' }),
+        );
+        dir.trigger(
+          {
+            id: 'ev_a9b_missing_arc_bind',
+            kind: 'bind_attempt',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 0,
+            effectiveness: 'neutral',
+            label: '缔契',
+          },
+          makeVfxContext({ element: 'earth' }),
+        );
+        dir.update(0.05);
+
+        let saveCalls = 0;
+        let restoreCalls = 0;
+        const missingArc = {
+          save: () => {
+            saveCalls += 1;
+          },
+          restore: () => {
+            restoreCalls += 1;
+          },
+          translate: () => {},
+          scale: () => {},
+          rotate: () => {},
+          stroke: () => {},
+          fill: () => {},
+          beginPath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          closePath: () => {},
+          fillRect: () => {},
+          ellipse: () => {},
+        };
+
+        for (const layer of ['world', 'all'] as const) {
+          expect(
+            () => dir.draw(missingArc as unknown as CanvasRenderingContext2D, VIEWPORT.width, VIEWPORT.height, layer),
+            `missingArc on layer=${layer}`,
+          ).not.toThrow();
+        }
+        expect(saveCalls, 'missingArc on world/all must not call ctx.save()').toBe(0);
+        expect(restoreCalls, 'missingArc on world/all must not call ctx.restore()').toBe(0);
+
+        // Even when defeat_ring is active, omitting BOTH arc and ellipse must still no-op with 0 save() calls
+        const defeatDir = new BattleVfxDirector({ maxParticles: 0 });
+        defeatDir.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0, { element: 'water' });
+        defeatDir.update(0.08);
+        const missingArcAndEllipse = {
+          save: () => {
+            saveCalls += 1;
+          },
+          restore: () => {
+            restoreCalls += 1;
+          },
+          translate: () => {},
+          scale: () => {},
+          rotate: () => {},
+          stroke: () => {},
+          fill: () => {},
+          beginPath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          closePath: () => {},
+          fillRect: () => {},
+        };
+        expect(() =>
+          defeatDir.draw(missingArcAndEllipse as unknown as CanvasRenderingContext2D, VIEWPORT.width, VIEWPORT.height, 'world'),
+        ).not.toThrow();
+        expect(saveCalls, 'missingArc without ellipse on defeat_ring must not call ctx.save()').toBe(0);
+        expect(restoreCalls, 'missingArc without ellipse on defeat_ring must not call ctx.restore()').toBe(0);
+      });
+
+      it('safely no-ops with 0 save() calls when ctx omits fillRect on overlay/all boss_intro and banner callout, and does not crash bind_success on world', () => {
+        const bossDir = new BattleVfxDirector();
+        bossDir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        bossDir.update(0.45);
+
+        const bannerDir = new BattleVfxDirector();
+        bannerDir.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, '');
+        bannerDir.update(0.15);
+
+        let saveCalls = 0;
+        let restoreCalls = 0;
+        const missingFillRect = {
+          save: () => {
+            saveCalls += 1;
+          },
+          restore: () => {
+            restoreCalls += 1;
+          },
+          translate: () => {},
+          scale: () => {},
+          rotate: () => {},
+          stroke: () => {},
+          fill: () => {},
+          beginPath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          closePath: () => {},
+          arc: () => {},
+        };
+
+        for (const layer of ['overlay', 'all'] as const) {
+          expect(
+            () => bossDir.draw(missingFillRect as unknown as CanvasRenderingContext2D, VIEWPORT.width, VIEWPORT.height, layer),
+            `missingFillRect boss_intro on layer=${layer}`,
+          ).not.toThrow();
+          expect(
+            () => bannerDir.draw(missingFillRect as unknown as CanvasRenderingContext2D, VIEWPORT.width, VIEWPORT.height, layer),
+            `missingFillRect banner callout on layer=${layer}`,
+          ).not.toThrow();
+        }
+        expect(saveCalls, 'missingFillRect on overlay/all must not call ctx.save()').toBe(0);
+        expect(restoreCalls, 'missingFillRect on overlay/all must not call ctx.restore()').toBe(0);
+
+        // World-only draw with path+arc ops and no fillRect must also render bind_success cleanly via fillRectSafe
+        const bindDir = new BattleVfxDirector();
+        bindDir.trigger(
+          {
+            id: 'ev_a9b_bind_no_fillrect',
+            kind: 'bind_success',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 0,
+            effectiveness: 'neutral',
+            label: '缔契成功',
+          },
+          makeVfxContext({ element: 'earth' }),
+        );
+        bindDir.update(0.15);
+        const worldRec = createRecordingMock({ omitFillRect: true });
+        expect(() => bindDir.draw(worldRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world')).not.toThrow();
+        expect(worldRec.getSaveDepth()).toBe(0);
+        expect(worldRec.getFillCount()).toBeGreaterThan(0);
+      });
+    });
+
+    describe('[F6D-3][P1] vfx.ts arc-free defeat_ring + ash particles + overlay on world/all layers', () => {
+      it('renders water defeat_ring, >= 10 defeat ash particles, and overlay callout/boss_intro on layer = all when ctx omits only arc', () => {
+        const dir = new BattleVfxDirector();
+        dir.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0, { element: 'water' });
+        dir.trigger(
+          {
+            id: 'ev_f6d3_all_callout',
+            kind: 'miss',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 0,
+            effectiveness: 'neutral',
+            label: '闪避',
+          },
+          makeVfxContext(),
+        );
+        dir.update(0.08);
+
+        const allRec = createRecordingMock({ omitArc: true });
+        expect(() => dir.draw(allRec.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+        expect(allRec.getEllipseCalls(), 'water defeat_ring ellipses drawn on layer=all').toBeGreaterThanOrEqual(2);
+        expect(allRec.getStrokeCount(), 'water defeat_ring + ash strokes drawn on layer=all').toBeGreaterThan(0);
+        expect(allRec.getFillCount(), '>= 10 defeat ash particles + callout pill drawn on layer=all').toBeGreaterThanOrEqual(11);
+        expect(
+          allRec.ops.some((op) => op.op === 'fillText' && op.text === '闪避'),
+          'overlay callout rendered on arc-free layer=all',
+        ).toBe(true);
+        expect(allRec.getSaveDepth()).toBe(0);
+        expect(allRec.getMinSaveDepth()).toBe(0);
+
+        // Coexisting arc-dependent hit stage effects + boss_intro + water defeat_ring on layer = 'all'
+        const comboDir = new BattleVfxDirector();
+        comboDir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        comboDir.update(0.32);
+        comboDir.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0, { element: 'water' });
+        comboDir.trigger(
+          {
+            id: 'ev_f6d3_combo_hit',
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 42,
+            effectiveness: 'advantage',
+            label: '',
+          },
+          makeVfxContext({ element: 'water', skillTier: 'heavy' }),
+        );
+        comboDir.update(0.08);
+
+        const comboRec = createRecordingMock({ omitArc: true });
+        expect(() => comboDir.draw(comboRec.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+        expect(comboRec.getEllipseCalls()).toBeGreaterThanOrEqual(2);
+        expect(comboRec.getFillCount()).toBeGreaterThanOrEqual(10);
+        expect(comboRec.ops.some((op) => op.op === 'fillText' && op.text === '镇庭首领')).toBe(true);
+        expect(comboRec.ops.some((op) => op.op === 'fillText' && (op.text?.includes('42') ?? false))).toBe(true);
+        expect(comboRec.getSaveDepth()).toBe(0);
+        expect(comboRec.getMinSaveDepth()).toBe(0);
+      });
+
+      it('renders both water defeat_ring and >= 10 defeat ash particles on layer = world when ctx omits only arc', () => {
+        const dir = new BattleVfxDirector();
+        dir.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0, { element: 'water' });
+        dir.trigger(
+          {
+            id: 'ev_f6d3_world_callout',
+            kind: 'miss',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 0,
+            effectiveness: 'neutral',
+            label: '闪避',
+          },
+          makeVfxContext(),
+        );
+        dir.update(0.08);
+
+        const worldRec = createRecordingMock({ omitArc: true });
+        expect(() => dir.draw(worldRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world')).not.toThrow();
+        expect(worldRec.getEllipseCalls(), 'water defeat_ring ellipses drawn on layer=world').toBeGreaterThanOrEqual(2);
+        expect(worldRec.getStrokeCount(), 'water defeat_ring strokes drawn on layer=world').toBeGreaterThan(0);
+        expect(worldRec.getFillCount(), '>= 10 defeat ash particles drawn on arc-free layer=world').toBeGreaterThanOrEqual(10);
+        expect(
+          worldRec.ops.some((op) => op.op === 'fillText'),
+          'world-only draw does not emit overlay callouts',
+        ).toBe(false);
+        expect(worldRec.getSaveDepth()).toBe(0);
+        expect(worldRec.getMinSaveDepth()).toBe(0);
+      });
+
+      it('returns early with 0 save() calls on layer = all when ctx omits BOTH arc and fillRect even with active defeat_ring and callout', () => {
+        const dir = new BattleVfxDirector();
+        dir.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0, { element: 'water' });
+        dir.trigger(
+          {
+            id: 'ev_f6d3_neg_callout',
+            kind: 'miss',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 0,
+            effectiveness: 'neutral',
+            label: '闪避',
+          },
+          makeVfxContext(),
+        );
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir.update(0.08);
+
+        const noArcNoFillRect = createRecordingMock({ omitArc: true, omitFillRect: true });
+        expect(() => dir.draw(noArcNoFillRect.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+        expect(noArcNoFillRect.getSaveCalls(), 'missing arc + fillRect on layer=all must not call ctx.save()').toBe(0);
+        expect(noArcNoFillRect.getRestoreCalls(), 'missing arc + fillRect on layer=all must not call ctx.restore()').toBe(0);
+        expect(noArcNoFillRect.getEllipseCalls()).toBe(0);
+        expect(noArcNoFillRect.ops).toHaveLength(0);
       });
     });
   });
