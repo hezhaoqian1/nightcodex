@@ -2716,9 +2716,9 @@ export function mountBaseCampOverlay(
     setDetailContent(defaultDetail, false);
 
     if (diffs.length > 0) {
-      const group = createEl('div', 'nc-basecamp-loadout-group');
+      const group = createEl('div', 'nc-basecamp-loadout-group nc-basecamp-loadout-group--difficulty');
       group.appendChild(createEl('span', 'nc-basecamp-loadout-label', '夜行难度'));
-      const chips = createEl('div', 'nc-basecamp-loadout-chips');
+      const chips = createEl('div', 'nc-basecamp-loadout-chips nc-basecamp-loadout-chips--difficulty');
       chips.setAttribute('role', 'group');
       chips.setAttribute('aria-label', '夜行难度选择');
       for (const diff of diffs) {
@@ -2814,13 +2814,13 @@ export function mountBaseCampOverlay(
       const relicHeaderText = hasScrollHint
         ? `开局遗物（已解锁 ${unlockedRelicCount}/${totalRelicCount} · 可选 1 件 · 可下滑）`
         : `开局遗物（已解锁 ${unlockedRelicCount}/${totalRelicCount} · 可选 1 件）`;
-      const group = createEl('div', 'nc-basecamp-loadout-group');
+      const group = createEl('div', 'nc-basecamp-loadout-group nc-basecamp-loadout-group--relics');
       const relicLabelEl = createEl('span', 'nc-basecamp-loadout-label', relicHeaderText);
       relicLabelEl.title = hasScrollHint
         ? `开局遗物：已解锁 ${unlockedRelicCount}/${totalRelicCount} 件，每局可选 1 件携行；下方列表可上下滑动查看全部遗物。`
         : `开局遗物：已解锁 ${unlockedRelicCount}/${totalRelicCount} 件，每局可选 1 件携行。`;
       group.appendChild(relicLabelEl);
-      const chips = createEl('div', 'nc-basecamp-loadout-chips');
+      const chips = createEl('div', 'nc-basecamp-loadout-chips nc-basecamp-loadout-chips--relics');
       chips.setAttribute('role', 'group');
       chips.setAttribute('aria-label', '开局遗物选择');
       loadoutRelicLabelEl = relicLabelEl;

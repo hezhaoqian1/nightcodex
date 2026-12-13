@@ -9,7 +9,7 @@
  * - Strictly respects fog-of-war: unseen encounters NEVER leak onto dungeon/minimap cells.
  */
 
-import { SPECIES_BY_ID } from '../data/index';
+import { findForbiddenTerm, SPECIES_BY_ID } from '../data/index';
 import {
   formatChargeTargetSummary,
   formatInterruptInstruction,
@@ -12226,6 +12226,12 @@ function formatBossInterruptReasonLabel(reason: unknown): string {
 const PACT_FAIL_ENRAGE_ATK_PCT = 25;
 const PACT_FAIL_ENRAGE_DEF_PCT = 15;
 
+function clampPactDisplayPct(rawChanceBp: unknown): number {
+  return typeof rawChanceBp === 'number' && Number.isFinite(rawChanceBp)
+    ? Math.max(0, Math.min(100, bpToDisplayPct(rawChanceBp)))
+    : 0;
+}
+
 function formatPactFailEnrageDetail(enemyEnrageStacks: number | undefined): string {
   const safeStacks =
     typeof enemyEnrageStacks === 'number' && Number.isFinite(enemyEnrageStacks)
@@ -12411,23 +12417,26 @@ function projectSingleSimBattleEvent(
         kind: 'bind_attempt',
         sourceId: null,
         targetId: ev.targetUid,
-        value: bpToDisplayPct(ev.chanceBp),
+        value: clampPactDisplayPct(ev.chanceBp),
         effectiveness: null,
         label: '结契',
         ...turnField,
       };
     case 'pact_resolved': {
-      const failLabel = ev.enraged
+      const succeeded = ev.succeeded === true;
+      const enraged = ev.enraged === true;
+      const pct = clampPactDisplayPct(ev.chanceBp);
+      const failLabel = enraged
         ? `结契失败 · 激怒（${formatPactFailEnrageDetail(enemyEnrageStacks)}）`
         : '结契失败 · 挣脱封印';
       return {
         id,
-        kind: ev.succeeded ? 'bind_success' : 'bind_fail_rage',
+        kind: succeeded ? 'bind_success' : 'bind_fail_rage',
         sourceId: null,
         targetId: null,
-        value: bpToDisplayPct(ev.chanceBp),
+        value: pct,
         effectiveness: null,
-        label: ev.succeeded ? '结契成功 · 入谱' : failLabel,
+        label: succeeded ? '结契成功 · 入谱' : failLabel,
         ...turnField,
       };
     }
@@ -12717,7 +12726,7 @@ function isCodexOnlyPactResolved(
   state: RunState,
   partyUnchangedOnPact = false,
 ): boolean {
-  if (!ev.succeeded) {
+  if (ev.succeeded !== true) {
     return false;
   }
   const rawEv = ev as Record<string, unknown>;
@@ -13110,6 +13119,14 @@ const UNSAFE_WHISPER_ID_KEYS: ReadonlySet<string> = new Set([
   'prototype',
   'toString',
   'valueOf',
+]);
+
+const UNSAFE_WHISPER_LITERAL_LABELS: ReadonlySet<string> = new Set([
+  'undefined',
+  'null',
+  'NaN',
+  'Infinity',
+  '-Infinity',
 ]);
 
 function formatSafeEncounterDisplayName(
@@ -13697,20 +13714,28 @@ function formatWhisperForEvent(
     case 'pact_resolved': {
       const rawSpeciesId = typeof ev.speciesId === 'string' ? ev.speciesId.trim() : '';
       const resolvedSpeciesName =
-        rawSpeciesId.length > 0 && !UNSAFE_WHISPER_ID_KEYS.has(rawSpeciesId)
+        rawSpeciesId.length > 0 &&
+        !UNSAFE_WHISPER_ID_KEYS.has(rawSpeciesId) &&
+        !UNSAFE_WHISPER_LITERAL_LABELS.has(rawSpeciesId)
           ? resolveNameWithIndex(rawSpeciesId, index)
           : '';
-      const name = sanitizeWhisperDisplayLabel(resolvedSpeciesName) ?? '未知异兽';
-      const pct = bpToDisplayPct(ev.chanceBp);
+      const sanitizedName = sanitizeWhisperDisplayLabel(resolvedSpeciesName);
+      const name =
+        sanitizedName !== null &&
+        !UNSAFE_WHISPER_LITERAL_LABELS.has(sanitizedName) &&
+        findForbiddenTerm(sanitizedName) === null
+          ? sanitizedName
+          : '未知异兽';
+      const pct = clampPactDisplayPct(ev.chanceBp);
       const sameTurnAllyKo = formatSameTurnAllyKoClause(state, index);
       const koSuffix = sameTurnAllyKo !== null ? ` · ${sameTurnAllyKo}` : '';
-      if (ev.succeeded) {
+      if (ev.succeeded === true) {
         const baseSuccess = isCodexOnlyPactResolved(ev, state, partyUnchangedOnPact)
           ? `${prefix}结契成功！${name} 结契入谱 · 保留当前三兽（${pct}%）`
           : `${prefix}结契成功！${name} 已结契入谱（${pct}%）`;
         return `${baseSuccess}${koSuffix}`;
       }
-      if (ev.enraged) {
+      if (ev.enraged === true) {
         const enrageStacks =
           isRecord(state.battle) && typeof state.battle.enemyEnrageStacks === 'number'
             ? state.battle.enemyEnrageStacks
@@ -14820,6 +14845,44 @@ const HEADLINE_ACTION_IGNORED_REASONS: ReadonlySet<string> = new Set([
   'cannot_flee_encounter',
 ]);
 
+/**
+ * Explicit deterministic priority ranking within primary headline events (higher wins; ties break
+ * by latest event in `lastEvents`):
+ * - 50: terminal boss defeat / floor transition / elite trial completion
+ * - 40: critical boss combat milestones (phase shift, interrupt, ultimate, element shift, charge, summon)
+ * - 30: successful pact binding (`pact_resolved` with `succeeded === true`)
+ * - 20: failed pact & standard explore/entry/flee headlines
+ * - 10: mid-turn / battle-lock headline `action_ignored`
+ * - 0: non-headline (delegated to ally-KO, `SECONDARY_HEADLINE_EVENT_TYPES` = `shield_broken`, and fallback)
+ */
+function getHeadlineWhisperPriority(ev: SimEvent): number {
+  if (typeof ev.type !== 'string') {
+    return 0;
+  }
+  switch (ev.type) {
+    case 'boss_defeated':
+    case 'encounters_dispersed':
+    case 'elite_trial_resolved':
+    case 'floor_descended':
+      return 50;
+    case 'boss_ultimate_unleashed':
+    case 'boss_phase_changed':
+    case 'boss_charge_interrupted':
+    case 'boss_element_shifted':
+    case 'boss_charge_started':
+    case 'boss_summoned':
+      return 40;
+    case 'pact_resolved':
+      return ev.succeeded === true ? 30 : 20;
+    case 'action_ignored':
+      return typeof ev.reason === 'string' && HEADLINE_ACTION_IGNORED_REASONS.has(ev.reason)
+        ? 10
+        : 0;
+    default:
+      return HEADLINE_EVENT_TYPES.has(ev.type) ? 20 : 0;
+  }
+}
+
 function formatLatestWhisper(
   state: RunState,
   index: ContentIndex,
@@ -15503,36 +15566,32 @@ function formatLatestWhisper(
         (candidate) => isRecord(candidate) && candidate.type === 'boss_ultimate_unleashed',
       );
       if (!hasBossUltimateUnleashed) {
-        let wouldHijackWithNonLethalHeadline = false;
+        let bestCandidatePriority = 0;
+        let bestCandidate: SimEvent | null = null;
         for (let i = lastEvents.length - 1; i >= 0; i -= 1) {
           const candidate = lastEvents[i];
-          if (
-            !isRecord(candidate) ||
-            (!HEADLINE_EVENT_TYPES.has(candidate.type) &&
-              !(
-                candidate.type === 'action_ignored' &&
-                HEADLINE_ACTION_IGNORED_REASONS.has(candidate.reason)
-              ))
-          ) {
+          if (!isRecord(candidate)) {
             continue;
           }
-          const isShadowingNonLethalHeadline =
-            candidate.type === 'boss_phase_changed' ||
-            candidate.type === 'boss_summoned' ||
-            candidate.type === 'boss_element_shifted' ||
-            candidate.type === 'boss_appeared' ||
-            candidate.type === 'boss_charge_started' ||
-            (candidate.type === 'pact_resolved' && candidate.succeeded !== true);
-          if (isShadowingNonLethalHeadline) {
-            wouldHijackWithNonLethalHeadline = true;
-            break;
+          const priority = getHeadlineWhisperPriority(candidate);
+          if (priority <= bestCandidatePriority) {
+            continue;
           }
           if (
             formatWhisperForEvent(candidate, state, index, prefix, partyUnchangedOnPact, i) !== null
           ) {
-            break;
+            bestCandidatePriority = priority;
+            bestCandidate = candidate;
           }
         }
+        const wouldHijackWithNonLethalHeadline =
+          bestCandidate !== null &&
+          (bestCandidate.type === 'boss_phase_changed' ||
+            bestCandidate.type === 'boss_summoned' ||
+            bestCandidate.type === 'boss_element_shifted' ||
+            bestCandidate.type === 'boss_appeared' ||
+            bestCandidate.type === 'boss_charge_started' ||
+            (bestCandidate.type === 'pact_resolved' && bestCandidate.succeeded !== true));
         if (wouldHijackWithNonLethalHeadline) {
           const partyUidSet = new Set<string>();
           const partyMembers =
@@ -15599,17 +15658,25 @@ function formatLatestWhisper(
       }
     }
   }
+  let bestHeadlinePriority = 0;
+  let bestHeadlineLine: string | null = null;
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
-    if (
-      !isRecord(ev) ||
-      (!HEADLINE_EVENT_TYPES.has(ev.type) &&
-        !(ev.type === 'action_ignored' && HEADLINE_ACTION_IGNORED_REASONS.has(ev.reason)))
-    ) {
+    if (!isRecord(ev)) {
+      continue;
+    }
+    const priority = getHeadlineWhisperPriority(ev);
+    if (priority <= bestHeadlinePriority) {
       continue;
     }
     const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
-    if (line !== null) return line;
+    if (line !== null) {
+      bestHeadlinePriority = priority;
+      bestHeadlineLine = line;
+    }
+  }
+  if (bestHeadlineLine !== null) {
+    return bestHeadlineLine;
   }
   const partyFaintedLine = formatPartyFaintedWhisper(lastEvents, state, index, prefix);
   if (partyFaintedLine !== null) {
