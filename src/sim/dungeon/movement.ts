@@ -159,18 +159,6 @@ function safeReadArrayWithLength(
   return snapshotArray(read.value);
 }
 
-function copyArraySnapshot<T>(snap: ArraySnapshot): T[] | null {
-  try {
-    const copy = new Array<T>(snap.length);
-    for (let i = 0; i < snap.length; i++) {
-      copy[i] = snap.items[i] as T;
-    }
-    return copy;
-  } catch {
-    return null;
-  }
-}
-
 interface ArrayMatch {
   readonly idx: number;
   readonly item: unknown;
@@ -1421,14 +1409,16 @@ export function revealSecretRoom(
   let matchedItem: SecretRoomNode | null = null;
   let matchedId: string | null = null;
   let matchedWallPos: Point | null = null;
+  const prefixItems: unknown[] = [];
 
   for (let i = 0; i < secretRoomsSnap.length; i++) {
     let rawItem: unknown;
     try {
       rawItem = secretRoomsSnap.items[i];
     } catch {
-      continue;
+      return { floor, revealed: false };
     }
+    prefixItems.push(rawItem);
     if (!isPlainObject(rawItem)) {
       continue;
     }
@@ -1516,6 +1506,7 @@ export function revealSecretRoom(
     secretRoomsSnap,
     { idx: matchedIdx, item: matchedItem },
     () => updatedSecret,
+    prefixItems,
   );
   if (secretRooms === null) {
     return { floor, revealed: false };
@@ -2036,6 +2027,7 @@ export function alertEncountersNear(
   const useBfsGate = Number.isFinite(maxWalkDistance);
 
   const alertedIds: string[] = [];
+  const prefixItems: EncounterNode[] = [];
   let nextEncounters: EncounterNode[] | null = null;
   let walkDistMap: Int32Array | null = null;
   const cachedFloorProps: Record<string, unknown> = {
@@ -2047,7 +2039,16 @@ export function alertEncountersNear(
     try {
       rawEnc = encountersSnap.items[i];
     } catch {
-      continue;
+      return {
+        floor,
+        alertedIds: [],
+      };
+    }
+    const rawEncNode = rawEnc as EncounterNode;
+    if (nextEncounters === null) {
+      prefixItems.push(rawEncNode);
+    } else {
+      nextEncounters.push(rawEncNode);
     }
     if (!isPlainObject(rawEnc)) {
       continue;
@@ -2136,13 +2137,7 @@ export function alertEncountersNear(
       continue;
     }
     if (nextEncounters === null) {
-      nextEncounters = copyArraySnapshot<EncounterNode>(encountersSnap);
-      if (nextEncounters === null) {
-        return {
-          floor,
-          alertedIds: [],
-        };
-      }
+      nextEncounters = prefixItems.slice();
     }
     nextEncounters[i] = updatedEnc;
     alertedIds.push(encId);
