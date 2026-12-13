@@ -1304,7 +1304,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '暗廊铜锣',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'charge', 'tempo', 'detonate', 'burst'],
+    synergyTags: ['dungeon', 'charge', 'tempo', 'detonate', 'seal'],
     benefit: {
       type: 'start_charge',
       value: 1,
@@ -2145,12 +2145,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 6,
+      value: 7,
     },
     benefitText:
       '刻印族每次施加「封能」时额外 +4 层且保留完整血池、火力与过层休整，配合「古篆封能」「玉圭裂篆」或「镇玺重压」长时锁断强敌蓄势杀招、稳掌战局节奏',
     drawbackText:
-      '玉坠初振镇脉微引兽群警觉，敌方开场初始敌意提高 6 点，小幅抬升结契阻力、更宜以长时封能控场稳推战局',
+      '玉坠初振镇脉微引兽群警觉，敌方开场初始敌意提高 7 点，小幅抬升结契阻力、更宜以长时封能控场稳推战局',
     lore: '枯井古亭下起出的水纹素白玉坠，静澜微荡可长久锁滞夜兽真息，令暴烈蓄势归于沉寂。',
   },
   {
@@ -2321,13 +2321,13 @@ export const RELICS: readonly RelicDef[] = [
       value: 2,
     },
     drawback: {
-      type: 'max_hp_mult',
-      value: 0.97,
+      type: 'bond_rate_bonus',
+      value: -0.03,
     },
     benefitText:
-      '刻印族每次施加「封能」时额外 +2 层且保留完整视野、直伤、结契率与过层休整，稳健延阻强敌蓄势杀招',
+      '刻印族每次施加「封能」时额外 +2 层且保留完整视野、气血上限、直伤与过层休整，稳健延阻强敌蓄势杀招',
     drawbackText:
-      '沉岩束腰暗耗气力，全队最大气血上限降低 3%，以微幅血池折损换取零结契惩罚的刻印控能（与静澜玉坠开场敌意正交分轨）',
+      '沉岩束腰微阻灵契共鸣，全队结契成功率降低 3%（多件结契减成叠加至多 -50%，最终结契率保底 5%），以轻幅结契折损换取零战损的刻印控能（严轻于静澜玉坠开场敌意 +7）',
     lore: '旧城巡夜卒用以镇脉的青石缀片腰带，垂挂阵前可沉滞强敌真息、延缓蓄能反扑。',
   },
   {
