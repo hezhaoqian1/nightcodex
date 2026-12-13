@@ -622,23 +622,61 @@ describe('[R131-3][P1] Boss Ultimate bench ally on_hit passives across all/back 
     expect(vmShieldedBench.battle?.binding?.pactSetupHint).toContain('+4%');
     expect(vmShieldedBench.battle?.binding?.pactSetupHint).not.toContain('+12%');
 
-    // (e) Negative control: bench hp=1 faints to 'all' ult -> bench uni_rubble_ward does NOT fire -> +4% only!
-    const faintedBenchState = makeBossBattleState(
+    // (e) Non-same-clan fainted bench positive control: seal_slip (clan='seal', hp=1) faints to 'all' ult -> uni_rubble_ward does NOT fire, sameClanCount unchanged -> +4% only!
+    const benchSeal = makeCreature('seal_slip', 'r132_s2_bench_seal', 'back', {
+      hp: 1,
+      maxHp: 200,
+      shield: 0,
+      def: 14,
+      spd: 14,
+      skillIds: ['basic_strike', 'uni_rubble_ward'],
+    });
+    const faintedNonSameClanState = makeBossBattleState(
+      baseBattle,
+      [activeEave, benchSeal],
+      [boss],
+      allBossState,
+    );
+    const baseNonSameClanPct = Math.round(
+      faintedNonSameClanState.battle!.pactFactors!.chanceBp / 100,
+    );
+    const liveFaintedNonSameClan = step(
+      faintedNonSameClanState,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(liveFaintedNonSameClan.party.members[1]!.hp).toBe(0);
+    expect(liveFaintedNonSameClan.battle!.enemies[0]!.weakness).toBe(2);
+    expect(
+      Math.round(liveFaintedNonSameClan.battle!.pactFactors!.chanceBp / 100) - baseNonSameClanPct,
+    ).toBe(4);
+    const vmFaintedNonSameClan = projectRunStateToViewModel(faintedNonSameClanState, {
+      content: CONTENT_PACK,
+    });
+    expect(vmFaintedNonSameClan.battle?.binding?.pactSetupHint).toContain('+4%');
+    expect(vmFaintedNonSameClan.battle?.binding?.pactSetupHint).not.toContain('+12%');
+
+    // (e2) Same-clan fainted bench ('all' ult): benchSalt (clan='corrode', hp=1) faints -> loses -8% sameClan vs +4% echo_ripple = -4% net -> MUST be null!
+    const faintedSameClanAllState = makeBossBattleState(
       baseBattle,
       [activeEave, { ...benchSalt, hp: 1 }],
       [boss],
       allBossState,
     );
-    const liveFaintedBench = step(
-      faintedBenchState,
+    const liveFaintedSameClanAll = step(
+      faintedSameClanAllState,
       { type: 'use_skill', skillIndex: 0 },
       CONTENT_PACK,
     );
-    expect(liveFaintedBench.party.members[1]!.hp).toBe(0);
-    expect(liveFaintedBench.battle!.enemies[0]!.weakness).toBe(2);
-    const vmFaintedBench = projectRunStateToViewModel(faintedBenchState, { content: CONTENT_PACK });
-    expect(vmFaintedBench.battle?.binding?.pactSetupHint).toContain('+4%');
-    expect(vmFaintedBench.battle?.binding?.pactSetupHint).not.toContain('+12%');
+    expect(liveFaintedSameClanAll.party.members[1]!.hp).toBe(0);
+    expect(liveFaintedSameClanAll.battle!.enemies[0]!.weakness).toBe(2);
+    expect(
+      Math.round(liveFaintedSameClanAll.battle!.pactFactors!.chanceBp / 100) - baseAllPct,
+    ).toBe(-4);
+    expect(
+      projectRunStateToViewModel(faintedSameClanAllState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
 
     // (f) Lethal bench corrode_lime kill: active casts 0-dmg echo_lullaby + bench corrode_loam hit by 'back' ult -> corrode kills 1-HP Boss -> null!
     const benchLoam = makeCreature('corrode_loam', 'r132_s2_loam', 'back', {
@@ -765,6 +803,413 @@ describe('[R131-3][P1] Boss Ultimate bench ally on_hit passives across all/back 
     expect(vmTurn2.battle?.binding?.pactSetupHint).toContain('切[2]');
     expect(vmTurn2.battle?.binding?.pactSetupHint).toContain('枯井余澜');
     expect(vmTurn2.battle?.binding?.pactSetupHint).toContain('+12%');
+  });
+});
+
+// =============================================================================
+// 3b. [R132-RT-1][P1]: Surviving sameClanCount parity across Boss ult, bench
+//     on_hit self-shield/heal, and bench EOT corrode
+// =============================================================================
+
+describe('[R132-RT-1][P1] Surviving sameClanCount parity across Boss ult, bench on_hit survival, and bench EOT corrode', () => {
+  it('reconciles same-clan bench/outgoing faints on back/all ult, net-positive echo_shell_hymn (+12% - 8% = +4%), switchBossUnleashes, Gate-2 0% tie, and bench EOT corrode', () => {
+    const activeEave = makeCreature('echo_eave', 'r132_rt1_active', 'front', {
+      hp: 260,
+      maxHp: 260,
+      shield: 0,
+      def: 14,
+      spd: 22,
+      skillIds: ['echo_ripple'],
+    });
+    const benchSalt = makeCreature('corrode_salt', 'r132_rt1_bench', 'back', {
+      hp: 1,
+      maxHp: 260,
+      shield: 0,
+      def: 14,
+      spd: 14,
+      skillIds: ['basic_strike', 'uni_rubble_ward'],
+    });
+    const boss = makeCreature('corrode_fume', 'r132_rt1_boss', 'front', {
+      element: 'fire',
+      hp: 300,
+      maxHp: 300,
+      shield: 0,
+      atk: 20,
+      def: 12,
+      spd: 10,
+      weakness: 2,
+      hostility: 45,
+      skillIds: ['basic_strike'],
+    });
+    const allBossState: BossBattleState = {
+      archetypeId: 'f3_fume',
+      bossUid: boss.uid,
+      phase: 2,
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      turnsSinceCharge: 0,
+      summonCount: 0,
+      charge: makeBossCharge({ targetRow: 'all', basePower: 48, remainingTurns: 1 }),
+    };
+    const backBossState: BossBattleState = {
+      ...allBossState,
+      charge: makeBossCharge({ targetRow: 'back', basePower: 48, remainingTurns: 1 }),
+    };
+
+    // 1. Same-clan bench faint on 'back' ult -> +4% echo_ripple - 8% sameClan = -4% net -> null!
+    const backFaintState = makeBossBattleState(
+      baseBattle,
+      [activeEave, benchSalt],
+      [boss],
+      backBossState,
+    );
+    const basePct = Math.round(backFaintState.battle!.pactFactors!.chanceBp / 100);
+    const liveBackFaint = step(backFaintState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveBackFaint.party.members[1]!.hp).toBe(0);
+    expect(Math.round(liveBackFaint.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(-4);
+    expect(
+      projectRunStateToViewModel(backFaintState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 2. Net-positive echo_shell_hymn (+8% weak + 4% calm = +12%) while same-clan bench faints (-8%) -> +4% net!
+    const hymnState = makeBossBattleState(
+      baseBattle,
+      [{ ...activeEave, skillIds: ['echo_shell_hymn'] }, benchSalt],
+      [boss],
+      allBossState,
+    );
+    const liveHymn = step(hymnState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveHymn.party.members[1]!.hp).toBe(0);
+    expect(Math.round(liveHymn.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(4);
+    const vmHymn = projectRunStateToViewModel(hymnState, { content: CONTENT_PACK });
+    expect(vmHymn.battle?.binding?.pactSetupHint).toContain('螺潮润韵');
+    expect(vmHymn.battle?.binding?.pactSetupHint).toContain('+4%');
+    expect(vmHymn.battle?.binding?.pactSetupHint).not.toContain('+12%');
+
+    // 3. switchBossUnleashes 'back' killing outgoing same-clan active (-8%) vs Turn-2 echo_ripple (+4%) = -4% net -> null!
+    const switchKillOutgoingState = makeBossBattleState(
+      baseBattle,
+      [
+        makeCreature('corrode_salt', 'r132_rt1_out_salt', 'front', {
+          hp: 1,
+          maxHp: 260,
+          shield: 0,
+          def: 14,
+          spd: 22,
+          skillIds: ['basic_strike'],
+        }),
+        makeCreature('echo_eave', 'r132_rt1_in_eave', 'back', {
+          hp: 260,
+          maxHp: 260,
+          shield: 0,
+          def: 14,
+          spd: 14,
+          skillIds: ['echo_ripple'],
+        }),
+      ],
+      [boss],
+      backBossState,
+    );
+    const liveSwT1 = step(
+      switchKillOutgoingState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(liveSwT1.party.members[0]!.hp).toBe(0);
+    const liveSwT2 = step(liveSwT1, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(Math.round(liveSwT2.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(-4);
+    expect(
+      projectRunStateToViewModel(switchKillOutgoingState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 4. Gate-2 basic_strike + active uni_rubble_ward (+8%) cancelled by same-clan bench faint (-8%) -> 0% net -> null!
+    const zeroSumState = makeBossBattleState(
+      baseBattle,
+      [
+        { ...activeEave, skillIds: ['basic_strike', 'uni_rubble_ward'] },
+        { ...benchSalt, skillIds: ['basic_strike'] },
+      ],
+      [boss],
+      allBossState,
+    );
+    const liveZeroSum = step(zeroSumState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveZeroSum.battle!.enemies[0]!.weakness).toBe(3);
+    expect(liveZeroSum.party.members[1]!.hp).toBe(0);
+    expect(Math.round(liveZeroSum.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(0);
+    expect(
+      projectRunStateToViewModel(zeroSumState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 5. Post-ult bench EOT corrode faint (-8% -> -4% net -> null) vs bench uni_rubble_ward +7 shield surviving EOT corrode (+12%)!
+    const corrodeBackBossState: BossBattleState = {
+      ...backBossState,
+      charge: makeBossCharge({
+        targetRow: 'back',
+        basePower: 38,
+        remainingTurns: 1,
+        applyCorrode: 4, // EOT corrode dot = floor((4 * 9 + 2) / 4) = 9
+      }),
+    };
+    const probeBenchCorrode = step(
+      makeBossBattleState(
+        baseBattle,
+        [activeEave, { ...benchSalt, hp: 260, skillIds: ['basic_strike'] }],
+        [boss],
+        corrodeBackBossState,
+      ),
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    const benchUltEv = probeBenchCorrode.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === boss.uid && ev.targetUid === benchSalt.uid,
+    );
+    const benchUltDmg = benchUltEv && benchUltEv.type === 'attack_resolved' ? benchUltEv.damage : 0;
+    expect(benchUltDmg).toBeGreaterThan(0);
+
+    // (5a) Without uni_rubble_ward: hp = benchUltDmg + 4 -> survives ult at 4 hp, dies to EOT corrode (dot=9) -> -4% net -> null!
+    const benchCorrodeFaintState = makeBossBattleState(
+      baseBattle,
+      [activeEave, { ...benchSalt, hp: benchUltDmg + 4, skillIds: ['basic_strike'] }],
+      [boss],
+      corrodeBackBossState,
+    );
+    const liveBenchCorrodeFaint = step(
+      benchCorrodeFaintState,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(liveBenchCorrodeFaint.party.members[1]!.hp).toBe(0);
+    expect(Math.round(liveBenchCorrodeFaint.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(-4);
+    expect(
+      projectRunStateToViewModel(benchCorrodeFaintState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // (5b) With uni_rubble_ward (+7 shield, +1 weakness): same hp = benchUltDmg + 4 -> survives EOT corrode at 2 hp -> +12%!
+    const benchCorrodeSurviveState = makeBossBattleState(
+      baseBattle,
+      [activeEave, { ...benchSalt, hp: benchUltDmg + 4, skillIds: ['basic_strike', 'uni_rubble_ward'] }],
+      [boss],
+      corrodeBackBossState,
+    );
+    const liveBenchCorrodeSurvive = step(
+      benchCorrodeSurviveState,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(liveBenchCorrodeSurvive.party.members[1]!.hp).toBe(2);
+    expect(liveBenchCorrodeSurvive.battle!.enemies[0]!.weakness).toBe(3);
+    expect(Math.round(liveBenchCorrodeSurvive.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(12);
+    const vmBenchCorrodeSurvive = projectRunStateToViewModel(benchCorrodeSurviveState, {
+      content: CONTENT_PACK,
+    });
+    expect(vmBenchCorrodeSurvive.battle?.binding?.pactSetupHint).toContain('枯井余澜');
+    expect(vmBenchCorrodeSurvive.battle?.binding?.pactSetupHint).toContain('+12%');
+  });
+});
+
+// =============================================================================
+// 3c. [R132-RT-2][P2]: Earlier non-boss enemy intents consuming once-per-turn
+//     on_hit before Boss Ultimate in castBossUnleashes
+// =============================================================================
+
+describe('[R132-RT-2][P2] Pre-ultimate non-boss enemy intents consuming once-per-turn on_hit', () => {
+  it('suppresses Boss-ult on_hit gain when a faster or surviving pre-ult add already deals hpDamage > 0, while preserving gain when shield blocks add or skill kills add', () => {
+    const slowActiveSalt = makeCreature('corrode_salt', 'r132_rt2_active', 'front', {
+      hp: 300,
+      maxHp: 300,
+      shield: 0,
+      def: 14,
+      spd: 15,
+      skillIds: ['basic_strike', 'uni_rubble_ward'],
+    });
+    const boss = makeCreature('corrode_fume', 'r132_rt2_boss', 'front', {
+      element: 'fire',
+      hp: 300,
+      maxHp: 300,
+      shield: 0,
+      atk: 16,
+      def: 12,
+      spd: 10,
+      weakness: 2,
+      hostility: 45,
+      skillIds: ['basic_strike'],
+    });
+    const fastAdd = makeCreature('corrode_moss', 'r132_rt2_fast_add', 'back', {
+      element: 'water',
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      atk: 16,
+      def: 10,
+      spd: 30,
+      skillIds: ['basic_strike'],
+    });
+    const bossState: BossBattleState = {
+      archetypeId: 'f3_fume',
+      bossUid: boss.uid,
+      phase: 2,
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      turnsSinceCharge: 0,
+      summonCount: 1,
+      charge: makeBossCharge({ targetRow: 'all', remainingTurns: 1 }),
+    };
+
+    const withAddIntents = (baseState: RunState, addUnit: CreatureInstance): RunState => ({
+      ...baseState,
+      battle: {
+        ...baseState.battle!,
+        enemyIntents: [
+          ...baseState.battle!.enemyIntents,
+          {
+            actorUid: addUnit.uid,
+            skillId: 'basic_strike',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 14,
+          },
+        ],
+      },
+    });
+
+    // 1. fastAdd (spd=30) > slowActiveSalt (spd=15): fastAdd damages active first -> consumes uni_rubble_ward on fastAdd -> Boss ult does NOT raise Boss weakness!
+    const fastAddState = withAddIntents(
+      makeBossBattleState(baseBattle, [slowActiveSalt], [boss, fastAdd], bossState, {
+        pactTargetUid: boss.uid,
+      }),
+      fastAdd,
+    );
+    const basePct = Math.round(fastAddState.battle!.pactFactors!.chanceBp / 100);
+    const liveFast = step(fastAddState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveFast.battle!.enemies[0]!.weakness).toBe(2); // Boss untouched!
+    expect(liveFast.battle!.enemies[1]!.weakness).toBe(1); // fastAdd took the uni_rubble_ward!
+    expect(Math.round(liveFast.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(0);
+    expect(
+      projectRunStateToViewModel(fastAddState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 2. Symmetric case: active (spd=25) > midAdd (spd=18) > boss (spd=10), active targets Boss -> surviving midAdd still acts BEFORE Boss ult -> consumes on_hit -> null!
+    const midAdd: CreatureInstance = { ...fastAdd, uid: 'r132_rt2_mid_add', spd: 18 };
+    const midAddState = withAddIntents(
+      makeBossBattleState(
+        baseBattle,
+        [{ ...slowActiveSalt, spd: 25 }],
+        [boss, midAdd],
+        bossState,
+        { pactTargetUid: boss.uid },
+      ),
+      midAdd,
+    );
+    const liveMid = step(midAddState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveMid.battle!.enemies[0]!.weakness).toBe(2);
+    expect(liveMid.battle!.enemies[1]!.weakness).toBe(1);
+    expect(Math.round(liveMid.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(0);
+    expect(
+      projectRunStateToViewModel(midAddState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 3. Positive control: active has shield=20 absorbing 100% of fastAdd's hit (hpDamage=0), then Boss ult breaks remaining shield and triggers uni_rubble_ward on Boss (+8%)!
+    const shieldedActiveState = withAddIntents(
+      makeBossBattleState(
+        baseBattle,
+        [{ ...slowActiveSalt, shield: 20 }],
+        [boss, fastAdd],
+        bossState,
+        { pactTargetUid: boss.uid },
+      ),
+      fastAdd,
+    );
+    const liveShielded = step(
+      shieldedActiveState,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(liveShielded.battle!.enemies[0]!.weakness).toBe(3);
+    expect(Math.round(liveShielded.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(8);
+    const vmShielded = projectRunStateToViewModel(shieldedActiveState, { content: CONTENT_PACK });
+    expect(vmShielded.battle?.binding?.pactSetupHint).toContain('+8%');
+
+    // 4. Positive control: faster active's AoE skill (seal_sear) kills 1-HP slower add before add can act -> Boss ult DOES trigger uni_rubble_ward (+8%)!
+    const fragileMidAdd: CreatureInstance = { ...midAdd, uid: 'r132_rt2_fragile_add', hp: 1 };
+    const killAddState = withAddIntents(
+      makeBossBattleState(
+        baseBattle,
+        [{ ...slowActiveSalt, spd: 25, skillIds: ['seal_sear', 'uni_rubble_ward'] }],
+        [boss, fragileMidAdd],
+        bossState,
+        { pactTargetUid: boss.uid },
+      ),
+      fragileMidAdd,
+    );
+    const liveKillAdd = step(killAddState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveKillAdd.battle!.enemies[1]!.hp).toBe(0);
+    expect(liveKillAdd.battle!.enemies[0]!.weakness).toBe(3);
+    expect(Math.round(liveKillAdd.battle!.pactFactors!.chanceBp / 100) - basePct).toBe(8);
+    expect(
+      projectRunStateToViewModel(killAddState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toContain('+8%');
+
+    // 5. Bench-target fast add ('back' intent) consumes bench corrode_salt's once-per-turn on_hit before Boss 'all' ult -> +4% only (NOT +12%)!
+    const fastBackAdd: CreatureInstance = {
+      ...fastAdd,
+      uid: 'r132_rt2_fast_back_add',
+      skillIds: ['corrode_spout'],
+    };
+    const activeEave = makeCreature('echo_eave', 'r132_rt2_eave', 'front', {
+      hp: 260,
+      maxHp: 260,
+      shield: 0,
+      def: 14,
+      spd: 15,
+      skillIds: ['echo_ripple'],
+    });
+    const benchSalt = makeCreature('corrode_salt', 'r132_rt2_bench_salt', 'back', {
+      hp: 260,
+      maxHp: 260,
+      shield: 0,
+      def: 14,
+      spd: 12,
+      skillIds: ['basic_strike', 'uni_rubble_ward'],
+    });
+    const rawFastBackState = makeBossBattleState(
+      baseBattle,
+      [activeEave, benchSalt],
+      [boss, fastBackAdd],
+      bossState,
+      { pactTargetUid: boss.uid },
+    );
+    const fastBackState: RunState = {
+      ...rawFastBackState,
+      battle: {
+        ...rawFastBackState.battle!,
+        enemyIntents: [
+          ...rawFastBackState.battle!.enemyIntents,
+          {
+            actorUid: fastBackAdd.uid,
+            skillId: 'corrode_spout',
+            targetSide: 'player',
+            targetRow: 'back',
+            estimatedDamage: 12,
+          },
+        ],
+      },
+    };
+    const baseBenchPct = Math.round(fastBackState.battle!.pactFactors!.chanceBp / 100);
+    const liveFastBack = step(fastBackState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveFastBack.battle!.enemies[0]!.weakness).toBe(2); // Boss did NOT get uni_rubble_ward!
+    expect(liveFastBack.battle!.enemies[1]!.weakness).toBe(1); // fastBackAdd consumed bench's on_hit!
+    expect(Math.round(liveFastBack.battle!.pactFactors!.chanceBp / 100) - baseBenchPct).toBe(4);
+    const vmFastBack = projectRunStateToViewModel(fastBackState, { content: CONTENT_PACK });
+    expect(vmFastBack.battle?.binding?.pactSetupHint).toContain('枯井余澜');
+    expect(vmFastBack.battle?.binding?.pactSetupHint).toContain('+4%');
+    expect(vmFastBack.battle?.binding?.pactSetupHint).not.toContain('+12%');
   });
 });
 

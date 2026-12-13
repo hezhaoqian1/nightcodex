@@ -9237,9 +9237,7 @@ function simulateUnitSwitchIncoming(
             break;
           }
         }
-        if (isRecord(battle.bossState)) {
-          postTurnPartySnapshots = partyMembers.map((_, idx) => buildSimPartyMemberSnapshot(idx));
-        }
+        postTurnPartySnapshots = partyMembers.map((_, idx) => buildSimPartyMemberSnapshot(idx));
       }
     }
   }
@@ -17717,6 +17715,8 @@ interface PassiveTriggerSimResult {
   readonly pendingEcho: number;
   readonly triggeredOnceKeys: ReadonlySet<string>;
   readonly bossSignals: BossInterruptActionSignals;
+  readonly allyAllHealAmount: number;
+  readonly allyAllShieldGain: number;
 }
 
 /**
@@ -17744,6 +17744,8 @@ function simulateUnitPassivesForTrigger(
       pendingEcho,
       triggeredOnceKeys,
       bossSignals: EMPTY_BOSS_INTERRUPT_SIGNALS,
+      allyAllHealAmount: 0,
+      allyAllShieldGain: 0,
     };
   }
   let hasMatchingPassive = false;
@@ -17766,6 +17768,8 @@ function simulateUnitPassivesForTrigger(
       pendingEcho,
       triggeredOnceKeys,
       bossSignals: EMPTY_BOSS_INTERRUPT_SIGNALS,
+      allyAllHealAmount: 0,
+      allyAllShieldGain: 0,
     };
   }
 
@@ -17774,6 +17778,8 @@ function simulateUnitPassivesForTrigger(
   let curPendingEcho = pendingEcho;
   let curOnceKeys: ReadonlySet<string> = triggeredOnceKeys;
   let bossSignals: BossInterruptActionSignals = EMPTY_BOSS_INTERRUPT_SIGNALS;
+  let allyAllHealAmount = 0;
+  let allyAllShieldGain = 0;
 
   for (let i = 0; i < casterSkillIds.length; i += 1) {
     if (curCaster.hp <= 0 || curEnemies.length === 0) {
@@ -17836,6 +17842,10 @@ function simulateUnitPassivesForTrigger(
     );
     curEnemies = materializeSimEnemies(sim.allEnemySims);
     curCaster = updateSimCasterAfterSkill(curCaster, def, sim);
+    if (sim.skillTarget === 'ally_all') {
+      allyAllHealAmount += safeNonNegInt(sim.allyHealAmount, 0);
+      allyAllShieldGain += safeNonNegInt(sim.selfShieldGain, 0);
+    }
     curPendingEcho = Math.min(
       MAX_PENDING_ECHO_STACKS_VIEW,
       curPendingEcho + sim.generatedPendingEcho,
@@ -17853,6 +17863,8 @@ function simulateUnitPassivesForTrigger(
     pendingEcho: curPendingEcho,
     triggeredOnceKeys: curOnceKeys,
     bossSignals,
+    allyAllHealAmount,
+    allyAllShieldGain,
   };
 }
 
@@ -18043,6 +18055,8 @@ function simulateEndOfTurnOnEnemies(
   readonly turnsSinceCharge: number;
   readonly protectedBossVuln: number;
   readonly bossInterruptAddedWeakness: number;
+  readonly eotAllyAllHealAmount: number;
+  readonly eotAllyAllShieldGain: number;
 } {
   let curCaster = caster;
   let curEnemies: readonly CreatureInstance[] = livingEnemies;
@@ -18057,6 +18071,8 @@ function simulateEndOfTurnOnEnemies(
     0,
   );
   let bossInterruptAddedWeakness = 0;
+  let eotAllyAllHealAmount = 0;
+  let eotAllyAllShieldGain = 0;
   let curProtectedBossVuln = clampIntView(initialProtectedBossVuln ?? 0, 0, 99, 0);
   const bossUid = isRecord(curBossState) ? curBossState.bossUid : undefined;
 
@@ -18103,6 +18119,8 @@ function simulateEndOfTurnOnEnemies(
     curEnemies = eotPassives.livingEnemies;
     curPendingEcho = eotPassives.pendingEcho;
     curOnceKeys = eotPassives.triggeredOnceKeys;
+    eotAllyAllHealAmount += eotPassives.allyAllHealAmount;
+    eotAllyAllShieldGain += eotPassives.allyAllShieldGain;
     if (eotPassives.bossSignals !== EMPTY_BOSS_INTERRUPT_SIGNALS) {
       playerEotSignals = mergeBossInterruptSignals(playerEotSignals, eotPassives.bossSignals);
     }
@@ -18297,6 +18315,8 @@ function simulateEndOfTurnOnEnemies(
     turnsSinceCharge: curTurnsSinceCharge,
     protectedBossVuln: curProtectedBossVuln,
     bossInterruptAddedWeakness,
+    eotAllyAllHealAmount,
+    eotAllyAllShieldGain,
   };
 }
 
@@ -18602,10 +18622,319 @@ function applyBossUltimateForPactHint(
   };
 }
 
+const EMPTY_NUMBER_SET_VIEW: ReadonlySet<number> = new Set<number>();
+
+function countLivingSameClanMembers(
+  members: readonly (CreatureInstance | null | undefined)[],
+  targetClan: Clan,
+): number {
+  let count = 0;
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    if (isRecord(m) && Number.isFinite(m.hp) && m.hp > 0 && m.clan === targetClan) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function applyAllyAllHealAndShieldToParty(
+  party: readonly (CreatureInstance | null | undefined)[],
+  excludeIdx: number,
+  healAmount: number,
+  shieldGain: number,
+  alsoExcludeIdx = -1,
+): readonly (CreatureInstance | null | undefined)[] {
+  if (healAmount <= 0 && shieldGain <= 0) {
+    return party;
+  }
+  return party.map((m, idx) => {
+    if (
+      idx === excludeIdx ||
+      idx === alsoExcludeIdx ||
+      !isRecord(m) ||
+      !Number.isFinite(m.hp) ||
+      m.hp <= 0
+    ) {
+      return m;
+    }
+    const maxHp = Math.max(1, safeNonNegInt(m.maxHp, 1));
+    const nextHp =
+      healAmount > 0 ? Math.min(maxHp, safeNonNegInt(m.hp, 0) + healAmount) : m.hp;
+    const nextShield =
+      shieldGain > 0 ? safeNonNegInt(m.shield, 0) + shieldGain : m.shield;
+    if (nextHp === m.hp && nextShield === m.shield) {
+      return m;
+    }
+    return { ...m, hp: nextHp, shield: nextShield };
+  });
+}
+
+function applyBenchEotCorrodeAndDecayForPactHint(
+  party: readonly (CreatureInstance | null | undefined)[],
+  frontIdx: number,
+): readonly (CreatureInstance | null | undefined)[] {
+  let changed = false;
+  const out = party.slice();
+  for (let idx = 0; idx < out.length; idx += 1) {
+    if (idx === frontIdx) {
+      continue;
+    }
+    const member = out[idx];
+    if (!isRecord(member) || !Number.isFinite(member.hp) || member.hp <= 0) {
+      continue;
+    }
+    let nextMember = member;
+    const corrodeStacks = readClampedStatusStacks(member, 'corrode', MAX_CORRODE_STACKS_VIEW);
+    if (corrodeStacks > 0) {
+      const dot = Math.max(1, Math.floor((corrodeStacks * 9 + 2) / 4));
+      const curShield = safeNonNegInt(member.shield, 0);
+      const blocked = Math.min(curShield, dot);
+      const nextShield = curShield - blocked;
+      const nextHp = Math.max(0, safeNonNegInt(member.hp, 0) - (dot - blocked));
+      nextMember = cloneUnitWithPostSwitchState(
+        member,
+        nextHp,
+        nextShield,
+        Math.max(0, corrodeStacks - 1),
+      );
+      if (nextHp > 0) {
+        nextMember = decaySimTransientStatuses(nextMember);
+      }
+    } else {
+      nextMember = decaySimTransientStatuses(member);
+    }
+    if (nextMember !== member) {
+      out[idx] = nextMember;
+      changed = true;
+    }
+  }
+  return changed ? out : party;
+}
+
+function collectPreUltConsumedOnHitMembers(params: {
+  readonly enemyIntents: readonly (EnemyIntent | null | undefined)[] | undefined;
+  readonly rawEnemies: readonly CreatureInstance[];
+  readonly preSkillEnemies: readonly CreatureInstance[];
+  readonly postSkillEnemies: readonly CreatureInstance[];
+  readonly bossUid: string | undefined;
+  readonly preSkillParty: readonly (CreatureInstance | null | undefined)[];
+  readonly postSkillParty: readonly (CreatureInstance | null | undefined)[];
+  readonly frontIdx: number;
+  readonly activeCaster: CreatureInstance;
+  readonly defenseBp: number;
+  readonly index: ContentIndex;
+}): ReadonlySet<number> {
+  const intents = params.enemyIntents;
+  if (!Array.isArray(intents) || intents.length === 0) {
+    return EMPTY_NUMBER_SET_VIEW;
+  }
+  const activeEffSpd = Math.max(1, resolveEffectiveSpd(params.activeCaster));
+  interface PreUltAddEntry {
+    readonly intent: EnemyIntent;
+    readonly actor: CreatureInstance;
+    readonly spd: number;
+    readonly slotIndex: number;
+  }
+  const beforePlayerAdds: PreUltAddEntry[] = [];
+  const afterPlayerAdds: PreUltAddEntry[] = [];
+
+  for (let i = 0; i < intents.length; i += 1) {
+    const intent = intents[i];
+    if (!isRecord(intent) || intent.targetSide !== 'player') {
+      continue;
+    }
+    if (
+      params.bossUid !== undefined &&
+      params.bossUid.length > 0 &&
+      intent.actorUid === params.bossUid
+    ) {
+      continue;
+    }
+    const preActor = params.preSkillEnemies.find((e) => e.uid === intent.actorUid);
+    if (preActor === undefined || !Number.isFinite(preActor.hp) || preActor.hp <= 0) {
+      continue;
+    }
+    const addEffSpd = Math.max(1, resolveEffectiveSpd(preActor));
+    const slotIndex = params.rawEnemies.findIndex((e) => e.uid === intent.actorUid);
+    if (addEffSpd > activeEffSpd) {
+      beforePlayerAdds.push({ intent, actor: preActor, spd: addEffSpd, slotIndex });
+    } else {
+      const postActor = params.postSkillEnemies.find((e) => e.uid === intent.actorUid);
+      if (postActor === undefined || !Number.isFinite(postActor.hp) || postActor.hp <= 0) {
+        continue;
+      }
+      afterPlayerAdds.push({ intent, actor: postActor, spd: addEffSpd, slotIndex });
+    }
+  }
+  if (beforePlayerAdds.length === 0 && afterPlayerAdds.length === 0) {
+    return EMPTY_NUMBER_SET_VIEW;
+  }
+
+  const bySpeedOrder = (a: PreUltAddEntry, b: PreUltAddEntry): number =>
+    b.spd - a.spd || a.slotIndex - b.slotIndex;
+  if (beforePlayerAdds.length > 1) beforePlayerAdds.sort(bySpeedOrder);
+  if (afterPlayerAdds.length > 1) afterPlayerAdds.sort(bySpeedOrder);
+
+  const partyLen = Math.max(params.preSkillParty.length, params.postSkillParty.length);
+  const trackHp: number[] = new Array<number>(partyLen).fill(0);
+  const trackShield: number[] = new Array<number>(partyLen).fill(0);
+  for (let idx = 0; idx < partyLen; idx += 1) {
+    const m = idx === params.frontIdx ? params.activeCaster : params.preSkillParty[idx];
+    if (isRecord(m) && Number.isFinite(m.hp) && m.hp > 0) {
+      trackHp[idx] = safeNonNegInt(m.hp, 0);
+      trackShield[idx] = safeNonNegInt(m.shield, 0);
+    }
+  }
+
+  const consumed = new Set<number>();
+  const resolveTargets = (
+    targetRow: BattleRow | 'all',
+  ): Array<{ readonly index: number; readonly rowWeightBp: number }> => {
+    const hasLivingFront =
+      params.frontIdx >= 0 && params.frontIdx < partyLen && (trackHp[params.frontIdx] ?? 0) > 0;
+    const out: Array<{ readonly index: number; readonly rowWeightBp: number }> = [];
+    if (targetRow === 'all') {
+      if (hasLivingFront) {
+        out.push({ index: params.frontIdx, rowWeightBp: FRONT_ROW_DAMAGE_BP_VIEW });
+      }
+      const benchWeightBp = hasLivingFront ? BACK_ROW_DAMAGE_BP_VIEW : FRONT_ROW_DAMAGE_BP_VIEW;
+      for (let idx = 0; idx < partyLen; idx += 1) {
+        if (idx !== params.frontIdx && (trackHp[idx] ?? 0) > 0) {
+          out.push({ index: idx, rowWeightBp: benchWeightBp });
+        }
+      }
+    } else if (targetRow === 'back') {
+      let backIdx = -1;
+      for (let idx = 0; idx < partyLen; idx += 1) {
+        if (idx !== params.frontIdx && (trackHp[idx] ?? 0) > 0) {
+          backIdx = idx;
+          break;
+        }
+      }
+      if (backIdx >= 0) {
+        out.push({ index: backIdx, rowWeightBp: FRONT_ROW_DAMAGE_BP_VIEW });
+      } else if (hasLivingFront) {
+        out.push({ index: params.frontIdx, rowWeightBp: FRONT_ROW_DAMAGE_BP_VIEW });
+      }
+    } else {
+      if (hasLivingFront) {
+        out.push({ index: params.frontIdx, rowWeightBp: FRONT_ROW_DAMAGE_BP_VIEW });
+      } else {
+        for (let idx = 0; idx < partyLen; idx += 1) {
+          if ((trackHp[idx] ?? 0) > 0) {
+            out.push({ index: idx, rowWeightBp: FRONT_ROW_DAMAGE_BP_VIEW });
+            break;
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  const simulateAdd = (
+    entry: PreUltAddEntry,
+    partySource: readonly (CreatureInstance | null | undefined)[],
+  ): void => {
+    const skillDef = params.index.skillsById.get(entry.intent.skillId);
+    const hasStructured =
+      skillDef !== undefined && Array.isArray(skillDef.effects) && skillDef.effects.length > 0;
+    const targets = resolveTargets(entry.intent.targetRow);
+    for (let ti = 0; ti < targets.length; ti += 1) {
+      const planned = targets[ti]!;
+      const tIdx = planned.index;
+      if ((trackHp[tIdx] ?? 0) <= 0) {
+        continue;
+      }
+      const rawTarget =
+        tIdx === params.frontIdx && partySource === params.preSkillParty
+          ? params.activeCaster
+          : partySource[tIdx];
+      if (!isRecord(rawTarget)) {
+        continue;
+      }
+      let dmg = 0;
+      if (hasStructured) {
+        dmg = estimateEnemyStructuredDamageView(
+          entry.actor,
+          skillDef,
+          rawTarget,
+          params.defenseBp,
+          tIdx === params.frontIdx ? 'front' : 'back',
+          planned.rowWeightBp,
+        );
+      } else if (Number.isFinite(entry.intent.estimatedDamage) && entry.intent.estimatedDamage > 0) {
+        const rawDmg = Math.max(1, Math.round(entry.intent.estimatedDamage));
+        dmg =
+          planned.rowWeightBp === FRONT_ROW_DAMAGE_BP_VIEW
+            ? rawDmg
+            : Math.max(1, Math.floor((rawDmg * planned.rowWeightBp + 5000) / 10000));
+      }
+      if (dmg <= 0) {
+        continue;
+      }
+      let curShield = trackShield[tIdx] ?? 0;
+      if (hasStructured) {
+        for (let ei = 0; ei < skillDef.effects!.length; ei += 1) {
+          const eff = skillDef.effects![ei];
+          if (isRecord(eff) && eff.kind === 'strip_shield' && curShield > 0) {
+            const stripAmt =
+              eff.power !== undefined ? scaleSupportAmountView(entry.actor, eff.power) : curShield;
+            curShield = Math.max(0, curShield - stripAmt);
+          }
+        }
+      }
+      const split = splitPiercingAndShieldableDamage(dmg, skillDef, entry.actor, rawTarget);
+      const blocked = Math.min(curShield, split.shieldable);
+      trackShield[tIdx] = curShield - blocked;
+      const curHp = trackHp[tIdx] ?? 0;
+      const hpDamage = Math.min(curHp, split.piercing + (split.shieldable - blocked));
+      const nextHp = curHp - hpDamage;
+      trackHp[tIdx] = nextHp;
+      if (hpDamage > 0 && nextHp > 0) {
+        consumed.add(tIdx);
+      }
+    }
+  };
+
+  for (let i = 0; i < beforePlayerAdds.length; i += 1) {
+    simulateAdd(beforePlayerAdds[i]!, params.preSkillParty);
+  }
+
+  // 将玩家施法产生的气血与护盾增量同步至跟踪数组，再结算慢于主战的镇守前敌兽行动
+  if (params.frontIdx >= 0 && (trackHp[params.frontIdx] ?? 0) > 0) {
+    for (let idx = 0; idx < partyLen; idx += 1) {
+      if ((trackHp[idx] ?? 0) <= 0) continue;
+      const preU = idx === params.frontIdx ? params.activeCaster : params.preSkillParty[idx];
+      const postU = params.postSkillParty[idx];
+      if (!isRecord(preU) || !isRecord(postU)) continue;
+      const shieldDelta = Math.max(
+        0,
+        safeNonNegInt(postU.shield, 0) - safeNonNegInt(preU.shield, 0),
+      );
+      if (shieldDelta > 0) {
+        trackShield[idx] = (trackShield[idx] ?? 0) + shieldDelta;
+      }
+      const hpDelta = safeNonNegInt(postU.hp, 0) - safeNonNegInt(preU.hp, 0);
+      if (hpDelta !== 0) {
+        const maxHp = Math.max(1, safeNonNegInt(postU.maxHp, 1));
+        trackHp[idx] = Math.max(0, Math.min(maxHp, (trackHp[idx] ?? 0) + hpDelta));
+      }
+    }
+    for (let i = 0; i < afterPlayerAdds.length; i += 1) {
+      simulateAdd(afterPlayerAdds[i]!, params.postSkillParty);
+    }
+  }
+
+  return consumed;
+}
+
 function applyBossUltOnHitAndPostActionForPactHint(params: {
   readonly caster: CreatureInstance;
+  readonly partyMembers: readonly (CreatureInstance | null | undefined)[];
   readonly frontIdx: number;
   readonly damagedActors: readonly BossUltDamagedActorSnapshot[];
+  readonly consumedOnHitMemberIndices?: ReadonlySet<number>;
   readonly updateCasterFromOnHit: boolean;
   readonly livingEnemies: readonly CreatureInstance[];
   readonly pendingEcho: number;
@@ -18622,6 +18951,7 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
   readonly initialBossSummonCount: number;
 }): {
   readonly caster: CreatureInstance;
+  readonly partyMembers: readonly (CreatureInstance | null | undefined)[];
   readonly livingEnemies: readonly CreatureInstance[];
   readonly pendingEcho: number;
   readonly triggeredOnceKeys: ReadonlySet<string>;
@@ -18630,6 +18960,7 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
   readonly protectedBossVuln: number;
 } {
   let curCaster = params.caster;
+  let curParty: (CreatureInstance | null | undefined)[] = params.partyMembers.slice();
   let curEnemies = params.livingEnemies;
   let curPendingEcho = params.pendingEcho;
   let curOnceKeys = params.triggeredOnceKeys;
@@ -18640,6 +18971,7 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
   if (params.damagedActors.length === 0 || curEnemies.length === 0) {
     return {
       caster: curCaster,
+      partyMembers: curParty,
       livingEnemies: curEnemies,
       pendingEcho: curPendingEcho,
       triggeredOnceKeys: curOnceKeys,
@@ -18651,16 +18983,30 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
 
   const enemiesBeforeOnHit = curEnemies;
   let mergedBossSignals: BossInterruptActionSignals = EMPTY_BOSS_INTERRUPT_SIGNALS;
+  let anyTriggered = false;
   for (let i = 0; i < params.damagedActors.length; i += 1) {
     if (curEnemies.length === 0) {
       break;
     }
     const damaged = params.damagedActors[i]!;
+    if (params.consumedOnHitMemberIndices?.has(damaged.memberIndex)) {
+      continue;
+    }
     const isFront = damaged.memberIndex === params.frontIdx;
-    const actorUnit = isFront && params.updateCasterFromOnHit ? curCaster : damaged.unit;
+    const partySlot =
+      damaged.memberIndex >= 0 && damaged.memberIndex < curParty.length
+        ? curParty[damaged.memberIndex]
+        : undefined;
+    const actorUnit =
+      isFront && params.updateCasterFromOnHit
+        ? curCaster
+        : !isFront && isRecord(partySlot) && params.updateCasterFromOnHit
+          ? partySlot
+          : damaged.unit;
     if (!Number.isFinite(actorUnit.hp) || actorUnit.hp <= 0) {
       continue;
     }
+    anyTriggered = true;
     const onHitRes = simulateUnitPassivesForTrigger(
       actorUnit,
       'on_hit',
@@ -18683,11 +19029,38 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
       curPendingEcho = onHitRes.pendingEcho;
       if (params.updateCasterFromOnHit) {
         curCaster = onHitRes.caster;
+        if (damaged.memberIndex >= 0 && damaged.memberIndex < curParty.length) {
+          curParty[damaged.memberIndex] = onHitRes.caster;
+        }
+      }
+    } else if (
+      params.updateCasterFromOnHit &&
+      damaged.memberIndex >= 0 &&
+      damaged.memberIndex < curParty.length
+    ) {
+      curParty[damaged.memberIndex] = onHitRes.caster;
+    }
+    if (
+      params.updateCasterFromOnHit &&
+      (onHitRes.allyAllHealAmount > 0 || onHitRes.allyAllShieldGain > 0)
+    ) {
+      curParty = applyAllyAllHealAndShieldToParty(
+        curParty,
+        damaged.memberIndex,
+        onHitRes.allyAllHealAmount,
+        onHitRes.allyAllShieldGain,
+      ).slice();
+      if (
+        params.frontIdx >= 0 &&
+        params.frontIdx < curParty.length &&
+        isRecord(curParty[params.frontIdx])
+      ) {
+        curCaster = curParty[params.frontIdx]!;
       }
     }
   }
 
-  if (curBossState !== undefined) {
+  if (anyTriggered && curBossState !== undefined) {
     const ultPostRes = simulatePactHintBossChargeInterrupt(
       curBossState,
       null,
@@ -18709,6 +19082,7 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
 
   return {
     caster: curCaster,
+    partyMembers: curParty,
     livingEnemies: curEnemies,
     pendingEcho: curPendingEcho,
     triggeredOnceKeys: curOnceKeys,
@@ -18878,6 +19252,7 @@ function computePactSetupHint(
 
   const targetCurWeak = clampIntView(rawPactTarget.weakness, 0, 5, 0);
   const targetCurHostility = safeNonNegInt(rawPactTarget.hostility, 0);
+  const initialSameClanCount = countLivingSameClanMembers(safePartyMembers, rawPactTarget.clan);
   const floorHostility =
     typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
       ? Math.floor(state.floorHostility)
@@ -19082,6 +19457,9 @@ function computePactSetupHint(
       ? afterOutgoingSwitchOnceKeys
       : baseTriggeredOnceKeys;
     let simCaster: CreatureInstance = effectiveMember;
+    let simParty: readonly (CreatureInstance | null | undefined)[] = safePartyMembers.map(
+      (m, idx) => (idx === memberIdx ? simCaster : m),
+    );
     let simBossState: BossBattleState | undefined = turnAdvance
       ? afterOutgoingSwitchBossState
       : battleBossState;
@@ -19114,6 +19492,15 @@ function computePactSetupHint(
         simBossState,
       );
       simCaster = enterRes.caster;
+      if (enterRes.allyAllHealAmount > 0 || enterRes.allyAllShieldGain > 0) {
+        simParty = applyAllyAllHealAndShieldToParty(
+          simParty,
+          memberIdx,
+          enterRes.allyAllHealAmount,
+          enterRes.allyAllShieldGain,
+        );
+      }
+      simParty = simParty.map((m, idx) => (idx === memberIdx ? simCaster : m));
       simLivingEnemies = enterRes.livingEnemies;
       pendingEchoBeforeCast = enterRes.pendingEcho;
       simTriggeredOnceKeys = enterRes.triggeredOnceKeys;
@@ -19204,7 +19591,7 @@ function computePactSetupHint(
               state.relicSynergyMode,
             );
           }
-          const partyForSwitchUlt = safePartyMembers.map((m, idx) =>
+          const partyForSwitchUlt = simParty.map((m, idx) =>
             idx === memberIdx ? simCaster : m,
           );
           const ultRes = applyBossUltimateForPactHint(
@@ -19218,6 +19605,7 @@ function computePactSetupHint(
             !switchSimCoveredBossUlt,
           );
           simCaster = ultRes.caster;
+          simParty = ultRes.partyMembers;
           simLivingEnemies = ultRes.livingEnemies;
           simTurnsSinceCharge = 0;
           if (!Number.isFinite(simCaster.hp) || simCaster.hp <= 0 || !ultRes.anyPartyLiving) {
@@ -19236,6 +19624,7 @@ function computePactSetupHint(
               : undefined;
           const switchUltOnHitRes = applyBossUltOnHitAndPostActionForPactHint({
             caster: simCaster,
+            partyMembers: simParty,
             frontIdx: memberIdx,
             damagedActors: switchUltDamagedActors,
             updateCasterFromOnHit: !switchSimCoveredBossUlt,
@@ -19254,6 +19643,7 @@ function computePactSetupHint(
             initialBossSummonCount,
           });
           simCaster = switchUltOnHitRes.caster;
+          simParty = switchUltOnHitRes.partyMembers;
           simLivingEnemies = switchUltOnHitRes.livingEnemies;
           pendingEchoBeforeCast = switchUltOnHitRes.pendingEcho;
           simTriggeredOnceKeys = switchUltOnHitRes.triggeredOnceKeys;
@@ -19317,6 +19707,24 @@ function computePactSetupHint(
 
         if (simCaster.hp <= 0 || !simLivingEnemies.some((e) => e.uid === rawPactTarget.uid)) {
           continue;
+        }
+        if (
+          hasSwitchSimPreTurnEnd &&
+          switchSim !== undefined &&
+          (!switchBossUnleashes || switchSimCoveredBossUlt) &&
+          switchSim.postTurnPartySnapshots !== undefined
+        ) {
+          simParty = switchSim.postTurnPartySnapshots.map((m, idx) =>
+            idx === memberIdx ? simCaster : m,
+          );
+        } else {
+          simParty = applyAllyAllHealAndShieldToParty(
+            simParty,
+            memberIdx,
+            switchEotRes.eotAllyAllHealAmount,
+            switchEotRes.eotAllyAllShieldGain,
+          ).map((m, idx) => (idx === memberIdx ? simCaster : m));
+          simParty = applyBenchEotCorrodeAndDecayForPactHint(simParty, memberIdx);
         }
 
         const bossDefeatedInBattle =
@@ -19562,6 +19970,13 @@ function computePactSetupHint(
 
       // 施法回合末结算（含镇守未被打断且剩余 1 回合的绝技倾泻、全队受击反制、行动后换阶与回合末结算）
       let postUltCaster = updateSimCasterAfterSkill(simCaster, def, sim);
+      let postUltParty = buildPartyAfterSkillForBossUlt(
+        simParty,
+        memberIdx,
+        postUltCaster,
+        def,
+        sim,
+      );
       let postUltEnemies = postCastEnemies;
       let postUltPendingEcho = Math.min(
         MAX_PENDING_ECHO_STACKS_VIEW,
@@ -19591,22 +20006,10 @@ function computePactSetupHint(
             state.relicSynergyMode,
           );
         }
-        const basePartyForCastUlt =
-          turnAdvance &&
-          hasSwitchSimPreTurnEnd &&
-          switchSim?.postTurnPartySnapshots !== undefined
-            ? switchSim.postTurnPartySnapshots
-            : safePartyMembers;
-        const partyForCastUlt = buildPartyAfterSkillForBossUlt(
-          basePartyForCastUlt,
-          memberIdx,
-          postUltCaster,
-          def,
-          sim,
-        );
+        const partyBeforeCastUlt = postUltParty;
         const ultRes = applyBossUltimateForPactHint(
           postUltCaster,
-          partyForCastUlt,
+          partyBeforeCastUlt,
           memberIdx,
           postUltEnemies,
           bossUidForHint,
@@ -19615,11 +20018,27 @@ function computePactSetupHint(
           true,
         );
         postUltCaster = ultRes.caster;
+        postUltParty = ultRes.partyMembers;
         postUltEnemies = ultRes.livingEnemies;
         if (!Number.isFinite(postUltCaster.hp) || postUltCaster.hp <= 0 || !ultRes.anyPartyLiving) {
           continue;
         }
         if (ultRes.damagedActors.length > 0 && postUltEnemies.length > 0) {
+          const consumedOnHitMemberIndices = !turnAdvance
+            ? collectPreUltConsumedOnHitMembers({
+                enemyIntents: battle.enemyIntents,
+                rawEnemies,
+                preSkillEnemies: simLivingEnemies,
+                postSkillEnemies: postCastEnemies,
+                bossUid: bossUidForHint,
+                preSkillParty: simParty,
+                postSkillParty: partyBeforeCastUlt,
+                frontIdx: memberIdx,
+                activeCaster: simCaster,
+                defenseBp: cachedUltDefenseBp,
+                index,
+              })
+            : EMPTY_NUMBER_SET_VIEW;
           const targetBeforeUltOnHit = postUltEnemies.find((e) => e.uid === rawPactTarget.uid);
           const weakBeforeUltOnHit =
             targetBeforeUltOnHit !== undefined
@@ -19631,8 +20050,10 @@ function computePactSetupHint(
               : 0;
           const castUltOnHitRes = applyBossUltOnHitAndPostActionForPactHint({
             caster: postUltCaster,
+            partyMembers: postUltParty,
             frontIdx: memberIdx,
             damagedActors: ultRes.damagedActors,
+            consumedOnHitMemberIndices,
             updateCasterFromOnHit: true,
             livingEnemies: postUltEnemies,
             pendingEcho: postUltPendingEcho,
@@ -19649,6 +20070,7 @@ function computePactSetupHint(
             initialBossSummonCount,
           });
           postUltCaster = castUltOnHitRes.caster;
+          postUltParty = castUltOnHitRes.partyMembers;
           postUltEnemies = castUltOnHitRes.livingEnemies;
           postUltPendingEcho = castUltOnHitRes.pendingEcho;
           postUltOnceKeys = castUltOnHitRes.triggeredOnceKeys;
@@ -19706,6 +20128,16 @@ function computePactSetupHint(
         continue;
       }
 
+      const postEotParty = applyBenchEotCorrodeAndDecayForPactHint(
+        applyAllyAllHealAndShieldToParty(
+          postUltParty,
+          memberIdx,
+          castEotRes.eotAllyAllHealAmount,
+          castEotRes.eotAllyAllShieldGain,
+        ).map((m, idx) => (idx === memberIdx ? castEotRes.caster : m)),
+        memberIdx,
+      );
+
       const projectedWeak = clampIntView(postEotTarget.weakness, 0, 5, targetCurWeak);
       const weakGainBp = Math.max(0, projectedWeak - targetCurWeak) * 800;
 
@@ -19714,7 +20146,10 @@ function computePactSetupHint(
       const hostilityDrop = Math.max(0, curEffectiveHostility - nextEffectiveHostility);
       const calmGainBp = hostilityDrop * 50;
 
-      const totalGainBp = weakGainBp + calmGainBp;
+      const postEotSameClanCount = countLivingSameClanMembers(postEotParty, rawPactTarget.clan);
+      const sameClanDeltaBp = (postEotSameClanCount - initialSameClanCount) * 800;
+
+      const totalGainBp = weakGainBp + calmGainBp + sameClanDeltaBp;
       if (totalGainBp <= 0) {
         continue;
       }
