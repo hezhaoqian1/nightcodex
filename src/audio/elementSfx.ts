@@ -417,8 +417,12 @@ export class CombatBurstLimiter {
     }
 
     const effectiveOverlap = concurrentTotal + Math.max(0, concurrentSameElement - 1) * 0.5;
+    // Apply concurrent high-priority burst pressure to follow-up normal voices too so routine hits
+    // never invert above concurrent crits/ultimates or overload the master bus while pure-normal windows stay unchanged.
     const extraHighPressure =
-      priority === 'high' ? concurrentHigh * 1.65 + (concurrentSameElement > 0 ? 0.55 : 0) : 0;
+      priority === 'high' || concurrentHigh > 0
+        ? concurrentHigh * 1.65 + (concurrentSameElement > 0 ? 0.55 : 0)
+        : 0;
     const accentPressure = concurrentAccents * 1.45;
     const totalPressure = effectiveOverlap * 0.75 + extraHighPressure + accentPressure;
     const minScale =
