@@ -1031,12 +1031,16 @@ function isExternalInteractiveFocusTarget(target: unknown): boolean {
     ) {
       return true;
     }
-    if (typeof rec.getAttribute === 'function') {
-      const rawRole = (rec.getAttribute as (name: string) => unknown)('role');
+    const getAttr = rec.getAttribute;
+    if (typeof getAttr === 'function') {
+      const rawRole = (getAttr as (this: unknown, name: string) => unknown).call(target, 'role');
       if (typeof rawRole === 'string' && EXTERNAL_INTERACTIVE_ROLES.has(rawRole.trim().toLowerCase())) {
         return true;
       }
-      const rawTabIndex = (rec.getAttribute as (name: string) => unknown)('tabindex');
+      const rawTabIndex = (getAttr as (this: unknown, name: string) => unknown).call(
+        target,
+        'tabindex',
+      );
       if (typeof rawTabIndex === 'string' && rawTabIndex.trim().length > 0) {
         const parsed = Number(rawTabIndex.trim());
         if (Number.isFinite(parsed) && parsed >= 0) {
@@ -5839,6 +5843,7 @@ export function mountHud(
   targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-prefix', '↓ '));
   targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-ext', '下滑'));
   targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-tail', '更多'));
+  targetPopScrollCue.title = '按 ↑/↓ 或 PageUp/PageDown 或滚轮浏览更多敌情';
   targetPopScrollCue.setAttribute('aria-hidden', 'true');
   targetPopScrollCue.hidden = true;
   targetPopTitleGroup.appendChild(targetPopTitle);
@@ -11622,22 +11627,24 @@ export function mountHud(
     }
     const rawKey = typeof event.key === 'string' ? event.key : '';
     const rawCode = typeof event.code === 'string' ? event.code : '';
-    const key =
-      rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'Home' || rawKey === 'End'
-        ? rawKey
-        : rawKey.length === 0 &&
-            (rawCode === 'ArrowLeft' || rawCode === 'ArrowRight' || rawCode === 'Home' || rawCode === 'End')
-          ? rawCode
-          : '';
+    const isTargetNavKey = (k: string): boolean =>
+      k === 'ArrowLeft' ||
+      k === 'ArrowRight' ||
+      k === 'Home' ||
+      k === 'End' ||
+      k === 'ArrowUp' ||
+      k === 'ArrowDown' ||
+      k === 'PageUp' ||
+      k === 'PageDown';
+    const key = isTargetNavKey(rawKey)
+      ? rawKey
+      : rawKey.length === 0 && isTargetNavKey(rawCode)
+        ? rawCode
+        : '';
     if (key.length === 0) {
       return false;
     }
-    if (
-      targetPopover.hidden ||
-      targetPopSwitcher.hidden ||
-      !isTargetInspectorOpen() ||
-      !canToggleTargetInspector()
-    ) {
+    if (targetPopover.hidden || !isTargetInspectorOpen() || !canToggleTargetInspector()) {
       return false;
     }
     const activeEl = getActiveElementSafe();
@@ -11663,6 +11670,58 @@ export function mountHud(
       }
     }
     if (hasVisibleBlockingModal() || (getOtherDialogOpen ? getOtherDialogOpen() : hasOtherVisibleDialog())) {
+      return false;
+    }
+
+    const isVerticalScrollKey =
+      key === 'ArrowUp' ||
+      key === 'ArrowDown' ||
+      key === 'PageUp' ||
+      key === 'PageDown' ||
+      ((key === 'Home' || key === 'End') && targetPopSwitcher.hidden);
+    if (isVerticalScrollKey) {
+      let sh = 0;
+      let ch = 0;
+      let st = 0;
+      try {
+        sh = Number((targetPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+        ch = Number((targetPopover as { readonly clientHeight?: unknown }).clientHeight);
+        st = Number((targetPopover as { readonly scrollTop?: unknown }).scrollTop);
+      } catch {
+        return false;
+      }
+      if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0 || sh - ch <= 2) {
+        return false;
+      }
+      const maxScroll = Math.max(0, Math.ceil(sh - ch));
+      const curScroll = Math.min(maxScroll, Math.max(0, st));
+      const lineStep = Math.max(36, Math.round(ch * 0.45));
+      const pageStep = Math.max(56, Math.round(ch * 0.85));
+      const nextScrollTop =
+        key === 'Home'
+          ? 0
+          : key === 'End'
+            ? maxScroll
+            : key === 'ArrowDown'
+              ? Math.min(maxScroll, curScroll + lineStep)
+              : key === 'ArrowUp'
+                ? Math.max(0, curScroll - lineStep)
+                : key === 'PageDown'
+                  ? Math.min(maxScroll, curScroll + pageStep)
+                  : Math.max(0, curScroll - pageStep);
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      clearTargetInspectorHoverCloseTimer();
+      targetInspectorPinned = true;
+      runBestEffort(() => {
+        (targetPopover as { scrollTop: number }).scrollTop = nextScrollTop;
+      });
+      syncTargetPopoverScrollCue();
+      return true;
+    }
+
+    if (event.repeat || targetPopSwitcher.hidden) {
       return false;
     }
     const battle = currentInspectedBattle;
@@ -12114,6 +12173,14 @@ export function mountHud(
       }
       return;
     }
+    if (
+      !mixerOpen &&
+      !isVisibleConnectedEditable(event.target) &&
+      !isVisibleConnectedEditable(activeEl) &&
+      handleTargetPopTabsKeyDown(event, isOtherDialogOpen)
+    ) {
+      return;
+    }
     if (event.repeat) {
       return;
     }
@@ -12162,9 +12229,6 @@ export function mountHud(
       }
     }
     if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
-      return;
-    }
-    if (handleTargetPopTabsKeyDown(event, isOtherDialogOpen)) {
       return;
     }
 
