@@ -3562,12 +3562,130 @@ function getPartyHealthSummary(state: RunState): {
 }
 
 /**
+ * Exact 1:1 mirror of `src/sim/index.ts:2912-3123` (`ec0f2e30` + `7c099cec`) and
+ * `src/ui/liveAdapter.ts:11579-11715`: returns `true` iff accepting a `sight_pact` altar
+ * produces at least one real effect (vision radius gain below 10, revealing an active
+ * `visible !== true` trap when `trapMode` is enabled, or revealing an unexplored live POI —
+ * excluding spent POIs, already-visible traps, and the pending altar itself).
+ */
+export function hasEffectiveSightPactTarget(
+  state: RunState,
+  altarId?: string,
+): boolean {
+  const dungeon = state?.dungeon;
+  if (dungeon == null) {
+    return false;
+  }
+  const currentVision =
+    typeof dungeon.visionRadius === 'number' && Number.isFinite(dungeon.visionRadius)
+      ? Math.max(3, Math.floor(dungeon.visionRadius))
+      : 7;
+  if (currentVision < 10) {
+    return true;
+  }
+  if (state.trapMode === true && Array.isArray(dungeon.traps)) {
+    for (const trap of dungeon.traps) {
+      if (trap != null && trap.triggered !== true && trap.disarmed !== true && trap.visible !== true) {
+        return true;
+      }
+    }
+  }
+  const width =
+    typeof dungeon.width === 'number' && Number.isInteger(dungeon.width) && dungeon.width > 0
+      ? dungeon.width
+      : 0;
+  const height =
+    typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
+      ? dungeon.height
+      : 0;
+  const explored = Array.isArray(dungeon.explored) ? dungeon.explored : [];
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
+  const isUnexploredPos = (pos: { readonly x: number; readonly y: number } | null | undefined): boolean => {
+    if (
+      pos == null ||
+      !Number.isInteger(pos.x) ||
+      !Number.isInteger(pos.y) ||
+      pos.x < 0 ||
+      pos.x >= width ||
+      pos.y < 0 ||
+      pos.y >= height
+    ) {
+      return false;
+    }
+    return explored[pos.y * width + pos.x] !== true;
+  };
+  if (isUnexploredPos(dungeon.stairsPos)) {
+    return true;
+  }
+  if (Array.isArray(dungeon.shrines)) {
+    for (const shrine of dungeon.shrines) {
+      if (shrine != null && shrine.claimed !== true && isUnexploredPos(shrine.pos)) {
+        return true;
+      }
+    }
+  }
+  if (state.sanctuaryMode === true && Array.isArray(dungeon.sanctuaries)) {
+    for (const sanctuary of dungeon.sanctuaries) {
+      if (sanctuary != null && sanctuary.used !== true && isUnexploredPos(sanctuary.pos)) {
+        return true;
+      }
+    }
+  }
+  if (state.vaultMode === true && Array.isArray(dungeon.vaults)) {
+    for (const vault of dungeon.vaults) {
+      if (vault != null && vault.opened !== true && isUnexploredPos(vault.pos)) {
+        return true;
+      }
+    }
+  }
+  const excludedAltarId =
+    typeof altarId === 'string' && altarId.trim().length > 0
+      ? altarId.trim()
+      : typeof state.pendingAltarId === 'string' && state.pendingAltarId.trim().length > 0
+        ? state.pendingAltarId.trim()
+        : undefined;
+  if (Array.isArray(dungeon.altars)) {
+    for (const altarNode of dungeon.altars) {
+      if (
+        altarNode != null &&
+        altarNode.used !== true &&
+        altarNode.id !== excludedAltarId &&
+        isUnexploredPos(altarNode.pos)
+      ) {
+        return true;
+      }
+    }
+  }
+  if (state.eliteTrialMode === true && Array.isArray(dungeon.eliteTrials)) {
+    for (const trial of dungeon.eliteTrials) {
+      if (trial != null && trial.resolved !== true && isUnexploredPos(trial.pos)) {
+        return true;
+      }
+    }
+  }
+  if (state.secretRoomMode === true && Array.isArray(dungeon.secretRooms)) {
+    for (const secretRoom of dungeon.secretRooms) {
+      if (secretRoom == null || secretRoom.claimed === true) {
+        continue;
+      }
+      const anchor = secretRoom.revealed === true ? secretRoom.pos : secretRoom.crackedWallPos;
+      if (isUnexploredPos(anchor)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Pure deterministic blood-pact altar evaluation shared between modal resolution (`pendingAltarId`)
  * and explore-phase seeking/interacting, guaranteeing ZERO leave<->re-open loops.
  */
 export function shouldAcceptBloodPactAltar(
   state: RunState,
-  altar: Pick<AltarNode, 'kind' | 'hpCostPct'>,
+  altar: Pick<AltarNode, 'kind' | 'hpCostPct'> & { readonly id?: string },
 ): boolean {
   if (state == null || altar == null || state.altarMode !== true || state.dungeon == null) {
     return false;
@@ -3590,11 +3708,15 @@ export function shouldAcceptBloodPactAltar(
   const hasVisionRelic = altarRelics.some(
     (r) => r != null && r.active && (r.id === 'relic_night_lantern' || r.id === 'relic_shadow_compass'),
   );
-  if (
-    altar.kind === 'sight_pact' &&
-    (hasVisionRelic || (state.dungeon.visionRadius ?? 0) >= 10)
-  ) {
-    return false;
+  if (altar.kind === 'sight_pact') {
+    if (!hasEffectiveSightPactTarget(state, altar.id)) {
+      return false;
+    }
+    // Tactical HP-conservation cutoff: even if a single hidden trap or unexplored POI remains
+    // at max vision (10), never trade 20% party HP solely for trap/POI reveal when sight is maxed.
+    if (hasVisionRelic || (state.dungeon.visionRadius ?? 0) >= 10) {
+      return false;
+    }
   }
   const altarSanctuaries = Array.isArray(state.dungeon.sanctuaries) ? state.dungeon.sanctuaries : [];
   const hasUnusedSanctuary = altarSanctuaries.some((s) => s != null && !s.used);
