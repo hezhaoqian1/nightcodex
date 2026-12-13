@@ -14684,10 +14684,10 @@ export class ExploreScene extends Phaser.Scene {
             ? foeView.bondStatusBadge == null || foeView.bondStatusBadge.met === true
             : false;
 
-    const pactReplaceModal = this.pactReplaceModal;
     const openPicker =
       battle !== null &&
-      typeof pactReplaceModal?.open === 'function' &&
+      this.pactReplaceModal != null &&
+      typeof this.pactReplaceModal.open === 'function' &&
       shouldOpenPactReplaceModal({
         isPreview: this.isPreview,
         phase: state.phase,
@@ -14703,8 +14703,8 @@ export class ExploreScene extends Phaser.Scene {
     if (
       !openPicker ||
       battle === null ||
-      pactReplaceModal == null ||
-      typeof pactReplaceModal.open !== 'function'
+      this.pactReplaceModal == null ||
+      typeof this.pactReplaceModal.open !== 'function'
     ) {
       this.dispatch(
         livingTargetIdx >= 0
@@ -14790,10 +14790,11 @@ export class ExploreScene extends Phaser.Scene {
 
     const resolvedTargetSpeciesId =
       targetView?.speciesId ?? rawTargetSpeciesId ?? '';
-    const codexEntries = this.currentVm?.codex?.entries;
     const codexTargetEntry =
-      resolvedTargetSpeciesId.length > 0 && Array.isArray(codexEntries)
-        ? codexEntries.find((e) => e != null && e.speciesId === resolvedTargetSpeciesId)
+      resolvedTargetSpeciesId.length > 0 &&
+      this.currentVm?.codex != null &&
+      Array.isArray(this.currentVm.codex.entries)
+        ? this.currentVm.codex.entries.find((e) => e != null && e.speciesId === resolvedTargetSpeciesId)
         : undefined;
     const targetAlreadyInCodex =
       codexTargetEntry !== undefined ? codexTargetEntry.boundCount > 0 : undefined;
@@ -14803,7 +14804,10 @@ export class ExploreScene extends Phaser.Scene {
     this.clearHeldMovement();
     this.clearBattleStageHover();
     this.stageSwitchLockRemainingSec = 0;
-    pactReplaceModal.open({
+    if (this.pactReplaceModal == null || typeof this.pactReplaceModal.open !== 'function') {
+      return;
+    }
+    this.pactReplaceModal.open({
       targetIndex: livingTargetIdx,
       targetName,
       ...(targetView !== null
