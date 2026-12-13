@@ -9,6 +9,7 @@ import {
 import {
   resolveCampaignMeasuredHz,
   runBaseCampCampaign,
+  type BaseCampSubModalPerfMetric,
   type CampaignReport,
 } from './campaign';
 import {
@@ -1657,6 +1658,19 @@ export function formatCampaignSuiteHeaderLines(
   return lines;
 }
 
+export function formatBaseCampSubModalPerfLine(
+  metrics: readonly BaseCampSubModalPerfMetric[] | undefined,
+): string | null {
+  if (!Array.isArray(metrics) || metrics.length === 0) {
+    return null;
+  }
+  const parts = metrics.map(
+    (m) =>
+      `${m.checkpoint}: open=${m.openWallMs}ms firstRaf=${m.firstRafMs}ms LT=${m.longTasksCount}${m.longTasksCount > 0 ? `(max=${m.longTasksMaxMs}ms)` : ''}${m.longTasksSupported ? '' : ' [LT-unsupported]'}`,
+  );
+  return `  subModalPerf [SHOTS=ON]: ${parts.join(' | ')}`;
+}
+
 function printCampaignHumanReport(report: CampaignReport): void {
   console.log('\n=========== NIGHTCODEX BASE CAMP PERSISTENT CAMPAIGN ===========');
   console.log(
@@ -1703,6 +1717,10 @@ function printCampaignHumanReport(report: CampaignReport): void {
     console.log(
       `  baseCampF5: reopened=${String(bc.f5ReopenedBaseCamp)} | run.v1=null:${String(bc.f5RunSlotRemainedNull)} | preservedLoadout=${String(bc.f5PreservedLoadout)} | postF5Squad=[${bc.squadAfterF5.join(',')}] postF5Relic=${String(bc.relicAfterF5)}`,
     );
+    const subModalPerfLine = formatBaseCampSubModalPerfLine(bc.subModalPerf);
+    if (subModalPerfLine !== null) {
+      console.log(subModalPerfLine);
+    }
     for (const err of bc.errors) {
       console.log(`  ! ${err}`);
     }
