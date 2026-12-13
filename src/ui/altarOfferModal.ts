@@ -63,6 +63,11 @@ const ALTAR_KIND_META: Readonly<Record<AltarModalKind, AltarKindMeta>> = {
   sight_pact: { title: '夜瞳血契', tag: '夜瞳破雾' },
 };
 
+const LEAVE_CARD_SUMMARY =
+  '[2] 暂离保留：零损气血离开血契古坛，不惊动游荡异兽、不增本层敌意，保留古坛印记，稍后重返此格可按 [E] 再次抉择';
+const LEAVE_FOOTER_SUMMARY =
+  '[0] / [S] / [Esc] 暂离古坛：零损气血离开血契古坛，不惊动游荡异兽、不增本层敌意，保留古坛印记，稍后重返此格可按 [E] 再次抉择';
+
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const MAX_DISPLAY_FLOOR = 99;
@@ -136,10 +141,41 @@ function isFocusableLike(value: unknown): value is FocusableLike {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
+  if (typeof HTMLElement === 'function') {
     return value instanceof HTMLElement;
   }
   return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function safeSetAttr(el: Element | null | undefined, name: string, value: string): void {
+  if (el && typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const prevLen = el.children.length;
+      const child = el.children[prevLen - 1];
+      if (!child) break;
+      el.removeChild(child);
+      if (el.children.length >= prevLen) break;
+    }
+  }
+}
+
+function safeRemoveNode(el: HTMLElement): void {
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+    el.parentNode.removeChild(el);
+  }
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -312,9 +348,9 @@ export function mountAltarOfferModal(
 
   const titleId = `nc-altar-title-${nextAltarModalTitleId++}`;
   const dialog = createEl('section', 'nc-altar-card nc-panel-frame');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(dialog, 'role', 'dialog');
+  safeSetAttr(dialog, 'aria-modal', 'true');
+  safeSetAttr(dialog, 'aria-labelledby', titleId);
   dialog.tabIndex = -1;
 
   const eyebrowEl = createEl('span', 'nc-altar-eyebrow', '❖ 血契古坛 · 以血换赐');
@@ -344,6 +380,8 @@ export function mountAltarOfferModal(
     '[0] / [S] / [Esc] 暂离古坛（保留未启，稍后可回）',
   );
   leaveBtn.type = 'button';
+  leaveBtn.title = LEAVE_FOOTER_SUMMARY;
+  safeSetAttr(leaveBtn, 'aria-label', LEAVE_FOOTER_SUMMARY);
   dialog.appendChild(leaveBtn);
 
   backdrop.appendChild(dialog);
@@ -359,7 +397,7 @@ export function mountAltarOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    leaveBtn.blur();
+    leaveBtn.blur?.();
     invokeChoice('leave');
   };
 
@@ -519,7 +557,7 @@ export function mountAltarOfferModal(
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
 
-  leaveBtn.addEventListener('click', onLeaveClick);
+  leaveBtn.addEventListener?.('click', onLeaveClick);
   container.appendChild(backdrop);
 
   function bindOptionClick(btn: HTMLButtonElement, choice: 'offer' | 'leave'): void {
@@ -527,12 +565,12 @@ export function mountAltarOfferModal(
       if (destroyed || !openState) {
         return;
       }
-      btn.blur();
+      btn.blur?.();
       invokeChoice(choice);
     };
-    btn.addEventListener('click', handleClick);
+    btn.addEventListener?.('click', handleClick);
     optionListenerCleanups.push(() => {
-      btn.removeEventListener('click', handleClick);
+      btn.removeEventListener?.('click', handleClick);
     });
   }
 
@@ -543,7 +581,9 @@ export function mountAltarOfferModal(
   ): HTMLButtonElement {
     const btn = createEl('button', 'nc-altar-option nc-altar-option--offer');
     btn.type = 'button';
-    btn.dataset.choice = 'offer';
+    if (btn.dataset) {
+      btn.dataset.choice = 'offer';
+    }
 
     const head = createEl('div', 'nc-altar-option-head');
     head.appendChild(createEl('span', 'nc-altar-option-key nc-num', '[1]'));
@@ -617,6 +657,7 @@ export function mountAltarOfferModal(
       }
     }
     const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
+    let netSummary: string | null = null;
     if (resolvedVitalityHeal !== null && safeLiving > 0) {
       const netDelta = resolvedVitalityHeal - safeTotalSacrificed;
       const livingPreviews = previews.filter((m) => m.currentHp > 0);
@@ -636,14 +677,32 @@ export function mountAltarOfferModal(
           : netDelta < 0
             ? ' nc-altar-net-preview--loss'
             : '';
-      const netEl = createEl(
-        'p',
-        `nc-altar-net-preview${netModifier} nc-num`,
-        `净气血：先损 ${safeTotalSacrificed} · 回 +${resolvedVitalityHeal}（${netLabel}）`,
-      );
+      netSummary = `净气血：先损 ${safeTotalSacrificed} · 回 +${resolvedVitalityHeal}（${netLabel}）`;
+      const netEl = createEl('p', `nc-altar-net-preview${netModifier} nc-num`, netSummary);
       downsideBox.appendChild(netEl);
     }
     btn.appendChild(downsideBox);
+
+    const cleanedHeadline = sanitizeControlChars(offer.blessingHeadline)
+      .replace(/\s+/g, ' ')
+      .trim();
+    const offerSummaryParts: string[] = [`[1] 献血立契 · ${kindMeta.title}`];
+    if (cleanedHeadline.length > 0) {
+      offerSummaryParts.push(`契约赐福：${cleanedHeadline}`);
+    }
+    const clampSummaryNote =
+      offer.anyClampedToOneHp === true ? '，已有夜兽触发 1 气血保底' : '';
+    offerSummaryParts.push(
+      `血祭代价：全队存活 ${safeLiving} 兽各献最大气血 ${safePct}%，共损 ${safeTotalSacrificed} 气血，保底留 1 气血不致死${clampSummaryNote}`,
+    );
+    if (netSummary !== null) {
+      offerSummaryParts.push(netSummary);
+    }
+    const offerSummary = sanitizeControlChars(offerSummaryParts.join('；'))
+      .replace(/\s+/g, ' ')
+      .trim();
+    btn.title = offerSummary;
+    safeSetAttr(btn, 'aria-label', offerSummary);
 
     btn.appendChild(createEl('div', 'nc-altar-cta nc-num', '按 [1] 或点击献血立契'));
     bindOptionClick(btn, 'offer');
@@ -653,7 +712,11 @@ export function mountAltarOfferModal(
   function buildLeaveCard(): HTMLButtonElement {
     const btn = createEl('button', 'nc-altar-option nc-altar-option--leave');
     btn.type = 'button';
-    btn.dataset.choice = 'leave';
+    if (btn.dataset) {
+      btn.dataset.choice = 'leave';
+    }
+    btn.title = LEAVE_CARD_SUMMARY;
+    safeSetAttr(btn, 'aria-label', LEAVE_CARD_SUMMARY);
 
     const head = createEl('div', 'nc-altar-option-head');
     head.appendChild(createEl('span', 'nc-altar-option-key nc-num', '[2]'));
@@ -715,9 +778,13 @@ export function mountAltarOfferModal(
     if (offer === null || typeof offer !== 'object' || Array.isArray(offer)) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
-        optionsWrap.replaceChildren();
-        adviceEl.textContent = '';
-        adviceEl.hidden = true;
+        safeClearChildren(optionsWrap);
+        if (adviceEl.textContent !== '') {
+          adviceEl.textContent = '';
+        }
+        if (!adviceEl.hidden) {
+          adviceEl.hidden = true;
+        }
       }
       openState = false;
       if (!backdrop.hidden) {
@@ -771,7 +838,7 @@ export function mountAltarOfferModal(
     adviceEl.hidden = adviceText.length === 0;
 
     clearOptionListeners();
-    optionsWrap.replaceChildren();
+    safeClearChildren(optionsWrap);
 
     const offerBtn = buildOfferCard(offer, kindMeta, previews);
     const leaveCardBtn = buildLeaveCard();
@@ -802,16 +869,26 @@ export function mountAltarOfferModal(
     destroyed = true;
     openState = false;
     lastRenderSignature = null;
-    adviceEl.textContent = '';
-    adviceEl.hidden = true;
+    if (adviceEl.textContent !== '') {
+      adviceEl.textContent = '';
+    }
+    if (!adviceEl.hidden) {
+      adviceEl.hidden = true;
+    }
     clearOptionListeners();
-    optionsWrap.replaceChildren();
-    backdrop.hidden = true;
-    leaveBtn.removeEventListener('click', onLeaveClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
+    safeClearChildren(optionsWrap);
+    if (!backdrop.hidden) {
+      backdrop.hidden = true;
+    }
+    leaveBtn.removeEventListener?.('click', onLeaveClick);
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    backdrop.remove();
+    safeRemoveNode(backdrop);
     if (wasOpen) {
       restoreFocus();
     }
