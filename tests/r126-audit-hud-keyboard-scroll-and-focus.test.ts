@@ -798,15 +798,18 @@ describe('Audit a347843b HUD fixes (#1 keyboard nav & tab focus retention, #2 sc
       expect(titleEl.textContent).toBe(backName);
       expect(env.docObj.activeElement).toBe(env.docBody);
 
-      // Press [J] while [T] is open -> ExploreScene STILL dispatches skill immediately
+      // Press [Esc] while [T] is open -> closes [T] popover cleanly
+      env.dispatchWindowKeyDown('Escape', { code: 'Escape' });
+      expect(targetPop.hidden).toBe(true);
+
+      // Re-open [T], then press [J] -> ExploreScene STILL dispatches skill immediately AND auto-closes [T]
+      env.dispatchWindowKeyDown('t');
+      expect(targetPop.hidden).toBe(false);
       const dispatchSpy = vi.spyOn(scene, 'dispatch');
       env.dispatchWindowKeyDown('j', { code: 'KeyJ' });
       expect(dispatchSpy).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'use_skill', skillIndex: 0 }),
       );
-
-      // Press [Esc] -> closes [T] popover cleanly
-      env.dispatchWindowKeyDown('Escape', { code: 'Escape' });
       expect(targetPop.hidden).toBe(true);
     } finally {
       scene.dispose();
