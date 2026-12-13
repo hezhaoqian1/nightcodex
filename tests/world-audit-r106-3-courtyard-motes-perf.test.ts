@@ -296,9 +296,9 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
     const vpW = 1280;
     const vpH = 720;
 
-    // 1a. Large 20x10 room (200 visible walkable tiles) with 1 emitter at (5, 5):
-    //     Only the 3x3 envelope (4..6, 4..6) intersects [cx - reach, cx + reach] x [cy - reach, cy + reach],
-    //     horizontally merged into 3 rects (instead of 200).
+    // 1a. Large 20x10 room (200 visible walkable tiles) with 1 focal lantern at (5, 5):
+    //     Loop 4 fills the remaining 7 slots with sparse even-parity courtyard plinth anchors (8 total),
+    //     yet horizontal run-merging still compresses 200 tiles down to <= 24 rects (< 200 / 8).
     const room200Single: DungeonRenderCell[] = [];
     const visibleRoomKeys = new Set<string>();
     for (let y = 0; y < 10; y += 1) {
@@ -324,16 +324,16 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
     );
     expect(singleRec.getSaveDepth()).toBe(0);
     expect(singleRec.counts.clip).toBe(1);
-    expect(singleRec.counts.rect).toBe(3);
-    expect(singleRec.clips[0]?.rects).toEqual([
-      { x: originX + 4 * tileSize, y: originY + 4 * tileSize, w: 3 * tileSize, h: tileSize },
-      { x: originX + 4 * tileSize, y: originY + 5 * tileSize, w: 3 * tileSize, h: tileSize },
-      { x: originX + 4 * tileSize, y: originY + 6 * tileSize, w: 3 * tileSize, h: tileSize },
-    ]);
+    expect(singleRec.counts.rect).toBeLessThanOrEqual(24);
+    expect(singleRec.counts.rect).toBeLessThan(room200Single.length / 8);
 
     // Every emitted mote's ±r bounding box corners must be fully covered by the merged clip rects
-    expect(singleRec.fills.length).toBeGreaterThanOrEqual(4);
+    expect(singleRec.fills.length).toBeGreaterThanOrEqual(32);
     const singleRects = singleRec.clips[0]?.rects ?? [];
+    const singleCoveredKeys = expandRectsToTileKeys(singleRects, originX, originY, tileSize);
+    for (const key of singleCoveredKeys) {
+      expect(visibleRoomKeys.has(key), `unexpected clip tile ${key}`).toBe(true);
+    }
     for (const f of singleRec.fills) {
       const a = f.arcs[0];
       expect(a).toBeDefined();
@@ -349,21 +349,55 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
       }
     }
 
-    // 1b. Unsorted + duplicated input produces the EXACT same deduplicated merged clip rects
+    // 1a-bis + 1b. Exact single-emitter 3x3 envelope culling (13, 2 has 0 plinth anchors in all 8 neighbors
+    //              and surrounding distant odd-parity plain floor tiles across a 20x10 span) merges into
+    //              EXACTLY 3 rects, and unsorted + duplicated input produces the EXACT same 3 rects.
+    const isolatedSingleRoom: DungeonRenderCell[] = [];
+    for (let y = 0; y < 10; y += 1) {
+      for (let x = 0; x < 20; x += 1) {
+        const in3x3 = Math.abs(x - 13) <= 1 && Math.abs(y - 2) <= 1;
+        if (in3x3 || ((x + y) & 1) === 1) {
+          isolatedSingleRoom.push(makeCell(x, y, { hasLantern: x === 13 && y === 2 }));
+        }
+      }
+    }
+    const isoSingleRec = createPerfRecordingCtx();
+    drawCourtyardLanternMotesOverlay(
+      isoSingleRec.ctx,
+      isolatedSingleRoom,
+      originX,
+      originY,
+      tileSize,
+      theme1,
+      0.72,
+      undefined,
+      undefined,
+      vpW,
+      vpH,
+    );
+    expect(isoSingleRec.getSaveDepth()).toBe(0);
+    expect(isoSingleRec.counts.clip).toBe(1);
+    expect(isoSingleRec.counts.rect).toBe(3);
+    expect(isoSingleRec.clips[0]?.rects).toEqual([
+      { x: originX + 12 * tileSize, y: originY + 1 * tileSize, w: 3 * tileSize, h: tileSize },
+      { x: originX + 12 * tileSize, y: originY + 2 * tileSize, w: 3 * tileSize, h: tileSize },
+      { x: originX + 12 * tileSize, y: originY + 3 * tileSize, w: 3 * tileSize, h: tileSize },
+    ]);
+
     const shuffledWithDups: DungeonRenderCell[] = [];
-    for (let i = room200Single.length - 1; i >= 0; i -= 1) {
-      const idx = (i * 37 + 13) % room200Single.length;
-      const cell = room200Single[idx];
+    for (let i = isolatedSingleRoom.length - 1; i >= 0; i -= 1) {
+      const idx = (i * 37 + 13) % isolatedSingleRoom.length;
+      const cell = isolatedSingleRoom[idx];
       if (cell !== undefined) {
         shuffledWithDups.push(cell);
       }
     }
     // Inject explicit duplicate cells around the emitter
     shuffledWithDups.push(
-      makeCell(5, 5, { hasLantern: true }),
-      makeCell(4, 5),
-      makeCell(6, 5),
-      makeCell(4, 4),
+      makeCell(13, 2, { hasLantern: true }),
+      makeCell(12, 2),
+      makeCell(14, 2),
+      makeCell(12, 1),
     );
     const shuffledRec = createPerfRecordingCtx();
     drawCourtyardLanternMotesOverlay(
@@ -380,7 +414,7 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
       vpH,
     );
     expect(shuffledRec.counts.clip).toBe(1);
-    expect(shuffledRec.clips[0]?.rects).toEqual(singleRec.clips[0]?.rects);
+    expect(shuffledRec.clips[0]?.rects).toEqual(isoSingleRec.clips[0]?.rects);
 
     // 1c. Large 20x10 room (200 tiles) with 8 disjoint emitters:
     //     At most 3 merged rows per emitter (<= 24 rects total, far below 200),
@@ -832,10 +866,10 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
       const shiftFlipCell: DungeonRenderCell = {
         get x() {
           readsShift += 1;
-          // Step 1a doesn't match (no lantern/landmark) so Step 4 is the first read (returns 2); any 2nd read in Step 4 would return 3!
-          return readsShift === 1 ? 2 : 3;
+          // Loop 4 reads once (returns 2 -> non-anchor (2,4) skipped), Step 4 reads ONCE (returns 2 -> any 2nd read in either pass returns 3)
+          return readsShift <= 2 ? 2 : 3;
         },
-        y: 2,
+        y: 4,
         walkable: true,
         fog: 'visible',
         marker: 'none',
@@ -844,7 +878,7 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
       const recShift = createPerfRecordingCtx();
       drawCourtyardLanternMotesOverlay(
         recShift.ctx,
-        [makeCell(4, 2, { hasLantern: true }), shiftFlipCell, makeCell(3, 2, { hasLantern: false })],
+        [makeCell(4, 4, { hasLantern: true }), shiftFlipCell, makeCell(3, 4, { hasLantern: false })],
         0,
         0,
         ts,
@@ -855,19 +889,19 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
         640,
         480,
       );
-      expect(readsShift).toBe(1);
+      expect(readsShift).toBe(2);
       expect(recShift.clips).toHaveLength(1);
       const shiftedKeys = expandRectsToTileKeys(recShift.clips[0]?.rects ?? [], 0, 0, ts);
-      expect(shiftedKeys).toEqual(new Set(['3,2', '4,2']));
+      expect(shiftedKeys).toEqual(new Set(['3,4', '4,4']));
 
-      // Also test shiftFlipCell INSIDE the emitter's envelope (x=2 with lantern at (3,2), plus (4,2)):
+      // Also test shiftFlipCell INSIDE the emitter's envelope (x=2 with lantern at (3,4), plus (4,4)):
       let readsShiftIn = 0;
       const shiftInEnvelopeCell: DungeonRenderCell = {
         get x() {
           readsShiftIn += 1;
-          return readsShiftIn === 1 ? 2 : 3;
+          return readsShiftIn <= 2 ? 2 : 3;
         },
-        y: 2,
+        y: 4,
         walkable: true,
         fog: 'visible',
         marker: 'none',
@@ -876,7 +910,7 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
       const recShiftIn = createPerfRecordingCtx();
       drawCourtyardLanternMotesOverlay(
         recShiftIn.ctx,
-        [makeCell(4, 2), shiftInEnvelopeCell, makeCell(3, 2, { hasLantern: true })],
+        [makeCell(4, 4), shiftInEnvelopeCell, makeCell(3, 4, { hasLantern: true })],
         0,
         0,
         ts,
@@ -887,29 +921,34 @@ describe('[R106-3][P2] 1F drawCourtyardLanternMotesOverlay clip-rect culling, ho
         640,
         480,
       );
-      expect(readsShiftIn).toBe(1);
+      expect(readsShiftIn).toBe(2);
       expect(recShiftIn.clips).toHaveLength(1);
-      expect(recShiftIn.clips[0]?.rects ?? []).toEqual([{ x: 96, y: 96, w: 144, h: 48 }]);
+      expect(recShiftIn.clips[0]?.rects ?? []).toEqual([{ x: 96, y: 192, w: 144, h: 48 }]);
     }
 
     // 4d. Negative + subpixel originX/originY run-merging fidelity
+    //     Use (14, 14) (zero plinth anchors in all 8 neighbors) surrounded by odd-parity plain floor tiles
+    //     so the isolated 3x3 envelope (13..15, 13..15) merges strictly into 3 negative-subpixel-origin rows.
     {
       const ts = 48;
-      const originX = -240.35;
-      const originY = -112.75;
+      const originX = -528.35;
+      const originY = -528.75;
       const cells: DungeonRenderCell[] = [];
-      for (let y = 3; y <= 7; y += 1) {
-        for (let x = 5; x <= 11; x += 1) {
-          cells.push(makeCell(x, y, { hasLantern: x === 8 && y === 5 }));
+      for (let y = 12; y <= 16; y += 1) {
+        for (let x = 11; x <= 17; x += 1) {
+          const in3x3 = Math.abs(x - 14) <= 1 && Math.abs(y - 14) <= 1;
+          if (in3x3 || ((x + y) & 1) === 1) {
+            cells.push(makeCell(x, y, { hasLantern: x === 14 && y === 14 }));
+          }
         }
       }
       const rec = createPerfRecordingCtx();
       drawCourtyardLanternMotesOverlay(rec.ctx, cells, originX, originY, ts, theme1, 0.42, undefined, undefined, 640, 480);
       expect(rec.clips).toHaveLength(1);
       const rects = rec.clips[0]?.rects ?? [];
-      expect(rects.length).toBe(3); // 3 rows of 3x3 envelope (7..9, 4..6)
+      expect(rects.length).toBe(3); // 3 rows of 3x3 envelope (13..15, 13..15)
       const keys = expandRectsToTileKeys(rects, originX, originY, ts);
-      expect(keys).toEqual(new Set(['7,4', '8,4', '9,4', '7,5', '8,5', '9,5', '7,6', '8,6', '9,6']));
+      expect(keys).toEqual(new Set(['13,13', '14,13', '15,13', '13,14', '14,14', '15,14', '13,15', '14,15', '15,15']));
     }
 
     // 4e. Small tileSize = 12 where halo actually reaches ~0.41px into adjacent walkable tiles
