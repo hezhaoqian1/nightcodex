@@ -1358,7 +1358,7 @@ export function mountAltarOfferModal(
     } else if (isHpBlocked) {
       costSummaryText =
         totalDesiredLoss > 0
-          ? `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（全额需 ${totalDesiredLoss} 气血，留 1 气血底线后仅可献 ${safeTotalSacrificed}，不足全额血祭）。`
+          ? `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（全额需 ${totalDesiredLoss} 气血，留 1 气血底线后仅可献 ${safeTotalSacrificed} 气血，不足全额血祭）。`
           : `全队存活 ${safeLiving} 兽需各献最大气血 ${safePct}%（留 1 气血底线后仅可献 ${safeTotalSacrificed} 气血，不足全额血祭）。`;
     } else {
       costSummaryText =
@@ -1423,7 +1423,7 @@ export function mountAltarOfferModal(
         tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}${lossNote}`);
       }
       if (stripEntries.length > 0) {
-        const stripPrefix = hasVitalityHeal ? '血祭先损：' : '血祭后：';
+        const stripPrefix = isBlocked ? '当前血量参考：' : hasVitalityHeal ? '血祭先损：' : '血祭后：';
         const stripRowEl = createEl('div', 'nc-altar-member-strip-row');
         const stripRowStyle = getWritableStyle(stripRowEl);
         if (stripRowStyle !== null) {
@@ -1431,11 +1431,12 @@ export function mountAltarOfferModal(
             stripRowStyle.display = 'flex';
             stripRowStyle.flexWrap = 'wrap';
             stripRowStyle.alignItems = 'baseline';
-            stripRowStyle.gap = '2px 10px';
-            stripRowStyle.padding = '4px 7px';
+            stripRowStyle.gap = '4px 6px';
+            stripRowStyle.padding = '5px 8px';
             stripRowStyle.borderRadius = '2px';
-            stripRowStyle.background = 'var(--nc-ink-deep)';
-            stripRowStyle.border = '1px solid var(--nc-border-strong)';
+            stripRowStyle.background = 'rgba(11, 15, 26, 0.62)';
+            stripRowStyle.border = 'none';
+            stripRowStyle.borderLeft = '2px solid var(--nc-amber-primary)';
             stripRowStyle.fontSize = 'var(--nc-fs-xs)';
             stripRowStyle.lineHeight = '1.35';
           } catch {
@@ -1475,7 +1476,11 @@ export function mountAltarOfferModal(
             // Ignore read-only/frozen inline style stubs.
           }
         }
-        const tooltipPrefix = hasVitalityHeal ? '血祭先损（未计入赐福回血）：' : '血祭后：';
+        const tooltipPrefix = isBlocked
+          ? '当前血量参考（暂无法献血立契）：'
+          : hasVitalityHeal
+            ? '血祭先损（未计入赐福回血）：'
+            : '血祭后：';
         const fullTooltip = `${tooltipPrefix}${tooltipParts.join('；')}`;
         stripRowEl.title = fullTooltip;
         stripEl.title = fullTooltip;
@@ -1484,7 +1489,7 @@ export function mountAltarOfferModal(
         downsideBox.appendChild(stripRowEl);
       }
     }
-    if (resolvedVitalityHeal !== null && safeLiving > 0) {
+    if (!isBlocked && resolvedVitalityHeal !== null && safeLiving > 0) {
       const netDelta = resolvedVitalityHeal - safeTotalSacrificed;
       const livingPreviews = previews.filter(
         (m) => m != null && typeof m === 'object' && safeInt(m.currentHp, 0) > 0,
@@ -1693,7 +1698,8 @@ export function mountAltarOfferModal(
           : `可献 ${safeTotalSacrificed} 气血`;
       nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · ${sacrificeMeta} · 气血不足全额血祭`;
     } else {
-      nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血 · 当前无需立契`;
+      const nonHpCost = headerDesiredLoss > 0 ? headerDesiredLoss : safeTotalSacrificed;
+      nextMetaText = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 需 ${nonHpCost} 气血 · 当前无需立契`;
     }
 
     const nextCleanups: Array<() => void> = [];
