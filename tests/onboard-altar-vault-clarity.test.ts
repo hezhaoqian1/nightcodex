@@ -1740,3 +1740,440 @@ describe('W21: VaultOfferModal option/leave tooltips, aria-labels & minimal-mock
     expect(src).not.toMatch(/\.blur\s*\(/);
   });
 });
+
+// =============================================================================
+// 5. W23: Blood-Pact Altar Option/Leave Tooltips, ARIA Labels & Minimal-Mock-DOM Hardening
+// =============================================================================
+
+function assertCleanAltarTooltip(text: string, label: string): void {
+  expect(text.length, `${label} must be non-empty`).toBeGreaterThan(0);
+  expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
+  expect(text, `${label} contains modern slang`).not.toMatch(SLANG_RE);
+  expect(text, `${label} contains English stat abbrev`).not.toMatch(ENG_STAT_RE);
+  expect(text, `${label} contains false Option B HP claim`).not.toMatch(FALSE_OPTION_B_HP_RE);
+  expect(text, `${label} contains Western star`).not.toContain('★');
+  expect(text, `${label} contains control chars`).not.toMatch(/[\u0000-\u001f\u007f]/);
+  expect(text, `${label} leaked undefined`).not.toContain('undefined');
+  expect(text, `${label} leaked NaN`).not.toContain('NaN');
+  expect(text, `${label} leaked Infinity`).not.toContain('Infinity');
+  expect(text, `${label} leaked scientific notation`).not.toMatch(/1e\+\d+/i);
+}
+
+describe('W23: AltarOfferModal option/leave tooltips, aria-labels & minimal-mock-DOM hardening', () => {
+  it('equips [1] offer card across all 3 altar kinds (clamp, net HP preview, control-char sanitization), [2] leave card, and mount-once footer leaveBtn with truthful Chinese title & aria-label', () => {
+    activeDom = installFakeDom();
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+
+    try {
+      // Mount-once footer leave button has truthful title & aria-label immediately before any update()
+      const footerLeaveBtn = activeDom.host.findByClass('nc-altar-leave-btn')!;
+      expect(footerLeaveBtn).not.toBeNull();
+      expect(footerLeaveBtn.title.length).toBeGreaterThan(15);
+      expect(footerLeaveBtn.getAttribute('aria-label')).toBe(footerLeaveBtn.title);
+      expect(footerLeaveBtn.title).toContain('[0]');
+      expect(footerLeaveBtn.title).toContain('[S]');
+      expect(footerLeaveBtn.title).toContain('[Esc]');
+      expect(footerLeaveBtn.title).toContain('暂离古坛');
+      expect(footerLeaveBtn.title).toContain('零损气血');
+      expect(footerLeaveBtn.title).toContain('不惊动游荡异兽');
+      expect(footerLeaveBtn.title).toContain('不增本层敌意');
+      expect(footerLeaveBtn.title).toContain('保留古坛印记');
+      expect(footerLeaveBtn.title).toContain('[E]');
+      assertCleanAltarTooltip(footerLeaveBtn.title, 'altar footerLeaveBtn.title');
+
+      // 1a. vitality_pact (unclamped, full HP -> includes net HP preview, omits clamp note)
+      modal.update(BASE_ALTAR_OFFER);
+      const offerBtn = activeDom.host.findByClass('nc-altar-option--offer')!;
+      const leaveCardBtn = activeDom.host.findByClass('nc-altar-option--leave')!;
+      const stripEl = activeDom.host.findByClass('nc-altar-member-strip')!;
+      expect(offerBtn).not.toBeNull();
+      expect(leaveCardBtn).not.toBeNull();
+
+      expect(offerBtn.title).toContain('[1] 献血立契 · 命脉血契');
+      expect(offerBtn.title).toContain('存活全队最大气血 +15% 且攻击 +1');
+      expect(offerBtn.title).toContain(
+        '全队存活 2 兽各献最大气血 20%，共损 30 气血，保底留 1 气血不致死',
+      );
+      expect(offerBtn.title).not.toContain('已有夜兽触发 1 气血保底');
+      expect(offerBtn.title).toContain('净气血：先损 30 · 回 +11（满血净 -19）');
+      expect(offerBtn.getAttribute('aria-label')).toBe(offerBtn.title);
+      assertCleanAltarTooltip(offerBtn.title, 'altar vitality_pact unclamped');
+
+      // Existing per-member strip tooltip preserved
+      expect(stripEl.title).toContain('檐鸣兽 78/78 → 63/78（-15）');
+      expect(stripEl.title).toContain('苔蚀兽 80/80 → 65/80（-15）');
+
+      // [2] leave card tooltip & aria-label aligned with sim leave semantics
+      expect(leaveCardBtn.title.length).toBeGreaterThan(15);
+      expect(leaveCardBtn.getAttribute('aria-label')).toBe(leaveCardBtn.title);
+      expect(leaveCardBtn.title).toContain('[2] 暂离保留');
+      expect(leaveCardBtn.title).toContain('零损气血');
+      expect(leaveCardBtn.title).toContain('不惊动游荡异兽');
+      expect(leaveCardBtn.title).toContain('不增本层敌意');
+      expect(leaveCardBtn.title).toContain('保留古坛印记');
+      expect(leaveCardBtn.title).toContain('[E]');
+      assertCleanAltarTooltip(leaveCardBtn.title, 'altar leaveCardBtn.title');
+
+      // 1b. vitality_pact (clamped to 1 HP + wounded net gain)
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        altarId: 'altar_w23_vitality_clamped',
+        totalHpSacrificed: 4,
+        totalHpHealed: 11,
+        anyClampedToOneHp: true,
+        memberPreviews: [
+          { name: '檐鸣兽', currentHp: 5, maxHp: 78, hpLoss: 4, hpAfter: 1 },
+          { name: '苔蚀兽', currentHp: 1, maxHp: 80, hpLoss: 0, hpAfter: 1 },
+        ],
+      });
+      const clampedVitalityBtn = activeDom.host.findByClass('nc-altar-option--offer')!;
+      expect(clampedVitalityBtn.title).toContain('[1] 献血立契 · 命脉血契');
+      expect(clampedVitalityBtn.title).toContain(
+        '全队存活 2 兽各献最大气血 20%，共损 4 气血，保底留 1 气血不致死',
+      );
+      expect(clampedVitalityBtn.title).toContain('已有夜兽触发 1 气血保底');
+      expect(clampedVitalityBtn.title).toContain('净气血：先损 4 · 回 +11（净 +7）');
+      expect(clampedVitalityBtn.getAttribute('aria-label')).toBe(clampedVitalityBtn.title);
+      assertCleanAltarTooltip(clampedVitalityBtn.title, 'altar vitality_pact clamped');
+
+      // 2. charge_pact (no net HP preview, sanitizes injected control chars in blessingHeadline)
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        altarId: 'altar_w23_charge',
+        kind: 'charge_pact',
+        hpCostPct: 25,
+        livingCount: 3,
+        totalHpSacrificed: 45,
+        anyClampedToOneHp: false,
+        blessingHeadline: '全队满充能\u0007\n · \u001f启封 1 件高阶遗物\r\t',
+        blessingDetail: '存活成员充能回满，并按稀珍优先直获 1 件未持遗物。',
+      });
+      const chargeBtn = activeDom.host.findByClass('nc-altar-option--offer')!;
+      expect(chargeBtn.title).toContain('[1] 献血立契 · 灵势血契');
+      expect(chargeBtn.title).toContain('全队满充能 · 启封 1 件高阶遗物');
+      expect(chargeBtn.title).toContain(
+        '全队存活 3 兽各献最大气血 25%，共损 45 气血，保底留 1 气血不致死',
+      );
+      expect(chargeBtn.title).not.toContain('净气血');
+      expect(chargeBtn.title).not.toContain('已有夜兽触发 1 气血保底');
+      expect(chargeBtn.getAttribute('aria-label')).toBe(chargeBtn.title);
+      assertCleanAltarTooltip(chargeBtn.title, 'altar charge_pact sanitized');
+
+      // 3. sight_pact (clamped, no net HP preview)
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        altarId: 'altar_w23_sight',
+        kind: 'sight_pact',
+        hpCostPct: 15,
+        livingCount: 1,
+        totalHpSacrificed: 10,
+        anyClampedToOneHp: true,
+        blessingHeadline: '本层视野扩大 · 显形全层节点与机关',
+        blessingDetail: '视野半径扩展并显形本层全部节点与机关位置。',
+      });
+      const sightBtn = activeDom.host.findByClass('nc-altar-option--offer')!;
+      expect(sightBtn.title).toContain('[1] 献血立契 · 夜瞳血契');
+      expect(sightBtn.title).toContain('本层视野扩大 · 显形全层节点与机关');
+      expect(sightBtn.title).toContain(
+        '全队存活 1 兽各献最大气血 15%，共损 10 气血，保底留 1 气血不致死',
+      );
+      expect(sightBtn.title).toContain('已有夜兽触发 1 气血保底');
+      expect(sightBtn.title).not.toContain('净气血');
+      expect(sightBtn.getAttribute('aria-label')).toBe(sightBtn.title);
+      assertCleanAltarTooltip(sightBtn.title, 'altar sight_pact clamped');
+
+      // 4. Blank / non-string blessingHeadline omits dangling blessing segment cleanly
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        altarId: 'altar_w23_blank_headline',
+        kind: 'sight_pact',
+        blessingHeadline: ' \u001f\n ',
+      });
+      const blankHeadlineBtn = activeDom.host.findByClass('nc-altar-option--offer')!;
+      expect(blankHeadlineBtn.title).toContain('[1] 献血立契 · 夜瞳血契');
+      expect(blankHeadlineBtn.title).not.toContain('契约赐福：');
+      expect(blankHeadlineBtn.getAttribute('aria-label')).toBe(blankHeadlineBtn.title);
+      assertCleanAltarTooltip(blankHeadlineBtn.title, 'altar blank headline');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('keeps steady-frame identical update() and closed update(null) at strictly 0 DOM writes (including title & setAttribute)', () => {
+    activeDom = installFakeDom();
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+
+    try {
+      modal.update(BASE_ALTAR_OFFER);
+
+      const dialog = activeDom.host.findByClass('nc-altar-card')!;
+      const offerBtn = activeDom.host.findByClass('nc-altar-option--offer')!;
+      const leaveCardBtn = activeDom.host.findByClass('nc-altar-option--leave')!;
+      const footerLeaveBtn = activeDom.host.findByClass('nc-altar-leave-btn')!;
+
+      expect(offerBtn.title.length).toBeGreaterThan(0);
+      expect(leaveCardBtn.title.length).toBeGreaterThan(0);
+      expect(footerLeaveBtn.title.length).toBeGreaterThan(0);
+
+      const spyDialogAttr = vi.spyOn(dialog, 'setAttribute');
+      const spyOfferAttr = vi.spyOn(offerBtn, 'setAttribute');
+      const spyLeaveCardAttr = vi.spyOn(leaveCardBtn, 'setAttribute');
+      const spyFooterAttr = vi.spyOn(footerLeaveBtn, 'setAttribute');
+
+      activeDom.host.resetWriteCounters();
+      for (let i = 0; i < 6; i += 1) {
+        modal.update({
+          ...BASE_ALTAR_OFFER,
+          memberPreviews: [...BASE_ALTAR_OFFER.memberPreviews],
+        });
+      }
+      expect(activeDom.host.totalSubtreeWrites()).toBe(0);
+      expect(spyDialogAttr).not.toHaveBeenCalled();
+      expect(spyOfferAttr).not.toHaveBeenCalled();
+      expect(spyLeaveCardAttr).not.toHaveBeenCalled();
+      expect(spyFooterAttr).not.toHaveBeenCalled();
+
+      // Close modal, then verify repeated closed update(null) writes strictly 0 DOM mutations
+      modal.update(null);
+      activeDom.host.resetWriteCounters();
+      for (let i = 0; i < 4; i += 1) {
+        modal.update(null);
+      }
+      expect(activeDom.host.totalSubtreeWrites()).toBe(0);
+      expect(spyDialogAttr).not.toHaveBeenCalled();
+      expect(spyFooterAttr).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives full-tree bare dataset-less minimal mock DOM (missing setAttribute/removeAttribute/classList/replaceChildren/remove/style/dataset/blur & undefined global DOM constructors) across mount -> open -> click -> re-render -> update(null) -> destroy with host.children.length === 0', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'Node',
+      'Element',
+      'HTMLElement',
+      'HTMLButtonElement',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareAltarEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      title?: string;
+      parentNode: BareAltarEl | null;
+      readonly children: BareAltarEl[];
+      readonly listeners: Array<{ type: string; listener: (event: unknown) => void }>;
+      appendChild(child: BareAltarEl): BareAltarEl;
+      removeChild(child: BareAltarEl): BareAltarEl;
+      addEventListener(type: string, listener: (event: unknown) => void): void;
+      removeEventListener(type: string, listener: (event: unknown) => void): void;
+      click(): void;
+      findByClass(cls: string): BareAltarEl | null;
+    }
+
+    const createBareEl = (tag: string, stubbornRemove = false): BareAltarEl => {
+      const el: BareAltarEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        parentNode: null,
+        children: [],
+        listeners: [],
+        appendChild(child: BareAltarEl): BareAltarEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareAltarEl): BareAltarEl {
+          if (stubbornRemove) {
+            return child;
+          }
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener(type: string, listener: (event: unknown) => void): void {
+          el.listeners.push({ type, listener });
+        },
+        removeEventListener(type: string, listener: (event: unknown) => void): void {
+          const idx = el.listeners.findIndex((e) => e.type === type && e.listener === listener);
+          if (idx >= 0) el.listeners.splice(idx, 1);
+        },
+        click(): void {
+          for (const entry of [...el.listeners]) {
+            if (entry.type === 'click') entry.listener({ target: el });
+          }
+        },
+        findByClass(cls: string): BareAltarEl | null {
+          if (el.className.split(/\s+/).includes(cls)) return el;
+          for (const c of el.children) {
+            const found = c.findByClass(cls);
+            if (found) return found;
+          }
+          return null;
+        },
+      };
+      return el;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'Node', 'Element', 'HTMLElement', 'HTMLButtonElement'] as const) {
+        Object.defineProperty(globalThis, k, {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+      }
+
+      const chosen: Array<'offer' | 'leave'> = [];
+      const modal = mountAltarOfferModal(host as unknown as HTMLElement, {
+        onChoose: (choice) => chosen.push(choice),
+      });
+
+      const optionsWrap = host.findByClass('nc-altar-options')!;
+      const footerLeaveBtn = host.findByClass('nc-altar-leave-btn')!;
+      expect(optionsWrap).not.toBeNull();
+      expect(footerLeaveBtn.title).toContain('暂离古坛');
+      expect(footerLeaveBtn.title).toContain('[Esc]');
+
+      // Open frame 1 (vitality_pact)
+      expect(() => modal.update(BASE_ALTAR_OFFER)).not.toThrow();
+      expect(modal.isOpen()).toBe(true);
+      expect(optionsWrap.children.length).toBe(2);
+      const offerBtn1 = host.findByClass('nc-altar-option--offer')!;
+      const leaveCard1 = host.findByClass('nc-altar-option--leave')!;
+      expect(offerBtn1.title).toContain('[1] 献血立契 · 命脉血契');
+      expect(leaveCard1.title).toContain('[2] 暂离保留');
+
+      // Clicking all buttons without .blur() or .dataset must not throw
+      expect(() => offerBtn1.click()).not.toThrow();
+      expect(() => leaveCard1.click()).not.toThrow();
+      expect(() => footerLeaveBtn.click()).not.toThrow();
+      expect(chosen).toEqual(['offer', 'leave', 'leave']);
+
+      // Re-render frame 2 must drain previous optionsWrap children (stays 2, never accumulates)
+      expect(() =>
+        modal.update({
+          ...BASE_ALTAR_OFFER,
+          altarId: 'bare_altar_2',
+          kind: 'charge_pact',
+          blessingHeadline: '全队满充能 · 启封 1 件高阶遗物',
+        }),
+      ).not.toThrow();
+      expect(optionsWrap.children.length).toBe(2);
+
+      // update(null) closes and drains optionsWrap cleanly
+      expect(() => modal.update(null)).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(optionsWrap.children.length).toBe(0);
+
+      // Re-open then destroy removes backdrop from host cleanly
+      expect(() =>
+        modal.update({
+          ...BASE_ALTAR_OFFER,
+          altarId: 'bare_altar_3',
+          kind: 'sight_pact',
+        }),
+      ).not.toThrow();
+      expect(optionsWrap.children.length).toBe(2);
+      expect(() => modal.destroy()).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(optionsWrap.children.length).toBe(0);
+      expect(host.children.length).toBe(0);
+
+      // Secondary edge checks: non-function HTMLElement global, window without removeEventListener,
+      // and stubborn removeChild (prevLen loop termination guard)
+      const stubbornHost = createBareEl('div');
+      Object.defineProperty(globalThis, 'HTMLElement', {
+        value: {},
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          addEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: { focus() {} },
+          createElement: (tag: string) => createBareEl(tag, true),
+        },
+        configurable: true,
+        writable: true,
+      });
+      const stubbornModal = mountAltarOfferModal(stubbornHost as unknown as HTMLElement, {
+        onChoose: vi.fn(),
+      });
+      expect(() => stubbornModal.update(BASE_ALTAR_OFFER)).not.toThrow();
+      expect(() => stubbornModal.update(null)).not.toThrow();
+      expect(() => stubbornModal.destroy()).not.toThrow();
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          Reflect.deleteProperty(globalThis, key);
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
+
+  it('enforces W23 static guardrails on src/ui/altarOfferModal.ts (zero .title.length, single .setAttribute/.replaceChildren/.remove, prevLen guard, zero bare .blur, guarded HTMLElement & window.removeEventListener, clean copy)', () => {
+    const src = readWorkspaceFile('src/ui/altarOfferModal.ts');
+    expect(src).not.toContain('.title.length');
+    expect(findForbiddenTerm(src)).toBeNull();
+    expect(src).not.toMatch(SLANG_RE);
+    expect(src).not.toMatch(FALSE_OPTION_B_HP_RE);
+    expect(src).not.toContain('★');
+    expect(src.match(/\.setAttribute\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeSetAttr\b/);
+    expect(src.match(/\.removeAttribute\s*\(/g) ?? []).toHaveLength(0);
+    expect(src.match(/\.replaceChildren\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeClearChildren\b/);
+    expect(src).toMatch(/if\s*\(\s*el\.children\.length\s*>=\s*prevLen\s*\)\s*break\s*;/);
+    expect(src.match(/(?<!classList)\.remove\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeRemoveNode\b/);
+    expect(src).not.toMatch(/\.blur\s*\(/);
+    expect(src).not.toMatch(/\.classList\./);
+    expect(src).toMatch(/typeof\s+HTMLElement\s*===\s*'function'/);
+    expect(src).toMatch(/typeof\s+window\.removeEventListener\s*===\s*'function'/);
+  });
+});
