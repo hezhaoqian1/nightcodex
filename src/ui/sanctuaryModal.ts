@@ -52,6 +52,59 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+const SANCTUARY_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]+/g;
+const SANCTUARY_LEAVE_TOOLTIP =
+  '暂留本座火盆并关闭抉择窗，保留未启封状态，本层稍后可折返选用（快捷键 [0]、[S] 或 [Esc]）';
+const SANCTUARY_LEAVE_ARIA =
+  '暂留火盆，保留未启封状态，稍后可折返选用（快捷键 0、S 或 Esc）';
+
+function sanitizeControlText(raw: string): string {
+  return raw.replace(SANCTUARY_CONTROL_CHAR_RE, ' ').trim();
+}
+
+function safeSetAttr(el: HTMLElement, name: string, value: string): void {
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const child = el.children[el.children.length - 1];
+      if (!child) break;
+      el.removeChild(child);
+    }
+  }
+}
+
+function safeRemoveNode(el: HTMLElement): void {
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+    el.parentNode.removeChild(el);
+  }
+}
+
+function formatSanctuaryCardTooltip(
+  shortcut: string,
+  name: string,
+  upsideText: string,
+  downsideText: string,
+): string {
+  const safeShortcut = sanitizeControlText(shortcut);
+  const safeName = sanitizeControlText(name);
+  const safeUpside = sanitizeControlText(upsideText);
+  const safeDownside = sanitizeControlText(downsideText);
+  const sep = safeUpside.length > 0 && !safeUpside.endsWith('。') ? '；' : '';
+  return `按 ${safeShortcut} 选择${safeName}：${safeUpside}${sep}${safeDownside}`;
+}
+
 let nextSanctuaryModalTitleId = 1;
 
 const SIG_FIELD = '\u001f';
@@ -170,9 +223,9 @@ export function mountSanctuaryModal(
 
   const titleId = `nc-sanctuary-title-${nextSanctuaryModalTitleId++}`;
   const dialog = createEl('section', 'nc-sanctuary-modal nc-panel-frame');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(dialog, 'role', 'dialog');
+  safeSetAttr(dialog, 'aria-modal', 'true');
+  safeSetAttr(dialog, 'aria-labelledby', titleId);
 
   const header = createEl('header', 'nc-sanctuary-header');
   const badge = createEl('span', 'nc-sanctuary-badge', '◎ 憩息火盆 · 择一休整');
@@ -197,6 +250,8 @@ export function mountSanctuaryModal(
     '[0] / [S] / [Esc] 暂留火盆（保留未用，稍后可回）',
   );
   leaveBtn.type = 'button';
+  leaveBtn.title = SANCTUARY_LEAVE_TOOLTIP;
+  safeSetAttr(leaveBtn, 'aria-label', SANCTUARY_LEAVE_ARIA);
   footer.appendChild(leaveBtn);
   dialog.appendChild(footer);
 
@@ -213,7 +268,7 @@ export function mountSanctuaryModal(
     if (destroyed || !openState) {
       return;
     }
-    leaveBtn.blur();
+    leaveBtn.blur?.();
     invokeChoice('leave');
   };
 
@@ -358,7 +413,7 @@ export function mountSanctuaryModal(
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
 
-  leaveBtn.addEventListener('click', onLeaveClick);
+  leaveBtn.addEventListener?.('click', onLeaveClick);
   container.appendChild(backdrop);
 
   function buildOptionCard(config: {
@@ -375,7 +430,17 @@ export function mountSanctuaryModal(
   }): HTMLButtonElement {
     const card = createEl('button', `nc-sanctuary-card ${config.modifierClass}`);
     card.type = 'button';
-    card.dataset.choice = config.choice;
+    if (card.dataset) {
+      card.dataset.choice = config.choice;
+    }
+    const cardTooltip = formatSanctuaryCardTooltip(
+      config.shortcut,
+      config.name,
+      config.upsideText,
+      config.downsideText,
+    );
+    card.title = cardTooltip;
+    safeSetAttr(card, 'aria-label', cardTooltip);
 
     const head = createEl('div', 'nc-sanctuary-card-head');
     head.appendChild(createEl('span', 'nc-sanctuary-key nc-num', config.shortcut));
@@ -407,12 +472,12 @@ export function mountSanctuaryModal(
       if (destroyed || !openState) {
         return;
       }
-      card.blur();
+      card.blur?.();
       invokeChoice(config.choice);
     };
-    card.addEventListener('click', handleClick);
+    card.addEventListener?.('click', handleClick);
     cardListenerCleanups.push(() => {
-      card.removeEventListener('click', handleClick);
+      card.removeEventListener?.('click', handleClick);
     });
 
     return card;
@@ -427,7 +492,7 @@ export function mountSanctuaryModal(
     if (validPrompt === null) {
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
-        cardsRow.replaceChildren();
+        safeClearChildren(cardsRow);
       }
       if (adviceEl.textContent !== '') {
         adviceEl.textContent = '';
@@ -503,7 +568,7 @@ export function mountSanctuaryModal(
     adviceEl.hidden = adviceText.length === 0;
 
     clearCardListeners();
-    cardsRow.replaceChildren();
+    safeClearChildren(cardsRow);
 
     const kindleAfterHostility = safeHostility + safeKindleHostilityDelta;
     const kindleHealSummary =
@@ -580,15 +645,19 @@ export function mountSanctuaryModal(
     openState = false;
     lastRenderSignature = null;
     clearCardListeners();
-    cardsRow.replaceChildren();
+    safeClearChildren(cardsRow);
     adviceEl.textContent = '';
     adviceEl.hidden = true;
     backdrop.hidden = true;
-    leaveBtn.removeEventListener('click', onLeaveClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
+    leaveBtn.removeEventListener?.('click', onLeaveClick);
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    backdrop.remove();
+    safeRemoveNode(backdrop);
     if (wasOpen) {
       restoreFocus();
     }

@@ -53,6 +53,59 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+const VAULT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]+/g;
+const VAULT_LEAVE_TOOLTIP =
+  '暂离藏器宝库并关闭抉择窗，宝匣保持未启封状态，本层稍后可再重访（快捷键 [0]、[S] 或 [Esc]）';
+const VAULT_LEAVE_ARIA =
+  '暂离藏器宝库，保持未启封状态，稍后可重访（快捷键 0、S 或 Esc）';
+
+function sanitizeControlText(raw: string): string {
+  return raw.replace(VAULT_CONTROL_CHAR_RE, ' ').trim();
+}
+
+function safeSetAttr(el: HTMLElement, name: string, value: string): void {
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const child = el.children[el.children.length - 1];
+      if (!child) break;
+      el.removeChild(child);
+    }
+  }
+}
+
+function safeRemoveNode(el: HTMLElement): void {
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+    el.parentNode.removeChild(el);
+  }
+}
+
+function formatVaultOptionTooltip(
+  shortcut: string,
+  name: string,
+  upsideText: string,
+  downsideText: string,
+): string {
+  const safeShortcut = sanitizeControlText(shortcut);
+  const safeName = sanitizeControlText(name);
+  const safeUpside = sanitizeControlText(upsideText);
+  const safeDownside = sanitizeControlText(downsideText);
+  const sep = safeUpside.length > 0 && !safeUpside.endsWith('。') ? '；' : ' ';
+  return `按 ${safeShortcut} 选择${safeName}：${safeUpside}${sep}${safeDownside}`;
+}
+
 const MAX_DISPLAY_FLOOR = 99;
 const MAX_DISPLAY_NEARBY = 99;
 const MAX_DISPLAY_INT = 999_999;
@@ -187,9 +240,9 @@ export function mountVaultOfferModal(
 
   const titleId = `nc-vault-title-${nextVaultModalTitleId++}`;
   const dialog = createEl('section', 'nc-vault-card nc-panel-frame');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(dialog, 'role', 'dialog');
+  safeSetAttr(dialog, 'aria-modal', 'true');
+  safeSetAttr(dialog, 'aria-labelledby', titleId);
 
   const eyebrowEl = createEl('span', 'nc-vault-eyebrow', '◆ 藏器宝库 · 破印抉择');
   const titleEl = createEl('h2', 'nc-vault-title', '藏器宝库');
@@ -218,6 +271,8 @@ export function mountVaultOfferModal(
     '[0] / [S] / [Esc] 暂离保留（保持未启封，稍后可重访）',
   );
   leaveBtn.type = 'button';
+  leaveBtn.title = VAULT_LEAVE_TOOLTIP;
+  safeSetAttr(leaveBtn, 'aria-label', VAULT_LEAVE_ARIA);
   dialog.appendChild(leaveBtn);
 
   backdrop.appendChild(dialog);
@@ -233,7 +288,7 @@ export function mountVaultOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    leaveBtn.blur();
+    leaveBtn.blur?.();
     invokeChoice('leave');
   };
 
@@ -369,7 +424,7 @@ export function mountVaultOfferModal(
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
 
-  leaveBtn.addEventListener('click', onLeaveClick);
+  leaveBtn.addEventListener?.('click', onLeaveClick);
   container.appendChild(backdrop);
 
   function buildOptionButton(config: {
@@ -384,7 +439,17 @@ export function mountVaultOfferModal(
   }): HTMLButtonElement {
     const btn = createEl('button', `nc-vault-option ${config.modifierClass}`);
     btn.type = 'button';
-    btn.dataset.choice = config.choice;
+    if (btn.dataset) {
+      btn.dataset.choice = config.choice;
+    }
+    const optionTooltip = formatVaultOptionTooltip(
+      config.shortcut,
+      config.name,
+      config.upsideText,
+      config.downsideText,
+    );
+    btn.title = optionTooltip;
+    safeSetAttr(btn, 'aria-label', optionTooltip);
 
     const head = createEl('div', 'nc-vault-option-head');
     head.appendChild(createEl('span', 'nc-vault-option-key nc-num', config.shortcut));
@@ -400,12 +465,12 @@ export function mountVaultOfferModal(
       if (destroyed || !openState) {
         return;
       }
-      btn.blur();
+      btn.blur?.();
       invokeChoice(config.choice);
     };
-    btn.addEventListener('click', handleClick);
+    btn.addEventListener?.('click', handleClick);
     optionListenerCleanups.push(() => {
-      btn.removeEventListener('click', handleClick);
+      btn.removeEventListener?.('click', handleClick);
     });
 
     return btn;
@@ -419,7 +484,7 @@ export function mountVaultOfferModal(
     if (prompt === null || typeof prompt !== 'object' || Array.isArray(prompt)) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
-        optionsWrap.replaceChildren();
+        safeClearChildren(optionsWrap);
         adviceEl.textContent = '';
         adviceEl.hidden = true;
       }
@@ -490,7 +555,7 @@ export function mountVaultOfferModal(
     adviceEl.hidden = adviceText.length === 0;
 
     clearOptionListeners();
-    optionsWrap.replaceChildren();
+    safeClearChildren(optionsWrap);
 
     const plunderHealNote =
       safePlunderHeal > 0
@@ -583,13 +648,17 @@ export function mountVaultOfferModal(
     adviceEl.textContent = '';
     adviceEl.hidden = true;
     clearOptionListeners();
-    optionsWrap.replaceChildren();
+    safeClearChildren(optionsWrap);
     backdrop.hidden = true;
-    leaveBtn.removeEventListener('click', onLeaveClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
+    leaveBtn.removeEventListener?.('click', onLeaveClick);
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    backdrop.remove();
+    safeRemoveNode(backdrop);
     if (wasOpen) {
       restoreFocus();
     }

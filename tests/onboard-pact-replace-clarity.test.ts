@@ -1458,3 +1458,287 @@ describe('PactReplaceModal source hygiene & Nightcodex hard redlines', () => {
     }
   });
 });
+
+// =============================================================================
+// 6. W21: cancelBtn Tooltip, aria-label, 0 Steady-Frame Writes & Minimal-Mock-DOM Safety
+// =============================================================================
+
+describe('W21: PactReplaceModal cancelBtn clarity & minimal-mock-DOM hardening', () => {
+  it('equips cancelBtn at mount-once with truthful Chinese title & aria-label and performs 0 writes to cancelBtn across repeated open()/close()', () => {
+    activeHarness = installDomHarness();
+    const modal = mountPactReplaceModal(activeHarness.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel: vi.fn(),
+    });
+
+    try {
+      const cancelBtn = activeHarness.host.findByClass('nc-pact-replace-cancel')!;
+      expect(cancelBtn).not.toBeNull();
+      expect(cancelBtn.textContent).toBe('取消 [Esc]');
+
+      // Equipped at mount-once BEFORE open()
+      expect(cancelBtn.title.length).toBeGreaterThan(0);
+      expect(cancelBtn.title).toContain('[Esc]');
+      expect(cancelBtn.title).toContain('取消');
+      expect(cancelBtn.title).toContain('不消耗');
+      expect(cancelBtn.title).toContain('结契');
+      expect(cancelBtn.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      assertCleanPlayerCopy(cancelBtn.title, 'cancelBtn title');
+
+      const ariaLabel = cancelBtn.getAttribute('aria-label') ?? '';
+      expect(ariaLabel.length).toBeGreaterThan(0);
+      expect(ariaLabel).toContain('Esc');
+      expect(ariaLabel).toContain('取消');
+      expect(ariaLabel).toContain('不消耗');
+      expect(ariaLabel).toContain('结契');
+      expect(ariaLabel).not.toMatch(/[\u0000-\u001f\u007f]/);
+      assertCleanPlayerCopy(ariaLabel, 'cancelBtn aria-label');
+
+      // Track writes to cancelBtn.title and cancelBtn.setAttribute across open/reopen/close
+      let cancelTitleWrites = 0;
+      let cancelAttrWrites = 0;
+      let curTitle = cancelBtn.title;
+      Object.defineProperty(cancelBtn, 'title', {
+        configurable: true,
+        get: () => curTitle,
+        set: (v: string) => {
+          cancelTitleWrites += 1;
+          curTitle = v;
+        },
+      });
+      const origSetAttr = cancelBtn.setAttribute.bind(cancelBtn);
+      cancelBtn.setAttribute = (name: string, value: string): void => {
+        cancelAttrWrites += 1;
+        origSetAttr(name, value);
+      };
+
+      const reqNormal = makeFirstNightRequest({ targetAlreadyInCodex: false, recommendedSlotIndex: 2 });
+      const reqBound = makeFirstNightRequest({ targetAlreadyInCodex: true, recommendedSlotIndex: 2 });
+      const reqDup = makeFirstNightRequest({
+        targetName: '檐鸣兽',
+        targetSpeciesId: 'echo_eave',
+        targetAlreadyInCodex: true,
+        recommendedSlotIndex: -1,
+      });
+
+      modal.open(reqNormal);
+      modal.open(reqNormal);
+      modal.open(reqBound);
+      modal.open(reqDup);
+      modal.close();
+
+      expect(cancelTitleWrites).toBe(0);
+      expect(cancelAttrWrites).toBe(0);
+
+      // Existing locked contracts preserved
+      modal.open(reqNormal);
+      const recommendNote = activeHarness.host.findByClass('nc-pact-replace-recommend-note')!;
+      const codexBtn = activeHarness.host.findByClass('nc-pact-replace-codex-btn')!;
+      expect(recommendNote.hidden).toBe(true);
+      expect(codexBtn.title).toContain('永久收录新种进兽谱并计入共鸣');
+      expect(codexBtn.getAttribute('aria-label')).toContain('仅结契入谱');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives bare minimal mock DOM (missing setAttribute/removeAttribute/classList/replaceChildren/remove/style/blur/getContext & undefined global DOM constructors) across mount -> open -> click -> close -> destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+      'HTMLCanvasElement',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareMockEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      title?: string;
+      width: number;
+      height: number;
+      parentNode: BareMockEl | null;
+      readonly children: BareMockEl[];
+      readonly listeners: Array<{ type: string; listener: (event: unknown) => void }>;
+      appendChild(child: BareMockEl): BareMockEl;
+      removeChild(child: BareMockEl): BareMockEl;
+      addEventListener(type: string, listener: (event: unknown) => void): void;
+      removeEventListener(type: string, listener: (event: unknown) => void): void;
+      click(): void;
+    }
+
+    const createBareEl = (tag: string): BareMockEl => {
+      const el: BareMockEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        width: 0,
+        height: 0,
+        parentNode: null,
+        children: [],
+        listeners: [],
+        appendChild(child: BareMockEl): BareMockEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareMockEl): BareMockEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener(type: string, listener: (event: unknown) => void): void {
+          el.listeners.push({ type, listener });
+        },
+        removeEventListener(type: string, listener: (event: unknown) => void): void {
+          const idx = el.listeners.findIndex((e) => e.type === type && e.listener === listener);
+          if (idx >= 0) el.listeners.splice(idx, 1);
+        },
+        click(): void {
+          for (const entry of [...el.listeners]) {
+            if (entry.type === 'click') entry.listener({ target: el });
+          }
+        },
+      };
+      return el;
+    };
+
+    const findAllBare = (root: BareMockEl, pred: (n: BareMockEl) => boolean): BareMockEl[] => {
+      const out: BareMockEl[] = [];
+      const walk = (n: BareMockEl): void => {
+        if (pred(n)) out.push(n);
+        for (const c of n.children) walk(c);
+      };
+      walk(root);
+      return out;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node', 'HTMLCanvasElement'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const onSelectSlot = vi.fn();
+      const onCancel = vi.fn();
+      const modal = mountPactReplaceModal(host as unknown as HTMLElement, {
+        onSelectSlot,
+        onCancel,
+      });
+
+      const richSlots: readonly PactReplaceSlotOption[] = [
+        makeStarterSlots()[0]!,
+        {
+          ...makeStarterSlots()[1]!,
+          unit: makeUnit({
+            speciesId: 'corrode_moss',
+            name: '苔蚀兽',
+            clan: 'corrode',
+            element: 'wood',
+            hp: 60,
+            maxHp: 84,
+            affixes: [
+              { id: 'affix_a', name: '迅捷', summary: '速度 +2', polarity: 'positive' },
+              { id: 'affix_b', name: '铁甲', summary: '防御 +3', polarity: 'tradeoff' },
+            ],
+          }),
+        },
+        makeStarterSlots()[2]!,
+      ];
+
+      const normalReq = makeFirstNightRequest({
+        slots: richSlots,
+        targetAlreadyInCodex: false,
+        recommendedSlotIndex: 2,
+      });
+      const codexRecReq = makeFirstNightRequest({
+        targetName: '檐鸣兽',
+        targetSpeciesId: 'echo_eave',
+        targetAlreadyInCodex: true,
+        recommendedSlotIndex: -1,
+      });
+
+      expect(() => modal.open(normalReq)).not.toThrow();
+      const cancelBtn = findAllBare(host, (n) => n.className.includes('nc-pact-replace-cancel'))[0]!;
+      const codexBtn = findAllBare(host, (n) => n.className.includes('nc-pact-replace-codex-btn'))[0]!;
+      expect(cancelBtn.title).toContain('[Esc]');
+      expect(cancelBtn.title).toContain('不消耗');
+
+      // Click cancel (exercises cancelBtn.blur?.() + safeClearChildren + safeRemoveClass)
+      expect(() => cancelBtn.click()).not.toThrow();
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(modal.isOpen()).toBe(false);
+
+      // Reopen codex-recommended -> click codexOnlyBtn (exercises codexOnlyBtn.blur?.())
+      expect(() => modal.open(codexRecReq)).not.toThrow();
+      expect(() => codexBtn.click()).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledWith(0, -1);
+
+      // Reopen normal -> close -> verify safeClearChildren drained slotsGrid via removeChild -> destroy removes backdrop via safeRemoveNode
+      expect(() => modal.open(normalReq)).not.toThrow();
+      const slotsGrid = findAllBare(host, (n) => n.className.includes('nc-pact-replace-slots'))[0]!;
+      expect(slotsGrid.children.length).toBe(3);
+      expect(() => modal.close()).not.toThrow();
+      expect(slotsGrid.children.length).toBe(0);
+      expect(() => modal.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
+
+  it('enforces W21 static guardrails on src/ui/pactReplaceModal.ts (zero .title.length, zero bare setAttribute/removeAttribute/replaceChildren/remove/blur)', () => {
+    const src = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'src/ui/pactReplaceModal.ts'),
+      'utf8',
+    );
+    expect(src).not.toContain('.title.length');
+    expect(findForbiddenTerm(src)).toBeNull();
+    expect(src.match(/\.setAttribute\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeSetAttr\b/);
+    expect(src.match(/\.removeAttribute\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeRemoveAttr\b/);
+    expect(src.match(/\.replaceChildren\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeClearChildren\b/);
+    expect(src.match(/(?<!classList)\.remove\s*\(/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/function\s+safeRemoveNode\b/);
+    expect(src).not.toMatch(/\.blur\s*\(/);
+  });
+});

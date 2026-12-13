@@ -61,6 +61,42 @@ export interface PactReplaceModalController {
   destroy(): void;
 }
 
+interface FocusableLike {
+  focus?: () => void;
+  readonly isConnected?: boolean;
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function isNodeLike(value: unknown): value is HTMLElement {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return true;
+}
+
+function isButtonLike(value: unknown): value is HTMLButtonElement {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLButtonElement !== 'undefined') {
+    return value instanceof HTMLButtonElement;
+  }
+  const tag = (value as { readonly tagName?: unknown }).tagName;
+  return typeof tag === 'string' && tag.toUpperCase() === 'BUTTON';
+}
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -74,6 +110,84 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
     el.textContent = text;
   }
   return el;
+}
+
+function safeSetAttr(el: HTMLElement, name: string, value: string): void {
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
+function safeRemoveAttr(el: HTMLElement, name: string): void {
+  if (typeof el.removeAttribute === 'function') {
+    el.removeAttribute(name);
+  }
+}
+
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  el.textContent = '';
+  if (el.children && typeof el.removeChild === 'function') {
+    while (el.children.length > 0) {
+      const child = el.children[el.children.length - 1];
+      if (!child) break;
+      el.removeChild(child);
+    }
+  }
+}
+
+function safeRemoveNode(el: HTMLElement): void {
+  if (typeof el.remove === 'function') {
+    el.remove();
+  } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+    el.parentNode.removeChild(el);
+  }
+}
+
+function safeAddClass(el: HTMLElement, ...tokens: string[]): void {
+  if (el.classList && typeof el.classList.add === 'function') {
+    el.classList.add(...tokens);
+    return;
+  }
+  const list = (el.className || '').split(/\s+/).filter(Boolean);
+  let changed = false;
+  for (const token of tokens) {
+    if (token && !list.includes(token)) {
+      list.push(token);
+      changed = true;
+    }
+  }
+  if (changed) {
+    el.className = list.join(' ');
+  }
+}
+
+function safeRemoveClass(el: HTMLElement, ...tokens: string[]): void {
+  if (el.classList && typeof el.classList.remove === 'function') {
+    el.classList.remove(...tokens);
+    return;
+  }
+  const removeSet = new Set(tokens);
+  const list = (el.className || '').split(/\s+/).filter(Boolean);
+  const next = list.filter((t) => !removeSet.has(t));
+  if (next.length !== list.length) {
+    el.className = next.join(' ');
+  }
+}
+
+function safeToggleClass(el: HTMLElement, token: string, force: boolean): void {
+  if (el.classList && typeof el.classList.toggle === 'function') {
+    el.classList.toggle(token, force);
+    return;
+  }
+  if (force) {
+    safeAddClass(el, token);
+  } else {
+    safeRemoveClass(el, token);
+  }
 }
 
 const MAX_PACT_REPLACE_SLOTS = 12;
@@ -197,10 +311,12 @@ function drawMiniSprite(
   const target = Math.max(1, Math.round(cssSize * dpr));
   canvas.width = target;
   canvas.height = target;
-  canvas.style.width = `${cssSize}px`;
-  canvas.style.height = `${cssSize}px`;
+  if (canvas.style) {
+    canvas.style.width = `${cssSize}px`;
+    canvas.style.height = `${cssSize}px`;
+  }
 
-  const ctx = canvas.getContext('2d');
+  const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
   if (!ctx) {
     return;
   }
@@ -399,6 +515,10 @@ const CODEX_ONLY_DEFAULT_ARIA =
   '仅结契入谱，保留当前三兽（弹窗内快捷键 0；战中按 Shift+P 可跳过本窗直接仅入谱）';
 const CODEX_ONLY_RECOMMENDED_ARIA =
   '推荐仅结契入谱，保留当前三兽（弹窗内快捷键 0、Enter 或 P；战中按 Shift+P 可跳过本窗直接仅入谱）';
+const CANCEL_REPLACE_TITLE =
+  '取消本次换位结契并返回当前战局，不消耗本回合与结契次数（快捷键 [Esc]）';
+const CANCEL_REPLACE_ARIA =
+  '取消本次换位结契，返回当前战局，不消耗本回合与结契次数（快捷键 Esc）';
 
 interface PactReplaceRecommendation {
   readonly effectiveRecommendedSlot: number;
@@ -528,7 +648,7 @@ export function mountPactReplaceModal(
   let openState = false;
   let currentRequest: PactReplaceRequest | null = null;
   let effectiveRecommendedSlot = -1;
-  let previouslyFocused: HTMLElement | null = null;
+  let previouslyFocused: FocusableLike | null = null;
   let renderedSlotButtons: Array<{
     readonly slotIndex: number;
     readonly disabled: boolean;
@@ -540,16 +660,16 @@ export function mountPactReplaceModal(
 
   const titleId = `nc-pact-replace-title-${nextPactReplaceId++}`;
   const card = createEl('section', 'nc-pact-replace-card nc-panel-frame');
-  card.setAttribute('role', 'dialog');
-  card.setAttribute('aria-modal', 'true');
-  card.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(card, 'role', 'dialog');
+  safeSetAttr(card, 'aria-modal', 'true');
+  safeSetAttr(card, 'aria-labelledby', titleId);
   card.tabIndex = -1;
 
   // Header
   const header = createEl('header', 'nc-pact-replace-header');
   const titleRow = createEl('div', 'nc-pact-replace-title-row');
   const targetSpriteCanvas = createEl('canvas', 'nc-canvas-icon nc-pact-replace-target-sprite');
-  targetSpriteCanvas.setAttribute('aria-hidden', 'true');
+  safeSetAttr(targetSpriteCanvas, 'aria-hidden', 'true');
   targetSpriteCanvas.hidden = true;
   const titleEl = createEl('h2', 'nc-pact-replace-title', '');
   titleEl.id = titleId;
@@ -599,8 +719,8 @@ export function mountPactReplaceModal(
 
   // Party slot list (all 3 slots)
   const slotsGrid = createEl('div', 'nc-pact-replace-slots');
-  slotsGrid.setAttribute('role', 'group');
-  slotsGrid.setAttribute('aria-label', '选择要替换的队伍席位');
+  safeSetAttr(slotsGrid, 'role', 'group');
+  safeSetAttr(slotsGrid, 'aria-label', '选择要替换的队伍席位');
   card.appendChild(slotsGrid);
 
   // Footer
@@ -619,12 +739,16 @@ export function mountPactReplaceModal(
     CODEX_ONLY_DEFAULT_LABEL,
   );
   codexOnlyBtn.type = 'button';
-  codexOnlyBtn.dataset.slotIndex = '-1';
-  codexOnlyBtn.dataset.action = 'codex-only';
+  if (codexOnlyBtn.dataset) {
+    codexOnlyBtn.dataset.slotIndex = '-1';
+    codexOnlyBtn.dataset.action = 'codex-only';
+  }
   codexOnlyBtn.title = CODEX_ONLY_DEFAULT_TITLE;
-  codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
+  safeSetAttr(codexOnlyBtn, 'aria-label', CODEX_ONLY_DEFAULT_ARIA);
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
   cancelBtn.type = 'button';
+  cancelBtn.title = CANCEL_REPLACE_TITLE;
+  safeSetAttr(cancelBtn, 'aria-label', CANCEL_REPLACE_ARIA);
   actions.appendChild(codexOnlyBtn);
   actions.appendChild(cancelBtn);
   footer.appendChild(footerHint);
@@ -643,18 +767,15 @@ export function mountPactReplaceModal(
       canvas.height = 0;
     }
     renderedSlotCanvases = [];
-    slotsGrid.replaceChildren();
+    safeClearChildren(slotsGrid);
   }
 
   function restoreFocus(): void {
-    if (
-      previouslyFocused &&
-      previouslyFocused.isConnected &&
-      typeof previouslyFocused.focus === 'function'
-    ) {
-      previouslyFocused.focus();
-    }
+    const target = previouslyFocused;
     previouslyFocused = null;
+    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
+      target.focus?.();
+    }
   }
 
   function closeInternal(): void {
@@ -665,8 +786,11 @@ export function mountPactReplaceModal(
     renderedSlotButtons = [];
     guidanceNoteEl.hidden = true;
     guidanceNoteEl.textContent = '';
-    delete guidanceNoteEl.dataset.guidanceTone;
-    guidanceNoteEl.classList.remove(
+    if (guidanceNoteEl.dataset) {
+      delete guidanceNoteEl.dataset.guidanceTone;
+    }
+    safeRemoveClass(
+      guidanceNoteEl,
       'nc-pact-replace-guidance--new-species',
       'nc-pact-replace-guidance--general',
     );
@@ -737,17 +861,20 @@ export function mountPactReplaceModal(
   }
 
   function findSlotButtonFromTarget(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof HTMLElement)) {
+    if (!isNodeLike(target)) {
       return null;
     }
     if (typeof target.closest === 'function') {
       const matched = target.closest('button[data-slot-index]');
-      if (matched instanceof HTMLButtonElement) {
+      if (isButtonLike(matched)) {
         return matched;
       }
     }
     for (const entry of renderedSlotButtons) {
-      if (entry.button === target || entry.button.contains(target)) {
+      if (
+        entry.button === target ||
+        (typeof entry.button.contains === 'function' && entry.button.contains(target))
+      ) {
         return entry.button;
       }
     }
@@ -762,24 +889,24 @@ export function mountPactReplaceModal(
     if (!btn || btn.disabled) {
       return;
     }
-    const rawIdx = btn.dataset.slotIndex;
+    const rawIdx = btn.dataset?.slotIndex;
     if (rawIdx === undefined || !STRICT_NON_NEG_INT_RE.test(rawIdx)) {
       return;
     }
     const slotIdx = Number(rawIdx);
     if (Number.isInteger(slotIdx) && slotIdx >= 0 && slotIdx <= MAX_PACT_REPLACE_SLOT_INDEX) {
-      btn.blur();
+      btn.blur?.();
       confirmSlot(slotIdx);
     }
   };
 
   const onCodexOnlyClick = (): void => {
-    codexOnlyBtn.blur();
+    codexOnlyBtn.blur?.();
     confirmSlot(-1);
   };
 
   const onCancelClick = (): void => {
-    cancelBtn.blur();
+    cancelBtn.blur?.();
     cancelModal();
   };
 
@@ -862,10 +989,12 @@ export function mountPactReplaceModal(
     }
 
     const docActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const cardContains = (node: unknown): boolean =>
+      node !== null && typeof card.contains === 'function' && card.contains(node as Node);
     const activeEl =
-      docActive !== null && card.contains(docActive)
+      docActive !== null && cardContains(docActive)
         ? docActive
-        : event.target instanceof HTMLElement && card.contains(event.target)
+        : isNodeLike(event.target) && cardContains(event.target)
           ? event.target
           : (docActive ?? event.target);
 
@@ -919,7 +1048,7 @@ export function mountPactReplaceModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        card.focus();
+        card.focus?.();
         return;
       }
       const first = focusables[0];
@@ -933,7 +1062,7 @@ export function mountPactReplaceModal(
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus();
+          last.focus?.();
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
@@ -942,7 +1071,7 @@ export function mountPactReplaceModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus();
+        first.focus?.();
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
@@ -976,16 +1105,18 @@ export function mountPactReplaceModal(
         curIdx === -1
           ? 0
           : (curIdx + delta + focusables.length) % focusables.length;
-      focusables[nextIdx]?.focus();
+      focusables[nextIdx]?.focus?.();
       handlers?.onUiSound?.('focus');
     }
   };
 
-  slotsGrid.addEventListener('click', onSlotsClick);
-  codexOnlyBtn.addEventListener('click', onCodexOnlyClick);
-  cancelBtn.addEventListener('click', onCancelClick);
-  backdrop.addEventListener('click', onBackdropClick);
-  if (typeof window !== 'undefined') {
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  slotsGrid.addEventListener?.('click', onSlotsClick);
+  codexOnlyBtn.addEventListener?.('click', onCodexOnlyClick);
+  cancelBtn.addEventListener?.('click', onCancelClick);
+  backdrop.addEventListener?.('click', onBackdropClick);
+  if (hasWindowListeners) {
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
   container.appendChild(backdrop);
@@ -1111,36 +1242,41 @@ export function mountPactReplaceModal(
     const guidanceNote = formatPactReplaceGuidanceNote(request, recommendation);
 
     if (isCodexOnlyRecommended) {
-      codexOnlyBtn.classList.add('nc-pact-replace-codex-btn--recommended');
-      codexOnlyBtn.setAttribute('aria-current', 'true');
+      safeAddClass(codexOnlyBtn, 'nc-pact-replace-codex-btn--recommended');
+      safeSetAttr(codexOnlyBtn, 'aria-current', 'true');
       codexOnlyBtn.textContent = CODEX_ONLY_RECOMMENDED_LABEL;
-      codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_RECOMMENDED_ARIA);
+      safeSetAttr(codexOnlyBtn, 'aria-label', CODEX_ONLY_RECOMMENDED_ARIA);
       recommendNoteEl.hidden = false;
       recommendNoteEl.textContent = guidanceNote;
       guidanceNoteEl.hidden = true;
       guidanceNoteEl.textContent = '';
-      delete guidanceNoteEl.dataset.guidanceTone;
-      guidanceNoteEl.classList.remove(
+      if (guidanceNoteEl.dataset) {
+        delete guidanceNoteEl.dataset.guidanceTone;
+      }
+      safeRemoveClass(
+        guidanceNoteEl,
         'nc-pact-replace-guidance--new-species',
         'nc-pact-replace-guidance--general',
       );
     } else {
-      codexOnlyBtn.classList.remove('nc-pact-replace-codex-btn--recommended');
-      codexOnlyBtn.removeAttribute?.('aria-current');
+      safeRemoveClass(codexOnlyBtn, 'nc-pact-replace-codex-btn--recommended');
+      safeRemoveAttr(codexOnlyBtn, 'aria-current');
       codexOnlyBtn.textContent = CODEX_ONLY_DEFAULT_LABEL;
-      codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
+      safeSetAttr(codexOnlyBtn, 'aria-label', CODEX_ONLY_DEFAULT_ARIA);
       recommendNoteEl.hidden = true;
       recommendNoteEl.textContent = '';
       guidanceNoteEl.hidden = guidanceNote.length === 0;
       guidanceNoteEl.textContent = guidanceNote;
       const isNewSpecies = request.targetAlreadyInCodex === false;
-      guidanceNoteEl.dataset.guidanceTone = isNewSpecies
-        ? 'new-species'
-        : request.targetAlreadyInCodex === true
-          ? 'already-bound'
-          : 'general';
-      guidanceNoteEl.classList.toggle('nc-pact-replace-guidance--new-species', isNewSpecies);
-      guidanceNoteEl.classList.toggle('nc-pact-replace-guidance--general', !isNewSpecies);
+      if (guidanceNoteEl.dataset) {
+        guidanceNoteEl.dataset.guidanceTone = isNewSpecies
+          ? 'new-species'
+          : request.targetAlreadyInCodex === true
+            ? 'already-bound'
+            : 'general';
+      }
+      safeToggleClass(guidanceNoteEl, 'nc-pact-replace-guidance--new-species', isNewSpecies);
+      safeToggleClass(guidanceNoteEl, 'nc-pact-replace-guidance--general', !isNewSpecies);
     }
 
     renderedSlotButtons = [];
@@ -1149,7 +1285,7 @@ export function mountPactReplaceModal(
       canvas.height = 0;
     }
     renderedSlotCanvases = [];
-    slotsGrid.replaceChildren();
+    safeClearChildren(slotsGrid);
 
     const slotScanLimit = Math.min(safeSlots.length, MAX_PACT_REPLACE_SLOTS);
     for (let displayIdx = 0; displayIdx < slotScanLimit; displayIdx += 1) {
@@ -1167,17 +1303,19 @@ export function mountPactReplaceModal(
 
       const btn = createEl('button', 'nc-pact-replace-slot');
       btn.type = 'button';
-      btn.dataset.slotIndex = String(slotIndex);
+      if (btn.dataset) {
+        btn.dataset.slotIndex = String(slotIndex);
+      }
 
       if (isLivingActive) {
         btn.disabled = true;
-        btn.setAttribute('aria-disabled', 'true');
-        btn.classList.add('nc-pact-replace-slot--disabled');
+        safeSetAttr(btn, 'aria-disabled', 'true');
+        safeAddClass(btn, 'nc-pact-replace-slot--disabled');
       } else if (isRecommended) {
-        btn.classList.add('nc-pact-replace-slot--recommended');
-        btn.setAttribute('aria-current', 'true');
+        safeAddClass(btn, 'nc-pact-replace-slot--recommended');
+        safeSetAttr(btn, 'aria-current', 'true');
       } else if (isFainted) {
-        btn.classList.add('nc-pact-replace-slot--fainted');
+        safeAddClass(btn, 'nc-pact-replace-slot--fainted');
       }
 
       // Top row: positional hotkey badge ([1]..[3] only; omit unreachable [4+] badges) + state tag
@@ -1219,7 +1357,7 @@ export function mountPactReplaceModal(
       // Identity row: procedural sprite + name + clan/element
       const identityRow = createEl('div', 'nc-pact-replace-identity');
       const spriteCanvas = createEl('canvas', 'nc-canvas-icon nc-pact-replace-sprite');
-      spriteCanvas.setAttribute('aria-hidden', 'true');
+      safeSetAttr(spriteCanvas, 'aria-hidden', 'true');
       const safeUnitClan = resolveSafeClan(unit.clan);
       const safeUnitElement = resolveSafeElement(unit.element);
       drawMiniSprite(
@@ -1271,7 +1409,9 @@ export function mountPactReplaceModal(
           ? 'nc-pact-replace-bar-fill nc-pact-replace-bar-fill--empty'
           : 'nc-pact-replace-bar-fill',
       );
-      barFill.style.width = `${hpPct}%`;
+      if (barFill.style) {
+        barFill.style.width = `${hpPct}%`;
+      }
       barTrack.appendChild(barFill);
       hpWrap.appendChild(barTrack);
       btn.appendChild(hpWrap);
@@ -1331,28 +1471,33 @@ export function mountPactReplaceModal(
       if (affixSummaryEntries.length > 0) {
         const summaryEl = createEl('div', 'nc-pact-replace-affix-summary');
         // Override CSS -webkit-box 2-line clamp so 2-affix allies render every affix on its own readable line.
-        summaryEl.style.display = 'flex';
-        summaryEl.style.flexDirection = 'column';
-        summaryEl.style.gap = '2px';
-        summaryEl.style.overflow = 'visible';
-        summaryEl.style.webkitLineClamp = 'unset';
+        if (summaryEl.style) {
+          summaryEl.style.display = 'flex';
+          summaryEl.style.flexDirection = 'column';
+          summaryEl.style.gap = '2px';
+          summaryEl.style.overflow = 'visible';
+          summaryEl.style.webkitLineClamp = 'unset';
+        }
         for (let i = 0; i < affixSummaryEntries.length; i += 1) {
           const entry = affixSummaryEntries[i];
           if (!entry) continue;
           const lineText =
             i < affixSummaryEntries.length - 1 ? `${entry.compactLine}\n` : entry.compactLine;
           const lineEl = createEl('div', 'nc-pact-replace-affix-line', lineText);
-          lineEl.style.lineHeight = '1.3';
+          if (lineEl.style) {
+            lineEl.style.lineHeight = '1.3';
+          }
           lineEl.title = entry.fullLine;
           summaryEl.appendChild(lineEl);
         }
         const fullTooltip = affixSummaryEntries.map((entry) => entry.fullLine).join('\n');
         summaryEl.title = fullTooltip;
-        summaryEl.setAttribute('aria-label', fullTooltip);
+        safeSetAttr(summaryEl, 'aria-label', fullTooltip);
         btn.appendChild(summaryEl);
       }
 
-      btn.setAttribute(
+      safeSetAttr(
+        btn,
         'aria-label',
         isLivingActive
           ? `席位 ${displaySlotNumber} ${safeUnitName}，当前主战不可替换`
@@ -1373,10 +1518,8 @@ export function mountPactReplaceModal(
       return;
     }
     if (!openState) {
-      previouslyFocused =
-        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
+      const active: unknown = typeof document !== 'undefined' ? document.activeElement : null;
+      previouslyFocused = isFocusableLike(active) ? active : null;
     }
     currentRequest = request;
     openState = true;
@@ -1393,7 +1536,7 @@ export function mountPactReplaceModal(
           )?.button ??
           renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
           codexOnlyBtn;
-    initialFocusBtn.focus();
+    initialFocusBtn.focus?.();
   }
 
   function close(): void {
@@ -1418,14 +1561,18 @@ export function mountPactReplaceModal(
     renderedSlotButtons = [];
     releaseRenderedCanvases();
     previouslyFocused = null;
-    slotsGrid.removeEventListener('click', onSlotsClick);
-    codexOnlyBtn.removeEventListener('click', onCodexOnlyClick);
-    cancelBtn.removeEventListener('click', onCancelClick);
-    backdrop.removeEventListener('click', onBackdropClick);
-    if (typeof window !== 'undefined') {
+    slotsGrid.removeEventListener?.('click', onSlotsClick);
+    codexOnlyBtn.removeEventListener?.('click', onCodexOnlyClick);
+    cancelBtn.removeEventListener?.('click', onCancelClick);
+    backdrop.removeEventListener?.('click', onBackdropClick);
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    backdrop.remove();
+    safeRemoveNode(backdrop);
   }
 
   return { open, close, isOpen, destroy };
