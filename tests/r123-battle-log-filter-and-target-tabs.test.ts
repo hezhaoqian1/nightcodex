@@ -835,15 +835,24 @@ describe('R123 — Battle Log Filter Pills, Default Front Tab Distinction & Targ
       expect(titleEl.textContent).toBe('玄甲前兽');
       expect(getTabs()).toHaveLength(3);
 
-      // 1. Focus OUTSIDE .nc-target-pop-tabs -> ArrowRight MUST be ignored
-      env.docObj.activeElement = env.docBody;
-      const outsideRes = env.dispatchWindowKeyDown('ArrowRight');
-      expect(outsideRes.defaultPrevented).toBe(false);
+      // 1. External interactive focus (e.g. an external button) -> ArrowRight MUST be ignored;
+      //    while BODY / targetPopover focus when [T] is open switches tabs directly without stealing BODY focus!
+      const extBtn = document.createElement('button') as unknown as FakeElement;
+      env.docBody.appendChild(extBtn);
+      env.docObj.activeElement = extBtn;
+      const extRes = env.dispatchWindowKeyDown('ArrowRight', { target: extBtn });
+      expect(extRes.defaultPrevented).toBe(false);
       expect(titleEl.textContent).toBe('玄甲前兽');
 
+      env.docObj.activeElement = env.docBody;
+      const bodyRightRes = env.dispatchWindowKeyDown('ArrowRight');
+      expect(bodyRightRes.defaultPrevented).toBe(true);
+      expect(titleEl.textContent).toBe('裂雾蚀兽');
+      expect(env.docObj.activeElement, 'ArrowRight from BODY must preserve BODY focus').toBe(env.docBody);
+
       env.docObj.activeElement = targetPop;
-      const onPopoverRes = env.dispatchWindowKeyDown('ArrowRight', { target: targetPop });
-      expect(onPopoverRes.defaultPrevented).toBe(false);
+      const onPopoverLeftRes = env.dispatchWindowKeyDown('ArrowLeft', { target: targetPop });
+      expect(onPopoverLeftRes.defaultPrevented).toBe(true);
       expect(titleEl.textContent).toBe('玄甲前兽');
 
       // 2. Focus INSIDE .nc-target-pop-tabs on tab 0 -> ArrowRight moves to tab 1 & restores focus

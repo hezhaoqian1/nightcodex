@@ -148,6 +148,16 @@ function hasCanvasDrawCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   );
 }
 
+function hasCanvasMetricsCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx == null || typeof ctx !== 'object') return false;
+  const c = ctx as Record<string, unknown>;
+  return (
+    typeof c['save'] === 'function' &&
+    typeof c['restore'] === 'function' &&
+    typeof c['measureText'] === 'function'
+  );
+}
+
 function hasEmblemCtx(ctx: CanvasRenderingContext2D): boolean {
   return (
     typeof ctx.translate === 'function' &&
@@ -692,6 +702,7 @@ interface TruncCacheEntry {
 }
 let TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
 let PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
+let METRICS_PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
 const EMPTY_TRUNC: { readonly text: string; readonly width: number } = { text: '', width: 0 };
 
 function truncateToWidthCached(
@@ -757,6 +768,7 @@ export function releaseBossStageContextCaches(ctx?: CanvasRenderingContext2D | n
     WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, CtxWidthCache>();
     TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
     PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
+    METRICS_PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
     return;
   }
   if (typeof ctx !== 'object' && typeof ctx !== 'function') {
@@ -782,6 +794,11 @@ export function releaseBossStageContextCaches(ctx?: CanvasRenderingContext2D | n
   }
   try {
     PREWARMED_CTX.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakSet keys.
+  }
+  try {
+    METRICS_PREWARMED_CTX.delete(ctx);
   } catch {
     // Degrade cleanly on hostile/revoked proxies or invalid WeakSet keys.
   }
@@ -3520,14 +3537,180 @@ const PREWARM_SLICE0_ENTRANCE_ARCHETYPES: readonly BossStageArchetypeId[] = [
 ];
 
 function prewarmBossChargeMeasureCache(ctx: CanvasRenderingContext2D): void {
-  ctx.save();
-  try {
-    for (let i = 0; i < PREWARM_WIDTH_ENTRIES.length; i += 1) {
-      const item = PREWARM_WIDTH_ENTRIES[i]!;
-      measurePx(ctx, item.font, item.text, item.fontPx);
+  for (let i = 0; i < PREWARM_WIDTH_ENTRIES.length; i += 1) {
+    const item = PREWARM_WIDTH_ENTRIES[i]!;
+    measurePx(ctx, item.font, item.text, item.fontPx);
+  }
+}
+
+function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStageHudView): void {
+  const rawMaxHp = nonNegInt(view.maxHp, 0);
+  const maxHp = Math.max(1, rawMaxHp || 1);
+  const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
+  const isResolved = hp <= 0 || view.resolvedOutcome !== undefined;
+  const displayHp = isResolved ? 0 : hp;
+  const shield = isResolved ? 0 : nonNegInt(view.shield, 0);
+  const weak = isResolved ? 0 : nonNegInt(view.weakness, 0);
+  const enrage = isResolved ? 0 : nonNegInt(view.enrageStacks, 0);
+  const host = nonNegInt(view.effectiveHostility, 0);
+  const sel = !isResolved && view.isSelectedTarget === true;
+  const hasLivingAdds = view.hasLivingAdds !== false;
+
+  const t = trimStr(view.bossTitle);
+  const n = trimStr(view.bossName);
+  const baseName = t.length > 0 && n.length > 0 && t !== n && !t.includes(n) ? `${t} · ${n}` : t || n;
+  const nmL = sel && baseName.length > 0 ? `◎ ${baseName}` : baseName;
+  const phT = trimStr(view.phaseTitle);
+  const inT = trimStr(view.intentSummary);
+
+  if (!isResolved) {
+    measurePx(ctx, FONT_SANS_12_B, getElementCounterLabel(view.element), 12);
+    if (enrage > 0) {
+      measurePx(ctx, FONT_SANS_12_B, `激怒×${enrage}`, 12);
     }
+    if (Array.isArray(view.statuses)) {
+      for (let i = 0; i < view.statuses.length; i += 1) {
+        const st = view.statuses[i];
+        if (!st || typeof st !== 'object' || typeof st.stacks !== 'number' || !Number.isFinite(st.stacks)) continue;
+        const stacks = Math.floor(st.stacks);
+        if (stacks <= 0) continue;
+        const id = trimStr(st.id);
+        const label = resolveStatusPillLabel(st, id);
+        if (label.length > 0) {
+          measurePx(ctx, FONT_SANS_12_B, `${label}×${stacks}`, 12);
+        }
+      }
+    }
+  }
+  if (nmL.length > 0) measurePx(ctx, FONT_SERIF_14, nmL, 14);
+  if (baseName.length > 0 && baseName !== nmL) measurePx(ctx, FONT_SERIF_14, baseName, 14);
+  if (phT.length > 0) measurePx(ctx, FONT_SANS_12_M, phT, 12);
+  if (inT.length > 0) measurePx(ctx, FONT_SANS_12_M, inT, 12);
+
+  measurePx(ctx, FONT_MONO_12, `气血 ${displayHp}/${maxHp}`, 12);
+  if (shield > 0) measurePx(ctx, FONT_MONO_12, `盾 +${shield}`, 12);
+  if (weak > 0) measurePx(ctx, FONT_MONO_12, `虚弱 ${weak}/5`, 12);
+  if (!isResolved) measurePx(ctx, FONT_MONO_12, `敌意 ${host}`, 12);
+
+  if (Array.isArray(view.phaseThresholdsBp)) {
+    for (let i = 0; i < view.phaseThresholdsBp.length; i += 1) {
+      const bp = view.phaseThresholdsBp[i];
+      if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
+      const pct = Math.round(bp / 100);
+      const pctText = pct >= 0 && pct <= 100 ? PCT_LABELS[pct]! : `${pct}%`;
+      measurePx(ctx, FONT_MONO_12, pctText, 12);
+    }
+  }
+
+  const charge = !isResolved ? view.charge : null;
+  if (charge != null) {
+    const rawRem = Number.isFinite(charge.remainingTurns) ? Math.floor(charge.remainingTurns) : 1;
+    const remKey = rawRem <= 0 ? 0 : Math.max(1, rawRem);
+    const power = charge.estimatedPower !== undefined ? nonNegInt(charge.estimatedPower, 0) : 0;
+    const powTgtRow = charge.targetRow === 'back' ? 'back' : 'front';
+    const fullSubject = powTgtRow === 'back' ? '后排' : '对主战';
+    const compactSubject = powTgtRow === 'back' ? '后排' : '主战';
+    const cleanUlt = trimStr(charge.ultimateName);
+    const turnPart = remKey <= 1 ? '本回合释放' : `剩余 ${remKey} 回合`;
+    const compactLead = remKey <= 1 ? '⚠ 本回合释放' : `⚠ 蓄力(余${remKey})`;
+    const chgL = `⚠ 蓄力中（${turnPart}）${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `· ${fullSubject}预计 ${power} 伤` : ''}`;
+    const chgCompactL = `${compactLead}${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `·${compactSubject}${power}伤` : ''}`;
+    const chgShortL = remKey <= 1
+      ? `⚠ 本回合释放${power > 0 ? `·${compactSubject}${power}伤` : '·蓄力'}`
+      : `⚠ 余${remKey}回${power > 0 ? `·${compactSubject}${power}伤` : '·蓄力'}`;
+    measurePx(ctx, FONT_SANS_13_B, chgL, 13);
+    measurePx(ctx, FONT_SANS_13_B, chgCompactL, 13);
+    measurePx(ctx, FONT_SANS_13_B, chgShortL, 13);
+
+    const tgtT = trimStr(charge.targetSummary);
+    if (tgtT.length > 0) measurePx(ctx, FONT_SANS_12_B, tgtT, 12);
+
+    const rawInt = trimStr(charge.interruptLabel) || '打断：按机制反制';
+    const baseInt = hasLivingAdds ? rawInt : stripDeadClearAddsClause(rawInt);
+    const intT = shield > 0 && baseInt.includes('击破护盾') && !SHIELD_REM_RE.test(baseInt)
+      ? baseInt.replace('击破护盾', `击破护盾（余 ${shield}）`)
+      : baseInt;
+    const intCompactT = intT.includes(' 或 ')
+      ? compactMultiRouteInterruptLabel(intT)
+      : intT.replace(COMPACT_ALREADY_WEAK_RE, '再施弱即破(已有$1层)');
+    const intUltraCompactT = intCompactT.replace(ULTRA_COMPACT_ALREADY_WEAK_RE, '再施弱');
+    measurePx(ctx, FONT_SANS_12_B, intT, 12);
+    if (intCompactT !== intT) measurePx(ctx, FONT_SANS_12_B, intCompactT, 12);
+    if (intUltraCompactT !== intCompactT && intUltraCompactT !== intT) {
+      measurePx(ctx, FONT_SANS_12_B, intUltraCompactT, 12);
+    }
+  }
+}
+
+/**
+ * Pure `measureText`-only width-cache warmup safe to execute directly on the live battle
+ * stage `CanvasRenderingContext2D` (zero pixel draws, preserves caller `ctx` state via
+ * `save()`/`restore()`, idempotent via `METRICS_PREWARMED_CTX`, and resets cleanly on
+ * `releaseBossStageContextCaches(ctx)`).
+ */
+export function prewarmBossStageMetrics(ctx: CanvasRenderingContext2D): void {
+  let hasMetrics = false;
+  try {
+    hasMetrics = hasCanvasMetricsCtx(ctx);
+  } catch {
+    hasMetrics = false;
+  }
+  if (!hasMetrics) {
+    return;
+  }
+  let alreadyWarm = false;
+  try {
+    alreadyWarm = METRICS_PREWARMED_CTX.has(ctx);
+  } catch {
+    alreadyWarm = false;
+  }
+  if (alreadyWarm) {
+    return;
+  }
+  let saved = false;
+  try {
+    ctx.save();
+    saved = true;
+  } catch {
+    return;
+  }
+  let completed = false;
+  try {
+    prewarmBossChargeMeasureCache(ctx);
+    for (let i = 0; i < PREWARM_BOSS_HUD_VIEWS.length; i += 1) {
+      prewarmBossHudViewMetrics(ctx, PREWARM_BOSS_HUD_VIEWS[i]!);
+    }
+    for (let i = 0; i < PREWARM_ENTRANCE_ARCHETYPES.length; i += 1) {
+      const meta = getBossPresentationMeta(PREWARM_ENTRANCE_ARCHETYPES[i]!, 1);
+      const entTag = meta.entranceSubtitleTag;
+      const entWarn = meta.warningSummary.startsWith('⚠')
+        ? meta.warningSummary
+        : `⚠ ${meta.warningSummary}`;
+      measurePx(ctx, FONT_SANS_13_B, entTag, 13);
+      measurePx(ctx, FONT_SANS_14_B, entWarn, 14);
+    }
+    measurePx(ctx, FONT_SANS_13_B, '…', 13);
+    completed = true;
+  } catch {
+    // Degrade cleanly on hostile/restricted Canvas2D mocks without escaping exceptions.
   } finally {
-    ctx.restore();
+    if (saved) {
+      try {
+        ctx.restore();
+      } catch {
+        // Degrade cleanly on hostile/restricted Canvas2D mocks.
+      }
+    }
+  }
+  if (completed) {
+    try {
+      const warmedCache = WIDTH_CACHE.get(ctx);
+      if (warmedCache !== undefined && warmedCache.size > 0) {
+        METRICS_PREWARMED_CTX.add(ctx);
+      }
+    } catch {
+      // Degrade cleanly on hostile/revoked proxies or invalid WeakSet keys.
+    }
   }
 }
 
@@ -3652,10 +3835,10 @@ export function prewarmBossStageGraphics(
 
   try {
     if (runAll) {
+      prewarmBossStageMetrics(ctx);
       for (let i = 0; i < PREWARM_BOSS_HUD_VIEWS.length; i += 1) {
         drawBossHudBar(ctx, PREWARM_BOSS_HUD_VIEWS[i]!, 0, false, w);
       }
-      prewarmBossChargeMeasureCache(ctx);
       for (let i = 0; i < PREWARM_ENTRANCE_ARCHETYPES.length; i += 1) {
         drawBossEntranceWarning(ctx, PREWARM_ENTRANCE_ARCHETYPES[i]!, 0, false, w, h, 1);
       }

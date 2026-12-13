@@ -13,6 +13,7 @@ import {
   formatInterruptInstruction,
   getBossPresentationMeta,
   prewarmBossStageGraphics,
+  prewarmBossStageMetrics,
   releaseBossStageContextCaches,
   type BossStageArchetypeId,
   type BossStageHudView,
@@ -38,12 +39,14 @@ interface InstrumentedCanvas {
   saveDepth: number;
   minSaveDepth: number;
   measureCalls: number;
+  pixelDrawCalls: number;
   readonly measureHistory: ColdMeasureMiss[];
   readonly warmedFillGlyphs: Set<string>;
   readonly warmedStrokeGlyphs: Set<string>;
   readonly drawnTexts: string[];
   trackingColdGlyphs: boolean;
   readonly coldGlyphMisses: ColdGlyphMiss[];
+  resetMeasureCounter(): void;
   resetFrameTelemetry(): void;
   beginColdGlyphTracking(): void;
 }
@@ -67,14 +70,20 @@ function createInstrumentedCanvas(
     saveDepth: 0,
     minSaveDepth: 0,
     measureCalls: 0,
+    pixelDrawCalls: 0,
     measureHistory,
     warmedFillGlyphs,
     warmedStrokeGlyphs,
     drawnTexts,
     trackingColdGlyphs: false,
     coldGlyphMisses,
+    resetMeasureCounter() {
+      this.measureCalls = 0;
+      this.measureHistory.length = 0;
+    },
     resetFrameTelemetry() {
       this.measureCalls = 0;
+      this.pixelDrawCalls = 0;
       this.measureHistory.length = 0;
       this.drawnTexts.length = 0;
       this.coldGlyphMisses.length = 0;
@@ -147,14 +156,24 @@ function createInstrumentedCanvas(
     ellipse: noop,
     rect: noop,
     clip: noop,
-    fill: noop,
-    stroke: noop,
-    fillRect: noop,
-    strokeRect: noop,
+    fill(): void {
+      rec.pixelDrawCalls += 1;
+    },
+    stroke(): void {
+      rec.pixelDrawCalls += 1;
+    },
+    fillRect(): void {
+      rec.pixelDrawCalls += 1;
+    },
+    strokeRect(): void {
+      rec.pixelDrawCalls += 1;
+    },
     strokeText(text: string): void {
+      rec.pixelDrawCalls += 1;
       recordGlyphs('stroke', text);
     },
     fillText(text: string): void {
+      rec.pixelDrawCalls += 1;
       drawnTexts.push(text);
       recordGlyphs('fill', text);
     },
@@ -439,7 +458,7 @@ describe('[R121-Play-1] Phase-3 Boss CJK Glyph & Charge-Strip Prewarm', () => {
     ).toEqual([]);
   });
 
-  it('3. micro-sliced prewarm (slices 0..5 on detached wCtx) warms Skia glyph strikes across all 9 boss fonts for live stageCtx (0 cold glyph misses across HUD, charge strip & Phase-3 ceremonies)', () => {
+  it('3. production sequence (6 slices on detached wCtx + prewarmBossStageMetrics on live stageCtx) incurs 0 pixel draws during metrics warmup, 0 cold measureText misses across all 5 bosses × P1-P3 HUD bars at 1280/1024px, and 0 cold Skia glyph misses across HUD + ceremonies', () => {
     // Shared Skia process-global glyph strike cache across detached warmup wCtx -> live stageCtx
     const skiaFillCache = new Set<string>();
     const skiaStrokeCache = new Set<string>();
@@ -453,7 +472,49 @@ describe('[R121-Play-1] Phase-3 Boss CJK Glyph & Charge-Strip Prewarm', () => {
 
     // Separate live stageCtx (simulating ExploreScene main canvas on Floor 5 Turn 33)
     const stageCtx = createInstrumentedCanvas(skiaFillCache, skiaStrokeCache);
+    stageCtx.ctx.font = '700 15px custom-stage-font';
+    prewarmBossStageMetrics(stageCtx.ctx);
+    expect(stageCtx.saveDepth).toBe(0);
+    expect(stageCtx.minSaveDepth).toBe(0);
+    expect(stageCtx.ctx.font, 'prewarmBossStageMetrics must restore caller ctx.font').toBe(
+      '700 15px custom-stage-font',
+    );
+    expect(
+      stageCtx.pixelDrawCalls,
+      'prewarmBossStageMetrics must perform ZERO pixel draws on live stageCtx',
+    ).toBe(0);
+    expect(stageCtx.drawnTexts).toEqual([]);
+    expect(
+      stageCtx.measureCalls,
+      'prewarmBossStageMetrics must warm WIDTH_CACHE cleanly within MAX_TEXT_WIDTH_CACHE (<= 256)',
+    ).toBeGreaterThan(0);
+    expect(stageCtx.measureCalls).toBeLessThanOrEqual(200);
+
+    stageCtx.resetMeasureCounter();
     stageCtx.beginColdGlyphTracking();
+
+    const canonicalMatrixViews = [
+      ...buildAllCanonicalBossPhaseViews({ remainingTurns: 2, isSelectedTarget: true, hasLivingAdds: true }),
+      ...buildAllCanonicalBossPhaseViews({ remainingTurns: 1, isSelectedTarget: false, hasLivingAdds: false }),
+      ...buildAllCanonicalBossPhaseViews({
+        remainingTurns: 2,
+        isSelectedTarget: true,
+        hasLivingAdds: true,
+        useZeroShield: true,
+      }),
+    ];
+    expect(canonicalMatrixViews).toHaveLength(36);
+    for (let i = 0; i < canonicalMatrixViews.length; i += 1) {
+      drawBossHudBar(stageCtx.ctx, canonicalMatrixViews[i]!, i * 0.05, false, 1280);
+      drawBossHudBar(stageCtx.ctx, canonicalMatrixViews[i]!, i * 0.05 + 0.02, false, 1024);
+    }
+    for (const archId of ALL_FIVE_ARCHETYPES) {
+      drawBossEntranceWarning(stageCtx.ctx, archId, 0.25, false, 1280, 720, 1);
+    }
+    expect(
+      stageCtx.measureCalls,
+      `Cold measureText misses on live stageCtx after 6-slice + prewarmBossStageMetrics: ${formatMeasureMissSummary(stageCtx.measureHistory)}`,
+    ).toBe(0);
 
     const viewsWithPower = buildAllCanonicalBossPhaseViews({
       remainingTurns: 2,
@@ -742,5 +803,151 @@ describe('[R121-Play-1] Phase-3 Boss CJK Glyph & Charge-Strip Prewarm', () => {
     sib2.resetFrameTelemetry();
     drawBossHudBar(sib2.ctx, buildF5WardenBrazierPhase3View({ remainingTurns: 2 }), 0.25, false, 1280);
     expect(sib2.measureCalls, 'Releasing sib1 cache must preserve sib2 WIDTH_CACHE').toBe(0);
+  });
+
+  it('6. [Audit a347843b #3] prewarmBossStageMetrics is fast (<= 5ms), idempotent, recovers cleanly after releaseBossStageContextCaches, survives hostile/minimal mocks, and is wired in ExploreScene deferred warmup & flushPendingPrewarmForBattle', () => {
+    const rec = createInstrumentedCanvas();
+    const tFirst = performance.now();
+    prewarmBossStageMetrics(rec.ctx);
+    const firstMs = performance.now() - tFirst;
+    expect(rec.saveDepth).toBe(0);
+    expect(rec.minSaveDepth).toBe(0);
+    expect(rec.pixelDrawCalls).toBe(0);
+    expect(rec.measureCalls).toBeGreaterThan(0);
+
+    // Cold timing on a fresh lightweight metrics-only context stays <= 5ms
+    const noop = (): void => {};
+    const fastMetricsCtx = {
+      font: '600 12px sans-serif',
+      save: noop,
+      restore: noop,
+      measureText: (text: string): { width: number } => ({ width: text.length * 10 }),
+    } as unknown as CanvasRenderingContext2D;
+    const tFast = performance.now();
+    prewarmBossStageMetrics(fastMetricsCtx);
+    const fastMs = performance.now() - tFast;
+    expect(fastMs).toBeLessThanOrEqual(5);
+    expect(firstMs).toBeLessThanOrEqual(50);
+
+    // Idempotency: 2nd call incurs 0 measureText calls & 0 pixel draws
+    rec.resetFrameTelemetry();
+    const tRepeat = performance.now();
+    prewarmBossStageMetrics(rec.ctx);
+    const repeatMs = performance.now() - tRepeat;
+    expect(rec.saveDepth).toBe(0);
+    expect(rec.measureCalls).toBe(0);
+    expect(rec.pixelDrawCalls).toBe(0);
+    expect(repeatMs).toBeLessThanOrEqual(1);
+
+    // Recovery after releaseBossStageContextCaches(ctx) (contextrestored) while preserving sibling ctx
+    const sibling = createInstrumentedCanvas();
+    prewarmBossStageMetrics(sibling.ctx);
+    releaseBossStageContextCaches(rec.ctx);
+    rec.resetFrameTelemetry();
+    prewarmBossStageMetrics(rec.ctx);
+    expect(rec.measureCalls).toBeGreaterThan(0);
+    expect(rec.pixelDrawCalls).toBe(0);
+
+    rec.resetMeasureCounter();
+    sibling.resetMeasureCounter();
+    const p3View = buildF5WardenBrazierPhase3View({ remainingTurns: 2 });
+    drawBossHudBar(rec.ctx, p3View, 0.25, false, 1280);
+    drawBossHudBar(sibling.ctx, p3View, 0.25, false, 1280);
+    expect(rec.measureCalls).toBe(0);
+    expect(sibling.measureCalls).toBe(0);
+
+    // Global reset releaseBossStageContextCaches() also clears METRICS_PREWARMED_CTX
+    releaseBossStageContextCaches();
+    sibling.resetFrameTelemetry();
+    prewarmBossStageMetrics(sibling.ctx);
+    expect(sibling.measureCalls).toBeGreaterThan(0);
+
+    // Minimal & hostile mock safety (no throws, no METRICS_PREWARMED_CTX poisoning)
+    expect(() =>
+      prewarmBossStageMetrics(null as unknown as CanvasRenderingContext2D),
+    ).not.toThrow();
+    expect(() =>
+      prewarmBossStageMetrics(undefined as unknown as CanvasRenderingContext2D),
+    ).not.toThrow();
+    expect(() =>
+      prewarmBossStageMetrics({} as unknown as CanvasRenderingContext2D),
+    ).not.toThrow();
+    expect(() =>
+      prewarmBossStageMetrics({ save: noop, restore: noop } as unknown as CanvasRenderingContext2D),
+    ).not.toThrow();
+    expect(() =>
+      prewarmBossStageMetrics({ measureText: () => ({ width: 10 }) } as unknown as CanvasRenderingContext2D),
+    ).not.toThrow();
+
+    let transientThrow = true;
+    let flakyMeasureCalls = 0;
+    const flakyCtx = {
+      font: '600 12px sans-serif',
+      save: noop,
+      restore: noop,
+      measureText(text: string): { width: number } {
+        flakyMeasureCalls += 1;
+        if (transientThrow) throw new Error('transient measureText failure');
+        return { width: text.length * 10 };
+      },
+    } as unknown as CanvasRenderingContext2D;
+    expect(() => prewarmBossStageMetrics(flakyCtx)).not.toThrow();
+    transientThrow = false;
+    flakyMeasureCalls = 0;
+    prewarmBossStageMetrics(flakyCtx);
+    expect(
+      flakyMeasureCalls,
+      'Transient measureText failure must not poison METRICS_PREWARMED_CTX before recovery',
+    ).toBeGreaterThan(0);
+    flakyMeasureCalls = 0;
+    prewarmBossStageMetrics(flakyCtx);
+    expect(flakyMeasureCalls, 'Recovered flakyCtx must be idempotent on repeat call').toBe(0);
+
+    const readOnlyFontMetricsCtx = {
+      save: noop,
+      restore: noop,
+      measureText: (text: string): { width: number } => ({ width: text.length * 10 }),
+    };
+    Object.defineProperty(readOnlyFontMetricsCtx, 'font', {
+      get: () => '600 12px sans-serif',
+      set: () => {
+        throw new Error('read-only font');
+      },
+    });
+    expect(() =>
+      prewarmBossStageMetrics(readOnlyFontMetricsCtx as unknown as CanvasRenderingContext2D),
+    ).not.toThrow();
+
+    const throwingSaveCtx = {
+      font: '600 12px sans-serif',
+      save(): never {
+        throw new Error('save failed');
+      },
+      restore: noop,
+      measureText: (text: string): { width: number } => ({ width: text.length * 10 }),
+    } as unknown as CanvasRenderingContext2D;
+    expect(() => prewarmBossStageMetrics(throwingSaveCtx)).not.toThrow();
+
+    // Unsliced prewarmBossStageGraphics(ctx) also marks METRICS_PREWARMED_CTX so follow-up prewarmBossStageMetrics is a 0-measure no-op
+    const unslicedRec = createInstrumentedCanvas();
+    prewarmBossStageGraphics(unslicedRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    unslicedRec.resetFrameTelemetry();
+    prewarmBossStageMetrics(unslicedRec.ctx);
+    expect(unslicedRec.measureCalls).toBe(0);
+    expect(unslicedRec.pixelDrawCalls).toBe(0);
+
+    // Production wiring in ExploreScene.ts: deferred warmup stage 26 & flushPendingPrewarmForBattle
+    const sceneSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'), 'utf8');
+    expect(sceneSrc).toMatch(/import\s*\{[\s\S]*?\bprewarmBossStageMetrics\b[\s\S]*?\}\s*from\s*'\.\.\/render\/bossStage'/);
+    const flushMatch = sceneSrc.match(
+      /private flushPendingPrewarmForBattle\(state: RunState\): void \{[\s\S]*?\n  \}/,
+    );
+    expect(flushMatch, 'flushPendingPrewarmForBattle method must exist in ExploreScene.ts').not.toBeNull();
+    expect(flushMatch![0]).toMatch(/state\.battle\.isBoss === true[\s\S]*?prewarmBossStageMetrics\(this\.stageCtx\)/);
+    const warmupMatch = sceneSrc.match(
+      /prewarmBossStageGraphics\(wCtx, VIEWPORT\.width, VIEWPORT\.height, stage - 21\);[\s\S]*?if \(stage >= GPU_WARMUP_TOTAL_STAGES\)/,
+    );
+    expect(warmupMatch, 'deferred warmup stage 21..26 block must exist in ExploreScene.ts').not.toBeNull();
+    expect(warmupMatch![0]).toMatch(/stage === 26 && this\.stageCtx != null[\s\S]*?prewarmBossStageMetrics\(this\.stageCtx\)/);
   });
 });

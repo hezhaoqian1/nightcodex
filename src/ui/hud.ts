@@ -971,6 +971,79 @@ function isHudNonElementNodeSafe(node: unknown): boolean {
   return false;
 }
 
+const EXTERNAL_INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
+  'button',
+  'tab',
+  'slider',
+  'spinbutton',
+  'menuitem',
+  'menuitemradio',
+  'menuitemcheckbox',
+  'option',
+  'checkbox',
+  'radio',
+  'switch',
+  'textbox',
+  'combobox',
+  'listbox',
+  'scrollbar',
+  'link',
+]);
+
+function isExternalInteractiveFocusTarget(target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document !== null &&
+    (target === document || target === document.body || target === document.documentElement)
+  ) {
+    return false;
+  }
+  try {
+    const rec = target as {
+      readonly tagName?: unknown;
+      readonly tabIndex?: unknown;
+      readonly getAttribute?: unknown;
+    };
+    const tag = typeof rec.tagName === 'string' ? rec.tagName.trim().toUpperCase() : '';
+    if (tag === 'BODY' || tag === 'HTML' || tag === 'CANVAS') {
+      return false;
+    }
+    if (
+      tag === 'BUTTON' ||
+      tag === 'A' ||
+      tag === 'INPUT' ||
+      tag === 'SELECT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SUMMARY'
+    ) {
+      return true;
+    }
+    if (typeof rec.getAttribute === 'function') {
+      const rawRole = (rec.getAttribute as (name: string) => unknown)('role');
+      if (typeof rawRole === 'string' && EXTERNAL_INTERACTIVE_ROLES.has(rawRole.trim().toLowerCase())) {
+        return true;
+      }
+      const rawTabIndex = (rec.getAttribute as (name: string) => unknown)('tabindex');
+      if (typeof rawTabIndex === 'string' && rawTabIndex.trim().length > 0) {
+        const parsed = Number(rawTabIndex.trim());
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          return true;
+        }
+      }
+    }
+    if (typeof rec.tabIndex === 'number' && Number.isFinite(rec.tabIndex) && rec.tabIndex >= 0) {
+      return true;
+    }
+    return false;
+  } catch {
+    // Fail-closed on hostile DOM proxies so external widgets are never hijacked.
+    return true;
+  }
+}
+
 function isVisibleConnectedEditable(target: unknown): boolean {
   if (target === null || target === undefined || typeof target !== 'object') {
     return false;
@@ -5858,6 +5931,7 @@ export function mountHud(
   let lastTargetInspectBtnVisible = false;
   let lastTargetInspectBtnActive = false;
   let lastTargetPopoverKey = '';
+  let lastRenderedInspectedTargetKey = '';
   let lastTargetMemoBattleRef: BattleView | null = null;
   let lastTargetMemoOverrideKey: string | null = null;
   let inspectedTargetOverrideKey: string | null = null;
@@ -6128,14 +6202,22 @@ export function mountHud(
     syncTargetPopoverScrollCue();
   };
 
+  function resetTargetPopoverScrollTop(): void {
+    runBestEffort(() => {
+      (targetPopover as { scrollTop: number }).scrollTop = 0;
+    });
+  }
+
   function closeTargetPopover(): void {
     clearTargetInspectorHoverCloseTimer();
     cancelTargetPopoverScrollCueRaf();
+    resetTargetPopoverScrollTop();
     resetTargetPopoverScrollCue();
     targetInspectorPinned = false;
     targetInspectorHovered = false;
     targetInspectorFocused = false;
     inspectedTargetOverrideKey = null;
+    lastRenderedInspectedTargetKey = '';
     lastTargetMemoBattleRef = null;
     lastTargetMemoOverrideKey = null;
     if (!targetPopSwitcher.hidden || hasElementChildrenSafe(targetPopTabs)) {
@@ -6222,7 +6304,7 @@ export function mountHud(
     );
   }
 
-  function syncTargetPopover(): void {
+  function syncTargetPopover(opts?: { readonly preserveTabFocus?: boolean }): void {
     if (
       !lastIsBattlePhase ||
       bindingBar.hidden ||
@@ -6300,6 +6382,9 @@ export function mountHud(
     );
 
     const targetContentChanged = lastTargetPopoverKey !== nextKey;
+    const preReplaceActiveEl = targetContentChanged ? getActiveElementSafe() : null;
+    const hadFocusInTargetTabs =
+      preReplaceActiveEl !== null && isTargetContainedIn(targetPopTabs, preReplaceActiveEl);
     if (targetContentChanged) {
       lastTargetPopoverKey = nextKey;
 
@@ -6772,11 +6857,24 @@ export function mountHud(
       syncRelicPopover();
     }
     const wasTargetPopHidden = targetPopover.hidden;
+    const inspectedTargetChanged = lastRenderedInspectedTargetKey !== inspectedEntry.key;
     if (wasTargetPopHidden) {
       targetPopover.hidden = false;
       setElementClass(root, 'nc-hud--target-open', true);
     }
-    if (wasTargetPopHidden || targetContentChanged) {
+    if (wasTargetPopHidden || inspectedTargetChanged) {
+      lastRenderedInspectedTargetKey = inspectedEntry.key;
+      resetTargetPopoverScrollTop();
+    }
+    if (
+      hadFocusInTargetTabs &&
+      opts?.preserveTabFocus !== false &&
+      !targetPopover.hidden &&
+      !targetPopSwitcher.hidden
+    ) {
+      restoreFocusToActiveTargetTab();
+    }
+    if (wasTargetPopHidden || targetContentChanged || inspectedTargetChanged) {
       scheduleTargetPopoverScrollCue();
     }
     lastTargetMemoBattleRef = battle;
@@ -11336,6 +11434,7 @@ export function mountHud(
       blurSafe(btn);
       return;
     }
+    const isPointerClick = typeof event?.detail === 'number' && event.detail > 0;
     const rawMode = readHudDataAttrSafe(btn, 'logFilter', 'data-log-filter');
     const nextMode: BattleLogFilterMode =
       rawMode === 'key' ? 'key' : rawMode === 'all' ? 'all' : fallbackMode;
@@ -11344,10 +11443,12 @@ export function mountHud(
       battleLogFilter = nextMode;
       syncBattleLogDrawer();
     }
-    blurSafe(btn);
-    const activeEl = getActiveElementSafe();
-    if (activeEl !== null && activeEl !== btn && isTargetContainedIn(battleLogFilters, activeEl)) {
-      blurSafe(activeEl);
+    if (isPointerClick) {
+      blurSafe(btn);
+      const activeEl = getActiveElementSafe();
+      if (activeEl !== null && activeEl !== btn && isTargetContainedIn(battleLogFilters, activeEl)) {
+        blurSafe(activeEl);
+      }
     }
     if (changed) {
       handlers?.onUiSound?.('focus');
@@ -11479,8 +11580,16 @@ export function mountHud(
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return false;
     }
-    const key = event.key;
-    if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') {
+    const rawKey = typeof event.key === 'string' ? event.key : '';
+    const rawCode = typeof event.code === 'string' ? event.code : '';
+    const key =
+      rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'Home' || rawKey === 'End'
+        ? rawKey
+        : rawKey.length === 0 &&
+            (rawCode === 'ArrowLeft' || rawCode === 'ArrowRight' || rawCode === 'Home' || rawCode === 'End')
+          ? rawCode
+          : '';
+    if (key.length === 0) {
       return false;
     }
     if (
@@ -11492,11 +11601,26 @@ export function mountHud(
       return false;
     }
     const activeEl = getActiveElementSafe();
-    if (activeEl === null || !isTargetContainedIn(targetPopTabs, activeEl)) {
-      return false;
-    }
+    const focusInTabs = activeEl !== null && isTargetContainedIn(targetPopTabs, activeEl);
+    const focusInTargetUi =
+      focusInTabs ||
+      (activeEl !== null &&
+        (isTargetContainedIn(targetPopover, activeEl) ||
+          isTargetContainedIn(targetInspectBtn, activeEl) ||
+          isTargetContainedIn(targetBtn, activeEl)));
     if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
       return false;
+    }
+    if (!focusInTargetUi) {
+      if (
+        (activeEl !== null &&
+          (isTargetContainedIn(battleLogDrawer, activeEl) ||
+            isTargetContainedIn(mixerPopover, activeEl))) ||
+        isExternalInteractiveFocusTarget(activeEl) ||
+        isExternalInteractiveFocusTarget(event.target)
+      ) {
+        return false;
+      }
     }
     if (hasVisibleBlockingModal() || (getOtherDialogOpen ? getOtherDialogOpen() : hasOtherVisibleDialog())) {
       return false;
@@ -11515,7 +11639,7 @@ export function mountHud(
     if (!lockedEntry) {
       return false;
     }
-    const activeTab = findTargetTabButton(activeEl);
+    const activeTab = focusInTabs ? findTargetTabButton(activeEl) : null;
     const activeKey =
       activeTab !== null && isTargetContainedIn(targetPopTabs, activeTab)
         ? (readHudDataAttrSafe(activeTab, 'targetKey', 'data-target-key') ?? '')
@@ -11552,8 +11676,10 @@ export function mountHud(
     clearTargetInspectorHoverCloseTimer();
     targetInspectorPinned = true;
     inspectedTargetOverrideKey = nextOverrideKey;
-    syncTargetPopover();
-    restoreFocusToActiveTargetTab();
+    syncTargetPopover({ preserveTabFocus: false });
+    if (focusInTabs) {
+      restoreFocusToActiveTargetTab();
+    }
     if (prevOverrideKey !== nextOverrideKey || !wasPinned) {
       handlers?.onUiSound?.('focus');
     }
@@ -11598,7 +11724,7 @@ export function mountHud(
     clearTargetInspectorHoverCloseTimer();
     targetInspectorPinned = true;
     inspectedTargetOverrideKey = nextOverrideKey;
-    syncTargetPopover();
+    syncTargetPopover({ preserveTabFocus: false });
 
     if (shouldRestoreTabFocus && !targetPopover.hidden) {
       restoreFocusToActiveTargetTab();
