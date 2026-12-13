@@ -1552,6 +1552,7 @@ describe('W21: SanctuaryModal card/leave tooltips, aria-labels & minimal-mock-DO
     expect(src.match(/\.removeAttribute\s*\(/g) ?? []).toHaveLength(0);
     expect(src.match(/\.replaceChildren\s*\(/g) ?? []).toHaveLength(1);
     expect(src).toMatch(/function\s+safeClearChildren\b/);
+    expect(src).toMatch(/if\s*\(\s*el\.children\.length\s*>=\s*prevLen\s*\)\s*break\s*;/);
     expect(src.match(/(?<!classList)\.remove\s*\(/g) ?? []).toHaveLength(1);
     expect(src).toMatch(/function\s+safeRemoveNode\b/);
     expect(src).not.toMatch(/\.blur\s*\(/);

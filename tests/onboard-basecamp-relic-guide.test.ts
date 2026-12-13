@@ -3765,4 +3765,12 @@ describe('[W20] BaseCamp controls hover tooltips, accessible labels, 0-write mem
       }
     }
   });
+
+  it('[492b68d7 B-P2-2] clearElementChildren in src/ui/baseCampOverlay.ts enforces prevLen termination guard against stubborn no-op removeChild', () => {
+    const src = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'src/ui/baseCampOverlay.ts'),
+      'utf8',
+    );
+    expect(src).toMatch(/function\s+clearElementChildren\b[\s\S]{0,450}if\s*\(\s*el\.children\.length\s*>=\s*prevLen\s*\)\s*break\s*;/);
+  });
 });

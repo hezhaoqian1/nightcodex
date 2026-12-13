@@ -132,9 +132,11 @@ function safeClearChildren(el: HTMLElement): void {
   el.textContent = '';
   if (el.children && typeof el.removeChild === 'function') {
     while (el.children.length > 0) {
-      const child = el.children[el.children.length - 1];
+      const prevLen = el.children.length;
+      const child = el.children[prevLen - 1];
       if (!child) break;
       el.removeChild(child);
+      if (el.children.length >= prevLen) break;
     }
   }
 }
@@ -890,7 +892,7 @@ export function mountPactReplaceModal(
       return;
     }
     let slotIdx: number;
-    if (btn.dataset !== undefined) {
+    if (btn.dataset) {
       const rawIdx = btn.dataset.slotIndex;
       if (rawIdx === undefined || !STRICT_NON_NEG_INT_RE.test(rawIdx)) {
         return;

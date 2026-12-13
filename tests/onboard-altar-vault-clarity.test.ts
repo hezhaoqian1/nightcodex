@@ -2156,6 +2156,43 @@ describe('W23: AltarOfferModal option/leave tooltips, aria-labels & minimal-mock
     }
   });
 
+  it('[492b68d7 W23 P2-1 & B-P2-2] includes sanitized fallbackNote in altar offer tooltip/aria-label (deduped) and enforces vault safeClearChildren prevLen termination guard', () => {
+    const dom = installFakeDom();
+    try {
+      const modal = mountAltarOfferModal(dom.host as unknown as HTMLElement, {
+        onChoose: vi.fn(),
+      });
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        kind: 'charge_pact',
+        blessingHeadline: '全队满充能 · 全队攻击 +2',
+        blessingDetail: '全队立即满充能，且遗物全拥时改赐永久攻击增幅。',
+        fallbackNote: '遗物已全拥，改赐全队攻击 +2\u0007',
+      });
+      const offerBtn = dom.host.findByClass('nc-altar-option--offer')!;
+      expect(offerBtn.title).toContain('遗物已全拥，改赐全队攻击 +2');
+      expect(offerBtn.getAttribute('aria-label')).toContain('遗物已全拥，改赐全队攻击 +2');
+      expect(offerBtn.title).not.toContain('\u0007');
+
+      // When fallbackNote is already contained in blessingHeadline, do not duplicate it
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        altarId: 'altar_dedup',
+        kind: 'charge_pact',
+        blessingHeadline: '遗物已全拥，改赐全队攻击 +2',
+        fallbackNote: '遗物已全拥，改赐全队攻击 +2',
+      });
+      const offerBtnDedup = dom.host.findByClass('nc-altar-option--offer')!;
+      expect(offerBtnDedup.title.split('遗物已全拥，改赐全队攻击 +2').length - 1).toBe(1);
+      modal.destroy();
+    } finally {
+      dom.restore();
+    }
+
+    const vaultSrc = readWorkspaceFile('src/ui/vaultOfferModal.ts');
+    expect(vaultSrc).toMatch(/if\s*\(\s*el\.children\.length\s*>=\s*prevLen\s*\)\s*break\s*;/);
+  });
+
   it('enforces W23 static guardrails on src/ui/altarOfferModal.ts (zero .title.length, single .setAttribute/.replaceChildren/.remove, prevLen guard, zero bare .blur, guarded HTMLElement & window.removeEventListener, clean copy)', () => {
     const src = readWorkspaceFile('src/ui/altarOfferModal.ts');
     expect(src).not.toContain('.title.length');

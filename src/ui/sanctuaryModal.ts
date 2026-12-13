@@ -76,9 +76,11 @@ function safeClearChildren(el: HTMLElement): void {
   el.textContent = '';
   if (el.children && typeof el.removeChild === 'function') {
     while (el.children.length > 0) {
-      const child = el.children[el.children.length - 1];
+      const prevLen = el.children.length;
+      const child = el.children[prevLen - 1];
       if (!child) break;
       el.removeChild(child);
+      if (el.children.length >= prevLen) break;
     }
   }
 }

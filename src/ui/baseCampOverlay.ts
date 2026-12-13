@@ -864,7 +864,8 @@ function clearElementChildren(el: HTMLElement): void {
     return;
   }
   while (el.children.length > 0) {
-    const child = el.children[el.children.length - 1];
+    const prevLen = el.children.length;
+    const child = el.children[prevLen - 1];
     if (!child) break;
     if (typeof child.remove === 'function') {
       child.remove();
@@ -873,6 +874,7 @@ function clearElementChildren(el: HTMLElement): void {
     } else {
       break;
     }
+    if (el.children.length >= prevLen) break;
   }
 }
 
