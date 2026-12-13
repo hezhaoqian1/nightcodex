@@ -92,7 +92,9 @@ import {
 } from '../../tools/playtest/probe';
 import {
   LIVE_BATTLE_POPOVER_SELECTORS,
+  REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS,
   collectHardUiLayoutFailures,
+  collectUnopenedRequiredBattlePopoverErrors,
   computeBaseCampRevealTimeoutMs,
   configureMotionPreset,
   dispatchDirectDomClick,
@@ -9641,6 +9643,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           openState.add('.nc-audio-mixer-popover');
           return true as unknown as T;
         }
+        if (expr.includes('.nc-relic-slot')) {
+          openState.add('.nc-relic-popover');
+          return true as unknown as T;
+        }
         if (expr.includes('readUiLayoutOverflows')) {
           if (openState.has('.nc-skill-popover')) {
             return [
@@ -9953,6 +9959,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const liveHudSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/hud.ts'), 'utf8');
     const liveBaseCampSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(liveHudSrc).toContain('[T] 敌情');
+    expect(liveHudSrc).toContain("event.code === 'KeyT'");
     expect(liveHudSrc).toContain("keyLower === 't'");
     expect(liveBaseCampSrc).toContain("code === 'KeyC'");
     expect(liveBaseCampSrc).toContain("code === 'KeyH'");
@@ -10212,8 +10219,385 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         return false as unknown as T;
       },
     } as unknown as CdpPage;
-    const stuckCodexRes = await inspectBaseCampSubModals(stuckCodexPage, 'bc-stuck', { timeoutMs: 40 });
-    expect(stuckCodexRes.errors.some((e) => e.includes('Escape failed to close .nc-codex-modal'))).toBe(true);
-    expect(stuckCodexKeys).not.toContain('KeyH');
+    vi.useFakeTimers();
+    try {
+      const stuckCodexPromise = inspectBaseCampSubModals(stuckCodexPage, 'bc-stuck', { timeoutMs: 40 });
+      await vi.advanceTimersByTimeAsync(100);
+      const stuckCodexRes = await stuckCodexPromise;
+      expect(stuckCodexRes.errors.some((e) => e.includes('Escape failed to close .nc-codex-modal'))).toBe(true);
+      expect(stuckCodexKeys).not.toContain('KeyH');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('28. Commit R37 (R39 Audit Closure): rawFrames NaN/Infinity fail-closed, complete perf/battle-entry numeric checks, .nc-relic-popover probe, single-run/non-integer floors', async () => {
+    const healthyFp: FramePacingSummary = {
+      totalFrames: 300,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 33.3,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 0,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 16.6,
+      bootFrames: 5,
+      bootMaxFrameMs: 33.3,
+    };
+    const healthyLowHzFp: FramePacingSummary = {
+      ...healthyFp,
+      medianMs: 41.7,
+      effectiveHz: 24,
+      maxFrameMs: 83.4,
+      p95Ms: 41.8,
+      p99Ms: 41.8,
+      over20ms: 300,
+      over33ms: 300,
+      over50ms: 1,
+    };
+    const healthyLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const mkSeg = (overrides?: Partial<ProbeTelemetrySegment>): ProbeTelemetrySegment => ({
+      errors: [],
+      warnings: [],
+      framePacing: healthyFp,
+      longTasks: healthyLt,
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 16.7, 16.7], bootFrameDeltas: [16.7] },
+      resumeTimeoutCount: 0,
+      ...overrides,
+    });
+
+    // (1) R39 #2 [PerfCaliber][P1]: multi-segment rawFrames MUST fail closed on NaN, negative, and Infinity deltas (both 60Hz & 24Hz)
+    const aggNan60 = aggregateProbeTelemetry([
+      mkSeg({ rawFrames: { gameplayFrameDeltas: [16.7, 16.7, 16.7, Number.NaN, -50], bootFrameDeltas: [16.7] } }),
+      mkSeg({ rawFrames: { gameplayFrameDeltas: [16.7, 16.7], bootFrameDeltas: [16.7] } }),
+    ]);
+    expect(Number.isNaN(aggNan60.framePacing.maxFrameMs)).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r39-nan-60', framePacing: aggNan60.framePacing, longTasks: aggNan60.longTasks },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    const aggInf24 = aggregateProbeTelemetry([
+      mkSeg({
+        framePacing: healthyLowHzFp,
+        rawFrames: { gameplayFrameDeltas: [41.7, 41.7, Number.POSITIVE_INFINITY], bootFrameDeltas: [41.7] },
+      }),
+      mkSeg({
+        framePacing: healthyLowHzFp,
+        rawFrames: { gameplayFrameDeltas: [41.7, 41.7], bootFrameDeltas: [41.7] },
+      }),
+    ]);
+    expect(Number.isNaN(aggInf24.framePacing.maxFrameMs)).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r39-inf-24', framePacing: aggInf24.framePacing, longTasks: aggInf24.longTasks },
+        undefined,
+        { requireCanonical60Hz: false },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    const aggBadBoot = aggregateProbeTelemetry([
+      mkSeg({ rawFrames: { gameplayFrameDeltas: [16.7, 16.7], bootFrameDeltas: [16.7, Number.NaN] } }),
+      mkSeg({ rawFrames: { gameplayFrameDeltas: [16.7, 16.7], bootFrameDeltas: [16.7] } }),
+    ]);
+    expect(Number.isNaN(aggBadBoot.framePacing.bootMaxFrameMs)).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r39-bad-boot', framePacing: aggBadBoot.framePacing, longTasks: aggBadBoot.longTasks },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // Single-segment `aggregateProbeTelemetry([seg])` MUST also catch corrupted `rawFrames` deltas symmetrically!
+    const singleBadRaw = aggregateProbeTelemetry([
+      mkSeg({ rawFrames: { gameplayFrameDeltas: [16.7, Number.NaN, -10], bootFrameDeltas: [16.7] } }),
+    ]);
+    expect(Number.isNaN(singleBadRaw.framePacing.maxFrameMs)).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r39-single-bad-raw', framePacing: singleBadRaw.framePacing, longTasks: singleBadRaw.longTasks },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // (2) R39 #3 [PerfCaliber][P1]: validateRunPerfBudget MUST fail closed on corrupted boot/total LT, secondary framePacing, low-Hz over50ms, and reloadSegment fields
+    for (const badLt of [
+      { ...healthyLt, bootCount: Number.NaN },
+      { ...healthyLt, bootMaxMs: Number.NaN },
+      { ...healthyLt, bootCount: 0, bootMaxMs: 60 },
+      { ...healthyLt, totalCount: Number.NaN },
+      { ...healthyLt, maxDurationMs: -1 },
+      { ...healthyLt, totalCount: 3, maxDurationMs: 120 },
+      { ...healthyLt, bootCount: 2, totalCount: 1, maxDurationMs: 60 },
+      { ...healthyLt, bootCount: 1, bootMaxMs: 80, totalCount: 1, maxDurationMs: 50 },
+    ]) {
+      expect(
+        validateRunPerfBudget({ runLabel: 'r39-lt', framePacing: healthyFp, longTasks: badLt }).length,
+      ).toBeGreaterThan(0);
+    }
+
+    for (const badFp of [
+      { ...healthyFp, p95Ms: Number.NaN },
+      { ...healthyFp, p99Ms: -1 },
+      { ...healthyFp, over20ms: Number.NaN },
+      { ...healthyFp, over33ms: -2 },
+      { ...healthyFp, droppedFramesVsMedian: Number.NaN },
+      { ...healthyFp, maxExcessOverMedianMs: Number.NaN },
+      { ...healthyFp, bootFrames: -1 },
+      { ...healthyFp, bootMaxFrameMs: Number.NaN },
+    ]) {
+      expect(
+        validateRunPerfBudget({ runLabel: 'r39-fp', framePacing: badFp, longTasks: healthyLt }).length,
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r39-lowhz-over50', framePacing: { ...healthyLowHzFp, over50ms: Number.NaN }, longTasks: healthyLt },
+        undefined,
+        { requireCanonical60Hz: false },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    const healthyReloadSeg = toReloadSegmentMetrics(mkSeg());
+    const healthyLowHzReloadSeg = toReloadSegmentMetrics(mkSeg({ framePacing: healthyLowHzFp }));
+    for (const badSeg of [
+      { ...healthyReloadSeg, p95Ms: Number.NaN },
+      { ...healthyReloadSeg, p99Ms: -5 },
+      { ...healthyReloadSeg, droppedFramesVsMedian: -1 },
+      { ...healthyReloadSeg, bootMaxFrameMs: Number.NaN },
+      { ...healthyReloadSeg, bootLongTasks: Number.NaN },
+      { ...healthyReloadSeg, bootLongTasks: -2 },
+    ]) {
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r39-seg', framePacing: healthyFp, longTasks: healthyLt },
+          { preReload: healthyReloadSeg, postReload: badSeg },
+        ).length,
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r39-seg-lowhz', framePacing: healthyLowHzFp, longTasks: healthyLt },
+        { preReload: healthyLowHzReloadSeg, postReload: { ...healthyLowHzReloadSeg, over50ms: Number.NaN } },
+        { requireCanonical60Hz: false },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // (3) R39 #3 [PerfCaliber][P1]: validateBattleEntries MUST fail closed on NaN/negative pacing overrides & secondary battle-entry fields
+    const baseEntry = {
+      battleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'seal_ink',
+      expectedTotalMs: 850,
+      expectedInputUnlockMs: 850,
+      hudVisibleMs: 560,
+      entranceDurationMs: 860,
+      frameCount: 52,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 33.4,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 16.7,
+      framesOver20ms: 0,
+      framesOver33ms: 1,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+    for (const badEntryOverride of [
+      { effectiveHz: Number.NaN },
+      { effectiveHz: -1 },
+      { segmentMedianMs: Number.NaN },
+      { segmentEffectiveHz: -1 },
+      { hudVisibleMs: Number.NaN },
+      { p95FrameMs: Number.NaN },
+      { framesOver20ms: Number.NaN },
+      { framesOver33ms: -1 },
+      { droppedFramesVsMedian: Number.NaN },
+      { maxExcessOverMedianMs: Number.NaN },
+    ]) {
+      const errs = validateBattleEntries(
+        [
+          {
+            runLabel: 'r39-be',
+            motion: 'normal',
+            framePacing: healthyFp,
+            battleEntries: [{ ...baseEntry, ...badEntryOverride }],
+          },
+        ],
+        'normal',
+      );
+      expect(errs.length).toBeGreaterThan(0);
+    }
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r39-be-lowhz-over50',
+            motion: 'normal',
+            framePacing: healthyLowHzFp,
+            battleEntries: [
+              {
+                ...baseEntry,
+                medianMs: 41.7,
+                effectiveHz: 24,
+                maxFrameMs: 83.4,
+                framesOver50ms: Number.NaN,
+              },
+            ],
+          },
+        ],
+        'normal',
+        { requireCanonical60Hz: false },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // (4) R39 #7 [BotDrift][P2]: `.nc-relic-popover` MUST be covered in live probe overflow detection & LIVE_BATTLE_POPOVER_SELECTORS
+    const liveHudSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/hud.ts'), 'utf8');
+    const liveCssSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/styles.css'), 'utf8');
+    expect(liveHudSrc).toContain('nc-relic-popover');
+    expect(liveCssSrc).toContain('.nc-relic-popover');
+    expect(LIVE_BATTLE_POPOVER_SELECTORS).toContain('.nc-relic-popover');
+
+    const relicWin: Record<string, unknown> = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      requestAnimationFrame: () => 1,
+      performance: { now: () => 100 },
+      getComputedStyle: () => ({ overflowX: 'auto', overflowY: 'auto' }),
+    };
+    const relicPopoverEl = {
+      hidden: false,
+      clientWidth: 660,
+      scrollWidth: 720,
+      clientHeight: 340,
+      scrollHeight: 340,
+      textContent: '▼ 遗物代价总览',
+      closest: () => null,
+      getBoundingClientRect: () => ({ left: 640, right: 1300, top: 260, bottom: 600, width: 660, height: 340 }),
+    };
+    const relicDoc = {
+      documentElement: { clientWidth: 1280, clientHeight: 720 },
+      querySelector: (sel: string) => (sel === '.nc-relic-popover' ? relicPopoverEl : null),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    };
+    new Function('window', 'document', 'performance', PASSIVE_PROBE_SCRIPT)(
+      relicWin,
+      relicDoc,
+      relicWin.performance,
+    );
+    const relicProbeApi = relicWin.__ncPlaytestProbe as {
+      readUiLayoutOverflows: () => UiLayoutOverflowSample[];
+    };
+    const relicSamples = relicProbeApi.readUiLayoutOverflows();
+    expect(
+      relicSamples.some(
+        (s) => s.kind === 'battle_popover_overflow' && s.selector === '.nc-relic-popover' && s.axis === 'x',
+      ),
+    ).toBe(true);
+
+    // (5) R39 #8 [PerfCaliber][P2]: validateCrossRunPerfComparability MUST reject invalid/non-integer floors even for single-run arrays
+    expect(
+      validateCrossRunPerfComparability(
+        [{ runLabel: 'single-nan', screenshotsEnabled: false, floors: Number.NaN }],
+        'suite',
+      ).some((e) => e.includes('invalid floors')),
+    ).toBe(true);
+    expect(
+      validateCrossRunPerfComparability(
+        [
+          { runLabel: 'r1', screenshotsEnabled: false, floors: 3.5 },
+          { runLabel: 'r2', screenshotsEnabled: false, floors: 3.5 },
+        ],
+        'suite',
+      ).some((e) => e.includes('invalid floors')),
+    ).toBe(true);
+    expect(
+      validateBattleEntries(
+        [{ runLabel: 'be-frac-floor', motion: 'normal', floors: 3.5, battleEntries: [] }],
+        'normal',
+      ).some((e) => e.includes('invalid floors')),
+    ).toBe(true);
+
+    // (6) R39 #1 [BotDrift][P1]: unopened required live battle popovers MUST fail closed on shots=ON runs
+    expect(REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS).toEqual([
+      '.nc-battle-log-drawer',
+      '.nc-target-popover',
+      '.nc-skill-popover',
+      '.nc-audio-mixer-popover',
+    ]);
+    for (const missingReq of REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS) {
+      const errs = collectUnopenedRequiredBattlePopoverErrors('r39-pop', new Set([missingReq]), {
+        screenshotsEnabled: true,
+        battlesEntered: 3,
+        outcome: 'victory',
+      });
+      expect(errs).toHaveLength(1);
+      expect(errs[0]).toContain(missingReq);
+    }
+    // Optional conditional popovers (.nc-pact-popover / .nc-party-affix-popover / .nc-relic-popover) MUST NOT fail a 0-relic / pact-disabled run!
+    expect(
+      collectUnopenedRequiredBattlePopoverErrors(
+        'r39-pop-opt',
+        new Set(['.nc-pact-popover', '.nc-party-affix-popover', '.nc-relic-popover']),
+        { screenshotsEnabled: true, battlesEntered: 3, outcome: 'gameover' },
+      ),
+    ).toEqual([]);
+    // Clean shots=OFF, 0-battle runs, and already-desync-aborted runs MUST NOT emit spurious popover errors
+    expect(
+      collectUnopenedRequiredBattlePopoverErrors(
+        'r39-pop-off',
+        new Set(LIVE_BATTLE_POPOVER_SELECTORS),
+        { screenshotsEnabled: false, battlesEntered: 5, outcome: 'victory' },
+      ),
+    ).toEqual([]);
+    expect(
+      collectUnopenedRequiredBattlePopoverErrors(
+        'r39-pop-0b',
+        new Set(LIVE_BATTLE_POPOVER_SELECTORS),
+        { screenshotsEnabled: true, battlesEntered: 0, outcome: 'gameover' },
+      ),
+    ).toEqual([]);
+    expect(
+      collectUnopenedRequiredBattlePopoverErrors(
+        'r39-pop-abort',
+        new Set(LIVE_BATTLE_POPOVER_SELECTORS),
+        { screenshotsEnabled: true, battlesEntered: 2, outcome: 'desync_aborted' },
+      ),
+    ).toEqual([]);
+    // Also verify `.nc-relic-popover` skips cleanly when no `.nc-relic-slot` is rendered (e.g. 0-relic Run 1)
+    const noRelicPage = {
+      pressKey: async () => {},
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('.nc-relic-slot')) return false as unknown as T;
+        return false as unknown as T;
+      },
+    } as unknown as CdpPage;
+    const noRelicRes = await inspectLiveBattlePopovers(noRelicPage, new Set(['.nc-relic-popover']));
+    expect(noRelicRes.openedSelectors).toEqual([]);
+    expect(noRelicRes.errors).toEqual([]);
   });
 });

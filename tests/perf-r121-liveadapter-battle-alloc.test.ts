@@ -631,4 +631,146 @@ describe('R121-Play-1 LiveAdapter Battle Heap Allocation Optimization', () => {
       'Duplicate-ID override with only non-object trigger entries must clear stale pact triggers',
     ).toBe(vmWithoutRelic.battle?.binding?.chancePct);
   });
+
+  it('[R125-1][P1] guards non-string uid/skillElement against TypeError in resolvePreviewAttackerMods and prevents \\0 cacheKey collisions', () => {
+    const p3Trace = buildF5BossP3PactTrace(4);
+    const battleState = p3Trace[0]!;
+    const activeAlly = battleState.party.members[battleState.party.activeIndex]!;
+    const onceAffix = CONTENT_PACK.affixes.find(
+      (a) => Array.isArray(a.effects) && a.effects.some((e) => e.oncePerBattle === true),
+    );
+    const baseRelic = CONTENT_PACK.relics[0]!;
+
+    // 1. Non-string attacker.uid (Object.create(null), Symbol, throwing toString) & non-string skillElement
+    //    must NOT throw TypeError in resolvePreviewAttackerMods or affix onceKey formatting
+    const hostileValues: unknown[] = [
+      Object.create(null),
+      Symbol('hostile-uid'),
+      {
+        toString(): string {
+          throw new Error('hostile toString');
+        },
+      },
+    ];
+    for (const badUid of hostileValues) {
+      const badMembers = battleState.party.members.map((m, idx) =>
+        idx === battleState.party.activeIndex
+          ? {
+              ...m,
+              uid: badUid as unknown as string,
+              ...(onceAffix !== undefined ? { affixes: [onceAffix.id] } : {}),
+            }
+          : m,
+      );
+      const badState: RunState = {
+        ...battleState,
+        party: { ...battleState.party, members: badMembers },
+      };
+      expect(
+        () => projectRunStateToViewModel(badState, { content: CONTENT_PACK }),
+        'Hostile non-string attacker.uid must NOT throw in projectRunStateToViewModel',
+      ).not.toThrow();
+    }
+
+    // Also hostile non-string skill.element on custom ContentPack skill
+    const firstSkillId = activeAlly.skillIds[0]!;
+    const baseSkill = CONTENT_PACK.skills.find((s) => s.id === firstSkillId)!;
+    for (const badElem of hostileValues) {
+      const packWithBadElem = {
+        ...CONTENT_PACK,
+        skills: [
+          ...CONTENT_PACK.skills,
+          {
+            ...baseSkill,
+            element: badElem as unknown as typeof baseSkill.element,
+          },
+        ],
+      };
+      expect(
+        () => projectRunStateToViewModel(battleState, { content: packWithBadElem }),
+        'Hostile non-string skillElement must NOT throw in resolvePreviewAttackerMods',
+      ).not.toThrow();
+    }
+
+    // 2. Crafted uid containing '\0': ('a', 'b\0fire') vs ('a\0b', 'fire') share exact `${uid}\0${skillElement}`
+    //    with identical clan & affixes, but an elementFilter:'fire' relic applies ONLY to skillElement==='fire'
+    const sharedAffixes: readonly string[] = [];
+    const fireBoostRelicId = 'r125_1_fire_filter_relic';
+    const fireBoostRelic = {
+      ...baseRelic,
+      id: fireBoostRelicId,
+      effects: [
+        {
+          hook: 'on_hit' as const,
+          elementFilter: 'fire' as const,
+          op: { op: 'add_damage_bp' as const, value: 10000 },
+        },
+      ],
+      downside: undefined,
+    };
+    const skUnmatched = {
+      ...baseSkill,
+      id: 'r125_1_sk_weird_elem',
+      element: 'b\0fire' as unknown as typeof baseSkill.element,
+    };
+    const skFire = {
+      ...baseSkill,
+      id: 'r125_1_sk_fire',
+      element: 'fire' as const,
+    };
+    const collisionPack = {
+      ...CONTENT_PACK,
+      relics: [...CONTENT_PACK.relics, fireBoostRelic],
+      skills: [...CONTENT_PACK.skills, skUnmatched, skFire],
+    };
+    // Put two party members with colliding `${uid}\0${skillElement}` keys and identical clan/affixes:
+    // Member 0 (active, projected first): uid='a', skill element='b\0fire' -> key 'a\0b\0fire' (NO fire bonus)
+    // Member 1 (projected second in battle): uid='a\0b', skill element='fire' -> key 'a\0b\0fire' (MUST get +100% fire bonus!)
+    const member0 = {
+      ...activeAlly,
+      uid: 'a',
+      affixes: sharedAffixes,
+      skillIds: [skUnmatched.id, skFire.id],
+    };
+    const member1 = {
+      ...activeAlly,
+      uid: 'a\0b',
+      affixes: sharedAffixes,
+      skillIds: [skFire.id],
+    };
+    const collidingState: RunState = {
+      ...battleState,
+      relics: [
+        { id: fireBoostRelicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      party: {
+        ...battleState.party,
+        activeIndex: 0,
+        members: [member0, member1],
+      },
+    };
+    const controlStateNoCollision: RunState = {
+      ...collidingState,
+      party: {
+        ...collidingState.party,
+        activeIndex: 1,
+        members: [
+          { ...member0, uid: 'clean_other_uid' },
+          member1,
+        ],
+      },
+    };
+    // Compare activeIndex: 1 with member0 also having uid='a' (projected in pactSetupHint / switch preview)
+    const vmControl = projectRunStateToViewModel(controlStateNoCollision, { content: collisionPack });
+    const vmColliding = projectRunStateToViewModel(
+      {
+        ...collidingState,
+        party: { ...collidingState.party, activeIndex: 1 },
+      },
+      { content: collisionPack },
+    );
+    expect(vmColliding.battle?.activeSkills?.[0]?.impactPreview?.effectSummary).toBe(
+      vmControl.battle?.activeSkills?.[0]?.impactPreview?.effectSummary,
+    );
+  });
 });
