@@ -161,6 +161,8 @@ function passiveStacksConsumedByDetonate(skillDef: SkillDef): boolean {
  */
 export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecutionState {
   if (
+    !Number.isFinite(params.depth) ||
+    params.depth < 0 ||
     params.depth > MAX_PASSIVE_DEPTH ||
     params.content == null ||
     !Array.isArray(params.content.skills) ||
@@ -562,6 +564,8 @@ export function triggerHitAndBreakPassives(
   params: HitAndBreakCascadeParams,
 ): PassiveExecutionState {
   if (
+    !Number.isFinite(params.depth) ||
+    params.depth < 0 ||
     params.depth > MAX_PASSIVE_DEPTH ||
     params.content == null ||
     !Array.isArray(params.content.skills) ||

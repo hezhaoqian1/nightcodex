@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { resolveBossBattleDeathCause } from '../src/sim/battle/combat';
+import {
+  handleAttemptPact,
+  handleBattleSwitch,
+  handleUseSkill,
+  resolveBossBattleDeathCause,
+} from '../src/sim/battle/combat';
 import {
   triggerHitAndBreakPassives,
   triggerUnitPassives,
@@ -532,6 +537,23 @@ describe('[R119-2][P1] passives & resolveBossBattleDeathCause null/sparse/missin
         'boss_uid_1',
       ),
     ).toBe('party_defeated');
+
+    // Empty array [] and empty-slot sparse array new Array(2) return fallbackCause
+    expect(resolveBossBattleDeathCause(true, [], 'party_defeated', 'boss_uid_1')).toBe(
+      'party_defeated',
+    );
+    expect(resolveBossBattleDeathCause(true, [], 'party_defeated')).toBe('party_defeated');
+    expect(
+      resolveBossBattleDeathCause(
+        true,
+        new Array<CreatureInstance>(2),
+        'party_defeated',
+        'boss_uid_1',
+      ),
+    ).toBe('party_defeated');
+    expect(
+      resolveBossBattleDeathCause(true, new Array<CreatureInstance>(2), 'party_defeated'),
+    ).toBe('party_defeated');
   });
 
   it('preserves exact 0-line shift on all 12 docs/PARITY.md §6 anchors in src/sim/battle/combat.ts', () => {
@@ -556,6 +578,351 @@ describe('[R119-2][P1] passives & resolveBossBattleDeathCause null/sparse/missin
       expect(lines[lineNo - 1], `Anchor line ${String(lineNo)} must define ${sym}`).toMatch(
         new RegExp(`function\\s+${sym}\\b`),
       );
+    }
+  });
+});
+
+describe('[R119-RT-1..5] Red-Team R2 hardening regressions', () => {
+  it('[R119-RT-1 & RT-3] fainted-active handleBattleSwitch sanitizes pactsAttempted, pactsSucceeded, battlesWon, and floorHostility across continuing, victory, and gameover returns', () => {
+    const base = enterFirstBattle(11910);
+    const battle = base.battle!;
+    const faintedLead: CreatureInstance = { ...base.party.members[0]!, hp: 0, shield: 0 };
+    const switchBench: CreatureInstance = {
+      ...base.party.members[1]!,
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      skillIds: ['echo_toll'],
+    };
+    const corruptedStats = {
+      ...base.stats,
+      battlesWon: Number.NaN,
+      pactsAttempted: Number.NaN,
+      pactsSucceeded: Number.POSITIVE_INFINITY,
+      damageDealt: Number.NaN,
+      damageTaken: Number.NEGATIVE_INFINITY,
+      creaturesLost: Number.NaN,
+    };
+
+    // 1) Continuing-battle return (enemy survives on_enter)
+    const beefyEnemy: CreatureInstance = { ...battle.enemies[0]!, hp: 500, maxHp: 500, shield: 0 };
+    const continuingState: RunState = {
+      ...base,
+      floorHostility: Number.NaN,
+      party: { ...base.party, activeIndex: 0, members: [faintedLead, switchBench] },
+      battle: {
+        ...battle,
+        turn: Number.NaN,
+        enemies: [beefyEnemy],
+        pactAttempts: Number.NaN,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: Number.NaN,
+        enemyAdvantageHits: Number.NaN,
+      },
+      stats: corruptedStats,
+    };
+    const nextContinue = handleBattleSwitch(continuingState, 1, base.tick + 1, CONTENT_PACK);
+    expect(nextContinue.phase).toBe('battle');
+    expect(nextContinue.floorHostility).toBe(0);
+    expect(nextContinue.stats.battlesWon).toBe(0);
+    expect(nextContinue.stats.pactsAttempted).toBe(0);
+    expect(nextContinue.stats.pactsSucceeded).toBe(0);
+    expect(nextContinue.battle!.pactAttempts).toBe(3);
+    expect(() => stateHash(nextContinue)).not.toThrow();
+
+    // 2) Victory return (on_enter kills 1-HP enemy)
+    const fragileEnemy: CreatureInstance = { ...battle.enemies[0]!, hp: 1, maxHp: 50, shield: 0 };
+    const victoryState: RunState = {
+      ...continuingState,
+      battle: { ...continuingState.battle!, enemies: [fragileEnemy] },
+    };
+    const nextVictory = handleBattleSwitch(victoryState, 1, base.tick + 1, CONTENT_PACK);
+    expect(nextVictory.phase).toBe('explore');
+    expect(nextVictory.floorHostility).toBe(0);
+    expect(nextVictory.stats.battlesWon).toBe(1);
+    expect(nextVictory.stats.pactsAttempted).toBe(0);
+    expect(nextVictory.stats.pactsSucceeded).toBe(0);
+    expect(() => stateHash(nextVictory)).not.toThrow();
+
+    // 3) Gameover return (enemy on_hit lethal counter kills last incoming ally during on_enter)
+    const lethalCounterSkill: SkillDef = {
+      id: 'test_lethal_on_hit_counter',
+      name: 'Test Lethal Counter',
+      description: 'Counter damage on hit',
+      element: 'fire',
+      clan: 'ember',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 500,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 500 }],
+    };
+    const counterContent: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, lethalCounterSkill],
+    };
+    const fragileBench: CreatureInstance = { ...switchBench, hp: 1, shield: 0 };
+    const counterEnemy: CreatureInstance = {
+      ...beefyEnemy,
+      skillIds: ['test_lethal_on_hit_counter'],
+    };
+    const gameoverState: RunState = {
+      ...continuingState,
+      party: { ...base.party, activeIndex: 0, members: [faintedLead, fragileBench] },
+      battle: { ...continuingState.battle!, enemies: [counterEnemy] },
+    };
+    const nextGameover = handleBattleSwitch(gameoverState, 1, base.tick + 1, counterContent);
+    expect(nextGameover.phase).toBe('gameover');
+    expect(nextGameover.floorHostility).toBe(0);
+    expect(nextGameover.stats.battlesWon).toBe(0);
+    expect(nextGameover.stats.pactsAttempted).toBe(0);
+    expect(nextGameover.stats.pactsSucceeded).toBe(0);
+    expect(() => stateHash(nextGameover)).not.toThrow();
+  });
+
+  it('[R119-RT-2] early ignoreAction and transitionBattleToPartyDefeated returns sanitize battle.*, stats.*, and floorHostility so stateHash never throws', () => {
+    const base = enterFirstBattle(11911);
+    const battle = base.battle!;
+    const multiBadBattle = {
+      ...battle,
+      turn: Number.NaN,
+      pactAttempts: Number.NaN,
+      maxPactAttempts: 3,
+      enemyEnrageStacks: Number.POSITIVE_INFINITY,
+      enemyAdvantageHits: Number.NaN,
+    };
+    const multiBadStats = {
+      ...base.stats,
+      stepsTaken: Number.NaN,
+      battlesWon: Number.NaN,
+      pactsAttempted: Number.NaN,
+      pactsSucceeded: Number.NaN,
+      encountersAvoided: Number.NaN,
+      creaturesLost: Number.NaN,
+      damageDealt: Number.NaN,
+      damageTaken: Number.POSITIVE_INFINITY,
+      maxFloorReached: Number.NaN,
+    };
+
+    // 1) handleAttemptPact -> no_active_creature (BEFORE line 3968)
+    const faintedActive: CreatureInstance = { ...base.party.members[0]!, hp: 0 };
+    const noActiveState: RunState = {
+      ...base,
+      floorHostility: Number.NaN,
+      party: { ...base.party, activeIndex: 0, members: [faintedActive, base.party.members[1]!] },
+      battle: multiBadBattle,
+      stats: multiBadStats,
+    };
+    const resPactNoActive = handleAttemptPact(
+      noActiveState,
+      { type: 'attempt_pact' },
+      base.tick + 1,
+      CONTENT_PACK,
+    );
+    expect(resPactNoActive.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'attempt_pact',
+      reason: 'no_active_creature',
+    });
+    expect(resPactNoActive.battle!.pactAttempts).toBe(3);
+    expect(resPactNoActive.battle!.turn).toBe(1);
+    expect(resPactNoActive.floorHostility).toBe(0);
+    expect(() => stateHash(resPactNoActive)).not.toThrow();
+
+    // 2) handleAttemptPact -> pact_attempts_exhausted with multi-field NaN
+    const exhaustedState: RunState = {
+      ...base,
+      floorHostility: Number.NaN,
+      battle: multiBadBattle,
+      stats: multiBadStats,
+    };
+    const resPactExhausted = handleAttemptPact(
+      exhaustedState,
+      { type: 'attempt_pact' },
+      base.tick + 1,
+      CONTENT_PACK,
+    );
+    expect(resPactExhausted.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'attempt_pact',
+      reason: 'pact_attempts_exhausted',
+    });
+    expect(() => stateHash(resPactExhausted)).not.toThrow();
+
+    // 3) handleAttemptPact -> pact_condition_not_met with multi-field NaN
+    const unreadyEnemy: CreatureInstance = {
+      ...battle.enemies[0]!,
+      speciesId: 'ember_kiln',
+      hp: battle.enemies[0]!.maxHp,
+      shield: 20,
+      weakness: 0,
+      hostility: 80,
+    };
+    const unmetState: RunState = {
+      ...base,
+      floorHostility: Number.NaN,
+      battle: { ...multiBadBattle, enemies: [unreadyEnemy], pactAttempts: 0, maxPactAttempts: 3 },
+      stats: multiBadStats,
+    };
+    const resPactUnmet = handleAttemptPact(
+      unmetState,
+      { type: 'attempt_pact' },
+      base.tick + 1,
+      CONTENT_PACK,
+    );
+    expect(resPactUnmet.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'attempt_pact',
+      reason: 'pact_condition_not_met',
+    });
+    expect(resPactUnmet.floorHostility).toBe(0);
+    expect(() => stateHash(resPactUnmet)).not.toThrow();
+
+    // 4) handleUseSkill -> skill_index_out_of_bounds & no_active_creature with multi-field NaN
+    const resSkillOob = handleUseSkill(
+      exhaustedState,
+      { type: 'use_skill', skillIndex: 99 },
+      base.tick + 1,
+      CONTENT_PACK,
+    );
+    expect(resSkillOob.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'use_skill',
+      reason: 'skill_index_out_of_bounds',
+    });
+    expect(resSkillOob.battle!.pactAttempts).toBe(3);
+    expect(resSkillOob.battle!.turn).toBe(1);
+    expect(() => stateHash(resSkillOob)).not.toThrow();
+
+    const resSkillNoActive = handleUseSkill(
+      noActiveState,
+      { type: 'use_skill', skillIndex: 0 },
+      base.tick + 1,
+      CONTENT_PACK,
+    );
+    expect(resSkillNoActive.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'use_skill',
+      reason: 'no_active_creature',
+    });
+    expect(() => stateHash(resSkillNoActive)).not.toThrow();
+
+    // 5) handleBattleSwitch -> no_active_creature early ignore with multi-field NaN
+    const resSwitchIgnored = handleBattleSwitch(noActiveState, 0, base.tick + 1, CONTENT_PACK);
+    expect(resSwitchIgnored.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'switch_active',
+      reason: 'no_active_creature',
+    });
+    expect(resSwitchIgnored.battle!.pactAttempts).toBe(3);
+    expect(resSwitchIgnored.floorHostility).toBe(0);
+    expect(() => stateHash(resSwitchIgnored)).not.toThrow();
+
+    // 6) transitionBattleToPartyDefeated via handleUseSkill / handleAttemptPact / handleBattleSwitch
+    const deadPartyState: RunState = {
+      ...base,
+      floorHostility: Number.NaN,
+      party: {
+        ...base.party,
+        members: base.party.members.map((m) => ({ ...m, hp: 0 })),
+      },
+      battle: multiBadBattle,
+      stats: multiBadStats,
+    };
+    for (const nextOver of [
+      handleUseSkill(deadPartyState, { type: 'use_skill', skillIndex: 0 }, base.tick + 1, CONTENT_PACK),
+      handleAttemptPact(deadPartyState, { type: 'attempt_pact' }, base.tick + 1, CONTENT_PACK),
+      handleBattleSwitch(deadPartyState, 1, base.tick + 1, CONTENT_PACK),
+    ]) {
+      expect(nextOver.phase).toBe('gameover');
+      expect(nextOver.battle).toBeNull();
+      expect(nextOver.floorHostility).toBe(0);
+      expect(nextOver.stats.damageDealt).toBe(0);
+      expect(nextOver.stats.pactsAttempted).toBe(0);
+      expect(nextOver.stats.battlesWon).toBe(0);
+      expect(() => stateHash(nextOver)).not.toThrow();
+    }
+  });
+
+  it('[R119-RT-4] fainted-active handleBattleSwitch coerces enemyShieldBroken BEFORE preserveLegacySwitchShieldFallback so truthy non-boolean 1 does not drop brokenEnemyUids', () => {
+    const base = enterFirstBattle(11912);
+    const battle = base.battle!;
+    const faintedLead: CreatureInstance = { ...base.party.members[0]!, hp: 0, shield: 0 };
+    const breakerBench: CreatureInstance = {
+      ...base.party.members[1]!,
+      hp: 60,
+      maxHp: 60,
+      atk: 25,
+      skillIds: ['echo_toll'],
+    };
+    const shieldedEnemy: CreatureInstance = {
+      ...battle.enemies[0]!,
+      hp: 200,
+      maxHp: 200,
+      shield: 1,
+    };
+    const { brokenEnemyUids: _omitBroken, ...battleWithoutBroken } = battle;
+    void _omitBroken;
+    const tampered: RunState = {
+      ...base,
+      party: { ...base.party, activeIndex: 0, members: [faintedLead, breakerBench] },
+      battle: {
+        ...battleWithoutBroken,
+        enemies: [shieldedEnemy],
+        enemyShieldBroken: 1 as unknown as boolean,
+      },
+    };
+    const next = handleBattleSwitch(tampered, 1, base.tick + 1, CONTENT_PACK);
+    expect(next.phase).toBe('battle');
+    expect(next.battle!.enemyShieldBroken).toBe(true);
+    // Must record the newly broken enemy UID rather than dropping brokenEnemyUids via stale legacy fallback
+    expect(next.battle!.brokenEnemyUids).toEqual([shieldedEnemy.uid]);
+    expect(() => stateHash(next)).not.toThrow();
+
+    // Also when incoming ally has no on_enter break, enemyShieldBroken: 1 normalizes strictly to false
+    const passiveFreeBench: CreatureInstance = { ...breakerBench, skillIds: ['basic_strike'] };
+    const tamperedNoBreak: RunState = {
+      ...tampered,
+      party: { ...base.party, activeIndex: 0, members: [faintedLead, passiveFreeBench] },
+    };
+    const nextNoBreak = handleBattleSwitch(tamperedNoBreak, 1, base.tick + 1, CONTENT_PACK);
+    expect(nextNoBreak.battle!.enemyShieldBroken).toBe(false);
+    expect(nextNoBreak.battle!.brokenEnemyUids).toBeUndefined();
+    expect(() => stateHash(nextNoBreak)).not.toThrow();
+  });
+
+  it('[R119-RT-5] triggerUnitPassives and triggerHitAndBreakPassives reject non-finite/negative depth (NaN, -Infinity, -1) instead of bypassing MAX_PASSIVE_DEPTH', () => {
+    const active = makeUnit({ uid: 'p_depth', skillIds: ['echo_toll', 'uni_iron_break'] });
+    const enemy = makeUnit({ uid: 'e_depth', speciesId: 'ember_candle', skillIds: ['ember_flare'] });
+
+    for (const badDepth of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      const unitRes = triggerUnitPassives({
+        state: makePassiveState([active], [enemy], 0),
+        ownerSide: 'player',
+        ownerIndex: 0,
+        trigger: 'on_enter',
+        depth: badDepth,
+        content: CONTENT_PACK,
+      });
+      expect(unitRes.events, `triggerUnitPassives must reject depth=${String(badDepth)}`).toEqual(
+        [],
+      );
+
+      const cascadeRes = triggerHitAndBreakPassives({
+        state: makePassiveState([active], [enemy], 0),
+        attackerSide: 'player',
+        attackerIndex: 0,
+        brokenTargetIndices: [0],
+        damagedTargetIndices: [0],
+        depth: badDepth,
+        content: CONTENT_PACK,
+      });
+      expect(
+        cascadeRes.events,
+        `triggerHitAndBreakPassives must reject depth=${String(badDepth)}`,
+      ).toEqual([]);
+      expect(cascadeRes.onHitTriggeredUids.size).toBe(0);
     }
   });
 });

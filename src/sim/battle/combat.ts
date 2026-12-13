@@ -3831,15 +3831,15 @@ function resolveSpeedOrderedBattleTurn(
   };
 }
 
-function transitionBattleToPartyDefeated(state: RunState, nextTick: number): RunState {
-  return {
+function transitionBattleToPartyDefeated(rawState: RunState, nextTick: number): RunState {
+  const state = sanitizeBattleActionEntryState(rawState); return {
     ...state,
     tick: nextTick,
     phase: 'gameover',
     battle: null,
     stats: {
       ...state.stats,
-      deathFloor: state.floor,
+      deathFloor: Number.isFinite(state.floor) ? Math.max(1, Math.floor(state.floor)) : 1,
       deathCause: 'party_defeated',
     },
     lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
@@ -3847,12 +3847,12 @@ function transitionBattleToPartyDefeated(state: RunState, nextTick: number): Run
 }
 
 export function handleUseSkill(
-  state: RunState,
+  rawState: RunState,
   input: Extract<Input, { readonly type: 'use_skill' }>,
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.phase !== 'battle' || state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
+  const state = sanitizeBattleActionEntryState(rawState); if (state.phase !== 'battle' || state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
@@ -3947,12 +3947,12 @@ export function handleUseSkill(
 }
 
 export function handleAttemptPact(
-  state: RunState,
+  rawState: RunState,
   input: Extract<Input, { readonly type: 'attempt_pact' }>,
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.phase !== 'battle' || state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
+  const state = sanitizeBattleActionEntryState(rawState); if (state.phase !== 'battle' || state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
@@ -4029,12 +4029,12 @@ export function handleAttemptPact(
 }
 
 export function handleBattleSwitch(
-  state: RunState,
+  rawState: RunState,
   toIndex: number,
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
+  const state = sanitizeBattleActionEntryState(rawState); if (state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
     if (state.party == null || typeof state.party !== 'object' || !Array.isArray(state.party.members) || state.party.members.length === 0 || !Number.isInteger(toIndex) || toIndex < 0 || toIndex >= state.party.members.length || state.party.members[toIndex] == null) {
       return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
     }
@@ -4066,14 +4066,14 @@ export function handleBattleSwitch(
     const fromIndex = Number.isInteger(compactedSwitch.targetIndex) && compactedSwitch.targetIndex >= 0 && compactedSwitch.targetIndex < partyMembers.length ? compactedSwitch.targetIndex : (Number.isInteger(rawFromIndex) && rawFromIndex >= 0 && rawFromIndex < state.party.members.length ? Math.min(rawFromIndex, Math.max(0, partyMembers.length - 1)) : -1);
     const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length && activeIndex >= 0 && activeIndex < partyMembers.length && fromIndex !== activeIndex ? [{ type: 'active_switched', fromIndex, toIndex: activeIndex }] : [];
     const switchTriggeredOnceKeys = new Set<string>(Array.isArray(state.battle.triggeredOnceKeys) ? state.battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []);
-    const preserveLegacySwitchShieldFallback = state.battle.enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
+    let enemyShieldBroken = state.battle.enemyShieldBroken === true; const preserveLegacySwitchShieldFallback = enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
     const safeSwitchTurn = Number.isFinite(state.battle.turn) ? Math.max(1, Math.floor(state.battle.turn)) : 1; const safeSwitchMaxPacts = Number.isFinite(state.battle.maxPactAttempts) ? Math.max(0, Math.floor(state.battle.maxPactAttempts)) : 0; const safeSwitchPactAttempts = Number.isFinite(state.battle.pactAttempts) ? Math.max(0, Math.floor(state.battle.pactAttempts)) : safeSwitchMaxPacts; const safeSwitchEnrage = Number.isFinite(state.battle.enemyEnrageStacks) ? Math.max(0, Math.floor(state.battle.enemyEnrageStacks)) : 0; let enemyAdvantageHits = Number.isFinite(state.battle.enemyAdvantageHits) ? Math.max(0, Math.floor(state.battle.enemyAdvantageHits)) : 0; const preserveLegacySwitchAdvantageFallback = enemyAdvantageHits > 0 && state.battle.enemyAdvantageHitsByUid === undefined;
     const switchBrokenEnemyUids = initBrokenEnemyUids(state.battle.brokenEnemyUids);
     const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
       state.battle.enemyAdvantageHitsByUid,
     ); const switchHostilityReliefByUid = initHostilityReliefByUid(state.battle.hostilityReliefByUid);
     let enemies = compactSparseEnemies(state.battle.enemies).enemies;
-    let enemyShieldBroken = state.battle.enemyShieldBroken === true;
+    const safeSwitchPactsAttempted = Number.isFinite(state.stats.pactsAttempted) ? Math.max(0, Math.floor(state.stats.pactsAttempted)) : 0; const safeSwitchPactsSucceeded = Number.isFinite(state.stats.pactsSucceeded) ? Math.max(0, Math.floor(state.stats.pactsSucceeded)) : 0;
     const safeSwitchBattlesWon = Number.isFinite(state.stats.battlesWon) ? Math.max(0, Math.floor(state.stats.battlesWon)) : 0;
     let damageDealt = Number.isFinite(state.stats.damageDealt) ? Math.max(0, Math.floor(state.stats.damageDealt)) : 0;
     let damageTaken = Number.isFinite(state.stats.damageTaken) ? Math.max(0, Math.floor(state.stats.damageTaken)) : 0;
@@ -4141,12 +4141,12 @@ export function handleBattleSwitch(
             ...state,
             tick: nextTick,
             rngState,
-            phase: 'gameover',
+            phase: 'gameover', floorHostility,
             party: { ...state.party, members: partyMembers, activeIndex },
             codex,
             battle: null,
             stats: {
-              ...state.stats,
+              ...state.stats, battlesWon: safeSwitchBattlesWon, pactsAttempted: safeSwitchPactsAttempted, pactsSucceeded: safeSwitchPactsSucceeded,
               damageDealt,
               damageTaken,
               creaturesLost,
@@ -4276,7 +4276,7 @@ export function handleBattleSwitch(
         codex,
         battle: null,
         stats: {
-          ...state.stats,
+          ...state.stats, pactsAttempted: safeSwitchPactsAttempted, pactsSucceeded: safeSwitchPactsSucceeded,
           battlesWon: safeSwitchBattlesWon + 1,
           damageDealt,
           damageTaken,
@@ -4311,7 +4311,7 @@ export function handleBattleSwitch(
     return {
       ...state,
       tick: nextTick,
-      rngState,
+      rngState, floorHostility,
       party: nextParty,
       codex,
       battle: {
@@ -4356,7 +4356,7 @@ export function handleBattleSwitch(
         ...(bossState != null ? { bossState } : {}),
       },
       stats: {
-        ...state.stats, battlesWon: safeSwitchBattlesWon,
+        ...state.stats, battlesWon: safeSwitchBattlesWon, pactsAttempted: safeSwitchPactsAttempted, pactsSucceeded: safeSwitchPactsSucceeded,
         damageDealt,
         damageTaken,
         creaturesLost,
@@ -5614,4 +5614,122 @@ function resolveIsBossTargetEnemy(
 
 function isBossStateRecord(bossState: unknown): bossState is BossBattleState {
   return bossState != null && typeof bossState === 'object' && !Array.isArray(bossState);
+}
+
+function sanitizeBattleActionEntryState(state: RunState): RunState {
+  if (state == null || typeof state !== 'object') {
+    return state;
+  }
+  const safeHostility = Number.isFinite(state.floorHostility)
+    ? Math.max(0, Math.floor(state.floorHostility))
+    : 0;
+  const hostilityChanged = !Object.is(safeHostility, state.floorHostility);
+
+  let nextStats = state.stats;
+  if (state.stats != null && typeof state.stats === 'object' && !Array.isArray(state.stats)) {
+    const s = state.stats;
+    const stepsTaken = Number.isFinite(s.stepsTaken) ? Math.max(0, Math.floor(s.stepsTaken)) : 0;
+    const battlesWon = Number.isFinite(s.battlesWon) ? Math.max(0, Math.floor(s.battlesWon)) : 0;
+    const pactsAttempted = Number.isFinite(s.pactsAttempted)
+      ? Math.max(0, Math.floor(s.pactsAttempted))
+      : 0;
+    const pactsSucceeded = Number.isFinite(s.pactsSucceeded)
+      ? Math.max(0, Math.floor(s.pactsSucceeded))
+      : 0;
+    const newlyPactedSpeciesIds = Array.isArray(s.newlyPactedSpeciesIds)
+      ? s.newlyPactedSpeciesIds
+      : [];
+    const encountersAvoided = Number.isFinite(s.encountersAvoided)
+      ? Math.max(0, Math.floor(s.encountersAvoided))
+      : 0;
+    const creaturesLost = Number.isFinite(s.creaturesLost)
+      ? Math.max(0, Math.floor(s.creaturesLost))
+      : 0;
+    const damageDealt = Number.isFinite(s.damageDealt) ? Math.max(0, Math.floor(s.damageDealt)) : 0;
+    const damageTaken = Number.isFinite(s.damageTaken) ? Math.max(0, Math.floor(s.damageTaken)) : 0;
+    const maxFloorReached = Number.isFinite(s.maxFloorReached)
+      ? Math.max(1, Math.floor(s.maxFloorReached))
+      : 1;
+    const deathFloor =
+      s.deathFloor === null
+        ? null
+        : Number.isFinite(s.deathFloor)
+          ? Math.max(1, Math.floor(s.deathFloor))
+          : null;
+    if (
+      !Object.is(stepsTaken, s.stepsTaken) ||
+      !Object.is(battlesWon, s.battlesWon) ||
+      !Object.is(pactsAttempted, s.pactsAttempted) ||
+      !Object.is(pactsSucceeded, s.pactsSucceeded) ||
+      newlyPactedSpeciesIds !== s.newlyPactedSpeciesIds ||
+      !Object.is(encountersAvoided, s.encountersAvoided) ||
+      !Object.is(creaturesLost, s.creaturesLost) ||
+      !Object.is(damageDealt, s.damageDealt) ||
+      !Object.is(damageTaken, s.damageTaken) ||
+      !Object.is(maxFloorReached, s.maxFloorReached) ||
+      !Object.is(deathFloor, s.deathFloor)
+    ) {
+      nextStats = {
+        ...s,
+        stepsTaken,
+        battlesWon,
+        pactsAttempted,
+        pactsSucceeded,
+        newlyPactedSpeciesIds,
+        encountersAvoided,
+        creaturesLost,
+        damageDealt,
+        damageTaken,
+        maxFloorReached,
+        deathFloor,
+      };
+    }
+  }
+
+  let nextBattle = state.battle;
+  if (state.battle != null && typeof state.battle === 'object' && !Array.isArray(state.battle)) {
+    const b = state.battle;
+    const turn = Number.isFinite(b.turn) ? Math.max(1, Math.floor(b.turn)) : 1;
+    const maxPactAttempts = Number.isFinite(b.maxPactAttempts)
+      ? Math.max(0, Math.floor(b.maxPactAttempts))
+      : 0;
+    const pactAttempts = Number.isFinite(b.pactAttempts)
+      ? Math.max(0, Math.floor(b.pactAttempts))
+      : maxPactAttempts;
+    const enemyEnrageStacks = Number.isFinite(b.enemyEnrageStacks)
+      ? Math.max(0, Math.floor(b.enemyEnrageStacks))
+      : 0;
+    const enemyAdvantageHits = Number.isFinite(b.enemyAdvantageHits)
+      ? Math.max(0, Math.floor(b.enemyAdvantageHits))
+      : 0;
+    const enemyShieldBroken = b.enemyShieldBroken === true;
+    if (
+      !Object.is(turn, b.turn) ||
+      !Object.is(maxPactAttempts, b.maxPactAttempts) ||
+      !Object.is(pactAttempts, b.pactAttempts) ||
+      !Object.is(enemyEnrageStacks, b.enemyEnrageStacks) ||
+      !Object.is(enemyAdvantageHits, b.enemyAdvantageHits) ||
+      enemyShieldBroken !== b.enemyShieldBroken
+    ) {
+      nextBattle = {
+        ...b,
+        turn,
+        maxPactAttempts,
+        pactAttempts,
+        enemyEnrageStacks,
+        enemyAdvantageHits,
+        enemyShieldBroken,
+      };
+    }
+  }
+
+  if (!hostilityChanged && nextStats === state.stats && nextBattle === state.battle) {
+    return state;
+  }
+  return {
+    ...state,
+    floorHostility: safeHostility,
+    stats: nextStats,
+    battle: nextBattle,
+  };
 }
