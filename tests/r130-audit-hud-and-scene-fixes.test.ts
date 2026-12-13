@@ -973,83 +973,83 @@ describe('R130 Audit Stream B: HUD Boss release-turn copy, zero-FSL keyboard scr
       expect(targetPop.scrollTop).toBe(0);
 
       // Keep battle alive & make it a Boss battle so [F] flee is rejected by sim, verifying [F] STILL closes skill & target popovers
-      if (scene.runState?.phase === 'battle' && scene.runState.battle !== null) {
-        const curState = scene.runState;
-        const curBattle = curState.battle!;
-        scene.runState = {
-          ...curState,
-          battle: {
-            ...curBattle,
-            isBoss: true,
-          },
-        };
-        scene.update(2200, 16.67);
+      expect(scene.runState?.phase).toBe('battle');
+      expect(scene.runState?.battle).not.toBeNull();
+      const curState = scene.runState!;
+      const curBattle = curState.battle!;
+      scene.runState = {
+        ...curState,
+        battle: {
+          ...curBattle,
+          isBoss: true,
+        },
+      };
+      scene.update(2200, 16.67);
 
-        // 3b. Open skill popover [I], then press [F] (rejected by Boss) -> skillPopover MUST close
-        env.dispatchWindowKeyDown('i', { code: 'KeyI' });
-        expect(skillPop.hidden).toBe(false);
-        env.dispatchWindowKeyDown('f', { code: 'KeyF' });
-        expect(skillPop.hidden).toBe(true);
+      // 3b. Open skill popover [I], then press [F] (rejected by Boss) -> skillPopover MUST close
+      env.dispatchWindowKeyDown('i', { code: 'KeyI' });
+      expect(skillPop.hidden).toBe(false);
+      env.dispatchWindowKeyDown('f', { code: 'KeyF' });
+      expect(skillPop.hidden).toBe(true);
 
-        // 3c. Open target popover [T], then press [F] (rejected by Boss) -> targetPopover MUST close
-        env.dispatchWindowKeyDown('t', { code: 'KeyT' });
-        expect(targetPop.hidden).toBe(false);
-        env.dispatchWindowKeyDown('f', { code: 'KeyF' });
-        expect(targetPop.hidden).toBe(true);
+      // 3c. Open target popover [T], then press [F] (rejected by Boss) -> targetPopover MUST close
+      env.dispatchWindowKeyDown('t', { code: 'KeyT' });
+      expect(targetPop.hidden).toBe(false);
+      env.dispatchWindowKeyDown('f', { code: 'KeyF' });
+      expect(targetPop.hidden).toBe(true);
 
-        // 3d. Open target popover [T], then press [P] (attempt_pact blocked by exhausted attempts so battle stays active) -> targetPopover MUST close
-        const stBeforePact = scene.runState!;
-        const battleBeforePact = stBeforePact.battle!;
-        scene.runState = {
-          ...stBeforePact,
-          battle: {
-            ...battleBeforePact,
-            pactAttempts: battleBeforePact.maxPactAttempts,
-          },
-        };
-        scene.update(2700, 16.67);
-        env.dispatchWindowKeyDown('t', { code: 'KeyT' });
-        expect(targetPop.hidden).toBe(false);
-        env.dispatchWindowKeyDown('p', { code: 'KeyP' });
-        expect(targetPop.hidden).toBe(true);
+      // 3d. Open target popover [T], then press [P] (attempt_pact blocked by exhausted attempts so battle stays active) -> targetPopover MUST close
+      const stBeforePact = scene.runState!;
+      const battleBeforePact = stBeforePact.battle!;
+      scene.runState = {
+        ...stBeforePact,
+        battle: {
+          ...battleBeforePact,
+          pactAttempts: battleBeforePact.maxPactAttempts,
+        },
+      };
+      scene.update(2700, 16.67);
+      env.dispatchWindowKeyDown('t', { code: 'KeyT' });
+      expect(targetPop.hidden).toBe(false);
+      env.dispatchWindowKeyDown('p', { code: 'KeyP' });
+      expect(targetPop.hidden).toBe(true);
 
-        // 3d-2. Open target popover [T], then press [2] (switch_active) -> targetPopover MUST close
-        scene.update(3200, 16.67);
-        env.dispatchWindowKeyDown('t', { code: 'KeyT' });
-        expect(targetPop.hidden).toBe(false);
-        env.dispatchWindowKeyDown('2', { code: 'Digit2' });
-        expect(targetPop.hidden).toBe(true);
+      // 3d-2. Open target popover [T], then press [2] (switch_active) -> targetPopover MUST close
+      scene.update(3200, 16.67);
+      env.dispatchWindowKeyDown('t', { code: 'KeyT' });
+      expect(targetPop.hidden).toBe(false);
+      env.dispatchWindowKeyDown('2', { code: 'Digit2' });
+      expect(targetPop.hidden).toBe(true);
 
-        // 3e. HUD button callbacks (onUseSkill, onCycleTarget, onAttemptPact) MUST respect chronicleModal & eliteTrialModal
-        const dispatchSpy = vi.spyOn(scene, 'dispatch');
-        const cycleSpy = vi.spyOn(scene, 'cycleBattleTarget');
-        const skillSlot0 = uiContainer.findByClass('nc-skill-slot')!;
-        const skillBtn0 = skillSlot0.findByClass('nc-battle-action-btn')!;
-        const targetBtn = uiContainer.findByClass('nc-battle-action-btn--target')!;
-        const pactSlot = uiContainer.findByClass('nc-pact-slot')!;
-        const pactBtn = pactSlot.findByClass('nc-battle-action-btn')!;
+      // 3e. HUD button callbacks (onUseSkill, onCycleTarget, onAttemptPact) MUST respect chronicleModal & eliteTrialModal
+      const dispatchSpy = vi.spyOn(scene, 'dispatch');
+      const cycleSpy = vi.spyOn(scene, 'cycleBattleTarget');
+      const skillSlot0 = uiContainer.findByClass('nc-skill-slot')!;
+      const skillBtn0 = skillSlot0.findByClass('nc-battle-action-btn')!;
+      const targetBtn = uiContainer.findByClass('nc-battle-action-btn--target')!;
+      const pactSlot = uiContainer.findByClass('nc-pact-slot')!;
+      const pactBtn = pactSlot.findByClass('nc-battle-action-btn')!;
 
-        const origChronicle = scene.chronicleModal;
-        const origElite = scene.eliteTrialModal;
-        try {
-          scene.chronicleModal = { isOpen: () => true };
-          skillBtn0.dispatch('click', { detail: 1 });
-          targetBtn.dispatch('click', { detail: 1 });
-          pactBtn.dispatch('click', { detail: 1 });
-          expect(dispatchSpy).not.toHaveBeenCalled();
-          expect(cycleSpy).not.toHaveBeenCalled();
+      const origChronicle = scene.chronicleModal;
+      const origElite = scene.eliteTrialModal;
+      try {
+        scene.chronicleModal = { isOpen: () => true };
+        skillBtn0.dispatch('click', { detail: 1 });
+        targetBtn.dispatch('click', { detail: 1 });
+        pactBtn.dispatch('click', { detail: 1 });
+        expect(dispatchSpy).not.toHaveBeenCalled();
+        expect(cycleSpy).not.toHaveBeenCalled();
 
-          scene.chronicleModal = { isOpen: () => false };
-          scene.eliteTrialModal = { isOpen: () => true };
-          skillBtn0.dispatch('click', { detail: 1 });
-          targetBtn.dispatch('click', { detail: 1 });
-          pactBtn.dispatch('click', { detail: 1 });
-          expect(dispatchSpy).not.toHaveBeenCalled();
-          expect(cycleSpy).not.toHaveBeenCalled();
-        } finally {
-          scene.chronicleModal = origChronicle;
-          scene.eliteTrialModal = origElite;
-        }
+        scene.chronicleModal = { isOpen: () => false };
+        scene.eliteTrialModal = { isOpen: () => true };
+        skillBtn0.dispatch('click', { detail: 1 });
+        targetBtn.dispatch('click', { detail: 1 });
+        pactBtn.dispatch('click', { detail: 1 });
+        expect(dispatchSpy).not.toHaveBeenCalled();
+        expect(cycleSpy).not.toHaveBeenCalled();
+      } finally {
+        scene.chronicleModal = origChronicle;
+        scene.eliteTrialModal = origElite;
       }
     } finally {
       scene.dispose();

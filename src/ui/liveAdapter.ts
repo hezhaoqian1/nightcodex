@@ -2320,10 +2320,50 @@ interface SimulatedSkillImpact {
   readonly consumedOnceKeys: ReadonlySet<string>;
   readonly casterStatuses: ReadonlyMap<string, number>;
   readonly simCasterHp: number;
+  readonly simCasterCharge: number;
   readonly enemyStatusApplied: ReadonlyMap<string, number>;
   readonly selfStatusApplied: ReadonlyMap<string, number>;
   readonly detonateMissingStatusId: string | null;
   readonly pureDetonateDamageStatusId: string | null;
+}
+
+function skillStacksConsumedByDetonateView(skillDef: SkillDef | undefined): boolean {
+  const cost = skillDef?.cost;
+  if (
+    cost === undefined ||
+    cost.type !== 'stacks' ||
+    typeof cost.statusId !== 'string' ||
+    cost.statusId.trim().length === 0 ||
+    cost.from === undefined ||
+    !Array.isArray(skillDef?.effects)
+  ) {
+    return false;
+  }
+  const costStatusId = cost.statusId.trim();
+  return skillDef.effects.some(
+    (eff) =>
+      isRecord(eff) &&
+      eff.kind === 'detonate_status' &&
+      (typeof eff.statusId === 'string' ? eff.statusId.trim() : '') === costStatusId &&
+      eff.from === cost.from,
+  );
+}
+
+function resolvePostCastChargeGainView(def: SkillDef | undefined): number {
+  if (def === undefined) {
+    return 1;
+  }
+  if (def.trigger !== 'active') {
+    return def.chargeGain !== undefined && Number.isFinite(def.chargeGain) && def.chargeGain > 0
+      ? clampIntView(def.chargeGain, 1, 10, 1)
+      : 0;
+  }
+  if (def.chargeGain !== undefined) {
+    return Number.isFinite(def.chargeGain) && def.chargeGain > 0
+      ? clampIntView(def.chargeGain, 1, 10, 1)
+      : 0;
+  }
+  return def.cost.type === 'none' ? 1 : 0;
 }
 
 function findEnemySimByUid(
@@ -2424,31 +2464,30 @@ function resolvePassiveOnBreakTargetsView(
     }
     return alive;
   }
-  if (passiveDef.target === 'enemy_active' || passiveDef.target === 'ally_active') {
-    if (brokenTarget.simHp > 0) {
-      return [brokenTarget];
-    }
-    let fallback: TargetPreviewSim | undefined;
-    if (passiveDef.rowTarget === 'back' || passiveDef.rowTarget === 'front') {
-      for (let i = 0; i < allEnemySims.length; i += 1) {
-        const e = allEnemySims[i]!;
-        if (e.simHp > 0 && e.unit.row === passiveDef.rowTarget) {
-          fallback = e;
-          break;
-        }
-      }
-    }
-    if (fallback === undefined) {
-      for (let i = 0; i < allEnemySims.length; i += 1) {
-        if (allEnemySims[i]!.simHp > 0) {
-          fallback = allEnemySims[i]!;
-          break;
-        }
-      }
-    }
-    return fallback !== undefined ? [fallback] : [];
+  // Mirror effects.ts:165-209: even for 'self' / 'ally_all' passives, resolve primary enemy target
+  // (brokenTarget -> rowTarget -> first living) for from:'target' stack costs & mixed enemy effects.
+  if (brokenTarget.simHp > 0) {
+    return [brokenTarget];
   }
-  return [];
+  let fallback: TargetPreviewSim | undefined;
+  if (passiveDef.rowTarget === 'back' || passiveDef.rowTarget === 'front') {
+    for (let i = 0; i < allEnemySims.length; i += 1) {
+      const e = allEnemySims[i]!;
+      if (e.simHp > 0 && e.unit.row === passiveDef.rowTarget) {
+        fallback = e;
+        break;
+      }
+    }
+  }
+  if (fallback === undefined) {
+    for (let i = 0; i < allEnemySims.length; i += 1) {
+      if (allEnemySims[i]!.simHp > 0) {
+        fallback = allEnemySims[i]!;
+        break;
+      }
+    }
+  }
+  return fallback !== undefined ? [fallback] : [];
 }
 
 function simulateSkillImpact(
@@ -2504,25 +2543,29 @@ function simulateSkillImpact(
           ? 1
           : 0;
 
-  let chosenSingleTarget: CreatureInstance | undefined;
-  if (skillTarget === 'enemy_active' || skillTarget === 'ally_active') {
-    if (hasExplicitTarget && primaryTarget !== undefined) {
-      chosenSingleTarget = primaryTarget;
-    } else if (rowTarget === 'back' && backRowTarget !== undefined) {
-      chosenSingleTarget = backRowTarget;
-    } else if (rowTarget === 'front') {
-      let frontTarget: CreatureInstance | undefined;
-      for (let i = 0; i < livingEnemies.length; i += 1) {
-        const e = livingEnemies[i]!;
-        if (e.row === 'front') {
-          frontTarget = e;
-          break;
-        }
+  const isActiveSkill = def === undefined || def.trigger === 'active';
+  // Mirror combat.ts:3878-3905 & effects.ts:184-209: always resolve a single living enemy target
+  // for structured effects and target-side stack costs (even when skillTarget is enemy_all/self/ally_all).
+  let resolvedSingleEnemyTarget: CreatureInstance | undefined;
+  if (hasExplicitTarget && primaryTarget !== undefined) {
+    resolvedSingleEnemyTarget = primaryTarget;
+  } else if (rowTarget === 'back' && backRowTarget !== undefined) {
+    resolvedSingleEnemyTarget = backRowTarget;
+  } else if (rowTarget === 'front') {
+    let frontTarget: CreatureInstance | undefined;
+    for (let i = 0; i < livingEnemies.length; i += 1) {
+      const e = livingEnemies[i]!;
+      if (e.row === 'front') {
+        frontTarget = e;
+        break;
       }
-      chosenSingleTarget = frontTarget ?? primaryTarget ?? livingEnemies[0];
-    } else {
-      chosenSingleTarget = primaryTarget ?? livingEnemies[0];
     }
+    resolvedSingleEnemyTarget =
+      frontTarget ?? (isActiveSkill ? (primaryTarget ?? livingEnemies[0]) : livingEnemies[0]);
+  } else {
+    resolvedSingleEnemyTarget = isActiveSkill
+      ? (primaryTarget ?? livingEnemies[0])
+      : livingEnemies[0];
   }
 
   const attackerMods = resolvePreviewAttackerMods(
@@ -2534,7 +2577,9 @@ function simulateSkillImpact(
     relicSynergyMode,
   );
 
-  // Mirror combat.ts:2235 hp_pct recoil applied BEFORE executing damage (affects Ember missing-vitality bonus).
+  // Mirror combat.ts:2235 & passives.ts:95-104,260-307: hp_pct recoil scales by selfHpCostDeltaBp ONLY for active skills,
+  // and top-level charge/hp_pct costs are deducted BEFORE executing effects (affects Ember bonus & on_break affordability).
+  const safeUnitMaxHp = Math.max(1, safeNonNegInt(unit.maxHp, 1));
   let hpCost = 0;
   if (def?.cost?.type === 'hp_pct' && Number.isFinite(unit.maxHp) && unit.maxHp > 0) {
     const clampedBp = clampIntView(def.cost.amount, 0, BP_UNIT_VIEW, 0);
@@ -2542,7 +2587,7 @@ function simulateSkillImpact(
       const safeMaxHp = clampIntView(unit.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
       const baseCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
       hpCost =
-        attackerMods.selfHpCostDeltaBp === 0
+        !isActiveSkill || attackerMods.selfHpCostDeltaBp === 0
           ? baseCost
           : Math.max(
               1,
@@ -2550,10 +2595,31 @@ function simulateSkillImpact(
             );
     }
   }
-  const simCasterHp =
+  let simCasterHp =
     hpCost > 0
       ? Math.max(1, safeNonNegInt(unit.hp, 1) - hpCost)
       : safeNonNegInt(unit.hp, 1);
+  const maxSimCasterCharge = Math.max(1, safeNonNegInt(unit.maxCharge, 4));
+  let simCasterCharge = safeNonNegInt(unit.charge, 0);
+  const topCost = def?.cost;
+  const topCostStatusId =
+    topCost !== undefined && topCost.type === 'stacks' && typeof topCost.statusId === 'string'
+      ? topCost.statusId.trim()
+      : '';
+  const topIsRealStackCost =
+    topCost !== undefined &&
+    topCost.type === 'stacks' &&
+    topCostStatusId.length > 0 &&
+    topCost.from !== undefined;
+  if (
+    topCost !== undefined &&
+    (topCost.type === 'charge' || (topCost.type === 'stacks' && !topIsRealStackCost))
+  ) {
+    const chargeCostAmt = clampIntView(topCost.amount, 0, 100, 0);
+    if (chargeCostAmt > 0) {
+      simCasterCharge = Math.max(0, simCasterCharge - chargeCostAmt);
+    }
+  }
 
   let casterStatusesMut = buildPreviewStatusMapOrEmpty(unit);
   let casterStatusesView: ReadonlyMap<string, number> =
@@ -2640,14 +2706,38 @@ function simulateSkillImpact(
     }
   }
 
+  const resolvedSingleEnemySim =
+    resolvedSingleEnemyTarget !== undefined
+      ? findEnemySimByUid(allEnemySims, resolvedSingleEnemyTarget.uid)
+      : undefined;
   let targetSims: readonly TargetPreviewSim[];
   if (skillTarget === 'enemy_all') {
     targetSims = allEnemySims;
-  } else if (chosenSingleTarget !== undefined) {
-    const matched = findEnemySimByUid(allEnemySims, chosenSingleTarget.uid);
-    targetSims = matched !== undefined ? [matched] : [];
+  } else if (resolvedSingleEnemySim !== undefined) {
+    targetSims = [resolvedSingleEnemySim];
   } else {
     targetSims = [];
+  }
+
+  // Mirror combat.ts:2270-2280, 3878-3905 & passives.ts:235-242, 289-307:
+  // Active skills always charge from resolvedSingleEnemySim (effectiveTargetIdx, even for enemy_all/self/ally_all);
+  // passive enemy_all skills charge from allEnemySims[0] (first living enemy).
+  const topCostTargetSim =
+    !isActiveSkill && skillTarget === 'enemy_all'
+      ? allEnemySims[0]
+      : (resolvedSingleEnemySim ?? allEnemySims[0]);
+  const topDeferToDetonate = topIsRealStackCost && skillStacksConsumedByDetonateView(def);
+  if (topIsRealStackCost && !topDeferToDetonate && topCost !== undefined) {
+    const stackAmt = clampIntView(topCost.amount, 0, 99, 0);
+    if (stackAmt > 0) {
+      if (topCost.from === 'self') {
+        const curStacks = casterStatusesView.get(topCostStatusId) ?? 0;
+        setCasterStatus(topCostStatusId, Math.max(0, curStacks - stackAmt));
+      } else if (topCostTargetSim !== undefined) {
+        const curStacks = topCostTargetSim.statuses.get(topCostStatusId) ?? 0;
+        setSimEnemyStatusView(topCostTargetSim, topCostStatusId, Math.max(0, curStacks - stackAmt));
+      }
+    }
   }
 
   let onBreakPassives: SkillDef[] | null = null;
@@ -2710,24 +2800,87 @@ function simulateSkillImpact(
         break;
       }
       const passiveTargets = resolvePassiveOnBreakTargetsView(allEnemySims, passiveDef, brokenTarget);
-      if (passiveDef.cost.type === 'charge' && unit.charge < passiveDef.cost.amount) {
-        continue;
-      }
-      if (passiveDef.cost.type === 'stacks' && passiveDef.cost.amount > 0) {
-        const costStatusId =
-          typeof passiveDef.cost.statusId === 'string' ? passiveDef.cost.statusId.trim() : '';
-        if (costStatusId.length > 0 && passiveDef.cost.from !== undefined) {
-          const holderStacks =
-            passiveDef.cost.from === 'self'
-              ? (casterStatusesView.get(costStatusId) ?? 0)
-              : (passiveTargets[0]?.statuses.get(costStatusId) ?? 0);
-          if (holderStacks < passiveDef.cost.amount) {
+      const pCost = passiveDef.cost;
+      const pCostStatusId =
+        pCost !== undefined && pCost.type === 'stacks' && typeof pCost.statusId === 'string'
+          ? pCost.statusId.trim()
+          : '';
+      const pIsRealStackCost =
+        pCost !== undefined &&
+        pCost.type === 'stacks' &&
+        pCostStatusId.length > 0 &&
+        pCost.from !== undefined;
+      let pHpCost = 0;
+      if (pCost !== undefined && pCost.type === 'charge') {
+        if (simCasterCharge < clampIntView(pCost.amount, 0, 100, 0)) {
+          continue;
+        }
+      } else if (pCost !== undefined && pCost.type === 'hp_pct') {
+        const pClampedBp = clampIntView(pCost.amount, 0, BP_UNIT_VIEW, 0);
+        if (pClampedBp > 0 && Number.isFinite(unit.maxHp) && unit.maxHp > 0) {
+          const safeMaxHp = clampIntView(unit.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
+          pHpCost = Math.max(1, Math.floor((safeMaxHp * pClampedBp) / BP_UNIT_VIEW));
+          if (simCasterHp <= pHpCost) {
             continue;
           }
-        } else if (unit.charge < passiveDef.cost.amount) {
+        }
+      } else if (pCost !== undefined && pCost.type === 'stacks' && pCost.amount > 0) {
+        if (pIsRealStackCost) {
+          const holder = pCost.from === 'self' ? null : passiveTargets[0];
+          const holderStacks =
+            pCost.from === 'self'
+              ? (casterStatusesView.get(pCostStatusId) ?? 0)
+              : holder !== null && holder !== undefined && holder.simHp > 0
+                ? (holder.statuses.get(pCostStatusId) ?? 0)
+                : 0;
+          if (holderStacks < clampIntView(pCost.amount, 0, 99, 0)) {
+            continue;
+          }
+        } else if (simCasterCharge < clampIntView(pCost.amount, 0, 100, 0)) {
           continue;
         }
       }
+
+      const pDeferToDetonate = pIsRealStackCost && skillStacksConsumedByDetonateView(passiveDef);
+      if (
+        pCost !== undefined &&
+        (pCost.type === 'charge' || (pCost.type === 'stacks' && !pIsRealStackCost))
+      ) {
+        const amt = clampIntView(pCost.amount, 0, 100, 0);
+        if (amt > 0) {
+          simCasterCharge = Math.max(0, simCasterCharge - amt);
+        }
+      } else if (pHpCost > 0) {
+        simCasterHp = Math.max(1, simCasterHp - pHpCost);
+      } else if (pIsRealStackCost && !pDeferToDetonate && pCost !== undefined) {
+        const amt = clampIntView(pCost.amount, 0, 99, 0);
+        if (amt > 0) {
+          if (pCost.from === 'self') {
+            setCasterStatus(
+              pCostStatusId,
+              Math.max(0, (casterStatusesView.get(pCostStatusId) ?? 0) - amt),
+            );
+          } else if (passiveTargets[0] !== undefined) {
+            setSimEnemyStatusView(
+              passiveTargets[0],
+              pCostStatusId,
+              Math.max(0, (passiveTargets[0].statuses.get(pCostStatusId) ?? 0) - amt),
+            );
+          }
+        }
+      }
+
+      const pDetonateTracker =
+        pDeferToDetonate && pCost !== undefined && pCost.from !== undefined
+          ? {
+              from: pCost.from,
+              statusId: pCostStatusId,
+              ...(pCost.from === 'target' && passiveTargets[0] !== undefined
+                ? { targetUid: passiveTargets[0].unit.uid }
+                : {}),
+              consumed: 0,
+            }
+          : undefined;
       const passiveElement: Element = passiveDef.element ?? unit.element;
       const passiveMods = resolvePreviewAttackerMods(
         unit,
@@ -2747,14 +2900,35 @@ function simulateSkillImpact(
         passiveMods,
         nextDepth,
         false,
+        pDetonateTracker,
       );
+      if (pDetonateTracker !== undefined && pCost !== undefined) {
+        const requiredStacks = clampIntView(pCost.amount, 0, 99, 0);
+        const unpaid = Math.max(0, requiredStacks - pDetonateTracker.consumed);
+        if (unpaid > 0) {
+          if (pCost.from === 'self') {
+            setCasterStatus(
+              pCostStatusId,
+              Math.max(0, (casterStatusesView.get(pCostStatusId) ?? 0) - unpaid),
+            );
+          } else if (passiveTargets[0] !== undefined) {
+            setSimEnemyStatusView(
+              passiveTargets[0],
+              pCostStatusId,
+              Math.max(0, (passiveTargets[0].statuses.get(pCostStatusId) ?? 0) - unpaid),
+            );
+          }
+        }
+      }
       if (
         passiveDef.chargeGain !== undefined &&
         Number.isFinite(passiveDef.chargeGain) &&
         passiveDef.chargeGain > 0 &&
         (casterStatusesView.get('charge_lock') ?? 0) === 0
       ) {
-        chargeGainAmount += clampIntView(passiveDef.chargeGain, 1, 10, 1);
+        const pChargeGain = clampIntView(passiveDef.chargeGain, 1, 10, 1);
+        chargeGainAmount += pChargeGain;
+        simCasterCharge = Math.min(maxSimCasterCharge, simCasterCharge + pChargeGain);
       }
     }
   };
@@ -2830,6 +3004,12 @@ function simulateSkillImpact(
     activeMods: PreviewAttackerMods,
     depth: number,
     trackDetonateMissing: boolean,
+    detonateCostTracker?: {
+      readonly from: 'self' | 'target';
+      readonly statusId: string;
+      readonly targetUid?: string;
+      consumed: number;
+    },
   ): void => {
     let claimedDirectOffenseBp: number | null = null;
     let claimedDetonateOffenseBp: number | null = null;
@@ -3047,6 +3227,13 @@ function simulateSkillImpact(
             }
             const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
             setCasterStatus(detonateStatusKey, remaining);
+            if (
+              detonateCostTracker !== undefined &&
+              detonateCostTracker.from === 'self' &&
+              detonateCostTracker.statusId === detonateStatusKey
+            ) {
+              detonateCostTracker.consumed += stacks - remaining;
+            }
             const totalPower = clampIntView(stacks * powerPerStack, 1, MAX_SAFE_STAT_VIEW, 1);
             if (bonus === 'shield') {
               selfShieldGain += scaleSupportAmountView(unit, totalPower);
@@ -3085,6 +3272,15 @@ function simulateSkillImpact(
               anyDetonated = true;
               const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
               setSimEnemyStatusView(t, detonateStatusKey, remaining);
+              if (
+                detonateCostTracker !== undefined &&
+                detonateCostTracker.from === 'target' &&
+                detonateCostTracker.statusId === detonateStatusKey &&
+                (detonateCostTracker.targetUid === undefined ||
+                  detonateCostTracker.targetUid === t.unit.uid)
+              ) {
+                detonateCostTracker.consumed += stacks - remaining;
+              }
               const totalPower = clampIntView(stacks * powerPerStack, 1, MAX_SAFE_STAT_VIEW, 1);
               if (bonus === 'shield') {
                 selfShieldGain += scaleSupportAmountView(unit, totalPower);
@@ -3119,12 +3315,16 @@ function simulateSkillImpact(
           break;
         }
         case 'heal': {
-          allyHealAmount += scaleSupportAmountView(unit, eff.power);
+          const healGain = scaleSupportAmountView(unit, eff.power);
+          allyHealAmount += healGain;
+          simCasterHp = Math.min(safeUnitMaxHp, simCasterHp + healGain);
           break;
         }
         case 'gain_charge': {
           if ((casterStatusesView.get('charge_lock') ?? 0) === 0) {
-            chargeGainAmount += clampIntView(eff.amount, 1, 10, 1);
+            const gained = clampIntView(eff.amount, 1, 10, 1);
+            chargeGainAmount += gained;
+            simCasterCharge = Math.min(maxSimCasterCharge, simCasterCharge + gained);
           }
           break;
         }
@@ -3201,6 +3401,17 @@ function simulateSkillImpact(
   };
 
   if (effects !== undefined) {
+    const topDetonateTracker =
+      topDeferToDetonate && topCost !== undefined && topCost.from !== undefined
+        ? {
+            from: topCost.from,
+            statusId: topCostStatusId,
+            ...(topCost.from === 'target' && topCostTargetSim !== undefined
+              ? { targetUid: topCostTargetSim.unit.uid }
+              : {}),
+            consumed: 0,
+          }
+        : undefined;
     executeSimStructuredEffects(
       skillElement,
       skillClan,
@@ -3211,7 +3422,35 @@ function simulateSkillImpact(
       attackerMods,
       0,
       true,
+      topDetonateTracker,
     );
+    if (topDetonateTracker !== undefined && topCost !== undefined) {
+      const requiredStacks = clampIntView(topCost.amount, 0, 99, 0);
+      const unpaid = Math.max(0, requiredStacks - topDetonateTracker.consumed);
+      if (unpaid > 0) {
+        if (topCost.from === 'self') {
+          setCasterStatus(
+            topCostStatusId,
+            Math.max(0, (casterStatusesView.get(topCostStatusId) ?? 0) - unpaid),
+          );
+        } else if (topCostTargetSim !== undefined) {
+          setSimEnemyStatusView(
+            topCostTargetSim,
+            topCostStatusId,
+            Math.max(0, (topCostTargetSim.statuses.get(topCostStatusId) ?? 0) - unpaid),
+          );
+        }
+      }
+    }
+    // Mirror combat.ts:2365-2367 & passives.ts:485-500: post-cast chargeGain applies AFTER structured effects.
+    const postCastChargeGain = resolvePostCastChargeGainView(def);
+    if (
+      postCastChargeGain > 0 &&
+      simCasterHp > 0 &&
+      (casterStatusesView.get('charge_lock') ?? 0) === 0
+    ) {
+      simCasterCharge = Math.min(maxSimCasterCharge, simCasterCharge + postCastChargeGain);
+    }
     if ((def === undefined || def.trigger === 'active') && attackerMods.onHitStatusOps.length > 0) {
       let hitList: TargetPreviewSim[] | null = null;
       for (let i = 0; i < allEnemySims.length; i += 1) {
@@ -3225,139 +3464,158 @@ function simulateSkillImpact(
         applyOnHitStatusOpsToSim(hitList, attackerMods);
       }
     }
-  } else if (legacyEffect === 'shield') {
-    selfShieldGain += Math.max(1, legacyPower);
-    if (legacyWeakness > 0 && targetSims.length > 0) {
-      const weakBonus = consumePreviewStatusBonusCow(
-        attackerMods.statusBonusEntries,
-        'enemy',
-        'weakness',
-        simConsumedOnceView,
-        addConsumedOnce,
-      );
-      for (let ti = 0; ti < targetSims.length; ti += 1) {
-        applySimEnemyStatusView(targetSims[ti]!, 'weakness', legacyWeakness + weakBonus);
-      }
-    }
-  } else if (legacyEffect === 'heal') {
-    allyHealAmount += Math.max(1, legacyPower);
-  } else if (legacyEffect === 'apply_weakness') {
-    if (targetSims.length > 0) {
-      const weakBonus = consumePreviewStatusBonusCow(
-        attackerMods.statusBonusEntries,
-        'enemy',
-        'weakness',
-        simConsumedOnceView,
-        addConsumedOnce,
-      );
-      for (let ti = 0; ti < targetSims.length; ti += 1) {
-        applySimEnemyStatusView(targetSims[ti]!, 'weakness', Math.max(1, legacyWeakness) + weakBonus);
-      }
-    }
-  } else if (legacyEffect === 'apply_status' && legacyPower <= 0) {
-    if (legacyWeakness > 0 && targetSims.length > 0) {
-      const weakBonus = consumePreviewStatusBonusCow(
-        attackerMods.statusBonusEntries,
-        'enemy',
-        'weakness',
-        simConsumedOnceView,
-        addConsumedOnce,
-      );
-      for (let ti = 0; ti < targetSims.length; ti += 1) {
-        applySimEnemyStatusView(targetSims[ti]!, 'weakness', legacyWeakness + weakBonus);
-      }
-    }
   } else {
-    const isStripShield = legacyEffect === 'strip_shield';
-    let legacyBrokenTargets: TargetPreviewSim[] | null = null;
-    for (let ti = 0; ti < targetSims.length; ti += 1) {
-      const t = targetSims[ti]!;
-      const totalDamage = computePreviewSkillDamageTotalFlat(
-        unit.atk,
-        legacyPower,
-        undefined,
-        undefined,
-        t.relation,
-        t.unit.def,
-        t.unit.row,
-        undefined,
-        0,
-        0,
-        0,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        0,
-        attackerMods.offenseBp,
-        undefined,
-      );
-      t.totalRawDamage += totalDamage;
-      if (totalDamage > 0) {
-        t.hitCount += 1;
-        hadNonDetonateDamage = true;
-      }
-      if (t.relation === 'advantage') {
-        t.counterElementHit = true;
-      }
-      const minTargetHp =
-        bossFloorUid !== undefined && t.unit.uid === bossFloorUid ? bossMinHp : 0;
-      if (isStripShield && t.simShield > 0) {
-        const shieldBreakPower = Math.max(
-          1,
-          Math.floor((totalDamage * STRIP_SHIELD_MULT_BP_VIEW) / BP_UNIT_VIEW),
+    // Mirror combat.ts:2266-2268: legacy (non-structured) active skills apply default/explicit chargeGain BEFORE damage & on_break.
+    const legacyPreEffectChargeGain = resolvePostCastChargeGainView(def);
+    if (
+      legacyPreEffectChargeGain > 0 &&
+      simCasterHp > 0 &&
+      (casterStatusesView.get('charge_lock') ?? 0) === 0
+    ) {
+      simCasterCharge = Math.min(maxSimCasterCharge, simCasterCharge + legacyPreEffectChargeGain);
+    }
+    const legacyTargetSims =
+      skillTarget === 'self' || skillTarget === 'ally_all' ? [] : targetSims;
+    if (legacyEffect === 'shield') {
+      selfShieldGain += Math.max(1, legacyPower);
+      if (legacyWeakness > 0 && legacyTargetSims.length > 0) {
+        const weakBonus = consumePreviewStatusBonusCow(
+          attackerMods.statusBonusEntries,
+          'enemy',
+          'weakness',
+          simConsumedOnceView,
+          addConsumedOnce,
         );
-        if (shieldBreakPower <= t.simShield) {
-          t.simShield -= shieldBreakPower;
-          t.shieldBroken = t.simShield === 0;
+        for (let ti = 0; ti < legacyTargetSims.length; ti += 1) {
+          applySimEnemyStatusView(legacyTargetSims[ti]!, 'weakness', legacyWeakness + weakBonus);
+        }
+      }
+    } else if (legacyEffect === 'heal') {
+      const healGain = Math.max(1, legacyPower);
+      allyHealAmount += healGain;
+      simCasterHp = Math.min(safeUnitMaxHp, simCasterHp + healGain);
+    } else if (legacyEffect === 'apply_weakness') {
+      if (legacyTargetSims.length > 0) {
+        const weakBonus = consumePreviewStatusBonusCow(
+          attackerMods.statusBonusEntries,
+          'enemy',
+          'weakness',
+          simConsumedOnceView,
+          addConsumedOnce,
+        );
+        for (let ti = 0; ti < legacyTargetSims.length; ti += 1) {
+          applySimEnemyStatusView(
+            legacyTargetSims[ti]!,
+            'weakness',
+            Math.max(1, legacyWeakness) + weakBonus,
+          );
+        }
+      }
+    } else if (legacyEffect === 'apply_status' && legacyPower <= 0) {
+      if (legacyWeakness > 0 && legacyTargetSims.length > 0) {
+        const weakBonus = consumePreviewStatusBonusCow(
+          attackerMods.statusBonusEntries,
+          'enemy',
+          'weakness',
+          simConsumedOnceView,
+          addConsumedOnce,
+        );
+        for (let ti = 0; ti < legacyTargetSims.length; ti += 1) {
+          applySimEnemyStatusView(legacyTargetSims[ti]!, 'weakness', legacyWeakness + weakBonus);
+        }
+      }
+    } else {
+      const isStripShield = legacyEffect === 'strip_shield';
+      let legacyBrokenTargets: TargetPreviewSim[] | null = null;
+      for (let ti = 0; ti < legacyTargetSims.length; ti += 1) {
+        const t = legacyTargetSims[ti]!;
+        const totalDamage = computePreviewSkillDamageTotalFlat(
+          unit.atk,
+          legacyPower,
+          undefined,
+          undefined,
+          t.relation,
+          t.unit.def,
+          t.unit.row,
+          undefined,
+          0,
+          0,
+          0,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          0,
+          attackerMods.offenseBp,
+          undefined,
+        );
+        t.totalRawDamage += totalDamage;
+        if (totalDamage > 0) {
+          t.hitCount += 1;
+          hadNonDetonateDamage = true;
+        }
+        if (t.relation === 'advantage') {
+          t.counterElementHit = true;
+        }
+        const minTargetHp =
+          bossFloorUid !== undefined && t.unit.uid === bossFloorUid ? bossMinHp : 0;
+        if (isStripShield && t.simShield > 0) {
+          const shieldBreakPower = Math.max(
+            1,
+            Math.floor((totalDamage * STRIP_SHIELD_MULT_BP_VIEW) / BP_UNIT_VIEW),
+          );
+          if (shieldBreakPower <= t.simShield) {
+            t.simShield -= shieldBreakPower;
+            t.shieldBroken = t.simShield === 0;
+          } else {
+            const remaining = shieldBreakPower - t.simShield;
+            const overflow = Math.floor((remaining * BP_UNIT_VIEW) / STRIP_SHIELD_MULT_BP_VIEW);
+            t.simShield = 0;
+            t.simHp = Math.max(minTargetHp, t.simHp - Math.max(0, overflow));
+            t.shieldBroken = true;
+          }
         } else {
-          const remaining = shieldBreakPower - t.simShield;
-          const overflow = Math.floor((remaining * BP_UNIT_VIEW) / STRIP_SHIELD_MULT_BP_VIEW);
-          t.simShield = 0;
-          t.simHp = Math.max(minTargetHp, t.simHp - Math.max(0, overflow));
-          t.shieldBroken = true;
+          const prevShield = t.simShield;
+          const blocked = Math.min(prevShield, totalDamage);
+          t.simShield = prevShield - blocked;
+          t.simHp = Math.max(minTargetHp, t.simHp - (totalDamage - blocked));
+          if (prevShield > 0 && t.simShield === 0) {
+            t.shieldBroken = true;
+          }
         }
-      } else {
-        const prevShield = t.simShield;
-        const blocked = Math.min(prevShield, totalDamage);
-        t.simShield = prevShield - blocked;
-        t.simHp = Math.max(minTargetHp, t.simHp - (totalDamage - blocked));
-        if (prevShield > 0 && t.simShield === 0) {
-          t.shieldBroken = true;
+        if (t.shieldBroken) {
+          if (legacyBrokenTargets === null) legacyBrokenTargets = [];
+          legacyBrokenTargets.push(t);
         }
       }
-      if (t.shieldBroken) {
-        if (legacyBrokenTargets === null) legacyBrokenTargets = [];
-        legacyBrokenTargets.push(t);
-      }
-    }
-    if (legacyWeakness > 0 && targetSims.length > 0) {
-      const weakBonus = consumePreviewStatusBonusCow(
-        attackerMods.statusBonusEntries,
-        'enemy',
-        'weakness',
-        simConsumedOnceView,
-        addConsumedOnce,
-      );
-      for (let ti = 0; ti < targetSims.length; ti += 1) {
-        applySimEnemyStatusView(targetSims[ti]!, 'weakness', legacyWeakness + weakBonus);
-      }
-    }
-    if (legacyBrokenTargets !== null) {
-      for (let bi = 0; bi < legacyBrokenTargets.length; bi += 1) {
-        onSimShieldBreak(legacyBrokenTargets[bi]!, attackerMods, 0);
-      }
-    }
-    if ((def === undefined || def.trigger === 'active') && attackerMods.onHitStatusOps.length > 0) {
-      let legacyHitTargets: TargetPreviewSim[] | null = null;
-      for (let ti = 0; ti < targetSims.length; ti += 1) {
-        if (targetSims[ti]!.totalRawDamage > 0) {
-          if (legacyHitTargets === null) legacyHitTargets = [];
-          legacyHitTargets.push(targetSims[ti]!);
+      if (legacyWeakness > 0 && legacyTargetSims.length > 0) {
+        const weakBonus = consumePreviewStatusBonusCow(
+          attackerMods.statusBonusEntries,
+          'enemy',
+          'weakness',
+          simConsumedOnceView,
+          addConsumedOnce,
+        );
+        for (let ti = 0; ti < legacyTargetSims.length; ti += 1) {
+          applySimEnemyStatusView(legacyTargetSims[ti]!, 'weakness', legacyWeakness + weakBonus);
         }
       }
-      if (legacyHitTargets !== null) {
-        applyOnHitStatusOpsToSim(legacyHitTargets, attackerMods);
+      if (legacyBrokenTargets !== null) {
+        for (let bi = 0; bi < legacyBrokenTargets.length; bi += 1) {
+          onSimShieldBreak(legacyBrokenTargets[bi]!, attackerMods, 0);
+        }
+      }
+      if ((def === undefined || def.trigger === 'active') && attackerMods.onHitStatusOps.length > 0) {
+        let legacyHitTargets: TargetPreviewSim[] | null = null;
+        for (let ti = 0; ti < legacyTargetSims.length; ti += 1) {
+          if (legacyTargetSims[ti]!.totalRawDamage > 0) {
+            if (legacyHitTargets === null) legacyHitTargets = [];
+            legacyHitTargets.push(legacyTargetSims[ti]!);
+          }
+        }
+        if (legacyHitTargets !== null) {
+          applyOnHitStatusOpsToSim(legacyHitTargets, attackerMods);
+        }
       }
     }
   }
@@ -3396,6 +3654,7 @@ function simulateSkillImpact(
     consumedOnceKeys: simConsumedOnceView,
     casterStatuses: casterStatusesView,
     simCasterHp,
+    simCasterCharge,
     enemyStatusApplied: enemyStatusAppliedMut ?? EMPTY_STATUS_NUM_MAP_VIEW,
     selfStatusApplied: selfStatusAppliedMut ?? EMPTY_STATUS_NUM_MAP_VIEW,
     detonateMissingStatusId,
@@ -4410,6 +4669,12 @@ interface SwitchIncomingSimResult {
   readonly benchFinalSimHp: number;
   readonly benchFinalSimShield: number;
   readonly bossUltSimulated: boolean;
+  readonly benchPreUltOnHitSnapshot?: {
+    readonly hp: number;
+    readonly shield: number;
+    readonly charge: number;
+    readonly statuses: ReadonlyMap<string, number>;
+  };
   readonly bossChargeInterruptedBySwitch: boolean;
   readonly hasOtherLivingAllyPreTurnEnd: boolean;
   readonly hasOtherLivingAllyPostTurn: boolean;
@@ -4809,6 +5074,7 @@ function simulateUnitSwitchIncoming(
   let benchPreTurnEndStatuses: ReadonlyMap<string, number> | undefined;
   let benchFinalSimShield = benchShield;
   let bossUltSimulated = false;
+  let benchPreUltOnHitSnapshot: SwitchIncomingSimResult['benchPreUltOnHitSnapshot'] = undefined;
   let hasOtherLivingAllyPreTurnEnd = false;
   let hasOtherLivingAllyPostTurn = false;
   const hasActiveBossChargeForSim =
@@ -4953,21 +5219,19 @@ function simulateUnitSwitchIncoming(
           }
           return isTurnStartSkillLegalForFoe(foe, def, activeMember, backPreviewTarget);
         });
-      const isBossChargingOrReleasingIntent =
-        foeIntent !== undefined &&
+      const isBossCharging =
         simBossUid !== null &&
         isRecord(battle.bossState) &&
         isRecord(battle.bossState.charge) &&
         isNonEmptyUid(foe.uid) &&
-        foe.uid === simBossUid &&
-        foeIntent.skillId === battle.bossState.charge.ultimateId;
-      const isLiveOwnedIntent = isForcedSwitch
-        ? hasSkillIds
-        : foeIntent !== undefined &&
-          hasSkillIds &&
-          (foe.skillIds.includes(foeIntent.skillId) ||
-            isBossChargingOrReleasingIntent ||
-            (!hasAnyLegalOwnedActive && foeIntent.skillId === 'basic_strike'));
+        foe.uid === simBossUid;
+      const isLiveOwnedIntent =
+        isForcedSwitch || isBossCharging
+          ? hasSkillIds
+          : foeIntent !== undefined &&
+            hasSkillIds &&
+            (foe.skillIds.includes(foeIntent.skillId) ||
+              (!hasAnyLegalOwnedActive && foeIntent.skillId === 'basic_strike'));
       const statuses = buildPreviewStatusMap(foe);
       statuses.delete('pending_echo');
       const simEnemy: SimEnemyState = {
@@ -9140,6 +9404,14 @@ function simulateUnitSwitchIncoming(
               break;
             }
             if ((simMemberHp[damagedIdx] ?? 0) > 0) {
+              if (damagedIdx === benchIndex && simMemberOnHitTriggered[benchIndex] !== true) {
+                benchPreUltOnHitSnapshot = {
+                  hp: simMemberHp[benchIndex] ?? 0,
+                  shield: simMemberShield[benchIndex] ?? 0,
+                  charge: simMemberCharge[benchIndex] ?? safeNonNegInt(benchUnit.charge, 0),
+                  statuses: new Map<string, number>(simMemberStatuses[benchIndex]),
+                };
+              }
               triggerPlayerSimPassives(damagedIdx, 'on_hit', bossSim.slotIndex, 1);
             }
           }
@@ -9446,6 +9718,7 @@ function simulateUnitSwitchIncoming(
     benchFinalSimHp,
     benchFinalSimShield,
     bossUltSimulated,
+    ...(benchPreUltOnHitSnapshot !== undefined ? { benchPreUltOnHitSnapshot } : {}),
     bossChargeInterruptedBySwitch,
     hasOtherLivingAllyPreTurnEnd,
     hasOtherLivingAllyPostTurn,
@@ -16839,34 +17112,14 @@ function materializeSimEnemies(allEnemySims: readonly TargetPreviewSim[]): Creat
 
 function updateSimCasterAfterSkill(
   caster: CreatureInstance,
-  def: SkillDef | undefined,
+  _def: SkillDef | undefined,
   sim: SimulatedSkillImpact,
 ): CreatureInstance {
   const maxHp = Math.max(1, safeNonNegInt(caster.maxHp, 1));
-  const nextHp = Math.min(maxHp, sim.simCasterHp + safeNonNegInt(sim.allyHealAmount, 0));
+  const nextHp = Math.min(maxHp, sim.simCasterHp);
   const nextShield = safeNonNegInt(caster.shield, 0) + safeNonNegInt(sim.selfShieldGain, 0);
   const maxCharge = Math.max(1, safeNonNegInt(caster.maxCharge, 4));
-  let nextCharge = safeNonNegInt(caster.charge, 0);
-  const cost = def?.cost;
-  const hasValidCostStatusId =
-    cost !== undefined && typeof cost.statusId === 'string' && cost.statusId.trim().length > 0;
-  if (
-    cost !== undefined &&
-    (cost.type === 'charge' ||
-      (cost.type === 'stacks' && (!hasValidCostStatusId || cost.from === undefined)))
-  ) {
-    nextCharge = Math.max(0, nextCharge - clampIntView(cost.amount, 0, 100, 0));
-  }
-  if ((sim.casterStatuses.get('charge_lock') ?? 0) === 0) {
-    const explicitChargeGain =
-      def?.chargeGain !== undefined && Number.isFinite(def.chargeGain) && def.chargeGain > 0
-        ? clampIntView(def.chargeGain, 1, 10, 1)
-        : 0;
-    nextCharge = Math.min(
-      maxCharge,
-      nextCharge + safeNonNegInt(sim.chargeGainAmount, 0) + explicitChargeGain,
-    );
-  }
+  const nextCharge = Math.min(maxCharge, safeNonNegInt(sim.simCasterCharge, 0));
   const { weakness, statuses } = materializeUnitStatusesFromMap(caster, sim.casterStatuses);
   return {
     ...caster,
@@ -16919,10 +17172,6 @@ function isPassiveSimAffordable(
   owner: CreatureInstance,
   def: SkillDef,
   primaryOpponent: CreatureInstance | undefined,
-  relics: RunState['relics'] | undefined,
-  onceKeys: ReadonlySet<string>,
-  index: ContentIndex,
-  relicSynergyMode?: boolean,
 ): boolean {
   const cost = def.cost;
   if (cost.type === 'none') {
@@ -16936,21 +17185,10 @@ function isPassiveSimAffordable(
     return owner.charge >= Math.min(100, amt);
   }
   if (cost.type === 'hp_pct') {
+    // Mirror passives.ts:95-121: passive hp_pct cost NEVER scales by modify_self_hp_cost_bp relics/synergies.
     const clampedBp = Math.min(10000, amt);
     const baseHpCost = Math.max(1, Math.floor((safeNonNegInt(owner.maxHp, 1) * clampedBp) / 10000));
-    const selfHpCostDeltaBp = computeSelfHpCostDeltaBp(
-      owner,
-      def.element ?? owner.element,
-      onceKeys,
-      relics,
-      index,
-      relicSynergyMode,
-    );
-    const hpCost =
-      selfHpCostDeltaBp === 0
-        ? baseHpCost
-        : Math.max(1, Math.floor((baseHpCost * (10000 + selfHpCostDeltaBp) + 5000) / 10000));
-    return owner.hp > hpCost;
+    return owner.hp > baseHpCost;
   }
   if (cost.type === 'stacks') {
     const costStatusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
@@ -17948,28 +18186,35 @@ function simulateUnitPassivesForTrigger(
     ) {
       continue;
     }
-    let defaultPrimary: CreatureInstance | undefined;
+    let defaultFront: CreatureInstance | undefined;
     let defaultBack: CreatureInstance | undefined;
     let explicitTarget: CreatureInstance | undefined;
     const hasExplicitUid = explicitTargetUid !== undefined && explicitTargetUid.length > 0;
     for (let ei = 0; ei < curEnemies.length; ei += 1) {
       const e = curEnemies[ei]!;
-      if (defaultPrimary === undefined && e.row === 'front') defaultPrimary = e;
+      if (defaultFront === undefined && e.row === 'front') defaultFront = e;
       if (defaultBack === undefined && e.row === 'back') defaultBack = e;
       if (hasExplicitUid && explicitTarget === undefined && e.uid === explicitTargetUid) {
         explicitTarget = e;
       }
     }
-    defaultPrimary = defaultPrimary ?? curEnemies[0];
-    defaultBack = defaultBack ?? defaultPrimary;
-    const hasExplicitTarget = explicitTarget !== undefined;
-    const effectivePrimary = explicitTarget ?? defaultPrimary;
-    const costTarget = hasExplicitTarget
-      ? explicitTarget
-      : def.rowTarget === 'back'
-        ? defaultBack
-        : defaultPrimary;
-    if (!isPassiveSimAffordable(curCaster, def, costTarget, relics, curOnceKeys, index, relicSynergyMode)) {
+    const firstLiving = curEnemies[0];
+    defaultFront = defaultFront ?? firstLiving;
+    defaultBack = defaultBack ?? firstLiving;
+    // Mirror passives.ts:235-246 -> effects.ts:174-209: enemy_all always checks curEnemies[0];
+    // non-enemy_all checks explicit -> rowTarget -> firstLiving.
+    const hasExplicitTarget = def.target !== 'enemy_all' && explicitTarget !== undefined;
+    const costTarget =
+      def.target === 'enemy_all'
+        ? firstLiving
+        : hasExplicitTarget
+          ? explicitTarget
+          : def.rowTarget === 'back'
+            ? defaultBack
+            : def.rowTarget === 'front'
+              ? defaultFront
+              : firstLiving;
+    if (!isPassiveSimAffordable(curCaster, def, costTarget)) {
       continue;
     }
     const sim = simulateSkillImpact(
@@ -17977,7 +18222,7 @@ function simulateUnitPassivesForTrigger(
       skillId,
       def,
       curEnemies,
-      effectivePrimary,
+      costTarget,
       defaultBack,
       hasExplicitTarget,
       index,
@@ -18132,16 +18377,21 @@ function simulatePlayerPendingEchoDischarge(
       }
       const brokenLiving =
         brokenTargetUid !== null ? curEnemies.find((e) => e.uid === brokenTargetUid) : undefined;
-      const fallbackPrimary = curEnemies.find((e) => e.row === 'front') ?? curEnemies[0];
-      const fallbackBack = curEnemies.find((e) => e.row === 'back') ?? fallbackPrimary;
-      const primaryTarget = brokenLiving ?? fallbackPrimary;
+      const firstLiving = curEnemies[0];
+      const fallbackFront = curEnemies.find((e) => e.row === 'front') ?? firstLiving;
+      const fallbackBack = curEnemies.find((e) => e.row === 'back') ?? firstLiving;
+      const hasExplicitBroken = pDef.target !== 'enemy_all' && brokenLiving !== undefined;
       const costTarget =
-        brokenLiving !== undefined
-          ? brokenLiving
-          : pDef.rowTarget === 'back'
-            ? fallbackBack
-            : fallbackPrimary;
-      if (!isPassiveSimAffordable(curCaster, pDef, costTarget, relics, curOnceKeys, index, relicSynergyMode)) {
+        pDef.target === 'enemy_all'
+          ? firstLiving
+          : hasExplicitBroken
+            ? brokenLiving
+            : pDef.rowTarget === 'back'
+              ? fallbackBack
+              : pDef.rowTarget === 'front'
+                ? fallbackFront
+                : firstLiving;
+      if (!isPassiveSimAffordable(curCaster, pDef, costTarget)) {
         continue;
       }
       const breakSim = simulateSkillImpact(
@@ -18149,9 +18399,9 @@ function simulatePlayerPendingEchoDischarge(
         skillId,
         pDef,
         curEnemies,
-        primaryTarget,
+        costTarget,
         fallbackBack,
-        brokenLiving !== undefined,
+        hasExplicitBroken,
         index,
         relics,
         curOnceKeys,
@@ -19095,6 +19345,90 @@ function computePactSetupHint(
           simCaster = ultRes.caster;
           simLivingEnemies = ultRes.livingEnemies;
           simTurnsSinceCharge = 0;
+          if (!Number.isFinite(simCaster.hp) || simCaster.hp <= 0) {
+            continue;
+          }
+          let switchPostUltBossState: BossBattleState | undefined =
+            simBossState !== undefined
+              ? {
+                  ...simBossState,
+                  charge: null,
+                  turnsSinceCharge: 0,
+                }
+              : undefined;
+          const preUltSnap = switchSimCoveredBossUlt
+            ? switchSim?.benchPreUltOnHitSnapshot
+            : undefined;
+          const shouldRunUltOnHit = switchSimCoveredBossUlt
+            ? preUltSnap !== undefined
+            : ultRes.casterHpDamaged;
+          if (shouldRunUltOnHit && simLivingEnemies.length > 0) {
+            let onHitCaster = simCaster;
+            if (preUltSnap !== undefined) {
+              const { weakness: preWeakness, statuses: preStatuses } =
+                materializeUnitStatusesFromMap(simCaster, preUltSnap.statuses);
+              onHitCaster = {
+                ...simCaster,
+                hp: safeNonNegInt(preUltSnap.hp, 0),
+                shield: safeNonNegInt(preUltSnap.shield, 0),
+                charge: safeNonNegInt(preUltSnap.charge, 0),
+                weakness: preWeakness,
+                statuses: preStatuses,
+              };
+            }
+            const enemiesBeforeUltOnHit = simLivingEnemies;
+            const onHitRes = simulateUnitPassivesForTrigger(
+              onHitCaster,
+              'on_hit',
+              simLivingEnemies,
+              pendingEchoBeforeCast,
+              safeRelics,
+              simTriggeredOnceKeys,
+              index,
+              state.relicSynergyMode,
+              bossUidForHint,
+              switchPostUltBossState,
+              bossUidForHint,
+            );
+            if (!switchSimCoveredBossUlt) {
+              simCaster = onHitRes.caster;
+            } else if (onHitRes.caster.charge !== simCaster.charge) {
+              simCaster = { ...simCaster, charge: onHitRes.caster.charge };
+            }
+            simLivingEnemies = onHitRes.livingEnemies;
+            pendingEchoBeforeCast = onHitRes.pendingEcho;
+            simTriggeredOnceKeys = onHitRes.triggeredOnceKeys;
+            if (
+              !Number.isFinite(simCaster.hp) ||
+              simCaster.hp <= 0 ||
+              !simLivingEnemies.some((e) => e.uid === rawPactTarget.uid)
+            ) {
+              continue;
+            }
+            if (switchPostUltBossState !== undefined) {
+              const ultPostRes = simulatePactHintBossChargeInterrupt(
+                switchPostUltBossState,
+                null,
+                simTurnsSinceCharge,
+                enemiesBeforeUltOnHit,
+                simLivingEnemies,
+                onHitRes.bossSignals,
+                index,
+                state.floor,
+                switchProtectedBossVuln,
+                initialBattleEnemyCount,
+                initialBossSummonCount,
+              );
+              switchPostUltBossState = ultPostRes.bossState;
+              simBossState = switchPostUltBossState;
+              simLivingEnemies = ultPostRes.livingEnemies;
+              simTurnsSinceCharge = ultPostRes.turnsSinceCharge;
+              switchProtectedBossVuln = ultPostRes.protectedVulnerable;
+              if (!simLivingEnemies.some((e) => e.uid === rawPactTarget.uid)) {
+                continue;
+              }
+            }
+          }
         }
         const switchEotBossState: BossBattleState | undefined =
           simBossState !== undefined

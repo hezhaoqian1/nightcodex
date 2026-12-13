@@ -479,6 +479,7 @@ describe('R130 Audit Stream A: liveAdapter passive costs/on_hit/strip_shield/gai
       uid: 'r130_oh_ally_0',
       hp: 100,
       maxHp: 100,
+      spd: 30,
       skillIds: ['basic_strike'],
     });
     const bench = makeUnit(baseBattle.party.members[1]!, {
@@ -544,6 +545,10 @@ describe('R130 Audit Stream A: liveAdapter passive costs/on_hit/strip_shield/gai
     };
     const realAfter = step(state, { type: 'switch_active', memberIndex: 1 }, TEST_PACK);
     const realNetLoss = 150 - realAfter.party.members[1]!.hp;
+    // Both foes acted AFTER switch_active (active.spd=30 > foe0.spd=20 > foe1.spd=12):
+    // foe0 triggered ONLY PASSIVE_ON_HIT_A (+10 shield), which foe1 broke completely (0 shield left; +80 PASSIVE_ON_HIT_B did NOT fire).
+    expect(realAfter.party.members[1]!.shield).toBe(0);
+    expect(realNetLoss).toBeGreaterThan(40);
 
     const vm = projectRunStateToViewModel(state, { content: TEST_PACK });
     // If PASSIVE_ON_HIT_B (+80 shield) erroneously fired after PASSIVE_ON_HIT_A on foe0's hit,
@@ -713,6 +718,7 @@ describe('R130 Audit Stream A: liveAdapter passive costs/on_hit/strip_shield/gai
       hp: 150,
       maxHp: 150,
       def: 10,
+      spd: 30,
       charge: 0,
       maxCharge: 4,
       shield: 0,
@@ -782,11 +788,13 @@ describe('R130 Audit Stream A: liveAdapter passive costs/on_hit/strip_shield/gai
         ],
       },
     };
-    // When bench1 switches in, GAIN_CHARGE_ALLY_ALL_PASSIVE gives ally0 +2 charge.
-    // Then foe0's AoE hits ally0 -> ally0 triggers PASSIVE_ALLY_ON_HIT_REQUIRES_CHARGE (+60 shield to all allies),
+    // When bench1 switches in (ally0.spd=30 > foe0.spd=22 > foe1.spd=12), GAIN_CHARGE_ALLY_ALL_PASSIVE gives ally0 +2 charge.
+    // Then foe0's AoE hits ally0 -> ally0 spends 2 charge to trigger PASSIVE_ALLY_ON_HIT_REQUIRES_CHARGE (+60 shield to all allies),
     // blocking foe1's subsequent strike on bench1!
     const realAfter = step(state, { type: 'switch_active', memberIndex: 1 }, TEST_PACK);
     const realNetLoss = 150 - realAfter.party.members[1]!.hp;
+    expect(realAfter.party.members[0]!.charge).toBe(0);
+    expect(realAfter.party.members[1]!.shield).toBeGreaterThan(0);
 
     const vm = projectRunStateToViewModel(state, { content: TEST_PACK });
     expect(vm.party[1]?.switchForecast?.estimatedNetDamage).toBe(realNetLoss);
