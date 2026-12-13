@@ -7,6 +7,7 @@
  */
 
 import { computeVisible } from './fov';
+import { MAX_DISENGAGE_GRACE_STEPS } from './movement';
 import {
   BASE_BOSS_AGGRO_RADIUS,
   BASE_NORMAL_AGGRO_RADIUS,
@@ -1292,11 +1293,15 @@ export function validateDungeonFloor(
   //   overlap among player, unresolved encounters, and static POIs/traps
   //   (active OR spent).
   // - Mid-run validation (`allowPlayerOutsideSpawn: true`) permits stepping
-  //   onto static POIs/traps by the player and permits unresolved encounters to
-  //   cross spent traps (`triggered === true || disarmed === true`) and spent
-  //   static POIs (`claimed`/`used`/`opened`/`resolved === true`), while still
-  //   rejecting unresolved encounters overlapping `playerPos`, another
-  //   unresolved encounter, `stairsPos`, any active static POI, or any active trap.
+  //   onto static POIs/traps by the player, permits stepping onto a validly
+  //   disengaged idle non-boss encounter (`disengageGraceSteps` in
+  //   `1..MAX_DISENGAGE_GRACE_STEPS`, matching `movePlayer` pass-through), and
+  //   permits unresolved encounters to cross spent traps
+  //   (`triggered === true || disarmed === true`) and spent static POIs
+  //   (`claimed`/`used`/`opened`/`resolved === true`), while still rejecting
+  //   non-disengaged/boss encounters overlapping `playerPos`, any two unresolved
+  //   encounters sharing a tile, or any unresolved encounter overlapping
+  //   `stairsPos`, any active static POI, or any active trap.
   const staticOccupiedBy = gridUsable
     ? new Array<string | undefined>(expectedTiles)
     : null;
@@ -1352,6 +1357,7 @@ export function validateDungeonFloor(
     label: string,
     pos: Point,
     idx: number,
+    allowPlayerOverlap = false,
   ): void => {
     if (
       staticOccupiedBy === null ||
@@ -1376,7 +1382,7 @@ export function validateDungeonFloor(
         `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${conflictingStatic}`,
       );
     }
-    if (idx === playerIdx) {
+    if (idx === playerIdx && !allowPlayerOverlap) {
       errors.push(
         `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with player`,
       );
@@ -1398,6 +1404,7 @@ export function validateDungeonFloor(
     enforceOverlap: boolean,
     kind: 'static' | 'encounter',
     isActive: boolean,
+    allowEncounterPlayerOverlap = false,
   ): void => {
     if (!gridUsable) return;
     if (!isPointInBounds(pos, width, height)) {
@@ -1414,7 +1421,7 @@ export function validateDungeonFloor(
     }
     if (enforceOverlap) {
       if (kind === 'encounter') {
-        recordEncounterOccupancy(label, pos, idx);
+        recordEncounterOccupancy(label, pos, idx, allowEncounterPlayerOverlap);
       } else {
         recordStaticOccupancy(label, pos, idx, isActive);
       }
@@ -2460,6 +2467,7 @@ export function validateDungeonFloor(
     readonly hasValidAggroRadius: boolean;
     readonly isResolvedFalse: boolean;
     readonly isUnresolvedBoss: boolean;
+    readonly hasRuntimeActiveDisengageGrace: boolean;
   }> = [];
   let validEncounterCount = 0;
   let bossCount = 0;
@@ -2541,6 +2549,51 @@ export function validateDungeonFloor(
         }
       }
 
+      const disengageGraceSteps: number | undefined = enc.disengageGraceSteps;
+      const isValidDisengageGraceValue: boolean =
+        typeof disengageGraceSteps === 'number' &&
+        Number.isInteger(disengageGraceSteps) &&
+        disengageGraceSteps >= 1 &&
+        disengageGraceSteps <= MAX_DISENGAGE_GRACE_STEPS;
+      const isRuntimePositiveIntGrace: boolean =
+        typeof disengageGraceSteps === 'number' &&
+        Number.isInteger(disengageGraceSteps) &&
+        disengageGraceSteps > 0;
+      if (disengageGraceSteps !== undefined) {
+        if (!isValidDisengageGraceValue) {
+          errors.push(
+            `Encounter ${encIdLabel} has invalid disengageGraceSteps: ${formatValue(disengageGraceSteps)} (expected integer 1..${MAX_DISENGAGE_GRACE_STEPS})`,
+          );
+        }
+        if (resolved === true) {
+          errors.push(
+            `Resolved encounter ${encIdLabel} cannot have disengageGraceSteps: ${formatValue(disengageGraceSteps)}`,
+          );
+        }
+        if (isBoss) {
+          errors.push(
+            `Boss encounter ${encIdLabel} cannot have disengageGraceSteps: ${formatValue(disengageGraceSteps)}`,
+          );
+        }
+        if (aiState === 'chasing') {
+          errors.push(
+            `Chasing encounter ${encIdLabel} cannot have disengageGraceSteps: ${formatValue(disengageGraceSteps)}`,
+          );
+        }
+        if (!allowPlayerOutsideSpawn) {
+          errors.push(
+            `Turn-0 encounter ${encIdLabel} cannot have disengageGraceSteps: ${formatValue(disengageGraceSteps)}`,
+          );
+        }
+      }
+      const hasValidActiveDisengageGrace: boolean =
+        isResolvedFalse &&
+        (tier === 'common' || tier === 'elite') &&
+        aiState === 'idle' &&
+        isValidDisengageGraceValue;
+      const hasRuntimeActiveDisengageGrace: boolean =
+        isResolvedFalse && !isBoss && isRuntimePositiveIntGrace;
+
       const rawPos: Point = enc.pos;
       if (!isPlainObject(rawPos)) {
         errors.push(`Encounter ${encIdLabel} has invalid pos`);
@@ -2559,6 +2612,7 @@ export function validateDungeonFloor(
         hasValidAggroRadius: aggroRadiusValid,
         isResolvedFalse,
         isUnresolvedBoss: isBoss && isUnresolved,
+        hasRuntimeActiveDisengageGrace,
       });
 
       if (
@@ -2614,7 +2668,14 @@ export function validateDungeonFloor(
           }
         }
       }
-      checkEntityPosition(label, pos, isUnresolved, 'encounter', true);
+      checkEntityPosition(
+        label,
+        pos,
+        isUnresolved,
+        'encounter',
+        true,
+        allowPlayerOutsideSpawn && hasValidActiveDisengageGrace,
+      );
     }
   }
 
@@ -3291,7 +3352,8 @@ export function validateDungeonFloor(
           entry.hasStringId &&
           entry.isResolvedFalse &&
           entry.tier !== 'boss' &&
-          entry.aiState === 'idle',
+          entry.aiState === 'idle' &&
+          !entry.hasRuntimeActiveDisengageGrace,
       );
       let vaultObstacleMask: Uint8Array | null = null;
       const getVaultObstacleMask = (): Uint8Array => {

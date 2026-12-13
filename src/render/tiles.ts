@@ -10529,6 +10529,10 @@ export function drawSteleCloisterMistDriftOverlay(
       : 0;
   const hasViewportBounds = vpW > 0 && vpH > 0;
   const maxFlatLen = MAX_STELE_MIST_EMITTERS * STELE_MIST_EMITTER_STRIDE;
+  // Flat stride for off-screen apron spill-in candidates temporarily stashed in SCRATCH_STELE_MIST_WISPS
+  // before Step 5: [cx, cy, seedFrac, peakMidAlpha, peakFilamentAlpha, gx, gy, reachableFlag].
+  const offscreenStride = 8;
+  const maxOffscreenStashLen = MAX_STELE_MIST_EMITTERS * 8 * offscreenStride;
 
   SCRATCH_STELE_MIST_EMITTERS.length = 0;
   SCRATCH_STELE_MIST_WISPS.length = 0;
@@ -10537,6 +10541,8 @@ export function drawSteleCloisterMistDriftOverlay(
   try {
     // 1. Collect visible non-burning stele braziers first ('unlit' / 'spent' / expired 'lit' with turnsRemaining <= 0).
     //    Active burning ('lit') braziers dispel cold mist with warm flame and are skipped across all emitter tiers ([WORLD-AUD-16.1]).
+    //    Strictly on-screen tiles fill SCRATCH_STELE_MIST_EMITTERS directly; off-screen apron spill-in candidates
+    //    are stashed in SCRATCH_STELE_MIST_WISPS so walled-off apron tiles can never starve on-screen emitters ([WORLD-AUD-23.4]).
     if (
       steleBraziers !== undefined &&
       steleBraziers !== null &&
@@ -10577,6 +10583,17 @@ export function drawSteleCloisterMistDriftOverlay(
             break;
           }
         }
+        if (!duplicate) {
+          for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
+            if (
+              SCRATCH_STELE_MIST_WISPS[k + 5] === bgx &&
+              SCRATCH_STELE_MIST_WISPS[k + 6] === bgy
+            ) {
+              duplicate = true;
+              break;
+            }
+          }
+        }
         if (duplicate) {
           continue;
         }
@@ -10597,9 +10614,17 @@ export function drawSteleCloisterMistDriftOverlay(
             continue;
           }
           if (Math.round(cellX) === bgx && Math.round(cellY) === bgy) {
+            const rx = originX + cellX * tileSize;
+            const ry = originY + cellY * tileSize;
+            const rxEnd = rx + tileSize;
+            const ryEnd = ry + tileSize;
             const cx = originX + (cellX + 0.5) * tileSize;
             const cy = originY + (cellY + 0.5) * tileSize;
             const inBounds =
+              Number.isFinite(rx) &&
+              Number.isFinite(ry) &&
+              Number.isFinite(rxEnd) &&
+              Number.isFinite(ryEnd) &&
               Number.isFinite(cx) &&
               Number.isFinite(cy) &&
               Number.isFinite(cx - reachX) &&
@@ -10615,15 +10640,30 @@ export function drawSteleCloisterMistDriftOverlay(
               const seedFrac =
                 (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, bgx, bgy) % 1000) /
                 1000;
-              SCRATCH_STELE_MIST_EMITTERS.push(
-                cx,
-                cy,
-                seedFrac,
-                STELE_MIST_FOCAL_MID_PEAK_ALPHA,
-                STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
-                bgx,
-                bgy,
-              );
+              const isOnScreenTile =
+                !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
+              if (isOnScreenTile) {
+                SCRATCH_STELE_MIST_EMITTERS.push(
+                  cx,
+                  cy,
+                  seedFrac,
+                  STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+                  STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+                  bgx,
+                  bgy,
+                );
+              } else if (SCRATCH_STELE_MIST_WISPS.length < maxOffscreenStashLen) {
+                SCRATCH_STELE_MIST_WISPS.push(
+                  cx,
+                  cy,
+                  seedFrac,
+                  STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+                  STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+                  bgx,
+                  bgy,
+                  0,
+                );
+              }
             }
             break;
           }
@@ -10668,9 +10708,17 @@ export function drawSteleCloisterMistDriftOverlay(
       if (isTileDispelledByLitBrazier(gx, gy, steleBraziers)) {
         continue;
       }
+      const rx = originX + cellX * tileSize;
+      const ry = originY + cellY * tileSize;
+      const rxEnd = rx + tileSize;
+      const ryEnd = ry + tileSize;
       const cx = originX + (cellX + 0.5) * tileSize;
       const cy = originY + (cellY + 0.5) * tileSize;
       if (
+        !Number.isFinite(rx) ||
+        !Number.isFinite(ry) ||
+        !Number.isFinite(rxEnd) ||
+        !Number.isFinite(ryEnd) ||
         !Number.isFinite(cx) ||
         !Number.isFinite(cy) ||
         !Number.isFinite(cx - reachX) ||
@@ -10689,6 +10737,8 @@ export function drawSteleCloisterMistDriftOverlay(
       ) {
         continue;
       }
+      const isOnScreenTile =
+        !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
       let duplicate = false;
       for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
         if (
@@ -10699,20 +10749,41 @@ export function drawSteleCloisterMistDriftOverlay(
           break;
         }
       }
+      if (!duplicate && !isOnScreenTile) {
+        for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
+          if (SCRATCH_STELE_MIST_WISPS[k + 5] === gx && SCRATCH_STELE_MIST_WISPS[k + 6] === gy) {
+            duplicate = true;
+            break;
+          }
+        }
+      }
       if (duplicate) {
         continue;
       }
       const seedFrac =
         (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, gx, gy) % 1000) / 1000;
-      SCRATCH_STELE_MIST_EMITTERS.push(
-        cx,
-        cy,
-        seedFrac,
-        STELE_MIST_FOCAL_MID_PEAK_ALPHA,
-        STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
-        gx,
-        gy,
-      );
+      if (isOnScreenTile) {
+        SCRATCH_STELE_MIST_EMITTERS.push(
+          cx,
+          cy,
+          seedFrac,
+          STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+          STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+          gx,
+          gy,
+        );
+      } else if (SCRATCH_STELE_MIST_WISPS.length < maxOffscreenStashLen) {
+        SCRATCH_STELE_MIST_WISPS.push(
+          cx,
+          cy,
+          seedFrac,
+          STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+          STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+          gx,
+          gy,
+          0,
+        );
+      }
     }
 
     // 3. Include the player's visible walkable tile if on-screen and not already collected.
@@ -10736,6 +10807,14 @@ export function drawSteleCloisterMistDriftOverlay(
         }
       }
       if (!alreadyIncluded) {
+        for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
+          if (SCRATCH_STELE_MIST_WISPS[k + 5] === pgx && SCRATCH_STELE_MIST_WISPS[k + 6] === pgy) {
+            alreadyIncluded = true;
+            break;
+          }
+        }
+      }
+      if (!alreadyIncluded) {
         for (let i = 0; i < visibleWalkableCells.length; i += 1) {
           const cell = visibleWalkableCells[i];
           if (
@@ -10753,9 +10832,17 @@ export function drawSteleCloisterMistDriftOverlay(
             continue;
           }
           if (Math.round(cellX) === pgx && Math.round(cellY) === pgy) {
+            const rx = originX + cellX * tileSize;
+            const ry = originY + cellY * tileSize;
+            const rxEnd = rx + tileSize;
+            const ryEnd = ry + tileSize;
             const pcx = originX + (cellX + 0.5) * tileSize;
             const pcy = originY + (cellY + 0.5) * tileSize;
-            const onScreen =
+            const inBounds =
+              Number.isFinite(rx) &&
+              Number.isFinite(ry) &&
+              Number.isFinite(rxEnd) &&
+              Number.isFinite(ryEnd) &&
               Number.isFinite(pcx) &&
               Number.isFinite(pcy) &&
               Number.isFinite(pcx - reachX) &&
@@ -10767,19 +10854,34 @@ export function drawSteleCloisterMistDriftOverlay(
                   pcx - reachX < vpW &&
                   pcy + cullReachY > 0 &&
                   pcy - cullReachY < vpH));
-            if (onScreen) {
+            if (inBounds) {
               const seedFrac =
                 (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, pgx, pgy) % 1000) /
                 1000;
-              SCRATCH_STELE_MIST_EMITTERS.push(
-                pcx,
-                pcy,
-                seedFrac,
-                STELE_MIST_PLAYER_MID_PEAK_ALPHA,
-                STELE_MIST_PLAYER_FILAMENT_PEAK_ALPHA,
-                pgx,
-                pgy,
-              );
+              const isOnScreenTile =
+                !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
+              if (isOnScreenTile) {
+                SCRATCH_STELE_MIST_EMITTERS.push(
+                  pcx,
+                  pcy,
+                  seedFrac,
+                  STELE_MIST_PLAYER_MID_PEAK_ALPHA,
+                  STELE_MIST_PLAYER_FILAMENT_PEAK_ALPHA,
+                  pgx,
+                  pgy,
+                );
+              } else if (SCRATCH_STELE_MIST_WISPS.length < maxOffscreenStashLen) {
+                SCRATCH_STELE_MIST_WISPS.push(
+                  pcx,
+                  pcy,
+                  seedFrac,
+                  STELE_MIST_PLAYER_MID_PEAK_ALPHA,
+                  STELE_MIST_PLAYER_FILAMENT_PEAK_ALPHA,
+                  pgx,
+                  pgy,
+                  0,
+                );
+              }
             }
             break;
           }
@@ -10821,9 +10923,17 @@ export function drawSteleCloisterMistDriftOverlay(
         if (isTileDispelledByLitBrazier(gx, gy, steleBraziers)) {
           continue;
         }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
         const cx = originX + (cellX + 0.5) * tileSize;
         const cy = originY + (cellY + 0.5) * tileSize;
         if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd) ||
           !Number.isFinite(cx) ||
           !Number.isFinite(cy) ||
           !Number.isFinite(cx - reachX) ||
@@ -10840,6 +10950,49 @@ export function drawSteleCloisterMistDriftOverlay(
             cy + cullReachY <= 0 ||
             cy - cullReachY >= vpH)
         ) {
+          continue;
+        }
+        const isOnScreenTile =
+          !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
+        if (!isOnScreenTile) {
+          if (SCRATCH_STELE_MIST_WISPS.length < maxOffscreenStashLen) {
+            let duplicate = false;
+            for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+              if (
+                SCRATCH_STELE_MIST_EMITTERS[k + 5] === gx &&
+                SCRATCH_STELE_MIST_EMITTERS[k + 6] === gy
+              ) {
+                duplicate = true;
+                break;
+              }
+            }
+            if (!duplicate) {
+              for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
+                if (
+                  SCRATCH_STELE_MIST_WISPS[k + 5] === gx &&
+                  SCRATCH_STELE_MIST_WISPS[k + 6] === gy
+                ) {
+                  duplicate = true;
+                  break;
+                }
+              }
+            }
+            if (!duplicate) {
+              const seedFrac =
+                (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, gx, gy) % 1000) /
+                1000;
+              SCRATCH_STELE_MIST_WISPS.push(
+                cx,
+                cy,
+                seedFrac,
+                STELE_MIST_AMBIENT_MID_PEAK_ALPHA,
+                STELE_MIST_AMBIENT_FILAMENT_PEAK_ALPHA,
+                gx,
+                gy,
+                0,
+              );
+            }
+          }
           continue;
         }
         let duplicate = false;
@@ -10941,6 +11094,126 @@ export function drawSteleCloisterMistDriftOverlay(
       }
       SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
     }
+
+    // 4b. Backfill off-screen apron spill-in candidates ONLY into remaining slots AND ONLY when
+    //     their exact mist reach ([cx +/- reachX] x [cy +/- cullReachY]) intersects the visible
+    //     on-screen portion of at least one non-dispelled visible walkable tile ([WORLD-AUD-23.4]).
+    if (
+      hasViewportBounds &&
+      SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen &&
+      SCRATCH_STELE_MIST_WISPS.length > 0
+    ) {
+      const stashLen = SCRATCH_STELE_MIST_WISPS.length;
+      let remainingUnmarked = stashLen / offscreenStride;
+      for (let j = 0; j < visibleWalkableCells.length && remainingUnmarked > 0; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd)
+        ) {
+          continue;
+        }
+        if (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH) {
+          continue;
+        }
+        if (
+          rx >= reachX &&
+          rxEnd <= vpW - reachX &&
+          ry >= cullReachY &&
+          ryEnd <= vpH - cullReachY
+        ) {
+          continue;
+        }
+        if (isTileDispelledByLitBrazier(Math.round(cellX), Math.round(cellY), steleBraziers)) {
+          continue;
+        }
+        const vRx = rx > 0 ? rx : 0;
+        const vRxEnd = rxEnd < vpW ? rxEnd : vpW;
+        const vRy = ry > 0 ? ry : 0;
+        const vRyEnd = ryEnd < vpH ? ryEnd : vpH;
+        for (let s = 0; s < stashLen; s += offscreenStride) {
+          if (SCRATCH_STELE_MIST_WISPS[s + 7] === 1) {
+            continue;
+          }
+          const ecx = SCRATCH_STELE_MIST_WISPS[s];
+          const ecy = SCRATCH_STELE_MIST_WISPS[s + 1];
+          if (ecx === undefined || ecy === undefined) {
+            continue;
+          }
+          if (
+            vRxEnd > ecx - reachX &&
+            vRx < ecx + reachX &&
+            vRyEnd > ecy - cullReachY &&
+            vRy < ecy + cullReachY
+          ) {
+            SCRATCH_STELE_MIST_WISPS[s + 7] = 1;
+            remainingUnmarked -= 1;
+          }
+        }
+      }
+
+      for (
+        let s = 0;
+        s < stashLen && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+        s += offscreenStride
+      ) {
+        if (SCRATCH_STELE_MIST_WISPS[s + 7] !== 1) {
+          continue;
+        }
+        const ecx = SCRATCH_STELE_MIST_WISPS[s];
+        const ecy = SCRATCH_STELE_MIST_WISPS[s + 1];
+        const seedFrac = SCRATCH_STELE_MIST_WISPS[s + 2];
+        const midAlpha = SCRATCH_STELE_MIST_WISPS[s + 3];
+        const filAlpha = SCRATCH_STELE_MIST_WISPS[s + 4];
+        const egx = SCRATCH_STELE_MIST_WISPS[s + 5];
+        const egy = SCRATCH_STELE_MIST_WISPS[s + 6];
+        if (
+          ecx === undefined ||
+          ecy === undefined ||
+          seedFrac === undefined ||
+          midAlpha === undefined ||
+          filAlpha === undefined ||
+          egx === undefined ||
+          egy === undefined
+        ) {
+          continue;
+        }
+        let duplicate = false;
+        for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+          if (
+            SCRATCH_STELE_MIST_EMITTERS[k + 5] === egx &&
+            SCRATCH_STELE_MIST_EMITTERS[k + 6] === egy
+          ) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) {
+          SCRATCH_STELE_MIST_EMITTERS.push(ecx, ecy, seedFrac, midAlpha, filAlpha, egx, egy);
+        }
+      }
+    }
+    SCRATCH_STELE_MIST_WISPS.length = 0;
 
     if (SCRATCH_STELE_MIST_EMITTERS.length === 0) {
       return;
@@ -12558,13 +12831,19 @@ export function drawBellGalleryResonanceOverlay(
       : 0;
   const hasViewportBounds = vpW > 0 && vpH > 0;
   const maxFlatLen = MAX_BELL_RESONANCE_EMITTERS * BELL_RESONANCE_STRIDE;
+  // Flat stride for off-screen apron spill-in candidates temporarily stashed in SCRATCH_BELL_RESONANCE_WAVES
+  // before Step 3: [cx, cy, phaseOffset, peakAlpha, gx, gy, reachableFlag].
+  const offscreenStride = 7;
+  const maxOffscreenStashLen = MAX_BELL_RESONANCE_EMITTERS * 12 * offscreenStride;
 
   SCRATCH_BELL_RESONANCE_XY.length = 0;
   SCRATCH_BELL_RESONANCE_WAVES.length = 0;
   SCRATCH_BELL_RESONANCE_CLIP_CELLS.length = 0;
 
   try {
-    // 1. Prioritize visible walkable acoustic focal tiles ('boss' | 'exit' | 'altar'), deduplicated by integer (gx, gy).
+    // 1. Prioritize strictly on-screen visible walkable acoustic focal tiles ('boss' | 'exit' | 'altar'),
+    //    deduplicated by integer (gx, gy). Off-screen apron spill-in candidates are stashed in
+    //    SCRATCH_BELL_RESONANCE_WAVES so walled-off apron tiles can never starve on-screen emitters ([WORLD-AUD-23.4]).
     for (
       let i = 0;
       i < visibleWalkableCells.length && SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen;
@@ -12588,9 +12867,17 @@ export function drawBellGalleryResonanceOverlay(
       }
       const gx = Math.round(cellX);
       const gy = Math.round(cellY);
+      const rx = originX + cellX * tileSize;
+      const ry = originY + cellY * tileSize;
+      const rxEnd = rx + tileSize;
+      const ryEnd = ry + tileSize;
       const cx = originX + (cellX + 0.5) * tileSize;
       const cy = originY + (cellY + 0.5) * tileSize;
       if (
+        !Number.isFinite(rx) ||
+        !Number.isFinite(ry) ||
+        !Number.isFinite(rxEnd) ||
+        !Number.isFinite(ryEnd) ||
         !Number.isFinite(cx) ||
         !Number.isFinite(cy) ||
         !Number.isFinite(cx - reach) ||
@@ -12606,11 +12893,24 @@ export function drawBellGalleryResonanceOverlay(
       ) {
         continue;
       }
+      const isOnScreenTile =
+        !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
       let duplicate = false;
       for (let k = 0; k < SCRATCH_BELL_RESONANCE_XY.length; k += BELL_RESONANCE_STRIDE) {
         if (SCRATCH_BELL_RESONANCE_XY[k + 4] === gx && SCRATCH_BELL_RESONANCE_XY[k + 5] === gy) {
           duplicate = true;
           break;
+        }
+      }
+      if (!duplicate && !isOnScreenTile) {
+        for (let k = 0; k < SCRATCH_BELL_RESONANCE_WAVES.length; k += offscreenStride) {
+          if (
+            SCRATCH_BELL_RESONANCE_WAVES[k + 4] === gx &&
+            SCRATCH_BELL_RESONANCE_WAVES[k + 5] === gy
+          ) {
+            duplicate = true;
+            break;
+          }
         }
       }
       if (duplicate) {
@@ -12619,7 +12919,19 @@ export function drawBellGalleryResonanceOverlay(
       const phaseOffset =
         (hashGridSeed(PHASE_SEED_BELL_RESONANCE, PHASE_SEED_BELL_RESONANCE_STR, gx, gy) % 1000) /
         1000;
-      SCRATCH_BELL_RESONANCE_XY.push(cx, cy, phaseOffset, BELL_RESONANCE_FOCAL_PEAK_ALPHA, gx, gy);
+      if (isOnScreenTile) {
+        SCRATCH_BELL_RESONANCE_XY.push(cx, cy, phaseOffset, BELL_RESONANCE_FOCAL_PEAK_ALPHA, gx, gy);
+      } else if (SCRATCH_BELL_RESONANCE_WAVES.length < maxOffscreenStashLen) {
+        SCRATCH_BELL_RESONANCE_WAVES.push(
+          cx,
+          cy,
+          phaseOffset,
+          BELL_RESONANCE_FOCAL_PEAK_ALPHA,
+          gx,
+          gy,
+          0,
+        );
+      }
     }
 
     // 2. Include the player's visible walkable tile if on-screen and not already collected.
@@ -12640,6 +12952,17 @@ export function drawBellGalleryResonanceOverlay(
         }
       }
       if (!alreadyIncluded) {
+        for (let k = 0; k < SCRATCH_BELL_RESONANCE_WAVES.length; k += offscreenStride) {
+          if (
+            SCRATCH_BELL_RESONANCE_WAVES[k + 4] === pgx &&
+            SCRATCH_BELL_RESONANCE_WAVES[k + 5] === pgy
+          ) {
+            alreadyIncluded = true;
+            break;
+          }
+        }
+      }
+      if (!alreadyIncluded) {
         for (let i = 0; i < visibleWalkableCells.length; i += 1) {
           const cell = visibleWalkableCells[i];
           if (
@@ -12657,9 +12980,17 @@ export function drawBellGalleryResonanceOverlay(
             continue;
           }
           if (Math.round(cellX) === pgx && Math.round(cellY) === pgy) {
+            const rx = originX + cellX * tileSize;
+            const ry = originY + cellY * tileSize;
+            const rxEnd = rx + tileSize;
+            const ryEnd = ry + tileSize;
             const pcx = originX + (cellX + 0.5) * tileSize;
             const pcy = originY + (cellY + 0.5) * tileSize;
-            const onScreen =
+            const inBounds =
+              Number.isFinite(rx) &&
+              Number.isFinite(ry) &&
+              Number.isFinite(rxEnd) &&
+              Number.isFinite(ryEnd) &&
               Number.isFinite(pcx) &&
               Number.isFinite(pcy) &&
               Number.isFinite(pcx - reach) &&
@@ -12668,25 +12999,158 @@ export function drawBellGalleryResonanceOverlay(
               Number.isFinite(pcy + reach) &&
               (!hasViewportBounds ||
                 (pcx + reach > 0 && pcx - reach < vpW && pcy + reach > 0 && pcy - reach < vpH));
-            if (onScreen) {
+            if (inBounds) {
               const phaseOffset =
                 (hashGridSeed(PHASE_SEED_BELL_RESONANCE, PHASE_SEED_BELL_RESONANCE_STR, pgx, pgy) %
                   1000) /
                 1000;
-              SCRATCH_BELL_RESONANCE_XY.push(
-                pcx,
-                pcy,
-                phaseOffset,
-                BELL_RESONANCE_PLAYER_PEAK_ALPHA,
-                pgx,
-                pgy,
-              );
+              const isOnScreenTile =
+                !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
+              if (isOnScreenTile) {
+                SCRATCH_BELL_RESONANCE_XY.push(
+                  pcx,
+                  pcy,
+                  phaseOffset,
+                  BELL_RESONANCE_PLAYER_PEAK_ALPHA,
+                  pgx,
+                  pgy,
+                );
+              } else if (SCRATCH_BELL_RESONANCE_WAVES.length < maxOffscreenStashLen) {
+                SCRATCH_BELL_RESONANCE_WAVES.push(
+                  pcx,
+                  pcy,
+                  phaseOffset,
+                  BELL_RESONANCE_PLAYER_PEAK_ALPHA,
+                  pgx,
+                  pgy,
+                  0,
+                );
+              }
             }
             break;
           }
         }
       }
     }
+
+    // 2b. Backfill off-screen apron spill-in candidates ONLY into remaining slots AND ONLY when
+    //     their exact acoustic circle (radius = reach) intersects the visible on-screen portion of
+    //     at least one visible walkable tile ([WORLD-AUD-23.4]).
+    if (
+      hasViewportBounds &&
+      SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen &&
+      SCRATCH_BELL_RESONANCE_WAVES.length > 0
+    ) {
+      const stashLen = SCRATCH_BELL_RESONANCE_WAVES.length;
+      const reachSq = reach * reach;
+      const hasFiniteReachSq = Number.isFinite(reachSq * 2);
+      let remainingUnmarked = stashLen / offscreenStride;
+      for (let j = 0; j < visibleWalkableCells.length && remainingUnmarked > 0; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd)
+        ) {
+          continue;
+        }
+        if (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH) {
+          continue;
+        }
+        if (rx >= reach && rxEnd <= vpW - reach && ry >= reach && ryEnd <= vpH - reach) {
+          continue;
+        }
+        const vRx = rx > 0 ? rx : 0;
+        const vRxEnd = rxEnd < vpW ? rxEnd : vpW;
+        const vRy = ry > 0 ? ry : 0;
+        const vRyEnd = ryEnd < vpH ? ryEnd : vpH;
+        for (let s = 0; s < stashLen; s += offscreenStride) {
+          if (SCRATCH_BELL_RESONANCE_WAVES[s + 6] === 1) {
+            continue;
+          }
+          const ecx = SCRATCH_BELL_RESONANCE_WAVES[s];
+          const ecy = SCRATCH_BELL_RESONANCE_WAVES[s + 1];
+          if (ecx === undefined || ecy === undefined) {
+            continue;
+          }
+          if (
+            vRxEnd > ecx - reach &&
+            vRx < ecx + reach &&
+            vRyEnd > ecy - reach &&
+            vRy < ecy + reach
+          ) {
+            let hitsCircle = true;
+            if (hasFiniteReachSq) {
+              const clampedX = ecx < vRx ? vRx : ecx > vRxEnd ? vRxEnd : ecx;
+              const clampedY = ecy < vRy ? vRy : ecy > vRyEnd ? vRyEnd : ecy;
+              const dx = ecx - clampedX;
+              const dy = ecy - clampedY;
+              hitsCircle = dx * dx + dy * dy < reachSq;
+            }
+            if (hitsCircle) {
+              SCRATCH_BELL_RESONANCE_WAVES[s + 6] = 1;
+              remainingUnmarked -= 1;
+            }
+          }
+        }
+      }
+
+      for (
+        let s = 0;
+        s < stashLen && SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen;
+        s += offscreenStride
+      ) {
+        if (SCRATCH_BELL_RESONANCE_WAVES[s + 6] !== 1) {
+          continue;
+        }
+        const ecx = SCRATCH_BELL_RESONANCE_WAVES[s];
+        const ecy = SCRATCH_BELL_RESONANCE_WAVES[s + 1];
+        const phaseOffset = SCRATCH_BELL_RESONANCE_WAVES[s + 2];
+        const peakAlpha = SCRATCH_BELL_RESONANCE_WAVES[s + 3];
+        const egx = SCRATCH_BELL_RESONANCE_WAVES[s + 4];
+        const egy = SCRATCH_BELL_RESONANCE_WAVES[s + 5];
+        if (
+          ecx === undefined ||
+          ecy === undefined ||
+          phaseOffset === undefined ||
+          peakAlpha === undefined ||
+          egx === undefined ||
+          egy === undefined
+        ) {
+          continue;
+        }
+        let duplicate = false;
+        for (let k = 0; k < SCRATCH_BELL_RESONANCE_XY.length; k += BELL_RESONANCE_STRIDE) {
+          if (SCRATCH_BELL_RESONANCE_XY[k + 4] === egx && SCRATCH_BELL_RESONANCE_XY[k + 5] === egy) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) {
+          SCRATCH_BELL_RESONANCE_XY.push(ecx, ecy, phaseOffset, peakAlpha, egx, egy);
+        }
+      }
+    }
+    SCRATCH_BELL_RESONANCE_WAVES.length = 0;
 
     if (SCRATCH_BELL_RESONANCE_XY.length === 0) {
       return;
