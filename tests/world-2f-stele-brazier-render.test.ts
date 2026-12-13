@@ -734,11 +734,24 @@ describe('Commit 130 — 2F「残碑回廊」Stele Mist-Brazier (残碑引雾灯
     const alphas = jadeFills.map((o) => o.alpha ?? 1).sort((a, b) => a - b);
     expect(alphas[0]).toBeLessThan(0.75);
     expect(alphas[1]).toBeGreaterThanOrEqual(0.85);
-    // Explored clip contains only the 1 explored tile, while visible clip does not include hidden or wall cells
-    const exploredClipCount = jadeFills[0]?.clipRects?.length ?? 0;
-    const visibleClipCount = jadeFills[1]?.clipRects?.length ?? 0;
-    expect(exploredClipCount).toBe(1);
-    expect(visibleClipCount).toBeGreaterThan(10);
+    // Explored clip contains only the explored brazier tile (5,4), while visible clip is tightly
+    // bbox-filtered & run-merged to the visible brazier tile (3,4) and never overlaps explored/hidden/wall cells.
+    const exploredClipRects = jadeFills[0]?.clipRects ?? [];
+    const visibleClipRects = jadeFills[1]?.clipRects ?? [];
+    expect(exploredClipRects).toHaveLength(1);
+    expect(visibleClipRects.length).toBeGreaterThanOrEqual(1);
+    expect(visibleClipRects.length).toBeLessThanOrEqual(4);
+    expect(visibleClipRects).not.toEqual(exploredClipRects);
+    const exploredRect = exploredClipRects[0];
+    expect(exploredRect).toBeDefined();
+    if (exploredRect !== undefined) {
+      // Every visible clip rect at (3,4) must stay strictly left of explored (5,4), hidden (7,4), and walls (9,4)/(10,4)
+      for (const r of visibleClipRects) {
+        expect(r.x + r.w, 'no visible clip rect may overlap explored (5,4), hidden (7,4), or wall (9,4)/(10,4)').toBeLessThanOrEqual(
+          exploredRect.x + 1e-6,
+        );
+      }
+    }
   });
 
   it('2. emits Pass 3 warm-amber light pool ONLY for lit visible walkable braziers (including off-screen lit, clamped radius, 0.34x wall graze, and 0 light when unlit/spent/expired)', () => {
