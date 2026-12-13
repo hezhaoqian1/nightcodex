@@ -247,6 +247,72 @@ function buildChargeFromSpec(archetypeId: BossArchetypeId, phase: 1 | 2 | 3, rem
   };
 }
 
+interface Turn1F5AbyssFumeP3Fixture {
+  readonly seed: number;
+  readonly state: RunState;
+}
+
+let cachedTurn1F5AbyssFumeP3: Turn1F5AbyssFumeP3Fixture | null = null;
+
+function evaluateF5AbyssFumeTurn1(
+  cp: ReturnType<typeof prepareFloor3BossCheckpoint>,
+): { readonly state: RunState; readonly p2ToP3Idx: number; readonly matches: boolean } {
+  const battleStart = step(cp.preBossState, { type: 'move', dir: cp.entryDir }, CONTENT_PACK);
+  const mirror = new BattleUiMirror();
+  const afterTurn1 = step(
+    battleStart,
+    decideBossBattleAction(battleStart, mirror).simInput,
+    CONTENT_PACK,
+  );
+  const p2ToP3Idx = afterTurn1.lastEvents.findIndex(
+    (ev) => ev.type === 'boss_phase_changed' && ev.fromPhase === 2 && ev.toPhase === 3,
+  );
+  const bossState = afterTurn1.battle?.bossState;
+  const matches =
+    afterTurn1.battle?.turn === 2 &&
+    bossState !== undefined &&
+    bossState.phase === 3 &&
+    bossState.charge !== null &&
+    p2ToP3Idx > 0;
+  return { state: afterTurn1, p2ToP3Idx, matches };
+}
+
+function getAuthenticTurn1F5AbyssFumeP3(): Turn1F5AbyssFumeP3Fixture {
+  if (cachedTurn1F5AbyssFumeP3 !== null) {
+    return cachedTurn1F5AbyssFumeP3;
+  }
+
+  // First try boss-capture's deterministic seed discovery (1..800); hits immediately on seed=1 today.
+  const defaultCp = prepareFloor3BossCheckpoint(null, 'f5_abyss_fume');
+  const defaultEval = evaluateF5AbyssFumeTurn1(defaultCp);
+  if (defaultEval.matches) {
+    cachedTurn1F5AbyssFumeP3 = { seed: defaultCp.seed, state: defaultEval.state };
+    return cachedTurn1F5AbyssFumeP3;
+  }
+
+  // Otherwise scan explicit seeds 1..40 for the first authentic f5_abyss_fume checkpoint whose Turn 1 double-transitions to P3.
+  for (let seed = 1; seed <= 40; seed += 1) {
+    if (seed === defaultCp.seed) continue;
+    let cp: ReturnType<typeof prepareFloor3BossCheckpoint>;
+    try {
+      cp = prepareFloor3BossCheckpoint(seed, 'f5_abyss_fume');
+    } catch {
+      continue;
+    }
+    const candidateEval = evaluateF5AbyssFumeTurn1(cp);
+    if (candidateEval.matches) {
+      cachedTurn1F5AbyssFumeP3 = { seed: cp.seed, state: candidateEval.state };
+      return cachedTurn1F5AbyssFumeP3;
+    }
+  }
+
+  throw new Error(
+    `No authentic f5_abyss_fume checkpoint (default seed=${defaultCp.seed} or explicit seeds 1..40) reached Turn-1 P3 double-transition ` +
+      `(default observed turn=${String(defaultEval.state.battle?.turn)}, phase=${String(defaultEval.state.battle?.bossState?.phase)}, ` +
+      `hasCharge=${String(defaultEval.state.battle?.bossState?.charge != null)}, p2ToP3Idx=${String(defaultEval.p2ToP3Idx)})`,
+  );
+}
+
 describe('R14 5-Class Audit A Regressions (P0 Save Bypass, Unmasked R13 #4, Post-Battle Caps, Bench Phantom Cases & Spec Parity)', () => {
   it('Audit A #1 [P0 · Class 4]: rejects Turn-2 Phase-3 else-branch bypass with damageDealt===0 and forged phase skipping while accepting genuine Turn-1 P1->P2->P3', () => {
     // 1A. Repro exact P0 bypass on f5_abyss_fume with zero-multi-phase party & damageDealt === 0
@@ -423,19 +489,13 @@ describe('R14 5-Class Audit A Regressions (P0 Save Bypass, Unmasked R13 #4, Post
     };
     assertSaveRejected(forgedZeroP2Damage, '1B2 forged Turn-2 P3 with zero damage between 1->2 and 2->3');
 
-    // 1C. Positive control: Genuine Turn-1 P1->P2->P3 on authentic f5_abyss_fume seed=1 checkpoint MUST save & load cleanly!
-    const ck5 = prepareFloor3BossCheckpoint(1, 'f5_abyss_fume');
-    const legitDoubleStart = step(ck5.preBossState, { type: 'move', dir: ck5.entryDir }, CONTENT_PACK);
-    const legitMirror = new BattleUiMirror();
-    const legitDoubleT2 = step(
-      legitDoubleStart,
-      decideBossBattleAction(legitDoubleStart, legitMirror).simInput,
-      CONTENT_PACK,
-    );
+    // 1C. Positive control: Genuine Turn-1 P1->P2->P3 on authentic f5_abyss_fume checkpoint MUST save & load cleanly!
+    const legitDouble = getAuthenticTurn1F5AbyssFumeP3();
+    const legitDoubleT2 = legitDouble.state;
     expect(legitDoubleT2.battle?.turn).toBe(2);
     expect(legitDoubleT2.battle?.bossState?.phase).toBe(3);
     expect(legitDoubleT2.battle?.bossState?.charge).not.toBeNull();
-    assertSaveAccepted(legitDoubleT2, '1C genuine Turn-1 P1->P2->P3 on f5_abyss_fume seed=1');
+    assertSaveAccepted(legitDoubleT2, `1C genuine Turn-1 P1->P2->P3 on f5_abyss_fume seed=${legitDouble.seed}`);
 
     // 1D. Positive control: Genuine on_enter P1->P2 at battle entry + Turn-1 active skill P2->P3 MUST save & load cleanly!
     const onEnterStart = enterBoss(
@@ -464,14 +524,7 @@ describe('R14 5-Class Audit A Regressions (P0 Save Bypass, Unmasked R13 #4, Post
 
   it('Audit A #6 [P1 · Class 4]: exercises unmasked Turn-2 minInterruptTurn (R13 #4) and caps post-battle explore/victory interrupt selfDamage & ultimate totalDamage', () => {
     // 2A. Unmasked R13 #4 on Turn-2 f5_abyss_fume P3 (charge !== null via chargeOnEnter) with causal advantage attack + boss_charge_interrupted -> boss_phase_changed(2->3) -> shift -> charge_started
-    const ck5 = prepareFloor3BossCheckpoint(1, 'f5_abyss_fume');
-    const doubleStart = step(ck5.preBossState, { type: 'move', dir: ck5.entryDir }, CONTENT_PACK);
-    const m5 = new BattleUiMirror();
-    const legitT2P3 = step(
-      doubleStart,
-      decideBossBattleAction(doubleStart, m5).simInput,
-      CONTENT_PACK,
-    );
+    const { state: legitT2P3 } = getAuthenticTurn1F5AbyssFumeP3();
     expect(legitT2P3.battle?.turn).toBe(2);
     expect(legitT2P3.battle?.bossState?.phase).toBe(3);
     const bossUid = legitT2P3.battle!.enemies[0]!.uid;

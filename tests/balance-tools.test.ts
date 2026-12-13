@@ -1266,24 +1266,47 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
 
   describe('terminal-floor promoted Guardian Elite phantom relic guard (Q6 P2-6)', () => {
     it('does not log [Relic] or award a phantom post-victory relic after clearing promoted Floor 4 Guardian Elite', () => {
-      const run10003 = simulateRun(CODEX_DATASET, 10003, { maxFloor: 4, recordTrace: true });
-      expect(run10003.cleared).toBe(true);
-      expect(run10003.floorReached).toBe(4);
-      const lastBattle = run10003.battles[run10003.battles.length - 1];
+      let clearedF4EliteRun: ReturnType<typeof simulateRun> | null = null;
+      for (const seed of createSimSeedRange(10001, 100)) {
+        const candidate = simulateRun(CODEX_DATASET, seed, { maxFloor: 4, recordTrace: true });
+        const candidateLastBattle = candidate.battles[candidate.battles.length - 1];
+        if (
+          candidate.cleared &&
+          candidate.floorReached === 4 &&
+          candidateLastBattle?.floor === 4 &&
+          candidateLastBattle.kind === 'elite' &&
+          candidateLastBattle.outcome === 'win'
+        ) {
+          clearedF4EliteRun = candidate;
+          break;
+        }
+      }
+      expect(
+        clearedF4EliteRun,
+        'Expected at least one cleared Floor 4 promoted Guardian Elite run in createSimSeedRange(10001, 100)',
+      ).not.toBeNull();
+      if (clearedF4EliteRun === null) {
+        throw new Error(
+          'Expected at least one cleared Floor 4 promoted Guardian Elite run in createSimSeedRange(10001, 100)',
+        );
+      }
+      expect(clearedF4EliteRun.cleared).toBe(true);
+      expect(clearedF4EliteRun.floorReached).toBe(4);
+      const lastBattle = clearedF4EliteRun.battles[clearedF4EliteRun.battles.length - 1];
       expect(lastBattle?.floor).toBe(4);
       expect(lastBattle?.kind).toBe('elite');
       expect(lastBattle?.outcome).toBe('win');
 
       // Find the trace marker for the final Floor 4 elite battle and assert zero [Relic] lines follow it
       let lastBattleTraceIdx = -1;
-      for (let i = run10003.trace.length - 1; i >= 0; i -= 1) {
-        if (run10003.trace[i]!.startsWith('Floor 4 [elite]')) {
+      for (let i = clearedF4EliteRun.trace.length - 1; i >= 0; i -= 1) {
+        if (clearedF4EliteRun.trace[i]!.startsWith('Floor 4 [elite]')) {
           lastBattleTraceIdx = i;
           break;
         }
       }
       expect(lastBattleTraceIdx).toBeGreaterThanOrEqual(0);
-      const postFinalBattleRelics = run10003.trace
+      const postFinalBattleRelics = clearedF4EliteRun.trace
         .slice(lastBattleTraceIdx)
         .filter((line) => line.includes('[Relic]'));
       expect(postFinalBattleRelics).toEqual([]);
