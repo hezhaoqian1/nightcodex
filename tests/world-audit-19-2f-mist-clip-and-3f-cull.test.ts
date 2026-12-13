@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { FogState, RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES } from '../src/render/floorThemes';
-import { PALETTE } from '../src/render/palette';
 import {
+  SEAL_COURT_VERDIGRIS_PATINA,
   drawSealCourtAmbientOverlay,
   drawSteleCloisterMistDriftOverlay,
   type DungeonRenderCell,
@@ -699,7 +699,7 @@ describe('[WORLD-AUD-19.2][P2] 3F「镇碑古庭」精确单格离屏预裁剪�
 
     const strokedTiles = new Set<string>();
     for (const s of rec.strokes) {
-      expect(s.style).toBe(PALETTE.jadeMid);
+      expect(s.style).toBe(SEAL_COURT_VERDIGRIS_PATINA);
       expect(s.bounds).not.toBeNull();
       if (s.bounds !== null) {
         const gx = Math.floor((s.bounds.cx - originX) / ts);

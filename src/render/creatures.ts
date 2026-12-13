@@ -2575,8 +2575,8 @@ function drawAffixPips(
 ): void {
   if (m.undiscovered || m.size < 64 || !Array.isArray(affixes) || affixes.length === 0) return;
 
-  const pipRadius = Math.max(2.6, m.r * 0.084);
-  const borderWidth = Math.max(1.2, m.fineStroke);
+  const pipRadius = Math.max(3.4, m.r * 0.098);
+  const borderWidth = Math.max(1.05, m.fineStroke * 0.92);
   const prevLineJoin = safeReadLineJoin(ctx);
   safeSetLineJoin(ctx, 'round');
   try {
@@ -2636,31 +2636,33 @@ function drawAffixPips(
 
       // Semantic inner sigil core (color + geometry redundancy, zero runtime withAlpha)
       if (role === 0) {
-        traceHexagon(ctx, px, py - pipRadius * 0.04, pipRadius * 0.42, pipRadius * 0.52);
+        traceHexagon(ctx, px, py - pipRadius * 0.02, pipRadius * 0.54, pipRadius * 0.62);
         ctx.fillStyle = PALETTE.allyTeal;
         ctx.fill();
       } else if (role === 1) {
-        traceDiamond(ctx, px, py - pipRadius * 0.14, pipRadius * 0.28, pipRadius * 0.56);
+        traceDiamond(ctx, px, py - pipRadius * 0.08, pipRadius * 0.46, pipRadius * 0.72);
         ctx.fillStyle = PALETTE.dangerCoral;
         ctx.fill();
       } else if (role === 2) {
         ctx.beginPath();
-        ctx.moveTo(px, py - pipRadius * 0.56);
-        ctx.lineTo(px + pipRadius * 0.5, py + pipRadius * 0.16);
-        ctx.lineTo(px, py - pipRadius * 0.04);
-        ctx.lineTo(px - pipRadius * 0.5, py + pipRadius * 0.16);
+        ctx.moveTo(px, py - pipRadius * 0.66);
+        ctx.lineTo(px + pipRadius * 0.68, py + pipRadius * 0.24);
+        ctx.lineTo(px + pipRadius * 0.34, py + pipRadius * 0.48);
+        ctx.lineTo(px, py + pipRadius * 0.06);
+        ctx.lineTo(px - pipRadius * 0.34, py + pipRadius * 0.48);
+        ctx.lineTo(px - pipRadius * 0.68, py + pipRadius * 0.24);
         ctx.closePath();
         ctx.fillStyle = PALETTE.jadeBright;
         ctx.fill();
       } else {
         ctx.beginPath();
-        ctx.arc(px, py, Math.max(1.2, pipRadius * 0.54), 0, TWO_PI);
+        ctx.arc(px, py, Math.max(1.45, pipRadius * 0.56), 0, TWO_PI);
         ctx.strokeStyle = PALETTE.weaknessViolet;
-        ctx.lineWidth = Math.max(1.0, m.fineStroke * 0.95);
+        ctx.lineWidth = Math.max(1.0, m.fineStroke * 0.92);
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(px, py, Math.max(0.7, pipRadius * 0.22), 0, TWO_PI);
+        ctx.arc(px, py, Math.max(0.95, pipRadius * 0.28), 0, TWO_PI);
         ctx.fillStyle = PALETTE.weaknessViolet;
         ctx.fill();
       }
