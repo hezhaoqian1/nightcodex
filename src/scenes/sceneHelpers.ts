@@ -743,6 +743,52 @@ function keyHintToHighlightAction(keyHint: string): OnboardingHintView['highligh
   return 'skill0';
 }
 
+const UNSAFE_LIVE_INTERRUPT_REASON_LITERALS: ReadonlySet<string> = new Set([
+  'undefined',
+  'null',
+  'NaN',
+  'Infinity',
+  '-Infinity',
+  'prototype',
+  '__proto__',
+  'constructor',
+  'toString',
+  'valueOf',
+]);
+
+function sanitizeLiveInterruptReason(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  const normalized = raw
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[「」『』（）()<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    normalized.length === 0 ||
+    UNSAFE_LIVE_INTERRUPT_REASON_LITERALS.has(normalized) ||
+    normalized in Object.prototype
+  ) {
+    return '';
+  }
+  const stripped = normalized
+    .replace(/^[✦★☆•·\s]+/, '')
+    .replace(/^可打断[:：·\-\s]*/, '')
+    .replace(/可打断/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    stripped.length === 0 ||
+    stripped === '打断' ||
+    UNSAFE_LIVE_INTERRUPT_REASON_LITERALS.has(stripped) ||
+    stripped in Object.prototype
+  ) {
+    return '';
+  }
+  return stripped.length > 16 ? `${stripped.slice(0, 15)}…` : stripped;
+}
+
 function evaluateWeaknessSkillGate(
   unit: CreatureInstance,
   skill: SkillDef,
@@ -2536,6 +2582,70 @@ export function resolveBossBattleTacticalHint(
     if (wantsChargeLock) altInterruptParts.push('封能');
     const hasAltInterrupt = altInterruptParts.length > 0;
     const altInterruptSummary = altInterruptParts.join('/');
+    const rawActiveSkillSlots =
+      Array.isArray(activeView?.skills) && activeView.skills.length > 0
+        ? activeView.skills
+        : Array.isArray(snapshot?.battle?.activeSkills)
+          ? snapshot.battle.activeSkills
+          : [];
+    const activeSkillSlots = rawActiveSkillSlots.slice(0, ACTIVE_SKILL_KEY_HINTS.length);
+    const isStaleBackRowLiveInterrupt = (slot: SkillSlotView): boolean => {
+      if (!hasLivingBackFoe || boss.row !== 'front') {
+        return false;
+      }
+      const def = skillById?.get(slot.id);
+      if (def?.target === 'enemy_all') {
+        return false;
+      }
+      const rowTarget = def?.rowTarget ?? slot.rowTarget;
+      if (rowTarget !== 'back') {
+        return false;
+      }
+      const reason = typeof slot.interruptReason === 'string' ? slot.interruptReason.trim() : '';
+      const isClearAddsReason =
+        reason.includes('清卫') ||
+        (reason.length === 0 && safeInterruptKinds.length === 1 && wantsClearAdds);
+      if (manualTargetOnBoss) {
+        // Manually locked on front boss: single-target rowTarget='back' hits boss, not back add.
+        return isClearAddsReason;
+      }
+      // Unlocked against front boss with living back foe: single-target rowTarget='back' auto-snipes
+      // the back add (only clear_adds is reachable without [Tab], never boss-targeted interrupts).
+      return !isClearAddsReason;
+    };
+    const liveInterruptSlot = activeSkillSlots.find(
+      (slot): slot is SkillSlotView =>
+        slot != null &&
+        slot.castable !== false &&
+        slot.interruptsBossCharge === true &&
+        typeof slot.keyHint === 'string' &&
+        slot.keyHint.trim().length > 0 &&
+        typeof slot.name === 'string' &&
+        slot.name.trim().length > 0 &&
+        !isStaleBackRowLiveInterrupt(slot),
+    );
+    const buildLiveInterruptHint = (slot: SkillSlotView): OnboardingHintView => {
+      const slotKeyHint = slot.keyHint.trim();
+      const slotName = slot.name.trim();
+      const reason = sanitizeLiveInterruptReason(slot.interruptReason);
+      const liveShieldClause =
+        wantsShieldBreak && bossShield > 0 && !bossCharge.pierceShield
+          ? `（余盾 ${bossShield}）`
+          : '';
+      const liveHeadline = bossCharge.pierceShield
+        ? `${chargeModeTag}${pierceWarn}`
+        : `${chargeModeTag}${liveShieldClause}`;
+      const text =
+        reason.length > 0
+          ? `「${bossName}」正蓄力${liveHeadline}！按 [${slotKeyHint}] 施放「${slotName}」（${reason}）直接打断触发反噬！`
+          : `「${bossName}」正蓄力${liveHeadline}！按 [${slotKeyHint}] 施放「${slotName}」直接打断蓄力触发反噬！`;
+      return {
+        mode: 'battle_attack',
+        stepTag: '蓄力打断',
+        text,
+        highlightAction: keyHintToHighlightAction(slotKeyHint),
+      };
+    };
     if (wantsCounterElement) {
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
@@ -2624,27 +2734,31 @@ export function resolveBossBattleTacticalHint(
         const chargeHeadline = bossCharge.pierceShield ? `${chargeModeTag}${pierceWarn}` : `${chargeModeTag}${shieldClause}`;
         const actionPhrase = `以${counterElemLabel}行克制技「${counterSlot.name}」优先打断触发反噬与虚弱`;
         if (targetingOtherFoe && !isAoe) {
+          if (liveInterruptSlot === undefined) {
+            return {
+              mode: 'battle_attack',
+              stepTag: '蓄力打断',
+              text: `「${bossName}」正蓄力${chargeHeadline}！${leadBossTabClause}，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+              highlightAction: null,
+            };
+          }
+        } else if (needsManualBossLock) {
+          if (liveInterruptSlot === undefined) {
+            return {
+              mode: 'battle_attack',
+              stepTag: '蓄力打断',
+              text: `「${bossName}」正蓄力${chargeHeadline}！先按 [Tab] 锁定镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+              highlightAction: null,
+            };
+          }
+        } else {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeHeadline}！${leadBossTabClause}，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
-            highlightAction: null,
+            text: `「${bossName}」正蓄力${chargeHeadline}！按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+            highlightAction: keyHintToHighlightAction(counterSlot.keyHint),
           };
         }
-        if (needsManualBossLock) {
-          return {
-            mode: 'battle_attack',
-            stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeHeadline}！先按 [Tab] 锁定镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
-            highlightAction: null,
-          };
-        }
-        return {
-          mode: 'battle_attack',
-          stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力${chargeHeadline}！按 [${counterSlot.keyHint}] ${actionPhrase}！`,
-          highlightAction: keyHintToHighlightAction(counterSlot.keyHint),
-        };
       }
     }
 
@@ -2674,28 +2788,37 @@ export function resolveBossBattleTacticalHint(
           !activeCastableStrip.isAoe &&
           activeCastableStrip.missesFrontPrimaryFoe === true &&
           !manualTargetOnBoss;
+        const stripSlot = activeSkillSlots.find(
+          (slot) =>
+            slot != null &&
+            (slot.id === activeCastableStrip.skillId || slot.keyHint === activeCastableStrip.keyHint),
+        );
         if (targetingOtherFoe && !activeCastableStrip.isAoe) {
+          if (liveInterruptSlot === undefined) {
+            return {
+              mode: 'battle_attack',
+              stepTag: '蓄力打断',
+              text: `「${bossName}」正蓄力${stripHeadline}！${leadBossTabClause}，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+              highlightAction: null,
+            };
+          }
+        } else if (needsManualBossLock) {
+          if (liveInterruptSlot === undefined) {
+            return {
+              mode: 'battle_attack',
+              stepTag: '蓄力打断',
+              text: `「${bossName}」正蓄力${stripHeadline}！先按 [Tab] 锁定镇守，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+              highlightAction: null,
+            };
+          }
+        } else if (liveInterruptSlot === undefined || stripSlot?.interruptsBossCharge === true) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${stripHeadline}！${leadBossTabClause}，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
-            highlightAction: null,
+            text: `「${bossName}」正蓄力${stripHeadline}！按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            highlightAction: keyHintToHighlightAction(activeCastableStrip.keyHint),
           };
         }
-        if (needsManualBossLock) {
-          return {
-            mode: 'battle_attack',
-            stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${stripHeadline}！先按 [Tab] 锁定镇守，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
-            highlightAction: null,
-          };
-        }
-        return {
-          mode: 'battle_attack',
-          stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力${stripHeadline}！按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
-          highlightAction: keyHintToHighlightAction(activeCastableStrip.keyHint),
-        };
       }
 
       const activeSlots = Array.isArray(activeView?.skills)
@@ -2789,27 +2912,31 @@ export function resolveBossBattleTacticalHint(
         const chargeHeadline = bossCharge.pierceShield ? `${chargeModeTag}${pierceWarn}` : `${chargeModeTag}${shieldClause}`;
         const actionPhrase = `施放克制技「${counterShieldSlot.name}」优先压盾破壁`;
         if (targetingOtherFoe && !isAoe) {
+          if (liveInterruptSlot === undefined) {
+            return {
+              mode: 'battle_attack',
+              stepTag: '蓄力打断',
+              text: `「${bossName}」正蓄力${chargeHeadline}！${leadBossTabClause}，再按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
+              highlightAction: null,
+            };
+          }
+        } else if (needsManualBossLock) {
+          if (liveInterruptSlot === undefined) {
+            return {
+              mode: 'battle_attack',
+              stepTag: '蓄力打断',
+              text: `「${bossName}」正蓄力${chargeHeadline}！先按 [Tab] 锁定镇守，再按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
+              highlightAction: null,
+            };
+          }
+        } else if (liveInterruptSlot === undefined || counterShieldSlot.interruptsBossCharge === true) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeHeadline}！${leadBossTabClause}，再按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
-            highlightAction: null,
+            text: `「${bossName}」正蓄力${chargeHeadline}！按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
+            highlightAction: keyHintToHighlightAction(counterShieldSlot.keyHint),
           };
         }
-        if (needsManualBossLock) {
-          return {
-            mode: 'battle_attack',
-            stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeHeadline}！先按 [Tab] 锁定镇守，再按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
-            highlightAction: null,
-          };
-        }
-        return {
-          mode: 'battle_attack',
-          stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力${chargeHeadline}！按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
-          highlightAction: keyHintToHighlightAction(counterShieldSlot.keyHint),
-        };
       }
     }
 
@@ -2952,31 +3079,35 @@ export function resolveBossBattleTacticalHint(
           hitsAllEnemies: isAoe,
           needsManualBossLock,
         } = matchedControl;
-        const controlHint: OnboardingHintView =
-          targetingOtherFoe && !isAoe
-            ? {
-                mode: 'battle_attack',
-                stepTag: '蓄力打断',
-                text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！${leadBossTabClause}，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
-                highlightAction: null,
-              }
-            : needsManualBossLock && !isAoe
+        const controlNeedsTab =
+          (targetingOtherFoe && !isAoe) || (needsManualBossLock && !isAoe);
+        if (!controlNeedsTab || liveInterruptSlot === undefined) {
+          const controlHint: OnboardingHintView =
+            targetingOtherFoe && !isAoe
               ? {
                   mode: 'battle_attack',
                   stepTag: '蓄力打断',
-                  text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！先按 [Tab] 锁定镇守，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
+                  text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！${leadBossTabClause}，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
                   highlightAction: null,
                 }
-              : {
-                  mode: 'battle_attack',
-                  stepTag: '蓄力打断',
-                  text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
-                  highlightAction: keyHintToHighlightAction(controlSlot.keyHint),
-                };
-        if (!wantsClearAdds || !targetingAdd || livingAddsCount !== 1) {
-          return controlHint;
+              : needsManualBossLock && !isAoe
+                ? {
+                    mode: 'battle_attack',
+                    stepTag: '蓄力打断',
+                    text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！先按 [Tab] 锁定镇守，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
+                    highlightAction: null,
+                  }
+                : {
+                    mode: 'battle_attack',
+                    stepTag: '蓄力打断',
+                    text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
+                    highlightAction: keyHintToHighlightAction(controlSlot.keyHint),
+                  };
+          if (!wantsClearAdds || !targetingAdd || livingAddsCount !== 1) {
+            return controlHint;
+          }
+          deferredControlHint = controlHint;
         }
-        deferredControlHint = controlHint;
       }
     }
 
@@ -3171,42 +3302,51 @@ export function resolveBossBattleTacticalHint(
                   ? `先行击破护卫「${addName}」！`
                   : `先行击破护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
             : `清除护卫「${addName}」打断蓄力！`;
-        if (chosenNeedsTab) {
-          const tabsToAdd = computeTabPressesToTarget(livingAdd.uid);
-          const lockCurrentFrontAddInOneTab =
-            chosenBackNeedsManualAddLock &&
-            targetingAdd &&
-            hasAutoBackRowSnipeDivergenceForUnit(livingAdd, activeMember, activeViewGlobal);
-          const needsMultiTabToAdd = lockCurrentFrontAddInOneTab
-            ? false
-            : (chosenFrontNeedsManualAddLock || chosenBackNeedsManualAddLock) && targetingAdd
-              ? true
-              : tabsToAdd !== null
-                ? tabsToAdd > 1
-                : livingAddsCount >= 2;
-          const addTabClause = lockCurrentFrontAddInOneTab
-            ? `先按 [Tab] 锁定护卫「${addName}」`
-            : needsMultiTabToAdd
-              ? `先点击或连按 [Tab] 切至护卫「${addName}」`
-              : `先按 [Tab] 切至护卫「${addName}」`;
+        const allowClearAddsReturn =
+          liveInterruptSlot === undefined ||
+          (livingAddsCount === 1 && !chosenNeedsTab && chosenSlot.interruptsBossCharge === true);
+        if (allowClearAddsReturn) {
+          if (chosenNeedsTab) {
+            const tabsToAdd = computeTabPressesToTarget(livingAdd.uid);
+            const lockCurrentFrontAddInOneTab =
+              chosenBackNeedsManualAddLock &&
+              targetingAdd &&
+              hasAutoBackRowSnipeDivergenceForUnit(livingAdd, activeMember, activeViewGlobal);
+            const needsMultiTabToAdd = lockCurrentFrontAddInOneTab
+              ? false
+              : (chosenFrontNeedsManualAddLock || chosenBackNeedsManualAddLock) && targetingAdd
+                ? true
+                : tabsToAdd !== null
+                  ? tabsToAdd > 1
+                  : livingAddsCount >= 2;
+            const addTabClause = lockCurrentFrontAddInOneTab
+              ? `先按 [Tab] 锁定护卫「${addName}」`
+              : needsMultiTabToAdd
+                ? `先点击或连按 [Tab] 切至护卫「${addName}」`
+                : `先按 [Tab] 切至护卫「${addName}」`;
+            return {
+              mode: 'battle_attack',
+              stepTag: '蓄力打断',
+              text: `「${bossName}」正蓄力${chargeModeTag}！${multiAddPrefix}${addTabClause}，再按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」${clearActionClause}`,
+              highlightAction: null,
+            };
+          }
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeModeTag}！${multiAddPrefix}${addTabClause}，再按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」${clearActionClause}`,
-            highlightAction: null,
+            text: `「${bossName}」正蓄力${chargeModeTag}！${multiAddPrefix}按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」${clearActionClause}`,
+            highlightAction: keyHintToHighlightAction(chosenSlot.keyHint),
           };
         }
-        return {
-          mode: 'battle_attack',
-          stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力${chargeModeTag}！${multiAddPrefix}按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」${clearActionClause}`,
-          highlightAction: keyHintToHighlightAction(chosenSlot.keyHint),
-        };
       }
     }
 
     if (deferredControlHint !== null) {
       return deferredControlHint;
+    }
+
+    if (liveInterruptSlot !== undefined) {
+      return buildLiveInterruptHint(liveInterruptSlot);
     }
 
     if (bossCharge.remainingTurns >= 2) {
