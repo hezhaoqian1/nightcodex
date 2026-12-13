@@ -1675,18 +1675,16 @@ export async function runReleaseCut(
     assertSafeWindowsDirSegments(rawDiffBase, rawDiffBase, '--diff-base');
     resolvedDiffBase = path.resolve(resolvedRepoRoot, rawDiffBase);
     assertSafeWindowsDirSegments(resolvedDiffBase, resolvedDiffBase, '--diff-base');
-    if (runners.runDiff === undefined) {
-      const diffBaseAncestor = findForbiddenSymlinkAncestor(resolvedDiffBase);
-      if (diffBaseAncestor.kind === 'symlink') {
-        throw new Error(
-          `Release diff baseline "${resolvedDiffBase}" traverses forbidden symbolic link/junction ancestor "${diffBaseAncestor.ancestor}".`,
-        );
-      }
-      if (diffBaseAncestor.kind === 'error') {
-        throw new Error(
-          `Release diff baseline "${resolvedDiffBase}" failed ancestor inspection at "${diffBaseAncestor.ancestor}": ${diffBaseAncestor.message}`,
-        );
-      }
+    const diffBaseAncestor = findForbiddenSymlinkAncestor(resolvedDiffBase);
+    if (diffBaseAncestor.kind === 'symlink') {
+      throw new Error(
+        `Release diff baseline "${resolvedDiffBase}" traverses forbidden symbolic link/junction ancestor "${diffBaseAncestor.ancestor}".`,
+      );
+    }
+    if (diffBaseAncestor.kind === 'error') {
+      throw new Error(
+        `Release diff baseline "${resolvedDiffBase}" failed ancestor inspection at "${diffBaseAncestor.ancestor}": ${diffBaseAncestor.message}`,
+      );
     }
     canonicalDiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
     assertSafeWindowsDirSegments(canonicalDiffBase, resolvedDiffBase, '--diff-base');

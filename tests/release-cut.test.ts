@@ -6711,6 +6711,48 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       } finally {
         lstatSpy.mockRestore();
       }
+
+      // Commit 18c Post-C18b Audit (F4): symlink-ancestor --diff-base MUST also be rejected upfront even when runners.runDiff wrapper is injected!
+      const injectedDiffSpy = vi.fn(() => {
+        throw new Error('should not run diff');
+      });
+      const lstatSpyWrapped = vi.spyOn(fs, 'lstatSync');
+      try {
+        preflightSpy.mockClear();
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: distDir,
+              releaseDir: relDir,
+              diffBase: path.join(danglingHost, 'wrapped-nested-dir', 'base.json'),
+              runners: { runPreflight: preflightSpy, runDiff: injectedDiffSpy },
+            },
+            tmpRepo,
+          ),
+        ).rejects.toThrow(/forbidden symbolic link\/junction ancestor|forbidden symlink ancestor/i);
+        expect(preflightSpy).not.toHaveBeenCalled();
+        expect(injectedDiffSpy).not.toHaveBeenCalled();
+        expect(lstatSpyWrapped.mock.calls.some((args) => String(args[0]).includes('wrapped-nested-dir'))).toBe(false);
+      } finally {
+        lstatSpyWrapped.mockRestore();
+      }
+
+      preflightSpy.mockClear();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            diffBase: path.join(linkedHost, 'base.json'),
+            runners: { runPreflight: preflightSpy, runDiff: injectedDiffSpy },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/forbidden symbolic link\/junction ancestor|forbidden symlink ancestor/i);
+      expect(preflightSpy).not.toHaveBeenCalled();
+      expect(injectedDiffSpy).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }

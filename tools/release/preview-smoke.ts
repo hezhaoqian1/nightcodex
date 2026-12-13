@@ -3413,6 +3413,37 @@ export async function runPreviewSmoke(
       `Invalid preview smoke options "${formatUntrustedValue(rawOpts)}" (expected plain object).`,
     );
   }
+  const rawSkipDevParity: unknown = rawOptions.skipDevParity;
+  if (typeof rawSkipDevParity !== 'boolean') {
+    throw new Error(
+      `Invalid skipDevParity "${formatUntrustedValue(rawSkipDevParity)}" (expected boolean).`,
+    );
+  }
+  const rawJson: unknown = rawOptions.json;
+  if (rawJson !== undefined && typeof rawJson !== 'boolean') {
+    throw new Error(`Invalid json "${formatUntrustedValue(rawJson)}" (expected boolean).`);
+  }
+  const rawHelp: unknown = rawOptions.help;
+  if (rawHelp !== undefined && typeof rawHelp !== 'boolean') {
+    throw new Error(`Invalid help "${formatUntrustedValue(rawHelp)}" (expected boolean).`);
+  }
+  const rawExternalSignal: unknown = rawOptions.signal;
+  if (rawExternalSignal !== undefined) {
+    const sigObj =
+      typeof rawExternalSignal === 'object' && rawExternalSignal !== null
+        ? (rawExternalSignal as Readonly<Record<string, unknown>>)
+        : null;
+    if (
+      sigObj === null ||
+      typeof sigObj['aborted'] !== 'boolean' ||
+      typeof sigObj['addEventListener'] !== 'function' ||
+      typeof sigObj['removeEventListener'] !== 'function'
+    ) {
+      throw new Error(
+        `Invalid signal "${formatUntrustedValue(rawExternalSignal)}" (expected AbortSignal).`,
+      );
+    }
+  }
   const repoRoot =
     rawOptions.repoRoot !== undefined
       ? resolveSafePreviewRepoRoot(rawOptions.repoRoot)
@@ -3467,6 +3498,32 @@ export async function runPreviewSmoke(
       throw new Error(
         `Invalid distDir "${distDir}": failed to inspect ancestor "${distAncestorCheck.ancestor}": ${distAncestorCheck.message}`,
       );
+    }
+  } else {
+    const archiveAncestorCheck = findForbiddenSymlinkAncestor(resolvedArchivePath);
+    if (archiveAncestorCheck.kind === 'symlink') {
+      throw new Error(
+        `Invalid archivePath "${resolvedArchivePath}": traverses forbidden symlink ancestor "${archiveAncestorCheck.ancestor}".`,
+      );
+    }
+    if (archiveAncestorCheck.kind === 'error') {
+      throw new Error(
+        `Invalid archivePath "${resolvedArchivePath}": failed to inspect ancestor "${archiveAncestorCheck.ancestor}": ${archiveAncestorCheck.message}`,
+      );
+    }
+    const effectiveShaPath = resolvedSha256FilePath ?? `${resolvedArchivePath}.sha256`;
+    if (!pathsEqual(path.dirname(effectiveShaPath), path.dirname(resolvedArchivePath))) {
+      const shaAncestorCheck = findForbiddenSymlinkAncestor(effectiveShaPath);
+      if (shaAncestorCheck.kind === 'symlink') {
+        throw new Error(
+          `Invalid sha256FilePath "${effectiveShaPath}": traverses forbidden symlink ancestor "${shaAncestorCheck.ancestor}".`,
+        );
+      }
+      if (shaAncestorCheck.kind === 'error') {
+        throw new Error(
+          `Invalid sha256FilePath "${effectiveShaPath}": failed to inspect ancestor "${shaAncestorCheck.ancestor}": ${shaAncestorCheck.message}`,
+        );
+      }
     }
   }
 

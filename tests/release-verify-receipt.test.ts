@@ -25,6 +25,7 @@ import {
   inspectPngHeaderBuffer,
   parseVerifyReceiptCliArgs,
   verifyReleaseReceipt,
+  verifyReleaseReceiptWithManifest,
   type ReleaseReceiptVerifyReport,
 } from '../tools/release/verify-receipt';
 
@@ -2197,6 +2198,66 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       if (!res.ok) {
         expect(res.error).toMatch(/Invalid PNG buffer/i);
       }
+    }
+  });
+
+  it('Commit 18c Post-C18b Audit (F1): verifyReleaseReceiptWithManifest returns non-null verifiedArchiveManifest both with and without preVerifiedArchive while verifyReleaseReceipt keeps fast-path', () => {
+    const tmp = makeTempDir('nightcodex-vr-c18c-f1-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const receiptPath = writeReceipt(
+        path.join(tmp, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false, screenshots: null }),
+      );
+
+      const archiveVerify = verifyReleaseArchive({
+        archivePath: archive.archivePath,
+        sha256FilePath: archive.sha256FilePath,
+      });
+      expect(archiveVerify.ok).toBe(true);
+      const verifiedHint = {
+        archiveSha256: archive.archiveSha256,
+        archiveVerify,
+      };
+
+      // 1. Without preVerifiedArchive: returns verifiedArchiveManifest
+      const withoutHint = verifyReleaseReceiptWithManifest({ receiptPath });
+      expect(withoutHint.report.ok, withoutHint.report.errors.join('\n')).toBe(true);
+      expect(withoutHint.verifiedArchiveManifest).not.toBeNull();
+      expect(withoutHint.verifiedArchiveManifest?.manifestRawBytes).toBeGreaterThan(0);
+      expect(withoutHint.verifiedArchiveManifest?.manifest.aggregateSha256).toBe(archive.aggregateSha256);
+
+      // 2. With preVerifiedArchive hint: MUST still return non-null verifiedArchiveManifest (not silently null!)
+      const withHint = verifyReleaseReceiptWithManifest({
+        receiptPath,
+        preVerifiedArchive: verifiedHint,
+      });
+      expect(withHint.report.ok, withHint.report.errors.join('\n')).toBe(true);
+      expect(withHint.verifiedArchiveManifest).not.toBeNull();
+      expect(withHint.verifiedArchiveManifest?.manifestRawBytes).toBeGreaterThan(0);
+      expect(withHint.verifiedArchiveManifest?.manifest.aggregateSha256).toBe(archive.aggregateSha256);
+
+      // 3. Plain verifyReleaseReceipt with preVerifiedArchive STILL keeps 0-inflate fast-path
+      const inflateSpy = vi.spyOn(zlib, 'inflateRawSync');
+      try {
+        const fastReport = verifyReleaseReceipt({
+          receiptPath,
+          preVerifiedArchive: verifiedHint,
+        });
+        expect(fastReport.ok, fastReport.errors.join('\n')).toBe(true);
+        expect(inflateSpy.mock.calls.length).toBe(0);
+      } finally {
+        inflateSpy.mockRestore();
+      }
+
+      // 4. Failing verification returns verifiedArchiveManifest: null
+      const badRes = verifyReleaseReceiptWithManifest({
+        receiptPath: path.join(tmp, 'missing-receipt.json'),
+      });
+      expect(badRes.report.ok).toBe(false);
+      expect(badRes.verifiedArchiveManifest).toBeNull();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

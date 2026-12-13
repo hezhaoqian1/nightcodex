@@ -3030,6 +3030,9 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       try {
         const res = verifyAndReadReleaseArchive(validArch);
         expect(res.report.ok, res.report.errors.join('\n')).toBe(true);
+        expect(res.verifiedManifest).not.toBeNull();
+        expect(res.verifiedManifest?.manifestRawBytes).toBeGreaterThan(0);
+        expect(res.verifiedManifest?.manifest.aggregateSha256).toBe(res.report.aggregateSha256);
         const archOpens = openSpy.mock.calls.filter(
           (args) => path.basename(String(args[0])) === 'toctou-safe.tar.gz',
         );
@@ -3038,6 +3041,10 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
         );
         expect(archOpens.length, 'archive must be opened via openSync (O_NOFOLLOW)').toBe(1);
         expect(shaOpens.length, '.sha256 must be opened via openSync (O_NOFOLLOW)').toBe(1);
+        if (typeof fs.constants.O_NOFOLLOW === 'number' && fs.constants.O_NOFOLLOW !== 0) {
+          expect(Number(archOpens[0]?.[1]) & fs.constants.O_NOFOLLOW).toBe(fs.constants.O_NOFOLLOW);
+          expect(Number(shaOpens[0]?.[1]) & fs.constants.O_NOFOLLOW).toBe(fs.constants.O_NOFOLLOW);
+        }
         expect(readFileSpy.mock.calls.length, 'must not call unbounded fs.readFileSync during verify').toBe(0);
       } finally {
         openSpy.mockRestore();
@@ -3061,6 +3068,7 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       try {
         const grownRes = verifyAndReadReleaseArchive(validArch);
         expect(grownRes.report.ok).toBe(false);
+        expect(grownRes.verifiedManifest).toBeNull();
         expect(
           grownRes.report.errors.some((e) => /exceeds safety size cap|outside allowed bounds/i.test(e)),
           grownRes.report.errors.join('\n'),
@@ -3084,12 +3092,52 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       try {
         const swappedRes = verifyAndReadReleaseArchive(validArch);
         expect(swappedRes.report.ok).toBe(false);
+        expect(swappedRes.verifiedManifest).toBeNull();
         expect(
           swappedRes.report.errors.some((e) => /replaced on disk/i.test(e)),
           swappedRes.report.errors.join('\n'),
         ).toBe(true);
       } finally {
         swapSpy.mockRestore();
+      }
+
+      // 4. Commit 18c (F5): Simulated read-time growth (totalRead > maxBytes) & read-time size change (totalRead !== fdSize)
+      const realReadSync = fs.readSync;
+      const readGrowSpy = vi.spyOn(fs, 'readSync').mockImplementation(((
+        fd: number,
+        buffer: NodeJS.ArrayBufferView,
+        offset: number,
+        length: number,
+        position: number | null,
+      ) => {
+        if (buffer.byteLength === archActualSize + 1) {
+          return length; // fills entire fdSize + 1 buffer -> simulates file growing during read!
+        }
+        return realReadSync(fd, buffer, offset, length, position);
+      }) as typeof fs.readSync);
+      try {
+        // With maxUncompressedBytes === archActualSize, reading archActualSize + 1 triggers totalRead > maxBytes
+        const readGrewCap = verifyAndReadReleaseArchive({
+          ...validArch,
+          maxUncompressedBytes: archActualSize,
+        });
+        expect(readGrewCap.report.ok).toBe(false);
+        expect(readGrewCap.verifiedManifest).toBeNull();
+        expect(
+          readGrewCap.report.errors.some((e) => /grew past safety size cap/i.test(e)),
+          readGrewCap.report.errors.join('\n'),
+        ).toBe(true);
+
+        // With default cap > archActualSize + 1, reading archActualSize + 1 triggers totalRead !== fdSize
+        const readChanged = verifyAndReadReleaseArchive(validArch);
+        expect(readChanged.report.ok).toBe(false);
+        expect(readChanged.verifiedManifest).toBeNull();
+        expect(
+          readChanged.report.errors.some((e) => /size changed during read/i.test(e)),
+          readChanged.report.errors.join('\n'),
+        ).toBe(true);
+      } finally {
+        readGrowSpy.mockRestore();
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });

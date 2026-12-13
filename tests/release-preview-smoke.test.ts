@@ -4047,4 +4047,104 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18c Post-C18b Audit (F2, F3): runPreviewSmoke validates skipDevParity/json/help booleans & AbortSignal shape upfront without TypeError and blocks symlink ancestors on archivePath/sha256FilePath top-down', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-smoke-c18c-'));
+    try {
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+      const validDist = path.join(tmp, 'dist');
+      fs.mkdirSync(validDist, { recursive: true });
+      fs.writeFileSync(path.join(validDist, 'index.html'), '<!doctype html><html></html>\n', 'utf8');
+      const testPort = 19710 + (process.pid % 200);
+
+      // F2: non-boolean skipDevParity/json/help & malformed signal (null / plain object / null-proto) must throw Error (never TypeError)
+      for (const [label, extraOpts, expectedRe] of [
+        ['skipDevParity="false"', { skipDevParity: 'false' as unknown as boolean }, /Invalid skipDevParity.*expected boolean/i],
+        ['skipDevParity=undefined', { skipDevParity: undefined as unknown as boolean }, /Invalid skipDevParity.*expected boolean/i],
+        ['json="false"', { json: 'false' as unknown as boolean }, /Invalid json.*expected boolean/i],
+        ['help="false"', { help: 'false' as unknown as boolean }, /Invalid help.*expected boolean/i],
+        ['signal=null', { signal: null as unknown as AbortSignal }, /Invalid signal.*AbortSignal/i],
+        ['signal={}', { signal: {} as unknown as AbortSignal }, /Invalid signal.*AbortSignal/i],
+        ['signal=null-proto', { signal: Object.create(null) as unknown as AbortSignal }, /Invalid signal.*AbortSignal/i],
+      ] as const) {
+        await expect(
+          (async () => {
+            try {
+              await runPreviewSmoke({
+                repoRoot: REPO_ROOT,
+                distDir: validDist,
+                port: testPort,
+                seed: 1,
+                floors: 1,
+                subpath: '/app/',
+                screenshotsDir: null,
+                skipDevParity: true,
+                ...extraOpts,
+              });
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+          label,
+        ).rejects.toThrow(expectedRe);
+      }
+
+      // F3: archivePath & sha256FilePath behind dangling/live symlink ancestors with screenshotsDir set must reject top-down WITHOUT lstatSync on descendants
+      const victimDir = path.join(tmp, 'dangling-victim');
+      fs.mkdirSync(victimDir, { recursive: true });
+      const danglingLink = path.join(tmp, 'dangling-link');
+      fs.symlinkSync(victimDir, danglingLink, dirLinkType);
+      fs.rmSync(victimDir, { recursive: true, force: true });
+
+      const shotsOut = path.join(tmp, 'shots-out');
+      const danglingArchive = path.join(danglingLink, 'nested-arch-dir', 'app.tar.gz');
+      const lstatSpy1 = vi.spyOn(fs, 'lstatSync');
+      try {
+        await expect(
+          runPreviewSmoke({
+            repoRoot: REPO_ROOT,
+            archivePath: danglingArchive,
+            port: testPort,
+            seed: 1,
+            floors: 1,
+            subpath: '/app/',
+            screenshotsDir: shotsOut,
+            skipDevParity: true,
+          }),
+        ).rejects.toThrow(/Invalid archivePath.*forbidden symlink ancestor/i);
+        expect(lstatSpy1.mock.calls.some((args) => String(args[0]).includes('nested-arch-dir'))).toBe(false);
+      } finally {
+        lstatSpy1.mockRestore();
+      }
+
+      const realArchDir = path.join(tmp, 'real-arch');
+      fs.mkdirSync(realArchDir, { recursive: true });
+      const dummyArchive = path.join(realArchDir, 'app.tar.gz');
+      fs.writeFileSync(dummyArchive, 'dummy', 'utf8');
+      const danglingSha = path.join(danglingLink, 'nested-sha-dir', 'app.tar.gz.sha256');
+      const lstatSpy2 = vi.spyOn(fs, 'lstatSync');
+      try {
+        await expect(
+          runPreviewSmoke({
+            repoRoot: REPO_ROOT,
+            archivePath: dummyArchive,
+            sha256FilePath: danglingSha,
+            port: testPort,
+            seed: 1,
+            floors: 1,
+            subpath: '/app/',
+            screenshotsDir: shotsOut,
+            skipDevParity: true,
+          }),
+        ).rejects.toThrow(/Invalid sha256FilePath.*forbidden symlink ancestor/i);
+        expect(lstatSpy2.mock.calls.some((args) => String(args[0]).includes('nested-sha-dir'))).toBe(false);
+      } finally {
+        lstatSpy2.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

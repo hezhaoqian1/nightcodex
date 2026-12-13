@@ -2710,8 +2710,9 @@ function tryVerifyArchiveWithPreVerifiedHint(
   };
 }
 
-export function verifyReleaseReceiptWithManifest(
+function verifyReleaseReceiptInternal(
   options: VerifyReleaseReceiptOptions,
+  needManifest: boolean,
 ): {
   readonly report: ReleaseReceiptVerifyReport;
   readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
@@ -3156,7 +3157,7 @@ export function verifyReleaseReceiptWithManifest(
 
   if (archiveErrors.length === 0 && resolvedArchivePath !== null && resolvedSha256Path !== null) {
     archiveVerifyReport =
-      options.preVerifiedArchive !== undefined
+      !needManifest && options.preVerifiedArchive !== undefined
         ? tryVerifyArchiveWithPreVerifiedHint(
             resolvedArchivePath,
             resolvedSha256Path,
@@ -3457,10 +3458,19 @@ export function verifyReleaseReceiptWithManifest(
   };
 }
 
+export function verifyReleaseReceiptWithManifest(
+  options: VerifyReleaseReceiptOptions,
+): {
+  readonly report: ReleaseReceiptVerifyReport;
+  readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
+} {
+  return verifyReleaseReceiptInternal(options, true);
+}
+
 export function verifyReleaseReceipt(
   options: VerifyReleaseReceiptOptions,
 ): ReleaseReceiptVerifyReport {
-  return verifyReleaseReceiptWithManifest(options).report;
+  return verifyReleaseReceiptInternal(options, false).report;
 }
 
 export function formatVerifyReceiptUsage(): string {
