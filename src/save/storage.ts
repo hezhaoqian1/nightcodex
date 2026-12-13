@@ -238,7 +238,24 @@ const VALID_RUN_PHASES: ReadonlySet<string> = new Set<RunPhase>([
 const VALID_ELEMENTS: ReadonlySet<string> = new Set(['metal', 'wood', 'water', 'fire', 'earth']);
 const VALID_CLANS: ReadonlySet<string> = new Set(['corrode', 'seal', 'echo', 'ember']);
 const VALID_ROWS: ReadonlySet<string> = new Set(['front', 'back']);
-const VALID_TILE_KINDS: ReadonlySet<string> = new Set(['wall', 'floor', 'corridor', 'stairs_down']);
+const HAS_OWN = Object.prototype.hasOwnProperty;
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+function hasExactAllowedKeys(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  let count = 0;
+  for (const key in record) {
+    if (HAS_OWN.call(record, key)) {
+      if (!allowed.has(key)) {
+        return false;
+      }
+      count += 1;
+    }
+  }
+  return count === allowed.size;
+}
 const VALID_ROOM_KINDS: ReadonlySet<string> = new Set([
   'spawn',
   'normal',
@@ -1182,15 +1199,26 @@ const MAX_BOUNDED_UNIT_STAT = 100_000_000;
 const MAX_DEATH_CAUSE_LENGTH = 160;
 
 function isValidPoint(value: unknown): value is { readonly x: number; readonly y: number } {
-  return (
-    isPlainRecord(value) &&
-    Object.keys(value).length === 2 &&
-    isSafeInt(value['x']) &&
-    isSafeInt(value['y'])
-  );
+  if (!isPlainRecord(value) || !isSafeInt(value['x']) || !isSafeInt(value['y'])) {
+    return false;
+  }
+  let ownKeyCount = 0;
+  for (const key in value) {
+    if (HAS_OWN.call(value, key)) {
+      if (key !== 'x' && key !== 'y') {
+        return false;
+      }
+      ownKeyCount += 1;
+    }
+  }
+  return ownKeyCount === 2;
 }
 
-function isPointInBounds(value: unknown, width: number, height: number): boolean {
+function isPointInBounds(
+  value: unknown,
+  width: number,
+  height: number,
+): value is { readonly x: number; readonly y: number } {
   return (
     isValidPoint(value) &&
     value.x >= 0 &&
@@ -1422,6 +1450,42 @@ function speciesMultisetKey(speciesIds: readonly string[]): string {
     .join('\u0000');
 }
 
+const CONTENT_PACK_SLOTTED_ENCOUNTERS_BY_SPECIES: ReadonlyMap<
+  string,
+  readonly FloorEncounterEntry[]
+> = (() => {
+  const bySpecies = new Map<string, FloorEncounterEntry[]>();
+  for (const entry of CONTENT_PACK.encounters) {
+    if (
+      clampEncounterEntryWeightForSave(entry.weight) > 0 &&
+      entry.enemySlots !== undefined &&
+      entry.enemySlots.length > 0
+    ) {
+      const sid = entry.speciesId.trim();
+      let bucket = bySpecies.get(sid);
+      if (bucket === undefined) {
+        bucket = [];
+        bySpecies.set(sid, bucket);
+      }
+      bucket.push(entry);
+    }
+  }
+  return bySpecies;
+})();
+
+const CONTENT_PACK_NO_EVADE_SPECIES: ReadonlySet<string> = (() => {
+  const set = new Set<string>();
+  for (const [sid, entries] of CONTENT_PACK_SLOTTED_ENCOUNTERS_BY_SPECIES) {
+    for (const entry of entries) {
+      if (entry.allowEvade === false) {
+        set.add(sid);
+        break;
+      }
+    }
+  }
+  return set;
+})();
+
 /**
  * Mirrors `src/sim/index.ts` (`resolveEncounterWithSlots` / `enterBattle`) against `CONTENT_PACK`
  * to determine whether a regular map battle MUST carry `allowEvade: false`.
@@ -1435,15 +1499,16 @@ function doesContentPackEncounterRequireNoEvade(
   enemies: readonly { readonly uid: string; readonly speciesId: string }[],
 ): boolean {
   const leadSpeciesId = encounter.speciesId.trim();
+  if (!CONTENT_PACK_NO_EVADE_SPECIES.has(leadSpeciesId)) {
+    return false;
+  }
+  const speciesSlotted = CONTENT_PACK_SLOTTED_ENCOUNTERS_BY_SPECIES.get(leadSpeciesId);
+  if (speciesSlotted === undefined || speciesSlotted.length === 0) {
+    return false;
+  }
   const effectiveFloor = resolveContentPackEffectiveEncounterFloorForSave(floor);
-  const activeWithSlots = CONTENT_PACK.encounters.filter(
-    (entry) =>
-      entry.floorMin <= effectiveFloor &&
-      effectiveFloor <= entry.floorMax &&
-      entry.speciesId.trim() === leadSpeciesId &&
-      clampEncounterEntryWeightForSave(entry.weight) > 0 &&
-      entry.enemySlots !== undefined &&
-      entry.enemySlots.length > 0,
+  const activeWithSlots = speciesSlotted.filter(
+    (entry) => entry.floorMin <= effectiveFloor && effectiveFloor <= entry.floorMax,
   );
 
   let matchedTier = encounter.tier;
@@ -1456,15 +1521,11 @@ function doesContentPackEncounterRequireNoEvade(
     } else {
       const clampedBossFloor = resolveContentPackEffectiveEncounterFloorForSave(floor, 'boss');
       if (clampedBossFloor !== effectiveFloor) {
-        const clampedBossEntries = CONTENT_PACK.encounters.filter(
+        const clampedBossEntries = speciesSlotted.filter(
           (entry) =>
             entry.tier === 'boss' &&
             entry.floorMin <= clampedBossFloor &&
-            clampedBossFloor <= entry.floorMax &&
-            entry.speciesId.trim() === leadSpeciesId &&
-            clampEncounterEntryWeightForSave(entry.weight) > 0 &&
-            entry.enemySlots !== undefined &&
-            entry.enemySlots.length > 0,
+            clampedBossFloor <= entry.floorMax,
         );
         if (clampedBossEntries.length > 0) {
           matchedTier = 'boss';
@@ -1890,9 +1951,11 @@ function hasOnlyAllowedRecordKeys(
   record: Record<string, unknown>,
   allowed: ReadonlySet<string>,
 ): boolean {
-  for (const key of Object.keys(record)) {
-    if (isUnsafeKey(key) || !allowed.has(key) || record[key] === undefined) {
-      return false;
+  for (const key in record) {
+    if (HAS_OWN.call(record, key)) {
+      if (isUnsafeKey(key) || !allowed.has(key) || record[key] === undefined) {
+        return false;
+      }
     }
   }
   return true;
@@ -1902,8 +1965,16 @@ function hasExactRecordKeys(
   record: Record<string, unknown>,
   allowed: ReadonlySet<string>,
 ): boolean {
-  const keys = Object.keys(record);
-  return keys.length === allowed.size && hasOnlyAllowedRecordKeys(record, allowed);
+  let count = 0;
+  for (const key in record) {
+    if (HAS_OWN.call(record, key)) {
+      if (isUnsafeKey(key) || !allowed.has(key) || record[key] === undefined) {
+        return false;
+      }
+      count += 1;
+    }
+  }
+  return count === allowed.size;
 }
 
 function isValidCompactBossId(value: unknown): value is string {
@@ -2039,6 +2110,57 @@ function bossSaveSpecMatchesFloor(spec: RegisteredBossSaveSpec, floor: number): 
   return spec.minFloor !== undefined ? floor >= spec.minFloor : floor === spec.floor;
 }
 
+const REGISTERED_BOSS_SAVE_SPEC_LIST: readonly RegisteredBossSaveSpec[] = Object.values(
+  REGISTERED_BOSS_SAVE_SPECS,
+).filter((spec): spec is RegisteredBossSaveSpec => spec !== undefined);
+
+const EMPTY_BOSS_SPECS: readonly RegisteredBossSaveSpec[] = [];
+
+function buildBossFloorBundle(floor: number): {
+  readonly specs: readonly RegisteredBossSaveSpec[];
+  readonly ultimateIds: ReadonlySet<string>;
+} {
+  const specs: RegisteredBossSaveSpec[] = [];
+  const ultimateIds = new Set<string>();
+  for (const spec of REGISTERED_BOSS_SAVE_SPEC_LIST) {
+    if (bossSaveSpecMatchesFloor(spec, floor)) {
+      specs.push(spec);
+      for (const phaseCharge of Object.values(spec.phaseCharges)) {
+        if (phaseCharge !== undefined) {
+          ultimateIds.add(phaseCharge.ultimateId);
+        }
+      }
+    }
+  }
+  return {
+    specs: specs.length > 0 ? specs : EMPTY_BOSS_SPECS,
+    ultimateIds: ultimateIds.size > 0 ? ultimateIds : EMPTY_STRING_SET,
+  };
+}
+
+const FLOOR_3_BOSS_BUNDLE = buildBossFloorBundle(3);
+const FLOOR_5_PLUS_BOSS_BUNDLE = buildBossFloorBundle(5);
+const EMPTY_BOSS_FLOOR_BUNDLE: {
+  readonly specs: readonly RegisteredBossSaveSpec[];
+  readonly ultimateIds: ReadonlySet<string>;
+} = {
+  specs: EMPTY_BOSS_SPECS,
+  ultimateIds: EMPTY_STRING_SET,
+};
+
+function getRegisteredBossFloorBundle(floor: number): {
+  readonly specs: readonly RegisteredBossSaveSpec[];
+  readonly ultimateIds: ReadonlySet<string>;
+} {
+  if (floor === 3) {
+    return FLOOR_3_BOSS_BUNDLE;
+  }
+  if (floor >= 5) {
+    return FLOOR_5_PLUS_BOSS_BUNDLE;
+  }
+  return EMPTY_BOSS_FLOOR_BUNDLE;
+}
+
 function findRequiredBossSpecForBattle(
   floor: number,
   leadSpeciesId: string | undefined,
@@ -2046,24 +2168,14 @@ function findRequiredBossSpecForBattle(
   if (leadSpeciesId === undefined) {
     return undefined;
   }
-  for (const key of Object.keys(REGISTERED_BOSS_SAVE_SPECS)) {
-    const spec = REGISTERED_BOSS_SAVE_SPECS[key as BossArchetypeId];
-    if (spec !== undefined && bossSaveSpecMatchesFloor(spec, floor) && spec.leadSpeciesIds.includes(leadSpeciesId)) {
+  const specs = getRegisteredBossFloorBundle(floor).specs;
+  for (let i = 0; i < specs.length; i += 1) {
+    const spec = specs[i]!;
+    if (spec.leadSpeciesIds.includes(leadSpeciesId)) {
       return spec;
     }
   }
   return undefined;
-}
-
-function getRegisteredBossSpecsForFloor(floor: number): readonly RegisteredBossSaveSpec[] {
-  const matched: RegisteredBossSaveSpec[] = [];
-  for (const key of Object.keys(REGISTERED_BOSS_SAVE_SPECS)) {
-    const spec = REGISTERED_BOSS_SAVE_SPECS[key as BossArchetypeId];
-    if (spec !== undefined && bossSaveSpecMatchesFloor(spec, floor)) {
-      matched.push(spec);
-    }
-  }
-  return matched;
 }
 
 function isValidBossElementShiftForSpec(
@@ -3329,7 +3441,6 @@ function isValidRoom(value: unknown, width: number, height: number): boolean {
     rx + rw <= width &&
     ry + rh <= height &&
     isPointInBounds(center, width, height) &&
-    isValidPoint(center) &&
     center.x >= rx &&
     center.x < rx + rw &&
     center.y >= ry &&
@@ -3442,14 +3553,7 @@ function isValidAltarNode(
   readonly used: boolean;
   readonly hpCostPct: number;
 } {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const keys = Object.keys(value);
-  if (
-    keys.length !== VALID_ALTAR_NODE_KEYS.size ||
-    !keys.every((k) => VALID_ALTAR_NODE_KEYS.has(k))
-  ) {
+  if (!isPlainRecord(value) || !hasExactAllowedKeys(value, VALID_ALTAR_NODE_KEYS)) {
     return false;
   }
   const pos = value['pos'];
@@ -3458,8 +3562,6 @@ function isValidAltarNode(
   if (
     !isValidNonEmptyId(value['id']) ||
     !isPointInBounds(pos, width, height) ||
-    !isPlainRecord(pos) ||
-    Object.keys(pos).length !== 2 ||
     typeof kind !== 'string' ||
     !VALID_ALTAR_KINDS.has(kind) ||
     typeof value['used'] !== 'boolean' ||
@@ -3469,8 +3571,7 @@ function isValidAltarNode(
   ) {
     return false;
   }
-  const typedPos = pos as { readonly x: number; readonly y: number };
-  const tile = tiles[typedPos.y * width + typedPos.x];
+  const tile = tiles[pos.y * width + pos.x];
   return tile !== 'wall' && tile !== 'stairs_down';
 }
 
@@ -3486,14 +3587,7 @@ function isValidEliteTrialNode(
   readonly rewardKind: EliteTrialRewardKind;
   readonly resolved: boolean;
 } {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const keys = Object.keys(value);
-  if (
-    keys.length !== VALID_ELITE_TRIAL_NODE_KEYS.size ||
-    !keys.every((k) => VALID_ELITE_TRIAL_NODE_KEYS.has(k))
-  ) {
+  if (!isPlainRecord(value) || !hasExactAllowedKeys(value, VALID_ELITE_TRIAL_NODE_KEYS)) {
     return false;
   }
   const pos = value['pos'];
@@ -3502,8 +3596,6 @@ function isValidEliteTrialNode(
   if (
     !isValidNonEmptyId(value['id']) ||
     !isPointInBounds(pos, width, height) ||
-    !isPlainRecord(pos) ||
-    Object.keys(pos).length !== 2 ||
     typeof kind !== 'string' ||
     !VALID_ELITE_TRIAL_KINDS.has(kind) ||
     typeof rewardKind !== 'string' ||
@@ -3512,8 +3604,7 @@ function isValidEliteTrialNode(
   ) {
     return false;
   }
-  const typedPos = pos as { readonly x: number; readonly y: number };
-  const tile = tiles[typedPos.y * width + typedPos.x];
+  const tile = tiles[pos.y * width + pos.x];
   return tile !== 'wall' && tile !== 'stairs_down';
 }
 
@@ -3530,11 +3621,7 @@ function isValidTrapNode(
   readonly disarmed: boolean;
   readonly visible: boolean;
 } {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const keys = Object.keys(value);
-  if (keys.length !== VALID_TRAP_NODE_KEYS.size || !keys.every((k) => VALID_TRAP_NODE_KEYS.has(k))) {
+  if (!isPlainRecord(value) || !hasExactAllowedKeys(value, VALID_TRAP_NODE_KEYS)) {
     return false;
   }
   const pos = value['pos'];
@@ -3542,8 +3629,6 @@ function isValidTrapNode(
   if (
     !isValidNonEmptyId(value['id']) ||
     !isPointInBounds(pos, width, height) ||
-    !isPlainRecord(pos) ||
-    Object.keys(pos).length !== 2 ||
     typeof kind !== 'string' ||
     !VALID_TRAP_KINDS.has(kind) ||
     typeof value['triggered'] !== 'boolean' ||
@@ -3554,8 +3639,7 @@ function isValidTrapNode(
   ) {
     return false;
   }
-  const typedPos = pos as { readonly x: number; readonly y: number };
-  const tile = tiles[typedPos.y * width + typedPos.x];
+  const tile = tiles[pos.y * width + pos.x];
   return tile !== 'wall' && tile !== 'stairs_down';
 }
 
@@ -3577,14 +3661,7 @@ function validateSecretRoomNode(
   tiles: readonly unknown[],
   reachable: Uint8Array,
 ): ValidatedSecretRoomShape | null {
-  if (!isPlainRecord(value)) {
-    return null;
-  }
-  const keys = Object.keys(value);
-  if (
-    keys.length !== VALID_SECRET_ROOM_NODE_KEYS.size ||
-    !keys.every((k) => VALID_SECRET_ROOM_NODE_KEYS.has(k))
-  ) {
+  if (!isPlainRecord(value) || !hasExactAllowedKeys(value, VALID_SECRET_ROOM_NODE_KEYS)) {
     return null;
   }
   const id = value['id'];
@@ -3735,14 +3812,7 @@ function isValidPatrolLanternNode(
   tiles: readonly unknown[],
   reachable: Uint8Array,
 ): value is PatrolLanternNode {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const keys = Object.keys(value);
-  if (
-    keys.length !== VALID_PATROL_LANTERN_KEYS.size ||
-    !keys.every((k) => VALID_PATROL_LANTERN_KEYS.has(k))
-  ) {
+  if (!isPlainRecord(value) || !hasExactAllowedKeys(value, VALID_PATROL_LANTERN_KEYS)) {
     return false;
   }
   const id = value['id'];
@@ -3761,16 +3831,15 @@ function isValidPatrolLanternNode(
   }
   const typedRoute: { readonly x: number; readonly y: number }[] = [];
   for (const pt of route) {
-    if (!isPointInBounds(pt, width, height) || !isPlainRecord(pt) || Object.keys(pt).length !== 2) {
+    if (!isPointInBounds(pt, width, height)) {
       return false;
     }
-    const typedPt = pt as { readonly x: number; readonly y: number };
-    const ptIdx = typedPt.y * width + typedPt.x;
+    const ptIdx = pt.y * width + pt.x;
     const tile = tiles[ptIdx];
     if (tile === undefined || tile === 'wall' || reachable[ptIdx] !== 1) {
       return false;
     }
-    typedRoute.push(typedPt);
+    typedRoute.push(pt);
   }
   for (let i = 0; i < typedRoute.length; i += 1) {
     const cur = typedRoute[i]!;
@@ -3789,14 +3858,7 @@ function isValidCorrodeTideState(
   height: number,
   tiles: readonly unknown[],
 ): value is CorrodeTideTileState {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const keys = Object.keys(value);
-  if (
-    keys.length !== VALID_CORRODE_TIDE_KEYS.size ||
-    !keys.every((k) => VALID_CORRODE_TIDE_KEYS.has(k))
-  ) {
+  if (!isPlainRecord(value) || !hasExactAllowedKeys(value, VALID_CORRODE_TIDE_KEYS)) {
     return false;
   }
   const period = value['period'];
@@ -3839,11 +3901,7 @@ function isValidFloorThemeRuntimeState(
   reachable: Uint8Array,
   roomCount: number,
 ): value is FloorThemeRuntimeState {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const keys = Object.keys(value);
-  if (!keys.every((k) => VALID_FLOOR_THEME_KEYS.has(k))) {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_FLOOR_THEME_KEYS)) {
     return false;
   }
   const ruleId = value['ruleId'];
@@ -4369,6 +4427,39 @@ function isValidEnemyAdvantageHitsByUid(
   return sum === totalAdvantageHits;
 }
 
+function isValidDungeonGridArrays(
+  tiles: readonly unknown[],
+  explored: readonly unknown[],
+  visible: readonly unknown[],
+  totalCells: number,
+): boolean {
+  let anyVisible = false;
+  for (let i = 0; i < totalCells; i += 1) {
+    const t = tiles[i];
+    if (t !== 'wall' && t !== 'floor' && t !== 'corridor' && t !== 'stairs_down') {
+      return false;
+    }
+    const e = explored[i];
+    if (typeof e !== 'boolean') {
+      return false;
+    }
+    const v = visible[i];
+    if (typeof v !== 'boolean') {
+      return false;
+    }
+    if (v) {
+      if (!e) {
+        return false;
+      }
+      anyVisible = true;
+    }
+  }
+  return anyVisible;
+}
+
+// Reusable non-escaping BFS queue scratch buffer (synchronous, non-reentrant leaf).
+let bfsScratchQueue = new Int32Array(2048);
+
 function computeReachableTileMask(
   tiles: readonly string[],
   width: number,
@@ -4378,6 +4469,9 @@ function computeReachableTileMask(
 ): Uint8Array {
   const total = width * height;
   const visited = new Uint8Array(total);
+  if (start.x < 0 || start.x >= width || start.y < 0 || start.y >= height) {
+    return visited;
+  }
   const startIdx = start.y * width + start.x;
   if (
     startIdx < 0 ||
@@ -4387,57 +4481,84 @@ function computeReachableTileMask(
   ) {
     return visited;
   }
-  const queue = new Int32Array(total);
+  if (bfsScratchQueue.length < total) {
+    bfsScratchQueue = new Int32Array(total);
+  }
+  const queue = bfsScratchQueue;
   let head = 0;
   let tail = 0;
   visited[startIdx] = 1;
-  queue[tail++] = startIdx;
-  while (head < tail) {
-    const cur = queue[head++]!;
-    const cx = cur % width;
-    const cy = (cur - cx) / width;
-    if (cx > 0) {
-      const ni = cur - 1;
-      if (
-        visited[ni] === 0 &&
-        tiles[ni] !== 'wall' &&
-        (blockedMask === undefined || blockedMask[ni] === 0)
-      ) {
-        visited[ni] = 1;
-        queue[tail++] = ni;
+  queue[tail++] = (start.y << 16) | start.x;
+  const maxX = width - 1;
+  const maxY = height - 1;
+  if (blockedMask === undefined) {
+    while (head < tail) {
+      const packed = queue[head++]!;
+      const cx = packed & 0xffff;
+      const cy = packed >>> 16;
+      const cur = cy * width + cx;
+      if (cx > 0) {
+        const ni = cur - 1;
+        if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+          visited[ni] = 1;
+          queue[tail++] = packed - 1;
+        }
+      }
+      if (cx < maxX) {
+        const ni = cur + 1;
+        if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+          visited[ni] = 1;
+          queue[tail++] = packed + 1;
+        }
+      }
+      if (cy > 0) {
+        const ni = cur - width;
+        if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+          visited[ni] = 1;
+          queue[tail++] = packed - 0x10000;
+        }
+      }
+      if (cy < maxY) {
+        const ni = cur + width;
+        if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+          visited[ni] = 1;
+          queue[tail++] = packed + 0x10000;
+        }
       }
     }
-    if (cx + 1 < width) {
-      const ni = cur + 1;
-      if (
-        visited[ni] === 0 &&
-        tiles[ni] !== 'wall' &&
-        (blockedMask === undefined || blockedMask[ni] === 0)
-      ) {
-        visited[ni] = 1;
-        queue[tail++] = ni;
+  } else {
+    while (head < tail) {
+      const packed = queue[head++]!;
+      const cx = packed & 0xffff;
+      const cy = packed >>> 16;
+      const cur = cy * width + cx;
+      if (cx > 0) {
+        const ni = cur - 1;
+        if (visited[ni] === 0 && blockedMask[ni] === 0 && tiles[ni] !== 'wall') {
+          visited[ni] = 1;
+          queue[tail++] = packed - 1;
+        }
       }
-    }
-    if (cy > 0) {
-      const ni = cur - width;
-      if (
-        visited[ni] === 0 &&
-        tiles[ni] !== 'wall' &&
-        (blockedMask === undefined || blockedMask[ni] === 0)
-      ) {
-        visited[ni] = 1;
-        queue[tail++] = ni;
+      if (cx < maxX) {
+        const ni = cur + 1;
+        if (visited[ni] === 0 && blockedMask[ni] === 0 && tiles[ni] !== 'wall') {
+          visited[ni] = 1;
+          queue[tail++] = packed + 1;
+        }
       }
-    }
-    if (cy + 1 < height) {
-      const ni = cur + width;
-      if (
-        visited[ni] === 0 &&
-        tiles[ni] !== 'wall' &&
-        (blockedMask === undefined || blockedMask[ni] === 0)
-      ) {
-        visited[ni] = 1;
-        queue[tail++] = ni;
+      if (cy > 0) {
+        const ni = cur - width;
+        if (visited[ni] === 0 && blockedMask[ni] === 0 && tiles[ni] !== 'wall') {
+          visited[ni] = 1;
+          queue[tail++] = packed - 0x10000;
+        }
+      }
+      if (cy < maxY) {
+        const ni = cur + width;
+        if (visited[ni] === 0 && blockedMask[ni] === 0 && tiles[ni] !== 'wall') {
+          visited[ni] = 1;
+          queue[tail++] = packed + 0x10000;
+        }
       }
     }
   }
@@ -4513,38 +4634,47 @@ function isValidRunStateShape(
     isPlainRecord(rawPartyPreview) && Array.isArray(rawPartyPreview['members'])
       ? rawPartyPreview['members']
       : null;
-  const partyFallbackStarterIds = new Set<string>();
-  const partyFallbackEncounterIds = new Set<string>();
-  const isPureFallbackParty =
-    rawPreviewMembers !== null &&
-    rawPreviewMembers.length >= 1 &&
-    rawPreviewMembers.every((member) => {
+  let partyFallbackStarterIds: Set<string> | null = null;
+  let partyFallbackEncounterIds: Set<string> | null = null;
+  let isPureFallbackParty = false;
+  if (rawPreviewMembers !== null && rawPreviewMembers.length >= 1) {
+    let allFallback = true;
+    for (let i = 0; i < rawPreviewMembers.length; i += 1) {
+      const member = rawPreviewMembers[i];
       if (
         !isPlainRecord(member) ||
         typeof member['speciesId'] !== 'string' ||
         !Array.isArray(member['skillIds']) ||
         member['skillIds'].length !== 0
       ) {
-        return false;
+        allFallback = false;
+        break;
       }
       const sid = member['speciesId'];
       if (FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
+        if (partyFallbackStarterIds === null) {
+          partyFallbackStarterIds = new Set<string>();
+        }
         partyFallbackStarterIds.add(sid);
-        return true;
-      }
-      if (
+      } else if (
         FALLBACK_ENCOUNTER_SPECIES_IDS.has(sid) &&
         Array.isArray(member['affixes']) &&
         member['affixes'].length === 0
       ) {
+        if (partyFallbackEncounterIds === null) {
+          partyFallbackEncounterIds = new Set<string>();
+        }
         partyFallbackEncounterIds.add(sid);
-        return true;
+      } else {
+        allFallback = false;
+        break;
       }
-      return false;
-    });
+    }
+    isPureFallbackParty = allFallback;
+  }
   if (!isPureFallbackParty) {
-    partyFallbackStarterIds.clear();
-    partyFallbackEncounterIds.clear();
+    partyFallbackStarterIds = null;
+    partyFallbackEncounterIds = null;
   }
   const rawRelicsPreview = value['relics'];
   const allowFallbackEncounters =
@@ -4573,51 +4703,68 @@ function isValidRunStateShape(
     typeof dungeon['isBossFloor'] !== 'boolean' ||
     typeof dungeon['stairsUnlocked'] !== 'boolean' ||
     !isPositiveSafeInt(dungeon['visionRadius']) ||
-    (dungeon['visionRadius'] as number) > MAX_VISION_RADIUS_SAVE ||
+    (dungeon['visionRadius'] as number) > MAX_VISION_RADIUS_SAVE
+  ) {
+    return false;
+  }
+  const totalCells = width * height;
+  if (
     !Array.isArray(tiles) ||
     !Array.isArray(visible) ||
     !Array.isArray(explored) ||
-    tiles.length !== width * height ||
-    visible.length !== width * height ||
-    explored.length !== width * height ||
-    !tiles.every((t) => typeof t === 'string' && VALID_TILE_KINDS.has(t)) ||
-    !explored.every((v) => typeof v === 'boolean') ||
-    !visible.every((v, idx) => typeof v === 'boolean' && (!v || explored[idx] === true)) ||
-    !Array.isArray(dungeon['rooms']) ||
-    dungeon['rooms'].length < 1 ||
-    dungeon['rooms'].length > MAX_ROOMS ||
-    !dungeon['rooms'].every((r) => isValidRoom(r, width, height)) ||
-    !Array.isArray(dungeon['encounters']) ||
-    dungeon['encounters'].length > MAX_ENCOUNTERS ||
-    !dungeon['encounters'].every((e) =>
-      isValidEncounterNode(
-        e,
-        width,
-        height,
-        tiles as readonly string[],
-        allowFallbackEncounters,
-      ),
-    ) ||
-    !Array.isArray(dungeon['shrines']) ||
-    dungeon['shrines'].length > MAX_SHRINES ||
-    !dungeon['shrines'].every((s) =>
-      isValidShrineNode(s, width, height, tiles as readonly string[]),
-    ) ||
+    tiles.length !== totalCells ||
+    visible.length !== totalCells ||
+    explored.length !== totalCells ||
+    !isValidDungeonGridArrays(tiles, explored, visible, totalCells)
+  ) {
+    return false;
+  }
+  const rawRooms = dungeon['rooms'];
+  const rawEncounters = dungeon['encounters'];
+  const rawShrines = dungeon['shrines'];
+  if (
+    !Array.isArray(rawRooms) ||
+    rawRooms.length < 1 ||
+    rawRooms.length > MAX_ROOMS ||
+    !Array.isArray(rawEncounters) ||
+    rawEncounters.length > MAX_ENCOUNTERS ||
+    !Array.isArray(rawShrines) ||
+    rawShrines.length > MAX_SHRINES ||
     !isPointInBounds(dungeon['playerPos'], width, height) ||
     !isPointInBounds(dungeon['stairsPos'], width, height)
   ) {
     return false;
   }
-  const playerPos = dungeon['playerPos'] as { readonly x: number; readonly y: number };
-  const stairsPos = dungeon['stairsPos'] as { readonly x: number; readonly y: number };
+  for (let i = 0; i < rawRooms.length; i += 1) {
+    if (!isValidRoom(rawRooms[i], width, height)) {
+      return false;
+    }
+  }
+  for (let i = 0; i < rawEncounters.length; i += 1) {
+    if (
+      !isValidEncounterNode(
+        rawEncounters[i],
+        width,
+        height,
+        tiles as readonly string[],
+        allowFallbackEncounters,
+      )
+    ) {
+      return false;
+    }
+  }
+  for (let i = 0; i < rawShrines.length; i += 1) {
+    if (!isValidShrineNode(rawShrines[i], width, height, tiles as readonly string[])) {
+      return false;
+    }
+  }
+  const playerPos = dungeon['playerPos'];
+  const stairsPos = dungeon['stairsPos'];
   const playerTileIdx = playerPos.y * width + playerPos.x;
   if (
     tiles[playerTileIdx] === 'wall' ||
     tiles[stairsPos.y * width + stairsPos.x] !== 'stairs_down'
   ) {
-    return false;
-  }
-  if (!(visible as readonly boolean[]).some((v) => v)) {
     return false;
   }
   if (
@@ -4764,22 +4911,25 @@ function isValidRunStateShape(
       : [];
   const allowedPactedFallbackSpeciesIds: ReadonlySet<string> | undefined = isPureFallbackParty
     ? (() => {
-        const allowed = new Set<string>(partyFallbackStarterIds);
+        const allowed = new Set<string>(partyFallbackStarterIds ?? undefined);
         if (allowFallbackEncountersInParty) {
-          for (const sid of partyFallbackEncounterIds) {
-            allowed.add(sid);
+          if (partyFallbackEncounterIds !== null) {
+            for (const sid of partyFallbackEncounterIds) {
+              allowed.add(sid);
+            }
           }
           for (const sid of previewNewlyPactedIds) {
             if (FALLBACK_ENCOUNTER_SPECIES_IDS.has(sid)) {
               allowed.add(sid);
             }
           }
-          if (partyFallbackEncounterIds.size > 0 || previewPactsSucceeded > 0) {
+          const encIdCount = partyFallbackEncounterIds?.size ?? 0;
+          if (encIdCount > 0 || previewPactsSucceeded > 0) {
             for (const sid of FALLBACK_STARTER_SPECIES_IDS) {
               allowed.add(sid);
             }
           }
-          if (members.length === 3 && partyFallbackEncounterIds.size > 0) {
+          if (members.length === 3 && encIdCount > 0) {
             for (const sid of FALLBACK_ENCOUNTER_SPECIES_IDS) {
               allowed.add(sid);
             }
@@ -5343,12 +5493,13 @@ function isValidRunStateShape(
     }
   }
 
-  if (
-    !Array.isArray(value['lastEvents']) ||
-    value['lastEvents'].length > MAX_LAST_EVENTS ||
-    !value['lastEvents'].every((ev) => isValidSimEvent(ev, effectiveRelicsById))
-  ) {
+  if (!Array.isArray(value['lastEvents']) || value['lastEvents'].length > MAX_LAST_EVENTS) {
     return false;
+  }
+  for (let i = 0; i < value['lastEvents'].length; i += 1) {
+    if (!isValidSimEvent(value['lastEvents'][i], effectiveRelicsById)) {
+      return false;
+    }
   }
 
   const shrineChoiceMode = value['shrineChoiceMode'];
@@ -6189,6 +6340,9 @@ function isValidRunStateShape(
     ) {
       return false;
     }
+    if (secretRooms.length === 0) {
+      validSecretRooms = [];
+    } else {
     const seenSecretRoomIds = new Set<string>();
     const seenSecretCrackedWallPos = new Set<number>();
     const secretChamberOwner = new Int32Array(width * height);
@@ -6368,6 +6522,7 @@ function isValidRunStateShape(
     }
 
     validSecretRooms = checked;
+    }
   }
 
   const floorThemeMode = value['floorThemeMode'];
@@ -6709,15 +6864,9 @@ function isValidRunStateShape(
   let bossDefeatedCount = 0;
   let turnHazardDamage = 0;
   const runFloor = value['floor'] as number;
-  const floorBossSpecs = getRegisteredBossSpecsForFloor(runFloor);
-  const floorBossUltimateIds = new Set<string>();
-  for (const floorSpec of floorBossSpecs) {
-    for (const phaseCharge of Object.values(floorSpec.phaseCharges)) {
-      if (phaseCharge !== undefined) {
-        floorBossUltimateIds.add(phaseCharge.ultimateId);
-      }
-    }
-  }
+  const floorBossBundle = getRegisteredBossFloorBundle(runFloor);
+  const floorBossSpecs = floorBossBundle.specs;
+  const floorBossUltimateIds = floorBossBundle.ultimateIds;
   const defeatedBossByUid = new Map<
     string,
     { readonly archetypeId: BossArchetypeId; readonly finalPhase: number }

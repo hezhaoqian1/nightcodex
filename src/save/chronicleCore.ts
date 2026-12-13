@@ -125,6 +125,8 @@ export function isUnsafeKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
+const HAS_OWN = Object.prototype.hasOwnProperty;
+
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
@@ -134,9 +136,9 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
     return false;
   }
   if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
+    HAS_OWN.call(value, '__proto__') ||
+    HAS_OWN.call(value, 'constructor') ||
+    HAS_OWN.call(value, 'prototype')
   ) {
     return false;
   }
@@ -147,9 +149,8 @@ export function hasOnlyAllowedKeys(
   record: Record<string, unknown>,
   allowed: ReadonlySet<string>,
 ): boolean {
-  const keys = Object.keys(record);
-  for (let i = 0; i < keys.length; i += 1) {
-    if (!allowed.has(keys[i]!)) {
+  for (const key in record) {
+    if (HAS_OWN.call(record, key) && !allowed.has(key)) {
       return false;
     }
   }
@@ -169,19 +170,21 @@ export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
     return false;
   }
   if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
+    HAS_OWN.call(value, '__proto__') ||
+    HAS_OWN.call(value, 'constructor') ||
+    HAS_OWN.call(value, 'prototype')
   ) {
     return true;
   }
-  const keys = Object.keys(value);
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (!HAS_OWN.call(record, key)) {
+      continue;
+    }
     if (isUnsafeKey(key)) {
       return true;
     }
-    if (containsUnsafeOwnKey((value as Record<string, unknown>)[key], depth + 1)) {
+    if (containsUnsafeOwnKey(record[key], depth + 1)) {
       return true;
     }
   }
@@ -189,7 +192,11 @@ export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
 }
 
 export function isSafeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && !Object.is(value, -0);
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    (value !== 0 || 1 / value > 0)
+  );
 }
 
 export function isNonNegSafeInt(value: unknown): value is number {
