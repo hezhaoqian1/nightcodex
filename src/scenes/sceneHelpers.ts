@@ -4056,10 +4056,19 @@ export function resolveBossBattleTacticalHint(
       ? activeMember.hp * 100 <= activeMember.maxHp * 35
       : activeMember.hp / activeMember.maxHp <= 0.35);
   if (activeCorrode >= 3 || (activeCorrode >= 2 && isLowHpForCorrode)) {
+    const hasLivingBenchAlly = members.some(
+      (m, idx) =>
+        idx !== activePartyIndex &&
+        m != null &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0,
+    );
     return {
       mode: 'battle_attack',
       stepTag: '镇守腐毒',
-      text: `当前主战身中 ${activeCorrode} 层「腐蚀」，回合末将受重创并削甲，注意回复、叠盾或按 [1/2/3] 换阵止损！`,
+      text: hasLivingBenchAlly
+        ? `当前主战身中 ${activeCorrode} 层「腐蚀」，回合末将受重创并削甲，注意回复、叠盾或按 [1/2/3] 换阵止损！`
+        : `当前主战身中 ${activeCorrode} 层「腐蚀」且已无替补存活，回合末将受重创并削甲，注意回复、叠盾或尽快击破收尾！`,
       highlightAction: null,
     };
   }

@@ -72,6 +72,7 @@ export interface HudController {
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
   closeMixer?(): void;
+  syncModalOverlayVisibility?(modalOpen?: boolean): void;
   destroy(): void;
 }
 
@@ -6011,6 +6012,10 @@ export function mountHud(
   let lastFactorHostKey = '';
   let lastFactorBonusKey = '0|0';
   let lastWhisperKey = 'hidden';
+  let lastUnmaskedWhisperKey = 'hidden';
+  let lastUnmaskedWhisperText = '';
+  let lastUnmaskedWhisperClass = 'nc-whisper-bar';
+  let lastHudBlockedWhisperByVm = false;
   const lastSkillSlotKeys: string[] = ['', '', ''];
   let lastTargetBtnKey = 'hidden';
   let lastBattleActionsDense = false;
@@ -13411,40 +13416,25 @@ export function mountHud(
       lastAudioMixerKey = nextAudioMixerKey;
       syncAudioMixerDom(vm.audioMuted, nextMasterPct, nextSfxPct, nextAmbiencePct);
     }
-    let nextWhisperKey: string;
-    let nextWhisperText = '';
-    let nextWhisperClass = 'nc-whisper-bar';
-    if (hasExploreBlockingModal || nextHasPartyBlockingModal || premeasuredHasOtherVisibleDialog) {
-      nextWhisperKey = 'hidden';
-    } else if (vm.saveNotice != null && saveNoticeText.length > 0) {
-      nextWhisperText = vm.saveNotice.text;
-      nextWhisperClass =
+    let unmaskedWhisperKey = 'hidden';
+    let unmaskedWhisperText = '';
+    let unmaskedWhisperClass = 'nc-whisper-bar';
+    if (vm.saveNotice != null && saveNoticeText.length > 0) {
+      unmaskedWhisperText = vm.saveNotice.text;
+      unmaskedWhisperClass =
         vm.saveNotice.tone === 'warn'
           ? 'nc-whisper-bar nc-whisper-bar--warn'
           : 'nc-whisper-bar nc-whisper-bar--saved';
-      nextWhisperKey = `notice\u0000${vm.saveNotice.tone ?? ''}\u0000${nextWhisperText}`;
+      unmaskedWhisperKey = `notice\u0000${vm.saveNotice.tone ?? ''}\u0000${unmaskedWhisperText}`;
     } else if (latestEventText.length > 0) {
-      nextWhisperText = vm.latestEventLine as string;
-      nextWhisperKey = `event\u0000${nextWhisperText}`;
-    } else {
-      nextWhisperKey = 'hidden';
+      unmaskedWhisperText = vm.latestEventLine as string;
+      unmaskedWhisperKey = `event\u0000${unmaskedWhisperText}`;
     }
-    if (nextWhisperKey !== lastWhisperKey) {
-      lastWhisperKey = nextWhisperKey;
-      if (nextWhisperKey === 'hidden') {
-        whisperBar.hidden = true;
-        whisperBar.textContent = '';
-        whisperBar.title = '';
-        whisperBar.removeAttribute('aria-label');
-        whisperBar.className = 'nc-whisper-bar';
-      } else {
-        whisperBar.hidden = false;
-        whisperBar.textContent = nextWhisperText;
-        whisperBar.title = nextWhisperText;
-        whisperBar.setAttribute('aria-label', nextWhisperText);
-        whisperBar.className = nextWhisperClass;
-      }
-    }
+    lastHudBlockedWhisperByVm = hasExploreBlockingModal || nextHasPartyBlockingModal;
+    lastUnmaskedWhisperKey = unmaskedWhisperKey;
+    lastUnmaskedWhisperText = unmaskedWhisperText;
+    lastUnmaskedWhisperClass = unmaskedWhisperClass;
+    applyWhisperBarState(lastHudBlockedWhisperByVm || premeasuredHasOtherVisibleDialog);
 
     const dpr = getHiDpiRatio();
     if (dpr !== lastRenderedDpr) {
@@ -14017,6 +14007,10 @@ export function mountHud(
     lastFactorHostKey = '';
     lastFactorBonusKey = '0|0';
     lastWhisperKey = 'hidden';
+    lastUnmaskedWhisperKey = 'hidden';
+    lastUnmaskedWhisperText = '';
+    lastUnmaskedWhisperClass = 'nc-whisper-bar';
+    lastHudBlockedWhisperByVm = false;
     lastSkillSlotKeys.fill('');
     lastTargetBtnKey = 'hidden';
     lastBattleActionsDense = false;
@@ -14106,6 +14100,44 @@ export function mountHud(
     removeElementSafe(root);
   }
 
+  function applyWhisperBarState(blocked: boolean): void {
+    const nextWhisperKey = blocked ? 'hidden' : lastUnmaskedWhisperKey;
+    if (nextWhisperKey === lastWhisperKey) {
+      return;
+    }
+    lastWhisperKey = nextWhisperKey;
+    if (nextWhisperKey === 'hidden') {
+      whisperBar.hidden = true;
+      whisperBar.textContent = '';
+      whisperBar.title = '';
+      whisperBar.removeAttribute('aria-label');
+      whisperBar.className = 'nc-whisper-bar';
+    } else {
+      whisperBar.hidden = false;
+      whisperBar.textContent = lastUnmaskedWhisperText;
+      whisperBar.title = lastUnmaskedWhisperText;
+      whisperBar.setAttribute('aria-label', lastUnmaskedWhisperText);
+      whisperBar.className = lastUnmaskedWhisperClass;
+    }
+  }
+
+  function syncModalOverlayVisibility(modalOpen?: boolean): void {
+    if (destroyed) {
+      return;
+    }
+    const otherModalOpen =
+      typeof modalOpen === 'boolean' ? modalOpen : hasOtherVisibleDialog();
+    applyWhisperBarState(lastHudBlockedWhisperByVm || otherModalOpen);
+    if (otherModalOpen) {
+      if (mixerOpen) {
+        setMixerOpen(false);
+      }
+      if (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) {
+        closePartyAffixPopover();
+      }
+    }
+  }
+
   function closeMixer(): void {
     setMixerOpen(false);
   }
@@ -14118,6 +14150,7 @@ export function mountHud(
     cycleSkillInspect,
     clearSkillInspect,
     closeMixer,
+    syncModalOverlayVisibility,
     destroy,
   };
 }

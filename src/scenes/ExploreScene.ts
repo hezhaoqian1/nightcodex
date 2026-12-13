@@ -6009,11 +6009,14 @@ export class ExploreScene extends Phaser.Scene {
               targetIndex,
               replaceSlotIndex,
             });
+          } else {
+            this.syncHudModalOverlayVisibility();
           }
         },
         onCancel: () => {
           this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.stageDirty = true;
+          this.syncHudModalOverlayVisibility();
         },
         onUiSound: (variant) => {
           this.unlockAudioIfNeeded();
@@ -6026,6 +6029,7 @@ export class ExploreScene extends Phaser.Scene {
         () => {
           this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.syncEliteTrialOverlay();
+          this.syncHudModalOverlayVisibility();
         },
         {
           onUiSound: (variant) => {
@@ -6043,6 +6047,7 @@ export class ExploreScene extends Phaser.Scene {
           this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.stageDirty = true;
           this.syncEliteTrialOverlay();
+          this.syncHudModalOverlayVisibility();
         },
         onUiSound: (variant) => {
           this.unlockAudioIfNeeded();
@@ -9922,6 +9927,7 @@ export class ExploreScene extends Phaser.Scene {
         isPreview: this.isPreview,
         reducedMotion: this.reducedMotion,
       });
+      this.syncHudModalOverlayVisibility();
     } else {
       if (
         this.baseCampOverlay != null &&
@@ -9929,7 +9935,13 @@ export class ExploreScene extends Phaser.Scene {
           typeof this.baseCampOverlay.isOpen !== 'function' ||
           this.baseCampOverlay.isOpen())
       ) {
+        const wasBaseCampOpen =
+          typeof this.baseCampOverlay.isOpen === 'function' &&
+          this.baseCampOverlay.isOpen() === true;
         this.baseCampOverlay.update(null);
+        if (wasBaseCampOpen) {
+          this.syncHudModalOverlayVisibility();
+        }
       }
       const nextSettlement = this.currentVm.settlement;
       const wasSettlementOpen =
@@ -10293,7 +10305,23 @@ export class ExploreScene extends Phaser.Scene {
       speciesNameById: SPECIES_NAME_BY_ID,
     });
     this.syncEliteTrialOverlay();
+    this.syncHudModalOverlayVisibility();
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+  }
+
+  private syncHudModalOverlayVisibility(): void {
+    const hasOpenModal =
+      this.codexModal?.isOpen?.() === true ||
+      this.chronicleModal?.isOpen?.() === true ||
+      this.pactReplaceModal?.isOpen?.() === true ||
+      this.shrineOfferModal?.isOpen?.() === true ||
+      this.sanctuaryModal?.isOpen?.() === true ||
+      this.vaultOfferModal?.isOpen?.() === true ||
+      this.altarOfferModal?.isOpen?.() === true ||
+      this.eliteTrialModal?.isOpen?.() === true ||
+      this.settlementOverlay?.isOpen?.() === true ||
+      this.baseCampOpen === true;
+    this.hud?.syncModalOverlayVisibility?.(hasOpenModal);
   }
 
   private syncEliteTrialOverlay(): void {
@@ -11058,6 +11086,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.codexModal.isOpen()) {
       this.codexModal.close();
       this.syncEliteTrialOverlay();
+      this.syncHudModalOverlayVisibility();
       return;
     }
     if (
@@ -11088,6 +11117,7 @@ export class ExploreScene extends Phaser.Scene {
     this.cancelCodexIdlePrewarm();
     this.codexModal.open(this.currentVm.codex);
     this.syncEliteTrialOverlay();
+    this.syncHudModalOverlayVisibility();
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
   }
 
@@ -11303,6 +11333,7 @@ export class ExploreScene extends Phaser.Scene {
       slots,
       recommendedSlotIndex,
     });
+    this.syncHudModalOverlayVisibility();
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
   }
 
