@@ -5129,9 +5129,9 @@ describe('CodexDataset static validation', () => {
     const bambooReed = relicById.get('relic_bamboo_reed')!;
     expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade while preserving boss-audit-r9 wood breakpoint').toBeGreaterThanOrEqual(0.04 - 1e-9);
     expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
-    expect(notchedAwl.drawback, '[R59 P1-4 + Track B] relic_notched_awl must use orthogonal hostility_delta=10 drawback').toEqual({
-      type: 'hostility_delta',
-      value: 10,
+    expect(notchedAwl.drawback, '[R59 P1-4 + Track B + R74] relic_notched_awl must use orthogonal max_hp_mult=0.97 drawback').toEqual({
+      type: 'max_hp_mult',
+      value: 0.97,
     });
     expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');
 
@@ -5675,13 +5675,13 @@ describe('CodexDataset static validation', () => {
     const amberChime = relicById.get('relic_amber_chime')!;
     expect(
       thresholdBuckler.benefit.value,
-      '[R65 F4] Common relic_threshold_buckler echo bonus (0.38) must sit strictly below Common relic_amber_chime (0.45)',
+      '[R65 F4 + R74] Common relic_threshold_buckler echo bonus (0.36) must sit strictly below Common relic_amber_chime (0.45)',
     ).toBeLessThan(amberChime.benefit.value);
     expect(thresholdBuckler.drawback, '[R65 F4] relic_threshold_buckler max_hp_mult tradeoff calibrated').toEqual({
       type: 'max_hp_mult',
       value: 0.97,
     });
-    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4] CODEX relic_threshold_buckler synced to +38%').toContain('+38%');
+    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4 + R74] CODEX relic_threshold_buckler synced to +36%').toContain('+36%');
     expect(cellsOf('relic_threshold_buckler')[6] ?? '', '[R65 F4] CODEX relic_threshold_buckler synced to -3%').toContain('-3%');
     expect(cellsOf('relic_amber_chime')[5] ?? '', '[R65 F4] CODEX relic_amber_chime synced to 45%').toContain('45%');
 
@@ -6246,8 +6246,8 @@ describe('CodexDataset static validation', () => {
       /relic_alkali_spike.*damage_mult\s+0\.97/,
     );
     const codexAlkaliRow = codexLines.find((l) => l.startsWith('| `relic_alkali_spike` |')) ?? '';
-    expect(codexAlkaliRow, '[R68 F4] CODEX §20.1 relic_alkali_spike must transparently disclose shared damage_mult axis with global relic_serrated_pike').toMatch(
-      /错锋铜矛.*-4%|relic_serrated_pike/,
+    expect(codexAlkaliRow, '[R68 F4 + R74 F1] CODEX §20.1 relic_alkali_spike must reference relic_serrated_pike orthogonality').toMatch(
+      /错锋铜矛.*(?:\+14|-4%)|relic_serrated_pike/,
     );
 
     // 5. [R68 F5/P2] All 96/96 affixes in docs/CODEX.md must include their exact bonusTag (closing 8 missing non-clan bonusStatus rows in §10.2 / §12.2 / §14.2)
@@ -7242,6 +7242,126 @@ describe('CodexDataset static validation', () => {
       missingAffixScope,
       '[R73 F4/P2] All 96/96 CODEX.md affix rows must disclose guard (含备战席), bond (在场 + ±50% cap), and bonusStatus (每战首次)',
     ).toEqual([]);
+  });
+
+  it('[R74] closes 125a64bf 3xP1+1xP2 (serrated_pike hostility+10 / notched_awl max_hp 0.97 orthogonal fix & 2pc breaker offenseBp>10000, zero start_shield+surv-penalty sustain relics via garrison_plate/jade_bi->seal, corrode_seep 3x live playstyleTip & CODEX #15 0-corrode parity, and DEFAULT_MAX_PACT_ATTEMPTS=3 live step() proof & CODEX/BALANCE disclosure)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+
+    // 1. [R74 F1/P1] serrated_pike + alkali_spike 2pc 'breaker' must yield net positive direct offense (>10000), and all 7 vulnerable relics stay orthogonal
+    const serratedPike = CODEX_DATASET.relics.find((r) => r.id === 'relic_serrated_pike')!;
+    const notchedAwl = CODEX_DATASET.relics.find((r) => r.id === 'relic_notched_awl')!;
+    expect(serratedPike.drawback, '[R74 F1/P1] relic_serrated_pike uses orthogonal hostility_delta=10').toEqual({
+      type: 'hostility_delta',
+      value: 10,
+    });
+    expect(notchedAwl.drawback, '[R74 F1/P1] relic_notched_awl uses orthogonal max_hp_mult=0.97').toEqual({
+      type: 'max_hp_mult',
+      value: 0.97,
+    });
+    const breakerPair = [
+      { id: 'relic_serrated_pike', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: 'relic_alkali_spike', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+    ] as const;
+    const breakerSyn = evaluateRelicSynergies(breakerPair, CONTENT_PACK);
+    expect(breakerSyn.activeTiers.some((t) => t.tag === 'breaker'), '[R74 F1/P1] serrated_pike + alkali_spike activate breaker Tier-1').toBe(true);
+    const breakerProf = computeRelicCombatProfile(breakerPair, undefined, CONTENT_PACK, true);
+    expect(
+      breakerProf.offenseBp,
+      '[R74 F1/P1] 2pc breaker (serrated_pike + alkali_spike) must yield net positive offenseBp > 10000',
+    ).toBeGreaterThan(10000);
+
+    // 2. [R74 F2/P1] Universal guard: ZERO pure start_shield relics with incoming_damage_mult>1 or max_hp_mult<1 may carry 'sustain'
+    const badShieldSustain = CODEX_DATASET.relics
+      .filter(
+        (r) =>
+          r.benefit.type === 'start_shield' &&
+          ((r.drawback.type === 'incoming_damage_mult' && r.drawback.value > 1) ||
+            (r.drawback.type === 'max_hp_mult' && r.drawback.value < 1)) &&
+          r.synergyTags.includes('sustain'),
+      )
+      .map((r) => r.id);
+    expect(
+      badShieldSustain,
+      '[R74 F2/P1] Zero start_shield + survivability-penalty relics may carry contradictory sustain tag',
+    ).toEqual([]);
+    const shieldPair = [
+      { id: 'relic_garrison_plate', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: 'relic_jade_bi', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+    ] as const;
+    const shieldSyn = evaluateRelicSynergies(shieldPair, CONTENT_PACK);
+    expect(shieldSyn.activeTiers.some((t) => t.tag === 'sustain'), '[R74 F2/P1] garrison_plate + jade_bi must NOT activate sustain').toBe(false);
+    expect(shieldSyn.activeTiers.some((t) => t.tag === 'seal'), '[R74 F2/P1] garrison_plate + jade_bi must activate seal Tier-1').toBe(true);
+    const shieldProf = computeRelicCombatProfile(shieldPair, undefined, CONTENT_PACK, true);
+    expect(shieldProf.battleStartShieldActive, '[R74 F2/P1] garrison_plate (15) + jade_bi (16) + seal Tier-1 (+5) === 36').toBe(36);
+    expect(shieldProf.defenseBp, '[R74 F2/P1] seal Tier-1 offsets garrison_plate +10% incoming dmg to 10500 < 11000').toBe(10500);
+
+    // 3. [R74 F3/P1] All 3 corrode_seep owners' live playstyleTip / CONTENT_PACK description & CODEX #15 row must disclose 0-corrode returning to 0 stacks
+    for (const spId of ['corrode_abyss', 'corrode_fume', 'corrode_ruin'] as const) {
+      const sp = CODEX_DATASET.species.find((s) => s.id === spId)!;
+      const liveSp = CONTENT_PACK.species.find((s) => s.id === spId)!;
+      expect(
+        sp.playstyleTip,
+        `[R74 F3/P1] ${spId}.playstyleTip must disclose 0-corrode returns to 0 stacks`,
+      ).toMatch(/(?:原\s*0\s*蚀|0\s*蚀)[^\n]*(?:归\s*0|归零|不留层)/);
+      expect(
+        liveSp.description,
+        `[R74 F3/P1] live CONTENT_PACK ${spId}.description must disclose 0-corrode returns to 0 stacks`,
+      ).toMatch(/(?:原\s*0\s*蚀|0\s*蚀)[^\n]*(?:归\s*0|归零|不留层)/);
+    }
+    const abyssTierRow = codexLines.find((l) => l.includes('**#15**') && l.includes('`corrode_abyss`')) ?? '';
+    expect(abyssTierRow, '[R74 F3/P1] CODEX #15 corrode_abyss row must exist').not.toBe('');
+    expect(abyssTierRow, '[R74 F3/P1] CODEX #15 corrode_abyss row must not falsely claim 永不断层').not.toContain('永不断层');
+    expect(
+      abyssTierRow,
+      '[R74 F3/P1] CODEX #15 corrode_abyss row must disclose 0-corrode returns to 0 stacks',
+    ).toMatch(/(?:原\s*0\s*蚀|0\s*蚀)[^\n]*(?:归\s*0|归零|不留层)/);
+
+    // 4. [R74 F4/P2] Live step() proof: DEFAULT_MAX_PACT_ATTEMPTS === 3 -> 4th attempt_pact emits action_ignored(pact_attempts_exhausted), disclosed in CODEX §4.2 & BALANCE §0.3
+    const pactRun = createRun(74001, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+    });
+    const pactEnc = pactRun.dungeon.encounters[0]!;
+    let pactBattle = pactRun;
+    for (const d of [
+      { dir: 'right' as const, dx: -1, dy: 0 },
+      { dir: 'left' as const, dx: 1, dy: 0 },
+      { dir: 'down' as const, dx: 0, dy: -1 },
+      { dir: 'up' as const, dx: 0, dy: 1 },
+    ]) {
+      const cand = step(
+        { ...pactRun, dungeon: { ...pactRun.dungeon, playerPos: { x: pactEnc.pos.x + d.dx, y: pactEnc.pos.y + d.dy } } },
+        { type: 'move', dir: d.dir },
+        CONTENT_PACK,
+      );
+      if (cand.phase === 'battle') {
+        pactBattle = cand;
+        break;
+      }
+    }
+    expect(pactBattle.phase, '[R74 F4/P2] entered live battle').toBe('battle');
+    expect(pactBattle.battle!.maxPactAttempts, '[R74 F4/P2] live maxPactAttempts === 3').toBe(3);
+    const exhausted = {
+      ...pactBattle,
+      battle: { ...pactBattle.battle!, pactAttempts: pactBattle.battle!.maxPactAttempts },
+    };
+    const after4th = step(exhausted, { type: 'attempt_pact', targetIndex: 0 }, CONTENT_PACK);
+    expect(
+      after4th.lastEvents.some(
+        (e) => e.type === 'action_ignored' && e.inputType === 'attempt_pact' && e.reason === 'pact_attempts_exhausted',
+      ),
+      '[R74 F4/P2] 4th attempt_pact must emit action_ignored(pact_attempts_exhausted)',
+    ).toBe(true);
+    const codexSec4 = codexDoc.slice(codexDoc.indexOf('### 4.2'), codexDoc.indexOf('### 4.3'));
+    expect(codexSec4, '[R74 F4/P2] CODEX §4.2 must disclose 3-attempt per-battle pact cap shared across enemies').toMatch(
+      /3`?\s*次[^\n]*(?:共用|合计|耗尽)/,
+    );
+    const balSec03 = balanceDoc.slice(balanceDoc.indexOf('### 0.3'), balanceDoc.indexOf('### 0.4'));
+    expect(balSec03, '[R74 F4/P2] BALANCE §0.3 must disclose 3-attempt per-battle pact cap shared across enemies').toMatch(
+      /3`?\s*次[^\n]*(?:共用|合计|耗尽)/,
+    );
   });
 
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
