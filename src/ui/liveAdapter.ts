@@ -21692,8 +21692,7 @@ function projectBattle(
       )
     : undefined;
 
-  const isEliteTrial =
-    typeof battle.eliteTrialId === 'string' && battle.eliteTrialId.trim().length > 0;
+  const isEliteTrial = isEliteTrialBattleState(battle);
 
   const { recentEvents, combatLogEvents } = projectSimBattleAndCombatLogEvents(
     state.lastEvents,
@@ -22673,11 +22672,11 @@ function detectWasBossDefeat(
 }
 
 function isEliteTrialBattleState(battle: unknown): boolean {
-  return (
-    isRecord(battle) &&
-    typeof battle.eliteTrialId === 'string' &&
-    battle.eliteTrialId.trim().length > 0
-  );
+  if (!isRecord(battle)) {
+    return false;
+  }
+  const rawEliteTrialId = battle.eliteTrialId;
+  return typeof rawEliteTrialId === 'string' && rawEliteTrialId.trim().length > 0;
 }
 
 function detectWasEliteTrialDefeat(
@@ -22799,25 +22798,23 @@ function detectFinalBattleAllowFlee(
   if (Array.isArray(rawLastEvents)) {
     for (let i = rawLastEvents.length - 1; i >= 0; i -= 1) {
       const ev = rawLastEvents[i];
-      if (
-        isRecord(ev) &&
-        ev.type === 'action_ignored' &&
-        (ev.reason === 'cannot_flee_encounter' || ev.reason === 'cannot_flee_elite_trial')
-      ) {
+      if (!isRecord(ev) || ev.type !== 'action_ignored') {
+        continue;
+      }
+      const evReason = ev.reason;
+      if (evReason === 'cannot_flee_encounter' || evReason === 'cannot_flee_elite_trial') {
         return false;
       }
     }
   }
   const rawContent = index.content;
-  const contentEncounters =
-    isRecord(rawContent) && Array.isArray(rawContent.encounters)
-      ? rawContent.encounters
-      : null;
+  const rawContentEncounters = isRecord(rawContent) ? rawContent.encounters : null;
+  const contentEncounters = Array.isArray(rawContentEncounters) ? rawContentEncounters : null;
   const rawDungeon = state.dungeon;
-  const rawDungeonEncounters =
-    isRecord(rawDungeon) && Array.isArray(rawDungeon.encounters)
-      ? rawDungeon.encounters
-      : null;
+  const rawDungeonEncountersCandidate = isRecord(rawDungeon) ? rawDungeon.encounters : null;
+  const rawDungeonEncounters = Array.isArray(rawDungeonEncountersCandidate)
+    ? rawDungeonEncountersCandidate
+    : null;
   const rawPlayerPos = isRecord(rawDungeon) ? rawDungeon.playerPos : null;
   const px = isRecord(rawPlayerPos) ? rawPlayerPos.x : NaN;
   const py = isRecord(rawPlayerPos) ? rawPlayerPos.y : NaN;
@@ -24486,13 +24483,13 @@ export function createLiveViewModelSource(
       const isTerminalPhase = statePhase === 'gameover' || statePhase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
       if (statePhase === 'battle' && hasBattleRecord) {
-        const nextEncounterId =
-          typeof rawBattle.encounterId === 'string' ? rawBattle.encounterId : null;
+        const rawEncounterId = rawBattle.encounterId;
+        const nextEncounterId = typeof rawEncounterId === 'string' ? rawEncounterId : null;
         const nextTurn = safeNonNegInt(rawBattle.turn, 0);
         const isNewBattle =
           !Object.is(rawSeed, lastBattleRunSeed) ||
           !Object.is(rawFloor, lastBattleFloor) ||
-          nextEncounterId !== lastBattleEncounterId ||
+          !Object.is(nextEncounterId, lastBattleEncounterId) ||
           nextTurn < lastBattleObservedTurn;
         if (isNewBattle) {
           lastBattleBossChargesInterrupted = 0;
@@ -24532,9 +24529,10 @@ export function createLiveViewModelSource(
           for (let i = 0; i < rawLastEvents.length; i += 1) {
             const ev = rawLastEvents[i];
             if (!isRecord(ev)) continue;
-            if (ev.type === 'boss_charge_interrupted') {
+            const evType = ev.type;
+            if (evType === 'boss_charge_interrupted') {
               lastBattleBossChargesInterrupted = (lastBattleBossChargesInterrupted ?? 0) + 1;
-            } else if (ev.type === 'boss_ultimate_unleashed') {
+            } else if (evType === 'boss_ultimate_unleashed') {
               lastBattleBossUltimatesUnleashed = (lastBattleBossUltimatesUnleashed ?? 0) + 1;
             }
           }
@@ -24655,14 +24653,12 @@ export function createLiveViewModelSource(
       const rawAltarMode = state.altarMode;
       const rawEliteTrialMode = state.eliteTrialMode;
       const rawSecretRoomMode = state.secretRoomMode;
-      const stepsTaken =
-        isRecord(state.stats) && typeof state.stats.stepsTaken === 'number'
-          ? state.stats.stepsTaken
-          : 0;
+      const rawStats = state.stats;
+      const rawStepsTaken = isRecord(rawStats) ? rawStats.stepsTaken : undefined;
+      const stepsTaken = typeof rawStepsTaken === 'number' ? rawStepsTaken : 0;
+      const rawDungeonVisionRadius = isRecord(rawDungeon) ? rawDungeon.visionRadius : undefined;
       const dungeonVisionRadius =
-        isRecord(rawDungeon) && typeof rawDungeon.visionRadius === 'number'
-          ? rawDungeon.visionRadius
-          : undefined;
+        typeof rawDungeonVisionRadius === 'number' ? rawDungeonVisionRadius : undefined;
       if (
         cachedDungeonView === null ||
         rawDungeon !== lastDungeonRef ||

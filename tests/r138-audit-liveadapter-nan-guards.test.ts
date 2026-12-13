@@ -805,4 +805,335 @@ describe('[AUD-10R-1] liveAdapter NaN & malformed-bounds guards', () => {
       }
     });
   });
+
+  describe('4. Single-read flipping-getter TOCTOU regression guards', () => {
+    it('4a. detectFinalBattleAllowFlee single-reads rawContent.encounters and rawDungeon.encounters without crashing on flipping getters', () => {
+      const baseRun = createRealRun(20270163);
+      const targetSpeciesId = 'ember_candle';
+      const pos = baseRun.dungeon.playerPos;
+      const encounter: EncounterNode = {
+        id: 'enc_r138_toctou_f1',
+        pos: { x: pos.x, y: pos.y },
+        speciesId: targetSpeciesId,
+        tier: 'elite',
+        aiState: 'idle',
+        aggroRadius: 3,
+        resolved: false,
+      };
+      const noEvadeEntries = [
+        {
+          speciesId: targetSpeciesId,
+          tier: 'elite' as const,
+          weight: 10,
+          floorMin: 1,
+          floorMax: 2,
+          allowEvade: false,
+        },
+      ];
+
+      // Subcase 1: flipping rawContent.encounters getter inside detectFinalBattleAllowFlee
+      {
+        let armedContentReads = 0;
+        const flippingContentBase: Record<string, unknown> = { ...CONTENT_PACK };
+        delete flippingContentBase.encounters;
+        Object.defineProperty(flippingContentBase, 'encounters', {
+          enumerable: true,
+          get() {
+            if (!(new Error().stack ?? '').includes('detectFinalBattleAllowFlee')) {
+              return noEvadeEntries;
+            }
+            armedContentReads += 1;
+            return armedContentReads === 1 ? noEvadeEntries : undefined;
+          },
+        });
+        const flippingContent = flippingContentBase as unknown as ContentPack;
+
+        const gameoverState: RunState = {
+          ...baseRun,
+          floor: 1,
+          phase: 'gameover',
+          battle: null,
+          eliteTrialMode: false,
+          relics: [makeSampleRelic()],
+          dungeon: {
+            ...baseRun.dungeon,
+            encounters: [encounter],
+            eliteTrials: [],
+            sanctuaries: [],
+          },
+          stats: {
+            ...baseRun.stats,
+            maxFloorReached: 1,
+            pactsAttempted: 1,
+            pactsSucceeded: 1,
+            deathCause: targetSpeciesId,
+          },
+          lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' } as SimEvent],
+        };
+
+        const terminalVm = projectRunStateToViewModel(gameoverState, {
+          content: flippingContent,
+          lastBattleWasBoss: false,
+          lastBattleWasEliteTrial: false,
+        });
+        expect(armedContentReads).toBe(1);
+        const postmortem = terminalVm.settlement?.defeatPostmortem;
+        expect(postmortem).toContain('此战无退路');
+        expect(postmortem).not.toMatch(FLEE_ADVICE_RE);
+        assertCleanPlayerCopy(postmortem, 'toctou-content-encounters');
+      }
+
+      // Subcase 2: flipping rawDungeon.encounters getter inside detectFinalBattleAllowFlee
+      {
+        let armedDungeonReads = 0;
+        const customContent: ContentPack = {
+          ...CONTENT_PACK,
+          encounters: noEvadeEntries,
+        };
+        const dungeonWithFlip: Record<string, unknown> = {
+          ...baseRun.dungeon,
+          eliteTrials: [],
+          sanctuaries: [],
+        };
+        delete dungeonWithFlip.encounters;
+        Object.defineProperty(dungeonWithFlip, 'encounters', {
+          enumerable: true,
+          get() {
+            if (!(new Error().stack ?? '').includes('detectFinalBattleAllowFlee')) {
+              return [encounter];
+            }
+            armedDungeonReads += 1;
+            return armedDungeonReads === 1 ? [encounter] : undefined;
+          },
+        });
+
+        const gameoverState: RunState = {
+          ...baseRun,
+          floor: 1,
+          phase: 'gameover',
+          battle: null,
+          eliteTrialMode: false,
+          relics: [makeSampleRelic()],
+          dungeon: dungeonWithFlip as unknown as RunState['dungeon'],
+          stats: {
+            ...baseRun.stats,
+            maxFloorReached: 1,
+            pactsAttempted: 1,
+            pactsSucceeded: 1,
+            deathCause: targetSpeciesId,
+          },
+          lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' } as SimEvent],
+        };
+
+        const terminalVm = projectRunStateToViewModel(gameoverState, {
+          content: customContent,
+          lastBattleWasBoss: false,
+          lastBattleWasEliteTrial: false,
+        });
+        expect(armedDungeonReads).toBe(1);
+        const postmortem = terminalVm.settlement?.defeatPostmortem;
+        expect(postmortem).toContain('此战无退路');
+        expect(postmortem).not.toMatch(FLEE_ADVICE_RE);
+        assertCleanPlayerCopy(postmortem, 'toctou-dungeon-encounters');
+      }
+    });
+
+    it('4b. createLiveViewModelSource single-reads rawBattle.encounterId, state.stats/stepsTaken, and rawDungeon.visionRadius on flipping getters', () => {
+      // Subcase 1: flipping rawBattle.encounterId getter
+      {
+        const baseBattle = enterNormalFloor1Battle(createRealRun(20270163));
+        const frame1Base = stageBossBattleState(baseBattle, {
+          seed: 20270163,
+          floor: 3,
+          turn: 1,
+          tick: 10,
+          lastEvents: [
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_f3_abyss_uid',
+              archetypeId: 'f3_abyss',
+              reason: 'shield_broken',
+            } as unknown as SimEvent,
+          ],
+        });
+        let encounterIdReads = 0;
+        const flippingBattle = { ...frame1Base.battle! } as Record<string, unknown>;
+        delete flippingBattle.encounterId;
+        Object.defineProperty(flippingBattle, 'encounterId', {
+          enumerable: true,
+          get() {
+            encounterIdReads += 1;
+            return encounterIdReads === 1 ? 'boss_f3_enc' : 'corrupted_second_read';
+          },
+        });
+        const frame1: RunState = {
+          ...frame1Base,
+          battle: flippingBattle as unknown as RunState['battle'],
+        };
+        const frame2 = stageBossBattleState(baseBattle, {
+          seed: 20270163,
+          floor: 3,
+          turn: 2,
+          tick: 11,
+          lastEvents: [],
+        });
+        const frame3 = stagePostBattleGameover(frame2, {
+          seed: 20270163,
+          floor: 3,
+          tick: 12,
+          deathCause: '普通强击',
+        });
+
+        let current: RunState = frame1;
+        const source = createLiveViewModelSource(() => current, { content: CONTENT_PACK });
+        source.getSnapshot();
+        current = frame2;
+        source.getSnapshot();
+        current = frame3;
+        const terminalVm = source.getSnapshot();
+
+        expect(terminalVm.settlement?.defeatPostmortem).toContain('已化解镇守「渊蚀兽」蓄力攻势');
+      }
+
+      // Subcase 2: flipping state.stats getter (returns valid object on read #1, null on read #2+)
+      {
+        const baseRun = createRealRun(20270163);
+        let statsReads = 0;
+        const flippingStatsState = { ...baseRun } as Record<string, unknown>;
+        delete flippingStatsState.stats;
+        Object.defineProperty(flippingStatsState, 'stats', {
+          enumerable: true,
+          get() {
+            statsReads += 1;
+            return statsReads === 1 ? baseRun.stats : null;
+          },
+        });
+        const source = createLiveViewModelSource(
+          () => flippingStatsState as unknown as RunState,
+          { content: CONTENT_PACK },
+        );
+        expect(() => source.getSnapshot()).not.toThrow();
+      }
+
+      // Subcase 3: flipping stats.stepsTaken getter (returns 5 on read #1, undefined on read #2)
+      {
+        const baseRun = createRealRun(20270163);
+        let stepsReads = 0;
+        const flippingStats = { ...baseRun.stats } as Record<string, unknown>;
+        delete flippingStats.stepsTaken;
+        Object.defineProperty(flippingStats, 'stepsTaken', {
+          enumerable: true,
+          get() {
+            stepsReads += 1;
+            return stepsReads === 1 ? 5 : undefined;
+          },
+        });
+        const frame1: RunState = {
+          ...baseRun,
+          stats: flippingStats as unknown as RunState['stats'],
+        };
+        const frame2: RunState = {
+          ...baseRun,
+          stats: { ...baseRun.stats, stepsTaken: 5 },
+        };
+
+        let current: RunState = frame1;
+        const source = createLiveViewModelSource(() => current, { content: CONTENT_PACK });
+        const vm1 = source.getSnapshot();
+        current = frame2;
+        const vm2 = source.getSnapshot();
+        expect(vm2.dungeon).toBe(vm1.dungeon);
+      }
+
+      // Subcase 4: flipping rawDungeon.visionRadius getter (returns 6 on read #1 of frame 1, 99 on any 2nd read in frame 1; 6 on frame 2)
+      {
+        const baseRun = createRealRun(20270163);
+        let inFrame2 = false;
+        let frame1VisionReads = 0;
+        const flippingDungeon = { ...baseRun.dungeon } as Record<string, unknown>;
+        delete flippingDungeon.visionRadius;
+        Object.defineProperty(flippingDungeon, 'visionRadius', {
+          enumerable: true,
+          get() {
+            if (inFrame2) {
+              return 6;
+            }
+            frame1VisionReads += 1;
+            return frame1VisionReads === 1 ? 6 : 99;
+          },
+        });
+        const frame1: RunState = {
+          ...baseRun,
+          dungeon: flippingDungeon as unknown as RunState['dungeon'],
+        };
+        const frame2: RunState = { ...frame1 };
+
+        let current: RunState = frame1;
+        const source = createLiveViewModelSource(() => current, { content: CONTENT_PACK });
+        const vm1 = source.getSnapshot();
+        expect(frame1VisionReads).toBe(1);
+        inFrame2 = true;
+        current = frame2;
+        const vm2 = source.getSnapshot();
+        expect(vm2.dungeon).toBe(vm1.dungeon);
+      }
+    });
+
+    it('4c. isEliteTrialBattleState single-reads battle.eliteTrialId without throwing on a flipping getter', () => {
+      const eliteBattle = enterFloor1EliteTrialBattle(createRealRun(20270163));
+
+      // Subcase 1: createLiveViewModelSource during active battle -> gameover
+      {
+        let trialIdReads = 0;
+        const flippingBattle = { ...eliteBattle.battle! } as Record<string, unknown>;
+        delete flippingBattle.eliteTrialId;
+        Object.defineProperty(flippingBattle, 'eliteTrialId', {
+          enumerable: true,
+          get() {
+            trialIdReads += 1;
+            return trialIdReads === 1 ? 'trial_r138_toctou' : undefined;
+          },
+        });
+        const frame1: RunState = {
+          ...eliteBattle,
+          relics: [makeSampleRelic()],
+          battle: flippingBattle as unknown as RunState['battle'],
+        };
+        const frame2 = stagePostBattleGameover(frame1, { deathCause: '普通强击' });
+
+        let current: RunState = frame1;
+        const source = createLiveViewModelSource(() => current, { content: CONTENT_PACK });
+        expect(() => source.getSnapshot()).not.toThrow();
+        current = frame2;
+        const terminalVm = source.getSnapshot();
+        const postmortem = terminalVm.settlement?.defeatPostmortem;
+        expect(postmortem).toContain('精锐试炼无退路');
+        expect(postmortem).not.toMatch(FLEE_ADVICE_RE);
+        assertCleanPlayerCopy(postmortem, 'toctou-elite-trial-id-live');
+      }
+
+      // Subcase 2: direct projectRunStateToViewModel gameover with attached battle
+      {
+        let trialIdReads = 0;
+        const flippingBattle = { ...eliteBattle.battle! } as Record<string, unknown>;
+        delete flippingBattle.eliteTrialId;
+        Object.defineProperty(flippingBattle, 'eliteTrialId', {
+          enumerable: true,
+          get() {
+            trialIdReads += 1;
+            return trialIdReads === 1 ? 'trial_r138_toctou_direct' : undefined;
+          },
+        });
+        const gameoverWithBattle: RunState = {
+          ...stagePostBattleGameover(eliteBattle, { deathCause: '普通强击' }),
+          battle: flippingBattle as unknown as RunState['battle'],
+        };
+        const vm = projectRunStateToViewModel(gameoverWithBattle, { content: CONTENT_PACK });
+        const postmortem = vm.settlement?.defeatPostmortem;
+        expect(postmortem).toContain('精锐试炼无退路');
+        expect(postmortem).not.toMatch(FLEE_ADVICE_RE);
+        assertCleanPlayerCopy(postmortem, 'toctou-elite-trial-id-direct');
+      }
+    });
+  });
 });
