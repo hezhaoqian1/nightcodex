@@ -7678,13 +7678,14 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           )
         : undefined;
       if (unclaimedShrineHere !== undefined) {
+        const themeStep = advanceFloorThemeStep(state, state.dungeon);
         return claimShrine(
-          state,
-          state.dungeon,
+          themeStep.state,
+          themeStep.dungeon,
           unclaimedShrineHere.id,
           nextTick,
-          state.stats.stepsTaken,
-          [],
+          state.stats.stepsTaken + 1,
+          [...themeStep.events],
           content,
         );
       }
@@ -7803,13 +7804,14 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           state.dungeon.playerPos,
         );
         if (claimableSecretHere !== undefined) {
+          const themeStep = advanceFloorThemeStep(state, state.dungeon);
           return claimSecretRoom(
-            state,
-            state.dungeon,
+            themeStep.state,
+            themeStep.dungeon,
             claimableSecretHere,
             nextTick,
-            state.stats.stepsTaken,
-            [],
+            state.stats.stepsTaken + 1,
+            [...themeStep.events],
             content,
           );
         }

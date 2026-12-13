@@ -184,6 +184,10 @@ export interface KeyDescriptor {
 }
 
 const KEY_DESCRIPTORS: Readonly<Record<string, KeyDescriptor>> = {
+  PageUp: { key: 'PageUp', code: 'PageUp', windowsVirtualKeyCode: 33 },
+  PageDown: { key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34 },
+  End: { key: 'End', code: 'End', windowsVirtualKeyCode: 35 },
+  Home: { key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 },
   ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
   ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
   ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },

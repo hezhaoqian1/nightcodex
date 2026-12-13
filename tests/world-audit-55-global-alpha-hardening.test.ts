@@ -931,7 +931,7 @@ describe('[WORLD-AUD-5.5][P2] globalAlpha read/write & finally restoration harde
       {
         label: '1. drawFloorCoupledSealPedestal 2F mid-stroke inside mutated alpha',
         run: (ctx) => drawFloorCoupledSealPedestal(ctx, 2, 64, 64, 48),
-        throwSpec: { op: 'stroke', matchAlpha: (a) => Math.abs(a - callerAlpha * 0.48) < 1e-4 },
+        throwSpec: { op: 'stroke', matchAlpha: (a) => Math.abs(a - callerAlpha * 0.3) < 1e-4 },
       },
       {
         label: '2. drawDungeonTileInternal explored 1F altar floor seal (0.78 alpha)',

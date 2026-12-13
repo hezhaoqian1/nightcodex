@@ -228,6 +228,31 @@ function isFocusableLike(value: unknown): value is FocusableLike {
   }
 }
 
+const SHRINE_NUM_RE =
+  /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|×\d+(?:\.\d+)?|\d+\/\d+|\d+(?:\.\d+)?[–~-]\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能))|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))/g;
+
+function populateShrineEffectText(targetEl: HTMLElement, text: string): void {
+  SHRINE_NUM_RE.lastIndex = 0;
+  let lastIdx = 0;
+  let matched = false;
+  let match: RegExpExecArray | null;
+  while ((match = SHRINE_NUM_RE.exec(text)) !== null) {
+    matched = true;
+    if (match.index > lastIdx) {
+      targetEl.appendChild(createEl('span', undefined, text.slice(lastIdx, match.index)));
+    }
+    targetEl.appendChild(createEl('span', 'nc-shrine-num nc-num', match[0]));
+    lastIdx = match.index + match[0].length;
+  }
+  if (!matched) {
+    targetEl.textContent = text;
+    return;
+  }
+  if (lastIdx < text.length) {
+    targetEl.appendChild(createEl('span', undefined, text.slice(lastIdx)));
+  }
+}
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -1641,14 +1666,18 @@ export function mountShrineOfferModal(
         upsideBox.appendChild(
           createEl('span', 'nc-shrine-effect-tag nc-shrine-effect-tag--upside', '▲ 增益'),
         );
-        upsideBox.appendChild(createEl('p', 'nc-shrine-effect-text', relic.upside));
+        const upsideTextEl = createEl('p', 'nc-shrine-effect-text');
+        populateShrineEffectText(upsideTextEl, relic.upside);
+        upsideBox.appendChild(upsideTextEl);
         effectsBox.appendChild(upsideBox);
 
         const downsideBox = createEl('div', 'nc-shrine-effect nc-shrine-effect--downside');
         downsideBox.appendChild(
           createEl('span', 'nc-shrine-effect-tag nc-shrine-effect-tag--downside', '▼ 代价'),
         );
-        downsideBox.appendChild(createEl('p', 'nc-shrine-effect-text', relic.downside));
+        const downsideTextEl = createEl('p', 'nc-shrine-effect-text');
+        populateShrineEffectText(downsideTextEl, relic.downside);
+        downsideBox.appendChild(downsideTextEl);
         effectsBox.appendChild(downsideBox);
 
         card.appendChild(effectsBox);
