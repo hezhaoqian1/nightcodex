@@ -2097,27 +2097,32 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       const manifestDiskPath = path.join(distDir, 'build-manifest.json');
       const outArchive = path.join(tmpRoot, 'out', 'mutated-manifest.tar.gz');
 
-      const origReadFileSync = fs.readFileSync.bind(fs);
-      let manifestReadCount = 0;
-      const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((
-        filePath: fs.PathOrFileDescriptor,
-        options?: unknown,
+      const origOpenSync = fs.openSync.bind(fs);
+      const origCloseSync = fs.closeSync.bind(fs);
+      let firstManifestFd: number | null = null;
+      let mutatedAfterFirstRead = false;
+      const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(((
+        filePath: fs.PathLike,
+        flags: fs.OpenMode,
+        mode?: fs.Mode | null,
       ) => {
-        const result = origReadFileSync(
-          filePath,
-          options as Parameters<typeof fs.readFileSync>[1],
-        );
+        const fd = origOpenSync(filePath, flags, mode as never);
         if (
+          firstManifestFd === null &&
           typeof filePath === 'string' &&
           path.resolve(filePath).toLowerCase() === path.resolve(manifestDiskPath).toLowerCase()
         ) {
-          manifestReadCount += 1;
-          if (manifestReadCount === 1) {
-            fs.writeFileSync(manifestDiskPath, '{"corrupted":true}\n', 'utf8');
-          }
+          firstManifestFd = fd;
         }
-        return result;
-      }) as typeof fs.readFileSync);
+        return fd;
+      }) as typeof fs.openSync);
+      const closeSpy = vi.spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+        origCloseSync(fd);
+        if (!mutatedAfterFirstRead && firstManifestFd !== null && fd === firstManifestFd) {
+          mutatedAfterFirstRead = true;
+          fs.writeFileSync(manifestDiskPath, '{"corrupted":true}\n', 'utf8');
+        }
+      });
 
       try {
         expect(() =>
@@ -2127,8 +2132,10 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
             repoRoot: REPO_ROOT,
           }),
         ).toThrow(/build-manifest\.json.*(?:changed|mismatch|mutated)/i);
+        expect(mutatedAfterFirstRead).toBe(true);
       } finally {
-        readSpy.mockRestore();
+        openSpy.mockRestore();
+        closeSpy.mockRestore();
       }
       expect(fs.existsSync(outArchive)).toBe(false);
       expect(fs.existsSync(`${outArchive}.sha256`)).toBe(false);

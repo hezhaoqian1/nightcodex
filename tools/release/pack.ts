@@ -11,6 +11,7 @@ import {
   compareAscii,
   evaluateBuildBudgets,
   findForbiddenSymlinkAncestor,
+  readRegularFileSafeBounded as readRegularFileSafeBoundedShared,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
   validateWindowsPathPrefix,
@@ -1770,7 +1771,7 @@ function collectRegularDistEntries(
     entries.sort((a, b) => compareAscii(a.name, b.name));
     for (const entry of entries) {
       const absPath = path.join(currentDir, entry.name);
-      const stat = fs.lstatSync(absPath);
+      const stat = fs.lstatSync(absPath, { bigint: true });
       if (stat.isSymbolicLink()) {
         throw new Error(`Symlink is forbidden inside dist directory: "${toPosixRelative(resolvedDist, absPath)}".`);
       }
@@ -1782,20 +1783,29 @@ function collectRegularDistEntries(
         throw new Error(`Non-regular entry is forbidden inside dist directory: "${toPosixRelative(resolvedDist, absPath)}".`);
       }
       const relPosix = toPosixRelative(resolvedDist, absPath);
-      cumulativeBytes += stat.size;
+      const remainingBytes = maxTotalBytes - cumulativeBytes;
+      const preSize = Number(stat.size);
+      if (!Number.isSafeInteger(preSize) || preSize < 0 || preSize > remainingBytes) {
+        throw new Error(
+          `Build output directory "${resolvedDist}" total payload (${cumulativeBytes + (Number.isSafeInteger(preSize) ? preSize : maxTotalBytes + 1)} B) exceeds safety cap (${maxTotalBytes} B).`,
+        );
+      }
+      const readRes = readRegularFileSafeBoundedShared({
+        filePath: absPath,
+        maxBytes: remainingBytes,
+        minBytes: 0,
+        label: `Build output file "${relPosix}"`,
+        expectedStat: stat,
+      });
+      if (!readRes.ok) {
+        throw new Error(readRes.error);
+      }
+      const content = readRes.buffer;
+      cumulativeBytes += content.byteLength;
       if (cumulativeBytes > maxTotalBytes) {
         throw new Error(
           `Build output directory "${resolvedDist}" total payload (${cumulativeBytes} B) exceeds safety cap (${maxTotalBytes} B).`,
         );
-      }
-      const content = fs.readFileSync(absPath);
-      if (content.byteLength !== stat.size) {
-        cumulativeBytes += content.byteLength - stat.size;
-        if (cumulativeBytes > maxTotalBytes) {
-          throw new Error(
-            `Build output directory "${resolvedDist}" total payload (${cumulativeBytes} B) exceeds safety cap (${maxTotalBytes} B).`,
-          );
-        }
       }
       out.push({
         path: relPosix,
@@ -1954,9 +1964,9 @@ export function packReleaseArchive(options: {
   }
 
   const manifestDiskPath = path.join(resolvedDistDir, BUILD_MANIFEST_FILENAME);
-  let manifestStat: fs.Stats;
+  let manifestStat: fs.BigIntStats;
   try {
-    manifestStat = fs.lstatSync(manifestDiskPath);
+    manifestStat = fs.lstatSync(manifestDiskPath, { bigint: true });
   } catch {
     throw new Error(
       `Missing required "${BUILD_MANIFEST_FILENAME}" in "${resolvedDistDir}". Run "npm run build:release" first.`,
@@ -1965,17 +1975,23 @@ export function packReleaseArchive(options: {
   if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
     throw new Error(`"${BUILD_MANIFEST_FILENAME}" must be a regular file.`);
   }
-  if (manifestStat.size <= 0 || manifestStat.size > 4 * 1024 * 1024) {
+  const manifestPreSize = Number(manifestStat.size);
+  if (!Number.isSafeInteger(manifestPreSize) || manifestPreSize <= 0 || manifestPreSize > 4 * 1024 * 1024) {
     throw new Error(
-      `"${BUILD_MANIFEST_FILENAME}" size ${manifestStat.size} B is outside allowed bounds (1..4194304 B).`,
+      `"${BUILD_MANIFEST_FILENAME}" size ${manifestStat.size.toString()} B is outside allowed bounds (1..4194304 B).`,
     );
   }
-  const manifestBuf = fs.readFileSync(manifestDiskPath);
-  if (manifestBuf.byteLength <= 0 || manifestBuf.byteLength > 4 * 1024 * 1024) {
-    throw new Error(
-      `"${BUILD_MANIFEST_FILENAME}" size ${manifestBuf.byteLength} B is outside allowed bounds (1..4194304 B).`,
-    );
+  const manifestReadRes = readRegularFileSafeBoundedShared({
+    filePath: manifestDiskPath,
+    maxBytes: 4 * 1024 * 1024,
+    minBytes: 1,
+    label: `"${BUILD_MANIFEST_FILENAME}"`,
+    expectedStat: manifestStat,
+  });
+  if (!manifestReadRes.ok) {
+    throw new Error(manifestReadRes.error);
   }
+  const manifestBuf = manifestReadRes.buffer;
   const manifest = parseBuildManifestJson(
     decodeStrictUtf8(manifestBuf, `"${BUILD_MANIFEST_FILENAME}"`),
     BUILD_MANIFEST_FILENAME,

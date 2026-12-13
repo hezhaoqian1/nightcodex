@@ -6757,4 +6757,49 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18d Fresh Seams Audit (F3): runReleaseCut rejects malformed AbortSignal upfront before Stage 1 preflight', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c18d-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, 'release');
+      const preflightSpy = vi.fn(() => {
+        throw new Error('preflight must not run on invalid signal');
+      });
+      const badSignals: unknown[] = [
+        null,
+        {},
+        'bad',
+        { aborted: false },
+        { aborted: false, addEventListener() {} },
+        { aborted: 'false', addEventListener() {}, removeEventListener() {} },
+      ];
+      for (const badSig of badSignals) {
+        preflightSpy.mockClear();
+        await expect(
+          (async () => {
+            try {
+              await runReleaseCut(
+                {
+                  mode: 'fast',
+                  outDir: distDir,
+                  releaseDir: relDir,
+                  runners: { runPreflight: preflightSpy },
+                },
+                tmpRepo,
+                badSig as unknown as AbortSignal,
+              );
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid signal.*AbortSignal/i);
+        expect(preflightSpy).not.toHaveBeenCalled();
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

@@ -11,6 +11,7 @@ import {
   extractChunkNameFromPath,
   extractChunkNameFromPathWithSortedKnown,
   findForbiddenSymlinkAncestor,
+  readRegularFileSafeBounded,
   validateWindowsPathSegments,
 } from './build';
 import type {
@@ -772,9 +773,9 @@ function collectReleaseDirPayloads(
 
     for (const dirent of dirEntries) {
       const absPath = path.join(currentDir, dirent.name);
-      let entryStat: fs.Stats;
+      let entryStat: fs.BigIntStats;
       try {
-        entryStat = fs.lstatSync(absPath);
+        entryStat = fs.lstatSync(absPath, { bigint: true });
       } catch (err: unknown) {
         const msg = formatUnknownError(err);
         throw new Error(`Failed to inspect "${absPath}" inside release directory: ${msg}`);
@@ -813,13 +814,30 @@ function collectReleaseDirPayloads(
         continue;
       }
 
-      cumulativeBytes += entryStat.size;
+      const remainingBytes = maxTotalBytes - cumulativeBytes;
+      const preSize = Number(entryStat.size);
+      if (!Number.isSafeInteger(preSize) || preSize < 0 || preSize > remainingBytes) {
+        throw new Error(
+          `Release directory "${resolvedDir}" total payload (${cumulativeBytes + (Number.isSafeInteger(preSize) ? preSize : maxTotalBytes + 1)} B) exceeds safety cap (${maxTotalBytes} B).`,
+        );
+      }
+      const readRes = readRegularFileSafeBounded({
+        filePath: absPath,
+        maxBytes: remainingBytes,
+        minBytes: 0,
+        label: `Release file "${relPosix}"`,
+        expectedStat: entryStat,
+      });
+      if (!readRes.ok) {
+        throw new Error(readRes.error);
+      }
+      const content = readRes.buffer;
+      cumulativeBytes += content.byteLength;
       if (cumulativeBytes > maxTotalBytes) {
         throw new Error(
           `Release directory "${resolvedDir}" total payload (${cumulativeBytes} B) exceeds safety cap (${maxTotalBytes} B).`,
         );
       }
-      const content = fs.readFileSync(absPath);
       entries.set(relPosix, {
         path: relPosix,
         rawBytes: content.byteLength,
@@ -1288,9 +1306,9 @@ export function loadManifestFromReleaseInput(
     );
   }
 
-  let stat: fs.Stats;
+  let stat: fs.BigIntStats;
   try {
-    stat = fs.lstatSync(resolvedPath);
+    stat = fs.lstatSync(resolvedPath, { bigint: true });
   } catch (err: unknown) {
     const msg = formatUnknownError(err);
     throw new Error(`Release input "${resolvedPath}" does not exist or cannot be inspected: ${msg}`);
@@ -1348,9 +1366,9 @@ export function loadManifestFromReleaseInput(
     }
 
     const manifestPath = path.join(resolvedPath, BUILD_MANIFEST_FILENAME);
-    let manifestStat: fs.Stats;
+    let manifestStat: fs.BigIntStats;
     try {
-      manifestStat = fs.lstatSync(manifestPath);
+      manifestStat = fs.lstatSync(manifestPath, { bigint: true });
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') {
@@ -1366,15 +1384,26 @@ export function loadManifestFromReleaseInput(
         `"${manifestPath}" inside release directory must be a regular file (symlinks are forbidden).`,
       );
     }
-    if (manifestStat.size <= 0 || manifestStat.size > maxManifestBytes) {
+    const manifestPreSize = Number(manifestStat.size);
+    if (!Number.isSafeInteger(manifestPreSize) || manifestPreSize <= 0 || manifestPreSize > maxManifestBytes) {
       throw new Error(
-        `Manifest file "${manifestPath}" size ${manifestStat.size} B is outside allowed bounds (1..${maxManifestBytes} B).`,
+        `Manifest file "${manifestPath}" size ${manifestStat.size.toString()} B is outside allowed bounds (1..${maxManifestBytes} B).`,
       );
     }
 
     // Validate build-manifest.json upfront before synchronously reading up to maxArchiveBytes of payloads.
+    const manifestRead = readRegularFileSafeBounded({
+      filePath: manifestPath,
+      maxBytes: maxManifestBytes,
+      minBytes: 1,
+      label: `Manifest file "${manifestPath}"`,
+      expectedStat: manifestStat,
+    });
+    if (!manifestRead.ok) {
+      throw new Error(manifestRead.error);
+    }
     const manifest = parseBuildManifestJson(
-      decodeStrictUtf8(fs.readFileSync(manifestPath), manifestPath),
+      decodeStrictUtf8(manifestRead.buffer, manifestPath),
       manifestPath,
     );
 
@@ -1400,12 +1429,23 @@ export function loadManifestFromReleaseInput(
   }
 
   if (resolvedPath.toLowerCase().endsWith('.tar.gz')) {
-    if (stat.size <= 0 || stat.size > maxArchiveBytes) {
+    const archivePreSize = Number(stat.size);
+    if (!Number.isSafeInteger(archivePreSize) || archivePreSize <= 0 || archivePreSize > maxArchiveBytes) {
       throw new Error(
-        `Release archive "${resolvedPath}" size ${stat.size} B is outside allowed bounds (1..${maxArchiveBytes} B).`,
+        `Release archive "${resolvedPath}" size ${stat.size.toString()} B is outside allowed bounds (1..${maxArchiveBytes} B).`,
       );
     }
-    const gzBuffer = fs.readFileSync(resolvedPath);
+    const gzRead = readRegularFileSafeBounded({
+      filePath: resolvedPath,
+      maxBytes: maxArchiveBytes,
+      minBytes: 1,
+      label: `Release archive "${resolvedPath}"`,
+      expectedStat: stat,
+    });
+    if (!gzRead.ok) {
+      throw new Error(gzRead.error);
+    }
+    const gzBuffer = gzRead.buffer;
     const { manifest } = extractAndVerifyManifestFromTarGzBuffer(
       gzBuffer,
       resolvedPath,
@@ -1420,13 +1460,24 @@ export function loadManifestFromReleaseInput(
     };
   }
 
-  if (stat.size <= 0 || stat.size > maxManifestBytes) {
+  const standalonePreSize = Number(stat.size);
+  if (!Number.isSafeInteger(standalonePreSize) || standalonePreSize <= 0 || standalonePreSize > maxManifestBytes) {
     throw new Error(
-      `Manifest file "${resolvedPath}" size ${stat.size} B is outside allowed bounds (1..${maxManifestBytes} B).`,
+      `Manifest file "${resolvedPath}" size ${stat.size.toString()} B is outside allowed bounds (1..${maxManifestBytes} B).`,
     );
   }
+  const standaloneRead = readRegularFileSafeBounded({
+    filePath: resolvedPath,
+    maxBytes: maxManifestBytes,
+    minBytes: 1,
+    label: `Manifest file "${resolvedPath}"`,
+    expectedStat: stat,
+  });
+  if (!standaloneRead.ok) {
+    throw new Error(standaloneRead.error);
+  }
   const manifest = parseBuildManifestJson(
-    decodeStrictUtf8(fs.readFileSync(resolvedPath), resolvedPath),
+    decodeStrictUtf8(standaloneRead.buffer, resolvedPath),
     resolvedPath,
   );
   return {

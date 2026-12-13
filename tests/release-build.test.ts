@@ -18,8 +18,10 @@ import {
   decodeHtmlCharReferences,
   evaluateBuildBudgets,
   extractChunkNameFromPath,
+  findForbiddenSymlinkAncestor,
   formatHumanReport,
   parseBuildCliArgs,
+  readRegularFileSafeBounded,
   runReleaseBuild,
   runSingleCleanBuild,
   scanArtifactExternalUrls,
@@ -1171,26 +1173,27 @@ describe('verifyBuildOutput', () => {
         readdirSpy.mockRestore();
       }
 
-      // Simulated readFileSync failure on existing index.html must not misreport as Missing required file
-      const realReadFileSync = fs.readFileSync;
-      const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((
-        filePath: fs.PathOrFileDescriptor,
-        options?: unknown,
+      // Simulated openSync/read failure on existing index.html must not misreport as Missing required file
+      const realOpenSync = fs.openSync.bind(fs);
+      const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(((
+        filePath: fs.PathLike,
+        flags: fs.OpenMode,
+        mode?: fs.Mode | null,
       ) => {
         if (typeof filePath === 'string' && filePath.endsWith('index.html')) {
           const err = new Error('EACCES read blocked') as NodeJS.ErrnoException;
           err.code = 'EACCES';
           throw err;
         }
-        return realReadFileSync(filePath, options as never);
-      }) as typeof fs.readFileSync);
+        return realOpenSync(filePath, flags, mode as never);
+      }) as typeof fs.openSync);
       try {
         const res = verifyBuildOutput(tmpDir);
         expect(res.ok).toBe(false);
         expect(res.errors.some((e) => /EACCES read blocked/i.test(e))).toBe(true);
         expect(res.errors.some((e) => /Missing required file: index\.html/i.test(e))).toBe(false);
       } finally {
-        readSpy.mockRestore();
+        openSpy.mockRestore();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -3786,12 +3789,220 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
         expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
 
         danglingSpy.mockClear();
-        expect(() => buildArtifactManifest(REPO_ROOT, deepDanglingDist, validVer)).toThrow(
-          /forbidden symlink ancestor/i,
+      expect(() => buildArtifactManifest(REPO_ROOT, deepDanglingDist, validVer)).toThrow(
+        /forbidden symlink ancestor/i,
+      );
+      expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
+    } finally {
+      danglingSpy.mockRestore();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+  it('Commit 18d Fresh Seams Audit (F3, F4, F5): guards build booleans/signal before rmSync, enforces O_NOFOLLOW bounded reads, and eliminates boundary TypeErrors', async () => {
+    const tmp = makeTempDir('nightcodex-build-c18d-');
+    try {
+      const sentinelDir = path.join(tmp, 'keep-out');
+      fs.mkdirSync(sentinelDir, { recursive: true });
+      const sentinelFile = path.join(sentinelDir, 'sentinel.txt');
+      fs.writeFileSync(sentinelFile, 'must-not-be-deleted\n', 'utf8');
+
+      // F3: runReleaseBuild must reject non-boolean verifyReproducible/json/help BEFORE rmSync
+      for (const badOpts of [
+        { outDir: sentinelDir, verifyReproducible: 'false', json: false, help: false },
+        { outDir: sentinelDir, verifyReproducible: 0, json: false, help: false },
+        { outDir: sentinelDir, verifyReproducible: null, json: false, help: false },
+        { outDir: sentinelDir, verifyReproducible: undefined, json: false, help: false },
+        { outDir: sentinelDir, verifyReproducible: false, json: 'false', help: false },
+        { outDir: sentinelDir, verifyReproducible: false, json: false, help: 1 },
+      ]) {
+        await expect(
+          (async () => {
+            try {
+              await runReleaseBuild(
+                badOpts as unknown as Parameters<typeof runReleaseBuild>[0],
+                REPO_ROOT,
+              );
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid (verifyReproducible|json|help).*boolean/i);
+      }
+
+      // F3: runReleaseBuild & runSingleCleanBuild must reject malformed AbortSignal BEFORE rmSync
+      const badSignals: unknown[] = [
+        null,
+        {},
+        'bad',
+        { aborted: false },
+        { aborted: false, addEventListener() {} },
+        { aborted: 'false', addEventListener() {}, removeEventListener() {} },
+      ];
+      for (const badSig of badSignals) {
+        await expect(
+          (async () => {
+            try {
+              await runReleaseBuild(
+                { outDir: sentinelDir, verifyReproducible: false, json: false, help: false },
+                REPO_ROOT,
+                badSig as unknown as AbortSignal,
+              );
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid signal.*AbortSignal/i);
+
+        await expect(
+          (async () => {
+            try {
+              await runSingleCleanBuild(REPO_ROOT, sentinelDir, badSig as unknown as AbortSignal);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid signal.*AbortSignal/i);
+      }
+      expect(fs.existsSync(sentinelFile), 'sentinel file must survive rejected build calls').toBe(true);
+      expect(fs.readFileSync(sentinelFile, 'utf8')).toBe('must-not-be-deleted\n');
+
+      // F4: verifyBuildOutput & buildArtifactManifest use O_NOFOLLOW openSync + fstatSync + bounded readSync (NOT readFileSync)
+      const fixtureDir = path.join(tmp, 'fixture-dist');
+      writeValidFixture(fixtureDir);
+      const openSpy = vi.spyOn(fs, 'openSync');
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+      let ver: ReturnType<typeof verifyBuildOutput>;
+      try {
+        ver = verifyBuildOutput(fixtureDir);
+        expect(ver.ok, ver.errors.join('\n')).toBe(true);
+        const indexOpens = openSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().endsWith('index.html'),
         );
-        expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
+        expect(indexOpens.length).toBeGreaterThanOrEqual(1);
+        if (typeof fs.constants.O_NOFOLLOW === 'number' && fs.constants.O_NOFOLLOW !== 0) {
+          for (const call of indexOpens) {
+            expect((Number(call[1]) & fs.constants.O_NOFOLLOW) !== 0).toBe(true);
+          }
+        }
+        const indexUnboundedReads = readFileSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().endsWith('index.html'),
+        );
+        expect(indexUnboundedReads).toEqual([]);
+
+        openSpy.mockClear();
+        readFileSpy.mockClear();
+        const manifest = buildArtifactManifest(REPO_ROOT, fixtureDir, ver);
+        expect(manifest.files.length).toBeGreaterThan(0);
+        const artifactOpens = openSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().startsWith(fixtureDir.toLowerCase()),
+        );
+        expect(artifactOpens.length).toBe(manifest.files.length);
+        const artifactUnboundedReads = readFileSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().startsWith(fixtureDir.toLowerCase()),
+        );
+        expect(artifactUnboundedReads).toEqual([]);
       } finally {
-        danglingSpy.mockRestore();
+        openSpy.mockRestore();
+        readFileSpy.mockRestore();
+      }
+
+      // F4 TOCTOU: fstatSync inode swap must fail both verifyBuildOutput and buildArtifactManifest
+      const realFstatSync = fs.fstatSync.bind(fs);
+      const swapSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, opts?: unknown) => {
+        const st = realFstatSync(fd, opts as Parameters<typeof fs.fstatSync>[1]);
+        if (typeof st.ino === 'bigint') {
+          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+            ino: st.ino + 77n,
+          });
+        }
+        return st;
+      }) as typeof fs.fstatSync);
+      try {
+        const swappedVer = verifyBuildOutput(fixtureDir);
+        expect(swappedVer.ok).toBe(false);
+        expect(swappedVer.errors.some((e) => /replaced on disk/i.test(e))).toBe(true);
+        expect(() => buildArtifactManifest(REPO_ROOT, fixtureDir, ver)).toThrow(/replaced on disk/i);
+      } finally {
+        swapSpy.mockRestore();
+      }
+
+      // F5: scanArtifactExternalUrls, findForbiddenSymlinkAncestor, parseBuildCliArgs reject hostile inputs without TypeError
+      for (const badScan of [
+        null,
+        undefined,
+        'bad',
+        { relPosixPath: 123, content: '' },
+        { relPosixPath: 'index.html', content: null },
+        { relPosixPath: 'index.html', content: '', cachedHtmlTags: 'bad' },
+        { relPosixPath: 'index.html', content: '', cachedHtmlTags: [, { tagName: 'div', attrEntries: [] }] },
+        { relPosixPath: 'index.html', content: '', cachedHtmlTags: [{ tagName: 123, attrEntries: [] }] },
+        { relPosixPath: 'index.html', content: '', cachedHtmlTags: [{ tagName: 'a', attrEntries: [{ name: 'href', value: 42 }] }] },
+      ]) {
+        expect(() => {
+          try {
+            scanArtifactExternalUrls(badScan as unknown as Parameters<typeof scanArtifactExternalUrls>[0]);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid /i);
+      }
+
+      for (const badTarget of [null, undefined, 123, '', '   ', 'bad\0path', { toString: null }]) {
+        const res = findForbiddenSymlinkAncestor(badTarget as unknown as string);
+        expect(res.kind).toBe('error');
+        if (res.kind === 'error') {
+          expect(res.message).toMatch(/Invalid targetPath/i);
+        }
+      }
+
+      const sparseArgs: unknown[] = [];
+      sparseArgs[1] = '--json';
+      for (const badArgv of [
+        null,
+        undefined,
+        '--json',
+        {},
+        [null],
+        [{ toString: null }],
+        ['--out-dir', null],
+        sparseArgs,
+      ]) {
+        expect(() => {
+          try {
+            parseBuildCliArgs(badArgv as unknown as readonly string[], REPO_ROOT);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid CLI argument/i);
+      }
+
+      // Commit 18d R1 P2 #2: readRegularFileSafeBounded validates malformed & non-bigint expectedStat without TypeError or false TOCTOU error
+      const sampleFile = path.join(fixtureDir, 'index.html');
+      const nonBigIntStat = fs.lstatSync(sampleFile);
+      for (const badStat of [null, {}, 'bad', nonBigIntStat, { isSymbolicLink() { return false; }, isFile() { return true; }, size: 10, dev: 1n, ino: 1n }]) {
+        const res = readRegularFileSafeBounded({
+          filePath: sampleFile,
+          maxBytes: 1024 * 1024,
+          label: 'index.html',
+          expectedStat: badStat as unknown as fs.BigIntStats,
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error).toMatch(/Invalid expectedStat.*BigIntStats/i);
+        }
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

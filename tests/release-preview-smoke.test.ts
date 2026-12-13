@@ -4147,4 +4147,235 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18d Fresh Seams Audit (F2, F4, F5): validates AbortSignal across all exported helpers, bridges duck-typed signals in Vite startup, uses O_NOFOLLOW in screenshot commit, and enforces distDir symlink guards in startVitePreviewServer', async () => {
+    const pickFreePort = (): Promise<number> =>
+      new Promise<number>((resolve, reject) => {
+        const srv = net.createServer();
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+          srv.close((err) => (err ? reject(err) : resolve(port)));
+        });
+      });
+    const tmp = makeTempDir('nightcodex-preview-c18d-');
+    try {
+      const validDist = path.join(tmp, 'dist');
+      fs.mkdirSync(validDist, { recursive: true });
+      fs.writeFileSync(path.join(validDist, 'index.html'), '<!doctype html><html><body>ok</body></html>\n', 'utf8');
+      const freePort = await pickFreePort();
+
+      const badSignals: unknown[] = [
+        null,
+        {},
+        'bad',
+        { aborted: false },
+        { aborted: false, addEventListener() {} },
+        { aborted: 'false', addEventListener() {}, removeEventListener() {} },
+      ];
+
+      for (const badSig of badSignals) {
+        const expectInvalidSignal = async (fn: () => Promise<unknown> | unknown): Promise<void> => {
+          await expect(
+            (async () => {
+              try {
+                await fn();
+              } catch (err: unknown) {
+                expect(err).toBeInstanceOf(Error);
+                expect(err).not.toBeInstanceOf(TypeError);
+                throw err;
+              }
+            })(),
+          ).rejects.toThrow(/Invalid signal.*AbortSignal/i);
+        };
+
+        await expectInvalidSignal(() => waitForPortFree(freePort, 50, badSig as unknown as AbortSignal));
+        await expectInvalidSignal(() =>
+          startSubpathStaticServer({
+            distDir: validDist,
+            subpathPrefix: '/app/',
+            port: freePort,
+            signal: badSig as unknown as AbortSignal,
+          }),
+        );
+        await expectInvalidSignal(() =>
+          startVitePreviewServer({
+            repoRoot: REPO_ROOT,
+            distDir: validDist,
+            port: freePort,
+            timeoutMs: 1000,
+            signal: badSig as unknown as AbortSignal,
+          }),
+        );
+        await expectInvalidSignal(() =>
+          startViteDevServer({
+            repoRoot: REPO_ROOT,
+            port: freePort,
+            timeoutMs: 1000,
+            signal: badSig as unknown as AbortSignal,
+          }),
+        );
+        await expectInvalidSignal(() =>
+          commitCanonicalScreenshots({
+            outputDir: path.join(tmp, 'shots-out'),
+            selections: [],
+            priorFailureCount: 1,
+            signal: badSig as unknown as AbortSignal,
+          }),
+        );
+        await expectInvalidSignal(() =>
+          extractVerifiedReleaseArchiveToTempDir({
+            archivePath: path.join(tmp, 'nonexistent.tar.gz'),
+            tmpRoot: tmp,
+            signal: badSig as unknown as AbortSignal,
+          }),
+        );
+      }
+
+      // F2: startVitePreviewServer must bridge a valid duck-typed AbortSignal cleanly (no TypeError / 20s hang in AbortSignal.any)
+      const duckSignal = {
+        aborted: false,
+        addEventListener(_type: string, _listener: () => void) {},
+        removeEventListener(_type: string, _listener: () => void) {},
+      } as unknown as AbortSignal;
+      const duckPort = await pickFreePort();
+      const duckHandle = await startVitePreviewServer({
+        repoRoot: REPO_ROOT,
+        distDir: validDist,
+        port: duckPort,
+        timeoutMs: 8000,
+        signal: duckSignal,
+      });
+      try {
+        expect(duckHandle.port).toBe(duckPort);
+      } finally {
+        await duckHandle.stop();
+      }
+
+      // Commit 18d R1 P2 #1: if signal.addEventListener throws in startVitePreviewServer, no Vite child process is leaked and port stays free
+      const throwingSigPort = await pickFreePort();
+      const throwingSignal = {
+        aborted: false,
+        addEventListener() {
+          throw new Error('subscribe failed');
+        },
+        removeEventListener() {},
+      } as unknown as AbortSignal;
+      await expect(
+        startVitePreviewServer({
+          repoRoot: REPO_ROOT,
+          distDir: validDist,
+          port: throwingSigPort,
+          timeoutMs: 3000,
+          signal: throwingSignal,
+        }),
+      ).rejects.toThrow(/subscribe failed/i);
+      await new Promise((r) => setTimeout(r, 350));
+      await expect(waitForPortFree(throwingSigPort, 0)).resolves.toBeUndefined();
+
+      // F5: startVitePreviewServer requires distDir and rejects symlink/junction ancestors & symlink distDir BEFORE spawn
+      await expect(
+        startVitePreviewServer({
+          repoRoot: REPO_ROOT,
+          distDir: undefined as unknown as string,
+          port: freePort,
+        }),
+      ).rejects.toThrow(/Invalid distDir/i);
+
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+      const linkedParent = path.join(tmp, 'linked-parent');
+      fs.symlinkSync(tmp, linkedParent, dirLinkType);
+      await expect(
+        startVitePreviewServer({
+          repoRoot: REPO_ROOT,
+          distDir: path.join(linkedParent, 'dist'),
+          port: freePort,
+        }),
+      ).rejects.toThrow(/Invalid distDir.*forbidden symlink ancestor/i);
+
+      const victimDir = path.join(tmp, 'dangling-victim');
+      fs.mkdirSync(victimDir, { recursive: true });
+      const danglingLink = path.join(tmp, 'dangling-link');
+      fs.symlinkSync(victimDir, danglingLink, dirLinkType);
+      fs.rmSync(victimDir, { recursive: true, force: true });
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        await expect(
+          startVitePreviewServer({
+            repoRoot: REPO_ROOT,
+            distDir: path.join(danglingLink, 'nested-preview', 'dist'),
+            port: freePort,
+          }),
+        ).rejects.toThrow(/Invalid distDir.*forbidden symlink ancestor/i);
+        expect(lstatSpy.mock.calls.some((args) => String(args[0]).includes('nested-preview'))).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      // F4 (secondary): commitCanonicalScreenshots reads PNGs via O_NOFOLLOW openSync + fstatSync (zero readFileSync)
+      const srcShotsDir = path.join(tmp, 'src-shots');
+      fs.mkdirSync(srcShotsDir, { recursive: true });
+      const validPng = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(12000, 0x41),
+      ]);
+      const specs = [
+        { kind: 'explore' as const, filename: '01-explore.png', tag: 'explore' },
+        { kind: 'battle' as const, filename: '02-battle.png', tag: 'battle' },
+        { kind: 'final' as const, filename: '03-final.png', tag: 'final' },
+      ];
+      const selections = specs.map((spec) => {
+        const sourcePath = path.join(srcShotsDir, spec.filename);
+        fs.writeFileSync(sourcePath, validPng);
+        return { kind: spec.kind, filename: spec.filename, tag: spec.tag, sourcePath };
+      });
+      const openSpy = vi.spyOn(fs, 'openSync');
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+      try {
+        const committed = commitCanonicalScreenshots({
+          outputDir: path.join(tmp, 'committed-shots'),
+          selections,
+          priorFailureCount: 0,
+        });
+        expect(committed.failureReasons).toEqual([]);
+        expect(committed.files.length).toBe(3);
+        const pngOpens = openSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().startsWith(srcShotsDir.toLowerCase()),
+        );
+        expect(pngOpens.length).toBe(3);
+        const pngUnboundedReads = readFileSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().startsWith(srcShotsDir.toLowerCase()),
+        );
+        expect(pngUnboundedReads).toEqual([]);
+      } finally {
+        openSpy.mockRestore();
+        readFileSpy.mockRestore();
+      }
+
+      const realFstatSync = fs.fstatSync.bind(fs);
+      const swapSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, opts?: unknown) => {
+        const st = realFstatSync(fd, opts as Parameters<typeof fs.fstatSync>[1]);
+        if (typeof st.ino === 'bigint') {
+          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+            ino: st.ino + 44n,
+          });
+        }
+        return st;
+      }) as typeof fs.fstatSync);
+      try {
+        const swapped = commitCanonicalScreenshots({
+          outputDir: path.join(tmp, 'swapped-shots'),
+          selections,
+          priorFailureCount: 0,
+        });
+        expect(swapped.files).toEqual([]);
+        expect(swapped.failureReasons.some((r) => /replaced on disk/i.test(r))).toBe(true);
+      } finally {
+        swapSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

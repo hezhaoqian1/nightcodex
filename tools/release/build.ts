@@ -16,6 +16,226 @@ const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const WINDOWS_ILLEGAL_SEGMENT_CHARS_RE = /[<>"|?*]/;
+export const DEFAULT_MAX_ARTIFACT_READ_BYTES = 64 * 1024 * 1024; // 64 MiB per-file safety cap
+const MAX_BUILD_MANIFEST_TOTAL_BYTES = 256 * 1024 * 1024; // 256 MiB cumulative dist cap
+const OPEN_READONLY_NOFOLLOW =
+  fs.constants.O_RDONLY |
+  (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+
+export interface SafeBoundedReadOptions {
+  readonly filePath: string;
+  readonly maxBytes: number;
+  readonly minBytes?: number;
+  readonly label: string;
+  readonly expectedStat?: fs.BigIntStats;
+}
+
+export type SafeBoundedReadResult =
+  | { readonly ok: true; readonly buffer: Buffer; readonly stat: fs.BigIntStats }
+  | { readonly ok: false; readonly error: string; readonly code?: string };
+
+export function assertOptionalAbortSignal(
+  signal: unknown,
+  label = 'signal',
+): AbortSignal | undefined {
+  if (signal === undefined) {
+    return undefined;
+  }
+  const sigObj =
+    typeof signal === 'object' && signal !== null
+      ? (signal as Readonly<Record<string, unknown>>)
+      : null;
+  if (
+    sigObj === null ||
+    typeof sigObj['aborted'] !== 'boolean' ||
+    typeof sigObj['addEventListener'] !== 'function' ||
+    typeof sigObj['removeEventListener'] !== 'function'
+  ) {
+    throw new Error(`Invalid ${label} "${formatUntrustedValue(signal)}" (expected AbortSignal).`);
+  }
+  return signal as AbortSignal;
+}
+
+export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): SafeBoundedReadResult {
+  const rawParams: unknown = params;
+  if (!isPlainObject(rawParams)) {
+    return {
+      ok: false,
+      error: `Invalid bounded read options "${formatUntrustedValue(rawParams)}" (expected plain object).`,
+    };
+  }
+  const { filePath, maxBytes, label } = params;
+  const minBytes = params.minBytes ?? 0;
+  if (typeof label !== 'string' || label.length === 0) {
+    return { ok: false, error: 'Invalid bounded read label (expected non-empty string).' };
+  }
+  if (typeof filePath !== 'string' || filePath.trim().length === 0 || CONTROL_CHARS_RE.test(filePath)) {
+    return {
+      ok: false,
+      error: `Invalid path for ${label}: "${formatUntrustedValue(filePath)}".`,
+    };
+  }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    return {
+      ok: false,
+      error: `Invalid maxBytes "${formatUntrustedValue(maxBytes)}" for ${label} (expected non-negative safe integer).`,
+    };
+  }
+  if (!Number.isSafeInteger(minBytes) || minBytes < 0 || minBytes > maxBytes) {
+    return {
+      ok: false,
+      error: `Invalid minBytes "${formatUntrustedValue(minBytes)}" for ${label} (expected integer in 0..${maxBytes}).`,
+    };
+  }
+
+  let preStat: fs.BigIntStats;
+  if (params.expectedStat !== undefined) {
+    const rawExpectedStat: unknown = params.expectedStat;
+    const statObj =
+      typeof rawExpectedStat === 'object' && rawExpectedStat !== null
+        ? (rawExpectedStat as Readonly<Record<string, unknown>>)
+        : null;
+    if (
+      statObj === null ||
+      typeof statObj['isSymbolicLink'] !== 'function' ||
+      typeof statObj['isFile'] !== 'function' ||
+      typeof statObj['size'] !== 'bigint' ||
+      typeof statObj['dev'] !== 'bigint' ||
+      typeof statObj['ino'] !== 'bigint'
+    ) {
+      return {
+        ok: false,
+        error: `Invalid expectedStat "${formatUntrustedValue(rawExpectedStat)}" for ${label} (expected fs.BigIntStats).`,
+      };
+    }
+    preStat = params.expectedStat;
+  } else {
+    try {
+      preStat = fs.lstatSync(filePath, { bigint: true });
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      return {
+        ok: false,
+        error: `Failed to inspect ${label}: ${msg}`,
+        ...(typeof code === 'string' ? { code } : {}),
+      };
+    }
+  }
+
+  if (preStat.isSymbolicLink() || !preStat.isFile()) {
+    return {
+      ok: false,
+      error: `${label} must be a regular file (symlinks are forbidden).`,
+    };
+  }
+  const preSize = Number(preStat.size);
+  if (!Number.isSafeInteger(preSize) || preSize < minBytes || preSize > maxBytes) {
+    return {
+      ok: false,
+      error: `${label} size ${preStat.size.toString()} B is outside allowed bounds (${minBytes}..${maxBytes} B).`,
+    };
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, OPEN_READONLY_NOFOLLOW);
+    const fdStat = fs.fstatSync(fd, { bigint: true });
+    if (!fdStat.isFile()) {
+      return {
+        ok: false,
+        error: `${label} is no longer a regular file.`,
+      };
+    }
+    if (
+      preStat.ino !== 0n &&
+      fdStat.ino !== 0n &&
+      (fdStat.dev !== preStat.dev || fdStat.ino !== preStat.ino)
+    ) {
+      return {
+        ok: false,
+        error: `${label} was replaced on disk between inspection and open.`,
+      };
+    }
+    const fdSize = Number(fdStat.size);
+    if (!Number.isSafeInteger(fdSize) || fdSize < minBytes || fdSize > maxBytes) {
+      return {
+        ok: false,
+        error: `${label} size ${fdStat.size.toString()} B is outside allowed bounds (${minBytes}..${maxBytes} B).`,
+      };
+    }
+    if (fdSize === 0) {
+      const probeBuf = Buffer.allocUnsafe(1);
+      const probeRead = fs.readSync(fd, probeBuf, 0, 1, 0);
+      if (probeRead > 0) {
+        if (probeRead > maxBytes) {
+          return {
+            ok: false,
+            error: `${label} grew past safety size cap (${maxBytes} B) during read.`,
+          };
+        }
+        return {
+          ok: false,
+          error: `${label} size changed during read (expected 0 B, read ${probeRead} B).`,
+        };
+      }
+      return {
+        ok: true,
+        buffer: Buffer.alloc(0),
+        stat: fdStat,
+      };
+    }
+
+    const readBuf = Buffer.allocUnsafe(fdSize + 1);
+    let totalRead = 0;
+    while (totalRead < readBuf.byteLength) {
+      const chunkRead = fs.readSync(
+        fd,
+        readBuf,
+        totalRead,
+        readBuf.byteLength - totalRead,
+        totalRead,
+      );
+      if (chunkRead === 0) {
+        break;
+      }
+      totalRead += chunkRead;
+    }
+    if (totalRead > maxBytes) {
+      return {
+        ok: false,
+        error: `${label} grew past safety size cap (${maxBytes} B) during read.`,
+      };
+    }
+    if (totalRead !== fdSize) {
+      return {
+        ok: false,
+        error: `${label} size changed during read (expected ${fdSize} B, read ${totalRead} B).`,
+      };
+    }
+    return {
+      ok: true,
+      buffer: readBuf.subarray(0, totalRead),
+      stat: fdStat,
+    };
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      ok: false,
+      error: `Failed to read ${label}: ${msg}`,
+      ...(typeof code === 'string' ? { code } : {}),
+    };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors after read/failure.
+      }
+    }
+  }
+}
 
 const PROTECTED_REPO_ENTRIES: ReadonlySet<string> = new Set([
   'src',
@@ -345,7 +565,20 @@ export type SymlinkAncestorCheckResult =
   | { readonly kind: 'error'; readonly ancestor: string; readonly message: string };
 
 export function findForbiddenSymlinkAncestor(targetPath: string): SymlinkAncestorCheckResult {
-  const resolvedTarget = path.resolve(targetPath);
+  const rawTarget: unknown = targetPath;
+  if (
+    typeof rawTarget !== 'string' ||
+    rawTarget.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawTarget)
+  ) {
+    const formatted = formatUntrustedValue(rawTarget);
+    return {
+      kind: 'error',
+      ancestor: formatted,
+      message: `Invalid targetPath "${formatted}" (expected non-empty path string without NUL or ASCII control characters).`,
+    };
+  }
+  const resolvedTarget = path.resolve(rawTarget);
   const trustedRoots = getTrustedAncestorRoots();
   const containingTrustedRoots = trustedRoots.filter((root) =>
     isSameOrSubpath(root, resolvedTarget),
@@ -1746,7 +1979,96 @@ export function scanArtifactExternalUrls(options: {
   readonly content: string;
   readonly cachedHtmlTags?: readonly HtmlStartTag[];
 }): ArtifactExternalUrlScanResult {
-  const { relPosixPath, content } = options;
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid scanArtifactExternalUrls options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
+  const rawRelPosixPath: unknown = options.relPosixPath;
+  if (typeof rawRelPosixPath !== 'string') {
+    throw new Error(
+      `Invalid relPosixPath "${formatUntrustedValue(rawRelPosixPath)}" (expected string).`,
+    );
+  }
+  const rawContent: unknown = options.content;
+  if (typeof rawContent !== 'string') {
+    throw new Error(`Invalid content "${formatUntrustedValue(rawContent)}" (expected string).`);
+  }
+  let validatedCachedHtmlTags: readonly HtmlStartTag[] | undefined;
+  const rawCachedHtmlTags: unknown = options.cachedHtmlTags;
+  if (rawCachedHtmlTags !== undefined) {
+    if (!Array.isArray(rawCachedHtmlTags)) {
+      throw new Error(
+        `Invalid cachedHtmlTags "${formatUntrustedValue(rawCachedHtmlTags)}" (expected array of HTML tag objects).`,
+      );
+    }
+    const tagsOut: HtmlStartTag[] = [];
+    for (let i = 0; i < rawCachedHtmlTags.length; i += 1) {
+      if (!(i in rawCachedHtmlTags)) {
+        throw new Error(
+          `Invalid cachedHtmlTags[${i}] (sparse array hole is forbidden; expected HTML tag object).`,
+        );
+      }
+      const rawTag: unknown = rawCachedHtmlTags[i];
+      if (!isPlainObject(rawTag)) {
+        throw new Error(
+          `Invalid cachedHtmlTags[${i}] "${formatUntrustedValue(rawTag)}" (expected plain object).`,
+        );
+      }
+      const tagName = rawTag['tagName'];
+      const rawText = rawTag['rawText'];
+      const attrEntries = rawTag['attrEntries'];
+      if (typeof tagName !== 'string') {
+        throw new Error(
+          `Invalid cachedHtmlTags[${i}].tagName "${formatUntrustedValue(tagName)}" (expected string).`,
+        );
+      }
+      if (rawText !== undefined && typeof rawText !== 'string') {
+        throw new Error(
+          `Invalid cachedHtmlTags[${i}].rawText "${formatUntrustedValue(rawText)}" (expected string).`,
+        );
+      }
+      if (!Array.isArray(attrEntries)) {
+        throw new Error(
+          `Invalid cachedHtmlTags[${i}].attrEntries "${formatUntrustedValue(attrEntries)}" (expected array).`,
+        );
+      }
+      const validatedAttrs: { readonly name: string; readonly value: string }[] = [];
+      for (let j = 0; j < attrEntries.length; j += 1) {
+        if (!(j in attrEntries)) {
+          throw new Error(
+            `Invalid cachedHtmlTags[${i}].attrEntries[${j}] (sparse array hole is forbidden).`,
+          );
+        }
+        const rawAttr: unknown = attrEntries[j];
+        if (
+          !isPlainObject(rawAttr) ||
+          typeof rawAttr['name'] !== 'string' ||
+          typeof rawAttr['value'] !== 'string'
+        ) {
+          throw new Error(
+            `Invalid cachedHtmlTags[${i}].attrEntries[${j}] "${formatUntrustedValue(rawAttr)}" (expected { name: string, value: string }).`,
+          );
+        }
+        validatedAttrs.push({ name: rawAttr['name'], value: rawAttr['value'] });
+      }
+      const attrsMap = new Map<string, string>();
+      for (const a of validatedAttrs) {
+        if (!attrsMap.has(a.name)) {
+          attrsMap.set(a.name, a.value);
+        }
+      }
+      tagsOut.push(
+        rawText !== undefined
+          ? { tagName, attrs: attrsMap, attrEntries: validatedAttrs, rawText }
+          : { tagName, attrs: attrsMap, attrEntries: validatedAttrs },
+      );
+    }
+    validatedCachedHtmlTags = tagsOut;
+  }
+  const relPosixPath = rawRelPosixPath;
+  const content = rawContent;
   const lowerRel = relPosixPath.toLowerCase();
   const isHtml = lowerRel.endsWith('.html');
   const isCss = lowerRel.endsWith('.css');
@@ -1835,7 +2157,7 @@ export function scanArtifactExternalUrls(options: {
   }
 
   if (isHtml) {
-    let htmlTags = options.cachedHtmlTags;
+    let htmlTags = validatedCachedHtmlTags;
     if (htmlTags === undefined) {
       const scanned = scanHtmlStartTags(content);
       for (const syntaxErr of scanned.syntaxErrors) {
@@ -1947,16 +2269,34 @@ export function parseBuildCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): BuildCliOptions {
+  const rawArgv: unknown = argv;
+  if (!Array.isArray(rawArgv)) {
+    throw new Error(
+      `Invalid CLI arguments "${formatUntrustedValue(rawArgv)}" (expected array of strings).`,
+    );
+  }
+  const validatedArgv: string[] = [];
+  for (let i = 0; i < rawArgv.length; i += 1) {
+    if (!(i in rawArgv)) {
+      throw new Error(
+        `Invalid CLI argument at index ${i} (sparse array hole is forbidden; expected string).`,
+      );
+    }
+    const item: unknown = rawArgv[i];
+    if (typeof item !== 'string') {
+      throw new Error(
+        `Invalid CLI argument at index ${i} "${formatUntrustedValue(item)}" (expected string).`,
+      );
+    }
+    validatedArgv.push(item);
+  }
   let outDir = path.join(resolveSafeRepoRoot(repoRoot), 'dist');
   let verifyReproducible = false;
   let json = false;
   let help = false;
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
+  for (let i = 0; i < validatedArgv.length; i += 1) {
+    const arg = validatedArgv[i]!;
     if (arg === '--help' || arg === '-h') {
       help = true;
     } else if (arg === '--verify-reproducible') {
@@ -1964,7 +2304,7 @@ export function parseBuildCliArgs(
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--out-dir') {
-      const next = argv[i + 1];
+      const next = validatedArgv[i + 1];
       if (
         next === undefined ||
         next.trim().length === 0 ||
@@ -2364,9 +2704,9 @@ function readRequiredRegularTextFile(
   exactDiskFiles: ReadonlySet<string> | null,
   errors: string[],
 ): string | null {
-  let stat: fs.Stats;
+  let stat: fs.BigIntStats;
   try {
-    stat = fs.lstatSync(filePath);
+    stat = fs.lstatSync(filePath, { bigint: true });
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
@@ -2386,7 +2726,7 @@ function readRequiredRegularTextFile(
     errors.push(`${label} must be a regular file.`);
     return null;
   }
-  if (stat.size <= 0) {
+  if (stat.size <= 0n) {
     errors.push(`${label} must not be empty.`);
     return null;
   }
@@ -2430,14 +2770,18 @@ function readRequiredRegularTextFile(
     }
   }
 
-  let rawBuf: Buffer;
-  try {
-    rawBuf = fs.readFileSync(filePath);
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    errors.push(`Failed to read required file ${label}: ${msg}`);
+  const readRes = readRegularFileSafeBounded({
+    filePath,
+    maxBytes: DEFAULT_MAX_ARTIFACT_READ_BYTES,
+    minBytes: 1,
+    label,
+    expectedStat: stat,
+  });
+  if (!readRes.ok) {
+    errors.push(`Failed to read required file ${label}: ${readRes.error}`);
     return null;
   }
+  const rawBuf = readRes.buffer;
 
   try {
     return STRICT_UTF8_DECODER.decode(rawBuf);
@@ -3027,13 +3371,22 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
   };
 }
 
-function collectSortedRelativeFiles(currentDir: string, resolvedOutDir: string, out: string[]): void {
+interface CollectedArtifactFile {
+  readonly relPosix: string;
+  readonly stat: fs.BigIntStats;
+}
+
+function collectSortedRelativeFiles(
+  currentDir: string,
+  resolvedOutDir: string,
+  out: CollectedArtifactFile[],
+): void {
   const entries = fs.readdirSync(currentDir, { withFileTypes: true });
   entries.sort((a, b) => compareAscii(a.name, b.name));
 
   for (const entry of entries) {
     const absPath = path.join(currentDir, entry.name);
-    const stat = fs.lstatSync(absPath);
+    const stat = fs.lstatSync(absPath, { bigint: true });
     if (stat.isSymbolicLink()) {
       throw new Error(
         `Symlink encountered while indexing build artifacts: "${toPosixRelative(resolvedOutDir, absPath)}".`,
@@ -3051,7 +3404,7 @@ function collectSortedRelativeFiles(currentDir: string, resolvedOutDir: string, 
           `Mis-cased build manifest file "${relPosix}" encountered while indexing build artifacts (expected exact "${BUILD_MANIFEST_FILENAME}").`,
         );
       }
-      out.push(relPosix);
+      out.push({ relPosix, stat });
     } else {
       throw new Error(
         `Non-regular file encountered while indexing build artifacts: "${toPosixRelative(resolvedOutDir, absPath)}".`,
@@ -3196,9 +3549,9 @@ export function buildArtifactManifest(
       `Refusing to index symlink or non-directory build output "${resolvedOutDir}" (expected a regular directory).`,
     );
   }
-  const relPaths: string[] = [];
-  collectSortedRelativeFiles(resolvedOutDir, resolvedOutDir, relPaths);
-  relPaths.sort(compareAscii);
+  const collectedFiles: CollectedArtifactFile[] = [];
+  collectSortedRelativeFiles(resolvedOutDir, resolvedOutDir, collectedFiles);
+  collectedFiles.sort((a, b) => compareAscii(a.relPosix, b.relPosix));
 
   const files: ArtifactFileEntry[] = [];
   let totalRawBytes = 0;
@@ -3212,9 +3565,27 @@ export function buildArtifactManifest(
 
   const aggregateHasher = crypto.createHash('sha256');
 
-  for (const relPosix of relPaths) {
+  for (const { relPosix, stat } of collectedFiles) {
     const absPath = path.join(resolvedOutDir, ...relPosix.split('/'));
-    const buf = fs.readFileSync(absPath);
+    const remainingTotalBytes = MAX_BUILD_MANIFEST_TOTAL_BYTES - totalRawBytes;
+    const perFileCap = Math.min(DEFAULT_MAX_ARTIFACT_READ_BYTES, remainingTotalBytes);
+    const preSize = Number(stat.size);
+    if (!Number.isSafeInteger(preSize) || preSize < 0 || preSize > remainingTotalBytes) {
+      throw new Error(
+        `Build output directory "${resolvedOutDir}" total payload exceeds safety cap (${MAX_BUILD_MANIFEST_TOTAL_BYTES} B) at "${relPosix}".`,
+      );
+    }
+    const readRes = readRegularFileSafeBounded({
+      filePath: absPath,
+      maxBytes: perFileCap,
+      minBytes: 0,
+      label: `Build artifact "${relPosix}"`,
+      expectedStat: stat,
+    });
+    if (!readRes.ok) {
+      throw new Error(readRes.error);
+    }
+    const buf = readRes.buffer;
     const rawBytes = buf.byteLength;
     const decimalKb = bytesToDecimalKb(rawBytes);
     const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
@@ -3959,9 +4330,10 @@ export async function runSingleCleanBuild(
 ): Promise<ReleaseBuildPassResult> {
   const resolvedRepoRoot = resolveSafeRepoRoot(repoRoot);
   const safeOutDir = resolveSafeProgrammaticOutDir(outDir, resolvedRepoRoot);
-  assertBuildNotAborted(signal, 'before pass config load');
+  const validatedSignal = assertOptionalAbortSignal(signal);
+  assertBuildNotAborted(validatedSignal, 'before pass config load');
   const ctx = await prepareReleaseBuildContext(resolvedRepoRoot);
-  return executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx, signal);
+  return executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx, validatedSignal);
 }
 
 function compareStringArrays(
@@ -4131,11 +4503,26 @@ export async function runReleaseBuild(
   }
   const resolvedRepoRoot = resolveSafeRepoRoot(repoRoot);
   const safeOutDir = resolveSafeProgrammaticOutDir(options.outDir, resolvedRepoRoot);
-  assertBuildNotAborted(signal, 'before pass 1 config load');
+  const rawVerifyReproducible: unknown = options.verifyReproducible;
+  if (typeof rawVerifyReproducible !== 'boolean') {
+    throw new Error(
+      `Invalid verifyReproducible "${formatUntrustedValue(rawVerifyReproducible)}" (expected boolean).`,
+    );
+  }
+  const rawJson: unknown = options.json;
+  if (rawJson !== undefined && typeof rawJson !== 'boolean') {
+    throw new Error(`Invalid json "${formatUntrustedValue(rawJson)}" (expected boolean).`);
+  }
+  const rawHelp: unknown = options.help;
+  if (rawHelp !== undefined && typeof rawHelp !== 'boolean') {
+    throw new Error(`Invalid help "${formatUntrustedValue(rawHelp)}" (expected boolean).`);
+  }
+  const validatedSignal = assertOptionalAbortSignal(signal);
+  assertBuildNotAborted(validatedSignal, 'before pass 1 config load');
   const ctx = await prepareReleaseBuildContext(resolvedRepoRoot);
 
-  const pass1 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx, signal);
-  if (!options.verifyReproducible) {
+  const pass1 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx, validatedSignal);
+  if (!rawVerifyReproducible) {
     return {
       ok: true,
       outDir: safeOutDir,
@@ -4148,10 +4535,10 @@ export async function runReleaseBuild(
     };
   }
 
-  assertBuildNotAborted(signal, 'before pass 2 config load');
+  assertBuildNotAborted(validatedSignal, 'before pass 2 config load');
   // Reload vite.config.ts fresh on Pass 2 so dynamic config values / stateful plugins are re-evaluated independently.
   const ctx2 = await prepareReleaseBuildContext(resolvedRepoRoot);
-  const pass2 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx2, signal);
+  const pass2 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx2, validatedSignal);
   const diffSummary = compareBuildPasses(pass1, pass2);
   const reproducible = diffSummary.length === 0;
   const activeBudgets = pass2.budgets ?? pass1.budgets;

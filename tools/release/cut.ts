@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { assertSafeOutDir, findForbiddenSymlinkAncestor } from './build';
+import {
+  assertOptionalAbortSignal,
+  assertSafeOutDir,
+  findForbiddenSymlinkAncestor,
+} from './build';
 import {
   bundleReleaseArtifacts,
   type BundledArtifactRecord,
@@ -1475,6 +1479,7 @@ export async function runReleaseCut(
       `Invalid cut options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
+  const validatedSignal = assertOptionalAbortSignal(signal);
   const resolvedRepoRoot = resolveSafeCutRepoRoot(repoRoot);
   let runners: ReleaseCutRunners = {};
   if ('runners' in options && options.runners !== undefined) {
@@ -2050,7 +2055,7 @@ export async function runReleaseCut(
   }
 
   const checkAborted = (): void => {
-    if (signal?.aborted) {
+    if (validatedSignal?.aborted) {
       throw new Error('Release cut aborted by signal.');
     }
   };

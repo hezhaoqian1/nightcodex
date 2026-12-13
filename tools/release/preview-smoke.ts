@@ -57,7 +57,13 @@ import {
   serializeBrowserRunModeQuery,
   stepShadow,
 } from '../playtest/strategy';
-import { findForbiddenSymlinkAncestor, validateWindowsPathSegments } from './build';
+import {
+  DEFAULT_MAX_ARTIFACT_READ_BYTES,
+  assertOptionalAbortSignal,
+  findForbiddenSymlinkAncestor,
+  readRegularFileSafeBounded,
+  validateWindowsPathSegments,
+} from './build';
 import { verifyAndReadReleaseArchive } from './pack';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -870,7 +876,8 @@ export async function extractVerifiedReleaseArchiveToTempDir(
       `Invalid archive extraction options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  if (options.signal?.aborted) {
+  const validatedSignal = assertOptionalAbortSignal(options.signal);
+  if (validatedSignal?.aborted) {
     throw new Error('Release archive extraction aborted before verification.');
   }
 
@@ -1287,7 +1294,8 @@ export function comparePreviewPlaythroughParity(
 }
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
+  const validatedSignal = assertOptionalAbortSignal(signal);
+  if (validatedSignal?.aborted) {
     return Promise.reject(new Error('Aborted during sleep.'));
   }
   return new Promise<void>((resolve, reject) => {
@@ -1296,11 +1304,22 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
       reject(new Error('Aborted during sleep.'));
     };
     const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
+      if (validatedSignal !== undefined) {
+        try {
+          validatedSignal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore teardown listener removal errors on custom AbortSignal implementations.
+        }
+      }
       resolve();
     }, ms);
-    if (signal !== undefined) {
-      signal.addEventListener('abort', onAbort, { once: true });
+    if (validatedSignal !== undefined) {
+      try {
+        validatedSignal.addEventListener('abort', onAbort, { once: true });
+      } catch (err: unknown) {
+        clearTimeout(timer);
+        reject(err);
+      }
     }
   });
 }
@@ -1384,10 +1403,11 @@ export async function waitForPortFree(
       `Invalid timeoutMs "${formatUntrustedValue(timeoutMs)}" (expected finite number >= 0).`,
     );
   }
+  const validatedSignal = assertOptionalAbortSignal(signal);
   const deadline = performance.now() + timeoutMs;
   let lastError: Error | null = null;
   do {
-    if (signal?.aborted) {
+    if (validatedSignal?.aborted) {
       throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
     }
     try {
@@ -1410,13 +1430,16 @@ export async function waitForPortFree(
         break;
       }
       try {
-        await sleepAbortable(Math.min(100, remaining), signal);
-      } catch {
-        throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
+        await sleepAbortable(Math.min(100, remaining), validatedSignal);
+      } catch (sleepErr: unknown) {
+        if (validatedSignal?.aborted) {
+          throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
+        }
+        throw sleepErr;
       }
     }
   } while (performance.now() < deadline);
-  if (signal?.aborted) {
+  if (validatedSignal?.aborted) {
     throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
   }
   throw lastError ?? new Error(`Port ${port} on 127.0.0.1 remained busy after ${timeoutMs}ms.`);
@@ -1490,22 +1513,48 @@ async function startViteCliServer(options: {
       `Invalid timeoutMs "${formatUntrustedValue(timeoutMs)}" (expected positive finite number).`,
     );
   }
+  const validatedSignal = assertOptionalAbortSignal(options.signal);
   const resolvedRepoRoot = resolveSafePreviewRepoRoot(options.repoRoot);
   const resolvedDistDir =
-    options.kind === 'preview' && options.distDir !== undefined
+    options.kind === 'preview'
       ? assertSafePreviewPath(options.distDir, 'distDir', 'directory path', resolvedRepoRoot)
       : undefined;
+  if (resolvedDistDir !== undefined) {
+    const distAncestorCheck = findForbiddenSymlinkAncestor(resolvedDistDir);
+    if (distAncestorCheck.kind === 'symlink') {
+      throw new Error(
+        `Invalid distDir "${resolvedDistDir}": traverses forbidden symlink ancestor "${distAncestorCheck.ancestor}".`,
+      );
+    }
+    if (distAncestorCheck.kind === 'error') {
+      throw new Error(
+        `Invalid distDir "${resolvedDistDir}": failed to inspect ancestor "${distAncestorCheck.ancestor}": ${distAncestorCheck.message}`,
+      );
+    }
+    let distDirStat: fs.Stats;
+    try {
+      distDirStat = fs.lstatSync(resolvedDistDir);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      throw new Error(`Invalid distDir "${resolvedDistDir}": cannot be inspected (${msg}).`);
+    }
+    if (distDirStat.isSymbolicLink() || !distDirStat.isDirectory()) {
+      throw new Error(
+        `Invalid distDir "${resolvedDistDir}": must be a regular directory (symlinks are forbidden).`,
+      );
+    }
+  }
   const viteBin = path.resolve(resolvedRepoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
   if (!fs.existsSync(viteBin)) {
     throw new Error(`Vite binary not found at "${viteBin}".`);
   }
-  if (options.signal?.aborted) {
+  if (validatedSignal?.aborted) {
     throw new Error(`${label} startup aborted before spawn.`);
   }
 
-  await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, options.signal);
+  await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, validatedSignal);
 
-  if (options.signal?.aborted) {
+  if (validatedSignal?.aborted) {
     throw new Error(`${label} startup aborted after port availability check.`);
   }
 
@@ -1530,11 +1579,50 @@ async function startViteCliServer(options: {
   const readyDetector = createPreviewReadyLineDetector(options.port);
   let readyLineSeen = false;
 
-  const child: ChildProcess = spawn(process.execPath, args, {
-    cwd: resolvedRepoRoot,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
+  // Bridge external signal through a native AbortController BEFORE spawning so a throwing
+  // addEventListener cannot leak a spawned child process and AbortSignal.any never receives
+  // a non-native duck-typed AbortSignal.
+  const localAbort = new AbortController();
+  const onExternalAbort = (): void => {
+    localAbort.abort();
+  };
+  let signalSubscribed = false;
+  if (validatedSignal !== undefined) {
+    if (validatedSignal.aborted) {
+      localAbort.abort();
+    } else {
+      validatedSignal.addEventListener('abort', onExternalAbort, { once: true });
+      signalSubscribed = true;
+    }
+  }
+
+  const cleanupSignalSubscription = (): void => {
+    if (signalSubscribed && validatedSignal !== undefined) {
+      signalSubscribed = false;
+      try {
+        validatedSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore teardown listener removal errors on custom AbortSignal implementations.
+      }
+    }
+  };
+
+  if (validatedSignal?.aborted || localAbort.signal.aborted) {
+    cleanupSignalSubscription();
+    throw new Error(`${label} startup aborted before spawn.`);
+  }
+
+  let child: ChildProcess;
+  try {
+    child = spawn(process.execPath, args, {
+      cwd: resolvedRepoRoot,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+  } catch (err) {
+    cleanupSignalSubscription();
+    throw err;
+  }
 
   const spawnState: { error: Error | null } = { error: null };
   child.once('error', (err) => {
@@ -1573,7 +1661,7 @@ async function startViteCliServer(options: {
   try {
     const deadline = performance.now() + timeoutMs;
     while (performance.now() < deadline) {
-      if (options.signal?.aborted) {
+      if (validatedSignal?.aborted || localAbort.signal.aborted) {
         throw new Error(`${label} startup aborted on port ${options.port}.`);
       }
       if (spawnState.error !== null) {
@@ -1587,8 +1675,8 @@ async function startViteCliServer(options: {
       if (readyLineSeen) {
         try {
           const fetchSignal =
-            options.signal !== undefined
-              ? AbortSignal.any([AbortSignal.timeout(1000), options.signal])
+            validatedSignal !== undefined
+              ? AbortSignal.any([AbortSignal.timeout(1000), localAbort.signal])
               : AbortSignal.timeout(1000);
           const res = await fetch(`${url}/`, { signal: fetchSignal });
           const resOk = res.ok;
@@ -1598,7 +1686,8 @@ async function startViteCliServer(options: {
             !exitedEarly &&
             child.exitCode === null &&
             child.signalCode === null &&
-            !options.signal?.aborted
+            !validatedSignal?.aborted &&
+            !localAbort.signal.aborted
           ) {
             return {
               url,
@@ -1608,6 +1697,9 @@ async function startViteCliServer(options: {
             };
           }
         } catch {
+          if (validatedSignal?.aborted || localAbort.signal.aborted) {
+            throw new Error(`${label} startup aborted on port ${options.port}.`);
+          }
           // Server socket still binding after printing banner.
         }
       }
@@ -1622,6 +1714,8 @@ async function startViteCliServer(options: {
       // Preserve startup error.
     }
     throw err;
+  } finally {
+    cleanupSignalSubscription();
   }
 }
 
@@ -1682,7 +1776,8 @@ export async function startSubpathStaticServer(options: {
       `Invalid subpath "${formatUntrustedValue(options.subpathPrefix)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
     );
   }
-  if (options.signal?.aborted) {
+  const validatedSignal = assertOptionalAbortSignal(options.signal);
+  if (validatedSignal?.aborted) {
     throw new Error('Subpath static server startup aborted before bind.');
   }
   const distAncestorCheck = findForbiddenSymlinkAncestor(resolvedDistDir);
@@ -1708,8 +1803,8 @@ export async function startSubpathStaticServer(options: {
       `Invalid distDir "${resolvedDistDir}": must be a regular directory (symlinks are forbidden).`,
     );
   }
-  await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, options.signal);
-  if (options.signal?.aborted) {
+  await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, validatedSignal);
+  if (validatedSignal?.aborted) {
     throw new Error('Subpath static server startup aborted after port check.');
   }
 
@@ -1777,7 +1872,7 @@ export async function startSubpathStaticServer(options: {
     return stopPromise;
   };
 
-  if (options.signal?.aborted) {
+  if (validatedSignal?.aborted) {
     await stop();
     throw new Error('Subpath static server startup aborted during bind.');
   }
@@ -2785,7 +2880,8 @@ export function commitCanonicalScreenshots(options: {
       `Invalid priorFailureCount "${formatUntrustedValue(options.priorFailureCount)}" (expected non-negative safe integer).`,
     );
   }
-  if (options.signal?.aborted) {
+  const validatedSignal = assertOptionalAbortSignal(options.signal);
+  if (validatedSignal?.aborted) {
     throw new Error('Preview smoke aborted by signal before writing screenshots.');
   }
   const failureReasons: string[] = [];
@@ -2886,9 +2982,9 @@ export function commitCanonicalScreenshots(options: {
       );
       continue;
     }
-    let srcStat: fs.Stats;
+    let srcStat: fs.BigIntStats;
     try {
-      srcStat = fs.lstatSync(resolvedSourcePath);
+      srcStat = fs.lstatSync(resolvedSourcePath, { bigint: true });
     } catch {
       failureReasons.push(`Screenshot source file missing: "${resolvedSourcePath}".`);
       continue;
@@ -2897,7 +2993,18 @@ export function commitCanonicalScreenshots(options: {
       failureReasons.push(`Screenshot source "${resolvedSourcePath}" is not a regular file.`);
       continue;
     }
-    const buf = fs.readFileSync(resolvedSourcePath);
+    const readRes = readRegularFileSafeBounded({
+      filePath: resolvedSourcePath,
+      maxBytes: DEFAULT_MAX_ARTIFACT_READ_BYTES,
+      minBytes: 0,
+      label: `Screenshot source "${resolvedSourcePath}"`,
+      expectedStat: srcStat,
+    });
+    if (!readRes.ok) {
+      failureReasons.push(readRes.error);
+      continue;
+    }
+    const buf = readRes.buffer;
     const hasPngHeader = buf.byteLength >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE);
     if (!hasPngHeader) {
       failureReasons.push(`Screenshot output "${picked.filename}" does not have a valid PNG signature.`);
@@ -3427,23 +3534,7 @@ export async function runPreviewSmoke(
   if (rawHelp !== undefined && typeof rawHelp !== 'boolean') {
     throw new Error(`Invalid help "${formatUntrustedValue(rawHelp)}" (expected boolean).`);
   }
-  const rawExternalSignal: unknown = rawOptions.signal;
-  if (rawExternalSignal !== undefined) {
-    const sigObj =
-      typeof rawExternalSignal === 'object' && rawExternalSignal !== null
-        ? (rawExternalSignal as Readonly<Record<string, unknown>>)
-        : null;
-    if (
-      sigObj === null ||
-      typeof sigObj['aborted'] !== 'boolean' ||
-      typeof sigObj['addEventListener'] !== 'function' ||
-      typeof sigObj['removeEventListener'] !== 'function'
-    ) {
-      throw new Error(
-        `Invalid signal "${formatUntrustedValue(rawExternalSignal)}" (expected AbortSignal).`,
-      );
-    }
-  }
+  assertOptionalAbortSignal(rawOptions.signal);
   const repoRoot =
     rawOptions.repoRoot !== undefined
       ? resolveSafePreviewRepoRoot(rawOptions.repoRoot)

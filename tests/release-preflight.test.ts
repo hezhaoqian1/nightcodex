@@ -1859,4 +1859,136 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18d Fresh Seams Audit (F1, F4, F5): validates AbortSignal before spawn, enforces O_NOFOLLOW bounded reads, and eliminates parsePreflightCliArgs TypeErrors', async () => {
+    const tmp = makeTempDir('nightcodex-preflight-c18d-');
+    try {
+      // F1: runNodeCommandStep & runReleasePreflight must reject malformed signal cleanly (zero TypeError, zero orphan spawn)
+      const badSignals: unknown[] = [
+        { aborted: 'false', addEventListener() {}, removeEventListener() {} },
+        null,
+        {},
+        'bad',
+        { aborted: false },
+        { aborted: false, addEventListener() {} },
+      ];
+      for (const badSig of badSignals) {
+        await expect(
+          (async () => {
+            try {
+              await runNodeCommandStep({
+                id: 'sig-check',
+                label: 'Signal validation check',
+                cwd: REPO_ROOT,
+                args: ['-e', 'process.exit(0)'],
+                signal: badSig as unknown as AbortSignal,
+              });
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid signal.*AbortSignal/i);
+
+        await expect(
+          (async () => {
+            try {
+              await runReleasePreflight({
+                mode: 'fast',
+                repoRoot: REPO_ROOT,
+                outDir: path.join(tmp, 'dist'),
+                signal: badSig as unknown as AbortSignal,
+              });
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid signal.*AbortSignal/i);
+      }
+
+      // F4: auditDistExternalUrls & auditOriginalityRedline read via O_NOFOLLOW openSync + fstatSync + bounded readSync
+      const distDir = path.join(tmp, 'dist');
+      fs.mkdirSync(path.join(distDir, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>ok</body></html>\n', 'utf8');
+      fs.writeFileSync(path.join(distDir, 'assets', 'app.js'), 'export const x = 1;\n', 'utf8');
+
+      const openSpy = vi.spyOn(fs, 'openSync');
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+      try {
+        const res = auditDistExternalUrls(distDir);
+        expect(res.ok, res.violations.join('\n')).toBe(true);
+        const distOpens = openSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().startsWith(distDir.toLowerCase()),
+        );
+        expect(distOpens.length).toBe(2);
+        if (typeof fs.constants.O_NOFOLLOW === 'number' && fs.constants.O_NOFOLLOW !== 0) {
+          for (const call of distOpens) {
+            expect((Number(call[1]) & fs.constants.O_NOFOLLOW) !== 0).toBe(true);
+          }
+        }
+        const distUnboundedReads = readFileSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().startsWith(distDir.toLowerCase()),
+        );
+        expect(distUnboundedReads).toEqual([]);
+      } finally {
+        openSpy.mockRestore();
+        readFileSpy.mockRestore();
+      }
+
+      const cleanRepo = path.join(tmp, 'repo');
+      fs.mkdirSync(path.join(cleanRepo, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(cleanRepo, 'src', 'clean.ts'), 'export const v = 1;\n', 'utf8');
+      const realFstatSync = fs.fstatSync.bind(fs);
+      const swapSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, opts?: unknown) => {
+        const st = realFstatSync(fd, opts as Parameters<typeof fs.fstatSync>[1]);
+        if (typeof st.ino === 'bigint') {
+          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+            ino: st.ino + 55n,
+          });
+        }
+        return st;
+      }) as typeof fs.fstatSync);
+      try {
+        const swappedDist = auditDistExternalUrls(distDir);
+        expect(swappedDist.ok).toBe(false);
+        expect(swappedDist.violations.some((v) => /replaced on disk/i.test(v))).toBe(true);
+
+        const swappedOrig = auditOriginalityRedline(cleanRepo);
+        expect(swappedOrig.ok).toBe(false);
+        expect(swappedOrig.violations.some((v) => /replaced on disk/i.test(v))).toBe(true);
+      } finally {
+        swapSpy.mockRestore();
+      }
+
+      // F5: parsePreflightCliArgs rejects non-array, non-string, and sparse argv without TypeError
+      const sparseArgs: unknown[] = [];
+      sparseArgs[1] = '--fast';
+      for (const badArgv of [
+        null,
+        undefined,
+        '--fast',
+        {},
+        [null],
+        [{ toString: null }],
+        ['--out-dir', null],
+        ['--test-workers', null],
+        sparseArgs,
+      ]) {
+        expect(() => {
+          try {
+            parsePreflightCliArgs(badArgv as unknown as readonly string[], REPO_ROOT);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid CLI argument/i);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

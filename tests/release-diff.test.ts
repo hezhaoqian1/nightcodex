@@ -1682,14 +1682,20 @@ describe('OXC AST & release hygiene audits', () => {
       fs.writeFileSync(bigAssetPath, 'x'.repeat(32_768), 'utf8');
       fs.writeFileSync(path.join(badDist, 'build-manifest.json'), '{ invalid json', 'utf8');
 
+      const openSpy = vi.spyOn(fs, 'openSync');
       const readSpy = vi.spyOn(fs, 'readFileSync');
       try {
         expect(() => loadManifestFromReleaseInput(badDist)).toThrow(/not valid JSON/i);
+        const openAssetCalls = openSpy.mock.calls.filter((call) =>
+          String(call[0]).includes('heavy-chunk.js'),
+        );
         const readAssetCalls = readSpy.mock.calls.filter((call) =>
           String(call[0]).includes('heavy-chunk.js'),
         );
+        expect(openAssetCalls).toEqual([]);
         expect(readAssetCalls).toEqual([]);
       } finally {
+        openSpy.mockRestore();
         readSpy.mockRestore();
       }
     } finally {
@@ -3070,6 +3076,89 @@ describe('Commit 18 — direct handoff bundle directory support (bundle-dir)', (
       expect(() =>
         loadManifestFromReleaseInput(handoff.bundleDir, { maxManifestBytes: 64 }),
       ).toThrow(/build-manifest\.json.*outside allowed bounds/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 18d Fresh Seams Audit (F4): loadManifestFromReleaseInput uses O_NOFOLLOW + fstatSync + bounded readSync across dist-dir, tar-gz, and manifest-file', () => {
+    const tmpRoot = makeTempDir('nightcodex-diff-c18d-');
+    try {
+      const distDir = path.join(tmpRoot, 'dist');
+      const bundle = makeConsistentReleaseBundle();
+      writeReleaseEntriesToDir(distDir, bundle.entries);
+      const standaloneManifest = path.join(tmpRoot, 'standalone-manifest.json');
+      fs.writeFileSync(standaloneManifest, `${JSON.stringify(bundle.manifest, null, 2)}\n`, 'utf8');
+      const archivePath = path.join(tmpRoot, 'app.tar.gz');
+      fs.writeFileSync(archivePath, makeArchiveFromBundle(bundle));
+
+      const openSpy = vi.spyOn(fs, 'openSync');
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+      try {
+        expect(loadManifestFromReleaseInput(standaloneManifest).inputKind).toBe('manifest-file');
+        expect(loadManifestFromReleaseInput(distDir).inputKind).toBe('dist-dir');
+        expect(loadManifestFromReleaseInput(archivePath).inputKind).toBe('tar-gz');
+
+        const trackedOpens = openSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().startsWith(tmpRoot.toLowerCase()),
+        );
+        // 1 (standalone) + 1 (dist manifest) + 2 (dist payloads) + 1 (tar-gz) = 5 opens
+        expect(trackedOpens.length).toBeGreaterThanOrEqual(5);
+        if (typeof fs.constants.O_NOFOLLOW === 'number' && fs.constants.O_NOFOLLOW !== 0) {
+          for (const call of trackedOpens) {
+            expect((Number(call[1]) & fs.constants.O_NOFOLLOW) !== 0).toBe(true);
+          }
+        }
+        const trackedUnboundedReads = readFileSpy.mock.calls.filter((args) =>
+          String(args[0]).toLowerCase().startsWith(tmpRoot.toLowerCase()),
+        );
+        expect(trackedUnboundedReads).toEqual([]);
+      } finally {
+        openSpy.mockRestore();
+        readFileSpy.mockRestore();
+      }
+
+      // Simulated TOCTOU fstatSync inode swap must fail closed across all 3 direct loaders
+      const realFstatSync = fs.fstatSync.bind(fs);
+      const swapSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, opts?: unknown) => {
+        const st = realFstatSync(fd, opts as Parameters<typeof fs.fstatSync>[1]);
+        if (typeof st.ino === 'bigint') {
+          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+            ino: st.ino + 88n,
+          });
+        }
+        return st;
+      }) as typeof fs.fstatSync);
+      try {
+        expect(() => loadManifestFromReleaseInput(standaloneManifest)).toThrow(/replaced on disk/i);
+        expect(() => loadManifestFromReleaseInput(distDir)).toThrow(/replaced on disk/i);
+        expect(() => loadManifestFromReleaseInput(archivePath)).toThrow(/replaced on disk/i);
+      } finally {
+        swapSpy.mockRestore();
+      }
+
+      // Simulated readSync mid-read growth must fail closed on dist-dir payload read
+      const realReadSync = fs.readSync.bind(fs);
+      const growSpy = vi.spyOn(fs, 'readSync').mockImplementation(((
+        fd: number,
+        buffer: NodeJS.ArrayBufferView,
+        offset: number,
+        length: number,
+        position: number | null,
+      ) => {
+        const n = realReadSync(fd, buffer, offset, length, position);
+        if (n > 0 && offset === 0 && length > n) {
+          return n + 1;
+        }
+        return n;
+      }) as typeof fs.readSync);
+      try {
+        expect(() => loadManifestFromReleaseInput(standaloneManifest)).toThrow(
+          /size changed during read|grew past safety size cap/i,
+        );
+      } finally {
+        growSpy.mockRestore();
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

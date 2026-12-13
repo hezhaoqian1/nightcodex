@@ -5,9 +5,12 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_MAX_ARTIFACT_READ_BYTES,
+  assertOptionalAbortSignal,
   assertSafeOutDir,
   compareAscii,
   findForbiddenSymlinkAncestor,
+  readRegularFileSafeBounded,
   runReleaseBuild,
   scanArtifactExternalUrls,
   validateWindowsPathSegments,
@@ -289,6 +292,27 @@ export function parsePreflightCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): PreflightCliOptions {
+  const rawArgv: unknown = argv;
+  if (!Array.isArray(rawArgv)) {
+    throw new Error(
+      `Invalid CLI arguments "${formatUntrustedValue(rawArgv)}" (expected array of strings).`,
+    );
+  }
+  const validatedArgv: string[] = [];
+  for (let i = 0; i < rawArgv.length; i += 1) {
+    if (!(i in rawArgv)) {
+      throw new Error(
+        `Invalid CLI argument at index ${i} (sparse array hole is forbidden; expected string).`,
+      );
+    }
+    const item: unknown = rawArgv[i];
+    if (typeof item !== 'string') {
+      throw new Error(
+        `Invalid CLI argument at index ${i} "${formatUntrustedValue(item)}" (expected string).`,
+      );
+    }
+    validatedArgv.push(item);
+  }
   const resolvedRepoRoot = resolveSafePreflightRepoRoot(repoRoot);
   let mode: PreflightMode = 'full';
   let sawFast = false;
@@ -298,11 +322,8 @@ export function parsePreflightCliArgs(
   let json = false;
   let help = false;
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
+  for (let i = 0; i < validatedArgv.length; i += 1) {
+    const arg = validatedArgv[i]!;
     if (arg === '-h' || arg === '--help') {
       help = true;
     } else if (arg === '--fast') {
@@ -314,7 +335,7 @@ export function parsePreflightCliArgs(
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--test-workers') {
-      const next = argv[i + 1];
+      const next = validatedArgv[i + 1];
       if (next === undefined || next.trim().length === 0) {
         throw new Error('Option --test-workers requires an integer value (1 or 2).');
       }
@@ -323,7 +344,7 @@ export function parsePreflightCliArgs(
     } else if (arg.startsWith('--test-workers=')) {
       testWorkers = parseTestWorkersValue(arg.slice('--test-workers='.length));
     } else if (arg === '--out-dir') {
-      const next = argv[i + 1];
+      const next = validatedArgv[i + 1];
       if (
         next === undefined ||
         next.trim().length === 0 ||
@@ -564,15 +585,18 @@ function readStrictUtf8File(
   displayRel: string,
   violations: string[],
 ): string | null {
-  let rawBuf: Buffer;
-  try {
-    rawBuf = fs.readFileSync(filePath);
-  } catch (err: unknown) {
-    violations.push(`${displayRel}: failed to read file (${formatUnknownError(err)}).`);
+  const readRes = readRegularFileSafeBounded({
+    filePath,
+    maxBytes: DEFAULT_MAX_ARTIFACT_READ_BYTES,
+    minBytes: 0,
+    label: displayRel,
+  });
+  if (!readRes.ok) {
+    violations.push(`${displayRel}: failed to read file (${readRes.error}).`);
     return null;
   }
   try {
-    return STRICT_UTF8_DECODER.decode(rawBuf);
+    return STRICT_UTF8_DECODER.decode(readRes.buffer);
   } catch (decodeErr: unknown) {
     violations.push(`${displayRel}: file is not valid UTF-8 (${formatUnknownError(decodeErr)}).`);
     return null;
@@ -995,14 +1019,17 @@ export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
     }
     scannedFiles += 1;
 
-    let rawBuf: Buffer;
-    try {
-      rawBuf = fs.readFileSync(filePath);
-    } catch (err: unknown) {
-      const msg = formatUnknownError(err);
-      violations.push(`${relPosix}: failed to read file (${msg}).`);
+    const readRes = readRegularFileSafeBounded({
+      filePath,
+      maxBytes: DEFAULT_MAX_ARTIFACT_READ_BYTES,
+      minBytes: 0,
+      label: relPosix,
+    });
+    if (!readRes.ok) {
+      violations.push(`${relPosix}: failed to read file (${readRes.error}).`);
       continue;
     }
+    const rawBuf = readRes.buffer;
 
     let content: string;
     try {
@@ -1365,8 +1392,9 @@ export async function runNodeCommandStep(options: {
       `Invalid timeoutMs "${formatUntrustedValue(options.timeoutMs)}" for step "${formatUntrustedValue(options.id)}" (expected positive finite number <= ${MAX_STEP_TIMEOUT_MS}).`,
     );
   }
+  const validatedSignal = assertOptionalAbortSignal(options.signal);
   const start = performance.now();
-  if (options.signal?.aborted) {
+  if (validatedSignal?.aborted) {
     return {
       id: options.id,
       label: options.label,
@@ -1414,8 +1442,12 @@ export async function runNodeCommandStep(options: {
         clearTimeout(forceCloseTimer);
         forceCloseTimer = null;
       }
-      if (options.signal !== undefined) {
-        options.signal.removeEventListener('abort', onAbort);
+      if (validatedSignal !== undefined) {
+        try {
+          validatedSignal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore teardown listener removal errors on custom AbortSignal implementations.
+        }
       }
       resolve({
         id: options.id,
@@ -1491,11 +1523,18 @@ export async function runNodeCommandStep(options: {
     const onAbort = (): void => {
       triggerTermination('ABORTED');
     };
-    if (options.signal !== undefined) {
-      if (options.signal.aborted) {
+    if (validatedSignal !== undefined) {
+      if (validatedSignal.aborted) {
         onAbort();
       } else {
-        options.signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          validatedSignal.addEventListener('abort', onAbort, { once: true });
+        } catch (err: unknown) {
+          triggerTermination('ABORTED');
+          finish(false, 'ABORTED', [
+            `${options.label} failed to subscribe to AbortSignal (${formatUnknownError(err)}).`,
+          ]);
+        }
       }
     }
 
@@ -1601,13 +1640,14 @@ export async function runReleasePreflight(
   if (testWorkers !== 1 && testWorkers !== 2) {
     throw new Error(`Invalid testWorkers "${formatUntrustedValue(testWorkers)}" (expected 1 or 2).`);
   }
+  const validatedSignal = assertOptionalAbortSignal(rawOptions.signal);
 
   const steps: PreflightStepResult[] = [];
   let buildReport: ReleaseBuildReport | null = null;
   let buildOk = false;
 
   const checkAborted = (): void => {
-    if (rawOptions.signal?.aborted) {
+    if (validatedSignal?.aborted) {
       throw new Error('Release preflight aborted by signal.');
     }
   };
