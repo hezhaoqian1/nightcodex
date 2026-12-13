@@ -908,4 +908,157 @@ describe('R125-Play-3 [P2]: AOE partial-zero damage preview clarity in liveAdapt
       'statusId: null detonate_status must keep isDetonate=true and match string detonate offense multipliers',
     ).toBe(emptyStrStatusSummary);
   });
+
+  it('7. [Audit de0c9cc0 P1] survives malformed non-string/empty statusId on detonate_status miss-path without crashing or corrupting copy', () => {
+    const hostileValues: unknown[] = [
+      Symbol('hostile-status'),
+      Object.create(null),
+      {
+        toString(): string {
+          throw new Error('hostile statusId toString');
+        },
+      },
+      undefined,
+      '',
+      '   ',
+    ];
+
+    // [P1] detonate_status zero-stack miss-path (both from: 'target' and from: 'self')
+    for (const fromMode of ['target', 'self'] as const) {
+      for (let i = 0; i < hostileValues.length; i += 1) {
+        const badStatusId = hostileValues[i];
+        const skill: SkillDef = {
+          id: `r125_miss_detonate_${fromMode}_${i}`,
+          name: '畸形引爆',
+          clan: 'echo',
+          element: 'earth',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 0,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            {
+              kind: 'detonate_status',
+              statusId: badStatusId as 'echo',
+              from: fromMode,
+              consumeAll: true,
+              powerPerStack: 10,
+              bonusEffect: 'damage',
+            },
+          ],
+          description: '测试畸形状态引爆零层兜底',
+        };
+        const pack: ContentPack = {
+          ...CONTENT_PACK,
+          skills: [...CONTENT_PACK.skills, skill],
+        };
+        const st = makeBattleState(
+          baseBattle,
+          { clan: 'echo', element: 'earth', atk: 24, skillIds: [skill.id] },
+          [
+            { uid: 'foe_front', row: 'front', element: 'earth', def: 12, hp: 180, maxHp: 180, shield: 0, statuses: [] },
+            { uid: 'foe_back', row: 'back', element: 'water', def: 12, hp: 180, maxHp: 180, shield: 0, statuses: [] },
+          ],
+        );
+        let summary = '';
+        expect(
+          () => {
+            const vm = projectRunStateToViewModel(st, { content: pack });
+            summary = vm.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+          },
+          `detonate_status(${fromMode}) miss-path with malformed statusId #${i} must NOT throw`,
+        ).not.toThrow();
+        assertCleanPreviewCopy(summary);
+        expect(summary).toBe('零伤');
+      }
+    }
+  });
+
+  it('8. [Audit de0c9cc0 P2] survives malformed non-string statusId on apply_status when active relic populates statusBonusEntries', () => {
+    const statusBonusRelicId = 'r125_status_bonus_relic';
+    const statusBonusRelic = {
+      ...CONTENT_PACK.relics[0]!,
+      id: statusBonusRelicId,
+      effects: [
+        {
+          hook: 'on_hit' as const,
+          triggerStatusId: 'corrode' as const,
+          op: { op: 'apply_status' as const, statusId: 'corrode' as const, stacks: 1, duration: 2, target: 'enemy' as const },
+        },
+      ],
+      downside: undefined,
+    };
+    const nonStringHostiles: unknown[] = [
+      Symbol('hostile-apply-status'),
+      Object.create(null),
+      {
+        toString(): string {
+          throw new Error('hostile apply_status toString');
+        },
+      },
+    ];
+    for (let i = 0; i < nonStringHostiles.length; i += 1) {
+      const badStatusId = nonStringHostiles[i];
+      const applySkill: SkillDef = {
+        id: `r125_hostile_apply_${i}`,
+        name: '畸形施印',
+        clan: 'corrode',
+        element: 'wood',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'apply_status',
+            statusId: badStatusId as 'corrode',
+            target: 'target',
+            stacks: 1,
+          },
+        ],
+        description: '测试畸形状态施加防崩',
+      };
+      const applyPassive: SkillDef = {
+        id: `r125_hostile_passive_apply_${i}`,
+        name: '畸形回合末施印',
+        clan: 'corrode',
+        element: 'wood',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'apply_status',
+            statusId: badStatusId as 'corrode',
+            target: 'target',
+            stacks: 1,
+          },
+        ],
+        description: '测试回合末被动畸形状态施加防崩',
+      };
+      const pack: ContentPack = {
+        ...CONTENT_PACK,
+        relics: [...CONTENT_PACK.relics, statusBonusRelic],
+        skills: [...CONTENT_PACK.skills, applySkill, applyPassive],
+      };
+      const st: RunState = {
+        ...makeBattleState(
+          baseBattle,
+          { clan: 'corrode', element: 'wood', atk: 24, skillIds: [applySkill.id, applyPassive.id] },
+          [
+            { uid: 'foe_front', row: 'front', element: 'earth', def: 12, hp: 180, maxHp: 180, shield: 0, statuses: [] },
+          ],
+        ),
+        relics: [{ id: statusBonusRelicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+      };
+      expect(
+        () => projectRunStateToViewModel(st, { content: pack }),
+        `apply_status with malformed statusId #${i} and active status-bonus relic must NOT throw`,
+      ).not.toThrow();
+    }
+  });
 });

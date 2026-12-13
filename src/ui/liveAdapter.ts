@@ -1069,6 +1069,9 @@ function resolveStatusDisplay(statusId: string): {
   readonly shortLabel: string;
   readonly tone: StatusTone;
 } {
+  if (typeof statusId !== 'string') {
+    return { shortLabel: '', tone: 'debuff' };
+  }
   if (Object.prototype.hasOwnProperty.call(STATUS_DISPLAY, statusId)) {
     const entry = STATUS_DISPLAY[statusId];
     if (entry !== undefined) {
@@ -2178,7 +2181,7 @@ function consumePreviewStatusBonus(
   statusId: string,
   simConsumedOnce: Set<string>,
 ): number {
-  if (entriesByKey.size === 0) {
+  if (entriesByKey.size === 0 || typeof statusId !== 'string') {
     return 0;
   }
   const entries = entriesByKey.get(`${side}:${statusId}`);
@@ -2206,7 +2209,7 @@ function consumePreviewStatusBonusCow(
   simConsumedOnce: ReadonlySet<string>,
   addConsumedOnce: (key: string) => void,
 ): number {
-  if (entriesByKey.size === 0) {
+  if (entriesByKey.size === 0 || typeof statusId !== 'string') {
     return 0;
   }
   const entries = entriesByKey.get(`${side}:${statusId}`);
@@ -3015,8 +3018,8 @@ function simulateSkillImpact(
           if (eff.from === 'self') {
             const stacks = casterStatusesView.get(eff.statusId) ?? 0;
             if (stacks <= 0) {
-              if (trackDetonateMissing) {
-                detonateMissingStatusId ??= eff.statusId;
+              if (trackDetonateMissing && detonateStatusKey.length > 0) {
+                detonateMissingStatusId ??= detonateStatusKey;
               }
               break;
             }
@@ -3093,8 +3096,8 @@ function simulateSkillImpact(
                 }
               }
             }
-            if (!anyDetonated && trackDetonateMissing) {
-              detonateMissingStatusId ??= eff.statusId;
+            if (!anyDetonated && trackDetonateMissing && detonateStatusKey.length > 0) {
+              detonateMissingStatusId ??= detonateStatusKey;
             }
           }
           break;
@@ -3693,8 +3696,11 @@ function formatSkillImpactPreview(
     }
   } else if (skillTarget === 'enemy_active' || skillTarget === 'enemy_all') {
     let zeroNote = '';
-    if (detonateMissingStatusId !== null) {
-      zeroNote = `无${resolveStatusDisplay(detonateMissingStatusId).shortLabel}可爆`;
+    if (typeof detonateMissingStatusId === 'string' && detonateMissingStatusId.length > 0) {
+      const missingLabel = resolveStatusDisplay(detonateMissingStatusId).shortLabel.trim();
+      if (missingLabel.length > 0) {
+        zeroNote = `无${missingLabel}可爆`;
+      }
     }
     if (anyHitsPhaseFloor) {
       zeroNote = zeroNote.length === 0 ? '首领触转阶线' : `${zeroNote} · 首领触转阶线`;
