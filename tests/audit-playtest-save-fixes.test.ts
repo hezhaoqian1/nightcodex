@@ -163,17 +163,17 @@ function mkTelemetrySeg(resumeTimeoutCount?: number): ProbeTelemetrySegment {
     errors: [],
     warnings: [],
     framePacing: {
-      totalFrames: 10,
+      totalFrames: 3,
       medianMs: 16.7,
       effectiveHz: 60,
-      maxFrameMs: 16.8,
-      p95Ms: 16.8,
-      p99Ms: 16.8,
+      maxFrameMs: 16.7,
+      p95Ms: 16.7,
+      p99Ms: 16.7,
       over20ms: 0,
       over33ms: 0,
       over50ms: 0,
       droppedFramesVsMedian: 0,
-      maxExcessOverMedianMs: 0.1,
+      maxExcessOverMedianMs: 0,
       bootFrames: 0,
       bootMaxFrameMs: 0,
     },
@@ -883,15 +883,19 @@ describe('Playtest & Save Red-Team Audit Fixes (#3, #5, #6, #7)', () => {
     expect(fastStalematePlan.simInput).not.toEqual({ type: 'switch_active', memberIndex: 2 });
   });
 
-  it('Audit #7 [P2]: aggregateProbeTelemetry clamps non-finite/negative sole.resumeTimeoutCount to 0 on 1-segment snapshots', () => {
-    expect(aggregateProbeTelemetry([mkTelemetrySeg(Number.NaN)]).resumeTimeoutCount).toBe(0);
-    expect(aggregateProbeTelemetry([mkTelemetrySeg(-3)]).resumeTimeoutCount).toBe(0);
+  it('Audit #7 [P2] + [QA-R44-1]: aggregateProbeTelemetry preserves invalid sole.resumeTimeoutCount as NaN fail-closed on 1-segment snapshots', () => {
+    expect(Number.isNaN(aggregateProbeTelemetry([mkTelemetrySeg(Number.NaN)]).resumeTimeoutCount)).toBe(true);
+    expect(Number.isNaN(aggregateProbeTelemetry([mkTelemetrySeg(-3)]).resumeTimeoutCount)).toBe(true);
     expect(
-      aggregateProbeTelemetry([mkTelemetrySeg(Number.POSITIVE_INFINITY)]).resumeTimeoutCount,
-    ).toBe(0);
+      Number.isNaN(
+        aggregateProbeTelemetry([mkTelemetrySeg(Number.POSITIVE_INFINITY)]).resumeTimeoutCount,
+      ),
+    ).toBe(true);
     expect(
-      aggregateProbeTelemetry([mkTelemetrySeg(Number.NEGATIVE_INFINITY)]).resumeTimeoutCount,
-    ).toBe(0);
+      Number.isNaN(
+        aggregateProbeTelemetry([mkTelemetrySeg(Number.NEGATIVE_INFINITY)]).resumeTimeoutCount,
+      ),
+    ).toBe(true);
     expect(aggregateProbeTelemetry([mkTelemetrySeg(undefined)]).resumeTimeoutCount).toBe(0);
     expect(aggregateProbeTelemetry([mkTelemetrySeg(2)]).resumeTimeoutCount).toBe(2);
   });
