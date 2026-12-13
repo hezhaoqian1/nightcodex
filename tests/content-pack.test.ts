@@ -3027,7 +3027,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 84 兽 count').toContain('84 兽');
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 180 技 count').toContain('180 技');
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 120 遗物 count').toContain('120 遗物');
-    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 96 词条 count').toContain('96 词条');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 144 词条 count').toContain('144 词条');
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 150 遭遇 count').toContain('150 遭遇');
     expect(unlocksDoc, 'docs/UNLOCKS.md must align 半谱里程碑 to 42').toContain('**42** 种（半谱里程碑）');
     expect(unlocksDoc, 'docs/UNLOCKS.md must not label 36 as 半谱里程碑').not.toContain('**36** 种（半谱里程碑）');
@@ -3346,7 +3346,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(60);
     expect(CONTENT_PACK.skills.length).toBeGreaterThanOrEqual(132);
     expect(CONTENT_PACK.relics).toHaveLength(120);
-    expect(CONTENT_PACK.affixes).toHaveLength(96);
+    expect(CONTENT_PACK.affixes).toHaveLength(144);
     expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(102);
 
     // 1. All 6 Batch 6A encounters are 100% live-reachable in CONTENT_PACK.encounters with independent lead slots & <= 50 slot weights
@@ -3385,7 +3385,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(codexDoc, 'docs/CODEX.md must reflect current species count').toContain(`${String(CODEX_DATASET.species.length)} 兽`);
     expect(codexDoc, 'docs/CODEX.md must reflect current skill count').toContain(`${String(CODEX_DATASET.skills.length)} 技`);
     expect(codexDoc, 'docs/CODEX.md must reflect 120 遗物').toContain('120 遗物');
-    expect(codexDoc, 'docs/CODEX.md must reflect 96 词条').toContain('96 词条');
+    expect(codexDoc, 'docs/CODEX.md must reflect 144 词条').toContain('144 词条');
     expect(codexDoc, `docs/CODEX.md must reflect ${String(CODEX_DATASET.encounters.length)} 遭遇`).toContain(
       `${String(CODEX_DATASET.encounters.length)} 遭遇`,
     );
@@ -3398,7 +3398,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const r of CODEX_DATASET.relics.slice(84)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 6B relic ${r.id}`).toContain(`\`${r.id}\``);
     }
-    for (const af of CODEX_DATASET.affixes.slice(84)) {
+    for (const af of CODEX_DATASET.affixes.slice(84, 96)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 6B affix ${af.id}`).toContain(`\`${af.id}\``);
     }
     for (const enc of batch6aEncs) {
@@ -3927,9 +3927,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   // =========================================================================
   // Batch 7B-Part2 Expansion (96 -> 108 relics ONLY; affixes stay 96) Live ContentPack & P1-2 Doc Accuracy Guards
   // =========================================================================
-  it('projects all 12 Batch 7B-Part2 relics into live CONTENT_PACK (120 relics / 96 affixes) and enforces P1-2 verbatim CODEX/BALANCE relic names & percentages', () => {
+  it('projects all 12 Batch 7B-Part2 relics into live CONTENT_PACK (120 relics / 144 affixes) and enforces P1-2 verbatim CODEX/BALANCE relic names & percentages', () => {
     expect(CONTENT_PACK.relics).toHaveLength(120);
-    expect(CONTENT_PACK.affixes).toHaveLength(96);
+    expect(CONTENT_PACK.affixes).toHaveLength(144);
 
     const batch7bRelics = CODEX_DATASET.relics.slice(96, 108);
     expect(batch7bRelics).toHaveLength(12);
@@ -4167,7 +4167,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   // =========================================================================
   // R38 #2 [P1]: 0/96x84 zero-delta statPctMods in applyBp across ALL 96 affixes & 84 species
   // =========================================================================
-  it('[R38 #2] guarantees 0/96x84 zero-delta statPctMods in applyBp across all 96 affixes and all 84 species', () => {
+  it('[R38 #2] guarantees 0/144x84 zero-delta statPctMods in applyBp across all 144 affixes and all 84 species', () => {
     const applyBp = (base: number, bp: number, minVal: number): number =>
       bp === 0
         ? Math.max(minVal, base)
@@ -4204,7 +4204,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   // =========================================================================
   // R38 #3 [P1]: 96x96x84 live non-dominance across species where bonusStatus cannot trigger
   // =========================================================================
-  it('[R38 #3] enforces 0 strictly dominated affix pairs (rarity(a) <= rarity(b)) across all 96x96x84 non-matching species', () => {
+  it('[R38 #3] enforces 0 strictly dominated affix pairs (rarity(a) <= rarity(b)) across all 144x144x84 non-matching species', () => {
     const applyBp = (base: number, bp: number, minVal: number): number =>
       bp === 0
         ? Math.max(minVal, base)
@@ -4470,9 +4470,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   // =========================================================================
   // Batch 8A-Part1 Expansion (108 -> 120 relics ONLY; affixes stay 96) Live ContentPack & Docs Accuracy Guards
   // =========================================================================
-  it('projects all 12 Batch 8A-Part1 relics into live CONTENT_PACK (120 relics / 96 affixes) with exact integer ops, vision parity, and verified docs/CODEX.md §20.1 inline >/< claims', () => {
+  it('projects all 12 Batch 8A-Part1 relics into live CONTENT_PACK (120 relics / 144 affixes) with exact integer ops, vision parity, and verified docs/CODEX.md §20.1 inline >/< claims', () => {
     expect(CONTENT_PACK.relics).toHaveLength(120);
-    expect(CONTENT_PACK.affixes).toHaveLength(96);
+    expect(CONTENT_PACK.affixes).toHaveLength(144);
 
     const batch8aRelics = CODEX_DATASET.relics.slice(108, 120);
     expect(batch8aRelics).toHaveLength(12);
@@ -5654,6 +5654,34 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         const op = pack?.relics[0]?.effects[0]?.op;
         expect(op && 'value' in op ? op.value : undefined).toBe(0);
       }
+    }
+  });
+
+  // =========================================================================
+  // Ship #8 +48 Affixes (96 -> 144) Live ContentPack Projection & CODEX §21 Sync
+  // =========================================================================
+  it('projects all 48 Ship #8 affixes cleanly into live CONTENT_PACK (144 total) and documents every entry verbatim in docs/CODEX.md §21', () => {
+    expect(CONTENT_PACK.affixes).toHaveLength(144);
+    const liveById = new Map(CONTENT_PACK.affixes.map((a) => [a.id, a]));
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec21Start = codexDoc.indexOf('## 二十一、Ship #8 词条纯追加扩编名录');
+    expect(sec21Start, 'docs/CODEX.md must contain Ship #8 section §21').toBeGreaterThan(-1);
+    const sec21 = codexDoc.slice(sec21Start);
+    expect(sec21, 'docs/CODEX.md §21 must contain zero file:/// links').not.toContain('file:///');
+    expect(sec21, 'docs/CODEX.md §21 must contain zero legacy anger char').not.toContain('怒');
+    for (const af of CODEX_DATASET.affixes.slice(96)) {
+      const live = liveById.get(af.id);
+      expect(live, `Ship #8 affix ${af.id} missing in CONTENT_PACK`).toBeDefined();
+      expect(live?.name).toBe(af.name);
+      expect(live?.rarity).toBe(af.rarity);
+      expect(live?.statMod?.hpFlat ?? 0).toBe(af.statMods.hp ?? 0);
+      expect(live?.statMod?.atkFlat ?? 0).toBe(af.statMods.atk ?? 0);
+      expect(live?.statMod?.defFlat ?? 0).toBe(af.statMods.def ?? 0);
+      expect(live?.statMod?.spdFlat ?? 0).toBe(af.statMods.spd ?? 0);
+      expect(live?.statMod?.maxHpBp ?? 0).toBe(Math.round((af.statPctMods?.hp ?? 0) * 10000));
+      expect(live?.statMod?.atkBp ?? 0).toBe(Math.round((af.statPctMods?.atk ?? 0) * 10000));
+      expect(live?.statMod?.defBp ?? 0).toBe(Math.round((af.statPctMods?.def ?? 0) * 10000));
+      expect(sec21, `CODEX §21 must list ${af.id}`).toContain(`| \`${af.id}\` | ${af.name} |`);
     }
   });
 });

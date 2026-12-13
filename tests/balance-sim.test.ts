@@ -2530,7 +2530,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
   it('validates Batch 4, 5A, 5C-1, 5D-1, 6B, 7B-Part2 & 8A-Part1 120-relic rarity ladders, zero duplicate mechanic signatures, and positive archetype lift for all 10 Batch 4 relics', () => {
     expect(CODEX_DATASET.relics).toHaveLength(120);
-    expect(CODEX_DATASET.affixes).toHaveLength(96);
+    expect(CODEX_DATASET.affixes).toHaveLength(144);
 
     // 1. Every relic must have a unique (benefit, drawback) signature (no duplicate mechanics)
     const sigs = new Set<string>();
@@ -3538,9 +3538,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThan(wlChime);
   }, 30_000);
 
-  it('validates Batch 5A, 5C-1, 5D-1, 6B, 7B-Part2 & 8A-Part1 120-relic / 96-affix invariants (120/120 unique signatures, 96x96 zero affix dominance, all 10 positive archetype lifts, rarity ladders, and <= +54/600 random no-brainer cap)', () => {
+  it('validates Batch 5A, 5C-1, 5D-1, 6B, 7B-Part2 & 8A-Part1 120-relic / 144-affix invariants (120/120 unique signatures, 144x144 zero affix dominance, all 10 positive archetype lifts, rarity ladders, and <= +54/600 random no-brainer cap)', () => {
     expect(CODEX_DATASET.relics).toHaveLength(120);
-    expect(CODEX_DATASET.affixes).toHaveLength(96);
+    expect(CODEX_DATASET.affixes).toHaveLength(144);
 
     // 1. 120/120 unique relic mechanic signatures
     const sigs = new Set<string>();
@@ -4922,7 +4922,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   }, 120_000);
 
   it('validates Batch 6B +12 affixes (non-trap vs noop, calibrated C/U/R bands, isolated <= 32.0% cap, and Rare-vs-Uncommon tier integrity)', () => {
-    expect(CODEX_DATASET.affixes).toHaveLength(96);
+    expect(CODEX_DATASET.affixes).toHaveLength(144);
 
     const evalAffix6B = (
       affixId: string | null,
@@ -4956,7 +4956,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
     // 1. All 12 new affixes beat noop, stay inside calibrated strictly-disjoint C < U < R rarity power bands on random OOS (N=4000 for 72-species/126-encounter variance; aligned with Batch 5D-1 Common floor [1.5, 12.0]pp as noop baseline lifts), and all 4 Rares obey <= 32.0% isolated cap
     const randBase = evalAffix6B(null, undefined, 96001, 4000);
-    const batch6bAffixes = CODEX_DATASET.affixes.slice(84);
+    const batch6bAffixes = CODEX_DATASET.affixes.slice(84, 96);
     expect(batch6bAffixes).toHaveLength(12);
     const tierLifts6b: Record<'common' | 'uncommon' | 'rare', number[]> = { common: [], uncommon: [], rare: [] };
     for (const af of batch6bAffixes) {
@@ -5624,7 +5624,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   // =========================================================================
   it('validates Batch 7B-Part2 +12 relics (static ladders, all 12 positive archetype lifts, zero rarity inversions, and 4-window <= +9.0pp random OOS cap)', () => {
     expect(CODEX_DATASET.relics).toHaveLength(120);
-    expect(CODEX_DATASET.affixes).toHaveLength(96);
+    expect(CODEX_DATASET.affixes).toHaveLength(144);
 
     // 1. Static rarity-ladder benefit ordering across all Batch 7B expanded relic lines
     const byId = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
@@ -6269,7 +6269,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   // =========================================================================
   it('validates Batch 8A-Part1 +12 relics (static ladders, all 12 positive archetype lifts, zero rarity inversions, and 4-window <= +9.0pp random OOS cap)', () => {
     expect(CODEX_DATASET.relics).toHaveLength(120);
-    expect(CODEX_DATASET.affixes).toHaveLength(96);
+    expect(CODEX_DATASET.affixes).toHaveLength(144);
 
     // 1. Static rarity-ladder benefit ordering across all Batch 8A-Part1 expanded relic lines
     const byId = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
@@ -6982,4 +6982,103 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) <= amber_chime (${String(erAmb)})`).toBeLessThanOrEqual(erAmb);
     expect(erBell, `[R65 F4] echo_bell (${String(erBell)}) > threshold_buckler (${String(erBuck)})`).toBeGreaterThan(erBuck);
   }, 60_000);
+
+  // =========================================================================
+  // Ship #8 Pure-Append +48 Affixes (96 -> 144; 7B-P1 / 8A-P2 / 9C / 10C) Balance Guard
+  // =========================================================================
+  it('validates Ship #8 +48 affixes (48/48 > noop, per-batch disjoint C < U < R bands, Rare isolated <= 32.0%, pooled N=6k cross-batch bounds, and R51 P1-6 zinc_stride/zither_echo)', () => {
+    expect(CODEX_DATASET.affixes).toHaveLength(144);
+    const byId = new Map(CODEX_DATASET.affixes.map((a) => [a.id, a]));
+    const noop = {
+      id: 'affix_noop_ship8',
+      name: '平纹',
+      rarity: 'common' as const,
+      statMods: {},
+      bonusTag: 'ref',
+      description: '无效果对照词条。',
+    };
+    const evalAf = (
+      affixId: string | null,
+      seedStart: number,
+      runs: number,
+      squad?: readonly [string, string, string],
+    ): number => {
+      const target = affixId === null ? noop : byId.get(affixId)!;
+      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
+      let w = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (
+          simulateRun(ds, seedStart + i, {
+            maxFloor: 5,
+            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+
+    // 1. All 48 new affixes strictly beat noop on random OOS (98001, N=4000), obey calibrated bands, per-batch C < U < R disjointness, and Rare <= 32.0% isolated cap
+    const randBase = evalAf(null, 98001, 4000);
+    for (const [label, lo, hi] of [
+      ['7B-Part1', 96, 108],
+      ['8A-Part2', 108, 120],
+      ['9C', 120, 132],
+      ['10C', 132, 144],
+    ] as const) {
+      const lifts: Record<'common' | 'uncommon' | 'rare', number[]> = { common: [], uncommon: [], rare: [] };
+      for (const af of CODEX_DATASET.affixes.slice(lo, hi)) {
+        const w = evalAf(af.id, 98001, 4000);
+        const liftPp = (w - randBase) / 40;
+        expect(w, `${label} ${af.id} (${String(w)}) must strictly beat noop (${String(randBase)})`).toBeGreaterThan(randBase);
+        lifts[af.rarity].push(liftPp);
+        if (af.rarity === 'common') {
+          expect(liftPp, `${label} Common ${af.id} lift +${liftPp.toFixed(2)}pp must stay in [1.0, 9.0]pp`).toBeGreaterThanOrEqual(1.0);
+          expect(liftPp, `${label} Common ${af.id} lift +${liftPp.toFixed(2)}pp must stay <= 9.0pp`).toBeLessThanOrEqual(9.0);
+        } else if (af.rarity === 'uncommon') {
+          expect(liftPp, `${label} Uncommon ${af.id} lift +${liftPp.toFixed(2)}pp must stay in [7.0, 15.0]pp`).toBeGreaterThanOrEqual(7.0);
+          expect(liftPp, `${label} Uncommon ${af.id} lift +${liftPp.toFixed(2)}pp must stay <= 15.0pp`).toBeLessThanOrEqual(15.0);
+        } else {
+          expect(liftPp, `${label} Rare ${af.id} lift +${liftPp.toFixed(2)}pp must stay in [11.5, 25.0]pp`).toBeGreaterThanOrEqual(11.5);
+          expect(liftPp, `${label} Rare ${af.id} lift +${liftPp.toFixed(2)}pp must stay <= 25.0pp`).toBeLessThanOrEqual(25.0);
+          const isoWins = evalAf(af.id, 190001, 1000);
+          expect(isoWins, `${label} Rare ${af.id} isolated (${String(isoWins)}/1000) must stay <= 320 (32.0%)`).toBeLessThanOrEqual(320);
+        }
+      }
+      expect(Math.max(...lifts.common), `${label} max Common must stay < min Uncommon`).toBeLessThan(Math.min(...lifts.uncommon));
+      expect(Math.max(...lifts.uncommon), `${label} max Uncommon must stay < min Rare`).toBeLessThan(Math.min(...lifts.rare));
+    }
+
+    // 2. Pooled OOS N=6,000 (200001+300001+400001) cross-batch boundary monotonicity against existing ceiling
+    const eval6k = (id: string | null): number =>
+      evalAf(id, 200001, 2000) + evalAf(id, 300001, 2000) + evalAf(id, 400001, 2000);
+    const noop6k = eval6k(null);
+    const yardWard6k = eval6k('affix_yard_ward');
+    const softFlame6k = eval6k('affix_soft_flame');
+    const heavyClaw6k = eval6k('affix_heavy_claw');
+    const bellRime6k = eval6k('affix_bell_rime');
+    const pungentFume6k = eval6k('affix_pungent_fume');
+    const yewFang6k = eval6k('affix_yew_fang');
+    const zincBond6k = eval6k('affix_zinc_bond');
+    expect(yardWard6k, 'Lowest Ship #8 Common must beat noop on 6k OOS').toBeGreaterThan(noop6k);
+    expect(softFlame6k, 'Highest Ship #8 Common must stay < lowest Ship #8 Uncommon on 6k OOS').toBeLessThan(bellRime6k);
+    expect(bellRime6k, 'Lowest Ship #8 Uncommon (bell_rime) must beat existing heavy_claw on 6k OOS').toBeGreaterThan(heavyClaw6k);
+    expect(pungentFume6k, 'Highest Ship #8 Uncommon (pungent_fume) must stay <= 20.5% (1230/6000)').toBeLessThanOrEqual(1230);
+    expect(pungentFume6k, 'Highest Ship #8 Uncommon (pungent_fume) must stay < lowest Ship #8 Rare (yew_fang) on 6k OOS').toBeLessThan(yewFang6k);
+    expect(zincBond6k, 'Highest Ship #8 Rare (zinc_bond) must stay <= 32.0% (1920/6000)').toBeLessThanOrEqual(1920);
+
+    // 3. [R51 P1-6] Calibrated affix_zinc_stride & affix_zither_echo beat noop on matching squads
+    expect(byId.get('affix_zinc_stride')!.statMods.hp ?? 0).toBeGreaterThanOrEqual(-6);
+    expect(byId.get('affix_zither_echo')!.statMods.atk ?? 0).toBeGreaterThanOrEqual(-1);
+    expect(byId.get('affix_zither_echo')!.statMods.spd ?? 0).toBeGreaterThanOrEqual(-2);
+    const bruiserSq: readonly [string, string, string] = ['ember_kiln', 'corrode_rust', 'seal_jade'];
+    expect(evalAf('affix_zinc_stride', 98001, 800, bruiserSq)).toBeGreaterThan(evalAf(null, 98001, 800, bruiserSq));
+    for (const echoSq of [
+      ['echo_eave', 'echo_string', 'echo_chime'] as const,
+      ['echo_bamboo', 'echo_drum', 'echo_sheng'] as const,
+    ]) {
+      expect(evalAf('affix_zither_echo', 98001, 800, echoSq)).toBeGreaterThan(evalAf(null, 98001, 800, echoSq));
+    }
+  }, 120_000);
 });
