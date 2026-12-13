@@ -6078,5 +6078,639 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(q4Frame.enemies[0]!.shield).toBe(0);
       expect(q4Frame.enemies[0]!.charge).toBe(1);
     });
+
+    it('[Q10p-1..6] closes all 6 Post-Q10o live-lockstep & terminal-projection bugs: EOT dischargeEcho promotion order, EOT on_break calm_hostility latch, player on_hit calm_hostility replay, mid-cast enemy KO post-damage shield/charge gating, non-breaking strip_shield, and strip_shield->on_break lethal gameover charge/shield', () => {
+      const enterRealSeed = (
+        pack: ReturnType<typeof buildContentPack>,
+        seed: number,
+        starters: readonly string[],
+        enemySpeciesId: string,
+      ): { state: RunState; singlePack: ReturnType<typeof buildContentPack> } => {
+        const singlePack = {
+          ...pack,
+          encounters: [{ floorMin: 1, floorMax: 1, speciesId: enemySpeciesId, weight: 10, tier: 'common' as const }],
+        };
+        let state = createRun(seed, {
+          starterParty: starters.map((speciesId) => ({ speciesId })),
+          content: singlePack,
+          maxFloors: 1,
+        });
+        const dirs = ['up', 'right', 'down', 'left'] as const;
+        for (let stepCount = 0; stepCount < 200 && state.phase === 'explore'; stepCount += 1) {
+          const f = state.dungeon;
+          const start = f.playerPos.y * f.width + f.playerPos.x;
+          const dist = new Int32Array(f.width * f.height).fill(-1);
+          const first = new Int8Array(f.width * f.height).fill(-1);
+          const q = [start];
+          dist[start] = 0;
+          const dx = [0, 1, 0, -1];
+          const dy = [-1, 0, 1, 0];
+          for (let h = 0; h < q.length; h += 1) {
+            const c = q[h]!;
+            const cx = c % f.width;
+            const cy = Math.trunc(c / f.width);
+            for (let d = 0; d < 4; d += 1) {
+              const nx = cx + dx[d]!;
+              const ny = cy + dy[d]!;
+              if (nx < 0 || nx >= f.width || ny < 0 || ny >= f.height) continue;
+              const ni = ny * f.width + nx;
+              if (dist[ni] !== -1 || f.tiles[ni] === 'wall') continue;
+              dist[ni] = dist[c]! + 1;
+              first[ni] = first[c] === -1 ? d : first[c]!;
+              q.push(ni);
+            }
+          }
+          const enc = f.encounters.find((e) => !e.resolved && dist[e.pos.y * f.width + e.pos.x]! > 0);
+          if (enc === undefined) break;
+          state = step(state, { type: 'move', dir: dirs[first[enc.pos.y * f.width + enc.pos.x]!]! }, singlePack);
+        }
+        return { state, singlePack };
+      };
+
+      const runFullLockstep = (
+        ds: CodexDataset,
+        seed: number,
+        starters: readonly string[],
+        enemySpeciesId: string,
+        turns: number,
+      ) => {
+        const pack = buildContentPack(ds);
+        const actions = Array.from({ length: turns }, () => ({ type: 'use_skill' as const, skillIndex: 0 }));
+        const entered = enterRealSeed(pack, seed, starters, enemySpeciesId);
+        let state = entered.state;
+        const simTrace = runStandaloneBattleTrace(ds, {
+          seed,
+          floor: 1,
+          starterSpeciesIds: starters,
+          enemySpeciesId,
+          mode: 'normalized_entry',
+          turnOrder: 'spd',
+          actions,
+        });
+        const pairs: { frame: number; real: ReturnType<typeof projectRealBattleFrame>; sim: (typeof simTrace.frames)[number] }[] = [];
+        for (let i = 0; i < actions.length && state.phase === 'battle'; i += 1) {
+          const lastBattle = state.battle!;
+          const preParty = state.party;
+          state = step(state, { type: 'use_skill', skillIndex: 0 }, entered.singlePack);
+          const real = projectRealBattleFrame(state, i + 1, lastBattle, actions[i], preParty);
+          const sim = simTrace.frames[i + 1]!;
+          pairs.push({ frame: i + 1, real, sim });
+        }
+        return { pairs, finalPhase: state.phase };
+      };
+
+      // Q10p-1 (P0): Canonical ['seal_jade','echo_bamboo'] vs echo_knell (seed 20260701):
+      // Turn 3 enemy dischargeEcho kills seal_jade -> MUST promote echo_bamboo (on_enter echo_rustle -> vulnerable: 2)
+      // BEFORE echo_knell's EOT decay (2 -> 1), so Turn 5 echo_knell has vulnerable=0 and hp=8 (NOT 4).
+      const p1 = runFullLockstep(CODEX_DATASET, 20260701, ['seal_jade', 'echo_bamboo'], 'echo_knell', 6);
+      expect(p1.pairs.length).toBeGreaterThanOrEqual(5);
+      expect(p1.pairs[4]!.real.phase).toBe('battle');
+      expect(p1.pairs[4]!.real.enemies[0]!.hp).toBe(8);
+      expect(p1.pairs[4]!.sim.enemies[0]!.hp).toBe(8);
+      for (const pair of p1.pairs) {
+        expect(pair.sim.frameHash, `Q10p-1 frame ${String(pair.frame)}`).toBe(pair.real.frameHash);
+      }
+
+      // Q10p-2 (P1): EOT on_turn_end (echo_wind) -> shield_broken -> on_break (uni_root_crack) finishing enemy
+      // MUST preserve inPostCastEot latch so player's earlier non-damage echo_lullaby calm_hostility (-14: 30 -> 16) applies,
+      // while mid-turn ember_recoil status_damage MUST NOT prematurely latch inPostCastEot.
+      const p2LastBattle = {
+        turn: 1,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        pactFactors: { chanceBp: 4000, conditionMet: true },
+        enemies: [
+          {
+            uid: 'enemy_0',
+            speciesId: 'seal_stele',
+            row: 'front' as const,
+            hp: 5,
+            maxHp: 100,
+            atk: 12,
+            def: 10,
+            spd: 8,
+            shield: 3,
+            charge: 1,
+            weakness: 0,
+            hostility: 30,
+            skillIds: ['seal_etch'],
+            statuses: [],
+          },
+        ],
+      };
+      const p2Party = {
+        activeIndex: 0,
+        members: [
+          {
+            uid: 'party_0',
+            speciesId: 'echo_well',
+            row: 'front' as const,
+            hp: 90,
+            maxHp: 90,
+            atk: 15,
+            def: 10,
+            spd: 14,
+            shield: 10,
+            charge: 2,
+            weakness: 0,
+            hostility: 0,
+            skillIds: ['echo_ripple', 'echo_lullaby', 'echo_wind'],
+            statuses: [],
+          },
+        ],
+      };
+      const p2StateEotBreak = {
+        phase: 'explore' as const,
+        battle: null,
+        floorHostility: 0,
+        party: p2Party,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'echo_wind',
+            damage: 0,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 3,
+          },
+          { type: 'shield_broken', targetUid: 'enemy_0' },
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'uni_root_crack',
+            damage: 5,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+        ],
+      };
+      const p2FrameA = projectRealBattleFrame(
+        p2StateEotBreak as unknown as RunState,
+        1,
+        p2LastBattle as unknown as BattleState,
+        { type: 'use_skill', skillIndex: 1 },
+        p2Party as unknown as RunState['party'],
+      );
+      expect(p2FrameA.enemies[0]!.hostility).toBe(16);
+
+      // Part B: mid-turn ember_recoil + mid-turn non-EOT KO before slower player acts MUST NOT apply echo_lullaby calm_hostility
+      const p2StateMidRecoil = {
+        phase: 'explore' as const,
+        battle: null,
+        floorHostility: 0,
+        party: p2Party,
+        lastEvents: [
+          {
+            type: 'status_damage',
+            targetUid: 'enemy_0',
+            statusId: 'ember_recoil',
+            damage: 2,
+            blockedByShield: 0,
+            remainingHp: 3,
+            stacks: 1,
+          },
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'echo_rustle',
+            damage: 3,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+        ],
+      };
+      const p2FrameB = projectRealBattleFrame(
+        p2StateMidRecoil as unknown as RunState,
+        1,
+        p2LastBattle as unknown as BattleState,
+        { type: 'use_skill', skillIndex: 1 },
+        p2Party as unknown as RunState['party'],
+      );
+      expect(p2FrameB.enemies[0]!.hostility).toBe(30);
+
+      // Q10p-3 (P1): Player non-damage on_hit calm_hostility (uni_tide_calm -8) on terminal gameover frames
+      const p3a = runFullLockstep(CODEX_DATASET, 20260701, ['echo_tide'], 'echo_knell', 8);
+      expect(p3a.finalPhase).toBe('gameover');
+      const p3aLast = p3a.pairs[p3a.pairs.length - 1]!;
+      expect(p3aLast.real.enemies[0]!.hostility).toBe(2);
+      expect(p3aLast.real.frameHash).toBe(p3aLast.sim.frameHash);
+
+      const p3b = runFullLockstep(CODEX_DATASET, 20260701, ['echo_tide'], 'ember_locust', 6);
+      expect(p3b.finalPhase).toBe('gameover');
+      const p3bLast = p3b.pairs[p3b.pairs.length - 1]!;
+      expect(p3bLast.real.enemies[0]!.hostility).toBe(34);
+      expect(p3bLast.real.frameHash).toBe(p3bLast.sim.frameHash);
+
+      // Q10p-4 (P1): Enemy killed mid-cast by promoted bench on_enter (echo_rustle) MUST NOT gain post-damage shield/charge,
+      // while an enemy that finishes its cast before post-cast promotion (0-shield player KO) MUST keep post-damage shield/charge.
+      for (const [enemyId, maxTurns, expectedShield, expectedCharge] of [
+        ['ember_clay', 10, 0, 1],
+        ['ember_mound', 14, 0, 0],
+        ['echo_cymbal', 10, 0, 1],
+      ] as const) {
+        const p4 = runFullLockstep(CODEX_DATASET, 20260701, ['seal_stele', 'echo_bamboo'], enemyId, maxTurns);
+        expect(p4.finalPhase, `Q10p-4 ${enemyId} phase`).toBe('explore');
+        const last = p4.pairs[p4.pairs.length - 1]!;
+        expect(last.real.enemies[0]!.shield, `Q10p-4 ${enemyId} shield`).toBe(expectedShield);
+        expect(last.real.enemies[0]!.charge, `Q10p-4 ${enemyId} charge`).toBe(expectedCharge);
+        for (const pair of p4.pairs) {
+          expect(pair.real.frameHash, `Q10p-4 ${enemyId} frame ${String(pair.frame)}`).toBe(pair.sim.frameHash);
+        }
+      }
+
+      // Case 1 positive guard: 0-shield player KO (no mid-cast cascade) -> enemy finishes ember_mound_pack (+5 shield, +1 charge)
+      // BEFORE bench echo_bamboo promotes & finishes enemy with echo_rustle.
+      const baseStele = CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!;
+      const baseMound = CODEX_DATASET.species.find((s) => s.id === 'ember_mound')!;
+      const p4Frail0: SpeciesDef = {
+        ...baseStele,
+        id: 'sp_q10p4_frail0',
+        stats: { hp: 24, atk: 4, def: 2, spd: 2 },
+        startingShield: 0,
+      };
+      const e4LowMound: SpeciesDef = {
+        ...baseMound,
+        id: 'sp_q10p4_mound',
+        stats: { hp: 20, atk: 55, def: 2, spd: 30 },
+        startingShield: 0,
+        skillIds: ['ember_mound_pack', 'ember_mound_pack', 'ember_mound_pack'],
+      };
+      const p4StrongBamboo: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_bamboo')!,
+        id: 'sp_q10p4_bamboo',
+        stats: { hp: 82, atk: 60, def: 8, spd: 16 },
+        startingShield: 0,
+      };
+      const dsP4PostCast: CodexDataset = {
+        ...CODEX_DATASET,
+        species: [p4Frail0, e4LowMound, p4StrongBamboo, ...CODEX_DATASET.species],
+      };
+      const p4Post = runFullLockstep(dsP4PostCast, 20260701, ['sp_q10p4_frail0', 'sp_q10p4_bamboo'], 'sp_q10p4_mound', 2);
+      expect(p4Post.finalPhase).toBe('explore');
+      const p4PostLast = p4Post.pairs[p4Post.pairs.length - 1]!;
+      expect(p4PostLast.sim.enemies[0]!.charge).toBe(2);
+      expect(p4PostLast.real.enemies[0]!.charge).toBe(2);
+      expect(p4PostLast.real.enemies[0]!.shield).toBe(p4PostLast.sim.enemies[0]!.shield);
+      expect(p4PostLast.real.frameHash).toBe(p4PostLast.sim.frameHash);
+
+      // Q10p-5 (P1): Non-breaking player strip_shield (echo_surge strip 8) on terminal gameover frames
+      // MUST deduct stripped shield before ev.blockedByShield (seal_edict 15-8-5=2, seal_gate 15-8=7).
+      const p5a = runFullLockstep(CODEX_DATASET, 10001, ['echo_tide'], 'seal_edict', 12);
+      expect(p5a.finalPhase).toBe('gameover');
+      const p5aLast = p5a.pairs[p5a.pairs.length - 1]!;
+      expect(p5aLast.real.enemies[0]!.shield).toBe(2);
+      expect(p5aLast.real.frameHash).toBe(p5aLast.sim.frameHash);
+
+      const p5b = runFullLockstep(CODEX_DATASET, 10001, ['echo_tide'], 'seal_gate', 10);
+      expect(p5b.finalPhase).toBe('gameover');
+      const p5bLast = p5b.pairs[p5b.pairs.length - 1]!;
+      expect(p5bLast.real.enemies[0]!.shield).toBe(7);
+      expect(p5bLast.real.frameHash).toBe(p5bLast.sim.frameHash);
+
+      // Q10p-6 (P1): Enemy strip_shield -> on_break (uni_root_crack) killing sole player BEFORE enemy active skill
+      // emits attack_resolved (corrode_thorn T4 corrode_briar) MUST still replay corrode_briar post-cast chargeGain (+1 -> 3).
+      const p6 = runFullLockstep(CODEX_DATASET, 10001, ['echo_tide'], 'corrode_thorn', 6);
+      expect(p6.finalPhase).toBe('gameover');
+      const p6Last = p6.pairs[p6.pairs.length - 1]!;
+      expect(p6Last.real.enemies[0]!.charge).toBe(3);
+      expect(p6Last.real.frameHash).toBe(p6Last.sim.frameHash);
+    });
+
+    it('[Q10p-R1..R7] closes all 6 Red-Team P1 blockers + P2 passive-promotion parity: partial active_switched stack flush, strip-only enemyShieldBrokenByStrip consume, nested/sibling/simultaneous-break on_break observable player/enemy on_hit replay, multi-enemy bounded strip_shield lookahead, and passive-depth promotion parity', () => {
+      const enterRealCommon = (
+        pack: ReturnType<typeof buildContentPack>,
+        seed: number,
+        starters: readonly string[],
+        enemySpeciesId: string,
+        partnerSpeciesId?: string,
+      ): { state: RunState; singlePack: ReturnType<typeof buildContentPack> } => {
+        const singlePack = {
+          ...pack,
+          encounters: [
+            {
+              floorMin: 1,
+              floorMax: 1,
+              speciesId: enemySpeciesId,
+              ...(partnerSpeciesId !== undefined ? { partnerSpeciesId } : {}),
+              weight: 10,
+              tier: 'common' as const,
+            },
+          ],
+        };
+        let state = createRun(seed, {
+          starterParty: starters.map((speciesId) => ({ speciesId })),
+          content: singlePack,
+          maxFloors: 1,
+        });
+        const dirs = ['up', 'right', 'down', 'left'] as const;
+        const dx = [0, 1, 0, -1];
+        const dy = [-1, 0, 1, 0];
+        for (let stepCount = 0; stepCount < 200 && state.phase === 'explore'; stepCount += 1) {
+          const f = state.dungeon;
+          const w = f.width;
+          const h = f.height;
+          let chosenDir = -1;
+          for (const avoidElite of [true, false]) {
+            const blocked = new Uint8Array(w * h);
+            for (const sh of f.shrines) {
+              if (!sh.claimed) blocked[sh.pos.y * w + sh.pos.x] = 1;
+            }
+            for (const e of f.encounters) {
+              if (!e.resolved && (e.tier !== 'common' || e.speciesId !== enemySpeciesId)) {
+                blocked[e.pos.y * w + e.pos.x] = 1;
+                if (avoidElite) {
+                  for (let y = 0; y < h; y += 1) {
+                    for (let x = 0; x < w; x += 1) {
+                      if (Math.abs(x - e.pos.x) + Math.abs(y - e.pos.y) <= e.aggroRadius + 1) {
+                        blocked[y * w + x] = 1;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            const start = f.playerPos.y * w + f.playerPos.x;
+            blocked[start] = 0;
+            const q = [start];
+            const dist = new Int32Array(w * h).fill(-1);
+            const first = new Int8Array(w * h).fill(-1);
+            dist[start] = 0;
+            for (let head = 0; head < q.length; head += 1) {
+              const c = q[head]!;
+              const cx = c % w;
+              const cy = Math.trunc(c / w);
+              for (let d = 0; d < 4; d += 1) {
+                const nx = cx + dx[d]!;
+                const ny = cy + dy[d]!;
+                if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                const ni = ny * w + nx;
+                if (dist[ni] !== -1 || f.tiles[ni] === 'wall' || blocked[ni] === 1) continue;
+                dist[ni] = dist[c]! + 1;
+                first[ni] = first[c] === -1 ? d : first[c]!;
+                q.push(ni);
+              }
+            }
+            const enc = f.encounters.find(
+              (e) =>
+                !e.resolved &&
+                e.tier === 'common' &&
+                e.speciesId === enemySpeciesId &&
+                dist[e.pos.y * w + e.pos.x]! > 0,
+            );
+            if (enc !== undefined) {
+              chosenDir = first[enc.pos.y * w + enc.pos.x]!;
+              break;
+            }
+          }
+          if (chosenDir < 0) break;
+          state = step(state, { type: 'move', dir: dirs[chosenDir]! }, singlePack);
+        }
+        return { state, singlePack };
+      };
+
+      const baseStele = CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!;
+      const baseBamboo = CODEX_DATASET.species.find((s) => s.id === 'echo_bamboo')!;
+      const baseNiter = CODEX_DATASET.species.find((s) => s.id === 'corrode_niter')!;
+      const baseKnell = CODEX_DATASET.species.find((s) => s.id === 'echo_knell')!;
+      const baseTide = CODEX_DATASET.species.find((s) => s.id === 'echo_tide')!;
+      const baseThorn = CODEX_DATASET.species.find((s) => s.id === 'corrode_thorn')!;
+      const baseRust = CODEX_DATASET.species.find((s) => s.id === 'corrode_rust')!;
+
+      const runCustomSingle = (
+        ds: CodexDataset,
+        starters: readonly string[],
+        enemyId: string,
+        turns = 3,
+        seed = 10001,
+      ) => {
+        const pack = buildContentPack(ds);
+        const actions = Array.from({ length: turns }, () => ({ type: 'use_skill' as const, skillIndex: 0 }));
+        const entered = enterRealCommon(pack, seed, starters, enemyId);
+        let state = entered.state;
+        const simTrace = runStandaloneBattleTrace(ds, {
+          seed,
+          floor: 1,
+          starterSpeciesIds: starters,
+          enemySpeciesId: enemyId,
+          mode: 'normalized_entry',
+          turnOrder: 'spd',
+          actions,
+        });
+        let lastReal = projectRealBattleFrame(state, 0, state.battle!);
+        let lastSim = simTrace.frames[0]!;
+        for (let i = 0; i < actions.length && state.phase === 'battle'; i += 1) {
+          const lb = state.battle!;
+          const pp = state.party;
+          state = step(state, { type: 'use_skill', skillIndex: 0 }, entered.singlePack);
+          lastReal = projectRealBattleFrame(state, i + 1, lb, actions[i], pp);
+          lastSim = simTrace.frames[i + 1]!;
+        }
+        return { real: lastReal, sim: lastSim, phase: state.phase };
+      };
+
+      // R1 (P1 #1): active_switched MUST flush only the completed inner on_break frame (corrode_niter_flare),
+      // NOT the still-paused outer active cast (corrode_niter_bite), when promoted echo_bamboo kills corrode_niter mid-cascade.
+      const r1P0: SpeciesDef = { ...baseStele, id: 'sp_r1_p0', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 5 };
+      const r1P1: SpeciesDef = { ...baseBamboo, id: 'sp_r1_p1', stats: { hp: 82, atk: 80, def: 8, spd: 16 }, startingShield: 0 };
+      const r1E0: SpeciesDef = { ...baseNiter, id: 'sp_r1_e0', stats: { hp: 20, atk: 85, def: 2, spd: 30 }, startingShield: 0 };
+      const r1a = runCustomSingle(
+        { ...CODEX_DATASET, species: [r1P0, r1P1, r1E0, ...CODEX_DATASET.species] },
+        ['sp_r1_p0', 'sp_r1_p1'],
+        'sp_r1_e0',
+        2,
+      );
+      expect(r1a.phase).toBe('explore');
+      expect(r1a.sim.enemies[0]!.charge).toBe(1);
+      expect(r1a.real.enemies[0]!.charge).toBe(1);
+      expect(r1a.real.frameHash).toBe(r1a.sim.frameHash);
+
+      // R1B (pure Q10p-4 nested active + on_break): corrode_niter_bite breaks & KOs P0 -> P1 promotes ->
+      // corrode_niter_flare KOs 0-shield P1 -> P2 echo_bamboo promotes & KOs corrode_niter mid-bite -> charge stays 1!
+      const r1bP0: SpeciesDef = { ...baseStele, id: 'sp_r1b_p0', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 12 };
+      const r1bP1: SpeciesDef = { ...baseStele, id: 'sp_r1b_p1', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 0 };
+      const r1b = runCustomSingle(
+        { ...CODEX_DATASET, species: [r1bP0, r1bP1, r1P1, r1E0, ...CODEX_DATASET.species] },
+        ['sp_r1b_p0', 'sp_r1b_p1', 'sp_r1_p1'],
+        'sp_r1_e0',
+        2,
+      );
+      expect(r1b.phase).toBe('explore');
+      expect(r1b.sim.enemies[0]!.charge).toBe(1);
+      expect(r1b.real.enemies[0]!.charge).toBe(1);
+      expect(r1b.real.frameHash).toBe(r1b.sim.frameHash);
+
+      // R2 (P1 #2): Non-strip on_break (corrode_niter_flare) MUST NOT consume enemyShieldBrokenByStrip,
+      // so outer corrode_niter_bite damage does not double-strip enemy's fresh uni_rubble_ward (+7 shield).
+      const r2P0: SpeciesDef = { ...baseNiter, id: 'sp_r2_p0', stats: { hp: 24, atk: 12, def: 2, spd: 30 }, startingShield: 0 };
+      const r2E0: SpeciesDef = {
+        ...baseStele,
+        id: 'sp_r2_e0',
+        stats: { hp: 100, atk: 55, def: 12, spd: 8 },
+        startingShield: 5,
+        skillIds: ['ember_mound_pack', 'ember_mound_pack', 'uni_rubble_ward'],
+      };
+      const r2 = runCustomSingle(
+        { ...CODEX_DATASET, species: [r2P0, r2E0, ...CODEX_DATASET.species] },
+        ['sp_r2_p0'],
+        'sp_r2_e0',
+        2,
+      );
+      expect(r2.phase).toBe('gameover');
+      expect(r2.real.enemies[0]!.shield).toBe(r2.sim.enemies[0]!.shield);
+      expect(r2.real.frameHash).toBe(r2.sim.frameHash);
+
+      // R3 (P1 #3): Nested depth-2 on_break returning to depth-1 on_break AND sibling depth-1 on_break
+      // MUST replay echo_tide's uni_tide_calm (-8 hostility) accurately when observable in state.lastEvents.
+      const r3aP0: SpeciesDef = { ...baseStele, id: 'sp_r3a_p0', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 5 };
+      const r3aP1: SpeciesDef = { ...baseStele, id: 'sp_r3a_p1', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 2 };
+      const r3aP2: SpeciesDef = { ...baseTide, id: 'sp_r3a_p2', stats: { hp: 30, atk: 4, def: 8, spd: 2 }, startingShield: 0 };
+      const r3aE0: SpeciesDef = { ...baseKnell, id: 'sp_r3a_e0', stats: { hp: 100, atk: 18, def: 14, spd: 30 }, startingShield: 0 };
+      const r3a = runCustomSingle(
+        { ...CODEX_DATASET, species: [r3aP0, r3aP1, r3aP2, r3aE0, ...CODEX_DATASET.species] },
+        ['sp_r3a_p0', 'sp_r3a_p1', 'sp_r3a_p2'],
+        'sp_r3a_e0',
+        2,
+      );
+      expect(r3a.phase).toBe('gameover');
+      expect(r3a.real.enemies[0]!.hostility).toBe(r3a.sim.enemies[0]!.hostility);
+      expect(r3a.real.frameHash).toBe(r3a.sim.frameHash);
+
+      const r3bP0: SpeciesDef = { ...baseStele, id: 'sp_r3b_p0', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 2 };
+      const r3bP1: SpeciesDef = { ...baseTide, id: 'sp_r3b_p1', stats: { hp: 32, atk: 4, def: 8, spd: 2 }, startingShield: 2 };
+      const r3bE0: SpeciesDef = {
+        ...baseKnell,
+        id: 'sp_r3b_e0',
+        stats: { hp: 100, atk: 24, def: 12, spd: 30 },
+        startingShield: 0,
+        skillIds: ['echo_cymbal_wave', 'echo_cymbal_wave', 'uni_root_crack'],
+      };
+      const r3b = runCustomSingle(
+        { ...CODEX_DATASET, species: [r3bP0, r3bP1, r3bE0, ...CODEX_DATASET.species] },
+        ['sp_r3b_p0', 'sp_r3b_p1'],
+        'sp_r3b_e0',
+        2,
+      );
+      expect(r3b.phase).toBe('gameover');
+      expect(r3b.real.enemies[0]!.hostility).toBe(r3b.sim.enemies[0]!.hostility);
+      expect(r3b.real.frameHash).toBe(r3b.sim.frameHash);
+
+      // R4 (P1 #4): 2-enemy encounter where E0's strip_shield -> on_break kills P0 (emitting no E0 active attack_resolved)
+      // and E1 subsequently uses strip_shield (corrode_rend) on P1 -> forward lookahead MUST NOT cross actors into E1!
+      const r4P0: SpeciesDef = { ...baseStele, id: 'sp_r4_p0', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 5 };
+      const r4P1: SpeciesDef = { ...baseStele, id: 'sp_r4_p1', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 0 };
+      const r4E0: SpeciesDef = { ...baseThorn, id: 'sp_r4_e0', stats: { hp: 100, atk: 70, def: 10, spd: 35 }, startingShield: 0 };
+      const r4E1: SpeciesDef = {
+        ...baseRust,
+        id: 'sp_r4_e1',
+        stats: { hp: 100, atk: 70, def: 10, spd: 25 },
+        startingShield: 0,
+        skillIds: ['corrode_rend', 'corrode_rend', 'uni_iron_break'],
+      };
+      const dsR4: CodexDataset = {
+        ...CODEX_DATASET,
+        species: [r4P0, r4P1, r4E0, r4E1, ...CODEX_DATASET.species],
+      };
+      const packR4 = buildContentPack(dsR4);
+      const r4Enter = enterRealCommon(packR4, 10001, ['sp_r4_p0', 'sp_r4_p1'], 'sp_r4_e0', 'sp_r4_e1');
+      const r4LastB = r4Enter.state.battle!;
+      const r4PreP = r4Enter.state.party;
+      const r4After = step(r4Enter.state, { type: 'use_skill', skillIndex: 0 }, r4Enter.singlePack);
+      expect(r4After.phase).toBe('gameover');
+      const r4Frame = projectRealBattleFrame(
+        r4After,
+        1,
+        r4LastB,
+        { type: 'use_skill', skillIndex: 0 },
+        r4PreP,
+      );
+      expect(r4Frame.enemies[0]!.charge).toBe(2);
+      expect(r4Frame.enemies[1]!.charge).toBe(2);
+
+      // R5 (P2 #5): Enemy on_turn_end passive breaking shield & killing P0 MUST finish its post-damage shield
+      // BEFORE bench echo_bamboo promotes (matching src/sim/battle/passives.ts:340-372).
+      const skEotDmgShield: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_r5_eot_dmg_sh',
+        name: '末息震壁',
+        trigger: 'on_turn_end',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [
+          { kind: 'damage', power: 40 },
+          { kind: 'shield', power: 8 },
+        ],
+      };
+      const skPassWait: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_r5_wait',
+        name: '静守',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        chargeGain: 0,
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const r5P0: SpeciesDef = { ...baseStele, id: 'sp_r5_p0', stats: { hp: 24, atk: 4, def: 2, spd: 2 }, startingShield: 2, skillIds: ['sk_r5_wait', 'sk_r5_wait', 'sk_r5_wait'] };
+      const r5E0: SpeciesDef = { ...baseStele, id: 'sp_r5_e0', stats: { hp: 50, atk: 40, def: 10, spd: 30 }, startingShield: 0, skillIds: ['sk_r5_wait', 'sk_r5_wait', 'sk_r5_eot_dmg_sh'] };
+      const r5 = runCustomSingle(
+        {
+          ...CODEX_DATASET,
+          skills: [skEotDmgShield, skPassWait, ...CODEX_DATASET.skills],
+          species: [r5P0, r5E0, ...CODEX_DATASET.species],
+        },
+        ['sp_r5_p0', 'echo_bamboo'],
+        'sp_r5_e0',
+        1,
+      );
+      expect(r5.phase).toBe('battle');
+      expect(r5.sim.enemies[0]!.hp).toBe(r5.real.enemies[0]!.hp);
+      expect(r5.sim.enemies[0]!.shield).toBe(r5.real.enemies[0]!.shield);
+      expect(r5.real.frameHash).toBe(r5.sim.frameHash);
+
+      // R6 (Round-2 P1 #1): Simultaneous shield-break + non-lethal HP damage in depth-1 echo_knell_ring
+      // triggers depth-2 echo_knell_ring BEFORE P1's uni_tide_calm (-8 hostility -> 26).
+      // didNonDamageOnHitExecute MUST scan past the intervening on_break wave to observe P1's uni_tide_calm!
+      const r6P0: SpeciesDef = { ...baseStele, id: 'sp_r6_p0', stats: { hp: 24, atk: 4, def: 6, spd: 2 }, startingShield: 5 };
+      const r6P1: SpeciesDef = { ...baseTide, id: 'sp_r6_p1', stats: { hp: 34, atk: 4, def: 6, spd: 2 }, startingShield: 2 };
+      const r6P2: SpeciesDef = { ...baseStele, id: 'sp_r6_p2', stats: { hp: 24, atk: 4, def: 6, spd: 2 }, startingShield: 0 };
+      const r6E0: SpeciesDef = { ...baseKnell, id: 'sp_r6_e0', stats: { hp: 100, atk: 55, def: 10, spd: 30 }, startingShield: 0 };
+      const r6 = runCustomSingle(
+        { ...CODEX_DATASET, species: [r6P0, r6P1, r6P2, r6E0, ...CODEX_DATASET.species] },
+        ['sp_r6_p0', 'sp_r6_p1', 'sp_r6_p2'],
+        'sp_r6_e0',
+        2,
+        20260701,
+      );
+      expect(r6.phase).toBe('gameover');
+      expect(r6.sim.enemies[0]!.hostility).toBe(26);
+      expect(r6.real.enemies[0]!.hostility).toBe(26);
+      expect(r6.real.frameHash).toBe(r6.sim.frameHash);
+
+      // R7 (Round-2 P1 #2): Depth-2 passive executeSkill MUST NOT call getActivePlayer(ctx) to promote P1 mid-passive
+      // when depth-1 echo_knell_ring KO'd P0 and broke P1's shield (matching src/sim/battle/passives.ts:182: activeIndex stays 0!).
+      const r7P0: SpeciesDef = { ...baseStele, id: 'sp_r7_p0', stats: { hp: 24, atk: 4, def: 4, spd: 2 }, startingShield: 5 };
+      const r7P1: SpeciesDef = { ...baseTide, id: 'sp_r7_p1', stats: { hp: 34, atk: 4, def: 4, spd: 2 }, startingShield: 2 };
+      const r7P2: SpeciesDef = { ...baseStele, id: 'sp_r7_p2', stats: { hp: 24, atk: 4, def: 4, spd: 2 }, startingShield: 0 };
+      const r7 = runCustomSingle(
+        { ...CODEX_DATASET, species: [r7P0, r7P1, r7P2, r6E0, ...CODEX_DATASET.species] },
+        ['sp_r7_p0', 'sp_r7_p1', 'sp_r7_p2'],
+        'sp_r6_e0',
+        2,
+        20260701,
+      );
+      expect(r7.phase).toBe('gameover');
+      expect(r7.real.activeIndex).toBe(0);
+      expect(r7.sim.activeIndex).toBe(0);
+      expect(r7.real.frameHash).toBe(r7.sim.frameHash);
+    });
   });
 });

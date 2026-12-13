@@ -1318,12 +1318,12 @@ function applyDamageHit(
 
   const survivedWithHpDamage = hpLost > 0 && isAlive(defender);
   if (ctx.strictLiveParity && (shieldBrokenNow || survivedWithHpDamage)) {
-    // Mirror src/sim/battle/effects.ts:620 + combat.ts:3053-3100 (onImmediateBreakOrHit):
-    // whenever a hit breaks shield OR deals non-lethal HP damage, promote a fainted active player
-    // before on_break/on_hit (or bail early on full party wipe, skipping on_break/on_hit),
-    // and re-check active liveness after passives resolve.
+    // Mirror src/sim/battle/effects.ts:620 + combat.ts:3053-3100 vs passives.ts:340-372:
+    // active skills (skill.trigger === 'active') promote a fainted active player inside onImmediateBreakOrHit
+    // before on_break/on_hit (or bail early on full party wipe), and re-check active liveness after passives;
+    // passive skills (on_break/on_turn_end/on_enter) trigger hit/break cascades without mid-passive promotion.
     let breakTarget = defender;
-    if (defender.side === 'player') {
+    if (defender.side === 'player' && skill.trigger === 'active') {
       const prevActive = ctx.playerSquad[ctx.activePlayerIndex];
       if (prevActive === undefined || !isAlive(prevActive)) {
         const promoted = getActivePlayer(ctx);
@@ -1341,7 +1341,7 @@ function applyDamageHit(
     if (survivedWithHpDamage && isAlive(defender) && !defender.onHitTriggeredThisTurn) {
       triggerPassiveSkills(ctx, defender, 'on_hit', attacker, depth + 1);
     }
-    if (defender.side === 'player') {
+    if (defender.side === 'player' && skill.trigger === 'active') {
       const curActive = ctx.playerSquad[ctx.activePlayerIndex];
       if (curActive === undefined || !isAlive(curActive)) {
         getActivePlayer(ctx);
@@ -1355,7 +1355,7 @@ function applyDamageHit(
   }
 
   // Legacy simulateRun/runBattle (!strictLiveParity) preserves pre-call onHitTriggeredThisTurn = true
-  // alongside the calibrated depth + 1 double-increment boundary (L1159) to keep all 66 R1-Track C-1 curves intact.
+  // alongside the calibrated depth + 1 double-increment boundary (L1160) to keep all 66 R1-Track C-1 curves intact.
   if (survivedWithHpDamage && !defender.onHitTriggeredThisTurn) {
     defender.onHitTriggeredThisTurn = true;
     triggerPassiveSkills(ctx, defender, 'on_hit', attacker, depth + 1);
@@ -1435,7 +1435,33 @@ function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): v
     if (source.side === 'player') {
       addDamageRecord(ctx.speciesDamageDealt, source.species.id, totalEcho);
     }
-    if (hadShield && target.shield === 0) {
+    if (ctx.strictLiveParity && target.side === 'player') {
+      // Mirror src/sim/battle/combat.ts:3695-3724: when enemy EOT echo discharge faints the active player,
+      // promote the bench replacement (firing on_enter BEFORE on_break and BEFORE enemy EOT transient decay),
+      // bail immediately on party wipe, and only trigger on_break if source survived on_enter.
+      let breakTarget = target;
+      if (!isAlive(target)) {
+        const prevActive = ctx.playerSquad[ctx.activePlayerIndex];
+        const promoted = getActivePlayer(ctx);
+        if (promoted === undefined) {
+          if (depth === 0) syncEnemyRowsInPlace(ctx);
+          return;
+        }
+        if (target === prevActive) {
+          breakTarget = promoted;
+        }
+      }
+      if (hadShield && target.shield === 0) {
+        target.shieldBroken = true;
+        if (isAlive(source)) {
+          triggerPassiveSkills(ctx, source, 'on_break', breakTarget, depth + 1);
+          const curActive = ctx.playerSquad[ctx.activePlayerIndex];
+          if (curActive === undefined || !isAlive(curActive)) {
+            getActivePlayer(ctx);
+          }
+        }
+      }
+    } else if (hadShield && target.shield === 0) {
       target.shieldBroken = true;
       if (source.side === 'player' && isAlive(target) && ctx.relicAgg.weaknessOnBreak > 0) {
         target.statuses.weakness = Math.min(
@@ -1470,7 +1496,7 @@ function executeSkill(
     caster.side === 'player'
       ? ctx.enemies
       : (() => {
-          const active = getActivePlayer(ctx);
+          const active = ctx.strictLiveParity && skill.trigger !== 'active' ? (ctx.playerSquad[ctx.activePlayerIndex] !== undefined && isAlive(ctx.playerSquad[ctx.activePlayerIndex]!) ? ctx.playerSquad[ctx.activePlayerIndex] : undefined) : getActivePlayer(ctx);
           if (!ctx.strictLiveParity) {
             return active !== undefined ? [active] : [];
           }
@@ -1899,7 +1925,7 @@ function resolveEffect(
               t.statuses.weakness + ctx.relicAgg.weaknessOnBreak,
             );
           }
-          if (ctx.strictLiveParity && t.side === 'player') {
+          if (ctx.strictLiveParity && t.side === 'player' && skill.trigger === 'active') {
             const prevActive = ctx.playerSquad[ctx.activePlayerIndex];
             if (prevActive === undefined || !isAlive(prevActive)) {
               if (getActivePlayer(ctx) === undefined) {
@@ -1908,7 +1934,7 @@ function resolveEffect(
             }
           }
           triggerPassiveSkills(ctx, caster, 'on_break', t, depth + 1);
-          if (ctx.strictLiveParity && t.side === 'player') {
+          if (ctx.strictLiveParity && t.side === 'player' && skill.trigger === 'active') {
             const curActive = ctx.playerSquad[ctx.activePlayerIndex];
             if (curActive === undefined || !isAlive(curActive)) {
               getActivePlayer(ctx);
@@ -2434,10 +2460,25 @@ function processEndOfTurnEffects(ctx: BattleContext, unit: CombatUnit): void {
       ? ctx.enemies.find(isAlive)
       : getActivePlayer(ctx);
   triggerPassiveSkills(ctx, unit, 'on_turn_end', opp, 0);
+  if (ctx.strictLiveParity && unit.side === 'enemy') {
+    const curActive = ctx.playerSquad[ctx.activePlayerIndex];
+    if (curActive === undefined || !isAlive(curActive)) {
+      if (getActivePlayer(ctx) === undefined) {
+        return;
+      }
+    }
+  }
 
   // Pending Echo discharge
-  if (isAlive(unit)) {
+  if (
+    isAlive(unit) &&
+    (!ctx.strictLiveParity || (ctx.playerSquad.some(isAlive) && ctx.enemies.some(isAlive)))
+  ) {
     dischargeEcho(ctx, unit, 0);
+  }
+
+  if (ctx.strictLiveParity && (!isAlive(unit) || !ctx.playerSquad.some(isAlive))) {
+    return;
   }
 
   // Decay transient debuffs & (in legacy non-strict mode) per-unit cooldowns
