@@ -14378,7 +14378,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(isHardUiLayoutViolationKind('pact_popover_overflow_uncued')).toBe(true);
     expect(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS).toContain('pact-overflow-keyboard-scroll');
 
-    // (2) Scheduling parity ([QA-R53-1]): eligible strictly on Boss Turn 1 (zero per-battle / T2..TN pause overhead)
+    // (2) Scheduling parity ([QA-R53-1] + R47 live Boss T2 unlock): eligible strictly on Boss T1..T2
+    //     (zero non-boss polling & zero T3..TN polling, while catching Phase-1-pact-locked Boss T2 unlock)
     const eligibleNoRelicT1 = resolveEligibleDeepBattlePopoverCheckpoints(
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
       { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: false, isBoss: false },
@@ -14389,16 +14390,21 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: false },
     );
     expect(eligibleNonBossRelic.has('pact-overflow-keyboard-scroll')).toBe(false);
-    const eligibleBossT2 = resolveEligibleDeepBattlePopoverCheckpoints(
-      new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
-      { battleTurn: 2, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: true },
-    );
-    expect(eligibleBossT2.has('pact-overflow-keyboard-scroll')).toBe(false);
     const eligibleBossT1 = resolveEligibleDeepBattlePopoverCheckpoints(
       new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
       { battleTurn: 1, livingEnemies: 1, allowRelicLedgerCheck: false, isBoss: true },
     );
     expect(eligibleBossT1.has('pact-overflow-keyboard-scroll')).toBe(true);
+    const eligibleBossT2 = resolveEligibleDeepBattlePopoverCheckpoints(
+      new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
+      { battleTurn: 2, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: true },
+    );
+    expect(eligibleBossT2.has('pact-overflow-keyboard-scroll')).toBe(true);
+    const eligibleBossT3 = resolveEligibleDeepBattlePopoverCheckpoints(
+      new Set(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS),
+      { battleTurn: 3, livingEnemies: 1, allowRelicLedgerCheck: true, isBoss: true },
+    );
+    expect(eligibleBossT3.has('pact-overflow-keyboard-scroll')).toBe(false);
 
     // (3) Live pact-overflow-keyboard-scroll state machine (real-DOM parity with src/ui/hud.ts:6186, 6486-6498, 7863-7935, 12479-12602)
     const mkPactScrollPage = (opts?: {

@@ -7837,8 +7837,12 @@ export function mountHud(
       return;
     }
     const raf = globalThis.requestAnimationFrame;
-    if (typeof raf === 'function') {
-      let completedSync = false;
+    if (typeof raf !== 'function') {
+      pactPopGeomCacheValid = false;
+      return;
+    }
+    let completedSync = false;
+    try {
       const id = raf(() => {
         completedSync = true;
         pactPopGeomCacheRaf = null;
@@ -7847,6 +7851,9 @@ export function mountHud(
       if (!completedSync) {
         pactPopGeomCacheRaf = id;
       }
+    } catch {
+      pactPopGeomCacheRaf = null;
+      pactPopGeomCacheValid = false;
     }
   }
 
@@ -8921,7 +8928,7 @@ export function mountHud(
   // Relic Inspection & Popover Rendering (event-delegated, zero listener leaks)
   // =========================================================================
   const DOWNSIDE_NUM_RE =
-    /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|×\d+(?:\.\d+)?|\d+\/\d+|\d+(?:\.\d+)?[–~-]\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能))|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))/g;
+    /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:\/\d+|(?:\.\d+)?(?:%|(?:[–~-]\d+(?:\.\d+)?)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))))/g;
 
   function populateDownsideDesc(descEl: HTMLElement, text: string): void {
     DOWNSIDE_NUM_RE.lastIndex = 0;
