@@ -71,6 +71,9 @@ export interface HudController {
   setBattleEntranceSkipHint?(visible: boolean, isBoss?: boolean): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
+  canToggleBattlePopoverAfterEntranceSkip?(kind: 'pact' | 'target'): boolean;
+  toggleTargetPopover?(): boolean;
+  togglePactPopover?(): boolean;
   closeTargetPopover?(): void;
   dismissBattleActionPopovers?(): void;
   closeMixer?(): void;
@@ -13283,7 +13286,13 @@ export function mountHud(
     }
 
     if (isTargetInspectKey) {
-      if (mixerOpen || hasVisibleBlockingModal() || isOtherDialogOpen() || !canToggleTargetInspector()) {
+      if (
+        mixerOpen ||
+        hasVisibleBlockingModal() ||
+        isOtherDialogOpen() ||
+        handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+        !canToggleTargetInspector()
+      ) {
         return;
       }
       event.preventDefault();
@@ -14926,6 +14935,53 @@ export function mountHud(
     closeTargetPopover();
   }
 
+  function canToggleBattlePopoverAfterEntranceSkip(kind: 'pact' | 'target'): boolean {
+    if (
+      destroyed ||
+      mixerOpen ||
+      hasVisibleBlockingModal() ||
+      hasOtherVisibleDialog() ||
+      !lastIsBattlePhase ||
+      !lastBindingBaseVisible ||
+      currentInspectedBattle === null
+    ) {
+      return false;
+    }
+    return kind === 'pact'
+      ? currentInspectedBattle.binding !== null
+      : resolveCurrentTargetFoe(currentInspectedBattle) !== null;
+  }
+
+  function toggleTargetPopoverPublic(): boolean {
+    if (
+      destroyed ||
+      mixerOpen ||
+      hasVisibleBlockingModal() ||
+      hasOtherVisibleDialog() ||
+      handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+      !canToggleTargetInspector()
+    ) {
+      return false;
+    }
+    toggleTargetInspectorPinned();
+    return true;
+  }
+
+  function togglePactPopoverPublic(): boolean {
+    if (
+      destroyed ||
+      mixerOpen ||
+      hasVisibleBlockingModal() ||
+      hasOtherVisibleDialog() ||
+      handlers?.isGlobalHotkeyBlocked?.('m') === true ||
+      !canShowPactPopover()
+    ) {
+      return false;
+    }
+    togglePactPopoverPinned();
+    return true;
+  }
+
   function dismissBattleActionPopovers(): void {
     if (destroyed) {
       return;
@@ -14946,6 +15002,9 @@ export function mountHud(
     setBattleEntranceSkipHint,
     cycleSkillInspect,
     clearSkillInspect,
+    canToggleBattlePopoverAfterEntranceSkip,
+    toggleTargetPopover: toggleTargetPopoverPublic,
+    togglePactPopover: togglePactPopoverPublic,
     closeTargetPopover: closeTargetPopoverPublic,
     dismissBattleActionPopovers,
     closeMixer,

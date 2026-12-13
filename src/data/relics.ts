@@ -154,7 +154,7 @@ export const RELICS: readonly RelicDef[] = [
     drawbackText: '裂镜映煞扰乱灵息，全队结契成功率降低 15%，须舍弃频繁结契、转向强控压攻推进（多件结契减成叠加至多 -50%，最终结契率保底 5%）',
     lore: '半面龟裂的青铜古镜，能照见敌势虚实放大其破绽，镜面裂纹却会惊散灵兽亲和。',
   },
-  // ==================== 扩充遗物池 (全池 120 件：combat 67 / dungeon 26 / bond 27) ====================
+  // ==================== 扩充遗物池 (全池 120 件：combat 69 / dungeon 26 / bond 25) ====================
   {
     id: 'relic_bronze_ruler',
     name: '青铜镇尺',
@@ -2108,7 +2108,7 @@ export const RELICS: readonly RelicDef[] = [
     lore: '坍塌边关门楼下掘出的厚胎玄铁方盾，盾面尚存戍火焦痕，持之开阵如城门横前。',
   },
 
-  // ==================== Batch 7B 新增结契遗物 (bond +3 -> 24) ====================
+  // ==================== Batch 7B 新增结契/战斗遗物 (bond +2 -> 23, combat +1 [calm_pendant R69 正名] -> 59) ====================
   {
     id: 'relic_brine_clasp',
     name: '盐露契扣',
@@ -2176,7 +2176,7 @@ export const RELICS: readonly RelicDef[] = [
     lore: '旧窑神龛前织就的赤灰丝绶，余温绵柔而不烈，缠于残薪夜兽身侧可令强敌锋芒顿歇、俯首入契。',
   },
 
-  // ==================== Batch 8A-Part1 新增战斗遗物 (combat +6 -> 64) ====================
+  // ==================== Batch 8A-Part1 新增战斗遗物 (combat +6 -> 65) ====================
   {
     id: 'relic_notched_awl',
     name: '缺锋短锥',
@@ -2307,7 +2307,7 @@ export const RELICS: readonly RelicDef[] = [
     lore: '古道残槐树心雕琢而成的苍绿玉圭，木气沛然勃发，催动木行攻势如老根破石。',
   },
 
-  // ==================== Batch 8A-Part1 新增战斗专精遗物 ([R58 P1-1] 正名归类为 combat，零视野负向、全正交) ====================
+  // ==================== Batch 8A-Part1 新增战斗专精遗物 ([R58 P1-1] 正名归类为 combat，combat +3 -> 68，零视野负向、全正交) ====================
   {
     id: 'relic_stone_girdle',
     name: '负岩束带',
@@ -2371,7 +2371,7 @@ export const RELICS: readonly RelicDef[] = [
     lore: '青纱罩面的薄铜藏雾灯，灯罩微震回响不绝，能将阵中每一次回声余波倍增扩散。',
   },
 
-  // ==================== Batch 8A-Part1 新增结契遗物 ([R69 F3] pulse_bracelet 已正名归入战斗，结契 +2 -> 25) ====================
+  // ==================== Batch 8A-Part1 新增结契遗物 ([R69 F3] pulse_bracelet 已正名归入战斗，combat +1 -> 69, bond +2 -> 25) ====================
   {
     id: 'relic_pulse_bracelet',
     name: '锁脉铜钏',
