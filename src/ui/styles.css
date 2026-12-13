@@ -1875,6 +1875,10 @@
   user-select: none;
 }
 
+.nc-target-pop-scroll-cue .nc-scroll-cue-prefix {
+  white-space: pre;
+}
+
 .nc-target-pop-scroll-cue[hidden] {
   display: none;
 }
@@ -3941,6 +3945,17 @@
   line-height: 1.2;
 }
 
+/* R69-B8J (@mon-core [R127-Play-1][P1]): Ultra-dense 7-8 synergy compaction eliminating 720p endgame horizontal overflow */
+.nc-synergy-strip--ultra-dense {
+  gap: 2px 2px;
+}
+
+.nc-synergy-strip--ultra-dense .nc-synergy-pill {
+  padding: 1px 3px;
+  gap: 1px;
+  letter-spacing: -0.03em;
+}
+
 .nc-synergy-strip--overflow {
   -webkit-mask-image: linear-gradient(
     90deg,
@@ -4921,7 +4936,9 @@
   width: 100%;
   flex: 1 1 auto;
   min-height: 0;
-  padding-bottom: 24px;
+  -webkit-mask-image: none;
+  mask-image: none;
+  padding-bottom: 30px;
 }
 
 .nc-codex-grid-wrap::after {
@@ -5219,6 +5236,17 @@
     to bottom,
     rgba(11, 15, 26, 0) 0%,
     rgba(11, 15, 26, 0.14) 34%,
+    rgba(11, 15, 26, 0.99) 48%,
+    rgba(11, 15, 26, 0.99) 100%
+  );
+}
+
+/* R69-B8J ([R129-5][P1]): Steepen 52px curtain ramp (0..42% <=0.14 WCAG AAA >=7.64:1 -> 48%..100% 0.99 solid) aligned with DETAIL_ACTIVE_OCCLUDING_VEIL_PX = 31 (0..30.16px -> 0.0px AA blind zone) while preserving R69-B8E/B8G baselines above */
+.nc-codex-backdrop .nc-codex-modal > .nc-codex-body .nc-codex-detail-wrap.nc-codex-detail-wrap--has-more-below > .nc-codex-scroll-cue {
+  background: linear-gradient(
+    to bottom,
+    rgba(11, 15, 26, 0) 0%,
+    rgba(11, 15, 26, 0.14) 42%,
     rgba(11, 15, 26, 0.99) 48%,
     rgba(11, 15, 26, 0.99) 100%
   );
@@ -5686,6 +5714,18 @@
   /* R58-B Top-3 #3 + AuditFix: single-row-safe 1440p minimap telemetry chip padding while preserving R52/R53 baseline above */
   .nc-floor-telemetry > .nc-floor-chip {
     padding: 1px 4px;
+  }
+
+  /* R69-B8J ([R129-3][P1]): Outweigh base .nc-minimap-panel > .nc-floor-telemetry (0,2,0)/(0,3,0) at 1440p while preserving R52/R58/R69-B8E baselines above */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry {
+    gap: 3px 4px;
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 4px;
+    letter-spacing: 0;
   }
 }
 
@@ -10811,6 +10851,18 @@
     letter-spacing: 0;
   }
 
+  /* R69-B8J ([R129-3][P1]): Precise 720p single-row 4-chip minimap telemetry budget (<= 190px) with letter-spacing: 0 while preserving R58/R69-B8E baselines above */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry {
+    gap: 3px 3px;
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 3px;
+    letter-spacing: 0;
+  }
+
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 196px;
   }
@@ -10999,6 +11051,13 @@
 
   .nc-codex-modal .nc-codex-skill-card {
     padding: 2px 7px;
+  }
+}
+
+/* R69-B8J (@mon-core [R127-Play-1][P1]): Expand 720p synergy-active relic panel up to min(552px, calc(100% - 704px)) (544px at 1280x720: 1248px dock - 692px party strip - 12px gap, zero flex-shrink overshoot; 8/8 ultra-dense synergies <= 502px <= 522px inner width) */
+@media (min-width: 1121px) and (max-width: 1439px) and (max-height: 780px) {
+  .nc-bottom-dock > .nc-relic-panel.nc-relic-panel--has-synergies {
+    max-width: min(552px, calc(100% - 704px));
   }
 }
 
@@ -11758,6 +11817,18 @@
     padding: 1px 5px;
     letter-spacing: 0;
   }
+
+  /* R69-B8J ([R129-3][P1]): Precise 1024x640 single-row 3-chip minimap telemetry budget (<= 154px <= 162px) with letter-spacing: 0 while preserving R59/R69-B8E baselines above */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry {
+    gap: 2px 3px;
+    margin-top: 3px;
+    padding-top: 4px;
+  }
+
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 3px;
+    letter-spacing: 0;
+  }
 }
 
 @media (max-height: 660px) {
@@ -12420,6 +12491,19 @@
 
   .nc-floor-telemetry > .nc-floor-chip {
     padding: 1px 4px;
+  }
+
+  /* R69-B8J ([R129-3][P1]): Outweigh base .nc-minimap-panel > .nc-floor-telemetry (0,2,0)/(0,3,0) at 1920x1080 so 4-chip telemetry stays single-row (207px <= 214px) while preserving R52/R53/R58/R69-B8E baselines above */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry {
+    justify-content: flex-start;
+    gap: 3px 4px;
+    margin-top: 4px;
+    padding-top: 6px;
+  }
+
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 4px;
+    letter-spacing: 0;
   }
 }
 
@@ -14998,6 +15082,48 @@
     right: auto;
     bottom: 0;
     width: min(380px, calc(100vw - 822px));
+  }
+}
+
+/* R69-B8J ([R129-2][P1]): Keep target popover title row strictly single-line at 1024x640 (300px) & 1200x720 (354px) even with 5 Boss badges by collapsing '下滑' to sr-only (↓ 更多) and tightening head/badge spacing */
+@media screen and (max-width: 1220px), screen and (max-height: 680px) {
+  .nc-target-pop-scroll-cue .nc-scroll-cue-ext {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .nc-target-pop-title-group {
+    gap: 2px;
+  }
+
+  .nc-target-pop-scroll-cue {
+    padding: 0 3px;
+    letter-spacing: -0.03em;
+  }
+
+  .nc-target-pop-head {
+    gap: 2px;
+  }
+
+  .nc-target-pop-badges {
+    gap: 2px;
+  }
+
+  .nc-target-popover .nc-skill-pop-badge {
+    padding: 0 2px;
+    letter-spacing: -0.04em;
+  }
+
+  .nc-target-pop-title {
+    font-size: 12px;
+    letter-spacing: -0.02em;
   }
 }
 

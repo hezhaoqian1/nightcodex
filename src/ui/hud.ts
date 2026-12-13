@@ -4227,6 +4227,7 @@ export function mountHud(
   let lastRenderedSynergyPopoverTag: string | null = null;
   let lastRelicPanelHasSynergies = false;
   let lastSynergyStripDense = false;
+  let lastSynergyStripUltraDense = false;
   let lastSynergyStripOverflow = false;
   let lastSynergyHiddenCount = 0;
   let lastAuthoritativeSynergyHiddenCount = 0;
@@ -5751,7 +5752,10 @@ export function mountHud(
   const targetPopHead = createEl('div', 'nc-target-pop-head');
   const targetPopTitleGroup = createEl('div', 'nc-target-pop-title-group');
   const targetPopTitle = createEl('strong', 'nc-target-pop-title', '');
-  const targetPopScrollCue = createEl('span', 'nc-target-pop-scroll-cue nc-num', '↓ 下滑更多');
+  const targetPopScrollCue = createEl('span', 'nc-target-pop-scroll-cue nc-num');
+  targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-prefix', '↓ '));
+  targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-ext', '下滑'));
+  targetPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-tail', '更多'));
   targetPopScrollCue.setAttribute('aria-hidden', 'true');
   targetPopScrollCue.hidden = true;
   targetPopTitleGroup.appendChild(targetPopTitle);
@@ -5858,6 +5862,7 @@ export function mountHud(
   let lastTargetInspectBtnVisible = false;
   let lastTargetInspectBtnActive = false;
   let lastTargetPopoverKey = '';
+  let lastTargetPopoverUnitKey = '';
   let lastTargetMemoBattleRef: BattleView | null = null;
   let lastTargetMemoOverrideKey: string | null = null;
   let inspectedTargetOverrideKey: string | null = null;
@@ -6128,6 +6133,14 @@ export function mountHud(
     syncTargetPopoverScrollCue();
   };
 
+  function resetTargetPopoverScrollTopSafe(): void {
+    try {
+      targetPopover.scrollTop = 0;
+    } catch {
+      // Ignore read-only scrollTop stubs in headless tests.
+    }
+  }
+
   function closeTargetPopover(): void {
     clearTargetInspectorHoverCloseTimer();
     cancelTargetPopoverScrollCueRaf();
@@ -6143,8 +6156,10 @@ export function mountHud(
       targetPopTabs.replaceChildren();
       targetPopSwitchHint.textContent = '';
     }
-    if (!targetPopover.hidden || lastTargetPopoverKey !== '') {
+    if (!targetPopover.hidden || lastTargetPopoverKey !== '' || lastTargetPopoverUnitKey !== '') {
       lastTargetPopoverKey = '';
+      lastTargetPopoverUnitKey = '';
+      resetTargetPopoverScrollTopSafe();
       targetPopover.hidden = true;
       setElementClass(root, 'nc-hud--target-open', false);
     }
@@ -6772,9 +6787,14 @@ export function mountHud(
       syncRelicPopover();
     }
     const wasTargetPopHidden = targetPopover.hidden;
+    const targetUnitChanged = inspectedEntry.key !== lastTargetPopoverUnitKey;
     if (wasTargetPopHidden) {
       targetPopover.hidden = false;
       setElementClass(root, 'nc-hud--target-open', true);
+    }
+    if (wasTargetPopHidden || targetUnitChanged) {
+      lastTargetPopoverUnitKey = inspectedEntry.key;
+      resetTargetPopoverScrollTopSafe();
     }
     if (wasTargetPopHidden || targetContentChanged) {
       scheduleTargetPopoverScrollCue();
@@ -9199,6 +9219,11 @@ export function mountHud(
       lastSynergyStripDense = isDenseSynergies;
       setElementClass(synergyStrip, 'nc-synergy-strip--dense', isDenseSynergies);
     }
+    const isUltraDenseSynergies = active.length >= 7;
+    if (lastSynergyStripUltraDense !== isUltraDenseSynergies) {
+      lastSynergyStripUltraDense = isUltraDenseSynergies;
+      setElementClass(synergyStrip, 'nc-synergy-strip--ultra-dense', isUltraDenseSynergies);
+    }
     if (active.length === 0) {
       if (lastSynergyStripOverflow || pendingSynergyOverflowRafId !== null) {
         syncSynergyStripOverflow();
@@ -9270,11 +9295,15 @@ export function mountHud(
         typeof badge.pillLabel === 'string' && badge.pillLabel.trim().length > 0
           ? badge.pillLabel.trim()
           : fallbackLabel;
-      const labelText = isCrowdedSynergies
+      const labelText = isUltraDenseSynergies
         ? isTier2
-          ? `❖ ${safeLabel}${safeCount}·极`
-          : `✦ ${safeLabel}${safeCount}`
-        : fullLabelText;
+          ? `❖${safeLabel}${safeCount}极`
+          : `✦${safeLabel}${safeCount}`
+        : isCrowdedSynergies
+          ? isTier2
+            ? `❖ ${safeLabel}${safeCount}·极`
+            : `✦ ${safeLabel}${safeCount}`
+          : fullLabelText;
       const pill = createEl(
         'button',
         isTier2 ? 'nc-synergy-pill nc-synergy-pill--tier2 nc-num' : 'nc-synergy-pill nc-num',
@@ -13390,6 +13419,7 @@ export function mountHud(
     runBestEffort(() => {
       synergyStrip.hidden = true;
       setElementClass(synergyStrip, 'nc-synergy-strip--dense', false);
+      setElementClass(synergyStrip, 'nc-synergy-strip--ultra-dense', false);
       setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
     });
     clearChildrenSafe(synergyStrip);
@@ -13426,6 +13456,7 @@ export function mountHud(
     lastRenderedRelicPopoverContentKey = '';
     lastRelicPanelHasSynergies = false;
     lastSynergyStripDense = false;
+    lastSynergyStripUltraDense = false;
     lastSynergyStripOverflow = false;
     lastSynergyHiddenCount = 0;
     lastAuthoritativeSynergyHiddenCount = 0;

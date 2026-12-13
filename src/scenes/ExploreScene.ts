@@ -47,6 +47,7 @@ import {
 import { HaloTextAtlas, canUseRealCanvasHaloAtlas } from '../render/haloTextAtlas';
 import {
   buildCompactIntentPlateTiers,
+  releaseIntentPlateContextCache,
   resolveCachedPrimaryPlateText,
   type IntentVisual,
 } from '../render/intentPlate';
@@ -4747,6 +4748,9 @@ export class ExploreScene extends Phaser.Scene {
     this.audio?.setBackgroundSuspended?.(hidden);
     if (hidden) {
       this.cancelCodexIdlePrewarm();
+      if (this.codexModal !== null && !this.codexModal.isOpen()) {
+        this.codexModal.releaseClosedCache?.();
+      }
       this.clearExploreAutoWalkPath();
       this.clearExploreHoverPreview();
       this.clearHeldMovement();
@@ -9839,7 +9843,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     this.modalsInitialSynced = true;
-    if (this.codexModal?.isOpen()) {
+    if (this.codexModal !== null && this.currentVm?.codex != null) {
       this.codexModal.update(this.currentVm.codex);
     }
     if (this.chronicleModal?.isOpen()) {
@@ -22723,6 +22727,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.canonicalFontCtx = null;
     }
+    releaseIntentPlateContextCache(ctx);
   }
 
   private releaseGpuWarmupCanvas(): void {
@@ -24767,6 +24772,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     safeRun(() => {
       if (this.stageCtx != null) {
+        this.releaseCachedTextMetricsForCtx(this.stageCtx);
         releaseCreatureContextCache(this.stageCtx);
         releaseTileContextCaches(this.stageCtx);
       }
