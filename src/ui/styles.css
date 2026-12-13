@@ -1840,6 +1840,50 @@
   outline-offset: 2px;
 }
 
+/* R69-B8H R2 (16781 R125 Top-1 / Audit R127-B8H): Zero-occlusion bottom dashed border + top-bar inline overflow cue */
+.nc-target-popover--overflow {
+  border-bottom-style: dashed;
+  border-bottom-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    inset 0 -2px 0 rgba(242, 197, 124, 0.55),
+    0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-target-pop-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.nc-target-pop-scroll-cue {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.14);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.nc-target-pop-scroll-cue[hidden] {
+  display: none;
+}
+
+.nc-target-pop-scroll-cue--reached {
+  visibility: hidden;
+  opacity: 0;
+}
+
 .nc-target-pop-switcher {
   display: flex;
   flex-direction: column;
@@ -3267,6 +3311,17 @@
 
 .nc-hp-text {
   color: var(--nc-text-primary);
+  font-weight: 600;
+}
+
+/* R69-B8H (16781 R125 Top-5): Critical HP <=30% ("· 危") warm coral-amber urgency (>= 7.3:1 Normal / >= 6.1:1 CVD on #192238) */
+.nc-hp-text--low {
+  color: #F59A8B;
+  font-weight: 700;
+}
+
+.nc-hp-text--fainted {
+  color: var(--nc-text-muted);
   font-weight: 600;
 }
 
@@ -9628,6 +9683,19 @@
     letter-spacing: -0.02em;
   }
 
+  /* R69-B8H (16781 R125 Top-4): Compact 充能 N/M -> 充N/M on crowded >=4-badge 720p battle slots (+18-22px right buffer, sr-only preserves full textContent) */
+  .nc-hud--battle .nc-slot-status-row--crowded .nc-charge-ext {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .nc-coach-strip--explore {
     top: calc(var(--nc-topbar-h) + 4px);
     padding: 4px 10px;
@@ -9671,10 +9739,39 @@
     gap: 2px;
   }
 
+  /* R69-B8H R2 (16781 R125 Top-1 / Audit R127-B8H): Preserve <=132px FOE_BACK_SLOTS clearance while compacting internal vertical cadence so Boss stage first line clears 130px cleanly with zero bottom occlusion */
   .nc-target-popover {
     max-height: 132px;
-    padding: 6px 9px;
-    gap: 4px;
+    padding: 3px 8px 4px;
+    gap: 2px;
+  }
+
+  .nc-target-pop-head {
+    padding-bottom: 2px;
+    line-height: 1.15;
+  }
+
+  .nc-target-pop-stats {
+    padding: 1px 6px;
+    line-height: 1.15;
+  }
+
+  .nc-target-pop-intent {
+    padding: 2px 6px;
+    gap: 1px;
+    line-height: 1.15;
+  }
+
+  .nc-target-popover .nc-skill-pop-badge,
+  .nc-target-pop-scroll-cue {
+    padding: 0 5px;
+    line-height: 1.15;
+  }
+
+  .nc-target-pop-boss {
+    padding: 2px 5px;
+    gap: 1px;
+    line-height: 1.15;
   }
 
   /* R69-B8C (Audit-R122 #2): Keep multi-enemy .nc-target-pop-switcher single-row & compact at <=780px so Boss stage + intent fit above the 132px fold */
