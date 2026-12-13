@@ -6144,9 +6144,9 @@ function enterBattle(
     enemies = [...passiveState.enemies];
     enterShieldBroken = passiveState.enemyShieldBroken;
     enterAdvantageHits = passiveState.enemyAdvantageHits;
-    enterDamageDealt = passiveState.damageDealt;
-    enterDamageTaken = passiveState.damageTaken;
-    enterCreaturesLost = passiveState.creaturesLost;
+    enterDamageDealt = sanitizeSafeNonNegStatInt(passiveState.damageDealt);
+    enterDamageTaken = sanitizeSafeNonNegStatInt(passiveState.damageTaken);
+    enterCreaturesLost = sanitizeSafeNonNegStatInt(passiveState.creaturesLost);
   }
 
   if (bossState !== undefined && nextParty.members.some((m) => isLivingMember(m))) {
@@ -6652,6 +6652,7 @@ function handleDescend(
     isBossFloor: nextDungeon.isBossFloor,
   });
 
+  const safeNextFloor = sanitizeSafePosStatInt(nextFloor, 1);
   return {
     ...stripExplorePendingAndFalseFlags(state),
     tick: nextTick,
@@ -6665,7 +6666,10 @@ function handleDescend(
     party: grownParty,
     stats: {
       ...state.stats,
-      maxFloorReached: Math.max(state.stats.maxFloorReached, nextFloor),
+      maxFloorReached: Math.max(
+        sanitizeSafePosStatInt(state.stats.maxFloorReached, safeNextFloor),
+        safeNextFloor,
+      ),
     },
     lastEvents: descendEvents,
     ...(nextThemed !== null ? { floorTheme: nextThemed.floorTheme } : {}),

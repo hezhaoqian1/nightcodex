@@ -534,6 +534,173 @@ describe('[R134-3][P2] step() sanitizes stepsTaken, trap damageTaken, pass-throu
       assertValidDeterministicHash(nextA, nextB, `instant-win ${c.label}`);
     }
   });
+
+  it('[R134-R2][P2-1] clamps enterBattle on_enter passive writeback (damageDealt/damageTaken/creaturesLost) at Number.MAX_SAFE_INTEGER', () => {
+    const chipOnEnterSkill: SkillDef = {
+      id: 'test_r134_r2_chip_on_enter',
+      name: 'Test R134 R2 Chip On Enter',
+      description: 'Non-lethal on_enter damage so enemy survives to retaliate',
+      element: 'fire',
+      clan: 'ember',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 12,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 12 }],
+    };
+    const enemyLethalOnEnterSkill: SkillDef = {
+      id: 'test_r134_r2_enemy_lethal_on_enter',
+      name: 'Test R134 R2 Enemy Lethal On Enter',
+      description: 'Enemy on_enter damage that KOs a 1-HP player active ally',
+      element: 'fire',
+      clan: 'ember',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 500,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 500 }],
+    };
+    const r2Content: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, chipOnEnterSkill, enemyLethalOnEnterSkill],
+      species: CONTENT_PACK.species.map((sp) =>
+        sp.id === 'ember_candle'
+          ? { ...sp, skillIds: ['test_r134_r2_enemy_lethal_on_enter', ...sp.skillIds] }
+          : sp,
+      ),
+    };
+
+    const runEnterExchange = (
+      statOverrides: Partial<Record<keyof RunState['stats'], unknown>>,
+    ): RunState => {
+      const base = buildMoveScenarioRun('encounter', statOverrides);
+      const armed: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          members: base.party.members.map((m, idx) =>
+            idx === base.party.activeIndex
+              ? { ...m, hp: 1, shield: 0, skillIds: ['test_r134_r2_chip_on_enter', ...m.skillIds] }
+              : { ...m, hp: m.maxHp },
+          ),
+        },
+      };
+      return step(armed, { type: 'move', dir: 'right' }, r2Content);
+    };
+
+    // Normal baseline: confirm all three counters actually increment during on_enter
+    const normalNext = runEnterExchange({
+      damageDealt: 10,
+      damageTaken: 20,
+      creaturesLost: 0,
+    });
+    expect(normalNext.phase).toBe('battle');
+    expect(normalNext.stats.damageDealt).toBeGreaterThan(10);
+    expect(normalNext.stats.damageTaken).toBeGreaterThan(20);
+    expect(normalNext.stats.creaturesLost).toBe(1);
+
+    // Overflow guard at Number.MAX_SAFE_INTEGER across all three writeback counters
+    const maxNextA = runEnterExchange({
+      damageDealt: Number.MAX_SAFE_INTEGER,
+      damageTaken: Number.MAX_SAFE_INTEGER,
+      creaturesLost: Number.MAX_SAFE_INTEGER,
+    });
+    const maxNextB = runEnterExchange({
+      damageDealt: Number.MAX_SAFE_INTEGER,
+      damageTaken: Number.MAX_SAFE_INTEGER,
+      creaturesLost: Number.MAX_SAFE_INTEGER,
+    });
+    expect(maxNextA.phase).toBe('battle');
+    expect(
+      Number.isSafeInteger(maxNextA.stats.damageDealt),
+      'enterBattle on_enter damageDealt must stay safe integer',
+    ).toBe(true);
+    expect(maxNextA.stats.damageDealt).toBe(Number.MAX_SAFE_INTEGER);
+    expect(
+      Number.isSafeInteger(maxNextA.stats.damageTaken),
+      'enterBattle on_enter damageTaken must stay safe integer',
+    ).toBe(true);
+    expect(maxNextA.stats.damageTaken).toBe(Number.MAX_SAFE_INTEGER);
+    expect(
+      Number.isSafeInteger(maxNextA.stats.creaturesLost),
+      'enterBattle on_enter creaturesLost must stay safe integer',
+    ).toBe(true);
+    expect(maxNextA.stats.creaturesLost).toBe(Number.MAX_SAFE_INTEGER);
+    assertValidDeterministicHash(maxNextA, maxNextB, 'enterBattle on_enter MAX_SAFE_INTEGER');
+
+    // Also verify instant-win branch clamps damageDealt at Number.MAX_SAFE_INTEGER
+    const lethalContent = makeLethalOnEnterContent();
+    const baseInstant = buildMoveScenarioRun('encounter', {
+      damageDealt: Number.MAX_SAFE_INTEGER,
+      battlesWon: Number.MAX_SAFE_INTEGER,
+    });
+    const armedInstant: RunState = {
+      ...baseInstant,
+      party: {
+        ...baseInstant.party,
+        members: baseInstant.party.members.map((m, idx) =>
+          idx === baseInstant.party.activeIndex
+            ? { ...m, skillIds: ['test_r134_lethal_on_enter', ...m.skillIds] }
+            : m,
+        ),
+      },
+    };
+    const instantWinA = step(armedInstant, { type: 'move', dir: 'right' }, lethalContent);
+    const instantWinB = step(armedInstant, { type: 'move', dir: 'right' }, lethalContent);
+    expect(instantWinA.phase).toBe('explore');
+    expect(Number.isSafeInteger(instantWinA.stats.damageDealt)).toBe(true);
+    expect(instantWinA.stats.damageDealt).toBe(Number.MAX_SAFE_INTEGER);
+    assertValidDeterministicHash(instantWinA, instantWinB, 'enterBattle instant-win MAX_SAFE_INTEGER');
+  });
+
+  it('[R134-R2][P2-2] sanitizes corrupted maxFloorReached on descend and interact-on-stairs without crashing stateHash', () => {
+    const buildStairsReady = (rawMaxFloorReached: unknown): RunState => {
+      const base = buildMoveScenarioRun('floor', { maxFloorReached: rawMaxFloorReached });
+      return {
+        ...base,
+        floor: 2,
+        maxFloors: 5,
+        dungeon: {
+          ...base.dungeon,
+          playerPos: { ...base.dungeon.stairsPos },
+          stairsUnlocked: true,
+        },
+      };
+    };
+
+    const cases: readonly { readonly label: string; readonly raw: unknown; readonly expected: number }[] = [
+      { label: 'NaN', raw: Number.NaN, expected: 3 },
+      { label: 'Infinity', raw: Number.POSITIVE_INFINITY, expected: 3 },
+      { label: '-Infinity', raw: Number.NEGATIVE_INFINITY, expected: 3 },
+      { label: 'string ("bad")', raw: 'bad', expected: 3 },
+      { label: 'fractional below nextFloor (2.5)', raw: 2.5, expected: 3 },
+      { label: 'fractional above nextFloor (3.5)', raw: 3.5, expected: 3 },
+      { label: 'fractional higher floor (4.7)', raw: 4.7, expected: 4 },
+      { label: 'unsafe huge (1e20)', raw: 1e20, expected: Number.MAX_SAFE_INTEGER },
+      { label: 'normal (2)', raw: 2, expected: 3 },
+      { label: 'normal higher (4)', raw: 4, expected: 4 },
+    ];
+
+    for (const input of [{ type: 'descend' } as const, { type: 'interact' } as const]) {
+      for (const c of cases) {
+        const ready = buildStairsReady(c.raw);
+        const nextA = step(ready, input, CONTENT_PACK);
+        const nextB = step(ready, input, CONTENT_PACK);
+        expect(nextA.floor, `${input.type} maxFloorReached=${c.label}`).toBe(3);
+        expect(
+          Number.isSafeInteger(nextA.stats.maxFloorReached),
+          `${input.type} maxFloorReached=${c.label} must yield safe integer`,
+        ).toBe(true);
+        expect(nextA.stats.maxFloorReached, `${input.type} maxFloorReached=${c.label}`).toBe(
+          c.expected,
+        );
+        expect(nextA.stats.maxFloorReached).toBeLessThanOrEqual(Number.MAX_SAFE_INTEGER);
+        assertValidDeterministicHash(nextA, nextB, `${input.type} maxFloorReached=${c.label}`);
+      }
+    }
+  });
 });
 
 // =============================================================================
