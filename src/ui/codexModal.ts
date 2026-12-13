@@ -1694,6 +1694,7 @@ export function mountCodexModal(
   let lastSkillCardEl: HTMLElement | null = null;
 
   const DETAIL_RESTING_BOTTOM_PAD_PX = 12;
+  // Retained for 720p scroll-cue height parity contract (locked by tests/r69-b7y & tests/r69-b8e).
   const DETAIL_ACTIVE_CUE_HEIGHT_PX = 34;
   const DETAIL_ACTIVE_VEIL_HEIGHT_PX = 52;
   const DETAIL_ACTIVE_BOTTOM_PAD_PX = 48;
@@ -4113,10 +4114,15 @@ export function mountCodexModal(
     }
   };
 
+  const onGridPaneScroll = (): void => {
+    invalidateCardGeometryCache();
+  };
+
   filterBar.addEventListener('click', onFilterClick);
   searchInput.addEventListener('input', onSearchInput);
   searchClearBtn.addEventListener('click', onSearchClearClick);
   gridContainer.addEventListener('click', onGridClick);
+  gridPane.addEventListener('scroll', onGridPaneScroll, { passive: true });
   detailPane.addEventListener('click', onDetailClick);
   backdrop.addEventListener('click', onBackdropClick);
   closeBtn.addEventListener('click', onCloseBtnClick);
@@ -4517,6 +4523,11 @@ export function mountCodexModal(
       }
       try {
         detailPane.removeEventListener?.('scroll', queueDetailScrollCue);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        gridPane.removeEventListener?.('scroll', onGridPaneScroll);
       } catch {
         // Best-effort child listener teardown.
       }

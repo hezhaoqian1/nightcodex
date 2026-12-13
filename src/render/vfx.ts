@@ -759,6 +759,7 @@ interface UnitMotion {
   arcHeight: number;
   seedPhase: number;
   freezeDuringHitstop: boolean;
+  isBindFailRage?: boolean;
 }
 
 interface UnitHitFlash {
@@ -4016,6 +4017,7 @@ export class BattleVfxDirector {
                 if (
                   m !== undefined &&
                   m.kind === 'rage_surge' &&
+                  m.isBindFailRage !== false &&
                   m.unitId === fx.targetId &&
                   m.ageMs < m.delayMs &&
                   m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
@@ -4053,8 +4055,10 @@ export class BattleVfxDirector {
           c.ageMs < -REDUCED_BIND_DELAY_CAP_MS &&
           (c.baseText === '结契成功 · 入谱' ||
             c.baseText === '结契失败 · 激怒' ||
+            c.baseText === '结契未成 · 挣脱' ||
             c.text === '结契成功 · 入谱' ||
-            c.text === '结契失败 · 激怒')
+            c.text === '结契失败 · 激怒' ||
+            c.text === '结契未成 · 挣脱')
         ) {
           c.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
         }
@@ -4069,7 +4073,9 @@ export class BattleVfxDirector {
         const m = this.unitMotions[i];
         if (
           m !== undefined &&
-          (m.kind === 'bind_dissolve' || m.kind === 'defeat_fade') &&
+          (m.kind === 'bind_dissolve' ||
+            m.kind === 'defeat_fade' ||
+            (m.kind === 'rage_surge' && m.isBindFailRage === true)) &&
           m.ageMs < m.delayMs &&
           m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS
         ) {
@@ -8449,6 +8455,7 @@ export class BattleVfxDirector {
         arcHeight: 0,
         seedPhase: rng() * Math.PI * 2,
         freezeDuringHitstop: false,
+        isBindFailRage: false,
       });
     }
 
@@ -9039,6 +9046,7 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
+    const isCalmBreakout = typeof event.label === 'string' && event.label.includes('挣脱');
     let clearedTargetId: string | null;
     if (safeDelay === 0) {
       this.cancelPendingBindClears(event.targetId);
@@ -9050,7 +9058,11 @@ export class BattleVfxDirector {
     if (safeDelay > 0) {
       this.schedulePendingBindClear(safeDelay, resolvedTargetId);
     }
-    this.addCameraShake(4, 140, rng, safeDelay);
+    if (isCalmBreakout) {
+      this.addCameraShake(1.5, 80, rng, safeDelay);
+    } else {
+      this.addCameraShake(4, 140, rng, safeDelay);
+    }
 
     const backRow = isBackRowX(targetPos.x);
     const rowScale = targetRowScale(targetPos);
@@ -9066,19 +9078,19 @@ export class BattleVfxDirector {
       sourceY: targetPos.y,
       auxX: 0,
       auxY: 0,
-      color: PALETTE.dangerCoral,
-      secondaryColor: PALETTE.amberBright,
+      color: isCalmBreakout ? PALETTE.textSecondary : PALETTE.dangerCoral,
+      secondaryColor: isCalmBreakout ? PALETTE.amberMuted : PALETTE.amberBright,
       angle: rng() * Math.PI * 2,
       scale: 1,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: resolvedTargetId,
       label: '',
-      isHeavy: true,
+      isHeavy: !isCalmBreakout,
       isBackRow: backRow,
     });
 
-    if (resolvedTargetId) {
+    if (!isCalmBreakout && resolvedTargetId) {
       this.pushUnitMotion({
         unitId: resolvedTargetId,
         kind: 'rage_surge',
@@ -9091,11 +9103,12 @@ export class BattleVfxDirector {
         arcHeight: 0,
         seedPhase: rng() * Math.PI * 2,
         freezeDuringHitstop: false,
+        isBindFailRage: true,
       });
     }
 
-    // 8 sharp coral/amber rage shards rising outward (Protanopia-safe high contrast)
-    const rageShardCount = this.resolveParticleBurstCount(8);
+    // Calm breakout: 4 muted slate/amber seal-break shards; enraged failure: 8 sharp coral/amber rage shards (Protanopia-safe high contrast)
+    const rageShardCount = this.resolveParticleBurstCount(isCalmBreakout ? 4 : 8);
     const rageDenom = Math.max(1, rageShardCount - 1);
     for (let i = 0; i < rageShardCount; i++) {
       const slot = this.acquireParticleSlot();
@@ -9115,7 +9128,13 @@ export class BattleVfxDirector {
       slot.size = (4.6 + rng() * 3.4) * rowScale;
       slot.angle = angle;
       slot.spin = (rng() - 0.5) * 9;
-      slot.color = i % 2 === 0 ? PALETTE.dangerCoral : PALETTE.amberBright;
+      slot.color = isCalmBreakout
+        ? i % 2 === 0
+          ? PALETTE.textSecondary
+          : PALETTE.amberPrimary
+        : i % 2 === 0
+          ? PALETTE.dangerCoral
+          : PALETTE.amberBright;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 1;
       slot.freezeDuringHitstop = false;
@@ -9124,9 +9143,9 @@ export class BattleVfxDirector {
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY,
-      '结契失败 · 激怒',
-      18,
-      PALETTE.dangerCoral,
+      isCalmBreakout ? '结契未成 · 挣脱' : '结契失败 · 激怒',
+      isCalmBreakout ? 17 : 18,
+      isCalmBreakout ? PALETTE.textSecondary : PALETTE.dangerCoral,
       null,
       false,
       rng,
@@ -16416,30 +16435,32 @@ export class BattleVfxDirector {
         }
       }
 
-      // 2. Rising sharp rage fangs above target (statically frozen in calm modes, row-bounded)
-      const riseY = backRow ? (calm ? -22 : -18 - 10 * e) : calm ? -34 : -28 - 20 * e;
-      for (let i = 0; i < RAGE_FANG_OFFSETS.length; i++) {
-        const fx = (RAGE_FANG_OFFSETS[i] ?? 0) * (backRow ? 0.78 : 1);
-        const fangH = backRow ? (i === 1 ? 11 : 8) : i === 1 ? 16 : 12;
-        const fangW = backRow ? (i === 1 ? 5.2 : 4.2) : i === 1 ? 7 : 5.5;
-        const fy = riseY - (i === 1 ? (backRow ? 3 : 5) : 0);
+      // 2. Rising sharp rage fangs above target (enraged failure only; statically frozen in calm modes, row-bounded)
+      if (effect.isHeavy === true) {
+        const riseY = backRow ? (calm ? -22 : -18 - 10 * e) : calm ? -34 : -28 - 20 * e;
+        for (let i = 0; i < RAGE_FANG_OFFSETS.length; i++) {
+          const fx = (RAGE_FANG_OFFSETS[i] ?? 0) * (backRow ? 0.78 : 1);
+          const fangH = backRow ? (i === 1 ? 11 : 8) : i === 1 ? 16 : 12;
+          const fangW = backRow ? (i === 1 ? 5.2 : 4.2) : i === 1 ? 7 : 5.5;
+          const fy = riseY - (i === 1 ? (backRow ? 3 : 5) : 0);
 
-        ctx.beginPath();
-        ctx.moveTo(fx, fy - fangH);
-        ctx.lineTo(fx + fangW, fy + 2);
-        ctx.lineTo(fx, fy - 4);
-        ctx.lineTo(fx - fangW, fy + 2);
-        ctx.closePath();
-        if (!rm) {
-          ctx.fillStyle = withAlpha(i === 1 ? effect.color : effect.secondaryColor, alpha);
-          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(fx, fy - fangH);
+          ctx.lineTo(fx + fangW, fy + 2);
+          ctx.lineTo(fx, fy - 4);
+          ctx.lineTo(fx - fangW, fy + 2);
+          ctx.closePath();
+          if (!rm) {
+            ctx.fillStyle = withAlpha(i === 1 ? effect.color : effect.secondaryColor, alpha);
+            ctx.fill();
+          }
+          ctx.strokeStyle = withAlpha(
+            rm ? (i === 1 ? effect.color : effect.secondaryColor) : PALETTE.inkDeep,
+            alpha * 0.9,
+          );
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
         }
-        ctx.strokeStyle = withAlpha(
-          rm ? (i === 1 ? effect.color : effect.secondaryColor) : PALETTE.inkDeep,
-          alpha * 0.9,
-        );
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
       }
     } finally {
       ctx.restore();

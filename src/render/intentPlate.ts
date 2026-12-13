@@ -21,13 +21,85 @@ export interface IntentVisual {
   readonly plateText: string;
   readonly compactPlateText: string;
   readonly ultraCompactPlateText: string;
+  readonly tacticalPlateText: string;
   readonly miniText: string;
+}
+
+interface PrimaryPlateFitCacheEntry {
+  ctx: CanvasRenderingContext2D;
+  maxWidth: number;
+  text: string;
+}
+
+const PRIMARY_PLATE_FIT_CACHE = new WeakMap<IntentVisual, PrimaryPlateFitCacheEntry>();
+
+function buildTacticalIntentPlateText(ultra: string, kind: IntentPlateKind): string {
+  if (kind === 'shield' || kind === 'heal') {
+    const m = /^([■+])(先手·)?(盾回|回盾|叠盾|回复)·[^(]+\(([^)]+)\)$/.exec(ultra);
+    if (m !== null) {
+      const glyph = m[1] ?? '';
+      const first = m[2] ?? '';
+      const verb = m[3] ?? '';
+      let inner = (m[4] ?? '').replace(/,无伤$/, '');
+      if (inner.length === 0) {
+        inner = m[4] ?? '';
+      }
+      if (kind === 'shield') {
+        inner = inner.replace(/全体\+(\d+)盾/g, '全盾+$1');
+      } else {
+        inner = inner
+          .replace(/全体\+(\d+)血/g, '全回+$1')
+          .replace(/全体\+(\d+)/g, '全回+$1');
+      }
+      return /[盾回血]/.test(inner)
+        ? `${glyph}${first}${inner}`
+        : `${glyph}${first}${verb}·${inner}`;
+    }
+  } else if (kind === 'debuff') {
+    const m = /^(◆)(先手·)?(削弱|蓄势)·[^(]+\(([^)]+)\)$/.exec(ultra);
+    if (m !== null) {
+      const glyph = m[1] ?? '';
+      const first = m[2] ?? '';
+      const verb = m[3] ?? '';
+      let inner = (m[4] ?? '').replace(/,无伤$/, '');
+      if (inner.length === 0) {
+        inner = m[4] ?? '';
+      }
+      return `${glyph}${first}${verb}·${inner}`;
+    }
+  } else if (kind === 'charge') {
+    const m = /^(▲)(先手·)?蓄力中·[^(]+\(([^)]+)\)$/.exec(ultra);
+    if (m !== null) {
+      const glyph = m[1] ?? '';
+      const first = m[2] ?? '';
+      const inner = (m[3] ?? '').replace(/本回(?:合)?释放/g, '本回释');
+      return `${glyph}${first}蓄力·${inner}`;
+    }
+  }
+
+  return ultra
+    .replace(/·本回(?:合)?释放/g, '·本回释')
+    .replace(/本回(?:合)?释放/g, '本回释')
+    .replace(/群攻穿盾\s*/g, '穿群')
+    .replace(/群攻\s*/g, '群')
+    .replace(/袭后排/g, '袭后')
+    .replace(/\(后60%\)/g, '后60%')
+    .replace(/·(?=[+-]\d)/g, '')
+    .replace(/先手·(?=穿群|群|袭后|前锋)/g, '先手')
+    .replace(/(穿群|群|袭后(?:\[\d+\])?(?:穿盾)?|前锋)\s+(?=\d)/g, '$1')
+    .replace(/,无伤(?=\)|$)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 export function buildCompactIntentPlateTiers(
   plateText: string,
   kind: IntentPlateKind,
-): { readonly compactPlateText: string; readonly ultraCompactPlateText: string } {
+): {
+  readonly compactPlateText: string;
+  readonly ultraCompactPlateText: string;
+  readonly tacticalPlateText: string;
+} {
   const safeText = typeof plateText === 'string' ? plateText : '';
   let compact = safeText
     .replace(/（/g, '(')
@@ -81,7 +153,131 @@ export function buildCompactIntentPlateTiers(
     .replace(/预计(\d+)伤/g, '$1伤')
     .replace(/无直伤/g, '无伤');
 
-  return { compactPlateText: compact, ultraCompactPlateText: ultra };
+  const tacticalPlateText = buildTacticalIntentPlateText(ultra, kind);
+
+  return {
+    compactPlateText: compact,
+    ultraCompactPlateText: ultra,
+    tacticalPlateText,
+  };
+}
+
+function clampSliceEnd(text: string, end: number): number {
+  if (end <= 0) {
+    return 0;
+  }
+  if (end >= text.length) {
+    return text.length;
+  }
+  const prevCode = text.charCodeAt(end - 1);
+  if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+    return end - 1;
+  }
+  return end;
+}
+
+function truncateTextWithHost<THost, TCtx>(
+  host: THost,
+  ctx: TCtx,
+  measureWidth: (host: THost, ctx: TCtx, text: string) => number,
+  text: string,
+  maxWidth: number,
+  preserveReleaseTail: boolean,
+): string {
+  if (!Number.isFinite(maxWidth)) {
+    return text;
+  }
+  if (maxWidth <= 0 || text.length === 0) {
+    return '';
+  }
+  if (measureWidth(host, ctx, text) <= maxWidth) {
+    return text;
+  }
+
+  const releaseTail = '·本回释';
+  let suffix = '…';
+  let body = text;
+  if (preserveReleaseTail && text.endsWith(releaseTail)) {
+    const releaseSuffix = `…${releaseTail}`;
+    if (measureWidth(host, ctx, releaseSuffix) <= maxWidth) {
+      suffix = releaseSuffix;
+      body = text.slice(0, text.length - releaseTail.length);
+    }
+  }
+  if (suffix.length > 0 && measureWidth(host, ctx, suffix) > maxWidth) {
+    suffix = '';
+  }
+
+  let lo = 0;
+  let hi = body.length;
+  let best = suffix.length > 0 && measureWidth(host, ctx, suffix) <= maxWidth ? suffix : '';
+  while (lo <= hi) {
+    const rawMid = (lo + hi) >>> 1;
+    const mid = clampSliceEnd(body, rawMid);
+    const candidate = `${body.slice(0, mid)}${suffix}`;
+    if (measureWidth(host, ctx, candidate) <= maxWidth) {
+      best = candidate;
+      lo = rawMid + 1;
+    } else {
+      hi = rawMid - 1;
+    }
+  }
+  return best;
+}
+
+function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
+  host: THost,
+  ctx: TCtx,
+  measureWidth: (host: THost, ctx: TCtx, text: string) => number,
+  visual: IntentVisual,
+  maxWidth: number,
+): string {
+  const plateText = typeof visual.plateText === 'string' ? visual.plateText : '';
+  const compactPlateText = typeof visual.compactPlateText === 'string' ? visual.compactPlateText : '';
+  const ultraCompactPlateText =
+    typeof visual.ultraCompactPlateText === 'string' ? visual.ultraCompactPlateText : '';
+
+  if (measureWidth(host, ctx, plateText) <= maxWidth) {
+    return plateText;
+  }
+  if (measureWidth(host, ctx, compactPlateText) <= maxWidth) {
+    return compactPlateText;
+  }
+  if (measureWidth(host, ctx, ultraCompactPlateText) <= maxWidth) {
+    return ultraCompactPlateText;
+  }
+
+  const trimmedMini = typeof visual.miniText === 'string' ? visual.miniText.trim() : '';
+  const requiresReleaseTag = plateText.includes('本回合释放');
+  const miniPreservesRelease =
+    !requiresReleaseTag || trimmedMini.includes('释放') || trimmedMini.includes('本回');
+  if (trimmedMini.length > 0 && miniPreservesRelease) {
+    const miniW = measureWidth(host, ctx, trimmedMini);
+    if (miniW > 0 && miniW <= maxWidth) {
+      return trimmedMini;
+    }
+  }
+
+  const tactical = typeof visual.tacticalPlateText === 'string' ? visual.tacticalPlateText : '';
+  if (tactical.length > 0 && measureWidth(host, ctx, tactical) <= maxWidth) {
+    return tactical;
+  }
+
+  const fallbackSource =
+    tactical.length > 0
+      ? tactical
+      : ultraCompactPlateText.length > 0
+        ? ultraCompactPlateText
+        : plateText;
+  return truncateTextWithHost(host, ctx, measureWidth, fallbackSource, maxWidth, requiresReleaseTag);
+}
+
+function invokeDirectMeasure(
+  measureFn: (text: string) => number,
+  _ctx: undefined,
+  text: string,
+): number {
+  return measureFn(text);
 }
 
 export function resolveFittingPrimaryPlateText(
@@ -89,22 +285,33 @@ export function resolveFittingPrimaryPlateText(
   visual: IntentVisual,
   maxWidth: number,
 ): string {
-  if (measureWidth(visual.plateText) <= maxWidth) {
-    return visual.plateText;
+  return resolveFittingPrimaryPlateTextCore(
+    measureWidth,
+    undefined,
+    invokeDirectMeasure,
+    visual,
+    maxWidth,
+  );
+}
+
+export function resolveCachedPrimaryPlateText<THost>(
+  visual: IntentVisual,
+  ctx: CanvasRenderingContext2D,
+  maxWidth: number,
+  host: THost,
+  measureWidth: (host: THost, ctx: CanvasRenderingContext2D, text: string) => number,
+): string {
+  const cached = PRIMARY_PLATE_FIT_CACHE.get(visual);
+  if (cached !== undefined && cached.ctx === ctx && Object.is(cached.maxWidth, maxWidth)) {
+    return cached.text;
   }
-  if (measureWidth(visual.compactPlateText) <= maxWidth) {
-    return visual.compactPlateText;
+  const text = resolveFittingPrimaryPlateTextCore(host, ctx, measureWidth, visual, maxWidth);
+  if (cached !== undefined) {
+    cached.ctx = ctx;
+    cached.maxWidth = maxWidth;
+    cached.text = text;
+  } else {
+    PRIMARY_PLATE_FIT_CACHE.set(visual, { ctx, maxWidth, text });
   }
-  const ultraW = measureWidth(visual.ultraCompactPlateText);
-  if (ultraW <= maxWidth) {
-    return visual.ultraCompactPlateText;
-  }
-  const trimmedMini = typeof visual.miniText === 'string' ? visual.miniText.trim() : '';
-  if (trimmedMini.length > 0) {
-    const miniW = measureWidth(trimmedMini);
-    if (miniW > 0 && miniW < ultraW) {
-      return trimmedMini;
-    }
-  }
-  return visual.ultraCompactPlateText;
+  return text;
 }
