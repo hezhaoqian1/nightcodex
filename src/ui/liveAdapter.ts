@@ -1069,6 +1069,9 @@ function resolveStatusDisplay(statusId: string): {
   readonly shortLabel: string;
   readonly tone: StatusTone;
 } {
+  if (typeof statusId !== 'string') {
+    return { shortLabel: '', tone: 'debuff' };
+  }
   if (Object.prototype.hasOwnProperty.call(STATUS_DISPLAY, statusId)) {
     const entry = STATUS_DISPLAY[statusId];
     if (entry !== undefined) {
@@ -2178,7 +2181,7 @@ function consumePreviewStatusBonus(
   statusId: string,
   simConsumedOnce: Set<string>,
 ): number {
-  if (entriesByKey.size === 0) {
+  if (entriesByKey.size === 0 || typeof statusId !== 'string') {
     return 0;
   }
   const entries = entriesByKey.get(`${side}:${statusId}`);
@@ -2206,7 +2209,7 @@ function consumePreviewStatusBonusCow(
   simConsumedOnce: ReadonlySet<string>,
   addConsumedOnce: (key: string) => void,
 ): number {
-  if (entriesByKey.size === 0) {
+  if (entriesByKey.size === 0 || typeof statusId !== 'string') {
     return 0;
   }
   const entries = entriesByKey.get(`${side}:${statusId}`);
@@ -3015,8 +3018,8 @@ function simulateSkillImpact(
           if (eff.from === 'self') {
             const stacks = casterStatusesView.get(eff.statusId) ?? 0;
             if (stacks <= 0) {
-              if (trackDetonateMissing) {
-                detonateMissingStatusId ??= eff.statusId;
+              if (trackDetonateMissing && detonateStatusKey.length > 0) {
+                detonateMissingStatusId ??= detonateStatusKey;
               }
               break;
             }
@@ -3093,8 +3096,8 @@ function simulateSkillImpact(
                 }
               }
             }
-            if (!anyDetonated && trackDetonateMissing) {
-              detonateMissingStatusId ??= eff.statusId;
+            if (!anyDetonated && trackDetonateMissing && detonateStatusKey.length > 0) {
+              detonateMissingStatusId ??= detonateStatusKey;
             }
           }
           break;
@@ -3693,8 +3696,11 @@ function formatSkillImpactPreview(
     }
   } else if (skillTarget === 'enemy_active' || skillTarget === 'enemy_all') {
     let zeroNote = '';
-    if (detonateMissingStatusId !== null) {
-      zeroNote = `无${resolveStatusDisplay(detonateMissingStatusId).shortLabel}可爆`;
+    if (typeof detonateMissingStatusId === 'string' && detonateMissingStatusId.length > 0) {
+      const missingLabel = resolveStatusDisplay(detonateMissingStatusId).shortLabel.trim();
+      if (missingLabel.length > 0) {
+        zeroNote = `无${missingLabel}可爆`;
+      }
     }
     if (anyHitsPhaseFloor) {
       zeroNote = zeroNote.length === 0 ? '首领触转阶线' : `${zeroNote} · 首领触转阶线`;
@@ -11526,6 +11532,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     const seenNodeIdx = new Set<number>();
 
     let hiddenTrapCount = 0;
+    let unflaggedHiddenTrapCount = 0;
     if (state.trapMode === true && rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
       const traps: readonly unknown[] = rawDungeon.traps;
       for (let i = 0; i < traps.length; i += 1) {
@@ -11533,7 +11540,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         if (!isRecord(trap) || trap.triggered === true || trap.disarmed === true) {
           continue;
         }
-        const wasHiddenFlag = trap.visible === false;
+        const wasHiddenFlag = trap.visible !== true;
         let wasUnexploredActive = false;
         const pos: unknown = trap.pos;
         if (isRecord(pos) && width > 0 && height > 0) {
@@ -11550,13 +11557,13 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
             y < height
           ) {
             const trapIdx = y * width + x;
-            // Mirror sim handleChooseAltar markTileExploredOnly before markNodeExplored:
-            // active traps and special nodes stay strictly mutually exclusive.
-            seenNodeIdx.add(trapIdx);
             if (explored[trapIdx] !== true) {
               wasUnexploredActive = true;
             }
           }
+        }
+        if (wasHiddenFlag) {
+          unflaggedHiddenTrapCount += 1;
         }
         if (wasHiddenFlag || wasUnexploredActive) {
           hiddenTrapCount += 1;
@@ -11610,7 +11617,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
       }
       for (let i = 0; i < altars.length; i += 1) {
         const a = altars[i];
-        if (isRecord(a) && a.used !== true) countUnexploredNode(a.pos);
+        if (isRecord(a) && a.used !== true && a.id !== altarId) countUnexploredNode(a.pos);
       }
       if (state.eliteTrialMode === true && Array.isArray(rawDungeon.eliteTrials)) {
         for (let i = 0; i < rawDungeon.eliteTrials.length; i += 1) {
@@ -11630,12 +11637,9 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     }
 
     const visionGain = Math.max(0, nextVision - currentVision);
-    if (
-      offerBlockedReason === null &&
-      visionGain === 0 &&
-      hiddenTrapCount === 0 &&
-      unexploredNodeCount === 0
-    ) {
+    const hasSightPactEffect =
+      visionGain > 0 || unflaggedHiddenTrapCount > 0 || unexploredNodeCount > 0;
+    if (offerBlockedReason === null && !hasSightPactEffect) {
       offerBlockedReason = '视野已达上限且全层已探明，无需献血';
     }
     blessingHeadline =
@@ -11645,7 +11649,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     const detailParts: string[] = [
       unexploredNodeCount > 0 ? `显形 ${unexploredNodeCount} 处未探节点` : '本层特殊节点已尽数探明',
     ];
-    if (hiddenTrapCount > 0) {
+    if (hiddenTrapCount > 0 && hasSightPactEffect) {
       detailParts.push(`识破 ${hiddenTrapCount} 处潜伏机关`);
     }
     blessingDetail = `立即刷新视野至 ${nextVision} 格，${detailParts.join('，')}。`;

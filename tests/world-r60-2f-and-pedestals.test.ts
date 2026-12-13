@@ -1584,8 +1584,8 @@ describe('R6.0 Part 2: drawFloorCoupledSealPedestal (2F–5F special-room archit
 
       // Inspect BOTH the offscreen StaticDungeonCache buffer and the main viewport dynamic pass
       // to prove exact parity with direct rendering:
-      // - Floors 2/4/5: static 'relic' + explored 'vault' bake into StaticDungeonCache (2), pulsing 'exit' paints dynamically (1).
-      // - Floor 3: visible 'relic' defers into Pass 2b strictly after Pass 2a-seal deep verdigris,
+      // - Floors 4/5: static 'relic' + explored 'vault' bake into StaticDungeonCache (2), pulsing 'exit' paints dynamically (1).
+      // - Floors 2/3: visible 'relic' defers into Pass 2b strictly after Pass 2a-mist (#0066E0/#34CCF6) / Pass 2a-seal (#002730),
       //   so explored 'vault' bakes into StaticDungeonCache (1) and 'relic' + 'exit' paint dynamically (2).
       const p = FLOOR_THEMES[floor].palette;
       const isPedestalTrimOp = (op: string): boolean => op.includes(`(${p.wallTrimStrong}@`);
@@ -1597,22 +1597,23 @@ describe('R6.0 Part 2: drawFloorCoupledSealPedestal (2F–5F special-room archit
 
       // 5F emits 2 wallTrimStrong ops per pedestal (arc stroke + stud fill); 2F-4F emit 1 per pedestal.
       const opsPerPedestal = floor === 5 ? 2 : 1;
-      const expectedStaticPedestals = floor === 3 ? 1 : 2;
-      const expectedDynamicPedestals = floor === 3 ? 2 : 1;
+      const isDeferredOverlayFloor = floor === 2 || floor === 3;
+      const expectedStaticPedestals = isDeferredOverlayFloor ? 1 : 2;
+      const expectedDynamicPedestals = isDeferredOverlayFloor ? 2 : 1;
       // 3 special markers ('relic', 'exit', 'vault') emit pedestals; 'boss' emits 0!
       expect(directPedestalOps.length, `${floor}F direct path renders exactly 3 pedestals ('relic','exit','vault', 0 'boss')`).toBe(
         3 * opsPerPedestal,
       );
       expect(
         offscreenPedestalOps.length,
-        floor === 3
-          ? "3F offscreen StaticDungeonCache buffer renders explored 'vault' pedestal (visible 'relic' deferred to Pass 2b)"
+        isDeferredOverlayFloor
+          ? `${floor}F offscreen StaticDungeonCache buffer renders explored 'vault' pedestal (visible 'relic' deferred to Pass 2b)`
           : `${floor}F offscreen StaticDungeonCache buffer renders static 'relic' + explored 'vault' pedestals`,
       ).toBe(expectedStaticPedestals * opsPerPedestal);
       expect(
         cachedDynamicPedestalOps.length,
-        floor === 3
-          ? "3F cached main canvas renders dynamic 'relic' + pulsing 'exit' pedestals"
+        isDeferredOverlayFloor
+          ? `${floor}F cached main canvas renders dynamic 'relic' + pulsing 'exit' pedestals`
           : `${floor}F cached main canvas renders dynamic pulsing 'exit' pedestal`,
       ).toBe(expectedDynamicPedestals * opsPerPedestal);
       expect(
