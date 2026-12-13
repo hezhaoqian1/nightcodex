@@ -1216,14 +1216,14 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       readonly o2?: EmblemOptions;
       readonly expectedRenderSize: number;
     }> = [
-      { label: 'size 0.5 vs 0.55 (shared 0.5 bucket)', s1: 0.5, s2: 0.55, expectedRenderSize: 0.5 },
+      { label: 'size 1.0 vs 1.1 (shared 1.0 bucket)', s1: 1.0, s2: 1.1, expectedRenderSize: 1.0 },
       {
-        label: 'size 0.5 vs 0.6 with lw=0.04 (shared 0.5 bucket)',
-        s1: 0.5,
-        s2: 0.6,
+        label: 'size 1.0 vs 1.2 with lw=0.04 (shared 1.0 bucket)',
+        s1: 1.0,
+        s2: 1.2,
         o1: { lineWidth: 0.04 },
         o2: { lineWidth: 0.04 },
-        expectedRenderSize: 0.5,
+        expectedRenderSize: 1.0,
       },
       {
         label: 'lineWidth 0.001 vs 0.01 at 4px (clamped to min renderLw)',
@@ -1267,25 +1267,26 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       );
     }
 
-    // 6b. [A6-4] Sub-half-pixel (< 0.5) bypasses the 0.5px clamped cache bucket and matches bypassCache 1:1
-    for (const subHalfSize of [0.1, 0.4] as const) {
+    // 6b. [A6-4 / W24 P1-2] Sub-1px (< 1) bypasses OffscreenCanvas caching and matches bypassCache 1:1
+    for (const subPxSize of [0.1, 0.25, 0.4, 0.5, 0.75] as const) {
       disposeEmblemCaches();
       const cachedRec = createGeometricRecorder();
       const directRec = createGeometricRecorder();
-      drawStatusGlyph(cachedRec.ctx, 'shield', 32, 32, subHalfSize);
-      drawStatusGlyph(directRec.ctx, 'shield', 32, 32, subHalfSize, { bypassCache: true });
+      drawStatusGlyph(cachedRec.ctx, 'shield', 32, 32, subPxSize);
+      drawStatusGlyph(directRec.ctx, 'shield', 32, 32, subPxSize, { bypassCache: true });
       const stats = getEmblemCacheStats();
-      expect(stats.misses, `sub-half ${subHalfSize}: misses`).toBe(0);
-      expect(stats.hits, `sub-half ${subHalfSize}: hits`).toBe(0);
-      expect(cachedRec.drawImages.length, `sub-half ${subHalfSize}: direct fallback drawImages`).toBe(0);
-      expect(cachedRec.getSaveDepth(), `sub-half ${subHalfSize}: saveDepth`).toBe(0);
-      expect(cachedRec.nonFiniteArgs, `sub-half ${subHalfSize}: finite args`).toEqual([]);
-      expect(cachedRec.ops, `sub-half ${subHalfSize}: exact op parity`).toEqual(directRec.ops);
-      expect(cachedRec.paints, `sub-half ${subHalfSize}: exact paint parity (zero 5x distortion)`).toEqual(
+      expect(stats.misses, `sub-1px ${subPxSize}: misses`).toBe(0);
+      expect(stats.hits, `sub-1px ${subPxSize}: hits`).toBe(0);
+      expect(stats.size, `sub-1px ${subPxSize}: cache entries`).toBe(0);
+      expect(cachedRec.drawImages.length, `sub-1px ${subPxSize}: direct fallback drawImages`).toBe(0);
+      expect(cachedRec.getSaveDepth(), `sub-1px ${subPxSize}: saveDepth`).toBe(0);
+      expect(cachedRec.nonFiniteArgs, `sub-1px ${subPxSize}: finite args`).toEqual([]);
+      expect(cachedRec.ops, `sub-1px ${subPxSize}: exact op parity`).toEqual(directRec.ops);
+      expect(cachedRec.paints, `sub-1px ${subPxSize}: exact paint parity (zero sub-1px cache distortion)`).toEqual(
         directRec.paints,
       );
-      expect(cachedRec.getMaxExtent(32, 32), `sub-half ${subHalfSize}: bounds`).toBeLessThanOrEqual(
-        subHalfSize * 0.5 + 1e-4,
+      expect(cachedRec.getMaxExtent(32, 32), `sub-1px ${subPxSize}: bounds`).toBeLessThanOrEqual(
+        subPxSize * 0.5 + 1e-4,
       );
     }
   });
@@ -1370,25 +1371,28 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
       expect(dest.drawImages[0]!.image, `isolation ${below} vs ${above}`).not.toBe(dest.drawImages[1]!.image);
     }
 
-    // 6d. Full sweep 0.5..32 step 0.05 + critical edge sizes:
+    // 6d. Full sweep 1.0..32 step 0.05 + critical edge sizes:
     //     |renderSize - size| <= 0.25px, exact preservation of integer/half-integer sizes, and 100% LOD visual branch consistency
-    //     plus direct vector fallback verification for sub-half-pixel size=0.25 ([A6-4]).
-    disposeEmblemCaches();
-    const subHalfCached = createGeometricRecorder();
-    const subHalfDirect = createGeometricRecorder();
-    drawStatusGlyph(subHalfCached.ctx, 'shield', 32, 32, 0.25);
-    drawStatusGlyph(subHalfDirect.ctx, 'shield', 32, 32, 0.25, { bypassCache: true });
-    expect(subHalfCached.drawImages.length, 'size=0.25 bypasses 0.5px cache floor').toBe(0);
-    expect(getEmblemCacheStats().size, 'size=0.25 populates 0 cache entries').toBe(0);
-    expect(subHalfCached.getSaveDepth(), 'size=0.25 saveDepth').toBe(0);
-    expect(subHalfCached.nonFiniteArgs, 'size=0.25 finite args').toEqual([]);
-    expect(subHalfCached.ops, 'size=0.25 exact op parity').toEqual(subHalfDirect.ops);
-    expect(subHalfCached.paints, 'size=0.25 exact paint parity').toEqual(subHalfDirect.paints);
-    expect(subHalfCached.getMaxExtent(32, 32), 'size=0.25 bounds within [-0.125, +0.125]').toBeLessThanOrEqual(
-      0.125 + 1e-4,
-    );
+    //     plus direct vector fallback verification for sub-1px sizes [0.25, 0.5, 0.75] ([A6-4 / W24 P1-2]).
+    for (const subPxSize of [0.25, 0.5, 0.75] as const) {
+      disposeEmblemCaches();
+      const subPxCached = createGeometricRecorder();
+      const subPxDirect = createGeometricRecorder();
+      drawStatusGlyph(subPxCached.ctx, 'shield', 32, 32, subPxSize);
+      drawStatusGlyph(subPxDirect.ctx, 'shield', 32, 32, subPxSize, { bypassCache: true });
+      expect(subPxCached.drawImages.length, `size=${subPxSize} bypasses <1px cache floor`).toBe(0);
+      expect(getEmblemCacheStats().size, `size=${subPxSize} populates 0 cache entries`).toBe(0);
+      expect(subPxCached.getSaveDepth(), `size=${subPxSize} saveDepth`).toBe(0);
+      expect(subPxCached.nonFiniteArgs, `size=${subPxSize} finite args`).toEqual([]);
+      expect(subPxCached.ops, `size=${subPxSize} exact op parity`).toEqual(subPxDirect.ops);
+      expect(subPxCached.paints, `size=${subPxSize} exact paint parity`).toEqual(subPxDirect.paints);
+      expect(
+        subPxCached.getMaxExtent(32, 32),
+        `size=${subPxSize} bounds within [-${subPxSize * 0.5}, +${subPxSize * 0.5}]`,
+      ).toBeLessThanOrEqual(subPxSize * 0.5 + 1e-4);
+    }
 
-    const sweepSizes: number[] = [0.5, 6.99, 7.99, 11.99, 16.01, 16.05, 18.57, 18.58, 23.99];
+    const sweepSizes: number[] = [1.0, 6.99, 7.99, 11.99, 16.01, 16.05, 18.57, 18.58, 23.99];
     for (let i = 20; i <= 640; i += 1) {
       sweepSizes.push(i / 20); // 1.00, 1.05, ..., 32.00
     }
@@ -1427,7 +1431,7 @@ describe('Stage 7 R21B — Status Glyph (>= 24px) Layered Ink-and-Jade Depth & C
         `size=${size}: |renderSize(${measuredRenderSize}) - size| <= 0.25px`,
       ).toBeLessThanOrEqual(0.25 + 1e-9);
 
-      // Every integer and half-integer size >= 0.5 MUST stay bit-exact
+      // Every integer and half-integer size >= 1 MUST stay bit-exact
       if (Math.abs(size * 2 - Math.round(size * 2)) < 1e-9) {
         expect(renderSize, `half/integer size=${size} unchanged`).toBeCloseTo(size, 6);
       }

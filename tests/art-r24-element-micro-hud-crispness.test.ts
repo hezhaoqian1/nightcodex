@@ -1136,4 +1136,64 @@ describe('Stage 7 R24C — WuXing Element (wood, earth, fire) Micro-HUD (<=16px)
     expect(src).not.toMatch(/document\.createElement/);
     expect(src).not.toMatch(/Math\.random\s*\(/);
   });
+
+  it('6. [W24 P1-2] bypasses OffscreenCanvas cache for sub-1px element emblems (0.5, 0.74, 0.75) at fractional (6.25, 6.25) with 1:1 bypassCache parity, zero renderLw floor inflation on lw=0.004, while preserving caching at size >= 1.0', () => {
+    activeStub = installOffscreenStub();
+    const cx = 6.25;
+    const cy = 6.25;
+
+    for (const size of [0.5, 0.74, 0.75] as const) {
+      const half = size * 0.5;
+      for (const el of ALL_ELEMENTS) {
+        // Default lineWidth at fractional (6.25, 6.25): must bypass OffscreenCanvas cache completely
+        const cachedRec = createGeometricRecorder();
+        const directRec = createGeometricRecorder();
+        drawElementEmblem(cachedRec.ctx, el, cx, cy, size);
+        drawElementEmblem(directRec.ctx, el, cx, cy, size, { bypassCache: true });
+
+        expect(cachedRec.drawImages.length, `elem:${el}@${size}@(6.25,6.25) bypasses cache`).toBe(0);
+        expect(cachedRec.getSaveDepth(), `elem:${el}@${size} saveDepth`).toBe(0);
+        expect(cachedRec.nonFiniteArgs, `elem:${el}@${size} finite`).toEqual([]);
+        expect(cachedRec.ops, `elem:${el}@${size} exact op parity`).toEqual(directRec.ops);
+        expect(cachedRec.paints, `elem:${el}@${size} exact 1:1 paint parity`).toEqual(directRec.paints);
+        expect(
+          cachedRec.getMaxExtent(cx, cy),
+          `elem:${el}@${size}@(6.25,6.25) stays inside [-size/2, +size/2]`,
+        ).toBeLessThanOrEqual(half + 1e-4);
+
+        // Ultra-thin lw=0.004: must NOT inflate 12.5x to renderLw floor 0.05
+        const thinCached = createGeometricRecorder();
+        const thinDirect = createGeometricRecorder();
+        drawElementEmblem(thinCached.ctx, el, cx, cy, size, { lineWidth: 0.004 });
+        drawElementEmblem(thinDirect.ctx, el, cx, cy, size, { lineWidth: 0.004, bypassCache: true });
+
+        expect(thinCached.drawImages.length, `elem:${el}@${size} lw=0.004 bypasses cache`).toBe(0);
+        expect(thinCached.paints, `elem:${el}@${size} lw=0.004 exact 1:1 paint parity`).toEqual(thinDirect.paints);
+        for (const stroke of thinCached.paints.filter((p) => p.kind === 'stroke')) {
+          expect(
+            stroke.lineWidth,
+            `elem:${el}@${size} lw=0.004 must not inflate to 0.05 floor`,
+          ).toBeLessThan(0.01);
+        }
+      }
+    }
+
+    const subPxStats = getEmblemCacheStats();
+    expect(subPxStats.misses, 'sub-1px element draws record 0 cache misses').toBe(0);
+    expect(subPxStats.hits, 'sub-1px element draws record 0 cache hits').toBe(0);
+    expect(subPxStats.size, 'sub-1px element draws populate 0 cache entries').toBe(0);
+
+    // Boundary lock: size === 1.0 continues to enter OffscreenCanvas cache cleanly (1 miss -> 1 hit)
+    for (const el of ALL_ELEMENTS) {
+      disposeEmblemCaches();
+      const dest = createGeometricRecorder();
+      drawElementEmblem(dest.ctx, el, 32, 32, 1.0);
+      drawElementEmblem(dest.ctx, el, 32, 32, 1.0);
+      const stats = getEmblemCacheStats();
+      expect(dest.drawImages.length, `elem:${el}@1.0 cached drawImages`).toBe(2);
+      expect(dest.drawImages[0]!.image, `elem:${el}@1.0 shared OffscreenCanvas`).toBe(dest.drawImages[1]!.image);
+      expect(stats.misses, `elem:${el}@1.0 misses`).toBe(1);
+      expect(stats.hits, `elem:${el}@1.0 hits`).toBe(1);
+    }
+  });
 });
