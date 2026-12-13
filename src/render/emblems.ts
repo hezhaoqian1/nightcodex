@@ -1445,7 +1445,7 @@ function renderElementEmblemVector(
 
       case 'wood': {
         // Central vertical bamboo/sprout spine with two symmetrical upward angled leaf-chevrons.
-        writeLineCapSafe(ctx, 'round');
+        writeLineCapSafe(ctx, isMicro ? 'butt' : 'round');
         writeLineJoinSafe(ctx, 'miter');
 
         if (useLayeredDepth) {
@@ -1461,25 +1461,64 @@ function renderElementEmblemVector(
           ctx.fillStyle = primary;
         }
 
-        // Vertical spine
-        ctx.beginPath();
-        ctx.moveTo(0, -0.92 * r);
-        ctx.lineTo(0, 0.92 * r);
-        ctx.stroke();
+        if (isMicro) {
+          // Micro-HUD (<=16px): sleek non-bleeding stem + widened twin V-chevrons so
+          // spine-to-arm negative-space pockets & 2-tier separation stay crisp at 12-16px.
+          const spineLw =
+            size < 7
+              ? lw * 0.85
+              : size < 12
+                ? Math.max(0.85, lw * 0.78)
+                : Math.max(1.06, lw * 0.72);
+          const chevronLw =
+            size < 7
+              ? lw * 0.82
+              : size < 12
+                ? Math.max(0.82, lw * 0.76)
+                : Math.max(1.04, lw * 0.70);
 
-        // Upper symmetrical upward leaf-chevron
-        ctx.beginPath();
-        ctx.moveTo(-0.60 * r, -0.56 * r);
-        ctx.lineTo(0, -0.08 * r);
-        ctx.lineTo(0.60 * r, -0.56 * r);
-        ctx.stroke();
+          // Vertical spine
+          ctx.lineWidth = spineLw;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.98 * r);
+          ctx.lineTo(0, 0.98 * r);
+          ctx.stroke();
 
-        // Lower symmetrical upward leaf-chevron
-        ctx.beginPath();
-        ctx.moveTo(-0.82 * r, 0.04 * r);
-        ctx.lineTo(0, 0.56 * r);
-        ctx.lineTo(0.82 * r, 0.04 * r);
-        ctx.stroke();
+          ctx.lineWidth = chevronLw;
+          // Upper symmetrical upward leaf-chevron
+          ctx.beginPath();
+          ctx.moveTo(-0.90 * r, -0.78 * r);
+          ctx.lineTo(0, -0.16 * r);
+          ctx.lineTo(0.90 * r, -0.78 * r);
+          ctx.stroke();
+
+          // Lower symmetrical upward leaf-chevron
+          ctx.beginPath();
+          ctx.moveTo(-1.04 * r, 0.06 * r);
+          ctx.lineTo(0, 0.74 * r);
+          ctx.lineTo(1.04 * r, 0.06 * r);
+          ctx.stroke();
+        } else {
+          // Vertical spine
+          ctx.beginPath();
+          ctx.moveTo(0, -0.92 * r);
+          ctx.lineTo(0, 0.92 * r);
+          ctx.stroke();
+
+          // Upper symmetrical upward leaf-chevron
+          ctx.beginPath();
+          ctx.moveTo(-0.60 * r, -0.56 * r);
+          ctx.lineTo(0, -0.08 * r);
+          ctx.lineTo(0.60 * r, -0.56 * r);
+          ctx.stroke();
+
+          // Lower symmetrical upward leaf-chevron
+          ctx.beginPath();
+          ctx.moveTo(-0.82 * r, 0.04 * r);
+          ctx.lineTo(0, 0.56 * r);
+          ctx.lineTo(0.82 * r, 0.04 * r);
+          ctx.stroke();
+        }
 
         if (useLayeredDepth) {
           ctx.fillStyle = SPECULAR_JADE_GLINT;
@@ -1646,94 +1685,186 @@ function renderElementEmblemVector(
         let drewBezier = false;
         if (bezierCurveTo !== null) {
           try {
-            // Outer double-tongue lantern flame contour
-            ctx.moveTo(0.06 * r, -0.96 * r);
-            bezierCurveTo.call(
-              ctx,
-              0.42 * r,
-              -0.56 * r,
-              0.84 * r,
-              -0.16 * r,
-              0.76 * r,
-              0.34 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              0.68 * r,
-              0.78 * r,
-              0.34 * r,
-              0.96 * r,
-              0,
-              0.96 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.44 * r,
-              0.96 * r,
-              -0.82 * r,
-              0.68 * r,
-              -0.82 * r,
-              0.22 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.82 * r,
-              -0.06 * r,
-              -0.74 * r,
-              -0.28 * r,
-              -0.56 * r,
-              -0.50 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.48 * r,
-              -0.28 * r,
-              -0.36 * r,
-              -0.16 * r,
-              -0.24 * r,
-              -0.20 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.14 * r,
-              -0.50 * r,
-              -0.08 * r,
-              -0.76 * r,
-              0.06 * r,
-              -0.96 * r,
-            );
-            ctx.closePath();
+            if (isMicro) {
+              // Micro-HUD (<=16px): deeper upper-left cleft & larger hollow lantern core
+              // so twin-tongue silhouette & inner cutout stay unmistakable at 12-16px.
+              ctx.moveTo(0.14 * r, -0.98 * r);
+              bezierCurveTo.call(
+                ctx,
+                0.50 * r,
+                -0.58 * r,
+                0.86 * r,
+                -0.16 * r,
+                0.78 * r,
+                0.34 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                0.70 * r,
+                0.78 * r,
+                0.36 * r,
+                0.98 * r,
+                0,
+                0.98 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.46 * r,
+                0.98 * r,
+                -0.86 * r,
+                0.68 * r,
+                -0.86 * r,
+                0.18 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.86 * r,
+                -0.16 * r,
+                -0.84 * r,
+                -0.40 * r,
+                -0.68 * r,
+                -0.60 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.52 * r,
+                -0.34 * r,
+                -0.46 * r,
+                -0.06 * r,
+                -0.32 * r,
+                -0.04 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.12 * r,
+                -0.34 * r,
+                -0.02 * r,
+                -0.68 * r,
+                0.14 * r,
+                -0.98 * r,
+              );
+              ctx.closePath();
 
-            // Inner hollow cutout flame contour
-            ctx.moveTo(0.04 * r, -0.14 * r);
-            bezierCurveTo.call(
-              ctx,
-              0.32 * r,
-              0.12 * r,
-              0.38 * r,
-              0.42 * r,
-              0.24 * r,
-              0.56 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              0.14 * r,
-              0.66 * r,
-              -0.12 * r,
-              0.66 * r,
-              -0.24 * r,
-              0.56 * r,
-            );
-            bezierCurveTo.call(
-              ctx,
-              -0.38 * r,
-              0.42 * r,
-              -0.28 * r,
-              0.12 * r,
-              0.04 * r,
-              -0.14 * r,
-            );
-            ctx.closePath();
+              // Enlarged micro inner hollow cutout flame contour
+              ctx.moveTo(0.10 * r, -0.32 * r);
+              bezierCurveTo.call(
+                ctx,
+                0.42 * r,
+                -0.02 * r,
+                0.46 * r,
+                0.38 * r,
+                0.28 * r,
+                0.56 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                0.14 * r,
+                0.68 * r,
+                -0.12 * r,
+                0.68 * r,
+                -0.26 * r,
+                0.54 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.38 * r,
+                0.36 * r,
+                -0.12 * r,
+                0.02 * r,
+                0.10 * r,
+                -0.32 * r,
+              );
+              ctx.closePath();
+            } else {
+              // Outer double-tongue lantern flame contour
+              ctx.moveTo(0.06 * r, -0.96 * r);
+              bezierCurveTo.call(
+                ctx,
+                0.42 * r,
+                -0.56 * r,
+                0.84 * r,
+                -0.16 * r,
+                0.76 * r,
+                0.34 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                0.68 * r,
+                0.78 * r,
+                0.34 * r,
+                0.96 * r,
+                0,
+                0.96 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.44 * r,
+                0.96 * r,
+                -0.82 * r,
+                0.68 * r,
+                -0.82 * r,
+                0.22 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.82 * r,
+                -0.06 * r,
+                -0.74 * r,
+                -0.28 * r,
+                -0.56 * r,
+                -0.50 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.48 * r,
+                -0.28 * r,
+                -0.36 * r,
+                -0.16 * r,
+                -0.24 * r,
+                -0.20 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.14 * r,
+                -0.50 * r,
+                -0.08 * r,
+                -0.76 * r,
+                0.06 * r,
+                -0.96 * r,
+              );
+              ctx.closePath();
+
+              // Inner hollow cutout flame contour
+              ctx.moveTo(0.04 * r, -0.14 * r);
+              bezierCurveTo.call(
+                ctx,
+                0.32 * r,
+                0.12 * r,
+                0.38 * r,
+                0.42 * r,
+                0.24 * r,
+                0.56 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                0.14 * r,
+                0.66 * r,
+                -0.12 * r,
+                0.66 * r,
+                -0.24 * r,
+                0.56 * r,
+              );
+              bezierCurveTo.call(
+                ctx,
+                -0.38 * r,
+                0.42 * r,
+                -0.28 * r,
+                0.12 * r,
+                0.04 * r,
+                -0.14 * r,
+              );
+              ctx.closePath();
+            }
             drewBezier = true;
           } catch {
             ctx.beginPath();
@@ -1741,22 +1872,46 @@ function renderElementEmblemVector(
         }
         if (!drewBezier) {
           // Polygonal double-tongue flame fallback for minimal mocks lacking bezierCurveTo
-          ctx.moveTo(0.06 * r, -0.96 * r);
-          ctx.lineTo(0.58 * r, -0.28 * r);
-          ctx.lineTo(0.76 * r, 0.34 * r);
-          ctx.lineTo(0.46 * r, 0.80 * r);
-          ctx.lineTo(0, 0.96 * r);
-          ctx.lineTo(-0.56 * r, 0.78 * r);
-          ctx.lineTo(-0.82 * r, 0.22 * r);
-          ctx.lineTo(-0.56 * r, -0.50 * r);
-          ctx.lineTo(-0.24 * r, -0.20 * r);
-          ctx.closePath();
+          if (isMicro) {
+            ctx.moveTo(0.14 * r, -0.98 * r);
+            ctx.lineTo(0.64 * r, -0.26 * r);
+            ctx.lineTo(0.78 * r, 0.34 * r);
+            ctx.lineTo(0.48 * r, 0.82 * r);
+            ctx.lineTo(0, 0.98 * r);
+            ctx.lineTo(-0.58 * r, 0.80 * r);
+            ctx.lineTo(-0.86 * r, 0.18 * r);
+            ctx.lineTo(-0.68 * r, -0.60 * r);
+            ctx.lineTo(-0.32 * r, -0.04 * r);
+            ctx.lineTo(-0.08 * r, -0.42 * r);
+            ctx.closePath();
 
-          ctx.moveTo(0.04 * r, -0.14 * r);
-          ctx.lineTo(0.24 * r, 0.56 * r);
-          ctx.lineTo(0, 0.64 * r);
-          ctx.lineTo(-0.24 * r, 0.56 * r);
-          ctx.closePath();
+            ctx.moveTo(0.10 * r, -0.32 * r);
+            ctx.lineTo(0.36 * r, 0.06 * r);
+            ctx.lineTo(0.40 * r, 0.34 * r);
+            ctx.lineTo(0.28 * r, 0.56 * r);
+            ctx.lineTo(0, 0.66 * r);
+            ctx.lineTo(-0.26 * r, 0.54 * r);
+            ctx.lineTo(-0.32 * r, 0.30 * r);
+            ctx.lineTo(-0.12 * r, 0.00 * r);
+            ctx.closePath();
+          } else {
+            ctx.moveTo(0.06 * r, -0.96 * r);
+            ctx.lineTo(0.58 * r, -0.28 * r);
+            ctx.lineTo(0.76 * r, 0.34 * r);
+            ctx.lineTo(0.46 * r, 0.80 * r);
+            ctx.lineTo(0, 0.96 * r);
+            ctx.lineTo(-0.56 * r, 0.78 * r);
+            ctx.lineTo(-0.82 * r, 0.22 * r);
+            ctx.lineTo(-0.56 * r, -0.50 * r);
+            ctx.lineTo(-0.24 * r, -0.20 * r);
+            ctx.closePath();
+
+            ctx.moveTo(0.04 * r, -0.14 * r);
+            ctx.lineTo(0.24 * r, 0.56 * r);
+            ctx.lineTo(0, 0.64 * r);
+            ctx.lineTo(-0.24 * r, 0.56 * r);
+            ctx.closePath();
+          }
         }
 
         ctx.fill('evenodd');
@@ -1790,13 +1945,15 @@ function renderElementEmblemVector(
           ctx.fillStyle = primary;
         }
 
-        const t1TopY = (isMicro ? 0.52 : 0.44) * r;
-        const t1BotY = (isMicro ? 0.94 : 0.86) * r;
-        const t2TopY = (isMicro ? -0.18 : -0.20) * r;
-        const t2BotY = (isMicro ? 0.26 : 0.22) * r;
-        const capBottomY = (isMicro ? -0.44 : -0.42) * r;
+        // Micro-HUD (<=16px): symmetric 0.40*r upper & lower terrace gaps guarantee
+        // a full clean a=0 separator row between every tier at 12x12, 13x13, 14x14, and 16x16.
+        const t1TopY = (isMicro ? 0.59 : 0.44) * r;
+        const t1BotY = (isMicro ? 0.99 : 0.86) * r;
+        const t2TopY = (isMicro ? -0.19 : -0.20) * r;
+        const t2BotY = (isMicro ? 0.19 : 0.22) * r;
+        const capBottomY = (isMicro ? -0.59 : -0.42) * r;
         const capH = Math.max(lw, (isMicro ? 0.40 : 0.36) * r);
-        const capTopY = Math.max((isMicro ? -0.92 : -0.88) * r, capBottomY - capH);
+        const capTopY = Math.max((isMicro ? -0.99 : -0.88) * r, capBottomY - capH);
 
         // Tier 1: wide base slab
         ctx.beginPath();
