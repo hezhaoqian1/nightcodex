@@ -2431,7 +2431,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 3,
     floorMax: 4,
     kind: 'normal',
-    weight: 8,
+    weight: 9,
     enemies: [
       { speciesId: 'seal_key', row: 'front', levelScale: 0.52, extraShield: 4 },
       { speciesId: 'echo_cresset', row: 'back', levelScale: 0.49 },
