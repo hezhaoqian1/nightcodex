@@ -175,9 +175,11 @@ export interface UiLayoutOverflowSample {
  * Classifies whether a `UiLayoutOverflowSample['kind']` represents a hard UI layout contract
  * violation that MUST fail automated playtest gates (`EXIT=1`).
  *
- * Only `synergy_pill_clipped` is informational (horizontal scroll via `overflow-x: auto` is
- * intentional as long as `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught
- * separately by `synergy_overflow_cue_missing`).
+ * `synergy_pill_clipped` (horizontal scroll via `overflow-x: auto` is intentional as long as
+ * `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught separately by
+ * `synergy_overflow_cue_missing`) and `coach_relic_flush_contact` (sub-2px gap warning without
+ * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`) are
+ * informational.
  */
 export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
   switch (kind) {

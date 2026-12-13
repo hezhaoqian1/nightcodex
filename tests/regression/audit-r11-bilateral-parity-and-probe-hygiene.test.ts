@@ -12443,4 +12443,273 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(latestPlaytestMd).toContain('[QA-Perf-F5BossGameover-60ms]');
     expect(latestPlaytestMd).toContain('1c833b38');
   });
+
+  it('32. Commit R41 ([R128-Play-1] live [T] keyboard vertical scroll deep checkpoint, cdp PageUp/PageDown/Home/End keys & PLAYTEST.md R66/5a5d38d5 closure)', async () => {
+    // (1) cdp.ts resolves PageUp / PageDown / Home / End descriptors for [R128-Play-1] keyboard nav
+    expect(resolveKeyDescriptor('PageUp')).toEqual({ key: 'PageUp', code: 'PageUp', windowsVirtualKeyCode: 33 });
+    expect(resolveKeyDescriptor('PageDown')).toEqual({ key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34 });
+    expect(resolveKeyDescriptor('End')).toEqual({ key: 'End', code: 'End', windowsVirtualKeyCode: 35 });
+    expect(resolveKeyDescriptor('Home')).toEqual({ key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 });
+
+    // (2) LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS includes 'target-overflow-keyboard-scroll'
+    expect(LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS).toContain('target-overflow-keyboard-scroll');
+
+    // (3) Real DOM-executing test for inspectDeepLiveBattlePopovers('target-overflow-keyboard-scroll'):
+    //     exercises BODY-focused KeyT -> ArrowDown -> PageDown (to bottom, verifying --reached & !--overflow)
+    //     -> PageUp (scroll back up) -> Escape close, plus fail-closed regression modes!
+    const mkScrollTargetPage = (opts?: {
+      readonly scrollHeight?: number;
+      readonly clientHeight?: number;
+      readonly brokenArrowDown?: boolean;
+      readonly brokenReachedCue?: boolean;
+      readonly hideCueAtBottom?: boolean;
+      readonly vanishAfterOpen?: boolean;
+      readonly brokenPageUp?: boolean;
+      readonly stuckEscape?: boolean;
+    }) => {
+      const sh = opts?.scrollHeight ?? 420;
+      const ch = opts?.clientHeight ?? 240;
+      const maxScroll = Math.max(0, sh - ch);
+      const keys: string[] = [];
+      let badgeClicked = false;
+      const bodyEl = { tag: 'BODY', blur: () => {} };
+      const activeEl: unknown = bodyEl;
+
+      class ScrollEl {
+        public hidden = false;
+        public disabled = false;
+        public scrollHeight = 0;
+        public clientHeight = 0;
+        public scrollTop = 0;
+        public parent: ScrollEl | null = null;
+        public readonly children: ScrollEl[] = [];
+        public readonly classes = new Set<string>();
+        public onClick?: () => void;
+        public readonly classList = {
+          contains: (c: string) => this.classes.has(c),
+          add: (c: string) => this.classes.add(c),
+          remove: (c: string) => this.classes.delete(c),
+        };
+        public constructor(cls: readonly string[]) {
+          for (const c of cls) this.classes.add(c);
+        }
+        public append(child: ScrollEl): ScrollEl {
+          child.parent = this;
+          this.children.push(child);
+          return child;
+        }
+        public closest(s: string): ScrollEl | null {
+          if (s !== '[hidden]') return null;
+          let cur: ScrollEl | null = this;
+          while (cur) {
+            if (cur.hidden) return cur;
+            cur = cur.parent;
+          }
+          return null;
+        }
+        public click(): void {
+          this.onClick?.();
+        }
+        public blur(): void {}
+        public matches(p: string): boolean {
+          const req = p.replace(/\[[^\]]*\]/g, '').split('.').filter(Boolean);
+          return req.length > 0 && req.every((c) => this.classes.has(c));
+        }
+        public querySelectorAll(sel: string): ScrollEl[] {
+          const parts = sel.trim().split(/\s+/);
+          const out: ScrollEl[] = [];
+          const walk = (n: ScrollEl, d: number): void => {
+            for (const chNode of n.children) {
+              if (chNode.matches(parts[d]!)) {
+                if (d === parts.length - 1) out.push(chNode);
+                else walk(chNode, d + 1);
+              }
+              walk(chNode, d);
+            }
+          };
+          walk(this, 0);
+          return out;
+        }
+        public querySelector(sel: string): ScrollEl | null {
+          return this.querySelectorAll(sel)[0] ?? null;
+        }
+      }
+
+      const root = new ScrollEl(['root']);
+      const targetPop = root.append(new ScrollEl(['nc-target-popover']));
+      targetPop.hidden = true;
+      targetPop.scrollHeight = sh;
+      targetPop.clientHeight = ch;
+      targetPop.scrollTop = 0;
+      const cue = targetPop.append(new ScrollEl(['nc-target-pop-scroll-cue']));
+      cue.hidden = true;
+      const badge = root.append(new ScrollEl(['nc-relic-downside-badge']));
+      badge.hidden = false;
+      badge.onClick = () => {
+        badgeClicked = true;
+      };
+
+      const syncCue = () => {
+        const isScrollable = targetPop.scrollHeight - targetPop.clientHeight > 6;
+        const hasMoreBelow = isScrollable && targetPop.scrollHeight - targetPop.scrollTop - targetPop.clientHeight > 6;
+        cue.hidden = !isScrollable || (opts?.hideCueAtBottom === true && !hasMoreBelow);
+        if (!opts?.brokenReachedCue) {
+          cue.classList[isScrollable && !hasMoreBelow ? 'add' : 'remove']('nc-target-pop-scroll-cue--reached');
+          targetPop.classList[hasMoreBelow ? 'add' : 'remove']('nc-target-popover--overflow');
+        } else {
+          cue.classList.remove('nc-target-pop-scroll-cue--reached');
+          targetPop.classList[isScrollable ? 'add' : 'remove']('nc-target-popover--overflow');
+        }
+      };
+
+      let targetPopQueryCount = 0;
+      const doc = {
+        body: bodyEl,
+        get activeElement() {
+          return activeEl;
+        },
+        querySelector: (sel: string) => {
+          if (opts?.vanishAfterOpen && sel === '.nc-target-popover') {
+            targetPopQueryCount += 1;
+            if (targetPopQueryCount >= 2) return null;
+          }
+          return root.querySelector(sel);
+        },
+        querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+      };
+      const win = { __ncPlaytestProbe: { readUiLayoutOverflows: () => [] } };
+      const lineStep = Math.max(36, Math.round(ch * 0.45));
+      const pageStep = Math.max(56, Math.round(ch * 0.85));
+      const page = {
+        pressKey: async (k: string) => {
+          keys.push(k);
+          if (k === 'KeyT') {
+            targetPop.hidden = false;
+            targetPop.scrollTop = 0;
+            syncCue();
+          } else if (k === 'ArrowDown' && !targetPop.hidden && !opts?.brokenArrowDown) {
+            targetPop.scrollTop = Math.min(maxScroll, targetPop.scrollTop + lineStep);
+            syncCue();
+          } else if (k === 'PageDown' && !targetPop.hidden) {
+            targetPop.scrollTop = Math.min(maxScroll, targetPop.scrollTop + pageStep);
+            syncCue();
+          } else if (k === 'PageUp' && !targetPop.hidden && !opts?.brokenPageUp) {
+            targetPop.scrollTop = Math.max(0, targetPop.scrollTop - pageStep);
+            syncCue();
+          } else if (k === 'Escape') {
+            if (!opts?.stuckEscape) targetPop.hidden = true;
+          }
+        },
+        waitAnimationFrame: async () => {},
+        evaluate: async <T,>(expr: string): Promise<T> =>
+          new Function('window', 'document', 'HTMLElement', `return ${expr}`)(win, doc, ScrollEl) as T,
+      } as unknown as CdpPage;
+
+      return { page, keys, getScrollTop: () => targetPop.scrollTop, wasBadgeClicked: () => badgeClicked };
+    };
+
+    const scrollPass = mkScrollTargetPage();
+    const scrollPassRes = await inspectDeepLiveBattlePopovers(
+      scrollPass.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(scrollPassRes.errors).toEqual([]);
+    expect(scrollPassRes.failedCheckpoints).toEqual([]);
+    expect(scrollPassRes.completedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    expect(scrollPassRes.samplesByCheckpoint.map((s) => s.checkpoint)).toEqual([
+      'battle-popover:.nc-target-popover:scrolled',
+    ]);
+    expect(scrollPass.keys).toContain('ArrowDown');
+    expect(scrollPass.keys).toContain('PageDown');
+    expect(scrollPass.keys).toContain('PageUp');
+
+    // Non-overflowing short Boss popover leaves checkpoint pending (neither completed nor failed)
+    const shortBoss = mkScrollTargetPage({ scrollHeight: 240, clientHeight: 240 });
+    const shortBossRes = await inspectDeepLiveBattlePopovers(
+      shortBoss.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(shortBossRes.errors).toEqual([]);
+    expect(shortBossRes.completedCheckpoints).toEqual([]);
+    expect(shortBossRes.failedCheckpoints).toEqual([]);
+
+    // Fail-closed: broken ArrowDown, broken --reached cue sync, broken PageUp, and stuck Escape no-cascade
+    const brokenDown = mkScrollTargetPage({ brokenArrowDown: true });
+    const brokenDownRes = await inspectDeepLiveBattlePopovers(
+      brokenDown.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(brokenDownRes.failedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    expect(brokenDownRes.errors.some((e) => e.includes('ArrowDown did not scroll'))).toBe(true);
+
+    const brokenCue = mkScrollTargetPage({ brokenReachedCue: true });
+    const brokenCueRes = await inspectDeepLiveBattlePopovers(
+      brokenCue.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(brokenCueRes.failedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    expect(brokenCueRes.errors.some((e) => e.includes('--reached'))).toBe(true);
+
+    const brokenUp = mkScrollTargetPage({ brokenPageUp: true });
+    const brokenUpRes = await inspectDeepLiveBattlePopovers(
+      brokenUp.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(brokenUpRes.failedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    expect(brokenUpRes.errors.some((e) => e.includes('PageUp did not scroll up'))).toBe(true);
+
+    const stuckScrollEsc = mkScrollTargetPage({ stuckEscape: true });
+    const stuckScrollRes = await inspectDeepLiveBattlePopovers(
+      stuckScrollEsc.page,
+      new Set(['target-overflow-keyboard-scroll', 'relic-downside-ledger']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true, hasActiveDownsideRelic: true },
+    );
+    expect(stuckScrollRes.errors.some((e) => e.includes('Escape failed to close popover'))).toBe(true);
+    expect(stuckScrollEsc.wasBadgeClicked()).toBe(false);
+
+    // Tiny 8px overflow: ArrowDown hits bottom in 1 step (0 PageDown iterations) and PageUp scrolls back up
+    const tinyOverflow = mkScrollTargetPage({ scrollHeight: 248, clientHeight: 240 });
+    const tinyOverflowRes = await inspectDeepLiveBattlePopovers(
+      tinyOverflow.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(tinyOverflowRes.errors).toEqual([]);
+    expect(tinyOverflowRes.completedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    expect(tinyOverflow.keys).not.toContain('PageDown');
+
+    // [R46-3] Hidden scroll cue at bottom while --reached remains attached MUST fail closed!
+    const hiddenBottomCue = mkScrollTargetPage({ hideCueAtBottom: true });
+    const hiddenBottomCueRes = await inspectDeepLiveBattlePopovers(
+      hiddenBottomCue.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(hiddenBottomCueRes.failedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    expect(hiddenBottomCueRes.errors.some((e) => e.includes('cueVisible=false'))).toBe(true);
+
+    // Popover disappearing between isVisible and readScrollState (initState === null) MUST fail closed!
+    const vanishedPop = mkScrollTargetPage({ vanishAfterOpen: true });
+    const vanishedPopRes = await inspectDeepLiveBattlePopovers(
+      vanishedPop.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(vanishedPopRes.failedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    expect(vanishedPopRes.errors.some((e) => e.includes('unavailable before scroll inspection'))).toBe(true);
+
+    // (4) [R46-1/2] docs/PLAYTEST.md records R66 closure of [QA-Vis-720pCoachRelicZeroGap], symmetric EXIT=1
+    //     disclosure & updated 7/8 [QA-Perf-F5BossGameover-60ms] tracking without unsupported causal overclaim
+    const r41PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r41PlaytestMd).toContain('✅ **`[QA-Vis-720pCoachRelicZeroGap][P2]`**');
+    expect(r41PlaytestMd).toContain('5a5d38d5');
+    expect(r41PlaytestMd).toContain('tests/audit-playtest-save-fixes.test.ts');
+    expect(r41PlaytestMd).not.toContain('证实 `R69-B8K` 已将峰压从 `59–62ms` 降至 `51–57ms`');
+    expect(r41PlaytestMd).toContain('7/8');
+  });
 });

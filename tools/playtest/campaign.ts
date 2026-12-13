@@ -1357,7 +1357,7 @@ export async function inspectBaseCampSubModals(
         let longTasksMaxMs = 0;
         for (let i = 0; i < state.rawEntries.length; i += 1) {
           const e = state.rawEntries[i];
-          // Single-threaded Blink WillProcessTask lead is 0.05..16ms (probe.ts:582-586):
+          // Single-threaded Blink WillProcessTask lead is 0.05..16ms (probe.ts:590-594):
           // reject finished pre-keydown tasks (end <= anchorTs) and entries predating the 16ms lead window.
           if (!e || e.startTime + e.duration <= anchorTs || e.startTime < anchorTs - 16) continue;
           longTasksCount += 1;
