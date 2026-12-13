@@ -3218,8 +3218,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 492/492 Part 1 frame count').not.toContain('492/492');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 62b90095a107edca Part 1 hash').not.toContain('62b90095a107edca');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 150 遭遇 references').not.toContain('150 遭遇');
-    expect(parityDoc, 'docs/PARITY.md must cite current 510/510 Part 1 frame count').toContain('510/510');
-    expect(parityDoc, 'docs/PARITY.md must cite current ed13e124ec4231d7 Part 1 hash').toContain('ed13e124ec4231d7');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 510/510 Part 1 frame count').not.toContain('510/510');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale ed13e124ec4231d7 Part 1 hash').not.toContain('ed13e124ec4231d7');
+    expect(parityDoc, 'docs/PARITY.md must cite current 619/619 Part 1 frame count').toContain('619/619');
+    expect(parityDoc, 'docs/PARITY.md must cite current 5608893781c1c3e9 Part 1 hash').toContain('5608893781c1c3e9');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3680,8 +3682,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('3e6453f0');
-    expect(parityDoc).toContain('3e6453f0');
+    expect(balanceDoc).toContain('99eafa24');
+    expect(parityDoc).toContain('99eafa24');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3758,7 +3760,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/168-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['ed13e124ec4231d7', '253a4a01b3122e4e', '3e6453f0', 'b09e08c4', 'cd7fda7d6326cd71', 'ae3008fa806cbe06', '350ccf9579728217', '14e05abcbb829a42'] as const) {
+    for (const hash of ['5608893781c1c3e9', '253a4a01b3122e4e', '99eafa24', '2bae93b7', '52216c22fa716080', 'b35324d52fc85ff3', '4cf60f907cd05f64', 'b9580db51489bc47'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3851,8 +3853,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('b09e08c4');
-    expect(parityDoc).toContain('b09e08c4');
+    expect(balanceDoc).toContain('2bae93b7');
+    expect(parityDoc).toContain('2bae93b7');
     expect(parityDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('120 遗物');

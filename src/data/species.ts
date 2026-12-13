@@ -720,9 +720,9 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'controller',
     preferredRow: 'back',
     stats: { hp: 90, atk: 23, def: 10, spd: 16 },
-    startingShield: 20,
+    startingShield: 22,
     skillIds: ['ember_signal', 'ember_smoke', 'uni_cinder_thrust'],
-    weaknessNote: '血甲偏薄（气血 90 / 防御 10）且缺自愈，开场 20 盾难抗久耗，极倚 2 充能锁场，惧水行熄烽（1.35倍）与先手封能。',
+    weaknessNote: '血甲偏薄（气血 90 / 防御 10）且缺自愈，开场 22 盾难抗久耗，极倚 2 充能锁场，惧水行熄烽（1.35倍）与先手封能。',
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile', 'control_weak'],
     baseBondRate: 0.2,
     baseHostility: 48,
@@ -733,7 +733,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '悬翼守望荒关断烽台的赤羽古兽，冠顶烽笼长燃不息；疾掠后排举烽蓄焰，倾薪纵烟间便锁断全阵蓄势。',
     playstyleTip:
-      '高速后排锁能核：开场 20 盾，起手按 [J]「举烽传烟」群灼攒能叠 2 薪，攒够 2 充能按 [K]「狼烟锁关」燃薪扫阵，附 2 层「封能」（回合末 -1 层，后手亦稳锁次轮充能）与虚弱；遇厚盾按 [L]「残火穿锋」穿盾挂易伤。血薄惧水。',
+      '高速后排锁能核：开场 22 盾，起手按 [J]「举烽传烟」群灼攒能叠 2 薪，攒够 2 充能按 [K]「狼烟锁关」燃薪扫阵，附 2 层「封能」（回合末 -1 层，后手亦稳锁次轮充能）与虚弱；遇厚盾按 [L]「残火穿锋」穿盾挂易伤。血薄惧水。',
   },
 
   // =========================================================================
@@ -1093,7 +1093,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 30,
     lore: '凝自荒宫筒瓦与古瓦当篆文的厚甲土兽，脊叠青灰瓦鳞，擅全阵覆纹铺印、以古印反筑厚壁并封锁蓄能。',
     playstyleTip:
-      '厚盾铺印封能前排：开场 14 盾，按 [J]「瓦当覆纹」11 群伤补 9 盾全阵落 1 印攒能，或耗 1 充能按 [L]「古篆封能」重击锁能落 3 印减速；冷却就绪按 [K]「镇脊化壁」16 土伤凝 11 盾、借印留层续盾回 8 血降 8 敌意并回能。忌木行。',
+      '厚盾铺印封能前排：开场 14 盾，按 [J]「瓦当覆纹」11 群伤补 9 盾全阵落 1 印攒能，或耗 1 充能按 [L]「古篆封能」重击锁能落 3 印减速；冷却就绪按 [K]「镇脊化壁」18 土伤凝 11 盾、借印留层续盾回 8 血降 8 敌意并回能。忌木行。',
   },
   {
     id: 'seal_cypress',
@@ -1374,7 +1374,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '化生于废陵刻碑青铜重凿的铁甲金兽，双刃专劈厚壁并深镌三印压弱，积足充能更可引印化壁镇锁全军。',
     playstyleTip:
-      '金印重凿拆盾锁场核：开场 18 盾，起手 [K]「镌纹贯甲」剥 12 盾打 16 金伤凝 7 盾、深镌 3 印挂 1 弱并令敌全阵挂 1 封能攒能，冷却中按 [J]「铜凿裂碑」剥 13 盾打 14 金伤落 1 印挂 2 易伤攒能；攒够 2 充能按 [L]「镇玺重压」全阵 14 伤清印化盾锁能。忌火。',
+      '金印重凿拆盾锁场核：开场 18 盾，起手 [K]「镌纹贯甲」剥 12 盾打 17 金伤凝 7 盾、深镌 3 印挂 1 弱并令敌全阵挂 1 封能攒能，冷却中按 [J]「铜凿裂碑」剥 13 盾打 14 金伤落 1 印挂 2 易伤攒能；攒够 2 充能按 [L]「镇玺重压」全阵 14 伤清印化盾锁能。忌火。',
   },
 
   // --- 幽鸣族 Batch 7A (+3: water C, metal U, wood R) ---
@@ -1451,7 +1451,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'breaker',
     preferredRow: 'front',
     stats: { hp: 94, atk: 17, def: 11, spd: 10 },
-    startingShield: 9,
+    startingShield: 11,
     skillIds: ['ember_splinter', 'ember_bark_burst', 'ember_char'],
     weaknessNote: '惧金行伐桑（1.35 倍）；行速仅 10 且护甲 11 偏浅，崩枝留薪追伤须自损 8% 气血，遭金行抢攻易失血过快。',
     weaknessTags: ['metal_weak', 'low_def', 'low_spd', 'self_damage'],
@@ -1459,7 +1459,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 25,
     lore: '生自古村枯桑焦桩的粗甲木兽，燃枝劈盾蓄满薪火后，既可自损血留薪追斩，又能借焦木续烬回血炼盾。',
     playstyleTip:
-      '木烬前排拆盾续航锋：开场 9 盾，起手 [J]「焦桑剔甲」无损剥 12 盾打 11 木伤凝 6 盾蓄 2 薪攒能；有薪血足按 [K]「燃桑崩枝」自损 8% 血剥 14 盾打 20 木伤留薪每层追 5 伤挂 2 易伤；1 充能按 [L]「焦木续烬」15 木伤回 10 血炼薪成盾。忌金。',
+      '木烬前排拆盾续航锋：开场 11 盾，起手 [J]「焦桑剔甲」无损剥 12 盾打 12 木伤凝 8 盾蓄 2 薪攒能；有薪血足按 [K]「燃桑崩枝」自损 8% 血剥 14 盾打 20 木伤留薪每层追 5 伤挂 2 易伤；1 充能按 [L]「焦木续烬」15 木伤回 10 血炼薪成盾。忌金。',
   },
   {
     id: 'ember_incense',

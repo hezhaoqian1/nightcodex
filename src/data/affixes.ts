@@ -824,11 +824,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_clear_resonance',
     name: '清韵',
     rarity: 'rare',
-    statMods: { hp: 12, atk: 3, spd: 3, def: -4 },
+    statMods: { hp: 11, atk: 3, spd: 3, def: -4 },
     statPctMods: { hp: 0.08, atk: 0.08 },
     bonusTag: 'bond',
     description:
-      '灵韵清越疾行通契，最大气血 +12 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -4；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
+      '灵韵清越疾行通契，最大气血 +11 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -4；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
   },
 
   // ==================== Batch 6B 新增普通词条 (common +4 -> 35) ====================

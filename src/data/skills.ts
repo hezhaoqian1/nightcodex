@@ -2261,7 +2261,7 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 16 },
+      { kind: 'damage', power: 18 },
       { kind: 'shield', power: 11 },
       {
         kind: 'detonate_status',
@@ -2278,7 +2278,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'detonate', 'shield', 'heal', 'calm', 'bond_setup', 'seal', 'earth'],
     description:
-      '冷却 2、+1 充能：压击单体 16 土伤并自凝 11 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
+      '冷却 2、+1 充能：压击单体 18 土伤并自凝 11 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
   },
   {
     id: 'seal_grain',
@@ -2830,7 +2830,7 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 16 },
+      { kind: 'damage', power: 17 },
       { kind: 'shield', power: 7 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 3, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
@@ -2838,7 +2838,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['breaker', 'shield_break', 'shield', 'weakness', 'charge_lock', 'bond_setup', 'seal', 'metal'],
     description:
-      '冷却 2、+1 充能：重凿贯击单体，剥 12 盾打 16 金伤、自凝 7 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」（阻本回合新充能、回合末衰减）。',
+      '冷却 2、+1 充能：重凿贯击单体，剥 12 盾打 17 金伤、自凝 7 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」（阻本回合新充能、回合末衰减）。',
   },
 
   // --- 幽鸣族 Batch 7A (echo) — 新增 6 技 ---
@@ -2982,13 +2982,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 11 },
-      { kind: 'shield', power: 6 },
+      { kind: 'damage', power: 12 },
+      { kind: 'shield', power: 8 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'shield_break', 'shield', 'ember', 'wood'],
     description:
-      '无耗、+1 充能：焦枝劈击敌前排（空顺延后排），先剥 12 盾再打 11 木伤，自凝 6 盾并蓄 2 层「薪火」。',
+      '无耗、+1 充能：焦枝劈击敌前排（空顺延后排），先剥 12 盾再打 12 木伤，自凝 8 盾并蓄 2 层「薪火」。',
   },
   {
     id: 'ember_bark_burst',

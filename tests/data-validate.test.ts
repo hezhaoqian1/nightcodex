@@ -5129,9 +5129,9 @@ describe('CodexDataset static validation', () => {
     const bambooReed = relicById.get('relic_bamboo_reed')!;
     expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade while preserving boss-audit-r9 wood breakpoint').toBeGreaterThanOrEqual(0.04 - 1e-9);
     expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
-    expect(notchedAwl.drawback, '[R59 P1-4 + Track B] relic_notched_awl must use orthogonal hostility_delta=10 drawback').toEqual({
-      type: 'hostility_delta',
-      value: 10,
+    expect(notchedAwl.drawback, '[R59 P1-4 + Track B + Ship #7] relic_notched_awl must use orthogonal max_hp_mult=0.97 drawback').toEqual({
+      type: 'max_hp_mult',
+      value: 0.97,
     });
     expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');
 
@@ -6521,7 +6521,7 @@ describe('CodexDataset static validation', () => {
     const hbfRelics = CODEX_DATASET.relics.filter(
       (r) => r.benefit.type === 'heal_between_floors' || r.drawback.type === 'heal_between_floors',
     );
-    expect(hbfRelics, '[R69 F2] exact 33 heal_between_floors relics').toHaveLength(33);
+    expect(hbfRelics, '[R69 F2 + Ship #7] exact 32 heal_between_floors relics').toHaveLength(32);
     for (const r of hbfRelics) {
       const txt = r.benefit.type === 'heal_between_floors' ? r.benefitText : r.drawbackText;
       expect(txt, `[R69 F2] ${r.id} must disclose fainted-ally revival HP scaling (倒地复苏 / 25% / 5%–75%)`).toMatch(
@@ -6678,11 +6678,11 @@ describe('CodexDataset static validation', () => {
 
     // Exact drawback & CODEX sync checks for R70 P1-1 & P1-2 (relic_ember_wick remains cross-team locked at -0.24)
     expect(relicById.get('relic_ember_wick')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
-    expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'damage_mult', value: 0.95 });
+    expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'hostility_delta', value: 50 });
     expect(relicById.get('relic_stone_girdle')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.03 });
     expect(relicById.get('relic_calm_pendant')!.drawback).toEqual({ type: 'hostility_delta', value: 7 });
     expect(relicById.get('relic_pulse_bracelet')!.drawback).toEqual({ type: 'hostility_delta', value: 10 });
-    expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/全队直伤\s*`?-5%`?[^\n]*引爆不受减成/);
+    expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+50`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_stone_girdle` |')) ?? '').toMatch(/结契成功率\s*`?-3%`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_calm_pendant` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+7`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_pulse_bracelet` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+10`?/);
