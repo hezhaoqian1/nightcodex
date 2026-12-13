@@ -582,21 +582,27 @@ export function isActiveBackSnipeSkillCastableNow(
   }
 
   const rawCost: unknown = def.cost;
-  const cost =
-    rawCost !== null && typeof rawCost === 'object' && !Array.isArray(rawCost)
-      ? (rawCost as SkillDef['cost'])
-      : undefined;
-  if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') {
+  if (rawCost === null || typeof rawCost !== 'object' || Array.isArray(rawCost)) {
     return true;
   }
+  const costObj = rawCost as Record<string, unknown>;
+  const costType = costObj['type'];
+  if (costType === 'none' || costType === 'cooldown') {
+    return true;
+  }
+  const rawCostAmount = costObj['amount'];
   const costAmount =
-    typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount > 0
-      ? Math.floor(cost.amount)
+    typeof rawCostAmount === 'number' && Number.isFinite(rawCostAmount) && rawCostAmount > 0
+      ? Math.floor(rawCostAmount)
       : 0;
   if (costAmount <= 0) {
     return true;
   }
-  switch (cost.type) {
+  const rawCostStatusId = costObj['statusId'];
+  const costStatusId = typeof rawCostStatusId === 'string' ? rawCostStatusId.trim() : '';
+  const rawCostFrom = costObj['from'];
+  const costFrom = rawCostFrom === 'self' || rawCostFrom === 'target' ? rawCostFrom : undefined;
+  switch (costType) {
     case 'charge':
       return (
         typeof activeMember.charge === 'number' &&
@@ -604,10 +610,9 @@ export function isActiveBackSnipeSkillCastableNow(
         activeMember.charge >= costAmount
       );
     case 'stacks': {
-      const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
-      if (statusId.length > 0 && cost.from !== undefined) {
-        const holder = cost.from === 'self' ? activeMember : firstLivingBackEnemy;
-        return readStatusStacksForBackSnipeCastCheck(holder, statusId) >= costAmount;
+      if (costStatusId.length > 0 && costFrom !== undefined) {
+        const holder = costFrom === 'self' ? activeMember : firstLivingBackEnemy;
+        return readStatusStacksForBackSnipeCastCheck(holder, costStatusId) >= costAmount;
       }
       return (
         typeof activeMember.charge === 'number' &&

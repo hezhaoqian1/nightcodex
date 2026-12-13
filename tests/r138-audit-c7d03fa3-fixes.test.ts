@@ -806,4 +806,468 @@ describe('R138 Strict Audit c7d03fa3 Findings F1-F6', () => {
     expect(intent?.estimatedDamage).toBe(actualSimDamage);
     expect(intent?.label).toContain(`预计 ${actualSimDamage} 伤`);
   });
+
+  it('[977f8209 F1] preserves Turn-1 EoT-only Boss interrupt backlash when remainingTurns >= 2 (bossInterruptPreTurnEndSnapshot === undefined)', () => {
+    const noopActive: SkillDef = {
+      id: 'r138_977f_f1_noop',
+      name: '静守',
+      description: '纯护盾',
+      element: 'earth',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 4,
+      cost: { type: 'none', amount: 0 },
+      chargeGain: 0,
+      effects: [{ kind: 'shield', power: 4 }],
+    };
+    const eotChargeLock: SkillDef = {
+      id: 'r138_977f_f1_eot_lock',
+      name: '末回封能',
+      description: '回合末对敌方全体施加封能',
+      element: 'earth',
+      trigger: 'on_turn_end',
+      target: 'enemy_all',
+      effect: 'apply_status',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'apply_status', statusId: 'charge_lock', stacks: 1, target: 'enemy_all' }],
+    };
+    const activeWeak1: SkillDef = {
+      id: 'r138_977f_f1_weak1',
+      name: '轻弱一',
+      description: '施加1层虚弱',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'apply_weakness',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'apply_status', statusId: 'weakness', stacks: 1, target: 'target' }],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, noopActive, eotChargeLock, activeWeak1],
+    };
+    const slot0 = makeUnit(baseBattle.party.members[0]!, {
+      uid: 'r138_977f_f1_s0',
+      element: 'earth',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      spd: 20,
+      shield: 0,
+      statuses: [],
+      skillIds: [noopActive.id],
+    });
+    const slot1 = makeUnit(baseBattle.party.members[1]!, {
+      uid: 'r138_977f_f1_s1',
+      element: 'earth',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      spd: 25,
+      shield: 0,
+      statuses: [],
+      skillIds: [activeWeak1.id, eotChargeLock.id],
+    });
+    const boss = makeUnit(baseBattle.battle!.enemies[0]!, {
+      uid: 'r138_977f_f1_boss',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 260,
+      maxHp: 300,
+      atk: 18,
+      def: 10,
+      spd: 10,
+      shield: 0,
+      weakness: 0,
+      hostility: 40,
+      statuses: [],
+      skillIds: ['basic_strike'],
+    });
+    const state: RunState = {
+      ...baseBattle,
+      relics: [],
+      party: { ...baseBattle.party, activeIndex: 0, members: [slot0, slot1] },
+      battle: {
+        ...baseBattle.battle!,
+        isBoss: true,
+        turn: 2,
+        enemies: [boss],
+        pactTargetUid: boss.uid,
+        pactFactors: {
+          ...baseBattle.battle!.pactFactors!,
+          chanceBp: 2000,
+          weakness: 0,
+          conditionMet: true,
+        },
+        enemyIntents: [],
+        bossState: {
+          archetypeId: 'f3_abyss',
+          bossUid: boss.uid,
+          phase: 2,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: 'abyss_deluge',
+            element: 'water',
+            basePower: 210,
+            pierceShield: false,
+            targetRow: 'all',
+            remainingTurns: 2,
+            totalTurns: 2,
+            interruptKinds: ['charge_lock'],
+            backlashDamageBp: 1200,
+            backlashWeakness: 2,
+            backlashVulnerable: 2,
+          },
+        },
+      },
+    };
+
+    // Real sim: Turn-1 switch has NO enemy attack & NO on_enter interrupt; ONLY Turn-1 EoT eotChargeLock interrupts Boss (+2 backlash weakness)!
+    const afterSwitch = step(state, { type: 'switch_active', memberIndex: 1 }, pack);
+    expect(afterSwitch.battle!.bossState?.charge).toBeNull();
+    expect(afterSwitch.battle!.enemies[0]!.weakness).toBe(2);
+    const afterTurn2 = step(afterSwitch, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    expect(afterTurn2.battle!.enemies[0]!.weakness).toBe(3);
+
+    const vm = projectRunStateToViewModel(state, { content: pack });
+    const hint = vm.battle?.binding?.pactSetupHint ?? '';
+    expect(hint).toContain('切[2]');
+    expect(hint).toContain('轻弱一');
+    expect(hint).toContain('+24%');
+  });
+
+  it('[977f8209 F2] snapshots inner cost.statusId / cost.amount / cost.from once across liveAdapter passives, sceneHelpers, and exploreSceneHelpers', () => {
+    const makeInnerFlipCostSkill = (id: string, extra: Partial<SkillDef> = {}): SkillDef => {
+      let statusIdReads = 0;
+      let amountReads = 0;
+      const hostileCost = {
+        type: 'stacks' as const,
+        from: 'target' as const,
+        get statusId(): string {
+          statusIdReads += 1;
+          // Reads 1-2 return 'seal', read 3 flips to null (old code called cost.statusId!.trim() on read 3 and threw TypeError!)
+          return statusIdReads % 3 === 0 ? (null as unknown as string) : 'seal';
+        },
+        get amount(): number {
+          amountReads += 1;
+          return amountReads % 4 === 0 ? Number.NaN : 1;
+        },
+      };
+      return {
+        id,
+        name: '内层瞬变费技',
+        description: '测试 cost 内层字段单读快照',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_active',
+        rowTarget: 'back',
+        effect: 'damage',
+        power: 16,
+        cost: hostileCost,
+        effects: [
+          { kind: 'damage', power: 16 },
+          { kind: 'detonate_status', statusId: 'seal', from: 'target', powerPerStack: 8, consumeAll: true },
+        ],
+        ...extra,
+      };
+    };
+
+    const innerFlipActive = makeInnerFlipCostSkill('r138_977f_f2_active');
+    const innerFlipPassive = makeInnerFlipCostSkill('r138_977f_f2_passive', { trigger: 'on_hit' });
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, innerFlipActive, innerFlipPassive],
+    };
+    const ally0 = makeUnit(baseBattle.party.members[0]!, {
+      uid: 'r138_977f_f2_a0',
+      hp: 160,
+      maxHp: 160,
+      charge: 0,
+      maxCharge: 4,
+      skillIds: [innerFlipActive.id],
+    });
+    const ally1 = makeUnit(baseBattle.party.members[1]!, {
+      uid: 'r138_977f_f2_a1',
+      row: 'back',
+      hp: 160,
+      maxHp: 160,
+      charge: 0,
+      maxCharge: 4,
+      skillIds: [innerFlipActive.id, innerFlipPassive.id],
+    });
+    const boss = makeUnit(baseBattle.battle!.enemies[0]!, {
+      uid: 'r138_977f_f2_boss',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      shield: 20,
+      statuses: [{ id: 'seal', stacks: 2, duration: -1 }],
+      skillIds: ['basic_strike'],
+    });
+    const backAdd = makeUnit(baseBattle.battle!.enemies[0]!, {
+      uid: 'r138_977f_f2_add',
+      speciesId: 'corrode_silt',
+      element: 'water',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      statuses: [{ id: 'seal', stacks: 2, duration: -1 }],
+      skillIds: ['basic_strike'],
+    });
+    const state: RunState = {
+      ...baseBattle,
+      party: { ...baseBattle.party, activeIndex: 0, members: [ally0, ally1] },
+      battle: {
+        ...baseBattle.battle!,
+        isBoss: true,
+        enemies: [boss, backAdd],
+        pactTargetUid: boss.uid,
+        enemyIntents: [
+          {
+            actorUid: backAdd.uid,
+            skillId: 'basic_strike',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 10,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f3_abyss',
+          bossUid: boss.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 1,
+          charge: {
+            ultimateId: 'abyss_deluge',
+            element: 'water',
+            basePower: 150,
+            pierceShield: false,
+            targetRow: 'all',
+            remainingTurns: 2,
+            totalTurns: 2,
+            interruptKinds: ['counter_element', 'clear_adds'],
+            backlashDamageBp: 1200,
+            backlashWeakness: 2,
+            backlashVulnerable: 2,
+          },
+        },
+      },
+    };
+
+    expect(() => {
+      const vm = projectRunStateToViewModel(state, { content: pack });
+      resolveBossBattleTacticalHint(state, vm, pack, false);
+      resolveExploreOnboardingHint(state, vm, 0, false, pack);
+      isActiveBackSnipeSkillCastableNow(ally0, innerFlipActive, state.battle!.skillCooldowns, backAdd);
+    }).not.toThrow();
+
+    // Also exhaustively check phase offsets [0, 1, 2] for cost.statusId + single-read amount in exploreSceneHelpers
+    for (const statusOffset of [0, 1, 2]) {
+      let sReads = statusOffset;
+      const directFlipSkill: SkillDef = {
+        ...innerFlipActive,
+        id: `r138_977f_f2_direct_${statusOffset}`,
+        cost: {
+          type: 'stacks',
+          from: 'target',
+          amount: 1,
+          get statusId(): string {
+            sReads += 1;
+            return sReads % 3 === 0 ? (null as unknown as string) : 'seal';
+          },
+        },
+      };
+      const directPack: ContentPack = { ...CONTENT_PACK, skills: [...CONTENT_PACK.skills, directFlipSkill] };
+      const directAlly0 = makeUnit(ally0, { skillIds: [directFlipSkill.id] });
+      const directState: RunState = {
+        ...state,
+        party: { ...state.party, members: [directAlly0, ally1] },
+      };
+      expect(() => {
+        const directVm = projectRunStateToViewModel(directState, { content: directPack });
+        resolveBossBattleTacticalHint(directState, directVm, directPack, false);
+      }).not.toThrow();
+    }
+
+    let amtReads = 0;
+    const singleAmtSkill: SkillDef = {
+      id: 'r138_977f_f2_single_amt',
+      name: '单读额技',
+      description: '验证 cost.amount 仅单次读取',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 10,
+      cost: {
+        type: 'charge',
+        get amount(): number {
+          amtReads += 1;
+          return amtReads === 1 ? 2 : Number.NaN;
+        },
+      },
+      effects: [{ kind: 'damage', power: 10 }],
+    };
+    expect(isActiveBackSnipeSkillCastableNow(ally0, singleAmtSkill, undefined, null)).toBe(false);
+    expect(amtReads).toBe(1);
+  });
+
+  it('[977f8209 F3] snapshots enemy actor.hp and actor.maxHp once during fallback detonate hp_pct recoil calculation', () => {
+    const enemyHpPctDetonate: SkillDef = {
+      id: 'r138_977f_f3_hp_pct_detonate',
+      name: '单读燃血爆蚀',
+      description: '测试 actor.hp/maxHp 单读快照',
+      element: 'fire',
+      clan: 'ember',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 0,
+      cost: { type: 'hp_pct', amount: 2000 },
+      effects: [
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2, target: 'target' },
+        { kind: 'detonate_status', statusId: 'corrode', from: 'target', powerPerStack: 30, consumeAll: true },
+      ],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, enemyHpPctDetonate],
+    };
+    const ally0 = makeUnit(baseBattle.party.members[0]!, {
+      uid: 'r138_977f_f3_a0',
+      element: 'earth',
+      row: 'front',
+      hp: 300,
+      maxHp: 300,
+      def: 10,
+      spd: 5,
+      shield: 0,
+      statuses: [],
+      skillIds: ['basic_strike'],
+    });
+    const stableFoe = makeUnit(baseBattle.battle!.enemies[0]!, {
+      uid: 'r138_977f_f3_foe',
+      clan: 'ember',
+      element: 'fire',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      atk: 40,
+      def: 10,
+      spd: 40,
+      shield: 0,
+      statuses: [{ id: 'ember', stacks: 4, duration: -1 }],
+      skillIds: [enemyHpPctDetonate.id],
+    });
+    const baselineVm = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        relics: [],
+        party: { ...baseBattle.party, activeIndex: 0, members: [ally0] },
+        battle: {
+          ...baseBattle.battle!,
+          isBoss: false,
+          bossState: undefined,
+          enemies: [stableFoe],
+          enemyIntents: [
+            {
+              actorUid: stableFoe.uid,
+              skillId: enemyHpPctDetonate.id,
+              targetSide: 'player',
+              targetRow: 'front',
+              estimatedDamage: 0,
+            },
+          ],
+        },
+      },
+      { content: pack },
+    );
+    const baselineDmg = baselineVm.battle!.enemyIntents![0]!.estimatedDamage;
+    expect(baselineDmg).toBeGreaterThan(0);
+
+    // Verify collectEnemyIntentEffectTags reads actor.hp and actor.maxHp AT MOST ONCE each:
+    // comparing cost:none (1 detonate) vs cost:hp_pct (2 detonates) at estDmg=0 must add 0 extra reads of actor.hp & actor.maxHp!
+    const enemyFreeDetonate: SkillDef = {
+      ...enemyHpPctDetonate,
+      id: 'r138_977f_f3_free_detonate',
+      cost: { type: 'none', amount: 0 },
+    };
+    const enemyDoubleHpPctDetonate: SkillDef = {
+      ...enemyHpPctDetonate,
+      id: 'r138_977f_f3_double_hp_pct_detonate',
+      effects: [
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2, target: 'target' },
+        { kind: 'detonate_status', statusId: 'corrode', from: 'target', powerPerStack: 15, consumeAll: false },
+        { kind: 'detonate_status', statusId: 'corrode', from: 'target', powerPerStack: 15, consumeAll: true },
+      ],
+    };
+    const packReads: ContentPack = {
+      ...pack,
+      skills: [...pack.skills, enemyFreeDetonate, enemyDoubleHpPctDetonate],
+    };
+    const countActorHpReads = (skillId: string) => {
+      let hpReads = 0;
+      let maxHpReads = 0;
+      const countedFoe: CreatureInstance = {
+        ...stableFoe,
+        // Keep foe's own projected skillIds identical so only projectEnemyIntent -> collectEnemyIntentEffectTags varies
+        skillIds: ['basic_strike'],
+        get hp(): number {
+          hpReads += 1;
+          return 200;
+        },
+        get maxHp(): number {
+          maxHpReads += 1;
+          return 200;
+        },
+      };
+      projectRunStateToViewModel(
+        {
+          ...baseBattle,
+          relics: [],
+          party: { ...baseBattle.party, activeIndex: 0, members: [ally0] },
+          battle: {
+            ...baseBattle.battle!,
+            isBoss: false,
+            bossState: undefined,
+            // Short-circuit computePactSetupHint so only projectEnemyIntent -> collectEnemyIntentEffectTags reads actor hp/maxHp for enemyIntents
+            pactFactors: {
+              ...baseBattle.battle!.pactFactors!,
+              conditionMet: false,
+            },
+            enemies: [countedFoe],
+            enemyIntents: [
+              {
+                actorUid: stableFoe.uid,
+                skillId,
+                targetSide: 'player',
+                targetRow: 'front',
+                estimatedDamage: 0,
+              },
+            ],
+          },
+        },
+        { content: packReads },
+      );
+      return { hpReads, maxHpReads };
+    };
+    const freeSingle = countActorHpReads(enemyFreeDetonate.id);
+    const hpPctSingle = countActorHpReads(enemyHpPctDetonate.id);
+    const hpPctDouble = countActorHpReads(enemyDoubleHpPctDetonate.id);
+    // hp_pct recoil adds 0 extra reads of actor.hp / actor.maxHp vs cost:none; 2nd detonate adds 0 extra reads of actor.maxHp!
+    expect(hpPctSingle.hpReads - freeSingle.hpReads).toBe(0);
+    expect(hpPctSingle.maxHpReads - freeSingle.maxHpReads).toBe(0);
+    expect(hpPctDouble.maxHpReads - hpPctSingle.maxHpReads).toBe(0);
+  });
 });

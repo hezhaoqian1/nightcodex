@@ -905,6 +905,10 @@ const EXECUTABLE_STRUCTURED_TRIGGERS: ReadonlySet<string> = new Set([
   'on_break',
 ]);
 
+function readTrimmedString(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 function safeRepairedMaxCharge(raw: unknown): number {
   // Mirror statuses.ts:370-372 repairCreature: maxCharge <= 0 or non-finite repairs to 3.
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 3;
@@ -924,11 +928,12 @@ function isSkillCostUnconditionallyImpossible(
   if (rawAmt <= 0) {
     return false;
   }
+  const stId = cost.type === 'stacks' ? readTrimmedString(cost.statusId) : '';
+  const costFrom = cost.from;
   const isRealStackCost =
     cost.type === 'stacks' &&
-    typeof cost.statusId === 'string' &&
-    cost.statusId.trim().length > 0 &&
-    (cost.from === 'self' || cost.from === 'target');
+    stId.length > 0 &&
+    (costFrom === 'self' || costFrom === 'target');
   if (cost.type === 'charge' || (cost.type === 'stacks' && !isRealStackCost)) {
     // Mirror statuses.ts:370-374 repairCreature: non-finite charge repairs to 0, maxCharge <= 0 or non-finite repairs to 3.
     const safeCurCharge =
@@ -939,7 +944,6 @@ function isSkillCostUnconditionallyImpossible(
     return rawAmt > Math.max(safeCurCharge, safeMaxCharge);
   }
   if (isRealStackCost) {
-    const stId = cost.statusId!.trim();
     if (stId === 'weakness') {
       return rawAmt > 5;
     }
@@ -1490,20 +1494,21 @@ function projectUnitSkills(
       } else if (cost.type === 'cooldown') {
         costTag = cooldownRemaining > 0 ? `冷${cooldownRemaining}` : `冷${costAmount}`;
       } else if (cost.type === 'stacks') {
-        const stId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+        const stId = readTrimmedString(cost.statusId);
+        const stFrom = cost.from;
         const stLabel = stId.length > 0 ? resolveStatusDisplay(stId).shortLabel : '层';
         costTag = `${stLabel}×${costAmount}`;
         if (castable) {
-          if (stId.length > 0 && cost.from !== undefined) {
+          if (stId.length > 0 && stFrom !== undefined) {
             const effectiveTarget =
               !hasExplicitTarget && def?.rowTarget === 'back' && backRowTarget !== undefined
                 ? backRowTarget
                 : primaryTarget;
-            const holder = cost.from === 'self' ? unit : effectiveTarget;
+            const holder = stFrom === 'self' ? unit : effectiveTarget;
             const available = readUnitStatusStacks(holder, stId);
             if (available < costAmount) {
               castable = false;
-              blockedReason = `需${cost.from === 'self' ? '自身' : '目标'}「${stLabel}」×${costAmount}`;
+              blockedReason = `需${stFrom === 'self' ? '自身' : '目标'}「${stLabel}」×${costAmount}`;
             }
           } else if (unit.charge < costAmount) {
             castable = false;
@@ -2539,23 +2544,20 @@ interface SimulatedSkillImpact {
 
 function skillStacksConsumedByDetonateView(skillDef: SkillDef | undefined): boolean {
   const cost = skillDef?.cost;
-  if (
-    !isRecord(cost) ||
-    cost.type !== 'stacks' ||
-    typeof cost.statusId !== 'string' ||
-    cost.statusId.trim().length === 0 ||
-    cost.from === undefined ||
-    !Array.isArray(skillDef?.effects)
-  ) {
+  if (!isRecord(cost) || cost.type !== 'stacks' || !Array.isArray(skillDef?.effects)) {
     return false;
   }
-  const costStatusId = cost.statusId.trim();
+  const costStatusId = readTrimmedString(cost.statusId);
+  const costFrom = cost.from;
+  if (costStatusId.length === 0 || costFrom === undefined) {
+    return false;
+  }
   return skillDef.effects.some(
     (eff) =>
       isRecord(eff) &&
       eff.kind === 'detonate_status' &&
-      (typeof eff.statusId === 'string' ? eff.statusId.trim() : '') === costStatusId &&
-      eff.from === cost.from,
+      readTrimmedString(eff.statusId) === costStatusId &&
+      eff.from === costFrom,
   );
 }
 
@@ -2814,9 +2816,7 @@ function simulateSkillImpact(
   const maxSimCasterCharge = safeRepairedMaxCharge(unit.maxCharge);
   let simCasterCharge = safeNonNegInt(unit.charge, 0);
   const topCostStatusId =
-    topCost !== undefined && topCost.type === 'stacks' && typeof topCost.statusId === 'string'
-      ? topCost.statusId.trim()
-      : '';
+    topCost !== undefined && topCost.type === 'stacks' ? readTrimmedString(topCost.statusId) : '';
   const topIsRealStackCost =
     topCost !== undefined &&
     topCost.type === 'stacks' &&
@@ -3017,9 +3017,7 @@ function simulateSkillImpact(
       const pCostRaw = passiveDef.cost;
       const pCost = isRecord(pCostRaw) ? pCostRaw : undefined;
       const pCostStatusId =
-        pCost !== undefined && pCost.type === 'stacks' && typeof pCost.statusId === 'string'
-          ? pCost.statusId.trim()
-          : '';
+        pCost !== undefined && pCost.type === 'stacks' ? readTrimmedString(pCost.statusId) : '';
       const pIsRealStackCost =
         pCost !== undefined &&
         pCost.type === 'stacks' &&
@@ -4494,11 +4492,12 @@ function resolveEnemySimActorHpView(
 ): number {
   const safeHp = safeNonNegInt(actor.hp, 0);
   const cost = skillDef.cost;
+  const rawMaxHp = actor.maxHp;
   if (
     !isRecord(cost) ||
     cost.type !== 'hp_pct' ||
-    !Number.isFinite(actor.maxHp) ||
-    actor.maxHp <= 0
+    !Number.isFinite(rawMaxHp) ||
+    rawMaxHp <= 0
   ) {
     return safeHp;
   }
@@ -4506,7 +4505,7 @@ function resolveEnemySimActorHpView(
   if (clampedBp <= 0) {
     return safeHp;
   }
-  const safeMaxHp = clampIntView(actor.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
+  const safeMaxHp = clampIntView(rawMaxHp, 1, MAX_SAFE_STAT_VIEW, 1);
   const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
   const floor = Math.max(1, Math.min(safeHp, safeNonNegInt(minHpFloor, 1)));
   return safeHp > hpCost ? Math.max(floor, safeHp - hpCost) : safeHp;
@@ -5420,7 +5419,7 @@ function simulateUnitSwitchIncoming(
           ? Math.floor(cost.amount)
           : 0;
       if (isRecord(cost) && costAmount > 0) {
-        const costStatusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+        const costStatusId = readTrimmedString(cost.statusId);
         const isRealStack =
           cost.type === 'stacks' && cost.from !== undefined && costStatusId.length > 0;
         if (isRealStack) {
@@ -5853,7 +5852,7 @@ function simulateUnitSwitchIncoming(
         return ownerHp > hpCost;
       }
       if (cost.type === 'stacks') {
-        const costStatusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+        const costStatusId = readTrimmedString(cost.statusId);
         if (costStatusId.length > 0 && cost.from !== undefined) {
           const req = clampIntView(cost.amount, 0, 99, 0);
           if (cost.from === 'self') {
@@ -5866,27 +5865,47 @@ function simulateUnitSwitchIncoming(
       return true;
     };
 
-    const isSimRealStackCost = (cost: SkillDef['cost']): boolean =>
-      isRecord(cost) &&
-      cost.type === 'stacks' &&
-      typeof cost.statusId === 'string' &&
-      cost.statusId.trim().length > 0 &&
-      cost.from !== undefined;
+    interface SimPassiveCostSnapshot {
+      readonly type: SkillDef['cost']['type'] | undefined;
+      readonly amount: number;
+      readonly statusId: string;
+      readonly from: SkillDef['cost']['from'] | undefined;
+      readonly isRealStackCost: boolean;
+    }
+
+    const parseSimPassiveCost = (rawCost: unknown): SimPassiveCostSnapshot | undefined => {
+      if (!isRecord(rawCost)) {
+        return undefined;
+      }
+      const rawType = rawCost.type;
+      const type = typeof rawType === 'string' ? (rawType as SkillDef['cost']['type']) : undefined;
+      const rawAmt = rawCost.amount;
+      const amount =
+        typeof rawAmt === 'number' && Number.isFinite(rawAmt) && rawAmt > 0
+          ? Math.floor(rawAmt)
+          : 0;
+      const rawStatusId = rawCost.statusId;
+      const statusId = typeof rawStatusId === 'string' ? rawStatusId.trim() : '';
+      const rawFrom = rawCost.from;
+      const from =
+        rawFrom === 'self' || rawFrom === 'target' ? rawFrom : undefined;
+      const isRealStackCost = type === 'stacks' && statusId.length > 0 && from !== undefined;
+      return { type, amount, statusId, from, isRealStackCost };
+    };
 
     const simPassiveStacksConsumedByDetonate = (
       skillDef: SkillDef,
-      cost: SkillDef['cost'],
+      costSnap: SimPassiveCostSnapshot | undefined,
     ): boolean => {
-      if (!isSimRealStackCost(cost) || !Array.isArray(skillDef.effects)) {
+      if (costSnap === undefined || !costSnap.isRealStackCost || !Array.isArray(skillDef.effects)) {
         return false;
       }
-      const costStatusId = cost.statusId!.trim();
       return skillDef.effects.some(
         (eff) =>
           isRecord(eff) &&
           eff.kind === 'detonate_status' &&
-          (typeof eff.statusId === 'string' ? eff.statusId.trim() : '') === costStatusId &&
-          eff.from === cost.from,
+          (typeof eff.statusId === 'string' ? eff.statusId.trim() : '') === costSnap.statusId &&
+          eff.from === costSnap.from,
       );
     };
 
@@ -6634,22 +6653,22 @@ function simulateUnitSwitchIncoming(
         if (trigger === 'on_hit') {
           simEnemy.onHitTriggered = true;
         }
-        const cost = pDef.cost;
-        const realStackCost = isSimRealStackCost(cost);
-        const deferToDetonate = realStackCost && simPassiveStacksConsumedByDetonate(pDef, cost);
-        const costStatusId = realStackCost ? cost.statusId!.trim() : '';
-        if (isRecord(cost) && (cost.type === 'charge' || (cost.type === 'stacks' && !realStackCost))) {
-          simEnemy.charge = Math.max(0, simEnemy.charge - clampIntView(cost.amount, 0, 100, 0));
-        } else if (isRecord(cost) && cost.type === 'hp_pct' && simEnemy.maxHp > 0) {
-          const bp = clampIntView(cost.amount, 0, BP_UNIT_VIEW, 0);
+        const costSnap = parseSimPassiveCost(pDef.cost);
+        const realStackCost = costSnap !== undefined && costSnap.isRealStackCost;
+        const deferToDetonate = realStackCost && simPassiveStacksConsumedByDetonate(pDef, costSnap);
+        const costStatusId = realStackCost ? costSnap.statusId : '';
+        if (costSnap !== undefined && (costSnap.type === 'charge' || (costSnap.type === 'stacks' && !realStackCost))) {
+          simEnemy.charge = Math.max(0, simEnemy.charge - Math.min(100, costSnap.amount));
+        } else if (costSnap !== undefined && costSnap.type === 'hp_pct' && simEnemy.maxHp > 0) {
+          const bp = Math.min(BP_UNIT_VIEW, costSnap.amount);
           if (bp > 0) {
             const hpCost = Math.max(1, Math.floor((simEnemy.maxHp * bp) / BP_UNIT_VIEW));
             const hpFloor = Math.max(1, getSimBossHpFloor(simEnemy));
             simEnemy.hp = Math.max(hpFloor, simEnemy.hp - hpCost);
           }
         } else if (realStackCost && !deferToDetonate && costStatusId.length > 0) {
-          const amt = clampIntView(cost.amount, 0, 99, 0);
-          if (cost.from === 'self') {
+          const amt = Math.min(99, costSnap.amount);
+          if (costSnap.from === 'self') {
             simEnemy.statuses.set(
               costStatusId,
               Math.max(0, (simEnemy.statuses.get(costStatusId) ?? 0) - amt),
@@ -6670,17 +6689,17 @@ function simulateUnitSwitchIncoming(
           skipHpPctRecoil: true,
           ...(consumedByDetonate !== undefined ? { consumedByDetonate } : {}),
         });
-        if (deferToDetonate && costStatusId.length > 0 && cost.from !== undefined) {
-          const req = clampIntView(cost.amount, 0, 99, 0);
+        if (deferToDetonate && costStatusId.length > 0 && costSnap !== undefined && costSnap.from !== undefined) {
+          const req = Math.min(99, costSnap.amount);
           const detonated = countSimDetonatedForCost(
             consumedByDetonate,
-            cost.from,
+            costSnap.from,
             costStatusId,
             primaryTargetIdx,
           );
           const unpaid = Math.max(0, req - detonated);
           if (unpaid > 0) {
-            if (cost.from === 'self') {
+            if (costSnap.from === 'self') {
               simEnemy.statuses.set(
                 costStatusId,
                 Math.max(0, (simEnemy.statuses.get(costStatusId) ?? 0) - unpaid),
@@ -7205,25 +7224,25 @@ function simulateUnitSwitchIncoming(
         if (trigger === 'on_hit') {
           simMemberOnHitTriggered[ownerIdx] = true;
         }
-        const cost = pDef.cost;
-        const realStackCost = isSimRealStackCost(cost);
-        const deferToDetonate = realStackCost && simPassiveStacksConsumedByDetonate(pDef, cost);
-        const costStatusId = realStackCost ? cost.statusId!.trim() : '';
-        if (isRecord(cost) && (cost.type === 'charge' || (cost.type === 'stacks' && !realStackCost))) {
+        const costSnap = parseSimPassiveCost(pDef.cost);
+        const realStackCost = costSnap !== undefined && costSnap.isRealStackCost;
+        const deferToDetonate = realStackCost && simPassiveStacksConsumedByDetonate(pDef, costSnap);
+        const costStatusId = realStackCost ? costSnap.statusId : '';
+        if (costSnap !== undefined && (costSnap.type === 'charge' || (costSnap.type === 'stacks' && !realStackCost))) {
           simMemberCharge[ownerIdx] = Math.max(
             0,
-            (simMemberCharge[ownerIdx] ?? 0) - clampIntView(cost.amount, 0, 100, 0),
+            (simMemberCharge[ownerIdx] ?? 0) - Math.min(100, costSnap.amount),
           );
-        } else if (isRecord(cost) && cost.type === 'hp_pct') {
+        } else if (costSnap !== undefined && costSnap.type === 'hp_pct') {
           const safeMaxHp = safeNonNegInt(owner.maxHp, 0);
-          const bp = clampIntView(cost.amount, 0, BP_UNIT_VIEW, 0);
+          const bp = Math.min(BP_UNIT_VIEW, costSnap.amount);
           if (safeMaxHp > 0 && bp > 0) {
             const hpCost = Math.max(1, Math.floor((safeMaxHp * bp) / BP_UNIT_VIEW));
             simMemberHp[ownerIdx] = Math.max(1, (simMemberHp[ownerIdx] ?? 0) - hpCost);
           }
         } else if (realStackCost && !deferToDetonate && costStatusId.length > 0) {
-          const amt = clampIntView(cost.amount, 0, 99, 0);
-          if (cost.from === 'self') {
+          const amt = Math.min(99, costSnap.amount);
+          if (costSnap.from === 'self') {
             simMemberStatuses[ownerIdx]!.set(
               costStatusId,
               Math.max(0, (simMemberStatuses[ownerIdx]!.get(costStatusId) ?? 0) - amt),
@@ -7239,17 +7258,17 @@ function simulateUnitSwitchIncoming(
           ? ([] as { from: 'self' | 'target'; statusId: string; targetIndex?: number; consumed: number }[])
           : undefined;
         executePlayerStructuredPassiveOnSim(ownerIdx, pDef, pTargets, depth, consumedByDetonate);
-        if (deferToDetonate && costStatusId.length > 0 && cost.from !== undefined) {
-          const req = clampIntView(cost.amount, 0, 99, 0);
+        if (deferToDetonate && costStatusId.length > 0 && costSnap !== undefined && costSnap.from !== undefined) {
+          const req = Math.min(99, costSnap.amount);
           const detonated = countSimDetonatedForCost(
             consumedByDetonate,
-            cost.from,
+            costSnap.from,
             costStatusId,
             primaryTarget?.slotIndex,
           );
           const unpaid = Math.max(0, req - detonated);
           if (unpaid > 0) {
-            if (cost.from === 'self') {
+            if (costSnap.from === 'self') {
               simMemberStatuses[ownerIdx]!.set(
                 costStatusId,
                 Math.max(0, (simMemberStatuses[ownerIdx]!.get(costStatusId) ?? 0) - unpaid),
@@ -8028,7 +8047,7 @@ function simulateUnitSwitchIncoming(
           ? Math.floor(cost.amount)
           : 0;
       if (isRecord(cost) && costAmount > 0) {
-        const costStatusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+        const costStatusId = readTrimmedString(cost.statusId);
         const isRealStack =
           cost.type === 'stacks' && cost.from !== undefined && costStatusId.length > 0;
         if (isRealStack) {
@@ -8399,11 +8418,11 @@ function simulateUnitSwitchIncoming(
         const c = def.cost;
         if (!isRecord(c)) return false;
         const amt = Number.isFinite(c.amount) && c.amount > 0 ? Math.floor(c.amount) : 0;
+        const cStatusId = readTrimmedString(c.statusId);
         const isRealStack =
           c.type === 'stacks' &&
           c.from !== undefined &&
-          typeof c.statusId === 'string' &&
-          c.statusId.trim().length > 0;
+          cStatusId.length > 0;
         return (
           (c.type === 'charge' && amt >= 2 && simEnemy.charge < amt) ||
           (c.type === 'stacks' && !isRealStack && amt >= 2 && simEnemy.charge < amt)
@@ -8637,7 +8656,7 @@ function simulateUnitSwitchIncoming(
         isRecord(cost) && Number.isFinite(cost.amount) && cost.amount > 0
           ? Math.floor(cost.amount)
           : 0;
-      const costStatusId = isRecord(cost) && typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+      const costStatusId = isRecord(cost) ? readTrimmedString(cost.statusId) : '';
       const isRealStack =
         isRecord(cost) &&
         cost.type === 'stacks' &&
@@ -12718,7 +12737,7 @@ function formatCodexSkillCostTag(def: SkillDef): string | null {
     case 'cooldown':
       return `冷${amount}`;
     case 'stacks': {
-      const stId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+      const stId = readTrimmedString(cost.statusId);
       const stLabel = stId.length > 0 ? resolveStatusDisplay(stId).shortLabel : '层';
       return `${stLabel}×${amount}`;
     }
@@ -16795,24 +16814,29 @@ function collectEnemyIntentEffectTags(
         Array.isArray(partyMembers) &&
         partyMembers.some((m) => isRecord(m) && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'front');
 
-      // Mirror combat.ts:542-544: deduct hp_pct recoil before Ember missing-hp detonate damage preview.
-      let simActorHp = isRecord(actor) ? actor.hp : 0;
+      // Mirror combat.ts:542-544: single-read actor.hp / actor.maxHp snapshot & deduct hp_pct recoil before Ember missing-hp detonate preview.
+      let simActorHp = 0;
+      let simActorMaxHp = 0;
       if (estDmg === 0 && hasAnyDetonate && isRecord(actor)) {
+        const rawActorHp = actor.hp;
+        const rawActorMaxHp = actor.maxHp;
+        simActorHp = rawActorHp;
+        simActorMaxHp = rawActorMaxHp;
         const rawSkillCost = def.cost;
         if (
           isRecord(rawSkillCost) &&
           rawSkillCost.type === 'hp_pct' &&
-          Number.isFinite(actor.maxHp) &&
-          actor.maxHp > 0 &&
-          Number.isFinite(actor.hp) &&
-          actor.hp > 0
+          Number.isFinite(rawActorMaxHp) &&
+          rawActorMaxHp > 0 &&
+          Number.isFinite(rawActorHp) &&
+          rawActorHp > 0
         ) {
           const clampedBp = clampIntView(rawSkillCost.amount, 0, BP_UNIT_VIEW, 0);
           if (clampedBp > 0) {
-            const safeMaxHp = clampIntView(actor.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
+            const safeMaxHp = clampIntView(rawActorMaxHp, 1, MAX_SAFE_STAT_VIEW, 1);
             const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
-            if (actor.hp > hpCost) {
-              simActorHp = actor.hp - hpCost;
+            if (rawActorHp > hpCost) {
+              simActorHp = rawActorHp - hpCost;
             }
           }
         }
@@ -16916,7 +16940,7 @@ function collectEnemyIntentEffectTags(
                 attackerClan: actor.clan,
                 ...(def.clan !== undefined ? { skillClan: def.clan } : {}),
                 attackerHp: simActorHp,
-                attackerMaxHp: actor.maxHp,
+                attackerMaxHp: simActorMaxHp,
                 attackerEmberStacks:
                   trackedSelfEmber !== undefined
                     ? trackedSelfEmber
@@ -17878,7 +17902,7 @@ function isPassiveSimAffordable(
     return owner.hp > baseHpCost;
   }
   if (cost.type === 'stacks') {
-    const costStatusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+    const costStatusId = readTrimmedString(cost.statusId);
     if (costStatusId.length > 0 && cost.from !== undefined) {
       const holder = cost.from === 'self' ? owner : primaryOpponent;
       return (
@@ -19492,7 +19516,7 @@ function isSkillImmediatelyCastable(
     return unit.hp > hpCost;
   }
   if (cost.type === 'stacks') {
-    const stId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+    const stId = readTrimmedString(cost.statusId);
     if (stId.length > 0 && cost.from !== undefined) {
       const effectiveTarget =
         !hasExplicitTarget && def?.rowTarget === 'back' && backRowTarget !== undefined
@@ -20680,35 +20704,32 @@ function computePactSetupHint(
           };
         }
 
-        // 主动换阵回合若敌方行动触发我方受击反制打断镇守蓄力（无论剩余回合数），同步打断后状态、反噬与阶段转换并清蓄力归零计次
+        // 主动换阵回合若回合末前敌方行动触发我方受击反制打断镇守蓄力（无论剩余回合数），同步打断后状态、反噬与阶段转换并清蓄力归零计次；
+        // 若仅在回合末阶段打断（bossInterruptPreTurnEndSnapshot 未生成），则保留 simBossCharge 交由下方回合末推演完整结算反噬
+        const interruptSnap = hasSwitchSimPreTurnEnd
+          ? switchSim?.bossInterruptPreTurnEndSnapshot
+          : undefined;
         const bossInterruptedPreUlt =
-          hasSwitchSimPreTurnEnd &&
-          switchSim !== undefined &&
-          switchSim.bossChargeInterruptedBySwitch &&
+          interruptSnap !== undefined &&
           simBossCharge !== null &&
           initialBossCharge !== null;
         if (bossInterruptedPreUlt) {
           simTurnsSinceCharge = 0;
-          const interruptSnap = switchSim.bossInterruptPreTurnEndSnapshot;
-          if (interruptSnap !== undefined) {
-            simLivingEnemies = interruptSnap.livingEnemies;
-            simBossCharge = interruptSnap.charge;
-            switchProtectedBossVuln = interruptSnap.protectedVulnerable;
-            simTriggeredOnceKeys = interruptSnap.consumedOnceKeys;
-            if (simBossState !== undefined) {
-              simBossState = {
-                ...simBossState,
-                phase: interruptSnap.phase,
-                summonCount: interruptSnap.summonCount,
-                charge: interruptSnap.charge,
-                turnsSinceCharge: 0,
-              };
-            }
-            if (!simLivingEnemies.some((e) => e.uid === rawPactTarget.uid)) {
-              continue;
-            }
-          } else {
-            simBossCharge = null;
+          simLivingEnemies = interruptSnap.livingEnemies;
+          simBossCharge = interruptSnap.charge;
+          switchProtectedBossVuln = interruptSnap.protectedVulnerable;
+          simTriggeredOnceKeys = interruptSnap.consumedOnceKeys;
+          if (simBossState !== undefined) {
+            simBossState = {
+              ...simBossState,
+              phase: interruptSnap.phase,
+              summonCount: interruptSnap.summonCount,
+              charge: interruptSnap.charge,
+              turnsSinceCharge: 0,
+            };
+          }
+          if (!simLivingEnemies.some((e) => e.uid === rawPactTarget.uid)) {
+            continue;
           }
         }
         let switchBossUnleashes = false;

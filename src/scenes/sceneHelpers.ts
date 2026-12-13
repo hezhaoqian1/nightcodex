@@ -814,16 +814,36 @@ function sanitizeLiveInterruptReason(raw: unknown): string {
   return codePoints.length > 16 ? `${codePoints.slice(0, 15).join('')}…` : stripped;
 }
 
-function readSkillCostRecord(
+interface SkillCostSnapshot {
+  readonly type: SkillDef['cost']['type'] | undefined;
+  readonly amount: number;
+  readonly statusId: string;
+  readonly from: SkillDef['cost']['from'] | undefined;
+}
+
+function readSkillCostSnapshot(
   skill: SkillDef | null | undefined,
-): SkillDef['cost'] | undefined {
+): SkillCostSnapshot | undefined {
   if (skill == null) {
     return undefined;
   }
   const rawCost: unknown = skill.cost;
-  return rawCost !== null && typeof rawCost === 'object' && !Array.isArray(rawCost)
-    ? (rawCost as SkillDef['cost'])
-    : undefined;
+  if (rawCost === null || typeof rawCost !== 'object' || Array.isArray(rawCost)) {
+    return undefined;
+  }
+  const costObj = rawCost as Record<string, unknown>;
+  const rawType = costObj['type'];
+  const type = typeof rawType === 'string' ? (rawType as SkillDef['cost']['type']) : undefined;
+  const rawAmount = costObj['amount'];
+  const amount =
+    typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount > 0
+      ? Math.floor(rawAmount)
+      : 0;
+  const rawStatusId = costObj['statusId'];
+  const statusId = typeof rawStatusId === 'string' ? rawStatusId.trim() : '';
+  const rawFrom = costObj['from'];
+  const from = rawFrom === 'self' || rawFrom === 'target' ? rawFrom : undefined;
+  return { type, amount, statusId, from };
 }
 
 function evaluateWeaknessSkillGate(
@@ -868,14 +888,8 @@ function evaluateWeaknessSkillGate(
     return { castable: false, gate: 'cooldown' };
   }
 
-  const cost = readSkillCostRecord(skill);
-  const amount =
-    cost !== undefined &&
-    typeof cost.amount === 'number' &&
-    Number.isFinite(cost.amount) &&
-    cost.amount > 0
-      ? Math.floor(cost.amount)
-      : 0;
+  const cost = readSkillCostSnapshot(skill);
+  const amount = cost !== undefined ? cost.amount : 0;
   if (cost !== undefined && amount > 0) {
     switch (cost.type) {
       case 'none':
@@ -928,7 +942,7 @@ function evaluateWeaknessSkillGate(
         break;
       }
       case 'stacks': {
-        const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+        const statusId = cost.statusId;
         if (statusId.length > 0 && cost.from !== undefined) {
           const holder = cost.from === 'self' ? unit : primaryFoe;
           const rawStacks = readStatusStacks(holder, statusId);
@@ -2027,14 +2041,11 @@ export function resolveBossBattleTacticalHint(
         }
       }
     }
-    const cost = readSkillCostRecord(def);
+    const cost = readSkillCostSnapshot(def);
     if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') {
       return true;
     }
-    const costAmount =
-      typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount > 0
-        ? Math.floor(cost.amount)
-        : 0;
+    const costAmount = cost.amount;
     if (costAmount <= 0) {
       return true;
     }
@@ -2046,7 +2057,7 @@ export function resolveBossBattleTacticalHint(
           actorUnit.charge >= costAmount
         );
       case 'stacks': {
-        const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+        const statusId = cost.statusId;
         if (statusId.length > 0 && cost.from !== undefined) {
           const holder = cost.from === 'self' ? actorUnit : firstLivingBackEnemy;
           const rawStacks = readBackSnipeStatusStacks(holder, statusId);
@@ -2400,21 +2411,16 @@ export function resolveBossBattleTacticalHint(
     const manualTargetOnBoss =
       hasManualTargetSelection && bindingView !== null && bindingView.targetInstanceId === boss.uid;
     const unitMeetsTargetStackCost = (target: CreatureInstance, def: SkillDef): boolean => {
-      const cost = readSkillCostRecord(def);
+      const cost = readSkillCostSnapshot(def);
       if (
         cost !== undefined &&
         cost.type === 'stacks' &&
         cost.from === 'target' &&
-        typeof cost.statusId === 'string' &&
-        cost.statusId.trim().length > 0
+        cost.statusId.length > 0 &&
+        cost.amount > 0 &&
+        getUnitStatusStacks(target, cost.statusId) < cost.amount
       ) {
-        const required =
-          typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount > 0
-            ? Math.floor(cost.amount)
-            : 0;
-        if (required > 0 && getUnitStatusStacks(target, cost.statusId.trim()) < required) {
-          return false;
-        }
+        return false;
       }
       return true;
     };
@@ -2426,7 +2432,7 @@ export function resolveBossBattleTacticalHint(
       if (slot.castable !== false) {
         return def === undefined || unitMeetsTargetStackCost(boss, def);
       }
-      const bossSkillCost = readSkillCostRecord(def);
+      const bossSkillCost = readSkillCostSnapshot(def);
       if (
         def === undefined ||
         def.trigger !== 'active' ||
@@ -2530,12 +2536,9 @@ export function resolveBossBattleTacticalHint(
       }
       const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
       if (cd > 1) return false;
-      const cost = readSkillCostRecord(def);
+      const cost = readSkillCostSnapshot(def);
       if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') return true;
-      const amount =
-        typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount > 0
-          ? Math.floor(cost.amount)
-          : 0;
+      const amount = cost.amount;
       if (amount <= 0) return true;
       if (cost.type === 'charge') {
         return (
@@ -2545,7 +2548,7 @@ export function resolveBossBattleTacticalHint(
         );
       }
       if (cost.type === 'stacks') {
-        const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+        const statusId = cost.statusId;
         if (statusId.length === 0 || cost.from === undefined) {
           return (
             typeof benchMember.charge === 'number' &&
@@ -3226,7 +3229,7 @@ export function resolveBossBattleTacticalHint(
             unitMeetsTargetStackCost(livingAdd, def)
           );
         }
-        const addSkillCost = readSkillCostRecord(def);
+        const addSkillCost = readSkillCostSnapshot(def);
         if (
           def === undefined ||
           def.trigger !== 'active' ||
