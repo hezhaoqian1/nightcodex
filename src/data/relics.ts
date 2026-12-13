@@ -597,17 +597,17 @@ export const RELICS: readonly RelicDef[] = [
     name: '巡廊木盾',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'shield', 'tempo', 'sustain'],
+    synergyTags: ['dungeon', 'shield', 'tempo', 'seal'],
     benefit: {
       type: 'start_shield',
       value: 10,
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.07,
+      value: -0.06,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 10 点木盾且不减输出，每入一室皆能稳稳缓冲首轮冲击',
-    drawbackText: '负盾夜巡耗神费力，过层休整回血削减 7%，长线损耗须靠每战再生木盾或战内回复兜底（存活基础 20%、下限 0% 不扣血；倒地复苏同受影响，基础 25%、钳制 5%–75%）',
+    drawbackText: '负盾夜巡耗神费力，过层休整回血削减 6%，长线损耗须靠每战再生木盾或战内回复兜底（存活基础 20%、下限 0% 不扣血；倒地复苏同受影响，基础 25%、钳制 5%–75%）',
     lore: '荒城夜卒弃于石阶的包铁硬木圆盾，盾面刀痕犹在，宜于守巷迎敌却累于长途休整。',
   },
   {
@@ -1100,7 +1100,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '青纱暗披',
     category: 'dungeon',
     rarity: 'uncommon',
-    synergyTags: ['dungeon', 'tank', 'sustain', 'scout'],
+    synergyTags: ['dungeon', 'tank', 'seal', 'scout'],
     benefit: {
       type: 'incoming_damage_mult',
       value: 0.9,
