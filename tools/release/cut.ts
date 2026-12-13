@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { assertSafeOutDir } from './build';
+import { assertSafeOutDir, findForbiddenSymlinkAncestor } from './build';
 import {
   bundleReleaseArtifacts,
   type BundledArtifactRecord,
@@ -1615,7 +1615,14 @@ export async function runReleaseCut(
   }
 
   const rawDiffBase = options.diffBase ?? null;
-  const failOnBudget = options.failOnBudget ?? false;
+  const rawFailOnBudget: unknown =
+    options.failOnBudget !== undefined ? options.failOnBudget : false;
+  if (typeof rawFailOnBudget !== 'boolean') {
+    throw new Error(
+      `Invalid --fail-on-budget="${formatUntrustedValue(rawFailOnBudget)}" (expected boolean).`,
+    );
+  }
+  const failOnBudget = rawFailOnBudget;
   const rawMaxJsRawDeltaKb = options.maxJsRawDeltaKb ?? null;
   const rawMaxJsGzipDeltaKb = options.maxJsGzipDeltaKb ?? null;
 
@@ -1668,6 +1675,19 @@ export async function runReleaseCut(
     assertSafeWindowsDirSegments(rawDiffBase, rawDiffBase, '--diff-base');
     resolvedDiffBase = path.resolve(resolvedRepoRoot, rawDiffBase);
     assertSafeWindowsDirSegments(resolvedDiffBase, resolvedDiffBase, '--diff-base');
+    if (runners.runDiff === undefined) {
+      const diffBaseAncestor = findForbiddenSymlinkAncestor(resolvedDiffBase);
+      if (diffBaseAncestor.kind === 'symlink') {
+        throw new Error(
+          `Release diff baseline "${resolvedDiffBase}" traverses forbidden symbolic link/junction ancestor "${diffBaseAncestor.ancestor}".`,
+        );
+      }
+      if (diffBaseAncestor.kind === 'error') {
+        throw new Error(
+          `Release diff baseline "${resolvedDiffBase}" failed ancestor inspection at "${diffBaseAncestor.ancestor}": ${diffBaseAncestor.message}`,
+        );
+      }
+    }
     canonicalDiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
     assertSafeWindowsDirSegments(canonicalDiffBase, resolvedDiffBase, '--diff-base');
     if (isSameOrSubpath(canonicalOutDir, canonicalDiffBase)) {
@@ -1729,13 +1749,26 @@ export async function runReleaseCut(
     }
   }
 
-  const smoke = options.smoke ?? false;
+  const rawSmoke: unknown = options.smoke !== undefined ? options.smoke : false;
+  if (typeof rawSmoke !== 'boolean') {
+    throw new Error(
+      `Invalid --smoke="${formatUntrustedValue(rawSmoke)}" (expected boolean).`,
+    );
+  }
+  const smoke = rawSmoke;
   const smokePort = options.smokePort ?? DEFAULT_CUT_SMOKE_PORT;
   const smokeSeed = options.smokeSeed ?? DEFAULT_CUT_SMOKE_SEED;
   const smokeFloors = options.smokeFloors ?? DEFAULT_CUT_SMOKE_FLOORS;
   const smokeSubpath = options.smokeSubpath ?? DEFAULT_CUT_SMOKE_SUBPATH;
   const rawSmokeScreenshotsDir = options.smokeScreenshotsDir ?? null;
-  const skipDevParity = options.skipDevParity ?? false;
+  const rawSkipDevParity: unknown =
+    options.skipDevParity !== undefined ? options.skipDevParity : false;
+  if (typeof rawSkipDevParity !== 'boolean') {
+    throw new Error(
+      `Invalid --skip-dev-parity="${formatUntrustedValue(rawSkipDevParity)}" (expected boolean).`,
+    );
+  }
+  const skipDevParity = rawSkipDevParity;
 
   if (!Number.isSafeInteger(smokePort) || smokePort < 1024 || smokePort > 65535) {
     throw new Error(`Invalid --smoke-port="${formatUntrustedValue(smokePort)}" (expected integer in [1024, 65535]).`);
@@ -1809,7 +1842,14 @@ export async function runReleaseCut(
     }
   }
 
-  const verifyReceipt = options.verifyReceipt ?? false;
+  const rawVerifyReceipt: unknown =
+    options.verifyReceipt !== undefined ? options.verifyReceipt : false;
+  if (typeof rawVerifyReceipt !== 'boolean') {
+    throw new Error(
+      `Invalid --verify-receipt="${formatUntrustedValue(rawVerifyReceipt)}" (expected boolean).`,
+    );
+  }
+  const verifyReceipt = rawVerifyReceipt;
   const rawReportOut = options.reportOut ?? null;
   if (verifyReceipt && rawReportOut === null) {
     throw new Error('Option --verify-receipt requires --report-out <file.json>.');

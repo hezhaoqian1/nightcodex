@@ -52,6 +52,14 @@ const ARCHIVE_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
 ]);
 
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const OPEN_READONLY_NOFOLLOW =
+  fs.constants.O_RDONLY |
+  (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+
+export interface VerifiedArchiveManifestInfo {
+  readonly manifest: BuildManifest;
+  readonly manifestRawBytes: number;
+}
 
 function decodeStrictUtf8(buf: Buffer, label: string): string {
   try {
@@ -2202,9 +2210,192 @@ export function packReleaseArchive(options: {
   };
 }
 
+function readRegularFileSafeBounded(params: {
+  readonly filePath: string;
+  readonly maxBytes: number;
+  readonly fileKind: 'archive' | 'checksum';
+}):
+  | {
+      readonly ok: true;
+      readonly buffer: Buffer;
+      readonly canonicalBasename: string;
+      readonly casingWarning: string | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly canonicalBasename: string | null;
+      readonly casingWarning: string | null;
+    } {
+  const { filePath, maxBytes, fileKind } = params;
+  const labelPrefix = fileKind === 'archive' ? 'Archive file' : 'Checksum file';
+  const pathPrefix = fileKind === 'archive' ? 'Archive path' : 'Checksum file';
+
+  let bigStat: fs.BigIntStats;
+  try {
+    bigStat = fs.lstatSync(filePath, { bigint: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      ok: false,
+      error: `Failed to read ${fileKind === 'archive' ? 'archive' : 'checksum file'} "${filePath}": ${msg}`,
+      canonicalBasename: null,
+      casingWarning: null,
+    };
+  }
+  if (bigStat.isSymbolicLink() || !bigStat.isFile()) {
+    return {
+      ok: false,
+      error:
+        fileKind === 'archive'
+          ? `${pathPrefix} "${filePath}" must be a regular file (symlinks/dirs forbidden).`
+          : `${pathPrefix} "${filePath}" must be a regular file.`,
+      canonicalBasename: null,
+      casingWarning: null,
+    };
+  }
+
+  const preSize = Number(bigStat.size);
+  if (!Number.isSafeInteger(preSize) || preSize <= 0) {
+    return {
+      ok: false,
+      error:
+        fileKind === 'archive'
+          ? `${labelPrefix} "${filePath}" is empty.`
+          : `${labelPrefix} "${filePath}" size ${bigStat.size.toString()} B is outside allowed bounds (1..${maxBytes} B).`,
+      canonicalBasename: null,
+      casingWarning: null,
+    };
+  }
+  if (preSize > maxBytes) {
+    return {
+      ok: false,
+      error:
+        fileKind === 'archive'
+          ? `${labelPrefix} "${filePath}" (${bigStat.size.toString()} B) exceeds safety size cap (${maxBytes} B).`
+          : `${labelPrefix} "${filePath}" size ${bigStat.size.toString()} B is outside allowed bounds (1..${maxBytes} B).`,
+      canonicalBasename: null,
+      casingWarning: null,
+    };
+  }
+
+  let canonicalPath: string;
+  try {
+    canonicalPath = resolveStrictRealpath(filePath);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      ok: false,
+      error: `Failed to read ${fileKind === 'archive' ? 'archive' : 'checksum file'} "${filePath}": ${msg}`,
+      canonicalBasename: null,
+      casingWarning: null,
+    };
+  }
+
+  const callerBasename = path.basename(filePath);
+  const canonicalBasename = path.basename(canonicalPath);
+  const casingWarning =
+    canonicalBasename !== callerBasename
+      ? `${fileKind === 'archive' ? 'Archive' : 'Checksum'} filename casing mismatch: requested "${callerBasename}", on-disk is "${canonicalBasename}".`
+      : null;
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(canonicalPath, OPEN_READONLY_NOFOLLOW);
+    const fdStat = fs.fstatSync(fd, { bigint: true });
+    if (!fdStat.isFile()) {
+      return {
+        ok: false,
+        error: `${labelPrefix} "${filePath}" is no longer a regular file.`,
+        canonicalBasename,
+        casingWarning,
+      };
+    }
+    if (
+      bigStat.ino !== 0n &&
+      fdStat.ino !== 0n &&
+      (fdStat.dev !== bigStat.dev || fdStat.ino !== bigStat.ino)
+    ) {
+      return {
+        ok: false,
+        error: `${labelPrefix} "${filePath}" was replaced on disk between inspection and open.`,
+        canonicalBasename,
+        casingWarning,
+      };
+    }
+    const fdSize = Number(fdStat.size);
+    if (!Number.isSafeInteger(fdSize) || fdSize <= 0 || fdSize > maxBytes) {
+      return {
+        ok: false,
+        error:
+          fileKind === 'archive'
+            ? `${labelPrefix} "${filePath}" (${fdStat.size.toString()} B) exceeds safety size cap (${maxBytes} B) or is outside allowed bounds (1..${maxBytes} B).`
+            : `${labelPrefix} "${filePath}" size ${fdStat.size.toString()} B is outside allowed bounds (1..${maxBytes} B).`,
+        canonicalBasename,
+        casingWarning,
+      };
+    }
+
+    const readBuf = Buffer.allocUnsafe(fdSize + 1);
+    let totalRead = 0;
+    while (totalRead < readBuf.byteLength) {
+      const chunkRead = fs.readSync(
+        fd,
+        readBuf,
+        totalRead,
+        readBuf.byteLength - totalRead,
+        totalRead,
+      );
+      if (chunkRead === 0) {
+        break;
+      }
+      totalRead += chunkRead;
+    }
+    if (totalRead > maxBytes) {
+      return {
+        ok: false,
+        error: `${labelPrefix} "${filePath}" grew past safety size cap (${maxBytes} B) during read.`,
+        canonicalBasename,
+        casingWarning,
+      };
+    }
+    if (totalRead !== fdSize) {
+      return {
+        ok: false,
+        error: `${labelPrefix} "${filePath}" size changed during read (expected ${fdSize} B, read ${totalRead} B).`,
+        canonicalBasename,
+        casingWarning,
+      };
+    }
+    return {
+      ok: true,
+      buffer: readBuf.subarray(0, totalRead),
+      canonicalBasename,
+      casingWarning,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      ok: false,
+      error: `Failed to read ${fileKind === 'archive' ? 'archive' : 'checksum file'} "${filePath}": ${msg}`,
+      canonicalBasename,
+      casingWarning,
+    };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
+}
+
 export interface VerifiedReleaseArchiveReadResult {
   readonly report: ReleaseVerifyReport;
   readonly parsedArchive: ParsedDeterministicArchive | null;
+  readonly verifiedManifest: VerifiedArchiveManifestInfo | null;
 }
 
 export function verifyAndReadReleaseArchive(options: {
@@ -2233,6 +2424,7 @@ export function verifyAndReadReleaseArchive(options: {
         errors: [`Invalid verify options "${label}" (expected plain object).`],
       },
       parsedArchive: null,
+      verifiedManifest: null,
     };
   }
   const errors: string[] = [];
@@ -2336,6 +2528,7 @@ export function verifyAndReadReleaseArchive(options: {
   let aggregateSha256: string | null = null;
   let budgetsOk = false;
   let parsedArchive: ParsedDeterministicArchive | null = null;
+  let verifiedManifest: VerifiedArchiveManifestInfo | null = null;
 
   let archiveBuf: Buffer | null = null;
   let canonicalArchiveBasename: string | null = null;
@@ -2351,32 +2544,23 @@ export function verifyAndReadReleaseArchive(options: {
         `Failed to inspect archive ancestor "${archiveAncestorCheck.ancestor}": ${archiveAncestorCheck.message}`,
       );
     } else {
-      try {
-        const stat = fs.lstatSync(archivePath);
-        if (stat.isSymbolicLink() || !stat.isFile()) {
-          errors.push(`Archive path "${archivePath}" must be a regular file (symlinks/dirs forbidden).`);
-        } else if (stat.size <= 0) {
-          errors.push(`Archive file "${archivePath}" is empty.`);
-        } else if (stat.size > maxUncompressedBytes) {
-          errors.push(
-            `Archive file "${archivePath}" (${stat.size} B) exceeds safety size cap (${maxUncompressedBytes} B).`,
-          );
-        } else {
-          const canonicalArchivePath = resolveStrictRealpath(archivePath);
-          const callerArchiveBasename = path.basename(archivePath);
-          canonicalArchiveBasename = path.basename(canonicalArchivePath);
-          if (canonicalArchiveBasename !== callerArchiveBasename) {
-            errors.push(
-              `Archive filename casing mismatch: requested "${callerArchiveBasename}", on-disk is "${canonicalArchiveBasename}".`,
-            );
-          }
-          archiveBuf = fs.readFileSync(canonicalArchivePath);
-          archiveBytes = archiveBuf.byteLength;
-          archiveSha256 = sha256Hex(archiveBuf);
-        }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
-        errors.push(`Failed to read archive "${archivePath}": ${msg}`);
+      const readRes = readRegularFileSafeBounded({
+        filePath: archivePath,
+        maxBytes: maxUncompressedBytes,
+        fileKind: 'archive',
+      });
+      if (readRes.canonicalBasename !== null) {
+        canonicalArchiveBasename = readRes.canonicalBasename;
+      }
+      if (readRes.casingWarning !== null) {
+        errors.push(readRes.casingWarning);
+      }
+      if (!readRes.ok) {
+        errors.push(readRes.error);
+      } else {
+        archiveBuf = readRes.buffer;
+        archiveBytes = archiveBuf.byteLength;
+        archiveSha256 = sha256Hex(archiveBuf);
       }
     }
   }
@@ -2396,62 +2580,45 @@ export function verifyAndReadReleaseArchive(options: {
         `Failed to inspect checksum file ancestor "${shaAncestorCheck.ancestor}": ${shaAncestorCheck.message}`,
       );
     } else {
-      try {
-        const shaStat = fs.lstatSync(sha256FilePath);
-        if (shaStat.isSymbolicLink() || !shaStat.isFile()) {
-          errors.push(`Checksum file "${sha256FilePath}" must be a regular file.`);
-        } else if (shaStat.size <= 0 || shaStat.size > MAX_SHA256_FILE_BYTES) {
-          errors.push(
-            `Checksum file "${sha256FilePath}" size ${shaStat.size} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
-          );
-        } else {
-          const canonicalShaPath = resolveStrictRealpath(sha256FilePath);
-          const callerShaBasename = path.basename(sha256FilePath);
-          const canonicalShaBasename = path.basename(canonicalShaPath);
-          if (canonicalShaBasename !== callerShaBasename) {
+      const shaReadRes = readRegularFileSafeBounded({
+        filePath: sha256FilePath,
+        maxBytes: MAX_SHA256_FILE_BYTES,
+        fileKind: 'checksum',
+      });
+      if (shaReadRes.casingWarning !== null) {
+        errors.push(shaReadRes.casingWarning);
+      }
+      if (!shaReadRes.ok) {
+        errors.push(shaReadRes.error);
+      } else {
+        let shaRaw: string | null = null;
+        try {
+          shaRaw = decodeStrictUtf8(shaReadRes.buffer, `Checksum file "${sha256FilePath}"`);
+        } catch (decodeErr: unknown) {
+          const msg =
+            decodeErr instanceof Error ? decodeErr.message : formatUntrustedValue(decodeErr);
+          errors.push(msg);
+        }
+        if (shaRaw !== null) {
+          const parsedSha = parseSha256FileContent(shaRaw);
+          if (parsedSha === null) {
             errors.push(
-              `Checksum filename casing mismatch: requested "${callerShaBasename}", on-disk is "${canonicalShaBasename}".`,
-            );
-          }
-          const shaBuf = fs.readFileSync(canonicalShaPath);
-          if (shaBuf.byteLength <= 0 || shaBuf.byteLength > MAX_SHA256_FILE_BYTES) {
-            errors.push(
-              `Checksum file "${sha256FilePath}" size ${shaBuf.byteLength} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
+              `Checksum file "${sha256FilePath}" has invalid format (expected "<64-hex>  <filename>").`,
             );
           } else {
-            let shaRaw: string | null = null;
-            try {
-              shaRaw = decodeStrictUtf8(shaBuf, `Checksum file "${sha256FilePath}"`);
-            } catch (decodeErr: unknown) {
-              const msg =
-                decodeErr instanceof Error ? decodeErr.message : formatUntrustedValue(decodeErr);
-              errors.push(msg);
+            const expectedBasename = canonicalArchiveBasename ?? path.basename(archivePath);
+            if (parsedSha.filename !== expectedBasename) {
+              errors.push(
+                `Checksum filename mismatch: file declares "${parsedSha.filename}", expected "${expectedBasename}".`,
+              );
             }
-            if (shaRaw !== null) {
-              const parsedSha = parseSha256FileContent(shaRaw);
-              if (parsedSha === null) {
-                errors.push(
-                  `Checksum file "${sha256FilePath}" has invalid format (expected "<64-hex>  <filename>").`,
-                );
-              } else {
-                const expectedBasename = canonicalArchiveBasename ?? path.basename(archivePath);
-                if (parsedSha.filename !== expectedBasename) {
-                  errors.push(
-                    `Checksum filename mismatch: file declares "${parsedSha.filename}", expected "${expectedBasename}".`,
-                  );
-                }
-                if (archiveSha256.length > 0 && parsedSha.sha256 !== archiveSha256) {
-                  errors.push(
-                    `Archive SHA-256 mismatch: checksum file=${parsedSha.sha256}, actual=${archiveSha256}.`,
-                  );
-                }
-              }
+            if (archiveSha256.length > 0 && parsedSha.sha256 !== archiveSha256) {
+              errors.push(
+                `Archive SHA-256 mismatch: checksum file=${parsedSha.sha256}, actual=${archiveSha256}.`,
+              );
             }
           }
         }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
-        errors.push(`Failed to read checksum file "${sha256FilePath}": ${msg}`);
       }
     }
   }
@@ -2503,6 +2670,10 @@ export function verifyAndReadReleaseArchive(options: {
           decodeStrictUtf8(manifestEntry.content, `Archived ${BUILD_MANIFEST_FILENAME}`),
           `archived ${BUILD_MANIFEST_FILENAME}`,
         );
+        verifiedManifest = {
+          manifest,
+          manifestRawBytes: manifestEntry.rawBytes,
+        };
         packageName = manifest.packageName;
         packageVersion = manifest.packageVersion;
         aggregateSha256 = manifest.aggregateSha256;
@@ -2551,6 +2722,7 @@ export function verifyAndReadReleaseArchive(options: {
   return {
     report,
     parsedArchive: report.ok ? parsedArchive : null,
+    verifiedManifest: report.ok ? verifiedManifest : null,
   };
 }
 

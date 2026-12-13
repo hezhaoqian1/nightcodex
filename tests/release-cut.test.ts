@@ -6609,4 +6609,110 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18b Recent Core Audit (F4): runReleaseCut rejects non-boolean flags and symlink-ancestor --diff-base upfront BEFORE Stage 1 preflight', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c18b-f4-');
+    try {
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const baseManifest = path.join(tmpRepo, 'base-manifest.json');
+      fs.mkdirSync(tmpRepo, { recursive: true });
+      fs.writeFileSync(baseManifest, '{}\n', 'utf8');
+
+      const preflightSpy = vi.fn(async (opts: { readonly outDir?: string; readonly mode: 'fast' | 'full' }) =>
+        makeStubPreflightReport(opts.outDir ?? distDir, { ok: true, mode: opts.mode }),
+      );
+
+      // 1. Non-boolean flags must fail closed BEFORE Stage 1 preflight (never coerced via truthiness!)
+      for (const [label, badOpts, expectedRe] of [
+        [
+          'failOnBudget="false"',
+          { mode: 'fast' as const, outDir: distDir, releaseDir: relDir, diffBase: baseManifest, failOnBudget: 'false' as unknown as boolean },
+          /Invalid --fail-on-budget.*expected boolean/i,
+        ],
+        [
+          'smoke="false"',
+          { mode: 'fast' as const, outDir: distDir, releaseDir: relDir, smoke: 'false' as unknown as boolean },
+          /Invalid --smoke.*expected boolean/i,
+        ],
+        [
+          'skipDevParity="false"',
+          { mode: 'fast' as const, outDir: distDir, releaseDir: relDir, smoke: true, skipDevParity: 'false' as unknown as boolean },
+          /Invalid --skip-dev-parity.*expected boolean/i,
+        ],
+        [
+          'verifyReceipt="false"',
+          { mode: 'fast' as const, outDir: distDir, releaseDir: relDir, reportOut: path.join(relDir, 'receipt.json'), verifyReceipt: 'false' as unknown as boolean },
+          /Invalid --verify-receipt.*expected boolean/i,
+        ],
+      ] as const) {
+        preflightSpy.mockClear();
+        await expect(
+          (async () => {
+            try {
+              await runReleaseCut({ ...badOpts, runners: { runPreflight: preflightSpy } }, tmpRepo);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+          label,
+        ).rejects.toThrow(expectedRe);
+        expect(preflightSpy, `${label} must fail BEFORE Stage 1 preflight`).not.toHaveBeenCalled();
+      }
+
+      // 2. --diff-base behind live or dangling symlink/junction ancestor must fail BEFORE Stage 1 preflight without lstatSync on descendants
+      const realHost = path.join(tmpRepo, 'real-base-host');
+      fs.mkdirSync(realHost, { recursive: true });
+      fs.writeFileSync(path.join(realHost, 'base.json'), '{}\n', 'utf8');
+      const linkedHost = path.join(tmpRepo, 'linked-base-host');
+      fs.symlinkSync(realHost, linkedHost, dirLinkType);
+
+      preflightSpy.mockClear();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            diffBase: path.join(linkedHost, 'base.json'),
+            runners: { runPreflight: preflightSpy },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/forbidden symbolic link\/junction ancestor|forbidden symlink ancestor/i);
+      expect(preflightSpy, 'live symlink-ancestor diffBase must fail BEFORE Stage 1 preflight').not.toHaveBeenCalled();
+
+      const victim = path.join(tmpRepo, 'dangling-victim');
+      fs.mkdirSync(victim, { recursive: true });
+      const danglingHost = path.join(tmpRepo, 'dangling-base-host');
+      fs.symlinkSync(victim, danglingHost, dirLinkType);
+      fs.rmSync(victim, { recursive: true, force: true });
+
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        preflightSpy.mockClear();
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: distDir,
+              releaseDir: relDir,
+              diffBase: path.join(danglingHost, 'nested-dir', 'base.json'),
+              runners: { runPreflight: preflightSpy },
+            },
+            tmpRepo,
+          ),
+        ).rejects.toThrow(/forbidden symbolic link\/junction ancestor|forbidden symlink ancestor/i);
+        expect(preflightSpy).not.toHaveBeenCalled();
+        expect(lstatSpy.mock.calls.some((args) => String(args[0]).includes('nested-dir'))).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

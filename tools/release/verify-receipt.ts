@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
   parseSha256FileContent,
-  verifyReleaseArchive,
+  verifyAndReadReleaseArchive,
   type ReleaseVerifyReport,
+  type VerifiedArchiveManifestInfo,
 } from './pack';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -2709,47 +2710,53 @@ function tryVerifyArchiveWithPreVerifiedHint(
   };
 }
 
-export function verifyReleaseReceipt(
+export function verifyReleaseReceiptWithManifest(
   options: VerifyReleaseReceiptOptions,
-): ReleaseReceiptVerifyReport {
+): {
+  readonly report: ReleaseReceiptVerifyReport;
+  readonly verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
+} {
   const start = performance.now();
   const rawOptions: unknown = options;
   if (!isPlainObject(rawOptions)) {
     const label = formatUntrustedValue(rawOptions);
     const err = `Invalid verify options "${label}" (expected plain object).`;
     return {
-      ok: false,
-      resolutionMode: 'in-place',
-      receiptPath: label,
-      bundleDir: null,
-      receiptMode: null,
-      packageName: null,
-      packageVersion: null,
-      archivePath: null,
-      sha256FilePath: null,
-      archiveSha256: null,
-      aggregateSha256: null,
-      smokeIncluded: false,
-      archiveVerify: null,
-      screenshots: {
-        checked: false,
-        ok: true,
-        required: false,
-        resolvedDir: null,
-        files: [],
-        errors: [],
-      },
-      checks: [
-        {
-          id: 'receipt-file',
-          ok: false,
-          status: 'failed',
-          summary: 'FAIL (invalid configuration)',
-          errors: [err],
+      report: {
+        ok: false,
+        resolutionMode: 'in-place',
+        receiptPath: label,
+        bundleDir: null,
+        receiptMode: null,
+        packageName: null,
+        packageVersion: null,
+        archivePath: null,
+        sha256FilePath: null,
+        archiveSha256: null,
+        aggregateSha256: null,
+        smokeIncluded: false,
+        archiveVerify: null,
+        screenshots: {
+          checked: false,
+          ok: true,
+          required: false,
+          resolvedDir: null,
+          files: [],
+          errors: [],
         },
-      ],
-      durationMs: roundMs(performance.now() - start),
-      errors: [err],
+        checks: [
+          {
+            id: 'receipt-file',
+            ok: false,
+            status: 'failed',
+            summary: 'FAIL (invalid configuration)',
+            errors: [err],
+          },
+        ],
+        durationMs: roundMs(performance.now() - start),
+        errors: [err],
+      },
+      verifiedArchiveManifest: null,
     };
   }
   const rawBundleDir = options.bundleDir ?? null;
@@ -2757,9 +2764,10 @@ export function verifyReleaseReceipt(
   const safeRawBundleDir: string | null =
     rawBundleDir !== null ? formatUntrustedValue(rawBundleDir) : null;
   const rawScreenshotsDir = options.screenshotsDir ?? null;
-  const requireScreenshots = options.requireScreenshots ?? false;
-  const requireFull = options.requireFull ?? false;
-  const requireSmoke = options.requireSmoke ?? false;
+  const rawRequireScreenshots: unknown =
+    options.requireScreenshots !== undefined ? options.requireScreenshots : false;
+  const rawRequireFull: unknown = options.requireFull !== undefined ? options.requireFull : false;
+  const rawRequireSmoke: unknown = options.requireSmoke !== undefined ? options.requireSmoke : false;
   const maxReceiptBytes = options.maxReceiptBytes ?? MAX_RECEIPT_FILE_BYTES;
   const resolutionMode: ReceiptVerificationMode =
     rawBundleDir !== null || rawScreenshotsDir !== null ? 'relocated' : 'in-place';
@@ -2767,42 +2775,68 @@ export function verifyReleaseReceipt(
   const checks: ReceiptCheckSummary[] = [];
   const allErrors: string[] = [];
 
+  const configErrors: string[] = [];
+  if (typeof rawRequireFull !== 'boolean') {
+    configErrors.push(
+      `Invalid requireFull "${formatUntrustedValue(rawRequireFull)}" (expected boolean).`,
+    );
+  }
+  if (typeof rawRequireSmoke !== 'boolean') {
+    configErrors.push(
+      `Invalid requireSmoke "${formatUntrustedValue(rawRequireSmoke)}" (expected boolean).`,
+    );
+  }
+  if (typeof rawRequireScreenshots !== 'boolean') {
+    configErrors.push(
+      `Invalid requireScreenshots "${formatUntrustedValue(rawRequireScreenshots)}" (expected boolean).`,
+    );
+  }
   if (!Number.isSafeInteger(maxReceiptBytes) || maxReceiptBytes <= 0) {
-    const err = `Invalid maxReceiptBytes "${formatUntrustedValue(maxReceiptBytes)}" (expected positive safe integer).`;
+    configErrors.push(
+      `Invalid maxReceiptBytes "${formatUntrustedValue(maxReceiptBytes)}" (expected positive safe integer).`,
+    );
+  }
+  if (configErrors.length > 0) {
     checks.push({
       id: 'receipt-file',
       ok: false,
       status: 'failed',
       summary: 'FAIL (invalid configuration)',
-      errors: [err],
+      errors: configErrors,
     });
     return {
-      ok: false,
-      resolutionMode,
-      receiptPath: safeRawReceiptPath,
-      bundleDir: safeRawBundleDir,
-      receiptMode: null,
-      packageName: null,
-      packageVersion: null,
-      archivePath: null,
-      sha256FilePath: null,
-      archiveSha256: null,
-      aggregateSha256: null,
-      smokeIncluded: false,
-      archiveVerify: null,
-      screenshots: {
-        checked: false,
-        ok: true,
-        required: requireScreenshots || rawScreenshotsDir !== null,
-        resolvedDir: null,
-        files: [],
-        errors: [],
+      report: {
+        ok: false,
+        resolutionMode,
+        receiptPath: safeRawReceiptPath,
+        bundleDir: safeRawBundleDir,
+        receiptMode: null,
+        packageName: null,
+        packageVersion: null,
+        archivePath: null,
+        sha256FilePath: null,
+        archiveSha256: null,
+        aggregateSha256: null,
+        smokeIncluded: false,
+        archiveVerify: null,
+        screenshots: {
+          checked: false,
+          ok: true,
+          required: rawRequireScreenshots === true || rawScreenshotsDir !== null,
+          resolvedDir: null,
+          files: [],
+          errors: [],
+        },
+        checks,
+        durationMs: roundMs(performance.now() - start),
+        errors: configErrors,
       },
-      checks,
-      durationMs: roundMs(performance.now() - start),
-      errors: [err],
+      verifiedArchiveManifest: null,
     };
   }
+  const requireScreenshots = rawRequireScreenshots as boolean;
+  const requireFull = rawRequireFull as boolean;
+  const requireSmoke = rawRequireSmoke as boolean;
 
   // Stage 1: Receipt file inspection & JSON parsing.
   const readResult = readReceiptJsonFile(options.receiptPath, maxReceiptBytes);
@@ -2825,30 +2859,33 @@ export function verifyReleaseReceipt(
       });
     }
     return {
-      ok: false,
-      resolutionMode,
-      receiptPath: readResult.resolvedPath,
-      bundleDir: safeRawBundleDir,
-      receiptMode: null,
-      packageName: null,
-      packageVersion: null,
-      archivePath: null,
-      sha256FilePath: null,
-      archiveSha256: null,
-      aggregateSha256: null,
-      smokeIncluded: false,
-      archiveVerify: null,
-      screenshots: {
-        checked: false,
-        ok: true,
-        required: requireScreenshots || rawScreenshotsDir !== null,
-        resolvedDir: null,
-        files: [],
-        errors: [],
+      report: {
+        ok: false,
+        resolutionMode,
+        receiptPath: readResult.resolvedPath,
+        bundleDir: safeRawBundleDir,
+        receiptMode: null,
+        packageName: null,
+        packageVersion: null,
+        archivePath: null,
+        sha256FilePath: null,
+        archiveSha256: null,
+        aggregateSha256: null,
+        smokeIncluded: false,
+        archiveVerify: null,
+        screenshots: {
+          checked: false,
+          ok: true,
+          required: requireScreenshots || rawScreenshotsDir !== null,
+          resolvedDir: null,
+          files: [],
+          errors: [],
+        },
+        checks,
+        durationMs: roundMs(performance.now() - start),
+        errors: allErrors,
       },
-      checks,
-      durationMs: roundMs(performance.now() - start),
-      errors: allErrors,
+      verifiedArchiveManifest: null,
     };
   }
 
@@ -2888,30 +2925,33 @@ export function verifyReleaseReceipt(
       });
     }
     return {
-      ok: false,
-      resolutionMode,
-      receiptPath: canonicalReceiptPath,
-      bundleDir: safeRawBundleDir,
-      receiptMode: null,
-      packageName: null,
-      packageVersion: null,
-      archivePath: null,
-      sha256FilePath: null,
-      archiveSha256: null,
-      aggregateSha256: null,
-      smokeIncluded: false,
-      archiveVerify: null,
-      screenshots: {
-        checked: false,
-        ok: true,
-        required: requireScreenshots || rawScreenshotsDir !== null,
-        resolvedDir: null,
-        files: [],
-        errors: [],
+      report: {
+        ok: false,
+        resolutionMode,
+        receiptPath: canonicalReceiptPath,
+        bundleDir: safeRawBundleDir,
+        receiptMode: null,
+        packageName: null,
+        packageVersion: null,
+        archivePath: null,
+        sha256FilePath: null,
+        archiveSha256: null,
+        aggregateSha256: null,
+        smokeIncluded: false,
+        archiveVerify: null,
+        screenshots: {
+          checked: false,
+          ok: true,
+          required: requireScreenshots || rawScreenshotsDir !== null,
+          resolvedDir: null,
+          files: [],
+          errors: [],
+        },
+        checks,
+        durationMs: roundMs(performance.now() - start),
+        errors: allErrors,
       },
-      checks,
-      durationMs: roundMs(performance.now() - start),
-      errors: allErrors,
+      verifiedArchiveManifest: null,
     };
   }
 
@@ -2982,6 +3022,7 @@ export function verifyReleaseReceipt(
   let resolvedArchivePath: string | null = null;
   let resolvedSha256Path: string | null = null;
   let archiveVerifyReport: ReleaseVerifyReport | null = null;
+  let verifiedArchiveManifest: VerifiedArchiveManifestInfo | null = null;
 
   if (bundleDirError !== null) {
     archiveErrors.push(bundleDirError);
@@ -3124,13 +3165,15 @@ export function verifyReleaseReceipt(
           )
         : null;
     if (archiveVerifyReport === null) {
-      archiveVerifyReport = verifyReleaseArchive({
+      const archiveRes = verifyAndReadReleaseArchive({
         archivePath: resolvedArchivePath,
         sha256FilePath: resolvedSha256Path,
         ...(options.maxArchiveUncompressedBytes !== undefined
           ? { maxUncompressedBytes: options.maxArchiveUncompressedBytes }
           : {}),
       });
+      archiveVerifyReport = archiveRes.report;
+      verifiedArchiveManifest = archiveRes.verifiedManifest;
     }
     if (!archiveVerifyReport.ok) {
       if (archiveVerifyReport.errors.length > 0) {
@@ -3389,25 +3432,35 @@ export function verifyReleaseReceipt(
     }
   }
 
+  const ok = allErrors.length === 0;
   return {
-    ok: allErrors.length === 0,
-    resolutionMode,
-    receiptPath: canonicalReceiptPath,
-    bundleDir: canonicalBundleDir ?? safeRawBundleDir,
-    receiptMode: parsedReceipt.mode,
-    packageName: parsedReceipt.packageName,
-    packageVersion: parsedReceipt.packageVersion,
-    archivePath: resolvedArchivePath,
-    sha256FilePath: resolvedSha256Path,
-    archiveSha256: parsedReceipt.archiveSha256,
-    aggregateSha256: parsedReceipt.aggregateSha256,
-    smokeIncluded: smokePassed,
-    archiveVerify: archiveVerifyReport,
-    screenshots: screenshotsSummary,
-    checks,
-    durationMs: roundMs(performance.now() - start),
-    errors: allErrors,
+    report: {
+      ok,
+      resolutionMode,
+      receiptPath: canonicalReceiptPath,
+      bundleDir: canonicalBundleDir ?? safeRawBundleDir,
+      receiptMode: parsedReceipt.mode,
+      packageName: parsedReceipt.packageName,
+      packageVersion: parsedReceipt.packageVersion,
+      archivePath: resolvedArchivePath,
+      sha256FilePath: resolvedSha256Path,
+      archiveSha256: parsedReceipt.archiveSha256,
+      aggregateSha256: parsedReceipt.aggregateSha256,
+      smokeIncluded: smokePassed,
+      archiveVerify: archiveVerifyReport,
+      screenshots: screenshotsSummary,
+      checks,
+      durationMs: roundMs(performance.now() - start),
+      errors: allErrors,
+    },
+    verifiedArchiveManifest: ok ? verifiedArchiveManifest : null,
   };
+}
+
+export function verifyReleaseReceipt(
+  options: VerifyReleaseReceiptOptions,
+): ReleaseReceiptVerifyReport {
+  return verifyReleaseReceiptWithManifest(options).report;
 }
 
 export function formatVerifyReceiptUsage(): string {

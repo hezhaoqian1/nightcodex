@@ -1685,6 +1685,29 @@ export async function startSubpathStaticServer(options: {
   if (options.signal?.aborted) {
     throw new Error('Subpath static server startup aborted before bind.');
   }
+  const distAncestorCheck = findForbiddenSymlinkAncestor(resolvedDistDir);
+  if (distAncestorCheck.kind === 'symlink') {
+    throw new Error(
+      `Invalid distDir "${resolvedDistDir}": traverses forbidden symlink ancestor "${distAncestorCheck.ancestor}".`,
+    );
+  }
+  if (distAncestorCheck.kind === 'error') {
+    throw new Error(
+      `Invalid distDir "${resolvedDistDir}": failed to inspect ancestor "${distAncestorCheck.ancestor}": ${distAncestorCheck.message}`,
+    );
+  }
+  let distDirStat: fs.Stats;
+  try {
+    distDirStat = fs.lstatSync(resolvedDistDir);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    throw new Error(`Invalid distDir "${resolvedDistDir}": cannot be inspected (${msg}).`);
+  }
+  if (distDirStat.isSymbolicLink() || !distDirStat.isDirectory()) {
+    throw new Error(
+      `Invalid distDir "${resolvedDistDir}": must be a regular directory (symlinks are forbidden).`,
+    );
+  }
   await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, options.signal);
   if (options.signal?.aborted) {
     throw new Error('Subpath static server startup aborted after port check.');
@@ -2753,9 +2776,13 @@ export function commitCanonicalScreenshots(options: {
       `Invalid screenshot selections "${formatUntrustedValue(options.selections)}" (expected array).`,
     );
   }
-  if (typeof options.priorFailureCount !== 'number' || !Number.isFinite(options.priorFailureCount)) {
+  if (
+    typeof options.priorFailureCount !== 'number' ||
+    !Number.isSafeInteger(options.priorFailureCount) ||
+    options.priorFailureCount < 0
+  ) {
     throw new Error(
-      `Invalid priorFailureCount "${formatUntrustedValue(options.priorFailureCount)}" (expected finite number).`,
+      `Invalid priorFailureCount "${formatUntrustedValue(options.priorFailureCount)}" (expected non-negative safe integer).`,
     );
   }
   if (options.signal?.aborted) {
@@ -3429,6 +3456,20 @@ export async function runPreviewSmoke(
     );
   }
 
+  if (resolvedArchivePath === null) {
+    const distAncestorCheck = findForbiddenSymlinkAncestor(distDir);
+    if (distAncestorCheck.kind === 'symlink') {
+      throw new Error(
+        `Invalid distDir "${distDir}": traverses forbidden symlink ancestor "${distAncestorCheck.ancestor}".`,
+      );
+    }
+    if (distAncestorCheck.kind === 'error') {
+      throw new Error(
+        `Invalid distDir "${distDir}": failed to inspect ancestor "${distAncestorCheck.ancestor}": ${distAncestorCheck.message}`,
+      );
+    }
+  }
+
   let resolvedScreenshotsDir: string | null = null;
   let canonicalScreenshotsDir: string | null = null;
   if (rawOptions.screenshotsDir !== null) {
@@ -3438,6 +3479,17 @@ export async function runPreviewSmoke(
       'directory path',
       repoRoot,
     );
+    const shotAncestorCheck = findForbiddenSymlinkAncestor(resolvedScreenshotsDir);
+    if (shotAncestorCheck.kind === 'symlink') {
+      throw new Error(
+        `Invalid screenshotsDir "${resolvedScreenshotsDir}": traverses forbidden symlink ancestor "${shotAncestorCheck.ancestor}".`,
+      );
+    }
+    if (shotAncestorCheck.kind === 'error') {
+      throw new Error(
+        `Invalid screenshotsDir "${resolvedScreenshotsDir}": failed to inspect ancestor "${shotAncestorCheck.ancestor}": ${shotAncestorCheck.message}`,
+      );
+    }
     let shotStat: fs.Stats | null = null;
     try {
       shotStat = fs.lstatSync(resolvedScreenshotsDir);

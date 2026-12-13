@@ -2383,6 +2383,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
         directRead.report.archiveSha256,
       );
 
+      const openSpy = vi.spyOn(fs, 'openSync');
       const readSpy = vi.spyOn(fs, 'readFileSync');
       const inflateSpy = vi.spyOn(zlib, 'inflateRawSync');
       let handle: Awaited<ReturnType<typeof extractVerifiedReleaseArchiveToTempDir>> | null = null;
@@ -2392,17 +2393,25 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
           tmpRoot: extractTmpRoot,
         });
       } finally {
-        const archiveReads = readSpy.mock.calls.filter(
+        const archiveOpens = openSpy.mock.calls.filter(
           (call) => typeof call[0] === 'string' && sameResolvedPath(call[0], fixture.archivePath),
         ).length;
-        const shaReads = readSpy.mock.calls.filter(
+        const shaOpens = openSpy.mock.calls.filter(
           (call) => typeof call[0] === 'string' && sameResolvedPath(call[0], fixture.sha256FilePath),
         ).length;
+        const unboundedReads = readSpy.mock.calls.filter(
+          (call) =>
+            typeof call[0] === 'string' &&
+            (sameResolvedPath(call[0], fixture.archivePath) ||
+              sameResolvedPath(call[0], fixture.sha256FilePath)),
+        ).length;
         const inflateCalls = inflateSpy.mock.calls.length;
+        openSpy.mockRestore();
         readSpy.mockRestore();
         inflateSpy.mockRestore();
-        expect(archiveReads).toBe(1);
-        expect(shaReads).toBe(1);
+        expect(archiveOpens).toBe(1);
+        expect(shaOpens).toBe(1);
+        expect(unboundedReads).toBe(0);
         expect(inflateCalls).toBe(1);
       }
 
@@ -3942,6 +3951,98 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       });
       expect(hostileParity.passed).toBe(false);
       expect(hostileParity.diffs.some((d) => /finalStateHash: abc !== \[Object\]/.test(d))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 18b Recent Core Audit (F1, F4): startSubpathStaticServer and runPreviewSmoke reject symlink ancestors upfront and commitCanonicalScreenshots rejects negative/fractional priorFailureCount', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-smoke-c18b-'));
+    try {
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+      const realParent = path.join(tmp, 'real-parent');
+      const realDist = path.join(realParent, 'dist');
+      const realScreens = path.join(realParent, 'screens');
+      fs.mkdirSync(realDist, { recursive: true });
+      fs.mkdirSync(realScreens, { recursive: true });
+      fs.writeFileSync(path.join(realDist, 'index.html'), '<!doctype html><html></html>\n', 'utf8');
+      const linkParent = path.join(tmp, 'link-parent');
+      fs.symlinkSync(realParent, linkParent, dirLinkType);
+
+      // F1a: startSubpathStaticServer must reject symlink-ancestor distDir BEFORE binding any port
+      await expect(
+        startSubpathStaticServer({
+          distDir: path.join(linkParent, 'dist'),
+          subpathPrefix: '/app/',
+          port: 19650 + (process.pid % 200),
+        }),
+      ).rejects.toThrow(/forbidden symlink ancestor/i);
+
+      // F1b: runPreviewSmoke must reject symlink-ancestor distDir upfront (before launching Vite/Chromium)
+      await expect(
+        runPreviewSmoke({
+          repoRoot: REPO_ROOT,
+          distDir: path.join(linkParent, 'dist'),
+          port: 19650 + (process.pid % 200),
+          seed: 1,
+          floors: 1,
+          subpath: '/app/',
+          screenshotsDir: null,
+          skipDevParity: true,
+        }),
+      ).rejects.toThrow(/forbidden symlink ancestor/i);
+
+      // F1c: runPreviewSmoke must reject symlink-ancestor screenshotsDir upfront (before launching Vite/Chromium)
+      await expect(
+        runPreviewSmoke({
+          repoRoot: REPO_ROOT,
+          distDir: realDist,
+          port: 19650 + (process.pid % 200),
+          seed: 1,
+          floors: 1,
+          subpath: '/app/',
+          screenshotsDir: path.join(linkParent, 'screens'),
+          skipDevParity: true,
+        }),
+      ).rejects.toThrow(/forbidden symlink ancestor/i);
+
+      // F1d: Dangling symlink ancestor must NOT lstatSync descendants in runPreviewSmoke
+      const victimDir = path.join(tmp, 'dangling-victim');
+      fs.mkdirSync(victimDir, { recursive: true });
+      const danglingLink = path.join(tmp, 'dangling-link');
+      fs.symlinkSync(victimDir, danglingLink, dirLinkType);
+      fs.rmSync(victimDir, { recursive: true, force: true });
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        await expect(
+          runPreviewSmoke({
+            repoRoot: REPO_ROOT,
+            distDir: path.join(danglingLink, 'nested-dist'),
+            port: 19650 + (process.pid % 200),
+            seed: 1,
+            floors: 1,
+            subpath: '/app/',
+            screenshotsDir: null,
+            skipDevParity: true,
+          }),
+        ).rejects.toThrow(/forbidden symlink ancestor/i);
+        expect(lstatSpy.mock.calls.some((args) => String(args[0]).includes('nested-dist'))).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      // F4: commitCanonicalScreenshots must reject negative and fractional priorFailureCount without writing
+      const outDir = path.join(tmp, 'shots-out');
+      for (const badPrior of [-1, -0.5, 0.5, 1.25]) {
+        expect(() =>
+          commitCanonicalScreenshots({
+            outputDir: outDir,
+            selections: [],
+            priorFailureCount: badPrior,
+          }),
+        ).toThrow(/Invalid priorFailureCount.*non-negative safe integer/i);
+      }
+      expect(fs.existsSync(outDir)).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

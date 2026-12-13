@@ -24,10 +24,13 @@ import type {
 import {
   DEFAULT_MAX_BUNDLE_FILE_BYTES,
   SHA256SUMS_FILENAME,
-  verifyReleaseBundle,
+  verifyReleaseBundleWithManifest,
 } from './bundle';
-import { parseAndValidateDeterministicTarGz } from './pack';
-import { MAX_RECEIPT_FILE_BYTES, verifyReleaseReceipt } from './verify-receipt';
+import {
+  parseAndValidateDeterministicTarGz,
+  type VerifiedArchiveManifestInfo,
+} from './pack';
+import { MAX_RECEIPT_FILE_BYTES, verifyReleaseReceiptWithManifest } from './verify-receipt';
 import type { ReleaseReceiptVerifyReport } from './verify-receipt';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -41,10 +44,6 @@ const SHA256SUMS_FILENAME_LOWER = SHA256SUMS_FILENAME.toLowerCase();
 export const MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024; // 4 MiB
 export const MAX_ARCHIVE_FILE_BYTES = 64 * 1024 * 1024; // 64 MiB
 export { MAX_RECEIPT_FILE_BYTES };
-
-const OPEN_READONLY_NOFOLLOW =
-  fs.constants.O_RDONLY |
-  (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
 
 const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
   'html',
@@ -693,9 +692,7 @@ function verifyActualEntriesAgainstManifest(
   manifest: BuildManifest,
   actualByPath: ReadonlyMap<string, ActualPayloadEntry>,
   sourceLabel: string,
-  options?: { readonly skipGzipRecheck?: boolean },
 ): void {
-  const skipGzipRecheck = options?.skipGzipRecheck === true;
   const declaredPaths = new Set<string>();
   let prevPath: string | null = null;
 
@@ -731,13 +728,11 @@ function verifyActualEntriesAgainstManifest(
         `${sourceLabel}: SHA-256 mismatch for "${normPath}": manifest=${file.sha256}, actual=${actualSha}.`,
       );
     }
-    if (!skipGzipRecheck) {
-      const actualGzipBytes = zlib.gzipSync(actual.content, { level: 9 }).byteLength;
-      if (actualGzipBytes !== file.gzipBytes) {
-        throw new Error(
-          `${sourceLabel}: gzip9 byte size mismatch for "${normPath}": manifest=${file.gzipBytes}, actual=${actualGzipBytes}.`,
-        );
-      }
+    const actualGzipBytes = zlib.gzipSync(actual.content, { level: 9 }).byteLength;
+    if (actualGzipBytes !== file.gzipBytes) {
+      throw new Error(
+        `${sourceLabel}: gzip9 byte size mismatch for "${normPath}": manifest=${file.gzipBytes}, actual=${actualGzipBytes}.`,
+      );
     }
   }
 
@@ -853,7 +848,6 @@ function extractAndVerifyManifestFromTarGzBuffer(
   archiveLabel: string,
   maxManifestBytes: number,
   maxArchiveBytes: number,
-  options?: { readonly skipGzipRecheck?: boolean },
 ): { readonly manifest: BuildManifest; readonly archivedFileCount: number } {
   const parsedArchive = parseAndValidateDeterministicTarGz(gzBuffer, maxArchiveBytes);
   const actualByPath = new Map<string, ActualPayloadEntry>();
@@ -892,111 +886,8 @@ function extractAndVerifyManifestFromTarGzBuffer(
     decodeStrictUtf8(manifestEntry.content, manifestLabel),
     manifestLabel,
   );
-  verifyActualEntriesAgainstManifest(manifest, actualByPath, archiveLabel, options);
+  verifyActualEntriesAgainstManifest(manifest, actualByPath, archiveLabel);
   return { manifest, archivedFileCount: parsedArchive.files.length };
-}
-
-function readRegularArchiveBufferSafe(
-  archivePath: string,
-  expectedParentCanonicalDir: string,
-  maxArchiveBytes: number,
-): Buffer {
-  let bigStat: fs.BigIntStats;
-  try {
-    bigStat = fs.lstatSync(archivePath, { bigint: true });
-  } catch (err: unknown) {
-    throw new Error(
-      `Release bundle archive "${archivePath}" cannot be inspected: ${formatUnknownError(err)}`,
-    );
-  }
-  if (bigStat.isSymbolicLink() || !bigStat.isFile()) {
-    throw new Error(
-      `Release bundle archive "${archivePath}" must be a regular file (symlinks are forbidden).`,
-    );
-  }
-
-  let canonicalArchivePath: string;
-  try {
-    canonicalArchivePath = resolveStrictRealpath(archivePath);
-  } catch (err: unknown) {
-    throw new Error(
-      `Failed to resolve canonical path for release bundle archive "${archivePath}": ${formatUnknownError(err)}`,
-    );
-  }
-  if (
-    !isStrictSubpath(expectedParentCanonicalDir, canonicalArchivePath) ||
-    !pathsEqual(path.dirname(canonicalArchivePath), expectedParentCanonicalDir)
-  ) {
-    throw new Error(
-      `Release bundle archive "${archivePath}" escapes bundle directory "${expectedParentCanonicalDir}".`,
-    );
-  }
-
-  const preSize = Number(bigStat.size);
-  if (!Number.isSafeInteger(preSize) || preSize <= 0 || preSize > maxArchiveBytes) {
-    throw new Error(
-      `Release bundle archive "${canonicalArchivePath}" size ${bigStat.size.toString()} B is outside allowed bounds (1..${maxArchiveBytes} B).`,
-    );
-  }
-
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(canonicalArchivePath, OPEN_READONLY_NOFOLLOW);
-    const fdStat = fs.fstatSync(fd, { bigint: true });
-    if (!fdStat.isFile()) {
-      throw new Error(`Release bundle archive "${canonicalArchivePath}" is no longer a regular file.`);
-    }
-    if (
-      bigStat.ino !== 0n &&
-      fdStat.ino !== 0n &&
-      (fdStat.dev !== bigStat.dev || fdStat.ino !== bigStat.ino)
-    ) {
-      throw new Error(
-        `Release bundle archive "${canonicalArchivePath}" was replaced on disk between inspection and open.`,
-      );
-    }
-    const fdSize = Number(fdStat.size);
-    if (!Number.isSafeInteger(fdSize) || fdSize <= 0 || fdSize > maxArchiveBytes) {
-      throw new Error(
-        `Release bundle archive "${canonicalArchivePath}" size ${fdStat.size.toString()} B is outside allowed bounds (1..${maxArchiveBytes} B).`,
-      );
-    }
-
-    const readBuf = Buffer.allocUnsafe(fdSize + 1);
-    let totalRead = 0;
-    while (totalRead < readBuf.byteLength) {
-      const chunkRead = fs.readSync(
-        fd,
-        readBuf,
-        totalRead,
-        readBuf.byteLength - totalRead,
-        totalRead,
-      );
-      if (chunkRead === 0) {
-        break;
-      }
-      totalRead += chunkRead;
-    }
-    if (totalRead > maxArchiveBytes) {
-      throw new Error(
-        `Release bundle archive "${canonicalArchivePath}" grew past maximum allowed size (${maxArchiveBytes} B) during read.`,
-      );
-    }
-    if (totalRead !== fdSize) {
-      throw new Error(
-        `Release bundle archive "${canonicalArchivePath}" size changed during read (expected ${fdSize} B, read ${totalRead} B).`,
-      );
-    }
-    return readBuf.subarray(0, totalRead);
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Best-effort close.
-      }
-    }
-  }
 }
 
 interface RootDirClassification {
@@ -1133,16 +1024,19 @@ function loadManifestFromBundleDir(params: {
     );
   }
 
-  // Step B3: Full offline bundle verification (single-pass verifyReleaseBundle when SHA256SUMS is present;
-  // relocated verifyReleaseReceipt otherwise).
+  // Step B3: Single-pass offline bundle verification (verifyReleaseBundleWithManifest when SHA256SUMS is present;
+  // relocated verifyReleaseReceiptWithManifest otherwise). Both read the archive via O_NOFOLLOW + dev/ino +
+  // bounded fd reads and return the verified BuildManifest directly without a 2nd archive inflate/re-parse.
   let receiptReport: ReleaseReceiptVerifyReport;
+  let verifiedArchiveManifest: VerifiedArchiveManifestInfo | null;
   if (hasExactSha256Sums) {
-    const bundleReport = verifyReleaseBundle({
+    const bundleRes = verifyReleaseBundleWithManifest({
       bundleDir: canonicalBundleDir,
       maxFileBytes: Math.max(DEFAULT_MAX_BUNDLE_FILE_BYTES, maxArchiveBytes, maxReceiptBytes),
       maxReceiptBytes,
       maxArchiveUncompressedBytes: maxArchiveBytes,
     });
+    const bundleReport = bundleRes.report;
     if (
       !bundleReport.ok ||
       bundleReport.errors.length > 0 ||
@@ -1167,6 +1061,7 @@ function loadManifestFromBundleDir(params: {
       );
     }
     receiptReport = bundleReport.receiptVerification;
+    verifiedArchiveManifest = bundleRes.verifiedArchiveManifest;
     if (
       bundleReport.archiveSha256 !== receiptReport.archiveSha256 ||
       bundleReport.aggregateSha256 !== receiptReport.aggregateSha256
@@ -1176,12 +1071,14 @@ function loadManifestFromBundleDir(params: {
       );
     }
   } else {
-    receiptReport = verifyReleaseReceipt({
+    const receiptRes = verifyReleaseReceiptWithManifest({
       receiptPath: canonicalReceiptPath,
       bundleDir: canonicalBundleDir,
       maxReceiptBytes,
       maxArchiveUncompressedBytes: maxArchiveBytes,
     });
+    receiptReport = receiptRes.report;
+    verifiedArchiveManifest = receiptRes.verifiedArchiveManifest;
   }
 
   if (!receiptReport.ok || receiptReport.errors.length > 0) {
@@ -1301,31 +1198,24 @@ function loadManifestFromBundleDir(params: {
     }
   }
 
-  // Step B6: TOCTOU-safe O_NOFOLLOW archive read, SHA-256 pin, BuildManifest extraction & provenance parity.
-  const gzBuffer = readRegularArchiveBufferSafe(
-    verifiedArchivePath,
-    canonicalBundleDir,
-    maxArchiveBytes,
-  );
-  const actualArchiveSha = sha256Hex(gzBuffer);
-  if (
-    gzBuffer.byteLength !== verifiedArchiveSummary.archiveBytes ||
-    actualArchiveSha !== verifiedArchiveSha
-  ) {
+  // Step B6: Reuse the single-pass verified BuildManifest (already read via O_NOFOLLOW + dev/ino + SHA-256
+  // verified & inflated once inside verifyAndReadReleaseArchive), enforcing maxManifestBytes & provenance parity.
+  if (verifiedArchiveManifest === null) {
     throw new Error(
-      `Release bundle archive "${verifiedArchivePath}" changed on disk during verification (expected ${verifiedArchiveSummary.archiveBytes} B / ${verifiedArchiveSha}, read ${gzBuffer.byteLength} B / ${actualArchiveSha}).`,
+      `Release bundle "${canonicalBundleDir}" verification did not yield a verified "${BUILD_MANIFEST_FILENAME}".`,
     );
   }
-
-  // Archive bytes are cryptographically pinned to verifiedArchiveSha (already level-9 gzip9-checked by
-  // verifyReleaseArchive in Step B3), so skip duplicate per-file zlib.gzipSync recompression here.
-  const { manifest, archivedFileCount } = extractAndVerifyManifestFromTarGzBuffer(
-    gzBuffer,
-    verifiedArchivePath,
-    maxManifestBytes,
-    maxArchiveBytes,
-    { skipGzipRecheck: true },
-  );
+  if (
+    verifiedArchiveManifest.manifestRawBytes <= 0 ||
+    verifiedArchiveManifest.manifestRawBytes > maxManifestBytes
+  ) {
+    throw new Error(
+      `Archived "${BUILD_MANIFEST_FILENAME}" inside "${verifiedArchivePath}" size ${verifiedArchiveManifest.manifestRawBytes} B is outside allowed bounds (1..${maxManifestBytes} B).`,
+    );
+  }
+  const manifestLabel = `${verifiedArchivePath}::${BUILD_MANIFEST_FILENAME}`;
+  const manifest = validateBuildManifest(verifiedArchiveManifest.manifest, manifestLabel);
+  const archivedFileCount = manifest.files.length + 1;
 
   if (manifest.aggregateSha256 !== verifiedAggregateSha) {
     throw new Error(

@@ -3014,4 +3014,85 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18b Recent Core Audit (F3): verifyAndReadReleaseArchive uses O_NOFOLLOW + fstatSync bounded fd reads and rejects TOCTOU size growth, file swap, and read-time growth', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c18b-f3-');
+    try {
+      const validArch = writeArchiveWithSha256(
+        tmpRoot,
+        'toctou-safe.tar.gz',
+        buildDeterministicTarGz(createSyntheticReleaseFiles()),
+      );
+
+      // 1. Happy path must use openSync + fstatSync (not unbounded readFileSync) and return verifiedManifest
+      const openSpy = vi.spyOn(fs, 'openSync');
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+      try {
+        const res = verifyAndReadReleaseArchive(validArch);
+        expect(res.report.ok, res.report.errors.join('\n')).toBe(true);
+        const archOpens = openSpy.mock.calls.filter(
+          (args) => path.basename(String(args[0])) === 'toctou-safe.tar.gz',
+        );
+        const shaOpens = openSpy.mock.calls.filter(
+          (args) => path.basename(String(args[0])) === 'toctou-safe.tar.gz.sha256',
+        );
+        expect(archOpens.length, 'archive must be opened via openSync (O_NOFOLLOW)').toBe(1);
+        expect(shaOpens.length, '.sha256 must be opened via openSync (O_NOFOLLOW)').toBe(1);
+        expect(readFileSpy.mock.calls.length, 'must not call unbounded fs.readFileSync during verify').toBe(0);
+      } finally {
+        openSpy.mockRestore();
+        readFileSpy.mockRestore();
+      }
+
+      // 2. Simulated TOCTOU growth past maxUncompressedBytes between lstatSync and fstatSync
+      const realFstatSync = fs.fstatSync;
+      const archActualSize = fs.lstatSync(validArch.archivePath).size;
+      const growthSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, opts?: unknown) => {
+        const st = (realFstatSync as unknown as (f: number, o?: unknown) => fs.BigIntStats)(fd, opts);
+        if (typeof st.size === 'bigint' && Number(st.size) === archActualSize) {
+          return {
+            ...st,
+            isFile: () => true,
+            size: BigInt(64 * 1024 * 1024 + 4096),
+          } as unknown as fs.BigIntStats;
+        }
+        return st;
+      }) as typeof fs.fstatSync);
+      try {
+        const grownRes = verifyAndReadReleaseArchive(validArch);
+        expect(grownRes.report.ok).toBe(false);
+        expect(
+          grownRes.report.errors.some((e) => /exceeds safety size cap|outside allowed bounds/i.test(e)),
+          grownRes.report.errors.join('\n'),
+        ).toBe(true);
+      } finally {
+        growthSpy.mockRestore();
+      }
+
+      // 3. Simulated TOCTOU file replacement (dev/ino mismatch between lstatSync and fstatSync)
+      const swapSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, opts?: unknown) => {
+        const st = (realFstatSync as unknown as (f: number, o?: unknown) => fs.BigIntStats)(fd, opts);
+        if (typeof st.size === 'bigint' && Number(st.size) === archActualSize && st.ino !== 0n) {
+          return {
+            ...st,
+            isFile: () => true,
+            ino: st.ino + 1n,
+          } as unknown as fs.BigIntStats;
+        }
+        return st;
+      }) as typeof fs.fstatSync);
+      try {
+        const swappedRes = verifyAndReadReleaseArchive(validArch);
+        expect(swappedRes.report.ok).toBe(false);
+        expect(
+          swappedRes.report.errors.some((e) => /replaced on disk/i.test(e)),
+          swappedRes.report.errors.join('\n'),
+        ).toBe(true);
+      } finally {
+        swapSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

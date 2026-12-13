@@ -3013,4 +3013,65 @@ describe('Commit 18 — direct handoff bundle directory support (bundle-dir)', (
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 18b Recent Core Audit (F2): loadManifestFromBundleDir inflates archive exactly ONCE (single gunzipSync) and eliminates redundant 3rd disk read/re-parse', () => {
+    const tmpRoot = makeTempDir('nightcodex-diff-c18b-f2-');
+    try {
+      const realBase = fs.realpathSync(tmpRoot);
+      const handoff = createSyntheticHandoffBundle(realBase, 'handoff-single-pass', {
+        packageVersion: '0.1.0',
+        variantTag: 'single-pass',
+      });
+      const minimalDir = path.join(realBase, 'minimal-single-pass');
+      const minimal = createMinimalRelocatedBundle(minimalDir, {
+        packageVersion: '0.1.0',
+        variantTag: 'single-pass-min',
+      });
+
+      // Full bundle:release handoff dir (with SHA256SUMS): exactly 1 inflateRawSync, 1x per-file gzipSync, and at most 2 opens on .tar.gz
+      const inflateSpy1 = vi.spyOn(zlib, 'inflateRawSync');
+      const gzipSpy1 = vi.spyOn(zlib, 'gzipSync');
+      const openSpy1 = vi.spyOn(fs, 'openSync');
+      try {
+        const loaded = loadManifestFromReleaseInput(handoff.bundleDir);
+        expect(loaded.inputKind).toBe('bundle-dir');
+        expect(loaded.manifest.aggregateSha256).toBe(handoff.aggregateSha256);
+        expect(inflateSpy1.mock.calls.length, 'must inflate .tar.gz exactly once per bundle-dir').toBe(1);
+        expect(gzipSpy1.mock.calls.length).toBe(loaded.manifest.files.length);
+        const tarOpens = openSpy1.mock.calls.filter(
+          (args) => path.basename(String(args[0])) === path.basename(handoff.archivePath),
+        );
+        // 1 open in SHA256SUMS streaming hash + 1 open in O_NOFOLLOW verifyAndReadReleaseArchive (never 3!)
+        expect(tarOpens.length, 'archive must be opened at most twice (SHA256SUMS + verify), never 3x').toBeLessThanOrEqual(2);
+      } finally {
+        inflateSpy1.mockRestore();
+        gzipSpy1.mockRestore();
+        openSpy1.mockRestore();
+      }
+
+      // Minimal relocated bundle (without SHA256SUMS): exactly 1 inflateRawSync and 1 openSync on .tar.gz
+      const inflateSpy2 = vi.spyOn(zlib, 'inflateRawSync');
+      const openSpy2 = vi.spyOn(fs, 'openSync');
+      try {
+        const loadedMin = loadManifestFromReleaseInput(minimal.bundleDir);
+        expect(loadedMin.inputKind).toBe('bundle-dir');
+        expect(loadedMin.manifest.aggregateSha256).toBe(minimal.aggregateSha256);
+        expect(inflateSpy2.mock.calls.length, 'minimal relocated bundle must inflate .tar.gz once').toBe(1);
+        const tarOpensMin = openSpy2.mock.calls.filter(
+          (args) => path.basename(String(args[0])) === path.basename(minimal.archivePath),
+        );
+        expect(tarOpensMin.length, 'minimal relocated bundle must open .tar.gz exactly once').toBe(1);
+      } finally {
+        inflateSpy2.mockRestore();
+        openSpy2.mockRestore();
+      }
+
+      // maxManifestBytes enforcement must still fail closed on the verified manifest!
+      expect(() =>
+        loadManifestFromReleaseInput(handoff.bundleDir, { maxManifestBytes: 64 }),
+      ).toThrow(/build-manifest\.json.*outside allowed bounds/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -3051,4 +3051,64 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
       }, label).toThrow(expectedRe);
     }
   });
+
+  it('Commit 18b Recent Core Audit (F4): bundleReleaseArtifacts, verifyReleaseBundle, and verifyReleaseReceipt reject non-boolean policy/force flags without destructive overwrite', () => {
+    const tmp = makeTempDir('nc-bundle-c18b-f4-');
+    try {
+      const srcDir = path.join(tmp, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const receiptPath = writeReceipt(
+        path.join(srcDir, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false }),
+      );
+
+      // Existing target directory with sentinel file MUST NOT be clobbered when force: "false" (truthy string!)
+      const existingOut = path.join(tmp, 'existing-handoff');
+      fs.mkdirSync(existingOut, { recursive: true });
+      const sentinelPath = path.join(existingOut, 'precious.txt');
+      fs.writeFileSync(sentinelPath, 'keep-me', 'utf8');
+
+      for (const [label, badOpts] of [
+        ['force="false"', { receiptPath, outDir: existingOut, force: 'false' as unknown as boolean }],
+        ['requireFull="false"', { receiptPath, outDir: path.join(tmp, 'out-rf'), requireFull: 'false' as unknown as boolean }],
+        ['requireSmoke="false"', { receiptPath, outDir: path.join(tmp, 'out-rs'), requireSmoke: 'false' as unknown as boolean }],
+        ['requireScreenshots="false"', { receiptPath, outDir: path.join(tmp, 'out-rss'), requireScreenshots: 'false' as unknown as boolean }],
+      ] as const) {
+        expect(() => {
+          try {
+            bundleReleaseArtifacts(badOpts);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }, label).toThrow(/expected boolean/i);
+      }
+      expect(fs.readFileSync(sentinelPath, 'utf8')).toBe('keep-me');
+
+      // verifyReleaseBundle & verifyReleaseReceipt must also fail closed on non-boolean policy flags
+      const validOut = path.join(tmp, 'valid-handoff');
+      const okBundle = bundleReleaseArtifacts({ receiptPath, outDir: validOut });
+      expect(okBundle.ok).toBe(true);
+
+      for (const key of ['requireFull', 'requireSmoke', 'requireScreenshots'] as const) {
+        const vb = verifyReleaseBundle({
+          bundleDir: validOut,
+          [key]: 'false' as unknown as boolean,
+        });
+        expect(vb.ok, `verifyReleaseBundle ${key}`).toBe(false);
+        expect(vb.errors.some((e) => /expected boolean/i.test(e)), vb.errors.join('; ')).toBe(true);
+
+        const vr = verifyReleaseReceipt({
+          receiptPath: okBundle.receiptPath,
+          bundleDir: validOut,
+          [key]: 'false' as unknown as boolean,
+        });
+        expect(vr.ok, `verifyReleaseReceipt ${key}`).toBe(false);
+        expect(vr.errors.some((e) => /expected boolean/i.test(e)), vr.errors.join('; ')).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
