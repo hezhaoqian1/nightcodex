@@ -13,6 +13,9 @@ const THIS_DIR = path.dirname(THIS_FILE);
 export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
 
 const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const WINDOWS_ILLEGAL_SEGMENT_CHARS_RE = /[<>"|?*]/;
 
 const PROTECTED_REPO_ENTRIES: ReadonlySet<string> = new Set([
   'src',
@@ -1855,7 +1858,7 @@ export function parseBuildCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
 ): BuildCliOptions {
-  let outDir = path.join(path.resolve(repoRoot), 'dist');
+  let outDir = path.join(resolveSafeRepoRoot(repoRoot), 'dist');
   let verifyReproducible = false;
   let json = false;
   let help = false;
@@ -1873,17 +1876,30 @@ export function parseBuildCliArgs(
       json = true;
     } else if (arg === '--out-dir') {
       const next = argv[i + 1];
-      if (next === undefined || next.trim().length === 0 || next.startsWith('-')) {
+      if (
+        next === undefined ||
+        next.trim().length === 0 ||
+        next.trimStart().startsWith('-') ||
+        CONTROL_CHARS_RE.test(next)
+      ) {
         throw new Error('Option --out-dir requires a non-empty directory path.');
       }
+      assertSafeWindowsPathSegments(next, next, '--out-dir');
       outDir = path.resolve(process.cwd(), next);
+      assertSafeWindowsPathSegments(outDir, next, '--out-dir');
       i += 1;
     } else if (arg.startsWith('--out-dir=')) {
       const value = arg.slice('--out-dir='.length);
-      if (value.trim().length === 0) {
+      if (
+        value.trim().length === 0 ||
+        value.trimStart().startsWith('-') ||
+        CONTROL_CHARS_RE.test(value)
+      ) {
         throw new Error('Option --out-dir requires a non-empty directory path.');
       }
+      assertSafeWindowsPathSegments(value, value, '--out-dir');
       outDir = path.resolve(process.cwd(), value);
+      assertSafeWindowsPathSegments(outDir, value, '--out-dir');
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown CLI flag: ${arg}`);
     } else {
@@ -1902,14 +1918,34 @@ export function parseBuildCliArgs(
 const WINDOWS_RESERVED_DEVICE_RE =
   /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
 
-function assertSafeWindowsPathSegments(rawOrResolved: string, displayLabel: string): void {
+export function validateWindowsPathPrefix(
+  rawOrResolved: string,
+  displayLabel: string,
+  contextLabel: string = 'outDir',
+): string | null {
   if (process.platform !== 'win32') {
-    return;
+    return null;
   }
-  if (/^[/\\]{2}[?.][/\\]/.test(rawOrResolved)) {
-    throw new Error(
-      `Refusing unsafe outDir "${displayLabel}": Windows device/extended-length path prefixes are forbidden.`,
-    );
+  if (/^[/\\]{2}/.test(rawOrResolved)) {
+    return `Refusing unsafe ${contextLabel} "${displayLabel}": Windows device, NT, extended-length, and UNC network path prefixes are forbidden.`;
+  }
+  if (/^[A-Za-z]:(?![/\\])/.test(rawOrResolved)) {
+    return `Refusing unsafe ${contextLabel} "${displayLabel}": Windows drive-relative paths are forbidden.`;
+  }
+  return null;
+}
+
+export function validateWindowsPathSegments(
+  rawOrResolved: string,
+  displayLabel: string,
+  contextLabel: string = 'outDir',
+): string | null {
+  if (process.platform !== 'win32') {
+    return null;
+  }
+  const prefixErr = validateWindowsPathPrefix(rawOrResolved, displayLabel, contextLabel);
+  if (prefixErr !== null) {
+    return prefixErr;
   }
   const parsed = path.parse(rawOrResolved);
   const remainder = rawOrResolved.slice(parsed.root.length);
@@ -1919,25 +1955,32 @@ function assertSafeWindowsPathSegments(rawOrResolved: string, displayLabel: stri
       continue;
     }
     if (seg.trim().length === 0) {
-      throw new Error(
-        `Refusing unsafe outDir "${displayLabel}": whitespace-only path segment is forbidden on Windows.`,
-      );
+      return `Refusing unsafe ${contextLabel} "${displayLabel}": whitespace-only path segment is forbidden on Windows.`;
     }
     if (/[.\s]$/.test(seg)) {
-      throw new Error(
-        `Refusing unsafe outDir "${displayLabel}": path segment "${seg}" ending with a dot or whitespace is forbidden on Windows.`,
-      );
+      return `Refusing unsafe ${contextLabel} "${displayLabel}": path segment "${seg}" ending with a dot or whitespace is forbidden on Windows.`;
     }
     if (seg.includes(':')) {
-      throw new Error(
-        `Refusing unsafe outDir "${displayLabel}": colon/NTFS stream in segment "${seg}" is forbidden on Windows.`,
-      );
+      return `Refusing unsafe ${contextLabel} "${displayLabel}": colon/NTFS stream in segment "${seg}" is forbidden on Windows.`;
+    }
+    if (WINDOWS_ILLEGAL_SEGMENT_CHARS_RE.test(seg)) {
+      return `Refusing unsafe ${contextLabel} "${displayLabel}": illegal Windows character in segment "${seg}" is forbidden.`;
     }
     if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
-      throw new Error(
-        `Refusing unsafe outDir "${displayLabel}": Windows reserved device name "${seg}" is forbidden.`,
-      );
+      return `Refusing unsafe ${contextLabel} "${displayLabel}": Windows reserved device name "${seg}" is forbidden.`;
     }
+  }
+  return null;
+}
+
+function assertSafeWindowsPathSegments(
+  rawOrResolved: string,
+  displayLabel: string,
+  contextLabel: string = 'outDir',
+): void {
+  const err = validateWindowsPathSegments(rawOrResolved, displayLabel, contextLabel);
+  if (err !== null) {
+    throw new Error(err);
   }
 }
 
@@ -1953,15 +1996,48 @@ function resolveOptionalHomeDir(): string | null {
   }
 }
 
+function formatUntrustedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return String(value);
+  }
+  return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+function resolveSafeRepoRoot(rawRepoRoot: unknown): string {
+  if (
+    typeof rawRepoRoot !== 'string' ||
+    rawRepoRoot.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawRepoRoot)
+  ) {
+    throw new Error(
+      `Refusing unsafe repoRoot "${formatUntrustedValue(rawRepoRoot)}": path must be a non-empty string without NUL or ASCII control characters.`,
+    );
+  }
+  assertSafeWindowsPathSegments(rawRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolved = path.resolve(rawRepoRoot);
+  assertSafeWindowsPathSegments(resolved, rawRepoRoot, 'repoRoot');
+  return resolved;
+}
+
 export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): string {
-  if (outDir.trim().length === 0 || outDir.includes('\0')) {
-    throw new Error('Refusing unsafe outDir: path must be a non-empty string without null bytes.');
+  if (typeof outDir !== 'string' || outDir.trim().length === 0 || CONTROL_CHARS_RE.test(outDir)) {
+    throw new Error(
+      'Refusing unsafe outDir: path must be a non-empty string without NUL or ASCII control characters.',
+    );
   }
   assertSafeWindowsPathSegments(outDir, outDir);
 
   const target = path.resolve(outDir);
   assertSafeWindowsPathSegments(target, target);
-  const root = path.resolve(repoRoot);
+  const root = resolveSafeRepoRoot(repoRoot);
   const tmpRoot = path.resolve(os.tmpdir());
   const homeDir = resolveOptionalHomeDir();
 
@@ -2255,11 +2331,20 @@ function readRequiredRegularTextFile(
     }
   }
 
+  let rawBuf: Buffer;
   try {
-    return fs.readFileSync(filePath, 'utf8');
+    rawBuf = fs.readFileSync(filePath);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     errors.push(`Failed to read required file ${label}: ${msg}`);
+    return null;
+  }
+
+  try {
+    return STRICT_UTF8_DECODER.decode(rawBuf);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push(`Required file ${label} is not valid UTF-8: ${msg}`);
     return null;
   }
 }
@@ -3658,13 +3743,28 @@ async function executeSingleCleanBuildPass(
   };
 }
 
+function resolveSafeProgrammaticOutDir(rawOutDir: string, resolvedRepoRoot: string): string {
+  if (
+    typeof rawOutDir !== 'string' ||
+    rawOutDir.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawOutDir)
+  ) {
+    throw new Error(
+      'Refusing unsafe outDir: path must be a non-empty string without NUL or ASCII control characters.',
+    );
+  }
+  assertSafeWindowsPathSegments(rawOutDir, rawOutDir);
+  const resolvedOutDir = path.resolve(resolvedRepoRoot, rawOutDir);
+  return assertSafeOutDir(resolvedOutDir, resolvedRepoRoot);
+}
+
 export async function runSingleCleanBuild(
   repoRoot: string,
   outDir: string,
   signal?: AbortSignal,
 ): Promise<ReleaseBuildPassResult> {
-  const resolvedRepoRoot = path.resolve(repoRoot);
-  const safeOutDir = assertSafeOutDir(outDir, resolvedRepoRoot);
+  const resolvedRepoRoot = resolveSafeRepoRoot(repoRoot);
+  const safeOutDir = resolveSafeProgrammaticOutDir(outDir, resolvedRepoRoot);
   assertBuildNotAborted(signal, 'before pass config load');
   const ctx = await prepareReleaseBuildContext(resolvedRepoRoot);
   return executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx, signal);
@@ -3829,8 +3929,8 @@ export async function runReleaseBuild(
   repoRoot: string = REPO_ROOT,
   signal?: AbortSignal,
 ): Promise<ReleaseBuildReport> {
-  const resolvedRepoRoot = path.resolve(repoRoot);
-  const safeOutDir = assertSafeOutDir(options.outDir, resolvedRepoRoot);
+  const resolvedRepoRoot = resolveSafeRepoRoot(repoRoot);
+  const safeOutDir = resolveSafeProgrammaticOutDir(options.outDir, resolvedRepoRoot);
   assertBuildNotAborted(signal, 'before pass 1 config load');
   const ctx = await prepareReleaseBuildContext(resolvedRepoRoot);
 

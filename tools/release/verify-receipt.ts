@@ -923,7 +923,7 @@ function readReceiptJsonFile(
   if (!isCleanNonEmptyString(rawReceiptPath)) {
     return {
       ok: false,
-      resolvedPath: rawReceiptPath,
+      resolvedPath: formatUntrustedValue(rawReceiptPath),
       errors: ['Receipt path must be a non-empty valid ".json" file path.'],
     };
   }
@@ -945,7 +945,7 @@ function readReceiptJsonFile(
   if (rawWinErr !== null) {
     return {
       ok: false,
-      resolvedPath: path.resolve(rawReceiptPath),
+      resolvedPath: rawReceiptPath,
       errors: [rawWinErr],
     };
   }
@@ -2481,6 +2481,9 @@ export function verifyReleaseReceipt(
 ): ReleaseReceiptVerifyReport {
   const start = performance.now();
   const rawBundleDir = options.bundleDir ?? null;
+  const safeRawReceiptPath = formatUntrustedValue(options.receiptPath);
+  const safeRawBundleDir: string | null =
+    rawBundleDir !== null ? formatUntrustedValue(rawBundleDir) : null;
   const rawScreenshotsDir = options.screenshotsDir ?? null;
   const requireScreenshots = options.requireScreenshots ?? false;
   const requireFull = options.requireFull ?? false;
@@ -2504,8 +2507,8 @@ export function verifyReleaseReceipt(
     return {
       ok: false,
       resolutionMode,
-      receiptPath: options.receiptPath,
-      bundleDir: rawBundleDir,
+      receiptPath: safeRawReceiptPath,
+      bundleDir: safeRawBundleDir,
       receiptMode: null,
       packageName: null,
       packageVersion: null,
@@ -2553,7 +2556,7 @@ export function verifyReleaseReceipt(
       ok: false,
       resolutionMode,
       receiptPath: readResult.resolvedPath,
-      bundleDir: rawBundleDir,
+      bundleDir: safeRawBundleDir,
       receiptMode: null,
       packageName: null,
       packageVersion: null,
@@ -2616,7 +2619,7 @@ export function verifyReleaseReceipt(
       ok: false,
       resolutionMode,
       receiptPath: canonicalReceiptPath,
-      bundleDir: rawBundleDir,
+      bundleDir: safeRawBundleDir,
       receiptMode: null,
       packageName: null,
       packageVersion: null,
@@ -3107,7 +3110,7 @@ export function verifyReleaseReceipt(
     ok: allErrors.length === 0,
     resolutionMode,
     receiptPath: canonicalReceiptPath,
-    bundleDir: canonicalBundleDir ?? rawBundleDir,
+    bundleDir: canonicalBundleDir ?? safeRawBundleDir,
     receiptMode: parsedReceipt.mode,
     packageName: parsedReceipt.packageName,
     packageVersion: parsedReceipt.packageVersion,

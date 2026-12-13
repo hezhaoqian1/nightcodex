@@ -56,6 +56,7 @@ import {
   serializeBrowserRunModeQuery,
   stepShadow,
 } from '../playtest/strategy';
+import { validateWindowsPathSegments } from './build';
 import { verifyAndReadReleaseArchive } from './pack';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -565,6 +566,46 @@ function parseStrictNonNegSeed(raw: string): number {
   return parsed;
 }
 
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+
+function formatUntrustedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return String(value);
+  }
+  return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+function assertSafePreviewPath(
+  raw: unknown,
+  label: string,
+  kindLabel: 'file path' | 'directory path',
+  baseDir?: string,
+): string {
+  if (typeof raw !== 'string' || raw.trim().length === 0 || CONTROL_CHARS_RE.test(raw)) {
+    throw new Error(
+      `Invalid ${label} "${formatUntrustedValue(raw)}" (expected non-empty ${kindLabel} without NUL or ASCII control characters).`,
+    );
+  }
+  const rawWinErr = validateWindowsPathSegments(raw, raw, label);
+  if (rawWinErr !== null) {
+    throw new Error(`Invalid ${label} "${raw}": ${rawWinErr}`);
+  }
+  const resolved = baseDir !== undefined ? path.resolve(baseDir, raw) : path.resolve(raw);
+  const resolvedWinErr = validateWindowsPathSegments(resolved, raw, label);
+  if (resolvedWinErr !== null) {
+    throw new Error(`Invalid ${label} "${raw}": ${resolvedWinErr}`);
+  }
+  return resolved;
+}
+
 export function parsePreviewSmokeArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
@@ -588,6 +629,30 @@ export function parsePreviewSmokeArgs(
       throw new Error(`Option ${flagName} requires a value.`);
     }
     return { value: next, nextIndex: index + 1 };
+  };
+
+  const resolveCliPath = (
+    raw: string,
+    flagName: string,
+    kindLabel: 'file path' | 'directory path',
+  ): string => {
+    if (
+      raw.trim().length === 0 ||
+      raw.trimStart().startsWith('-') ||
+      CONTROL_CHARS_RE.test(raw)
+    ) {
+      throw new Error(`Option ${flagName} requires a non-empty ${kindLabel}.`);
+    }
+    const rawWinErr = validateWindowsPathSegments(raw, raw, flagName);
+    if (rawWinErr !== null) {
+      throw new Error(rawWinErr);
+    }
+    const resolved = path.resolve(resolvedRepoRoot, raw);
+    const resolvedWinErr = validateWindowsPathSegments(resolved, raw, flagName);
+    if (resolvedWinErr !== null) {
+      throw new Error(resolvedWinErr);
+    }
+    return resolved;
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -641,52 +706,39 @@ export function parsePreviewSmokeArgs(
         throw new Error('Duplicate option --archive is not allowed.');
       }
       const { value, nextIndex } = consumeValue('--archive', i);
-      if (value.trim().length === 0 || value.startsWith('-') || value.includes('\0')) {
-        throw new Error('Option --archive requires a non-empty file path.');
-      }
-      archivePath = path.resolve(resolvedRepoRoot, value);
+      archivePath = resolveCliPath(value, '--archive', 'file path');
       i = nextIndex;
     } else if (arg.startsWith('--archive=')) {
       if (archivePath !== null) {
         throw new Error('Duplicate option --archive is not allowed.');
       }
-      const value = arg.slice('--archive='.length);
-      if (value.trim().length === 0 || value.includes('\0')) {
-        throw new Error('Option --archive requires a non-empty file path.');
-      }
-      archivePath = path.resolve(resolvedRepoRoot, value);
+      archivePath = resolveCliPath(arg.slice('--archive='.length), '--archive', 'file path');
     } else if (arg === '--sha256-file') {
       if (sha256FilePath !== null) {
         throw new Error('Duplicate option --sha256-file is not allowed.');
       }
       const { value, nextIndex } = consumeValue('--sha256-file', i);
-      if (value.trim().length === 0 || value.startsWith('-') || value.includes('\0')) {
-        throw new Error('Option --sha256-file requires a non-empty file path.');
-      }
-      sha256FilePath = path.resolve(resolvedRepoRoot, value);
+      sha256FilePath = resolveCliPath(value, '--sha256-file', 'file path');
       i = nextIndex;
     } else if (arg.startsWith('--sha256-file=')) {
       if (sha256FilePath !== null) {
         throw new Error('Duplicate option --sha256-file is not allowed.');
       }
-      const value = arg.slice('--sha256-file='.length);
-      if (value.trim().length === 0 || value.includes('\0')) {
-        throw new Error('Option --sha256-file requires a non-empty file path.');
-      }
-      sha256FilePath = path.resolve(resolvedRepoRoot, value);
+      sha256FilePath = resolveCliPath(
+        arg.slice('--sha256-file='.length),
+        '--sha256-file',
+        'file path',
+      );
     } else if (arg === '--screenshots-dir') {
       const { value, nextIndex } = consumeValue('--screenshots-dir', i);
-      if (value.trim().length === 0 || value.startsWith('-') || value.includes('\0')) {
-        throw new Error('Option --screenshots-dir requires a non-empty directory path.');
-      }
-      screenshotsDir = path.resolve(resolvedRepoRoot, value);
+      screenshotsDir = resolveCliPath(value, '--screenshots-dir', 'directory path');
       i = nextIndex;
     } else if (arg.startsWith('--screenshots-dir=')) {
-      const value = arg.slice('--screenshots-dir='.length);
-      if (value.trim().length === 0 || value.includes('\0')) {
-        throw new Error('Option --screenshots-dir requires a non-empty directory path.');
-      }
-      screenshotsDir = path.resolve(resolvedRepoRoot, value);
+      screenshotsDir = resolveCliPath(
+        arg.slice('--screenshots-dir='.length),
+        '--screenshots-dir',
+        'directory path',
+      );
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown CLI flag: ${arg}`);
     } else {
@@ -787,38 +839,14 @@ export async function extractVerifiedReleaseArchiveToTempDir(
     throw new Error('Release archive extraction aborted before verification.');
   }
 
-  if (
-    typeof options.archivePath !== 'string' ||
-    options.archivePath.trim().length === 0 ||
-    options.archivePath.includes('\0')
-  ) {
-    throw new Error(
-      `Invalid archivePath "${String(options.archivePath)}" (expected non-empty file path without NUL bytes).`,
-    );
-  }
-  if (options.sha256FilePath !== undefined && options.sha256FilePath !== null) {
-    if (
-      typeof options.sha256FilePath !== 'string' ||
-      options.sha256FilePath.trim().length === 0 ||
-      options.sha256FilePath.includes('\0')
-    ) {
-      throw new Error(
-        `Invalid sha256FilePath "${String(options.sha256FilePath)}" (expected non-empty file path without NUL bytes).`,
-      );
-    }
-  }
+  const resolvedArchivePath = assertSafePreviewPath(options.archivePath, 'archivePath', 'file path');
+  const resolvedSha256FilePath =
+    options.sha256FilePath !== undefined && options.sha256FilePath !== null
+      ? assertSafePreviewPath(options.sha256FilePath, 'sha256FilePath', 'file path')
+      : null;
 
   const rawTmpRoot = options.tmpRoot ?? resolveTmpRoot();
-  if (
-    typeof rawTmpRoot !== 'string' ||
-    rawTmpRoot.trim().length === 0 ||
-    rawTmpRoot.includes('\0')
-  ) {
-    throw new Error(
-      `Invalid tmpRoot "${String(rawTmpRoot)}" (expected non-empty directory path without NUL bytes).`,
-    );
-  }
-  const resolvedTmpRoot = path.resolve(rawTmpRoot);
+  const resolvedTmpRoot = assertSafePreviewPath(rawTmpRoot, 'tmpRoot', 'directory path');
   let canonicalTmpRoot: string;
   try {
     canonicalTmpRoot = resolveCanonicalThroughExistingAncestor(resolvedTmpRoot);
@@ -841,12 +869,6 @@ export async function extractVerifiedReleaseArchiveToTempDir(
       `Invalid tmpRoot "${resolvedTmpRoot}": path already exists and is not a directory.`,
     );
   }
-
-  const resolvedArchivePath = path.resolve(options.archivePath);
-  const resolvedSha256FilePath =
-    options.sha256FilePath !== undefined && options.sha256FilePath !== null
-      ? path.resolve(options.sha256FilePath)
-      : null;
 
   const { report: verifyRes, parsedArchive } = verifyAndReadReleaseArchive({
     archivePath: resolvedArchivePath,
@@ -3158,21 +3180,20 @@ export async function runPreviewSmoke(
   rawOptions: PreviewSmokeRunOptions,
 ): Promise<PreviewSmokeReport> {
   const wallStart = Date.now();
-  const repoRoot = path.resolve(rawOptions.repoRoot ?? REPO_ROOT);
+  const repoRoot =
+    rawOptions.repoRoot !== undefined
+      ? assertSafePreviewPath(rawOptions.repoRoot, 'repoRoot', 'directory path')
+      : path.resolve(REPO_ROOT);
   const defaultDistDir = path.resolve(repoRoot, 'dist');
 
   let resolvedArchivePath: string | null = null;
   if (rawOptions.archivePath !== undefined && rawOptions.archivePath !== null) {
-    if (
-      typeof rawOptions.archivePath !== 'string' ||
-      rawOptions.archivePath.trim().length === 0 ||
-      rawOptions.archivePath.includes('\0')
-    ) {
-      throw new Error(
-        `Invalid archivePath "${String(rawOptions.archivePath)}" (expected non-empty file path without NUL bytes).`,
-      );
-    }
-    resolvedArchivePath = path.resolve(repoRoot, rawOptions.archivePath);
+    resolvedArchivePath = assertSafePreviewPath(
+      rawOptions.archivePath,
+      'archivePath',
+      'file path',
+      repoRoot,
+    );
   }
 
   let resolvedSha256FilePath: string | null = null;
@@ -3180,31 +3201,18 @@ export async function runPreviewSmoke(
     if (resolvedArchivePath === null) {
       throw new Error('Option sha256FilePath is only valid when archivePath is also specified.');
     }
-    if (
-      typeof rawOptions.sha256FilePath !== 'string' ||
-      rawOptions.sha256FilePath.trim().length === 0 ||
-      rawOptions.sha256FilePath.includes('\0')
-    ) {
-      throw new Error(
-        `Invalid sha256FilePath "${String(rawOptions.sha256FilePath)}" (expected non-empty file path without NUL bytes).`,
-      );
-    }
-    resolvedSha256FilePath = path.resolve(repoRoot, rawOptions.sha256FilePath);
+    resolvedSha256FilePath = assertSafePreviewPath(
+      rawOptions.sha256FilePath,
+      'sha256FilePath',
+      'file path',
+      repoRoot,
+    );
   }
 
-  if (rawOptions.distDir !== undefined) {
-    if (
-      typeof rawOptions.distDir !== 'string' ||
-      rawOptions.distDir.trim().length === 0 ||
-      rawOptions.distDir.includes('\0')
-    ) {
-      throw new Error(
-        `Invalid distDir "${String(rawOptions.distDir)}" (expected non-empty directory path without NUL bytes).`,
-      );
-    }
-  }
   const distDir =
-    rawOptions.distDir !== undefined ? path.resolve(repoRoot, rawOptions.distDir) : defaultDistDir;
+    rawOptions.distDir !== undefined
+      ? assertSafePreviewPath(rawOptions.distDir, 'distDir', 'directory path', repoRoot)
+      : defaultDistDir;
   if (
     resolvedArchivePath !== null &&
     rawOptions.distDir !== undefined &&
@@ -3218,16 +3226,12 @@ export async function runPreviewSmoke(
   let resolvedScreenshotsDir: string | null = null;
   let canonicalScreenshotsDir: string | null = null;
   if (rawOptions.screenshotsDir !== null) {
-    if (
-      typeof rawOptions.screenshotsDir !== 'string' ||
-      rawOptions.screenshotsDir.trim().length === 0 ||
-      rawOptions.screenshotsDir.includes('\0')
-    ) {
-      throw new Error(
-        `Invalid screenshotsDir "${String(rawOptions.screenshotsDir)}" (expected non-empty path without NUL bytes).`,
-      );
-    }
-    resolvedScreenshotsDir = path.resolve(repoRoot, rawOptions.screenshotsDir);
+    resolvedScreenshotsDir = assertSafePreviewPath(
+      rawOptions.screenshotsDir,
+      'screenshotsDir',
+      'directory path',
+      repoRoot,
+    );
     let shotStat: fs.Stats | null = null;
     try {
       shotStat = fs.lstatSync(resolvedScreenshotsDir);

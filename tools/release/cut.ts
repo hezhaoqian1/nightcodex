@@ -33,6 +33,7 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const WINDOWS_RESERVED_ARCHIVE_BASENAME_RE =
   /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
 const INVALID_ARCHIVE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const PROTECTED_SCREENSHOT_REPO_ENTRIES: ReadonlySet<string> = new Set([
   'src',
   'tests',
@@ -701,11 +702,17 @@ function assertNoForbiddenWindowsPrefix(raw: string, flag: string): void {
 }
 
 function validatePathValue(raw: string, flag: string): string {
-  if (raw.trim().length === 0 || raw.trimStart().startsWith('-') || raw.includes('\0')) {
+  if (
+    raw.trim().length === 0 ||
+    raw.trimStart().startsWith('-') ||
+    CONTROL_CHARS_RE.test(raw)
+  ) {
     throw new Error(`Option ${flag} requires a non-empty valid path.`);
   }
-  assertNoForbiddenWindowsPrefix(raw, flag);
-  return path.resolve(process.cwd(), raw);
+  assertSafeWindowsDirSegments(raw, raw, flag);
+  const resolved = path.resolve(process.cwd(), raw);
+  assertSafeWindowsDirSegments(resolved, raw, flag);
+  return resolved;
 }
 
 export function parseCutCliArgs(
@@ -768,13 +775,15 @@ export function parseCutCliArgs(
       next === undefined ||
       next.trim().length === 0 ||
       next.trimStart().startsWith('-') ||
-      next.includes('\0')
+      CONTROL_CHARS_RE.test(next)
     ) {
       throw new Error(`Option ${flag} requires a non-empty valid path.`);
     }
-    assertNoForbiddenWindowsPrefix(next, flag);
+    assertSafeWindowsDirSegments(next, next, flag);
+    const resolved = path.resolve(process.cwd(), next);
+    assertSafeWindowsDirSegments(resolved, next, flag);
     return {
-      resolved: path.resolve(process.cwd(), next),
+      resolved,
       nextIdx: idx + 1,
     };
   };
@@ -902,13 +911,17 @@ export function parseCutCliArgs(
         nextRaw === undefined ||
         nextRaw.trim().length === 0 ||
         nextRaw.trimStart().startsWith('-') ||
-        nextRaw.includes('\0')
+        CONTROL_CHARS_RE.test(nextRaw)
       ) {
         throw new Error('Option --report-out requires a non-empty valid path.');
       }
       assertRawReportOutNotDirPath(nextRaw);
       assertNoForbiddenWindowsPrefix(nextRaw, '--report-out');
-      reportOut = path.resolve(process.cwd(), nextRaw);
+      const resolvedReport = path.resolve(process.cwd(), nextRaw);
+      assertValidReportJsonFilename(path.basename(resolvedReport));
+      assertSafeWindowsDirSegments(nextRaw, nextRaw, '--report-out');
+      assertSafeWindowsDirSegments(resolvedReport, nextRaw, '--report-out');
+      reportOut = resolvedReport;
       sawReportOut = true;
       i += 1;
     } else if (arg.startsWith('--report-out=')) {
@@ -916,12 +929,20 @@ export function parseCutCliArgs(
         throw new Error('Duplicate --report-out option.');
       }
       const rawVal = arg.slice('--report-out='.length);
-      if (rawVal.trim().length === 0 || rawVal.trimStart().startsWith('-') || rawVal.includes('\0')) {
+      if (
+        rawVal.trim().length === 0 ||
+        rawVal.trimStart().startsWith('-') ||
+        CONTROL_CHARS_RE.test(rawVal)
+      ) {
         throw new Error('Option --report-out requires a non-empty valid path.');
       }
       assertRawReportOutNotDirPath(rawVal);
       assertNoForbiddenWindowsPrefix(rawVal, '--report-out');
-      reportOut = path.resolve(process.cwd(), rawVal);
+      const resolvedReport = path.resolve(process.cwd(), rawVal);
+      assertValidReportJsonFilename(path.basename(resolvedReport));
+      assertSafeWindowsDirSegments(rawVal, rawVal, '--report-out');
+      assertSafeWindowsDirSegments(resolvedReport, rawVal, '--report-out');
+      reportOut = resolvedReport;
       sawReportOut = true;
     } else if (arg === '--verify-receipt') {
       if (sawVerifyReceipt) {

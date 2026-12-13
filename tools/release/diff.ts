@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -10,6 +11,7 @@ import {
   evaluateBuildBudgets,
   extractChunkNameFromPath,
   extractChunkNameFromPathWithSortedKnown,
+  validateWindowsPathSegments,
 } from './build';
 import type {
   ArtifactFileEntry,
@@ -39,6 +41,7 @@ const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
 ]);
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
 export type ReleaseInputKind = 'manifest-file' | 'dist-dir' | 'tar-gz';
 
@@ -258,7 +261,11 @@ export function computeDeltaPct(base: number, delta: number): number | null {
   if (base === 0) {
     return null;
   }
-  return normalizeZero(Math.round((delta / base) * 10_000) / 100);
+  const scaled = (delta / base) * 10_000;
+  if (!Number.isFinite(scaled)) {
+    return null;
+  }
+  return normalizeZero(Math.round(scaled) / 100);
 }
 
 function sha256Hex(content: Buffer | string): string {
@@ -273,7 +280,11 @@ function computeUtilizationPct(actual: number, limit: number): number | null {
   if (limit <= 0) {
     return actual === 0 ? 0 : null;
   }
-  return normalizeZero(Math.round((actual / limit) * 10_000) / 100);
+  const scaled = (actual / limit) * 10_000;
+  if (!Number.isFinite(scaled)) {
+    return null;
+  }
+  return normalizeZero(Math.round(scaled) / 100);
 }
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -310,6 +321,16 @@ function pathsEqual(a: string, b: string): boolean {
   return normalizePathForCompare(a) === normalizePathForCompare(b);
 }
 
+function isSameOrSubpath(parent: string, candidate: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normCandidate = normalizePathForCompare(candidate);
+  if (normParent === normCandidate) {
+    return true;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
 function safeRealpath(inputPath: string): string {
   const resolved = path.resolve(inputPath);
   try {
@@ -320,6 +341,95 @@ function safeRealpath(inputPath: string): string {
     } catch {
       return resolved;
     }
+  }
+}
+
+let cachedTrustedAncestorRoots: readonly string[] | null = null;
+
+function getTrustedAncestorRoots(): readonly string[] {
+  if (cachedTrustedAncestorRoots !== null) {
+    return cachedTrustedAncestorRoots;
+  }
+  const rawRoots =
+    process.platform === 'darwin'
+      ? [os.tmpdir(), REPO_ROOT, '/tmp', '/var/tmp']
+      : [os.tmpdir(), REPO_ROOT];
+  const out: string[] = [];
+  for (const r of rawRoots) {
+    const resolved = path.resolve(r);
+    if (!out.some((existing) => pathsEqual(existing, resolved))) {
+      out.push(resolved);
+    }
+    const real = safeRealpath(resolved);
+    if (!out.some((existing) => pathsEqual(existing, real))) {
+      out.push(real);
+    }
+  }
+  cachedTrustedAncestorRoots = out;
+  return out;
+}
+
+function findForbiddenSymlinkAncestor(
+  targetPath: string,
+):
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'symlink'; readonly ancestor: string }
+  | { readonly kind: 'error'; readonly ancestor: string; readonly message: string } {
+  const resolvedTarget = path.resolve(targetPath);
+  const trustedRoots = getTrustedAncestorRoots();
+  const containingTrustedRoots = trustedRoots.filter((root) =>
+    isSameOrSubpath(root, resolvedTarget),
+  );
+
+  // Collect strictly ancestor directories bottom-up as pure strings (zero fs I/O),
+  // stopping at any containing trusted root or filesystem root, then walk strictly top-down
+  // so no descendant behind a forbidden symlink/junction ancestor is ever lstatSync'd.
+  const ancestorsToCheck: string[] = [];
+  let cursor = path.dirname(resolvedTarget);
+  while (!pathsEqual(cursor, resolvedTarget)) {
+    if (containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))) {
+      break;
+    }
+    const parent = path.dirname(cursor);
+    if (pathsEqual(parent, cursor)) {
+      break;
+    }
+    ancestorsToCheck.push(cursor);
+    cursor = parent;
+  }
+  ancestorsToCheck.reverse();
+
+  for (const ancestor of ancestorsToCheck) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(ancestor);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { kind: 'ok' };
+      }
+      return { kind: 'error', ancestor, message: formatUnknownError(err) };
+    }
+
+    if (stat.isSymbolicLink()) {
+      return { kind: 'symlink', ancestor };
+    }
+    if (!stat.isDirectory()) {
+      return { kind: 'ok' };
+    }
+  }
+
+  return { kind: 'ok' };
+}
+
+function assertSafeDiffWindowsPath(
+  rawOrResolved: string,
+  displayLabel: string,
+  contextLabel: string,
+): void {
+  const winErr = validateWindowsPathSegments(rawOrResolved, displayLabel, contextLabel);
+  if (winErr !== null) {
+    throw new Error(winErr);
   }
 }
 
@@ -792,9 +902,14 @@ export function loadManifestFromReleaseInput(
   inputPath: string,
   options?: LoadManifestOptions,
 ): LoadedReleaseInput {
-  if (typeof inputPath !== 'string' || inputPath.trim().length === 0 || inputPath.includes('\0')) {
+  if (
+    typeof inputPath !== 'string' ||
+    inputPath.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(inputPath)
+  ) {
     throw new Error('Release input path must be a non-empty valid path.');
   }
+  assertSafeDiffWindowsPath(inputPath, inputPath, 'release input');
 
   const maxManifestBytes =
     options?.maxManifestBytes !== undefined
@@ -806,6 +921,20 @@ export function loadManifestFromReleaseInput(
       : MAX_ARCHIVE_FILE_BYTES;
 
   const resolvedPath = path.resolve(inputPath);
+  assertSafeDiffWindowsPath(resolvedPath, inputPath, 'release input');
+
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolvedPath);
+  if (ancestorCheck.kind === 'symlink') {
+    throw new Error(
+      `Release input "${resolvedPath}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
+    );
+  }
+  if (ancestorCheck.kind === 'error') {
+    throw new Error(
+      `Failed to inspect ancestor "${ancestorCheck.ancestor}" of release input "${resolvedPath}": ${ancestorCheck.message}`,
+    );
+  }
+
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(resolvedPath);
@@ -1246,10 +1375,10 @@ export function diffReleaseManifests(
       ? (budgets.chunkBudgets[chunkName] as ChunkSizeBudget)
       : unknownChunkBudget;
 
-    const rawBudgetBytes = chunkBudget.maxRawBytes;
-    const gzipBudgetBytes = chunkBudget.maxGzipBytes;
-    const rawHeadroomBytes = rawBudgetBytes - headRawBytes;
-    const gzipHeadroomBytes = gzipBudgetBytes - headGzipBytes;
+    const rawBudgetBytes = normalizeZero(chunkBudget.maxRawBytes);
+    const gzipBudgetBytes = normalizeZero(chunkBudget.maxGzipBytes);
+    const rawHeadroomBytes = normalizeZero(rawBudgetBytes - headRawBytes);
+    const gzipHeadroomBytes = normalizeZero(gzipBudgetBytes - headGzipBytes);
     const overBudget = headRawBytes > rawBudgetBytes || headGzipBytes > gzipBudgetBytes;
 
     if (overBudget) {
@@ -1446,11 +1575,22 @@ function parseNonNegativeFiniteNumberArg(raw: string, flag: string): number {
   return normalizeZero(parsed);
 }
 
-function validateCliPathValue(raw: string, label: string): string {
-  if (raw.trim().length === 0 || raw.includes('\0')) {
+function validateCliPathValue(
+  raw: string,
+  label: string,
+  rejectLeadingDash: boolean = false,
+): string {
+  if (
+    raw.trim().length === 0 ||
+    (rejectLeadingDash && raw.trimStart().startsWith('-')) ||
+    CONTROL_CHARS_RE.test(raw)
+  ) {
     throw new Error(`${label} requires a non-empty valid path.`);
   }
-  return path.resolve(process.cwd(), raw);
+  assertSafeDiffWindowsPath(raw, raw, label);
+  const resolved = path.resolve(process.cwd(), raw);
+  assertSafeDiffWindowsPath(resolved, raw, label);
+  return resolved;
 }
 
 export function parseDiffCliArgs(
@@ -1472,11 +1612,19 @@ export function parseDiffCliArgs(
     idx: number,
   ): { readonly resolved: string; readonly nextIdx: number } => {
     const next = argv[idx + 1];
-    if (next === undefined || next.trim().length === 0 || next.startsWith('-') || next.includes('\0')) {
+    if (
+      next === undefined ||
+      next.trim().length === 0 ||
+      next.trimStart().startsWith('-') ||
+      CONTROL_CHARS_RE.test(next)
+    ) {
       throw new Error(`Option ${flag} requires a non-empty path.`);
     }
+    assertSafeDiffWindowsPath(next, next, flag);
+    const resolved = path.resolve(process.cwd(), next);
+    assertSafeDiffWindowsPath(resolved, next, flag);
     return {
-      resolved: path.resolve(process.cwd(), next),
+      resolved,
       nextIdx: idx + 1,
     };
   };
@@ -1503,7 +1651,7 @@ export function parseDiffCliArgs(
       if (basePath !== null) {
         throw new Error('Duplicate --base option.');
       }
-      basePath = validateCliPathValue(arg.slice('--base='.length), 'Option --base');
+      basePath = validateCliPathValue(arg.slice('--base='.length), 'Option --base', true);
     } else if (arg === '--head') {
       if (headPath !== null) {
         throw new Error('Duplicate --head option.');
@@ -1515,7 +1663,7 @@ export function parseDiffCliArgs(
       if (headPath !== null) {
         throw new Error('Duplicate --head option.');
       }
-      headPath = validateCliPathValue(arg.slice('--head='.length), 'Option --head');
+      headPath = validateCliPathValue(arg.slice('--head='.length), 'Option --head', true);
     } else if (arg === '--max-js-raw-delta-kb') {
       if (maxJsRawDeltaKb !== null) {
         throw new Error('Duplicate --max-js-raw-delta-kb option.');
@@ -1555,7 +1703,7 @@ export function parseDiffCliArgs(
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown CLI flag: ${arg}`);
     } else {
-      if (arg.trim().length === 0 || arg.includes('\0')) {
+      if (arg.trim().length === 0 || CONTROL_CHARS_RE.test(arg)) {
         throw new Error('Positional path argument must be a non-empty valid path.');
       }
       positionals.push(arg);
@@ -1601,11 +1749,61 @@ export function runReleaseDiff(
   options: RunReleaseDiffOptions | DiffCliOptions,
   repoRoot: string = REPO_ROOT,
 ): ReleaseDiffReport {
-  if (options.basePath === null || options.basePath.trim().length === 0) {
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error('Release diff options must be a plain object.');
+  }
+
+  const rawRepoRoot: unknown = repoRoot;
+  if (
+    typeof rawRepoRoot !== 'string' ||
+    rawRepoRoot.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawRepoRoot)
+  ) {
+    throw new Error(
+      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertSafeDiffWindowsPath(rawRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolvedRepoRoot = path.resolve(rawRepoRoot);
+  assertSafeDiffWindowsPath(resolvedRepoRoot, rawRepoRoot, 'repoRoot');
+
+  const rawBasePath: unknown = options.basePath;
+  if (
+    rawBasePath === null ||
+    rawBasePath === undefined ||
+    (typeof rawBasePath === 'string' && rawBasePath.trim().length === 0)
+  ) {
     throw new Error('Missing required base release input (--base <path>).');
   }
-  const resolvedRepoRoot = path.resolve(repoRoot);
-  const headPath = options.headPath ?? path.join(resolvedRepoRoot, 'dist');
+  if (typeof rawBasePath !== 'string' || CONTROL_CHARS_RE.test(rawBasePath)) {
+    throw new Error(
+      `Invalid basePath "${formatUntrustedValue(rawBasePath)}" (expected non-empty path without NUL or ASCII control characters).`,
+    );
+  }
+  assertSafeDiffWindowsPath(rawBasePath, rawBasePath, 'basePath');
+  const resolvedBasePath = path.resolve(resolvedRepoRoot, rawBasePath);
+  assertSafeDiffWindowsPath(resolvedBasePath, rawBasePath, 'basePath');
+
+  let resolvedHeadPath: string;
+  const rawHeadPath: unknown = options.headPath;
+  if (rawHeadPath === undefined) {
+    resolvedHeadPath = path.join(resolvedRepoRoot, 'dist');
+  } else {
+    if (
+      typeof rawHeadPath !== 'string' ||
+      rawHeadPath.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawHeadPath)
+    ) {
+      throw new Error(
+        `Invalid headPath "${formatUntrustedValue(rawHeadPath)}" (expected non-empty path without NUL or ASCII control characters).`,
+      );
+    }
+    assertSafeDiffWindowsPath(rawHeadPath, rawHeadPath, 'headPath');
+    resolvedHeadPath = path.resolve(resolvedRepoRoot, rawHeadPath);
+    assertSafeDiffWindowsPath(resolvedHeadPath, rawHeadPath, 'headPath');
+  }
+
   const maxManifestBytes =
     'maxManifestBytes' in options ? options.maxManifestBytes : undefined;
   const maxArchiveBytes =
@@ -1615,8 +1813,8 @@ export function runReleaseDiff(
     ...(maxArchiveBytes !== undefined ? { maxArchiveBytes } : {}),
   };
 
-  const baseLoaded = loadManifestFromReleaseInput(options.basePath, loadOpts);
-  const headLoaded = loadManifestFromReleaseInput(headPath, loadOpts);
+  const baseLoaded = loadManifestFromReleaseInput(resolvedBasePath, loadOpts);
+  const headLoaded = loadManifestFromReleaseInput(resolvedHeadPath, loadOpts);
   const budgets =
     'budgets' in options && options.budgets !== undefined
       ? options.budgets

@@ -1822,4 +1822,59 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 16b Audit (F3): sanitizes hostile { toString: null } / Object.create(null) receiptPath & bundleDir across all return paths so formatVerifyReceiptHumanReport never throws TypeError', () => {
+    const tmp = makeTempDir('nightcodex-vr-c16b-');
+    try {
+      const hostileA = { toString: null } as unknown as string;
+      const hostileB = Object.create(null) as unknown as string;
+
+      // Path 1: invalid maxReceiptBytes early return
+      const badMaxRes = verifyReleaseReceipt({
+        receiptPath: hostileA,
+        bundleDir: hostileB,
+        maxReceiptBytes: 0,
+      });
+      expect(badMaxRes.ok).toBe(false);
+      expect(badMaxRes.receiptPath).toBe('[Object]');
+      expect(badMaxRes.bundleDir).toBe('[Object]');
+      expect(() => formatVerifyReceiptHumanReport(badMaxRes)).not.toThrow();
+
+      // Path 2: readReceiptJsonFile invalid non-string receiptPath + hostile bundleDir
+      const badReceiptRes = verifyReleaseReceipt({
+        receiptPath: hostileB,
+        bundleDir: hostileA,
+      });
+      expect(badReceiptRes.ok).toBe(false);
+      expect(badReceiptRes.receiptPath).toBe('[Object]');
+      expect(badReceiptRes.bundleDir).toBe('[Object]');
+      expect(() => formatVerifyReceiptHumanReport(badReceiptRes)).not.toThrow();
+
+      // Path 3: parsedReceipt === null (JSON array root) + hostile bundleDir
+      const nonObjReceipt = writeReceipt(path.join(tmp, 'array.json'), [1, 2, 3]);
+      const nonObjRes = verifyReleaseReceipt({
+        receiptPath: nonObjReceipt,
+        bundleDir: hostileA,
+      });
+      expect(nonObjRes.ok).toBe(false);
+      expect(nonObjRes.bundleDir).toBe('[Object]');
+      expect(() => formatVerifyReceiptHumanReport(nonObjRes)).not.toThrow();
+
+      // Path 4: full pipeline with valid receipt + hostile bundleDir (final return)
+      const archive = createSyntheticArchive(path.join(tmp, 'release'));
+      const validReceiptPath = writeReceipt(
+        path.join(tmp, 'release', 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const hostileBundleRes = verifyReleaseReceipt({
+        receiptPath: validReceiptPath,
+        bundleDir: hostileB,
+      });
+      expect(hostileBundleRes.ok).toBe(false);
+      expect(hostileBundleRes.bundleDir).toBe('[Object]');
+      expect(() => formatVerifyReceiptHumanReport(hostileBundleRes)).not.toThrow();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

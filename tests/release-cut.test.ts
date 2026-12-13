@@ -4743,4 +4743,42 @@ describe('Commit 12: --report-out atomic receipt & --smoke-screenshots-dir', () 
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 16b Audit (F1): parseCutCliArgs rejects non-NUL control chars and Windows illegal/reserved/trailing-dot segments before path.resolve on --out-dir, --diff-base, --smoke-screenshots-dir, and --report-out', () => {
+    for (const [args, expectedRe] of [
+      [['--out-dir', 'dist\nbad'], /--out-dir requires/i],
+      [['--out-dir=dist\tbad'], /--out-dir requires/i],
+      [['--diff-base', 'base\x07.tar.gz'], /--diff-base requires/i],
+      [['--diff-base=base\r.tar.gz'], /--diff-base requires/i],
+      [['--report-out', 'receipt\n.json'], /--report-out requires/i],
+      [['--report-out=receipt\x7f.json'], /--report-out requires/i],
+      [['--smoke', '--smoke-screenshots-dir', 'shots\ndir'], /--smoke-screenshots-dir requires/i],
+      [['--smoke', '--smoke-screenshots-dir=shots\tdir'], /--smoke-screenshots-dir requires/i],
+    ] as const) {
+      expect(() => parseCutCliArgs(args, REPO_ROOT), args.join(' ')).toThrow(expectedRe);
+    }
+
+    if (process.platform === 'win32') {
+      for (const badSeg of ['bad*dir\\sub', 'bad?dir\\sub', 'CON\\..\\sub', 'trail.\\..\\sub', 'ads:stream\\sub']) {
+        expect(() => parseCutCliArgs(['--out-dir', badSeg], REPO_ROOT), `out-dir:${badSeg}`).toThrow(/Refusing/i);
+        expect(() => parseCutCliArgs([`--out-dir=${badSeg}`], REPO_ROOT), `out-dir=:${badSeg}`).toThrow(/Refusing/i);
+        expect(() => parseCutCliArgs(['--diff-base', badSeg], REPO_ROOT), `diff-base:${badSeg}`).toThrow(/Refusing/i);
+        expect(() => parseCutCliArgs([`--diff-base=${badSeg}`], REPO_ROOT), `diff-base=:${badSeg}`).toThrow(/Refusing/i);
+        expect(() => parseCutCliArgs(['--report-out', `${badSeg}.json`], REPO_ROOT), `report:${badSeg}`).toThrow(
+          /Refusing/i,
+        );
+        expect(() => parseCutCliArgs([`--report-out=${badSeg}.json`], REPO_ROOT), `report=:${badSeg}`).toThrow(
+          /Refusing/i,
+        );
+        expect(
+          () => parseCutCliArgs(['--smoke', '--smoke-screenshots-dir', badSeg], REPO_ROOT),
+          `shots:${badSeg}`,
+        ).toThrow(/Refusing/i);
+        expect(
+          () => parseCutCliArgs(['--smoke', `--smoke-screenshots-dir=${badSeg}`], REPO_ROOT),
+          `shots=:${badSeg}`,
+        ).toThrow(/Refusing/i);
+      }
+    }
+  });
 });

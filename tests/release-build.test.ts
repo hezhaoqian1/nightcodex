@@ -3279,4 +3279,174 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       ).toEqual([]);
     }
   });
+
+  it('Commit 16b Audit (F1, F2, F4): blocks Windows UNC/drive-rel/illegal/control paths, enforces strict UTF-8 in verifyBuildOutput, and resolves programmatic relative outDir against repoRoot', async () => {
+    // F1: parseBuildCliArgs rejects leading '-' on --out-dir= (including after spaces) and ASCII control chars
+    for (const badArgs of [
+      ['--out-dir=--json'],
+      ['--out-dir= --json'],
+      ['--out-dir', ' --json'],
+      ['--out-dir', 'dist\nbad'],
+      ['--out-dir=dist\tbad'],
+      ['--out-dir=dist\x07bad'],
+    ]) {
+      expect(() => parseBuildCliArgs(badArgs, REPO_ROOT), badArgs.join(' ')).toThrow(/--out-dir/i);
+    }
+
+    // F1: assertSafeOutDir rejects non-NUL control chars and (on win32) UNC, drive-relative, illegal chars before lstatSync
+    expect(() => assertSafeOutDir(path.join(REPO_ROOT, 'dist\nbad'), REPO_ROOT)).toThrow(
+      /Refusing unsafe outDir/i,
+    );
+    expect(() => assertSafeOutDir(path.join(REPO_ROOT, 'dist\x7fbad'), REPO_ROOT)).toThrow(
+      /Refusing unsafe outDir/i,
+    );
+
+    if (process.platform === 'win32') {
+      const winBadCases: ReadonlyArray<readonly [string, RegExp]> = [
+        ['\\\\attacker\\share\\dist', /UNC|forbidden/i],
+        ['//attacker/share/dist', /UNC|forbidden/i],
+        ['\\\\??\\C:\\dist', /NT|UNC|forbidden/i],
+        ['C:rel-dist', /drive-relative/i],
+        [path.join(REPO_ROOT, 'bad*dir'), /illegal Windows/i],
+        [path.join(REPO_ROOT, 'bad?dir'), /illegal Windows/i],
+        [path.join(REPO_ROOT, 'bad<dir>'), /illegal Windows/i],
+        [path.join(REPO_ROOT, 'bad|dir'), /illegal Windows/i],
+        [path.join(REPO_ROOT, 'bad"dir'), /illegal Windows/i],
+      ];
+      for (const [badPath, expectedRe] of winBadCases) {
+        expect(() => parseBuildCliArgs(['--out-dir', badPath], REPO_ROOT), `cli:${badPath}`).toThrow(expectedRe);
+        expect(() => parseBuildCliArgs([`--out-dir=${badPath}`], REPO_ROOT), `cli=:${badPath}`).toThrow(expectedRe);
+
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          expect(() => assertSafeOutDir(badPath, REPO_ROOT), `assert:${badPath}`).toThrow(
+            /Refusing unsafe outDir/i,
+          );
+          const touchedUnc = lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])));
+          expect(touchedUnc, `UNC path "${badPath}" must never reach fs.lstatSync`).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+    }
+
+    // F2: verifyBuildOutput rejects invalid UTF-8 bytes in index.html, .vite/manifest.json, and .vite/license.md
+    const utf8Sandbox = makeTempDir('nightcodex-build-c16b-utf8-');
+    try {
+      for (const relTarget of ['index.html', '.vite/manifest.json', '.vite/license.md'] as const) {
+        const fixtureDir = path.join(utf8Sandbox, relTarget.replace(/[/.]/g, '_'));
+        writeValidFixture(fixtureDir);
+        const absTarget = path.join(fixtureDir, ...relTarget.split('/'));
+        const orig = fs.readFileSync(absTarget);
+        fs.writeFileSync(absTarget, Buffer.concat([orig, Buffer.from([0xff, 0xfe])]));
+        const res = verifyBuildOutput(fixtureDir);
+        expect(res.ok, `${relTarget} invalid UTF-8 must fail`).toBe(false);
+        expect(
+          res.errors.some((e) => /not valid UTF-8/i.test(e) && e.includes(relTarget)),
+          `${relTarget} errors: ${res.errors.join('\n')}`,
+        ).toBe(true);
+      }
+    } finally {
+      fs.rmSync(utf8Sandbox, { recursive: true, force: true });
+    }
+
+    // F4: runSingleCleanBuild & runReleaseBuild resolve relative outDir against repoRoot (not process.cwd())
+    // and reject raw Windows drive-relative/UNC paths before path.resolve
+    const relRepo = makeTempDir('nightcodex-build-c16b-rel-');
+    try {
+      const preAborted = new AbortController();
+      preAborted.abort();
+      // Relative 'dist' inside relRepo (which is outside process.cwd()) passes assertSafeOutDir and reaches abort check
+      await expect(runSingleCleanBuild(relRepo, 'dist', preAborted.signal)).rejects.toThrow(/aborted/i);
+      await expect(
+        runReleaseBuild(
+          { outDir: 'custom-dist', verifyReproducible: false, json: false, help: false },
+          relRepo,
+          preAborted.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+      // Relative protected entry 'src' inside relRepo must still be rejected as protected repository entry
+      await expect(runSingleCleanBuild(relRepo, 'src', preAborted.signal)).rejects.toThrow(
+        /protected repository entry/i,
+      );
+      await expect(
+        runReleaseBuild(
+          { outDir: 'src', verifyReproducible: false, json: false, help: false },
+          relRepo,
+          preAborted.signal,
+        ),
+      ).rejects.toThrow(/protected repository entry/i);
+      if (process.platform === 'win32') {
+        await expect(runSingleCleanBuild(relRepo, 'C:rel-dist', preAborted.signal)).rejects.toThrow(
+          /drive-relative/i,
+        );
+        await expect(
+          runReleaseBuild(
+            { outDir: '\\\\attacker\\share\\dist', verifyReproducible: false, json: false, help: false },
+            relRepo,
+            preAborted.signal,
+          ),
+        ).rejects.toThrow(/UNC|forbidden/i);
+
+        // R1 #2: assertSafeOutDir, runSingleCleanBuild, and runReleaseBuild must also reject unsafe repoRoot BEFORE path.resolve & fs.lstatSync
+        const safeTempDist = path.join(relRepo, 'safe-dist');
+        const repoLstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          expect(() => assertSafeOutDir(safeTempDist, '\\\\attacker\\share\\repo')).toThrow(/repoRoot.*UNC|forbidden/i);
+          await expect(
+            runSingleCleanBuild('\\\\attacker\\share\\repo', safeTempDist, preAborted.signal),
+          ).rejects.toThrow(/repoRoot.*UNC|forbidden/i);
+          await expect(
+            runReleaseBuild(
+              { outDir: safeTempDist, verifyReproducible: false, json: false, help: false },
+              '\\\\attacker\\share\\repo',
+              preAborted.signal,
+            ),
+          ).rejects.toThrow(/repoRoot.*UNC|forbidden/i);
+          expect(
+            repoLstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+            'UNC repoRoot must never reach fs.lstatSync',
+          ).toBe(false);
+        } finally {
+          repoLstatSpy.mockRestore();
+        }
+
+        await expect(runSingleCleanBuild('C:rel-repo', 'dist', preAborted.signal)).rejects.toThrow(
+          /repoRoot.*drive-relative/i,
+        );
+        await expect(
+          runReleaseBuild(
+            { outDir: 'dist', verifyReproducible: false, json: false, help: false },
+            'C:rel-repo',
+            preAborted.signal,
+          ),
+        ).rejects.toThrow(/repoRoot.*drive-relative/i);
+      }
+
+      // R1 #2 (cross-platform): control-char & hostile non-string repoRoot must throw clean Error (never raw TypeError)
+      const hostileRootA = Object.create(null) as unknown as string;
+      const hostileRootB = { toString: null } as unknown as string;
+      for (const badRoot of ['repo\nbad', 'repo\x7fbad', '', '   ', hostileRootA, hostileRootB]) {
+        expect(() => {
+          try {
+            assertSafeOutDir(path.join(relRepo, 'dist'), badRoot);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/repoRoot/i);
+        await expect(runSingleCleanBuild(badRoot, 'dist', preAborted.signal)).rejects.toThrow(/repoRoot/i);
+        await expect(
+          runReleaseBuild(
+            { outDir: 'dist', verifyReproducible: false, json: false, help: false },
+            badRoot,
+            preAborted.signal,
+          ),
+        ).rejects.toThrow(/repoRoot/i);
+      }
+    } finally {
+      fs.rmSync(relRepo, { recursive: true, force: true });
+    }
+  });
 });

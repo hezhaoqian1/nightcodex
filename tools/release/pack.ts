@@ -12,6 +12,8 @@ import {
   evaluateBuildBudgets,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
+  validateWindowsPathPrefix,
+  validateWindowsPathSegments,
   verifyBuildOutput,
   type ArtifactKind,
   type BuildManifest,
@@ -220,6 +222,34 @@ function isSameOrSubpath(parent: string, candidate: string): boolean {
 const WINDOWS_RESERVED_ARCHIVE_BASENAME_RE =
   /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
 const INVALID_ARCHIVE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+
+function assertSafeWindowsPathPrefix(raw: string, displayLabel: string, contextLabel: string): void {
+  const err = validateWindowsPathPrefix(raw, displayLabel, contextLabel);
+  if (err !== null) {
+    throw new Error(err);
+  }
+}
+
+function assertSafeWindowsPathSegments(
+  rawOrResolved: string,
+  displayLabel: string,
+  contextLabel: string,
+): void {
+  const err = validateWindowsPathSegments(rawOrResolved, displayLabel, contextLabel);
+  if (err !== null) {
+    throw new Error(err);
+  }
+}
+
+function assertRawArchiveOutNotDirPath(raw: string): void {
+  const trimmed = raw.trim();
+  if (raw.endsWith('/') || raw.endsWith('\\') || /(?:^|[/\\])\.\.?$/.test(trimmed)) {
+    throw new Error(
+      `Invalid archive output --out path "${raw}": must target a ".tar.gz" file, not a directory.`,
+    );
+  }
+}
 
 function assertValidArchiveFilename(basename: string): void {
   if (
@@ -259,12 +289,32 @@ export function parsePackCliArgs(
   let json = false;
   let help = false;
 
-  const consumeValue = (flag: string, idx: number): { readonly val: string; readonly nextIdx: number } => {
-    const next = argv[idx + 1];
-    if (next === undefined || next.trim().length === 0 || next.startsWith('-') || next.includes('\0')) {
+  const validateCliPath = (raw: string, flag: string): string => {
+    if (
+      raw.trim().length === 0 ||
+      raw.trimStart().startsWith('-') ||
+      CONTROL_CHARS_RE.test(raw)
+    ) {
       throw new Error(`Option ${flag} requires a non-empty path.`);
     }
-    return { val: next, nextIdx: idx + 1 };
+    if (flag === '--out') {
+      assertRawArchiveOutNotDirPath(raw);
+    }
+    assertSafeWindowsPathSegments(raw, raw, flag);
+    const resolved = path.resolve(process.cwd(), raw);
+    assertSafeWindowsPathSegments(resolved, raw, flag);
+    return resolved;
+  };
+
+  const consumeValue = (
+    flag: string,
+    idx: number,
+  ): { readonly resolved: string; readonly nextIdx: number } => {
+    const next = argv[idx + 1];
+    if (next === undefined) {
+      throw new Error(`Option ${flag} requires a non-empty path.`);
+    }
+    return { resolved: validateCliPath(next, flag), nextIdx: idx + 1 };
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -277,57 +327,37 @@ export function parsePackCliArgs(
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--dist-dir') {
-      const { val, nextIdx } = consumeValue('--dist-dir', i);
-      distDir = path.resolve(process.cwd(), val);
+      const { resolved, nextIdx } = consumeValue('--dist-dir', i);
+      distDir = resolved;
       sawDistDir = true;
       i = nextIdx;
     } else if (arg.startsWith('--dist-dir=')) {
-      const val = arg.slice('--dist-dir='.length);
-      if (val.trim().length === 0 || val.includes('\0')) {
-        throw new Error('Option --dist-dir requires a non-empty path.');
-      }
-      distDir = path.resolve(process.cwd(), val);
+      distDir = validateCliPath(arg.slice('--dist-dir='.length), '--dist-dir');
       sawDistDir = true;
     } else if (arg === '--out-dir') {
-      const { val, nextIdx } = consumeValue('--out-dir', i);
-      outDir = path.resolve(process.cwd(), val);
+      const { resolved, nextIdx } = consumeValue('--out-dir', i);
+      outDir = resolved;
       i = nextIdx;
     } else if (arg.startsWith('--out-dir=')) {
-      const val = arg.slice('--out-dir='.length);
-      if (val.trim().length === 0 || val.includes('\0')) {
-        throw new Error('Option --out-dir requires a non-empty path.');
-      }
-      outDir = path.resolve(process.cwd(), val);
+      outDir = validateCliPath(arg.slice('--out-dir='.length), '--out-dir');
     } else if (arg === '--out') {
-      const { val, nextIdx } = consumeValue('--out', i);
-      outFile = path.resolve(process.cwd(), val);
+      const { resolved, nextIdx } = consumeValue('--out', i);
+      outFile = resolved;
       i = nextIdx;
     } else if (arg.startsWith('--out=')) {
-      const val = arg.slice('--out='.length);
-      if (val.trim().length === 0 || val.includes('\0')) {
-        throw new Error('Option --out requires a non-empty path.');
-      }
-      outFile = path.resolve(process.cwd(), val);
+      outFile = validateCliPath(arg.slice('--out='.length), '--out');
     } else if (arg === '--verify') {
-      const { val, nextIdx } = consumeValue('--verify', i);
-      verifyArchivePath = path.resolve(process.cwd(), val);
+      const { resolved, nextIdx } = consumeValue('--verify', i);
+      verifyArchivePath = resolved;
       i = nextIdx;
     } else if (arg.startsWith('--verify=')) {
-      const val = arg.slice('--verify='.length);
-      if (val.trim().length === 0 || val.includes('\0')) {
-        throw new Error('Option --verify requires a non-empty path.');
-      }
-      verifyArchivePath = path.resolve(process.cwd(), val);
+      verifyArchivePath = validateCliPath(arg.slice('--verify='.length), '--verify');
     } else if (arg === '--sha256-file') {
-      const { val, nextIdx } = consumeValue('--sha256-file', i);
-      sha256FilePath = path.resolve(process.cwd(), val);
+      const { resolved, nextIdx } = consumeValue('--sha256-file', i);
+      sha256FilePath = resolved;
       i = nextIdx;
     } else if (arg.startsWith('--sha256-file=')) {
-      const val = arg.slice('--sha256-file='.length);
-      if (val.trim().length === 0 || val.includes('\0')) {
-        throw new Error('Option --sha256-file requires a non-empty path.');
-      }
-      sha256FilePath = path.resolve(process.cwd(), val);
+      sha256FilePath = validateCliPath(arg.slice('--sha256-file='.length), '--sha256-file');
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown CLI flag: ${arg}`);
     } else {
@@ -1290,6 +1320,7 @@ function splitHtmlAsciiWhitespace(input: string): string[] {
 interface ArchivedEntrySets {
   readonly expectedEntryScripts: ReadonlySet<string>;
   readonly expectedEntryCss: ReadonlySet<string>;
+  readonly invalidUtf8Paths: ReadonlySet<string>;
 }
 
 function verifyArchivedReleaseIntegrity(
@@ -1304,6 +1335,7 @@ function verifyArchivedReleaseIntegrity(
   }
 
   // 2. Validate archived .vite/manifest.json structure and internal references.
+  const invalidUtf8Paths = new Set<string>();
   const viteManifestEntry = byPath.get('.vite/manifest.json');
   let viteManifestObj: Readonly<Record<string, unknown>> | null = null;
   if (viteManifestEntry !== undefined) {
@@ -1312,6 +1344,7 @@ function verifyArchivedReleaseIntegrity(
       viteManifestRaw = decodeStrictUtf8(viteManifestEntry.content, 'Archived .vite/manifest.json');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      invalidUtf8Paths.add('.vite/manifest.json');
       errors.push(msg);
     }
     if (viteManifestRaw !== null) {
@@ -1449,6 +1482,7 @@ function verifyArchivedReleaseIntegrity(
       html = decodeStrictUtf8(indexHtmlEntry.content, 'Archived index.html');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      invalidUtf8Paths.add('index.html');
       errors.push(msg);
     }
     if (html !== null) {
@@ -1629,7 +1663,18 @@ function verifyArchivedReleaseIntegrity(
     if (!ARCHIVE_TEXT_EXTENSIONS.has(ext)) {
       continue;
     }
-    const content = entry.content.toString('utf8');
+    if (invalidUtf8Paths.has(relPosix)) {
+      continue;
+    }
+    let content: string;
+    try {
+      content = decodeStrictUtf8(entry.content, `Archived "${relPosix}"`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      invalidUtf8Paths.add(relPosix);
+      errors.push(msg);
+      continue;
+    }
     const scanResult = scanArtifactExternalUrls({
       relPosixPath: relPosix,
       content,
@@ -1651,6 +1696,7 @@ function verifyArchivedReleaseIntegrity(
   return {
     expectedEntryScripts,
     expectedEntryCss,
+    invalidUtf8Paths,
   };
 }
 
@@ -1720,8 +1766,70 @@ export function packReleaseArchive(options: {
   readonly repoRoot?: string;
 }): ReleasePackReport {
   const start = performance.now();
-  const resolvedRepoRoot = path.resolve(options.repoRoot ?? REPO_ROOT);
-  const resolvedDistDir = path.resolve(options.distDir);
+  const rawRepoRoot: unknown = options.repoRoot ?? REPO_ROOT;
+  if (
+    typeof rawRepoRoot !== 'string' ||
+    rawRepoRoot.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawRepoRoot)
+  ) {
+    throw new Error(
+      `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertSafeWindowsPathSegments(rawRepoRoot, rawRepoRoot, 'repoRoot');
+  const resolvedRepoRoot = path.resolve(rawRepoRoot);
+  assertSafeWindowsPathSegments(resolvedRepoRoot, rawRepoRoot, 'repoRoot');
+
+  const rawDistDir: unknown = options.distDir;
+  if (
+    typeof rawDistDir !== 'string' ||
+    rawDistDir.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawDistDir)
+  ) {
+    throw new Error(
+      `Invalid distDir "${formatUntrustedValue(rawDistDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    );
+  }
+  assertSafeWindowsPathSegments(rawDistDir, rawDistDir, 'distDir');
+  const resolvedDistDir = path.resolve(resolvedRepoRoot, rawDistDir);
+  assertSafeWindowsPathSegments(resolvedDistDir, rawDistDir, 'distDir');
+
+  let preResolvedOutFile: string | null = null;
+  let preResolvedOutDir: string | null = null;
+  if (options.outFile !== undefined && options.outFile !== null) {
+    const rawOutFile: unknown = options.outFile;
+    if (
+      typeof rawOutFile !== 'string' ||
+      rawOutFile.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawOutFile)
+    ) {
+      throw new Error(
+        `Invalid outFile "${formatUntrustedValue(rawOutFile)}" (expected non-empty ".tar.gz" file path without NUL or ASCII control characters).`,
+      );
+    }
+    assertRawArchiveOutNotDirPath(rawOutFile);
+    assertSafeWindowsPathPrefix(rawOutFile, rawOutFile, 'outFile');
+    const resolvedOutFile = path.resolve(resolvedRepoRoot, rawOutFile);
+    assertValidArchiveFilename(path.basename(resolvedOutFile));
+    assertSafeWindowsPathSegments(rawOutFile, rawOutFile, 'outFile');
+    assertSafeWindowsPathSegments(resolvedOutFile, rawOutFile, 'outFile');
+    preResolvedOutFile = resolvedOutFile;
+  } else if (options.outDir !== undefined && options.outDir !== null) {
+    const rawOutDir: unknown = options.outDir;
+    if (
+      typeof rawOutDir !== 'string' ||
+      rawOutDir.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawOutDir)
+    ) {
+      throw new Error(
+        `Invalid outDir "${formatUntrustedValue(rawOutDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+      );
+    }
+    assertSafeWindowsPathSegments(rawOutDir, rawOutDir, 'outDir');
+    const resolvedOutDir = path.resolve(resolvedRepoRoot, rawOutDir);
+    assertSafeWindowsPathSegments(resolvedOutDir, rawOutDir, 'outDir');
+    preResolvedOutDir = resolvedOutDir;
+  }
 
   let distLstat: fs.Stats;
   try {
@@ -1811,15 +1919,13 @@ export function packReleaseArchive(options: {
   const defaultFilename = `${safePkgName}-${safePkgVer}.tar.gz`;
 
   let archivePath: string;
-  if (options.outFile !== undefined && options.outFile !== null) {
-    const resolvedOutFile = path.resolve(options.outFile);
-    const outBase = path.basename(resolvedOutFile);
-    assertValidArchiveFilename(outBase);
-    const safeParent = assertSafeOutDir(path.dirname(resolvedOutFile), resolvedRepoRoot);
+  if (preResolvedOutFile !== null) {
+    const outBase = path.basename(preResolvedOutFile);
+    const safeParent = assertSafeOutDir(path.dirname(preResolvedOutFile), resolvedRepoRoot);
     archivePath = path.join(safeParent, outBase);
   } else {
     assertValidArchiveFilename(defaultFilename);
-    const targetOutDir = options.outDir ?? path.join(resolvedRepoRoot, '.vite', 'release');
+    const targetOutDir = preResolvedOutDir ?? path.join(resolvedRepoRoot, '.vite', 'release');
     const safeOutDir = assertSafeOutDir(targetOutDir, resolvedRepoRoot);
     archivePath = path.join(safeOutDir, defaultFilename);
   }
@@ -2011,19 +2117,98 @@ export function verifyAndReadReleaseArchive(options: {
   readonly maxUncompressedBytes?: number;
 }): VerifiedReleaseArchiveReadResult {
   const start = performance.now();
-  const archivePath = path.resolve(options.archivePath);
-  const sha256FilePath =
-    options.sha256FilePath !== undefined && options.sha256FilePath !== null
-      ? path.resolve(options.sha256FilePath)
-      : `${archivePath}.sha256`;
-  const maxUncompressedBytes = options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES;
-
   const errors: string[] = [];
-  if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
+
+  const rawArchivePath: unknown = options.archivePath;
+  const rawSha256FilePath: unknown = options.sha256FilePath;
+  const rawMaxUncompressedBytes: unknown =
+    options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES;
+
+  let archivePath: string;
+  let archivePathValid = false;
+  if (
+    typeof rawArchivePath !== 'string' ||
+    rawArchivePath.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(rawArchivePath)
+  ) {
+    archivePath = formatUntrustedValue(rawArchivePath);
     errors.push(
-      `Invalid maxUncompressedBytes "${formatUntrustedValue(maxUncompressedBytes)}" (expected positive safe integer).`,
+      `Invalid archivePath "${archivePath}" (expected non-empty file path without NUL or ASCII control characters).`,
     );
+  } else {
+    const rawWinErr = validateWindowsPathSegments(rawArchivePath, rawArchivePath, 'archivePath');
+    if (rawWinErr !== null) {
+      archivePath = rawArchivePath;
+      errors.push(rawWinErr);
+    } else {
+      const resolvedArchive = path.resolve(rawArchivePath);
+      const resolvedWinErr = validateWindowsPathSegments(
+        resolvedArchive,
+        rawArchivePath,
+        'archivePath',
+      );
+      archivePath = resolvedArchive;
+      if (resolvedWinErr !== null) {
+        errors.push(resolvedWinErr);
+      } else {
+        archivePathValid = true;
+      }
+    }
   }
+
+  let sha256FilePath: string;
+  if (rawSha256FilePath !== undefined && rawSha256FilePath !== null) {
+    if (
+      typeof rawSha256FilePath !== 'string' ||
+      rawSha256FilePath.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawSha256FilePath)
+    ) {
+      sha256FilePath = formatUntrustedValue(rawSha256FilePath);
+      errors.push(
+        `Invalid sha256FilePath "${sha256FilePath}" (expected non-empty file path without NUL or ASCII control characters).`,
+      );
+    } else {
+      const rawShaWinErr = validateWindowsPathSegments(
+        rawSha256FilePath,
+        rawSha256FilePath,
+        'sha256FilePath',
+      );
+      if (rawShaWinErr !== null) {
+        sha256FilePath = rawSha256FilePath;
+        errors.push(rawShaWinErr);
+      } else {
+        const resolvedSha = path.resolve(rawSha256FilePath);
+        const resolvedShaWinErr = validateWindowsPathSegments(
+          resolvedSha,
+          rawSha256FilePath,
+          'sha256FilePath',
+        );
+        sha256FilePath = resolvedSha;
+        if (resolvedShaWinErr !== null) {
+          errors.push(resolvedShaWinErr);
+        }
+      }
+    }
+  } else {
+    sha256FilePath = archivePathValid ? `${archivePath}.sha256` : '';
+  }
+
+  let maxUncompressedBytes = DEFAULT_MAX_UNCOMPRESSED_BYTES;
+  if (
+    typeof rawMaxUncompressedBytes !== 'number' ||
+    !Number.isSafeInteger(rawMaxUncompressedBytes) ||
+    rawMaxUncompressedBytes <= 0
+  ) {
+    errors.push(
+      `Invalid maxUncompressedBytes "${formatUntrustedValue(rawMaxUncompressedBytes)}" (expected positive safe integer).`,
+    );
+  } else {
+    maxUncompressedBytes = rawMaxUncompressedBytes;
+  }
+
+  // Gate BOTH archive and .sha256 disk I/O on upfront config/path validation
+  // while still allowing valid-config runs to report both archive and checksum errors together.
+  const upfrontConfigValid = errors.length === 0;
 
   let archiveBytes = 0;
   let archiveSha256 = '';
@@ -2035,7 +2220,7 @@ export function verifyAndReadReleaseArchive(options: {
   let parsedArchive: ParsedDeterministicArchive | null = null;
 
   let archiveBuf: Buffer | null = null;
-  if (errors.length === 0) {
+  if (upfrontConfigValid) {
     try {
       const stat = fs.lstatSync(archivePath);
       if (stat.isSymbolicLink() || !stat.isFile()) {
@@ -2057,38 +2242,55 @@ export function verifyAndReadReleaseArchive(options: {
     }
   }
 
-  try {
-    const shaStat = fs.lstatSync(sha256FilePath);
-    if (shaStat.isSymbolicLink() || !shaStat.isFile()) {
-      errors.push(`Checksum file "${sha256FilePath}" must be a regular file.`);
-    } else if (shaStat.size <= 0 || shaStat.size > MAX_SHA256_FILE_BYTES) {
-      errors.push(
-        `Checksum file "${sha256FilePath}" size ${shaStat.size} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
-      );
-    } else {
-      const shaRaw = fs.readFileSync(sha256FilePath, 'utf8');
-      const parsedSha = parseSha256FileContent(shaRaw);
-      if (parsedSha === null) {
+  if (upfrontConfigValid) {
+    try {
+      const shaStat = fs.lstatSync(sha256FilePath);
+      if (shaStat.isSymbolicLink() || !shaStat.isFile()) {
+        errors.push(`Checksum file "${sha256FilePath}" must be a regular file.`);
+      } else if (shaStat.size <= 0 || shaStat.size > MAX_SHA256_FILE_BYTES) {
         errors.push(
-          `Checksum file "${sha256FilePath}" has invalid format (expected "<64-hex>  <filename>").`,
+          `Checksum file "${sha256FilePath}" size ${shaStat.size} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
         );
       } else {
-        const expectedBasename = path.basename(archivePath);
-        if (parsedSha.filename !== expectedBasename) {
+        const shaBuf = fs.readFileSync(sha256FilePath);
+        if (shaBuf.byteLength <= 0 || shaBuf.byteLength > MAX_SHA256_FILE_BYTES) {
           errors.push(
-            `Checksum filename mismatch: file declares "${parsedSha.filename}", expected "${expectedBasename}".`,
+            `Checksum file "${sha256FilePath}" size ${shaBuf.byteLength} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
           );
-        }
-        if (archiveSha256.length > 0 && parsedSha.sha256 !== archiveSha256) {
-          errors.push(
-            `Archive SHA-256 mismatch: checksum file=${parsedSha.sha256}, actual=${archiveSha256}.`,
-          );
+        } else {
+          let shaRaw: string | null = null;
+          try {
+            shaRaw = decodeStrictUtf8(shaBuf, `Checksum file "${sha256FilePath}"`);
+          } catch (decodeErr: unknown) {
+            const msg = decodeErr instanceof Error ? decodeErr.message : String(decodeErr);
+            errors.push(msg);
+          }
+          if (shaRaw !== null) {
+            const parsedSha = parseSha256FileContent(shaRaw);
+            if (parsedSha === null) {
+              errors.push(
+                `Checksum file "${sha256FilePath}" has invalid format (expected "<64-hex>  <filename>").`,
+              );
+            } else {
+              const expectedBasename = path.basename(archivePath);
+              if (parsedSha.filename !== expectedBasename) {
+                errors.push(
+                  `Checksum filename mismatch: file declares "${parsedSha.filename}", expected "${expectedBasename}".`,
+                );
+              }
+              if (archiveSha256.length > 0 && parsedSha.sha256 !== archiveSha256) {
+                errors.push(
+                  `Archive SHA-256 mismatch: checksum file=${parsedSha.sha256}, actual=${archiveSha256}.`,
+                );
+              }
+            }
+          }
         }
       }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`Failed to read checksum file "${sha256FilePath}": ${msg}`);
     }
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    errors.push(`Failed to read checksum file "${sha256FilePath}": ${msg}`);
   }
 
   if (archiveBuf !== null) {
@@ -2115,14 +2317,26 @@ export function verifyAndReadReleaseArchive(options: {
       }
 
       const licenseEntry = byPath.get('.vite/license.md');
-      if (licenseEntry !== undefined && !/phaser/i.test(licenseEntry.content.toString('utf8'))) {
-        errors.push('Archived .vite/license.md does not contain Phaser attribution.');
+      if (licenseEntry !== undefined) {
+        let licenseText: string | null = null;
+        try {
+          licenseText = decodeStrictUtf8(licenseEntry.content, 'Archived .vite/license.md');
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          errors.push(msg);
+        }
+        if (licenseText !== null && !/phaser/i.test(licenseText)) {
+          errors.push('Archived .vite/license.md does not contain Phaser attribution.');
+        }
       }
 
       const archivedEntrySets = verifyArchivedReleaseIntegrity(byPath, errors);
 
       const manifestEntry = byPath.get(BUILD_MANIFEST_FILENAME);
-      if (manifestEntry !== undefined) {
+      if (
+        manifestEntry !== undefined &&
+        !archivedEntrySets.invalidUtf8Paths.has(BUILD_MANIFEST_FILENAME)
+      ) {
         const manifest = parseBuildManifestJson(
           decodeStrictUtf8(manifestEntry.content, `Archived ${BUILD_MANIFEST_FILENAME}`),
           `archived ${BUILD_MANIFEST_FILENAME}`,

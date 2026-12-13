@@ -2254,4 +2254,241 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 16b Audit (F1-F4): enforces Windows/control/dir-like CLI & API guards, strict UTF-8 on .sha256/license/text scan, hostile-input/invalid-cap I/O guards, and repoRoot-relative packing', () => {
+    // F1: parsePackCliArgs rejects '=' values starting with '-', control chars, dir-like --out, and win32 UNC/drive-rel/illegal chars
+    for (const badArgs of [
+      ['--dist-dir=--json'],
+      ['--dist-dir= --json'],
+      ['--out-dir=--json'],
+      ['--out=--json'],
+      ['--verify=--json'],
+      ['--verify', 'a.tar.gz', '--sha256-file=--json'],
+      ['--dist-dir', 'dist\nbad'],
+      ['--out-dir=out\tbad'],
+      ['--out=a\x07.tar.gz'],
+      ['--out', 'dir/'],
+      ['--out', 'dir\\'],
+      ['--out', '.'],
+      ['--out', '..'],
+      ['--out=sub/..'],
+      ['--out=sub/a.tar.gz/'],
+    ]) {
+      expect(() => parsePackCliArgs(badArgs, REPO_ROOT), badArgs.join(' ')).toThrow();
+    }
+
+    if (process.platform === 'win32') {
+      for (const badWin of [
+        '\\\\attacker\\share\\x.tar.gz',
+        '//attacker/share/x.tar.gz',
+        'C:rel.tar.gz',
+        'bad*dir\\x.tar.gz',
+        'bad?dir\\x.tar.gz',
+        'CON\\x.tar.gz',
+      ]) {
+        expect(() => parsePackCliArgs(['--dist-dir', badWin], REPO_ROOT), `dist:${badWin}`).toThrow(/Refusing/i);
+        expect(() => parsePackCliArgs([`--out-dir=${badWin}`], REPO_ROOT), `outDir:${badWin}`).toThrow(/Refusing/i);
+        expect(() => parsePackCliArgs(['--out', badWin], REPO_ROOT), `out:${badWin}`).toThrow(/Refusing/i);
+        expect(() => parsePackCliArgs([`--verify=${badWin}`], REPO_ROOT), `verify:${badWin}`).toThrow(/Refusing/i);
+        expect(
+          () => parsePackCliArgs(['--verify', 'ok.tar.gz', '--sha256-file', badWin], REPO_ROOT),
+          `sha:${badWin}`,
+        ).toThrow(/Refusing/i);
+      }
+    }
+
+    const tmpRoot = makeTempDir('nightcodex-pack-c16b-');
+    try {
+      // F1 + F4: packReleaseArchive resolves relative distDir, outDir, and outFile against repoRoot
+      const customRepo = path.join(tmpRoot, 'custom-repo');
+      const customDist = path.join(customRepo, 'rel-dist');
+      writeEntriesToDir(customDist, createSyntheticReleaseFiles());
+
+      const relPackedDir = packReleaseArchive({
+        distDir: 'rel-dist',
+        outDir: '.vite/rel-out',
+        repoRoot: customRepo,
+      });
+      expect(relPackedDir.ok).toBe(true);
+      expect(path.dirname(relPackedDir.archivePath).toLowerCase()).toBe(
+        fs.realpathSync.native(path.join(customRepo, '.vite', 'rel-out')).toLowerCase(),
+      );
+
+      const relPackedFile = packReleaseArchive({
+        distDir: 'rel-dist',
+        outFile: '.vite/rel-file/custom-build.tar.gz',
+        repoRoot: customRepo,
+      });
+      expect(relPackedFile.ok).toBe(true);
+      expect(path.basename(relPackedFile.archivePath)).toBe('custom-build.tar.gz');
+      expect(path.dirname(relPackedFile.archivePath).toLowerCase()).toBe(
+        fs.realpathSync.native(path.join(customRepo, '.vite', 'rel-file')).toLowerCase(),
+      );
+
+      // F1: packReleaseArchive rejects control chars, dir-like outFile, and (win32) UNC/drive-rel/illegal chars before fs.lstatSync
+      expect(() =>
+        packReleaseArchive({ distDir: 'rel-dist', outFile: '.vite/out/a.tar.gz/', repoRoot: customRepo }),
+      ).toThrow(/not a directory/i);
+      expect(() =>
+        packReleaseArchive({ distDir: 'rel\ndist', outDir: '.vite/out', repoRoot: customRepo }),
+      ).toThrow(/distDir/i);
+
+      if (process.platform === 'win32') {
+        for (const badWin of ['\\\\attacker\\share\\dist', '//attacker/share/dist', 'C:rel-dist', 'bad*dir']) {
+          const lstatSpy = vi.spyOn(fs, 'lstatSync');
+          try {
+            expect(() =>
+              packReleaseArchive({ distDir: badWin, outDir: '.vite/out', repoRoot: customRepo }),
+            ).toThrow(/Refusing/i);
+            expect(
+              lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+              `pack distDir "${badWin}" must never reach lstatSync`,
+            ).toBe(false);
+          } finally {
+            lstatSpy.mockRestore();
+          }
+        }
+        const outUncSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          expect(() =>
+            packReleaseArchive({
+              distDir: 'rel-dist',
+              outFile: '\\\\attacker\\share\\out.tar.gz',
+              repoRoot: customRepo,
+            }),
+          ).toThrow(/Refusing/i);
+          expect(outUncSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])))).toBe(false);
+        } finally {
+          outUncSpy.mockRestore();
+        }
+      }
+
+      // F2: Strict UTF-8 on .sha256 sidecar, archived .vite/license.md, and archived text files (continuing to audit remaining files!)
+      const validGz = buildDeterministicTarGz(createSyntheticReleaseFiles());
+      const badShaArchivePath = path.join(tmpRoot, 'bad-sha-utf8.tar.gz');
+      const badShaPath = `${badShaArchivePath}.sha256`;
+      fs.writeFileSync(badShaArchivePath, validGz);
+      fs.writeFileSync(
+        badShaPath,
+        Buffer.concat([
+          Buffer.from(`${sha256Hex(validGz)}  bad-sha-utf8.tar.gz`, 'utf8'),
+          Buffer.from([0xff, 0xfe, 0x0a]),
+        ]),
+      );
+      const badShaUtf8Res = verifyReleaseArchive({ archivePath: badShaArchivePath, sha256FilePath: badShaPath });
+      expect(badShaUtf8Res.ok).toBe(false);
+      expect(badShaUtf8Res.errors.some((e) => /Checksum file.*not valid UTF-8/i.test(e))).toBe(true);
+
+      // Invalid UTF-8 in .vite/license.md
+      const badLicenseEntries = createSyntheticReleaseFiles().map((entry) =>
+        entry.path === '.vite/license.md'
+          ? { ...entry, content: Buffer.concat([entry.content, Buffer.from([0xff, 0xfe])]) }
+          : entry,
+      );
+      const badLicenseRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpRoot, 'bad-license-utf8.tar.gz', buildDeterministicTarGz(badLicenseEntries)),
+      );
+      expect(badLicenseRes.ok).toBe(false);
+      expect(badLicenseRes.errors.some((e) => /license\.md.*not valid UTF-8/i.test(e))).toBe(true);
+
+      // Invalid UTF-8 in an early text file (assets/audio-synth-AAA11111.js) must record UTF-8 error AND STILL scan later files (assets/ui-hud-AAA11111.js) for external URLs!
+      const mixedUtf8AndLeakEntries = createSyntheticReleaseFiles({
+        extraFiles: [
+          {
+            path: 'assets/audio-synth-AAA11111.js',
+            content: Buffer.concat([Buffer.from('export const a = 1;\n', 'utf8'), Buffer.from([0xff, 0xfe])]),
+          },
+          {
+            path: 'assets/ui-hud-AAA11111.js',
+            content: Buffer.from('export const leak = "https://cdn.evil.test/after-bad-utf8.js";\n', 'utf8'),
+          },
+        ],
+      });
+      const mixedRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpRoot, 'bad-text-continue.tar.gz', buildDeterministicTarGz(mixedUtf8AndLeakEntries)),
+      );
+      expect(mixedRes.ok).toBe(false);
+      expect(
+        mixedRes.errors.some((e) => /audio-synth-AAA11111\.js.*not valid UTF-8/i.test(e)),
+        mixedRes.errors.join('\n'),
+      ).toBe(true);
+      expect(
+        mixedRes.errors.some((e) => /cdn\.evil\.test\/after-bad-utf8\.js/i.test(e)),
+        `Remaining files must still be scanned:\n${mixedRes.errors.join('\n')}`,
+      ).toBe(true);
+
+      // R1 #3: Invalid UTF-8 in archived build-manifest.json must emit EXACTLY ONE UTF-8 error (no duplicate decode) while still auditing other files
+      const badManifestUtf8AndLeak = createSyntheticReleaseFiles({
+        extraFiles: [
+          {
+            path: 'assets/ui-hud-AAA11111.js',
+            content: Buffer.from('export const leak = "https://cdn.evil.test/after-bad-manifest.js";\n', 'utf8'),
+          },
+        ],
+      }).map((entry) =>
+        entry.path === 'build-manifest.json'
+          ? { ...entry, content: Buffer.concat([entry.content, Buffer.from([0xff, 0xfe])]) }
+          : entry,
+      );
+      const badManifestSingleRes = verifyReleaseArchive(
+        writeArchiveWithSha256(
+          tmpRoot,
+          'bad-manifest-single-utf8.tar.gz',
+          buildDeterministicTarGz(badManifestUtf8AndLeak),
+        ),
+      );
+      expect(badManifestSingleRes.ok).toBe(false);
+      const manifestUtf8Errors = badManifestSingleRes.errors.filter((e) =>
+        /build-manifest\.json.*not valid UTF-8/i.test(e),
+      );
+      expect(
+        manifestUtf8Errors.length,
+        `Expected exactly 1 UTF-8 error for build-manifest.json, got:\n${badManifestSingleRes.errors.join('\n')}`,
+      ).toBe(1);
+      expect(
+        badManifestSingleRes.errors.some((e) => /cdn\.evil\.test\/after-bad-manifest\.js/i.test(e)),
+      ).toBe(true);
+
+      // F3 + F1: Hostile non-string inputs ({ toString: null }, Object.create(null)), invalid maxUncompressedBytes, and win32 UNC skip ALL fs I/O (including .sha256!)
+      const hostileObj = Object.create(null) as unknown as string;
+      const hostileNullToString = { toString: null } as unknown as string;
+      const lstatSpyHostile = vi.spyOn(fs, 'lstatSync');
+      const readSpyHostile = vi.spyOn(fs, 'readFileSync');
+      try {
+        for (const badOpt of [
+          { archivePath: hostileObj },
+          { archivePath: hostileNullToString },
+          { archivePath: relPackedDir.archivePath, sha256FilePath: hostileNullToString },
+          { archivePath: relPackedDir.archivePath, maxUncompressedBytes: 0 },
+          { archivePath: relPackedDir.archivePath, maxUncompressedBytes: -5 },
+          { archivePath: relPackedDir.archivePath, maxUncompressedBytes: Number.NaN },
+          { archivePath: relPackedDir.archivePath, maxUncompressedBytes: hostileNullToString as unknown as number },
+        ]) {
+          lstatSpyHostile.mockClear();
+          readSpyHostile.mockClear();
+          const res = verifyReleaseArchive(badOpt);
+          expect(res.ok).toBe(false);
+          expect(lstatSpyHostile).not.toHaveBeenCalled();
+          expect(readSpyHostile).not.toHaveBeenCalled();
+          expect(() => formatPackHumanReport(res)).not.toThrow();
+        }
+        if (process.platform === 'win32') {
+          for (const badWin of ['\\\\attacker\\share\\a.tar.gz', 'C:a.tar.gz', 'bad*dir\\a.tar.gz']) {
+            lstatSpyHostile.mockClear();
+            readSpyHostile.mockClear();
+            const res = verifyReleaseArchive({ archivePath: badWin });
+            expect(res.ok, badWin).toBe(false);
+            expect(res.errors.some((e) => /Refusing/i.test(e)), res.errors.join('\n')).toBe(true);
+            expect(lstatSpyHostile).not.toHaveBeenCalled();
+            expect(readSpyHostile).not.toHaveBeenCalled();
+          }
+        }
+      } finally {
+        lstatSpyHostile.mockRestore();
+        readSpyHostile.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

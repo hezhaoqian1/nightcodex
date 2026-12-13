@@ -1744,4 +1744,233 @@ describe('OXC AST & release hygiene audits', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 16b Audit (D1-D4): enforces diff.ts control/Windows/dash path guards, programmatic repoRoot/hostile-input safety, symlink/junction ancestor blocking, and finite/-0 budget math', () => {
+    // D1: parseDiffCliArgs rejects leading '-' (including after spaces & '=' form) and ASCII control chars
+    for (const badArgs of [
+      ['--base=--json'],
+      ['--base= --json'],
+      ['--base', ' --json'],
+      ['--base', 'ok.json', '--head=--json'],
+      ['--base', 'ok.json', '--head= --json'],
+      ['--base', 'ok.json', '--head', ' --json'],
+      ['--base', 'base\n.json'],
+      ['--base=base\t.json'],
+      ['--base', 'ok.json', '--head', 'head\x07.json'],
+      ['--base', 'ok.json', '--head=head\x7f.json'],
+      ['base\r.json'],
+      ['ok.json', 'head\n.json'],
+    ]) {
+      expect(() => parseDiffCliArgs(badArgs, REPO_ROOT), badArgs.join(' ')).toThrow();
+    }
+
+    // D1: loadManifestFromReleaseInput rejects ASCII control chars before fs.lstatSync
+    expect(() => loadManifestFromReleaseInput('base\n.json')).toThrow(/Release input path/i);
+    expect(() => loadManifestFromReleaseInput('base\x7f.json')).toThrow(/Release input path/i);
+
+    const tmpRoot = makeTempDir('nightcodex-diff-c16b-');
+    try {
+      const baseBundle = makeConsistentReleaseBundle({ packageVersion: '0.1.0', hashTag: 'AAA11111' });
+      const headBundle = makeConsistentReleaseBundle({ packageVersion: '0.2.0', hashTag: 'BBB22222' });
+
+      if (process.platform === 'win32') {
+        const winBadCases = [
+          '\\\\attacker\\share\\rel.tar.gz',
+          '//attacker/share/rel.tar.gz',
+          '\\\\?\\C:\\rel.tar.gz',
+          'C:rel.tar.gz',
+          'dir:ads\\base.json',
+          'bad*dir\\base.json',
+          'bad?dir\\base.json',
+          'CON\\base.json',
+          'rel.tar.gz.',
+          'rel.tar.gz ',
+        ] as const;
+
+        for (const badWin of winBadCases) {
+          expect(() => parseDiffCliArgs(['--base', badWin], REPO_ROOT), `cli --base:${badWin}`).toThrow(
+            /Refusing/i,
+          );
+          expect(() => parseDiffCliArgs([`--base=${badWin}`], REPO_ROOT), `cli --base=:${badWin}`).toThrow(
+            /Refusing/i,
+          );
+          expect(
+            () => parseDiffCliArgs(['--base', 'ok.json', '--head', badWin], REPO_ROOT),
+            `cli --head:${badWin}`,
+          ).toThrow(/Refusing/i);
+          expect(
+            () => parseDiffCliArgs(['--base', 'ok.json', `--head=${badWin}`], REPO_ROOT),
+            `cli --head=:${badWin}`,
+          ).toThrow(/Refusing/i);
+          expect(() => parseDiffCliArgs([badWin], REPO_ROOT), `cli pos:${badWin}`).toThrow(/Refusing/i);
+
+          const lstatSpy = vi.spyOn(fs, 'lstatSync');
+          try {
+            expect(() => loadManifestFromReleaseInput(badWin), `load:${badWin}`).toThrow(/Refusing/i);
+            const touchedUnc = lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])));
+            expect(touchedUnc, `UNC path "${badWin}" must never reach fs.lstatSync`).toBe(false);
+          } finally {
+            lstatSpy.mockRestore();
+          }
+        }
+
+        // Trailing dot on an existing .tar.gz archive must be rejected before Windows strips '.' & misclassifies as JSON
+        const realTarPath = path.join(tmpRoot, 'real-release.tar.gz');
+        fs.writeFileSync(realTarPath, makeArchiveFromBundle(baseBundle));
+        expect(() => loadManifestFromReleaseInput(`${realTarPath}.`)).toThrow(/Refusing.*dot or whitespace/i);
+      }
+
+      // D2: runReleaseDiff rejects non-object options & hostile values cleanly (no raw TypeError), and resolves relative programmatic paths against repoRoot
+      const hostileNullProto = Object.create(null) as unknown as string;
+      const hostileNullToString = { toString: null } as unknown as string;
+      for (const badOpts of [
+        undefined,
+        null,
+        'not-an-object',
+        [],
+        { basePath: hostileNullProto },
+        { basePath: hostileNullToString },
+        { basePath: 123 },
+        { basePath: 'base.json', headPath: hostileNullProto },
+        { basePath: 'base.json', headPath: hostileNullToString },
+        { basePath: 'base.json', headPath: 456 },
+        { basePath: 'base\n.json' },
+        { basePath: 'base.json', headPath: 'head\t.json' },
+      ]) {
+        expect(() => {
+          try {
+            runReleaseDiff(badOpts as unknown as Parameters<typeof runReleaseDiff>[0], tmpRoot);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow();
+      }
+      for (const badRoot of [hostileNullProto, hostileNullToString, '', '   ', 'repo\nbad']) {
+        expect(() => {
+          try {
+            runReleaseDiff({ basePath: 'base.json' }, badRoot);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow();
+      }
+
+      // D2: Relative basePath & headPath in programmatic runReleaseDiff resolve against repoRoot (outside process.cwd())
+      const customRepo = path.join(tmpRoot, 'custom-repo');
+      const relBaseDir = path.join(customRepo, 'rel-base');
+      const relHeadDir = path.join(customRepo, 'rel-head');
+      fs.mkdirSync(relBaseDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(relBaseDir, 'build-manifest.json'),
+        `${JSON.stringify(baseBundle.manifest, null, 2)}\n`,
+        'utf8',
+      );
+      writeReleaseEntriesToDir(relHeadDir, headBundle.entries);
+
+      const relReport = runReleaseDiff(
+        { basePath: 'rel-base/build-manifest.json', headPath: 'rel-head' },
+        customRepo,
+      );
+      expect(relReport.ok).toBe(true);
+      expect(relReport.base.inputKind).toBe('manifest-file');
+      expect(relReport.head.inputKind).toBe('dist-dir');
+      expect(relReport.base.inputPath?.toLowerCase()).toBe(
+        path.resolve(customRepo, 'rel-base', 'build-manifest.json').toLowerCase(),
+      );
+      expect(relReport.head.inputPath?.toLowerCase()).toBe(
+        path.resolve(customRepo, 'rel-head').toLowerCase(),
+      );
+
+      // D3: loadManifestFromReleaseInput rejects symlink/junction ancestors across manifest-file, dist-dir, and tar-gz
+      const realParent = path.join(tmpRoot, 'real-parent');
+      const realManifest = path.join(realParent, 'base-manifest.json');
+      const realDist = path.join(realParent, 'dist');
+      const realArchive = path.join(realParent, 'rel.tar.gz');
+      fs.mkdirSync(realParent, { recursive: true });
+      fs.writeFileSync(realManifest, `${JSON.stringify(baseBundle.manifest, null, 2)}\n`, 'utf8');
+      writeReleaseEntriesToDir(realDist, headBundle.entries);
+      fs.writeFileSync(realArchive, makeArchiveFromBundle(baseBundle));
+
+      const linkedParent = path.join(tmpRoot, 'linked-parent');
+      fs.symlinkSync(realParent, linkedParent, process.platform === 'win32' ? 'junction' : 'dir');
+
+      expect(() => loadManifestFromReleaseInput(path.join(linkedParent, 'base-manifest.json'))).toThrow(
+        /symbolic link|junction/i,
+      );
+      expect(() => loadManifestFromReleaseInput(path.join(linkedParent, 'dist'))).toThrow(
+        /symbolic link|junction/i,
+      );
+      expect(() => loadManifestFromReleaseInput(path.join(linkedParent, 'rel.tar.gz'))).toThrow(
+        /symbolic link|junction/i,
+      );
+
+      // R1 #1: Dangling symlink/junction ancestor must be rejected top-down WITHOUT ever calling lstatSync on descendant paths
+      const danglingParent = path.join(tmpRoot, 'dangling-parent');
+      fs.symlinkSync(
+        path.join(tmpRoot, 'does-not-exist-target'),
+        danglingParent,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const danglingTarget = path.join(danglingParent, 'base.json');
+      const lstatDanglingSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        expect(() => loadManifestFromReleaseInput(danglingTarget)).toThrow(/symbolic link|junction/i);
+        const traversedDescendant = lstatDanglingSpy.mock.calls.some(
+          (args) => String(args[0]).toLowerCase() === danglingTarget.toLowerCase(),
+        );
+        expect(traversedDescendant, 'must never lstatSync a path behind a forbidden symlink/junction ancestor').toBe(
+          false,
+        );
+      } finally {
+        lstatDanglingSpy.mockRestore();
+      }
+
+      // Direct non-symlinked inputs still succeed (and leaf path is lstatSync'd at most once, not twice)
+      const leafSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        expect(loadManifestFromReleaseInput(realManifest).inputKind).toBe('manifest-file');
+        const leafCalls = leafSpy.mock.calls.filter(
+          (args) => String(args[0]).toLowerCase() === path.resolve(realManifest).toLowerCase(),
+        );
+        expect(leafCalls.length).toBe(1);
+      } finally {
+        leafSpy.mockRestore();
+      }
+      expect(loadManifestFromReleaseInput(realDist).inputKind).toBe('dist-dir');
+      expect(loadManifestFromReleaseInput(realArchive).inputKind).toBe('tar-gz');
+
+      // D4: computeUtilizationPct never returns Infinity on tiny positive limit, and chunkDiffs never leaks -0
+      const baseWithRemoved = makeManifest({
+        extraFiles: [{ path: 'assets/ephemeral-AAA11111.js', kind: 'js', rawBytes: 1000, gzipBytes: 400 }],
+      });
+      const headWithoutRemoved = makeManifest();
+      const edgeBudgets: ReleaseBudgetConfig = {
+        ...DEFAULT_RELEASE_BUDGETS,
+        maxTotalJsRawBytes: 1e-306,
+        maxTotalJsGzipBytes: 1e-306,
+        maxUnknownJsChunkRawBytes: -0,
+        maxUnknownJsChunkGzipBytes: -0,
+        chunkBudgets: {
+          ...DEFAULT_RELEASE_BUDGETS.chunkBudgets,
+          ephemeral: { maxRawBytes: -0, maxGzipBytes: -0 },
+        },
+      };
+      const edgeDiff = diffReleaseManifests(baseWithRemoved, headWithoutRemoved, { budgets: edgeBudgets });
+      expect(edgeDiff.totalsDiff.budgets.jsRaw.utilizationPct).toBeNull();
+      expect(edgeDiff.totalsDiff.budgets.jsGzip.utilizationPct).toBeNull();
+      const ephemeralDiff = edgeDiff.chunkDiffs.find((c) => c.chunkName === 'ephemeral');
+      expect(ephemeralDiff).toBeDefined();
+      expect(Object.is(ephemeralDiff?.rawBudgetBytes, -0)).toBe(false);
+      expect(Object.is(ephemeralDiff?.gzipBudgetBytes, -0)).toBe(false);
+      expect(Object.is(ephemeralDiff?.rawHeadroomBytes, -0)).toBe(false);
+      expect(Object.is(ephemeralDiff?.gzipHeadroomBytes, -0)).toBe(false);
+      expect(computeDeltaPct(1e-306, 1000)).toBeNull();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

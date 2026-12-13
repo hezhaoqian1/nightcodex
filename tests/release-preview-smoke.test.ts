@@ -3330,4 +3330,102 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       }
     }
   });
+
+  it('Commit 16b Audit (F1): rejects control chars, leading-dash = values, and Windows UNC/drive-relative/illegal paths before path.resolve & fs.lstatSync', async () => {
+    // 1. parsePreviewSmokeArgs rejects '=' starting with '-' and non-NUL control chars
+    for (const [args, expectedRe] of [
+      [['--archive=--json'], /Option --archive requires/i],
+      [['--archive= --json'], /Option --archive requires/i],
+      [['--archive', 'bad\n.tar.gz'], /Option --archive requires/i],
+      [['--archive=a.tar.gz', '--sha256-file=--json'], /Option --sha256-file requires/i],
+      [['--archive=a.tar.gz', '--sha256-file=bad\t.sha256'], /Option --sha256-file requires/i],
+      [['--screenshots-dir=--json'], /Option --screenshots-dir requires/i],
+      [['--screenshots-dir=shots\x07dir'], /Option --screenshots-dir requires/i],
+    ] as const) {
+      expect(() => parsePreviewSmokeArgs(args, REPO_ROOT), args.join(' ')).toThrow(expectedRe);
+    }
+
+    // 2. extractVerifiedReleaseArchiveToTempDir & runPreviewSmoke reject non-NUL control chars
+    await expect(
+      extractVerifiedReleaseArchiveToTempDir({ archivePath: 'bad\n.tar.gz' }),
+    ).rejects.toThrow(/Invalid archivePath/i);
+    await expect(
+      extractVerifiedReleaseArchiveToTempDir({ archivePath: 'ok.tar.gz', sha256FilePath: 'bad\t.sha256' }),
+    ).rejects.toThrow(/Invalid sha256FilePath/i);
+    await expect(
+      extractVerifiedReleaseArchiveToTempDir({ archivePath: 'ok.tar.gz', tmpRoot: 'bad\rtmp' }),
+    ).rejects.toThrow(/Invalid tmpRoot/i);
+
+    await expect(
+      runPreviewSmoke({
+        repoRoot: REPO_ROOT,
+        distDir: 'dist\nbad',
+        port: 16780,
+        seed: 42,
+        floors: 1,
+        subpath: '/nightcodex/v0.1.0/',
+        screenshotsDir: null,
+        skipDevParity: true,
+      }),
+    ).rejects.toThrow(/Invalid distDir/i);
+
+    if (process.platform === 'win32') {
+      const winBad = [
+        '\\\\attacker\\share\\target',
+        '//attacker/share/target',
+        'C:rel-target',
+        'bad*seg\\target',
+      ] as const;
+
+      for (const badPath of winBad) {
+        expect(() => parsePreviewSmokeArgs(['--archive', badPath], REPO_ROOT)).toThrow(/Refusing/i);
+        expect(() => parsePreviewSmokeArgs([`--archive=${badPath}`], REPO_ROOT)).toThrow(/Refusing/i);
+        expect(() =>
+          parsePreviewSmokeArgs(['--archive', 'ok.tar.gz', '--sha256-file', badPath], REPO_ROOT),
+        ).toThrow(/Refusing/i);
+        expect(() => parsePreviewSmokeArgs([`--screenshots-dir=${badPath}`], REPO_ROOT)).toThrow(/Refusing/i);
+
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          await expect(
+            extractVerifiedReleaseArchiveToTempDir({ archivePath: badPath }),
+            `extract.archivePath:${badPath}`,
+          ).rejects.toThrow(/Invalid archivePath.*Refusing/i);
+          await expect(
+            extractVerifiedReleaseArchiveToTempDir({ archivePath: 'ok.tar.gz', tmpRoot: badPath }),
+            `extract.tmpRoot:${badPath}`,
+          ).rejects.toThrow(/Invalid tmpRoot.*Refusing/i);
+          await expect(
+            runPreviewSmoke({
+              repoRoot: REPO_ROOT,
+              distDir: badPath,
+              port: 16780,
+              seed: 42,
+              floors: 1,
+              subpath: '/nightcodex/v0.1.0/',
+              screenshotsDir: null,
+              skipDevParity: true,
+            }),
+            `run.distDir:${badPath}`,
+          ).rejects.toThrow(/Invalid distDir.*Refusing/i);
+          await expect(
+            runPreviewSmoke({
+              repoRoot: REPO_ROOT,
+              port: 16780,
+              seed: 42,
+              floors: 1,
+              subpath: '/nightcodex/v0.1.0/',
+              screenshotsDir: badPath,
+              skipDevParity: true,
+            }),
+            `run.screenshotsDir:${badPath}`,
+          ).rejects.toThrow(/Invalid screenshotsDir.*Refusing/i);
+          const touchedUnc = lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])));
+          expect(touchedUnc, `Windows unsafe path "${badPath}" must never reach fs.lstatSync`).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+    }
+  });
 });
