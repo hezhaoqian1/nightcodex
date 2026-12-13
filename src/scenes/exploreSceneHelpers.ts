@@ -932,6 +932,32 @@ export function toBattleTurnActionFromInput(input: Input): DeferredBattleTurnAct
  * target's exact unmet bond condition & live progress from `BindingTelemetryView`,
  * keeping `'尚未满足稀有结契条件'` intact and free of forbidden terms.
  */
+const EMBEDDED_PHASE_PROGRESS_RE = /[（(]\s*(?:当前\s*)?\d+\s*\/\s*\d+\s*阶\s*[）)]/;
+const PHASE_PROGRESS_TOKEN_RE = /^\d+\/\d+阶$/;
+
+function hasEmbeddedBondProgress(label: string, progress: string): boolean {
+  const compactProgress = progress.replace(/\s+/g, '');
+  if (compactProgress.length === 0) {
+    return false;
+  }
+  if (PHASE_PROGRESS_TOKEN_RE.test(compactProgress) && EMBEDDED_PHASE_PROGRESS_RE.test(label)) {
+    return true;
+  }
+  let openIdx = -1;
+  for (let i = 0; i < label.length; i += 1) {
+    const ch = label[i];
+    if (ch === '（' || ch === '(') {
+      openIdx = i + 1;
+    } else if ((ch === '）' || ch === ')') && openIdx >= 0) {
+      if (label.slice(openIdx, i).replace(/\s+/g, '').includes(compactProgress)) {
+        return true;
+      }
+      openIdx = -1;
+    }
+  }
+  return false;
+}
+
 export function formatPactConditionBlockedWhisper(
   baseWhisper: string | null,
   binding: BindingTelemetryView | null | undefined,
@@ -952,16 +978,21 @@ export function formatPactConditionBlockedWhisper(
   const rawProgress =
     typeof binding.bondConditionProgress === 'string' ? binding.bondConditionProgress.trim() : '';
   let progressSuffix = '';
-  if (!rawLabel.includes('（')) {
-    if (rawProgress.length > 0) {
+  if (rawProgress.length > 0) {
+    if (!hasEmbeddedBondProgress(rawLabel, rawProgress)) {
       progressSuffix = `（${rawProgress}）`;
-    } else if (rawLabel.includes('护盾') && typeof binding.targetShield === 'number') {
-      const shieldFloor = Number.isFinite(binding.targetShield)
-        ? Math.floor(binding.targetShield)
-        : 0;
-      if (shieldFloor > 0) {
-        progressSuffix = `（剩盾 ${shieldFloor}）`;
-      }
+    }
+  } else if (
+    !rawLabel.includes('剩盾') &&
+    !EMBEDDED_PHASE_PROGRESS_RE.test(rawLabel) &&
+    rawLabel.includes('护盾') &&
+    typeof binding.targetShield === 'number'
+  ) {
+    const shieldFloor = Number.isFinite(binding.targetShield)
+      ? Math.floor(binding.targetShield)
+      : 0;
+    if (shieldFloor > 0) {
+      progressSuffix = `（剩盾 ${shieldFloor}）`;
     }
   }
   const targetName = typeof binding.targetName === 'string' ? binding.targetName.trim() : '';
