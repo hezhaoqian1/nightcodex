@@ -625,4 +625,303 @@ describe('[R139-Play-1][P2] Normal-encounter defeat postmortem honesty', () => {
     expect(src).not.toContain('\u2605');
     expect(findForbiddenTerm(src)).toBeNull();
   });
+
+  it('6. [R2 P2-1] F5 reload mixed-adjacent back-row partner disambiguation: shared partner falls back conservatively, unique back-row partner classifies accurately, single-read safe', () => {
+    const baseRun = withGearedFloor1Stats(createFloor1R139Run(20270169), 1);
+    const px = baseRun.dungeon.playerPos.x;
+    const py = baseRun.dungeon.playerPos.y;
+
+    // 6a. Adjacent enc_f1_bronze_lacquer (common lead: seal_lacquer) + enc_f1_elite_inscribe (elite lead: seal_inscribe, back-row: seal_lacquer)
+    //     When deathCause === 'seal_lacquer', BOTH tiers can field seal_lacquer on Floor 1 -> MUST return conservative null (keep 避开高危精锐)!
+    const sharedPartnerMixedState: RunState = {
+      ...baseRun,
+      floor: 1,
+      phase: 'gameover',
+      battle: null,
+      dungeon: {
+        ...baseRun.dungeon,
+        eliteTrials: [],
+        sanctuaries: [],
+        encounters: [
+          {
+            id: 'enc_f1_common_lacquer',
+            speciesId: 'seal_lacquer',
+            tier: 'common',
+            pos: { x: px + 1, y: py },
+            aiState: 'chasing',
+            aggroRadius: 3,
+            resolved: false,
+          },
+          {
+            id: 'enc_f1_elite_inscribe_node',
+            speciesId: 'seal_inscribe',
+            tier: 'elite',
+            pos: { x: px, y: py + 1 },
+            aiState: 'chasing',
+            aggroRadius: 3,
+            resolved: false,
+          },
+        ],
+      },
+      stats: {
+        ...baseRun.stats,
+        maxFloorReached: 1,
+        deathFloor: 1,
+        deathCause: 'seal_lacquer',
+      },
+      lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' } as SimEvent],
+    };
+
+    const sharedPartnerTip =
+      projectRunStateToViewModel(sharedPartnerMixedState, { content: CONTENT_PACK }).settlement
+        ?.defeatPostmortem ?? '';
+    assertCleanPlayerCopy(sharedPartnerTip, 'R2 P2-1 shared back-row partner conservative fallback');
+    expect(sharedPartnerTip).toContain('避开高危精锐');
+    expect(sharedPartnerTip).toContain('漆印兽');
+
+    // 6b. Adjacent enc_f1_salt_bamboo (common lead: corrode_salt, back-row: echo_bamboo) + enc_f1_elite_inscribe (elite lead: seal_inscribe, back-row: seal_lacquer)
+    //     Unique back-row partner kill by echo_bamboo -> ONLY the common encounter fields echo_bamboo on Floor 1 -> classifies as normal (omits 避开高危精锐)!
+    const uniqueNormalBackRowState: RunState = {
+      ...sharedPartnerMixedState,
+      dungeon: {
+        ...sharedPartnerMixedState.dungeon,
+        encounters: [
+          {
+            id: 'enc_f1_common_salt',
+            speciesId: 'corrode_salt',
+            tier: 'common',
+            pos: { x: px + 1, y: py },
+            aiState: 'chasing',
+            aggroRadius: 3,
+            resolved: false,
+          },
+          {
+            id: 'enc_f1_elite_inscribe_node',
+            speciesId: 'seal_inscribe',
+            tier: 'elite',
+            pos: { x: px, y: py + 1 },
+            aiState: 'chasing',
+            aggroRadius: 3,
+            resolved: false,
+          },
+        ],
+      },
+      stats: {
+        ...sharedPartnerMixedState.stats,
+        deathCause: 'echo_bamboo',
+      },
+    };
+
+    const uniqueNormalBackTip =
+      projectRunStateToViewModel(uniqueNormalBackRowState, { content: CONTENT_PACK }).settlement
+        ?.defeatPostmortem ?? '';
+    assertCleanPlayerCopy(uniqueNormalBackTip, 'R2 P2-1 unique normal back-row partner kill');
+    expect(uniqueNormalBackTip).not.toMatch(ELITE_AVOIDANCE_RE);
+    expect(uniqueNormalBackTip).toContain('竹鸣兽');
+
+    // 6c. Same mixed adjacency, killed by seal_lacquer -> ONLY enc_f1_elite_inscribe (elite) fields seal_lacquer -> keeps 避开高危精锐!
+    const uniqueEliteBackTip =
+      projectRunStateToViewModel(
+        {
+          ...uniqueNormalBackRowState,
+          stats: { ...uniqueNormalBackRowState.stats, deathCause: 'seal_lacquer' },
+        },
+        { content: CONTENT_PACK },
+      ).settlement?.defeatPostmortem ?? '';
+    assertCleanPlayerCopy(uniqueEliteBackTip, 'R2 P2-1 unique elite back-row partner kill');
+    expect(uniqueEliteBackTip).toContain('避开高危精锐');
+    expect(uniqueEliteBackTip).toContain('漆印兽');
+
+    // 6d. Single-read TOCTOU check on index.content.encounters inside detectFinalBattleTier Step 3c
+    let contentEncountersReads = 0;
+    const flippingContentBase: Record<string, unknown> = { ...CONTENT_PACK };
+    delete flippingContentBase.encounters;
+    Object.defineProperty(flippingContentBase, 'encounters', {
+      enumerable: true,
+      get() {
+        if (!(new Error().stack ?? '').includes('detectFinalBattleTier')) {
+          return CONTENT_PACK.encounters;
+        }
+        contentEncountersReads += 1;
+        return contentEncountersReads === 1 ? CONTENT_PACK.encounters : undefined;
+      },
+    });
+    const flippingVm = projectRunStateToViewModel(sharedPartnerMixedState, {
+      content: flippingContentBase as unknown as typeof CONTENT_PACK,
+    });
+    expect(contentEncountersReads).toBe(1);
+    const flippingTip = flippingVm.settlement?.defeatPostmortem ?? '';
+    assertCleanPlayerCopy(flippingTip, 'R2 P2-1 single-read content.encounters');
+    expect(flippingTip).toContain('避开高危精锐');
+  });
+
+  it('7. [R2 P2-2] Step ordering & resolved rejection: won elite followed by same-tick Turn-0 normal wipe OR explore-trap gameover never leaks cached elite encounterId', () => {
+    const baseRun = withGearedFloor1Stats(createFloor1R139Run(20270169), 1);
+    const eliteEnc = baseRun.dungeon.encounters.find((e) => !e.resolved && e.tier === 'elite')!;
+    const commonEnc = baseRun.dungeon.encounters.find((e) => !e.resolved && e.tier === 'common')!;
+    const stagedRun: RunState = {
+      ...baseRun,
+      dungeon: {
+        ...baseRun.dungeon,
+        encounters: baseRun.dungeon.encounters.map((enc) =>
+          enc.id === commonEnc.id
+            ? { ...enc, speciesId: 'corrode_salt' }
+            : enc.id === eliteEnc.id
+              ? { ...enc, speciesId: 'echo_knell' }
+              : enc,
+        ),
+      },
+    };
+    const knellElite = stagedRun.dungeon.encounters.find((e) => e.id === eliteEnc.id)!;
+    const saltCommon = stagedRun.dungeon.encounters.find((e) => e.id === commonEnc.id)!;
+
+    // 7a. Observe live elite battle -> win elite (resolved: true) -> WITHOUT intermediate explore getSnapshot(),
+    //     jump straight to Turn-0 wipe on normal encounter (encounter_triggered: common, battle: null).
+    //     Cached lastBattleEncounterId is STILL eliteEnc.id, yet MUST classify as normal (omits 避开高危精锐)!
+    const eliteBattle = enterEncounterBattle(stagedRun, knellElite, true);
+    let liveState: RunState = eliteBattle;
+    const sourceA = createLiveViewModelSource(() => liveState, { content: CONTENT_PACK });
+    expect(sourceA.getSnapshot().battle).not.toBeNull();
+
+    const sameTickNormalTurn0Wipe: RunState = {
+      ...stagedRun,
+      phase: 'gameover',
+      battle: null,
+      dungeon: {
+        ...stagedRun.dungeon,
+        playerPos: { x: saltCommon.pos.x, y: saltCommon.pos.y },
+        encounters: stagedRun.dungeon.encounters.map((enc) =>
+          enc.id === eliteEnc.id
+            ? { ...enc, resolved: true }
+            : enc.id === commonEnc.id
+              ? { ...enc, resolved: false }
+              : { ...enc, resolved: true },
+        ),
+      },
+      stats: {
+        ...stagedRun.stats,
+        battlesWon: 2,
+        deathFloor: 1,
+        deathCause: 'corrode_salt',
+      },
+      lastEvents: [
+        {
+          type: 'encounter_triggered',
+          encounterId: commonEnc.id,
+          speciesId: 'corrode_salt',
+          tier: 'common',
+          initiatedBy: 'enemy',
+        },
+        { type: 'phase_changed', from: 'battle', to: 'gameover' },
+      ],
+    };
+    liveState = sameTickNormalTurn0Wipe;
+    const turn0Tip = sourceA.getSnapshot().settlement?.defeatPostmortem ?? '';
+    assertCleanPlayerCopy(turn0Tip, 'R2 P2-2 same-tick normal turn-0 wipe after won elite');
+    expect(turn0Tip).not.toMatch(ELITE_AVOIDANCE_RE);
+    expect(turn0Tip).toContain('盐蚀兽');
+
+    // 7b. Even WITHOUT encounter_triggered in lastEvents (multi-turn normal wipe after skipping explore snapshot),
+    //     resolved elite encounterId MUST be rejected so adjacent unresolved normal encounter wins!
+    const multiTurnSkippedExploreWipe: RunState = {
+      ...sameTickNormalTurn0Wipe,
+      lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+    };
+    let liveStateB: RunState = eliteBattle;
+    const sourceB = createLiveViewModelSource(() => liveStateB, { content: CONTENT_PACK });
+    sourceB.getSnapshot();
+    liveStateB = multiTurnSkippedExploreWipe;
+    const skippedExploreTip = sourceB.getSnapshot().settlement?.defeatPostmortem ?? '';
+    assertCleanPlayerCopy(skippedExploreTip, 'R2 P2-2 resolved cached elite rejected');
+    expect(skippedExploreTip).not.toMatch(ELITE_AVOIDANCE_RE);
+    expect(skippedExploreTip).toContain('盐蚀兽');
+
+    // 7c. Explore-trap gameover (phase_changed: explore -> gameover) with stale cached lastBattleEncounterId
+    //     pointing to an unresolved common encounter MUST NOT classify the explore trap death as a normal battle!
+    const normalBattle = enterEncounterBattle(stagedRun, saltCommon, true);
+    let liveStateC: RunState = normalBattle;
+    const sourceC = createLiveViewModelSource(() => liveStateC, { content: CONTENT_PACK });
+    sourceC.getSnapshot();
+    const exploreTrapGameover: RunState = {
+      ...stagedRun,
+      phase: 'gameover',
+      battle: null,
+      dungeon: {
+        ...stagedRun.dungeon,
+        encounters: stagedRun.dungeon.encounters.map((enc) =>
+          enc.id === commonEnc.id ? { ...enc, resolved: false } : { ...enc, resolved: true },
+        ),
+      },
+      stats: {
+        ...stagedRun.stats,
+        deathFloor: 1,
+        deathCause: 'party_defeated',
+      },
+      lastEvents: [{ type: 'phase_changed', from: 'explore', to: 'gameover' }],
+    };
+    liveStateC = exploreTrapGameover;
+    const exploreTrapTip = sourceC.getSnapshot().settlement?.defeatPostmortem ?? '';
+    assertCleanPlayerCopy(exploreTrapTip, 'R2 P2-2 explore trap gameover with stale cached common battle');
+    // Conservative null tier -> legacy unnamed fallback ('遇强敌可借五行克制...先避高危精锐...') rather than normal battle wording
+    expect(exploreTrapTip).toContain('遇强敌可借五行克制');
+  });
+
+  it('8. [R2 P2-3] seed: NaN / floor: NaN battle -> gameover transition preserves lastBattleEncounterId via Object.is', () => {
+    const baseRun = withGearedFloor1Stats(createFloor1R139Run(20270169), 1);
+    const commonEnc = baseRun.dungeon.encounters.find((e) => !e.resolved && e.tier === 'common')!;
+    const normalBattle = stageLethalBattle(
+      enterEncounterBattle(baseRun, { ...commonEnc, speciesId: 'corrode_salt' }, false),
+      'corrode_salt',
+      'echo_bamboo',
+    );
+    const px = normalBattle.dungeon.playerPos.x;
+    const py = normalBattle.dungeon.playerPos.y;
+    const activeEnc = normalBattle.dungeon.encounters.find(
+      (e) => e.id === normalBattle.battle!.encounterId,
+    )!;
+    // Put an unresolved elite adjacent too, plus ambiguous DoT deathCause, so ONLY preserved lastBattleEncounterId
+    // can accurately classify the battle as normal!
+    const adjacentElite: EncounterNode = {
+      id: 'enc_nan_adj_elite',
+      speciesId: 'echo_knell',
+      tier: 'elite',
+      pos: { x: px + (px === activeEnc.pos.x ? 1 : 0), y: py + (py === activeEnc.pos.y ? 1 : 0) },
+      aiState: 'idle',
+      aggroRadius: 3,
+      resolved: false,
+    };
+    const nanBattleState: RunState = {
+      ...normalBattle,
+      seed: Number.NaN,
+      floor: Number.NaN,
+      dungeon: {
+        ...normalBattle.dungeon,
+        encounters: [
+          { ...activeEnc, speciesId: 'corrode_salt', tier: 'common', resolved: false },
+          adjacentElite,
+        ],
+      },
+    };
+    const nanGameoverState: RunState = {
+      ...nanBattleState,
+      phase: 'gameover',
+      battle: null,
+      stats: {
+        ...nanBattleState.stats,
+        maxFloorReached: 1,
+        deathFloor: 1,
+        deathCause: 'corrode_dot',
+      },
+      lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+    };
+
+    let liveState: RunState = nanBattleState;
+    const source = createLiveViewModelSource(() => liveState, { content: CONTENT_PACK });
+    expect(source.getSnapshot().battle).not.toBeNull();
+
+    liveState = nanGameoverState;
+    const nanTip = source.getSnapshot().settlement?.defeatPostmortem ?? '';
+    assertCleanPlayerCopy(nanTip, 'R2 P2-3 NaN seed/floor battle -> gameover');
+    expect(nanTip).not.toMatch(ELITE_AVOIDANCE_RE);
+  });
 });
