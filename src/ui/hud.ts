@@ -4508,12 +4508,14 @@ export function mountHud(
     if (isNonElementNode(el)) {
       return true;
     }
-    if (isNodeSelfHidden(el, true)) {
+    // Pass 1 (Zero getComputedStyle): short-circuit on hidden/inline-hidden attributes across el + ancestors
+    if (isNodeSelfHidden(el, false)) {
       return true;
     }
     if (safeClosest(el, '[hidden]') != null) {
       return true;
     }
+    const ancestors: unknown[] = [];
     let cur: unknown = getNextParentSafe(el);
     let hops = 0;
     while (
@@ -4523,11 +4525,21 @@ export function mountHud(
       !isNonElementNode(cur) &&
       hops < 64
     ) {
-      if (isNodeSelfHidden(cur, true)) {
+      if (isNodeSelfHidden(cur, false)) {
         return true;
       }
+      ancestors.push(cur);
       cur = getNextParentSafe(cur);
       hops += 1;
+    }
+    // Pass 2 (Computed style only when Pass 1 looks visible)
+    if (isNodeSelfHidden(el, true)) {
+      return true;
+    }
+    for (let i = 0; i < ancestors.length; i += 1) {
+      if (isNodeSelfHidden(ancestors[i], true)) {
+        return true;
+      }
     }
     return false;
   }
@@ -8667,7 +8679,9 @@ export function mountHud(
     let nextSig = String(active.length);
     for (let i = 0; i < active.length; i += 1) {
       const b = active[i]!;
-      nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
+      const safeLabelForSig =
+        typeof b.label === 'string' && b.label.trim().length > 0 ? b.label.trim() : b.tag;
+      nextSig += `\u001e${b.tag}\u001f${safeLabelForSig}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
     }
     if (nextSig === lastRelicSynergySignature) {
       if (
@@ -8686,18 +8700,28 @@ export function mountHud(
     synergyStrip.hidden = false;
     synergyButtonByTag.clear();
 
+    const isCrowdedSynergies = active.length >= 5;
     const pills: HTMLButtonElement[] = [];
     for (let i = 0; i < active.length; i += 1) {
       const badge = active[i]!;
       const isTier2 = badge.tier === 2;
       const safeCount = safeInt(badge.count, isTier2 ? 3 : 2);
+      const safeLabel =
+        typeof badge.label === 'string' && badge.label.trim().length > 0
+          ? badge.label.trim()
+          : badge.tag;
       const fallbackLabel = isTier2
-        ? `❖ ${badge.label} ${safeCount}件·极鸣`
-        : `✦ ${badge.label} ${safeCount}件`;
-      const labelText =
+        ? `❖ ${safeLabel} ${safeCount}件·极鸣`
+        : `✦ ${safeLabel} ${safeCount}件`;
+      const fullLabelText =
         typeof badge.pillLabel === 'string' && badge.pillLabel.trim().length > 0
           ? badge.pillLabel.trim()
           : fallbackLabel;
+      const labelText = isCrowdedSynergies
+        ? isTier2
+          ? `❖ ${safeLabel}${safeCount}·极`
+          : `✦ ${safeLabel}${safeCount}`
+        : fullLabelText;
       const pill = createEl(
         'button',
         isTier2 ? 'nc-synergy-pill nc-synergy-pill--tier2 nc-num' : 'nc-synergy-pill nc-num',
@@ -8710,7 +8734,7 @@ export function mountHud(
       const tipText =
         typeof badge.tooltip === 'string' && badge.tooltip.trim().length > 0
           ? badge.tooltip.trim()
-          : `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`;
+          : `${safeLabel} ${safeCount}件：${badge.activeBonusSummary}`;
       pill.title = tipText;
       pill.setAttribute('aria-label', tipText);
       synergyButtonByTag.set(badge.tag, pill);
@@ -11994,15 +12018,20 @@ export function mountHud(
       vm.pendingVault != null ||
       vm.altarOffer != null ||
       vm.eliteTrialOffer != null;
-    const otherDialogVisibleForMixer =
+    const needsOtherDialogCheckForMixer =
       mixerOpen &&
       !hasExploreBlockingModal &&
       vm.settlement == null &&
       vm.phase !== 'victory' &&
       vm.phase !== 'gameover' &&
-      vm.phase !== 'base_camp'
+      vm.phase !== 'base_camp';
+    const needsOtherDialogCheckForParty =
+      pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null;
+    const otherDialogVisiblePreWrite =
+      needsOtherDialogCheckForMixer || needsOtherDialogCheckForParty
         ? hasOtherVisibleDialog()
         : false;
+    const otherDialogVisibleForMixer = needsOtherDialogCheckForMixer && otherDialogVisiblePreWrite;
 
     const safeFloor = safeInt(vm.dungeon.floor, 1);
     const safeMaxFloor = safeInt(vm.dungeon.maxFloor, 1);
@@ -12442,7 +12471,7 @@ export function mountHud(
       (lastInBattleOutro ||
         inBattleChanged ||
         lastHasPartyBlockingModal ||
-        hasOtherVisibleDialog())
+        otherDialogVisiblePreWrite)
     ) {
       closePartyAffixPopover();
     }
