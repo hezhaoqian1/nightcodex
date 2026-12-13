@@ -5751,16 +5751,18 @@ function transitionExploreToPartyDefeated(
   dungeon: DungeonFloor = state.dungeon,
   nextStepsTaken: number = sanitizeSafeNonNegStatInt(state.stats.stepsTaken),
 ): RunState {
+  const safeFloor = sanitizeFloorNumber(state.floor);
   return {
     ...stripExplorePendingAndFalseFlags(state),
     tick: nextTick,
     phase: 'gameover',
+    floor: safeFloor,
     dungeon,
     battle: null,
     stats: {
       ...state.stats,
       stepsTaken: sanitizeSafeNonNegStatInt(nextStepsTaken),
-      deathFloor: state.floor,
+      deathFloor: safeFloor,
       deathCause: 'party_defeated',
     },
     lastEvents: [...priorEvents, { type: 'phase_changed', from: 'explore', to: 'gameover' }],
@@ -5789,19 +5791,19 @@ function enterBattle(
       safeStepsTaken,
     );
   }
+  const safeFloor = sanitizeFloorNumber(state.floor);
   const cursor = createRngCursor(rngState);
   const isBoss = eliteTrialContext === undefined && encounter.tier === 'boss';
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
   const explicitResolved =
     eliteTrialContext === undefined
-      ? resolveEncounterWithSlots(encounter, state.floor, state.seed, content)
+      ? resolveEncounterWithSlots(encounter, safeFloor, state.seed, content)
       : undefined;
   const explicitSlots = explicitResolved?.slots;
   let matchedEncounterEntry: FloorEncounterEntry | undefined = explicitResolved?.entry;
   let enemies: CreatureInstance[] = [];
 
   if (eliteTrialContext !== undefined) {
-    const safeFloor = Math.max(1, Math.floor(state.floor));
     const trialSlots: readonly FloorEncounterEnemySlot[] = [
       {
         speciesId: encounter.speciesId,
@@ -5825,7 +5827,7 @@ function enterBattle(
       const scaledSlot = applyDifficultyToEncounterSlot(slot, difficulty);
       const baseEnemy = createEnemyCreatureFromSlot(
         scaledSlot,
-        state.floor,
+        safeFloor,
         cursor.nextUint32(),
         content,
       );
@@ -5835,14 +5837,14 @@ function enterBattle(
     for (const slot of explicitSlots) {
       const scaledSlot = applyDifficultyToEncounterSlot(slot, difficulty);
       enemies.push(
-        createEnemyCreatureFromSlot(scaledSlot, state.floor, cursor.nextUint32(), content),
+        createEnemyCreatureFromSlot(scaledSlot, safeFloor, cursor.nextUint32(), content),
       );
     }
   } else {
     const leadUidSeed = cursor.nextUint32();
     const partnerSelection = resolvePartnerSelection(
       encounter,
-      state.floor,
+      safeFloor,
       state.seed,
       cursor,
       content,
@@ -5850,12 +5852,12 @@ function enterBattle(
     const partnerSpeciesId = partnerSelection.partnerSpeciesId;
     matchedEncounterEntry =
       partnerSelection.matchedEntry ??
-      resolveMatchedEncounterEntryWithoutSlots(encounter, state.floor, state.seed, content);
+      resolveMatchedEncounterEntryWithoutSlots(encounter, safeFloor, state.seed, content);
     const hasPartner = partnerSpeciesId !== undefined;
     const leadEnemy = applyDifficultyToFallbackEnemy(
       createEnemyCreature(
         encounter,
-        state.floor,
+        safeFloor,
         leadUidSeed,
         content,
         hasPartner ? 'duo_front' : 'solo',
@@ -5874,7 +5876,7 @@ function enterBattle(
       const backEnemy = applyDifficultyToFallbackEnemy(
         createEnemyCreature(
           partnerEncounter,
-          state.floor,
+          safeFloor,
           cursor.nextUint32(),
           content,
           'duo_back',
@@ -5891,7 +5893,7 @@ function enterBattle(
       ? matchedEncounterEntry.encounterId.trim()
       : encounter.id;
   let bossState = isBoss
-    ? createInitialBossBattleState(state.floor, bossEncounterId, enemies[0])
+    ? createInitialBossBattleState(safeFloor, bossEncounterId, enemies[0])
     : undefined;
   const canonicalBossSpeciesId =
     isBoss &&
@@ -5930,7 +5932,7 @@ function enterBattle(
       type: 'boss_appeared',
       encounterId: encounter.id,
       speciesId: enemies[0]?.speciesId ?? effectiveEncounterSpeciesId,
-      floor: state.floor,
+      floor: safeFloor,
     });
   }
   events.push({
@@ -6034,7 +6036,7 @@ function enterBattle(
       const enterTransition = applyBossPhaseTransitionIfNeeded({
         bossState,
         enemies: passiveState.enemies,
-        floor: state.floor,
+        floor: safeFloor,
         content,
         nextUidSeed: () => cursor.nextUint32(),
       });
@@ -6153,7 +6155,7 @@ function enterBattle(
     const enterTransition = applyBossPhaseTransitionIfNeeded({
       bossState,
       enemies,
-      floor: state.floor,
+      floor: safeFloor,
       content,
       nextUidSeed: () => cursor.nextUint32(),
     });
@@ -6189,6 +6191,7 @@ function enterBattle(
       tick: nextTick,
       rngState: cursor.getState(),
       phase: 'gameover',
+      floor: safeFloor,
       dungeon: effectiveDungeon,
       party: nextParty,
       codex: nextCodex,
@@ -6199,7 +6202,7 @@ function enterBattle(
         damageDealt: enterDamageDealt,
         damageTaken: enterDamageTaken,
         creaturesLost: enterCreaturesLost,
-        deathFloor: state.floor,
+        deathFloor: safeFloor,
         deathCause: effectiveEncounterSpeciesId,
       },
       lastEvents: events,
@@ -6223,7 +6226,7 @@ function enterBattle(
         party: recoveredParty,
         relics: nextRelics,
         rngState: nextRngState,
-        floor: state.floor,
+        floor: safeFloor,
         maxFloors: state.maxFloors,
         floorHostility: nextFloorHostility,
         bossPacted: bossState.bossPacted === true,
@@ -6250,7 +6253,7 @@ function enterBattle(
           eliteTrialRewardKind: eliteTrialContext.trial.rewardKind,
         },
         seed: state.seed,
-        floor: state.floor,
+        floor: safeFloor,
         floorHostility: nextFloorHostility,
         dungeon: resolvedDungeon,
         party: recoveredParty,
@@ -6273,6 +6276,7 @@ function enterBattle(
       tick: nextTick,
       rngState: nextRngState,
       phase: 'explore',
+      floor: safeFloor,
       floorHostility: nextFloorHostility,
       dungeon: resolvedDungeon,
       party: recoveredParty,
@@ -6390,6 +6394,7 @@ function enterBattle(
     tick: nextTick,
     rngState: cursor.getState(),
     phase: 'battle',
+    floor: safeFloor,
     dungeon: effectiveDungeon,
     party: nextParty,
     codex: nextCodex,
@@ -6592,16 +6597,30 @@ function handleDescend(
   if (!state.dungeon.stairsUnlocked) {
     return withIgnored(state, nextTick, input, 'boss_locks_stairs');
   }
-  if (state.floor >= state.maxFloors) {
+  const safeCurrentFloor = sanitizeFloorNumber(state.floor);
+  const safeMaxFloors = sanitizeSafePosStatInt(state.maxFloors, safeCurrentFloor);
+  if (safeCurrentFloor >= safeMaxFloors) {
+    const safeMaxFloorReached = Math.max(
+      sanitizeSafePosStatInt(state.stats.maxFloorReached, safeCurrentFloor),
+      safeCurrentFloor,
+    );
     return {
       ...stripExplorePendingAndFalseFlags(state),
       tick: nextTick,
       phase: 'victory',
+      floor: safeCurrentFloor,
+      maxFloors: safeMaxFloors,
+      stats: Object.is(state.stats.maxFloorReached, safeMaxFloorReached)
+        ? state.stats
+        : {
+            ...state.stats,
+            maxFloorReached: safeMaxFloorReached,
+          },
       lastEvents: [{ type: 'phase_changed', from: 'explore', to: 'victory' }],
     };
   }
 
-  const nextFloor = state.floor + 1;
+  const nextFloor = Math.min(Number.MAX_SAFE_INTEGER, safeCurrentFloor + 1);
   const cursor = createRngCursor(state.rngState);
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
   const descendRelicProfile = computeRelicCombatProfile(
@@ -6614,13 +6633,13 @@ function handleDescend(
   const dedupeEncounters = state.dedupeFloorEncounters === true;
   const prevFloorPairKeys =
     dedupeEncounters && content !== undefined && content.encounters.length > 0
-      ? collectFloorEncounterPairKeys(state.dungeon, state.floor, state.seed, content)
+      ? collectFloorEncounterPairKeys(state.dungeon, safeCurrentFloor, state.seed, content)
       : undefined;
   const rawNextDungeon = generateDungeonFloor(
     cursor,
     buildDungeonConfig(
       nextFloor,
-      state.maxFloors,
+      safeMaxFloors,
       content,
       cursor,
       descendRelicProfile.visionRadiusDelta,
@@ -6652,12 +6671,12 @@ function handleDescend(
     isBossFloor: nextDungeon.isBossFloor,
   });
 
-  const safeNextFloor = sanitizeSafePosStatInt(nextFloor, 1);
   return {
     ...stripExplorePendingAndFalseFlags(state),
     tick: nextTick,
     rngState: cursor.getState(),
     floor: nextFloor,
+    maxFloors: safeMaxFloors,
     floorHostility: Math.max(
       0,
       difficulty.floorHostilityStart + descendRelicProfile.floorHostilityDelta,
@@ -6667,8 +6686,8 @@ function handleDescend(
     stats: {
       ...state.stats,
       maxFloorReached: Math.max(
-        sanitizeSafePosStatInt(state.stats.maxFloorReached, safeNextFloor),
-        safeNextFloor,
+        sanitizeSafePosStatInt(state.stats.maxFloorReached, nextFloor),
+        nextFloor,
       ),
     },
     lastEvents: descendEvents,
