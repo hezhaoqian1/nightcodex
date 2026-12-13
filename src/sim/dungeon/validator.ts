@@ -664,6 +664,37 @@ interface SecretRoomSnapshot {
   readonly chamberTiles: readonly (Point | null)[] | null;
 }
 
+function createEmptyFloorMetrics(): DungeonFloorMetrics {
+  return {
+    roomCount: 0,
+    roomKindCounts: {
+      spawn: 0,
+      normal: 0,
+      shrine: 0,
+      stairs: 0,
+      vault: 0,
+      altar: 0,
+      elite: 0,
+    },
+    walkableTiles: 0,
+    stairsDistance: -1,
+    encounterCount: 0,
+    shrineCount: 0,
+    sanctuaryCount: 0,
+    vaultCount: 0,
+    altarCount: 0,
+    eliteTrialCount: 0,
+    trapCount: 0,
+    secretRoomCount: 0,
+    hasDetourLoop: false,
+    stairsRoomWidth: 0,
+    stairsRoomHeight: 0,
+    stairsRoomPillarCount: 0,
+    meanRoomAspectRatio: 0,
+    corridorEncounterCount: 0,
+  };
+}
+
 /**
  * Validates every structural, reachability, placement, FOV, boss-contract,
  * shrine-integrity, vault-integrity, altar-integrity, elite-trial-integrity,
@@ -673,6 +704,13 @@ export function validateDungeonFloor(
   floor: DungeonFloor,
   options?: ValidateDungeonOptions,
 ): DungeonValidationResult {
+  if (!isPlainObject(floor)) {
+    return {
+      ok: false,
+      errors: ['Floor must be a plain object'],
+      metrics: createEmptyFloorMetrics(),
+    };
+  }
   const errors: string[] = [];
   const {
     width,
@@ -4304,7 +4342,11 @@ export function validateDungeonBatch(
   generateForSeed: (seed: number, index: number) => DungeonFloor,
   options?: ValidateDungeonOptions,
 ): DungeonBatchReport {
-  const totalSeeds = seeds.length;
+  const rawSeedCount =
+    Array.isArray(seeds) && typeof generateForSeed === 'function'
+      ? seeds.length
+      : 0;
+  let totalSeeds = 0;
   let passedSeeds = 0;
   let failedSeeds = 0;
   const firstFailures: DungeonBatchFailure[] = [];
@@ -4332,9 +4374,10 @@ export function validateDungeonBatch(
 
   let floorsWithDetourLoop = 0;
 
-  for (let i = 0; i < totalSeeds; i++) {
+  for (let i = 0; i < rawSeedCount; i++) {
     const seed = seeds[i];
     if (seed === undefined) continue;
+    totalSeeds++;
     const floor = generateForSeed(seed, i);
     const result = validateDungeonFloor(floor, options);
 
@@ -4343,9 +4386,19 @@ export function validateDungeonBatch(
     } else {
       failedSeeds++;
       if (firstFailures.length < MAX_RECORDED_FAILURES) {
+        let failureFloorIndex = 0;
+        if (isPlainObject(floor)) {
+          const rawFloorIndex: unknown = floor.floorIndex;
+          if (
+            typeof rawFloorIndex === 'number' &&
+            Number.isFinite(rawFloorIndex)
+          ) {
+            failureFloorIndex = rawFloorIndex;
+          }
+        }
         firstFailures.push({
           seed,
-          floorIndex: floor.floorIndex,
+          floorIndex: failureFloorIndex,
           errors: result.errors,
         });
       }

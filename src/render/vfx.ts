@@ -10287,8 +10287,8 @@ export class BattleVfxDirector {
         return true;
       }
       if (isLevelUp) {
-        // Explore-stage level-up banners exclude ONLY explore HUD zones (top bar, whisper bar, top-right minimap, bottom party dock, expanded bottom-right relic panel)
-        if (candX + effHalfW > 1050 && topY < 316) {
+        // Explore-stage level-up banners exclude ONLY explore HUD zones (top bar, whisper bar, top-right 222px minimap, bottom party dock, expanded bottom-right relic panel)
+        if (candX + effHalfW > 1032 && topY < 344) {
           return true;
         }
         continue;

@@ -480,6 +480,42 @@ const PHASE_SEED_COURTYARD_MOTE = hashVisualSeed(PHASE_SEED_COURTYARD_MOTE_STR);
 const PHASE_SEED_COURTYARD_PLINTH_STR = 'floor:f1:plinth:';
 const PHASE_SEED_COURTYARD_PLINTH = hashVisualSeed(PHASE_SEED_COURTYARD_PLINTH_STR);
 
+/**
+ * 1F「残灯外庭」Pass 2a-courtyard subtractive warm amber hearth wash
+ * (`#301600`, raw L = 0.01202 < L(floorWash) = 0.01636, B = 0).
+ */
+export const COURTYARD_HEARTH_AMBER_WASH = '#301600';
+/**
+ * 1F「残灯外庭」Pass 2a-courtyard warm bronze-fillet octagonal stone-lantern ring
+ * (`#381900`, raw L = 0.01536).
+ */
+export const COURTYARD_HEARTH_BRONZE_FILLET = '#381900';
+
+/** Maximum simultaneous 1F courtyard hearth-glow emitters per frame. */
+const MAX_COURTYARD_HEARTH_EMITTERS = 16;
+/** Pre-ambient focal/sconce/player budget so room-wide plinth anchors always reserve >= 6 slots. */
+const MAX_COURTYARD_HEARTH_PRE_AMBIENT = 10;
+/** Flat stride per emitter in SCRATCH_COURTYARD_HEARTH_EMITTERS / OVERFLOW: [gx, gy, tier] (0=focal/sconce, 1=player, 2=ambient plinth). */
+const COURTYARD_HEARTH_EMITTER_STRIDE = 3;
+/** Flat stride per precomputed hearth draw in SCRATCH_COURTYARD_HEARTH_DRAWS: [cx, cy, alphaA, alphaB]. */
+const COURTYARD_HEARTH_DRAW_STRIDE = 4;
+/** Reusable flat numeric scratch buffers for 1F Pass 2a-courtyard hearth glow (zero per-frame heap allocations). */
+const SCRATCH_COURTYARD_HEARTH_EMITTERS: number[] = [];
+const SCRATCH_COURTYARD_HEARTH_OVERFLOW: number[] = [];
+const SCRATCH_COURTYARD_HEARTH_DRAWS: number[] = [];
+const SCRATCH_COURTYARD_HEARTH_CLIP_CELLS: number[] = [];
+
+const COURTYARD_HEARTH_PERIOD_SEC = 4.6;
+const COURTYARD_HEARTH_TWO_PI_OVER_PERIOD = (Math.PI * 2) / COURTYARD_HEARTH_PERIOD_SEC;
+const COURTYARD_HEARTH_FOCAL_PEAK_A = 0.8;
+const COURTYARD_HEARTH_PLAYER_PEAK_A = 0.7;
+const COURTYARD_HEARTH_AMBIENT_PEAK_A = 0.62;
+const COURTYARD_HEARTH_FOCAL_PEAK_B = 0.86;
+const COURTYARD_HEARTH_PLAYER_PEAK_B = 0.76;
+const COURTYARD_HEARTH_AMBIENT_PEAK_B = 0.68;
+const PHASE_SEED_COURTYARD_HEARTH_STR = 'courtyard_hearth:f1:';
+const PHASE_SEED_COURTYARD_HEARTH = hashVisualSeed(PHASE_SEED_COURTYARD_HEARTH_STR);
+
 /** Precomputed per-mote phase, horizontal sway, and vertical rise fractions (strictly within [-1, 1] * maxDrift). */
 const COURTYARD_MOTE_PHASE_OFFSETS: readonly number[] = Object.freeze([0, 1 / 3, 2 / 3]);
 const COURTYARD_MOTE_BASE_X_FRAC: readonly number[] = Object.freeze([-0.34, 0.04, 0.36]);
@@ -1294,7 +1330,7 @@ function drawThemedRuinWall(
   // Floor-themed lichen / mineral patina tucked into wall mortar.
   const accentChance = themedFloor === 2 || themedFloor === 4 ? 0.22 : 0.14;
   if (nextWallRng() < accentChance) {
-    ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+    ctx.fillStyle = withAlpha(themedFloor === 2 ? STELE_STONE_MOSS_DARK : p.accentDark, 0.38);
     fillScaledEllipse(
       ctx,
       topBrickX + (nextWallRng() - 0.5) * size * 0.08,
@@ -1303,7 +1339,7 @@ function drawThemedRuinWall(
       Math.max(0.7, size * 0.019),
     );
     if (nextWallRng() < 0.5) {
-      ctx.fillStyle = withAlpha(p.accentMid, 0.24);
+      ctx.fillStyle = withAlpha(themedFloor === 2 ? STELE_PEDESTAL_MOSS_MID : p.accentMid, 0.24);
       fillScaledEllipse(
         ctx,
         topBrickX + size * 0.02,
@@ -1367,6 +1403,9 @@ const PEDESTAL_ECHO_PAD = 0.54;
 const PEDESTAL_ECHO_C0 = Math.cos(PEDESTAL_ECHO_PAD);
 const PEDESTAL_ECHO_S0 = Math.sin(PEDESTAL_ECHO_PAD);
 const PEDESTAL_ECHO_MIN_TILE_SIZE = 32;
+/** Dedicated moss-celadon stone-lichen hexes for 2F static pedestals & wall mortar (isolates static stone from frost-aqua #277580). */
+const STELE_STONE_MOSS_DARK = '#1C2C21';
+const STELE_PEDESTAL_MOSS_MID = '#314939';
 
 /**
  * Draws the floor-coupled architectural stone pedestal framing special-room floor seals on Floors 2–5.
@@ -1492,8 +1531,8 @@ export function drawFloorCoupledSealPedestal(
       const rMossIn = rMinSafe + mossHw + 0.05;
       const rMossOut = rMaxSafe - mossHw - 0.05;
 
-      writeSafeGlobalAlpha(ctx, baseAlpha * 0.48);
-      ctx.strokeStyle = p.accentMid;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.3);
+      ctx.strokeStyle = STELE_PEDESTAL_MOSS_MID;
       ctx.lineWidth = mossLw;
       ctx.beginPath();
       for (let q = 0; q < 4; q += 1) {
@@ -2836,6 +2875,8 @@ function packCellCoord(x: number, y: number): number | string {
 
 /** Cached intrinsic `Map.prototype.size` getter for O(1) zero-alloc `[[MapData]]` slot checks. */
 const MAP_PROTOTYPE_SIZE_GET = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get;
+const OBJECT_TO_STRING = Object.prototype.toString;
+const OBJECT_HAS_OWN = Object.prototype.hasOwnProperty;
 
 function isValidLookupMap(
   candidate: unknown,
@@ -2848,7 +2889,13 @@ function isValidLookupMap(
     if (typeof getFn !== 'function') {
       return false;
     }
-    if (getFn === Map.prototype.get && typeof MAP_PROTOTYPE_SIZE_GET === 'function') {
+    if (
+      typeof MAP_PROTOTYPE_SIZE_GET === 'function' &&
+      (getFn === Map.prototype.get ||
+        (OBJECT_TO_STRING.call(candidate) === '[object Map]' &&
+          !OBJECT_HAS_OWN.call(candidate, 'get') &&
+          getFn.name === 'get'))
+    ) {
       MAP_PROTOTYPE_SIZE_GET.call(candidate);
     }
     return true;
@@ -2908,7 +2955,13 @@ function resolveSafeIterableLookupMap(
     if (typeof valuesFn !== 'function') {
       return null;
     }
-    if (valuesFn === Map.prototype.values && typeof MAP_PROTOTYPE_SIZE_GET === 'function') {
+    if (
+      typeof MAP_PROTOTYPE_SIZE_GET === 'function' &&
+      (valuesFn === Map.prototype.values ||
+        (OBJECT_TO_STRING.call(lookup) === '[object Map]' &&
+          !OBJECT_HAS_OWN.call(lookup, 'values') &&
+          valuesFn.name === 'values'))
+    ) {
       MAP_PROTOTYPE_SIZE_GET.call(lookup);
     }
     return lookup;
@@ -4041,7 +4094,7 @@ export function drawCorridorDepthPass(
   drawCorridorDepthPassInternal(
     ctx,
     onScreenCells,
-    gridCells,
+    gridCells ?? null,
     gridWidth,
     gridHeight,
     sanitizePublicCellLookup(cellLookup),
@@ -4064,14 +4117,12 @@ function drawCorridorDepthPassInternal(
   tileSize: number,
   floor: FloorNumber,
 ): void {
+  const onScreenLen = readSafeCellListLength(onScreenCells);
   if (
     !hasBasicCanvasCtx(ctx) ||
     typeof ctx.closePath !== 'function' ||
     typeof ctx.translate !== 'function' ||
-    onScreenCells === null ||
-    onScreenCells === undefined ||
-    typeof onScreenCells.length !== 'number' ||
-    onScreenCells.length === 0 ||
+    onScreenLen === 0 ||
     !Number.isFinite(originX) ||
     !Number.isFinite(originY) ||
     !Number.isFinite(tileSize) ||
@@ -4096,18 +4147,14 @@ function drawCorridorDepthPassInternal(
   const abyssFeather = tileSize * 0.34;
   const twilightFeather = tileSize * 0.28;
   const mistFeather = tileSize * 0.14;
-  const hasValidGridDims =
-    Number.isInteger(gridWidth) &&
-    Number.isInteger(gridHeight) &&
-    gridWidth > 0 &&
-    gridHeight > 0;
+  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
 
   ctx.save();
   try {
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
 
-    for (let i = 0; i < onScreenCells.length; i += 1) {
+    for (let i = 0; i < onScreenLen; i += 1) {
       const cell = onScreenCells[i];
       if (
         cell === undefined ||
@@ -4136,9 +4183,8 @@ function drawCorridorDepthPassInternal(
       let south: DungeonRenderCell | undefined;
       let west: DungeonRenderCell | undefined;
       let east: DungeonRenderCell | undefined;
-      if (gridCells !== null) {
+      if (safeGridCells !== null) {
         if (
-          hasValidGridDims &&
           Number.isInteger(cell.x) &&
           Number.isInteger(cell.y) &&
           cell.x >= 0 &&
@@ -4147,10 +4193,10 @@ function drawCorridorDepthPassInternal(
           cell.y < gridHeight
         ) {
           const idx = cell.y * gridWidth + cell.x;
-          north = cell.y > 0 ? gridCells[idx - gridWidth] : undefined;
-          south = cell.y + 1 < gridHeight ? gridCells[idx + gridWidth] : undefined;
-          west = cell.x > 0 ? gridCells[idx - 1] : undefined;
-          east = cell.x + 1 < gridWidth ? gridCells[idx + 1] : undefined;
+          north = cell.y > 0 ? safeGridCells[idx - gridWidth] : undefined;
+          south = cell.y + 1 < gridHeight ? safeGridCells[idx + gridWidth] : undefined;
+          west = cell.x > 0 ? safeGridCells[idx - 1] : undefined;
+          east = cell.x + 1 < gridWidth ? safeGridCells[idx + 1] : undefined;
         }
       } else if (cellLookup !== null) {
         north = getCellFromLookup(cellLookup, cell.x, cell.y - 1);
@@ -4441,7 +4487,7 @@ function drawCorridorDepthPassInternal(
           south,
           west,
           east,
-          gridCells,
+          safeGridCells,
           gridWidth,
           gridHeight,
           cellLookup,
@@ -5524,6 +5570,10 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_COURTYARD_LIGHT_SOURCES.length = 0;
   SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
   SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
+  SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
+  SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
+  SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
+  SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
 }
 
 /**
@@ -6625,7 +6675,7 @@ function isDynamicWallSealCell(cell: DungeonRenderCell): boolean {
 }
 
 function shouldDeferFloorAmbientStaticSeals(floor: FloorNumber): boolean {
-  return floor === 2 || floor === 3;
+  return floor === 1 || floor === 2 || floor === 3;
 }
 
 function isWalkableAnimatedFloorSealCell(
@@ -9166,7 +9216,7 @@ export function drawCorrodeTideOverlay(
       tileSize,
       theme,
       t,
-      gridCells,
+      gridCells ?? null,
       sanitizePublicCellLookup(cellLookup),
       allCells,
       null,
@@ -9230,16 +9280,15 @@ function drawCorrodeTideOverlayInternal(
   if (phase !== 'calm' && phase !== 'warning' && phase !== 'surge') {
     return;
   }
-  const hasVisList =
-    visibleWalkableCells !== null &&
-    visibleWalkableCells !== undefined &&
-    typeof visibleWalkableCells.length === 'number';
-  const hasExpList =
-    exploredWalkableCells !== null &&
-    exploredWalkableCells !== undefined &&
-    typeof exploredWalkableCells.length === 'number';
-  const visLen = hasVisList ? visibleWalkableCells.length : 0;
-  const expLen = hasExpList ? exploredWalkableCells.length : 0;
+  const visLen = readSafeCellListLength(visibleWalkableCells);
+  const expLen = readSafeCellListLength(exploredWalkableCells);
+  const totalCells =
+    Number.isSafeInteger(gridWidth) &&
+    Number.isSafeInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0
+      ? gridWidth * gridHeight
+      : 0;
   if (
     theme === null ||
     theme === undefined ||
@@ -9251,36 +9300,38 @@ function drawCorrodeTideOverlayInternal(
     theme.palette.accentMid.length === 0 ||
     typeof theme.palette.accentBright !== 'string' ||
     theme.palette.accentBright.length === 0 ||
-    !Number.isInteger(gridWidth) ||
-    !Number.isInteger(gridHeight) ||
-    gridWidth <= 0 ||
-    gridHeight <= 0 ||
+    !Number.isSafeInteger(totalCells) ||
+    totalCells <= 0 ||
     !Number.isFinite(originX) ||
     !Number.isFinite(originY) ||
     !Number.isFinite(tileSize) ||
     tileSize <= 0 ||
-    (!hasVisList && !hasExpList) ||
     (visLen === 0 && expLen === 0)
   ) {
     return;
   }
   const mask = corrodeTide.floodedMask;
-  const totalCells = gridWidth * gridHeight;
-  if (mask === undefined || mask === null || typeof mask.length !== 'number' || !(mask.length >= totalCells)) {
+  let maskLenValid = false;
+  if (mask !== undefined && mask !== null && typeof mask === 'object') {
+    try {
+      const mLen: unknown = mask.length;
+      maskLenValid = typeof mLen === 'number' && Number.isSafeInteger(mLen) && mLen >= totalCells;
+    } catch {
+      return;
+    }
+  }
+  if (!maskLenValid) {
     return;
   }
 
+  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
   let effectiveLookup: AnyCellLookup | null = cellLookup;
   let populatedScratchLookup = false;
-  if (
-    gridCells === null &&
-    effectiveLookup === null &&
-    allCells !== null &&
-    allCells !== undefined &&
-    typeof allCells.length === 'number'
-  ) {
+  const allCellsLen =
+    safeGridCells === null && effectiveLookup === null ? readSafeCellListLength(allCells) : 0;
+  if (allCellsLen > 0 && allCells !== null && allCells !== undefined) {
     SCRATCH_CORRODE_CELL_LOOKUP.clear();
-    for (let i = 0; i < allCells.length; i += 1) {
+    for (let i = 0; i < allCellsLen; i += 1) {
       const c = allCells[i];
       if (c !== undefined && c !== null && typeof c === 'object') {
         SCRATCH_CORRODE_CELL_LOOKUP.set(packCellCoord(c.x, c.y), c);
@@ -9294,7 +9345,7 @@ function drawCorrodeTideOverlayInternal(
     if (exploredWalkableCells === null) {
       // Standalone call: deduplicate coordinates last-wins so [visible, hidden] or [explored, hidden]
       // never leak hidden tiles and duplicate explored/visible entries never double-paint.
-      if (hasVisList) {
+      if (visLen > 0) {
         for (let i = 0; i < visLen; i += 1) {
           const cell = visibleWalkableCells[i];
           if (
@@ -9311,7 +9362,7 @@ function drawCorrodeTideOverlayInternal(
             SCRATCH_STANDALONE_TIDE_CELLS.set(packCellCoord(cell.x, cell.y), cell);
           }
         }
-        if (gridCells === null && effectiveLookup === null) {
+        if (safeGridCells === null && effectiveLookup === null) {
           effectiveLookup = SCRATCH_STANDALONE_TIDE_CELLS_VIEW;
         }
         for (const cell of SCRATCH_STANDALONE_TIDE_CELLS.values()) {
@@ -9329,7 +9380,7 @@ function drawCorrodeTideOverlayInternal(
             if (cell.fog === 'visible') {
               const cellEdgeMask = resolveCellDoorwayThresholdEdges(
                 cell,
-                gridCells,
+                safeGridCells,
                 gridWidth,
                 gridHeight,
                 effectiveLookup,
@@ -9342,7 +9393,7 @@ function drawCorrodeTideOverlayInternal(
                   resolveConnectedVisibleFloodedMask(
                     cell,
                     mask,
-                    gridCells,
+                    safeGridCells,
                     gridWidth,
                     gridHeight,
                     effectiveLookup,
@@ -9356,7 +9407,7 @@ function drawCorrodeTideOverlayInternal(
               SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
                 resolveCellDoorwayThresholdEdges(
                   cell,
-                  gridCells,
+                  safeGridCells,
                   gridWidth,
                   gridHeight,
                   effectiveLookup,
@@ -9368,7 +9419,7 @@ function drawCorrodeTideOverlayInternal(
         }
       }
     } else {
-      if (hasVisList) {
+      if (visLen > 0) {
         for (let i = 0; i < visLen; i += 1) {
           const cell = visibleWalkableCells[i];
           if (
@@ -9397,7 +9448,7 @@ function drawCorrodeTideOverlayInternal(
             }
             const cellEdgeMask = resolveCellDoorwayThresholdEdges(
               cell,
-              gridCells,
+              safeGridCells,
               gridWidth,
               gridHeight,
               effectiveLookup,
@@ -9410,7 +9461,7 @@ function drawCorrodeTideOverlayInternal(
                 resolveConnectedVisibleFloodedMask(
                   cell,
                   mask,
-                  gridCells,
+                  safeGridCells,
                   gridWidth,
                   gridHeight,
                   effectiveLookup,
@@ -9422,7 +9473,7 @@ function drawCorrodeTideOverlayInternal(
           }
         }
       }
-      if (hasExpList) {
+      if (expLen > 0) {
         for (let i = 0; i < expLen; i += 1) {
           const cell = exploredWalkableCells[i];
           if (
@@ -9453,7 +9504,7 @@ function drawCorrodeTideOverlayInternal(
             SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
               resolveCellDoorwayThresholdEdges(
                 cell,
-                gridCells,
+                safeGridCells,
                 gridWidth,
                 gridHeight,
                 effectiveLookup,
@@ -13588,12 +13639,18 @@ function collectSealCourtVisiblePatrolLanterns(
   playerGridX: number | undefined,
   playerGridY: number | undefined,
 ): void {
-  if (
-    patrolLanterns === undefined ||
-    patrolLanterns === null ||
-    typeof patrolLanterns.length !== 'number' ||
-    patrolLanterns.length === 0
-  ) {
+  let patrolCount = 0;
+  if (patrolLanterns !== undefined && patrolLanterns !== null && typeof patrolLanterns === 'object') {
+    try {
+      const len: unknown = patrolLanterns.length;
+      if (typeof len === 'number' && Number.isSafeInteger(len) && len > 0) {
+        patrolCount = len;
+      }
+    } catch {
+      return;
+    }
+  }
+  if (patrolCount === 0 || patrolLanterns === undefined || patrolLanterns === null) {
     return;
   }
   const hasPlayerGrid =
@@ -13603,25 +13660,17 @@ function collectSealCourtVisiblePatrolLanterns(
     Number.isFinite(playerGridY);
   const resolvedPlayerGridX = hasPlayerGrid ? Math.round(playerGridX) : 0;
   const resolvedPlayerGridY = hasPlayerGrid ? Math.round(playerGridY) : 0;
-  const useGridLookup =
-    gridCells !== null &&
-    gridCells !== undefined &&
-    Number.isInteger(gridWidth) &&
-    Number.isInteger(gridHeight) &&
-    gridWidth > 0 &&
-    gridHeight > 0 &&
-    gridCells.length >= gridWidth * gridHeight;
-  const validCellLookup: AnyCellLookup | null = !useGridLookup
-    ? resolveSafeCellLookup(cellLookup)
-    : null;
-  const useAllCells =
-    !useGridLookup &&
-    validCellLookup === null &&
-    allCells !== null &&
-    allCells !== undefined &&
-    typeof allCells.length === 'number';
+  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
+  const validCellLookup: AnyCellLookup | null =
+    safeGridCells === null ? resolveSafeCellLookup(cellLookup) : null;
+  const allCellsLen =
+    safeGridCells === null && validCellLookup === null ? readSafeCellListLength(allCells) : 0;
+  const visCellsLen =
+    safeGridCells === null && validCellLookup === null && allCellsLen === 0
+      ? readSafeCellListLength(visibleWalkableCells)
+      : 0;
 
-  for (let i = 0; i < patrolLanterns.length; i += 1) {
+  for (let i = 0; i < patrolCount; i += 1) {
     const lantern = patrolLanterns[i];
     if (lantern === undefined || lantern === null || typeof lantern !== 'object') {
       continue;
@@ -13693,15 +13742,19 @@ function collectSealCourtVisiblePatrolLanterns(
       hasSconce = (cachedFlags & 2) !== 0;
     } else {
       let cell: DungeonRenderCell | undefined;
-      if (useGridLookup) {
+      if (safeGridCells !== null) {
         if (lgx >= 0 && lgx < gridWidth && lgy >= 0 && lgy < gridHeight) {
-          cell = gridCells[lgy * gridWidth + lgx];
+          cell = safeGridCells[lgy * gridWidth + lgx];
         }
       } else if (validCellLookup !== null) {
         cell = getCellFromLookup(validCellLookup, lgx, lgy);
       } else {
-        const scanCells = useAllCells ? allCells : visibleWalkableCells;
-        for (let j = scanCells.length - 1; j >= 0; j -= 1) {
+        const scanCells =
+          allCellsLen > 0 && allCells !== null && allCells !== undefined
+            ? allCells
+            : visibleWalkableCells;
+        const scanLen = allCellsLen > 0 ? allCellsLen : visCellsLen;
+        for (let j = scanLen - 1; j >= 0; j -= 1) {
           const candidate = scanCells[j];
           if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
             continue;
@@ -14495,10 +14548,7 @@ function drawSealCourtAmbientOverlayInternal(
     typeof theme.palette !== 'object' ||
     typeof theme.palette.accentBright !== 'string' ||
     theme.palette.accentBright.length === 0 ||
-    visibleWalkableCells === null ||
-    visibleWalkableCells === undefined ||
-    typeof visibleWalkableCells.length !== 'number' ||
-    visibleWalkableCells.length === 0 ||
+    readSafeCellListLength(visibleWalkableCells) === 0 ||
     !Number.isFinite(tileSize) ||
     tileSize < 12 ||
     !Number.isFinite(originX) ||
@@ -16559,6 +16609,796 @@ function isOutsideCourtyardLanternLight(gx: number, gy: number): boolean {
 }
 
 /**
+ * Zero-allocation integer coordinate deduplication check over a flat stride-3 1F courtyard
+ * hearth-glow emitter buffer (`[gx, gy, tier]`).
+ */
+function hasCourtyardHearthCoord(scratch: readonly number[], gx: number, gy: number): boolean {
+  for (let k = 0; k < scratch.length; k += COURTYARD_HEARTH_EMITTER_STRIDE) {
+    if (scratch[k] === gx && scratch[k + 1] === gy) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Renders 1F「残灯外庭」Pass 2a-courtyard floor-hugging warm hearth-stone halos & bronze-fillet
+ * octagonal lantern rings (`残灯石座光晕`) clipped strictly to bbox-filtered, horizontally
+ * run-merged visible walkable tiles.
+ *
+ * Uses pure chamfered octagonal polygon paths (0 `arc()` calls, 0 `lighter` ops, 0 `withAlpha()`
+ * churn, <= 1 `fillStyle` write `#301600` + <= 1 `strokeStyle` write `#381900`, zero per-frame
+ * heap allocations) so Pass 2a warms cool-blue 1F flagstones while keeping every Pass 2b floor
+ * seal and Pass 2c drifting amber mote crisp on top.
+ */
+export function drawCourtyardHearthGlowOverlay(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  timeSec: number,
+  playerTileX?: number,
+  playerTileY?: number,
+  viewportWidth?: number,
+  viewportHeight?: number,
+  activeLanternCells?: readonly DungeonRenderCell[],
+): void {
+  let hasRequiredCtx = false;
+  try {
+    hasRequiredCtx = hasBasicCanvasCtx(ctx) && typeof ctx.closePath === 'function';
+  } catch {
+    return;
+  }
+  if (!hasRequiredCtx || theme === null || theme === undefined || typeof theme !== 'object') {
+    return;
+  }
+  let themeFloor: unknown;
+  try {
+    themeFloor = theme.floor;
+  } catch {
+    return;
+  }
+  if (
+    themeFloor !== 1 ||
+    !Number.isFinite(originX) ||
+    !Number.isFinite(originY) ||
+    !Number.isFinite(tileSize) ||
+    tileSize < 12 ||
+    !Number.isFinite(tileSize * 100)
+  ) {
+    return;
+  }
+
+  const visibleLen = readSafeCellListLength(visibleWalkableCells);
+  if (visibleLen === 0) {
+    return;
+  }
+  const activeLanternLen = readSafeCellListLength(activeLanternCells);
+
+  if (
+    viewportWidth !== undefined &&
+    (typeof viewportWidth !== 'number' || !Number.isFinite(viewportWidth) || viewportWidth <= 0)
+  ) {
+    return;
+  }
+  if (
+    viewportHeight !== undefined &&
+    (typeof viewportHeight !== 'number' || !Number.isFinite(viewportHeight) || viewportHeight <= 0)
+  ) {
+    return;
+  }
+  const hasViewportBounds = viewportWidth !== undefined && viewportHeight !== undefined;
+  const vpW = hasViewportBounds ? viewportWidth : 0;
+  const vpH = hasViewportBounds ? viewportHeight : 0;
+
+  const halfTile = tileSize * 0.5;
+  const halfExtentA = tileSize * 0.3;
+  const chamferA = halfExtentA * 0.3;
+  const halfExtentB = tileSize * 0.4;
+  const chamferB = halfExtentB * 0.3;
+  const scaledLineWidth = (1.45 * tileSize) / TILE_METRICS.size;
+  const lineWidth = Number.isFinite(scaledLineWidth)
+    ? Math.max(1.0, scaledLineWidth)
+    : Number.POSITIVE_INFINITY;
+  const drawCornerClasps = tileSize >= 24;
+  const claspInner = tileSize * 0.375;
+  const claspOuter = tileSize * 0.435;
+  const reach = drawCornerClasps
+    ? claspOuter + lineWidth * 0.5
+    : halfExtentB + lineWidth * 0.5;
+  if (
+    !Number.isFinite(halfTile) ||
+    halfTile <= 0 ||
+    !Number.isFinite(halfExtentA) ||
+    halfExtentA <= 0 ||
+    !Number.isFinite(chamferA) ||
+    chamferA <= 0 ||
+    !Number.isFinite(halfExtentB) ||
+    halfExtentB <= 0 ||
+    !Number.isFinite(chamferB) ||
+    chamferB <= 0 ||
+    !Number.isFinite(lineWidth) ||
+    lineWidth <= 0 ||
+    !Number.isFinite(claspInner) ||
+    !Number.isFinite(claspOuter) ||
+    !Number.isFinite(reach) ||
+    reach <= 0
+  ) {
+    return;
+  }
+
+  const baseAlpha = readSafeGlobalAlpha(ctx);
+  if (baseAlpha <= 0) {
+    return;
+  }
+
+  const safeT = normalizeTime(timeSec);
+  const hasValidPlayer =
+    typeof playerTileX === 'number' &&
+    Number.isFinite(playerTileX) &&
+    typeof playerTileY === 'number' &&
+    Number.isFinite(playerTileY);
+  const pgx = hasValidPlayer ? Math.round(playerTileX) : 0;
+  const pgy = hasValidPlayer ? Math.round(playerTileY) : 0;
+
+  SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
+  SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
+  SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
+  SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
+
+  const maxFlatLen = MAX_COURTYARD_HEARTH_EMITTERS * COURTYARD_HEARTH_EMITTER_STRIDE;
+  const preAmbientFlatLen = MAX_COURTYARD_HEARTH_PRE_AMBIENT * COURTYARD_HEARTH_EMITTER_STRIDE;
+  const maxOverflowFlatLen =
+    (MAX_COURTYARD_HEARTH_EMITTERS - MAX_COURTYARD_HEARTH_PRE_AMBIENT) *
+    COURTYARD_HEARTH_EMITTER_STRIDE;
+
+  try {
+    // 1. Visible walkable floor lanterns & calm courtyard landmarks -> tier 0 (focal).
+    for (let i = 0; i < visibleLen; i += 1) {
+      if (
+        SCRATCH_COURTYARD_HEARTH_EMITTERS.length >= preAmbientFlatLen &&
+        SCRATCH_COURTYARD_HEARTH_OVERFLOW.length >= maxOverflowFlatLen
+      ) {
+        break;
+      }
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        const cell = visibleWalkableCells[i];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const isLantern = cell.hasLantern === true;
+        const marker = cell.marker;
+        if (
+          !isLantern &&
+          marker !== 'entrance' &&
+          marker !== 'sanctuary' &&
+          marker !== 'relic' &&
+          marker !== 'vault'
+        ) {
+          continue;
+        }
+        cellX = cell.x;
+        cellY = cell.y;
+      } catch {
+        continue;
+      }
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      if (!Number.isSafeInteger(gx) || !Number.isSafeInteger(gy)) {
+        continue;
+      }
+      const tx = originX + gx * tileSize;
+      const ty = originY + gy * tileSize;
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+        continue;
+      }
+      const cx = tx + halfTile;
+      const cy = ty + halfTile;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reach) ||
+        !Number.isFinite(cx + reach) ||
+        !Number.isFinite(cy - reach) ||
+        !Number.isFinite(cy + reach)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + reach <= 0 || cx - reach >= vpW || cy + reach <= 0 || cy - reach >= vpH)
+      ) {
+        continue;
+      }
+      if (
+        hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_EMITTERS, gx, gy) ||
+        hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_OVERFLOW, gx, gy)
+      ) {
+        continue;
+      }
+      const targetBuf =
+        SCRATCH_COURTYARD_HEARTH_EMITTERS.length < preAmbientFlatLen
+          ? SCRATCH_COURTYARD_HEARTH_EMITTERS
+          : SCRATCH_COURTYARD_HEARTH_OVERFLOW;
+      targetBuf.push(gx, gy, 0);
+    }
+
+    // 2. Visible wall-mounted sconces projected onto first adjacent visible walkable tile
+    //    in South > East > West > North order -> tier 0 (focal).
+    if (
+      activeLanternCells !== undefined &&
+      activeLanternLen > 0 &&
+      (SCRATCH_COURTYARD_HEARTH_EMITTERS.length < preAmbientFlatLen ||
+        SCRATCH_COURTYARD_HEARTH_OVERFLOW.length < maxOverflowFlatLen)
+    ) {
+      const roughSconceMargin = reach + tileSize * 2.1;
+      const hasRoughSconceCull =
+        hasViewportBounds && Number.isFinite(roughSconceMargin) && roughSconceMargin > 0;
+      for (let i = 0; i < activeLanternLen; i += 1) {
+        if (
+          SCRATCH_COURTYARD_HEARTH_EMITTERS.length >= preAmbientFlatLen &&
+          SCRATCH_COURTYARD_HEARTH_OVERFLOW.length >= maxOverflowFlatLen
+        ) {
+          break;
+        }
+        let sx = Number.NaN;
+        let sy = Number.NaN;
+        try {
+          const sconce = activeLanternCells[i];
+          if (
+            sconce === undefined ||
+            sconce === null ||
+            typeof sconce !== 'object' ||
+            sconce.walkable !== false ||
+            sconce.hasLantern !== true ||
+            sconce.fog !== 'visible'
+          ) {
+            continue;
+          }
+          sx = sconce.x;
+          sy = sconce.y;
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+          continue;
+        }
+        const sconceGx = Math.round(sx);
+        const sconceGy = Math.round(sy);
+        if (
+          !Number.isSafeInteger(sconceGx) ||
+          !Number.isSafeInteger(sconceGy) ||
+          !Number.isSafeInteger(sconceGx + 1) ||
+          !Number.isSafeInteger(sconceGx - 1) ||
+          !Number.isSafeInteger(sconceGy + 1) ||
+          !Number.isSafeInteger(sconceGy - 1)
+        ) {
+          continue;
+        }
+        if (hasRoughSconceCull) {
+          const roughSx = originX + (sconceGx + 0.5) * tileSize;
+          const roughSy = originY + (sconceGy + 0.5) * tileSize;
+          if (
+            (Number.isFinite(roughSx) &&
+              (roughSx + roughSconceMargin <= 0 || roughSx - roughSconceMargin >= vpW)) ||
+            (Number.isFinite(roughSy) &&
+              (roughSy + roughSconceMargin <= 0 || roughSy - roughSconceMargin >= vpH))
+          ) {
+            continue;
+          }
+        }
+
+        const southY = sconceGy + 1;
+        const northY = sconceGy - 1;
+        const eastX = sconceGx + 1;
+        const westX = sconceGx - 1;
+        let hasTarget = false;
+        let targetGx = 0;
+        let targetGy = 0;
+        let targetDir = 4; // 0=South, 1=East, 2=West, 3=North
+
+        for (let j = 0; j < visibleLen; j += 1) {
+          let candX = Number.NaN;
+          let candY = Number.NaN;
+          try {
+            const candidate = visibleWalkableCells[j];
+            if (
+              candidate === undefined ||
+              candidate === null ||
+              typeof candidate !== 'object' ||
+              !candidate.walkable ||
+              candidate.fog !== 'visible'
+            ) {
+              continue;
+            }
+            candX = candidate.x;
+            candY = candidate.y;
+          } catch {
+            continue;
+          }
+          if (!Number.isFinite(candX) || !Number.isFinite(candY)) {
+            continue;
+          }
+          const candGx = Math.round(candX);
+          const candGy = Math.round(candY);
+          if (candGx === sconceGx && candGy === southY) {
+            hasTarget = true;
+            targetGx = candGx;
+            targetGy = candGy;
+            targetDir = 0;
+            break;
+          }
+          if (targetDir > 1 && candGx === eastX && candGy === sconceGy) {
+            hasTarget = true;
+            targetGx = candGx;
+            targetGy = candGy;
+            targetDir = 1;
+          } else if (targetDir > 2 && candGx === westX && candGy === sconceGy) {
+            hasTarget = true;
+            targetGx = candGx;
+            targetGy = candGy;
+            targetDir = 2;
+          } else if (targetDir > 3 && candGx === sconceGx && candGy === northY) {
+            hasTarget = true;
+            targetGx = candGx;
+            targetGy = candGy;
+            targetDir = 3;
+          }
+        }
+
+        if (!hasTarget) {
+          continue;
+        }
+        const tx = originX + targetGx * tileSize;
+        const ty = originY + targetGy * tileSize;
+        if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+          continue;
+        }
+        const cx = tx + halfTile;
+        const cy = ty + halfTile;
+        if (
+          !Number.isFinite(cx) ||
+          !Number.isFinite(cy) ||
+          !Number.isFinite(cx - reach) ||
+          !Number.isFinite(cx + reach) ||
+          !Number.isFinite(cy - reach) ||
+          !Number.isFinite(cy + reach)
+        ) {
+          continue;
+        }
+        if (
+          hasViewportBounds &&
+          (cx + reach <= 0 || cx - reach >= vpW || cy + reach <= 0 || cy - reach >= vpH)
+        ) {
+          continue;
+        }
+        if (
+          hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_EMITTERS, targetGx, targetGy) ||
+          hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_OVERFLOW, targetGx, targetGy)
+        ) {
+          continue;
+        }
+        const targetBuf =
+          SCRATCH_COURTYARD_HEARTH_EMITTERS.length < preAmbientFlatLen
+            ? SCRATCH_COURTYARD_HEARTH_EMITTERS
+            : SCRATCH_COURTYARD_HEARTH_OVERFLOW;
+        targetBuf.push(targetGx, targetGy, 0);
+      }
+    }
+
+    // 3. Player's visible walkable tile -> tier 1 (player).
+    if (
+      hasValidPlayer &&
+      Number.isSafeInteger(pgx) &&
+      Number.isSafeInteger(pgy) &&
+      (SCRATCH_COURTYARD_HEARTH_EMITTERS.length < preAmbientFlatLen ||
+        SCRATCH_COURTYARD_HEARTH_OVERFLOW.length < maxOverflowFlatLen) &&
+      !hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_EMITTERS, pgx, pgy) &&
+      !hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_OVERFLOW, pgx, pgy)
+    ) {
+      for (let i = 0; i < visibleLen; i += 1) {
+        let cellX = Number.NaN;
+        let cellY = Number.NaN;
+        try {
+          const cell = visibleWalkableCells[i];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible'
+          ) {
+            continue;
+          }
+          cellX = cell.x;
+          cellY = cell.y;
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        if (Math.round(cellX) === pgx && Math.round(cellY) === pgy) {
+          const tx = originX + pgx * tileSize;
+          const ty = originY + pgy * tileSize;
+          const cx = tx + halfTile;
+          const cy = ty + halfTile;
+          const onScreen =
+            hasSafeFiniteTileRect(tx, ty, tileSize) &&
+            Number.isFinite(cx) &&
+            Number.isFinite(cy) &&
+            Number.isFinite(cx - reach) &&
+            Number.isFinite(cx + reach) &&
+            Number.isFinite(cy - reach) &&
+            Number.isFinite(cy + reach) &&
+            (!hasViewportBounds ||
+              (cx + reach > 0 && cx - reach < vpW && cy + reach > 0 && cy - reach < vpH));
+          if (onScreen) {
+            const targetBuf =
+              SCRATCH_COURTYARD_HEARTH_EMITTERS.length < preAmbientFlatLen
+                ? SCRATCH_COURTYARD_HEARTH_EMITTERS
+                : SCRATCH_COURTYARD_HEARTH_OVERFLOW;
+            targetBuf.push(pgx, pgy, 1);
+          }
+          break;
+        }
+      }
+    }
+
+    // 4. Visible walkable non-corridor room plinth anchors (`isCourtyardPlinthAnchor`) -> tier 2 (ambient),
+    //    claiming the >= 6 reserved room-wide slots first without downgrading stashed focal/player tiles.
+    for (
+      let i = 0;
+      i < visibleLen && SCRATCH_COURTYARD_HEARTH_EMITTERS.length < maxFlatLen;
+      i += 1
+    ) {
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        const cell = visibleWalkableCells[i];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible' ||
+          cell.isCorridor === true ||
+          cell.hasLantern === true
+        ) {
+          continue;
+        }
+        const marker = cell.marker;
+        if (
+          marker === 'entrance' ||
+          marker === 'sanctuary' ||
+          marker === 'relic' ||
+          marker === 'vault' ||
+          marker === 'boss' ||
+          marker === 'exit'
+        ) {
+          continue;
+        }
+        cellX = cell.x;
+        cellY = cell.y;
+      } catch {
+        continue;
+      }
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      if (!isCourtyardPlinthAnchor(gx, gy)) {
+        continue;
+      }
+      const tx = originX + gx * tileSize;
+      const ty = originY + gy * tileSize;
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+        continue;
+      }
+      const cx = tx + halfTile;
+      const cy = ty + halfTile;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reach) ||
+        !Number.isFinite(cx + reach) ||
+        !Number.isFinite(cy - reach) ||
+        !Number.isFinite(cy + reach)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + reach <= 0 || cx - reach >= vpW || cy + reach <= 0 || cy - reach >= vpH)
+      ) {
+        continue;
+      }
+      if (
+        hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_EMITTERS, gx, gy) ||
+        hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_OVERFLOW, gx, gy)
+      ) {
+        continue;
+      }
+      SCRATCH_COURTYARD_HEARTH_EMITTERS.push(gx, gy, 2);
+    }
+
+    // 5. Backfill stashed overflow focal/sconce/player entries up to MAX_COURTYARD_HEARTH_EMITTERS = 16
+    //    if fewer than 6 ambient plinth anchors existed.
+    for (
+      let k = 0;
+      k < SCRATCH_COURTYARD_HEARTH_OVERFLOW.length &&
+      SCRATCH_COURTYARD_HEARTH_EMITTERS.length < maxFlatLen;
+      k += COURTYARD_HEARTH_EMITTER_STRIDE
+    ) {
+      const ogx = SCRATCH_COURTYARD_HEARTH_OVERFLOW[k];
+      const ogy = SCRATCH_COURTYARD_HEARTH_OVERFLOW[k + 1];
+      const oTier = SCRATCH_COURTYARD_HEARTH_OVERFLOW[k + 2];
+      if (ogx === undefined || ogy === undefined || oTier === undefined) {
+        continue;
+      }
+      if (hasCourtyardHearthCoord(SCRATCH_COURTYARD_HEARTH_EMITTERS, ogx, ogy)) {
+        continue;
+      }
+      SCRATCH_COURTYARD_HEARTH_EMITTERS.push(ogx, ogy, oTier);
+    }
+
+    const emitterLen = SCRATCH_COURTYARD_HEARTH_EMITTERS.length;
+    if (emitterLen === 0) {
+      return;
+    }
+
+    // 6. Precompute per-emitter center & calm 4.6s candle-breath Pass A / Pass B alphas,
+    //    tracking tight active union bbox before touching ctx.save()/ctx.clip().
+    let unionMinX = Number.POSITIVE_INFINITY;
+    let unionMaxX = Number.NEGATIVE_INFINITY;
+    let unionMinY = Number.POSITIVE_INFINITY;
+    let unionMaxY = Number.NEGATIVE_INFINITY;
+    for (let idx = 0; idx < emitterLen; idx += COURTYARD_HEARTH_EMITTER_STRIDE) {
+      const gx = SCRATCH_COURTYARD_HEARTH_EMITTERS[idx];
+      const gy = SCRATCH_COURTYARD_HEARTH_EMITTERS[idx + 1];
+      const tier = SCRATCH_COURTYARD_HEARTH_EMITTERS[idx + 2];
+      if (gx === undefined || gy === undefined || tier === undefined) {
+        continue;
+      }
+      const tx = originX + gx * tileSize;
+      const ty = originY + gy * tileSize;
+      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+        continue;
+      }
+      const cx = tx + halfTile;
+      const cy = ty + halfTile;
+      const ex0 = cx - reach;
+      const ex1 = cx + reach;
+      const ey0 = cy - reach;
+      const ey1 = cy + reach;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(ex0) ||
+        !Number.isFinite(ex1) ||
+        !Number.isFinite(ey0) ||
+        !Number.isFinite(ey1)
+      ) {
+        continue;
+      }
+      const seedFrac =
+        (hashGridSeed(PHASE_SEED_COURTYARD_HEARTH, PHASE_SEED_COURTYARD_HEARTH_STR, gx, gy) %
+          1000) /
+        1000;
+      const phaseAngle = safeT * COURTYARD_HEARTH_TWO_PI_OVER_PERIOD + seedFrac * (Math.PI * 2);
+      const breath = 0.76 + 0.24 * (0.5 + 0.5 * Math.sin(phaseAngle));
+      const tierPeakA =
+        tier === 0
+          ? COURTYARD_HEARTH_FOCAL_PEAK_A
+          : tier === 1
+            ? COURTYARD_HEARTH_PLAYER_PEAK_A
+            : COURTYARD_HEARTH_AMBIENT_PEAK_A;
+      const tierPeakB =
+        tier === 0
+          ? COURTYARD_HEARTH_FOCAL_PEAK_B
+          : tier === 1
+            ? COURTYARD_HEARTH_PLAYER_PEAK_B
+            : COURTYARD_HEARTH_AMBIENT_PEAK_B;
+      const alphaA = tierPeakA * breath;
+      const alphaB = tierPeakB * breath;
+      if (!Number.isFinite(alphaA) || !Number.isFinite(alphaB) || alphaA <= 0 || alphaB <= 0) {
+        continue;
+      }
+      if (ex0 < unionMinX) unionMinX = ex0;
+      if (ex1 > unionMaxX) unionMaxX = ex1;
+      if (ey0 < unionMinY) unionMinY = ey0;
+      if (ey1 > unionMaxY) unionMaxY = ey1;
+      SCRATCH_COURTYARD_HEARTH_DRAWS.push(cx, cy, alphaA, alphaB);
+    }
+
+    const drawLen = SCRATCH_COURTYARD_HEARTH_DRAWS.length;
+    if (
+      drawLen === 0 ||
+      !Number.isFinite(unionMinX) ||
+      !Number.isFinite(unionMaxX) ||
+      !Number.isFinite(unionMinY) ||
+      !Number.isFinite(unionMaxY)
+    ) {
+      return;
+    }
+
+    // 7. Strict FoW clip: bbox-filter visible walkable tiles against viewport & active emitters,
+    //    then sort & horizontally run-merge via sortFlatClipCells4 + emitMergedFlatClipRects4.
+    let canClip = false;
+    try {
+      canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
+    } catch {
+      canClip = false;
+    }
+    if (canClip) {
+      const singleDraw = drawLen === COURTYARD_HEARTH_DRAW_STRIDE;
+      for (let j = 0; j < visibleLen; j += 1) {
+        let cellX = Number.NaN;
+        let cellY = Number.NaN;
+        try {
+          const cell = visibleWalkableCells[j];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible'
+          ) {
+            continue;
+          }
+          cellX = cell.x;
+          cellY = cell.y;
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        if (!hasSafeFiniteTileRect(rx, ry, tileSize)) {
+          continue;
+        }
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+          continue;
+        }
+        if (rxEnd <= unionMinX || rx >= unionMaxX || ryEnd <= unionMinY || ry >= unionMaxY) {
+          continue;
+        }
+        let hitsEmitter = singleDraw;
+        if (!hitsEmitter) {
+          for (let d = 0; d < drawLen; d += COURTYARD_HEARTH_DRAW_STRIDE) {
+            const ecx = SCRATCH_COURTYARD_HEARTH_DRAWS[d];
+            const ecy = SCRATCH_COURTYARD_HEARTH_DRAWS[d + 1];
+            if (ecx === undefined || ecy === undefined) {
+              continue;
+            }
+            if (
+              rxEnd > ecx - reach &&
+              rx < ecx + reach &&
+              ryEnd > ecy - reach &&
+              ry < ecy + reach
+            ) {
+              hitsEmitter = true;
+              break;
+            }
+          }
+        }
+        if (!hitsEmitter) {
+          continue;
+        }
+        SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.push(cellY, cellX, rx, ry);
+      }
+      if (SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length === 0) {
+        return;
+      }
+      sortFlatClipCells4(SCRATCH_COURTYARD_HEARTH_CLIP_CELLS);
+    }
+
+    ctx.save();
+    try {
+      if (canClip) {
+        ctx.beginPath();
+        const emittedClipRects = emitMergedFlatClipRects4(
+          ctx,
+          SCRATCH_COURTYARD_HEARTH_CLIP_CELLS,
+          tileSize,
+        );
+        if (emittedClipRects === 0) {
+          return;
+        }
+        ctx.clip();
+      }
+
+      // Pass A (<= 1 fillStyle write): subtractive warm amber chamfered octagonal hearth wash (#301600).
+      ctx.fillStyle = COURTYARD_HEARTH_AMBER_WASH;
+      for (let d = 0; d < drawLen; d += COURTYARD_HEARTH_DRAW_STRIDE) {
+        const cx = SCRATCH_COURTYARD_HEARTH_DRAWS[d];
+        const cy = SCRATCH_COURTYARD_HEARTH_DRAWS[d + 1];
+        const alphaA = SCRATCH_COURTYARD_HEARTH_DRAWS[d + 2];
+        if (cx === undefined || cy === undefined || alphaA === undefined) {
+          continue;
+        }
+        writeSafeGlobalAlpha(ctx, baseAlpha * alphaA);
+        ctx.beginPath();
+        ctx.moveTo(cx - halfExtentA + chamferA, cy - halfExtentA);
+        ctx.lineTo(cx + halfExtentA - chamferA, cy - halfExtentA);
+        ctx.lineTo(cx + halfExtentA, cy - halfExtentA + chamferA);
+        ctx.lineTo(cx + halfExtentA, cy + halfExtentA - chamferA);
+        ctx.lineTo(cx + halfExtentA - chamferA, cy + halfExtentA);
+        ctx.lineTo(cx - halfExtentA + chamferA, cy + halfExtentA);
+        ctx.lineTo(cx - halfExtentA, cy + halfExtentA - chamferA);
+        ctx.lineTo(cx - halfExtentA, cy - halfExtentA + chamferA);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Pass B (<= 1 strokeStyle write): outer chamfered octagonal bronze stone-lantern ring (#381900)
+      // + 4 diagonal outer lantern-ray corner clasps batched into the same path when tileSize >= 24.
+      safeSetLineDash(ctx, EMPTY_LINE_DASH);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.lineWidth = lineWidth;
+      ctx.strokeStyle = COURTYARD_HEARTH_BRONZE_FILLET;
+      for (let d = 0; d < drawLen; d += COURTYARD_HEARTH_DRAW_STRIDE) {
+        const cx = SCRATCH_COURTYARD_HEARTH_DRAWS[d];
+        const cy = SCRATCH_COURTYARD_HEARTH_DRAWS[d + 1];
+        const alphaB = SCRATCH_COURTYARD_HEARTH_DRAWS[d + 3];
+        if (cx === undefined || cy === undefined || alphaB === undefined) {
+          continue;
+        }
+        writeSafeGlobalAlpha(ctx, baseAlpha * alphaB);
+        ctx.beginPath();
+        ctx.moveTo(cx - halfExtentB + chamferB, cy - halfExtentB);
+        ctx.lineTo(cx + halfExtentB - chamferB, cy - halfExtentB);
+        ctx.lineTo(cx + halfExtentB, cy - halfExtentB + chamferB);
+        ctx.lineTo(cx + halfExtentB, cy + halfExtentB - chamferB);
+        ctx.lineTo(cx + halfExtentB - chamferB, cy + halfExtentB);
+        ctx.lineTo(cx - halfExtentB + chamferB, cy + halfExtentB);
+        ctx.lineTo(cx - halfExtentB, cy + halfExtentB - chamferB);
+        ctx.lineTo(cx - halfExtentB, cy - halfExtentB + chamferB);
+        ctx.closePath();
+        if (drawCornerClasps) {
+          ctx.moveTo(cx + claspInner, cy - claspInner);
+          ctx.lineTo(cx + claspOuter, cy - claspOuter);
+          ctx.moveTo(cx + claspInner, cy + claspInner);
+          ctx.lineTo(cx + claspOuter, cy + claspOuter);
+          ctx.moveTo(cx - claspInner, cy + claspInner);
+          ctx.lineTo(cx - claspOuter, cy + claspOuter);
+          ctx.moveTo(cx - claspInner, cy - claspInner);
+          ctx.lineTo(cx - claspOuter, cy - claspOuter);
+        }
+        ctx.stroke();
+      }
+    } finally {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
+      ctx.restore();
+    }
+  } finally {
+    SCRATCH_COURTYARD_HEARTH_EMITTERS.length = 0;
+    SCRATCH_COURTYARD_HEARTH_OVERFLOW.length = 0;
+    SCRATCH_COURTYARD_HEARTH_DRAWS.length = 0;
+    SCRATCH_COURTYARD_HEARTH_CLIP_CELLS.length = 0;
+  }
+}
+
+/**
  * Renders 1F「残灯外庭」restrained live warm amber courtyard lantern-motes & micro-embers
  * clipped strictly to visible walkable tiles, drifting gently from visible lantern/landmark
  * tiles (`hasLantern`, `sanctuary`, `relic`, `vault`, `entrance`), visible wall-mounted
@@ -18573,6 +19413,26 @@ export function drawDungeonViewport(
       SCRATCH_CORRODE_CELL_LOOKUP.clear();
       SCRATCH_STANDALONE_TIDE_CELLS.clear();
     }
+  }
+
+  // Dynamic Pass 2a-courtyard (残灯石座光晕): 1F floor-hugging subtractive warm amber hearth glow
+  // & bronze-fillet octagonal rings drawn strictly BEFORE Pass 2b static/animated room floor seals
+  // and Pass 2c warm courtyard lantern motes so seals and motes stay crisp on top.
+  if (resolvedFloor === 1 && visibleWalkableCells.length > 0) {
+    drawCourtyardHearthGlowOverlay(
+      ctx,
+      visibleWalkableCells,
+      originX,
+      originY,
+      tileSize,
+      theme,
+      t,
+      showResolvedPlayerLight ? rawPlayerTileX : undefined,
+      showResolvedPlayerLight ? rawPlayerTileY : undefined,
+      width,
+      height,
+      activeLanternCells,
+    );
   }
 
   // Dynamic Pass 2a-mist (stele cloister mist drift): 2F floor-hugging cold silver-jade mist ribbons
